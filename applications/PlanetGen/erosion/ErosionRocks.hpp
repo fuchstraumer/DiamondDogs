@@ -29,6 +29,9 @@ namespace planet::erosion
     // K multiplier, D multiplier, tangent of the talus angle, tangent of the scree angle.
     [[nodiscard]] std::array<float, 4> RockProps(const RockStrength& rock, double rock_contrast) noexcept;
 
+    // Young sand and mud in a basin: the middle of sandstone and shale in the rock table of the patch tool.
+    [[nodiscard]] std::array<float, 4> FillRockProps(double rock_contrast) noexcept;
+
     // The grades of metamorphic rock, then those of shale.
     [[nodiscard]] std::array<std::array<float, 4>, k_GradedRockCount> GradedRockProps(double rock_contrast) noexcept;
 }

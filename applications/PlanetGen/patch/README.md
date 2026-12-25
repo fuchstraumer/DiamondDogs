@@ -26,6 +26,7 @@ of its id for the rest (thickness, tilt). So a parent and a patch agree with no 
   volcanic: a volcanic pile. More desert than sea: red beds (sandstone, shale). A warm sea: a limestone platform. A cold one: shale and sandstone.
 - **The cover** is 40 m of sediment for each My under a shallow sea and 3 m for each My of desert, at most 3.5 km (our numbers), plus the basin fill and the flood
   basalt of the cell, minus the rock that the planet wore off. So some plains are bare shield, and others carry kilometres of layers.
+  This is the rule of a run without `worn_km`. For newer runs see "The cover of each cell".
 - **The basement has two rocks.** The planet's most common deep rock, and the next one in bands along the folds, with the planet's own shares.
   Belts are 50 to 80 % gneiss and 20 to 50 % slate that way.
 - **Strength** comes from one table (`RockOf`): shale 1.4, sandstone 1, limestone and gneiss 0.55, felsic lava 0.4, basalt 0.3, granite 0.25.
@@ -54,10 +55,28 @@ of its id for the rest (thickness, tilt). So a parent and a patch agree with no 
 | `terrane_id`, `rock_family`, `fold_strike`, `fold_shortening` | Origin, rock and folds | The stack of each terrane, bands, folds |
 | `volc_source`, `last_eruption_my` | The last eruption | Volcanoes |
 | `orogeny_count`, `peak_extension`, `volc_intensity`, `paleo_lat`, `resurface_age` | See `raw_frames.json` | Nothing yet |
-| `warm_carbonate_my`, `cool_clastic_my` | Time as a warm or a cool shelf | Nothing yet. The cover still takes these times from the frames, per terrane |
+| `warm_carbonate_my`, `cool_clastic_my` | Time as a warm or a cool shelf, **less what wore away since** | The thickness of the shelf rock of each cell. The kind of rock still comes from the frames, per terrane |
 
 A run without `worn_km` (before 2026-12-24, 21:00) has `peak_damage` in another unit: thickness x damage was read as damage, so half of the land was at the limit.
 The tool keeps the old rules for such a run, and its patches do not change.
+
+## The cover of each cell (`--cover`)
+
+One mean per terrane hides most of the variation: on the test planet 70 % of the variance of the shelf time is inside terranes. So a run with `worn_km` takes the shelf rock from the markers.
+
+| `--cover` | Cover |
+|---|---|
+| `terrane` | mean shelf + desert + fill + lava - worn. The old rule, and the only one for a run without `worn_km` |
+| `net` (default) | shelf of the cell + fill + lava + (desert - worn, not below 0) |
+
+- **The planet already takes its wear off.** `DenudeSinkCS` strips the basin fill first, then the lava, and makes both fields smaller. The markers make the shelf time smaller where the ground is
+  higher than 0.5 km. So the old `- worn` counts the wear of these three twice.
+- **Check.** Each land cell was carried back along the crust velocity through all frames, and shelf rock was laid down and worn off in the true order. That gives the marker's own shelf time and `worn_km`
+  again (correlation 0.96 and 0.97). Against it the shelf rock of the markers has a correlation of 0.95 and a mean of 0.58 km (0.53 with the true order). Shelf rock minus `worn_km` leaves none at the coast place, where 46 % of the land has some.
+- **Known limit.** The markers strip at most 10 m per My, much slower than high ranges wear. So thin shelf rock covers 25 % of the land in place of 19 %.
+- The desert has no marker. It stays a mean of the terrane.
+- **With `net` the cover knows its rock.** The tool also writes `cover_fill_m.npy` and `cover_lava_m.npy`, and the erosion takes the rock of each part (erosion README, "The cover knows its rock").
+  At the test place `old` 89 % of the cover is flood basalt. As shale and sandstone, the rock of the terrane there, it turned the range into a smooth plateau.
 
 ## Fields along the folds (`FoldFields.*`)
 

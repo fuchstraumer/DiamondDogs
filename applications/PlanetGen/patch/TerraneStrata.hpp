@@ -37,6 +37,24 @@ namespace planet::patch
 
     [[nodiscard]] std::string_view ToString(StackKind kind) noexcept;
 
+    // Where the thickness of the cover comes from (README, "The cover of each cell").
+    enum class CoverRule : uint8_t
+    {
+        Invalid = 0,
+        TerraneMean,
+        NetOfWear,
+    };
+
+    // One value per cell, all of the same size. DesertM and ShelfM in metres, the rest in kilometres.
+    struct CoverLayers
+    {
+        std::span<const float> ShelfM;
+        std::span<const float> DesertM;
+        std::span<const float> FillKm;
+        std::span<const float> LavaKm;
+        std::span<const float> WornKm;
+    };
+
     struct TerraneFacts
     {
         int32_t Id{ 0 };
@@ -107,6 +125,18 @@ namespace planet::patch
                                                                const math::Double3& north);
 
     [[nodiscard]] TerraneStack BuildTerraneStack(const TerraneFacts& facts);
+
+    // The sand and dust that a terrane collected as dry lowland, in metres, before any wear.
+    [[nodiscard]] double DesertCoverM(const TerranePast& past) noexcept;
+
+    // The shelf rock that each cell of the planet still has, in metres. The markers already took off what wore away.
+    [[nodiscard]] std::vector<float> ShelfCoverM(std::span<const float> warm_carbonate_my, std::span<const float> cool_clastic_my);
+
+    // Kilometres to metres, not below 0.
+    [[nodiscard]] std::vector<float> PartM(std::span<const float> part_km);
+
+    // The cover of each cell in metres, for the rule NetOfWear.
+    [[nodiscard]] std::vector<float> CellCoverM(const CoverLayers& layers);
 
     // The softness of a seam between two terranes, as a factor on K for each cell. softness 0 gives 1 everywhere.
     [[nodiscard]] std::vector<float> SeamFactors(std::span<const float> terrane_id,

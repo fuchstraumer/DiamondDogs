@@ -1,4 +1,4 @@
-"""Isolated pass validation tests (T1-T38) for PlanetErosionPatch.
+"""Isolated pass validation tests (T1-T39) for PlanetErosionPatch.
 
 Runs each synthetic patch test against analytic/reference answers, prints a
 pass/fail summary table, and exits 0 if every test passes or 1 otherwise.
@@ -1560,6 +1560,44 @@ def test_t38_only_soil_creeps() -> TestResult:
     )
 
 
+def test_t39_cover_knows_its_rock() -> TestResult:
+    # Rivers on one slope for a short time, so the wear follows K. A cover of lava wears as basalt and a cover of basin fill as the middle
+    # of sandstone and shale, against bare metamorphic rock and bare shale. A patch with two empty parts wears as one without them.
+    t0 = time.perf_counter()
+    n, dx, thick = 96, 1250.0, 3000.0
+    base = OUT_ROOT / "t39_cover"
+    yy, _ = np.mgrid[0:n, 0:n].astype(np.float64)
+    start_m = (200.0 + (12.0 * np.minimum(yy, n - 1 - yy))).astype(np.float32)
+    flags = ["--perturb-m=5", "--start-relief-m=0", "--layers=fluvial", "--steps=10", "--dt-yr=2000", "--base-k=7e-6"]
+    cases = {"metamorphic": (0.55, 0, None), "shale_slate": (1.4, 0, None), "layers": (0.55, thick, None), "empty": (0.55, thick, (0, 0)),
+             "lava": (0.55, thick, (0, thick)), "fill": (0.55, thick, (thick, 0))}
+    wear, layer = {}, {}
+    for name, (erodibility, cover, parts) in cases.items():
+        patch_dir = sp.write_patch(base / f"patch_{name}", start_m, dx_m=dx, uplift_m_yr=np.zeros((n, n), np.float32))
+        np.save(patch_dir / "cover_m.npy", np.full((n, n), cover, np.float32))
+        if parts is not None:
+            np.save(patch_dir / "cover_fill_m.npy", np.full((n, n), parts[0], np.float32))
+            np.save(patch_dir / "cover_lava_m.npy", np.full((n, n), parts[1], np.float32))
+        model = json.loads(_layer_cake(patch_dir).read_text())
+        model["basement"] = {**model["basement"], "family": "shale_slate" if name == "shale_slate" else "metamorphic", "erodibility": erodibility}
+        (patch_dir / "strata_model.json").write_text(json.dumps(model))
+        out_dir = run_patch(f"T39 {name}", [*flags, f"--strata-model={patch_dir / 'strata_model.json'}"], patch_dir, base / name)
+        wear[name] = np.load(out_dir / "wear_m.npy")[4:-4, 4:-4]
+        layer[name] = np.load(out_dir / "rock_layer.npy")[4:-4, 4:-4]
+    mean = {name: float(field.mean()) for name, field in wear.items()}
+    empty = float(np.abs(wear["empty"] - wear["layers"]).max() / wear["layers"].max())
+    lava, fill = mean["lava"] / mean["metamorphic"], mean["fill"] / mean["shale_slate"]
+    want_lava, want_fill = (0.30 / 0.55) ** 1.8, (1.2 / 1.4) ** 1.8
+    named = bool((layer["lava"] == 18).all() and (layer["fill"] == 32).all())
+    return TestResult(
+        name="T39 Cover knows its rock",
+        passed=empty <= 0.001 and abs(lava - want_lava) <= 0.08 and abs(fill - want_fill) <= 0.08 and named,
+        measured=f"empty parts differ {empty:.2%}, lava against metamorphic {lava:.2f}, fill against shale {fill:.2f}, layers named {named}",
+        target=f"<= 0.1 %, {want_lava:.2f} and {want_fill:.2f} +- 0.08, True",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
 def test_t5_talus_repose() -> TestResult:
     t0 = time.perf_counter()
     ny, nx, dx = 64, 64, 1000.0
@@ -1898,6 +1936,7 @@ def main() -> int:
         test_t36_old_faults_heal,
         test_t37_deep_basement_hardens,
         test_t38_only_soil_creeps,
+        test_t39_cover_knows_its_rock,
     ]
 
     # Names on the command line select tests: test_erosion_passes.py t21 t22

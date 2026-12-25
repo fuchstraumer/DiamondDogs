@@ -116,9 +116,11 @@ namespace planet::erosion
         float SoilRateMYr;
         float Pad1;
         float Pad2;
+        // 0 = the patch does not say what its cover is made of
+        std::array<float, 4> FillRock;
     };
 
-    static_assert(sizeof(UniformsHost) == 416u);
+    static_assert(sizeof(UniformsHost) == 432u);
 
     // Exact std140 layout matching ErosionAmpUniforms in Erosion/Bindings.slang.
     struct AmpUniformsHost
@@ -370,6 +372,9 @@ namespace planet::erosion
         // strength at every depth.
         std::vector<float> WornKm;
         std::vector<float> BottomGrade;
+        // The parts of the cover from the top: basin fill, then lava (m). Both empty = the layers of the terrane are all of the cover.
+        std::vector<float> CoverFillM;
+        std::vector<float> CoverLavaM;
         std::vector<float> LayerLiftM;
     };
 

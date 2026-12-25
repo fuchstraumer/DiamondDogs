@@ -7,7 +7,7 @@ one of 2026-12-22 noon: `build/planetgen_captures/premerge_backup/`). Shared thr
 
 1. `CLAUDE.md`, `.github/copilot-instructions.md`, `docs/working-relationship.md`.
 2. This file, then `docs/planetgen-roadmap.md` (all stages in order) and `docs/planetgen-quadtree-erosion.md` (where we are going). `applications/PlanetGen/erosion/README.md`: "A level is its own inputs plus a parent", "The border of a fine level", "Isostatic rebound", "Lakes S2", "Lake outlets".
-3. `docs/planetgen-next-plan.md` (the current work), `applications/PlanetGen/descriptor/README.md`. The mailbox after #119. `git status --short`, `git log --oneline -6` (she commits between turns).
+3. `docs/planetgen-next-plan.md` (the current work), `applications/PlanetGen/descriptor/README.md`. The mailbox after #120. `git status --short`, `git log --oneline -6` (she commits between turns).
 4. When the work needs them: `docs/planetgen-audit-locations.md`, `docs/simd-notes-from-planetgen.md`, `docs/planetgen-sediment-plan.md`.
 
 ## 2. Role and rules
@@ -27,11 +27,21 @@ one of 2026-12-22 noon: `build/planetgen_captures/premerge_backup/`). Shared thr
   final message. Stop and ask at modelling forks, with a pick.
 - **Teaching:** solver and numerical theory are her gap; teach from first principles with concrete numbers.
 
-## 3. State on 2026-12-24, 22:50 (start here)
+## 3. State on 2026-12-25, 00:00 (start here)
 
-**NEXT: read `docs/planetgen-next-plan.md` from the top.** In short: the author picks between the cracks of the rock (waits for Duet's answer), the cover from the shelf times, and the rift dial. Then the coarse root of the whole planet, then the sediment on the sea floor (her order).
-**Waits for Neon** (her words, 2026-12-24): PlanetGen into `modules/`, fewer programs between stages, the content compiler. No work on the viewer until whole-planet erosion and drainage patches build.
-**Git:** HEAD was `00c62a72` when this was written. The author was about to commit the evening's work in four parts (tectonics, patch, erosion, docs): look at `git log`. `docs/` is ignored by git; new files there need `git add -f`.
+**NEXT: cracks of the rock, alone, overnight, with her go.** Plan: `docs/planetgen-next-plan.md`, "Overnight: cracks". Then the coarse root of the whole planet, then the sediment on the sea floor (her order).
+**Waits for Neon** (her words, 2026-12-24): PlanetGen into `modules/`, fewer programs between stages, the content compiler. No work on the viewer until whole-planet erosion and drainage patches build. Neon's last message is #120 (climate phases 1 to 4 done, needs nothing from us).
+**Git:** HEAD was `737a4967`. The author had staged the cover work and got the commit commands. A few files have changes on top of what she staged. Look at `git log` first. `docs/` is ignored by git; new files there need `git add -f`.
+
+**Built on 2026-12-24, 23:00 to 23:55: the cover of each cell knows its thickness and its rock** (READMEs of patch and erosion):
+- Patch tool `--cover=net`, the default (her yes: "It looks awesome, dude"). Shelf rock per cell from the markers + basin fill + flood basalt. `terrane` = the old rule, and the only one for runs without `worn_km`.
+- The erosion wears fill, old lava and the layers of the terrane as their own rock (`cover_fill_m.npy`, `cover_lava_m.npy`, `FillAndLavaShare`, T39).
+- **The planet's fields are net of wear already** (`warm_carbonate_my`, `cool_clastic_my`, `basin_fill`, `lip`). Never take `worn_km` off them again.
+- State of the checks: unit tests 23 and 38, suite 39/39, patch proof 6/6, erosion proof short and `-Full` the same.
+- Why she finds it more natural, measured: the cover jumped by 935 m from cell to cell at the terrane borders of `base`, now 41 m (between the old rule and shelf rock per cell).
+- Level 0 of these runs is the 5 km parent, level 1 has 1.25 km cells, level 2 has 312 m. I mixed them up twice in one evening.
+- Sheets for her: `runs/cover_rock_<place>.png`, `runs/then_now_<place>.png` (`tools/then_now.py`, `tools/find_place.py`).
+- **Papers:** briefs `planetgen-rock-cracks-brief.md` and `planetgen-3d-patches-brief.md`. HyLands Eq. 9 and Hoek 2013 Eq. 4 are printed wrong in the papers themselves. `docparse-storage` is merged with origin; its paper output is not committed.
 
 **Built late on 2026-12-24** (details in the READMEs of continuum, patch and erosion, numbers in the next plan):
 - **Marker fix:** `Sphere.Damage` is thickness x damage, and the markers and the patch tool read it as damage. New marker `worn_km`; `peak_damage` with 8 bits.

@@ -308,7 +308,7 @@ namespace planet::patch
             return WriteNpyFloat2D(out_dir / name, patch.Height, patch.Width, vec);
         };
 
-        const std::array<std::pair<const char*, std::span<const float>>, 23> fields
+        const std::array<std::pair<const char*, std::span<const float>>, 25> fields
         {
             std::pair{ "start_m.npy", std::span<const float>{ patch.StartM } },
             std::pair{ "U_m_per_yr.npy", std::span<const float>{ patch.UMPerYr } },
@@ -328,6 +328,8 @@ namespace planet::patch
             std::pair{ "volc_growth_km_my.npy", std::span<const float>{ patch.VolcGrowthKmMy } },
             std::pair{ "lip_km.npy", std::span<const float>{ patch.LipKm } },
             std::pair{ "cover_m.npy", std::span<const float>{ patch.CoverM } },
+            std::pair{ "cover_fill_m.npy", std::span<const float>{ patch.CoverFillM } },
+            std::pair{ "cover_lava_m.npy", std::span<const float>{ patch.CoverLavaM } },
             std::pair{ "band_noise.npy", std::span<const float>{ patch.Folds.Band } },
             std::pair{ "fault_m.npy", std::span<const float>{ patch.Folds.FaultM } },
             std::pair{ "fault_fresh.npy", std::span<const float>{ patch.FaultFresh } },

@@ -16,15 +16,36 @@ The author set the order. Steps marked **pick** are my proposals, she has not an
 
 ## Start here (2026-12-24, 22:50)
 
-1. **Ask her which one is next.** Pick: the cover from `warm_carbonate_my` and `cool_clastic_my` (all inputs are here), unless Duet's note on cracks is in.
-   - **Cracks of the rock** as a channel (joint spacing): feeds K, the steepest angle, and later the soil rate. Brief `docs/agent-briefs/duet-rock-cracks.md`. A fork for her before any code.
-   - **Cover per cell** from the shelf times, in place of one mean per terrane.
-   - **Rift dial:** see "Her idea for a dial" below.
+0. **Built 2026-12-24, 23:20 (not committed): cover per cell**, patch tool `--cover=terrane|net`, default `net` (her yes, 23:50: "It looks awesome") (patch README, "The cover of each cell"). Unit tests 23/23, patch proof 6/6 the same.
+   - Runs `runs/cover/`, sheets `runs/cover_<place>.png` (`tools/cover_runs.py`), replay `tools/cover_replay.py`. The markers are net of wear already; the old rule took the wear off twice.
+   - **Built 2026-12-24, 23:45: the cover knows its rock** (`cover_fill_m.npy`, `cover_lava_m.npy`, `FillAndLavaShare`, T39). Proofs: patch 6/6, erosion short and -Full the same. `tools/cover_check.py`: 100 % of the cells show the part that their wear has reached.
+     Sheets `runs/cover_rock_<place>.png`. **Open:** at `coast` the land shrinks from 53 to 43 % of the window. The lost ground stood about 100 m over the sea (median) and now lies on 3 km of soft cover, so it wears to sea level. Likely cause, no test run yet. At `base` the smooth plain at the foot of the range is a belt of 2.8 km of soft shelf rock that rivers cut low, not a filled trough; the filled basin is behind the range, in the north.
+   - In these runs level 0 is the 5 km parent, level 1 the 1.25 km patch, level 2 has 312 m cells.
+   - Small: the marker strips shelf rock at 10 m per My at most; the true wear is faster. A fix in `TileSortP2G.slang` acts only with a new planet run.
+   - **Cracks:** brief `docs/planetgen-rock-cracks-brief.md` (12 papers + Goehring, Slim, St Clair, Molnar). Carry `Jv`. Hoek-Brown cannot set our cliff angles. Only bedding, lava columns and depth have usable numbers. Ostermeijer 2020 and Huber 1987 are missing. **Molnar 2007 (her find): rock is massive where it missed brittle strain.** That gives the granite case a mechanism (brief, part k).
+   - `docparse-storage` was merged with origin (cracks note). Its paper output is not committed: `papers/index.yaml` and 30 folders.
+1. **Cracks, tonight.** See "Overnight: cracks" below. After it: the rift dial ("Her idea for a dial").
 2. Then the coarse root of the whole planet, then the sea floor.
 3. **Small:** a spot with limestone for the ledges of the Rockies (the window of `base` has none); the soil rate from climate and rock (her idea); the plain at `coast` with `--basement-grade=1`; a new baseline for `run_proof.ps1 planet`; `coast` and `old` at `--soil-rate=1` were not run; "warm and cold crust" in the roadmap.
 4. **`docs/planetgen-3d-patches-brief.md` is done** (14 of 18 papers). Checked by Opus against the converted text: AMReX has no refluxing equation, 4.74 l_p is the wavelength in one fracture, HyLands uses Hs/Hc as a landslide probability. The other numbers are not checked. The marker files flatten equations: use the PDF.
-   - Missing, for her to fetch by hand: Debreu 2012, Seroussi 2012, Slim 2015, Goehring 2009. Slim and Goehring are the two on cracks.
+   - Missing: Debreu 2012 and Seroussi 2012 (dead links). They wait until the 3D patches.
    - The brief corrects Duet's note in seven places (its part g). `docparse-storage` has uncommitted output: `papers/index.yaml` and 14 folders in `papers/output_raw/`.
+
+## Overnight: cracks (her go, 2026-12-25, 00:00: "You can dig into the cracks overnight")
+
+She sleeps. Work alone, take the pick at each fork, write the fork down, and keep every new thing **off by default** until she sees it. Not without her word: a new planet, a sweep, viewer work, the git index, messages to other sessions.
+
+**Idea (Molnar 2007; brief `planetgen-rock-cracks-brief.md`, part k):** rock is cracked where it was strained while it was cold and brittle, in the top 10 to 20 km. It is massive where it missed that: granite that came late, or rock that was deep and soft at the time and rose in quiet times.
+
+1. **Measure first, no code in the tools.** Extend `tools/cover_replay.py` (it carries each land cell back through all frames in under a minute; control 0.96 and 0.97). Per cell, for the rock that is at the surface today: its depth over time (`worn` now minus `worn` then), and the strain (squeeze and stretch,
+   `vel_div`, `fold_shortening`, `damage`) summed only while the depth was under about 15 km. Compare with total strain. Draw world and the three places. **Stop here if the map only repeats `damage` or `fold_shortening`:** then it is not worth a channel.
+2. **The number to carry:** log10 of `Jv` (joints per metre, summed; densities add). No paper gives a law from strain to `Jv`: this step is ours, say so. Bounds from data: massive granite about 0.1 per metre and less, blocky 1 to 3, crushed rock 25 and more. Bedding gives cover rock its own `Jv` (spacing about 1 to 2 bed thicknesses).
+3. **What it feeds, in this order:** K (a share, as `FaultFactor` does), then the steepest angle. Hoek-Brown cannot set the angle. Neely 2019: 5 times the density, 2 to 5 times the wear, slopes of 49 against 57 degrees; one pair of sites, so a bound and not a fit.
+4. **Do not count twice:** `K_mult` (damage), old faults and seams (`FaultFactor`), and `--basement-grade` (deep rock is harder) already say parts of this. Write down which of them the new field replaces.
+5. **Method as always:** a dial that is 0 = off and keeps every byte, the old formula in its own path, a unit test, a pass test (T40), the proofs, then `base`, `coast`, `old` before and after in the usual style, at 2 or 3 values. One GPU job at a time.
+6. In the morning she gets: what the map shows, the pictures, the forks with my pick, my own errors. If it does not work, say so.
+
+If time is left: test the cause at `coast` (one run with the cover thickness of `net` and the strength of the basement).
 
 ## Cliffs, tested 2026-12-24, late (her photos: Yosemite, Canadian Rockies). Nothing built, waits for her
 

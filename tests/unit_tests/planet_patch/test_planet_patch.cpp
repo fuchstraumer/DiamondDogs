@@ -540,6 +540,32 @@ namespace
         EXPECT_NEAR(old[2].Broken, 0.6, 1.0e-6);
     }
 
+    // The planet takes its wear off the shelf rock, the fill and the lava itself, so taking it off again removes cover that is there.
+    TEST(PlanetPatchTests, TheCoverOfACellIsNotWornTwice)
+    {
+        const std::vector<float> warm{ 0.0f, 10.0f, 10.0f, 200.0f, 0.0f, 0.0f, 0.0f, 0.0f, 25.0f };
+        const std::vector<float> cool{ 0.0f, 0.0f, 5.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+        const std::vector<float> shelf = ShelfCoverM(warm, cool);
+        EXPECT_FLOAT_EQ(shelf[1], 400.0f);
+        EXPECT_FLOAT_EQ(shelf[2], 600.0f);
+        EXPECT_FLOAT_EQ(shelf[3], 3500.0f);
+        EXPECT_FLOAT_EQ(shelf[8], 1000.0f);
+
+        const std::vector<float> desert(9u, 100.0f);
+        const std::vector<float> fill{ 0.0f, 0.0f, 0.0f, 0.0f, 2.0f, 0.0f, 0.0f, 0.0f, 2.0f };
+        const std::vector<float> lava{ 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f };
+        const std::vector<float> worn{ 0.0f, 6.0f, 0.0f, 6.0f, 1.5f, 6.0f, 6.0f, 0.05f, 6.0f };
+        const CoverLayers layers{ .ShelfM = shelf, .DesertM = desert, .FillKm = fill, .LavaKm = lava, .WornKm = worn };
+        const std::vector<float> net = CellCoverM(layers);
+        EXPECT_FLOAT_EQ(net[0], 100.0f);
+        EXPECT_FLOAT_EQ(net[1], 400.0f);
+        EXPECT_FLOAT_EQ(net[4], 2000.0f);
+        EXPECT_FLOAT_EQ(net[5], 1000.0f);
+        EXPECT_FLOAT_EQ(net[6], 0.0f);
+        EXPECT_FLOAT_EQ(net[7], 50.0f);
+        EXPECT_FLOAT_EQ(net[8], 3000.0f);
+    }
+
     TEST(PlanetPatchTests, OldFaultsHealAndBreakingCrustStaysFresh)
     {
         // age 0, 100 and 300 My; no belt on record; no belt, but the crust breaks now; three cells to fill the group

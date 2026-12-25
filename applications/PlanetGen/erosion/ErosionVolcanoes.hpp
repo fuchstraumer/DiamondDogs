@@ -28,6 +28,8 @@ namespace planet::erosion
 
     constexpr size_t k_LavaKindCount = 5u;
     constexpr uint32_t k_FirstLavaLayer = 16u;
+    // the rock layer of a cell with basin fill at its surface
+    constexpr uint32_t k_FillLayer = 32u;
 
     enum class EruptionKind : uint8_t
     {

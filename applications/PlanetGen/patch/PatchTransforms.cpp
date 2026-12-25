@@ -98,6 +98,9 @@ namespace
                                                      const geo::HealpixFacePoint& point,
                                                      uint32_t order) noexcept;
     void StoreStencil(StencilPlanes& io_planes, int32_t cell, const BilinearStencil& stencil);
+    // terrane_ids is sorted and matches patch.Strata.
+    std::vector<float> MarkedCover(const planet::patch::PatchGrid2D& patch,
+                                   std::span<const int32_t> terrane_ids);
     [[nodiscard]] std::vector<float> GaussianBlur2D(std::span<const float> src,
                                                     int32_t width,
                                                     int32_t height,
@@ -533,6 +536,14 @@ namespace planet::patch
         {
             ReadChannelFrame(archive, run_dir, "worn_km", "worn_km_frames.f32", chosenFrame, out.CellCount, 1, out.ExhumationKm);
             ReadChannelFrame(archive, run_dir, "meta_grade", "meta_grade_frames.f32", chosenFrame, out.CellCount, 1, out.BottomGrade);
+            std::vector<float> warmMy;
+            std::vector<float> coolMy;
+
+            if (ReadChannelFrame(archive, run_dir, "warm_carbonate_my", "warm_carbonate_my_frames.f32", chosenFrame, out.CellCount, 1, warmMy) &&
+                ReadChannelFrame(archive, run_dir, "cool_clastic_my", "cool_clastic_my_frames.f32", chosenFrame, out.CellCount, 1, coolMy))
+            {
+                out.ShelfCoverM = ShelfCoverM(warmMy, coolMy);
+            }
         }
         else if ((archive.has_value() && archive->FindChannel("peak_burial").has_value()) ||
             (!archive.has_value() && meta.contains("peak_burial_file") && meta["peak_burial_file"].is_string()))
@@ -1253,6 +1264,11 @@ namespace planet::patch
             patch.BottomGrade = SampleScalarField(frame.BottomGrade, stencils, fullPx, fullPx, sigmaPx);
         }
 
+        if (!frame.ShelfCoverM.empty())
+        {
+            patch.ShelfCoverM = SampleScalarField(frame.ShelfCoverM, stencils, fullPx, fullPx, sigmaPx);
+        }
+
         if (!frame.BasinFillKm.empty())
         {
             patch.BasinFillKm = SampleScalarField(frame.BasinFillKm, stencils, fullPx, fullPx, sigmaPx);
@@ -1706,6 +1722,17 @@ namespace planet::patch
         }
 
         io_patch.Folds = BuildFoldFields(directions, io_patch.FoldShortening, io_patch.SqueezePerMy, io_patch.TerraneId, io_patch.Strata);
+
+        if (!io_patch.ShelfCoverM.empty() && spec.Cover != CoverRule::TerraneMean)
+        {
+            io_patch.CoverM = MarkedCover(io_patch, ids);
+            const std::vector<float> none(cellCount, 0.0f);
+            io_patch.CoverFillM = PartM(io_patch.BasinFillKm.empty() ? none : io_patch.BasinFillKm);
+            io_patch.CoverLavaM = PartM(io_patch.LipKm.empty() ? none : io_patch.LipKm);
+            return;
+        }
+
+        // the bits of old patches depend on this loop
         io_patch.CoverM.resize(cellCount);
         int32_t lastId = ids.empty() ? 0 : ids.front();
         size_t slot = 0u;
@@ -1832,6 +1859,43 @@ namespace planet::patch
 
 namespace
 {
+    std::vector<float> MarkedCover(const planet::patch::PatchGrid2D& patch,
+                                   std::span<const int32_t> terrane_ids)
+    {
+        const size_t cellCount = patch.TerraneId.size();
+        const std::vector<float> none(cellCount, 0.0f);
+        std::vector<float> desertM(cellCount);
+        int32_t lastId = -1;
+        float lastDesertM = 0.0f;
+
+        // scalar, exception (b): a search for each new id, and most cells skip it
+        for (size_t i = 0u; i < cellCount; ++i)
+        {
+            const int32_t id = static_cast<int32_t>(patch.TerraneId[i]);
+
+            if (id != lastId)
+            {
+                const auto place = std::ranges::lower_bound(terrane_ids, id);
+                const planet::patch::TerraneStack& stack = patch.Strata[static_cast<size_t>(place - terrane_ids.begin())];
+                lastId = id;
+                lastDesertM = static_cast<float>(planet::patch::DesertCoverM(stack.Facts.Past));
+            }
+
+            desertM[i] = lastDesertM;
+        }
+
+        const planet::patch::CoverLayers layers
+        {
+            .ShelfM = patch.ShelfCoverM,
+            .DesertM = desertM,
+            .FillKm = patch.BasinFillKm.empty() ? none : patch.BasinFillKm,
+            .LavaKm = patch.LipKm.empty() ? none : patch.LipKm,
+            .WornKm = patch.ExhumationKm.empty() ? none : patch.ExhumationKm,
+        };
+
+        return planet::patch::CellCoverM(layers);
+    }
+
     double FamilyFoldSusceptibility(std::string_view name) noexcept
     {
         if (name == "sandstone" || name == "shale_slate")

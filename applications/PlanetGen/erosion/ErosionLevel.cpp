@@ -765,6 +765,12 @@ namespace planet::erosion
             maxDiffusivity = std::max(maxDiffusivity, (1.0 + options.FrostDiffBoost) * options.BaseDiffusivity * rockD);
         }
 
+        if (!patch.CoverFillM.empty())
+        {
+            const double fillD = static_cast<double>(FillRockProps(options.RockContrast)[1]);
+            maxDiffusivity = std::max(maxDiffusivity, (1.0 + options.FrostDiffBoost) * options.BaseDiffusivity * fillD);
+        }
+
         // Roering creep is stiff near S_c: the explicit limit follows the flux Jacobian dq/dS = D (1 + r^2) / (1 - r^2)^2,
         // not D / (1 - r^2). The shader caps r = S / S_c at 0.95 (k_RoeringMaxR), so the bound uses r = 0.95 (x 200).
         constexpr double k_RoeringMaxR = 0.95;
@@ -983,6 +989,7 @@ namespace planet::erosion
             .GradedRock = GradedRockProps(options.RockContrast),
             .BasementGrade = patch.BottomGrade.empty() ? 0.0f : static_cast<float>(options.BasementGrade),
             .SoilRateMYr = static_cast<float>(0.001 * options.SoilRateMmYr),
+            .FillRock = patch.CoverFillM.empty() ? std::array<float, 4>{ 0.0f, 0.0f, 0.0f, 0.0f } : FillRockProps(options.RockContrast),
         };
 
         if (options.PerturbM > 0.0 &&
@@ -1056,14 +1063,25 @@ namespace planet::erosion
             rockStructure[i] = { patch.BandNoise[i], patch.FaultM[i], patch.LayerLiftM[i], patch.FaultFresh.empty() ? 1.0f : patch.FaultFresh[i] };
         }
 
-        std::vector<std::array<float, 2>> rockDepth(static_cast<size_t>(cellCount), std::array<float, 2>{ 0.0f, 0.0f });
+        std::vector<std::array<float, 4>> rockDepth(static_cast<size_t>(cellCount), std::array<float, 4>{ 0.0f, 0.0f, 0.0f, 0.0f });
 
         if (!patch.BottomGrade.empty())
         {
             // SIMD exception (c): two numbers per cell, only packed
             for (size_t i = 0u; i < rockDepth.size(); ++i)
             {
-                rockDepth[i] = { patch.WornKm[i], patch.BottomGrade[i] };
+                rockDepth[i][0] = patch.WornKm[i];
+                rockDepth[i][1] = patch.BottomGrade[i];
+            }
+        }
+
+        if (!patch.CoverFillM.empty())
+        {
+            // SIMD exception (c): two numbers per cell, only packed
+            for (size_t i = 0u; i < rockDepth.size(); ++i)
+            {
+                rockDepth[i][2] = patch.CoverFillM[i];
+                rockDepth[i][3] = patch.CoverFillM[i] + patch.CoverLavaM[i];
             }
         }
 

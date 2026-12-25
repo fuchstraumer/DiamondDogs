@@ -77,6 +77,8 @@ namespace planet::patch
         std::vector<float> PeakDamage;
         // the metamorphic grade at the bottom of the crust, 0 to 3; only with worn_km
         std::vector<float> BottomGrade;
+        // the shelf rock that is left, in metres; only with worn_km
+        std::vector<float> ShelfCoverM;
         // the damage of today (how far the crust stretched, ln beta), which heals, and the time of the last mountain building (below 0 = none on record)
         std::vector<float> DamageNow;
         std::vector<float> LastOrogenyMy;
@@ -104,6 +106,8 @@ namespace planet::patch
         double SeamSoftness{ 1.0 };
         // an old fault or seam loses half of the softness that can heal in this time (0 = off, nothing heals)
         double FaultHealMy{ 100.0 };
+        // a run without worn_km always has the mean of the terrane
+        CoverRule Cover{ CoverRule::NetOfWear };
     };
 
     struct ConnectedOceanStats
@@ -152,6 +156,8 @@ namespace planet::patch
         std::vector<float> ExhumationKm;
         // the metamorphic grade at the bottom of the crust, 0 to 3; empty when the run has no worn_km
         std::vector<float> BottomGrade;
+        // empty when the run has no worn_km
+        std::vector<float> ShelfCoverM;
         std::vector<float> BasinFillKm;
         std::vector<float> VolcKm;
         std::vector<float> VolcGrowthKmMy;
@@ -161,6 +167,9 @@ namespace planet::patch
         std::vector<float> FaultFresh;
         // the layered cover on the basement at the start, in metres
         std::vector<float> CoverM;
+        // the parts of the cover from the top: basin fill, then lava, in metres; only with CoverRule::NetOfWear
+        std::vector<float> CoverFillM;
+        std::vector<float> CoverLavaM;
 
         // Sampled rock family weights (Width * Height * RockFamilyCount)
         int32_t RockFamilyCount{ 0 };

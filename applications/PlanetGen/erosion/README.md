@@ -450,6 +450,16 @@ stood still, and a range that had lost 13 km of rock still showed the same sands
   Above 1.8 single granite peaks of the 5 km level pass 14 km. `--fault-softness` scales the old faults (default 1).
 - Outputs `rock_rise_m.npy`, `cover_m.npy`, `rock_layer.npy`, `rock_family.npy`, `strata_index.npy`. Tests T31, T32. The rock pass reads `WearH` as it was at the start of the step (`BindFrameStart`): the rivers write it later.
 
+## The cover knows its rock (`cover_fill_m.npy`, `cover_lava_m.npy`, 2026-12-24)
+
+The cover has three parts, from the top: basin fill, flood basalt, and the layers of the terrane. The planet wears them off in this order. Without the two files the layers of the terrane are all of the
+cover, and at the place `old` 1.9 km of basalt wore like shale.
+
+- The shader compares the rock that is gone since the start (`WearH`) with the bottom of each part (`FillAndLavaShare`). A cell on a slope sees more than one part, so it takes a share of each.
+- **Basalt** is the lava rock of the volcanoes. **Basin fill** is the middle of sandstone and shale in the rock table (K multiplier 1.2): our choice, no source.
+- `rock_layer.npy`: 18 = basalt, 32 = basin fill. `rock_family.npy` calls the fill sandstone.
+- Test T39. A patch without the files keeps its bits.
+
 ## Basement rock by depth (`--basement-grade`, 2026-12-24)
 
 Rock from deeper crust is harder. Where enough rock is gone, slate, then gneiss, then granulite come to the surface (`GradedRockProps` in `Core.slang`, table in `ErosionRocks.cpp`).

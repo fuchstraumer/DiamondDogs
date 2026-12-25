@@ -94,6 +94,11 @@ namespace planet::erosion
 
     uint32_t SurfaceFamily(const geo::StrataGpuModel& model, uint32_t rock_layer) noexcept
     {
+        if (rock_layer == k_FillLayer)
+        {
+            return static_cast<uint32_t>(geo::RockFamily::Sandstone);
+        }
+
         if (rock_layer >= k_FirstLavaLayer)
         {
             const bool isBasalt = (rock_layer - k_FirstLavaLayer) == static_cast<uint32_t>(LavaKind::Basalt);

@@ -55,6 +55,11 @@ namespace planet::erosion
         };
     }
 
+    std::array<float, 4> FillRockProps(double rock_contrast) noexcept
+    {
+        return RockProps(RockStrength{ 1.20, 1.275, 36.5, 32.0 }, rock_contrast);
+    }
+
     std::array<std::array<float, 4>, k_GradedRockCount> GradedRockProps(double rock_contrast) noexcept
     {
         // Slate and gneiss are inside the ranges of Zondervan et al. 2020. Granulite has no source: it is our estimate, near granite.

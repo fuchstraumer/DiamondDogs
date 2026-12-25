@@ -89,6 +89,8 @@ struct ErosionUniforms
     float SoilRateMYr;
     float Pad1;
     float Pad2;
+    // the same four numbers for basin fill; 0 = the patch does not say what its cover is made of
+    float4 FillRock;
 };
 
 // Per-step rates in the lateral and till rules were tuned at this step length; they scale with DtYr / k_RefDtYr.
@@ -111,8 +113,9 @@ StructuredBuffer<float4> RockStructureIn;
 StructuredBuffer<float> CoverThicknessIn;
 
 // Rock that the planet wore off before the first level (km), and the metamorphic grade at the bottom of the crust (0 to 3).
+// Then how deep the basin fill and the old lava under it reached at that time (m).
 [ls_resource_tags("SameAs:RockDepth")]
-StructuredBuffer<float2> RockDepthIn;
+StructuredBuffer<float4> RockDepthIn;
 
 [ls_resource_tags("SameAs:UpliftRate")]
 StructuredBuffer<float> UpliftRateIn;

@@ -405,6 +405,8 @@ namespace planet::erosion
             (coarse_patch.FaultFresh.empty() || upsample(coarse_patch.FaultFresh, 0.0f, true, false, fine.FaultFresh)) &&
             (coarse_patch.WornKm.empty() || upsample(coarse_patch.WornKm, 0.0f, true, false, fine.WornKm)) &&
             (coarse_patch.BottomGrade.empty() || upsample(coarse_patch.BottomGrade, 0.0f, true, false, fine.BottomGrade)) &&
+            (coarse_patch.CoverFillM.empty() || upsample(coarse_patch.CoverFillM, 0.0f, true, false, fine.CoverFillM)) &&
+            (coarse_patch.CoverLavaM.empty() || upsample(coarse_patch.CoverLavaM, 0.0f, true, false, fine.CoverLavaM)) &&
             upsample(coarse_patch.LayerLiftM, 0.0f, false, true, fine.LayerLiftM) &&
             upsample(coarse_start.IceH, 0.0f, true, false, fine.InitialIce) &&
             upsample(coarse_patch.UpliftRate, 0.0f, false, false, fine.UpliftRate) &&

@@ -255,6 +255,14 @@ namespace planet::erosion
             return false;
         }
 
+        const bool hasParts = std::filesystem::exists(patch_dir / "cover_fill_m.npy") && std::filesystem::exists(patch_dir / "cover_lava_m.npy");
+
+        if (hasParts && (!loadOptionalField("cover_fill_m.npy", 0.0f, out_patch.CoverFillM) ||
+                         !loadOptionalField("cover_lava_m.npy", 0.0f, out_patch.CoverLavaM)))
+        {
+            return false;
+        }
+
         out_patch.CoarseRefH.resize(cellCount, 0.0f);
 
         const math::FloatVector8 half = math::FloatVector8::Replicate(0.5f);
@@ -558,6 +566,7 @@ namespace planet::erosion
                         int32_t diffuse_substeps)
     {
         const std::array<std::array<float, 4>, k_LavaKindCount> lavaRock = LavaRockProps(options.RockContrast);
+        const std::array<float, 4> fillRock = FillRockProps(options.RockContrast);
         const float seaStart = static_cast<float>(options.SeaLevelOffsetM);
         const double seaTempC = options.HasTempOverride ? options.SeaLevelTempC : patch.SeaLevelTempC;
         const double elaM = (seaTempC / (options.World.LapseRateKPerKm / 1000.0)) + options.SeaLevelOffsetM;
@@ -624,7 +633,12 @@ namespace planet::erosion
                     const geo::StrataGpuModel& model = patch.StrataModels[patch.StrataIndex[i]];
                     ++familyCounts[SurfaceFamily(model, rock_layer[i])];
 
-                    if (rock_layer[i] >= k_FirstLavaLayer)
+                    if (rock_layer[i] == k_FillLayer)
+                    {
+                        kLayer = static_cast<double>(fillRock[0]);
+                        dLayer = static_cast<double>(fillRock[1]);
+                    }
+                    else if (rock_layer[i] >= k_FirstLavaLayer)
                     {
                         const std::array<float, 4>& lava = lavaRock[rock_layer[i] - k_FirstLavaLayer];
                         kLayer = static_cast<double>(lava[0]);

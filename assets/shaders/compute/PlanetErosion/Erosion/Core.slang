@@ -93,6 +93,9 @@ static const float k_FaultHalfWidthM = 700.0;
 static const uint k_BedSalt = 0x51A7u;
 // The rock layer of a cell with lava at its surface is this plus the kind of lava.
 static const uint k_FirstLavaLayer = 16u;
+// The rock layer of a cell with basin fill at its surface.
+static const uint k_FillLayer = 32u;
+static const uint k_LavaBasalt = 2u;
 
 internal float4 RockRecordProps(StrataLayerRecord rec)
 {
@@ -234,6 +237,19 @@ internal float4 GradedRockProps(StrataLayerRecord rec, float grade)
     return BlendRock(plain, graded, Uniforms.BasementGrade);
 }
 
+// How much of the cover that a cell shows is basin fill (x) and old lava (y). The rest is the layers of the terrane.
+// bottom_m: how deep the fill and the lava under it reached at the start. gone_m: the rock that is gone since then.
+internal float2 FillAndLavaShare(float2 bottom_m, float cover_m, float gone_m, float footprint_half_m)
+{
+    // the jitter of the contacts must not lift the view over the ground, where there is no rock
+    const float at = max(gone_m, 0.0);
+    const float top = max(at - footprint_half_m, 0.0);
+    const float bottom = min(at + footprint_half_m, cover_m);
+    const float fill = max(min(bottom_m.x, bottom) - top, 0.0);
+    const float lava = max(min(bottom_m.y, bottom) - max(bottom_m.x, top), 0.0);
+    return saturate(float2(fill, lava) / max(bottom - top, 1.0));
+}
+
 // Evaluates shared 3D stratigraphy s(p) via ddStrata and computes per-cell effective K, diffusivity,
 // dip-slope-capped talus tangent, and scree tangent.
 [shader("compute")]
@@ -325,10 +341,18 @@ void ErosionStrataCS(uint3 tid : SV_DispatchThreadID)
             const float bands = BandShare(model, structure.x, bandStep);
             const uint basement = min(model.Counts.y, 8u);
 
+            if (Uniforms.FillRock.x > 0.0)
+            {
+                const float2 share = FillAndLavaShare(RockDepthIn[idx].zw, cover, WearHIn[idx] - lava.z - depthJitterM, footprintHalfM);
+                props = (props * (1.0 - share.x - share.y)) + (Uniforms.FillRock * share.x) + (Uniforms.LavaRock[k_LavaBasalt] * share.y);
+                layerIdx = (share.y > 0.5) ? (k_FirstLavaLayer + k_LavaBasalt) : layerIdx;
+                layerIdx = (share.x > 0.5) ? k_FillLayer : layerIdx;
+            }
+
             // Two whole paths: one shared formula rounds differently on the GPU, and old patches must keep their bits.
             if (Uniforms.BasementGrade > 0.0)
             {
-                const float2 rockDepth = RockDepthIn[idx];
+                const float2 rockDepth = RockDepthIn[idx].xy;
                 const float wornKm = rockDepth.x + (0.001 * max(WearHIn[idx] - lava.z, 0.0));
                 const float grade = GradeAtSurface(wornKm, rockDepth.y);
                 const float4 mainProps = GradedRockProps(model.Layers[basement], grade);

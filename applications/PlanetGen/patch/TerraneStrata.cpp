@@ -548,6 +548,71 @@ namespace planet::patch
 
         return fresh;
     }
+
+    double DesertCoverM(const TerranePast& past) noexcept
+    {
+        return std::min(k_DesertMPerMy * past.DesertMy, k_MostDepositedM);
+    }
+
+    std::vector<float> ShelfCoverM(std::span<const float> warm_carbonate_my, std::span<const float> cool_clastic_my)
+    {
+        const size_t cellCount = warm_carbonate_my.size();
+        std::vector<float> shelfM(cellCount);
+        const math::FloatVector8 metresPerMy = math::FloatVector8::Replicate(static_cast<float>(k_ShelfMPerMy));
+        const math::FloatVector8 mostM = math::FloatVector8::Replicate(static_cast<float>(k_MostDepositedM));
+
+        // the last group overlaps the one before it; a planet has more than 8 cells
+        for (size_t next = 0u; next < cellCount; next += 8u)
+        {
+            const size_t i = std::min(next, cellCount - 8u);
+            const math::FloatVector8 warm = math::FloatVector8::Load(warm_carbonate_my.data() + i);
+            const math::FloatVector8 cool = math::FloatVector8::Load(cool_clastic_my.data() + i);
+            ((warm + cool) * metresPerMy).Min(mostM).Store(shelfM.data() + i);
+        }
+
+        return shelfM;
+    }
+
+    std::vector<float> PartM(std::span<const float> part_km)
+    {
+        const size_t cellCount = part_km.size();
+        std::vector<float> partM(cellCount);
+        const math::FloatVector8 zero = math::FloatVector8::Zero();
+        const math::FloatVector8 metresPerKm = math::FloatVector8::Replicate(1000.0f);
+
+        // the last group overlaps the one before it; a patch has more than 8 cells
+        for (size_t next = 0u; next < cellCount; next += 8u)
+        {
+            const size_t i = std::min(next, cellCount - 8u);
+            (math::FloatVector8::Load(part_km.data() + i) * metresPerKm).Max(zero).Store(partM.data() + i);
+        }
+
+        return partM;
+    }
+
+    std::vector<float> CellCoverM(const CoverLayers& layers)
+    {
+        const size_t cellCount = layers.ShelfM.size();
+        std::vector<float> coverM(cellCount);
+        const math::FloatVector8 zero = math::FloatVector8::Zero();
+        const math::FloatVector8 metresPerKm = math::FloatVector8::Replicate(1000.0f);
+
+        // the last group overlaps the one before it; a patch has more than 8 cells
+        for (size_t next = 0u; next < cellCount; next += 8u)
+        {
+            const size_t i = std::min(next, cellCount - 8u);
+            const math::FloatVector8 shelf = math::FloatVector8::Load(layers.ShelfM.data() + i);
+            const math::FloatVector8 desert = math::FloatVector8::Load(layers.DesertM.data() + i);
+            const math::FloatVector8 fill = math::FloatVector8::Load(layers.FillKm.data() + i);
+            const math::FloatVector8 lava = math::FloatVector8::Load(layers.LavaKm.data() + i);
+            const math::FloatVector8 fillAndLava = (fill + lava) * metresPerKm;
+            const math::FloatVector8 worn = math::FloatVector8::Load(layers.WornKm.data() + i) * metresPerKm;
+            const math::FloatVector8 cover = shelf + fillAndLava + (desert - worn).Max(zero);
+            cover.Max(zero).Store(coverM.data() + i);
+        }
+
+        return coverM;
+    }
 }
 
 namespace
