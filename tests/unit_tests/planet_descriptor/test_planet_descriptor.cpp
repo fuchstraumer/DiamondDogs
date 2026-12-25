@@ -99,6 +99,7 @@ namespace
         EXPECT_EQ(earth.MantleDensityKgPerM3, 3300.0);
         EXPECT_EQ(earth.CrustBuoyancy, 1.0 - (2800.0 / 3300.0));
         EXPECT_EQ(earth.WaterEarthOceans, 1.0);
+        EXPECT_EQ(earth.SeaWaterDensityKgPerM3, 1025.0);
         EXPECT_EQ(earth.SeaFreezingC, -1.8);
         EXPECT_EQ(earth.WarmSeaDepthM, 75.0);
         EXPECT_EQ(earth.SurfacePressurePa, 101325.0);
@@ -156,6 +157,18 @@ namespace
         EXPECT_EQ(world.RotationSeconds, 10.0 * 86400.0);
         EXPECT_NEAR(world.SpinRateRadPerS, 7.292115e-6, 0.03e-6);
         EXPECT_EQ(moon.RotationSeconds, 5.0 * 86400.0);
+    }
+
+    // Charette and Smith (2010) measured 1.335e9 km3 of sea on Earth
+    TEST(PlanetConstantsTests, WaterVolumeFollowsMassAndSalt)
+    {
+        const planet::PlanetConstants earth = planet::MakePlanetConstants(planet::PlanetDescriptor{});
+        const planet::PlanetConstants dry = ConstantsOf(R"("Water": { "Water": { "value": 0, "units": "kg" } })");
+        const planet::PlanetConstants fresh = ConstantsOf(R"("Water": { "Salinity": 0 })");
+
+        EXPECT_NEAR(earth.WaterVolumeKm3, 1.335e9, 0.04e9);
+        EXPECT_EQ(dry.WaterVolumeKm3, 0.0);
+        EXPECT_NEAR(fresh.WaterVolumeKm3, 1.4e9, 1.0);
     }
 
     TEST(PlanetConstantsTests, SaltLowersTheFreezingPoint)

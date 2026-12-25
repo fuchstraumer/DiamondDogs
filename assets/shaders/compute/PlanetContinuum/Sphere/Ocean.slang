@@ -75,7 +75,7 @@ void OceanStepCS(uint3 tid : SV_DispatchThreadID)
         const float initDist = hasOceanNb ? (0.5f * minOceanDist) : k_ArcNoDistKm;
         float localPeakKm = 0.0f;
 
-        if (Uniforms.ArcBandWidthKm > 0.0f && hasOceanNb)
+        if (hasOceanNb)
         {
             // Design choice for arc-distance variety (not an empirical Earth law; Jarrard 1986 and Cruciani et al.
             // 2005 find no global dip-vs-age correlation on Earth). Anchored at ArcSlabDipDeg at 70 My: young slabs
@@ -214,28 +214,6 @@ void ArcPropagateCS(uint3 tid : SV_DispatchThreadID)
     if (ThicknessIn[idx] <= k_OceanMarginKm)
     {
         ArcOut[idx] = float4(0.0f, k_ArcNoDistKm, 0.0f, 0.0f);
-        return;
-    }
-
-    if (Uniforms.ArcBandWidthKm <= 0.0f)
-    {
-        const uint4 nbrs = CellNbrsIn[idx];
-        float sum = ArcIn[idx].x;
-        float wSum = 1.0f;
-
-        [unroll]
-        for (uint k = 0u; k < 4u; ++k)
-        {
-            const uint nb = nbrs[k];
-
-            if (ThicknessIn[nb] > k_OceanMarginKm)
-            {
-                sum += 0.85f * ArcIn[nb].x;
-                wSum += 0.85f;
-            }
-        }
-
-        ArcOut[idx] = float4(sum / wSum, 0.0f, 0.0f, 0.0f);
         return;
     }
 

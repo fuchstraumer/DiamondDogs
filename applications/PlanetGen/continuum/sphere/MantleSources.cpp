@@ -2,11 +2,16 @@
 #include "SphereConstants.hpp"
 #include "SphereMesh.hpp"
 #include "SphereNoise.hpp"
+#include "SphereTypes.hpp"
 #include "math/MathDouble.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <numbers>
+#include <span>
+#include <vector>
 
 namespace continuum::sphere
 {
@@ -17,6 +22,9 @@ using math::DoubleVector3x4;
 
 namespace
 {
+    // Four points in memory: x, y and z of each. Only the registers of a function hold a DoubleVector3x4.
+    using StoredPoints = std::array<math::Double4, 3>;
+
     // The sample points of one mantle source: First rotated about Axis by k * StepRad, k < Count.
     struct MantleArc
     {
@@ -43,16 +51,18 @@ namespace
     // The sources that are on at each breakpoint of the drive: the terms of time t end at TermEnds[t]
     struct DriveSchedule
     {
-        std::vector<DoubleVector> Blends;
+        std::vector<math::Double4> Blends;
         std::vector<size_t> TermEnds;
         std::vector<size_t> TermSlots;
-        std::vector<DoubleVector> TermEnvelopes;
+        std::vector<math::Double4> TermEnvelopes;
     };
 
     MantleArc MakeMantleArc(const MantleSourceSpec& spec, double planet_radius_km) noexcept;
-    std::vector<DoubleVector3x4> MakeArcPoints(const MantleArc& arc);
+    DoubleVector3x4 LoadPoints(const StoredPoints& points) noexcept;
+    StoredPoints StorePoints(const DoubleVector3x4& points) noexcept;
+    std::vector<Double3> MakeArcPoints(const MantleArc& arc);
     MantleBasis EvaluateMantleBasis(const DoubleVector3x4& dirs,
-                                    std::span<const DoubleVector3x4> arc_points,
+                                    std::span<const Double3> arc_points,
                                     DoubleVector eps) noexcept;
     ProfilePeak FindProfilePeak(const MantleArc& arc);
     DriveSchedule MakeDriveSchedule(const SphereSceneData& scene,
@@ -218,15 +228,15 @@ double EvaluatePeakDrive(const SphereMeshData& mesh, const SphereSceneData& scen
     const size_t stride = size_t{ 1 } << (2u * (mesh.Order - sampleOrder));
     // 12 * 4^order samples: always whole groups of four, so there is no tail
     const size_t blockCount = mesh.CellDirs.size() / stride / 4u;
-    std::vector<DoubleVector3x4> dirs(blockCount);
-    std::vector<DoubleVector3x4> driveA(blockCount);
-    std::vector<DoubleVector3x4> driveStep(blockCount);
+    std::vector<StoredPoints> dirs(blockCount);
+    std::vector<StoredPoints> driveA(blockCount);
+    std::vector<StoredPoints> driveStep(blockCount);
 
     for (size_t block = 0; block < blockCount; ++block)
     {
-        std::array<math::Double4, 3> dir;
-        std::array<math::Double4, 3> from;
-        std::array<math::Double4, 3> step;
+        StoredPoints& dir = dirs[block];
+        StoredPoints& from = driveA[block];
+        StoredPoints& step = driveStep[block];
 
         for (size_t lane = 0; lane < 4u; ++lane)
         {
@@ -239,14 +249,6 @@ double EvaluatePeakDrive(const SphereMeshData& mesh, const SphereSceneData& scen
                 step[axis][lane] = scene.DriveB[(i * 4u) + axis] - scene.DriveA[(i * 4u) + axis];
             }
         }
-
-        const auto load = [](const std::array<math::Double4, 3>& soa) noexcept -> DoubleVector3x4
-        {
-            return { DoubleVector::Load(soa[0]), DoubleVector::Load(soa[1]), DoubleVector::Load(soa[2]) };
-        };
-        dirs[block] = load(dir);
-        driveA[block] = load(from);
-        driveStep[block] = load(step);
     }
 
     std::vector<size_t> drivingSources;
@@ -262,7 +264,7 @@ double EvaluatePeakDrive(const SphereMeshData& mesh, const SphereSceneData& scen
     }
 
     const size_t drivingCount = drivingSources.size();
-    std::vector<DoubleVector3x4> flow(blockCount * drivingCount);
+    std::vector<StoredPoints> flow(blockCount * drivingCount);
 
     for (size_t slot = 0; slot < drivingCount; ++slot)
     {
@@ -270,12 +272,13 @@ double EvaluatePeakDrive(const SphereMeshData& mesh, const SphereSceneData& scen
         const double upScale = scene.MantleSourceRecords[base + 9u];
         const double swirlScale = scene.MantleSourceRecords[base + 10u];
         const MantleArc arc = MakeMantleArc(scene.MantleSources[drivingSources[slot]], mesh.RadiusKm);
-        const std::vector<DoubleVector3x4> arcPoints = MakeArcPoints(arc);
+        const std::vector<Double3> arcPoints = MakeArcPoints(arc);
 
         for (size_t block = 0; block < blockCount; ++block)
         {
-            const MantleBasis basis = EvaluateMantleBasis(dirs[block], arcPoints, DoubleVector{ arc.Eps });
-            flow[(block * drivingCount) + slot] = basis.Toward * -upScale + basis.Around * swirlScale;
+            const MantleBasis basis = EvaluateMantleBasis(LoadPoints(dirs[block]), arcPoints, DoubleVector{ arc.Eps });
+            const DoubleVector3x4 scaled = basis.Toward * -upScale + basis.Around * swirlScale;
+            flow[(block * drivingCount) + slot] = StorePoints(scaled);
         }
     }
 
@@ -285,17 +288,21 @@ double EvaluatePeakDrive(const SphereMeshData& mesh, const SphereSceneData& scen
     // Blocks outside, times inside: the flow of one block stays in the L1 cache
     for (size_t block = 0; block < blockCount; ++block)
     {
-        const DoubleVector3x4 r = dirs[block];
+        const DoubleVector3x4 r = LoadPoints(dirs[block]);
+        const DoubleVector3x4 from = LoadPoints(driveA[block]);
+        const DoubleVector3x4 step = LoadPoints(driveStep[block]);
         size_t term = 0;
 
         for (size_t time = 0; time < schedule.Blends.size(); ++time)
         {
-            DoubleVector3x4 v = driveStep[block].MultiplyAdd(schedule.Blends[time], driveA[block]);
+            const math::DoubleVector blend = math::ToDoubleVector(schedule.Blends[time]);
+            DoubleVector3x4 v = step.MultiplyAdd(blend, from);
 
             for (; term < schedule.TermEnds[time]; ++term)
             {
-                v = v +
-                    flow[(block * drivingCount) + schedule.TermSlots[term]] * schedule.TermEnvelopes[term];
+                const math::DoubleVector envelope = math::ToDoubleVector(schedule.TermEnvelopes[term]);
+                const StoredPoints& termFlow = flow[(block * drivingCount) + schedule.TermSlots[term]];
+                v = v + LoadPoints(termFlow) * envelope;
             }
 
             peak = Length3x4(v - r * Dot3x4(v, r)).Max(peak);
@@ -335,30 +342,44 @@ namespace
         return arc;
     }
 
-    std::vector<DoubleVector3x4> MakeArcPoints(const MantleArc& arc)
+    DoubleVector3x4 LoadPoints(const StoredPoints& points) noexcept
+    {
+        return { DoubleVector::Load(points[0]), DoubleVector::Load(points[1]), DoubleVector::Load(points[2]) };
+    }
+
+    StoredPoints StorePoints(const DoubleVector3x4& points) noexcept
+    {
+        StoredPoints stored;
+        points.x.Store(stored[0]);
+        points.y.Store(stored[1]);
+        points.z.Store(stored[2]);
+        return stored;
+    }
+
+    std::vector<Double3> MakeArcPoints(const MantleArc& arc)
     {
         const Double3 ahead = arc.Axis.Cross(arc.First);
-        std::vector<DoubleVector3x4> points(static_cast<size_t>(arc.Count));
+        std::vector<Double3> points(static_cast<size_t>(arc.Count));
 
         for (size_t k = 0; k < points.size(); ++k)
         {
-            const Double3 p = PointOnArc(arc.First, ahead, arc.StepRad * static_cast<double>(k));
-            points[k] = { DoubleVector{ p.x }, DoubleVector{ p.y }, DoubleVector{ p.z } };
+            points[k] = PointOnArc(arc.First, ahead, arc.StepRad * static_cast<double>(k));
         }
 
         return points;
     }
 
     MantleBasis EvaluateMantleBasis(const DoubleVector3x4& dirs,
-                                    std::span<const DoubleVector3x4> arc_points,
+                                    std::span<const Double3> arc_points,
                                     DoubleVector eps) noexcept
     {
         const DoubleVector one{ 1.0 };
         DoubleVector3x4 toward{ DoubleVector::Zero(), DoubleVector::Zero(), DoubleVector::Zero() };
         DoubleVector3x4 around = toward;
 
-        for (const DoubleVector3x4& p : arc_points)
+        for (const Double3& point : arc_points)
         {
+            const DoubleVector3x4 p = DoubleVector3x4::Replicate(point);
             const DoubleVector cosGamma = Dot3x4(dirs, p);
             const DoubleVector invDenom = one / (one - cosGamma + eps);
             toward = toward + (p + dirs * -cosGamma) * invDenom;
@@ -377,7 +398,7 @@ namespace
         const Double3 reference =
             (std::abs(mid.z) < 0.5) ? Double3{ 0.0, 0.0, 1.0 } : Double3{ 1.0, 0.0, 0.0 };
         const Double3 normal = (arc.Count > 1) ? arc.Axis : NormalizedOrPole(mid.Cross(reference));
-        const std::vector<DoubleVector3x4> arcPoints = MakeArcPoints(arc);
+        const std::vector<Double3> arcPoints = MakeArcPoints(arc);
         DoubleVector toward = DoubleVector::Zero();
         DoubleVector around = DoubleVector::Zero();
 
@@ -385,7 +406,7 @@ namespace
         for (int32_t next = 1; next < k_MantleProfileSamples; next += 4)
         {
             const int32_t first = std::min(next, k_MantleProfileSamples - 4);
-            std::array<math::Double4, 3> dir;
+            StoredPoints dir;
 
             for (int32_t lane = 0; lane < 4; ++lane)
             {
@@ -399,11 +420,7 @@ namespace
                 }
             }
 
-            const DoubleVector3x4 dirs
-            {
-                DoubleVector::Load(dir[0]), DoubleVector::Load(dir[1]), DoubleVector::Load(dir[2])
-            };
-            const MantleBasis basis = EvaluateMantleBasis(dirs, arcPoints, DoubleVector{ arc.Eps });
+            const MantleBasis basis = EvaluateMantleBasis(LoadPoints(dir), arcPoints, DoubleVector{ arc.Eps });
             toward = Length3x4(basis.Toward).Max(toward);
             around = Length3x4(basis.Around).Max(around);
         }

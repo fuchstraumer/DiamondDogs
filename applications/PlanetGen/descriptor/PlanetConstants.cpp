@@ -18,9 +18,12 @@ namespace
     constexpr double k_EarthLapseRateKPerKm = 6.5;
     constexpr double k_EarthSalinity = 0.035;
     constexpr double k_EarthSeaFreezingC = -1.8;
+    constexpr double k_FreshWaterDensity = 1000.0;
+    constexpr double k_EarthSeaSaltDensity = 25.0;
 
     constexpr double k_PascalPerBar = 100000.0;
     constexpr double k_MeterPerKilometer = 1000.0;
+    constexpr double k_CubicMeterPerCubicKilometer = 1.0e9;
     constexpr double k_SecondsPerMillionYears = k_SecondsPerYear * 1.0e6;
 }
 
@@ -45,6 +48,7 @@ PlanetConstants MakePlanetConstants(const PlanetDescriptor& descriptor) noexcept
     const double crustDensity = InBaseUnit(crust.CrustDensity);
     const double mantleDensity = InBaseUnit(crust.MantleDensity);
 
+    const double seaWaterDensity = k_FreshWaterDensity + (k_EarthSeaSaltDensity * (water.Salinity / k_EarthSalinity));
     const double pressurePa = InBaseUnit(water.SurfacePressure);
     const double airMolarMass = InBaseUnit(water.AirMolarMass);
     const double airMassInEarths = airMolarMass / k_EarthAirMolarMass;
@@ -72,6 +76,8 @@ PlanetConstants MakePlanetConstants(const PlanetDescriptor& descriptor) noexcept
         .MantleDensityKgPerM3 = mantleDensity,
         .CrustBuoyancy = 1.0 - (crustDensity / mantleDensity),
         .WaterEarthOceans = InBaseUnit(water.Water) / k_EarthOceanKg,
+        .SeaWaterDensityKgPerM3 = seaWaterDensity,
+        .WaterVolumeKm3 = InBaseUnit(water.Water) / seaWaterDensity / k_CubicMeterPerCubicKilometer,
         .SeaFreezingC = k_EarthSeaFreezingC * (water.Salinity / k_EarthSalinity),
         .WarmSeaDepthM = InBaseUnit(water.WarmSeaDepth),
         .SurfacePressurePa = pressurePa,

@@ -46,9 +46,9 @@ namespace continuum::sphere
 
             graph.Import(loom::BufferImportDeclaration{ .Key = OceanStateKey, .ByteSize = sizes.CellF2 });
 
-            const auto f4SizedKeys = std::array<BufferKey, 7>
+            const auto f4SizedKeys = std::array<BufferKey, 6>
             {
-                CellPosKey, CellNbrWKey, DriveAKey, DriveBKey, DriveKey, VelKey, PtDvKey
+                CellPosKey, CellNbrWKey, DriveAKey, DriveBKey, DriveKey, VelKey
             };
             DeclareSameSizedPersistentBuffers(graph, f4SizedKeys, sizes.CellF4);
 
@@ -61,7 +61,6 @@ namespace continuum::sphere
             graph.Import(loom::BufferImportDeclaration{ .Key = SeaStateKey, .ByteSize = static_cast<int64_t>(sizeof(float)) * 4 });
             graph.Import(loom::BufferImportDeclaration{ .Key = ArcBudgetKey, .ByteSize = static_cast<int64_t>(sizeof(float)) * 16 });
             graph.Import(loom::BufferImportDeclaration{ .Key = MantleSourcesKey, .ByteSize = cfg.MantleSourceBytes });
-            graph.Import(loom::BufferImportDeclaration{ .Key = NormResultKey, .ByteSize = static_cast<int64_t>(sizeof(float)) });
 
             if (cfg.MarkerTileCount > 0)
             {
@@ -80,7 +79,7 @@ namespace continuum::sphere
         void DeclarePersistentCellBuffers(loom::GraphBuilder& graph, const GraphConfig& cfg, const GraphBufferSizes& sizes)
         {
             DeclarePersistentBuffer(graph, CellLandKey, sizes.CellF1, cfg);
-            // Persistent graph-owned solve buffers (live across Prep -> PtBatch -> VelAndEdot)
+            // Persistent graph-owned solve buffers (live across Prep -> the solve -> VelAndEdot)
             DeclarePersistentBuffer(graph, CellCoeffKey, sizes.CellF4, cfg);
             DeclarePersistentBuffer(graph, CellForceKey, sizes.CellF4, cfg);
             DeclarePersistentBuffer(graph, CellGradKey, sizes.CellF4, cfg);
@@ -239,17 +238,15 @@ namespace continuum::sphere
         const double kappaPerS = (world.CrustDensityKgPerM3 * world.GravityMPerS2) * (hMeters * hMeters * hMeters)
             / (12.0 * k_ChannelMuPaS);
         const double kFull = kappaPerS * 1e-6 * k_SecondsPerMy * world.CrustBuoyancy;
-        // Denudation shares the channel substeps; its peak coefficient is D * w_max.
-        const double erosionPeak = options.ErosionDKm2PerMy * k_ErosionWMax;
         const int32_t channelSubsteps = std::max(
             1,
-            static_cast<int32_t>(std::ceil(scene.DtMy * std::max(kFull, erosionPeak) / (0.18 * mesh.DxKm * mesh.DxKm))));
+            static_cast<int32_t>(std::ceil(scene.DtMy * kFull / (0.18 * mesh.DxKm * mesh.DxKm))));
 
         int32_t flexureSweeps = 0;
 
-        if (options.FlexureTeKm > 0.0)
+        if (world.ElasticThicknessKm > 0.0)
         {
-            const double teM = options.FlexureTeKm * 1000.0;
+            const double teM = world.ElasticThicknessKm * 1000.0;
             const double rigidity = (k_FlexureYoungsModulusPa * teM * teM * teM)
                 / (12.0 * (1.0 - (k_FlexurePoisson * k_FlexurePoisson)));
             const double restoring = world.MantleDensityKgPerM3 * world.GravityMPerS2;
@@ -292,13 +289,13 @@ namespace continuum::sphere
             levelApEntries.push_back(static_cast<int32_t>(cols.size()));
         }
 
-        if (options.Solver == SolverKind::Multigrid && levelCells.back() != k_GalDirectCells)
+        if (levelCells.back() != k_GalDirectCells)
         {
             std::println(stderr, "PlanetContinuumSphere: coarsest level has {} cells, GalDirectCS needs {}", levelCells.back(), k_GalDirectCells);
             return false;
         }
 
-        if (options.Solver == SolverKind::Multigrid && mg.ColourCount >= k_GalMaxColours)
+        if (mg.ColourCount >= k_GalMaxColours)
         {
             std::println(stderr, "PlanetContinuumSphere: probe colouring needs more than {} colours", k_GalMaxColours);
             return false;
@@ -312,24 +309,16 @@ namespace continuum::sphere
 
         const int32_t forearcCells = std::max(1, static_cast<int32_t>(std::round(k_ForearcWidthKm / mesh.DxKm)));
         const int32_t forearcDilatePasses = forearcCells - 1;
-        int32_t arcPropPasses = std::clamp(static_cast<int32_t>(std::round(k_ArcReachKm / mesh.DxKm)), 1, 8);
 
-        if (options.ArcV2)
-        {
-            // Size propagation reach for the shallowest young-slab dip (0 My ocean age -> baseDip - 19.25 deg).
-            const double minDipDeg = std::clamp(options.SlabDipDeg - 19.25, 15.0, 70.0);
-            const double minDipRad = minDipDeg * (std::numbers::pi / 180.0);
-            const double maxPeakDistKm = options.SlabDepthKm / std::tan(minDipRad);
-            const double reachKm = maxPeakDistKm + (2.5 * options.ArcBandWidthKm);
-            arcPropPasses = std::clamp(
-                static_cast<int32_t>(std::ceil((1.42 * reachKm) / mesh.DxKm)),
-                2,
-                48);
-        }
+        // Size propagation reach for the shallowest young-slab dip (0 My ocean age -> baseDip - 19.25 deg).
+        const double minDipDeg = std::clamp(options.SlabDipDeg - 19.25, 15.0, 70.0);
+        const double minDipRad = minDipDeg * (std::numbers::pi / 180.0);
+        const double maxPeakDistKm = options.SlabDepthKm / std::tan(minDipRad);
+        const double reachKm = maxPeakDistKm + (2.5 * options.ArcBandWidthKm);
+        const int32_t arcPropPasses = std::clamp(static_cast<int32_t>(std::ceil((1.42 * reachKm) / mesh.DxKm)), 2, 48);
 
-        // Multigrid levels: level 0 shares the simulation's mesh, coefficient, gradient and traction keys. The
-        // pseudo-transient solve has no levels.
-        const int32_t levelCount = levelGalEntries.empty() ? 0 : static_cast<int32_t>(levelCells.size());
+        // Multigrid levels: level 0 shares the simulation's mesh, coefficient, gradient and traction keys.
+        const int32_t levelCount = static_cast<int32_t>(levelCells.size());
 
         out_config = GraphConfig
         {
@@ -345,8 +334,8 @@ namespace continuum::sphere
             .MarkerTileCount = markerTileCount,
             .MarkerPoolTiles = markerPoolTiles,
             .MarkerMigrateCap = markerMigrateCap,
-            .SheetWidth = k_SheetWidth * options.SheetScale,
-            .SheetHeight = k_SheetHeight * options.SheetScale,
+            .SheetWidth = k_SheetWidth,
+            .SheetHeight = k_SheetHeight,
             .MantleSourceBytes = static_cast<int64_t>(scene.MantleSourceRecords.size() * sizeof(float)),
             .LevelCells = std::move(levelCells),
             .LevelEdges = std::move(levelEdges),
@@ -355,7 +344,6 @@ namespace continuum::sphere
             .LevelApEntries = std::move(levelApEntries),
             .ProbeColours = mg.ColourCount,
             .GalAssemble = options.GalAssemble,
-            .FineSmoother = options.FineSmoother,
             .PersistentCpuAccess = options.DumpGroupsDir.empty() ? loom::CpuAccess::None : loom::CpuAccess::Readback,
             .DebugLevelCopies = !options.DumpGroupsDir.empty(),
             .LevelCount = levelCount
@@ -379,12 +367,8 @@ namespace continuum::sphere
             seq.SetBindPrefix("Sphere.");
 
             detail::BuildPrepPassGroup(cfg, seq);
-            detail::BuildPtBatchPassGroup(cfg, seq);
 
-            if (cfg.LevelCount > 0)
-            {
-                detail::BuildMultipassBiCGPassGroups(graph, cfg, seq, out_level_keys, debugKeys);
-            }
+            detail::BuildMultipassBiCGPassGroups(graph, cfg, seq, out_level_keys, debugKeys);
 
             detail::BuildVelAndEdotPassGroup(cfg, seq, rings.SmoothRing);
             detail::BuildTransportPassGroup(graph, cfg, seq);

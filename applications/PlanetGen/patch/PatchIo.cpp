@@ -284,8 +284,7 @@ namespace planet::patch
 
     PatchError WritePatchDirectory(const std::filesystem::path& out_dir,
                                    const PatchGrid2D& patch,
-                                   const std::filesystem::path& source_run,
-                                   bool write_strata)
+                                   const std::filesystem::path& source_run)
     {
         std::error_code ec;
         std::filesystem::create_directories(out_dir, ec);
@@ -362,7 +361,7 @@ namespace planet::patch
             return eruptionErr;
         }
 
-        if (write_strata && !patch.Strata.empty())
+        if (!patch.Strata.empty())
         {
             const PatchError strataErr = WriteStrataModelJson(out_dir / "strata_model.json", patch.Strata);
 

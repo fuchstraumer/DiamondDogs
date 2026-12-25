@@ -1,13 +1,18 @@
 #include "SphereSurface.hpp"
 #include "SphereConstants.hpp"
+#include "SphereTypes.hpp"
 #include "math/MathDouble.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <limits>
 #include <queue>
+#include <span>
 #include <utility>
+#include <vector>
 
 namespace continuum::sphere
 {
@@ -28,7 +33,7 @@ namespace
                               float flexure_km,
                               float dynamic_topo_km,
                               double crust_buoyancy) noexcept;
-    // ComputeWaterVolumeForSeaLevel for k_Levels sea levels
+    // The water that the surface holds below each of k_Levels sea levels
     [[nodiscard]] LevelLanes WaterVolumes(std::span<const float> elev_km,
                                           double cell_area_km2,
                                           const LevelLanes& sea_levels_km) noexcept;
@@ -146,48 +151,17 @@ ShelfStats MeasureShelf(std::span<const float> thickness,
     return stats;
 }
 
-double ComputeWaterVolumeForSeaLevel(std::span<const float> elev_km,
-                                     double cell_area_km2,
-                                     double sea_level_km) noexcept
-{
-    double vol = 0.0;
-
-    for (const float elevVal : elev_km)
-    {
-        const double elev = static_cast<double>(elevVal);
-
-        if (sea_level_km > elev)
-        {
-            vol += (sea_level_km - elev);
-        }
-    }
-
-    return vol * cell_area_km2;
-}
-
-int64_t CountBasinCells(std::span<const float> thickness) noexcept
-{
-    int64_t count = 0;
-
-    for (const float tVal : thickness)
-    {
-        if (static_cast<double>(tVal) <= k_SeaBasinThickKm)
-        {
-            ++count;
-        }
-    }
-
-    return count;
-}
-
 double SolveSeaLevelForWaterVolume(std::span<const float> elev_km,
                                    double cell_area_km2,
                                    double target_water_vol) noexcept
 {
     constexpr int32_t k_Bisections = 40;
     static_assert(k_Bisections % k_BisectionsPerPass == 0);
-    double lo = -10.0;
-    double hi = 10.0;
+    // over the highest point, the sea covers everything and rises by volume over area
+    const auto [lowest, highest] = std::ranges::minmax(elev_km);
+    const double sphereAreaKm2 = cell_area_km2 * static_cast<double>(elev_km.size());
+    double lo = static_cast<double>(lowest);
+    double hi = static_cast<double>(highest) + (target_water_vol / sphereAreaKm2);
 
     for (int32_t it = 0; it < k_Bisections; it += k_BisectionsPerPass)
     {
@@ -371,7 +345,7 @@ namespace
             sums[group] = zero;
         }
 
-        // one level per lane: each sum keeps the cell order, and with it the bits of ComputeWaterVolumeForSeaLevel
+        // one level per lane
         for (const float elevVal : elev_km)
         {
             const DoubleVector elev = DoubleVector::Replicate(static_cast<double>(elevVal));

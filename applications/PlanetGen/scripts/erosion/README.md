@@ -81,6 +81,11 @@ py -3.13 drift_check.py $R
 py -3.13 test_erosion_passes.py
 ```
 
+What `test_erosion_passes.py` may contain: mass balance, exact solutions, symmetry and limits. A test may turn a process off to see another
+one alone. It may not keep an old rule or old bytes alive, and a new test must fail when its process is off. T43 runs the program with its
+defaults, T44 checks that no direction is special. Names select tests: `test_erosion_passes.py t7 t43`. The tests of the tectonics are in
+`../continuum/test_tectonics.py`.
+
 DEM comparison sheet and metrics (levels go last; the tools assume 3 levels):
 
 ```powershell

@@ -20,11 +20,12 @@ She read the order below and wants to "get right into that with a clean context 
    The task was: **Merge Neon's climate** (`origin/dev/gpu-solver`, 16 commits, some of EditorUi). She asked for it as soon as she had committed, and she has. Trial merge on 2026-12-25, 09:30: no conflicts. Then build, all unit tests, the climate tests, the suite, and ONE last run of the old proofs. After that they retire. No push without her word.
 2. **DONE, she said yes** (`docs/planetgen-switches.md`, her changes at its top). The task was: **One table of all switches and numbers**, for her to read once: each flag of erosion, patch, continuum and climate, with my pick: **model** (becomes the only way, the old path goes), **dial** (she turns it for art, in the descriptor or a config), or **delete**. Beside it each number: its source, "our choice", or "nobody knows why" (as `--fine-diffusivity=0.25` was).
    My picks so far: model = `cracks` 0.5 as a dial, `ice-ground-hollows` 1, `anchor-rock` 1 and `ice-inflow` 1 (both only until the shared history replaces them), creep 0.01, soil rate 1, cliff angles 1, cover `net`, `--gpu-amplify`, `--orographic-strength=1` (until Neon's rain). `ice-max-gain` waits for Neon's snow. **None has her yes yet**, except the cover, soil rate and cliff angles.
-3. **Erosion DONE 2026-12-25, 12:02** (not committed): 14 dials, 10 run settings, 28 numbers for tests, no flag needed; 11 old switches gone with their code. The deletions alone kept every byte of the old proof. Suite 42/42, unit tests 41. Fresh baseline `runs/fresh_*`, `fresh_full_*` (`tools/erosion_proof.ps1`); the old one retired.
+3. **DONE for erosion, tectonics and patch (2026-12-25, 12:32); climate waits for Neon.** Erosion (`38a94732`): 14 dials, 10 run settings, 28 numbers for tests, no flag needed; 11 old switches gone with their code. The deletions alone kept every byte of the old proof. Suite 42/42, unit tests 41. Fresh baseline `runs/fresh_*`, `fresh_full_*` (`tools/erosion_proof.ps1`); the old one retired.
    Tests changed: T16 checks the start with a second short run, T29 checks the flow of the ice and not its thickness (fault below), T33 allows 20 % in place of 15 (faster creep on the fine level), T42 without the old rule.
-   **Left: tectonics, patch, then climate with Neon.** Old scripts in `tools/` that name dead flags are not repaired (step 6), only `fast.ps1`, `tile_run.py`, `small_chain.py`, `erosion_proof.ps1`.
+   Tectonics: the program without flags wrote the same bytes as the old one with 17, then exact water came in. Patch: `--cut=patch|parent`, the same 174 files.
+   The pseudo-transient solver is deleted too (her word). **Left: climate, after Neon has converted it to BDA.** Old scripts in `tools/` that name dead flags are not repaired (step 6), only `fast.ps1`, `tile_run.py`, `small_chain.py`, `erosion_proof.ps1`.
    The task was: **The defaults are the planet:** a run with no flags gives our best world. The scripts lose their copies of the flags.
-4. **Tests check physics, not history:** mass balance, exact solutions, symmetry, limits. A test that turns a process off to look at another one alone is fine; one that keeps an old rule alive goes. Byte proofs stay only for refactors and tuning (Neon needs them), against a fresh baseline made after step 3.
+4. **DONE 2026-12-25 for all that was measured (`docs/planetgen-tests.md`): suite 44, tectonics 4, unit tests 39 and 25. Four tests are left there.** **Tests check physics, not history:** mass balance, exact solutions, symmetry, limits. A test that turns a process off to look at another one alone is fine; one that keeps an old rule alive goes. Byte proofs stay only for refactors and tuning (Neon needs them), against a fresh baseline made after step 3.
 5. **Design of the shared history** (section below), BEFORE the large tidy, so that we do not polish code that it deletes. A design step with her, not a build.
 6. **Tidy:** parameters into binding groups (Lodestone, Loom), the BDA shims (both deferred; BDA and Loom design are hers or their agents': ask what is ready), `tools/` down to what we use, the largest files (`ErosionLevel.cpp`, `ErosionCascadeGpu.cpp`), READMEs that tell the present and not the history.
 7. **Build the shared history.** Goal beside the seams: time and memory. Today each level plays millions of years again, and the lakes take over half of a step on the CPU.
@@ -36,7 +37,7 @@ She read the order below and wants to "get right into that with a clean context 
 
 - **`basin` is not needed any more.** It came in when continents thickened without wear and the sea drained. With today's wear the water it uses stays between 0.78 and 0.81 Earth oceans for 600 My. With an exactly constant amount the sea moves by 0.15 km at most, and the land by 1 % of the planet.
 - **The amount comes from the wrong place.** It is computed from the start of the run with a flat sea floor of -4 km, and 5 My later the real, deeper floor drops the sea by 0.96 km. `Water` of the descriptor is read by nothing in the tectonics.
-- **Fix (pick, waits for her yes):** water = `Water` of the descriptor, constant. `basin`, `volume` and `fixed` go. Our planet then says 0.8 oceans: with 1.0 the sea stands 0.7 to 0.9 km higher and land falls from about 31 to 20 %.
+- **DONE 2026-12-25 (HER YES).** 0.80000 oceans in every frame of 600 My at order 6. The first drop came from a flat sea floor at the start; it now has the depth of its age. The rule: water = `Water` of the descriptor, constant. `basin`, `volume` and `fixed` go. Our planet then says 0.8 oceans: with 1.0 the sea stands 0.7 to 0.9 km higher and land falls from about 31 to 20 %.
 - Changes the next planet only a little (the wear reads the sea level), but not zero.
 
 ### Shared history: what we know so far (input for the design)
@@ -76,7 +77,9 @@ She read the order below and wants to "get right into that with a clean context 
 | Swells on plains used seed 41 on every planet | fixed 2026-12-25: seed of the planet |
 | `EpsFlood` past its array at -infinity | seen in the code, never in a run |
 | Lakes on the CPU: over half of a step at 1280 x 1280 (127 of 240 ms) | with the whole-number heights |
-| `run_proof.ps1 planet` needs a new baseline; `FollowFolds4` waits for a new reference set | with the next planet |
+| `FollowFolds4` waits for a new reference set | with the next planet |
+| The patch loader still reads the loose files from before `continuum.pcon` (the climate shares it) | step 6 |
+| Crust that floats at height 0 is 36 km, open ocean floor -4 km in the shelf measure: numbers of Earth | descriptor leftovers |
 | Four copies of Priority-Flood; ridge maze along the grid; relief depends on the time step; peaks too high on the 5 km parent | old, open |
 | Rain on slopes, waves and cone shapes still have numbers of Earth; Verse files in the old form; wind and temperature of a patch typed by hand | descriptor leftovers |
 | Mantle drive and rifts as their own file (brushes over time) | she likes it, no design |

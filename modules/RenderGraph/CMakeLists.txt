@@ -136,6 +136,8 @@ set(LOOM_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/PlanBarriers.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/PlanQueues.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/HostRows.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/AddressSlices.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/AddressSlices.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/ParamsStore.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/TargetExtents.cpp"
 )

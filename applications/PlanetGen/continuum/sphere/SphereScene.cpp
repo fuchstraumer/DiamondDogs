@@ -1,12 +1,17 @@
 #include "SphereScene.hpp"
 #include "MantleSchedule.hpp"
 #include "MantleSources.hpp"
+#include "PlanetConstants.hpp"
+#include "PlanetDescriptor.hpp"
 #include "SphereConstants.hpp"
 #include "SphereContinents.hpp"
 #include "SphereMesh.hpp"
+#include "SphereTypes.hpp"
+#include "math/MathDouble.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <vector>
 
 namespace continuum::sphere
@@ -19,7 +24,7 @@ namespace
     // The force that makes high crust spread, divided by that of Earth. The Argand number is this force over the
     // strength of the rock, so it scales by the same factor when the rock stays the same.
     [[nodiscard]] double SpreadingForceInEarths(const planet::PlanetConstants& world) noexcept;
-    void SeedSpinPole(const SphereMeshData& mesh, bool traits_enabled, SphereSceneData& scene);
+    void SeedSpinPole(const SphereMeshData& mesh, SphereSceneData& scene);
     std::vector<int32_t> BuildCaptureSteps(int32_t total_steps, double dt_my, double capture_every_my);
     void FinishSceneTiming(const SphereMeshData& mesh,
                            double span_my,
@@ -30,8 +35,7 @@ namespace
 
 SphereSceneData BuildSphereScene(SphereSceneKind kind,
                                  const SphereMeshData& mesh,
-                                 bool traits_enabled,
-                                 double span_my_override,
+                                 double span_my,
                                  double capture_every_my,
                                  uint32_t seed,
                                  double land_fraction,
@@ -52,38 +56,31 @@ SphereSceneData BuildSphereScene(SphereSceneKind kind,
     if (kind == SphereSceneKind::SpinPole)
     {
         scene.Name = "spin_pole";
-        SeedSpinPole(mesh, traits_enabled, scene);
-        FinishSceneTiming(mesh,
-                          (span_my_override > 0.0) ? span_my_override : 150.0,
-                          capture_every_my,
-                          0.0,
-                          scene);
+        SeedSpinPole(mesh, scene);
+        FinishSceneTiming(mesh, span_my, capture_every_my, 0.0, scene);
         return scene;
     }
 
     // The harmonic keyframes stay zero: the mantle sources make the whole drive
     scene.Name = "noise_earth";
-    const double spanMy = (span_my_override > 0.0) ? span_my_override : 300.0;
-    scene.DriveBlendStartMy = 0.45 * spanMy;
-    scene.DriveBlendEndMy = 0.60 * spanMy;
+    scene.DriveBlendStartMy = 0.45 * span_my;
+    scene.DriveBlendEndMy = 0.60 * span_my;
     SeedNoiseContinents(mesh,
                         seed,
                         land_fraction,
-                        traits_enabled,
                         craton_interior_km,
                         terrane_count,
                         trait_field,
                         scene);
-    scene.MantleSources = BuildConvectionCells(seed, spanMy, mesh.RadiusKm);
-    scene.MantleSourceReserve = heat_rift.Enabled ? heat_rift.Reserve : 0;
+    scene.MantleSources = BuildConvectionCells(seed, span_my, mesh.RadiusKm);
+    scene.MantleSourceReserve = k_HeatRiftReserve;
 
     if (drive_shape.SegmentDeg > 0.0)
     {
         scene.MantleSources = SegmentDriveArcs(scene.MantleSources, seed, drive_shape, mesh.RadiusKm);
     }
 
-    const double dynamicRiftSpeed = (heat_rift.Enabled && !heat_rift.Legacy) ? heat_rift.SpeedKmPerMy : 0.0;
-    FinishSceneTiming(mesh, spanMy, capture_every_my, dynamicRiftSpeed, scene);
+    FinishSceneTiming(mesh, span_my, capture_every_my, heat_rift.SpeedKmPerMy, scene);
     return scene;
 }
 
@@ -94,15 +91,14 @@ UniformsHost MakeUniforms(const SphereMeshData& mesh,
                           int32_t channel_substeps)
 {
     // Physical Airy GPE: KgOverA0 = g * rho_c * (1 - rho_c / rho_m) / (2 * a0_eff) * sec_per_My
-    const double basalDrag = std::max(options.BasalDragPaSPerM, 1e10);
     const planet::PlanetConstants& world = options.World;
     const double kgOverA0 = world.GravityMPerS2 * world.CrustDensityKgPerM3 * world.CrustBuoyancy
-        / (2.0 * basalDrag) * k_SecondsPerMy;
+        / (2.0 * k_EffectiveBasalDragPaSPerM) * k_SecondsPerMy;
     const double argand = std::max(options.Argand, k_MinArgand) * SpreadingForceInEarths(world);
     const double lcKm = std::sqrt(
         2.0 * kgOverA0 * k_LithosphereKm * k_LithosphereKm * k_LithosphereKm / (argand * k_ArgandU0));
 
-    const double edotDecayW = std::exp(-scene.DtMy / options.EdotTauMy);
+    const double edotDecayW = std::exp(-scene.DtMy / k_TauEMy);
     const double damageHealDecayW = std::exp(-scene.DtMy / k_DamageHealTauMy);
     const double damageGainMy = k_DamageHealTauMy * (1.0 - damageHealDecayW);
     const double smoothK = (k_LwKm * k_LwKm) / (2.0 * static_cast<double>(smooth_sweeps));
@@ -127,7 +123,6 @@ UniformsHost MakeUniforms(const SphereMeshData& mesh,
 
     u.T0Km = static_cast<float>(k_T0Km);
     u.EpsKm = static_cast<float>(k_EpsKm);
-    u.ExWKm = static_cast<float>(options.ExWKm);
     u.LcKm = static_cast<float>(lcKm);
 
     u.LminKm = static_cast<float>(k_LminKm);
@@ -138,8 +133,7 @@ UniformsHost MakeUniforms(const SphereMeshData& mesh,
     u.EdotDecayW = static_cast<float>(edotDecayW);
     u.SmoothK = static_cast<float>(smoothK);
     u.ThincBeta = static_cast<float>(k_ThincBeta);
-    // A sea level below every thickness turns THINC off: no coast cell passes the test in AdvectEdgeFluxCS.
-    u.ThincSeaKm = options.ThincEnabled ? static_cast<float>(k_ThincSeaKm) : -1.0f;
+    u.ThincSeaKm = static_cast<float>(k_ThincSeaKm);
 
     u.ChannelKSub = static_cast<float>(channelKSub);
     u.ChannelOnsetKm = static_cast<float>(k_ChannelOnsetKm);
@@ -147,29 +141,25 @@ UniformsHost MakeUniforms(const SphereMeshData& mesh,
     u.ChannelRecvLoKm = static_cast<float>(k_ChannelRecvLoKm);
 
     u.ChannelRecvHiKm = static_cast<float>(k_ChannelRecvHiKm);
-    u.PtCfl = options.PtCfl;
-    u.PtDamp = options.PtDamp;
-    u.TraitLog2Span = options.TraitsEnabled ? static_cast<float>(options.TraitLog2Span) : 0.0f;
+    u.TraitLog2Span = static_cast<float>(options.TraitLog2Span);
 
     u.RuptureKm = static_cast<float>(k_T0Km / k_RuptureStretchFactor);
     u.MantleSourceCount =
         static_cast<uint32_t>(scene.MantleSourceRecords.size() / (size_t{ k_MantleSourceStride } * 4u));
-    u.Flags = static_cast<uint32_t>(options.Palette);
     u.DamageHealDecayW = static_cast<float>(damageHealDecayW);
     u.DamageGainMy = static_cast<float>(damageGainMy);
     u.DamageW = static_cast<float>(options.RiftOnsetStrain);
     u.DamageMaxFactor = static_cast<float>(k_DamageMaxSoftFactor);
-    u.RheologyN = static_cast<float>(options.RheologyN);
+    u.RheologyN = static_cast<float>(k_RheologyN);
     // Cap effective local Argand number in thick crust (Ar_local = Ar_global / scale <= 3.0)
     u.RheologyThickFloor = static_cast<float>(std::clamp(argand / 3.0, 0.20, 1.0));
-    u.CollisionStallKm = static_cast<float>(options.CollisionStallKm);
     u.ArcDepositRate = static_cast<float>(options.ArcDepositRate);
 
     double flexLambdaKm2 = 0.0;
 
-    if (options.FlexureTeKm > 0.0)
+    if (world.ElasticThicknessKm > 0.0)
     {
-        const double teM = options.FlexureTeKm * 1000.0;
+        const double teM = world.ElasticThicknessKm * 1000.0;
         const double rigidity = (k_FlexureYoungsModulusPa * teM * teM * teM)
             / (12.0 * (1.0 - (k_FlexurePoisson * k_FlexurePoisson)));
         const double restoring = world.MantleDensityKgPerM3 * world.GravityMPerS2;
@@ -192,18 +182,9 @@ UniformsHost MakeUniforms(const SphereMeshData& mesh,
     u.EruptionOceanShare = static_cast<float>(options.EruptionOceanShare);
     u.EruptionLandScale = static_cast<float>(options.EruptionLandScale);
 
-    if (options.ArcV2)
-    {
-        u.ArcSlabDepthKm = static_cast<float>(options.SlabDepthKm);
-        u.ArcSlabDipDeg = static_cast<float>(options.SlabDipDeg);
-        u.ArcBandWidthKm = static_cast<float>(options.ArcBandWidthKm);
-    }
-    else
-    {
-        u.ArcSlabDepthKm = 0.0f;
-        u.ArcSlabDipDeg = 0.0f;
-        u.ArcBandWidthKm = 0.0f;
-    }
+    u.ArcSlabDepthKm = static_cast<float>(options.SlabDepthKm);
+    u.ArcSlabDipDeg = static_cast<float>(options.SlabDipDeg);
+    u.ArcBandWidthKm = static_cast<float>(options.ArcBandWidthKm);
 
     // in float, so that Earth gets the bits of the constant that the shaders had
     u.CrustBuoyancy = 1.0f
@@ -212,12 +193,7 @@ UniformsHost MakeUniforms(const SphereMeshData& mesh,
     u.DynamicTopoEpsScale = static_cast<float>(DynamicTopoEpsScale(mesh.RadiusKm));
     u.GravityInEarths = static_cast<float>(planet::GravityInEarths(world));
 
-    u.ErosionKSub =
-        static_cast<float>((scene.DtMy / static_cast<double>(channel_substeps)) * options.ErosionDKm2PerMy);
-    u.ErosionHRefKm = static_cast<float>(k_ErosionHRefKm);
-    u.ErosionWMax = static_cast<float>(k_ErosionWMax);
-    u.ErosionSeaKm = static_cast<float>(k_ErosionSeaKm);
-    u.ArcReturnRatio = static_cast<float>(options.ArcReturnRatio);
+    u.ArcReturnRatio = static_cast<float>(k_ArcReturnRatio);
 
     // Freeboard relaxes as exp(-t / tau). Removing dT of crust lowers the surface by dT (rho_m - rho_c) /
     // rho_m, so one step removes (1 - exp(-dt / tau)) * rho_m / (rho_m - rho_c) km of crust per km of
@@ -227,10 +203,10 @@ UniformsHost MakeUniforms(const SphereMeshData& mesh,
                              * (world.MantleDensityKgPerM3
                                 / (world.MantleDensityKgPerM3 - world.CrustDensityKgPerM3)))
         : 0.0f;
-    u.DenudeMarginShare = static_cast<float>(options.DenudeMarginShare);
-    u.DenudeShelfKm = static_cast<float>(options.DenudeShelfKm);
-    u.DenudeFloorKm = static_cast<float>(options.DenudeFloorKm);
-    u.DenudeBasinShare = static_cast<float>(options.DenudeBasinShare);
+    u.DenudeMarginShare = static_cast<float>(k_DenudeMarginShare);
+    u.DenudeShelfKm = static_cast<float>(k_DenudeShelfKm);
+    u.DenudeFloorKm = static_cast<float>(k_DenudeFloorKm);
+    u.DenudeBasinShare = static_cast<float>(k_DenudeBasinShare);
 
     return u;
 }
@@ -248,7 +224,7 @@ namespace
 
     // A rigid rotation that carries an asymmetric continent (a disc with a peninsula) across the pole and the
     // seams
-    void SeedSpinPole(const SphereMeshData& mesh, bool traits_enabled, SphereSceneData& scene)
+    void SeedSpinPole(const SphereMeshData& mesh, SphereSceneData& scene)
     {
         const Double3 discCenter = NormalizedOrPole({ 0.55, 0.55, 0.63 });
         const Double3 peninsulaCenter = NormalizedOrPole({ 0.25, 0.72, 0.65 });
@@ -269,10 +245,7 @@ namespace
             const double thickness = std::max(discThickness, peninsulaThickness);
             scene.T0[i] = static_cast<float>(thickness);
 
-            if (traits_enabled)
-            {
-                scene.Trait0[i] = static_cast<float>(thickness * ((discKm < 1400.0) ? 0.85 : -0.65));
-            }
+            scene.Trait0[i] = static_cast<float>(thickness * ((discKm < 1400.0) ? 0.85 : -0.65));
 
             const Double3 velocity = omega.Cross(r * mesh.RadiusKm);
 
@@ -286,45 +259,27 @@ namespace
 
     std::vector<int32_t> BuildCaptureSteps(int32_t total_steps, double dt_my, double capture_every_my)
     {
+        const double spanMy = static_cast<double>(total_steps) * dt_my;
+        const int32_t count = std::max(1, static_cast<int32_t>(std::floor((spanMy / capture_every_my) + 1e-6)));
         std::vector<int32_t> steps;
+        steps.reserve(static_cast<size_t>(count) + 2u);
 
-        if (capture_every_my > 0.0 && dt_my > 0.0)
+        for (int32_t f = 0; f <= count; ++f)
         {
-            const double spanMy = static_cast<double>(total_steps) * dt_my;
-            const int32_t count =
-                std::max(1, static_cast<int32_t>(std::floor((spanMy / capture_every_my) + 1e-6)));
-            steps.reserve(static_cast<size_t>(count) + 2u);
+            const int32_t st = std::clamp(
+                static_cast<int32_t>(std::round(static_cast<double>(f) * capture_every_my / dt_my)),
+                0,
+                total_steps);
 
-            for (int32_t f = 0; f <= count; ++f)
+            if (steps.empty() || steps.back() != st)
             {
-                const int32_t st = std::clamp(
-                    static_cast<int32_t>(std::round(static_cast<double>(f) * capture_every_my / dt_my)),
-                    0,
-                    total_steps);
-
-                if (steps.empty() || steps.back() != st)
-                {
-                    steps.push_back(st);
-                }
+                steps.push_back(st);
             }
-
-            if (steps.empty() || steps.back() != total_steps)
-            {
-                steps.push_back(total_steps);
-            }
-
-            return steps;
         }
 
-        const int32_t frameCount = 7;
-        steps.reserve(static_cast<size_t>(frameCount));
-
-        for (int32_t f = 0; f < frameCount; ++f)
+        if (steps.back() != total_steps)
         {
-            const int32_t st =
-                static_cast<int32_t>(std::round(static_cast<double>(f) * static_cast<double>(total_steps) /
-                                                static_cast<double>(frameCount - 1)));
-            steps.push_back(st);
+            steps.push_back(total_steps);
         }
 
         return steps;

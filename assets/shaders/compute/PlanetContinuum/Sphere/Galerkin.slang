@@ -459,35 +459,6 @@ void GalSmoothInvCS(uint3 tid : SV_DispatchThreadID)
     GalSmoothInvOut[idx] = BlockInverse(float4(d.x + rowAbs.x, d.y, d.z, d.w + rowAbs.y));
 }
 
-// Level 0 smoother: x += omega B S^-1 B^T (b - A x), S the l1 smoother block (GalSmoothInvCS). The edge tractions of x
-// come from the two passes before this one.
-[shader("compute")]
-[numthreads(256, 1, 1)]
-void GalJacobiFineCS(uint3 tid : SV_DispatchThreadID, uniform float omega)
-{
-    const uint idx = tid.x;
-
-    if (idx >= Uniforms.CellCount)
-    {
-        return;
-    }
-
-    const float4 coeff = CellCoeffIn[idx];
-
-    if (coeff.x <= 0.0f)
-    {
-        MgX[idx] = float4(0.0f, 0.0f, 0.0f, 0.0f);
-        return;
-    }
-
-    const float4 cellPos = CellPosIn[idx];
-    const float3 x = MgX[idx].xyz;
-    const float3 ax = coeff.y * x - CellDivTau(idx, cellPos.xyz, cellPos.w);
-    const float2 r = ToFrame(cellPos.xyz, MgBIn[idx].xyz - ax);
-    const float2 dx = BlockMulVec(GalSmoothInvIn[idx], r);
-    MgX[idx] = float4(ProjectTangent(x + omega * FromFrame(cellPos.xyz, dx), cellPos.xyz), 0.0f);
-}
-
 // Lanes per row in GalResidualCS (SphereConstants.hpp k_GalRowLanes); a power of two that divides the subgroup size
 static const uint k_GalRowLanes = 8u;
 

@@ -1,4 +1,13 @@
+#include "Declarations.hpp"
+#include "GraphBuilder.hpp"
+#include "Iteration.hpp"
+#include "LoomKeys.hpp"
+#include "PassBuilders.hpp"
+#include "SequenceBuilder.hpp"
+#include "ShaderLibrary.host.hpp"
+#include "SphereConstants.hpp"
 #include "SphereGraphCommon.hpp"
+#include "SphereTypes.hpp"
 #include <array>
 #include <cstdint>
 #include <format>

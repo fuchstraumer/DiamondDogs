@@ -442,6 +442,7 @@ namespace planet::erosion
             "  \"channel_head_km2\": {:.4f},\n"
             "  \"channel_head_c_m2\": {:.1f},\n"
             "  \"sea_level_temp_c\": {:.4f},\n"
+            "  \"world\": {{ \"lapse_k_per_km\": {}, \"crust_kg_per_m3\": {}, \"mantle_kg_per_m3\": {} }},\n"
             "  \"lateral_strength\": {:.4f},\n"
             "  \"orographic_strength\": {:.4f},\n"
             "  \"orographic_period\": {},\n"
@@ -523,6 +524,9 @@ namespace planet::erosion
             options.ChannelHeadKm2,
             options.ChannelHeadCM2,
             patch.SeaLevelTempC,
+            options.World.LapseRateKPerKm,
+            options.World.CrustDensityKgPerM3,
+            options.World.MantleDensityKgPerM3,
             options.LateralStrength,
             options.OrographicStrength,
             options.OrographicPeriod,

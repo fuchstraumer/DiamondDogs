@@ -15,23 +15,11 @@
 
 namespace continuum::sphere
 {
-    enum class SolverKind : uint8_t
-    {
-        PseudoTransient = 0,
-        Multigrid = 1,
-    };
-
     enum class SphereSceneKind : uint8_t
     {
         Invalid = 0,
         SpinPole = 1,
         NoiseEarth = 2,
-    };
-
-    enum class AtlasPaletteKind : uint8_t
-    {
-        Earth = 0,
-        Steppes = 1,
     };
 
     struct DepressionStats
@@ -43,38 +31,14 @@ namespace continuum::sphere
         double LowestSurfaceKm;
     };
 
-    // Initial trait (stiffness) field of noise_earth. Fbm: rank-equalized warped fBm (the original). Cratons: round
-    // one-octave blobs crossed by long sinuous weak belts (ridged noise). Swiss: the same cratons, crossed by a
-    // branching network of weak belts (the crests of Swiss turbulence; SwissShare of the land is weak).
-    enum class TraitFieldKind : uint8_t
-    {
-        Invalid = 0,
-        Fbm = 1,
-        Cratons = 2,
-        Swiss = 3,
-        Voronoi = 4,
-    };
-
+    // Initial trait (stiffness) field of noise_earth: convex cratons with weak belts between them (continuum README,
+    // "Trait field").
     struct TraitFieldSpec
     {
-        TraitFieldKind Kind;
-        double CratonFreq;
-        double BeltFreq;
-        double BeltWidth;
-        double SwissShare;
-        int32_t VoronoiCount;      // Voronoi: craton seeds on the whole sphere
-        double VoronoiBeltKm;      // Voronoi: half-width of the weak belt along each cell edge
-        double VoronoiBeltShare;   // Voronoi: share of cell edges that have a belt (the rest: craton meets craton)
-        double VoronoiBeltSpread;  // Voronoi: per-edge width factor 2^(spread * u), u uniform in -1..1
-    };
-
-    // How the capture-time sea level is found (continuum README, "Sea level").
-    enum class SeaLevelKind : uint8_t
-    {
-        Invalid = 0,
-        Basin = 1,
-        Volume = 2,
-        Fixed = 3,
+        int32_t VoronoiCount;      // craton seeds on the whole sphere
+        double VoronoiBeltKm;      // half-width of the weak belt along each cell edge
+        double VoronoiBeltShare;   // share of cell edges that have a belt (the rest: craton meets craton)
+        double VoronoiBeltSpread;  // per-edge width factor 2^(spread * u), u uniform in -1..1
     };
 
     // How the setup builds the level 0 Galerkin blocks (continuum README, "Direct assembly").
@@ -83,14 +47,6 @@ namespace continuum::sphere
         Invalid = 0,
         Direct = 1,
         Probe = 2,
-    };
-
-    // How the V-cycle smooths and takes the residual on level 0 (continuum README, "Assembled level 0 smoother").
-    enum class FineSmootherKind : uint8_t
-    {
-        Invalid = 0,
-        Assembled = 1,
-        MatrixFree = 2,
     };
 
     // One mantle source: a point (Start == End) or the shorter great-circle arc from Start to End. continuum/README.md
@@ -107,20 +63,15 @@ namespace continuum::sphere
     };
 
     // Heat-driven rifting. Continents insulate the mantle: a heat field relaxes toward the smoothed continental
-    // fraction with time constant TauMy. Where it passes Threshold, a rift source is placed along the weakest line
-    // through the hot continent, and it starts slowly (RampMy). Off: the scheduled breakup rift of the cycle.
+    // fraction with time constant k_MantleHeatTauMy. Where it passes Threshold, a rift source is placed along the weakest line
+    // through the hot continent, and it starts slowly (RampMy).
     struct HeatRiftSpec
     {
-        bool Enabled;
-        bool Legacy;
-        double TauMy;
         double Threshold;
         double SpeedKmPerMy;
         double RadiusKm;
         double RampMy;
-        double LifeMy;
         double CooldownMy;
-        int32_t Reserve;
     };
 
     // A heat-driven rift placed during the run (SphereRifts).
@@ -160,64 +111,33 @@ namespace continuum::sphere
         SphereSceneKind Scene;
         uint32_t Order;
         std::filesystem::path OutDir;
-        float PtTol;
-        float PtDamp;
-        float PtCfl;
-        int32_t PtMaxIters;
-        SolverKind Solver;
-        int32_t MgMaxIters;
-        int32_t MgSetupEvery;
         rhi::ValidationLayers Validation;
-        bool TraitsEnabled;
-        bool ThincEnabled;
-        bool MarkersEnabled;
         bool DumpRawFrames;
         double DumpRawFromMy;
         double DumpRawToMy;
         int32_t DumpSolveStep;
-        double SpanMyOverride;
+        double SpanMy;
         double CaptureEveryMy;
-        double BasalDragPaSPerM;
         double Argand;
-        double ExWKm;
         double ChannelScale;
         double TraitLog2Span;
-        double RheologyN;
-        double CollisionStallKm;
         double ArcDepositRate;
-        double ArcReturnRatio;
-        bool ArcV2;
         double SlabDepthKm;
         double SlabDipDeg;
         double ArcBandWidthKm;
         int32_t TerraneCount;
-        double FlexureTeKm;
         double FlexureGain;
         double LipScale;
         double DynamicTopoScale;
         double HotspotScale;
         double EruptionOceanShare;              // share of large hotspot pulses on crust <= 34 km
         double EruptionLandScale;               // size of large pulses on continent, relative to ocean ones
-        double ErosionDKm2PerMy;
         double DenudeTauMy;
-        double DenudeMarginShare;
-        double DenudeTrenchShare;
-        double DenudeShelfKm;
-        double DenudeFloorKm;
-        double DenudeBasinShare;
-        double BasinFillFraction;
-        double EdotTauMy;
-        int32_t BicgRestartIters;
-        double CratonInteriorKm;
         TraitFieldSpec TraitField;
         DriveShapeSpec DriveShape;
         HeatRiftSpec HeatRift;
-        SeaLevelKind SeaLevel;
         GalAssembleKind GalAssemble;
-        FineSmootherKind FineSmoother;
         double RiftOnsetStrain;
-        uint32_t SheetScale;
-        AtlasPaletteKind Palette;
         uint32_t Seed;
         double LandFraction;
         std::string CommandLine;
@@ -321,7 +241,6 @@ namespace continuum::sphere
         std::vector<int32_t> LevelApEntries;
         uint32_t ProbeColours;
         GalAssembleKind GalAssemble;
-        FineSmootherKind FineSmoother;
         // Readback only for --dump-groups, so that a normal run keeps the same usage
         loom::CpuAccess PersistentCpuAccess;
         // --dump-groups: copy passes in V-cycle B at k_DebugCopyLevel
@@ -398,9 +317,6 @@ namespace continuum::sphere
         GraphicsResource Drive;
         GraphicsResource MantleSources;
         GraphicsResource Vel;
-        GraphicsResource PtDv;
-        GraphicsResource NormResult;
-        GraphicsResource NormReadback;
         GraphicsResource CellReadback;
         GraphicsResource MarkerAllocator;
         GraphicsResource RockFamily;
@@ -468,7 +384,6 @@ namespace continuum::sphere
         double FinalSubductedVolKm3;
         double FinalDenudedVolKm3;
         double FinalBasinInfillVolKm3;
-        double FinalDeepFillVolKm3;
         double FinalTMaxKm;
         double FinalTMinKm;
         double FinalLandFrac;

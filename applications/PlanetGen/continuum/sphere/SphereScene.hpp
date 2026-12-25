@@ -11,8 +11,7 @@ namespace continuum::sphere
 {
     [[nodiscard]] SphereSceneData BuildSphereScene(SphereSceneKind kind,
                                                    const SphereMeshData& mesh,
-                                                   bool traits_enabled,
-                                                   double span_my_override,
+                                                   double span_my,
                                                    double capture_every_my,
                                                    uint32_t seed,
                                                    double land_fraction,

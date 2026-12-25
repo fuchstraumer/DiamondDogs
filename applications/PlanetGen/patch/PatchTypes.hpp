@@ -25,6 +25,7 @@ namespace planet::patch
         InvalidDimensions,
         MissingField,
         InvalidArguments,
+        NoWearMarkers,
     };
 
     template<typename T>
@@ -69,17 +70,14 @@ namespace planet::patch
         std::vector<float> LastEruptionMy;
         std::vector<float> LipKm;
         std::vector<float> BasinFillKm;
-        // Rock that is worn off the top of the crust. A run without the marker worn_km gives the thickness that the crust lost, and
-        // that counts stretching too.
+        // Rock that is worn off the top of the crust
         std::vector<float> ExhumationKm;
-        // The run has worn_km. Such a run also has the true damage in peak_damage; before it, thickness x damage was read as damage.
-        bool HasWornMarker{ false };
         std::vector<float> PeakDamage;
-        // the metamorphic grade at the bottom of the crust, 0 to 3; only with worn_km
+        // the metamorphic grade at the bottom of the crust, 0 to 3
         std::vector<float> BottomGrade;
-        // the shelf rock that is left, in metres; only with worn_km
+        // the shelf rock that is left, in metres
         std::vector<float> ShelfCoverM;
-        // log10 of the joints per metre of the rock at the surface, only near the patch; only with worn_km
+        // log10 of the joints per metre of the rock at the surface, only near the patch
         std::vector<float> CracksLog10;
         // the damage of today (how far the crust stretched, ln beta), which heals, and the time of the last mountain building (below 0 = none on record)
         std::vector<float> DamageNow;
@@ -91,6 +89,7 @@ namespace planet::patch
         std::vector<float> DepressionDepthKm;
     };
 
+    // The defaults are the cut of a patch: 1.25 km cells
     struct PatchGridSpec
     {
         double CenterLatDeg{ 0.0 };
@@ -99,17 +98,19 @@ namespace planet::patch
         int32_t InnerPx{ 512 };
         int32_t MarginPx{ 128 };
         double InflowContext{ 2.5 };
-        bool UseL0ConnectedOcean{ true };
-        bool KeepEnclosedOcean{ false };
-        bool EmitStrata{ true };
-        // smaller pieces of a terrane join their neighbour (0 = off)
-        double MinTerraneKm2{ 6500.0 };
         // how much softer the crushed rock of a seam between two terranes is (0 = off)
         double SeamSoftness{ 1.0 };
         // an old fault or seam loses half of the softness that can heal in this time (0 = off, nothing heals)
         double FaultHealMy{ 100.0 };
-        // a run without worn_km always has the mean of the terrane
-        CoverRule Cover{ CoverRule::NetOfWear };
+    };
+
+    // The coarse cut around a patch, which hands its rivers, lakes and ice down to it
+    inline constexpr PatchGridSpec k_ParentCut
+    {
+        .SizeKm = 3840.0,
+        .InnerPx = 768,
+        .MarginPx = 0,
+        .InflowContext = 1.25,
     };
 
     struct ConnectedOceanStats
@@ -156,11 +157,10 @@ namespace planet::patch
         // how fast the crust is squeezed together, 0 where it stretches
         std::vector<float> SqueezePerMy;
         std::vector<float> ExhumationKm;
-        // the metamorphic grade at the bottom of the crust, 0 to 3; empty when the run has no worn_km
+        // the metamorphic grade at the bottom of the crust, 0 to 3
         std::vector<float> BottomGrade;
-        // empty when the run has no worn_km
         std::vector<float> ShelfCoverM;
-        // log10 of the joints per metre in the basement; empty when the run has no worn_km
+        // log10 of the joints per metre in the basement
         std::vector<float> CracksLog10;
         std::vector<float> BasinFillKm;
         std::vector<float> VolcKm;
@@ -171,7 +171,7 @@ namespace planet::patch
         std::vector<float> FaultFresh;
         // the layered cover on the basement at the start, in metres
         std::vector<float> CoverM;
-        // the parts of the cover from the top: basin fill, then lava, in metres; only with CoverRule::NetOfWear
+        // the parts of the cover from the top: basin fill, then lava, in metres
         std::vector<float> CoverFillM;
         std::vector<float> CoverLavaM;
 

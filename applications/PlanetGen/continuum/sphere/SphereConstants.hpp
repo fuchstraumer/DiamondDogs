@@ -13,13 +13,11 @@ namespace continuum::sphere
 {
     namespace shaders = planet_continuum_shaders;
     using UniformsHost = shaders::SphereUniforms<shaders::CookProfile::Spirv, ::lodestone::LayoutRule::Std140>;
-    using ReduceFinishParams = shaders::ContinuumSphere::ReduceNormFinishCS::Params<shaders::CookProfile::Spirv>;
     using AdvectApplyPushParams = shaders::ContinuumSphere::AdvectApplyCS::Params<shaders::CookProfile::Spirv>;
     using MantleDrivePushParams = shaders::ContinuumSphere::MantleDriveCS::Params<shaders::CookProfile::Spirv>;
     using MantleDepositPushParams = shaders::ContinuumSphere::MantleDepositCS::Params<shaders::CookProfile::Spirv>;
     using MarkerTileSortPushParams = shaders::ContinuumSphere::MarkerTileSortAndP2GCS::Params<shaders::CookProfile::Spirv>;
     using RenderSheetPushParams = shaders::ContinuumSphere::RenderSheetCS::Params<shaders::CookProfile::Spirv>;
-    using GalJacobiFineParams = shaders::ContinuumSphere::GalJacobiFineCS::Params<shaders::CookProfile::Spirv>;
     using GalSweepParams = shaders::ContinuumSphere::GalSweepCS::Params<shaders::CookProfile::Spirv>;
     using GalProbeSetParams = shaders::ContinuumSphere::GalProbeSetCS::Params<shaders::CookProfile::Spirv>;
     using GalProbeScatterParams = shaders::ContinuumSphere::GalProbeScatterCS::Params<shaders::CookProfile::Spirv>;
@@ -31,7 +29,6 @@ namespace continuum::sphere
 
     constexpr uint64_t k_TimeoutNs = 30'000'000'000ull;
     constexpr int32_t k_FrameSlots = 2;
-    constexpr int32_t k_PtBatchSize = 32;
     constexpr int32_t k_ReduceThreads = 256;
     constexpr uint32_t k_EdgeSignMask = 0x80000000u;
     // The shader's k_SmallEps: the floor on an edge's centre distance in the Laplacian weights (CellNbrW)
@@ -60,6 +57,8 @@ namespace continuum::sphere
     constexpr double k_RuptureStretchFactor = 4.0;
 
     // noise_earth seeding (shape inputs; the README explains them). Frequencies are per unit sphere radius.
+    // how often the widths of the weak belts change along them
+    constexpr double k_NoiseBeltFreq = 4.0;
     constexpr double k_NoiseCoastRampKm = 160.0;
     constexpr double k_NoiseGain = 0.5;
     constexpr double k_NoiseLacunarity = 2.07;
@@ -71,12 +70,10 @@ namespace continuum::sphere
     constexpr double k_NoiseDetailFreq = 4.5;
     constexpr int32_t k_NoiseDetailOctaves = 3;
     constexpr double k_NoiseMacroWeight = 0.72;
-    constexpr double k_NoiseProvinceFreq = 5.5;
-    constexpr int32_t k_NoiseProvinceOctaves = 3;
-    constexpr double k_ExWKm = 10.0;
-    constexpr double k_Argand = 3.0;
     constexpr double k_MinArgand = 0.2;
     constexpr double k_LithosphereKm = 100.0;
+    // dislocation creep
+    constexpr double k_RheologyN = 3.0;
     constexpr double k_ArgandU0 = 50.0;
     constexpr double k_LminKm = 28.867513459481287;
     constexpr double k_EdotYPerMy = 0.04;
@@ -97,12 +94,22 @@ namespace continuum::sphere
     constexpr double k_ChannelOnsetKm = 35.0;
     constexpr double k_ChannelRecvLoKm = 28.0;
     constexpr double k_ChannelRecvHiKm = 30.0;
-    // Subaerial denudation (continuum README, "Denudation"): weight 1 at 1 km freeboard, capped at 4 (4 km and up),
-    // freeboard measured from the initial sea level.
-    constexpr double k_ErosionHRefKm = 1.0;
-    constexpr double k_ErosionWMax = 4.0;
-    constexpr double k_ErosionSeaKm = -0.5;
-    // --sea-level=basin: crust at or below this thickness counts as ocean basin (Ocean.slang's margin).
+    // Wear of the land (continuum README, "Denudation sink"): where the worn rock goes. The parts must make 1, or worn
+    // rock leaves the crust without a place to go.
+    constexpr double k_DenudeMarginShare = 0.5;
+    constexpr double k_DenudeTrenchShare = 0.3;
+    constexpr double k_DenudeBasinShare = 0.2;
+    static_assert(k_DenudeMarginShare + k_DenudeTrenchShare + k_DenudeBasinShare == 1.0);
+    // Deposits on the margin stop this far below the sea, and the wear stops this far above it (against speckled coasts)
+    constexpr double k_DenudeShelfKm = 0.15;
+    constexpr double k_DenudeFloorKm = 0.2;
+    // A closed basin fills up to this share of its depth
+    constexpr double k_BasinFillFraction = 0.5;
+    // As much crust comes back at the arcs as sinks at the forearcs
+    constexpr double k_ArcReturnRatio = 1.0;
+    // Mantle heat under a continent approaches its limit with this time constant
+    constexpr double k_MantleHeatTauMy = 80.0;
+    // Crust at or below this thickness counts as ocean basin (Ocean.slang's margin).
     constexpr double k_SeaBasinThickKm = 20.0;
     // Depressions shallower than this are not recorded (km); it hides flat-cell noise in the capture-time solve
     constexpr double k_DepressionMinDepthKm = 0.02;
@@ -110,8 +117,11 @@ namespace continuum::sphere
     constexpr float k_NoBasinTargetKm = -1.0e9f;
     // Physical distances for km-based subduction rules in Ocean.slang (min 1 cell)
     constexpr double k_ForearcWidthKm = 60.0;
-    constexpr double k_ArcReachKm = 160.0;
     constexpr double k_OceanFloorKm = -4.0;
+    // The sea floor sinks with the root of its age (Parsons and Sclater 1977). ArcDepositCS has the same law
+    constexpr double k_RidgeElevationKm = -2.5;
+    constexpr double k_SeaFloorSinkKmPerRootMy = 0.35;
+    constexpr double k_InitialSeaFloorAgeMy = 60.0;
     constexpr double k_FlexureYoungsModulusPa = 7.0e10;
     constexpr double k_FlexurePoisson = 0.25;
     constexpr double k_DriveSpeedKmPerMy = 50.0;
@@ -123,6 +133,8 @@ namespace continuum::sphere
     constexpr double k_MantleArcSpacingPerRadius = 0.5;
     constexpr int32_t k_MantleProfileSamples = 4096;
     constexpr double k_YearsPerMy = 1.0e6;
+    constexpr int32_t k_HeatRiftReserve = 96;
+    constexpr double k_HeatRiftLifeMy = 160.0;
 
     // Ramp of a mantle source that switches on or off without a fade
     constexpr double k_SourceSwitchRampMy = 1.0;
@@ -154,11 +166,11 @@ namespace continuum::sphere
     // Lanes per row in GalResidualCS (the shader's k_GalRowLanes): its dispatch is cells x this
     constexpr int32_t k_GalRowLanes = 8;
     constexpr int32_t k_BicgRestartIters = 20;
+    // The kept planet needed at most 65 iterations at order 8
+    constexpr int32_t k_BicgMaxIters = 80;
+    constexpr float k_SolveTolerance = 1e-3f;
     // --dump-groups: BiCGStab iterations dumped at step 0, after the init dump
     constexpr int32_t k_DumpGroupIters = 3;
-    // The multigrid setup (probes, R A P, coarsest inverse) runs every this many steps (--mg-setup-every). It must be 1:
-    // a one-step-old preconditioner diverges at once (README, "Velocity solve")
-    constexpr int32_t k_MgSetupEverySteps = 1;
     // --dump-groups: the V-cycle level whose steps get debug copies (the first divergence, 2026-12-07)
     constexpr int32_t k_DebugCopyLevel = 2;
     constexpr std::array<float, 4> k_MgProlongWeights{ 9.0f / 16.0f, 3.0f / 16.0f, 3.0f / 16.0f, 1.0f / 16.0f };
@@ -202,8 +214,6 @@ namespace continuum::sphere
     constexpr loom::ResourceKey<loom::Buffer> DriveKey{ "Sphere.Drive" };
     constexpr loom::ResourceKey<loom::Buffer> MantleSourcesKey{ "Sphere.MantleSources" };
     constexpr loom::ResourceKey<loom::Buffer> VelKey{ "Sphere.Vel" };
-    constexpr loom::ResourceKey<loom::Buffer> PtDvKey{ "Sphere.PtDv" };
-    constexpr loom::ResourceKey<loom::Buffer> NormResultKey{ "Sphere.NormResult" };
 
     constexpr loom::ResourceKey<loom::Buffer> CellCoeffKey{ "Sphere.CellCoeff" };
     constexpr loom::ResourceKey<loom::Buffer> CellForceKey{ "Sphere.CellForce" };
@@ -272,7 +282,6 @@ namespace continuum::sphere
 
     constexpr loom::SequenceKey MainSequence{ "Sphere.Main" };
     constexpr loom::PassGroupKey PrepGroup{ "Sphere.Group.Prep" };
-    constexpr loom::PassGroupKey PtBatchGroup{ "Sphere.Group.PtBatch" };
     constexpr loom::PassGroupKey VelAndEdotGroup{ "Sphere.Group.VelAndEdot" };
     constexpr loom::PassGroupKey TransportGroup{ "Sphere.Group.Transport" };
     constexpr loom::PassGroupKey MarkerInitGroup{ "Sphere.Group.MarkerInit" };
@@ -289,14 +298,6 @@ namespace continuum::sphere
     constexpr loom::PassKey PrepCellsPassKey{ "Sphere.PrepCells" };
     constexpr loom::PassKey PrepCellLandPassKey{ "Sphere.PrepCellLand" };
     constexpr loom::PassKey PrepForcePassKey{ "Sphere.PrepForce" };
-    constexpr loom::PassKey RhsNormPassKey{ "Sphere.RhsNorm" };
-    constexpr loom::PassKey RhsNormFinishPassKey{ "Sphere.RhsNormFinish" };
-
-    constexpr loom::PassKey PtIterPassKey{ "Sphere.PtIter" };
-    constexpr loom::PassKey PtGradFinalPassKey{ "Sphere.PtGradFinal" };
-    constexpr loom::PassKey PtTractionFinalPassKey{ "Sphere.PtTractionFinal" };
-    constexpr loom::PassKey PtResidNormPassKey{ "Sphere.PtResidNorm" };
-    constexpr loom::PassKey PtResidFinishPassKey{ "Sphere.PtResidFinish" };
 
     constexpr loom::PassKey MgSetupProbePassKey{ "Sphere.MgSetupProbe" };
     constexpr loom::PassKey MgSetupAssembleL0PassKey{ "Sphere.MgSetupAssembleL0" };

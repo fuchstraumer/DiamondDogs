@@ -5,8 +5,8 @@
 #include <vulkan/vulkan_core.h>
 #include <cstdint>
 
-// AddressBlocks.cpp: the graph's mapped buffer of address blocks (the README, "Device addresses"). Each block of each
-// pass has one slice per set instance, so the CPU writes a slice only when the GPU is done with that frame slot.
+// AddressBlocks.cpp: the graph's mapped buffer of address blocks (the README, "Device addresses"). Passes with
+// compatible blocks share a slice (runtime/AddressSlices.hpp).
 namespace loom
 {
 

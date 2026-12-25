@@ -23,7 +23,6 @@ namespace planet::patch
     struct ConnectedOceanPatchParams
     {
         float SeaLevelM{ 0.0f };
-        bool KeepEnclosed{ false };
     };
 
     struct ExtractContinuumPatchParams
@@ -37,15 +36,13 @@ namespace planet::patch
         uint32_t InnerPx{ 512u };
         uint32_t MarginPx{ 128u };
         double InflowContext{ 2.5 };
-        bool UseL0ConnectedOcean{ true };
-        bool KeepEnclosedOcean{ false };
     };
 
     // Takes a 2D height field (cc::field::FieldSamples) and emits border-connected Ocean and EnclosedBasin masks.
     struct ConnectedOceanPatchKind
     {
         static constexpr std::string_view Name{ "planet.ConnectedOceanPatch" };
-        static constexpr uint32_t Version{ 1u };
+        static constexpr uint32_t Version{ 2u };
         using Params = ConnectedOceanPatchParams;
         static constexpr std::array Slots
         {
@@ -64,7 +61,7 @@ namespace planet::patch
     struct ExtractContinuumPatchKind
     {
         static constexpr std::string_view Name{ "planet.ExtractContinuumPatch" };
-        static constexpr uint32_t Version{ 1u };
+        static constexpr uint32_t Version{ 2u };
         using Params = ExtractContinuumPatchParams;
         static constexpr std::array<cc::Slot, 0> Slots{};
         static constexpr std::array Outputs
@@ -95,7 +92,6 @@ namespace foundation::reflect
         static constexpr std::tuple Fields
         {
             Field<T, float>{ "SeaLevelM", &T::SeaLevelM },
-            Field<T, bool>{ "KeepEnclosed", &T::KeepEnclosed },
         };
     };
 
@@ -116,8 +112,6 @@ namespace foundation::reflect
             Field<T, uint32_t>{ "InnerPx", &T::InnerPx },
             Field<T, uint32_t>{ "MarginPx", &T::MarginPx },
             Field<T, double>{ "InflowContext", &T::InflowContext },
-            Field<T, bool>{ "UseL0ConnectedOcean", &T::UseL0ConnectedOcean },
-            Field<T, bool>{ "KeepEnclosedOcean", &T::KeepEnclosedOcean },
         };
     };
 }

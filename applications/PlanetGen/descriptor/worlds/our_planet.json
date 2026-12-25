@@ -12,6 +12,7 @@
             "LowerCrustFlow": 0
         },
         "Water": {
+            "Water": { "value": 0.8, "units": "earth_ocean" },
             "PlantRecycling": 0.85
         },
         "Art": {

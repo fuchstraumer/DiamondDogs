@@ -3,10 +3,13 @@
 #include "LoomKeys.hpp"
 #include "PassBuilders.hpp"
 #include "SequenceBuilder.hpp"
+#include "ShaderLibrary.host.hpp"
+#include "SphereConstants.hpp"
 #include "SphereGraphCommon.hpp"
 #include "SphereTypes.hpp"
 #include <algorithm>
 #include <cstdint>
+#include <optional>
 
 namespace continuum::sphere::detail
 {
@@ -19,7 +22,6 @@ namespace continuum::sphere::detail
         {
             pass.Shader("ContinuumSphere", "MantleDriveCS");
             pass.BindByName(sc::MantleDriveCS::Bindings);
-            pass.BindFrameStart("ThicknessIn", ThicknessKey);
             pass.Params(MantleDrivePushKey);
             pass.DispatchThreads(cfg.CellCount, 1, 1);
         });
@@ -37,68 +39,6 @@ namespace continuum::sphere::detail
 
         AddSphereDispatch(seq, PrepCellLandPassKey, "CellLandCS", sc::CellLandCS::Bindings, cfg.CellCount);
         AddSphereDispatch(seq, PrepForcePassKey, "PrepForceCS", sc::PrepForceCS::Bindings, cfg.CellCount);
-        AddSphereDispatch(seq, RhsNormPassKey, "RhsNormCS", sc::RhsNormCS::Bindings, cfg.CellCount);
-
-        seq.AddDispatch(RhsNormFinishPassKey, k_Trigger, k_Queue, [&](loom::DispatchBuilder& pass)
-        {
-            pass.Shader("ContinuumSphere", "ReduceNormFinishCS");
-            pass.BindByName(sc::ReduceNormFinishCS::Bindings);
-            pass.StaticParams(ReduceFinishParams{ .partialCount = static_cast<uint32_t>(cfg.PartialCount) });
-            pass.DispatchThreads(k_ReduceThreads, 1, 1);
-        });
-    }
-
-    void BuildPtBatchPassGroup(const GraphConfig& cfg, loom::SequenceBuilder& seq)
-    {
-        namespace sc = shaders::ContinuumSphere;
-        loom::PassGroupScope scope = seq.OpenGroup(PtBatchGroup);
-
-        // One pseudo-transient iteration is three passes: gradient, tractions, update
-        const auto ptIteration = [&](loom::DispatchBuilder& pass, const loom::Iteration& iteration)
-        {
-            switch (iteration.Index % 3u)
-            {
-            case 0u:
-                EmitPtCellGrad(pass, cfg.CellCount, VelKey);
-                break;
-            case 1u:
-                EmitPtEdgeTraction(pass, cfg.EdgeCount, VelKey);
-                break;
-            default:
-                pass.Shader("ContinuumSphere", "PtUpdateCS");
-                pass.BindByName(sc::PtUpdateCS::Bindings);
-                pass.DispatchThreads(cfg.CellCount, 1, 1);
-                break;
-            }
-        };
-
-        seq.AddIterated(PtIterPassKey, static_cast<uint32_t>(k_PtBatchSize) * 3u, k_Trigger, k_Queue, ptIteration);
-
-        // Final stress/grad refresh + residual norm
-        seq.AddDispatch(PtGradFinalPassKey, k_Trigger, k_Queue, [&](loom::DispatchBuilder& pass)
-        {
-            EmitPtCellGrad(pass, cfg.CellCount, VelKey);
-        });
-        seq.AddDispatch(PtTractionFinalPassKey, k_Trigger, k_Queue, [&](loom::DispatchBuilder& pass)
-        {
-            EmitPtEdgeTraction(pass, cfg.EdgeCount, VelKey);
-        });
-
-        seq.AddDispatch(PtResidNormPassKey, k_Trigger, k_Queue, [&](loom::DispatchBuilder& pass)
-        {
-            pass.Shader("ContinuumSphere", "PtResidualNormCS");
-            pass.BindByName(sc::PtResidualNormCS::Bindings);
-            pass.Bind("VelIn", VelKey);
-            pass.DispatchThreads(cfg.CellCount, 1, 1);
-        });
-
-        seq.AddDispatch(PtResidFinishPassKey, k_Trigger, k_Queue, [&](loom::DispatchBuilder& pass)
-        {
-            pass.Shader("ContinuumSphere", "ReduceNormFinishCS");
-            pass.BindByName(sc::ReduceNormFinishCS::Bindings);
-            pass.StaticParams(ReduceFinishParams{ .partialCount = static_cast<uint32_t>(cfg.PartialCount) });
-            pass.DispatchThreads(k_ReduceThreads, 1, 1);
-        });
     }
 
     void BuildVelAndEdotPassGroup(const GraphConfig& cfg,

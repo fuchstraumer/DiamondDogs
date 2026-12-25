@@ -297,35 +297,14 @@ namespace
 
 namespace
 {
-    // Block Jacobi sweeps on one level. Level 0 is matrix-free: gradient, tractions, update. Coarse levels
-    // are Galerkin: residual, update.
+    // Block Jacobi sweeps on one level: residual, update
     void AddSweeps(const MgBuildContext& ctx, loom::PassKey pass_key, int32_t level, int32_t sweeps)
     {
         namespace sc = planet_continuum_shaders::ContinuumSphere;
         const int32_t cells = ctx.CellsOf(level);
-        const int32_t edges = ctx.EdgesOf(level);
         const uint32_t sweepCount = static_cast<uint32_t>(sweeps);
 
-        const auto fineSweep = [cells, edges](loom::DispatchBuilder& pass, const loom::Iteration& iteration)
-        {
-            switch (iteration.Index % 3u)
-            {
-            case 0u:
-                EmitPtCellGrad(pass, cells);
-                break;
-            case 1u:
-                EmitPtEdgeTraction(pass, edges);
-                break;
-            default:
-                pass.Shader("ContinuumSphere", "GalJacobiFineCS");
-                pass.BindByName(sc::GalJacobiFineCS::Bindings);
-                pass.StaticParams(GalJacobiFineParams{ .omega = k_GalJacobiOmega });
-                pass.DispatchThreads(cells, 1, 1);
-                break;
-            }
-        };
-
-        const auto coarseSweep = [cells](loom::DispatchBuilder& pass, const loom::Iteration& iteration)
+        const auto sweep = [cells](loom::DispatchBuilder& pass, const loom::Iteration& iteration)
         {
             switch (iteration.Index % 2u)
             {
@@ -343,14 +322,7 @@ namespace
             }
         };
 
-        if (level == 0 && ctx.Cfg.FineSmoother == FineSmootherKind::MatrixFree)
-        {
-            ctx.Seq.AddIterated(pass_key, sweepCount * 3u, k_Trigger, k_Queue, fineSweep);
-        }
-        else
-        {
-            ctx.Seq.AddIterated(pass_key, sweepCount * 2u, k_Trigger, k_Queue, coarseSweep);
-        }
+        ctx.Seq.AddIterated(pass_key, sweepCount * 2u, k_Trigger, k_Queue, sweep);
     }
 
     void HookSetLevel(void* user_data, loom::SequenceBuilder& seq, int32_t level)
@@ -518,17 +490,8 @@ namespace
         const MgBuildContext* ctx = static_cast<const MgBuildContext*>(user_data);
         const int32_t cells = ctx->CellsOf(level);
 
-        if (level == 0 && ctx->Cfg.FineSmoother == FineSmootherKind::MatrixFree)
-        {
-            AddSphereDispatch(seq, loom::PassKey::FromName(graph, std::format("{}ResGrad", pass_prefix)), "PtCellGradCS", sc::PtCellGradCS::Bindings, cells);
-            AddSphereDispatch(seq, loom::PassKey::FromName(graph, std::format("{}ResTraction", pass_prefix)), "PtEdgeTractionCS", sc::PtEdgeTractionCS::Bindings, ctx->EdgesOf(level));
-            AddSphereDispatch(seq, loom::PassKey::FromName(graph, std::format("{}Residual", pass_prefix)), "MgResidualCS", sc::MgResidualCS::Bindings, cells);
-        }
-        else
-        {
-            AddSphereDispatch(seq, loom::PassKey::FromName(graph, std::format("{}ToFrame", pass_prefix)), "GalToFrameCS", sc::GalToFrameCS::Bindings, cells);
-            AddSphereDispatch(seq, loom::PassKey::FromName(graph, std::format("{}Residual", pass_prefix)), "GalResidualCS", sc::GalResidualCS::Bindings, cells * k_GalRowLanes);
-        }
+        AddSphereDispatch(seq, loom::PassKey::FromName(graph, std::format("{}ToFrame", pass_prefix)), "GalToFrameCS", sc::GalToFrameCS::Bindings, cells);
+        AddSphereDispatch(seq, loom::PassKey::FromName(graph, std::format("{}Residual", pass_prefix)), "GalResidualCS", sc::GalResidualCS::Bindings, cells * k_GalRowLanes);
     }
 
     void HookEmitMgRestrict(void* user_data,

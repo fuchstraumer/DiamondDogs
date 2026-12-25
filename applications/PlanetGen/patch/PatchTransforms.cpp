@@ -45,6 +45,8 @@ namespace
     constexpr double k_DamageWeakest{ 2.0 };
     constexpr double k_DamageFull{ 0.5 };
     constexpr float k_DefaultSeaBasinThickKm{ 20.0f };
+    // smaller pieces of a terrane join their neighbour
+    constexpr int32_t k_MinTerraneCells{ 10 };
     // reads every second frame of the planet's past (10 My apart)
     constexpr int32_t k_PastFrameStep{ 2 };
     // eruptions are planned this far ahead, longer than any erosion run so far (7.5 My)
@@ -530,10 +532,8 @@ namespace planet::patch
             ReadChannelFrame(archive, run_dir, "basin_fill", bfFile, chosenFrame, out.CellCount, 1, out.BasinFillKm);
         }
 
-        out.HasWornMarker = archive.has_value() && archive->FindChannel("worn_km").has_value() &&
-                            archive->FindChannel("meta_grade").has_value();
-
-        if (out.HasWornMarker)
+        // a run before these markers can still feed the climate; ExtractPatchPipeline refuses it
+        if (archive.has_value() && archive->FindChannel("worn_km").has_value() && archive->FindChannel("meta_grade").has_value())
         {
             ReadChannelFrame(archive, run_dir, "worn_km", "worn_km_frames.f32", chosenFrame, out.CellCount, 1, out.ExhumationKm);
             ReadChannelFrame(archive, run_dir, "meta_grade", "meta_grade_frames.f32", chosenFrame, out.CellCount, 1, out.BottomGrade);
@@ -544,25 +544,6 @@ namespace planet::patch
                 ReadChannelFrame(archive, run_dir, "cool_clastic_my", "cool_clastic_my_frames.f32", chosenFrame, out.CellCount, 1, coolMy))
             {
                 out.ShelfCoverM = ShelfCoverM(warmMy, coolMy);
-            }
-        }
-        else if ((archive.has_value() && archive->FindChannel("peak_burial").has_value()) ||
-            (!archive.has_value() && meta.contains("peak_burial_file") && meta["peak_burial_file"].is_string()))
-        {
-            std::vector<float> peakBurial;
-            const std::filesystem::path pbFile = (meta.contains("peak_burial_file") && meta["peak_burial_file"].is_string())
-                ? meta["peak_burial_file"].get<std::string>()
-                : "peak_burial_frames.f32";
-
-            if (ReadChannelFrame(archive, run_dir, "peak_burial", pbFile, chosenFrame, out.CellCount, 1, peakBurial))
-            {
-                out.ExhumationKm.resize(static_cast<size_t>(out.CellCount));
-
-                for (int32_t i = 0; i < out.CellCount; ++i)
-                {
-                    const size_t idx = static_cast<size_t>(i);
-                    out.ExhumationKm[idx] = std::max(peakBurial[idx] - out.ThicknessKm[idx], 0.0f);
-                }
             }
         }
 
@@ -640,11 +621,6 @@ namespace planet::patch
                                                    const PatchGridSpec& spec)
     {
         const std::filesystem::path archivePath = run_dir / "continuum.pcon";
-
-        if (!frame.HasWornMarker || !std::filesystem::exists(archivePath))
-        {
-            return std::vector<float>{};
-        }
 
         const std::expected<ContinuumArchiveReader, PconError> archive = ContinuumArchiveReader::Open(archivePath);
         std::ifstream metaFile{ run_dir / "raw_frames.json" };
@@ -1098,7 +1074,7 @@ namespace planet::patch
             }
         }
 
-        if (spec.UseL0ConnectedOcean && !frame.ConnectedOcean.empty() && !frame.DepressionDepthKm.empty())
+        if (!frame.ConnectedOcean.empty() && !frame.DepressionDepthKm.empty())
         {
             std::vector<uint8_t> oceanCell(static_cast<size_t>(cellCount), 0u);
             std::vector<uint8_t> basinCell(static_cast<size_t>(cellCount), 0u);
@@ -1122,7 +1098,7 @@ namespace planet::patch
         // Sample ocean mask: either L0 global connected-ocean mask or start_m <= 0
         std::vector<float> rawOcean(static_cast<size_t>(cellCount), 0.0f);
 
-        if (spec.UseL0ConnectedOcean && !frame.ConnectedOcean.empty())
+        if (!frame.ConnectedOcean.empty())
         {
             const math::FloatVector8 zero = math::FloatVector8::Zero();
             const math::FloatVector8 one = math::FloatVector8::Replicate(1.0f);
@@ -1163,14 +1139,7 @@ namespace planet::patch
             }
         }
 
-        if (spec.KeepEnclosedOcean)
-        {
-            patch.Ocean = std::move(rawOcean);
-        }
-        else
-        {
-            patch.PatchOceanStats = FloodConnectedOceanPatch(fullPx, fullPx, rawOcean, patch.Ocean);
-        }
+        patch.PatchOceanStats = FloodConnectedOceanPatch(fullPx, fullPx, rawOcean, patch.Ocean);
 
         // Uplift rate (m/yr, land only)
         patch.UMPerYr = SampleScalarField(frame.UpliftMmYr, stencils, fullPx, fullPx, sigmaPx);
@@ -1802,36 +1771,10 @@ namespace planet::patch
 
         io_patch.Folds = BuildFoldFields(directions, io_patch.FoldShortening, io_patch.SqueezePerMy, io_patch.TerraneId, io_patch.Strata);
 
-        if (!io_patch.ShelfCoverM.empty() && spec.Cover != CoverRule::TerraneMean)
-        {
-            io_patch.CoverM = MarkedCover(io_patch, ids);
-            const std::vector<float> none(cellCount, 0.0f);
-            io_patch.CoverFillM = PartM(io_patch.BasinFillKm.empty() ? none : io_patch.BasinFillKm);
-            io_patch.CoverLavaM = PartM(io_patch.LipKm.empty() ? none : io_patch.LipKm);
-            return;
-        }
-
-        // the bits of old patches depend on this loop
-        io_patch.CoverM.resize(cellCount);
-        int32_t lastId = ids.empty() ? 0 : ids.front();
-        size_t slot = 0u;
-
-        for (size_t i = 0u; i < cellCount; ++i)
-        {
-            const int32_t id = static_cast<int32_t>(io_patch.TerraneId[i]);
-
-            if (id != lastId)
-            {
-                lastId = id;
-                slot = static_cast<size_t>(std::ranges::lower_bound(ids, id) - ids.begin());
-            }
-
-            const double fillKm = io_patch.BasinFillKm.empty() ? 0.0 : static_cast<double>(io_patch.BasinFillKm[i]);
-            const double lavaKm = io_patch.LipKm.empty() ? 0.0 : static_cast<double>(io_patch.LipKm[i]);
-            const double wornKm = io_patch.ExhumationKm.empty() ? 0.0 : static_cast<double>(io_patch.ExhumationKm[i]);
-            const double coverM = io_patch.Strata[slot].DepositedM + (1000.0 * (fillKm + lavaKm - wornKm));
-            io_patch.CoverM[i] = static_cast<float>(std::max(coverM, 0.0));
-        }
+        io_patch.CoverM = MarkedCover(io_patch, ids);
+        const std::vector<float> none(cellCount, 0.0f);
+        io_patch.CoverFillM = PartM(io_patch.BasinFillKm.empty() ? none : io_patch.BasinFillKm);
+        io_patch.CoverLavaM = PartM(io_patch.LipKm.empty() ? none : io_patch.LipKm);
     }
 
     void PlacePatchEruptions(const ContinuumFrameData& frame, const PatchGridSpec& spec, PatchGrid2D& io_patch)
@@ -1873,28 +1816,22 @@ namespace planet::patch
         }
 
         ContinuumFrameData frame = std::move(*frameRes);
-        ConnectedOceanStats l0OceanStats{};
 
-        if (spec.UseL0ConnectedOcean)
+        if (frame.ShelfCoverM.empty() || frame.BottomGrade.empty() || frame.TerraneId.empty())
         {
-            l0OceanStats = FloodConnectedOceanSphere(frame.Order,
-                                                     frame.ThicknessKm,
-                                                     frame.ElevationAboveSeaKm,
-                                                     k_DefaultSeaBasinThickKm,
-                                                     frame.ConnectedOcean);
+            return std::unexpected(PatchError::NoWearMarkers);
         }
 
-        TerraneWeldStats terraneStats{};
-
-        if (!frame.TerraneId.empty() && frame.CellKm > 0.0)
-        {
-            const double minCells = spec.MinTerraneKm2 / (frame.CellKm * frame.CellKm);
-            terraneStats = WeldSmallTerranes(frame.Order,
-                                             frame.ThicknessKm,
-                                             k_DefaultSeaBasinThickKm,
-                                             static_cast<int32_t>(std::lround(minCells)),
-                                             frame.TerraneId);
-        }
+        const ConnectedOceanStats l0OceanStats = FloodConnectedOceanSphere(frame.Order,
+                                                                           frame.ThicknessKm,
+                                                                           frame.ElevationAboveSeaKm,
+                                                                           k_DefaultSeaBasinThickKm,
+                                                                           frame.ConnectedOcean);
+        const TerraneWeldStats terraneStats = WeldSmallTerranes(frame.Order,
+                                                                frame.ThicknessKm,
+                                                                k_DefaultSeaBasinThickKm,
+                                                                k_MinTerraneCells,
+                                                                frame.TerraneId);
 
         PatchResult<std::vector<float>> cracksRes = LoadRockCracks(run_dir, frame, spec);
 
@@ -1934,11 +1871,7 @@ namespace planet::patch
             return std::unexpected(deriveErr);
         }
 
-        if (spec.EmitStrata && !patch.TerraneId.empty())
-        {
-            DeriveTerraneRock(frame, spec, patch);
-        }
-
+        DeriveTerraneRock(frame, spec, patch);
         PlacePatchEruptions(frame, spec, patch);
         return patch;
     }

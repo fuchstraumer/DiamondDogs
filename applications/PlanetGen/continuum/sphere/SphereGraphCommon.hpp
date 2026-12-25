@@ -158,7 +158,6 @@ namespace continuum::sphere::detail
 
     // Pass builders implemented in sibling TUs
     void BuildPrepPassGroup(const GraphConfig& cfg, loom::SequenceBuilder& seq);
-    void BuildPtBatchPassGroup(const GraphConfig& cfg, loom::SequenceBuilder& seq);
     void BuildVelAndEdotPassGroup(const GraphConfig& cfg,
                                   loom::SequenceBuilder& seq,
                                   const loom::PingPong<loom::Buffer>& smooth_ring);

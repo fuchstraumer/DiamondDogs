@@ -35,6 +35,8 @@ struct PlanetConstants
     double CrustBuoyancy;
 
     double WaterEarthOceans;
+    double SeaWaterDensityKgPerM3;
+    double WaterVolumeKm3;
     double SeaFreezingC;
     double WarmSeaDepthM;
 

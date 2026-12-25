@@ -35,8 +35,6 @@ namespace
     constexpr double k_DesertMPerMy{ 3.0 };
     constexpr double k_MostDepositedM{ 3500.0 };
     constexpr double k_SeamHalfWidthM{ 2500.0 };
-    // a run without worn_km has peak_damage in another unit, and there this is its limit
-    constexpr double k_OldPeakDamageFull{ 1.5 };
     // crust that stretched by this much (ln beta) is broken through; the planet weakens it fully at the same number
     constexpr double k_BrokenStretch{ 0.45 };
     // what is left of the softness of a fault that is older than the record
@@ -304,9 +302,9 @@ namespace planet::patch
             fact.LipKm *= inverse;
             fact.VolcKm *= inverse;
             fact.FoldShortening *= (fact.Cells > 0) ? inverse : 1.0;
-            const double stretched = std::clamp(fact.PeakDamage / (frame.HasWornMarker ? k_BrokenStretch : k_OldPeakDamageFull), 0.0, 1.0);
+            const double stretched = std::clamp(fact.PeakDamage / k_BrokenStretch, 0.0, 1.0);
             // damage counts only stretching, so a belt shows in its folds
-            fact.Broken = frame.HasWornMarker ? std::max(stretched, FoldedShare(fact.FoldShortening)) : stretched;
+            fact.Broken = std::max(stretched, FoldedShare(fact.FoldShortening));
 
             for (double& share : fact.FamilyShare)
             {

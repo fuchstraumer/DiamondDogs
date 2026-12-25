@@ -135,16 +135,10 @@ static const float k_OceanBlendKm = 20.0f;
 static const float k_ArcNoDistKm = 1.0e9f;
 
 // Evaluates effective volcanic arc strength from propagated (seedStrength, marginDistKm, localPeakKm, 0).
-// Legacy mode (ArcBandWidthKm <= 0) returns the blurred coastal signal directly.
-// Slab-geometry mode (--arc-v2) shapes the propagated subduction signal into a Gaussian band centered at the
+// The slab geometry shapes the propagated subduction signal into a Gaussian band centered at the
 // ocean-age-driven localPeakKm = slabDepthKm / tan(localDipRad) with half-width ArcBandWidthKm.
 internal float EvaluateArcStrength(float4 arcState)
 {
-    if (Uniforms.ArcBandWidthKm <= 0.0f)
-    {
-        return arcState.x;
-    }
-
     if (arcState.y >= k_ArcNoDistKm * 0.5f || arcState.x <= 0.0f || arcState.z <= 0.0f)
     {
         return 0.0f;
@@ -152,7 +146,7 @@ internal float EvaluateArcStrength(float4 arcState)
 
     const float delta = (arcState.y - arcState.z) / Uniforms.ArcBandWidthKm;
     const float band = exp(-0.5f * delta * delta);
-    // 0.5x amplitude calibration matches legacy blurred peak so --arc-rate and marker thresholds keep scale.
+    // 0.5x amplitude calibration keeps the scale of --arc-rate and of the marker thresholds.
     return 0.5f * arcState.x * band;
 }
 
