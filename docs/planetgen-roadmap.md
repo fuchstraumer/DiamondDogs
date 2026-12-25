@@ -3,7 +3,11 @@
 One list of all queued and parked work, in the order that the dependencies ask for. The author agreed to the order on 2026-12-22.
 Design of the direction: `planetgen-quadtree-erosion.md`. State and commands: `planetgen-agent-opus.md`. Research notes: `../../docparse-storage/notes/`.
 
+**Order since the evening of 2026-12-24 (hers):** the rest of the constants and stage 3 (Neon's markers: belt age done, basement rock next), stage 4, a first quadtree test. `modules/`, fewer programs and the content compiler wait for Neon: `planetgen-next-plan.md`.
+
 ## The order in one view
+
+**Order since 2026-12-24: 3, then 5 (the root at about 6 km cells, where the sea only counts the sediment that arrives), then 4 (sea floor), then 6.** Reason: stage 4, "Her idea".
 
 | Stage | What | Who | Needs | Done when | State |
 |---|---|---|---|---|---|
@@ -11,8 +15,8 @@ Design of the direction: `planetgen-quadtree-erosion.md`. State and commands: `p
 | 1 | Parent level (5 km) drives L0 | Opus | 0 | the L0 border river matches the parent; the sea arm is a river plain | **done 2026-12-22, inherited lakes too (T27, T30)** |
 | 2 | Isostatic rebound in the parent | Opus | 1 | rebound returns 85 % of what we erode, in a test and on the map | **done 2026-12-22 (tests T28, T29)** |
 | 3 | Breakup and amplification, split by level | Opus, author's eye | 2 | the author likes the map; land mean stays; 0 ledger breaks | terrane filter, moving layers (T31), **one rock stack per terrane (T32)**, **volcanoes by type (T33)** and **growing folds (T34) done**; next: Neon's new markers (needs a new planet run) |
-| 4 | Sea floor sediment, one grain size (S3a) | Opus | 1 | deltas grow into land; the ledger closes | research ready |
-| 5 | Whole planet as the root, on HEALPix | Opus | 1 to 4, rain from C1 | every river ends in a sea or a closed basin | open; its rain (C1) is written |
+| 4 | Sea floor sediment, one grain size (S3a), **after 5** | Opus | 5 | deltas grow into land; the ledger closes | research ready |
+| 5 | Whole planet as the root, on HEALPix, **before 4** | Opus | 1 to 3, rain from C1 | every river ends in a sea or a closed basin | open; its rain (C1) is written |
 | 6 | Nested tiles with agreed edges, climate per level | Opus and Neon | 5, C2 | two neighbour tiles agree on their shared edge | open; C2 is written |
 | 7 | Two grain sizes, waves, wind | Opus | 6, C2 | sand and mud separate; sand seas form | research ready |
 | 8 | On screen: PlanetView tiles, live preview, artist controls | author designs streaming | 6 | she can fly over an eroded planet | open |
@@ -119,8 +123,8 @@ They need a new planet run. Without `--arc-v2` the tectonics are the same bit fo
 
 | Field | What we do with it | Stage |
 |---|---|---|
-| `last_orogeny_my`, `orogeny_count` | age of a belt: old faults and seams heal, so their softness fades with age. It replaces my trace back through the frames | 3 |
-| `meta_grade` | the basement rock under the cover: slate, schist, gneiss, granulite, each with its own strength. Erosion decides when it shows. Hornfels rings round plutons and calderas later | 3 |
+| `last_orogeny_my`, `orogeny_count` | **done 2026-12-24** (`--fault-heal-my`). Age of a belt: old faults and seams heal, so their softness fades with age. It replaces my trace back through the frames | 3 |
+| `meta_grade` | **done 2026-12-24** (`--basement-grade`, 0.5; needs `worn_km`). The basement rock under the cover: slate, schist, gneiss, granulite, each with its own strength. Erosion decides when it shows. Hornfels rings round plutons and calderas later | 3 |
 | `warm_carbonate_my`, `cool_clastic_my` | thickness and kind of the cover per cell, in place of my mean per terrane (`TerranePast`, every second frame). First fix the rounding and the depth limit (below) | 3 |
 | `volc_intensity` | how often and how much a volcano erupts, always together with its source and the crust under it | 3 |
 | `volc_source` = 3 on land | rift cones: the site planner reads it already, no change | 3 |
@@ -151,9 +155,16 @@ Faults that I found in her code (now history):
 
 ## Stage 4. Sea floor sediment, one grain size (S3a)
 
+**Her idea, 2026-12-24, late: the root (stage 5) before this stage.** "our simplified oceans give us one good thing: they can always be leaves". **Decided, her yes 2026-12-24: 5 (coarse root, the sea only counts), then 4, then 6.** The stages keep their numbers.
+- Why: the sea of one patch is too small (`coast` sends up to 5e6 km3, its sea holds 0.83e6). The root has all oceans, so the budget closes without a made-up way out.
+- Order inside one window of time: land first (it books the sediment that reaches each shore cell), then the sea. The new shoreline goes back to the land in the next window. No iteration.
+- Tiles need no search from sources to sinks: the coarse parent already gives each tile its water and sediment at the border (`edge_inflow_m2`, `edge_sediment_m3yr`), so tiles of one level can run beside each other.
+- First version of the root: the sea only counts what arrives, per shore cell. That count is the input of this stage. It also lifts the old objection below ("all sediment of all continents arrives at a coast").
+- Closed basins on land are leaves too, until they spill over. The lake solver must own that case.
+
 Research: `2026-12-22-planetgen-marine-sediment.md`. Route the river sediment down the sea floor, fill to a shelf surface that slopes 0.1 m per km, then spread it (diffusion, RKL2 solver).
 - **Bug that it needs fixed first:** `OceanBase` only goes down. A delta cell that fills to sea level stays ocean for ever.
-- It comes before the root, because in the root all sediment of all continents arrives at a coast. Today it leaves the model there.
+- It came before the root in the old order, because in the root all sediment of all continents arrives at a coast. Now the root counts it there first.
 - The spread reaches 14 to 46 km. That fits the parent and L0. It is wider than half of an L1 window, so fine levels must get it from their parent.
 - Also here: the rock that waves cut goes into the same budget. Today it is deleted.
 
@@ -190,6 +201,13 @@ Research: `2026-12-22-planetgen-marine-sediment.md`. Route the river sediment do
 - L0 leftovers: thrust direction and stretch direction in the export (they allow one-sided ranges and tilted blocks in stage 3).
 
 ## Small work for gaps
+
+**Backlog, warm and cold crust (her yes, 2026-12-24: "exactly the sort of data channel that's been working so well for us"):** slate, gneiss and granulite now start at 10, 20 and 28 km of worn rock everywhere (`k_GradeDepthKm` in `Core.slang`), for crust that warms by 25 to 30 degrees per km.
+Let that rate vary by place: depth of a grade = its temperature / rate. For slate (about 300 degrees): 6 to 7 km at 45 degrees per km (arcs, hot spots, stretched crust), 10 km at 30, 15 to 20 km at 15 to 20 (old shields). The numbers are from memory: check them first.
+- **Step 1, no new planet:** a rate per cell from channels that we have: `peak_damage` and `peak_extension` (stretching brings heat up), `volc_source` and `last_eruption_my`, age and thickness of the crust. One more field of the patch, sampled smoothly, with a dial (0 = the same rate everywhere).
+- **Step 2, a marker:** the rock keeps the greatest heat that it ever had, not the heat of today. That needs a marker of its own ("hottest rate so far"), and `MarkerRecord` has no free bits left after `worn_km`. So first find out with step 1 if one can see it.
+- **The planet scales it:** `HeatFlow` is in the descriptor (90 mW/m2 for Earth). A young hot world gets gneiss near the surface, a cold one hardly any.
+- The same field could serve hornfels rings round plutons, hot springs, and ores for the renderer.
 
 **Backlog, planet descriptor (her idea, 2026-12-23):** numbers fitted to Earth (distance of an arc from the trench, eruption volumes and spacing, rock strengths) should follow from the kind of planet. Arc distance = plate depth / tan(dip), sent to Neon as #106, behind an option until the
 next planet run. That run makes a new planet, so both test places may go. Volcanoes on the shore are not her favourite; the look as a whole is.

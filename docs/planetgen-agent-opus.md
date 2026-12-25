@@ -7,7 +7,7 @@ one of 2026-12-22 noon: `build/planetgen_captures/premerge_backup/`). Shared thr
 
 1. `CLAUDE.md`, `.github/copilot-instructions.md`, `docs/working-relationship.md`.
 2. This file, then `docs/planetgen-roadmap.md` (all stages in order) and `docs/planetgen-quadtree-erosion.md` (where we are going). `applications/PlanetGen/erosion/README.md`: "A level is its own inputs plus a parent", "The border of a fine level", "Isostatic rebound", "Lakes S2", "Lake outlets".
-3. `docs/planetgen-next-plan.md` (the current work), `applications/PlanetGen/descriptor/README.md`. The mailbox after #117. `git status --short`, `git log --oneline -6` (she commits between turns).
+3. `docs/planetgen-next-plan.md` (the current work), `applications/PlanetGen/descriptor/README.md`. The mailbox after #119. `git status --short`, `git log --oneline -6` (she commits between turns).
 4. When the work needs them: `docs/planetgen-audit-locations.md`, `docs/simd-notes-from-planetgen.md`, `docs/planetgen-sediment-plan.md`.
 
 ## 2. Role and rules
@@ -27,25 +27,45 @@ one of 2026-12-22 noon: `build/planetgen_captures/premerge_backup/`). Shared thr
   final message. Stop and ask at modelling forks, with a pick.
 - **Teaching:** solver and numerical theory are her gap; teach from first principles with concrete numbers.
 
-## 3. State on 2026-12-24, 18:30 (start here)
+## 3. State on 2026-12-24, 22:50 (start here)
 
-**NOW:** `docs/planetgen-next-plan.md`, in her order: (1) loose ends of the descriptor, with the rivers and every other baked-in physics constant, (2) PlanetGen into `modules/`, (3) fewer programs between the stages, (4) the content compiler as fork and join. Start with 1. Talk 2 through with her before any move.
-**No work on the viewer** until the whole-planet erosion and the drainage patches build (her word).
-**Git:** HEAD `d7fe4a58` has the descriptor library. Steps 3 and 4 of the descriptor are staged by her for one big commit (tectonics, patch, erosion, shaders, tests, READMEs). Check `git log`. `docs/planetgen-next-plan.md` is new and ignored by git (`git add -f`).
-(The long version of this section with all numbers of 22 to 24 December: `build/planetgen_captures/premerge_backup/planetgen-agent-opus_2026-12-24_1826.md`.)
+**NEXT: read `docs/planetgen-next-plan.md` from the top.** In short: the author picks between the cracks of the rock (waits for Duet's answer), the cover from the shelf times, and the rift dial. Then the coarse root of the whole planet, then the sediment on the sea floor (her order).
+**Waits for Neon** (her words, 2026-12-24): PlanetGen into `modules/`, fewer programs between stages, the content compiler. No work on the viewer until whole-planet erosion and drainage patches build.
+**Git:** HEAD was `00c62a72` when this was written. The author was about to commit the evening's work in four parts (tectonics, patch, erosion, docs): look at `git log`. `docs/` is ignored by git; new files there need `git add -f`.
+
+**Built late on 2026-12-24** (details in the READMEs of continuum, patch and erosion, numbers in the next plan):
+- **Marker fix:** `Sphere.Damage` is thickness x damage, and the markers and the patch tool read it as damage. New marker `worn_km`; `peak_damage` with 8 bits.
+- **New cuts come from `2026-12-24/cells600_5my_o8_s804129517_worn`** (the kept planet bit for bit, with `worn_km`). It was made with a copy of the old source, `C:/SoftwareDev/DiamondDogs-kept` + `tools/marker_patch.py`; program in `bin/kept_worn`. The copy may go when she says so.
+- **Basement rock by depth**, `--basement-grade` 0.5 by default (her choice).
+- **Only soil creeps**, `--soil-rate` 1 mm/yr and `--cliff-angles` 1 by default (her choice). Before, creep rounded every wall. Our runs still pass `--fine-diffusivity=0.25`, 25 to 125 times a measured value, with no reason on record.
+- **A new branch inside an old GPU formula changes its rounding**, and rivers make that large. It happened three times in one evening: give the old formula a path of its own (`if` new, `else` old, complete in both).
+- One view of one run proves nothing about a dial: any change moves the peaks. Compare numbers, and several views (`tools/soil_compare.py`).
+- `erosion_proof.ps1` passes `--soil-rate=0 --cliff-angles=0`, because its baseline is from before. `run_proof.ps1 planet` needs a new baseline (new channel).
+- **3D patches:** Duet's note `docparse-storage/notes/2026-12-24-planetgen-3d-patches.md`; a Sonnet agent makes `docs/planetgen-3d-patches-brief.md` from the 18 papers. Second brief for Duet, on cracks: `docs/agent-briefs/duet-rock-cracks.md` (the author sends it).
+
+**Done on the evening of 2026-12-24** (each with proofs; Earth and all old patches are byte for byte the same):
+- **Rivers follow gravity:** K and G both go as g; fine levels run longer (`erosion/ErosionPlanet.*`). Her words: "it also looks the best". The 2000 m limit of the ice goes as 1/g.
+- **Hot spot volcanoes stop at 1/g** (her yes): 8.5 to 12.7 km on the small world. `GravityInEarths` is in `PlanetConstants.hpp`. Cones in the erosion still have the shapes of Earth.
+- **Old faults heal** (`--fault-heal-my`, default 100): `fault_fresh.npy`, the fourth number of `RockStructure`, test T36. Patches from a run without `last_orogeny_my` do not change.
+- **The planet with all marker fields: `2026-12-24/cells600_5my_o8_s804129517_fields`.** Same heights, crust and terranes as the kept one, bit for bit. **New cuts come from this run.** The reference patches in `parent/` are still from `_markers`, because the proofs compare with them.
+
+**Work rules of this evening:**
+- Maps for her: only `tools/usual_sheet.py <out> <level> <columns> <run:title> ...`. She is often on her phone: `tools/pixel_diff.py` makes tall pictures with large text.
+- **Keep captures light** while Unreal converts meshes on this machine (it took 227 GB and crashed a run): one GPU job at a time, look at free memory first. She says when that is over.
+- A run of one level has glaciers: use `--glacial-strength=0`, or a chain with a parent (`tools/belt_age_fine.py`, 50 s per run).
 
 **The planet descriptor: done for tectonics, patch and erosion.** `applications/PlanetGen/descriptor` (README). One JSON file for the whole pipeline: `PlanetContinuumSphere --planet=<file>`; each run and patch stores the whole descriptor under `planet`; `LoadRecordedPlanet` reads it; no copy = Earth. `MakePlanetConstants` computes everything else. Plan with the decisions: `docs/planetgen-descriptor-plan.md`.
-- **Her rule for dials: a dial keeps its meaning when the planet changes.** The option holds the value at Earth, the planet scales it. Done for the Argand number, the ice and the plate. The rivers are next.
+- **Her rule for dials: a dial keeps its meaning when the planet changes.** The option holds the value at Earth, the planet scales it. Done for the Argand number, the ice and the plate. Rivers and hot spot volcanoes too, since the evening of 24 December.
 - Earth is byte for byte the same in all stages. Proofs (run them after each change, in this order): `tools/patch_proof.py` (5 s), `docs/simd-audit/run_proof.ps1 planet` (10 s), `... climate` (6 s, new baseline `climate_heat_*`), `tools/erosion_proof.ps1` (17 s, `-Full` 2 min), suite (90 s), unit tests (descriptor 18, patch 20, erosion 33, climate 25, geo 35).
 - **Proofs on Earth cannot see a world that falls back to Earth.** Run `tools/planet_file_test.ps1` (15 s), `tools/argand_test.py` (20 s), `tools/small_chain.py` (one file through all stages; `--fresh` after a new build, 1 min 30 s; without it the old copies of the programs run), `tools/small_world.py`.
 - A GPU division by a uniform rounds differently from a division by a constant. Send the reciprocal from the host.
 
-**Neon (mailbox #116, #117)** rebuilds the climate on `dev/gpu-solver`: winds, two-layer ocean, radiation, rain; papers read, plan `docs/planetgen-exoplanet-climate-migration-plan.md` on her branch; the author agreed to all her forks. **She owns** `climate/`, `climate_gpu/`, `assets/shaders/compute/PlanetClimate/`, `tests/unit_tests/planet_climate/`. We own descriptor, continuum, patch, erosion. She has the volcano strength per step (#114) in her queue, before the next NEW order 8 planet. Owed to her: a note on `LoadRecordedPlanet` and the new members of `ContinuumFrameData`.
+**Neon (mailbox #116, #117)** rebuilds the climate on `dev/gpu-solver`: winds, two-layer ocean, radiation, rain; papers read, plan `docs/planetgen-exoplanet-climate-migration-plan.md` on her branch; the author agreed to all her forks. **She owns** `climate/`, `climate_gpu/`, `assets/shaders/compute/PlanetClimate/`, `tests/unit_tests/planet_climate/`. We own descriptor, continuum, patch, erosion. She has the volcano strength per step (#114) in her queue, before the next NEW order 8 planet. Told in #119: `LoadRecordedPlanet` and the new members of `ContinuumFrameData`.
 
 **The planet: she keeps the one of 22 December** (`2026-12-22/cells600_5my_o8_s804129517_markers`) and its patches in `parent/` as the reference.
 - The SIMD work changed no byte. The GPU solver merge (`00cddce4`) moved the planet, by as much as a setting changed by a hair: sums in another order, inside the solver tolerance of 1e-3. All planet baselines are from after that merge.
 - Order 8 with today's code: `2026-12-24/cells600_5my_o8_s804129517_now`, 430 s (was 770 s). At 425 My 84 % shared land, `base` and `coast` are the same places, `old` lost land to a bay. A later spread is a matter of taste (stormy, Pacific Northwest, no hard monsoon).
-- Seven smaller facts and tools of that check: `tools/shift_o6.ps1`, `solver_shift.ps1`, `shift_tol.py`, `time_o8.ps1`, `shift_sheet.py`, `shift_o8.py`.
+- Tools of that check: `tools/shift_o6.ps1`, `solver_shift.ps1`, `shift_tol.py`, `time_o8.ps1`, `shift_sheet.py`, `shift_o8.py`.
 
 **The main line of the terrain, after the plan above** (`docs/planetgen-roadmap.md`, `docs/planetgen-quadtree-erosion.md`): the rest of stage 3 (Neon's new fields in the patch tool, noise on K and U, coast breakup, folds split by level), stage 4 sediment on the sea floor, stage 5 the whole planet (lake heights as whole numbers first, `planetgen-lake-heights.md`), stage 6 tiles. "We are so close to walking on these planets now."
 
@@ -57,7 +77,7 @@ one of 2026-12-22 noon: `build/planetgen_captures/premerge_backup/`). Shared thr
 - **Climate of our world, her decision:** `--obliquity=35 --rain-reach=10 --land-recycling=0.85`. Not connected to the erosion: that is a fork for her (units, K). Do not count the same mountains twice.
 - Numbers fitted to Earth should follow from the kind of planet (her idea; roadmap backlog).
 - The planet's arcs stood too close to the sea; `--arc-v2` fixes it, in the new planet.
-- **The river law:** open again since 2026-12-24, only for the question of gravity in K (`planetgen-next-plan.md`, step 1). Otherwise not without her word. **Shelved by her:** viewer data and baking (`docs/planetgen-surface-tiles.md`, needs `git add -f`).
+- **The river law:** closed again (gravity is in it). Not without her word. **Shelved by her:** viewer data and baking (`docs/planetgen-surface-tiles.md`, needs `git add -f`).
 - `foundation::cli` refuses a flag that is given twice; `fast.ps1` drops its default when a run names the flag.
 - Small and open: peaks too high on the 5 km parent; L2 is 50 % slower where half of it is lake; mud strands at the water level; four copies of Priority-Flood (#90); faint line in a caldera; no craters or necks.
 
@@ -118,5 +138,7 @@ ridge distance. Leftovers are on the board.
 - A buffer that a later pass writes needs `BindFrameStart` in the reader. The full run hid it; the suite's small layer sets showed the cycle. Run the suite before showing results.
 - A guess about a rounding difference costs a build. Put the old literal back in one place at a time, and the place shows itself (2026-12-24).
 - Test a handover from end to end with a value that is not the default. All proofs passed while the patch tool dropped the planet (2026-12-24).
+- A remake of an old run takes its command line from `summary.json` of that run, never from a newer script: today's script had lost `--cycle-style=cells`, and a short test with the flag missing on both sides passed (2026-12-24). `tools/remake_kept.py`.
+- Her maps have one style: `tools/usual_sheet.py`. My own colours made her think that the terrain was broken (2026-12-24).
 - A baseline made after a change cannot show that change. Say what a proof compares against (2026-12-24).
 - Wrong turns, do not retry: MFD exponent; block size or in-block weight for the lakes; ice as the cause of T16's plateau.
