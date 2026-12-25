@@ -1,4 +1,4 @@
-"""Isolated pass validation tests (T1-T39) for PlanetErosionPatch.
+"""Isolated pass validation tests (T1-T42) for PlanetErosionPatch.
 
 Runs each synthetic patch test against analytic/reference answers, prints a
 pass/fail summary table, and exits 0 if every test passes or 1 otherwise.
@@ -1598,6 +1598,99 @@ def test_t39_cover_knows_its_rock() -> TestResult:
     )
 
 
+def test_t40_rock_without_cracks_is_hard() -> TestResult:
+    # Bare metamorphic rock on one slope, rivers alone, a short run: the wear follows K. The crushed rock of a belt (10 joints per metre and more)
+    # wears as before, and rock with fewer joints by the square root of their number. Rock under a cover does not show its cracks. With the dial at 0,
+    # or without the file, every byte stays.
+    t0 = time.perf_counter()
+    n, dx = 96, 1250.0
+    base = OUT_ROOT / "t40_cracks"
+    yy, _ = np.mgrid[0:n, 0:n].astype(np.float64)
+    start_m = (200.0 + (12.0 * np.minimum(yy, n - 1 - yy))).astype(np.float32)
+    flags = ["--perturb-m=5", "--start-relief-m=0", "--layers=fluvial", "--steps=10", "--dt-yr=2000", "--base-k=7e-6"]
+    cases = {"plain": (None, 0, 1), "off": (-1.0, 0, 0), "belt": (1.0, 0, 1), "crushed": (1.4, 0, 1), "massive": (-1.0, 0, 1), "blocky": (0.3, 0, 1), "half": (-1.0, 0, 0.5),
+             "cover": (None, 3000, 1), "under": (-1.0, 3000, 1)}
+    wear = {}
+    for name, (joints, cover, dial) in cases.items():
+        patch_dir = sp.write_patch(base / f"patch_{name}", start_m, dx_m=dx, uplift_m_yr=np.zeros((n, n), np.float32))
+        np.save(patch_dir / "cover_m.npy", np.full((n, n), cover, np.float32))
+        if joints is not None:
+            np.save(patch_dir / "log_joints_per_m.npy", np.full((n, n), joints, np.float32))
+        model = json.loads(_layer_cake(patch_dir).read_text())
+        model["basement"] = {**model["basement"], "family": "metamorphic", "erodibility": 0.55}
+        (patch_dir / "strata_model.json").write_text(json.dumps(model))
+        out_dir = run_patch(f"T40 {name}", [*flags, f"--cracks={dial}", f"--strata-model={patch_dir / 'strata_model.json'}"], patch_dir, base / name)
+        wear[name] = np.load(out_dir / "wear_m.npy")[4:-4, 4:-4]
+    mean = {name: float(field.mean()) for name, field in wear.items()}
+    same = np.array_equal(wear["off"], wear["plain"])
+    belt = max(float(np.abs(wear[name] - wear["plain"]).max() / wear["plain"].max()) for name in ("belt", "crushed"))
+    under = float(np.abs(wear["under"] - wear["cover"]).max() / wear["cover"].max())
+    share = {name: mean[name] / mean["plain"] for name in ("massive", "half", "blocky")}
+    want = {"massive": 10 ** -1.0, "half": 10 ** -0.5, "blocky": 10 ** -0.35}
+    return TestResult(
+        name="T40 Rock without cracks is hard",
+        passed=same and belt <= 0.001 and under <= 0.001 and all(abs(share[name] / want[name] - 1.0) <= 0.12 for name in want),
+        measured=f"off = as before {same}, belt and crushed differ {belt:.2%}, under a cover {under:.2%}, wear against the plain rock " + ", ".join(f"{name} {share[name]:.2f}" for name in want),
+        target="same, <= 0.1 %, <= 0.1 %, " + ", ".join(f"{name} {want[name]:.2f}" for name in want) + " +- 12 %",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
+def test_t41_soil_creeps_the_same_in_every_direction() -> TestResult:
+    # A bare round cone, creep alone, with the soil limit at work. The cone has no direction, so rows and diagonals must lose the same. A limit
+    # for each face of a cell alone took 6.7 m along the rows and nothing on the diagonals.
+    t0 = time.perf_counter()
+    n, dx = 128, 40.0
+    base = OUT_ROOT / "t41_cone"
+    y, x = np.mgrid[0:n, 0:n] - (n - 1) / 2.0
+    r = np.hypot(x, y)
+    start_m = (100.0 + 28.0 * np.maximum(56.0 - r, 0.0)).astype(np.float32)
+    patch_dir = sp.write_patch(base / "patch", start_m, dx_m=dx, uplift_m_yr=np.zeros((n, n), np.float32))
+    flags = ["--perturb-m=0", "--start-relief-m=0", "--layers=diffuse", "--steps=60", "--dt-yr=1000", "--diffusivity=0.25", "--soil-rate=1"]
+    lost = start_m - np.load(run_patch("T41", flags, patch_dir, base / "out") / "height_m.npy")
+    angle = np.degrees(np.arctan2(y, x)) % 90.0
+    ring = [(r >= k) & (r < k + 10) for k in (10, 20, 30)]
+    rows = [float(lost[m & ((angle < 8) | (angle > 82))].mean()) for m in ring]
+    diagonals = [float(lost[m & (np.abs(angle - 45) < 8)].mean()) for m in ring]
+    worst = max(abs(a / b - 1.0) for a, b in zip(rows, diagonals))
+    return TestResult(
+        name="T41 Soil creeps the same in every direction",
+        passed=min(rows) > 0.1 and worst <= 0.05,
+        measured=f"lost along the rows {', '.join(f'{v:.2f}' for v in rows)} m, on the diagonals {', '.join(f'{v:.2f}' for v in diagonals)} m, worst difference {worst:.1%}",
+        target="> 0.1 m, <= 5 %",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
+def test_t42_ice_does_not_hold_itself_up() -> TestResult:
+    # A rough mountain in a warm climate wears down, so its steady glaciers must lose ice with time. With the old rule the filled surface has the
+    # ice on it, the ice may never be thinner than that surface is high, and the ice grows while the mountain shrinks.
+    t0 = time.perf_counter()
+    n, dx = 128, 625.0
+    base = OUT_ROOT / "t42_ice"
+    y, x = np.mgrid[0:n, 0:n] - (n - 1) / 2.0
+    freq = np.hypot(*np.meshgrid(np.fft.fftfreq(n), np.fft.fftfreq(n)))
+    band = np.where((freq > 0.02) & (freq < 0.15), np.maximum(freq, 1.0e-9) ** -1.2, 0.0)
+    relief = np.fft.ifft2(np.fft.fft2(np.random.default_rng(3).normal(size=(n, n))) * band).real
+    cone = np.maximum(5000.0 - (0.10 * dx * np.hypot(x, y)), 0.0)
+    start_m = np.maximum(500.0 + cone + (150.0 * relief / relief.std()), 5.0).astype(np.float32)
+    patch_dir = sp.write_patch(base / "patch", start_m, dx_m=dx, uplift_m_yr=np.zeros((n, n), np.float32))
+    flags = ["--perturb-m=2", "--start-relief-m=0", "--layers=fluvial,glacial", "--dt-yr=5000", "--base-k=1e-6", "--sea-level-temp-c=16"]
+    volume = {}
+    for rule in (0, 1):
+        for steps in (100, 300):
+            out_dir = run_patch(f"T42 {rule} {steps}", [*flags, f"--steps={steps}", f"--ice-ground-hollows={rule}"], patch_dir, base / f"{rule}_{steps}")
+            volume[rule, steps] = float(np.load(out_dir / "ice_m.npy").sum()) * dx * dx / 1.0e9
+    grown = {rule: volume[rule, 300] / volume[rule, 100] for rule in (0, 1)}
+    return TestResult(
+        name="T42 Ice does not hold itself up",
+        passed=grown[1] <= 0.8 and volume[1, 100] > 50.0 and grown[0] > 1.0,
+        measured=f"ice after 300 steps against 100: {grown[1]:.2f} ({volume[1, 100]:.0f} km3 at first), old rule {grown[0]:.2f}",
+        target="<= 0.8 (> 50 km3), old rule > 1",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
 def test_t5_talus_repose() -> TestResult:
     t0 = time.perf_counter()
     ny, nx, dx = 64, 64, 1000.0
@@ -1937,6 +2030,9 @@ def main() -> int:
         test_t37_deep_basement_hardens,
         test_t38_only_soil_creeps,
         test_t39_cover_knows_its_rock,
+        test_t40_rock_without_cracks_is_hard,
+        test_t41_soil_creeps_the_same_in_every_direction,
+        test_t42_ice_does_not_hold_itself_up,
     ]
 
     # Names on the command line select tests: test_erosion_passes.py t21 t22

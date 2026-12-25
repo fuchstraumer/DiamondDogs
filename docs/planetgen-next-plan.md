@@ -37,6 +37,15 @@ Tests: `coast` and `old`, first tile level (625 m, 6.9 My), cracks 0.5, good ice
   The ground stays: 5, 11 and 2 m over the parent in the mean. Glaciers do not make the rest (`coast` without them: 1,175). Cause of the rest not known. Not tried: finer levels, a whole tree. Pictures `runs/morning/anchor_rock.png`, runs `runs/tiles/t_rock_*`.
   Suspects for the rest: blocks with a held lake have no anchor (`LeaveOutLakeBlocks`), the correction that goes to high ground, the 2 mm per year limit.
 - **Glaciers, cut off:** `BuildEdgeInflow` hands down water and sediment, no ice. Pick, not built: hand down the ice flux the same way.
+  **BUILT as a test 2026-12-25, about 08:35: `--ice-inflow`, 0 = default, 1 = all the ice** (`IceInflow`, `IceFluxFrames`). Unit 41/41, proof 324 files the same with it off. No isolated pass test yet. Two levels (625 and 312 m), all with `--anchor-rock=1`:
+  | 312 m tile | Valley ice where the parent has it, 2 to 10 / 10 to 30 / 30 to 200 km in | Lake cells in the tile | Ground against the parent |
+  |---|---|---|---|
+  | canyon, off | 0 / 0 / 0 | 21,842 | 137 m rms |
+  | canyon, on | 0.66 / 0.55 / 0.46 | 6,045 | 116 m |
+  | base, off / on | 0.61, 0.63, 0.58 / 0.59, 0.61, 0.54 | 1,259 / 2,159 | 348 / 348 m |
+  | coast, off / on | 0.91, 0.78, 0.54 / 0.82, 0.69, 0.48 | 35,084 / 33,231 | 215 / 214 m |
+  (Ice numbers = shared cells over all cells of either, under 2500 m.) It helps where a glacier flows IN (canyon). `base` and `coast` lie on the mountains, their ice flows OUT, so nothing enters and the small changes are noise or worse. Their other half of the fault: the tile makes its own glacier, which ends elsewhere, and the parent's goes on beyond the border. Only a way back from child to parent mends that.
+  **So it points at "one history": a hand-over down helps a lot, and it is one way only.** Picture `runs/morning/ice_handover.png` (`tools/ice_handover.py`), runs `runs/tiles/t2_*`, tools `ice_seam.py`, `ice_enter.py`, `tile_compare.py`, `lake_why.py`, `basins.py`.
 - **Glaciers, too long:** too much snow, not too little melt. Pick: `--ice-max-gain` 1. Better later: less snow where it is very cold, or Neon's snow.
 - **Trap:** the time of a tile depends on the depth of the tree. For one level with the time of a six level tree use `--fine-response-times=48`, not 8.
 
