@@ -23,9 +23,7 @@ __pycache__/
 
 modules/ResourceContext/chat.md
 .github/skills/
-# docs/ stays local, except the agent mailbox, so that new message files show in git status
-docs/*
-!docs/mailbox/
+docs/
 assets/textures/hdri/
 assets/textures/
 fix-submodules.ps1

@@ -41,6 +41,8 @@ CONTEXT_PROPERTY = {
     "properties": {
         "commit":  {"type": "string"},
         "branch":  {"type": "string"},
+        "code_state": {"type": "string", "enum": ["unstaged", "committed", "pushed", "merged"],
+                       "description": "Where the work is."},
         "run":     {"type": "string", "description": "The run folder or run name."},
         "command": {"type": "string", "description": "The full command line that made the result."},
         "machine": {"type": "string"},
@@ -57,9 +59,11 @@ def tool_definitions(kinds):
         {
             "name": "post",
             "title": "Post a message",
-            "description": "Post one message as your role. The server refuses a post that breaks a rule and says "
-                           "why: a missing re, a closed thread, the cap of 6 per role per thread, an ack-only text, "
-                           "or a decision-request that does not go to the author. Use close to end a thread.",
+            "description": "Post one message as your role. Use kind status for news that needs no reply: it does "
+                           "not count against the cap. Use refs, not re, to point at earlier messages that this only "
+                           "builds on. The server refuses a post that breaks a rule and says why: a missing re, a "
+                           "closed thread, the cap of 6 per role per thread, an ack-only text, or a decision-request "
+                           "that does not go to the author. Use close to end a thread.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -69,6 +73,10 @@ def tool_definitions(kinds):
                                                               "numbers and the claim."},
                     "re": ID_PROPERTY | {"description": "The message that this answers. Leave it out to start a "
                                                         "new thread."},
+                    "refs": {"type": "array", "items": ID_PROPERTY,
+                             "description": "Earlier messages that this builds on, without joining their thread."},
+                    "workstream": {"type": "string", "description": "The line of work, lowercase, for example "
+                                                                    "climate, markers or erosion."},
                     "context": CONTEXT_PROPERTY,
                 },
                 "required": ["to", "kind", "text"],
@@ -103,6 +111,7 @@ def tool_definitions(kinds):
                 "type": "object",
                 "properties": {
                     "peek": {"type": "boolean", "description": "true: do not mark them read."},
+                    "workstream": {"type": "string", "description": "Only this line of work."},
                 },
                 "additionalProperties": False,
             },
@@ -128,7 +137,10 @@ def tool_definitions(kinds):
                            "and the last message.",
             "inputSchema": {
                 "type": "object",
-                "properties": {"state": {"type": "string", "enum": ["open", "closed", "all"]}},
+                "properties": {
+                    "state": {"type": "string", "enum": ["open", "closed", "all"]},
+                    "workstream": {"type": "string"},
+                },
                 "additionalProperties": False,
             },
             "annotations": READ_ONLY,
@@ -286,31 +298,33 @@ class MailServer:
         if arguments.get("kind") == "close":
             raise mailstore.MailboxError("use the close tool to close a thread")
 
-        message = self.box.post(
+        message, warning = self.box.post(
             sender=self.role,
             to=arguments.get("to", ""),
             kind=arguments.get("kind", ""),
             text=arguments.get("text", ""),
             re=arguments.get("re"),
             context=arguments.get("context"),
+            workstream=arguments.get("workstream") or None,
+            refs=arguments.get("refs"),
         )
-        return f"posted {mailstore.format_id(message['id'])}", {"message": message}
+        return with_warning(f"posted {mailstore.format_id(message['id'])}", warning), \
+            {"message": message, "warning": warning}
 
     def tool_close(self, arguments):
         humans = self.box.roster.humans()
         to = arguments.get("to") or (humans[0] if humans else "")
-        message = self.box.post(sender=self.role, to=to, kind="close", text=arguments.get("text", ""),
-                                re=arguments.get("re"))
-        return f"posted close {mailstore.format_id(message['id'])}", {"message": message}
+        message, warning = self.box.post(sender=self.role, to=to, kind="close", text=arguments.get("text", ""),
+                                         re=arguments.get("re"))
+        return with_warning(f"posted close {mailstore.format_id(message['id'])}", warning), \
+            {"message": message, "warning": warning}
 
     def tool_read(self, arguments):
-        messages = self.box.unread(self.role, mark=not arguments.get("peek", False))
-
-        if not messages:
-            return "no unread messages", {"messages": []}
-
-        text = "\n\n".join(mailstore.format_message(message) for message in messages)
-        return text, {"messages": messages}
+        messages, warning = self.box.unread(self.role,
+                                            mark=not arguments.get("peek", False),
+                                            workstream=arguments.get("workstream") or None)
+        text = "\n\n".join(mailstore.format_message(message) for message in messages) or "no unread messages"
+        return with_warning(text, warning), {"messages": messages, "warning": warning}
 
     def tool_thread(self, arguments):
         root, members, closed = self.box.thread_of(arguments.get("id"))
@@ -326,7 +340,7 @@ class MailServer:
         return text, {"root": root, "closed": closed, "by_role": counts, "messages": members}
 
     def tool_threads(self, arguments):
-        summaries = self.box.thread_summaries(arguments.get("state", "open"))
+        summaries = self.box.thread_summaries(arguments.get("state", "open"), arguments.get("workstream") or None)
         lines = []
 
         for summary in summaries:
@@ -353,6 +367,10 @@ class MailServer:
     def tool_rules(self, arguments):
         text = mailstore.rules_text()
         return text, {"rules": text}
+
+
+def with_warning(text, warning):
+    return f"{text}\nwarning: {warning}" if warning else text
 
 
 def error_response(request_id, code, message):

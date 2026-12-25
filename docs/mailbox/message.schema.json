@@ -2,13 +2,13 @@
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "$id": "diamonddogs/mailbox/message.schema.json",
     "title": "Mailbox message",
-    "description": "One message in the agent mailbox. Old messages in planetgen.jsonl have integer ids. New messages have ULID ids and live one per file in messages/.",
+    "description": "One message in the agent mailbox, one JSON object per line. Version 1 messages (legacy/) have integer ids. Newer messages have ULID ids, in one log per role, machine and month (log/).",
     "type": "object",
     "required": ["id", "time", "from", "to", "re", "kind", "text"],
     "additionalProperties": false,
     "properties": {
         "id": {
-            "description": "Integer for the legacy log, ULID for a message file. The file name is the id.",
+            "description": "Integer for the legacy log, ULID for a newer message.",
             "anyOf": [
                 {"type": "integer", "minimum": 1},
                 {"type": "string", "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$"}
@@ -39,7 +39,23 @@
         },
         "kind": {
             "type": "string",
-            "enum": ["finding", "question", "answer", "decision-request", "close"]
+            "enum": ["finding", "question", "answer", "decision-request", "close", "status"]
+        },
+        "workstream": {
+            "description": "Optional. The line of work this belongs to, for example climate, markers or erosion.",
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]{0,47}$"
+        },
+        "refs": {
+            "description": "Optional. Earlier messages that this builds on, without joining their thread.",
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+                "anyOf": [
+                    {"type": "integer", "minimum": 1},
+                    {"type": "string", "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$"}
+                ]
+            }
         },
         "text": {
             "description": "Plain text. Markdown is OK.",
@@ -55,6 +71,11 @@
                 "commit":  {"type": "string", "maxLength": 64},
                 "branch":  {"type": "string", "maxLength": 200},
                 "dirty":   {"type": "boolean"},
+                "code_state": {
+                    "description": "Where the work that the message describes is.",
+                    "type": "string",
+                    "enum": ["unstaged", "committed", "pushed", "merged"]
+                },
                 "machine": {"type": "string", "maxLength": 100},
                 "host":    {"type": "string", "maxLength": 100},
                 "model":   {"type": "string", "maxLength": 100},

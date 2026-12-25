@@ -1,5 +1,6 @@
 """Tests for the mailbox store, the command line and the MCP server. Run: python docs/mailbox/test_mailbox.py"""
 
+import datetime
 import json
 import os
 import pathlib
@@ -39,14 +40,22 @@ class MailboxTestCase(unittest.TestCase):
             legacy_line(3, "opus", "author", "close", re=2),
             legacy_line(4, "neon", "opus", "finding"),
         ]
-        (self.folder / "planetgen.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        (self.folder / "legacy").mkdir()
+        (self.folder / "legacy" / "planetgen.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
         self.box = mailstore.Mailbox(self.folder)
 
     def tearDown(self):
         shutil.rmtree(self.folder, ignore_errors=True)
 
-    def post(self, sender, to, kind, text="a finding with numbers: 946 m", re=None):
-        return self.box.post(sender, to, kind, text, re=re, auto_context=False)
+    def post(self, sender, to, kind, text="a finding with numbers: 946 m", re=None, **extra):
+        message, warning = self.box.post(sender, to, kind, text, re=re, auto_context=False, **extra)
+        self.assertIsNone(warning)
+        return message
+
+    def unread(self, role, **extra):
+        messages, warning = self.box.unread(role, **extra)
+        self.assertIsNone(warning)
+        return messages
 
     def assertRefused(self, fragment, *args, **kwargs):
         with self.assertRaises(mailstore.MailboxError) as caught:
@@ -101,12 +110,47 @@ class SchemaTests(unittest.TestCase):
 
 
 class RuleTests(MailboxTestCase):
-    def test_post_writes_one_file_named_by_id(self):
-        message = self.post("opus", "neon", "finding")
-        path = self.folder / "messages" / f"{message['id']}.json"
-        self.assertTrue(path.exists())
-        self.assertEqual(json.loads(path.read_text(encoding="utf-8")), message)
-        self.assertEqual(len(self.box.load()), 5)
+    def test_post_appends_to_the_log_of_its_role_machine_and_month(self):
+        first = self.post("opus", "neon", "finding")
+        second = self.post("opus", "neon", "finding", text="a second finding: 0.02")
+        self.post("neon", "opus", "finding")
+        logs = sorted(path.relative_to(self.folder).as_posix() for path in (self.folder / "log").glob("*/*.jsonl"))
+        self.assertEqual(len(logs), 2)
+        self.assertTrue(logs[0].startswith("log/neon/") and logs[1].startswith("log/opus/"))
+        lines = (self.folder / logs[1]).read_text(encoding="utf-8").splitlines()
+        self.assertEqual([json.loads(line) for line in lines], [first, second])
+        self.assertEqual(len(self.box.load()), 7)
+
+    def test_the_copy_in_diamonddogs_refuses_posts(self):
+        with self.assertRaises(mailstore.MailboxError) as caught:
+            mailstore.Mailbox(HERE).post("opus", "neon", "finding", "x y z", auto_context=False)
+
+        self.assertIn(mailstore.MAILBOX_ENV, str(caught.exception))
+
+    def test_status_is_outside_the_cap(self):
+        root = self.post("opus", "neon", "finding")
+        last = root
+
+        for _ in range(mailstore.THREAD_CAP - 1):
+            last = self.post("opus", "neon", "finding", re=last["id"])
+
+        self.post("opus", "neon", "status", text="Landed on dev/lodestone: 4 marker fields.", re=last["id"])
+        self.assertRefused("cap 6", "opus", "neon", "finding", re=last["id"])
+
+    def test_status_alone_is_a_bulletin_not_a_thread(self):
+        self.post("neon", "opus", "status", text="Climate overhaul landed on dev/gpu-solver.", workstream="climate")
+        self.assertEqual([summary["root"] for summary in self.box.thread_summaries("open")], [4])
+        self.assertEqual(len(self.unread("opus", workstream="climate")), 1)
+
+    def test_workstream_and_refs(self):
+        message = self.post("neon", "opus", "status", text="Follow-up: two marker upgrades landed.",
+                            workstream="markers", refs=["#4", "2"])
+        self.assertEqual(message["refs"], [4, 2])
+        self.assertIsNone(message["re"])
+        self.assertRefused("refs #99 does not exist", "neon", "opus", "status", text="more news here", refs=["99"])
+        question = self.post("opus", "neon", "question", text="Which frame holds it?", workstream="markers")
+        self.assertEqual([summary["root"] for summary in self.box.thread_summaries("open", "markers")],
+                         [question["id"]])
 
     def test_re_must_exist(self):
         self.assertRefused("does not exist", "opus", "neon", "answer", re=99)
@@ -161,16 +205,19 @@ class RuleTests(MailboxTestCase):
         self.assertRefused("must answer", "opus", "author", "close")
 
     def test_context_fields(self):
-        message = self.box.post("opus", "neon", "finding", "run o7 is done",
-                                context={"run": "runs/o7", "command": "PlanetGen --order=7"}, auto_context=False)
-        self.assertEqual(message["context"], {"run": "runs/o7", "command": "PlanetGen --order=7"})
+        message = self.post("opus", "neon", "finding", "run o7 is done",
+                            context={"run": "runs/o7", "command": "PlanetGen --order=7", "code_state": "unstaged"})
+        self.assertEqual(message["context"],
+                         {"code_state": "unstaged", "run": "runs/o7", "command": "PlanetGen --order=7"})
 
         with self.assertRaises(mailstore.MailboxError):
             self.box.post("opus", "neon", "finding", "x y z", context={"secret": "1"}, auto_context=False)
 
     def test_auto_context_adds_the_machine(self):
-        message = self.box.post("opus", "neon", "finding", "run o7 is done")
+        message, _ = self.box.post("opus", "neon", "finding", "run o7 is done")
         self.assertIn("machine", message["context"])
+        # the commit comes from the code checkout that holds the tests, not from the mailbox folder
+        self.assertIn("commit", message["context"])
 
     def test_threads_summary(self):
         summaries = self.box.thread_summaries("all")
@@ -181,37 +228,38 @@ class RuleTests(MailboxTestCase):
 
 class ReadStateTests(MailboxTestCase):
     def test_legacy_counts_as_read_then_new_mail_shows_once(self):
-        self.assertEqual(self.box.unread("opus"), [])
+        self.assertEqual(self.unread("opus"), [])
         message = self.post("neon", "opus", "finding")
-        self.assertEqual([item["id"] for item in self.box.unread("opus")], [message["id"]])
-        self.assertEqual(self.box.unread("opus"), [])
+        self.assertEqual([item["id"] for item in self.unread("opus")], [message["id"]])
+        self.assertEqual(self.unread("opus"), [])
 
     def test_peek_does_not_mark(self):
         self.post("neon", "opus", "finding")
-        self.assertEqual(len(self.box.unread("opus", mark=False)), 1)
-        self.assertEqual(len(self.box.unread("opus")), 1)
+        self.assertEqual(len(self.unread("opus", mark=False)), 1)
+        self.assertEqual(len(self.unread("opus")), 1)
 
     def test_own_and_other_mail_is_skipped(self):
         self.post("opus", "neon", "finding")
         self.post("neon", "author", "decision-request")
-        self.assertEqual(self.box.unread("opus"), [])
+        self.assertEqual(self.unread("opus"), [])
 
     def test_broadcast_reaches_every_role(self):
         self.post("author", mailstore.BROADCAST, "finding")
-        self.assertEqual(len(self.box.unread("opus")), 1)
-        self.assertEqual(len(self.box.unread("neon")), 1)
+        self.assertEqual(len(self.unread("opus")), 1)
+        self.assertEqual(len(self.unread("neon")), 1)
 
     def test_older_id_from_another_machine_still_shows(self):
         self.post("neon", "opus", "finding")
-        self.box.unread("opus")
+        self.unread("opus")
 
         # git brings in a message that another machine posted earlier
         older = mailstore.new_ulid(now_ms=1_700_000_000_000)
         message = json.loads(legacy_line(1, "neon", "opus", "finding", text="from BARKBOX"))
         message["id"] = older
-        (self.folder / "messages" / f"{older}.json").write_text(json.dumps(message), encoding="utf-8")
+        other = self.folder / "log" / "neon" / "barkbox-2023-11.jsonl"
+        other.write_text(json.dumps(message) + "\n", encoding="utf-8")
 
-        self.assertEqual([item["id"] for item in self.box.unread("opus")], [older])
+        self.assertEqual([item["id"] for item in self.unread("opus")], [older])
 
 
 class ConcurrencyTests(MailboxTestCase):
@@ -232,10 +280,8 @@ class ConcurrencyTests(MailboxTestCase):
         for worker in workers:
             self.assertEqual(worker.wait(timeout=60), 0)
 
-        files = list((self.folder / "messages").glob("*.json"))
-        self.assertEqual(len(files), 50)
+        self.assertEqual(len(list((self.folder / "log").glob("*/*.jsonl"))), 2)
         self.assertEqual(len(self.box.load()), 54)
-        self.assertEqual(list((self.folder / "messages").glob(".*.tmp")), [])
 
 
 class CommandLineTests(MailboxTestCase):
@@ -255,6 +301,14 @@ class CommandLineTests(MailboxTestCase):
         self.assertIn("command=PlanetGen --o=7", out)
         code, out, _ = self.run_cli("tail", "--count", "2")
         self.assertIn("run o7 is done", out)
+
+    def test_init_seeds_a_folder(self):
+        target = self.folder / "newmail"
+        result = subprocess.run([PYTHON, str(HERE / "mail.py"), "init", str(target)],
+                                capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(mailstore.Mailbox(target).load()), len(mailstore.Mailbox(HERE).load()))
+        self.assertTrue(json.loads((target / "mailbox.json").read_text())["git_sync"])
 
     def test_refusal_exits_non_zero(self):
         code, _, err = self.run_cli("post", "--from", "neon", "--to", "opus", "--kind", "answer",
@@ -402,6 +456,76 @@ class McpServerTests(MailboxTestCase):
                                 capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("not in the roster", result.stderr)
+
+
+class GitSyncTests(unittest.TestCase):
+    """A bare hub repository and two clones, as on the author's two machines."""
+
+    def setUp(self):
+        self.folder = pathlib.Path(tempfile.mkdtemp(prefix="mailbox-git-"))
+        self.addCleanup(shutil.rmtree, self.folder, True)
+        self.git("init", "--quiet", "--bare", "hub.git")
+        self.git("clone", "--quiet", "hub.git", "coyote")
+        written = mailstore.init_mailbox(self.folder / "coyote", legacy_source=HERE / "planetgen.jsonl")
+        self.assertIn("legacy/planetgen.jsonl", written)
+        self.git("-C", "coyote", "add", ".")
+        self.git("-C", "coyote", "-c", "user.name=author", "-c", "user.email=author@mailbox.local",
+                 "commit", "--quiet", "-m", "mailbox: init")
+        self.git("-C", "coyote", "push", "--quiet", "-u", "origin", "HEAD")
+        self.git("clone", "--quiet", "hub.git", "barkbox")
+        self.coyote = mailstore.Mailbox(self.folder / "coyote")
+        self.barkbox = mailstore.Mailbox(self.folder / "barkbox")
+        self.addCleanup(os.environ.pop, mailstore.MACHINE_ENV, None)
+
+    def git(self, *args):
+        result = subprocess.run(["git", *args], cwd=self.folder, capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout
+
+    def post(self, box, machine, sender, to, text):
+        os.environ[mailstore.MACHINE_ENV] = machine
+        return box.post(sender, to, "finding", text, auto_context=False)
+
+    def test_init_refuses_a_second_run(self):
+        with self.assertRaises(mailstore.MailboxError):
+            mailstore.init_mailbox(self.folder / "coyote")
+
+    def test_a_post_reaches_the_other_machine(self):
+        message, warning = self.post(self.coyote, "COYOTELEGION", "opus", "neon", "The fold field causes the bands.")
+        self.assertIsNone(warning)
+        unread, warning = self.barkbox.unread("neon")
+        self.assertIsNone(warning)
+        self.assertEqual([item["id"] for item in unread], [message["id"]])
+        log = self.git("-C", "barkbox", "log", "-1", "--format=%an %s")
+        self.assertEqual(log.strip(), f"opus opus: finding {message['id']}")
+
+    def test_two_machines_post_without_pulling_and_both_land(self):
+        first, warning_a = self.post(self.coyote, "COYOTELEGION", "opus", "neon", "Finding from the first machine.")
+
+        # barkbox has not pulled; its push is refused once, it rebases its own file, and it pushes again
+        os.environ[mailstore.MACHINE_ENV] = "BARKBOX"
+        message = {"id": mailstore.new_ulid(), "time": "2026-12-25T09:00:00-08:00", "from": "neon", "to": "opus",
+                   "re": None, "kind": "finding", "text": "Finding from the second machine."}
+        relative = mailstore.log_file_name("neon", "BARKBOX", datetime.datetime.now())
+        path = self.folder / "barkbox" / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(message) + "\n", encoding="utf-8")
+        warning_b = self.barkbox._commit_and_push(relative, message)
+
+        self.assertIsNone(warning_a)
+        self.assertIsNone(warning_b)
+        self.git("-C", "coyote", "pull", "--quiet", "--rebase")
+        ids = {item["id"] for item in mailstore.Mailbox(self.folder / "coyote").load()}
+        self.assertTrue({first["id"], message["id"]} <= ids)
+
+    def test_no_network_posts_locally_and_sends_later(self):
+        self.git("-C", "coyote", "remote", "set-url", "origin", str(self.folder / "missing.git"))
+        message, warning = self.post(self.coyote, "COYOTELEGION", "opus", "neon", "Posted while the hub is away.")
+        self.assertIn("push failed", warning)
+        self.git("-C", "coyote", "remote", "set-url", "origin", str(self.folder / "hub.git"))
+        self.assertIsNone(self.coyote.pull())
+        unread, _ = self.barkbox.unread("neon")
+        self.assertEqual([item["id"] for item in unread], [message["id"]])
 
 
 if __name__ == "__main__":
