@@ -78,6 +78,7 @@ ClimateGpuUniforms MakeClimateLevelUniforms(const ClimateGpuGraphConfig& config,
         ? config.LevelCells[static_cast<size_t>(level + 1)]
         : 0;
     const int32_t partials = (cells + k_ClimateReduceThreads - 1) / k_ClimateReduceThreads;
+    const uint32_t levelOrder = config.Order - static_cast<uint32_t>(level);
 
     return ClimateGpuUniforms
     {
@@ -88,7 +89,7 @@ ClimateGpuUniforms MakeClimateLevelUniforms(const ClimateGpuGraphConfig& config,
         .CoarseOffScale = coarse_off_scale,
         .JacobiOmega = jacobi_omega,
         .PartialCount = static_cast<uint32_t>(partials),
-        .Pad0 = 0u,
+        .Order = levelOrder,
     };
 }
 

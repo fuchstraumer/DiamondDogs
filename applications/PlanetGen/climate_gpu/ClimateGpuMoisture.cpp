@@ -314,8 +314,6 @@ void EmitClimateMoisturePreSolveGroups(loom::GraphBuilder& graph,
             pass.Bind("LfpmBaroStateIn", LfpmBaroStateKey);
             pass.Bind("LfpmBudgetScalarIn", LfpmBudgetScalarKey);
             pass.Bind("BlockDiagOut", block2_top.Diag, loom::AccessModifier::WriteOnly);
-            pass.Bind("Nbr03Out", block2_top.Nbr03, loom::AccessModifier::WriteOnly);
-            pass.Bind("Nbr47Out", block2_top.Nbr47, loom::AccessModifier::WriteOnly);
             pass.Bind("BlockOff00_03Out", block2_top.Off00_03, loom::AccessModifier::WriteOnly);
             pass.Bind("BlockOff00_47Out", block2_top.Off00_47, loom::AccessModifier::WriteOnly);
             pass.Bind("BlockOff11_03Out", block2_top.Off11_03, loom::AccessModifier::WriteOnly);

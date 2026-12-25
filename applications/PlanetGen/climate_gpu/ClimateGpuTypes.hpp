@@ -18,6 +18,8 @@ inline constexpr int32_t k_ClimateReduceThreads = 256;
 
 inline constexpr uint32_t k_ClimateFlagUseActiveMask = 1u;
 inline constexpr uint32_t k_ClimateFlagSharedOffDiagonal = 2u;
+inline constexpr uint32_t k_ClimateFlagAluHealpixNbr = 4u;
+inline constexpr uint32_t k_ClimateFlagFineAluHealpixNbr = 8u;
 
 inline constexpr std::string_view k_ClimateScalarKeyPrefix = "Climate.S.";
 inline constexpr std::string_view k_ClimateBlock2KeyPrefix = "Climate.B.";
@@ -83,7 +85,7 @@ struct ClimateGpuUniforms
     float CoarseOffScale;
     float JacobiOmega;
     uint32_t PartialCount;
-    uint32_t Pad0;
+    uint32_t Order;
 };
 
 struct ClimateGpuGraphConfig

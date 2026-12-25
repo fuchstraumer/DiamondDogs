@@ -1164,11 +1164,13 @@ void EbmAssembleScalarCS(uint3 tid : SV_DispatchThreadID)
     float4 off47;
     EwBuildEbmRow(i, diag, nbr03, nbr47, off03, off47);
 
+    float4 hOff03;
+    float4 hOff47;
+    ReorderOffToHealpix(i, HealpixOrderFromCellCount(EwUniforms.CellCount), nbr03, nbr47, off03, off47, hOff03, hOff47);
+
     ScalarDiagOut[i] = diag;
-    Nbr03Out[i] = nbr03;
-    Nbr47Out[i] = nbr47;
-    ScalarOff03Out[i] = off03;
-    ScalarOff47Out[i] = off47;
+    ScalarOff03Out[i] = hOff03;
+    ScalarOff47Out[i] = hOff47;
     ActiveMaskOut[i] = 1u;
     const float t0 = EwT0In[i];
     ScalarOuterBOut[i] = EwF0In[i] + EwOceanHeatFluxIn[i] - EwOlrMeanIn[i] + EwBeffIn[i] * t0;
@@ -1220,12 +1222,14 @@ void EbmAssembleBlock2CS(uint3 tid : SV_DispatchThreadID)
     float4 off47;
     EwBuildEbmRow(i, diag, nbr03, nbr47, off03, off47);
 
+    float4 hOff03;
+    float4 hOff47;
+    ReorderOffToHealpix(i, HealpixOrderFromCellCount(EwUniforms.CellCount), nbr03, nbr47, off03, off47, hOff03, hOff47);
+
     const float wC = EwUniforms.Harmonic * EwUniforms.OmegaOrbRadS * EwHeatCapIn[i];
     BlockDiagOut[i] = float4(diag, -wC, wC, diag);
-    Nbr03Out[i] = nbr03;
-    Nbr47Out[i] = nbr47;
-    BlockOff00_03Out[i] = off03;
-    BlockOff00_47Out[i] = off47;
+    BlockOff00_03Out[i] = hOff03;
+    BlockOff00_47Out[i] = hOff47;
 
     const bool firstHarmonic = (EwUniforms.Harmonic < 1.5f);
     BlockOuterBOut[i] = firstHarmonic ? EwF1In[i] : EwF2In[i];

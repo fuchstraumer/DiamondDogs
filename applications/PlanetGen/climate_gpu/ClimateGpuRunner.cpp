@@ -323,20 +323,36 @@ bool ClimateGpuRunner::uploadScalarUniforms(const ScalarLinearSystem& sys, const
     return uploadScalarUniformsRaw(sys.StencilSize,
                                    !sys.ActiveMask.empty(),
                                    sys.CoarseOffScale,
-                                   static_cast<float>(params.JacobiOmega));
+                                   static_cast<float>(params.JacobiOmega),
+                                   false);
 }
 
 bool ClimateGpuRunner::uploadScalarUniformsRaw(int32_t stencil_size,
                                                bool use_active_mask,
                                                float coarse_off_scale,
-                                               float jacobi_omega)
+                                               float jacobi_omega,
+                                               bool use_alu_healpix)
 {
     const ClimateGpuGraphConfig& cfg = ctx.Layout().Config;
     const ClimateScalarGpuBuffers& bufs = ctx.ScalarBuffers();
-    const uint32_t flags = use_active_mask ? k_ClimateFlagUseActiveMask : 0u;
+    const uint32_t baseFlags = use_active_mask ? k_ClimateFlagUseActiveMask : 0u;
 
     for (int32_t level = 0; level < cfg.LevelCount; ++level)
     {
+        uint32_t flags = baseFlags;
+
+        if (use_alu_healpix && stencil_size == 8)
+        {
+            if (level == 0)
+            {
+                flags |= k_ClimateFlagAluHealpixNbr;
+            }
+            else if (level == 1)
+            {
+                flags |= k_ClimateFlagFineAluHealpixNbr;
+            }
+        }
+
         const ClimateGpuUniforms u = MakeClimateLevelUniforms(cfg,
                                                               level,
                                                               stencil_size,
@@ -358,20 +374,36 @@ bool ClimateGpuRunner::uploadBlock2Uniforms(const Block2LinearSystem& sys, const
     return uploadBlock2UniformsRaw(sys.StencilSize,
                                   sys.SharedOffDiagonal,
                                   sys.CoarseOffScale,
-                                  static_cast<float>(params.JacobiOmega));
+                                  static_cast<float>(params.JacobiOmega),
+                                  false);
 }
 
 bool ClimateGpuRunner::uploadBlock2UniformsRaw(int32_t stencil_size,
                                               bool shared_off,
                                               float coarse_off_scale,
-                                              float jacobi_omega)
+                                              float jacobi_omega,
+                                              bool use_alu_healpix)
 {
     const ClimateGpuGraphConfig& cfg = ctx.Layout().Config;
     const ClimateBlock2GpuBuffers& bufs = ctx.Block2Buffers();
-    const uint32_t flags = shared_off ? k_ClimateFlagSharedOffDiagonal : 0u;
+    const uint32_t baseFlags = shared_off ? k_ClimateFlagSharedOffDiagonal : 0u;
 
     for (int32_t level = 0; level < cfg.LevelCount; ++level)
     {
+        uint32_t flags = baseFlags;
+
+        if (use_alu_healpix && stencil_size == 8)
+        {
+            if (level == 0)
+            {
+                flags |= k_ClimateFlagAluHealpixNbr;
+            }
+            else if (level == 1)
+            {
+                flags |= k_ClimateFlagFineAluHealpixNbr;
+            }
+        }
+
         const ClimateGpuUniforms u = MakeClimateLevelUniforms(cfg,
                                                               level,
                                                               stencil_size,
@@ -550,8 +582,8 @@ ClimateResult<ClimateStateM3> ClimateGpuRunner::SolveGlobalClimateM3OnGpu(const 
 
     // A4-A5: GPU-resident under-relaxed Picard loop on albedo & per-cell moist diffusivity.
     if (!ctx.WaitForGpu()
-        || !uploadScalarUniformsRaw(8, false, 0.5f, static_cast<float>(solver_params.JacobiOmega))
-        || !uploadBlock2UniformsRaw(8, true, 0.5f, static_cast<float>(solver_params.JacobiOmega)))
+        || !uploadScalarUniformsRaw(8, false, 0.5f, static_cast<float>(solver_params.JacobiOmega), true)
+        || !uploadBlock2UniformsRaw(8, true, 0.5f, static_cast<float>(solver_params.JacobiOmega), true))
     {
         return std::unexpected(ClimateError::DidNotConverge);
     }
@@ -681,7 +713,7 @@ ClimateResult<ClimateStateM3> ClimateGpuRunner::SolveGlobalClimateM3OnGpu(const 
     // A7: 12 monthly ITCZ, conservative zonal momentum, and collapsed 1-scalar Matsuno-Gill winds on GPU.
     // Assemble the Matsuno-Gill operator ONCE per planet and share its MG hierarchy across all 12 months.
     if (!ctx.WaitForGpu()
-        || !uploadScalarUniformsRaw(8, false, 0.5f, static_cast<float>(solver_params.JacobiOmega))
+        || !uploadScalarUniformsRaw(8, false, 0.5f, static_cast<float>(solver_params.JacobiOmega), true)
         || !ctx.TickGroup(ClimateMatsunoGillAssembleGroup))
     {
         return std::unexpected(ClimateError::DidNotConverge);
@@ -944,7 +976,7 @@ ClimateResult<MoistureState> ClimateGpuRunner::runMoistureLfpmOnGpu(const Sphere
         }
     }
 
-    if (!uploadBlock2UniformsRaw(8, false, 1.0f, static_cast<float>(solver_params.JacobiOmega))
+    if (!uploadBlock2UniformsRaw(8, false, 1.0f, static_cast<float>(solver_params.JacobiOmega), true)
         || !ctx.TickGroup(ClimateLfpmGeomGroup))
     {
         return std::unexpected(ClimateError::DidNotConverge);

@@ -884,11 +884,13 @@ void MatsunoGillAssembleScalarCS(uint3 tid : SV_DispatchThreadID)
         }
     }
 
+    float4 hOff03;
+    float4 hOff47;
+    ReorderOffToHealpix(i, HealpixOrderFromCellCount(EwUniforms.CellCount), nbr03, nbr47, off03, off47, hOff03, hOff47);
+
     ScalarDiagOut[i] = 1.0f + diffSum - inflowSum;
-    Nbr03Out[i] = nbr03;
-    Nbr47Out[i] = nbr47;
-    ScalarOff03Out[i] = off03;
-    ScalarOff47Out[i] = off47;
+    ScalarOff03Out[i] = hOff03;
+    ScalarOff47Out[i] = hOff47;
     ActiveMaskOut[i] = 1u;
 }
 

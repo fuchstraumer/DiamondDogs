@@ -866,8 +866,6 @@ namespace
             pass.Bind("EwT0In", EwT0Key);
             pass.Bind("EwOlrMeanIn", EwOlrMeanKey);
             pass.Bind("ScalarDiagOut", s0.Diag, loom::AccessModifier::WriteOnly);
-            pass.Bind("Nbr03Out", s0.Nbr03, loom::AccessModifier::WriteOnly);
-            pass.Bind("Nbr47Out", s0.Nbr47, loom::AccessModifier::WriteOnly);
             pass.Bind("ScalarOff03Out", s0.Off03, loom::AccessModifier::WriteOnly);
             pass.Bind("ScalarOff47Out", s0.Off47, loom::AccessModifier::WriteOnly);
             pass.Bind("ActiveMaskOut", s0.ActiveMask, loom::AccessModifier::WriteOnly);
@@ -894,8 +892,6 @@ namespace
             pass.Bind("EwT1In", EwT1Key);
             pass.Bind("EwT2In", EwT2Key);
             pass.Bind("BlockDiagOut", b0.Diag, loom::AccessModifier::WriteOnly);
-            pass.Bind("Nbr03Out", b0.Nbr03, loom::AccessModifier::WriteOnly);
-            pass.Bind("Nbr47Out", b0.Nbr47, loom::AccessModifier::WriteOnly);
             pass.Bind("BlockOff00_03Out", b0.Off00_03, loom::AccessModifier::WriteOnly);
             pass.Bind("BlockOff00_47Out", b0.Off00_47, loom::AccessModifier::WriteOnly);
             pass.Bind("BlockOuterBOut", ClimateBlock2OuterBKey, loom::AccessModifier::WriteOnly);
@@ -1063,8 +1059,6 @@ namespace
             pass.Bind("EwLapGeom03In", EwLapGeom03Key);
             pass.Bind("EwLapGeom47In", EwLapGeom47Key);
             pass.Bind("ScalarDiagOut", s0.Diag, loom::AccessModifier::WriteOnly);
-            pass.Bind("Nbr03Out", s0.Nbr03, loom::AccessModifier::WriteOnly);
-            pass.Bind("Nbr47Out", s0.Nbr47, loom::AccessModifier::WriteOnly);
             pass.Bind("ScalarOff03Out", s0.Off03, loom::AccessModifier::WriteOnly);
             pass.Bind("ScalarOff47Out", s0.Off47, loom::AccessModifier::WriteOnly);
             pass.Bind("ActiveMaskOut", s0.ActiveMask, loom::AccessModifier::WriteOnly);

@@ -740,16 +740,22 @@ void LfpmAssembleCS(uint3 tid : SV_DispatchThreadID)
         kC = kCBase * fma(stormTrackScale, frontLift + oroLift, 1.0f);
     }
 
+    const uint hpOrder = HealpixOrderFromCellCount(n);
+    float4 hOff00_03;
+    float4 hOff00_47;
+    float4 hOff11_03;
+    float4 hOff11_47;
+    ReorderOffToHealpix(i, hpOrder, nbr03, nbr47, off00_03, off00_47, hOff00_03, hOff00_47);
+    ReorderOffToHealpix(i, hpOrder, nbr03, nbr47, off11_03, off11_47, hOff11_03, hOff11_47);
+
     BlockDiagOut[i] = float4(outFlux + diffDiagV + kC,
                              -(kReevap + eps * kF),
                              -kC,
                              outFlux + diffDiagC + kReevap + kF);
-    Nbr03Out[i] = nbr03;
-    Nbr47Out[i] = nbr47;
-    BlockOff00_03Out[i] = off00_03;
-    BlockOff00_47Out[i] = off00_47;
-    BlockOff11_03Out[i] = off11_03;
-    BlockOff11_47Out[i] = off11_47;
+    BlockOff00_03Out[i] = hOff00_03;
+    BlockOff00_47Out[i] = hOff00_47;
+    BlockOff11_03Out[i] = hOff11_03;
+    BlockOff11_47Out[i] = hOff11_47;
 
     const float rawEvap = LfpmComputeRawEvap(isWater,
                                              tSurfC,

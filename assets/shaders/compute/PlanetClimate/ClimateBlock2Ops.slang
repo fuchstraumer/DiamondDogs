@@ -103,8 +103,9 @@ void Block2ApplyCS(uint3 tid : SV_DispatchThreadID)
     const bool sharedOff = (SolverUniforms.Flags & k_FlagSharedOffDiagonal) != 0u;
     const float4 d = BlockDiagIn[idx];
     const float2 x = BlockVecSrcIn[idx];
-    const uint4 n03 = Nbr03In[idx];
-    const uint4 n47 = (stencil > 4u) ? Nbr47In[idx] : uint4(0u, 0u, 0u, 0u);
+    uint4 n03;
+    uint4 n47;
+    LoadLevelNeighbors(idx, stencil, n03, n47);
     const float4 o00_03 = BlockOff00_03In[idx];
     const float4 o00_47 = (stencil > 4u) ? BlockOff00_47In[idx] : float4(0.0f, 0.0f, 0.0f, 0.0f);
     const float4 o11_03 = sharedOff ? o00_03 : BlockOff11_03In[idx];
@@ -130,8 +131,9 @@ void Block2InitResidualCS(uint3 tid : SV_DispatchThreadID)
     const bool sharedOff = (SolverUniforms.Flags & k_FlagSharedOffDiagonal) != 0u;
     const float4 d = BlockDiagIn[idx];
     const float2 x = BlockBiXIn[idx];
-    const uint4 n03 = Nbr03In[idx];
-    const uint4 n47 = (stencil > 4u) ? Nbr47In[idx] : uint4(0u, 0u, 0u, 0u);
+    uint4 n03;
+    uint4 n47;
+    LoadLevelNeighbors(idx, stencil, n03, n47);
     const float4 o00_03 = BlockOff00_03In[idx];
     const float4 o00_47 = (stencil > 4u) ? BlockOff00_47In[idx] : float4(0.0f, 0.0f, 0.0f, 0.0f);
     const float4 o11_03 = sharedOff ? o00_03 : BlockOff11_03In[idx];
@@ -165,7 +167,9 @@ void Block2RefineResidualCS(uint3 tid : SV_DispatchThreadID)
     float2 ax0 = DfAdd(DfMulScalar(x0Self, d.x), DfMulScalar(x1Self, d.y));
     float2 ax1 = DfAdd(DfMulScalar(x0Self, d.z), DfMulScalar(x1Self, d.w));
 
-    const uint4 n03 = Nbr03In[idx];
+    uint4 n03;
+    uint4 n47;
+    LoadLevelNeighbors(idx, stencil, n03, n47);
     const float4 o00_03 = BlockOff00_03In[idx];
     const float4 o11_03 = sharedOff ? o00_03 : BlockOff11_03In[idx];
 
@@ -179,7 +183,6 @@ void Block2RefineResidualCS(uint3 tid : SV_DispatchThreadID)
 
     if (stencil > 4u)
     {
-        const uint4 n47 = Nbr47In[idx];
         const float4 o00_47 = BlockOff00_47In[idx];
         const float4 o11_47 = sharedOff ? o00_47 : BlockOff11_47In[idx];
 
@@ -289,8 +292,9 @@ void Block2CoarsenCS(uint3 tid : SV_DispatchThreadID)
         const uint fs = c * 4u + k;
         dSum += 0.25f * FineBlockDiagIn[fs];
 
-        const uint4 fn03 = FineNbr03In[fs];
-        const uint4 fn47 = (stencil > 4u) ? FineNbr47In[fs] : uint4(0u, 0u, 0u, 0u);
+        uint4 fn03;
+        uint4 fn47;
+        LoadFineNeighbors(fs, stencil, fn03, fn47);
         const float4 fo00_03 = FineBlockOff00_03In[fs];
         const float4 fo00_47 = (stencil > 4u) ? FineBlockOff00_47In[fs] : float4(0.0f, 0.0f, 0.0f, 0.0f);
         const float4 fo11_03 = sharedOff ? fo00_03 : FineBlockOff11_03In[fs];
@@ -410,8 +414,9 @@ void Block2JacobiSweepCS(uint3 tid : SV_DispatchThreadID)
     const bool sharedOff = (SolverUniforms.Flags & k_FlagSharedOffDiagonal) != 0u;
     const float4 d = BlockDiagIn[idx];
     const float2 x = BlockVecSrcIn[idx];
-    const uint4 n03 = Nbr03In[idx];
-    const uint4 n47 = (stencil > 4u) ? Nbr47In[idx] : uint4(0u, 0u, 0u, 0u);
+    uint4 n03;
+    uint4 n47;
+    LoadLevelNeighbors(idx, stencil, n03, n47);
     const uint4 off00H = BlockOff00HIn[idx];
     const uint4 off11H = sharedOff ? off00H : BlockOff11HIn[idx];
     const float2 offSum = EvalBlockOffH(n03, n47, off00H, off11H, BlockRowScaleIn[idx], stencil, sharedOff, BlockVecSrcIn);
@@ -442,8 +447,9 @@ void Block2ResRestrictCS(uint3 tid : SV_DispatchThreadID)
         const uint fs = c * 4u + k;
         const float4 d = FineBlockDiagIn[fs];
         const float2 x = FineBlockMgXIn[fs];
-        const uint4 n03 = FineNbr03In[fs];
-        const uint4 n47 = (stencil > 4u) ? FineNbr47In[fs] : uint4(0u, 0u, 0u, 0u);
+        uint4 n03;
+        uint4 n47;
+        LoadFineNeighbors(fs, stencil, n03, n47);
         const uint4 off00H = FineBlockOff00HIn[fs];
         const uint4 off11H = sharedOff ? off00H : FineBlockOff11HIn[fs];
         const float2 offSum = EvalBlockOffH(n03, n47, off00H, off11H, FineBlockRowScaleIn[fs], stencil, sharedOff, FineBlockMgXIn);
