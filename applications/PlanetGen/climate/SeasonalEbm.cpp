@@ -295,6 +295,16 @@ ClimateResult<ClimateStateM2> SolveGlobalClimateM2(const SphereMeshFV& mesh,
     const size_t n = static_cast<size_t>(mesh.CellCount);
     const size_t monthStride = n * static_cast<size_t>(k_MonthCount);
 
+    if (params.Fidelity == FidelityTier::Deep)
+    {
+        return std::unexpected(ClimateError::NotImplemented);
+    }
+
+    if (params.Fidelity == FidelityTier::Invalid)
+    {
+        return std::unexpected(ClimateError::InvalidArguments);
+    }
+
     if (mesh.CellCount <= 0
         || mask.ElevKm.size() != n
         || mask.ConnectedOcean.size() != n
@@ -302,6 +312,9 @@ ClimateResult<ClimateStateM2> SolveGlobalClimateM2(const SphereMeshFV& mesh,
     {
         return std::unexpected(ClimateError::InvalidDimensions);
     }
+
+    const bool fastMode = (params.Fidelity == FidelityTier::Fast);
+    const int32_t maxPicardIters = fastMode ? 3 : k_MaxPicardIters;
 
     const ClimateConstants pc = MakeClimateConstants(params);
     const RadiationParams rad = MakeRadiationParams(pc, params);
@@ -398,10 +411,10 @@ ClimateResult<ClimateStateM2> SolveGlobalClimateM2(const SphereMeshFV& mesh,
 
     // A4-A5: under-relaxed Newton-Picard loop on KJL23 OLR, Shields/YCA13 albedo, and moist diffusivity.
     // Intermediate passes solve to 1e-4; the final pass solves to solver_params.RelativeTolerance (1e-6).
-    for (int32_t pass = 0; pass < k_MaxPicardIters; ++pass)
+    for (int32_t pass = 0; pass < maxPicardIters; ++pass)
     {
         state.PicardIterations = pass + 1;
-        const bool isFinalTightPass = runFinalTightPass || (pass + 1 == k_MaxPicardIters);
+        const bool isFinalTightPass = runFinalTightPass || (pass + 1 == maxPicardIters);
         const double passTol = isFinalTightPass
             ? solver_params.RelativeTolerance
             : std::max(solver_params.RelativeTolerance, k_InexactPicardTol);
@@ -418,20 +431,22 @@ ClimateResult<ClimateStateM2> SolveGlobalClimateM2(const SphereMeshFV& mesh,
         BuildHeatCapacity(mesh, mask, state.SeaIceFrac, params, heatCap);
 
         // Couple two-layer dynamical slab ocean heat flux convergence into the EBM Picard loop.
-        ClimateResult<OceanState> oceanStep = SolveOceanCirculation(mesh,
-                                                                    mask,
-                                                                    state.Winds.AnnualWindEast,
-                                                                    state.Winds.AnnualWindNorth,
-                                                                    state.T0C,
-                                                                    params,
-                                                                    state.Ocean.DeepTempC);
-
-        if (!oceanStep.has_value())
         {
-            return std::unexpected(oceanStep.error());
-        }
+            ClimateResult<OceanState> oceanStep = SolveOceanCirculation(mesh,
+                                                                        mask,
+                                                                        state.Winds.AnnualWindEast,
+                                                                        state.Winds.AnnualWindNorth,
+                                                                        state.T0C,
+                                                                        params,
+                                                                        state.Ocean.DeepTempC);
 
-        state.Ocean = std::move(*oceanStep);
+            if (!oceanStep.has_value())
+            {
+                return std::unexpected(oceanStep.error());
+            }
+
+            state.Ocean = std::move(*oceanStep);
+        }
         EvaluateNetOlrAndBeffBatch(state.T0C, state.CloudFracMean, rad, olrNetAtT0, cellBeff);
         prevT0C = state.T0C;
 
@@ -486,47 +501,67 @@ ClimateResult<ClimateStateM2> SolveGlobalClimateM2(const SphereMeshFV& mesh,
 
         if (pc.Spin != SpinMode::LockedToStar)
         {
-            std::array<ClimateError, 2> harmErrs{ ClimateError::Success, ClimateError::Success };
-
-            const auto solveHarm = [&](int32_t /*worker_idx*/, int32_t task_idx)
+            if (fastMode)
             {
-                if (task_idx == 0)
-                {
-                    harmErrs[0] = SolveHarmonicPair(sys1,
-                                                    f1Re,
-                                                    f1Im,
-                                                    k1SolverParams,
-                                                    ws1,
-                                                    x1Re,
-                                                    x1Im,
-                                                    state.T1Re,
-                                                    state.T1Im);
-                }
-                else
-                {
-                    harmErrs[1] = SolveHarmonicPair(sys2,
-                                                    f2Re,
-                                                    f2Im,
-                                                    k2SolverParams,
-                                                    ws2,
-                                                    x2Re,
-                                                    x2Im,
-                                                    state.T2Re,
-                                                    state.T2Im);
-                }
-            };
+                const ClimateError err1 = SolveHarmonicPair(sys1,
+                                                            f1Re,
+                                                            f1Im,
+                                                            k1SolverParams,
+                                                            ws1,
+                                                            x1Re,
+                                                            x1Im,
+                                                            state.T1Re,
+                                                            state.T1Im);
 
-            const int32_t harmThreads = (solver_params.Backend != nullptr) ? 1 : 2;
-            ParallelFor(2, harmThreads, solveHarm);
-
-            if (harmErrs[0] != ClimateError::Success)
-            {
-                return std::unexpected(harmErrs[0]);
+                if (err1 != ClimateError::Success)
+                {
+                    return std::unexpected(err1);
+                }
             }
-
-            if (harmErrs[1] != ClimateError::Success)
+            else
             {
-                return std::unexpected(harmErrs[1]);
+                std::array<ClimateError, 2> harmErrs{ ClimateError::Success, ClimateError::Success };
+
+                const auto solveHarm = [&](int32_t /*worker_idx*/, int32_t task_idx)
+                {
+                    if (task_idx == 0)
+                    {
+                        harmErrs[0] = SolveHarmonicPair(sys1,
+                                                        f1Re,
+                                                        f1Im,
+                                                        k1SolverParams,
+                                                        ws1,
+                                                        x1Re,
+                                                        x1Im,
+                                                        state.T1Re,
+                                                        state.T1Im);
+                    }
+                    else
+                    {
+                        harmErrs[1] = SolveHarmonicPair(sys2,
+                                                        f2Re,
+                                                        f2Im,
+                                                        k2SolverParams,
+                                                        ws2,
+                                                        x2Re,
+                                                        x2Im,
+                                                        state.T2Re,
+                                                        state.T2Im);
+                    }
+                };
+
+                const int32_t harmThreads = (solver_params.Backend != nullptr) ? 1 : 2;
+                ParallelFor(2, harmThreads, solveHarm);
+
+                if (harmErrs[0] != ClimateError::Success)
+                {
+                    return std::unexpected(harmErrs[0]);
+                }
+
+                if (harmErrs[1] != ClimateError::Success)
+                {
+                    return std::unexpected(harmErrs[1]);
+                }
             }
         }
 
@@ -580,10 +615,25 @@ ClimateResult<ClimateStateM2> SolveGlobalClimateM2(const SphereMeshFV& mesh,
         prevMeanIce = curMeanIce;
     }
 
-    // A7: 12 monthly ITCZ, Matsuno-Gill stationary waves, and conservative zonal winds (driven by sea-level T_sl).
+    // A7: monthly (Standard) or 1 annual-mean broadcast (Fast) ITCZ, Matsuno-Gill, and zonal winds.
+    std::vector<float> windTempMonthly;
+
+    if (fastMode)
+    {
+        windTempMonthly.resize(monthStride);
+
+        for (size_t m = 0u; m < static_cast<size_t>(k_MonthCount); ++m)
+        {
+            std::ranges::copy(state.T0C, windTempMonthly.begin() + static_cast<std::ptrdiff_t>(m * n));
+        }
+    }
+
+    const std::span<const float> windTempInput = fastMode
+        ? std::span<const float>(windTempMonthly)
+        : std::span<const float>(tSlMonthly);
     ClimateResult<WindState> monthlyWindRes = ComputeMonthlyWinds(mesh,
                                                                   mask,
-                                                                  tSlMonthly,
+                                                                  windTempInput,
                                                                   params,
                                                                   solver_params);
 
@@ -595,63 +645,66 @@ ClimateResult<ClimateStateM2> SolveGlobalClimateM2(const SphereMeshFV& mesh,
     state.Winds = std::move(*monthlyWindRes);
 
     // A9: one outer refresh of the two-layer dynamical slab ocean with the converged monthly winds.
-    ClimateResult<OceanState> oceanRefresh = SolveOceanCirculation(mesh,
-                                                                   mask,
-                                                                   state.Winds.AnnualWindEast,
-                                                                   state.Winds.AnnualWindNorth,
-                                                                   state.T0C,
-                                                                   params,
-                                                                   state.Ocean.DeepTempC);
-
-    if (oceanRefresh.has_value())
+    if (!fastMode)
     {
-        state.Ocean = std::move(*oceanRefresh);
+        ClimateResult<OceanState> oceanRefresh = SolveOceanCirculation(mesh,
+                                                                       mask,
+                                                                       state.Winds.AnnualWindEast,
+                                                                       state.Winds.AnnualWindNorth,
+                                                                       state.T0C,
+                                                                       params,
+                                                                       state.Ocean.DeepTempC);
 
-        // One final T0 solve with the refreshed ocean heat flux so SST matches the converged
-        // Matsuno-Gill winds and eastward equatorial heat transport (e.g. Hu & Yang 2014 lobster pattern).
-        const HeatWind refreshedHeatWind = ComputeHeatWind(mesh, mask.ConnectedOcean, state.Winds, pc);
-        UpdateCellDiffusivity(params, pc, state.T0C, cellD, state.EffectiveDiffusivityD);
-        EvaluateNetOlrAndBeffBatch(state.T0C, state.CloudFracMean, rad, olrNetAtT0, cellBeff);
-        ScalarLinearSystem finalSys0{};
-        Block2LinearSystem unusedSys1{};
-        Block2LinearSystem unusedSys2{};
-        BuildEbmOperators(mesh,
-                          mask,
-                          state.Ocean,
-                          refreshedHeatWind,
-                          state.SeaIceFrac,
-                          heatCap,
-                          cellD,
-                          cellBeff,
-                          pc,
-                          finalSys0,
-                          unusedSys1,
-                          unusedSys2);
-        BuildLinearizedOlrRhs(f0, state.Ocean.OceanHeatFluxWM2, olrNetAtT0, cellBeff, state.T0C, rhs0);
-        SolverParams finalSp = solver_params;
-        finalSp.UseWCycle = true;
-        finalSp.Label = "ebm_t0_final";
-        const ScalarMgHierarchy hFinal = BuildScalarMgHierarchy(finalSys0, finalSp);
-        const SolveStats stFinal = SolveScalarWithHierarchy(hFinal, rhs0, x0, finalSp, ws0);
-
-        if (stFinal.Status == ClimateError::Success)
+        if (oceanRefresh.has_value())
         {
-            NarrowToFloat(x0, state.T0C);
-            EvaluateNetOlrAndBeffBatch(state.T0C, state.CloudFracMean, rad, state.OlrMeanWM2, cellBeff);
-            state.HeatImbalanceWM2 = MeanOf(f0) + MeanOf(state.Ocean.OceanHeatFluxWM2) - MeanOf(state.OlrMeanWM2);
-            ReconstructMonthlyTemp(mesh.CellCount,
-                                   state.T0C,
-                                   state.T1Re,
-                                   state.T1Im,
-                                   state.T2Re,
-                                   state.T2Im,
-                                   tSlMonthly);
+            state.Ocean = std::move(*oceanRefresh);
 
-            for (size_t m = 0; m < static_cast<size_t>(k_MonthCount); ++m)
+            // One final T0 solve with the refreshed ocean heat flux so SST matches the converged
+            // Matsuno-Gill winds and eastward equatorial heat transport (e.g. Hu & Yang 2014 lobster pattern).
+            const HeatWind refreshedHeatWind = ComputeHeatWind(mesh, mask.ConnectedOcean, state.Winds, pc);
+            UpdateCellDiffusivity(params, pc, state.T0C, cellD, state.EffectiveDiffusivityD);
+            EvaluateNetOlrAndBeffBatch(state.T0C, state.CloudFracMean, rad, olrNetAtT0, cellBeff);
+            ScalarLinearSystem finalSys0{};
+            Block2LinearSystem unusedSys1{};
+            Block2LinearSystem unusedSys2{};
+            BuildEbmOperators(mesh,
+                              mask,
+                              state.Ocean,
+                              refreshedHeatWind,
+                              state.SeaIceFrac,
+                              heatCap,
+                              cellD,
+                              cellBeff,
+                              pc,
+                              finalSys0,
+                              unusedSys1,
+                              unusedSys2);
+            BuildLinearizedOlrRhs(f0, state.Ocean.OceanHeatFluxWM2, olrNetAtT0, cellBeff, state.T0C, rhs0);
+            SolverParams finalSp = solver_params;
+            finalSp.UseWCycle = true;
+            finalSp.Label = "ebm_t0_final";
+            const ScalarMgHierarchy hFinal = BuildScalarMgHierarchy(finalSys0, finalSp);
+            const SolveStats stFinal = SolveScalarWithHierarchy(hFinal, rhs0, x0, finalSp, ws0);
+
+            if (stFinal.Status == ClimateError::Success)
             {
-                const std::span<const float> seaLevel(tSlMonthly.data() + m * n, n);
-                const std::span<float> surface(state.TempMonthlyC.data() + m * n, n);
-                SubtractLapseRate(seaLevel, mask.ElevKm, pc.LapseRateKPerKm, surface);
+                NarrowToFloat(x0, state.T0C);
+                EvaluateNetOlrAndBeffBatch(state.T0C, state.CloudFracMean, rad, state.OlrMeanWM2, cellBeff);
+                state.HeatImbalanceWM2 = MeanOf(f0) + MeanOf(state.Ocean.OceanHeatFluxWM2) - MeanOf(state.OlrMeanWM2);
+                ReconstructMonthlyTemp(mesh.CellCount,
+                                       state.T0C,
+                                       state.T1Re,
+                                       state.T1Im,
+                                       state.T2Re,
+                                       state.T2Im,
+                                       tSlMonthly);
+
+                for (size_t m = 0; m < static_cast<size_t>(k_MonthCount); ++m)
+                {
+                    const std::span<const float> seaLevel(tSlMonthly.data() + m * n, n);
+                    const std::span<float> surface(state.TempMonthlyC.data() + m * n, n);
+                    SubtractLapseRate(seaLevel, mask.ElevKm, pc.LapseRateKPerKm, surface);
+                }
             }
         }
     }

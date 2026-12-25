@@ -3572,3 +3572,145 @@ TEST(PlanetClimatePhase5, V9_LoboBordoni2020_ObliquitySweep)
     EXPECT_GT(poleT85, eqT85);
     EXPECT_LT(maxItczAbsLat, 60.0);
 }
+
+TEST(PlanetClimatePhase6, FidelityTier_FastVsStandardAgreement)
+{
+    using planet::climate::BuildTwoIslandMask;
+    using planet::climate::ClimateMask;
+    using planet::climate::ClimateStateM3;
+    using planet::climate::FidelityTier;
+    using planet::climate::SolveGlobalClimateM3;
+
+    const ClimateResult<SphereMeshFV> meshRes = BuildSphereMeshFV(5u, 6371.0);
+    ASSERT_TRUE(meshRes.has_value());
+    const SphereMeshFV& mesh = *meshRes;
+    const ClimateMask mask = BuildTwoIslandMask(mesh);
+    const size_t n = static_cast<size_t>(mesh.CellCount);
+
+    SolverParams sp{};
+    sp.RelativeTolerance = 1e-6;
+    sp.MaxIterations = 120;
+
+    GenotypeParams fastParams{};
+    fastParams.Fidelity = FidelityTier::Fast;
+    GenotypeParams stdParams{};
+    stdParams.Fidelity = FidelityTier::Standard;
+
+    const ClimateResult<ClimateStateM3> fastRes = SolveGlobalClimateM3(mesh, mask, fastParams, sp);
+    const ClimateResult<ClimateStateM3> stdRes = SolveGlobalClimateM3(mesh, mask, stdParams, sp);
+    ASSERT_TRUE(fastRes.has_value());
+    ASSERT_TRUE(stdRes.has_value());
+
+    const ClimateStateM3& fast = *fastRes;
+    const ClimateStateM3& stdSt = *stdRes;
+
+    EXPECT_EQ(fast.Base.PicardIterations, 3);
+    EXPECT_TRUE(std::isfinite(fast.Base.Ledger.NetTorque));
+    EXPECT_TRUE(std::isfinite(fast.Base.Ledger.HeatImbalanceWM2));
+    EXPECT_TRUE(std::isfinite(fast.Base.Ledger.WaterBalanceRelErr));
+    EXPECT_LT(std::abs(fast.Base.Ledger.NetTorque), 1.0e-6);
+    // o5 float32 stencil cancellation floor is ~2e-4 (Standard at o5 is 1.8e-4; Fast at o6 is 1e-6).
+    EXPECT_LT(fast.Moisture.WaterBalanceRelErr, 5.0e-4);
+
+    // k = 2 harmonic coefficients must be strictly zeroed in Fast mode.
+    double maxT2 = 0.0;
+
+    for (size_t i = 0u; i < n; ++i)
+    {
+        maxT2 = std::max(maxT2, std::abs(static_cast<double>(fast.Base.T2Re[i])));
+        maxT2 = std::max(maxT2, std::abs(static_cast<double>(fast.Base.T2Im[i])));
+    }
+
+    EXPECT_EQ(maxT2, 0.0);
+
+    // Mean temperature and spatial correlation helper.
+    const auto computeStats = [](std::span<const float> a, std::span<const float> b)
+    {
+        double sumA = 0.0;
+        double sumB = 0.0;
+
+        for (size_t i = 0u; i < a.size(); ++i)
+        {
+            sumA += static_cast<double>(a[i]);
+            sumB += static_cast<double>(b[i]);
+        }
+
+        const double invN = 1.0 / static_cast<double>(a.size());
+        const double meanA = sumA * invN;
+        const double meanB = sumB * invN;
+        double num = 0.0;
+        double denA = 0.0;
+        double denB = 0.0;
+
+        for (size_t i = 0u; i < a.size(); ++i)
+        {
+            const double da = static_cast<double>(a[i]) - meanA;
+            const double db = static_cast<double>(b[i]) - meanB;
+            num += da * db;
+            denA += da * da;
+            denB += db * db;
+        }
+
+        const double corr = num / std::sqrt(std::max(denA * denB, 1.0e-30));
+        return std::tuple<double, double, double>{ meanA, meanB, corr };
+    };
+
+    const auto [fastTMean, stdTMean, tCorr] = computeStats(fast.Base.TempMeanC, stdSt.Base.TempMeanC);
+    const auto [fastPMean, stdPMean, pCorr] =
+        computeStats(fast.Moisture.PrecipAnnualMYr, stdSt.Moisture.PrecipAnnualMYr);
+    const double fastTotalMs = fast.Base.SolveTimeMs + fast.Moisture.SolveTimeMs;
+    const double stdTotalMs = stdSt.Base.SolveTimeMs + stdSt.Moisture.SolveTimeMs;
+    const double pRelDiff = std::abs(fastPMean - stdPMean) / std::max(stdPMean, 1.0e-6);
+
+    std::cout << "[Phase6 Fidelity] T_mean(fast=" << fastTMean << ", std=" << stdTMean
+              << ", corr=" << tCorr << ") P_mean(fast=" << fastPMean << ", std=" << stdPMean
+              << ", relDiff=" << pRelDiff << ", corr=" << pCorr
+              << ") ms(fast=" << fastTotalMs << ", std=" << stdTotalMs
+              << ", speedup=" << (stdTotalMs / std::max(fastTotalMs, 1.0e-3)) << "x)\n";
+
+    EXPECT_LT(std::abs(fastTMean - stdTMean), 2.0);
+    EXPECT_LT(pRelDiff, 0.20);
+    EXPECT_GT(tCorr, 0.98);
+    EXPECT_GT(pCorr, 0.90);
+    EXPECT_LT(fastTotalMs, stdTotalMs);
+}
+
+TEST(PlanetClimatePhase6, FidelityTier_DeepRejectedCleanly)
+{
+    using planet::climate::BuildAquaplanetMask;
+    using planet::climate::ClimateError;
+    using planet::climate::ClimateMask;
+    using planet::climate::ClimateStateM2;
+    using planet::climate::ClimateStateM3;
+    using planet::climate::FidelityTier;
+    using planet::climate::MoistureState;
+    using planet::climate::SolveGlobalClimateM2;
+    using planet::climate::SolveGlobalClimateM3;
+    using planet::climate::SolveMoistureLfpm;
+
+    const ClimateResult<SphereMeshFV> meshRes = BuildSphereMeshFV(3u, 6371.0);
+    ASSERT_TRUE(meshRes.has_value());
+    const SphereMeshFV& mesh = *meshRes;
+    const ClimateMask mask = BuildAquaplanetMask(mesh);
+    const SolverParams sp{};
+
+    GenotypeParams deepParams{};
+    deepParams.Fidelity = FidelityTier::Deep;
+
+    const ClimateResult<ClimateStateM2> m2Res = SolveGlobalClimateM2(mesh, mask, deepParams, sp);
+    EXPECT_FALSE(m2Res.has_value());
+    EXPECT_EQ(m2Res.error(), ClimateError::NotImplemented);
+
+    const ClimateResult<ClimateStateM3> m3Res = SolveGlobalClimateM3(mesh, mask, deepParams, sp);
+    EXPECT_FALSE(m3Res.has_value());
+    EXPECT_EQ(m3Res.error(), ClimateError::NotImplemented);
+
+    ClimateStateM2 dummyBase{};
+    const size_t n = static_cast<size_t>(mesh.CellCount);
+    dummyBase.TempMonthlyC.assign(n * 12u, 15.0f);
+    dummyBase.Winds.WindEast.assign(n * 12u, 0.0f);
+    dummyBase.Winds.WindNorth.assign(n * 12u, 0.0f);
+    const ClimateResult<MoistureState> moistRes = SolveMoistureLfpm(mesh, mask, dummyBase, deepParams, sp);
+    EXPECT_FALSE(moistRes.has_value());
+    EXPECT_EQ(moistRes.error(), ClimateError::NotImplemented);
+}

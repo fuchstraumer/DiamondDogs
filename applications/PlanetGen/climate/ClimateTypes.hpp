@@ -18,6 +18,7 @@ enum class ClimateError : uint8_t
     InvalidDimensions,
     DidNotConverge,
     NonFiniteResult,
+    NotImplemented,
 };
 
 template<typename T>

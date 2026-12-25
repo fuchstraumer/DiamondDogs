@@ -33,6 +33,7 @@ inline constexpr uint32_t k_EwFlagTidalLock = 2u;
 inline constexpr uint32_t k_EwFlagHasOcean = 4u;
 inline constexpr uint32_t k_EwFlagHasWinds = 8u;
 inline constexpr uint32_t k_EwFlagIceStartCold = 16u;
+inline constexpr uint32_t k_EwFlagBroadcastAnnual = 32u;
 
 // Static input buffer keys (imported and uploaded once per planet).
 inline constexpr loom::ResourceKey<loom::Buffer> EwUniformsKey{ "Climate.EnergyWinds.Uniforms" };

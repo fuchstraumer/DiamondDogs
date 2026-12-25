@@ -119,7 +119,8 @@ LfpmGpuUniforms MakeLfpmGpuUniforms(const SphereMeshFV& mesh,
         .CellCount = static_cast<uint32_t>(mesh.CellCount),
         .MonthIndex = static_cast<uint32_t>(month_index),
         .PartialCount = static_cast<uint32_t>(partial_count),
-        .Flags = (pc.Spin == SpinMode::LockedToStar) ? k_LfpmFlagTidalLock : 0u,
+        .Flags = ((pc.Spin == SpinMode::LockedToStar) ? k_LfpmFlagTidalLock : 0u)
+            | ((params.Fidelity == FidelityTier::Fast) ? k_LfpmFlagBroadcastAnnual : 0u),
     };
 }
 

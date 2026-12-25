@@ -593,6 +593,13 @@ void WindsAnnualRingMeanCS(uint3 tid : SV_DispatchThreadID)
     EwAnnualZonalWindOut[r] = float4(sumMean * invCnt, sumOceanEq * invCnt);
 }
 
+internal float EwSampleWindTempSl(uint cell, uint m_base)
+{
+    return ((EwUniforms.Flags & k_EwFlagBroadcastAnnual) != 0u)
+        ? EwT0In[cell]
+        : EwTempSlMonthlyIn[m_base + cell];
+}
+
 // =============================================================================
 // 4. Monthly global mean/max T, ring mean T, ITCZ, thermal pressure, and winds
 // =============================================================================
@@ -608,7 +615,7 @@ void WindsGlobalPartialCS(uint3 tid : SV_DispatchThreadID, uint3 gtid : SV_Group
 
     if (i < n)
     {
-        tVal = EwTempSlMonthlyIn[mBase + i];
+        tVal = EwSampleWindTempSl(i, mBase);
         tMax = tVal;
     }
 
@@ -666,7 +673,7 @@ void WindsRingMeanCS(uint3 tid : SV_DispatchThreadID)
 
     for (uint e = begin; e < end; ++e)
     {
-        sum += EwTempSlMonthlyIn[mBase + EwRingCellsIn[e]];
+        sum += EwSampleWindTempSl(EwRingCellsIn[e], mBase);
     }
 
     EwRingMeanTOut[r] = sum / max(float(end - begin), 1.0f);
@@ -693,7 +700,7 @@ void WindsRawItczCS(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     for (uint e = begin + lane; e < end; e += k_ItczThreads)
     {
         const uint cell = EwLonBinCellsIn[e];
-        const float tSl = EwTempSlMonthlyIn[mBase + cell];
+        const float tSl = EwSampleWindTempSl(cell, mBase);
         const float qSat = EwSaturationSpecificHumidity(tSl, EwUniforms.SurfacePressurePa, EwUniforms.WaterAirMolarRatio);
         const float mse = EwUniforms.SpecificHeatCp * (tSl + k_EwKelvinOffset) + k_EwLv * EwUniforms.RelHumidity * qSat;
         localMax = max(localMax, mse);
@@ -720,7 +727,7 @@ void WindsRawItczCS(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     for (uint e = begin + lane; e < end; e += k_ItczThreads)
     {
         const uint cell = EwLonBinCellsIn[e];
-        const float tSl = EwTempSlMonthlyIn[mBase + cell];
+        const float tSl = EwSampleWindTempSl(cell, mBase);
         const float qSat = EwSaturationSpecificHumidity(tSl, EwUniforms.SurfacePressurePa, EwUniforms.WaterAirMolarRatio);
         const float mse = EwUniforms.SpecificHeatCp * (tSl + k_EwKelvinOffset) + k_EwLv * EwUniforms.RelHumidity * qSat;
         const float delta = (mse - maxMse) / k_EwMseSoftScale;
@@ -896,15 +903,28 @@ void MatsunoGillRhsCS(uint3 tid : SV_DispatchThreadID)
         return;
     }
 
-    const uint mBase = EwUniforms.MonthIndex * EwUniforms.CellCount;
+    const uint n = EwUniforms.CellCount;
+    const uint mBase = EwUniforms.MonthIndex * n;
     const float itczDeg = EwInterpolateItczDeg(EwCellLonFracLatIn[i].x);
-    const float tVal = EwTempSlMonthlyIn[mBase + i];
+    const float tVal = EwSampleWindTempSl(i, mBase);
     const bool lockedToStar = (EwUniforms.Flags & k_EwFlagTidalLock) != 0u;
     const float tAnom = lockedToStar
         ? clamp(tVal - EwWindScalarsIn[0].y, -45.0f, 45.0f)
         : clamp(tVal - EwRingMeanTIn[EwCellRingIdxIn[i]], -30.0f, 30.0f);
 
-    EwItczMonthlyOut[mBase + i] = itczDeg;
+    if ((EwUniforms.Flags & k_EwFlagBroadcastAnnual) != 0u)
+    {
+        [unroll]
+        for (uint m = 0u; m < k_EwMonths; ++m)
+        {
+            EwItczMonthlyOut[m * n + i] = itczDeg;
+        }
+    }
+    else
+    {
+        EwItczMonthlyOut[mBase + i] = itczDeg;
+    }
+
     ScalarOuterBOut[i] = (0.35f * EwUniforms.GasConstantRd) * tAnom;
     ScalarOuterXRW[i] = float2(0.0f, 0.0f);
 }
@@ -1034,7 +1054,24 @@ void WindsFinalizeMonthCS(uint3 tid : SV_DispatchThreadID)
     }
 
     const float2 wind = EwInvertStressToWind(tau, rhoCd);
-    const uint mIdx = EwUniforms.MonthIndex * EwUniforms.CellCount + i;
+    const uint n = EwUniforms.CellCount;
+
+    if ((EwUniforms.Flags & k_EwFlagBroadcastAnnual) != 0u)
+    {
+        [unroll]
+        for (uint m = 0u; m < k_EwMonths; ++m)
+        {
+            const uint mIdx = m * n + i;
+            MonthlyWindEastOut[mIdx] = wind.x;
+            MonthlyWindNorthOut[mIdx] = wind.y;
+        }
+
+        EwAnnualWindRW[i] = wind;
+        EwAnnualSurfaceTauRW[i] = tau;
+        return;
+    }
+
+    const uint mIdx = EwUniforms.MonthIndex * n + i;
     MonthlyWindEastOut[mIdx] = wind.x;
     MonthlyWindNorthOut[mIdx] = wind.y;
 

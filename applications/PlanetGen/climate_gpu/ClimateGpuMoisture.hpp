@@ -19,6 +19,7 @@ namespace planet::climate::gpu
 inline constexpr int32_t k_LfpmMonthCount = 12;
 inline constexpr int32_t k_LfpmGlobalStatsCount = 16;
 inline constexpr uint32_t k_LfpmFlagTidalLock = 1u;
+inline constexpr uint32_t k_LfpmFlagBroadcastAnnual = 2u;
 
 inline constexpr loom::PassGroupKey ClimateLfpmGeomGroup{ "Climate.Moisture.Group.Geom" };
 inline constexpr loom::PassGroupKey ClimateLfpmMonthAssembleGroup{ "Climate.Moisture.Group.MonthAssemble" };

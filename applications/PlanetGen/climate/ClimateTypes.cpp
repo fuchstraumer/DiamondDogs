@@ -20,6 +20,8 @@ std::string_view ToString(ClimateError error) noexcept
         return "DidNotConverge";
     case ClimateError::NonFiniteResult:
         return "NonFiniteResult";
+    case ClimateError::NotImplemented:
+        return "NotImplemented";
     }
 
     return "Unknown";

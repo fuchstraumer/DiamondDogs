@@ -223,6 +223,16 @@ ClimateResult<MoistureState> SolveMoistureLfpm(const SphereMeshFV& mesh,
     const size_t n = static_cast<size_t>(mesh.CellCount);
     const size_t expectedMonthly = n * static_cast<size_t>(k_MonthCount);
 
+    if (params.Fidelity == FidelityTier::Deep)
+    {
+        return std::unexpected(ClimateError::NotImplemented);
+    }
+
+    if (params.Fidelity == FidelityTier::Invalid)
+    {
+        return std::unexpected(ClimateError::InvalidArguments);
+    }
+
     if (mesh.CellCount <= 0
         || mask.ElevKm.size() != n
         || mask.ConnectedOcean.size() != n
@@ -232,6 +242,9 @@ ClimateResult<MoistureState> SolveMoistureLfpm(const SphereMeshFV& mesh,
     {
         return std::unexpected(ClimateError::InvalidDimensions);
     }
+
+    const bool fastMode = (params.Fidelity == FidelityTier::Fast);
+    const int32_t monthLimit = fastMode ? 1 : k_MonthCount;
 
     const ClimateConstants pc = MakeClimateConstants(params);
     const MoistureParams mp = BuildMoistureParams(mesh, params, pc);
@@ -245,6 +258,74 @@ ClimateResult<MoistureState> SolveMoistureLfpm(const SphereMeshFV& mesh,
 
     std::vector<float> ringQMonthly;
     BuildMonthlyRingInsolation(*harmRes, ringQMonthly);
+
+    ClimateStateM2 fastBase{};
+    std::vector<float> fastRingQMonthly;
+
+    if (fastMode)
+    {
+        constexpr float k_InvMonths = 1.0f / static_cast<float>(k_MonthCount);
+        fastBase.TempMonthlyC.assign(expectedMonthly, 0.0f);
+        fastBase.Winds.WindEast.assign(expectedMonthly, 0.0f);
+        fastBase.Winds.WindNorth.assign(expectedMonthly, 0.0f);
+        fastBase.OlrMeanWM2 = base_state.OlrMeanWM2;
+
+        const bool hasAlbedo = (base_state.AlbedoMonthly.size() == expectedMonthly);
+
+        if (hasAlbedo)
+        {
+            fastBase.AlbedoMonthly.assign(expectedMonthly, 0.0f);
+        }
+
+        for (size_t i = 0u; i < n; ++i)
+        {
+            float sumT = 0.0f;
+            float sumUe = 0.0f;
+            float sumUn = 0.0f;
+            float sumAlb = 0.0f;
+
+            for (size_t m = 0u; m < static_cast<size_t>(k_MonthCount); ++m)
+            {
+                const size_t idx = m * n + i;
+                sumT += base_state.TempMonthlyC[idx];
+                sumUe += base_state.Winds.WindEast[idx];
+                sumUn += base_state.Winds.WindNorth[idx];
+
+                if (hasAlbedo)
+                {
+                    sumAlb += base_state.AlbedoMonthly[idx];
+                }
+            }
+
+            fastBase.TempMonthlyC[i] = sumT * k_InvMonths;
+            fastBase.Winds.WindEast[i] = sumUe * k_InvMonths;
+            fastBase.Winds.WindNorth[i] = sumUn * k_InvMonths;
+
+            if (hasAlbedo)
+            {
+                fastBase.AlbedoMonthly[i] = sumAlb * k_InvMonths;
+            }
+        }
+
+        fastRingQMonthly.assign(ringQMonthly.size(), 0.0f);
+        const size_t ringCount = static_cast<size_t>(harmRes->RingCount);
+
+        for (size_t r = 0u; r < ringCount; ++r)
+        {
+            const size_t rowBase = r * static_cast<size_t>(k_MonthCount);
+            float sumQ = 0.0f;
+
+            for (size_t m = 0u; m < static_cast<size_t>(k_MonthCount); ++m)
+            {
+                sumQ += ringQMonthly[rowBase + m];
+            }
+
+            fastRingQMonthly[rowBase] = sumQ * k_InvMonths;
+        }
+    }
+
+    const ClimateStateM2& effectiveBase = fastMode ? fastBase : base_state;
+    const std::vector<float>& effectiveRingQ = fastMode ? fastRingQMonthly : ringQMonthly;
 
     MoistureState moisture{};
     moisture.MonthCount = k_MonthCount;
@@ -264,7 +345,7 @@ ClimateResult<MoistureState> SolveMoistureLfpm(const SphereMeshFV& mesh,
     const int32_t pCoreCount = !pCores.empty()
         ? static_cast<int32_t>(pCores.size())
         : std::max(1, static_cast<int32_t>(std::thread::hardware_concurrency()));
-    const int32_t workerCount = hasExternalBackend ? 1 : std::min(k_MonthCount, pCoreCount);
+    const int32_t workerCount = hasExternalBackend ? 1 : std::min(monthLimit, pCoreCount);
     std::vector<MoistureScratch> scratches(static_cast<size_t>(workerCount));
     std::vector<Block2SolverWorkspace> workspaces(static_cast<size_t>(workerCount));
     std::array<double, k_MonthCount> monthEvapSums{};
@@ -288,9 +369,9 @@ ClimateResult<MoistureState> SolveMoistureLfpm(const SphereMeshFV& mesh,
         }
 
         const size_t base = m * n;
-        const std::span<const float> tempSlice(base_state.TempMonthlyC.data() + base, n);
-        const std::span<const float> windEastSlice(base_state.Winds.WindEast.data() + base, n);
-        const std::span<const float> windNorthSlice(base_state.Winds.WindNorth.data() + base, n);
+        const std::span<const float> tempSlice(effectiveBase.TempMonthlyC.data() + base, n);
+        const std::span<const float> windEastSlice(effectiveBase.Winds.WindEast.data() + base, n);
+        const std::span<const float> windNorthSlice(effectiveBase.Winds.WindNorth.data() + base, n);
         const std::span<float> evapSlice(moisture.EvapMonthlyMS.data() + base, n);
 
         ProjectTangentToCartesian(mesh, windEastSlice, windNorthSlice, scratch.U3x, scratch.U3y, scratch.U3z);
@@ -302,8 +383,8 @@ ClimateResult<MoistureState> SolveMoistureLfpm(const SphereMeshFV& mesh,
                                                                 params,
                                                                 mp,
                                                                 stormGeom,
-                                                                base_state,
-                                                                ringQMonthly,
+                                                                effectiveBase,
+                                                                effectiveRingQ,
                                                                 harmRes->TidalQ,
                                                                 month_idx,
                                                                 scratch);
@@ -354,7 +435,30 @@ ClimateResult<MoistureState> SolveMoistureLfpm(const SphereMeshFV& mesh,
         monthNetPrecipSums[m] = RecordMoistureMonth(n, scratch, precipSlice, vapourSlice, cloudSlice);
     };
 
-    ParallelFor(k_MonthCount, workerCount, solveMonth);
+    ParallelFor(monthLimit, workerCount, solveMonth);
+
+    if (fastMode && monthStatus[0] == ClimateError::Success)
+    {
+        const std::span<const float> p0(moisture.PrecipMonthlyMS.data(), n);
+        const std::span<const float> e0(moisture.EvapMonthlyMS.data(), n);
+        const std::span<const float> v0(moisture.VapourFluxMonthlyM2S.data(), n);
+        const std::span<const float> c0(moisture.CloudFluxMonthlyM2S.data(), n);
+
+        for (size_t m = 1u; m < static_cast<size_t>(k_MonthCount); ++m)
+        {
+            const std::ptrdiff_t off = static_cast<std::ptrdiff_t>(m * n);
+            std::ranges::copy(p0, moisture.PrecipMonthlyMS.begin() + off);
+            std::ranges::copy(e0, moisture.EvapMonthlyMS.begin() + off);
+            std::ranges::copy(v0, moisture.VapourFluxMonthlyM2S.begin() + off);
+            std::ranges::copy(c0, moisture.CloudFluxMonthlyM2S.begin() + off);
+            monthEvapSums[m] = monthEvapSums[0];
+            monthNetPrecipSums[m] = monthNetPrecipSums[0];
+            monthRelRes[m] = monthRelRes[0];
+            monthBudgetMS[m] = monthBudgetMS[0];
+            monthCapMS[m] = monthCapMS[0];
+            monthEvapScale[m] = monthEvapScale[0];
+        }
+    }
 
     double totalEvapSum = 0.0;
     double totalNetPrecipSum = 0.0;
@@ -412,6 +516,16 @@ ClimateResult<ClimateStateM3> SolveGlobalClimateM3(const SphereMeshFV& mesh,
                                                    const GenotypeParams& params,
                                                    const SolverParams& solver_params)
 {
+    if (params.Fidelity == FidelityTier::Deep)
+    {
+        return std::unexpected(ClimateError::NotImplemented);
+    }
+
+    if (params.Fidelity == FidelityTier::Invalid)
+    {
+        return std::unexpected(ClimateError::InvalidArguments);
+    }
+
     ClimateResult<ClimateStateM2> baseRes = SolveGlobalClimateM2(mesh, mask, params, solver_params);
 
     if (!baseRes.has_value())

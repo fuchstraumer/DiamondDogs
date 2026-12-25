@@ -130,7 +130,7 @@ int main(int argc, char** argv)
                "Additional longwave greenhouse forcing in W/m2 (default 0).")
         .Value("spin", opts.Spin, "free|locked-star|locked-planet",
                "Spin state (default free; locked-planet keeps sunrise).")
-        .Value("fidelity", opts.Fidelity, "fast|standard|deep",
+        .Value("fidelity", opts.Fidelity, "fast|standard",
                "Climate solver fidelity tier (default standard).")
         .Value("water-scale", opts.WaterScale, foundation::cli::ValueRange<double>{ 0.05, 5.0 }, "s",
                "Water inventory / evaporation scale (default 1.0).")
@@ -369,11 +369,12 @@ int main(int argc, char** argv)
     }
     else if (opts.Fidelity == "deep")
     {
-        params.Fidelity = planet::climate::FidelityTier::Deep;
+        std::cerr << "PlanetClimate: --fidelity=deep multi-year backend is not implemented yet\n";
+        return 1;
     }
     else
     {
-        std::cerr << std::format("PlanetClimate: invalid --fidelity '{}' (expected fast, standard, or deep)\n",
+        std::cerr << std::format("PlanetClimate: invalid --fidelity '{}' (expected fast or standard)\n",
                                  opts.Fidelity);
         return 1;
     }

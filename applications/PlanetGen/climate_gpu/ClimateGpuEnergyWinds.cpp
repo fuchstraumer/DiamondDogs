@@ -310,6 +310,11 @@ ClimateEnergyWindsUniforms MakeClimateEnergyWindsUniforms(const SphereMeshFV& me
         flags |= k_EwFlagIceStartCold;
     }
 
+    if (params.Fidelity == FidelityTier::Fast)
+    {
+        flags |= k_EwFlagBroadcastAnnual;
+    }
+
     return ClimateEnergyWindsUniforms
     {
         .CellCount = static_cast<uint32_t>(mesh.CellCount),
@@ -1078,6 +1083,7 @@ namespace
         {
             pass.Shader("ClimateSphere", "WindsGlobalPartialCS");
             pass.Bind("EwUniforms", EwUniformsKey);
+            pass.Bind("EwT0In", EwT0Key);
             pass.BindFrameStart("EwTempSlMonthlyIn", EwTempSlMonthlyKey);
             pass.Bind("EwPartialF4Out", EwPartialF4Key, loom::AccessModifier::WriteOnly);
             pass.DispatchThreads(cells, 1, 1);
@@ -1098,6 +1104,7 @@ namespace
             pass.Bind("EwUniforms", EwUniformsKey);
             pass.Bind("EwRingStartIn", EwRingStartKey);
             pass.Bind("EwRingCellsIn", EwRingCellsKey);
+            pass.Bind("EwT0In", EwT0Key);
             pass.BindFrameStart("EwTempSlMonthlyIn", EwTempSlMonthlyKey);
             pass.Bind("EwRingMeanTOut", EwRingMeanTKey, loom::AccessModifier::WriteOnly);
             pass.DispatchThreads(rings, 1, 1);
@@ -1121,6 +1128,7 @@ namespace
             pass.Bind("EwUniforms", EwUniformsKey);
             pass.Bind("EwLonBinStartIn", EwLonBinStartKey);
             pass.Bind("EwLonBinCellsIn", EwLonBinCellsKey);
+            pass.Bind("EwT0In", EwT0Key);
             pass.BindFrameStart("EwTempSlMonthlyIn", EwTempSlMonthlyKey);
             pass.Bind("EwCellLonFracLatIn", EwCellLonFracLatKey);
             pass.Bind("EwRawItczOut", EwRawItczKey, loom::AccessModifier::WriteOnly);
@@ -1145,6 +1153,7 @@ namespace
             pass.Bind("EwWindScalarsIn", EwWindScalarsKey);
             pass.Bind("EwRingMeanTIn", EwRingMeanTKey);
             pass.Bind("EwCellRingIdxIn", EwCellRingIdxKey);
+            pass.Bind("EwT0In", EwT0Key);
             pass.BindFrameStart("EwTempSlMonthlyIn", EwTempSlMonthlyKey);
             pass.Bind("EwItczMonthlyOut", EwItczMonthlyKey, loom::AccessModifier::WriteOnly);
             pass.Bind("ScalarOuterBOut", ClimateScalarOuterBKey, loom::AccessModifier::WriteOnly);

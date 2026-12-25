@@ -29,6 +29,7 @@ struct LfpmUniforms
 };
 
 internal static const uint k_LfpmFlagTidalLock = 1u;
+internal static const uint k_LfpmFlagBroadcastAnnual = 2u;
 internal static const uint k_LfpmMonthCount = 12u;
 internal static const uint k_LfpmReduceThreads = 256u;
 
@@ -213,6 +214,81 @@ internal uint GetLfpmMaskBits(float encoded)
     return uint(encoded + 0.5f);
 }
 
+internal float LfpmSampleTempC(uint cell, uint base, uint cell_count, bool broadcast_annual)
+{
+    if (!broadcast_annual)
+    {
+        return MonthlyTempCIn[base + cell];
+    }
+
+    float sum = 0.0f;
+
+    [unroll]
+    for (uint m = 0u; m < k_LfpmMonthCount; ++m)
+    {
+        sum += MonthlyTempCIn[m * cell_count + cell];
+    }
+
+    return sum * LfpmParams.JrParams.w;
+}
+
+internal float2 LfpmSampleWind(uint cell, uint base, uint cell_count, bool broadcast_annual)
+{
+    if (!broadcast_annual)
+    {
+        return float2(MonthlyWindEastIn[base + cell], MonthlyWindNorthIn[base + cell]);
+    }
+
+    float2 sum = float2(0.0f, 0.0f);
+
+    [unroll]
+    for (uint m = 0u; m < k_LfpmMonthCount; ++m)
+    {
+        const uint idx = m * cell_count + cell;
+        sum += float2(MonthlyWindEastIn[idx], MonthlyWindNorthIn[idx]);
+    }
+
+    return sum * LfpmParams.JrParams.w;
+}
+
+internal float LfpmSampleAlbedo(uint cell, uint base, uint cell_count, bool broadcast_annual)
+{
+    if (!broadcast_annual)
+    {
+        return clamp(EwAlbedoMonthlyIn[base + cell], 0.0f, 1.0f);
+    }
+
+    float sum = 0.0f;
+
+    [unroll]
+    for (uint m = 0u; m < k_LfpmMonthCount; ++m)
+    {
+        sum += EwAlbedoMonthlyIn[m * cell_count + cell];
+    }
+
+    return clamp(sum * LfpmParams.JrParams.w, 0.0f, 1.0f);
+}
+
+internal float LfpmSampleRingQ(uint ring_idx, uint month_idx, bool broadcast_annual)
+{
+    const uint rowBase = ring_idx * k_LfpmMonthCount;
+
+    if (!broadcast_annual)
+    {
+        return LfpmRingQMonthlyIn[rowBase + month_idx];
+    }
+
+    float sum = 0.0f;
+
+    [unroll]
+    for (uint m = 0u; m < k_LfpmMonthCount; ++m)
+    {
+        sum += LfpmRingQMonthlyIn[rowBase + m];
+    }
+
+    return sum * LfpmParams.JrParams.w;
+}
+
 internal float LfpmComputeRawEvap(bool is_water,
                                   float t_surf_c,
                                   float u_mag,
@@ -261,15 +337,15 @@ void LfpmEnergyBudgetPartialCS(uint3 tid : SV_DispatchThreadID,
         const float invJrSpanK = LfpmParams.JrParams.y;
         const float jrCoeff = LfpmParams.JrParams.z;
         const bool tidalLock = (LfpmParams.Flags & k_LfpmFlagTidalLock) != 0u;
+        const bool broadcastAnnual = (LfpmParams.Flags & k_LfpmFlagBroadcastAnnual) != 0u;
         const bool stormActive = stormTrackScale > 0.0f;
 
         const uint maskBits = GetLfpmMaskBits(LfpmNorthMaskIn[i].w);
         const bool isWater = (maskBits & 3u) != 0u;
-        const float tSurfC = MonthlyTempCIn[base + i];
+        const float tSurfC = LfpmSampleTempC(i, base, n, broadcastAnnual);
         const float tK = clamp(tSurfC + k_LfpmKelvinOffset, 100.0f, 450.0f);
-        const float uEast = MonthlyWindEastIn[base + i];
-        const float uNorth = MonthlyWindNorthIn[base + i];
-        const float uMag = sqrt(fma(uEast, uEast, uNorth * uNorth));
+        const float2 wind = LfpmSampleWind(i, base, n, broadcastAnnual);
+        const float uMag = sqrt(fma(wind.x, wind.x, wind.y * wind.y));
         const float sBaro = LfpmBaroStateIn[i].x;
         const float uStorm = stormActive ? (stormTrackScale * k_LfpmBaroWindSpeedMS * sBaro) : 0.0f;
 
@@ -292,10 +368,10 @@ void LfpmEnergyBudgetPartialCS(uint3 tid : SV_DispatchThreadID,
         else
         {
             const uint ringIdx = EwCellRingIdxIn[i];
-            qMonthly = LfpmRingQMonthlyIn[ringIdx * k_LfpmMonthCount + m];
+            qMonthly = LfpmSampleRingQ(ringIdx, m, broadcastAnnual);
         }
 
-        const float albedo = clamp(EwAlbedoMonthlyIn[base + i], 0.0f, 1.0f);
+        const float albedo = LfpmSampleAlbedo(i, base, n, broadcastAnnual);
         const float netSw = max(0.0f, qMonthly * (1.0f - albedo));
         const float sfcAbsSw = (1.0f - atmSwAbsFrac) * netSw;
         const float capMS = sfcAbsSw * invRhoWaterLv;
@@ -437,8 +513,10 @@ void LfpmBaroclinicIndexCS(uint3 tid : SV_DispatchThreadID)
     const float stormTrackScale = LfpmParams.PhysicsParams.w;
     const float lapseRate = LfpmParams.DerivedParams.y;
     const float eadyThermalWindCoeff = LfpmParams.DerivedParams.z;
-    const uint base = LfpmParams.MonthIndex * LfpmParams.CellCount;
-    const float tSelf = MonthlyTempCIn[base + i];
+    const uint n = LfpmParams.CellCount;
+    const uint base = LfpmParams.MonthIndex * n;
+    const bool broadcastAnnual = (LfpmParams.Flags & k_LfpmFlagBroadcastAnnual) != 0u;
+    const float tSelf = LfpmSampleTempC(i, base, n, broadcastAnnual);
     const float elevPosKm = max(0.0f, LfpmEastElevIn[i].w);
     const float tSlSelf = fma(elevPosKm, lapseRate, tSelf);
 
@@ -456,7 +534,7 @@ void LfpmBaroclinicIndexCS(uint3 tid : SV_DispatchThreadID)
     for (uint e = 0u; e < 4u; ++e)
     {
         const uint nb = edgeNbr[e];
-        const float tNb = MonthlyTempCIn[base + nb];
+        const float tNb = LfpmSampleTempC(nb, base, n, broadcastAnnual);
         const float elevNbPosKm = max(0.0f, LfpmEastElevIn[nb].w);
         const float tSlNb = fma(elevNbPosKm, lapseRate, tNb);
         const float dtDr = (tSlNb - tSlSelf) / edgeDist[e];
@@ -498,6 +576,7 @@ void LfpmAssembleCS(uint3 tid : SV_DispatchThreadID)
     const float epsMax = LfpmParams.SurfaceParams.z;
     const float recycleScaleKm = LfpmParams.SurfaceParams.w;
     const bool stormActive = stormTrackScale > 0.0f;
+    const bool broadcastAnnual = (LfpmParams.Flags & k_LfpmFlagBroadcastAnnual) != 0u;
 
     const float4 dirSin = LfpmDirSinLatIn[i];
     const float4 eastElev = LfpmEastElevIn[i];
@@ -507,11 +586,10 @@ void LfpmAssembleCS(uint3 tid : SV_DispatchThreadID)
     const uint maskBits = GetLfpmMaskBits(northMask.w);
     const bool isWater = (maskBits & 3u) != 0u;
 
-    const float tSurfC = MonthlyTempCIn[base + i];
-    const float uEast = MonthlyWindEastIn[base + i];
-    const float uNorth = MonthlyWindNorthIn[base + i];
-    const float uMag = sqrt(fma(uEast, uEast, uNorth * uNorth));
-    const float3 velI = LfpmTangentToCart(uEast, uNorth, eastElev.xyz, northMask.xyz);
+    const float tSurfC = LfpmSampleTempC(i, base, n, broadcastAnnual);
+    const float2 windI = LfpmSampleWind(i, base, n, broadcastAnnual);
+    const float uMag = sqrt(fma(windI.x, windI.x, windI.y * windI.y));
+    const float3 velI = LfpmTangentToCart(windI.x, windI.y, eastElev.xyz, northMask.xyz);
 
     const float2 stormGeom = LfpmStormGeomIn[i];
     const float4 baroState = LfpmBaroStateIn[i];
@@ -597,8 +675,9 @@ void LfpmAssembleCS(uint3 tid : SV_DispatchThreadID)
         {
             const float4 nbEastElev = LfpmEastElevIn[nb];
             const float4 nbNorthMask = LfpmNorthMaskIn[nb];
-            const float3 velNb = LfpmTangentToCart(MonthlyWindEastIn[base + nb],
-                                                   MonthlyWindNorthIn[base + nb],
+            const float2 windNb = LfpmSampleWind(nb, base, n, broadcastAnnual);
+            const float3 velNb = LfpmTangentToCart(windNb.x,
+                                                   windNb.y,
                                                    nbEastElev.xyz,
                                                    nbNorthMask.xyz);
             const float3 velAvg = 0.5f * (velI + velNb);
@@ -685,7 +764,20 @@ void LfpmAssembleCS(uint3 tid : SV_DispatchThreadID)
 
     BlockOuterBOut[i] = float2(evap, 0.0f);
     BlockOuterXRW[i] = float4(0.0f);
-    MonthlyEvapMSOut[base + i] = evap;
+
+    if (broadcastAnnual)
+    {
+        [unroll]
+        for (uint m = 0u; m < k_LfpmMonthCount; ++m)
+        {
+            MonthlyEvapMSOut[m * n + i] = evap;
+        }
+    }
+    else
+    {
+        MonthlyEvapMSOut[base + i] = evap;
+    }
+
     LfpmCellStateOut[i] = float4(kF, eps, uMag, evap);
 }
 
@@ -705,6 +797,7 @@ void LfpmPrecipPostCS(uint3 tid : SV_DispatchThreadID,
     if (i < n)
     {
         const uint base = LfpmParams.MonthIndex * n;
+        const bool broadcastAnnual = (LfpmParams.Flags & k_LfpmFlagBroadcastAnnual) != 0u;
         const float4 xDf = BlockOuterXIn[i];
         const float wv = max(0.0f, xDf.x + xDf.y);
         const float wc = max(0.0f, xDf.z + xDf.w);
@@ -713,11 +806,29 @@ void LfpmPrecipPostCS(uint3 tid : SV_DispatchThreadID,
         const float eps = cell.y;
         const float uMag = cell.z;
         const float precip = kF * wc;
+        const float precipMYr = precip * LfpmParams.DerivedParams.x;
+        const float vFlux = uMag * wv;
+        const float cFlux = uMag * wc;
 
-        MonthlyPrecipMSOut[base + i] = precip;
-        MonthlyPrecipMYrOut[base + i] = precip * LfpmParams.DerivedParams.x;
-        MonthlyVapourFluxOut[base + i] = uMag * wv;
-        MonthlyCloudFluxOut[base + i] = uMag * wc;
+        if (broadcastAnnual)
+        {
+            [unroll]
+            for (uint m = 0u; m < k_LfpmMonthCount; ++m)
+            {
+                const uint idx = m * n + i;
+                MonthlyPrecipMSOut[idx] = precip;
+                MonthlyPrecipMYrOut[idx] = precipMYr;
+                MonthlyVapourFluxOut[idx] = vFlux;
+                MonthlyCloudFluxOut[idx] = cFlux;
+            }
+        }
+        else
+        {
+            MonthlyPrecipMSOut[base + i] = precip;
+            MonthlyPrecipMYrOut[base + i] = precipMYr;
+            MonthlyVapourFluxOut[base + i] = vFlux;
+            MonthlyCloudFluxOut[base + i] = cFlux;
+        }
 
         evapVal = cell.w;
         netPrecipVal = (1.0f - eps) * precip;
@@ -738,7 +849,18 @@ void LfpmPrecipPostCS(uint3 tid : SV_DispatchThreadID,
 
     if (gtid == 0u)
     {
-        LfpmWbPartialOut[LfpmParams.MonthIndex * LfpmParams.PartialCount + gid.x] = s_WbSums[0];
+        if ((LfpmParams.Flags & k_LfpmFlagBroadcastAnnual) != 0u)
+        {
+            [unroll]
+            for (uint m = 0u; m < k_LfpmMonthCount; ++m)
+            {
+                LfpmWbPartialOut[m * LfpmParams.PartialCount + gid.x] = s_WbSums[0];
+            }
+        }
+        else
+        {
+            LfpmWbPartialOut[LfpmParams.MonthIndex * LfpmParams.PartialCount + gid.x] = s_WbSums[0];
+        }
     }
 }
 

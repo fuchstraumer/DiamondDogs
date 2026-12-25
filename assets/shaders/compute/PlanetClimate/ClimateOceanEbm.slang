@@ -100,6 +100,7 @@ internal static const uint k_EwFlagTidalLock = 2u;
 internal static const uint k_EwFlagHasOcean = 4u;
 internal static const uint k_EwFlagHasWinds = 8u;
 internal static const uint k_EwFlagIceStartCold = 16u;
+internal static const uint k_EwFlagBroadcastAnnual = 32u;
 
 internal static const uint k_EwMonths = 12u;
 internal static const uint k_EwLonBins = 72u;

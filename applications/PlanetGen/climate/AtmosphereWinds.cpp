@@ -298,10 +298,23 @@ ClimateResult<WindState> ComputeMonthlyWinds(const SphereMeshFV& mesh,
     const size_t n = static_cast<size_t>(mesh.CellCount);
     const size_t monthStride = n * static_cast<size_t>(k_MonthCount);
 
+    if (params.Fidelity == FidelityTier::Deep)
+    {
+        return std::unexpected(ClimateError::NotImplemented);
+    }
+
+    if (params.Fidelity == FidelityTier::Invalid)
+    {
+        return std::unexpected(ClimateError::InvalidArguments);
+    }
+
     if (mesh.CellCount <= 0 || mask.ConnectedOcean.size() != n || temp_monthly_c.size() != monthStride)
     {
         return std::unexpected(ClimateError::InvalidDimensions);
     }
+
+    const bool fastMode = (params.Fidelity == FidelityTier::Fast);
+    const size_t monthLimit = fastMode ? 1u : static_cast<size_t>(k_MonthCount);
 
     const ClimateConstants pc = MakeClimateConstants(params);
     const MatsunoGillParams mg = ComputeMatsunoGillParams(pc);
@@ -345,7 +358,7 @@ ClimateResult<WindState> ComputeMonthlyWinds(const SphereMeshFV& mesh,
     double hadleySumDeg = 0.0;
     double ascentMaxAbsDeg = 0.0;
 
-    for (size_t m = 0u; m < static_cast<size_t>(k_MonthCount); ++m)
+    for (size_t m = 0u; m < monthLimit; ++m)
     {
         const size_t base = m * n;
         const std::span<const float> tempSlice = temp_monthly_c.subspan(base, n);
@@ -436,15 +449,43 @@ ClimateResult<WindState> ComputeMonthlyWinds(const SphereMeshFV& mesh,
                                            unSlice,
                                            monthTauEast,
                                            monthTauNorth);
-        AccumulateMonthlyMean(ueSlice, out.AnnualWindEast);
-        AccumulateMonthlyMean(unSlice, out.AnnualWindNorth);
-        AccumulateMonthlyMean(monthTauEast, out.AnnualSurfaceTauEast);
-        AccumulateMonthlyMean(monthTauNorth, out.AnnualSurfaceTauNorth);
+
+        if (fastMode)
+        {
+            std::ranges::copy(ueSlice, out.AnnualWindEast.begin());
+            std::ranges::copy(unSlice, out.AnnualWindNorth.begin());
+            std::ranges::copy(monthTauEast, out.AnnualSurfaceTauEast.begin());
+            std::ranges::copy(monthTauNorth, out.AnnualSurfaceTauNorth.begin());
+        }
+        else
+        {
+            AccumulateMonthlyMean(ueSlice, out.AnnualWindEast);
+            AccumulateMonthlyMean(unSlice, out.AnnualWindNorth);
+            AccumulateMonthlyMean(monthTauEast, out.AnnualSurfaceTauEast);
+            AccumulateMonthlyMean(monthTauNorth, out.AnnualSurfaceTauNorth);
+        }
+    }
+
+    if (fastMode)
+    {
+        const std::span<const float> itcz0(out.ItczLatDeg.data(), n);
+        const std::span<const float> p0(out.PressurePa.data(), n);
+        const std::span<const float> ue0(out.WindEast.data(), n);
+        const std::span<const float> un0(out.WindNorth.data(), n);
+
+        for (size_t m = 1u; m < static_cast<size_t>(k_MonthCount); ++m)
+        {
+            const std::ptrdiff_t off = static_cast<std::ptrdiff_t>(m * n);
+            std::ranges::copy(itcz0, out.ItczLatDeg.begin() + off);
+            std::ranges::copy(p0, out.PressurePa.begin() + off);
+            std::ranges::copy(ue0, out.WindEast.begin() + off);
+            std::ranges::copy(un0, out.WindNorth.begin() + off);
+        }
     }
 
     if (pc.Spin != SpinMode::LockedToStar)
     {
-        out.HadleyWidthDeg = hadleySumDeg / static_cast<double>(k_MonthCount);
+        out.HadleyWidthDeg = hadleySumDeg / static_cast<double>(monthLimit);
         out.HadleyAscentLatDeg = ascentMaxAbsDeg;
     }
 
