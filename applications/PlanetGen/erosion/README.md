@@ -486,12 +486,25 @@ up to 960 m deep beside them where the floor sinks fast. So the mud of an open l
 - Cost: on a fine level that is half lake, a step takes 75 ms, not 49. A nearly flat floor has many small rounding pits, and `SolvePool` goes through
   all links of the lake again for each pit that merges (todo-perf). Tests: `MudLevelsOutUnderEachLake`, T22.
 
+## The planet (2026-12-24)
+
+The erosion takes the planet from `patch_meta.json` (`descriptor/README.md`). A patch without one is a piece of Earth, and Earth gives the same bytes as before. A patch and its parent must be from the same planet.
+
+| From the planet | Changes |
+|---|---|
+| Gravity | thickness of the ice (deformation goes as g^3, the stress cap as 1/g), stiffness of the plate against its load |
+| Crust and mantle density | share of the worn rock that comes back, weight of sediment |
+| Lapse rate (from gravity and the air) | snow line, frost band, evaporation of lakes |
+| Elastic thickness | default of `--plate-km` |
+
+Still tuned to Earth, whatever the planet: `--base-k` and the other river numbers, the 2000 m limit of the ice, the shapes of volcanoes, waves, and the numbers of the orographic rain.
+
 ## Isostatic rebound (2026-12-22)
 
 The crust floats on the mantle. When erosion takes rock off it, it rises by 2800 / 3300 = 0.85 of what is gone (crust over mantle density, the
 planet's own values). So 1 km of erosion lowers the land by only 150 m, and valleys and peaks go up together.
 
-- **A stiff plate spreads the rise** (`PlateSolver`, `--plate-km`, default 40). A load of one wavelength rises by 0.85 / (1 + D k^4 / (mantle density x g)).
+- **A stiff plate spreads the rise** (`PlateSolver`, `--plate-km`, default: the elastic thickness of the planet, 40 for Earth). A load of one wavelength rises by 0.85 / (1 + D k^4 / (mantle density x g)).
   With 40 km the plate carries everything narrower than about 200 km by itself. 0 lifts each cell alone: peaks then run away to 34 km.
   The solver takes the load on blocks of 20 km and sums cosines, so the plate goes on as a mirror image past the border. Cost: under 1 % of a run.
 - **Sediment weighs less than rock:** 2200 against 2800 kg/m3, so a metre of it sinks the crust by 0.67 m, not 0.85. Volume is what the

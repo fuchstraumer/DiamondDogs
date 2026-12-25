@@ -16,6 +16,9 @@ using math::Double3;
 
 namespace
 {
+    // The force that makes high crust spread, divided by that of Earth. The Argand number is this force over the
+    // strength of the rock, so it scales by the same factor when the rock stays the same.
+    [[nodiscard]] double SpreadingForceInEarths(const planet::PlanetConstants& world) noexcept;
     void SeedSpinPole(const SphereMeshData& mesh, bool traits_enabled, SphereSceneData& scene);
     std::vector<int32_t> BuildCaptureSteps(int32_t total_steps, double dt_my, double capture_every_my);
     void FinishSceneTiming(const SphereMeshData& mesh,
@@ -71,12 +74,12 @@ SphereSceneData BuildSphereScene(SphereSceneKind kind,
                         terrane_count,
                         trait_field,
                         scene);
-    scene.MantleSources = BuildConvectionCells(seed, spanMy);
+    scene.MantleSources = BuildConvectionCells(seed, spanMy, mesh.RadiusKm);
     scene.MantleSourceReserve = heat_rift.Enabled ? heat_rift.Reserve : 0;
 
     if (drive_shape.SegmentDeg > 0.0)
     {
-        scene.MantleSources = SegmentDriveArcs(scene.MantleSources, seed, drive_shape);
+        scene.MantleSources = SegmentDriveArcs(scene.MantleSources, seed, drive_shape, mesh.RadiusKm);
     }
 
     const double dynamicRiftSpeed = (heat_rift.Enabled && !heat_rift.Legacy) ? heat_rift.SpeedKmPerMy : 0.0;
@@ -92,9 +95,10 @@ UniformsHost MakeUniforms(const SphereMeshData& mesh,
 {
     // Physical Airy GPE: KgOverA0 = g * rho_c * (1 - rho_c / rho_m) / (2 * a0_eff) * sec_per_My
     const double basalDrag = std::max(options.BasalDragPaSPerM, 1e10);
-    const double kgOverA0 = k_GravityMPerS2 * k_RhoCrustKgPerM3 * k_ElevPerT
+    const planet::PlanetConstants& world = options.World;
+    const double kgOverA0 = world.GravityMPerS2 * world.CrustDensityKgPerM3 * world.CrustBuoyancy
         / (2.0 * basalDrag) * k_SecondsPerMy;
-    const double argand = std::max(options.Argand, 0.2);
+    const double argand = std::max(options.Argand, k_MinArgand) * SpreadingForceInEarths(world);
     const double lcKm = std::sqrt(
         2.0 * kgOverA0 * k_LithosphereKm * k_LithosphereKm * k_LithosphereKm / (argand * k_ArgandU0));
 
@@ -104,9 +108,9 @@ UniformsHost MakeUniforms(const SphereMeshData& mesh,
     const double smoothK = (k_LwKm * k_LwKm) / (2.0 * static_cast<double>(smooth_sweeps));
 
     const double hMeters = k_ChannelHMaxKm * 1000.0;
-    const double kappaPerS = (k_RhoCrustKgPerM3 * k_GravityMPerS2) * (hMeters * hMeters * hMeters)
+    const double kappaPerS = (world.CrustDensityKgPerM3 * world.GravityMPerS2) * (hMeters * hMeters * hMeters)
         / (12.0 * k_ChannelMuPaS);
-    const double kFull = kappaPerS * 1e-6 * k_SecondsPerMy * k_ElevPerT;
+    const double kFull = kappaPerS * 1e-6 * k_SecondsPerMy * world.CrustBuoyancy;
     const double channelKSub = (scene.DtMy / static_cast<double>(channel_substeps)) * kFull
         * std::max(options.ChannelScale, 0.0);
 
@@ -114,7 +118,7 @@ UniformsHost MakeUniforms(const SphereMeshData& mesh,
     u.CellCount = static_cast<uint32_t>(mesh.CellCount);
     u.EdgeCount = static_cast<uint32_t>(mesh.EdgeCount);
     u.Order = mesh.Order;
-    u.PlanetRadiusKm = static_cast<float>(k_PlanetRadiusKm);
+    u.PlanetRadiusKm = static_cast<float>(mesh.RadiusKm);
 
     u.CellAreaKm2 = static_cast<float>(mesh.CellAreaKm2);
     u.InvCellAreaKm2 = static_cast<float>(1.0 / mesh.CellAreaKm2);
@@ -168,7 +172,7 @@ UniformsHost MakeUniforms(const SphereMeshData& mesh,
         const double teM = options.FlexureTeKm * 1000.0;
         const double rigidity = (k_FlexureYoungsModulusPa * teM * teM * teM)
             / (12.0 * (1.0 - (k_FlexurePoisson * k_FlexurePoisson)));
-        const double restoring = k_RhoMantleKgPerM3 * k_GravityMPerS2;
+        const double restoring = world.MantleDensityKgPerM3 * world.GravityMPerS2;
         flexLambdaKm2 = std::sqrt(rigidity / restoring) * 1.0e-6;
     }
 
@@ -201,9 +205,11 @@ UniformsHost MakeUniforms(const SphereMeshData& mesh,
         u.ArcBandWidthKm = 0.0f;
     }
 
-    u.ArcPad0 = 0.0f;
-    u.ArcPad1 = 0.0f;
-    u.ArcPad2 = 0.0f;
+    // in float, so that Earth gets the bits of the constant that the shaders had
+    u.CrustBuoyancy = 1.0f
+        - (static_cast<float>(world.CrustDensityKgPerM3) / static_cast<float>(world.MantleDensityKgPerM3));
+    u.InvCrustBuoyancy = static_cast<float>(1.0 / static_cast<double>(u.CrustBuoyancy));
+    u.DynamicTopoEpsScale = static_cast<float>(DynamicTopoEpsScale(mesh.RadiusKm));
 
     u.ErosionKSub =
         static_cast<float>((scene.DtMy / static_cast<double>(channel_substeps)) * options.ErosionDKm2PerMy);
@@ -217,7 +223,8 @@ UniformsHost MakeUniforms(const SphereMeshData& mesh,
     // freeboard.
     u.DenudeFrac = (options.DenudeTauMy > 0.0)
         ? static_cast<float>(-std::expm1(-scene.DtMy / options.DenudeTauMy) 
-                             * (k_RhoMantleKgPerM3 / (k_RhoMantleKgPerM3 - k_RhoCrustKgPerM3)))
+                             * (world.MantleDensityKgPerM3
+                                / (world.MantleDensityKgPerM3 - world.CrustDensityKgPerM3)))
         : 0.0f;
     u.DenudeMarginShare = static_cast<float>(options.DenudeMarginShare);
     u.DenudeShelfKm = static_cast<float>(options.DenudeShelfKm);
@@ -229,6 +236,15 @@ UniformsHost MakeUniforms(const SphereMeshData& mesh,
 
 namespace
 {
+    double SpreadingForceInEarths(const planet::PlanetConstants& world) noexcept
+    {
+        const planet::PlanetConstants earth = planet::MakePlanetConstants(planet::PlanetDescriptor{});
+        const double worldForce = world.GravityMPerS2 * world.CrustDensityKgPerM3 * world.CrustBuoyancy;
+        const double earthForce = earth.GravityMPerS2 * earth.CrustDensityKgPerM3 * earth.CrustBuoyancy;
+
+        return worldForce / earthForce;
+    }
+
     // A rigid rotation that carries an asymmetric continent (a disc with a peninsula) across the pole and the
     // seams
     void SeedSpinPole(const SphereMeshData& mesh, bool traits_enabled, SphereSceneData& scene)
@@ -236,7 +252,7 @@ namespace
         const Double3 discCenter = NormalizedOrPole({ 0.55, 0.55, 0.63 });
         const Double3 peninsulaCenter = NormalizedOrPole({ 0.25, 0.72, 0.65 });
         const Double3 omega =
-            NormalizedOrPole({ 0.82, -0.57, 0.0 }) * (k_DriveSpeedKmPerMy / k_PlanetRadiusKm);
+            NormalizedOrPole({ 0.82, -0.57, 0.0 }) * (k_DriveSpeedKmPerMy / mesh.RadiusKm);
         constexpr double k_DiscRadiusKm = 2100.0;
         constexpr double k_PeninsulaRadiusKm = 950.0;
         constexpr double k_RampKm = 180.0;
@@ -244,8 +260,8 @@ namespace
         for (size_t i = 0; i < mesh.CellDirs.size(); ++i)
         {
             const Double3 r = mesh.CellDirs[i];
-            const double discKm = GeodesicKm(r, discCenter);
-            const double peninsulaKm = GeodesicKm(r, peninsulaCenter);
+            const double discKm = GeodesicKm(r, discCenter, mesh.RadiusKm);
+            const double peninsulaKm = GeodesicKm(r, peninsulaCenter, mesh.RadiusKm);
             const double discThickness = k_T0Km * std::clamp((k_DiscRadiusKm - discKm) / k_RampKm, 0.0, 1.0);
             const double peninsulaThickness =
                 k_T0Km * std::clamp((k_PeninsulaRadiusKm - peninsulaKm) / k_RampKm, 0.0, 1.0);
@@ -257,7 +273,7 @@ namespace
                 scene.Trait0[i] = static_cast<float>(thickness * ((discKm < 1400.0) ? 0.85 : -0.65));
             }
 
-            const Double3 velocity = omega.Cross(r * k_PlanetRadiusKm);
+            const Double3 velocity = omega.Cross(r * mesh.RadiusKm);
 
             for (size_t axis = 0; axis < 3u; ++axis)
             {
@@ -319,7 +335,10 @@ namespace
                            double dynamic_rift_speed_km_per_my,
                            SphereSceneData& scene)
     {
-        PackMantleSourceRecords(scene.MantleSources, scene.MantleSourceReserve, scene.MantleSourceRecords);
+        PackMantleSourceRecords(scene.MantleSources,
+                                scene.MantleSourceReserve,
+                                mesh.RadiusKm,
+                                scene.MantleSourceRecords);
         scene.PeakDriveKmPerMy = EvaluatePeakDrive(mesh, scene, span_my);
 
         // CFL-based dt at the larger of the nominal and the actual peak drive speed (SSP-RK2 across skewed

@@ -1,4 +1,6 @@
 #include "SphereOptions.hpp"
+#include "DescriptorFile.hpp"
+#include "PlanetConstants.hpp"
 #include "RhiFlags.hpp"
 #include "SphereConstants.hpp"
 #include "SphereTypes.hpp"
@@ -10,12 +12,15 @@
 #include <limits>
 #include <optional>
 #include <span>
+#include <string>
 
 namespace continuum::sphere
 {
     namespace
     {
         void PrintCliError(const foundation::cli::CliResult& result);
+        // Reads --planet before the other options, so that an option on the command line wins over the file.
+        [[nodiscard]] bool ApplyPlanetFile(std::span<char* const> arguments, RunOptions& out_options);
     }
 
     RunOptions DefaultRunOptions()
@@ -86,6 +91,9 @@ namespace continuum::sphere
             .Seed = 1u,
             .LandFraction = 0.55,
             .CommandLine = {},
+            .PlanetFile = {},
+            .Planet = {},
+            .World = planet::MakePlanetConstants(planet::PlanetDescriptor{}),
             .LoomFullBarriers = false,
             .LoomHostFence = false,
             .LoomPoison = false,
@@ -113,6 +121,11 @@ namespace continuum::sphere
 
         CommandLine cmd(arguments);
         out_options.CommandLine = cmd.Echo();
+
+        if (!ApplyPlanetFile(arguments, out_options))
+        {
+            return ParseOptionsResult::Error;
+        }
 
         constexpr std::array<NamedValue<SphereSceneKind>, 2> k_SceneChoices
         {
@@ -170,6 +183,7 @@ namespace continuum::sphere
         sceneFlags
             .Choice("scene", out_options.Scene, std::span<const NamedValue<SphereSceneKind>>{ k_SceneChoices }, "Simulation scene preset.")
             .Value("order", out_options.Order, ValueRange<uint32_t>{ 1u, 9u }, "N", "HEALPix grid order.")
+            .Value("planet", out_options.PlanetFile, "file", "Planet descriptor (JSON). Other options win over it.")
             .Value("out-dir", out_options.OutDir, "dir", "Output capture directory.")
             .Value("span-my", out_options.SpanMyOverride, "My", "Simulation span override in My.")
             .Value("capture-every-my", out_options.CaptureEveryMy, "My", "Capture cadence in My.")
@@ -188,7 +202,8 @@ namespace continuum::sphere
         tectonicFlags
             .Choice("sea-level", out_options.SeaLevel, std::span<const NamedValue<SeaLevelKind>>{ k_SeaLevelChoices }, "Capture-time sea level law.")
             .Value("basal-drag", out_options.BasalDragPaSPerM, "Pa*s/m", "Effective basal drag coefficient.")
-            .Value("argand", out_options.Argand, ValueRange<double>{ 0.2, 20.0 }, "Ar", "Sheet Argand number.")
+            .Value("argand", out_options.Argand, ValueRange<double>{ k_MinArgand, 20.0 }, "Ar",
+                   "Sheet Argand number at Earth's gravity. The planet scales it, so the rock stays the same.")
             .Value("ex-w", out_options.ExWKm, ValueRange<double>{ 0.0, 1.0e6 }, "km", "Excess-thickness weakening scale.")
             .Value("channel-scale", out_options.ChannelScale, ValueRange<double>{ 0.0, 10.0 }, "S", "Lower-crustal channel flow scale.")
             .Value("trait-span", out_options.TraitLog2Span, ValueRange<double>{ 0.0, 4.0 }, "log2", "Log2 stiffness contrast span.")
@@ -330,6 +345,64 @@ namespace continuum::sphere
 
     namespace
     {
+        bool ApplyPlanetFile(std::span<char* const> arguments, RunOptions& out_options)
+        {
+            foundation::cli::CommandLine cmd(arguments);
+            foundation::cli::FlagSet planetFlag("Planet");
+            planetFlag.Value("planet", out_options.PlanetFile, "file", "Planet descriptor (JSON).");
+            const foundation::cli::CliResult claimed = cmd.Claim(planetFlag);
+
+            if (!claimed.Succeeded())
+            {
+                PrintCliError(claimed);
+                return false;
+            }
+
+            if (out_options.PlanetFile.empty())
+            {
+                return true;
+            }
+
+            const planet::DescriptorResult loaded = planet::LoadPlanetDescriptor(out_options.PlanetFile);
+            const std::string fileName = out_options.PlanetFile.string();
+
+            for (const planet::DescriptorIssue& issue : loaded.Issues)
+            {
+                std::cerr << std::format("PlanetContinuumSphere: {}: {}: {}\n",
+                                         fileName,
+                                         issue.Field,
+                                         issue.Message);
+            }
+
+            if (!loaded.Succeeded())
+            {
+                return false;
+            }
+
+            std::string earthFields;
+
+            for (const std::string& field : loaded.EarthFields)
+            {
+                earthFields += std::format(" {}", field);
+            }
+
+            std::cout << std::format("[planet] {} from {}. As on Earth:{}\n",
+                                     loaded.Descriptor.Name,
+                                     fileName,
+                                     earthFields.empty() ? " nothing" : earthFields);
+
+            out_options.Planet = loaded.Descriptor;
+            out_options.World = planet::MakePlanetConstants(loaded.Descriptor);
+            out_options.Seed = loaded.Descriptor.Seed;
+            out_options.LandFraction = loaded.Descriptor.Crust.ContinentShare;
+            out_options.ChannelScale = loaded.Descriptor.Crust.LowerCrustFlow;
+            out_options.FlexureTeKm = out_options.World.ElasticThicknessKm;
+            out_options.HotspotScale = loaded.Descriptor.Art.HotspotScale;
+            out_options.LipScale = loaded.Descriptor.Art.FloodBasaltScale;
+
+            return true;
+        }
+
         void PrintCliError(const foundation::cli::CliResult& result)
         {
             if (result.Flag.empty())

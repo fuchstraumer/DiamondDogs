@@ -557,7 +557,7 @@ internal float DenudeMarginRoom(uint idx, float t_km)
         return 0.0f;
     }
 
-    const float room = max(-Uniforms.DenudeShelfKm - DenudeHeight(idx, t_km), 0.0f) / (1.0f - 2800.0f / 3300.0f);
+    const float room = max(-Uniforms.DenudeShelfKm - DenudeHeight(idx, t_km), 0.0f) * Uniforms.InvCrustBuoyancy;
     return (room > 0.0f && HasOceanNeighbour(idx)) ? room : 0.0f;
 }
 
@@ -570,7 +570,7 @@ internal float DenudeBasinRoom(uint idx, float t_km)
         return 0.0f;
     }
 
-    return max(BasinTargetIn[idx] - DenudeHeight(idx, t_km), 0.0f) / (1.0f - 2800.0f / 3300.0f);
+    return max(BasinTargetIn[idx] - DenudeHeight(idx, t_km), 0.0f) * Uniforms.InvCrustBuoyancy;
 }
 
 [shader("compute")]

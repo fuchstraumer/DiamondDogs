@@ -1,4 +1,5 @@
 #include "PatchIo.hpp"
+#include "DescriptorFile.hpp"
 #include "PatchTypes.hpp"
 #include "geo/Strata.hpp"
 #include <array>
@@ -203,6 +204,11 @@ namespace planet::patch
         meta["wind_y"] = patch.WindY;
         meta["sea_level_temp_c"] = patch.SeaLevelTempC;
         meta["source_run"] = source_run.string();
+
+        if (patch.Planet.has_value())
+        {
+            meta[k_PlanetRecordMember] = nlohmann::json::parse(WritePlanetDescriptor(*patch.Planet));
+        }
 
         const std::string text = meta.dump(2) + "\n";
         std::ofstream file{ file_path, std::ios::binary | std::ios::trunc };

@@ -85,17 +85,18 @@ namespace continuum::sphere
         return from * std::cos(angle_rad) + toward * std::sin(angle_rad);
     }
 
-    double GeodesicKm(const Double3& from, const Double3& to) noexcept
+    double GeodesicKm(const Double3& from, const Double3& to, double radius_km) noexcept
     {
-        return k_PlanetRadiusKm * std::acos(std::clamp(from.Dot(to), -1.0, 1.0));
+        return radius_km * std::acos(std::clamp(from.Dot(to), -1.0, 1.0));
     }
 
-    SphereMeshData BuildSphereMesh(uint32_t order)
+    SphereMeshData BuildSphereMesh(uint32_t order, double radius_km)
     {
         SphereMeshData mesh{};
         mesh.Order = order;
+        mesh.RadiusKm = radius_km;
         mesh.CellCount = static_cast<int32_t>(geo::HealpixPixelCount(order));
-        mesh.CellAreaKm2 = 4.0 * std::numbers::pi * k_PlanetRadiusKm * k_PlanetRadiusKm /
+        mesh.CellAreaKm2 = 4.0 * std::numbers::pi * radius_km * radius_km /
                            static_cast<double>(mesh.CellCount);
         mesh.DxKm = std::sqrt(mesh.CellAreaKm2);
         SetCellPositions(mesh);
@@ -121,7 +122,7 @@ namespace continuum::sphere
 
         for (uint32_t order = fine.Order; order > k_MgCoarsestOrder; --order)
         {
-            data.CoarseMeshes.push_back(BuildSphereMesh(order - 1u));
+            data.CoarseMeshes.push_back(BuildSphereMesh(order - 1u, fine.RadiusKm));
         }
 
         BuildStencilPattern(fine, data.GalRowStart[0], data.GalCols[0]);
@@ -252,8 +253,8 @@ namespace continuum::sphere
             };
             mesh.EdgeCells.push_back(cell);
             mesh.EdgeCells.push_back(neighbor);
-            append(mesh.EdgeNormalLen, normal, GeodesicKm(v0, v1));
-            append(mesh.EdgeMidDist, middle, GeodesicKm(from, to));
+            append(mesh.EdgeNormalLen, normal, GeodesicKm(v0, v1, mesh.RadiusKm));
+            append(mesh.EdgeMidDist, middle, GeodesicKm(from, to, mesh.RadiusKm));
         }
 
         // Laplacian weights: with CellNbrs, cell kernels skip the CellEdges -> EdgeCells chain

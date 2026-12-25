@@ -69,6 +69,14 @@ struct ErosionUniforms
     float IceClimbFadeStart;
     float IceClimbMax;
     float HeadwaterM;
+    // Cooling of the air with height (K/m), and 1 / that from the host: a division here can round to another value.
+    float LapseKPerM;
+
+    float InvLapseMPerK;
+    // Shallow-ice deformation flux q_d = c S^3 H^5, c = 2 A (rho g)^3 / (n + 2), A = 7.57e-17 Pa^-3 yr^-1, n = 3.
+    float IceDeformC;
+    // Basal stress cap of 200 kPa: H <= 200e3 / (rho g S).
+    float IceStressCapM;
     float Pad0;
 
     // (K multiplier, D multiplier, talus tangent, scree tangent) of each kind of lava; 0 is unused

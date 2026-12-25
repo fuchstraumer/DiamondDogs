@@ -92,6 +92,7 @@ namespace
             .EvapM0 = 1.2,
             .SeepScale = 1.0,
             .SeaLevelTempC = 22.0,
+            .LapseKPerM = 0.0065,
             .SeaLevelM = 0.0,
             .CellAreaM2 = 1.0e6,
             .FillEpsM = 1.0e-3f,
@@ -139,7 +140,7 @@ namespace
         for (uint32_t seed = 0u; seed < 300u; ++seed)
         {
             const Terrain terrain = test_terrain::MakeTerrain(seed);
-            const LakeParams params{ .EvapM0 = 1.2, .SeepScale = 1.0, .SeaLevelTempC = 22.0, .SeaLevelM = 0.0, .CellAreaM2 = 1.0e6, .FillEpsM = 1.0e-3f };
+            const LakeParams params{ .EvapM0 = 1.2, .SeepScale = 1.0, .SeaLevelTempC = 22.0, .LapseKPerM = 0.0065, .SeaLevelM = 0.0, .CellAreaM2 = 1.0e6, .FillEpsM = 1.0e-3f };
             Result result{ terrain.GroundH.size() };
             StageTimes times{};
             LakeSolver solver{ terrain.Width, terrain.Height };
@@ -304,6 +305,7 @@ namespace
             .EvapM0 = 0.0,
             .SeepScale = 0.0,
             .SeaLevelTempC = 15.0,
+            .LapseKPerM = 0.0065,
             .SeaLevelM = 0.0,
             .CellAreaM2 = 1.0e6,
             .FillEpsM = 1.0e-3f,
@@ -365,7 +367,7 @@ namespace
     // Each closed basin gets back all that its outlet cell kept, on its own cells.
     TEST(ErosionLakes, BasinSedimentStaysInItsBasin)
     {
-        const LakeParams params{ .EvapM0 = 1.2, .SeepScale = 1.0, .SeaLevelTempC = 22.0, .SeaLevelM = 0.0, .CellAreaM2 = 1.0e6, .FillEpsM = 1.0e-3f };
+        const LakeParams params{ .EvapM0 = 1.2, .SeepScale = 1.0, .SeaLevelTempC = 22.0, .LapseKPerM = 0.0065, .SeaLevelM = 0.0, .CellAreaM2 = 1.0e6, .FillEpsM = 1.0e-3f };
         int32_t basins = 0;
 
         for (uint32_t seed = 0u; seed < 400u; ++seed)

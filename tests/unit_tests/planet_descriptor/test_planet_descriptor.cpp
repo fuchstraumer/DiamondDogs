@@ -11,6 +11,7 @@
 #include <fstream>
 #include <iterator>
 #include <limits>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -299,6 +300,39 @@ namespace
         EXPECT_TRUE(result.EarthFields.empty());
         EXPECT_TRUE(result.Descriptor == world);
         EXPECT_TRUE(text.contains(R"("units": "earth_radius" })")) << text;
+    }
+
+    TEST(DescriptorFileTests, ARunHandsItsPlanetToTheNextStage)
+    {
+        const std::filesystem::path file = std::filesystem::temp_directory_path() / "planet_record_test.json";
+        const auto writeFile = [&file](std::string_view text)
+        {
+            std::ofstream{ file, std::ios::binary | std::ios::trunc } << text;
+        };
+        planet::PlanetDescriptor world{};
+        world.Name = "small";
+        world.Body.Radius = planet::Length{ 0.6, planet::LengthUnit::EarthRadius };
+
+        writeFile(std::format(R"({{ "order": 6, "{}": {} }})",
+                              planet::k_PlanetRecordMember,
+                              planet::WritePlanetDescriptor(world)));
+        const std::optional<planet::DescriptorResult> recorded = planet::LoadRecordedPlanet(file);
+        ASSERT_TRUE(recorded.has_value());
+        EXPECT_TRUE(recorded->Succeeded()) << Describe(*recorded);
+        EXPECT_TRUE(recorded->Descriptor == world);
+
+        writeFile(R"({ "order": 6 })");
+        EXPECT_FALSE(planet::LoadRecordedPlanet(file).has_value());
+
+        writeFile(R"({ "planet": { "radius_km": 3000 } })");
+        const std::optional<planet::DescriptorResult> broken = planet::LoadRecordedPlanet(file);
+        ASSERT_TRUE(broken.has_value());
+        EXPECT_FALSE(broken->Succeeded());
+
+        std::filesystem::remove(file);
+        const std::optional<planet::DescriptorResult> absent = planet::LoadRecordedPlanet(file);
+        ASSERT_TRUE(absent.has_value());
+        EXPECT_FALSE(absent->Succeeded());
     }
 
     TEST(DescriptorFileTests, TheEarthFileContainsEveryFieldAndIsEarth)

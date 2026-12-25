@@ -2003,7 +2003,7 @@ namespace
 
     double EvapAt(const LakeParams& params, double level_m)
     {
-        const double tempC = params.SeaLevelTempC - (0.0065 * std::max(level_m - params.SeaLevelM, 0.0));
+        const double tempC = params.SeaLevelTempC - (params.LapseKPerM * std::max(level_m - params.SeaLevelM, 0.0));
         return params.EvapM0 * std::max(tempC, 0.0) / 20.0;
     }
 

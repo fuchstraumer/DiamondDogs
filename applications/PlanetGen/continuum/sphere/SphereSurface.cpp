@@ -26,7 +26,8 @@ namespace
                               float ocean_elev_km,
                               float ocean_state_y,
                               float flexure_km,
-                              float dynamic_topo_km) noexcept;
+                              float dynamic_topo_km,
+                              double crust_buoyancy) noexcept;
     // ComputeWaterVolumeForSeaLevel for k_Levels sea levels
     [[nodiscard]] LevelLanes WaterVolumes(std::span<const float> elev_km,
                                           double cell_area_km2,
@@ -43,6 +44,7 @@ void ComputeElevationField(std::span<const float> thickness,
                            std::span<const float> ocean_state,
                            std::span<const float> flexure_km,
                            std::span<const float> dynamic_topo_km,
+                           double crust_buoyancy,
                            std::vector<float>& out_elev_km)
 {
     const size_t nCells = thickness.size();
@@ -54,7 +56,7 @@ void ComputeElevationField(std::span<const float> thickness,
         const float osY = (((i * 2u) + 1u) < ocean_state.size()) ? ocean_state[(i * 2u) + 1u] : 0.0f;
         const float fl = (i < flexure_km.size()) ? flexure_km[i] : 0.0f;
         const float dt = (i < dynamic_topo_km.size()) ? dynamic_topo_km[i] : 0.0f;
-        out_elev_km[i] = static_cast<float>(UnifiedElevationKm(thickness[i], oe, osY, fl, dt));
+        out_elev_km[i] = static_cast<float>(UnifiedElevationKm(thickness[i], oe, osY, fl, dt, crust_buoyancy));
     }
 }
 
@@ -343,14 +345,15 @@ namespace
                               float ocean_elev_km,
                               float ocean_state_y,
                               float flexure_km,
-                              float dynamic_topo_km) noexcept
+                              float dynamic_topo_km,
+                              double crust_buoyancy) noexcept
     {
         constexpr double k_OceanBlendKm = 20.0;
         const double tVal = static_cast<double>(thickness_km);
         const double u = std::clamp(tVal / k_OceanBlendKm, 0.0, 1.0);
         const double blend = u * u * (3.0 - (2.0 * u));
-        const double airy = (tVal - k_T0Km) * k_ElevPerT;
-        const double seamount = static_cast<double>(ocean_elev_km) + (tVal * k_ElevPerT);
+        const double airy = (tVal - k_T0Km) * crust_buoyancy;
+        const double seamount = static_cast<double>(ocean_elev_km) + (tVal * crust_buoyancy);
         const double trenchKm = (tVal <= k_OceanBlendKm) ? static_cast<double>(ocean_state_y) : 0.0;
         return seamount + ((airy - seamount) * blend) - trenchKm
             + static_cast<double>(flexure_km) + static_cast<double>(dynamic_topo_km);

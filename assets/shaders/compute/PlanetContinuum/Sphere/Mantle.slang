@@ -20,7 +20,7 @@ __include Sphere.Common;
 // continuum/README.md ("Mantle sources") has the law.
 
 static const uint k_MantleSourceStride = 6u;
-// Minimum dynamic-topography 1/e radii on the unit sphere (Arnould & Coltice 2020):
+// Minimum dynamic-topography 1/e radii on the unit sphere of Earth (Arnould & Coltice 2020):
 // 1000 km for point hotspots/LIPs, 1800 km for degree-1/2 mantle upwellings and downwellings.
 static const float k_DynamicTopoHotspotMinEps = 0.01228f;
 static const float k_DynamicTopoFlowMinEps = 0.03978f;
@@ -138,7 +138,8 @@ void MantleDriveCS(uint3 tid : SV_DispatchThreadID, uniform float timeMy, unifor
         const float4 shape = MantleSourcesIn[base + 2u];
         const float mapSign = MantleSourcesIn[base + 3u].w;
         const float swellKm = MantleSourcesIn[base + 5u].y;
-        const float minSwellEps = (shape.y != 0.0f) ? k_DynamicTopoFlowMinEps : k_DynamicTopoHotspotMinEps;
+        const float minSwellEps = ((shape.y != 0.0f) ? k_DynamicTopoFlowMinEps : k_DynamicTopoHotspotMinEps)
+            * Uniforms.DynamicTopoEpsScale;
         const float invSwellEps = 1.0f / max(shape.x, minSwellEps);
         const uint sampleCount = uint(first.w);
 

@@ -340,7 +340,7 @@ def _roering_profile(dist_from_divide_m: np.ndarray, u_rate: float, diff_d: floa
 
 
 def _t12_case(subdir: str, nx: int, e_star: float, from_analytic: bool, steps: int, dt_yr: float) -> tuple[float, float, int]:
-    ny, dx = 5, 1000.0
+    ny, dx = 10, 1000.0
     u_rate, sc = 1.0e-3, 0.8
     # Column 1 is ocean (the fixed base at 0 m), columns 2..nx-2 are land, and the border column nx-1 has zero flux:
     # the divide is the face between columns nx-2 and nx-1.

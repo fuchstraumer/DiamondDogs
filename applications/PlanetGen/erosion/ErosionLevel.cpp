@@ -698,6 +698,7 @@ namespace
                 .EvapM0 = options.LakeEvapM,
                 .SeepScale = options.LakeSeepScale,
                 .SeaLevelTempC = static_cast<double>(uniforms.SeaLevelTempC),
+                .LapseKPerM = options.World.LapseRateKPerKm / 1000.0,
                 .SeaLevelM = seaM,
                 .CellAreaM2 = patch.DxM * patch.DxM,
                 .FillEpsM = uniforms.FillEpsM,
@@ -910,6 +911,13 @@ namespace planet::erosion
         }
 
         const double degToRad = std::numbers::pi / 180.0;
+        // Shallow-ice deformation goes as (rho g)^3, and the thickness at a basal stress of 200 kPa as 1 / (rho g).
+        constexpr double k_EarthGravityMPerS2 = 9.81;
+        constexpr double k_EarthIceDeformC = 2.2e-5;
+        constexpr double k_EarthIceStressCapM = 22.2;
+        const double gravityInEarths = options.World.GravityMPerS2 / k_EarthGravityMPerS2;
+        const float lapseKPerM = static_cast<float>(options.World.LapseRateKPerKm / 1000.0);
+
         const UniformsHost uniforms
         {
             .Width = static_cast<uint32_t>(patch.Width),
@@ -963,6 +971,11 @@ namespace planet::erosion
             .IceClimbFadeStart = static_cast<float>(options.IceClimbFadeStart),
             .IceClimbMax = static_cast<float>(options.IceClimbMax),
             .HeadwaterM = static_cast<float>(options.HeadwaterM),
+            .LapseKPerM = lapseKPerM,
+            // the GPU must not divide by the lapse rate: its division can round to another value
+            .InvLapseMPerK = static_cast<float>(1.0 / static_cast<double>(lapseKPerM)),
+            .IceDeformC = static_cast<float>(k_EarthIceDeformC * gravityInEarths * gravityInEarths * gravityInEarths),
+            .IceStressCapM = static_cast<float>(k_EarthIceStressCapM / gravityInEarths),
             .Pad0 = 0.0f,
             .LavaRock = LavaRockProps(options.RockContrast),
         };
@@ -1262,11 +1275,11 @@ namespace planet::erosion
                                 ((patch.ParentDxM <= 0.0) || !patch.ReboundFrames.empty());
         const ParentRebound parentRebound{ .FrameYr = patch.ReboundFrameYr, .RiseM = patch.ReboundFrames, .RemovedM = patch.RemovedFrames };
         ReboundController rebound{};
-        PlateSolver plate{ patch.Width, patch.Height, patch.DxM, options.PlateKm };
+        PlateSolver plate{ patch.Width, patch.Height, patch.DxM, options.PlateKm, options.World };
 
         if (rebounding)
         {
-            rebound.Init(patch.Width, patch.Height, parentRebound);
+            rebound.Init(patch.Width, patch.Height, parentRebound, options.World);
         }
 
         // A parent's lake keeps its bed and its rim.

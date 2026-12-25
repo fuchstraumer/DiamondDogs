@@ -21,10 +21,6 @@ namespace
     using planet::patch::EruptionKind;
     using planet::patch::VolcanoSource;
 
-    // todo-ship BEEWOO BEEWOO BEEWOO BAD CONSTANT ALERT!!
-    // The Earth radius is hard-coded here, which is a terrible practice for a general-purpose planetary generator.
-    // Ideally, this should be configurable per planet, not a fixed constant.
-    constexpr double k_EarthRadiusKm{ 6371.0 };
     // A cell counts as active when it erupted less than half a frame step ago.
     constexpr double k_ActiveMy{ 2.5 };
     // Under thicker crust the magma of a hot spot melts the crust and turns rich in silica.
@@ -110,7 +106,10 @@ namespace
     [[nodiscard]] double Between(const std::array<double, 2>& range, double pick) noexcept;
     // Many small ones, few large ones
     [[nodiscard]] double VolumeBetween(const std::array<double, 2>& range, double pick) noexcept;
-    [[nodiscard]] math::Double3 MoveOnSphere(const math::Double3& from, double distance_km, double angle) noexcept;
+    [[nodiscard]] math::Double3 MoveOnSphere(const math::Double3& from,
+                               double distance_km,
+                               double angle,
+                               double planet_radius_km) noexcept;
     [[nodiscard]] math::DoubleVector3x4 HealpixPixelCenters4(
         const std::array<uint64_t, 4>& indices,
         uint32_t order) noexcept;
@@ -121,7 +120,10 @@ namespace
         const math::Double3& direction,
         double cos_spacing) noexcept;
     [[nodiscard]] std::vector<Site> PickSites(const planet::patch::ContinuumFrameData& frame);
-    void AppendEruptions(const Site& site, double span_my, std::vector<Eruption>& io_eruptions);
+    void AppendEruptions(const Site& site,
+                         double span_my,
+                         double planet_radius_km,
+                         std::vector<Eruption>& io_eruptions);
 }
 
 namespace planet::patch
@@ -151,7 +153,7 @@ namespace planet::patch
 
         for (const Site& site : PickSites(frame))
         {
-            AppendEruptions(site, span_my, eruptions);
+            AppendEruptions(site, span_my, frame.PlanetRadiusKm, eruptions);
         }
 
         return eruptions;
@@ -192,7 +194,10 @@ namespace
         return range[0] * std::pow(range[1] / range[0], pick);
     }
 
-    math::Double3 MoveOnSphere(const math::Double3& from, double distance_km, double angle) noexcept
+    math::Double3 MoveOnSphere(const math::Double3& from,
+                               double distance_km,
+                               double angle,
+                               double planet_radius_km) noexcept
     {
         using math::DoubleVector;
 
@@ -203,7 +208,7 @@ namespace
         const DoubleVector side = axis.Cross(fromVec).Normalize<3>();
         const DoubleVector up = fromVec.Cross(side);
 
-        const double arc = distance_km / k_EarthRadiusKm;
+        const double arc = distance_km / planet_radius_km;
         const math::DoubleSinCosResult trig = math::SinCos(DoubleVector{ arc, angle, 0.0, 0.0 });
         const DoubleVector sinArc = trig.Sin.SplatX();
         const DoubleVector keep = trig.Cos.SplatX();
@@ -371,7 +376,7 @@ namespace
             const SiteRule* rule = RuleOf(source, frame.ThicknessKm[i]);
             const size_t at = static_cast<size_t>(idx);
             const math::Double3 direction{ directionX[at], directionY[at], directionZ[at] };
-            const double cosSpacing = std::cos(rule->SpacingKm / k_EarthRadiusKm);
+            const double cosSpacing = std::cos(rule->SpacingKm / frame.PlanetRadiusKm);
 
             if (!IsCloseToKept(keptChunks, tail, tailCount, direction, cosSpacing))
             {
@@ -404,7 +409,10 @@ namespace
         return kept;
     }
 
-    void AppendEruptions(const Site& site, double span_my, std::vector<Eruption>& io_eruptions)
+    void AppendEruptions(const Site& site,
+                         double span_my,
+                         double planet_radius_km,
+                         std::vector<Eruption>& io_eruptions)
     {
         constexpr uint32_t k_SaltsPerRound{ 8u };
         const SiteRule& rule = *site.Rule;
@@ -424,7 +432,7 @@ namespace
                 .SiteId = site.Cell,
                 .Kind = rule.Kind,
                 .Source = site.Source,
-                .Direction = MoveOnSphere(site.Direction, wanderKm, angle),
+                .Direction = MoveOnSphere(site.Direction, wanderKm, angle, planet_radius_km),
                 .StartMy = timeMy,
                 .EndMy = timeMy + lifeMy,
                 .VolumeKm3 = VolumeBetween(rule.VolumeKm3, pick),
@@ -444,7 +452,9 @@ namespace
                 dome.StartMy = eruption.EndMy + 0.1;
                 dome.EndMy = dome.StartMy + std::lerp(0.4, 1.0, Pick(site.Cell, salt + 5u));
                 dome.VolumeKm3 = eruption.VolumeKm3 * std::lerp(0.08, 0.25, Pick(site.Cell, salt + 6u));
-                dome.Direction = MoveOnSphere(eruption.Direction, 0.4 * eruption.SinkRadiusKm, 2.0 * std::numbers::pi * Pick(site.Cell, salt + 7u));
+                const double domeKm = 0.4 * eruption.SinkRadiusKm;
+                const double domeAngle = 2.0 * std::numbers::pi * Pick(site.Cell, salt + 7u);
+                dome.Direction = MoveOnSphere(eruption.Direction, domeKm, domeAngle, planet_radius_km);
                 dome.SinkM = 0.0;
                 dome.SinkRadiusKm = 0.0;
 

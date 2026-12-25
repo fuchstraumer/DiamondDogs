@@ -66,7 +66,27 @@ history to the archive instead of growing the log.
 - `AddEdge` has a default argument: her deliberate exception, not a rule.
 - VS Code search skips the gitignored `docs/`.
 
-## 4. State (2026-12-21)
+## 4. State (2026-12-24)
+
+**Session 2026-12-24: buffer device addresses (brief `docs/agent-briefs/loom-device-addresses.md`, her three decisions in its
+section 9). BUILT, not staged, not committed. It stops after the GPU scenario, as the brief says.**
+- **Names (can land alone):** `BindingNameOf` returns the qualified name ("block.field") as a string, and compares go
+  through `MatchesQualifiedName`. The C26 stub is gone. A tag with no `:` is a label. This repaired `PARAMETER_BLOCK`.
+- **Bind:** `bind/AddressBlocks` classifies the uniform buffers (`PassLayout::Blocks`). It reads the resource list of the
+  VARIANT, not `EnvironmentView::Bindings()` as the brief says: another variant can have another layout at the same
+  placement. New: LM313, LM314, LM315, `BuiltInBinding::AddressBlock`, `BindingSlot::BlockBytes`. A BindByName name that
+  is a block only on another profile is found exactly: `ModuleView::Bundle()` opens the other environments (miss path).
+- **Vulkan:** `vulkan/src/AddressBlocks` (its own file, because Realize.cpp is large). `RealizeError::DeviceAddressesUnavailable`
+  asks `ResourceContext::DeviceAddressesEnabled()` (the RhiResources agent added it at her request; it is in their staged
+  bundle, so that bundle must be committed first).
+- **Lodestone problem found:** two modules in one cook that both have module-scope aliases with different names fail with
+  `HostTypeLayoutConflict` on `globalParams`. A PlanetGen conversion meets this at once. Groups avoid it.
+- **Next:** `Erosion.Pass.StreamSolve`, then `MarkerTileSortAndP2GCS`; the PlanetGen agents convert the shaders.
+- Rule for tests here: a plant must never dispatch to a bad address. I BROKE IT ONCE (2026-12-24): a plant gave the addresses
+  stride 0 but not their block, so the other set instances read zeros and the GPU faulted. Before a GPU plant, work out what
+  every set instance reads. The safe plant is a wrong copy of the right buffer (plants.py I: the ring copy never moves).
+- She said on 2026-12-24 that no other agent builds in this repo at the moment, so no message before a build.
+
 
 **Session 2026-12-21, deferred task 1 (not committed by me; check `git diff --cached`):**
 - **`Graph::Write` (host-written rows), built as she approved.** A declared buffer with `CpuAccess::Upload`. Core
@@ -452,7 +472,7 @@ the LM502 suggestion text; Realize checks (frame-target format vs fragment outpu
 (derive image `Format` and `Layers` from the shader; Layers waits on Lodestone C31); deferred cascade ticks
 (per-layer history; idea only); debug tooling (GPU breadcrumbs, `VK_EXT_device_fault`).
 
-**Lodestone stubs and requests:** R3 (`PrefersCapableValue`) until C25; `BindingNameOf` until C26; the `SameAs:` tag
+**Lodestone stubs and requests:** R3 (`PrefersCapableValue`) until C25; the `SameAs:` tag
 (C27 asks for `ls_same_as`; optional now); `k_Nv12Format` until C33. Requests filed for ergonomics: C28-C31.
 
 **RhiSystem / RhiResources gaps Loom works around (raw Vulkan in `loom_vulkan`):** no indirect draws or dynamic-state

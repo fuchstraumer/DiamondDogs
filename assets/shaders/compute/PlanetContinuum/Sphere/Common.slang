@@ -160,7 +160,7 @@ internal float EvaluateArcStrength(float4 arcState)
 // Trenches (oceanStateY on T <= 20 km) are subtracted after the 20 km Airy blend so coast-ramp trenches stay visible.
 internal float UnifiedElevationKm(float tVal, float oceanElevKm, float oceanStateY, float flexOffsetKm, float dynTopoKm)
 {
-    const float elevPerT = 1.0f - 2800.0f / 3300.0f;
+    const float elevPerT = Uniforms.CrustBuoyancy;
     const float airyElev = (tVal - Uniforms.T0Km) * elevPerT;
     const float seamountElev = oceanElevKm + tVal * elevPerT;
     const float trenchKm = (tVal <= k_OceanBlendKm) ? oceanStateY : 0.0f;

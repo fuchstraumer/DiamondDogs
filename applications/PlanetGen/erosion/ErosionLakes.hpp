@@ -22,6 +22,7 @@ namespace planet::erosion
         // Multiplier on the rock seepage table. 0 = sealed floors.
         double SeepScale;
         double SeaLevelTempC;
+        double LapseKPerM;
         double SeaLevelM;
         double CellAreaM2;
         float FillEpsM;

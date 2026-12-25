@@ -1,4 +1,5 @@
 #include "SphereRunner.hpp"
+#include "DescriptorFile.hpp"
 #include "ContinuumArchive.hpp"
 #include "GpuBicgStabRunner.hpp"
 #include "GpuSolverTypes.hpp"
@@ -69,6 +70,7 @@ namespace
                                  std::span<const float> thickness_km,
                                  const MantleSourceSpec& spec,
                                  double total_vol_km3,
+                                 double crust_buoyancy,
                                  std::vector<float>& out_lip_km);
 }
     bool CreateSimResources(ResourceContext& resources,
@@ -401,7 +403,8 @@ namespace
     constexpr double initialSeaLevel = -0.5;
     std::vector<float> initialElev;
     ComputeElevationField(scene.T0, std::span<const float>{}, std::span<const float>{},
-                          std::span<const float>{}, std::span<const float>{}, initialElev);
+                          std::span<const float>{}, std::span<const float>{}, options.World.CrustBuoyancy,
+                          initialElev);
     const double targetWaterVolume = ComputeWaterVolumeForSeaLevel(initialElev, mesh.CellAreaKm2, initialSeaLevel);
     const double initialBasinCells = std::max(1.0, static_cast<double>(CountBasinCells(scene.T0)));
 
@@ -872,6 +875,7 @@ namespace
             }
 
             ComputeElevationField(scratchCell, scratchOceanElev, scratchOceanState, scratchFlexure, scratchDynTopo,
+                                  options.World.CrustBuoyancy,
                                   scratchElevation);
 
             // Basin mode scales the water with the basin area, so thickening continents do not drain the sea.
@@ -946,7 +950,8 @@ namespace
                 if (added > 0 && liveSources.size() + riftSources.size() <= sourceSlots)
                 {
                     liveSources.insert(liveSources.end(), riftSources.begin(), riftSources.end());
-                    PackMantleSourceRecords(liveSources, static_cast<int32_t>(sourceSlots - liveSources.size()), liveRecords);
+                    const int32_t freeSlots = static_cast<int32_t>(sourceSlots - liveSources.size());
+                    PackMantleSourceRecords(liveSources, freeSlots, mesh.RadiusKm, liveRecords);
 
                     if (!UploadHostFloats(resources, bufs.MantleSources, liveRecords))
                     {
@@ -993,7 +998,7 @@ namespace
                     finalTMin = std::min(finalTMin, tVal);
 
                     const double elev = ((tVal > static_cast<float>(k_EpsKm))
-                        ? (static_cast<double>(tVal) - k_T0Km) * k_ElevPerT
+                        ? (static_cast<double>(tVal) - k_T0Km) * options.World.CrustBuoyancy
                         : k_OceanFloorKm) + static_cast<double>(scratchDynTopo[i]);
 
                     if (elev >= seaLevelKm)
@@ -1382,7 +1387,12 @@ namespace
 
                     const double totalVolKm3 = spec.DepositKm3PerYr * k_YearsPerMy * effDurationMy
                         * spec.LipFactor * options.LipScale;
-                    BuildLobateLipFootprint(mesh, scratchCell, spec, totalVolKm3, lipFootprintKm);
+                    BuildLobateLipFootprint(mesh,
+                                            scratchCell,
+                                            spec,
+                                            totalVolKm3,
+                                            options.World.CrustBuoyancy,
+                                            lipFootprintKm);
 
                     if (!UploadHostFloats(resources, bufs.LipDeposit, lipFootprintKm))
                     {
@@ -1572,12 +1582,15 @@ namespace
                 std::ofstream rawIndex(options.OutDir / "raw_frames.json");
                 rawIndex << "{\n  \"order\": " << mesh.Order << ",\n  \"cells\": " << mesh.CellCount << ",\n";
                 rawIndex << "  \"archive_file\": \"continuum.pcon\",\n";
+                // the patch tool and the erosion must use the planet of the run, not Earth
+                rawIndex << "  \"" << planet::k_PlanetRecordMember << "\": "
+                         << planet::WritePlanetDescriptor(options.Planet) << ",\n";
 
                 // Unified elevation law (blend of Parsons-Sclater seafloor and Airy isostasy over 0..ocean_blend_km,
                 // minus post-blend trench depth, plus flexure and zero-mean dynamic topography); baked into elevation.
                 rawIndex << std::format("  \"elevation\": {{ \"t0_km\": {:.6f}, \"elev_per_t\": {:.9f}, "
                                         "\"ocean_floor_km\": {:.6f}, \"land_eps_km\": {:.6f} }},\n",
-                                        k_T0Km, k_ElevPerT, k_OceanFloorKm, k_EpsKm);
+                                        k_T0Km, options.World.CrustBuoyancy, k_OceanFloorKm, k_EpsKm);
                 rawIndex << "  \"ocean_blend_km\": 20.0,\n";
                 rawIndex << std::format("  \"flexure_te_km\": {:.2f},\n  \"flexure_gain\": {:.3f},\n",
                                         options.FlexureTeKm, options.FlexureGain);
@@ -1856,6 +1869,7 @@ namespace
                                  std::span<const float> thickness_km,
                                  const MantleSourceSpec& spec,
                                  double total_vol_km3,
+                                 double crust_buoyancy,
                                  std::vector<float>& out_lip_km)
     {
         const size_t nCells = static_cast<size_t>(mesh.CellCount);
@@ -1872,12 +1886,12 @@ namespace
         {
             const double tVal = static_cast<double>(thickness_km[i]);
             const double elevKm = (tVal > k_EpsKm)
-                ? (tVal - k_T0Km) * k_ElevPerT
+                ? (tVal - k_T0Km) * crust_buoyancy
                 : k_OceanFloorKm;
             elevM[i] = static_cast<float>(elevKm * 1000.0);
         }
 
-        const geo::DrainageField drainage = geo::ClassifyDrainage(mesh.Order, elevM, k_PlanetRadiusKm * 1000.0);
+        const geo::DrainageField drainage = geo::ClassifyDrainage(mesh.Order, elevM, mesh.RadiusKm * 1000.0);
         const Double3 ventDir = NormalizedOrPole(spec.Start);
         const uint64_t ventCell = geo::HealpixNestedIndex(ventDir, mesh.Order);
         const double maxReachKm = 1.85 * spec.RadiusKm;
@@ -1943,7 +1957,7 @@ namespace
             const QueueNode cur = pq.top();
             pq.pop();
 
-            const double distKm = GeodesicKm(mesh.CellDirs[cur.Cell], ventDir);
+            const double distKm = GeodesicKm(mesh.CellDirs[cur.Cell], ventDir, mesh.RadiusKm);
             const double slopeM = k_LavaSlopeMPerKm * distKm * lobeFactor(mesh.CellDirs[cur.Cell]);
             // Depressions (PondDepth_m > 0) share their spill rim once reached and pool from true elevM.
             const double cellElevM = static_cast<double>(elevM[cur.Cell]);
@@ -1968,7 +1982,7 @@ namespace
                     continue;
                 }
 
-                if (GeodesicKm(mesh.CellDirs[nb], ventDir) * lobeFactor(mesh.CellDirs[nb]) > maxReachKm)
+                if (GeodesicKm(mesh.CellDirs[nb], ventDir, mesh.RadiusKm) * lobeFactor(mesh.CellDirs[nb]) > maxReachKm)
                 {
                     continue;
                 }

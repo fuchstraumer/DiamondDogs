@@ -51,7 +51,7 @@ int main(int argc, char** argv)
         return 1;
     }
 
-    const SphereMeshData mesh = BuildSphereMesh(options.Order);
+    const SphereMeshData mesh = BuildSphereMesh(options.Order, options.World.RadiusKm);
 
     if (mesh.EdgeCount != 2 * mesh.CellCount)
     {

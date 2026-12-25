@@ -530,7 +530,7 @@ namespace planet::erosion
         const std::array<std::array<float, 4>, k_LavaKindCount> lavaRock = LavaRockProps(options.RockContrast);
         const float seaStart = static_cast<float>(options.SeaLevelOffsetM);
         const double seaTempC = options.HasTempOverride ? options.SeaLevelTempC : patch.SeaLevelTempC;
-        const double elaM = (seaTempC / 0.0065) + options.SeaLevelOffsetM;
+        const double elaM = (seaTempC / (options.World.LapseRateKPerKm / 1000.0)) + options.SeaLevelOffsetM;
         std::vector<double> startH;
         std::vector<double> uMmYr;
         std::vector<double> kEff;

@@ -9,6 +9,7 @@
 #include "ParamsBox.hpp"
 #include "BasinRim.hpp"
 #include "ContinuumArchive.hpp"
+#include "DescriptorFile.hpp"
 #include "PatchIo.hpp"
 #include "PatchKinds.hpp"
 #include "PatchTransforms.hpp"
@@ -159,6 +160,52 @@ namespace
         const double lonR = static_cast<double>(patch.LonDeg[static_cast<size_t>(c)]) * (std::numbers::pi / 180.0);
         const double exactM = (2.0 + 1.5 * std::sin(latR) + 0.5 * std::cos(latR) * std::cos(lonR)) * 1000.0;
         EXPECT_NEAR(static_cast<double>(patch.StartM[static_cast<size_t>(c)]), exactM, 20.0);
+    }
+
+    // The erosion knows the planet only from patch_meta.json, so a patch that loses it silently becomes a piece of Earth.
+    TEST(PlanetPatchTests, APatchHandsThePlanetOnAndUsesItsRadius)
+    {
+        const uint32_t order = 4u;
+        const size_t cellCount = static_cast<size_t>(geo::HealpixPixelCount(order));
+        planet::PlanetDescriptor world{};
+        world.Name = "small";
+        world.Body.Radius = planet::Length{ 0.5, planet::LengthUnit::EarthRadius };
+        ContinuumFrameData frame{};
+        frame.Order = order;
+        frame.CellCount = static_cast<int32_t>(cellCount);
+        frame.CellKm = 200.0;
+        frame.ElevationAboveSeaKm.assign(cellCount, 1.0f);
+        frame.UpliftMmYr.assign(cellCount, 0.5f);
+        frame.ThicknessKm.assign(cellCount, 40.0f);
+        frame.KMult.assign(cellCount, 1.0f);
+        PatchGridSpec spec{};
+        spec.SizeKm = 400.0;
+        spec.InnerPx = 32;
+        spec.MarginPx = 0;
+        spec.InflowContext = 0.0;
+        spec.UseL0ConnectedOcean = false;
+
+        const PatchResult<PatchGrid2D> onEarth = SampleGnomonicPatch(frame, spec);
+        frame.Planet = world;
+        frame.PlanetRadiusKm = 0.5 * 6371.0;
+        const PatchResult<PatchGrid2D> onSmall = SampleGnomonicPatch(frame, spec);
+        ASSERT_TRUE(onEarth.has_value());
+        ASSERT_TRUE(onSmall.has_value());
+
+        // the same kilometers are twice the angle on half the radius
+        const double earthDeg = static_cast<double>(onEarth->LatDeg.front() - onEarth->LatDeg.back());
+        const double smallDeg = static_cast<double>(onSmall->LatDeg.front() - onSmall->LatDeg.back());
+        EXPECT_NEAR(smallDeg / earthDeg, 2.0, 0.01);
+
+        const std::filesystem::path folder = std::filesystem::temp_directory_path() / "dd_patch_planet_test";
+        ASSERT_EQ(WritePatchDirectory(folder, *onEarth, "run", false), PatchError::Success);
+        EXPECT_FALSE(planet::LoadRecordedPlanet(folder / "patch_meta.json").has_value());
+        ASSERT_EQ(WritePatchDirectory(folder, *onSmall, "run", false), PatchError::Success);
+        const std::optional<planet::DescriptorResult> recorded =
+            planet::LoadRecordedPlanet(folder / "patch_meta.json");
+        ASSERT_TRUE(recorded.has_value());
+        EXPECT_TRUE(recorded->Descriptor == world);
+        std::filesystem::remove_all(folder);
     }
 
     TEST(PlanetPatchTests, AStackFollowsThePastOfItsTerrane)
@@ -876,6 +923,24 @@ namespace
         EXPECT_FLOAT_EQ(loaded->ElevationAboveSeaKm[0], 2.0f);
         ASSERT_EQ(loaded->VolcGrowthKmMy.size(), k_Cells);
         EXPECT_NEAR(loaded->VolcGrowthKmMy[0], 0.1f, 1e-5f);
+        EXPECT_FALSE(loaded->Planet.has_value());
+        EXPECT_EQ(loaded->PlanetRadiusKm, 6371.0);
+
+        planet::PlanetDescriptor world{};
+        world.Body.Radius = planet::Length{ 3000.0, planet::LengthUnit::Kilometer };
+
+        {
+            std::ofstream metaFile{ tmpDir / "raw_frames.json" };
+            metaFile << R"({ "order": 0, "cells": 12, "archive_file": "continuum.pcon", "planet": )"
+                     << planet::WritePlanetDescriptor(world)
+                     << R"(, "frames": [ { "t_my": 0.0 }, { "t_my": 5.0 }, { "t_my": 10.0 } ] })";
+        }
+
+        loaded = LoadContinuumFrame(tmpDir, 2, 0.0);
+        ASSERT_TRUE(loaded.has_value());
+        ASSERT_TRUE(loaded->Planet.has_value());
+        EXPECT_TRUE(*loaded->Planet == world);
+        EXPECT_EQ(loaded->PlanetRadiusKm, 3000.0);
 
         std::filesystem::remove_all(tmpDir, ec);
     }

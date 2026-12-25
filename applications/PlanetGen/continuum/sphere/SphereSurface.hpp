@@ -15,6 +15,7 @@ void ComputeElevationField(std::span<const float> thickness,
                            std::span<const float> ocean_state,
                            std::span<const float> flexure_km,
                            std::span<const float> dynamic_topo_km,
+                           double crust_buoyancy,
                            std::vector<float>& out_elev_km);
 [[nodiscard]] ShelfStats MeasureShelf(std::span<const float> thickness,
                                       std::span<const float> elev_km,

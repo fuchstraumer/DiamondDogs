@@ -85,14 +85,17 @@ struct SphereUniforms
     float EruptionOceanShare;
     float EruptionLandScale;
     // Slab-geometry volcanic arc band (--arc-v2): dehydration depth (km), reference slab dip at 70 My ocean age
-    // (degrees), Gaussian band half-width (km), and padding. ArcBandWidthKm <= 0 keeps legacy coastal-blur arcs.
+    // (degrees), Gaussian band half-width (km). ArcBandWidthKm <= 0 keeps legacy coastal-blur arcs.
     float ArcSlabDepthKm;
     float ArcSlabDipDeg;
 
     float ArcBandWidthKm;
-    float ArcPad0;
-    float ArcPad1;
-    float ArcPad2;
+    // Surface height per unit of crust thickness, for crust that floats: 1 - crust density / mantle density.
+    float CrustBuoyancy;
+    // The host computes the reciprocal, because a division on the GPU can round to another value.
+    float InvCrustBuoyancy;
+    // Changes 1 - cos of a small angle on Earth to the same distance on this planet: (Earth radius / radius)^2.
+    float DynamicTopoEpsScale;
 };
 
 // Exact 48-byte std430 layout (float4 first -> 0 padding bytes)

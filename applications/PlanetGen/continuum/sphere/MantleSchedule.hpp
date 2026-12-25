@@ -11,7 +11,9 @@ namespace continuum::sphere
 
 // Returns the mantle sources of noise_earth: waves of six convection cells with spreading ridges inside the cells,
 // downwelling belts on the edges between them, flood basalt traps and drifting hotspots.
-[[nodiscard]] std::vector<MantleSourceSpec> BuildConvectionCells(uint32_t seed, double span_my);
+[[nodiscard]] std::vector<MantleSourceSpec> BuildConvectionCells(uint32_t seed,
+                                                                 double span_my,
+                                                                 double planet_radius_km);
 
 }
 

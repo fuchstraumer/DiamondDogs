@@ -1,8 +1,10 @@
 #include "PatchTransforms.hpp"
 #include "BasinRim.hpp"
 #include "ContinuumArchive.hpp"
+#include "DescriptorFile.hpp"
 #include "FoldFields.hpp"
 #include "PatchTypes.hpp"
+#include "PlanetConstants.hpp"
 #include "TerraneStrata.hpp"
 #include "TerraneWeld.hpp"
 #include "containers/SmallVector.hpp"
@@ -37,7 +39,6 @@
 
 namespace
 {
-    constexpr double k_EarthRadiusKm{ 6371.0 };
     constexpr double k_DegToRad{ std::numbers::pi / 180.0 };
     constexpr double k_RadToDeg{ 180.0 / std::numbers::pi };
     constexpr double k_DamageWeakest{ 2.0 };
@@ -187,7 +188,22 @@ namespace planet::patch
         out.TimeMy = tNow;
         out.DtMy = std::max(tNow - tPrev, 1e-6);
         out.SeaLevelKm = seaNow;
-        out.CellKm = std::sqrt((4.0 * std::numbers::pi * k_EarthRadiusKm * k_EarthRadiusKm) / static_cast<double>(out.CellCount));
+
+        const std::optional<DescriptorResult> recorded = LoadRecordedPlanet(metaPath);
+
+        if (recorded.has_value())
+        {
+            if (!recorded->Succeeded())
+            {
+                return std::unexpected(PatchError::InvalidMetadata);
+            }
+
+            out.Planet = recorded->Descriptor;
+        }
+
+        out.PlanetRadiusKm = MakePlanetConstants(out.Planet.value_or(PlanetDescriptor{})).RadiusKm;
+        const double sphereKm2 = 4.0 * std::numbers::pi * out.PlanetRadiusKm * out.PlanetRadiusKm;
+        out.CellKm = std::sqrt(sphereKm2 / static_cast<double>(out.CellCount));
 
         std::optional<ContinuumArchiveReader> archive;
         std::filesystem::path archivePath;
@@ -878,6 +894,7 @@ namespace planet::patch
         patch.CenterLatDeg = spec.CenterLatDeg;
         patch.CenterLonDeg = spec.CenterLonDeg;
         patch.TimeMy = frame.TimeMy;
+        patch.Planet = frame.Planet;
         // from the centre of the patch, so that every patch with one centre has one frame
         patch.OriginXM = -0.5 * static_cast<double>(fullPx) * dxM;
         patch.OriginYM = patch.OriginXM;
@@ -896,7 +913,7 @@ namespace planet::patch
 
         const TangentBasis basis = BuildTangentBasis(spec.CenterLatDeg, spec.CenterLonDeg);
         const double halfCenter = 0.5 * static_cast<double>(fullPx - 1);
-        const double invEarthR = 1.0 / k_EarthRadiusKm;
+        const double invEarthR = 1.0 / frame.PlanetRadiusKm;
         const math::DoubleVector3x4 center4 = math::DoubleVector3x4::Replicate(basis.Center);
         const math::DoubleVector3x4 east4 = math::DoubleVector3x4::Replicate(basis.East);
         const math::DoubleVector3x4 north4 = math::DoubleVector3x4::Replicate(basis.North);
@@ -1320,8 +1337,8 @@ namespace planet::patch
             for (int32_t col = 0; col < ctxPx; ++col)
             {
                 const double pxKm = (static_cast<double>(col) - ctxHalf) * ctxDxKm;
-                const double gx = pxKm / k_EarthRadiusKm;
-                const double gy = pyKm / k_EarthRadiusKm;
+                const double gx = pxKm / frame.PlanetRadiusKm;
+                const double gy = pyKm / frame.PlanetRadiusKm;
                 const math::Double3 rawDir{
                     basis.Center.x + gx * basis.East.x + gy * basis.North.x,
                     basis.Center.y + gx * basis.East.y + gy * basis.North.y,
@@ -1693,7 +1710,7 @@ namespace planet::patch
                 continue;
             }
 
-            const double toM = 1000.0 * k_EarthRadiusKm / depth;
+            const double toM = 1000.0 * frame.PlanetRadiusKm / depth;
             const double x = eruption.Direction.Dot(basis.East) * toM;
             const double y = -eruption.Direction.Dot(basis.North) * toM;
 

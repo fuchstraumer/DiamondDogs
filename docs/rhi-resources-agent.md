@@ -31,8 +31,8 @@ fact stops being true, delete it. The long version with every past round and its
 ## 3. Current state (2026-12-24)
 
 - Memory priority, device fault reports and the 32-byte coroutine frames are committed.
-- **Not committed at the time of writing** (check `git status`): every storage buffer gets a device address that is a multiple of 32
-  (RhiResources README), `GpuStage` turns addresses on, and `tests/integration_tests/AddressBenchmark`.
+- Device addresses are committed (841a7487): every storage buffer has one, a multiple of 32, `GpuStage` turns them on, and
+  `ResourceContext::DeviceAddressesEnabled` returns the state. `AddressBenchmark` is in the same commit.
 - The real fault tests (`*ARealFault*` in `test_device_address.cpp`) are disabled by default. They cost a short lag of the mouse
   pointer. Tell her before you run them: she may have other work on the GPU.
 - Callers of `ReferenceResource`: OceanGraph, the content compiler's `GpuBatch`, `ImGuiLoomRenderer`. Loom's `Supply` still
@@ -63,8 +63,8 @@ Order (each step waits for her go):
      validation (the SDK layer has `gpuav_buffer_address_oob`, and `Instance` sets no gpuav option), and the contract between the parts.
    - **Lodestone agent:** row D4, done 2026-12-24 (`Lodestone/docs/bda-plan.md`, `USAGE.md` 1.7 and 1.8). Aliases `ReadBuffer<T>` and
      `ReadWriteBuffer<T>`, `BindingGroup<T>`, and the use of each pointer per entry point.
-   - **Loom agent:** the brief is `docs/agent-briefs/loom-device-addresses.md`. The author approved it and its three decisions on
-     2026-12-24, and this agent sent it to the Loom agent.
+   - **Loom agent:** built from `docs/agent-briefs/loom-device-addresses.md` up to its step 4 (its report, 2026-12-24). Not committed at the
+     time of writing: the author reviews it. The brief's section 9 has her three decisions.
    - **PlanetGen agents:** no brief is written yet.
 
    Facts, all proven with cooks:
@@ -74,8 +74,7 @@ Order (each step waits for her go):
      compare its `Members()` with every stored value of the module.
    - The generated `Bindings` list has no pointers when only a modern profile is cooked. With `spirv` in the same cook it has them, and
      also the containers, which have no key in Loom.
-   - Fields of a block have dotted names now (`gHash.Source`). Loom compares plain names, so `LoomComputeTest` fails in `PARAMETER_BLOCK`
-     since that change. The fix is step 0 of the Loom brief.
+   - Fields of a block have dotted names now (`gHash.Source`). Loom's fix is part of the work above.
    - A bare global shim with no `uniform` fails on the modern profile. `QuadtreeBindings.slang` has one.
    - Never write a `ref` accessor in Slang. In Slang 2026.23 (our pinned version), one with `[ForceInline]` lost its write, and
      every check passed. Upstream has fixed that form, but the plain form still gives invalid SPIR-V (shader-slang/slang#9636), and
@@ -91,8 +90,9 @@ Order (each step waits for her go):
    - After the patch, `VectorPointerCS` costs 1.02 of a bound load at 64 KiB (it was 3.92).
 
    **Next, in order:**
-   1. The brief for the PlanetGen agents. Bring it to the author first.
-   2. The switch for GPU-assisted validation (off by default).
+   1. The switch for GPU-assisted validation. The plan is section 4.1.
+   2. The brief for the PlanetGen agents, after the author has reviewed Loom's work. Bring it to her first.
+   3. Bindless. Bring her a design before any code: the rules of the slot table also decide how streaming works.
 
 3. **Bindless,** with step 2 or when a pass needs more than `BindArray`: one slot table, two backends, descriptor indexing first. A slot goes
    back to the free list when its resource retires. `descriptor_heap` comes second, and probably needs a new Lodestone
@@ -104,6 +104,48 @@ Order (each step waits for her go):
 WebGPU: the pinned Dawn headers have no bindless feature and no buffer pointers. Use texture arrays and indices into storage
 buffers there. `docs/rhi-resources-design.md` (2026-10-20) predates retirement, tickets and Loom: refresh it before you build
 steps 2 to 4 from it.
+
+### 4.1 Plan: the switch for GPU-assisted validation (2026-12-24, no code yet)
+
+**Goal.** A run can ask the validation layer to check each access through a device address on the GPU. Off by default, because it changes
+the shaders and is slow. It must work before the first PlanetGen shader moves to addresses: today a read past the end of a buffer gives no
+message, and a bad address is a GPU fault.
+
+**Facts** (SDK 1.4.363, the layer's JSON file, and our code):
+- `gpuav_enable` is off by default. With it on, `gpuav_buffer_address_oob`, `gpuav_descriptor_checks` and the checks of indirect
+  buffers are on by default.
+- `gpuav_safe_mode` tries to prevent the crash, and is much slower. `gpuav_select_instrumented_shaders` limits the work to named shaders.
+- `gpuav_shared_memory_data_race` is on by default, and its own description warns of false positives.
+- `Instance::createInstance` passes exactly one layer setting, `validate_sync`, from `WithSynchronization` up.
+- Loom's handbook records that the layer ignores its environment variable once the app passes settings, and that the settings do
+  work on shader objects. I did not test either one.
+
+**Step 1: test the environment variable again** (`VK_LAYER_GPUAV_ENABLE=1`, or the name that the layer's documentation gives), with the
+fault of step 3. If it works beside our settings, write it in the RhiSystem README and `CLAUDE.md`, keep the test, and stop: no
+new API is needed, and every test program and app gets the switch at once.
+
+**Step 2, only if step 1 fails: a field, and not a new `ValidationLayers` level.** The levels are compared with `>=`, so a new level would
+turn it on for `CrashDiagnostic` too.
+- `InstanceStartInfo` and `DeviceConfig` get an enum: `Off`, `On`, `Safe`. The config key is `GpuAssisted` in the "Device" section. An
+  unknown value fails, as for `Validation`.
+- `createInstance` builds a list of settings in place of the one. `On` sets `gpuav_enable`, and turns `gpuav_shared_memory_data_race` off.
+  `Safe` adds `gpuav_safe_mode`. With validation `None`, the switch fails the start: it cannot do anything.
+- `validationLayerHasExtension` prints that synchronization validation stays off. Its text must also cover this switch.
+- WebGPU ignores the field. Test programs have no config file, so they need a flag, `--gpu-validation`, in the ones that use addresses.
+
+**Step 3: the proof, with no GPU fault.** Place one small buffer at offset 0 of a large heap of our own, and leave the rest of the heap
+empty. The pattern shader writes past the end of the buffer, so the bytes land in memory that we own, and in no other buffer.
+- Switch on: one validation message that names the bad address. Switch off: no message. A write inside the buffer: no message.
+- Do it with a pipeline and with a shader object (`rhi::ShaderProgram`), because the engine uses shader objects.
+- These tests expect a validation message, so they must catch it, and not print it to the log that our scripts search.
+- Tell the author before the first run: a mistake here can still fault the GPU.
+
+**Step 4: use it.** Run `LoomComputeTest` (its address scenario), `AddressBenchmark` and `ContentGpuTest` with the switch on. Triage each
+message, and record the known false positives in the RhiSystem README. Measure the cost of one run. The layer may use a descriptor set
+for itself, so check that a layout with 4 sets still works.
+
+**Done when:** the proof passes, the three programs are clean or explained, and the README says how to turn it on in one line.
+Files: `modules/RhiSystem`, and `Bootstrap` plus `BootstrapVulkan` for step 2. No Loom files. Ask before a build if the Loom agent works.
 
 ## 5. Invariants
 

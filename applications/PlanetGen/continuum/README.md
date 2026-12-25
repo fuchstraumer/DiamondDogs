@@ -5,6 +5,23 @@ continuum model. The shaders are `assets/shaders/compute/PlanetContinuum/Continu
 `ContinuumSphere.slang`. The design is `docs/planetgen-continuum-design.md`; the Python reference is
 `applications/PlanetGen/scripts/continuum/`.
 
+## The planet (sphere, 2026-12-24)
+
+`--planet=<file>` reads a planet descriptor (`descriptor/README.md`). Without it, the planet is Earth and every option
+keeps its default. An option on the command line wins over the file.
+
+| From the file | Used for |
+|---|---|
+| Radius | cell size, distances, mantle sources, time step |
+| Gravity (mass and radius), crust and mantle density | gravitational spreading, channel flow, flexure, isostasy, denudation |
+| `Seed`, `ContinentShare`, `LowerCrustFlow`, `ElasticThickness`, `HotspotScale`, `FloodBasaltScale` | the defaults of `--seed`, `--land-fraction`, `--channel-scale`, `--flexure-te`, `--hotspot-scale`, `--lip-scale` |
+
+`raw_frames.json` stores the whole descriptor in `planet`, for the patch tool. Earth gives the same bytes as before.
+
+- `MeanThickness` is not connected: many limits in the shaders are tuned to 36 km. `Regime`, age and heat flow have no rule yet.
+- **Argand number:** `--argand` is the value at Earth's gravity and densities. The program multiplies it by the spreading force of the planet (gravity, crust density, buoyancy) over that of Earth. So one value means one kind of rock on every planet (the author's decision, 2026-12-24).
+- The shaders multiply by `InvCrustBuoyancy`. A division by `CrustBuoyancy` on the GPU rounds differently and changes the bytes of Earth.
+
 ## Sheet stiffness (sphere)
 
 `PrepCellsCS` sets the sheet coefficient `C = LC^2 * th`, with `th = clamp(T / T0, 0, 1)`, then applies the trait,

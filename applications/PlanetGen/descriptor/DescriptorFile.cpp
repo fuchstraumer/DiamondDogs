@@ -50,6 +50,8 @@ namespace
     {
     };
 
+    [[nodiscard]] std::optional<std::string> ReadText(const std::filesystem::path& file_path);
+    [[nodiscard]] DescriptorResult MakeNotReadable(const std::filesystem::path& file_path);
     [[nodiscard]] std::string JoinPath(std::string_view prefix, std::string_view name);
     [[nodiscard]] std::string JoinCaseNames(const TypeInfo& enum_type);
     [[nodiscard]] DescriptorIssue MakeIssue(DescriptorIssueKind kind,
@@ -177,20 +179,39 @@ DescriptorResult ParsePlanetDescriptor(std::string_view json_text)
 
 DescriptorResult LoadPlanetDescriptor(const std::filesystem::path& file_path)
 {
-    std::ifstream file{ file_path, std::ios::binary };
+    const std::optional<std::string> text = ReadText(file_path);
 
-    if (!file)
+    return text.has_value() ? ParsePlanetDescriptor(*text) : MakeNotReadable(file_path);
+}
+
+std::optional<DescriptorResult> LoadRecordedPlanet(const std::filesystem::path& file_path)
+{
+    const std::optional<std::string> text = ReadText(file_path);
+
+    if (!text.has_value())
+    {
+        return MakeNotReadable(file_path);
+    }
+
+    const json root = json::parse(*text, nullptr, false);
+
+    if (!root.is_object())
     {
         DescriptorResult result{};
-        std::string message = std::format("cannot read '{}'", file_path.string());
-        result.Issues.push_back(MakeIssue(DescriptorIssueKind::FileNotReadable, {}, std::move(message)));
+        std::string message = std::format("'{}' is not a JSON object", file_path.string());
+        result.Issues.push_back(MakeIssue(DescriptorIssueKind::BadDocument, {}, std::move(message)));
 
         return result;
     }
 
-    const std::string text{ std::istreambuf_iterator<char>{ file }, std::istreambuf_iterator<char>{} };
+    const json::const_iterator record = root.find(k_PlanetRecordMember);
 
-    return ParsePlanetDescriptor(text);
+    if (record == root.end())
+    {
+        return std::nullopt;
+    }
+
+    return ParsePlanetDescriptor(record->dump());
 }
 
 std::vector<DescriptorIssue> FindDescriptorIssues(const PlanetDescriptor& descriptor)
@@ -243,6 +264,27 @@ std::string WritePlanetDescriptor(const PlanetDescriptor& descriptor)
 
 namespace
 {
+    std::optional<std::string> ReadText(const std::filesystem::path& file_path)
+    {
+        std::ifstream file{ file_path, std::ios::binary };
+
+        if (!file)
+        {
+            return std::nullopt;
+        }
+
+        return std::string{ std::istreambuf_iterator<char>{ file }, std::istreambuf_iterator<char>{} };
+    }
+
+    DescriptorResult MakeNotReadable(const std::filesystem::path& file_path)
+    {
+        DescriptorResult result{};
+        std::string message = std::format("cannot read '{}'", file_path.string());
+        result.Issues.push_back(MakeIssue(DescriptorIssueKind::FileNotReadable, {}, std::move(message)));
+
+        return result;
+    }
+
     std::string JoinPath(std::string_view prefix, std::string_view name)
     {
         return prefix.empty() ? std::string{ name } : std::format("{}.{}", prefix, name);

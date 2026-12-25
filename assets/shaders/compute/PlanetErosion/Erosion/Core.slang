@@ -329,7 +329,7 @@ void ErosionStrataCS(uint3 tid : SV_DispatchThreadID)
     if (!IsOceanCell(OceanBaseIn[idx]) && Uniforms.GlacialStrength > 0.0 && IceHIn[idx] < 10.0)
     {
         const float relH = max(TotalHIn[idx] - CurrentSeaLevelM(), 0.0);
-        const float tempC = Uniforms.SeaLevelTempC - (0.0065 * relH);
+        const float tempC = Uniforms.SeaLevelTempC - (Uniforms.LapseKPerM * relH);
         const float dtFrost = (tempC + 2.0) / 3.5;
         const float frost = exp(-0.5 * dtFrost * dtFrost);
         kEff *= (1.0 + (Uniforms.FrostKBoost * frost));

@@ -5,11 +5,7 @@ implementing ErosionPatch;
 // sets the thickness that carries that flux by shallow-ice deformation and sliding. Then basal abrasion and terminus
 // till. Runs in pairs (2x AddIterated) so BedrockH, SedimentH, and IceH ping-pong A -> B -> A.
 
-// Shallow-ice deformation flux q_d = c S^3 H^5, c = 2 A (rho g)^3 / (n + 2) with A = 7.57e-17 Pa^-3 yr^-1, n = 3.
-static const float k_IceDeformC = 2.2e-5;
 static const float k_IceMinSurfaceSlope = 0.005;
-// Basal stress cap of 200 kPa: H <= 200e3 / (rho g S).
-static const float k_IceStressCapM = 22.2;
 static const float k_IceMaxM = 2000.0;
 static const float k_IceAbrasionK = 5.0e-5;
 
@@ -18,7 +14,7 @@ static const float k_IceAbrasionK = 5.0e-5;
 internal float IceMassBalanceMYr(uint idx, float surface_m)
 {
     const float relH = max(surface_m - CurrentSeaLevelM(), 0.0);
-    const float elaRelM = Uniforms.SeaLevelTempC / 0.0065;
+    const float elaRelM = Uniforms.SeaLevelTempC * Uniforms.InvLapseMPerK;
     const float b = Uniforms.IceBalanceGradient * (relH - elaRelM);
 
     if (b <= 0.0)
@@ -137,7 +133,7 @@ void ErosionGlacialCS(uint3 tid : SV_DispatchThreadID)
         const float hSurf = hBed + ice;
         const float relH = max(hSurf - sea, 0.0);
 
-        const float tempC = Uniforms.SeaLevelTempC - (0.0065 * relH);
+        const float tempC = Uniforms.SeaLevelTempC - (Uniforms.LapseKPerM * relH);
         const float invDx = Uniforms.InvDxM;
         float sL = hSurf;
         float sR = hSurf;
@@ -189,12 +185,12 @@ void ErosionGlacialCS(uint3 tid : SV_DispatchThreadID)
         if (fluxPerWidth > 0.0)
         {
             const float deformQ = (1.0 - Uniforms.IceSlidingFraction) * fluxPerWidth;
-            targetIce = pow(deformQ / (k_IceDeformC * slopeS * slopeS * slopeS), 0.2);
-            targetIce = min(targetIce, min(k_IceStressCapM / slopeS, k_IceMaxM));
+            targetIce = pow(deformQ / (Uniforms.IceDeformC * slopeS * slopeS * slopeS), 0.2);
+            targetIce = min(targetIce, min(Uniforms.IceStressCapM / slopeS, k_IceMaxM));
             // The same stress cap on the bed: ice cannot stay thick on a bed that drops steeply to a neighbour. Crests and
             // aretes keep thin ice; a trough floor drops little and is not capped.
             const float bedDropSlope = max(maxBedDrop * invDx, k_IceMinSurfaceSlope);
-            targetIce = min(targetIce, k_IceStressCapM / bedDropSlope);
+            targetIce = min(targetIce, Uniforms.IceStressCapM / bedDropSlope);
             // Ice fills closed basins of the filled surface. A trough the ice deepens keeps its ice surface high, so the
             // ice does not follow the bed down below the snowline and melt out into a lake.
             targetIce = max(targetIce, min(WaterHIn[idx] - hBed, k_IceMaxM));

@@ -1,6 +1,7 @@
 #pragma once
 #ifndef DIAMOND_DOGS_PLANET_GEN_EROSION_TYPES_HPP
 #define DIAMOND_DOGS_PLANET_GEN_EROSION_TYPES_HPP
+#include "PlanetConstants.hpp"
 #include "ErosionInheritedLakes.hpp"
 #include "ErosionVolcanoes.hpp"
 #include "LoomKeys.hpp"
@@ -100,12 +101,18 @@ namespace planet::erosion
         float IceClimbFadeStart;
         float IceClimbMax;
         float HeadwaterM;
+        float LapseKPerM;
+
+        float InvLapseMPerK;
+        // how easily ice deforms, and the thickness on a slope of 1 at its largest stress: both follow from gravity
+        float IceDeformC;
+        float IceStressCapM;
         float Pad0;
 
         std::array<std::array<float, 4>, k_LavaKindCount> LavaRock;
     };
 
-    static_assert(sizeof(UniformsHost) == 288u);
+    static_assert(sizeof(UniformsHost) == 304u);
 
     // Exact std140 layout matching ErosionAmpUniforms in Erosion/Bindings.slang.
     struct AmpUniformsHost
@@ -121,6 +128,8 @@ namespace planet::erosion
     };
 
     static_assert(sizeof(AmpUniformsHost) == 32u);
+
+    inline constexpr double k_PlateOfPlanet = -1.0;
 
     struct RunOptions
     {
@@ -188,6 +197,7 @@ namespace planet::erosion
         double UpliftScale;
         // Isostatic rebound: 1 = physical, 0 = off, and the elastic thickness of the plate (README, "Isostatic rebound").
         double ReboundStrength;
+        // k_PlateOfPlanet = the elastic thickness of the planet
         double PlateKm;
         double PrecipScale;
         double MaxDevM;
@@ -253,6 +263,8 @@ namespace planet::erosion
         uint32_t LayerMask;
         // When set, the program runs the FFT self-test into this folder and exits. See ErosionFft.hpp.
         std::optional<std::filesystem::path> FftSelftestDir;
+        // the planet that the patch stored, or Earth
+        planet::PlanetConstants World;
     };
 
     struct PatchData

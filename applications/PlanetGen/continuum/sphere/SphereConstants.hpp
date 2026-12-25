@@ -48,11 +48,9 @@ namespace continuum::sphere
     constexpr uint32_t k_SheetWidth = 2304u;
     constexpr uint32_t k_SheetHeight = 768u;
 
-    // Physical constants (Earth baseline, units: km, My, km/My, 1/My)
-    constexpr double k_PlanetRadiusKm = 6371.0;
-    constexpr double k_GravityMPerS2 = 9.81;
-    constexpr double k_RhoCrustKgPerM3 = 2800.0;
-    constexpr double k_RhoMantleKgPerM3 = 3300.0;
+    // Units: km, My, km/My, 1/My. RunOptions::World has the radius, gravity and densities of the planet. This radius is
+    // only the reference for values that were fitted on Earth.
+    constexpr double k_EarthRadiusKm = 6371.0;
     constexpr double k_EffectiveBasalDragPaSPerM = 5.0e15;
     constexpr double k_SecondsPerMy = 3.15576e13;
 
@@ -77,6 +75,7 @@ namespace continuum::sphere
     constexpr int32_t k_NoiseProvinceOctaves = 3;
     constexpr double k_ExWKm = 10.0;
     constexpr double k_Argand = 3.0;
+    constexpr double k_MinArgand = 0.2;
     constexpr double k_LithosphereKm = 100.0;
     constexpr double k_ArgandU0 = 50.0;
     constexpr double k_LminKm = 28.867513459481287;
@@ -112,7 +111,6 @@ namespace continuum::sphere
     // Physical distances for km-based subduction rules in Ocean.slang (min 1 cell)
     constexpr double k_ForearcWidthKm = 60.0;
     constexpr double k_ArcReachKm = 160.0;
-    constexpr double k_ElevPerT = 1.0 - (k_RhoCrustKgPerM3 / k_RhoMantleKgPerM3);
     constexpr double k_OceanFloorKm = -4.0;
     constexpr double k_FlexureYoungsModulusPa = 7.0e10;
     constexpr double k_FlexurePoisson = 0.25;

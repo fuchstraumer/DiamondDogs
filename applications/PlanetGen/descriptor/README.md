@@ -2,7 +2,15 @@
 
 One JSON file describes one solid world: its star, orbit, body, crust, water, air and art dials. The library reads the file, checks it, and computes the constants that the programs use. It links `foundation` only.
 
-**No program uses it yet.** Each one still has the numbers of Earth in its code.
+**One file for the whole pipeline.** You name the file once, for the tectonics (`PlanetContinuumSphere --planet=<file>`). Each stage stores a copy of the whole descriptor for the next one, under `planet` in its JSON file:
+
+| Stage | Reads the planet from | Stores it in |
+|---|---|---|
+| Tectonics | `--planet=<file>` | `raw_frames.json` |
+| Patch tool | `raw_frames.json` | `patch_meta.json` |
+| Erosion | `patch_meta.json` | |
+
+`LoadRecordedPlanet` reads the copy. A run or a patch without a copy is Earth. The climate and the viewer still have the numbers of Earth in their code.
 
 | File | Contents |
 |---|---|

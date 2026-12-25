@@ -7,10 +7,10 @@ __include Sphere.Common;
 //    plus subaerial denudation (hillslope transport, Culling 1960), in the same edge flux
 // =============================================================================
 
-// Airy freeboard of a column above the reference sea level (km). Crust density 2800, mantle 3300.
+// Airy freeboard of a column above the reference sea level (km).
 internal float DenudationFreeboard(float tKm)
 {
-    return (tKm - Uniforms.T0Km) * (1.0f - 2800.0f / 3300.0f) - Uniforms.ErosionSeaKm;
+    return (tKm - Uniforms.T0Km) * Uniforms.CrustBuoyancy - Uniforms.ErosionSeaKm;
 }
 
 // Rock volume (km^3) carried downhill from A to B in one substep: q = D w dh / dist * edgeLen * dt.

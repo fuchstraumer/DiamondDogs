@@ -1,4 +1,5 @@
 #include "ErosionRebound.hpp"
+#include "PlanetConstants.hpp"
 
 #include <gtest/gtest.h>
 
@@ -18,6 +19,7 @@ namespace
     constexpr size_t k_Count = static_cast<size_t>(k_Width) * static_cast<size_t>(k_Height);
     constexpr double k_DxM = 5000.0;
     constexpr double k_PlateKm = 40.0;
+    const planet::PlanetConstants k_Earth = planet::MakePlanetConstants(planet::PlanetDescriptor{});
     constexpr double k_Ratio = 2800.0 / 3300.0;
 
     [[nodiscard]] size_t CellAt(int32_t x, int32_t y)
@@ -29,7 +31,7 @@ namespace
     {
         const std::vector<float> removed(k_Count, 1000.0f);
         std::vector<float> rise(k_Count, 0.0f);
-        PlateSolver plate{ k_Width, k_Height, k_DxM, k_PlateKm };
+        PlateSolver plate{ k_Width, k_Height, k_DxM, k_PlateKm, k_Earth };
         plate.Solve(removed, rise);
         const auto [low, high] = std::ranges::minmax(rise);
         EXPECT_NEAR(low, 1000.0 * k_Ratio, 0.05);
@@ -56,7 +58,7 @@ namespace
                 }
             }
 
-            PlateSolver plate{ k_Width, k_Height, k_DxM, k_PlateKm };
+            PlateSolver plate{ k_Width, k_Height, k_DxM, k_PlateKm, k_Earth };
             plate.Solve(removed, rise);
             EXPECT_NEAR(rise[CellAt(0, k_Height / 2)] / removed[CellAt(0, k_Height / 2)], expected, 0.01) << halfWaves << " half waves";
         }
@@ -67,7 +69,7 @@ namespace
         std::vector<float> removed(k_Count, 0.0f);
         std::vector<float> rise(k_Count, 0.0f);
         removed[CellAt(100, 50)] = 1000.0f;
-        PlateSolver plate{ k_Width, k_Height, k_DxM, 0.0 };
+        PlateSolver plate{ k_Width, k_Height, k_DxM, 0.0, k_Earth };
         plate.Solve(removed, rise);
         EXPECT_NEAR(rise[CellAt(100, 50)], 1000.0 * k_Ratio, 0.05);
         EXPECT_EQ(rise[CellAt(101, 50)], 0.0f);
@@ -87,9 +89,9 @@ namespace
         std::vector<float> bed(k_Count, 5000.0f);
         std::vector<float> sediment(k_Count, 10.0f);
         std::vector<float> hostU(k_Count, 0.0f);
-        PlateSolver plate{ k_Width, k_Height, k_DxM, k_PlateKm };
+        PlateSolver plate{ k_Width, k_Height, k_DxM, k_PlateKm, k_Earth };
         ReboundController rebound{};
-        rebound.Init(k_Width, k_Height, ParentRebound{});
+        rebound.Init(k_Width, k_Height, ParentRebound{}, k_Earth);
 
         for (int32_t window = 0; window <= k_Windows; ++window)
         {
@@ -141,7 +143,7 @@ namespace
         // 700 m came down a river, 100 m from the planet's basin supply.
         const std::vector<float> deposit(k_Count, 800.0f);
         ReboundController rebound{};
-        rebound.Init(k_Width, k_Height, ParentRebound{});
+        rebound.Init(k_Width, k_Height, ParentRebound{}, k_Earth);
         ReboundInputs in
         {
             .BedrockH = bedBefore,
@@ -182,9 +184,9 @@ namespace
         {
             std::vector<float> bed(k_Count, 3000.0f);
             std::vector<float> hostU(k_Count, 0.0f);
-            PlateSolver plate{ k_Width, k_Height, k_DxM, k_PlateKm };
+            PlateSolver plate{ k_Width, k_Height, k_DxM, k_PlateKm, k_Earth };
             ReboundController rebound{};
-            rebound.Init(k_Width, k_Height, ParentRebound{ .FrameYr = frameYr, .RiseM = rise, .RemovedM = removed });
+            rebound.Init(k_Width, k_Height, ParentRebound{ .FrameYr = frameYr, .RiseM = rise, .RemovedM = removed }, k_Earth);
 
             for (int32_t window = 0; window < 10; ++window)
             {
@@ -215,5 +217,32 @@ namespace
             const double rose = static_cast<double>(bed[middle]) - 3000.0 + eroded;
             EXPECT_NEAR(rose, k_Ratio * eroded, 0.02 * eroded) << "erodes " << share << " of its parent";
         }
+    }
+
+    // A wide load comes back by the density ratio, whatever the gravity. A narrow one depends on the plate, and the plate is
+    // stiffer against a weaker pull.
+    TEST(ErosionReboundTests, TheReboundFollowsThePlanet)
+    {
+        planet::PlanetConstants light = k_Earth;
+        light.GravityMPerS2 = 0.4 * k_Earth.GravityMPerS2;
+        planet::PlanetConstants dense = k_Earth;
+        dense.CrustDensityKgPerM3 = 3000.0;
+        const std::vector<float> wide(k_Count, 100.0f);
+        std::vector<float> narrow(k_Count, 0.0f);
+        const size_t middle = (static_cast<size_t>(k_Height / 2) * k_Width) + (k_Width / 2);
+        narrow[middle] = 1000.0f;
+        const auto riseAtMiddle = [&](const planet::PlanetConstants& world, const std::vector<float>& removed)
+        {
+            PlateSolver plate{ k_Width, k_Height, k_DxM, k_PlateKm, world };
+            std::vector<float> rise(k_Count, 0.0f);
+            plate.Solve(removed, rise);
+
+            return static_cast<double>(rise[middle]);
+        };
+
+        EXPECT_NEAR(riseAtMiddle(k_Earth, wide), 100.0 * 2800.0 / 3300.0, 0.05);
+        EXPECT_NEAR(riseAtMiddle(light, wide), 100.0 * 2800.0 / 3300.0, 0.05);
+        EXPECT_NEAR(riseAtMiddle(dense, wide), 100.0 * 3000.0 / 3300.0, 0.05);
+        EXPECT_LT(riseAtMiddle(light, narrow), 0.9 * riseAtMiddle(k_Earth, narrow));
     }
 }

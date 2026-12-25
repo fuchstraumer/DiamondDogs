@@ -58,12 +58,12 @@ namespace
                                  size_t first,
                                  size_t second) noexcept;
     SourceWindow DrawWindow(uint64_t& state, double wave_start) noexcept;
-    MantleSourceSpec MakeHotspot(uint64_t& state, double after_end) noexcept;
+    MantleSourceSpec MakeHotspot(uint64_t& state, double after_end, double planet_radius_km) noexcept;
     MantleSourceSpec MakeLipTrap(const Double3& center, double start_my) noexcept;
     void SetWindow(MantleSourceSpec& source, const SourceWindow& window, double after_end) noexcept;
 }
 
-std::vector<MantleSourceSpec> BuildConvectionCells(uint32_t seed, double span_my)
+std::vector<MantleSourceSpec> BuildConvectionCells(uint32_t seed, double span_my, double planet_radius_km)
 {
     uint64_t state = MixSeed64(static_cast<uint64_t>(seed) ^ 0x63656c6c7331ull);
     const double afterEnd = span_my + k_SourceSwitchRampMy;
@@ -139,7 +139,7 @@ std::vector<MantleSourceSpec> BuildConvectionCells(uint32_t seed, double span_my
 
     for (int32_t h = 0; h < k_HotspotCount; ++h)
     {
-        sources.push_back(MakeHotspot(state, afterEnd));
+        sources.push_back(MakeHotspot(state, afterEnd, planet_radius_km));
     }
 
     return sources;
@@ -267,7 +267,7 @@ namespace
         return window;
     }
 
-    MantleSourceSpec MakeHotspot(uint64_t& state, double after_end) noexcept
+    MantleSourceSpec MakeHotspot(uint64_t& state, double after_end, double planet_radius_km) noexcept
     {
         MantleSourceSpec hotspot{};
         hotspot.Start = SeedDirection(state);
@@ -276,7 +276,7 @@ namespace
         hotspot.SwellKm = 0.95;
         hotspot.DriftAxis = NormalizedOrPole(hotspot.Start.Cross(SeedDirection(state)));
         const double driftKmPerMy = 5.0 + (5.0 * SeedUniform(state));
-        hotspot.DriftRadPerMy = driftKmPerMy / k_PlanetRadiusKm;
+        hotspot.DriftRadPerMy = driftKmPerMy / planet_radius_km;
         hotspot.PulsePeriodMy = 22.0 + (10.0 * SeedUniform(state));
         hotspot.PulsePhaseMy = hotspot.PulsePeriodMy * SeedUniform(state);
         hotspot.DepositKm3PerYr = k_HotspotKm3PerYr * (0.75 + (0.50 * SeedUniform(state)));

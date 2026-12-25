@@ -30,6 +30,7 @@ namespace
         std::span<const Double3> WarpedDirs;
         std::span<const uint32_t> LandCells;
         uint32_t NoiseSeed{ 0u };
+        double RadiusKm{ 0.0 };
     };
 
     struct NearestSeeds
@@ -113,6 +114,7 @@ void SeedNoiseContinents(const SphereMeshData& mesh,
         .WarpedDirs = warpedDirs,
         .LandCells = landCells,
         .NoiseSeed = noiseSeed,
+        .RadiusKm = mesh.RadiusKm,
     };
 
     // The traits by rank need two cells
@@ -342,7 +344,7 @@ namespace
                 std::exp2(spec.VoronoiBeltSpread * ((2.0 * SeedUniform(edgeState)) - 1.0));
 
             // Distance to the bisector between the two nearest seeds, about half the angle difference
-            const double edgeKm = 0.5 * (nearest.SecondRad - nearest.FirstRad) * k_PlanetRadiusKm;
+            const double edgeKm = 0.5 * (nearest.SecondRad - nearest.FirstRad) * land.RadiusKm;
             const double widthJitter = 0.7 + (0.6 * Fbm3D(w * spec.BeltFreq, land.NoiseSeed + 2222u, 2));
             const double x =
                 std::clamp(1.0 - (edgeKm / (spec.VoronoiBeltKm * edgeWidth * widthJitter)), 0.0, 1.0);
@@ -383,7 +385,7 @@ namespace
                 }
 
                 const Double3 r = mesh.CellDirs[i];
-                const double distanceKm = GeodesicKm(r, centers[k]);
+                const double distanceKm = GeodesicKm(r, centers[k], mesh.RadiusKm);
 
                 if (distanceKm >= radiusKm * 1.35)
                 {
@@ -428,7 +430,7 @@ namespace
             const double minSeparationKm = (attempt < wanted * 32u) ? 950.0 : 600.0;
             const auto isTooClose = [&](const Double3& center) noexcept
             {
-                return GeodesicKm(candidate, center) < minSeparationKm;
+                return GeodesicKm(candidate, center, mesh.RadiusKm) < minSeparationKm;
             };
 
             if (std::ranges::none_of(centers, isTooClose))

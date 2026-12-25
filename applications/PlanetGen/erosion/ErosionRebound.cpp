@@ -1,5 +1,6 @@
 #include "ErosionRebound.hpp"
 #include "ErosionAnchor.hpp"
+#include "PlanetConstants.hpp"
 #include "math/MathDouble.hpp"
 #include "math/MathWide.hpp"
 #include <algorithm>
@@ -13,12 +14,8 @@
 
 namespace
 {
-    // The planet's flexure uses the same values (SphereConstants.hpp).
-    constexpr double k_CrustKgPerM3 = 2800.0;
-    constexpr double k_MantleKgPerM3 = 3300.0;
     // River and lake deposits a few hundred metres deep, with water in their pores.
     constexpr double k_SedimentKgPerM3 = 2200.0;
-    constexpr double k_GravityMPerS2 = 9.81;
     constexpr double k_YoungsModulusPa = 7.0e10;
     constexpr double k_PoissonRatio = 0.25;
     // Blocks per flexural length. The plate hides everything smaller.
@@ -34,17 +31,8 @@ namespace
 
 namespace planet::erosion
 {
-    double ReboundRatio() noexcept
-    {
-        return k_CrustKgPerM3 / k_MantleKgPerM3;
-    }
-
-    double SedimentWeight() noexcept
-    {
-        return k_SedimentKgPerM3 / k_CrustKgPerM3;
-    }
-
-    PlateSolver::PlateSolver(int32_t width, int32_t height, double dx_m, double plate_km) :
+    PlateSolver::PlateSolver(int32_t width, int32_t height, double dx_m, double plate_km, const PlanetConstants& world) :
+        reboundRatio{ world.CrustDensityKgPerM3 / world.MantleDensityKgPerM3 },
         flexuralM4{ 0.0 },
         blockCells{ 1 },
         columns{},
@@ -52,7 +40,7 @@ namespace planet::erosion
     {
         const double plateM = plate_km * 1000.0;
         const double rigidity = k_YoungsModulusPa * plateM * plateM * plateM / (12.0 * (1.0 - (k_PoissonRatio * k_PoissonRatio)));
-        flexuralM4 = rigidity / (k_MantleKgPerM3 * k_GravityMPerS2);
+        flexuralM4 = rigidity / (world.MantleDensityKgPerM3 * world.GravityMPerS2);
 
         if (flexuralM4 <= 0.0)
         {
@@ -94,7 +82,7 @@ namespace planet::erosion
 
     void PlateSolver::Solve(std::span<const float> removed_m, std::span<float> out_rise_m)
     {
-        const float ratio = static_cast<float>(ReboundRatio());
+        const float ratio = static_cast<float>(reboundRatio);
 
         if (flexuralM4 <= 0.0)
         {
@@ -166,7 +154,7 @@ namespace planet::erosion
         Multiply(rows.AtBlock, halfway, blocksY, modes);
 
         // Each cosine bends the plate on its own: a wide load rises by the full ratio, a narrow one is carried by the plate.
-        const double share = ReboundRatio();
+        const double share = reboundRatio;
         const double modeCount = static_cast<double>(blocksX * blocksY);
         const math::DoubleVector one(1.0);
         const math::DoubleVector plate(flexuralM4);
@@ -208,8 +196,12 @@ namespace planet::erosion
         Multiply(modeRows, columns.AtCell, blocksX, out_rise_m);
     }
 
-    void ReboundController::Init(int32_t width, int32_t height, const ParentRebound& parent)
+    void ReboundController::Init(int32_t width,
+                                 int32_t height,
+                                 const ParentRebound& parent,
+                                 const PlanetConstants& world)
     {
+        SedimentWeight = k_SedimentKgPerM3 / world.CrustDensityKgPerM3;
         Width = width;
         Height = height;
         Parent = parent;
@@ -239,7 +231,7 @@ namespace planet::erosion
         }
 
         const float upliftM = static_cast<float>((now_yr - GroundYr) * in.UpliftScale);
-        const float sedimentWeight = static_cast<float>(SedimentWeight());
+        const float sedimentWeight = static_cast<float>(SedimentWeight);
 
         const math::FloatVector8 seaLevel = math::FloatVector8::Replicate(in.SeaLevelM);
         const math::FloatVector8 uplift = math::FloatVector8::Replicate(upliftM);

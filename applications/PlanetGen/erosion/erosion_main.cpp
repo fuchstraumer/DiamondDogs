@@ -1,3 +1,4 @@
+#include "DescriptorFile.hpp"
 #include "ErosionCascade.hpp"
 #include "ErosionCascadeGpu.hpp"
 #include "ErosionFft.hpp"
@@ -40,6 +41,9 @@ namespace
                                 PatchData& out_node);
     [[nodiscard]] bool MakeLevelOptions(const RunOptions& options, int32_t level, RunOptions& out_options);
     [[nodiscard]] bool RunCascade(HeadlessBoot& boot, const RunOptions& options);
+    // Takes the planet that the patch stored. The parent patch must be from the same planet.
+    [[nodiscard]] bool ApplyPlanet(RunOptions& io_options);
+    [[nodiscard]] bool ReadPatchPlanet(const std::filesystem::path& patch_dir, planet::PlanetConstants& out_world);
 }
 
 int main(int argc, char** argv)
@@ -56,6 +60,11 @@ int main(int argc, char** argv)
     }
 
     if (parseRes != ParseOptionsResult::Success)
+    {
+        return 1;
+    }
+
+    if (!options.FftSelftestDir.has_value() && !ApplyPlanet(options))
     {
         return 1;
     }
@@ -154,6 +163,76 @@ namespace
         const double roiX = (underPatch == 1) ? options.RoiCenterX : 0.5;
         const double roiY = (underPatch == 1) ? options.RoiCenterY : 0.5;
         return UpsampleCascadeLevel(boot, parent, parent_state.NextStart, underPatch, zoom, 512, roiX, roiY, options.FineUOctave, options.LevelBend, out_node);
+    }
+
+    bool ApplyPlanet(RunOptions& io_options)
+    {
+        if (!ReadPatchPlanet(io_options.PatchDir, io_options.World))
+        {
+            return false;
+        }
+
+        if (!io_options.ParentDir.empty())
+        {
+            planet::PlanetConstants parentWorld{};
+
+            if (!ReadPatchPlanet(io_options.ParentDir, parentWorld))
+            {
+                return false;
+            }
+
+            if (parentWorld != io_options.World)
+            {
+                std::cerr << std::format("PlanetErosionPatch: {} and its parent {} are from two different planets\n",
+                                         io_options.PatchDir.string(),
+                                         io_options.ParentDir.string());
+                return false;
+            }
+        }
+
+        if (io_options.PlateKm == k_PlateOfPlanet)
+        {
+            io_options.PlateKm = io_options.World.ElasticThicknessKm;
+        }
+
+        return true;
+    }
+
+    bool ReadPatchPlanet(const std::filesystem::path& patch_dir, planet::PlanetConstants& out_world)
+    {
+        out_world = planet::MakePlanetConstants(planet::PlanetDescriptor{});
+        const std::filesystem::path metaPath = patch_dir / "patch_meta.json";
+
+        // a synthetic patch can come without this file
+        if (!std::filesystem::exists(metaPath))
+        {
+            return true;
+        }
+
+        const std::optional<planet::DescriptorResult> recorded = planet::LoadRecordedPlanet(metaPath);
+
+        if (!recorded.has_value())
+        {
+            return true;
+        }
+
+        for (const planet::DescriptorIssue& issue : recorded->Issues)
+        {
+            std::cerr << std::format("PlanetErosionPatch: {}: {}: {}\n", metaPath.string(), issue.Field, issue.Message);
+        }
+
+        if (!recorded->Succeeded())
+        {
+            return false;
+        }
+
+        out_world = planet::MakePlanetConstants(recorded->Descriptor);
+        std::cout << std::format("[planet] {}: gravity {:.2f} m/s2, plate {:.0f} km\n",
+                                 recorded->Descriptor.Name,
+                                 out_world.GravityMPerS2,
+                                 out_world.ElasticThicknessKm);
+
+        return true;
     }
 
     bool MakeLevelOptions(const RunOptions& options, int32_t level, RunOptions& out_options)

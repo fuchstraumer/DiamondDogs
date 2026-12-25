@@ -235,8 +235,10 @@ namespace continuum::sphere
             1,
             static_cast<int32_t>(std::ceil((k_LwKm * k_LwKm) / (2.0 * 0.18 * mesh.DxKm * mesh.DxKm))));
         const double hMeters = k_ChannelHMaxKm * 1000.0;
-        const double kappaPerS = (k_RhoCrustKgPerM3 * k_GravityMPerS2) * (hMeters * hMeters * hMeters) / (12.0 * k_ChannelMuPaS);
-        const double kFull = kappaPerS * 1e-6 * k_SecondsPerMy * k_ElevPerT;
+        const planet::PlanetConstants& world = options.World;
+        const double kappaPerS = (world.CrustDensityKgPerM3 * world.GravityMPerS2) * (hMeters * hMeters * hMeters)
+            / (12.0 * k_ChannelMuPaS);
+        const double kFull = kappaPerS * 1e-6 * k_SecondsPerMy * world.CrustBuoyancy;
         // Denudation shares the channel substeps; its peak coefficient is D * w_max.
         const double erosionPeak = options.ErosionDKm2PerMy * k_ErosionWMax;
         const int32_t channelSubsteps = std::max(
@@ -250,7 +252,7 @@ namespace continuum::sphere
             const double teM = options.FlexureTeKm * 1000.0;
             const double rigidity = (k_FlexureYoungsModulusPa * teM * teM * teM)
                 / (12.0 * (1.0 - (k_FlexurePoisson * k_FlexurePoisson)));
-            const double restoring = k_RhoMantleKgPerM3 * k_GravityMPerS2;
+            const double restoring = world.MantleDensityKgPerM3 * world.GravityMPerS2;
             const double lambdaKm2 = std::sqrt(rigidity / restoring) * 1.0e-6;
             const double c2d = 4.0 * lambdaKm2 / (mesh.DxKm * mesh.DxKm);
             flexureSweeps = std::clamp(static_cast<int32_t>(std::ceil(12.0 * c2d)), 16, 320);

@@ -58,7 +58,7 @@ namespace continuum::sphere
             bool ReachedOcean;
         };
 
-        void BuildInsulationWeights(HeatRiftState& state);
+        void BuildInsulationWeights(HeatRiftState& state, double planet_radius_km);
 
         double Smoothstep(double edge0, double edge1, double x) noexcept
         {
@@ -88,9 +88,9 @@ namespace continuum::sphere
         }
 
         // Move along the great circle with unit tangent heading; the heading is carried along (parallel transport).
-        void StepAlong(Double3& dir, Double3& heading, double km) noexcept
+        void StepAlong(Double3& dir, Double3& heading, double km, double planet_radius_km) noexcept
         {
-            const double a = km / k_PlanetRadiusKm;
+            const double a = km / planet_radius_km;
             const Double3 nextDir = NormalizedOrPole(dir * std::cos(a) + heading * std::sin(a));
             const Double3 nextHeading = NormalizedOrPole(dir * -std::sin(a) + heading * std::cos(a));
             dir = nextDir;
@@ -121,7 +121,7 @@ namespace continuum::sphere
                 {
                     Double3 p = coarse_center;
                     Double3 h = Turn(east, coarse_center, 2.0 * std::numbers::pi * static_cast<double>(k) / 12.0);
-                    StepAlong(p, h, radiusKm);
+                    StepAlong(p, h, radiusKm, mesh.RadiusKm);
                     const WalkSample sample = SampleAt(mesh, thickness_km, trait_mass, p);
 
                     if (!sample.Ocean && sample.Stiffness < bestStiff)
@@ -145,7 +145,7 @@ namespace continuum::sphere
             {
                 Double3 p = dir;
                 Double3 h = heading;
-                StepAlong(p, h, d);
+                StepAlong(p, h, d, mesh.RadiusKm);
                 sum += SampleAt(mesh, thickness_km, trait_mass, p).Stiffness;
                 ++count;
             }
@@ -195,7 +195,7 @@ namespace continuum::sphere
                 }
 
                 h = bestHeading;
-                StepAlong(dir, h, k_WalkStepKm);
+                StepAlong(dir, h, k_WalkStepKm, mesh.RadiusKm);
                 const WalkSample here = SampleAt(mesh, thickness_km, trait_mass, dir);
 
                 if (here.Ocean)
@@ -235,12 +235,17 @@ namespace continuum::sphere
             return result;
         }
 
-        double SegmentSwellKernelAt(Double3 start, Double3 end, double radius_km, Double3 query) noexcept
+        double SegmentSwellKernelAt(Double3 start,
+                                    Double3 end,
+                                    double radius_km,
+                                    Double3 query,
+                                    double planet_radius_km) noexcept
         {
-            const double eps = 1.0 - std::cos(radius_km / k_PlanetRadiusKm);
-            const double invSwellEps = 1.0 / std::max(eps, k_DynamicTopoFlowMinEps);
+            const double eps = 1.0 - std::cos(radius_km / planet_radius_km);
+            const double minSwellEps = k_DynamicTopoFlowMinEps * DynamicTopoEpsScale(planet_radius_km);
+            const double invSwellEps = 1.0 / std::max(eps, minSwellEps);
             const double arcAngle = std::acos(std::clamp(start.Dot(end), -1.0, 1.0));
-            const double stepMax = k_MantleArcSpacingPerRadius * (radius_km / k_PlanetRadiusKm);
+            const double stepMax = k_MantleArcSpacingPerRadius * (radius_km / planet_radius_km);
             const int32_t sampleCount = (arcAngle > 1e-9)
                 ? (std::max(1, static_cast<int32_t>(std::ceil(arcAngle / stepMax))) + 1)
                 : 1;
@@ -261,7 +266,7 @@ namespace continuum::sphere
         }
 
         // The Gaussian weight of each coarse cell around each other one. The directions never change.
-        void BuildInsulationWeights(HeatRiftState& state)
+        void BuildInsulationWeights(HeatRiftState& state, double planet_radius_km)
         {
             const size_t count = state.CoarseDirs.size();
             const double invTwoSigmaSq = 1.0 / (2.0 * k_InsulationSigmaKm * k_InsulationSigmaKm);
@@ -273,7 +278,7 @@ namespace continuum::sphere
             {
                 for (size_t o = c; o < count; ++o)
                 {
-                    const double d = GeodesicKm(state.CoarseDirs[c], state.CoarseDirs[o]);
+                    const double d = GeodesicKm(state.CoarseDirs[c], state.CoarseDirs[o], planet_radius_km);
                     const double w = std::exp(-d * d * invTwoSigmaSq);
                     state.InsulationWeights[((c & ~size_t{ 3u }) * count) + (o * 4u) + (c & 3u)] = w;
                     state.InsulationWeights[((o & ~size_t{ 3u }) * count) + (c * 4u) + (o & 3u)] = w;
@@ -341,7 +346,7 @@ namespace continuum::sphere
         // Insulation: the Gaussian-weighted continental fraction around each coarse cell
         if (state.WeightSums.empty())
         {
-            BuildInsulationWeights(state);
+            BuildInsulationWeights(state, mesh.RadiusKm);
         }
 
         const double dt = std::max(time_my - state.LastTimeMy, 0.0);
@@ -434,15 +439,18 @@ namespace continuum::sphere
 
         for (size_t i = 1u; i < line.size(); ++i)
         {
-            cumDistKm[i] = cumDistKm[i - 1u] + GeodesicKm(line[i - 1u], line[i]);
+            cumDistKm[i] = cumDistKm[i - 1u] + GeodesicKm(line[i - 1u], line[i], mesh.RadiusKm);
         }
 
         const double lengthKm = cumDistKm.back();
 
         // Each segment is packed to its own peak, so scale it down: the whole chain then peaks at SpeedKmPerMy
         const double segmentKm = k_WalkStepKm * static_cast<double>(k_PointsPerSegment);
-        const double chainScale = MantleLinePeakKernel(spec.RadiusKm, std::min(segmentKm, lengthKm))
-            / MantleLinePeakKernel(spec.RadiusKm, std::max(lengthKm, segmentKm));
+        const double segmentPeak =
+            MantleLinePeakKernel(spec.RadiusKm, std::min(segmentKm, lengthKm), mesh.RadiusKm);
+        const double chainPeak =
+            MantleLinePeakKernel(spec.RadiusKm, std::max(lengthKm, segmentKm), mesh.RadiusKm);
+        const double chainScale = segmentPeak / chainPeak;
 
         struct SegmentInfo
         {
@@ -524,7 +532,8 @@ namespace continuum::sphere
                 const double u = std::clamp(relDist, 0.0, 1.0);
                 seg.SwellWeight = 0.5 * (1.0 + std::cos(std::numbers::pi * u));
 
-                const double kCenter = SegmentSwellKernelAt(line[seg.StartIdx], line[seg.EndIdx], spec.RadiusKm, center);
+                const double kCenter = SegmentSwellKernelAt(line[seg.StartIdx], line[seg.EndIdx], spec.RadiusKm, center,
+                                                            mesh.RadiusKm);
                 centerSwellKernelSum += seg.SwellWeight * kCenter;
             }
 
@@ -600,7 +609,7 @@ namespace continuum::sphere
         // The heat escapes through the new rift
         for (size_t c = 0u; c < coarseCount; ++c)
         {
-            if (GeodesicKm(state.CoarseDirs[c], center) < k_HeatResetKm)
+            if (GeodesicKm(state.CoarseDirs[c], center, mesh.RadiusKm) < k_HeatResetKm)
             {
                 state.Heat[c] = 0.0;
             }

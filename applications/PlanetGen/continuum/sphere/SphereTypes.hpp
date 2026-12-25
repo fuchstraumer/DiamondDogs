@@ -6,6 +6,7 @@
 #include "LoomKeys.hpp"
 #include "ResourceTypes.hpp"
 #include "RhiFlags.hpp"
+#include "PlanetConstants.hpp"
 #include "math/MathDouble.hpp"
 #include <cstdint>
 #include <filesystem>
@@ -220,6 +221,11 @@ namespace continuum::sphere
         uint32_t Seed;
         double LandFraction;
         std::string CommandLine;
+        // --planet: the world of the run. Earth without a file
+        std::filesystem::path PlanetFile;
+        planet::PlanetDescriptor Planet;
+        // computed from Planet
+        planet::PlanetConstants World;
         bool LoomFullBarriers;
         bool LoomHostFence;
         bool LoomPoison;
@@ -240,6 +246,7 @@ namespace continuum::sphere
         uint32_t Order;
         int32_t CellCount;
         int32_t EdgeCount;
+        double RadiusKm;
         double CellAreaKm2;
         double DxKm;
         double MaxClosureErr;

@@ -2,11 +2,13 @@
 #ifndef DIAMOND_DOGS_PLANET_GEN_PATCH_TYPES_HPP
 #define DIAMOND_DOGS_PLANET_GEN_PATCH_TYPES_HPP
 #include "FoldFields.hpp"
+#include "PlanetDescriptor.hpp"
 #include "TerraneStrata.hpp"
 #include "TerraneWeld.hpp"
 #include "VolcanoSites.hpp"
 #include <cstdint>
 #include <expected>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -39,6 +41,9 @@ namespace planet::patch
         double DtMy{ 1.0 };
         double SeaLevelKm{ 0.0 };
         double CellKm{ 0.0 };
+        // Empty when the run did not store its planet. The planet is then Earth.
+        std::optional<PlanetDescriptor> Planet;
+        double PlanetRadiusKm{ k_EarthRadiusM / 1000.0 };
 
         // Per-cell L0 fields (length = CellCount, nested HEALPix order)
         std::vector<float> ElevationAboveSeaKm;
@@ -111,6 +116,8 @@ namespace planet::patch
         double WindX{ 1.0 };
         double WindY{ 0.0 };
         double SeaLevelTempC{ 15.0 };
+        // the planet of the run, for the erosion
+        std::optional<PlanetDescriptor> Planet;
 
         // Core 2D fields (row-major, row 0 = north, col 0 = west, length = Width * Height)
         std::vector<float> StartM;

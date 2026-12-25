@@ -49,7 +49,7 @@ namespace
         std::vector<DoubleVector> TermEnvelopes;
     };
 
-    MantleArc MakeMantleArc(const MantleSourceSpec& spec) noexcept;
+    MantleArc MakeMantleArc(const MantleSourceSpec& spec, double planet_radius_km) noexcept;
     std::vector<DoubleVector3x4> MakeArcPoints(const MantleArc& arc);
     MantleBasis EvaluateMantleBasis(const DoubleVector3x4& dirs,
                                     std::span<const DoubleVector3x4> arc_points,
@@ -62,18 +62,25 @@ namespace
     DoubleVector Length3x4(const DoubleVector3x4& vec) noexcept;
 }
 
-double MantleLinePeakKernel(double radius_km, double length_km)
+double DynamicTopoEpsScale(double planet_radius_km) noexcept
 {
-    const double angle = length_km / k_PlanetRadiusKm;
+    const double earthRadii = planet_radius_km / k_EarthRadiusKm;
+    return 1.0 / (earthRadii * earthRadii);
+}
+
+double MantleLinePeakKernel(double radius_km, double length_km, double planet_radius_km)
+{
+    const double angle = length_km / planet_radius_km;
     MantleSourceSpec line{};
     line.Start = Double3{ 1.0, 0.0, 0.0 };
     line.End = Double3{ std::cos(angle), std::sin(angle), 0.0 };
     line.RadiusKm = radius_km;
-    return FindProfilePeak(MakeMantleArc(line)).Toward;
+    return FindProfilePeak(MakeMantleArc(line, planet_radius_km)).Toward;
 }
 
 void PackMantleSourceRecords(std::span<const MantleSourceSpec> sources,
                              int32_t reserve,
+                             double planet_radius_km,
                              std::vector<float>& out_records)
 {
     constexpr size_t k_RecordFloats = size_t{ k_MantleSourceStride } * 4u;
@@ -83,7 +90,7 @@ void PackMantleSourceRecords(std::span<const MantleSourceSpec> sources,
     for (size_t s = 0; s < sources.size(); ++s)
     {
         const MantleSourceSpec& spec = sources[s];
-        const MantleArc arc = MakeMantleArc(spec);
+        const MantleArc arc = MakeMantleArc(spec, planet_radius_km);
         double upScale = 0.0;
         double swirlScale = 0.0;
 
@@ -102,7 +109,7 @@ void PackMantleSourceRecords(std::span<const MantleSourceSpec> sources,
             : (2.0 * std::numbers::pi * sigmaKm * sigmaKm);
         const double depositPeak = spec.DepositKm3PerYr * k_YearsPerMy
             / (footprintAreaKm2 * static_cast<double>(arc.Count));
-        const double invTwoSigmaSq = (k_PlanetRadiusKm * k_PlanetRadiusKm) / (2.0 * sigmaKm * sigmaKm);
+        const double invTwoSigmaSq = (planet_radius_km * planet_radius_km) / (2.0 * sigmaKm * sigmaKm);
         const double mapSign = (spec.UpwellingKmPerMy < 0.0) ? -1.0 : 1.0;
 
         const bool drifts = arc.Count == 1 && spec.DriftRadPerMy != 0.0;
@@ -128,7 +135,8 @@ void PackMantleSourceRecords(std::span<const MantleSourceSpec> sources,
 
 std::vector<MantleSourceSpec> SegmentDriveArcs(std::span<const MantleSourceSpec> sources,
                                                uint32_t seed,
-                                               const DriveShapeSpec& shape)
+                                               const DriveShapeSpec& shape,
+                                               double planet_radius_km)
 {
     uint64_t state = MixSeed64(static_cast<uint64_t>(seed) ^ 0x7365676d656e74ull);
     const double segmentRad = shape.SegmentDeg * std::numbers::pi / 180.0;
@@ -152,7 +160,7 @@ std::vector<MantleSourceSpec> SegmentDriveArcs(std::span<const MantleSourceSpec>
 
         // The arc's scale (speed per unit of the summed kernel) stays the same for each segment, so the
         // segments together give about the arc's field, times their own strength factor.
-        const ProfilePeak whole = FindProfilePeak(MakeMantleArc(src));
+        const ProfilePeak whole = FindProfilePeak(MakeMantleArc(src, planet_radius_km));
         const Double3 axis = NormalizedOrPole(a.Cross(b));
         const Double3 ahead = axis.Cross(a);
         const double phase1 = 2.0 * std::numbers::pi * SeedUniform(state);
@@ -177,7 +185,7 @@ std::vector<MantleSourceSpec> SegmentDriveArcs(std::span<const MantleSourceSpec>
             seg.Start = pointAt(t0);
             seg.End = pointAt(t1);
 
-            const ProfilePeak part = FindProfilePeak(MakeMantleArc(seg));
+            const ProfilePeak part = FindProfilePeak(MakeMantleArc(seg, planet_radius_km));
             seg.UpwellingKmPerMy = src.UpwellingKmPerMy * strength * part.Toward / whole.Toward;
             seg.SwirlKmPerMy = (src.SwirlKmPerMy != 0.0)
                 ? src.SwirlKmPerMy * strength * part.Around / whole.Around
@@ -261,7 +269,7 @@ double EvaluatePeakDrive(const SphereMeshData& mesh, const SphereSceneData& scen
         const size_t base = drivingSources[slot] * k_MantleSourceStride * 4u;
         const double upScale = scene.MantleSourceRecords[base + 9u];
         const double swirlScale = scene.MantleSourceRecords[base + 10u];
-        const MantleArc arc = MakeMantleArc(scene.MantleSources[drivingSources[slot]]);
+        const MantleArc arc = MakeMantleArc(scene.MantleSources[drivingSources[slot]], mesh.RadiusKm);
         const std::vector<DoubleVector3x4> arcPoints = MakeArcPoints(arc);
 
         for (size_t block = 0; block < blockCount; ++block)
@@ -299,11 +307,11 @@ double EvaluatePeakDrive(const SphereMeshData& mesh, const SphereSceneData& scen
 
 namespace
 {
-    MantleArc MakeMantleArc(const MantleSourceSpec& spec) noexcept
+    MantleArc MakeMantleArc(const MantleSourceSpec& spec, double planet_radius_km) noexcept
     {
         const Double3 first = NormalizedOrPole(spec.Start);
         const Double3 last = NormalizedOrPole(spec.End);
-        const double radiusRad = spec.RadiusKm / k_PlanetRadiusKm;
+        const double radiusRad = spec.RadiusKm / planet_radius_km;
         const double arcRad = std::acos(std::clamp(first.Dot(last), -1.0, 1.0));
         const double spacingRad = k_MantleArcSpacingPerRadius * radiusRad;
 

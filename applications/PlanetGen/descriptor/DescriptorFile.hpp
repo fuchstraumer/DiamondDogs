@@ -4,12 +4,16 @@
 #include "PlanetDescriptor.hpp"
 #include <cstdint>
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
 
 namespace planet
 {
+// A run and a patch store the whole descriptor under this name, so that every later stage uses the same planet.
+inline constexpr std::string_view k_PlanetRecordMember{ "planet" };
+
 enum class DescriptorIssueKind : uint8_t
 {
     Invalid = 0,
@@ -49,6 +53,10 @@ struct DescriptorResult
 [[nodiscard]] DescriptorResult ParsePlanetDescriptor(std::string_view json_text);
 
 [[nodiscard]] DescriptorResult LoadPlanetDescriptor(const std::filesystem::path& file_path);
+
+/** @brief Reads the planet that a run or a patch stored in its JSON file, from the member k_PlanetRecordMember.
+ *  Returns an empty optional when the file has no such member: the planet is then Earth. */
+[[nodiscard]] std::optional<DescriptorResult> LoadRecordedPlanet(const std::filesystem::path& file_path);
 
 /** @brief Checks the limits and contradictions of a descriptor that did not come from a file, such as one
  *  that an editor changed. */
