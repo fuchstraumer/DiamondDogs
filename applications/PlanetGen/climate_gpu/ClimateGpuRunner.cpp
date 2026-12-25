@@ -1,4 +1,5 @@
 #include "ClimateGpuRunner.hpp"
+#include "AnalyticRadiation.hpp"
 #include "AtmosphereWinds.hpp"
 #include "ClimateGpuEnergyWinds.hpp"
 #include "ClimateGpuMoisture.hpp"
@@ -430,6 +431,30 @@ ClimateResult<ClimateStateM3> ClimateGpuRunner::SolveGlobalClimateM3OnGpu(const 
                                                                           const GenotypeParams& params,
                                                                           const SolverParams& solver_params)
 {
+    ClimateResult<ClimateStateM3> pass1 = solveGlobalClimateM3SinglePassOnGpu(mesh, mask, params, solver_params);
+
+    if (!pass1.has_value())
+    {
+        return pass1;
+    }
+
+    if (params.Biosphere != BiosphereMode::None && params.Fidelity != FidelityTier::Fast)
+    {
+        const ClimateConstants pc = MakeClimateConstants(params);
+        const RadiationParams rad = MakeRadiationParams(pc, params);
+        const ClimateMask coupledMask = BuildCoupledBiosphereMask(mask, *pass1, rad, params);
+        return solveGlobalClimateM3SinglePassOnGpu(mesh, coupledMask, params, solver_params);
+    }
+
+    return pass1;
+}
+
+ClimateResult<ClimateStateM3> ClimateGpuRunner::solveGlobalClimateM3SinglePassOnGpu(
+    const SphereMeshFV& mesh,
+    const ClimateMask& mask,
+    const GenotypeParams& params,
+    const SolverParams& solver_params)
+{
     const auto tM2Start = std::chrono::steady_clock::now();
     const size_t n = static_cast<size_t>(mesh.CellCount);
     const size_t monthlySize = n * static_cast<size_t>(k_EwMonthCount);
@@ -477,6 +502,9 @@ ClimateResult<ClimateStateM3> ClimateGpuRunner::SolveGlobalClimateM3OnGpu(const 
     ClimateEnergyWindsStaticInputs staticInputs{};
     PackClimateEnergyWindsStaticInputs(mesh, mask, staticInputs);
 
+    std::vector<float> surfacePropsF2;
+    PackClimateSurfaceProps(mask, params, surfacePropsF2);
+
     ClimateEnergyWindsUniforms ewU = MakeClimateEnergyWindsUniforms(mesh, params);
 
     const ClimateEnergyWindsGpuBuffers& ewBufs = ctx.EnergyWindsBuffers();
@@ -503,6 +531,7 @@ ClimateResult<ClimateStateM3> ClimateGpuRunner::SolveGlobalClimateM3OnGpu(const 
         || !ctx.UploadFloats(ewBufs.CellBasisNorth, staticInputs.CellBasisNorth)
         || !ctx.UploadUints(ewBufs.CellRingIdx, staticInputs.CellRingIdx)
         || !ctx.UploadUints(ewBufs.CellMaskFlags, staticInputs.CellMaskFlags)
+        || !ctx.UploadFloats(ewBufs.SurfaceProps, surfacePropsF2)
         || !ctx.UploadUints(ewBufs.EdgeNbr, staticInputs.EdgeNbr)
         || !ctx.UploadFloats(ewBufs.EdgeLenM, staticInputs.EdgeLenM)
         || !ctx.UploadFloats(ewBufs.EdgeDistM, staticInputs.EdgeDistM)

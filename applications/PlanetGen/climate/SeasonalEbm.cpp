@@ -850,6 +850,9 @@ namespace
             : 0.37;
         const double cloudAlbOcean = std::clamp(cloudAlb + rad.MarineSulfateAlbedoDelta, 0.05, 0.92);
 
+        const bool hasLandOverride = (mask.LandAlbedoOverride.size() == n);
+        const bool hasBareLand = (mask.BareLandAlbedo.size() == n);
+
         for (size_t i = 0; i < n; ++i)
         {
             const bool isOcean = (mask.ConnectedOcean[i] != 0u);
@@ -862,7 +865,18 @@ namespace
             }
             else
             {
-                const double clearAlb = isOcean ? rad.ClearSkyAlbedos.Ocean : rad.ClearSkyAlbedos.Land;
+                double landAlb = rad.ClearSkyAlbedos.Land;
+
+                if (hasLandOverride)
+                {
+                    landAlb = std::clamp(static_cast<double>(mask.LandAlbedoOverride[i]), 0.05, 0.85);
+                }
+                else if (hasBareLand)
+                {
+                    landAlb = std::clamp(static_cast<double>(mask.BareLandAlbedo[i]) * rad.StarLandScale, 0.05, 0.85);
+                }
+
+                const double clearAlb = isOcean ? rad.ClearSkyAlbedos.Ocean : landAlb;
                 const double initCloud = isOcean ? 0.55 : 0.40;
                 const double effCloudAlb = isOcean ? cloudAlbOcean : cloudAlb;
                 const double raw = clearAlb + initCloud * (effCloudAlb - clearAlb);

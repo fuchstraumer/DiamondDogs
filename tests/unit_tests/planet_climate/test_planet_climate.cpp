@@ -3677,45 +3677,75 @@ TEST(PlanetClimatePhase6, FidelityTier_FastVsStandardAgreement)
 
 TEST(PlanetClimatePhase4, LandSnowpackAndVegetationAlbedo)
 {
-    using planet::climate::ClimateConstants;
+    using planet::climate::BiosphereMode;
+    using planet::climate::BuildCoupledBiosphereMask;
+    using planet::climate::ClimateMask;
+    using planet::climate::ClimateStateM3;
+    using planet::climate::ComputeStarAdaptedPlantAlbedo;
     using planet::climate::EvaluateClearSkySurfaceAlbedo;
     using planet::climate::GenotypeParams;
     using planet::climate::MakeClimateConstants;
     using planet::climate::MakeRadiationParams;
     using planet::climate::RadiationParams;
 
-    GenotypeParams barren{};
-    barren.LandRecyclingMax = 0.0;
-    const RadiationParams radBarren = MakeRadiationParams(MakeClimateConstants(barren), barren);
+    // 1. Bare land clear-sky albedo is decoupled from hydrological PlantRecycling.
+    GenotypeParams lowRec{};
+    lowRec.LandRecyclingMax = 0.0;
+    const RadiationParams radLowRec = MakeRadiationParams(MakeClimateConstants(lowRec), lowRec);
 
-    GenotypeParams earth{};
-    earth.LandRecyclingMax = 0.65;
-    const RadiationParams radEarth = MakeRadiationParams(MakeClimateConstants(earth), earth);
+    GenotypeParams highRec{};
+    highRec.LandRecyclingMax = 0.85;
+    const RadiationParams radHighRec = MakeRadiationParams(MakeClimateConstants(highRec), highRec);
 
-    GenotypeParams jungle{};
-    jungle.LandRecyclingMax = 0.85;
-    const RadiationParams radJungle = MakeRadiationParams(MakeClimateConstants(jungle), jungle);
+    EXPECT_NEAR(radLowRec.ClearSkyAlbedos.Land, radHighRec.ClearSkyAlbedos.Land, 1.0e-9);
+    EXPECT_NEAR(radLowRec.ClearSkyAlbedos.Land, 0.24, 0.01);
 
-    // Vegetation darkens ice-free land from Shields kaolinite desert (~0.39) to realistic Earth (~0.22) and forest (~0.17).
-    EXPECT_GT(radBarren.ClearSkyAlbedos.Land, 0.36);
-    EXPECT_GT(radEarth.ClearSkyAlbedos.Land, 0.19);
-    EXPECT_LT(radEarth.ClearSkyAlbedos.Land, 0.25);
-    EXPECT_LT(radJungle.ClearSkyAlbedos.Land, radEarth.ClearSkyAlbedos.Land);
+    // 2. Star-adapted photosynthetic canopy albedo (Kiang et al. 2007): M < K < G < F.
+    const double plantM = ComputeStarAdaptedPlantAlbedo(3400.0);
+    const double plantK = ComputeStarAdaptedPlantAlbedo(4600.0);
+    const double plantG = ComputeStarAdaptedPlantAlbedo(5770.0);
+    const double plantF = ComputeStarAdaptedPlantAlbedo(7200.0);
+    EXPECT_LT(plantM, plantK);
+    EXPECT_LT(plantK, plantG);
+    EXPECT_LT(plantG, plantF);
+    EXPECT_NEAR(plantG, 0.16, 0.01);
 
-    // Seasonal land snowpack (-5 C, -12 C) stays canopy/terrain-masked (< 0.50, darker than -12 C sea ice),
-    // while deep polar/snowball cold (-35 C) still approaches full Shields snow (> 0.74).
-    const double landWarm = EvaluateClearSkySurfaceAlbedo(false, 10.0, radEarth);
-    const double landMildSnow = EvaluateClearSkySurfaceAlbedo(false, -5.0, radEarth);
-    const double landColdSnow = EvaluateClearSkySurfaceAlbedo(false, -12.0, radEarth);
-    const double landDeepIce = EvaluateClearSkySurfaceAlbedo(false, -35.0, radEarth);
-    const double oceanColdIce = EvaluateClearSkySurfaceAlbedo(true, -12.0, radEarth);
+    // 3. Bare rock/tundra (canopy_snow_mask = 0) gets unmasked snow (> 0.65 at -12 C), while tall forest
+    // (canopy_snow_mask = 1) masks seasonal snowpack (< 0.50 at -12 C) until deep glaciation (-35 C).
+    const double bareColdSnow = EvaluateClearSkySurfaceAlbedo(false, -12.0, 0.24, 0.0, radLowRec);
+    const double forestColdSnow = EvaluateClearSkySurfaceAlbedo(false, -12.0, 0.16, 1.0, radLowRec);
+    const double forestDeepIce = EvaluateClearSkySurfaceAlbedo(false, -35.0, 0.16, 1.0, radLowRec);
 
-    EXPECT_NEAR(landWarm, radEarth.ClearSkyAlbedos.Land, 1.0e-9);
-    EXPECT_GT(landMildSnow, landWarm + 0.08);
-    EXPECT_LT(landMildSnow, 0.42);
-    EXPECT_LT(landColdSnow, 0.50);
-    EXPECT_LT(landColdSnow, oceanColdIce);
-    EXPECT_GT(landDeepIce, 0.74);
+    EXPECT_GT(bareColdSnow, 0.65);
+    EXPECT_LT(forestColdSnow, 0.50);
+    EXPECT_GT(forestDeepIce, 0.72);
+
+    // 4. Coupled biosphere mask: dry desert stays bare rock (0 canopy mask), moist warm cell shifts to
+    // plant albedo with high canopy mask, and BiosphereMode::None keeps bare rock everywhere.
+    ClimateMask baseMask{};
+    baseMask.ConnectedOcean.assign(8u, 0u);
+    baseMask.ElevKm.assign(8u, 0.5f);
+    baseMask.FloodedLake.assign(8u, 0u);
+    baseMask.BareLandAlbedo.assign(8u, 0.34f);
+
+    ClimateStateM3 pass1{};
+    pass1.Base.TempMeanC = { 25.0f, 22.0f, -10.0f, 20.0f, 20.0f, 20.0f, 20.0f, 20.0f };
+    pass1.Moisture.AridityIndex = { 0.04f, 1.10f, 0.90f, 0.05f, 1.20f, 0.50f, 0.02f, 1.50f };
+
+    GenotypeParams vascParams{};
+    vascParams.Biosphere = BiosphereMode::Vascular;
+    const ClimateMask vascMask = BuildCoupledBiosphereMask(baseMask, pass1, radLowRec, vascParams);
+    EXPECT_NEAR(vascMask.LandAlbedoOverride[0], 0.34f, 1.0e-3f);
+    EXPECT_NEAR(vascMask.CanopySnowMask[0], 0.0f, 1.0e-4f);
+    EXPECT_NEAR(vascMask.LandAlbedoOverride[1], static_cast<float>(plantG), 1.0e-2f);
+    EXPECT_GT(vascMask.CanopySnowMask[1], 0.90f);
+    EXPECT_NEAR(vascMask.CanopySnowMask[2], 0.0f, 1.0e-4f);
+
+    GenotypeParams lifelessParams{};
+    lifelessParams.Biosphere = BiosphereMode::None;
+    const ClimateMask lifelessMask = BuildCoupledBiosphereMask(baseMask, pass1, radLowRec, lifelessParams);
+    EXPECT_NEAR(lifelessMask.LandAlbedoOverride[1], 0.34f, 1.0e-3f);
+    EXPECT_NEAR(lifelessMask.CanopySnowMask[1], 0.0f, 1.0e-4f);
 }
 
 TEST(PlanetClimatePhase6, FidelityTier_DeepRejectedCleanly)

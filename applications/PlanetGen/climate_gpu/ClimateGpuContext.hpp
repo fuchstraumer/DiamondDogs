@@ -81,6 +81,7 @@ struct ClimateEnergyWindsGpuBuffers
     GraphicsResource CellBasisNorth;
     GraphicsResource CellRingIdx;
     GraphicsResource CellMaskFlags;
+    GraphicsResource SurfaceProps;
     GraphicsResource EdgeNbr;
     GraphicsResource EdgeLenM;
     GraphicsResource EdgeDistM;

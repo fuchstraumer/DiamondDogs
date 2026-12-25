@@ -19,9 +19,9 @@
 #include <format>
 #include <fstream>
 #include <iostream>
+#include <nlohmann/json.hpp>
 #include <optional>
 #include <span>
-#include <sstream>
 #include <string>
 #include <string_view>
 
@@ -56,6 +56,8 @@ namespace
         std::optional<double> StormTrackScale;
         std::optional<double> GreenhouseA;
         std::optional<double> LandAlbedo;
+        std::optional<std::string> Biosphere;
+        std::optional<double> PlantAlbedo;
         std::optional<double> StarTemperatureK;
         std::optional<int32_t> BiomeK;
         std::optional<double> BiomeGamma;
@@ -86,9 +88,6 @@ namespace
     [[nodiscard]] FieldParity ComputeFieldParity(std::span<const float> ref, std::span<const float> test) noexcept;
     [[nodiscard]] bool VerifyCpuVsGpuParity(const planet::climate::ClimateStateM3& cpu_state,
                                             const planet::climate::ClimateStateM3& gpu_state);
-    [[nodiscard]] bool ExtractTopLevelJsonObject(std::string_view json_text,
-                                                 std::string_view key,
-                                                 std::string_view& out_object) noexcept;
     [[nodiscard]] bool TryLoadRecordedPlanetFromRunDir(const std::filesystem::path& run_dir,
                                                        planet::PlanetDescriptor& out_descriptor,
                                                        std::string& out_error);
@@ -153,7 +152,11 @@ int main(int argc, char** argv)
         .Value("greenhouse-a", opts.GreenhouseA, foundation::cli::ValueRange<double>{ 40.0, 280.0 }, "W/m2",
                "OLR intercept A in W/m2 (default 203.3). Low values are a thick greenhouse.")
         .Value("land-albedo", opts.LandAlbedo, foundation::cli::ValueRange<double>{ 0.05, 0.6 }, "a",
-               "Albedo of ice-free land, clouds included (default 0.30).")
+               "Override bare clear-sky land albedo (default: per-cell geology or 0.24 crust).")
+        .Value("biosphere", opts.Biosphere, "none|lichen|vascular",
+               "Dynamic surface biosphere feedback mode (default vascular).")
+        .Value("plant-albedo", opts.PlantAlbedo, foundation::cli::ValueRange<double>{ 0.04, 0.50 }, "a",
+               "Override vegetated canopy clear-sky albedo (default: star-adapted from --star-temp).")
         .Value("star-temp", opts.StarTemperatureK, foundation::cli::ValueRange<double>{ 2000.0, 50000.0 }, "K",
                "Star temperature (default 5770). Ice absorbs more of the light of a red star.")
         .Value("biome-k", opts.BiomeK, foundation::cli::ValueRange<int32_t>{ 0, 5 }, "K",
@@ -348,6 +351,35 @@ int main(int argc, char** argv)
     {
         params.LandAlbedo = *opts.LandAlbedo;
         params.UseCustomLandAlbedo = true;
+    }
+
+    if (opts.Biosphere.has_value())
+    {
+        if (*opts.Biosphere == "none")
+        {
+            params.Biosphere = planet::climate::BiosphereMode::None;
+        }
+        else if (*opts.Biosphere == "lichen")
+        {
+            params.Biosphere = planet::climate::BiosphereMode::Lichen;
+        }
+        else if (*opts.Biosphere == "vascular")
+        {
+            params.Biosphere = planet::climate::BiosphereMode::Vascular;
+        }
+        else
+        {
+            std::cerr << std::format(
+                "PlanetClimate: invalid --biosphere '{}' (expected none, lichen, or vascular)\n",
+                *opts.Biosphere);
+            return 1;
+        }
+    }
+
+    if (opts.PlantAlbedo.has_value())
+    {
+        params.PlantAlbedo = *opts.PlantAlbedo;
+        params.UseCustomPlantAlbedo = true;
     }
 
     params.IceStartCold = opts.IceCold;
@@ -866,171 +898,6 @@ namespace
         return ok;
     }
 
-    bool ExtractTopLevelJsonObject(std::string_view json_text,
-                                   std::string_view key,
-                                   std::string_view& out_object) noexcept
-    {
-        const size_t n = json_text.size();
-        int32_t braceDepth = 0;
-        bool inString = false;
-        bool escaped = false;
-        size_t i = 0u;
-
-        while (i < n)
-        {
-            const char c = json_text[i];
-
-            if (inString)
-            {
-                if (escaped)
-                {
-                    escaped = false;
-                }
-                else if (c == '\\')
-                {
-                    escaped = true;
-                }
-                else if (c == '"')
-                {
-                    inString = false;
-                }
-
-                ++i;
-                continue;
-            }
-
-            if (c == '{')
-            {
-                ++braceDepth;
-                ++i;
-                continue;
-            }
-
-            if (c == '}')
-            {
-                --braceDepth;
-                ++i;
-                continue;
-            }
-
-            if (c == '"')
-            {
-                const size_t keyStart = i + 1u;
-                size_t keyEnd = keyStart;
-                bool keyEscaped = false;
-
-                while (keyEnd < n)
-                {
-                    const char kc = json_text[keyEnd];
-
-                    if (keyEscaped)
-                    {
-                        keyEscaped = false;
-                    }
-                    else if (kc == '\\')
-                    {
-                        keyEscaped = true;
-                    }
-                    else if (kc == '"')
-                    {
-                        break;
-                    }
-
-                    ++keyEnd;
-                }
-
-                if (keyEnd >= n)
-                {
-                    return false;
-                }
-
-                const std::string_view foundKey = json_text.substr(keyStart, keyEnd - keyStart);
-                i = keyEnd + 1u;
-
-                if (braceDepth == 1 && foundKey == key)
-                {
-                    while (i < n && (json_text[i] == ' ' || json_text[i] == '\t' || json_text[i] == '\r'
-                                     || json_text[i] == '\n'))
-                    {
-                        ++i;
-                    }
-
-                    if (i >= n || json_text[i] != ':')
-                    {
-                        return false;
-                    }
-
-                    ++i;
-
-                    while (i < n && (json_text[i] == ' ' || json_text[i] == '\t' || json_text[i] == '\r'
-                                     || json_text[i] == '\n'))
-                    {
-                        ++i;
-                    }
-
-                    if (i >= n || json_text[i] != '{')
-                    {
-                        return false;
-                    }
-
-                    const size_t objStart = i;
-                    int32_t objDepth = 0;
-                    bool objStr = false;
-                    bool objEsc = false;
-
-                    while (i < n)
-                    {
-                        const char oc = json_text[i];
-
-                        if (objStr)
-                        {
-                            if (objEsc)
-                            {
-                                objEsc = false;
-                            }
-                            else if (oc == '\\')
-                            {
-                                objEsc = true;
-                            }
-                            else if (oc == '"')
-                            {
-                                objStr = false;
-                            }
-                        }
-                        else if (oc == '"')
-                        {
-                            objStr = true;
-                        }
-                        else if (oc == '{')
-                        {
-                            ++objDepth;
-                        }
-                        else if (oc == '}')
-                        {
-                            --objDepth;
-
-                            if (objDepth == 0)
-                            {
-                                out_object = json_text.substr(objStart, (i - objStart) + 1u);
-                                return true;
-                            }
-                        }
-
-                        ++i;
-                    }
-
-                    return false;
-                }
-
-                continue;
-            }
-
-            ++i;
-        }
-
-        return false;
-    }
-
     bool TryLoadRecordedPlanetFromRunDir(const std::filesystem::path& run_dir,
                                          planet::PlanetDescriptor& out_descriptor,
                                          std::string& out_error)
@@ -1049,17 +916,14 @@ namespace
             return false;
         }
 
-        std::ostringstream buffer;
-        buffer << file.rdbuf();
-        const std::string text = buffer.str();
-        std::string_view planetObj;
+        const nlohmann::json root = nlohmann::json::parse(file, nullptr, false);
 
-        if (!ExtractTopLevelJsonObject(text, "planet", planetObj))
+        if (root.is_discarded() || !root.is_object() || !root.contains("planet") || !root["planet"].is_object())
         {
             return false;
         }
 
-        const planet::DescriptorResult res = planet::ParsePlanetDescriptor(planetObj);
+        const planet::DescriptorResult res = planet::ParsePlanetDescriptor(root["planet"].dump());
 
         if (!res.Succeeded())
         {

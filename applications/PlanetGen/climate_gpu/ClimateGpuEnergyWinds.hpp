@@ -42,6 +42,7 @@ inline constexpr loom::ResourceKey<loom::Buffer> EwCellBasisEastKey{ "Climate.En
 inline constexpr loom::ResourceKey<loom::Buffer> EwCellBasisNorthKey{ "Climate.EnergyWinds.CellBasisNorth" };
 inline constexpr loom::ResourceKey<loom::Buffer> EwCellRingIdxKey{ "Climate.EnergyWinds.CellRingIdx" };
 inline constexpr loom::ResourceKey<loom::Buffer> EwCellMaskFlagsKey{ "Climate.EnergyWinds.CellMaskFlags" };
+inline constexpr loom::ResourceKey<loom::Buffer> EwSurfacePropsKey{ "Climate.EnergyWinds.SurfaceProps" };
 inline constexpr loom::ResourceKey<loom::Buffer> EwEdgeNbrKey{ "Climate.EnergyWinds.EdgeNbr" };
 inline constexpr loom::ResourceKey<loom::Buffer> EwEdgeLenMKey{ "Climate.EnergyWinds.EdgeLenM" };
 inline constexpr loom::ResourceKey<loom::Buffer> EwEdgeDistMKey{ "Climate.EnergyWinds.EdgeDistM" };
@@ -241,6 +242,11 @@ struct ClimateEnergyWindsConfig
 void PackClimateEnergyWindsStaticInputs(const SphereMeshFV& mesh,
                                         const ClimateMask& mask,
                                         ClimateEnergyWindsStaticInputs& out_inputs);
+
+/** Packs per-cell (clear-sky land albedo, canopy snow-mask) pairs for GPU radiation and albedo passes. */
+void PackClimateSurfaceProps(const ClimateMask& mask,
+                             const GenotypeParams& params,
+                             std::vector<float>& out_surface_props_f2);
 
 /** Populates ClimateEnergyWindsUniforms from planet genotype parameters and mesh metadata. */
 [[nodiscard]] ClimateEnergyWindsUniforms MakeClimateEnergyWindsUniforms(const SphereMeshFV& mesh,

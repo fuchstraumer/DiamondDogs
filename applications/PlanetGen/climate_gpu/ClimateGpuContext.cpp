@@ -466,6 +466,7 @@ bool ClimateGpuContext::createBuffers()
         && CreateHostUavBuffer(resources, *graph, EwCellBasisNorthKey, fineF4Bytes, "Climate.EW.CellBasisNorth", false, ewBuffers.CellBasisNorth)
         && CreateHostUavBuffer(resources, *graph, EwCellRingIdxKey, fineU1Bytes, "Climate.EW.CellRingIdx", false, ewBuffers.CellRingIdx)
         && CreateHostUavBuffer(resources, *graph, EwCellMaskFlagsKey, fineU1Bytes, "Climate.EW.CellMaskFlags", false, ewBuffers.CellMaskFlags)
+        && CreateHostUavBuffer(resources, *graph, EwSurfacePropsKey, fineF2Bytes, "Climate.EW.SurfaceProps", false, ewBuffers.SurfaceProps)
         && CreateHostUavBuffer(resources, *graph, EwEdgeNbrKey, fineU4Bytes, "Climate.EW.EdgeNbr", false, ewBuffers.EdgeNbr)
         && CreateHostUavBuffer(resources, *graph, EwEdgeLenMKey, fineF4Bytes, "Climate.EW.EdgeLenM", false, ewBuffers.EdgeLenM)
         && CreateHostUavBuffer(resources, *graph, EwEdgeDistMKey, fineF4Bytes, "Climate.EW.EdgeDistM", false, ewBuffers.EdgeDistM)
@@ -602,6 +603,7 @@ void ClimateGpuContext::destroyBuffers() noexcept
     (void)WaitAndDestroy(resources, ewBuffers.CellBasisNorth);
     (void)WaitAndDestroy(resources, ewBuffers.CellRingIdx);
     (void)WaitAndDestroy(resources, ewBuffers.CellMaskFlags);
+    (void)WaitAndDestroy(resources, ewBuffers.SurfaceProps);
     (void)WaitAndDestroy(resources, ewBuffers.EdgeNbr);
     (void)WaitAndDestroy(resources, ewBuffers.EdgeLenM);
     (void)WaitAndDestroy(resources, ewBuffers.EdgeDistM);

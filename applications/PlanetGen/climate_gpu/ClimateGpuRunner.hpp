@@ -66,6 +66,11 @@ private:
                                                                     const ClimateStateM2* base_state,
                                                                     const GenotypeParams& params,
                                                                     const SolverParams& solver_params);
+    [[nodiscard]] ClimateResult<ClimateStateM3> solveGlobalClimateM3SinglePassOnGpu(
+        const SphereMeshFV& mesh,
+        const ClimateMask& mask,
+        const GenotypeParams& params,
+        const SolverParams& solver_params);
 
     ClimateGpuContext& ctx;
     std::vector<uint32_t> nbr03Scratch;

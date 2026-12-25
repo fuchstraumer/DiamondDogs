@@ -23,7 +23,8 @@ internal static const float k_RadFiniteDiffDtK = 0.5f;
 internal static const float k_RadMinBeffWM2K = 0.25f;
 internal static const float k_RadIceMetersPerDeg = 0.08f;
 internal static const float k_RadNegInvIceH = -1.0f / 0.30f;
-internal static const float k_RadNegInvLandSnowT = -1.0f / 10.0f;
+internal static const float k_RadNegInvBareSnowT = -1.0f / 5.0f;
+internal static const float k_RadNegInvCanopySnowT = -1.0f / 10.0f;
 internal static const float k_RadLandGlacierLoC = 12.0f;
 internal static const float k_RadLandGlacierHiC = 30.0f;
 internal static const float k_RadCloudAlbedoRotating = 0.37f;
@@ -179,6 +180,7 @@ internal float RadEvalClearSkySurfaceAlbedo(bool is_ocean,
                                             float freeze_c,
                                             float ocean_alb,
                                             float land_alb,
+                                            float canopy_snow_mask,
                                             float blue_ice_alb,
                                             float snow_alb)
 {
@@ -200,9 +202,15 @@ internal float RadEvalClearSkySurfaceAlbedo(bool is_ocean,
         return iceFree + (aMax - iceFree) * blend;
     }
 
+    const float mask = clamp(canopy_snow_mask, 0.0f, 1.0f);
+    const float bareBlend = 1.0f - exp(coldDeg * k_RadNegInvBareSnowT);
+    const float bareAlb = iceFree + (snow_alb - iceFree) * bareBlend;
+
     const float aSeasonal = 0.5f * (blue_ice_alb + snow_alb);
     const float glacierFrac = RadSmoothStep(k_RadLandGlacierLoC, k_RadLandGlacierHiC, coldDeg);
     const float aTarget = aSeasonal + glacierFrac * (snow_alb - aSeasonal);
-    const float landBlend = 1.0f - exp(coldDeg * k_RadNegInvLandSnowT);
-    return iceFree + (aTarget - iceFree) * landBlend;
+    const float canopyBlend = 1.0f - exp(coldDeg * k_RadNegInvCanopySnowT);
+    const float canopyAlb = iceFree + (aTarget - iceFree) * canopyBlend;
+
+    return bareAlb + mask * (canopyAlb - bareAlb);
 }
