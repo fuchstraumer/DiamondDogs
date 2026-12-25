@@ -36,7 +36,7 @@ namespace
     // What the user turns. The value on Earth: the planet scales it.
     constexpr std::array<Knob, 14> k_Dials
     {
-        Knob{ "base-k", &RunOptions::BaseK, 1.0e-12, 1.0, "How fast rivers cut (default 7e-6). The planet scales it by its gravity." },
+        Knob{ "base-k", &RunOptions::BaseK, 1.0e-12, 1.0, "How fast rivers cut (default 1.4e-5). The planet scales it by its gravity." },
         Knob{ "rebound", &RunOptions::ReboundStrength, 0.0, 1.1, "How much the crust rises when rock wears off; 1 = physical (default), 0 = none." },
         Knob{ "rock-contrast", &RunOptions::RockContrast, 0.0, 3.0, "How much the rocks differ in strength; 1.8 = default, 1 = our rock table, 0 = all rock alike." },
         Knob{ "basement-grade", &RunOptions::BasementGrade, 0.0, 2.0, "How much harder deep rock is (slate, gneiss, granulite); 0.5 = default, 0 = one strength at every depth." },
@@ -102,7 +102,7 @@ RunOptions DefaultOptions() noexcept
         .TalusPasses = 8,
         .MfdExponent = 1.1,
         .PerturbM = 5.0,
-        .BaseK = 7.0e-6,
+        .BaseK = 1.4e-5,
         .StreamM = 0.5,
         .BaseDiffusivity = 0.3,
         .DefaultTalusDeg = 40.0,
@@ -211,6 +211,7 @@ ParseOptionsResult ParseOptions(std::span<char* const> arguments, RunOptions& ou
         .Value("anchor-block", out_options.AnchorBlock, ValueRange<int32_t>{ 0, k_MaxInt }, "N", "Side of a block that holds its parent's height, in parent cells; 0 = none.")
         .Value("fill-passes", out_options.FillPasses, ValueRange<int32_t>{ 2, k_MaxInt }, "N", "Passes of the water fill per step.")
         .Value("area-passes", out_options.AreaPasses, ValueRange<int32_t>{ 2, k_MaxInt }, "N", "Passes of the drainage area per step.")
+        .Value("stream-passes", out_options.StreamPasses, ValueRange<int32_t>{ 2, k_MaxInt }, "N", "Passes of the river solve per step.")
         .Value("talus-passes", out_options.TalusPasses, ValueRange<int32_t>{ 0, k_MaxInt }, "N", "Passes of the talus per step.");
     AddKnobs(testFlags, k_TestNumbers, out_options);
 

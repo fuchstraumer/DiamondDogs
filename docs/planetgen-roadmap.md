@@ -40,7 +40,7 @@ She read the order below and wants to "get right into that with a clean context 
 - **DONE 2026-12-25 (HER YES).** 0.80000 oceans in every frame of 600 My at order 6. The first drop came from a flat sea floor at the start; it now has the depth of its age. The rule: water = `Water` of the descriptor, constant. `basin`, `volume` and `fixed` go. Our planet then says 0.8 oceans: with 1.0 the sea stands 0.7 to 0.9 km higher and land falls from about 31 to 20 %.
 - Changes the next planet only a little (the wear reads the sea level), but not zero.
 
-### Shared history: what we know so far (input for the design)
+### Shared history: what we know so far (input for the design; the design with numbers and forks: `planetgen-shared-history.md`)
 
 - **Shape (she agrees "entirely"):** down to about 312 m all levels run on one clock, neighbours swap edges each step, the parent takes the mean of its child. Below that rivers, lakes and ice come from above and stay, and a fine tile shapes only the slopes between them.
 - **Evidence:** the anchor made most of the extra lakes (it pushed rock down under silt). Ice handed down over the border fixed the canyon tile (ice 0 -> about half in place, lakes -72 %), and did nothing where ice flows out: only a way back from child to parent helps there. Tiles with two parents never agree (130 to 330 m).

@@ -83,6 +83,7 @@ namespace
         GraphicsResource Lava;
         GraphicsResource SedProvenance;
         GraphicsResource TransportDist;
+        GraphicsResource SiltDrop;
         GraphicsResource WaterH;
         GraphicsResource DrainArea;
         GraphicsResource MfdWeights;
@@ -1237,6 +1238,9 @@ namespace planet::erosion
             CreateAndSupplyBufferBytes(resources, *graph, Keys::TransportDist,
                                        std::as_bytes(std::span{ zeroFloats }),
                                        k_GpuUav, ResourceDomain::GPUOnly, "Erosion.TransportDist", bufs.TransportDist) &&
+            CreateAndSupplyBufferBytes(resources, *graph, Keys::SiltDrop,
+                                       std::as_bytes(std::span{ zeroFloats }),
+                                       k_GpuUav, ResourceDomain::GPUOnly, "Erosion.SiltDrop", bufs.SiltDrop) &&
             CreateAndSupplyBufferBytes(resources, *graph, Keys::WaterH,
                                        std::as_bytes(std::span{ initWater }),
                                        k_GpuUav, ResourceDomain::GPUOnly, "Erosion.WaterH", bufs.WaterH) &&
@@ -2417,6 +2421,7 @@ namespace
             bufs.Lava,
             bufs.SedProvenance,
             bufs.TransportDist,
+            bufs.SiltDrop,
             bufs.WaterH,
             bufs.DrainArea,
             bufs.MfdWeights,

@@ -598,13 +598,13 @@ def test_t15_bridged_lake() -> TestResult:
 
 
 def _t16_errors(patch_dir: Path, out_dir: Path, response_times: float) -> tuple[float, float, float, float, int]:
-    # A two-level cascade. Returns the p95 of |fine border - coarse ground|, the p95 of |fine - coarse| over the whole fine level,
-    # the p95 of the coarse ground's own change under the border, the lowest coarse bedrock under it, and the ledger breaks of the fine level.
+    # A two-level cascade without the sideways bend, which moves the ground of a fine level on purpose. Returns the p95 of
+    # |fine border - coarse ground|, the p95 of |fine - coarse| over the whole fine level, the p95 of the coarse ground's own change under the border, the lowest coarse bedrock under it, and the ledger breaks of the fine level.
     dx, fine_n = 1250.0, 512
     run_patch(
         f"T16 {response_times}",
         ["--cascade-levels=2", "--anchor-block=0", "--steps=200", "--dt-yr=30000", "--base-k=6e-6", f"--fine-response-times={response_times}", "--perturb-m=5", "--start-relief-m=0",
-         "--fine-perturb-m=0", "--layers=uplift,fluvial,diffuse,talus", "--audit"],
+         "--fine-perturb-m=0", "--level-bend=0", "--layers=uplift,fluvial,diffuse,talus", "--audit"],
         patch_dir,
         out_dir,
     )
@@ -891,7 +891,7 @@ def test_t22_closed_basin_sediment() -> TestResult:
 
 def test_t23_river_under_ice() -> TestResult:
     # A high valley with a hollow 300 m deep in it, all above the snowline, so ice covers it. The glacier itself hardly
-    # cuts (strength 0.001). The river cuts the valley, but no lower than the border cell where it leaves. The ice
+    # cuts (strength 0.0001): it may dig below the outlet, and 0.001 dug 2 to 11 m. The river cuts the valley, but no lower than the border cell where it leaves. The ice
     # refilled each cut and kept the surface slope, so the river cut the whole valley 860 m below that cell.
     t0 = time.perf_counter()
     ny, nx, dx = 64, 128, 300.0
@@ -904,7 +904,7 @@ def test_t23_river_under_ice() -> TestResult:
     out_dir = run_patch(
         "T23",
         ["--layers=uplift,fluvial,glacial,lakes", "--steps=100", "--dt-yr=8000", "--base-k=6e-6", "--perturb-m=0",
-         "--glacial-first-level=0", "--glacial-strength=0.001", "--audit"],
+         "--glacial-first-level=0", "--glacial-strength=0.0001", "--audit"],
         patch_dir,
         base / "out",
     )
@@ -1453,7 +1453,7 @@ def test_t35_rivers_leave_the_grid() -> TestResult:
     start_m = 3000.0 - (4.0 * (xx + yy)) + np.minimum(30.0 * np.abs(xx - yy), 400.0)
     patch_dir = sp.write_patch(base / "patch", start_m.astype(np.float32), dx_m=dx)
     flags = ["--layers=fluvial,diffuse,lakes", "--steps=200", "--dt-yr=500", "--perturb-m=0", "--fine-perturb-m=0", "--cascade-levels=2", "--anchor-block=0", "--glacial-strength=0",
-             "--lake-evap-m=0", "--lake-seep-scale=0", f"--fine-response-times={100 * 500 * 7.0e-6}"]
+             "--lake-evap-m=0", "--lake-seep-scale=0", "--base-k=7e-6", f"--fine-response-times={100 * 500 * 7.0e-6}"]
     ruled, mean, edge = [], [], []
 
     for bend in (0, 1):
@@ -1967,6 +1967,30 @@ def test_t45_rivers_cut_their_banks() -> TestResult:
     )
 
 
+def test_t46_thin_soil_does_not_soften_rock() -> TestResult:
+    # Creep leaves a thin soil on the river beds. The river takes the soil fast and the rock below it at the speed of rock, so a few centimetres
+    # of soil may not lower a range much.
+    t0 = time.perf_counter()
+    base = OUT_ROOT / "t46_thin_soil"
+    start_m, uplift, ocean_base = _range_at_the_sea(256)
+    patch_dir = sp.write_patch(base / "patch", start_m, dx_m=1250.0, uplift_m_yr=uplift, ocean_base_m=ocean_base)
+    flags = ["--layers=uplift,fluvial,diffuse,talus,lakes", "--perturb-m=0", "--start-relief-m=0", "--diffusivity=0.3", "--steps=200", "--dt-yr=15000", "--base-k=7e-6"]
+    land = ocean_base < -1.0e20
+    mean, soil = {}, {}
+    for factor in (4, 1):
+        out_dir = run_patch(f"T46 {factor}", [*flags, f"--sediment-k-factor={factor}"], patch_dir, base / f"factor_{factor}")
+        mean[factor] = float(np.load(out_dir / "height_m.npy").astype(np.float64)[land].mean())
+        soil[factor] = float(np.median(np.load(out_dir / "sediment_m.npy")[land]))
+    lower = 1.0 - (mean[4] / mean[1])
+    return TestResult(
+        name="T46 Thin soil, hard rock",
+        passed=0.0 <= lower <= 0.10 and soil[4] <= 1.0,
+        measured=f"mean land {mean[4]:.0f} m, {mean[1]:.0f} m where soil wears like rock ({lower:.1%} lower), median soil {soil[4]:.2f} m",
+        target="0 to 10 % lower, soil <= 1 m",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
 def _fastscape_core(start_m: np.ndarray, uplift: np.ndarray, dx: float, k: float, kd: float, dt_yr: float,
                     steps: int, d8: bool) -> tuple[np.ndarray, np.ndarray]:
     """fastscapelib 0.3.0 run of the core law, set up as e0_reference.py: fixed-value border, MST sink resolver,
@@ -2141,6 +2165,7 @@ def main() -> int:
         test_t43_the_defaults_keep_the_mass,
         test_t44_no_direction_is_special,
         test_t45_rivers_cut_their_banks,
+        test_t46_thin_soil_does_not_soften_rock,
     ]
 
     # Names on the command line select tests: test_erosion_passes.py t21 t22

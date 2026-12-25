@@ -150,7 +150,13 @@ Q = 3e6 m2 passes 66 %.
   at 0.95. Talus stays as the landslide stage for S > S_c. The explicit limit follows the flux Jacobian
   D (1 + r^2) / (1 - r^2)^2 (x200 at r = 0.95), not D / (1 - r^2): the host substep count uses it. T12 tests it
   against the closed-form 1-D profile.
-- **`--sediment-k-factor`** (default 4): K on a sediment-covered bed, times the rock K.
+- **Soil on a river bed (`--sediment-k-factor`, default 4).** Loose sediment wears 4 times as fast as the rock. Soil of thickness s takes the time of
+  s / 4 of rock, and the rest of the step cuts rock at the speed of rock. In the solve a cell cuts to the higher of two heights: the one for soil alone, and the one
+  for rock with the ground lowered by s (1 - 1 / 4) first. Both agree where the cut just reaches the rock. Before 2026-12-25 a metre of soil made the whole cut of the
+  step 4 times as fast, also in the rock below it: creep brings a little soil in every step, so the land stood a third too low in T46, and its height depended on the time step.
+- **A river cuts through its own silt.** In one step a river drops metres of silt, and that dams its valley. Such a hollow is no lake: a lake cell is spared from the cut
+  only where the water is deeper than the silt that fell there in the last step (`SiltDrop`, one float per cell). Without this rule a dam stopped the river for a whole step,
+  and the land stood higher the longer the step was: 20 % between 15 and 5 ky at K 1.4e-5, now 2 %.
 - **No K per level (2026-12-22).** `--level-k-scale` is gone; see "One K for every cell size".
 - **T10 compares the solvers with D8.** fastscapelib cuts with (A w)^m per receiver, we cut with A^m w (the goSPL
   form, kept so that one channel's cut does not depend on how the grid splits its flow). With one receiver they are
@@ -383,9 +389,9 @@ the glacial till. The glacial cut already used `dt`.
 
 ## One K for every cell size (2026-12-22)
 
-K is a property of the rock, so all levels use `--base-k` (default 7e-6, chosen by eye with the rebound on; before it, 4.5e-6). Factors per level hid two faults of the
+K is a property of the rock, so all levels use `--base-k` (default 1.4e-5, see "The dials"). Factors per level hid two faults of the
 law, and they were fitted for one rock and one uplift rate. A wall must wear back by the same distance at every cell size (test
-T25: 1250 against 312 m cells; it was 3.0 and 2.6 times faster on the large ones, now 1.14 and 1.08). The two faults:
+T25: 1250 against 312 m cells; it was 3.0 and 2.6 times faster on the large ones, now 1.26 and 1.26). The two faults:
 
 - Rock that turned into loose sediment (section "Sediment transport S1").
 - **Headwaters inside a cell** (`StreamAreaRoot`, `--headwater-m`, default 156.25). A cut moves up a stream at K sqrt(A), and A is
@@ -393,9 +399,12 @@ T25: 1250 against 312 m cells; it was 3.0 and 2.6 times faster on the large ones
   crossing time, the integral of ds / (K sqrt(A)). A river and a wall differ: on a wall the water runs in lanes that are one cell
   wide at every cell size, so a large cell stands for several small streams side by side. The two cells beside the way of the water
   tell which case it is. A cell no larger than `--headwater-m` uses the plain law.
+  A lane is `--headwater-m` wide at every cell size. Until 2026-12-25 its width followed the distance between streams, up to the size of the cell, so large cells
+  cut 1.4 to 1.5 times faster; the old rule for soil on a river bed hid it. In a hollow no neighbour is lower, and the cell counts as a river. Before, it
+  looked east for its neighbours, and the land depended on its direction (T44).
 
 Steady block uplift, coarse mean against fine mean: 11 to 24 % too high at 1250 m (with the old law 55 to 74 % too low).
-`--fine-response-times` / K is the time span of a fine level, so a higher K shortens it: at 7e-6 the 312 m level covers the last 2.6 My, the 156 m level 1.3 My.
+`--fine-response-times` / K is the time span of a fine level, so a higher K shortens it: at 1.4e-5 the 312 m level covers the last 1.3 My, the 156 m level 0.6 My.
 A lower K also gives a planet with higher mountains (6.2 against 5.1 km for the high ground of the test area), for example one with low gravity.
 
 **Limit: long wear of a high plateau.** T25 wears a wall back by a few km. When a wall wears back by tens of km, the wear still depends on
@@ -600,7 +609,7 @@ The value of a dial is the one on Earth. The planet scales it where a law says h
 
 | Dial | Default | Where the number comes from |
 |---|---|---|
-| `--base-k` | 7e-6 | The author's choice, by eye, with the rebound on. See "One K for every cell size". |
+| `--base-k` | 1.4e-5 | The author's choice of 2026-12-25: it gives the mean heights that she chose by eye with 7e-6, before the faults in the soil and lake rules were repaired. See "One K for every cell size" and "Dials that belong together". |
 | `--rebound` | 1 | Physical. See "Isostatic rebound". |
 | `--rock-contrast`, `--fault-softness` | 1.8, 1 | The author's choice, and our tables. See "Rock layers move with the rock". |
 | `--basement-grade` | 0.5 | The author's choice. See "Basement rock by depth". |
@@ -612,6 +621,18 @@ The value of a dial is the one on Earth. The planet scales it where a law says h
 | `--sea-level-offset-m`, `--sea-swing-m` | 0, 0 | For drowned valleys and ice ages. |
 
 **`--layers`** picks the processes. A test leaves out what it does not look at. The group "For tests" of `--help` has the numbers that a test may set to look at one process alone.
+
+### Dials that belong together
+
+The land does not depend on each number alone, but on a few ratios (measured on 256 x 256 cells, no ice, 2026-12-25).
+
+- **K, uplift, creep, soil rate and time are one clock.** Half of all four rates for twice the time gives the same land (mean height 0.4 % apart). K alone at half gives 91 % more height.
+  So K has no meaning without the uplift rate and the span of the run.
+- **K and the settling of silt G work as K / (1 + G).** A river that drops silt cuts it again. K 1.4e-5 with G 1, K 7e-6 with G 0 and K 2.1e-5 with G 2 stand within 6 % after 3 My and 10 % after
+  24 My. K at twice the value stands 45 % lower.
+- **`--fine-response-times` / K is a time.** A new K also changes how many years a finer level sees. This goes with the shared history.
+- **Silt wears at K x `--sediment-k-factor`.** A new K also empties or fills basins.
+- Tune one dial of a group, and leave the others.
 
 ## Numbers in the code
 

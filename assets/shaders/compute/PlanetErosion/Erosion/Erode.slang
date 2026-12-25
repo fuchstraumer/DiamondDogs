@@ -95,6 +95,7 @@ internal float StreamAreaRoot(uint x, uint y, uint idx, float area)
         }
     }
 
+    // In a hollow no neighbour is lower, so the water has no way to look beside. It gathers there: a river.
     float beside = 0.0;
 
     [unroll]
@@ -102,7 +103,7 @@ internal float StreamAreaRoot(uint x, uint y, uint idx, float area)
     {
         const int2 cell = int2(int(x), int(y)) + k_D8Offset[(way + side) & 7];
 
-        if (cell.x >= 0 && cell.y >= 0 && cell.x < int(Uniforms.Width) && cell.y < int(Uniforms.Height))
+        if (steepest > 0.0 && cell.x >= 0 && cell.y >= 0 && cell.x < int(Uniforms.Width) && cell.y < int(Uniforms.Height))
         {
             beside += 0.5 * min(DrainAreaIn[CellIndex(uint(cell.x), uint(cell.y), Uniforms.Width)] / area, 1.0);
         }
@@ -112,16 +113,18 @@ internal float StreamAreaRoot(uint x, uint y, uint idx, float area)
     // asinh(dx / r) - asinh(headM / r) with r = sqrt(areaIn), written so that areaIn = 0 is allowed
     const float riverGrowth = log((dx + sqrt((dx * dx) + areaIn)) / (headM + sqrt((headM * headM) + areaIn)));
     const float riverTime = riverGrowth + (headM / sqrt(areaIn + (headM * headM)));
-    // Gentle ground needs a larger area to start a stream, so its streams are further apart. ChannelHeadWeight starts one at
-    // ChannelHeadAreaM2 on any slope, which limits the distance.
-    const bool byArea = Uniforms.ChannelHeadAreaM2 > 0.0;
-    const float slopeM = (Uniforms.ChannelHeadCM2 > 0.0 || !byArea) ? (sqrt(max(Uniforms.ChannelHeadCM2, 0.0)) / max(steepest, 1.0e-4)) : dx;
-    const float startM = byArea ? min(slopeM, sqrt(Uniforms.ChannelHeadAreaM2)) : slopeM;
-    const float laneM = clamp(startM, headM, dx);
+    // One width at every cell size. A width that followed the distance between streams made large cells cut faster (T25).
+    const float laneM = headM;
     const float laneIn = areaIn * laneM / dx;
     const float laneStart = sqrt(laneIn + (laneM * headM));
     const float laneTime = (2.0 * (sqrt(laneIn + (laneM * dx)) - laneStart) / laneM) + (headM / laneStart);
     return dx / lerp(riverTime, laneTime, beside);
+}
+
+internal bool IsUnderLake(uint idx)
+{
+    // A hollow no deeper than the silt of one step is a dam that the river dropped itself, and it cuts through.
+    return (LakeStateIn[idx] > 0.5) && (LakeStateIn[idx] < 2.5) && (WaterHIn[idx] > TotalHIn[idx] + SiltDropRW[idx]);
 }
 
 [shader("compute")]
@@ -144,12 +147,14 @@ void ErosionStreamPowerTileCS(uint3 group_id : SV_GroupID, uint3 local_tid : SV_
     float hCur[4];
     float h0[4];
     float rate[4];
+    float soilHead[4];
     uint2 mfd[4];
 
     [unroll]
     for (int r = 0; r < 4; ++r)
     {
         const int gy = yBase + r;
+        soilHead[r] = 0.0;
 
         if (gx < 0 || gy < 0 || gx >= w || gy >= h)
         {
@@ -166,9 +171,7 @@ void ErosionStreamPowerTileCS(uint3 group_id : SV_GroupID, uint3 local_tid : SV_
             hCur[r] = ScalarSrcIn[idx];
 
             // No river current under standing water: a lake cell (host lake state, below its surface) does not incise.
-            const bool underLake = (LakeStateIn[idx] > 0.5) && (LakeStateIn[idx] < 2.5) && (WaterHIn[idx] > TotalHIn[idx]);
-
-            if (fixedCell || underLake)
+            if (fixedCell || IsUnderLake(idx))
             {
                 rate[r] = 0.0;
                 mfd[r] = uint2(0u, 0u);
@@ -177,12 +180,11 @@ void ErosionStreamPowerTileCS(uint3 group_id : SV_GroupID, uint3 local_tid : SV_
             {
                 const float area = max(DrainAreaIn[idx], 0.0);
                 const float kEff = RockPropsIn[idx].x;
-                const float sedFrac = saturate(SedimentSrcIn[idx]);
-                const float kUse = kEff * lerp(1.0, Uniforms.SedimentKFactor, sedFrac);
                 const float channel = ChannelHeadWeight(uint(gx), uint(gy), idx, area);
                 rate[r] = (area > 0.0)
-                    ? (channel * kUse * pow(StreamAreaRoot(uint(gx), uint(gy), idx, area), 2.0 * Uniforms.StreamM) * Uniforms.DtYr * Uniforms.InvDxM * inv255)
+                    ? (channel * kEff * pow(StreamAreaRoot(uint(gx), uint(gy), idx, area), 2.0 * Uniforms.StreamM) * Uniforms.DtYr * Uniforms.InvDxM * inv255)
                     : 0.0;
+                soilHead[r] = max(SedimentSrcIn[idx], 0.0) * (1.0 - (1.0 / Uniforms.SedimentKFactor));
                 mfd[r] = MfdWeightsIn[idx];
             }
         }
@@ -239,8 +241,8 @@ void ErosionStreamPowerTileCS(uint3 group_id : SV_GroupID, uint3 local_tid : SV_
                 const float rtDiag = rt * k_InvSqrt2;
                 const uint lo = mfd[r].x;
                 const uint hi = mfd[r].y;
-                float num = h0[r];
-                float den = 1.0;
+                float num = 0.0;
+                float den = 0.0;
 
                 AccumStreamNbr(hSelf, rg[k],     (lo >>  0u) & 0xFFu, rt,     num, den);
                 AccumStreamNbr(hSelf, rg[k - 1], (lo >>  8u) & 0xFFu, rtDiag, num, den);
@@ -251,7 +253,11 @@ void ErosionStreamPowerTileCS(uint3 group_id : SV_GroupID, uint3 local_tid : SV_
                 AccumStreamNbr(hSelf, c[k + 1],  (hi >> 16u) & 0xFFu, rt,     num, den);
                 AccumStreamNbr(hSelf, rg[k + 1], (hi >> 24u) & 0xFFu, rtDiag, num, den);
 
-                hCur[r] = min(h0[r], num / den);
+                // Soil of thickness s takes the time of s / SedimentKFactor of rock (README, "Soil on a river bed").
+                const float soilFactor = Uniforms.SedimentKFactor;
+                const float cutInSoil = (h0[r] + (soilFactor * num)) / (1.0 + (soilFactor * den));
+                const float cutIntoRock = ((h0[r] - soilHead[r]) + num) / (1.0 + den);
+                hCur[r] = min(h0[r], max(cutInSoil, cutIntoRock));
             }
         }
     }
@@ -574,6 +580,7 @@ void ErosionSedDepositCS(uint3 tid : SV_DispatchThreadID)
     float wear = WearHRW[idx];
     const float ice = IceHIn[idx];
     float residual = 0.0;
+    float dropped = 0.0;
 
     if (!IsOceanCell(OceanBaseIn[idx]) && !IsBorderCell(x, y, Uniforms.Width, Uniforms.Height))
     {
@@ -604,10 +611,12 @@ void ErosionSedDepositCS(uint3 tid : SV_DispatchThreadID)
         wear -= refill;
         sed += deposit - refill;
         LakeSedRW[idx] += basin * Uniforms.DtYr / Uniforms.CellAreaM2;
+        dropped = max(deposit, 0.0);
         residual = abs(SedFluxIn[idx] - outflow);
     }
 
     TransportDistRW[idx] = residual;
+    SiltDropRW[idx] = dropped;
 
     BedrockDstRW[idx] = bed;
     SedimentDstRW[idx] = sed;
