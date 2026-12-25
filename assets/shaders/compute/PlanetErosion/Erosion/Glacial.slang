@@ -21,7 +21,7 @@ internal float IceMassBalanceMYr(uint idx, float surface_m)
         return max(b, -Uniforms.IceMaxAblationMYr);
     }
 
-    const float precip = clamp(PrecipIn[idx] * Uniforms.PrecipScale, 0.2, 2.0);
+    const float precip = clamp(PrecipIn[idx], 0.2, 2.0);
     return min(b, Uniforms.IceMaxAccumulationMYr) * precip;
 }
 
@@ -192,9 +192,8 @@ void ErosionGlacialCS(uint3 tid : SV_DispatchThreadID)
             targetIce = min(targetIce, Uniforms.IceStressCapM / bedDropSlope);
             // Ice fills closed basins of the filled surface. A trough the ice deepens keeps its ice surface high, so the
             // ice does not follow the bed down below the snowline and melt out into a lake.
-            // The filled surface has the ice on it, so with it thick ice holds itself up and never gets thinner.
-            const float hollowSurface = (Uniforms.IceGroundHollows > 0.0) ? BareWaterIn[idx] : WaterHIn[idx];
-            targetIce = max(targetIce, min(hollowSurface - hBed, Uniforms.IceMaxM));
+            // The surface must not have the ice on it: thick ice would hold itself up and never get thinner.
+            targetIce = max(targetIce, min(BareWaterIn[idx] - hBed, Uniforms.IceMaxM));
         }
 
         // Half way per pass: a full snap oscillates, because the slope depends on the ice of the last pass. Then half way
@@ -234,14 +233,6 @@ void ErosionGlacialCS(uint3 tid : SV_DispatchThreadID)
 
         // Terminus till deposition is omitted until S5 feeds glacial abrasion into carried sediment flux Qs,
         // so glacial erosion never creates sediment mass out of nothing.
-
-        if (Uniforms.MaxDevM > 0.0)
-        {
-            const float minH = CoarseRefHIn[idx] - Uniforms.MaxDevM;
-            const float maxH = CoarseRefHIn[idx] + Uniforms.MaxDevM;
-            const float clampedH = clamp(hBed + dhBed, minH, maxH);
-            dhBed = clampedH - hBed;
-        }
 
         if (dhBed >= 0.0)
         {

@@ -18,7 +18,6 @@ struct ErosionUniforms
 
     float BaseK;
     float StreamM;
-    float StreamN;
     float BaseDiffusivity;
 
     float DefaultTalusTan;
@@ -29,7 +28,6 @@ struct ErosionUniforms
     float FillEpsM;
     float SeaLevelOffsetM;
     float UpliftScale;
-    float PrecipScale;
 
     float OriginXM;
     float OriginYM;
@@ -39,7 +37,6 @@ struct ErosionUniforms
     float MfdExponent;
     uint StreamLdsIters;
     float DiffuseDtYr;
-    float MaxDevM;
 
     float CoastalStrength;
     float WindX;
@@ -59,7 +56,6 @@ struct ErosionUniforms
     float FrostKBoost;
     float FrostDiffBoost;
     float FrostTalusCut;
-    float LakeTrap;
 
     float IceBalanceGradient;
     float IceMaxAccumulationMYr;
@@ -89,8 +85,7 @@ struct ErosionUniforms
     float SoilRateMYr;
     // 0 = cracks change nothing
     float Cracks;
-    // 1 = only hollows of the ground hold ice, 0 = hollows of the ice surface too
-    float IceGroundHollows;
+    float Pad0;
     // the same four numbers for basin fill; 0 = the patch does not say what its cover is made of
     float4 FillRock;
 };
@@ -183,9 +178,6 @@ StructuredBuffer<float2> EdgeInflowIn;
 // Ice (m3/yr) that enters across the patch border, in the cells one in from it.
 [ls_resource_tags("SameAs:IceInflow")]
 StructuredBuffer<float> IceInflowIn;
-
-[ls_resource_tags("SameAs:CoarseRefH")]
-StructuredBuffer<float> CoarseRefHIn;
 
 // ==== [state] Persistent LD5 terrain state ====
 [ls_resource_tags("SameAs:BedrockH")]

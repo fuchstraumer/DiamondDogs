@@ -164,7 +164,7 @@ Eq. 11  Dshill = (QsHill / w) / L
 
 Flag a coarse cell when the slope is steep **and** one of these is true: a hard layer lies over a soft layer;
 an agent cuts the toe (waves, a waterfall lip, an outer bend); soluble rock has surplus water and relief above base level.
-Paris 2019 places carve shapes on steep, weak samples. That is a shape rule, not a physics test.
+Paris 2019 has such a test (c.6): weak rock times the stress of an agent. An earlier version of this line said "steep, weak samples"; that is their public code, not the paper.
 
 ---
 
@@ -275,10 +275,24 @@ Paris 2019 places carve shapes on steep, weak samples. That is a shape rule, not
 - Cost: 6.0 ms per step at 2048^2 on an RTX 3070. 84 bytes per column, 673 bytes per cell at `Nz` = 8 (p.6-7).
 - **Not conservative as written:** water and sand are clamped, the border is a sink, floats are 32-bit.
   Sand turns into bedrock (petrification and merge). The paper claims no mass balance.
+- **Read in full by Opus, 2026-12-25.** Title: "3D Real-Time Hydraulic Erosion Simulation using Multi-Layered Heightmaps". Used in no code. The brief had the equations and not the point:
+  - **Undercutting:** water beside a rock column damages it at the water's height. When the damage passes a limit, the column splits there, and the gap is open. This makes overhangs from plain blocks.
+  - **Support check:** support spreads from the ground through touching rock. Rock with none left falls and becomes sand. Paris 2019 has nothing like it.
+  - **Its time is not ours:** steps of 50 ms, water that really flows, scenes of 256 m. Take the split and the support check, and drive the damage with our own wave and river wear per year.
+  - Caves need a guide shaft. Walls are blocks: they need a smooth surface for drawing. The code is public, says the paper (reference NG24); its licence is not checked.
+  - **Proposal, not decided:** layered columns as the first storage, before voxel bricks. One layer is our 2D cell, so the border is simple, and whole-number lengths keep the volume exact.
 
 ### c.6 Shape generators (no physics, no volume)
 
-- Paris2019: implicit primitives carved into a heightfield. Placement by grammar, stratification and invasion percolation.
+- **Paris2019, read in full by Opus on 2026-12-25** (before that only the abstract and the authors' recoded program). The converted text drops symbols: use the PDF for equations.
+  - Two trees: `G` gives the rock's resistance (0 to 1) at every 3D point, `T` gives the ground as a field. The heightfield is one primitive in `T`; everything 3D is added or carved.
+  - **Erosion** `E = s (1 - g)(1 - a) + a s`: `g` = resistance, `s` = stress of the agent, `a` = what is left for the hardest rock. No stress, no erosion. Poisson samples, one negative sphere each, energy by `E`.
+  - **Agents:** sea = distance from the sea level x how open the place is (accessibility, Miller 1994); river = root of the area x slope, spread to the banks. So the undercutting agent IS in the paper.
+  - **Erosion node:** `field - mask (1 - g)`. Ledges and overhangs of layers over a whole cliff with no primitives at all.
+  - **Karst:** invasion percolation from the sinks of the drainage, always into the softest rock, only downward.
+  - **Hoodoos:** the grammar makes only their shape. Their places come from drainage area, slope and a mask.
+  - 3D covers 1 % (sea) and 2 % (karst) of large scenes, 20 % (canyon); 3 to 10 MB; 5 to 7 s to make, 13 to 33 s to mesh, on a CPU.
+  - Not in it: volume, time, what falls, whether a rock can stand.
 - Paris2021: cave skeleton by anisotropic shortest path (A*) with costs for faults, inception horizons, fractures and permeability.
   Conduits are a signed distance construction tree. It does not model dissolution.
 
@@ -403,4 +417,20 @@ The Campforts text on p.3872 writes the Himalaya cohesion range as "12-20 Pa". T
 | Published "needs 3D" test | no source found (note) | our design (b.3) |
 | Joint spacing as a regional field | no source found (note) | our design |
 
-Paris 2019 code facts in the note are not checked again in this brief.
+Paris 2019: c.6 is from the paper. The code facts in the note describe a recode, which leaves out the agents.
+
+## i. Later work on Paris 2019 and 2021 (search by a Sonnet agent, 2026-12-25; abstracts only unless it says more)
+
+- **Caves (Paris 2021, read in full by Opus). For later.** Sinks and springs are the ends. The cheapest path between them follows bedding planes, cracks and leaky rock; above the water table it goes down, below it runs level. Tunnels are distance fields, 0.5 to 4 m in radius.
+  It needs from us: sinks, springs, a water table per level of the sea or river, crack directions, limestone layers. We have the sinks and the layers. Its tunnel sizes are random, because field data show no rule. Code: github.com/aparis69/Karst-Synthesis.
+- **Hartley 2024, read in full by Opus, 2026-12-25.** One erosion for every kind of ground. Independent particles hit the ground, take rock, carry it and drop it. Only the last step knows how the ground is stored.
+  - What moves the particles (waves, wind, water) is a velocity field from outside, kept apart from the rock. Their sea particles give undercut cliffs, like Paris 2019 but with a direction and strength of the waves, and the debris lands somewhere.
+  - **Volume:** kept, if a particle is followed until it settles. In the voxels each hit is scaled to its exact amount. On heightfields the formula is exact only in theory, not per cell `[mine]`. Karst runs lose rock on purpose.
+  - Missing: real time and size (all dimensionless), several rocks, falling overhangs (its particles can also drop rock at a ceiling). The water does not follow the new ground. CPU only, 100 x 100 to 500 x 500 x 50 cells, up to 20 s.
+  - **For us `[mine]`:** give each particle whole-number units of rock. Then the volume is exact, and sums on the GPU do not depend on the order. Send particles until each column has lost what the 2D solver says. Do not use it for rivers: ours know their drainage area.
+- **Paris 2020 (rock blocks), read in full by Opus, 2026-12-25.** A cube of 20 m is cut by flat cracks into convex blocks, once, and repeats over steep ground, by slope and rock. Tabular, cube-like, slanted and irregular blocks; basalt columns are not done.
+  - Look only: it adds blocks to a wall and removes nothing. Under 1 MB per scene, 7 to 25 s per cube, visible repeats on flat walls.
+  - **For us `[mine]`:** crack spacing from `log_joints_per_m`, bedding from `ddStrata`, so the user picks nothing. Massive rock gets no blocks. It belongs to drawing, after the shape is done.
+- **In our library already:** Yang 2025, Arenite (loaded rock resists: arches and hoodoos that stand for a reason; under 5 minutes per rock, so for hero rocks only); Nilles 2024 (layered columns).
+- **For karst later:** KarstNSim 2024 (doi 10.1016/j.jhydrol.2024.130878), its version 2.0 of 2026, pyKasso 2025.
+- No abstract holds the 3D shape to the volume of a 2D solver. That part stays ours.

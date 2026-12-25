@@ -860,7 +860,6 @@ namespace planet::erosion
         graph.Import(loom::BufferImportDeclaration{ .Key = Keys::OceanBase, .ByteSize = cellF1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = Keys::EdgeInflow, .ByteSize = cellU2Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = Keys::IceInflow, .ByteSize = cellF1Bytes });
-        graph.Import(loom::BufferImportDeclaration{ .Key = Keys::CoarseRefH, .ByteSize = cellF1Bytes });
 
         graph.Import(loom::BufferImportDeclaration{ .Key = Keys::BedrockH, .ByteSize = cellF1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = Keys::SedimentH, .ByteSize = cellF1Bytes });

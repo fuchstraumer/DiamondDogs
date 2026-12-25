@@ -323,12 +323,7 @@ void ErosionStreamPowerApplyCS(uint3 tid : SV_DispatchThreadID)
 
         if (hTot > landFloor)
         {
-            float targetH = max(landFloor, ScalarSrcIn[idx]);
-
-            if (Uniforms.MaxDevM > 0.0)
-            {
-                targetH = max(targetH, CoarseRefHIn[idx] - Uniforms.MaxDevM);
-            }
+            const float targetH = max(landFloor, ScalarSrcIn[idx]);
 
             // Fluvial incision stays active under ice, so glaciers do not shield the bed on thin upland ice.
             // Clamp against ground height (bed + sed) so ice thickness never pushes fluvial cuts below sea level.
@@ -440,30 +435,15 @@ internal float SoilFluxM(float wanted_m, float step_m, float along_m, uint idx, 
 }
 
 // Books a rise into sediment. A loss takes the sediment first, then rock.
-internal void ApplyCreep(float dh, uint idx, uint substep, float hC, inout float bed, inout float sed, inout float wear)
+internal void ApplyCreep(float dh, uint idx, uint substep, inout float bed, inout float sed, inout float wear)
 {
     if (dh >= 0.0)
     {
-        float addSed = dh;
-
-        if (Uniforms.MaxDevM > 0.0)
-        {
-            const float maxH = CoarseRefHIn[idx] + Uniforms.MaxDevM;
-            addSed = max(0.0, min(addSed, maxH - hC));
-        }
-
-        sed = AddUnbiased(sed, addSed, idx, bed, substep);
+        sed = AddUnbiased(sed, dh, idx, bed, substep);
     }
     else
     {
-        float loss = -dh;
-
-        if (Uniforms.MaxDevM > 0.0)
-        {
-            const float minH = max(0.5 + CurrentSeaLevelM(), CoarseRefHIn[idx] - Uniforms.MaxDevM);
-            loss = max(0.0, min(loss, hC - minH));
-        }
-
+        const float loss = -dh;
         const float sedLoss = min(sed, loss);
         const float sedBefore = sed;
         sed = (sedLoss >= sed) ? 0.0 : AddUnbiased(sed, -sedLoss, idx, bed, substep);
@@ -556,12 +536,12 @@ void ErosionDiffuseCS(uint3 tid : SV_DispatchThreadID, uniform uint substep)
             const float alongU = 0.25 * ((hRTu - hLTu) + (hUR - hUL));
             const float dh = SoilFluxM(cL * (hL - hC), hL - hC, alongL, idx, idxL) + SoilFluxM(cR * (hR - hC), hR - hC, alongR, idx, idxR)
                 + SoilFluxM(cD * (hD - hC), hD - hC, alongD, idx, idxD) + SoilFluxM(cU * (hU - hC), hU - hC, alongU, idx, idxU);
-            ApplyCreep(dh, idx, substep, hC, bed, sed, wear);
+            ApplyCreep(dh, idx, substep, bed, sed, wear);
         }
         else
         {
             const float dh = (cL * (hL - hC)) + (cR * (hR - hC)) + (cD * (hD - hC)) + (cU * (hU - hC));
-            ApplyCreep(dh, idx, substep, hC, bed, sed, wear);
+            ApplyCreep(dh, idx, substep, bed, sed, wear);
         }
     }
 

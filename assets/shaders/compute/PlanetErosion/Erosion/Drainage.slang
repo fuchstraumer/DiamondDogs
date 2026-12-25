@@ -458,7 +458,7 @@ internal float SedOutflowM3Yr(uint idx, float total_supply, float ground_h)
     // on along the host route. A sink that kept all it got put a whole river's sediment into one cell.
     const float lakeState = LakeStateIn[idx];
 
-    if ((Uniforms.LakeTrap > 0.5) && (lakeState > 0.5) && (depth > 0.0))
+    if ((lakeState > 0.5) && (depth > 0.0))
     {
         return max(supply - (depth * Uniforms.CellAreaM2 / Uniforms.DtYr), 0.0);
     }
@@ -486,7 +486,7 @@ internal float AreaLocalSource(uint idx, uint mode)
         return SedSourceM3Yr(idx);
     }
 
-    return (Uniforms.CellAreaM2 * PrecipIn[idx] * Uniforms.PrecipScale) + max(EdgeInflowIn[idx].x, 0.0);
+    return (Uniforms.CellAreaM2 * PrecipIn[idx]) + max(EdgeInflowIn[idx].x, 0.0);
 }
 
 // Ice flux clamps at zero: the glacier ends where the flux from above has all melted.

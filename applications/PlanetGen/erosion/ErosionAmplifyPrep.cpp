@@ -67,7 +67,7 @@ namespace planet::erosion
 
         out_uniforms = AmpUniformsHost
         {
-            .Seed = static_cast<uint32_t>(options.AmpSeed),
+            .Seed = options.PlanetSeed,
             .BlurRadiusPx = static_cast<uint32_t>(std::clamp(static_cast<int32_t>(std::ceil(2.5 * blurSigmaPx)), 1, 32)),
             .BlurSigmaPx = static_cast<float>(blurSigmaPx),
             .FoldShare = static_cast<float>(options.FoldGrowth),

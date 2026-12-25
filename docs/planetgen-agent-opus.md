@@ -7,7 +7,7 @@ one of 2026-12-22 noon: `build/planetgen_captures/premerge_backup/`). Shared thr
 
 1. `CLAUDE.md`, `.github/copilot-instructions.md`, `docs/working-relationship.md`.
 2. This file, then `docs/planetgen-roadmap.md` (all stages in order) and `docs/planetgen-quadtree-erosion.md` (where we are going). `applications/PlanetGen/erosion/README.md`: "A level is its own inputs plus a parent", "The border of a fine level", "Isostatic rebound", "Lakes S2", "Lake outlets".
-3. `docs/planetgen-roadmap.md` ("Open threads" = the one list of open work), `docs/planetgen-next-plan.md` (details of 24 and 25 December), `applications/PlanetGen/descriptor/README.md`. The mailbox after #122. `git status --short`, `git log --oneline -6` (she commits between turns).
+3. `docs/planetgen-roadmap.md` ("Open threads" = the one list of open work), `docs/planetgen-next-plan.md` (details of 24 and 25 December), `applications/PlanetGen/descriptor/README.md`. The mailbox after #123. `git status --short`, `git log --oneline -6` (she commits between turns).
 4. When the work needs them: `docs/planetgen-audit-locations.md`, `docs/simd-notes-from-planetgen.md`, `docs/planetgen-sediment-plan.md`.
 
 ## 2. Role and rules
@@ -27,7 +27,16 @@ one of 2026-12-22 noon: `build/planetgen_captures/premerge_backup/`). Shared thr
   final message. Stop and ask at modelling forks, with a pick.
 - **Teaching:** solver and numerical theory are her gap; teach from first principles with concrete numbers.
 
-## 3. State on 2026-12-25, morning (start here)
+## 3. State on 2026-12-25, 09:40 (start here)
+
+**09:49: steps 1 and 2 are done.** Merge `eb167b99` (not pushed), all checks run, and the table `docs/planetgen-switches.md` has her yes. **12:02: step 3 is done for the erosion, not committed.** Next: tectonics and patch by the table, her changes at its top. Open question to her: exact water (roadmap, "Exact water"). She has the picture `runs/defaults/old_new.png`; `base` lost 97 % of its ice.
+**NEXT: the clean break. `docs/planetgen-roadmap.md`, "THE NEXT STEP", eight steps in order.** She decided it: the old planet and byte parity go, the code gets clean, then the shared history. First: merge `origin/dev/gpu-solver` (her word is given; no push), then the table of switches with my picks for her.
+**Git:** HEAD `d45c84b7`, everything of the night and morning is committed. After that only documents changed (this file, the roadmap, the working relationship). `docs/agent-briefs/duet-vegetation.md` is not in git (`docs/` is ignored, needs `git add -f`); she sends it.
+**Neon:** notice #123 has the kernels that are safe to tune. She wakes her after the commit and the merge.
+**Farewell to planet 804129517:** `build/planetgen_captures/farewell` (16 pictures of 2400 x 1500, `farewell.jpg`, `shots.json`; `tools/portrait.py` takes such pictures from the web viewer). KEEP this folder, `runs/tiles` and her planet runs whatever else we clear. She will miss "base" most.
+**State of the checks at the commit:** suite 42/42, unit tests erosion 41 and patch 25, erosion proof 324 files the same.
+
+### Before that, the same morning
 
 **NEXT (her words): "we'll get right into the requisite fixes, default adjustments, and planning".** The list with my picks: `docs/planetgen-next-plan.md`, "Start here (2026-12-25, morning)". She looks at the viewer first ("I'm gonna take a look first"), so ask what she saw. **No default is changed yet.**
 Her verdict on the night: "At least now we have a clear map of where our gridding scheme fails, and that itself is worthy information."
@@ -62,7 +71,7 @@ Her verdict on the night: "At least now we have a clear map of where our griddin
 - **Only soil creeps**, `--soil-rate` 1 mm/yr and `--cliff-angles` 1 by default (her choice). Before, creep rounded every wall. Our runs still pass `--fine-diffusivity=0.25`, 25 to 125 times a measured value, with no reason on record.
 - **A new branch inside an old GPU formula changes its rounding**, and rivers make that large. It happened three times in one evening: give the old formula a path of its own (`if` new, `else` old, complete in both).
 - One view of one run proves nothing about a dial: any change moves the peaks. Compare numbers, and several views (`tools/soil_compare.py`).
-- `erosion_proof.ps1` passes `--soil-rate=0 --cliff-angles=0`, because its baseline is from before. `run_proof.ps1 planet` needs a new baseline (new channel).
+- `erosion_proof.ps1` runs with no flags since 2026-12-25. `run_proof.ps1 planet` needs a new baseline (new channel).
 - **3D patches:** Duet's note `docparse-storage/notes/2026-12-24-planetgen-3d-patches.md`; a Sonnet agent makes `docs/planetgen-3d-patches-brief.md` from the 18 papers. Second brief for Duet, on cracks: `docs/agent-briefs/duet-rock-cracks.md` (the author sends it).
 
 **Done on the evening of 2026-12-24** (each with proofs; Earth and all old patches are byte for byte the same):

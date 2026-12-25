@@ -223,7 +223,6 @@ namespace
                 .UpliftScale = 0.9f,
                 .DtYr = 15000.0f,
                 .CellAreaM2 = 1562500.0f,
-                .PrecipScale = 1.1f,
                 .BorderWallM = 1.0e5f,
             };
             std::vector<float> ground(count, 0.0f);
@@ -248,7 +247,7 @@ namespace
                 const float wanted = (!ocean && (edge[i] < 0.0f)) ? in.BorderWallM : shore;
                 ASSERT_EQ(ground[i], wanted) << "seed " << seed << " cell " << i;
                 ASSERT_EQ(isSeed[i], (border || ocean) ? 1u : 0u) << "seed " << seed << " cell " << i;
-                ASSERT_EQ(source[i], std::fma(in.CellAreaM2 * precip[i], in.PrecipScale, std::max(edge[i], 0.0f))) << "cell " << i;
+                ASSERT_EQ(source[i], (in.CellAreaM2 * precip[i]) + std::max(edge[i], 0.0f)) << "cell " << i;
             }
         }
     }

@@ -9,7 +9,6 @@
 namespace planet::erosion
 {
     [[nodiscard]] bool LoadPatchDirectory(const std::filesystem::path& patch_dir,
-                                          const std::optional<std::filesystem::path>& strata_path,
                                           PatchData& out_patch);
 
     // Scales the strength of every rock and the softness of the faults (README, "Rock of a terrane").

@@ -194,15 +194,6 @@ void ErosionCoastalCS(uint3 tid : SV_DispatchThreadID)
 
         float totalDelta = dhWave + dhBeach;
 
-        if (Uniforms.MaxDevM > 0.0)
-        {
-            const float curH = bed + sed + ice;
-            const float minH = CoarseRefHIn[idx] - Uniforms.MaxDevM;
-            const float maxH = CoarseRefHIn[idx] + Uniforms.MaxDevM;
-            const float clampedH = clamp(curH + totalDelta, minH, maxH);
-            totalDelta = clampedH - curH;
-        }
-
         if (totalDelta >= 0.0)
         {
             sed += totalDelta;

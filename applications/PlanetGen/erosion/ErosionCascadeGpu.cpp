@@ -276,12 +276,10 @@ namespace planet::erosion
     bool UpsampleCascadeLevel(HeadlessBoot& boot,
                               const PatchData& coarse_patch,
                               const LevelStart& coarse_start,
-                              int32_t level,
                               int32_t zoom,
                               int32_t fine_size,
                               double roi_x,
                               double roi_y,
-                              double fine_u_octave,
                               double level_bend,
                               PatchData& out_fine)
     {
@@ -370,11 +368,9 @@ namespace planet::erosion
         fine.Eruptions = coarse_patch.Eruptions;
         fine.StartH.resize(fineCount, 0.0f);
         fine.InitialSediment.resize(fineCount, 0.0f);
-        fine.CoarseRefH.resize(fineCount, 0.0f);
         fine.SeafloorH.resize(fineCount, 0.0f);
         fine.OceanBase.resize(fineCount, k_LandSentinel);
         fine.EdgeInflow.resize(fineCount, 0.0f);
-        fine.OctaveWave.resize(fineCount, 0.0f);
         fine.FoldStrikeEast.resize(fineCount, 1.0f);
         fine.FoldStrikeNorth.resize(fineCount, 0.0f);
 
@@ -472,28 +468,15 @@ namespace planet::erosion
                                     kind);
         }
 
-        const double fineScale = std::pow(2.0, level);
         const math::FloatVector8 zero = math::FloatVector8::Zero();
         const math::FloatVector8 one = math::FloatVector8::Replicate(1.0f);
         const math::FloatVector8 minusOne = math::FloatVector8::Replicate(-1.0f);
         const math::FloatVector8 minNorm = math::FloatVector8::Replicate(1.0e-6f);
         const math::FloatVector8 minLand = math::FloatVector8::Replicate(k_MinLandGroundM);
         const math::FloatVector8 landSentinel = math::FloatVector8::Replicate(k_LandSentinel);
-        const math::DoubleVector laneColumns{ 0.0, 1.0, 2.0, 3.0 };
-        const math::DoubleVector originX = math::DoubleVector::Replicate(fine.OriginXM);
-        const math::DoubleVector fineDx = math::DoubleVector::Replicate(fine.DxM);
-        const math::DoubleVector metresPerKm = math::DoubleVector::Replicate(1000.0);
-        const math::DoubleVector octaveScale = math::DoubleVector::Replicate(fineScale);
-        const math::DoubleVector turn = math::DoubleVector::Replicate(2.0 * std::numbers::pi);
-        const math::DoubleVector upliftScale = math::DoubleVector::Replicate(fine_u_octave * 1.0e-3);
-        const math::Int32x8 laneNumbers{ { 0, 1, 2, 3, 4, 5, 6, 7 } };
-        const math::IntVector8 lanes = math::IntVector8::Load(laneNumbers);
 
         for (int32_t fy = 0; fy < fine_size; ++fy)
         {
-            const math::DoubleVector yM =
-                math::DoubleVector::Replicate(fine.OriginYM + (static_cast<double>(fy) * fine.DxM));
-
             // the last group of a row can overlap the one before it
             for (int32_t step = 0; step < fine_size; step += 8)
             {
@@ -512,56 +495,6 @@ namespace planet::erosion
                     .Store(fine.FoldStrikeEast.data() + idx);
                 math::Select(hasStrike, zero, math::FloatVector8::Load(strikeNFine.data() + idx) / norm)
                     .Store(fine.FoldStrikeNorth.data() + idx);
-                math::Float32x8 waves;
-
-                for (int32_t half = 0; half < 8; half += 4)
-                {
-                    const size_t first = idx + static_cast<size_t>(half);
-                    const math::DoubleVector column =
-                        math::DoubleVector::Replicate(static_cast<double>(fx + half)) + laneColumns;
-                    const math::DoubleVector xM = column.MultiplyAdd(fineDx, originX);
-                    const math::DoubleVector east =
-                        math::DoubleVector::LoadFloat(fine.FoldStrikeEast.data() + first);
-                    const math::DoubleVector north =
-                        math::DoubleVector::LoadFloat(fine.FoldStrikeNorth.data() + first);
-                    // y points south
-                    const math::DoubleVector acrossM = xM.MultiplyAdd(north, yM * east);
-                    const math::DoubleVector wavelengthKm =
-                        math::DoubleVector::LoadFloat(fine.FoldWavelengthKm.data() + first);
-                    const math::DoubleVector wavelengthM = wavelengthKm * metresPerKm / octaveScale;
-                    math::Double4 phases;
-                    (turn * acrossM / wavelengthM).Store(phases);
-
-                    for (size_t lane = 0u; lane < 4u; ++lane)
-                    {
-                        phases[lane] = std::cos(phases[lane]);
-                    }
-
-                    math::DoubleVector::Load(phases).StoreFloat(&waves[static_cast<size_t>(half)]);
-                }
-
-                const math::FloatVector8 octaveWave =
-                    math::FloatVector8::Load(fine.BandStrength.data() + idx) *
-                    math::FloatVector8::Load(waves);
-                octaveWave.Store(fine.OctaveWave.data() + idx);
-
-                if (fine_u_octave > 0.0)
-                {
-                    math::Float32x8 added;
-
-                    for (size_t half = 0u; half < 8u; half += 4u)
-                    {
-                        (upliftScale * math::DoubleVector::LoadFloat(fine.OctaveWave.data() + idx + half))
-                            .StoreFloat(&added[half]);
-                    }
-
-                    // a lane that the group before did already must not add again
-                    const math::VectorMask8 isNew =
-                        lanes.CompareGreater(math::IntVector8::Replicate(step - fx - 1));
-                    const math::FloatVector8 uplift = math::FloatVector8::Load(fine.UpliftRate.data() + idx);
-                    math::Select(isNew, uplift, uplift + math::FloatVector8::Load(added))
-                        .Store(fine.UpliftRate.data() + idx);
-                }
 
                 const math::VectorMask8 isOcean =
                     math::FloatVector8::Load(sdfFine.data() + idx).CompareLess(zero);
@@ -576,7 +509,6 @@ namespace planet::erosion
                 math::Select(isOcean, sediment, zero).Store(fine.InitialSediment.data() + idx);
                 math::Select(isOcean, math::FloatVector8::Load(fine.InitialIce.data() + idx), zero)
                     .Store(fine.InitialIce.data() + idx);
-                math::Select(isOcean, landM + sediment, floorM).Store(fine.CoarseRefH.data() + idx);
                 math::Select(isOcean, zero, floorM).Store(fine.SeafloorH.data() + idx);
             }
         }
@@ -612,10 +544,7 @@ namespace planet::erosion
             io_node.Precip = io_node.RainFrames.front();
         }
 
-        if (link.EdgeFollow)
-        {
-            BuildEdgeHistory(parent, parent_state, link.SpanYr, io_node);
-        }
+        BuildEdgeHistory(parent, parent_state, link.SpanYr, io_node);
 
         return true;
     }

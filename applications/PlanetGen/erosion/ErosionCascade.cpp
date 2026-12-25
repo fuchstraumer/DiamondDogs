@@ -22,8 +22,7 @@ namespace
                      const float* ocean_base,
                      float* seafloor,
                      float* start,
-                     float* sediment,
-                     float* reference);
+                     float* sediment);
 }
 
 namespace planet::erosion
@@ -49,22 +48,20 @@ namespace planet::erosion
                             patch.OceanBase.data() + i,
                             patch.SeafloorH.data() + i,
                             patch.StartH.data() + i,
-                            patch.InitialSediment.data() + i,
-                            patch.CoarseRefH.data() + i);
+                            patch.InitialSediment.data() + i);
             }
 
             // the last cells go through copies of eight
             if (const size_t rest = count - wideCount; rest > 0u)
             {
-                std::array<math::Float32x8, 6> tail{};
-                const std::array<float*, 6> fields
+                std::array<math::Float32x8, 5> tail{};
+                const std::array<float*, 5> fields
                 {
                     nullptr,
                     patch.OceanBase.data(),
                     patch.SeafloorH.data(),
                     patch.StartH.data(),
                     patch.InitialSediment.data(),
-                    patch.CoarseRefH.data(),
                 };
                 std::copy_n(sdf.data() + wideCount, rest, &tail[0][0]);
 
@@ -79,8 +76,7 @@ namespace planet::erosion
                             &tail[1][0],
                             &tail[2][0],
                             &tail[3][0],
-                            &tail[4][0],
-                            &tail[5][0]);
+                            &tail[4][0]);
 
                 for (size_t field = 2u; field < fields.size(); ++field)
                 {
@@ -124,8 +120,7 @@ namespace
                      const float* ocean_base,
                      float* seafloor,
                      float* start,
-                     float* sediment,
-                     float* reference)
+                     float* sediment)
     {
         const math::FloatVector8 zero = math::FloatVector8::Zero();
         const math::FloatVector8 one = math::FloatVector8::Replicate(1.0f);
@@ -158,7 +153,6 @@ namespace
         math::Select(isOcean, seafloorM, floorM).Store(seafloor);
         math::Select(isOcean, math::FloatVector8::Load(start), floorM).Store(start);
         math::Select(isOcean, math::FloatVector8::Load(sediment), zero).Store(sediment);
-        math::Select(isOcean, math::FloatVector8::Load(reference), floorM).Store(reference);
     }
 
     // Exact O(N) 1D squared Euclidean distance transform (Felzenszwalb & Huttenlocher 2012), in double: f + q^2 stays

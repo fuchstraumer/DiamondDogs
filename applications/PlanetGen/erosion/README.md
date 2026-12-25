@@ -58,7 +58,7 @@ move the shore, and sediment could not settle offshore.
     diffusion, so uplift wins until slopes reach the talus angle. A hillslope law that carries U off resolved
     hillslopes is the missing physics.
   - **Diffusivity.** `D (dx / dx0)^2` still smoothed across about 2 cells at every level. Fine levels now use
-    `--fine-diffusivity` (default 0.002 m2/yr), a hillslope value; the level-0 `--diffusivity` stands in for relief that
+    `FineDiffusivity` (0.01 m2/yr), a hillslope value; the level-0 `--diffusivity` stands in for relief that
     1 km cells do not resolve. Its default is now 0.3 m2/yr: 3 held the level-0 slope p50 at 4.8 degrees (now 12).
   - **Upsample.** The plain cubic B-spline approximates and took about 25 % of the relief in the band of 2 to 4 coarse
     cells. Bedrock now uses Catmull-Rom (interpolating); the other fields keep the B-spline, which cannot overshoot.
@@ -69,8 +69,7 @@ move the shore, and sediment could not settle offshore.
     (glaciers off): gentle uplands stay smooth hillslope, steep flanks keep dense gullies, L2 slope p50 34 -> 25
     degrees. On slopes steeper than about 0.5 one cell already passes C, so the comb on steep flanks stays.
   Result on the mountain ROI, glaciers off: L2 slope p50/p90 32/50 degrees, 5.8x the 250-500 m relief. Cost: the fine
-  levels now erode more in total than level 0, so the land drops (L2 median 2.7 km -> 2.1 km). `--max-dev-m=300` holds
-  it but takes most of the new relief. Known artifacts: straight 45-degree ridgelines and valleys from D8 and MFD
+  levels now erode more in total than level 0, so the land drops (L2 median 2.7 km -> 2.1 km). Known artifacts: straight 45-degree ridgelines and valleys from D8 and MFD
   routing, and planar facets at the talus angle.
 - **Talus moves bedrock by the bedrock step only (fixed 2026-12-20).** It used the total height, so a steep sediment
   pile detached the bedrock under it each step. The bed sank up to 12 km below the pile, and sediment reached 13 km.
@@ -80,7 +79,7 @@ move the shore, and sediment could not settle offshore.
   -0.01 % over 500 steps (some flux leaves into ocean cells).
 - **Strata talus and scree pull toward `--talus-deg` and `--scree-deg` (fixed 2026-12-20)**, not toward fixed 40 and 35
   degrees, so the flags work with strata on. Found by the 2026-12-20 erosion-variation note.
-- `--stream-n` accepts only 1: the implicit stream solve is linear in the slope.
+- The implicit stream solve is linear in the slope, so the river law has no slope exponent.
 - **Fine start noise** (`--fine-perturb-m`, default 40, divided by the level): four octaves at 1.5, 3, 6 and 12 cells,
   amplitude rising 2^0.8 per octave, peak-normalized, then times `clamp(0.3 + 5 S, 0.3, 2.5)` of the coarse slope `S`.
   Steep ground gets more relief and flats stay calm. The levels with their own folder keep the one-octave `--perturb-m` noise, and the
@@ -181,7 +180,7 @@ about 1e2) confirmed the cause.
 
 On very high ground at 156 m cells a small gain stays: 1e-5 of the volume moved, in every step. It can pass the ledger's limit (1 to 24 breaks at site C). Over a run it adds 1 to 3 cm.
 
-## Growing folds and plains swells (`--gpu-amplify`, 2026-12-23)
+## Growing folds and plains swells (layer `amplify`, 2026-12-23)
 
 `Amplify.slang` runs once before the first step, on the first level below the parent. It changes the uplift only, and it keeps the mean uplift.
 
@@ -204,11 +203,11 @@ On very high ground at 156 m cells a small gain stays: 1e-5 of the volume moved,
 **Waves cut to a wave base of -5 m** (`Coastal.slang`), not to +1 m. The +1 m stop left flat remnant islets that nothing removed. Below the sea a cell is cut only with at least two open-ocean
 neighbours, so closed basins below the sea are not deepened. Islets, bars and shoals made of sediment need marine transport (S2).
 
-## Block-mean anchoring (`--anchor-block=N`, 2026-12-20)
+## Block-mean anchoring (2026-12-20)
 
 The coarse level is the truth at its scale; a fine level adds detail. Without a tie, a fine level with more resolved
 relief and its own K drifts away from the coarse mean (+343 / +304 m on L1 / L2 with the `fill_cal25_frt12` flags).
-`--max-dev-m` clamped heights to stop this, which makes plateaus. Anchoring corrects U instead:
+A clamp on the heights made plateaus. Anchoring corrects U instead:
 
 - Target: the coarse level's final height (bed + sediment), held constant over each coarse cell. The fine level starts
   from the coarse snapshot, so the target is where the coarse level ends, not where the fine level starts.
@@ -226,15 +225,15 @@ relief and its own K drifts away from the coarse mean (+343 / +304 m on L1 / L2 
   mean of 1. A uniform correction moved valley floors too, and dammed valleys into lakes up to 650 m deep on L1. The
   block low, span and scale are interpolated between block centres like the rate: taken per block, the weight
   jumped at block edges and printed the blocks into the terrain as flat rectangles and square lakes.
-- **The anchor follows the rock (`--anchor-rock`, 2026-12-25, off by default: a first test).** The mean above counts bed + silt. Where a basin of the fine level fills with silt, the ground passes the target,
-  so the anchor pushes the rock down, and the deeper hole takes more silt. That made most of the lakes that a parent does not have (`coast`: 2,153 cells, 128 without an anchor). 1 = the mean and the target count only rock, as for held lakes; 0 = the ground.
-  Which cells are land, and which ground is high in a block, still come from the ground. Needs `--lakes=1`: the parent's rock through time comes with its lakes. Unit test `SiltDoesNotPushTheRockDown`.
+- **The anchor follows the rock (2026-12-25).** With a mean of bed + silt, a basin that fills with silt passes the target,
+  so the anchor pushed its rock down, and the deeper hole took more silt. That made most of the lakes that a parent does not have (`coast`: 2,153 cells, 128 without an anchor). So the mean and the target count only rock, as for held lakes.
+  Which cells are land, and which ground is high in a block, still come from the ground. Without the layer `lakes` it holds the ground: the parent's rock through time comes with its lakes. Unit test `SiltDoesNotPushTheRockDown`.
 - **On plains the correction is even.** Under 300 m of relief in a block the weight fades to 1 for all cells (`AnchorWeight`). The highest cells of a plain are
   bumps of a few metres: with the whole correction they grew into lumps with square pits between them (156 m cells, site N).
 
-## Lakes S2 (`--lakes`, 2026-12-20)
+## Lakes S2 (layer `lakes`, 2026-12-20)
 
-A hollow holds a lake only if its water balance says so. Every `--lake-every` steps (default 1) the host reads the terrain and solves
+A hollow holds a lake only if its water balance says so. Every step the host reads the terrain and solves
 fill-spill-merge (Barnes, Callaghan and Wickert 2021) on it:
 
 - **Pools.** Each cell drains to its steepest lower neighbour. A flat drains breadth first to its lower edge, and a flat
@@ -367,11 +366,11 @@ the glacial till. The glacial cut already used `dt`.
   - `--glacial-first-level` (default 1): late glaciation. Glaciers over the whole cascade cut the peaks down to the
     snowline (the glacial buzzsaw) and then mostly melt away. Level 0 builds the river valleys; the glaciers carve
     into them.
-  - **Ice that holds itself up (`--ice-ground-hollows`, 2026-12-25, off by default until the author has seen it).** The rule for closed basins reads the filled surface, and that has the ice on it. So the ice is never thinner than
-    it was: at 98 % of the icy cells the rule and not the flux set the thickness. Usual runs give glaciers little time, and there it stays small. In a tree of six levels the first one has 6.9 My, and half of `coast` lay under 1.9 km of ice with sheer walls, at 16 C.
-    1 = the rule reads the flood of the ground without its ice (`BareWater`). Same tile: median 61 m in place of 1992 m, 942 m at most, in the deep troughs. Test T42.
-  - **Ice across the border (`--ice-inflow`, 2026-12-25, off by default: a first test).** A level got water and sediment from its parent at the border and no ice, so each glacier ended there. The parent keeps its ice flux and the ice's own
-    weights at each window (`IceFluxFrames`, `IceRouteFrames`). `BuildEdgeInflow` sums what crosses the border, and the cells one in from it start with that flux (`IceInflow`). 1 = all of it. The first level with glaciers has a parent without ice, so none enters there.
+  - **Ice must not hold itself up (2026-12-25).** The rule for closed basins read the filled surface, and that has the ice on it. So the ice was never thinner than
+    it had been: at 98 % of the icy cells the rule and not the flux set the thickness. Usual runs give glaciers little time, and there it stays small. In a tree of six levels the first one has 6.9 My, and half of `coast` lay under 1.9 km of ice with sheer walls, at 16 C.
+    Now the rule reads the flood of the ground without its ice (`BareWater`). Same tile: median 61 m in place of 1992 m, 942 m at most, in the deep troughs. Test T42.
+  - **Ice across the border (2026-12-25).** A level got water and sediment from its parent at the border and no ice, so each glacier ended there. The parent keeps its ice flux and the ice's own
+    weights at each window (`IceFluxFrames`, `IceRouteFrames`). `BuildEdgeInflow` sums what crosses the border, and the cells one in from it start with that flux (`IceInflow`). The first level with glaciers has a parent without ice, so none enters there.
   - Open: crest ice is still about 80 % of trough ice. Glacial cycles (an ELA swing over 100 kyr) are future work.
   - Model and sources: Hergarten 2021 (esurf 9, 937), Liebl et al. 2023 (GMD 16, 1315), Cordonnier et al. 2023.
 - **Lateral.** Major rivers only (50 km2 of drainage area). The playa rule is removed: it added up to 0.35 m of
@@ -427,7 +426,7 @@ The loss fed itself: no lake, no trapped sediment, no weight, so the crust did n
   the lake solver, and the first flood. The level goes in the second value of `EdgeInflow`, which a border cell does not use.
   Its ground still follows the coarse ground, so nothing slides off it.
 - **The basin and the rim.** `LakeBedController` compares the mean top of the rock in each coarse cell of the lake and its rim with the coarse
-  level's, every 25 steps, and sets the uplift that closes the gap. `--anchor-max` limits the rate, and the ledger books it as uplift.
+  level's, every 25 steps, and sets the uplift that closes the gap, by 2 mm/yr at most. The ledger books it as uplift.
 - **The rock, not the ground.** With the ground as the target, each new delta pushed the floor down: the lake took 838 m of sediment, against
   536 m on the coarse level, and got holes 1,200 m deep. With the rock it takes 525 m, and the level's own rivers fill the basin.
 - **The block anchor steps aside** inside a held lake (`Share`), and leaves out each of its blocks that is a quarter lake or more. (Until 2026-12-23 one lake
@@ -497,7 +496,7 @@ Basement that no mountain building has cracked wears more slowly and stands stee
 - **Cliffs:** 11.4 degrees more for each tenth of the joints, at most 8 degrees. That is Neely's range (49 and 57 degrees), and nothing beyond it.
 - It acts on the basement only. The cover has its own table, and its layers hold their bedding already.
 - **Not counted twice:** young faults, seams and `K_mult` make belts softer, and this makes the rest harder. Deep rock is harder through `--basement-grade`, and the depth rule of the cracks touches 1 % of the land.
-- 0 = off (the default), 1 = our law. Mountains keep their height, and quiet shields become smooth tableland with a few deep canyons. Test T40.
+- 0 = off, 0.5 = the default, 1 = our law. Mountains keep their height, and quiet shields become smooth tableland with a few deep canyons. Test T40.
 
 ## Only soil creeps (`--soil-rate`, `--cliff-angles`, 2026-12-24)
 
@@ -512,7 +511,6 @@ Creep is the slow slide of soil. `ErosionDiffuseCS` also moved bare rock, so it 
 - **`--cliff-angles`** (0 = off): how steep hard rock may stand. 1 = the table in our research note: granite and sandstone 50 degrees, limestone and welded ash 55, basalt 58. Shale and metamorphic rock keep their angle.
 - At `base` 0.1 to 0.3 mm/yr all give the same craggy ground, because the range wears faster than that. 1 (the default, the author's choice) keeps steep peaks with softer hills, and 3 is close to no limit.
 - Without the limit the shader runs the old formula in a path of its own, so old runs keep their bits. Test T38.
-- Our runs pass `--fine-diffusivity=0.25`. That is 25 to 125 times a measured soil creep (0.002 to 0.01 m2/yr), and no reason is on record. It may stand for gullies that the grid cannot show.
 
 ## Volcanoes (`eruptions.json`, `--volcano-strength`, 2026-12-23)
 
@@ -534,7 +532,7 @@ the run, so rivers go round a young cone, and an old one ends as a stump.
 - **Limits.** Lava that runs into the sea is lost: no new land (the ocean mask only grows). A faint straight step can stay where the mask of a parent's lake ends. No craters yet, and no hard necks in old stumps.
 - Tests: T33, `test_erosion_volcanoes.cpp`.
 
-## Mud under lakes (`--lake-mud`, 2026-12-22)
+## Mud under lakes (2026-12-22)
 
 A lake cell traps sediment until it is full, then passes the rest on. Alone, that rule builds walls: flat causeways up to the water level, and pits
 up to 960 m deep beside them where the floor sinks fast. So the mud of an open lake also moves toward a flat floor (the author's idea).
@@ -543,8 +541,7 @@ up to 960 m deep beside them where the floor sinks fast. So the mud of an open l
   The mass stays exact, dry cells do not change, and the floor stays under water. The host adds the change through `LakeFill`, before it solves the lakes.
 - The rate is 1 / 50 kyr, as a diffusion of about 700 m2/yr. It is our choice. A step takes up to 8 passes with shifted squares: one strong pass
   left its squares in the floor.
-- **A rate, not a flat floor at once:** then the deep part would take all that a river brings, and no delta could grow. `--lake-mud` is the dial: 0 = off,
-  1 = default, 5 silts the test lake up.
+- **A rate, not a flat floor at once:** then the deep part would take all that a river brings, and no delta could grow. The factor `LakeMud` is 1; 5 silts the test lake up.
 - Closed basins are left out: their floor is mostly dry, and `SpreadBasinSediment` fills it.
 - Two levels agree better with it: the lake floor of the 312 m level differs from L0's by 52 m rms, against 177 m.
 - Cost: on a fine level that is half lake, a step takes 75 ms, not 49. A nearly flat floor has many small rounding pits, and `SolvePool` goes through
@@ -559,7 +556,7 @@ The erosion takes the planet from `patch_meta.json` (`descriptor/README.md`). A 
 | Gravity | cutting and settling of the rivers (next section), thickness of the ice (deformation goes as g^3, the stress cap and the 2000 m limit as 1/g), stiffness of the plate against its load |
 | Crust and mantle density | share of the worn rock that comes back, weight of sediment |
 | Lapse rate (from gravity and the air) | snow line, frost band, evaporation of lakes |
-| Elastic thickness | default of `--plate-km` |
+| Elastic thickness | the plate that spreads the rebound |
 
 Still tuned to Earth, whatever the planet: the channel head and the bank wear of the rivers, the shapes of volcanoes, waves, and the numbers of the orographic rain.
 
@@ -580,7 +577,7 @@ Still tuned to Earth, whatever the planet: the channel head and the bank wear of
 The crust floats on the mantle. When erosion takes rock off it, it rises by 2800 / 3300 = 0.85 of what is gone (crust over mantle density, the
 planet's own values). So 1 km of erosion lowers the land by only 150 m, and valleys and peaks go up together.
 
-- **A stiff plate spreads the rise** (`PlateSolver`, `--plate-km`, default: the elastic thickness of the planet, 40 for Earth). A load of one wavelength rises by 0.85 / (1 + D k^4 / (mantle density x g)).
+- **A stiff plate spreads the rise** (`PlateSolver`; the elastic thickness of the planet, 40 km for Earth). A load of one wavelength rises by 0.85 / (1 + D k^4 / (mantle density x g)).
   With 40 km the plate carries everything narrower than about 200 km by itself. 0 lifts each cell alone: peaks then run away to 34 km.
   The solver takes the load on blocks of 20 km and sums cosines, so the plate goes on as a mirror image past the border. Cost: under 1 % of a run.
 - **Sediment weighs less than rock:** 2200 against 2800 kg/m3, so a metre of it sinks the crust by 0.67 m, not 0.85. Volume is what the
@@ -595,30 +592,49 @@ planet's own values). So 1 km of erosion lowers the land by only 150 m, and vall
   the uplift that lasts (patch README, "Lasting uplift").
 - Tests: `test_erosion_rebound.cpp` (the exact answer for a wave, steady erosion, a finer level) and T28.
 
-## Tuning knobs (2026-12-22)
+## The dials
 
-These were constants in the code. They are options now, and the shaders read them from the uniform buffer. `run.json` records them.
+**A run with no flags is the model.** Name only the patch, its parent, the output and the levels. Nothing else needs a flag, so no script may carry a set of its own. `run.json` records every number.
+The value of a dial is the one on Earth. The planet scales it where a law says how.
 
-| Switch | Default | Where the number comes from |
+| Dial | Default | Where the number comes from |
 |---|---|---|
-| `--ice-balance-gradient`, `--ice-max-gain`, `--ice-max-melt` | 0.007, 2, 10 | The mass balance law of Cordonnier et al. 2023. They set how much ice there is. |
-| `--ice-sliding` | 0.5 | Our choice. More sliding: thinner ice that cuts more. |
-| `--ice-climb-fade`, `--ice-climb-max` | 0.014, 0.02 | 1.2 and 1.7 times a surface slope of 0.012. The two factors: Alley et al. 2003, from memory in our research note, not checked in the paper. The slope 0.012 is our choice. Higher values: deeper hollows and lakes in glacier valleys. |
-| `--frost-k`, `--frost-creep`, `--frost-talus` | 1.25, 0.6, 0.15 | Our choice. The effect of frost at its strongest, -2 C. |
-| `--rebound`, `--plate-km` | 1, 40 | 1 is physical, 40 km is the planet's plate. See "Isostatic rebound". |
-| `--anchor-max` | 2 mm/yr | Our choice. How fast the anchor may pull a fine level back to its parent. It also limits the pull on lake basins. |
-| `--lake-mud` | 1 | Our choice. How fast mud levels out under lakes. See "Mud under lakes". |
+| `--base-k` | 7e-6 | The author's choice, by eye, with the rebound on. See "One K for every cell size". |
+| `--rebound` | 1 | Physical. See "Isostatic rebound". |
 | `--rock-contrast`, `--fault-softness` | 1.8, 1 | The author's choice, and our tables. See "Rock layers move with the rock". |
-| `--basement-grade` | 0.5 | The author's choice. How much deep basement hardens; 1 = our table, 0 = off. See "Basement rock by depth". |
-| `--ice-ground-hollows` | 0 | 1 is our pick, off until the author has seen it. See "Glacial", "Ice that holds itself up". |
-| `--cracks` | 0 | Off until the author has seen it; 0.5 is our pick. How much harder uncracked basement is; 1 = our law. See "Cracks". |
+| `--basement-grade` | 0.5 | The author's choice. See "Basement rock by depth". |
+| `--cracks` | 0.5 | Our choice; 1 = our law. See "Cracks". |
 | `--soil-rate`, `--cliff-angles` | 1, 1 | The author's choice, and our research table. See "Only soil creeps". |
-| `--fold-growth` | 0.6 | The author's choice. The share of the squeeze that goes into growing folds; 1 = all of it, 0 = off. See "Growing folds and plains swells". |
-| `--level-bend`, `--start-relief-m` | 1, 20 | Our choice. How much a new level bends its ground sideways, and the height of the relief that a patch starts with. See "Rivers leave the grid". |
-| `--volcano-strength` | 1 | Our choice. Scales the volume of every eruption, and how far calderas sink. 0 = no volcanoes. See "Volcanoes". |
-| `--lake-min-depth` | 10 m | The author's choice. A shallower lake is a seasonal pond, and the next level does not get it. |
+| `--fold-growth` | 0.6 | The author's choice. See "Growing folds and plains swells". |
+| `--volcano-strength` | 1 | Our choice. See "Volcanoes". |
+| `--glacial-strength`, `--coastal-strength` | 1, 1 | Our choice. 0 = none. |
+| `--sea-level-offset-m`, `--sea-swing-m` | 0, 0 | For drowned valleys and ice ages. |
 
-Ice physics (the flow law, the 200 kPa stress limit) and numerical guards stay constants. So does the ice routing exponent: the
+**`--layers`** picks the processes. A test leaves out what it does not look at. The group "For tests" of `--help` has the numbers that a test may set to look at one process alone.
+
+## Numbers in the code
+
+They stay in `DefaultOptions` (`ErosionOptions.cpp`), and only a change of the model changes them.
+
+| Number | Value | Where it comes from |
+|---|---|---|
+| Steps, years per step | 500, 15,000 | 7.5 My. No reason on record for this span. |
+| Creep of finer levels | 0.01 m2/yr | The upper end of measured soil creep (0.002 to 0.01). Until 2026-12-25 our runs had 0.25, with no reason on record. |
+| Creep of the first level | 0.3 m2/yr | Chosen by the slopes it gives: it stands for hills smaller than a cell. |
+| Channel head | 4500 m2, 1 km2 | Montgomery and Dietrich; our choice. |
+| Split of the flow, wear of loose sediment | 1.1, 4 | No source on record. |
+| Settling of sediment | 1 | The law of Yuan et al. 2019; the value is our choice. |
+| Ice gain per metre, most gain, most melt | 0.007, 2, 10 | Cordonnier et al. 2023. The snow of the climate model replaces them. |
+| Sliding share of the ice | 0.5 | Our choice. |
+| Slopes where the ice stops cutting | 0.014, 0.02 | 1.2 and 1.7 times a surface slope of 0.012. The two factors: Alley et al. 2003, from memory, not checked in the paper. The slope is our choice. |
+| Frost at -2 C: weaker rock, more creep, gentler scree | 1.25, 0.6, 0.15 | Our choice. |
+| Rain on slopes | strength 1 | The law of Smith and Barstad 2004. No source on record for its numbers. The rain of the climate model replaces it. |
+| Anchor | 8 cells, 2 mm/yr | Our choice. Goes with the shared history of the levels. |
+| Mud under lakes | 1 | Our choice. |
+| Start relief, bend of the ground | 20 m, 1 | Our choice. |
+| Time of a finer level | 9 / K | Our choice. The span grows with the count of levels, so six levels need 8 or less. |
+
+Ice physics (the flow law, the 200 kPa stress limit) and numerical guards are constants in the shaders. So is the ice routing exponent: the
 compiler makes a power of 4 cheap only when it knows the 4.
 
 ## Audit ledger (`--audit`, 2026-12-20)
@@ -690,12 +706,12 @@ nearer the outlet.
 - **Guard.** The GPU uses a host receiver only when it is strictly lower on the current water, so no cycle can form.
 - **Ground.** The host solves the lakes on the next step's ground (uplift, anchor and fill supply included). The fill
   adds no lift on that step. Uplift is many meters per 15 kyr step, and a per-cell lift tilted the lakes.
-- **Interval.** `--lake-every=N` (default 1; 25 is a fast preview). Between updates uplift tilts the lakes again and the guard drops most
+- **Interval.** The solver runs after every step. Between updates uplift tilts the lakes again and the guard drops most
   host receivers. Lakes with >= 90 % of the flow through one cell: 53-60 % at 25, 63-71 % at 5, 92-95 % at 1.
 - **One lake.** Full pools that spill in a ring, or into a lake at the same level, merge, with no limit on the count.
   The old limit of 256 rounds left pits unmerged. The route to the outlet crosses cells that stand at the water level
   (a saddle as high as the outlet); without that, half a lake had no route.
-- **Flow passes.** At `--lake-every=1` rivers switch path often, and the sediment gather starts from the last step's
+- **Flow passes.** With an update per step rivers switch path often, and the sediment gather starts from the last step's
   flux, so `--area-passes` is 256 by default. One pass moves water by one tile (16 x 8 cells). With 64, a third of the
   water of L2 at site D was missing at its border. Cost on L0: 17 ms of GPU time per step, against 6 with 64. Test T21.
 - **Rise check.** The ledger balances even when one cell takes a whole river. `per_step_max_raise_m` in `audit.json`
@@ -720,7 +736,6 @@ sediment that cross it, the rain, and the target of the anchor. It is the same c
   amplified U. On 5 km cells it would also stretch the folds to 20 km and make other folds than the patch.
 - Each folder has its own `strata_model.json`, with its own datum. The layers of a parent and its patch do not match yet.
 - `--glacial-first-level` and the start noise count from the patch, so they mean the same with and without a parent.
-- `--parent-anchor-block=N` ties the block means of the patch to the parent. Off by default.
 - Test T27.
 
 ## Rivers leave the grid (`--level-bend`, `--start-relief-m`, 2026-12-23)
@@ -757,7 +772,7 @@ to the grid (with D8 a dip of 34 degrees gives rivers at 45). A new level had no
 
 The border cells are the base level of every river that leaves the patch, and no erosion pass changes them.
 
-- **Fine levels follow the coarse run** (`--edge-follow`, default 1). The coarse level keeps its ground from the step where
+- **Fine levels follow the coarse run** (`BuildEdgeHistory`). The coarse level keeps its ground from the step where
   the fine level starts, then every 25 steps, and at its end. `BuildEdgeHistory` makes a path for each border cell from
   its start height to the coarse level's final ground. Every 25 steps the host turns the path into a rate and writes it into
   the border cells of `AnchorU`; `ErosionUpliftCS` adds it to the bedrock. The ledger books it with the uplift.

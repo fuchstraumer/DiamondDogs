@@ -341,7 +341,6 @@ namespace planet::erosion
         const FloatVector8 scale = FloatVector8::Replicate(in.UpliftScale);
         const FloatVector8 dt = FloatVector8::Replicate(in.DtYr);
         const FloatVector8 area = FloatVector8::Replicate(in.CellAreaM2);
-        const FloatVector8 precipScale = FloatVector8::Replicate(in.PrecipScale);
         const FloatVector8 wall = FloatVector8::Replicate(in.BorderWallM);
         const FloatVector8 zero = FloatVector8::Zero();
         const IntVector8 seedByte = IntVector8::Replicate(1);
@@ -360,7 +359,7 @@ namespace planet::erosion
             const FloatVector8 nextSed = math::Select(ocean, (supply * scale).MultiplyAdd(dt, sed) + fill, sed);
             const FloatVector8 ice = in.IceH.empty() ? zero : FloatVector8::Load(in.IceH.data() + i);
             const VectorMask8 closed = ~ocean & edgeWater.CompareLess(zero);
-            const FloatVector8 rain = (area * FloatVector8::Load(in.Precip.data() + i)).MultiplyAdd(precipScale, edgeWater.Max(zero));
+            const FloatVector8 rain = (area * FloatVector8::Load(in.Precip.data() + i)) + edgeWater.Max(zero);
             math::Select(closed, nextBed + nextSed + ice, wall).Store(out_ground.data() + i);
             math::Select(ocean, IntVector8::Zero(), seedByte).StoreBytes(out_is_seed.data() + i);
             rain.Store(out_source.data() + i);

@@ -61,15 +61,15 @@ Build (one build per tree; never stop one):
 cmd /c '"C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvars64.bat" >nul && cmake --build C:\SoftwareDev\DiamondDogs\build\ninja-clang-cl --config Release --target PlanetErosionPatch'
 ```
 
-Run cand1 through the cascade (about 3 minutes). The base flags are in `run_cand1.ps1`; the second argument adds
-flags. The current best set:
+Run cand1 through the cascade (about 3 minutes). The defaults of the program are the model; the second argument adds
+flags:
 
 ```powershell
-.\run_cand1.ps1 mytry '--fine-diffusivity=0.25 --anchor-block=8 --audit'
+.\run_cand1.ps1 mytry '--audit'
 ```
 
-Knobs worth trying: `--anchor-block=0|8|16`, `--lakes=0|1`, `--lake-evap-m=F` (0 = every hollow full, 3+ = a dry
-world), `--lake-seep-scale=F`, `--fine-diffusivity=F`, `--orographic-strength=F`, `--sea-level-temp-c=F`. The log
+The dials are in the erosion README, "The dials". `--lake-evap-m=F` is for tests: 0 = every hollow full, 3 and more = a dry
+world. The log
 `<name>.log` has the ledger table (`--audit`; every row must end in `breaks 0`), and the `lakes (last update)` and
 `anchor` lines per level.
 

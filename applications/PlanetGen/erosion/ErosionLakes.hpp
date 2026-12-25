@@ -86,7 +86,6 @@ namespace planet::erosion
         float UpliftScale;
         float DtYr;
         float CellAreaM2;
-        float PrecipScale;
         float BorderWallM;
     };
 

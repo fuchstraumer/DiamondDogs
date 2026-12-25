@@ -69,7 +69,6 @@ namespace
 namespace planet::erosion
 {
     bool LoadPatchDirectory(const std::filesystem::path& patch_dir,
-                            const std::optional<std::filesystem::path>& strata_path,
                             PatchData& out_patch)
     {
         out_patch = PatchData{};
@@ -268,8 +267,6 @@ namespace planet::erosion
             return false;
         }
 
-        out_patch.CoarseRefH.resize(cellCount, 0.0f);
-
         const math::FloatVector8 half = math::FloatVector8::Replicate(0.5f);
         const math::FloatVector8 landBase = math::FloatVector8::Replicate(k_LandSentinel);
         const size_t wideCount = cellCount & ~size_t{ 7u };
@@ -284,7 +281,6 @@ namespace planet::erosion
             math::Select(isOcean, seafloor, start).Store(out_patch.SeafloorH.data() + i);
             math::Select(isOcean, landBase, zero).Store(out_patch.OceanBase.data() + i);
             landStart.Store(out_patch.StartH.data() + i);
-            landStart.Store(out_patch.CoarseRefH.data() + i);
         }
 
         for (size_t i = wideCount; i < cellCount; ++i)
@@ -294,26 +290,26 @@ namespace planet::erosion
                 out_patch.SeafloorH[i] = out_patch.StartH[i];
                 out_patch.OceanBase[i] = 0.0f;
                 out_patch.StartH[i] = 0.0f;
-                out_patch.CoarseRefH[i] = 0.0f;
             }
             else
             {
                 out_patch.OceanBase[i] = k_LandSentinel;
                 out_patch.StartH[i] = std::max(out_patch.StartH[i], 0.5f);
-                out_patch.CoarseRefH[i] = out_patch.StartH[i];
             }
         }
 
-        if (strata_path.has_value())
+        const std::filesystem::path strataPath = patch_dir / "strata_model.json";
+
+        if (std::filesystem::exists(strataPath))
         {
             std::vector<int32_t> terranes;
             std::vector<float> terraneId;
 
-            if (!LoadStrataJson(*strata_path, out_patch.StrataModels, terranes) ||
+            if (!LoadStrataJson(strataPath, out_patch.StrataModels, terranes) ||
                 !loadOptionalField("terrane_id.npy", 0.0f, terraneId) ||
                 !IndexStrataModels(terraneId, terranes, out_patch.StrataIndex))
             {
-                std::cerr << std::format("PlanetErosionPatch: failed to load strata model {}\n", strata_path->string());
+                std::cerr << std::format("PlanetErosionPatch: failed to load strata model {}\n", strataPath.string());
                 return false;
             }
 
@@ -385,9 +381,6 @@ namespace planet::erosion
     {
         // The exact solver was removed (2026-12-20); readers of run.json still see the field.
         const std::string_view areaModeName = "jacobi";
-        const std::string strataName = options.StrataModelPath.has_value()
-            ? options.StrataModelPath->generic_string()
-            : std::string{};
         const std::string content = std::format(
             "{{\n"
             "  \"backend\": \"PlanetErosionPatch\",\n"
@@ -412,7 +405,6 @@ namespace planet::erosion
             "  \"base_k\": {:.6e},\n"
             "  \"river_k\": {:.6e},\n"
             "  \"stream_m\": {:.4f},\n"
-            "  \"stream_n\": {:.4f},\n"
             "  \"diffusivity\": {:.6e},\n"
             "  \"talus_deg\": {:.4f},\n"
             "  \"scree_deg\": {:.4f},\n"
@@ -428,7 +420,6 @@ namespace planet::erosion
             "  \"coastal_strength\": {:.4f},\n"
             "  \"wind_x\": {:.4f},\n"
             "  \"wind_y\": {:.4f},\n"
-            "  \"uplift_scale\": {:.4f},\n"
             "  \"rebound\": {},\n"
             "  \"plate_km\": {},\n"
             "  \"lake_min_depth_m\": {},\n"
@@ -436,7 +427,6 @@ namespace planet::erosion
             "  \"rock_contrast\": {},\n"
             "  \"basement_grade\": {},\n"
             "  \"cracks\": {},\n"
-            "  \"ice_ground_hollows\": {},\n"
             "  \"ice_inflow\": {},\n"
             "  \"soil_rate_mm_yr\": {},\n"
             "  \"cliff_angles\": {},\n"
@@ -444,8 +434,6 @@ namespace planet::erosion
             "  \"level_bend\": {},\n"
             "  \"start_relief_m\": {},\n"
             "  \"start_my\": {:.6f},\n"
-            "  \"precip_scale\": {:.4f},\n"
-            "  \"max_dev_m\": {:.4f},\n"
             "  \"glacial_strength\": {:.4f},\n"
             "  \"ice\": {{ \"balance_gradient\": {}, \"max_gain_m_yr\": {}, \"max_melt_m_yr\": {}, \"sliding\": {}, \"climb_fade\": {}, \"climb_max\": {} }},\n"
             "  \"frost\": {{ \"k\": {}, \"creep\": {}, \"talus\": {} }},\n"
@@ -467,7 +455,6 @@ namespace planet::erosion
             "  \"layer_mask\": {},\n"
             "  \"gpu_amplify\": {},\n"
             "  \"has_strata\": {},\n"
-            "  \"strata_model\": \"{}\",\n"
             "  \"wall_s\": {:.6f},\n"
             "  \"ms_per_step\": {:.4f}\n"
             "}}\n",
@@ -492,7 +479,6 @@ namespace planet::erosion
             options.BaseK,
             RiverK(options.BaseK, options.World),
             options.StreamM,
-            options.StreamN,
             options.BaseDiffusivity,
             options.DefaultTalusDeg,
             options.DefaultScreeDeg,
@@ -506,9 +492,8 @@ namespace planet::erosion
             options.SeaSwingM,
             options.SeaPeriodYr,
             options.CoastalStrength,
-            options.HasWindOverride ? options.WindX : patch.WindX,
-            options.HasWindOverride ? options.WindY : patch.WindY,
-            options.UpliftScale,
+            patch.WindX,
+            patch.WindY,
             options.ReboundStrength,
             options.PlateKm,
             options.LakeMinDepthM,
@@ -516,7 +501,6 @@ namespace planet::erosion
             options.RockContrast,
             options.BasementGrade,
             options.Cracks,
-            options.IceGroundHollows,
             options.IceInflow,
             options.SoilRateMmYr,
             options.CliffAngles,
@@ -524,8 +508,6 @@ namespace planet::erosion
             options.LevelBend,
             options.StartReliefM,
             patch.StartYr * 1.0e-6,
-            options.PrecipScale,
-            options.MaxDevM,
             options.GlacialStrength,
             options.IceBalanceGradient,
             options.IceMaxAccumulationMYr,
@@ -540,7 +522,7 @@ namespace planet::erosion
             options.AnchorRock,
             options.ChannelHeadKm2,
             options.ChannelHeadCM2,
-            options.HasTempOverride ? options.SeaLevelTempC : patch.SeaLevelTempC,
+            patch.SeaLevelTempC,
             options.LateralStrength,
             options.OrographicStrength,
             options.OrographicPeriod,
@@ -552,9 +534,8 @@ namespace planet::erosion
             options.ShelfWidthKm,
             options.CascadeLevels,
             options.LayerMask,
-            options.GpuAmplify ? "true" : "false",
+            ((options.LayerMask & k_LayerAmplify) != 0u) ? "true" : "false",
             patch.HasStrata ? "true" : "false",
-            strataName,
             wall_seconds,
             (wall_seconds * 1000.0) / static_cast<double>(std::max(options.Steps, 1)));
 
@@ -581,7 +562,7 @@ namespace planet::erosion
         const std::array<std::array<float, 4>, k_LavaKindCount> lavaRock = LavaRockProps(options.RockContrast);
         const std::array<float, 4> fillRock = FillRockProps(options.RockContrast);
         const float seaStart = static_cast<float>(options.SeaLevelOffsetM);
-        const double seaTempC = options.HasTempOverride ? options.SeaLevelTempC : patch.SeaLevelTempC;
+        const double seaTempC = patch.SeaLevelTempC;
         const double elaM = (seaTempC / (options.World.LapseRateKPerKm / 1000.0)) + options.SeaLevelOffsetM;
         std::vector<double> startH;
         std::vector<double> uMmYr;
@@ -674,8 +655,8 @@ namespace planet::erosion
                 sumK += kVal;
                 sumD += dVal;
 
-                const double pBase = static_cast<double>(patch.Precip[i]) * options.PrecipScale;
-                const double pEff = static_cast<double>(precip_eff[i]) * options.PrecipScale;
+                const double pBase = static_cast<double>(patch.Precip[i]);
+                const double pEff = static_cast<double>(precip_eff[i]);
                 precipVals.push_back(pEff);
                 sumPrecipBase += pBase;
                 sumPrecipEff += pEff;
@@ -745,7 +726,7 @@ namespace planet::erosion
             warnings.push_back(std::format("U_max {:.2f} mm/yr > 10 mm/yr", uMax));
         }
 
-        if (options.GpuAmplify && fabToTectRatio > 3.0)
+        if (((options.LayerMask & k_LayerAmplify) != 0u) && fabToTectRatio > 3.0)
         {
             warnings.push_back(std::format("fabricated/tectonic U RMS ratio {:.2f} > 3.0", fabToTectRatio));
         }

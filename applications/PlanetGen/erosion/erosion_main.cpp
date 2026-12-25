@@ -64,7 +64,7 @@ namespace
                                 const LevelOutputs& parent_state);
     // Takes the planet that the patch stored. The parent patch must be from the same planet.
     [[nodiscard]] bool ApplyPlanet(RunOptions& io_options);
-    [[nodiscard]] bool ReadPatchPlanet(const std::filesystem::path& patch_dir, planet::PlanetConstants& out_world);
+    [[nodiscard]] bool ReadPatchPlanet(const std::filesystem::path& patch_dir, planet::PlanetConstants& out_world, uint32_t& out_seed);
 }
 
 int main(int argc, char** argv)
@@ -140,7 +140,7 @@ int main(int argc, char** argv)
     {
         PatchData patch{};
 
-        if (!LoadPatchDirectory(options.PatchDir, options.StrataModelPath, patch))
+        if (!LoadPatchDirectory(options.PatchDir, patch))
         {
             return 1;
         }
@@ -182,18 +182,14 @@ namespace
 
         if (underPatch < 0)
         {
-            // The layers of a parent have their own datum, so its folder has its own model.
-            const std::optional<std::filesystem::path> strata = options.StrataModelPath.has_value()
-                ? std::optional<std::filesystem::path>{ options.ParentDir / "strata_model.json" }
-                : std::nullopt;
-            const bool loaded = LoadPatchDirectory(options.ParentDir, strata, out_node);
+            const bool loaded = LoadPatchDirectory(options.ParentDir, out_node);
             ApplyRockDials(options, out_node);
             return loaded;
         }
 
         if (underPatch == 0)
         {
-            const bool loaded = LoadPatchDirectory(options.PatchDir, options.StrataModelPath, out_node);
+            const bool loaded = LoadPatchDirectory(options.PatchDir, out_node);
             ApplyRockDials(options, out_node);
             return loaded;
         }
@@ -205,12 +201,12 @@ namespace
         const int32_t zoom = ((underPatch == 1) && (levelsUnderPatch < 3) && !isTile) ? 4 : 2;
         const double roiX = (underPatch == 1 || isTile) ? options.RoiCenterX : 0.5;
         const double roiY = (underPatch == 1 || isTile) ? options.RoiCenterY : 0.5;
-        return UpsampleCascadeLevel(boot, parent, parent_state.NextStart, underPatch, zoom, options.TileCells, roiX, roiY, options.FineUOctave, options.LevelBend, out_node);
+        return UpsampleCascadeLevel(boot, parent, parent_state.NextStart, zoom, options.TileCells, roiX, roiY, options.LevelBend, out_node);
     }
 
     bool ApplyPlanet(RunOptions& io_options)
     {
-        if (!ReadPatchPlanet(io_options.PatchDir, io_options.World))
+        if (!ReadPatchPlanet(io_options.PatchDir, io_options.World, io_options.PlanetSeed))
         {
             return false;
         }
@@ -218,8 +214,9 @@ namespace
         if (!io_options.ParentDir.empty())
         {
             planet::PlanetConstants parentWorld{};
+            uint32_t parentSeed = 0u;
 
-            if (!ReadPatchPlanet(io_options.ParentDir, parentWorld))
+            if (!ReadPatchPlanet(io_options.ParentDir, parentWorld, parentSeed))
             {
                 return false;
             }
@@ -241,9 +238,11 @@ namespace
         return true;
     }
 
-    bool ReadPatchPlanet(const std::filesystem::path& patch_dir, planet::PlanetConstants& out_world)
+    bool ReadPatchPlanet(const std::filesystem::path& patch_dir, planet::PlanetConstants& out_world, uint32_t& out_seed)
     {
-        out_world = planet::MakePlanetConstants(planet::PlanetDescriptor{});
+        const planet::PlanetDescriptor earth{};
+        out_world = planet::MakePlanetConstants(earth);
+        out_seed = earth.Seed;
         const std::filesystem::path metaPath = patch_dir / "patch_meta.json";
 
         // a synthetic patch can come without this file
@@ -270,6 +269,7 @@ namespace
         }
 
         out_world = planet::MakePlanetConstants(recorded->Descriptor);
+        out_seed = recorded->Descriptor.Seed;
         std::cout << std::format("[planet] {}: gravity {:.2f} m/s2, plate {:.0f} km\n",
                                  recorded->Descriptor.Name,
                                  out_world.GravityMPerS2,
@@ -289,22 +289,20 @@ namespace
             out_options.StartReliefM = 0.0;
         }
 
-        if (underPatch <= 0)
-        {
-            out_options.MaxDevM = 0.0;
-        }
-        else
+        if (underPatch > 0)
         {
             out_options.DtYr = LevelSpanYr(options, level) / static_cast<double>(options.Steps);
             out_options.PerturbM = options.FinePerturbM / static_cast<double>(underPatch);
             // The relief of the level above holds it already.
             out_options.StartReliefM = 0.0;
             out_options.BaseDiffusivity = options.FineDiffusivity;
-            out_options.MaxDevM = (options.MaxDevM > 0.0) ? (options.MaxDevM / static_cast<double>(underPatch)) : 0.0;
         }
 
         // The amplification keeps the mean of U over 25 km, so the plain U of a parent is the mean of its child's.
-        out_options.GpuAmplify = options.GpuAmplify && (underPatch == 0);
+        if (underPatch != 0)
+        {
+            out_options.LayerMask &= ~k_LayerAmplify;
+        }
 
         if (underPatch < options.GlacialFirstLevel)
         {
@@ -358,9 +356,9 @@ namespace
             const ParentLink link
             {
                 .SpanYr = LevelSpanYr(options, level),
-                .AnchorBlock = (underPatch == 0) ? options.ParentAnchorBlock : options.AnchorBlock,
-                .AnchorRock = options.AnchorRock,
-                .EdgeFollow = options.EdgeFollow,
+                .AnchorBlock = (underPatch == 0) ? 0 : options.AnchorBlock,
+                // the parent's rock through time comes with its lakes
+                .AnchorRock = ((options.LayerMask & k_LayerLakes) != 0u) ? options.AnchorRock : 0.0,
             };
 
             if (!ConnectToParent(parent, parent_state, link, next))
@@ -371,13 +369,12 @@ namespace
 
         out_node = std::move(next);
         std::cout << std::format(
-            "=== Cascade Level {} ({}x{}, dx={:.1f} m, dt={:.1f} yr, max_dev={:.1f} m) ===\n",
+            "=== Cascade Level {} ({}x{}, dx={:.1f} m, dt={:.1f} yr) ===\n",
             level,
             out_node.Width,
             out_node.Height,
             out_node.DxM,
-            levelOptions.DtYr,
-            levelOptions.MaxDevM);
+            levelOptions.DtYr);
 
         const double sigmaPx = (underPatch <= 0) ? 2.0 : 1.5;
         const int32_t octaves = (underPatch <= 0) ? 1 : 4;

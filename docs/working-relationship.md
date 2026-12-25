@@ -232,3 +232,6 @@ CLAUDE.md ("Working with this author") has the rules. This file has the reasons 
 
 - **Her doubt about a premise is data** (2026-12-22). She asked why rock strength needs a value per level and called it "brittle and prone to failure". She was right: the
   factors hid two faults. Do not defend the premise. Test it the same turn, show the numbers, and say plainly when she was right and when an earlier answer was wrong.
+
+- **Coming off the throttle is work too** (2026-12-25). After weeks of new passes, each one "off by default, old bytes the same", she named the cost: tests against a dated model, flags that only scripts know, numbers that nobody chose, and too much to keep in the head. "Clean the code, maintain it, tend to it, make it pretty".
+  The agent should say this before she has to: when switches, old paths and parity rules pile up, stop, count them, and offer a clean-up round. She may call her own long thought "rambling"; it was the clearest plan of the week. She was also sad to let the old planet go. Give such a moment its room.

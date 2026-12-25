@@ -26,7 +26,8 @@ namespace planet::erosion
     constexpr uint32_t k_LayerOrographic = 1u << 7u;
     constexpr uint32_t k_LayerAmplify = 1u << 8u;
     constexpr uint32_t k_LayerRebound = 1u << 9u;
-    constexpr uint32_t k_LayerAll = 0x3FFu;
+    constexpr uint32_t k_LayerLakes = 1u << 10u;
+    constexpr uint32_t k_LayerAll = 0x7FFu;
     constexpr float k_LandSentinel = -1.0e30f;
     // Water surface of a border cell that lets no water out (Drainage.slang has the same value).
     constexpr float k_BorderWallM = 1.0e5f;
@@ -47,7 +48,6 @@ namespace planet::erosion
 
         float BaseK;
         float StreamM;
-        float StreamN;
         float BaseDiffusivity;
 
         float DefaultTalusTan;
@@ -58,7 +58,6 @@ namespace planet::erosion
         float FillEpsM;
         float SeaLevelOffsetM;
         float UpliftScale;
-        float PrecipScale;
 
         float OriginXM;
         float OriginYM;
@@ -68,7 +67,6 @@ namespace planet::erosion
         float MfdExponent;
         uint32_t StreamLdsIters;
         float DiffuseDtYr;
-        float MaxDevM;
 
         float CoastalStrength;
         float WindX;
@@ -90,8 +88,6 @@ namespace planet::erosion
         float FrostKBoost;
         float FrostDiffBoost;
         float FrostTalusCut;
-        // 1 = open and closed lakes trap sediment; 0 = debug, sediment passes through them.
-        float LakeTrap;
 
         float IceBalanceGradient;
         float IceMaxAccumulationMYr;
@@ -116,13 +112,12 @@ namespace planet::erosion
         float SoilRateMYr;
         // 0 = cracks change nothing
         float Cracks;
-        // 1 = only hollows of the ground hold ice, 0 = hollows of the ice surface too
-        float IceGroundHollows;
+        float Pad0;
         // 0 = the patch does not say what its cover is made of
         std::array<float, 4> FillRock;
     };
 
-    static_assert(sizeof(UniformsHost) == 432u);
+    static_assert(sizeof(UniformsHost) == 416u);
 
     // Exact std140 layout matching ErosionAmpUniforms in Erosion/Bindings.slang.
     struct AmpUniformsHost
@@ -153,7 +148,6 @@ namespace planet::erosion
         // cells per side of a level under the patch
         int32_t TileCells;
         std::filesystem::path OutputDir;
-        std::optional<std::filesystem::path> StrataModelPath;
         int32_t Steps;
         double DtYr;
         int32_t FillPasses;
@@ -167,7 +161,6 @@ namespace planet::erosion
         double PerturbM;
         double BaseK;
         double StreamM;
-        double StreamN;
         double BaseDiffusivity;
         double DefaultTalusDeg;
         double DefaultScreeDeg;
@@ -179,9 +172,6 @@ namespace planet::erosion
         double SeaSwingM;
         double SeaPeriodYr;
         double CoastalStrength;
-        double WindX;
-        double WindY;
-        bool HasWindOverride;
         double GlacialStrength;
         // First cascade level that runs glaciers, counted from the patch of PatchDir (0). Late glaciation: the levels before it build river valleys, and the
         // glaciers carve into them. Glaciers over the whole run cut the peaks down to the snowline.
@@ -192,8 +182,6 @@ namespace planet::erosion
         double IceMaxAccumulationMYr;
         double IceMaxAblationMYr;
         double IceSlidingFraction;
-        // 1 = only a hollow of the ground holds ice up; 0 = the old rule, where thick ice holds itself up (README, "Ice that holds itself up").
-        double IceGroundHollows;
         // The share of the parent's ice that crosses the border of a fine level: 1 = all, 0 = none (README, "Ice across the border").
         double IceInflow;
         double IceClimbFadeStart;
@@ -203,8 +191,6 @@ namespace planet::erosion
         double FrostKBoost;
         double FrostDiffBoost;
         double FrostTalusCut;
-        double SeaLevelTempC;
-        bool HasTempOverride;
         double LateralStrength;
         double OrographicStrength;
         int32_t OrographicPeriod;
@@ -214,26 +200,17 @@ namespace planet::erosion
         double OrographicHwM;
         double OrographicMinPrecip;
         double ShelfWidthKm;
-        double UpliftScale;
         // Isostatic rebound: 1 = physical, 0 = off, and the elastic thickness of the plate (README, "Isostatic rebound").
         double ReboundStrength;
         // k_PlateOfPlanet = the elastic thickness of the planet
         double PlateKm;
-        double PrecipScale;
-        double MaxDevM;
         // Block-mean anchoring on fine levels: coarse cells per block side, 0 = off (ErosionLevel README section).
         int32_t AnchorBlock;
-        // The same for the patch under ParentDir's.
-        int32_t ParentAnchorBlock;
         // The share of the silt that the anchor leaves out: 0 = it holds the ground, 1 = it holds the rock (README, "The anchor follows the rock").
         double AnchorRock;
         // The fastest correction of a block or a cell.
         double AnchorMaxMmYr;
         // S2 lakes (erosion README, "Lakes S2"): evaporation at 20 C in m/yr, and a multiplier on the rock seepage table.
-        bool Lakes;
-        bool LakeTrap;
-        // steps between lake updates
-        int32_t LakeEvery;
         double LakeEvapM;
         double LakeSeepScale;
         // A lake whose deepest point is at least this deep stays a lake on the level below (README, "Inherited lakes").
@@ -254,8 +231,6 @@ namespace planet::erosion
         double CliffAngles;
         // Scales the volume of every eruption: 1 = our choice, 0 = no volcanoes (README, "Volcanoes").
         double VolcanoStrength;
-        // Fine levels: the border cells follow the coarse level's ground. false = debug, the border never moves.
-        bool EdgeFollow;
         // Keeps the ground, water, sediment and rain at every anchor window for the level below.
         bool RecordFrames;
         // The step where the level below starts, from this level's state. 0 = it has its own start and covers the whole run.
@@ -269,7 +244,6 @@ namespace planet::erosion
         double LevelBend;
         // Rms height of the relief that a level cut from the planet starts with, in waves of 20 km and shorter. 0 = off.
         double StartReliefM;
-        double FineUOctave;
         // A fine level runs FineResponseTimes / BaseK years in total. A knickpoint crosses one coarse cell (width L,
         // A ~ L^2, m = 0.5) in L / (K A^m) = 1 / K at every scale, so a few 1 / K grow the fine valleys inside each
         // coarse cell; more time rebuilds the coarse relief the level above already made.
@@ -281,10 +255,8 @@ namespace planet::erosion
         // where A passes ChannelHeadKm2 (a large river cuts on any slope). Without it, every fine cell cuts a channel.
         double ChannelHeadCM2;
         double ChannelHeadKm2;
-        bool GpuAmplify;
         double FoldGrowth;
         double AmpPlainsURel;
-        int32_t AmpSeed;
         bool ValidationFull;
         // Runs the mass ledger: a GPU audit pass after each pass that changes the terrain, checked against the pass
         // contracts on the host, into audit.json. See the erosion README, "Audit ledger".
@@ -295,6 +267,7 @@ namespace planet::erosion
         std::optional<std::filesystem::path> FftSelftestDir;
         // the planet that the patch stored, or Earth
         planet::PlanetConstants World;
+        uint32_t PlanetSeed;
     };
 
     struct PatchData
@@ -320,7 +293,6 @@ namespace planet::erosion
         double StartYr{ 0.0 };
         // The layered cover on the basement when the first level started (m).
         std::vector<float> CoverM;
-        std::vector<float> CoarseRefH;
         std::vector<float> SeafloorH;
         std::vector<float> UpliftRate;
         std::vector<float> SedSupply;
@@ -378,7 +350,6 @@ namespace planet::erosion
         std::vector<std::vector<float>> RemovedFrames;
         // Cell size of the level above, 0 on the first level. Its rain already holds the mountains that it resolves.
         double ParentDxM;
-        std::vector<float> OctaveWave;
         bool HasStrata;
         // one model for each terrane, and the model of each cell; one empty model without strata
         std::vector<geo::StrataGpuModel> StrataModels;
@@ -509,7 +480,6 @@ namespace planet::erosion
         constexpr loom::ResourceKey<loom::Buffer> OceanBase{ "Erosion.OceanBase" };
         constexpr loom::ResourceKey<loom::Buffer> EdgeInflow{ "Erosion.EdgeInflow" };
         constexpr loom::ResourceKey<loom::Buffer> IceInflow{ "Erosion.IceInflow" };
-        constexpr loom::ResourceKey<loom::Buffer> CoarseRefH{ "Erosion.CoarseRefH" };
 
         constexpr loom::ResourceKey<loom::Buffer> BedrockH{ "Erosion.BedrockH" };
         constexpr loom::ResourceKey<loom::Buffer> BedrockB{ "Erosion.BedrockB" };

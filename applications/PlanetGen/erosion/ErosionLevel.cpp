@@ -71,7 +71,6 @@ namespace
         GraphicsResource OceanBase;
         planet::erosion::MappedBuffer EdgeInflow;
         planet::erosion::MappedBuffer IceInflow;
-        GraphicsResource CoarseRefH;
         GraphicsResource BedrockH;
         GraphicsResource SedimentH;
         GraphicsResource IceH;
@@ -192,7 +191,6 @@ namespace
                           std::span<float> out_surface);
     void FillStartArea(const planet::erosion::PatchData& patch,
                        float cell_area_m2,
-                       float precip_scale,
                        float sea_start,
                        std::span<float> out_area);
     void MarkLakeKinds(std::span<const float> levels,
@@ -687,14 +685,13 @@ namespace
             };
             Solver.SpreadBasinSediment(basinSediment, BasinFill);
 
-            if (options.LakeTrap && (options.LakeMud > 0.0))
+            if (options.LakeMud > 0.0)
             {
-                const double sinceYr = options.DtYr * static_cast<double>(options.LakeEvery);
-                const int32_t passes = MudPasses(options.LakeMud, sinceYr);
+                const int32_t passes = MudPasses(options.LakeMud, options.DtYr);
 
                 for (int32_t pass = 0; pass < passes; ++pass)
                 {
-                    const MudSpread spread = MakeMudSpread(options.LakeMud, patch.DxM, sinceYr / static_cast<double>(passes), MudPass++);
+                    const MudSpread spread = MakeMudSpread(options.LakeMud, patch.DxM, options.DtYr / static_cast<double>(passes), MudPass++);
                     Solver.SpreadLakeMud(basinSediment, spread, BasinFill);
                 }
             }
@@ -721,7 +718,6 @@ namespace
                 .UpliftScale = uniforms.UpliftScale,
                 .DtYr = uniforms.DtYr,
                 .CellAreaM2 = uniforms.CellAreaM2,
-                .PrecipScale = uniforms.PrecipScale,
                 .BorderWallM = k_BorderWallM,
             };
             BuildLakeGround(next, Ground, IsSeed, Source);
@@ -852,8 +848,9 @@ namespace planet::erosion
         const bool layerOrographic = (options.LayerMask & k_LayerOrographic) != 0u;
         const bool layerRebound = (options.LayerMask & k_LayerRebound) != 0u;
         const bool layerAmplify = (options.LayerMask & k_LayerAmplify) != 0u;
+        const bool layerLakes = (options.LayerMask & k_LayerLakes) != 0u;
 
-        const bool enableAmplify = options.GpuAmplify && layerAmplify;
+        const bool enableAmplify = layerAmplify;
         const bool enableOrographic = (options.OrographicStrength > 0.0) && layerOrographic;
 
         if (enableAmplify)
@@ -861,8 +858,8 @@ namespace planet::erosion
             PrepareAmplifyInputs(options, patch, ampUniforms);
         }
         const int32_t oroFftSize = 1024;
-        const float windRawX = static_cast<float>(options.HasWindOverride ? options.WindX : patch.WindX);
-        const float windRawY = static_cast<float>(options.HasWindOverride ? options.WindY : patch.WindY);
+        const float windRawX = static_cast<float>(patch.WindX);
+        const float windRawY = static_cast<float>(patch.WindY);
         const float windLen = std::hypot(windRawX, windRawY);
         const float oroWindDirX = (windLen > 1.0e-6f) ? (windRawX / windLen) : 1.0f;
         const float oroWindDirY = (windLen > 1.0e-6f) ? (windRawY / windLen) : 0.0f;
@@ -984,7 +981,6 @@ namespace planet::erosion
             .DtYr = static_cast<float>(options.DtYr),
             .BaseK = static_cast<float>(RiverK(options.BaseK, options.World)),
             .StreamM = static_cast<float>(options.StreamM),
-            .StreamN = static_cast<float>(options.StreamN),
             .BaseDiffusivity = static_cast<float>(options.BaseDiffusivity),
             .DefaultTalusTan = static_cast<float>(std::tan(options.DefaultTalusDeg * degToRad)),
             .DefaultScreeTan = static_cast<float>(std::tan(options.DefaultScreeDeg * degToRad)),
@@ -992,8 +988,7 @@ namespace planet::erosion
             .DepositionG = static_cast<float>(RiverDepositionG(options.DepositionG, options.World)),
             .FillEpsM = static_cast<float>(options.FillEpsM),
             .SeaLevelOffsetM = static_cast<float>(options.SeaLevelOffsetM),
-            .UpliftScale = static_cast<float>(layerUplift ? options.UpliftScale : 0.0),
-            .PrecipScale = static_cast<float>(options.PrecipScale),
+            .UpliftScale = layerUplift ? 1.0f : 0.0f,
             .OriginXM = static_cast<float>(patch.OriginXM),
             .OriginYM = static_cast<float>(patch.OriginYM),
             .FillLdsIters = static_cast<uint32_t>(options.FillLdsIters),
@@ -1001,23 +996,21 @@ namespace planet::erosion
             .MfdExponent = static_cast<float>(options.MfdExponent),
             .StreamLdsIters = static_cast<uint32_t>(options.StreamLdsIters),
             .DiffuseDtYr = static_cast<float>(options.DtYr / static_cast<double>(diffuseSubsteps)),
-            .MaxDevM = static_cast<float>(options.MaxDevM),
             .CoastalStrength = static_cast<float>(options.CoastalStrength),
-            .WindX = static_cast<float>(options.HasWindOverride ? options.WindX : patch.WindX),
-            .WindY = static_cast<float>(options.HasWindOverride ? options.WindY : patch.WindY),
+            .WindX = static_cast<float>(patch.WindX),
+            .WindY = static_cast<float>(patch.WindY),
             .ChannelHeadCM2 = static_cast<float>(options.ChannelHeadCM2),
             .SeaSwingM = static_cast<float>(options.SeaSwingM),
             .SeaPeriodYr = static_cast<float>(options.SeaPeriodYr),
             .StepDtYr = static_cast<float>(options.DtYr),
             .ChannelHeadAreaM2 = static_cast<float>(options.ChannelHeadKm2 * 1.0e6),
             .GlacialStrength = static_cast<float>(options.GlacialStrength),
-            .SeaLevelTempC = static_cast<float>(options.HasTempOverride ? options.SeaLevelTempC : patch.SeaLevelTempC),
+            .SeaLevelTempC = static_cast<float>(patch.SeaLevelTempC),
             .LateralStrength = static_cast<float>(options.LateralStrength),
             .SedimentKFactor = static_cast<float>(options.SedimentKFactor),
             .FrostKBoost = static_cast<float>(options.FrostKBoost),
             .FrostDiffBoost = static_cast<float>(options.FrostDiffBoost),
             .FrostTalusCut = static_cast<float>(options.FrostTalusCut),
-            .LakeTrap = options.LakeTrap ? 1.0f : 0.0f,
             .IceBalanceGradient = static_cast<float>(options.IceBalanceGradient),
             .IceMaxAccumulationMYr = static_cast<float>(options.IceMaxAccumulationMYr),
             .IceMaxAblationMYr = static_cast<float>(options.IceMaxAblationMYr),
@@ -1036,7 +1029,6 @@ namespace planet::erosion
             .BasementGrade = patch.BottomGrade.empty() ? 0.0f : static_cast<float>(options.BasementGrade),
             .SoilRateMYr = static_cast<float>(0.001 * options.SoilRateMmYr),
             .Cracks = patch.CracksLog10.empty() ? 0.0f : static_cast<float>(options.Cracks),
-            .IceGroundHollows = static_cast<float>(options.IceGroundHollows),
             .FillRock = patch.CoverFillM.empty() ? std::array<float, 4>{ 0.0f, 0.0f, 0.0f, 0.0f } : FillRockProps(options.RockContrast),
         };
 
@@ -1109,7 +1101,6 @@ namespace planet::erosion
         // Land by the same rule as the seeds above and IsOceanCell: the sea at step 0 is below MarineSpillH.
         FillStartArea(patch,
                       uniforms.CellAreaM2,
-                      uniforms.PrecipScale,
                       static_cast<float>(options.SeaLevelOffsetM),
                       initArea);
 
@@ -1210,9 +1201,6 @@ namespace planet::erosion
             CreateAndSupplyMappedBuffer(resources, *graph, Keys::IceInflow,
                                         std::as_bytes(std::span{ iceInflow }),
                                         "Erosion.IceInflow", bufs.IceInflow) &&
-            CreateAndSupplyBufferBytes(resources, *graph, Keys::CoarseRefH,
-                                       std::as_bytes(std::span{ patch.CoarseRefH }),
-                                       k_GpuUav, ResourceDomain::GPUOnly, "Erosion.CoarseRefH", bufs.CoarseRefH) &&
             CreateAndSupplyBufferBytes(resources, *graph, Keys::BedrockH,
                                        std::as_bytes(std::span{ patch.StartH }),
                                        k_GpuUav, ResourceDomain::GPUOnly, "Erosion.BedrockH", bufs.BedrockH) &&
@@ -1386,7 +1374,7 @@ namespace planet::erosion
         }
 
         // A parent's lake keeps its bed and its rim.
-        const bool holdingLakes = options.Lakes && !patch.ParentLakes.FrameYr.empty() && (uniforms.UpliftScale > 0.0f);
+        const bool holdingLakes = layerLakes && !patch.ParentLakes.FrameYr.empty() && (uniforms.UpliftScale > 0.0f);
         LakeBedController lakeBeds{};
 
         if (holdingLakes)
@@ -1512,8 +1500,7 @@ namespace planet::erosion
                                    ((step + 1 == options.RecordFromStep) || (windowEnd && (step + 1 > options.RecordFromStep)));
             // The erosion of a frame must be up to date when it is recorded.
             const bool reboundNow = rebounding && (windowEnd || recordNow);
-            const bool lakesNow = options.Lakes && (step + 1 < options.Steps) &&
-                                  ((step == 0) || (((step + 1) % options.LakeEvery) == 0));
+            const bool lakesNow = layerLakes && (step + 1 < options.Steps);
 
             const bool inflowNow = !patch.InflowCells.empty() && windowEnd;
             const bool rainNow = enableOrographic && !patch.RainFrames.empty() && windowEnd;
@@ -1718,7 +1705,7 @@ namespace planet::erosion
                 lakes.Update(bufs, patch, options, uniforms, erupting ? stepU : hostU, stageTimes);
             }
 
-            if (recordNow && options.Lakes)
+            if (recordNow && layerLakes)
             {
                 out_state.LakeFrames.push_back(LargeLakeLevels(lakes.Surface(), options.LakeMinDepthM));
                 out_state.BedrockFrames.emplace_back(bedNow.begin(), bedNow.end());
@@ -1727,9 +1714,9 @@ namespace planet::erosion
 
         timer.Begin(HostStage::Outputs);
         // 0 dry, 1 a pond that can dry out in a season, 2 a lake
-        std::vector<float> lakeKind(options.Lakes ? static_cast<size_t>(cellCount) : 0u, 0.0f);
+        std::vector<float> lakeKind(layerLakes ? static_cast<size_t>(cellCount) : 0u, 0.0f);
 
-        if (options.Lakes)
+        if (layerLakes)
         {
             std::vector<float> lakeLevels = LargeLakeLevels(lakes.Surface(), options.LakeMinDepthM);
 
@@ -1803,7 +1790,7 @@ namespace planet::erosion
         }
 
         // No step follows that could add what the closed basins kept in the last one, so the output gets it here.
-        if (readOk && options.Lakes)
+        if (readOk && layerLakes)
         {
             const BasinSedimentInputs basinSediment
             {
@@ -1836,7 +1823,7 @@ namespace planet::erosion
         {
             AppendGroundFrame(out_state.BedrockH, out_state.SedimentH, static_cast<double>(options.Steps) * options.DtYr, out_state);
 
-            if (options.Lakes)
+            if (layerLakes)
             {
                 out_state.BedrockFrames.push_back(out_state.BedrockH);
             }
@@ -1941,7 +1928,7 @@ namespace planet::erosion
             WriteNpyFloat2D(output_dir / "ice_flux_m3yr.npy", patch.Height, patch.Width, iceFluxOut) &&
             WriteNpyFloat2D(output_dir / "water_surface_m.npy", patch.Height, patch.Width, waterOut) &&
             WriteNpyFloat2D(output_dir / "lake_depth_m.npy", patch.Height, patch.Width, lakeDepthOut) &&
-            (!options.Lakes || (WriteNpyFloat2D(output_dir / "lake_state.npy", patch.Height, patch.Width, lakes.State) &&
+            (!layerLakes || (WriteNpyFloat2D(output_dir / "lake_state.npy", patch.Height, patch.Width, lakes.State) &&
                                 WriteNpyFloat2D(output_dir / "lake_kind.npy", patch.Height, patch.Width, lakeKind))) &&
             WriteNpyFloat2D(output_dir / "area_m2.npy", patch.Height, patch.Width, out_state.DrainArea) &&
             wroteInflow &&
@@ -1956,7 +1943,6 @@ namespace planet::erosion
             (!graphCfg.EnableTransport || WriteNpyFloat2D(output_dir / "sed_flux_m3yr.npy", patch.Height, patch.Width, sedFluxOut)) &&
             (!rebounding ||
              WriteNpyFloat2D(output_dir / "rebound_m.npy", patch.Height, patch.Width, rebound.RiseAt(static_cast<double>(options.Steps) * options.DtYr))) &&
-            (patch.OctaveWave.empty() || WriteNpyFloat2D(output_dir / "octave_wave.npy", patch.Height, patch.Width, patch.OctaveWave)) &&
             WriteRunJson(output_dir / "run.json", options, patch, diffuseSubsteps, wallSec);
 
         if (wroteOk && options.Audit)
@@ -2232,7 +2218,6 @@ namespace
 
     void FillStartArea(const planet::erosion::PatchData& patch,
                        float cell_area_m2,
-                       float precip_scale,
                        float sea_start,
                        std::span<float> out_area)
     {
@@ -2240,7 +2225,6 @@ namespace
 
         const FloatVector8 seaStart = FloatVector8::Replicate(sea_start);
         const FloatVector8 cellArea = FloatVector8::Replicate(cell_area_m2);
-        const FloatVector8 precipScale = FloatVector8::Replicate(precip_scale);
 
         for (size_t i = 0u; i < out_area.size(); i += 8u)
         {
@@ -2249,8 +2233,7 @@ namespace
             const math::VectorMask8 isOcean = spill.CompareLess(seaStart);
             const FloatVector8 rain = cellArea * FloatVector8::Load(patch.Precip.data() + first);
             const FloatVector8 inflow = FloatVector8::Load(patch.EdgeInflow.data() + first);
-            const FloatVector8 area = rain.MultiplyAdd(precipScale, inflow);
-            math::Select(isOcean, area, FloatVector8::Zero()).Store(out_area.data() + first);
+            math::Select(isOcean, rain + inflow, FloatVector8::Zero()).Store(out_area.data() + first);
         }
     }
 
@@ -2422,7 +2405,6 @@ namespace
             bufs.OceanBase,
             bufs.EdgeInflow.Handle,
             bufs.IceInflow.Handle,
-            bufs.CoarseRefH,
             bufs.BedrockH,
             bufs.SedimentH,
             bufs.IceH,
