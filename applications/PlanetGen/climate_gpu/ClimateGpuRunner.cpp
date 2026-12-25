@@ -115,8 +115,6 @@ bool ClimateGpuRunner::SolveScalar(const ScalarLinearSystem& sys,
 
         if (!uploadScalarUniforms(sys, params)
             || !ctx.UploadFloats(bufs.Diag, sys.Diag)
-            || !ctx.UploadUints(bufs.Nbr03, nbr03Scratch)
-            || !ctx.UploadUints(bufs.Nbr47, nbr47Scratch)
             || !ctx.UploadFloats(bufs.Off03, off03Scratch)
             || !ctx.UploadFloats(bufs.Off47, off47Scratch)
             || !ctx.UploadUints(bufs.ActiveMask, activeMaskScratch))
@@ -230,8 +228,6 @@ bool ClimateGpuRunner::SolveBlock2(const Block2LinearSystem& sys,
 
     if (!uploadBlock2Uniforms(sys, params)
         || !ctx.UploadFloats(bufs.Diag, diagScratch)
-        || !ctx.UploadUints(bufs.Nbr03, nbr03Scratch)
-        || !ctx.UploadUints(bufs.Nbr47, nbr47Scratch)
         || !ctx.UploadFloats(bufs.Off00_03, off03Scratch)
         || !ctx.UploadFloats(bufs.Off00_47, off47Scratch)
         || !ctx.UploadFloats(bufs.Off11_03, off11_03Scratch)
