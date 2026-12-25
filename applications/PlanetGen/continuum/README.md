@@ -16,6 +16,11 @@ Older parts of this file name flags of the time when they were written (`--ex-w`
 
 `--arc-rate`, `--slab-depth-km`, `--slab-dip-deg` and `--arc-band-width-km` shape the volcanic arcs: the arc stands at depth / tan(dip) from the coast, and a flat dip puts it far inland.
 
+Tests (Release, about 10 s): `py -3.13 applications/PlanetGen/scripts/continuum/test_tectonics.py`, or with names, `c1 c3`. They check the
+ledger of the crust, the constant amount of water, a continent that turns by 90 degrees over the pole, and the direct assembly of the
+solver's matrix against the probes. The last one compares one solve: over many steps the two runs drift apart, because each solve stops
+at a tolerance.
+
 ## The planet (sphere, 2026-12-24)
 
 `--planet=<file>` reads a planet descriptor (`descriptor/README.md`). Without it, the planet is Earth and every option

@@ -202,6 +202,7 @@ On very high ground at 156 m cells a small gain stays: 1e-5 of the volume moved,
 
 **Waves cut to a wave base of -5 m** (`Coastal.slang`), not to +1 m. The +1 m stop left flat remnant islets that nothing removed. Below the sea a cell is cut only with at least two open-ocean
 neighbours, so closed basins below the sea are not deepened. Islets, bars and shoals made of sediment need marine transport (S2).
+Only ground below 420 m is cut. Test T7: a low island, where the shore that faces the wind loses the most.
 
 ## Block-mean anchoring (2026-12-20)
 
@@ -483,7 +484,7 @@ Rock from deeper crust is harder. Where enough rock is gone, slate, then gneiss,
 
 - Slate and gneiss are inside the ranges of Zondervan et al. 2020. Granulite has no source: it is our estimate.
 - `--basement-grade` scales the change: 0.5 = the default (the author's choice, 2026-12-24), 1 = the table with the full `--rock-contrast`, 0 = one strength at every depth.
-  At 0.5 with a contrast of 1.8, gneiss wears at 75 % of the rock that it was made from. The table without any contrast says 73 %. A patch without `bottom_grade.npy` does not change at all.
+  At 0.5 with a contrast of 1.8, gneiss wears at 75 % of the rock that it was made from. The table without any contrast says 73 %.
 - Test T37. `rock_family.npy` does not name the grades yet.
 
 ## Cracks (`--cracks`, 2026-12-25)

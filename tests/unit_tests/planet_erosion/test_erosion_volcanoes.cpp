@@ -177,18 +177,6 @@ namespace
         EXPECT_GT(volcanoes.Flux[CellAt(100, 80)].RateMYr, 0.0f);
     }
 
-    TEST(ErosionVolcanoes, ContrastTurnsAroundTheMiddleRock)
-    {
-        for (const double contrast : { 0.0, 1.0, 1.6, 2.4 })
-        {
-            EXPECT_NEAR(ContrastedStrength(0.5, contrast), 0.5, 1.0e-12);
-        }
-
-        EXPECT_NEAR(ContrastedStrength(0.25, 1.0), 0.25, 1.0e-12);
-        EXPECT_NEAR(ContrastedStrength(0.25, 2.0), 0.125, 1.0e-12);
-        EXPECT_NEAR(ContrastedStrength(1.0, 2.0), 2.0, 1.0e-12);
-    }
-
     TEST(ErosionVolcanoes, WearTakesTheLavaFirst)
     {
         std::vector<LavaCell> lava{ LavaCell{ 100.0f, 40.0f, 5.0f, 1.0f }, LavaCell{ 100.0f, 40.0f, 5.0f, 1.0f } };

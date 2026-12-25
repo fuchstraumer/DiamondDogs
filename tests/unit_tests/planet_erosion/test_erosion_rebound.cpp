@@ -20,7 +20,7 @@ namespace
     constexpr double k_DxM = 5000.0;
     constexpr double k_PlateKm = 40.0;
     const planet::PlanetConstants k_Earth = planet::MakePlanetConstants(planet::PlanetDescriptor{});
-    constexpr double k_Ratio = 2800.0 / 3300.0;
+    const double k_Ratio = k_Earth.CrustDensityKgPerM3 / k_Earth.MantleDensityKgPerM3;
 
     [[nodiscard]] size_t CellAt(int32_t x, int32_t y)
     {
@@ -46,7 +46,7 @@ namespace
         for (const int32_t halfWaves : { 2, 5, 10 })
         {
             const double k = std::numbers::pi * static_cast<double>(halfWaves) / (static_cast<double>(k_Width) * k_DxM);
-            const double expected = k_Ratio / (1.0 + (rigidity * std::pow(k, 4.0) / (3300.0 * 9.81)));
+            const double expected = k_Ratio / (1.0 + (rigidity * std::pow(k, 4.0) / (k_Earth.MantleDensityKgPerM3 * k_Earth.GravityMPerS2)));
             std::vector<float> removed(k_Count, 0.0f);
             std::vector<float> rise(k_Count, 0.0f);
 
@@ -159,7 +159,7 @@ namespace
         in.BedrockH = bedAfter;
         in.SedimentH = deposit;
         rebound.Accumulate(in, 1.0e6);
-        EXPECT_NEAR(rebound.Removed[CellAt(k_Width / 2, k_Height / 2)], 100.0 - (700.0 * 2200.0 / 2800.0), 0.01);
+        EXPECT_NEAR(rebound.Removed[CellAt(k_Width / 2, k_Height / 2)], 100.0 - (700.0 * 2200.0 / k_Earth.CrustDensityKgPerM3), 0.01);
     }
 
     // A finer level that wears like its parent ends on its parent's rise. One that wears half as much gets half the rise:
@@ -240,9 +240,9 @@ namespace
             return static_cast<double>(rise[middle]);
         };
 
-        EXPECT_NEAR(riseAtMiddle(k_Earth, wide), 100.0 * 2800.0 / 3300.0, 0.05);
-        EXPECT_NEAR(riseAtMiddle(light, wide), 100.0 * 2800.0 / 3300.0, 0.05);
-        EXPECT_NEAR(riseAtMiddle(dense, wide), 100.0 * 3000.0 / 3300.0, 0.05);
+        EXPECT_NEAR(riseAtMiddle(k_Earth, wide), 100.0 * k_Ratio, 0.05);
+        EXPECT_NEAR(riseAtMiddle(light, wide), 100.0 * k_Ratio, 0.05);
+        EXPECT_NEAR(riseAtMiddle(dense, wide), 100.0 * dense.CrustDensityKgPerM3 / dense.MantleDensityKgPerM3, 0.05);
         EXPECT_LT(riseAtMiddle(light, narrow), 0.9 * riseAtMiddle(k_Earth, narrow));
     }
 }

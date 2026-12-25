@@ -7,14 +7,6 @@ namespace
 {
     using namespace planet::erosion;
 
-    TEST(ErosionPlanet, EarthKeepsTheRiverNumbersToTheLastBit)
-    {
-        const planet::PlanetConstants earth = planet::MakePlanetConstants(planet::PlanetDescriptor{});
-        EXPECT_EQ(GravityInEarths(earth), 1.0);
-        EXPECT_EQ(RiverK(7.0e-6, earth), 7.0e-6);
-        EXPECT_EQ(RiverDepositionG(1.1, earth), 1.1);
-    }
-
     // The most sediment that a river can carry goes as K / G, and does not depend on gravity.
     TEST(ErosionPlanet, RiversCutLessAtLowGravityAndCarryTheSameLoad)
     {

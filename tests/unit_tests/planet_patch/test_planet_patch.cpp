@@ -510,7 +510,7 @@ namespace
         EXPECT_NEAR(softnessAcross(32, 1250.0) / fine, 1.0, 0.05);
     }
 
-    // The damage marker counts stretching alone, so folds must break a belt too. An old run keeps its old scale.
+    // The damage marker counts stretching alone, so folds must break a belt too.
     TEST(PlanetPatchTests, FoldsAndStretchingBothBreakATerrane)
     {
         const std::vector<int32_t> ids{ 1, 2, 3 };

@@ -9,19 +9,35 @@ namespace
 {
     using namespace planet::erosion;
 
-    TEST(ErosionRocks, TheMiddleRockKeepsItsStrengthAtEveryContrast)
+    // The dial is an exponent around the middle rock: 1 is the rock table, 0 makes all rock alike, 2 squares the differences.
+    TEST(ErosionRocks, ContrastTurnsAroundTheMiddleRock)
     {
-        EXPECT_DOUBLE_EQ(ContrastedStrength(0.5, 0.0), 0.5);
-        EXPECT_DOUBLE_EQ(ContrastedStrength(0.5, 1.8), 0.5);
-        EXPECT_DOUBLE_EQ(ContrastedStrength(1.4, 1.0), 1.4);
+        for (const double contrast : { 0.0, 1.0, 1.6, 2.4 })
+        {
+            EXPECT_NEAR(ContrastedStrength(0.5, contrast), 0.5, 1.0e-12);
+        }
+
+        EXPECT_NEAR(ContrastedStrength(1.4, 0.0), 0.5, 1.0e-12);
+        EXPECT_NEAR(ContrastedStrength(1.4, 1.0), 1.4, 1.0e-12);
+        EXPECT_NEAR(ContrastedStrength(0.25, 2.0), 0.125, 1.0e-12);
+        EXPECT_NEAR(ContrastedStrength(1.0, 2.0), 2.0, 1.0e-12);
     }
 
     TEST(ErosionRocks, HardRockStandsSteeperWithTheDialAndShaleDoesNot)
     {
-        EXPECT_DOUBLE_EQ(CliffAngleDeg(geo::RockFamily::Granitic, 45.0, 0.0), 45.0);
-        EXPECT_DOUBLE_EQ(CliffAngleDeg(geo::RockFamily::Granitic, 45.0, 1.0), 50.0);
-        EXPECT_DOUBLE_EQ(CliffAngleDeg(geo::RockFamily::Limestone, 45.0, 1.0), 55.0);
-        EXPECT_DOUBLE_EQ(CliffAngleDeg(geo::RockFamily::ShaleSlate, 30.0, 2.0), 30.0);
+        constexpr double k_PatchDeg = 40.0;
+
+        for (const geo::RockFamily hard : { geo::RockFamily::Granitic, geo::RockFamily::Limestone })
+        {
+            EXPECT_DOUBLE_EQ(CliffAngleDeg(hard, k_PatchDeg, 0.0), k_PatchDeg);
+            EXPECT_GT(CliffAngleDeg(hard, k_PatchDeg, 0.5), k_PatchDeg);
+            EXPECT_GT(CliffAngleDeg(hard, k_PatchDeg, 1.0), CliffAngleDeg(hard, k_PatchDeg, 0.5));
+            EXPECT_LT(CliffAngleDeg(hard, k_PatchDeg, 2.0), 90.0);
+        }
+
+        const double shaleDeg = CliffAngleDeg(geo::RockFamily::ShaleSlate, k_PatchDeg, 1.0);
+        EXPECT_LE(shaleDeg, k_PatchDeg);
+        EXPECT_LT(shaleDeg, CliffAngleDeg(geo::RockFamily::Granitic, k_PatchDeg, 1.0));
     }
 
     TEST(ErosionRocks, EachGradeIsHarderThanTheOneAboveIt)

@@ -94,11 +94,14 @@ namespace
         int32_t Cell;
     };
 
+    // Four sites that are kept, in memory: x, y and z of each, and the cosine of its spacing. A free lane has a cosine of 2, so nothing is close to it.
     struct KeptChunk
     {
-        math::DoubleVector3x4 Directions;
-        math::DoubleVector CosSpacing;
+        std::array<math::Double4, 3> Directions;
+        math::Double4 CosSpacing;
     };
+
+    constexpr double k_FreeLaneCos = 2.0;
 
     [[nodiscard]] const SiteRule* RuleOf(VolcanoSource source, double crust_km) noexcept;
     // A number in [0, 1) from a cell and a salt
@@ -113,6 +116,8 @@ namespace
     [[nodiscard]] math::DoubleVector3x4 HealpixPixelCenters4(
         const std::array<uint64_t, 4>& indices,
         uint32_t order) noexcept;
+    [[nodiscard]] KeptChunk EmptyChunk() noexcept;
+    [[nodiscard]] bool HasCloseSite(const KeptChunk& chunk, const math::DoubleVector3x4& dir4, math::DoubleVector cos4) noexcept;
     [[nodiscard]] bool IsCloseToKept(
         const std::vector<KeptChunk>& chunks,
         const KeptChunk& tail,
@@ -245,6 +250,28 @@ namespace
                                             (math::DoubleVector::Load(y.data()) + half) * scale);
     }
 
+    KeptChunk EmptyChunk() noexcept
+    {
+        return KeptChunk
+        {
+            .Directions = {},
+            .CosSpacing = { k_FreeLaneCos, k_FreeLaneCos, k_FreeLaneCos, k_FreeLaneCos },
+        };
+    }
+
+    bool HasCloseSite(const KeptChunk& chunk, const math::DoubleVector3x4& dir4, math::DoubleVector cos4) noexcept
+    {
+        const math::DoubleVector3x4 directions
+        {
+            math::DoubleVector::Load(chunk.Directions[0]),
+            math::DoubleVector::Load(chunk.Directions[1]),
+            math::DoubleVector::Load(chunk.Directions[2]),
+        };
+        // Because cos is strictly decreasing on [0, pi], cos(min(a, b) / R) == max(cos(a / R), cos(b / R)).
+        const math::DoubleVector threshold = math::DoubleVector::Load(chunk.CosSpacing).Max(cos4);
+        return directions.Dot(dir4).CompareGreater(threshold).AnyTrue<4>();
+    }
+
     bool IsCloseToKept(
         const std::vector<KeptChunk>& chunks,
         const KeptChunk& tail,
@@ -255,28 +282,15 @@ namespace
         const math::DoubleVector3x4 dir4 = math::DoubleVector3x4::Replicate(direction);
         const math::DoubleVector cos4 = math::DoubleVector::Replicate(cos_spacing);
 
-        // Because cos is strictly decreasing on [0, pi], cos(min(a, b) / R) == max(cos(a / R), cos(b / R)).
         for (const KeptChunk& chunk : chunks)
         {
-            const math::DoubleVector threshold = chunk.CosSpacing.Max(cos4);
-
-            if (chunk.Directions.Dot(dir4).CompareGreater(threshold).AnyTrue<4>())
+            if (HasCloseSite(chunk, dir4, cos4))
             {
                 return true;
             }
         }
 
-        if (tail_count > 0)
-        {
-            const math::DoubleVector tailThreshold = tail.CosSpacing.Max(cos4);
-
-            if (tail.Directions.Dot(dir4).CompareGreater(tailThreshold).AnyTrue<4>())
-            {
-                return true;
-            }
-        }
-
-        return false;
+        return (tail_count > 0) && HasCloseSite(tail, dir4, cos4);
     }
 
     // Takes the active cells in a random but fixed order, and keeps each one that is far enough from those kept before.
@@ -359,13 +373,7 @@ namespace
         }
 
         std::vector<KeptChunk> keptChunks;
-        std::array<math::Double3, 4> tailDirs{};
-        std::array<double, 4> tailCos{ 2.0, 2.0, 2.0, 2.0 };
-        KeptChunk tail
-        {
-            .Directions = math::DoubleVector3x4{},
-            .CosSpacing = math::DoubleVector::Replicate(2.0),
-        };
+        KeptChunk tail = EmptyChunk();
         int32_t tailCount = 0;
 
         for (int32_t idx = 0; idx < candidateCount; ++idx)
@@ -383,24 +391,19 @@ namespace
                 kept.push_back(Site{ .Cell = candidate.Cell, .Source = source, .Direction = direction, .Rule = rule });
 
                 const size_t lane = static_cast<size_t>(tailCount);
-                tailDirs[lane] = direction;
-                tailCos[lane] = cosSpacing;
-                ++tailCount;
 
-                tail.Directions = math::DoubleVector3x4::Load4(
-                    tailDirs[0],
-                    tailDirs[1],
-                    tailDirs[2],
-                    tailDirs[3]);
-                tail.CosSpacing = math::DoubleVector::Load(tailCos.data());
+                for (size_t axis = 0u; axis < 3u; ++axis)
+                {
+                    tail.Directions[axis][lane] = direction[axis];
+                }
+
+                tail.CosSpacing[lane] = cosSpacing;
+                ++tailCount;
 
                 if (tailCount == 4)
                 {
                     keptChunks.push_back(tail);
-                    tailDirs = {};
-                    tailCos = { 2.0, 2.0, 2.0, 2.0 };
-                    tail.Directions = math::DoubleVector3x4{};
-                    tail.CosSpacing = math::DoubleVector::Replicate(2.0);
+                    tail = EmptyChunk();
                     tailCount = 0;
                 }
             }
