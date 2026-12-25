@@ -7,7 +7,7 @@ one of 2026-12-22 noon: `build/planetgen_captures/premerge_backup/`). Shared thr
 
 1. `CLAUDE.md`, `.github/copilot-instructions.md`, `docs/working-relationship.md`.
 2. This file, then `docs/planetgen-roadmap.md` (all stages in order) and `docs/planetgen-quadtree-erosion.md` (where we are going). `applications/PlanetGen/erosion/README.md`: "A level is its own inputs plus a parent", "The border of a fine level", "Isostatic rebound", "Lakes S2", "Lake outlets".
-3. The mailbox after #113 (GPU solver, merged). `git status --short`, `git log --oneline -6` (she commits between turns).
+3. `docs/planetgen-descriptor-plan.md` (the current work). The mailbox after #115 (my notes on volcano strength and on the climate fix). `git status --short`, `git log --oneline -6` (she commits between turns).
 4. When the work needs them: `docs/planetgen-audit-locations.md`, `docs/simd-notes-from-planetgen.md`, `docs/planetgen-sediment-plan.md`.
 
 ## 2. Role and rules
@@ -27,29 +27,63 @@ one of 2026-12-22 noon: `build/planetgen_captures/premerge_backup/`). Shared thr
   final message. Stop and ask at modelling forks, with a pick.
 - **Teaching:** solver and numerical theory are her gap; teach from first principles with concrete numbers.
 
-## 3. State on 2026-12-23, 19:50 (start here)
+## 3. State on 2026-12-24, 08:30 (start here)
+
+**NOW: the planet descriptor.** Plan with all decisions: `docs/planetgen-descriptor-plan.md`. Nothing of the plan is built. Start with its step 0 (baselines and the open SIMD check), then step 1. She wants to stay on this and not wander into papers.
+**Waiting:** Duet (cloud) makes a reading list for a general climate model (brief: `docs/agent-briefs/duet-exoplanet-climate.md`). Do NOT send Haiku to download papers until she says so. After the descriptor: papers, then a Python prototype of the new winds and the two-layer ocean.
+**Mine and not committed:** `applications/PlanetGen/climate/*`, `climate_gpu/ClimateGpuEnergyWinds.*`, `ClimateOceanEbm.slang`, `tests/unit_tests/planet_climate`, `scripts/continuum/continuum_inspector.*`, `applications/PlanetGen/descriptor/` (new), `docs/mailbox/planetgen.jsonl`, this file. New and ignored by git (`git add -f`): `docs/planetgen-{descriptor-plan,climate-scorecard,earth-constants,earth-constants-cpp,earth-constants-slang}.md`, the brief.
+Not mine: `CLAUDE.md`, RhiResources, `FrameHeap`, their tests, `docs/rhi-resources-agent.md`, `docs/working-relationship.md`.
+
+**Step 1 of the descriptor plan, 2026-12-24 evening: built, waits for her review.** Library `planet_descriptor` (`applications/PlanetGen/descriptor`, README there), 17 tests in `planet_descriptor_tests`. No program uses it. She keeps the 22 December planet.
+- Neon owns `climate/`, `climate_gpu/`, `PlanetClimate/` and `planet_climate` tests during her overhaul (#116), so step 2 of the plan is hers. We own descriptor, continuum, erosion, PlanetView. Her four fields (CO2, CH4, stratospheric haze, sulfate clouds) are in. When the shape is agreed: tell her through the mailbox; she has a temporary `PlanetConstants` adapter to replace.
+- Open for her: elastic thickness is 40 km in the descriptor, 0 (off) by default in the tectonics.
+
+**Step 0 of the descriptor plan, 2026-12-24 evening (current code, HEAD `83af8c3e`): done.** Neon has the climate papers and the new climate plan (her branch, laptop).
+- SIMD result checked: patch (6 patches), planet (5 runs, order 5 and 6) and erosion (`-Full`, 3 places, 324 files) are the same bytes as `simd_base_*`. Unit tests 25, 32, 19, 35; suite 35/35. T12 was broken by the SIMD commit (patches need 10 x 10 cells): it is 10 rows wide now, same numbers in the old program.
+- New climate baseline after the heat fix: `bin/heat_base_climate`, `runs/climate_heat_*`; `run_proof.ps1 climate` uses it. It repeats.
+- **The planet moved with the GPU solver merge (`00cddce4`), not with SIMD.** All planet baselines were made AFTER that merge, so no proof could show it. Order 6: 80 % shared land at 425 My, 77 % at 600. The same program with land share 0.4501 or Argand 0.3201: 86 % at 425, 75 and 83 % at 600. The same 7 rifts at the same times.
+  Cause: sums in another order, inside the solver tolerance. Tolerance 1e-3 against 1e-5 in ONE program moves the planet as much as old against new (92 % at 300 My both); old and new at 1e-5: 96 %. Not slower: order 8, 5 My, 5.2 s against 5.8 s.
+  Tools: `shift_o6.ps1`, `solver_shift.ps1`, `shift_tol.py`, `time_o8.ps1`, `shift_sheet.py` (`runs/solver_shift_o6.png`).
+- **Order 8 with today's code (her yes, no volcano fix):** `2026-12-24/cells600_5my_o8_s804129517_now`, 430 s (was 770 s), exit 0. Shared land 84 % at 425 My, 60 % at 600: after 425 My two rifts (445 and 505 My) swap places. `tools/shift_o8.py`, `runs/shift_o8_{places,world}.png`.
+  At 425 My `base` and `coast` are the same places (correlation 0.94, 0.84). `old` is not: a bay takes 38 % of the patch (was 12 %). The old capture and its patches stay the reference and still work bit for bit.
 
 (The long version with all numbers of the last two days: `build/planetgen_captures/premerge_backup/planetgen-agent-opus_2026-12-23_1535.md`.)
 
 **Direction** (her words and the design: `docs/planetgen-quadtree-erosion.md`): erosion as a HEALPix quadtree. **All stages with state and numbers: `docs/planetgen-roadmap.md`. She agreed to the order.** Stages 0 to 2 are done, we are in stage 3.
 "We are so close to walking on these planets now." Another agent will add audio; the planet can tell it what is where.
 
-**FIRST: marker layers in `continuum_inspector`** (her word, "something everyone can benefit from"). `applications/PlanetGen/scripts/continuum/continuum_inspector.{py,html}`. No conflict with the SIMD agent. Found while I built the bundle for her friend:
-- **Cause:** `discover_runs` fills `marker_layers` and `has_raw` only from the old `*_frames.f32` files. New captures have one `continuum.pcon`, so the layers and the point readout are off, although `RawFieldCache` and `render_raw_layer_png` read the archive well.
-  Read the channel names from the header there (`_load_pcon_memmap`, `_PCON_CHANNEL_MAP`; layer names and field names differ: `lip` / `lip_km`, `basin_fill` / `basin_fill_km`, `depression_depth` / `depression_depth_km`, `dynamic_topo` / `dynamic_topo_km`; `exhumation` needs `peak_burial`, `satmap` needs the thickness). Keep the old files working.
-- **Page:** `setFrame` loads only the atlas sheets ahead, so other layers are blank or black on the first play. The wipe list offers only the six atlas panels (`l.col >= 0`). My fixes, tested in Edge, are the `ed(...)` calls in `tools/share_bundle.py`: `picturesOf`, 12 frames ahead, wait for the picture, `|| l.raw`, keep the last globe picture.
-- **New layers to offer:** volcanoes by source (`volcanoes()` in `tools/share_bundle.py`: arc, hot spot, rift, flood basalt, faded over 60 My). The fields of #107 to #112 (`volc_intensity`, `meta_grade`, `orogeny_count`, `last_orogeny_my`, `warm_carbonate_my`, `cool_clastic_my`, `peak_extension`) exist in `2026-12-23/sw_new` (order 6) and
-  not in the `_markers` run: show a layer only when the archive has its channel. Ask her which ones she wants before drawing all.
-- **Test:** `2026-12-22/cells600_5my_o8_s804129517_markers` (order 8, no new fields), `2026-12-23/sw_new` (order 6, all fields), one old capture with `.f32` files if one exists. `tools/share_play_test.py` films a page in a real Edge and checks the pixels: the frame label runs also when the picture is black.
-- **The bundle:** `build/planetgen_captures/share/planet_timelapse.{zip,mp4}` (236 MB, 10 MB), made by `tools/share_bundle.py` (8 min on one core) and `share_finish.py`. She uploads it to her Google Drive.
+**Marker layers in `continuum_inspector`: done 2026-12-23, 20:36, not committed, she has the pictures.** Files: `applications/PlanetGen/scripts/continuum/continuum_inspector.{py,html}` (older copy: `premerge_backup/`).
+- Layers come from one table, `LAYER_FIELDS` (layer -> raw fields), for `continuum.pcon` and for old `.f32` files. New: Volcanoes, Volc Strength, Meta Grade, Collisions, Collision Age, Shelf Cover, Stretching. She has seen all of them.
+- About 100 old captures have raw data for only some of their sheets, and the page showed the wrong time there. Now matched by time (`raw` of each frame), with a message where there is none.
+- The server refused connections when the page loaded ahead (queue of 5, now 128); the page retries a picture 3 times. Order 8 layers are drawn at 1536 pixels, twice as sharp and slower (SatMap 0.3 s per picture).
+- **Done 2026-12-23, 23:50, not committed:** Volc Strength is merged into Volcanoes (brightness = strength; captures without it keep brightness = age; `tools/volcano_layer_check.py`, picture `runs/volcanoes_merged.png`).
+  Flicker: `isFrameLoaded` took a picture whose header had arrived as loaded, now it must be complete. Blank looks on Rock Family 46 of 977 -> 16 of 877 (one run each, three browsers). Not zero, rest unknown. That was the one try: stop there.
+- **Planet descriptor, first draft 2026-12-24, 00:15 (the plan above replaces it):** `applications/PlanetGen/descriptor/` (header and README with the table of what each program reads; not in CMake, not committed). It merges three designs:
+  `CUDA_Noise/planet-generation-notes.md` sections 3 and 4, the docparse reference section 7, Neon's handbook "Next Steps" 1. Duet's system: `docparse-storage/notes/2026-12-24-dense-multistar-system/layout.json` (30 worlds, 26 solid).
+  `tools/verse_descriptors.py` writes the 26 files (`descriptor_draft/worlds`), `tools/verse_climate.py` runs 8 climates on `sw_new` (7 s, `runs/verse_climate.png`). Temperatures, days, tilts, water and continents in them are my placeholders.
+  Found: moons are locked to their planet, not to the star (no `--tidal-lock`); the other suns give 0.04 % of Earth's sunlight at most; Neon's "Argand ~ 1/g" is the wrong way round (tell her when the shape is agreed).
+- **Climate heat leak, fixed 2026-12-24 (she said "you can fix the climate model issues"), not committed.** Files: `climate/{AtmosphereWinds,SeasonalEbm,ClimateTypes,ClimateKinds,climate_main}`, `climate_gpu/ClimateGpuEnergyWinds`, `ClimateOceanEbm.slang`, `test_planet_climate.cpp`. README "Heat transport must not add or remove heat".
+  Imbalance at a spin of 1, 0.3, 0.087, 0.02: now 0.7 W/m2 or less. Sea albedo 0.24 -> 0.257 (Earth 14.1 C). New options `--land-albedo`, `--star-temp`; `--greenhouse-a` from 40, `--rot-mult` from 0.002. GPU = CPU. The climate byte proof (`run_proof.ps1 climate`) differs on purpose: it needs a new baseline. Our planet at order 6: 14.3 -> 15.7 C, land rain 1.17 -> 1.34 m/yr.
+  Old program: `bin/before_heat_fix`. Tools: `climate_cases.py` (before and after), `climate_check.sh`.
+- **The Verse, tuned:** star B K0V, its arctic moon at 3.6 Mkm, D's Saturn and Trojans at 4.4 AU (stable in the full 6 million step run of Duet's integrator), giant tilt 18, greenhouse per world (`tools/verse_tune.py` -> `descriptor_draft/tuned.json`). 14 worlds hold (`runs/verse_thawed.png`); B-arctic (0.14 of Earth's light) stays frozen. Duet's files are untouched. Her words: a made system, so "suspiciously good" worlds are right.
+  Surfaces are built one by one, AFTER our planet is done (her word). The amount of water is not connected, so the arid worlds are too wet.
+- **She keeps the warmer, wetter climate (15.7 C).** Her question on 2026-12-24: is the model built around Earth? Yes for the winds and the rain: `docs/planetgen-climate-scorecard.md`. The wind belts flip between tilts of 35 and 40 (Earth map); our planet at 35 is at the start of it, with steady yearly rain. Repair proposed (winds from the heat transport), waits for her word.
+- **Earth constants:** lists by two Sonnet agents, merged view in `docs/planetgen-earth-constants.md`. Nothing changed in the code yet.
+- **Agreed direction for the climate (she agrees with the wind rebuild, 2026-12-24):** bedrock = mass, energy, angular momentum, entropy. Winds from heating (Matsuno-Gill type) plus a storm term that moves momentum; ocean of two layers (Codron 2012) for worlds without coasts, gyres stay. A Python prototype first. Test against Ferreira et al. 2014 (tilts 23.5, 54, 90). Reading list first: Duet gathers papers and an outline (`docs/agent-briefs/duet-exoplanet-climate.md`), then a Sonnet or Haiku agent downloads and runs marker here (`fetch_and_convert.py`; 9 climate papers from last time are still in its queue), then we read them.
+- **Open thread:**
+  1. Strength of hot spots and flood basalts is km per STEP, so it should be about 4 times weaker at order 8, and weak hot spots would not be marked. From reading the shaders, not tested. In the mailbox for Neon (last message from opus). It should go in before the next order 8 planet: if she wants that planet before Neon is back, ask her whether I make the change.
+- Tools: `tools/inspector_play_test.py` (Edge, pixels, 70 s), `inspector_same_pixels.py`, `inspector_layers_check.py`, `inspector_blank_count.py`, `history_layers_sheet.py`. The stripes near the poles on flat maps are the projection, not the planet (`polar_seam.py`).
+- The bundle for her friend is done: `build/planetgen_captures/share/planet_timelapse.{zip,mp4}`. `share_bundle.py` patches the OLD page: its `ed(...)` calls no longer fit the new one.
+
+**The SIMD agent is done** (her word). `erosion` and `patch` are free again. Its guide for me: `docs/planetgen-after-simd.md`. The check of its result is step 0 of the descriptor plan.
 
 **From the SIMD agent (`docs/simd-agent.md` section 0; read it again, it moves):** `patch`, `erosion`, `continuum` are committed and proved (`f7fd5b71`), a cleanup of the sphere scene is staged, more is open.
-- **`--cycle-style` and `--tectonic-v2` are deleted.** Take `--cycle-style=cells` out of `tools/planet_fields.ps1` and of the sweep flags.
-- `EpsFlood` writes past its array when a water height is -infinity (old code of mine): fix it when `erosion` is free again.
+- **`--cycle-style` and `--tectonic-v2` are deleted.** Already out of `tools/planet_fields.ps1`; keep it out of the sweep flags.
+- `EpsFlood` writes past its array when a water height is -infinity (old code of mine): `erosion` is free now, so this can be fixed.
 - An erosion step (46 ms) waits 17 ms for the GPU, then solves lakes for 24 ms on the CPU, in turns. She wants to look at that later.
 - Lake heights as whole numbers: agreed, first step of stage 5 (roadmap, `docs/planetgen-lake-heights.md` with my answer at the end).
 
-**The SIMD agent works.** I do not edit `erosion` or `patch` until she says that it is done. My notes for it: `docs/simd-notes-from-planetgen.md`. Then, in this order:
+**The main line, after the descriptor, in this order:**
 1. **Check its result:** `tools/patch_proof.py` (6 s), `tools/erosion_proof.ps1` (14 s, `-Full` 2 min) for the rows that keep the bits. For the rest: mass and energy (the table in the notes), the suite, unit tests, maps of the three places against `simd_base_*`.
 2. **Choose a new planet with her.** Sweep seeds and settings at order 6 with rifts v2 and `--arc-v2`, few captured frames (26 picture sheets take 20 of 53 s), a climate map for each (about 1 s on the GPU). Order 6 shows the character of a planet and not its places:
    the same seed shares 60 % of its land with order 8 at 425 My. Take the best few to order 8. She wants stormy and brooding, Pacific Northwest, no hard monsoon. Do not protect the old seed. `base` was meant as an early place in the viewer; the files stay.

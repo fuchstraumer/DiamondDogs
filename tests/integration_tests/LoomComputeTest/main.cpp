@@ -78,6 +78,10 @@ namespace
     constexpr loom::ParamsKey<FillParams> k_FillParams{ "LoomCompute.FillParams" };
     constexpr loom::ParamsKey<AgainParams> k_AgainParams{ "LoomCompute.AgainParams" };
 
+    // the positions in k_Bundles
+    constexpr size_t k_SpirvBundle = 0u;
+    constexpr size_t k_AddressBundle = 1u;
+
     constexpr bootstrap::BundleRequest k_Bundles[]
     {
         bootstrap::BundleRequest
@@ -85,6 +89,13 @@ namespace
             .FileName = "ShaderLibrary.ldmanifest",
             .BuildTreePath = LOOM_COMPUTE_TEST_MANIFEST,
             .Profile = rhi::k_SpirvProfileName,
+        },
+        // RunAddresses only: the same cook, with each buffer behind a device address
+        bootstrap::BundleRequest
+        {
+            .FileName = "ShaderLibrary.ldmanifest",
+            .BuildTreePath = LOOM_COMPUTE_TEST_MANIFEST,
+            .Profile = "spirv-modern-mutable",
         },
     };
 
@@ -305,8 +316,9 @@ namespace
         }
     }
 
-    // Compiles and realizes a graph. Returns null, and prints why, when either step fails.
-    std::unique_ptr<loom::Graph> CompileAndRealize(HeadlessBoot& boot, loom::CollectingSink& sink,
+    // Compiles a graph against one bundle and realizes it. Returns null, and prints why, when either step fails.
+    std::unique_ptr<loom::Graph> CompileWithBundle(HeadlessBoot& boot, const rhi::ShaderBundle& bundle,
+                                                   loom::CollectingSink& sink,
                                                    const loom::GraphBuilder& builder, loom::MemoryAliasing aliasing,
                                                    const loom::LoomDebugModes& debug, rhi::ShaderBinaryCache* cache,
                                                    std::string_view variant_name)
@@ -317,7 +329,7 @@ namespace
 
         const loom::CompileInputs inputs
         {
-            .Bundle = boot.Content.Bundles().front().Bundle,
+            .Bundle = bundle,
             .Supports = filter.Supports,
             .SupportsUser = filter.User,
             .ShaderLimits = loom::ShaderLimitsOf(device),
@@ -356,6 +368,16 @@ namespace
         }
 
         return std::move(*realized);
+    }
+
+    // CompileWithBundle on the spirv profile, which every scenario but RunAddresses uses
+    std::unique_ptr<loom::Graph> CompileAndRealize(HeadlessBoot& boot, loom::CollectingSink& sink,
+                                                   const loom::GraphBuilder& builder, loom::MemoryAliasing aliasing,
+                                                   const loom::LoomDebugModes& debug, rhi::ShaderBinaryCache* cache,
+                                                   std::string_view variant_name)
+    {
+        const rhi::ShaderBundle& bundle = boot.Content.Bundles()[k_SpirvBundle].Bundle;
+        return CompileWithBundle(boot, bundle, sink, builder, aliasing, debug, cache, variant_name);
     }
 
     // The hash graph, with aliasing on: it has no alias candidate, so nothing is placed
@@ -870,13 +892,13 @@ namespace
     }
 
     // ParameterBlock: BlockHashCS reads its seed, count, source and result from one block. A sequence prefix and
-    // BindByName bind all three slots: "gHash" (the block's ordinary data), "Source" (SameAs:Output) and "Result"
+    // BindByName bind all three slots: "gHash" (the block's ordinary data), "gHash.Source" (SameAs:Output) and "gHash.Result"
     // (Access:WriteOnly), so names and tags must reach the fields nested in the block
     using BlockData = host::LoomBlock::BlockHashCS::gHashType<host::CookProfile::Spirv>;
     constexpr uint32_t k_BlockSeed = 0x2545F491u;
     constexpr loom::SequenceKey k_BlockSteps{ "LoomBlock.Steps" };
     constexpr loom::ResourceKey<loom::Buffer> k_BlockOutput{ "LoomBlock.Output" };
-    constexpr loom::ResourceKey<loom::Buffer> k_BlockResult{ "LoomBlock.Result" };
+    constexpr loom::ResourceKey<loom::Buffer> k_BlockResult{ "LoomBlock.gHash.Result" };
     constexpr loom::ResourceKey<loom::Buffer> k_BlockData{ "LoomBlock.gHash" };
     constexpr loom::PassKey k_BlockFill{ "LoomBlock.Fill" };
     constexpr loom::PassKey k_BlockHash{ "LoomBlock.Hash" };
@@ -1168,6 +1190,353 @@ namespace
         return failures;
     }
 
+    // Device addresses: one graph on spirv (bound buffers) and on spirv-modern-mutable (each buffer is an address in a
+    // block that Loom fills). A host-written row, two scratch buffers that share memory, a buffer that is written, read
+    // and written again, and a history ring of three copies on two frame slots, so that the set instances (six) and the
+    // copies do not step together.
+    namespace first = host::LoomAddresses::FirstCS;
+    namespace hash = host::LoomAddresses::HashCS;
+    namespace total = host::LoomAddresses::TotalCS;
+    using AddressParams = first::Params<host::CookProfile::Spirv>;
+    using AddressHashParams = hash::Params<host::CookProfile::Spirv>;
+    using AddressTotalParams = total::Params<host::CookProfile::Spirv>;
+    constexpr loom::ResourceKey<loom::Buffer> k_AddressUpload{ "LoomAddress.Upload" };
+    constexpr loom::ResourceKey<loom::Buffer> k_AddressScratchA{ "LoomAddress.ScratchA" };
+    constexpr loom::ResourceKey<loom::Buffer> k_AddressScratchB{ "LoomAddress.ScratchB" };
+    constexpr loom::ResourceKey<loom::Buffer> k_AddressResultA{ "LoomAddress.ResultA" };
+    constexpr loom::ResourceKey<loom::Buffer> k_AddressResultB{ "LoomAddress.ResultB" };
+    constexpr loom::ResourceKey<loom::Buffer> k_AddressTotal{ "LoomAddress.Total" };
+    constexpr loom::ResourceKey<loom::Buffer> k_AddressImport{ "LoomAddress.Import" };
+    constexpr loom::SequenceKey k_AddressSteps{ "LoomAddress.Steps" };
+    constexpr loom::PassKey k_AddressFirstA{ "LoomAddress.FirstA" };
+    constexpr loom::PassKey k_AddressHashA{ "LoomAddress.HashA" };
+    constexpr loom::PassKey k_AddressFirstB{ "LoomAddress.FirstB" };
+    constexpr loom::PassKey k_AddressHashB{ "LoomAddress.HashB" };
+    constexpr loom::PassKey k_AddressSum{ "LoomAddress.Sum" };
+    constexpr loom::PassKey k_AddressOverwrite{ "LoomAddress.Overwrite" };
+    // each of the six set instances twice, so that the second use reads addresses that an earlier frame wrote
+    constexpr uint32_t k_AddressFrames = 13u;
+
+    std::vector<uint32_t>& TotalMirror()
+    {
+        static std::vector<uint32_t> mirror(k_ElementCount, 0u);
+        return mirror;
+    }
+
+    uint32_t ExpectedAddressChain(uint32_t index, uint32_t first_seed, uint32_t hash_seed) noexcept
+    {
+        return PcgHash(PcgHash(HostMirror()[index] ^ first_seed) ^ hash_seed);
+    }
+
+    uint32_t ExpectedAddressResultA(uint32_t index, bool) noexcept
+    {
+        return PcgHash(HostMirror()[index] ^ 5u);
+    }
+
+    uint32_t ExpectedAddressResultB(uint32_t index, bool) noexcept
+    {
+        return ExpectedAddressChain(index, 3u, 4u);
+    }
+
+    uint32_t ExpectedAddressTotal(uint32_t index, bool) noexcept
+    {
+        return TotalMirror()[index];
+    }
+
+    loom::BufferDeclaration AddressBuffer(loom::ResourceKey<loom::Buffer> key, loom::ResourceLifetime lifetime,
+                                          loom::CpuAccess cpu)
+    {
+        return loom::BufferDeclaration
+        {
+            .Key = key,
+            .Lifetime = lifetime,
+            .Size = loom::SizeSource::Bytes(static_cast<int64_t>(k_Bytes)),
+            .Cpu = cpu,
+            .HistoryDepth = 0,
+            .NoHistoryAction = loom::OnNoHistory::Invalid
+        };
+    }
+
+    void BuildAddressFirst(loom::DispatchBuilder& pass, loom::ResourceKey<loom::Buffer> target, uint32_t seed)
+    {
+        pass.Shader("LoomAddresses", "FirstCS");
+        pass.Bind(first::Uploaded, k_AddressUpload);
+        pass.Bind(first::hash_Target, target, loom::AccessModifier::WriteOnly);
+        pass.StaticParams(AddressParams{ .seed = seed, .count = k_ElementCount });
+        pass.DispatchThreads(static_cast<int32_t>(k_ElementCount), 1, 1);
+    }
+
+    void BuildAddressHash(loom::DispatchBuilder& pass, loom::ResourceKey<loom::Buffer> source,
+                          loom::ResourceKey<loom::Buffer> target, uint32_t seed)
+    {
+        pass.Shader("LoomAddresses", "HashCS");
+        pass.Bind(hash::hash_Source, source);
+        pass.Bind(hash::hash_Target, target, loom::AccessModifier::WriteOnly);
+        pass.StaticParams(AddressHashParams{ .seed = seed, .count = k_ElementCount });
+        pass.DispatchThreads(static_cast<int32_t>(k_ElementCount), 1, 1);
+    }
+
+    void BuildAddressGraph(loom::GraphBuilder& graph)
+    {
+        graph.Declare(AddressBuffer(k_AddressUpload, loom::ResourceLifetime::Persistent, loom::CpuAccess::Upload));
+        graph.Declare(AddressBuffer(k_AddressScratchA, loom::ResourceLifetime::Frame, loom::CpuAccess::None));
+        graph.Declare(AddressBuffer(k_AddressScratchB, loom::ResourceLifetime::Frame, loom::CpuAccess::None));
+        graph.Declare(AddressBuffer(k_AddressResultA, loom::ResourceLifetime::Frame, loom::CpuAccess::Readback));
+        graph.Declare(AddressBuffer(k_AddressResultB, loom::ResourceLifetime::Frame, loom::CpuAccess::Readback));
+
+        loom::BufferDeclaration ring = AddressBuffer(k_AddressTotal, loom::ResourceLifetime::Persistent, loom::CpuAccess::Readback);
+        ring.HistoryDepth = 2;
+        ring.NoHistoryAction = loom::OnNoHistory::Clear;
+        graph.Declare(ring);
+
+        const auto firstA = [](loom::DispatchBuilder& pass)
+        {
+            BuildAddressFirst(pass, k_AddressScratchA, 1u);
+        };
+
+        const auto hashA = [](loom::DispatchBuilder& pass)
+        {
+            BuildAddressHash(pass, k_AddressScratchA, k_AddressResultA, 2u);
+        };
+
+        const auto firstB = [](loom::DispatchBuilder& pass)
+        {
+            BuildAddressFirst(pass, k_AddressScratchB, 3u);
+        };
+
+        const auto hashB = [](loom::DispatchBuilder& pass)
+        {
+            BuildAddressHash(pass, k_AddressScratchB, k_AddressResultB, 4u);
+        };
+
+        const auto sum = [](loom::DispatchBuilder& pass)
+        {
+            pass.Shader("LoomAddresses", "TotalCS");
+            pass.BindPrevious(total::total_Previous, k_AddressTotal);
+            pass.Bind(total::total_Current, k_AddressResultA);
+            pass.Bind(total::total_Next, k_AddressTotal, loom::AccessModifier::WriteOnly);
+            pass.StaticParams(AddressTotalParams{ .count = k_ElementCount });
+            pass.DispatchThreads(static_cast<int32_t>(k_ElementCount), 1, 1);
+        };
+
+        const auto overwrite = [](loom::DispatchBuilder& pass)
+        {
+            BuildAddressFirst(pass, k_AddressResultA, 5u);
+        };
+
+        const auto steps = [&](loom::SequenceBuilder& sequence)
+        {
+            sequence.AddDispatch(k_AddressFirstA, loom::RunPolicy::EveryFrame, loom::QueueAffinity::Graphics, firstA);
+            sequence.AddDispatch(k_AddressHashA, loom::RunPolicy::EveryFrame, loom::QueueAffinity::Graphics, hashA);
+            sequence.AddDispatch(k_AddressFirstB, loom::RunPolicy::EveryFrame, loom::QueueAffinity::Graphics, firstB);
+            sequence.AddDispatch(k_AddressHashB, loom::RunPolicy::EveryFrame, loom::QueueAffinity::Graphics, hashB);
+            sequence.AddDispatch(k_AddressSum, loom::RunPolicy::EveryFrame, loom::QueueAffinity::Graphics, sum);
+            sequence.AddDispatch(k_AddressOverwrite, loom::RunPolicy::EveryFrame, loom::QueueAffinity::Graphics, overwrite);
+        };
+
+        graph.AddSequence(k_AddressSteps, steps);
+    }
+
+    int32_t RunAddresses(HeadlessBoot& boot, size_t bundle_index, loom::MemoryAliasing aliasing, std::string_view variant_name)
+    {
+        ResourceContext& resources = boot.Gpu.Resources();
+        const rhi::ShaderBundle& bundle = boot.Content.Bundles()[bundle_index].Bundle;
+        loom::CollectingSink sink;
+        loom::GraphBuilder builder{ "LoomAddress.Graph", "LoomCompute.Shaders" };
+        BuildAddressGraph(builder);
+        std::unique_ptr<loom::Graph> graph = CompileWithBundle(boot, bundle, sink, builder, aliasing, loom::LoomDebugModes{},
+                                                               nullptr, variant_name);
+
+        if (!graph)
+        {
+            return 1;
+        }
+
+        HostMirror().assign(k_ElementCount, 0u);
+        TotalMirror().assign(k_ElementCount, 0u);
+        graph->Write(k_AddressUpload, std::as_bytes(std::span{ HostMirror() }));
+
+        // every frame must run every pass, or the total is short
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::nanoseconds(k_TimeoutNs);
+
+        while (!graph->Ready() && std::chrono::steady_clock::now() < deadline)
+        {
+            std::this_thread::yield();
+        }
+
+        int32_t failures = 0;
+
+        for (uint32_t frame = 0u; frame < k_AddressFrames && failures == 0; ++frame)
+        {
+            // new contents on every frame but each third one, which reads the other slot's older object
+            if (frame % 3u != 2u)
+            {
+                for (uint32_t word = 0u; word < k_ElementCount; ++word)
+                {
+                    HostMirror()[word] = word ^ ((frame + 1u) * 0x9E3779B9u);
+                }
+
+                graph->Write(k_AddressUpload, std::as_bytes(std::span{ HostMirror() }));
+            }
+
+            if (!SubmitOneFrame(*graph, resources))
+            {
+                std::cerr << std::format("[{}] frame {} was not submitted\n{}", variant_name, frame, graph->ExplainLastTick());
+                ++failures;
+                break;
+            }
+
+            for (uint32_t word = 0u; word < k_ElementCount; ++word)
+            {
+                TotalMirror()[word] += ExpectedAddressChain(word, 1u, 2u);
+            }
+
+            const std::string suffix = std::format("after frame {}", frame);
+            failures += CheckBuffer(resources, *graph, graph->BufferOf(k_AddressResultA), "ResultA " + suffix, variant_name, &ExpectedAddressResultA, false);
+            failures += CheckBuffer(resources, *graph, graph->BufferOf(k_AddressResultB), "ResultB " + suffix, variant_name, &ExpectedAddressResultB, false);
+            failures += CheckBuffer(resources, *graph, graph->BufferOf(k_AddressTotal), "Total " + suffix, variant_name, &ExpectedAddressTotal, false);
+        }
+
+        graph.reset();
+
+        if (sink.ErrorCount() != 0)
+        {
+            PrintDiagnostics(sink, variant_name);
+            ++failures;
+        }
+
+        return failures;
+    }
+
+    // LM701 for an import that has no device address, because it has no storage usage. The test never calls Tick, only
+    // Ready, which polls and records nothing: a broken check must not send a dispatch to address 0.
+    int32_t RunAddresslessImport(HeadlessBoot& boot, size_t bundle_index)
+    {
+        constexpr std::string_view k_Name = "ADDRESSLESS_IMPORT";
+        ResourceContext& resources = boot.Gpu.Resources();
+        const rhi::ShaderBundle& bundle = boot.Content.Bundles()[bundle_index].Bundle;
+        loom::CollectingSink sink;
+
+        const auto hashImport = [](loom::DispatchBuilder& pass)
+        {
+            BuildAddressHash(pass, k_AddressImport, k_AddressResultA, 2u);
+        };
+
+        loom::GraphBuilder builder{ "LoomAddress.Graph", "LoomCompute.Shaders" };
+        builder.Import(loom::BufferImportDeclaration{ .Key = k_AddressImport, .ByteSize = static_cast<int64_t>(k_Bytes) });
+        builder.Declare(AddressBuffer(k_AddressResultA, loom::ResourceLifetime::Frame, loom::CpuAccess::Readback));
+        builder.AddDispatch(k_AddressHashA, loom::RunPolicy::EveryFrame, loom::QueueAffinity::Graphics, hashImport);
+        std::unique_ptr<loom::Graph> graph = CompileWithBundle(boot, bundle, sink, builder, loom::MemoryAliasing::On,
+                                                               loom::LoomDebugModes{}, nullptr, k_Name);
+
+        if (!graph)
+        {
+            return 1;
+        }
+
+        BufferCreateInfo info{};
+        info.Domain = ResourceDomain::GPUOnly;
+        info.Usage = BufferUsageBits::TransferSource | BufferUsageBits::TransferDestination;
+        info.Size = k_Bytes;
+        info.Name = "LoomAddress.Import";
+        graph->Supply(k_AddressImport, resources.CreateBuffer(info, {}));
+
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::nanoseconds(k_TimeoutNs);
+        bool ready = false;
+
+        while (sink.ErrorCount() == 0 && !ready && std::chrono::steady_clock::now() < deadline)
+        {
+            ready = graph->Ready();
+            std::this_thread::yield();
+        }
+
+        const GraphicsResource import = graph->BufferOf(k_AddressImport);
+        graph.reset();
+        DestroyImport(resources, import);
+
+        const auto& diagnostics = sink.Diagnostics();
+        const bool one = !ready && diagnostics.size() == 1u && diagnostics.front().Code == loom::DiagnosticCode::LM701 &&
+                         diagnostics.front().Actual.FieldName == "DeviceAddress";
+
+        if (!one)
+        {
+            std::cerr << std::format("[{}] expected one LM701 for DeviceAddress, got {} diagnostic(s), ready {}\n", k_Name,
+                                     diagnostics.size(), ready);
+            PrintDiagnostics(sink, k_Name);
+            return 1;
+        }
+
+        std::cout << std::format("[{}] LM701 reported: the import has no device address\n", k_Name);
+        return 0;
+    }
+
+    // Realize refuses an address graph on a ResourceContext that has no device addresses, on a device that has the
+    // feature. The test never calls Tick: a graph that Realize wrongly accepts would dispatch to address 0.
+    int32_t RunAddresslessContext(HeadlessBoot& boot, size_t bundle_index)
+    {
+        constexpr std::string_view k_Name = "ADDRESSLESS_CONTEXT";
+        const rhi::Device& device = *boot.Device.Rhi().GetDevice();
+        const bootstrap::DeviceFilter filter = boot.Device.Filter();
+        loom::CollectingSink sink;
+        ResourceContext resources;
+
+        const ResourceContextCreateInfo contextInfo
+        {
+            .Context = &boot.Device.Context(),
+            .DeviceAddressesEnabled = false,
+        };
+
+        if (resources.Initialize(contextInfo) != ResourceContextError::Success)
+        {
+            std::cerr << std::format("[{}] the second ResourceContext was not created\n", k_Name);
+            return 1;
+        }
+
+        loom::GraphBuilder builder{ "LoomAddress.Graph", "LoomCompute.Shaders" };
+        BuildAddressGraph(builder);
+
+        const loom::CompileInputs inputs
+        {
+            .Bundle = boot.Content.Bundles()[bundle_index].Bundle,
+            .Supports = filter.Supports,
+            .SupportsUser = filter.User,
+            .ShaderLimits = loom::ShaderLimitsOf(device),
+            .Limits = loom::LayoutLimitsOf(device),
+        };
+
+        std::optional<loom::CompiledGraph> compiled = loom::Compile(builder, inputs, sink);
+
+        if (!compiled.has_value())
+        {
+            PrintDiagnostics(sink, k_Name);
+            return 1;
+        }
+
+        const loom::RealizeInputs realizeInputs
+        {
+            .Resources = resources,
+            .Device = device,
+            .FrameSlots = k_FrameSlots,
+            .Timestamps = loom::PassTimestamps::Off,
+            .Aliasing = loom::MemoryAliasing::On,
+            .Sink = sink,
+            .FrameTargets = {},
+            .TargetSettleSeconds = 0.0,
+        };
+
+        const loom::RealizeResult realized = loom::Graph::Realize(std::move(*compiled), realizeInputs);
+
+        if (realized.has_value() || realized.error() != loom::RealizeError::DeviceAddressesUnavailable)
+        {
+            std::cerr << std::format("[{}] expected DeviceAddressesUnavailable, got {}\n", k_Name,
+                                     realized.has_value() ? "a graph" : loom::ToString(realized.error()));
+            return 1;
+        }
+
+        std::cout << std::format("[{}] Realize refused the graph: {}\n", k_Name, loom::ToString(realized.error()));
+        return 0;
+    }
+
     // Shader objects, and conditional rendering for RunIf: what loom::GatherDeviceNeeds returns for the RunIf graph
     std::vector<bootstrap::Need> TestNeeds()
     {
@@ -1214,6 +1583,16 @@ int main(int argc, char* argv[])
     failures += RunParameterBlock(boot);
     failures += RunHostWrites(boot, loom::LoomDebugModes{}, "HOST_WRITES");
 
+    for (const loom::MemoryAliasing aliasing : { loom::MemoryAliasing::On, loom::MemoryAliasing::OnPoisoned })
+    {
+        const std::string_view suffix = aliasing == loom::MemoryAliasing::On ? "" : " poisoned";
+        failures += RunAddresses(boot, k_SpirvBundle, aliasing, std::format("ADDRESSES bound{}", suffix));
+        failures += RunAddresses(boot, k_AddressBundle, aliasing, std::format("ADDRESSES{}", suffix));
+    }
+
+    failures += RunAddresslessImport(boot, k_AddressBundle);
+    failures += RunAddresslessContext(boot, k_AddressBundle);
+
     if (LOOM_DEBUG_MODES_ENABLED != 0)
     {
         failures += RunHostWrites(boot, loom::LoomDebugModes{ .Poison = true }, "HOST_WRITES poison");
@@ -1229,6 +1608,7 @@ int main(int argc, char* argv[])
                  "scratch buffers match the CPU with aliasing on and off, and the debug modes poison a Frame buffer each frame, "
                  "and RunIf ran the taken pass and skipped the other, and BindByName bound a ParameterBlock's fields, "
                  "and Graph::Write reached every frame slot, "
+                 "and a graph gives the same words with bound buffers and with device addresses, "
                  "and the second realize made every program from the shader binary cache\n";
     return 0;
 }

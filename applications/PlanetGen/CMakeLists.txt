@@ -134,6 +134,25 @@ target_compile_definitions(PlanetErosionPatch PRIVATE
 set_target_properties(PlanetErosionPatch PROPERTIES FOLDER "Applications/PlanetGen" CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES)
 diamond_dogs_add_pch(PlanetErosionPatch LIBRARY)
 
+# The description of one world: the JSON file, its units and limits, and the constants that follow from it.
+add_library(planet_descriptor STATIC
+    "descriptor/DescriptorFile.cpp"
+    "descriptor/DescriptorFile.hpp"
+    "descriptor/PlanetConstants.cpp"
+    "descriptor/PlanetConstants.hpp"
+    "descriptor/PlanetDescriptor.hpp"
+    "descriptor/PlanetDescriptor.reflect.hpp"
+    "descriptor/Units.hpp"
+    "descriptor/Units.reflect.hpp")
+target_include_directories(planet_descriptor PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/descriptor"
+    "${PROJECT_SOURCE_DIR}/foundation/include")
+target_include_directories(planet_descriptor PRIVATE "${PROJECT_SOURCE_DIR}/third_party/json/include")
+target_link_libraries(planet_descriptor PUBLIC foundation)
+target_compile_definitions(planet_descriptor PRIVATE "NOMINMAX")
+set_target_properties(planet_descriptor PROPERTIES FOLDER "Applications/PlanetGen" CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES)
+diamond_dogs_add_pch(planet_descriptor LIBRARY)
+
 # Pure-CPU L0 -> L1 patch extraction transforms and ContentCompiler kinds (no RHI, no Vulkan).
 add_library(planet_patch STATIC
     "patch/BasinRim.cpp"

@@ -1,4 +1,5 @@
 #include "tick/Uploads.hpp"
+#include "AddressBlocks.hpp"
 #include "CompiledGraph.hpp"
 #include "Declarations.hpp"
 #include "FramePlan.hpp"
@@ -28,6 +29,9 @@ namespace
     // One write for a whole BindArray slot. An element with no object to read takes the filler's view; the pass
     // waits for the filler, so it is recordable when the pass runs. The scratch was reserved for every element.
     void WriteArraySlot(GraphImpl& graph, const BindingSlot& slot, int32_t slot_index, VkDescriptorSet set);
+
+    // The uniform buffer descriptor of one address block, for one set instance
+    void WriteAddressBlock(GraphImpl& graph, int32_t slot_index, int32_t instance, VkDescriptorSet set);
 
 }
 
@@ -137,6 +141,18 @@ void WriteDescriptors(GraphImpl& graph, int32_t frame_slot)
                 continue;
             }
 
+            // the same for an address block: its slice never moves
+            if (slot.BuiltIn == BuiltInBinding::AddressBlock)
+            {
+                if (written == 0u)
+                {
+                    written = 1u;
+                    WriteAddressBlock(graph, slotIndex, instance, graph.DescriptorSets[pass.FirstSet + static_cast<size_t>(instance) * pass.GroupCount + slot.Group]);
+                }
+
+                continue;
+            }
+
             const int32_t row = slot.Resource.Value;
 
             // BindArray: few slots, so each write of the instance writes every element again
@@ -152,10 +168,17 @@ void WriteDescriptors(GraphImpl& graph, int32_t frame_slot)
             }
 
             written = graph.States[row].Epoch;
-            const VkDescriptorSet set = graph.DescriptorSets[pass.FirstSet + static_cast<size_t>(instance) * pass.GroupCount + slot.Group];
-            const bool writable = data.SlotReflectedAccess[slotIndex] != ResourceAccess::Read;
             // a history ring's copy for this frame; an instance always meets the same copies (Phases)
             const GraphicsResource& object = FutureOfCopy(graph, CopyOf(data, row, graph.FrameIndex, slot.Previous)).Get();
+
+            if (slot.Form == lodestone::PlacementKind::Pointer)
+            {
+                WriteAddress(graph, slotIndex, instance, object.DeviceAddress);
+                continue;
+            }
+
+            const VkDescriptorSet set = graph.DescriptorSets[pass.FirstSet + static_cast<size_t>(instance) * pass.GroupCount + slot.Group];
+            const bool writable = data.SlotReflectedAccess[slotIndex] != ResourceAccess::Read;
 
             VkWriteDescriptorSet write
             {
@@ -253,6 +276,23 @@ namespace
             VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
             &graph.ImageInfoScratch[firstInfo],
             nullptr,
+            nullptr
+        });
+    }
+
+    void WriteAddressBlock(GraphImpl& graph, int32_t slot_index, int32_t instance, VkDescriptorSet set)
+    {
+        graph.WriteScratch.push_back(VkWriteDescriptorSet
+        {
+            VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+            nullptr,
+            set,
+            graph.Compiled.Data().Slots[slot_index].Binding,
+            0u,
+            1u,
+            VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+            nullptr,
+            &graph.BufferInfoScratch.emplace_back(AddressBlockInfo(graph, slot_index, instance)),
             nullptr
         });
     }

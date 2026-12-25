@@ -2,6 +2,7 @@
 #ifndef DIAMOND_DOGS_LOOM_BIND_LAYOUT_HPP
 #define DIAMOND_DOGS_LOOM_BIND_LAYOUT_HPP
 #include "ShaderManifestLayout.hpp"
+#include "bind/AddressBlocks.hpp"
 #include "containers/SmallVector.hpp"
 #include <optional>
 #include <vector>
@@ -20,6 +21,7 @@ namespace loom
         struct PassLayout
         {
             std::vector<lodestone::manifest::MergedResource> Resources;
+            std::vector<BlockKind> Blocks;      // [resource]
             std::optional<lodestone::manifest::EntryPointConstantsView> Constants;
         };
 

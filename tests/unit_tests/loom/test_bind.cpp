@@ -44,10 +44,6 @@ namespace
     constexpr std::string_view k_SpirvProfile = "spirv";
     constexpr std::string_view k_ModernProfile = "spirv-modern-mutable";
 
-    // Stub for Lodestone request C26: the generated constant for the shim is "data", its inner field. Loom matches
-    // the parameter name.
-    constexpr std::string_view k_WeightsName = "weights";
-
     constexpr loom::ResourceKey<loom::Buffer> k_Input{ "Bind.Input" };
     constexpr loom::ResourceKey<loom::Buffer> k_Output{ "Bind.Output" };
     constexpr loom::ResourceKey<loom::Buffer> k_Scratch{ "Bind.Scratch" };
@@ -161,7 +157,7 @@ namespace
         BindBuffer(pass, names::Output, k_Output, binds.OutputAccess);
         pass.Bind(names::Albedo, k_Texture);
         pass.Bind(names::Linear, k_Linear);
-        pass.Bind(k_WeightsName, k_Weights);
+        pass.Bind(names::weights, k_Weights);
 
         if (binds.BindScratch)
         {
@@ -452,7 +448,7 @@ TEST(Bind, WrongKeyKindIsLM304)
         pass.Bind(names::Settings, k_Settings);
         pass.Bind(names::Albedo, k_Texture);
         pass.Bind(names::Linear, k_Linear);
-        pass.Bind(k_WeightsName, k_Weights);
+        pass.Bind(names::weights, k_Weights);
         pass.Params(k_SpirvParams);
         pass.DispatchThreads(64, 1, 1);
     };
@@ -511,22 +507,16 @@ TEST(Bind, ParamsWithoutConstantsIsLM305)
     EXPECT_EQ(run.Sink.Diagnostics().front().Expected.Integer, 0);
 }
 
-// The placement forms (G3). On spirv-modern-mutable, `weights` is an address that Loom writes into the push constants,
-// after the caller's 8 bytes. On spirv it is an ordinary bound buffer.
-TEST(Bind, ShimIsAPointerOnTheModernProfile)
+// LM314: on spirv-modern-mutable, `weights` is an address in the push constants, which Loom does not fill. On spirv it is
+// an ordinary bound buffer. The address forms that Loom does fill are in test_addresses.cpp.
+TEST(Bind, AnAddressInThePushConstantsIsLM314)
 {
     BindRun modern;
     RunComputeBind(ComputeBinds{ .ModernParams = true }, k_ModernProfile, modern);
 
-    ASSERT_TRUE(modern.Bound.has_value());
-    EXPECT_TRUE(modern.Sink.Diagnostics().empty());
-
-    const loom::BindingSlot* pointer = SlotOf(modern, k_Weights.ToRef());
-    ASSERT_NE(pointer, nullptr);
-    EXPECT_EQ(pointer->Form, lodestone::PlacementKind::Pointer);
-    EXPECT_EQ(pointer->Container, lodestone::StoredValueContainer::PushConstants);
-    EXPECT_EQ(pointer->ValueOffset, 8u);
-    EXPECT_EQ(modern.Bound->Passes[0].Params.ByteSize, static_cast<uint32_t>(sizeof(ModernParams)));
+    EXPECT_FALSE(modern.Bound.has_value());
+    ASSERT_EQ(OnlyCode(modern.Sink), loom::DiagnosticCode::LM314);
+    EXPECT_EQ(modern.Sink.Diagnostics().front().Binding, names::weights);
 
     BindRun spirv;
     RunComputeBind(ComputeBinds{}, k_SpirvProfile, spirv);

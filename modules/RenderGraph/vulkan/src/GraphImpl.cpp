@@ -195,6 +195,8 @@ namespace
             destroyMade(copy.Future);
         }
 
+        destroyMade(AddressBlocks.Future);
+
         // step 7: the images of a resize that did not swap in, the old images, and the LoomFrame buffer
         for (const NextImage& next : NextImages)
         {
