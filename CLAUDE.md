@@ -210,8 +210,9 @@ New since the ninth session (2026-10-22):
 
 Blunt and specific beats reassuring. If a plan is wrong, say which part and why. Check a claim rather than hedge it.
 
-She reserves the design work she enjoys. The transfer system rework, streaming, buffer device address, and bindless
-are hers: plan and explain, and do not write that code unless she asks. Conversion and port work is fine to do.
+She reserves some design work that she enjoys: ask before you take over a design. Since 2026-12-23 the RhiResources agent
+owns that module in full: the transfer system, streaming, buffer device address, and bindless. Other agents bring
+requests for these to it. Conversion and port work is fine to do.
 
 Commit only when she asks.
 

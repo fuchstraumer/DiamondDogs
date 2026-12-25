@@ -25,8 +25,10 @@ namespace loom
                                                       const ResolvedPass& resolved,
                                                       const PassLayout& layout);
 
-        // BindByName binds that Freeze deferred (no key of the name): dropped when the selected variant has no such
-        // binding (LM301 when no variant has it), the root's key for a SameAs binding, LM103 otherwise.
+        // BindByName binds. One that names a block of addresses is dropped, because Loom fills the block. One that Freeze
+        // deferred (no key of the name) is dropped when the selected variant has no such binding (LM301 when no variant
+        // has it, and it is not a block of another profile), takes the root's key for a SameAs binding, and is LM103
+        // otherwise.
         // False after an error: the pass keeps its list (the diagnostics view into it) and Bind skips the pass.
         [[nodiscard]] bool ResolveDeferredBinds(BindContext& context,
                                   FrozenPass& pass,

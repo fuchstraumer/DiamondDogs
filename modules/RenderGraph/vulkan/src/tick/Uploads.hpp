@@ -16,8 +16,8 @@ void UpdateFrameConstants(GraphImpl& graph);
 // and the submit makes the writes visible to it.
 void FlushHostRows(GraphImpl& graph, int32_t frame_slot);
 
-// Rewrites the frame slot's descriptor sets where a row changed epoch since the last write. The GPU must be done
-// with the slot.
+// Rewrites the frame slot's descriptor sets, and the addresses in its address blocks, where a row changed epoch since
+// the last write. The GPU must be done with the slot.
 void WriteDescriptors(GraphImpl& graph, int32_t frame_slot);
 
 }

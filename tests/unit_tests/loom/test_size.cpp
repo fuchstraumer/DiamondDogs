@@ -448,6 +448,11 @@ TEST(BindTags, EachTagIsReadIntoOneResult)
     loom::bind::BindingTags unknown{};
     loom::bind::ParseTag("Acess:ReadOnly", unknown);
     EXPECT_EQ(unknown.Unknown, "Acess:ReadOnly") << "LM310";
+
+    loom::bind::BindingTags label{};
+    loom::bind::ParseTag("grid", label);
+    EXPECT_TRUE(label.Unknown.empty()) << "a tag with no ':' is a label, and Loom skips it";
+    EXPECT_TRUE(label.Bad.empty());
     EXPECT_EQ(unknown.Access, loom::BindNarrowing::Reflected);
 
     loom::bind::BindingTags badValue{};

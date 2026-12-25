@@ -3,7 +3,7 @@ import LodestoneAttributes;
 
 // LoomComputeTest's parameter block case. BlockHashCS reads every input from one ParameterBlock: two uints of
 // ordinary data and two buffers. Lodestone reflects the block as its own descriptor set: binding 0 is a uniform
-// buffer with the ordinary data, and each buffer field is a binding of its own, with its field name and its tags.
+// buffer with the ordinary data, and each buffer field is a binding of its own ("gHash.Source"), with its tags.
 // Loom binds all three by name (BindByName), so the test proves that names, SameAs and Access reach nested fields.
 
 struct HashBlock

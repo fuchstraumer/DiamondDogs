@@ -89,6 +89,9 @@ namespace
                                int32_t row,
                                const ResourceDescription& description);
 
+    // A pass reads the buffer through its device address, and the buffer has none (it has no storage usage)
+    ImportMismatch MissingAddress();
+
     void ReportMismatch(GraphImpl& graph, int32_t row, const ImportMismatch& mismatch);
 
 }
@@ -129,7 +132,14 @@ void PollRows(GraphImpl& graph)
         // a supplied object must keep its import's promise
         if (exists && !runtime.ImportChecked && !runtime.Owned && !runtime.KindMismatch)
         {
-            const ImportMismatch mismatch = CheckImport(graph.Compiled.Data(), row, runtime.Future.Description());
+            ImportMismatch mismatch = CheckImport(graph.Compiled.Data(), row, runtime.Future.Description());
+
+            if (mismatch.FieldName.empty() && graph.AddressedRows[row] != 0u && runtime.Future.Get().DeviceAddress == 0u)
+            {
+                // a dispatch to address 0 is a GPU fault. The graph's own storage buffers always have an address
+                mismatch = MissingAddress();
+            }
+
             runtime.ImportChecked = true;
             runtime.KindMismatch = !mismatch.FieldName.empty();
 
@@ -510,6 +520,14 @@ namespace
         }
 
         return CheckBufferImport(data, row, description);
+    }
+
+    ImportMismatch MissingAddress()
+    {
+        return ImportMismatch{ .FieldName = "DeviceAddress",
+                               .Kind = DiagnosticValueKind::Text,
+                               .ExpectedText = "an address (a storage usage)",
+                               .ActualText = "0" };
     }
 
     void ReportMismatch(GraphImpl& graph, int32_t row, const ImportMismatch& mismatch)
