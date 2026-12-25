@@ -534,6 +534,7 @@ bool ClimateGpuContext::createBuffers()
         && CreateHostUavBuffer(resources, *graph, LfpmLapNbr47Key, fineU4Bytes, "Climate.Moisture.LapNbr47", false, moistureBuffers.LapNbr47)
         && CreateHostUavBuffer(resources, *graph, LfpmLapGeom03Key, fineF4Bytes, "Climate.Moisture.LapGeom03", false, moistureBuffers.LapGeom03)
         && CreateHostUavBuffer(resources, *graph, LfpmLapGeom47Key, fineF4Bytes, "Climate.Moisture.LapGeom47", false, moistureBuffers.LapGeom47)
+        && CreateHostUavBuffer(resources, *graph, LfpmRingQMonthlyKey, ringTableBytes, "Climate.Moisture.RingQMonthly", false, moistureBuffers.RingQMonthly)
         && CreateHostUavBuffer(resources, *graph, MonthlyTempCKey, monthlyF1Bytes, "Climate.Thermal.MonthlyTempC", true, moistureBuffers.MonthlyTempC)
         && CreateHostUavBuffer(resources, *graph, MonthlyWindEastKey, monthlyF1Bytes, "Climate.Winds.MonthlyWindEast", true, moistureBuffers.MonthlyWindEast)
         && CreateHostUavBuffer(resources, *graph, MonthlyWindNorthKey, monthlyF1Bytes, "Climate.Winds.MonthlyWindNorth", true, moistureBuffers.MonthlyWindNorth)
@@ -652,6 +653,7 @@ void ClimateGpuContext::destroyBuffers() noexcept
     (void)WaitAndDestroy(resources, moistureBuffers.LapNbr47);
     (void)WaitAndDestroy(resources, moistureBuffers.LapGeom03);
     (void)WaitAndDestroy(resources, moistureBuffers.LapGeom47);
+    (void)WaitAndDestroy(resources, moistureBuffers.RingQMonthly);
     (void)WaitAndDestroy(resources, moistureBuffers.MonthlyTempC);
     (void)WaitAndDestroy(resources, moistureBuffers.MonthlyWindEast);
     (void)WaitAndDestroy(resources, moistureBuffers.MonthlyWindNorth);

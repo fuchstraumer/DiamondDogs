@@ -288,11 +288,18 @@ struct MoistureState
     int32_t MonthCount{ 12 };
     double SolveTimeMs{ 0.0 };
     double WaterBalanceRelErr{ 0.0 };
+    double MaxMonthlyWaterBalanceRelErr{ 0.0 };
     double MaxRelResidual{ 0.0 };
     double PrecipMeanMYr{ 0.0 };
+    double PrecipBudgetMeanMYr{ 0.0 };
+    double PrecipCapMeanMYr{ 0.0 };
     double PrecipLandMeanMYr{ 0.0 };
     double EvapOceanMeanMYr{ 0.0 };
     double WetShareLandMean{ 0.0 };
+    std::array<double, 12> MonthlyWaterBalanceRelErr{};
+    std::array<double, 12> MonthlyPrecipBudgetMYr{};
+    std::array<double, 12> MonthlyPrecipCapMYr{};
+    std::array<double, 12> MonthlyEvapScale{};
 
     // Row-major [month * CellCount + cell].
     std::vector<float> PrecipMonthlyMS;

@@ -17,6 +17,10 @@ struct LfpmUniforms
     float4 PlanetParams;
     // (YearSeconds, LapseRateKPerKm, EadyThermalWindCoeff, WaterAirMolarRatio)
     float4 DerivedParams;
+    // (InvRhoWaterLv, SeaIceFreezeC, InvCellCount, AtmSwAbsFrac)
+    float4 EnergyParams;
+    // (TropopauseTempK, InvJrTempRefSpan, JrCoolingCoeff, InvMonthCount)
+    float4 JrParams;
 
     uint CellCount;
     uint MonthIndex;
@@ -29,9 +33,9 @@ internal static const uint k_LfpmMonthCount = 12u;
 internal static const uint k_LfpmReduceThreads = 256u;
 
 internal static const float k_LfpmPi = 3.14159265358979323846f;
-internal static const float k_LfpmSeaIceFreezeC = -1.8f;
 internal static const float k_LfpmMinWindReactionMS = 1.0f;
 internal static const float k_LfpmMinWindEvapMS = 2.0f;
+internal static const float k_LfpmMinEvapScaleDenom = 1e-18f;
 internal static const float k_LfpmFreezeWarmC = 2.0f;
 internal static const float k_LfpmFreezeColdC = -5.0f;
 internal static const float k_LfpmFreezeMinScale = 0.1f;
@@ -141,6 +145,21 @@ RWStructuredBuffer<float4> LfpmAnnualPartialOut;
 [ls_resource_tags("Access:WriteOnly SameAs:LfpmGlobalStats")]
 RWStructuredBuffer<float> LfpmGlobalStatsOut;
 
+// Monthly mean ring insolation (ringCount * 12 floats) uploaded once per planet.
+StructuredBuffer<float> LfpmRingQMonthlyIn;
+
+// Per-workgroup energy budget partials: (evap0Sum, capSum, budgetRawSum, 0).
+[ls_resource_tags("SameAs:LfpmBudgetPartial")]
+StructuredBuffer<float4> LfpmBudgetPartialIn;
+[ls_resource_tags("Access:WriteOnly SameAs:LfpmBudgetPartial")]
+RWStructuredBuffer<float4> LfpmBudgetPartialOut;
+
+// Reduced monthly energy budget scalars: [0]=evapScale, [1]=P_budget_m (m/s), [2]=P_cap_m (m/s), [3]=rawEvapMean.
+[ls_resource_tags("SameAs:LfpmBudgetScalar")]
+StructuredBuffer<float> LfpmBudgetScalarIn;
+[ls_resource_tags("Access:WriteOnly SameAs:LfpmBudgetScalar")]
+RWStructuredBuffer<float> LfpmBudgetScalarOut;
+
 internal float LfpmSatVaporPressurePa(float temp_c)
 {
     return 611.2f * exp((17.67f * temp_c) / (temp_c + 243.5f));
@@ -192,6 +211,174 @@ internal float3 LfpmTangentToCart(float east, float north, float3 east_axis, flo
 internal uint GetLfpmMaskBits(float encoded)
 {
     return uint(encoded + 0.5f);
+}
+
+internal float LfpmComputeRawEvap(bool is_water,
+                                  float t_surf_c,
+                                  float u_mag,
+                                  float u_storm,
+                                  float sea_ice_freeze_c,
+                                  float pressure_pa,
+                                  float rel_humidity,
+                                  float evap_prefactor,
+                                  float molar_ratio)
+{
+    if (!is_water || t_surf_c < sea_ice_freeze_c)
+    {
+        return 0.0f;
+    }
+
+    const float qSat = LfpmSatSpecificHumidity(t_surf_c, pressure_pa, molar_ratio);
+    const float uEvap = max(sqrt(fma(u_mag, u_mag, 0.25f * u_storm * u_storm)), k_LfpmMinWindEvapMS);
+    return evap_prefactor * uEvap * max(0.0f, (1.0f - rel_humidity) * qSat);
+}
+
+groupshared float4 s_BudgetSums[k_LfpmReduceThreads];
+
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void LfpmEnergyBudgetPartialCS(uint3 tid : SV_DispatchThreadID,
+                               uint3 gid : SV_GroupID,
+                               uint gtid : SV_GroupIndex)
+{
+    const uint i = tid.x;
+    const uint n = LfpmParams.CellCount;
+    float4 local = float4(0.0f);
+
+    if (i < n)
+    {
+        const uint m = LfpmParams.MonthIndex;
+        const uint base = m * n;
+        const float evapPrefactor = LfpmParams.PhysicsParams.x;
+        const float stormTrackScale = LfpmParams.PhysicsParams.w;
+        const float pressurePa = LfpmParams.SurfaceParams.x;
+        const float relHumidity = LfpmParams.SurfaceParams.y;
+        const float molarRatio = LfpmParams.DerivedParams.w;
+        const float invRhoWaterLv = LfpmParams.EnergyParams.x;
+        const float seaIceFreezeC = LfpmParams.EnergyParams.y;
+        const float atmSwAbsFrac = LfpmParams.EnergyParams.w;
+        const float tropopauseK = LfpmParams.JrParams.x;
+        const float invJrSpanK = LfpmParams.JrParams.y;
+        const float jrCoeff = LfpmParams.JrParams.z;
+        const bool tidalLock = (LfpmParams.Flags & k_LfpmFlagTidalLock) != 0u;
+        const bool stormActive = stormTrackScale > 0.0f;
+
+        const uint maskBits = GetLfpmMaskBits(LfpmNorthMaskIn[i].w);
+        const bool isWater = (maskBits & 3u) != 0u;
+        const float tSurfC = MonthlyTempCIn[base + i];
+        const float tK = clamp(tSurfC + k_LfpmKelvinOffset, 100.0f, 450.0f);
+        const float uEast = MonthlyWindEastIn[base + i];
+        const float uNorth = MonthlyWindNorthIn[base + i];
+        const float uMag = sqrt(fma(uEast, uEast, uNorth * uNorth));
+        const float sBaro = LfpmBaroStateIn[i].x;
+        const float uStorm = stormActive ? (stormTrackScale * k_LfpmBaroWindSpeedMS * sBaro) : 0.0f;
+
+        const float rawEvap = LfpmComputeRawEvap(isWater,
+                                                 tSurfC,
+                                                 uMag,
+                                                 uStorm,
+                                                 seaIceFreezeC,
+                                                 pressurePa,
+                                                 relHumidity,
+                                                 evapPrefactor,
+                                                 molarRatio);
+
+        float qMonthly = 0.0f;
+
+        if (tidalLock)
+        {
+            qMonthly = EwTidalQIn[i];
+        }
+        else
+        {
+            const uint ringIdx = EwCellRingIdxIn[i];
+            qMonthly = LfpmRingQMonthlyIn[ringIdx * k_LfpmMonthCount + m];
+        }
+
+        const float albedo = clamp(EwAlbedoMonthlyIn[base + i], 0.0f, 1.0f);
+        const float netSw = max(0.0f, qMonthly * (1.0f - albedo));
+        const float sfcAbsSw = (1.0f - atmSwAbsFrac) * netSw;
+        const float capMS = sfcAbsSw * invRhoWaterLv;
+
+        const float olrWM2 = max(0.0f, EwOlrMeanIn[i]);
+        const float depthK = max(tK - tropopauseK, 0.0f);
+        const float normDepth = depthK * invJrSpanK;
+        const float jrFactor = normDepth * normDepth * normDepth;
+        const float budgetRawMS = (jrCoeff * olrWM2 * jrFactor) * invRhoWaterLv;
+
+        local = float4(rawEvap, capMS, budgetRawMS, 0.0f);
+    }
+
+    const uint laneCount = WaveGetLaneCount();
+    const uint waveIdx = gtid / laneCount;
+    const uint waveCount = (k_LfpmReduceThreads + laneCount - 1u) / laneCount;
+    const float4 waveSum = WaveActiveSum(local);
+
+    if (WaveIsFirstLane())
+    {
+        s_BudgetSums[waveIdx] = waveSum;
+    }
+
+    GroupMemoryBarrierWithGroupSync();
+
+    if (gtid < laneCount)
+    {
+        const float4 partialVal = (gtid < waveCount) ? s_BudgetSums[gtid] : float4(0.0f);
+        const float4 total = WaveActiveSum(partialVal);
+
+        if (gtid == 0u)
+        {
+            LfpmBudgetPartialOut[gid.x] = total;
+        }
+    }
+}
+
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void LfpmEnergyBudgetReduceCS(uint3 tid : SV_DispatchThreadID, uint gtid : SV_GroupIndex)
+{
+    const uint partialCount = LfpmParams.PartialCount;
+    float4 acc = float4(0.0f);
+
+    for (uint p = gtid; p < partialCount; p += k_LfpmReduceThreads)
+    {
+        acc += LfpmBudgetPartialIn[p];
+    }
+
+    const uint laneCount = WaveGetLaneCount();
+    const uint waveIdx = gtid / laneCount;
+    const uint waveCount = (k_LfpmReduceThreads + laneCount - 1u) / laneCount;
+    const float4 waveSum = WaveActiveSum(acc);
+
+    if (WaveIsFirstLane())
+    {
+        s_BudgetSums[waveIdx] = waveSum;
+    }
+
+    GroupMemoryBarrierWithGroupSync();
+
+    if (gtid < laneCount)
+    {
+        const float4 partialVal = (gtid < waveCount) ? s_BudgetSums[gtid] : float4(0.0f);
+        const float4 total = WaveActiveSum(partialVal);
+
+        if (gtid == 0u)
+        {
+            const float invN = LfpmParams.EnergyParams.z;
+            const float rawEvapMean = total.x * invN;
+            const float capMeanMS = total.y * invN;
+            const float budgetRawMeanMS = total.z * invN;
+            const float budgetMS = clamp(budgetRawMeanMS, 0.0f, capMeanMS);
+            const float evapScale = (rawEvapMean > k_LfpmMinEvapScaleDenom && budgetMS > 0.0f)
+                ? (budgetMS / rawEvapMean)
+                : 0.0f;
+
+            LfpmBudgetScalarOut[0] = evapScale;
+            LfpmBudgetScalarOut[1] = budgetMS;
+            LfpmBudgetScalarOut[2] = capMeanMS;
+            LfpmBudgetScalarOut[3] = rawEvapMean;
+        }
+    }
 }
 
 [shader("compute")]
@@ -485,14 +672,16 @@ void LfpmAssembleCS(uint3 tid : SV_DispatchThreadID)
     BlockOff11_03Out[i] = off11_03;
     BlockOff11_47Out[i] = off11_47;
 
-    float evap = 0.0f;
-
-    if (isWater && tSurfC >= k_LfpmSeaIceFreezeC)
-    {
-        const float qSat = LfpmSatSpecificHumidity(tSurfC, pressurePa, LfpmParams.DerivedParams.w);
-        const float uEvap = max(sqrt(fma(uMag, uMag, 0.25f * uStorm * uStorm)), k_LfpmMinWindEvapMS);
-        evap = evapPrefactor * uEvap * max(0.0f, (1.0f - relHumidity) * qSat);
-    }
+    const float rawEvap = LfpmComputeRawEvap(isWater,
+                                             tSurfC,
+                                             uMag,
+                                             uStorm,
+                                             LfpmParams.EnergyParams.y,
+                                             pressurePa,
+                                             relHumidity,
+                                             evapPrefactor,
+                                             LfpmParams.DerivedParams.w);
+    const float evap = rawEvap * LfpmBudgetScalarIn[0];
 
     BlockOuterBOut[i] = float2(evap, 0.0f);
     BlockOuterXRW[i] = float4(0.0f);
@@ -581,7 +770,7 @@ void LfpmAnnualReduceCS(uint3 tid : SV_DispatchThreadID,
         float eAnnual = 0.0f;
         float heatIndexI = 0.0f;
 
-        const float secondsPerMonth = LfpmParams.DerivedParams.x / 12.0f;
+        const float secondsPerMonth = LfpmParams.DerivedParams.x * LfpmParams.JrParams.w;
 
         [unroll]
         for (uint m = 0u; m < k_LfpmMonthCount; ++m)
@@ -619,7 +808,7 @@ void LfpmAnnualReduceCS(uint3 tid : SV_DispatchThreadID,
 
             wetShare = clamp(max3Sum / pAnnual, 0.25f, 1.0f);
 
-            const float pBarMonth = pAnnual / 12.0f;
+            const float pBarMonth = pAnnual * LfpmParams.JrParams.w;
             float absDevSum = 0.0f;
 
             [unroll]
@@ -743,7 +932,7 @@ void LfpmStatsReduceCS(uint3 tid : SV_DispatchThreadID, uint gtid : SV_GroupInde
         const float4 t0 = s_AnnSum0[0];
         const float2 t1 = s_AnnSum1[0];
         const float2 twb = s_WbSums[0];
-        const float invN = (LfpmParams.CellCount > 0u) ? (1.0f / float(LfpmParams.CellCount)) : 0.0f;
+        const float invN = LfpmParams.EnergyParams.z;
 
         LfpmGlobalStatsOut[0] = t0.x * invN;
         LfpmGlobalStatsOut[1] = (t0.w > 0.0f) ? (t0.y / t0.w) : 0.0f;

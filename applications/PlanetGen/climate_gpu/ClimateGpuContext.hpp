@@ -137,6 +137,7 @@ struct ClimateMoistureGpuBuffers
     GraphicsResource LapNbr47;
     GraphicsResource LapGeom03;
     GraphicsResource LapGeom47;
+    GraphicsResource RingQMonthly;
     GraphicsResource MonthlyTempC;
     GraphicsResource MonthlyWindEast;
     GraphicsResource MonthlyWindNorth;

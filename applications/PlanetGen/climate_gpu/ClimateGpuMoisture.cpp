@@ -8,6 +8,7 @@
 #include "LoomKeys.hpp"
 #include "PassBuilders.hpp"
 #include "ClimateConstants.hpp"
+#include "ClimateGpuEnergyWinds.hpp"
 #include "SequenceBuilder.hpp"
 #include <algorithm>
 #include <cmath>
@@ -22,6 +23,14 @@ namespace planet::climate::gpu
 namespace
 {
     constexpr double k_RhoWater = 1025.0;
+    constexpr double k_LatentHeatVaporJPerKg = 2.5e6;
+    constexpr double k_InvRhoWaterLv = 1.0 / (k_RhoWater * k_LatentHeatVaporJPerKg);
+    constexpr double k_AtmSwAbsFrac = 0.30;
+    constexpr double k_JrTropopauseTempK = 185.0;
+    constexpr double k_JrRefTempK = 288.0;
+    constexpr double k_InvJrRefTempSpanK = 1.0 / (k_JrRefTempK - k_JrTropopauseTempK);
+    constexpr double k_JrCoolingCoeff = 0.35;
+    constexpr double k_InvMonthCount = 1.0 / 12.0;
     constexpr double k_EvapCoeffCE = 1.2e-3;
     constexpr double k_RossbySpeedMS = 80.0;
     constexpr double k_DegToRad = std::numbers::pi / 180.0;
@@ -29,12 +38,13 @@ namespace
     constexpr loom::QueueAffinity k_Queue = loom::QueueAffinity::Graphics;
 
     constexpr loom::ResourceKey<loom::Buffer> k_LfpmScratchOuterXKey{ "Climate.Moisture.ScratchOuterX" };
+    constexpr loom::ResourceKey<loom::Buffer> k_LfpmAlbedoMonthlyKey{ "Climate.Thermal.AlbedoMonthly" };
 
     void DeclarePersistent(loom::GraphBuilder& graph, loom::ResourceKey<loom::Buffer> key, int64_t bytes);
     void ImportBuffer(loom::GraphBuilder& graph, loom::ResourceKey<loom::Buffer> key, int64_t bytes);
 }
 
-static_assert(sizeof(LfpmGpuUniforms) == 96u);
+static_assert(sizeof(LfpmGpuUniforms) == 128u);
 
 LfpmGpuUniforms MakeLfpmGpuUniforms(const SphereMeshFV& mesh,
                                     const GenotypeParams& params,
@@ -91,6 +101,20 @@ LfpmGpuUniforms MakeLfpmGpuUniforms(const SphereMeshFV& mesh,
             static_cast<float>(pc.LapseRateKPerKm),
             static_cast<float>(pc.EadyThermalWindCoeff),
             static_cast<float>(pc.WaterAirMolarRatio),
+        },
+        .EnergyParams =
+        {
+            static_cast<float>(k_InvRhoWaterLv),
+            static_cast<float>(pc.SeaFreezingC),
+            static_cast<float>(1.0 / static_cast<double>(std::max(mesh.CellCount, 1))),
+            static_cast<float>(k_AtmSwAbsFrac),
+        },
+        .JrParams =
+        {
+            static_cast<float>(k_JrTropopauseTempK),
+            static_cast<float>(k_InvJrRefTempSpanK),
+            static_cast<float>(k_JrCoolingCoeff),
+            static_cast<float>(k_InvMonthCount),
         },
         .CellCount = static_cast<uint32_t>(mesh.CellCount),
         .MonthIndex = static_cast<uint32_t>(month_index),
@@ -166,6 +190,13 @@ void DeclareClimateMoistureBuffers(loom::GraphBuilder& graph,
     DeclarePersistent(graph, LfpmStormGeomKey, f2Bytes);
     DeclarePersistent(graph, LfpmBaroStateKey, f4Bytes);
     DeclarePersistent(graph, LfpmCellStateKey, f4Bytes);
+    const int64_t ringCount = 4 * static_cast<int64_t>(std::lround(std::sqrt(static_cast<double>(cell_count) / 12.0))) - 1;
+    const int64_t ringQBytes = std::max<int64_t>(ringCount, 1) * static_cast<int64_t>(k_LfpmMonthCount) * static_cast<int64_t>(sizeof(float));
+    const int64_t budgetPartialBytes = static_cast<int64_t>(partial_count) * static_cast<int64_t>(sizeof(float)) * 4;
+    const int64_t budgetScalarBytes = 4 * static_cast<int64_t>(sizeof(float));
+    ImportBuffer(graph, LfpmRingQMonthlyKey, ringQBytes);
+    DeclarePersistent(graph, LfpmBudgetPartialKey, budgetPartialBytes);
+    DeclarePersistent(graph, LfpmBudgetScalarKey, budgetScalarBytes);
     DeclarePersistent(graph, k_LfpmScratchOuterXKey, f4Bytes);
     ImportBuffer(graph, MonthlyPrecipMSKey, monthlyBytes);
     ImportBuffer(graph, MonthlyPrecipMYrKey, monthlyBytes);
@@ -226,6 +257,41 @@ void EmitClimateMoisturePreSolveGroups(loom::GraphBuilder& graph,
                         k_Queue,
                         buildBaro);
 
+        const auto buildBudgetPartial = [cell_count](loom::DispatchBuilder& pass)
+        {
+            pass.Shader("ClimateSphere", "LfpmEnergyBudgetPartialCS");
+            pass.Bind("LfpmParams", LfpmUniformsKey);
+            pass.Bind("LfpmNorthMaskIn", LfpmNorthMaskKey);
+            pass.BindFrameStart("MonthlyTempCIn", MonthlyTempCKey);
+            pass.BindFrameStart("MonthlyWindEastIn", MonthlyWindEastKey);
+            pass.BindFrameStart("MonthlyWindNorthIn", MonthlyWindNorthKey);
+            pass.Bind("LfpmBaroStateIn", LfpmBaroStateKey);
+            pass.Bind("EwTidalQIn", EwTidalQKey);
+            pass.Bind("EwCellRingIdxIn", EwCellRingIdxKey);
+            pass.Bind("LfpmRingQMonthlyIn", LfpmRingQMonthlyKey);
+            pass.Bind("EwAlbedoMonthlyIn", k_LfpmAlbedoMonthlyKey);
+            pass.Bind("EwOlrMeanIn", EwOlrMeanKey);
+            pass.Bind("LfpmBudgetPartialOut", LfpmBudgetPartialKey, loom::AccessModifier::WriteOnly);
+            pass.DispatchThreads(cell_count, 1, 1);
+        };
+        seq.AddDispatch(loom::PassKey::FromName(graph, "Climate.Moisture.Pass.EnergyBudgetPartial"),
+                        k_Trigger,
+                        k_Queue,
+                        buildBudgetPartial);
+
+        const auto buildBudgetReduce = [](loom::DispatchBuilder& pass)
+        {
+            pass.Shader("ClimateSphere", "LfpmEnergyBudgetReduceCS");
+            pass.Bind("LfpmParams", LfpmUniformsKey);
+            pass.Bind("LfpmBudgetPartialIn", LfpmBudgetPartialKey);
+            pass.Bind("LfpmBudgetScalarOut", LfpmBudgetScalarKey, loom::AccessModifier::WriteOnly);
+            pass.DispatchThreads(256, 1, 1);
+        };
+        seq.AddDispatch(loom::PassKey::FromName(graph, "Climate.Moisture.Pass.EnergyBudgetReduce"),
+                        k_Trigger,
+                        k_Queue,
+                        buildBudgetReduce);
+
         const auto buildAssemble = [cell_count, block2_top](loom::DispatchBuilder& pass)
         {
             pass.Shader("ClimateSphere", "LfpmAssembleCS");
@@ -245,6 +311,7 @@ void EmitClimateMoisturePreSolveGroups(loom::GraphBuilder& graph,
             pass.BindFrameStart("MonthlyWindNorthIn", MonthlyWindNorthKey);
             pass.Bind("LfpmStormGeomIn", LfpmStormGeomKey);
             pass.Bind("LfpmBaroStateIn", LfpmBaroStateKey);
+            pass.Bind("LfpmBudgetScalarIn", LfpmBudgetScalarKey);
             pass.Bind("BlockDiagOut", block2_top.Diag, loom::AccessModifier::WriteOnly);
             pass.Bind("Nbr03Out", block2_top.Nbr03, loom::AccessModifier::WriteOnly);
             pass.Bind("Nbr47Out", block2_top.Nbr47, loom::AccessModifier::WriteOnly);

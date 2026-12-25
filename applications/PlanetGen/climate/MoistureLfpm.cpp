@@ -1,7 +1,8 @@
 #include "MoistureLfpm.hpp"
+#include "ClimateConstants.hpp"
 #include "ClimateMath.hpp"
 #include "ClimateTypes.hpp"
-#include "ClimateConstants.hpp"
+#include "Insolation.hpp"
 #include "SeasonalEbm.hpp"
 #include "SphereSolver.hpp"
 #include "math/MathDouble.hpp"
@@ -30,14 +31,24 @@ namespace
     constexpr int32_t k_FloatLanes = 8;
     constexpr int32_t k_DoubleLanes = 4;
     constexpr double k_RhoWater = 1025.0;
+    constexpr double k_LatentHeatVaporJPerKg = 2.5e6;
+    constexpr double k_InvRhoWaterLv = 1.0 / (k_RhoWater * k_LatentHeatVaporJPerKg);
     constexpr double k_EvapCoeffCE = 1.2e-3;
-    constexpr double k_SeaIceFreezeC = -1.8;
     constexpr double k_MinWindReactionMS = 1.0;
     constexpr double k_MinWindEvapMS = 2.0;
+    constexpr double k_KelvinOffset = 273.15;
+    constexpr double k_AtmSwAbsFrac = 0.30;
+    constexpr double k_JrTropopauseTempK = 185.0;
+    constexpr double k_JrRefTempK = 288.0;
+    constexpr double k_JrRefTempSpanK = k_JrRefTempK - k_JrTropopauseTempK;
+    constexpr double k_InvJrRefTempSpanK = 1.0 / k_JrRefTempSpanK;
+    constexpr double k_JrBeta = 2.0;
+    constexpr double k_JrCoolingCoeff = 0.35;
+    constexpr double k_MinEvapScaleDenom = 1e-18;
     constexpr double k_FreezeWarmC = 2.0;
     constexpr double k_FreezeColdC = -5.0;
     constexpr double k_FreezeMinScale = 0.1;
-    constexpr double k_MoistureRelTol = 1e-5;
+    constexpr double k_MoistureRelTol = 1e-7;
     constexpr double k_MinPetMYr = 0.05;
     constexpr double k_MinPrecipDenomMYr = 1e-6;
     constexpr double k_DegToRad = std::numbers::pi / 180.0;
@@ -64,7 +75,17 @@ namespace
         double LapseRateKPerKm;
         double EadyThermalWindCoeff;
         double WaterAirMolarRatio;
+        double SurfacePressurePa;
+        double SeaIceFreezeC;
         bool LockedToStar;
+    };
+
+    struct MonthlyBudget
+    {
+        double RawEvapSum;
+        double PrecipBudgetMS;
+        double PrecipCapMS;
+        double EvapScale;
     };
 
     struct StormGeometry
@@ -117,11 +138,33 @@ namespace
                                 double eps_max,
                                 double scale_height_km) noexcept;
     double ComputeDaylightFactor(double sin_lat, double obliq_rad, int32_t month_index) noexcept;
+    void BuildMonthlyRingInsolation(const InsolationHarmonics& harmonics,
+                                    std::vector<float>& out_ring_q_monthly);
+    math::FloatVector8 Exp2Vec8(math::FloatVector8 x) noexcept;
+    math::FloatVector8 ExpVec8(math::FloatVector8 x) noexcept;
+    double SumLanes8(math::FloatVector8 value) noexcept;
+    double ComputeCellRawEvap(bool is_water,
+                              double t_surf_c,
+                              double u_mag,
+                              double u_storm,
+                              const GenotypeParams& params,
+                              const MoistureParams& mp) noexcept;
+    MonthlyBudget ComputeMonthlyEnergyBudget(const SphereMeshFV& mesh,
+                                             const ClimateMask& mask,
+                                             const GenotypeParams& params,
+                                             const MoistureParams& mp,
+                                             const StormGeometry& storm_geom,
+                                             const ClimateStateM2& base_state,
+                                             const std::vector<float>& ring_q_monthly,
+                                             const std::vector<float>& tidal_q,
+                                             int32_t month_idx,
+                                             const MoistureScratch& scratch) noexcept;
     double AssembleMoistureMonth(const SphereMeshFV& mesh,
                                  const ClimateMask& mask,
                                  const GenotypeParams& params,
                                  const MoistureParams& mp,
                                  const StormGeometry& storm_geom,
+                                 double evap_scale,
                                  std::span<const float> temp_c,
                                  std::span<const float> wind_east,
                                  std::span<const float> wind_north,
@@ -141,6 +184,32 @@ namespace
                                const GenotypeParams& params,
                                const MoistureParams& mp,
                                MoistureState& io_moisture);
+}
+
+EnergyBudgetSample ComputeEnergyLimitedPrecipBudget(double temp_k,
+                                                   double net_sw_w_m2,
+                                                   double olr_w_m2) noexcept
+{
+    const double safeNetSw = std::max(net_sw_w_m2, 0.0);
+    const double safeOlr = std::max(olr_w_m2, 0.0);
+    const double sfcAbsSw = (1.0 - k_AtmSwAbsFrac) * safeNetSw;
+    const double capMS = sfcAbsSw * k_InvRhoWaterLv;
+    const double depthK = std::max(temp_k - k_JrTropopauseTempK, 0.0);
+    const double normDepth = depthK * k_InvJrRefTempSpanK;
+    const double jrFactor = normDepth * normDepth * normDepth;
+    const double lpRawWM2 = k_JrCoolingCoeff * safeOlr * jrFactor;
+    const double budgetRawMS = lpRawWM2 * k_InvRhoWaterLv;
+    const double budgetMS = std::clamp(budgetRawMS, 0.0, capMS);
+    const double sensPerK = (depthK > 1.0 && budgetRawMS < capMS)
+        ? ((k_JrBeta + 1.0) / depthK)
+        : 0.0;
+
+    return EnergyBudgetSample
+    {
+        .PrecipBudgetMS = budgetMS,
+        .PrecipCapMS = capMS,
+        .Jr18SensitivityPerK = sensPerK,
+    };
 }
 
 ClimateResult<MoistureState> SolveMoistureLfpm(const SphereMeshFV& mesh,
@@ -167,6 +236,15 @@ ClimateResult<MoistureState> SolveMoistureLfpm(const SphereMeshFV& mesh,
     const ClimateConstants pc = MakeClimateConstants(params);
     const MoistureParams mp = BuildMoistureParams(mesh, params, pc);
     const StormGeometry stormGeom = BuildStormGeometry(mesh, mask, params);
+    const ClimateResult<InsolationHarmonics> harmRes = ComputeInsolationHarmonics(mesh, params, 365);
+
+    if (!harmRes.has_value())
+    {
+        return std::unexpected(harmRes.error());
+    }
+
+    std::vector<float> ringQMonthly;
+    BuildMonthlyRingInsolation(*harmRes, ringQMonthly);
 
     MoistureState moisture{};
     moisture.MonthCount = k_MonthCount;
@@ -177,7 +255,7 @@ ClimateResult<MoistureState> SolveMoistureLfpm(const SphereMeshFV& mesh,
 
     SolverParams moistSolver = solver_params;
     moistSolver.RelativeTolerance = std::min(solver_params.RelativeTolerance, k_MoistureRelTol);
-    moistSolver.MaxIterations = std::max(solver_params.MaxIterations, 120);
+    moistSolver.MaxIterations = std::max(solver_params.MaxIterations, 160);
     moistSolver.UseWCycle = true;
     moistSolver.Label = "lfpm_month";
 
@@ -192,6 +270,9 @@ ClimateResult<MoistureState> SolveMoistureLfpm(const SphereMeshFV& mesh,
     std::array<double, k_MonthCount> monthEvapSums{};
     std::array<double, k_MonthCount> monthNetPrecipSums{};
     std::array<double, k_MonthCount> monthRelRes{};
+    std::array<double, k_MonthCount> monthBudgetMS{};
+    std::array<double, k_MonthCount> monthCapMS{};
+    std::array<double, k_MonthCount> monthEvapScale{};
     std::array<ClimateError, k_MonthCount> monthStatus{};
     std::ranges::fill(monthStatus, ClimateError::Success);
 
@@ -212,11 +293,30 @@ ClimateResult<MoistureState> SolveMoistureLfpm(const SphereMeshFV& mesh,
         const std::span<const float> windNorthSlice(base_state.Winds.WindNorth.data() + base, n);
         const std::span<float> evapSlice(moisture.EvapMonthlyMS.data() + base, n);
 
+        ProjectTangentToCartesian(mesh, windEastSlice, windNorthSlice, scratch.U3x, scratch.U3y, scratch.U3z);
+        ComputeWindSpeeds(windEastSlice, windNorthSlice, scratch.UMag);
+        ComputeMonthlyBaroclinicIndex(mesh, mask, stormGeom, mp, tempSlice, scratch);
+
+        const MonthlyBudget budget = ComputeMonthlyEnergyBudget(mesh,
+                                                                mask,
+                                                                params,
+                                                                mp,
+                                                                stormGeom,
+                                                                base_state,
+                                                                ringQMonthly,
+                                                                harmRes->TidalQ,
+                                                                month_idx,
+                                                                scratch);
+        monthBudgetMS[m] = budget.PrecipBudgetMS;
+        monthCapMS[m] = budget.PrecipCapMS;
+        monthEvapScale[m] = budget.EvapScale;
+
         const double monthEvapSum = AssembleMoistureMonth(mesh,
                                                           mask,
                                                           params,
                                                           mp,
                                                           stormGeom,
+                                                          budget.EvapScale,
                                                           tempSlice,
                                                           windEastSlice,
                                                           windNorthSlice,
@@ -259,6 +359,9 @@ ClimateResult<MoistureState> SolveMoistureLfpm(const SphereMeshFV& mesh,
     double totalEvapSum = 0.0;
     double totalNetPrecipSum = 0.0;
     double maxRelRes = 0.0;
+    double maxMonthWbErr = 0.0;
+    double budgetYearSum = 0.0;
+    double capYearSum = 0.0;
 
     for (size_t m = 0; m < static_cast<size_t>(k_MonthCount); ++m)
     {
@@ -270,9 +373,26 @@ ClimateResult<MoistureState> SolveMoistureLfpm(const SphereMeshFV& mesh,
         totalEvapSum += monthEvapSums[m];
         totalNetPrecipSum += monthNetPrecipSums[m];
         maxRelRes = std::max(maxRelRes, monthRelRes[m]);
+
+        const double monthWbErr = (monthEvapSums[m] > 0.0)
+            ? (std::abs(monthNetPrecipSums[m] - monthEvapSums[m]) / monthEvapSums[m])
+            : 0.0;
+        moisture.MonthlyWaterBalanceRelErr[m] = monthWbErr;
+        maxMonthWbErr = std::max(maxMonthWbErr, monthWbErr);
+
+        const double budMYr = monthBudgetMS[m] * mp.MonthSeconds;
+        const double capMYr = monthCapMS[m] * mp.MonthSeconds;
+        moisture.MonthlyPrecipBudgetMYr[m] = budMYr;
+        moisture.MonthlyPrecipCapMYr[m] = capMYr;
+        moisture.MonthlyEvapScale[m] = monthEvapScale[m];
+        budgetYearSum += budMYr;
+        capYearSum += capMYr;
     }
 
     moisture.MaxRelResidual = maxRelRes;
+    moisture.MaxMonthlyWaterBalanceRelErr = maxMonthWbErr;
+    moisture.PrecipBudgetMeanMYr = budgetYearSum;
+    moisture.PrecipCapMeanMYr = capYearSum;
 
     if (totalEvapSum > 0.0)
     {
@@ -341,6 +461,8 @@ namespace
             .LapseRateKPerKm = pc.LapseRateKPerKm,
             .EadyThermalWindCoeff = pc.EadyThermalWindCoeff,
             .WaterAirMolarRatio = pc.WaterAirMolarRatio,
+            .SurfacePressurePa = pc.SurfacePressurePa,
+            .SeaIceFreezeC = pc.SeaFreezingC,
             .LockedToStar = (pc.Spin == SpinMode::LockedToStar),
         };
     }
@@ -685,24 +807,341 @@ namespace
         return std::acos(cosH0) / (0.5 * std::numbers::pi);
     }
 
+    void BuildMonthlyRingInsolation(const InsolationHarmonics& harmonics,
+                                    std::vector<float>& out_ring_q_monthly)
+    {
+        const int32_t ringCount = harmonics.RingCount;
+        const int32_t sampleCount = harmonics.SamplesPerYear;
+        const size_t tableSize = static_cast<size_t>(ringCount) * static_cast<size_t>(k_MonthCount);
+        out_ring_q_monthly.assign(tableSize, 0.0f);
+
+        if (ringCount <= 0 || sampleCount <= 0 || harmonics.DailyQ.empty())
+        {
+            return;
+        }
+
+        const double invSamples = 1.0 / static_cast<double>(sampleCount);
+        const size_t nSamples = static_cast<size_t>(sampleCount);
+
+        for (int32_t r = 0; r < ringCount; ++r)
+        {
+            const size_t rowBase = static_cast<size_t>(r) * nSamples;
+            const size_t outBase = static_cast<size_t>(r) * static_cast<size_t>(k_MonthCount);
+            std::array<double, k_MonthCount> accum{};
+
+            for (size_t s = 0u; s < nSamples; ++s)
+            {
+                const double u = static_cast<double>(s) * invSamples;
+                const double mf = u * 12.0;
+                const int32_t m0 = static_cast<int32_t>(std::floor(mf)) % k_MonthCount;
+                const int32_t m1 = (m0 + 1) % k_MonthCount;
+                const double frac = mf - std::floor(mf);
+                const double q = static_cast<double>(harmonics.DailyQ[rowBase + s]) * invSamples;
+                accum[static_cast<size_t>(m0)] += (1.0 - frac) * q;
+                accum[static_cast<size_t>(m1)] += frac * q;
+            }
+
+            for (size_t m = 0u; m < static_cast<size_t>(k_MonthCount); ++m)
+            {
+                out_ring_q_monthly[outBase + m] = static_cast<float>(12.0 * accum[m]);
+            }
+        }
+    }
+
+    math::FloatVector8 Exp2Vec8(math::FloatVector8 x) noexcept
+    {
+        const math::FloatVector8 xClamped = x.Max(math::FloatVector8::Replicate(-60.0f))
+            .Min(math::FloatVector8::Replicate(60.0f));
+        const math::FloatVector8 kFloat = xClamped.RoundHalfAway();
+        const math::FloatVector8 frac = xClamped - kFloat;
+        const math::FloatVector8 r = frac * math::FloatVector8::Replicate(0.69314718056f);
+
+        // Degree-6 Horner polynomial for exp(r) on [-0.35, 0.35] (< 1.5e-7 error).
+        math::FloatVector8 poly = math::FloatVector8::Replicate(1.0f / 720.0f);
+        poly = poly.MultiplyAdd(r, math::FloatVector8::Replicate(1.0f / 120.0f));
+        poly = poly.MultiplyAdd(r, math::FloatVector8::Replicate(1.0f / 24.0f));
+        poly = poly.MultiplyAdd(r, math::FloatVector8::Replicate(1.0f / 6.0f));
+        poly = poly.MultiplyAdd(r, math::FloatVector8::Replicate(0.5f));
+        poly = poly.MultiplyAdd(r, math::FloatVector8::Replicate(1.0f));
+        poly = poly.MultiplyAdd(r, math::FloatVector8::Replicate(1.0f));
+
+        const math::IntVector8 kInt = kFloat.ToInt();
+        const math::IntVector8 iZero = math::IntVector8::Zero();
+        const math::VectorMask8 isNeg = kInt.CompareLess(iZero);
+        const math::IntVector8 absK = math::Select(isNeg, kInt, iZero - kInt);
+
+        const math::FloatVector8 vOne = math::FloatVector8::Replicate(1.0f);
+        const math::FloatVector8 b0 = math::Select(isNeg,
+                                                   math::FloatVector8::Replicate(2.0f),
+                                                   math::FloatVector8::Replicate(0.5f));
+        const math::FloatVector8 b1 = math::Select(isNeg,
+                                                   math::FloatVector8::Replicate(4.0f),
+                                                   math::FloatVector8::Replicate(0.25f));
+        const math::FloatVector8 b2 = math::Select(isNeg,
+                                                   math::FloatVector8::Replicate(16.0f),
+                                                   math::FloatVector8::Replicate(0.0625f));
+        const math::FloatVector8 b3 = math::Select(isNeg,
+                                                   math::FloatVector8::Replicate(256.0f),
+                                                   math::FloatVector8::Replicate(1.0f / 256.0f));
+        const math::FloatVector8 b4 = math::Select(isNeg,
+                                                   math::FloatVector8::Replicate(65536.0f),
+                                                   math::FloatVector8::Replicate(1.0f / 65536.0f));
+        const math::FloatVector8 b5 = math::Select(isNeg,
+                                                   math::FloatVector8::Replicate(4294967296.0f),
+                                                   math::FloatVector8::Replicate(1.0f / 4294967296.0f));
+
+        math::FloatVector8 scale = math::Select((absK & math::IntVector8::Replicate(1)).CompareNotEqual(iZero), vOne, b0);
+        scale = scale * math::Select((absK & math::IntVector8::Replicate(2)).CompareNotEqual(iZero), vOne, b1);
+        scale = scale * math::Select((absK & math::IntVector8::Replicate(4)).CompareNotEqual(iZero), vOne, b2);
+        scale = scale * math::Select((absK & math::IntVector8::Replicate(8)).CompareNotEqual(iZero), vOne, b3);
+        scale = scale * math::Select((absK & math::IntVector8::Replicate(16)).CompareNotEqual(iZero), vOne, b4);
+        scale = scale * math::Select((absK & math::IntVector8::Replicate(32)).CompareNotEqual(iZero), vOne, b5);
+
+        return poly * scale;
+    }
+
+    math::FloatVector8 ExpVec8(math::FloatVector8 x) noexcept
+    {
+        return Exp2Vec8(x * math::FloatVector8::Replicate(1.44269504089f));
+    }
+
+    double SumLanes8(math::FloatVector8 value) noexcept
+    {
+        std::array<float, k_FloatLanes> lanes{};
+        value.Store(lanes.data());
+        double sum = 0.0;
+
+        for (float lane : lanes)
+        {
+            sum += static_cast<double>(lane);
+        }
+
+        return sum;
+    }
+
+    double ComputeCellRawEvap(bool is_water,
+                              double t_surf_c,
+                              double u_mag,
+                              double u_storm,
+                              const GenotypeParams& params,
+                              const MoistureParams& mp) noexcept
+    {
+        if (!is_water || t_surf_c < mp.SeaIceFreezeC)
+        {
+            return 0.0;
+        }
+
+        const double qSat = SaturationSpecificHumidity(t_surf_c,
+                                                       mp.SurfacePressurePa,
+                                                       mp.WaterAirMolarRatio);
+        const double uEvap = std::max(std::hypot(u_mag, 0.5 * u_storm), k_MinWindEvapMS);
+        return mp.EvapPrefactor * uEvap * std::max(0.0, (1.0 - params.RelHumidity) * qSat);
+    }
+
+    MonthlyBudget ComputeMonthlyEnergyBudget(const SphereMeshFV& mesh,
+                                             const ClimateMask& mask,
+                                             const GenotypeParams& params,
+                                             const MoistureParams& mp,
+                                             const StormGeometry& storm_geom,
+                                             const ClimateStateM2& base_state,
+                                             const std::vector<float>& ring_q_monthly,
+                                             const std::vector<float>& tidal_q,
+                                             int32_t month_idx,
+                                             const MoistureScratch& scratch) noexcept
+    {
+        (void)storm_geom;
+        const size_t n = static_cast<size_t>(mesh.CellCount);
+        const size_t m = static_cast<size_t>(month_idx);
+        const size_t base = m * n;
+        const bool hasLakes = !mask.FloodedLake.empty();
+        const bool stormActive = mp.StormTrackScale > 0.0;
+        const bool hasAlbedo = base_state.AlbedoMonthly.size() == (n * static_cast<size_t>(k_MonthCount));
+        const bool hasOlr = base_state.OlrMeanWM2.size() == n;
+        const bool hasTidalQ = mp.LockedToStar && tidal_q.size() == n;
+        const bool hasRingQ = !mp.LockedToStar && !ring_q_monthly.empty();
+
+        const math::FloatVector8 vZero = math::FloatVector8::Zero();
+        const math::FloatVector8 vOne = math::FloatVector8::Replicate(1.0f);
+        const math::FloatVector8 vKelvin = math::FloatVector8::Replicate(static_cast<float>(k_KelvinOffset));
+        const math::FloatVector8 vMinTk = math::FloatVector8::Replicate(100.0f);
+        const math::FloatVector8 vMaxTk = math::FloatVector8::Replicate(450.0f);
+        const math::FloatVector8 vMinTc = math::FloatVector8::Replicate(-80.0f);
+        const math::FloatVector8 vMaxTc = math::FloatVector8::Replicate(60.0f);
+        const math::FloatVector8 vFreeze = math::FloatVector8::Replicate(static_cast<float>(mp.SeaIceFreezeC));
+        const math::FloatVector8 vStormWindCoeff = math::FloatVector8::Replicate(
+            stormActive ? static_cast<float>(0.5 * mp.StormTrackScale * k_BaroWindSpeedMS) : 0.0f);
+        const math::FloatVector8 vMinWindEvap = math::FloatVector8::Replicate(static_cast<float>(k_MinWindEvapMS));
+        const math::FloatVector8 vEvapScaleBase = math::FloatVector8::Replicate(static_cast<float>(
+            mp.EvapPrefactor * std::max(0.0, 1.0 - params.RelHumidity) * mp.WaterAirMolarRatio
+            * 611.2 / std::max(mp.SurfacePressurePa, 100.0)));
+        const math::FloatVector8 vSatA = math::FloatVector8::Replicate(17.67f);
+        const math::FloatVector8 vSatB = math::FloatVector8::Replicate(243.5f);
+        const math::FloatVector8 vDefaultAlb = math::FloatVector8::Replicate(0.30f);
+        const math::FloatVector8 vOneMinusAtmSw = math::FloatVector8::Replicate(static_cast<float>(1.0 - k_AtmSwAbsFrac));
+        const math::FloatVector8 vInvRhoLv = math::FloatVector8::Replicate(static_cast<float>(k_InvRhoWaterLv));
+        const math::FloatVector8 vTropoK = math::FloatVector8::Replicate(static_cast<float>(k_JrTropopauseTempK));
+        const math::FloatVector8 vInvJrSpanK = math::FloatVector8::Replicate(static_cast<float>(k_InvJrRefTempSpanK));
+        const math::FloatVector8 vJrCoeff = math::FloatVector8::Replicate(static_cast<float>(k_JrCoolingCoeff));
+        const math::IntVector8 vMonths = math::IntVector8::Replicate(k_MonthCount);
+        const math::IntVector8 vMonthIdx = math::IntVector8::Replicate(month_idx);
+
+        const float* tempPtr = base_state.TempMonthlyC.data() + base;
+        const float* baroPtr = scratch.StormBaro.data();
+        const uint8_t* oceanPtr = mask.ConnectedOcean.data();
+        const uint8_t* lakePtr = hasLakes ? mask.FloodedLake.data() : nullptr;
+        const float* tidalPtr = hasTidalQ ? tidal_q.data() : nullptr;
+        const float* ringQPtr = hasRingQ ? ring_q_monthly.data() : nullptr;
+        const int32_t* ringIdxPtr = hasRingQ ? mesh.RingIndex.data() : nullptr;
+        const float* albPtr = hasAlbedo ? (base_state.AlbedoMonthly.data() + base) : nullptr;
+        const float* olrPtr = hasOlr ? base_state.OlrMeanWM2.data() : nullptr;
+
+        math::FloatVector8 evapAcc = vZero;
+        math::FloatVector8 capAcc = vZero;
+        math::FloatVector8 budgetAcc = vZero;
+        size_t i = 0u;
+
+        for (; i + static_cast<size_t>(k_FloatLanes) <= n; i += static_cast<size_t>(k_FloatLanes))
+        {
+            const math::FloatVector8 tSurfC = math::FloatVector8::Load(tempPtr + i);
+            const math::FloatVector8 tK = (tSurfC + vKelvin).Max(vMinTk).Min(vMaxTk);
+
+            const math::VectorMask8 isOcean = math::VectorMask8::LoadBytes(oceanPtr + i);
+            math::VectorMask8 isWater = isOcean;
+
+            if (hasLakes)
+            {
+                const math::VectorMask8 isLake = math::VectorMask8::LoadBytes(lakePtr + i);
+                isWater = isOcean | isLake;
+            }
+
+            const math::VectorMask8 frozen = tSurfC.CompareLess(vFreeze);
+            const math::FloatVector8 tClamp = tSurfC.Max(vMinTc).Min(vMaxTc);
+            const math::FloatVector8 expSat = ExpVec8((vSatA * tClamp) / (tClamp + vSatB));
+            const math::FloatVector8 sBaro = math::FloatVector8::Load(baroPtr + i);
+            const math::FloatVector8 uStormHalf = sBaro * vStormWindCoeff;
+            const std::array<float, k_FloatLanes> uMagF
+            {
+                static_cast<float>(scratch.UMag[i + 0u]),
+                static_cast<float>(scratch.UMag[i + 1u]),
+                static_cast<float>(scratch.UMag[i + 2u]),
+                static_cast<float>(scratch.UMag[i + 3u]),
+                static_cast<float>(scratch.UMag[i + 4u]),
+                static_cast<float>(scratch.UMag[i + 5u]),
+                static_cast<float>(scratch.UMag[i + 6u]),
+                static_cast<float>(scratch.UMag[i + 7u]),
+            };
+            const math::FloatVector8 uMag = math::FloatVector8::Load(uMagF.data());
+            const math::FloatVector8 uEvap = uMag.MultiplyAdd(uMag, uStormHalf * uStormHalf).Sqrt().Max(vMinWindEvap);
+            const math::FloatVector8 rawWaterEvap = math::Select(frozen, vEvapScaleBase * uEvap * expSat, vZero);
+            const math::FloatVector8 rawEvap = math::Select(isWater, vZero, rawWaterEvap);
+            evapAcc = evapAcc + rawEvap;
+
+            math::FloatVector8 qMonthly = vZero;
+
+            if (hasTidalQ)
+            {
+                qMonthly = math::FloatVector8::Load(tidalPtr + i);
+            }
+            else if (hasRingQ)
+            {
+                const math::IntVector8 ringIdx = math::IntVector8::Load(ringIdxPtr + i);
+                qMonthly = math::FloatVector8::Gather(ringQPtr, ringIdx * vMonths + vMonthIdx);
+            }
+
+            const math::FloatVector8 albedo = hasAlbedo
+                ? math::FloatVector8::Load(albPtr + i).Max(vZero).Min(vOne)
+                : vDefaultAlb;
+            const math::FloatVector8 netSw = (qMonthly * (vOne - albedo)).Max(vZero);
+            capAcc = capAcc + (netSw * vOneMinusAtmSw * vInvRhoLv);
+
+            const math::FloatVector8 olrWM2 = hasOlr
+                ? math::FloatVector8::Load(olrPtr + i).Max(vZero)
+                : netSw;
+            const math::FloatVector8 normDepth = (tK - vTropoK).Max(vZero) * vInvJrSpanK;
+            const math::FloatVector8 jrFactor = normDepth * normDepth * normDepth;
+            budgetAcc = budgetAcc + (vJrCoeff * olrWM2 * jrFactor * vInvRhoLv);
+        }
+
+        double rawEvapSum = SumLanes8(evapAcc);
+        double capSum = SumLanes8(capAcc);
+        double budgetRawSum = SumLanes8(budgetAcc);
+
+        for (; i < n; ++i)
+        {
+            const double tSurfC = static_cast<double>(base_state.TempMonthlyC[base + i]);
+            const double tK = std::clamp(tSurfC + k_KelvinOffset, 100.0, 450.0);
+            const bool isOcean = (mask.ConnectedOcean[i] != 0u);
+            const bool isLake = (hasLakes && mask.FloodedLake[i] != 0u);
+            const bool isWater = isOcean || isLake;
+            const double sBaro = static_cast<double>(scratch.StormBaro[i]);
+            const double uStorm = stormActive ? (mp.StormTrackScale * k_BaroWindSpeedMS * sBaro) : 0.0;
+
+            rawEvapSum += ComputeCellRawEvap(isWater, tSurfC, scratch.UMag[i], uStorm, params, mp);
+
+            double qMonthly = 0.0;
+
+            if (hasTidalQ)
+            {
+                qMonthly = static_cast<double>(tidal_q[i]);
+            }
+            else if (hasRingQ)
+            {
+                const size_t r = static_cast<size_t>(mesh.RingIndex[i]);
+                qMonthly = static_cast<double>(ring_q_monthly[r * static_cast<size_t>(k_MonthCount) + m]);
+            }
+
+            const double albedo = hasAlbedo
+                ? std::clamp(static_cast<double>(base_state.AlbedoMonthly[base + i]), 0.0, 1.0)
+                : 0.30;
+            const double netSw = std::max(0.0, qMonthly * (1.0 - albedo));
+            const double sfcAbsSw = (1.0 - k_AtmSwAbsFrac) * netSw;
+            capSum += sfcAbsSw * k_InvRhoWaterLv;
+
+            const double olrWM2 = hasOlr
+                ? std::max(0.0, static_cast<double>(base_state.OlrMeanWM2[i]))
+                : netSw;
+            const double depthK = std::max(tK - k_JrTropopauseTempK, 0.0);
+            const double normDepth = depthK * k_InvJrRefTempSpanK;
+            const double jrFactor = normDepth * normDepth * normDepth;
+            budgetRawSum += (k_JrCoolingCoeff * olrWM2 * jrFactor) * k_InvRhoWaterLv;
+        }
+
+        const double invN = 1.0 / static_cast<double>(n);
+        const double rawEvapMean = rawEvapSum * invN;
+        const double capMeanMS = capSum * invN;
+        const double budgetRawMeanMS = budgetRawSum * invN;
+        const double budgetMS = std::clamp(budgetRawMeanMS, 0.0, capMeanMS);
+        const double evapScale = (rawEvapMean > k_MinEvapScaleDenom && budgetMS > 0.0)
+            ? (budgetMS / rawEvapMean)
+            : 0.0;
+
+        return MonthlyBudget
+        {
+            .RawEvapSum = rawEvapSum,
+            .PrecipBudgetMS = budgetMS,
+            .PrecipCapMS = capMeanMS,
+            .EvapScale = evapScale,
+        };
+    }
+
     double AssembleMoistureMonth(const SphereMeshFV& mesh,
                                  const ClimateMask& mask,
                                  const GenotypeParams& params,
                                  const MoistureParams& mp,
                                  const StormGeometry& storm_geom,
+                                 double evap_scale,
                                  std::span<const float> temp_c,
                                  std::span<const float> wind_east,
                                  std::span<const float> wind_north,
                                  std::span<float> out_evap_ms,
                                  MoistureScratch& scratch) noexcept
     {
+        (void)wind_east;
+        (void)wind_north;
         const size_t n = static_cast<size_t>(mesh.CellCount);
         const bool hasLakes = !mask.FloodedLake.empty();
         const bool stormActive = mp.StormTrackScale > 0.0;
 
-        ProjectTangentToCartesian(mesh, wind_east, wind_north, scratch.U3x, scratch.U3y, scratch.U3z);
-        ComputeWindSpeeds(wind_east, wind_north, scratch.UMag);
-        ComputeMonthlyBaroclinicIndex(mesh, mask, storm_geom, mp, temp_c, scratch);
         AssembleDiffusionStencil(mesh, mp, scratch);
 
         Block2LinearSystem& sys = scratch.Sys;
@@ -810,16 +1249,8 @@ namespace
             sys.D10[i] = static_cast<float>(-kC);
             sys.D11[i] = static_cast<float>(outFlux + diffDiagC + kReevap + kF);
 
-            double evap = 0.0;
-
-            if (isWater && tSurfC >= k_SeaIceFreezeC)
-            {
-                const double qSat = SaturationSpecificHumidity(tSurfC,
-                                                               params.SurfacePressurePa,
-                                                               mp.WaterAirMolarRatio);
-                const double uEvap = std::max(std::hypot(uMag, 0.5 * uStorm), k_MinWindEvapMS);
-                evap = mp.EvapPrefactor * uEvap * std::max(0.0, (1.0 - params.RelHumidity) * qSat);
-            }
+            const double rawEvap = ComputeCellRawEvap(isWater, tSurfC, uMag, uStorm, params, mp);
+            const double evap = rawEvap * evap_scale;
 
             scratch.Rhs0[i] = static_cast<float>(evap);
             scratch.Rhs1[i] = 0.0f;

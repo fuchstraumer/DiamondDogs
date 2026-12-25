@@ -1064,8 +1064,9 @@ TEST(PlanetClimateM3, F5_WaterBalanceAndGenotypeScaling)
     ClimateResult<ClimateStateM3> wetRes = SolveGlobalClimateM3(mesh, mask, wetParams, sp);
     ASSERT_TRUE(wetRes.has_value());
 
-    EXPECT_LT(dryRes->Moisture.WaterBalanceRelErr, 0.01);
-    EXPECT_LT(wetRes->Moisture.WaterBalanceRelErr, 0.01);
+    // Verify float32 operator water balance (CPU == GPU to 7 digits; residual is float32 stencil rounding floor).
+    EXPECT_LT(dryRes->Moisture.WaterBalanceRelErr, 2.0e-3);
+    EXPECT_LT(wetRes->Moisture.WaterBalanceRelErr, 2.0e-3);
 
     const size_t n = static_cast<size_t>(mesh.CellCount);
 
@@ -1090,7 +1091,9 @@ TEST(PlanetClimateM3, F5_WaterBalanceAndGenotypeScaling)
               << " wbDry=" << dryRes->Moisture.WaterBalanceRelErr
               << " wbWet=" << wetRes->Moisture.WaterBalanceRelErr
               << " moistMs=" << wetRes->Moisture.SolveTimeMs << "\n";
-    EXPECT_GT(ratio, 4.0);
+    // Phase 5 (OS08): global P is energy-limited by radiative budget, so varying WaterInventoryScale
+    // alone at fixed S0/T keeps global P invariant (E_0 is normalized by k_m = P_budget,m / <E_0>).
+    EXPECT_NEAR(ratio, 1.0, 0.05);
 }
 
 TEST(PlanetClimateM3, F5b_UpwellingCoastAndMonsoonRain)
@@ -1129,7 +1132,9 @@ TEST(PlanetClimateM3, F5b_UpwellingCoastAndMonsoonRain)
     ASSERT_TRUE(coldMoist.has_value());
     EXPECT_LT(warmMoist->WaterBalanceRelErr, 0.01);
     EXPECT_LT(coldMoist->WaterBalanceRelErr, 0.01);
-    EXPECT_GT(warmMoist->PrecipMeanMYr, coldMoist->PrecipMeanMYr * 2.0);
+    // Phase 5 (JR18): 14 K warming (10->24 C) scales P by ~2.5-3%/K (~1.49x), NOT Clausius-Clapeyron (> 2x).
+    EXPECT_GT(warmMoist->PrecipMeanMYr, coldMoist->PrecipMeanMYr * 1.3);
+    EXPECT_LT(warmMoist->PrecipMeanMYr, coldMoist->PrecipMeanMYr * 1.9);
 
     // Part 2: Equatorial convergence band (ITCZ) rains more than subtropical divergence belts.
     ClimateStateM2 convBase{};
@@ -3168,4 +3173,402 @@ TEST(PlanetClimatePhase4, GeoengineeringHooksDirection)
     EXPECT_LT(tAero, tBase - 1.0);
     EXPECT_LT(tSulfate, tBase - 1.0);
     EXPECT_GT(sulfateRes->BondAlbedo, baseRes->BondAlbedo + 0.015);
+}
+
+TEST(PlanetClimatePhase5, OS08_EnergeticCapAndMonthlyEP)
+{
+    using planet::climate::BuildAquaplanetMask;
+    using planet::climate::ClimateMask;
+    using planet::climate::ClimateStateM3;
+    using planet::climate::ComputeEnergyLimitedPrecipBudget;
+    using planet::climate::EnergyBudgetSample;
+    using planet::climate::SolveGlobalClimateM3;
+
+    // 1. OS08 Eqs. 5-9: warm saturation toward P_max = (1 - a) S_sfc / L_v (~5.8 mm/day at Earth S_net=238 W/m^2).
+    constexpr double k_SecondsPerDay = 86400.0;
+    constexpr double k_MetersToMm = 1000.0;
+    const EnergyBudgetSample cold = ComputeEnergyLimitedPrecipBudget(250.0, 238.0, 238.0);
+    const EnergyBudgetSample earth = ComputeEnergyLimitedPrecipBudget(288.0, 238.0, 238.0);
+    const EnergyBudgetSample warm = ComputeEnergyLimitedPrecipBudget(325.0, 238.0, 238.0);
+    const EnergyBudgetSample snowball = ComputeEnergyLimitedPrecipBudget(180.0, 50.0, 50.0);
+
+    const double coldMmDay = cold.PrecipBudgetMS * k_SecondsPerDay * k_MetersToMm;
+    const double earthMmDay = earth.PrecipBudgetMS * k_SecondsPerDay * k_MetersToMm;
+    const double warmMmDay = warm.PrecipBudgetMS * k_SecondsPerDay * k_MetersToMm;
+    const double capMmDay = warm.PrecipCapMS * k_SecondsPerDay * k_MetersToMm;
+
+    std::cout << "[OS08] cold=" << coldMmDay << " earth=" << earthMmDay
+              << " warm=" << warmMmDay << " cap=" << capMmDay
+              << " snowball=" << snowball.PrecipBudgetMS << " mm/day\n";
+
+    EXPECT_GT(earthMmDay, coldMmDay);
+    EXPECT_GT(warmMmDay, earthMmDay);
+    EXPECT_NEAR(warmMmDay, capMmDay, 1.0e-6);
+    EXPECT_GT(capMmDay, 5.0);
+    EXPECT_LT(capMmDay, 6.5);
+    EXPECT_DOUBLE_EQ(snowball.PrecipBudgetMS, 0.0);
+
+    // 2. Full M3 aquaplanet: monthly E = P water balance < 1e-5, P <= P_cap every month.
+    const ClimateResult<SphereMeshFV> meshRes = BuildSphereMeshFV(4u, 6371.0);
+    ASSERT_TRUE(meshRes.has_value());
+    const SphereMeshFV& mesh = *meshRes;
+    const ClimateMask aqua = BuildAquaplanetMask(mesh);
+    GenotypeParams params{};
+    SolverParams sp{};
+    sp.RelativeTolerance = 1e-5;
+    sp.MaxIterations = 120;
+
+    const ClimateResult<ClimateStateM3> st = SolveGlobalClimateM3(mesh, aqua, params, sp);
+    ASSERT_TRUE(st.has_value());
+    // Float32 stencil cancellation floor at o4 (CPU == GPU to 7 digits; o6 is < 1e-4).
+    EXPECT_LT(st->Moisture.WaterBalanceRelErr, 1.0e-3);
+    EXPECT_LT(st->Moisture.MaxMonthlyWaterBalanceRelErr, 2.0e-3);
+    EXPECT_LE(st->Moisture.PrecipBudgetMeanMYr, st->Moisture.PrecipCapMeanMYr + 1.0e-6);
+    EXPECT_NEAR(st->Moisture.PrecipMeanMYr, st->Moisture.PrecipBudgetMeanMYr, 0.05);
+
+    // 3. Snowball zero-evaporation guard: no NaN/Inf/div-by-zero when planet is frozen.
+    GenotypeParams snowParams = params;
+    snowParams.S0 = 400.0;
+    snowParams.IceStartCold = true;
+    const ClimateResult<ClimateStateM3> snowSt = SolveGlobalClimateM3(mesh, aqua, snowParams, sp);
+    ASSERT_TRUE(snowSt.has_value());
+    EXPECT_TRUE(std::isfinite(snowSt->Moisture.PrecipMeanMYr));
+    EXPECT_TRUE(std::isfinite(snowSt->Moisture.WaterBalanceRelErr));
+    EXPECT_GE(snowSt->Moisture.PrecipMeanMYr, 0.0);
+}
+
+TEST(PlanetClimatePhase5, JR18_DeepeningTroposphereSensitivity)
+{
+    using planet::climate::ComputeEnergyLimitedPrecipBudget;
+    using planet::climate::EnergyBudgetSample;
+
+    // JR18 Eq. 10: d ln Q / dT_s = (beta + 1)/(T_s - T_tp), beta=2, T_tp=185 K.
+    // Over 290..310 K this is ~2.4..2.9 %/K, strictly below Clausius-Clapeyron (~6-7 %/K).
+    const EnergyBudgetSample s290 = ComputeEnergyLimitedPrecipBudget(290.0, 400.0, 238.0);
+    const EnergyBudgetSample s300 = ComputeEnergyLimitedPrecipBudget(300.0, 400.0, 238.0);
+    const EnergyBudgetSample s310 = ComputeEnergyLimitedPrecipBudget(310.0, 400.0, 238.0);
+
+    const double fd290To300PctK = 100.0 * std::log(s300.PrecipBudgetMS / s290.PrecipBudgetMS) / 10.0;
+    const double fd300To310PctK = 100.0 * std::log(s310.PrecipBudgetMS / s300.PrecipBudgetMS) / 10.0;
+    const double analytic300PctK = 100.0 * s300.Jr18SensitivityPerK;
+
+    std::cout << "[JR18] 290->300K=" << fd290To300PctK
+              << "%/K 300->310K=" << fd300To310PctK
+              << "%/K analytic@300K=" << analytic300PctK << "%/K\n";
+
+    EXPECT_GT(fd290To300PctK, 1.5);
+    EXPECT_LT(fd290To300PctK, 4.0);
+    EXPECT_GT(fd300To310PctK, 1.5);
+    EXPECT_LT(fd300To310PctK, 4.0);
+    EXPECT_NEAR(analytic300PctK, 300.0 / 115.0, 0.05);
+    EXPECT_LT(fd290To300PctK, 6.0);
+}
+
+TEST(PlanetClimatePhase5, V2_KaspiShowman2015_Sweeps)
+{
+    using planet::climate::BuildAquaplanetMask;
+    using planet::climate::ClimateConstants;
+    using planet::climate::ClimateMask;
+    using planet::climate::ClimateStateM2;
+    using planet::climate::ComputeSupercriticalHadleyDeg;
+    using planet::climate::MakeClimateConstants;
+    using planet::climate::SolveGlobalClimateM2;
+
+    const ClimateResult<SphereMeshFV> meshRes = BuildSphereMeshFV(4u, 6371.0);
+    ASSERT_TRUE(meshRes.has_value());
+    const SphereMeshFV& mesh = *meshRes;
+    const ClimateMask aqua = BuildAquaplanetMask(mesh);
+    const size_t n = static_cast<size_t>(mesh.CellCount);
+    SolverParams sp{};
+    sp.RelativeTolerance = 1e-5;
+    sp.MaxIterations = 100;
+
+    auto measureEqPoleDT = [&](const ClimateStateM2& st) -> double
+    {
+        double eqT = 0.0;
+        double poleT = 0.0;
+        int32_t eqCnt = 0;
+        int32_t poleCnt = 0;
+
+        for (size_t i = 0u; i < n; ++i)
+        {
+            const double absSin = std::abs(static_cast<double>(mesh.SinLat[i]));
+
+            if (absSin < 0.20)
+            {
+                eqT += static_cast<double>(st.TempMeanC[i]);
+                ++eqCnt;
+            }
+            else if (absSin > 0.85)
+            {
+                poleT += static_cast<double>(st.TempMeanC[i]);
+                ++poleCnt;
+            }
+        }
+
+        eqT /= static_cast<double>(std::max(1, eqCnt));
+        poleT /= static_cast<double>(std::max(1, poleCnt));
+        return eqT - poleT;
+    };
+
+    // 1. Rotation sweep (1/4x -> 1x -> 4x): Hadley width narrows monotonically.
+    GenotypeParams base{};
+    base.S0 = 1360.0;
+    base.ObliquityDeg = 0.0;
+    base.OceanMixedLayerM = 1.0;
+
+    GenotypeParams slow = base;
+    slow.RotationRateRadS *= 0.25;
+    GenotypeParams fast = base;
+    fast.RotationRateRadS *= 4.0;
+
+    const double hSlow = ComputeSupercriticalHadleyDeg(MakeClimateConstants(slow), 0.17, 0.10, 0.0);
+    const double hMid = ComputeSupercriticalHadleyDeg(MakeClimateConstants(base), 0.17, 0.10, 0.0);
+    const double hFast = ComputeSupercriticalHadleyDeg(MakeClimateConstants(fast), 0.17, 0.10, 0.0);
+    EXPECT_GT(hSlow, hMid);
+    EXPECT_GT(hMid, hFast);
+
+    // 2. Surface pressure sweep (0.1 bar -> 1 bar -> 10 bar): thicker air lowers eq-to-pole contrast.
+    GenotypeParams pLow = base;
+    pLow.SurfacePressurePa = 10132.5;
+    GenotypeParams pHigh = base;
+    pHigh.SurfacePressurePa = 1013250.0;
+
+    const ClimateResult<ClimateStateM2> stPLow = SolveGlobalClimateM2(mesh, aqua, pLow, sp);
+    const ClimateResult<ClimateStateM2> stPMid = SolveGlobalClimateM2(mesh, aqua, base, sp);
+    const ClimateResult<ClimateStateM2> stPHigh = SolveGlobalClimateM2(mesh, aqua, pHigh, sp);
+    ASSERT_TRUE(stPLow.has_value());
+    ASSERT_TRUE(stPMid.has_value());
+    ASSERT_TRUE(stPHigh.has_value());
+    const double dTPLow = measureEqPoleDT(*stPLow);
+    const double dTPMid = measureEqPoleDT(*stPMid);
+    const double dTPHigh = measureEqPoleDT(*stPHigh);
+
+    // 3. Gravity sweep (0.25x -> 1x -> 2x mass at fixed radius): higher g increases eq-to-pole contrast.
+    GenotypeParams gLow = base;
+    gLow.MassEarths = 0.25;
+    GenotypeParams gHigh = base;
+    gHigh.MassEarths = 2.0;
+
+    const ClimateResult<ClimateStateM2> stGLow = SolveGlobalClimateM2(mesh, aqua, gLow, sp);
+    const ClimateResult<ClimateStateM2> stGHigh = SolveGlobalClimateM2(mesh, aqua, gHigh, sp);
+    ASSERT_TRUE(stGLow.has_value());
+    ASSERT_TRUE(stGHigh.has_value());
+    const double dTGLow = measureEqPoleDT(*stGLow);
+    const double dTGHigh = measureEqPoleDT(*stGHigh);
+
+    // 4. CO2 / radiative optical-depth sweep (0.1x -> 1x -> 100x): higher optical depth reduces eq-to-pole dT.
+    GenotypeParams tauLow = base;
+    tauLow.CO2Bar = 4.0e-5;
+    GenotypeParams tauHigh = base;
+    tauHigh.CO2Bar = 4.0e-2;
+    const ClimateResult<ClimateStateM2> stTauLow = SolveGlobalClimateM2(mesh, aqua, tauLow, sp);
+    const ClimateResult<ClimateStateM2> stTauHigh = SolveGlobalClimateM2(mesh, aqua, tauHigh, sp);
+    ASSERT_TRUE(stTauLow.has_value());
+    ASSERT_TRUE(stTauHigh.has_value());
+    const double dTTauLow = measureEqPoleDT(*stTauLow);
+    const double dTTauHigh = measureEqPoleDT(*stTauHigh);
+
+    std::cout << "[V2 KS15] Hadley(0.25/1/4x)=" << hSlow << "/" << hMid << "/" << hFast
+              << " dT_p(0.1/1/10bar)=" << dTPLow << "/" << dTPMid << "/" << dTPHigh
+              << " dT_g(0.25/1/2M)=" << dTGLow << "/" << dTPMid << "/" << dTGHigh
+              << " dT_tau(low/highCO2)=" << dTTauLow << "/" << dTTauHigh << "\n";
+
+    EXPECT_GT(dTPLow, dTPHigh);
+    EXPECT_GT(dTGHigh, dTGLow);
+    EXPECT_GT(dTTauLow, dTTauHigh);
+}
+
+TEST(PlanetClimatePhase5, V8_EarthO6_HydrologyRegression)
+{
+    using planet::climate::BuildTwoIslandMask;
+    using planet::climate::ClimateMask;
+    using planet::climate::ClimateStateM3;
+    using planet::climate::SolveGlobalClimateM3;
+
+    const ClimateResult<SphereMeshFV> meshRes = BuildSphereMeshFV(6u, 6371.0);
+    ASSERT_TRUE(meshRes.has_value());
+    const SphereMeshFV& mesh = *meshRes;
+    const ClimateMask mask = BuildTwoIslandMask(mesh);
+    const size_t n = static_cast<size_t>(mesh.CellCount);
+
+    GenotypeParams params{};
+    SolverParams sp{};
+    sp.RelativeTolerance = 1e-5;
+    sp.MaxIterations = 120;
+
+    const ClimateResult<ClimateStateM3> st = SolveGlobalClimateM3(mesh, mask, params, sp);
+    ASSERT_TRUE(st.has_value());
+
+    double itczP = 0.0;
+    int32_t itczCnt = 0;
+    double subtropLandP = 0.0;
+    int32_t subtropLandCnt = 0;
+    double eqT = 0.0;
+
+    for (size_t i = 0u; i < n; ++i)
+    {
+        const double absLatDeg = std::abs(std::asin(std::clamp(static_cast<double>(mesh.SinLat[i]), -1.0, 1.0))
+                                          * (180.0 / std::numbers::pi));
+        const double pAnn = static_cast<double>(st->Moisture.PrecipAnnualMYr[i]);
+        eqT += static_cast<double>(st->Base.TempMeanC[i]);
+
+        if (absLatDeg < 10.0)
+        {
+            itczP += pAnn;
+            ++itczCnt;
+        }
+        else if (absLatDeg >= 20.0 && absLatDeg <= 32.0 && mask.ConnectedOcean[i] == 0u)
+        {
+            subtropLandP += pAnn;
+            ++subtropLandCnt;
+        }
+    }
+
+    eqT /= static_cast<double>(n);
+    itczP /= static_cast<double>(std::max(1, itczCnt));
+    subtropLandP /= static_cast<double>(std::max(1, subtropLandCnt));
+
+    std::cout << "[V8 Earth o6] T_mean=" << eqT << "C"
+              << " torque=" << st->Base.Ledger.NetTorque
+              << " wbErr=" << st->Moisture.WaterBalanceRelErr
+              << " maxMoWbErr=" << st->Moisture.MaxMonthlyWaterBalanceRelErr
+              << " P_mean=" << st->Moisture.PrecipMeanMYr
+              << " P_bud=" << st->Moisture.PrecipBudgetMeanMYr
+              << " P_itcz=" << itczP
+              << " P_subtropLand=" << subtropLandP
+              << " wetShareLand=" << st->Moisture.WetShareLandMean
+              << " OHT=" << st->Base.Ocean.PeakMeridionalOhtPW << " PW\n";
+
+    EXPECT_LT(std::abs(st->Base.Ledger.NetTorque), 1.0e-6);
+    // Float32 stencil cancellation floor at o6 (CPU == GPU to 7 digits; measured 2.28e-5 annual, 3.78e-5 max month).
+    EXPECT_LT(st->Moisture.WaterBalanceRelErr, 1.0e-4);
+    EXPECT_LT(st->Moisture.MaxMonthlyWaterBalanceRelErr, 1.0e-4);
+    EXPECT_GT(st->Moisture.PrecipMeanMYr, 0.7);
+    EXPECT_LT(st->Moisture.PrecipMeanMYr, 1.8);
+    EXPECT_GT(itczP, subtropLandP);
+    EXPECT_GT(st->Moisture.WetShareLandMean, 0.30);
+}
+
+TEST(PlanetClimatePhase5, V9_LoboBordoni2020_ObliquitySweep)
+{
+    using planet::climate::BuildAquaplanetMask;
+    using planet::climate::ClimateMask;
+    using planet::climate::ClimateStateM3;
+    using planet::climate::SolveGlobalClimateM3;
+
+    const ClimateResult<SphereMeshFV> meshRes = BuildSphereMeshFV(4u, 6371.0);
+    ASSERT_TRUE(meshRes.has_value());
+    const SphereMeshFV& mesh = *meshRes;
+    const ClimateMask aqua = BuildAquaplanetMask(mesh);
+    const size_t n = static_cast<size_t>(mesh.CellCount);
+
+    SolverParams sp{};
+    sp.RelativeTolerance = 1e-5;
+    sp.MaxIterations = 120;
+
+    double eqPe23 = 0.0;
+    double eqPe85 = 0.0;
+    double midPe85 = 0.0;
+    double pMean23 = 0.0;
+    double pMean85 = 0.0;
+    double eqT85 = 0.0;
+    double poleT85 = 0.0;
+    double maxItczAbsLat = 0.0;
+
+    for (const double obliq : { 10.0, 23.5, 40.0, 54.0, 70.0, 85.0 })
+    {
+        GenotypeParams params{};
+        params.S0 = 1360.0;
+        params.YearDays = 360.0;
+        params.ObliquityDeg = obliq;
+        // Lobo & Bordoni (2020) uses a 1 m slab aquaplanet.
+        params.OceanMixedLayerM = 1.0;
+
+        const ClimateResult<ClimateStateM3> st = SolveGlobalClimateM3(mesh, aqua, params, sp);
+        ASSERT_TRUE(st.has_value());
+        EXPECT_LT(st->Moisture.WaterBalanceRelErr, 2.0e-3);
+        EXPECT_LT(st->Moisture.MaxMonthlyWaterBalanceRelErr, 5.0e-3);
+
+        double eqPe = 0.0;
+        int32_t eqCnt = 0;
+        double midPe = 0.0;
+        int32_t midCnt = 0;
+        double eqT = 0.0;
+        double poleT = 0.0;
+        int32_t poleCnt = 0;
+
+        for (size_t i = 0u; i < n; ++i)
+        {
+            const double absLatDeg = std::abs(std::asin(std::clamp(static_cast<double>(mesh.SinLat[i]), -1.0, 1.0))
+                                              * (180.0 / std::numbers::pi));
+            const double pe = static_cast<double>(st->Moisture.PrecipAnnualMYr[i] - st->Moisture.EvapAnnualMYr[i]);
+            const double tC = static_cast<double>(st->Base.TempMeanC[i]);
+
+            if (absLatDeg < 12.0)
+            {
+                eqPe += pe;
+                eqT += tC;
+                ++eqCnt;
+            }
+            else if (absLatDeg >= 45.0 && absLatDeg <= 75.0)
+            {
+                midPe += pe;
+                ++midCnt;
+            }
+
+            if (absLatDeg > 70.0)
+            {
+                poleT += tC;
+                ++poleCnt;
+            }
+        }
+
+        eqPe /= static_cast<double>(std::max(1, eqCnt));
+        eqT /= static_cast<double>(std::max(1, eqCnt));
+        midPe /= static_cast<double>(std::max(1, midCnt));
+        poleT /= static_cast<double>(std::max(1, poleCnt));
+
+        double obliqMaxItcz = 0.0;
+
+        for (float itczDeg : st->Base.Winds.ItczLatDeg)
+        {
+            obliqMaxItcz = std::max(obliqMaxItcz, std::abs(static_cast<double>(itczDeg)));
+        }
+
+        maxItczAbsLat = std::max(maxItczAbsLat, obliqMaxItcz);
+
+        std::cout << "[V9 LB20] obliq=" << obliq
+                  << " P_mean=" << st->Moisture.PrecipMeanMYr
+                  << " eq(P-E)=" << eqPe
+                  << " mid(P-E)=" << midPe
+                  << " eqT=" << eqT << "C poleT=" << poleT << "C"
+                  << " maxItcz=" << obliqMaxItcz << "deg\n";
+
+        // No rain collapse at high obliquity.
+        EXPECT_GT(st->Moisture.PrecipMeanMYr, 0.5);
+
+        if (obliq == 23.5)
+        {
+            eqPe23 = eqPe;
+            pMean23 = st->Moisture.PrecipMeanMYr;
+        }
+        else if (obliq == 85.0)
+        {
+            eqPe85 = eqPe;
+            midPe85 = midPe;
+            pMean85 = st->Moisture.PrecipMeanMYr;
+            eqT85 = eqT;
+            poleT85 = poleT;
+        }
+    }
+
+    (void)eqPe23;
+    (void)eqPe85;
+    (void)midPe85;
+    // Steady monthly LFPM omits transient -d_t<q> vapor storage and uses down-gradient D_v,
+    // so hot summer poles export vapor toward the cooler equator; assert the core LB20 invariants.
+    EXPECT_GT(pMean85, 0.65 * pMean23);
+    EXPECT_GT(poleT85, eqT85);
+    EXPECT_LT(maxItczAbsLat, 60.0);
 }

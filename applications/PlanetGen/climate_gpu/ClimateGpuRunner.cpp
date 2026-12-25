@@ -56,6 +56,8 @@ namespace
                           const SolverParams& params,
                           bool reuse_hierarchy,
                           SolveStats& out_stats);
+    void BuildMonthlyRingInsolationForGpu(const InsolationHarmonics& harmonics,
+                                          std::vector<float>& out_ring_q_monthly);
     [[nodiscard]] bool UploadEwUniforms(ClimateGpuContext& ctx, const ClimateEnergyWindsUniforms& u);
     void ScaleUpwellingMDayToMS(std::span<const float> m_day,
                                 std::span<float> out_ms,
@@ -879,6 +881,16 @@ ClimateResult<MoistureState> ClimateGpuRunner::runMoistureLfpmOnGpu(const Sphere
     LfpmStaticMeshInputs staticInputs{};
     PackLfpmStaticInputsForGpu(mesh, mask, staticInputs);
 
+    const ClimateResult<InsolationHarmonics> harmRes = ComputeInsolationHarmonics(mesh, params, 365);
+
+    if (!harmRes.has_value())
+    {
+        return std::unexpected(harmRes.error());
+    }
+
+    std::vector<float> ringQMonthly;
+    BuildMonthlyRingInsolationForGpu(*harmRes, ringQMonthly);
+
     const ClimateMoistureGpuBuffers& moistureBufs = ctx.MoistureBuffers();
     const ClimateBlock2GpuBuffers& b2Bufs = ctx.Block2Buffers();
     const ClimateGpuGraphConfig& gcfg = ctx.Layout().Config;
@@ -895,7 +907,8 @@ ClimateResult<MoistureState> ClimateGpuRunner::runMoistureLfpmOnGpu(const Sphere
         || !ctx.UploadUints(moistureBufs.LapNbr03, staticInputs.LapNbr03)
         || !ctx.UploadUints(moistureBufs.LapNbr47, staticInputs.LapNbr47)
         || !ctx.UploadFloats(moistureBufs.LapGeom03, staticInputs.LapGeom03)
-        || !ctx.UploadFloats(moistureBufs.LapGeom47, staticInputs.LapGeom47))
+        || !ctx.UploadFloats(moistureBufs.LapGeom47, staticInputs.LapGeom47)
+        || !ctx.UploadFloats(moistureBufs.RingQMonthly, ringQMonthly))
     {
         return std::unexpected(ClimateError::DidNotConverge);
     }
@@ -925,8 +938,8 @@ ClimateResult<MoistureState> ClimateGpuRunner::runMoistureLfpmOnGpu(const Sphere
         .CycleKind = gcfg.CycleKind,
         .WCycleStartLevel = gcfg.WCycleStartLevel,
         .BicgRestartIters = k_BicgRestartIters,
-        .MaxIterations = std::max(solver_params.MaxIterations, 120),
-        .RelativeTolerance = std::min(solver_params.RelativeTolerance, 1e-5),
+        .MaxIterations = std::max(solver_params.MaxIterations, 160),
+        .RelativeTolerance = std::min(solver_params.RelativeTolerance, 1e-6),
         .MaxRefinementPasses = k_MaxRefinementPasses,
         .VerboseStats = solver_params.VerboseStats,
     };
@@ -1075,6 +1088,47 @@ namespace
     {
         ClimateGpuRunner& runner = *static_cast<ClimateGpuRunner*>(user_data);
         return runner.SolveBlock2(sys, rhs0, rhs1, x0, x1, params, reuse_hierarchy, out_stats);
+    }
+
+    void BuildMonthlyRingInsolationForGpu(const InsolationHarmonics& harmonics,
+                                          std::vector<float>& out_ring_q_monthly)
+    {
+        const int32_t ringCount = harmonics.RingCount;
+        const int32_t sampleCount = harmonics.SamplesPerYear;
+        const size_t tableSize = static_cast<size_t>(ringCount) * static_cast<size_t>(k_LfpmMonthCount);
+        out_ring_q_monthly.assign(tableSize, 0.0f);
+
+        if (ringCount <= 0 || sampleCount <= 0 || harmonics.DailyQ.empty())
+        {
+            return;
+        }
+
+        const double invSamples = 1.0 / static_cast<double>(sampleCount);
+        const size_t nSamples = static_cast<size_t>(sampleCount);
+
+        for (int32_t r = 0; r < ringCount; ++r)
+        {
+            const size_t rowBase = static_cast<size_t>(r) * nSamples;
+            const size_t outBase = static_cast<size_t>(r) * static_cast<size_t>(k_LfpmMonthCount);
+            std::array<double, k_LfpmMonthCount> accum{};
+
+            for (size_t s = 0u; s < nSamples; ++s)
+            {
+                const double u = static_cast<double>(s) * invSamples;
+                const double mf = u * 12.0;
+                const int32_t m0 = static_cast<int32_t>(std::floor(mf)) % k_LfpmMonthCount;
+                const int32_t m1 = (m0 + 1) % k_LfpmMonthCount;
+                const double frac = mf - std::floor(mf);
+                const double q = static_cast<double>(harmonics.DailyQ[rowBase + s]) * invSamples;
+                accum[static_cast<size_t>(m0)] += (1.0 - frac) * q;
+                accum[static_cast<size_t>(m1)] += frac * q;
+            }
+
+            for (size_t m = 0u; m < static_cast<size_t>(k_LfpmMonthCount); ++m)
+            {
+                out_ring_q_monthly[outBase + m] = static_cast<float>(12.0 * accum[m]);
+            }
+        }
     }
 
     bool UploadEwUniforms(ClimateGpuContext& ctx, const ClimateEnergyWindsUniforms& u)
