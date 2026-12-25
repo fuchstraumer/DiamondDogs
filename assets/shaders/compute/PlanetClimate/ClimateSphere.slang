@@ -5,7 +5,7 @@ import SolverReductions;
 import SolverBicgScalars;
 import SolverDirectInvert;
 
-// GPU linear solver operators for PlanetGen Climate (Stommel, EBM T0/T1/T2, LFPM).
+// GPU linear solver operators for PlanetGen Climate (EBM T0/T1/T2, Matsuno-Gill, LFPM).
 // Option A precision: fp32 inner BiCGStab + row-scaled fp16 MG preconditioner + Dekker double-float
 // outer iterative refinement and compensated dot products (zero shaderFloat64, WebGPU-safe).
 

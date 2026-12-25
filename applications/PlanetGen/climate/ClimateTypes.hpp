@@ -142,6 +142,9 @@ struct SphereMeshFV
     std::array<std::vector<float>, 4> EdgeLenM;
     std::array<std::vector<float>, 4> EdgeDistM;
     std::array<std::vector<float>, 4> EdgeGeom;
+    std::array<std::vector<float>, 4> EdgeNormX;
+    std::array<std::vector<float>, 4> EdgeNormY;
+    std::array<std::vector<float>, 4> EdgeNormZ;
 
     // Exact cotangent Laplace-Beltrami stencil on the cell-center dual triangle fan (7 or 8 neighbors).
     std::array<std::vector<int32_t>, 8> LapNbr;
@@ -207,19 +210,20 @@ struct OceanState
 {
     std::vector<float> WindStressEast;
     std::vector<float> WindStressNorth;
-    std::vector<float> Psi;
-    std::vector<float> GyreVelEast;
-    std::vector<float> GyreVelNorth;
     std::vector<float> EkmanEast;
     std::vector<float> EkmanNorth;
+    std::vector<float> MassFluxEast;
+    std::vector<float> MassFluxNorth;
     std::vector<float> UpwellingMS;
-    std::vector<uint8_t> StommelOcean;
-    std::vector<int32_t> IslandId;
-    int32_t IslandCount{ 0 };
-    double PsiMaxAbsSv{ 0.0 };
+    std::vector<float> DeepTempC;
+    std::vector<float> OceanHeatFluxWM2;
+    std::vector<float> MeridionalOhtPW;
+    double PeakMeridionalOhtPW{ 0.0 };
+    double MocOhtPW{ 0.0 };
     double UpwellingMaxMDay{ 0.0 };
-    double FrictionR{ 0.0 };
-    double BoundaryWidthCells{ 0.0 };
+    double HeatFluxMeanWM2{ 0.0 };
+    double MixedLayerDepthM{ 75.0 };
+    double DeepLayerDepthM{ 225.0 };
 };
 
 struct WindState

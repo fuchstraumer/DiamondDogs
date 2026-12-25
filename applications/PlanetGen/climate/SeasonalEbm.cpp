@@ -30,10 +30,6 @@ namespace
     constexpr double k_CpWater = 3990.0;
     constexpr double k_Lv = 2.5e6;
     constexpr double k_AlphaAdv = 0.2;
-    constexpr double k_AlphaGyre = 0.5;
-    constexpr double k_UpwellDeltaT = 5.5;
-    constexpr double k_MaxUpwellEffMS = 5.0 / 86400.0;
-    constexpr double k_MaxUpwellCoolWM2 = 150.0;
     constexpr double k_AlbedoOcean = 0.257;
     constexpr double k_AlbedoIceSun = 0.58;
     constexpr double k_SunTemperatureK = 5770.0;
@@ -96,14 +92,12 @@ namespace
     math::VectorMask8 ByteLanes(std::span<const uint8_t> bytes, size_t first) noexcept;
     double SumLanes(math::FloatVector8 value) noexcept;
     MonthPhase BuildMonthPhase(int32_t month) noexcept;
-    bool IsIceFreeOcean(const ClimateMask& mask, std::span<const float> sea_ice_frac, size_t cell) noexcept;
     std::vector<float> BuildInitialAlbedo(const ClimateMask& mask, const GenotypeParams& params);
     void BuildHeatCapacity(const SphereMeshFV& mesh,
                            const ClimateMask& mask,
                            std::span<const float> sea_ice_frac,
                            const GenotypeParams& params,
                            std::vector<float>& out_c);
-    void BuildUpwellingRhs(const EbmContext& ctx, std::vector<float>& out_upwell_rhs);
     double AddDiffusionRow(const EbmContext& ctx, size_t cell, ScalarLinearSystem& io_k0) noexcept;
     double EdgeAdvectionFluxWPerK(const EbmContext& ctx, size_t cell, size_t edge) noexcept;
     double AddAdvectionRow(const EbmContext& ctx, size_t cell, ScalarLinearSystem& io_k0) noexcept;
@@ -122,11 +116,10 @@ namespace
                            const GenotypeParams& params,
                            const ClimateConstants& pc,
                            ScalarLinearSystem& out_k0,
-                           std::vector<float>& out_upwell_rhs,
                            Block2LinearSystem& out_k1,
                            Block2LinearSystem& out_k2);
     void BuildScalarRhs(std::span<const float> forcing,
-                        std::span<const float> upwell_rhs,
+                        std::span<const float> ocean_heat_flux_w_m2,
                         double greenhouse_a,
                         std::vector<float>& out_rhs);
     ClimateError SolveHarmonicPair(const Block2LinearSystem& sys,
@@ -211,7 +204,6 @@ ClimateError SolveSeasonalEbmHarmonic(const SphereMeshFV& mesh,
     ScalarLinearSystem sys0{};
     Block2LinearSystem sys1{};
     Block2LinearSystem sys2{};
-    std::vector<float> upwellRhs;
     BuildEbmOperators(mesh,
                       emptyMask,
                       emptyOcean,
@@ -222,12 +214,12 @@ ClimateError SolveSeasonalEbmHarmonic(const SphereMeshFV& mesh,
                       params,
                       pc,
                       sys0,
-                      upwellRhs,
                       sys1,
                       sys2);
 
     std::vector<float> rhs0;
-    BuildScalarRhs(f0, upwellRhs, params.GreenhouseA, rhs0);
+    const std::vector<float> zeroOceanFlux(n, 0.0f);
+    BuildScalarRhs(f0, zeroOceanFlux, params.GreenhouseA, rhs0);
 
     SolverParams sp0 = solver_params;
     sp0.UseWCycle = true;
@@ -329,16 +321,14 @@ ClimateResult<ClimateStateM2> SolveGlobalClimateM2(const SphereMeshFV& mesh,
         return std::unexpected(initWindRes.error());
     }
 
-    // A3: initial ocean circulation (build cached Stommel hierarchy + island basis once).
-    StommelOceanCache oceanCache{};
-    ClimateResult<OceanState> oceanRes = SolveOceanCirculationWithCache(mesh,
-                                                                        mask,
-                                                                        initWindRes->AnnualWindEast,
-                                                                        initWindRes->AnnualWindNorth,
-                                                                        params,
-                                                                        solver_params,
-                                                                        true,
-                                                                        oceanCache);
+    // A3: initial Bhatnagar (2026) two-layer dynamical slab ocean from initial temperature estimate.
+    const std::vector<float> initTempC(n, static_cast<float>(k_InitialTempC));
+    ClimateResult<OceanState> oceanRes = SolveOceanCirculation(mesh,
+                                                               mask,
+                                                               initWindRes->AnnualWindEast,
+                                                               initWindRes->AnnualWindNorth,
+                                                               initTempC,
+                                                               params);
 
     if (!oceanRes.has_value())
     {
@@ -415,10 +405,25 @@ ClimateResult<ClimateStateM2> SolveGlobalClimateM2(const SphereMeshFV& mesh,
 
         BuildHeatCapacity(mesh, mask, state.SeaIceFrac, params, heatCap);
 
+        // Couple two-layer dynamical slab ocean heat flux convergence into the EBM Picard loop.
+        ClimateResult<OceanState> oceanStep = SolveOceanCirculation(mesh,
+                                                                    mask,
+                                                                    state.Winds.AnnualWindEast,
+                                                                    state.Winds.AnnualWindNorth,
+                                                                    state.T0C,
+                                                                    params,
+                                                                    state.Ocean.DeepTempC);
+
+        if (!oceanStep.has_value())
+        {
+            return std::unexpected(oceanStep.error());
+        }
+
+        state.Ocean = std::move(*oceanStep);
+
         ScalarLinearSystem sys0{};
         Block2LinearSystem sys1{};
         Block2LinearSystem sys2{};
-        std::vector<float> upwellRhs;
         BuildEbmOperators(mesh,
                           mask,
                           state.Ocean,
@@ -429,11 +434,10 @@ ClimateResult<ClimateStateM2> SolveGlobalClimateM2(const SphereMeshFV& mesh,
                           params,
                           pc,
                           sys0,
-                          upwellRhs,
                           sys1,
                           sys2);
 
-        BuildScalarRhs(f0, upwellRhs, params.GreenhouseA, rhs0);
+        BuildScalarRhs(f0, state.Ocean.OceanHeatFluxWM2, params.GreenhouseA, rhs0);
 
         const std::span<const uint32_t> pCores = GetPerformanceCoreIds();
         const int32_t pCoreCount = !pCores.empty()
@@ -566,19 +570,63 @@ ClimateResult<ClimateStateM2> SolveGlobalClimateM2(const SphereMeshFV& mesh,
 
     state.Winds = std::move(*monthlyWindRes);
 
-    // A9: one outer refresh of Stommel/Ekman reusing cached MG hierarchy and island basis.
-    ClimateResult<OceanState> oceanRefresh = SolveOceanCirculationWithCache(mesh,
-                                                                            mask,
-                                                                            state.Winds.AnnualWindEast,
-                                                                            state.Winds.AnnualWindNorth,
-                                                                            params,
-                                                                            solver_params,
-                                                                            true,
-                                                                            oceanCache);
+    // A9: one outer refresh of the two-layer dynamical slab ocean with the converged monthly winds.
+    ClimateResult<OceanState> oceanRefresh = SolveOceanCirculation(mesh,
+                                                                   mask,
+                                                                   state.Winds.AnnualWindEast,
+                                                                   state.Winds.AnnualWindNorth,
+                                                                   state.T0C,
+                                                                   params,
+                                                                   state.Ocean.DeepTempC);
 
     if (oceanRefresh.has_value())
     {
         state.Ocean = std::move(*oceanRefresh);
+
+        // One final T0 solve with the refreshed ocean heat flux so SST matches the converged
+        // Matsuno-Gill winds and eastward equatorial heat transport (e.g. Hu & Yang 2014 lobster pattern).
+        const HeatWind refreshedHeatWind = ComputeHeatWind(mesh, mask.ConnectedOcean, state.Winds, pc);
+        ScalarLinearSystem finalSys0{};
+        Block2LinearSystem unusedSys1{};
+        Block2LinearSystem unusedSys2{};
+        BuildEbmOperators(mesh,
+                          mask,
+                          state.Ocean,
+                          refreshedHeatWind,
+                          state.SeaIceFrac,
+                          heatCap,
+                          cellD,
+                          params,
+                          pc,
+                          finalSys0,
+                          unusedSys1,
+                          unusedSys2);
+        BuildScalarRhs(f0, state.Ocean.OceanHeatFluxWM2, params.GreenhouseA, rhs0);
+        SolverParams finalSp = solver_params;
+        finalSp.UseWCycle = true;
+        finalSp.Label = "ebm_t0_final";
+        const ScalarMgHierarchy hFinal = BuildScalarMgHierarchy(finalSys0, finalSp);
+        const SolveStats stFinal = SolveScalarWithHierarchy(hFinal, rhs0, x0, finalSp, ws0);
+
+        if (stFinal.Status == ClimateError::Success)
+        {
+            NarrowToFloat(x0, state.T0C);
+            state.HeatImbalanceWM2 = MeanOf(rhs0) - params.OlrB * MeanOf(state.T0C);
+            ReconstructMonthlyTemp(mesh.CellCount,
+                                   state.T0C,
+                                   state.T1Re,
+                                   state.T1Im,
+                                   state.T2Re,
+                                   state.T2Im,
+                                   tSlMonthly);
+
+            for (size_t m = 0; m < static_cast<size_t>(k_MonthCount); ++m)
+            {
+                const std::span<const float> seaLevel(tSlMonthly.data() + m * n, n);
+                const std::span<float> surface(state.TempMonthlyC.data() + m * n, n);
+                SubtractLapseRate(seaLevel, mask.ElevKm, pc.LapseRateKPerKm, surface);
+            }
+        }
     }
 
     SummarizeTemperatures(mask, pc.LapseRateKPerKm, state);
@@ -708,11 +756,6 @@ namespace
                            static_cast<float>(std::sin(2.0 * phase)) };
     }
 
-    bool IsIceFreeOcean(const ClimateMask& mask, std::span<const float> sea_ice_frac, size_t cell) noexcept
-    {
-        return mask.ConnectedOcean[cell] != 0u && sea_ice_frac[cell] < 0.5f;
-    }
-
     std::vector<float> BuildInitialAlbedo(const ClimateMask& mask, const GenotypeParams& params)
     {
         std::vector<float> albedo(mask.ConnectedOcean.size());
@@ -755,55 +798,6 @@ namespace
         }
     }
 
-    void BuildUpwellingRhs(const EbmContext& ctx, std::vector<float>& out_upwell_rhs)
-    {
-        // Strictly energy-conserving ocean upwelling redistribution (sum_{ocean} out_upwell_rhs == 0).
-        // Prevents the Picard thermal ratchet where uncompensated -5.5 K cooling drains global heat.
-        const size_t n = ctx.SeaIceFrac.size();
-        double totalCoolW = 0.0;
-        double totalReturnWeight = 0.0;
-        std::vector<double> returnWeight(n, 0.0);
-
-        for (size_t i = 0; i < n; ++i)
-        {
-            if (!IsIceFreeOcean(ctx.Mask, ctx.SeaIceFrac, i))
-            {
-                continue;
-            }
-
-            const double wE = static_cast<double>(ctx.Ocean.UpwellingMS[i]);
-
-            if (wE > 0.0)
-            {
-                const double wEff = std::min(wE, k_MaxUpwellEffMS);
-                const double coolWM2 = std::min(ctx.RhoCpOcean * wEff * k_UpwellDeltaT, k_MaxUpwellCoolWM2);
-                out_upwell_rhs[i] = static_cast<float>(-coolWM2);
-                totalCoolW += coolWM2;
-            }
-            else
-            {
-                const double wDown = std::min(-wE, k_MaxUpwellEffMS) + 1.0e-7;
-                returnWeight[i] = wDown;
-                totalReturnWeight += wDown;
-            }
-        }
-
-        if (totalCoolW <= 0.0 || totalReturnWeight <= 0.0)
-        {
-            return;
-        }
-
-        const double scale = totalCoolW / totalReturnWeight;
-
-        for (size_t i = 0; i < n; ++i)
-        {
-            if (returnWeight[i] > 0.0)
-            {
-                out_upwell_rhs[i] = static_cast<float>(returnWeight[i] * scale);
-            }
-        }
-    }
-
     double AddDiffusionRow(const EbmContext& ctx, size_t cell, ScalarLinearSystem& io_k0) noexcept
     {
         const double radiusSq = ctx.Mesh.RadiusM * ctx.Mesh.RadiusM;
@@ -840,32 +834,15 @@ namespace
             fluxWPerK += ctx.AtmosphericHeatCap * (ue * unit.East + un * unit.North) * edgeScale;
         }
 
-        const bool oceanLink = IsIceFreeOcean(ctx.Mask, ctx.SeaIceFrac, cell)
-            && IsIceFreeOcean(ctx.Mask, ctx.SeaIceFrac, snb);
-
-        if (ctx.HasOcean && oceanLink)
-        {
-            const OceanState& ocean = ctx.Ocean;
-
-            // Only the gyres, which close on themselves. The Ekman drift returns at depth: BuildUpwellingRhs has
-            // its exchange with the deep water, and the diffusivity has its transport.
-            const double ve = 0.5 * k_AlphaGyre * (static_cast<double>(ocean.GyreVelEast[cell])
-                + static_cast<double>(ocean.GyreVelEast[snb]));
-            const double vn = 0.5 * k_AlphaGyre * (static_cast<double>(ocean.GyreVelNorth[cell])
-                + static_cast<double>(ocean.GyreVelNorth[snb]));
-            fluxWPerK += ctx.RhoCpOcean * (ve * unit.East + vn * unit.North) * edgeScale;
-        }
-
         return fluxWPerK;
     }
 
     double AddAdvectionRow(const EbmContext& ctx, size_t cell, ScalarLinearSystem& io_k0) noexcept
     {
-        // Upwind atmospheric and ocean advection over the 4 cardinal edges.
-        const bool oceanActive = ctx.HasOcean && IsIceFreeOcean(ctx.Mask, ctx.SeaIceFrac, cell);
+        // Upwind atmospheric advection over the 4 cardinal edges.
         double inflowSum = 0.0;
 
-        if (!ctx.HasWinds && !oceanActive)
+        if (!ctx.HasWinds)
         {
             return inflowSum;
         }
@@ -939,7 +916,6 @@ namespace
                            const GenotypeParams& params,
                            const ClimateConstants& pc,
                            ScalarLinearSystem& out_k0,
-                           std::vector<float>& out_upwell_rhs,
                            Block2LinearSystem& out_k1,
                            Block2LinearSystem& out_k2)
     {
@@ -953,24 +929,18 @@ namespace
                               k_AlphaAdv * pc.ColumnAirMassKgM2 * pc.SpecificHeatCp,
                               k_RhoWater * k_CpWater,
                               1.0 / mesh.CellAreaM2,
-                              !ocean.GyreVelEast.empty(),
+                              !ocean.OceanHeatFluxWM2.empty(),
                               !heat_wind.East.empty() };
 
         out_k0.Order = mesh.Order;
         out_k0.CellCount = mesh.CellCount;
         out_k0.StencilSize = k_LapStencil;
         out_k0.Diag.assign(n, static_cast<float>(params.OlrB));
-        out_upwell_rhs.assign(n, 0.0f);
 
         for (size_t e = 0; e < k_LapStencil; ++e)
         {
             out_k0.Nbr[e] = mesh.LapNbr[e];
             out_k0.Off[e].assign(n, 0.0f);
-        }
-
-        if (ctx.HasOcean)
-        {
-            BuildUpwellingRhs(ctx, out_upwell_rhs);
         }
 
         for (size_t i = 0; i < n; ++i)
@@ -987,7 +957,7 @@ namespace
     }
 
     void BuildScalarRhs(std::span<const float> forcing,
-                        std::span<const float> upwell_rhs,
+                        std::span<const float> ocean_heat_flux_w_m2,
                         double greenhouse_a,
                         std::vector<float>& out_rhs)
     {
@@ -1000,7 +970,7 @@ namespace
         {
             const math::FloatVector8 net = math::FloatVector8::Load(forcing.data() + i) - vA;
 
-            (net + math::FloatVector8::Load(upwell_rhs.data() + i)).Store(out_rhs.data() + i);
+            (net + math::FloatVector8::Load(ocean_heat_flux_w_m2.data() + i)).Store(out_rhs.data() + i);
         }
     }
 

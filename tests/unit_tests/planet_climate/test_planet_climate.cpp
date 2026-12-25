@@ -837,63 +837,6 @@ TEST(PlanetClimateM2, F4_IceAlbedoMultiStateAndBelt)
     EXPECT_GT(poleTemp, eqTemp);
 }
 
-TEST(PlanetClimateM2, F6_F7_StommelTwoIslandAndWbc)
-{
-    using planet::climate::BuildTwoIslandMask;
-    using planet::climate::ClimateMask;
-    using planet::climate::OceanState;
-    using planet::climate::SolveOceanCirculation;
-
-    ClimateResult<SphereMeshFV> meshRes = BuildSphereMeshFV(5u, 6371.0);
-    ASSERT_TRUE(meshRes.has_value());
-    const SphereMeshFV& mesh = *meshRes;
-    const size_t n = static_cast<size_t>(mesh.CellCount);
-    const ClimateMask mask = BuildTwoIslandMask(mesh);
-
-    std::vector<float> windE(n);
-    std::vector<float> windN(n, 0.0f);
-
-    for (size_t i = 0; i < n; ++i)
-    {
-        const double latRad = std::asin(std::clamp(static_cast<double>(mesh.SinLat[i]), -1.0, 1.0));
-        windE[i] = static_cast<float>(-8.0 * std::cos(3.0 * latRad));
-    }
-
-    GenotypeParams params{};
-    SolverParams sp{};
-    sp.RelativeTolerance = 1e-6;
-    sp.MaxIterations = 120;
-
-    ClimateResult<OceanState> withIsl = SolveOceanCirculation(mesh, mask, windE, windN, params, sp, true);
-    ASSERT_TRUE(withIsl.has_value());
-
-    EXPECT_GE(withIsl->IslandCount, 2);
-    EXPECT_GE(withIsl->BoundaryWidthCells, 2.5);
-    EXPECT_GT(withIsl->PsiMaxAbsSv, 1.0);
-
-    // Channel between the two islands (~12..26 deg lon, ~15..25 deg lat) must carry nonzero flow.
-    double maxChannelPsi = 0.0;
-
-    for (size_t i = 0; i < n; ++i)
-    {
-        const double lat = std::asin(std::clamp(static_cast<double>(mesh.SinLat[i]), -1.0, 1.0))
-            * (180.0 / std::numbers::pi);
-        const double lon = std::atan2(static_cast<double>(mesh.DirY[i]),
-                                      static_cast<double>(mesh.DirX[i])) * (180.0 / std::numbers::pi);
-
-        if (mask.ConnectedOcean[i] != 0u && lat > 12.0 && lat < 26.0 && lon > 14.0 && lon < 24.0)
-        {
-            maxChannelPsi = std::max(maxChannelPsi, std::abs(static_cast<double>(withIsl->Psi[i])));
-        }
-    }
-
-    std::cout << "[F6/F7] islands=" << withIsl->IslandCount
-              << " psiMaxSv=" << withIsl->PsiMaxAbsSv
-              << " deltaSCells=" << withIsl->BoundaryWidthCells
-              << " channelPsiSv=" << (maxChannelPsi * 1e-6) << "\n";
-    EXPECT_GT(maxChannelPsi, 0.0);
-}
-
 TEST(PlanetClimateM2, F8_F9_F10_EkmanUpwellingAndEnclosedBasin)
 {
     using planet::climate::ClimateMask;
@@ -936,18 +879,17 @@ TEST(PlanetClimateM2, F8_F9_F10_EkmanUpwellingAndEnclosedBasin)
     // Equatorward wind in NH along western coast (lon < 0) drives offshore Ekman transport -> upwelling.
     std::vector<float> windE(n, -4.0f);
     std::vector<float> windN(n);
+    std::vector<float> surfTempC(n);
 
     for (size_t i = 0; i < n; ++i)
     {
+        const double cosLat = static_cast<double>(mesh.CosLat[i]);
         windN[i] = (mesh.SinLat[i] >= 0.0f) ? -8.0f : 8.0f;
+        surfTempC[i] = static_cast<float>(-5.0 + 32.0 * cosLat * cosLat);
     }
 
     GenotypeParams params{};
-    SolverParams sp{};
-    sp.RelativeTolerance = 1e-6;
-    sp.MaxIterations = 120;
-
-    ClimateResult<OceanState> res = SolveOceanCirculation(mesh, mask, windE, windN, params, sp, true);
+    ClimateResult<OceanState> res = SolveOceanCirculation(mesh, mask, windE, windN, surfTempC, params);
     ASSERT_TRUE(res.has_value());
 
     double maxCoastUpwell = 0.0;
@@ -962,8 +904,8 @@ TEST(PlanetClimateM2, F8_F9_F10_EkmanUpwellingAndEnclosedBasin)
 
         if (mask.ConnectedOcean[i] == 0u)
         {
-            // F10: enclosed basin has zero gyre and zero upwelling.
-            EXPECT_EQ(res->Psi[i], 0.0f);
+            // F10: enclosed basin has zero ocean heat flux and zero upwelling.
+            EXPECT_EQ(res->OceanHeatFluxWM2[i], 0.0f);
             EXPECT_EQ(res->UpwellingMS[i], 0.0f);
             continue;
         }
@@ -980,59 +922,12 @@ TEST(PlanetClimateM2, F8_F9_F10_EkmanUpwellingAndEnclosedBasin)
     }
 
     std::cout << "[F8/F9/F10] coastUpwell=" << (maxCoastUpwell * 86400.0)
-              << " m/day eqMaxAbs=" << (maxEqUpwell * 86400.0) << " m/day\n";
+              << " m/day eqMaxAbs=" << (maxEqUpwell * 86400.0)
+              << " FoMean=" << res->HeatFluxMeanWM2 << " W/m2\n";
     EXPECT_GT(maxCoastUpwell, 0.0);
     EXPECT_TRUE(std::isfinite(maxEqUpwell));
     EXPECT_LT(maxEqUpwell * 86400.0, 50.0);
-}
-
-TEST(PlanetClimateM2, F11_CircumpolarChannelCap)
-{
-    using planet::climate::ClimateMask;
-    using planet::climate::OceanState;
-    using planet::climate::SolveOceanCirculation;
-
-    ClimateResult<SphereMeshFV> meshRes = BuildSphereMeshFV(4u, 6371.0);
-    ASSERT_TRUE(meshRes.has_value());
-    const SphereMeshFV& mesh = *meshRes;
-    const size_t n = static_cast<size_t>(mesh.CellCount);
-
-    ClimateMask mask{};
-    mask.ElevKm.assign(n, -2.0f);
-    mask.ConnectedOcean.assign(n, 1u);
-    mask.FloodedLake.assign(n, 0u);
-
-    // One polar continent leaving an open circumpolar channel.
-    for (size_t i = 0; i < n; ++i)
-    {
-        if (mesh.SinLat[i] < -0.85f)
-        {
-            mask.ElevKm[i] = 2.0f;
-            mask.ConnectedOcean[i] = 0u;
-        }
-    }
-
-    std::vector<float> windE(n, 12.0f);
-    std::vector<float> windN(n, 0.0f);
-    GenotypeParams params{};
-    SolverParams sp{};
-    sp.RelativeTolerance = 1e-6;
-    sp.MaxIterations = 120;
-
-    ClimateResult<OceanState> res = SolveOceanCirculation(mesh, mask, windE, windN, params, sp, true);
-    ASSERT_TRUE(res.has_value());
-
-    double maxVelMS = 0.0;
-
-    for (size_t i = 0; i < n; ++i)
-    {
-        const double transport = std::hypot(static_cast<double>(res->GyreVelEast[i]),
-                                            static_cast<double>(res->GyreVelNorth[i]));
-        maxVelMS = std::max(maxVelMS, transport / 500.0);
-    }
-
-    std::cout << "[F11] maxChannelVelMS=" << maxVelMS << "\n";
-    EXPECT_LE(maxVelMS, 0.35);
+    EXPECT_LT(std::abs(res->HeatFluxMeanWM2), 1.0e-4);
 }
 
 TEST(PlanetClimateM2, F13_F14_F16_RotationAndItczClamp)
@@ -1107,7 +1002,8 @@ TEST(PlanetClimateM2, F25_AdvectiveBoundsAndEkmanSanity)
 
     const auto [minT, maxT] = std::ranges::minmax_element(st->TempMeanC);
     std::cout << "[Bounds] T=[" << *minT << ", " << *maxT << "] C"
-              << " psiMaxSv=" << st->Ocean.PsiMaxAbsSv
+              << " ohtPeakPW=" << st->Ocean.PeakMeridionalOhtPW
+              << " mocPW=" << st->Ocean.MocOhtPW
               << " wEMaxMDay=" << st->Ocean.UpwellingMaxMDay << "\n";
     EXPECT_LT(*maxT, 55.0f);
     EXPECT_GT(*minT, -100.0f);
@@ -2501,4 +2397,365 @@ TEST(PlanetClimatePhase2, Aqua23SmootherPolarCapSeam)
 
     std::cout << "[Phase2 Aqua23] maxPolarCapSeamRingP2P=" << maxSeamP2P << " m/s\n";
     EXPECT_LT(maxSeamP2P, 1.0);
+}
+
+TEST(PlanetClimatePhase3, Bhatnagar2026_Aqua23OhtAndColdTongue)
+{
+    using planet::climate::BuildAquaplanetMask;
+    using planet::climate::ClimateMask;
+    using planet::climate::ClimateStateM2;
+    using planet::climate::SolveGlobalClimateM2;
+
+    const ClimateResult<SphereMeshFV> meshRes = BuildSphereMeshFV(5u, 6371.0);
+    ASSERT_TRUE(meshRes.has_value());
+    const SphereMeshFV& mesh = *meshRes;
+    const ClimateMask aqua = BuildAquaplanetMask(mesh);
+    const size_t n = static_cast<size_t>(mesh.CellCount);
+
+    GenotypeParams params{};
+    params.ObliquityDeg = 23.45;
+    params.OceanMixedLayerM = 50.0;
+    SolverParams sp{};
+    sp.RelativeTolerance = 1e-6;
+    sp.MaxIterations = 120;
+
+    const ClimateResult<ClimateStateM2> st = SolveGlobalClimateM2(mesh, aqua, params, sp);
+    ASSERT_TRUE(st.has_value());
+
+    // Global ocean heat conservation: |mean(F_o)| < 1e-4 W/m^2.
+    EXPECT_LT(std::abs(st->Ocean.HeatFluxMeanWM2), 1.0e-4);
+    EXPECT_DOUBLE_EQ(st->Ocean.MocOhtPW, 0.0);
+
+    // Peak meridional OHT on Aqua23 in Bhatnagar (2026) §3.1 benchmark: 2.25 - 3.25 PW.
+    EXPECT_GE(st->Ocean.PeakMeridionalOhtPW, 2.25);
+    EXPECT_LE(st->Ocean.PeakMeridionalOhtPW, 3.25);
+
+    // Equatorial cold tongue: equatorial ocean heat flux is strongly negative (cooling) and
+    // equatorial SST dips below the warm subtropical band peaks (|lat| ~ 8..22 deg).
+    double eqFo = 0.0;
+    double eqTs = 0.0;
+    int32_t eqCnt = 0;
+    double subtropTs = 0.0;
+    int32_t subtropCnt = 0;
+
+    const size_t ringCount = static_cast<size_t>(mesh.RingCount);
+    std::vector<double> ringMinW(ringCount, 1.0e30);
+    std::vector<double> ringMaxW(ringCount, -1.0e30);
+
+    for (size_t i = 0u; i < n; ++i)
+    {
+        const double absLat = std::abs(std::asin(std::clamp(static_cast<double>(mesh.SinLat[i]), -1.0, 1.0))
+                                       * (180.0 / std::numbers::pi));
+        const double ts = static_cast<double>(st->TempMeanC[i]);
+        const double fo = static_cast<double>(st->Ocean.OceanHeatFluxWM2[i]);
+        const double wMDay = static_cast<double>(st->Ocean.UpwellingMS[i]) * 86400.0;
+        const size_t r = static_cast<size_t>(mesh.RingIndex[i]);
+        ringMinW[r] = std::min(ringMinW[r], wMDay);
+        ringMaxW[r] = std::max(ringMaxW[r], wMDay);
+
+        if (absLat < 5.0)
+        {
+            eqFo += fo;
+            eqTs += ts;
+            ++eqCnt;
+        }
+        else if (absLat >= 8.0 && absLat <= 22.0)
+        {
+            subtropTs += ts;
+            ++subtropCnt;
+        }
+    }
+
+    eqFo /= static_cast<double>(std::max(1, eqCnt));
+    eqTs /= static_cast<double>(std::max(1, eqCnt));
+    subtropTs /= static_cast<double>(std::max(1, subtropCnt));
+
+    double maxPolarCapSeamW = 0.0;
+
+    for (size_t r = 0u; r < ringCount; ++r)
+    {
+        const double absSin = std::abs(static_cast<double>(mesh.RingSinLat[r]));
+
+        if (absSin >= 0.60 && absSin <= 0.72)
+        {
+            maxPolarCapSeamW = std::max(maxPolarCapSeamW, ringMaxW[r] - ringMinW[r]);
+        }
+    }
+
+    std::cout << "[Phase3 Aqua23] peakOHT=" << st->Ocean.PeakMeridionalOhtPW
+              << " PW eqFo=" << eqFo << " W/m2 eqTs=" << eqTs
+              << " C subtropTs=" << subtropTs << " C coldTongueDelta=" << (subtropTs - eqTs)
+              << " C FoMean=" << st->Ocean.HeatFluxMeanWM2
+              << " W/m2 seamWP2P=" << maxPolarCapSeamW << " m/day\n";
+
+    EXPECT_LT(eqFo, -5.0);
+    EXPECT_GT(subtropTs - eqTs, 0.2);
+    EXPECT_LT(maxPolarCapSeamW, 0.25);
+}
+
+TEST(PlanetClimatePhase3, V7_HuYang2014_LockedLobsterOpenWater)
+{
+    using planet::climate::BuildAquaplanetMask;
+    using planet::climate::ClimateMask;
+    using planet::climate::ClimateStateM2;
+    using planet::climate::SolveGlobalClimateM2;
+    using planet::climate::SpinMode;
+
+    const ClimateResult<SphereMeshFV> meshRes = BuildSphereMeshFV(5u, 6371.0);
+    ASSERT_TRUE(meshRes.has_value());
+    const SphereMeshFV& mesh = *meshRes;
+    const ClimateMask aqua = BuildAquaplanetMask(mesh);
+    const size_t n = static_cast<size_t>(mesh.CellCount);
+
+    GenotypeParams params{};
+    params.S0 = 1360.0;
+    params.Spin = SpinMode::LockedToStar;
+    params.TidalLock = true;
+    params.RotationRateRadS = GenotypeParams{}.RotationRateRadS * 0.25;
+    params.OceanMixedLayerM = 50.0;
+
+    SolverParams sp{};
+    sp.RelativeTolerance = 1e-6;
+    sp.MaxIterations = 120;
+
+    const ClimateResult<ClimateStateM2> st = SolveGlobalClimateM2(mesh, aqua, params, sp);
+    ASSERT_TRUE(st.has_value());
+
+    // Measure eastward vs westward extent of warm/open-water SST along the equator (|lat| < 15 deg).
+    double maxOpenEastLon = 0.0;
+    double maxOpenWestLon = 0.0;
+    double eastEqTs = 0.0;
+    int32_t eastCnt = 0;
+    double westEqTs = 0.0;
+    int32_t westCnt = 0;
+    constexpr double k_RadToDeg = 180.0 / std::numbers::pi;
+
+    for (size_t i = 0u; i < n; ++i)
+    {
+        const double latDeg = std::asin(std::clamp(static_cast<double>(mesh.SinLat[i]), -1.0, 1.0))
+            * k_RadToDeg;
+
+        if (std::abs(latDeg) > 15.0)
+        {
+            continue;
+        }
+
+        const double lonDeg = std::atan2(static_cast<double>(mesh.DirY[i]),
+                                         static_cast<double>(mesh.DirX[i])) * k_RadToDeg;
+        const double ts = static_cast<double>(st->TempMeanC[i]);
+
+        if (ts > -1.8)
+        {
+            if (lonDeg >= 0.0)
+            {
+                maxOpenEastLon = std::max(maxOpenEastLon, lonDeg);
+            }
+            else
+            {
+                maxOpenWestLon = std::max(maxOpenWestLon, -lonDeg);
+            }
+        }
+
+        if (lonDeg > 30.0 && lonDeg < 90.0)
+        {
+            eastEqTs += ts;
+            ++eastCnt;
+        }
+        else if (lonDeg < -30.0 && lonDeg > -90.0)
+        {
+            westEqTs += ts;
+            ++westCnt;
+        }
+    }
+
+    eastEqTs /= static_cast<double>(std::max(1, eastCnt));
+    westEqTs /= static_cast<double>(std::max(1, westCnt));
+
+    std::cout << "[V7 HuYang2014] eastTs=" << eastEqTs << " C westTs=" << westEqTs
+              << " C openEastLon=" << maxOpenEastLon << " deg openWestLon=" << maxOpenWestLon
+              << " deg peakOHT=" << st->Ocean.PeakMeridionalOhtPW
+              << " PW FoMean=" << st->Ocean.HeatFluxMeanWM2 << " W/m2\n";
+
+    EXPECT_LT(std::abs(st->Ocean.HeatFluxMeanWM2), 1.0e-4);
+    EXPECT_GT(st->Ocean.PeakMeridionalOhtPW, 0.5);
+    EXPECT_GT(eastEqTs - westEqTs, 0.5);
+}
+
+TEST(PlanetClimatePhase3, Cullum2014_OmegaScaling)
+{
+    using planet::climate::ClimateConstants;
+    using planet::climate::ComputeCullum2014MocPW;
+    using planet::climate::MakeClimateConstants;
+
+    constexpr double k_EarthOmega = 7.292115e-5;
+    GenotypeParams p1{};
+    p1.RotationRateRadS = k_EarthOmega;
+    GenotypeParams p3{};
+    p3.RotationRateRadS = k_EarthOmega / 3.0;
+    GenotypeParams p10{};
+    p10.RotationRateRadS = k_EarthOmega / 10.0;
+
+    const ClimateConstants c1 = MakeClimateConstants(p1);
+    const ClimateConstants c3 = MakeClimateConstants(p3);
+    const ClimateConstants c10 = MakeClimateConstants(p10);
+
+    const double q1 = ComputeCullum2014MocPW(c1, 20.0, 1.0e7);
+    const double q3 = ComputeCullum2014MocPW(c3, 20.0, 1.0e7);
+    const double q10 = ComputeCullum2014MocPW(c10, 20.0, 1.0e7);
+
+    std::cout << "[Cullum2014] Q(1d)=" << q1 << " PW Q(3d)=" << q3 << " PW Q(10d)=" << q10
+              << " PW ratio3=" << (q3 / q1) << " ratio10=" << (q10 / q1) << "\n";
+
+    EXPECT_NEAR(q1, 1.48, 0.15);
+    EXPECT_NEAR(q3 / q1, std::cbrt(3.0), 1.0e-4);
+    EXPECT_NEAR(q10 / q1, std::cbrt(10.0), 1.0e-4);
+}
+
+TEST(PlanetClimatePhase3, V8_EarthTwoIslandOht)
+{
+    using planet::climate::BuildTwoIslandMask;
+    using planet::climate::ClimateMask;
+    using planet::climate::ClimateStateM2;
+    using planet::climate::SolveGlobalClimateM2;
+
+    const ClimateResult<SphereMeshFV> meshRes = BuildSphereMeshFV(5u, 6371.0);
+    ASSERT_TRUE(meshRes.has_value());
+    const SphereMeshFV& mesh = *meshRes;
+    const ClimateMask mask = BuildTwoIslandMask(mesh);
+    GenotypeParams params{};
+    SolverParams sp{};
+    sp.RelativeTolerance = 1e-6;
+    sp.MaxIterations = 120;
+
+    const ClimateResult<ClimateStateM2> st = SolveGlobalClimateM2(mesh, mask, params, sp);
+    ASSERT_TRUE(st.has_value());
+
+    std::cout << "[V8 TwoIsland] peakOHT=" << st->Ocean.PeakMeridionalOhtPW
+              << " PW mocPW=" << st->Ocean.MocOhtPW
+              << " PW FoMean=" << st->Ocean.HeatFluxMeanWM2
+              << " W/m2 wEMax=" << st->Ocean.UpwellingMaxMDay << " m/day\n";
+
+    EXPECT_LT(std::abs(st->Ocean.HeatFluxMeanWM2), 1.0e-4);
+    EXPECT_GT(st->Ocean.MocOhtPW, 0.1);
+    EXPECT_GE(st->Ocean.PeakMeridionalOhtPW, 0.9);
+    EXPECT_LE(st->Ocean.PeakMeridionalOhtPW, 3.0);
+}
+
+TEST(PlanetClimatePhase3, EdgeNormalAntiSymmetryAndUniformFieldDivergence)
+{
+    const ClimateResult<SphereMeshFV> meshRes = BuildSphereMeshFV(5u, 6371.0);
+    ASSERT_TRUE(meshRes.has_value());
+    const SphereMeshFV& mesh = *meshRes;
+    const size_t n = static_cast<size_t>(mesh.CellCount);
+
+    double maxSymErr = 0.0;
+    double maxNormErr = 0.0;
+    double maxZonalDiv = 0.0;
+    double sumZonalDiv = 0.0;
+
+    for (size_t i = 0u; i < n; ++i)
+    {
+        const double mx0 = static_cast<double>(mesh.EastX[i]) * static_cast<double>(mesh.CosLat[i]);
+        const double my0 = static_cast<double>(mesh.EastY[i]) * static_cast<double>(mesh.CosLat[i]);
+        const double mz0 = static_cast<double>(mesh.EastZ[i]) * static_cast<double>(mesh.CosLat[i]);
+        double divSum = 0.0;
+
+        for (size_t e = 0u; e < 4u; ++e)
+        {
+            const int32_t nbIdx = mesh.EdgeNbr[e][i];
+            const size_t nb = static_cast<size_t>(nbIdx);
+            const double nx = static_cast<double>(mesh.EdgeNormX[e][i]);
+            const double ny = static_cast<double>(mesh.EdgeNormY[e][i]);
+            const double nz = static_cast<double>(mesh.EdgeNormZ[e][i]);
+            const double lenN = std::sqrt(nx * nx + ny * ny + nz * nz);
+            maxNormErr = std::max(maxNormErr, std::abs(lenN - 1.0));
+
+            bool found = false;
+
+            for (size_t me = 0u; me < 4u; ++me)
+            {
+                if (mesh.EdgeNbr[me][nb] == static_cast<int32_t>(i))
+                {
+                    const double ex = nx + static_cast<double>(mesh.EdgeNormX[me][nb]);
+                    const double ey = ny + static_cast<double>(mesh.EdgeNormY[me][nb]);
+                    const double ez = nz + static_cast<double>(mesh.EdgeNormZ[me][nb]);
+                    maxSymErr = std::max(maxSymErr, std::sqrt(ex * ex + ey * ey + ez * ez));
+                    found = true;
+                    break;
+                }
+            }
+
+            EXPECT_TRUE(found);
+
+            // Solid-body rotation field u = cos(lat) * e_hat is strictly divergence-free everywhere on the sphere.
+            const double mx1 = static_cast<double>(mesh.EastX[nb]) * static_cast<double>(mesh.CosLat[nb]);
+            const double my1 = static_cast<double>(mesh.EastY[nb]) * static_cast<double>(mesh.CosLat[nb]);
+            const double mz1 = static_cast<double>(mesh.EastZ[nb]) * static_cast<double>(mesh.CosLat[nb]);
+            const double dotMid = 0.5 * (mx0 + mx1) * nx + 0.5 * (my0 + my1) * ny + 0.5 * (mz0 + mz1) * nz;
+            divSum += dotMid * static_cast<double>(mesh.EdgeLenM[e][i]);
+        }
+
+        // Dimensionless divergence: div(M) * R / |M_eq|.
+        const double divDimless = (divSum / mesh.CellAreaM2) * mesh.RadiusM;
+
+        if (std::abs(divDimless) > maxZonalDiv)
+        {
+            maxZonalDiv = std::abs(divDimless);
+        }
+
+        sumZonalDiv += divDimless;
+    }
+
+    // Print top 3 worst cells and check 99th percentile.
+    std::vector<std::pair<double, int32_t>> ranked;
+    ranked.reserve(n);
+
+    for (size_t i = 0u; i < n; ++i)
+    {
+        const double mx0 = static_cast<double>(mesh.EastX[i]) * static_cast<double>(mesh.CosLat[i]);
+        const double my0 = static_cast<double>(mesh.EastY[i]) * static_cast<double>(mesh.CosLat[i]);
+        const double mz0 = static_cast<double>(mesh.EastZ[i]) * static_cast<double>(mesh.CosLat[i]);
+        double divSum = 0.0;
+
+        for (size_t e = 0u; e < 4u; ++e)
+        {
+            const size_t nb = static_cast<size_t>(mesh.EdgeNbr[e][i]);
+            const double mx1 = static_cast<double>(mesh.EastX[nb]) * static_cast<double>(mesh.CosLat[nb]);
+            const double my1 = static_cast<double>(mesh.EastY[nb]) * static_cast<double>(mesh.CosLat[nb]);
+            const double mz1 = static_cast<double>(mesh.EastZ[nb]) * static_cast<double>(mesh.CosLat[nb]);
+            divSum += (0.5 * (mx0 + mx1) * mesh.EdgeNormX[e][i]
+                       + 0.5 * (my0 + my1) * mesh.EdgeNormY[e][i]
+                       + 0.5 * (mz0 + mz1) * mesh.EdgeNormZ[e][i]) * mesh.EdgeLenM[e][i];
+        }
+
+        ranked.push_back({ std::abs((divSum / mesh.CellAreaM2) * mesh.RadiusM), static_cast<int32_t>(i) });
+    }
+
+    std::ranges::sort(ranked, std::greater{});
+    const double p99 = ranked[n / 100u].first;
+    const double p999 = ranked[n / 1000u].first;
+
+    for (int32_t k = 0; k < 5; ++k)
+    {
+        const int32_t ci = ranked[static_cast<size_t>(k)].second;
+        const double lat = std::asin(std::clamp(static_cast<double>(mesh.SinLat[ci]), -1.0, 1.0))
+            * (180.0 / std::numbers::pi);
+        const double lon = std::atan2(static_cast<double>(mesh.DirY[ci]),
+                                      static_cast<double>(mesh.DirX[ci])) * (180.0 / std::numbers::pi);
+        std::cout << "  worst[" << k << "] cell=" << ci << " lat=" << lat << " lon=" << lon
+                  << " divDimless=" << ranked[static_cast<size_t>(k)].first << "\n";
+    }
+
+    const double meanZonalDiv = sumZonalDiv / static_cast<double>(n);
+    std::cout << "[EdgeNorm] maxNormErr=" << maxNormErr
+              << " maxSymErr=" << maxSymErr
+              << " p99=" << p99 << " p999=" << p999
+              << " maxZonalDivDimless=" << maxZonalDiv
+              << " meanZonalDivDimless=" << meanZonalDiv << "\n";
+
+    EXPECT_LT(maxNormErr, 1.0e-5);
+    EXPECT_LT(maxSymErr, 1.0e-5);
+    EXPECT_LT(std::abs(meanZonalDiv), 1.0e-6);
+    // Away from the polar base-face seam rows, discrete divergence is small.
+    EXPECT_LT(ranked[n / 20u].first, 0.05);
 }

@@ -81,9 +81,13 @@ struct ClimateEnergyWindsGpuBuffers
     GraphicsResource CellBasisNorth;
     GraphicsResource CellRingIdx;
     GraphicsResource CellMaskFlags;
-    GraphicsResource IslandId;
     GraphicsResource EdgeNbr;
     GraphicsResource EdgeLenM;
+    GraphicsResource EdgeDistM;
+    GraphicsResource EdgeGeom;
+    GraphicsResource EdgeNormX;
+    GraphicsResource EdgeNormY;
+    GraphicsResource EdgeNormZ;
     GraphicsResource LapNbr03;
     GraphicsResource LapNbr47;
     GraphicsResource LapGeom03;
@@ -100,7 +104,6 @@ struct ClimateEnergyWindsGpuBuffers
     GraphicsResource LonBinStart;
     GraphicsResource LonBinCells;
     GraphicsResource CellLonFracLat;
-    GraphicsResource StommelCoeff;
     GraphicsResource EwT0;
     GraphicsResource EwWindStress;
     GraphicsResource EwAnnualWind;
@@ -109,10 +112,13 @@ struct ClimateEnergyWindsGpuBuffers
     GraphicsResource EwItczMonthly;
     GraphicsResource SeaIceFrac;
     GraphicsResource UpwellingMDay;
-    GraphicsResource StommelPsi;
+    GraphicsResource OceanDeepT;
+    GraphicsResource OceanHeatFlux;
+    GraphicsResource OceanStats;
     GraphicsResource TempMeanC;
     GraphicsResource TempAmpC;
     GraphicsResource WindScalarsReadback;
+    GraphicsResource OceanStatsReadback;
     GraphicsResource CellF2Readback;
 };
 

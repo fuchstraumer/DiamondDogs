@@ -85,6 +85,9 @@ ClimateResult<SphereMeshFV> BuildSphereMeshFV(uint32_t order, double radius_km)
         mesh.EdgeLenM[static_cast<size_t>(e)].resize(n);
         mesh.EdgeDistM[static_cast<size_t>(e)].resize(n);
         mesh.EdgeGeom[static_cast<size_t>(e)].resize(n);
+        mesh.EdgeNormX[static_cast<size_t>(e)].resize(n);
+        mesh.EdgeNormY[static_cast<size_t>(e)].resize(n);
+        mesh.EdgeNormZ[static_cast<size_t>(e)].resize(n);
     }
 
     for (int32_t e = 0; e < 8; ++e)
@@ -225,13 +228,18 @@ ClimateResult<SphereMeshFV> BuildSphereMeshFV(uint32_t order, double radius_km)
             const math::Double3 edgeNormal = (v1 - v0).Cross(edgeMid).Normalized();
             const math::Double3 centerStep = rNb - rI;
             const math::Double3 centerTan = (centerStep - edgeMid * centerStep.Dot(edgeMid)).Normalized();
-            const double orthoFactor = std::clamp(std::abs(edgeNormal.Dot(centerTan)), 0.1, 1.0);
+            const double normDot = edgeNormal.Dot(centerTan);
+            const math::Double3 outwardNorm = (normDot >= 0.0) ? edgeNormal : (edgeNormal * -1.0);
+            const double orthoFactor = std::clamp(std::abs(normDot), 0.1, 1.0);
             const double edgeGeom = (edgeLenM * orthoFactor) / edgeDistM * invCellAreaM2;
 
             mesh.EdgeNbr[eIdx][idx] = nb;
             mesh.EdgeLenM[eIdx][idx] = static_cast<float>(edgeLenM);
             mesh.EdgeDistM[eIdx][idx] = static_cast<float>(edgeDistM);
             mesh.EdgeGeom[eIdx][idx] = static_cast<float>(edgeGeom);
+            mesh.EdgeNormX[eIdx][idx] = static_cast<float>(outwardNorm.x);
+            mesh.EdgeNormY[eIdx][idx] = static_cast<float>(outwardNorm.y);
+            mesh.EdgeNormZ[eIdx][idx] = static_cast<float>(outwardNorm.z);
 
             if ((e == 2 && pix.X < lastInFace) || (e == 1 && pix.Y < lastInFace))
             {
@@ -240,6 +248,9 @@ ClimateResult<SphereMeshFV> BuildSphereMeshFV(uint32_t order, double radius_km)
                 mesh.EdgeLenM[mirror][other] = mesh.EdgeLenM[eIdx][idx];
                 mesh.EdgeDistM[mirror][other] = mesh.EdgeDistM[eIdx][idx];
                 mesh.EdgeGeom[mirror][other] = mesh.EdgeGeom[eIdx][idx];
+                mesh.EdgeNormX[mirror][other] = -mesh.EdgeNormX[eIdx][idx];
+                mesh.EdgeNormY[mirror][other] = -mesh.EdgeNormY[eIdx][idx];
+                mesh.EdgeNormZ[mirror][other] = -mesh.EdgeNormZ[eIdx][idx];
             }
         }
 

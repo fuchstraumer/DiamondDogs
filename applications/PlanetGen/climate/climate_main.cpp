@@ -620,14 +620,16 @@ int main(int argc, char** argv)
     const planet::climate::MoistureState& ms = stateRes->Moisture;
     const planet::climate::NonDimNumbers& nd = st.Ledger.NonDim;
     std::cout << std::format(
-        "PlanetClimate: o{} ({} cells), picard={}, D_eff={:.3f}, psi_max={:.2f} Sv, "
-        "w_E_max={:.3f} m/day, P_mean={:.3f} m/yr, P_land={:.3f} m/yr, E_ocean={:.3f} m/yr, "
+        "PlanetClimate: o{} ({} cells), picard={}, D_eff={:.3f}, oht_peak={:.3f} PW, moc={:.3f} PW, "
+        "Fo_mean={:.2e} W/m2, w_E_max={:.3f} m/day, P_mean={:.3f} m/yr, P_land={:.3f} m/yr, E_ocean={:.3f} m/yr, "
         "wb_err={:.4f}%, wet_land={:.3f}, m2={:.1f} ms, m3={:.1f} ms, total={:.1f} ms -> {}\n",
         st.Order,
         st.CellCount,
         st.PicardIterations,
         st.EffectiveDiffusivityD,
-        st.Ocean.PsiMaxAbsSv,
+        st.Ocean.PeakMeridionalOhtPW,
+        st.Ocean.MocOhtPW,
+        st.Ocean.HeatFluxMeanWM2,
         st.Ocean.UpwellingMaxMDay,
         ms.PrecipMeanMYr,
         ms.PrecipLandMeanMYr,
@@ -730,14 +732,21 @@ namespace
         const FieldParity tempParity = ComputeFieldParity(cpu_state.Base.TempMeanC, gpu_state.Base.TempMeanC);
         const FieldParity precipParity = ComputeFieldParity(cpu_state.Moisture.PrecipAnnualMYr,
                                                             gpu_state.Moisture.PrecipAnnualMYr);
-        const FieldParity psiParity = ComputeFieldParity(cpu_state.Base.Ocean.Psi, gpu_state.Base.Ocean.Psi);
+        const FieldParity deepParity = ComputeFieldParity(cpu_state.Base.Ocean.DeepTempC,
+                                                          gpu_state.Base.Ocean.DeepTempC);
+        const FieldParity upwellParity = ComputeFieldParity(cpu_state.Base.Ocean.UpwellingMS,
+                                                            gpu_state.Base.Ocean.UpwellingMS);
+        const FieldParity heatFluxParity = ComputeFieldParity(cpu_state.Base.Ocean.OceanHeatFluxWM2,
+                                                              gpu_state.Base.Ocean.OceanHeatFluxWM2);
         const FieldParity iceParity = ComputeFieldParity(cpu_state.Base.SeaIceFrac, gpu_state.Base.SeaIceFrac);
 
         std::cout << std::format(
             "PlanetClimate --verify-cpu: "
             "T(corr={:.7f}, max={:.4e} K, mean={:.4e} K), "
             "P(corr={:.7f}, max={:.4e} m/yr, mean={:.4e} m/yr), "
-            "psi(corr={:.7f}, max={:.4e} Sv), "
+            "Td(corr={:.7f}, max={:.4e} K), "
+            "W(corr={:.7f}, max={:.4e} m/day), "
+            "Fo(corr={:.7f}, max={:.4e} W/m2), "
             "ice(corr={:.7f}, max={:.4e}), "
             "wb_err(cpu={:.4f}%, gpu={:.4f}%)\n",
             tempParity.Corr,
@@ -746,8 +755,12 @@ namespace
             precipParity.Corr,
             precipParity.MaxDiff,
             precipParity.MeanDiff,
-            psiParity.Corr,
-            psiParity.MaxDiff * 1.0e-6,
+            deepParity.Corr,
+            deepParity.MaxDiff,
+            upwellParity.Corr,
+            upwellParity.MaxDiff * 86400.0,
+            heatFluxParity.Corr,
+            heatFluxParity.MaxDiff,
             iceParity.Corr,
             iceParity.MaxDiff,
             cpu_state.Moisture.WaterBalanceRelErr * 100.0,
@@ -755,6 +768,9 @@ namespace
 
         const bool ok = tempParity.Corr >= 0.9999
             && precipParity.Corr >= 0.9999
+            && deepParity.Corr >= 0.9999
+            && upwellParity.Corr >= 0.9999
+            && heatFluxParity.Corr >= 0.9999
             && tempParity.MeanDiff < 0.005
             && tempParity.MaxDiff < 0.05
             && precipParity.MeanDiff < 1e-3

@@ -448,7 +448,6 @@ bool ClimateGpuContext::createBuffers()
     const uint64_t ringTableBytes = ringCount * static_cast<uint64_t>(k_EwMonthCount) * sizeof(float);
     const uint64_t ringStartBytes = (ringCount + 1u) * sizeof(uint32_t);
     const uint64_t lonBinStartBytes = static_cast<uint64_t>(k_EwLonBinCount + 1) * sizeof(uint32_t);
-    const uint64_t stommelCoeffBytes = static_cast<uint64_t>(k_EwMaxIslandConstants) * sizeof(float);
     const uint64_t windScalarsBytes = static_cast<uint64_t>(k_EwWindScalarsCount) * sizeof(float);
     const uint64_t monthlyF1Bytes = fineF1Bytes * static_cast<uint64_t>(k_LfpmMonthCount);
 
@@ -465,9 +464,13 @@ bool ClimateGpuContext::createBuffers()
         && CreateHostUavBuffer(resources, *graph, EwCellBasisNorthKey, fineF4Bytes, "Climate.EW.CellBasisNorth", false, ewBuffers.CellBasisNorth)
         && CreateHostUavBuffer(resources, *graph, EwCellRingIdxKey, fineU1Bytes, "Climate.EW.CellRingIdx", false, ewBuffers.CellRingIdx)
         && CreateHostUavBuffer(resources, *graph, EwCellMaskFlagsKey, fineU1Bytes, "Climate.EW.CellMaskFlags", false, ewBuffers.CellMaskFlags)
-        && CreateHostUavBuffer(resources, *graph, EwIslandIdKey, fineU1Bytes, "Climate.EW.IslandId", false, ewBuffers.IslandId)
         && CreateHostUavBuffer(resources, *graph, EwEdgeNbrKey, fineU4Bytes, "Climate.EW.EdgeNbr", false, ewBuffers.EdgeNbr)
         && CreateHostUavBuffer(resources, *graph, EwEdgeLenMKey, fineF4Bytes, "Climate.EW.EdgeLenM", false, ewBuffers.EdgeLenM)
+        && CreateHostUavBuffer(resources, *graph, EwEdgeDistMKey, fineF4Bytes, "Climate.EW.EdgeDistM", false, ewBuffers.EdgeDistM)
+        && CreateHostUavBuffer(resources, *graph, EwEdgeGeomKey, fineF4Bytes, "Climate.EW.EdgeGeom", false, ewBuffers.EdgeGeom)
+        && CreateHostUavBuffer(resources, *graph, EwEdgeNormXKey, fineF4Bytes, "Climate.EW.EdgeNormX", false, ewBuffers.EdgeNormX)
+        && CreateHostUavBuffer(resources, *graph, EwEdgeNormYKey, fineF4Bytes, "Climate.EW.EdgeNormY", false, ewBuffers.EdgeNormY)
+        && CreateHostUavBuffer(resources, *graph, EwEdgeNormZKey, fineF4Bytes, "Climate.EW.EdgeNormZ", false, ewBuffers.EdgeNormZ)
         && CreateHostUavBuffer(resources, *graph, EwLapNbr03Key, fineU4Bytes, "Climate.EW.LapNbr03", false, ewBuffers.LapNbr03)
         && CreateHostUavBuffer(resources, *graph, EwLapNbr47Key, fineU4Bytes, "Climate.EW.LapNbr47", false, ewBuffers.LapNbr47)
         && CreateHostUavBuffer(resources, *graph, EwLapGeom03Key, fineF4Bytes, "Climate.EW.LapGeom03", false, ewBuffers.LapGeom03)
@@ -484,7 +487,6 @@ bool ClimateGpuContext::createBuffers()
         && CreateHostUavBuffer(resources, *graph, EwLonBinStartKey, lonBinStartBytes, "Climate.EW.LonBinStart", false, ewBuffers.LonBinStart)
         && CreateHostUavBuffer(resources, *graph, EwLonBinCellsKey, fineU1Bytes, "Climate.EW.LonBinCells", false, ewBuffers.LonBinCells)
         && CreateHostUavBuffer(resources, *graph, EwCellLonFracLatKey, fineF2Bytes, "Climate.EW.CellLonFracLat", false, ewBuffers.CellLonFracLat)
-        && CreateHostUavBuffer(resources, *graph, EwStommelCoeffKey, stommelCoeffBytes, "Climate.EW.StommelCoeff", false, ewBuffers.StommelCoeff)
         && CreateGpuUavBuffer(resources, *graph, EwT0Key, fineF1Bytes, "Climate.EW.T0", ewBuffers.EwT0)
         && CreateGpuUavBuffer(resources, *graph, EwWindStressKey, fineF2Bytes, "Climate.EW.WindStress", ewBuffers.EwWindStress)
         && CreateGpuUavBuffer(resources, *graph, EwAnnualWindKey, fineF2Bytes, "Climate.EW.AnnualWind", ewBuffers.EwAnnualWind)
@@ -493,10 +495,13 @@ bool ClimateGpuContext::createBuffers()
         && CreateGpuUavBuffer(resources, *graph, EwItczMonthlyKey, monthlyF1Bytes, "Climate.EW.ItczMonthly", ewBuffers.EwItczMonthly)
         && CreateGpuUavBuffer(resources, *graph, SeaIceFracKey, fineF1Bytes, "Climate.EW.SeaIceFrac", ewBuffers.SeaIceFrac)
         && CreateGpuUavBuffer(resources, *graph, UpwellingMDayKey, fineF1Bytes, "Climate.EW.UpwellingMDay", ewBuffers.UpwellingMDay)
-        && CreateGpuUavBuffer(resources, *graph, StommelPsiKey, fineF1Bytes, "Climate.EW.StommelPsi", ewBuffers.StommelPsi)
+        && CreateGpuUavBuffer(resources, *graph, EwOceanDeepTKey, fineF1Bytes, "Climate.EW.OceanDeepT", ewBuffers.OceanDeepT)
+        && CreateGpuUavBuffer(resources, *graph, EwOceanHeatFluxKey, fineF1Bytes, "Climate.EW.OceanHeatFlux", ewBuffers.OceanHeatFlux)
+        && CreateGpuUavBuffer(resources, *graph, EwOceanStatsKey, 32u, "Climate.EW.OceanStats", ewBuffers.OceanStats)
         && CreateGpuUavBuffer(resources, *graph, TempMeanCKey, fineF1Bytes, "Climate.EW.TempMeanC", ewBuffers.TempMeanC)
         && CreateGpuUavBuffer(resources, *graph, TempAmpCKey, fineF1Bytes, "Climate.EW.TempAmpC", ewBuffers.TempAmpC)
         && CreateReadbackBuffer(resources, windScalarsBytes, "Climate.EW.WindScalars.Readback", ewBuffers.WindScalarsReadback)
+        && CreateReadbackBuffer(resources, 32u, "Climate.EW.OceanStats.Readback", ewBuffers.OceanStatsReadback)
         && CreateReadbackBuffer(resources, fineF2Bytes, "Climate.EW.CellF2.Readback", ewBuffers.CellF2Readback);
 
     if (!ewOk)
@@ -592,9 +597,13 @@ void ClimateGpuContext::destroyBuffers() noexcept
     (void)WaitAndDestroy(resources, ewBuffers.CellBasisNorth);
     (void)WaitAndDestroy(resources, ewBuffers.CellRingIdx);
     (void)WaitAndDestroy(resources, ewBuffers.CellMaskFlags);
-    (void)WaitAndDestroy(resources, ewBuffers.IslandId);
     (void)WaitAndDestroy(resources, ewBuffers.EdgeNbr);
     (void)WaitAndDestroy(resources, ewBuffers.EdgeLenM);
+    (void)WaitAndDestroy(resources, ewBuffers.EdgeDistM);
+    (void)WaitAndDestroy(resources, ewBuffers.EdgeGeom);
+    (void)WaitAndDestroy(resources, ewBuffers.EdgeNormX);
+    (void)WaitAndDestroy(resources, ewBuffers.EdgeNormY);
+    (void)WaitAndDestroy(resources, ewBuffers.EdgeNormZ);
     (void)WaitAndDestroy(resources, ewBuffers.LapNbr03);
     (void)WaitAndDestroy(resources, ewBuffers.LapNbr47);
     (void)WaitAndDestroy(resources, ewBuffers.LapGeom03);
@@ -611,7 +620,6 @@ void ClimateGpuContext::destroyBuffers() noexcept
     (void)WaitAndDestroy(resources, ewBuffers.LonBinStart);
     (void)WaitAndDestroy(resources, ewBuffers.LonBinCells);
     (void)WaitAndDestroy(resources, ewBuffers.CellLonFracLat);
-    (void)WaitAndDestroy(resources, ewBuffers.StommelCoeff);
     (void)WaitAndDestroy(resources, ewBuffers.EwT0);
     (void)WaitAndDestroy(resources, ewBuffers.EwWindStress);
     (void)WaitAndDestroy(resources, ewBuffers.EwAnnualWind);
@@ -620,10 +628,13 @@ void ClimateGpuContext::destroyBuffers() noexcept
     (void)WaitAndDestroy(resources, ewBuffers.EwItczMonthly);
     (void)WaitAndDestroy(resources, ewBuffers.SeaIceFrac);
     (void)WaitAndDestroy(resources, ewBuffers.UpwellingMDay);
-    (void)WaitAndDestroy(resources, ewBuffers.StommelPsi);
+    (void)WaitAndDestroy(resources, ewBuffers.OceanDeepT);
+    (void)WaitAndDestroy(resources, ewBuffers.OceanHeatFlux);
+    (void)WaitAndDestroy(resources, ewBuffers.OceanStats);
     (void)WaitAndDestroy(resources, ewBuffers.TempMeanC);
     (void)WaitAndDestroy(resources, ewBuffers.TempAmpC);
     (void)WaitAndDestroy(resources, ewBuffers.WindScalarsReadback);
+    (void)WaitAndDestroy(resources, ewBuffers.OceanStatsReadback);
     (void)WaitAndDestroy(resources, ewBuffers.CellF2Readback);
 
     (void)WaitAndDestroy(resources, moistureBuffers.Uniforms);
