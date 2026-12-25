@@ -267,9 +267,10 @@ void MantleDepositCS(uint3 tid : SV_DispatchThreadID, uniform float timeMidMy, u
         const float bigSize = thinCrust ? eruptionBig : max(1.0f + (eruptionBig - 1.0f) * Uniforms.EruptionLandScale, 1.0f);
         const float eruption = (eruptionRoll < bigShare) ? bigSize : 1.0f;
         // Magma-head height limit: taper volcanic stacking above 4-6 km freeboard so piles spread rather than spire to 15+ km.
+        // The height at which a pile spreads under its own weight goes as 1 / gravity.
         const float freeboardKm = UnifiedElevationKm(tPrev, OceanElevIn[idx], OceanStateIn[idx].y, FlexureOffsetIn[idx], DynamicTopoIn[idx] - SeaStateIn[0].y)
             - SeaStateIn[0].x;
-        const float magmaHead = 1.0f - smoothstep(4.0f, 6.0f, freeboardKm);
+        const float magmaHead = 1.0f - smoothstep(4.0f, 6.0f, freeboardKm * Uniforms.GravityInEarths);
         const float added = envelope * lfo * Uniforms.HotspotScale * dtMy * deposit.x * footprint * crustGate * eruption * magmaHead;
 
         if (added > 0.0f)

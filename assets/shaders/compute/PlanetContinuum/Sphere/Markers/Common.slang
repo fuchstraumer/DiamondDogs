@@ -22,11 +22,11 @@ static const uint k_MarkerMaxPerCell = 8u;
 //   bit   4     (1b): alive
 //   bits  5..8  (4b): orogenyCount (0..15 distinct collision episodes)
 //   bit   9     (1b): inOrogeny    (hysteresis flag for active collision episode)
-//   bits 10..14 (5b): reserved
+//   bits 10..14 (5b): peakDamage   (low bits)
 //   bit  15     (1b): exhumedMeta  (surface-only metamorphic label when unroofed >= 15 km)
 //   bits 16..22 (7b): peakThickKm  (0..127 km, 1.0 km steps)
 //   bits 23..28 (6b): paleoSinLat  (sin(lat) in [-1, 1] -> 0..63)
-//   bits 29..31 (3b): peakDamage   (D in [0, 1.5] -> 0..7, ~0.21 steps)
+//   bits 29..31 (3b): peakDamage   (high bits; D in [0, 1.5] -> 0..255)
 static const uint k_MetaOrogenyCountShift = 5u;
 static const uint k_MetaOrogenyCountMask = 0x0Fu;
 static const uint k_MetaInOrogenyBit = 0x0200u;
@@ -41,6 +41,10 @@ static const uint k_VolcSourceShift = 16u;
 static const uint k_VolcSourceMask = 0x7u;
 static const uint k_MetaGradeShift = 19u;
 static const uint k_MetaGradeMask = 0x3u;
+static const uint k_WornShift = 21u;
+static const uint k_WornMask = 0x7FFu;
+static const uint k_TerraneGradeWornBits = k_MetaTerraneMask | (k_MetaGradeMask << k_MetaGradeShift) | (k_WornMask << k_WornShift);
+static const float k_WornFixedScale = 50.0f;
 static const uint k_MetaGradeNone = 0u;
 static const uint k_MetaGradeGreenschist = 1u;
 static const uint k_MetaGradeAmphibolite = 2u;
@@ -58,8 +62,12 @@ static const uint k_MetaPeakThickShift = 16u;
 static const uint k_MetaPeakThickMask = 0x7Fu;
 static const uint k_MetaPaleoLatShift = 23u;
 static const uint k_MetaPaleoLatMask = 0x3Fu;
-static const uint k_MetaPeakDamageShift = 29u;
-static const uint k_MetaPeakDamageMask = 0x07u;
+static const uint k_MetaPeakDamageHighShift = 29u;
+static const uint k_MetaPeakDamageLowShift = 10u;
+static const uint k_MetaPeakDamageLowBits = 5u;
+static const uint k_MetaPeakDamageLowMask = 0x1Fu;
+static const uint k_MetaPeakDamageSteps = 255u;
+static const uint k_MetaPeakDamageBits = (0x07u << k_MetaPeakDamageHighShift) | (k_MetaPeakDamageLowMask << k_MetaPeakDamageLowShift);
 static const float k_MetaPeakDamageMax = 1.5f;
 
 static const int k_AllocSlotFreeTop = 0;
@@ -180,19 +188,37 @@ internal float DecodePaleoSinLat(uint meta)
 
 internal uint EncodePeakDamage(float dmg)
 {
-    return uint(clamp(dmg / k_MetaPeakDamageMax, 0.0f, 1.0f) * float(k_MetaPeakDamageMask) + 0.5f);
+    return uint(clamp(dmg / k_MetaPeakDamageMax, 0.0f, 1.0f) * float(k_MetaPeakDamageSteps) + 0.5f);
+}
+
+internal uint PlacePeakDamage(uint steps)
+{
+    return ((steps >> k_MetaPeakDamageLowBits) << k_MetaPeakDamageHighShift)
+        | ((steps & k_MetaPeakDamageLowMask) << k_MetaPeakDamageLowShift);
+}
+
+internal uint PeakDamageSteps(uint meta)
+{
+    return ((meta >> k_MetaPeakDamageHighShift) << k_MetaPeakDamageLowBits)
+        | ((meta >> k_MetaPeakDamageLowShift) & k_MetaPeakDamageLowMask);
 }
 
 internal float DecodePeakDamage(uint meta)
 {
-    return (float((meta >> k_MetaPeakDamageShift) & k_MetaPeakDamageMask) / float(k_MetaPeakDamageMask)) * k_MetaPeakDamageMax;
+    return (float(PeakDamageSteps(meta)) / float(k_MetaPeakDamageSteps)) * k_MetaPeakDamageMax;
 }
 
+// New crust: no rock is worn off it yet.
 internal uint PackTerraneVolc(uint terraneId, uint volcSource, uint metaGrade)
 {
     return (terraneId & k_MetaTerraneMask)
         | ((volcSource & k_VolcSourceMask) << k_VolcSourceShift)
         | ((metaGrade & k_MetaGradeMask) << k_MetaGradeShift);
+}
+
+internal uint ReplaceVolcSource(uint terraneVolc, uint volcSource)
+{
+    return (terraneVolc & k_TerraneGradeWornBits) | ((volcSource & k_VolcSourceMask) << k_VolcSourceShift);
 }
 
 internal uint UnpackTerraneId(uint terraneVolc)
@@ -208,6 +234,12 @@ internal uint UnpackVolcSource(uint terraneVolc)
 internal uint UnpackMetaGrade(uint terraneVolc)
 {
     return (terraneVolc >> k_MetaGradeShift) & k_MetaGradeMask;
+}
+
+// The rock that denudation took off the top of the crust, in km.
+internal float UnpackWornKm(uint terraneVolc)
+{
+    return float((terraneVolc >> k_WornShift) & k_WornMask) / k_WornFixedScale;
 }
 
 internal uint UnpackOrogenyCount(uint meta)
@@ -257,6 +289,13 @@ internal uint QuantizeFixedU16Stochastic(float val, float scale, uint seed)
     return min(uint(base) + ((u < frac) ? 1u : 0u), 65535u);
 }
 
+internal uint ReplaceGradeAndWorn(uint terraneVolc, uint metaGrade, float wornKm, uint seed)
+{
+    const uint wornSteps = min(QuantizeFixedU16Stochastic(wornKm, k_WornFixedScale, seed ^ 0x5BD1E995u), k_WornMask);
+    const uint kept = terraneVolc & (k_MetaTerraneMask | (k_VolcSourceMask << k_VolcSourceShift));
+    return kept | ((metaGrade & k_MetaGradeMask) << k_MetaGradeShift) | (wornSteps << k_WornShift);
+}
+
 internal uint PackCoverHalfs(float warmCarbonateMy, float coolClasticMy, uint seed)
 {
     const uint lo = QuantizeFixedU16Stochastic(warmCarbonateMy, k_CoverFixedScale, seed ^ 0x13579BDFu);
@@ -301,17 +340,16 @@ internal uint PackMarkerMetaFull(uint rockFamily,
         | (alive ? k_MarkerAliveBit : 0u)
         | (EncodePeakThick(peakThickKm) << k_MetaPeakThickShift)
         | (EncodePaleoSinLat(paleoSinLat) << k_MetaPaleoLatShift)
-        | (EncodePeakDamage(peakDamage) << k_MetaPeakDamageShift);
+        | PlacePeakDamage(EncodePeakDamage(peakDamage));
 }
 
 internal uint UpdateMarkerMetaPeaks(uint meta, float thickKm, float damage)
 {
     const uint oldThick = (meta >> k_MetaPeakThickShift) & k_MetaPeakThickMask;
     const uint newThick = max(oldThick, EncodePeakThick(thickKm));
-    const uint oldDmg = (meta >> k_MetaPeakDamageShift) & k_MetaPeakDamageMask;
-    const uint newDmg = max(oldDmg, EncodePeakDamage(damage));
-    const uint clearMask = ~((k_MetaPeakThickMask << k_MetaPeakThickShift) | (k_MetaPeakDamageMask << k_MetaPeakDamageShift));
-    return (meta & clearMask) | (newThick << k_MetaPeakThickShift) | (newDmg << k_MetaPeakDamageShift);
+    const uint newDmg = max(PeakDamageSteps(meta), EncodePeakDamage(damage));
+    const uint clearMask = ~((k_MetaPeakThickMask << k_MetaPeakThickShift) | k_MetaPeakDamageBits);
+    return (meta & clearMask) | (newThick << k_MetaPeakThickShift) | PlacePeakDamage(newDmg);
 }
 
 internal uint CoarseProvinceOfCell(uint cellIdx)

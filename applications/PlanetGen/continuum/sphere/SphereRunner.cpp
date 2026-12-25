@@ -448,6 +448,7 @@ namespace
     std::vector<float> scratchLastEruptionMy;
     std::vector<float> scratchVolcIntensity;
     std::vector<float> scratchMetaGrade;
+    std::vector<float> scratchWornKm;
     std::vector<float> scratchOrogenyCount;
     std::vector<float> scratchTectHistory;
     std::vector<float> scratchWarmCarbonateMy;
@@ -530,6 +531,7 @@ namespace
                 channels.push_back(planet::patch::PconChannelSpec{ "last_eruption_my", 1u, planet::patch::PconElementType::Float32 });
                 channels.push_back(planet::patch::PconChannelSpec{ "volc_intensity", 1u, planet::patch::PconElementType::Float32 });
                 channels.push_back(planet::patch::PconChannelSpec{ "meta_grade", 1u, planet::patch::PconElementType::Float32 });
+                channels.push_back(planet::patch::PconChannelSpec{ "worn_km", 1u, planet::patch::PconElementType::Float32 });
                 channels.push_back(planet::patch::PconChannelSpec{ "orogeny_count", 1u, planet::patch::PconElementType::Float32 });
                 channels.push_back(planet::patch::PconChannelSpec{ "last_orogeny_my", 1u, planet::patch::PconElementType::Float32 });
                 channels.push_back(planet::patch::PconChannelSpec{ "warm_carbonate_my", 1u, planet::patch::PconElementType::Float32 });
@@ -548,6 +550,7 @@ namespace
                 scratchLastEruptionMy.resize(nCells, -1.0f);
                 scratchVolcIntensity.resize(nCells, 0.0f);
                 scratchMetaGrade.resize(nCells, 0.0f);
+                scratchWornKm.resize(nCells, 0.0f);
                 scratchOrogenyCount.resize(nCells, 0.0f);
                 scratchTectHistory.resize(nCells * 4u, 0.0f);
                 scratchWarmCarbonateMy.resize(nCells, 0.0f);
@@ -1239,8 +1242,10 @@ namespace
                         scratchVolcSource[c] = scratchVolcHistory[c * 4u + 0u];
                         scratchLastEruptionMy[c] = scratchVolcHistory[c * 4u + 1u];
                         scratchVolcIntensity[c] = scratchVolcHistory[c * 4u + 2u];
+                        // bits 0 to 3 orogeny count, 4 and 5 grade, from 6 the worn rock in 0.01 km
                         const uint32_t packedMetaOrog = static_cast<uint32_t>(std::max(scratchVolcHistory[c * 4u + 3u], 0.0f) + 0.5f);
-                        scratchMetaGrade[c] = static_cast<float>(packedMetaOrog >> 4u);
+                        scratchMetaGrade[c] = static_cast<float>((packedMetaOrog >> 4u) & 0x3u);
+                        scratchWornKm[c] = 0.01f * static_cast<float>(packedMetaOrog >> 6u);
                         scratchOrogenyCount[c] = static_cast<float>(packedMetaOrog & 0x0Fu);
                     }
 
@@ -1261,6 +1266,7 @@ namespace
                         rawArchive->WriteFloatFrame("last_eruption_my", rawFrameIdx, scratchLastEruptionMy) != planet::patch::PconError::Success ||
                         rawArchive->WriteFloatFrame("volc_intensity", rawFrameIdx, scratchVolcIntensity) != planet::patch::PconError::Success ||
                         rawArchive->WriteFloatFrame("meta_grade", rawFrameIdx, scratchMetaGrade) != planet::patch::PconError::Success ||
+                        rawArchive->WriteFloatFrame("worn_km", rawFrameIdx, scratchWornKm) != planet::patch::PconError::Success ||
                         rawArchive->WriteFloatFrame("orogeny_count", rawFrameIdx, scratchOrogenyCount) != planet::patch::PconError::Success ||
                         rawArchive->WriteFloatFrame("last_orogeny_my", rawFrameIdx, scratchLastOrogenyMy) != planet::patch::PconError::Success ||
                         rawArchive->WriteFloatFrame("warm_carbonate_my", rawFrameIdx, scratchWarmCarbonateMy) != planet::patch::PconError::Success ||
@@ -1603,10 +1609,12 @@ namespace
                 if (result.RawMarkersWritten)
                 {
                     rawIndex << "  \"rock_families\": [\"mafic_volcanic\", \"felsic_volcanic\", \"granitic\", \"sandstone\", \"shale_slate\", \"limestone\", \"metamorphic\", \"impact_breccia\", \"regolith\", \"ice_rich\"],\n";
-                    rawIndex << "  \"peak_burial_note\": \"peak crustal thickness in km (exhumation depth is max(peak_burial - T, 0))\",\n";
+                    rawIndex << "  \"peak_burial_note\": \"peak crustal thickness in km (for the rock that is worn off, see worn_km)\",\n";
                     rawIndex << "  \"volc_source_note\": \"0=none, 1=arc, 2=hotspot, 3=rift, 4=LIP\",\n";
                     rawIndex << "  \"volc_intensity_note\": \"0..1 normalized eruption intensity of the most recent volcanic source\",\n";
-                    rawIndex << "  \"meta_grade_note\": \"0=none, 1=greenschist, 2=amphibolite, 3=granulite (regional P-T grade)\",\n";
+                    rawIndex << "  \"meta_grade_note\": \"0=none, 1=greenschist, 2=amphibolite, 3=granulite, at the bottom of the crust at its thickest\",\n";
+                    rawIndex << "  \"worn_km_note\": \"rock that denudation took off the top of the crust, in km\",\n";
+                    rawIndex << "  \"damage_note\": \"damage is thickness x damage (km); peak_damage is damage, 0 to 1.5\",\n";
                     rawIndex << "  \"tect_history_note\": \"orogeny_count (0..15, 25 My cooldown), last_orogeny_my (-1 if none), warm_carbonate_my (clear tropical shelf -0.6..0 km), cool_clastic_my (cool or turbid shelf -0.6..0 km), peak_extension (cumulative ln(beta), damped on basin inversion)\",\n";
                 }
 

@@ -60,6 +60,9 @@ struct PlanetConstants
 
 /** @brief Converts a valid descriptor and computes every value that follows from it. */
 [[nodiscard]] PlanetConstants MakePlanetConstants(const PlanetDescriptor& descriptor) noexcept;
+
+/** @brief Returns the gravity of the world divided by that of Earth. It is exactly 1 for Earth. */
+[[nodiscard]] double GravityInEarths(const PlanetConstants& world) noexcept;
 }
 
 #endif // !DIAMOND_DOGS_PLANET_GEN_DESCRIPTOR_PLANET_CONSTANTS_HPP

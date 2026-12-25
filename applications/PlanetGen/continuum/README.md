@@ -20,6 +20,7 @@ keeps its default. An option on the command line wins over the file.
 
 - `MeanThickness` is not connected: many limits in the shaders are tuned to 36 km. `Regime`, age and heat flow have no rule yet.
 - **Argand number:** `--argand` is the value at Earth's gravity and densities. The program multiplies it by the spreading force of the planet (gravity, crust density, buoyancy) over that of Earth. So one value means one kind of rock on every planet (the author's decision, 2026-12-24).
+- **Height of hot spot volcanoes:** new crust tapers off between 4 and 6 km above the sea on Earth, and at 1 / g times that on another planet: a pile stops when it spreads under its own weight (the author's choice, 2026-12-24). Olympus Mons on Mars is about 22 km high. The height to which magma can float does not depend on gravity, and the model does not have that limit.
 - The shaders multiply by `InvCrustBuoyancy`. A division by `CrustBuoyancy` on the GPU rounds differently and changes the bytes of Earth.
 
 ## Sheet stiffness (sphere)
@@ -301,6 +302,16 @@ the sink off, 11.4 % with it on). Now:
 Swiss f4, tau 300 / margin 0.7 / trench 0.3, 390 My: flooded continental 11.4 % -> 4.5 % (off: 3.8 %); the rest sit
 in dynamic topography lows (median -0.17 km). Sea -0.81 km (was -0.66: less crust fills the basins), land 43.3 %,
 median 1.23 km (was 0.99), > 3 km 16.0 % (was 12.4 %). Run `floor_o8_swiss_f4_t300`.
+
+## What a marker remembers of wear and damage (2026-12-24)
+
+- **`worn_km`:** the rock that the denudation sink took off the top of the crust, by the same law as `DenudeSinkCS`. Basin fill lies on top and goes first, so it does not count.
+  New crust (an arc, a hot spot, a flood basalt plateau) starts at 0. It has 11 bits in steps of 0.02 km, rounded by chance, because one step of time wears about 0.005 km.
+  Against the wear rebuilt from the frames: mean 2.0 and 2.0 km, correlation 0.94 where the crust moved least. `--erosion-d` is not in it.
+- **`peak_damage`:** the greatest damage, 8 bits from 0 to 1.5. `Sphere.Damage` is thickness x damage. Until 2026-12-24 the markers read it as damage, so they saw about 35 times
+  too much: half of the land was at the limit, and rift eruptions, the lowest metamorphic grade and the kind of shelf sediment came from that.
+- **`meta_grade`** comes from the greatest thickness, so it is the grade at the bottom of the crust.
+- None of these acts on the crust: heights, terranes and velocities stay the same bit for bit.
 
 ## Depressions (sphere, 2026-12-18)
 

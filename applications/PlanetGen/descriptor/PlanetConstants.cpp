@@ -90,4 +90,9 @@ PlanetConstants MakePlanetConstants(const PlanetDescriptor& descriptor) noexcept
         .PlantRecycling = water.PlantRecycling,
     };
 }
+
+double GravityInEarths(const PlanetConstants& world) noexcept
+{
+    return world.GravityMPerS2 / k_EarthGravityMPerS2;
+}
 }

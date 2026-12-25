@@ -96,6 +96,7 @@ struct SphereUniforms
     float InvCrustBuoyancy;
     // Changes 1 - cos of a small angle on Earth to the same distance on this planet: (Earth radius / radius)^2.
     float DynamicTopoEpsScale;
+    float GravityInEarths;
 };
 
 // Exact 48-byte std430 layout (float4 first -> 0 padding bytes)
@@ -104,8 +105,8 @@ struct MarkerRecord
     float4 F;
     float2 OctPos;
     uint PackedHalfs;  // lo f16 = resurfaceTimeMy, hi f16 = lipKm
-    uint Meta;         // bits 0..3 rockFamily, bit 4 alive, bits 5..8 orogenyCount, bit 9 inOrogeny, bit 15 exhumedMeta, bits 16..22 peakThickKm, bits 23..28 paleoSinLat, bits 29..31 peakDamage
-    uint TerraneVolc;  // bits 0..15 terraneId (0..65535), bits 16..18 volcSource (0..4), bits 19..20 metaGrade (0..3 regional P-T), bits 21..31 reserved
+    uint Meta;         // bits 0..3 rockFamily, bit 4 alive, bits 5..8 orogenyCount, bit 9 inOrogeny, bits 10..14 peakDamage (low bits), bit 15 exhumedMeta, bits 16..22 peakThickKm, bits 23..28 paleoSinLat, bits 29..31 peakDamage (high bits)
+    uint TerraneVolc;  // bits 0..15 terraneId (0..65535), bits 16..18 volcSource (0..4), bits 19..20 metaGrade (0..3 at the bottom of the crust), bits 21..31 wornKm (0..40.94 km, 0.02 km steps)
     uint VolcHalfs;    // lo f16 = lastEruptionTimeMy (-9999.0f when never erupted), hi f16 = volcIntensity in [0, 1]
     uint CoverHalfs;   // lo u16 = warmCarbonateMy (1/64 My fixed-point, 0..1023.98 My), hi u16 = coolClasticMy (1/64 My fixed-point)
     uint TectHalfs;    // lo f16 = lastOrogenyTimeMy (-9999.0f when never), hi u16 = peakExtension (1/8192 fixed-point, 0..8.0 ln(beta))

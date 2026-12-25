@@ -210,6 +210,7 @@ UniformsHost MakeUniforms(const SphereMeshData& mesh,
         - (static_cast<float>(world.CrustDensityKgPerM3) / static_cast<float>(world.MantleDensityKgPerM3));
     u.InvCrustBuoyancy = static_cast<float>(1.0 / static_cast<double>(u.CrustBuoyancy));
     u.DynamicTopoEpsScale = static_cast<float>(DynamicTopoEpsScale(mesh.RadiusKm));
+    u.GravityInEarths = static_cast<float>(planet::GravityInEarths(world));
 
     u.ErosionKSub =
         static_cast<float>((scene.DtMy / static_cast<double>(channel_substeps)) * options.ErosionDKm2PerMy);
