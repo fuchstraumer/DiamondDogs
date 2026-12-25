@@ -4,12 +4,42 @@ Dear ImGui (`third_party/imgui`, `v1.93.1-docking`) for DiamondDogs. Two librari
 
 | Target | Holds |
 |---|---|
-| `imgui_module` | The ImGui context, `imgui_impl_glfw`, fonts and themes, and the official renderer `imgui_impl_vulkan`. |
+| `imgui_module` | The ImGui context, `imgui_impl_glfw`, fonts and docking, and the official renderer `imgui_impl_vulkan`. |
 | `imgui_loom` | `imgui_loom::Renderer`: ImGui's renderer backend on Loom (`loom/`, `shaders/ImGuiDraw.slang`). It depends on `loom_vulkan`; `imgui_module` does not. |
 
 `ImGuiModuleCreateInfo::Renderer` selects the renderer. `OfficialVulkan` (the default) keeps the old path:
 `Render(cmd)` records the draws inside the caller's dynamic rendering. `Loom` skips `imgui_impl_vulkan`, and
 `EndFrame()` returns the `ImDrawData` for `imgui_loom::Renderer::Update`.
+
+## Fonts
+
+`imgui_module` builds `imgui_freetype` (`IMGUI_ENABLE_FREETYPE`, FreeType 2.13.3 in `third_party/freetype`) with
+FreeType's default hinting. ImGui 1.92 fonts are dynamic: one `ImFont` per face, and the size comes with
+`PushFont(font, size)`. `ImGuiFontSet` holds five faces:
+
+| Face | File | Use |
+|---|---|---|
+| `Light` | `InriaSansTab-Light.bin` | Panel titles, notes |
+| `Regular` | `InriaSansTab-Regular.bin` | Body, rows, values, the log (the default font) |
+| `Bold` | `InriaSansTab-Bold.bin` | Rare emphasis |
+| `Caption` | `InriaSansTab-Regular.bin` | Caps captions, with +0.75 px tracking (`GlyphExtraAdvanceX` is in pixels and does not scale with the size) |
+| `Hero` | `SairaTab-Medium.bin` | Hero numbers only |
+
+EditorUi maps its text roles to these faces (`dd::ui::ResolveFont`). The `.bin` files are tabular builds of Inria
+Sans (OFL, `InriaSans-OFL.txt`) and Saira (OFL, `Saira-OFL.txt`).
+
+Inria Sans has no Greek. `LoadFace` merges U+0370 to U+03FF from `Greek/Greek-{Light,Regular,Bold}.ttf` into the
+matching face with `MergeMode`, so labels can show γ, σ, ω, λ and Δ. A missing file is skipped. The Hero face gets
+no Greek. The Greek files are Source Sans 3 (release 3.052R) by Paul D. Hunt for Adobe, under the SIL Open Font
+License 1.1 (`Greek/SourceSans3-OFL.txt`). "Source" is a Reserved Font Name: the files are renamed, not modified.
+Do not change their glyphs under the name "Source".
+
+## Docking and the layout file
+
+`ImGuiConfigFlags_DockingEnable` is on. Multi-viewports are off. `ImGuiModuleCreateInfo::IniFilePath` sets
+`io.IniFilename`; an empty path means no file. OceanFft passes
+`foundation::io::UserConfigDirectory("OceanFft") / "imgui.ini"` (`%LOCALAPPDATA%\DiamondDogs\OceanFft`).
+`imgui_module` sets no `ImGuiStyle`: EditorUi's `ApplyImGuiTheme` is the only style writer.
 
 ## The Loom backend
 

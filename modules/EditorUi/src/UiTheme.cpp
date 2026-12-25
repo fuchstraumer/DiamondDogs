@@ -45,6 +45,9 @@ namespace dd::ui
             return;
         }
 
+        // the editor's one input behavior: a click and release on a drag field types a value
+        ImGui::GetIO().ConfigDragClickToInputText = true;
+
         constexpr float k_FramePaddingY = 5.0f;
         constexpr float k_CellPaddingY = 3.0f;
         constexpr float k_ScrollbarSize = 4.0f;

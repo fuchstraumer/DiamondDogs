@@ -57,6 +57,10 @@ namespace dd::ui
         float Space4{ 16.0f };
         float PanelMargin{ 16.0f };
         float LabelColumnWidth{ 150.0f };
+        // the Inspector's label column: this fraction of the row, clamped to the minimum and maximum
+        float LabelColumnFraction{ 0.38f };
+        float LabelColumnMin{ 96.0f };
+        float LabelColumnMax{ 190.0f };
         float SliderRowHeight{ 34.0f };
         float OptionHeight{ 28.0f };
         float KeyValueHeight{ 22.0f };

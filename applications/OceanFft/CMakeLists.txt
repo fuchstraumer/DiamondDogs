@@ -87,6 +87,8 @@ add_executable(OceanFft
     "OceanLoomUi.hpp"
     "OceanShell.cpp"
     "OceanShell.hpp"
+    "SeaStateEditor.cpp"
+    "SeaStateEditor.hpp"
     "OceanUi.cpp"
     "OceanUi.hpp"
     "${DIAMOND_DOGS_TEST_FIXTURES}/WindowedBoot.cpp"

@@ -1,5 +1,6 @@
 #include "ImGuiModule.hpp"
 #include "UiFrame.hpp"
+#include "UiLayout.hpp"
 #include "UiTheme.hpp"
 #include "imgui.h"
 #include <gtest/gtest.h>
@@ -80,4 +81,21 @@ TEST(UiFrameTests, RolesPickTheirFaces)
     EXPECT_EQ(dd::ui::ResolveFont(dd::ui::TextRole::Log).Font, regular);
     // emphasis is color and fill, so no role uses the bold face
     EXPECT_NE(dd::ui::ResolveFont(dd::ui::TextRole::Title).Font, bold);
+}
+
+TEST(UiLayoutTests, LabelColumnIsAClampedFractionOfTheRow)
+{
+    // the fallback frame: the editor theme at DPI 1. Fraction 0.38, min 96, max 190
+    EXPECT_FLOAT_EQ(dd::ui::LabelColumnWidth(100.0f), 96.0f);
+    EXPECT_FLOAT_EQ(dd::ui::LabelColumnWidth(300.0f), 114.0f);
+    EXPECT_FLOAT_EQ(dd::ui::LabelColumnWidth(1000.0f), 190.0f);
+
+    // the limits scale with the frame's DPI, the fraction does not need to
+    const dd::ui::UiTheme theme = dd::ui::MakeEditorTheme();
+    const dd::ui::Frame frame{ .Theme = &theme, .Fonts = nullptr, .DataColors = nullptr, .Proposals = nullptr,
+                               .DpiScale = 2.0f, .TimeSeconds = 0.0 };
+    const dd::ui::FrameScope scope{ frame };
+    EXPECT_FLOAT_EQ(dd::ui::LabelColumnWidth(100.0f), 192.0f);
+    EXPECT_FLOAT_EQ(dd::ui::LabelColumnWidth(600.0f), 228.0f);
+    EXPECT_FLOAT_EQ(dd::ui::LabelColumnWidth(2000.0f), 380.0f);
 }

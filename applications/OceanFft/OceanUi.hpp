@@ -29,16 +29,6 @@ namespace ocean
         Debug = 6,
     };
 
-    /** @brief Opens the telemetry panel and draws its surface. Every other function in this file belongs between this
-     *  call and EndTelemetryPanel, except DrawRestoreMenuButton. A dd::ui::FrameScope must be open */
-    [[nodiscard]] bool BeginTelemetryPanel(const char* name, bool* p_open);
-
-    /** @brief Closes the telemetry panel. */
-    void EndTelemetryPanel();
-
-    /** @brief Draws a small text button that restores a closed panel. Returns true when it was clicked. */
-    [[nodiscard]] bool DrawRestoreMenuButton(bool* p_open);
-
     /** @brief Draws the title, the frame time, the compute configuration and the close button. */
     void DrawTelemetryBanner(const OceanSimulationSettings& settings, float frame_seconds, bool* p_open);
 

@@ -31,7 +31,6 @@ namespace ocean
         constexpr float k_Space3 = 12.0f;
         constexpr float k_Space4 = 16.0f;
 
-        constexpr float k_PanelMargin = 16.0f;
         constexpr float k_LabelColumnWidth = 150.0f;
         constexpr float k_SliderRowHeight = 34.0f;
         constexpr float k_SliderTrackOffset = 26.0f;
@@ -114,7 +113,6 @@ namespace ocean
                           std::string_view text);
         void TextItem(Face face, ImU32 color, std::string_view text);
         void TextItemRight(Face face, ImU32 color, std::string_view text);
-        void DrawPanelSurface(const ImVec2& min_pos, const ImVec2& max_pos);
         void DrawCloseCross(ImDrawList* draw_list, const ImVec2& min_pos, float size, ImU32 color);
         void DrawCompass(ImDrawList* draw_list, const ImVec2& center, float radius, const SeaState& state);
         void DrawCompassArrow(ImDrawList* draw_list, const ImVec2& center, float angle_radians, float length,
@@ -128,107 +126,6 @@ namespace ocean
         [[nodiscard]] bool MatchesPreset(const SeaState& current, const SeaState& preset) noexcept;
         void DrawTimingTable(const char* table_id, const rhi::GpuTimers& gpu_timers,
                              const std::unordered_map<uint64_t, double>& timing_averages, ImU32 queue_color);
-    }
-
-    bool BeginTelemetryPanel(const char* name, bool* p_open)
-    {
-        if (p_open != nullptr && !(*p_open))
-        {
-            return false;
-        }
-
-
-        const ImGuiViewport* viewport = ImGui::GetMainViewport();
-        const float margin = Px(k_PanelMargin);
-        const float maxHeight = std::max(viewport->WorkSize.y - 2.0f * margin, 320.0f);
-        const float minWidth = Px(440.0f);
-        const float maxWidth = std::max(viewport->WorkSize.x - 2.0f * margin, Px(850.0f));
-
-        ImGui::SetNextWindowPos(ImVec2{ viewport->WorkPos.x + margin, viewport->WorkPos.y + margin },
-                                ImGuiCond_FirstUseEver);
-        ImGui::SetNextWindowSizeConstraints(ImVec2{ minWidth, 300.0f }, ImVec2{ maxWidth, maxHeight });
-        ImGui::SetNextWindowSize(ImVec2{ Px(480.0f), maxHeight }, ImGuiCond_FirstUseEver);
-
-        constexpr ImGuiWindowFlags k_Flags =
-            ImGuiWindowFlags_NoTitleBar |
-            ImGuiWindowFlags_NoCollapse |
-            ImGuiWindowFlags_NoSavedSettings |
-            ImGuiWindowFlags_NoBackground;
-
-        const bool open = ImGui::Begin(name, p_open, k_Flags);
-
-        const ImVec2 windowMin = ImGui::GetWindowPos();
-        const ImVec2 windowMax{ windowMin.x + ImGui::GetWindowWidth(), windowMin.y + ImGui::GetWindowHeight() };
-        DrawPanelSurface(windowMin, windowMax);
-
-        return open;
-    }
-
-    void EndTelemetryPanel()
-    {
-        ImGui::End();
-    }
-
-    bool DrawRestoreMenuButton(bool* p_open)
-    {
-        if (p_open != nullptr && *p_open)
-        {
-            return false;
-        }
-
-
-        const ImGuiViewport* viewport = ImGui::GetMainViewport();
-        const float margin = Px(k_PanelMargin);
-        ImGui::SetNextWindowPos(ImVec2{ viewport->WorkPos.x + margin, viewport->WorkPos.y + margin }, ImGuiCond_Always);
-
-        constexpr ImGuiWindowFlags k_Flags =
-            ImGuiWindowFlags_NoDecoration |
-            ImGuiWindowFlags_AlwaysAutoResize |
-            ImGuiWindowFlags_NoSavedSettings |
-            ImGuiWindowFlags_NoFocusOnAppearing |
-            ImGuiWindowFlags_NoNav |
-            ImGuiWindowFlags_NoBackground;
-
-        bool clicked = false;
-
-        if (ImGui::Begin("##RestoreTelemetryPanel", nullptr, k_Flags))
-        {
-            ImDrawList* drawList = ImGui::GetWindowDrawList();
-            const ImVec2 position = ImGui::GetCursorScreenPos();
-            const ImVec2 buttonSize{ Px(88.0f), Px(28.0f) };
-
-            if (ImGui::InvisibleButton("##restore_menu_btn", buttonSize))
-            {
-                if (p_open != nullptr)
-                {
-                    *p_open = true;
-                }
-
-                clicked = true;
-            }
-
-            const bool hovered = ImGui::IsItemHovered();
-            const ImVec2 maxPosition{ position.x + buttonSize.x, position.y + buttonSize.y };
-            drawList->AddRectFilled(position, maxPosition, hovered ? Colors().SurfacePopup : Colors().Surface);
-            drawList->AddRect(position, maxPosition, hovered ? Colors().LineStrong : Colors().LineWeak);
-
-            const float lineLeft = position.x + Px(k_Space3);
-            const float lineRight = lineLeft + Px(12.0f);
-            const float lineCenter = position.y + 0.5f * buttonSize.y;
-            const ImU32 iconColor = hovered ? Colors().TextValue : Colors().TextLabel;
-
-            for (int32_t line = -1; line <= 1; ++line)
-            {
-                const float lineY = lineCenter + static_cast<float>(line) * Px(4.0f);
-                drawList->AddLineH(lineLeft, lineRight, lineY, iconColor, 1.0f);
-            }
-
-            const float textY = position.y + 0.5f * (buttonSize.y - LineHeight(Face::Caps));
-            PutText(drawList, Face::Caps, ImVec2{ lineRight + Px(k_Space2), textY }, iconColor, "MENU");
-        }
-
-        ImGui::End();
-        return clicked;
     }
 
     void DrawTelemetryBanner(const OceanSimulationSettings& settings, float frame_seconds, bool* p_open)
@@ -911,13 +808,6 @@ namespace ocean
             }
 
             TextItem(face, color, text);
-        }
-
-        void DrawPanelSurface(const ImVec2& min_pos, const ImVec2& max_pos)
-        {
-            ImDrawList* drawList = ImGui::GetBackgroundDrawList();
-            drawList->AddRectFilled(min_pos, max_pos, Colors().Surface);
-            drawList->AddRect(min_pos, max_pos, Colors().LineWeak, 0.0f, 1.0f);
         }
 
         void DrawCloseCross(ImDrawList* draw_list, const ImVec2& min_pos, float size, ImU32 color)

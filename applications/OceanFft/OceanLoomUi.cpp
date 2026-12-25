@@ -12,6 +12,8 @@
 #include "OceanTypes.hpp"
 #include "OceanUi.hpp"
 #include "SeaState.hpp"
+#include "SeaState.reflect.hpp"
+#include "SeaStateEditor.hpp"
 #include "UiFrame.hpp"
 #include "UiTheme.hpp"
 #include <cstdint>
@@ -78,6 +80,22 @@ namespace ocean_loom
             }
         }
 
+        // ocean.SeaStatePanel: the hero readout and the heading rose, then the default rows. The readout comes
+        // through the decorator's user data
+        void DrawSeaStatePanel(const dd::ui::DrawContext& context,
+                               const foundation::reflect::TypeInfo& type,
+                               const void* value)
+        {
+            const auto* data = static_cast<const SeaStateDecorationData*>(context.Decorator.UserData);
+
+            if (data != nullptr && data->Readout != nullptr)
+            {
+                ocean::DrawSeaReadout(*static_cast<const ocean::SeaState*>(value), *data->Readout);
+            }
+
+            context.DrawDefaultFields(type, value, context.Decorator);
+        }
+
         // An on/off toggle over a uint32_t flag
         bool DrawFlagToggle(const char* id, std::string_view label, uint32_t& flag)
         {
@@ -90,6 +108,9 @@ namespace ocean_loom
 
     OceanPanel::OceanPanel() noexcept
     {
+        widgets.RegisterBuiltins();
+        widgets.RegisterTag(foundation::reflect::Describe<ocean::SeaState>::UiWidget, &DrawSeaStatePanel);
+        RegisterSeaStateRemaps(widgets.Remaps());
     }
 
     void OceanPanel::AttachGraph(const loom::Graph& attached_graph)
@@ -116,7 +137,12 @@ namespace ocean_loom
 
         {
             ocean::DrawTelemetryBanner(context.Simulation, context.FrameSeconds, nullptr);
-            ocean::DrawSeaReadout(settings.Sea.State, resolved.Readout);
+
+            // the new Sea State tab draws the readout inside its Inspector
+            if (currentTab != ocean::TelemetryTab::SeaState || !useInspectorSeaState)
+            {
+                ocean::DrawSeaReadout(settings.Sea.State, resolved.Readout);
+            }
 
             bool paused = context.Clock.Paused();
             // the Loom app has no snapshot: the control draws, and its request is dropped
@@ -219,6 +245,26 @@ namespace ocean_loom
     }
 
     void OceanPanel::drawSeaStateTab(ocean::OceanSettings& settings, PanelChanges& changes)
+    {
+        (void)ocean::DrawToggle("##sea_state_panel", "Panel", "OLD", "NEW", &useInspectorSeaState);
+
+        if (!useInspectorSeaState)
+        {
+            drawOldSeaStateTab(settings, changes);
+            return;
+        }
+
+        ocean::SeaState& seaState = settings.Sea.State;
+        bool changed = ocean::DrawPresetSelector(seaState);
+
+        decorationData = SeaStateDecorationData{ &seaState, &resolved.Readout, &resolved.Spectrum };
+        proposals.Clear();
+        inspector.Draw(1u, "", seaState, proposals, dd::ui::FieldDecorator{ &DecorateSeaState, &decorationData });
+        changed = ApplySeaStateProposals(proposals.Proposals(), seaState) || changed;
+        changes.SeaState |= changed;
+    }
+
+    void OceanPanel::drawOldSeaStateTab(ocean::OceanSettings& settings, PanelChanges& changes)
     {
         ocean::SeaState& seaState = settings.Sea.State;
         const ocean::SeaStateReadout& readout = resolved.Readout;
