@@ -16,10 +16,10 @@
 
 namespace
 {
-    constexpr std::array<foundation::cli::NamedValue<planet::patch::CoverRule>, 2> k_CoverChoices
+    constexpr std::array<foundation::cli::NamedValue<planet::patch::PatchGridSpec>, 2> k_CutChoices
     {
-        foundation::cli::NamedValue<planet::patch::CoverRule>{ "terrane", planet::patch::CoverRule::TerraneMean },
-        foundation::cli::NamedValue<planet::patch::CoverRule>{ "net", planet::patch::CoverRule::NetOfWear },
+        foundation::cli::NamedValue<planet::patch::PatchGridSpec>{ "patch", planet::patch::PatchGridSpec{} },
+        foundation::cli::NamedValue<planet::patch::PatchGridSpec>{ "parent", planet::patch::k_ParentCut },
     };
 
     struct CliOptions
@@ -29,18 +29,13 @@ namespace
         std::optional<int32_t> FrameIndex;
         std::optional<double> TargetTimeMy;
         std::array<double, 2> CenterLatLon{ 0.0, 0.0 };
-        double SizeKm{ 640.0 };
-        int32_t InnerPx{ 512 };
-        double MarginFrac{ 0.25 };
-        std::optional<int32_t> MarginPxOverride;
-        double InflowContext{ 2.5 };
-        bool UseL0ConnectedOcean{ true };
-        bool KeepEnclosedOcean{ false };
-        bool EmitStrata{ true };
-        double MinTerraneKm2{ 6500.0 };
+        planet::patch::PatchGridSpec Cut{};
+        std::optional<double> SizeKm;
+        std::optional<int32_t> InnerPx;
+        std::optional<int32_t> MarginPx;
+        std::optional<double> InflowContext;
         double SeamSoftness{ 1.0 };
         double FaultHealMy{ 100.0 };
-        planet::patch::CoverRule Cover{ planet::patch::CoverRule::NetOfWear };
     };
 
     void PrintCliError(const foundation::cli::CliResult& result, const foundation::cli::CommandLine& cmd);
@@ -63,37 +58,34 @@ int main(int argc, char** argv)
                "Zero-based raw frame index to extract.")
         .Value("t-my", opts.TargetTimeMy, foundation::cli::ValueRange<double>{ 0.0, 1.0e6 }, "My",
                "Target simulation time in My (nearest frame is selected).")
-        .Value("size-km", opts.SizeKm, foundation::cli::ValueRange<double>{ 1.0, 20000.0 }, "km",
-               "Inner patch width in km (default 640).")
-        .Value("px", opts.InnerPx, foundation::cli::ValueRange<int32_t>{ 16, 8192 }, "N",
-               "Inner patch pixels per side (default 512).")
-        .Value("margin", opts.MarginFrac, foundation::cli::ValueRange<double>{ 0.0, 2.0 }, "frac",
-               "Margin fraction per side (default 0.25).")
-        .Value("margin-px", opts.MarginPxOverride, foundation::cli::ValueRange<int32_t>{ 0, 4096 }, "N",
-               "Explicit margin in pixels (overrides --margin).")
-        .Value("inflow-context", opts.InflowContext, foundation::cli::ValueRange<double>{ 0.0, 10.0 }, "mult",
-               "Context grid width multiple for edge inflow (default 2.5; 0 disables).")
-        .Value("min-terrane-km2", opts.MinTerraneKm2, foundation::cli::ValueRange<double>{ 0.0, 1.0e6 }, "km2",
-               "Smaller pieces of a terrane join their neighbour (default 6500; 0 disables).")
-        .Value("seam-softness", opts.SeamSoftness, foundation::cli::ValueRange<double>{ 0.0, 10.0 }, "mult",
-               "How much softer the seams between terranes are (default 1; 0 disables).")
+        .Choice("cut", opts.Cut, std::span<const foundation::cli::NamedValue<planet::patch::PatchGridSpec>>{ k_CutChoices },
+                "patch: 640 km with a margin, 1.25 km cells (default). parent: 3840 km around it, 5 km cells.");
+
+    foundation::cli::FlagSet dialFlags("Dials");
+    dialFlags
         .Value("fault-heal-my", opts.FaultHealMy, foundation::cli::ValueRange<double>{ 0.0, 10000.0 }, "My",
                "Time in which old faults and seams heal by half (default 100; 0 = nothing heals).")
-        .Choice("cover", opts.Cover, std::span<const foundation::cli::NamedValue<planet::patch::CoverRule>>{ k_CoverChoices },
-                "Where the thickness of the cover comes from (default net).")
-        .Toggle("l0-connected-ocean", opts.UseL0ConnectedOcean,
-                "Run global L0 connected-ocean flood before sampling (default on).")
-        .Toggle("keep-enclosed-ocean", opts.KeepEnclosedOcean,
-                "Keep below-sea ponds inside the patch as ocean (default off).")
-        .Toggle("strata", opts.EmitStrata,
-                "Emit strata_model.json alongside patch fields (default on).");
+        .Value("seam-softness", opts.SeamSoftness, foundation::cli::ValueRange<double>{ 0.0, 10.0 }, "mult",
+               "How much softer the seams between terranes are (default 1; 0 disables).");
 
-    const foundation::cli::CliResult claimRes = cmd.Claim(flags);
+    // each one replaces a number of --cut
+    foundation::cli::FlagSet testFlags("For tests: another cut");
+    testFlags
+        .Value("size-km", opts.SizeKm, foundation::cli::ValueRange<double>{ 1.0, 20000.0 }, "km", "Width without the margin.")
+        .Value("px", opts.InnerPx, foundation::cli::ValueRange<int32_t>{ 16, 8192 }, "N", "Pixels per side without the margin.")
+        .Value("margin-px", opts.MarginPx, foundation::cli::ValueRange<int32_t>{ 0, 4096 }, "N", "Margin in pixels.")
+        .Value("inflow-context", opts.InflowContext, foundation::cli::ValueRange<double>{ 0.0, 10.0 }, "mult",
+               "How far around the cut rivers are followed, in widths (0 = none flow in).");
 
-    if (!claimRes.Succeeded())
+    for (const foundation::cli::FlagSet* layer : { &flags, &dialFlags, &testFlags })
     {
-        PrintCliError(claimRes, cmd);
-        return 1;
+        const foundation::cli::CliResult claimRes = cmd.Claim(*layer);
+
+        if (!claimRes.Succeeded())
+        {
+            PrintCliError(claimRes, cmd);
+            return 1;
+        }
     }
 
     const foundation::cli::CliResult finishRes = cmd.Finish();
@@ -122,22 +114,15 @@ int main(int argc, char** argv)
         return 1;
     }
 
-    planet::patch::PatchGridSpec spec{};
+    planet::patch::PatchGridSpec spec = opts.Cut;
     spec.CenterLatDeg = opts.CenterLatLon[0];
     spec.CenterLonDeg = opts.CenterLatLon[1];
-    spec.SizeKm = opts.SizeKm;
-    spec.InnerPx = opts.InnerPx;
-    spec.MarginPx = opts.MarginPxOverride.has_value()
-        ? *opts.MarginPxOverride
-        : static_cast<int32_t>(std::llround(opts.MarginFrac * static_cast<double>(opts.InnerPx)));
-    spec.InflowContext = opts.InflowContext;
-    spec.UseL0ConnectedOcean = opts.UseL0ConnectedOcean;
-    spec.KeepEnclosedOcean = opts.KeepEnclosedOcean;
-    spec.EmitStrata = opts.EmitStrata;
-    spec.MinTerraneKm2 = opts.MinTerraneKm2;
+    spec.SizeKm = opts.SizeKm.value_or(spec.SizeKm);
+    spec.InnerPx = opts.InnerPx.value_or(spec.InnerPx);
+    spec.MarginPx = opts.MarginPx.value_or(spec.MarginPx);
+    spec.InflowContext = opts.InflowContext.value_or(spec.InflowContext);
     spec.SeamSoftness = opts.SeamSoftness;
     spec.FaultHealMy = opts.FaultHealMy;
-    spec.Cover = opts.Cover;
 
     const int32_t frameIndex = opts.FrameIndex.value_or(-1);
     const double targetTimeMy = opts.TargetTimeMy.value_or(-1.0);
@@ -154,7 +139,7 @@ int main(int argc, char** argv)
 
     const planet::patch::PatchGrid2D& patch = *patchRes;
     const planet::patch::PatchError writeErr =
-        planet::patch::WritePatchDirectory(opts.OutDir, patch, opts.RunDir, spec.EmitStrata);
+        planet::patch::WritePatchDirectory(opts.OutDir, patch, opts.RunDir);
 
     if (writeErr != planet::patch::PatchError::Success)
     {

@@ -37,14 +37,6 @@ namespace planet::patch
 
     [[nodiscard]] std::string_view ToString(StackKind kind) noexcept;
 
-    // Where the thickness of the cover comes from (README, "The cover of each cell").
-    enum class CoverRule : uint8_t
-    {
-        Invalid = 0,
-        TerraneMean,
-        NetOfWear,
-    };
-
     // One value per cell, all of the same size. DesertM and ShelfM in metres, the rest in kilometres.
     struct CoverLayers
     {

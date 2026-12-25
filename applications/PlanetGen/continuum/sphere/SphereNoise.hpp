@@ -15,9 +15,6 @@ namespace continuum::sphere
 [[nodiscard]] math::Double3 SeedDirection(uint64_t& state) noexcept;
 // Returns fractal value noise in [0, 1].
 [[nodiscard]] double Fbm3D(const math::Double3& p, uint32_t seed, int32_t octaves) noexcept;
-// Returns ridged noise in [-1, 1] with high, branching crests.
-[[nodiscard]] double SwissTurbulence3D(const math::Double3& p, uint32_t seed, int32_t octaves) noexcept;
-
 }
 
 #endif // !DIAMOND_DOGS_PLANETGEN_SPHERE_NOISE_HPP

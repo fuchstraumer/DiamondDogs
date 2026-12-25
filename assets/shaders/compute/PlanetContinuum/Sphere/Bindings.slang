@@ -15,7 +15,6 @@ struct SphereUniforms
 
     float T0Km;
     float EpsKm;
-    float ExWKm;
     float LcKm;
 
     float LminKm;
@@ -34,14 +33,11 @@ struct SphereUniforms
     float ChannelRecvLoKm;
 
     float ChannelRecvHiKm;
-    float PtCfl;
-    float PtDamp;
     float TraitLog2Span;
 
     // Crust thinner than this is brittle through its whole depth and has no ductile stiffness (km).
     float RuptureKm;
     uint MantleSourceCount;
-    uint Flags;
     float DamageHealDecayW;
 
     float DamageGainMy;
@@ -50,7 +46,6 @@ struct SphereUniforms
     float RheologyN;
 
     float RheologyThickFloor;
-    float CollisionStallKm;
     float ArcDepositRate;
     float FlexureLambdaKm2;
 
@@ -61,13 +56,6 @@ struct SphereUniforms
 
     float DynamicTopoScale;
     float HotspotScale;
-    // Subaerial denudation (Surface.slang, ChannelFluxCS): dt_sub * D (km^2), the freeboard where the weight is 1 (km),
-    // the weight cap, and the reference sea level for freeboard (km).
-    float ErosionKSub;
-    float ErosionHRefKm;
-
-    float ErosionWMax;
-    float ErosionSeaKm;
     float ArcReturnRatio;
     // Land denudation sink (Ocean.slang, DenudeSinkCS): crust removed per step per km of freeboard (km/km).
     float DenudeFrac;
@@ -84,8 +72,8 @@ struct SphereUniforms
     // pulses on continent relative to the ocean ones.
     float EruptionOceanShare;
     float EruptionLandScale;
-    // Slab-geometry volcanic arc band (--arc-v2): dehydration depth (km), reference slab dip at 70 My ocean age
-    // (degrees), Gaussian band half-width (km). ArcBandWidthKm <= 0 keeps legacy coastal-blur arcs.
+    // Slab-geometry volcanic arc band : dehydration depth (km), reference slab dip at 70 My ocean age
+    // (degrees), Gaussian band half-width (km).
     float ArcSlabDepthKm;
     float ArcSlabDipDeg;
 
@@ -265,15 +253,13 @@ StructuredBuffer<float4> DriveIn;
 [ls_resource_tags("SameAs:MantleSources")]
 StructuredBuffer<float4> MantleSourcesIn;
 
-// Cell-centered 3D tangent velocity (xyz = v_i, w = 0) and PT momentum
+// Cell-centered 3D tangent velocity (xyz = v_i, w = 0)
 [ls_resource_tags("SameAs:Vel")]
 RWStructuredBuffer<float4> VelRW;
 // The operator input. The multigrid levels bind it by name to their correction MgX.
 [ls_resource_tags("SameAs:MgX")]
 StructuredBuffer<float4> VelIn;
 
-[ls_resource_tags("SameAs:PtDv")]
-RWStructuredBuffer<float4> PtDvRW;
 
 // Solve coefficient and scratch buffers
 [ls_resource_tags("Access:WriteOnly SameAs:CellCoeff")]
@@ -282,7 +268,7 @@ RWStructuredBuffer<float4> CellCoeffOut;   // x = m, y = a, z = C, w = gpe
 StructuredBuffer<float4> CellCoeffIn;
 
 [ls_resource_tags("SameAs:CellForce Access:WriteOnly")]
-RWStructuredBuffer<float4> CellForceOut;   // xyz = f_rhs (tangent), w = ptDtau
+RWStructuredBuffer<float4> CellForceOut;   // xyz = f_rhs (tangent), w = 0
 [ls_resource_tags("SameAs:CellForce")]
 StructuredBuffer<float4> CellForceIn;
 
@@ -302,8 +288,6 @@ RWStructuredBuffer<float> PartialNormOut;
 [ls_resource_tags("SameAs:PartialNorm")]
 StructuredBuffer<float> PartialNormIn;
 
-[ls_resource_tags("SameAs:NormResult Access:WriteOnly")]
-RWStructuredBuffer<float> NormResultOut;
 
 // Strain smoothing, advection, and channel-flow scratch buffers
 [ls_resource_tags("Access:WriteOnly")]
@@ -577,4 +561,3 @@ static const float k_TwoPi = 6.28318530718f;
 static const float k_InvHalfPi = 0.6366197723675814f;
 
 
-groupshared float gs_Norm[256];

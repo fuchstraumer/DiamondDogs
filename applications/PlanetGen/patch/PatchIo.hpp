@@ -29,12 +29,11 @@ namespace planet::patch
     [[nodiscard]] PatchError WriteEruptionsJson(const std::filesystem::path& file_path,
                                                 std::span<const PatchEruption> eruptions);
 
-    // Writes the complete uncompressed .npy + patch_meta.json + optional strata_model.json directory
+    // Writes the complete uncompressed .npy + patch_meta.json + strata_model.json directory
     // directly consumable by PlanetErosionPatch.
     [[nodiscard]] PatchError WritePatchDirectory(const std::filesystem::path& out_dir,
                                                  const PatchGrid2D& patch,
-                                                 const std::filesystem::path& source_run,
-                                                 bool write_strata);
+                                                 const std::filesystem::path& source_run);
 }
 
 #endif // !DIAMOND_DOGS_PLANET_GEN_PATCH_IO_HPP

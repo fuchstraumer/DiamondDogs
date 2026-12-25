@@ -144,9 +144,6 @@ namespace
         spec.InnerPx = 32;
         spec.MarginPx = 8;
         spec.InflowContext = 0.0;
-        spec.UseL0ConnectedOcean = false;
-        spec.KeepEnclosedOcean = false;
-        spec.EmitStrata = true;
 
         PatchResult<PatchGrid2D> res = SampleGnomonicPatch(frame, spec);
         ASSERT_TRUE(res.has_value());
@@ -184,7 +181,6 @@ namespace
         spec.InnerPx = 32;
         spec.MarginPx = 0;
         spec.InflowContext = 0.0;
-        spec.UseL0ConnectedOcean = false;
 
         const PatchResult<PatchGrid2D> onEarth = SampleGnomonicPatch(frame, spec);
         frame.Planet = world;
@@ -199,9 +195,9 @@ namespace
         EXPECT_NEAR(smallDeg / earthDeg, 2.0, 0.01);
 
         const std::filesystem::path folder = std::filesystem::temp_directory_path() / "dd_patch_planet_test";
-        ASSERT_EQ(WritePatchDirectory(folder, *onEarth, "run", false), PatchError::Success);
+        ASSERT_EQ(WritePatchDirectory(folder, *onEarth, "run"), PatchError::Success);
         EXPECT_FALSE(planet::LoadRecordedPlanet(folder / "patch_meta.json").has_value());
-        ASSERT_EQ(WritePatchDirectory(folder, *onSmall, "run", false), PatchError::Success);
+        ASSERT_EQ(WritePatchDirectory(folder, *onSmall, "run"), PatchError::Success);
         const std::optional<planet::DescriptorResult> recorded =
             planet::LoadRecordedPlanet(folder / "patch_meta.json");
         ASSERT_TRUE(recorded.has_value());
@@ -526,7 +522,6 @@ namespace
         // a quiet platform, a belt, a rift
         frame.FoldShortening = { 1.0f, 0.3f, 1.0f };
         frame.PeakDamage = { 0.0f, 0.0f, 0.9f };
-        frame.HasWornMarker = true;
         const math::Double3 east{ 0.0, 1.0, 0.0 };
         const math::Double3 north{ 0.0, 0.0, 1.0 };
         const std::vector<TerraneFacts> facts = GatherTerraneFacts(frame, ids, east, north);
@@ -534,11 +529,6 @@ namespace
         EXPECT_NEAR(facts[0].Broken, 0.0, 1.0e-9);
         EXPECT_NEAR(facts[1].Broken, 1.0, 1.0e-9);
         EXPECT_NEAR(facts[2].Broken, 1.0, 1.0e-9);
-
-        frame.HasWornMarker = false;
-        const std::vector<TerraneFacts> old = GatherTerraneFacts(frame, ids, east, north);
-        EXPECT_NEAR(old[1].Broken, 0.0, 1.0e-9);
-        EXPECT_NEAR(old[2].Broken, 0.6, 1.0e-6);
     }
 
     // The planet takes its wear off the shelf rock, the fill and the lava itself, so taking it off again removes cover that is there.
@@ -696,7 +686,7 @@ namespace
         // Node 1: planet.ConnectedOceanPatch consuming Node 0
         graph.Nodes.push_back(cc::AuthoredNode{
             .KindName = std::string{ ConnectedOceanPatchKind::Name },
-            .Params = cc::ParamsBox::Make(ConnectedOceanPatchParams{ .SeaLevelM = 0.0f, .KeepEnclosed = false }),
+            .Params = cc::ParamsBox::Make(ConnectedOceanPatchParams{ .SeaLevelM = 0.0f }),
         });
 
         graph.Edges.push_back(cc::AuthoredEdge{
@@ -1070,6 +1060,10 @@ namespace
         EXPECT_FLOAT_EQ(loaded->ElevationAboveSeaKm[0], 2.0f);
         ASSERT_EQ(loaded->VolcGrowthKmMy.size(), k_Cells);
         EXPECT_NEAR(loaded->VolcGrowthKmMy[0], 0.1f, 1e-5f);
+        // the climate can read a run without the wear markers, a patch needs them
+        const PatchResult<PatchGrid2D> refused = ExtractPatchPipeline(tmpDir, 2, 0.0, PatchGridSpec{});
+        ASSERT_FALSE(refused.has_value());
+        EXPECT_EQ(refused.error(), PatchError::NoWearMarkers);
         EXPECT_FALSE(loaded->Planet.has_value());
         EXPECT_EQ(loaded->PlanetRadiusKm, 6371.0);
 

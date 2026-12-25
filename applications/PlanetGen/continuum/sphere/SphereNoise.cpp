@@ -55,53 +55,6 @@ double Fbm3D(const Double3& p, uint32_t seed, int32_t octaves) noexcept
     return (norm > 0.0) ? (sum / norm) : 0.0;
 }
 
-// Swiss turbulence (Giliam de Carpentier, "Scape: 3. Procedural extensions", 2012), the rule in the noise
-// library's NoiseRules.slang (Swiss, original warp, no falloff, hard clamp), on value noise with a
-// central-difference gradient. Ridged octaves; each octave samples at a position moved along the accumulated
-// gradient, and the running sum scales the amplitude, so crests branch and valleys stay smooth. Returns [-1,
-// 1], crests high.
-double SwissTurbulence3D(const Double3& p, uint32_t seed, int32_t octaves) noexcept
-{
-    constexpr double k_Gain = 0.5;
-    constexpr double k_WarpStrength = 0.15;
-    constexpr double k_Lacunarity = 2.0;
-    constexpr double k_Step = 1e-3;
-
-    double sum = 0.0;
-    double range = 0.0;
-    double amplitude = 1.0;
-    double envelope = 1.0;
-    Double3 warpSum{ 0.0, 0.0, 0.0 };
-    Double3 offset{ 0.0, 0.0, 0.0 };
-
-    for (int32_t o = 0; o < octaves; ++o)
-    {
-        const double freq = std::pow(k_Lacunarity, static_cast<double>(o));
-        const Double3 q = p * freq + offset;
-        const uint32_t s = seed + (static_cast<uint32_t>(o) * 97u);
-        const auto noiseAt = [s](double x, double y, double z) noexcept
-        {
-            return (2.0 * ValueNoise3D(x, y, z, s)) - 1.0;
-        };
-        const double n = noiseAt(q.x, q.y, q.z);
-        const Double3 grad
-        {
-            (noiseAt(q.x + k_Step, q.y, q.z) - noiseAt(q.x - k_Step, q.y, q.z)) / (2.0 * k_Step),
-            (noiseAt(q.x, q.y + k_Step, q.z) - noiseAt(q.x, q.y - k_Step, q.z)) / (2.0 * k_Step),
-            (noiseAt(q.x, q.y, q.z + k_Step) - noiseAt(q.x, q.y, q.z - k_Step)) / (2.0 * k_Step),
-        };
-
-        sum += amplitude * (1.0 - std::abs(n));
-        range += envelope;
-        warpSum = warpSum + grad * (amplitude * -n);
-        offset = warpSum * (k_WarpStrength * freq * k_Lacunarity);
-        amplitude *= k_Gain * std::clamp(sum, 0.0, 1.0);
-        envelope *= k_Gain;
-    }
-
-    return (range > 0.0) ? ((2.0 * sum / range) - 1.0) : 0.0;
-}
-
 namespace
 {
     double ValueNoise3D(double x, double y, double z, uint32_t seed) noexcept

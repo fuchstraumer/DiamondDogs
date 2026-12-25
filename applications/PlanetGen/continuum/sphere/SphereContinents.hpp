@@ -12,7 +12,6 @@ namespace continuum::sphere
 void SeedNoiseContinents(const SphereMeshData& mesh,
                          uint32_t seed,
                          double land_fraction,
-                         bool traits_enabled,
                          double craton_interior_km,
                          int32_t terrane_count,
                          const TraitFieldSpec& trait_field,

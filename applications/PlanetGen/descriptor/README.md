@@ -60,6 +60,8 @@ Each derived value is scaled from its value on Earth, so that Earth gives the ex
 | Scale height | 8.43 / (m g), g in Earth gravities, at 288.15 K |
 | Lapse rate | 6.5 g m |
 | Freezing point of the sea | -1.8 × salinity / 0.035 |
+| Density of the sea | 1000 + 25 × salinity / 0.035 |
+| Volume of the water | mass / density of the sea; the tectonics keep it constant |
 | Buoyancy of the crust | 1 - crust density / mantle density |
 
 Limits of these rules:

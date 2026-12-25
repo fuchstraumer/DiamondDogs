@@ -63,14 +63,7 @@ namespace planet::patch
 
         std::vector<float> connected;
 
-        if (params.KeepEnclosed)
-        {
-            connected = rawOcean;
-        }
-        else
-        {
-            (void)FloodConnectedOceanPatch(width, height, rawOcean, connected);
-        }
+        (void)FloodConnectedOceanPatch(width, height, rawOcean, connected);
 
         std::vector<float> enclosed(count, 0.0f);
 
@@ -113,9 +106,6 @@ namespace planet::patch
         spec.InnerPx = static_cast<int32_t>(params.InnerPx);
         spec.MarginPx = static_cast<int32_t>(params.MarginPx);
         spec.InflowContext = params.InflowContext;
-        spec.UseL0ConnectedOcean = params.UseL0ConnectedOcean;
-        spec.KeepEnclosedOcean = params.KeepEnclosedOcean;
-        spec.EmitStrata = false;
 
         PatchResult<PatchGrid2D> patchRes = ExtractPatchPipeline(std::filesystem::path{ params.RunDir },
                                                                  params.FrameIndex,

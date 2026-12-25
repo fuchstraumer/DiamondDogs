@@ -46,8 +46,7 @@ namespace continuum::sphere
                                             const RunResult& result);
     void DestroySimResources(ResourceContext& resources,
                              std::unique_ptr<loom::Graph>& graph,
-                             SimResources& sim,
-                             bool has_mg_levels);
+                             SimResources& sim);
 }
 
 #endif // !DIAMOND_DOGS_PLANETGEN_SPHERE_RUNNER_HPP

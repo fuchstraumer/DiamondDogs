@@ -5,7 +5,7 @@ __include Sphere.Common;
 // =============================================================================
 // 9. Multigrid-preconditioned BiCGStab (Opus, 2026-12-06)
 // =============================================================================
-// The operator is the one the PT solve uses: PtCellGradCS and PtEdgeTractionCS give the edge tractions of the
+// The operator is in Operator.slang: PtCellGradCS and PtEdgeTractionCS give the edge tractions of the
 // operator input, and A x = a x - div(tau(x)) on land cells. Each multigrid level runs the same kernels on its own
 // buffers (the level prefix picks them). The design and its tests are in
 // applications/PlanetGen/scripts/continuum/mg_sphere_proto.py.

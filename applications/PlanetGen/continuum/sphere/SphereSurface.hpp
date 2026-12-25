@@ -24,10 +24,7 @@ void ComputeElevationField(std::span<const float> thickness,
                                       double sea_level_km,
                                       double time_my,
                                       double max_cfl);
-[[nodiscard]] double ComputeWaterVolumeForSeaLevel(std::span<const float> elev_km,
-                                                   double cell_area_km2,
-                                                   double sea_level_km) noexcept;
-[[nodiscard]] int64_t CountBasinCells(std::span<const float> thickness) noexcept;
+// The level at which the sea holds target_water_vol (km^3). Without water: the lowest point of the surface.
 [[nodiscard]] double SolveSeaLevelForWaterVolume(std::span<const float> elev_km,
                                                  double cell_area_km2,
                                                  double target_water_vol) noexcept;

@@ -27,67 +27,36 @@ namespace continuum::sphere
     {
         return RunOptions
         {
-            .Scene = SphereSceneKind::SpinPole,
-            .Order = 6u,
+            .Scene = SphereSceneKind::NoiseEarth,
+            .Order = 8u,
             .OutDir = {},
-            .PtTol = 1e-3f,
-            .PtDamp = 0.90f,
-            .PtCfl = 0.35f,
-            .PtMaxIters = 2048,
-            .Solver = SolverKind::Multigrid,
-            .MgMaxIters = 80,
-            .MgSetupEvery = k_MgSetupEverySteps,
             .Validation = rhi::ValidationLayers::Full,
-            .TraitsEnabled = true,
-            .ThincEnabled = true,
-            .MarkersEnabled = true,
-            .DumpRawFrames = false,
+            .DumpRawFrames = true,
             .DumpRawFromMy = 0.0,
             .DumpRawToMy = std::numeric_limits<double>::max(),
             .DumpSolveStep = -1,
-            .SpanMyOverride = 0.0,
-            .CaptureEveryMy = 0.0,
-            .BasalDragPaSPerM = k_EffectiveBasalDragPaSPerM,
-            .Argand = 0.2,
-            .ExWKm = k_ExWKm,
+            .SpanMy = 600.0,
+            .CaptureEveryMy = 5.0,
+            .Argand = 0.32,
             .ChannelScale = 1.0,
-            .TraitLog2Span = 2.0,
-            .RheologyN = 1.0,
-            .CollisionStallKm = 0.0,
-            .ArcDepositRate = 0.0,
-            .ArcReturnRatio = 1.0,
-            .ArcV2 = false,
+            .TraitLog2Span = 2.5,
+            .ArcDepositRate = 0.85,
             .SlabDepthKm = 105.0,
             .SlabDipDeg = 35.0,
             .ArcBandWidthKm = 45.0,
             .TerraneCount = 6,
-            .FlexureTeKm = 0.0,
-            .FlexureGain = 1.0,
+            .FlexureGain = 1.25,
             .LipScale = 1.0,
             .DynamicTopoScale = 1.0,
             .HotspotScale = 1.0,
             .EruptionOceanShare = 0.6,
             .EruptionLandScale = 1.0,
-            .ErosionDKm2PerMy = 0.0,
-            .DenudeTauMy = 0.0,
-            .DenudeMarginShare = 0.7,
-            .DenudeTrenchShare = 0.2,
-            .DenudeShelfKm = 0.15,
-            .DenudeFloorKm = 0.2,
-            .DenudeBasinShare = 0.0,
-            .BasinFillFraction = 0.5,
-            .EdotTauMy = k_TauEMy,
-            .BicgRestartIters = k_BicgRestartIters,
-            .CratonInteriorKm = 36.0,
-            .TraitField = TraitFieldSpec{ .Kind = TraitFieldKind::Voronoi, .CratonFreq = 2.0, .BeltFreq = 4.0, .BeltWidth = 0.10, .SwissShare = 0.25, .VoronoiCount = 28, .VoronoiBeltKm = 700.0, .VoronoiBeltShare = 0.7, .VoronoiBeltSpread = 1.0 },
+            .DenudeTauMy = 420.0,
+            .TraitField = TraitFieldSpec{ .VoronoiCount = 28, .VoronoiBeltKm = 700.0, .VoronoiBeltShare = 0.7, .VoronoiBeltSpread = 1.0 },
             .DriveShape = DriveShapeSpec{ .SegmentDeg = 15.0, .Bend = 0.15, .StrengthJitter = 0.45, .TimeJitter = 0.35 },
-            .HeatRift = HeatRiftSpec{ .Enabled = true, .Legacy = false, .TauMy = 80.0, .Threshold = 0.72, .SpeedKmPerMy = 35.0, .RadiusKm = 260.0, .RampMy = 40.0, .LifeMy = 160.0, .CooldownMy = 80.0, .Reserve = 96 },
-            .SeaLevel = SeaLevelKind::Basin,
+            .HeatRift = HeatRiftSpec{ .Threshold = 0.62, .SpeedKmPerMy = 35.0, .RadiusKm = 260.0, .RampMy = 40.0, .CooldownMy = 55.0 },
             .GalAssemble = GalAssembleKind::Direct,
-            .FineSmoother = FineSmootherKind::Assembled,
             .RiftOnsetStrain = k_DamageSoftScale,
-            .SheetScale = 1u,
-            .Palette = AtlasPaletteKind::Earth,
             .Seed = 1u,
             .LandFraction = 0.55,
             .CommandLine = {},
@@ -132,43 +101,10 @@ namespace continuum::sphere
             NamedValue<SphereSceneKind>{ "spin_pole", SphereSceneKind::SpinPole },
             NamedValue<SphereSceneKind>{ "noise_earth", SphereSceneKind::NoiseEarth },
         };
-        constexpr std::array<NamedValue<SolverKind>, 2> k_SolverChoices
-        {
-            NamedValue<SolverKind>{ "pt", SolverKind::PseudoTransient },
-            NamedValue<SolverKind>{ "mg", SolverKind::Multigrid },
-        };
-        constexpr std::array<NamedValue<TraitFieldKind>, 4> k_TraitFieldChoices
-        {
-            NamedValue<TraitFieldKind>{ "fbm", TraitFieldKind::Fbm },
-            NamedValue<TraitFieldKind>{ "cratons", TraitFieldKind::Cratons },
-            NamedValue<TraitFieldKind>{ "swiss", TraitFieldKind::Swiss },
-            NamedValue<TraitFieldKind>{ "voronoi", TraitFieldKind::Voronoi },
-        };
-        constexpr std::array<NamedValue<bool>, 2> k_RiftModeChoices
-        {
-            NamedValue<bool>{ "scheduled", false },
-            NamedValue<bool>{ "heat", true },
-        };
-        constexpr std::array<NamedValue<SeaLevelKind>, 3> k_SeaLevelChoices
-        {
-            NamedValue<SeaLevelKind>{ "basin", SeaLevelKind::Basin },
-            NamedValue<SeaLevelKind>{ "volume", SeaLevelKind::Volume },
-            NamedValue<SeaLevelKind>{ "fixed", SeaLevelKind::Fixed },
-        };
-        constexpr std::array<NamedValue<FineSmootherKind>, 2> k_FineSmootherChoices
-        {
-            NamedValue<FineSmootherKind>{ "assembled", FineSmootherKind::Assembled },
-            NamedValue<FineSmootherKind>{ "matrix-free", FineSmootherKind::MatrixFree },
-        };
         constexpr std::array<NamedValue<GalAssembleKind>, 2> k_GalAssembleChoices
         {
             NamedValue<GalAssembleKind>{ "direct", GalAssembleKind::Direct },
             NamedValue<GalAssembleKind>{ "probe", GalAssembleKind::Probe },
-        };
-        constexpr std::array<NamedValue<AtlasPaletteKind>, 2> k_PaletteChoices
-        {
-            NamedValue<AtlasPaletteKind>{ "earth", AtlasPaletteKind::Earth },
-            NamedValue<AtlasPaletteKind>{ "steppes", AtlasPaletteKind::Steppes },
         };
         constexpr std::array<NamedValue<rhi::ValidationLayers>, 2> k_ValidationChoices
         {
@@ -179,104 +115,68 @@ namespace continuum::sphere
         std::optional<std::array<double, 2>> dumpRawWindow;
         std::optional<std::array<int32_t, 2>> loomBarrierRange;
 
-        FlagSet sceneFlags("Scene & Output");
-        sceneFlags
-            .Choice("scene", out_options.Scene, std::span<const NamedValue<SphereSceneKind>>{ k_SceneChoices }, "Simulation scene preset.")
-            .Value("order", out_options.Order, ValueRange<uint32_t>{ 1u, 9u }, "N", "HEALPix grid order.")
-            .Value("planet", out_options.PlanetFile, "file", "Planet descriptor (JSON). Other options win over it.")
+        FlagSet runFlags("Files & Run");
+        runFlags
+            .Value("planet", out_options.PlanetFile, "file", "Planet descriptor (JSON). Without it: Earth. Other options win over it.")
             .Value("out-dir", out_options.OutDir, "dir", "Output capture directory.")
-            .Value("span-my", out_options.SpanMyOverride, "My", "Simulation span override in My.")
-            .Value("capture-every-my", out_options.CaptureEveryMy, "My", "Capture cadence in My.")
-            .Value("seed", out_options.Seed, "N", "Random seed for noise_earth.")
-            .Value("land-fraction", out_options.LandFraction, "F", "Initial continental fraction.")
-            .Value("sheet-scale", out_options.SheetScale, ValueRange<uint32_t>{ 1u, 4u }, "N", "Sheet PNG resolution multiplier.")
-            .Choice("palette", out_options.Palette, std::span<const NamedValue<AtlasPaletteKind>>{ k_PaletteChoices }, "Atlas elevation color palette.")
-            .Switch("dump-raw", out_options.DumpRawFrames, "Write raw float32 frame stacks and raw_frames.json.")
+            .Value("order", out_options.Order, ValueRange<uint32_t>{ 3u, 9u }, "N", "HEALPix grid order. A tile of markers needs order 3.")
+            .Value("span-my", out_options.SpanMy, ValueRange<double>{ 0.01, 10000.0 }, "My", "Length of the run in My.")
+            .Value("capture-every-my", out_options.CaptureEveryMy, ValueRange<double>{ 0.01, 10000.0 }, "My", "Time between two frames in My.")
+            .Toggle("dump-raw", out_options.DumpRawFrames, "Write the raw frames that the patch tool and the climate read.")
             .List("dump-raw-window", dumpRawWindow, "from,to", "Write raw frames only in [from, to] My.")
-            .Value("dump-solve-step", out_options.DumpSolveStep, "N", "Dump velocity solve buffers at step N.")
-            .Value("dump-groups", out_options.DumpGroupsDir, "dir", "Dump Loom pass group buffers to dir.")
-            .Value("dump-groups-step", out_options.DumpGroupsStep, "N", "Step index for --dump-groups.")
             .Choice("validation", out_options.Validation, std::span<const NamedValue<rhi::ValidationLayers>>{ k_ValidationChoices }, "Vulkan validation layer level.");
 
-        FlagSet tectonicFlags("Tectonics & Drive");
-        tectonicFlags
-            .Choice("sea-level", out_options.SeaLevel, std::span<const NamedValue<SeaLevelKind>>{ k_SeaLevelChoices }, "Capture-time sea level law.")
-            .Value("basal-drag", out_options.BasalDragPaSPerM, "Pa*s/m", "Effective basal drag coefficient.")
+        FlagSet worldFlags("Dials of the planet file");
+        worldFlags
+            .Value("seed", out_options.Seed, "N", "Seed of the continents and the mantle.")
+            .Value("land-fraction", out_options.LandFraction, "F", "Share of continental crust at the start.")
+            .Value("channel-scale", out_options.ChannelScale, ValueRange<double>{ 0.0, 10.0 }, "S", "Flow of the lower crust.")
+            .Value("lip-scale", out_options.LipScale, ValueRange<double>{ 0.0, 5.0 }, "S", "Flood basalt volume.")
+            .Value("hotspot-scale", out_options.HotspotScale, ValueRange<double>{ 0.0, 5.0 }, "S", "Hotspot volcano volume.");
+
+        FlagSet rockFlags("Dials: rock and mountains");
+        rockFlags
             .Value("argand", out_options.Argand, ValueRange<double>{ k_MinArgand, 20.0 }, "Ar",
                    "Sheet Argand number at Earth's gravity. The planet scales it, so the rock stays the same.")
-            .Value("ex-w", out_options.ExWKm, ValueRange<double>{ 0.0, 1.0e6 }, "km", "Excess-thickness weakening scale.")
-            .Value("channel-scale", out_options.ChannelScale, ValueRange<double>{ 0.0, 10.0 }, "S", "Lower-crustal channel flow scale.")
-            .Value("trait-span", out_options.TraitLog2Span, ValueRange<double>{ 0.0, 4.0 }, "log2", "Log2 stiffness contrast span.")
-            .Value("rheology-n", out_options.RheologyN, ValueRange<double>{ 1.0, 10.0 }, "n", "Power-law viscosity exponent.")
-            .Value("collision-stall-km", out_options.CollisionStallKm, ValueRange<double>{ 0.0, 1.0e6 }, "km", "Downwelling stall thickness.")
-            .Value("arc-rate", out_options.ArcDepositRate, ValueRange<double>{ 0.0, 5.0 }, "R", "Subduction arc crust deposit rate.")
-            .Value("arc-return", out_options.ArcReturnRatio, ValueRange<double>{ 0.0, 3.0 }, "R", "Arc-to-subduction return ratio.")
-            .Toggle("arc-v2", out_options.ArcV2, "Enable slab-geometry volcanic arc band (depth / tan(dip)).")
-            .Value("slab-depth-km", out_options.SlabDepthKm, ValueRange<double>{ 30.0, 300.0 }, "km", "Subducting slab dehydration depth beneath volcanic arcs.")
-            .Value("slab-dip-deg", out_options.SlabDipDeg, ValueRange<double>{ 10.0, 75.0 }, "deg", "Subducting slab dip angle in degrees.")
-            .Value("arc-band-width-km", out_options.ArcBandWidthKm, ValueRange<double>{ 10.0, 150.0 }, "km", "Gaussian half-width of the volcanic arc band.")
-            .Value("terrane-count", out_options.TerraneCount, ValueRange<int32_t>{ 0, 16 }, "N", "Initial accreting micro-terranes.")
-            .Value("flexure-te", out_options.FlexureTeKm, ValueRange<double>{ 0.0, 120.0 }, "km", "Elastic thickness Te for flexure.")
-            .Value("flexure-gain", out_options.FlexureGain, ValueRange<double>{ 0.0, 5.0 }, "G", "Flexure amplitude gain.")
-            .Value("lip-scale", out_options.LipScale, ValueRange<double>{ 0.0, 5.0 }, "S", "Flood basalt (LIP) volume scale.")
-            .Value("dynamic-topo-scale", out_options.DynamicTopoScale, ValueRange<double>{ 0.0, 5.0 }, "S", "Dynamic topography amplitude scale.")
-            .Value("hotspot-scale", out_options.HotspotScale, ValueRange<double>{ 0.0, 5.0 }, "S", "Hotspot deposit rate scale.")
+            .Value("trait-span", out_options.TraitLog2Span, ValueRange<double>{ 0.0, 4.0 }, "log2", "How much stiffer cratons are than belts.")
+            .Value("flexure-gain", out_options.FlexureGain, ValueRange<double>{ 0.0, 5.0 }, "G", "How far the plate bends under mountains.")
+            .Value("dynamic-topo-scale", out_options.DynamicTopoScale, ValueRange<double>{ 0.0, 5.0 }, "S", "Swells and troughs of the mantle.")
+            .Value("terrane-count", out_options.TerraneCount, ValueRange<int32_t>{ 0, 16 }, "N", "Small plateaus in the ocean at the start.")
+            .Value("voronoi-cratons", out_options.TraitField.VoronoiCount, ValueRange<int32_t>{ 4, 400 }, "N", "Number of cratons.")
+            .Value("voronoi-belt-km", out_options.TraitField.VoronoiBeltKm, ValueRange<double>{ 25.0, 1000.0 }, "km", "Half-width of the weak belts between cratons.")
+            .Value("voronoi-belt-share", out_options.TraitField.VoronoiBeltShare, ValueRange<double>{ 0.0, 1.0 }, "F", "Share of craton edges with a belt.")
+            .Value("voronoi-belt-spread", out_options.TraitField.VoronoiBeltSpread, ValueRange<double>{ 0.0, 3.0 }, "S", "Log2 spread of the belt widths.");
+
+        FlagSet arcFlags("Dials: volcanic arcs");
+        arcFlags
+            .Value("arc-rate", out_options.ArcDepositRate, ValueRange<double>{ 0.0, 5.0 }, "R", "How much crust the arcs build.")
+            .Value("slab-depth-km", out_options.SlabDepthKm, ValueRange<double>{ 30.0, 300.0 }, "km", "Depth of the sinking plate under the arc.")
+            .Value("slab-dip-deg", out_options.SlabDipDeg, ValueRange<double>{ 10.0, 75.0 }, "deg", "Dip of the sinking plate. Flat: arcs far inland.")
+            .Value("arc-band-width-km", out_options.ArcBandWidthKm, ValueRange<double>{ 10.0, 150.0 }, "km", "Half-width of the arc.")
             .Value("eruption-ocean-share", out_options.EruptionOceanShare, ValueRange<double>{ 0.0, 1.0 }, "F", "Share of large hotspot pulses on thin crust.")
-            .Value("eruption-land-scale", out_options.EruptionLandScale, ValueRange<double>{ 0.0, 2.0 }, "S", "Size of large hotspot pulses on land.")
-            .Value("craton-interior-km", out_options.CratonInteriorKm, ValueRange<double>{ 20.0, 50.0 }, "km", "Initial craton interior thickness.")
-            .Choice("trait-field", out_options.TraitField.Kind, std::span<const NamedValue<TraitFieldKind>>{ k_TraitFieldChoices }, "Initial continental stiffness field.")
-            .Value("craton-freq", out_options.TraitField.CratonFreq, ValueRange<double>{ 0.5, 16.0 }, "F", "Craton noise base frequency.")
-            .Value("belt-freq", out_options.TraitField.BeltFreq, ValueRange<double>{ 0.5, 32.0 }, "F", "Weak belt noise frequency.")
-            .Value("belt-width", out_options.TraitField.BeltWidth, ValueRange<double>{ 0.0, 0.5 }, "W", "Craton weak belt half-width.")
-            .Value("swiss-share", out_options.TraitField.SwissShare, ValueRange<double>{ 0.02, 0.8 }, "F", "Weak land share for swiss field.")
-            .Value("voronoi-cratons", out_options.TraitField.VoronoiCount, ValueRange<int32_t>{ 4, 400 }, "N", "Voronoi craton seed count.")
-            .Value("voronoi-belt-km", out_options.TraitField.VoronoiBeltKm, ValueRange<double>{ 25.0, 1000.0 }, "km", "Voronoi belt half-width in km.")
-            .Value("voronoi-belt-share", out_options.TraitField.VoronoiBeltShare, ValueRange<double>{ 0.0, 1.0 }, "F", "Share of Voronoi edges with a belt.")
-            .Value("voronoi-belt-spread", out_options.TraitField.VoronoiBeltSpread, ValueRange<double>{ 0.0, 3.0 }, "S", "Log2 spread of Voronoi belt widths.")
+            .Value("eruption-land-scale", out_options.EruptionLandScale, ValueRange<double>{ 0.0, 2.0 }, "S", "Size of large hotspot pulses on land.");
+
+        FlagSet driveFlags("Dials: mantle drive and rifts");
+        driveFlags
             .Value("drive-segment-deg", out_options.DriveShape.SegmentDeg, ValueRange<double>{ 0.0, 90.0 }, "deg", "Drive arc segment length (0 = straight).")
             .Value("drive-bend", out_options.DriveShape.Bend, ValueRange<double>{ 0.0, 0.5 }, "F", "Drive arc bend fraction.")
             .Value("drive-strength-jitter", out_options.DriveShape.StrengthJitter, ValueRange<double>{ 0.0, 0.9 }, "F", "Per-segment drive strength jitter.")
             .Value("drive-time-jitter", out_options.DriveShape.TimeJitter, ValueRange<double>{ 0.0, 1.0 }, "F", "Per-segment drive timing jitter.")
-            .Toggle("traits", out_options.TraitsEnabled, "Enable crustal stiffness trait field.")
-            .Toggle("thinc", out_options.ThincEnabled, "Enable THINC shoreline sharpening.")
-            .Toggle("markers", out_options.MarkersEnabled, "Enable tiled Marker-in-Cell provenance.");
+            .Value("heat-threshold", out_options.HeatRift.Threshold, ValueRange<double>{ 0.1, 1.0 }, "H", "Heat under a continent at which it rifts.")
+            .Value("rift-cooldown-my", out_options.HeatRift.CooldownMy, ValueRange<double>{ 0.0, 1000.0 }, "My", "Minimum time between two rifts.")
+            .Value("rift-speed", out_options.HeatRift.SpeedKmPerMy, ValueRange<double>{ 1.0, 80.0 }, "km/My", "Peak speed of a rift.")
+            .Value("rift-radius-km", out_options.HeatRift.RadiusKm, ValueRange<double>{ 80.0, 800.0 }, "km", "Width of the mantle flow under a rift.")
+            .Value("rift-ramp-my", out_options.HeatRift.RampMy, ValueRange<double>{ 1.0, 200.0 }, "My", "Time until a rift has its full speed.")
+            .Value("rift-onset", out_options.RiftOnsetStrain, "D", "Strain at which a rift gets weak.");
 
-        FlagSet riftFlags("Heat Rifts");
-        riftFlags
-            .Choice("rift-mode", out_options.HeatRift.Enabled, std::span<const NamedValue<bool>>{ k_RiftModeChoices }, "Breakup rift placement mode.")
-            .Toggle("legacy-rifts", out_options.HeatRift.Legacy, "Use legacy heat-rift walk, uniform swell, and dt.")
-            .Value("heat-tau-my", out_options.HeatRift.TauMy, ValueRange<double>{ 5.0, 1000.0 }, "My", "Mantle insulation heat time constant.")
-            .Value("heat-threshold", out_options.HeatRift.Threshold, ValueRange<double>{ 0.1, 1.0 }, "H", "Heat threshold for rift nucleation.")
-            .Value("rift-speed", out_options.HeatRift.SpeedKmPerMy, ValueRange<double>{ 1.0, 80.0 }, "km/My", "Peak heat-rift upwelling speed.")
-            .Value("rift-radius-km", out_options.HeatRift.RadiusKm, ValueRange<double>{ 80.0, 800.0 }, "km", "Heat-rift source radius.")
-            .Value("rift-cooldown-my", out_options.HeatRift.CooldownMy, ValueRange<double>{ 0.0, 1000.0 }, "My", "Minimum time between heat rifts.")
-            .Value("rift-ramp-my", out_options.HeatRift.RampMy, ValueRange<double>{ 1.0, 200.0 }, "My", "Heat-rift ramp-in duration.")
-            .Value("rift-onset", out_options.RiftOnsetStrain, "D", "Damage strain onset for rift weakening.");
-
-        FlagSet denudeFlags("Denudation & Basins");
-        denudeFlags
-            .Value("erosion-d", out_options.ErosionDKm2PerMy, ValueRange<double>{ 0.0, 5000.0 }, "km2/My", "Hillslope diffusion coefficient.")
-            .Value("denude-tau-my", out_options.DenudeTauMy, ValueRange<double>{ 0.0, 100000.0 }, "My", "Denudation relaxation time (0 = off).")
-            .Value("denude-margin", out_options.DenudeMarginShare, ValueRange<double>{ 0.0, 1.0 }, "F", "Denuded share deposited on margins.")
-            .Value("denude-trench", out_options.DenudeTrenchShare, ValueRange<double>{ 0.0, 1.0 }, "F", "Denuded share lost to trenches.")
-            .Value("denude-shelf-km", out_options.DenudeShelfKm, ValueRange<double>{ 0.0, 3.0 }, "km", "Margin deposit target depth below sea.")
-            .Value("denude-floor-km", out_options.DenudeFloorKm, ValueRange<double>{ 0.0, 2.0 }, "km", "Denudation relaxation floor above sea.")
-            .Value("denude-basin", out_options.DenudeBasinShare, ValueRange<double>{ 0.0, 1.0 }, "F", "Denuded share routed to closed basins.")
-            .Value("basin-fill", out_options.BasinFillFraction, ValueRange<double>{ 0.0, 1.0 }, "F", "Target fill fraction of basin depth.");
-
-        FlagSet solverFlags("Solver");
-        solverFlags
-            .Choice("solver", out_options.Solver, std::span<const NamedValue<SolverKind>>{ k_SolverChoices }, "Velocity solver backend.")
-            .Value("pt-tol", out_options.PtTol, "tol", "Relative residual tolerance.")
-            .Value("pt-damp", out_options.PtDamp, "damp", "Pseudo-transient damping factor.")
-            .Value("pt-cfl", out_options.PtCfl, "cfl", "Pseudo-transient CFL factor.")
-            .Value("pt-max-iters", out_options.PtMaxIters, "N", "Maximum pseudo-transient iterations.")
-            .Value("mg-max-iters", out_options.MgMaxIters, "N", "Maximum BiCGStab iterations.")
-            .Value("mg-setup-every", out_options.MgSetupEvery, ValueRange<int32_t>{ 1, 1'000'000 }, "N", "Steps between multigrid setups.")
-            .Value("edot-tau-my", out_options.EdotTauMy, ValueRange<double>{ 0.05, 50.0 }, "My", "Strain-rate viscosity relaxation time.")
-            .Value("bicg-restart", out_options.BicgRestartIters, ValueRange<int32_t>{ 1, 1000 }, "N", "BiCGStab residual restart period.")
-            .Choice("l0-smoother", out_options.FineSmoother, std::span<const NamedValue<FineSmootherKind>>{ k_FineSmootherChoices }, "Level-0 V-cycle smoother mode.")
-            .Choice("gal-assemble", out_options.GalAssemble, std::span<const NamedValue<GalAssembleKind>>{ k_GalAssembleChoices }, "Level-0 Galerkin assembly mode.");
+        FlagSet testFlags("For tests");
+        testFlags
+            .Choice("scene", out_options.Scene, std::span<const NamedValue<SphereSceneKind>>{ k_SceneChoices }, "spin_pole: a stiff continent that turns over the pole.")
+            .Value("denude-tau-my", out_options.DenudeTauMy, ValueRange<double>{ 0.0, 100000.0 }, "My", "Time constant of the wear of land (0 = no wear).")
+            .Choice("gal-assemble", out_options.GalAssemble, std::span<const NamedValue<GalAssembleKind>>{ k_GalAssembleChoices }, "probe: the slow assembly that checks the direct one.")
+            .Value("dump-solve-step", out_options.DumpSolveStep, "N", "Write the inputs and the result of the velocity solve at step N.")
+            .Value("dump-groups", out_options.DumpGroupsDir, "dir", "Write the buffers after each group of passes.")
+            .Value("dump-groups-step", out_options.DumpGroupsStep, "N", "Step of --dump-groups.");
 
         FlagSet debugFlags("Loom & Debug");
         debugFlags
@@ -291,13 +191,14 @@ namespace continuum::sphere
             .Switch("loom-poison", out_options.LoomPoison, "Poison transient buffers before each pass.")
             .Switch("robust-buffers", out_options.RobustBuffers, "Enable Vulkan robustBufferAccess.");
 
-        const std::array<const FlagSet*, 6> layers
+        const std::array<const FlagSet*, 7> layers
         {
-            &sceneFlags,
-            &tectonicFlags,
-            &riftFlags,
-            &denudeFlags,
-            &solverFlags,
+            &runFlags,
+            &worldFlags,
+            &rockFlags,
+            &arcFlags,
+            &driveFlags,
+            &testFlags,
             &debugFlags,
         };
 
@@ -396,7 +297,6 @@ namespace continuum::sphere
             out_options.Seed = loaded.Descriptor.Seed;
             out_options.LandFraction = loaded.Descriptor.Crust.ContinentShare;
             out_options.ChannelScale = loaded.Descriptor.Crust.LowerCrustFlow;
-            out_options.FlexureTeKm = out_options.World.ElasticThicknessKm;
             out_options.HotspotScale = loaded.Descriptor.Art.HotspotScale;
             out_options.LipScale = loaded.Descriptor.Art.FloodBasaltScale;
 

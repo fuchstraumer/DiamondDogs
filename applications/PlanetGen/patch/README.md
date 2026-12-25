@@ -26,7 +26,7 @@ of its id for the rest (thickness, tilt). So a parent and a patch agree with no 
   volcanic: a volcanic pile. More desert than sea: red beds (sandstone, shale). A warm sea: a limestone platform. A cold one: shale and sandstone.
 - **The cover** is 40 m of sediment for each My under a shallow sea and 3 m for each My of desert, at most 3.5 km (our numbers), plus the basin fill and the flood
   basalt of the cell, minus the rock that the planet wore off. So some plains are bare shield, and others carry kilometres of layers.
-  This is the rule of a run without `worn_km`. For newer runs see "The cover of each cell".
+  See "The cover of each cell".
 - **The basement has two rocks.** The planet's most common deep rock, and the next one in bands along the folds, with the planet's own shares.
   Belts are 50 to 80 % gneiss and 20 to 50 % slate that way.
 - **Strength** comes from one table (`RockOf`): shale 1.4, sandstone 1, limestone and gneiss 0.55, felsic lava 0.4, basalt 0.3, granite 0.25.
@@ -34,7 +34,7 @@ of its id for the rest (thickness, tilt). So a parent and a patch agree with no 
   (`fold_shortening`) and stretching (`peak_damage`, full at ln beta = 0.45, where the planet also weakens the crust fully).
 - **The grade of the basement** (`bottom_grade.npy`, `exhumation_km.npy`): the erosion makes slate, gneiss and granulite from them (erosion README, "Basement rock by depth").
 - **Old faults heal** (`--fault-heal-my`, the half time, 100 My by default, 0 = off). A fault or seam keeps `0.35 + 0.65 / (1 + age / half time)` of its softness. The age is the time since the last mountain building at the place (`last_orogeny_my`).
-  Without mountain building on record it keeps 0.35: an old fault still leads a river, as in the Appalachians. Crust that breaks today (`damage`) is fresh at any age, so rifts stay soft. The law and its numbers are our choice. A run without `last_orogeny_my` (before 2026-12-23) heals nothing.
+  Without mountain building on record it keeps 0.35: an old fault still leads a river, as in the Appalachians. Crust that breaks today (`damage`) is fresh at any age, so rifts stay soft. The law and its numbers are our choice.
   The cells of the planet compute it, and `fault_fresh.npy` has it for the patch.
 - **Seams** between terranes are crushed rock: twice as soft in the middle, 5 km wide (`--seam-softness`, 1 = default, 0 = off).
 - **Bent edges.** The planet's cells are 25 km wide. `geo::BendStrataEdge` moves the place where the id is read by noise, with the wavelengths that the grid can show.
@@ -47,7 +47,7 @@ of its id for the rest (thickness, tilt). So a parent and a patch agree with no 
 | Channel | Means | Used for |
 |---|---|---|
 | `worn_km` | Rock that denudation took off the top of the crust | `exhumation_km.npy`: how much cover is gone, and which basement rock shows |
-| `peak_burial` | The greatest thickness of the crust | Only in a run without `worn_km`: greatest thickness minus thickness now. That also counts stretching, so it is too large |
+| `peak_burial` | The greatest thickness of the crust | Nothing: it also counts stretching |
 | `meta_grade` | The grade at the bottom of the crust at its thickest, not at the surface | The highest grade that the basement can show |
 | `damage` | **Thickness x damage**, in km. Damage is ln beta, how far the crust stretched. Squeezing takes it away | Divided by the thickness: `K_mult`, and the faults of crust that breaks now |
 | `peak_damage` | The greatest damage, 0 to 1.5 | How shattered a terrane is, together with its folds |
@@ -57,25 +57,20 @@ of its id for the rest (thickness, tilt). So a parent and a patch agree with no 
 | `orogeny_count`, `peak_extension`, `volc_intensity`, `paleo_lat`, `resurface_age` | See `raw_frames.json` | Nothing yet |
 | `warm_carbonate_my`, `cool_clastic_my` | Time as a warm or a cool shelf, **less what wore away since** | The thickness of the shelf rock of each cell. The kind of rock still comes from the frames, per terrane |
 
-A run without `worn_km` (before 2026-12-24, 21:00) has `peak_damage` in another unit: thickness x damage was read as damage, so half of the land was at the limit.
-The tool keeps the old rules for such a run, and its patches do not change.
+A run without `worn_km` and `meta_grade` (before 2026-12-24, 21:00) has no wear and has `peak_damage` in another unit. The tool refuses it (`NoWearMarkers`). The climate can still read it.
 
-## The cover of each cell (`--cover`)
+## The cover of each cell
 
-One mean per terrane hides most of the variation: on the test planet 70 % of the variance of the shelf time is inside terranes. So a run with `worn_km` takes the shelf rock from the markers.
-
-| `--cover` | Cover |
-|---|---|
-| `terrane` | mean shelf + desert + fill + lava - worn. The old rule, and the only one for a run without `worn_km` |
-| `net` (default) | shelf of the cell + fill + lava + (desert - worn, not below 0) |
+The cover is the shelf rock of the cell + basin fill + lava + (desert rock - wear, not below 0). The shelf rock comes from the markers, because one mean per terrane hides most of the variation:
+on the test planet 70 % of the variance of the shelf time is inside terranes.
 
 - **The planet already takes its wear off.** `DenudeSinkCS` strips the basin fill first, then the lava, and makes both fields smaller. The markers make the shelf time smaller where the ground is
-  higher than 0.5 km. So the old `- worn` counts the wear of these three twice.
+  higher than 0.5 km. So taking `worn_km` off these three counts their wear twice.
 - **Check.** Each land cell was carried back along the crust velocity through all frames, and shelf rock was laid down and worn off in the true order. That gives the marker's own shelf time and `worn_km`
   again (correlation 0.96 and 0.97). Against it the shelf rock of the markers has a correlation of 0.95 and a mean of 0.58 km (0.53 with the true order). Shelf rock minus `worn_km` leaves none at the coast place, where 46 % of the land has some.
 - **Known limit.** The markers strip at most 10 m per My, much slower than high ranges wear. So thin shelf rock covers 25 % of the land in place of 19 %.
 - The desert has no marker. It stays a mean of the terrane.
-- **With `net` the cover knows its rock.** The tool also writes `cover_fill_m.npy` and `cover_lava_m.npy`, and the erosion takes the rock of each part (erosion README, "The cover knows its rock").
+- **The cover knows its rock.** The tool also writes `cover_fill_m.npy` and `cover_lava_m.npy`, and the erosion takes the rock of each part (erosion README, "The cover knows its rock").
   At the test place `old` 89 % of the cover is flood basalt. As shale and sandstone, the rock of the terrane there, it turned the range into a smooth plateau.
 
 ## Cracks (`RockCracks.*`, `log_joints_per_m.npy`)
@@ -90,7 +85,7 @@ The idea is Molnar et al. 2007: rock is massive where it missed the strain of mo
 - **From strain to joints: our own law.** 0.1 per metre at a strain of 0.02 and less, 25 at 2 and more, a power law between. No paper gives one. The two ends are massive granite and crushed rock.
 - **What it adds.** Folds and damage explain 67 % of it (gradient boosting, places not seen). The new part is quiet shields and late granite.
 - **The depth rule does almost nothing on our planet.** Only 1 % of the land loses more than half of its strain to it. The planet wears its high ranges by 0.13 mm per year at most, so rock from 15 km hardly comes up. With 10 times that wear it would be 34 %.
-- Only a run with `worn_km` has it, and only the cells near the patch are traced (1.2 s more for a parent of 3840 km, 0.1 s for a patch). Tests: `CracksCountTheColdStrainOfTheRockAtTheSurface`, `CracksTravelWithTheCrust`.
+- Only the cells near the patch are traced (1.2 s more for a parent of 3840 km, 0.1 s for a patch). Tests: `CracksCountTheColdStrainOfTheRockAtTheSurface`, `CracksTravelWithTheCrust`.
 
 ## Fields along the folds (`FoldFields.*`)
 
@@ -144,11 +139,11 @@ in one frame and then stops. In the test area (frame 85) the cells with more tha
 - It is a stopgap. The clean answer is an uplift that follows the moving crust, and it needs the crust's velocity from the planet.
 - The last frame of a run, and an old capture with no `elevation_file`, keep the rate of the last frame alone.
 
-## Small terranes (`WeldSmallTerranes`, `--min-terrane-km2`)
+## Small terranes (`WeldSmallTerranes`)
 
 A cell of the planet is about 25 km wide, and its terrane id is the vote of a few markers. So old collision belts are full of
 pieces of one to three cells. Hot spots and arcs also give new crust its own id. Before the sampling, a piece with less than
-6,500 km2 (10 cells at order 8) takes the id of the neighbour that it shares the longest border with. Islands keep theirs.
+10 cells takes the id of the neighbour that it shares the longest border with. Islands keep theirs.
 
 - The filter runs on the whole sphere, so every patch of one planet gets the same terranes.
 - Two cells also belong to one piece when they touch at a corner, or when one cell lies between them. A strip one cell wide
@@ -170,7 +165,15 @@ line between them. It is a quarter of a cell wide at the top and fades out over 
 ## CLI (`PlanetPatchExtract`)
 
 ```powershell
-PlanetPatchExtract.exe --run=<continuum_dir> --frame=85 --center=25.8,137.1 --size-km=640 --px=512 --margin=0.25 --inflow-context=2.5 --out=<patch_dir>
+PlanetPatchExtract.exe --run=<continuum_dir> --frame=85 --center=25.8,137.1 --cut=parent --out=<parent_dir>
+PlanetPatchExtract.exe --run=<continuum_dir> --frame=85 --center=25.8,137.1 --cut=patch --out=<patch_dir>
 ```
+
+| `--cut` | Width | Pixels | Margin | Rivers followed | Cells |
+|---|---|---|---|---|---|
+| `patch` (default) | 640 km | 512 | 128 px on each side | 2.5 widths | 1.25 km |
+| `parent` | 3840 km | 768 | none | 1.25 widths | 5 km |
+
+The two dials are `--fault-heal-my` and `--seam-softness`. `--size-km`, `--px`, `--margin-px` and `--inflow-context` replace a number of the cut, for tests.
 
 Writes uncompressed `.npy` files, `patch_meta.json`, and `strata_model.json` directly consumable by `PlanetErosionPatch`.

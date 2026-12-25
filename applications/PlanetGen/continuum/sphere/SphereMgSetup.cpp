@@ -118,13 +118,9 @@ namespace continuum::sphere::detail
                     graph.Import(loom::BufferImportDeclaration{ .Key = keys.ApRowOf, .ByteSize = apEntries * 4 });
                     DeclarePersistentBuffer(graph, keys.ApBlocks, apEntries * 16, cfg);
                     DeclarePersistentBuffer(graph, keys.GalSmoothInv, levelF1 * 4, cfg);
-
-                    if (level > 0 || cfg.FineSmoother == FineSmootherKind::Assembled)
-                    {
-                        DeclarePersistentBuffer(graph, keys.GalXF, levelF1 * 2, cfg);
-                        DeclarePersistentBuffer(graph, keys.GalBlocksH, galEntries * 8, cfg);
-                        DeclarePersistentBuffer(graph, keys.GalRowScale, levelF1, cfg);
-                    }
+                    DeclarePersistentBuffer(graph, keys.GalXF, levelF1 * 2, cfg);
+                    DeclarePersistentBuffer(graph, keys.GalBlocksH, galEntries * 8, cfg);
+                    DeclarePersistentBuffer(graph, keys.GalRowScale, levelF1, cfg);
                 }
 
                 DeclarePersistentBuffer(graph, keys.MgX, levelF1 * 4, cfg);
@@ -179,18 +175,15 @@ namespace continuum::sphere::detail
     {
         ImportAndDeclareLevelBuffers(graph, cfg, sizes, out_level_keys);
 
-        if (cfg.LevelCount > 0)
+        graph.Import(loom::BufferImportDeclaration
         {
-            graph.Import(loom::BufferImportDeclaration
-            {
-                .Key = BicgScalarsKey,
-                .ByteSize = k_BicgScalarCount * static_cast<int64_t>(sizeof(float))
-            });
+            .Key = BicgScalarsKey,
+            .ByteSize = k_BicgScalarCount * static_cast<int64_t>(sizeof(float))
+        });
 
-            for (const loom::ResourceKey<loom::Buffer> key : { BiRKey, BiR0Key, BiPKey, BiVKey, BiSKey, BiTKey, BiPhKey, BiShKey })
-            {
-                DeclarePersistentBuffer(graph, key, sizes.CellF4, cfg);
-            }
+        for (const loom::ResourceKey<loom::Buffer> key : { BiRKey, BiR0Key, BiPKey, BiVKey, BiSKey, BiTKey, BiPhKey, BiShKey })
+        {
+            DeclarePersistentBuffer(graph, key, sizes.CellF4, cfg);
         }
 
         DeclareDebugDumpBuffers(graph, cfg, out_debug_dumps, out_debug_keys);
@@ -326,13 +319,10 @@ namespace continuum::sphere::detail
                               ctx.RuntimePassKey(std::format("Sphere.MgSetupSmoothL{}", level)),
                               "GalSmoothInvCS", sc::GalSmoothInvCS::Bindings, smoothCells);
 
-            // the 16-bit copy that GalResidualCS streams, on every level that uses it
-            if (level > 0 || ctx.Cfg.FineSmoother == FineSmootherKind::Assembled)
-            {
-                AddSphereDispatch(ctx.Seq,
-                                  ctx.RuntimePassKey(std::format("Sphere.MgSetupPackL{}", level)),
-                                  "GalPackHalfCS", sc::GalPackHalfCS::Bindings, smoothCells);
-            }
+            // the 16-bit copy that GalResidualCS streams
+            AddSphereDispatch(ctx.Seq,
+                              ctx.RuntimePassKey(std::format("Sphere.MgSetupPackL{}", level)),
+                              "GalPackHalfCS", sc::GalPackHalfCS::Bindings, smoothCells);
         }
 
         // the coarsest matrix, inverted once; each V-cycle applies it (GalDirectCS)

@@ -62,25 +62,17 @@ int main(int argc, char** argv)
 
     const SphereSceneData scene = BuildSphereScene(options.Scene,
                                                    mesh,
-                                                   options.TraitsEnabled,
-                                                   options.SpanMyOverride,
+                                                   options.SpanMy,
                                                    options.CaptureEveryMy,
                                                    options.Seed,
                                                    options.LandFraction,
-                                                   options.CratonInteriorKm,
+                                                   options.World.CrustThicknessKm,
                                                    options.TerraneCount,
                                                    options.TraitField,
                                                    options.DriveShape,
                                                    options.HeatRift);
 
-    if (mesh.Order < k_MgCoarsestOrder)
-    {
-        options.Solver = SolverKind::PseudoTransient;
-    }
-
-    const MultigridData mg = (options.Solver == SolverKind::Multigrid)
-        ? BuildMultigridData(mesh)
-        : MultigridData{ .LevelCount = 1, .ColourCount = 0u };
+    const MultigridData mg = BuildMultigridData(mesh);
 
     GraphConfig graphCfg{};
 
@@ -225,8 +217,7 @@ int main(int argc, char** argv)
     const bool ran = RunSimulationLoop(device, resources, *graph, mesh, scene, options, uniforms, sim, result);
     const bool wrote = ran && WriteAndPrintSummary(mesh, scene, options, result);
 
-    const bool hasMgLevels = !levelKeys.empty();
-    DestroySimResources(resources, graph, sim, hasMgLevels);
+    DestroySimResources(resources, graph, sim);
 
     return (ran && wrote) ? 0 : 1;
 }

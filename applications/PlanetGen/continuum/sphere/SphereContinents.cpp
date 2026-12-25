@@ -22,11 +22,9 @@ namespace
 {
     constexpr double k_BeltTrait = -0.95;
     constexpr double k_VoronoiMobileShare = 0.15;
-    constexpr double k_SwissSoftRank = 0.05;
 
     struct LandField
     {
-        std::span<const Double3> CellDirs;
         std::span<const Double3> WarpedDirs;
         std::span<const uint32_t> LandCells;
         uint32_t NoiseSeed{ 0u };
@@ -46,14 +44,10 @@ namespace
     std::vector<double> DistanceFromCellsKm(const SphereMeshData& mesh,
                                             std::span<const uint32_t> cells,
                                             double reach_km);
-    void SeedFbmTraits(const LandField& land, SphereSceneData& scene);
-    void SeedCratonTraits(const LandField& land, const TraitFieldSpec& spec, SphereSceneData& scene);
-    void SeedSwissTraits(const LandField& land, const TraitFieldSpec& spec, SphereSceneData& scene);
     void SeedVoronoiTraits(const LandField& land, const TraitFieldSpec& spec, SphereSceneData& scene);
     void SeedTerranes(const SphereMeshData& mesh,
                       uint32_t seed,
                       uint32_t noise_seed,
-                      bool traits_enabled,
                       int32_t terrane_count,
                       SphereSceneData& scene);
     std::vector<Double3> PlaceTerranes(const SphereMeshData& mesh,
@@ -62,7 +56,6 @@ namespace
                                        uint64_t& rng);
     std::vector<uint32_t> FindDeepOcean(const SphereMeshData& mesh, const SphereSceneData& scene);
     NearestSeeds FindNearestSeeds(const Double3& dir, std::span<const Double3> seeds) noexcept;
-    double RoundCratonTrait(const Double3& dir, const TraitFieldSpec& spec, uint32_t noise_seed) noexcept;
     double Smoothstep01(double x) noexcept;
     double WeakenByBelt(double craton_trait, double belt) noexcept;
     void SetTrait(SphereSceneData& scene, uint32_t cell, double trait) noexcept;
@@ -71,7 +64,6 @@ namespace
 void SeedNoiseContinents(const SphereMeshData& mesh,
                          uint32_t seed,
                          double land_fraction,
-                         bool traits_enabled,
                          double craton_interior_km,
                          int32_t terrane_count,
                          const TraitFieldSpec& trait_field,
@@ -110,36 +102,17 @@ void SeedNoiseContinents(const SphereMeshData& mesh,
 
     const LandField land
     {
-        .CellDirs = mesh.CellDirs,
         .WarpedDirs = warpedDirs,
         .LandCells = landCells,
         .NoiseSeed = noiseSeed,
         .RadiusKm = mesh.RadiusKm,
     };
 
-    // The traits by rank need two cells
-    if (traits_enabled && landCells.size() >= 2u)
-    {
-        switch (trait_field.Kind)
-        {
-        case TraitFieldKind::Cratons:
-            SeedCratonTraits(land, trait_field, scene);
-            break;
-        case TraitFieldKind::Swiss:
-            SeedSwissTraits(land, trait_field, scene);
-            break;
-        case TraitFieldKind::Voronoi:
-            SeedVoronoiTraits(land, trait_field, scene);
-            break;
-        default:
-            SeedFbmTraits(land, scene);
-            break;
-        }
-    }
+    SeedVoronoiTraits(land, trait_field, scene);
 
     if (terrane_count > 0)
     {
-        SeedTerranes(mesh, seed, noiseSeed, traits_enabled, terrane_count, scene);
+        SeedTerranes(mesh, seed, noiseSeed, terrane_count, scene);
     }
 }
 
@@ -236,81 +209,6 @@ namespace
         return distanceKm;
     }
 
-    // The province rank among the land cells sets the trait, so it is independent of the noise amplitude. The
-    // tanh makes rigid craton cores with narrow weak mobile belts between them.
-    void SeedFbmTraits(const LandField& land, SphereSceneData& scene)
-    {
-        std::vector<double> province(land.CellDirs.size(), 0.0);
-
-        for (const uint32_t cell : land.LandCells)
-        {
-            province[cell] = Fbm3D(land.WarpedDirs[cell] * k_NoiseProvinceFreq,
-                                   land.NoiseSeed + 909u,
-                                   k_NoiseProvinceOctaves);
-        }
-
-        const auto provinceOf = [&province](uint32_t cell) noexcept
-        {
-            return province[cell];
-        };
-        std::vector<uint32_t> ranked(land.LandCells.begin(), land.LandCells.end());
-        std::ranges::sort(ranked, {}, provinceOf);
-        const double rankScale = 2.0 / static_cast<double>(ranked.size() - 1u);
-
-        for (size_t rank = 0; rank < ranked.size(); ++rank)
-        {
-            const double linearTrait = (static_cast<double>(rank) * rankScale) - 1.0;
-            SetTrait(scene, ranked[rank], std::tanh(2.8 * (linearTrait + 0.08)));
-        }
-    }
-
-    // Round cratons with soft edges. Belts: the zero line of a warped two-octave field (ridged), weak, so
-    // long sinuous belts wrap around the cratons.
-    void SeedCratonTraits(const LandField& land, const TraitFieldSpec& spec, SphereSceneData& scene)
-    {
-        const double beltWidth = std::max(spec.BeltWidth, 1e-4);
-
-        for (const uint32_t cell : land.LandCells)
-        {
-            const double beltNoise =
-                Fbm3D(land.WarpedDirs[cell] * spec.BeltFreq, land.NoiseSeed + 2222u, 2) - 0.5;
-            const double belt = std::clamp(1.0 - (std::abs(beltNoise) / beltWidth), 0.0, 1.0);
-            const double cratonTrait = RoundCratonTrait(land.CellDirs[cell], spec, land.NoiseSeed);
-            SetTrait(scene, cell, WeakenByBelt(cratonTrait, belt));
-        }
-    }
-
-    // Round cratons as above. Weak belts: the highest SwissShare of the land by Swiss crest value, with a
-    // soft edge in rank, so the share is exact whatever the noise distribution.
-    void SeedSwissTraits(const LandField& land, const TraitFieldSpec& spec, SphereSceneData& scene)
-    {
-        std::vector<double> crest(land.CellDirs.size(), 0.0);
-
-        for (const uint32_t cell : land.LandCells)
-        {
-            crest[cell] = SwissTurbulence3D(land.WarpedDirs[cell] * spec.BeltFreq, land.NoiseSeed + 2222u, 4);
-        }
-
-        const auto crestOf = [&crest](uint32_t cell) noexcept
-        {
-            return crest[cell];
-        };
-        std::vector<uint32_t> ranked(land.LandCells.begin(), land.LandCells.end());
-        std::ranges::sort(ranked, {}, crestOf);
-        const double rankScale = 1.0 / static_cast<double>(ranked.size() - 1u);
-
-        for (size_t rank = 0; rank < ranked.size(); ++rank)
-        {
-            const double q = static_cast<double>(rank) * rankScale;
-            const double x =
-                std::clamp((q - (1.0 - spec.SwissShare - k_SwissSoftRank)) / (2.0 * k_SwissSoftRank),
-                           0.0,
-                           1.0);
-            const double cratonTrait = RoundCratonTrait(land.CellDirs[ranked[rank]], spec, land.NoiseSeed);
-            SetTrait(scene, ranked[rank], WeakenByBelt(cratonTrait, Smoothstep01(x)));
-        }
-    }
-
     // Convex cratons: the cells of a spherical Voronoi diagram on noise-warped positions. Weak belts run
     // along the cell edges with a set half-width, so no belt is thinner than that and the belts form a
     // connected network (sutures between cratons). Each craton has its own stiffness; a few are weak mobile
@@ -345,7 +243,7 @@ namespace
 
             // Distance to the bisector between the two nearest seeds, about half the angle difference
             const double edgeKm = 0.5 * (nearest.SecondRad - nearest.FirstRad) * land.RadiusKm;
-            const double widthJitter = 0.7 + (0.6 * Fbm3D(w * spec.BeltFreq, land.NoiseSeed + 2222u, 2));
+            const double widthJitter = 0.7 + (0.6 * Fbm3D(w * k_NoiseBeltFreq, land.NoiseSeed + 2222u, 2));
             const double x =
                 std::clamp(1.0 - (edgeKm / (spec.VoronoiBeltKm * edgeWidth * widthJitter)), 0.0, 1.0);
             SetTrait(scene, cell, WeakenByBelt(seedTrait[nearest.First], hasBelt ? Smoothstep01(x) : 0.0));
@@ -356,7 +254,6 @@ namespace
     void SeedTerranes(const SphereMeshData& mesh,
                       uint32_t seed,
                       uint32_t noise_seed,
-                      bool traits_enabled,
                       int32_t terrane_count,
                       SphereSceneData& scene)
     {
@@ -407,7 +304,7 @@ namespace
                 if (thicknessKm > 0.5)
                 {
                     scene.T0[i] = static_cast<float>(thicknessKm);
-                    scene.Trait0[i] = traits_enabled ? static_cast<float>(thicknessKm * 0.55) : 0.0f;
+                    scene.Trait0[i] = static_cast<float>(thicknessKm * 0.55);
                     scene.Lip0[i] = static_cast<float>(thicknessKm * 0.85);
                 }
             }
@@ -500,13 +397,6 @@ namespace
         }
 
         return nearest;
-    }
-
-    // One unwarped octave, stiff where it is above its middle
-    double RoundCratonTrait(const Double3& dir, const TraitFieldSpec& spec, uint32_t noise_seed) noexcept
-    {
-        const double craton = Fbm3D(dir * spec.CratonFreq, noise_seed + 1111u, 1);
-        return std::tanh(8.0 * (craton - 0.5));
     }
 
     double Smoothstep01(double x) noexcept

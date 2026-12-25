@@ -458,8 +458,8 @@ namespace continuum::sphere
                             mesh.Order, mesh.CellCount, mesh.EdgeCount, mesh.DxKm);
         meta << std::format("  \"lc_km\": {},\n  \"lmin_km\": {},\n  \"kg_over_a0\": {},\n  \"t0_km\": {},\n",
                             uniforms.LcKm, uniforms.LminKm, uniforms.KgOverA0, uniforms.T0Km);
-        meta << std::format("  \"eps_km\": {},\n  \"rupture_km\": {},\n  \"exw_km\": {},\n  \"edot_y\": {},\n  \"a_floor\": {},\n",
-                            uniforms.EpsKm, uniforms.RuptureKm, uniforms.ExWKm, uniforms.EdotYPerMy, uniforms.AFloor);
+        meta << std::format("  \"eps_km\": {},\n  \"rupture_km\": {},\n  \"edot_y\": {},\n  \"a_floor\": {},\n",
+                            uniforms.EpsKm, uniforms.RuptureKm, uniforms.EdotYPerMy, uniforms.AFloor);
         meta << std::format("  \"damage_w\": {},\n  \"damage_max\": {},\n",
                             uniforms.DamageW, uniforms.DamageMaxFactor);
         meta << std::format("  \"trait_log2_span\": {},\n  \"drive_alpha\": {},\n  \"pt_iters\": {},\n  \"pt_rel_resid\": {}\n",

@@ -92,49 +92,6 @@ internal float3 AtlasColor(float tVal, float volcVal, float lipVal, float oceanE
 {
     const float elev = UnifiedElevationKm(tVal, oceanElevKm, oceanStateY, flexOffsetKm, dynTopoKm);
     const float h = elev - seaLevelKm;
-    const uint palette = Uniforms.Flags & 0xFFu;
-
-    if (palette == 1u)
-    {
-        // Steppes key-art palette: steel-blue connected ocean, bone-cream enclosed basins, ochre plains, slate inselbergs
-        if (h < 0.0f)
-        {
-            if (isConnectedOcean)
-            {
-                const float bathy = saturate((elev + 8.5f) / 8.0f);
-                return lerp(float3(0.03f, 0.06f, 0.14f), float3(0.32f, 0.48f, 0.60f), bathy);
-            }
-
-            const float basinDepth = saturate(-h / 2.0f);
-            return lerp(float3(0.84f, 0.80f, 0.70f), float3(0.68f, 0.62f, 0.50f), basinDepth);
-        }
-
-        const float s = saturate(h / 4.5f);
-        float3 col;
-
-        if (s < 0.18f)
-        {
-            col = lerp(float3(0.64f, 0.44f, 0.18f), float3(0.76f, 0.62f, 0.30f), s / 0.18f);
-        }
-        else if (s < 0.42f)
-        {
-            col = lerp(float3(0.76f, 0.62f, 0.30f), float3(0.56f, 0.50f, 0.36f), (s - 0.18f) / 0.24f);
-        }
-        else if (s < 0.72f)
-        {
-            col = lerp(float3(0.56f, 0.50f, 0.36f), float3(0.33f, 0.36f, 0.42f), (s - 0.42f) / 0.30f);
-        }
-        else
-        {
-            col = lerp(float3(0.33f, 0.36f, 0.42f), float3(0.72f, 0.75f, 0.80f), (s - 0.72f) / 0.28f);
-        }
-
-        const float nonLipVolc = max(volcVal - lipVal, 0.0f);
-        const float volcFrac = (tVal > 1.0f) ? saturate(nonLipVolc / tVal * 2.5f) : 0.0f;
-        col = lerp(col, float3(0.36f, 0.22f, 0.16f), volcFrac * 0.45f);
-        const float lipFrac = saturate(lipVal / 6.0f);
-        return lerp(col, float3(0.24f, 0.22f, 0.21f), lipFrac * 0.55f);
-    }
 
     if (h < 0.0f)
     {

@@ -1,9 +1,20 @@
 # PlanetGen continuum L0: GPU executables
 
-`PlanetContinuumFlat` (`main.cpp`) and `PlanetContinuumSphere` (`sphere_main.cpp`) run the thin-viscous-sheet
-continuum model. The shaders are `assets/shaders/compute/PlanetContinuum/ContinuumFlat.slang` and
-`ContinuumSphere.slang`. The design is `docs/planetgen-continuum-design.md`; the Python reference is
+`PlanetContinuumSphere` (`sphere_main.cpp`) runs the thin-viscous-sheet continuum model. The shaders are
+`assets/shaders/compute/PlanetContinuum/ContinuumSphere.slang` and its folder. The design is `docs/planetgen-continuum-design.md`; the Python reference is
 `applications/PlanetGen/scripts/continuum/`.
+
+## Run it
+
+```powershell
+PlanetContinuumSphere.exe --planet=<file> --out-dir=<folder>
+```
+
+No other flag is needed (2026-12-25): the defaults are the values of our planet at order 8 for 600 My, with a frame each 5 My and the raw frames that the patch tool and the climate read (14 GB; `--no-dump-raw` leaves them out).
+`--help` shows the dials in groups: the planet file, rock and mountains, volcanic arcs, mantle drive and rifts. The group "For tests" turns the wear off (`--denude-tau-my=0`) or asks for a slow check. All other numbers are in `SphereConstants.hpp`.
+Older parts of this file name flags of the time when they were written (`--ex-w`, `--rheology-n`, `--basal-drag`, `--flexure-te`, `--denude-margin` and others). They are gone.
+
+`--arc-rate`, `--slab-depth-km`, `--slab-dip-deg` and `--arc-band-width-km` shape the volcanic arcs: the arc stands at depth / tan(dip) from the coast, and a flat dip puts it far inland.
 
 ## The planet (sphere, 2026-12-24)
 
@@ -14,11 +25,14 @@ keeps its default. An option on the command line wins over the file.
 |---|---|
 | Radius | cell size, distances, mantle sources, time step |
 | Gravity (mass and radius), crust and mantle density | gravitational spreading, channel flow, flexure, isostasy, denudation |
-| `Seed`, `ContinentShare`, `LowerCrustFlow`, `ElasticThickness`, `HotspotScale`, `FloodBasaltScale` | the defaults of `--seed`, `--land-fraction`, `--channel-scale`, `--flexure-te`, `--hotspot-scale`, `--lip-scale` |
+| `Water`, `Salinity` | the volume of the sea ("Sea level") |
+| `MeanThickness` | thickness of the continents at the start |
+| `ElasticThickness` | flexure |
+| `Seed`, `ContinentShare`, `LowerCrustFlow`, `HotspotScale`, `FloodBasaltScale` | the defaults of `--seed`, `--land-fraction`, `--channel-scale`, `--hotspot-scale`, `--lip-scale` |
 
-`raw_frames.json` stores the whole descriptor in `planet`, for the patch tool. Earth gives the same bytes as before.
+`raw_frames.json` stores the whole descriptor in `planet`, for the patch tool.
 
-- `MeanThickness` is not connected: many limits in the shaders are tuned to 36 km. `Regime`, age and heat flow have no rule yet.
+- `MeanThickness` sets only the start. The crust that floats at height 0 stays 36 km (`k_T0Km`), so thicker continents stand higher, and many limits in the shaders are tuned to 36 km. `Regime`, age and heat flow have no rule yet.
 - **Argand number:** `--argand` is the value at Earth's gravity and densities. The program multiplies it by the spreading force of the planet (gravity, crust density, buoyancy) over that of Earth. So one value means one kind of rock on every planet (the author's decision, 2026-12-24).
 - **Height of hot spot volcanoes:** new crust tapers off between 4 and 6 km above the sea on Earth, and at 1 / g times that on another planet: a pile stops when it spreads under its own weight (the author's choice, 2026-12-24). Olympus Mons on Mars is about 22 km high. The height to which magma can float does not depend on gravity, and the model does not have that limit.
 - The shaders multiply by `InvCrustBuoyancy`. A division by `CrustBuoyancy` on the GPU rounds differently and changes the bytes of Earth.
@@ -105,10 +119,9 @@ drive from mantle sources that the seed also sets (`BuildConvectionCells`, "Mant
 the plate generator's (`loom/PlanetPresets.cpp`):
 
 - **Continent score:** macro fBm on domain-warped positions (3 warp fields), plus unwarped detail fBm.
-- **Land:** the `F` of cells with the highest score (default 0.30). Thickness rises from 0 at the coast to `T0` over
+- **Land:** the `F` of cells with the highest score (0.55 on Earth). Thickness rises from 0 at the coast to `T0` over
   `k_NoiseCoastRampKm`, by distance to the nearest ocean cell (Dijkstra over cell centres).
-- **Provinces:** an independent warped fBm. Its rank among land cells sets the trait, so the strong and weak crust
-  fractions do not depend on the noise amplitude. A tanh makes rigid cratons with narrow weak belts between them.
+- **Provinces:** see "Trait field".
 
 The noise is evaluated at cell centres, so a seed gives the same continents at every order.
 
@@ -184,15 +197,14 @@ scaled by `--eruption-land-scale` (default 1.0): hero stratovolcanoes on land. A
 at 430 My, volcanic island cells above the sea: 62 before large pulses, 1782 with every ocean pulse large and 15 % on
 land, 1370 at the defaults (`islands2_o7`).
 
-**Heat-driven rifting (2026-12-18, `--rift-mode=heat`; the default since 2026-12-18 evening, `scheduled` for a run without them).** `SphereRifts.cpp`. Continents insulate
-the mantle: at each capture a heat field on an order-4 grid relaxes (`--heat-tau-my`, default 80) toward the continental
-fraction (T > 25 km) smoothed with a 1500 km Gaussian. When its peak passes `--heat-threshold` (0.72) on continent, and
-`--rift-cooldown-my` (80) has passed since the last rift, a rift is placed: from the hot spot, the weakest of 18
+**Heat-driven rifting.** `SphereRifts.cpp`. Continents insulate
+the mantle: at each capture a heat field on an order-4 grid relaxes (80 My, `k_MantleHeatTauMy`) toward the continental
+fraction (T > 25 km) smoothed with a 1500 km Gaussian. When its peak passes `--heat-threshold` (0.62) on continent, and
+`--rift-cooldown-my` (55) has passed since the last rift, a rift is placed: from the hot spot, the weakest of 18
 headings, then a walk in 100 km steps both ways that turns up to 30 degrees toward the weakest crust 400 km ahead,
-until ocean or 2000 km. The line becomes source segments of 500 km (`--rift-radius-km` 260), scaled so the chain peaks
+until ocean, cold mantle, a stiff craton or 3500 km. The line becomes source segments of 500 km (`--rift-radius-km` 260), scaled so the chain peaks
 at `--rift-speed` (35 km/My), switched on over `--rift-ramp-my` (40) and off after 160 My; a breakup flood basalt
-erupts over the hot spot 5 My later. The heat within 3000 km resets. The scheduled breakup rift and its basalt are off
-in this mode; sources go into 96 reserved slots of `Sphere.MantleSources` (now host-written). `summary.json` lists
+erupts over the hot spot 5 My later. The heat within 3000 km resets. Sources go into 96 reserved slots of `Sphere.MantleSources` (now host-written). `summary.json` lists
 `heat_rifts`.
 
 o7 `s41`, Voronoi 500 km, segments 15 deg, 500 My (`vor500_heat2_o7` against `vor500_sched_o7`): rifts at 120, 210,
@@ -213,8 +225,7 @@ the source map (red upwelling, blue downwelling), coastlines, and the drive as a
 The motion panel shows the atlas, dimmed, with the crust velocity as arrows (fainter over ocean, where the crust moves
 with the drive). The final polar sheet shows atlas, motion and mantle for both hemispheres.
 
-`--sheet-scale=N` (1 to 4) multiplies the sheet size (2304 x 768 at 1); use 2 at order 8, where one 768-pixel panel
-is coarser than a cell. The smallest capture interval is one time step (`dt`: 0.36 My at order 7, about 0.18 My at
+The smallest capture interval is one time step (`dt`: 0.36 My at order 7, about 0.18 My at
 order 8); `--capture-every-my` rounds to steps.
 
 `scripts/continuum/make_sheet_video.py <capture dir> <My per frame>` writes `sheet.mp4` (labelled panels, time) and
@@ -227,35 +238,18 @@ is the sum of the mesh edges between a land cell and a water cell. Mean shelf wi
 The console line prints the final shelf fraction and width. `scripts/continuum/plot_shelf.py <png> <label>=<dir> ...`
 plots the entries over time.
 
-## Denudation (sphere, experiment, 2026-12-16; off by default)
+## Denudation sink (sphere)
 
-`--erosion-d=D` (km²/My, default 0) adds hillslope transport to the channel-flow edge flux in `ChannelFluxCS`: rock
-volume `D w dh / dist * edgeLen * dt` moves downhill between neighbours, where `dh` is the Airy freeboard difference
-(capped at the freeboard of the higher cell) and `w = freeboard / 1 km`, clamped to [0, 4]. Freeboard is measured from
-the initial sea level (-0.5 km). It is conservative (it moves T and its tracers like channel flow) and shares the
-channel substeps; its cost is one edge pass inside the existing substeps.
-
-Result on o8 `s41` 400 My, flexure gain 1.25 (author's ROIs at 60, 168, 248 and 396 My): it does not bring the plains
-back. Land below 0.5 km stays at 2-5 %, and the sea still falls to -1.44 km. It lowers peaks (frame 15 max 7.34 ->
-6.38 km at D = 300, 5.34 at 1000) but halves to thirds the local relief everywhere, the young belts included (edge
-roughness p90 1.07 -> 0.52 -> 0.32 km). Diffusion cannot lower flat high ground, which has no slope; it only smooths.
-The ledger error also rose from 5e-9 to about 2e-6, and pt_max from 24 to 29-39.
-
-The cause of the lost plains is the sea level (next section).
-
-## Denudation sink (sphere, prototype, 2026-12-18; off by default)
-
-`--denude-tau-my=tau` removes crust from every land cell in proportion to its Airy freeboard above the reference sea
+`--denude-tau-my=tau` (420; 0 = no wear, for tests) removes crust from every land cell in proportion to its Airy freeboard above the reference sea
 level (`DenudeSinkCS`, after the forearc sink), so freeboard relaxes as exp(-t / tau). One km of freeboard needs
-3300 / 500 = 6.6 km of crust removed, because the column rises back as it thins. Diffusion (`--erosion-d`) cannot
-lower flat high ground; this can.
+3300 / 500 = 6.6 km of crust removed, because the column rises back as it thins. Transport along
+slopes (tried 2026-12-16, removed) could not lower flat high ground; this can.
 
-**Ledger split.** Each step's removed volume splits three ways, an art knob that keeps the ledger exact at any
-setting: `--denude-margin` (default 0.7) goes back as crust on submerged margin crust (T > 20 km, freeboard <= 0,
-weighted toward the shallowest cells; `DenudeDepositCS`), `--denude-trench` (default 0.2) leaves the model, and the
-rest is "deep fill": it leaves the crust and adds to the water volume in the capture-time sea level solve. A step with
-no margin cell sends all its volume out. `ArcBudget[1].zw` holds the volume that left; `summary.json` has
-`denuded_lost_vol_km3` and `deep_fill_vol_km3`. Deep fill changes only the capture sea level, never the simulation.
+**Where the worn rock goes** (`k_Denude*Share`): half goes back as crust on submerged margin crust (T > 20 km, freeboard <= 0,
+weighted toward the shallowest cells; `DenudeDepositCS`), a fifth fills closed basins, and 30 % leaves the model at the
+trenches. The parts must make 1. A step with no margin cell sends all its volume out. `ArcBudget[1].zw` holds the volume
+that left; `summary.json` has `denuded_lost_vol_km3`. The "deep fill" in the results below went into the sea floor and raised
+the sea too far; it is gone.
 
 Results: o8 `s41` 400 My with the standard flags (`--land-fraction=0.65 --cycle-style=dispersed --argand=1.2 --ex-w=0
 --channel-scale=0 --trait-span=2.5 --rheology-n=3.0 --arc-rate=0.6 --flexure-te=40 --flexure-gain=1.25`, as Neon's
@@ -327,9 +321,8 @@ fudge (0.3 km: 131 basins, 1.3 %). Whether a depression holds water is the resul
 and climate: L1 erosion decides it. L0 keeps the depressions alive (the margin deposit skips inland basins) and hands
 their depth to L1.
 
-**Partial basin infill (2026-12-18, `--denude-basin`, `--basin-fill`).** A share of the denuded volume
-(`--denude-basin`, default 0: off) goes into closed inland basins. At each capture the depression solve writes a fill
-target per basin cell to `Sphere.BasinTarget`: a flat floor `--basin-fill` (default 0.5) of the basin's depth up from
+**Partial basin infill (`k_DenudeBasinShare`, `k_BasinFillFraction`).** A fifth of the denuded volume goes into closed inland basins. At each capture the depression solve writes a fill
+target per basin cell to `Sphere.BasinTarget`: a flat floor half of the basin's depth up from
 its deepest point, so the basin keeps the rest of its depth and stays a basin (Baikal: about 7 km of sediment under
 1.6 km of water). The sink fills basin cells by room up to that target, and never denudes a basin cell (so the room it
 counts is the room the deposit pass sees; the ledger closes). Sink partials are now float4 (removed, margin room,
@@ -376,8 +369,8 @@ strength. Run `vor500_heat3_o7`: within 500 km of a rift, crust of all strengths
 was stiffer than its surroundings (trait +0.40 against +0.14).
 
 Lower drag is the same as a lower Argand number: dividing the balance by `f` turns drag x 1/f into `C` x f and GPE x f,
-and `--argand` scales only `C`, so it lowers drag without faster orogen collapse. The default is now 0.2 (the lowest
-the parser and the `LC` formula allow): `L` about 2.4 times longer, opened crust weak (trait -0.27 against +0.35), and
+and `--argand` scales only `C`, so it lowers drag without faster orogen collapse. At 0.2 (the lowest
+the parser and the `LC` formula allow; the default is 0.32): `L` about 2.4 times longer, opened crust weak (trait -0.27 against +0.35), and
 stiff crust 500 to 1000 km from the rift stays closed. Cost: about 2x solver iterations. The 500 km core of a rift
 still opens whatever the crust.
 
@@ -387,25 +380,12 @@ opened. The code was removed.
 
 ## Trait field (sphere, 2026-12-18)
 
-`--trait-field=voronoi` is the default since 2026-12-18 (below). `--trait-field=fbm` is the original seed: a warped three-octave fBm, rank-equalized over the land cells and
-sharpened with tanh, so half the land is stiff and half weak, with narrow interleaved bands. `--trait-field=cratons`
-uses round cratons (one unwarped octave, `--craton-freq`, default 2) crossed by long sinuous weak belts (the zero
-line of a warped two-octave field, `--belt-width`, default 0.10). At t = 0 on `s41` (land fraction 0.65): fbm 49 %
-stiff / 42 % weak; cratons 62 / 25 % at belt width 0.06, 38 / 43 % at 0.15.
-
-`--trait-field=swiss` uses the same cratons, crossed by a branching network of weak belts: the crests of Swiss
-turbulence (Giliam de Carpentier, "Scape: 3. Procedural extensions", 2012; the `Swiss` rule in the noise library's
-`NoiseRules.slang`, on value noise with a central-difference gradient, four octaves, `--belt-freq` base frequency).
-Each octave samples at a position moved along the accumulated gradient, so crests branch and the gaps between them stay
-smooth. The weak share is set by rank, not by a noise threshold: `--swiss-share` (default 0.25) of the land is weak,
-with a soft edge of 5 % in rank.
-
-`--trait-field=voronoi` (2026-12-18) makes convex cratons: the cells of a spherical Voronoi diagram on noise-warped
+The seed makes convex cratons: the cells of a spherical Voronoi diagram on noise-warped
 positions (`--voronoi-cratons`, default 28 seeds on the whole sphere). Weak belts run along the cell edges, with a
-half-width of `--voronoi-belt-km` (default 500 km) times a noise factor of 0.7 to 1.3 (`--belt-freq`), so no belt is
+half-width of `--voronoi-belt-km` times a noise factor of 0.7 to 1.3, so no belt is
 thinner than about 350 km and the belts form a connected suture network. Each craton has its own stiffness (+0.55 to
-+0.95); 15 % are weak mobile blocks (-0.35 to -0.15). Swiss crests made long, thin, folded ribbons, the same failure
-as the folded ocean plates.
++0.95); 15 % are weak mobile blocks (-0.35 to -0.15). Three other seeds are gone (noise by rank, round cratons, Swiss
+crests): the last made long, thin, folded ribbons.
 
 Per-edge belts (2026-12-18): each cell edge (seed pair) decides for itself. `--voronoi-belt-share` (default 0.7) of the
 edges have a belt; on the others craton meets craton, which gives craton-craton collisions and narrow, high ranges.
@@ -418,24 +398,16 @@ o8 `s41` 400 My, standard flags: the hypsometry barely moves with the seed (off:
 cratons; with tau 300 / margin 0.7 / trench 0.3: 0.88 and 0.87 km). The seed changes where strain localizes, not the
 height distribution; judge it by eye (`crat_o8_*` against `den3_o8_*` in `build/planetgen_captures/2026-12-18`).
 
-## Sea level (sphere, 2026-12-16)
+## Sea level (sphere)
 
-The capture-time sea level comes from `--sea-level`:
+The sea holds the water of the planet file (`Water`, with the density from `Salinity`), and the amount never changes (2026-12-25).
+At each capture `SolveSeaLevelForWaterVolume` finds the level at which the surface holds that volume, with the depth of the sea floor from its age, trenches,
+flexure and swells. The wear and the volcanoes measure height against that sea until the next capture. A planet with no water has its sea level at its lowest point.
 
-- `basin` (default): water volume = the t = 0 volume x (basin cells now / basin cells at t = 0). A basin cell has
-  T <= 20 km. Dynamic topography still floods and drains land locally, but the sea does not drift.
-- `volume`: the t = 0 water volume, held constant (physical, and the 5.2 behaviour).
-- `fixed`: -0.5 km.
-
-The solve uses Airy elevation for crust and a flat -4 km floor for open ocean; it does not read `ocean_elev`.
-
-Why `basin`: in `volume` mode on o8 `s41` 400 My the sea falls from -0.5 to -1.44 km. Continents thicken (mean
-T 35.5 -> 44 km) at near-constant crust volume, so their area falls from 61 % to 49 % of the sphere, the basins grow,
-and the same water spreads over more of them. On Earth, erosion and sediment rebuild margins and keep continental area
-near steady; L0 has neither yet. With the sea 0.9 km lower, land below 0.5 km fell from 16-30 % to 3-5 % in the
-author's ROIs. `basin` gives up exact water conservation to keep that signal out until the crust budget (5.4) and a
-sediment sink exist. Same run with `basin`: the sea stays between -0.43 and -0.67 km, land below 0.5 km is back to
-9-18 %, and local relief is unchanged (roughness p90 within 3 % of `volume`).
+- **Size matters.** One Earth ocean on a planet of 0.6 Earth radii is 2.8 times as deep, and drowns it.
+- The sea floor starts with the depth of its age (60 My). With a flat floor at -4 km the sea fell by about 1 km in the first 5 My.
+- Three laws came before: a volume that followed the area of the basins, the volume of the first step, and a fixed level. The first one was there because continents grew thicker without wear and
+  the sea drained. With wear it is not needed: our planet at order 6 over 600 My has its sea between -1.4 and -0.9 km, and land between 28 and 39 %.
 
 ## Slice: erosion on one region (offline experiment, 2026-12-08)
 
@@ -467,14 +439,16 @@ The solve finds the sheet velocity `v` on land cells from `A v = f`, with `A v =
 `a`, and the England and McKenzie (1982) stress `tau` from the strain rate (`PtCellGradCS` and `PtEdgeTractionCS` give
 the edge tractions). Ocean cells take the drive.
 
-`--solver=mg` (the default) is BiCGStab (van der Vorst 1992) preconditioned with one geometric multigrid V-cycle.
-`--solver=pt` keeps the accelerated pseudo-transient solve (FastIceFlo; Sandip, Raess and Morlighem 2024) for
-comparison. Both stop the run when a step ends above the tolerance (`--pt-tol`, 1e-3 relative): a velocity that did not
-converge is wrong, and its frames look valid.
+The solver is BiCGStab (van der Vorst 1992) preconditioned with one geometric multigrid V-cycle. It stops the run when a step
+ends above the tolerance (1e-3 relative): a velocity that did not converge is wrong, and its frames look valid.
+
+The first solver was an accelerated pseudo-transient one (FastIceFlo; Sandip, Raess and Morlighem 2024). It is gone since
+2026-12-25: with n = 3 rock it converged only in the first steps on a grid of 400 km. There it agreed with this solver to 0.02 of 19 km/My.
+The names that start with `Pt` (`PtCellGradCS`, `PtEdgeTractionCS`, `pt_iters_*`) come from it.
 
 **Solver log (2026-12-16).** Each run writes `solver_steps.csv` (step, time, iterations, relative residual before the
-first iteration and at exit), and `summary.json` gets `pt_iters_p50_p90_p99`, `pt_iters_cap` (`--mg-max-iters`,
-default 40), `pt_steps_at_cap` and `pt_iters_histogram`. Reference run (`s41` dispersed, n = 3, gain 1.25):
+first iteration and at exit), and `summary.json` gets `pt_iters_p50_p90_p99`, `pt_iters_cap` (80,
+`k_BicgMaxIters`), `pt_steps_at_cap` and `pt_iters_histogram`. Reference run (`s41` dispersed, n = 3, gain 1.25):
 
 | Order | Steps | p50 / p90 / p99 | Max | At cap |
 |---|---|---|---|---|
@@ -548,8 +522,7 @@ unchanged at 3.98. Results change by summation order only (step-0 dumps within 7
 iterations). o8 s41 400 My Release: 216.8 -> 180.7 s (70 ms per step; 345.0 s at the start of 2026-12-16), iterations
 7.31 mean, p50/p90/p99 7/10/13, max 29; o6 `--validation=full` clean.
 
-**Assembled level 0 smoother, 16-bit blocks, fused sweep (2026-12-16).** `--l0-smoother=assembled|matrix-free`
-(default assembled). Level 0 is DRAM-bound (87-91 %), so only fewer bytes help:
+**Assembled level 0 smoother, 16-bit blocks, fused sweep (2026-12-16).** The matrix-free smoother of level 0 is gone (2026-12-25). Level 0 is DRAM-bound (87-91 %), so only fewer bytes help:
 - `GalPackHalfCS` (setup, every level that smooths) writes `GalBlocksH`: each block divided by its row's largest
   magnitude (`GalRowScale`) and packed as 4 halves in 2 words (`f32tof16` / `f16tof32`, so no 16-bit device feature).
   Only the V-cycle reads this copy; R A P and the smoother blocks read the float blocks, and BiCGStab applies the
@@ -588,7 +561,7 @@ is driver and OS latency from `vkQueueSubmit` to the GPU start. A readback from 
 changed nothing: o8 400 My 140.4 / 136.2 s against 137.4 / 136.5 s. Only fewer round trips would help (speculative
 submits, or a GPU stop); the author closed the item at about 7 ms per step, as good enough.
 
-Why not PT alone: its iteration count doubles per order (384, 1376 and over 2048 at orders 5, 6 and 7 on the Earth
+Why not the pseudo-transient solve: its iteration count doubles per order (384, 1376 and over 2048 at orders 5, 6 and 7 on the Earth
 scene at 150 My), so it stops at the cap at order 7 and diverges at order 8.
 
 ### The V-cycle (Galerkin, 2026-12-07)
@@ -669,7 +642,7 @@ scene at 150 My), so it stops at the cap at order 7 and diverges at order 8.
   37 KB; the row swaps are undone as column swaps at the end) into `GalInverse`. Each V-cycle multiplies by it. The
   elimination in every V-cycle took 0.19 ms twice per BiCGStab iteration (about 1.7 ms per o7 step); the product
   takes a few microseconds. o7 100 My: 3.53 s (was 3.9 s); results match within 2e-6 of scale.
-- **No lag.** The setup must run every step (`--mg-setup-every`, default 1). Rebuilding every 2 steps diverges at
+- **No lag.** The setup must run every step. Rebuilding every 2 steps diverges at
   the first stale step (o7: level 6 correction 8.7e4, level 0 2e12 after one V-cycle): coefficients change by up to
   26% per step, and the brittle-crust law changes C by about 260x where crust crosses 9 km, so a stale diagonal block
   can be far too small and block Jacobi amplifies the error.
@@ -713,7 +686,7 @@ of the level 0 blocks (as Lu et al. do) would remove it.
 
 ### Earlier tests (rediscretized coarse grid, `scripts/continuum/mg_sphere_proto.py`)
 
-The prototype is a numpy copy of the GPU operator: given the GPU's PT velocity it reproduces the GPU residual to 3
+The prototype is a numpy copy of the GPU operator: given the GPU's velocity it reproduces the GPU residual to 3
 digits. On solve states that the sphere executable writes with `--dump-solve-step=N`:
 
 - The operator is close to symmetric, but not exactly (the tangential correction in the edge traction). Conjugate
@@ -748,8 +721,7 @@ and scripts. Parameter blocks per group are not done: Lodestone reflects a `Para
 whether Loom binds the resources inside one by name, with their tags, is not tested.
 
 Check of the change: an o6 30 My run with `--dump-raw` is bit-identical to the run before (24 data files), Loom
-reports no LM1xx, and o6 `--validation=full` is clean in the default, `--gal-assemble=probe` and
-`--l0-smoother=matrix-free` modes. `--loom-diagnostics` prints Loom's notes and warnings after a compile that works
+reports no LM1xx, and o6 `--validation=full` is clean in the default and `--gal-assemble=probe` modes. `--loom-diagnostics` prints Loom's notes and warnings after a compile that works
 (LM119 names an explicit bind that `BindByName` makes redundant).
 
 The Galerkin prototype is `scripts/continuum/mg_galerkin_proto.py`: it probes the operator of a dumped state, builds

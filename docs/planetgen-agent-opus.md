@@ -27,14 +27,41 @@ one of 2026-12-22 noon: `build/planetgen_captures/premerge_backup/`). Shared thr
   final message. Stop and ask at modelling forks, with a pick.
 - **Teaching:** solver and numerical theory are her gap; teach from first principles with concrete numbers.
 
-## 3. State on 2026-12-25, 09:40 (start here)
+## 3. State on 2026-12-25, checkpoint before compaction (start here)
 
-**09:49: steps 1 and 2 are done.** Merge `eb167b99` (not pushed), all checks run, and the table `docs/planetgen-switches.md` has her yes. **12:02: step 3 is done for the erosion, not committed.** Next: tectonics and patch by the table, her changes at its top. Open question to her: exact water (roadmap, "Exact water"). She has the picture `runs/defaults/old_new.png`; `base` lost 97 % of its ice.
-**NEXT: the clean break. `docs/planetgen-roadmap.md`, "THE NEXT STEP", eight steps in order.** She decided it: the old planet and byte parity go, the code gets clean, then the shared history. First: merge `origin/dev/gpu-solver` (her word is given; no push), then the table of switches with my picks for her.
-**Git:** HEAD `d45c84b7`, everything of the night and morning is committed. After that only documents changed (this file, the roadmap, the working relationship). `docs/agent-briefs/duet-vegetation.md` is not in git (`docs/` is ignored, needs `git add -f`); she sends it.
-**Neon:** notice #123 has the kernels that are safe to tune. She wakes her after the commit and the merge.
-**Farewell to planet 804129517:** `build/planetgen_captures/farewell` (16 pictures of 2400 x 1500, `farewell.jpg`, `shots.json`; `tools/portrait.py` takes such pictures from the web viewer). KEEP this folder, `runs/tiles` and her planet runs whatever else we clear. She will miss "base" most.
-**State of the checks at the commit:** suite 42/42, unit tests erosion 41 and patch 25, erosion proof 324 files the same.
+**We are in the clean break** (`docs/planetgen-roadmap.md`, "THE NEXT STEP"). Steps 1 to 3 are done, except the climate flags.
+
+**Done on 2026-12-25, 12:15 to 12:32 (staged by her, not committed):** merge `7de6bf03` of Neon's climate (three commits, 52 climate tests, not pushed), the tectonics defaults, exact water, the patch tool.
+- **Tectonics:** no flag is needed. With `--planet` and `--out-dir` alone it wrote the same bytes as the old program with every value of the table spelled out (cases ours, earth, dials, spin, probe). Then exact water changed the bytes on purpose. Dials in groups, the rest is in `SphereConstants.hpp`. `craton-interior-km` comes from `MeanThickness`. Kept planet: 65 of 80 solver steps at most, so 80 is enough.
+- **Exact water:** `WaterVolumeKm3` of the descriptor (mass over the density from the salt). 0.80000 oceans in all 121 frames of a 600 My run (order 6; before 0.75 to 0.87). The sea floor now starts at the depth of its age (60 My), which was the cause of the false drop of 1 km in the first 5 My. `our_planet.json` has 0.8. A small planet needs its own amount: 1 ocean drowns a world of 0.6 radii.
+- **Patch:** `--cut=patch|parent`; 174 files the same. One cover rule. A run without `worn_km` and `meta_grade` is refused (`NoWearMarkers`); the climate still reads it. So of her kept planets only `2026-12-24/..._worn` can be cut again.
+- **Proofs:** `tools/tect_proof.ps1` (7 s, fresh baseline `runs/tect_fresh_*`; `run_proof.ps1 planet` calls it), `tools/patch_cut_proof.py after` (5 s), `tools/water_check.py`. Edits as scripts in `tools/edits`.
+- **The old solver (`pt`) is deleted on her word (12:36), with its passes, buffers and the branches for "no multigrid".** Same bytes in all five cases. It could not follow n = 3 rock; on the first step of order 4 it had agreed with the main solver (0.02 of 19 km/My). Names that start with `Pt` (`PtCellGradCS`, `pt_iters_*`) are only names now: rename them in step 6. `--order` starts at 3, because 1 and 2 never worked with markers; the branches for a planet without markers can go in step 6.
+- All of it together: about 1,140 lines less than before.
+- **My error:** I had told her that `pt` was worth keeping as a check, before I had run it.
+
+**DO NEXT:**
+1. **Step 4 of the clean break:** tests check physics, not history (roadmap). The erosion suite first: which of the 42 tests hold an old rule or an old number alive? The tectonics have NO test in the repository, only the byte proof and `tools/water_check.py`: mass ledger, constant water, a rigid turn over the pole (`--scene=spin_pole`), and direct against probed assembly are good candidates. Show her the list before the build.
+2. **Step 5:** the design of the shared history, WITH the author, before the large tidy.
+3. **Climate: hands off.** Neon converts it to BDA now (her word, 12:33), and flags wait for that. The author asks Neon about the three questions of #126 herself; do not chase them.
+Her rule for all of it: **no new constants of Earth; derive from the descriptor wherever a law allows it.** Lists of the Earth numbers: `planetgen-earth-constants*.md`.
+
+**NO new planet and no sweeps without her word.** Small test runs (order 5 and 6) are fine.
+
+**Git:** `38a94732` (erosion) and the merge are committed, not pushed. `third_party/freetype` is a clone at VER-2-13-3 that the laptop never recorded as a submodule; she adds it. Never touch the index.
+
+**Her word on the ice (12:10):** it does not look unnatural, but it may be wrong while the climate runs cold. Do not touch it before the climate works. She and Neon changed the albedo of land, and plants now first find where they could grow, then shape albedo and heat.
+**Open with Neon:** Earth 9.2 C at the ground against about 14 to 15; the north wind of January near zero; `Biosphere` and `PlantAlbedo` in the descriptor (ours); 0.8 oceans lowers her evaporation by a fifth (`WaterInventoryScale`), which does not follow from less water. Rain and snow do not go into the erosion before the temperature is settled.
+- Fault found: the ice thickness depends on the cell size (roadmap, table D).
+
+**How the erosion program works now:** no flag is needed. 14 dials, `--layers` with `lakes` and `amplify`, a group "For tests". Wind, temperature and `strata_model.json` come from the patch folder. Old scripts in `tools/` that name dead flags are not repaired (step 6).
+**Checks:** suite 42/42 (100 s), unit tests 41, `tools/erosion_proof.ps1` (15 s, `-Full` 2 min; baselines `runs/fresh_*`, for refactors only).
+**Known failures that are not ours:** NoiseGraph cook (Lodestone), `SmallBarrierBatchesAllocateNothing` and `LoomAsyncTest` in Release, `OceanFftTest`.
+
+**3D patches, after the clean break** (`docs/planetgen-3d-patches-brief.md`, b.3, c.5, c.6, i). She loves this direction and reads the papers herself; ask what she liked in Hartley. Direction, not decided: Paris 2019 says where, layered columns hold the rock and drop what cannot stand (Nilles 2024), particles carve it and carry the debris (Hartley 2024), our 2D erosion says how much; ledges and cracked blocks when it is drawn (Paris 2019 and 2020). First small test: one sea cliff from `coast`.
+**My lesson:** I passed on a summary by an agent that had read only abstracts, and one claim about Paris 2019 was wrong. Read the paper before you judge it; the converted texts are in `docparse-storage/papers/output_raw`.
+
+**Farewell to planet 804129517:** KEEP `build/planetgen_captures/farewell`, `runs/tiles` and her planet runs whatever else we clear.
 
 ### Before that, the same morning
 

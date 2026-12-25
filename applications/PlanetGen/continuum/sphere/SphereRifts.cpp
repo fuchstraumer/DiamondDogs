@@ -28,7 +28,6 @@ namespace continuum::sphere
         constexpr double k_WalkStepKm = 100.0;
         constexpr double k_WalkLookKm = 400.0;
         constexpr double k_WalkSampleKm = 50.0;
-        constexpr double k_WalkMaxKm = 2000.0;
         constexpr double k_WalkSafetyMaxKm = 3500.0;
         constexpr double k_WalkMinKm = 300.0;
         constexpr double k_RiftHeatFloorFrac = 0.50;
@@ -172,11 +171,10 @@ namespace continuum::sphere
             Double3 dir = start;
             Double3 h = heading;
             constexpr std::array<double, 5> k_TurnsDeg{ 0.0, -15.0, 15.0, -30.0, 30.0 };
-            const double maxWalkKm = spec.Legacy ? k_WalkMaxKm : k_WalkSafetyMaxKm;
             const double heatFloor = k_RiftHeatFloorFrac * spec.Threshold;
             int32_t consecutiveCratonSteps = 0;
 
-            for (double walked = 0.0; walked < maxWalkKm; walked += k_WalkStepKm)
+            for (double walked = 0.0; walked < k_WalkSafetyMaxKm; walked += k_WalkStepKm)
             {
                 double bestCost = 1e30;
                 Double3 bestHeading = h;
@@ -205,7 +203,7 @@ namespace continuum::sphere
                     break;
                 }
 
-                if (!spec.Legacy && (walked + k_WalkStepKm) > k_WalkMinKm)
+                if ((walked + k_WalkStepKm) > k_WalkMinKm)
                 {
                     if (SampleHeatAt(state, dir) < heatFloor)
                     {
@@ -350,7 +348,7 @@ namespace continuum::sphere
         }
 
         const double dt = std::max(time_my - state.LastTimeMy, 0.0);
-        const double relax = 1.0 - std::exp(-dt / spec.TauMy);
+        const double relax = 1.0 - std::exp(-dt / k_MantleHeatTauMy);
         state.LastTimeMy = time_my;
 
         // One cell per lane, each with its whole sum. The coarse cell count is a multiple of 4: no tail.
@@ -400,9 +398,7 @@ namespace continuum::sphere
             return 0;
         }
 
-        const Double3 center = spec.Legacy
-            ? coarseCenter
-            : RefineNucleationCenter(mesh, thickness_km, trait_mass, coarseCenter);
+        const Double3 center = RefineNucleationCenter(mesh, thickness_km, trait_mass, coarseCenter);
 
         // First heading: the weakest straight line through the centre (both ways), over 18 headings in 180 degrees
         const Double3 reference = (std::abs(center.z) < 0.9) ? Double3{ 0.0, 0.0, 1.0 } : Double3{ 1.0, 0.0, 0.0 };
@@ -477,7 +473,7 @@ namespace continuum::sphere
         const size_t segmentCount = segments.size();
         double swellScale = k_RiftSwellKm / static_cast<double>(std::max<size_t>(segmentCount, 1u));
 
-        if (!spec.Legacy && segmentCount > 0u)
+        if (segmentCount > 0u)
         {
             const double centerDistKm = cumDistKm[centerIndex];
             const double armAKm = std::max(centerDistKm, k_WalkStepKm);
@@ -564,7 +560,7 @@ namespace continuum::sphere
                 .PulsePhaseMy = 0.0,
                 .StartMy = time_my,
                 .RampInMy = spec.RampMy,
-                .EndMy = time_my + spec.LifeMy,
+                .EndMy = time_my + k_HeatRiftLifeMy,
                 .RampOutMy = k_RiftRampOutMy,
             });
             ++added;
