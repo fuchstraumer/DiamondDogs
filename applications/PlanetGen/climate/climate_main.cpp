@@ -17,7 +17,9 @@
 #include <cstdint>
 #include <filesystem>
 #include <format>
+#include <fstream>
 #include <iostream>
+#include <nlohmann/json.hpp>
 #include <optional>
 #include <span>
 #include <string>
@@ -54,6 +56,8 @@ namespace
         std::optional<double> StormTrackScale;
         std::optional<double> GreenhouseA;
         std::optional<double> LandAlbedo;
+        std::optional<std::string> Biosphere;
+        std::optional<double> PlantAlbedo;
         std::optional<double> StarTemperatureK;
         std::optional<int32_t> BiomeK;
         std::optional<double> BiomeGamma;
@@ -84,6 +88,9 @@ namespace
     [[nodiscard]] FieldParity ComputeFieldParity(std::span<const float> ref, std::span<const float> test) noexcept;
     [[nodiscard]] bool VerifyCpuVsGpuParity(const planet::climate::ClimateStateM3& cpu_state,
                                             const planet::climate::ClimateStateM3& gpu_state);
+    [[nodiscard]] bool TryLoadRecordedPlanetFromRunDir(const std::filesystem::path& run_dir,
+                                                       planet::PlanetDescriptor& out_descriptor,
+                                                       std::string& out_error);
 }
 
 int main(int argc, char** argv)
@@ -145,7 +152,11 @@ int main(int argc, char** argv)
         .Value("greenhouse-a", opts.GreenhouseA, foundation::cli::ValueRange<double>{ 40.0, 280.0 }, "W/m2",
                "OLR intercept A in W/m2 (default 203.3). Low values are a thick greenhouse.")
         .Value("land-albedo", opts.LandAlbedo, foundation::cli::ValueRange<double>{ 0.05, 0.6 }, "a",
-               "Albedo of ice-free land, clouds included (default 0.30).")
+               "Override bare clear-sky land albedo (default: per-cell geology or 0.24 crust).")
+        .Value("biosphere", opts.Biosphere, "none|lichen|vascular",
+               "Dynamic surface biosphere feedback mode (default vascular).")
+        .Value("plant-albedo", opts.PlantAlbedo, foundation::cli::ValueRange<double>{ 0.04, 0.50 }, "a",
+               "Override vegetated canopy clear-sky albedo (default: star-adapted from --star-temp).")
         .Value("star-temp", opts.StarTemperatureK, foundation::cli::ValueRange<double>{ 2000.0, 50000.0 }, "K",
                "Star temperature (default 5770). Ice absorbs more of the light of a red star.")
         .Value("biome-k", opts.BiomeK, foundation::cli::ValueRange<int32_t>{ 0, 5 }, "K",
@@ -213,6 +224,25 @@ int main(int argc, char** argv)
         planet::climate::ApplyDescriptorToGenotypeParams(descRes.Descriptor, params);
         biomeK = descRes.Descriptor.Art.BiomeCount;
         biomeGamma = descRes.Descriptor.Art.BiomeSpread;
+    }
+    else if (opts.RunDir.has_value())
+    {
+        planet::PlanetDescriptor recordedDesc{};
+        std::string recordedErr;
+
+        if (TryLoadRecordedPlanetFromRunDir(*opts.RunDir, recordedDesc, recordedErr))
+        {
+            planet::climate::ApplyDescriptorToGenotypeParams(recordedDesc, params);
+            biomeK = recordedDesc.Art.BiomeCount;
+            biomeGamma = recordedDesc.Art.BiomeSpread;
+        }
+        else if (!recordedErr.empty())
+        {
+            std::cerr << std::format("PlanetClimate: recorded planet descriptor in '{}': {}\n",
+                                     opts.RunDir->string(),
+                                     recordedErr);
+            return 1;
+        }
     }
 
     if (opts.S0.has_value())
@@ -321,6 +351,35 @@ int main(int argc, char** argv)
     {
         params.LandAlbedo = *opts.LandAlbedo;
         params.UseCustomLandAlbedo = true;
+    }
+
+    if (opts.Biosphere.has_value())
+    {
+        if (*opts.Biosphere == "none")
+        {
+            params.Biosphere = planet::climate::BiosphereMode::None;
+        }
+        else if (*opts.Biosphere == "lichen")
+        {
+            params.Biosphere = planet::climate::BiosphereMode::Lichen;
+        }
+        else if (*opts.Biosphere == "vascular")
+        {
+            params.Biosphere = planet::climate::BiosphereMode::Vascular;
+        }
+        else
+        {
+            std::cerr << std::format(
+                "PlanetClimate: invalid --biosphere '{}' (expected none, lichen, or vascular)\n",
+                *opts.Biosphere);
+            return 1;
+        }
+    }
+
+    if (opts.PlantAlbedo.has_value())
+    {
+        params.PlantAlbedo = *opts.PlantAlbedo;
+        params.UseCustomPlantAlbedo = true;
     }
 
     params.IceStartCold = opts.IceCold;
@@ -837,5 +896,54 @@ namespace
         }
 
         return ok;
+    }
+
+    bool TryLoadRecordedPlanetFromRunDir(const std::filesystem::path& run_dir,
+                                         planet::PlanetDescriptor& out_descriptor,
+                                         std::string& out_error)
+    {
+        const std::filesystem::path rawFramesPath = run_dir / "raw_frames.json";
+
+        if (!std::filesystem::exists(rawFramesPath))
+        {
+            return false;
+        }
+
+        std::ifstream file(rawFramesPath, std::ios::binary);
+
+        if (!file.is_open())
+        {
+            return false;
+        }
+
+        const nlohmann::json root = nlohmann::json::parse(file, nullptr, false);
+
+        if (root.is_discarded() || !root.is_object() || !root.contains("planet") || !root["planet"].is_object())
+        {
+            return false;
+        }
+
+        const planet::DescriptorResult res = planet::ParsePlanetDescriptor(root["planet"].dump());
+
+        if (!res.Succeeded())
+        {
+            if (!res.Issues.empty())
+            {
+                const planet::DescriptorIssue& issue = res.Issues.front();
+                out_error = std::format("[{}] {}: {}",
+                                        planet::ToString(issue.Kind),
+                                        issue.Field,
+                                        issue.Message);
+            }
+            else
+            {
+                out_error = "failed to parse recorded planet descriptor";
+            }
+
+            return false;
+        }
+
+        out_descriptor = res.Descriptor;
+        return true;
     }
 }

@@ -52,9 +52,15 @@ namespace
     constexpr double k_HighCo2RefBlueIce = 0.26;
     constexpr double k_HighCo2RefOcean = 0.13;
 
-    // Bhatnagar (2026) Eq. 3 sea-ice bare albedo thickness transition.
+    // Bhatnagar (2026) Eq. 3 sea-ice bare albedo thickness transition & bare-rock vs canopy-masked land snowpack.
     constexpr double k_IceThicknessScaleM = 0.30;
     constexpr double k_IceMetersPerDegCold = 0.08;
+    constexpr double k_ShieldsGStarLandAlbedo = 0.38829;
+    constexpr double k_DefaultCrustLandAlbedo = 0.24;
+    constexpr double k_BareLandSnowTempScaleC = 5.0;
+    constexpr double k_CanopyLandSnowTempScaleC = 10.0;
+    constexpr double k_LandGlacierLoC = 12.0;
+    constexpr double k_LandGlacierHiC = 30.0;
 
     // Yang, Cowan & Abbot (2013) / Komacek & Abbot (2019) cloud & geoengineering constants.
     constexpr double k_CloudLwMaxWM2 = 48.0;
@@ -128,14 +134,53 @@ ShieldsClearSkyAlbedos ComputeMaskedShieldsAlbedos(double star_temperature_k,
     return out;
 }
 
+double ComputeStarAdaptedPlantAlbedo(double star_temperature_k) noexcept
+{
+    // Kiang et al. (2007) photosynthetic canopy reflectance: M-dwarfs favor dark NIR-absorbing pigments (~0.09),
+    // K-stars ~0.12, G-stars (Earth chlorophyll) ~0.16, F-stars reflective blue/yellow-shielded pigments ~0.21.
+    constexpr std::array<double, 4> k_Temps{ 3400.0, 4600.0, 5770.0, 7200.0 };
+    constexpr std::array<double, 4> k_Albedos{ 0.09, 0.12, 0.16, 0.21 };
+
+    if (star_temperature_k <= k_Temps.front())
+    {
+        return k_Albedos.front();
+    }
+
+    if (star_temperature_k >= k_Temps.back())
+    {
+        return k_Albedos.back();
+    }
+
+    for (size_t i = 0u; i + 1u < k_Temps.size(); ++i)
+    {
+        if (star_temperature_k <= k_Temps[i + 1u])
+        {
+            const double t = (star_temperature_k - k_Temps[i]) / (k_Temps[i + 1u] - k_Temps[i]);
+            return k_Albedos[i] + t * (k_Albedos[i + 1u] - k_Albedos[i]);
+        }
+    }
+
+    return k_Albedos.back();
+}
+
 RadiationParams MakeRadiationParams(const ClimateConstants& pc,
                                     const GenotypeParams& params) noexcept
 {
     RadiationParams rad{};
-    rad.ClearSkyAlbedos = ComputeMaskedShieldsAlbedos(pc.StarTemperatureK,
-                                                      pc.CO2Bar,
-                                                      params.UseCustomLandAlbedo,
-                                                      params.LandAlbedo);
+    const ShieldsClearSkyAlbedos rawShields = ComputeMaskedShieldsAlbedos(pc.StarTemperatureK,
+                                                                          pc.CO2Bar,
+                                                                          params.UseCustomLandAlbedo,
+                                                                          params.LandAlbedo);
+    rad.ClearSkyAlbedos = rawShields;
+    rad.StarLandScale = InterpolateShieldsClearSkyAlbedos(pc.StarTemperatureK).Land / k_ShieldsGStarLandAlbedo;
+
+    if (!params.UseCustomLandAlbedo)
+    {
+        // Shields (2013) Table 2 land (~0.39) is bright kaolinite desert sand. Use a neutral average crustal
+        // rock baseline (~0.24 at G-star) preserving Shields' F/G/K/M spectral slope; coupled biosphere feedback
+        // and per-cell continuum rock families refine this per cell without coupling to PlantRecycling.
+        rad.ClearSkyAlbedos.Land = std::clamp(k_DefaultCrustLandAlbedo * rad.StarLandScale, 0.08, 0.85);
+    }
     rad.SurfacePressurePa = std::max(pc.SurfacePressurePa, 100.0);
     rad.GravityMS2 = std::max(pc.GravityMS2, 0.1);
     rad.GasConstantRd = std::max(pc.GasConstantRd, 10.0);
@@ -264,10 +309,12 @@ void EvaluateKjl23ClearSkyOlrBatch(std::span<const float> temp_c,
 
 double EvaluateClearSkySurfaceAlbedo(bool is_ocean,
                                      double temp_c,
+                                     double land_albedo,
+                                     double canopy_snow_mask,
                                      const RadiationParams& rad) noexcept
 {
     const double freezeC = is_ocean ? rad.SeaIceFreezeC : rad.LandFreezeC;
-    const double iceFree = is_ocean ? rad.ClearSkyAlbedos.Ocean : rad.ClearSkyAlbedos.Land;
+    const double iceFree = is_ocean ? rad.ClearSkyAlbedos.Ocean : land_albedo;
 
     if (temp_c >= freezeC)
     {
@@ -275,14 +322,168 @@ double EvaluateClearSkySurfaceAlbedo(bool is_ocean,
     }
 
     const double coldDeg = std::max(freezeC - temp_c, 0.0);
-    const double hIceM = k_IceMetersPerDegCold * coldDeg;
-    const double snowFrac = SmoothStep(0.15, 0.90, hIceM);
-    const double aMax = rad.ClearSkyAlbedos.BlueIce
-        + snowFrac * (rad.ClearSkyAlbedos.Snow - rad.ClearSkyAlbedos.BlueIce);
-    const double aMin = is_ocean ? rad.ClearSkyAlbedos.Ocean : rad.ClearSkyAlbedos.Land;
-    const double blend = 1.0 - std::exp(-hIceM / k_IceThicknessScaleM);
 
-    return aMin + (aMax - aMin) * blend;
+    if (is_ocean)
+    {
+        const double hIceM = k_IceMetersPerDegCold * coldDeg;
+        const double snowFrac = SmoothStep(0.15, 0.90, hIceM);
+        const double aMax = rad.ClearSkyAlbedos.BlueIce
+            + snowFrac * (rad.ClearSkyAlbedos.Snow - rad.ClearSkyAlbedos.BlueIce);
+        const double blend = 1.0 - std::exp(-hIceM / k_IceThicknessScaleM);
+
+        return iceFree + (aMax - iceFree) * blend;
+    }
+
+    // Bare rock / tundra / lifeless land (canopy_snow_mask = 0) ramps directly toward full Shields snow;
+    // tall vascular canopy (canopy_snow_mask = 1) masks seasonal snowpack (~SnowIce50) until deep glaciation.
+    const double mask = std::clamp(canopy_snow_mask, 0.0, 1.0);
+    const double bareBlend = 1.0 - std::exp(-coldDeg / k_BareLandSnowTempScaleC);
+    const double bareAlb = iceFree + (rad.ClearSkyAlbedos.Snow - iceFree) * bareBlend;
+
+    const double aSeasonal = 0.5 * (rad.ClearSkyAlbedos.BlueIce + rad.ClearSkyAlbedos.Snow);
+    const double glacierFrac = SmoothStep(k_LandGlacierLoC, k_LandGlacierHiC, coldDeg);
+    const double aTarget = aSeasonal + glacierFrac * (rad.ClearSkyAlbedos.Snow - aSeasonal);
+    const double canopyBlend = 1.0 - std::exp(-coldDeg / k_CanopyLandSnowTempScaleC);
+    const double canopyAlb = iceFree + (aTarget - iceFree) * canopyBlend;
+
+    return bareAlb + mask * (canopyAlb - bareAlb);
+}
+
+double EvaluateClearSkySurfaceAlbedo(bool is_ocean,
+                                     double temp_c,
+                                     const RadiationParams& rad) noexcept
+{
+    return EvaluateClearSkySurfaceAlbedo(is_ocean, temp_c, rad.ClearSkyAlbedos.Land, 0.0, rad);
+}
+
+void ResolveCellSurfaceProps(const ClimateMask& mask,
+                             const RadiationParams& rad,
+                             bool use_custom_land,
+                             std::span<float> out_land_albedo,
+                             std::span<float> out_canopy_snow_mask) noexcept
+{
+    const size_t n = out_land_albedo.size();
+    const bool hasOverride = (mask.LandAlbedoOverride.size() == n);
+    const bool hasBare = (!use_custom_land) && (mask.BareLandAlbedo.size() == n);
+    const bool hasCanopy = (mask.CanopySnowMask.size() == n);
+    const float defaultLand = static_cast<float>(rad.ClearSkyAlbedos.Land);
+    const float starScale = static_cast<float>(rad.StarLandScale);
+    const math::FloatVector8 vDefault = math::FloatVector8::Replicate(defaultLand);
+    const math::FloatVector8 vStarScale = math::FloatVector8::Replicate(starScale);
+    const math::FloatVector8 vAlbLo = math::FloatVector8::Replicate(0.05f);
+    const math::FloatVector8 vAlbHi = math::FloatVector8::Replicate(0.85f);
+    const math::FloatVector8 vZero = math::FloatVector8::Zero();
+    const math::FloatVector8 vOne = math::FloatVector8::Replicate(1.0f);
+
+    for (size_t next = 0u; next < n; next += static_cast<size_t>(k_FloatLanes))
+    {
+        const size_t i = (n >= static_cast<size_t>(k_FloatLanes))
+            ? std::min(next, n - static_cast<size_t>(k_FloatLanes))
+            : 0u;
+
+        if (n < static_cast<size_t>(k_FloatLanes))
+        {
+            for (size_t j = 0u; j < n; ++j)
+            {
+                const float landAlb = hasOverride
+                    ? std::clamp(mask.LandAlbedoOverride[j], 0.05f, 0.85f)
+                    : (hasBare ? std::clamp(mask.BareLandAlbedo[j] * starScale, 0.05f, 0.85f) : defaultLand);
+                out_land_albedo[j] = landAlb;
+                out_canopy_snow_mask[j] = hasCanopy ? std::clamp(mask.CanopySnowMask[j], 0.0f, 1.0f) : 0.0f;
+            }
+
+            return;
+        }
+
+        math::FloatVector8 landAlb = vDefault;
+
+        if (hasOverride)
+        {
+            landAlb = math::FloatVector8::Load(mask.LandAlbedoOverride.data() + i).Max(vAlbLo).Min(vAlbHi);
+        }
+        else if (hasBare)
+        {
+            landAlb = (math::FloatVector8::Load(mask.BareLandAlbedo.data() + i) * vStarScale)
+                .Max(vAlbLo)
+                .Min(vAlbHi);
+        }
+
+        const math::FloatVector8 canopyMask = hasCanopy
+            ? math::FloatVector8::Load(mask.CanopySnowMask.data() + i).Max(vZero).Min(vOne)
+            : vZero;
+
+        landAlb.Store(out_land_albedo.data() + i);
+        canopyMask.Store(out_canopy_snow_mask.data() + i);
+    }
+}
+
+ClimateMask BuildCoupledBiosphereMask(const ClimateMask& base_mask,
+                                      const ClimateStateM3& pass1_state,
+                                      const RadiationParams& rad,
+                                      const GenotypeParams& params)
+{
+    ClimateMask out = base_mask;
+    const size_t n = base_mask.ConnectedOcean.size();
+
+    if (n == 0u
+        || pass1_state.Base.TempMeanC.size() != n
+        || pass1_state.Moisture.AridityIndex.size() != n)
+    {
+        return out;
+    }
+
+    out.LandAlbedoOverride.resize(n);
+    out.CanopySnowMask.resize(n);
+
+    // Resolve bare-rock baseline first (without any prior override).
+    ClimateMask bareOnly = base_mask;
+    bareOnly.LandAlbedoOverride.clear();
+    bareOnly.CanopySnowMask.clear();
+    ResolveCellSurfaceProps(bareOnly, rad, params.UseCustomLandAlbedo, out.LandAlbedoOverride, out.CanopySnowMask);
+
+    if (params.Biosphere == BiosphereMode::None)
+    {
+        return out;
+    }
+
+    const double plantAlbScalar = params.UseCustomPlantAlbedo
+        ? std::clamp(params.PlantAlbedo, 0.04, 0.50)
+        : ComputeStarAdaptedPlantAlbedo(params.StarTemperatureK);
+    const math::FloatVector8 vPlantAlb = math::FloatVector8::Replicate(static_cast<float>(plantAlbScalar));
+    const math::FloatVector8 vZero = math::FloatVector8::Zero();
+    const math::FloatVector8 vOne = math::FloatVector8::Replicate(1.0f);
+    const math::FloatVector8 vAlbLo = math::FloatVector8::Replicate(0.05f);
+    const math::FloatVector8 vAlbHi = math::FloatVector8::Replicate(0.85f);
+
+    const bool isLichen = (params.Biosphere == BiosphereMode::Lichen);
+    const math::FloatVector8 vTempLo = math::FloatVector8::Replicate(isLichen ? -6.0f : -4.0f);
+    const math::FloatVector8 vTempHi = math::FloatVector8::Replicate(isLichen ? 8.0f : 12.0f);
+    const math::FloatVector8 vAiLo = math::FloatVector8::Replicate(isLichen ? 0.10f : 0.12f);
+    const math::FloatVector8 vAiHi = math::FloatVector8::Replicate(isLichen ? 0.45f : 0.75f);
+    const math::FloatVector8 vMaxCover = math::FloatVector8::Replicate(isLichen ? 0.35f : 1.0f);
+    const math::FloatVector8 vTreeAiLo = math::FloatVector8::Replicate(0.30f);
+    const math::FloatVector8 vTreeAiHi = math::FloatVector8::Replicate(0.75f);
+
+    for (size_t next = 0u; next < n; next += static_cast<size_t>(k_FloatLanes))
+    {
+        const size_t i = std::min(next, n - static_cast<size_t>(k_FloatLanes));
+        const math::FloatVector8 bareAlb = math::FloatVector8::Load(out.LandAlbedoOverride.data() + i);
+        const math::FloatVector8 tC = math::FloatVector8::Load(pass1_state.Base.TempMeanC.data() + i);
+        const math::FloatVector8 ai = math::FloatVector8::Load(pass1_state.Moisture.AridityIndex.data() + i);
+
+        const math::FloatVector8 wTemp = SmoothStepVec8(vTempLo, vTempHi, tC);
+        const math::FloatVector8 wMoist = SmoothStepVec8(vAiLo, vAiHi, ai);
+        const math::FloatVector8 fVeg = (vMaxCover * wTemp * wMoist).Max(vZero).Min(vOne);
+        const math::FloatVector8 effAlb = (bareAlb + fVeg * (vPlantAlb - bareAlb)).Max(vAlbLo).Min(vAlbHi);
+        const math::FloatVector8 snowMask = isLichen
+            ? vZero
+            : (fVeg * SmoothStepVec8(vTreeAiLo, vTreeAiHi, ai)).Max(vZero).Min(vOne);
+
+        effAlb.Store(out.LandAlbedoOverride.data() + i);
+        snowMask.Store(out.CanopySnowMask.data() + i);
+    }
+
+    return out;
 }
 
 CloudEvaluation EvaluateCloudForcing(bool is_ocean,
@@ -478,6 +679,19 @@ void UpdateRadiationAlbedoAndClouds(const SphereMeshFV& mesh,
     const math::FloatVector8 vNegInvIceH = math::FloatVector8::Replicate(static_cast<float>(-1.0 / k_IceThicknessScaleM));
     const math::FloatVector8 vSnowLo = math::FloatVector8::Replicate(0.15f);
     const math::FloatVector8 vSnowHi = math::FloatVector8::Replicate(0.90f);
+    const math::FloatVector8 vLandSeasonal = (vBlueIce + vSnow) * math::FloatVector8::Replicate(0.5f);
+    const math::FloatVector8 vLandGlacLo = math::FloatVector8::Replicate(static_cast<float>(k_LandGlacierLoC));
+    const math::FloatVector8 vLandGlacHi = math::FloatVector8::Replicate(static_cast<float>(k_LandGlacierHiC));
+    const math::FloatVector8 vNegInvBareSnowT =
+        math::FloatVector8::Replicate(static_cast<float>(-1.0 / k_BareLandSnowTempScaleC));
+    const math::FloatVector8 vNegInvCanopySnowT =
+        math::FloatVector8::Replicate(static_cast<float>(-1.0 / k_CanopyLandSnowTempScaleC));
+    const math::FloatVector8 vStarLandScale = math::FloatVector8::Replicate(static_cast<float>(rad.StarLandScale));
+    const math::FloatVector8 vLandMin = math::FloatVector8::Replicate(0.05f);
+    const math::FloatVector8 vLandMax = math::FloatVector8::Replicate(0.85f);
+    const bool hasLandOverride = (mask.LandAlbedoOverride.size() == n);
+    const bool hasBareLand = (mask.BareLandAlbedo.size() == n);
+    const bool hasCanopyMask = (mask.CanopySnowMask.size() == n);
     const math::FloatVector8 vWarmLo = math::FloatVector8::Replicate(245.0f);
     const math::FloatVector8 vWarmHi = math::FloatVector8::Replicate(295.0f);
     const math::FloatVector8 vRh = math::FloatVector8::Replicate(static_cast<float>(rad.RelHumidity));
@@ -508,7 +722,23 @@ void UpdateRadiationAlbedoAndClouds(const SphereMeshFV& mesh,
     {
         const math::VectorMask8 isOcean = math::VectorMask8::LoadBytes(mask.ConnectedOcean.data() + i);
         const math::FloatVector8 freezeC = math::Select(isOcean, vLandFreeze, vSeaFreeze);
-        const math::FloatVector8 iceFreeAlb = math::Select(isOcean, vLandAlb, vOceanAlb);
+        math::FloatVector8 cellLandAlb = vLandAlb;
+
+        if (hasLandOverride)
+        {
+            cellLandAlb = math::FloatVector8::Load(mask.LandAlbedoOverride.data() + i).Max(vLandMin).Min(vLandMax);
+        }
+        else if (hasBareLand)
+        {
+            cellLandAlb = (math::FloatVector8::Load(mask.BareLandAlbedo.data() + i) * vStarLandScale)
+                .Max(vLandMin)
+                .Min(vLandMax);
+        }
+
+        const math::FloatVector8 cellCanopyMask = hasCanopyMask
+            ? math::FloatVector8::Load(mask.CanopySnowMask.data() + i).Max(vZero).Min(vOne)
+            : vZero;
+        const math::FloatVector8 iceFreeAlb = math::Select(isOcean, cellLandAlb, vOceanAlb);
         const math::FloatVector8 convNorm = (math::FloatVector8::Load(wind_conv_s.data() + i) * vConvScale)
             .Max(vNegOne)
             .Min(vOne);
@@ -533,13 +763,25 @@ void UpdateRadiationAlbedoAndClouds(const SphereMeshFV& mesh,
             const math::FloatVector8 tC = math::FloatVector8::Load(temp_monthly_c.data() + idx);
             const math::VectorMask8 frozen = tC.CompareLess(freezeC);
 
-            // Shields2013 + Bhatnagar2026 Eq. 3 clear-sky surface albedo.
+            // Shields2013 + Bhatnagar2026 Eq. 3 sea ice & canopy/terrain-masked land snowpack albedo.
             const math::FloatVector8 coldDeg = (freezeC - tC).Max(vZero);
             const math::FloatVector8 hIce = coldDeg * vIceMPerDeg;
             const math::FloatVector8 snowFrac = SmoothStepVec8(vSnowLo, vSnowHi, hIce);
-            const math::FloatVector8 aMax = vBlueIce + snowFrac * (vSnow - vBlueIce);
-            const math::FloatVector8 iceBlend = vOne - ExpVec8(hIce * vNegInvIceH);
-            const math::FloatVector8 frozenAlb = iceFreeAlb + (aMax - iceFreeAlb) * iceBlend;
+            const math::FloatVector8 aMaxOcean = vBlueIce + snowFrac * (vSnow - vBlueIce);
+            const math::FloatVector8 oceanBlend = vOne - ExpVec8(hIce * vNegInvIceH);
+            const math::FloatVector8 oceanFrozenAlb = iceFreeAlb + (aMaxOcean - iceFreeAlb) * oceanBlend;
+
+            const math::FloatVector8 bareBlend = vOne - ExpVec8(coldDeg * vNegInvBareSnowT);
+            const math::FloatVector8 bareSnowAlb = iceFreeAlb + (vSnow - iceFreeAlb) * bareBlend;
+
+            const math::FloatVector8 glacierFrac = SmoothStepVec8(vLandGlacLo, vLandGlacHi, coldDeg);
+            const math::FloatVector8 aMaxLand = vLandSeasonal + glacierFrac * (vSnow - vLandSeasonal);
+            const math::FloatVector8 canopyBlend = vOne - ExpVec8(coldDeg * vNegInvCanopySnowT);
+            const math::FloatVector8 canopySnowAlb = iceFreeAlb + (aMaxLand - iceFreeAlb) * canopyBlend;
+
+            const math::FloatVector8 landFrozenAlb = bareSnowAlb + cellCanopyMask * (canopySnowAlb - bareSnowAlb);
+
+            const math::FloatVector8 frozenAlb = math::Select(isOcean, landFrozenAlb, oceanFrozenAlb);
             const math::FloatVector8 clearAlb = math::Select(frozen, iceFreeAlb, frozenAlb);
 
             // Dynamical cloud fraction & cloud-top albedo.

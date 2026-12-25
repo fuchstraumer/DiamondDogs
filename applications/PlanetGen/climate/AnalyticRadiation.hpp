@@ -30,6 +30,7 @@ struct RadiationParams
     double SlowRotatorCloudDeck{ 0.0 };
     double SeaIceFreezeC{ -1.8 };
     double LandFreezeC{ 0.0 };
+    double StarLandScale{ 1.0 };
     double InvMaxTidalQ{ 1.0 };
     bool LockedToStar{ false };
 };
@@ -58,6 +59,29 @@ struct CloudEvaluation
                                                                    double co2_bar,
                                                                    bool use_custom_land,
                                                                    double custom_land_albedo) noexcept;
+
+/** Returns star-adapted broadband photosynthetic canopy albedo vs. star temperature (Kiang et al. 2007). */
+[[nodiscard]] double ComputeStarAdaptedPlantAlbedo(double star_temperature_k) noexcept;
+
+/** Evaluates clear-sky surface albedo at one column with explicit land albedo and canopy snow-masking factor. */
+[[nodiscard]] double EvaluateClearSkySurfaceAlbedo(bool is_ocean,
+                                                   double temp_c,
+                                                   double land_albedo,
+                                                   double canopy_snow_mask,
+                                                   const RadiationParams& rad) noexcept;
+
+/** Builds a coupled-biosphere ClimateMask from Pass-1 climate (TempMeanC, AridityIndex) and base rock albedo. */
+[[nodiscard]] ClimateMask BuildCoupledBiosphereMask(const ClimateMask& base_mask,
+                                                    const ClimateStateM3& pass1_state,
+                                                    const RadiationParams& rad,
+                                                    const GenotypeParams& params);
+
+/** Resolves per-cell (clear-sky land albedo, canopy snow-mask) pairs shared by CPU EBM and GPU upload. */
+void ResolveCellSurfaceProps(const ClimateMask& mask,
+                             const RadiationParams& rad,
+                             bool use_custom_land,
+                             std::span<float> out_land_albedo,
+                             std::span<float> out_canopy_snow_mask) noexcept;
 
 /** Evaluates KJL23 direct spectral clear-sky OLR + smooth C1 cold/inversion floor at temp_k. */
 [[nodiscard]] OlrEvaluation EvaluateKjl23ClearSkyOlr(double temp_k,

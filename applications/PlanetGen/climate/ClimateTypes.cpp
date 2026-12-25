@@ -60,4 +60,21 @@ std::string_view ToString(SpinMode spin) noexcept
 
     return "Unknown";
 }
+
+std::string_view ToString(BiosphereMode biosphere) noexcept
+{
+    switch (biosphere)
+    {
+    case BiosphereMode::Invalid:
+        return "Invalid";
+    case BiosphereMode::None:
+        return "None";
+    case BiosphereMode::Lichen:
+        return "Lichen";
+    case BiosphereMode::Vascular:
+        return "Vascular";
+    }
+
+    return "Unknown";
+}
 }

@@ -293,6 +293,7 @@ diamond_dogs_add_pch(planet_climate_gpu LIBRARY)
 
 add_executable(PlanetClimate
     "climate/climate_main.cpp")
+target_include_directories(PlanetClimate PRIVATE "${PROJECT_SOURCE_DIR}/third_party/json/include")
 target_link_libraries(PlanetClimate PRIVATE planet_climate planet_climate_gpu)
 target_compile_definitions(PlanetClimate PRIVATE "NOMINMAX")
 set_target_properties(PlanetClimate PROPERTIES FOLDER "Applications/PlanetGen" CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES)

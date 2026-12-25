@@ -46,6 +46,16 @@ enum class SpinMode : uint8_t
 
 [[nodiscard]] std::string_view ToString(SpinMode spin) noexcept;
 
+enum class BiosphereMode : uint8_t
+{
+    Invalid = 0,
+    None = 1,
+    Lichen = 2,
+    Vascular = 3,
+};
+
+[[nodiscard]] std::string_view ToString(BiosphereMode biosphere) noexcept;
+
 struct NonDimNumbers
 {
     double ThermalRossbyRt{ 0.0 };
@@ -85,8 +95,11 @@ struct GenotypeParams
     double CH4Bar{ 0.0 };
     double StratosphericAerosolTau{ 0.0 };
     double MarineSulfateAlbedoDelta{ 0.0 };
-    double LandAlbedo{ 0.30 };
+    double LandAlbedo{ 0.24 };
     bool UseCustomLandAlbedo{ false };
+    BiosphereMode Biosphere{ BiosphereMode::Vascular };
+    double PlantAlbedo{ 0.16 };
+    bool UseCustomPlantAlbedo{ false };
     double StarTemperatureK{ 5770.0 };
     double BaseDiffusivityWPerM2K{ 0.649 };
     double DryDiffusivityForMoistWPerM2K{ 0.24 };
@@ -206,6 +219,12 @@ struct ClimateMask
     std::vector<float> ElevKm;
     std::vector<uint8_t> ConnectedOcean;
     std::vector<uint8_t> FloodedLake;
+    // Optional per-cell G-star bare-rock clear-sky albedo (from continuum rock families; empty = uniform crustal default).
+    std::vector<float> BareLandAlbedo;
+    // Optional per-cell effective ice-free clear-sky land albedo after coupled biosphere feedback (empty = use bare).
+    std::vector<float> LandAlbedoOverride;
+    // Optional per-cell tall-canopy snow-masking factor in [0, 1] (0 = bare rock/tundra/lichen, 1 = dense forest).
+    std::vector<float> CanopySnowMask;
 };
 
 struct OceanState

@@ -192,9 +192,10 @@ namespace
 
             if (level == 0)
             {
+                const int64_t dummyU4Bytes = static_cast<int64_t>(sizeof(uint32_t) * 4u);
                 ImportBuffer(graph, keys.Diag, f1Bytes);
-                ImportBuffer(graph, keys.Nbr03, u4Bytes);
-                ImportBuffer(graph, keys.Nbr47, u4Bytes);
+                ImportBuffer(graph, keys.Nbr03, dummyU4Bytes);
+                ImportBuffer(graph, keys.Nbr47, dummyU4Bytes);
                 ImportBuffer(graph, keys.Off03, f4Bytes);
                 ImportBuffer(graph, keys.Off47, f4Bytes);
                 ImportBuffer(graph, keys.ActiveMask, u1Bytes);
@@ -307,9 +308,10 @@ namespace
 
             if (level == 0)
             {
+                const int64_t dummyU4Bytes = static_cast<int64_t>(sizeof(uint32_t) * 4u);
                 ImportBuffer(graph, keys.Diag, f4Bytes);
-                ImportBuffer(graph, keys.Nbr03, u4Bytes);
-                ImportBuffer(graph, keys.Nbr47, u4Bytes);
+                ImportBuffer(graph, keys.Nbr03, dummyU4Bytes);
+                ImportBuffer(graph, keys.Nbr47, dummyU4Bytes);
                 ImportBuffer(graph, keys.Off00_03, f4Bytes);
                 ImportBuffer(graph, keys.Off00_47, f4Bytes);
                 ImportBuffer(graph, keys.Off11_03, f4Bytes);

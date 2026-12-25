@@ -20,6 +20,7 @@ namespace
                                                         size_t expected_count);
     ClimateResult<std::vector<uint8_t>> ReadBinaryUint8(const std::filesystem::path& path,
                                                         size_t expected_count);
+    double BareRockAlbedoForFamily(std::string_view family_name) noexcept;
 }
 
 ClimateResult<ClimateMask> LoadMaskFromContinuumFrame(const std::filesystem::path& run_dir,
@@ -61,20 +62,59 @@ ClimateResult<ClimateMask> LoadMaskFromContinuumFrame(const std::filesystem::pat
     mask.ConnectedOcean.resize(dstCount, 0u);
     mask.FloodedLake.assign(dstCount, 0u);
 
+    const bool hasRockFamilies = (frame.RockFamilyCount > 0)
+        && (frame.RockFamilyNames.size() == static_cast<size_t>(frame.RockFamilyCount))
+        && (frame.RockFamilyWeights.size()
+            == static_cast<size_t>(frame.CellCount) * static_cast<size_t>(frame.RockFamilyCount));
+    std::vector<double> familyAlbedos;
+
+    if (hasRockFamilies)
+    {
+        familyAlbedos.resize(static_cast<size_t>(frame.RockFamilyCount));
+
+        for (int32_t r = 0; r < frame.RockFamilyCount; ++r)
+        {
+            familyAlbedos[static_cast<size_t>(r)] = BareRockAlbedoForFamily(frame.RockFamilyNames[static_cast<size_t>(r)]);
+        }
+
+        mask.BareLandAlbedo.resize(dstCount, 0.24f);
+    }
+
     for (size_t c = 0; c < dstCount; ++c)
     {
         double elevSum = 0.0;
+        double rockAlbSum = 0.0;
+        double rockWeightSum = 0.0;
         size_t oceanSum = 0u;
         const size_t base = c * groupSize;
 
         for (size_t k = 0; k < groupSize; ++k)
         {
-            elevSum += static_cast<double>(frame.ElevationAboveSeaKm[base + k]);
-            oceanSum += (frame.ConnectedOcean[base + k] != 0u) ? 1u : 0u;
+            const size_t srcCell = base + k;
+            elevSum += static_cast<double>(frame.ElevationAboveSeaKm[srcCell]);
+            oceanSum += (frame.ConnectedOcean[srcCell] != 0u) ? 1u : 0u;
+
+            if (hasRockFamilies)
+            {
+                const size_t wBase = srcCell * static_cast<size_t>(frame.RockFamilyCount);
+
+                for (int32_t r = 0; r < frame.RockFamilyCount; ++r)
+                {
+                    const double w = std::max(static_cast<double>(frame.RockFamilyWeights[wBase + static_cast<size_t>(r)]), 0.0);
+                    rockAlbSum += w * familyAlbedos[static_cast<size_t>(r)];
+                    rockWeightSum += w;
+                }
+            }
         }
 
         mask.ElevKm[c] = static_cast<float>(elevSum / static_cast<double>(groupSize));
         mask.ConnectedOcean[c] = (oceanSum * 2u >= groupSize) ? 1u : 0u;
+
+        if (hasRockFamilies)
+        {
+            const double avgAlb = (rockWeightSum > 1.0e-6) ? (rockAlbSum / rockWeightSum) : 0.24;
+            mask.BareLandAlbedo[c] = static_cast<float>(std::clamp(avgAlb, 0.08, 0.70));
+        }
     }
 
     return mask;
@@ -672,6 +712,61 @@ namespace
         }
 
         return buf;
+    }
+
+    double BareRockAlbedoForFamily(std::string_view family_name) noexcept
+    {
+        if (family_name == "mafic_volcanic")
+        {
+            return 0.12;
+        }
+
+        if (family_name == "felsic_volcanic")
+        {
+            return 0.24;
+        }
+
+        if (family_name == "granitic")
+        {
+            return 0.26;
+        }
+
+        if (family_name == "sandstone")
+        {
+            return 0.33;
+        }
+
+        if (family_name == "shale_slate")
+        {
+            return 0.18;
+        }
+
+        if (family_name == "limestone")
+        {
+            return 0.35;
+        }
+
+        if (family_name == "metamorphic")
+        {
+            return 0.22;
+        }
+
+        if (family_name == "impact_breccia")
+        {
+            return 0.25;
+        }
+
+        if (family_name == "regolith")
+        {
+            return 0.28;
+        }
+
+        if (family_name == "ice_rich")
+        {
+            return 0.55;
+        }
+
+        return 0.24;
     }
 }
 }

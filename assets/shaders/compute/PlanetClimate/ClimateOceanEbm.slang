@@ -153,6 +153,7 @@ StructuredBuffer<float4> EwCellBasisEastIn;     // (eastX, eastY, eastZ, cosLat)
 StructuredBuffer<float4> EwCellBasisNorthIn;    // (northX, northY, northZ, elevKm)
 StructuredBuffer<uint> EwCellRingIdxIn;
 StructuredBuffer<uint> EwCellMaskFlagsIn;       // bit 0: ConnectedOcean, bit 1: FloodedLake
+StructuredBuffer<float2> EwSurfacePropsIn;      // (clearSkyLandAlbedo, canopySnowMask)
 StructuredBuffer<uint4> EwEdgeNbrIn;
 StructuredBuffer<float4> EwEdgeLenMIn;
 StructuredBuffer<float4> EwEdgeDistMIn;
@@ -478,7 +479,8 @@ void EwInitStateCS(uint3 tid : SV_DispatchThreadID)
     }
     else
     {
-        const float clearAlb = isOcean ? EwUniforms.ClearSkyOceanAlbedo : EwUniforms.ClearSkyLandAlbedo;
+        const float landAlb = clamp(EwSurfacePropsIn[i].x, 0.05f, 0.85f);
+        const float clearAlb = isOcean ? EwUniforms.ClearSkyOceanAlbedo : landAlb;
         initCloud = isOcean ? 0.55f : 0.40f;
         const float effCloudAlb = isOcean ? cloudAlbOcean : cloudAlb;
         const float raw = clearAlb + initCloud * (effCloudAlb - clearAlb);
@@ -1380,6 +1382,10 @@ void AlbedoUpdatePartialCS(uint3 tid : SV_DispatchThreadID, uint3 gtid : SV_Grou
             + k_RadCloudAlbedoLockedSlowDelta * EwUniforms.RadSlowDeck;
         float cloudSum = 0.0f;
 
+        const float2 surfProps = EwSurfacePropsIn[i];
+        const float cellLandAlb = clamp(surfProps.x, 0.05f, 0.85f);
+        const float cellCanopyMask = clamp(surfProps.y, 0.0f, 1.0f);
+
         [unroll]
         for (uint m = 0u; m < k_EwMonths; ++m)
         {
@@ -1391,7 +1397,8 @@ void AlbedoUpdatePartialCS(uint3 tid : SV_DispatchThreadID, uint3 gtid : SV_Grou
                                                                 tC,
                                                                 freezeC,
                                                                 EwUniforms.ClearSkyOceanAlbedo,
-                                                                EwUniforms.ClearSkyLandAlbedo,
+                                                                cellLandAlb,
+                                                                cellCanopyMask,
                                                                 EwUniforms.ClearSkyBlueIceAlbedo,
                                                                 EwUniforms.ClearSkySnowAlbedo);
 

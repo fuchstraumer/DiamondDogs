@@ -1,4 +1,5 @@
 #include "MoistureLfpm.hpp"
+#include "AnalyticRadiation.hpp"
 #include "ClimateConstants.hpp"
 #include "ClimateMath.hpp"
 #include "ClimateTypes.hpp"
@@ -544,6 +545,33 @@ ClimateResult<ClimateStateM3> SolveGlobalClimateM3(const SphereMeshFV& mesh,
     state.Base = std::move(*baseRes);
     state.Moisture = std::move(*moistRes);
     state.Base.Ledger.WaterBalanceRelErr = state.Moisture.WaterBalanceRelErr;
+
+    // Coupled vegetation-climate feedback: derive per-cell biosphere albedo & canopy snow-masking from
+    // Pass-1 (TempMeanC, AridityIndex), then re-converge M2 and M3 once.
+    if (params.Biosphere != BiosphereMode::None && params.Fidelity != FidelityTier::Fast)
+    {
+        const ClimateConstants pc = MakeClimateConstants(params);
+        const RadiationParams rad = MakeRadiationParams(pc, params);
+        const ClimateMask coupledMask = BuildCoupledBiosphereMask(mask, state, rad, params);
+
+        ClimateResult<ClimateStateM2> base2 = SolveGlobalClimateM2(mesh, coupledMask, params, solver_params);
+
+        if (!base2.has_value())
+        {
+            return std::unexpected(base2.error());
+        }
+
+        ClimateResult<MoistureState> moist2 = SolveMoistureLfpm(mesh, coupledMask, *base2, params, solver_params);
+
+        if (!moist2.has_value())
+        {
+            return std::unexpected(moist2.error());
+        }
+
+        state.Base = std::move(*base2);
+        state.Moisture = std::move(*moist2);
+        state.Base.Ledger.WaterBalanceRelErr = state.Moisture.WaterBalanceRelErr;
+    }
 
     return state;
 }

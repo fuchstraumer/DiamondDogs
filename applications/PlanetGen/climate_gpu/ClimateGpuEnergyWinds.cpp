@@ -277,6 +277,27 @@ void PackClimateEnergyWindsStaticInputs(const SphereMeshFV& mesh,
     }
 }
 
+void PackClimateSurfaceProps(const ClimateMask& mask,
+                             const GenotypeParams& params,
+                             std::vector<float>& out_surface_props_f2)
+{
+    const size_t n = mask.ConnectedOcean.size();
+    const ClimateConstants pc = MakeClimateConstants(params);
+    const RadiationParams rad = MakeRadiationParams(pc, params);
+    std::vector<float> landAlb(n);
+    std::vector<float> canopyMask(n);
+
+    ResolveCellSurfaceProps(mask, rad, params.UseCustomLandAlbedo, landAlb, canopyMask);
+    out_surface_props_f2.resize(n * 2u);
+
+    // Pure SoA-to-AoS interleave for float2 GPU upload (zero ALU ops).
+    for (size_t i = 0u; i < n; ++i)
+    {
+        out_surface_props_f2[i * 2u + 0u] = landAlb[i];
+        out_surface_props_f2[i * 2u + 1u] = canopyMask[i];
+    }
+}
+
 ClimateEnergyWindsUniforms MakeClimateEnergyWindsUniforms(const SphereMeshFV& mesh,
                                                           const GenotypeParams& params)
 {
@@ -406,6 +427,7 @@ void DeclareClimateEnergyWindsBuffers(loom::GraphBuilder& graph, const ClimateEn
     ImportBuffer(graph, EwCellBasisNorthKey, f4);
     ImportBuffer(graph, EwCellRingIdxKey, f1);
     ImportBuffer(graph, EwCellMaskFlagsKey, f1);
+    ImportBuffer(graph, EwSurfacePropsKey, f2);
     ImportBuffer(graph, EwEdgeNbrKey, f4);
     ImportBuffer(graph, EwEdgeLenMKey, f4);
     ImportBuffer(graph, EwEdgeDistMKey, f4);
@@ -554,6 +576,7 @@ namespace
             pass.Shader("ClimateSphere", "EwInitStateCS");
             pass.Bind("EwUniforms", EwUniformsKey);
             pass.Bind("EwCellMaskFlagsIn", EwCellMaskFlagsKey);
+            pass.Bind("EwSurfacePropsIn", EwSurfacePropsKey);
             pass.Bind("EwAlbedoMonthlyRW", EwAlbedoMonthlyKey, loom::AccessModifier::WriteOnly);
             pass.Bind("SeaIceFracOut", SeaIceFracKey, loom::AccessModifier::WriteOnly);
             pass.Bind("EwCloudFracMeanRW", EwCloudFracKey, loom::AccessModifier::WriteOnly);
@@ -993,6 +1016,7 @@ namespace
             pass.Shader("ClimateSphere", "AlbedoUpdatePartialCS");
             pass.Bind("EwUniforms", EwUniformsKey);
             pass.Bind("EwCellMaskFlagsIn", EwCellMaskFlagsKey);
+            pass.Bind("EwSurfacePropsIn", EwSurfacePropsKey);
             pass.Bind("EwCellRingIdxIn", EwCellRingIdxKey);
             pass.Bind("EwAnnualWindIn", EwAnnualWindKey);
             pass.Bind("EwAnnualZonalWindIn", EwAnnualZonalWindKey);

@@ -390,10 +390,12 @@ bool ClimateGpuContext::createBuffers()
     }
 
     const ClimateScalarLevelKeys& s0 = layout.ScalarLevels[0];
+    // L0 solver kernels compute canonical HEALPix neighbors in ALU; keep 16-byte placeholders to satisfy bindings.
+    const uint64_t dummyU4Bytes = static_cast<uint64_t>(sizeof(uint32_t) * 4u);
 
     if (!CreateHostUavBuffer(resources, *graph, s0.Diag, fineF1Bytes, "Climate.S.Diag", false, scalarBuffers.Diag)
-        || !CreateHostUavBuffer(resources, *graph, s0.Nbr03, fineU4Bytes, "Climate.S.Nbr03", false, scalarBuffers.Nbr03)
-        || !CreateHostUavBuffer(resources, *graph, s0.Nbr47, fineU4Bytes, "Climate.S.Nbr47", false, scalarBuffers.Nbr47)
+        || !CreateHostUavBuffer(resources, *graph, s0.Nbr03, dummyU4Bytes, "Climate.S.Nbr03", false, scalarBuffers.Nbr03)
+        || !CreateHostUavBuffer(resources, *graph, s0.Nbr47, dummyU4Bytes, "Climate.S.Nbr47", false, scalarBuffers.Nbr47)
         || !CreateHostUavBuffer(resources, *graph, s0.Off03, fineF4Bytes, "Climate.S.Off03", false, scalarBuffers.Off03)
         || !CreateHostUavBuffer(resources, *graph, s0.Off47, fineF4Bytes, "Climate.S.Off47", false, scalarBuffers.Off47)
         || !CreateHostUavBuffer(resources, *graph, s0.ActiveMask, fineU1Bytes, "Climate.S.ActiveMask", false, scalarBuffers.ActiveMask)
@@ -426,8 +428,8 @@ bool ClimateGpuContext::createBuffers()
 
     const ClimateBlock2LevelKeys& b0 = layout.Block2Levels[0];
     const bool block2Ok = CreateHostUavBuffer(resources, *graph, b0.Diag, fineF4Bytes, "Climate.B.Diag", false, block2Buffers.Diag)
-        && CreateHostUavBuffer(resources, *graph, b0.Nbr03, fineU4Bytes, "Climate.B.Nbr03", false, block2Buffers.Nbr03)
-        && CreateHostUavBuffer(resources, *graph, b0.Nbr47, fineU4Bytes, "Climate.B.Nbr47", false, block2Buffers.Nbr47)
+        && CreateHostUavBuffer(resources, *graph, b0.Nbr03, dummyU4Bytes, "Climate.B.Nbr03", false, block2Buffers.Nbr03)
+        && CreateHostUavBuffer(resources, *graph, b0.Nbr47, dummyU4Bytes, "Climate.B.Nbr47", false, block2Buffers.Nbr47)
         && CreateHostUavBuffer(resources, *graph, b0.Off00_03, fineF4Bytes, "Climate.B.Off00_03", false, block2Buffers.Off00_03)
         && CreateHostUavBuffer(resources, *graph, b0.Off00_47, fineF4Bytes, "Climate.B.Off00_47", false, block2Buffers.Off00_47)
         && CreateHostUavBuffer(resources, *graph, b0.Off11_03, fineF4Bytes, "Climate.B.Off11_03", false, block2Buffers.Off11_03)
@@ -464,6 +466,7 @@ bool ClimateGpuContext::createBuffers()
         && CreateHostUavBuffer(resources, *graph, EwCellBasisNorthKey, fineF4Bytes, "Climate.EW.CellBasisNorth", false, ewBuffers.CellBasisNorth)
         && CreateHostUavBuffer(resources, *graph, EwCellRingIdxKey, fineU1Bytes, "Climate.EW.CellRingIdx", false, ewBuffers.CellRingIdx)
         && CreateHostUavBuffer(resources, *graph, EwCellMaskFlagsKey, fineU1Bytes, "Climate.EW.CellMaskFlags", false, ewBuffers.CellMaskFlags)
+        && CreateHostUavBuffer(resources, *graph, EwSurfacePropsKey, fineF2Bytes, "Climate.EW.SurfaceProps", false, ewBuffers.SurfaceProps)
         && CreateHostUavBuffer(resources, *graph, EwEdgeNbrKey, fineU4Bytes, "Climate.EW.EdgeNbr", false, ewBuffers.EdgeNbr)
         && CreateHostUavBuffer(resources, *graph, EwEdgeLenMKey, fineF4Bytes, "Climate.EW.EdgeLenM", false, ewBuffers.EdgeLenM)
         && CreateHostUavBuffer(resources, *graph, EwEdgeDistMKey, fineF4Bytes, "Climate.EW.EdgeDistM", false, ewBuffers.EdgeDistM)
@@ -600,6 +603,7 @@ void ClimateGpuContext::destroyBuffers() noexcept
     (void)WaitAndDestroy(resources, ewBuffers.CellBasisNorth);
     (void)WaitAndDestroy(resources, ewBuffers.CellRingIdx);
     (void)WaitAndDestroy(resources, ewBuffers.CellMaskFlags);
+    (void)WaitAndDestroy(resources, ewBuffers.SurfaceProps);
     (void)WaitAndDestroy(resources, ewBuffers.EdgeNbr);
     (void)WaitAndDestroy(resources, ewBuffers.EdgeLenM);
     (void)WaitAndDestroy(resources, ewBuffers.EdgeDistM);
