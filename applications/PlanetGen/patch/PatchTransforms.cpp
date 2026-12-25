@@ -526,7 +526,15 @@ namespace planet::patch
             ReadChannelFrame(archive, run_dir, "basin_fill", bfFile, chosenFrame, out.CellCount, 1, out.BasinFillKm);
         }
 
-        if ((archive.has_value() && archive->FindChannel("peak_burial").has_value()) ||
+        out.HasWornMarker = archive.has_value() && archive->FindChannel("worn_km").has_value() &&
+                            archive->FindChannel("meta_grade").has_value();
+
+        if (out.HasWornMarker)
+        {
+            ReadChannelFrame(archive, run_dir, "worn_km", "worn_km_frames.f32", chosenFrame, out.CellCount, 1, out.ExhumationKm);
+            ReadChannelFrame(archive, run_dir, "meta_grade", "meta_grade_frames.f32", chosenFrame, out.CellCount, 1, out.BottomGrade);
+        }
+        else if ((archive.has_value() && archive->FindChannel("peak_burial").has_value()) ||
             (!archive.has_value() && meta.contains("peak_burial_file") && meta["peak_burial_file"].is_string()))
         {
             std::vector<float> peakBurial;
@@ -558,6 +566,20 @@ namespace planet::patch
         if (archive.has_value() && archive->FindChannel("peak_damage").has_value())
         {
             ReadChannelFrame(archive, run_dir, "peak_damage", "peak_damage_frames.f32", chosenFrame, out.CellCount, 1, out.PeakDamage);
+        }
+
+        if (archive.has_value() && archive->FindChannel("last_orogeny_my").has_value() && archive->FindChannel("damage").has_value())
+        {
+            ReadChannelFrame(archive, run_dir, "last_orogeny_my", "last_orogeny_my_frames.f32", chosenFrame, out.CellCount, 1, out.LastOrogenyMy);
+            ReadChannelFrame(archive, run_dir, "damage", "damage_frames.f32", chosenFrame, out.CellCount, 1, out.DamageNow);
+            const math::FloatVector8 thinnest = math::FloatVector8::Replicate(1.0e-6f);
+
+            // the channel has thickness x damage; CellCount is 12 * 4^order, so there is no tail from order 1 on
+            for (size_t i = 0u; i + 8u <= out.DamageNow.size(); i += 8u)
+            {
+                const math::FloatVector8 thickness = math::FloatVector8::Load(out.ThicknessKm.data() + i).Max(thinnest);
+                (math::FloatVector8::Load(out.DamageNow.data() + i) / thickness).Store(out.DamageNow.data() + i);
+            }
         }
 
         if (archive.has_value() && archive->FindChannel("volc_source").has_value() && archive->FindChannel("last_eruption_my").has_value())
@@ -1215,9 +1237,20 @@ namespace planet::patch
             }
         }
 
+        if (spec.FaultHealMy > 0.0 && !frame.LastOrogenyMy.empty() && !frame.DamageNow.empty())
+        {
+            const std::vector<float> fresh = FaultFreshness(frame.LastOrogenyMy, frame.DamageNow, frame.TimeMy, spec.FaultHealMy);
+            patch.FaultFresh = SampleScalarField(fresh, stencils, fullPx, fullPx, sigmaPx);
+        }
+
         if (!frame.ExhumationKm.empty())
         {
             patch.ExhumationKm = SampleScalarField(frame.ExhumationKm, stencils, fullPx, fullPx, sigmaPx);
+        }
+
+        if (!frame.BottomGrade.empty())
+        {
+            patch.BottomGrade = SampleScalarField(frame.BottomGrade, stencils, fullPx, fullPx, sigmaPx);
         }
 
         if (!frame.BasinFillKm.empty())
@@ -1611,7 +1644,7 @@ namespace planet::patch
 
         for (size_t i = 0u; i < cellCount; ++i)
         {
-            io_patch.KMult[i] *= seams[i];
+            io_patch.KMult[i] *= io_patch.FaultFresh.empty() ? seams[i] : (1.0f + ((seams[i] - 1.0f) * io_patch.FaultFresh[i]));
             const int32_t id = static_cast<int32_t>(io_patch.TerraneId[i]);
 
             // neighbours mostly share an id, so we keep one of each run and the sort stays small

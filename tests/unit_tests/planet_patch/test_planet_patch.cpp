@@ -214,7 +214,7 @@ namespace
         facts.Id = 4711;
         facts.Cells = 500;
         facts.FoldShortening = 0.4;
-        facts.PeakDamage = 1.5;
+        facts.Broken = 1.0;
         facts.FamilyShare[static_cast<size_t>(geo::RockFamily::Metamorphic)] = 0.6;
         facts.FamilyShare[static_cast<size_t>(geo::RockFamily::ShaleSlate)] = 0.4;
         facts.Past = TerranePast{ .ShelfMy = 50.0, .WarmShelfMy = 45.0, .DesertMy = 10.0 };
@@ -369,7 +369,7 @@ namespace
             facts.Id = 12;
             facts.Cells = 300;
             facts.FoldShortening = 0.4;
-            facts.PeakDamage = 1.5;
+            facts.Broken = 1.0;
             facts.FamilyShare[static_cast<size_t>(geo::RockFamily::Metamorphic)] = 0.7;
             facts.FamilyShare[static_cast<size_t>(geo::RockFamily::ShaleSlate)] = 0.3;
             Stacks.push_back(BuildTerraneStack(facts));
@@ -511,6 +511,46 @@ namespace
         EXPECT_GT(fine, 3000.0);
         EXPECT_NEAR(softnessAcross(16, 5000.0) / fine, 1.0, 0.12);
         EXPECT_NEAR(softnessAcross(32, 1250.0) / fine, 1.0, 0.05);
+    }
+
+    // The damage marker counts stretching alone, so folds must break a belt too. An old run keeps its old scale.
+    TEST(PlanetPatchTests, FoldsAndStretchingBothBreakATerrane)
+    {
+        const std::vector<int32_t> ids{ 1, 2, 3 };
+        ContinuumFrameData frame{};
+        frame.CellCount = 3;
+        frame.TerraneId = { 1.0f, 2.0f, 3.0f };
+        frame.ThicknessKm = { 36.0f, 60.0f, 30.0f };
+        frame.ElevationAboveSeaKm = { 0.5f, 4.0f, 0.2f };
+        // a quiet platform, a belt, a rift
+        frame.FoldShortening = { 1.0f, 0.3f, 1.0f };
+        frame.PeakDamage = { 0.0f, 0.0f, 0.9f };
+        frame.HasWornMarker = true;
+        const math::Double3 east{ 0.0, 1.0, 0.0 };
+        const math::Double3 north{ 0.0, 0.0, 1.0 };
+        const std::vector<TerraneFacts> facts = GatherTerraneFacts(frame, ids, east, north);
+        ASSERT_EQ(facts.size(), 3u);
+        EXPECT_NEAR(facts[0].Broken, 0.0, 1.0e-9);
+        EXPECT_NEAR(facts[1].Broken, 1.0, 1.0e-9);
+        EXPECT_NEAR(facts[2].Broken, 1.0, 1.0e-9);
+
+        frame.HasWornMarker = false;
+        const std::vector<TerraneFacts> old = GatherTerraneFacts(frame, ids, east, north);
+        EXPECT_NEAR(old[1].Broken, 0.0, 1.0e-9);
+        EXPECT_NEAR(old[2].Broken, 0.6, 1.0e-6);
+    }
+
+    TEST(PlanetPatchTests, OldFaultsHealAndBreakingCrustStaysFresh)
+    {
+        // age 0, 100 and 300 My; no belt on record; no belt, but the crust breaks now; three cells to fill the group
+        const std::vector<float> lastOrogeny{ 400.0f, 300.0f, 100.0f, -1.0f, -1.0f, 400.0f, 400.0f, 400.0f };
+        const std::vector<float> damage{ 0.0f, 0.0f, 0.0f, 0.0f, 3.0f, 0.0f, 0.0f, 0.0f };
+        const std::vector<float> fresh = FaultFreshness(lastOrogeny, damage, 400.0, 100.0);
+        EXPECT_FLOAT_EQ(fresh[0], 1.0f);
+        EXPECT_FLOAT_EQ(fresh[1], 0.675f);
+        EXPECT_FLOAT_EQ(fresh[2], 0.5125f);
+        EXPECT_FLOAT_EQ(fresh[3], 0.35f);
+        EXPECT_FLOAT_EQ(fresh[4], 1.0f);
     }
 
     TEST(PlanetPatchTests, NpyRoundTripExact)

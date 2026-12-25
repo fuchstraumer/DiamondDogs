@@ -69,8 +69,17 @@ namespace planet::patch
         std::vector<float> LastEruptionMy;
         std::vector<float> LipKm;
         std::vector<float> BasinFillKm;
+        // Rock that is worn off the top of the crust. A run without the marker worn_km gives the thickness that the crust lost, and
+        // that counts stretching too.
         std::vector<float> ExhumationKm;
+        // The run has worn_km. Such a run also has the true damage in peak_damage; before it, thickness x damage was read as damage.
+        bool HasWornMarker{ false };
         std::vector<float> PeakDamage;
+        // the metamorphic grade at the bottom of the crust, 0 to 3; only with worn_km
+        std::vector<float> BottomGrade;
+        // the damage of today (how far the crust stretched, ln beta), which heals, and the time of the last mountain building (below 0 = none on record)
+        std::vector<float> DamageNow;
+        std::vector<float> LastOrogenyMy;
         std::vector<float> TerraneId;
         // by terrane id; empty when the run has no ids
         std::vector<TerranePast> TerranePasts;
@@ -93,6 +102,8 @@ namespace planet::patch
         double MinTerraneKm2{ 6500.0 };
         // how much softer the crushed rock of a seam between two terranes is (0 = off)
         double SeamSoftness{ 1.0 };
+        // an old fault or seam loses half of the softness that can heal in this time (0 = off, nothing heals)
+        double FaultHealMy{ 100.0 };
     };
 
     struct ConnectedOceanStats
@@ -139,11 +150,15 @@ namespace planet::patch
         // how fast the crust is squeezed together, 0 where it stretches
         std::vector<float> SqueezePerMy;
         std::vector<float> ExhumationKm;
+        // the metamorphic grade at the bottom of the crust, 0 to 3; empty when the run has no worn_km
+        std::vector<float> BottomGrade;
         std::vector<float> BasinFillKm;
         std::vector<float> VolcKm;
         std::vector<float> VolcGrowthKmMy;
         std::vector<float> LipKm;
         std::vector<float> TerraneId;
+        // how much of the softness of faults and seams is left, 1 = fresh; empty when nothing heals
+        std::vector<float> FaultFresh;
         // the layered cover on the basement at the start, in metres
         std::vector<float> CoverM;
 

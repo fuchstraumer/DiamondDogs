@@ -299,13 +299,16 @@ namespace planet::patch
         {
             if (vec.empty())
             {
+                // a file from an earlier cut into this folder must not stand in for a field that this patch does not have
+                std::error_code noFile;
+                std::filesystem::remove(out_dir / name, noFile);
                 return PatchError::Success;
             }
 
             return WriteNpyFloat2D(out_dir / name, patch.Height, patch.Width, vec);
         };
 
-        const std::array<std::pair<const char*, std::span<const float>>, 21> fields
+        const std::array<std::pair<const char*, std::span<const float>>, 23> fields
         {
             std::pair{ "start_m.npy", std::span<const float>{ patch.StartM } },
             std::pair{ "U_m_per_yr.npy", std::span<const float>{ patch.UMPerYr } },
@@ -319,6 +322,7 @@ namespace planet::patch
             std::pair{ "fold_wavelength_km.npy", std::span<const float>{ patch.FoldWavelengthKm } },
             std::pair{ "fold_growth_m_per_yr.npy", std::span<const float>{ patch.Folds.GrowthMPerYr } },
             std::pair{ "exhumation_km.npy", std::span<const float>{ patch.ExhumationKm } },
+            std::pair{ "bottom_grade.npy", std::span<const float>{ patch.BottomGrade } },
             std::pair{ "basin_fill_km.npy", std::span<const float>{ patch.BasinFillKm } },
             std::pair{ "volc_km.npy", std::span<const float>{ patch.VolcKm } },
             std::pair{ "volc_growth_km_my.npy", std::span<const float>{ patch.VolcGrowthKmMy } },
@@ -326,6 +330,7 @@ namespace planet::patch
             std::pair{ "cover_m.npy", std::span<const float>{ patch.CoverM } },
             std::pair{ "band_noise.npy", std::span<const float>{ patch.Folds.Band } },
             std::pair{ "fault_m.npy", std::span<const float>{ patch.Folds.FaultM } },
+            std::pair{ "fault_fresh.npy", std::span<const float>{ patch.FaultFresh } },
             std::pair{ "layer_lift_m.npy", std::span<const float>{ patch.Folds.LiftM } },
             std::pair{ "terrane_id.npy", std::span<const float>{ patch.TerraneId } },
         };

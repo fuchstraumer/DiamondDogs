@@ -44,6 +44,8 @@ namespace planet::patch
         std::array<double, k_RockFamilyCount> FamilyShare{};
         double FoldShortening{ 1.0 };
         double PeakDamage{ 0.0 };
+        // how shattered the terrane is by folding and stretching, 0 to 1
+        double Broken{ 0.0 };
         double LipKm{ 0.0 };
         double VolcKm{ 0.0 };
         double ElevationKm{ 0.0 };
@@ -113,6 +115,12 @@ namespace planet::patch
                                                  int32_t height,
                                                  double dx_m,
                                                  double softness);
+
+    // How much of the softness of its faults each cell of the planet still has (README, "Old faults heal").
+    [[nodiscard]] std::vector<float> FaultFreshness(std::span<const float> last_orogeny_my,
+                                                    std::span<const float> damage_now,
+                                                    double now_my,
+                                                    double half_heal_my);
 }
 
 #endif // !DIAMOND_DOGS_PLANET_GEN_TERRANE_STRATA_HPP

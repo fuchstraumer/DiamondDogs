@@ -35,7 +35,12 @@ namespace
     constexpr double k_DesertMPerMy{ 3.0 };
     constexpr double k_MostDepositedM{ 3500.0 };
     constexpr double k_SeamHalfWidthM{ 2500.0 };
-    constexpr double k_PeakDamageFull{ 1.5 };
+    // a run without worn_km has peak_damage in another unit, and there this is its limit
+    constexpr double k_OldPeakDamageFull{ 1.5 };
+    // crust that stretched by this much (ln beta) is broken through; the planet weakens it fully at the same number
+    constexpr double k_BrokenStretch{ 0.45 };
+    // what is left of the softness of a fault that is older than the record
+    constexpr float k_OldFaultShare{ 0.35f };
 
     struct RockRecord
     {
@@ -62,6 +67,7 @@ namespace
     [[nodiscard]] double Pick(int32_t id, uint32_t salt) noexcept;
     [[nodiscard]] double SmoothRange(double low, double high, double value) noexcept;
     [[nodiscard]] double ShareOf(const planet::patch::TerraneFacts& facts, RockFamily family) noexcept;
+    [[nodiscard]] double FoldedShare(double shortening) noexcept;
 }
 
 namespace planet::patch
@@ -298,6 +304,9 @@ namespace planet::patch
             fact.LipKm *= inverse;
             fact.VolcKm *= inverse;
             fact.FoldShortening *= (fact.Cells > 0) ? inverse : 1.0;
+            const double stretched = std::clamp(fact.PeakDamage / (frame.HasWornMarker ? k_BrokenStretch : k_OldPeakDamageFull), 0.0, 1.0);
+            // damage counts only stretching, so a belt shows in its folds
+            fact.Broken = frame.HasWornMarker ? std::max(stretched, FoldedShare(fact.FoldShortening)) : stretched;
 
             for (double& share : fact.FamilyShare)
             {
@@ -321,8 +330,8 @@ namespace planet::patch
     {
         const int32_t id = facts.Id;
         // 0 on a quiet platform, 1 in a mountain belt
-        const double folded = 1.0 - SmoothRange(0.35, 0.85, facts.FoldShortening);
-        const double broken = std::clamp(facts.PeakDamage / k_PeakDamageFull, 0.0, 1.0);
+        const double folded = FoldedShare(facts.FoldShortening);
+        const double broken = facts.Broken;
         const double tiltDeg = 0.05 + (0.5 * Pick(id, 3u) * Pick(id, 3u));
         const double tiltAngle = 2.0 * std::numbers::pi * Pick(id, 4u);
         const double tilt = std::tan(tiltDeg * k_DegToRad);
@@ -509,6 +518,36 @@ namespace planet::patch
 
         return factors;
     }
+
+    std::vector<float> FaultFreshness(std::span<const float> last_orogeny_my,
+                                      std::span<const float> damage_now,
+                                      double now_my,
+                                      double half_heal_my)
+    {
+        const size_t cellCount = last_orogeny_my.size();
+        std::vector<float> fresh(cellCount);
+
+        const math::FloatVector8 zero = math::FloatVector8::Zero();
+        const math::FloatVector8 one = math::FloatVector8::Replicate(1.0f);
+        const math::FloatVector8 floorShare = math::FloatVector8::Replicate(k_OldFaultShare);
+        const math::FloatVector8 now = math::FloatVector8::Replicate(static_cast<float>(now_my));
+        const math::FloatVector8 perHalfHeal = math::FloatVector8::Replicate(static_cast<float>(1.0 / half_heal_my));
+        const math::FloatVector8 perFullDamage = math::FloatVector8::Replicate(static_cast<float>(1.0 / k_BrokenStretch));
+
+        // the last group overlaps the one before it; a planet has more than 8 cells
+        for (size_t next = 0u; next < cellCount; next += 8u)
+        {
+            const size_t i = std::min(next, cellCount - 8u);
+            const math::FloatVector8 orogeny = math::FloatVector8::Load(last_orogeny_my.data() + i);
+            const math::FloatVector8 halfLives = (now - orogeny).Max(zero) * perHalfHeal;
+            const math::FloatVector8 fromBelt = math::Select(orogeny.CompareLess(zero), one / (one + halfLives), zero);
+            const math::FloatVector8 breaking = (math::FloatVector8::Load(damage_now.data() + i) * perFullDamage).Max(zero).Min(one);
+            const math::FloatVector8 unhealed = fromBelt.Max(breaking);
+            (floorShare + ((one - floorShare) * unhealed)).Store(fresh.data() + i);
+        }
+
+        return fresh;
+    }
 }
 
 namespace
@@ -622,5 +661,10 @@ namespace
     double ShareOf(const planet::patch::TerraneFacts& facts, RockFamily family) noexcept
     {
         return facts.FamilyShare[static_cast<size_t>(family)];
+    }
+
+    double FoldedShare(double shortening) noexcept
+    {
+        return 1.0 - SmoothRange(0.35, 0.85, shortening);
     }
 }

@@ -29,12 +29,35 @@ of its id for the rest (thickness, tilt). So a parent and a patch agree with no 
 - **The basement has two rocks.** The planet's most common deep rock, and the next one in bands along the folds, with the planet's own shares.
   Belts are 50 to 80 % gneiss and 20 to 50 % slate that way.
 - **Strength** comes from one table (`RockOf`): shale 1.4, sandstone 1, limestone and gneiss 0.55, felsic lava 0.4, basalt 0.3, granite 0.25.
-- **Old faults** from `peak_damage`: lines along the folds, 14 km apart in a shattered terrane and 70 km in a quiet one, up to 2.5 times softer.
+- **Old faults:** lines along the folds, 14 km apart in a shattered terrane and 70 km in a quiet one, up to 2.5 times softer. Two things shatter a terrane: folding
+  (`fold_shortening`) and stretching (`peak_damage`, full at ln beta = 0.45, where the planet also weakens the crust fully).
+- **The grade of the basement** (`bottom_grade.npy`, `exhumation_km.npy`): the erosion makes slate, gneiss and granulite from them (erosion README, "Basement rock by depth").
+- **Old faults heal** (`--fault-heal-my`, the half time, 100 My by default, 0 = off). A fault or seam keeps `0.35 + 0.65 / (1 + age / half time)` of its softness. The age is the time since the last mountain building at the place (`last_orogeny_my`).
+  Without mountain building on record it keeps 0.35: an old fault still leads a river, as in the Appalachians. Crust that breaks today (`damage`) is fresh at any age, so rifts stay soft. The law and its numbers are our choice. A run without `last_orogeny_my` (before 2026-12-23) heals nothing.
+  The cells of the planet compute it, and `fault_fresh.npy` has it for the patch.
 - **Seams** between terranes are crushed rock: twice as soft in the middle, 5 km wide (`--seam-softness`, 1 = default, 0 = off).
 - **Bent edges.** The planet's cells are 25 km wide. `geo::BendStrataEdge` moves the place where the id is read by noise, with the wavelengths that the grid can show.
   Each finer level of the erosion adds only its own.
 - **Known limits.** The time under the sea does not know when the planet wore the cover off. Two patches with different centres have different frames, so their
   noise differs: the HEALPix root (stage 5) needs noise on the sphere.
+
+## What the markers record, and what this tool makes of it
+
+| Channel | Means | Used for |
+|---|---|---|
+| `worn_km` | Rock that denudation took off the top of the crust | `exhumation_km.npy`: how much cover is gone, and which basement rock shows |
+| `peak_burial` | The greatest thickness of the crust | Only in a run without `worn_km`: greatest thickness minus thickness now. That also counts stretching, so it is too large |
+| `meta_grade` | The grade at the bottom of the crust at its thickest, not at the surface | The highest grade that the basement can show |
+| `damage` | **Thickness x damage**, in km. Damage is ln beta, how far the crust stretched. Squeezing takes it away | Divided by the thickness: `K_mult`, and the faults of crust that breaks now |
+| `peak_damage` | The greatest damage, 0 to 1.5 | How shattered a terrane is, together with its folds |
+| `last_orogeny_my` | The last mountain building | Old faults heal |
+| `terrane_id`, `rock_family`, `fold_strike`, `fold_shortening` | Origin, rock and folds | The stack of each terrane, bands, folds |
+| `volc_source`, `last_eruption_my` | The last eruption | Volcanoes |
+| `orogeny_count`, `peak_extension`, `volc_intensity`, `paleo_lat`, `resurface_age` | See `raw_frames.json` | Nothing yet |
+| `warm_carbonate_my`, `cool_clastic_my` | Time as a warm or a cool shelf | Nothing yet. The cover still takes these times from the frames, per terrane |
+
+A run without `worn_km` (before 2026-12-24, 21:00) has `peak_damage` in another unit: thickness x damage was read as damage, so half of the land was at the limit.
+The tool keeps the old rules for such a run, and its patches do not change.
 
 ## Fields along the folds (`FoldFields.*`)
 
