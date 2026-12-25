@@ -77,10 +77,18 @@ struct ErosionUniforms
     float IceDeformC;
     // Basal stress cap of 200 kPa: H <= 200e3 / (rho g S).
     float IceStressCapM;
-    float Pad0;
+    float IceMaxM;
 
     // (K multiplier, D multiplier, talus tangent, scree tangent) of each kind of lava; 0 is unused
     float4 LavaRock[5];
+    // The same four numbers for slate, gneiss and granulite: made from metamorphic rock, then made from shale.
+    float4 GradedRock[6];
+    // 0 = the basement has one strength at every depth
+    float BasementGrade;
+    // the fastest that bare rock turns into soil (m/yr); 0 = creep moves rock like soil
+    float SoilRateMYr;
+    float Pad1;
+    float Pad2;
 };
 
 // Per-step rates in the lateral and till rules were tuned at this step length; they scale with DtYr / k_RefDtYr.
@@ -94,13 +102,17 @@ StructuredBuffer<StrataModel> StrataModelIn;
 // The model of each cell: one for each terrane.
 [ls_resource_tags("SameAs:StrataIndex")]
 StructuredBuffer<uint> StrataIndexIn;
-// Band noise, metres to an old fault, lift of the cover's layers (m), 0.
+// Band noise, metres to an old fault, lift of the cover's layers (m), share of the fault softness that is left.
 [ls_resource_tags("SameAs:RockStructure")]
 StructuredBuffer<float4> RockStructureIn;
 
 // The thickness of the layered cover on the basement when the first level started (m).
 [ls_resource_tags("SameAs:CoverThickness")]
 StructuredBuffer<float> CoverThicknessIn;
+
+// Rock that the planet wore off before the first level (km), and the metamorphic grade at the bottom of the crust (0 to 3).
+[ls_resource_tags("SameAs:RockDepth")]
+StructuredBuffer<float2> RockDepthIn;
 
 [ls_resource_tags("SameAs:UpliftRate")]
 StructuredBuffer<float> UpliftRateIn;

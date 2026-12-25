@@ -1,6 +1,7 @@
 #pragma once
 #ifndef DIAMOND_DOGS_PLANET_GEN_EROSION_VOLCANOES_HPP
 #define DIAMOND_DOGS_PLANET_GEN_EROSION_VOLCANOES_HPP
+#include "ErosionRocks.hpp"
 #include "geo/Strata.hpp"
 #include <array>
 #include <cstdint>
@@ -54,10 +55,6 @@ namespace planet::erosion
         double SinkM{ 0.0 };
         double SinkRadiusM{ 0.0 };
     };
-
-    // The strength of a rock (K multiplier) after --rock-contrast: an exponent around the middle rock, which keeps its strength. So
-    // the contrast sets how much the rocks differ, and --base-k sets how fast the land wears.
-    [[nodiscard]] double ContrastedStrength(double erodibility, double rock_contrast) noexcept;
 
     // (K multiplier, D multiplier, talus tangent, scree tangent) of each LavaKind, as RockRecordProps gives them for a layer.
     [[nodiscard]] std::array<std::array<float, 4>, k_LavaKindCount> LavaRockProps(double rock_contrast) noexcept;

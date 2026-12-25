@@ -13,8 +13,6 @@ namespace
     using planet::erosion::EruptionKind;
     using planet::erosion::LavaKind;
 
-    // The middle rock: the geometric mean of the rock at the surface of the two test places (0.47 and 0.55).
-    constexpr double k_MiddleRock = 0.5;
     // Lava does not climb into a cell with this need.
     constexpr float k_NoLavaM = 1.0e9f;
     // Lava that runs into the sea fills this much of the depth and no more.
@@ -73,41 +71,22 @@ namespace planet::erosion
         return std::nullopt;
     }
 
-    double ContrastedStrength(double erodibility, double rock_contrast) noexcept
-    {
-        return k_MiddleRock * std::pow(erodibility / k_MiddleRock, rock_contrast);
-    }
-
     std::array<std::array<float, 4>, k_LavaKindCount> LavaRockProps(double rock_contrast) noexcept
     {
-        struct Rock
-        {
-            double Erodibility;
-            double Diffusivity;
-            double TalusDeg;
-            double ScreeDeg;
-        };
         // The rock table of the patch tool (RockOf). With 0.8 for cones of ash and rubble, a cone was gone 1.5 My after its last eruption.
-        constexpr std::array<Rock, k_LavaKindCount> k_Rocks
+        constexpr std::array<RockStrength, k_LavaKindCount> k_Rocks
         {
-            Rock{ 1.00, 1.00, 40.0, 35.0 },
-            Rock{ 0.40, 0.70, 44.0, 35.0 },
-            Rock{ 0.30, 0.60, 46.0, 35.0 },
-            Rock{ 0.60, 0.90, 44.0, 34.0 },
-            Rock{ 0.40, 0.70, 44.0, 35.0 },
+            RockStrength{ 1.00, 1.00, 40.0, 35.0 },
+            RockStrength{ 0.40, 0.70, 44.0, 35.0 },
+            RockStrength{ 0.30, 0.60, 46.0, 35.0 },
+            RockStrength{ 0.60, 0.90, 44.0, 34.0 },
+            RockStrength{ 0.40, 0.70, 44.0, 35.0 },
         };
-        constexpr double k_ToRad = std::numbers::pi / 180.0;
         std::array<std::array<float, 4>, k_LavaKindCount> props{};
 
         for (size_t i = 0u; i < k_Rocks.size(); ++i)
         {
-            props[i] =
-            {
-                static_cast<float>(ContrastedStrength(k_Rocks[i].Erodibility, rock_contrast)),
-                static_cast<float>(k_Rocks[i].Diffusivity),
-                static_cast<float>(std::tan(k_Rocks[i].TalusDeg * k_ToRad)),
-                static_cast<float>(std::tan(k_Rocks[i].ScreeDeg * k_ToRad)),
-            };
+            props[i] = RockProps(k_Rocks[i], rock_contrast);
         }
 
         return props;

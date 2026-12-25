@@ -387,7 +387,7 @@ T25: 1250 against 312 m cells; it was 3.0 and 2.6 times faster on the large ones
   tell which case it is. A cell no larger than `--headwater-m` uses the plain law.
 
 Steady block uplift, coarse mean against fine mean: 11 to 24 % too high at 1250 m (with the old law 55 to 74 % too low).
-`--fine-response-times` / `--base-k` is the time span of a fine level, so a higher K shortens it: at 7e-6 the 312 m level covers the last 2.6 My, the 156 m level 1.3 My.
+`--fine-response-times` / K is the time span of a fine level, so a higher K shortens it: at 7e-6 the 312 m level covers the last 2.6 My, the 156 m level 1.3 My.
 A lower K also gives a planet with higher mountains (6.2 against 5.1 km for the high ground of the test area), for example one with low gravity.
 
 **Limit: long wear of a high plateau.** T25 wears a wall back by a few km. When a wall wears back by tens of km, the wear still depends on
@@ -450,6 +450,37 @@ stood still, and a range that had lost 13 km of rock still showed the same sands
   Above 1.8 single granite peaks of the 5 km level pass 14 km. `--fault-softness` scales the old faults (default 1).
 - Outputs `rock_rise_m.npy`, `cover_m.npy`, `rock_layer.npy`, `rock_family.npy`, `strata_index.npy`. Tests T31, T32. The rock pass reads `WearH` as it was at the start of the step (`BindFrameStart`): the rivers write it later.
 
+## Basement rock by depth (`--basement-grade`, 2026-12-24)
+
+Rock from deeper crust is harder. Where enough rock is gone, slate, then gneiss, then granulite come to the surface (`GradedRockProps` in `Core.slang`, table in `ErosionRocks.cpp`).
+
+- **Depth** = what the planet wore off (`exhumation_km.npy`) + the wear of this run. So a range that rivers cut down gets a harder core while they cut.
+- **The steps are at 10, 20 and 28 km**, each blended over 3 km, for crust that warms by 25 to 30 degrees per km. The rock never passes the grade at the bottom of the crust (`bottom_grade.npy`).
+- It changes the basement only, never the cover. The two rocks of a basement change apart, so the bands along the folds stay, with less contrast the deeper the rock:
+
+| K multiplier, before `--rock-contrast` | Above 10 km | Slate | Gneiss | Granulite |
+|---|---|---|---|---|
+| Shale | 1.4 | 0.70 | 0.55 | 0.35 |
+| Metamorphic rock | 0.55 | 0.55 | 0.40 | 0.30 |
+| Granite | 0.25 | 0.25 | 0.25 | 0.25 |
+
+- Slate and gneiss are inside the ranges of Zondervan et al. 2020. Granulite has no source: it is our estimate.
+- `--basement-grade` scales the change: 0.5 = the default (the author's choice, 2026-12-24), 1 = the table with the full `--rock-contrast`, 0 = one strength at every depth.
+  At 0.5 with a contrast of 1.8, gneiss wears at 75 % of the rock that it was made from. The table without any contrast says 73 %. A patch without `bottom_grade.npy` does not change at all.
+- Test T37. `rock_family.npy` does not name the grades yet.
+
+## Only soil creeps (`--soil-rate`, `--cliff-angles`, 2026-12-24)
+
+Creep is the slow slide of soil. `ErosionDiffuseCS` also moved bare rock, so it rounded every wall: at 156 m cells in `base` 1 % of the granite stood over 45 degrees.
+
+- **`--soil-rate`** (mm/yr, 0 = off): bare rock turns into soil no faster than this, times the creep multiplier of the rock, and more slowly under soil (e-fold 0.5 m). Creep moves only soil.
+  So hills that wear slowly keep their soft shape, and ground that rivers or ice cut faster goes bare and steep, until talus takes it.
+- Each face of a cell may take a quarter of its soil per substep. That keeps the mass exact with no extra pass. A straight ridge has two open faces, so its crest wears at half of the rate.
+- **`--cliff-angles`** (0 = off): how steep hard rock may stand. 1 = the table in our research note: granite and sandstone 50 degrees, limestone and welded ash 55, basalt 58. Shale and metamorphic rock keep their angle.
+- At `base` 0.1 to 0.3 mm/yr all give the same craggy ground, because the range wears faster than that. 1 (the default, the author's choice) keeps steep peaks with softer hills, and 3 is close to no limit.
+- Without the limit the shader runs the old formula in a path of its own, so old runs keep their bits. Test T38.
+- Our runs pass `--fine-diffusivity=0.25`. That is 25 to 125 times a measured soil creep (0.002 to 0.01 m2/yr), and no reason is on record. It may stand for gullies that the grid cannot show.
+
 ## Volcanoes (`eruptions.json`, `--volcano-strength`, 2026-12-23)
 
 The patch tool lists the eruptions of the planet (patch README, "Volcanoes"): place, kind, start, end, volume. Every level reads the same list. They grow DURING
@@ -492,12 +523,24 @@ The erosion takes the planet from `patch_meta.json` (`descriptor/README.md`). A 
 
 | From the planet | Changes |
 |---|---|
-| Gravity | thickness of the ice (deformation goes as g^3, the stress cap as 1/g), stiffness of the plate against its load |
+| Gravity | cutting and settling of the rivers (next section), thickness of the ice (deformation goes as g^3, the stress cap and the 2000 m limit as 1/g), stiffness of the plate against its load |
 | Crust and mantle density | share of the worn rock that comes back, weight of sediment |
 | Lapse rate (from gravity and the air) | snow line, frost band, evaporation of lakes |
 | Elastic thickness | default of `--plate-km` |
 
-Still tuned to Earth, whatever the planet: `--base-k` and the other river numbers, the 2000 m limit of the ice, the shapes of volcanoes, waves, and the numbers of the orographic rain.
+Still tuned to Earth, whatever the planet: the channel head and the bank wear of the rivers, the shapes of volcanoes, waves, and the numbers of the orographic rain.
+
+## Rivers and gravity (2026-12-24)
+
+`--base-k` and `--deposition-g` are the values at Earth. The program multiplies both by the gravity of the planet in Earths (`ErosionPlanet.hpp`). `run.json` has both: `base_k` as given, `river_k` as used.
+
+- **K goes as g.** The stress of the water on its bed is `rho (f/8)^(1/3) (g q S)^(2/3)`, with `f` the friction, `q` the water per metre of width and `S` the slope. Our law (n = 1) means that a river cuts as stress^(3/2), so as `g q S`.
+  Other assumptions give a power of 0.7 (cut goes as stress, Manning friction) to 1.2 (rivers also get wider at low gravity).
+- **G goes as g.** The load that a river can carry goes as K / G. Coarse gravel far above its threshold of motion has a load that does not depend on gravity (Meyer-Peter and Mueller), so G must follow K.
+  Sand and mud in suspension travel more easily at low gravity (Braat et al. 2024). That is not in the law.
+- **Time.** A fine level covers `--fine-response-times` / `river_k` years, so it runs longer at low gravity and reaches the same share of its balance. The first level and the parent keep their years.
+- **Not scaled: the channel head** (`--channel-head-c-m2`). Loose grains make it go as g, roots and clay as 1 / g^2.
+- At 0.47 g the great range of our test area stands 2.3 km high on average, against 2.1 km with the rivers of Earth, and its high ground 5.3 against 4.3 km.
 
 ## Isostatic rebound (2026-12-22)
 
@@ -533,6 +576,8 @@ These were constants in the code. They are options now, and the shaders read the
 | `--anchor-max` | 2 mm/yr | Our choice. How fast the anchor may pull a fine level back to its parent. It also limits the pull on lake basins. |
 | `--lake-mud` | 1 | Our choice. How fast mud levels out under lakes. See "Mud under lakes". |
 | `--rock-contrast`, `--fault-softness` | 1.8, 1 | The author's choice, and our tables. See "Rock layers move with the rock". |
+| `--basement-grade` | 0.5 | The author's choice. How much deep basement hardens; 1 = our table, 0 = off. See "Basement rock by depth". |
+| `--soil-rate`, `--cliff-angles` | 1, 1 | The author's choice, and our research table. See "Only soil creeps". |
 | `--fold-growth` | 0.6 | The author's choice. The share of the squeeze that goes into growing folds; 1 = all of it, 0 = off. See "Growing folds and plains swells". |
 | `--level-bend`, `--start-relief-m` | 1, 20 | Our choice. How much a new level bends its ground sideways, and the height of the relief that a patch starts with. See "Rivers leave the grid". |
 | `--volcano-strength` | 1 | Our choice. Scales the volume of every eruption, and how far calderas sink. 0 = no volcanoes. See "Volcanoes". |

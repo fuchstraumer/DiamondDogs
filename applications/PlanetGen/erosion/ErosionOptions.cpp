@@ -28,7 +28,7 @@ namespace
         std::string_view Help;
     };
 
-    constexpr std::array<TuningKnob, 21> k_TuningKnobs
+    constexpr std::array<TuningKnob, 24> k_TuningKnobs
     {
         TuningKnob{ "ice-balance-gradient", &planet::erosion::RunOptions::IceBalanceGradient, 0.0, 0.1, "Ice gain per year per metre above the snow line." },
         TuningKnob{ "ice-max-gain", &planet::erosion::RunOptions::IceMaxAccumulationMYr, 0.0, 20.0, "Most ice a cell gains, m/yr." },
@@ -46,6 +46,9 @@ namespace
         TuningKnob{ "lake-mud", &planet::erosion::RunOptions::LakeMud, 0.0, 1000.0, "How fast mud levels out under lakes; 1 = default, 0 = off." },
         TuningKnob{ "rock-contrast", &planet::erosion::RunOptions::RockContrast, 0.0, 3.0, "How much the rocks differ in strength, around a middle rock that stays; 1.8 = default, 1 = our rock table as it stands, 0 = all rock alike." },
         TuningKnob{ "fault-softness", &planet::erosion::RunOptions::FaultSoftness, 0.0, 10.0, "How much softer rock is at old faults; 1 = default, 0 = off." },
+        TuningKnob{ "basement-grade", &planet::erosion::RunOptions::BasementGrade, 0.0, 2.0, "How much the basement hardens where deep rock comes up (slate, gneiss, granulite); 0.5 = default, 1 = our rock table with the full --rock-contrast, 0 = one strength at every depth." },
+        TuningKnob{ "soil-rate", &planet::erosion::RunOptions::SoilRateMmYr, 0.0, 100.0, "Fastest that bare rock turns into soil, mm/yr. Creep moves only soil, so faster wear leaves bare cliffs; 1 = default, 0 = off, creep moves rock like soil." },
+        TuningKnob{ "cliff-angles", &planet::erosion::RunOptions::CliffAngles, 0.0, 2.0, "How steep hard rock may stand; 0 = the angles of the patch, 1 = default, our research table (granite 50, limestone 55, basalt 58)." },
         TuningKnob{ "volcano-strength", &planet::erosion::RunOptions::VolcanoStrength, 0.0, 10.0, "Scales the volume of every eruption; 1 = default, 0 = no volcanoes." },
         TuningKnob{ "fold-growth", &planet::erosion::RunOptions::FoldGrowth, 0.0, 3.0, "Share of the squeeze of the crust that goes into growing folds (with --gpu-amplify); 0.6 = default, 0 = off." },
         TuningKnob{ "level-bend", &planet::erosion::RunOptions::LevelBend, 0.0, 2.0, "Bends the ground sideways when a level is made from its parent, so that rivers lose the straight pieces of the coarse grid; 0 = off." },
@@ -133,6 +136,9 @@ RunOptions DefaultOptions() noexcept
         .LakeMud = 1.0,
         .RockContrast = 1.8,
         .FaultSoftness = 1.0,
+        .BasementGrade = 0.5,
+        .SoilRateMmYr = 1.0,
+        .CliffAngles = 1.0,
         .VolcanoStrength = 1.0,
         .EdgeFollow = true,
         .RecordFrames = false,
@@ -210,14 +216,14 @@ ParseOptionsResult ParseOptions(std::span<char* const> arguments, RunOptions& ou
 
     FlagSet fluvialFlags("Fluvial & Hillslope");
     fluvialFlags
-        .Value("base-k", out_options.BaseK, "F", "Base stream-power erodibility, > 0 (default 7e-6).")
+        .Value("base-k", out_options.BaseK, "F", "Base stream-power erodibility at Earth gravity, > 0 (default 7e-6); the planet scales it.")
         .Value("stream-m", out_options.StreamM, "F", "Stream-power area exponent m (default 0.5).")
         .Value("stream-n", out_options.StreamN, "F", "Stream-power slope exponent n; only 1 is implemented (default 1.0).")
         .Value("diffusivity", out_options.BaseDiffusivity, ValueRange<double>{ 0.0, k_MaxDouble }, "F", "Level-0 hillslope diffusivity in m^2/yr (default 0.3).")
         .Value("talus-deg", out_options.DefaultTalusDeg, "F", "Default bedrock talus angle in deg (default 40).")
         .Value("scree-deg", out_options.DefaultScreeDeg, "F", "Default scree repose angle in deg (default 35).")
         .Value("talus-relax", out_options.TalusRelax, ValueRange<double>{ 0.0, k_MaxDouble }, "F", "Talus relaxation factor (default 0.5).")
-        .Value("deposition-g", out_options.DepositionG, ValueRange<double>{ 0.0, k_MaxDouble }, "F", "Sediment transport deposition G Qs / Q; 0 = off (default 1).")
+        .Value("deposition-g", out_options.DepositionG, ValueRange<double>{ 0.0, k_MaxDouble }, "F", "Sediment transport deposition G Qs / Q at Earth gravity; 0 = off (default 1); the planet scales it.")
         .Value("sediment-k-factor", out_options.SedimentKFactor, ValueRange<double>{ 1.0, k_MaxDouble }, "F", "Stream-power K factor on sediment-covered bed (default 4).")
         .Value("lateral-strength", out_options.LateralStrength, ValueRange<double>{ 0.0, k_MaxDouble }, "F", "Lateral erosion strength (default 1).")
         .Value("uplift-scale", out_options.UpliftScale, "F", "Multiplier on uplift_m_yr (default 1).")

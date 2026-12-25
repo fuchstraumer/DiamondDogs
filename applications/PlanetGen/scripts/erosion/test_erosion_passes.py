@@ -1,4 +1,4 @@
-"""Isolated pass validation tests (T1-T35) for PlanetErosionPatch.
+"""Isolated pass validation tests (T1-T38) for PlanetErosionPatch.
 
 Runs each synthetic patch test against analytic/reference answers, prints a
 pass/fail summary table, and exits 0 if every test passes or 1 otherwise.
@@ -295,6 +295,7 @@ def test_t4_diffusion_parabola() -> TestResult:
         "T4",
         [
             "--layers=uplift,diffuse",
+            "--soil-rate=0",
             f"--diffusivity={diff_d}",
             # A steep threshold keeps the Roering factor near 1, so the linear Poisson solution stays the reference.
             "--talus-deg=80",
@@ -365,6 +366,7 @@ def _t12_case(subdir: str, nx: int, e_star: float, from_analytic: bool, steps: i
         "T12",
         [
             "--layers=uplift,diffuse",
+            "--soil-rate=0",
             f"--diffusivity={diff_d}",
             f"--talus-deg={math.degrees(math.atan(sc))}",
             f"--steps={steps}",
@@ -1454,6 +1456,110 @@ def test_t35_rivers_leave_the_grid() -> TestResult:
     )
 
 
+def test_t36_old_faults_heal() -> TestResult:
+    # Three faults across an even slope. With fault_fresh at 1 the run is the one without the file, with 0 it is the run without
+    # soft faults, and with half of the softness left the rock at the faults wears by
+    # the mean of the two. The run is short: later the faults reach the level of the rivers, and the wear stops to follow K.
+    t0 = time.perf_counter()
+    n, dx = 96, 1250.0
+    base = OUT_ROOT / "t36_healing"
+    yy, xx = np.mgrid[0:n, 0:n].astype(np.float64)
+    start_m = (200.0 + (12.0 * np.minimum(yy, n - 1 - yy))).astype(np.float32)
+    fault_m = (np.abs(((xx + 16.0) % 32.0) - 16.0) * dx).astype(np.float32)
+    flags = ["--perturb-m=5", "--start-relief-m=0", "--layers=uplift,fluvial,diffuse,talus", "--steps=10", "--dt-yr=2000", "--base-k=7e-6"]
+    wear = {}
+    for name, fresh, softness in (("none", None, 1), ("new", 1.0, 1), ("half", 0.5, 1), ("healed", 0.0, 1), ("off", None, 0)):
+        patch_dir = sp.write_patch(base / f"patch_{name}", start_m, dx_m=dx, uplift_m_yr=np.full((n, n), 2.0e-4, np.float32))
+        np.save(patch_dir / "fault_m.npy", fault_m)
+        if fresh is not None:
+            np.save(patch_dir / "fault_fresh.npy", np.full((n, n), fresh, np.float32))
+        model = json.loads(_layer_cake(patch_dir).read_text())
+        model["params"] = {**model.get("params", {}), "fault_softness": 1.5}
+        model["fault_softness"] = 1.5
+        (patch_dir / "strata_model.json").write_text(json.dumps(model))
+        out_dir = run_patch(f"T36 {name}", [*flags, f"--fault-softness={softness}", f"--strata-model={patch_dir / 'strata_model.json'}"], patch_dir, base / name)
+        wear[name] = np.load(out_dir / "wear_m.npy")
+    at_fault = (fault_m == 0.0) & (yy > 4) & (yy < n - 5) & (xx > 4) & (xx < n - 5)
+    mean = {name: float(field[at_fault].mean()) for name, field in wear.items()}
+    same_new, same_healed = np.array_equal(wear["new"], wear["none"]), np.array_equal(wear["healed"], wear["off"])
+    share = (mean["half"] - mean["off"]) / max(mean["none"] - mean["off"], 1.0e-6)
+    return TestResult(
+        name="T36 Old faults heal",
+        passed=same_new and same_healed and mean["none"] > 1.1 * mean["off"] and 0.35 <= share <= 0.65,
+        measured=f"fresh = as before {same_new}, healed = no faults {same_healed}, wear {mean['off']:.1f} / {mean['half']:.1f} / {mean['none']:.1f} m, half gives {share:.2f}",
+        target="same, same, soft >= 1.1 x hard, 0.5 +- 0.15",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
+def test_t37_deep_basement_hardens() -> TestResult:
+    # Bare basement of metamorphic rock (0.55) or shale (1.4) on one slope, rivers alone, a short run: the wear follows K. Where 5 km is
+    # gone nothing changes, and 24 and 35 km show gneiss and granulite. The rock never passes the grade at the bottom of the crust,
+    # and without the file, or with --basement-grade=0, every byte stays.
+    t0 = time.perf_counter()
+    n, dx = 96, 1250.0
+    base = OUT_ROOT / "t37_grade"
+    yy, _ = np.mgrid[0:n, 0:n].astype(np.float64)
+    start_m = (200.0 + (12.0 * np.minimum(yy, n - 1 - yy))).astype(np.float32)
+    flags = ["--perturb-m=5", "--start-relief-m=0", "--layers=fluvial", "--steps=10", "--dt-yr=2000", "--base-k=7e-6"]
+    rock = {"metamorphic": 0.55, "shale_slate": 1.4}
+    wear = {}
+    cases = {"plain": ("metamorphic", None, 3, 1), "off": ("metamorphic", 35, 3, 0), "young": ("metamorphic", 5, 3, 1), "gneiss": ("metamorphic", 24, 3, 1),
+             "granulite": ("metamorphic", 35, 3, 1), "capped": ("metamorphic", 35, 2, 1), "shale": ("shale_slate", None, 3, 1), "slate": ("shale_slate", 15, 3, 1)}
+    for name, (family, worn_km, bottom, dial) in cases.items():
+        patch_dir = sp.write_patch(base / f"patch_{name}", start_m, dx_m=dx, uplift_m_yr=np.zeros((n, n), np.float32))
+        np.save(patch_dir / "cover_m.npy", np.zeros((n, n), np.float32))
+        if worn_km is not None:
+            np.save(patch_dir / "exhumation_km.npy", np.full((n, n), worn_km, np.float32))
+            np.save(patch_dir / "bottom_grade.npy", np.full((n, n), bottom, np.float32))
+        model = json.loads(_layer_cake(patch_dir).read_text())
+        model["basement"] = {**model["basement"], "family": family, "erodibility": rock[family]}
+        (patch_dir / "strata_model.json").write_text(json.dumps(model))
+        out_dir = run_patch(f"T37 {name}", [*flags, f"--basement-grade={dial}", f"--strata-model={patch_dir / 'strata_model.json'}"], patch_dir, base / name)
+        wear[name] = np.load(out_dir / "wear_m.npy")
+    inner = (slice(4, -4), slice(4, -4))
+    mean = {name: float(field[inner].mean()) for name, field in wear.items()}
+    same = all(np.array_equal(wear[name], wear["plain"]) for name in ("off", "young"))
+    share = {name: mean[name] / mean[of] for name, of in (("gneiss", "plain"), ("granulite", "plain"), ("capped", "plain"), ("slate", "shale"))}
+    want = {"gneiss": (0.40 / 0.55) ** 1.8, "granulite": (0.30 / 0.55) ** 1.8, "capped": (0.40 / 0.55) ** 1.8, "slate": (0.70 / 1.4) ** 1.8}
+    return TestResult(
+        name="T37 Deep basement hardens",
+        passed=same and all(abs(share[name] - want[name]) <= 0.08 for name in want),
+        measured=f"off and young = as before {same}, wear against the plain rock " + ", ".join(f"{name} {share[name]:.2f}" for name in want),
+        target="same, " + ", ".join(f"{name} {want[name]:.2f}" for name in want) + " +- 0.08",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
+def test_t38_only_soil_creeps() -> TestResult:
+    # A bare ridge with sharp sides, creep alone. With the soil limit no cell may lose rock faster than soil forms, sediment that is there
+    # already moves as before, and the ledger closes. A limit that is far above what creep asks for changes almost nothing.
+    t0 = time.perf_counter()
+    n, dx, steps, dt = 96, 156.25, 50, 1000.0
+    base = OUT_ROOT / "t38_soil"
+    _, xx = np.mgrid[0:n, 0:n].astype(np.float64)
+    start_m = (500.0 + 60.0 * np.maximum(12.0 - np.abs(xx - (n / 2)), 0.0)).astype(np.float32)
+    patch_dir = sp.write_patch(base / "patch", start_m, dx_m=dx, uplift_m_yr=np.zeros((n, n), np.float32))
+    flags = ["--perturb-m=0", "--start-relief-m=0", "--layers=diffuse", f"--steps={steps}", f"--dt-yr={dt}", "--diffusivity=0.25", "--audit"]
+    wear, lost, breaks = {}, {}, {}
+    for name, rate in (("free", 0.0), ("limited", 0.1), ("high", 90.0)):
+        out_dir = run_patch(f"T38 {name}", [*flags, f"--soil-rate={rate}"], patch_dir, base / name)
+        wear[name] = np.load(out_dir / "wear_m.npy")[4:-4, 4:-4]
+        height = np.load(out_dir / "height_m.npy").astype(np.float64)
+        lost[name] = float(height.sum() - start_m.astype(np.float64).sum()) / float(wear[name].sum())
+        breaks[name] = int(load_audit(out_dir).get("total_breaks", -1))
+    most = 0.1e-3 * steps * dt
+    near = float(np.abs(wear["high"] - wear["free"]).max() / wear["free"].max())
+    return TestResult(
+        name="T38 Only soil creeps",
+        passed=wear["free"].max() > 1.5 * most and 0.4 * most <= wear["limited"].max() <= 1.02 * most and near <= 0.05
+        and all(abs(v) <= 0.01 for v in lost.values()) and not any(breaks.values()),
+        measured=f"most wear free {wear['free'].max():.1f} m, limited {wear['limited'].max():.2f} m, high limit differs {near:.1%}, mass error {max(abs(v) for v in lost.values()):.4f}, breaks {sum(breaks.values())}",
+        target=f"> {1.5 * most:.1f}, <= {most:.1f}, <= 5 %, <= 0.01, 0",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
 def test_t5_talus_repose() -> TestResult:
     t0 = time.perf_counter()
     ny, nx, dx = 64, 64, 1000.0
@@ -1674,6 +1780,7 @@ def _t10_case(subdir: str, layers: str, kd: float, d8: bool) -> dict:
         "T10",
         [
             f"--layers={layers}",
+            "--soil-rate=0",
             "--deposition-g=0",
             "--headwater-m=0",
             "--channel-head-c-m2=0",
@@ -1788,6 +1895,9 @@ def main() -> int:
         test_t33_a_volcano_grows,
         test_t34_folds_grow_where_the_crust_is_squeezed,
         test_t35_rivers_leave_the_grid,
+        test_t36_old_faults_heal,
+        test_t37_deep_basement_hardens,
+        test_t38_only_soil_creeps,
     ]
 
     # Names on the command line select tests: test_erosion_passes.py t21 t22

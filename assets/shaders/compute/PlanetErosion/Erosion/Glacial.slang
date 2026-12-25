@@ -6,7 +6,6 @@ implementing ErosionPatch;
 // till. Runs in pairs (2x AddIterated) so BedrockH, SedimentH, and IceH ping-pong A -> B -> A.
 
 static const float k_IceMinSurfaceSlope = 0.005;
-static const float k_IceMaxM = 2000.0;
 static const float k_IceAbrasionK = 5.0e-5;
 
 // Mass balance b = min(p_max, beta (z_s - ELA)) in m of ice per year (Cordonnier et al. 2023, eq. 2). The ELA is the
@@ -186,14 +185,14 @@ void ErosionGlacialCS(uint3 tid : SV_DispatchThreadID)
         {
             const float deformQ = (1.0 - Uniforms.IceSlidingFraction) * fluxPerWidth;
             targetIce = pow(deformQ / (Uniforms.IceDeformC * slopeS * slopeS * slopeS), 0.2);
-            targetIce = min(targetIce, min(Uniforms.IceStressCapM / slopeS, k_IceMaxM));
+            targetIce = min(targetIce, min(Uniforms.IceStressCapM / slopeS, Uniforms.IceMaxM));
             // The same stress cap on the bed: ice cannot stay thick on a bed that drops steeply to a neighbour. Crests and
             // aretes keep thin ice; a trough floor drops little and is not capped.
             const float bedDropSlope = max(maxBedDrop * invDx, k_IceMinSurfaceSlope);
             targetIce = min(targetIce, Uniforms.IceStressCapM / bedDropSlope);
             // Ice fills closed basins of the filled surface. A trough the ice deepens keeps its ice surface high, so the
             // ice does not follow the bed down below the snowline and melt out into a lake.
-            targetIce = max(targetIce, min(WaterHIn[idx] - hBed, k_IceMaxM));
+            targetIce = max(targetIce, min(WaterHIn[idx] - hBed, Uniforms.IceMaxM));
         }
 
         // Half way per pass: a full snap oscillates, because the slope depends on the ice of the last pass. Then half way

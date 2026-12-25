@@ -10,6 +10,7 @@
 #include "ErosionIo.hpp"
 #include "ErosionLakes.hpp"
 #include "ErosionLedger.hpp"
+#include "ErosionPlanet.hpp"
 #include "ErosionRebound.hpp"
 #include "ErosionTimers.hpp"
 #include "ErosionTypes.hpp"
@@ -76,6 +77,7 @@ namespace
         GraphicsResource WearH;
         GraphicsResource RockRise;
         GraphicsResource CoverThickness;
+        GraphicsResource RockDepth;
         planet::erosion::MappedBuffer LavaFlux;
         GraphicsResource Lava;
         GraphicsResource SedProvenance;
@@ -912,10 +914,10 @@ namespace planet::erosion
 
         const double degToRad = std::numbers::pi / 180.0;
         // Shallow-ice deformation goes as (rho g)^3, and the thickness at a basal stress of 200 kPa as 1 / (rho g).
-        constexpr double k_EarthGravityMPerS2 = 9.81;
         constexpr double k_EarthIceDeformC = 2.2e-5;
         constexpr double k_EarthIceStressCapM = 22.2;
-        const double gravityInEarths = options.World.GravityMPerS2 / k_EarthGravityMPerS2;
+        constexpr double k_EarthIceMaxM = 2000.0;
+        const double gravityInEarths = GravityInEarths(options.World);
         const float lapseKPerM = static_cast<float>(options.World.LapseRateKPerKm / 1000.0);
 
         const UniformsHost uniforms
@@ -928,14 +930,14 @@ namespace planet::erosion
             .InvDxM = static_cast<float>(1.0 / patch.DxM),
             .CellAreaM2 = static_cast<float>(patch.DxM * patch.DxM),
             .DtYr = static_cast<float>(options.DtYr),
-            .BaseK = static_cast<float>(options.BaseK),
+            .BaseK = static_cast<float>(RiverK(options.BaseK, options.World)),
             .StreamM = static_cast<float>(options.StreamM),
             .StreamN = static_cast<float>(options.StreamN),
             .BaseDiffusivity = static_cast<float>(options.BaseDiffusivity),
             .DefaultTalusTan = static_cast<float>(std::tan(options.DefaultTalusDeg * degToRad)),
             .DefaultScreeTan = static_cast<float>(std::tan(options.DefaultScreeDeg * degToRad)),
             .TalusRelax = static_cast<float>(options.TalusRelax),
-            .DepositionG = static_cast<float>(options.DepositionG),
+            .DepositionG = static_cast<float>(RiverDepositionG(options.DepositionG, options.World)),
             .FillEpsM = static_cast<float>(options.FillEpsM),
             .SeaLevelOffsetM = static_cast<float>(options.SeaLevelOffsetM),
             .UpliftScale = static_cast<float>(layerUplift ? options.UpliftScale : 0.0),
@@ -976,8 +978,11 @@ namespace planet::erosion
             .InvLapseMPerK = static_cast<float>(1.0 / static_cast<double>(lapseKPerM)),
             .IceDeformC = static_cast<float>(k_EarthIceDeformC * gravityInEarths * gravityInEarths * gravityInEarths),
             .IceStressCapM = static_cast<float>(k_EarthIceStressCapM / gravityInEarths),
-            .Pad0 = 0.0f,
+            .IceMaxM = static_cast<float>(k_EarthIceMaxM / gravityInEarths),
             .LavaRock = LavaRockProps(options.RockContrast),
+            .GradedRock = GradedRockProps(options.RockContrast),
+            .BasementGrade = patch.BottomGrade.empty() ? 0.0f : static_cast<float>(options.BasementGrade),
+            .SoilRateMYr = static_cast<float>(0.001 * options.SoilRateMmYr),
         };
 
         if (options.PerturbM > 0.0 &&
@@ -1048,7 +1053,18 @@ namespace planet::erosion
 
         for (size_t i = 0u; i < rockStructure.size(); ++i)
         {
-            rockStructure[i] = { patch.BandNoise[i], patch.FaultM[i], patch.LayerLiftM[i], 0.0f };
+            rockStructure[i] = { patch.BandNoise[i], patch.FaultM[i], patch.LayerLiftM[i], patch.FaultFresh.empty() ? 1.0f : patch.FaultFresh[i] };
+        }
+
+        std::vector<std::array<float, 2>> rockDepth(static_cast<size_t>(cellCount), std::array<float, 2>{ 0.0f, 0.0f });
+
+        if (!patch.BottomGrade.empty())
+        {
+            // SIMD exception (c): two numbers per cell, only packed
+            for (size_t i = 0u; i < rockDepth.size(); ++i)
+            {
+                rockDepth[i] = { patch.WornKm[i], patch.BottomGrade[i] };
+            }
         }
 
         SimBuffers bufs{};
@@ -1137,6 +1153,9 @@ namespace planet::erosion
             CreateAndSupplyBufferBytes(resources, *graph, Keys::CoverThickness,
                                        std::as_bytes(std::span{ patch.CoverM }),
                                        k_GpuUav, ResourceDomain::GPUOnly, "Erosion.CoverThickness", bufs.CoverThickness) &&
+            CreateAndSupplyBufferBytes(resources, *graph, Keys::RockDepth,
+                                       std::as_bytes(std::span{ rockDepth }),
+                                       k_GpuUav, ResourceDomain::GPUOnly, "Erosion.RockDepth", bufs.RockDepth) &&
             CreateAndSupplyMappedBuffer(resources, *graph, Keys::LavaFlux,
                                         std::as_bytes(std::span{ noLava }),
                                         "Erosion.LavaFlux", bufs.LavaFlux) &&
@@ -2312,6 +2331,7 @@ namespace
             bufs.WearH,
             bufs.RockRise,
             bufs.CoverThickness,
+            bufs.RockDepth,
             bufs.LavaFlux.Handle,
             bufs.Lava,
             bufs.SedProvenance,

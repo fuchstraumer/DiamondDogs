@@ -190,11 +190,48 @@ internal float BandShare(StrataModel model, float noise, float noise_step)
 }
 
 // Old faults are crushed rock. A zone thinner than a cell is spread over it, with the same total.
-internal float FaultFactor(StrataModel model, float fault_distance_m)
+internal float FaultFactor(StrataModel model, float fault_distance_m, float fresh)
 {
     const float halfWidthM = max(k_FaultHalfWidthM, 0.75 * Uniforms.DxM);
     const float away = min(fault_distance_m / halfWidthM, 8.0);
-    return 1.0 + (model.Bands.w * (k_FaultHalfWidthM / halfWidthM) * exp(-away * away));
+    return 1.0 + (model.Bands.w * fresh * (k_FaultHalfWidthM / halfWidthM) * exp(-away * away));
+}
+
+// Slate, gneiss and granulite show where this much rock is gone (km), for a crust that warms by 25 to 30 degrees per km.
+static const float3 k_GradeDepthKm = float3(10.0, 20.0, 28.0);
+static const float k_GradeBlendKm = 1.5;
+static const uint k_FamilyShale = 4u;
+static const uint k_FamilyMetamorphic = 6u;
+
+internal float GradeAtSurface(float worn_km, float bottom_grade)
+{
+    const float3 reached = smoothstep(k_GradeDepthKm - k_GradeBlendKm, k_GradeDepthKm + k_GradeBlendKm, float3(worn_km));
+    return min(reached.x + reached.y + reached.z, bottom_grade);
+}
+
+// K changes by a share of its ratio, the other numbers by a share of their difference.
+internal float4 BlendRock(float4 from, float4 to, float share)
+{
+    float4 mixed = lerp(from, to, saturate(share));
+    mixed.x = from.x * pow(to.x / from.x, share);
+    return mixed;
+}
+
+// Mud hardens most, and granite does not change.
+internal float4 GradedRockProps(StrataLayerRecord rec, float grade)
+{
+    const float4 plain = RockRecordProps(rec);
+
+    if ((rec.Info.x != k_FamilyShale && rec.Info.x != k_FamilyMetamorphic) || grade <= 0.0)
+    {
+        return plain;
+    }
+
+    const uint first = (rec.Info.x == k_FamilyMetamorphic) ? 0u : 3u;
+    const uint below = min(uint(grade), 2u);
+    const float4 from = (below == 0u) ? plain : Uniforms.GradedRock[first + below - 1u];
+    const float4 graded = BlendRock(from, Uniforms.GradedRock[first + below], saturate(grade - float(below)));
+    return BlendRock(plain, graded, Uniforms.BasementGrade);
 }
 
 // Evaluates shared 3D stratigraphy s(p) via ddStrata and computes per-cell effective K, diffusivity,
@@ -287,12 +324,27 @@ void ErosionStrataCS(uint3 tid : SV_DispatchThreadID)
             const float bare = saturate(0.5 - (0.5 * coverLeft / footprintHalfM));
             const float bands = BandShare(model, structure.x, bandStep);
             const uint basement = min(model.Counts.y, 8u);
-            const float4 deepProps = lerp(RockRecordProps(model.Layers[basement]), RockRecordProps(model.Layers[min(basement + 1u, 8u)]), bands);
-            props = lerp(props, deepProps, bare);
+
+            // Two whole paths: one shared formula rounds differently on the GPU, and old patches must keep their bits.
+            if (Uniforms.BasementGrade > 0.0)
+            {
+                const float2 rockDepth = RockDepthIn[idx];
+                const float wornKm = rockDepth.x + (0.001 * max(WearHIn[idx] - lava.z, 0.0));
+                const float grade = GradeAtSurface(wornKm, rockDepth.y);
+                const float4 mainProps = GradedRockProps(model.Layers[basement], grade);
+                const float4 bandProps = GradedRockProps(model.Layers[min(basement + 1u, 8u)], grade);
+                props = lerp(props, lerp(mainProps, bandProps, bands), bare);
+            }
+            else
+            {
+                const float4 deepProps = lerp(RockRecordProps(model.Layers[basement]), RockRecordProps(model.Layers[min(basement + 1u, 8u)]), bands);
+                props = lerp(props, deepProps, bare);
+            }
+
             layerIdx = (bare > 0.5) ? (basement + (bands > 0.5 ? 1u : 0u)) : layerIdx;
         }
 
-        props.x *= FaultFactor(model, min(sample.FaultDistance_m, structure.y));
+        props.x *= FaultFactor(model, min(sample.FaultDistance_m, structure.y), structure.w);
         // Lava is younger than the faults and the crushed rock under it.
         const float lavaShare = saturate(lava.x / max(footprintHalfM, 1.0));
         const uint lavaKind = min(uint(lava.w), 4u);

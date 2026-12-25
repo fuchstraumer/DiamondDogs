@@ -5,6 +5,7 @@
 #include "ErosionIo.hpp"
 #include "ErosionLevel.hpp"
 #include "ErosionOptions.hpp"
+#include "ErosionPlanet.hpp"
 #include "ErosionTypes.hpp"
 #include "DeviceConfig.hpp"
 #include "HeadlessBoot.hpp"
@@ -29,7 +30,7 @@ namespace
     // Levels under the patch of --patch-dir: 0 is that patch, -1 its parent.
     [[nodiscard]] int32_t LevelUnderPatch(const RunOptions& options, int32_t level) noexcept;
     // Every level ends at the same time. The patch and its parent cover the whole run. A level under the patch covers the
-    // last (levels - level) x FineResponseTimes / BaseK years, and starts from its parent's state at that time, not from
+    // last (levels - level) x FineResponseTimes / RiverK years, and starts from its parent's state at that time, not from
     // its end state. Both levels then hold the same uplift and differ only in how finely they erode.
     [[nodiscard]] double LevelSpanYr(const RunOptions& options, int32_t level) noexcept;
     // A node's own inputs: from its folder, or upsampled from its parent.
@@ -126,7 +127,7 @@ namespace
             return static_cast<double>(options.Steps) * options.DtYr;
         }
 
-        return static_cast<double>(options.CascadeLevels - level) * options.FineResponseTimes / options.BaseK;
+        return static_cast<double>(options.CascadeLevels - level) * options.FineResponseTimes / RiverK(options.BaseK, options.World);
     }
 
     bool MakeNode(HeadlessBoot& boot,

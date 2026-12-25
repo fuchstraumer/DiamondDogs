@@ -1,4 +1,5 @@
 #include "ErosionIo.hpp"
+#include "ErosionPlanet.hpp"
 #include "ErosionTypes.hpp"
 #include "containers/DenseHashMap.hpp"
 #include "geo/Strata.hpp"
@@ -241,6 +242,19 @@ namespace planet::erosion
             return false;
         }
 
+        if (std::filesystem::exists(patch_dir / "fault_fresh.npy") && !loadOptionalField("fault_fresh.npy", 1.0f, out_patch.FaultFresh))
+        {
+            return false;
+        }
+
+        const bool hasGrade = std::filesystem::exists(patch_dir / "bottom_grade.npy");
+
+        if (hasGrade && (!loadOptionalField("bottom_grade.npy", 0.0f, out_patch.BottomGrade) ||
+                         !loadOptionalField("exhumation_km.npy", 0.0f, out_patch.WornKm)))
+        {
+            return false;
+        }
+
         out_patch.CoarseRefH.resize(cellCount, 0.0f);
 
         const math::FloatVector8 half = math::FloatVector8::Replicate(0.5f);
@@ -312,6 +326,12 @@ namespace planet::erosion
             {
                 layer.Rock[1] = static_cast<float>(ContrastedStrength(static_cast<double>(layer.Rock[1]), options.RockContrast));
                 layer.Beds[1] *= static_cast<float>(options.RockContrast);
+
+                if (options.CliffAngles > 0.0)
+                {
+                    const geo::RockFamily family = static_cast<geo::RockFamily>(layer.Info[0]);
+                    layer.Rock[2] = static_cast<float>(CliffAngleDeg(family, static_cast<double>(layer.Rock[2]), options.CliffAngles));
+                }
             }
         }
     }
@@ -377,6 +397,7 @@ namespace planet::erosion
             "  \"mfd_p\": {:.4f},\n"
             "  \"perturb_m\": {:.4f},\n"
             "  \"base_k\": {:.6e},\n"
+            "  \"river_k\": {:.6e},\n"
             "  \"stream_m\": {:.4f},\n"
             "  \"stream_n\": {:.4f},\n"
             "  \"diffusivity\": {:.6e},\n"
@@ -385,6 +406,7 @@ namespace planet::erosion
             "  \"talus_relax\": {:.4f},\n"
             "  \"talus_passes\": {},\n"
             "  \"deposition_g\": {:.4f},\n"
+            "  \"river_deposition_g\": {:.4f},\n"
             "  \"sediment_k_factor\": {:.4f},\n"
             "  \"fill_eps_m\": {:.6e},\n"
             "  \"sea_level_offset_m\": {:.4f},\n"
@@ -399,6 +421,9 @@ namespace planet::erosion
             "  \"lake_min_depth_m\": {},\n"
             "  \"lake_mud\": {},\n"
             "  \"rock_contrast\": {},\n"
+            "  \"basement_grade\": {},\n"
+            "  \"soil_rate_mm_yr\": {},\n"
+            "  \"cliff_angles\": {},\n"
             "  \"volcano_strength\": {},\n"
             "  \"level_bend\": {},\n"
             "  \"start_relief_m\": {},\n"
@@ -448,6 +473,7 @@ namespace planet::erosion
             options.MfdExponent,
             options.PerturbM,
             options.BaseK,
+            RiverK(options.BaseK, options.World),
             options.StreamM,
             options.StreamN,
             options.BaseDiffusivity,
@@ -456,6 +482,7 @@ namespace planet::erosion
             options.TalusRelax,
             options.TalusPasses,
             options.DepositionG,
+            RiverDepositionG(options.DepositionG, options.World),
             options.SedimentKFactor,
             options.FillEpsM,
             options.SeaLevelOffsetM,
@@ -470,6 +497,9 @@ namespace planet::erosion
             options.LakeMinDepthM,
             options.LakeMud,
             options.RockContrast,
+            options.BasementGrade,
+            options.SoilRateMmYr,
+            options.CliffAngles,
             options.VolcanoStrength,
             options.LevelBend,
             options.StartReliefM,
@@ -545,6 +575,7 @@ namespace planet::erosion
         dEff.reserve(approxLand);
         precipVals.reserve(approxLand);
 
+        const double riverK = RiverK(options.BaseK, options.World);
         double sumUPre = 0.0;
         double sumUEff = 0.0;
         double sumUPreSq = 0.0;
@@ -608,7 +639,7 @@ namespace planet::erosion
                     }
                 }
 
-                const double kVal = std::max(options.BaseK * static_cast<double>(k_mult_eff[i]) * kLayer, 1.0e-12);
+                const double kVal = std::max(riverK * static_cast<double>(k_mult_eff[i]) * kLayer, 1.0e-12);
                 const double dVal = std::max(options.BaseDiffusivity * dLayer, 0.0);
                 kEff.push_back(kVal);
                 dEff.push_back(dVal);
@@ -672,13 +703,13 @@ namespace planet::erosion
 
         std::vector<std::string> warnings;
 
-        if (options.BaseK > 0.0 && landCells > 0)
+        if (riverK > 0.0 && landCells > 0)
         {
-            const double kRelGeo = kGeoMean / options.BaseK;
+            const double kRelGeo = kGeoMean / riverK;
 
             if (kRelGeo < 0.30 || kRelGeo > 3.0)
             {
-                warnings.push_back(std::format("K_eff geo-mean {:.3g} is {:.2f}x BaseK (outside [0.3, 3.0])", kGeoMean, kRelGeo));
+                warnings.push_back(std::format("K_eff geo-mean {:.3g} is {:.2f}x the river K (outside [0.3, 3.0])", kGeoMean, kRelGeo));
             }
         }
 

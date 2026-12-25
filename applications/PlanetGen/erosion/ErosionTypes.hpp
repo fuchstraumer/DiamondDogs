@@ -104,15 +104,21 @@ namespace planet::erosion
         float LapseKPerM;
 
         float InvLapseMPerK;
-        // how easily ice deforms, and the thickness on a slope of 1 at its largest stress: both follow from gravity
+        // how easily ice deforms, and the thickness on a slope of 1 at its largest stress, and the most ice of all: all follow
+        // from gravity
         float IceDeformC;
         float IceStressCapM;
-        float Pad0;
+        float IceMaxM;
 
         std::array<std::array<float, 4>, k_LavaKindCount> LavaRock;
+        std::array<std::array<float, 4>, k_GradedRockCount> GradedRock;
+        float BasementGrade;
+        float SoilRateMYr;
+        float Pad1;
+        float Pad2;
     };
 
-    static_assert(sizeof(UniformsHost) == 304u);
+    static_assert(sizeof(UniformsHost) == 416u);
 
     // Exact std140 layout matching ErosionAmpUniforms in Erosion/Bindings.slang.
     struct AmpUniformsHost
@@ -222,6 +228,12 @@ namespace planet::erosion
         double RockContrast;
         // The extra softness of rock at a fault: 1 = default, 0 = off.
         double FaultSoftness;
+        // How much deep basement hardens: 0.5 = default, 1 = our rock table, 0 = off (README, "Basement rock by depth").
+        double BasementGrade;
+        // The fastest that bare rock turns into soil, mm/yr, and creep moves only soil. 0 = creep moves rock like soil (README, "Only soil creeps").
+        double SoilRateMmYr;
+        // How steep hard rock may stand: 0 = the angles of the patch, 1 = our research table (README, "Only soil creeps").
+        double CliffAngles;
         // Scales the volume of every eruption: 1 = our choice, 0 = no volcanoes (README, "Volcanoes").
         double VolcanoStrength;
         // Fine levels: the border cells follow the coarse level's ground. false = debug, the border never moves.
@@ -352,6 +364,12 @@ namespace planet::erosion
         // band noise, metres to an old fault, lift of the cover's layers in metres (patch README, "Fields along the folds")
         std::vector<float> BandNoise;
         std::vector<float> FaultM;
+        // the share of the softness of old faults that is left; empty = all of it
+        std::vector<float> FaultFresh;
+        // Rock that the planet wore off (km), and the metamorphic grade at the bottom of the crust. Both empty = the basement has one
+        // strength at every depth.
+        std::vector<float> WornKm;
+        std::vector<float> BottomGrade;
         std::vector<float> LayerLiftM;
     };
 
@@ -473,6 +491,7 @@ namespace planet::erosion
         constexpr loom::ResourceKey<loom::Buffer> WearH{ "Erosion.WearH" };
         constexpr loom::ResourceKey<loom::Buffer> RockRise{ "Erosion.RockRise" };
         constexpr loom::ResourceKey<loom::Buffer> CoverThickness{ "Erosion.CoverThickness" };
+        constexpr loom::ResourceKey<loom::Buffer> RockDepth{ "Erosion.RockDepth" };
         constexpr loom::ResourceKey<loom::Buffer> LavaFlux{ "Erosion.LavaFlux" };
         constexpr loom::ResourceKey<loom::Buffer> Lava{ "Erosion.Lava" };
         constexpr loom::ResourceKey<loom::Buffer> SedProvenance{ "Erosion.SedProvenance" };

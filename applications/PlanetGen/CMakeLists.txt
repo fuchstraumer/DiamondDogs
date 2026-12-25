@@ -84,10 +84,14 @@ add_library(planet_erosion_host STATIC
     "erosion/ErosionInheritedLakes.hpp"
     "erosion/ErosionLakes.cpp"
     "erosion/ErosionLakes.hpp"
+    "erosion/ErosionPlanet.cpp"
+    "erosion/ErosionPlanet.hpp"
     "erosion/ErosionRebound.cpp"
     "erosion/ErosionRebound.hpp"
     "erosion/ErosionTimers.cpp"
     "erosion/ErosionTimers.hpp"
+    "erosion/ErosionRocks.cpp"
+    "erosion/ErosionRocks.hpp"
     "erosion/ErosionVolcanoes.cpp"
     "erosion/ErosionVolcanoes.hpp")
 target_include_directories(planet_erosion_host PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/erosion")
