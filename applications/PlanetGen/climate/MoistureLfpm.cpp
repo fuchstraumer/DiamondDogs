@@ -1,7 +1,7 @@
 #include "MoistureLfpm.hpp"
 #include "ClimateMath.hpp"
 #include "ClimateTypes.hpp"
-#include "PlanetConstants.hpp"
+#include "ClimateConstants.hpp"
 #include "SeasonalEbm.hpp"
 #include "SphereSolver.hpp"
 #include "math/MathDouble.hpp"
@@ -95,7 +95,7 @@ namespace
 
     MoistureParams BuildMoistureParams(const SphereMeshFV& mesh,
                                        const GenotypeParams& params,
-                                       const PlanetConstants& pc) noexcept;
+                                       const ClimateConstants& pc) noexcept;
     StormGeometry BuildStormGeometry(const SphereMeshFV& mesh,
                                      const ClimateMask& mask,
                                      const GenotypeParams& params);
@@ -164,7 +164,7 @@ ClimateResult<MoistureState> SolveMoistureLfpm(const SphereMeshFV& mesh,
         return std::unexpected(ClimateError::InvalidDimensions);
     }
 
-    const PlanetConstants pc = MakePlanetConstants(params);
+    const ClimateConstants pc = MakeClimateConstants(params);
     const MoistureParams mp = BuildMoistureParams(mesh, params, pc);
     const StormGeometry stormGeom = BuildStormGeometry(mesh, mask, params);
 
@@ -318,7 +318,7 @@ namespace
 {
     MoistureParams BuildMoistureParams(const SphereMeshFV& mesh,
                                        const GenotypeParams& params,
-                                       const PlanetConstants& pc) noexcept
+                                       const ClimateConstants& pc) noexcept
     {
         const double lC = std::max(params.CondensationLengthKm, 1.0) * 1000.0;
         const double lF = std::max(params.FalloutLengthKm, 1.0) * 1000.0;

@@ -7,7 +7,7 @@
 #include "Iteration.hpp"
 #include "LoomKeys.hpp"
 #include "PassBuilders.hpp"
-#include "PlanetConstants.hpp"
+#include "ClimateConstants.hpp"
 #include "SequenceBuilder.hpp"
 #include <algorithm>
 #include <cmath>
@@ -41,7 +41,7 @@ LfpmGpuUniforms MakeLfpmGpuUniforms(const SphereMeshFV& mesh,
                                     int32_t month_index,
                                     int32_t partial_count) noexcept
 {
-    const PlanetConstants pc = MakePlanetConstants(params);
+    const ClimateConstants pc = MakeClimateConstants(params);
     const double lC = std::max(params.CondensationLengthKm, 1.0) * 1000.0;
     const double lF = std::max(params.FalloutLengthKm, 1.0) * 1000.0;
     const double reachKm = params.ContinentalityLengthKm * std::max(params.RainReachScale, 0.01);

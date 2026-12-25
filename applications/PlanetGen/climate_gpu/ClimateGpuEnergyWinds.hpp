@@ -57,6 +57,7 @@ inline constexpr loom::ResourceKey<loom::Buffer> EwRingW2ImKey{ "Climate.Thermal
 inline constexpr loom::ResourceKey<loom::Buffer> EwTidalQKey{ "Climate.Thermal.TidalQ" };
 inline constexpr loom::ResourceKey<loom::Buffer> EwRingStartKey{ "Climate.Winds.RingStart" };
 inline constexpr loom::ResourceKey<loom::Buffer> EwRingCellsKey{ "Climate.Winds.RingCells" };
+inline constexpr loom::ResourceKey<loom::Buffer> EwRingSinLatKey{ "Climate.Winds.RingSinLat" };
 inline constexpr loom::ResourceKey<loom::Buffer> EwLonBinStartKey{ "Climate.Winds.LonBinStart" };
 inline constexpr loom::ResourceKey<loom::Buffer> EwLonBinCellsKey{ "Climate.Winds.LonBinCells" };
 inline constexpr loom::ResourceKey<loom::Buffer> EwCellLonFracLatKey{ "Climate.Winds.CellLonFracLat" };
@@ -66,6 +67,7 @@ inline constexpr loom::ResourceKey<loom::Buffer> EwStommelCoeffKey{ "Climate.Oce
 inline constexpr loom::ResourceKey<loom::Buffer> EwT0Key{ "Climate.Thermal.T0" };
 inline constexpr loom::ResourceKey<loom::Buffer> EwWindStressKey{ "Climate.Ocean.WindStress" };
 inline constexpr loom::ResourceKey<loom::Buffer> EwAnnualWindKey{ "Climate.Winds.AnnualWind" };
+inline constexpr loom::ResourceKey<loom::Buffer> EwAnnualSurfaceTauKey{ "Climate.Winds.AnnualSurfaceTau" };
 inline constexpr loom::ResourceKey<loom::Buffer> EwWindScalarsKey{ "Climate.Winds.Scalars" };
 inline constexpr loom::ResourceKey<loom::Buffer> EwItczMonthlyKey{ "Climate.Winds.ItczMonthly" };
 inline constexpr loom::ResourceKey<loom::Buffer> SeaIceFracKey{ "Climate.Thermal.SeaIceFrac" };
@@ -92,7 +94,6 @@ inline constexpr loom::PassGroupKey ClimateEbmStoreT1Group{ "Climate.Thermal.Gro
 inline constexpr loom::PassGroupKey ClimateEbmStoreT2Group{ "Climate.Thermal.Group.EbmStoreT2" };
 inline constexpr loom::PassGroupKey ClimateMonthlyTempGroup{ "Climate.Thermal.Group.MonthlyTemp" };
 inline constexpr loom::PassGroupKey ClimateAlbedoUpdateGroup{ "Climate.Thermal.Group.AlbedoUpdate" };
-inline constexpr loom::PassGroupKey ClimateWindsZonalWeightGroup{ "Climate.Winds.Group.ZonalWeight" };
 inline constexpr loom::PassGroupKey ClimateWindsMonthGroup{ "Climate.Winds.Group.Month" };
 
 // Exact std140 layout matching ClimateEnergyWindsUniforms in ClimateOceanEbm.slang.
@@ -147,6 +148,16 @@ struct ClimateEnergyWindsUniforms
     float LapseRateKPerKm;
     float ReferenceTempK;
     float ThermalLowPaPerK;
+
+    float ObliquityDeg;
+    float ScaleHeightM;
+    float DryLapseRateKPerKm;
+    float EadyThermalWindCoeff;
+
+    float GasConstantRd;
+    float PadWind0;
+    float PadWind1;
+    float PadWind2;
 };
 
 struct ClimateEnergyWindsRingWeights
@@ -186,6 +197,7 @@ struct ClimateEnergyWindsStaticInputs
     std::vector<float> LapGeom47;
     std::vector<uint32_t> RingStart;
     std::vector<uint32_t> RingCells;
+    std::vector<float> RingSinLat;
     std::vector<uint32_t> LonBinStart;
     std::vector<uint32_t> LonBinCells;
     std::vector<float> CellLonFracLat;

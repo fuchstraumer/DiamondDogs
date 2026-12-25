@@ -1,7 +1,7 @@
 #include "TileDownscale.hpp"
 #include "ClimateMath.hpp"
 #include "PatchTransforms.hpp"
-#include "PlanetConstants.hpp"
+#include "ClimateConstants.hpp"
 #include "geo/Healpix.hpp"
 #include "math/MathDouble.hpp"
 #include "math/MathWide.hpp"
@@ -311,7 +311,7 @@ ClimateResult<TileClimateOutput> DownscaleTileClimate(const SphereMeshFV& coarse
     const double lDM = std::max(tile_input.DispersionLengthKm, 0.0) * 1000.0;
     const double beta0 = (1.0 - lCM / lLM) * (lLM / lFM - 1.0);
 
-    const PlanetConstants pc = MakePlanetConstants(params);
+    const ClimateConstants pc = MakeClimateConstants(params);
     const TileTangentAxes axes = BuildTileTangentAxes(tile_input, padW, padH);
 
     TileClimateOutput out{};

@@ -94,6 +94,7 @@ struct GenotypeParams
     double SubstellarLonDeg{ 0.0 };
     double SubstellarLatDeg{ 0.0 };
     bool IceStartCold{ false };
+    double SeaIceFreezeC{ -1.8 };
     double OceanMixedLayerM{ 75.0 };
     double LandHeatCapJPerM2K{ 1.06e7 };
     double ShallowLakeM{ 15.0 };
@@ -225,6 +226,7 @@ struct WindState
 {
     int32_t MonthCount{ 12 };
     double HadleyWidthDeg{ 30.0 };
+    double HadleyAscentLatDeg{ 0.0 };
     int32_t BandCount{ 3 };
     std::vector<float> ItczLatDeg;
     std::vector<float> PressurePa;
@@ -232,6 +234,8 @@ struct WindState
     std::vector<float> WindNorth;
     std::vector<float> AnnualWindEast;
     std::vector<float> AnnualWindNorth;
+    std::vector<float> AnnualSurfaceTauEast;
+    std::vector<float> AnnualSurfaceTauNorth;
 };
 
 // The part of the surface wind that carries heat, see ComputeHeatWind.

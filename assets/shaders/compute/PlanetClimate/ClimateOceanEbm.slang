@@ -58,6 +58,16 @@ struct ClimateEnergyWindsUniforms
     float LapseRateKPerKm;
     float ReferenceTempK;
     float ThermalLowPaPerK;
+
+    float ObliquityDeg;
+    float ScaleHeightM;
+    float DryLapseRateKPerKm;
+    float EadyThermalWindCoeff;
+
+    float GasConstantRd;
+    float PadWind0;
+    float PadWind1;
+    float PadWind2;
 };
 
 internal static const uint k_EwFlagPinFirstCell = 1u;
@@ -70,8 +80,15 @@ internal static const uint k_EwMonths = 12u;
 internal static const uint k_EwLonBins = 72u;
 internal static const float k_EwPi = 3.14159265358979323846f;
 internal static const float k_EwTwoPi = 6.28318530717958647692f;
+internal static const float k_EwHalfPi = 1.57079632679489661923f;
 internal static const float k_EwRadToDeg = 57.2957795130823208768f;
+internal static const float k_EwDegToRad = 0.01745329251994329577f;
+internal static const float k_EwSqrt2 = 1.41421356237309504880f;
+internal static const float k_EwStefanBoltzmann = 5.670374419e-8f;
+internal static const float k_EwTropopauseScaleFactor = 1.6f;
+internal static const float k_EwNominalTauLw = 1.0f;
 internal static const float k_EwDragCoeff = 1.0e-3f;
+internal static const float k_EwDragLand = 4.0e-3f;
 internal static const float k_EwRhoOcean = 1025.0f;
 internal static const float k_EwRhoWater = 1025.0f;
 internal static const float k_EwCpWater = 3990.0f;
@@ -88,12 +105,11 @@ internal static const float k_EwMaxUpwellCoolWM2 = 150.0f;
 internal static const float k_EwAlbedoOcean = 0.257f;
 internal static const float k_EwLandFreezeC = 0.0f;
 internal static const float k_EwSeaIceFreezeC = -1.8f;
-internal static const float k_EwZonalAmpPa = 1000.0f;
 internal static const float k_EwEpsOcean = 1.0f / (0.5f * 86400.0f);
 internal static const float k_EwEpsLand = 1.0f / (0.25f * 86400.0f);
 internal static const float k_EwMaxWindSpeedMS = 35.0f;
+internal static const float k_EwMaxAnomSpeedMS = 18.0f;
 internal static const float k_EwMseSoftScale = 1000.0f;
-internal static const float k_EwHighObliqGlobalThermalWeight = 0.75f;
 internal static const float k_EwRv = 461.5f;
 internal static const float k_EwKelvinOffset = 273.15f;
 
@@ -122,6 +138,7 @@ StructuredBuffer<float> EwRingW2ImIn;           // [ring * 12 + m]
 StructuredBuffer<float> EwTidalQIn;             // [cell]
 StructuredBuffer<uint> EwRingStartIn;           // [ring + 1]
 StructuredBuffer<uint> EwRingCellsIn;           // [cell]
+StructuredBuffer<float> EwRingSinLatIn;         // [ring]
 StructuredBuffer<uint> EwLonBinStartIn;         // [73]
 StructuredBuffer<uint> EwLonBinCellsIn;         // [cell]
 StructuredBuffer<float2> EwCellLonFracLatIn;    // (binFrac, latDeg)
@@ -224,8 +241,26 @@ RWStructuredBuffer<float> EwRawItczOut;
 StructuredBuffer<float> EwSmoothItczIn;
 [ls_resource_tags("Access:WriteOnly SameAs:EwSmoothItcz")]
 RWStructuredBuffer<float> EwSmoothItczOut;
+[ls_resource_tags("SameAs:EwRingZonalTauV")]
+StructuredBuffer<float2> EwRingZonalTauVIn;
+[ls_resource_tags("Access:WriteOnly SameAs:EwRingZonalTauV")]
+RWStructuredBuffer<float2> EwRingZonalTauVOut;
+[ls_resource_tags("SameAs:EwRingRawTauMean")]
+StructuredBuffer<float> EwRingRawTauMeanIn;
+[ls_resource_tags("Access:WriteOnly SameAs:EwRingRawTauMean")]
+RWStructuredBuffer<float> EwRingRawTauMeanOut;
+[ls_resource_tags("SameAs:EwAnnualZonalWind")]
+StructuredBuffer<float4> EwAnnualZonalWindIn;   // (ringMeanE, ringMeanN, oceanEqMeanE, oceanEqMeanN)
+[ls_resource_tags("Access:WriteOnly SameAs:EwAnnualZonalWind")]
+RWStructuredBuffer<float4> EwAnnualZonalWindOut;
+[ls_resource_tags("SameAs:EwRawStress")]
+StructuredBuffer<float2> EwRawStressIn;
+[ls_resource_tags("Access:WriteOnly SameAs:EwRawStress")]
+RWStructuredBuffer<float2> EwRawStressOut;
+[ls_resource_tags("SameAs:EwAnnualSurfaceTau")]
+RWStructuredBuffer<float2> EwAnnualSurfaceTauRW;
 [ls_resource_tags("SameAs:EwWindScalars")]
-StructuredBuffer<float4> EwWindScalarsIn;       // (zonalWeight, globalMeanT, meanIceFrac, pad)
+StructuredBuffer<float4> EwWindScalarsIn;       // (hadleyEffDeg, globalMeanT, meanIceFrac, maxTempC/torqueDelta)
 [ls_resource_tags("SameAs:EwWindScalars")]
 RWStructuredBuffer<float4> EwWindScalarsRW;
 [ls_resource_tags("SameAs:EwStommelCombine")]
@@ -337,16 +372,6 @@ internal float3 EwComputeEdgeOutwardUnit(uint cell, uint neighbor)
     return float3(east / len, north / len, len * EwUniforms.RadiusM);
 }
 
-internal float EwZonalPressureTemplate(float rel_lat_deg, float hadley_deg, uint band_count)
-{
-    const float halfWaveDeg = max(hadley_deg, 10.0f);
-    const float phase = k_EwPi * (rel_lat_deg / halfWaveDeg);
-    const float envelopeScaleDeg = max(halfWaveDeg * float(band_count), 30.0f);
-    const float envelopeArg = rel_lat_deg / envelopeScaleDeg;
-    const float envelope = exp(-0.08f * envelopeArg * envelopeArg);
-    return -k_EwZonalAmpPa * cos(phase) * envelope;
-}
-
 internal float EwInterpolateItczDeg(float bin_frac)
 {
     const float binFloor = floor(bin_frac);
@@ -414,17 +439,6 @@ void EwInitStateCS(uint3 tid : SV_DispatchThreadID)
     EwT0Out[i] = 15.0f;
     EwT1Out[i] = float2(0.0f, 0.0f);
     EwT2Out[i] = float2(0.0f, 0.0f);
-
-    float pZonal = 0.0f;
-
-    if ((EwUniforms.Flags & k_EwFlagTidalLock) == 0u)
-    {
-        pZonal = EwZonalPressureTemplate(EwCellLonFracLatIn[i].y,
-                                         EwUniforms.HadleyWidthDeg,
-                                         EwUniforms.BandCount);
-    }
-
-    EwPressureOut[i] = pZonal;
 }
 
 // =============================================================================
@@ -959,15 +973,20 @@ void EbmUpwellApplyCS(uint3 tid : SV_DispatchThreadID)
     }
 }
 
-// The part of the surface wind that blows along the pressure contours (ComputeHeatWind on the CPU). The rest of
-// the wind returns aloft, so it must not carry heat here.
+// Preserves divergence-free ring-mean zonal wind (u_ring_mean, 0) and applies geostrophic projection only
+// to the non-zonal pressure-gradient anomaly (matches ComputeHeatWind on CPU).
 internal float2 EwHeatWind(uint i)
 {
     const float2 wind = EwAnnualWindIn[i];
+    const float4 ringStats = EwAnnualZonalWindIn[EwCellRingIdxIn[i]];
+    const bool isOcean = EwIsConnectedOcean(EwCellMaskFlagsIn[i]);
+    const float invDragW = isOcean ? 1.0f : sqrt(k_EwDragCoeff / k_EwDragLand);
+    const float2 anom = wind - ringStats.zw * invDragW;
     const float coriolis = 2.0f * EwUniforms.RotationRateRadS * EwCellDirSinLatIn[i].w;
-    const float friction = EwIsConnectedOcean(EwCellMaskFlagsIn[i]) ? k_EwEpsOcean : k_EwEpsLand;
+    const float friction = isOcean ? k_EwEpsOcean : k_EwEpsLand;
     const float scale = coriolis / (friction * friction + coriolis * coriolis);
-    return scale * float2(coriolis * wind.x + friction * wind.y, coriolis * wind.y - friction * wind.x);
+    return float2(ringStats.x, 0.0f)
+        + scale * float2(coriolis * anom.x + friction * anom.y, coriolis * anom.y - friction * anom.x);
 }
 
 internal void EwBuildEbmRow(uint i,

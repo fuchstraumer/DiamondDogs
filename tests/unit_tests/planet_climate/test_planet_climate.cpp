@@ -14,10 +14,12 @@
 #include "MoistureLfpm.hpp"
 #include "OceanCirculation.hpp"
 #include "ParamsBox.hpp"
-#include "PlanetConstants.hpp"
+#include "ClimateConstants.hpp"
+#include "DescriptorFile.hpp"
 #include "../descriptor/PlanetDescriptor.hpp"
 #include "RecipeTable.hpp"
 #include "SeasonalEbm.hpp"
+#include "SourcePaths.hpp"
 #include "SphereMeshFV.hpp"
 #include "SphereSolver.hpp"
 #include "TileDownscale.hpp"
@@ -1812,18 +1814,18 @@ TEST(PlanetClimateM2, ZeroObliquityConverges)
     EXPECT_TRUE(std::isfinite(res->TempMeanC[0]));
 }
 
-TEST(PlanetClimatePhase0, PlanetConstantsDualAdapterAndNonDimNumbers)
+TEST(PlanetClimatePhase0, ClimateConstantsDualAdapterAndNonDimNumbers)
 {
+    using planet::climate::ClimateConstants;
     using planet::climate::FidelityTier;
     using planet::climate::InterpolateShieldsClearSkyAlbedos;
-    using planet::climate::MakePlanetConstants;
-    using planet::climate::PlanetConstants;
+    using planet::climate::MakeClimateConstants;
     using planet::climate::ShieldsClearSkyAlbedos;
     using planet::climate::SpinMode;
 
     planet::PlanetDescriptor earthDesc{};
-    const PlanetConstants fromDesc = MakePlanetConstants(earthDesc);
-    const PlanetConstants fromLegacy = MakePlanetConstants(GenotypeParams{});
+    const ClimateConstants fromDesc = MakeClimateConstants(earthDesc);
+    const ClimateConstants fromLegacy = MakeClimateConstants(GenotypeParams{});
 
     EXPECT_NEAR(fromDesc.GravityMS2, 9.82025, 1e-3);
     EXPECT_NEAR(fromDesc.GravityMS2, fromLegacy.GravityMS2, 1e-9);
@@ -1848,10 +1850,10 @@ TEST(PlanetClimatePhase0, PlanetConstantsDualAdapterAndNonDimNumbers)
     EXPECT_GT(fromDesc.NonDim.RadToOrbRatio, 0.0);
 
     planet::PlanetDescriptor slowThick = earthDesc;
-    slowThick.Orbit.RotationHours = 240.0;
-    slowThick.Water.SurfacePressurePa = 5.0 * 101325.0;
-    slowThick.Body.MassEarths = 2.0;
-    const PlanetConstants pcSlow = MakePlanetConstants(slowThick);
+    slowThick.Orbit.Rotation = planet::Duration{ 240.0, planet::DurationUnit::Hour };
+    slowThick.Water.SurfacePressure = planet::Pressure{ 5.0 * 101325.0, planet::PressureUnit::Pascal };
+    slowThick.Body.Mass = planet::Mass{ 2.0, planet::MassUnit::EarthMass };
+    const ClimateConstants pcSlow = MakeClimateConstants(slowThick);
     EXPECT_NEAR(pcSlow.GravityMS2, 2.0 * fromDesc.GravityMS2, 1e-3);
     EXPECT_GT(pcSlow.NonDim.WtgLambda, fromDesc.NonDim.WtgLambda * 5.0);
     EXPECT_GT(pcSlow.NonDim.RadToOrbRatio, fromDesc.NonDim.RadToOrbRatio * 2.0);
@@ -1866,6 +1868,46 @@ TEST(PlanetClimatePhase0, PlanetConstantsDualAdapterAndNonDimNumbers)
     EXPECT_LT(mStar.Snow, gStar.Snow);
     EXPECT_LT(gStar.Snow, fStar.Snow);
     EXPECT_LT(mStar.BlueIce, gStar.BlueIce);
+}
+
+TEST(PlanetClimatePhase0, DescriptorFilesPopulateClimateConstantsAndGenotypeParams)
+{
+    using planet::climate::ApplyDescriptorToGenotypeParams;
+    using planet::climate::ClimateConstants;
+    using planet::climate::MakeClimateConstants;
+
+    const std::filesystem::path earthPath =
+        DiamondDogs::GetSourceRelativePath("applications/PlanetGen/descriptor/worlds/earth.json");
+    const std::filesystem::path ourPlanetPath =
+        DiamondDogs::GetSourceRelativePath("applications/PlanetGen/descriptor/worlds/our_planet.json");
+
+    const planet::DescriptorResult earthRes = planet::LoadPlanetDescriptor(earthPath);
+    ASSERT_TRUE(earthRes.Succeeded());
+
+    const planet::DescriptorResult ourPlanetRes = planet::LoadPlanetDescriptor(ourPlanetPath);
+    ASSERT_TRUE(ourPlanetRes.Succeeded());
+
+    const ClimateConstants earthConst = MakeClimateConstants(earthRes.Descriptor);
+    EXPECT_DOUBLE_EQ(earthConst.CO2Bar, 4.0e-4);
+    EXPECT_DOUBLE_EQ(earthConst.PlantRecycling, 0.65);
+
+    const ClimateConstants ourPlanetConst = MakeClimateConstants(ourPlanetRes.Descriptor);
+    EXPECT_DOUBLE_EQ(ourPlanetConst.ObliquityDeg, 35.0);
+    EXPECT_DOUBLE_EQ(ourPlanetConst.PlantRecycling, 0.85);
+
+    GenotypeParams ourPlanetParams{};
+    ApplyDescriptorToGenotypeParams(ourPlanetRes.Descriptor, ourPlanetParams);
+    EXPECT_DOUBLE_EQ(ourPlanetParams.ObliquityDeg, 35.0);
+    EXPECT_DOUBLE_EQ(ourPlanetParams.RainReachScale, 10.0);
+    EXPECT_DOUBLE_EQ(ourPlanetParams.LandRecyclingMax, 0.85);
+    EXPECT_DOUBLE_EQ(ourPlanetParams.CO2Bar, 4.0e-4);
+
+    // Temperature-aware air density must decrease when sunlight increases.
+    planet::PlanetDescriptor warmDesc = earthRes.Descriptor;
+    warmDesc.Light.Sunlight = planet::HeatFlux{ 2720.0, planet::HeatFluxUnit::WattPerSquareMeter };
+    const ClimateConstants warmConst = MakeClimateConstants(warmDesc);
+    EXPECT_GT(warmConst.ReferenceTempK, earthConst.ReferenceTempK);
+    EXPECT_LT(warmConst.RhoAirKgM3, earthConst.RhoAirKgM3);
 }
 
 TEST(PlanetClimatePhase0, SpinModeLockedToPlanetAndYearDays)
@@ -1961,4 +2003,250 @@ TEST(PlanetClimatePhase0, PressureAndMolarMassFixHumidityAndLedger)
     EXPECT_LT(std::abs(res->Base.Ledger.HeatImbalanceWM2), 2.0);
     EXPECT_LT(res->Base.Ledger.WaterBalanceRelErr, 0.01);
     EXPECT_GT(res->Base.Ledger.NonDim.ShallowWaterG, 0.0);
+}
+
+TEST(PlanetClimatePhase1, NetTorqueZeroAcrossObliquitiesAndSpins)
+{
+    using planet::climate::BuildAquaplanetMask;
+    using planet::climate::BuildTwoIslandMask;
+    using planet::climate::ClimateMask;
+    using planet::climate::ClimateStateM2;
+    using planet::climate::SolveGlobalClimateM2;
+    using planet::climate::SpinMode;
+
+    const ClimateResult<SphereMeshFV> meshRes = BuildSphereMeshFV(4u, 6371.0);
+    ASSERT_TRUE(meshRes.has_value());
+    const SphereMeshFV& mesh = *meshRes;
+    const ClimateMask aqua = BuildAquaplanetMask(mesh);
+    const ClimateMask twoIsl = BuildTwoIslandMask(mesh);
+    SolverParams sp{};
+    sp.RelativeTolerance = 1e-5;
+    sp.MaxIterations = 100;
+
+    // Obliquity sweep 0..90 deg on both aquaplanet and two_island.
+    for (const double obliq : { 0.0, 23.45, 45.0, 54.0, 90.0 })
+    {
+        GenotypeParams params{};
+        params.ObliquityDeg = obliq;
+
+        const ClimateResult<ClimateStateM2> stAqua = SolveGlobalClimateM2(mesh, aqua, params, sp);
+        ASSERT_TRUE(stAqua.has_value());
+        EXPECT_LT(std::abs(stAqua->Ledger.NetTorque), 1.0e-6) << "aqua obliq=" << obliq;
+
+        const ClimateResult<ClimateStateM2> stIsl = SolveGlobalClimateM2(mesh, twoIsl, params, sp);
+        ASSERT_TRUE(stIsl.has_value());
+        EXPECT_LT(std::abs(stIsl->Ledger.NetTorque), 1.0e-6) << "two_island obliq=" << obliq;
+    }
+
+    // Rotation multipliers 0.2x, 1x, 4x.
+    for (const double rotMult : { 0.2, 1.0, 4.0 })
+    {
+        GenotypeParams params{};
+        params.RotationRateRadS *= rotMult;
+
+        const ClimateResult<ClimateStateM2> st = SolveGlobalClimateM2(mesh, twoIsl, params, sp);
+        ASSERT_TRUE(st.has_value());
+        EXPECT_LT(std::abs(st->Ledger.NetTorque), 1.0e-6) << "rotMult=" << rotMult;
+    }
+
+    // Spin modes: LockedToPlanet and LockedToStar on both aquaplanet and two_island.
+    for (const SpinMode spin : { SpinMode::LockedToPlanet, SpinMode::LockedToStar })
+    {
+        GenotypeParams params{};
+        params.Spin = spin;
+        params.TidalLock = (spin == SpinMode::LockedToStar);
+
+        const ClimateResult<ClimateStateM2> stAqua = SolveGlobalClimateM2(mesh, aqua, params, sp);
+        ASSERT_TRUE(stAqua.has_value());
+        EXPECT_LT(std::abs(stAqua->Ledger.NetTorque), 1.0e-6) << "aqua spin=" << planet::climate::ToString(spin);
+
+        const ClimateResult<ClimateStateM2> stIsl = SolveGlobalClimateM2(mesh, twoIsl, params, sp);
+        ASSERT_TRUE(stIsl.has_value());
+        EXPECT_LT(std::abs(stIsl->Ledger.NetTorque), 1.0e-6) << "two_island spin=" << planet::climate::ToString(spin);
+    }
+}
+
+TEST(PlanetClimatePhase1, SmoothObliquityTransition35To55Deg)
+{
+    using planet::climate::BuildAquaplanetMask;
+    using planet::climate::ClimateMask;
+    using planet::climate::ClimateStateM2;
+    using planet::climate::SolveGlobalClimateM2;
+
+    const ClimateResult<SphereMeshFV> meshRes = BuildSphereMeshFV(4u, 6371.0);
+    ASSERT_TRUE(meshRes.has_value());
+    const SphereMeshFV& mesh = *meshRes;
+    const ClimateMask aqua = BuildAquaplanetMask(mesh);
+    SolverParams sp{};
+    sp.RelativeTolerance = 1e-5;
+    sp.MaxIterations = 100;
+
+    std::vector<float> prevAnnualEast;
+    double prevObliq = 0.0;
+
+    for (const double obliq : { 35.0, 40.0, 45.0, 50.0, 55.0 })
+    {
+        GenotypeParams params{};
+        params.ObliquityDeg = obliq;
+        const ClimateResult<ClimateStateM2> st = SolveGlobalClimateM2(mesh, aqua, params, sp);
+        ASSERT_TRUE(st.has_value());
+        EXPECT_LT(std::abs(st->Ledger.NetTorque), 1.0e-6);
+
+        if (!prevAnnualEast.empty())
+        {
+            double maxJump = 0.0;
+
+            for (size_t i = 0u; i < prevAnnualEast.size(); ++i)
+            {
+                maxJump = std::max(maxJump,
+                                   std::abs(static_cast<double>(st->Winds.AnnualWindEast[i] - prevAnnualEast[i])));
+            }
+
+            std::cout << "[Phase1 ObliqSweep] " << prevObliq << "->" << obliq
+                      << " deg maxJumpMS=" << maxJump << "\n";
+            EXPECT_LT(maxJump, 5.0) << "obliq " << prevObliq << " -> " << obliq;
+        }
+
+        prevAnnualEast = st->Winds.AnnualWindEast;
+        prevObliq = obliq;
+    }
+}
+
+TEST(PlanetClimatePhase1, V1_Aqua90SummerOnlyWesterlies)
+{
+    using planet::climate::BuildAquaplanetMask;
+    using planet::climate::ClimateMask;
+    using planet::climate::ClimateStateM2;
+    using planet::climate::SolveGlobalClimateM2;
+
+    const ClimateResult<SphereMeshFV> meshRes = BuildSphereMeshFV(5u, 6371.0);
+    ASSERT_TRUE(meshRes.has_value());
+    const SphereMeshFV& mesh = *meshRes;
+    const ClimateMask aqua = BuildAquaplanetMask(mesh);
+    SolverParams sp{};
+    sp.RelativeTolerance = 1e-5;
+    sp.MaxIterations = 120;
+
+    GenotypeParams params{};
+    params.S0 = 1366.0;
+    params.ObliquityDeg = 90.0;
+    params.OceanMixedLayerM = 50.0;
+
+    const ClimateResult<ClimateStateM2> st = SolveGlobalClimateM2(mesh, aqua, params, sp);
+    ASSERT_TRUE(st.has_value());
+    EXPECT_LT(std::abs(st->Ledger.NetTorque), 1.0e-6);
+
+    const size_t n = static_cast<size_t>(mesh.CellCount);
+    // Month 0 = December solstice (SH summer, NH winter); Month 6 = June solstice (NH summer, SH winter).
+    auto midLatMeanU = [&](size_t month, bool north_hemi) -> double
+    {
+        const size_t base = month * n;
+        double sum = 0.0;
+        int32_t cnt = 0;
+
+        for (size_t i = 0u; i < n; ++i)
+        {
+            const double sLat = static_cast<double>(mesh.SinLat[i]);
+            const bool inBand = north_hemi ? (sLat > 0.45 && sLat < 0.80) : (sLat < -0.45 && sLat > -0.80);
+
+            if (inBand)
+            {
+                sum += static_cast<double>(st->Winds.WindEast[base + i]);
+                ++cnt;
+            }
+        }
+
+        return sum / static_cast<double>(std::max(1, cnt));
+    };
+
+    const double decShSummerU = midLatMeanU(0u, false);
+    const double decNhWinterU = midLatMeanU(0u, true);
+    const double junNhSummerU = midLatMeanU(6u, true);
+    const double junShWinterU = midLatMeanU(6u, false);
+
+    // Annual-mean easterly-westerly-easterly structure.
+    double annualEqU = 0.0;
+    int32_t annualEqCnt = 0;
+    double annualMidU = 0.0;
+    int32_t annualMidCnt = 0;
+
+    for (size_t i = 0u; i < n; ++i)
+    {
+        const double absSin = std::abs(static_cast<double>(mesh.SinLat[i]));
+
+        if (absSin < 0.25)
+        {
+            annualEqU += static_cast<double>(st->Winds.AnnualWindEast[i]);
+            ++annualEqCnt;
+        }
+        else if (absSin > 0.50 && absSin < 0.82)
+        {
+            annualMidU += static_cast<double>(st->Winds.AnnualWindEast[i]);
+            ++annualMidCnt;
+        }
+    }
+
+    annualEqU /= static_cast<double>(std::max(1, annualEqCnt));
+    annualMidU /= static_cast<double>(std::max(1, annualMidCnt));
+
+    std::cout << "[V1 Aqua90] Dec(SH_sum=" << decShSummerU << ", NH_win=" << decNhWinterU
+              << ") Jun(NH_sum=" << junNhSummerU << ", SH_win=" << junShWinterU
+              << ") Annual(eq=" << annualEqU << ", mid=" << annualMidU
+              << ") NetTorque=" << st->Ledger.NetTorque << "\n";
+
+    EXPECT_GT(decShSummerU, 2.0);
+    EXPECT_GT(junNhSummerU, 2.0);
+    EXPECT_GT(decShSummerU, std::abs(decNhWinterU) * 2.0);
+    EXPECT_GT(junNhSummerU, std::abs(junShWinterU) * 2.0);
+    EXPECT_LT(annualEqU, 0.0);
+    EXPECT_GT(annualMidU, 0.5);
+}
+
+TEST(PlanetClimatePhase1, V6_HadleyScalingSigns)
+{
+    using planet::climate::ClimateConstants;
+    using planet::climate::ComputeSupercriticalHadleyDeg;
+    using planet::climate::MakeClimateConstants;
+    using planet::climate::SolveHeldHouEq17SinLat;
+
+    // 1. Held-Hou Eq. 17 scales monotonically with thermal Rossby number R_t.
+    const double ySmall = SolveHeldHouEq17SinLat(0.02);
+    const double yMed = SolveHeldHouEq17SinLat(0.10);
+    const double yLarge = SolveHeldHouEq17SinLat(0.50);
+    EXPECT_GT(ySmall, 0.1);
+    EXPECT_LT(ySmall, yMed);
+    EXPECT_LT(yMed, yLarge);
+    EXPECT_LT(yLarge, 1.0);
+
+    // 2. Supercritical Hadley extent scales monotonically with slower rotation (Omega) and larger R_t (Delta_H).
+    GenotypeParams fastParams{};
+    fastParams.RotationRateRadS *= 2.0;
+    GenotypeParams earthParams{};
+    GenotypeParams slowParams{};
+    slowParams.RotationRateRadS *= 0.25;
+
+    const ClimateConstants pcFast = MakeClimateConstants(fastParams);
+    const ClimateConstants pcEarth = MakeClimateConstants(earthParams);
+    const ClimateConstants pcSlow = MakeClimateConstants(slowParams);
+
+    const double hFast = ComputeSupercriticalHadleyDeg(pcFast, 0.17, 0.10, 0.0);
+    const double hEarth = ComputeSupercriticalHadleyDeg(pcEarth, 0.17, 0.10, 0.0);
+    const double hSlow = ComputeSupercriticalHadleyDeg(pcSlow, 0.17, 0.10, 0.0);
+    EXPECT_LT(hFast, hEarth);
+    EXPECT_LT(hEarth, hSlow);
+
+    const double hLowRt = ComputeSupercriticalHadleyDeg(pcEarth, 0.05, 0.15, 0.0);
+    const double hHighRt = ComputeSupercriticalHadleyDeg(pcEarth, 0.30, 0.15, 0.0);
+    EXPECT_LT(hLowRt, hHighRt);
+
+    // 3. Hadley extent scales monotonically with higher obliquity (larger seasonal ascent latitude).
+    const double hObliq0 = ComputeSupercriticalHadleyDeg(pcEarth, 0.17, 0.10, 0.0);
+    const double hObliq23 = ComputeSupercriticalHadleyDeg(pcEarth, 0.17, 0.10, 12.0);
+    const double hObliq54 = ComputeSupercriticalHadleyDeg(pcEarth, 0.17, 0.10, 26.0);
+    EXPECT_LT(hObliq0, hObliq23);
+    EXPECT_LT(hObliq23, hObliq54);
+
+    std::cout << "[V6 Hadley] fast=" << hFast << " earth=" << hEarth << " slow=" << hSlow
+              << " lowRt=" << hLowRt << " highRt=" << hHighRt
+              << " obliq0/23/54=" << hObliq0 << "/" << hObliq23 << "/" << hObliq54 << "\n";
 }

@@ -199,6 +199,8 @@ add_library(planet_climate STATIC
     "climate/BiCgStab.hpp"
     "climate/BiomeCohesion.cpp"
     "climate/BiomeCohesion.hpp"
+    "climate/ClimateConstants.cpp"
+    "climate/ClimateConstants.hpp"
     "climate/ClimateIo.cpp"
     "climate/ClimateIo.hpp"
     "climate/ClimateKinds.cpp"
@@ -214,8 +216,6 @@ add_library(planet_climate STATIC
     "climate/MultigridCycle.cpp"
     "climate/OceanCirculation.cpp"
     "climate/OceanCirculation.hpp"
-    "climate/PlanetConstants.cpp"
-    "climate/PlanetConstants.hpp"
     "climate/SeasonalEbm.cpp"
     "climate/SeasonalEbm.hpp"
     "climate/SphereMeshFV.cpp"
@@ -228,7 +228,7 @@ add_library(planet_climate STATIC
     "climate/TileDownscale.hpp")
 target_include_directories(planet_climate PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/climate")
-target_link_libraries(planet_climate PUBLIC foundation planet_geo planet_patch content_compiler)
+target_link_libraries(planet_climate PUBLIC foundation planet_descriptor planet_geo planet_patch content_compiler)
 target_compile_definitions(planet_climate PRIVATE "NOMINMAX")
 if(MSVC)
     target_compile_options(planet_climate PRIVATE "/arch:AVX2")

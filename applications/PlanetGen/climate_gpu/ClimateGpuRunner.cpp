@@ -6,7 +6,7 @@
 #include "GpuBicgStabRunner.hpp"
 #include "Insolation.hpp"
 #include "OceanCirculation.hpp"
-#include "PlanetConstants.hpp"
+#include "ClimateConstants.hpp"
 #include "SeasonalEbm.hpp"
 #include "math/MathWide.hpp"
 #include <algorithm>
@@ -489,6 +489,7 @@ ClimateResult<ClimateStateM3> ClimateGpuRunner::SolveGlobalClimateM3OnGpu(const 
         || !ctx.UploadFloats(ewBufs.TidalQ, tidalQ)
         || !ctx.UploadUints(ewBufs.RingStart, staticInputs.RingStart)
         || !ctx.UploadUints(ewBufs.RingCells, staticInputs.RingCells)
+        || !ctx.UploadFloats(ewBufs.RingSinLat, staticInputs.RingSinLat)
         || !ctx.UploadUints(ewBufs.LonBinStart, staticInputs.LonBinStart)
         || !ctx.UploadUints(ewBufs.LonBinCells, staticInputs.LonBinCells)
         || !ctx.UploadFloats(ewBufs.CellLonFracLat, staticInputs.CellLonFracLat))
@@ -776,12 +777,7 @@ ClimateResult<ClimateStateM3> ClimateGpuRunner::SolveGlobalClimateM3OnGpu(const 
         prevMeanIce = curMeanIce;
     }
 
-    // A7: 12 monthly ITCZ, pressure, and frictional-geostrophic winds on GPU.
-    if (!ctx.TickGroup(ClimateWindsZonalWeightGroup))
-    {
-        return std::unexpected(ClimateError::DidNotConverge);
-    }
-
+    // A7: 12 monthly ITCZ, conservative zonal momentum, and surface winds on GPU.
     for (int32_t m = 0; m < k_EwMonthCount; ++m)
     {
         ewU.MonthIndex = static_cast<uint32_t>(m);
@@ -893,9 +889,12 @@ ClimateResult<ClimateStateM3> ClimateGpuRunner::SolveGlobalClimateM3OnGpu(const 
     base.Winds.ItczLatDeg.resize(monthlySize);
     base.Winds.AnnualWindEast.resize(n);
     base.Winds.AnnualWindNorth.resize(n);
+    base.Winds.AnnualSurfaceTauEast.resize(n);
+    base.Winds.AnnualSurfaceTauNorth.resize(n);
 
     std::vector<float> upwellingMDay(n);
     std::vector<float> annualWindF2(n * 2u);
+    std::vector<float> annualSurfaceTauF2(n * 2u);
 
     if (!ctx.ReadbackFloats(ewBufs.EwT0, mBufs.AnnualReadback, base.T0C)
         || !ctx.ReadbackFloats(ewBufs.TempMeanC, mBufs.AnnualReadback, base.TempMeanC)
@@ -904,6 +903,7 @@ ClimateResult<ClimateStateM3> ClimateGpuRunner::SolveGlobalClimateM3OnGpu(const 
         || !ctx.ReadbackFloats(ewBufs.StommelPsi, mBufs.AnnualReadback, base.Ocean.Psi)
         || !ctx.ReadbackFloats(ewBufs.UpwellingMDay, mBufs.AnnualReadback, upwellingMDay)
         || !ctx.ReadbackFloats(ewBufs.EwAnnualWind, ewBufs.CellF2Readback, annualWindF2)
+        || !ctx.ReadbackFloats(ewBufs.EwAnnualSurfaceTau, ewBufs.CellF2Readback, annualSurfaceTauF2)
         || !ctx.ReadbackFloats(mBufs.MonthlyTempC, mBufs.MonthlyReadback, base.TempMonthlyC)
         || !ctx.ReadbackFloats(mBufs.MonthlyWindEast, mBufs.MonthlyReadback, base.Winds.WindEast)
         || !ctx.ReadbackFloats(mBufs.MonthlyWindNorth, mBufs.MonthlyReadback, base.Winds.WindNorth)
@@ -912,11 +912,14 @@ ClimateResult<ClimateStateM3> ClimateGpuRunner::SolveGlobalClimateM3OnGpu(const 
         return std::unexpected(ClimateError::DidNotConverge);
     }
 
-    const PlanetConstants pc = MakePlanetConstants(params);
+    const ClimateConstants pc = MakeClimateConstants(params);
     base.TempSeaLevelC = base.T0C;
     base.EffectiveDiffusivityD = ComputeMeanEffectiveDiffusivity(params, base.T0C);
     ScaleUpwellingMDayToMS(upwellingMDay, base.Ocean.UpwellingMS, base.Ocean.UpwellingMaxMDay);
     UnpackAnnualWindF2(annualWindF2, base.Winds.AnnualWindEast, base.Winds.AnnualWindNorth);
+    UnpackAnnualWindF2(annualSurfaceTauF2,
+                       base.Winds.AnnualSurfaceTauEast,
+                       base.Winds.AnnualSurfaceTauNorth);
     ComputeWindStress(mesh,
                       mask.ConnectedOcean,
                       base.Winds.AnnualWindEast,
@@ -925,7 +928,7 @@ ClimateResult<ClimateStateM3> ClimateGpuRunner::SolveGlobalClimateM3OnGpu(const 
                       base.Ocean.WindStressEast,
                       base.Ocean.WindStressNorth);
     base.Ledger.NonDim = pc.NonDim;
-    base.Ledger.NetTorque = ComputeGlobalNetTorque(mesh, base.Ocean.WindStressEast);
+    base.Ledger.NetTorque = ComputeGlobalNetTorque(mesh, base.Winds.AnnualSurfaceTauEast);
     base.Ledger.WaterBalanceRelErr = moistureRes->WaterBalanceRelErr;
 
     double psiMaxAbs = 0.0;

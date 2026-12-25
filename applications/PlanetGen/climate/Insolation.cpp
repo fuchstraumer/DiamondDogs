@@ -1,7 +1,7 @@
 #include "Insolation.hpp"
 #include "ClimateMath.hpp"
 #include "ClimateTypes.hpp"
-#include "PlanetConstants.hpp"
+#include "ClimateConstants.hpp"
 #include "math/MathDouble.hpp"
 #include <algorithm>
 #include <array>
@@ -96,7 +96,7 @@ ClimateResult<InsolationHarmonics> ComputeInsolationHarmonics(const SphereMeshFV
         return std::unexpected(ClimateError::InvalidArguments);
     }
 
-    const PlanetConstants pc = MakePlanetConstants(params);
+    const ClimateConstants pc = MakeClimateConstants(params);
     const double qMean = pc.MeanInsolationQ;
     const size_t ringCount = static_cast<size_t>(mesh.RingCount);
     const size_t sampleCount = static_cast<size_t>(samples_per_year);

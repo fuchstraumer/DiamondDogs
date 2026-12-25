@@ -9,7 +9,7 @@
 #include "LoomKeys.hpp"
 #include "OceanCirculation.hpp"
 #include "PassBuilders.hpp"
-#include "PlanetConstants.hpp"
+#include "ClimateConstants.hpp"
 #include "SeasonalEbm.hpp"
 #include "SequenceBuilder.hpp"
 #include "SphereMeshFV.hpp"
@@ -58,6 +58,10 @@ namespace
     constexpr loom::ResourceKey<loom::Buffer> EwRingMeanTKey{ "Climate.Winds.RingMeanT" };
     constexpr loom::ResourceKey<loom::Buffer> EwRawItczKey{ "Climate.Winds.RawItcz" };
     constexpr loom::ResourceKey<loom::Buffer> EwSmoothItczKey{ "Climate.Winds.SmoothItcz" };
+    constexpr loom::ResourceKey<loom::Buffer> EwRingZonalTauVKey{ "Climate.Winds.RingZonalTauV" };
+    constexpr loom::ResourceKey<loom::Buffer> EwRingRawTauMeanKey{ "Climate.Winds.RingRawTauMean" };
+    constexpr loom::ResourceKey<loom::Buffer> EwAnnualZonalWindKey{ "Climate.Winds.AnnualZonalWind" };
+    constexpr loom::ResourceKey<loom::Buffer> EwRawStressKey{ "Climate.Winds.RawStress" };
     constexpr loom::ResourceKey<loom::Buffer> EwMonthlySeaIceKey{ "Climate.Thermal.MonthlySeaIce" };
     constexpr loom::ResourceKey<loom::Buffer> EwStommelBasisKey{ "Climate.Ocean.StommelBasis" };
 
@@ -66,7 +70,8 @@ namespace
     void BindEbmCommonInputs(loom::DispatchBuilder& pass);
     void EmitInitAndInsolationGroups(loom::GraphBuilder& graph,
                                      loom::SequenceBuilder& seq,
-                                     int32_t cells);
+                                     int32_t cells,
+                                     int32_t rings);
     void EmitStommelPreSolveGroups(loom::GraphBuilder& graph,
                                    loom::SequenceBuilder& seq,
                                    int32_t cells,
@@ -89,7 +94,7 @@ namespace
                          int32_t bins);
 }
 
-static_assert(sizeof(ClimateEnergyWindsUniforms) == 160u);
+static_assert(sizeof(ClimateEnergyWindsUniforms) == 192u);
 
 bool BuildClimateRingWeights(const InsolationHarmonics& harmonics,
                              ClimateEnergyWindsRingWeights& out_weights)
@@ -253,6 +258,7 @@ void PackClimateEnergyWindsStaticInputs(const SphereMeshFV& mesh,
     }
 
     out_inputs.RingStart.assign(static_cast<size_t>(ringCount) + 1u, 0u);
+    out_inputs.RingSinLat = mesh.RingSinLat;
 
     for (size_t r = 0u; r < static_cast<size_t>(ringCount); ++r)
     {
@@ -404,7 +410,7 @@ ClimateEnergyWindsUniforms MakeClimateEnergyWindsUniforms(const SphereMeshFV& me
                                                           double friction_r,
                                                           bool pin_first_cell)
 {
-    const PlanetConstants pc = MakePlanetConstants(params);
+    const ClimateConstants pc = MakeClimateConstants(params);
     const double omega = std::max(std::abs(params.RotationRateRadS), 1.0e-12);
     const double hadleyDeg = std::min(30.0 * std::sqrt(k_EarthOmega / omega), 90.0);
     const int32_t bandCount = std::clamp(static_cast<int32_t>(std::llround(3.0 * std::sqrt(omega / k_EarthOmega))), 1, 9);
@@ -478,6 +484,14 @@ ClimateEnergyWindsUniforms MakeClimateEnergyWindsUniforms(const SphereMeshFV& me
         .LapseRateKPerKm = static_cast<float>(pc.LapseRateKPerKm),
         .ReferenceTempK = static_cast<float>(pc.ReferenceTempK),
         .ThermalLowPaPerK = static_cast<float>(thermalLowPaPerK),
+        .ObliquityDeg = static_cast<float>(pc.ObliquityDeg),
+        .ScaleHeightM = static_cast<float>(pc.ScaleHeightM),
+        .DryLapseRateKPerKm = static_cast<float>(pc.DryLapseRateKPerKm),
+        .EadyThermalWindCoeff = static_cast<float>(pc.EadyThermalWindCoeff),
+        .GasConstantRd = static_cast<float>(pc.GasConstantRd),
+        .PadWind0 = 0.0f,
+        .PadWind1 = 0.0f,
+        .PadWind2 = 0.0f,
     };
 }
 
@@ -515,6 +529,7 @@ void DeclareClimateEnergyWindsBuffers(loom::GraphBuilder& graph, const ClimateEn
     ImportBuffer(graph, EwTidalQKey, f1);
     ImportBuffer(graph, EwRingStartKey, (rings + 1) * 4);
     ImportBuffer(graph, EwRingCellsKey, f1);
+    ImportBuffer(graph, EwRingSinLatKey, rings * 4);
     ImportBuffer(graph, EwLonBinStartKey, static_cast<int64_t>(k_EwLonBinCount + 1) * 4);
     ImportBuffer(graph, EwLonBinCellsKey, f1);
     ImportBuffer(graph, EwCellLonFracLatKey, f2);
@@ -524,6 +539,7 @@ void DeclareClimateEnergyWindsBuffers(loom::GraphBuilder& graph, const ClimateEn
     ImportBuffer(graph, EwT0Key, f1);
     ImportBuffer(graph, EwWindStressKey, f2);
     ImportBuffer(graph, EwAnnualWindKey, f2);
+    ImportBuffer(graph, EwAnnualSurfaceTauKey, f2);
     ImportBuffer(graph, EwWindScalarsKey, static_cast<int64_t>(k_EwWindScalarsCount) * 4);
     ImportBuffer(graph, EwItczMonthlyKey, monthF1);
     ImportBuffer(graph, SeaIceFracKey, f1);
@@ -553,6 +569,10 @@ void DeclareClimateEnergyWindsBuffers(loom::GraphBuilder& graph, const ClimateEn
     DeclarePersistent(graph, EwRingMeanTKey, rings * 4);
     DeclarePersistent(graph, EwRawItczKey, static_cast<int64_t>(k_EwLonBinCount) * 4);
     DeclarePersistent(graph, EwSmoothItczKey, static_cast<int64_t>(k_EwLonBinCount) * 4);
+    DeclarePersistent(graph, EwRingZonalTauVKey, rings * 8);
+    DeclarePersistent(graph, EwRingRawTauMeanKey, rings * 4);
+    DeclarePersistent(graph, EwAnnualZonalWindKey, rings * 16);
+    DeclarePersistent(graph, EwRawStressKey, f2);
     DeclarePersistent(graph, EwMonthlySeaIceKey, monthF1);
     DeclarePersistent(graph, EwStommelBasisKey, basisF1);
 }
@@ -566,7 +586,7 @@ void EmitClimateEnergyWindsPreSolveGroups(loom::GraphBuilder& graph,
     const ClimateScalarLevelKeys& s0 = layout.ScalarLevels[0];
     const ClimateBlock2LevelKeys& b0 = layout.Block2Levels[0];
 
-    EmitInitAndInsolationGroups(graph, seq, cells);
+    EmitInitAndInsolationGroups(graph, seq, cells, config.RingCount);
     EmitStommelPreSolveGroups(graph, seq, cells, s0);
     EmitEbmPreSolveGroups(graph, seq, cells, s0, b0);
 }
@@ -623,41 +643,73 @@ namespace
         pass.Bind("EwCellDirSinLatIn", EwCellDirSinLatKey);
         pass.Bind("EwCellBasisEastIn", EwCellBasisEastKey);
         pass.Bind("EwCellBasisNorthIn", EwCellBasisNorthKey);
+        pass.Bind("EwCellRingIdxIn", EwCellRingIdxKey);
         pass.Bind("EwAnnualWindIn", EwAnnualWindKey);
+        pass.Bind("EwAnnualZonalWindIn", EwAnnualZonalWindKey);
         pass.BindFrameStart("EwGyreVelIn", EwGyreVelKey);
     }
 
     void EmitInitAndInsolationGroups(loom::GraphBuilder& graph,
                                      loom::SequenceBuilder& seq,
-                                     int32_t cells)
+                                     int32_t cells,
+                                     int32_t rings)
     {
         const auto buildInitState = [cells](loom::DispatchBuilder& pass)
         {
             pass.Shader("ClimateSphere", "EwInitStateCS");
             pass.Bind("EwUniforms", EwUniformsKey);
             pass.Bind("EwCellMaskFlagsIn", EwCellMaskFlagsKey);
-            pass.Bind("EwCellLonFracLatIn", EwCellLonFracLatKey);
             pass.Bind("EwAlbedoMonthlyRW", EwAlbedoMonthlyKey, loom::AccessModifier::WriteOnly);
             pass.Bind("SeaIceFracOut", SeaIceFracKey, loom::AccessModifier::WriteOnly);
             pass.Bind("EwT0Out", EwT0Key, loom::AccessModifier::WriteOnly);
             pass.Bind("EwT1Out", EwT1Key, loom::AccessModifier::WriteOnly);
             pass.Bind("EwT2Out", EwT2Key, loom::AccessModifier::WriteOnly);
-            pass.Bind("EwPressureOut", EwPressureKey, loom::AccessModifier::WriteOnly);
             pass.DispatchThreads(cells, 1, 1);
         };
 
-        const auto buildInitWinds = [cells](loom::DispatchBuilder& pass)
+        const auto buildInitRingTemp = [rings](loom::DispatchBuilder& pass)
         {
-            pass.Shader("ClimateSphere", "WindsInitialGeostrophicCS");
+            pass.Shader("ClimateSphere", "WindsInitRingTempCS");
             pass.Bind("EwUniforms", EwUniformsKey);
-            pass.Bind("EwPressureIn", EwPressureKey);
-            pass.Bind("EwEdgeNbrIn", EwEdgeNbrKey);
-            pass.Bind("EwCellDirSinLatIn", EwCellDirSinLatKey);
-            pass.Bind("EwCellBasisEastIn", EwCellBasisEastKey);
-            pass.Bind("EwCellBasisNorthIn", EwCellBasisNorthKey);
+            pass.Bind("EwRingSinLatIn", EwRingSinLatKey);
+            pass.Bind("EwRingMeanTOut", EwRingMeanTKey, loom::AccessModifier::WriteOnly);
+            pass.DispatchThreads(rings, 1, 1);
+        };
+
+        const auto buildInitZonalMomentum = [](loom::DispatchBuilder& pass)
+        {
+            pass.Shader("ClimateSphere", "WindsZonalMomentumCS");
+            pass.Bind("EwUniforms", EwUniformsKey);
+            pass.Bind("EwRingSinLatIn", EwRingSinLatKey);
+            pass.Bind("EwRingStartIn", EwRingStartKey);
+            pass.Bind("EwRingMeanTIn", EwRingMeanTKey);
+            pass.Bind("EwRingZonalTauVOut", EwRingZonalTauVKey, loom::AccessModifier::WriteOnly);
+            pass.Bind("EwWindScalarsRW", EwWindScalarsKey);
+            pass.DispatchThreads(1, 1, 1);
+        };
+
+        const auto buildInitApply = [cells](loom::DispatchBuilder& pass)
+        {
+            pass.Shader("ClimateSphere", "WindsInitApplyCS");
+            pass.Bind("EwUniforms", EwUniformsKey);
+            pass.Bind("EwCellRingIdxIn", EwCellRingIdxKey);
+            pass.Bind("EwRingZonalTauVIn", EwRingZonalTauVKey);
             pass.Bind("EwCellMaskFlagsIn", EwCellMaskFlagsKey);
             pass.Bind("EwAnnualWindRW", EwAnnualWindKey, loom::AccessModifier::WriteOnly);
+            pass.Bind("EwAnnualSurfaceTauRW", EwAnnualSurfaceTauKey, loom::AccessModifier::WriteOnly);
             pass.DispatchThreads(cells, 1, 1);
+        };
+
+        const auto buildAnnualRingMean = [rings](loom::DispatchBuilder& pass)
+        {
+            pass.Shader("ClimateSphere", "WindsAnnualRingMeanCS");
+            pass.Bind("EwUniforms", EwUniformsKey);
+            pass.Bind("EwRingStartIn", EwRingStartKey);
+            pass.Bind("EwRingCellsIn", EwRingCellsKey);
+            pass.Bind("EwCellMaskFlagsIn", EwCellMaskFlagsKey);
+            pass.Bind("EwAnnualWindIn", EwAnnualWindKey);
+            pass.Bind("EwAnnualZonalWindOut", EwAnnualZonalWindKey, loom::AccessModifier::WriteOnly);
+            pass.DispatchThreads(rings, 1, 1);
         };
 
         {
@@ -666,10 +718,22 @@ namespace
                             k_Trigger,
                             k_Queue,
                             buildInitState);
-            seq.AddDispatch(loom::PassKey::FromName(graph, "Climate.Winds.InitialGeostrophic"),
+            seq.AddDispatch(loom::PassKey::FromName(graph, "Climate.Winds.InitRingTemp"),
                             k_Trigger,
                             k_Queue,
-                            buildInitWinds);
+                            buildInitRingTemp);
+            seq.AddDispatch(loom::PassKey::FromName(graph, "Climate.Winds.InitZonalMomentum"),
+                            k_Trigger,
+                            k_Queue,
+                            buildInitZonalMomentum);
+            seq.AddDispatch(loom::PassKey::FromName(graph, "Climate.Winds.InitApply"),
+                            k_Trigger,
+                            k_Queue,
+                            buildInitApply);
+            seq.AddDispatch(loom::PassKey::FromName(graph, "Climate.Winds.AnnualRingMean"),
+                            k_Trigger,
+                            k_Queue,
+                            buildAnnualRingMean);
         }
 
         const auto buildInsolation = [cells](loom::DispatchBuilder& pass)
@@ -1122,37 +1186,6 @@ namespace
                          int32_t rings,
                          int32_t bins)
     {
-        const auto buildZonalWeightPartial = [cells](loom::DispatchBuilder& pass)
-        {
-            pass.Shader("ClimateSphere", "WindsZonalWeightPartialCS");
-            pass.Bind("EwUniforms", EwUniformsKey);
-            pass.Bind("EwCellDirSinLatIn", EwCellDirSinLatKey);
-            pass.Bind("EwTempSlMonthlyIn", EwTempSlMonthlyKey);
-            pass.Bind("EwPartialF4Out", EwPartialF4Key, loom::AccessModifier::WriteOnly);
-            pass.DispatchThreads(cells, 1, 1);
-        };
-
-        const auto buildZonalWeightFinish = [](loom::DispatchBuilder& pass)
-        {
-            pass.Shader("ClimateSphere", "WindsZonalWeightFinishCS");
-            pass.Bind("EwUniforms", EwUniformsKey);
-            pass.Bind("EwPartialF4In", EwPartialF4Key);
-            pass.Bind("EwWindScalarsRW", EwWindScalarsKey);
-            pass.DispatchThreads(k_ClimateReduceThreads, 1, 1);
-        };
-
-        {
-            loom::PassGroupScope scope = seq.OpenGroup(ClimateWindsZonalWeightGroup);
-            seq.AddDispatch(loom::PassKey::FromName(graph, "Climate.Winds.ZonalWeightPartial"),
-                            k_Trigger,
-                            k_Queue,
-                            buildZonalWeightPartial);
-            seq.AddDispatch(loom::PassKey::FromName(graph, "Climate.Winds.ZonalWeightFinish"),
-                            k_Trigger,
-                            k_Queue,
-                            buildZonalWeightFinish);
-        }
-
         const auto buildGlobalPartial = [cells](loom::DispatchBuilder& pass)
         {
             pass.Shader("ClimateSphere", "WindsGlobalPartialCS");
@@ -1182,6 +1215,18 @@ namespace
             pass.DispatchThreads(rings, 1, 1);
         };
 
+        const auto buildZonalMomentum = [](loom::DispatchBuilder& pass)
+        {
+            pass.Shader("ClimateSphere", "WindsZonalMomentumCS");
+            pass.Bind("EwUniforms", EwUniformsKey);
+            pass.Bind("EwRingSinLatIn", EwRingSinLatKey);
+            pass.Bind("EwRingStartIn", EwRingStartKey);
+            pass.Bind("EwRingMeanTIn", EwRingMeanTKey);
+            pass.Bind("EwRingZonalTauVOut", EwRingZonalTauVKey, loom::AccessModifier::WriteOnly);
+            pass.Bind("EwWindScalarsRW", EwWindScalarsKey);
+            pass.DispatchThreads(1, 1, 1);
+        };
+
         const auto buildRawItcz = [bins](loom::DispatchBuilder& pass)
         {
             pass.Shader("ClimateSphere", "WindsRawItczCS");
@@ -1203,13 +1248,12 @@ namespace
             pass.DispatchThreads(bins, 1, 1);
         };
 
-        const auto buildPressure = [cells](loom::DispatchBuilder& pass)
+        const auto buildThermalPressure = [cells](loom::DispatchBuilder& pass)
         {
-            pass.Shader("ClimateSphere", "WindsPressureCS");
+            pass.Shader("ClimateSphere", "WindsThermalPressureCS");
             pass.Bind("EwUniforms", EwUniformsKey);
             pass.Bind("EwCellLonFracLatIn", EwCellLonFracLatKey);
             pass.Bind("EwSmoothItczIn", EwSmoothItczKey);
-            pass.Bind("EwCellDirSinLatIn", EwCellDirSinLatKey);
             pass.Bind("EwWindScalarsIn", EwWindScalarsKey);
             pass.Bind("EwRingMeanTIn", EwRingMeanTKey);
             pass.Bind("EwCellRingIdxIn", EwCellRingIdxKey);
@@ -1219,9 +1263,9 @@ namespace
             pass.DispatchThreads(cells, 1, 1);
         };
 
-        const auto buildGeostrophic = [cells](loom::DispatchBuilder& pass)
+        const auto buildRawStress = [cells](loom::DispatchBuilder& pass)
         {
-            pass.Shader("ClimateSphere", "WindsGeostrophicCS");
+            pass.Shader("ClimateSphere", "WindsRawStressCS");
             pass.Bind("EwUniforms", EwUniformsKey);
             pass.Bind("EwPressureIn", EwPressureKey);
             pass.Bind("EwEdgeNbrIn", EwEdgeNbrKey);
@@ -1229,9 +1273,58 @@ namespace
             pass.Bind("EwCellBasisEastIn", EwCellBasisEastKey);
             pass.Bind("EwCellBasisNorthIn", EwCellBasisNorthKey);
             pass.Bind("EwCellMaskFlagsIn", EwCellMaskFlagsKey);
+            pass.Bind("EwCellRingIdxIn", EwCellRingIdxKey);
+            pass.Bind("EwRingZonalTauVIn", EwRingZonalTauVKey);
+            pass.Bind("EwWindScalarsIn", EwWindScalarsKey);
+            pass.Bind("EwRawStressOut", EwRawStressKey, loom::AccessModifier::WriteOnly);
+            pass.DispatchThreads(cells, 1, 1);
+        };
+
+        const auto buildRingRawTauMean = [rings](loom::DispatchBuilder& pass)
+        {
+            pass.Shader("ClimateSphere", "WindsRingRawTauMeanCS");
+            pass.Bind("EwUniforms", EwUniformsKey);
+            pass.Bind("EwRingStartIn", EwRingStartKey);
+            pass.Bind("EwRingCellsIn", EwRingCellsKey);
+            pass.Bind("EwRawStressIn", EwRawStressKey);
+            pass.Bind("EwRingRawTauMeanOut", EwRingRawTauMeanKey, loom::AccessModifier::WriteOnly);
+            pass.DispatchThreads(rings, 1, 1);
+        };
+
+        const auto buildGlobalTorquePartial = [cells](loom::DispatchBuilder& pass)
+        {
+            pass.Shader("ClimateSphere", "WindsGlobalTorquePartialCS");
+            pass.Bind("EwUniforms", EwUniformsKey);
+            pass.Bind("EwCellBasisEastIn", EwCellBasisEastKey);
+            pass.Bind("EwRawStressIn", EwRawStressKey);
+            pass.Bind("EwPartialF4Out", EwPartialF4Key, loom::AccessModifier::WriteOnly);
+            pass.DispatchThreads(cells, 1, 1);
+        };
+
+        const auto buildGlobalTorqueFinish = [](loom::DispatchBuilder& pass)
+        {
+            pass.Shader("ClimateSphere", "WindsGlobalTorqueFinishCS");
+            pass.Bind("EwUniforms", EwUniformsKey);
+            pass.Bind("EwPartialF4In", EwPartialF4Key);
+            pass.Bind("EwWindScalarsRW", EwWindScalarsKey);
+            pass.DispatchThreads(k_ClimateReduceThreads, 1, 1);
+        };
+
+        const auto buildFinalizeMonth = [cells](loom::DispatchBuilder& pass)
+        {
+            pass.Shader("ClimateSphere", "WindsFinalizeMonthCS");
+            pass.Bind("EwUniforms", EwUniformsKey);
+            pass.Bind("EwCellMaskFlagsIn", EwCellMaskFlagsKey);
+            pass.Bind("EwCellRingIdxIn", EwCellRingIdxKey);
+            pass.Bind("EwCellBasisEastIn", EwCellBasisEastKey);
+            pass.Bind("EwRawStressIn", EwRawStressKey);
+            pass.Bind("EwRingZonalTauVIn", EwRingZonalTauVKey);
+            pass.Bind("EwRingRawTauMeanIn", EwRingRawTauMeanKey);
+            pass.Bind("EwWindScalarsIn", EwWindScalarsKey);
             pass.Bind("MonthlyWindEastOut", MonthlyWindEastKey, loom::AccessModifier::WriteOnly);
             pass.Bind("MonthlyWindNorthOut", MonthlyWindNorthKey, loom::AccessModifier::WriteOnly);
             pass.Bind("EwAnnualWindRW", EwAnnualWindKey);
+            pass.Bind("EwAnnualSurfaceTauRW", EwAnnualSurfaceTauKey);
             pass.DispatchThreads(cells, 1, 1);
         };
 
@@ -1249,6 +1342,10 @@ namespace
                             k_Trigger,
                             k_Queue,
                             buildRingMean);
+            seq.AddDispatch(loom::PassKey::FromName(graph, "Climate.Winds.ZonalMomentum"),
+                            k_Trigger,
+                            k_Queue,
+                            buildZonalMomentum);
             seq.AddDispatch(loom::PassKey::FromName(graph, "Climate.Winds.Pass.RawItcz"),
                             k_Trigger,
                             k_Queue,
@@ -1257,14 +1354,30 @@ namespace
                             k_Trigger,
                             k_Queue,
                             buildSmoothItcz);
-            seq.AddDispatch(loom::PassKey::FromName(graph, "Climate.Winds.Pass.Pressure"),
+            seq.AddDispatch(loom::PassKey::FromName(graph, "Climate.Winds.Pass.ThermalPressure"),
                             k_Trigger,
                             k_Queue,
-                            buildPressure);
-            seq.AddDispatch(loom::PassKey::FromName(graph, "Climate.Winds.Geostrophic"),
+                            buildThermalPressure);
+            seq.AddDispatch(loom::PassKey::FromName(graph, "Climate.Winds.Pass.RawStress"),
                             k_Trigger,
                             k_Queue,
-                            buildGeostrophic);
+                            buildRawStress);
+            seq.AddDispatch(loom::PassKey::FromName(graph, "Climate.Winds.Pass.RingRawTauMean"),
+                            k_Trigger,
+                            k_Queue,
+                            buildRingRawTauMean);
+            seq.AddDispatch(loom::PassKey::FromName(graph, "Climate.Winds.GlobalTorquePartial"),
+                            k_Trigger,
+                            k_Queue,
+                            buildGlobalTorquePartial);
+            seq.AddDispatch(loom::PassKey::FromName(graph, "Climate.Winds.GlobalTorqueFinish"),
+                            k_Trigger,
+                            k_Queue,
+                            buildGlobalTorqueFinish);
+            seq.AddDispatch(loom::PassKey::FromName(graph, "Climate.Winds.FinalizeMonth"),
+                            k_Trigger,
+                            k_Queue,
+                            buildFinalizeMonth);
         }
     }
 }

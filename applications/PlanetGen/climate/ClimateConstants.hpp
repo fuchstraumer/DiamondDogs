@@ -1,11 +1,12 @@
 #pragma once
-#ifndef DIAMOND_DOGS_PLANET_GEN_PLANET_CONSTANTS_HPP
-#define DIAMOND_DOGS_PLANET_GEN_PLANET_CONSTANTS_HPP
+#ifndef DIAMOND_DOGS_PLANET_GEN_CLIMATE_CONSTANTS_HPP
+#define DIAMOND_DOGS_PLANET_GEN_CLIMATE_CONSTANTS_HPP
 #include "ClimateTypes.hpp"
 #include <span>
 
 namespace planet
 {
+struct PlanetConstants;
 struct PlanetDescriptor;
 }
 
@@ -21,8 +22,8 @@ struct ShieldsClearSkyAlbedos
     double Land{ 0.38829 };
 };
 
-/** Immutable physical constants derived from a PlanetDescriptor or legacy GenotypeParams. */
-struct PlanetConstants
+/** Immutable physical constants layered on top of planet::PlanetConstants with temperature-aware derivations. */
+struct ClimateConstants
 {
     double FluxWPerM2{ 1360.0 };
     double StarTemperatureK{ 5770.0 };
@@ -43,6 +44,9 @@ struct PlanetConstants
     double StratosphericAerosolTau{ 0.0 };
     double MarineSulfateAlbedoDelta{ 0.0 };
     double PlantRecycling{ 0.65 };
+    double SeaFreezingC{ -1.8 };
+    double WarmSeaDepthM{ 75.0 };
+    double WaterEarthOceans{ 1.0 };
     double RelHumidity{ 0.8 };
     FidelityTier Fidelity{ FidelityTier::Standard };
 
@@ -69,16 +73,23 @@ struct PlanetConstants
 };
 
 /** Derives all physical climate constants and non-dimensional diagnostics from a PlanetDescriptor. */
-[[nodiscard]] PlanetConstants MakePlanetConstants(const planet::PlanetDescriptor& descriptor) noexcept;
+[[nodiscard]] ClimateConstants MakeClimateConstants(const planet::PlanetDescriptor& descriptor) noexcept;
 
-/** Temporary migration bridge deriving PlanetConstants from legacy GenotypeParams. */
-[[nodiscard]] PlanetConstants MakePlanetConstants(const GenotypeParams& legacy) noexcept;
+/** Layers climate's temperature-aware derivations on top of planet::PlanetConstants. */
+[[nodiscard]] ClimateConstants MakeClimateConstants(const planet::PlanetConstants& base) noexcept;
+
+/** Temporary migration bridge deriving ClimateConstants from legacy GenotypeParams. */
+[[nodiscard]] ClimateConstants MakeClimateConstants(const GenotypeParams& legacy) noexcept;
+
+/** Populates GenotypeParams fields from a validated PlanetDescriptor before CLI overrides. */
+void ApplyDescriptorToGenotypeParams(const planet::PlanetDescriptor& descriptor,
+                                     GenotypeParams& io_params) noexcept;
 
 /** Linearly interpolates Shields et al. (2013) Table 2 clear-sky albedos by stellar effective temperature. */
 [[nodiscard]] ShieldsClearSkyAlbedos InterpolateShieldsClearSkyAlbedos(double star_temperature_k) noexcept;
 
 /** Computes the seven core non-dimensional climate control numbers for given horizontal and vertical contrasts. */
-[[nodiscard]] NonDimNumbers ComputeNonDimNumbers(const PlanetConstants& constants,
+[[nodiscard]] NonDimNumbers ComputeNonDimNumbers(const ClimateConstants& constants,
                                                  double delta_h,
                                                  double delta_v) noexcept;
 
@@ -90,4 +101,4 @@ struct PlanetConstants
                                             std::span<const float> tau_east) noexcept;
 }
 
-#endif // !DIAMOND_DOGS_PLANET_GEN_PLANET_CONSTANTS_HPP
+#endif // !DIAMOND_DOGS_PLANET_GEN_CLIMATE_CONSTANTS_HPP

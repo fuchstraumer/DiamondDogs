@@ -1,8 +1,10 @@
 #include "BiomeCohesion.hpp"
+#include "ClimateConstants.hpp"
 #include "ClimateGpuContext.hpp"
 #include "ClimateGpuRunner.hpp"
 #include "ClimateIo.hpp"
 #include "ClimateTypes.hpp"
+#include "DescriptorFile.hpp"
 #include "MoistureLfpm.hpp"
 #include "SeasonalEbm.hpp"
 #include "SphereMeshFV.hpp"
@@ -29,32 +31,33 @@ namespace
         std::optional<int32_t> FrameIndex;
         std::optional<std::filesystem::path> ElevBin;
         std::optional<std::filesystem::path> OceanBin;
+        std::optional<std::filesystem::path> Descriptor;
         std::optional<std::string> Scene;
         std::filesystem::path OutDir;
         int32_t Order{ 6 };
-        double S0{ 1360.0 };
-        double YearDays{ 365.25 };
-        double ObliquityDeg{ 23.45 };
-        double Eccentricity{ 0.0 };
-        double RotMult{ 1.0 };
-        double MassEarths{ 1.0 };
-        double MolarMassGPerMol{ 28.97 };
-        double Co2Bar{ 4.0e-4 };
-        double WaterScale{ 1.0 };
-        double RainReach{ 1.0 };
-        double LandRecycling{ 0.65 };
+        std::optional<double> S0;
+        std::optional<double> YearDays;
+        std::optional<double> ObliquityDeg;
+        std::optional<double> Eccentricity;
+        std::optional<double> RotMult;
+        std::optional<double> MassEarths;
+        std::optional<double> MolarMassGPerMol;
+        std::optional<double> Co2Bar;
+        std::optional<double> WaterScale;
+        std::optional<double> RainReach;
+        std::optional<double> LandRecycling;
         double RecycleElevKm{ 4.5 };
-        double StormTrackScale{ 1.0 };
-        double GreenhouseA{ 203.3 };
+        std::optional<double> StormTrackScale;
+        std::optional<double> GreenhouseA;
         double LandAlbedo{ 0.30 };
-        double StarTemperatureK{ 5770.0 };
-        int32_t BiomeK{ 0 };
-        double BiomeGamma{ 1.0 };
+        std::optional<double> StarTemperatureK;
+        std::optional<int32_t> BiomeK;
+        std::optional<double> BiomeGamma;
         std::optional<std::string> TileMode;
         std::optional<std::string> TileCenter;
         double TileSizeKm{ 768.0 };
         int32_t TileGrid{ 256 };
-        std::string Spin{ "free" };
+        std::optional<std::string> Spin;
         std::string Fidelity{ "standard" };
         bool TidalLock{ false };
         bool IceCold{ false };
@@ -91,6 +94,7 @@ int main(int argc, char** argv)
                "Zero-based raw frame index.")
         .Value("elev-bin", opts.ElevBin, "file", "Raw float32 elev_km file.")
         .Value("ocean-bin", opts.OceanBin, "file", "Raw uint8 connected_ocean file.")
+        .Value("descriptor", opts.Descriptor, "file", "Planet descriptor JSON file.")
         .Value("scene", opts.Scene, "name", "Synthetic scene: aquaplanet or two_island.")
         .Value("out", opts.OutDir, "dir", "Output climate directory.")
         .Require("out")
@@ -174,45 +178,147 @@ int main(int argc, char** argv)
     }
 
     planet::climate::GenotypeParams params{};
-    params.S0 = opts.S0;
-    params.YearDays = opts.YearDays;
-    params.ObliquityDeg = opts.ObliquityDeg;
-    params.Eccentricity = opts.Eccentricity;
-    params.RotationRateRadS *= opts.RotMult;
-    params.MassEarths = opts.MassEarths;
-    params.MolarMassGPerMol = opts.MolarMassGPerMol;
-    params.CO2Bar = opts.Co2Bar;
-    params.WaterInventoryScale = opts.WaterScale;
-    params.RainReachScale = opts.RainReach;
-    params.LandRecyclingMax = opts.LandRecycling;
+    int32_t biomeK = 0;
+    double biomeGamma = 1.0;
+
+    if (opts.Descriptor.has_value())
+    {
+        const planet::DescriptorResult descRes = planet::LoadPlanetDescriptor(*opts.Descriptor);
+
+        if (!descRes.Succeeded())
+        {
+            for (const planet::DescriptorIssue& issue : descRes.Issues)
+            {
+                std::cerr << std::format("PlanetClimate: descriptor [{}] {}: {}\n",
+                                         planet::ToString(issue.Kind),
+                                         issue.Field,
+                                         issue.Message);
+            }
+
+            return 1;
+        }
+
+        planet::climate::ApplyDescriptorToGenotypeParams(descRes.Descriptor, params);
+        biomeK = descRes.Descriptor.Art.BiomeCount;
+        biomeGamma = descRes.Descriptor.Art.BiomeSpread;
+    }
+
+    if (opts.S0.has_value())
+    {
+        params.S0 = *opts.S0;
+    }
+
+    if (opts.YearDays.has_value())
+    {
+        params.YearDays = *opts.YearDays;
+    }
+
+    if (opts.ObliquityDeg.has_value())
+    {
+        params.ObliquityDeg = *opts.ObliquityDeg;
+    }
+
+    if (opts.Eccentricity.has_value())
+    {
+        params.Eccentricity = *opts.Eccentricity;
+    }
+
+    if (opts.RotMult.has_value())
+    {
+        params.RotationRateRadS *= *opts.RotMult;
+    }
+
+    if (opts.MassEarths.has_value())
+    {
+        params.MassEarths = *opts.MassEarths;
+    }
+
+    if (opts.MolarMassGPerMol.has_value())
+    {
+        params.MolarMassGPerMol = *opts.MolarMassGPerMol;
+    }
+
+    if (opts.Co2Bar.has_value())
+    {
+        params.CO2Bar = *opts.Co2Bar;
+    }
+
+    if (opts.WaterScale.has_value())
+    {
+        params.WaterInventoryScale = *opts.WaterScale;
+    }
+
+    if (opts.RainReach.has_value())
+    {
+        params.RainReachScale = *opts.RainReach;
+    }
+
+    if (opts.LandRecycling.has_value())
+    {
+        params.LandRecyclingMax = *opts.LandRecycling;
+    }
+
+    if (opts.StormTrackScale.has_value())
+    {
+        params.StormTrackScale = *opts.StormTrackScale;
+    }
+
+    if (opts.GreenhouseA.has_value())
+    {
+        params.GreenhouseA = *opts.GreenhouseA;
+    }
+
+    if (opts.StarTemperatureK.has_value())
+    {
+        params.StarTemperatureK = *opts.StarTemperatureK;
+    }
+
+    if (opts.BiomeK.has_value())
+    {
+        biomeK = *opts.BiomeK;
+    }
+
+    if (opts.BiomeGamma.has_value())
+    {
+        biomeGamma = *opts.BiomeGamma;
+    }
+
     params.RecycleScaleHeightKm = opts.RecycleElevKm;
-    params.StormTrackScale = opts.StormTrackScale;
-    params.GreenhouseA = opts.GreenhouseA;
     params.LandAlbedo = opts.LandAlbedo;
-    params.StarTemperatureK = opts.StarTemperatureK;
-    params.TidalLock = opts.TidalLock;
     params.IceStartCold = opts.IceCold;
     params.UseMoistD = !opts.DryD;
 
-    if (opts.Spin == "free")
+    if (opts.Spin.has_value())
     {
-        params.Spin = opts.TidalLock ? planet::climate::SpinMode::LockedToStar : planet::climate::SpinMode::Free;
+        if (*opts.Spin == "free")
+        {
+            params.Spin = opts.TidalLock
+                ? planet::climate::SpinMode::LockedToStar
+                : planet::climate::SpinMode::Free;
+            params.TidalLock = opts.TidalLock;
+        }
+        else if (*opts.Spin == "locked-star")
+        {
+            params.Spin = planet::climate::SpinMode::LockedToStar;
+            params.TidalLock = true;
+        }
+        else if (*opts.Spin == "locked-planet")
+        {
+            params.Spin = planet::climate::SpinMode::LockedToPlanet;
+            params.TidalLock = false;
+        }
+        else
+        {
+            std::cerr << std::format(
+                "PlanetClimate: invalid --spin '{}' (expected free, locked-star, or locked-planet)\n",
+                *opts.Spin);
+            return 1;
+        }
     }
-    else if (opts.Spin == "locked-star")
+    else if (opts.TidalLock)
     {
         params.Spin = planet::climate::SpinMode::LockedToStar;
         params.TidalLock = true;
-    }
-    else if (opts.Spin == "locked-planet")
-    {
-        params.Spin = planet::climate::SpinMode::LockedToPlanet;
-        params.TidalLock = false;
-    }
-    else
-    {
-        std::cerr << std::format("PlanetClimate: invalid --spin '{}' (expected free, locked-star, or locked-planet)\n",
-                                 opts.Spin);
-        return 1;
     }
 
     if (opts.Fidelity == "fast")
@@ -399,8 +505,8 @@ int main(int argc, char** argv)
     }
 
     planet::climate::BiomeCohesionParams bcParams{};
-    bcParams.ClusterCount = opts.BiomeK;
-    bcParams.CohesionGamma = opts.BiomeGamma;
+    bcParams.ClusterCount = biomeK;
+    bcParams.CohesionGamma = biomeGamma;
     planet::climate::ClimateResult<planet::climate::BiomeCohesionState> bcRes =
         planet::climate::ComputeBiomeCohesion(mesh, mask, *stateRes, bcParams);
 

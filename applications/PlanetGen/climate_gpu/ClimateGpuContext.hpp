@@ -96,6 +96,7 @@ struct ClimateEnergyWindsGpuBuffers
     GraphicsResource TidalQ;
     GraphicsResource RingStart;
     GraphicsResource RingCells;
+    GraphicsResource RingSinLat;
     GraphicsResource LonBinStart;
     GraphicsResource LonBinCells;
     GraphicsResource CellLonFracLat;
@@ -103,6 +104,7 @@ struct ClimateEnergyWindsGpuBuffers
     GraphicsResource EwT0;
     GraphicsResource EwWindStress;
     GraphicsResource EwAnnualWind;
+    GraphicsResource EwAnnualSurfaceTau;
     GraphicsResource EwWindScalars;
     GraphicsResource EwItczMonthly;
     GraphicsResource SeaIceFrac;

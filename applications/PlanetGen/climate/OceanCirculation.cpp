@@ -1,7 +1,7 @@
 #include "OceanCirculation.hpp"
 #include "ClimateMath.hpp"
 #include "ClimateTypes.hpp"
-#include "PlanetConstants.hpp"
+#include "ClimateConstants.hpp"
 #include "SphereSolver.hpp"
 #include "math/MathWide.hpp"
 #include <algorithm>
@@ -361,7 +361,7 @@ ClimateResult<OceanState> SolveOceanCirculationWithCache(const SphereMeshFV& mes
     state.FrictionR = io_cache.FrictionR;
     state.BoundaryWidthCells = io_cache.BoundaryWidthCells;
 
-    const PlanetConstants pc = MakePlanetConstants(params);
+    const ClimateConstants pc = MakeClimateConstants(params);
     ComputeWindStress(mesh,
                       mask.ConnectedOcean,
                       wind_east,

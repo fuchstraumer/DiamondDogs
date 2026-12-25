@@ -4,7 +4,7 @@
 #include "ClimateTypes.hpp"
 #include "Insolation.hpp"
 #include "OceanCirculation.hpp"
-#include "PlanetConstants.hpp"
+#include "ClimateConstants.hpp"
 #include "SphereSolver.hpp"
 #include "math/MathWide.hpp"
 #include <algorithm>
@@ -85,11 +85,11 @@ namespace
     double MeanOf(std::span<const float> values) noexcept;
     DiffusivityLimits ComputeDiffusivityLimits(const GenotypeParams& params) noexcept;
     double EffectiveDiffusivity(const GenotypeParams& params,
-                                const PlanetConstants& pc,
+                                const ClimateConstants& pc,
                                 const DiffusivityLimits& limits,
                                 double t0_c) noexcept;
     void UpdateCellDiffusivity(const GenotypeParams& params,
-                               const PlanetConstants& pc,
+                               const ClimateConstants& pc,
                                std::span<const float> t0_c,
                                std::vector<float>& out_cell_d,
                                double& out_mean_d);
@@ -120,7 +120,7 @@ namespace
                            std::span<const float> heat_cap,
                            std::span<const float> cell_diffusivity_d,
                            const GenotypeParams& params,
-                           const PlanetConstants& pc,
+                           const ClimateConstants& pc,
                            ScalarLinearSystem& out_k0,
                            std::vector<float>& out_upwell_rhs,
                            Block2LinearSystem& out_k1,
@@ -164,7 +164,7 @@ namespace
 
 double ComputeEffectiveDiffusivityD(const GenotypeParams& params, double t0_mean_c) noexcept
 {
-    const PlanetConstants pc = MakePlanetConstants(params);
+    const ClimateConstants pc = MakeClimateConstants(params);
     return EffectiveDiffusivity(params, pc, ComputeDiffusivityLimits(params), t0_mean_c);
 }
 
@@ -207,7 +207,7 @@ ClimateError SolveSeasonalEbmHarmonic(const SphereMeshFV& mesh,
     const std::vector<float> zeroIce(n, 0.0f);
     const std::vector<float> cellD(n, static_cast<float>(diffusivity_d));
 
-    const PlanetConstants pc = MakePlanetConstants(params);
+    const ClimateConstants pc = MakeClimateConstants(params);
     ScalarLinearSystem sys0{};
     Block2LinearSystem sys1{};
     Block2LinearSystem sys2{};
@@ -309,7 +309,7 @@ ClimateResult<ClimateStateM2> SolveGlobalClimateM2(const SphereMeshFV& mesh,
         return std::unexpected(ClimateError::InvalidDimensions);
     }
 
-    const PlanetConstants pc = MakePlanetConstants(params);
+    const ClimateConstants pc = MakeClimateConstants(params);
 
     // A1: exact daily-mean insolation harmonics.
     ClimateResult<InsolationHarmonics> harmRes = ComputeInsolationHarmonics(mesh, params, 365);
@@ -580,7 +580,7 @@ ClimateResult<ClimateStateM2> SolveGlobalClimateM2(const SphereMeshFV& mesh,
     SummarizeTemperatures(mask, pc.LapseRateKPerKm, state);
     state.Ledger.NonDim = pc.NonDim;
     state.Ledger.HeatImbalanceWM2 = state.HeatImbalanceWM2;
-    state.Ledger.NetTorque = ComputeGlobalNetTorque(mesh, state.Ocean.WindStressEast);
+    state.Ledger.NetTorque = ComputeGlobalNetTorque(mesh, state.Winds.AnnualSurfaceTauEast);
 
     const auto tEnd = std::chrono::steady_clock::now();
     state.SolveTimeMs = std::chrono::duration<double, std::milli>(tEnd - tStart).count();
@@ -639,7 +639,7 @@ namespace
     }
 
     double EffectiveDiffusivity(const GenotypeParams& params,
-                                const PlanetConstants& pc,
+                                const ClimateConstants& pc,
                                 const DiffusivityLimits& limits,
                                 double t0_c) noexcept
     {
@@ -657,7 +657,7 @@ namespace
     }
 
     void UpdateCellDiffusivity(const GenotypeParams& params,
-                               const PlanetConstants& pc,
+                               const ClimateConstants& pc,
                                std::span<const float> t0_c,
                                std::vector<float>& out_cell_d,
                                double& out_mean_d)
@@ -933,7 +933,7 @@ namespace
                            std::span<const float> heat_cap,
                            std::span<const float> cell_diffusivity_d,
                            const GenotypeParams& params,
-                           const PlanetConstants& pc,
+                           const ClimateConstants& pc,
                            ScalarLinearSystem& out_k0,
                            std::vector<float>& out_upwell_rhs,
                            Block2LinearSystem& out_k1,
