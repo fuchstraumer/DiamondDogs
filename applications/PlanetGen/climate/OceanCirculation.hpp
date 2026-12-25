@@ -28,7 +28,16 @@ struct StommelOceanCache
     ScalarSolverWorkspace Workspace;
 };
 
-/** Computes wind stress tau = rho_a * c_D * |u| * u on connected ocean cells. */
+/** Computes wind stress tau = rho_air * c_D * |u| * u on connected ocean cells. */
+void ComputeWindStress(const SphereMeshFV& mesh,
+                       std::span<const uint8_t> connected_ocean,
+                       std::span<const float> wind_east,
+                       std::span<const float> wind_north,
+                       double rho_air_kg_m3,
+                       std::vector<float>& out_tau_east,
+                       std::vector<float>& out_tau_north);
+
+/** Legacy overload using Earth reference air density. */
 void ComputeWindStress(const SphereMeshFV& mesh,
                        std::span<const uint8_t> connected_ocean,
                        std::span<const float> wind_east,

@@ -33,9 +33,13 @@ namespace
         std::filesystem::path OutDir;
         int32_t Order{ 6 };
         double S0{ 1360.0 };
+        double YearDays{ 365.25 };
         double ObliquityDeg{ 23.45 };
         double Eccentricity{ 0.0 };
         double RotMult{ 1.0 };
+        double MassEarths{ 1.0 };
+        double MolarMassGPerMol{ 28.97 };
+        double Co2Bar{ 4.0e-4 };
         double WaterScale{ 1.0 };
         double RainReach{ 1.0 };
         double LandRecycling{ 0.65 };
@@ -50,6 +54,8 @@ namespace
         std::optional<std::string> TileCenter;
         double TileSizeKm{ 768.0 };
         int32_t TileGrid{ 256 };
+        std::string Spin{ "free" };
+        std::string Fidelity{ "standard" };
         bool TidalLock{ false };
         bool IceCold{ false };
         bool DryD{ false };
@@ -92,12 +98,24 @@ int main(int argc, char** argv)
                "HEALPix order (default 6).")
         .Value("s0", opts.S0, foundation::cli::ValueRange<double>{ 100.0, 10000.0 }, "W/m2",
                "Solar constant S0 (default 1360).")
+        .Value("year-days", opts.YearDays, foundation::cli::ValueRange<double>{ 0.1, 100000.0 }, "d",
+               "Orbital period in Earth days (default 365.25).")
         .Value("obliquity", opts.ObliquityDeg, foundation::cli::ValueRange<double>{ 0.0, 90.0 }, "deg",
                "Axial obliquity in degrees (default 23.45).")
         .Value("ecc", opts.Eccentricity, foundation::cli::ValueRange<double>{ 0.0, 0.9 }, "e",
                "Orbital eccentricity (default 0.0).")
         .Value("rot-mult", opts.RotMult, foundation::cli::ValueRange<double>{ 0.002, 16.0 }, "m",
                "Rotation rate multiplier relative to Earth (default 1.0).")
+        .Value("mass-earths", opts.MassEarths, foundation::cli::ValueRange<double>{ 0.001, 20.0 }, "M_E",
+               "Planet mass in Earth masses for derived gravity (default 1.0).")
+        .Value("molar-mass", opts.MolarMassGPerMol, foundation::cli::ValueRange<double>{ 2.0, 150.0 }, "g/mol",
+               "Mean atmospheric molar mass in g/mol (default 28.97).")
+        .Value("co2-bar", opts.Co2Bar, foundation::cli::ValueRange<double>{ 0.0, 100.0 }, "bar",
+               "CO2 partial pressure in bar (default 4e-4).")
+        .Value("spin", opts.Spin, "free|locked-star|locked-planet",
+               "Spin state (default free; locked-planet keeps sunrise).")
+        .Value("fidelity", opts.Fidelity, "fast|standard|deep",
+               "Climate solver fidelity tier (default standard).")
         .Value("water-scale", opts.WaterScale, foundation::cli::ValueRange<double>{ 0.05, 5.0 }, "s",
                "Water inventory / evaporation scale (default 1.0).")
         .Value("rain-reach", opts.RainReach, foundation::cli::ValueRange<double>{ 0.05, 20.0 }, "s",
@@ -157,9 +175,13 @@ int main(int argc, char** argv)
 
     planet::climate::GenotypeParams params{};
     params.S0 = opts.S0;
+    params.YearDays = opts.YearDays;
     params.ObliquityDeg = opts.ObliquityDeg;
     params.Eccentricity = opts.Eccentricity;
     params.RotationRateRadS *= opts.RotMult;
+    params.MassEarths = opts.MassEarths;
+    params.MolarMassGPerMol = opts.MolarMassGPerMol;
+    params.CO2Bar = opts.Co2Bar;
     params.WaterInventoryScale = opts.WaterScale;
     params.RainReachScale = opts.RainReach;
     params.LandRecyclingMax = opts.LandRecycling;
@@ -171,6 +193,46 @@ int main(int argc, char** argv)
     params.TidalLock = opts.TidalLock;
     params.IceStartCold = opts.IceCold;
     params.UseMoistD = !opts.DryD;
+
+    if (opts.Spin == "free")
+    {
+        params.Spin = opts.TidalLock ? planet::climate::SpinMode::LockedToStar : planet::climate::SpinMode::Free;
+    }
+    else if (opts.Spin == "locked-star")
+    {
+        params.Spin = planet::climate::SpinMode::LockedToStar;
+        params.TidalLock = true;
+    }
+    else if (opts.Spin == "locked-planet")
+    {
+        params.Spin = planet::climate::SpinMode::LockedToPlanet;
+        params.TidalLock = false;
+    }
+    else
+    {
+        std::cerr << std::format("PlanetClimate: invalid --spin '{}' (expected free, locked-star, or locked-planet)\n",
+                                 opts.Spin);
+        return 1;
+    }
+
+    if (opts.Fidelity == "fast")
+    {
+        params.Fidelity = planet::climate::FidelityTier::Fast;
+    }
+    else if (opts.Fidelity == "standard")
+    {
+        params.Fidelity = planet::climate::FidelityTier::Standard;
+    }
+    else if (opts.Fidelity == "deep")
+    {
+        params.Fidelity = planet::climate::FidelityTier::Deep;
+    }
+    else
+    {
+        std::cerr << std::format("PlanetClimate: invalid --fidelity '{}' (expected fast, standard, or deep)\n",
+                                 opts.Fidelity);
+        return 1;
+    }
 
     const uint32_t order = static_cast<uint32_t>(opts.Order);
     const auto tStart = std::chrono::steady_clock::now();
@@ -450,6 +512,7 @@ int main(int argc, char** argv)
         std::chrono::steady_clock::now() - tStart).count();
     const planet::climate::ClimateStateM2& st = stateRes->Base;
     const planet::climate::MoistureState& ms = stateRes->Moisture;
+    const planet::climate::NonDimNumbers& nd = st.Ledger.NonDim;
     std::cout << std::format(
         "PlanetClimate: o{} ({} cells), picard={}, D_eff={:.3f}, psi_max={:.2f} Sv, "
         "w_E_max={:.3f} m/day, P_mean={:.3f} m/yr, P_land={:.3f} m/yr, E_ocean={:.3f} m/yr, "
@@ -469,6 +532,22 @@ int main(int argc, char** argv)
         ms.SolveTimeMs,
         totalMs,
         opts.OutDir.string());
+    std::cout << std::format(
+        "PlanetClimate ledger: fidelity={}, spin={}, torque={:.3e} N/m2, heat_imb={:.3f} W/m2, "
+        "wb_err={:.4f}%, Rt={:.3e}, Sc={:.2f}, G={:.3e}, Lambda={:.3f}, k={:.3f}, "
+        "twave/trad={:.3e}, trad/Porb={:.3e}\n",
+        planet::climate::ToString(params.Fidelity),
+        planet::climate::ToString(params.Spin),
+        st.Ledger.NetTorque,
+        st.Ledger.HeatImbalanceWM2,
+        st.Ledger.WaterBalanceRelErr * 100.0,
+        nd.ThermalRossbyRt,
+        nd.SupercriticalitySc,
+        nd.ShallowWaterG,
+        nd.WtgLambda,
+        nd.RossbyWavenumberK,
+        nd.WaveToRadRatio,
+        nd.RadToOrbRatio);
     return 0;
 }
 

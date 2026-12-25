@@ -137,6 +137,16 @@ struct ClimateEnergyWindsUniforms
     int32_t ItczRadius;
     float LandAlbedo;
     float IceAlbedo;
+
+    float OmegaOrbRadS;
+    float GravityMS2;
+    float RhoAirKgM3;
+    float SpecificHeatCp;
+
+    float WaterAirMolarRatio;
+    float LapseRateKPerKm;
+    float ReferenceTempK;
+    float ThermalLowPaPerK;
 };
 
 struct ClimateEnergyWindsRingWeights

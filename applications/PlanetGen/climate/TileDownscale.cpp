@@ -1,6 +1,7 @@
 #include "TileDownscale.hpp"
 #include "ClimateMath.hpp"
 #include "PatchTransforms.hpp"
+#include "PlanetConstants.hpp"
 #include "geo/Healpix.hpp"
 #include "math/MathDouble.hpp"
 #include "math/MathWide.hpp"
@@ -20,8 +21,6 @@ namespace
 {
     constexpr int32_t k_SeasonCount = 4;
     constexpr int32_t k_FloatLanes = 8;
-    constexpr double k_SecondsPerYear = 365.25 * 86400.0;
-    constexpr double k_LapseRateKPerKm = 6.5;
     constexpr double k_MinWindMS = 1.0;
     constexpr double k_GeoDsBeta = 16.0;
     constexpr double k_GeoDsMaxSearchKm = 60.0;
@@ -84,6 +83,7 @@ namespace
     {
         int32_t PadW;
         float InvDx;
+        float InvSecondsPerYear;
         const float* UxMs;
         const float* UyMs;
         const float* CoarsePMYr;
@@ -128,6 +128,7 @@ namespace
     void SampleInteriorTemperature(const SphereMeshFV& coarse_mesh,
                                    const ClimateStateM3& coarse_state,
                                    const TileGridInput& tile_input,
+                                   double lapse_rate_k_per_km,
                                    TileClimateOutput& io_out) noexcept;
     void AccumulateSeasonCoarse(const SphereMeshFV& coarse_mesh,
                                 const ClimateStateM3& coarse_state,
@@ -143,6 +144,7 @@ namespace
                            const TileGridInput& tile_input,
                            const TileTangentAxes& axes,
                            const SeasonCoarseFields& coarse,
+                           double lapse_rate_k_per_km,
                            SeasonPadFields& io_pad) noexcept;
     void RescaleAndAccumulateSeason(const TileGridInput& tile_input,
                                     int32_t season_idx,
@@ -166,6 +168,7 @@ namespace
                                double l_l_m,
                                double l_d_m,
                                double beta0,
+                               double seconds_per_year,
                                std::span<const float> t_fine_c,
                                std::span<const float> ux_ms,
                                std::span<const float> uy_ms,
@@ -308,6 +311,7 @@ ClimateResult<TileClimateOutput> DownscaleTileClimate(const SphereMeshFV& coarse
     const double lDM = std::max(tile_input.DispersionLengthKm, 0.0) * 1000.0;
     const double beta0 = (1.0 - lCM / lLM) * (lLM / lFM - 1.0);
 
+    const PlanetConstants pc = MakePlanetConstants(params);
     const TileTangentAxes axes = BuildTileTangentAxes(tile_input, padW, padH);
 
     TileClimateOutput out{};
@@ -321,7 +325,7 @@ ClimateResult<TileClimateOutput> DownscaleTileClimate(const SphereMeshFV& coarse
     out.RainAnomalyLog.assign(innerCount, 0.0f);
     out.SeasonalPrecipMYr.assign(innerCount * static_cast<size_t>(k_SeasonCount), 0.0f);
 
-    SampleInteriorTemperature(coarse_mesh, coarse_state, tile_input, out);
+    SampleInteriorTemperature(coarse_mesh, coarse_state, tile_input, pc.LapseRateKPerKm, out);
 
     SeasonPadFields pad{};
     pad.PAnnual.assign(padCount, 0.0f);
@@ -373,7 +377,7 @@ ClimateResult<TileClimateOutput> DownscaleTileClimate(const SphereMeshFV& coarse
         localPad.BlurB.assign(padCount, 0.0f);
 
         AccumulateSeasonCoarse(coarse_mesh, coarse_state, k_SeasonMonths[sIdx], localCoarse);
-        SampleSeasonToPad(coarse_mesh, tile_input, axes, localCoarse, localPad);
+        SampleSeasonToPad(coarse_mesh, tile_input, axes, localCoarse, pc.LapseRateKPerKm, localPad);
 
         // Lightly smooth coarse-derived fields across half a coarse cell to eliminate HEALPix diamond facets.
         if (smoothCoarsePx >= 1.0)
@@ -394,6 +398,7 @@ ClimateResult<TileClimateOutput> DownscaleTileClimate(const SphereMeshFV& coarse
                                   lLM,
                                   lDM,
                                   beta0,
+                                  pc.YearSeconds,
                                   localPad.TFine,
                                   localPad.Ux,
                                   localPad.Uy,
@@ -577,6 +582,7 @@ namespace
     void SampleInteriorTemperature(const SphereMeshFV& coarse_mesh,
                                    const ClimateStateM3& coarse_state,
                                    const TileGridInput& tile_input,
+                                   double lapse_rate_k_per_km,
                                    TileClimateOutput& io_out) noexcept
     {
         // B1: smoothly interpolate coarse sea-level temperature and apply lapse rate once (F19).
@@ -601,7 +607,7 @@ namespace
                                                          static_cast<double>(tile_input.DirZ[pIdx]));
                 const double elevPosKm = std::max(0.0, static_cast<double>(tile_input.ElevM[pIdx]) * 0.001);
                 io_out.TempSeaLevelC[iIdx] = static_cast<float>(tSl);
-                io_out.TempMeanC[iIdx] = static_cast<float>(tSl - k_LapseRateKPerKm * elevPosKm);
+                io_out.TempMeanC[iIdx] = static_cast<float>(tSl - lapse_rate_k_per_km * elevPosKm);
             }
         }
     }
@@ -728,6 +734,7 @@ namespace
                            const TileGridInput& tile_input,
                            const TileTangentAxes& axes,
                            const SeasonCoarseFields& coarse,
+                           double lapse_rate_k_per_km,
                            SeasonPadFields& io_pad) noexcept
     {
         const size_t padCount = tile_input.DirX.size();
@@ -744,7 +751,7 @@ namespace
             const double tSl = SampleHealpixBilinear(coarse.TSl, order, dx, dy, dz);
             const double elevPosKm = std::max(0.0, static_cast<double>(tile_input.ElevM[i]) * 0.001);
 
-            io_pad.TFine[i] = static_cast<float>(tSl - k_LapseRateKPerKm * elevPosKm);
+            io_pad.TFine[i] = static_cast<float>(tSl - lapse_rate_k_per_km * elevPosKm);
             io_pad.PCoarse[i] = static_cast<float>(
                 std::max(0.0, SampleHealpixBilinear(coarse.Precip, order, dx, dy, dz)));
             io_pad.Flux[i] = static_cast<float>(
@@ -907,8 +914,7 @@ namespace
 
         // Add L0-balanced moisture recharge (P_coarse) so flat tiles stay in equilibrium
         // instead of decaying exponentially away from the outer halo boundary.
-        constexpr float k_InvSecondsPerYear = static_cast<float>(1.0 / k_SecondsPerYear);
-        const float bgSourceMS = std::max(0.0f, grid.CoarsePMYr[idx]) * k_InvSecondsPerYear;
+        const float bgSourceMS = std::max(0.0f, grid.CoarsePMYr[idx]) * grid.InvSecondsPerYear;
         const float rhsV = bgSourceMS + (axP + kD) * grid.WV[iXm] + (axM + kD) * grid.WV[iXp]
             + (ayP + kD) * grid.WV[iYm] + (ayM + kD) * grid.WV[iYp];
         const float rhsC = (axP + kD) * grid.WC[iXm] + (axM + kD) * grid.WC[iXp]
@@ -965,6 +971,7 @@ namespace
                                double l_l_m,
                                double l_d_m,
                                double beta0,
+                               double seconds_per_year,
                                std::span<const float> t_fine_c,
                                std::span<const float> ux_ms,
                                std::span<const float> uy_ms,
@@ -1034,6 +1041,7 @@ namespace
         {
             .PadW = pad_w,
             .InvDx = invDx,
+            .InvSecondsPerYear = static_cast<float>(1.0 / seconds_per_year),
             .UxMs = ux_ms.data(),
             .UyMs = uy_ms.data(),
             .CoarsePMYr = coarse_p_m_yr.data(),
@@ -1062,7 +1070,7 @@ namespace
         }
 
         out_precip_m_yr.resize(count);
-        const math::FloatVector8 secPerYearF = math::FloatVector8::Replicate(static_cast<float>(k_SecondsPerYear));
+        const math::FloatVector8 secPerYearF = math::FloatVector8::Replicate(static_cast<float>(seconds_per_year));
         size_t o = 0;
 
         for (; o + k_FloatLanes <= count; o += k_FloatLanes)
@@ -1075,7 +1083,7 @@ namespace
 
         for (; o < count; ++o)
         {
-            out_precip_m_yr[o] = kFVec[o] * std::max(0.0f, wC[o]) * static_cast<float>(k_SecondsPerYear);
+            out_precip_m_yr[o] = kFVec[o] * std::max(0.0f, wC[o]) * static_cast<float>(seconds_per_year);
         }
     }
 

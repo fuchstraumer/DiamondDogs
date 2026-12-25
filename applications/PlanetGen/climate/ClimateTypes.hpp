@@ -25,17 +25,65 @@ using ClimateResult = std::expected<T, ClimateError>;
 
 [[nodiscard]] std::string_view ToString(ClimateError error) noexcept;
 
+enum class FidelityTier : uint8_t
+{
+    Invalid = 0,
+    Fast = 1,
+    Standard = 2,
+    Deep = 3,
+};
+
+[[nodiscard]] std::string_view ToString(FidelityTier tier) noexcept;
+
+enum class SpinMode : uint8_t
+{
+    Invalid = 0,
+    Free = 1,
+    LockedToStar = 2,
+    LockedToPlanet = 3,
+};
+
+[[nodiscard]] std::string_view ToString(SpinMode spin) noexcept;
+
+struct NonDimNumbers
+{
+    double ThermalRossbyRt{ 0.0 };
+    double SupercriticalitySc{ 0.0 };
+    double ShallowWaterG{ 0.0 };
+    double WtgLambda{ 0.0 };
+    double RossbyWavenumberK{ 0.0 };
+    double WaveToRadRatio{ 0.0 };
+    double RadToOrbRatio{ 0.0 };
+};
+
+struct ConservationLedger
+{
+    double NetTorque{ 0.0 };
+    double HeatImbalanceWM2{ 0.0 };
+    double WaterBalanceRelErr{ 0.0 };
+    NonDimNumbers NonDim{};
+};
+
 struct GenotypeParams
 {
     double S0{ 1360.0 };
+    double YearDays{ 365.25 };
     double ObliquityDeg{ 23.45 };
     double Eccentricity{ 0.0 };
     double PerihelionDeg{ 0.0 };
+    SpinMode Spin{ SpinMode::Free };
     double RotationRateRadS{ 7.292115e-5 };
+    double MassEarths{ 1.0 };
     double RadiusKm{ 6371.0 };
+    double HeatFlowWPerM2{ 0.09 };
     double SurfacePressurePa{ 101325.0 };
+    double MolarMassGPerMol{ 28.97 };
     double GreenhouseA{ 203.3 };
     double OlrB{ 2.09 };
+    double CO2Bar{ 4.0e-4 };
+    double CH4Bar{ 0.0 };
+    double StratosphericAerosolTau{ 0.0 };
+    double MarineSulfateAlbedoDelta{ 0.0 };
     double LandAlbedo{ 0.30 };
     double StarTemperatureK{ 5770.0 };
     double BaseDiffusivityWPerM2K{ 0.649 };
@@ -58,6 +106,7 @@ struct GenotypeParams
     double RecycleScaleHeightKm{ 4.5 };
     double EddyMoistureDiffusivityM2S{ 8.0e5 };
     double StormTrackScale{ 1.0 };
+    FidelityTier Fidelity{ FidelityTier::Standard };
 };
 
 // Finite-volume spherical mesh on nested HEALPix stored in SoA layout.
@@ -103,6 +152,8 @@ struct InsolationHarmonics
     int32_t RingCount{ 0 };
     int32_t SamplesPerYear{ 0 };
     double MeanInsolationQ{ 0.0 };
+    double YearSeconds{ 0.0 };
+    double OmegaOrbRadS{ 0.0 };
 
     std::vector<float> S0;
     std::vector<float> S1Re;
@@ -199,6 +250,7 @@ struct ClimateStateM2
     // Absorbed minus emitted heat after the last temperature solve. Transport must not add or remove heat.
     // Only the CPU solver sets it.
     double HeatImbalanceWM2{ 0.0 };
+    ConservationLedger Ledger{};
     double SolveTimeMs{ 0.0 };
     int32_t PicardIterations{ 0 };
 

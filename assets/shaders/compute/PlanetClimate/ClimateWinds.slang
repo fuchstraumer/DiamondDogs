@@ -43,8 +43,8 @@ internal float2 EwComputeGeostrophicWind(uint i)
 
     if (det > 1e-18f)
     {
-        gx = -((a11 * b0 - a01 * b1) / det) / k_EwRhoAirWind;
-        gy = -((-a01 * b0 + a00 * b1) / det) / k_EwRhoAirWind;
+        gx = -((a11 * b0 - a01 * b1) / det) / EwUniforms.RhoAirKgM3;
+        gy = -((-a01 * b0 + a00 * b1) / det) / EwUniforms.RhoAirKgM3;
     }
 
     const float coriolis = 2.0f * EwUniforms.RotationRateRadS * EwCellDirSinLatIn[i].w;
@@ -243,8 +243,8 @@ void WindsRawItczCS(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     {
         const uint cell = EwLonBinCellsIn[e];
         const float tSl = EwTempSlMonthlyIn[mBase + cell];
-        const float qSat = EwSaturationSpecificHumidity(tSl, k_EwEarthPressurePa);
-        const float mse = k_EwCpAir * (tSl + k_EwKelvinOffset) + k_EwLv * EwUniforms.RelHumidity * qSat;
+        const float qSat = EwSaturationSpecificHumidity(tSl, EwUniforms.SurfacePressurePa, EwUniforms.WaterAirMolarRatio);
+        const float mse = EwUniforms.SpecificHeatCp * (tSl + k_EwKelvinOffset) + k_EwLv * EwUniforms.RelHumidity * qSat;
         localMax = max(localMax, mse);
     }
 
@@ -270,8 +270,8 @@ void WindsRawItczCS(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     {
         const uint cell = EwLonBinCellsIn[e];
         const float tSl = EwTempSlMonthlyIn[mBase + cell];
-        const float qSat = EwSaturationSpecificHumidity(tSl, k_EwEarthPressurePa);
-        const float mse = k_EwCpAir * (tSl + k_EwKelvinOffset) + k_EwLv * EwUniforms.RelHumidity * qSat;
+        const float qSat = EwSaturationSpecificHumidity(tSl, EwUniforms.SurfacePressurePa, EwUniforms.WaterAirMolarRatio);
+        const float mse = EwUniforms.SpecificHeatCp * (tSl + k_EwKelvinOffset) + k_EwLv * EwUniforms.RelHumidity * qSat;
         const float delta = (mse - maxMse) / k_EwMseSoftScale;
 
         if (delta < -30.0f)
@@ -365,7 +365,7 @@ void WindsPressureCS(uint3 tid : SV_DispatchThreadID)
     const float tAnomRing = clamp(tVal - ringMean, -25.0f, 25.0f);
     const float tAnomGlobal = clamp(tVal - globalMeanT, -35.0f, 35.0f);
     const float tAnom = (1.0f - globalBlend) * tAnomRing + globalBlend * tAnomGlobal;
-    const float pThermal = -k_EwThermalLowPaPerK * tAnom;
+    const float pThermal = -EwUniforms.ThermalLowPaPerK * tAnom;
 
     float pZonal = 0.0f;
 

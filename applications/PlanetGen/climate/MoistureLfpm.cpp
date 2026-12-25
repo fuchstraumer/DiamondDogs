@@ -1,6 +1,7 @@
 #include "MoistureLfpm.hpp"
 #include "ClimateMath.hpp"
 #include "ClimateTypes.hpp"
+#include "PlanetConstants.hpp"
 #include "SeasonalEbm.hpp"
 #include "SphereSolver.hpp"
 #include "math/MathDouble.hpp"
@@ -28,9 +29,6 @@ namespace
     constexpr int32_t k_EdgeCount = 4;
     constexpr int32_t k_FloatLanes = 8;
     constexpr int32_t k_DoubleLanes = 4;
-    constexpr double k_SecondsPerYear = 365.25 * 86400.0;
-    constexpr double k_SecondsPerMonth = k_SecondsPerYear / 12.0;
-    constexpr double k_RhoAir = 1.25;
     constexpr double k_RhoWater = 1025.0;
     constexpr double k_EvapCoeffCE = 1.2e-3;
     constexpr double k_SeaIceFreezeC = -1.8;
@@ -43,8 +41,6 @@ namespace
     constexpr double k_MinPetMYr = 0.05;
     constexpr double k_MinPrecipDenomMYr = 1e-6;
     constexpr double k_DegToRad = std::numbers::pi / 180.0;
-    constexpr double k_LapseRateKPerKm = 6.5;
-    constexpr double k_EadyThermalWindCoeff = 0.3098 * (9.81 / (0.01 * 288.0));
     constexpr double k_EadyRefGrowthRateS = 0.7e-5;
     constexpr double k_RossbySpeedMS = 80.0;
     constexpr double k_BaroDiffVapourM2S = 3.2e6;
@@ -63,6 +59,12 @@ namespace
         double DiffVapour;
         double DiffCloud;
         double StormTrackScale;
+        double YearSeconds;
+        double MonthSeconds;
+        double LapseRateKPerKm;
+        double EadyThermalWindCoeff;
+        double WaterAirMolarRatio;
+        bool LockedToStar;
     };
 
     struct StormGeometry
@@ -91,7 +93,9 @@ namespace
         std::vector<float> DiffDiagC;
     };
 
-    MoistureParams BuildMoistureParams(const SphereMeshFV& mesh, const GenotypeParams& params) noexcept;
+    MoistureParams BuildMoistureParams(const SphereMeshFV& mesh,
+                                       const GenotypeParams& params,
+                                       const PlanetConstants& pc) noexcept;
     StormGeometry BuildStormGeometry(const SphereMeshFV& mesh,
                                      const ClimateMask& mask,
                                      const GenotypeParams& params);
@@ -128,11 +132,14 @@ namespace
                                std::span<float> out_precip_ms,
                                std::span<float> out_vapour_flux,
                                std::span<float> out_cloud_flux) noexcept;
-    void ScaleMonthlyPrecipToYearly(std::span<const float> src_ms, std::span<float> dst_myr) noexcept;
+    void ScaleMonthlyPrecipToYearly(std::span<const float> src_ms,
+                                    double seconds_per_year,
+                                    std::span<float> dst_myr) noexcept;
     void ComputeDerivedIndices(const SphereMeshFV& mesh,
                                const ClimateMask& mask,
                                const ClimateStateM2& base_state,
                                const GenotypeParams& params,
+                               const MoistureParams& mp,
                                MoistureState& io_moisture);
 }
 
@@ -157,7 +164,8 @@ ClimateResult<MoistureState> SolveMoistureLfpm(const SphereMeshFV& mesh,
         return std::unexpected(ClimateError::InvalidDimensions);
     }
 
-    const MoistureParams mp = BuildMoistureParams(mesh, params);
+    const PlanetConstants pc = MakePlanetConstants(params);
+    const MoistureParams mp = BuildMoistureParams(mesh, params, pc);
     const StormGeometry stormGeom = BuildStormGeometry(mesh, mask, params);
 
     MoistureState moisture{};
@@ -271,7 +279,7 @@ ClimateResult<MoistureState> SolveMoistureLfpm(const SphereMeshFV& mesh,
         moisture.WaterBalanceRelErr = std::abs(totalNetPrecipSum - totalEvapSum) / totalEvapSum;
     }
 
-    ComputeDerivedIndices(mesh, mask, base_state, params, moisture);
+    ComputeDerivedIndices(mesh, mask, base_state, params, mp, moisture);
 
     const auto tEnd = std::chrono::steady_clock::now();
     moisture.SolveTimeMs = std::chrono::duration<double, std::milli>(tEnd - tStart).count();
@@ -301,13 +309,16 @@ ClimateResult<ClimateStateM3> SolveGlobalClimateM3(const SphereMeshFV& mesh,
     ClimateStateM3 state{};
     state.Base = std::move(*baseRes);
     state.Moisture = std::move(*moistRes);
+    state.Base.Ledger.WaterBalanceRelErr = state.Moisture.WaterBalanceRelErr;
 
     return state;
 }
 
 namespace
 {
-    MoistureParams BuildMoistureParams(const SphereMeshFV& mesh, const GenotypeParams& params) noexcept
+    MoistureParams BuildMoistureParams(const SphereMeshFV& mesh,
+                                       const GenotypeParams& params,
+                                       const PlanetConstants& pc) noexcept
     {
         const double lC = std::max(params.CondensationLengthKm, 1.0) * 1000.0;
         const double lF = std::max(params.FalloutLengthKm, 1.0) * 1000.0;
@@ -321,10 +332,16 @@ namespace
             .FalloutLengthM = lF,
             .Beta0 = (1.0 - lC / lL) * (lL / lF - 1.0),
             .InvArea = 1.0 / mesh.CellAreaM2,
-            .EvapPrefactor = params.WaterInventoryScale * (k_RhoAir / k_RhoWater) * k_EvapCoeffCE,
+            .EvapPrefactor = params.WaterInventoryScale * (pc.RhoAirKgM3 / k_RhoWater) * k_EvapCoeffCE,
             .DiffVapour = diffVapour,
             .DiffCloud = 0.25 * diffVapour,
             .StormTrackScale = std::max(params.StormTrackScale, 0.0),
+            .YearSeconds = pc.YearSeconds,
+            .MonthSeconds = pc.MonthSeconds,
+            .LapseRateKPerKm = pc.LapseRateKPerKm,
+            .EadyThermalWindCoeff = pc.EadyThermalWindCoeff,
+            .WaterAirMolarRatio = pc.WaterAirMolarRatio,
+            .LockedToStar = (pc.Spin == SpinMode::LockedToStar),
         };
     }
 
@@ -484,8 +501,8 @@ namespace
         const math::FloatVector8 vOne = math::FloatVector8::Replicate(1.0f);
         const math::FloatVector8 vHalf = math::FloatVector8::Replicate(0.5f);
         const math::FloatVector8 vQuarter = math::FloatVector8::Replicate(0.25f);
-        const math::FloatVector8 vLapse = math::FloatVector8::Replicate(static_cast<float>(k_LapseRateKPerKm));
-        const double eadyScale = k_EadyThermalWindCoeff / k_EadyRefGrowthRateS;
+        const math::FloatVector8 vLapse = math::FloatVector8::Replicate(static_cast<float>(mp.LapseRateKPerKm));
+        const double eadyScale = mp.EadyThermalWindCoeff / k_EadyRefGrowthRateS;
         const math::FloatVector8 vEadyScale = math::FloatVector8::Replicate(static_cast<float>(eadyScale));
         const math::FloatVector8 vBaseDiff = math::FloatVector8::Replicate(static_cast<float>(mp.DiffVapour));
         const math::FloatVector8 vStormDiff =
@@ -507,7 +524,7 @@ namespace
         for (; i < n; ++i)
         {
             const double elevPosKm = std::max(0.0, static_cast<double>(elevPtr[i]));
-            tSlPtr[i] = static_cast<float>(static_cast<double>(tempPtr[i]) + k_LapseRateKPerKm * elevPosKm);
+            tSlPtr[i] = static_cast<float>(static_cast<double>(tempPtr[i]) + mp.LapseRateKPerKm * elevPosKm);
         }
 
         const float* rotPtr = geom.RotFactor.data();
@@ -797,7 +814,9 @@ namespace
 
             if (isWater && tSurfC >= k_SeaIceFreezeC)
             {
-                const double qSat = SaturationSpecificHumidity(tSurfC, params.SurfacePressurePa);
+                const double qSat = SaturationSpecificHumidity(tSurfC,
+                                                               params.SurfacePressurePa,
+                                                               mp.WaterAirMolarRatio);
                 const double uEvap = std::max(std::hypot(uMag, 0.5 * uStorm), k_MinWindEvapMS);
                 evap = mp.EvapPrefactor * uEvap * std::max(0.0, (1.0 - params.RelHumidity) * qSat);
             }
@@ -857,10 +876,12 @@ namespace
         return monthNetPrecipSum;
     }
 
-    void ScaleMonthlyPrecipToYearly(std::span<const float> src_ms, std::span<float> dst_myr) noexcept
+    void ScaleMonthlyPrecipToYearly(std::span<const float> src_ms,
+                                    double seconds_per_year,
+                                    std::span<float> dst_myr) noexcept
     {
         const size_t n = src_ms.size();
-        const math::FloatVector8 scale = math::FloatVector8::Replicate(static_cast<float>(k_SecondsPerYear));
+        const math::FloatVector8 scale = math::FloatVector8::Replicate(static_cast<float>(seconds_per_year));
         size_t i = 0;
 
         for (; i + k_FloatLanes <= n; i += k_FloatLanes)
@@ -870,7 +891,7 @@ namespace
 
         for (; i < n; ++i)
         {
-            dst_myr[i] = static_cast<float>(static_cast<double>(src_ms[i]) * k_SecondsPerYear);
+            dst_myr[i] = static_cast<float>(static_cast<double>(src_ms[i]) * seconds_per_year);
         }
     }
 
@@ -878,6 +899,7 @@ namespace
                                const ClimateMask& mask,
                                const ClimateStateM2& base_state,
                                const GenotypeParams& params,
+                               const MoistureParams& mp,
                                MoistureState& io_moisture)
     {
         const size_t n = static_cast<size_t>(mesh.CellCount);
@@ -892,7 +914,7 @@ namespace
         io_moisture.SeasonalityIndex.assign(n, 0.0f);
         io_moisture.AridityIndex.assign(n, 0.0f);
 
-        ScaleMonthlyPrecipToYearly(io_moisture.PrecipMonthlyMS, io_moisture.PrecipMonthlyMYr);
+        ScaleMonthlyPrecipToYearly(io_moisture.PrecipMonthlyMS, mp.YearSeconds, io_moisture.PrecipMonthlyMYr);
 
         double sumPrecipAll = 0.0;
         double sumPrecipLand = 0.0;
@@ -912,10 +934,10 @@ namespace
             for (size_t m = 0; m < static_cast<size_t>(k_MonthCount); ++m)
             {
                 const size_t idx = m * n + i;
-                const double pM = static_cast<double>(io_moisture.PrecipMonthlyMS[idx]) * k_SecondsPerMonth;
+                const double pM = static_cast<double>(io_moisture.PrecipMonthlyMS[idx]) * mp.MonthSeconds;
                 pMonthMYr[m] = pM;
                 pAnnual += pM;
-                eAnnual += static_cast<double>(io_moisture.EvapMonthlyMS[idx]) * k_SecondsPerMonth;
+                eAnnual += static_cast<double>(io_moisture.EvapMonthlyMS[idx]) * mp.MonthSeconds;
 
                 const double tC = static_cast<double>(base_state.TempMonthlyC[idx]);
                 tMonthC[m] = tC;
@@ -980,7 +1002,7 @@ namespace
                         continue;
                     }
 
-                    const double dayFac = params.TidalLock
+                    const double dayFac = mp.LockedToStar
                         ? 1.0
                         : ComputeDaylightFactor(sinLat, obliqRad, m);
                     const double petMm = 16.0 * dayFac * std::pow((10.0 * tC) / heatIndexI, aExp);

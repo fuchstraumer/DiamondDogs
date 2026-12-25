@@ -57,13 +57,14 @@ inline constexpr loom::ResourceKey<loom::Buffer> LfpmWbPartialKey{ "Climate.Mois
 inline constexpr loom::ResourceKey<loom::Buffer> LfpmAnnualPartialKey{ "Climate.Moisture.AnnualPartial" };
 inline constexpr loom::ResourceKey<loom::Buffer> LfpmGlobalStatsKey{ "Climate.Moisture.GlobalStats" };
 
-// Exact 80-byte std140 layout matching LfpmUniforms in ClimateMoisture.slang.
+// Exact 96-byte std140 layout matching LfpmUniforms in ClimateMoisture.slang.
 struct LfpmGpuUniforms
 {
     float LengthParams[4];
     float PhysicsParams[4];
     float SurfaceParams[4];
     float PlanetParams[4];
+    float DerivedParams[4];
     uint32_t CellCount;
     uint32_t MonthIndex;
     uint32_t PartialCount;

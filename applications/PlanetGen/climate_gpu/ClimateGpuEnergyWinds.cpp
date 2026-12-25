@@ -9,6 +9,7 @@
 #include "LoomKeys.hpp"
 #include "OceanCirculation.hpp"
 #include "PassBuilders.hpp"
+#include "PlanetConstants.hpp"
 #include "SeasonalEbm.hpp"
 #include "SequenceBuilder.hpp"
 #include "SphereMeshFV.hpp"
@@ -31,6 +32,7 @@ namespace
     constexpr double k_MinStommelFriction = 2.0e-6;
     constexpr double k_RhoOcean = 1025.0;
     constexpr double k_RadToDeg = 180.0 / std::numbers::pi;
+    constexpr double k_HblM = 3000.0;
     constexpr int32_t k_MinIslandCells = 4;
     constexpr int32_t k_ItczThreadsPerBin = 64;
     constexpr loom::RunPolicy k_Trigger = loom::RunPolicy::OnTrigger;
@@ -87,7 +89,7 @@ namespace
                          int32_t bins);
 }
 
-static_assert(sizeof(ClimateEnergyWindsUniforms) == 128u);
+static_assert(sizeof(ClimateEnergyWindsUniforms) == 160u);
 
 bool BuildClimateRingWeights(const InsolationHarmonics& harmonics,
                              ClimateEnergyWindsRingWeights& out_weights)
@@ -402,6 +404,7 @@ ClimateEnergyWindsUniforms MakeClimateEnergyWindsUniforms(const SphereMeshFV& me
                                                           double friction_r,
                                                           bool pin_first_cell)
 {
+    const PlanetConstants pc = MakePlanetConstants(params);
     const double omega = std::max(std::abs(params.RotationRateRadS), 1.0e-12);
     const double hadleyDeg = std::min(30.0 * std::sqrt(k_EarthOmega / omega), 90.0);
     const int32_t bandCount = std::clamp(static_cast<int32_t>(std::llround(3.0 * std::sqrt(omega / k_EarthOmega))), 1, 9);
@@ -414,6 +417,7 @@ ClimateEnergyWindsUniforms MakeClimateEnergyWindsUniforms(const SphereMeshFV& me
     const double rRatio = std::max(params.RadiusKm, 100.0) / k_EarthRadiusKm;
     const double diffScale = std::pow(pRatio, 0.4) * std::pow(oRatio, -0.8) * std::pow(rRatio, -1.2);
     const double diffCap = 1.44 * std::max(params.OlrB, 0.1);
+    const double thermalLowPaPerK = (pc.RhoAirKgM3 * pc.GravityMS2 * k_HblM) / pc.ReferenceTempK;
 
     uint32_t flags = k_EwFlagHasOcean | k_EwFlagHasWinds;
 
@@ -422,7 +426,7 @@ ClimateEnergyWindsUniforms MakeClimateEnergyWindsUniforms(const SphereMeshFV& me
         flags |= k_EwFlagPinFirstCell;
     }
 
-    if (params.TidalLock)
+    if (pc.Spin == SpinMode::LockedToStar)
     {
         flags |= k_EwFlagTidalLock;
     }
@@ -446,7 +450,7 @@ ClimateEnergyWindsUniforms MakeClimateEnergyWindsUniforms(const SphereMeshFV& me
         .CellAreaM2 = static_cast<float>(mesh.CellAreaM2),
         .DxM = static_cast<float>(mesh.DxM),
         .RotationRateRadS = static_cast<float>(params.RotationRateRadS),
-        .SurfacePressurePa = static_cast<float>(params.SurfacePressurePa),
+        .SurfacePressurePa = static_cast<float>(pc.SurfacePressurePa),
         .GreenhouseA = static_cast<float>(params.GreenhouseA),
         .OlrB = static_cast<float>(params.OlrB),
         .RelHumidity = static_cast<float>(params.RelHumidity),
@@ -466,6 +470,14 @@ ClimateEnergyWindsUniforms MakeClimateEnergyWindsUniforms(const SphereMeshFV& me
         .ItczRadius = itczRadius,
         .LandAlbedo = static_cast<float>(params.LandAlbedo),
         .IceAlbedo = static_cast<float>(ComputeIceAlbedo(params.StarTemperatureK)),
+        .OmegaOrbRadS = static_cast<float>(pc.OmegaOrbRadS),
+        .GravityMS2 = static_cast<float>(pc.GravityMS2),
+        .RhoAirKgM3 = static_cast<float>(pc.RhoAirKgM3),
+        .SpecificHeatCp = static_cast<float>(pc.SpecificHeatCp),
+        .WaterAirMolarRatio = static_cast<float>(pc.WaterAirMolarRatio),
+        .LapseRateKPerKm = static_cast<float>(pc.LapseRateKPerKm),
+        .ReferenceTempK = static_cast<float>(pc.ReferenceTempK),
+        .ThermalLowPaPerK = static_cast<float>(thermalLowPaPerK),
     };
 }
 

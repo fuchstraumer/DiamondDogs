@@ -1,6 +1,7 @@
 #include "Insolation.hpp"
 #include "ClimateMath.hpp"
 #include "ClimateTypes.hpp"
+#include "PlanetConstants.hpp"
 #include "math/MathDouble.hpp"
 #include <algorithm>
 #include <array>
@@ -90,7 +91,13 @@ ClimateResult<InsolationHarmonics> ComputeInsolationHarmonics(const SphereMeshFV
         return std::unexpected(ClimateError::InvalidArguments);
     }
 
-    const double qMean = 0.25 * params.S0;
+    if (!std::isfinite(params.YearDays) || params.YearDays <= 0.0)
+    {
+        return std::unexpected(ClimateError::InvalidArguments);
+    }
+
+    const PlanetConstants pc = MakePlanetConstants(params);
+    const double qMean = pc.MeanInsolationQ;
     const size_t ringCount = static_cast<size_t>(mesh.RingCount);
     const size_t sampleCount = static_cast<size_t>(samples_per_year);
 
@@ -98,13 +105,15 @@ ClimateResult<InsolationHarmonics> ComputeInsolationHarmonics(const SphereMeshFV
     out.RingCount = mesh.RingCount;
     out.SamplesPerYear = samples_per_year;
     out.MeanInsolationQ = qMean;
+    out.YearSeconds = pc.YearSeconds;
+    out.OmegaOrbRadS = pc.OmegaOrbRadS;
     out.S0.assign(ringCount, 0.0f);
     out.S1Re.assign(ringCount, 0.0f);
     out.S1Im.assign(ringCount, 0.0f);
     out.S2Re.assign(ringCount, 0.0f);
     out.S2Im.assign(ringCount, 0.0f);
 
-    if (params.TidalLock)
+    if (IsLockedToStar(params.Spin, params.TidalLock))
     {
         const double lonRad = params.SubstellarLonDeg * k_DegToRad;
         const double latRad = params.SubstellarLatDeg * k_DegToRad;

@@ -1,6 +1,7 @@
 #include "OceanCirculation.hpp"
 #include "ClimateMath.hpp"
 #include "ClimateTypes.hpp"
+#include "PlanetConstants.hpp"
 #include "SphereSolver.hpp"
 #include "math/MathWide.hpp"
 #include <algorithm>
@@ -108,6 +109,7 @@ void ComputeWindStress(const SphereMeshFV& mesh,
                        std::span<const uint8_t> connected_ocean,
                        std::span<const float> wind_east,
                        std::span<const float> wind_north,
+                       double rho_air_kg_m3,
                        std::vector<float>& out_tau_east,
                        std::vector<float>& out_tau_north)
 {
@@ -115,7 +117,7 @@ void ComputeWindStress(const SphereMeshFV& mesh,
     out_tau_east.assign(n, 0.0f);
     out_tau_north.assign(n, 0.0f);
 
-    const float dragFactor = static_cast<float>(k_RhoAir * k_DragCoeff);
+    const float dragFactor = static_cast<float>(rho_air_kg_m3 * k_DragCoeff);
     const math::FloatVector8 factor = math::FloatVector8::Replicate(dragFactor);
     const math::FloatVector8 zero = math::FloatVector8::Zero();
     size_t i = 0;
@@ -141,10 +143,20 @@ void ComputeWindStress(const SphereMeshFV& mesh,
 
         const double ue = static_cast<double>(wind_east[i]);
         const double un = static_cast<double>(wind_north[i]);
-        const double scale = k_RhoAir * k_DragCoeff * std::hypot(ue, un);
+        const double scale = rho_air_kg_m3 * k_DragCoeff * std::hypot(ue, un);
         out_tau_east[i] = static_cast<float>(scale * ue);
         out_tau_north[i] = static_cast<float>(scale * un);
     }
+}
+
+void ComputeWindStress(const SphereMeshFV& mesh,
+                       std::span<const uint8_t> connected_ocean,
+                       std::span<const float> wind_east,
+                       std::span<const float> wind_north,
+                       std::vector<float>& out_tau_east,
+                       std::vector<float>& out_tau_north)
+{
+    ComputeWindStress(mesh, connected_ocean, wind_east, wind_north, k_RhoAir, out_tau_east, out_tau_north);
 }
 
 int32_t BuildStommelMaskAndIslands(const SphereMeshFV& mesh,
@@ -349,10 +361,12 @@ ClimateResult<OceanState> SolveOceanCirculationWithCache(const SphereMeshFV& mes
     state.FrictionR = io_cache.FrictionR;
     state.BoundaryWidthCells = io_cache.BoundaryWidthCells;
 
+    const PlanetConstants pc = MakePlanetConstants(params);
     ComputeWindStress(mesh,
                       mask.ConnectedOcean,
                       wind_east,
                       wind_north,
+                      pc.RhoAirKgM3,
                       state.WindStressEast,
                       state.WindStressNorth);
 

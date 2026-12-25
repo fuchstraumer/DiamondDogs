@@ -14,6 +14,7 @@ namespace
     constexpr double k_BetaMin = 0.5;
     constexpr double k_BetaMax = 80.0;
     constexpr double k_EarthPressurePa = 101325.0;
+    constexpr double k_EarthWaterAirRatio = 18.01528 / 28.97;
     constexpr double k_Lv = 2.5e6;
     constexpr double k_Rv = 461.5;
     constexpr double k_KelvinOffset = 273.15;
@@ -56,16 +57,30 @@ std::span<const uint32_t> GetPerformanceCoreIds() noexcept
     return s_Topology.AllCores();
 }
 
-double SaturationSpecificHumidity(double temp_c, double pressure_pa) noexcept
+double SaturationSpecificHumidity(double temp_c,
+                                  double pressure_pa,
+                                  double water_air_molar_ratio) noexcept
 {
     const double tClamped = std::clamp(temp_c, -80.0, 60.0);
-    return 0.622 * SaturationVaporPressurePa(tClamped) / std::max(pressure_pa, 100.0);
+    return water_air_molar_ratio * SaturationVaporPressurePa(tClamped) / std::max(pressure_pa, 100.0);
+}
+
+double SaturationSpecificHumidity(double temp_c, double pressure_pa) noexcept
+{
+    return SaturationSpecificHumidity(temp_c, pressure_pa, k_EarthWaterAirRatio);
+}
+
+double DqStarDT(double temp_k, double pressure_pa, double water_air_molar_ratio) noexcept
+{
+    const double qStar = water_air_molar_ratio
+        * SaturationVaporPressurePa(temp_k - k_KelvinOffset)
+        / std::max(pressure_pa, 100.0);
+    return qStar * k_Lv / (k_Rv * temp_k * temp_k);
 }
 
 double DqStarDT(double temp_k) noexcept
 {
-    const double qStar = 0.622 * SaturationVaporPressurePa(temp_k - k_KelvinOffset) / k_EarthPressurePa;
-    return qStar * k_Lv / (k_Rv * temp_k * temp_k);
+    return DqStarDT(temp_k, k_EarthPressurePa, k_EarthWaterAirRatio);
 }
 
 double ComputeBeta(double t_surf_c, double beta0) noexcept

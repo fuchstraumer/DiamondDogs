@@ -1,5 +1,6 @@
 #include "AtmosphereWinds.hpp"
 #include "ClimateMath.hpp"
+#include "PlanetConstants.hpp"
 #include "math/MathWide.hpp"
 #include <algorithm>
 #include <cmath>
@@ -14,15 +15,9 @@ namespace
 {
     constexpr double k_EarthOmega = 7.292115e-5;
     constexpr double k_RadToDeg = 180.0 / std::numbers::pi;
-    constexpr double k_RhoAir = 1.2;
-    constexpr double k_Gravity = 9.81;
     constexpr double k_HblM = 3000.0;
-    constexpr double k_TRefK = 288.0;
-    constexpr double k_CpAir = 1004.0;
     constexpr double k_Lv = 2.5e6;
-    constexpr double k_EarthPressurePa = 101325.0;
     constexpr double k_ZonalAmpPa = 1000.0;
-    constexpr double k_ThermalLowPaPerK = (k_RhoAir * k_Gravity * k_HblM) / k_TRefK;
     constexpr double k_EpsOcean = 1.0 / (0.5 * 86400.0);
     constexpr double k_EpsLand = 1.0 / (0.25 * 86400.0);
     constexpr double k_MaxWindSpeedMS = 35.0;
@@ -60,6 +55,7 @@ namespace
                                     std::span<const float> temp_monthly_c) noexcept;
     void ScanMoistStaticEnergy(const SphereMeshFV& mesh,
                                const LonGrid& grid,
+                               const PlanetConstants& pc,
                                std::span<const float> temp_c,
                                double rel_humidity,
                                std::vector<double>& out_ring_mean_t,
@@ -71,7 +67,7 @@ namespace
     double InterpolateItczDeg(const std::vector<double>& smooth_itcz, double bin_frac) noexcept;
     void FillPressureSlice(const SphereMeshFV& mesh,
                            const LonGrid& grid,
-                           const GenotypeParams& params,
+                           const PlanetConstants& pc,
                            const WindState& wind,
                            double zonal_weight,
                            double global_mean_t,
@@ -82,6 +78,7 @@ namespace
                            std::span<float> out_pressure_pa);
     PressureGradient FitPressureGradient(const SphereMeshFV& mesh,
                                          std::span<const float> pressure_pa,
+                                         double rho_air,
                                          size_t cell) noexcept;
     void GeostrophicWind(const PressureGradient& gradient,
                          double coriolis,
@@ -92,6 +89,7 @@ namespace
                                         std::span<const uint8_t> connected_ocean,
                                         std::span<const float> pressure_pa,
                                         double rotation_rate,
+                                        double rho_air,
                                         std::span<float> out_wind_east,
                                         std::span<float> out_wind_north);
     void AccumulateMonthlyMean(std::span<const float> month, std::span<float> out_annual) noexcept;
@@ -130,9 +128,10 @@ ClimateResult<WindState> ComputeInitialAnnualWinds(const SphereMeshFV& mesh,
     out.AnnualWindEast.assign(n, 0.0f);
     out.AnnualWindNorth.assign(n, 0.0f);
 
+    const PlanetConstants pc = MakePlanetConstants(params);
     std::vector<float> pressure(n, 0.0f);
 
-    if (!params.TidalLock)
+    if (pc.Spin != SpinMode::LockedToStar)
     {
         for (size_t i = 0; i < n; ++i)
         {
@@ -147,6 +146,7 @@ ClimateResult<WindState> ComputeInitialAnnualWinds(const SphereMeshFV& mesh,
                                    mask.ConnectedOcean,
                                    pressure,
                                    params.RotationRateRadS,
+                                   pc.RhoAirKgM3,
                                    out.AnnualWindEast,
                                    out.AnnualWindNorth);
 
@@ -177,6 +177,7 @@ ClimateResult<WindState> ComputeMonthlyWinds(const SphereMeshFV& mesh,
     out.AnnualWindEast.assign(n, 0.0f);
     out.AnnualWindNorth.assign(n, 0.0f);
 
+    const PlanetConstants pc = MakePlanetConstants(params);
     const LonGrid grid = BuildLonGrid(mesh);
     const ItczSmoothing smoothing = BuildItczSmoothing(params, out.HadleyWidthDeg);
     const double zonalWeight = ComputeAnnualZonalWeight(mesh, temp_monthly_c);
@@ -197,6 +198,7 @@ ClimateResult<WindState> ComputeMonthlyWinds(const SphereMeshFV& mesh,
 
         ScanMoistStaticEnergy(mesh,
                               grid,
+                              pc,
                               tempSlice,
                               params.RelHumidity,
                               ringMeanT,
@@ -205,7 +207,7 @@ ClimateResult<WindState> ComputeMonthlyWinds(const SphereMeshFV& mesh,
         SmoothItczProfile(smoothing, rawItcz, smoothItcz);
         FillPressureSlice(mesh,
                           grid,
-                          params,
+                          pc,
                           out,
                           zonalWeight,
                           globalMeanT,
@@ -218,6 +220,7 @@ ClimateResult<WindState> ComputeMonthlyWinds(const SphereMeshFV& mesh,
                                        mask.ConnectedOcean,
                                        pSlice,
                                        params.RotationRateRadS,
+                                       pc.RhoAirKgM3,
                                        ueSlice,
                                        unSlice);
         AccumulateMonthlyMean(ueSlice, out.AnnualWindEast);
@@ -366,6 +369,7 @@ namespace
 
     void ScanMoistStaticEnergy(const SphereMeshFV& mesh,
                                const LonGrid& grid,
+                               const PlanetConstants& pc,
                                std::span<const float> temp_c,
                                double rel_humidity,
                                std::vector<double>& out_ring_mean_t,
@@ -383,8 +387,10 @@ namespace
         for (size_t i = 0; i < n; ++i)
         {
             const double tSlC = static_cast<double>(temp_c[i]);
-            const double humidity = SaturationSpecificHumidity(tSlC, k_EarthPressurePa);
-            const double mse = k_CpAir * (tSlC + 273.15) + k_Lv * rel_humidity * humidity;
+            const double humidity = SaturationSpecificHumidity(tSlC,
+                                                               pc.SurfacePressurePa,
+                                                               pc.WaterAirMolarRatio);
+            const double mse = pc.SpecificHeatCp * (tSlC + 273.15) + k_Lv * rel_humidity * humidity;
             const size_t bin = static_cast<size_t>(grid.BinOfCell[i]);
 
             mseOfCell[i] = mse;
@@ -467,7 +473,7 @@ namespace
 
     void FillPressureSlice(const SphereMeshFV& mesh,
                            const LonGrid& grid,
-                           const GenotypeParams& params,
+                           const PlanetConstants& pc,
                            const WindState& wind,
                            double zonal_weight,
                            double global_mean_t,
@@ -478,6 +484,7 @@ namespace
                            std::span<float> out_pressure_pa)
     {
         const double globalBlend = (1.0 - zonal_weight) * k_HighObliqGlobalThermalWeight;
+        const double thermalLowPaPerK = (pc.RhoAirKgM3 * pc.GravityMS2 * k_HblM) / pc.ReferenceTempK;
 
         for (size_t i = 0; i < temp_c.size(); ++i)
         {
@@ -492,10 +499,10 @@ namespace
             const double tAnomRing = std::clamp(tVal - ringMean, -25.0, 25.0);
             const double tAnomGlobal = std::clamp(tVal - global_mean_t, -35.0, 35.0);
             const double tAnom = (1.0 - globalBlend) * tAnomRing + globalBlend * tAnomGlobal;
-            const double pThermal = -k_ThermalLowPaPerK * tAnom;
+            const double pThermal = -thermalLowPaPerK * tAnom;
             double pZonal = 0.0;
 
-            if (!params.TidalLock)
+            if (pc.Spin != SpinMode::LockedToStar)
             {
                 pZonal = zonal_weight * ZonalPressureTemplate(grid.LatDegOfCell[i] - itczEff,
                                                               wind.HadleyWidthDeg,
@@ -509,6 +516,7 @@ namespace
 
     PressureGradient FitPressureGradient(const SphereMeshFV& mesh,
                                          std::span<const float> pressure_pa,
+                                         double rho_air,
                                          size_t cell) noexcept
     {
         const double p0 = static_cast<double>(pressure_pa[cell]);
@@ -543,7 +551,7 @@ namespace
         const double dpdx = (a11 * b0 - a01 * b1) / det;
         const double dpdy = (-a01 * b0 + a00 * b1) / det;
 
-        return PressureGradient{ -dpdx / k_RhoAir, -dpdy / k_RhoAir };
+        return PressureGradient{ -dpdx / rho_air, -dpdy / rho_air };
     }
 
     void GeostrophicWind(const PressureGradient& gradient,
@@ -574,12 +582,13 @@ namespace
                                         std::span<const uint8_t> connected_ocean,
                                         std::span<const float> pressure_pa,
                                         double rotation_rate,
+                                        double rho_air,
                                         std::span<float> out_wind_east,
                                         std::span<float> out_wind_north)
     {
         for (size_t i = 0; i < static_cast<size_t>(mesh.CellCount); ++i)
         {
-            const PressureGradient gradient = FitPressureGradient(mesh, pressure_pa, i);
+            const PressureGradient gradient = FitPressureGradient(mesh, pressure_pa, rho_air, i);
             const double coriolis = 2.0 * rotation_rate * static_cast<double>(mesh.SinLat[i]);
             const double friction = (connected_ocean[i] != 0u) ? k_EpsOcean : k_EpsLand;
             double ue = 0.0;

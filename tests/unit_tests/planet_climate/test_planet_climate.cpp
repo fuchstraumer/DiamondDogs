@@ -2,6 +2,7 @@
 #include "BiomeCohesion.hpp"
 #include "ClimateIo.hpp"
 #include "ClimateKinds.hpp"
+#include "ClimateMath.hpp"
 #include "ClimateTypes.hpp"
 #include "ContentDiagnostic.hpp"
 #include "ContentTypes.hpp"
@@ -13,6 +14,8 @@
 #include "MoistureLfpm.hpp"
 #include "OceanCirculation.hpp"
 #include "ParamsBox.hpp"
+#include "PlanetConstants.hpp"
+#include "../descriptor/PlanetDescriptor.hpp"
 #include "RecipeTable.hpp"
 #include "SeasonalEbm.hpp"
 #include "SphereMeshFV.hpp"
@@ -1807,4 +1810,155 @@ TEST(PlanetClimateM2, ZeroObliquityConverges)
     ASSERT_TRUE(res.has_value()) << planet::climate::ToString(res.error());
     ASSERT_EQ(res->TempMeanC.size(), n);
     EXPECT_TRUE(std::isfinite(res->TempMeanC[0]));
+}
+
+TEST(PlanetClimatePhase0, PlanetConstantsDualAdapterAndNonDimNumbers)
+{
+    using planet::climate::FidelityTier;
+    using planet::climate::InterpolateShieldsClearSkyAlbedos;
+    using planet::climate::MakePlanetConstants;
+    using planet::climate::PlanetConstants;
+    using planet::climate::ShieldsClearSkyAlbedos;
+    using planet::climate::SpinMode;
+
+    planet::PlanetDescriptor earthDesc{};
+    const PlanetConstants fromDesc = MakePlanetConstants(earthDesc);
+    const PlanetConstants fromLegacy = MakePlanetConstants(GenotypeParams{});
+
+    EXPECT_NEAR(fromDesc.GravityMS2, 9.82025, 1e-3);
+    EXPECT_NEAR(fromDesc.GravityMS2, fromLegacy.GravityMS2, 1e-9);
+    EXPECT_NEAR(fromDesc.GasConstantRd, 287.0025, 1e-2);
+    EXPECT_NEAR(fromDesc.SpecificHeatCp, 1004.509, 1e-1);
+    EXPECT_NEAR(fromDesc.WaterAirMolarRatio, 18.01528 / 28.97, 1e-9);
+    EXPECT_NEAR(fromDesc.RhoAirKgM3, fromLegacy.RhoAirKgM3, 1e-9);
+    EXPECT_NEAR(fromDesc.YearSeconds, 365.25 * 86400.0, 1e-6);
+    EXPECT_NEAR(fromDesc.OmegaOrbRadS, (2.0 * std::numbers::pi) / (365.25 * 86400.0), 1e-14);
+    EXPECT_GT(fromDesc.LapseRateKPerKm, 5.0);
+    EXPECT_LT(fromDesc.LapseRateKPerKm, fromDesc.DryLapseRateKPerKm);
+    EXPECT_EQ(fromDesc.Fidelity, FidelityTier::Standard);
+    EXPECT_EQ(fromDesc.Spin, SpinMode::Free);
+
+    // Non-dimensional control numbers must be positive, finite, and scale properly with gravity/rotation/pressure.
+    EXPECT_GT(fromDesc.NonDim.ThermalRossbyRt, 0.0);
+    EXPECT_GT(fromDesc.NonDim.SupercriticalitySc, 0.0);
+    EXPECT_GT(fromDesc.NonDim.ShallowWaterG, 0.0);
+    EXPECT_GT(fromDesc.NonDim.WtgLambda, 0.0);
+    EXPECT_GT(fromDesc.NonDim.RossbyWavenumberK, 0.0);
+    EXPECT_GT(fromDesc.NonDim.WaveToRadRatio, 0.0);
+    EXPECT_GT(fromDesc.NonDim.RadToOrbRatio, 0.0);
+
+    planet::PlanetDescriptor slowThick = earthDesc;
+    slowThick.Orbit.RotationHours = 240.0;
+    slowThick.Water.SurfacePressurePa = 5.0 * 101325.0;
+    slowThick.Body.MassEarths = 2.0;
+    const PlanetConstants pcSlow = MakePlanetConstants(slowThick);
+    EXPECT_NEAR(pcSlow.GravityMS2, 2.0 * fromDesc.GravityMS2, 1e-3);
+    EXPECT_GT(pcSlow.NonDim.WtgLambda, fromDesc.NonDim.WtgLambda * 5.0);
+    EXPECT_GT(pcSlow.NonDim.RadToOrbRatio, fromDesc.NonDim.RadToOrbRatio * 2.0);
+
+    // Shields (2013) Table 2 exact anchor values and monotonic darkening toward M-dwarfs.
+    const ShieldsClearSkyAlbedos mStar = InterpolateShieldsClearSkyAlbedos(3400.0);
+    const ShieldsClearSkyAlbedos gStar = InterpolateShieldsClearSkyAlbedos(5770.0);
+    const ShieldsClearSkyAlbedos fStar = InterpolateShieldsClearSkyAlbedos(7200.0);
+    EXPECT_NEAR(mStar.Snow, 0.51963, 1e-6);
+    EXPECT_NEAR(gStar.Snow, 0.79724, 1e-6);
+    EXPECT_NEAR(fStar.Snow, 0.84988, 1e-6);
+    EXPECT_LT(mStar.Snow, gStar.Snow);
+    EXPECT_LT(gStar.Snow, fStar.Snow);
+    EXPECT_LT(mStar.BlueIce, gStar.BlueIce);
+}
+
+TEST(PlanetClimatePhase0, SpinModeLockedToPlanetAndYearDays)
+{
+    using planet::climate::BuildAquaplanetMask;
+    using planet::climate::ClimateMask;
+    using planet::climate::ClimateStateM2;
+    using planet::climate::SolveGlobalClimateM2;
+    using planet::climate::SpinMode;
+
+    const ClimateResult<SphereMeshFV> meshRes = BuildSphereMeshFV(4u, 6371.0);
+    ASSERT_TRUE(meshRes.has_value());
+    const SphereMeshFV& mesh = *meshRes;
+
+    // A moon locked to its planet still has sunrise: DailyQ is populated and TidalQ stays empty.
+    GenotypeParams moonParams{};
+    moonParams.Spin = SpinMode::LockedToPlanet;
+    moonParams.TidalLock = true;
+    moonParams.YearDays = 365.25;
+    const ClimateResult<InsolationHarmonics> moonHarm = ComputeInsolationHarmonics(mesh, moonParams, 365);
+    ASSERT_TRUE(moonHarm.has_value());
+    EXPECT_TRUE(moonHarm->TidalQ.empty());
+    EXPECT_FALSE(moonHarm->DailyQ.empty());
+
+    // A world locked to its star uses fixed substellar insolation.
+    GenotypeParams lockedStarParams{};
+    lockedStarParams.Spin = SpinMode::LockedToStar;
+    lockedStarParams.TidalLock = false;
+    const ClimateResult<InsolationHarmonics> starHarm = ComputeInsolationHarmonics(mesh, lockedStarParams, 365);
+    ASSERT_TRUE(starHarm.has_value());
+    EXPECT_EQ(starHarm->TidalQ.size(), static_cast<size_t>(mesh.CellCount));
+
+    // Shorter YearDays increases omega_orb = 2*pi/YearSeconds, raising thermal inertia w*C and damping seasonal swings.
+    const ClimateMask mask = BuildAquaplanetMask(mesh);
+    SolverParams sp{};
+    sp.RelativeTolerance = 1e-5;
+
+    GenotypeParams shortYear{};
+    shortYear.YearDays = 60.0;
+    GenotypeParams longYear{};
+    longYear.YearDays = 1000.0;
+
+    const ClimateResult<ClimateStateM2> stShort = SolveGlobalClimateM2(mesh, mask, shortYear, sp);
+    const ClimateResult<ClimateStateM2> stLong = SolveGlobalClimateM2(mesh, mask, longYear, sp);
+    ASSERT_TRUE(stShort.has_value());
+    ASSERT_TRUE(stLong.has_value());
+
+    double ampShort = 0.0;
+    double ampLong = 0.0;
+
+    for (size_t i = 0u; i < static_cast<size_t>(mesh.CellCount); ++i)
+    {
+        ampShort += static_cast<double>(stShort->TempAmpC[i]);
+        ampLong += static_cast<double>(stLong->TempAmpC[i]);
+    }
+
+    EXPECT_LT(ampShort, ampLong * 0.5);
+    EXPECT_GT(stShort->Ledger.NonDim.RadToOrbRatio, stLong->Ledger.NonDim.RadToOrbRatio * 10.0);
+}
+
+TEST(PlanetClimatePhase0, PressureAndMolarMassFixHumidityAndLedger)
+{
+    using planet::climate::BuildTwoIslandMask;
+    using planet::climate::ClimateMask;
+    using planet::climate::ClimateStateM3;
+    using planet::climate::DqStarDT;
+    using planet::climate::SaturationSpecificHumidity;
+    using planet::climate::SolveGlobalClimateM3;
+
+    // Exact 1/p_s and 1/mu scaling (no hardcoded 101325 Pa or 0.622).
+    const double ratioEarth = 18.01528 / 28.97;
+    const double ratioCo2 = 18.01528 / 44.01;
+    const double dq1Bar = DqStarDT(288.0, 101325.0, ratioEarth);
+    const double dq5Bar = DqStarDT(288.0, 5.0 * 101325.0, ratioEarth);
+    const double dqCo2 = DqStarDT(288.0, 101325.0, ratioCo2);
+    EXPECT_NEAR(dq1Bar / dq5Bar, 5.0, 1e-12);
+    EXPECT_NEAR(dq1Bar / dqCo2, 44.01 / 28.97, 1e-12);
+
+    const double q1Bar = SaturationSpecificHumidity(15.0, 101325.0, ratioEarth);
+    const double qCo2 = SaturationSpecificHumidity(15.0, 101325.0, ratioCo2);
+    EXPECT_NEAR(q1Bar / qCo2, 44.01 / 28.97, 1e-12);
+
+    // ConservationLedger is populated on full M3 solve.
+    const ClimateResult<SphereMeshFV> meshRes = BuildSphereMeshFV(4u, 6371.0);
+    ASSERT_TRUE(meshRes.has_value());
+    const ClimateMask mask = BuildTwoIslandMask(*meshRes);
+    GenotypeParams params{};
+    SolverParams sp{};
+    sp.RelativeTolerance = 1e-5;
+    const ClimateResult<ClimateStateM3> res = SolveGlobalClimateM3(*meshRes, mask, params, sp);
+    ASSERT_TRUE(res.has_value());
+    EXPECT_TRUE(std::isfinite(res->Base.Ledger.NetTorque));
+    EXPECT_LT(std::abs(res->Base.Ledger.HeatImbalanceWM2), 2.0);
+    EXPECT_LT(res->Base.Ledger.WaterBalanceRelErr, 0.01);
+    EXPECT_GT(res->Base.Ledger.NonDim.ShallowWaterG, 0.0);
 }

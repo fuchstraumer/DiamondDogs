@@ -48,6 +48,16 @@ struct ClimateEnergyWindsUniforms
     int ItczRadius;
     float LandAlbedo;
     float IceAlbedo;
+
+    float OmegaOrbRadS;
+    float GravityMS2;
+    float RhoAirKgM3;
+    float SpecificHeatCp;
+
+    float WaterAirMolarRatio;
+    float LapseRateKPerKm;
+    float ReferenceTempK;
+    float ThermalLowPaPerK;
 };
 
 internal static const uint k_EwFlagPinFirstCell = 1u;
@@ -61,21 +71,15 @@ internal static const uint k_EwLonBins = 72u;
 internal static const float k_EwPi = 3.14159265358979323846f;
 internal static const float k_EwTwoPi = 6.28318530717958647692f;
 internal static const float k_EwRadToDeg = 57.2957795130823208768f;
-internal static const float k_EwOmegaYear = k_EwTwoPi / (365.25f * 86400.0f);
-internal static const float k_EwRhoAir = 1.25f;
-internal static const float k_EwRhoAirWind = 1.2f;
 internal static const float k_EwDragCoeff = 1.0e-3f;
 internal static const float k_EwRhoOcean = 1025.0f;
 internal static const float k_EwRhoWater = 1025.0f;
 internal static const float k_EwCpWater = 3990.0f;
-internal static const float k_EwCpAir = 1004.0f;
-internal static const float k_EwGravity = 9.81f;
 internal static const float k_EwLv = 2.5e6f;
 internal static const float k_EwEkmanFriction = 2.5e-5f;
 internal static const float k_EwSecondsPerDay = 86400.0f;
 internal static const float k_EwMaxChannelVelMS = 0.3f;
 internal static const float k_EwRefDepthM = 500.0f;
-internal static const float k_EwLapseRateKPerKm = 6.5f;
 internal static const float k_EwAlphaAdv = 0.2f;
 internal static const float k_EwAlphaGyre = 0.5f;
 internal static const float k_EwUpwellDeltaT = 5.5f;
@@ -84,11 +88,7 @@ internal static const float k_EwMaxUpwellCoolWM2 = 150.0f;
 internal static const float k_EwAlbedoOcean = 0.257f;
 internal static const float k_EwLandFreezeC = 0.0f;
 internal static const float k_EwSeaIceFreezeC = -1.8f;
-internal static const float k_EwHblM = 3000.0f;
-internal static const float k_EwTRefK = 288.0f;
-internal static const float k_EwEarthPressurePa = 101325.0f;
 internal static const float k_EwZonalAmpPa = 1000.0f;
-internal static const float k_EwThermalLowPaPerK = (k_EwRhoAirWind * k_EwGravity * k_EwHblM) / k_EwTRefK;
 internal static const float k_EwEpsOcean = 1.0f / (0.5f * 86400.0f);
 internal static const float k_EwEpsLand = 1.0f / (0.25f * 86400.0f);
 internal static const float k_EwMaxWindSpeedMS = 35.0f;
@@ -310,15 +310,15 @@ internal float EwSaturationVaporPressurePa(float temp_c)
     return 611.2f * exp((17.67f * temp_c) / (temp_c + 243.5f));
 }
 
-internal float EwSaturationSpecificHumidity(float temp_c, float pressure_pa)
+internal float EwSaturationSpecificHumidity(float temp_c, float pressure_pa, float molar_ratio)
 {
     const float tClamped = clamp(temp_c, -80.0f, 60.0f);
-    return 0.622f * EwSaturationVaporPressurePa(tClamped) / max(pressure_pa, 100.0f);
+    return molar_ratio * EwSaturationVaporPressurePa(tClamped) / max(pressure_pa, 100.0f);
 }
 
-internal float EwDqStarDT(float temp_k)
+internal float EwDqStarDT(float temp_k, float pressure_pa, float molar_ratio)
 {
-    const float qStar = 0.622f * EwSaturationVaporPressurePa(temp_k - k_EwKelvinOffset) / k_EwEarthPressurePa;
+    const float qStar = molar_ratio * EwSaturationVaporPressurePa(temp_k - k_EwKelvinOffset) / max(pressure_pa, 100.0f);
     return qStar * k_EwLv / (k_EwRv * temp_k * temp_k);
 }
 
@@ -507,7 +507,7 @@ void StommelWindStressEkmanCS(uint3 tid : SV_DispatchThreadID)
 
     const float2 w = EwAnnualWindIn[i];
     const float speed = sqrt(w.x * w.x + w.y * w.y);
-    const float2 tau = (k_EwRhoAir * k_EwDragCoeff * speed) * w;
+    const float2 tau = (EwUniforms.RhoAirKgM3 * k_EwDragCoeff * speed) * w;
     EwWindStressOut[i] = tau;
 
     const float f = 2.0f * EwUniforms.RotationRateRadS * EwCellDirSinLatIn[i].w;
@@ -852,7 +852,8 @@ void EbmDiffHeatCapCS(uint3 tid : SV_DispatchThreadID)
     if (EwUniforms.UseMoistD != 0u)
     {
         const float tempK = clamp(EwT0In[i] + k_EwKelvinOffset, 200.0f, 360.0f);
-        const float moistFactor = (k_EwLv * EwUniforms.RelHumidity / k_EwCpAir) * EwDqStarDT(tempK);
+        const float dqDt = EwDqStarDT(tempK, EwUniforms.SurfacePressurePa, EwUniforms.WaterAirMolarRatio);
+        const float moistFactor = (k_EwLv * EwUniforms.RelHumidity / EwUniforms.SpecificHeatCp) * dqDt;
         dVal *= (1.0f + max(0.0f, moistFactor));
     }
 
@@ -1013,7 +1014,7 @@ internal void EwBuildEbmRow(uint i,
         return;
     }
 
-    const float atmCap = k_EwAlphaAdv * (EwUniforms.SurfacePressurePa / k_EwGravity) * k_EwCpAir;
+    const float atmCap = k_EwAlphaAdv * (EwUniforms.SurfacePressurePa / EwUniforms.GravityMS2) * EwUniforms.SpecificHeatCp;
     const float rhoCpOcean = k_EwRhoWater * k_EwCpWater;
     const float invArea = 1.0f / EwUniforms.CellAreaM2;
     const uint4 edgeNbr = EwEdgeNbrIn[i];
@@ -1133,7 +1134,7 @@ void EbmAssembleBlock2CS(uint3 tid : SV_DispatchThreadID)
     float4 off47;
     EwBuildEbmRow(i, diag, nbr03, nbr47, off03, off47);
 
-    const float wC = EwUniforms.Harmonic * k_EwOmegaYear * EwHeatCapIn[i];
+    const float wC = EwUniforms.Harmonic * EwUniforms.OmegaOrbRadS * EwHeatCapIn[i];
     BlockDiagOut[i] = float4(diag, -wC, wC, diag);
     Nbr03Out[i] = nbr03;
     Nbr47Out[i] = nbr47;
@@ -1195,7 +1196,7 @@ void EbmMonthlyTempCS(uint3 tid : SV_DispatchThreadID)
     const float2 t1 = EwT1In[i];
     const float2 t2 = EwT2In[i];
     const float elevPos = max(EwCellBasisNorthIn[i].w, 0.0f);
-    const float lapseDrop = k_EwLapseRateKPerKm * elevPos;
+    const float lapseDrop = EwUniforms.LapseRateKPerKm * elevPos;
 
     TempMeanCOut[i] = t0 - lapseDrop;
     TempAmpCOut[i] = 2.0f * sqrt(t1.x * t1.x + t1.y * t1.y);

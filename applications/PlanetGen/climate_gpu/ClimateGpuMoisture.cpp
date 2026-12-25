@@ -7,6 +7,7 @@
 #include "Iteration.hpp"
 #include "LoomKeys.hpp"
 #include "PassBuilders.hpp"
+#include "PlanetConstants.hpp"
 #include "SequenceBuilder.hpp"
 #include <algorithm>
 #include <cmath>
@@ -20,7 +21,6 @@ namespace planet::climate::gpu
 {
 namespace
 {
-    constexpr double k_RhoAir = 1.25;
     constexpr double k_RhoWater = 1025.0;
     constexpr double k_EvapCoeffCE = 1.2e-3;
     constexpr double k_RossbySpeedMS = 80.0;
@@ -34,20 +34,21 @@ namespace
     void ImportBuffer(loom::GraphBuilder& graph, loom::ResourceKey<loom::Buffer> key, int64_t bytes);
 }
 
-static_assert(sizeof(LfpmGpuUniforms) == 80u);
+static_assert(sizeof(LfpmGpuUniforms) == 96u);
 
 LfpmGpuUniforms MakeLfpmGpuUniforms(const SphereMeshFV& mesh,
                                     const GenotypeParams& params,
                                     int32_t month_index,
                                     int32_t partial_count) noexcept
 {
+    const PlanetConstants pc = MakePlanetConstants(params);
     const double lC = std::max(params.CondensationLengthKm, 1.0) * 1000.0;
     const double lF = std::max(params.FalloutLengthKm, 1.0) * 1000.0;
     const double reachKm = params.ContinentalityLengthKm * std::max(params.RainReachScale, 0.01);
     const double lL = std::max(reachKm, params.CondensationLengthKm + 1.0) * 1000.0;
     const double beta0 = (1.0 - lC / lL) * (lL / lF - 1.0);
     const double invArea = 1.0 / mesh.CellAreaM2;
-    const double evapPrefactor = params.WaterInventoryScale * (k_RhoAir / k_RhoWater) * k_EvapCoeffCE;
+    const double evapPrefactor = params.WaterInventoryScale * (pc.RhoAirKgM3 / k_RhoWater) * k_EvapCoeffCE;
     const double diffVapour = std::max(params.EddyMoistureDiffusivityM2S, 0.0);
     const double diffCloud = 0.25 * diffVapour;
     const double stormTrackScale = std::max(params.StormTrackScale, 0.0);
@@ -72,7 +73,7 @@ LfpmGpuUniforms MakeLfpmGpuUniforms(const SphereMeshFV& mesh,
         },
         .SurfaceParams =
         {
-            static_cast<float>(params.SurfacePressurePa),
+            static_cast<float>(pc.SurfacePressurePa),
             static_cast<float>(params.RelHumidity),
             static_cast<float>(params.LandRecyclingMax),
             static_cast<float>(params.RecycleScaleHeightKm),
@@ -84,10 +85,17 @@ LfpmGpuUniforms MakeLfpmGpuUniforms(const SphereMeshFV& mesh,
             static_cast<float>(params.ObliquityDeg * k_DegToRad),
             static_cast<float>(twoOmegaInvF0),
         },
+        .DerivedParams =
+        {
+            static_cast<float>(pc.YearSeconds),
+            static_cast<float>(pc.LapseRateKPerKm),
+            static_cast<float>(pc.EadyThermalWindCoeff),
+            static_cast<float>(pc.WaterAirMolarRatio),
+        },
         .CellCount = static_cast<uint32_t>(mesh.CellCount),
         .MonthIndex = static_cast<uint32_t>(month_index),
         .PartialCount = static_cast<uint32_t>(partial_count),
-        .Flags = params.TidalLock ? k_LfpmFlagTidalLock : 0u,
+        .Flags = (pc.Spin == SpinMode::LockedToStar) ? k_LfpmFlagTidalLock : 0u,
     };
 }
 

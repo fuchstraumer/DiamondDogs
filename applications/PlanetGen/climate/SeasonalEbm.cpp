@@ -4,6 +4,7 @@
 #include "ClimateTypes.hpp"
 #include "Insolation.hpp"
 #include "OceanCirculation.hpp"
+#include "PlanetConstants.hpp"
 #include "SphereSolver.hpp"
 #include "math/MathWide.hpp"
 #include <algorithm>
@@ -25,14 +26,9 @@ namespace
     constexpr double k_EarthOmega = 7.292115e-5;
     constexpr double k_EarthPressurePa = 101325.0;
     constexpr double k_EarthRadiusKm = 6371.0;
-    constexpr double k_SecondsPerYear = 365.25 * 86400.0;
-    constexpr double k_OmegaYear = (2.0 * std::numbers::pi) / k_SecondsPerYear;
     constexpr double k_RhoWater = 1025.0;
     constexpr double k_CpWater = 3990.0;
-    constexpr double k_CpAir = 1004.0;
-    constexpr double k_Gravity = 9.81;
     constexpr double k_Lv = 2.5e6;
-    constexpr double k_LapseRateKPerKm = 6.5;
     constexpr double k_AlphaAdv = 0.2;
     constexpr double k_AlphaGyre = 0.5;
     constexpr double k_UpwellDeltaT = 5.5;
@@ -89,9 +85,11 @@ namespace
     double MeanOf(std::span<const float> values) noexcept;
     DiffusivityLimits ComputeDiffusivityLimits(const GenotypeParams& params) noexcept;
     double EffectiveDiffusivity(const GenotypeParams& params,
+                                const PlanetConstants& pc,
                                 const DiffusivityLimits& limits,
                                 double t0_c) noexcept;
     void UpdateCellDiffusivity(const GenotypeParams& params,
+                               const PlanetConstants& pc,
                                std::span<const float> t0_c,
                                std::vector<float>& out_cell_d,
                                double& out_mean_d);
@@ -111,6 +109,7 @@ namespace
     double AddAdvectionRow(const EbmContext& ctx, size_t cell, ScalarLinearSystem& io_k0) noexcept;
     void BuildHarmonicBlock(const ScalarLinearSystem& k0,
                             std::span<const float> heat_cap,
+                            double omega_orb_rad_s,
                             double harmonic,
                             Block2LinearSystem& out_block);
     void BuildEbmOperators(const SphereMeshFV& mesh,
@@ -121,6 +120,7 @@ namespace
                            std::span<const float> heat_cap,
                            std::span<const float> cell_diffusivity_d,
                            const GenotypeParams& params,
+                           const PlanetConstants& pc,
                            ScalarLinearSystem& out_k0,
                            std::vector<float>& out_upwell_rhs,
                            Block2LinearSystem& out_k1,
@@ -147,6 +147,7 @@ namespace
                                 std::vector<float>& out_monthly);
     void SubtractLapseRate(std::span<const float> sea_level_c,
                            std::span<const float> elev_km,
+                           double lapse_rate_k_per_km,
                            std::span<float> out_surface_c) noexcept;
     void UpdateAlbedoAndIce(const SphereMeshFV& mesh,
                             const ClimateMask& mask,
@@ -156,12 +157,15 @@ namespace
                             std::vector<float>& io_albedo_monthly,
                             std::vector<float>& out_sea_ice_frac,
                             double& out_mean_ice_frac);
-    void SummarizeTemperatures(const ClimateMask& mask, ClimateStateM2& state);
+    void SummarizeTemperatures(const ClimateMask& mask,
+                               double lapse_rate_k_per_km,
+                               ClimateStateM2& state);
 }
 
 double ComputeEffectiveDiffusivityD(const GenotypeParams& params, double t0_mean_c) noexcept
 {
-    return EffectiveDiffusivity(params, ComputeDiffusivityLimits(params), t0_mean_c);
+    const PlanetConstants pc = MakePlanetConstants(params);
+    return EffectiveDiffusivity(params, pc, ComputeDiffusivityLimits(params), t0_mean_c);
 }
 
 double ComputeIceAlbedo(double star_temperature_k) noexcept
@@ -203,6 +207,7 @@ ClimateError SolveSeasonalEbmHarmonic(const SphereMeshFV& mesh,
     const std::vector<float> zeroIce(n, 0.0f);
     const std::vector<float> cellD(n, static_cast<float>(diffusivity_d));
 
+    const PlanetConstants pc = MakePlanetConstants(params);
     ScalarLinearSystem sys0{};
     Block2LinearSystem sys1{};
     Block2LinearSystem sys2{};
@@ -215,6 +220,7 @@ ClimateError SolveSeasonalEbmHarmonic(const SphereMeshFV& mesh,
                       heat_cap_j_m2_k,
                       cellD,
                       params,
+                      pc,
                       sys0,
                       upwellRhs,
                       sys1,
@@ -242,7 +248,7 @@ ClimateError SolveSeasonalEbmHarmonic(const SphereMeshFV& mesh,
     out_t2_re.assign(n, 0.0f);
     out_t2_im.assign(n, 0.0f);
 
-    if (params.TidalLock)
+    if (pc.Spin == SpinMode::LockedToStar)
     {
         return ClimateError::Success;
     }
@@ -302,6 +308,8 @@ ClimateResult<ClimateStateM2> SolveGlobalClimateM2(const SphereMeshFV& mesh,
     {
         return std::unexpected(ClimateError::InvalidDimensions);
     }
+
+    const PlanetConstants pc = MakePlanetConstants(params);
 
     // A1: exact daily-mean insolation harmonics.
     ClimateResult<InsolationHarmonics> harmRes = ComputeInsolationHarmonics(mesh, params, 365);
@@ -395,7 +403,7 @@ ClimateResult<ClimateStateM2> SolveGlobalClimateM2(const SphereMeshFV& mesh,
         const double passTol = isFinalTightPass
             ? solver_params.RelativeTolerance
             : std::max(solver_params.RelativeTolerance, k_InexactPicardTol);
-        UpdateCellDiffusivity(params, state.T0C, cellD, state.EffectiveDiffusivityD);
+        UpdateCellDiffusivity(params, pc, state.T0C, cellD, state.EffectiveDiffusivityD);
 
         const ClimateError projErr =
             ProjectSeasonalForcing(mesh, harm, state.AlbedoMonthly, f0, f1Re, f1Im, f2Re, f2Im);
@@ -419,6 +427,7 @@ ClimateResult<ClimateStateM2> SolveGlobalClimateM2(const SphereMeshFV& mesh,
                           heatCap,
                           cellD,
                           params,
+                          pc,
                           sys0,
                           upwellRhs,
                           sys1,
@@ -454,7 +463,7 @@ ClimateResult<ClimateStateM2> SolveGlobalClimateM2(const SphereMeshFV& mesh,
         NarrowToFloat(x0, state.T0C);
         state.HeatImbalanceWM2 = MeanOf(rhs0) - params.OlrB * MeanOf(state.T0C);
 
-        if (!params.TidalLock)
+        if (pc.Spin != SpinMode::LockedToStar)
         {
             std::array<ClimateError, 2> harmErrs{ ClimateError::Success, ClimateError::Success };
 
@@ -514,7 +523,7 @@ ClimateResult<ClimateStateM2> SolveGlobalClimateM2(const SphereMeshFV& mesh,
         {
             const std::span<const float> seaLevel(tSlMonthly.data() + m * n, n);
             const std::span<float> surface(state.TempMonthlyC.data() + m * n, n);
-            SubtractLapseRate(seaLevel, mask.ElevKm, surface);
+            SubtractLapseRate(seaLevel, mask.ElevKm, pc.LapseRateKPerKm, surface);
         }
 
         double curMeanIce = 0.0;
@@ -568,7 +577,10 @@ ClimateResult<ClimateStateM2> SolveGlobalClimateM2(const SphereMeshFV& mesh,
         state.Ocean = std::move(*oceanRefresh);
     }
 
-    SummarizeTemperatures(mask, state);
+    SummarizeTemperatures(mask, pc.LapseRateKPerKm, state);
+    state.Ledger.NonDim = pc.NonDim;
+    state.Ledger.HeatImbalanceWM2 = state.HeatImbalanceWM2;
+    state.Ledger.NetTorque = ComputeGlobalNetTorque(mesh, state.Ocean.WindStressEast);
 
     const auto tEnd = std::chrono::steady_clock::now();
     state.SolveTimeMs = std::chrono::duration<double, std::milli>(tEnd - tStart).count();
@@ -627,6 +639,7 @@ namespace
     }
 
     double EffectiveDiffusivity(const GenotypeParams& params,
+                                const PlanetConstants& pc,
                                 const DiffusivityLimits& limits,
                                 double t0_c) noexcept
     {
@@ -635,7 +648,8 @@ namespace
         if (params.UseMoistD)
         {
             const double tempK = std::clamp(t0_c + 273.15, 200.0, 360.0);
-            const double moistFactor = (k_Lv * params.RelHumidity / k_CpAir) * DqStarDT(tempK);
+            const double dqDt = DqStarDT(tempK, pc.SurfacePressurePa, pc.WaterAirMolarRatio);
+            const double moistFactor = (k_Lv * params.RelHumidity / pc.SpecificHeatCp) * dqDt;
             dVal *= (1.0 + std::max(0.0, moistFactor));
         }
 
@@ -643,6 +657,7 @@ namespace
     }
 
     void UpdateCellDiffusivity(const GenotypeParams& params,
+                               const PlanetConstants& pc,
                                std::span<const float> t0_c,
                                std::vector<float>& out_cell_d,
                                double& out_mean_d)
@@ -652,7 +667,7 @@ namespace
 
         for (size_t i = 0; i < t0_c.size(); ++i)
         {
-            const double cellD = EffectiveDiffusivity(params, limits, static_cast<double>(t0_c[i]));
+            const double cellD = EffectiveDiffusivity(params, pc, limits, static_cast<double>(t0_c[i]));
             out_cell_d[i] = static_cast<float>(cellD);
             sumD += cellD;
         }
@@ -878,6 +893,7 @@ namespace
 
     void BuildHarmonicBlock(const ScalarLinearSystem& k0,
                             std::span<const float> heat_cap,
+                            double omega_orb_rad_s,
                             double harmonic,
                             Block2LinearSystem& out_block)
     {
@@ -891,7 +907,7 @@ namespace
         out_block.D01.resize(n);
         out_block.D10.resize(n);
 
-        const float rateF = static_cast<float>(harmonic * k_OmegaYear);
+        const float rateF = static_cast<float>(harmonic * omega_orb_rad_s);
         const math::FloatVector8 rate = math::FloatVector8::Replicate(rateF);
 
         for (size_t i = 0; i < n; i += k_FloatLanes)
@@ -917,6 +933,7 @@ namespace
                            std::span<const float> heat_cap,
                            std::span<const float> cell_diffusivity_d,
                            const GenotypeParams& params,
+                           const PlanetConstants& pc,
                            ScalarLinearSystem& out_k0,
                            std::vector<float>& out_upwell_rhs,
                            Block2LinearSystem& out_k1,
@@ -929,7 +946,7 @@ namespace
                               heat_wind,
                               sea_ice_frac,
                               cell_diffusivity_d,
-                              k_AlphaAdv * (params.SurfacePressurePa / k_Gravity) * k_CpAir,
+                              k_AlphaAdv * pc.ColumnAirMassKgM2 * pc.SpecificHeatCp,
                               k_RhoWater * k_CpWater,
                               1.0 / mesh.CellAreaM2,
                               !ocean.GyreVelEast.empty(),
@@ -961,8 +978,8 @@ namespace
         }
 
         // k=1 and k=2 complex harmonic block2 operators share the same real part.
-        BuildHarmonicBlock(out_k0, heat_cap, 1.0, out_k1);
-        BuildHarmonicBlock(out_k0, heat_cap, 2.0, out_k2);
+        BuildHarmonicBlock(out_k0, heat_cap, pc.OmegaOrbRadS, 1.0, out_k1);
+        BuildHarmonicBlock(out_k0, heat_cap, pc.OmegaOrbRadS, 2.0, out_k2);
     }
 
     void BuildScalarRhs(std::span<const float> forcing,
@@ -1059,9 +1076,10 @@ namespace
 
     void SubtractLapseRate(std::span<const float> sea_level_c,
                            std::span<const float> elev_km,
+                           double lapse_rate_k_per_km,
                            std::span<float> out_surface_c) noexcept
     {
-        const math::FloatVector8 lapse = math::FloatVector8::Replicate(static_cast<float>(k_LapseRateKPerKm));
+        const math::FloatVector8 lapse = math::FloatVector8::Replicate(static_cast<float>(lapse_rate_k_per_km));
         const math::FloatVector8 zero = math::FloatVector8::Zero();
 
         for (size_t i = 0; i < sea_level_c.size(); i += k_FloatLanes)
@@ -1127,14 +1145,16 @@ namespace
         out_mean_ice_frac = totalIceMonths / (static_cast<double>(k_MonthCount) * static_cast<double>(n));
     }
 
-    void SummarizeTemperatures(const ClimateMask& mask, ClimateStateM2& state)
+    void SummarizeTemperatures(const ClimateMask& mask,
+                               double lapse_rate_k_per_km,
+                               ClimateStateM2& state)
     {
         // T0C is sea-level reduced; subtract lapse rate once for surface TempMeanC.
         const size_t n = state.T0C.size();
         state.TempSeaLevelC = state.T0C;
         state.TempMeanC.resize(n);
         state.TempAmpC.resize(n);
-        SubtractLapseRate(state.T0C, mask.ElevKm, state.TempMeanC);
+        SubtractLapseRate(state.T0C, mask.ElevKm, lapse_rate_k_per_km, state.TempMeanC);
 
         const math::FloatVector8 two = math::FloatVector8::Replicate(2.0f);
 

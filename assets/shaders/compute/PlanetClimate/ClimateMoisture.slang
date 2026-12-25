@@ -15,6 +15,8 @@ struct LfpmUniforms
     float4 SurfaceParams;
     // (RotationRateRadS, RadiusM, ObliquityRad, TwoOmegaInvF0)
     float4 PlanetParams;
+    // (YearSeconds, LapseRateKPerKm, EadyThermalWindCoeff, WaterAirMolarRatio)
+    float4 DerivedParams;
 
     uint CellCount;
     uint MonthIndex;
@@ -27,8 +29,6 @@ internal static const uint k_LfpmMonthCount = 12u;
 internal static const uint k_LfpmReduceThreads = 256u;
 
 internal static const float k_LfpmPi = 3.14159265358979323846f;
-internal static const float k_LfpmSecondsPerYear = 365.25f * 86400.0f;
-internal static const float k_LfpmSecondsPerMonth = k_LfpmSecondsPerYear / 12.0f;
 internal static const float k_LfpmSeaIceFreezeC = -1.8f;
 internal static const float k_LfpmMinWindReactionMS = 1.0f;
 internal static const float k_LfpmMinWindEvapMS = 2.0f;
@@ -37,8 +37,6 @@ internal static const float k_LfpmFreezeColdC = -5.0f;
 internal static const float k_LfpmFreezeMinScale = 0.1f;
 internal static const float k_LfpmMinPetMYr = 0.05f;
 internal static const float k_LfpmMinPrecipDenomMYr = 1e-6f;
-internal static const float k_LfpmLapseRateKPerKm = 6.5f;
-internal static const float k_LfpmEadyThermalWindCoeff = 0.3098f * (9.81f / (0.01f * 288.0f));
 internal static const float k_LfpmEadyRefGrowthRateS = 0.7e-5f;
 internal static const float k_LfpmBaroDiffVapourM2S = 3.2e6f;
 internal static const float k_LfpmBaroWindSpeedMS = 6.0f;
@@ -148,10 +146,10 @@ internal float LfpmSatVaporPressurePa(float temp_c)
     return 611.2f * exp((17.67f * temp_c) / (temp_c + 243.5f));
 }
 
-internal float LfpmSatSpecificHumidity(float temp_c, float pressure_pa)
+internal float LfpmSatSpecificHumidity(float temp_c, float pressure_pa, float molar_ratio)
 {
     const float tClamped = clamp(temp_c, -80.0f, 60.0f);
-    return 0.622f * LfpmSatVaporPressurePa(tClamped) / max(pressure_pa, 100.0f);
+    return molar_ratio * LfpmSatVaporPressurePa(tClamped) / max(pressure_pa, 100.0f);
 }
 
 internal float LfpmComputeBeta(float t_surf_c, float beta0)
@@ -250,10 +248,12 @@ void LfpmBaroclinicIndexCS(uint3 tid : SV_DispatchThreadID)
 
     const float baseDiff = LfpmParams.PhysicsParams.y;
     const float stormTrackScale = LfpmParams.PhysicsParams.w;
+    const float lapseRate = LfpmParams.DerivedParams.y;
+    const float eadyThermalWindCoeff = LfpmParams.DerivedParams.z;
     const uint base = LfpmParams.MonthIndex * LfpmParams.CellCount;
     const float tSelf = MonthlyTempCIn[base + i];
     const float elevPosKm = max(0.0f, LfpmEastElevIn[i].w);
-    const float tSlSelf = fma(elevPosKm, k_LfpmLapseRateKPerKm, tSelf);
+    const float tSlSelf = fma(elevPosKm, lapseRate, tSelf);
 
     if (stormTrackScale <= 0.0f)
     {
@@ -271,14 +271,14 @@ void LfpmBaroclinicIndexCS(uint3 tid : SV_DispatchThreadID)
         const uint nb = edgeNbr[e];
         const float tNb = MonthlyTempCIn[base + nb];
         const float elevNbPosKm = max(0.0f, LfpmEastElevIn[nb].w);
-        const float tSlNb = fma(elevNbPosKm, k_LfpmLapseRateKPerKm, tNb);
+        const float tSlNb = fma(elevNbPosKm, lapseRate, tNb);
         const float dtDr = (tSlNb - tSlSelf) / edgeDist[e];
         gradSqSum = fma(dtDr, dtDr, gradSqSum);
     }
 
     const float gradTMag = sqrt(0.5f * gradSqSum);
     const float rotFactor = LfpmStormGeomIn[i].x;
-    const float eadyScale = k_LfpmEadyThermalWindCoeff / k_LfpmEadyRefGrowthRateS;
+    const float eadyScale = eadyThermalWindCoeff / k_LfpmEadyRefGrowthRateS;
     const float sRaw = rotFactor * eadyScale * gradTMag;
     const float sBaro = sRaw / fma(sRaw, 0.25f, 1.0f);
     const float diffV = fma(stormTrackScale * k_LfpmBaroDiffVapourM2S, sBaro, baseDiff);
@@ -489,7 +489,7 @@ void LfpmAssembleCS(uint3 tid : SV_DispatchThreadID)
 
     if (isWater && tSurfC >= k_LfpmSeaIceFreezeC)
     {
-        const float qSat = LfpmSatSpecificHumidity(tSurfC, pressurePa);
+        const float qSat = LfpmSatSpecificHumidity(tSurfC, pressurePa, LfpmParams.DerivedParams.w);
         const float uEvap = max(sqrt(fma(uMag, uMag, 0.25f * uStorm * uStorm)), k_LfpmMinWindEvapMS);
         evap = evapPrefactor * uEvap * max(0.0f, (1.0f - relHumidity) * qSat);
     }
@@ -526,7 +526,7 @@ void LfpmPrecipPostCS(uint3 tid : SV_DispatchThreadID,
         const float precip = kF * wc;
 
         MonthlyPrecipMSOut[base + i] = precip;
-        MonthlyPrecipMYrOut[base + i] = precip * k_LfpmSecondsPerYear;
+        MonthlyPrecipMYrOut[base + i] = precip * LfpmParams.DerivedParams.x;
         MonthlyVapourFluxOut[base + i] = uMag * wv;
         MonthlyCloudFluxOut[base + i] = uMag * wc;
 
@@ -581,14 +581,16 @@ void LfpmAnnualReduceCS(uint3 tid : SV_DispatchThreadID,
         float eAnnual = 0.0f;
         float heatIndexI = 0.0f;
 
+        const float secondsPerMonth = LfpmParams.DerivedParams.x / 12.0f;
+
         [unroll]
         for (uint m = 0u; m < k_LfpmMonthCount; ++m)
         {
             const uint idx = m * n + i;
-            const float pM = MonthlyPrecipMSIn[idx] * k_LfpmSecondsPerMonth;
+            const float pM = MonthlyPrecipMSIn[idx] * secondsPerMonth;
             pMonth[m] = pM;
             pAnnual += pM;
-            eAnnual += MonthlyEvapMSIn[idx] * k_LfpmSecondsPerMonth;
+            eAnnual += MonthlyEvapMSIn[idx] * secondsPerMonth;
 
             const float tC = MonthlyTempCIn[idx];
             tMonth[m] = tC;

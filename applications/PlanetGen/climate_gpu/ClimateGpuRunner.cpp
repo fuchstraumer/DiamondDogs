@@ -5,6 +5,8 @@
 #include "ClimateGpuOps.hpp"
 #include "GpuBicgStabRunner.hpp"
 #include "Insolation.hpp"
+#include "OceanCirculation.hpp"
+#include "PlanetConstants.hpp"
 #include "SeasonalEbm.hpp"
 #include "math/MathWide.hpp"
 #include <algorithm>
@@ -714,7 +716,7 @@ ClimateResult<ClimateStateM3> ClimateGpuRunner::SolveGlobalClimateM3OnGpu(const 
             return std::unexpected(ClimateError::DidNotConverge);
         }
 
-        if (!params.TidalLock)
+        if (!IsLockedToStar(params.Spin, params.TidalLock))
         {
             planet::solver::GpuSolverStats t1Stats{};
 
@@ -910,10 +912,21 @@ ClimateResult<ClimateStateM3> ClimateGpuRunner::SolveGlobalClimateM3OnGpu(const 
         return std::unexpected(ClimateError::DidNotConverge);
     }
 
+    const PlanetConstants pc = MakePlanetConstants(params);
     base.TempSeaLevelC = base.T0C;
     base.EffectiveDiffusivityD = ComputeMeanEffectiveDiffusivity(params, base.T0C);
     ScaleUpwellingMDayToMS(upwellingMDay, base.Ocean.UpwellingMS, base.Ocean.UpwellingMaxMDay);
     UnpackAnnualWindF2(annualWindF2, base.Winds.AnnualWindEast, base.Winds.AnnualWindNorth);
+    ComputeWindStress(mesh,
+                      mask.ConnectedOcean,
+                      base.Winds.AnnualWindEast,
+                      base.Winds.AnnualWindNorth,
+                      pc.RhoAirKgM3,
+                      base.Ocean.WindStressEast,
+                      base.Ocean.WindStressNorth);
+    base.Ledger.NonDim = pc.NonDim;
+    base.Ledger.NetTorque = ComputeGlobalNetTorque(mesh, base.Ocean.WindStressEast);
+    base.Ledger.WaterBalanceRelErr = moistureRes->WaterBalanceRelErr;
 
     double psiMaxAbs = 0.0;
 

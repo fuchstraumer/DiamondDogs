@@ -195,6 +195,8 @@ add_library(planet_climate STATIC
     "climate/MultigridCycle.cpp"
     "climate/OceanCirculation.cpp"
     "climate/OceanCirculation.hpp"
+    "climate/PlanetConstants.cpp"
+    "climate/PlanetConstants.hpp"
     "climate/SeasonalEbm.cpp"
     "climate/SeasonalEbm.hpp"
     "climate/SphereMeshFV.cpp"

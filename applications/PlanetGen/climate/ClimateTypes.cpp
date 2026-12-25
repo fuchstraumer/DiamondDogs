@@ -24,4 +24,38 @@ std::string_view ToString(ClimateError error) noexcept
 
     return "Unknown";
 }
+
+std::string_view ToString(FidelityTier tier) noexcept
+{
+    switch (tier)
+    {
+    case FidelityTier::Invalid:
+        return "Invalid";
+    case FidelityTier::Fast:
+        return "Fast";
+    case FidelityTier::Standard:
+        return "Standard";
+    case FidelityTier::Deep:
+        return "Deep";
+    }
+
+    return "Unknown";
+}
+
+std::string_view ToString(SpinMode spin) noexcept
+{
+    switch (spin)
+    {
+    case SpinMode::Invalid:
+        return "Invalid";
+    case SpinMode::Free:
+        return "Free";
+    case SpinMode::LockedToStar:
+        return "LockedToStar";
+    case SpinMode::LockedToPlanet:
+        return "LockedToPlanet";
+    }
+
+    return "Unknown";
+}
 }
