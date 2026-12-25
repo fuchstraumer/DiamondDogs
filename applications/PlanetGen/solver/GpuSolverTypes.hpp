@@ -238,6 +238,28 @@ struct GpuSolverHooks
                                  loom::GraphBuilder& graph,
                                  loom::SequenceBuilder& seq,
                                  std::string_view pass_prefix);
+
+    // Optional: fused Level-0 apply + single dot: y = A x, BicgScalars[slot] = dot(dot_vec, y).
+    void (*EmitApplyDot1)(void* user_data,
+                          loom::GraphBuilder& graph,
+                          loom::SequenceBuilder& seq,
+                          std::string_view pass_prefix,
+                          loom::ResourceKey<loom::Buffer> x,
+                          loom::ResourceKey<loom::Buffer> y,
+                          loom::ResourceKey<loom::Buffer> dot_vec,
+                          uint32_t slot);
+
+    // Optional: fused Level-0 apply + dual dot: y = A x, BicgScalars[slot_a] = dot(y, dot_vec),
+    // BicgScalars[slot_b] = dot(y, y).
+    void (*EmitApplyDot2)(void* user_data,
+                          loom::GraphBuilder& graph,
+                          loom::SequenceBuilder& seq,
+                          std::string_view pass_prefix,
+                          loom::ResourceKey<loom::Buffer> x,
+                          loom::ResourceKey<loom::Buffer> y,
+                          loom::ResourceKey<loom::Buffer> dot_vec,
+                          uint32_t slot_a,
+                          uint32_t slot_b);
 };
 }
 

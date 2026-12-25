@@ -87,18 +87,8 @@ internal float2 EvalBlockOffF32(uint4 n03,
     return float2(s0, s1);
 }
 
-// Level-0 fine fp32 2x2 block operator apply: y = A x.
-[shader("compute")]
-[numthreads(256, 1, 1)]
-void Block2ApplyCS(uint3 tid : SV_DispatchThreadID)
+internal float2 EvalBlock2ApplyAt(uint idx)
 {
-    const uint idx = tid.x;
-
-    if (idx >= SolverUniforms.CellCount)
-    {
-        return;
-    }
-
     const uint stencil = SolverUniforms.StencilSize;
     const bool sharedOff = (SolverUniforms.Flags & k_FlagSharedOffDiagonal) != 0u;
     const float4 d = BlockLevel.DiagIn[idx];
@@ -112,7 +102,73 @@ void Block2ApplyCS(uint3 tid : SV_DispatchThreadID)
     const float4 o11_47 = sharedOff ? o00_47 : ((stencil > 4u) ? BlockLevel.Off11_47In[idx] : float4(0.0f, 0.0f, 0.0f, 0.0f));
 
     const float2 diagAx = float2(d.x * x.x + d.y * x.y, d.z * x.x + d.w * x.y);
-    BlockLevel.VecDstOut[idx] = diagAx + EvalBlockOffF32(n03, n47, o00_03, o00_47, o11_03, o11_47, stencil, BlockLevel.VecSrcIn);
+    return diagAx + EvalBlockOffF32(n03, n47, o00_03, o00_47, o11_03, o11_47, stencil, BlockLevel.VecSrcIn);
+}
+
+// Level-0 fine fp32 2x2 block operator apply: y = A x.
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void Block2ApplyCS(uint3 tid : SV_DispatchThreadID)
+{
+    const uint idx = tid.x;
+
+    if (idx >= SolverUniforms.CellCount)
+    {
+        return;
+    }
+
+    BlockLevel.VecDstOut[idx] = EvalBlock2ApplyAt(idx);
+}
+
+// Fused Level-0 2x2 block apply + single dot: y = A x, partial dot(DotAIn, y).
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void Block2ApplyDot1CS(uint3 tid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID, uint3 gid : SV_GroupID)
+{
+    const uint idx = tid.x;
+    float2 prod = float2(0.0f, 0.0f);
+
+    if (idx < SolverUniforms.CellCount)
+    {
+        const float2 ax = EvalBlock2ApplyAt(idx);
+        BlockLevel.VecDstOut[idx] = ax;
+        prod = SolverDot2Df(SolverShared.BlockDotAIn[idx], ax);
+    }
+
+    const float2 groupSum = SolverWorkgroupSumDf(prod, gtid.x);
+
+    if (gtid.x == 0u)
+    {
+        SolverShared.PartialDotOut[gid.x] = groupSum;
+    }
+}
+
+// Fused Level-0 2x2 block apply + dual dot: y = A x, partial dot(y, DotAIn) and dot(y, y).
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void Block2ApplyDot2CS(uint3 tid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID, uint3 gid : SV_GroupID)
+{
+    const uint idx = tid.x;
+    float2 prodA = float2(0.0f, 0.0f);
+    float2 prodB = float2(0.0f, 0.0f);
+
+    if (idx < SolverUniforms.CellCount)
+    {
+        const float2 ax = EvalBlock2ApplyAt(idx);
+        BlockLevel.VecDstOut[idx] = ax;
+        prodA = SolverDot2Df(ax, SolverShared.BlockDotAIn[idx]);
+        prodB = SolverDot2Df(ax, ax);
+    }
+
+    float2 sumA;
+    float2 sumB;
+    SolverWorkgroupSum2Df(prodA, prodB, gtid.x, sumA, sumB);
+
+    if (gtid.x == 0u)
+    {
+        SolverShared.PartialDotOut[gid.x] = sumA;
+        SolverShared.PartialDotOut[SolverUniforms.PartialCount + gid.x] = sumB;
+    }
 }
 
 // Level-0 fine fp32 2x2 block initial residual: r = b - A x.

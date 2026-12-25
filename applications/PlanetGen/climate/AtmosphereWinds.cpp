@@ -389,8 +389,6 @@ ClimateResult<WindState> ComputeMonthlyWinds(const SphereMeshFV& mesh,
                                                          itczSlice,
                                                          mgRhs);
 
-        std::ranges::fill(phiX, 0.0);
-
         if (maxAbsRhs > k_MgRhsZeroTol)
         {
             SolveStats stats{};
@@ -415,6 +413,10 @@ ClimateResult<WindState> ComputeMonthlyWinds(const SphereMeshFV& mesh,
             {
                 return std::unexpected(stats.Status);
             }
+        }
+        else
+        {
+            std::ranges::fill(phiX, 0.0);
         }
 
         ZonalMomentumProfile zonal{};

@@ -114,19 +114,33 @@ void BuildGpuBicgIterGroup(loom::GraphBuilder& graph,
                       buffers.TopMgX,
                       buffers.Ph,
                       cellCount);
-    hooks.EmitApplyOp(hooks.UserData,
-                      graph,
-                      seq,
-                      std::format("{}BicgApplyPh", groups.KeyPrefix),
-                      buffers.Ph,
-                      buffers.V);
-    hooks.EmitDotProduct(hooks.UserData,
-                         seq,
-                         MakePassKey(graph, groups.KeyPrefix, "BicgDotR0VPartial"),
-                         MakePassKey(graph, groups.KeyPrefix, "BicgDotR0VFinish"),
-                         buffers.R0,
-                         buffers.V,
-                         k_BicgSlotR0V);
+    if (hooks.EmitApplyDot1 != nullptr)
+    {
+        hooks.EmitApplyDot1(hooks.UserData,
+                            graph,
+                            seq,
+                            std::format("{}BicgApplyPh", groups.KeyPrefix),
+                            buffers.Ph,
+                            buffers.V,
+                            buffers.R0,
+                            k_BicgSlotR0V);
+    }
+    else
+    {
+        hooks.EmitApplyOp(hooks.UserData,
+                          graph,
+                          seq,
+                          std::format("{}BicgApplyPh", groups.KeyPrefix),
+                          buffers.Ph,
+                          buffers.V);
+        hooks.EmitDotProduct(hooks.UserData,
+                             seq,
+                             MakePassKey(graph, groups.KeyPrefix, "BicgDotR0VPartial"),
+                             MakePassKey(graph, groups.KeyPrefix, "BicgDotR0VFinish"),
+                             buffers.R0,
+                             buffers.V,
+                             k_BicgSlotR0V);
+    }
     hooks.EmitBicgScalars(hooks.UserData,
                           seq,
                           MakePassKey(graph, groups.KeyPrefix, "BicgAlpha"),
@@ -147,26 +161,41 @@ void BuildGpuBicgIterGroup(loom::GraphBuilder& graph,
                       buffers.TopMgX,
                       buffers.Sh,
                       cellCount);
-    hooks.EmitApplyOp(hooks.UserData,
-                      graph,
-                      seq,
-                      std::format("{}BicgApplySh", groups.KeyPrefix),
-                      buffers.Sh,
-                      buffers.T);
-    hooks.EmitDotProduct(hooks.UserData,
-                         seq,
-                         MakePassKey(graph, groups.KeyPrefix, "BicgDotTSPartial"),
-                         MakePassKey(graph, groups.KeyPrefix, "BicgDotTSFinish"),
-                         buffers.T,
-                         buffers.S,
-                         k_BicgSlotTS);
-    hooks.EmitDotProduct(hooks.UserData,
-                         seq,
-                         MakePassKey(graph, groups.KeyPrefix, "BicgDotTTPartial"),
-                         MakePassKey(graph, groups.KeyPrefix, "BicgDotTTFinish"),
-                         buffers.T,
-                         buffers.T,
-                         k_BicgSlotTT);
+    if (hooks.EmitApplyDot2 != nullptr)
+    {
+        hooks.EmitApplyDot2(hooks.UserData,
+                            graph,
+                            seq,
+                            std::format("{}BicgApplySh", groups.KeyPrefix),
+                            buffers.Sh,
+                            buffers.T,
+                            buffers.S,
+                            k_BicgSlotTS,
+                            k_BicgSlotTT);
+    }
+    else
+    {
+        hooks.EmitApplyOp(hooks.UserData,
+                          graph,
+                          seq,
+                          std::format("{}BicgApplySh", groups.KeyPrefix),
+                          buffers.Sh,
+                          buffers.T);
+        hooks.EmitDotProduct(hooks.UserData,
+                             seq,
+                             MakePassKey(graph, groups.KeyPrefix, "BicgDotTSPartial"),
+                             MakePassKey(graph, groups.KeyPrefix, "BicgDotTSFinish"),
+                             buffers.T,
+                             buffers.S,
+                             k_BicgSlotTS);
+        hooks.EmitDotProduct(hooks.UserData,
+                             seq,
+                             MakePassKey(graph, groups.KeyPrefix, "BicgDotTTPartial"),
+                             MakePassKey(graph, groups.KeyPrefix, "BicgDotTTFinish"),
+                             buffers.T,
+                             buffers.T,
+                             k_BicgSlotTT);
+    }
     hooks.EmitBicgScalars(hooks.UserData,
                           seq,
                           MakePassKey(graph, groups.KeyPrefix, "BicgOmega"),

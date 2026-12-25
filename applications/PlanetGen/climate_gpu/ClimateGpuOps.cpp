@@ -22,6 +22,7 @@ namespace
         planet_climate_shaders::CookProfile::Spirv,
         ::lodestone::LayoutRule::Std140>;
     using ClimateDotFinishParams = sc::ClimateDotFinishCS::Params<planet_climate_shaders::CookProfile::Spirv>;
+    using ClimateDotFinish2Params = sc::ClimateDotFinish2CS::Params<planet_climate_shaders::CookProfile::Spirv>;
     using ClimateBicgScalarsParams = sc::ClimateBicgScalarsCS::Params<planet_climate_shaders::CookProfile::Spirv>;
 
     static_assert(sizeof(ClimateGpuUniforms) == sizeof(ClimateUniformsHost));
@@ -33,6 +34,10 @@ namespace
     {
         std::string_view ApplyEntry;
         std::span<const std::string_view> ApplyBindings;
+        std::string_view ApplyDot1Entry;
+        std::span<const std::string_view> ApplyDot1Bindings;
+        std::string_view ApplyDot2Entry;
+        std::span<const std::string_view> ApplyDot2Bindings;
         std::string_view InitResidEntry;
         std::span<const std::string_view> InitResidBindings;
         std::string_view VecCopyEntry;
@@ -75,6 +80,10 @@ namespace
     {
         .ApplyEntry = "ScalarApplyCS",
         .ApplyBindings = sc::ScalarApplyCS::Bindings,
+        .ApplyDot1Entry = "ScalarApplyDot1CS",
+        .ApplyDot1Bindings = sc::ScalarApplyDot1CS::Bindings,
+        .ApplyDot2Entry = "ScalarApplyDot2CS",
+        .ApplyDot2Bindings = sc::ScalarApplyDot2CS::Bindings,
         .InitResidEntry = "ScalarInitResidualCS",
         .InitResidBindings = sc::ScalarInitResidualCS::Bindings,
         .VecCopyEntry = "ScalarVecCopyCS",
@@ -117,6 +126,10 @@ namespace
     {
         .ApplyEntry = "Block2ApplyCS",
         .ApplyBindings = sc::Block2ApplyCS::Bindings,
+        .ApplyDot1Entry = "Block2ApplyDot1CS",
+        .ApplyDot1Bindings = sc::Block2ApplyDot1CS::Bindings,
+        .ApplyDot2Entry = "Block2ApplyDot2CS",
+        .ApplyDot2Bindings = sc::Block2ApplyDot2CS::Bindings,
         .InitResidEntry = "Block2InitResidualCS",
         .InitResidBindings = sc::Block2InitResidualCS::Bindings,
         .VecCopyEntry = "Block2VecCopyCS",
@@ -164,6 +177,11 @@ namespace
                              loom::PassKey finish_key,
                              uint32_t partial_count,
                              uint32_t slot);
+    void AddClimateDotFinish2(loom::SequenceBuilder& seq,
+                              loom::PassKey finish_key,
+                              uint32_t partial_count,
+                              uint32_t slot_a,
+                              uint32_t slot_b);
     void AddClimateBicgScalars(loom::SequenceBuilder& seq, loom::PassKey pass_key, uint32_t mode);
 
     void EmitApplyCommon(const SolverOpNames& ops,
@@ -173,6 +191,25 @@ namespace
                          std::string_view pass_prefix,
                          loom::ResourceKey<loom::Buffer> x,
                          loom::ResourceKey<loom::Buffer> y);
+    void EmitApplyDot1Common(const SolverOpNames& ops,
+                             const ClimateGpuGraphConfig& cfg,
+                             loom::GraphBuilder& graph,
+                             loom::SequenceBuilder& seq,
+                             std::string_view pass_prefix,
+                             loom::ResourceKey<loom::Buffer> x,
+                             loom::ResourceKey<loom::Buffer> y,
+                             loom::ResourceKey<loom::Buffer> dot_vec,
+                             uint32_t slot);
+    void EmitApplyDot2Common(const SolverOpNames& ops,
+                             const ClimateGpuGraphConfig& cfg,
+                             loom::GraphBuilder& graph,
+                             loom::SequenceBuilder& seq,
+                             std::string_view pass_prefix,
+                             loom::ResourceKey<loom::Buffer> x,
+                             loom::ResourceKey<loom::Buffer> y,
+                             loom::ResourceKey<loom::Buffer> dot_vec,
+                             uint32_t slot_a,
+                             uint32_t slot_b);
     void EmitInitResidualCommon(const SolverOpNames& ops,
                                 const ClimateGpuGraphConfig& cfg,
                                 loom::GraphBuilder& graph,
@@ -411,6 +448,31 @@ namespace
                 const HookCtx& c = *static_cast<const HookCtx*>(ud);
                 EmitRefineAccumulateCommon(Ops, *c.Config, graph, seq, pass_prefix);
             },
+            .EmitApplyDot1 = [](void* ud,
+                                loom::GraphBuilder& graph,
+                                loom::SequenceBuilder& seq,
+                                std::string_view pass_prefix,
+                                loom::ResourceKey<loom::Buffer> x,
+                                loom::ResourceKey<loom::Buffer> y,
+                                loom::ResourceKey<loom::Buffer> dot_vec,
+                                uint32_t slot)
+            {
+                const HookCtx& c = *static_cast<const HookCtx*>(ud);
+                EmitApplyDot1Common(Ops, *c.Config, graph, seq, pass_prefix, x, y, dot_vec, slot);
+            },
+            .EmitApplyDot2 = [](void* ud,
+                                loom::GraphBuilder& graph,
+                                loom::SequenceBuilder& seq,
+                                std::string_view pass_prefix,
+                                loom::ResourceKey<loom::Buffer> x,
+                                loom::ResourceKey<loom::Buffer> y,
+                                loom::ResourceKey<loom::Buffer> dot_vec,
+                                uint32_t slot_a,
+                                uint32_t slot_b)
+            {
+                const HookCtx& c = *static_cast<const HookCtx*>(ud);
+                EmitApplyDot2Common(Ops, *c.Config, graph, seq, pass_prefix, x, y, dot_vec, slot_a, slot_b);
+            },
         };
     }
 }
@@ -646,6 +708,22 @@ namespace
         seq.AddDispatch(finish_key, k_Trigger, k_Queue, build);
     }
 
+    void AddClimateDotFinish2(loom::SequenceBuilder& seq,
+                              loom::PassKey finish_key,
+                              uint32_t partial_count,
+                              uint32_t slot_a,
+                              uint32_t slot_b)
+    {
+        const auto build = [partial_count, slot_a, slot_b](loom::DispatchBuilder& pass)
+        {
+            pass.Shader("ClimateSphere", "ClimateDotFinish2CS");
+            pass.BindByName(sc::ClimateDotFinish2CS::Bindings);
+            pass.StaticParams(ClimateDotFinish2Params{ .partialCount = partial_count, .slotA = slot_a, .slotB = slot_b });
+            pass.DispatchThreads(k_ClimateReduceThreads, 1, 1);
+        };
+        seq.AddDispatch(finish_key, k_Trigger, k_Queue, build);
+    }
+
     void AddClimateBicgScalars(loom::SequenceBuilder& seq, loom::PassKey pass_key, uint32_t mode)
     {
         const auto build = [mode](loom::DispatchBuilder& pass)
@@ -677,6 +755,61 @@ namespace
             pass.DispatchThreads(cells, 1, 1);
         };
         seq.AddDispatch(key, k_Trigger, k_Queue, build);
+    }
+
+    void EmitApplyDot1Common(const SolverOpNames& ops,
+                             const ClimateGpuGraphConfig& cfg,
+                             loom::GraphBuilder& graph,
+                             loom::SequenceBuilder& seq,
+                             std::string_view pass_prefix,
+                             loom::ResourceKey<loom::Buffer> x,
+                             loom::ResourceKey<loom::Buffer> y,
+                             loom::ResourceKey<loom::Buffer> dot_vec,
+                             uint32_t slot)
+    {
+        const int32_t cells = cfg.LevelCells[0];
+        const uint32_t partialCount = static_cast<uint32_t>(cfg.PartialCount);
+        const loom::PassKey partialKey = loom::PassKey::FromName(graph, std::format("{}ApplyDot1", pass_prefix));
+        const loom::PassKey finishKey = loom::PassKey::FromName(graph, std::format("{}ApplyDot1Finish", pass_prefix));
+        const auto buildPartial = [&ops, x, y, dot_vec, cells](loom::DispatchBuilder& pass)
+        {
+            pass.Shader("ClimateSphere", ops.ApplyDot1Entry);
+            pass.BindByName(ops.ApplyDot1Bindings);
+            pass.Bind(ops.VecSrcBind, x);
+            pass.Bind(ops.VecDstBind, y, loom::AccessModifier::WriteOnly);
+            pass.Bind(ops.DotABind, dot_vec);
+            pass.DispatchThreads(cells, 1, 1);
+        };
+        seq.AddDispatch(partialKey, k_Trigger, k_Queue, buildPartial);
+        AddClimateDotFinish(seq, finishKey, partialCount, slot);
+    }
+
+    void EmitApplyDot2Common(const SolverOpNames& ops,
+                             const ClimateGpuGraphConfig& cfg,
+                             loom::GraphBuilder& graph,
+                             loom::SequenceBuilder& seq,
+                             std::string_view pass_prefix,
+                             loom::ResourceKey<loom::Buffer> x,
+                             loom::ResourceKey<loom::Buffer> y,
+                             loom::ResourceKey<loom::Buffer> dot_vec,
+                             uint32_t slot_a,
+                             uint32_t slot_b)
+    {
+        const int32_t cells = cfg.LevelCells[0];
+        const uint32_t partialCount = static_cast<uint32_t>(cfg.PartialCount);
+        const loom::PassKey partialKey = loom::PassKey::FromName(graph, std::format("{}ApplyDot2", pass_prefix));
+        const loom::PassKey finishKey = loom::PassKey::FromName(graph, std::format("{}ApplyDot2Finish", pass_prefix));
+        const auto buildPartial = [&ops, x, y, dot_vec, cells](loom::DispatchBuilder& pass)
+        {
+            pass.Shader("ClimateSphere", ops.ApplyDot2Entry);
+            pass.BindByName(ops.ApplyDot2Bindings);
+            pass.Bind(ops.VecSrcBind, x);
+            pass.Bind(ops.VecDstBind, y, loom::AccessModifier::WriteOnly);
+            pass.Bind(ops.DotABind, dot_vec);
+            pass.DispatchThreads(cells, 1, 1);
+        };
+        seq.AddDispatch(partialKey, k_Trigger, k_Queue, buildPartial);
+        AddClimateDotFinish2(seq, finishKey, partialCount, slot_a, slot_b);
     }
 
     void EmitInitResidualCommon(const SolverOpNames& ops,

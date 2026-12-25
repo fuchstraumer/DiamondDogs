@@ -232,7 +232,8 @@ namespace
         const int64_t fineCells = static_cast<int64_t>(config.LevelCells[0]);
         const int64_t fineF1Bytes = fineCells * static_cast<int64_t>(sizeof(float));
         const int64_t fineF2Bytes = fineF1Bytes * 2;
-        const int64_t partialBytes = static_cast<int64_t>(config.PartialCount) * static_cast<int64_t>(sizeof(float)) * 2;
+        // Sized for 2x PartialCount float2 entries so fused ApplyDot2 writes both dot partials in one buffer.
+        const int64_t partialBytes = static_cast<int64_t>(config.PartialCount) * static_cast<int64_t>(sizeof(float)) * 4;
         const int64_t scalarBytes = static_cast<int64_t>(planet::solver::k_BicgScalarCount) * static_cast<int64_t>(sizeof(float));
 
         ImportBuffer(graph, ClimateScalarOuterXKey, fineF2Bytes);
@@ -350,7 +351,8 @@ namespace
         const int64_t fineCells = static_cast<int64_t>(config.LevelCells[0]);
         const int64_t fineF2Bytes = fineCells * static_cast<int64_t>(sizeof(float)) * 2;
         const int64_t fineF4Bytes = fineF2Bytes * 2;
-        const int64_t partialBytes = static_cast<int64_t>(config.PartialCount) * static_cast<int64_t>(sizeof(float)) * 2;
+        // Sized for 2x PartialCount float2 entries so fused ApplyDot2 writes both dot partials in one buffer.
+        const int64_t partialBytes = static_cast<int64_t>(config.PartialCount) * static_cast<int64_t>(sizeof(float)) * 4;
         const int64_t scalarBytes = static_cast<int64_t>(planet::solver::k_BicgScalarCount) * static_cast<int64_t>(sizeof(float));
 
         ImportBuffer(graph, ClimateBlock2OuterXKey, fineF4Bytes);

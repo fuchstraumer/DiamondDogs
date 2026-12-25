@@ -928,7 +928,11 @@ void MatsunoGillRhsCS(uint3 tid : SV_DispatchThreadID)
     }
 
     ScalarBicg.OuterBOut[i] = (0.35f * EwUniforms.GasConstantRd) * tAnom;
-    ScalarBicg.OuterXRW[i] = float2(0.0f, 0.0f);
+
+    if (EwUniforms.MonthIndex == 0u)
+    {
+        ScalarBicg.OuterXRW[i] = float2(0.0f, 0.0f);
+    }
 }
 
 [shader("compute")]

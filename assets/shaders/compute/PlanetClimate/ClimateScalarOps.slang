@@ -35,6 +35,19 @@ internal float EvalScalarOffF32(uint4 n03, uint4 n47, float4 o03, float4 o47, ui
     return sum;
 }
 
+internal float EvalScalarApplyAt(uint idx)
+{
+    const uint stencil = SolverUniforms.StencilSize;
+    uint4 n03;
+    uint4 n47;
+    LoadLevelNeighbors(idx, stencil, n03, n47);
+    const float4 o03 = ScalarLevel.Off03In[idx];
+    const float4 o47 = (stencil > 4u) ? ScalarLevel.Off47In[idx] : float4(0.0f, 0.0f, 0.0f, 0.0f);
+
+    return ScalarLevel.DiagIn[idx] * ScalarLevel.VecSrcIn[idx]
+        + EvalScalarOffF32(n03, n47, o03, o47, stencil, ScalarLevel.VecSrcIn);
+}
+
 // Level-0 fine fp32 operator apply: y = A x.
 [shader("compute")]
 [numthreads(256, 1, 1)]
@@ -47,16 +60,58 @@ void ScalarApplyCS(uint3 tid : SV_DispatchThreadID)
         return;
     }
 
-    const uint stencil = SolverUniforms.StencilSize;
-    uint4 n03;
-    uint4 n47;
-    LoadLevelNeighbors(idx, stencil, n03, n47);
-    const float4 o03 = ScalarLevel.Off03In[idx];
-    const float4 o47 = (stencil > 4u) ? ScalarLevel.Off47In[idx] : float4(0.0f, 0.0f, 0.0f, 0.0f);
+    ScalarLevel.VecDstOut[idx] = EvalScalarApplyAt(idx);
+}
 
-    const float ax = ScalarLevel.DiagIn[idx] * ScalarLevel.VecSrcIn[idx]
-        + EvalScalarOffF32(n03, n47, o03, o47, stencil, ScalarLevel.VecSrcIn);
-    ScalarLevel.VecDstOut[idx] = ax;
+// Fused Level-0 apply + single dot: y = A x, partial dot(DotAIn, y).
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void ScalarApplyDot1CS(uint3 tid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID, uint3 gid : SV_GroupID)
+{
+    const uint idx = tid.x;
+    float2 prod = float2(0.0f, 0.0f);
+
+    if (idx < SolverUniforms.CellCount)
+    {
+        const float ax = EvalScalarApplyAt(idx);
+        ScalarLevel.VecDstOut[idx] = ax;
+        prod = SolverDot1Df(SolverShared.ScalarDotAIn[idx], ax);
+    }
+
+    const float2 groupSum = SolverWorkgroupSumDf(prod, gtid.x);
+
+    if (gtid.x == 0u)
+    {
+        SolverShared.PartialDotOut[gid.x] = groupSum;
+    }
+}
+
+// Fused Level-0 apply + dual dot: y = A x, partial dot(y, DotAIn) and dot(y, y).
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void ScalarApplyDot2CS(uint3 tid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID, uint3 gid : SV_GroupID)
+{
+    const uint idx = tid.x;
+    float2 prodA = float2(0.0f, 0.0f);
+    float2 prodB = float2(0.0f, 0.0f);
+
+    if (idx < SolverUniforms.CellCount)
+    {
+        const float ax = EvalScalarApplyAt(idx);
+        ScalarLevel.VecDstOut[idx] = ax;
+        prodA = SolverDot1Df(ax, SolverShared.ScalarDotAIn[idx]);
+        prodB = SolverDot1Df(ax, ax);
+    }
+
+    float2 sumA;
+    float2 sumB;
+    SolverWorkgroupSum2Df(prodA, prodB, gtid.x, sumA, sumB);
+
+    if (gtid.x == 0u)
+    {
+        SolverShared.PartialDotOut[gid.x] = sumA;
+        SolverShared.PartialDotOut[SolverUniforms.PartialCount + gid.x] = sumB;
+    }
 }
 
 // Level-0 fine fp32 initial residual: r = b - A x.
@@ -558,6 +613,25 @@ void ClimateDotFinishCS(uint3 gtid : SV_GroupThreadID, uniform uint partialCount
     if (gtid.x == 0u)
     {
         SolverShared.BicgScalarsRW[slot] = DfToFloat(total);
+    }
+}
+
+// Dual Dekker double-float dot product pass 2 (shared by scalar and block2 ApplyDot2).
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void ClimateDotFinish2CS(uint3 gtid : SV_GroupThreadID,
+                         uniform uint partialCount,
+                         uniform uint slotA,
+                         uniform uint slotB)
+{
+    float2 totalA;
+    float2 totalB;
+    SolverFinishSum2Df(SolverShared.PartialDotIn, partialCount, gtid.x, totalA, totalB);
+
+    if (gtid.x == 0u)
+    {
+        SolverShared.BicgScalarsRW[slotA] = DfToFloat(totalA);
+        SolverShared.BicgScalarsRW[slotB] = DfToFloat(totalB);
     }
 }
 

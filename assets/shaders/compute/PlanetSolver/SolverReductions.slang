@@ -11,6 +11,7 @@ internal static const uint k_SolverMaxWaveCount = 64u;
 
 groupshared float gs_SolverReduceFloat[k_SolverMaxWaveCount];
 groupshared float2 gs_SolverReduceDf[k_SolverMaxWaveCount];
+groupshared float2 gs_SolverReduceDfB[k_SolverMaxWaveCount];
 
 public float SolverDot1(float a, float b)
 {
@@ -120,6 +121,59 @@ public float2 SolverWorkgroupSumDf(float2 value, uint gtid)
     return float2(0.0f, 0.0f);
 }
 
+// Reduces two Dekker double-float values across a 256-thread workgroup in one barrier.
+// Writes both compensated workgroup totals on thread 0; other threads write (0, 0).
+public void SolverWorkgroupSum2Df(float2 value_a, float2 value_b, uint gtid, out float2 out_a, out float2 out_b)
+{
+    const uint waveLane = WaveGetLaneIndex();
+    const uint waveSize = WaveGetLaneCount();
+    const uint waveIdx = gtid / waveSize;
+    const uint waveCount = (k_SolverReduceThreads + waveSize - 1u) / waveSize;
+
+    float2 accA = value_a;
+    float2 accB = value_b;
+
+    for (uint offset = waveSize >> 1u; offset > 0u; offset >>= 1u)
+    {
+        const uint srcLane = min(waveLane + offset, waveSize - 1u);
+        const float2 peerA = WaveReadLaneAt(accA, srcLane);
+        const float2 peerB = WaveReadLaneAt(accB, srcLane);
+
+        if (waveLane < offset)
+        {
+            accA = DfAdd(accA, peerA);
+            accB = DfAdd(accB, peerB);
+        }
+    }
+
+    if (waveLane == 0u)
+    {
+        gs_SolverReduceDf[waveIdx] = accA;
+        gs_SolverReduceDfB[waveIdx] = accB;
+    }
+
+    GroupMemoryBarrierWithGroupSync();
+
+    if (gtid == 0u)
+    {
+        float2 totalA = gs_SolverReduceDf[0];
+        float2 totalB = gs_SolverReduceDfB[0];
+
+        for (uint w = 1u; w < waveCount; ++w)
+        {
+            totalA = DfAdd(totalA, gs_SolverReduceDf[w]);
+            totalB = DfAdd(totalB, gs_SolverReduceDfB[w]);
+        }
+
+        out_a = totalA;
+        out_b = totalB;
+        return;
+    }
+
+    out_a = float2(0.0f, 0.0f);
+    out_b = float2(0.0f, 0.0f);
+}
+
 // Pass-2 reduction finish over float partials. Returns the total on thread 0.
 public float SolverFinishSumFloat(ReadBuffer<float> partial_in, uint partial_count, uint gtid)
 {
@@ -144,6 +198,25 @@ public float2 SolverFinishSumDf(ReadBuffer<float2> partial_in, uint partial_coun
     }
 
     return SolverWorkgroupSumDf(acc, gtid);
+}
+
+// Pass-2 reduction finish over two packed Dekker float2 partial arrays of length `partial_count`.
+public void SolverFinishSum2Df(ReadBuffer<float2> partial_in,
+                               uint partial_count,
+                               uint gtid,
+                               out float2 out_a,
+                               out float2 out_b)
+{
+    float2 accA = float2(0.0f, 0.0f);
+    float2 accB = float2(0.0f, 0.0f);
+
+    for (uint idx = gtid; idx < partial_count; idx += k_SolverReduceThreads)
+    {
+        accA = DfAdd(accA, partial_in[idx]);
+        accB = DfAdd(accB, partial_in[partial_count + idx]);
+    }
+
+    SolverWorkgroupSum2Df(accA, accB, gtid, out_a, out_b);
 }
 
 // Pass-2 compensated reduction finish over float partials. Returns the compensated total on thread 0.
