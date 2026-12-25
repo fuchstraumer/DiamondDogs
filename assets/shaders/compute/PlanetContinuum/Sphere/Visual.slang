@@ -2,6 +2,9 @@ implementing ContinuumSphere;
 __include Sphere.Bindings;
 __include Sphere.Common;
 
+// Credits: Gorski et al. (2005), HEALPix.
+// References: applications/PlanetGen/continuum/REFERENCES.md
+
 // =============================================================================
 // 8. GPU Diagnostic Sheet Renderer (Equirectangular 2x2 Sheet for FrameCapture)
 // =============================================================================

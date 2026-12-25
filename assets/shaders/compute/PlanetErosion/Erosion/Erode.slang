@@ -1,5 +1,9 @@
 implementing ErosionPatch;
 
+// Credits: Braun and Willett (2013), implicit stream power; Yuan et al. (2019), S1 deposition;
+//   Roering, Kirchner and Dietrich (1999), nonlinear creep.
+// References: applications/PlanetGen/erosion/REFERENCES.md
+
 // 1-wave (16x2 = 32 lanes) register-blocked 16x8 tile Jacobi-implicit Braun & Willett (2013) stream power.
 // Zero LDS, zero bank conflicts, zero workgroup barriers; exchanges neighbor heights via WaveReadLaneAt.
 internal float LoadStreamHeight(int gx, int gy, int w, int h)

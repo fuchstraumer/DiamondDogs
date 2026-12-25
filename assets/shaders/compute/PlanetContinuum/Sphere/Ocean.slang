@@ -2,6 +2,10 @@ implementing ContinuumSphere;
 __include Sphere.Bindings;
 __include Sphere.Common;
 
+// Credits: Parsons and Sclater (1977), thermal subsidence; Clift, Vannucchi and Morgan (2009), crust
+//   balance; Kahan (1965), compensated sums.
+// References: applications/PlanetGen/continuum/REFERENCES.md
+
 // =============================================================================
 // 12. Oceanic Age, Subduction Trenches, and Active-Margin Volcanic Arcs
 // =============================================================================

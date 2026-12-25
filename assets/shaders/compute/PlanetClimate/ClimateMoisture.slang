@@ -1,6 +1,10 @@
 implementing ClimateSphere;
 import LodestoneAttributes;
 
+// Credits: Hergarten and Robl (2022), LFPM; Thornthwaite (1948), aridity; Walsh and Lawler (1981),
+//   seasonality index.
+// References: applications/PlanetGen/climate/REFERENCES.md
+
 // GPU LFPM moisture transport assembly, storm-track baroclinic index, and post-processing.
 // __include'd by ClimateSphere.slang. Zero shaderFloat64, WebGPU-safe Slang.
 

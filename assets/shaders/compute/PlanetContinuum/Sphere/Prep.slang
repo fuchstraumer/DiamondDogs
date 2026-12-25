@@ -2,6 +2,9 @@ implementing ContinuumSphere;
 __include Sphere.Bindings;
 __include Sphere.Common;
 
+// Credits: England and McKenzie (1982), power-law rheology.
+// References: applications/PlanetGen/continuum/REFERENCES.md
+
 // =============================================================================
 // 1. Coefficient & RHS Force Preparation
 // =============================================================================

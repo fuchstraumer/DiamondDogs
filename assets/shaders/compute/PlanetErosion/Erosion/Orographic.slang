@@ -1,5 +1,8 @@
 implementing ErosionPatch;
 
+// Credits: Smith and Barstad (2004), linear orographic precipitation.
+// References: applications/PlanetGen/erosion/REFERENCES.md
+
 // Smith & Barstad (2004) linear theory of orographic precipitation using the shared 2D complex FFT (Erosion/Fft.slang).
 // Runs in a dedicated PassGroup (Erosion.OrographicGroup) at step 0 and every OrographicPeriod steps.
 static const float k_OroTwoPi = 6.28318530717958647692f;

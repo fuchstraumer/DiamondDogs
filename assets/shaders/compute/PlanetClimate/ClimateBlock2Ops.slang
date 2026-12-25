@@ -5,6 +5,9 @@ import SolverBicgScalars;
 import SolverDirectInvert;
 __include "ClimateBindings";
 
+// Credits: van der Vorst (1992), BiCGStab.
+// References: applications/PlanetGen/climate/REFERENCES.md
+
 // =============================================================================
 // 2x2 Block GPU operator, MG hierarchy setup, smoother, transfer, & BiCGStab ops
 // =============================================================================
