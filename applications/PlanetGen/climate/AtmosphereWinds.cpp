@@ -1,6 +1,7 @@
 #include "AtmosphereWinds.hpp"
 #include "ClimateConstants.hpp"
 #include "ClimateMath.hpp"
+#include "SphereSolver.hpp"
 #include "math/MathWide.hpp"
 #include <algorithm>
 #include <cmath>
@@ -17,7 +18,6 @@ namespace
     constexpr double k_RadToDeg = 180.0 / std::numbers::pi;
     constexpr double k_DegToRad = std::numbers::pi / 180.0;
     constexpr double k_HalfPi = 0.5 * std::numbers::pi;
-    constexpr double k_HblM = 3000.0;
     constexpr double k_Lv = 2.5e6;
     constexpr double k_StefanBoltzmann = 5.670374419e-8;
     constexpr double k_KelvinOffset = 273.15;
@@ -25,13 +25,22 @@ namespace
     constexpr double k_NominalTauLw = 1.0;
     constexpr double k_DragOcean = 1.0e-3;
     constexpr double k_DragLand = 4.0e-3;
-    constexpr double k_EpsOcean = 1.0 / (0.5 * 86400.0);
-    constexpr double k_EpsLand = 1.0 / (0.25 * 86400.0);
+    constexpr double k_SecondsPerDay = 86400.0;
+    constexpr double k_MgBaroclinicSpeedFactor = 0.35;
+    constexpr double k_MinMgSpeedMS = 10.0;
+    constexpr double k_MaxMgSpeedMS = 500.0;
+    constexpr double k_MinTauDragS = 0.05 * k_SecondsPerDay;
+    constexpr double k_MaxTauDragS = 30.0 * k_SecondsPerDay;
+    constexpr double k_MinTauRadS = 0.25 * k_SecondsPerDay;
+    constexpr double k_MaxTauRadS = 365.0 * k_SecondsPerDay;
     constexpr double k_MaxWindSpeedMS = 35.0;
     constexpr double k_MaxAnomSpeedMS = 18.0;
     constexpr double k_MseSoftScaleJPerKg = 1000.0;
+    constexpr double k_MgRhsZeroTol = 1.0e-12;
     constexpr int32_t k_LonBins = 72;
     constexpr int32_t k_MonthCount = 12;
+    constexpr int32_t k_LapStencil = 8;
+    constexpr int32_t k_EdgeCount = 4;
     constexpr int32_t k_FloatLanes = 8;
 
     struct LonGrid
@@ -41,10 +50,10 @@ namespace
         std::vector<double> LatDegOfCell;
     };
 
-    struct PressureGradient
+    struct TangentGradient
     {
-        double X;
-        double Y;
+        double East;
+        double North;
     };
 
     struct ItczSmoothing
@@ -86,25 +95,32 @@ namespace
                            const std::vector<double>& raw_itcz,
                            std::vector<double>& out_smooth_itcz);
     double InterpolateItczDeg(const std::vector<double>& smooth_itcz, double bin_frac) noexcept;
-    void FillThermalPressureSlice(const SphereMeshFV& mesh,
-                                  const LonGrid& grid,
-                                  const ClimateConstants& pc,
-                                  double global_mean_t,
-                                  std::span<const float> temp_c,
-                                  const std::vector<double>& ring_mean_t,
-                                  const std::vector<double>& smooth_itcz,
-                                  std::span<float> out_itcz_deg,
-                                  std::span<float> out_pressure_pa);
-    PressureGradient FitPressureGradient(const SphereMeshFV& mesh,
-                                         std::span<const float> pressure_pa,
-                                         double rho_air,
-                                         size_t cell) noexcept;
-    void GeostrophicWind(const PressureGradient& gradient,
-                         double coriolis,
-                         double friction,
-                         double max_speed,
-                         double& out_east,
-                         double& out_north) noexcept;
+    TangentGradient FitTangentGradientFloat(const SphereMeshFV& mesh,
+                                            std::span<const float> field,
+                                            size_t cell) noexcept;
+    TangentGradient FitTangentGradientDouble(const SphereMeshFV& mesh,
+                                             std::span<const double> field,
+                                             size_t cell) noexcept;
+    void BuildMatsunoGillSystem(const SphereMeshFV& mesh,
+                                std::span<const uint8_t> connected_ocean,
+                                const ClimateConstants& pc,
+                                const MatsunoGillParams& mg,
+                                ScalarLinearSystem& out_sys);
+    double FillMatsunoGillRhsSlice(const SphereMeshFV& mesh,
+                                   const LonGrid& grid,
+                                   const ClimateConstants& pc,
+                                   double global_mean_t,
+                                   std::span<const float> temp_c,
+                                   const std::vector<double>& ring_mean_t,
+                                   const std::vector<double>& smooth_itcz,
+                                   std::span<float> out_itcz_deg,
+                                   std::span<float> out_rhs);
+    void RecoverMatsunoGillAnomWind(const TangentGradient& grad_phi,
+                                    double coriolis,
+                                    double alpha,
+                                    double max_speed,
+                                    double& out_east,
+                                    double& out_north) noexcept;
     void InvertStressToWind(double tau_x,
                             double tau_y,
                             double rho_cd,
@@ -113,14 +129,36 @@ namespace
     void ComputeMonthlySurfaceWindAndStress(const SphereMeshFV& mesh,
                                             std::span<const uint8_t> connected_ocean,
                                             const ClimateConstants& pc,
+                                            const MatsunoGillParams& mg,
                                             const ZonalMomentumProfile& zonal,
-                                            std::span<const float> pressure_pa,
+                                            std::span<const double> phi_geopotential,
                                             double carnot_cap_ms,
+                                            std::span<float> out_pressure_pa,
                                             std::span<float> out_wind_east,
                                             std::span<float> out_wind_north,
                                             std::span<float> out_tau_east,
                                             std::span<float> out_tau_north);
     void AccumulateMonthlyMean(std::span<const float> month, std::span<float> out_annual) noexcept;
+}
+
+MatsunoGillParams ComputeMatsunoGillParams(const ClimateConstants& constants) noexcept
+{
+    const double cEff = std::clamp(k_MgBaroclinicSpeedFactor * constants.GravityWaveSpeedMS,
+                                   k_MinMgSpeedMS,
+                                   k_MaxMgSpeedMS);
+    const double scaleH = std::max(constants.ScaleHeightM, 100.0);
+    const double tauDragOcean = std::clamp(scaleH / (k_DragOcean * cEff), k_MinTauDragS, k_MaxTauDragS);
+    const double tauDragLand = std::clamp(scaleH / (k_DragLand * cEff), k_MinTauDragS, k_MaxTauDragS);
+    const double tauRad = std::clamp(constants.RadiativeTimescaleS, k_MinTauRadS, k_MaxTauRadS);
+
+    return MatsunoGillParams
+    {
+        .CEffMS = cEff,
+        .C2TauRadM2 = cEff * cEff * tauRad,
+        .AlphaOceanS = 1.0 / tauDragOcean,
+        .AlphaLandS = 1.0 / tauDragLand,
+        .TauRadS = tauRad,
+    };
 }
 
 double ComputeHadleyWidthDeg(double rotation_rate_rad_s) noexcept
@@ -254,7 +292,8 @@ ClimateResult<WindState> ComputeInitialAnnualWinds(const SphereMeshFV& mesh,
 ClimateResult<WindState> ComputeMonthlyWinds(const SphereMeshFV& mesh,
                                              const ClimateMask& mask,
                                              std::span<const float> temp_monthly_c,
-                                             const GenotypeParams& params)
+                                             const GenotypeParams& params,
+                                             const SolverParams& solver_params)
 {
     const size_t n = static_cast<size_t>(mesh.CellCount);
     const size_t monthStride = n * static_cast<size_t>(k_MonthCount);
@@ -265,6 +304,7 @@ ClimateResult<WindState> ComputeMonthlyWinds(const SphereMeshFV& mesh,
     }
 
     const ClimateConstants pc = MakeClimateConstants(params);
+    const MatsunoGillParams mg = ComputeMatsunoGillParams(pc);
     WindState out{};
     out.MonthCount = k_MonthCount;
     out.HadleyWidthDeg = ComputeHadleyWidthDeg(params.RotationRateRadS);
@@ -282,9 +322,24 @@ ClimateResult<WindState> ComputeMonthlyWinds(const SphereMeshFV& mesh,
     const LonGrid grid = BuildLonGrid(mesh);
     const ItczSmoothing smoothing = BuildItczSmoothing(params, out.HadleyWidthDeg);
 
+    // Assemble the collapsed 1-scalar Matsuno-Gill operator and build its MG hierarchy ONCE per planet.
+    ScalarLinearSystem mgSys{};
+    BuildMatsunoGillSystem(mesh, mask.ConnectedOcean, pc, mg, mgSys);
+
+    SolverParams mgSolverParams = solver_params;
+    mgSolverParams.RelativeTolerance = std::min(solver_params.RelativeTolerance, 1.0e-6);
+    mgSolverParams.MaxIterations = std::max(solver_params.MaxIterations, 100);
+    mgSolverParams.UseWCycle = true;
+    mgSolverParams.Label = "matsuno_gill";
+
+    const ScalarMgHierarchy mgHierarchy = BuildScalarMgHierarchy(mgSys, mgSolverParams);
+    ScalarSolverWorkspace mgWorkspace{};
+
     std::vector<double> ringMeanT(static_cast<size_t>(mesh.RingCount));
     std::vector<double> rawItcz(static_cast<size_t>(k_LonBins));
     std::vector<double> smoothItcz(static_cast<size_t>(k_LonBins));
+    std::vector<float> mgRhs(n, 0.0f);
+    std::vector<double> phiX(n, 0.0);
     std::vector<float> monthTauEast(n, 0.0f);
     std::vector<float> monthTauNorth(n, 0.0f);
     double hadleySumDeg = 0.0;
@@ -311,15 +366,43 @@ ClimateResult<WindState> ComputeMonthlyWinds(const SphereMeshFV& mesh,
                               maxTempC,
                               rawItcz);
         SmoothItczProfile(smoothing, rawItcz, smoothItcz);
-        FillThermalPressureSlice(mesh,
-                                 grid,
-                                 pc,
-                                 globalMeanT,
-                                 tempSlice,
-                                 ringMeanT,
-                                 smoothItcz,
-                                 itczSlice,
-                                 pSlice);
+        const double maxAbsRhs = FillMatsunoGillRhsSlice(mesh,
+                                                         grid,
+                                                         pc,
+                                                         globalMeanT,
+                                                         tempSlice,
+                                                         ringMeanT,
+                                                         smoothItcz,
+                                                         itczSlice,
+                                                         mgRhs);
+
+        std::ranges::fill(phiX, 0.0);
+
+        if (maxAbsRhs > k_MgRhsZeroTol)
+        {
+            SolveStats stats{};
+
+            if (mgSolverParams.Backend != nullptr && mgSolverParams.Backend->SolveScalar != nullptr)
+            {
+                const bool reuse = (m > 0u);
+                mgSolverParams.Backend->SolveScalar(mgSolverParams.Backend->UserData,
+                                                    mgSys,
+                                                    mgRhs,
+                                                    phiX,
+                                                    mgSolverParams,
+                                                    reuse,
+                                                    stats);
+            }
+            else
+            {
+                stats = SolveScalarWithHierarchy(mgHierarchy, mgRhs, phiX, mgSolverParams, mgWorkspace);
+            }
+
+            if (stats.Status != ClimateError::Success)
+            {
+                return std::unexpected(stats.Status);
+            }
+        }
 
         ZonalMomentumProfile zonal{};
 
@@ -344,9 +427,11 @@ ClimateResult<WindState> ComputeMonthlyWinds(const SphereMeshFV& mesh,
         ComputeMonthlySurfaceWindAndStress(mesh,
                                            mask.ConnectedOcean,
                                            pc,
+                                           mg,
                                            zonal,
-                                           pSlice,
+                                           phiX,
                                            carnotCapMS,
+                                           pSlice,
                                            ueSlice,
                                            unSlice,
                                            monthTauEast,
@@ -366,16 +451,29 @@ ClimateResult<WindState> ComputeMonthlyWinds(const SphereMeshFV& mesh,
     return out;
 }
 
+ClimateResult<WindState> ComputeMonthlyWinds(const SphereMeshFV& mesh,
+                                             const ClimateMask& mask,
+                                             std::span<const float> temp_monthly_c,
+                                             const GenotypeParams& params)
+{
+    SolverParams defaultSolver{};
+    defaultSolver.RelativeTolerance = 1.0e-6;
+    defaultSolver.MaxIterations = 100;
+
+    return ComputeMonthlyWinds(mesh, mask, temp_monthly_c, params, defaultSolver);
+}
+
 HeatWind ComputeHeatWind(const SphereMeshFV& mesh,
                          std::span<const uint8_t> connected_ocean,
                          const WindState& winds,
-                         double rotation_rate_rad_s)
+                         const ClimateConstants& constants)
 {
     // Pure zonal wind (u_ring_mean(lat), 0) is strictly divergence-free on the sphere and must be preserved
     // without introducing spurious meridional divergence at slow rotation. Apply geostrophic projection only
     // to the non-zonal anomaly (u - u_ring_mean, v - v_ring_mean).
     const size_t n = winds.AnnualWindEast.size();
     const size_t ringCount = static_cast<size_t>(mesh.RingCount);
+    const MatsunoGillParams mg = ComputeMatsunoGillParams(constants);
     HeatWind out{};
     out.East.resize(n);
     out.North.resize(n);
@@ -422,14 +520,14 @@ HeatWind ComputeHeatWind(const SphereMeshFV& mesh,
     }
 
     const math::FloatVector8 twoOmega =
-        math::FloatVector8::Replicate(static_cast<float>(2.0 * rotation_rate_rad_s));
-    const math::FloatVector8 epsOcean = math::FloatVector8::Replicate(static_cast<float>(k_EpsOcean));
-    const math::FloatVector8 epsLand = math::FloatVector8::Replicate(static_cast<float>(k_EpsLand));
+        math::FloatVector8::Replicate(static_cast<float>(2.0 * constants.RotationRateRadS));
+    const math::FloatVector8 alphaOcean = math::FloatVector8::Replicate(static_cast<float>(mg.AlphaOceanS));
+    const math::FloatVector8 alphaLand = math::FloatVector8::Replicate(static_cast<float>(mg.AlphaLandS));
 
     for (size_t i = 0u; i < n; i += static_cast<size_t>(k_FloatLanes))
     {
         const math::VectorMask8 ocean = math::VectorMask8::LoadBytes(connected_ocean.data() + i);
-        const math::FloatVector8 friction = math::Select(ocean, epsLand, epsOcean);
+        const math::FloatVector8 friction = math::Select(ocean, alphaLand, alphaOcean);
         const math::FloatVector8 coriolis = twoOmega * math::FloatVector8::Load(mesh.SinLat.data() + i);
         const math::FloatVector8 zonalE = math::FloatVector8::Load(zonalEastCell.data() + i);
         const math::FloatVector8 anomE = math::FloatVector8::Load(winds.AnnualWindEast.data() + i)
@@ -910,82 +1008,227 @@ namespace
         return itcz0 + frac * (itcz1 - itcz0);
     }
 
-    void FillThermalPressureSlice(const SphereMeshFV& mesh,
-                                  const LonGrid& grid,
-                                  const ClimateConstants& pc,
-                                  double global_mean_t,
-                                  std::span<const float> temp_c,
-                                  const std::vector<double>& ring_mean_t,
-                                  const std::vector<double>& smooth_itcz,
-                                  std::span<float> out_itcz_deg,
-                                  std::span<float> out_pressure_pa)
+    TangentGradient FitTangentGradientFloat(const SphereMeshFV& mesh,
+                                            std::span<const float> field,
+                                            size_t cell) noexcept
     {
-        const double thermalLowPaPerK = (pc.RhoAirKgM3 * pc.GravityMS2 * k_HblM) / pc.ReferenceTempK;
-        const bool lockedToStar = (pc.Spin == SpinMode::LockedToStar);
-
-        for (size_t i = 0u; i < temp_c.size(); ++i)
-        {
-            const double itczDeg = InterpolateItczDeg(smooth_itcz, grid.BinFracOfCell[i]);
-            const double tVal = static_cast<double>(temp_c[i]);
-            const double tAnom = lockedToStar
-                ? std::clamp(tVal - global_mean_t, -35.0, 35.0)
-                : std::clamp(tVal - ring_mean_t[static_cast<size_t>(mesh.RingIndex[i])], -25.0, 25.0);
-
-            out_itcz_deg[i] = static_cast<float>(itczDeg);
-            out_pressure_pa[i] = static_cast<float>(-thermalLowPaPerK * tAnom);
-        }
-    }
-
-    PressureGradient FitPressureGradient(const SphereMeshFV& mesh,
-                                         std::span<const float> pressure_pa,
-                                         double rho_air,
-                                         size_t cell) noexcept
-    {
-        const double p0 = static_cast<double>(pressure_pa[cell]);
+        const double f0 = static_cast<double>(field[cell]);
         double a00 = 0.0;
         double a01 = 0.0;
         double a11 = 0.0;
         double b0 = 0.0;
         double b1 = 0.0;
 
-        for (size_t e = 0u; e < 4u; ++e)
+        for (size_t e = 0u; e < static_cast<size_t>(k_EdgeCount); ++e)
         {
             const int32_t neighbor = mesh.EdgeNbr[e][cell];
             const EdgeTangent chord = ProjectChordToTangent(mesh, static_cast<int32_t>(cell), neighbor);
             const double dx = chord.East * mesh.RadiusM;
             const double dy = chord.North * mesh.RadiusM;
-            const double dp = static_cast<double>(pressure_pa[static_cast<size_t>(neighbor)]) - p0;
+            const double df = static_cast<double>(field[static_cast<size_t>(neighbor)]) - f0;
             const double w = 1.0 / std::max(dx * dx + dy * dy, 1.0);
             a00 += w * dx * dx;
             a01 += w * dx * dy;
             a11 += w * dy * dy;
-            b0 += w * dx * dp;
-            b1 += w * dy * dp;
+            b0 += w * dx * df;
+            b1 += w * dy * df;
         }
 
         const double det = a00 * a11 - a01 * a01;
 
         if (det <= 1.0e-18)
         {
-            return PressureGradient{ 0.0, 0.0 };
+            return TangentGradient{ 0.0, 0.0 };
         }
 
-        const double dpdx = (a11 * b0 - a01 * b1) / det;
-        const double dpdy = (-a01 * b0 + a00 * b1) / det;
-
-        return PressureGradient{ -dpdx / rho_air, -dpdy / rho_air };
+        return TangentGradient
+        {
+            .East = (a11 * b0 - a01 * b1) / det,
+            .North = (-a01 * b0 + a00 * b1) / det,
+        };
     }
 
-    void GeostrophicWind(const PressureGradient& gradient,
-                         double coriolis,
-                         double friction,
-                         double max_speed,
-                         double& out_east,
-                         double& out_north) noexcept
+    TangentGradient FitTangentGradientDouble(const SphereMeshFV& mesh,
+                                             std::span<const double> field,
+                                             size_t cell) noexcept
     {
-        const double denom = friction * friction + coriolis * coriolis;
-        double ue = (friction * gradient.X + coriolis * gradient.Y) / denom;
-        double un = (friction * gradient.Y - coriolis * gradient.X) / denom;
+        const double f0 = field[cell];
+        double a00 = 0.0;
+        double a01 = 0.0;
+        double a11 = 0.0;
+        double b0 = 0.0;
+        double b1 = 0.0;
+
+        for (size_t e = 0u; e < static_cast<size_t>(k_EdgeCount); ++e)
+        {
+            const int32_t neighbor = mesh.EdgeNbr[e][cell];
+            const EdgeTangent chord = ProjectChordToTangent(mesh, static_cast<int32_t>(cell), neighbor);
+            const double dx = chord.East * mesh.RadiusM;
+            const double dy = chord.North * mesh.RadiusM;
+            const double df = field[static_cast<size_t>(neighbor)] - f0;
+            const double w = 1.0 / std::max(dx * dx + dy * dy, 1.0);
+            a00 += w * dx * dx;
+            a01 += w * dx * dy;
+            a11 += w * dy * dy;
+            b0 += w * dx * df;
+            b1 += w * dy * df;
+        }
+
+        const double det = a00 * a11 - a01 * a01;
+
+        if (det <= 1.0e-18)
+        {
+            return TangentGradient{ 0.0, 0.0 };
+        }
+
+        return TangentGradient
+        {
+            .East = (a11 * b0 - a01 * b1) / det,
+            .North = (-a01 * b0 + a00 * b1) / det,
+        };
+    }
+
+    void BuildMatsunoGillSystem(const SphereMeshFV& mesh,
+                                std::span<const uint8_t> connected_ocean,
+                                const ClimateConstants& pc,
+                                const MatsunoGillParams& mg,
+                                ScalarLinearSystem& out_sys)
+    {
+        const size_t n = static_cast<size_t>(mesh.CellCount);
+        out_sys.Order = mesh.Order;
+        out_sys.CellCount = mesh.CellCount;
+        out_sys.StencilSize = k_LapStencil;
+        out_sys.CoarseOffScale = 0.5f;
+        out_sys.Diag.assign(n, 1.0f);
+        out_sys.ActiveMask.clear();
+
+        for (size_t s = 0u; s < static_cast<size_t>(k_LapStencil); ++s)
+        {
+            out_sys.Nbr[s] = mesh.LapNbr[s];
+            out_sys.Off[s].assign(n, 0.0f);
+        }
+
+        std::vector<float> kIso(n, 0.0f);
+        std::vector<float> dRot(n, 0.0f);
+
+        const math::FloatVector8 twoOmega =
+            math::FloatVector8::Replicate(static_cast<float>(2.0 * pc.RotationRateRadS));
+        const math::FloatVector8 alphaOcean = math::FloatVector8::Replicate(static_cast<float>(mg.AlphaOceanS));
+        const math::FloatVector8 alphaLand = math::FloatVector8::Replicate(static_cast<float>(mg.AlphaLandS));
+        const math::FloatVector8 c2TauRad = math::FloatVector8::Replicate(static_cast<float>(mg.C2TauRadM2));
+
+        for (size_t i = 0u; i < n; i += static_cast<size_t>(k_FloatLanes))
+        {
+            const math::VectorMask8 ocean = math::VectorMask8::LoadBytes(connected_ocean.data() + i);
+            const math::FloatVector8 alpha = math::Select(ocean, alphaLand, alphaOcean);
+            const math::FloatVector8 f = twoOmega * math::FloatVector8::Load(mesh.SinLat.data() + i);
+            const math::FloatVector8 denom = alpha * alpha + f * f;
+
+            (c2TauRad * (alpha / denom)).Store(kIso.data() + i);
+            (f / denom).Store(dRot.data() + i);
+        }
+
+        // Beta-drift displacement vector d_beta = c^2 * tau_rad * (grad(D_rot) x n) = (+dDrot/dy, -dDrot/dx).
+        std::vector<double> betaDispEast(n, 0.0);
+        std::vector<double> betaDispNorth(n, 0.0);
+
+        for (size_t i = 0u; i < n; ++i)
+        {
+            const TangentGradient gradDRot = FitTangentGradientFloat(mesh, dRot, i);
+            betaDispEast[i] = mg.C2TauRadM2 * gradDRot.North;
+            betaDispNorth[i] = -mg.C2TauRadM2 * gradDRot.East;
+        }
+
+        const double invArea = 1.0 / mesh.CellAreaM2;
+
+        for (size_t i = 0u; i < n; ++i)
+        {
+            const double kI = static_cast<double>(kIso[i]);
+            double diffSum = 0.0;
+
+            for (size_t s = 0u; s < static_cast<size_t>(k_LapStencil); ++s)
+            {
+                const size_t nb = static_cast<size_t>(mesh.LapNbr[s][i]);
+                const double kNb = static_cast<double>(kIso[nb]);
+                const double kEdge = (kI + kNb > 0.0) ? ((2.0 * kI * kNb) / (kI + kNb)) : 0.0;
+                const double w = kEdge * static_cast<double>(mesh.LapGeom[s][i]);
+                out_sys.Off[s][i] = static_cast<float>(-w);
+                diffSum += w;
+            }
+
+            double inflowSum = 0.0;
+
+            for (size_t e = 0u; e < static_cast<size_t>(k_EdgeCount); ++e)
+            {
+                const int32_t nb = mesh.EdgeNbr[e][i];
+                const size_t snb = static_cast<size_t>(nb);
+                const EdgeOutwardUnit unit = ComputeEdgeOutwardUnit(mesh, static_cast<int32_t>(i), nb);
+                const double edgeScale = static_cast<double>(mesh.EdgeLenM[e][i]) * invArea;
+                const double vx = 0.5 * (betaDispEast[i] + betaDispEast[snb]);
+                const double vy = 0.5 * (betaDispNorth[i] + betaDispNorth[snb]);
+                const double flux = (vx * unit.East + vy * unit.North) * edgeScale;
+
+                if (flux >= 0.0)
+                {
+                    continue;
+                }
+
+                for (size_t s = 0u; s < static_cast<size_t>(k_LapStencil); ++s)
+                {
+                    if (out_sys.Nbr[s][i] == nb)
+                    {
+                        out_sys.Off[s][i] += static_cast<float>(flux);
+                        inflowSum += flux;
+                        break;
+                    }
+                }
+            }
+
+            out_sys.Diag[i] = static_cast<float>(1.0 + diffSum - inflowSum);
+        }
+    }
+
+    double FillMatsunoGillRhsSlice(const SphereMeshFV& mesh,
+                                   const LonGrid& grid,
+                                   const ClimateConstants& pc,
+                                   double global_mean_t,
+                                   std::span<const float> temp_c,
+                                   const std::vector<double>& ring_mean_t,
+                                   const std::vector<double>& smooth_itcz,
+                                   std::span<float> out_itcz_deg,
+                                   std::span<float> out_rhs)
+    {
+        const bool lockedToStar = (pc.Spin == SpinMode::LockedToStar);
+        double maxAbsRhs = 0.0;
+
+        for (size_t i = 0u; i < temp_c.size(); ++i)
+        {
+            const double itczDeg = InterpolateItczDeg(smooth_itcz, grid.BinFracOfCell[i]);
+            const double tVal = static_cast<double>(temp_c[i]);
+            const double tAnom = lockedToStar
+                ? std::clamp(tVal - global_mean_t, -45.0, 45.0)
+                : std::clamp(tVal - ring_mean_t[static_cast<size_t>(mesh.RingIndex[i])], -30.0, 30.0);
+            const double rhsVal = (k_MgBaroclinicSpeedFactor * pc.GasConstantRd) * tAnom;
+
+            out_itcz_deg[i] = static_cast<float>(itczDeg);
+            out_rhs[i] = static_cast<float>(rhsVal);
+            maxAbsRhs = std::max(maxAbsRhs, std::abs(rhsVal));
+        }
+
+        return maxAbsRhs;
+    }
+
+    void RecoverMatsunoGillAnomWind(const TangentGradient& grad_phi,
+                                    double coriolis,
+                                    double alpha,
+                                    double max_speed,
+                                    double& out_east,
+                                    double& out_north) noexcept
+    {
+        // Surface wind converges into warm geopotential high (p_sfc = -rho * Phi -> -grad(p_sfc)/rho = +grad(Phi)).
+        const double denom = alpha * alpha + coriolis * coriolis;
+        double ue = (alpha * grad_phi.East + coriolis * grad_phi.North) / denom;
+        double un = (-coriolis * grad_phi.East + alpha * grad_phi.North) / denom;
         const double speed = std::hypot(ue, un);
 
         if (speed > max_speed && speed > 1.0e-12)
@@ -1022,9 +1265,11 @@ namespace
     void ComputeMonthlySurfaceWindAndStress(const SphereMeshFV& mesh,
                                             std::span<const uint8_t> connected_ocean,
                                             const ClimateConstants& pc,
+                                            const MatsunoGillParams& mg,
                                             const ZonalMomentumProfile& zonal,
-                                            std::span<const float> pressure_pa,
+                                            std::span<const double> phi_geopotential,
                                             double carnot_cap_ms,
+                                            std::span<float> out_pressure_pa,
                                             std::span<float> out_wind_east,
                                             std::span<float> out_wind_north,
                                             std::span<float> out_tau_east,
@@ -1042,14 +1287,16 @@ namespace
 
         for (size_t i = 0u; i < n; ++i)
         {
-            const PressureGradient gradient = FitPressureGradient(mesh, pressure_pa, pc.RhoAirKgM3, i);
+            out_pressure_pa[i] = static_cast<float>(-pc.RhoAirKgM3 * phi_geopotential[i]);
+
+            const TangentGradient gradPhi = FitTangentGradientDouble(mesh, phi_geopotential, i);
             const double coriolis = 2.0 * pc.RotationRateRadS * static_cast<double>(mesh.SinLat[i]);
             const bool isOcean = (connected_ocean[i] != 0u);
-            const double friction = isOcean ? k_EpsOcean : k_EpsLand;
+            const double alpha = isOcean ? mg.AlphaOceanS : mg.AlphaLandS;
             double anomE = 0.0;
             double anomN = 0.0;
 
-            GeostrophicWind(gradient, coriolis, friction, carnot_cap_ms, anomE, anomN);
+            RecoverMatsunoGillAnomWind(gradPhi, coriolis, alpha, carnot_cap_ms, anomE, anomN);
 
             const double cd = isOcean ? k_DragOcean : k_DragLand;
             const double rhoCd = pc.RhoAirKgM3 * cd;

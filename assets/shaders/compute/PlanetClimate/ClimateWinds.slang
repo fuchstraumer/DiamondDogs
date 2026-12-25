@@ -123,9 +123,67 @@ internal float2 EwInvertStressToWind(float2 tau, float rho_cd)
     return tau * invScale;
 }
 
-internal float2 EwComputeGeostrophicWind(uint i, float max_speed)
+internal float EwMatsunoGillAlpha(uint flags)
 {
-    const float p0 = EwPressureIn[i];
+    return EwIsConnectedOcean(flags) ? EwUniforms.MgAlphaOcean : EwUniforms.MgAlphaLand;
+}
+
+internal float EwMatsunoGillKIso(uint cell)
+{
+    const float alpha = EwMatsunoGillAlpha(EwCellMaskFlagsIn[cell]);
+    const float f = 2.0f * EwUniforms.RotationRateRadS * EwCellDirSinLatIn[cell].w;
+    return EwUniforms.MgC2TauRad * (alpha / (alpha * alpha + f * f));
+}
+
+internal float EwMatsunoGillDRot(uint cell)
+{
+    const float alpha = EwMatsunoGillAlpha(EwCellMaskFlagsIn[cell]);
+    const float f = 2.0f * EwUniforms.RotationRateRadS * EwCellDirSinLatIn[cell].w;
+    return f / (alpha * alpha + f * f);
+}
+
+internal float2 EwMatsunoGillBetaDisp(uint cell)
+{
+    const float d0 = EwMatsunoGillDRot(cell);
+    const uint4 nbrs = EwEdgeNbrIn[cell];
+    float a00 = 0.0f;
+    float a01 = 0.0f;
+    float a11 = 0.0f;
+    float b0 = 0.0f;
+    float b1 = 0.0f;
+
+    [unroll]
+    for (uint e = 0u; e < 4u; ++e)
+    {
+        const uint nb = nbrs[e];
+        const float3 chord = EwCellDirSinLatIn[nb].xyz - EwCellDirSinLatIn[cell].xyz;
+        const float dx = dot(chord, EwCellBasisEastIn[cell].xyz) * EwUniforms.RadiusM;
+        const float dy = dot(chord, EwCellBasisNorthIn[cell].xyz) * EwUniforms.RadiusM;
+        const float dd = EwMatsunoGillDRot(nb) - d0;
+        const float w = 1.0f / max(dx * dx + dy * dy, 1.0f);
+        a00 += w * dx * dx;
+        a01 += w * dx * dy;
+        a11 += w * dy * dy;
+        b0 += w * dx * dd;
+        b1 += w * dy * dd;
+    }
+
+    const float det = a00 * a11 - a01 * a01;
+
+    if (det <= 1.0e-18f)
+    {
+        return float2(0.0f, 0.0f);
+    }
+
+    const float gradEast = (a11 * b0 - a01 * b1) / det;
+    const float gradNorth = (-a01 * b0 + a00 * b1) / det;
+    return float2(EwUniforms.MgC2TauRad * gradNorth, -EwUniforms.MgC2TauRad * gradEast);
+}
+
+internal float2 EwRecoverMatsunoGillAnomWind(uint i, float max_speed)
+{
+    const float2 p0D = ScalarOuterXIn[i];
+    const float phi0 = p0D.x + p0D.y;
     const uint4 nbrs = EwEdgeNbrIn[i];
     float a00 = 0.0f;
     float a01 = 0.0f;
@@ -140,30 +198,31 @@ internal float2 EwComputeGeostrophicWind(uint i, float max_speed)
         const float3 chord = EwCellDirSinLatIn[nb].xyz - EwCellDirSinLatIn[i].xyz;
         const float dx = dot(chord, EwCellBasisEastIn[i].xyz) * EwUniforms.RadiusM;
         const float dy = dot(chord, EwCellBasisNorthIn[i].xyz) * EwUniforms.RadiusM;
-        const float dp = EwPressureIn[nb] - p0;
+        const float2 pNbD = ScalarOuterXIn[nb];
+        const float dPhi = (pNbD.x + pNbD.y) - phi0;
         const float w = 1.0f / max(dx * dx + dy * dy, 1.0f);
         a00 += w * dx * dx;
         a01 += w * dx * dy;
         a11 += w * dy * dy;
-        b0 += w * dx * dp;
-        b1 += w * dy * dp;
+        b0 += w * dx * dPhi;
+        b1 += w * dy * dPhi;
     }
 
     const float det = a00 * a11 - a01 * a01;
     float gx = 0.0f;
     float gy = 0.0f;
 
-    if (det > 1e-18f)
+    if (det > 1.0e-18f)
     {
-        gx = -((a11 * b0 - a01 * b1) / det) / EwUniforms.RhoAirKgM3;
-        gy = -((-a01 * b0 + a00 * b1) / det) / EwUniforms.RhoAirKgM3;
+        gx = (a11 * b0 - a01 * b1) / det;
+        gy = (-a01 * b0 + a00 * b1) / det;
     }
 
     const float coriolis = 2.0f * EwUniforms.RotationRateRadS * EwCellDirSinLatIn[i].w;
-    const float friction = EwIsConnectedOcean(EwCellMaskFlagsIn[i]) ? k_EwEpsOcean : k_EwEpsLand;
-    const float denom = friction * friction + coriolis * coriolis;
-    float ue = (friction * gx + coriolis * gy) / denom;
-    float un = (friction * gy - coriolis * gx) / denom;
+    const float alpha = EwMatsunoGillAlpha(EwCellMaskFlagsIn[i]);
+    const float denom = alpha * alpha + coriolis * coriolis;
+    float ue = (alpha * gx + coriolis * gy) / denom;
+    float un = (-coriolis * gx + alpha * gy) / denom;
     const float speed = sqrt(ue * ue + un * un);
 
     if (speed > max_speed && speed > 1.0e-12f)
@@ -730,9 +789,105 @@ void WindsSmoothItczCS(uint3 tid : SV_DispatchThreadID)
     EwSmoothItczOut[b] = smoothRaw / pow(1.0f + r2 * r2, 0.25f);
 }
 
+// =============================================================================
+// 5. Collapsed 1-scalar Matsuno-Gill operator assembly (ONCE per planet)
+// =============================================================================
 [shader("compute")]
 [numthreads(256, 1, 1)]
-void WindsThermalPressureCS(uint3 tid : SV_DispatchThreadID)
+void MatsunoGillAssembleScalarCS(uint3 tid : SV_DispatchThreadID)
+{
+    const uint i = tid.x;
+
+    if (i >= EwUniforms.CellCount)
+    {
+        return;
+    }
+
+    const float kI = EwMatsunoGillKIso(i);
+    const uint4 nbr03 = EwLapNbr03In[i];
+    const uint4 nbr47 = EwLapNbr47In[i];
+    const float4 g03 = EwLapGeom03In[i];
+    const float4 g47 = EwLapGeom47In[i];
+    float4 off03 = float4(0.0f, 0.0f, 0.0f, 0.0f);
+    float4 off47 = float4(0.0f, 0.0f, 0.0f, 0.0f);
+    float diffSum = 0.0f;
+
+    [unroll]
+    for (uint s = 0u; s < 4u; ++s)
+    {
+        const float kNb = EwMatsunoGillKIso(nbr03[s]);
+        const float kEdge = (kI + kNb > 0.0f) ? ((2.0f * kI * kNb) / (kI + kNb)) : 0.0f;
+        const float w = kEdge * g03[s];
+        off03[s] = -w;
+        diffSum += w;
+    }
+
+    [unroll]
+    for (uint s = 0u; s < 4u; ++s)
+    {
+        const float kNb = EwMatsunoGillKIso(nbr47[s]);
+        const float kEdge = (kI + kNb > 0.0f) ? ((2.0f * kI * kNb) / (kI + kNb)) : 0.0f;
+        const float w = kEdge * g47[s];
+        off47[s] = -w;
+        diffSum += w;
+    }
+
+    const float2 betaI = EwMatsunoGillBetaDisp(i);
+    const float invArea = 1.0f / EwUniforms.CellAreaM2;
+    const uint4 edgeNbr = EwEdgeNbrIn[i];
+    const float4 edgeLen = EwEdgeLenMIn[i];
+    float inflowSum = 0.0f;
+
+    [unroll]
+    for (uint e = 0u; e < 4u; ++e)
+    {
+        const uint nb = edgeNbr[e];
+        const float2 betaNb = EwMatsunoGillBetaDisp(nb);
+        const float2 vMid = 0.5f * (betaI + betaNb);
+        const float3 unit = EwComputeEdgeOutwardUnit(i, nb);
+        const float flux = (vMid.x * unit.x + vMid.y * unit.y) * (edgeLen[e] * invArea);
+
+        if (flux >= 0.0f)
+        {
+            continue;
+        }
+
+        bool matched = false;
+
+        [unroll]
+        for (uint s = 0u; s < 4u; ++s)
+        {
+            if (!matched && nbr03[s] == nb)
+            {
+                off03[s] += flux;
+                inflowSum += flux;
+                matched = true;
+            }
+        }
+
+        [unroll]
+        for (uint s = 0u; s < 4u; ++s)
+        {
+            if (!matched && nbr47[s] == nb)
+            {
+                off47[s] += flux;
+                inflowSum += flux;
+                matched = true;
+            }
+        }
+    }
+
+    ScalarDiagOut[i] = 1.0f + diffSum - inflowSum;
+    Nbr03Out[i] = nbr03;
+    Nbr47Out[i] = nbr47;
+    ScalarOff03Out[i] = off03;
+    ScalarOff47Out[i] = off47;
+    ActiveMaskOut[i] = 1u;
+}
+
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void MatsunoGillRhsCS(uint3 tid : SV_DispatchThreadID)
 {
     const uint i = tid.x;
 
@@ -746,16 +901,17 @@ void WindsThermalPressureCS(uint3 tid : SV_DispatchThreadID)
     const float tVal = EwTempSlMonthlyIn[mBase + i];
     const bool lockedToStar = (EwUniforms.Flags & k_EwFlagTidalLock) != 0u;
     const float tAnom = lockedToStar
-        ? clamp(tVal - EwWindScalarsIn[0].y, -35.0f, 35.0f)
-        : clamp(tVal - EwRingMeanTIn[EwCellRingIdxIn[i]], -25.0f, 25.0f);
+        ? clamp(tVal - EwWindScalarsIn[0].y, -45.0f, 45.0f)
+        : clamp(tVal - EwRingMeanTIn[EwCellRingIdxIn[i]], -30.0f, 30.0f);
 
     EwItczMonthlyOut[mBase + i] = itczDeg;
-    EwPressureOut[i] = -EwUniforms.ThermalLowPaPerK * tAnom;
+    ScalarOuterBOut[i] = (0.35f * EwUniforms.GasConstantRd) * tAnom;
+    ScalarOuterXRW[i] = float2(0.0f, 0.0f);
 }
 
 [shader("compute")]
 [numthreads(256, 1, 1)]
-void WindsRawStressCS(uint3 tid : SV_DispatchThreadID)
+void MatsunoGillRecoverWindCS(uint3 tid : SV_DispatchThreadID)
 {
     const uint i = tid.x;
 
@@ -768,7 +924,7 @@ void WindsRawStressCS(uint3 tid : SV_DispatchThreadID)
     const float maxAnomSpeed = lockedToStar
         ? EwComputeCarnotWindBoundMS(EwWindScalarsIn[0].w)
         : k_EwMaxAnomSpeedMS;
-    const float2 anom = EwComputeGeostrophicWind(i, maxAnomSpeed);
+    const float2 anom = EwRecoverMatsunoGillAnomWind(i, maxAnomSpeed);
     const bool isOcean = EwIsConnectedOcean(EwCellMaskFlagsIn[i]);
     const float cd = isOcean ? k_EwDragCoeff : k_EwDragLand;
     const float rhoCd = EwUniforms.RhoAirKgM3 * cd;

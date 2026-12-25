@@ -94,7 +94,9 @@ inline constexpr loom::PassGroupKey ClimateEbmStoreT1Group{ "Climate.Thermal.Gro
 inline constexpr loom::PassGroupKey ClimateEbmStoreT2Group{ "Climate.Thermal.Group.EbmStoreT2" };
 inline constexpr loom::PassGroupKey ClimateMonthlyTempGroup{ "Climate.Thermal.Group.MonthlyTemp" };
 inline constexpr loom::PassGroupKey ClimateAlbedoUpdateGroup{ "Climate.Thermal.Group.AlbedoUpdate" };
-inline constexpr loom::PassGroupKey ClimateWindsMonthGroup{ "Climate.Winds.Group.Month" };
+inline constexpr loom::PassGroupKey ClimateMatsunoGillAssembleGroup{ "Climate.Winds.Group.MatsunoGillAssemble" };
+inline constexpr loom::PassGroupKey ClimateWindsMonthPrepGroup{ "Climate.Winds.Group.MonthPrep" };
+inline constexpr loom::PassGroupKey ClimateWindsMonthPostGroup{ "Climate.Winds.Group.MonthPost" };
 
 // Exact std140 layout matching ClimateEnergyWindsUniforms in ClimateOceanEbm.slang.
 struct ClimateEnergyWindsUniforms
@@ -155,9 +157,9 @@ struct ClimateEnergyWindsUniforms
     float EadyThermalWindCoeff;
 
     float GasConstantRd;
-    float PadWind0;
-    float PadWind1;
-    float PadWind2;
+    float MgC2TauRad;
+    float MgAlphaOcean;
+    float MgAlphaLand;
 };
 
 struct ClimateEnergyWindsRingWeights

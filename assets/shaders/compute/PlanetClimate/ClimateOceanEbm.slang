@@ -65,9 +65,9 @@ struct ClimateEnergyWindsUniforms
     float EadyThermalWindCoeff;
 
     float GasConstantRd;
-    float PadWind0;
-    float PadWind1;
-    float PadWind2;
+    float MgC2TauRad;
+    float MgAlphaOcean;
+    float MgAlphaLand;
 };
 
 internal static const uint k_EwFlagPinFirstCell = 1u;
@@ -105,8 +105,6 @@ internal static const float k_EwMaxUpwellCoolWM2 = 150.0f;
 internal static const float k_EwAlbedoOcean = 0.257f;
 internal static const float k_EwLandFreezeC = 0.0f;
 internal static const float k_EwSeaIceFreezeC = -1.8f;
-internal static const float k_EwEpsOcean = 1.0f / (0.5f * 86400.0f);
-internal static const float k_EwEpsLand = 1.0f / (0.25f * 86400.0f);
 internal static const float k_EwMaxWindSpeedMS = 35.0f;
 internal static const float k_EwMaxAnomSpeedMS = 18.0f;
 internal static const float k_EwMseSoftScale = 1000.0f;
@@ -225,10 +223,6 @@ RWStructuredBuffer<float> EwTempSlMonthlyOut;
 RWStructuredBuffer<float2> EwAnnualWindRW;
 [ls_resource_tags("SameAs:EwAnnualWind")]
 StructuredBuffer<float2> EwAnnualWindIn;
-[ls_resource_tags("SameAs:EwPressure")]
-StructuredBuffer<float> EwPressureIn;
-[ls_resource_tags("Access:WriteOnly SameAs:EwPressure")]
-RWStructuredBuffer<float> EwPressureOut;
 [ls_resource_tags("SameAs:EwRingMeanT")]
 StructuredBuffer<float> EwRingMeanTIn;
 [ls_resource_tags("Access:WriteOnly SameAs:EwRingMeanT")]
@@ -983,7 +977,7 @@ internal float2 EwHeatWind(uint i)
     const float invDragW = isOcean ? 1.0f : sqrt(k_EwDragCoeff / k_EwDragLand);
     const float2 anom = wind - ringStats.zw * invDragW;
     const float coriolis = 2.0f * EwUniforms.RotationRateRadS * EwCellDirSinLatIn[i].w;
-    const float friction = isOcean ? k_EwEpsOcean : k_EwEpsLand;
+    const float friction = isOcean ? EwUniforms.MgAlphaOcean : EwUniforms.MgAlphaLand;
     const float scale = coriolis / (friction * friction + coriolis * coriolis);
     return float2(ringStats.x, 0.0f)
         + scale * float2(coriolis * anom.x + friction * anom.y, coriolis * anom.y - friction * anom.x);

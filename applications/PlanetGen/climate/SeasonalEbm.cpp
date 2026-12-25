@@ -380,7 +380,7 @@ ClimateResult<ClimateStateM2> SolveGlobalClimateM2(const SphereMeshFV& mesh,
     const HeatWind heatWind = ComputeHeatWind(mesh,
                                               mask.ConnectedOcean,
                                               state.Winds,
-                                              params.RotationRateRadS);
+                                              pc);
     std::vector<double> x0(n, k_InitialTempC);
     std::vector<double> x1Re(n, 0.0);
     std::vector<double> x1Im(n, 0.0);
@@ -552,8 +552,12 @@ ClimateResult<ClimateStateM2> SolveGlobalClimateM2(const SphereMeshFV& mesh,
         prevMeanIce = curMeanIce;
     }
 
-    // A7: 12 monthly ITCZ, pressure, and frictional-geostrophic winds (driven by sea-level T_sl).
-    ClimateResult<WindState> monthlyWindRes = ComputeMonthlyWinds(mesh, mask, tSlMonthly, params);
+    // A7: 12 monthly ITCZ, Matsuno-Gill stationary waves, and conservative zonal winds (driven by sea-level T_sl).
+    ClimateResult<WindState> monthlyWindRes = ComputeMonthlyWinds(mesh,
+                                                                  mask,
+                                                                  tSlMonthly,
+                                                                  params,
+                                                                  solver_params);
 
     if (!monthlyWindRes.has_value())
     {

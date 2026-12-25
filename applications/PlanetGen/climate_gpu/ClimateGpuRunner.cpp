@@ -777,14 +777,51 @@ ClimateResult<ClimateStateM3> ClimateGpuRunner::SolveGlobalClimateM3OnGpu(const 
         prevMeanIce = curMeanIce;
     }
 
-    // A7: 12 monthly ITCZ, conservative zonal momentum, and surface winds on GPU.
+    // A7: 12 monthly ITCZ, conservative zonal momentum, and collapsed 1-scalar Matsuno-Gill winds on GPU.
+    // Assemble the Matsuno-Gill operator ONCE per planet and share its MG hierarchy across all 12 months.
+    if (!ctx.WaitForGpu()
+        || !uploadScalarUniformsRaw(8, false, 0.5f, static_cast<float>(solver_params.JacobiOmega))
+        || !ctx.TickGroup(ClimateMatsunoGillAssembleGroup))
+    {
+        return std::unexpected(ClimateError::DidNotConverge);
+    }
+
+    const planet::solver::GpuSolverConfig mgCfg
+    {
+        .LevelCount = gcfg.LevelCount,
+        .LevelCells = gcfg.LevelCells,
+        .PreSweeps = gcfg.PreSweeps,
+        .PostSweeps = gcfg.PostSweeps,
+        .CycleKind = gcfg.CycleKind,
+        .WCycleStartLevel = gcfg.WCycleStartLevel,
+        .BicgRestartIters = k_BicgRestartIters,
+        .MaxIterations = std::max(solver_params.MaxIterations, 100),
+        .RelativeTolerance = std::min(solver_params.RelativeTolerance, 1e-6),
+        .MaxRefinementPasses = k_MaxRefinementPasses,
+        .VerboseStats = solver_params.VerboseStats,
+    };
+
     for (int32_t m = 0; m < k_EwMonthCount; ++m)
     {
         ewU.MonthIndex = static_cast<uint32_t>(m);
 
         if (!ctx.WaitForGpu()
             || !UploadEwUniforms(ctx, ewU)
-            || !ctx.TickGroup(ClimateWindsMonthGroup))
+            || !ctx.TickGroup(ClimateWindsMonthPrepGroup))
+        {
+            return std::unexpected(ClimateError::DidNotConverge);
+        }
+
+        planet::solver::GpuSolverStats mgStats{};
+
+        if (!planet::solver::RunGpuBicgStab(mgCfg,
+                                            MakeClimateScalarGroupKeys(),
+                                            ClimateScalarSetupGroup,
+                                            m == 0,
+                                            scalarCbs,
+                                            mgStats)
+            || !mgStats.Converged
+            || !ctx.TickGroup(ClimateWindsMonthPostGroup))
         {
             return std::unexpected(ClimateError::DidNotConverge);
         }
