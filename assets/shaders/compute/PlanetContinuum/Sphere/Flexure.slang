@@ -2,6 +2,9 @@ implementing ContinuumSphere;
 __include Sphere.Bindings;
 __include Sphere.Common;
 
+// Credits: Turcotte and Schubert, Geodynamics, ch. 3; Watts, Isostasy and Flexure of the Lithosphere.
+// References: applications/PlanetGen/continuum/REFERENCES.md
+
 // =============================================================================
 // 12. Elastic Lithospheric Flexural Isostasy (Turcotte & Schubert Ch. 3; Watts)
 // =============================================================================

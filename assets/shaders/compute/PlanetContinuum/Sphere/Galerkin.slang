@@ -3,6 +3,9 @@ __include Sphere.Bindings;
 __include Sphere.Common;
 __include Sphere.Multigrid;
 
+// Credits: Baker, Falgout, Kolev and Yang (2011), l1 Jacobi; Lu, Yuan, Mo and Hu (2025), Galerkin multigrid.
+// References: applications/PlanetGen/continuum/REFERENCES.md
+
 // =============================================================================
 // 10. Galerkin coarse operators (Opus, 2026-12-07)
 // =============================================================================

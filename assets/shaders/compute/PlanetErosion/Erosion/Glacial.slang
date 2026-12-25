@@ -1,5 +1,9 @@
 implementing ErosionPatch;
 
+// Credits: Cordonnier et al. (2023), mass balance (Eq. 2); Hallet (1979), abrasion; Alley et al. (2003),
+//   bed slope limit.
+// References: applications/PlanetGen/erosion/REFERENCES.md
+
 // Steady-state glaciers. A glacier adjusts in about a century, and a step is 1875 to 15000 years, so each step uses the
 // steady ice: ErosionIceFluxJacobiTileCS sums the surface mass balance down the MFD graph (IceFluxIn), and this pass
 // sets the thickness that carries that flux by shallow-ice deformation and sliding. Then basal abrasion and terminus

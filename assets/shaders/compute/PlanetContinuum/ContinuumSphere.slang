@@ -4,6 +4,10 @@ import SolverBicgScalars;
 import SolverDirectInvert;
 import SolverReductions;
 
+// Credits: England and McKenzie (1982); Clark and Royden (2000); Gorski et al. (2005); van der Vorst (1992);
+//   Sandip, Raess and Morlighem (2024).
+// References: applications/PlanetGen/continuum/REFERENCES.md
+
 // Spherical nested-HEALPix thin-viscous-sheet continuum L0.
 // Velocity solve: England and McKenzie (1982) thin-viscous-sheet operator in cell-centered 3D tangent
 // velocity (v . r = 0) with compact-normal Finite-Volume edge tractions, solved via Galerkin multigrid

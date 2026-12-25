@@ -2,6 +2,9 @@ implementing ContinuumSphere;
 __include Sphere.Bindings;
 __include Sphere.Common;
 
+// Credits: England and McKenzie (1982), thin viscous sheet; Jasak (1996), non-orthogonal correction.
+// References: applications/PlanetGen/continuum/REFERENCES.md
+
 // =============================================================================
 // 2. Accelerated Pseudo-Transient Solve (England & McKenzie 1982, 3D Tangent)
 // =============================================================================

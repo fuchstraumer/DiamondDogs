@@ -2,6 +2,10 @@ implementing ContinuumSphere;
 __include Sphere.Bindings;
 __include Sphere.Common;
 
+// Credits: Arnould, Coltice, Flament and Mallard (2020), dynamic topography; Jarzynski and Olano (2020),
+//   PCG hash.
+// References: applications/PlanetGen/continuum/REFERENCES.md
+
 // =============================================================================
 // 11. Mantle sources: the drive and the crust they deposit
 // =============================================================================

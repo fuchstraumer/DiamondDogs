@@ -1,5 +1,8 @@
 implementing ErosionPatch;
 
+// Credits: Felzenszwalb and Huttenlocher (2012), exact distance transform.
+// References: applications/PlanetGen/erosion/REFERENCES.md
+
 // One-shot GPU exact Euclidean SDF (Felzenszwalb & Huttenlocher 2012) and C2 cubic B-spline
 // upsampling for cascade level transitions (matches ErosionCascade.cpp).
 

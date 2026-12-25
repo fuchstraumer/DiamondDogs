@@ -1,5 +1,8 @@
 module SolverBicgScalars;
 
+// Credits: van der Vorst (1992), BiCGStab.
+// References: applications/PlanetGen/continuum/REFERENCES.md
+
 // 10-slot BiCGStab scalar state machine (van der Vorst 1992) stored in a 16-float buffer.
 // Slot layout matches PlanetContinuumSphere:
 //   0: rho, 1: alpha, 2: omega, 3: rho_new = (r0, r), 4: (r0, v),

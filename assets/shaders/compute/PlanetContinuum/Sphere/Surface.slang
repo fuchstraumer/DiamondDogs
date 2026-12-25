@@ -2,6 +2,9 @@ implementing ContinuumSphere;
 __include Sphere.Bindings;
 __include Sphere.Common;
 
+// Credits: Clark and Royden (2000), lower-crustal channel flow; Culling (1960), hillslope diffusion.
+// References: applications/PlanetGen/continuum/REFERENCES.md
+
 // =============================================================================
 // 6. Clark & Royden (2000) Lower-Crustal Channel Flow (Explicit Conservative)
 //    plus subaerial denudation (hillslope transport, Culling 1960), in the same edge flux

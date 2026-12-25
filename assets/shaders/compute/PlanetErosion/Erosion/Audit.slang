@@ -1,5 +1,8 @@
 implementing ErosionPatch;
 
+// Credits: Kahan (1965), compensated sums.
+// References: applications/PlanetGen/erosion/REFERENCES.md
+
 // --audit mass ledger. After each pass that changes the terrain state, ErosionAuditCS compares the current bedrock,
 // sediment and ice with a snapshot (AuditPrevRW), sums the changes per cell class into one partial row per thread
 // group, and refreshes the snapshot. ErosionAuditReduceCS sums the partials of every slot into one ledger row per

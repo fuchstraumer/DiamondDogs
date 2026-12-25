@@ -1,6 +1,9 @@
 implementing ContinuumSphere;
 __include Sphere.Bindings;
 
+// Credits: Duff et al. (2017), branchless orthonormal basis.
+// References: applications/PlanetGen/continuum/REFERENCES.md
+
 // =============================================================================
 // Helpers
 // =============================================================================

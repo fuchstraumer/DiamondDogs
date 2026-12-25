@@ -1,5 +1,8 @@
 implementing ErosionPatch;
 
+// Credits: Planchon and Darboux (2001), depression fill; Yuan et al. (2019), sediment flux.
+// References: applications/PlanetGen/erosion/REFERENCES.md
+
 // 1-wave (16x2 = 32 lanes) register-blocked 16x8 tile Planchon-Darboux depression fill.
 // Each lane holds 4 vertical cells in registers and exchanges neighbors via WaveReadLaneAt:
 // zero LDS, zero bank conflicts, zero workgroup barriers.

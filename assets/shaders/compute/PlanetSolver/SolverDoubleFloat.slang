@@ -1,5 +1,8 @@
 module SolverDoubleFloat;
 
+// Credits: Dekker (1971); Knuth (1969), double-float arithmetic.
+// References: applications/PlanetGen/continuum/REFERENCES.md
+
 // Dekker/Knuth double-float error-free transformations on float2(hi, lo).
 // Emulates ~48-bit mantissa precision on pure IEEE-754 float32 (zero float64, WebGPU-safe).
 // `precise` emits SPIR-V NoContraction so --O3 / driver compilers cannot fold TwoSum/TwoProd errors to 0.

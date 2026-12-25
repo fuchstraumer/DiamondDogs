@@ -1,5 +1,10 @@
 implementing ClimateSphere;
 
+// Credits: North, Cahalan and Coakley (1981), seasonal EBM; Rose, Cronin and Bitz (2017), k = 2 harmonic;
+//   Stommel (1948), gyres; Marsh et al. (2011), islands; Spall and Schneider (2016), Ekman transport (Eq. 2);
+//   Weaver et al. (2001), wind stress (Eq. 20).
+// References: applications/PlanetGen/climate/REFERENCES.md
+
 // =============================================================================
 // GPU Insolation Projection, Stommel Ocean Circulation, and EBM Assembly
 // =============================================================================

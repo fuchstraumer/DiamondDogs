@@ -1,5 +1,9 @@
 implementing ClimateSphere;
 
+// Credits: Held and Hou (1980) and Held (2000), Hadley width scaling; Lindzen and Nigam (1987), friction
+//   balance winds; Rhines (1975), zonal bands.
+// References: applications/PlanetGen/climate/REFERENCES.md
+
 // =============================================================================
 // GPU Atmosphere Winds (high-obliquity polar taper + T_eq - T_pole blend)
 // =============================================================================
