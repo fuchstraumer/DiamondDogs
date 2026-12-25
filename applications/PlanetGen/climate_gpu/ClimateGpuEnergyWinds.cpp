@@ -1,4 +1,5 @@
 #include "ClimateGpuEnergyWinds.hpp"
+#include "AnalyticRadiation.hpp"
 #include "AtmosphereWinds.hpp"
 #include "ClimateGpuOps.hpp"
 #include "ClimateGpuTypes.hpp"
@@ -33,6 +34,9 @@ namespace
     constexpr double k_RadToDeg = 180.0 / std::numbers::pi;
     constexpr double k_HblM = 3000.0;
     constexpr double k_DeepLayerFactor = 3.0;
+    constexpr double k_StefanBoltzmann = 5.670374419e-8;
+    constexpr double k_Lv = 2.5e6;
+    constexpr double k_Rv = 461.5;
     constexpr int32_t k_ItczThreadsPerBin = 64;
     constexpr loom::RunPolicy k_Trigger = loom::RunPolicy::OnTrigger;
     constexpr loom::QueueAffinity k_Queue = loom::QueueAffinity::Graphics;
@@ -45,6 +49,8 @@ namespace
     constexpr loom::ResourceKey<loom::Buffer> EwT2Key{ "Climate.Thermal.T2" };
     constexpr loom::ResourceKey<loom::Buffer> EwCellDKey{ "Climate.Thermal.CellD" };
     constexpr loom::ResourceKey<loom::Buffer> EwHeatCapKey{ "Climate.Thermal.HeatCap" };
+    constexpr loom::ResourceKey<loom::Buffer> EwBeffKey{ "Climate.Thermal.Beff" };
+    constexpr loom::ResourceKey<loom::Buffer> EwPrevT0Key{ "Climate.Thermal.PrevT0" };
     constexpr loom::ResourceKey<loom::Buffer> EwEkmanKey{ "Climate.Ocean.Ekman" };
     constexpr loom::ResourceKey<loom::Buffer> EwOceanFluxKey{ "Climate.Ocean.MassFlux" };
     constexpr loom::ResourceKey<loom::Buffer> EwOceanDeepTNextKey{ "Climate.Ocean.DeepTempNext" };
@@ -90,7 +96,7 @@ namespace
                                   int32_t rings);
 }
 
-static_assert(sizeof(ClimateEnergyWindsUniforms) == 192u);
+static_assert(sizeof(ClimateEnergyWindsUniforms) == 272u);
 
 bool BuildClimateRingWeights(const InsolationHarmonics& harmonics,
                              ClimateEnergyWindsRingWeights& out_weights)
@@ -275,6 +281,7 @@ ClimateEnergyWindsUniforms MakeClimateEnergyWindsUniforms(const SphereMeshFV& me
                                                           const GenotypeParams& params)
 {
     const ClimateConstants pc = MakeClimateConstants(params);
+    const RadiationParams rad = MakeRadiationParams(pc, params);
     const MatsunoGillParams mg = ComputeMatsunoGillParams(pc);
     const double omega = std::max(std::abs(params.RotationRateRadS), 1.0e-12);
     const double hadleyDeg = std::min(30.0 * std::sqrt(k_EarthOmega / omega), 90.0);
@@ -353,6 +360,26 @@ ClimateEnergyWindsUniforms MakeClimateEnergyWindsUniforms(const SphereMeshFV& me
         .MgC2TauRad = static_cast<float>(mg.C2TauRadM2),
         .MgAlphaOcean = static_cast<float>(mg.AlphaOceanS),
         .MgAlphaLand = static_cast<float>(mg.AlphaLandS),
+        .ClearSkyOceanAlbedo = static_cast<float>(rad.ClearSkyAlbedos.Ocean),
+        .ClearSkyLandAlbedo = static_cast<float>(rad.ClearSkyAlbedos.Land),
+        .ClearSkyBlueIceAlbedo = static_cast<float>(rad.ClearSkyAlbedos.BlueIce),
+        .ClearSkySnowAlbedo = static_cast<float>(rad.ClearSkyAlbedos.Snow),
+        .RadLnTauCo2Base = static_cast<float>(std::log(std::max(rad.TauCo2Scale * rad.Co2MassMixingRatio, 1.0e-30))),
+        .RadLnTauH2oRh = static_cast<float>(std::log(std::max(rad.TauH2oScale * rad.RelHumidity, 1.0e-30))),
+        .RadInvCntDenom = static_cast<float>(1.0 / std::max(rad.TauCntScale * rad.RelHumidity * rad.RelHumidity, 1.0e-12)),
+        .RadGreyFloorEpsSigma = static_cast<float>(rad.GreyFloorEmissivity * k_StefanBoltzmann),
+        .RadExtraLwWM2 = static_cast<float>(rad.ExtraLwForcingWM2),
+        .RadAerosolSwTrans = static_cast<float>(rad.AerosolSwTransmittance),
+        .RadMarineSulfateDelta = static_cast<float>(rad.MarineSulfateAlbedoDelta),
+        .RadCloudLwMaxWM2 = static_cast<float>(rad.CloudLwMaxWM2),
+        .RadSlowDeck = static_cast<float>(rad.SlowRotatorCloudDeck),
+        .RadInvMaxTidalQ = static_cast<float>(rad.InvMaxTidalQ),
+        .RadInvMidPressurePa = static_cast<float>(1.0 / std::max(0.80 * rad.SurfacePressurePa, 100.0)),
+        .RadDryGammaLr = static_cast<float>(rad.BulkGammaLr),
+        .RadLvOverRd = static_cast<float>(k_Lv / rad.GasConstantRd),
+        .RadLv2OverCpRv = static_cast<float>((k_Lv * k_Lv) / (rad.SpecificHeatCp * k_Rv)),
+        .RadInvAreaM2 = static_cast<float>(1.0 / std::max(mesh.CellAreaM2, 1.0)),
+        .RadPad0 = 0.0f,
     };
 }
 
@@ -410,6 +437,8 @@ void DeclareClimateEnergyWindsBuffers(loom::GraphBuilder& graph, const ClimateEn
     ImportBuffer(graph, EwOceanDeepTKey, f1);
     ImportBuffer(graph, EwOceanHeatFluxKey, f1);
     ImportBuffer(graph, EwOceanStatsKey, 32);
+    ImportBuffer(graph, EwCloudFracKey, f1);
+    ImportBuffer(graph, EwOlrMeanKey, f1);
     ImportBuffer(graph, TempMeanCKey, f1);
     ImportBuffer(graph, TempAmpCKey, f1);
 
@@ -422,6 +451,8 @@ void DeclareClimateEnergyWindsBuffers(loom::GraphBuilder& graph, const ClimateEn
     DeclarePersistent(graph, EwT2Key, f2);
     DeclarePersistent(graph, EwCellDKey, f1);
     DeclarePersistent(graph, EwHeatCapKey, f1);
+    DeclarePersistent(graph, EwBeffKey, f1);
+    DeclarePersistent(graph, EwPrevT0Key, f1);
     DeclarePersistent(graph, EwEkmanKey, f2);
     DeclarePersistent(graph, EwOceanFluxKey, f2);
     DeclarePersistent(graph, EwOceanDeepTNextKey, f1);
@@ -492,6 +523,7 @@ namespace
     {
         pass.Bind("EwUniforms", EwUniformsKey);
         pass.Bind("EwCellDIn", EwCellDKey);
+        pass.Bind("EwBeffIn", EwBeffKey);
         pass.Bind("EwLapNbr03In", EwLapNbr03Key);
         pass.Bind("EwLapNbr47In", EwLapNbr47Key);
         pass.Bind("EwLapGeom03In", EwLapGeom03Key);
@@ -519,6 +551,7 @@ namespace
             pass.Bind("EwCellMaskFlagsIn", EwCellMaskFlagsKey);
             pass.Bind("EwAlbedoMonthlyRW", EwAlbedoMonthlyKey, loom::AccessModifier::WriteOnly);
             pass.Bind("SeaIceFracOut", SeaIceFracKey, loom::AccessModifier::WriteOnly);
+            pass.Bind("EwCloudFracMeanRW", EwCloudFracKey, loom::AccessModifier::WriteOnly);
             pass.Bind("EwT0Out", EwT0Key, loom::AccessModifier::WriteOnly);
             pass.Bind("EwOceanDeepTRW", EwOceanDeepTKey, loom::AccessModifier::WriteOnly);
             pass.Bind("EwT1Out", EwT1Key, loom::AccessModifier::WriteOnly);
@@ -802,8 +835,12 @@ namespace
             pass.Bind("EwT0In", EwT0Key);
             pass.Bind("EwCellMaskFlagsIn", EwCellMaskFlagsKey);
             pass.Bind("SeaIceFracIn", SeaIceFracKey);
+            pass.Bind("EwCloudFracMeanIn", EwCloudFracKey);
             pass.Bind("EwCellDOut", EwCellDKey, loom::AccessModifier::WriteOnly);
             pass.Bind("EwHeatCapOut", EwHeatCapKey, loom::AccessModifier::WriteOnly);
+            pass.Bind("EwOlrMeanRW", EwOlrMeanKey, loom::AccessModifier::WriteOnly);
+            pass.Bind("EwBeffOut", EwBeffKey, loom::AccessModifier::WriteOnly);
+            pass.Bind("EwPrevT0Out", EwPrevT0Key, loom::AccessModifier::WriteOnly);
             pass.DispatchThreads(cells, 1, 1);
         };
 
@@ -822,6 +859,7 @@ namespace
             pass.Bind("EwF0In", EwF0Key);
             pass.Bind("EwOceanHeatFluxIn", EwOceanHeatFluxKey);
             pass.Bind("EwT0In", EwT0Key);
+            pass.Bind("EwOlrMeanIn", EwOlrMeanKey);
             pass.Bind("ScalarDiagOut", s0.Diag, loom::AccessModifier::WriteOnly);
             pass.Bind("Nbr03Out", s0.Nbr03, loom::AccessModifier::WriteOnly);
             pass.Bind("Nbr47Out", s0.Nbr47, loom::AccessModifier::WriteOnly);
@@ -878,7 +916,9 @@ namespace
             pass.Shader("ClimateSphere", "EbmStoreT0CS");
             pass.Bind("EwUniforms", EwUniformsKey);
             pass.Bind("ScalarOuterXIn", ClimateScalarOuterXKey);
+            pass.Bind("EwCloudFracMeanIn", EwCloudFracKey);
             pass.Bind("EwT0Out", EwT0Key, loom::AccessModifier::WriteOnly);
+            pass.Bind("EwOlrMeanRW", EwOlrMeanKey, loom::AccessModifier::WriteOnly);
             pass.DispatchThreads(cells, 1, 1);
         };
 
@@ -952,10 +992,24 @@ namespace
             pass.Shader("ClimateSphere", "AlbedoUpdatePartialCS");
             pass.Bind("EwUniforms", EwUniformsKey);
             pass.Bind("EwCellMaskFlagsIn", EwCellMaskFlagsKey);
+            pass.Bind("EwCellRingIdxIn", EwCellRingIdxKey);
+            pass.Bind("EwAnnualWindIn", EwAnnualWindKey);
+            pass.Bind("EwAnnualZonalWindIn", EwAnnualZonalWindKey);
+            pass.Bind("EwCellBasisEastIn", EwCellBasisEastKey);
+            pass.Bind("EwCellBasisNorthIn", EwCellBasisNorthKey);
+            pass.Bind("EwEdgeNbrIn", EwEdgeNbrKey);
+            pass.Bind("EwEdgeLenMIn", EwEdgeLenMKey);
+            pass.Bind("EwEdgeNormXIn", EwEdgeNormXKey);
+            pass.Bind("EwEdgeNormYIn", EwEdgeNormYKey);
+            pass.Bind("EwEdgeNormZIn", EwEdgeNormZKey);
+            pass.Bind("EwTidalQIn", EwTidalQKey);
+            pass.Bind("EwT0In", EwT0Key);
+            pass.Bind("EwPrevT0In", EwPrevT0Key);
             pass.Bind("MonthlyTempCIn", MonthlyTempCKey);
             pass.Bind("EwAlbedoMonthlyRW", EwAlbedoMonthlyKey);
             pass.Bind("MonthlySeaIceOut", EwMonthlySeaIceKey, loom::AccessModifier::WriteOnly);
             pass.Bind("SeaIceFracOut", SeaIceFracKey, loom::AccessModifier::WriteOnly);
+            pass.Bind("EwCloudFracMeanRW", EwCloudFracKey, loom::AccessModifier::WriteOnly);
             pass.Bind("EwPartialF4Out", EwPartialF4Key, loom::AccessModifier::WriteOnly);
             pass.DispatchThreads(cells, 1, 1);
         };

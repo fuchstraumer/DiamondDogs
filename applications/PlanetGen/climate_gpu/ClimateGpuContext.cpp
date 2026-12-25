@@ -498,6 +498,8 @@ bool ClimateGpuContext::createBuffers()
         && CreateGpuUavBuffer(resources, *graph, EwOceanDeepTKey, fineF1Bytes, "Climate.EW.OceanDeepT", ewBuffers.OceanDeepT)
         && CreateGpuUavBuffer(resources, *graph, EwOceanHeatFluxKey, fineF1Bytes, "Climate.EW.OceanHeatFlux", ewBuffers.OceanHeatFlux)
         && CreateGpuUavBuffer(resources, *graph, EwOceanStatsKey, 32u, "Climate.EW.OceanStats", ewBuffers.OceanStats)
+        && CreateGpuUavBuffer(resources, *graph, EwCloudFracKey, fineF1Bytes, "Climate.EW.CloudFracMean", ewBuffers.CloudFracMean)
+        && CreateGpuUavBuffer(resources, *graph, EwOlrMeanKey, fineF1Bytes, "Climate.EW.OlrMeanWM2", ewBuffers.OlrMeanWM2)
         && CreateGpuUavBuffer(resources, *graph, TempMeanCKey, fineF1Bytes, "Climate.EW.TempMeanC", ewBuffers.TempMeanC)
         && CreateGpuUavBuffer(resources, *graph, TempAmpCKey, fineF1Bytes, "Climate.EW.TempAmpC", ewBuffers.TempAmpC)
         && CreateReadbackBuffer(resources, windScalarsBytes, "Climate.EW.WindScalars.Readback", ewBuffers.WindScalarsReadback)
@@ -631,6 +633,8 @@ void ClimateGpuContext::destroyBuffers() noexcept
     (void)WaitAndDestroy(resources, ewBuffers.OceanDeepT);
     (void)WaitAndDestroy(resources, ewBuffers.OceanHeatFlux);
     (void)WaitAndDestroy(resources, ewBuffers.OceanStats);
+    (void)WaitAndDestroy(resources, ewBuffers.CloudFracMean);
+    (void)WaitAndDestroy(resources, ewBuffers.OlrMeanWM2);
     (void)WaitAndDestroy(resources, ewBuffers.TempMeanC);
     (void)WaitAndDestroy(resources, ewBuffers.TempAmpC);
     (void)WaitAndDestroy(resources, ewBuffers.WindScalarsReadback);

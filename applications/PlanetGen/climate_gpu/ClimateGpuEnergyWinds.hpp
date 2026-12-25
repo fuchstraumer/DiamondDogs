@@ -77,6 +77,8 @@ inline constexpr loom::ResourceKey<loom::Buffer> UpwellingMDayKey{ "Climate.Ocea
 inline constexpr loom::ResourceKey<loom::Buffer> EwOceanDeepTKey{ "Climate.Ocean.DeepTempC" };
 inline constexpr loom::ResourceKey<loom::Buffer> EwOceanHeatFluxKey{ "Climate.Ocean.HeatFluxWM2" };
 inline constexpr loom::ResourceKey<loom::Buffer> EwOceanStatsKey{ "Climate.Ocean.Stats" };
+inline constexpr loom::ResourceKey<loom::Buffer> EwCloudFracKey{ "Climate.Thermal.CloudFracMean" };
+inline constexpr loom::ResourceKey<loom::Buffer> EwOlrMeanKey{ "Climate.Thermal.OlrMeanWM2" };
 inline constexpr loom::ResourceKey<loom::Buffer> TempMeanCKey{ "Climate.Thermal.TempMeanC" };
 inline constexpr loom::ResourceKey<loom::Buffer> TempAmpCKey{ "Climate.Thermal.TempAmpC" };
 
@@ -159,6 +161,31 @@ struct ClimateEnergyWindsUniforms
     float MgC2TauRad;
     float MgAlphaOcean;
     float MgAlphaLand;
+
+    float ClearSkyOceanAlbedo;
+    float ClearSkyLandAlbedo;
+    float ClearSkyBlueIceAlbedo;
+    float ClearSkySnowAlbedo;
+
+    float RadLnTauCo2Base;
+    float RadLnTauH2oRh;
+    float RadInvCntDenom;
+    float RadGreyFloorEpsSigma;
+
+    float RadExtraLwWM2;
+    float RadAerosolSwTrans;
+    float RadMarineSulfateDelta;
+    float RadCloudLwMaxWM2;
+
+    float RadSlowDeck;
+    float RadInvMaxTidalQ;
+    float RadInvMidPressurePa;
+    float RadDryGammaLr;
+
+    float RadLvOverRd;
+    float RadLv2OverCpRv;
+    float RadInvAreaM2;
+    float RadPad0;
 };
 
 struct ClimateEnergyWindsRingWeights

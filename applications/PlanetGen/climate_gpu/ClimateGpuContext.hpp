@@ -115,6 +115,8 @@ struct ClimateEnergyWindsGpuBuffers
     GraphicsResource OceanDeepT;
     GraphicsResource OceanHeatFlux;
     GraphicsResource OceanStats;
+    GraphicsResource CloudFracMean;
+    GraphicsResource OlrMeanWM2;
     GraphicsResource TempMeanC;
     GraphicsResource TempAmpC;
     GraphicsResource WindScalarsReadback;

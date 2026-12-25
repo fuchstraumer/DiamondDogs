@@ -85,6 +85,7 @@ struct GenotypeParams
     double StratosphericAerosolTau{ 0.0 };
     double MarineSulfateAlbedoDelta{ 0.0 };
     double LandAlbedo{ 0.30 };
+    bool UseCustomLandAlbedo{ false };
     double StarTemperatureK{ 5770.0 };
     double BaseDiffusivityWPerM2K{ 0.649 };
     double DryDiffusivityForMoistWPerM2K{ 0.24 };
@@ -255,6 +256,7 @@ struct ClimateStateM2
     int32_t CellCount{ 0 };
     double DxKm{ 0.0 };
     double EffectiveDiffusivityD{ 0.0 };
+    double BondAlbedo{ 0.0 };
     // Absorbed minus emitted heat after the last temperature solve. Transport must not add or remove heat.
     // Only the CPU solver sets it.
     double HeatImbalanceWM2{ 0.0 };
@@ -274,6 +276,8 @@ struct ClimateStateM2
     std::vector<float> TempMonthlyC;
     std::vector<float> SeaIceFrac;
     std::vector<float> AlbedoMonthly;
+    std::vector<float> CloudFracMean;
+    std::vector<float> OlrMeanWM2;
 
     OceanState Ocean;
     WindState Winds;

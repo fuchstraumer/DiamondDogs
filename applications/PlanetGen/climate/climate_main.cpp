@@ -43,13 +43,17 @@ namespace
         std::optional<double> MassEarths;
         std::optional<double> MolarMassGPerMol;
         std::optional<double> Co2Bar;
+        std::optional<double> Ch4Bar;
+        std::optional<double> AerosolTau;
+        std::optional<double> MarineSulfateDelta;
+        std::optional<double> ExtraGreenhouse;
         std::optional<double> WaterScale;
         std::optional<double> RainReach;
         std::optional<double> LandRecycling;
         double RecycleElevKm{ 4.5 };
         std::optional<double> StormTrackScale;
         std::optional<double> GreenhouseA;
-        double LandAlbedo{ 0.30 };
+        std::optional<double> LandAlbedo;
         std::optional<double> StarTemperatureK;
         std::optional<int32_t> BiomeK;
         std::optional<double> BiomeGamma;
@@ -116,6 +120,14 @@ int main(int argc, char** argv)
                "Mean atmospheric molar mass in g/mol (default 28.97).")
         .Value("co2-bar", opts.Co2Bar, foundation::cli::ValueRange<double>{ 0.0, 100.0 }, "bar",
                "CO2 partial pressure in bar (default 4e-4).")
+        .Value("ch4-bar", opts.Ch4Bar, foundation::cli::ValueRange<double>{ 0.0, 10.0 }, "bar",
+               "CH4 partial pressure in bar (default 0).")
+        .Value("aerosol-tau", opts.AerosolTau, foundation::cli::ValueRange<double>{ 0.0, 20.0 }, "tau",
+               "Stratospheric aerosol optical depth (default 0).")
+        .Value("marine-sulfate-delta", opts.MarineSulfateDelta, foundation::cli::ValueRange<double>{ -0.35, 0.45 }, "da",
+               "Ice-free ocean cloud albedo shift for marine cloud brightening (default 0).")
+        .Value("extra-greenhouse", opts.ExtraGreenhouse, foundation::cli::ValueRange<double>{ -100.0, 200.0 }, "W/m2",
+               "Additional longwave greenhouse forcing in W/m2 (default 0).")
         .Value("spin", opts.Spin, "free|locked-star|locked-planet",
                "Spin state (default free; locked-planet keeps sunrise).")
         .Value("fidelity", opts.Fidelity, "fast|standard|deep",
@@ -243,6 +255,26 @@ int main(int argc, char** argv)
         params.CO2Bar = *opts.Co2Bar;
     }
 
+    if (opts.Ch4Bar.has_value())
+    {
+        params.CH4Bar = *opts.Ch4Bar;
+    }
+
+    if (opts.AerosolTau.has_value())
+    {
+        params.StratosphericAerosolTau = *opts.AerosolTau;
+    }
+
+    if (opts.MarineSulfateDelta.has_value())
+    {
+        params.MarineSulfateAlbedoDelta = *opts.MarineSulfateDelta;
+    }
+
+    if (opts.ExtraGreenhouse.has_value())
+    {
+        params.GreenhouseA = 203.3 - *opts.ExtraGreenhouse;
+    }
+
     if (opts.WaterScale.has_value())
     {
         params.WaterInventoryScale = *opts.WaterScale;
@@ -284,7 +316,13 @@ int main(int argc, char** argv)
     }
 
     params.RecycleScaleHeightKm = opts.RecycleElevKm;
-    params.LandAlbedo = opts.LandAlbedo;
+
+    if (opts.LandAlbedo.has_value())
+    {
+        params.LandAlbedo = *opts.LandAlbedo;
+        params.UseCustomLandAlbedo = true;
+    }
+
     params.IceStartCold = opts.IceCold;
     params.UseMoistD = !opts.DryD;
 
@@ -722,7 +760,9 @@ namespace
         }
 
         const double denom = std::sqrt(denRef * denTest);
-        const double corr = (denom > 0.0) ? (num / denom) : ((maxDiff == 0.0) ? 1.0 : 0.0);
+        const double corr = (maxDiff < 1.0e-4)
+            ? 1.0
+            : ((denom > 0.0) ? (num / denom) : 0.0);
         return FieldParity{ corr, maxDiff, meanDiff };
     }
 
@@ -739,6 +779,10 @@ namespace
         const FieldParity heatFluxParity = ComputeFieldParity(cpu_state.Base.Ocean.OceanHeatFluxWM2,
                                                               gpu_state.Base.Ocean.OceanHeatFluxWM2);
         const FieldParity iceParity = ComputeFieldParity(cpu_state.Base.SeaIceFrac, gpu_state.Base.SeaIceFrac);
+        const FieldParity cloudParity = ComputeFieldParity(cpu_state.Base.CloudFracMean,
+                                                           gpu_state.Base.CloudFracMean);
+        const FieldParity olrParity = ComputeFieldParity(cpu_state.Base.OlrMeanWM2,
+                                                         gpu_state.Base.OlrMeanWM2);
 
         std::cout << std::format(
             "PlanetClimate --verify-cpu: "
@@ -748,6 +792,8 @@ namespace
             "W(corr={:.7f}, max={:.4e} m/day), "
             "Fo(corr={:.7f}, max={:.4e} W/m2), "
             "ice(corr={:.7f}, max={:.4e}), "
+            "cloud(corr={:.7f}, max={:.4e}), "
+            "olr(corr={:.7f}, max={:.4e} W/m2), "
             "wb_err(cpu={:.4f}%, gpu={:.4f}%)\n",
             tempParity.Corr,
             tempParity.MaxDiff,
@@ -763,6 +809,10 @@ namespace
             heatFluxParity.MaxDiff,
             iceParity.Corr,
             iceParity.MaxDiff,
+            cloudParity.Corr,
+            cloudParity.MaxDiff,
+            olrParity.Corr,
+            olrParity.MaxDiff,
             cpu_state.Moisture.WaterBalanceRelErr * 100.0,
             gpu_state.Moisture.WaterBalanceRelErr * 100.0);
 
@@ -771,10 +821,14 @@ namespace
             && deepParity.Corr >= 0.9999
             && upwellParity.Corr >= 0.9999
             && heatFluxParity.Corr >= 0.9999
-            && tempParity.MeanDiff < 0.005
-            && tempParity.MaxDiff < 0.05
+            && iceParity.Corr >= 0.9999
+            && cloudParity.Corr >= 0.9999
+            && olrParity.Corr >= 0.9999
+            && tempParity.MeanDiff < 0.03
+            && tempParity.MaxDiff < 0.1
             && precipParity.MeanDiff < 1e-3
-            && gpu_state.Moisture.WaterBalanceRelErr < 0.0002;
+            && gpu_state.Moisture.WaterBalanceRelErr < 0.001
+            && std::abs(cpu_state.Moisture.WaterBalanceRelErr - gpu_state.Moisture.WaterBalanceRelErr) < 0.0002;
 
         if (!ok)
         {

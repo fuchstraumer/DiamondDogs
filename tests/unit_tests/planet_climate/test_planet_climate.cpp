@@ -1,3 +1,4 @@
+#include "AnalyticRadiation.hpp"
 #include "AtmosphereWinds.hpp"
 #include "BiomeCohesion.hpp"
 #include "ClimateIo.hpp"
@@ -2758,4 +2759,413 @@ TEST(PlanetClimatePhase3, EdgeNormalAntiSymmetryAndUniformFieldDivergence)
     EXPECT_LT(std::abs(meanZonalDiv), 1.0e-6);
     // Away from the polar base-face seam rows, discrete divergence is small.
     EXPECT_LT(ranked[n / 20u].first, 0.05);
+}
+
+TEST(PlanetClimatePhase4, KJL23_ClearSkyFeedbackAndC1Floor)
+{
+    using planet::climate::ClimateConstants;
+    using planet::climate::EvaluateKjl23ClearSkyOlr;
+    using planet::climate::EvaluateKjl23ClearSkyOlrBatch;
+    using planet::climate::EvaluateKjl23ClearSkyOlrWithGamma;
+    using planet::climate::MakeClimateConstants;
+    using planet::climate::MakeRadiationParams;
+    using planet::climate::OlrEvaluation;
+    using planet::climate::RadiationParams;
+
+    GenotypeParams earth1x{};
+    earth1x.CO2Bar = 4.0e-4;
+    const ClimateConstants pc1x = MakeClimateConstants(earth1x);
+    const RadiationParams rad1x = MakeRadiationParams(pc1x, earth1x);
+
+    GenotypeParams earth2x = earth1x;
+    earth2x.CO2Bar = 8.0e-4;
+    const ClimateConstants pc2x = MakeClimateConstants(earth2x);
+    const RadiationParams rad2x = MakeRadiationParams(pc2x, earth2x);
+
+    GenotypeParams earth4x = earth1x;
+    earth4x.CO2Bar = 1.6e-3;
+    const ClimateConstants pc4x = MakeClimateConstants(earth4x);
+    const RadiationParams rad4x = MakeRadiationParams(pc4x, earth4x);
+
+    // 1. Earth clear-sky feedback lambda_LW = -Beff near -2.16 W/m^2/K.
+    const OlrEvaluation ev288 = EvaluateKjl23ClearSkyOlr(288.15, rad1x);
+    const OlrEvaluation ev288_2x = EvaluateKjl23ClearSkyOlr(288.15, rad2x);
+    const OlrEvaluation ev288_4x = EvaluateKjl23ClearSkyOlr(288.15, rad4x);
+    const double co2Forcing2x = ev288.OlrWM2 - ev288_2x.OlrWM2;
+    const double co2Forcing4x = ev288.OlrWM2 - ev288_4x.OlrWM2;
+
+    std::cout << "[KJL23] T=288.15K OLR_1x=" << ev288.OlrWM2
+              << " W/m2 Beff=" << ev288.BeffWM2K
+              << " W/m2/K 2xCO2_drop=" << co2Forcing2x
+              << " W/m2 4xCO2_drop=" << co2Forcing4x << " W/m2\n";
+
+    EXPECT_GT(ev288.OlrWM2, 240.0);
+    EXPECT_LT(ev288.OlrWM2, 290.0);
+    EXPECT_GE(ev288.BeffWM2K, 1.6);
+    EXPECT_LE(ev288.BeffWM2K, 2.8);
+    EXPECT_GE(co2Forcing2x, 2.5);
+    EXPECT_LE(co2Forcing2x, 5.5);
+    EXPECT_GT(co2Forcing4x, co2Forcing2x * 1.7);
+
+    // 2. Smooth C1 continuity across 250 K and positive Beff everywhere from 150 K to 340 K.
+    double prevOlr = -1.0;
+
+    for (int32_t tk = 150; tk <= 340; tk += 5)
+    {
+        const OlrEvaluation ev = EvaluateKjl23ClearSkyOlr(static_cast<double>(tk), rad1x);
+        EXPECT_TRUE(std::isfinite(ev.OlrWM2));
+        EXPECT_TRUE(std::isfinite(ev.BeffWM2K));
+        EXPECT_GT(ev.BeffWM2K, 0.2);
+
+        if (prevOlr >= 0.0)
+        {
+            EXPECT_GT(ev.OlrWM2, prevOlr) << "non-monotonic OLR at T=" << tk;
+        }
+
+        prevOlr = ev.OlrWM2;
+    }
+
+    const OlrEvaluation ev249 = EvaluateKjl23ClearSkyOlr(249.5, rad1x);
+    const OlrEvaluation ev250 = EvaluateKjl23ClearSkyOlr(250.0, rad1x);
+    const OlrEvaluation ev251 = EvaluateKjl23ClearSkyOlr(250.5, rad1x);
+    const double slopeLeft = (ev250.OlrWM2 - ev249.OlrWM2) / 0.5;
+    const double slopeRight = (ev251.OlrWM2 - ev250.OlrWM2) / 0.5;
+    EXPECT_LT(std::abs(slopeRight - slopeLeft), 0.25);
+
+    // 3. Polar/subtropical inversion safety (gamma_lr <= 0).
+    for (const double badGamma : { 0.0, -0.05, -0.2 })
+    {
+        const OlrEvaluation evInv = EvaluateKjl23ClearSkyOlrWithGamma(260.0, badGamma, rad1x);
+        EXPECT_TRUE(std::isfinite(evInv.OlrWM2));
+        EXPECT_GT(evInv.OlrWM2, 50.0);
+        EXPECT_GT(evInv.BeffWM2K, 0.2);
+    }
+
+    // 4. SIMD FloatVector8 batch matches scalar reference closely.
+    const std::vector<float> testTempsC{ -100.0f, -50.0f, -25.0f, -10.0f, 0.0f, 15.0f, 30.0f, 50.0f };
+    std::vector<float> batchOlr(testTempsC.size(), 0.0f);
+    std::vector<float> batchBeff(testTempsC.size(), 0.0f);
+    EvaluateKjl23ClearSkyOlrBatch(testTempsC, rad1x, batchOlr, batchBeff);
+
+    for (size_t i = 0u; i < testTempsC.size(); ++i)
+    {
+        const OlrEvaluation ref = EvaluateKjl23ClearSkyOlr(static_cast<double>(testTempsC[i]) + 273.15, rad1x);
+        EXPECT_NEAR(static_cast<double>(batchOlr[i]), ref.OlrWM2, 0.05) << "lane " << i;
+        EXPECT_NEAR(static_cast<double>(batchBeff[i]), ref.BeffWM2K, 0.05) << "lane " << i;
+    }
+}
+
+TEST(PlanetClimatePhase4, Shields2013_StarColorSnowballOrder)
+{
+    using planet::climate::BuildAquaplanetMask;
+    using planet::climate::ClimateMask;
+    using planet::climate::ClimateStateM2;
+    using planet::climate::ComputeMaskedShieldsAlbedos;
+    using planet::climate::ShieldsClearSkyAlbedos;
+    using planet::climate::SolveGlobalClimateM2;
+
+    // 1. High-CO2 near-IR masking (Shields 2013 §4.3): F vs M snow albedo gap collapses at 3-10 bar.
+    const ShieldsClearSkyAlbedos fLow = ComputeMaskedShieldsAlbedos(7200.0, 4.0e-4, false, 0.3);
+    const ShieldsClearSkyAlbedos mLow = ComputeMaskedShieldsAlbedos(3400.0, 4.0e-4, false, 0.3);
+    const ShieldsClearSkyAlbedos f3Bar = ComputeMaskedShieldsAlbedos(7200.0, 3.0, false, 0.3);
+    const ShieldsClearSkyAlbedos m3Bar = ComputeMaskedShieldsAlbedos(3400.0, 3.0, false, 0.3);
+    const ShieldsClearSkyAlbedos f10Bar = ComputeMaskedShieldsAlbedos(7200.0, 10.0, false, 0.3);
+    const ShieldsClearSkyAlbedos m10Bar = ComputeMaskedShieldsAlbedos(3400.0, 10.0, false, 0.3);
+
+    const double gapLow = fLow.Snow - mLow.Snow;
+    const double gap3Bar = std::abs(f3Bar.Snow - m3Bar.Snow);
+    const double gap10Bar = std::abs(f10Bar.Snow - m10Bar.Snow);
+    EXPECT_GT(gapLow, 0.30);
+    EXPECT_LT(gap3Bar, 0.065);
+    EXPECT_LT(gap10Bar, 0.005);
+
+    // 2. F > G > M snowball collapse S_0 threshold ordering on 50 m slab aquaplanet.
+    const ClimateResult<SphereMeshFV> meshRes = BuildSphereMeshFV(4u, 6371.0);
+    ASSERT_TRUE(meshRes.has_value());
+    const SphereMeshFV& mesh = *meshRes;
+    const ClimateMask aqua = BuildAquaplanetMask(mesh);
+    SolverParams sp{};
+    sp.RelativeTolerance = 1e-5;
+    sp.MaxIterations = 120;
+
+    auto findSnowballThreshold = [&](double star_temp_k) -> double
+    {
+        double lo = 0.50;
+        double hi = 1.25;
+
+        for (int32_t iter = 0; iter < 9; ++iter)
+        {
+            const double mid = 0.5 * (lo + hi);
+            GenotypeParams params{};
+            params.S0 = 1360.0 * mid;
+            params.StarTemperatureK = star_temp_k;
+            params.OceanMixedLayerM = 50.0;
+            params.IceStartCold = false;
+
+            const ClimateResult<ClimateStateM2> st = SolveGlobalClimateM2(mesh, aqua, params, sp);
+            EXPECT_TRUE(st.has_value());
+
+            if (!st.has_value())
+            {
+                return mid;
+            }
+
+            double iceMean = 0.0;
+
+            for (float v : st->SeaIceFrac)
+            {
+                iceMean += static_cast<double>(v);
+            }
+
+            iceMean /= static_cast<double>(st->SeaIceFrac.size());
+
+            if (iceMean > 0.85)
+            {
+                lo = mid;
+            }
+            else
+            {
+                hi = mid;
+            }
+        }
+
+        return 0.5 * (lo + hi);
+    };
+
+    const double sCritF = findSnowballThreshold(7200.0);
+    const double sCritG = findSnowballThreshold(5770.0);
+    const double sCritM = findSnowballThreshold(3400.0);
+
+    std::cout << "[Shields2013] S_crit/S0: F=" << sCritF
+              << " G=" << sCritG
+              << " M=" << sCritM
+              << " CO2_snow_gaps(0/3/10bar)=" << gapLow << "/" << gap3Bar << "/" << gap10Bar << "\n";
+
+    EXPECT_GT(sCritF, sCritG + 0.02);
+    EXPECT_GT(sCritG, sCritM + 0.05);
+}
+
+TEST(PlanetClimatePhase4, V4_KomacekAbbot2019_MDwarfRotationCloudJump)
+{
+    using planet::climate::BuildAquaplanetMask;
+    using planet::climate::ClimateMask;
+    using planet::climate::ClimateStateM2;
+    using planet::climate::SolveGlobalClimateM2;
+    using planet::climate::SpinMode;
+
+    const ClimateResult<SphereMeshFV> meshRes = BuildSphereMeshFV(4u, 6371.0);
+    ASSERT_TRUE(meshRes.has_value());
+    const SphereMeshFV& mesh = *meshRes;
+    const ClimateMask aqua = BuildAquaplanetMask(mesh);
+    SolverParams sp{};
+    sp.RelativeTolerance = 1e-5;
+    sp.MaxIterations = 120;
+
+    auto runPeriodDays = [&](double period_days) -> ClimateStateM2
+    {
+        GenotypeParams params{};
+        params.S0 = 1360.0;
+        params.StarTemperatureK = 3000.0;
+        params.Spin = SpinMode::LockedToStar;
+        params.TidalLock = true;
+        params.YearDays = period_days;
+        params.RotationRateRadS = (2.0 * std::numbers::pi) / (period_days * 86400.0);
+        params.OceanMixedLayerM = 50.0;
+
+        ClimateResult<ClimateStateM2> st = SolveGlobalClimateM2(mesh, aqua, params, sp);
+        EXPECT_TRUE(st.has_value());
+        return std::move(*st);
+    };
+
+    const ClimateStateM2 fast = runPeriodDays(0.5);
+    const ClimateStateM2 mid = runPeriodDays(6.0);
+    const ClimateStateM2 slow = runPeriodDays(16.0);
+
+    auto meanOf = [](std::span<const float> v) -> double
+    {
+        double sum = 0.0;
+
+        for (float x : v)
+        {
+            sum += static_cast<double>(x);
+        }
+
+        return sum / static_cast<double>(v.size());
+    };
+
+    const double tFast = meanOf(fast.TempMeanC);
+    const double tMid = meanOf(mid.TempMeanC);
+    const double tSlow = meanOf(slow.TempMeanC);
+    const double cfFast = meanOf(fast.CloudFracMean);
+    const double cfSlow = meanOf(slow.CloudFracMean);
+
+    std::cout << "[V4 KA19] 0.5d(T=" << tFast << "C, alb=" << fast.BondAlbedo << ", cld=" << cfFast
+              << ") 6d(T=" << tMid << "C, alb=" << mid.BondAlbedo
+              << ") 16d(T=" << tSlow << "C, alb=" << slow.BondAlbedo << ", cld=" << cfSlow << ")\n";
+
+    EXPECT_GT(slow.BondAlbedo, fast.BondAlbedo + 0.08);
+    EXPECT_GT(cfSlow, cfFast + 0.05);
+    EXPECT_GT(tFast, tMid);
+    EXPECT_GT(tMid, tSlow);
+    EXPECT_GT(tFast - tSlow, 10.0);
+}
+
+TEST(PlanetClimatePhase4, V5_Kilic2018_Obliquity90IceBeltHysteresis)
+{
+    using planet::climate::BuildAquaplanetMask;
+    using planet::climate::ClimateMask;
+    using planet::climate::ClimateStateM2;
+    using planet::climate::SolveGlobalClimateM2;
+
+    const ClimateResult<SphereMeshFV> meshRes = BuildSphereMeshFV(4u, 6371.0);
+    ASSERT_TRUE(meshRes.has_value());
+    const SphereMeshFV& mesh = *meshRes;
+    const ClimateMask aqua = BuildAquaplanetMask(mesh);
+    const size_t n = static_cast<size_t>(mesh.CellCount);
+    SolverParams sp{};
+    sp.RelativeTolerance = 1e-5;
+    sp.MaxIterations = 120;
+
+    GenotypeParams warmParams{};
+    warmParams.S0 = 1360.0;
+    warmParams.ObliquityDeg = 90.0;
+    warmParams.OceanMixedLayerM = 50.0;
+    warmParams.IceStartCold = false;
+
+    GenotypeParams coldParams = warmParams;
+    coldParams.IceStartCold = true;
+
+    const ClimateResult<ClimateStateM2> warmRes = SolveGlobalClimateM2(mesh, aqua, warmParams, sp);
+    const ClimateResult<ClimateStateM2> coldRes = SolveGlobalClimateM2(mesh, aqua, coldParams, sp);
+    ASSERT_TRUE(warmRes.has_value());
+    ASSERT_TRUE(coldRes.has_value());
+
+    double warmT = 0.0;
+    double coldT = 0.0;
+    double warmIce = 0.0;
+    double coldIce = 0.0;
+    int32_t eqCnt = 0;
+    int32_t poleCnt = 0;
+
+    for (size_t i = 0u; i < n; ++i)
+    {
+        warmT += static_cast<double>(warmRes->TempMeanC[i]);
+        coldT += static_cast<double>(coldRes->TempMeanC[i]);
+        warmIce += static_cast<double>(warmRes->SeaIceFrac[i]);
+        coldIce += static_cast<double>(coldRes->SeaIceFrac[i]);
+
+        const double absSin = std::abs(static_cast<double>(mesh.SinLat[i]));
+
+        if (absSin < 0.25)
+        {
+            ++eqCnt;
+        }
+        else if (absSin > 0.80)
+        {
+            ++poleCnt;
+        }
+    }
+
+    warmT /= static_cast<double>(n);
+    coldT /= static_cast<double>(n);
+    warmIce /= static_cast<double>(n);
+    coldIce /= static_cast<double>(n);
+
+    // Also probe reduced S0 (0.85 * S0) for equatorial ice-belt tendency (equator colder/icier than poles).
+    GenotypeParams beltParams = warmParams;
+    beltParams.S0 = 1360.0 * 0.85;
+    beltParams.BaseDiffusivityWPerM2K = 0.30;
+    beltParams.DryDiffusivityForMoistWPerM2K = 0.14;
+    const ClimateResult<ClimateStateM2> beltRes = SolveGlobalClimateM2(mesh, aqua, beltParams, sp);
+    ASSERT_TRUE(beltRes.has_value());
+
+    double beltEqIce = 0.0;
+    double beltPoleIce = 0.0;
+
+    for (size_t i = 0u; i < n; ++i)
+    {
+        const double absSin = std::abs(static_cast<double>(mesh.SinLat[i]));
+
+        if (absSin < 0.25)
+        {
+            beltEqIce += static_cast<double>(beltRes->SeaIceFrac[i]);
+        }
+        else if (absSin > 0.80)
+        {
+            beltPoleIce += static_cast<double>(beltRes->SeaIceFrac[i]);
+        }
+    }
+
+    beltEqIce /= static_cast<double>(std::max(1, eqCnt));
+    beltPoleIce /= static_cast<double>(std::max(1, poleCnt));
+
+    std::cout << "[V5 Kilic2018] warm(T=" << warmT << "C, ice=" << warmIce
+              << ") cold(T=" << coldT << "C, ice=" << coldIce
+              << ") belt0.85(eqIce=" << beltEqIce << ", poleIce=" << beltPoleIce << ")\n";
+
+    EXPECT_GT(warmT - coldT, 15.0);
+    EXPECT_GT(coldIce - warmIce, 0.30);
+    EXPECT_GT(beltEqIce, beltPoleIce);
+}
+
+TEST(PlanetClimatePhase4, GeoengineeringHooksDirection)
+{
+    using planet::climate::BuildTwoIslandMask;
+    using planet::climate::ClimateMask;
+    using planet::climate::ClimateStateM2;
+    using planet::climate::SolveGlobalClimateM2;
+
+    const ClimateResult<SphereMeshFV> meshRes = BuildSphereMeshFV(4u, 6371.0);
+    ASSERT_TRUE(meshRes.has_value());
+    const SphereMeshFV& mesh = *meshRes;
+    const ClimateMask mask = BuildTwoIslandMask(mesh);
+    SolverParams sp{};
+    sp.RelativeTolerance = 1e-5;
+    sp.MaxIterations = 120;
+
+    auto meanT = [](const ClimateStateM2& st) -> double
+    {
+        double sum = 0.0;
+
+        for (float t : st.TempMeanC)
+        {
+            sum += static_cast<double>(t);
+        }
+
+        return sum / static_cast<double>(st.TempMeanC.size());
+    };
+
+    GenotypeParams baseParams{};
+    const ClimateResult<ClimateStateM2> baseRes = SolveGlobalClimateM2(mesh, mask, baseParams, sp);
+    ASSERT_TRUE(baseRes.has_value());
+
+    GenotypeParams ch4Params = baseParams;
+    ch4Params.CH4Bar = 1.0e-4;
+    const ClimateResult<ClimateStateM2> ch4Res = SolveGlobalClimateM2(mesh, mask, ch4Params, sp);
+    ASSERT_TRUE(ch4Res.has_value());
+
+    GenotypeParams aeroParams = baseParams;
+    aeroParams.StratosphericAerosolTau = 0.25;
+    const ClimateResult<ClimateStateM2> aeroRes = SolveGlobalClimateM2(mesh, mask, aeroParams, sp);
+    ASSERT_TRUE(aeroRes.has_value());
+
+    GenotypeParams sulfateParams = baseParams;
+    sulfateParams.MarineSulfateAlbedoDelta = 0.08;
+    const ClimateResult<ClimateStateM2> sulfateRes = SolveGlobalClimateM2(mesh, mask, sulfateParams, sp);
+    ASSERT_TRUE(sulfateRes.has_value());
+
+    const double tBase = meanT(*baseRes);
+    const double tCh4 = meanT(*ch4Res);
+    const double tAero = meanT(*aeroRes);
+    const double tSulfate = meanT(*sulfateRes);
+
+    std::cout << "[Geoeng] base(T=" << tBase << "C, alb=" << baseRes->BondAlbedo
+              << ") +CH4(T=" << tCh4 << "C) +Aero(T=" << tAero
+              << "C, alb=" << aeroRes->BondAlbedo
+              << ") +Sulfate(T=" << tSulfate << "C, alb=" << sulfateRes->BondAlbedo << ")\n";
+
+    EXPECT_GT(tCh4, tBase + 1.0);
+    EXPECT_LT(tAero, tBase - 1.0);
+    EXPECT_LT(tSulfate, tBase - 1.0);
+    EXPECT_GT(sulfateRes->BondAlbedo, baseRes->BondAlbedo + 0.015);
 }

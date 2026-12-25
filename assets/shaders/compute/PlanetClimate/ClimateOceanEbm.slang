@@ -68,6 +68,31 @@ struct ClimateEnergyWindsUniforms
     float MgC2TauRad;
     float MgAlphaOcean;
     float MgAlphaLand;
+
+    float ClearSkyOceanAlbedo;
+    float ClearSkyLandAlbedo;
+    float ClearSkyBlueIceAlbedo;
+    float ClearSkySnowAlbedo;
+
+    float RadLnTauCo2Base;
+    float RadLnTauH2oRh;
+    float RadInvCntDenom;
+    float RadGreyFloorEpsSigma;
+
+    float RadExtraLwWM2;
+    float RadAerosolSwTrans;
+    float RadMarineSulfateDelta;
+    float RadCloudLwMaxWM2;
+
+    float RadSlowDeck;
+    float RadInvMaxTidalQ;
+    float RadInvMidPressurePa;
+    float RadDryGammaLr;
+
+    float RadLvOverRd;
+    float RadLv2OverCpRv;
+    float RadInvAreaM2;
+    float RadPad0;
 };
 
 internal static const uint k_EwFlagPinFirstCell = 1u;
@@ -193,6 +218,22 @@ RWStructuredBuffer<float> EwCellDOut;
 StructuredBuffer<float> EwHeatCapIn;
 [ls_resource_tags("Access:WriteOnly SameAs:EwHeatCap")]
 RWStructuredBuffer<float> EwHeatCapOut;
+[ls_resource_tags("SameAs:EwBeff")]
+StructuredBuffer<float> EwBeffIn;
+[ls_resource_tags("Access:WriteOnly SameAs:EwBeff")]
+RWStructuredBuffer<float> EwBeffOut;
+[ls_resource_tags("SameAs:EwPrevT0")]
+StructuredBuffer<float> EwPrevT0In;
+[ls_resource_tags("Access:WriteOnly SameAs:EwPrevT0")]
+RWStructuredBuffer<float> EwPrevT0Out;
+[ls_resource_tags("SameAs:EwCloudFracMean")]
+StructuredBuffer<float> EwCloudFracMeanIn;
+[ls_resource_tags("SameAs:EwCloudFracMean")]
+RWStructuredBuffer<float> EwCloudFracMeanRW;
+[ls_resource_tags("SameAs:EwOlrMean")]
+StructuredBuffer<float> EwOlrMeanIn;
+[ls_resource_tags("SameAs:EwOlrMean")]
+RWStructuredBuffer<float> EwOlrMeanRW;
 
 [ls_resource_tags("SameAs:EwWindStress")]
 StructuredBuffer<float2> EwWindStressIn;
@@ -419,8 +460,29 @@ void EwInitStateCS(uint3 tid : SV_DispatchThreadID)
     const uint n = EwUniforms.CellCount;
     const bool isOcean = EwIsConnectedOcean(EwCellMaskFlagsIn[i]);
     const bool iceCold = (EwUniforms.Flags & k_EwFlagIceStartCold) != 0u;
-    const float iceFreeAlbedo = isOcean ? k_EwAlbedoOcean : EwUniforms.LandAlbedo;
-    const float initAlbedo = iceCold ? EwUniforms.IceAlbedo : iceFreeAlbedo;
+    const bool lockedToStar = (EwUniforms.Flags & k_EwFlagTidalLock) != 0u;
+    const float cloudAlb = lockedToStar
+        ? (k_RadCloudAlbedoLockedFast + k_RadCloudAlbedoLockedSlowDelta * EwUniforms.RadSlowDeck)
+        : k_RadCloudAlbedoRotating;
+    const float cloudAlbOcean = clamp(cloudAlb + EwUniforms.RadMarineSulfateDelta, 0.05f, 0.92f);
+
+    float initAlbedo;
+    float initCloud;
+
+    if (iceCold)
+    {
+        const float raw = EwUniforms.ClearSkySnowAlbedo;
+        initAlbedo = clamp(1.0f - (1.0f - raw) * EwUniforms.RadAerosolSwTrans, 0.05f, 0.95f);
+        initCloud = 0.15f;
+    }
+    else
+    {
+        const float clearAlb = isOcean ? EwUniforms.ClearSkyOceanAlbedo : EwUniforms.ClearSkyLandAlbedo;
+        initCloud = isOcean ? 0.55f : 0.40f;
+        const float effCloudAlb = isOcean ? cloudAlbOcean : cloudAlb;
+        const float raw = clearAlb + initCloud * (effCloudAlb - clearAlb);
+        initAlbedo = clamp(1.0f - (1.0f - raw) * EwUniforms.RadAerosolSwTrans, 0.05f, 0.95f);
+    }
 
     [unroll]
     for (uint m = 0u; m < k_EwMonths; ++m)
@@ -429,6 +491,7 @@ void EwInitStateCS(uint3 tid : SV_DispatchThreadID)
     }
 
     SeaIceFracOut[i] = iceCold ? 1.0f : 0.0f;
+    EwCloudFracMeanRW[i] = initCloud;
     EwT0Out[i] = 15.0f;
     EwOceanDeepTRW[i] = EwUniforms.SeaIceFreezeC;
     EwT1Out[i] = float2(0.0f, 0.0f);
@@ -962,6 +1025,20 @@ void EbmDiffHeatCapCS(uint3 tid : SV_DispatchThreadID)
     {
         EwHeatCapOut[i] = EwIsFloodedLake(flags) ? cLake : cLand;
     }
+
+    const float t0 = EwT0In[i];
+    const float2 olrBeff = RadEvalNetOlrAndBeff(t0,
+                                                EwCloudFracMeanIn[i],
+                                                EwUniforms.RadDryGammaLr,
+                                                EwUniforms.RadLnTauCo2Base,
+                                                EwUniforms.RadLnTauH2oRh,
+                                                EwUniforms.RadInvCntDenom,
+                                                EwUniforms.RadGreyFloorEpsSigma,
+                                                EwUniforms.RadCloudLwMaxWM2,
+                                                EwUniforms.RadExtraLwWM2);
+    EwOlrMeanRW[i] = olrBeff.x;
+    EwBeffOut[i] = olrBeff.y;
+    EwPrevT0Out[i] = t0;
 }
 
 // Preserves divergence-free ring-mean zonal wind (u_ring_mean, 0) and applies geostrophic projection only
@@ -993,7 +1070,7 @@ internal void EwBuildEbmRow(uint i,
     out_nbr47 = EwLapNbr47In[i];
     const float4 g03 = EwLapGeom03In[i];
     const float4 g47 = EwLapGeom47In[i];
-    out_diag = EwUniforms.OlrB;
+    out_diag = EwBeffIn[i];
 
     [unroll]
     for (uint s = 0u; s < 4u; ++s)
@@ -1092,8 +1169,9 @@ void EbmAssembleScalarCS(uint3 tid : SV_DispatchThreadID)
     ScalarOff03Out[i] = off03;
     ScalarOff47Out[i] = off47;
     ActiveMaskOut[i] = 1u;
-    ScalarOuterBOut[i] = EwF0In[i] - EwUniforms.GreenhouseA + EwOceanHeatFluxIn[i];
-    ScalarOuterXRW[i] = float2(EwT0In[i], 0.0f);
+    const float t0 = EwT0In[i];
+    ScalarOuterBOut[i] = EwF0In[i] + EwOceanHeatFluxIn[i] - EwOlrMeanIn[i] + EwBeffIn[i] * t0;
+    ScalarOuterXRW[i] = float2(t0, 0.0f);
 }
 
 [shader("compute")]
@@ -1108,7 +1186,19 @@ void EbmStoreT0CS(uint3 tid : SV_DispatchThreadID)
     }
 
     const float2 v = ScalarOuterXIn[i];
-    EwT0Out[i] = v.x + v.y;
+    const float tNew = v.x + v.y;
+    EwT0Out[i] = tNew;
+
+    const float2 olrBeff = RadEvalNetOlrAndBeff(tNew,
+                                                EwCloudFracMeanIn[i],
+                                                EwUniforms.RadDryGammaLr,
+                                                EwUniforms.RadLnTauCo2Base,
+                                                EwUniforms.RadLnTauH2oRh,
+                                                EwUniforms.RadInvCntDenom,
+                                                EwUniforms.RadGreyFloorEpsSigma,
+                                                EwUniforms.RadCloudLwMaxWM2,
+                                                EwUniforms.RadExtraLwWM2);
+    EwOlrMeanRW[i] = olrBeff.x;
 }
 
 [shader("compute")]
@@ -1208,41 +1298,143 @@ void EbmMonthlyTempCS(uint3 tid : SV_DispatchThreadID)
     }
 }
 
+internal static groupshared float s_EwMaxShared[256];
+
+internal float EwWorkgroupMaxFloat(float value, uint gtid)
+{
+    s_EwMaxShared[gtid] = value;
+    GroupMemoryBarrierWithGroupSync();
+
+    [unroll]
+    for (uint stride = 128u; stride > 0u; stride >>= 1u)
+    {
+        if (gtid < stride)
+        {
+            s_EwMaxShared[gtid] = max(s_EwMaxShared[gtid], s_EwMaxShared[gtid + stride]);
+        }
+
+        GroupMemoryBarrierWithGroupSync();
+    }
+
+    return s_EwMaxShared[0];
+}
+
 [shader("compute")]
 [numthreads(256, 1, 1)]
 void AlbedoUpdatePartialCS(uint3 tid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID, uint3 gid : SV_GroupID)
 {
     const uint i = tid.x;
     float iceMonths = 0.0f;
+    float deltaT0 = 0.0f;
 
     if (i < EwUniforms.CellCount)
     {
         const uint n = EwUniforms.CellCount;
         const bool isOcean = EwIsConnectedOcean(EwCellMaskFlagsIn[i]);
-        const float threshold = isOcean ? k_EwSeaIceFreezeC : k_EwLandFreezeC;
-        const float iceFreeAlbedo = isOcean ? k_EwAlbedoOcean : EwUniforms.LandAlbedo;
+        const bool lockedToStar = (EwUniforms.Flags & k_EwFlagTidalLock) != 0u;
+        const float freezeC = isOcean ? EwUniforms.SeaIceFreezeC : k_EwLandFreezeC;
         const float relax = EwUniforms.AlbedoRelax;
+
+        // 4-edge FV horizontal wind convergence (-div u_anom) in s^-1.
+        // Subtract analytically divergence-free ring-mean zonal wind to eliminate polar-cap seam error.
+        const float2 w0Raw = EwAnnualWindIn[i];
+        const float2 w0 = float2(w0Raw.x - EwAnnualZonalWindIn[EwCellRingIdxIn[i]].x, w0Raw.y);
+        const float3 w3_0 = w0.x * EwCellBasisEastIn[i].xyz + w0.y * EwCellBasisNorthIn[i].xyz;
+        const uint4 nbrs = EwEdgeNbrIn[i];
+        const float4 lens = EwEdgeLenMIn[i];
+        const float4 nx4 = EwEdgeNormXIn[i];
+        const float4 ny4 = EwEdgeNormYIn[i];
+        const float4 nz4 = EwEdgeNormZIn[i];
+        float divSum = 0.0f;
+
+        [unroll]
+        for (uint e = 0u; e < 4u; ++e)
+        {
+            const uint nb = nbrs[e];
+            const float2 w1Raw = EwAnnualWindIn[nb];
+            const float2 w1 = float2(w1Raw.x - EwAnnualZonalWindIn[EwCellRingIdxIn[nb]].x, w1Raw.y);
+            const float3 w3_1 = w1.x * EwCellBasisEastIn[nb].xyz + w1.y * EwCellBasisNorthIn[nb].xyz;
+            const float3 edgeNorm = float3(nx4[e], ny4[e], nz4[e]);
+            divSum += dot(0.5f * (w3_0 + w3_1), edgeNorm) * lens[e];
+        }
+
+        const float windConv = -(divSum * EwUniforms.RadInvAreaM2);
+        const float convNorm = clamp(windConv * 1.5e5f, -1.0f, 1.0f);
+        const float oceanBias = isOcean ? 0.10f : 0.0f;
+
+        float muPow = 0.0f;
+
+        if (lockedToStar)
+        {
+            const float mu = clamp(EwTidalQIn[i] * EwUniforms.RadInvMaxTidalQ, 0.0f, 1.0f);
+            muPow = (mu > 1.0e-6f) ? pow(mu, 0.65f) : 0.0f;
+        }
+
+        const float lockedSubCoeff = 0.12f + 0.72f * EwUniforms.RadSlowDeck;
+        const float lockedCldAlb = k_RadCloudAlbedoLockedFast
+            + k_RadCloudAlbedoLockedSlowDelta * EwUniforms.RadSlowDeck;
+        float cloudSum = 0.0f;
 
         [unroll]
         for (uint m = 0u; m < k_EwMonths; ++m)
         {
             const uint idx = m * n + i;
-            const bool frozen = MonthlyTempCIn[idx] < threshold;
-            const float target = frozen ? EwUniforms.IceAlbedo : iceFreeAlbedo;
+            const float tC = MonthlyTempCIn[idx];
+            const bool frozen = tC < freezeC;
+
+            const float clearAlb = RadEvalClearSkySurfaceAlbedo(isOcean,
+                                                                tC,
+                                                                freezeC,
+                                                                EwUniforms.ClearSkyOceanAlbedo,
+                                                                EwUniforms.ClearSkyLandAlbedo,
+                                                                EwUniforms.ClearSkyBlueIceAlbedo,
+                                                                EwUniforms.ClearSkySnowAlbedo);
+
+            const float tK = tC + k_EwKelvinOffset;
+            const float warmth = RadSmoothStep(245.0f, 295.0f, tK) * EwUniforms.RelHumidity;
+            float cloudFrac;
+            float cloudAlb;
+
+            if (lockedToStar)
+            {
+                const float bgCloud = 0.12f + 0.18f * warmth;
+                const float subCloud = lockedSubCoeff * muPow * warmth;
+                cloudFrac = clamp(bgCloud + subCloud, 0.05f, 0.92f);
+                cloudAlb = lockedCldAlb;
+            }
+            else
+            {
+                cloudFrac = clamp(0.32f + 0.24f * warmth + 0.16f * convNorm + oceanBias, 0.10f, 0.88f);
+                cloudAlb = k_RadCloudAlbedoRotating;
+            }
+
+            if (isOcean && !frozen)
+            {
+                cloudAlb = clamp(cloudAlb + EwUniforms.RadMarineSulfateDelta, 0.05f, 0.92f);
+            }
+
+            const float toaRaw = clearAlb + cloudFrac * (cloudAlb - clearAlb);
+            const float target = clamp(1.0f - (1.0f - toaRaw) * EwUniforms.RadAerosolSwTrans, 0.05f, 0.95f);
             const float cur = EwAlbedoMonthlyRW[idx];
             EwAlbedoMonthlyRW[idx] = cur + relax * (target - cur);
-            MonthlySeaIceOut[idx] = (isOcean && frozen) ? 1.0f : 0.0f;
-            iceMonths += frozen ? 1.0f : 0.0f;
+            const float iceConc = 1.0f - RadSmoothStep(freezeC - 0.25f, freezeC + 0.25f, tC);
+            MonthlySeaIceOut[idx] = isOcean ? iceConc : 0.0f;
+            iceMonths += iceConc;
+            cloudSum += cloudFrac;
         }
 
         SeaIceFracOut[i] = isOcean ? (iceMonths / 12.0f) : 0.0f;
+        EwCloudFracMeanRW[i] = cloudSum / 12.0f;
+        deltaT0 = abs(EwT0In[i] - EwPrevT0In[i]);
     }
 
     const float totalIce = SolverWorkgroupSumFloat(iceMonths, gtid.x);
+    GroupMemoryBarrierWithGroupSync();
+    const float maxDt = EwWorkgroupMaxFloat(deltaT0, gtid.x);
 
     if (gtid.x == 0u)
     {
-        EwPartialF4Out[gid.x] = float4(totalIce, 0.0f, 0.0f, 0.0f);
+        EwPartialF4Out[gid.x] = float4(totalIce, maxDt, 0.0f, 0.0f);
     }
 }
 
@@ -1251,17 +1443,23 @@ void AlbedoUpdatePartialCS(uint3 tid : SV_DispatchThreadID, uint3 gtid : SV_Grou
 void AlbedoUpdateFinishCS(uint3 gtid : SV_GroupThreadID)
 {
     float acc = 0.0f;
+    float maxDt = 0.0f;
 
     for (uint idx = gtid.x; idx < EwUniforms.PartialCount; idx += 256u)
     {
-        acc += EwPartialF4In[idx].x;
+        const float4 p = EwPartialF4In[idx];
+        acc += p.x;
+        maxDt = max(maxDt, p.y);
     }
 
     const float total = SolverWorkgroupSumFloat(acc, gtid.x);
+    GroupMemoryBarrierWithGroupSync();
+    const float globalMaxDt = EwWorkgroupMaxFloat(maxDt, gtid.x);
 
     if (gtid.x == 0u)
     {
         const float denom = max(12.0f * float(EwUniforms.CellCount), 1.0f);
         EwWindScalarsRW[0].z = total / denom;
+        EwWindScalarsRW[0].w = globalMaxDt;
     }
 }

@@ -23,10 +23,11 @@ namespace
 {
     constexpr int32_t k_BicgRestartIters = 15;
     constexpr int32_t k_MaxRefinementPasses = 6;
-    constexpr int32_t k_MaxPicardIters = 6;
+    constexpr int32_t k_MaxPicardIters = 8;
     constexpr double k_InexactPicardTol = 1e-4;
     constexpr double k_AlbedoRelax = 0.5;
     constexpr double k_IceDeltaTol = 0.005;
+    constexpr double k_TempDeltaTolK = 0.15;
     constexpr float k_InvSecondsPerDay = 1.0f / 86400.0f;
     constexpr int32_t k_FloatLanes = 8;
 
@@ -639,15 +640,19 @@ ClimateResult<ClimateStateM3> ClimateGpuRunner::SolveGlobalClimateM3OnGpu(const 
         }
 
         const double curMeanIce = static_cast<double>(windScalars[2]);
+        const double maxDeltaT0 = static_cast<double>(windScalars[3]);
+        const bool converged = (pass >= 2)
+            && (std::abs(curMeanIce - prevMeanIce) < k_IceDeltaTol)
+            && (maxDeltaT0 < k_TempDeltaTolK);
 
         if (isFinalTightPass)
         {
-            if (pass >= 2 && std::abs(curMeanIce - prevMeanIce) < k_IceDeltaTol)
+            if (converged)
             {
                 break;
             }
         }
-        else if (pass >= 2 && std::abs(curMeanIce - prevMeanIce) < k_IceDeltaTol)
+        else if (converged)
         {
             runFinalTightPass = true;
         }
@@ -713,6 +718,7 @@ ClimateResult<ClimateStateM3> ClimateGpuRunner::SolveGlobalClimateM3OnGpu(const 
         || !UploadEwUniforms(ctx, ewU)
         || !ctx.TickGroup(ClimateAnnualRingMeanGroup)
         || !ctx.TickGroup(ClimateOceanSlabGroup)
+        || !ctx.TickGroup(ClimateEbmPrepGroup)
         || !ctx.TickGroup(ClimateEbmAssembleScalarGroup))
     {
         return std::unexpected(ClimateError::DidNotConverge);
@@ -768,6 +774,8 @@ ClimateResult<ClimateStateM3> ClimateGpuRunner::SolveGlobalClimateM3OnGpu(const 
     base.TempAmpC.resize(n);
     base.TempMonthlyC.resize(monthlySize);
     base.SeaIceFrac.resize(n);
+    base.CloudFracMean.resize(n);
+    base.OlrMeanWM2.resize(n);
     base.Ocean.MixedLayerDepthM = std::max(params.OceanMixedLayerM, 10.0);
     base.Ocean.DeepLayerDepthM = 3.0 * base.Ocean.MixedLayerDepthM;
     base.Ocean.DeepTempC.resize(n);
@@ -793,6 +801,8 @@ ClimateResult<ClimateStateM3> ClimateGpuRunner::SolveGlobalClimateM3OnGpu(const 
         || !ctx.ReadbackFloats(ewBufs.TempMeanC, mBufs.AnnualReadback, base.TempMeanC)
         || !ctx.ReadbackFloats(ewBufs.TempAmpC, mBufs.AnnualReadback, base.TempAmpC)
         || !ctx.ReadbackFloats(ewBufs.SeaIceFrac, mBufs.AnnualReadback, base.SeaIceFrac)
+        || !ctx.ReadbackFloats(ewBufs.CloudFracMean, mBufs.AnnualReadback, base.CloudFracMean)
+        || !ctx.ReadbackFloats(ewBufs.OlrMeanWM2, mBufs.AnnualReadback, base.OlrMeanWM2)
         || !ctx.ReadbackFloats(ewBufs.OceanDeepT, mBufs.AnnualReadback, base.Ocean.DeepTempC)
         || !ctx.ReadbackFloats(ewBufs.OceanHeatFlux, mBufs.AnnualReadback, base.Ocean.OceanHeatFluxWM2)
         || !ctx.ReadbackFloats(ewBufs.OceanStats, ewBufs.OceanStatsReadback, oceanStats)
@@ -828,14 +838,18 @@ ClimateResult<ClimateStateM3> ClimateGpuRunner::SolveGlobalClimateM3OnGpu(const 
                                 base.Ocean.MeridionalOhtPW,
                                 base.Ocean.PeakMeridionalOhtPW);
     double fluxSum = 0.0;
+    double olrSum = 0.0;
 
     for (size_t i = 0u; i < n; ++i)
     {
         fluxSum += static_cast<double>(base.Ocean.OceanHeatFluxWM2[i]);
+        olrSum += static_cast<double>(base.OlrMeanWM2[i]);
     }
 
     base.Ocean.MocOhtPW = static_cast<double>(oceanStats[2]);
     base.Ocean.HeatFluxMeanWM2 = fluxSum / static_cast<double>(n);
+    const double meanOlr = olrSum / static_cast<double>(n);
+    base.BondAlbedo = std::clamp(1.0 - meanOlr / std::max(pc.MeanInsolationQ, 1.0), 0.0, 1.0);
     base.Ledger.NonDim = pc.NonDim;
     base.Ledger.NetTorque = ComputeGlobalNetTorque(mesh, base.Winds.AnnualSurfaceTauEast);
     base.Ledger.WaterBalanceRelErr = moistureRes->WaterBalanceRelErr;

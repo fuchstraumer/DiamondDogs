@@ -194,6 +194,8 @@ diamond_dogs_add_pch(PlanetPatchExtract LIBRARY)
 # Pure-CPU spherical climate library (no RHI, no Vulkan).
 add_library(planet_climate STATIC
     "climate/AggregationHierarchy.cpp"
+    "climate/AnalyticRadiation.cpp"
+    "climate/AnalyticRadiation.hpp"
     "climate/AtmosphereWinds.cpp"
     "climate/AtmosphereWinds.hpp"
     "climate/BiCgStab.hpp"

@@ -1,4 +1,5 @@
 #include "SeasonalEbm.hpp"
+#include "AnalyticRadiation.hpp"
 #include "AtmosphereWinds.hpp"
 #include "ClimateMath.hpp"
 #include "ClimateTypes.hpp"
@@ -30,18 +31,16 @@ namespace
     constexpr double k_CpWater = 3990.0;
     constexpr double k_Lv = 2.5e6;
     constexpr double k_AlphaAdv = 0.2;
-    constexpr double k_AlbedoOcean = 0.257;
     constexpr double k_AlbedoIceSun = 0.58;
     constexpr double k_SunTemperatureK = 5770.0;
     // rough reflectances of snow below and above 1 um, which only set how fast ice darkens toward red stars
     constexpr double k_IceVisibleReflectance = 0.85;
     constexpr double k_IceInfraredReflectance = 0.25;
-    constexpr double k_LandFreezeC = 0.0;
-    constexpr double k_SeaIceFreezeC = -1.8;
     constexpr double k_AlbedoRelax = 0.5;
     constexpr double k_IceDeltaTol = 0.005;
+    constexpr double k_TempDeltaTolK = 0.15;
     constexpr double k_InitialTempC = 15.0;
-    constexpr int32_t k_MaxPicardIters = 6;
+    constexpr int32_t k_MaxPicardIters = 8;
     constexpr int32_t k_MonthCount = 12;
     constexpr int32_t k_LapStencil = 8;
     constexpr int32_t k_EdgeCount = 4;
@@ -92,7 +91,10 @@ namespace
     math::VectorMask8 ByteLanes(std::span<const uint8_t> bytes, size_t first) noexcept;
     double SumLanes(math::FloatVector8 value) noexcept;
     MonthPhase BuildMonthPhase(int32_t month) noexcept;
-    std::vector<float> BuildInitialAlbedo(const ClimateMask& mask, const GenotypeParams& params);
+    std::vector<float> BuildInitialAlbedo(const ClimateMask& mask,
+                                          const RadiationParams& rad,
+                                          bool ice_start_cold,
+                                          std::vector<float>& out_cloud_frac_mean);
     void BuildHeatCapacity(const SphereMeshFV& mesh,
                            const ClimateMask& mask,
                            std::span<const float> sea_ice_frac,
@@ -113,7 +115,7 @@ namespace
                            std::span<const float> sea_ice_frac,
                            std::span<const float> heat_cap,
                            std::span<const float> cell_diffusivity_d,
-                           const GenotypeParams& params,
+                           std::span<const float> cell_beff_w_m2_k,
                            const ClimateConstants& pc,
                            ScalarLinearSystem& out_k0,
                            Block2LinearSystem& out_k1,
@@ -122,6 +124,13 @@ namespace
                         std::span<const float> ocean_heat_flux_w_m2,
                         double greenhouse_a,
                         std::vector<float>& out_rhs);
+    void BuildLinearizedOlrRhs(std::span<const float> forcing,
+                               std::span<const float> ocean_heat_flux_w_m2,
+                               std::span<const float> olr_net_w_m2,
+                               std::span<const float> cell_beff_w_m2_k,
+                               std::span<const float> t0_c,
+                               std::vector<float>& out_rhs);
+    double MaxAbsDiff(std::span<const float> a, std::span<const float> b) noexcept;
     ClimateError SolveHarmonicPair(const Block2LinearSystem& sys,
                                    std::span<const float> f_re,
                                    std::span<const float> f_im,
@@ -142,14 +151,6 @@ namespace
                            std::span<const float> elev_km,
                            double lapse_rate_k_per_km,
                            std::span<float> out_surface_c) noexcept;
-    void UpdateAlbedoAndIce(const SphereMeshFV& mesh,
-                            const ClimateMask& mask,
-                            const GenotypeParams& params,
-                            std::span<const float> temp_monthly_c,
-                            double relax,
-                            std::vector<float>& io_albedo_monthly,
-                            std::vector<float>& out_sea_ice_frac,
-                            double& out_mean_ice_frac);
     void SummarizeTemperatures(const ClimateMask& mask,
                                double lapse_rate_k_per_km,
                                ClimateStateM2& state);
@@ -199,6 +200,7 @@ ClimateError SolveSeasonalEbmHarmonic(const SphereMeshFV& mesh,
     const HeatWind emptyWinds{};
     const std::vector<float> zeroIce(n, 0.0f);
     const std::vector<float> cellD(n, static_cast<float>(diffusivity_d));
+    const std::vector<float> cellBeff(n, static_cast<float>(params.OlrB));
 
     const ClimateConstants pc = MakeClimateConstants(params);
     ScalarLinearSystem sys0{};
@@ -211,7 +213,7 @@ ClimateError SolveSeasonalEbmHarmonic(const SphereMeshFV& mesh,
                       zeroIce,
                       heat_cap_j_m2_k,
                       cellD,
-                      params,
+                      cellBeff,
                       pc,
                       sys0,
                       sys1,
@@ -302,6 +304,7 @@ ClimateResult<ClimateStateM2> SolveGlobalClimateM2(const SphereMeshFV& mesh,
     }
 
     const ClimateConstants pc = MakeClimateConstants(params);
+    const RadiationParams rad = MakeRadiationParams(pc, params);
 
     // A1: exact daily-mean insolation harmonics.
     ClimateResult<InsolationHarmonics> harmRes = ComputeInsolationHarmonics(mesh, params, 365);
@@ -342,7 +345,10 @@ ClimateResult<ClimateStateM2> SolveGlobalClimateM2(const SphereMeshFV& mesh,
     state.Ocean = std::move(*oceanRes);
     state.Winds = std::move(*initWindRes);
 
-    const std::vector<float> initialAlbedo = BuildInitialAlbedo(mask, params);
+    const std::vector<float> initialAlbedo = BuildInitialAlbedo(mask,
+                                                                rad,
+                                                                params.IceStartCold,
+                                                                state.CloudFracMean);
     state.AlbedoMonthly.resize(monthStride);
 
     for (size_t m = 0; m < static_cast<size_t>(k_MonthCount); ++m)
@@ -357,6 +363,7 @@ ClimateResult<ClimateStateM2> SolveGlobalClimateM2(const SphereMeshFV& mesh,
     state.T2Re.assign(n, 0.0f);
     state.T2Im.assign(n, 0.0f);
     state.TempMonthlyC.assign(monthStride, static_cast<float>(k_InitialTempC));
+    state.OlrMeanWM2.assign(n, 0.0f);
 
     std::vector<float> f0(n, 0.0f);
     std::vector<float> f1Re(n, 0.0f);
@@ -365,12 +372,17 @@ ClimateResult<ClimateStateM2> SolveGlobalClimateM2(const SphereMeshFV& mesh,
     std::vector<float> f2Im(n, 0.0f);
     std::vector<float> heatCap(n, 0.0f);
     std::vector<float> cellD(n, 0.0f);
+    std::vector<float> cellBeff(n, static_cast<float>(params.OlrB));
+    std::vector<float> olrNetAtT0(n, 0.0f);
+    std::vector<float> prevT0C(n, static_cast<float>(k_InitialTempC));
+    std::vector<float> windConv(n, 0.0f);
     std::vector<float> rhs0;
     std::vector<float> tSlMonthly(monthStride, static_cast<float>(k_InitialTempC));
     const HeatWind heatWind = ComputeHeatWind(mesh,
                                               mask.ConnectedOcean,
                                               state.Winds,
                                               pc);
+    ComputeWindConvergence(mesh, state.Winds.AnnualWindEast, state.Winds.AnnualWindNorth, windConv);
     std::vector<double> x0(n, k_InitialTempC);
     std::vector<double> x1Re(n, 0.0);
     std::vector<double> x1Im(n, 0.0);
@@ -384,7 +396,7 @@ ClimateResult<ClimateStateM2> SolveGlobalClimateM2(const SphereMeshFV& mesh,
     double prevMeanIce = params.IceStartCold ? 1.0 : 0.0;
     bool runFinalTightPass = false;
 
-    // A4-A5: under-relaxed Picard loop on albedo and per-cell moist diffusivity.
+    // A4-A5: under-relaxed Newton-Picard loop on KJL23 OLR, Shields/YCA13 albedo, and moist diffusivity.
     // Intermediate passes solve to 1e-4; the final pass solves to solver_params.RelativeTolerance (1e-6).
     for (int32_t pass = 0; pass < k_MaxPicardIters; ++pass)
     {
@@ -420,6 +432,8 @@ ClimateResult<ClimateStateM2> SolveGlobalClimateM2(const SphereMeshFV& mesh,
         }
 
         state.Ocean = std::move(*oceanStep);
+        EvaluateNetOlrAndBeffBatch(state.T0C, state.CloudFracMean, rad, olrNetAtT0, cellBeff);
+        prevT0C = state.T0C;
 
         ScalarLinearSystem sys0{};
         Block2LinearSystem sys1{};
@@ -431,13 +445,13 @@ ClimateResult<ClimateStateM2> SolveGlobalClimateM2(const SphereMeshFV& mesh,
                           state.SeaIceFrac,
                           heatCap,
                           cellD,
-                          params,
+                          cellBeff,
                           pc,
                           sys0,
                           sys1,
                           sys2);
 
-        BuildScalarRhs(f0, state.Ocean.OceanHeatFluxWM2, params.GreenhouseA, rhs0);
+        BuildLinearizedOlrRhs(f0, state.Ocean.OceanHeatFluxWM2, olrNetAtT0, cellBeff, state.T0C, rhs0);
 
         const std::span<const uint32_t> pCores = GetPerformanceCoreIds();
         const int32_t pCoreCount = !pCores.empty()
@@ -465,7 +479,10 @@ ClimateResult<ClimateStateM2> SolveGlobalClimateM2(const SphereMeshFV& mesh,
         }
 
         NarrowToFloat(x0, state.T0C);
-        state.HeatImbalanceWM2 = MeanOf(rhs0) - params.OlrB * MeanOf(state.T0C);
+        const double maxDeltaT0 = MaxAbsDiff(state.T0C, prevT0C);
+        EvaluateNetOlrAndBeffBatch(state.T0C, state.CloudFracMean, rad, state.OlrMeanWM2, cellBeff);
+        state.HeatImbalanceWM2 = MeanOf(f0) + MeanOf(state.Ocean.OceanHeatFluxWM2) - MeanOf(state.OlrMeanWM2);
+        state.BondAlbedo = std::clamp(1.0 - MeanOf(f0) / std::max(pc.MeanInsolationQ, 1.0), 0.0, 1.0);
 
         if (pc.Spin != SpinMode::LockedToStar)
         {
@@ -500,7 +517,7 @@ ClimateResult<ClimateStateM2> SolveGlobalClimateM2(const SphereMeshFV& mesh,
             };
 
             const int32_t harmThreads = (solver_params.Backend != nullptr) ? 1 : 2;
-    ParallelFor(2, harmThreads, solveHarm);
+            ParallelFor(2, harmThreads, solveHarm);
 
             if (harmErrs[0] != ClimateError::Success)
             {
@@ -532,23 +549,30 @@ ClimateResult<ClimateStateM2> SolveGlobalClimateM2(const SphereMeshFV& mesh,
 
         double curMeanIce = 0.0;
         const double relax = (pass == 0) ? 1.0 : k_AlbedoRelax;
-        UpdateAlbedoAndIce(mesh,
-                           mask,
-                           params,
-                           state.TempMonthlyC,
-                           relax,
-                           state.AlbedoMonthly,
-                           state.SeaIceFrac,
-                           curMeanIce);
+        UpdateRadiationAlbedoAndClouds(mesh,
+                                       mask,
+                                       rad,
+                                       state.TempMonthlyC,
+                                       windConv,
+                                       harm.TidalQ,
+                                       relax,
+                                       state.AlbedoMonthly,
+                                       state.SeaIceFrac,
+                                       state.CloudFracMean,
+                                       curMeanIce);
+
+        const bool converged = (pass >= 2)
+            && (std::abs(curMeanIce - prevMeanIce) < k_IceDeltaTol)
+            && (maxDeltaT0 < k_TempDeltaTolK);
 
         if (isFinalTightPass)
         {
-            if (pass >= 2 && std::abs(curMeanIce - prevMeanIce) < k_IceDeltaTol)
+            if (converged)
             {
                 break;
             }
         }
-        else if (pass >= 2 && std::abs(curMeanIce - prevMeanIce) < k_IceDeltaTol)
+        else if (converged)
         {
             runFinalTightPass = true;
         }
@@ -586,6 +610,8 @@ ClimateResult<ClimateStateM2> SolveGlobalClimateM2(const SphereMeshFV& mesh,
         // One final T0 solve with the refreshed ocean heat flux so SST matches the converged
         // Matsuno-Gill winds and eastward equatorial heat transport (e.g. Hu & Yang 2014 lobster pattern).
         const HeatWind refreshedHeatWind = ComputeHeatWind(mesh, mask.ConnectedOcean, state.Winds, pc);
+        UpdateCellDiffusivity(params, pc, state.T0C, cellD, state.EffectiveDiffusivityD);
+        EvaluateNetOlrAndBeffBatch(state.T0C, state.CloudFracMean, rad, olrNetAtT0, cellBeff);
         ScalarLinearSystem finalSys0{};
         Block2LinearSystem unusedSys1{};
         Block2LinearSystem unusedSys2{};
@@ -596,12 +622,12 @@ ClimateResult<ClimateStateM2> SolveGlobalClimateM2(const SphereMeshFV& mesh,
                           state.SeaIceFrac,
                           heatCap,
                           cellD,
-                          params,
+                          cellBeff,
                           pc,
                           finalSys0,
                           unusedSys1,
                           unusedSys2);
-        BuildScalarRhs(f0, state.Ocean.OceanHeatFluxWM2, params.GreenhouseA, rhs0);
+        BuildLinearizedOlrRhs(f0, state.Ocean.OceanHeatFluxWM2, olrNetAtT0, cellBeff, state.T0C, rhs0);
         SolverParams finalSp = solver_params;
         finalSp.UseWCycle = true;
         finalSp.Label = "ebm_t0_final";
@@ -611,7 +637,8 @@ ClimateResult<ClimateStateM2> SolveGlobalClimateM2(const SphereMeshFV& mesh,
         if (stFinal.Status == ClimateError::Success)
         {
             NarrowToFloat(x0, state.T0C);
-            state.HeatImbalanceWM2 = MeanOf(rhs0) - params.OlrB * MeanOf(state.T0C);
+            EvaluateNetOlrAndBeffBatch(state.T0C, state.CloudFracMean, rad, state.OlrMeanWM2, cellBeff);
+            state.HeatImbalanceWM2 = MeanOf(f0) + MeanOf(state.Ocean.OceanHeatFluxWM2) - MeanOf(state.OlrMeanWM2);
             ReconstructMonthlyTemp(mesh.CellCount,
                                    state.T0C,
                                    state.T1Re,
@@ -756,15 +783,39 @@ namespace
                            static_cast<float>(std::sin(2.0 * phase)) };
     }
 
-    std::vector<float> BuildInitialAlbedo(const ClimateMask& mask, const GenotypeParams& params)
+    std::vector<float> BuildInitialAlbedo(const ClimateMask& mask,
+                                          const RadiationParams& rad,
+                                          bool ice_start_cold,
+                                          std::vector<float>& out_cloud_frac_mean)
     {
-        std::vector<float> albedo(mask.ConnectedOcean.size());
+        const size_t n = mask.ConnectedOcean.size();
+        std::vector<float> albedo(n);
+        out_cloud_frac_mean.resize(n);
 
-        for (size_t i = 0; i < albedo.size(); ++i)
+        const double cloudAlb = rad.LockedToStar
+            ? (0.34 + 0.26 * rad.SlowRotatorCloudDeck)
+            : 0.37;
+        const double cloudAlbOcean = std::clamp(cloudAlb + rad.MarineSulfateAlbedoDelta, 0.05, 0.92);
+
+        for (size_t i = 0; i < n; ++i)
         {
             const bool isOcean = (mask.ConnectedOcean[i] != 0u);
-            const double iceFree = isOcean ? k_AlbedoOcean : params.LandAlbedo;
-            albedo[i] = static_cast<float>(params.IceStartCold ? ComputeIceAlbedo(params.StarTemperatureK) : iceFree);
+
+            if (ice_start_cold)
+            {
+                const double raw = rad.ClearSkyAlbedos.Snow;
+                albedo[i] = static_cast<float>(std::clamp(1.0 - (1.0 - raw) * rad.AerosolSwTransmittance, 0.05, 0.95));
+                out_cloud_frac_mean[i] = 0.15f;
+            }
+            else
+            {
+                const double clearAlb = isOcean ? rad.ClearSkyAlbedos.Ocean : rad.ClearSkyAlbedos.Land;
+                const double initCloud = isOcean ? 0.55 : 0.40;
+                const double effCloudAlb = isOcean ? cloudAlbOcean : cloudAlb;
+                const double raw = clearAlb + initCloud * (effCloudAlb - clearAlb);
+                albedo[i] = static_cast<float>(std::clamp(1.0 - (1.0 - raw) * rad.AerosolSwTransmittance, 0.05, 0.95));
+                out_cloud_frac_mean[i] = static_cast<float>(initCloud);
+            }
         }
 
         return albedo;
@@ -913,7 +964,7 @@ namespace
                            std::span<const float> sea_ice_frac,
                            std::span<const float> heat_cap,
                            std::span<const float> cell_diffusivity_d,
-                           const GenotypeParams& params,
+                           std::span<const float> cell_beff_w_m2_k,
                            const ClimateConstants& pc,
                            ScalarLinearSystem& out_k0,
                            Block2LinearSystem& out_k1,
@@ -935,7 +986,7 @@ namespace
         out_k0.Order = mesh.Order;
         out_k0.CellCount = mesh.CellCount;
         out_k0.StencilSize = k_LapStencil;
-        out_k0.Diag.assign(n, static_cast<float>(params.OlrB));
+        out_k0.Diag.assign(n, 0.0f);
 
         for (size_t e = 0; e < k_LapStencil; ++e)
         {
@@ -948,7 +999,7 @@ namespace
             const double diffusion = AddDiffusionRow(ctx, i, out_k0);
             const double inflow = AddAdvectionRow(ctx, i, out_k0);
 
-            out_k0.Diag[i] = static_cast<float>(params.OlrB + diffusion - inflow);
+            out_k0.Diag[i] = static_cast<float>(static_cast<double>(cell_beff_w_m2_k[i]) + diffusion - inflow);
         }
 
         // k=1 and k=2 complex harmonic block2 operators share the same real part.
@@ -972,6 +1023,43 @@ namespace
 
             (net + math::FloatVector8::Load(ocean_heat_flux_w_m2.data() + i)).Store(out_rhs.data() + i);
         }
+    }
+
+    void BuildLinearizedOlrRhs(std::span<const float> forcing,
+                               std::span<const float> ocean_heat_flux_w_m2,
+                               std::span<const float> olr_net_w_m2,
+                               std::span<const float> cell_beff_w_m2_k,
+                               std::span<const float> t0_c,
+                               std::vector<float>& out_rhs)
+    {
+        const size_t n = forcing.size();
+        out_rhs.resize(n);
+
+        for (size_t i = 0; i < n; i += k_FloatLanes)
+        {
+            const math::FloatVector8 f = math::FloatVector8::Load(forcing.data() + i);
+            const math::FloatVector8 fo = math::FloatVector8::Load(ocean_heat_flux_w_m2.data() + i);
+            const math::FloatVector8 olr = math::FloatVector8::Load(olr_net_w_m2.data() + i);
+            const math::FloatVector8 beff = math::FloatVector8::Load(cell_beff_w_m2_k.data() + i);
+            const math::FloatVector8 t0 = math::FloatVector8::Load(t0_c.data() + i);
+            const math::FloatVector8 rhs = beff.MultiplyAdd(t0, f + fo - olr);
+
+            rhs.Store(out_rhs.data() + i);
+        }
+    }
+
+    double MaxAbsDiff(std::span<const float> a, std::span<const float> b) noexcept
+    {
+        math::FloatVector8 maxVec = math::FloatVector8::Zero();
+
+        for (size_t i = 0; i < a.size(); i += k_FloatLanes)
+        {
+            const math::FloatVector8 diff = (math::FloatVector8::Load(a.data() + i)
+                - math::FloatVector8::Load(b.data() + i)).Abs();
+            maxVec = maxVec.Max(diff);
+        }
+
+        return static_cast<double>(maxVec.HorizontalMax());
     }
 
     ClimateError SolveHarmonicPair(const Block2LinearSystem& sys,
@@ -1063,60 +1151,6 @@ namespace
             const math::FloatVector8 seaLevel = math::FloatVector8::Load(sea_level_c.data() + i);
             (seaLevel - lapse * elevPos).Store(out_surface_c.data() + i);
         }
-    }
-
-    void UpdateAlbedoAndIce(const SphereMeshFV& mesh,
-                            const ClimateMask& mask,
-                            const GenotypeParams& params,
-                            std::span<const float> temp_monthly_c,
-                            double relax,
-                            std::vector<float>& io_albedo_monthly,
-                            std::vector<float>& out_sea_ice_frac,
-                            double& out_mean_ice_frac)
-    {
-        const size_t n = static_cast<size_t>(mesh.CellCount);
-        out_sea_ice_frac.assign(n, 0.0f);
-
-        const math::FloatVector8 vRelax = math::FloatVector8::Replicate(static_cast<float>(relax));
-        const math::FloatVector8 seaFreeze =
-            math::FloatVector8::Replicate(static_cast<float>(k_SeaIceFreezeC));
-        const math::FloatVector8 landFreeze =
-            math::FloatVector8::Replicate(static_cast<float>(k_LandFreezeC));
-        const math::FloatVector8 oceanAlbedo =
-            math::FloatVector8::Replicate(static_cast<float>(k_AlbedoOcean));
-        const math::FloatVector8 landAlbedo =
-            math::FloatVector8::Replicate(static_cast<float>(params.LandAlbedo));
-        const math::FloatVector8 iceAlbedo =
-            math::FloatVector8::Replicate(static_cast<float>(ComputeIceAlbedo(params.StarTemperatureK)));
-        const math::FloatVector8 monthCount = math::FloatVector8::Replicate(static_cast<float>(k_MonthCount));
-        const math::FloatVector8 zero = math::FloatVector8::Zero();
-        const math::FloatVector8 one = math::FloatVector8::Replicate(1.0f);
-        double totalIceMonths = 0.0;
-
-        for (size_t i = 0; i < n; i += k_FloatLanes)
-        {
-            const math::VectorMask8 ocean = ByteLanes(mask.ConnectedOcean, i);
-            const math::FloatVector8 threshold = math::Select(ocean, landFreeze, seaFreeze);
-            const math::FloatVector8 iceFreeAlbedo = math::Select(ocean, landAlbedo, oceanAlbedo);
-            math::FloatVector8 iceMonths = zero;
-
-            for (size_t m = 0; m < static_cast<size_t>(k_MonthCount); ++m)
-            {
-                const size_t idx = m * n + i;
-                const math::VectorMask8 frozen = math::FloatVector8::Load(temp_monthly_c.data() + idx)
-                                                     .CompareLess(threshold);
-                const math::FloatVector8 target = math::Select(frozen, iceFreeAlbedo, iceAlbedo);
-                const math::FloatVector8 cur = math::FloatVector8::Load(io_albedo_monthly.data() + idx);
-
-                vRelax.MultiplyAdd(target - cur, cur).Store(io_albedo_monthly.data() + idx);
-                iceMonths = iceMonths + math::Select(frozen, zero, one);
-            }
-
-            math::Select(ocean, zero, iceMonths / monthCount).Store(out_sea_ice_frac.data() + i);
-            totalIceMonths += SumLanes(iceMonths);
-        }
-
-        out_mean_ice_frac = totalIceMonths / (static_cast<double>(k_MonthCount) * static_cast<double>(n));
     }
 
     void SummarizeTemperatures(const ClimateMask& mask,

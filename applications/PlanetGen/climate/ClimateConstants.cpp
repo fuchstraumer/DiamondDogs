@@ -17,6 +17,8 @@ namespace
     constexpr double k_StefanBoltzmann = 5.670374419e-8;
     constexpr double k_WaterMolarMassGPerMol = 18.01528;
     constexpr double k_DiatomicKappa = 2.0 / 7.0;
+    constexpr double k_TriatomicCo2Kappa = 0.225;
+    constexpr double k_PascalPerBar = 100000.0;
     constexpr double k_Lv = 2.5e6;
     constexpr double k_Rv = 461.5;
     constexpr double k_KelvinOffset = 273.15;
@@ -326,8 +328,12 @@ namespace
         io_cc.YearSeconds = io_cc.YearDays * k_SecondsPerDay;
         io_cc.MonthSeconds = io_cc.YearSeconds / 12.0;
         io_cc.OmegaOrbRadS = (2.0 * std::numbers::pi) / io_cc.YearSeconds;
+        const double co2MassShare = std::clamp((io_cc.CO2Bar * k_PascalPerBar) / std::max(io_cc.SurfacePressurePa, 100.0),
+                                               0.0,
+                                               1.0);
+        const double kappa = (1.0 - co2MassShare) * k_DiatomicKappa + co2MassShare * k_TriatomicCo2Kappa;
         io_cc.GasConstantRd = k_UniversalGasConstant / (io_cc.MolarMassGPerMol * 1.0e-3);
-        io_cc.SpecificHeatCp = io_cc.GasConstantRd / k_DiatomicKappa;
+        io_cc.SpecificHeatCp = io_cc.GasConstantRd / kappa;
         io_cc.WaterAirMolarRatio = k_WaterMolarMassGPerMol / io_cc.MolarMassGPerMol;
         io_cc.ColumnAirMassKgM2 = io_cc.SurfacePressurePa / std::max(io_cc.GravityMS2, 1.0e-4);
         io_cc.RhoAirKgM3 = io_cc.SurfacePressurePa / (io_cc.GasConstantRd * io_cc.ReferenceTempK);
@@ -341,7 +347,7 @@ namespace
                                                            io_cc.ReferenceTempK,
                                                            io_cc.RelHumidity,
                                                            io_cc.WaterAirMolarRatio);
-        io_cc.GravityWaveSpeedMS = std::sqrt(k_DiatomicKappa * io_cc.GasConstantRd * io_cc.ReferenceTempK);
+        io_cc.GravityWaveSpeedMS = std::sqrt(kappa * io_cc.GasConstantRd * io_cc.ReferenceTempK);
 
         const double tRef3 = io_cc.ReferenceTempK * io_cc.ReferenceTempK * io_cc.ReferenceTempK;
         io_cc.RadiativeTimescaleS = (k_NominalOpticalDepthIr * io_cc.SpecificHeatCp * io_cc.SurfacePressurePa)

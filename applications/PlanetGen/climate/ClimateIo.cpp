@@ -188,6 +188,8 @@ ClimateError WriteClimateStateM2(const std::filesystem::path& out_dir,
                                           std::span<const float>(state.TempMonthlyC.data() + 6u * n, n)))
         || !checkWrite(WriteBinaryFloat32(out_dir / "temp_monthly_c.f32", state.TempMonthlyC))
         || !checkWrite(WriteBinaryFloat32(out_dir / "sea_ice_frac.f32", state.SeaIceFrac))
+        || !checkWrite(WriteBinaryFloat32(out_dir / "cloud_frac_mean.f32", state.CloudFracMean))
+        || !checkWrite(WriteBinaryFloat32(out_dir / "olr_mean_w_m2.f32", state.OlrMeanWM2))
         || !checkWrite(WriteBinaryFloat32(out_dir / "deep_temp_c.f32", state.Ocean.DeepTempC))
         || !checkWrite(WriteBinaryFloat32(out_dir / "ocean_heat_flux_w_m2.f32", state.Ocean.OceanHeatFluxWM2))
         || !checkWrite(WriteBinaryFloat32(out_dir / "upwelling_m_day.f32", wEMDay))
@@ -211,16 +213,30 @@ ClimateError WriteClimateStateM2(const std::filesystem::path& out_dir,
 
     double tSum = 0.0;
     double iceSum = 0.0;
+    double cloudSum = 0.0;
+    double olrSum = 0.0;
     const auto [minT, maxT] = std::ranges::minmax_element(state.TempMeanC);
 
     for (size_t i = 0; i < n; ++i)
     {
         tSum += static_cast<double>(state.TempMeanC[i]);
         iceSum += static_cast<double>(state.SeaIceFrac[i]);
+
+        if (i < state.CloudFracMean.size())
+        {
+            cloudSum += static_cast<double>(state.CloudFracMean[i]);
+        }
+
+        if (i < state.OlrMeanWM2.size())
+        {
+            olrSum += static_cast<double>(state.OlrMeanWM2[i]);
+        }
     }
 
     const double tMean = tSum / static_cast<double>(n);
     const double iceMean = iceSum / static_cast<double>(n);
+    const double cloudMean = cloudSum / static_cast<double>(n);
+    const double olrMean = olrSum / static_cast<double>(n);
 
     const std::string json = std::format(
         "{{\n"
@@ -230,6 +246,9 @@ ClimateError WriteClimateStateM2(const std::filesystem::path& out_dir,
         "  \"solve_ms\": {:.2f},\n"
         "  \"picard_iters\": {},\n"
         "  \"effective_diffusivity_d\": {:.4f},\n"
+        "  \"bond_albedo\": {:.5f},\n"
+        "  \"cloud_frac_mean\": {:.5f},\n"
+        "  \"olr_mean_w_m2\": {:.3f},\n"
         "  \"ice_frac_mean\": {:.5f},\n"
         "  \"t_mean_c\": {:.3f},\n"
         "  \"t_min_c\": {:.3f},\n"
@@ -257,6 +276,9 @@ ClimateError WriteClimateStateM2(const std::filesystem::path& out_dir,
         state.SolveTimeMs,
         state.PicardIterations,
         state.EffectiveDiffusivityD,
+        state.BondAlbedo,
+        cloudMean,
+        olrMean,
         iceMean,
         tMean,
         static_cast<double>(*minT),
@@ -321,16 +343,30 @@ ClimateError WriteClimateStateM3(const std::filesystem::path& out_dir,
     const size_t n = static_cast<size_t>(mesh.CellCount);
     double tSum = 0.0;
     double iceSum = 0.0;
+    double cloudSum = 0.0;
+    double olrSum = 0.0;
     const auto [minT, maxT] = std::ranges::minmax_element(state.Base.TempMeanC);
 
     for (size_t i = 0; i < n; ++i)
     {
         tSum += static_cast<double>(state.Base.TempMeanC[i]);
         iceSum += static_cast<double>(state.Base.SeaIceFrac[i]);
+
+        if (i < state.Base.CloudFracMean.size())
+        {
+            cloudSum += static_cast<double>(state.Base.CloudFracMean[i]);
+        }
+
+        if (i < state.Base.OlrMeanWM2.size())
+        {
+            olrSum += static_cast<double>(state.Base.OlrMeanWM2[i]);
+        }
     }
 
     const double tMean = tSum / static_cast<double>(n);
     const double iceMean = iceSum / static_cast<double>(n);
+    const double cloudMean = cloudSum / static_cast<double>(n);
+    const double olrMean = olrSum / static_cast<double>(n);
 
     const std::string json = std::format(
         "{{\n"
@@ -342,6 +378,9 @@ ClimateError WriteClimateStateM3(const std::filesystem::path& out_dir,
         "  \"moisture_max_rel_res\": {:.3e},\n"
         "  \"picard_iters\": {},\n"
         "  \"effective_diffusivity_d\": {:.4f},\n"
+        "  \"bond_albedo\": {:.5f},\n"
+        "  \"cloud_frac_mean\": {:.5f},\n"
+        "  \"olr_mean_w_m2\": {:.3f},\n"
         "  \"ice_frac_mean\": {:.5f},\n"
         "  \"t_mean_c\": {:.3f},\n"
         "  \"t_min_c\": {:.3f},\n"
@@ -378,6 +417,9 @@ ClimateError WriteClimateStateM3(const std::filesystem::path& out_dir,
         ms.MaxRelResidual,
         state.Base.PicardIterations,
         state.Base.EffectiveDiffusivityD,
+        state.Base.BondAlbedo,
+        cloudMean,
+        olrMean,
         iceMean,
         tMean,
         static_cast<double>(*minT),
