@@ -147,199 +147,226 @@ internal static const float k_EwKelvinOffset = 273.15f;
 
 ConstantBuffer<ClimateEnergyWindsUniforms> EwUniforms;
 
-// Static planet geometry (uploaded once per planet).
-StructuredBuffer<float4> EwCellDirSinLatIn;    // (dirX, dirY, dirZ, sinLat)
-StructuredBuffer<float4> EwCellBasisEastIn;     // (eastX, eastY, eastZ, cosLat)
-StructuredBuffer<float4> EwCellBasisNorthIn;    // (northX, northY, northZ, elevKm)
-StructuredBuffer<uint> EwCellRingIdxIn;
-StructuredBuffer<uint> EwCellMaskFlagsIn;       // bit 0: ConnectedOcean, bit 1: FloodedLake
-StructuredBuffer<float2> EwSurfacePropsIn;      // (clearSkyLandAlbedo, canopySnowMask)
-StructuredBuffer<uint4> EwEdgeNbrIn;
-StructuredBuffer<float4> EwEdgeLenMIn;
-StructuredBuffer<float4> EwEdgeDistMIn;
-StructuredBuffer<float4> EwEdgeGeomIn;
-StructuredBuffer<float4> EwEdgeNormXIn;
-StructuredBuffer<float4> EwEdgeNormYIn;
-StructuredBuffer<float4> EwEdgeNormZIn;
-StructuredBuffer<uint4> EwLapNbr03In;
-StructuredBuffer<uint4> EwLapNbr47In;
-StructuredBuffer<float4> EwLapGeom03In;
-StructuredBuffer<float4> EwLapGeom47In;
+struct EnergyWindsBuffers
+{
+    ReadBuffer<float4> CellDirSinLat;
+    ReadBuffer<float4> CellBasisEast;
+    ReadBuffer<float4> CellBasisNorth;
+    ReadBuffer<uint> CellRingIdx;
+    ReadBuffer<uint> CellMaskFlags;
+    ReadBuffer<float2> SurfaceProps;
+    ReadBuffer<uint4> EdgeNbr;
+    ReadBuffer<float4> EdgeLenM;
+    ReadBuffer<float4> EdgeDistM;
+    ReadBuffer<float4> EdgeGeom;
+    ReadBuffer<float4> EdgeNormX;
+    ReadBuffer<float4> EdgeNormY;
+    ReadBuffer<float4> EdgeNormZ;
+    ReadBuffer<uint4> LapNbr03;
+    ReadBuffer<uint4> LapNbr47;
+    ReadBuffer<float4> LapGeom03;
+    ReadBuffer<float4> LapGeom47;
 
-// Precomputed ring & longitude bin lookup tables (uploaded once per planet).
-StructuredBuffer<float> EwRingW0In;             // [ring * 12 + m]
-StructuredBuffer<float> EwRingW1ReIn;           // [ring * 12 + m]
-StructuredBuffer<float> EwRingW1ImIn;           // [ring * 12 + m]
-StructuredBuffer<float> EwRingW2ReIn;           // [ring * 12 + m]
-StructuredBuffer<float> EwRingW2ImIn;           // [ring * 12 + m]
-StructuredBuffer<float> EwTidalQIn;             // [cell]
-StructuredBuffer<uint> EwRingStartIn;           // [ring + 1]
-StructuredBuffer<uint> EwRingCellsIn;           // [cell]
-StructuredBuffer<float> EwRingSinLatIn;         // [ring]
-StructuredBuffer<uint> EwLonBinStartIn;         // [73]
-StructuredBuffer<uint> EwLonBinCellsIn;         // [cell]
-StructuredBuffer<float2> EwCellLonFracLatIn;    // (binFrac, latDeg)
+    [ls_resource_tags("Access:WriteOnly SameAs:EnergyWinds.PartialF4")]
+    ReadWriteBuffer<float4> PartialF4Out;
+    [ls_resource_tags("SameAs:EnergyWinds.PartialF4")]
+    ReadBuffer<float4> PartialF4In;
+};
 
-// Energy and winds intermediate & Picard state buffers.
-[ls_resource_tags("SameAs:EwAlbedoMonthly")]
-StructuredBuffer<float> EwAlbedoMonthlyIn;
-[ls_resource_tags("SameAs:EwAlbedoMonthly")]
-RWStructuredBuffer<float> EwAlbedoMonthlyRW;
+struct ThermalBuffers
+{
+    ReadBuffer<float> RingW0;
+    ReadBuffer<float> RingW1Re;
+    ReadBuffer<float> RingW1Im;
+    ReadBuffer<float> RingW2Re;
+    ReadBuffer<float> RingW2Im;
+    ReadBuffer<float> TidalQ;
 
-[ls_resource_tags("SameAs:EwF0")]
-StructuredBuffer<float> EwF0In;
-[ls_resource_tags("Access:WriteOnly SameAs:EwF0")]
-RWStructuredBuffer<float> EwF0Out;
-[ls_resource_tags("SameAs:EwF1")]
-StructuredBuffer<float2> EwF1In;
-[ls_resource_tags("Access:WriteOnly SameAs:EwF1")]
-RWStructuredBuffer<float2> EwF1Out;
-[ls_resource_tags("SameAs:EwF2")]
-StructuredBuffer<float2> EwF2In;
-[ls_resource_tags("Access:WriteOnly SameAs:EwF2")]
-RWStructuredBuffer<float2> EwF2Out;
+    [ls_resource_tags("SameAs:Thermal.AlbedoMonthly")]
+    ReadBuffer<float> AlbedoMonthlyIn;
+    [ls_resource_tags("SameAs:Thermal.AlbedoMonthly")]
+    ReadWriteBuffer<float> AlbedoMonthlyRW;
 
-[ls_resource_tags("SameAs:EwT0")]
-StructuredBuffer<float> EwT0In;
-[ls_resource_tags("Access:WriteOnly SameAs:EwT0")]
-RWStructuredBuffer<float> EwT0Out;
-[ls_resource_tags("SameAs:EwT1")]
-StructuredBuffer<float2> EwT1In;
-[ls_resource_tags("Access:WriteOnly SameAs:EwT1")]
-RWStructuredBuffer<float2> EwT1Out;
-[ls_resource_tags("SameAs:EwT2")]
-StructuredBuffer<float2> EwT2In;
-[ls_resource_tags("Access:WriteOnly SameAs:EwT2")]
-RWStructuredBuffer<float2> EwT2Out;
+    [ls_resource_tags("SameAs:Thermal.F0")]
+    ReadBuffer<float> F0In;
+    [ls_resource_tags("Access:WriteOnly SameAs:Thermal.F0")]
+    ReadWriteBuffer<float> F0Out;
+    [ls_resource_tags("SameAs:Thermal.F1")]
+    ReadBuffer<float2> F1In;
+    [ls_resource_tags("Access:WriteOnly SameAs:Thermal.F1")]
+    ReadWriteBuffer<float2> F1Out;
+    [ls_resource_tags("SameAs:Thermal.F2")]
+    ReadBuffer<float2> F2In;
+    [ls_resource_tags("Access:WriteOnly SameAs:Thermal.F2")]
+    ReadWriteBuffer<float2> F2Out;
 
-[ls_resource_tags("SameAs:EwCellD")]
-StructuredBuffer<float> EwCellDIn;
-[ls_resource_tags("Access:WriteOnly SameAs:EwCellD")]
-RWStructuredBuffer<float> EwCellDOut;
-[ls_resource_tags("SameAs:EwHeatCap")]
-StructuredBuffer<float> EwHeatCapIn;
-[ls_resource_tags("Access:WriteOnly SameAs:EwHeatCap")]
-RWStructuredBuffer<float> EwHeatCapOut;
-[ls_resource_tags("SameAs:EwBeff")]
-StructuredBuffer<float> EwBeffIn;
-[ls_resource_tags("Access:WriteOnly SameAs:EwBeff")]
-RWStructuredBuffer<float> EwBeffOut;
-[ls_resource_tags("SameAs:EwPrevT0")]
-StructuredBuffer<float> EwPrevT0In;
-[ls_resource_tags("Access:WriteOnly SameAs:EwPrevT0")]
-RWStructuredBuffer<float> EwPrevT0Out;
-[ls_resource_tags("SameAs:EwCloudFracMean")]
-StructuredBuffer<float> EwCloudFracMeanIn;
-[ls_resource_tags("SameAs:EwCloudFracMean")]
-RWStructuredBuffer<float> EwCloudFracMeanRW;
-[ls_resource_tags("SameAs:EwOlrMean")]
-StructuredBuffer<float> EwOlrMeanIn;
-[ls_resource_tags("SameAs:EwOlrMean")]
-RWStructuredBuffer<float> EwOlrMeanRW;
+    [ls_resource_tags("SameAs:Thermal.T0")]
+    ReadBuffer<float> T0In;
+    [ls_resource_tags("Access:WriteOnly SameAs:Thermal.T0")]
+    ReadWriteBuffer<float> T0Out;
+    [ls_resource_tags("SameAs:Thermal.T1")]
+    ReadBuffer<float2> T1In;
+    [ls_resource_tags("Access:WriteOnly SameAs:Thermal.T1")]
+    ReadWriteBuffer<float2> T1Out;
+    [ls_resource_tags("SameAs:Thermal.T2")]
+    ReadBuffer<float2> T2In;
+    [ls_resource_tags("Access:WriteOnly SameAs:Thermal.T2")]
+    ReadWriteBuffer<float2> T2Out;
 
-[ls_resource_tags("SameAs:EwWindStress")]
-StructuredBuffer<float2> EwWindStressIn;
-[ls_resource_tags("Access:WriteOnly SameAs:EwWindStress")]
-RWStructuredBuffer<float2> EwWindStressOut;
-[ls_resource_tags("SameAs:EwEkman")]
-StructuredBuffer<float2> EwEkmanIn;
-[ls_resource_tags("Access:WriteOnly SameAs:EwEkman")]
-RWStructuredBuffer<float2> EwEkmanOut;
-[ls_resource_tags("SameAs:EwOceanFlux")]
-StructuredBuffer<float2> EwOceanFluxIn;
-[ls_resource_tags("SameAs:EwOceanFlux")]
-RWStructuredBuffer<float2> EwOceanFluxRW;
-[ls_resource_tags("SameAs:EwOceanDeepTNext")]
-StructuredBuffer<float> EwOceanDeepTNextIn;
-[ls_resource_tags("Access:WriteOnly SameAs:EwOceanDeepTNext")]
-RWStructuredBuffer<float> EwOceanDeepTNextOut;
-[ls_resource_tags("SameAs:EwOceanStats")]
-StructuredBuffer<float4> EwOceanStatsIn;
-[ls_resource_tags("SameAs:EwOceanStats")]
-RWStructuredBuffer<float4> EwOceanStatsRW;
-[ls_resource_tags("SameAs:EwUpwellingMS")]
-StructuredBuffer<float> EwUpwellingMSIn;
-[ls_resource_tags("Access:WriteOnly SameAs:EwUpwellingMS")]
-RWStructuredBuffer<float> EwUpwellingMSOut;
-[ls_resource_tags("Access:WriteOnly SameAs:EwPartialF4")]
-RWStructuredBuffer<float4> EwPartialF4Out;
-[ls_resource_tags("SameAs:EwPartialF4")]
-StructuredBuffer<float4> EwPartialF4In;
+    [ls_resource_tags("SameAs:Thermal.CellD")]
+    ReadBuffer<float> CellDIn;
+    [ls_resource_tags("Access:WriteOnly SameAs:Thermal.CellD")]
+    ReadWriteBuffer<float> CellDOut;
+    [ls_resource_tags("SameAs:Thermal.HeatCap")]
+    ReadBuffer<float> HeatCapIn;
+    [ls_resource_tags("Access:WriteOnly SameAs:Thermal.HeatCap")]
+    ReadWriteBuffer<float> HeatCapOut;
+    [ls_resource_tags("SameAs:Thermal.Beff")]
+    ReadBuffer<float> BeffIn;
+    [ls_resource_tags("Access:WriteOnly SameAs:Thermal.Beff")]
+    ReadWriteBuffer<float> BeffOut;
+    [ls_resource_tags("SameAs:Thermal.PrevT0")]
+    ReadBuffer<float> PrevT0In;
+    [ls_resource_tags("Access:WriteOnly SameAs:Thermal.PrevT0")]
+    ReadWriteBuffer<float> PrevT0Out;
+    [ls_resource_tags("SameAs:Thermal.CloudFracMean")]
+    ReadBuffer<float> CloudFracMeanIn;
+    [ls_resource_tags("SameAs:Thermal.CloudFracMean")]
+    ReadWriteBuffer<float> CloudFracMeanRW;
+    [ls_resource_tags("SameAs:Thermal.OlrMeanWM2")]
+    ReadBuffer<float> OlrMeanIn;
+    [ls_resource_tags("SameAs:Thermal.OlrMeanWM2")]
+    ReadWriteBuffer<float> OlrMeanRW;
 
-[ls_resource_tags("SameAs:EwTempSlMonthly")]
-StructuredBuffer<float> EwTempSlMonthlyIn;
-[ls_resource_tags("Access:WriteOnly SameAs:EwTempSlMonthly")]
-RWStructuredBuffer<float> EwTempSlMonthlyOut;
-[ls_resource_tags("SameAs:EwAnnualWind")]
-RWStructuredBuffer<float2> EwAnnualWindRW;
-[ls_resource_tags("SameAs:EwAnnualWind")]
-StructuredBuffer<float2> EwAnnualWindIn;
-[ls_resource_tags("SameAs:EwRingMeanT")]
-StructuredBuffer<float> EwRingMeanTIn;
-[ls_resource_tags("Access:WriteOnly SameAs:EwRingMeanT")]
-RWStructuredBuffer<float> EwRingMeanTOut;
-[ls_resource_tags("SameAs:EwRawItcz")]
-StructuredBuffer<float> EwRawItczIn;
-[ls_resource_tags("Access:WriteOnly SameAs:EwRawItcz")]
-RWStructuredBuffer<float> EwRawItczOut;
-[ls_resource_tags("SameAs:EwSmoothItcz")]
-StructuredBuffer<float> EwSmoothItczIn;
-[ls_resource_tags("Access:WriteOnly SameAs:EwSmoothItcz")]
-RWStructuredBuffer<float> EwSmoothItczOut;
-[ls_resource_tags("SameAs:EwRingZonalTauV")]
-StructuredBuffer<float2> EwRingZonalTauVIn;
-[ls_resource_tags("Access:WriteOnly SameAs:EwRingZonalTauV")]
-RWStructuredBuffer<float2> EwRingZonalTauVOut;
-[ls_resource_tags("SameAs:EwRingRawTauMean")]
-StructuredBuffer<float> EwRingRawTauMeanIn;
-[ls_resource_tags("Access:WriteOnly SameAs:EwRingRawTauMean")]
-RWStructuredBuffer<float> EwRingRawTauMeanOut;
-[ls_resource_tags("SameAs:EwAnnualZonalWind")]
-StructuredBuffer<float4> EwAnnualZonalWindIn;   // (ringMeanE, ringMeanN, oceanEqMeanE, oceanEqMeanN)
-[ls_resource_tags("Access:WriteOnly SameAs:EwAnnualZonalWind")]
-RWStructuredBuffer<float4> EwAnnualZonalWindOut;
-[ls_resource_tags("SameAs:EwRawStress")]
-StructuredBuffer<float2> EwRawStressIn;
-[ls_resource_tags("Access:WriteOnly SameAs:EwRawStress")]
-RWStructuredBuffer<float2> EwRawStressOut;
-[ls_resource_tags("SameAs:EwAnnualSurfaceTau")]
-RWStructuredBuffer<float2> EwAnnualSurfaceTauRW;
-[ls_resource_tags("SameAs:EwWindScalars")]
-StructuredBuffer<float4> EwWindScalarsIn;       // (hadleyEffDeg, globalMeanT, meanIceFrac, maxTempC/torqueDelta)
-[ls_resource_tags("SameAs:EwWindScalars")]
-RWStructuredBuffer<float4> EwWindScalarsRW;
-[ls_resource_tags("Access:WriteOnly SameAs:EwItczMonthly")]
-RWStructuredBuffer<float> EwItczMonthlyOut;     // [month * CellCount + cell]
+    [ls_resource_tags("SameAs:Thermal.TempSlMonthly")]
+    ReadBuffer<float> TempSlMonthlyIn;
+    [ls_resource_tags("Access:WriteOnly SameAs:Thermal.TempSlMonthly")]
+    ReadWriteBuffer<float> TempSlMonthlyOut;
 
-// Shared Thermal/Winds/Ocean -> Moisture GPU Buffer Contract (month-major m * N + i).
-[ls_resource_tags("SameAs:MonthlyTempC")]
-StructuredBuffer<float> MonthlyTempCIn;
-[ls_resource_tags("Access:WriteOnly SameAs:MonthlyTempC")]
-RWStructuredBuffer<float> MonthlyTempCOut;
-[ls_resource_tags("Access:WriteOnly SameAs:MonthlyWindEast")]
-RWStructuredBuffer<float> MonthlyWindEastOut;
-[ls_resource_tags("Access:WriteOnly SameAs:MonthlyWindNorth")]
-RWStructuredBuffer<float> MonthlyWindNorthOut;
-[ls_resource_tags("Access:WriteOnly SameAs:MonthlySeaIce")]
-RWStructuredBuffer<float> MonthlySeaIceOut;
-[ls_resource_tags("SameAs:SeaIceFrac")]
-StructuredBuffer<float> SeaIceFracIn;
-[ls_resource_tags("Access:WriteOnly SameAs:SeaIceFrac")]
-RWStructuredBuffer<float> SeaIceFracOut;
-[ls_resource_tags("Access:WriteOnly SameAs:UpwellingMDay")]
-RWStructuredBuffer<float> UpwellingMDayOut;
-[ls_resource_tags("SameAs:EwOceanDeepT")]
-StructuredBuffer<float> EwOceanDeepTIn;
-[ls_resource_tags("SameAs:EwOceanDeepT")]
-RWStructuredBuffer<float> EwOceanDeepTRW;
-[ls_resource_tags("SameAs:EwOceanHeatFlux")]
-StructuredBuffer<float> EwOceanHeatFluxIn;
-[ls_resource_tags("SameAs:EwOceanHeatFlux")]
-RWStructuredBuffer<float> EwOceanHeatFluxRW;
-[ls_resource_tags("Access:WriteOnly SameAs:TempMeanC")]
-RWStructuredBuffer<float> TempMeanCOut;
-[ls_resource_tags("Access:WriteOnly SameAs:TempAmpC")]
-RWStructuredBuffer<float> TempAmpCOut;
+    [ls_resource_tags("SameAs:Thermal.MonthlyTempC")]
+    ReadBuffer<float> MonthlyTempCIn;
+    [ls_resource_tags("Access:WriteOnly SameAs:Thermal.MonthlyTempC")]
+    ReadWriteBuffer<float> MonthlyTempCOut;
+    [ls_resource_tags("Access:WriteOnly SameAs:Thermal.MonthlySeaIce")]
+    ReadWriteBuffer<float> MonthlySeaIceOut;
+    [ls_resource_tags("SameAs:Thermal.SeaIceFrac")]
+    ReadBuffer<float> SeaIceFracIn;
+    [ls_resource_tags("Access:WriteOnly SameAs:Thermal.SeaIceFrac")]
+    ReadWriteBuffer<float> SeaIceFracOut;
+    [ls_resource_tags("Access:WriteOnly SameAs:Thermal.TempMeanC")]
+    ReadWriteBuffer<float> TempMeanCOut;
+    [ls_resource_tags("Access:WriteOnly SameAs:Thermal.TempAmpC")]
+    ReadWriteBuffer<float> TempAmpCOut;
+};
+
+struct OceanBuffers
+{
+    [ls_resource_tags("SameAs:Ocean.WindStress")]
+    ReadBuffer<float2> WindStressIn;
+    [ls_resource_tags("Access:WriteOnly SameAs:Ocean.WindStress")]
+    ReadWriteBuffer<float2> WindStressOut;
+    [ls_resource_tags("SameAs:Ocean.Ekman")]
+    ReadBuffer<float2> EkmanIn;
+    [ls_resource_tags("Access:WriteOnly SameAs:Ocean.Ekman")]
+    ReadWriteBuffer<float2> EkmanOut;
+    [ls_resource_tags("SameAs:Ocean.MassFlux")]
+    ReadBuffer<float2> MassFluxIn;
+    [ls_resource_tags("SameAs:Ocean.MassFlux")]
+    ReadWriteBuffer<float2> MassFluxRW;
+    [ls_resource_tags("SameAs:Ocean.DeepTempC")]
+    ReadBuffer<float> DeepTempCIn;
+    [ls_resource_tags("SameAs:Ocean.DeepTempC")]
+    ReadWriteBuffer<float> DeepTempCRW;
+    [ls_resource_tags("SameAs:Ocean.DeepTempNext")]
+    ReadBuffer<float> DeepTempNextIn;
+    [ls_resource_tags("Access:WriteOnly SameAs:Ocean.DeepTempNext")]
+    ReadWriteBuffer<float> DeepTempNextOut;
+    [ls_resource_tags("SameAs:Ocean.HeatFluxWM2")]
+    ReadBuffer<float> HeatFluxWM2In;
+    [ls_resource_tags("SameAs:Ocean.HeatFluxWM2")]
+    ReadWriteBuffer<float> HeatFluxWM2RW;
+    [ls_resource_tags("SameAs:Ocean.Stats")]
+    ReadBuffer<float4> StatsIn;
+    [ls_resource_tags("SameAs:Ocean.Stats")]
+    ReadWriteBuffer<float4> StatsRW;
+    [ls_resource_tags("SameAs:Ocean.UpwellingMS")]
+    ReadBuffer<float> UpwellingMSIn;
+    [ls_resource_tags("Access:WriteOnly SameAs:Ocean.UpwellingMS")]
+    ReadWriteBuffer<float> UpwellingMSOut;
+    [ls_resource_tags("Access:WriteOnly SameAs:Ocean.UpwellingMDay")]
+    ReadWriteBuffer<float> UpwellingMDayOut;
+};
+
+struct WindsBuffers
+{
+    ReadBuffer<uint> RingStart;
+    ReadBuffer<uint> RingCells;
+    ReadBuffer<float> RingSinLat;
+    ReadBuffer<uint> LonBinStart;
+    ReadBuffer<uint> LonBinCells;
+    ReadBuffer<float2> CellLonFracLat;
+
+    [ls_resource_tags("SameAs:Winds.AnnualWind")]
+    ReadWriteBuffer<float2> AnnualWindRW;
+    [ls_resource_tags("SameAs:Winds.AnnualWind")]
+    ReadBuffer<float2> AnnualWindIn;
+    [ls_resource_tags("SameAs:Winds.RingMeanT")]
+    ReadBuffer<float> RingMeanTIn;
+    [ls_resource_tags("Access:WriteOnly SameAs:Winds.RingMeanT")]
+    ReadWriteBuffer<float> RingMeanTOut;
+    [ls_resource_tags("SameAs:Winds.RawItcz")]
+    ReadBuffer<float> RawItczIn;
+    [ls_resource_tags("Access:WriteOnly SameAs:Winds.RawItcz")]
+    ReadWriteBuffer<float> RawItczOut;
+    [ls_resource_tags("SameAs:Winds.SmoothItcz")]
+    ReadBuffer<float> SmoothItczIn;
+    [ls_resource_tags("Access:WriteOnly SameAs:Winds.SmoothItcz")]
+    ReadWriteBuffer<float> SmoothItczOut;
+    [ls_resource_tags("SameAs:Winds.RingZonalTauV")]
+    ReadBuffer<float2> RingZonalTauVIn;
+    [ls_resource_tags("Access:WriteOnly SameAs:Winds.RingZonalTauV")]
+    ReadWriteBuffer<float2> RingZonalTauVOut;
+    [ls_resource_tags("SameAs:Winds.RingRawTauMean")]
+    ReadBuffer<float> RingRawTauMeanIn;
+    [ls_resource_tags("Access:WriteOnly SameAs:Winds.RingRawTauMean")]
+    ReadWriteBuffer<float> RingRawTauMeanOut;
+    [ls_resource_tags("SameAs:Winds.AnnualZonalWind")]
+    ReadBuffer<float4> AnnualZonalWindIn;
+    [ls_resource_tags("Access:WriteOnly SameAs:Winds.AnnualZonalWind")]
+    ReadWriteBuffer<float4> AnnualZonalWindOut;
+    [ls_resource_tags("SameAs:Winds.RawStress")]
+    ReadBuffer<float2> RawStressIn;
+    [ls_resource_tags("Access:WriteOnly SameAs:Winds.RawStress")]
+    ReadWriteBuffer<float2> RawStressOut;
+    [ls_resource_tags("SameAs:Winds.AnnualSurfaceTau")]
+    ReadWriteBuffer<float2> AnnualSurfaceTauRW;
+    [ls_resource_tags("SameAs:Winds.Scalars")]
+    ReadBuffer<float4> ScalarsIn;
+    [ls_resource_tags("SameAs:Winds.Scalars")]
+    ReadWriteBuffer<float4> ScalarsRW;
+    [ls_resource_tags("Access:WriteOnly SameAs:Winds.ItczMonthly")]
+    ReadWriteBuffer<float> ItczMonthlyOut;
+    [ls_resource_tags("SameAs:Winds.MonthlyWindEast")]
+    ReadBuffer<float> MonthlyWindEastIn;
+    [ls_resource_tags("Access:WriteOnly SameAs:Winds.MonthlyWindEast")]
+    ReadWriteBuffer<float> MonthlyWindEastOut;
+    [ls_resource_tags("SameAs:Winds.MonthlyWindNorth")]
+    ReadBuffer<float> MonthlyWindNorthIn;
+    [ls_resource_tags("Access:WriteOnly SameAs:Winds.MonthlyWindNorth")]
+    ReadWriteBuffer<float> MonthlyWindNorthOut;
+};
+
+[ls_resource_tags("energy_winds")]
+BindingGroup<EnergyWindsBuffers> EnergyWinds;
+
+[ls_resource_tags("thermal")]
+BindingGroup<ThermalBuffers> Thermal;
+
+[ls_resource_tags("ocean")]
+BindingGroup<OceanBuffers> Ocean;
+
+[ls_resource_tags("winds")]
+BindingGroup<WindsBuffers> Winds;
 
 internal float2 EwWorkgroupSumFloat2(float2 value, uint gtid)
 {
@@ -373,7 +400,7 @@ internal bool EwIsFloodedLake(uint flags)
 
 internal bool EwIsIceFreeOcean(uint cell)
 {
-    return EwIsConnectedOcean(EwCellMaskFlagsIn[cell]) && SeaIceFracIn[cell] < 0.5f;
+    return EwIsConnectedOcean(EnergyWinds.CellMaskFlags[cell]) && Thermal.SeaIceFracIn[cell] < 0.5f;
 }
 
 internal float EwSaturationVaporPressurePa(float temp_c)
@@ -395,9 +422,9 @@ internal float EwDqStarDT(float temp_k, float pressure_pa, float molar_ratio)
 
 internal float3 EwComputeEdgeOutwardUnit(uint cell, uint neighbor)
 {
-    const float3 chord = EwCellDirSinLatIn[neighbor].xyz - EwCellDirSinLatIn[cell].xyz;
-    const float east = dot(chord, EwCellBasisEastIn[cell].xyz);
-    const float north = dot(chord, EwCellBasisNorthIn[cell].xyz);
+    const float3 chord = EnergyWinds.CellDirSinLat[neighbor].xyz - EnergyWinds.CellDirSinLat[cell].xyz;
+    const float east = dot(chord, EnergyWinds.CellBasisEast[cell].xyz);
+    const float north = dot(chord, EnergyWinds.CellBasisNorth[cell].xyz);
     const float len = sqrt(east * east + north * north);
 
     if (len <= 1e-12f)
@@ -414,16 +441,16 @@ internal float EwInterpolateItczDeg(float bin_frac)
     const float frac = bin_frac - binFloor;
     const int b0 = ((int(binFloor) % int(k_EwLonBins)) + int(k_EwLonBins)) % int(k_EwLonBins);
     const int b1 = (b0 + 1) % int(k_EwLonBins);
-    const float itcz0 = EwSmoothItczIn[uint(b0)];
-    const float itcz1 = EwSmoothItczIn[uint(b1)];
+    const float itcz0 = Winds.SmoothItczIn[uint(b0)];
+    const float itcz1 = Winds.SmoothItczIn[uint(b1)];
     return itcz0 + frac * (itcz1 - itcz0);
 }
 
-internal float2 EwTangentDivergence(uint cell, StructuredBuffer<float2> vec_in, bool zero_flux_coast)
+internal float2 EwTangentDivergence(uint cell, ReadBuffer<float2> vec_in, bool zero_flux_coast)
 {
     const float2 v0 = vec_in[cell];
-    const uint4 nbrs = EwEdgeNbrIn[cell];
-    const float4 lens = EwEdgeLenMIn[cell];
+    const uint4 nbrs = EnergyWinds.EdgeNbr[cell];
+    const float4 lens = EnergyWinds.EdgeLenM[cell];
     float fluxSum = 0.0f;
 
     [unroll]
@@ -431,7 +458,7 @@ internal float2 EwTangentDivergence(uint cell, StructuredBuffer<float2> vec_in, 
     {
         const uint nb = nbrs[e];
 
-        if (zero_flux_coast && !EwIsConnectedOcean(EwCellMaskFlagsIn[nb]))
+        if (zero_flux_coast && !EwIsConnectedOcean(EnergyWinds.CellMaskFlags[nb]))
         {
             continue;
         }
@@ -460,7 +487,7 @@ void EwInitStateCS(uint3 tid : SV_DispatchThreadID)
     }
 
     const uint n = EwUniforms.CellCount;
-    const bool isOcean = EwIsConnectedOcean(EwCellMaskFlagsIn[i]);
+    const bool isOcean = EwIsConnectedOcean(EnergyWinds.CellMaskFlags[i]);
     const bool iceCold = (EwUniforms.Flags & k_EwFlagIceStartCold) != 0u;
     const bool lockedToStar = (EwUniforms.Flags & k_EwFlagTidalLock) != 0u;
     const float cloudAlb = lockedToStar
@@ -479,7 +506,7 @@ void EwInitStateCS(uint3 tid : SV_DispatchThreadID)
     }
     else
     {
-        const float landAlb = clamp(EwSurfacePropsIn[i].x, 0.05f, 0.85f);
+        const float landAlb = clamp(EnergyWinds.SurfaceProps[i].x, 0.05f, 0.85f);
         const float clearAlb = isOcean ? EwUniforms.ClearSkyOceanAlbedo : landAlb;
         initCloud = isOcean ? 0.55f : 0.40f;
         const float effCloudAlb = isOcean ? cloudAlbOcean : cloudAlb;
@@ -490,15 +517,15 @@ void EwInitStateCS(uint3 tid : SV_DispatchThreadID)
     [unroll]
     for (uint m = 0u; m < k_EwMonths; ++m)
     {
-        EwAlbedoMonthlyRW[m * n + i] = initAlbedo;
+        Thermal.AlbedoMonthlyRW[m * n + i] = initAlbedo;
     }
 
-    SeaIceFracOut[i] = iceCold ? 1.0f : 0.0f;
-    EwCloudFracMeanRW[i] = initCloud;
-    EwT0Out[i] = 15.0f;
-    EwOceanDeepTRW[i] = EwUniforms.SeaIceFreezeC;
-    EwT1Out[i] = float2(0.0f, 0.0f);
-    EwT2Out[i] = float2(0.0f, 0.0f);
+    Thermal.SeaIceFracOut[i] = iceCold ? 1.0f : 0.0f;
+    Thermal.CloudFracMeanRW[i] = initCloud;
+    Thermal.T0Out[i] = 15.0f;
+    Ocean.DeepTempCRW[i] = EwUniforms.SeaIceFreezeC;
+    Thermal.T1Out[i] = float2(0.0f, 0.0f);
+    Thermal.T2Out[i] = float2(0.0f, 0.0f);
 }
 
 // =============================================================================
@@ -523,18 +550,18 @@ void InsolationProjectCS(uint3 tid : SV_DispatchThreadID)
 
         for (uint m = 0u; m < k_EwMonths; ++m)
         {
-            meanAlbedo += EwAlbedoMonthlyIn[m * n + i];
+            meanAlbedo += Thermal.AlbedoMonthlyIn[m * n + i];
         }
 
         meanAlbedo /= 12.0f;
         const float coalbedo = clamp(1.0f - meanAlbedo, 0.0f, 1.0f);
-        EwF0Out[i] = EwTidalQIn[i] * coalbedo;
-        EwF1Out[i] = float2(0.0f, 0.0f);
-        EwF2Out[i] = float2(0.0f, 0.0f);
+        Thermal.F0Out[i] = Thermal.TidalQ[i] * coalbedo;
+        Thermal.F1Out[i] = float2(0.0f, 0.0f);
+        Thermal.F2Out[i] = float2(0.0f, 0.0f);
         return;
     }
 
-    const uint rBase = EwCellRingIdxIn[i] * k_EwMonths;
+    const uint rBase = EnergyWinds.CellRingIdx[i] * k_EwMonths;
     float f0 = 0.0f;
     float f1Re = 0.0f;
     float f1Im = 0.0f;
@@ -544,18 +571,18 @@ void InsolationProjectCS(uint3 tid : SV_DispatchThreadID)
     [unroll]
     for (uint m = 0u; m < k_EwMonths; ++m)
     {
-        const float coalbedo = 1.0f - clamp(EwAlbedoMonthlyIn[m * n + i], 0.0f, 1.0f);
+        const float coalbedo = 1.0f - clamp(Thermal.AlbedoMonthlyIn[m * n + i], 0.0f, 1.0f);
         const uint rm = rBase + m;
-        f0 += EwRingW0In[rm] * coalbedo;
-        f1Re += EwRingW1ReIn[rm] * coalbedo;
-        f1Im += EwRingW1ImIn[rm] * coalbedo;
-        f2Re += EwRingW2ReIn[rm] * coalbedo;
-        f2Im += EwRingW2ImIn[rm] * coalbedo;
+        f0 += Thermal.RingW0[rm] * coalbedo;
+        f1Re += Thermal.RingW1Re[rm] * coalbedo;
+        f1Im += Thermal.RingW1Im[rm] * coalbedo;
+        f2Re += Thermal.RingW2Re[rm] * coalbedo;
+        f2Im += Thermal.RingW2Im[rm] * coalbedo;
     }
 
-    EwF0Out[i] = f0;
-    EwF1Out[i] = float2(f1Re, f1Im);
-    EwF2Out[i] = float2(f2Re, f2Im);
+    Thermal.F0Out[i] = f0;
+    Thermal.F1Out[i] = float2(f1Re, f1Im);
+    Thermal.F2Out[i] = float2(f2Re, f2Im);
 }
 
 // =============================================================================
@@ -593,22 +620,22 @@ void OceanWindStressEkmanCS(uint3 tid : SV_DispatchThreadID)
         return;
     }
 
-    if (!EwIsConnectedOcean(EwCellMaskFlagsIn[i]))
+    if (!EwIsConnectedOcean(EnergyWinds.CellMaskFlags[i]))
     {
-        EwWindStressOut[i] = float2(0.0f, 0.0f);
-        EwEkmanOut[i] = float2(0.0f, 0.0f);
+        Ocean.WindStressOut[i] = float2(0.0f, 0.0f);
+        Ocean.EkmanOut[i] = float2(0.0f, 0.0f);
         return;
     }
 
-    const float2 w = EwAnnualWindIn[i];
+    const float2 w = Winds.AnnualWindIn[i];
     const float speed = sqrt(w.x * w.x + w.y * w.y);
     const float2 tau = (EwUniforms.RhoAirKgM3 * k_EwDragCoeff * speed) * w;
-    EwWindStressOut[i] = tau;
+    Ocean.WindStressOut[i] = tau;
 
-    const float f = 2.0f * EwUniforms.RotationRateRadS * EwCellDirSinLatIn[i].w;
+    const float f = 2.0f * EwUniforms.RotationRateRadS * EnergyWinds.CellDirSinLat[i].w;
     const float epsSq = k_EwEkmanEps * k_EwEkmanEps;
     const float denom = epsSq + f * f;
-    EwEkmanOut[i] = float2((k_EwEkmanEps * tau.x + f * tau.y) / denom,
+    Ocean.EkmanOut[i] = float2((k_EwEkmanEps * tau.x + f * tau.y) / denom,
                            (k_EwEkmanEps * tau.y - f * tau.x) / denom);
 }
 
@@ -623,21 +650,21 @@ void OceanSverdrupBlendCS(uint3 tid : SV_DispatchThreadID)
         return;
     }
 
-    if (!EwIsConnectedOcean(EwCellMaskFlagsIn[i]))
+    if (!EwIsConnectedOcean(EnergyWinds.CellMaskFlags[i]))
     {
-        EwOceanFluxRW[i] = float2(0.0f, 0.0f);
+        Ocean.MassFluxRW[i] = float2(0.0f, 0.0f);
         return;
     }
 
-    const float2 tau0 = EwWindStressIn[i];
-    const float3 east0 = EwCellBasisEastIn[i].xyz;
-    const float3 north0 = EwCellBasisNorthIn[i].xyz;
+    const float2 tau0 = Ocean.WindStressIn[i];
+    const float3 east0 = EnergyWinds.CellBasisEast[i].xyz;
+    const float3 north0 = EnergyWinds.CellBasisNorth[i].xyz;
     const float3 c0 = tau0.y * east0 - tau0.x * north0;
-    const uint4 nbrs = EwEdgeNbrIn[i];
-    const float4 lens = EwEdgeLenMIn[i];
-    const float4 nx4 = EwEdgeNormXIn[i];
-    const float4 ny4 = EwEdgeNormYIn[i];
-    const float4 nz4 = EwEdgeNormZIn[i];
+    const uint4 nbrs = EnergyWinds.EdgeNbr[i];
+    const float4 lens = EnergyWinds.EdgeLenM[i];
+    const float4 nx4 = EnergyWinds.EdgeNormX[i];
+    const float4 ny4 = EnergyWinds.EdgeNormY[i];
+    const float4 nz4 = EnergyWinds.EdgeNormZ[i];
     float fluxSum = 0.0f;
 
     [unroll]
@@ -645,13 +672,13 @@ void OceanSverdrupBlendCS(uint3 tid : SV_DispatchThreadID)
     {
         const uint nb = nbrs[e];
 
-        if (!EwIsConnectedOcean(EwCellMaskFlagsIn[nb]))
+        if (!EwIsConnectedOcean(EnergyWinds.CellMaskFlags[nb]))
         {
             continue;
         }
 
-        const float2 tau1 = EwWindStressIn[nb];
-        const float3 c1 = tau1.y * EwCellBasisEastIn[nb].xyz - tau1.x * EwCellBasisNorthIn[nb].xyz;
+        const float2 tau1 = Ocean.WindStressIn[nb];
+        const float3 c1 = tau1.y * EnergyWinds.CellBasisEast[nb].xyz - tau1.x * EnergyWinds.CellBasisNorth[nb].xyz;
         const float3 edgeNorm = float3(nx4[e], ny4[e], nz4[e]);
         fluxSum += dot(0.5f * (c0 + c1), edgeNorm) * lens[e];
     }
@@ -659,15 +686,15 @@ void OceanSverdrupBlendCS(uint3 tid : SV_DispatchThreadID)
     const float curl = fluxSum / max(EwUniforms.CellAreaM2, 1.0f);
     const float twoOmega = 2.0f * EwUniforms.RotationRateRadS;
     const float invRadius = 1.0f / max(EwUniforms.RadiusM, 1.0f);
-    const float f = twoOmega * EwCellDirSinLatIn[i].w;
-    const float beta = (twoOmega * invRadius) * EwCellBasisEastIn[i].w;
+    const float f = twoOmega * EnergyWinds.CellDirSinLat[i].w;
+    const float beta = (twoOmega * invRadius) * EnergyWinds.CellBasisEast[i].w;
     const float betaFloor = 0.25f * k_EwEkmanEps * invRadius;
     const float mSvRaw = (curl * beta) / (beta * beta + betaFloor * betaFloor);
     const float mSv = clamp(mSvRaw, -k_EwMaxSvTransport, k_EwMaxSvTransport);
     const float wSv = exp(-(f * f) / (k_EwEkmanEps * k_EwEkmanEps));
 
-    const float2 mEk = EwEkmanIn[i];
-    EwOceanFluxRW[i] = float2(mEk.x, (1.0f - wSv) * mEk.y + wSv * mSv);
+    const float2 mEk = Ocean.EkmanIn[i];
+    Ocean.MassFluxRW[i] = float2(mEk.x, (1.0f - wSv) * mEk.y + wSv * mSv);
 }
 
 [shader("compute")]
@@ -681,20 +708,20 @@ void OceanAddGmFluxCS(uint3 tid : SV_DispatchThreadID)
         return;
     }
 
-    if (!EwIsConnectedOcean(EwCellMaskFlagsIn[i]))
+    if (!EwIsConnectedOcean(EnergyWinds.CellMaskFlags[i]))
     {
         return;
     }
 
     const bool initMode = (EwUniforms.OceanInitMode > 0.5f);
     const float tFreeze = EwUniforms.SeaIceFreezeC;
-    const float tS0 = max(initMode ? 15.0f : EwT0In[i], tFreeze);
-    const float tD0 = EwOceanDeepTIn[i];
-    const uint4 nbrs = EwEdgeNbrIn[i];
-    const float4 lens = EwEdgeLenMIn[i];
-    const float4 nx4 = EwEdgeNormXIn[i];
-    const float4 ny4 = EwEdgeNormYIn[i];
-    const float4 nz4 = EwEdgeNormZIn[i];
+    const float tS0 = max(initMode ? 15.0f : Thermal.T0In[i], tFreeze);
+    const float tD0 = Ocean.DeepTempCIn[i];
+    const uint4 nbrs = EnergyWinds.EdgeNbr[i];
+    const float4 lens = EnergyWinds.EdgeLenM[i];
+    const float4 nx4 = EnergyWinds.EdgeNormX[i];
+    const float4 ny4 = EnergyWinds.EdgeNormY[i];
+    const float4 nz4 = EnergyWinds.EdgeNormZ[i];
     float3 g3 = float3(0.0f, 0.0f, 0.0f);
 
     [unroll]
@@ -702,12 +729,12 @@ void OceanAddGmFluxCS(uint3 tid : SV_DispatchThreadID)
     {
         const uint nb = nbrs[e];
 
-        if (!EwIsConnectedOcean(EwCellMaskFlagsIn[nb]))
+        if (!EwIsConnectedOcean(EnergyWinds.CellMaskFlags[nb]))
         {
             continue;
         }
 
-        const float tS1 = max(initMode ? 15.0f : EwT0In[nb], tFreeze);
+        const float tS1 = max(initMode ? 15.0f : Thermal.T0In[nb], tFreeze);
         const float w = 0.5f * (tS1 - tS0) * lens[e];
         g3 += w * float3(nx4[e], ny4[e], nz4[e]);
     }
@@ -715,8 +742,8 @@ void OceanAddGmFluxCS(uint3 tid : SV_DispatchThreadID)
     const float invArea = 1.0f / max(EwUniforms.CellAreaM2, 1.0f);
     g3 *= invArea;
 
-    const float dTdx = dot(g3, EwCellBasisEastIn[i].xyz);
-    const float dTdy = dot(g3, EwCellBasisNorthIn[i].xyz);
+    const float dTdx = dot(g3, EnergyWinds.CellBasisEast[i].xyz);
+    const float dTdy = dot(g3, EnergyWinds.CellBasisNorth[i].xyz);
     const float hS = max(EwUniforms.OceanMixedLayerM, 10.0f);
     const float hD = max(EwUniforms.OceanDeepLayerM, 30.0f);
     const float hTherm = 1.5f * (hS + hD);
@@ -726,7 +753,7 @@ void OceanAddGmFluxCS(uint3 tid : SV_DispatchThreadID)
     const float isoCap = k_EwSigmaMax / sqrt(sigMag * sigMag + k_EwSigmaMax * k_EwSigmaMax);
     const float2 mGm = (k_EwRhoOcean * k_EwKappaGm * isoCap) * sig;
 
-    EwOceanFluxRW[i] = EwOceanFluxRW[i] + mGm;
+    Ocean.MassFluxRW[i] = Ocean.MassFluxRW[i] + mGm;
 }
 
 [shader("compute")]
@@ -744,13 +771,13 @@ void OceanStatsAndAbyssCS(uint3 gtid : SV_GroupThreadID)
 
     for (uint i = gtid.x; i < n; i += 256u)
     {
-        if (!EwIsConnectedOcean(EwCellMaskFlagsIn[i]))
+        if (!EwIsConnectedOcean(EnergyWinds.CellMaskFlags[i]))
         {
             continue;
         }
 
-        const float tS = initMode ? 15.0f : EwT0In[i];
-        const float absSin = abs(EwCellDirSinLatIn[i].w);
+        const float tS = initMode ? 15.0f : Thermal.T0In[i];
+        const float absSin = abs(EnergyWinds.CellDirSinLat[i].w);
         localMinT = min(localMinT, tS);
         localOceanCnt += 1.0f;
 
@@ -797,7 +824,7 @@ void OceanStatsAndAbyssCS(uint3 gtid : SV_GroupThreadID)
         }
 
         const float abyssT = (sums0.x > 0.0f) ? clamp(minT, -1.8f, 12.0f) : EwUniforms.SeaIceFreezeC;
-        EwOceanStatsRW[0] = float4(abyssT, sums0.x, mocEffPW, 0.0f);
+        Ocean.StatsRW[0] = float4(abyssT, sums0.x, mocEffPW, 0.0f);
     }
 }
 
@@ -814,18 +841,18 @@ void OceanDeepInitCS(uint3 tid : SV_DispatchThreadID)
 
     const float tFreeze = EwUniforms.SeaIceFreezeC;
 
-    if (!EwIsConnectedOcean(EwCellMaskFlagsIn[i]))
+    if (!EwIsConnectedOcean(EnergyWinds.CellMaskFlags[i]))
     {
-        EwOceanDeepTRW[i] = tFreeze;
+        Ocean.DeepTempCRW[i] = tFreeze;
         return;
     }
 
     const bool initMode = (EwUniforms.OceanInitMode > 0.5f);
-    const float tS = max(initMode ? 15.0f : EwT0In[i], tFreeze);
-    const float abyssT = EwOceanStatsIn[0].x;
+    const float tS = max(initMode ? 15.0f : Thermal.T0In[i], tFreeze);
+    const float abyssT = Ocean.StatsIn[0].x;
     const float tTarget = clamp(0.45f * tS + 0.55f * abyssT, tFreeze, tS);
-    const float tInit = initMode ? tTarget : clamp(EwOceanDeepTRW[i], tFreeze, tS);
-    EwOceanDeepTRW[i] = 0.5f * (tInit + tTarget);
+    const float tInit = initMode ? tTarget : clamp(Ocean.DeepTempCRW[i], tFreeze, tS);
+    Ocean.DeepTempCRW[i] = 0.5f * (tInit + tTarget);
 }
 
 [shader("compute")]
@@ -841,26 +868,26 @@ void OceanSlabFluxDivCS(uint3 tid : SV_DispatchThreadID)
 
     const float tFreeze = EwUniforms.SeaIceFreezeC;
 
-    if (!EwIsConnectedOcean(EwCellMaskFlagsIn[i]))
+    if (!EwIsConnectedOcean(EnergyWinds.CellMaskFlags[i]))
     {
-        EwUpwellingMSOut[i] = 0.0f;
-        UpwellingMDayOut[i] = 0.0f;
-        EwOceanHeatFluxRW[i] = 0.0f;
-        EwOceanDeepTNextOut[i] = tFreeze;
+        Ocean.UpwellingMSOut[i] = 0.0f;
+        Ocean.UpwellingMDayOut[i] = 0.0f;
+        Ocean.HeatFluxWM2RW[i] = 0.0f;
+        Ocean.DeepTempNextOut[i] = tFreeze;
         return;
     }
 
     const bool initMode = (EwUniforms.OceanInitMode > 0.5f);
-    const float tS0 = max(initMode ? 15.0f : EwT0In[i], tFreeze);
-    const float tD0 = EwOceanDeepTIn[i];
-    const float2 mf0 = EwOceanFluxIn[i];
-    const float3 m3_0 = mf0.x * EwCellBasisEastIn[i].xyz + mf0.y * EwCellBasisNorthIn[i].xyz;
-    const uint4 nbrs = EwEdgeNbrIn[i];
-    const float4 lens = EwEdgeLenMIn[i];
-    const float4 geoms = EwEdgeGeomIn[i];
-    const float4 nx4 = EwEdgeNormXIn[i];
-    const float4 ny4 = EwEdgeNormYIn[i];
-    const float4 nz4 = EwEdgeNormZIn[i];
+    const float tS0 = max(initMode ? 15.0f : Thermal.T0In[i], tFreeze);
+    const float tD0 = Ocean.DeepTempCIn[i];
+    const float2 mf0 = Ocean.MassFluxIn[i];
+    const float3 m3_0 = mf0.x * EnergyWinds.CellBasisEast[i].xyz + mf0.y * EnergyWinds.CellBasisNorth[i].xyz;
+    const uint4 nbrs = EnergyWinds.EdgeNbr[i];
+    const float4 lens = EnergyWinds.EdgeLenM[i];
+    const float4 geoms = EnergyWinds.EdgeGeom[i];
+    const float4 nx4 = EnergyWinds.EdgeNormX[i];
+    const float4 ny4 = EnergyWinds.EdgeNormY[i];
+    const float4 nz4 = EnergyWinds.EdgeNormZ[i];
 
     const float hS = max(EwUniforms.OceanMixedLayerM, 10.0f);
     const float hD = max(EwUniforms.OceanDeepLayerM, 30.0f);
@@ -878,19 +905,19 @@ void OceanSlabFluxDivCS(uint3 tid : SV_DispatchThreadID)
     {
         const uint nb = nbrs[e];
 
-        if (!EwIsConnectedOcean(EwCellMaskFlagsIn[nb]))
+        if (!EwIsConnectedOcean(EnergyWinds.CellMaskFlags[nb]))
         {
             continue;
         }
 
-        const float2 mf1 = EwOceanFluxIn[nb];
-        const float3 m3_1 = mf1.x * EwCellBasisEastIn[nb].xyz + mf1.y * EwCellBasisNorthIn[nb].xyz;
+        const float2 mf1 = Ocean.MassFluxIn[nb];
+        const float3 m3_1 = mf1.x * EnergyWinds.CellBasisEast[nb].xyz + mf1.y * EnergyWinds.CellBasisNorth[nb].xyz;
         const float3 edgeNorm = float3(nx4[e], ny4[e], nz4[e]);
         const float mRawFace = dot(0.5f * (m3_0 + m3_1), edgeNorm);
 
         const float edgeGeomArea = geoms[e] * EwUniforms.CellAreaM2;
-        const float tS1 = max(initMode ? 15.0f : EwT0In[nb], tFreeze);
-        const float tD1 = EwOceanDeepTIn[nb];
+        const float tS1 = max(initMode ? 15.0f : Thermal.T0In[nb], tFreeze);
+        const float tD1 = Ocean.DeepTempCIn[nb];
         const float mFace = clamp(mRawFace, -k_EwMaxMassFlux, k_EwMaxMassFlux);
         const float edgeLen = lens[e];
 
@@ -911,16 +938,16 @@ void OceanSlabFluxDivCS(uint3 tid : SV_DispatchThreadID)
 
     const float invArea = 1.0f / max(EwUniforms.CellAreaM2, 1.0f);
     const float wMS = (massDivSum * invArea) / k_EwRhoOcean;
-    EwUpwellingMSOut[i] = wMS;
-    UpwellingMDayOut[i] = wMS * k_EwSecondsPerDay;
+    Ocean.UpwellingMSOut[i] = wMS;
+    Ocean.UpwellingMDayOut[i] = wMS * k_EwSecondsPerDay;
 
     float fO = -(divQNetSum * invArea);
-    const float mocEffPW = EwOceanStatsIn[0].z;
+    const float mocEffPW = Ocean.StatsIn[0].z;
 
     if (mocEffPW > 0.0f)
     {
-        const float sinLat = clamp(EwCellDirSinLatIn[i].w, -1.0f, 1.0f);
-        const float cosLat = max(EwCellBasisEastIn[i].w, 0.05f);
+        const float sinLat = clamp(EnergyWinds.CellDirSinLat[i].w, -1.0f, 1.0f);
+        const float cosLat = max(EnergyWinds.CellBasisEast[i].w, 0.05f);
         const float lat = asin(sinLat);
         const float sgn = (lat >= 0.0f) ? 1.0f : -1.0f;
         const float qMocW = mocEffPW * 1.0e15f;
@@ -929,14 +956,14 @@ void OceanSlabFluxDivCS(uint3 tid : SV_DispatchThreadID)
         fO += -dQdLat / (denomBase * cosLat);
     }
 
-    EwOceanHeatFluxRW[i] = clamp(fO, -k_EwMaxHeatFluxWM2, k_EwMaxHeatFluxWM2);
+    Ocean.HeatFluxWM2RW[i] = clamp(fO, -k_EwMaxHeatFluxWM2, k_EwMaxHeatFluxWM2);
 
     const float tHat = (wMS >= 0.0f) ? tD0 : tS0;
     const float qVert = k_EwRhoOcean * k_EwCpOcean * wMS * tHat;
     const float diagDamp = coeffSum * invArea + max(k_EwRhoOcean * k_EwCpOcean * wMS, 0.0f);
     const float deltaDeep = ((-(divQdSum * invArea) - qVert) * k_EwDeepRelaxSeconds)
         / (cDeep + diagDamp * k_EwDeepRelaxSeconds);
-    EwOceanDeepTNextOut[i] = clamp(tD0 + deltaDeep, tFreeze, max(tS0, tFreeze));
+    Ocean.DeepTempNextOut[i] = clamp(tD0 + deltaDeep, tFreeze, max(tS0, tFreeze));
 }
 
 [shader("compute")]
@@ -949,9 +976,9 @@ void OceanMeanAndCopyDeepCS(uint3 gtid : SV_GroupThreadID)
 
     for (uint i = gtid.x; i < n; i += 256u)
     {
-        if (EwIsConnectedOcean(EwCellMaskFlagsIn[i]))
+        if (EwIsConnectedOcean(EnergyWinds.CellMaskFlags[i]))
         {
-            localSum += EwOceanHeatFluxRW[i];
+            localSum += Ocean.HeatFluxWM2RW[i];
             localCnt += 1.0f;
         }
     }
@@ -961,7 +988,7 @@ void OceanMeanAndCopyDeepCS(uint3 gtid : SV_GroupThreadID)
     if (gtid.x == 0u)
     {
         const float meanFo = (sumCnt.y > 0.0f) ? (sumCnt.x / sumCnt.y) : 0.0f;
-        EwOceanStatsRW[1] = float4(meanFo, sumCnt.y, 0.0f, 0.0f);
+        Ocean.StatsRW[1] = float4(meanFo, sumCnt.y, 0.0f, 0.0f);
     }
 }
 
@@ -976,15 +1003,15 @@ void OceanApplyMeanAndCopyDeepCS(uint3 tid : SV_DispatchThreadID)
         return;
     }
 
-    if (EwIsConnectedOcean(EwCellMaskFlagsIn[i]))
+    if (EwIsConnectedOcean(EnergyWinds.CellMaskFlags[i]))
     {
-        EwOceanHeatFluxRW[i] = EwOceanHeatFluxRW[i] - EwOceanStatsIn[1].x;
-        EwOceanDeepTRW[i] = EwOceanDeepTNextIn[i];
+        Ocean.HeatFluxWM2RW[i] = Ocean.HeatFluxWM2RW[i] - Ocean.StatsIn[1].x;
+        Ocean.DeepTempCRW[i] = Ocean.DeepTempNextIn[i];
     }
     else
     {
-        EwOceanHeatFluxRW[i] = 0.0f;
-        EwOceanDeepTRW[i] = EwUniforms.SeaIceFreezeC;
+        Ocean.HeatFluxWM2RW[i] = 0.0f;
+        Ocean.DeepTempCRW[i] = EwUniforms.SeaIceFreezeC;
     }
 }
 
@@ -1006,32 +1033,32 @@ void EbmDiffHeatCapCS(uint3 tid : SV_DispatchThreadID)
 
     if (EwUniforms.UseMoistD != 0u)
     {
-        const float tempK = clamp(EwT0In[i] + k_EwKelvinOffset, 200.0f, 360.0f);
+        const float tempK = clamp(Thermal.T0In[i] + k_EwKelvinOffset, 200.0f, 360.0f);
         const float dqDt = EwDqStarDT(tempK, EwUniforms.SurfacePressurePa, EwUniforms.WaterAirMolarRatio);
         const float moistFactor = (k_EwLv * EwUniforms.RelHumidity / EwUniforms.SpecificHeatCp) * dqDt;
         dVal *= (1.0f + max(0.0f, moistFactor));
     }
 
-    EwCellDOut[i] = clamp(dVal * EwUniforms.DiffusivityScale, 0.05f, EwUniforms.DiffusivityCap);
+    Thermal.CellDOut[i] = clamp(dVal * EwUniforms.DiffusivityScale, 0.05f, EwUniforms.DiffusivityCap);
 
-    const uint flags = EwCellMaskFlagsIn[i];
+    const uint flags = EnergyWinds.CellMaskFlags[i];
     const float cLand = EwUniforms.LandHeatCapJPerM2K;
     const float cOcean = k_EwRhoWater * k_EwCpWater * EwUniforms.OceanMixedLayerM;
     const float cLake = k_EwRhoWater * k_EwCpWater * EwUniforms.ShallowLakeM;
 
     if (EwIsConnectedOcean(flags))
     {
-        const float iceF = SeaIceFracIn[i];
-        EwHeatCapOut[i] = (1.0f - iceF) * cOcean + iceF * (2.0f * cLand);
+        const float iceF = Thermal.SeaIceFracIn[i];
+        Thermal.HeatCapOut[i] = (1.0f - iceF) * cOcean + iceF * (2.0f * cLand);
     }
     else
     {
-        EwHeatCapOut[i] = EwIsFloodedLake(flags) ? cLake : cLand;
+        Thermal.HeatCapOut[i] = EwIsFloodedLake(flags) ? cLake : cLand;
     }
 
-    const float t0 = EwT0In[i];
+    const float t0 = Thermal.T0In[i];
     const float2 olrBeff = RadEvalNetOlrAndBeff(t0,
-                                                EwCloudFracMeanIn[i],
+                                                Thermal.CloudFracMeanIn[i],
                                                 EwUniforms.RadDryGammaLr,
                                                 EwUniforms.RadLnTauCo2Base,
                                                 EwUniforms.RadLnTauH2oRh,
@@ -1039,21 +1066,21 @@ void EbmDiffHeatCapCS(uint3 tid : SV_DispatchThreadID)
                                                 EwUniforms.RadGreyFloorEpsSigma,
                                                 EwUniforms.RadCloudLwMaxWM2,
                                                 EwUniforms.RadExtraLwWM2);
-    EwOlrMeanRW[i] = olrBeff.x;
-    EwBeffOut[i] = olrBeff.y;
-    EwPrevT0Out[i] = t0;
+    Thermal.OlrMeanRW[i] = olrBeff.x;
+    Thermal.BeffOut[i] = olrBeff.y;
+    Thermal.PrevT0Out[i] = t0;
 }
 
 // Preserves divergence-free ring-mean zonal wind (u_ring_mean, 0) and applies geostrophic projection only
 // to the non-zonal pressure-gradient anomaly (matches ComputeHeatWind on CPU).
 internal float2 EwHeatWind(uint i)
 {
-    const float2 wind = EwAnnualWindIn[i];
-    const float4 ringStats = EwAnnualZonalWindIn[EwCellRingIdxIn[i]];
-    const bool isOcean = EwIsConnectedOcean(EwCellMaskFlagsIn[i]);
+    const float2 wind = Winds.AnnualWindIn[i];
+    const float4 ringStats = Winds.AnnualZonalWindIn[EnergyWinds.CellRingIdx[i]];
+    const bool isOcean = EwIsConnectedOcean(EnergyWinds.CellMaskFlags[i]);
     const float invDragW = isOcean ? 1.0f : sqrt(k_EwDragCoeff / k_EwDragLand);
     const float2 anom = wind - ringStats.zw * invDragW;
-    const float coriolis = 2.0f * EwUniforms.RotationRateRadS * EwCellDirSinLatIn[i].w;
+    const float coriolis = 2.0f * EwUniforms.RotationRateRadS * EnergyWinds.CellDirSinLat[i].w;
     const float friction = isOcean ? EwUniforms.MgAlphaOcean : EwUniforms.MgAlphaLand;
     const float scale = coriolis / (friction * friction + coriolis * coriolis);
     return float2(ringStats.x, 0.0f)
@@ -1068,17 +1095,17 @@ internal void EwBuildEbmRow(uint i,
                             out float4 out_off47)
 {
     const float radiusSq = EwUniforms.RadiusM * EwUniforms.RadiusM;
-    const float kI = EwCellDIn[i] * radiusSq;
-    out_nbr03 = EwLapNbr03In[i];
-    out_nbr47 = EwLapNbr47In[i];
-    const float4 g03 = EwLapGeom03In[i];
-    const float4 g47 = EwLapGeom47In[i];
-    out_diag = EwBeffIn[i];
+    const float kI = Thermal.CellDIn[i] * radiusSq;
+    out_nbr03 = EnergyWinds.LapNbr03[i];
+    out_nbr47 = EnergyWinds.LapNbr47[i];
+    const float4 g03 = EnergyWinds.LapGeom03[i];
+    const float4 g47 = EnergyWinds.LapGeom47[i];
+    out_diag = Thermal.BeffIn[i];
 
     [unroll]
     for (uint s = 0u; s < 4u; ++s)
     {
-        const float kNb = EwCellDIn[out_nbr03[s]] * radiusSq;
+        const float kNb = Thermal.CellDIn[out_nbr03[s]] * radiusSq;
         const float kEdge = (kI + kNb > 0.0f) ? ((2.0f * kI * kNb) / (kI + kNb)) : 0.0f;
         const float w = kEdge * g03[s];
         out_off03[s] = -w;
@@ -1088,7 +1115,7 @@ internal void EwBuildEbmRow(uint i,
     [unroll]
     for (uint s = 0u; s < 4u; ++s)
     {
-        const float kNb = EwCellDIn[out_nbr47[s]] * radiusSq;
+        const float kNb = Thermal.CellDIn[out_nbr47[s]] * radiusSq;
         const float kEdge = (kI + kNb > 0.0f) ? ((2.0f * kI * kNb) / (kI + kNb)) : 0.0f;
         const float w = kEdge * g47[s];
         out_off47[s] = -w;
@@ -1104,8 +1131,8 @@ internal void EwBuildEbmRow(uint i,
 
     const float atmCap = k_EwAlphaAdv * (EwUniforms.SurfacePressurePa / EwUniforms.GravityMS2) * EwUniforms.SpecificHeatCp;
     const float invArea = 1.0f / EwUniforms.CellAreaM2;
-    const uint4 edgeNbr = EwEdgeNbrIn[i];
-    const float4 edgeLen = EwEdgeLenMIn[i];
+    const uint4 edgeNbr = EnergyWinds.EdgeNbr[i];
+    const float4 edgeLen = EnergyWinds.EdgeLenM[i];
     const float2 heatWind = EwHeatWind(i);
 
     [unroll]
@@ -1170,13 +1197,13 @@ void EbmAssembleScalarCS(uint3 tid : SV_DispatchThreadID)
     float4 hOff47;
     ReorderOffToHealpix(i, HealpixOrderFromCellCount(EwUniforms.CellCount), nbr03, nbr47, off03, off47, hOff03, hOff47);
 
-    ScalarDiagOut[i] = diag;
-    ScalarOff03Out[i] = hOff03;
-    ScalarOff47Out[i] = hOff47;
-    ActiveMaskOut[i] = 1u;
-    const float t0 = EwT0In[i];
-    ScalarOuterBOut[i] = EwF0In[i] + EwOceanHeatFluxIn[i] - EwOlrMeanIn[i] + EwBeffIn[i] * t0;
-    ScalarOuterXRW[i] = float2(t0, 0.0f);
+    ScalarLevel.DiagOut[i] = diag;
+    ScalarLevel.Off03Out[i] = hOff03;
+    ScalarLevel.Off47Out[i] = hOff47;
+    ScalarLevel.ActiveMaskOut[i] = 1u;
+    const float t0 = Thermal.T0In[i];
+    ScalarBicg.OuterBOut[i] = Thermal.F0In[i] + Ocean.HeatFluxWM2In[i] - Thermal.OlrMeanIn[i] + Thermal.BeffIn[i] * t0;
+    ScalarBicg.OuterXRW[i] = float2(t0, 0.0f);
 }
 
 [shader("compute")]
@@ -1190,12 +1217,12 @@ void EbmStoreT0CS(uint3 tid : SV_DispatchThreadID)
         return;
     }
 
-    const float2 v = ScalarOuterXIn[i];
+    const float2 v = ScalarBicg.OuterXIn[i];
     const float tNew = v.x + v.y;
-    EwT0Out[i] = tNew;
+    Thermal.T0Out[i] = tNew;
 
     const float2 olrBeff = RadEvalNetOlrAndBeff(tNew,
-                                                EwCloudFracMeanIn[i],
+                                                Thermal.CloudFracMeanIn[i],
                                                 EwUniforms.RadDryGammaLr,
                                                 EwUniforms.RadLnTauCo2Base,
                                                 EwUniforms.RadLnTauH2oRh,
@@ -1203,7 +1230,7 @@ void EbmStoreT0CS(uint3 tid : SV_DispatchThreadID)
                                                 EwUniforms.RadGreyFloorEpsSigma,
                                                 EwUniforms.RadCloudLwMaxWM2,
                                                 EwUniforms.RadExtraLwWM2);
-    EwOlrMeanRW[i] = olrBeff.x;
+    Thermal.OlrMeanRW[i] = olrBeff.x;
 }
 
 [shader("compute")]
@@ -1228,15 +1255,15 @@ void EbmAssembleBlock2CS(uint3 tid : SV_DispatchThreadID)
     float4 hOff47;
     ReorderOffToHealpix(i, HealpixOrderFromCellCount(EwUniforms.CellCount), nbr03, nbr47, off03, off47, hOff03, hOff47);
 
-    const float wC = EwUniforms.Harmonic * EwUniforms.OmegaOrbRadS * EwHeatCapIn[i];
-    BlockDiagOut[i] = float4(diag, -wC, wC, diag);
-    BlockOff00_03Out[i] = hOff03;
-    BlockOff00_47Out[i] = hOff47;
+    const float wC = EwUniforms.Harmonic * EwUniforms.OmegaOrbRadS * Thermal.HeatCapIn[i];
+    BlockLevel.DiagOut[i] = float4(diag, -wC, wC, diag);
+    BlockLevel.Off00_03Out[i] = hOff03;
+    BlockLevel.Off00_47Out[i] = hOff47;
 
     const bool firstHarmonic = (EwUniforms.Harmonic < 1.5f);
-    BlockOuterBOut[i] = firstHarmonic ? EwF1In[i] : EwF2In[i];
-    const float2 warmT = firstHarmonic ? EwT1In[i] : EwT2In[i];
-    BlockOuterXRW[i] = float4(warmT.x, 0.0f, warmT.y, 0.0f);
+    BlockBicg.OuterBOut[i] = firstHarmonic ? Thermal.F1In[i] : Thermal.F2In[i];
+    const float2 warmT = firstHarmonic ? Thermal.T1In[i] : Thermal.T2In[i];
+    BlockBicg.OuterXRW[i] = float4(warmT.x, 0.0f, warmT.y, 0.0f);
 }
 
 [shader("compute")]
@@ -1250,8 +1277,8 @@ void EbmStoreT1CS(uint3 tid : SV_DispatchThreadID)
         return;
     }
 
-    const float4 v = BlockOuterXIn[i];
-    EwT1Out[i] = float2(v.x + v.y, v.z + v.w);
+    const float4 v = BlockBicg.OuterXIn[i];
+    Thermal.T1Out[i] = float2(v.x + v.y, v.z + v.w);
 }
 
 [shader("compute")]
@@ -1265,8 +1292,8 @@ void EbmStoreT2CS(uint3 tid : SV_DispatchThreadID)
         return;
     }
 
-    const float4 v = BlockOuterXIn[i];
-    EwT2Out[i] = float2(v.x + v.y, v.z + v.w);
+    const float4 v = BlockBicg.OuterXIn[i];
+    Thermal.T2Out[i] = float2(v.x + v.y, v.z + v.w);
 }
 
 // =============================================================================
@@ -1284,14 +1311,14 @@ void EbmMonthlyTempCS(uint3 tid : SV_DispatchThreadID)
     }
 
     const uint n = EwUniforms.CellCount;
-    const float t0 = EwT0In[i];
-    const float2 t1 = EwT1In[i];
-    const float2 t2 = EwT2In[i];
-    const float elevPos = max(EwCellBasisNorthIn[i].w, 0.0f);
+    const float t0 = Thermal.T0In[i];
+    const float2 t1 = Thermal.T1In[i];
+    const float2 t2 = Thermal.T2In[i];
+    const float elevPos = max(EnergyWinds.CellBasisNorth[i].w, 0.0f);
     const float lapseDrop = EwUniforms.LapseRateKPerKm * elevPos;
 
-    TempMeanCOut[i] = t0 - lapseDrop;
-    TempAmpCOut[i] = 2.0f * sqrt(t1.x * t1.x + t1.y * t1.y);
+    Thermal.TempMeanCOut[i] = t0 - lapseDrop;
+    Thermal.TempAmpCOut[i] = 2.0f * sqrt(t1.x * t1.x + t1.y * t1.y);
 
     [unroll]
     for (uint m = 0u; m < k_EwMonths; ++m)
@@ -1300,8 +1327,8 @@ void EbmMonthlyTempCS(uint3 tid : SV_DispatchThreadID)
         const float tSl = t0 + (t1.x * cos(phase) - t1.y * sin(phase))
             + (t2.x * cos(2.0f * phase) - t2.y * sin(2.0f * phase));
         const uint idx = m * n + i;
-        EwTempSlMonthlyOut[idx] = tSl;
-        MonthlyTempCOut[idx] = tSl - lapseDrop;
+        Thermal.TempSlMonthlyOut[idx] = tSl;
+        Thermal.MonthlyTempCOut[idx] = tSl - lapseDrop;
     }
 }
 
@@ -1337,30 +1364,30 @@ void AlbedoUpdatePartialCS(uint3 tid : SV_DispatchThreadID, uint3 gtid : SV_Grou
     if (i < EwUniforms.CellCount)
     {
         const uint n = EwUniforms.CellCount;
-        const bool isOcean = EwIsConnectedOcean(EwCellMaskFlagsIn[i]);
+        const bool isOcean = EwIsConnectedOcean(EnergyWinds.CellMaskFlags[i]);
         const bool lockedToStar = (EwUniforms.Flags & k_EwFlagTidalLock) != 0u;
         const float freezeC = isOcean ? EwUniforms.SeaIceFreezeC : k_EwLandFreezeC;
         const float relax = EwUniforms.AlbedoRelax;
 
         // 4-edge FV horizontal wind convergence (-div u_anom) in s^-1.
         // Subtract analytically divergence-free ring-mean zonal wind to eliminate polar-cap seam error.
-        const float2 w0Raw = EwAnnualWindIn[i];
-        const float2 w0 = float2(w0Raw.x - EwAnnualZonalWindIn[EwCellRingIdxIn[i]].x, w0Raw.y);
-        const float3 w3_0 = w0.x * EwCellBasisEastIn[i].xyz + w0.y * EwCellBasisNorthIn[i].xyz;
-        const uint4 nbrs = EwEdgeNbrIn[i];
-        const float4 lens = EwEdgeLenMIn[i];
-        const float4 nx4 = EwEdgeNormXIn[i];
-        const float4 ny4 = EwEdgeNormYIn[i];
-        const float4 nz4 = EwEdgeNormZIn[i];
+        const float2 w0Raw = Winds.AnnualWindIn[i];
+        const float2 w0 = float2(w0Raw.x - Winds.AnnualZonalWindIn[EnergyWinds.CellRingIdx[i]].x, w0Raw.y);
+        const float3 w3_0 = w0.x * EnergyWinds.CellBasisEast[i].xyz + w0.y * EnergyWinds.CellBasisNorth[i].xyz;
+        const uint4 nbrs = EnergyWinds.EdgeNbr[i];
+        const float4 lens = EnergyWinds.EdgeLenM[i];
+        const float4 nx4 = EnergyWinds.EdgeNormX[i];
+        const float4 ny4 = EnergyWinds.EdgeNormY[i];
+        const float4 nz4 = EnergyWinds.EdgeNormZ[i];
         float divSum = 0.0f;
 
         [unroll]
         for (uint e = 0u; e < 4u; ++e)
         {
             const uint nb = nbrs[e];
-            const float2 w1Raw = EwAnnualWindIn[nb];
-            const float2 w1 = float2(w1Raw.x - EwAnnualZonalWindIn[EwCellRingIdxIn[nb]].x, w1Raw.y);
-            const float3 w3_1 = w1.x * EwCellBasisEastIn[nb].xyz + w1.y * EwCellBasisNorthIn[nb].xyz;
+            const float2 w1Raw = Winds.AnnualWindIn[nb];
+            const float2 w1 = float2(w1Raw.x - Winds.AnnualZonalWindIn[EnergyWinds.CellRingIdx[nb]].x, w1Raw.y);
+            const float3 w3_1 = w1.x * EnergyWinds.CellBasisEast[nb].xyz + w1.y * EnergyWinds.CellBasisNorth[nb].xyz;
             const float3 edgeNorm = float3(nx4[e], ny4[e], nz4[e]);
             divSum += dot(0.5f * (w3_0 + w3_1), edgeNorm) * lens[e];
         }
@@ -1373,7 +1400,7 @@ void AlbedoUpdatePartialCS(uint3 tid : SV_DispatchThreadID, uint3 gtid : SV_Grou
 
         if (lockedToStar)
         {
-            const float mu = clamp(EwTidalQIn[i] * EwUniforms.RadInvMaxTidalQ, 0.0f, 1.0f);
+            const float mu = clamp(Thermal.TidalQ[i] * EwUniforms.RadInvMaxTidalQ, 0.0f, 1.0f);
             muPow = (mu > 1.0e-6f) ? pow(mu, 0.65f) : 0.0f;
         }
 
@@ -1382,7 +1409,7 @@ void AlbedoUpdatePartialCS(uint3 tid : SV_DispatchThreadID, uint3 gtid : SV_Grou
             + k_RadCloudAlbedoLockedSlowDelta * EwUniforms.RadSlowDeck;
         float cloudSum = 0.0f;
 
-        const float2 surfProps = EwSurfacePropsIn[i];
+        const float2 surfProps = EnergyWinds.SurfaceProps[i];
         const float cellLandAlb = clamp(surfProps.x, 0.05f, 0.85f);
         const float cellCanopyMask = clamp(surfProps.y, 0.0f, 1.0f);
 
@@ -1390,7 +1417,7 @@ void AlbedoUpdatePartialCS(uint3 tid : SV_DispatchThreadID, uint3 gtid : SV_Grou
         for (uint m = 0u; m < k_EwMonths; ++m)
         {
             const uint idx = m * n + i;
-            const float tC = MonthlyTempCIn[idx];
+            const float tC = Thermal.MonthlyTempCIn[idx];
             const bool frozen = tC < freezeC;
 
             const float clearAlb = RadEvalClearSkySurfaceAlbedo(isOcean,
@@ -1427,17 +1454,17 @@ void AlbedoUpdatePartialCS(uint3 tid : SV_DispatchThreadID, uint3 gtid : SV_Grou
 
             const float toaRaw = clearAlb + cloudFrac * (cloudAlb - clearAlb);
             const float target = clamp(1.0f - (1.0f - toaRaw) * EwUniforms.RadAerosolSwTrans, 0.05f, 0.95f);
-            const float cur = EwAlbedoMonthlyRW[idx];
-            EwAlbedoMonthlyRW[idx] = cur + relax * (target - cur);
+            const float cur = Thermal.AlbedoMonthlyRW[idx];
+            Thermal.AlbedoMonthlyRW[idx] = cur + relax * (target - cur);
             const float iceConc = 1.0f - RadSmoothStep(freezeC - 0.25f, freezeC + 0.25f, tC);
-            MonthlySeaIceOut[idx] = isOcean ? iceConc : 0.0f;
+            Thermal.MonthlySeaIceOut[idx] = isOcean ? iceConc : 0.0f;
             iceMonths += iceConc;
             cloudSum += cloudFrac;
         }
 
-        SeaIceFracOut[i] = isOcean ? (iceMonths / 12.0f) : 0.0f;
-        EwCloudFracMeanRW[i] = cloudSum / 12.0f;
-        deltaT0 = abs(EwT0In[i] - EwPrevT0In[i]);
+        Thermal.SeaIceFracOut[i] = isOcean ? (iceMonths / 12.0f) : 0.0f;
+        Thermal.CloudFracMeanRW[i] = cloudSum / 12.0f;
+        deltaT0 = abs(Thermal.T0In[i] - Thermal.PrevT0In[i]);
     }
 
     const float totalIce = SolverWorkgroupSumFloat(iceMonths, gtid.x);
@@ -1446,7 +1473,7 @@ void AlbedoUpdatePartialCS(uint3 tid : SV_DispatchThreadID, uint3 gtid : SV_Grou
 
     if (gtid.x == 0u)
     {
-        EwPartialF4Out[gid.x] = float4(totalIce, maxDt, 0.0f, 0.0f);
+        EnergyWinds.PartialF4Out[gid.x] = float4(totalIce, maxDt, 0.0f, 0.0f);
     }
 }
 
@@ -1459,7 +1486,7 @@ void AlbedoUpdateFinishCS(uint3 gtid : SV_GroupThreadID)
 
     for (uint idx = gtid.x; idx < EwUniforms.PartialCount; idx += 256u)
     {
-        const float4 p = EwPartialF4In[idx];
+        const float4 p = EnergyWinds.PartialF4In[idx];
         acc += p.x;
         maxDt = max(maxDt, p.y);
     }
@@ -1471,7 +1498,7 @@ void AlbedoUpdateFinishCS(uint3 gtid : SV_GroupThreadID)
     if (gtid.x == 0u)
     {
         const float denom = max(12.0f * float(EwUniforms.CellCount), 1.0f);
-        EwWindScalarsRW[0].z = total / denom;
-        EwWindScalarsRW[0].w = globalMaxDt;
+        Winds.ScalarsRW[0].z = total / denom;
+        Winds.ScalarsRW[0].w = globalMaxDt;
     }
 }

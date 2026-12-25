@@ -1,5 +1,6 @@
 implementing ClimateSphere;
 import LodestoneAttributes;
+import LodestoneBuffers;
 
 // GPU LFPM moisture transport assembly, storm-track baroclinic index, and post-processing.
 // __include'd by ClimateSphere.slang. Zero shaderFloat64, WebGPU-safe Slang.
@@ -57,109 +58,89 @@ internal static const float k_LfpmKelvinOffset = 273.15f;
 // Uniform buffer (never named Params).
 ConstantBuffer<LfpmUniforms> LfpmParams;
 
-// Read-only static mesh geometry packed for moisture assembly.
-// (DirX, DirY, DirZ, SinLat)
-StructuredBuffer<float4> LfpmDirSinLatIn;
-// (EastX, EastY, EastZ, ElevKm)
-StructuredBuffer<float4> LfpmEastElevIn;
-// (NorthX, NorthY, NorthZ, Flags: bit 0 = ConnectedOcean, bit 1 = FloodedLake)
-StructuredBuffer<float4> LfpmNorthMaskIn;
-// 4 cardinal edge neighbors, lengths (m), and center distances (m).
-StructuredBuffer<uint4> LfpmEdgeNbrIn;
-StructuredBuffer<float4> LfpmEdgeLenMIn;
-StructuredBuffer<float4> LfpmEdgeDistMIn;
-// Exact cotangent Laplace-Beltrami stencil weights (8 neighbors).
-StructuredBuffer<uint4> LfpmLapNbr03In;
-StructuredBuffer<uint4> LfpmLapNbr47In;
-StructuredBuffer<float4> LfpmLapGeom03In;
-StructuredBuffer<float4> LfpmLapGeom47In;
+struct MoistureBuffers
+{
+    ReadBuffer<float4> DirSinLat;
+    ReadBuffer<float4> EastElev;
+    ReadBuffer<float4> NorthMask;
+    ReadBuffer<uint4> EdgeNbr;
+    ReadBuffer<float4> EdgeLenM;
+    ReadBuffer<float4> EdgeDistM;
+    ReadBuffer<uint4> LapNbr03;
+    ReadBuffer<uint4> LapNbr47;
+    ReadBuffer<float4> LapGeom03;
+    ReadBuffer<float4> LapGeom47;
+    ReadBuffer<float> RingQMonthly;
 
-// Shared Thermal/Winds -> Moisture monthly buffers (month-major m * N + i).
-// MonthlyTempCIn is declared in ClimateOceanEbm.
-StructuredBuffer<float> MonthlyWindEastIn;
-StructuredBuffer<float> MonthlyWindNorthIn;
+    [ls_resource_tags("SameAs:Moisture.StormGeom")]
+    ReadBuffer<float2> StormGeomIn;
+    [ls_resource_tags("Access:WriteOnly SameAs:Moisture.StormGeom")]
+    ReadWriteBuffer<float2> StormGeomOut;
 
-// Precomputed storm geometry: (RotFactor, ElevGradMag).
-[ls_resource_tags("SameAs:LfpmStormGeom")]
-StructuredBuffer<float2> LfpmStormGeomIn;
-[ls_resource_tags("Access:WriteOnly SameAs:LfpmStormGeom")]
-RWStructuredBuffer<float2> LfpmStormGeomOut;
+    [ls_resource_tags("SameAs:Moisture.BaroState")]
+    ReadBuffer<float4> BaroStateIn;
+    [ls_resource_tags("Access:WriteOnly SameAs:Moisture.BaroState")]
+    ReadWriteBuffer<float4> BaroStateOut;
 
-// Monthly baroclinic state: (StormBaro, DiffV, TSeaLevel, Pad).
-[ls_resource_tags("SameAs:LfpmBaroState")]
-StructuredBuffer<float4> LfpmBaroStateIn;
-[ls_resource_tags("Access:WriteOnly SameAs:LfpmBaroState")]
-RWStructuredBuffer<float4> LfpmBaroStateOut;
+    [ls_resource_tags("SameAs:Moisture.CellState")]
+    ReadBuffer<float4> CellStateIn;
+    [ls_resource_tags("Access:WriteOnly SameAs:Moisture.CellState")]
+    ReadWriteBuffer<float4> CellStateOut;
 
-// Per-cell monthly assembly state saved for PrecipPost: (kF, eps, uMag, evap).
-[ls_resource_tags("SameAs:LfpmCellState")]
-StructuredBuffer<float4> LfpmCellStateIn;
-[ls_resource_tags("Access:WriteOnly SameAs:LfpmCellState")]
-RWStructuredBuffer<float4> LfpmCellStateOut;
+    [ls_resource_tags("SameAs:Moisture.MonthlyPrecipMS")]
+    ReadBuffer<float> MonthlyPrecipMSIn;
+    [ls_resource_tags("Access:WriteOnly SameAs:Moisture.MonthlyPrecipMS")]
+    ReadWriteBuffer<float> MonthlyPrecipMSOut;
+    [ls_resource_tags("Access:WriteOnly SameAs:Moisture.MonthlyPrecipMYr")]
+    ReadWriteBuffer<float> MonthlyPrecipMYrOut;
+    [ls_resource_tags("SameAs:Moisture.MonthlyEvapMS")]
+    ReadBuffer<float> MonthlyEvapMSIn;
+    [ls_resource_tags("Access:WriteOnly SameAs:Moisture.MonthlyEvapMS")]
+    ReadWriteBuffer<float> MonthlyEvapMSOut;
+    [ls_resource_tags("Access:WriteOnly SameAs:Moisture.MonthlyVapourFlux")]
+    ReadWriteBuffer<float> MonthlyVapourFluxOut;
+    [ls_resource_tags("Access:WriteOnly SameAs:Moisture.MonthlyCloudFlux")]
+    ReadWriteBuffer<float> MonthlyCloudFluxOut;
 
-// Monthly outputs (month-major m * N + i).
-[ls_resource_tags("SameAs:MonthlyPrecipMS")]
-StructuredBuffer<float> MonthlyPrecipMSIn;
-[ls_resource_tags("Access:WriteOnly SameAs:MonthlyPrecipMS")]
-RWStructuredBuffer<float> MonthlyPrecipMSOut;
-[ls_resource_tags("Access:WriteOnly SameAs:MonthlyPrecipMYr")]
-RWStructuredBuffer<float> MonthlyPrecipMYrOut;
-[ls_resource_tags("SameAs:MonthlyEvapMS")]
-StructuredBuffer<float> MonthlyEvapMSIn;
-[ls_resource_tags("Access:WriteOnly SameAs:MonthlyEvapMS")]
-RWStructuredBuffer<float> MonthlyEvapMSOut;
-[ls_resource_tags("Access:WriteOnly SameAs:MonthlyVapourFlux")]
-RWStructuredBuffer<float> MonthlyVapourFluxOut;
-[ls_resource_tags("Access:WriteOnly SameAs:MonthlyCloudFlux")]
-RWStructuredBuffer<float> MonthlyCloudFluxOut;
+    [ls_resource_tags("Access:WriteOnly SameAs:Moisture.PrecipAnnualMYr")]
+    ReadWriteBuffer<float> PrecipAnnualMYrOut;
+    [ls_resource_tags("Access:WriteOnly SameAs:Moisture.EvapAnnualMYr")]
+    ReadWriteBuffer<float> EvapAnnualMYrOut;
+    [ls_resource_tags("Access:WriteOnly SameAs:Moisture.PetAnnualMYr")]
+    ReadWriteBuffer<float> PetAnnualMYrOut;
+    [ls_resource_tags("Access:WriteOnly SameAs:Moisture.FloodRainShare")]
+    ReadWriteBuffer<float> FloodRainShareOut;
+    [ls_resource_tags("Access:WriteOnly SameAs:Moisture.SeasonalityIndex")]
+    ReadWriteBuffer<float> SeasonalityIndexOut;
+    [ls_resource_tags("Access:WriteOnly SameAs:Moisture.AridityIndex")]
+    ReadWriteBuffer<float> AridityIndexOut;
 
-// Annual derived outputs (N floats each).
-[ls_resource_tags("Access:WriteOnly SameAs:PrecipAnnualMYr")]
-RWStructuredBuffer<float> PrecipAnnualMYrOut;
-[ls_resource_tags("Access:WriteOnly SameAs:EvapAnnualMYr")]
-RWStructuredBuffer<float> EvapAnnualMYrOut;
-[ls_resource_tags("Access:WriteOnly SameAs:PetAnnualMYr")]
-RWStructuredBuffer<float> PetAnnualMYrOut;
-[ls_resource_tags("Access:WriteOnly SameAs:FloodRainShare")]
-RWStructuredBuffer<float> FloodRainShareOut;
-[ls_resource_tags("Access:WriteOnly SameAs:SeasonalityIndex")]
-RWStructuredBuffer<float> SeasonalityIndexOut;
-[ls_resource_tags("Access:WriteOnly SameAs:AridityIndex")]
-RWStructuredBuffer<float> AridityIndexOut;
+    [ls_resource_tags("SameAs:Moisture.WbPartial")]
+    ReadBuffer<float2> WbPartialIn;
+    [ls_resource_tags("Access:WriteOnly SameAs:Moisture.WbPartial")]
+    ReadWriteBuffer<float2> WbPartialOut;
 
-// Water-balance partials per month: (evapSum, netPrecipSum) per workgroup.
-[ls_resource_tags("SameAs:LfpmWbPartial")]
-StructuredBuffer<float2> LfpmWbPartialIn;
-[ls_resource_tags("Access:WriteOnly SameAs:LfpmWbPartial")]
-RWStructuredBuffer<float2> LfpmWbPartialOut;
+    [ls_resource_tags("SameAs:Moisture.AnnualPartial")]
+    ReadBuffer<float4> AnnualPartialIn;
+    [ls_resource_tags("Access:WriteOnly SameAs:Moisture.AnnualPartial")]
+    ReadWriteBuffer<float4> AnnualPartialOut;
 
-// Annual global summary partials: two float4 per workgroup.
-// slot 0: (sumPrecipAll, sumPrecipLand, sumWetShareLand, landCount)
-// slot 1: (sumEvapOcean, oceanCount, 0, 0)
-[ls_resource_tags("SameAs:LfpmAnnualPartial")]
-StructuredBuffer<float4> LfpmAnnualPartialIn;
-[ls_resource_tags("Access:WriteOnly SameAs:LfpmAnnualPartial")]
-RWStructuredBuffer<float4> LfpmAnnualPartialOut;
+    [ls_resource_tags("Access:WriteOnly SameAs:Moisture.GlobalStats")]
+    ReadWriteBuffer<float> GlobalStatsOut;
 
-// Final 16-float global stats buffer.
-// [0]=P_mean, [1]=P_land, [2]=E_ocean, [3]=wet_share_land, [4]=evap_sum_total, [5]=net_precip_sum_total
-[ls_resource_tags("Access:WriteOnly SameAs:LfpmGlobalStats")]
-RWStructuredBuffer<float> LfpmGlobalStatsOut;
+    [ls_resource_tags("SameAs:Moisture.BudgetPartial")]
+    ReadBuffer<float4> BudgetPartialIn;
+    [ls_resource_tags("Access:WriteOnly SameAs:Moisture.BudgetPartial")]
+    ReadWriteBuffer<float4> BudgetPartialOut;
 
-// Monthly mean ring insolation (ringCount * 12 floats) uploaded once per planet.
-StructuredBuffer<float> LfpmRingQMonthlyIn;
+    [ls_resource_tags("SameAs:Moisture.BudgetScalar")]
+    ReadBuffer<float> BudgetScalarIn;
+    [ls_resource_tags("Access:WriteOnly SameAs:Moisture.BudgetScalar")]
+    ReadWriteBuffer<float> BudgetScalarOut;
+};
 
-// Per-workgroup energy budget partials: (evap0Sum, capSum, budgetRawSum, 0).
-[ls_resource_tags("SameAs:LfpmBudgetPartial")]
-StructuredBuffer<float4> LfpmBudgetPartialIn;
-[ls_resource_tags("Access:WriteOnly SameAs:LfpmBudgetPartial")]
-RWStructuredBuffer<float4> LfpmBudgetPartialOut;
-
-// Reduced monthly energy budget scalars: [0]=evapScale, [1]=P_budget_m (m/s), [2]=P_cap_m (m/s), [3]=rawEvapMean.
-[ls_resource_tags("SameAs:LfpmBudgetScalar")]
-StructuredBuffer<float> LfpmBudgetScalarIn;
-[ls_resource_tags("Access:WriteOnly SameAs:LfpmBudgetScalar")]
-RWStructuredBuffer<float> LfpmBudgetScalarOut;
+[ls_resource_tags("moisture")]
+BindingGroup<MoistureBuffers> Moisture;
 
 internal float LfpmSatVaporPressurePa(float temp_c)
 {
@@ -218,7 +199,7 @@ internal float LfpmSampleTempC(uint cell, uint base, uint cell_count, bool broad
 {
     if (!broadcast_annual)
     {
-        return MonthlyTempCIn[base + cell];
+        return Thermal.MonthlyTempCIn[base + cell];
     }
 
     float sum = 0.0f;
@@ -226,7 +207,7 @@ internal float LfpmSampleTempC(uint cell, uint base, uint cell_count, bool broad
     [unroll]
     for (uint m = 0u; m < k_LfpmMonthCount; ++m)
     {
-        sum += MonthlyTempCIn[m * cell_count + cell];
+        sum += Thermal.MonthlyTempCIn[m * cell_count + cell];
     }
 
     return sum * LfpmParams.JrParams.w;
@@ -236,7 +217,7 @@ internal float2 LfpmSampleWind(uint cell, uint base, uint cell_count, bool broad
 {
     if (!broadcast_annual)
     {
-        return float2(MonthlyWindEastIn[base + cell], MonthlyWindNorthIn[base + cell]);
+        return float2(Winds.MonthlyWindEastIn[base + cell], Winds.MonthlyWindNorthIn[base + cell]);
     }
 
     float2 sum = float2(0.0f, 0.0f);
@@ -245,7 +226,7 @@ internal float2 LfpmSampleWind(uint cell, uint base, uint cell_count, bool broad
     for (uint m = 0u; m < k_LfpmMonthCount; ++m)
     {
         const uint idx = m * cell_count + cell;
-        sum += float2(MonthlyWindEastIn[idx], MonthlyWindNorthIn[idx]);
+        sum += float2(Winds.MonthlyWindEastIn[idx], Winds.MonthlyWindNorthIn[idx]);
     }
 
     return sum * LfpmParams.JrParams.w;
@@ -255,7 +236,7 @@ internal float LfpmSampleAlbedo(uint cell, uint base, uint cell_count, bool broa
 {
     if (!broadcast_annual)
     {
-        return clamp(EwAlbedoMonthlyIn[base + cell], 0.0f, 1.0f);
+        return clamp(Thermal.AlbedoMonthlyIn[base + cell], 0.0f, 1.0f);
     }
 
     float sum = 0.0f;
@@ -263,7 +244,7 @@ internal float LfpmSampleAlbedo(uint cell, uint base, uint cell_count, bool broa
     [unroll]
     for (uint m = 0u; m < k_LfpmMonthCount; ++m)
     {
-        sum += EwAlbedoMonthlyIn[m * cell_count + cell];
+        sum += Thermal.AlbedoMonthlyIn[m * cell_count + cell];
     }
 
     return clamp(sum * LfpmParams.JrParams.w, 0.0f, 1.0f);
@@ -275,7 +256,7 @@ internal float LfpmSampleRingQ(uint ring_idx, uint month_idx, bool broadcast_ann
 
     if (!broadcast_annual)
     {
-        return LfpmRingQMonthlyIn[rowBase + month_idx];
+        return Moisture.RingQMonthly[rowBase + month_idx];
     }
 
     float sum = 0.0f;
@@ -283,7 +264,7 @@ internal float LfpmSampleRingQ(uint ring_idx, uint month_idx, bool broadcast_ann
     [unroll]
     for (uint m = 0u; m < k_LfpmMonthCount; ++m)
     {
-        sum += LfpmRingQMonthlyIn[rowBase + m];
+        sum += Moisture.RingQMonthly[rowBase + m];
     }
 
     return sum * LfpmParams.JrParams.w;
@@ -340,13 +321,13 @@ void LfpmEnergyBudgetPartialCS(uint3 tid : SV_DispatchThreadID,
         const bool broadcastAnnual = (LfpmParams.Flags & k_LfpmFlagBroadcastAnnual) != 0u;
         const bool stormActive = stormTrackScale > 0.0f;
 
-        const uint maskBits = GetLfpmMaskBits(LfpmNorthMaskIn[i].w);
+        const uint maskBits = GetLfpmMaskBits(Moisture.NorthMask[i].w);
         const bool isWater = (maskBits & 3u) != 0u;
         const float tSurfC = LfpmSampleTempC(i, base, n, broadcastAnnual);
         const float tK = clamp(tSurfC + k_LfpmKelvinOffset, 100.0f, 450.0f);
         const float2 wind = LfpmSampleWind(i, base, n, broadcastAnnual);
         const float uMag = sqrt(fma(wind.x, wind.x, wind.y * wind.y));
-        const float sBaro = LfpmBaroStateIn[i].x;
+        const float sBaro = Moisture.BaroStateIn[i].x;
         const float uStorm = stormActive ? (stormTrackScale * k_LfpmBaroWindSpeedMS * sBaro) : 0.0f;
 
         const float rawEvap = LfpmComputeRawEvap(isWater,
@@ -363,11 +344,11 @@ void LfpmEnergyBudgetPartialCS(uint3 tid : SV_DispatchThreadID,
 
         if (tidalLock)
         {
-            qMonthly = EwTidalQIn[i];
+            qMonthly = Thermal.TidalQ[i];
         }
         else
         {
-            const uint ringIdx = EwCellRingIdxIn[i];
+            const uint ringIdx = EnergyWinds.CellRingIdx[i];
             qMonthly = LfpmSampleRingQ(ringIdx, m, broadcastAnnual);
         }
 
@@ -376,7 +357,7 @@ void LfpmEnergyBudgetPartialCS(uint3 tid : SV_DispatchThreadID,
         const float sfcAbsSw = (1.0f - atmSwAbsFrac) * netSw;
         const float capMS = sfcAbsSw * invRhoWaterLv;
 
-        const float olrWM2 = max(0.0f, EwOlrMeanIn[i]);
+        const float olrWM2 = max(0.0f, Thermal.OlrMeanIn[i]);
         const float depthK = max(tK - tropopauseK, 0.0f);
         const float normDepth = depthK * invJrSpanK;
         const float jrFactor = normDepth * normDepth * normDepth;
@@ -404,7 +385,7 @@ void LfpmEnergyBudgetPartialCS(uint3 tid : SV_DispatchThreadID,
 
         if (gtid == 0u)
         {
-            LfpmBudgetPartialOut[gid.x] = total;
+            Moisture.BudgetPartialOut[gid.x] = total;
         }
     }
 }
@@ -418,7 +399,7 @@ void LfpmEnergyBudgetReduceCS(uint3 tid : SV_DispatchThreadID, uint gtid : SV_Gr
 
     for (uint p = gtid; p < partialCount; p += k_LfpmReduceThreads)
     {
-        acc += LfpmBudgetPartialIn[p];
+        acc += Moisture.BudgetPartialIn[p];
     }
 
     const uint laneCount = WaveGetLaneCount();
@@ -449,10 +430,10 @@ void LfpmEnergyBudgetReduceCS(uint3 tid : SV_DispatchThreadID, uint gtid : SV_Gr
                 ? (budgetMS / rawEvapMean)
                 : 0.0f;
 
-            LfpmBudgetScalarOut[0] = evapScale;
-            LfpmBudgetScalarOut[1] = budgetMS;
-            LfpmBudgetScalarOut[2] = capMeanMS;
-            LfpmBudgetScalarOut[3] = rawEvapMean;
+            Moisture.BudgetScalarOut[0] = evapScale;
+            Moisture.BudgetScalarOut[1] = budgetMS;
+            Moisture.BudgetScalarOut[2] = capMeanMS;
+            Moisture.BudgetScalarOut[3] = rawEvapMean;
         }
     }
 }
@@ -472,30 +453,30 @@ void LfpmStormGeomCS(uint3 tid : SV_DispatchThreadID)
 
     if (stormTrackScale <= 0.0f)
     {
-        LfpmStormGeomOut[i] = float2(0.0f, 0.0f);
+        Moisture.StormGeomOut[i] = float2(0.0f, 0.0f);
         return;
     }
 
-    const float sinLat = LfpmDirSinLatIn[i].w;
+    const float sinLat = Moisture.DirSinLat[i].w;
     const float fRatio = abs(sinLat) * LfpmParams.PlanetParams.w;
     const float fSq = fRatio * fRatio;
     const float rotFactor = fSq / (1.0f + fSq);
 
-    const float zSelfM = max(0.0f, LfpmEastElevIn[i].w) * 1000.0f;
-    const uint4 edgeNbr = LfpmEdgeNbrIn[i];
-    const float4 edgeDist = max(LfpmEdgeDistMIn[i], float4(1.0f));
+    const float zSelfM = max(0.0f, Moisture.EastElev[i].w) * 1000.0f;
+    const uint4 edgeNbr = Moisture.EdgeNbr[i];
+    const float4 edgeDist = max(Moisture.EdgeDistM[i], float4(1.0f));
     float gradSqSum = 0.0f;
 
     [unroll]
     for (uint e = 0u; e < 4u; ++e)
     {
         const uint nb = edgeNbr[e];
-        const float zNbM = max(0.0f, LfpmEastElevIn[nb].w) * 1000.0f;
+        const float zNbM = max(0.0f, Moisture.EastElev[nb].w) * 1000.0f;
         const float slope = (zNbM - zSelfM) / edgeDist[e];
         gradSqSum = fma(slope, slope, gradSqSum);
     }
 
-    LfpmStormGeomOut[i] = float2(rotFactor, sqrt(0.5f * gradSqSum));
+    Moisture.StormGeomOut[i] = float2(rotFactor, sqrt(0.5f * gradSqSum));
 }
 
 [shader("compute")]
@@ -517,17 +498,17 @@ void LfpmBaroclinicIndexCS(uint3 tid : SV_DispatchThreadID)
     const uint base = LfpmParams.MonthIndex * n;
     const bool broadcastAnnual = (LfpmParams.Flags & k_LfpmFlagBroadcastAnnual) != 0u;
     const float tSelf = LfpmSampleTempC(i, base, n, broadcastAnnual);
-    const float elevPosKm = max(0.0f, LfpmEastElevIn[i].w);
+    const float elevPosKm = max(0.0f, Moisture.EastElev[i].w);
     const float tSlSelf = fma(elevPosKm, lapseRate, tSelf);
 
     if (stormTrackScale <= 0.0f)
     {
-        LfpmBaroStateOut[i] = float4(0.0f, baseDiff, tSlSelf, 0.0f);
+        Moisture.BaroStateOut[i] = float4(0.0f, baseDiff, tSlSelf, 0.0f);
         return;
     }
 
-    const uint4 edgeNbr = LfpmEdgeNbrIn[i];
-    const float4 edgeDist = max(LfpmEdgeDistMIn[i], float4(1.0f));
+    const uint4 edgeNbr = Moisture.EdgeNbr[i];
+    const float4 edgeDist = max(Moisture.EdgeDistM[i], float4(1.0f));
     float gradSqSum = 0.0f;
 
     [unroll]
@@ -535,20 +516,20 @@ void LfpmBaroclinicIndexCS(uint3 tid : SV_DispatchThreadID)
     {
         const uint nb = edgeNbr[e];
         const float tNb = LfpmSampleTempC(nb, base, n, broadcastAnnual);
-        const float elevNbPosKm = max(0.0f, LfpmEastElevIn[nb].w);
+        const float elevNbPosKm = max(0.0f, Moisture.EastElev[nb].w);
         const float tSlNb = fma(elevNbPosKm, lapseRate, tNb);
         const float dtDr = (tSlNb - tSlSelf) / edgeDist[e];
         gradSqSum = fma(dtDr, dtDr, gradSqSum);
     }
 
     const float gradTMag = sqrt(0.5f * gradSqSum);
-    const float rotFactor = LfpmStormGeomIn[i].x;
+    const float rotFactor = Moisture.StormGeomIn[i].x;
     const float eadyScale = eadyThermalWindCoeff / k_LfpmEadyRefGrowthRateS;
     const float sRaw = rotFactor * eadyScale * gradTMag;
     const float sBaro = sRaw / fma(sRaw, 0.25f, 1.0f);
     const float diffV = fma(stormTrackScale * k_LfpmBaroDiffVapourM2S, sBaro, baseDiff);
 
-    LfpmBaroStateOut[i] = float4(sBaro, diffV, tSlSelf, 0.0f);
+    Moisture.BaroStateOut[i] = float4(sBaro, diffV, tSlSelf, 0.0f);
 }
 
 [shader("compute")]
@@ -578,9 +559,9 @@ void LfpmAssembleCS(uint3 tid : SV_DispatchThreadID)
     const bool stormActive = stormTrackScale > 0.0f;
     const bool broadcastAnnual = (LfpmParams.Flags & k_LfpmFlagBroadcastAnnual) != 0u;
 
-    const float4 dirSin = LfpmDirSinLatIn[i];
-    const float4 eastElev = LfpmEastElevIn[i];
-    const float4 northMask = LfpmNorthMaskIn[i];
+    const float4 dirSin = Moisture.DirSinLat[i];
+    const float4 eastElev = Moisture.EastElev[i];
+    const float4 northMask = Moisture.NorthMask[i];
     const float elevKm = eastElev.w;
     const float elevPosM = max(0.0f, elevKm) * 1000.0f;
     const uint maskBits = GetLfpmMaskBits(northMask.w);
@@ -591,8 +572,8 @@ void LfpmAssembleCS(uint3 tid : SV_DispatchThreadID)
     const float uMag = sqrt(fma(windI.x, windI.x, windI.y * windI.y));
     const float3 velI = LfpmTangentToCart(windI.x, windI.y, eastElev.xyz, northMask.xyz);
 
-    const float2 stormGeom = LfpmStormGeomIn[i];
-    const float4 baroState = LfpmBaroStateIn[i];
+    const float2 stormGeom = Moisture.StormGeomIn[i];
+    const float4 baroState = Moisture.BaroStateIn[i];
     const float sBaro = baroState.x;
     const float diffSelfV = baroState.y;
 
@@ -603,10 +584,10 @@ void LfpmAssembleCS(uint3 tid : SV_DispatchThreadID)
     const float beta = LfpmComputeBeta(tSurfC, beta0);
     const float eps = isWater ? 0.0f : LfpmComputeLandRecycling(elevKm, tSurfC, epsMax, recycleScaleKm);
 
-    const uint4 nbr03 = LfpmLapNbr03In[i];
-    const uint4 nbr47 = LfpmLapNbr47In[i];
-    const float4 lap03 = LfpmLapGeom03In[i];
-    const float4 lap47 = LfpmLapGeom47In[i];
+    const uint4 nbr03 = Moisture.LapNbr03[i];
+    const uint4 nbr47 = Moisture.LapNbr47[i];
+    const float4 lap03 = Moisture.LapGeom03[i];
+    const float4 lap47 = Moisture.LapGeom47[i];
 
     float4 off00_03 = float4(0.0f);
     float4 off00_47 = float4(0.0f);
@@ -622,7 +603,7 @@ void LfpmAssembleCS(uint3 tid : SV_DispatchThreadID)
 
         if (stormActive)
         {
-            const float diffNb = LfpmBaroStateIn[nbr03[s]].y;
+            const float diffNb = Moisture.BaroStateIn[nbr03[s]].y;
             const float diffSum = diffSelfV + diffNb;
             edgeDiffV = (diffSum > 0.0f) ? ((2.0f * diffSelfV * diffNb) / diffSum) : 0.0f;
         }
@@ -642,7 +623,7 @@ void LfpmAssembleCS(uint3 tid : SV_DispatchThreadID)
 
         if (stormActive)
         {
-            const float diffNb = LfpmBaroStateIn[nbr47[s]].y;
+            const float diffNb = Moisture.BaroStateIn[nbr47[s]].y;
             const float diffSum = diffSelfV + diffNb;
             edgeDiffV = (diffSum > 0.0f) ? ((2.0f * diffSelfV * diffNb) / diffSum) : 0.0f;
         }
@@ -655,9 +636,9 @@ void LfpmAssembleCS(uint3 tid : SV_DispatchThreadID)
         diffDiagC += wC;
     }
 
-    const uint4 edgeNbr = LfpmEdgeNbrIn[i];
-    const float4 edgeLen = LfpmEdgeLenMIn[i];
-    const float4 edgeDist = max(LfpmEdgeDistMIn[i], float4(1.0f));
+    const uint4 edgeNbr = Moisture.EdgeNbr[i];
+    const float4 edgeLen = Moisture.EdgeLenM[i];
+    const float4 edgeDist = max(Moisture.EdgeDistM[i], float4(1.0f));
     float outFlux = 0.0f;
     float oroUpdraftMS = 0.0f;
 
@@ -665,7 +646,7 @@ void LfpmAssembleCS(uint3 tid : SV_DispatchThreadID)
     for (uint e = 0u; e < 4u; ++e)
     {
         const uint nb = edgeNbr[e];
-        const float4 nbDir = LfpmDirSinLatIn[nb];
+        const float4 nbDir = Moisture.DirSinLat[nb];
         const float3 chord = nbDir.xyz - dirSin.xyz;
         const float dLen = length(chord);
         float uFace = 0.0f;
@@ -673,8 +654,8 @@ void LfpmAssembleCS(uint3 tid : SV_DispatchThreadID)
 
         if (dLen > 1e-12f)
         {
-            const float4 nbEastElev = LfpmEastElevIn[nb];
-            const float4 nbNorthMask = LfpmNorthMaskIn[nb];
+            const float4 nbEastElev = Moisture.EastElev[nb];
+            const float4 nbNorthMask = Moisture.NorthMask[nb];
             const float2 windNb = LfpmSampleWind(nb, base, n, broadcastAnnual);
             const float3 velNb = LfpmTangentToCart(windNb.x,
                                                    windNb.y,
@@ -693,7 +674,7 @@ void LfpmAssembleCS(uint3 tid : SV_DispatchThreadID)
         {
             if (stormActive && !isWater)
             {
-                const float zNbM = max(0.0f, LfpmEastElevIn[nb].w) * 1000.0f;
+                const float zNbM = max(0.0f, Moisture.EastElev[nb].w) * 1000.0f;
 
                 if (elevPosM > zNbM)
                 {
@@ -748,14 +729,14 @@ void LfpmAssembleCS(uint3 tid : SV_DispatchThreadID)
     ReorderOffToHealpix(i, hpOrder, nbr03, nbr47, off00_03, off00_47, hOff00_03, hOff00_47);
     ReorderOffToHealpix(i, hpOrder, nbr03, nbr47, off11_03, off11_47, hOff11_03, hOff11_47);
 
-    BlockDiagOut[i] = float4(outFlux + diffDiagV + kC,
+    BlockLevel.DiagOut[i] = float4(outFlux + diffDiagV + kC,
                              -(kReevap + eps * kF),
                              -kC,
                              outFlux + diffDiagC + kReevap + kF);
-    BlockOff00_03Out[i] = hOff00_03;
-    BlockOff00_47Out[i] = hOff00_47;
-    BlockOff11_03Out[i] = hOff11_03;
-    BlockOff11_47Out[i] = hOff11_47;
+    BlockLevel.Off00_03Out[i] = hOff00_03;
+    BlockLevel.Off00_47Out[i] = hOff00_47;
+    BlockLevel.Off11_03Out[i] = hOff11_03;
+    BlockLevel.Off11_47Out[i] = hOff11_47;
 
     const float rawEvap = LfpmComputeRawEvap(isWater,
                                              tSurfC,
@@ -766,25 +747,25 @@ void LfpmAssembleCS(uint3 tid : SV_DispatchThreadID)
                                              relHumidity,
                                              evapPrefactor,
                                              LfpmParams.DerivedParams.w);
-    const float evap = rawEvap * LfpmBudgetScalarIn[0];
+    const float evap = rawEvap * Moisture.BudgetScalarIn[0];
 
-    BlockOuterBOut[i] = float2(evap, 0.0f);
-    BlockOuterXRW[i] = float4(0.0f);
+    BlockBicg.OuterBOut[i] = float2(evap, 0.0f);
+    BlockBicg.OuterXRW[i] = float4(0.0f);
 
     if (broadcastAnnual)
     {
         [unroll]
         for (uint m = 0u; m < k_LfpmMonthCount; ++m)
         {
-            MonthlyEvapMSOut[m * n + i] = evap;
+            Moisture.MonthlyEvapMSOut[m * n + i] = evap;
         }
     }
     else
     {
-        MonthlyEvapMSOut[base + i] = evap;
+        Moisture.MonthlyEvapMSOut[base + i] = evap;
     }
 
-    LfpmCellStateOut[i] = float4(kF, eps, uMag, evap);
+    Moisture.CellStateOut[i] = float4(kF, eps, uMag, evap);
 }
 
 groupshared float2 s_WbSums[k_LfpmReduceThreads];
@@ -804,10 +785,10 @@ void LfpmPrecipPostCS(uint3 tid : SV_DispatchThreadID,
     {
         const uint base = LfpmParams.MonthIndex * n;
         const bool broadcastAnnual = (LfpmParams.Flags & k_LfpmFlagBroadcastAnnual) != 0u;
-        const float4 xDf = BlockOuterXIn[i];
+        const float4 xDf = BlockBicg.OuterXIn[i];
         const float wv = max(0.0f, xDf.x + xDf.y);
         const float wc = max(0.0f, xDf.z + xDf.w);
-        const float4 cell = LfpmCellStateIn[i];
+        const float4 cell = Moisture.CellStateIn[i];
         const float kF = cell.x;
         const float eps = cell.y;
         const float uMag = cell.z;
@@ -822,18 +803,18 @@ void LfpmPrecipPostCS(uint3 tid : SV_DispatchThreadID,
             for (uint m = 0u; m < k_LfpmMonthCount; ++m)
             {
                 const uint idx = m * n + i;
-                MonthlyPrecipMSOut[idx] = precip;
-                MonthlyPrecipMYrOut[idx] = precipMYr;
-                MonthlyVapourFluxOut[idx] = vFlux;
-                MonthlyCloudFluxOut[idx] = cFlux;
+                Moisture.MonthlyPrecipMSOut[idx] = precip;
+                Moisture.MonthlyPrecipMYrOut[idx] = precipMYr;
+                Moisture.MonthlyVapourFluxOut[idx] = vFlux;
+                Moisture.MonthlyCloudFluxOut[idx] = cFlux;
             }
         }
         else
         {
-            MonthlyPrecipMSOut[base + i] = precip;
-            MonthlyPrecipMYrOut[base + i] = precipMYr;
-            MonthlyVapourFluxOut[base + i] = vFlux;
-            MonthlyCloudFluxOut[base + i] = cFlux;
+            Moisture.MonthlyPrecipMSOut[base + i] = precip;
+            Moisture.MonthlyPrecipMYrOut[base + i] = precipMYr;
+            Moisture.MonthlyVapourFluxOut[base + i] = vFlux;
+            Moisture.MonthlyCloudFluxOut[base + i] = cFlux;
         }
 
         evapVal = cell.w;
@@ -860,12 +841,12 @@ void LfpmPrecipPostCS(uint3 tid : SV_DispatchThreadID,
             [unroll]
             for (uint m = 0u; m < k_LfpmMonthCount; ++m)
             {
-                LfpmWbPartialOut[m * LfpmParams.PartialCount + gid.x] = s_WbSums[0];
+                Moisture.WbPartialOut[m * LfpmParams.PartialCount + gid.x] = s_WbSums[0];
             }
         }
         else
         {
-            LfpmWbPartialOut[LfpmParams.MonthIndex * LfpmParams.PartialCount + gid.x] = s_WbSums[0];
+            Moisture.WbPartialOut[LfpmParams.MonthIndex * LfpmParams.PartialCount + gid.x] = s_WbSums[0];
         }
     }
 }
@@ -888,8 +869,8 @@ void LfpmAnnualReduceCS(uint3 tid : SV_DispatchThreadID,
     {
         const bool tidalLock = (LfpmParams.Flags & k_LfpmFlagTidalLock) != 0u;
         const float obliqRad = LfpmParams.PlanetParams.z;
-        const float sinLat = LfpmDirSinLatIn[i].w;
-        const uint maskBits = GetLfpmMaskBits(LfpmNorthMaskIn[i].w);
+        const float sinLat = Moisture.DirSinLat[i].w;
+        const uint maskBits = GetLfpmMaskBits(Moisture.NorthMask[i].w);
         const bool isOcean = (maskBits & 1u) != 0u;
 
         float pMonth[12];
@@ -904,12 +885,12 @@ void LfpmAnnualReduceCS(uint3 tid : SV_DispatchThreadID,
         for (uint m = 0u; m < k_LfpmMonthCount; ++m)
         {
             const uint idx = m * n + i;
-            const float pM = MonthlyPrecipMSIn[idx] * secondsPerMonth;
+            const float pM = Moisture.MonthlyPrecipMSIn[idx] * secondsPerMonth;
             pMonth[m] = pM;
             pAnnual += pM;
-            eAnnual += MonthlyEvapMSIn[idx] * secondsPerMonth;
+            eAnnual += Moisture.MonthlyEvapMSIn[idx] * secondsPerMonth;
 
-            const float tC = MonthlyTempCIn[idx];
+            const float tC = Thermal.MonthlyTempCIn[idx];
             tMonth[m] = tC;
 
             if (tC > 0.0f)
@@ -972,12 +953,12 @@ void LfpmAnnualReduceCS(uint3 tid : SV_DispatchThreadID,
             }
         }
 
-        PrecipAnnualMYrOut[i] = pAnnual;
-        EvapAnnualMYrOut[i] = eAnnual;
-        PetAnnualMYrOut[i] = petAnnual;
-        FloodRainShareOut[i] = wetShare;
-        SeasonalityIndexOut[i] = siVal;
-        AridityIndexOut[i] = pAnnual / max(petAnnual, k_LfpmMinPetMYr);
+        Moisture.PrecipAnnualMYrOut[i] = pAnnual;
+        Moisture.EvapAnnualMYrOut[i] = eAnnual;
+        Moisture.PetAnnualMYrOut[i] = petAnnual;
+        Moisture.FloodRainShareOut[i] = wetShare;
+        Moisture.SeasonalityIndexOut[i] = siVal;
+        Moisture.AridityIndexOut[i] = pAnnual / max(petAnnual, k_LfpmMinPetMYr);
 
         local0.x = pAnnual;
 
@@ -1011,8 +992,8 @@ void LfpmAnnualReduceCS(uint3 tid : SV_DispatchThreadID,
 
     if (gtid == 0u)
     {
-        LfpmAnnualPartialOut[gid.x * 2u] = s_AnnSum0[0];
-        LfpmAnnualPartialOut[gid.x * 2u + 1u] = float4(s_AnnSum1[0], 0.0f, 0.0f);
+        Moisture.AnnualPartialOut[gid.x * 2u] = s_AnnSum0[0];
+        Moisture.AnnualPartialOut[gid.x * 2u + 1u] = float4(s_AnnSum1[0], 0.0f, 0.0f);
     }
 }
 
@@ -1027,15 +1008,15 @@ void LfpmStatsReduceCS(uint3 tid : SV_DispatchThreadID, uint gtid : SV_GroupInde
 
     for (uint p = gtid; p < partialCount; p += k_LfpmReduceThreads)
     {
-        ann0 += LfpmAnnualPartialIn[p * 2u];
-        ann1 += LfpmAnnualPartialIn[p * 2u + 1u].xy;
+        ann0 += Moisture.AnnualPartialIn[p * 2u];
+        ann1 += Moisture.AnnualPartialIn[p * 2u + 1u].xy;
     }
 
     const uint totalWb = partialCount * k_LfpmMonthCount;
 
     for (uint p = gtid; p < totalWb; p += k_LfpmReduceThreads)
     {
-        wb += LfpmWbPartialIn[p];
+        wb += Moisture.WbPartialIn[p];
     }
 
     s_AnnSum0[gtid] = ann0;
@@ -1062,11 +1043,11 @@ void LfpmStatsReduceCS(uint3 tid : SV_DispatchThreadID, uint gtid : SV_GroupInde
         const float2 twb = s_WbSums[0];
         const float invN = LfpmParams.EnergyParams.z;
 
-        LfpmGlobalStatsOut[0] = t0.x * invN;
-        LfpmGlobalStatsOut[1] = (t0.w > 0.0f) ? (t0.y / t0.w) : 0.0f;
-        LfpmGlobalStatsOut[2] = (t1.y > 0.0f) ? (t1.x / t1.y) : 0.0f;
-        LfpmGlobalStatsOut[3] = (t0.w > 0.0f) ? (t0.z / t0.w) : 0.25f;
-        LfpmGlobalStatsOut[4] = twb.x;
-        LfpmGlobalStatsOut[5] = twb.y;
+        Moisture.GlobalStatsOut[0] = t0.x * invN;
+        Moisture.GlobalStatsOut[1] = (t0.w > 0.0f) ? (t0.y / t0.w) : 0.0f;
+        Moisture.GlobalStatsOut[2] = (t1.y > 0.0f) ? (t1.x / t1.y) : 0.0f;
+        Moisture.GlobalStatsOut[3] = (t0.w > 0.0f) ? (t0.z / t0.w) : 0.25f;
+        Moisture.GlobalStatsOut[4] = twb.x;
+        Moisture.GlobalStatsOut[5] = twb.y;
     }
 }

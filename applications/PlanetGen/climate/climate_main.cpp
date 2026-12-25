@@ -17,9 +17,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <format>
-#include <fstream>
 #include <iostream>
-#include <nlohmann/json.hpp>
 #include <optional>
 #include <span>
 #include <string>
@@ -75,6 +73,7 @@ namespace
         std::string Backend{ "gpu" };
         std::string Validation{ "none" };
         std::string GpuCycle{ "v" };
+        std::string GpuProfile{ "bda" };
     };
 
     struct FieldParity
@@ -176,7 +175,8 @@ int main(int argc, char** argv)
         .Toggle("verify-cpu", opts.VerifyCpu, "Run CPU reference alongside GPU and fail if parity breaks.")
         .Value("backend", opts.Backend, "gpu|cpu", "Linear solver backend (default gpu).")
         .Value("validation", opts.Validation, "full|none", "Vulkan validation mode (default none).")
-        .Value("gpu-cycle", opts.GpuCycle, "v|w", "GPU multigrid cycle kind (default v).");
+        .Value("gpu-cycle", opts.GpuCycle, "v|w", "GPU multigrid cycle kind (default v).")
+        .Value("gpu-profile", opts.GpuProfile, "bda|bound", "GPU shader binding profile (default bda).");
 
     const foundation::cli::CliResult claimRes = cmd.Claim(flags);
 
@@ -525,6 +525,16 @@ int main(int argc, char** argv)
         return 1;
     }
 
+    const bool profileBda = (opts.GpuProfile == "bda");
+    const bool profileBound = (opts.GpuProfile == "bound");
+
+    if (!profileBda && !profileBound)
+    {
+        std::cerr << std::format("PlanetClimate: invalid --gpu-profile '{}' (expected bda or bound)\n",
+                                 opts.GpuProfile);
+        return 1;
+    }
+
     planet::climate::ClimateResult<planet::climate::ClimateStateM3> stateRes =
         std::unexpected(planet::climate::ClimateError::Invalid);
     std::optional<planet::climate::ClimateStateM3> cpuRefState;
@@ -556,6 +566,8 @@ int main(int argc, char** argv)
             .WCycleStartLevel = 1,
             .Validation = valFull ? planet::climate::gpu::ClimateGpuValidation::Full
                                   : planet::climate::gpu::ClimateGpuValidation::None,
+            .Profile = profileBda ? planet::climate::gpu::ClimateGpuProfile::DeviceAddress
+                                  : planet::climate::gpu::ClimateGpuProfile::Bound,
             .CommandLineArgs = std::span<char* const>{ argv, static_cast<size_t>(argc) },
         };
 
@@ -909,27 +921,18 @@ namespace
             return false;
         }
 
-        std::ifstream file(rawFramesPath, std::ios::binary);
+        const std::optional<planet::DescriptorResult> recorded = planet::LoadRecordedPlanet(rawFramesPath);
 
-        if (!file.is_open())
+        if (!recorded.has_value())
         {
             return false;
         }
 
-        const nlohmann::json root = nlohmann::json::parse(file, nullptr, false);
-
-        if (root.is_discarded() || !root.is_object() || !root.contains("planet") || !root["planet"].is_object())
+        if (!recorded->Succeeded())
         {
-            return false;
-        }
-
-        const planet::DescriptorResult res = planet::ParsePlanetDescriptor(root["planet"].dump());
-
-        if (!res.Succeeded())
-        {
-            if (!res.Issues.empty())
+            if (!recorded->Issues.empty())
             {
-                const planet::DescriptorIssue& issue = res.Issues.front();
+                const planet::DescriptorIssue& issue = recorded->Issues.front();
                 out_error = std::format("[{}] {}: {}",
                                         planet::ToString(issue.Kind),
                                         issue.Field,
@@ -943,7 +946,7 @@ namespace
             return false;
         }
 
-        out_descriptor = res.Descriptor;
+        out_descriptor = recorded->Descriptor;
         return true;
     }
 }

@@ -29,6 +29,13 @@ enum class ClimateGpuValidation : uint8_t
     Full = 2,
 };
 
+enum class ClimateGpuProfile : uint8_t
+{
+    Invalid = 0,
+    Bound = 1,
+    DeviceAddress = 2,
+};
+
 struct ClimateGpuContextConfig
 {
     uint32_t Order;
@@ -37,6 +44,7 @@ struct ClimateGpuContextConfig
     planet::solver::GpuCycleKind CycleKind;
     int32_t WCycleStartLevel;
     ClimateGpuValidation Validation;
+    ClimateGpuProfile Profile;
     std::span<char* const> CommandLineArgs;
 };
 
@@ -203,6 +211,7 @@ private:
     ClimateBlock2GpuBuffers block2Buffers;
     ClimateEnergyWindsGpuBuffers ewBuffers;
     ClimateMoistureGpuBuffers moistureBuffers;
+    std::vector<GraphicsResource> ownedResources;
     bool initialized{ false };
 };
 }

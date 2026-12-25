@@ -1,4 +1,5 @@
 module SolverBicgScalars;
+import LodestoneBuffers;
 
 // 10-slot BiCGStab scalar state machine (van der Vorst 1992) stored in a 16-float buffer.
 // Slot layout matches PlanetContinuumSphere:
@@ -31,7 +32,7 @@ public float SolverSafeDivide(float num, float den)
 }
 
 // Updates BiCGStab scalars in place for mode 0..3 (run with numthreads(1, 1, 1)).
-public void SolverUpdateBicgScalars(RWStructuredBuffer<float> scalars, uint mode)
+public void SolverUpdateBicgScalars(ReadWriteBuffer<float> scalars, uint mode)
 {
     switch (mode)
     {

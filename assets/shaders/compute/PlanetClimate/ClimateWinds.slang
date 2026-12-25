@@ -130,22 +130,22 @@ internal float EwMatsunoGillAlpha(uint flags)
 
 internal float EwMatsunoGillKIso(uint cell)
 {
-    const float alpha = EwMatsunoGillAlpha(EwCellMaskFlagsIn[cell]);
-    const float f = 2.0f * EwUniforms.RotationRateRadS * EwCellDirSinLatIn[cell].w;
+    const float alpha = EwMatsunoGillAlpha(EnergyWinds.CellMaskFlags[cell]);
+    const float f = 2.0f * EwUniforms.RotationRateRadS * EnergyWinds.CellDirSinLat[cell].w;
     return EwUniforms.MgC2TauRad * (alpha / (alpha * alpha + f * f));
 }
 
 internal float EwMatsunoGillDRot(uint cell)
 {
-    const float alpha = EwMatsunoGillAlpha(EwCellMaskFlagsIn[cell]);
-    const float f = 2.0f * EwUniforms.RotationRateRadS * EwCellDirSinLatIn[cell].w;
+    const float alpha = EwMatsunoGillAlpha(EnergyWinds.CellMaskFlags[cell]);
+    const float f = 2.0f * EwUniforms.RotationRateRadS * EnergyWinds.CellDirSinLat[cell].w;
     return f / (alpha * alpha + f * f);
 }
 
 internal float2 EwMatsunoGillBetaDisp(uint cell)
 {
     const float d0 = EwMatsunoGillDRot(cell);
-    const uint4 nbrs = EwEdgeNbrIn[cell];
+    const uint4 nbrs = EnergyWinds.EdgeNbr[cell];
     float a00 = 0.0f;
     float a01 = 0.0f;
     float a11 = 0.0f;
@@ -156,9 +156,9 @@ internal float2 EwMatsunoGillBetaDisp(uint cell)
     for (uint e = 0u; e < 4u; ++e)
     {
         const uint nb = nbrs[e];
-        const float3 chord = EwCellDirSinLatIn[nb].xyz - EwCellDirSinLatIn[cell].xyz;
-        const float dx = dot(chord, EwCellBasisEastIn[cell].xyz) * EwUniforms.RadiusM;
-        const float dy = dot(chord, EwCellBasisNorthIn[cell].xyz) * EwUniforms.RadiusM;
+        const float3 chord = EnergyWinds.CellDirSinLat[nb].xyz - EnergyWinds.CellDirSinLat[cell].xyz;
+        const float dx = dot(chord, EnergyWinds.CellBasisEast[cell].xyz) * EwUniforms.RadiusM;
+        const float dy = dot(chord, EnergyWinds.CellBasisNorth[cell].xyz) * EwUniforms.RadiusM;
         const float dd = EwMatsunoGillDRot(nb) - d0;
         const float w = 1.0f / max(dx * dx + dy * dy, 1.0f);
         a00 += w * dx * dx;
@@ -182,9 +182,9 @@ internal float2 EwMatsunoGillBetaDisp(uint cell)
 
 internal float2 EwRecoverMatsunoGillAnomWind(uint i, float max_speed)
 {
-    const float2 p0D = ScalarOuterXIn[i];
+    const float2 p0D = ScalarBicg.OuterXIn[i];
     const float phi0 = p0D.x + p0D.y;
-    const uint4 nbrs = EwEdgeNbrIn[i];
+    const uint4 nbrs = EnergyWinds.EdgeNbr[i];
     float a00 = 0.0f;
     float a01 = 0.0f;
     float a11 = 0.0f;
@@ -195,10 +195,10 @@ internal float2 EwRecoverMatsunoGillAnomWind(uint i, float max_speed)
     for (uint e = 0u; e < 4u; ++e)
     {
         const uint nb = nbrs[e];
-        const float3 chord = EwCellDirSinLatIn[nb].xyz - EwCellDirSinLatIn[i].xyz;
-        const float dx = dot(chord, EwCellBasisEastIn[i].xyz) * EwUniforms.RadiusM;
-        const float dy = dot(chord, EwCellBasisNorthIn[i].xyz) * EwUniforms.RadiusM;
-        const float2 pNbD = ScalarOuterXIn[nb];
+        const float3 chord = EnergyWinds.CellDirSinLat[nb].xyz - EnergyWinds.CellDirSinLat[i].xyz;
+        const float dx = dot(chord, EnergyWinds.CellBasisEast[i].xyz) * EwUniforms.RadiusM;
+        const float dy = dot(chord, EnergyWinds.CellBasisNorth[i].xyz) * EwUniforms.RadiusM;
+        const float2 pNbD = ScalarBicg.OuterXIn[nb];
         const float dPhi = (pNbD.x + pNbD.y) - phi0;
         const float w = 1.0f / max(dx * dx + dy * dy, 1.0f);
         a00 += w * dx * dx;
@@ -218,8 +218,8 @@ internal float2 EwRecoverMatsunoGillAnomWind(uint i, float max_speed)
         gy = (-a01 * b0 + a00 * b1) / det;
     }
 
-    const float coriolis = 2.0f * EwUniforms.RotationRateRadS * EwCellDirSinLatIn[i].w;
-    const float alpha = EwMatsunoGillAlpha(EwCellMaskFlagsIn[i]);
+    const float coriolis = 2.0f * EwUniforms.RotationRateRadS * EnergyWinds.CellDirSinLat[i].w;
+    const float alpha = EwMatsunoGillAlpha(EnergyWinds.CellMaskFlags[i]);
     const float denom = alpha * alpha + coriolis * coriolis;
     float ue = (alpha * gx + coriolis * gy) / denom;
     float un = (-coriolis * gx + alpha * gy) / denom;
@@ -252,10 +252,10 @@ void WindsInitRingTempCS(uint3 tid : SV_DispatchThreadID)
     const float cosEps = cos(EwUniforms.ObliquityDeg * k_EwDegToRad);
     const float p2Obliq = 0.5f * (3.0f * cosEps * cosEps - 1.0f);
     const float deltaT = 0.14f * EwUniforms.ReferenceTempK * p2Obliq;
-    const float sinLat = EwRingSinLatIn[r];
+    const float sinLat = Winds.RingSinLat[r];
     const float p2Lat = 0.5f * (3.0f * sinLat * sinLat - 1.0f);
 
-    EwRingMeanTOut[r] = (EwUniforms.ReferenceTempK - k_EwKelvinOffset) - deltaT * p2Lat;
+    Winds.RingMeanTOut[r] = (EwUniforms.ReferenceTempK - k_EwKelvinOffset) - deltaT * p2Lat;
 }
 
 // =============================================================================
@@ -276,10 +276,10 @@ void WindsZonalMomentumCS(uint3 tid : SV_DispatchThreadID)
     {
         for (uint r = 0u; r < ringCount; ++r)
         {
-            EwRingZonalTauVOut[r] = float2(0.0f, 0.0f);
+            Winds.RingZonalTauVOut[r] = float2(0.0f, 0.0f);
         }
 
-        EwWindScalarsRW[0].x = EwUniforms.HadleyWidthDeg;
+        Winds.ScalarsRW[0].x = EwUniforms.HadleyWidthDeg;
         return;
     }
 
@@ -290,11 +290,11 @@ void WindsZonalMomentumCS(uint3 tid : SV_DispatchThreadID)
 
     for (uint r = 0u; r < ringCount; ++r)
     {
-        const float sLat = clamp(EwRingSinLatIn[r], -1.0f, 1.0f);
+        const float sLat = clamp(Winds.RingSinLat[r], -1.0f, 1.0f);
         const float thetaR = asin(sLat);
-        const float tC = EwRingMeanTIn[r];
+        const float tC = Winds.RingMeanTIn[r];
         const float tK = max(tC + k_EwKelvinOffset, 100.0f);
-        const float countF = float(EwRingStartIn[r + 1u] - EwRingStartIn[r]);
+        const float countF = float(Winds.RingStart[r + 1u] - Winds.RingStart[r]);
 
         gs_RingTheta[r] = thetaR;
         gs_RingTempK[r] = tK;
@@ -327,7 +327,7 @@ void WindsZonalMomentumCS(uint3 tid : SV_DispatchThreadID)
             continue;
         }
 
-        const float countF = float(EwRingStartIn[r + 1u] - EwRingStartIn[r]);
+        const float countF = float(Winds.RingStart[r + 1u] - Winds.RingStart[r]);
         const float w = countF * exp(delta);
         mseLatNum += w * gs_RingTheta[r];
         mseLatDen += w;
@@ -355,7 +355,7 @@ void WindsZonalMomentumCS(uint3 tid : SV_DispatchThreadID)
         }
 
         gs_RingWorkA[r] = dTdT;
-        const float sLat = clamp(EwRingSinLatIn[r], -1.0f, 1.0f);
+        const float sLat = clamp(Winds.RingSinLat[r], -1.0f, 1.0f);
         const float cLat = sqrt(max(1.0f - sLat * sLat, 0.0f));
         const float c3 = cLat * cLat * cLat;
         const float safeSin = (sLat >= 0.0f) ? max(sLat, 0.08f) : min(sLat, -0.08f);
@@ -377,7 +377,7 @@ void WindsZonalMomentumCS(uint3 tid : SV_DispatchThreadID)
 
     for (uint r = 1u; r + 1u < ringCount; ++r)
     {
-        const float sLat = clamp(EwRingSinLatIn[r], -1.0f, 1.0f);
+        const float sLat = clamp(Winds.RingSinLat[r], -1.0f, 1.0f);
 
         if (abs(sLat) <= 0.08f)
         {
@@ -403,7 +403,7 @@ void WindsZonalMomentumCS(uint3 tid : SV_DispatchThreadID)
     const float phiBase = max(phiSym, 0.5f * (phiSym + min(phiSuper, phiSym * 1.35f)));
     const float phiH = min(phiBase + 0.35f * abs(phiA), k_EwHalfPi);
 
-    EwWindScalarsRW[0].x = phiH * k_EwRadToDeg;
+    Winds.ScalarsRW[0].x = phiH * k_EwRadToDeg;
 
     const float cDeform = sqrt(max(gH * deltaV, 1.0f));
     const float lDeformMid = cDeform / (k_EwSqrt2 * omega);
@@ -423,7 +423,7 @@ void WindsZonalMomentumCS(uint3 tid : SV_DispatchThreadID)
     for (uint r = 0u; r < ringCount; ++r)
     {
         const float dTdT = gs_RingWorkA[r];
-        const float sLat = clamp(EwRingSinLatIn[r], -1.0f, 1.0f);
+        const float sLat = clamp(Winds.RingSinLat[r], -1.0f, 1.0f);
         const float cLat = sqrt(max(1.0f - sLat * sLat, 0.0f));
         const float thetaR = gs_RingTheta[r];
         const float sigmaEady = (EwUniforms.EadyThermalWindCoeff / max(EwUniforms.RadiusM, 1.0e3f)) * abs(dTdT);
@@ -503,9 +503,9 @@ void WindsZonalMomentumCS(uint3 tid : SV_DispatchThreadID)
 
     for (uint r = 0u; r < ringCount; ++r)
     {
-        const float sLat = clamp(EwRingSinLatIn[r], -1.0f, 1.0f);
+        const float sLat = clamp(Winds.RingSinLat[r], -1.0f, 1.0f);
         const float cLat = sqrt(max(1.0f - sLat * sLat, 0.0f));
-        const float countF = float(EwRingStartIn[r + 1u] - EwRingStartIn[r]);
+        const float countF = float(Winds.RingStart[r + 1u] - Winds.RingStart[r]);
         const float denom = max(countF * cLat, 1.0e-6f);
         const float tauZonal = (gs_RingWorkA[r + 1u] - gs_RingWorkA[r]) / denom;
 
@@ -523,7 +523,7 @@ void WindsZonalMomentumCS(uint3 tid : SV_DispatchThreadID)
             vVal = 0.35f * vAmp * sin((k_EwPi * (absRel - safePhiH)) / safePhiH) * signRel * cLat;
         }
 
-        EwRingZonalTauVOut[r] = float2(tauZonal, vVal);
+        Winds.RingZonalTauVOut[r] = float2(tauZonal, vVal);
     }
 }
 
@@ -543,24 +543,24 @@ void WindsInitApplyCS(uint3 tid : SV_DispatchThreadID)
 
     if ((EwUniforms.Flags & k_EwFlagTidalLock) != 0u)
     {
-        EwAnnualWindRW[i] = float2(0.0f, 0.0f);
-        EwAnnualSurfaceTauRW[i] = float2(0.0f, 0.0f);
+        Winds.AnnualWindRW[i] = float2(0.0f, 0.0f);
+        Winds.AnnualSurfaceTauRW[i] = float2(0.0f, 0.0f);
         return;
     }
 
-    const uint r = EwCellRingIdxIn[i];
-    const float2 tauV = EwRingZonalTauVIn[r];
+    const uint r = EnergyWinds.CellRingIdx[i];
+    const float2 tauV = Winds.RingZonalTauVIn[r];
     const float tauX = tauV.x;
     const float vZon = tauV.y;
-    const bool isOcean = EwIsConnectedOcean(EwCellMaskFlagsIn[i]);
+    const bool isOcean = EwIsConnectedOcean(EnergyWinds.CellMaskFlags[i]);
     const float cd = isOcean ? k_EwDragCoeff : k_EwDragLand;
     const float rhoCd = EwUniforms.RhoAirKgM3 * cd;
     const float uGuess = ((tauX >= 0.0f) ? 1.0f : -1.0f) * sqrt(abs(tauX) / max(rhoCd, 1.0e-12f));
     const float vScaled = vZon * sqrt(k_EwDragCoeff / cd);
     const float tauY = rhoCd * sqrt(uGuess * uGuess + vScaled * vScaled) * vScaled;
 
-    EwAnnualWindRW[i] = EwInvertStressToWind(float2(tauX, tauY), rhoCd);
-    EwAnnualSurfaceTauRW[i] = float2(tauX, tauY);
+    Winds.AnnualWindRW[i] = EwInvertStressToWind(float2(tauX, tauY), rhoCd);
+    Winds.AnnualSurfaceTauRW[i] = float2(tauX, tauY);
 }
 
 [shader("compute")]
@@ -574,30 +574,30 @@ void WindsAnnualRingMeanCS(uint3 tid : SV_DispatchThreadID)
         return;
     }
 
-    const uint begin = EwRingStartIn[r];
-    const uint end = EwRingStartIn[r + 1u];
+    const uint begin = Winds.RingStart[r];
+    const uint end = Winds.RingStart[r + 1u];
     const float landDragRatioSqrt = sqrt(k_EwDragLand / k_EwDragCoeff);
     float2 sumMean = float2(0.0f, 0.0f);
     float2 sumOceanEq = float2(0.0f, 0.0f);
 
     for (uint e = begin; e < end; ++e)
     {
-        const uint cell = EwRingCellsIn[e];
-        const float2 w = EwAnnualWindIn[cell];
-        const float dragW = EwIsConnectedOcean(EwCellMaskFlagsIn[cell]) ? 1.0f : landDragRatioSqrt;
+        const uint cell = Winds.RingCells[e];
+        const float2 w = Winds.AnnualWindIn[cell];
+        const float dragW = EwIsConnectedOcean(EnergyWinds.CellMaskFlags[cell]) ? 1.0f : landDragRatioSqrt;
         sumMean += w;
         sumOceanEq += w * dragW;
     }
 
     const float invCnt = 1.0f / max(float(end - begin), 1.0f);
-    EwAnnualZonalWindOut[r] = float4(sumMean * invCnt, sumOceanEq * invCnt);
+    Winds.AnnualZonalWindOut[r] = float4(sumMean * invCnt, sumOceanEq * invCnt);
 }
 
 internal float EwSampleWindTempSl(uint cell, uint m_base)
 {
     return ((EwUniforms.Flags & k_EwFlagBroadcastAnnual) != 0u)
-        ? EwT0In[cell]
-        : EwTempSlMonthlyIn[m_base + cell];
+        ? Thermal.T0In[cell]
+        : Thermal.TempSlMonthlyIn[m_base + cell];
 }
 
 // =============================================================================
@@ -625,7 +625,7 @@ void WindsGlobalPartialCS(uint3 tid : SV_DispatchThreadID, uint3 gtid : SV_Group
 
     if (gtid.x == 0u)
     {
-        EwPartialF4Out[gid.x] = float4(sum, maxV, 0.0f, 0.0f);
+        EnergyWinds.PartialF4Out[gid.x] = float4(sum, maxV, 0.0f, 0.0f);
     }
 }
 
@@ -638,7 +638,7 @@ void WindsGlobalFinishCS(uint3 gtid : SV_GroupThreadID)
 
     for (uint idx = gtid.x; idx < EwUniforms.PartialCount; idx += 256u)
     {
-        const float2 p = EwPartialF4In[idx].xy;
+        const float2 p = EnergyWinds.PartialF4In[idx].xy;
         accSum += p.x;
         accMax = max(accMax, p.y);
     }
@@ -650,8 +650,8 @@ void WindsGlobalFinishCS(uint3 gtid : SV_GroupThreadID)
     if (gtid.x == 0u)
     {
         const float meanT = (EwUniforms.CellCount > 0u) ? (sum / float(EwUniforms.CellCount)) : 0.0f;
-        EwWindScalarsRW[0].y = meanT;
-        EwWindScalarsRW[0].w = maxV;
+        Winds.ScalarsRW[0].y = meanT;
+        Winds.ScalarsRW[0].w = maxV;
     }
 }
 
@@ -666,17 +666,17 @@ void WindsRingMeanCS(uint3 tid : SV_DispatchThreadID)
         return;
     }
 
-    const uint begin = EwRingStartIn[r];
-    const uint end = EwRingStartIn[r + 1u];
+    const uint begin = Winds.RingStart[r];
+    const uint end = Winds.RingStart[r + 1u];
     const uint mBase = EwUniforms.MonthIndex * EwUniforms.CellCount;
     float sum = 0.0f;
 
     for (uint e = begin; e < end; ++e)
     {
-        sum += EwSampleWindTempSl(EwRingCellsIn[e], mBase);
+        sum += EwSampleWindTempSl(Winds.RingCells[e], mBase);
     }
 
-    EwRingMeanTOut[r] = sum / max(float(end - begin), 1.0f);
+    Winds.RingMeanTOut[r] = sum / max(float(end - begin), 1.0f);
 }
 
 // 1 workgroup of 64 threads per longitude bin (72 workgroups): zero atomics, exact softmax MSE latitude.
@@ -692,14 +692,14 @@ void WindsRawItczCS(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     }
 
     const uint lane = gtid.x;
-    const uint begin = EwLonBinStartIn[b];
-    const uint end = EwLonBinStartIn[b + 1u];
+    const uint begin = Winds.LonBinStart[b];
+    const uint end = Winds.LonBinStart[b + 1u];
     const uint mBase = EwUniforms.MonthIndex * EwUniforms.CellCount;
     float localMax = -1.0e30f;
 
     for (uint e = begin + lane; e < end; e += k_ItczThreads)
     {
-        const uint cell = EwLonBinCellsIn[e];
+        const uint cell = Winds.LonBinCells[e];
         const float tSl = EwSampleWindTempSl(cell, mBase);
         const float qSat = EwSaturationSpecificHumidity(tSl, EwUniforms.SurfacePressurePa, EwUniforms.WaterAirMolarRatio);
         const float mse = EwUniforms.SpecificHeatCp * (tSl + k_EwKelvinOffset) + k_EwLv * EwUniforms.RelHumidity * qSat;
@@ -726,7 +726,7 @@ void WindsRawItczCS(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
 
     for (uint e = begin + lane; e < end; e += k_ItczThreads)
     {
-        const uint cell = EwLonBinCellsIn[e];
+        const uint cell = Winds.LonBinCells[e];
         const float tSl = EwSampleWindTempSl(cell, mBase);
         const float qSat = EwSaturationSpecificHumidity(tSl, EwUniforms.SurfacePressurePa, EwUniforms.WaterAirMolarRatio);
         const float mse = EwUniforms.SpecificHeatCp * (tSl + k_EwKelvinOffset) + k_EwLv * EwUniforms.RelHumidity * qSat;
@@ -738,7 +738,7 @@ void WindsRawItczCS(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
         }
 
         const float w = exp(delta);
-        localNum += w * EwCellLonFracLatIn[cell].y;
+        localNum += w * Winds.CellLonFracLat[cell].y;
         localDen += w;
     }
 
@@ -760,7 +760,7 @@ void WindsRawItczCS(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
 
     if (lane == 0u)
     {
-        EwRawItczOut[b] = (gs_ItczDen[0] > 0.0f) ? (gs_ItczNum[0] / gs_ItczDen[0]) : 0.0f;
+        Winds.RawItczOut[b] = (gs_ItczDen[0] > 0.0f) ? (gs_ItczNum[0] / gs_ItczDen[0]) : 0.0f;
     }
 }
 
@@ -786,14 +786,14 @@ void WindsSmoothItczCS(uint3 tid : SV_DispatchThreadID)
         const float w = exp(-0.5f * off * off);
         const uint idx = uint((int(b) + d + int(k_EwLonBins)) % int(k_EwLonBins));
         wSum += w;
-        vSum += w * EwRawItczIn[idx];
+        vSum += w * Winds.RawItczIn[idx];
     }
 
     const float smoothRaw = vSum / max(wSum, 1e-12f);
     const float limitDeg = max(EwUniforms.HadleyWidthDeg, 1.0f);
     const float ratio = smoothRaw / limitDeg;
     const float r2 = ratio * ratio;
-    EwSmoothItczOut[b] = smoothRaw / pow(1.0f + r2 * r2, 0.25f);
+    Winds.SmoothItczOut[b] = smoothRaw / pow(1.0f + r2 * r2, 0.25f);
 }
 
 // =============================================================================
@@ -811,10 +811,10 @@ void MatsunoGillAssembleScalarCS(uint3 tid : SV_DispatchThreadID)
     }
 
     const float kI = EwMatsunoGillKIso(i);
-    const uint4 nbr03 = EwLapNbr03In[i];
-    const uint4 nbr47 = EwLapNbr47In[i];
-    const float4 g03 = EwLapGeom03In[i];
-    const float4 g47 = EwLapGeom47In[i];
+    const uint4 nbr03 = EnergyWinds.LapNbr03[i];
+    const uint4 nbr47 = EnergyWinds.LapNbr47[i];
+    const float4 g03 = EnergyWinds.LapGeom03[i];
+    const float4 g47 = EnergyWinds.LapGeom47[i];
     float4 off03 = float4(0.0f, 0.0f, 0.0f, 0.0f);
     float4 off47 = float4(0.0f, 0.0f, 0.0f, 0.0f);
     float diffSum = 0.0f;
@@ -841,8 +841,8 @@ void MatsunoGillAssembleScalarCS(uint3 tid : SV_DispatchThreadID)
 
     const float2 betaI = EwMatsunoGillBetaDisp(i);
     const float invArea = 1.0f / EwUniforms.CellAreaM2;
-    const uint4 edgeNbr = EwEdgeNbrIn[i];
-    const float4 edgeLen = EwEdgeLenMIn[i];
+    const uint4 edgeNbr = EnergyWinds.EdgeNbr[i];
+    const float4 edgeLen = EnergyWinds.EdgeLenM[i];
     float inflowSum = 0.0f;
 
     [unroll]
@@ -888,10 +888,10 @@ void MatsunoGillAssembleScalarCS(uint3 tid : SV_DispatchThreadID)
     float4 hOff47;
     ReorderOffToHealpix(i, HealpixOrderFromCellCount(EwUniforms.CellCount), nbr03, nbr47, off03, off47, hOff03, hOff47);
 
-    ScalarDiagOut[i] = 1.0f + diffSum - inflowSum;
-    ScalarOff03Out[i] = hOff03;
-    ScalarOff47Out[i] = hOff47;
-    ActiveMaskOut[i] = 1u;
+    ScalarLevel.DiagOut[i] = 1.0f + diffSum - inflowSum;
+    ScalarLevel.Off03Out[i] = hOff03;
+    ScalarLevel.Off47Out[i] = hOff47;
+    ScalarLevel.ActiveMaskOut[i] = 1u;
 }
 
 [shader("compute")]
@@ -907,28 +907,28 @@ void MatsunoGillRhsCS(uint3 tid : SV_DispatchThreadID)
 
     const uint n = EwUniforms.CellCount;
     const uint mBase = EwUniforms.MonthIndex * n;
-    const float itczDeg = EwInterpolateItczDeg(EwCellLonFracLatIn[i].x);
+    const float itczDeg = EwInterpolateItczDeg(Winds.CellLonFracLat[i].x);
     const float tVal = EwSampleWindTempSl(i, mBase);
     const bool lockedToStar = (EwUniforms.Flags & k_EwFlagTidalLock) != 0u;
     const float tAnom = lockedToStar
-        ? clamp(tVal - EwWindScalarsIn[0].y, -45.0f, 45.0f)
-        : clamp(tVal - EwRingMeanTIn[EwCellRingIdxIn[i]], -30.0f, 30.0f);
+        ? clamp(tVal - Winds.ScalarsIn[0].y, -45.0f, 45.0f)
+        : clamp(tVal - Winds.RingMeanTIn[EnergyWinds.CellRingIdx[i]], -30.0f, 30.0f);
 
     if ((EwUniforms.Flags & k_EwFlagBroadcastAnnual) != 0u)
     {
         [unroll]
         for (uint m = 0u; m < k_EwMonths; ++m)
         {
-            EwItczMonthlyOut[m * n + i] = itczDeg;
+            Winds.ItczMonthlyOut[m * n + i] = itczDeg;
         }
     }
     else
     {
-        EwItczMonthlyOut[mBase + i] = itczDeg;
+        Winds.ItczMonthlyOut[mBase + i] = itczDeg;
     }
 
-    ScalarOuterBOut[i] = (0.35f * EwUniforms.GasConstantRd) * tAnom;
-    ScalarOuterXRW[i] = float2(0.0f, 0.0f);
+    ScalarBicg.OuterBOut[i] = (0.35f * EwUniforms.GasConstantRd) * tAnom;
+    ScalarBicg.OuterXRW[i] = float2(0.0f, 0.0f);
 }
 
 [shader("compute")]
@@ -944,17 +944,17 @@ void MatsunoGillRecoverWindCS(uint3 tid : SV_DispatchThreadID)
 
     const bool lockedToStar = (EwUniforms.Flags & k_EwFlagTidalLock) != 0u;
     const float maxAnomSpeed = lockedToStar
-        ? EwComputeCarnotWindBoundMS(EwWindScalarsIn[0].w)
+        ? EwComputeCarnotWindBoundMS(Winds.ScalarsIn[0].w)
         : k_EwMaxAnomSpeedMS;
     const float2 anom = EwRecoverMatsunoGillAnomWind(i, maxAnomSpeed);
-    const bool isOcean = EwIsConnectedOcean(EwCellMaskFlagsIn[i]);
+    const bool isOcean = EwIsConnectedOcean(EnergyWinds.CellMaskFlags[i]);
     const float cd = isOcean ? k_EwDragCoeff : k_EwDragLand;
     const float rhoCd = EwUniforms.RhoAirKgM3 * cd;
     float2 rawWind = anom;
 
     if (!lockedToStar)
     {
-        const float2 tauV = EwRingZonalTauVIn[EwCellRingIdxIn[i]];
+        const float2 tauV = Winds.RingZonalTauVIn[EnergyWinds.CellRingIdx[i]];
         const float tauZ = tauV.x;
         const float uZon = ((tauZ >= 0.0f) ? 1.0f : -1.0f) * sqrt(abs(tauZ) / max(rhoCd, 1.0e-12f));
         const float vZon = tauV.y * sqrt(k_EwDragCoeff / cd);
@@ -962,7 +962,7 @@ void MatsunoGillRecoverWindCS(uint3 tid : SV_DispatchThreadID)
     }
 
     const float rawSpeed = sqrt(rawWind.x * rawWind.x + rawWind.y * rawWind.y);
-    EwRawStressOut[i] = (rhoCd * rawSpeed) * rawWind;
+    Winds.RawStressOut[i] = (rhoCd * rawSpeed) * rawWind;
 }
 
 [shader("compute")]
@@ -976,16 +976,16 @@ void WindsRingRawTauMeanCS(uint3 tid : SV_DispatchThreadID)
         return;
     }
 
-    const uint begin = EwRingStartIn[r];
-    const uint end = EwRingStartIn[r + 1u];
+    const uint begin = Winds.RingStart[r];
+    const uint end = Winds.RingStart[r + 1u];
     float sum = 0.0f;
 
     for (uint e = begin; e < end; ++e)
     {
-        sum += EwRawStressIn[EwRingCellsIn[e]].x;
+        sum += Winds.RawStressIn[Winds.RingCells[e]].x;
     }
 
-    EwRingRawTauMeanOut[r] = sum / max(float(end - begin), 1.0f);
+    Winds.RingRawTauMeanOut[r] = sum / max(float(end - begin), 1.0f);
 }
 
 [shader("compute")]
@@ -997,15 +997,15 @@ void WindsGlobalTorquePartialCS(uint3 tid : SV_DispatchThreadID, uint3 gtid : SV
 
     if (i < EwUniforms.CellCount)
     {
-        const float cLat = EwCellBasisEastIn[i].w;
-        local = float2(EwRawStressIn[i].x * cLat, cLat * cLat);
+        const float cLat = EnergyWinds.CellBasisEast[i].w;
+        local = float2(Winds.RawStressIn[i].x * cLat, cLat * cLat);
     }
 
     const float2 sum = EwWorkgroupSumFloat2(local, gtid.x);
 
     if (gtid.x == 0u)
     {
-        EwPartialF4Out[gid.x] = float4(sum.x, sum.y, 0.0f, 0.0f);
+        EnergyWinds.PartialF4Out[gid.x] = float4(sum.x, sum.y, 0.0f, 0.0f);
     }
 }
 
@@ -1017,14 +1017,14 @@ void WindsGlobalTorqueFinishCS(uint3 gtid : SV_GroupThreadID)
 
     for (uint idx = gtid.x; idx < EwUniforms.PartialCount; idx += 256u)
     {
-        acc += EwPartialF4In[idx].xy;
+        acc += EnergyWinds.PartialF4In[idx].xy;
     }
 
     const float2 sum = EwWorkgroupSumFloat2(acc, gtid.x);
 
     if (gtid.x == 0u)
     {
-        EwWindScalarsRW[0].w = (sum.y > 1.0e-12f) ? (sum.x / sum.y) : 0.0f;
+        Winds.ScalarsRW[0].w = (sum.y > 1.0e-12f) ? (sum.x / sum.y) : 0.0f;
     }
 }
 
@@ -1040,19 +1040,19 @@ void WindsFinalizeMonthCS(uint3 tid : SV_DispatchThreadID)
     }
 
     const bool lockedToStar = (EwUniforms.Flags & k_EwFlagTidalLock) != 0u;
-    const bool isOcean = EwIsConnectedOcean(EwCellMaskFlagsIn[i]);
+    const bool isOcean = EwIsConnectedOcean(EnergyWinds.CellMaskFlags[i]);
     const float cd = isOcean ? k_EwDragCoeff : k_EwDragLand;
     const float rhoCd = EwUniforms.RhoAirKgM3 * cd;
-    float2 tau = EwRawStressIn[i];
+    float2 tau = Winds.RawStressIn[i];
 
     if (!lockedToStar)
     {
-        const uint r = EwCellRingIdxIn[i];
-        tau.x += (EwRingZonalTauVIn[r].x - EwRingRawTauMeanIn[r]);
+        const uint r = EnergyWinds.CellRingIdx[i];
+        tau.x += (Winds.RingZonalTauVIn[r].x - Winds.RingRawTauMeanIn[r]);
     }
     else
     {
-        tau.x -= EwWindScalarsIn[0].w * EwCellBasisEastIn[i].w;
+        tau.x -= Winds.ScalarsIn[0].w * EnergyWinds.CellBasisEast[i].w;
     }
 
     const float2 wind = EwInvertStressToWind(tau, rhoCd);
@@ -1064,30 +1064,30 @@ void WindsFinalizeMonthCS(uint3 tid : SV_DispatchThreadID)
         for (uint m = 0u; m < k_EwMonths; ++m)
         {
             const uint mIdx = m * n + i;
-            MonthlyWindEastOut[mIdx] = wind.x;
-            MonthlyWindNorthOut[mIdx] = wind.y;
+            Winds.MonthlyWindEastOut[mIdx] = wind.x;
+            Winds.MonthlyWindNorthOut[mIdx] = wind.y;
         }
 
-        EwAnnualWindRW[i] = wind;
-        EwAnnualSurfaceTauRW[i] = tau;
+        Winds.AnnualWindRW[i] = wind;
+        Winds.AnnualSurfaceTauRW[i] = tau;
         return;
     }
 
     const uint mIdx = EwUniforms.MonthIndex * n + i;
-    MonthlyWindEastOut[mIdx] = wind.x;
-    MonthlyWindNorthOut[mIdx] = wind.y;
+    Winds.MonthlyWindEastOut[mIdx] = wind.x;
+    Winds.MonthlyWindNorthOut[mIdx] = wind.y;
 
     const float2 windContrib = wind * (1.0f / 12.0f);
     const float2 tauContrib = tau * (1.0f / 12.0f);
 
     if (EwUniforms.MonthIndex == 0u)
     {
-        EwAnnualWindRW[i] = windContrib;
-        EwAnnualSurfaceTauRW[i] = tauContrib;
+        Winds.AnnualWindRW[i] = windContrib;
+        Winds.AnnualSurfaceTauRW[i] = tauContrib;
     }
     else
     {
-        EwAnnualWindRW[i] += windContrib;
-        EwAnnualSurfaceTauRW[i] += tauContrib;
+        Winds.AnnualWindRW[i] += windContrib;
+        Winds.AnnualSurfaceTauRW[i] += tauContrib;
     }
 }

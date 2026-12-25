@@ -253,14 +253,13 @@ set(PLANET_CLIMATE_SHADER_DIR "${PROJECT_SOURCE_DIR}/assets/shaders/compute/Plan
 lodestone_add_shader_cook(planet_climate_shaders
     OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/climate_cooked"
     HOST_TYPES "math/ShaderHostTypes.hpp"
-    TARGETS spirv
+    TARGETS spirv spirv-modern-mutable
     INCLUDE_DIRS "${PLANET_SOLVER_SHADER_DIR}"
     OPTIONS --O3 --g3
     MODULES "${PLANET_CLIMATE_SHADER_DIR}/ClimateSphere.slang")
 set_target_properties(planet_climate_shaders PROPERTIES FOLDER "Applications/PlanetGen")
 
 add_library(planet_climate_gpu STATIC
-    "climate_gpu/ClimateGpuBlock2Ops.cpp"
     "climate_gpu/ClimateGpuContext.cpp"
     "climate_gpu/ClimateGpuContext.hpp"
     "climate_gpu/ClimateGpuEnergyWinds.cpp"
@@ -269,11 +268,11 @@ add_library(planet_climate_gpu STATIC
     "climate_gpu/ClimateGpuGraph.hpp"
     "climate_gpu/ClimateGpuMoisture.cpp"
     "climate_gpu/ClimateGpuMoisture.hpp"
+    "climate_gpu/ClimateGpuOps.cpp"
     "climate_gpu/ClimateGpuOps.hpp"
     "climate_gpu/ClimateGpuPacking.cpp"
     "climate_gpu/ClimateGpuRunner.cpp"
     "climate_gpu/ClimateGpuRunner.hpp"
-    "climate_gpu/ClimateGpuScalarOps.cpp"
     "climate_gpu/ClimateGpuTypes.hpp"
     "${PLANET_CLIMATE_SHADER_DIR}/ClimateSphere.slang"
     "${PROJECT_SOURCE_DIR}/tests/integration_tests/fixtures/HeadlessBoot.cpp"
@@ -293,7 +292,6 @@ diamond_dogs_add_pch(planet_climate_gpu LIBRARY)
 
 add_executable(PlanetClimate
     "climate/climate_main.cpp")
-target_include_directories(PlanetClimate PRIVATE "${PROJECT_SOURCE_DIR}/third_party/json/include")
 target_link_libraries(PlanetClimate PRIVATE planet_climate planet_climate_gpu)
 target_compile_definitions(PlanetClimate PRIVATE "NOMINMAX")
 set_target_properties(PlanetClimate PROPERTIES FOLDER "Applications/PlanetGen" CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES)

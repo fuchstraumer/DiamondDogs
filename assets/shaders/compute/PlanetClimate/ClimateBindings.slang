@@ -1,5 +1,6 @@
 implementing ClimateSphere;
 import LodestoneAttributes;
+import LodestoneBuffers;
 
 // Per-level solver uniforms. Never named Params (Lodestone reserves Params for push constants).
 struct ClimateSolverUniforms
@@ -234,8 +235,8 @@ internal void LoadLevelNeighbors(uint idx, uint stencil, out uint4 out_n03, out 
     }
     else
     {
-        out_n03 = Nbr03In[idx];
-        out_n47 = (stencil > 4u) ? Nbr47In[idx] : uint4(0u, 0u, 0u, 0u);
+        out_n03 = ScalarLevel.Nbr03In[idx];
+        out_n47 = (stencil > 4u) ? ScalarLevel.Nbr47In[idx] : uint4(0u, 0u, 0u, 0u);
     }
 }
 
@@ -247,8 +248,8 @@ internal void LoadFineNeighbors(uint fs, uint stencil, out uint4 out_n03, out ui
     }
     else
     {
-        out_n03 = FineNbr03In[fs];
-        out_n47 = (stencil > 4u) ? FineNbr47In[fs] : uint4(0u, 0u, 0u, 0u);
+        out_n03 = ScalarCross.FineNbr03[fs];
+        out_n47 = (stencil > 4u) ? ScalarCross.FineNbr47[fs] : uint4(0u, 0u, 0u, 0u);
     }
 }
 
@@ -270,238 +271,262 @@ internal uint2 PackHalf4(float4 v)
 ConstantBuffer<ClimateSolverUniforms> SolverUniforms;
 
 // =============================================================================
-// Scalar operator & MG level buffers (prefix "Climate.S." / "Climate.S.L{k}.")
+// Scalar operator, cross-level, and BiCGStab binding groups
 // =============================================================================
-[ls_resource_tags("SameAs:Diag")]
-StructuredBuffer<float> ScalarDiagIn;
-[ls_resource_tags("Access:WriteOnly SameAs:Diag")]
-RWStructuredBuffer<float> ScalarDiagOut;
+struct ScalarLevelBuffers
+{
+    [ls_resource_tags("SameAs:Diag")]
+    ReadBuffer<float> DiagIn;
+    [ls_resource_tags("Access:WriteOnly SameAs:Diag")]
+    ReadWriteBuffer<float> DiagOut;
 
-[ls_resource_tags("SameAs:Nbr03")]
-StructuredBuffer<uint4> Nbr03In;
-[ls_resource_tags("Access:WriteOnly SameAs:Nbr03")]
-RWStructuredBuffer<uint4> Nbr03Out;
+    [ls_resource_tags("SameAs:Nbr03")]
+    ReadBuffer<uint4> Nbr03In;
+    [ls_resource_tags("Access:WriteOnly SameAs:Nbr03")]
+    ReadWriteBuffer<uint4> Nbr03Out;
 
-[ls_resource_tags("SameAs:Nbr47")]
-StructuredBuffer<uint4> Nbr47In;
-[ls_resource_tags("Access:WriteOnly SameAs:Nbr47")]
-RWStructuredBuffer<uint4> Nbr47Out;
+    [ls_resource_tags("SameAs:Nbr47")]
+    ReadBuffer<uint4> Nbr47In;
+    [ls_resource_tags("Access:WriteOnly SameAs:Nbr47")]
+    ReadWriteBuffer<uint4> Nbr47Out;
 
-[ls_resource_tags("SameAs:Off03")]
-StructuredBuffer<float4> ScalarOff03In;
-[ls_resource_tags("Access:WriteOnly SameAs:Off03")]
-RWStructuredBuffer<float4> ScalarOff03Out;
+    [ls_resource_tags("SameAs:Off03")]
+    ReadBuffer<float4> Off03In;
+    [ls_resource_tags("Access:WriteOnly SameAs:Off03")]
+    ReadWriteBuffer<float4> Off03Out;
 
-[ls_resource_tags("SameAs:Off47")]
-StructuredBuffer<float4> ScalarOff47In;
-[ls_resource_tags("Access:WriteOnly SameAs:Off47")]
-RWStructuredBuffer<float4> ScalarOff47Out;
+    [ls_resource_tags("SameAs:Off47")]
+    ReadBuffer<float4> Off47In;
+    [ls_resource_tags("Access:WriteOnly SameAs:Off47")]
+    ReadWriteBuffer<float4> Off47Out;
 
-// Row-scaled fp16 off-diagonals for smoother & fused residual+restrict (8 halves in uint4).
-[ls_resource_tags("SameAs:OffH")]
-StructuredBuffer<uint4> ScalarOffHIn;
-[ls_resource_tags("Access:WriteOnly SameAs:OffH")]
-RWStructuredBuffer<uint4> ScalarOffHOut;
+    [ls_resource_tags("SameAs:OffH")]
+    ReadBuffer<uint4> OffHIn;
+    [ls_resource_tags("Access:WriteOnly SameAs:OffH")]
+    ReadWriteBuffer<uint4> OffHOut;
 
-[ls_resource_tags("SameAs:RowScale")]
-StructuredBuffer<float> ScalarRowScaleIn;
-[ls_resource_tags("Access:WriteOnly SameAs:RowScale")]
-RWStructuredBuffer<float> ScalarRowScaleOut;
+    [ls_resource_tags("SameAs:RowScale")]
+    ReadBuffer<float> RowScaleIn;
+    [ls_resource_tags("Access:WriteOnly SameAs:RowScale")]
+    ReadWriteBuffer<float> RowScaleOut;
 
-// Active mask (1 = active, 0 = Dirichlet land excluded from coarse aggregation).
-[ls_resource_tags("SameAs:ActiveMask")]
-StructuredBuffer<uint> ActiveMaskIn;
-[ls_resource_tags("Access:WriteOnly SameAs:ActiveMask")]
-RWStructuredBuffer<uint> ActiveMaskOut;
+    [ls_resource_tags("SameAs:ActiveMask")]
+    ReadBuffer<uint> ActiveMaskIn;
+    [ls_resource_tags("Access:WriteOnly SameAs:ActiveMask")]
+    ReadWriteBuffer<uint> ActiveMaskOut;
 
-// Per-level MG vectors (explicit src/dst slots prevent read/write alias conflicts).
-[ls_resource_tags("SameAs:MgB")]
-StructuredBuffer<float> ScalarMgBIn;
-[ls_resource_tags("Access:WriteOnly SameAs:MgB")]
-RWStructuredBuffer<float> ScalarMgBOut;
+    [ls_resource_tags("SameAs:MgB")]
+    ReadBuffer<float> MgBIn;
+    [ls_resource_tags("Access:WriteOnly SameAs:MgB")]
+    ReadWriteBuffer<float> MgBOut;
 
-StructuredBuffer<float> ScalarVecSrcIn;
-[ls_resource_tags("Access:WriteOnly")]
-RWStructuredBuffer<float> ScalarVecDstOut;
-RWStructuredBuffer<float> ScalarVecRW;
+    ReadBuffer<float> VecSrcIn;
+    [ls_resource_tags("Access:WriteOnly")]
+    ReadWriteBuffer<float> VecDstOut;
+    ReadWriteBuffer<float> VecRW;
+};
 
-// Cross-level scalar bindings (bound explicitly by ClimateGpuOps).
-StructuredBuffer<float> FineScalarDiagIn;
-StructuredBuffer<uint4> FineNbr03In;
-StructuredBuffer<uint4> FineNbr47In;
-StructuredBuffer<float4> FineScalarOff03In;
-StructuredBuffer<float4> FineScalarOff47In;
-StructuredBuffer<uint4> FineScalarOffHIn;
-StructuredBuffer<float> FineScalarRowScaleIn;
-StructuredBuffer<uint> FineActiveMaskIn;
-StructuredBuffer<float> FineScalarMgBIn;
-StructuredBuffer<float> FineScalarMgXIn;
-StructuredBuffer<float> CoarseScalarMgXIn;
+struct ScalarCrossBuffers
+{
+    ReadBuffer<float> FineDiag;
+    ReadBuffer<uint4> FineNbr03;
+    ReadBuffer<uint4> FineNbr47;
+    ReadBuffer<float4> FineOff03;
+    ReadBuffer<float4> FineOff47;
+    ReadBuffer<uint4> FineOffH;
+    ReadBuffer<float> FineRowScale;
+    ReadBuffer<uint> FineActiveMask;
+    ReadBuffer<float> FineMgB;
+    ReadBuffer<float> FineMgX;
+    ReadBuffer<float> CoarseMgX;
+};
 
-// =============================================================================
-// 2x2 Block operator & MG level buffers (prefix "Climate.B." / "Climate.B.L{k}.")
-// =============================================================================
-// (D00, D01, D10, D11) packed per cell; 2x2 inverse is recomputed in registers during smoothing.
-[ls_resource_tags("SameAs:Diag")]
-StructuredBuffer<float4> BlockDiagIn;
-[ls_resource_tags("Access:WriteOnly SameAs:Diag")]
-RWStructuredBuffer<float4> BlockDiagOut;
+struct BlockLevelBuffers
+{
+    [ls_resource_tags("SameAs:Diag")]
+    ReadBuffer<float4> DiagIn;
+    [ls_resource_tags("Access:WriteOnly SameAs:Diag")]
+    ReadWriteBuffer<float4> DiagOut;
 
-[ls_resource_tags("SameAs:Off00_03")]
-StructuredBuffer<float4> BlockOff00_03In;
-[ls_resource_tags("Access:WriteOnly SameAs:Off00_03")]
-RWStructuredBuffer<float4> BlockOff00_03Out;
+    [ls_resource_tags("SameAs:Off00_03")]
+    ReadBuffer<float4> Off00_03In;
+    [ls_resource_tags("Access:WriteOnly SameAs:Off00_03")]
+    ReadWriteBuffer<float4> Off00_03Out;
 
-[ls_resource_tags("SameAs:Off00_47")]
-StructuredBuffer<float4> BlockOff00_47In;
-[ls_resource_tags("Access:WriteOnly SameAs:Off00_47")]
-RWStructuredBuffer<float4> BlockOff00_47Out;
+    [ls_resource_tags("SameAs:Off00_47")]
+    ReadBuffer<float4> Off00_47In;
+    [ls_resource_tags("Access:WriteOnly SameAs:Off00_47")]
+    ReadWriteBuffer<float4> Off00_47Out;
 
-[ls_resource_tags("SameAs:Off11_03")]
-StructuredBuffer<float4> BlockOff11_03In;
-[ls_resource_tags("Access:WriteOnly SameAs:Off11_03")]
-RWStructuredBuffer<float4> BlockOff11_03Out;
+    [ls_resource_tags("SameAs:Off11_03")]
+    ReadBuffer<float4> Off11_03In;
+    [ls_resource_tags("Access:WriteOnly SameAs:Off11_03")]
+    ReadWriteBuffer<float4> Off11_03Out;
 
-[ls_resource_tags("SameAs:Off11_47")]
-StructuredBuffer<float4> BlockOff11_47In;
-[ls_resource_tags("Access:WriteOnly SameAs:Off11_47")]
-RWStructuredBuffer<float4> BlockOff11_47Out;
+    [ls_resource_tags("SameAs:Off11_47")]
+    ReadBuffer<float4> Off11_47In;
+    [ls_resource_tags("Access:WriteOnly SameAs:Off11_47")]
+    ReadWriteBuffer<float4> Off11_47Out;
 
-[ls_resource_tags("SameAs:Off00H")]
-StructuredBuffer<uint4> BlockOff00HIn;
-[ls_resource_tags("Access:WriteOnly SameAs:Off00H")]
-RWStructuredBuffer<uint4> BlockOff00HOut;
+    [ls_resource_tags("SameAs:Off00H")]
+    ReadBuffer<uint4> Off00HIn;
+    [ls_resource_tags("Access:WriteOnly SameAs:Off00H")]
+    ReadWriteBuffer<uint4> Off00HOut;
 
-[ls_resource_tags("SameAs:Off11H")]
-StructuredBuffer<uint4> BlockOff11HIn;
-[ls_resource_tags("Access:WriteOnly SameAs:Off11H")]
-RWStructuredBuffer<uint4> BlockOff11HOut;
+    [ls_resource_tags("SameAs:Off11H")]
+    ReadBuffer<uint4> Off11HIn;
+    [ls_resource_tags("Access:WriteOnly SameAs:Off11H")]
+    ReadWriteBuffer<uint4> Off11HOut;
 
-[ls_resource_tags("SameAs:RowScale")]
-StructuredBuffer<float2> BlockRowScaleIn;
-[ls_resource_tags("Access:WriteOnly SameAs:RowScale")]
-RWStructuredBuffer<float2> BlockRowScaleOut;
+    [ls_resource_tags("SameAs:RowScale")]
+    ReadBuffer<float2> RowScaleIn;
+    [ls_resource_tags("Access:WriteOnly SameAs:RowScale")]
+    ReadWriteBuffer<float2> RowScaleOut;
 
-[ls_resource_tags("SameAs:MgB")]
-StructuredBuffer<float2> BlockMgBIn;
-[ls_resource_tags("Access:WriteOnly SameAs:MgB")]
-RWStructuredBuffer<float2> BlockMgBOut;
+    [ls_resource_tags("SameAs:MgB")]
+    ReadBuffer<float2> MgBIn;
+    [ls_resource_tags("Access:WriteOnly SameAs:MgB")]
+    ReadWriteBuffer<float2> MgBOut;
 
-StructuredBuffer<float2> BlockVecSrcIn;
-[ls_resource_tags("Access:WriteOnly")]
-RWStructuredBuffer<float2> BlockVecDstOut;
-RWStructuredBuffer<float2> BlockVecRW;
+    ReadBuffer<float2> VecSrcIn;
+    [ls_resource_tags("Access:WriteOnly")]
+    ReadWriteBuffer<float2> VecDstOut;
+    ReadWriteBuffer<float2> VecRW;
+};
 
-// Cross-level block2 bindings (bound explicitly by ClimateGpuOps).
-StructuredBuffer<float4> FineBlockDiagIn;
-StructuredBuffer<float4> FineBlockOff00_03In;
-StructuredBuffer<float4> FineBlockOff00_47In;
-StructuredBuffer<float4> FineBlockOff11_03In;
-StructuredBuffer<float4> FineBlockOff11_47In;
-StructuredBuffer<uint4> FineBlockOff00HIn;
-StructuredBuffer<uint4> FineBlockOff11HIn;
-StructuredBuffer<float2> FineBlockRowScaleIn;
-StructuredBuffer<float2> FineBlockMgBIn;
-StructuredBuffer<float2> FineBlockMgXIn;
-StructuredBuffer<float2> CoarseBlockMgXIn;
+struct BlockCrossBuffers
+{
+    ReadBuffer<float4> FineDiag;
+    ReadBuffer<float4> FineOff00Lo;
+    ReadBuffer<float4> FineOff00Hi;
+    ReadBuffer<float4> FineOff11Lo;
+    ReadBuffer<float4> FineOff11Hi;
+    ReadBuffer<uint4> FineOff00H;
+    ReadBuffer<uint4> FineOff11H;
+    ReadBuffer<float2> FineRowScale;
+    ReadBuffer<float2> FineMgB;
+    ReadBuffer<float2> FineMgX;
+    ReadBuffer<float2> CoarseMgX;
+};
 
-// =============================================================================
-// Shared coarsest inverse, BiCGStab vectors, outer Dekker state, and reductions
-// =============================================================================
-[ls_resource_tags("Access:WriteOnly SameAs:DirectInverse")]
-RWStructuredBuffer<float> DirectInverseOut;
-[ls_resource_tags("SameAs:DirectInverse")]
-StructuredBuffer<float> DirectInverseIn;
+struct SolverSharedBuffers
+{
+    [ls_resource_tags("Access:WriteOnly SameAs:DirectInverse")]
+    ReadWriteBuffer<float> DirectInverseOut;
+    [ls_resource_tags("SameAs:DirectInverse")]
+    ReadBuffer<float> DirectInverseIn;
 
-[ls_resource_tags("SameAs:BicgScalars")]
-RWStructuredBuffer<float> BicgScalarsRW;
-[ls_resource_tags("SameAs:BicgScalars")]
-StructuredBuffer<float> BicgScalarsIn;
+    [ls_resource_tags("SameAs:BicgScalars")]
+    ReadWriteBuffer<float> BicgScalarsRW;
+    [ls_resource_tags("SameAs:BicgScalars")]
+    ReadBuffer<float> BicgScalarsIn;
 
-// Compensated Dekker double-float dot product partials.
-[ls_resource_tags("Access:WriteOnly SameAs:PartialDot")]
-RWStructuredBuffer<float2> PartialDotOut;
-[ls_resource_tags("SameAs:PartialDot")]
-StructuredBuffer<float2> PartialDotIn;
+    [ls_resource_tags("Access:WriteOnly SameAs:PartialDot")]
+    ReadWriteBuffer<float2> PartialDotOut;
+    [ls_resource_tags("SameAs:PartialDot")]
+    ReadBuffer<float2> PartialDotIn;
 
-// Generic dot-product input slots (bound per pass).
-StructuredBuffer<float> ScalarDotAIn;
-StructuredBuffer<float> ScalarDotBIn;
-StructuredBuffer<float2> BlockDotAIn;
-StructuredBuffer<float2> BlockDotBIn;
+    ReadBuffer<float> ScalarDotAIn;
+    ReadBuffer<float> ScalarDotBIn;
+    ReadBuffer<float2> BlockDotAIn;
+    ReadBuffer<float2> BlockDotBIn;
+};
 
-// BiCGStab fine-level vectors (scalar).
-[ls_resource_tags("SameAs:BiR")]
-StructuredBuffer<float> ScalarBiRIn;
-[ls_resource_tags("Access:WriteOnly SameAs:BiR")]
-RWStructuredBuffer<float> ScalarBiROut;
-[ls_resource_tags("SameAs:BiV")]
-StructuredBuffer<float> ScalarBiVIn;
-[ls_resource_tags("SameAs:BiP")]
-RWStructuredBuffer<float> ScalarBiPRW;
-[ls_resource_tags("SameAs:BiS")]
-StructuredBuffer<float> ScalarBiSIn;
-[ls_resource_tags("Access:WriteOnly SameAs:BiS")]
-RWStructuredBuffer<float> ScalarBiSOut;
-[ls_resource_tags("SameAs:BiT")]
-StructuredBuffer<float> ScalarBiTIn;
-[ls_resource_tags("SameAs:BiPh")]
-StructuredBuffer<float> ScalarBiPhIn;
-[ls_resource_tags("SameAs:BiSh")]
-StructuredBuffer<float> ScalarBiShIn;
-[ls_resource_tags("SameAs:BiX")]
-RWStructuredBuffer<float> ScalarBiXRW;
-[ls_resource_tags("SameAs:BiX")]
-StructuredBuffer<float> ScalarBiXIn;
-[ls_resource_tags("Access:WriteOnly SameAs:BiX")]
-RWStructuredBuffer<float> ScalarBiXOut;
-[ls_resource_tags("Access:WriteOnly SameAs:BiB")]
-RWStructuredBuffer<float> ScalarBiBOut;
+struct ScalarBicgBuffers
+{
+    [ls_resource_tags("SameAs:BiR")]
+    ReadBuffer<float> BiRIn;
+    [ls_resource_tags("Access:WriteOnly SameAs:BiR")]
+    ReadWriteBuffer<float> BiROut;
+    [ls_resource_tags("SameAs:BiV")]
+    ReadBuffer<float> BiVIn;
+    [ls_resource_tags("SameAs:BiP")]
+    ReadWriteBuffer<float> BiPRW;
+    [ls_resource_tags("SameAs:BiS")]
+    ReadBuffer<float> BiSIn;
+    [ls_resource_tags("Access:WriteOnly SameAs:BiS")]
+    ReadWriteBuffer<float> BiSOut;
+    [ls_resource_tags("SameAs:BiT")]
+    ReadBuffer<float> BiTIn;
+    [ls_resource_tags("SameAs:BiPh")]
+    ReadBuffer<float> BiPhIn;
+    [ls_resource_tags("SameAs:BiSh")]
+    ReadBuffer<float> BiShIn;
+    [ls_resource_tags("SameAs:BiX")]
+    ReadWriteBuffer<float> BiXRW;
+    [ls_resource_tags("SameAs:BiX")]
+    ReadBuffer<float> BiXIn;
+    [ls_resource_tags("Access:WriteOnly SameAs:BiX")]
+    ReadWriteBuffer<float> BiXOut;
+    [ls_resource_tags("Access:WriteOnly SameAs:BiB")]
+    ReadWriteBuffer<float> BiBOut;
 
-// Outer Dekker double-float solution and RHS (scalar).
-[ls_resource_tags("SameAs:OuterX")]
-RWStructuredBuffer<float2> ScalarOuterXRW;
-[ls_resource_tags("SameAs:OuterX")]
-StructuredBuffer<float2> ScalarOuterXIn;
-[ls_resource_tags("SameAs:OuterB")]
-StructuredBuffer<float> ScalarOuterBIn;
-[ls_resource_tags("Access:WriteOnly SameAs:OuterB")]
-RWStructuredBuffer<float> ScalarOuterBOut;
+    [ls_resource_tags("SameAs:OuterX")]
+    ReadWriteBuffer<float2> OuterXRW;
+    [ls_resource_tags("SameAs:OuterX")]
+    ReadBuffer<float2> OuterXIn;
+    [ls_resource_tags("SameAs:OuterB")]
+    ReadBuffer<float> OuterBIn;
+    [ls_resource_tags("Access:WriteOnly SameAs:OuterB")]
+    ReadWriteBuffer<float> OuterBOut;
+};
 
-// BiCGStab fine-level vectors (2x2 block).
-[ls_resource_tags("SameAs:BiR")]
-StructuredBuffer<float2> BlockBiRIn;
-[ls_resource_tags("Access:WriteOnly SameAs:BiR")]
-RWStructuredBuffer<float2> BlockBiROut;
-[ls_resource_tags("SameAs:BiV")]
-StructuredBuffer<float2> BlockBiVIn;
-[ls_resource_tags("SameAs:BiP")]
-RWStructuredBuffer<float2> BlockBiPRW;
-[ls_resource_tags("SameAs:BiS")]
-StructuredBuffer<float2> BlockBiSIn;
-[ls_resource_tags("Access:WriteOnly SameAs:BiS")]
-RWStructuredBuffer<float2> BlockBiSOut;
-[ls_resource_tags("SameAs:BiT")]
-StructuredBuffer<float2> BlockBiTIn;
-[ls_resource_tags("SameAs:BiPh")]
-StructuredBuffer<float2> BlockBiPhIn;
-[ls_resource_tags("SameAs:BiSh")]
-StructuredBuffer<float2> BlockBiShIn;
-[ls_resource_tags("SameAs:BiX")]
-RWStructuredBuffer<float2> BlockBiXRW;
-[ls_resource_tags("SameAs:BiX")]
-StructuredBuffer<float2> BlockBiXIn;
-[ls_resource_tags("Access:WriteOnly SameAs:BiX")]
-RWStructuredBuffer<float2> BlockBiXOut;
-[ls_resource_tags("Access:WriteOnly SameAs:BiB")]
-RWStructuredBuffer<float2> BlockBiBOut;
+struct BlockBicgBuffers
+{
+    [ls_resource_tags("SameAs:BiR")]
+    ReadBuffer<float2> BiRIn;
+    [ls_resource_tags("Access:WriteOnly SameAs:BiR")]
+    ReadWriteBuffer<float2> BiROut;
+    [ls_resource_tags("SameAs:BiV")]
+    ReadBuffer<float2> BiVIn;
+    [ls_resource_tags("SameAs:BiP")]
+    ReadWriteBuffer<float2> BiPRW;
+    [ls_resource_tags("SameAs:BiS")]
+    ReadBuffer<float2> BiSIn;
+    [ls_resource_tags("Access:WriteOnly SameAs:BiS")]
+    ReadWriteBuffer<float2> BiSOut;
+    [ls_resource_tags("SameAs:BiT")]
+    ReadBuffer<float2> BiTIn;
+    [ls_resource_tags("SameAs:BiPh")]
+    ReadBuffer<float2> BiPhIn;
+    [ls_resource_tags("SameAs:BiSh")]
+    ReadBuffer<float2> BiShIn;
+    [ls_resource_tags("SameAs:BiX")]
+    ReadWriteBuffer<float2> BiXRW;
+    [ls_resource_tags("SameAs:BiX")]
+    ReadBuffer<float2> BiXIn;
+    [ls_resource_tags("Access:WriteOnly SameAs:BiX")]
+    ReadWriteBuffer<float2> BiXOut;
+    [ls_resource_tags("Access:WriteOnly SameAs:BiB")]
+    ReadWriteBuffer<float2> BiBOut;
 
-// Outer Dekker double-float solution (x0_hi, x0_lo, x1_hi, x1_lo) and RHS (2x2 block).
-[ls_resource_tags("SameAs:OuterX")]
-RWStructuredBuffer<float4> BlockOuterXRW;
-[ls_resource_tags("SameAs:OuterX")]
-StructuredBuffer<float4> BlockOuterXIn;
-[ls_resource_tags("SameAs:OuterB")]
-StructuredBuffer<float2> BlockOuterBIn;
-[ls_resource_tags("Access:WriteOnly SameAs:OuterB")]
-RWStructuredBuffer<float2> BlockOuterBOut;
+    [ls_resource_tags("SameAs:OuterX")]
+    ReadWriteBuffer<float4> OuterXRW;
+    [ls_resource_tags("SameAs:OuterX")]
+    ReadBuffer<float4> OuterXIn;
+    [ls_resource_tags("SameAs:OuterB")]
+    ReadBuffer<float2> OuterBIn;
+    [ls_resource_tags("Access:WriteOnly SameAs:OuterB")]
+    ReadWriteBuffer<float2> OuterBOut;
+};
+
+[ls_resource_tags("solver")]
+BindingGroup<ScalarLevelBuffers> ScalarLevel;
+
+[ls_resource_tags("solver")]
+BindingGroup<ScalarCrossBuffers> ScalarCross;
+
+[ls_resource_tags("solver")]
+BindingGroup<BlockLevelBuffers> BlockLevel;
+
+[ls_resource_tags("solver")]
+BindingGroup<BlockCrossBuffers> BlockCross;
+
+[ls_resource_tags("solver")]
+BindingGroup<SolverSharedBuffers> SolverShared;
+
+[ls_resource_tags("solver")]
+BindingGroup<ScalarBicgBuffers> ScalarBicg;
+
+[ls_resource_tags("solver")]
+BindingGroup<BlockBicgBuffers> BlockBicg;

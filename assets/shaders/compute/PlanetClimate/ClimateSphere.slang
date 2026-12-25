@@ -1,5 +1,6 @@
 module ClimateSphere;
 import LodestoneAttributes;
+import LodestoneBuffers;
 import SolverDoubleFloat;
 import SolverReductions;
 import SolverBicgScalars;

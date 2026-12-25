@@ -1,4 +1,5 @@
 module SolverDirectInvert;
+import LodestoneBuffers;
 
 // Single-workgroup (256-thread) Gauss-Jordan matrix inversion with partial pivoting and direct apply
 // (x = A^-1 b) for order-1 nested HEALPix coarsest grids:
@@ -46,7 +47,7 @@ public void SolverDirectAdd48(uint row, uint col, float value)
 
 // Inverts the populated 48x48 groupshared matrix in place via Gauss-Jordan with partial pivoting
 // and writes the row-major inverse to `inverse_out`.
-public void SolverDirectInvertAndStore48(RWStructuredBuffer<float> inverse_out, uint lane)
+public void SolverDirectInvertAndStore48(ReadWriteBuffer<float> inverse_out, uint lane)
 {
     const uint n = k_SolverDirectScalarN;
     GroupMemoryBarrierWithGroupSync();
@@ -150,7 +151,7 @@ public void SolverDirectSetRhs48(uint idx, float value)
     gs_DirectRhs48[idx] = value;
 }
 
-public float SolverDirectApplyRow48(StructuredBuffer<float> inverse_in, uint row)
+public float SolverDirectApplyRow48(ReadBuffer<float> inverse_in, uint row)
 {
     const uint n = k_SolverDirectScalarN;
     float acc = 0.0f;
@@ -164,9 +165,9 @@ public float SolverDirectApplyRow48(StructuredBuffer<float> inverse_in, uint row
 }
 
 // Applies x = A^-1 b directly for a 48-cell scalar system.
-public void SolverDirectApply48(StructuredBuffer<float> inverse_in,
-                                StructuredBuffer<float> b_in,
-                                RWStructuredBuffer<float> x_out,
+public void SolverDirectApply48(ReadBuffer<float> inverse_in,
+                                ReadBuffer<float> b_in,
+                                ReadWriteBuffer<float> x_out,
                                 uint lane)
 {
     if (lane < k_SolverDirectScalarN)
@@ -208,7 +209,7 @@ public void SolverDirectAdd96(uint row, uint col, float value)
 
 // Inverts the populated 96x96 groupshared matrix in place via Gauss-Jordan with partial pivoting
 // and writes the row-major inverse to `inverse_out`.
-public void SolverDirectInvertAndStore96(RWStructuredBuffer<float> inverse_out, uint lane)
+public void SolverDirectInvertAndStore96(ReadWriteBuffer<float> inverse_out, uint lane)
 {
     const uint n = k_SolverDirectBlock2N;
     GroupMemoryBarrierWithGroupSync();
@@ -312,7 +313,7 @@ public void SolverDirectSetRhs96(uint idx, float value)
     gs_DirectRhs96[idx] = value;
 }
 
-public float SolverDirectApplyRow96(StructuredBuffer<float> inverse_in, uint row)
+public float SolverDirectApplyRow96(ReadBuffer<float> inverse_in, uint row)
 {
     const uint n = k_SolverDirectBlock2N;
     float acc = 0.0f;
@@ -326,9 +327,9 @@ public float SolverDirectApplyRow96(StructuredBuffer<float> inverse_in, uint row
 }
 
 // Applies x = A^-1 b directly for a 48-cell 2-component block system.
-public void SolverDirectApply96(StructuredBuffer<float> inverse_in,
-                                StructuredBuffer<float2> b_in,
-                                RWStructuredBuffer<float2> x_out,
+public void SolverDirectApply96(ReadBuffer<float> inverse_in,
+                                ReadBuffer<float2> b_in,
+                                ReadWriteBuffer<float2> x_out,
                                 uint lane)
 {
     if (lane < k_SolverDirectCells)

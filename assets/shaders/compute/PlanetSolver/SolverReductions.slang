@@ -1,4 +1,5 @@
 module SolverReductions;
+import LodestoneBuffers;
 import SolverDoubleFloat;
 
 // Deterministic two-pass workgroup reduction helpers for 256-thread dispatches.
@@ -120,7 +121,7 @@ public float2 SolverWorkgroupSumDf(float2 value, uint gtid)
 }
 
 // Pass-2 reduction finish over float partials. Returns the total on thread 0.
-public float SolverFinishSumFloat(StructuredBuffer<float> partial_in, uint partial_count, uint gtid)
+public float SolverFinishSumFloat(ReadBuffer<float> partial_in, uint partial_count, uint gtid)
 {
     float acc = 0.0f;
 
@@ -133,7 +134,7 @@ public float SolverFinishSumFloat(StructuredBuffer<float> partial_in, uint parti
 }
 
 // Pass-2 reduction finish over Dekker float2 partials. Returns the compensated total on thread 0.
-public float2 SolverFinishSumDf(StructuredBuffer<float2> partial_in, uint partial_count, uint gtid)
+public float2 SolverFinishSumDf(ReadBuffer<float2> partial_in, uint partial_count, uint gtid)
 {
     float2 acc = float2(0.0f, 0.0f);
 
