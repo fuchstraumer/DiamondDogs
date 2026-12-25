@@ -34,6 +34,6 @@ private:
 
 };
 
-} // namespace foundation
+}
 
 #endif // !FOUNDATION_TIMING_FRAME_LIMITER_HPP

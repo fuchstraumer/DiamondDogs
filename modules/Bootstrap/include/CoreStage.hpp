@@ -60,7 +60,7 @@ namespace bootstrap
     class CoreStartContext
     {
     public:
-        CoreStartContext(const LaunchStage& _launch, CoreStage& _core, const ModuleDescriptor& _module) noexcept;
+        CoreStartContext(const LaunchStage& launch, CoreStage& core, const ModuleDescriptor& module) noexcept;
 
         [[nodiscard]] const LaunchStage& Launch() const noexcept;
         [[nodiscard]] CoreStage& Core() const noexcept;

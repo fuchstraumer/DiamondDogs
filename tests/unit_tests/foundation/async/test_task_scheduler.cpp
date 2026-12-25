@@ -29,7 +29,7 @@ namespace
     // increments a counter while it is alive, so a test can count the live frames that hold one
     struct LiveFrameGuard
     {
-        explicit LiveFrameGuard(int32_t& _liveCount) noexcept;
+        explicit LiveFrameGuard(int32_t& live_count) noexcept;
         ~LiveFrameGuard();
         LiveFrameGuard(const LiveFrameGuard&) = delete;
         LiveFrameGuard& operator=(const LiveFrameGuard&) = delete;
@@ -54,7 +54,7 @@ namespace
     class SignalingSource final : public TimelineSource
     {
     public:
-        SignalingSource(Timeline& _timeline, uint64_t _value) noexcept;
+        SignalingSource(Timeline& timeline, uint64_t value) noexcept;
         void Poll() override;
         int32_t PollCount{ 0 };
         bool SignalOnPoll{ false };
@@ -509,7 +509,7 @@ TEST(TaskSchedulerTest, DumpStateNamesTheFunctionOfEveryFrame)
 
 namespace
 {
-    LiveFrameGuard::LiveFrameGuard(int32_t& _liveCount) noexcept : liveCount{ _liveCount }
+    LiveFrameGuard::LiveFrameGuard(int32_t& live_count) noexcept : liveCount{ live_count }
     {
         ++liveCount;
     }
@@ -580,9 +580,9 @@ namespace
         co_await MiddleAwaitsLeaf(timeline, target_value, live_count);
     }
 
-    SignalingSource::SignalingSource(Timeline& _timeline, uint64_t _value) noexcept :
-        timeline{ _timeline },
-        value{ _value }
+    SignalingSource::SignalingSource(Timeline& timeline, uint64_t value) noexcept :
+        timeline{ timeline },
+        value{ value }
     {
     }
 

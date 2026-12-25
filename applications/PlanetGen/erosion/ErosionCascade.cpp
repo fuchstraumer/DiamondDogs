@@ -1,6 +1,9 @@
 #include "ErosionCascade.hpp"
 #include "ErosionFlood.hpp"
+#include "math/MathDouble.hpp"
+#include "math/MathWide.hpp"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -12,6 +15,15 @@
 namespace
 {
     void Edt1D(std::span<const double> f, std::span<double> d, std::vector<int32_t>& v, std::vector<double>& z);
+    // Gives the ocean cells among eight their seafloor. Land cells keep every value.
+    void ShapeFloor8(float shelf_km,
+                     float dx_km,
+                     const float* sdf,
+                     const float* ocean_base,
+                     float* seafloor,
+                     float* start,
+                     float* sediment,
+                     float* reference);
 }
 
 namespace planet::erosion
@@ -25,54 +37,130 @@ namespace planet::erosion
         const float shelfKm = static_cast<float>(shelf_width_km);
         const std::vector<float> sdf = ComputeSignedDistanceField(patch.OceanBase, width, height);
 
-        // Shelf from -10 m to -120 m, a 50 km slope to -3500 m, then the abyss to -4500 m over 400 km.
-        const auto profileM = [shelfKm](float dist_km) -> float
+        if (shape_floor)
         {
-            if (shelfKm > 0.0f && dist_km <= shelfKm)
+            const size_t wideCount = count / 8u * 8u;
+
+            for (size_t i = 0u; i < wideCount; i += 8u)
             {
-                return -10.0f - (110.0f * (dist_km / shelfKm));
+                ShapeFloor8(shelfKm,
+                            dxKm,
+                            sdf.data() + i,
+                            patch.OceanBase.data() + i,
+                            patch.SeafloorH.data() + i,
+                            patch.StartH.data() + i,
+                            patch.InitialSediment.data() + i,
+                            patch.CoarseRefH.data() + i);
             }
 
-            const float t = std::clamp((dist_km - shelfKm) / 50.0f, 0.0f, 1.0f);
-            const float slope = -120.0f - (3380.0f * (t * t * (3.0f - (2.0f * t))));
-            const float abyss = -1000.0f * std::clamp((dist_km - shelfKm - 50.0f) / 400.0f, 0.0f, 1.0f);
-            return slope + abyss;
-        };
-
-        for (size_t i = 0u; i < count; ++i)
-        {
-            if (shape_floor && patch.OceanBase[i] > k_LandSentinel * 0.5f)
+            // the last cells go through copies of eight
+            if (const size_t rest = count - wideCount; rest > 0u)
             {
-                const float floorM = std::min(profileM(-sdf[i] * dxKm), std::min(patch.SeafloorH[i], -1.0f));
-                patch.SeafloorH[i] = floorM;
-                patch.StartH[i] = floorM;
-                patch.InitialSediment[i] = 0.0f;
-                patch.CoarseRefH[i] = floorM;
+                std::array<math::Float32x8, 6> tail{};
+                const std::array<float*, 6> fields
+                {
+                    nullptr,
+                    patch.OceanBase.data(),
+                    patch.SeafloorH.data(),
+                    patch.StartH.data(),
+                    patch.InitialSediment.data(),
+                    patch.CoarseRefH.data(),
+                };
+                std::copy_n(sdf.data() + wideCount, rest, &tail[0][0]);
+
+                for (size_t field = 1u; field < fields.size(); ++field)
+                {
+                    std::copy_n(fields[field] + wideCount, rest, &tail[field][0]);
+                }
+
+                ShapeFloor8(shelfKm,
+                            dxKm,
+                            &tail[0][0],
+                            &tail[1][0],
+                            &tail[2][0],
+                            &tail[3][0],
+                            &tail[4][0],
+                            &tail[5][0]);
+
+                for (size_t field = 2u; field < fields.size(); ++field)
+                {
+                    std::copy_n(&tail[field][0], rest, fields[field] + wideCount);
+                }
             }
         }
 
         std::vector<float> baseHeights(count, 0.0f);
-        std::vector<float> seedHeights(count, 0.0f);
         std::vector<uint8_t> isSeed(count, 0u);
+        const math::FloatVector8 threshold = math::FloatVector8::Replicate(k_LandSentinel * 0.5f);
+        const math::IntVector8 seed = math::IntVector8::Replicate(1);
+        const size_t wideCount = count / 8u * 8u;
 
-        for (size_t i = 0u; i < count; ++i)
+        for (size_t i = 0u; i < wideCount; i += 8u)
+        {
+            const math::VectorMask8 isOcean =
+                math::FloatVector8::Load(patch.OceanBase.data() + i).CompareGreater(threshold);
+            (math::FloatVector8::Load(patch.StartH.data() + i) +
+             math::FloatVector8::Load(patch.InitialSediment.data() + i))
+                .Store(baseHeights.data() + i);
+            math::Select(isOcean, math::IntVector8::Zero(), seed).StoreBytes(isSeed.data() + i);
+        }
+
+        for (size_t i = wideCount; i < count; ++i)
         {
             baseHeights[i] = patch.StartH[i] + patch.InitialSediment[i];
-            seedHeights[i] = patch.StartH[i];
-
-            if (patch.OceanBase[i] > k_LandSentinel * 0.5f)
-            {
-                isSeed[i] = 1u;
-            }
+            isSeed[i] = (patch.OceanBase[i] > k_LandSentinel * 0.5f) ? 1u : 0u;
         }
 
         patch.MarineSpillH.assign(count, 0.0f);
-        PriorityFlood(width, height, baseHeights, seedHeights, isSeed, 0.0f, patch.MarineSpillH);
+        PriorityFlood(width, height, baseHeights, patch.StartH, isSeed, 0.0f, patch.MarineSpillH);
     }
 }
 
 namespace
 {
+    void ShapeFloor8(float shelf_km,
+                     float dx_km,
+                     const float* sdf,
+                     const float* ocean_base,
+                     float* seafloor,
+                     float* start,
+                     float* sediment,
+                     float* reference)
+    {
+        const math::FloatVector8 zero = math::FloatVector8::Zero();
+        const math::FloatVector8 one = math::FloatVector8::Replicate(1.0f);
+        const math::FloatVector8 shelf = math::FloatVector8::Replicate(shelf_km);
+        const math::FloatVector8 distance =
+            -math::FloatVector8::Load(sdf) * math::FloatVector8::Replicate(dx_km);
+
+        // Shelf from -10 m to -120 m, a 50 km slope to -3500 m, then the abyss to -4500 m over 400 km.
+        const math::FloatVector8 pastShelf = distance - shelf;
+        const math::FloatVector8 t = (pastShelf / math::FloatVector8::Replicate(50.0f)).Max(zero).Min(one);
+        const math::FloatVector8 smooth =
+            t.MultiplyAdd(math::FloatVector8::Replicate(-2.0f), math::FloatVector8::Replicate(3.0f));
+        const math::FloatVector8 slope = (t * t * smooth).MultiplyAdd(math::FloatVector8::Replicate(-3380.0f),
+                                                                      math::FloatVector8::Replicate(-120.0f));
+        const math::FloatVector8 deep =
+            (pastShelf - math::FloatVector8::Replicate(50.0f)) / math::FloatVector8::Replicate(400.0f);
+        const math::FloatVector8 abyss = math::FloatVector8::Replicate(-1000.0f) * deep.Max(zero).Min(one);
+        const math::FloatVector8 onShelf =
+            (distance / shelf)
+                .MultiplyAdd(math::FloatVector8::Replicate(-110.0f), math::FloatVector8::Replicate(-10.0f));
+        const math::VectorMask8 isShelf =
+            (shelf_km > 0.0f) ? distance.CompareLessOrEqual(shelf) : math::VectorMask8{};
+        const math::FloatVector8 profileM = math::Select(isShelf, slope + abyss, onShelf);
+
+        const math::VectorMask8 isOcean =
+            math::FloatVector8::Load(ocean_base)
+                .CompareGreater(math::FloatVector8::Replicate(planet::erosion::k_LandSentinel * 0.5f));
+        const math::FloatVector8 seafloorM = math::FloatVector8::Load(seafloor);
+        const math::FloatVector8 floorM = profileM.Min(seafloorM.Min(math::FloatVector8::Replicate(-1.0f)));
+        math::Select(isOcean, seafloorM, floorM).Store(seafloor);
+        math::Select(isOcean, math::FloatVector8::Load(start), floorM).Store(start);
+        math::Select(isOcean, math::FloatVector8::Load(sediment), zero).Store(sediment);
+        math::Select(isOcean, math::FloatVector8::Load(reference), floorM).Store(reference);
+    }
+
     // Exact O(N) 1D squared Euclidean distance transform (Felzenszwalb & Huttenlocher 2012), in double: f + q^2 stays
     // exact past 2^24, where float fails at a width of 4096. Infinite entries (no target) are left out of the lower
     // envelope; a line with no finite entry stays infinite.
@@ -156,16 +244,25 @@ namespace planet::erosion
 
         const auto runEdt2D = [&](bool target_ocean) -> std::vector<double>
         {
-            std::vector<double> grid(count, k_Inf);
+            // 0 on a target cell, infinity elsewhere
+            std::vector<double> grid(count);
+            const math::DoubleVector threshold =
+                math::DoubleVector::Replicate(planet::erosion::k_LandSentinel * 0.5f);
+            const math::DoubleVector ocean = math::DoubleVector::Replicate(target_ocean ? 0.0 : k_Inf);
+            const math::DoubleVector land = math::DoubleVector::Replicate(target_ocean ? k_Inf : 0.0);
+            const size_t wideCount = count / 4u * 4u;
 
-            for (size_t i = 0u; i < count; ++i)
+            for (size_t i = 0u; i < wideCount; i += 4u)
+            {
+                const math::VectorMaskD isOcean =
+                    math::DoubleVector::LoadFloat(ocean_base.data() + i).CompareGreater(threshold);
+                math::Select(isOcean, land, ocean).Store(grid.data() + i);
+            }
+
+            for (size_t i = wideCount; i < count; ++i)
             {
                 const bool isOcean = ocean_base[i] > (planet::erosion::k_LandSentinel * 0.5f);
-
-                if (isOcean == target_ocean)
-                {
-                    grid[i] = 0.0;
-                }
+                grid[i] = (isOcean == target_ocean) ? 0.0 : k_Inf;
             }
 
             std::vector<double> tmp(count, 0.0);
@@ -208,11 +305,26 @@ namespace planet::erosion
         const std::vector<double> distToLandSq = runEdt2D(false);
         std::vector<float> sdf(count, 0.0f);
 
-        for (size_t i = 0u; i < count; ++i)
+        const math::DoubleVector threshold =
+            math::DoubleVector::Replicate(planet::erosion::k_LandSentinel * 0.5f);
+        const math::DoubleVector half = math::DoubleVector::Replicate(0.5);
+        const size_t wideCount = count / 4u * 4u;
+
+        // Each side measures to the nearest cell centre of the other side; the coast lies half a cell between
+        // them. An empty target (all land or all ocean) gives an infinite distance.
+        for (size_t i = 0u; i < wideCount; i += 4u)
+        {
+            const math::VectorMaskD isOcean =
+                math::DoubleVector::LoadFloat(ocean_base.data() + i).CompareGreater(threshold);
+            const math::DoubleVector toOcean =
+                math::DoubleVector::Load(distToOceanSq.data() + i).Sqrt() - half;
+            const math::DoubleVector toLand = math::DoubleVector::Load(distToLandSq.data() + i).Sqrt() - half;
+            math::Select(isOcean, toOcean, -toLand).StoreFloat(sdf.data() + i);
+        }
+
+        for (size_t i = wideCount; i < count; ++i)
         {
             const bool isOcean = ocean_base[i] > (planet::erosion::k_LandSentinel * 0.5f);
-            // Each side measures to the nearest cell centre of the other side; the coast lies half a cell between them.
-            // An empty target (all land or all ocean) gives an infinite distance.
             sdf[i] = static_cast<float>(isOcean ? -(std::sqrt(distToLandSq[i]) - 0.5) : (std::sqrt(distToOceanSq[i]) - 0.5));
         }
 

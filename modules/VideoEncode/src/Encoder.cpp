@@ -452,8 +452,8 @@ namespace video
         return impl->Statistics;
     }
 
-    Encoder::Encoder(std::unique_ptr<EncoderImpl>&& _impl) noexcept :
-        impl{ std::move(_impl) }
+    Encoder::Encoder(std::unique_ptr<EncoderImpl>&& impl) noexcept :
+        impl{ std::move(impl) }
     {}
 
     namespace
@@ -1147,10 +1147,7 @@ namespace video
                 if (!frame.BitstreamData.empty())
                 {
                     const size_t mappedSize = frame.BitstreamData.size();
-                    rhi::OperationFuture unmapped =
-                        impl.Resources->UnmapBuffer(frame.Bitstream, mappedSize, 0u);
-                    [[maybe_unused]] const rhi::FutureState state =
-                        impl.Resources->Wait(unmapped, k_ResourceTimeoutNs);
+                    (void)impl.Resources->UnmapBuffer(frame.Bitstream, mappedSize, 0u);
                 }
 
                 // the image retires its view with it
@@ -1173,10 +1170,9 @@ namespace video
                 return;
             }
 
-            rhi::OperationFuture destroyed = resources.DestroyResource(resource);
-            // ideally wouldn't wait for this, because even in shutdown state the context should flush it's
-            // own destroy messages before exiting... maybe reassess if we need this soonish
-            [[maybe_unused]] const rhi::FutureState state = resources.Wait(destroyed, k_ResourceTimeoutNs);
+            // no wait: the context drains its destroy messages at shutdown, and before that a destroy can need a Tick
+            // from this thread
+            (void)resources.DestroyResource(resource);
         }
 
         EncodeError WaitForValue(const EncoderImpl& impl, uint64_t value, uint64_t timeout_ns) noexcept

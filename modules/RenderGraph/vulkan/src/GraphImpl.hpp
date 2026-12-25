@@ -134,6 +134,14 @@ namespace loom
         rhi::ResourceFuture<void*> Mapped;
     };
 
+    // Where one slot's block (AddressBlock) or address (Pointer) is in GraphImpl::AddressBlocks: set instance i has its
+    // own copy at Offset + i * Stride.
+    struct AddressSlice
+    {
+        uint32_t Offset{ 0u };
+        uint32_t Stride{ 0u };
+    };
+
     struct GraphImpl;
 
     // The object of a host-written row that frame `frame_index` reads
@@ -154,7 +162,7 @@ namespace loom
 
     struct GraphImpl
     {
-        GraphImpl(CompiledGraph&& _compiled, const RealizeInputs& inputs);
+        GraphImpl(CompiledGraph&& compiled, const RealizeInputs& inputs);
         ~GraphImpl();
 
         CompiledGraph Compiled;
@@ -208,6 +216,13 @@ namespace loom
         // entries have no future.
         HostRows Host;
         std::vector<HostCopy> HostCopies;
+        // Device addresses (AddressBlocks.cpp): one mapped uniform buffer with every block. AddressedRows[row] is 1 for a
+        // buffer that some pass reads through its address: it must have one before the pass can run.
+        HostCopy AddressBlocks;
+        uint32_t AddressBlockBytes{ 0u };
+        ResourceReadiness AddressBlocksReadiness{ ResourceReadiness::Pending };
+        std::vector<AddressSlice> AddressSlices;        // [slot]
+        std::vector<uint8_t> AddressedRows;             // [row]
         FramePlan Plan;
 
         // Tick's scratch, sized at Realize

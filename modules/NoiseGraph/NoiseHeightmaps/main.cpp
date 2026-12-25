@@ -791,7 +791,8 @@ namespace
         {
             for (int32_t x = 0; x < k_ImageSize; ++x)
             {
-                Element sum{};
+                math::Vector sum = math::Vector::Replicate(0.0f);
+                const math::Vector weightLanes = math::Vector::Replicate(weight);
 
                 for (int32_t offsetY = 0; offsetY < k_Downsample; ++offsetY)
                 {
@@ -801,14 +802,12 @@ namespace
                         const size_t sourceY = static_cast<size_t>(y * k_Downsample + offsetY);
                         const Element& source = elements[sourceY * static_cast<size_t>(k_RenderSize) + sourceX];
 
-                        for (size_t channel = 0; channel < sum.size(); ++channel)
-                        {
-                            sum[channel] += source[channel] * weight;
-                        }
+                        sum = math::Vector::Load(source.data()).MultiplyAdd(weightLanes, sum);
                     }
                 }
 
-                result[static_cast<size_t>(y) * static_cast<size_t>(k_ImageSize) + static_cast<size_t>(x)] = sum;
+                sum.Store(result[static_cast<size_t>(y) * static_cast<size_t>(k_ImageSize) +
+                                 static_cast<size_t>(x)].data());
             }
         }
 

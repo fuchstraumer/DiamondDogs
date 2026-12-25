@@ -49,7 +49,9 @@ namespace rhi::placement
         }
 
         const ResourceContextImpl& impl = *context.impl;
-        const VkBufferCreateInfo vkBufferInfo = ToVkBufferCreateInfo(create_info, impl.QueueFamilies());
+        BufferCreateInfo storedInfo = create_info;
+        storedInfo.Usage = WithStorageDeviceAddress(create_info.Usage, impl.DeviceAddressesEnabled());
+        const VkBufferCreateInfo vkBufferInfo = ToVkBufferCreateInfo(storedInfo, impl.QueueFamilies());
         const VkDeviceBufferMemoryRequirements query
         {
             VK_STRUCTURE_TYPE_DEVICE_BUFFER_MEMORY_REQUIREMENTS,
@@ -59,7 +61,10 @@ namespace rhi::placement
 
         VkMemoryRequirements2 requirements{ VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2 };
         vkGetDeviceBufferMemoryRequirements(impl.VulkanDevice(), &query, &requirements);
-        return ToMemoryRequirements(requirements.memoryRequirements);
+
+        MemoryRequirements result = ToMemoryRequirements(requirements.memoryRequirements);
+        result.Alignment = BufferMemoryAlignment(storedInfo.Usage, result.Alignment);
+        return result;
     }
 
     ResourceFuture<GraphicsResource> CreateMemoryHeap(ResourceContext& context, const MemoryHeapCreateInfo& create_info)
@@ -76,6 +81,7 @@ namespace rhi::placement
         message.Size = create_info.Size;
         message.MemoryTypeBits = create_info.MemoryTypeBits;
         message.Name = DebugName(create_info.Name);
+        message.Priority = create_info.Priority;
         message.Future = slot;
 
         impl.PushMessage(std::move(message));

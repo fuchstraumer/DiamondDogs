@@ -23,7 +23,7 @@ namespace ocean
     class OceanClock
     {
     public:
-        void SetPaused(bool _paused) noexcept;
+        void SetPaused(bool paused) noexcept;
         void SetTime(double seconds) noexcept;
         // pauses, then advances by exactly step_seconds on each of the next frame_count frames
         void Step(int32_t frame_count, double step_seconds) noexcept;

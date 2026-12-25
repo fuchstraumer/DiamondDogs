@@ -99,7 +99,7 @@ using ImagePieceVector = InternalResourceDataContainer::ImageDataVector;
                                                 ResourceType type,
                                                 ImageUsageBits initial_usage) noexcept;
 
-} // namespace
+}
 
 ResourceContextError ResourceContextImpl::Construct(const ResourceContextCreateInfo& create_info)
 {
@@ -141,7 +141,6 @@ ResourceContextError ResourceContextImpl::Construct(const ResourceContextCreateI
     instance = rhiView.Instance;
     queue = rhiView.Queue;
     validationEnabled = rhiView.ValidationEnabled;
-    deviceAddressesEnabled = create_info.DeviceAddressesEnabled;
     device = rhiView.Device;
     return ResourceContextError::Success;
 }
@@ -199,6 +198,12 @@ ResourceContextCounters ResourceContextImpl::Counters() const noexcept
     counters.UploadTicksAtBudget = uploadTicksAtBudget.load(std::memory_order_relaxed);
     counters.UploadTicksAtTimeSlice = uploadTicksAtTimeSlice.load(std::memory_order_relaxed);
     return counters;
+}
+
+bool ResourceContextImpl::DeviceAddressesEnabled() const noexcept
+{
+    // WGSL has no buffer pointers
+    return false;
 }
 
 MemoryBudgetSnapshot ResourceContextImpl::MemoryBudgets() const noexcept
@@ -845,7 +850,7 @@ void ResourceContextImpl::processMessage(TickMessage&& message)
         {
             loggedZeroTimeSlice = true;
             std::println(stderr,
-                         "[ResourceContext] Tick called with non-positive upload_time_slice ({} ns): upload progress is stopped for this tick",
+                         "[ResourceContext] Tick received a zero or negative upload time budget ({} ns). Skipping queued uploads for this tick.",
                          message.UploadTimeSlice.count());
         }
 #endif
@@ -868,6 +873,10 @@ void ResourceContextImpl::processMessage(UnregisterConsumerTimelineMessage&& mes
 }
 
 void ResourceContextImpl::processMessage([[maybe_unused]] TransferProgressMessage&& message) noexcept
+{
+}
+
+void ResourceContextImpl::processMessage([[maybe_unused]] CheckRetirementsMessage&& message) noexcept
 {
 }
 
@@ -1011,7 +1020,7 @@ std::expected<entt::entity, rhi::ResourceError> ResourceContextImpl::resolveReso
 std::expected<GraphicsResource, rhi::ResourceError> ResourceContextImpl::createBufferEntity(const BufferCreateInfo& info,
                                                                                               const DebugName& name)
 {
-    if (info.Domain == ResourceDomain::Invalid || info.Size == 0u)
+    if (info.Domain == ResourceDomain::Invalid || info.Size == 0u || info.Priority == MemoryPriority::Invalid)
     {
         return std::unexpected(rhi::ResourceError::InvalidCreateInfo);
     }
@@ -1055,7 +1064,7 @@ std::expected<GraphicsResource, rhi::ResourceError> ResourceContextImpl::createI
 {
     const FormatRow* row = FindFormatRow(info.Format);
 
-    if (info.Domain == ResourceDomain::Invalid || info.Width == 0u || row == nullptr)
+    if (info.Domain == ResourceDomain::Invalid || info.Width == 0u || info.Priority == MemoryPriority::Invalid || row == nullptr)
     {
         return std::unexpected(rhi::ResourceError::InvalidCreateInfo);
     }
@@ -1786,7 +1795,7 @@ wgpu::Sampler UnwrapWebGpuSampler(const GraphicsResource& resource) noexcept
     return wgpu::Sampler{ reinterpret_cast<WGPUSampler>(static_cast<uintptr_t>(resource.VkSamplerHandle)) };
 }
 
-} // namespace rhi
+}
 
 namespace
 {
@@ -2435,4 +2444,4 @@ uint64_t TotalCopyBytes(std::span<const BufferCopyRegion> regions) noexcept
     return totalBytes;
 }
 
-} // namespace
+}

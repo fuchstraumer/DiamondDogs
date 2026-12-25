@@ -1,5 +1,8 @@
 module ContinuumSphere;
 import LodestoneAttributes;
+import SolverBicgScalars;
+import SolverDirectInvert;
+import SolverReductions;
 
 // Spherical nested-HEALPix thin-viscous-sheet continuum L0.
 // Velocity solve: England and McKenzie (1982) thin-viscous-sheet operator in cell-centered 3D tangent

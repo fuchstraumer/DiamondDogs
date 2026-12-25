@@ -1,6 +1,7 @@
 #include "ErosionLakes.hpp"
 #include "ErosionFlood.hpp"
 #include "ErosionTimers.hpp"
+#include "ErosionVolcanoes.hpp"
 #include "geo/Strata.hpp"
 #include "math/MathDouble.hpp"
 #include "math/MathWide.hpp"
@@ -25,6 +26,7 @@ namespace
 {
     using math::DoubleVector;
     using math::FloatVector8;
+    using math::IntVector4;
     using math::IntVector8;
     using math::VectorMask8;
     using planet::erosion::LakeInputs;
@@ -32,6 +34,7 @@ namespace
 
     constexpr float k_Infinity = std::numeric_limits<float>::infinity();
     constexpr int32_t k_WideLanes = 8;
+    constexpr int32_t k_IntLanes = 4;
     constexpr std::array<int32_t, 8> k_LaneIndex{ 0, 1, 2, 3, 4, 5, 6, 7 };
     // The direction k + 4 is the opposite of k.
     constexpr std::array<int32_t, 8> k_Dx{ 1, 1, 0, -1, -1, -1, 0, 1 };
@@ -253,7 +256,7 @@ namespace planet::erosion
         std::vector<SpillPath> SpillPaths;
         std::array<std::vector<int32_t>, k_RouteBuckets> RouteBucket;
 
-        State(int32_t _width, int32_t _height);
+        State(int32_t width, int32_t height);
 
         // True when the neighbour k of a cell is on the grid. Only the border cells, which are seeds, need the test.
         [[nodiscard]] bool IsInside(int32_t cell, size_t k) const;
@@ -390,8 +393,8 @@ namespace planet::erosion
         }
     }
 
-    LakeSolver::LakeSolver(int32_t _width, int32_t _height) :
-        state{ std::make_unique<State>(_width, _height) }
+    LakeSolver::LakeSolver(int32_t width, int32_t height) :
+        state{ std::make_unique<State>(width, height) }
     {
     }
 
@@ -459,8 +462,17 @@ namespace planet::erosion
             }
 
             const double level = FillLevel(ground, static_cast<double>(kept));
+            const DoubleVector levelWide = DoubleVector::Replicate(level);
+            size_t c = 0u;
 
-            for (size_t c = 0u; c < cells.size(); ++c)
+            for (; c + 4u <= cells.size(); c += 4u)
+            {
+                const DoubleVector depth = levelWide - DoubleVector::LoadFloat(ground.data() + c);
+                const IntVector4 index = IntVector4::Load(cells.data() + c);
+                DoubleVector::Zero().Max(depth).ScatterFloat(out_fill_m.data(), index);
+            }
+
+            for (; c < cells.size(); ++c)
             {
                 out_fill_m[static_cast<size_t>(cells[c])] = static_cast<float>(std::max(level - static_cast<double>(ground[c]), 0.0));
             }
@@ -492,6 +504,17 @@ namespace planet::erosion
         const int32_t blocksY = (work.Height / spread.BlockCells) + 2;
         work.FirstInBlock.assign(static_cast<size_t>(blocksX) * static_cast<size_t>(blocksY), -1);
         work.NextInBlock.resize(io_fill_m.size());
+        // a double holds every int32_t, so the truncated quotients are those of the integer division
+        const DoubleVector width = DoubleVector::Replicate(static_cast<double>(work.Width));
+        const DoubleVector blockCells = DoubleVector::Replicate(static_cast<double>(spread.BlockCells));
+        const auto blockOf = [&](IntVector4 cell) -> IntVector4
+        {
+            const IntVector4 y = (DoubleVector::FromInt(cell) / width).ToInt();
+            const IntVector4 x = cell - (y * IntVector4::Replicate(work.Width));
+            const IntVector4 blockX = (DoubleVector::FromInt(x + IntVector4::Replicate(spread.OffsetX)) / blockCells).ToInt();
+            const IntVector4 blockY = (DoubleVector::FromInt(y + IntVector4::Replicate(spread.OffsetY)) / blockCells).ToInt();
+            return (blockY * IntVector4::Replicate(blocksX)) + blockX;
+        };
 
         for (const LakeBody& body : work.Lakes)
         {
@@ -503,21 +526,39 @@ namespace planet::erosion
 
             work.MudBlocks.clear();
 
-            for (int32_t c = body.FirstCell; c < body.EndCell; ++c)
+            for (int32_t c = body.FirstCell; c < body.EndCell; c += k_IntLanes)
             {
-                const int32_t cell = work.LakeCells[static_cast<size_t>(c)];
-                const int32_t blockX = ((cell % work.Width) + spread.OffsetX) / spread.BlockCells;
-                const int32_t blockY = ((cell / work.Width) + spread.OffsetY) / spread.BlockCells;
-                const int32_t block = (blockY * blocksX) + blockX;
-                int32_t& first = work.FirstInBlock[static_cast<size_t>(block)];
+                const int32_t lanes = std::min(k_IntLanes, body.EndCell - c);
+                const int32_t* const cells = work.LakeCells.data() + c;
+                IntVector4 group = IntVector4::Zero();
 
-                if (first < 0)
+                if (lanes == k_IntLanes)
                 {
-                    work.MudBlocks.push_back(block);
+                    group = IntVector4::Load(cells);
+                }
+                else
+                {
+                    math::Int4 last{};
+                    std::copy_n(cells, lanes, &last[0]);
+                    group = IntVector4::Load(last);
                 }
 
-                work.NextInBlock[static_cast<size_t>(cell)] = first;
-                first = cell;
+                math::Int4 blocks{};
+                blockOf(group).Store(blocks);
+
+                for (size_t lane = 0u; lane < static_cast<size_t>(lanes); ++lane)
+                {
+                    const int32_t cell = cells[lane];
+                    int32_t& first = work.FirstInBlock[static_cast<size_t>(blocks[lane])];
+
+                    if (first < 0)
+                    {
+                        work.MudBlocks.push_back(blocks[lane]);
+                    }
+
+                    work.NextInBlock[static_cast<size_t>(cell)] = first;
+                    first = cell;
+                }
             }
 
             for (const int32_t block : work.MudBlocks)
@@ -600,16 +641,16 @@ namespace planet::erosion
         }
     }
 
-    LakeSolver::State::State(int32_t _width, int32_t _height) :
-        Width{ _width },
-        Height{ _height },
-        RouteCost{ LakeRouteCostGrid(_width, _height) }
+    LakeSolver::State::State(int32_t width, int32_t height) :
+        Width{ width },
+        Height{ height },
+        RouteCost{ LakeRouteCostGrid(width, height) }
     {
-        const size_t count = static_cast<size_t>(_width) * static_cast<size_t>(_height);
+        const size_t count = static_cast<size_t>(width) * static_cast<size_t>(height);
 
         for (size_t k = 0u; k < 8u; ++k)
         {
-            Offset[k] = (k_Dy[k] * _width) + k_Dx[k];
+            Offset[k] = (k_Dy[k] * width) + k_Dx[k];
         }
 
         Drain.assign(count, k_Seed);
@@ -1948,11 +1989,10 @@ namespace
     {
         double rate = k_NoStrataSeepMYr;
 
-        if (in.Strata != nullptr)
+        if (!in.Strata.empty())
         {
-            // Layers past the layer count are unused; the basement record sits at the layer count.
-            const uint32_t layer = std::min(in.RockLayer[i], in.Strata->Counts[1]);
-            const uint32_t family = std::min(in.Strata->Layers[layer].Info[0], static_cast<uint32_t>(k_FamilySeepMYr.size() - 1u));
+            const geo::StrataGpuModel& model = in.Strata[in.StrataIndex[i]];
+            const uint32_t family = std::min(planet::erosion::SurfaceFamily(model, in.RockLayer[i]), static_cast<uint32_t>(k_FamilySeepMYr.size() - 1u));
             rate = k_FamilySeepMYr[family];
         }
 
@@ -1963,7 +2003,7 @@ namespace
 
     double EvapAt(const LakeParams& params, double level_m)
     {
-        const double tempC = params.SeaLevelTempC - (0.0065 * std::max(level_m - params.SeaLevelM, 0.0));
+        const double tempC = params.SeaLevelTempC - (params.LapseKPerM * std::max(level_m - params.SeaLevelM, 0.0));
         return params.EvapM0 * std::max(tempC, 0.0) / 20.0;
     }
 
@@ -1981,6 +2021,12 @@ namespace
         };
 
         std::vector<uint8_t> costs(static_cast<size_t>(width) * static_cast<size_t>(height), 1u);
+        // The two horizontal lerps of each column. They are the same for all rows of a band of squares.
+        std::vector<double> top(static_cast<size_t>(width));
+        std::vector<double> bottom(static_cast<size_t>(width));
+        const DoubleVector levels = DoubleVector::Replicate(static_cast<double>(k_LakeRouteCosts));
+        const IntVector4 lastCost = IntVector4::Replicate(k_LakeRouteCosts - 1);
+        const IntVector4 firstCost = IntVector4::Replicate(1);
 
         for (int32_t cy = 0; cy * k_LakeRouteCells < height; ++cy)
         {
@@ -1991,19 +2037,29 @@ namespace
                 const double bottomLeft = cornerValue(cx, cy + 1);
                 const double bottomRight = cornerValue(cx + 1, cy + 1);
 
-                for (int32_t y = cy * k_LakeRouteCells; y < std::min((cy + 1) * k_LakeRouteCells, height); ++y)
+                for (int32_t x = cx * k_LakeRouteCells; x < std::min((cx + 1) * k_LakeRouteCells, width); ++x)
                 {
-                    const double ty = static_cast<double>(y % k_LakeRouteCells) / static_cast<double>(k_LakeRouteCells);
+                    const double tx =
+                        static_cast<double>(x % k_LakeRouteCells) / static_cast<double>(k_LakeRouteCells);
+                    top[static_cast<size_t>(x)] = std::lerp(topLeft, topRight, tx);
+                    bottom[static_cast<size_t>(x)] = std::lerp(bottomLeft, bottomRight, tx);
+                }
+            }
 
-                    for (int32_t x = cx * k_LakeRouteCells; x < std::min((cx + 1) * k_LakeRouteCells, width); ++x)
-                    {
-                        const double tx = static_cast<double>(x % k_LakeRouteCells) / static_cast<double>(k_LakeRouteCells);
-                        const double top = std::lerp(topLeft, topRight, tx);
-                        const double bottom = std::lerp(bottomLeft, bottomRight, tx);
-                        const double pattern = std::lerp(top, bottom, ty) * static_cast<double>(k_LakeRouteCosts);
-                        const int32_t cost = 1 + std::min(static_cast<int32_t>(pattern), k_LakeRouteCosts - 1);
-                        costs[(static_cast<size_t>(y) * static_cast<size_t>(width)) + static_cast<size_t>(x)] = static_cast<uint8_t>(cost);
-                    }
+            for (int32_t y = cy * k_LakeRouteCells; y < std::min((cy + 1) * k_LakeRouteCells, height); ++y)
+            {
+                const double fraction =
+                    static_cast<double>(y % k_LakeRouteCells) / static_cast<double>(k_LakeRouteCells);
+                const DoubleVector ty = DoubleVector::Replicate(fraction);
+                uint8_t* const row = costs.data() + (static_cast<size_t>(y) * static_cast<size_t>(width));
+
+                for (int32_t x = 0; x < width; x += 4)
+                {
+                    const size_t first = static_cast<size_t>(std::min(x, width - 4));
+                    const DoubleVector a = DoubleVector::Load(top.data() + first);
+                    const DoubleVector b = DoubleVector::Load(bottom.data() + first);
+                    const DoubleVector pattern = math::Lerp(a, b, ty) * levels;
+                    (pattern.ToInt().Min(lastCost) + firstCost).StoreBytes(row + first);
                 }
             }
         }

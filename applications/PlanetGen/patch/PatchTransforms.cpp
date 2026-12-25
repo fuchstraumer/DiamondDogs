@@ -1,12 +1,19 @@
 #include "PatchTransforms.hpp"
 #include "BasinRim.hpp"
 #include "ContinuumArchive.hpp"
+#include "DescriptorFile.hpp"
+#include "FoldFields.hpp"
 #include "PatchTypes.hpp"
+#include "PlanetConstants.hpp"
+#include "TerraneStrata.hpp"
+#include "TerraneWeld.hpp"
 #include "containers/SmallVector.hpp"
 #include "geo/Healpix.hpp"
 #include "geo/Strata.hpp"
 #include "math/Math.hpp"
 #include "math/MathDouble.hpp"
+#include "math/MathStorage.hpp"
+#include "math/MathWide.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -32,14 +39,19 @@
 
 namespace
 {
-    constexpr double k_EarthRadiusKm{ 6371.0 };
     constexpr double k_DegToRad{ std::numbers::pi / 180.0 };
     constexpr double k_RadToDeg{ 180.0 / std::numbers::pi };
     constexpr double k_DamageWeakest{ 2.0 };
     constexpr double k_DamageFull{ 0.5 };
-    constexpr double k_BasaltHardest{ 0.3 };
-    constexpr double k_BasaltFullKm{ 1.0 };
     constexpr float k_DefaultSeaBasinThickKm{ 20.0f };
+    // reads every second frame of the planet's past (10 My apart)
+    constexpr int32_t k_PastFrameStep{ 2 };
+    // eruptions are planned this far ahead, longer than any erosion run so far (7.5 My)
+    constexpr double k_EruptionSpanMy{ 25.0 };
+    // lava and ash reach at most this far from their vent
+    constexpr double k_EruptionReachKm{ 90.0 };
+    // an edge detail needs this many cells
+    constexpr double k_BendCells{ 2.5 };
 
     struct TangentBasis
     {
@@ -55,7 +67,15 @@ namespace
         int32_t Count;
     };
 
-    [[nodiscard]] double DefaultFamilyK(std::string_view name) noexcept;
+    // The stencils of a patch, one plane per tap. An unused tap has weight 0 and the first index.
+    struct StencilPlanes
+    {
+        std::array<std::vector<int32_t>, 4> Indices;
+        std::array<std::vector<float>, 4> Weights;
+        // cells with fewer than 4 taps: an exact hit on a pixel centre
+        std::vector<int32_t> ShortCells;
+    };
+
     [[nodiscard]] double FamilyFoldSusceptibility(std::string_view name) noexcept;
     [[nodiscard]] double FamilyFoldWavelengthKm(std::string_view name) noexcept;
     bool ReadFloatFrame(const std::filesystem::path& file_path,
@@ -72,17 +92,25 @@ namespace
                           int32_t stride,
                           std::vector<float>& out_values);
     [[nodiscard]] TangentBasis BuildTangentBasis(double center_lat_deg, double center_lon_deg) noexcept;
-    [[nodiscard]] BilinearStencil MakeHealpixStencil(const math::Double3& dir, uint32_t order) noexcept;
+    [[nodiscard]] uint64_t NestedIndexOfFacePoint(const geo::HealpixFacePoint& point,
+        uint32_t order) noexcept;
+    [[nodiscard]] BilinearStencil MakeHealpixStencil(const math::Double3& dir,
+                                                     const geo::HealpixFacePoint& point,
+                                                     uint32_t order) noexcept;
+    void StoreStencil(StencilPlanes& io_planes, int32_t cell, const BilinearStencil& stencil);
+    // terrane_ids is sorted and matches patch.Strata.
+    std::vector<float> MarkedCover(const planet::patch::PatchGrid2D& patch,
+                                   std::span<const int32_t> terrane_ids);
     [[nodiscard]] std::vector<float> GaussianBlur2D(std::span<const float> src,
                                                     int32_t width,
                                                     int32_t height,
                                                     double sigma_px);
     [[nodiscard]] std::vector<float> SampleScalarField(std::span<const float> sphere_values,
-                                                       std::span<const BilinearStencil> stencils,
+                                                       const StencilPlanes& stencils,
                                                        int32_t width,
                                                        int32_t height,
                                                        double sigma_px);
-    [[nodiscard]] float Percentile(std::vector<float> values, double fraction);
+    [[nodiscard]] float HeaviestId(std::span<const float> ids, const BilinearStencil& stencil) noexcept;
     [[nodiscard]] float Smoothstep(float edge0, float edge1, float x) noexcept;
 }
 
@@ -163,7 +191,22 @@ namespace planet::patch
         out.TimeMy = tNow;
         out.DtMy = std::max(tNow - tPrev, 1e-6);
         out.SeaLevelKm = seaNow;
-        out.CellKm = std::sqrt((4.0 * std::numbers::pi * k_EarthRadiusKm * k_EarthRadiusKm) / static_cast<double>(out.CellCount));
+
+        const std::optional<DescriptorResult> recorded = LoadRecordedPlanet(metaPath);
+
+        if (recorded.has_value())
+        {
+            if (!recorded->Succeeded())
+            {
+                return std::unexpected(PatchError::InvalidMetadata);
+            }
+
+            out.Planet = recorded->Descriptor;
+        }
+
+        out.PlanetRadiusKm = MakePlanetConstants(out.Planet.value_or(PlanetDescriptor{})).RadiusKm;
+        const double sphereKm2 = 4.0 * std::numbers::pi * out.PlanetRadiusKm * out.PlanetRadiusKm;
+        out.CellKm = std::sqrt(sphereKm2 / static_cast<double>(out.CellCount));
 
         std::optional<ContinuumArchiveReader> archive;
         std::filesystem::path archivePath;
@@ -262,34 +305,64 @@ namespace planet::patch
             elevNow.resize(static_cast<size_t>(out.CellCount));
             elevPrev.resize(static_cast<size_t>(out.CellCount));
 
-            for (int32_t i = 0; i < out.CellCount; ++i)
+            const math::DoubleVector t0Lanes = math::DoubleVector::Replicate(t0Km);
+            const math::DoubleVector perTLanes = math::DoubleVector::Replicate(elevPerT);
+            const math::DoubleVector floorLanes = math::DoubleVector::Replicate(oceanFloorKm);
+            const math::DoubleVector oneLanes = math::DoubleVector::Replicate(1.0);
+            const float blendKm = std::max(static_cast<float>(oceanBlendKm), 1e-6f);
+            const math::FloatVector8 blendSpan = math::FloatVector8::Replicate(blendKm);
+            const math::FloatVector8 zero8 = math::FloatVector8::Zero();
+            const math::FloatVector8 one8 = math::FloatVector8::Replicate(1.0f);
+            const math::FloatVector8 minusTwo8 = math::FloatVector8::Replicate(-2.0f);
+            const math::FloatVector8 three8 = math::FloatVector8::Replicate(3.0f);
+
+            // CellCount is 12 * 4^order, so there is no tail after the groups of 4
+            for (int32_t i = 0; i < out.CellCount; i += 4)
             {
-                const size_t idx = static_cast<size_t>(i);
-                const double tA = static_cast<double>(out.ThicknessKm[idx]);
-                const double tB = static_cast<double>(tPrevVec[idx]);
-                const double airyA = (tA - t0Km) * elevPerT;
-                const double airyB = (tB - t0Km) * elevPerT;
-                const double ocA = hasOceanElev ? static_cast<double>(oceanNow[idx]) : oceanFloorKm;
-                const double ocB = hasOceanElev ? static_cast<double>(oceanPrev[idx]) : oceanFloorKm;
-                const double bA = static_cast<double>(Smoothstep(0.0f, static_cast<float>(oceanBlendKm), static_cast<float>(tA)));
-                const double bB = static_cast<double>(Smoothstep(0.0f, static_cast<float>(oceanBlendKm), static_cast<float>(tB)));
-                double hA = ((ocA + tA * elevPerT) * (1.0 - bA)) + (airyA * bA);
-                double hB = ((ocB + tB * elevPerT) * (1.0 - bB)) + (airyB * bB);
+                // The smoothstep is float math, 8 lanes wide. The last group overlaps and computes the
+                // same values.
+                const int32_t wide = std::min(i, out.CellCount - 8);
+                math::FloatVector8 t = math::FloatVector8::Load(out.ThicknessKm.data() + wide) / blendSpan;
+                t = math::Select(t.CompareLess(zero8), t, zero8);
+                t = math::Select(t.CompareGreater(one8), t, one8);
+                std::array<float, 16> blend;
+                const math::FloatVector8 smoothA = t * t * minusTwo8.MultiplyAdd(t, three8);
+                smoothA.Store(blend.data());
+                t = math::FloatVector8::Load(tPrevVec.data() + wide) / blendSpan;
+                t = math::Select(t.CompareLess(zero8), t, zero8);
+                t = math::Select(t.CompareGreater(one8), t, one8);
+                const math::FloatVector8 smoothB = t * t * minusTwo8.MultiplyAdd(t, three8);
+                smoothB.Store(blend.data() + 8);
+
+                const math::DoubleVector tA = math::DoubleVector::LoadFloat(out.ThicknessKm.data() + i);
+                const math::DoubleVector tB = math::DoubleVector::LoadFloat(tPrevVec.data() + i);
+                const math::DoubleVector airyA = (tA - t0Lanes) * perTLanes;
+                const math::DoubleVector airyB = (tB - t0Lanes) * perTLanes;
+                const math::DoubleVector ocA = hasOceanElev
+                    ? math::DoubleVector::LoadFloat(oceanNow.data() + i)
+                    : floorLanes;
+                const math::DoubleVector ocB = hasOceanElev
+                    ? math::DoubleVector::LoadFloat(oceanPrev.data() + i)
+                    : floorLanes;
+                const math::DoubleVector bA = math::DoubleVector::LoadFloat(blend.data() + (i - wide));
+                const math::DoubleVector bB = math::DoubleVector::LoadFloat(blend.data() + 8 + (i - wide));
+                math::DoubleVector hA = tA.MultiplyAdd(perTLanes, ocA).MultiplyAdd(oneLanes - bA, airyA * bA);
+                math::DoubleVector hB = tB.MultiplyAdd(perTLanes, ocB).MultiplyAdd(oneLanes - bB, airyB * bB);
 
                 if (hasFlex)
                 {
-                    hA += static_cast<double>(flexNow[idx]);
-                    hB += static_cast<double>(flexPrev[idx]);
+                    hA += math::DoubleVector::LoadFloat(flexNow.data() + i);
+                    hB += math::DoubleVector::LoadFloat(flexPrev.data() + i);
                 }
 
                 if (hasDyn)
                 {
-                    hA += static_cast<double>(dynNow[idx]);
-                    hB += static_cast<double>(dynPrev[idx]);
+                    hA += math::DoubleVector::LoadFloat(dynNow.data() + i);
+                    hB += math::DoubleVector::LoadFloat(dynPrev.data() + i);
                 }
 
-                elevNow[idx] = static_cast<float>(hA);
-                elevPrev[idx] = static_cast<float>(hB);
+                hA.StoreFloat(elevNow.data() + i);
+                hB.StoreFloat(elevPrev.data() + i);
             }
         }
 
@@ -332,7 +405,18 @@ namespace planet::patch
             const float seaRise = static_cast<float>(nextJson.value("sea_level_km", -0.5) - seaNow);
             const float invNextMy = static_cast<float>(1.0 / std::max(nextJson.value("t_my", 0.0) - tNow, 1.0e-6));
 
-            for (size_t i = 0u; i < elevNext.size(); ++i)
+            const math::FloatVector8 riseLanes = math::FloatVector8::Replicate(seaRise);
+            const math::FloatVector8 invLanes = math::FloatVector8::Replicate(invNextMy);
+            size_t i = 0u;
+
+            for (; i + 8u <= elevNext.size(); i += 8u)
+            {
+                const math::FloatVector8 rise = math::FloatVector8::Load(elevNext.data() + i) -
+                    math::FloatVector8::Load(elevNow.data() + i);
+                ((rise - riseLanes) * invLanes).Store(elevNext.data() + i);
+            }
+
+            for (; i < elevNext.size(); ++i)
             {
                 elevNext[i] = (elevNext[i] - elevNow[i] - seaRise) * invNextMy;
             }
@@ -340,7 +424,7 @@ namespace planet::patch
             KeepLastingUplift(elevNext, out.UpliftMmYr);
         }
 
-        // Damage & rock family -> KMult
+        // Damage -> KMult. The rock layers carry the strength of the rock.
         std::vector<float> damage;
         const bool hasDamage = ReadChannelFrame(archive, run_dir, "damage", "damage_frames.f32", chosenFrame, out.CellCount, 1, damage);
 
@@ -375,53 +459,26 @@ namespace planet::patch
         ReadChannelFrame(archive, run_dir, "lip", lipFile, chosenFrame, out.CellCount, 1, out.LipKm);
 
         out.KMult.resize(static_cast<size_t>(out.CellCount), 1.0f);
-        foundation::SmallVector<double, 16> famK;
-        famK.resize(static_cast<size_t>(out.RockFamilyCount), 1.0);
-
-        for (int32_t f = 0; f < out.RockFamilyCount; ++f)
+        if (hasDamage)
         {
-            famK[static_cast<size_t>(f)] = DefaultFamilyK(out.RockFamilyNames[static_cast<size_t>(f)]);
-        }
+            const math::DoubleVector zero = math::DoubleVector::Zero();
+            const math::DoubleVector one = math::DoubleVector::Replicate(1.0);
+            const math::DoubleVector full = math::DoubleVector::Replicate(k_DamageFull);
+            const math::DoubleVector gain = math::DoubleVector::Replicate(k_DamageWeakest - 1.0);
+            const math::DoubleVector thinnest = math::DoubleVector::Replicate(1e-6);
 
-        for (int32_t i = 0; i < out.CellCount; ++i)
-        {
-            const size_t idx = static_cast<size_t>(i);
-            const double tVal = static_cast<double>(out.ThicknessKm[idx]);
-            double dmgMult = 1.0;
-
-            if (hasDamage && tVal > 1e-6)
+            // CellCount is 12 * 4^order, so there is no tail
+            for (int32_t i = 0; i < out.CellCount; i += 4)
             {
-                const double dmgFrac = std::clamp((static_cast<double>(damage[idx]) / tVal) / k_DamageFull, 0.0, 1.0);
-                dmgMult = 1.0 + ((k_DamageWeakest - 1.0) * dmgFrac);
-            }
-
-            if (out.RockFamilyCount > 0)
-            {
-                double wSum = 0.0;
-                double kAcc = 0.0;
-                const size_t base = idx * static_cast<size_t>(out.RockFamilyCount);
-
-                for (int32_t f = 0; f < out.RockFamilyCount; ++f)
-                {
-                    const double w = static_cast<double>(out.RockFamilyWeights[base + static_cast<size_t>(f)]);
-                    wSum += w;
-                    kAcc += w * famK[static_cast<size_t>(f)];
-                }
-
-                const double baseK = (wSum > 1e-6) ? (kAcc / wSum) : 1.0;
-                out.KMult[idx] = static_cast<float>(baseK * dmgMult);
-            }
-            else
-            {
-                double kVal = dmgMult;
-
-                if (!out.LipKm.empty())
-                {
-                    const double lipFrac = std::clamp(static_cast<double>(out.LipKm[idx]) / k_BasaltFullKm, 0.0, 1.0);
-                    kVal *= (1.0 + (k_BasaltHardest - 1.0) * lipFrac);
-                }
-
-                out.KMult[idx] = static_cast<float>(kVal);
+                const math::DoubleVector thickness =
+                    math::DoubleVector::LoadFloat(out.ThicknessKm.data() + i);
+                math::DoubleVector fraction =
+                    (math::DoubleVector::LoadFloat(damage.data() + i) / thickness) / full;
+                fraction = math::Select(fraction.CompareLess(zero), fraction, zero);
+                fraction = math::Select(fraction.CompareGreater(one), fraction, one);
+                const math::DoubleVector multiplier = gain.MultiplyAdd(fraction, one);
+                const math::VectorMaskD isThick = thickness.CompareGreater(thinnest);
+                math::Select(isThick, one, multiplier).StoreFloat(out.KMult.data() + i);
             }
         }
 
@@ -444,7 +501,10 @@ namespace planet::patch
             ReadChannelFrame(archive, run_dir, "fold_strike", fstFile, chosenFrame, out.CellCount, 3, out.FoldStrikeXyz);
         }
 
-        ReadChannelFrame(archive, run_dir, "edot", "edot_frames.f32", chosenFrame, out.CellCount, 1, out.EdotPerMy);
+        if (archive.has_value() && archive->FindChannel("vel_div").has_value())
+        {
+            ReadChannelFrame(archive, run_dir, "vel_div", "vel_div_frames.f32", chosenFrame, out.CellCount, 1, out.VelDivPerMy);
+        }
 
         std::vector<float> volcPrev;
 
@@ -469,7 +529,23 @@ namespace planet::patch
             ReadChannelFrame(archive, run_dir, "basin_fill", bfFile, chosenFrame, out.CellCount, 1, out.BasinFillKm);
         }
 
-        if ((archive.has_value() && archive->FindChannel("peak_burial").has_value()) ||
+        out.HasWornMarker = archive.has_value() && archive->FindChannel("worn_km").has_value() &&
+                            archive->FindChannel("meta_grade").has_value();
+
+        if (out.HasWornMarker)
+        {
+            ReadChannelFrame(archive, run_dir, "worn_km", "worn_km_frames.f32", chosenFrame, out.CellCount, 1, out.ExhumationKm);
+            ReadChannelFrame(archive, run_dir, "meta_grade", "meta_grade_frames.f32", chosenFrame, out.CellCount, 1, out.BottomGrade);
+            std::vector<float> warmMy;
+            std::vector<float> coolMy;
+
+            if (ReadChannelFrame(archive, run_dir, "warm_carbonate_my", "warm_carbonate_my_frames.f32", chosenFrame, out.CellCount, 1, warmMy) &&
+                ReadChannelFrame(archive, run_dir, "cool_clastic_my", "cool_clastic_my_frames.f32", chosenFrame, out.CellCount, 1, coolMy))
+            {
+                out.ShelfCoverM = ShelfCoverM(warmMy, coolMy);
+            }
+        }
+        else if ((archive.has_value() && archive->FindChannel("peak_burial").has_value()) ||
             (!archive.has_value() && meta.contains("peak_burial_file") && meta["peak_burial_file"].is_string()))
         {
             std::vector<float> peakBurial;
@@ -496,6 +572,54 @@ namespace planet::patch
                 ? meta["terrane_id_file"].get<std::string>()
                 : "terrane_id_frames.f32";
             ReadChannelFrame(archive, run_dir, "terrane_id", tidFile, chosenFrame, out.CellCount, 1, out.TerraneId);
+        }
+
+        if (archive.has_value() && archive->FindChannel("peak_damage").has_value())
+        {
+            ReadChannelFrame(archive, run_dir, "peak_damage", "peak_damage_frames.f32", chosenFrame, out.CellCount, 1, out.PeakDamage);
+        }
+
+        if (archive.has_value() && archive->FindChannel("last_orogeny_my").has_value() && archive->FindChannel("damage").has_value())
+        {
+            ReadChannelFrame(archive, run_dir, "last_orogeny_my", "last_orogeny_my_frames.f32", chosenFrame, out.CellCount, 1, out.LastOrogenyMy);
+            ReadChannelFrame(archive, run_dir, "damage", "damage_frames.f32", chosenFrame, out.CellCount, 1, out.DamageNow);
+            const math::FloatVector8 thinnest = math::FloatVector8::Replicate(1.0e-6f);
+
+            // the channel has thickness x damage; CellCount is 12 * 4^order, so there is no tail from order 1 on
+            for (size_t i = 0u; i + 8u <= out.DamageNow.size(); i += 8u)
+            {
+                const math::FloatVector8 thickness = math::FloatVector8::Load(out.ThicknessKm.data() + i).Max(thinnest);
+                (math::FloatVector8::Load(out.DamageNow.data() + i) / thickness).Store(out.DamageNow.data() + i);
+            }
+        }
+
+        if (archive.has_value() && archive->FindChannel("volc_source").has_value() && archive->FindChannel("last_eruption_my").has_value())
+        {
+            ReadChannelFrame(archive, run_dir, "volc_source", "volc_source_frames.f32", chosenFrame, out.CellCount, 1, out.VolcSource);
+            ReadChannelFrame(archive, run_dir, "last_eruption_my", "last_eruption_my_frames.f32", chosenFrame, out.CellCount, 1, out.LastEruptionMy);
+        }
+
+        if (!out.TerraneId.empty())
+        {
+            TerranePastBuilder pasts{ out.Order };
+            std::vector<float> pastId;
+            std::vector<float> pastThickness;
+            std::vector<float> pastElevation;
+
+            for (int32_t frame = chosenFrame; frame > 0; frame -= k_PastFrameStep)
+            {
+                const nlohmann::json& pastJson = framesJson[static_cast<size_t>(frame)];
+                const double startMy = framesJson[static_cast<size_t>(std::max(frame - k_PastFrameStep, 0))].value("t_my", 0.0);
+
+                if (ReadChannelFrame(archive, run_dir, "terrane_id", "terrane_id_frames.f32", frame, out.CellCount, 1, pastId) &&
+                    ReadChannelFrame(archive, run_dir, "T", "T_frames.f32", frame, out.CellCount, 1, pastThickness) &&
+                    ReadChannelFrame(archive, run_dir, "elevation", "elevation_frames.f32", frame, out.CellCount, 1, pastElevation))
+                {
+                    pasts.AddFrame(pastId, pastThickness, pastElevation, pastJson.value("sea_level_km", -0.5), pastJson.value("t_my", 0.0) - startMy);
+                }
+            }
+
+            out.TerranePasts = pasts.Finish();
         }
 
         if ((archive.has_value() && archive->FindChannel("depression_depth").has_value()) ||
@@ -803,15 +927,26 @@ namespace planet::patch
         patch.CenterLatDeg = spec.CenterLatDeg;
         patch.CenterLonDeg = spec.CenterLonDeg;
         patch.TimeMy = frame.TimeMy;
+        patch.Planet = frame.Planet;
+        // from the centre of the patch, so that every patch with one centre has one frame
+        patch.OriginXM = -0.5 * static_cast<double>(fullPx) * dxM;
+        patch.OriginYM = patch.OriginXM;
 
         patch.LatDeg.resize(static_cast<size_t>(cellCount));
         patch.LonDeg.resize(static_cast<size_t>(cellCount));
-        std::vector<BilinearStencil> stencils(static_cast<size_t>(cellCount));
+        StencilPlanes stencils;
+
+        for (size_t tap = 0u; tap < 4u; ++tap)
+        {
+            stencils.Indices[tap].resize(static_cast<size_t>(cellCount));
+            stencils.Weights[tap].resize(static_cast<size_t>(cellCount));
+        }
+
         std::vector<int32_t> nearestPix(static_cast<size_t>(cellCount));
 
         const TangentBasis basis = BuildTangentBasis(spec.CenterLatDeg, spec.CenterLonDeg);
         const double halfCenter = 0.5 * static_cast<double>(fullPx - 1);
-        const double invEarthR = 1.0 / k_EarthRadiusKm;
+        const double invEarthR = 1.0 / frame.PlanetRadiusKm;
         const math::DoubleVector3x4 center4 = math::DoubleVector3x4::Replicate(basis.Center);
         const math::DoubleVector3x4 east4 = math::DoubleVector3x4::Replicate(basis.East);
         const math::DoubleVector3x4 north4 = math::DoubleVector3x4::Replicate(basis.North);
@@ -844,8 +979,10 @@ namespace planet::patch
                     const size_t idx = static_cast<size_t>(row * fullPx + col + lane);
                     patch.LatDeg[idx] = static_cast<float>(std::asin(std::clamp(dir.z, -1.0, 1.0)) * k_RadToDeg);
                     patch.LonDeg[idx] = static_cast<float>(std::atan2(dir.y, dir.x) * k_RadToDeg);
-                    stencils[idx] = MakeHealpixStencil(dir, frame.Order);
-                    nearestPix[idx] = static_cast<int32_t>(geo::HealpixNestedIndex(dir, frame.Order));
+                    const geo::HealpixFacePoint point = geo::HealpixDirectionToFace(dir);
+                    const BilinearStencil stencil = MakeHealpixStencil(dir, point, frame.Order);
+                    StoreStencil(stencils, row * fullPx + col + lane, stencil);
+                    nearestPix[idx] = static_cast<int32_t>(NestedIndexOfFacePoint(point, frame.Order));
                 }
             }
 
@@ -863,8 +1000,9 @@ namespace planet::patch
                 const size_t idx = static_cast<size_t>(row * fullPx + col);
                 patch.LatDeg[idx] = static_cast<float>(std::asin(std::clamp(dir.z, -1.0, 1.0)) * k_RadToDeg);
                 patch.LonDeg[idx] = static_cast<float>(std::atan2(dir.y, dir.x) * k_RadToDeg);
-                stencils[idx] = MakeHealpixStencil(dir, frame.Order);
-                nearestPix[idx] = static_cast<int32_t>(geo::HealpixNestedIndex(dir, frame.Order));
+                const geo::HealpixFacePoint point = geo::HealpixDirectionToFace(dir);
+                StoreStencil(stencils, row * fullPx + col, MakeHealpixStencil(dir, point, frame.Order));
+                nearestPix[idx] = static_cast<int32_t>(NestedIndexOfFacePoint(point, frame.Order));
             }
         }
 
@@ -912,11 +1050,30 @@ namespace planet::patch
 
         if (spec.UseL0ConnectedOcean && !frame.ConnectedOcean.empty())
         {
-            for (int32_t i = 0; i < cellCount; ++i)
+            const math::FloatVector8 zero = math::FloatVector8::Zero();
+            const math::FloatVector8 one = math::FloatVector8::Replicate(1.0f);
+            int32_t i = 0;
+
+            for (; i + 8 <= cellCount; i += 8)
+            {
+                // there is no byte gather, so the lanes are read one by one
+                std::array<uint8_t, 8> l0Ocean;
+
+                for (int32_t lane = 0; lane < 8; ++lane)
+                {
+                    const int32_t pixel = nearestPix[static_cast<size_t>(i + lane)];
+                    l0Ocean[static_cast<size_t>(lane)] = frame.ConnectedOcean[static_cast<size_t>(pixel)];
+                }
+
+                const math::VectorMask8 isOcean = math::VectorMask8::LoadBytes(l0Ocean.data()) &
+                    math::FloatVector8::Load(patch.StartM.data() + i).CompareLessOrEqual(zero);
+                math::Select(isOcean, zero, one).Store(rawOcean.data() + i);
+            }
+
+            for (; i < cellCount; ++i)
             {
                 const size_t idx = static_cast<size_t>(i);
-                const int32_t hpIdx = nearestPix[idx];
-                const bool l0Ocean = frame.ConnectedOcean[static_cast<size_t>(hpIdx)] != 0u;
+                const bool l0Ocean = frame.ConnectedOcean[static_cast<size_t>(nearestPix[idx])] != 0u;
                 rawOcean[idx] = (patch.StartM[idx] <= 0.0f && l0Ocean) ? 1.0f : 0.0f;
             }
 
@@ -982,22 +1139,39 @@ namespace planet::patch
                 std::vector<float> qCos(static_cast<size_t>(frame.CellCount), 0.0f);
                 std::vector<float> qSin(static_cast<size_t>(frame.CellCount), 0.0f);
 
-                for (int32_t i = 0; i < frame.CellCount; ++i)
-                {
-                    const size_t idx = static_cast<size_t>(i);
-                    const double stX = static_cast<double>(frame.FoldStrikeXyz[idx * 3u + 0u]);
-                    const double stY = static_cast<double>(frame.FoldStrikeXyz[idx * 3u + 1u]);
-                    const double stZ = static_cast<double>(frame.FoldStrikeXyz[idx * 3u + 2u]);
-                    const double sx = stX * basis.East.x + stY * basis.East.y + stZ * basis.East.z;
-                    const double sy = stX * basis.North.x + stY * basis.North.y + stZ * basis.North.z;
-                    const double s2 = sx * sx + sy * sy;
+                const math::DoubleVector eastX = math::DoubleVector::Replicate(basis.East.x);
+                const math::DoubleVector eastY = math::DoubleVector::Replicate(basis.East.y);
+                const math::DoubleVector eastZ = math::DoubleVector::Replicate(basis.East.z);
+                const math::DoubleVector northX = math::DoubleVector::Replicate(basis.North.x);
+                const math::DoubleVector northY = math::DoubleVector::Replicate(basis.North.y);
+                const math::DoubleVector northZ = math::DoubleVector::Replicate(basis.North.z);
+                const math::DoubleVector zero = math::DoubleVector::Zero();
+                const math::DoubleVector one = math::DoubleVector::Replicate(1.0);
+                const math::DoubleVector two = math::DoubleVector::Replicate(2.0);
+                const math::DoubleVector shortest = math::DoubleVector::Replicate(1e-8);
+                const math::IntVector4 stride = math::IntVector4::Replicate(3);
+                const float* strike = frame.FoldStrikeXyz.data();
 
-                    if (s2 > 1e-8)
-                    {
-                        const double w = std::clamp(1.0 - static_cast<double>(frame.FoldShortening[idx]), 0.0, 1.0);
-                        qCos[idx] = static_cast<float>(w * (sx * sx - sy * sy) / s2);
-                        qSin[idx] = static_cast<float>(w * (2.0 * sx * sy) / s2);
-                    }
+                // CellCount is 12 * 4^order, so there is no tail
+                for (int32_t i = 0; i < frame.CellCount; i += 4)
+                {
+                    const math::IntVector4 at = math::IntVector4{ i, i + 1, i + 2, i + 3 } * stride;
+                    const math::DoubleVector stX = math::DoubleVector::GatherFloat(strike, at);
+                    const math::DoubleVector stY = math::DoubleVector::GatherFloat(strike + 1, at);
+                    const math::DoubleVector stZ = math::DoubleVector::GatherFloat(strike + 2, at);
+                    const math::DoubleVector sx = stZ.MultiplyAdd(eastZ, stX.MultiplyAdd(eastX, stY * eastY));
+                    const math::DoubleVector sy =
+                        stZ.MultiplyAdd(northZ, stX.MultiplyAdd(northX, stY * northY));
+                    const math::DoubleVector s2 = sx.MultiplyAdd(sx, sy * sy);
+                    math::DoubleVector w =
+                        one - math::DoubleVector::LoadFloat(frame.FoldShortening.data() + i);
+                    w = math::Select(w.CompareLess(zero), w, zero);
+                    w = math::Select(w.CompareGreater(one), w, one);
+                    const math::VectorMaskD hasStrike = s2.CompareGreater(shortest);
+                    const math::DoubleVector cosine = w * sx.MultiplyAdd(sx, -(sy * sy)) / s2;
+                    const math::DoubleVector sine = w * (two * sx * sy) / s2;
+                    math::Select(hasStrike, zero, cosine).StoreFloat(qCos.data() + i);
+                    math::Select(hasStrike, zero, sine).StoreFloat(qSin.data() + i);
                 }
 
                 const std::vector<float> qCosP = SampleScalarField(qCos, stencils, fullPx, fullPx, sigmaPx);
@@ -1064,14 +1238,35 @@ namespace planet::patch
             }
         }
 
-        if (!frame.EdotPerMy.empty())
+        if (!frame.VelDivPerMy.empty())
         {
-            patch.EdotPerMy = SampleScalarField(frame.EdotPerMy, stencils, fullPx, fullPx, sigmaPx);
+            patch.SqueezePerMy = SampleScalarField(frame.VelDivPerMy, stencils, fullPx, fullPx, sigmaPx);
+
+            for (float& value : patch.SqueezePerMy)
+            {
+                value = std::max(-value, 0.0f);
+            }
+        }
+
+        if (spec.FaultHealMy > 0.0 && !frame.LastOrogenyMy.empty() && !frame.DamageNow.empty())
+        {
+            const std::vector<float> fresh = FaultFreshness(frame.LastOrogenyMy, frame.DamageNow, frame.TimeMy, spec.FaultHealMy);
+            patch.FaultFresh = SampleScalarField(fresh, stencils, fullPx, fullPx, sigmaPx);
         }
 
         if (!frame.ExhumationKm.empty())
         {
             patch.ExhumationKm = SampleScalarField(frame.ExhumationKm, stencils, fullPx, fullPx, sigmaPx);
+        }
+
+        if (!frame.BottomGrade.empty())
+        {
+            patch.BottomGrade = SampleScalarField(frame.BottomGrade, stencils, fullPx, fullPx, sigmaPx);
+        }
+
+        if (!frame.ShelfCoverM.empty())
+        {
+            patch.ShelfCoverM = SampleScalarField(frame.ShelfCoverM, stencils, fullPx, fullPx, sigmaPx);
         }
 
         if (!frame.BasinFillKm.empty())
@@ -1098,9 +1293,55 @@ namespace planet::patch
         {
             patch.TerraneId.resize(static_cast<size_t>(cellCount));
 
-            for (int32_t i = 0; i < cellCount; ++i)
+            const math::DoubleVector cellM = math::DoubleVector::Replicate(dxM);
+            const math::DoubleVector halfCellM = math::DoubleVector::Replicate(0.5 * dxM);
+            const math::DoubleVector originX = math::DoubleVector::Replicate(patch.OriginXM);
+            const math::DoubleVector originY = math::DoubleVector::Replicate(patch.OriginYM);
+            const math::DoubleVector one = math::DoubleVector::Replicate(1.0);
+
+            // the lanes past the last cell are computed and not used
+            for (int32_t first = 0; first < cellCount; first += 4)
             {
-                patch.TerraneId[static_cast<size_t>(i)] = frame.TerraneId[static_cast<size_t>(nearestPix[static_cast<size_t>(i)])];
+                const math::IntVector4 cells =
+                    math::IntVector4{ 0, 1, 2, 3 } + math::IntVector4::Replicate(first);
+                math::Int4 cell{};
+                cells.Store(cell);
+                const math::IntVector4 columns{ cell[0] % fullPx,
+                                                cell[1] % fullPx,
+                                                cell[2] % fullPx,
+                                                cell[3] % fullPx };
+                const math::IntVector4 rows{ cell[0] / fullPx,
+                                             cell[1] / fullPx,
+                                             cell[2] / fullPx,
+                                             cell[3] / fullPx };
+                const std::array<math::DoubleVector, 2> place
+                {
+                    math::DoubleVector::FromInt(columns).MultiplyAdd(cellM, originX),
+                    math::DoubleVector::FromInt(rows).MultiplyAdd(cellM, originY),
+                };
+                const std::array<math::DoubleVector, 2> bent =
+                    geo::BendStrataEdge4(place, std::numeric_limits<double>::infinity(), k_BendCells * dxM);
+                const math::DoubleVector gx = (bent[0] + halfCellM) * 1.0e-3 * invEarthR;
+                const math::DoubleVector gy = -(bent[1] + halfCellM) * 1.0e-3 * invEarthR;
+                const math::DoubleVector3x4 rawDir = north4.MultiplyAdd(gy, east4.MultiplyAdd(gx, center4));
+                const math::DoubleVector length2 =
+                    rawDir.z.MultiplyAdd(rawDir.z, rawDir.x.MultiplyAdd(rawDir.x, rawDir.y * rawDir.y));
+                const math::DoubleVector3x4 dirs = rawDir * (one / length2.Sqrt());
+                math::Double4 dirX;
+                math::Double4 dirY;
+                math::Double4 dirZ;
+                dirs.x.Store(&dirX.x);
+                dirs.y.Store(&dirY.x);
+                dirs.z.Store(&dirZ.x);
+
+                for (int32_t lane = 0; lane < std::min(cellCount - first, 4); ++lane)
+                {
+                    const size_t at = static_cast<size_t>(lane);
+                    const math::Double3 dir{ dirX[at], dirY[at], dirZ[at] };
+                    const geo::HealpixFacePoint point = geo::HealpixDirectionToFace(dir);
+                    const BilinearStencil stencil = MakeHealpixStencil(dir, point, frame.Order);
+                    patch.TerraneId[static_cast<size_t>(first + lane)] = HeaviestId(frame.TerraneId, stencil);
+                }
             }
         }
 
@@ -1145,8 +1386,8 @@ namespace planet::patch
             for (int32_t col = 0; col < ctxPx; ++col)
             {
                 const double pxKm = (static_cast<double>(col) - ctxHalf) * ctxDxKm;
-                const double gx = pxKm / k_EarthRadiusKm;
-                const double gy = pyKm / k_EarthRadiusKm;
+                const double gx = pxKm / frame.PlanetRadiusKm;
+                const double gy = pyKm / frame.PlanetRadiusKm;
                 const math::Double3 rawDir{
                     basis.Center.x + gx * basis.East.x + gy * basis.North.x,
                     basis.Center.y + gx * basis.East.y + gy * basis.North.y,
@@ -1155,7 +1396,8 @@ namespace planet::patch
                 const double invLen = 1.0 / std::sqrt(rawDir.x * rawDir.x + rawDir.y * rawDir.y + rawDir.z * rawDir.z);
                 const math::Double3 dir{ rawDir.x * invLen, rawDir.y * invLen, rawDir.z * invLen };
 
-                const BilinearStencil st = MakeHealpixStencil(dir, frame.Order);
+                const BilinearStencil st =
+                    MakeHealpixStencil(dir, geo::HealpixDirectionToFace(dir), frame.Order);
                 double hKm = 0.0;
 
                 for (int32_t k = 0; k < st.Count; ++k)
@@ -1238,31 +1480,41 @@ namespace planet::patch
 
         for (int32_t row = 1; row < ctxPx - 1; ++row)
         {
-            for (int32_t col = 1; col < ctxPx - 1; ++col)
+            // ctxPx is at least 8. The last group overlaps the one before it and finds the same receivers.
+            for (int32_t next = 1; next < ctxPx - 1; next += 4)
             {
-                const int32_t idx = row * ctxPx + col;
-                const double hSelf = filled[static_cast<size_t>(idx)];
-                int32_t bestNb = parent[static_cast<size_t>(idx)];
-                double bestSlope = 0.0;
+                const int32_t idx = row * ctxPx + std::min(next, ctxPx - 5);
+                const math::DoubleVector hSelf = math::DoubleVector::Load(filled.data() + idx);
+                const math::IntVector4 group{ idx, idx + 1, idx + 2, idx + 3 };
+                const math::DoubleVector cells = math::DoubleVector::FromInt(group);
+                // indices in double lanes are exact, and the select then needs no narrower mask
+                math::DoubleVector bestNb =
+                    math::DoubleVector::FromInt(math::IntVector4::Load(parent.data() + idx));
+                math::DoubleVector bestSlope = math::DoubleVector::Zero();
 
                 for (int32_t k = 0; k < 8; ++k)
                 {
-                    const int32_t nIdx = (row + k_Dy8[static_cast<size_t>(k)]) * ctxPx + (col + k_Dx8[static_cast<size_t>(k)]);
-                    const double drop = hSelf - filled[static_cast<size_t>(nIdx)];
-
-                    if (drop > 0.0)
-                    {
-                        const double slope = drop / k_Dist8[static_cast<size_t>(k)];
-
-                        if (slope > bestSlope)
-                        {
-                            bestSlope = slope;
-                            bestNb = nIdx;
-                        }
-                    }
+                    const int32_t offset =
+                        k_Dy8[static_cast<size_t>(k)] * ctxPx + k_Dx8[static_cast<size_t>(k)];
+                    const math::DoubleVector drop =
+                        hSelf - math::DoubleVector::Load(filled.data() + idx + offset);
+                    const math::DoubleVector dist =
+                        math::DoubleVector::Replicate(k_Dist8[static_cast<size_t>(k)]);
+                    const math::DoubleVector slope = drop / dist;
+                    // bestSlope is never below 0, so a greater slope is a real drop
+                    const math::VectorMaskD isSteeper = slope.CompareGreater(bestSlope);
+                    bestSlope = math::Select(isSteeper, bestSlope, slope);
+                    const math::DoubleVector there =
+                        cells + math::DoubleVector::Replicate(static_cast<double>(offset));
+                    bestNb = math::Select(isSteeper, bestNb, there);
                 }
 
-                receiver[static_cast<size_t>(idx)] = bestNb;
+                bestNb.StoreInt32(receiver.data() + idx);
+            }
+
+            for (int32_t col = 1; col < ctxPx - 1; ++col)
+            {
+                const int32_t bestNb = receiver[static_cast<size_t>(row * ctxPx + col)];
 
                 if (bestNb >= 0)
                 {
@@ -1339,7 +1591,7 @@ namespace planet::patch
         return inflow;
     }
 
-    PatchError DerivePatchFieldsAndStrata(const PatchGridSpec& spec, PatchGrid2D& io_patch)
+    PatchError DeriveFoldFields(PatchGrid2D& io_patch)
     {
         const int32_t cellCount = io_patch.Width * io_patch.Height;
 
@@ -1395,228 +1647,138 @@ namespace planet::patch
             }
         }
 
-        if (!spec.EmitStrata)
-        {
-            return PatchError::Success;
-        }
-
-        // Build L0-driven ddStrata model (parity with patch_npz_to_dir.py::build_l0_strata_json)
-        std::vector<float> landH;
-        landH.reserve(static_cast<size_t>(cellCount));
-
-        for (int32_t i = 0; i < cellCount; ++i)
-        {
-            const size_t idx = static_cast<size_t>(i);
-
-            if (io_patch.Ocean.empty() || io_patch.Ocean[idx] <= 0.5f)
-            {
-                landH.push_back(io_patch.StartM[idx]);
-            }
-        }
-
-        const double datumM = landH.empty() ? 1200.0 : static_cast<double>(Percentile(landH, 0.75));
-        const double p10M = landH.empty() ? 0.0 : static_cast<double>(Percentile(landH, 0.10));
-        const double basementDepthM = std::max(datumM - p10M + 1500.0, 5000.0);
-
-        // Nematic mean fold axis on land
-        std::array<double, 2> foldAxis{ 0.8, 0.6 };
-
-        if (!io_patch.FoldStrikeEast.empty() && !io_patch.FoldStrikeNorth.empty())
-        {
-            double sumC2 = 0.0;
-            double sumS2 = 0.0;
-            int32_t count = 0;
-
-            for (int32_t i = 0; i < cellCount; ++i)
-            {
-                const size_t idx = static_cast<size_t>(i);
-
-                if (!io_patch.Ocean.empty() && io_patch.Ocean[idx] > 0.5f)
-                {
-                    continue;
-                }
-
-                const double ang = std::atan2(static_cast<double>(io_patch.FoldStrikeNorth[idx]),
-                                              static_cast<double>(io_patch.FoldStrikeEast[idx]));
-                sumC2 += std::cos(2.0 * ang);
-                sumS2 += std::sin(2.0 * ang);
-                ++count;
-            }
-
-            if (count > 0)
-            {
-                const double c2 = sumC2 / static_cast<double>(count);
-                const double s2 = sumS2 / static_cast<double>(count);
-
-                if (c2 * c2 + s2 * s2 > 1e-6)
-                {
-                    const double ang = 0.5 * std::atan2(s2, c2);
-                    foldAxis = { std::cos(ang), std::sin(ang) };
-                }
-            }
-        }
-
-        double shortening = 0.94;
-        double wavelengthM = 18000.0;
-
-        if (!io_patch.FoldShortening.empty())
-        {
-            std::vector<float> validFs;
-            validFs.reserve(static_cast<size_t>(cellCount));
-
-            for (int32_t i = 0; i < cellCount; ++i)
-            {
-                const size_t idx = static_cast<size_t>(i);
-
-                if ((!io_patch.Ocean.empty() && io_patch.Ocean[idx] > 0.5f) || io_patch.FoldShortening[idx] <= 0.05f)
-                {
-                    continue;
-                }
-
-                validFs.push_back(io_patch.FoldShortening[idx]);
-            }
-
-            if (!validFs.empty())
-            {
-                const double medFs = static_cast<double>(Percentile(std::move(validFs), 0.50));
-                shortening = std::clamp(1.0 - 0.12 * std::max(0.0, medFs - 0.9), 0.78, 0.98);
-                wavelengthM = std::clamp(26000.0 / std::max(medFs, 0.8), 10000.0, 28000.0);
-            }
-        }
-
-        // Dominant rock family on land
-        int32_t domFamily = 2;
-
-        if (io_patch.RockFamilyCount > 0 && !io_patch.RockFamilyWeights.empty())
-        {
-            foundation::SmallVector<int32_t, 16> counts;
-            counts.resize(static_cast<size_t>(io_patch.RockFamilyCount), 0);
-
-            for (int32_t i = 0; i < cellCount; ++i)
-            {
-                const size_t idx = static_cast<size_t>(i);
-
-                if (!io_patch.Ocean.empty() && io_patch.Ocean[idx] > 0.5f)
-                {
-                    continue;
-                }
-
-                const size_t base = idx * static_cast<size_t>(io_patch.RockFamilyCount);
-                int32_t bestF = 0;
-                float bestW = io_patch.RockFamilyWeights[base];
-
-                for (int32_t f = 1; f < io_patch.RockFamilyCount; ++f)
-                {
-                    const float w = io_patch.RockFamilyWeights[base + static_cast<size_t>(f)];
-
-                    if (w > bestW)
-                    {
-                        bestW = w;
-                        bestF = f;
-                    }
-                }
-
-                ++counts[static_cast<size_t>(bestF)];
-            }
-
-            int32_t bestCount = -1;
-
-            for (int32_t f = 0; f < io_patch.RockFamilyCount; ++f)
-            {
-                if (counts[static_cast<size_t>(f)] > bestCount)
-                {
-                    bestCount = counts[static_cast<size_t>(f)];
-                    domFamily = f;
-                }
-            }
-        }
-
-        PatchStrataModel model{};
-        model.Valid = true;
-        model.DominantFamily = domFamily;
-        model.Params.FoldAxis = foldAxis;
-        model.Params.Dip = { 0.008, -0.004 };
-        model.Params.Datum_m = datumM;
-        model.Params.Shortening = shortening;
-        model.Params.Wavelength_m = wavelengthM;
-        model.Params.Sharpness = 0.15;
-        model.Params.Phase_rad = 0.0;
-        model.Params.WarpAmplitude_m = 1400.0;
-        model.Params.WarpWavelength_m = 28000.0;
-        model.Params.PlungeVariation = 0.70;
-        model.Params.PlungeWavelength_m = 36000.0;
-        model.Params.FaultNormal = { -foldAxis[1], foldAxis[0] };
-        model.Params.FaultSpacing_m = 16000.0;
-        model.Params.FaultThrow_m = 90.0;
-        model.Params.Seed = 42u;
-
-        model.Stack.LayerCount = 4u;
-        model.Stack.HasBasement = true;
-        model.Stack.BasementDepth_m = basementDepthM;
-
-        if (domFamily == 0 || domFamily == 1)
-        {
-            model.LayerNames = { "basalt_flow_a", "tuff_shale", "basalt_flow_b", "volc_sandstone" };
-            model.BasementName = "pluton_granite";
-            model.Stack.Layers[0] = { 85.0, 0.65, 46.0, geo::RockFamily::MaficVolcanic, { 0.22f, 0.21f, 0.20f }, 0.60, 35.0 };
-            model.Stack.Layers[1] = { 45.0, 1.90, 30.0, geo::RockFamily::ShaleSlate, { 0.52f, 0.36f, 0.24f }, 1.70, 30.0 };
-            model.Stack.Layers[2] = { 95.0, 0.60, 46.0, geo::RockFamily::MaficVolcanic, { 0.16f, 0.15f, 0.16f }, 0.55, 35.0 };
-            model.Stack.Layers[3] = { 60.0, 1.25, 40.0, geo::RockFamily::Sandstone, { 0.58f, 0.46f, 0.32f }, 1.20, 34.0 };
-            model.Stack.Basement = { 0.0, 0.65, 45.0, geo::RockFamily::Granitic, { 0.64f, 0.56f, 0.52f }, 0.75, 35.0 };
-        }
-        else if (domFamily == 2 || domFamily == 6)
-        {
-            model.LayerNames = { "quartzite_sand", "shale_slate", "limestone_cap", "metabasalt" };
-            model.BasementName = "craton_granite";
-            model.Stack.Layers[0] = { 75.0, 0.80, 44.0, geo::RockFamily::Sandstone, { 0.62f, 0.54f, 0.42f }, 0.75, 34.0 };
-            model.Stack.Layers[1] = { 65.0, 1.85, 30.0, geo::RockFamily::ShaleSlate, { 0.42f, 0.40f, 0.38f }, 1.70, 30.0 };
-            model.Stack.Layers[2] = { 55.0, 0.90, 45.0, geo::RockFamily::Limestone, { 0.72f, 0.69f, 0.62f }, 0.85, 35.0 };
-            model.Stack.Layers[3] = { 75.0, 0.62, 46.0, geo::RockFamily::MaficVolcanic, { 0.24f, 0.23f, 0.22f }, 0.58, 35.0 };
-            model.Stack.Basement = { 0.0, 0.65, 45.0, geo::RockFamily::Granitic, { 0.66f, 0.58f, 0.54f }, 0.75, 35.0 };
-        }
-        else
-        {
-            model.LayerNames = { "sandstone_a", "shale_a", "carbonate_a", "sandstone_b" };
-            model.BasementName = "metamorphic_base";
-            model.Stack.Layers[0] = { 80.0, 0.85, 43.0, geo::RockFamily::Sandstone, { 0.64f, 0.52f, 0.36f }, 0.85, 34.0 };
-            model.Stack.Layers[1] = { 70.0, 1.90, 29.0, geo::RockFamily::ShaleSlate, { 0.44f, 0.42f, 0.40f }, 1.75, 30.0 };
-            model.Stack.Layers[2] = { 60.0, 0.70, 45.0, geo::RockFamily::Limestone, { 0.74f, 0.70f, 0.62f }, 0.65, 35.0 };
-            model.Stack.Layers[3] = { 70.0, 0.90, 42.0, geo::RockFamily::Sandstone, { 0.58f, 0.46f, 0.32f }, 0.85, 34.0 };
-            model.Stack.Basement = { 0.0, 0.65, 44.0, geo::RockFamily::Metamorphic, { 0.48f, 0.46f, 0.48f }, 0.75, 35.0 };
-        }
-
-        // Normalize thickness-weighted geometric mean K and D of cover stack to 1.0
-        double totalThick = 0.0;
-
-        for (uint32_t i = 0u; i < model.Stack.LayerCount; ++i)
-        {
-            totalThick += model.Stack.Layers[i].Thickness_m;
-        }
-
-        if (totalThick > 0.0)
-        {
-            double logK = 0.0;
-            double logD = 0.0;
-
-            for (uint32_t i = 0u; i < model.Stack.LayerCount; ++i)
-            {
-                const double w = model.Stack.Layers[i].Thickness_m / totalThick;
-                logK += w * std::log(std::max(model.Stack.Layers[i].Erodibility, 1e-4));
-                logD += w * std::log(std::max(model.Stack.Layers[i].Diffusivity, 1e-4));
-            }
-
-            const double geoK = std::exp(logK);
-            const double geoD = std::exp(logD);
-
-            for (uint32_t i = 0u; i < model.Stack.LayerCount; ++i)
-            {
-                model.Stack.Layers[i].Erodibility = std::clamp(model.Stack.Layers[i].Erodibility / geoK, 0.45, 2.2);
-                model.Stack.Layers[i].Diffusivity = std::clamp(model.Stack.Layers[i].Diffusivity / geoD, 0.45, 2.2);
-            }
-        }
-
-        io_patch.Strata = std::move(model);
         return PatchError::Success;
+    }
+
+    void DeriveTerraneRock(const ContinuumFrameData& frame, const PatchGridSpec& spec, PatchGrid2D& io_patch)
+    {
+        const size_t cellCount = io_patch.StartM.size();
+        const std::vector<float> seams = SeamFactors(io_patch.TerraneId, io_patch.Ocean, io_patch.Width, io_patch.Height, io_patch.DxM, spec.SeamSoftness);
+        std::vector<int32_t> ids(cellCount);
+
+        size_t idCount = 0u;
+
+        for (size_t i = 0u; i < cellCount; ++i)
+        {
+            io_patch.KMult[i] *= io_patch.FaultFresh.empty() ? seams[i] : (1.0f + ((seams[i] - 1.0f) * io_patch.FaultFresh[i]));
+            const int32_t id = static_cast<int32_t>(io_patch.TerraneId[i]);
+
+            // neighbours mostly share an id, so we keep one of each run and the sort stays small
+            if (idCount == 0u || ids[idCount - 1u] != id)
+            {
+                ids[idCount] = id;
+                ++idCount;
+            }
+        }
+
+        ids.resize(idCount);
+        std::ranges::sort(ids);
+        ids.erase(std::ranges::unique(ids).begin(), ids.end());
+        const TangentBasis basis = BuildTangentBasis(spec.CenterLatDeg, spec.CenterLonDeg);
+        const std::vector<TerraneFacts> facts = GatherTerraneFacts(frame, ids, basis.East, basis.North);
+        io_patch.Strata.clear();
+        io_patch.Strata.reserve(facts.size());
+
+        for (const TerraneFacts& fact : facts)
+        {
+            io_patch.Strata.push_back(BuildTerraneStack(fact));
+        }
+
+        FoldDirections directions
+        {
+            .Width = io_patch.Width,
+            .Height = io_patch.Height,
+            .DxM = io_patch.DxM,
+            .OriginM = { io_patch.OriginXM, io_patch.OriginYM },
+            .Cos2 = std::vector<float>(cellCount, 0.0f),
+            .Sin2 = std::vector<float>(cellCount, 0.0f),
+        };
+
+        if (!io_patch.FoldCoherence.empty())
+        {
+            const math::FloatVector8 two = math::FloatVector8::Replicate(2.0f);
+            size_t i = 0u;
+
+            for (; i + 8u <= cellCount; i += 8u)
+            {
+                const math::FloatVector8 toEast =
+                    math::FloatVector8::Load(io_patch.FoldStrikeEast.data() + i);
+                const math::FloatVector8 toSouth =
+                    -math::FloatVector8::Load(io_patch.FoldStrikeNorth.data() + i);
+                const math::FloatVector8 coherence =
+                    math::FloatVector8::Load(io_patch.FoldCoherence.data() + i);
+                const math::FloatVector8 difference = toEast.MultiplyAdd(toEast, -(toSouth * toSouth));
+                (coherence * difference).Store(directions.Cos2.data() + i);
+                (coherence * two * toEast * toSouth).Store(directions.Sin2.data() + i);
+            }
+
+            for (; i < cellCount; ++i)
+            {
+                const float toEast = io_patch.FoldStrikeEast[i];
+                const float toSouth = -io_patch.FoldStrikeNorth[i];
+                directions.Cos2[i] = io_patch.FoldCoherence[i] * ((toEast * toEast) - (toSouth * toSouth));
+                directions.Sin2[i] = io_patch.FoldCoherence[i] * 2.0f * toEast * toSouth;
+            }
+        }
+
+        io_patch.Folds = BuildFoldFields(directions, io_patch.FoldShortening, io_patch.SqueezePerMy, io_patch.TerraneId, io_patch.Strata);
+
+        if (!io_patch.ShelfCoverM.empty() && spec.Cover != CoverRule::TerraneMean)
+        {
+            io_patch.CoverM = MarkedCover(io_patch, ids);
+            const std::vector<float> none(cellCount, 0.0f);
+            io_patch.CoverFillM = PartM(io_patch.BasinFillKm.empty() ? none : io_patch.BasinFillKm);
+            io_patch.CoverLavaM = PartM(io_patch.LipKm.empty() ? none : io_patch.LipKm);
+            return;
+        }
+
+        // the bits of old patches depend on this loop
+        io_patch.CoverM.resize(cellCount);
+        int32_t lastId = ids.empty() ? 0 : ids.front();
+        size_t slot = 0u;
+
+        for (size_t i = 0u; i < cellCount; ++i)
+        {
+            const int32_t id = static_cast<int32_t>(io_patch.TerraneId[i]);
+
+            if (id != lastId)
+            {
+                lastId = id;
+                slot = static_cast<size_t>(std::ranges::lower_bound(ids, id) - ids.begin());
+            }
+
+            const double fillKm = io_patch.BasinFillKm.empty() ? 0.0 : static_cast<double>(io_patch.BasinFillKm[i]);
+            const double lavaKm = io_patch.LipKm.empty() ? 0.0 : static_cast<double>(io_patch.LipKm[i]);
+            const double wornKm = io_patch.ExhumationKm.empty() ? 0.0 : static_cast<double>(io_patch.ExhumationKm[i]);
+            const double coverM = io_patch.Strata[slot].DepositedM + (1000.0 * (fillKm + lavaKm - wornKm));
+            io_patch.CoverM[i] = static_cast<float>(std::max(coverM, 0.0));
+        }
+    }
+
+    void PlacePatchEruptions(const ContinuumFrameData& frame, const PatchGridSpec& spec, PatchGrid2D& io_patch)
+    {
+        const TangentBasis basis = BuildTangentBasis(spec.CenterLatDeg, spec.CenterLonDeg);
+        const double halfM = (0.5 * static_cast<double>(io_patch.Width) * io_patch.DxM) + (1000.0 * k_EruptionReachKm);
+        io_patch.Eruptions.clear();
+
+        for (const Eruption& eruption : PlanEruptions(frame, k_EruptionSpanMy))
+        {
+            const double depth = eruption.Direction.Dot(basis.Center);
+
+            if (depth <= 0.0)
+            {
+                continue;
+            }
+
+            const double toM = 1000.0 * frame.PlanetRadiusKm / depth;
+            const double x = eruption.Direction.Dot(basis.East) * toM;
+            const double y = -eruption.Direction.Dot(basis.North) * toM;
+
+            if (std::abs(x) <= halfM && std::abs(y) <= halfM)
+            {
+                io_patch.Eruptions.push_back(PatchEruption{ .Event = eruption, .XM = x, .YM = y });
+            }
+        }
     }
 
     PatchResult<PatchGrid2D> ExtractPatchPipeline(const std::filesystem::path& run_dir,
@@ -1678,67 +1840,60 @@ namespace planet::patch
             patch.EdgeInflowM2 = std::move(*inflowRes);
         }
 
-        const PatchError deriveErr = DerivePatchFieldsAndStrata(spec, patch);
+        const PatchError deriveErr = DeriveFoldFields(patch);
 
         if (deriveErr != PatchError::Success)
         {
             return std::unexpected(deriveErr);
         }
 
+        if (spec.EmitStrata && !patch.TerraneId.empty())
+        {
+            DeriveTerraneRock(frame, spec, patch);
+        }
+
+        PlacePatchEruptions(frame, spec, patch);
         return patch;
     }
 }
 
 namespace
 {
-    double DefaultFamilyK(std::string_view name) noexcept
+    std::vector<float> MarkedCover(const planet::patch::PatchGrid2D& patch,
+                                   std::span<const int32_t> terrane_ids)
     {
-        if (name == "mafic_volcanic")
+        const size_t cellCount = patch.TerraneId.size();
+        const std::vector<float> none(cellCount, 0.0f);
+        std::vector<float> desertM(cellCount);
+        int32_t lastId = -1;
+        float lastDesertM = 0.0f;
+
+        // scalar, exception (b): a search for each new id, and most cells skip it
+        for (size_t i = 0u; i < cellCount; ++i)
         {
-            return 0.30;
+            const int32_t id = static_cast<int32_t>(patch.TerraneId[i]);
+
+            if (id != lastId)
+            {
+                const auto place = std::ranges::lower_bound(terrane_ids, id);
+                const planet::patch::TerraneStack& stack = patch.Strata[static_cast<size_t>(place - terrane_ids.begin())];
+                lastId = id;
+                lastDesertM = static_cast<float>(planet::patch::DesertCoverM(stack.Facts.Past));
+            }
+
+            desertM[i] = lastDesertM;
         }
 
-        if (name == "felsic_volcanic")
+        const planet::patch::CoverLayers layers
         {
-            return 0.40;
-        }
+            .ShelfM = patch.ShelfCoverM,
+            .DesertM = desertM,
+            .FillKm = patch.BasinFillKm.empty() ? none : patch.BasinFillKm,
+            .LavaKm = patch.LipKm.empty() ? none : patch.LipKm,
+            .WornKm = patch.ExhumationKm.empty() ? none : patch.ExhumationKm,
+        };
 
-        if (name == "granitic")
-        {
-            return 0.25;
-        }
-
-        if (name == "sandstone")
-        {
-            return 1.00;
-        }
-
-        if (name == "shale_slate")
-        {
-            return 1.40;
-        }
-
-        if (name == "limestone" || name == "carbonate" || name == "metamorphic")
-        {
-            return 0.55;
-        }
-
-        if (name == "impact_breccia")
-        {
-            return 2.50;
-        }
-
-        if (name == "regolith")
-        {
-            return 3.50;
-        }
-
-        if (name == "ice_rich")
-        {
-            return 3.00;
-        }
-
-        return 1.00;
+        return planet::patch::CellCoverM(layers);
     }
 
     double FamilyFoldSusceptibility(std::string_view name) noexcept
@@ -1886,12 +2041,22 @@ namespace
         return TangentBasis{ center, east, north };
     }
 
-    BilinearStencil MakeHealpixStencil(const math::Double3& dir, uint32_t order) noexcept
+    uint64_t NestedIndexOfFacePoint(const geo::HealpixFacePoint& point, uint32_t order) noexcept
     {
-        const geo::HealpixFacePoint fp = geo::HealpixDirectionToFace(dir);
+        const double nside = static_cast<double>(uint64_t{ 1 } << order);
+        const uint32_t last = static_cast<uint32_t>((uint64_t{ 1 } << order) - 1u);
+        const uint32_t x = std::min(static_cast<uint32_t>(point.X * nside), last);
+        const uint32_t y = std::min(static_cast<uint32_t>(point.Y * nside), last);
+        return geo::HealpixFromFacePixel({ point.Face, x, y }, order);
+    }
+
+    BilinearStencil MakeHealpixStencil(const math::Double3& dir,
+                                       const geo::HealpixFacePoint& point,
+                                       uint32_t order) noexcept
+    {
         const int32_t nside = 1 << static_cast<int32_t>(order);
-        const double fx = fp.X * static_cast<double>(nside) - 0.5;
-        const double fy = fp.Y * static_cast<double>(nside) - 0.5;
+        const double fx = point.X * static_cast<double>(nside) - 0.5;
+        const double fy = point.Y * static_cast<double>(nside) - 0.5;
         const int32_t x0 = static_cast<int32_t>(std::floor(fx));
         const int32_t y0 = static_cast<int32_t>(std::floor(fy));
 
@@ -1903,10 +2068,13 @@ namespace
             const uint32_t uy0 = static_cast<uint32_t>(y0);
             BilinearStencil st{};
             st.Count = 4;
-            st.Indices[0] = static_cast<int32_t>(geo::HealpixFromFacePixel({ fp.Face, ux0, uy0 }, order));
-            st.Indices[1] = static_cast<int32_t>(geo::HealpixFromFacePixel({ fp.Face, ux0 + 1u, uy0 }, order));
-            st.Indices[2] = static_cast<int32_t>(geo::HealpixFromFacePixel({ fp.Face, ux0, uy0 + 1u }, order));
-            st.Indices[3] = static_cast<int32_t>(geo::HealpixFromFacePixel({ fp.Face, ux0 + 1u, uy0 + 1u }, order));
+            st.Indices[0] = static_cast<int32_t>(geo::HealpixFromFacePixel({ point.Face, ux0, uy0 }, order));
+            st.Indices[1] =
+                static_cast<int32_t>(geo::HealpixFromFacePixel({ point.Face, ux0 + 1u, uy0 }, order));
+            st.Indices[2] =
+                static_cast<int32_t>(geo::HealpixFromFacePixel({ point.Face, ux0, uy0 + 1u }, order));
+            st.Indices[3] =
+                static_cast<int32_t>(geo::HealpixFromFacePixel({ point.Face, ux0 + 1u, uy0 + 1u }, order));
             st.Weights[0] = (1.0f - tx) * (1.0f - ty);
             st.Weights[1] = tx * (1.0f - ty);
             st.Weights[2] = (1.0f - tx) * ty;
@@ -1915,7 +2083,7 @@ namespace
         }
 
         // Cross-face seam fallback: inverse-distance weighted average of the 4 nearest neighbors among self + 8-ring
-        const uint64_t selfPix = geo::HealpixNestedIndex(dir, order);
+        const uint64_t selfPix = NestedIndexOfFacePoint(point, order);
         const std::array<int64_t, 8> nbrs = geo::HealpixNeighbors8(selfPix, order);
         std::array<std::pair<double, int32_t>, 9> candidates{};
         int32_t candCount = 0;
@@ -1980,6 +2148,22 @@ namespace
         return st;
     }
 
+    void StoreStencil(StencilPlanes& io_planes, int32_t cell, const BilinearStencil& stencil)
+    {
+        for (int32_t tap = 0; tap < 4; ++tap)
+        {
+            const bool isUsed = tap < stencil.Count;
+            const size_t plane = static_cast<size_t>(tap);
+            io_planes.Indices[plane][static_cast<size_t>(cell)] = stencil.Indices[isUsed ? plane : 0u];
+            io_planes.Weights[plane][static_cast<size_t>(cell)] = isUsed ? stencil.Weights[plane] : 0.0f;
+        }
+
+        if (stencil.Count < 4)
+        {
+            io_planes.ShortCells.push_back(cell);
+        }
+    }
+
     std::vector<float> GaussianBlur2D(std::span<const float> src,
                                       int32_t width,
                                       int32_t height,
@@ -2013,123 +2197,136 @@ namespace
             kernel[static_cast<size_t>(k)] *= invKSum;
         }
 
-        std::vector<float> tmp(count, 0.0f);
-        std::vector<float> dst(count, 0.0f);
-
-        // Horizontal pass: scalar edge margins + 4-wide SIMD interior
-        const int32_t xSimdStart = std::min(radius, width);
-        const int32_t xSimdEnd = std::max(xSimdStart, width - radius);
+        // tmp has rows of whole groups of 8, so that neither pass has a tail
+        const int32_t stride = (width + 7) & ~7;
+        std::vector<float> tmp(static_cast<size_t>(stride) * static_cast<size_t>(height));
+        std::vector<float> dst(count);
+        // one source row with its edge values repeated on both sides
+        std::vector<float> padded(static_cast<size_t>(stride + 2 * radius));
 
         for (int32_t y = 0; y < height; ++y)
         {
             const float* srcRow = src.data() + static_cast<size_t>(y * width);
-            float* tmpRow = tmp.data() + static_cast<size_t>(y * width);
+            float* tmpRow = tmp.data() + static_cast<size_t>(y * stride);
+            std::fill(padded.begin(), padded.begin() + radius, srcRow[0]);
+            std::copy(srcRow, srcRow + width, padded.begin() + radius);
+            std::fill(padded.begin() + radius + width, padded.end(), srcRow[width - 1]);
 
-            for (int32_t x = 0; x < xSimdStart; ++x)
+            for (int32_t x = 0; x < stride; x += 8)
             {
-                float acc = 0.0f;
+                math::FloatVector8 acc = math::FloatVector8::Zero();
 
-                for (int32_t d = -radius; d <= radius; ++d)
+                for (int32_t tap = 0; tap < kLen; ++tap)
                 {
-                    acc += kernel[static_cast<size_t>(d + radius)] * srcRow[std::clamp(x + d, 0, width - 1)];
-                }
-
-                tmpRow[x] = acc;
-            }
-
-            int32_t x = xSimdStart;
-
-            for (; x + 4 <= xSimdEnd; x += 4)
-            {
-                math::Vector acc{ 0.0f };
-
-                for (int32_t d = -radius; d <= radius; ++d)
-                {
-                    const math::Vector wVec{ kernel[static_cast<size_t>(d + radius)] };
-                    acc = math::Vector::Load(srcRow + x + d).MultiplyAdd(wVec, acc);
+                    const math::FloatVector8 weight =
+                        math::FloatVector8::Replicate(kernel[static_cast<size_t>(tap)]);
+                    acc = math::FloatVector8::Load(padded.data() + x + tap).MultiplyAdd(weight, acc);
                 }
 
                 acc.Store(tmpRow + x);
             }
-
-            for (; x < width; ++x)
-            {
-                float acc = 0.0f;
-
-                for (int32_t d = -radius; d <= radius; ++d)
-                {
-                    acc += kernel[static_cast<size_t>(d + radius)] * srcRow[std::clamp(x + d, 0, width - 1)];
-                }
-
-                tmpRow[x] = acc;
-            }
         }
 
-        // Vertical pass: outer tap loop d, inner contiguous 4-wide SIMD across x so each row streams once through L1D
+        // Vertical pass: outer tap loop d, inner contiguous SIMD across x so each row streams once through
+        // L1D
+        std::vector<float> sum(static_cast<size_t>(stride));
+
         for (int32_t y = 0; y < height; ++y)
         {
-            float* dstRow = dst.data() + static_cast<size_t>(y * width);
+            std::fill(sum.begin(), sum.end(), 0.0f);
 
             for (int32_t d = -radius; d <= radius; ++d)
             {
                 const int32_t sy = std::clamp(y + d, 0, height - 1);
-                const float w = kernel[static_cast<size_t>(d + radius)];
-                const math::Vector wVec{ w };
-                const float* tmpRow = tmp.data() + static_cast<size_t>(sy * width);
-                int32_t x = 0;
+                const float tapWeight = kernel[static_cast<size_t>(d + radius)];
+                const math::FloatVector8 weight = math::FloatVector8::Replicate(tapWeight);
+                const float* tmpRow = tmp.data() + static_cast<size_t>(sy * stride);
 
-                for (; x + 4 <= width; x += 4)
+                for (int32_t x = 0; x < stride; x += 8)
                 {
-                    const math::Vector cur = math::Vector::Load(dstRow + x);
-                    math::Vector::Load(tmpRow + x).MultiplyAdd(wVec, cur).Store(dstRow + x);
-                }
-
-                for (; x < width; ++x)
-                {
-                    dstRow[x] += w * tmpRow[x];
+                    const math::FloatVector8 cur = math::FloatVector8::Load(sum.data() + x);
+                    math::FloatVector8::Load(tmpRow + x).MultiplyAdd(weight, cur).Store(sum.data() + x);
                 }
             }
+
+            std::copy(sum.begin(), sum.begin() + width, dst.begin() + static_cast<size_t>(y * width));
         }
 
         return dst;
     }
 
     std::vector<float> SampleScalarField(std::span<const float> sphere_values,
-                                         std::span<const BilinearStencil> stencils,
+                                         const StencilPlanes& stencils,
                                          int32_t width,
                                          int32_t height,
                                          double sigma_px)
     {
         const int32_t count = width * height;
         std::vector<float> raw(static_cast<size_t>(count), 0.0f);
+        int32_t i = 0;
 
-        for (int32_t i = 0; i < count; ++i)
+        for (; i + 8 <= count; i += 8)
         {
-            const BilinearStencil& st = stencils[static_cast<size_t>(i)];
+            math::FloatVector8 acc = math::FloatVector8::Zero();
+
+            for (size_t tap = 0u; tap < 4u; ++tap)
+            {
+                const math::IntVector8 index = math::IntVector8::Load(stencils.Indices[tap].data() + i);
+                const math::FloatVector8 weight = math::FloatVector8::Load(stencils.Weights[tap].data() + i);
+                acc = weight.MultiplyAdd(math::FloatVector8::Gather(sphere_values.data(), index), acc);
+            }
+
+            acc.Store(raw.data() + i);
+        }
+
+        for (; i < count; ++i)
+        {
             float acc = 0.0f;
 
-            for (int32_t k = 0; k < st.Count; ++k)
+            for (size_t tap = 0u; tap < 4u; ++tap)
             {
-                acc += st.Weights[static_cast<size_t>(k)] * sphere_values[static_cast<size_t>(st.Indices[static_cast<size_t>(k)])];
+                const int32_t index = stencils.Indices[tap][static_cast<size_t>(i)];
+                const float weight = stencils.Weights[tap][static_cast<size_t>(i)];
+                acc += weight * sphere_values[static_cast<size_t>(index)];
             }
 
             raw[static_cast<size_t>(i)] = acc;
         }
 
+        // Do these again with their one tap: an unused tap of weight 0 gives NaN where the value is infinite.
+        for (const int32_t cell : stencils.ShortCells)
+        {
+            const int32_t index = stencils.Indices[0][static_cast<size_t>(cell)];
+            raw[static_cast<size_t>(cell)] = sphere_values[static_cast<size_t>(index)] + 0.0f;
+        }
+
         return GaussianBlur2D(raw, width, height, sigma_px);
     }
 
-    float Percentile(std::vector<float> values, double fraction)
+    float HeaviestId(std::span<const float> ids, const BilinearStencil& stencil) noexcept
     {
-        if (values.empty())
+        float best = 0.0f;
+        float bestWeight = -1.0f;
+
+        for (int32_t i = 0; i < stencil.Count; ++i)
         {
-            return 0.0f;
+            const float id = ids[static_cast<size_t>(stencil.Indices[static_cast<size_t>(i)])];
+            float weight = 0.0f;
+
+            for (int32_t k = 0; k < stencil.Count; ++k)
+            {
+                const bool isSame = ids[static_cast<size_t>(stencil.Indices[static_cast<size_t>(k)])] == id;
+                weight += isSame ? stencil.Weights[static_cast<size_t>(k)] : 0.0f;
+            }
+
+            if (weight > bestWeight)
+            {
+                bestWeight = weight;
+                best = id;
+            }
         }
 
-        const double clamped = std::clamp(fraction, 0.0, 1.0);
-        const size_t idx = static_cast<size_t>(clamped * static_cast<double>(values.size() - 1u));
-        std::nth_element(values.begin(), values.begin() + static_cast<std::ptrdiff_t>(idx), values.end());
-        return values[idx];
+        return best;
     }
 
     float Smoothstep(float edge0, float edge1, float x) noexcept

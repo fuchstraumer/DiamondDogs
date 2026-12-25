@@ -36,6 +36,8 @@ struct GenotypeParams
     double SurfacePressurePa{ 101325.0 };
     double GreenhouseA{ 203.3 };
     double OlrB{ 2.09 };
+    double LandAlbedo{ 0.30 };
+    double StarTemperatureK{ 5770.0 };
     double BaseDiffusivityWPerM2K{ 0.649 };
     double DryDiffusivityForMoistWPerM2K{ 0.24 };
     bool UseMoistD{ true };
@@ -55,6 +57,7 @@ struct GenotypeParams
     double LandRecyclingMax{ 0.65 };
     double RecycleScaleHeightKm{ 4.5 };
     double EddyMoistureDiffusivityM2S{ 8.0e5 };
+    double StormTrackScale{ 1.0 };
 };
 
 // Finite-volume spherical mesh on nested HEALPix stored in SoA layout.
@@ -114,6 +117,8 @@ struct InsolationHarmonics
     std::vector<float> TidalQ;
 };
 
+struct SolverBackendHooks;
+
 struct SolverParams
 {
     double RelativeTolerance{ 1e-7 };
@@ -124,6 +129,11 @@ struct SolverParams
     int32_t CoarseSweeps{ 20 };
     double JacobiOmega{ 0.8 };
     bool UseWCycle{ false };
+    int32_t IntraThreads{ 1 };
+    bool VerboseStats{ false };
+    bool ReuseHierarchy{ false };
+    std::string_view Label{};
+    const SolverBackendHooks* Backend{ nullptr };
 };
 
 struct SolveStats
@@ -173,12 +183,22 @@ struct WindState
     std::vector<float> AnnualWindNorth;
 };
 
+// The part of the surface wind that carries heat, see ComputeHeatWind.
+struct HeatWind
+{
+    std::vector<float> East;
+    std::vector<float> North;
+};
+
 struct ClimateStateM2
 {
     uint32_t Order{ 0u };
     int32_t CellCount{ 0 };
     double DxKm{ 0.0 };
     double EffectiveDiffusivityD{ 0.0 };
+    // Absorbed minus emitted heat after the last temperature solve. Transport must not add or remove heat.
+    // Only the CPU solver sets it.
+    double HeatImbalanceWM2{ 0.0 };
     double SolveTimeMs{ 0.0 };
     int32_t PicardIterations{ 0 };
 

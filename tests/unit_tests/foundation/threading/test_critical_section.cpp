@@ -148,4 +148,4 @@ TEST_F(CriticalSectionTest, PerformanceBenchmark)
     EXPECT_EQ(counter, k_Operations);
 }
 
-} // namespace threading
+}

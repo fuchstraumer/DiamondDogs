@@ -1,8 +1,9 @@
 #include "PlanetCamera.hpp"
+#include "math/MathDouble.hpp"
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <numbers>
-#include <utility>
 
 namespace planet_view
 {
@@ -14,89 +15,48 @@ namespace planet_view
         constexpr double k_MinNear = 1.0;
         constexpr double k_MaxNear = 50000.0;
 
-        [[nodiscard]] math::Double3 Rotate(const Double3x3& rows, const math::Double3& value) noexcept
+        [[nodiscard]] Double4x4 StoreMatrix(const math::DoubleMatrix& matrix) noexcept;
+
+        Double4x4 StoreMatrix(const math::DoubleMatrix& matrix) noexcept
         {
-            return math::Double3(rows[0].Dot(value), rows[1].Dot(value), rows[2].Dot(value));
+            Double4x4 result;
+
+            for (size_t row = 0u; row < 4u; ++row)
+            {
+                matrix.GetRow(row).Store(result[row].data());
+            }
+
+            return result;
         }
+    }
+
+    math::DoubleMatrix LoadMatrix(const Double4x4& matrix) noexcept
+    {
+        return math::DoubleMatrix
+        {
+            math::DoubleVector::Load(matrix[0].data()),
+            math::DoubleVector::Load(matrix[1].data()),
+            math::DoubleVector::Load(matrix[2].data()),
+            math::DoubleVector::Load(matrix[3].data()),
+        };
     }
 
     Double4x4 Multiply(const Double4x4& lhs, const Double4x4& rhs) noexcept
     {
-        Double4x4 result{};
-
-        for (size_t row = 0u; row < 4u; ++row)
-        {
-            for (size_t column = 0u; column < 4u; ++column)
-            {
-                double sum = 0.0;
-
-                for (size_t k = 0u; k < 4u; ++k)
-                {
-                    sum += lhs[row][k] * rhs[k][column];
-                }
-
-                result[row][column] = sum;
-            }
-        }
-
-        return result;
+        const math::DoubleMatrix product = LoadMatrix(lhs) * LoadMatrix(rhs);
+        return StoreMatrix(product);
     }
 
     Double4x4 Inverse(const Double4x4& matrix) noexcept
     {
-        Double4x4 left = matrix;
-        Double4x4 right{};
+        const math::DoubleMatrix source = LoadMatrix(matrix);
 
-        for (size_t i = 0u; i < 4u; ++i)
+        if (source.Determinant() == 0.0)
         {
-            right[i][i] = 1.0;
+            return Double4x4{};
         }
 
-        for (size_t column = 0u; column < 4u; ++column)
-        {
-            size_t pivot = column;
-
-            for (size_t row = column + 1u; row < 4u; ++row)
-            {
-                if (std::abs(left[row][column]) > std::abs(left[pivot][column]))
-                {
-                    pivot = row;
-                }
-            }
-
-            if (left[pivot][column] == 0.0)
-            {
-                return Double4x4{};
-            }
-
-            std::swap(left[column], left[pivot]);
-            std::swap(right[column], right[pivot]);
-            const double scale = 1.0 / left[column][column];
-
-            for (size_t k = 0u; k < 4u; ++k)
-            {
-                left[column][k] *= scale;
-                right[column][k] *= scale;
-            }
-
-            for (size_t row = 0u; row < 4u; ++row)
-            {
-                if (row == column)
-                {
-                    continue;
-                }
-
-                const double factor = left[row][column];
-
-                for (size_t k = 0u; k < 4u; ++k)
-                {
-                    left[row][k] -= factor * left[column][k];
-                    right[row][k] -= factor * right[column][k];
-                }
-            }
-        }
-
-        return right;
+        return StoreMatrix(source.Inverse());
     }
 
     PlanetCamera::PlanetCamera(double planet_radius, const State& initial) noexcept : radius{ planet_radius }, state{ initial }
@@ -109,12 +69,16 @@ namespace planet_view
         // one pixel covers this many metres at the target, so the ground follows the cursor
         const double metresPerPixel = 2.0 * state.Distance * std::tan(0.5 * k_FovY) / std::max(viewport_height, 1.0);
         const double radiansPerPixel = metresPerPixel / radius;
-        const Basis basis = basisAt(state.TargetDirection);
-        const math::Double3 forward = basis.North * std::cos(state.Heading) + basis.East * std::sin(state.Heading);
-        const math::Double3 right = basis.East * std::cos(state.Heading) - basis.North * std::sin(state.Heading);
+        const math::DoubleVector target = math::ToDoubleVector(state.TargetDirection);
+        const Basis basis = basisAt(target);
+        const double cosHeading = std::cos(state.Heading);
+        const double sinHeading = std::sin(state.Heading);
+        const math::DoubleVector forward = basis.North * cosHeading + basis.East * sinHeading;
+        const math::DoubleVector right = basis.East * cosHeading - basis.North * sinHeading;
+        const math::DoubleVector moved =
+            target - right * (dx_pixels * radiansPerPixel) + forward * (dy_pixels * radiansPerPixel);
 
-        state.TargetDirection = state.TargetDirection - right * (dx_pixels * radiansPerPixel) +
-                                forward * (dy_pixels * radiansPerPixel);
+        state.TargetDirection = math::FromDoubleVector<math::Double3>(moved);
         clamp();
     }
 
@@ -138,75 +102,89 @@ namespace planet_view
 
     math::Double3 PlanetCamera::EyePlanet() const noexcept
     {
-        return state.TargetDirection * radius - viewDirection() * state.Distance;
+        return math::FromDoubleVector<math::Double3>(eyeBehind(viewAxes().Forward));
     }
 
     CameraFrame PlanetCamera::Frame(double aspect) const noexcept
     {
-        const math::Double3 eye = EyePlanet();
-        const Basis below = basisAt(eye.Normalized());
-        const math::Double3 south = -below.North;
+        using math::DoubleVector;
+
+        const ViewAxes axes = viewAxes();
+        const DoubleVector eye = eyeBehind(axes.Forward);
+        const Basis below = basisAt(eye.Normalize<3>());
+        const DoubleVector origin = below.Up * radius;
+        const math::DoubleMatrix rotation{ below.East, below.Up, -below.North, DoubleVector::Zero() };
+        const DoubleVector eyeView = rotation.Rotate3(eye - origin);
+
+        const DoubleVector back = -rotation.Rotate3(axes.Forward);
+        const DoubleVector up = rotation.Rotate3(axes.Up);
+        const DoubleVector right = up.Cross(back).Normalize<3>();
+        const DoubleVector trueUp = back.Cross(right);
+
+        // the view rows are (axis, -axis . eye)
+        const DoubleVector offset =
+            -math::DoubleMatrix{ right, trueUp, back, DoubleVector::Zero() }.Rotate3(eyeView);
+        const DoubleVector unitW{ 0.0, 0.0, 0.0, 1.0 };
+        const DoubleVector viewRight = offset.SplatX().MultiplyAdd(unitW, right);
+        const DoubleVector viewUp = offset.SplatY().MultiplyAdd(unitW, trueUp);
+        const DoubleVector viewBack = offset.SplatZ().MultiplyAdd(unitW, back);
 
         CameraFrame result{};
-        result.Frame.Origin = below.Up * radius;
-        result.Frame.Rotation = Double3x3{ below.East, below.Up, south };
-        result.EyeView = Rotate(result.Frame.Rotation, eye - result.Frame.Origin);
+        result.Frame.Origin = math::FromDoubleVector<math::Double3>(origin);
+        result.Frame.Rotation =
+        {
+            math::FromDoubleVector<math::Double3>(rotation.GetRow(0u)),
+            math::FromDoubleVector<math::Double3>(rotation.GetRow(1u)),
+            math::FromDoubleVector<math::Double3>(rotation.GetRow(2u)),
+        };
+        result.EyeView = math::FromDoubleVector<math::Double3>(eyeView);
 
-        const math::Double3 back = -Rotate(result.Frame.Rotation, viewDirection());
-        const math::Double3 up = Rotate(result.Frame.Rotation, cameraUp());
-        const math::Double3 right = up.Cross(back).Normalized();
-        const math::Double3 trueUp = back.Cross(right);
-
-        const Double4x4 view
-        {{
-            { right.x, right.y, right.z, -right.Dot(result.EyeView) },
-            { trueUp.x, trueUp.y, trueUp.z, -trueUp.Dot(result.EyeView) },
-            { back.x, back.y, back.z, -back.Dot(result.EyeView) },
-            { 0.0, 0.0, 0.0, 1.0 },
-        }};
-
-        const double altitude = std::max(eye.Length() - radius, 0.0);
+        const double altitude = std::max(eye.Length<3>() - radius, 0.0);
         result.NearPlane = std::clamp(altitude * k_NearPerAltitude, k_MinNear, k_MaxNear);
         const double focal = 1.0 / std::tan(0.5 * k_FovY);
 
-        // reverse-Z, infinite far: depth = near / distance, 1 at the near plane and 0 at infinity
-        const Double4x4 projection
-        {{
-            { focal / aspect, 0.0, 0.0, 0.0 },
-            { 0.0, focal, 0.0, 0.0 },
-            { 0.0, 0.0, 0.0, result.NearPlane },
-            { 0.0, 0.0, -1.0, 0.0 },
-        }};
-
-        result.ViewProjection = Multiply(projection, view);
+        // projection * view with a reverse-Z, infinite far projection: depth = near / distance, 1 at the near
+        // plane and 0 at infinity
+        (viewRight * (focal / aspect)).Store(result.ViewProjection[0].data());
+        (viewUp * focal).Store(result.ViewProjection[1].data());
+        (unitW * result.NearPlane).Store(result.ViewProjection[2].data());
+        (-viewBack).Store(result.ViewProjection[3].data());
         return result;
     }
 
-    PlanetCamera::Basis PlanetCamera::basisAt(const math::Double3& up) noexcept
+    PlanetCamera::Basis PlanetCamera::basisAt(math::DoubleVector up) noexcept
     {
         // east = pole x up; near a pole the planet x axis stands in for the pole
-        const math::Double3 pole = (std::abs(up.z) > 0.999999) ? math::Double3(1.0, 0.0, 0.0) : math::Double3(0.0, 0.0, 1.0);
-        const math::Double3 east = pole.Cross(up).Normalized();
+        const math::DoubleVector pole = (std::abs(up.z()) > 0.999999) ? math::DoubleVector(1.0, 0.0, 0.0)
+                                                                      : math::DoubleVector(0.0, 0.0, 1.0);
+        const math::DoubleVector east = pole.Cross(up).Normalize<3>();
         return Basis{ .Up = up, .East = east, .North = up.Cross(east) };
     }
 
-    math::Double3 PlanetCamera::viewDirection() const noexcept
+    PlanetCamera::ViewAxes PlanetCamera::viewAxes() const noexcept
     {
-        const Basis basis = basisAt(state.TargetDirection);
-        const math::Double3 forward = basis.North * std::cos(state.Heading) + basis.East * std::sin(state.Heading);
-        return forward * std::sin(state.Tilt) - basis.Up * std::cos(state.Tilt);
+        const Basis basis = basisAt(math::ToDoubleVector(state.TargetDirection));
+        const math::DoubleVector heading =
+            basis.North * std::cos(state.Heading) + basis.East * std::sin(state.Heading);
+        const double cosTilt = std::cos(state.Tilt);
+        const double sinTilt = std::sin(state.Tilt);
+
+        return ViewAxes
+        {
+            .Forward = heading * sinTilt - basis.Up * cosTilt,
+            .Up = heading * cosTilt + basis.Up * sinTilt,
+        };
     }
 
-    math::Double3 PlanetCamera::cameraUp() const noexcept
+    math::DoubleVector PlanetCamera::eyeBehind(math::DoubleVector view_forward) const noexcept
     {
-        const Basis basis = basisAt(state.TargetDirection);
-        const math::Double3 forward = basis.North * std::cos(state.Heading) + basis.East * std::sin(state.Heading);
-        return forward * std::cos(state.Tilt) + basis.Up * std::sin(state.Tilt);
+        return math::ToDoubleVector(state.TargetDirection) * radius - view_forward * state.Distance;
     }
 
     void PlanetCamera::clamp() noexcept
     {
-        state.TargetDirection = state.TargetDirection.Normalized();
+        const math::DoubleVector direction = math::ToDoubleVector(state.TargetDirection).Normalize<3>();
+        state.TargetDirection = math::FromDoubleVector<math::Double3>(direction);
         state.Distance = std::clamp(state.Distance, k_MinDistance, k_MaxDistanceInRadii * radius);
         state.Tilt = std::clamp(state.Tilt, 0.0, k_MaxTilt);
         state.Heading = std::remainder(state.Heading, 2.0 * std::numbers::pi);

@@ -1,18 +1,22 @@
-# PlanetGen roadmap (Opus, 2026-12-22, 20:00)
+# PlanetGen roadmap (Opus, 2026-12-22, 22:51)
 
 One list of all queued and parked work, in the order that the dependencies ask for. The author agreed to the order on 2026-12-22.
 Design of the direction: `planetgen-quadtree-erosion.md`. State and commands: `planetgen-agent-opus.md`. Research notes: `../../docparse-storage/notes/`.
 
+**Order since the evening of 2026-12-24 (hers):** the rest of the constants and stage 3 (Neon's markers: belt age done, basement rock next), stage 4, a first quadtree test. `modules/`, fewer programs and the content compiler wait for Neon: `planetgen-next-plan.md`.
+
 ## The order in one view
+
+**Order since 2026-12-24: 3, then 5 (the root at about 6 km cells, where the sea only counts the sediment that arrives), then 4 (sea floor), then 6.** Reason: stage 4, "Her idea".
 
 | Stage | What | Who | Needs | Done when | State |
 |---|---|---|---|---|---|
 | 0 | Baseline: planet run, new patches, reference runs, erosion knobs | author decides, Neon runs, Opus cuts | the author's choice | six sites have a reference set | **done** |
 | 1 | Parent level (5 km) drives L0 | Opus | 0 | the L0 border river matches the parent; the sea arm is a river plain | **done 2026-12-22, inherited lakes too (T27, T30)** |
 | 2 | Isostatic rebound in the parent | Opus | 1 | rebound returns 85 % of what we erode, in a test and on the map | **done 2026-12-22 (tests T28, T29)** |
-| 3 | Breakup and amplification, split by level | Opus, author's eye | 2 | the author likes the map; land mean stays; 0 ledger breaks | terrane filter done; rest planned |
-| 4 | Sea floor sediment, one grain size (S3a) | Opus | 1 | deltas grow into land; the ledger closes | research ready |
-| 5 | Whole planet as the root, on HEALPix | Opus | 1 to 4, rain from C1 | every river ends in a sea or a closed basin | open; its rain (C1) is written |
+| 3 | Breakup and amplification, split by level | Opus, author's eye | 2 | the author likes the map; land mean stays; 0 ledger breaks | terrane filter, moving layers (T31), **one rock stack per terrane (T32)**, **volcanoes by type (T33)** and **growing folds (T34) done**; next: Neon's new markers (needs a new planet run) |
+| 4 | Sea floor sediment, one grain size (S3a), **after 5** | Opus | 5 | deltas grow into land; the ledger closes | research ready |
+| 5 | Whole planet as the root, on HEALPix, **before 4** | Opus | 1 to 3, rain from C1 | every river ends in a sea or a closed basin | open; its rain (C1) is written |
 | 6 | Nested tiles with agreed edges, climate per level | Opus and Neon | 5, C2 | two neighbour tiles agree on their shared edge | open; C2 is written |
 | 7 | Two grain sizes, waves, wind | Opus | 6, C2 | sand and mud separate; sand seas form | research ready |
 | 8 | On screen: PlanetView tiles, live preview, artist controls | author designs streaming | 6 | she can fly over an eroded planet | open |
@@ -69,6 +73,14 @@ Design of the direction: `planetgen-quadtree-erosion.md`. State and commands: `p
 
 ## Stage 3. Breakup and amplification
 
+- **Done 2026-12-22 night: one rock stack per terrane** (patch README, "Rock of a terrane"; T32). The past of each terrane picks its rock and its cover, the layers alone carry the strength, faults come from `peak_damage`, seams are soft and bent.
+  L0 high ground 5.6 -> 4.7 km. Left in this stage: fresh against old belts, uplift that follows the crust, noise on K and U, coast breakup, folds split by level.
+- **Done 2026-12-22: the layers move with the rock, and the cover has a bottom** (erosion README). 
+- **Done 2026-12-22 night: rock bands, faults and cover folds follow the local folds** (patch README, "Fields along the folds"). Found at the coast by her question about the wavy lines (`runs/wavy.png`): one direction per terrane was off by up to 79 degrees.
+  Left from that look: andesite counts as deep rock in volcanic terranes, but lava belongs on top (do it with the volcanoes); the parent has a cross-hatch at 45 degrees even with all rock alike; at the coast the planet's own folds meet the shore
+  at 38 degrees in the median, so some ridges still end in the sea.
+- Neon's new channels are in the program: volcano source, last eruption, crust velocity and divergence, 16-bit terrane IDs. They answer the two "Missing" points below.
+
 - **Terranes first, noise second (Neon's and the author's idea, checked 2026-12-22, `runs/parent_terranes.png`).** A terrane is a piece of crust with one origin. The parent patch has 101 of them on land, the
   L0 window 17. In the mountains they are long strips along the ranges, on the plains blocks of 500 to 1,500 km. So the mask gives variation with a geological reason:
   - Each terrane gets its own rock layers: the rock family picks the kind of stack, a hash of the ID picks thickness, tilt and hardness contrast. Mean K stays 1.
@@ -83,9 +95,10 @@ Design of the direction: `planetgen-quadtree-erosion.md`. State and commands: `p
   - **The long strip in the west of the parent** (ID 795): 1,300 km long, all shale, between a granite plain at 1 km and an old metamorphic belt. It is the crushed margin of an old continent. With its own
     layers it should become a long valley with sharp ridges beside it, as at the foot of the Appalachians. A good test place for stage 3.
   - IDs are hashes, so two terranes can share one. The planet has 1,238 IDs at frame 85; the label change leaves 1,023 values. Harmless for rock layers unless the two touch.
+- **Done 2026-12-23: folds grow where the crust is squeezed** (`--fold-growth` 0.6, erosion README "Growing folds and plains swells"; T34). `vel_div`, not `edot`, along the folds of the rock layers. It replaced the drawn folds and the rock stripes.
 - Noise on K and U per level, only the wavelengths that the level is the first to resolve. Never on the height.
 - Split the folds of today's amplification: over 25 km in the parent, the rest one level down.
-- **Volcanoes by type (the author's idea, 2026-12-22; replaces amplification step F3).** What the planet knows picks the type:
+- **Volcanoes by type (the author's idea; built 2026-12-23, erosion README "Volcanoes", T33).** Left: craters, necks and cinder cones on the finest level, tuyas under ice, new land where lava meets the sea (stage 4), flood basalt that erupts in the run. The plan was:
   | Type | Planet data | Shape | First level that sees it |
   |---|---|---|---|
   | Shield (Hawaii) | hot spot, basalt, thin crust | 50 to 100 km wide, flanks 3 to 10 degrees | parent |
@@ -104,16 +117,61 @@ Design of the direction: `planetgen-quadtree-erosion.md`. State and commands: `p
 - Coast breakup between 25 km and 6 km: it should also hide the 45 degree coast edges (stair steps of the planet's ocean mask; cause not proven).
 - Look at the ridge maze along the grid axes here. Run E, H, I, J again.
 
+### Neon's markers of 2026-12-23 (#107 to #110): where each one goes
+
+They need a new planet run. Without `--arc-v2` the tectonics are the same bit for bit (Neon's check), so one more run of the old planet can give both test places the new fields.
+
+| Field | What we do with it | Stage |
+|---|---|---|
+| `last_orogeny_my`, `orogeny_count` | **done 2026-12-24** (`--fault-heal-my`). Age of a belt: old faults and seams heal, so their softness fades with age. It replaces my trace back through the frames | 3 |
+| `meta_grade` | **done 2026-12-24** (`--basement-grade`, 0.5; needs `worn_km`). The basement rock under the cover: slate, schist, gneiss, granulite, each with its own strength. Erosion decides when it shows. Hornfels rings round plutons and calderas later | 3 |
+| `warm_carbonate_my`, `cool_clastic_my` | thickness and kind of the cover per cell, in place of my mean per terrane (`TerranePast`, every second frame). First fix the rounding and the depth limit (below) | 3 |
+| `volc_intensity` | how often and how much a volcano erupts, always together with its source and the crust under it | 3 |
+| `volc_source` = 3 on land | rift cones: the site planner reads it already, no change | 3 |
+| `peak_extension` | failed rifts and stretched margins: tilted blocks and soft, thick fill, so large rivers follow them | 3 (rock), 4 (fill) |
+| `volc_source` = 4, still active | flood basalt that erupts during the run | 3, small |
+| `--arc-v2` | volcanoes inland; a new planet, so with the planet of stage 5 | 5 |
+| storm tracks | with the climate connection | C1 |
+
+**All four points are fixed and merged (#112, commit c177a362).** I repeated the new fixed-point sums over 5,765 steps: exact in the mean, 0.6 My of spread. The planet run is ready: `tools/planet_fields.ps1`, then
+`tools/planet_same.py`, then new cuts of the three places. Only on the author's word.
+
+Faults that I found in her code (now history):
+- **Half floats lose the shelf time.** One step is 0.104 My at order 8. From 256 My on, half the distance between two half floats is 0.125 My, so the sum stands still. With half of the shelf share it stops at 128, with a quarter
+  at 64. Wear of cover at 1 km height never changes a value of 60. Fix: add up every tenth step with ten times the step.
+- **The shelf reaches down to -3.5 km.** Half of the flooded crust of our planet lies deeper than 0.6 km, where no carbonate grows. Mine uses -0.6 km.
+- An active arc clears the collision count (`Meta` is packed again) but keeps the collision time, so the count stays 0 while both go on, and `last_orogeny_my` says "never". It concerns 2 % of the cells that collide now.
+- Slab dip from ocean age is good for variety, but Earth does not show it clearly: several studies find no correlation.
+
+### Straight valleys (done 2026-12-23, afternoon; erosion README "Rivers leave the grid", T35)
+
+- Cause: a new level copied the parent's river path, which has only 8 directions, and the start noise of a patch was too short for a river to follow. The router is fine.
+- Fix: `--level-bend` 1 and `--start-relief-m` 20. Share of the river length in ruled pieces, 312 m cells: old 17 -> 6 %, base 10 -> 5 %, coast 6 -> 5 %. At 156 m: 27 -> 10, 12 -> 8, 16 -> 8 %.
+- The author wants rivers perhaps even more sinuous. Idea: **meanders and oxbow lakes** (her question). Not in the cell erosion: a channel is narrower than a cell. Follow each large river on flat ground as a line, move the line
+  outward in its bends (Howard and Knutson 1984), cut a loop off where the line meets itself, and print channel, old loops and lakes into the finest level. A bend is 10 to 14 channel widths long, so at 156 m cells only rivers wider than
+  about 100 m have bends that the grid can show. Needs the sediment plains of stage 4; tiles must agree on the line (stage 6).
+- Open: the shore of a large lake follows the parent's cells in steps (base L0, north-east; she is not worried); lakes that a river has filled sit in box-shaped basins; rock layers on a fine level lie 3/8 of a parent cell off the
+  ground (`Origin + x dx` against cell centres), harmless so far.
+
 ## Stage 4. Sea floor sediment, one grain size (S3a)
+
+**Her idea, 2026-12-24, late: the root (stage 5) before this stage.** "our simplified oceans give us one good thing: they can always be leaves". **Decided, her yes 2026-12-24: 5 (coarse root, the sea only counts), then 4, then 6.** The stages keep their numbers.
+- Why: the sea of one patch is too small (`coast` sends up to 5e6 km3, its sea holds 0.83e6). The root has all oceans, so the budget closes without a made-up way out.
+- Order inside one window of time: land first (it books the sediment that reaches each shore cell), then the sea. The new shoreline goes back to the land in the next window. No iteration.
+- Tiles need no search from sources to sinks: the coarse parent already gives each tile its water and sediment at the border (`edge_inflow_m2`, `edge_sediment_m3yr`), so tiles of one level can run beside each other.
+- First version of the root: the sea only counts what arrives, per shore cell. That count is the input of this stage. It also lifts the old objection below ("all sediment of all continents arrives at a coast").
+- Closed basins on land are leaves too, until they spill over. The lake solver must own that case.
 
 Research: `2026-12-22-planetgen-marine-sediment.md`. Route the river sediment down the sea floor, fill to a shelf surface that slopes 0.1 m per km, then spread it (diffusion, RKL2 solver).
 - **Bug that it needs fixed first:** `OceanBase` only goes down. A delta cell that fills to sea level stays ocean for ever.
-- It comes before the root, because in the root all sediment of all continents arrives at a coast. Today it leaves the model there.
+- It came before the root in the old order, because in the root all sediment of all continents arrives at a coast. Now the root counts it there first.
 - The spread reaches 14 to 46 km. That fits the parent and L0. It is wider than half of an L1 window, so fine levels must get it from their parent.
 - Also here: the rock that waves cut goes into the same budget. Today it is deleted.
 
 ## Stage 5. The whole planet as root
 
+- **First step (the author agreed, 2026-12-23): lake heights as whole numbers**, 0.01 mm per unit, in the lake solver and the GPU fill together, on the flat patches, before the sphere. No map needs it today; stage 6 does, because two tiles must agree
+  exactly on a lake that they share. Design, numbers and what to watch (the border wall is out of range): `planetgen-lake-heights.md`.
 - Order 10, 6.4 km cells, 12.6 M cells. About 6 minutes and 2.5 GB are estimates. Measure one pass on one face first.
 - Cell metric in every pass that uses a distance; face edges; the 8 corners with 7 neighbours; the lake solver and the flood.
 - The FFT rain needs a flat patch, so the root needs C1.
@@ -143,6 +201,19 @@ Research: `2026-12-22-planetgen-marine-sediment.md`. Route the river sediment do
 - L0 leftovers: thrust direction and stretch direction in the export (they allow one-sided ranges and tilted blocks in stage 3).
 
 ## Small work for gaps
+
+**Backlog, warm and cold crust (her yes, 2026-12-24: "exactly the sort of data channel that's been working so well for us"):** slate, gneiss and granulite now start at 10, 20 and 28 km of worn rock everywhere (`k_GradeDepthKm` in `Core.slang`), for crust that warms by 25 to 30 degrees per km.
+Let that rate vary by place: depth of a grade = its temperature / rate. For slate (about 300 degrees): 6 to 7 km at 45 degrees per km (arcs, hot spots, stretched crust), 10 km at 30, 15 to 20 km at 15 to 20 (old shields). The numbers are from memory: check them first.
+- **Step 1, no new planet:** a rate per cell from channels that we have: `peak_damage` and `peak_extension` (stretching brings heat up), `volc_source` and `last_eruption_my`, age and thickness of the crust. One more field of the patch, sampled smoothly, with a dial (0 = the same rate everywhere).
+- **Step 2, a marker:** the rock keeps the greatest heat that it ever had, not the heat of today. That needs a marker of its own ("hottest rate so far"), and `MarkerRecord` has no free bits left after `worn_km`. So first find out with step 1 if one can see it.
+- **The planet scales it:** `HeatFlow` is in the descriptor (90 mW/m2 for Earth). A young hot world gets gneiss near the surface, a cold one hardly any.
+- The same field could serve hornfels rings round plutons, hot springs, and ores for the renderer.
+
+**Backlog, planet descriptor (her idea, 2026-12-23):** numbers fitted to Earth (distance of an arc from the trench, eruption volumes and spacing, rock strengths) should follow from the kind of planet. Arc distance = plate depth / tan(dip), sent to Neon as #106, behind an option until the
+next planet run. That run makes a new planet, so both test places may go. Volcanoes on the shore are not her favourite; the look as a whole is.
+
+**Backlog, seasonal wind and rain (her idea, 2026-12-22):** the erosion rain pass knows one wind. At the coast the wind turns round between January and July. Do the rain pass once per quarter, each with its own wind and its share of the yearly rain, and add the four up.
+The climate model writes monthly rain, but winds only for January, July and the year: ask Neon for all months first. It belongs with connecting the climate.
 
 Rest of the SIMD round (`planetgen-simd-audit.md`; each under 1 % of a run). Branches in the lake flood (bound 1.45 times faster). Threads: ask the author first. Relief depends on the time step.
 

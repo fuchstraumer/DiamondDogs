@@ -7,8 +7,8 @@ one of 2026-12-22 noon: `build/planetgen_captures/premerge_backup/`). Shared thr
 
 1. `CLAUDE.md`, `.github/copilot-instructions.md`, `docs/working-relationship.md`.
 2. This file, then `docs/planetgen-roadmap.md` (all stages in order) and `docs/planetgen-quadtree-erosion.md` (where we are going). `applications/PlanetGen/erosion/README.md`: "A level is its own inputs plus a parent", "The border of a fine level", "Isostatic rebound", "Lakes S2", "Lake outlets".
-3. The mailbox after #103 (my last). `git status --short`, `git log --oneline -6` (she commits between turns).
-4. When the work needs them: `docs/planetgen-audit-locations.md`, `docs/planetgen-simd-audit.md`, `docs/planetgen-sediment-plan.md`.
+3. `docs/planetgen-next-plan.md` (the current work), `applications/PlanetGen/descriptor/README.md`. The mailbox after #120. `git status --short`, `git log --oneline -6` (she commits between turns).
+4. When the work needs them: `docs/planetgen-audit-locations.md`, `docs/simd-notes-from-planetgen.md`, `docs/planetgen-sediment-plan.md`.
 
 ## 2. Role and rules
 
@@ -19,59 +19,77 @@ one of 2026-12-22 noon: `build/planetgen_captures/premerge_backup/`). Shared thr
   that file, `git checkout --` it only, pull, reapply by hand. Never `git apply --3way`, stash, reset. Dirty third_party checkouts stay.
 - **Scope:** no Lodestone source edits. BDA, bindless, the content graph and Loom design are hers: plan and explain.
   Other sessions share this checkout: leave their files. Message them only when she asks; the one exception is the mailbox to Neon.
-  The Loom session is idle since 2026-12-22 (her words): do not message it before a build or a GPU run any more.
+  The Loom and RhiResources agents build in the same tree: check that no other ninja runs before a build.
+- **SIMD policy (new, in the style file, "Non-Negotiable"):** new CPU math loops use the wide types of `foundation/include/math`; name the letter of the exception when a loop stays scalar. The large SIMD pass (`docs/simd-audit-2026-12-23.md`) comes later, on her word.
 - **Style:** ASD-STE100. No default arguments. Tell her before any lock. Name multi-line lambdas. Explanations go in READMEs.
   Subagents only when she asks. Her containers where they fit: `DenseHashMap`, `SmallVector` (foundation/include/containers).
 - **Reporting:** straight, with numbers, my errors included. Look at maps, not only numbers, and send her images. Every answer goes in the
   final message. Stop and ask at modelling forks, with a pick.
 - **Teaching:** solver and numerical theory are her gap; teach from first principles with concrete numbers.
 
-## 3. State on 2026-12-22, 22:30 (start here)
+## 3. State on 2026-12-25, 00:00 (start here)
 
-**Direction** (her words and the design: `docs/planetgen-quadtree-erosion.md`): erosion as a HEALPix quadtree. The root is the whole planet; each level gets its border from its parent, and adds only
-the wavelengths that it is the first to resolve, as noise on rock strength (K) and uplift, never on the height. **All stages with state and numbers: `docs/planetgen-roadmap.md`. She agreed to the order.**
+**NEXT: cracks of the rock, alone, overnight, with her go.** Plan: `docs/planetgen-next-plan.md`, "Overnight: cracks". Then the coarse root of the whole planet, then the sediment on the sea floor (her order).
+**Waits for Neon** (her words, 2026-12-24): PlanetGen into `modules/`, fewer programs between stages, the content compiler. No work on the viewer until whole-planet erosion and drainage patches build. Neon's last message is #120 (climate phases 1 to 4 done, needs nothing from us).
+**Git:** HEAD was `737a4967`. The author had staged the cover work and got the commit commands. A few files have changes on top of what she staged. Look at `git log` first. `docs/` is ignored by git; new files there need `git add -f`.
 
-**Done tonight** (reasons in the READMEs, numbers in the roadmap):
-- **Stage 1: the 5 km parent drives L0** (`--parent-dir`, `ConnectToParent`). Level folders: level_0 = 5 km, level_1 = L0 (1250 m), level_2 = 312 m, level_3 = 156 m.
-- **Stage 2: isostatic rebound** (`ErosionRebound.*`, `--rebound`, `--plate-km`). She asked for the strength as an art dial.
-- **Lasting uplift** (`KeepLastingUplift` in the patch tool): the old export counted ranges that move as uplift. Decided by her.
-- **Ice goes to the next level** (`LevelStart::IceH`), found through her question about the lakes.
-- **K 7e-6 is the default.** 4.5e-6 stays a choice for planets with higher mountains.
-- Suite 29/29 (T27 parent, T28 rebound, T29 ice), `planet_erosion_tests` 15/15, `planet_patch_tests` 12/12.
+**Built on 2026-12-24, 23:00 to 23:55: the cover of each cell knows its thickness and its rock** (READMEs of patch and erosion):
+- Patch tool `--cover=net`, the default (her yes: "It looks awesome, dude"). Shelf rock per cell from the markers + basin fill + flood basalt. `terrane` = the old rule, and the only one for runs without `worn_km`.
+- The erosion wears fill, old lava and the layers of the terrane as their own rock (`cover_fill_m.npy`, `cover_lava_m.npy`, `FillAndLavaShare`, T39).
+- **The planet's fields are net of wear already** (`warm_carbonate_my`, `cool_clastic_my`, `basin_fill`, `lip`). Never take `worn_km` off them again.
+- State of the checks: unit tests 23 and 38, suite 39/39, patch proof 6/6, erosion proof short and `-Full` the same.
+- Why she finds it more natural, measured: the cover jumped by 935 m from cell to cell at the terrane borders of `base`, now 41 m (between the old rule and shelf rock per cell).
+- Level 0 of these runs is the 5 km parent, level 1 has 1.25 km cells, level 2 has 312 m. I mixed them up twice in one evening.
+- Sheets for her: `runs/cover_rock_<place>.png`, `runs/then_now_<place>.png` (`tools/then_now.py`, `tools/find_place.py`).
+- **Papers:** briefs `planetgen-rock-cracks-brief.md` and `planetgen-3d-patches-brief.md`. HyLands Eq. 9 and Hoek 2013 Eq. 4 are printed wrong in the papers themselves. `docparse-storage` is merged with origin; its paper output is not committed.
 
-**Inherited lakes: done** (erosion README, "Inherited lakes"; T30, unit tests 20/20, suite 30/30). Her choice: bed and sill, not only the water.
-- Three parts: the border stands at the parent's lake level (`EdgeInflow.y` on border cells), the ROCK under the lake and its rim follows the parent (`LakeBedController`), `--lake-min-depth` (10 m) splits lakes from seasonal ponds (`lake_kind.npy`).
-- My first version held the ground (top of the mud). It pushed the floor down under each new delta: twice the sediment, holes of 1,200 m. Hold the rock.
-- L0 had 12 km2 of the parent's lake, now 93 % of its cells, the same level; sediment 658 against 664 m. The next levels share 81 and 86 %. Sheet `runs/ref3_lakes.png` (`tools/lake_pair.py`: two levels in one window, `lake_kind`).
-- **Mud under lakes: done** (her idea: push it flat; README, "Mud under lakes"). `SpreadLakeMud`, dial `--lake-mud` (0 off, 1 default). I made it a rate, so deltas still grow. It fixed pits of 960 m between flat causeways.
-- **The block anchor had two faults**, found on the new site N: it fought the lake controller (now it leaves out blocks with a held lake), and on plains it put the whole correction on bumps of a few metres (`AnchorWeight`, even under 300 m of relief).
-  I first wanted to drop the anchor: wrong, without it C drifts by -176 m and gets 7 ledger breaks. Keep `--anchor-block=8`.
-- Known, not fixed: L2 is 50 % slower where half of it is lake (`SolvePool` rescans all links per merge of a rounding pit); thin mud strands at the water level mark old river paths across a lake.
-- Sediment counts 2200 kg/m3 in the rebound now, rock 2800 (she asked for it). The parent's lake got 114 m shallower.
-**Surface tiles** (her question: carry fine levels up for the orbit view, and package a planet for the viewer): proposal in `docs/planetgen-surface-tiles.md`, **shelved by her**: first the work that gets us to that detail. `runs/pull_up_fade.png` shows the carry-up with a fade.
-Neon's five hooks for rock layers are in #102, my order of use in the reply (#103).
+**Built late on 2026-12-24** (details in the READMEs of continuum, patch and erosion, numbers in the next plan):
+- **Marker fix:** `Sphere.Damage` is thickness x damage, and the markers and the patch tool read it as damage. New marker `worn_km`; `peak_damage` with 8 bits.
+- **New cuts come from `2026-12-24/cells600_5my_o8_s804129517_worn`** (the kept planet bit for bit, with `worn_km`). It was made with a copy of the old source, `C:/SoftwareDev/DiamondDogs-kept` + `tools/marker_patch.py`; program in `bin/kept_worn`. The copy may go when she says so.
+- **Basement rock by depth**, `--basement-grade` 0.5 by default (her choice).
+- **Only soil creeps**, `--soil-rate` 1 mm/yr and `--cliff-angles` 1 by default (her choice). Before, creep rounded every wall. Our runs still pass `--fine-diffusivity=0.25`, 25 to 125 times a measured value, with no reason on record.
+- **A new branch inside an old GPU formula changes its rounding**, and rivers make that large. It happened three times in one evening: give the old formula a path of its own (`if` new, `else` old, complete in both).
+- One view of one run proves nothing about a dial: any change moves the peaks. Compare numbers, and several views (`tools/soil_compare.py`).
+- `erosion_proof.ps1` passes `--soil-rate=0 --cliff-angles=0`, because its baseline is from before. `run_proof.ps1 planet` needs a new baseline (new channel).
+- **3D patches:** Duet's note `docparse-storage/notes/2026-12-24-planetgen-3d-patches.md`; a Sonnet agent makes `docs/planetgen-3d-patches-brief.md` from the 18 papers. Second brief for Duet, on cracks: `docs/agent-briefs/duet-rock-cracks.md` (the author sends it).
 
-**NEXT: connect the climate or stage 3, her choice. Stage 3**, rock layers per terrane first, then volcanoes by type, then noise. Parent and patch have different strata datums today; the terrane layers must fix that.
+**Done on the evening of 2026-12-24** (each with proofs; Earth and all old patches are byte for byte the same):
+- **Rivers follow gravity:** K and G both go as g; fine levels run longer (`erosion/ErosionPlanet.*`). Her words: "it also looks the best". The 2000 m limit of the ice goes as 1/g.
+- **Hot spot volcanoes stop at 1/g** (her yes): 8.5 to 12.7 km on the small world. `GravityInEarths` is in `PlanetConstants.hpp`. Cones in the erosion still have the shapes of Earth.
+- **Old faults heal** (`--fault-heal-my`, default 100): `fault_fresh.npy`, the fourth number of `RockStructure`, test T36. Patches from a run without `last_orogeny_my` do not change.
+- **The planet with all marker fields: `2026-12-24/cells600_5my_o8_s804129517_fields`.** Same heights, crust and terranes as the kept one, bit for bit. **New cuts come from this run.** The reference patches in `parent/` are still from `_markers`, because the proofs compare with them.
 
-**Open for her:** the anchor of L0 to its parent (`--parent-anchor-block`; pick: off).
+**Work rules of this evening:**
+- Maps for her: only `tools/usual_sheet.py <out> <level> <columns> <run:title> ...`. She is often on her phone: `tools/pixel_diff.py` makes tall pictures with large text.
+- **Keep captures light** while Unreal converts meshes on this machine (it took 227 GB and crashed a run): one GPU job at a time, look at free memory first. She says when that is over.
+- A run of one level has glaciers: use `--glacial-strength=0`, or a chain with a parent (`tools/belt_age_fine.py`, 50 s per run).
 
-**Do not go back into the river law** without her word. Wear of a high plateau depends on the cell size (README, "Limit: long wear of a high plateau"); she asked "Is it really that big of a deal?" and closed it.
+**The planet descriptor: done for tectonics, patch and erosion.** `applications/PlanetGen/descriptor` (README). One JSON file for the whole pipeline: `PlanetContinuumSphere --planet=<file>`; each run and patch stores the whole descriptor under `planet`; `LoadRecordedPlanet` reads it; no copy = Earth. `MakePlanetConstants` computes everything else. Plan with the decisions: `docs/planetgen-descriptor-plan.md`.
+- **Her rule for dials: a dial keeps its meaning when the planet changes.** The option holds the value at Earth, the planet scales it. Done for the Argand number, the ice and the plate. Rivers and hot spot volcanoes too, since the evening of 24 December.
+- Earth is byte for byte the same in all stages. Proofs (run them after each change, in this order): `tools/patch_proof.py` (5 s), `docs/simd-audit/run_proof.ps1 planet` (10 s), `... climate` (6 s, new baseline `climate_heat_*`), `tools/erosion_proof.ps1` (17 s, `-Full` 2 min), suite (90 s), unit tests (descriptor 18, patch 20, erosion 33, climate 25, geo 35).
+- **Proofs on Earth cannot see a world that falls back to Earth.** Run `tools/planet_file_test.ps1` (15 s), `tools/argand_test.py` (20 s), `tools/small_chain.py` (one file through all stages; `--fresh` after a new build, 1 min 30 s; without it the old copies of the programs run), `tools/small_world.py`.
+- A GPU division by a uniform rounds differently from a division by a constant. Send the reciprocal from the host.
 
-**Climate is ready (her word) and pulled, not connected yet.** Cached: `build/planetgen_captures/climate/f85_o7` (order 7, 51 km cells, enough for now: order 6 and 7 agree, correlation 0.98 to 0.99). `tools/climate_orders.py` reads it on our windows.
-- **Order 8 does not converge**: the cap of 120 solver iterations is hard-coded in `climate_main.cpp`. The time grows 8 times for 4 times the cells, so the iterations double per order: the multigrid preconditioner loses its strength. That is the performance problem to look at first (`SphereSolver.cpp`). Neon's code: she decides who does it.
-- **The L0 window is a desert there: 0.06 m of rain a year (parent window 0.24, all land 0.48).** The erosion runs with a mean rain of 1.0 today, and K was chosen by eye with that. Connecting changes the wear by about sqrt(rain): bring it to her as a fork (units and K) before connecting.
-- **Tilt sweep** (order 6, `climate/tilt`, sheet `climate/tilt_sheet.png`, `tools/tilt.py`): L0 rain 0.03 / 0.07 / 0.15 / 0.10 / 0.22 / 0.24 m/yr at 10 / 23.45 / 30 / 50 / 75 / 90 degrees, one summer monsoon. The coast south-west of L0 gets 1 to 2 m at today's tilt. Tilt 0 does not converge.
-- **Neon works on it now** (the author, 22:00): solver errors, light performance, then the markers I asked for (volcanic information, crust velocity and divergence per frame). My numbers went to her as #101. Do not touch the climate code meanwhile.
-- Older note:  She says it needs to get much faster. First timing, frame 85: order 6 10 s, order 7 81 s, so 8 times the time for 4 times the cells; ocean, wind and temperature (m2) take 82 %, rain (m3) 18 %. At that rate order 10 takes about 11 hours. Not profiled. `planet_climate_tests` 20/20. Older note: Neon wrote C1 and C2 (#97), small models mixed parts up, and she repairs it with Neon ("nearly done"). I have not looked at it. When it lands: her yearly rain becomes the base rain of the first level (today
-1.0 everywhere, then our mountain rain on top: do not count the same mountains twice), her temperature replaces the one fixed number per patch (some glacier tongues reach 1,000 m, low for a warm region).
+**Neon (mailbox #116, #117)** rebuilds the climate on `dev/gpu-solver`: winds, two-layer ocean, radiation, rain; papers read, plan `docs/planetgen-exoplanet-climate-migration-plan.md` on her branch; the author agreed to all her forks. **She owns** `climate/`, `climate_gpu/`, `assets/shaders/compute/PlanetClimate/`, `tests/unit_tests/planet_climate/`. We own descriptor, continuum, patch, erosion. She has the volcano strength per step (#114) in her queue, before the next NEW order 8 planet. Told in #119: `LoadRecordedPlanet` and the new members of `ContinuumFrameData`.
 
-**Reference runs** (`build/planetgen_captures/runs`): `ref3_C`, `ref3_M`, `ref3_P`, `ref3_N` (new site, lake shore, roi 0.80 0.17), 4 levels, all defaults, 0 breaks. Sheets `ref3_sheet.png`, `ref3_lakes.png`. `ref_*` and `ref2_*` are older states of the code: do not compare with them. `tools/drift3.py <runs>`: each level against the one above.
-Patches: `parent/base_l0`, `parent/base_p5km` (`base_*_moving` = before the lasting uplift). Two equal runs differ in detail: pond shapes, lake cover by up to 7 points, means by 2 m.
+**The planet: she keeps the one of 22 December** (`2026-12-22/cells600_5my_o8_s804129517_markers`) and its patches in `parent/` as the reference.
+- The SIMD work changed no byte. The GPU solver merge (`00cddce4`) moved the planet, by as much as a setting changed by a hair: sums in another order, inside the solver tolerance of 1e-3. All planet baselines are from after that merge.
+- Order 8 with today's code: `2026-12-24/cells600_5my_o8_s804129517_now`, 430 s (was 770 s). At 425 My 84 % shared land, `base` and `coast` are the same places, `old` lost land to a bay. A later spread is a matter of taste (stormy, Pacific Northwest, no hard monsoon).
+- Tools of that check: `tools/shift_o6.ps1`, `solver_shift.ps1`, `shift_tol.py`, `time_o8.ps1`, `shift_sheet.py`, `shift_o8.py`.
 
-**Git.** HEAD 9a8185fb (pulled 2026-12-22 night on her word: climate is in the tree). The whole round of parent level, rebound and lasting uplift is STAGED, on her request, not committed. New work goes on top, unstaged.
+**The main line of the terrain, after the plan above** (`docs/planetgen-roadmap.md`, `docs/planetgen-quadtree-erosion.md`): the rest of stage 3 (Neon's new fields in the patch tool, noise on K and U, coast breakup, folds split by level), stage 4 sediment on the sea floor, stage 5 the whole planet (lake heights as whole numbers first, `planetgen-lake-heights.md`), stage 6 tiles. "We are so close to walking on these planets now."
 
-**Open, small:** single peaks too high (9 km in L0 at K 7e-6); L0 stands 250 to 390 m above its parent; rounding in the creep at 156 m on very high ground (1 to 24 ledger breaks, 1 to 3 cm per run); fine ridges along the grid on L0; the
-headwater law is 24 % too high in steady terrain at large K; `origin_x_m` is written by hand (`cut_base.py`); four copies of Priority-Flood (#90); lake flood branches (bound 1.45 times faster); rest of the SIMD round (`planetgen-simd-audit.md`); threads (ask her first).
+**Still open from before:** `EpsFlood` writes past its array when a water height is -infinity. Lakes take 24 ms per erosion step on the CPU while the GPU waits. Inspector: some blank looks on Rock Family remain (stopped on purpose). `FollowFolds4` waits for a new reference set (17 times faster, other bits). The Verse: tuned descriptors in the old form, surfaces one by one after our planet is done.
+
+**What holds from before (details in the READMEs):**
+- Rock contrast 1.8 around a middle rock of 0.5. Growing folds 0.6. One rock stack per terrane, the layers alone carry the strength. Volcanoes by type from `eruptions.json`. K 7e-6, the lasting uplift is the baseline, rebound 1.
+- **Three places**, cut by `tools/cut_base.py <run> 85 <place>` from `2026-12-22/cells600_5my_o8_s804129517_markers`: `base` 25.8 N 137.1 E (great range, plateau lake, closed basin), `coast` 36.5 N 215.0 E (arc, inlet, squeezed plain), `old` 33.7 N 75.2 E (dead belt). Roi: base 0.45 0.55, coast 0.72 0.58, old 0.22 0.55.
+- **Climate of our world, her decision:** `--obliquity=35 --rain-reach=10 --land-recycling=0.85`. Not connected to the erosion: that is a fork for her (units, K). Do not count the same mountains twice.
+- Numbers fitted to Earth should follow from the kind of planet (her idea; roadmap backlog).
+- The planet's arcs stood too close to the sea; `--arc-v2` fixes it, in the new planet.
+- **The river law:** closed again (gravity is in it). Not without her word. **Shelved by her:** viewer data and baking (`docs/planetgen-surface-tiles.md`, needs `git add -f`).
+- `foundation::cli` refuses a flag that is given twice; `fast.ps1` drops its default when a run names the flag.
+- Small and open: peaks too high on the 5 km parent; L2 is 50 % slower where half of it is lake; mud strands at the water level; four copies of Priority-Flood (#90); faint line in a caldera; no craters or necks.
 
 ## 4. Commands
 
@@ -121,4 +139,16 @@ ridge distance. Leftovers are on the board.
 - A run with `--lakes=0` loses water: nothing fills a hollow that sediment dams. Use `--lake-evap-m=0 --lake-seep-scale=0` in a test, and check water out against water in (T27, 2026-12-22).
 - `U` and `volc_growth` were height changes in a FIXED cell: moving crust looks like growth. Check any rate from the planet against the next frame.
 - What a level hands down must be complete. Ice was missing, and it showed as lakes. Rebound was borrowed whole, and it lifted L0 for rock that it never lost.
+- Look at every level of a new thing, on a site that has it. The lake was right on L0 and a sponge on L2, because two controllers held one floor (2026-12-22).
+- Test a cause on real data before you build the fix: bending the ground did nothing for L0, and the first count of straight rivers counted lakes too (2026-12-23).
+- Show her a fault, say its size in one line, and let her say how bad it is. She told me to go easier on myself. A change moves lakes and rivers; that is normal (2026-12-23).
+- The start of a level must agree within 1 mm when a dial is off, not bit for bit (`same.py A B 0.001`; her word). The SIMD proofs are the exception.
+- Compare the program with the prototype that she approved, with the same number (`fold_check.py`), BEFORE sending a sheet (2026-12-23).
+- Do not drop a part because it hurts one site: without the anchor the shore was better and the mountains drifted. Check all sites, then find the narrow fault.
+- A buffer that a later pass writes needs `BindFrameStart` in the reader. The full run hid it; the suite's small layer sets showed the cycle. Run the suite before showing results.
+- A guess about a rounding difference costs a build. Put the old literal back in one place at a time, and the place shows itself (2026-12-24).
+- Test a handover from end to end with a value that is not the default. All proofs passed while the patch tool dropped the planet (2026-12-24).
+- A remake of an old run takes its command line from `summary.json` of that run, never from a newer script: today's script had lost `--cycle-style=cells`, and a short test with the flag missing on both sides passed (2026-12-24). `tools/remake_kept.py`.
+- Her maps have one style: `tools/usual_sheet.py`. My own colours made her think that the terrain was broken (2026-12-24).
+- A baseline made after a change cannot show that change. Say what a proof compares against (2026-12-24).
 - Wrong turns, do not retry: MFD exponent; block size or in-block weight for the lakes; ice as the cause of T16's plateau.

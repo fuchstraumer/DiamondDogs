@@ -155,6 +155,9 @@ internal float4 CatmullRomWeights(float t)
         (t3 - t2) * 0.5f);
 }
 
+// The bend of the ground grows from the border to its full size over this many coarse cells.
+static const float k_BendFadeCoarseCells = 4.0f;
+
 [shader("compute")]
 [numthreads(16, 8, 1)]
 void ErosionUpsampleBSplineCS(uint3 tid : SV_DispatchThreadID,
@@ -167,15 +170,32 @@ void ErosionUpsampleBSplineCS(uint3 tid : SV_DispatchThreadID,
                               uniform float invZoom,
                               uniform float clampMin,
                               uniform uint hasClampMin,
-                              uniform uint interpolate)
+                              uniform uint interpolate,
+                              uniform float2 originM,
+                              uniform float fineDxM,
+                              uniform float coarsestBendM,
+                              uniform float finestBendM,
+                              uniform float bendStrength)
 {
     if (tid.x >= fineWidth || tid.y >= fineHeight)
     {
         return;
     }
 
-    const float sx = x0 + ((float(tid.x) + 0.5f) * invZoom) - 0.5f;
-    const float sy = y0 + ((float(tid.y) + 0.5f) * invZoom) - 0.5f;
+    float sx = x0 + ((float(tid.x) + 0.5f) * invZoom) - 0.5f;
+    float sy = y0 + ((float(tid.y) + 0.5f) * invZoom) - 0.5f;
+
+    if (bendStrength > 0.0f)
+    {
+        // The border stays, because the rivers of the coarse level come in there.
+        const float fromBorder = float(min(min(tid.x, tid.y), min(fineWidth - 1u - tid.x, fineHeight - 1u - tid.y)));
+        const float inside = smoothstep(0.0f, 1.0f, fromBorder * invZoom / k_BendFadeCoarseCells);
+        const float2 placeM = originM + ((float2(tid.xy) + 0.5f) * fineDxM);
+        const float2 bend = bendStrength * inside * StrataBend(placeM, coarsestBendM, finestBendM) * (invZoom / fineDxM);
+        sx += bend.x;
+        sy += bend.y;
+    }
+
     const int ix = int(floor(sx));
     const int iy = int(floor(sy));
     const float tx = sx - float(ix);

@@ -5,16 +5,17 @@
 #include "Records.hpp"
 #include "ShaderLibraryTypes.hpp"
 #include "ShaderManifestLayout.hpp"
+#include <string>
 #include <string_view>
 
 // Helpers.cpp: the small conversions that more than one Bind step uses.
 namespace loom::bind
 {
 
-    // The name that Bind("name", key) matches. Stub for Lodestone request C26: a shim in an entry point parameter
-    // reflects as the shim's inner field ("data") in the scope "entryPointParams_<parameter>", so Loom takes the
-    // parameter name from the scope.
-    [[nodiscard]] std::string_view BindingNameOf(const lodestone::manifest::ResolvedResource& resource);
+    // The name that Bind("name", key) matches, which is the constant in the generated host header: "block.field" for a
+    // field of a parameter block or a binding group, and the plain name for every other binding. To compare a name, use
+    // ResolvedResource::MatchesQualifiedName, which makes no string.
+    [[nodiscard]] std::string BindingNameOf(const lodestone::manifest::ResolvedResource& resource);
 
     // What Loom reads from a binding's tags. Slang takes one string per attribute, and Lodestone splits it on spaces
     // (allowing only letters, digits and '_.:-'), so [ls_resource_tags("SameAs:CrustFlags Access:ReadOnly")] arrives
@@ -23,12 +24,13 @@ namespace loom::bind
     {
         std::string_view SameAsRoot;                            // empty for a root
         BindNarrowing Access{ BindNarrowing::Reflected };       // Access:ReadOnly or Access:WriteOnly
-        std::string_view Unknown;                               // the first tag Loom does not know (LM310)
+        std::string_view Unknown;                               // the first "name:value" tag Loom does not know (LM310)
         std::string_view Bad;                                   // the first repeated tag or bad value (LM311)
     };
 
     [[nodiscard]] BindingTags ParseBindingTags(const lodestone::manifest::ResolvedResource& resource);
-    // Reads one tag into `out`, which may already hold the binding's earlier tags. Public for the tests.
+    // Reads one tag into `out`, which may already hold the binding's earlier tags. A tag with no ':' is a label for
+    // other readers, and Loom skips it: a tag on a group reaches every binding in the group. Public for the tests.
     void ParseTag(std::string_view tag, BindingTags& out);
 
     // The binding that `resource` is the same as, or empty when it is a root. A same-as binding is another typed

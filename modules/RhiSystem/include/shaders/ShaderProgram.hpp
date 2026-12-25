@@ -60,6 +60,6 @@ namespace rhi
         std::unique_ptr<ShaderProgramImpl> impl;
     };
 
-} // namespace rhi
+}
 
 #endif // !RHI_SYSTEM_SHADER_PROGRAM_HPP

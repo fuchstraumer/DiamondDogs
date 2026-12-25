@@ -298,7 +298,7 @@ namespace color
         return std::make_unique<ColorPipe>(std::move(impl));
     }
 
-    ColorPipe::ColorPipe(std::unique_ptr<ColorPipeImpl>&& _impl) noexcept : impl{ std::move(_impl) } {}
+    ColorPipe::ColorPipe(std::unique_ptr<ColorPipeImpl>&& impl) noexcept : impl{ std::move(impl) } {}
     ColorPipe::~ColorPipe() = default;
 
     const DisplayTarget& ColorPipe::Target() const noexcept
@@ -1230,7 +1230,8 @@ namespace color
                 return;
             }
 
-            (void)impl.Resources->Wait(impl.Resources->DestroyResource(resource), k_TimeoutNs);
+            // no wait: the context frees it when the GPU is done with it, and that can need a Tick from this thread
+            (void)impl.Resources->DestroyResource(resource);
             resource = GraphicsResource{};
         }
 

@@ -1,4 +1,5 @@
 #include "PatchIo.hpp"
+#include "DescriptorFile.hpp"
 #include "PatchTypes.hpp"
 #include "geo/Strata.hpp"
 #include <array>
@@ -21,6 +22,8 @@
 namespace
 {
     [[nodiscard]] std::string_view RockFamilyToJsonName(geo::RockFamily family) noexcept;
+    [[nodiscard]] nlohmann::json LayerToJson(const geo::StrataLayer& layer);
+    [[nodiscard]] nlohmann::json TerraneStackToJson(const planet::patch::TerraneStack& stack);
 }
 
 namespace planet::patch
@@ -202,6 +205,11 @@ namespace planet::patch
         meta["sea_level_temp_c"] = patch.SeaLevelTempC;
         meta["source_run"] = source_run.string();
 
+        if (patch.Planet.has_value())
+        {
+            meta[k_PlanetRecordMember] = nlohmann::json::parse(WritePlanetDescriptor(*patch.Planet));
+        }
+
         const std::string text = meta.dump(2) + "\n";
         std::ofstream file{ file_path, std::ios::binary | std::ios::trunc };
 
@@ -215,66 +223,54 @@ namespace planet::patch
     }
 
     PatchError WriteStrataModelJson(const std::filesystem::path& file_path,
-                                    const PatchStrataModel& strata)
+                                    std::span<const TerraneStack> stacks)
     {
-        if (!strata.Valid)
+        nlohmann::json terranes = nlohmann::json::array();
+
+        for (const TerraneStack& stack : stacks)
         {
-            return PatchError::InvalidArguments;
+            terranes.push_back(TerraneStackToJson(stack));
         }
 
         nlohmann::json j;
-        j["note"] = std::format("Auto-generated L0-driven ddStrata model (dominant rock_family={})", strata.DominantFamily);
-        j["fold_axis"] = { strata.Params.FoldAxis[0], strata.Params.FoldAxis[1] };
-        j["dip"] = { strata.Params.Dip[0], strata.Params.Dip[1] };
-        j["datum_m"] = strata.Params.Datum_m;
-        j["shortening"] = strata.Params.Shortening;
-        j["wavelength_m"] = strata.Params.Wavelength_m;
-        j["sharpness"] = strata.Params.Sharpness;
-        j["phase_rad"] = strata.Params.Phase_rad;
-        j["warp_amplitude_m"] = strata.Params.WarpAmplitude_m;
-        j["warp_wavelength_m"] = strata.Params.WarpWavelength_m;
-        j["plunge_variation"] = strata.Params.PlungeVariation;
-        j["plunge_wavelength_m"] = strata.Params.PlungeWavelength_m;
-        j["fault_normal"] = { strata.Params.FaultNormal[0], strata.Params.FaultNormal[1] };
-        j["fault_spacing_m"] = strata.Params.FaultSpacing_m;
-        j["fault_throw_m"] = strata.Params.FaultThrow_m;
-        j["seed"] = strata.Params.Seed;
-        j["has_basement"] = strata.Stack.HasBasement;
-        j["basement_depth_m"] = strata.Stack.BasementDepth_m;
+        j["terranes"] = std::move(terranes);
+        const std::string text = j.dump(1) + "\n";
+        std::ofstream file{ file_path, std::ios::binary | std::ios::trunc };
 
-        nlohmann::json layers = nlohmann::json::array();
-
-        for (uint32_t i = 0u; i < strata.Stack.LayerCount; ++i)
+        if (!file.is_open())
         {
-            const geo::StrataLayer& lyr = strata.Stack.Layers[i];
-            const std::string name = (i < strata.LayerNames.size()) ? strata.LayerNames[i] : std::format("layer_{}", i);
-            nlohmann::json lj;
-            lj["name"] = name;
-            lj["thickness_m"] = lyr.Thickness_m;
-            lj["erodibility"] = lyr.Erodibility;
-            lj["diffusivity"] = lyr.Diffusivity;
-            lj["talus_deg"] = lyr.TalusAngle_deg;
-            lj["scree_deg"] = lyr.ScreeAngle_deg;
-            lj["family"] = RockFamilyToJsonName(lyr.Family);
-            lj["color"] = { lyr.Color[0], lyr.Color[1], lyr.Color[2] };
-            layers.push_back(std::move(lj));
+            return PatchError::IoError;
         }
 
-        j["layers"] = std::move(layers);
+        file.write(text.data(), static_cast<std::streamsize>(text.size()));
+        return file.good() ? PatchError::Success : PatchError::IoError;
+    }
 
-        const geo::StrataLayer& base = strata.Stack.Basement;
-        nlohmann::json bj;
-        bj["name"] = strata.BasementName.empty() ? "basement" : strata.BasementName;
-        bj["thickness_m"] = base.Thickness_m;
-        bj["erodibility"] = base.Erodibility;
-        bj["diffusivity"] = base.Diffusivity;
-        bj["talus_deg"] = base.TalusAngle_deg;
-        bj["scree_deg"] = base.ScreeAngle_deg;
-        bj["family"] = RockFamilyToJsonName(base.Family);
-        bj["color"] = { base.Color[0], base.Color[1], base.Color[2] };
-        j["basement"] = std::move(bj);
+    PatchError WriteEruptionsJson(const std::filesystem::path& file_path,
+                                  std::span<const PatchEruption> eruptions)
+    {
+        nlohmann::json list = nlohmann::json::array();
 
-        const std::string text = j.dump(2) + "\n";
+        for (const PatchEruption& eruption : eruptions)
+        {
+            const Eruption& event = eruption.Event;
+            nlohmann::json j;
+            j["site"] = event.SiteId;
+            j["kind"] = ToString(event.Kind);
+            j["source"] = static_cast<int32_t>(event.Source);
+            j["x_m"] = eruption.XM;
+            j["y_m"] = eruption.YM;
+            j["start_my"] = event.StartMy;
+            j["end_my"] = event.EndMy;
+            j["volume_km3"] = event.VolumeKm3;
+            j["sink_m"] = event.SinkM;
+            j["sink_radius_km"] = event.SinkRadiusKm;
+            list.push_back(std::move(j));
+        }
+
+        nlohmann::json root;
+        root["eruptions"] = std::move(list);
+        const std::string text = root.dump(1) + "\n";
         std::ofstream file{ file_path, std::ios::binary | std::ios::trunc };
 
         if (!file.is_open())
@@ -303,13 +299,16 @@ namespace planet::patch
         {
             if (vec.empty())
             {
+                // a file from an earlier cut into this folder must not stand in for a field that this patch does not have
+                std::error_code noFile;
+                std::filesystem::remove(out_dir / name, noFile);
                 return PatchError::Success;
             }
 
             return WriteNpyFloat2D(out_dir / name, patch.Height, patch.Width, vec);
         };
 
-        const std::array<std::pair<const char*, std::span<const float>>, 17> fields
+        const std::array<std::pair<const char*, std::span<const float>>, 25> fields
         {
             std::pair{ "start_m.npy", std::span<const float>{ patch.StartM } },
             std::pair{ "U_m_per_yr.npy", std::span<const float>{ patch.UMPerYr } },
@@ -321,12 +320,20 @@ namespace planet::patch
             std::pair{ "fold_strike_north.npy", std::span<const float>{ patch.FoldStrikeNorth } },
             std::pair{ "band_strength.npy", std::span<const float>{ patch.BandStrength } },
             std::pair{ "fold_wavelength_km.npy", std::span<const float>{ patch.FoldWavelengthKm } },
-            std::pair{ "edot_per_my.npy", std::span<const float>{ patch.EdotPerMy } },
+            std::pair{ "fold_growth_m_per_yr.npy", std::span<const float>{ patch.Folds.GrowthMPerYr } },
             std::pair{ "exhumation_km.npy", std::span<const float>{ patch.ExhumationKm } },
+            std::pair{ "bottom_grade.npy", std::span<const float>{ patch.BottomGrade } },
             std::pair{ "basin_fill_km.npy", std::span<const float>{ patch.BasinFillKm } },
             std::pair{ "volc_km.npy", std::span<const float>{ patch.VolcKm } },
             std::pair{ "volc_growth_km_my.npy", std::span<const float>{ patch.VolcGrowthKmMy } },
             std::pair{ "lip_km.npy", std::span<const float>{ patch.LipKm } },
+            std::pair{ "cover_m.npy", std::span<const float>{ patch.CoverM } },
+            std::pair{ "cover_fill_m.npy", std::span<const float>{ patch.CoverFillM } },
+            std::pair{ "cover_lava_m.npy", std::span<const float>{ patch.CoverLavaM } },
+            std::pair{ "band_noise.npy", std::span<const float>{ patch.Folds.Band } },
+            std::pair{ "fault_m.npy", std::span<const float>{ patch.Folds.FaultM } },
+            std::pair{ "fault_fresh.npy", std::span<const float>{ patch.FaultFresh } },
+            std::pair{ "layer_lift_m.npy", std::span<const float>{ patch.Folds.LiftM } },
             std::pair{ "terrane_id.npy", std::span<const float>{ patch.TerraneId } },
         };
 
@@ -347,7 +354,14 @@ namespace planet::patch
             return metaErr;
         }
 
-        if (write_strata && patch.Strata.Valid)
+        const PatchError eruptionErr = WriteEruptionsJson(out_dir / "eruptions.json", patch.Eruptions);
+
+        if (eruptionErr != PatchError::Success)
+        {
+            return eruptionErr;
+        }
+
+        if (write_strata && !patch.Strata.empty())
         {
             const PatchError strataErr = WriteStrataModelJson(out_dir / "strata_model.json", patch.Strata);
 
@@ -363,6 +377,73 @@ namespace planet::patch
 
 namespace
 {
+    nlohmann::json LayerToJson(const geo::StrataLayer& layer)
+    {
+        nlohmann::json j;
+        j["family"] = RockFamilyToJsonName(layer.Family);
+        j["thickness_m"] = layer.Thickness_m;
+        j["erodibility"] = layer.Erodibility;
+        j["diffusivity"] = layer.Diffusivity;
+        j["talus_deg"] = layer.TalusAngle_deg;
+        j["scree_deg"] = layer.ScreeAngle_deg;
+        j["bed_m"] = layer.BedThickness_m;
+        j["bed_contrast"] = layer.BedContrast;
+        j["color"] = layer.Color;
+        return j;
+    }
+
+    nlohmann::json TerraneStackToJson(const planet::patch::TerraneStack& stack)
+    {
+        nlohmann::json j;
+        j["terrane"] = stack.Facts.Id;
+        j["kind"] = planet::patch::ToString(stack.Kind);
+        j["cells"] = stack.Facts.Cells;
+        j["shelf_my"] = stack.Facts.Past.ShelfMy;
+        j["warm_shelf_my"] = stack.Facts.Past.WarmShelfMy;
+        j["desert_my"] = stack.Facts.Past.DesertMy;
+        j["peak_damage"] = stack.Facts.PeakDamage;
+        j["deposited_m"] = stack.DepositedM;
+
+        const geo::StrataParams& params = stack.Params;
+        j["fold_axis"] = params.FoldAxis;
+        j["dip"] = params.Dip;
+        j["datum_m"] = params.Datum_m;
+        j["shortening"] = params.Shortening;
+        j["wavelength_m"] = params.Wavelength_m;
+        j["sharpness"] = params.Sharpness;
+        j["phase_rad"] = params.Phase_rad;
+        j["warp_amplitude_m"] = params.WarpAmplitude_m;
+        j["warp_wavelength_m"] = params.WarpWavelength_m;
+        j["plunge_variation"] = params.PlungeVariation;
+        j["plunge_wavelength_m"] = params.PlungeWavelength_m;
+        j["fault_normal"] = params.FaultNormal;
+        j["fault_spacing_m"] = params.FaultSpacing_m;
+        j["fault_throw_m"] = params.FaultThrow_m;
+        j["fault_softness"] = params.FaultSoftness;
+        j["seed"] = params.Seed;
+
+        j["layers"] = nlohmann::json::array();
+
+        for (uint32_t layer = 0u; layer < stack.Stack.LayerCount; ++layer)
+        {
+            j["layers"].push_back(LayerToJson(stack.Stack.Layers[layer]));
+        }
+
+        j["has_basement"] = stack.Stack.HasBasement;
+        j["basement_depth_m"] = stack.Stack.BasementDepth_m;
+        j["basement"] = LayerToJson(stack.Stack.Basement);
+
+        if (stack.Stack.Bands.IsPresent)
+        {
+            j["bands"] = LayerToJson(stack.Stack.Bands.Rock);
+            j["bands"]["threshold"] = stack.Stack.Bands.Threshold;
+            j["bands"]["share"] = stack.Structure.BandShare;
+            j["bands"]["width_m"] = stack.Structure.BandWidthM;
+        }
+
+        return j;
+    }
+
     std::string_view RockFamilyToJsonName(geo::RockFamily family) noexcept
     {
         switch (family)
@@ -378,7 +459,7 @@ namespace
         case geo::RockFamily::ShaleSlate:
             return "shale_slate";
         case geo::RockFamily::Limestone:
-            return "carbonate";
+            return "limestone";
         case geo::RockFamily::Metamorphic:
             return "metamorphic";
         case geo::RockFamily::ImpactBreccia:

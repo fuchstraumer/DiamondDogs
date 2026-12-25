@@ -22,6 +22,7 @@
 #include "geo/Healpix.hpp"
 #include "math/MathDouble.hpp"
 #include "math/MathStorage.hpp"
+#include "math/MathWide.hpp"
 #include "math/ShaderHostTypes.hpp"
 #include <algorithm>
 #include <array>
@@ -111,27 +112,13 @@ namespace planet_view
             return LodPlane{ .Normal = normal, .Offset = plane[3] - normal.Dot(view.Origin) };
         }
 
-        // this frame's view frame -> the previous frame's jittered clip space, through the planet frame, in double
-        [[nodiscard]] Double4x4 CurrentToPreviousClip(const ViewFrame& current,
-                                                      const ViewFrame& previous,
-                                                      const Double4x4& previous_view_projection) noexcept
+        [[nodiscard]] math::DoubleViewFrame ToDoubleViewFrame(const ViewFrame& view) noexcept
         {
-            // p_planet = Rc^T p + Oc;  p_prev = Rp (p_planet - Op) = (Rp Rc^T) p + Rp (Oc - Op)
-            Double4x4 toPrevious{};
-            const math::Double3 shift = current.Origin - previous.Origin;
-
-            for (size_t row = 0u; row < 3u; ++row)
+            return math::DoubleViewFrame
             {
-                for (size_t column = 0u; column < 3u; ++column)
-                {
-                    toPrevious[row][column] = previous.Rotation[row].Dot(current.Rotation[column]);
-                }
-
-                toPrevious[row][3] = previous.Rotation[row].Dot(shift);
-            }
-
-            toPrevious[3] = { 0.0, 0.0, 0.0, 1.0 };
-            return Multiply(previous_view_projection, toPrevious);
+                .Rotation = math::Double3x3{ view.Rotation[0], view.Rotation[1], view.Rotation[2] },
+                .Origin = view.Origin,
+            };
         }
 
         // A 12-layer face texture with the apron (one or four floats per texel). The future carries the upload's transfer
@@ -220,9 +207,21 @@ namespace planet_view
                 layers[channel] = FaceLayersWithApron(drainage.Order, channels[channel]);
             }
 
-            std::vector<float> texels(layers[0].size() * 4u);
+            const size_t texelCount = layers[0].size();
+            std::vector<float> texels(texelCount * 4u);
+            size_t texel = 0u;
 
-            for (size_t texel = 0u; texel < layers[0].size(); ++texel)
+            for (; texel + 8u <= texelCount; texel += 8u)
+            {
+                math::StoreInterleaved4(texels.data() + texel * 4u,
+                                        math::FloatVector8::Load(layers[0].data() + texel),
+                                        math::FloatVector8::Load(layers[1].data() + texel),
+                                        math::FloatVector8::Load(layers[2].data() + texel),
+                                        math::FloatVector8::Load(layers[3].data() + texel));
+            }
+
+            // 12 faces of (n + 2)^2 texels are not a multiple of 8 for every n
+            for (; texel < texelCount; ++texel)
             {
                 for (size_t channel = 0u; channel < 4u; ++channel)
                 {
@@ -292,8 +291,10 @@ namespace planet_view
         }
 
         WriteRows(frame.ViewProjection, inputs.JitteredViewProjection);
-        WriteRows(frame.CurrentToPreviousClip,
-                  CurrentToPreviousClip(view, inputs.PreviousFrame, inputs.PreviousJitteredViewProjection));
+        math::WriteRows(frame.CurrentToPreviousClip,
+                        math::CurrentToPreviousClipSIMD(ToDoubleViewFrame(view),
+                                                        ToDoubleViewFrame(inputs.PreviousFrame),
+                                                        LoadMatrix(inputs.PreviousJitteredViewProjection)));
         frame.JitterNdc = math::Float4{ static_cast<float>(inputs.JitterX),
                                         static_cast<float>(inputs.JitterY),
                                         static_cast<float>(inputs.PreviousJitterX),

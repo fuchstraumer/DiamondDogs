@@ -16,6 +16,12 @@
 
 namespace
 {
+    constexpr std::array<foundation::cli::NamedValue<planet::patch::CoverRule>, 2> k_CoverChoices
+    {
+        foundation::cli::NamedValue<planet::patch::CoverRule>{ "terrane", planet::patch::CoverRule::TerraneMean },
+        foundation::cli::NamedValue<planet::patch::CoverRule>{ "net", planet::patch::CoverRule::NetOfWear },
+    };
+
     struct CliOptions
     {
         std::filesystem::path RunDir;
@@ -32,6 +38,9 @@ namespace
         bool KeepEnclosedOcean{ false };
         bool EmitStrata{ true };
         double MinTerraneKm2{ 6500.0 };
+        double SeamSoftness{ 1.0 };
+        double FaultHealMy{ 100.0 };
+        planet::patch::CoverRule Cover{ planet::patch::CoverRule::NetOfWear };
     };
 
     void PrintCliError(const foundation::cli::CliResult& result, const foundation::cli::CommandLine& cmd);
@@ -66,6 +75,12 @@ int main(int argc, char** argv)
                "Context grid width multiple for edge inflow (default 2.5; 0 disables).")
         .Value("min-terrane-km2", opts.MinTerraneKm2, foundation::cli::ValueRange<double>{ 0.0, 1.0e6 }, "km2",
                "Smaller pieces of a terrane join their neighbour (default 6500; 0 disables).")
+        .Value("seam-softness", opts.SeamSoftness, foundation::cli::ValueRange<double>{ 0.0, 10.0 }, "mult",
+               "How much softer the seams between terranes are (default 1; 0 disables).")
+        .Value("fault-heal-my", opts.FaultHealMy, foundation::cli::ValueRange<double>{ 0.0, 10000.0 }, "My",
+               "Time in which old faults and seams heal by half (default 100; 0 = nothing heals).")
+        .Choice("cover", opts.Cover, std::span<const foundation::cli::NamedValue<planet::patch::CoverRule>>{ k_CoverChoices },
+                "Where the thickness of the cover comes from (default net).")
         .Toggle("l0-connected-ocean", opts.UseL0ConnectedOcean,
                 "Run global L0 connected-ocean flood before sampling (default on).")
         .Toggle("keep-enclosed-ocean", opts.KeepEnclosedOcean,
@@ -120,6 +135,9 @@ int main(int argc, char** argv)
     spec.KeepEnclosedOcean = opts.KeepEnclosedOcean;
     spec.EmitStrata = opts.EmitStrata;
     spec.MinTerraneKm2 = opts.MinTerraneKm2;
+    spec.SeamSoftness = opts.SeamSoftness;
+    spec.FaultHealMy = opts.FaultHealMy;
+    spec.Cover = opts.Cover;
 
     const int32_t frameIndex = opts.FrameIndex.value_or(-1);
     const double targetTimeMy = opts.TargetTimeMy.value_or(-1.0);

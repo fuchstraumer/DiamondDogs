@@ -1,0 +1,60 @@
+{
+    "schema": "planet.PlanetDescriptor",
+    "version": 1,
+    "data": {
+        "Name": "earth",
+        "Host": "sun",
+        "Seed": 1,
+        "Light": {
+            "Sunlight": { "value": 1360, "units": "W/m2" },
+            "StarTemperature": { "value": 5770, "units": "K" }
+        },
+        "Orbit": {
+            "Year": { "value": 365.25, "units": "d" },
+            "Eccentricity": 0,
+            "Perihelion": { "value": 0, "units": "deg" },
+            "Spin": "Free",
+            "Rotation": { "value": 23.9345, "units": "h" },
+            "Obliquity": { "value": 23.45, "units": "deg" }
+        },
+        "Body": {
+            "Mass": { "value": 1, "units": "earth_mass" },
+            "Radius": { "value": 6371, "units": "km" },
+            "Age": { "value": 4500, "units": "My" },
+            "HeatFlow": { "value": 90, "units": "mW/m2" },
+            "IronToMagnesium": 0.9,
+            "SiliconToMagnesium": 0.9,
+            "CarbonToOxygen": 0.5
+        },
+        "Crust": {
+            "Regime": "FromHeat",
+            "ContinentShare": 0.55,
+            "MeanThickness": { "value": 36, "units": "km" },
+            "ElasticThickness": { "value": 40, "units": "km" },
+            "CrustDensity": { "value": 2800, "units": "kg/m3" },
+            "MantleDensity": { "value": 3300, "units": "kg/m3" },
+            "LowerCrustFlow": 1
+        },
+        "Water": {
+            "Water": { "value": 1, "units": "earth_ocean" },
+            "Salinity": 0.035,
+            "WarmSeaDepth": { "value": 75, "units": "m" },
+            "SurfacePressure": { "value": 101325, "units": "Pa" },
+            "AirMolarMass": { "value": 28.97, "units": "g/mol" },
+            "CarbonDioxide": { "value": 40, "units": "Pa" },
+            "Methane": { "value": 0, "units": "Pa" },
+            "ExtraGreenhouse": { "value": 0, "units": "W/m2" },
+            "StratosphericAerosolTau": 0,
+            "MarineSulfateAlbedoDelta": 0,
+            "PlantRecycling": 0.65
+        },
+        "Art": {
+            "RainReachScale": 1,
+            "StormTrackScale": 1,
+            "HotspotScale": 1,
+            "FloodBasaltScale": 1,
+            "BiomeCount": 0,
+            "BiomeSpread": 1
+        }
+    }
+}

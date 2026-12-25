@@ -66,7 +66,7 @@ move keeps the pNext pointers valid. It sets and reads one member by its row in 
 
 **Every supported feature of an enabled extension is on**, after the needs (`EnableSupportedFeatures`), except the
 members that `IsExcludedFeature` lists: the robustness and protected-memory members (they cost performance),
-`...CaptureReplay`, and members that need a feature of another struct that this pass does not turn on.
+`...CaptureReplay`, `deviceFaultDeviceLostOnMasked` (it turns a fault that the driver recovers from into a device loss), and members that need a feature of another struct that this pass does not turn on.
 `primitiveFragmentShadingRateMeshShader` is one: it is valid only with `primitiveFragmentShadingRate`
 (`VK_KHR_fragment_shading_rate`), so `VK_EXT_mesh_shader` alone made device creation fail validation (07033). A need
 that names an excluded member still enables it. Add a member to the list when an extension's "all supported" set
@@ -154,6 +154,40 @@ one line, `[vulkan loader] <message>`, on stdout, with no VUID line and no objec
 the full validation layout, and agents took them for validation errors.
 
 A check for validation messages searches for `Validation Error` and `VUID_NAME`; `[vulkan loader]` lines never match.
+
+## Device fault reports
+
+After a device loss, `ReportDeviceLoss(result, where)` (`RhiAssert.hpp`) prints what the driver knows: the kind of fault, the GPU
+address, and the resources at that address.
+
+```text
+[device fault] Device lost: vkWaitForFences in Fence::Wait
+  Fault (group 0): MemoryAddress | InstructionAddress
+  Instruction address: 0x20000b970 to 0x20000b97f (instruction pointer at the fault)
+  Instruction address: 0x20000b970 to 0x20000b970 (instruction pointer at the fault)
+  Fault (group 0): DeviceLost | MemoryAddress
+  Fault address: 0xc200000 to 0xc200fff (invalid write)
+    VK_OBJECT_TYPE_BUFFER 'FreedOnPurpose_ThreadID:19460' (handle 0x2423b9700d0), 0xc200000 to 0x101fffff, 67108864 bytes, FREED
+    VK_OBJECT_TYPE_DEVICE_MEMORY 'unnamed' (handle 0x2423b980250), 0xc200000 to 0x101fffff, 67108864 bytes, FREED
+```
+
+This is a real fault on the RTX 4080: a compute shader wrote through the address of a freed buffer. To make one again, run
+`resource_context_tests` with `--gtest_also_run_disabled_tests --gtest_filter=*ARealFault*`. It can disturb other programs on the GPU.
+
+- **Call it on the result of each submit and wait.** It does nothing for any other result, and it works in every configuration.
+  `QueueSubmit`, `QueueWaitIdle`, `Fence::Wait`, `TimelineSemaphore::GetValue`, RhiResources and Loom's timeline wait call it.
+  `RhiAssert` calls it too, in debug builds.
+- **It prints once per device.** The transfer thread is often the first to see the loss. A second thread waits until the text is
+  out, so that it does not end the process halfway through. With two live devices, only the newer one reports.
+- **The extensions are Wanted needs:** `VK_KHR_device_fault`, or `VK_EXT_device_fault` when a driver has only the older one. A device
+  with neither prints nothing.
+- **The resource lines need a validation run.** `DeviceStage` asks for `VK_EXT_device_address_binding_report` only with validation,
+  because the driver then calls back for each bind. `DeviceAddressLog` keeps the last 32768 events (about 3.5 MB) with no lock.
+  It says so when it dropped older ones.
+- **Name an object before its memory bind.** The validation layer wraps handles, so the driver's handle is not the one that our
+  code has, and only the driver can give the name. It attaches the name that the object has at the bind, and again at the
+  unbind. `ResourceContext` names buffers and images in time. A live memory heap shows as `unnamed`.
+- `Device::DescribeDeviceAddress(address)` answers the same question with no fault, for a debugger or a tool.
 
 ## Shader executable statistics
 

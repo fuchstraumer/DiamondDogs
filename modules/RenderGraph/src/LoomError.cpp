@@ -115,6 +115,12 @@ namespace loom
                                "A binding's tag string repeats a tag, or gives a bad value (Access takes ReadOnly or WriteOnly)." },
             CatalogEntry{ LM312, "LM312", k_Error,
                                "BindArray names a binding that is not a texture array of the same element count, or Bind names an array binding (use BindArray)." },
+            CatalogEntry{ LM313, "LM313", k_Error,
+                               "A uniform block has buffer device addresses and plain data. Loom fills the block, and it has no value for the data: move the data to Params or to a group with no buffers." },
+            CatalogEntry{ LM314, "LM314", k_Error,
+                               "A buffer that is an entry point parameter has its device address in the push constants, which Loom does not fill yet. Move the buffer to module scope or to a binding group." },
+            CatalogEntry{ LM315, "LM315", k_Error,
+                               "A Bind names a uniform block of buffer device addresses. Loom fills that block: bind each buffer in it by its own name." },
 
             CatalogEntry{ LM401, "LM401", k_Error,
                                "A binding needs a byte size, an extent or a layer count that the resource does not have." },

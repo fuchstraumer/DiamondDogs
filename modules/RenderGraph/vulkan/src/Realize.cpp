@@ -52,6 +52,12 @@ namespace loom
 namespace
 {
 
+    // A Handle or Pointer slot is a value in a buffer, so it has no descriptor
+    bool HasDescriptor(const BindingSlot& slot)
+    {
+        return slot.Form == lodestone::PlacementKind::Bound;
+    }
+
     bool SlotIsSupported(const BindingSlot& slot)
     {
         switch (slot.Kind)
@@ -519,7 +525,10 @@ namespace
 
         for (int32_t slotIndex = bound.FirstSlot; slotIndex < bound.FirstSlot + bound.SlotCount; ++slotIndex)
         {
-            groups = std::max(groups, static_cast<int32_t>(data.Slots[slotIndex].Group) + 1);
+            if (HasDescriptor(data.Slots[slotIndex]))
+            {
+                groups = std::max(groups, static_cast<int32_t>(data.Slots[slotIndex].Group) + 1);
+            }
         }
 
         return groups;
@@ -542,7 +551,7 @@ namespace
             {
                 const BindingSlot& slot = data.Slots[slotIndex];
 
-                if (std::cmp_not_equal(slot.Group, group))
+                if (std::cmp_not_equal(slot.Group, group) || !HasDescriptor(slot))
                 {
                     continue;
                 }
@@ -876,6 +885,17 @@ namespace
 
         for (const BindingSlot& slot : data.Slots)
         {
+            // Bind refused an address in the push constants, so this one is in an AddressBlock slot
+            if (slot.Form == lodestone::PlacementKind::Pointer)
+            {
+                if (!inputs.Resources.DeviceAddressesEnabled())
+                {
+                    return RealizeError::DeviceAddressesUnavailable;
+                }
+
+                continue;
+            }
+
             if (slot.Form != lodestone::PlacementKind::Bound)
             {
                 return RealizeError::PlacementNotBound;
@@ -999,6 +1019,11 @@ namespace
 
             for (int32_t slotIndex = bound.FirstSlot; slotIndex < bound.FirstSlot + bound.SlotCount; ++slotIndex)
             {
+                if (!HasDescriptor(data.Slots[slotIndex]))
+                {
+                    continue;
+                }
+
                 // CheckSupported let only kinds with a descriptor type through; an array slot takes one per element
                 countType(*ToDescriptorType(data.Slots[slotIndex].Kind, data.SlotReflectedAccess[slotIndex] != ResourceAccess::Read),
                           instances * static_cast<int32_t>(data.Slots[slotIndex].ArrayCount));

@@ -215,7 +215,7 @@ FrameStatisticsSnapshot FrameHeap::ProcessSnapshot() noexcept
     return processCounters.Snapshot();
 }
 
-} // namespace foundation
+}
 
 namespace
 {

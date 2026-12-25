@@ -1,0 +1,21 @@
+{
+    "schema": "planet.PlanetDescriptor",
+    "version": 1,
+    "data": {
+        "Name": "our_planet",
+        "Seed": 804129517,
+        "Orbit": {
+            "Obliquity": { "value": 35, "units": "deg" }
+        },
+        "Crust": {
+            "ContinentShare": 0.45,
+            "LowerCrustFlow": 0
+        },
+        "Water": {
+            "PlantRecycling": 0.85
+        },
+        "Art": {
+            "RainReachScale": 10
+        }
+    }
+}

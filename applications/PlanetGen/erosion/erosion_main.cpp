@@ -1,9 +1,11 @@
+#include "DescriptorFile.hpp"
 #include "ErosionCascade.hpp"
 #include "ErosionCascadeGpu.hpp"
 #include "ErosionFft.hpp"
 #include "ErosionIo.hpp"
 #include "ErosionLevel.hpp"
 #include "ErosionOptions.hpp"
+#include "ErosionPlanet.hpp"
 #include "ErosionTypes.hpp"
 #include "DeviceConfig.hpp"
 #include "HeadlessBoot.hpp"
@@ -28,7 +30,7 @@ namespace
     // Levels under the patch of --patch-dir: 0 is that patch, -1 its parent.
     [[nodiscard]] int32_t LevelUnderPatch(const RunOptions& options, int32_t level) noexcept;
     // Every level ends at the same time. The patch and its parent cover the whole run. A level under the patch covers the
-    // last (levels - level) x FineResponseTimes / BaseK years, and starts from its parent's state at that time, not from
+    // last (levels - level) x FineResponseTimes / RiverK years, and starts from its parent's state at that time, not from
     // its end state. Both levels then hold the same uplift and differ only in how finely they erode.
     [[nodiscard]] double LevelSpanYr(const RunOptions& options, int32_t level) noexcept;
     // A node's own inputs: from its folder, or upsampled from its parent.
@@ -40,6 +42,9 @@ namespace
                                 PatchData& out_node);
     [[nodiscard]] bool MakeLevelOptions(const RunOptions& options, int32_t level, RunOptions& out_options);
     [[nodiscard]] bool RunCascade(HeadlessBoot& boot, const RunOptions& options);
+    // Takes the planet that the patch stored. The parent patch must be from the same planet.
+    [[nodiscard]] bool ApplyPlanet(RunOptions& io_options);
+    [[nodiscard]] bool ReadPatchPlanet(const std::filesystem::path& patch_dir, planet::PlanetConstants& out_world);
 }
 
 int main(int argc, char** argv)
@@ -48,8 +53,19 @@ int main(int argc, char** argv)
 
     const std::span<char* const> arguments{ argv, static_cast<size_t>(argc) };
     RunOptions options = DefaultOptions();
+    const ParseOptionsResult parseRes = ParseOptions(arguments, options);
 
-    if (!ParseOptions(arguments, options))
+    if (parseRes == ParseOptionsResult::HelpRequested)
+    {
+        return 0;
+    }
+
+    if (parseRes != ParseOptionsResult::Success)
+    {
+        return 1;
+    }
+
+    if (!options.FftSelftestDir.has_value() && !ApplyPlanet(options))
     {
         return 1;
     }
@@ -88,6 +104,7 @@ int main(int argc, char** argv)
             return 1;
         }
 
+        ApplyRockDials(options, patch);
         PrepareOceanFloor(patch, options.ShelfWidthKm, true);
         LevelOutputs outState{};
         return RunSingleLevel(boot, options, patch, options.OutputDir, 2.0, 1, outState) ? 0 : 1;
@@ -110,7 +127,7 @@ namespace
             return static_cast<double>(options.Steps) * options.DtYr;
         }
 
-        return static_cast<double>(options.CascadeLevels - level) * options.FineResponseTimes / options.BaseK;
+        return static_cast<double>(options.CascadeLevels - level) * options.FineResponseTimes / RiverK(options.BaseK, options.World);
     }
 
     bool MakeNode(HeadlessBoot& boot,
@@ -128,12 +145,16 @@ namespace
             const std::optional<std::filesystem::path> strata = options.StrataModelPath.has_value()
                 ? std::optional<std::filesystem::path>{ options.ParentDir / "strata_model.json" }
                 : std::nullopt;
-            return LoadPatchDirectory(options.ParentDir, strata, out_node);
+            const bool loaded = LoadPatchDirectory(options.ParentDir, strata, out_node);
+            ApplyRockDials(options, out_node);
+            return loaded;
         }
 
         if (underPatch == 0)
         {
-            return LoadPatchDirectory(options.PatchDir, options.StrataModelPath, out_node);
+            const bool loaded = LoadPatchDirectory(options.PatchDir, options.StrataModelPath, out_node);
+            ApplyRockDials(options, out_node);
+            return loaded;
         }
 
         // Two levels under the patch: 1250 -> 312.5 -> 156.25 m (x4, then x2). Three: x2 at every step, with 625 m between,
@@ -142,13 +163,89 @@ namespace
         const int32_t zoom = ((underPatch == 1) && (levelsUnderPatch < 3)) ? 4 : 2;
         const double roiX = (underPatch == 1) ? options.RoiCenterX : 0.5;
         const double roiY = (underPatch == 1) ? options.RoiCenterY : 0.5;
-        return UpsampleCascadeLevel(boot, parent, parent_state.NextStart, underPatch, zoom, 512, roiX, roiY, options.FineUOctave, out_node);
+        return UpsampleCascadeLevel(boot, parent, parent_state.NextStart, underPatch, zoom, 512, roiX, roiY, options.FineUOctave, options.LevelBend, out_node);
+    }
+
+    bool ApplyPlanet(RunOptions& io_options)
+    {
+        if (!ReadPatchPlanet(io_options.PatchDir, io_options.World))
+        {
+            return false;
+        }
+
+        if (!io_options.ParentDir.empty())
+        {
+            planet::PlanetConstants parentWorld{};
+
+            if (!ReadPatchPlanet(io_options.ParentDir, parentWorld))
+            {
+                return false;
+            }
+
+            if (parentWorld != io_options.World)
+            {
+                std::cerr << std::format("PlanetErosionPatch: {} and its parent {} are from two different planets\n",
+                                         io_options.PatchDir.string(),
+                                         io_options.ParentDir.string());
+                return false;
+            }
+        }
+
+        if (io_options.PlateKm == k_PlateOfPlanet)
+        {
+            io_options.PlateKm = io_options.World.ElasticThicknessKm;
+        }
+
+        return true;
+    }
+
+    bool ReadPatchPlanet(const std::filesystem::path& patch_dir, planet::PlanetConstants& out_world)
+    {
+        out_world = planet::MakePlanetConstants(planet::PlanetDescriptor{});
+        const std::filesystem::path metaPath = patch_dir / "patch_meta.json";
+
+        // a synthetic patch can come without this file
+        if (!std::filesystem::exists(metaPath))
+        {
+            return true;
+        }
+
+        const std::optional<planet::DescriptorResult> recorded = planet::LoadRecordedPlanet(metaPath);
+
+        if (!recorded.has_value())
+        {
+            return true;
+        }
+
+        for (const planet::DescriptorIssue& issue : recorded->Issues)
+        {
+            std::cerr << std::format("PlanetErosionPatch: {}: {}: {}\n", metaPath.string(), issue.Field, issue.Message);
+        }
+
+        if (!recorded->Succeeded())
+        {
+            return false;
+        }
+
+        out_world = planet::MakePlanetConstants(recorded->Descriptor);
+        std::cout << std::format("[planet] {}: gravity {:.2f} m/s2, plate {:.0f} km\n",
+                                 recorded->Descriptor.Name,
+                                 out_world.GravityMPerS2,
+                                 out_world.ElasticThicknessKm);
+
+        return true;
     }
 
     bool MakeLevelOptions(const RunOptions& options, int32_t level, RunOptions& out_options)
     {
         const int32_t underPatch = LevelUnderPatch(options, level);
         out_options = options;
+
+        if (underPatch < 0)
+        {
+            // The relief would drain the wide, shallow lakes of a parent, and the patch gets them from it.
+            out_options.StartReliefM = 0.0;
+        }
 
         if (underPatch <= 0)
         {
@@ -158,6 +255,8 @@ namespace
         {
             out_options.DtYr = LevelSpanYr(options, level) / static_cast<double>(options.Steps);
             out_options.PerturbM = options.FinePerturbM / static_cast<double>(underPatch);
+            // The relief of the level above holds it already.
+            out_options.StartReliefM = 0.0;
             out_options.BaseDiffusivity = options.FineDiffusivity;
             out_options.MaxDevM = (options.MaxDevM > 0.0) ? (options.MaxDevM / static_cast<double>(underPatch)) : 0.0;
         }
@@ -211,6 +310,7 @@ namespace
 
             if (level > 0)
             {
+                next.StartYr = (underPatch > 0) ? (node.StartYr + state.NextStartYr) : 0.0;
                 const ParentLink link
                 {
                     .SpanYr = LevelSpanYr(options, level),

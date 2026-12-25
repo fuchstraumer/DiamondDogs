@@ -55,6 +55,7 @@ namespace
     constexpr uint64_t k_TimeoutNs{ 5'000'000'000u };
     constexpr std::string_view k_TimelineFeature{ "VkPhysicalDeviceVulkan12Features.timelineSemaphore" };
     constexpr std::string_view k_Sync2Feature{ "VkPhysicalDeviceVulkan13Features.synchronization2" };
+    constexpr std::string_view k_DeviceAddressFeature{ "VkPhysicalDeviceVulkan12Features.bufferDeviceAddress" };
     constexpr std::string_view k_MemoryBudget{ "VK_EXT_memory_budget" };
     constexpr std::string_view k_DrawIndirectCountFeature{ "VkPhysicalDeviceVulkan12Features.drawIndirectCount" };
 
@@ -241,6 +242,75 @@ TEST(BootstrapVulkan, ADeclinedWantedExtensionIsLeftOff)
 
     ASSERT_TRUE(declinedStarted.Succeeded()) << bootstrap::FormatFailure(declinedStarted);
     EXPECT_FALSE(declined.Rhi().GetDevice()->HasExtension(k_MemoryBudget));
+}
+
+TEST(BootstrapVulkan, AStorageBufferHasAnAddressUnlessTheFeatureIsDeclined)
+{
+    const BootedContent booted(std::span<const ModuleDescriptor>{}, {});
+    const std::vector<Need> spine = bootstrap::HeadlessSpineNeeds();
+    const DeviceRequirements requirements = bootstrap::GatherDeviceRequirements(booted.content, spine);
+
+    for (const bool declined : { false, true })
+    {
+        DeviceConfig config = ValidatedConfig();
+
+        if (declined)
+        {
+            config.Declined.emplace_back(k_DeviceAddressFeature);
+        }
+
+        DeviceStage device;
+        const BootResult deviceStarted = device.StartHeadless(booted.content, requirements, config);
+
+        ASSERT_TRUE(deviceStarted.Succeeded()) << bootstrap::FormatFailure(deviceStarted);
+        ASSERT_EQ(device.Rhi().GetDevice()->IsFeatureEnabled(k_DeviceAddressFeature), !declined);
+
+        GpuStage gpu;
+        const BootResult gpuStarted = gpu.StartHeadless(device);
+
+        ASSERT_TRUE(gpuStarted.Succeeded()) << bootstrap::FormatFailure(gpuStarted);
+        EXPECT_EQ(gpu.Resources().DeviceAddressesEnabled(), !declined);
+
+        const BufferCreateInfo info
+        {
+            .Domain = ResourceDomain::GPUOnly,
+            .Usage = BufferUsageBits::ComputeShaderUAV,
+            .Size = 256u,
+        };
+        rhi::ResourceFuture<GraphicsResource> buffer = gpu.Resources().CreateBuffer(info, {});
+
+        ASSERT_EQ(gpu.Resources().Wait(buffer, k_TimeoutNs), rhi::FutureState::Complete);
+        EXPECT_EQ(buffer.Get().DeviceAddress != 0u, !declined);
+    }
+}
+
+TEST(BootstrapVulkan, OnlyAValidationRunReportsAddressBindings)
+{
+    constexpr std::string_view k_AddressBinding{ "VK_EXT_device_address_binding_report" };
+    const BootedContent booted(std::span<const ModuleDescriptor>{}, {});
+    const std::vector<Need> spine = bootstrap::HeadlessSpineNeeds();
+    const DeviceRequirements requirements = bootstrap::GatherDeviceRequirements(booted.content, spine);
+    DeviceStage validated;
+    const BootResult validatedStarted = validated.StartHeadless(booted.content, requirements, ValidatedConfig());
+
+    ASSERT_TRUE(validatedStarted.Succeeded()) << bootstrap::FormatFailure(validatedStarted);
+
+    if (!validated.Rhi().GetDevice()->HasExtension(k_AddressBinding))
+    {
+        GTEST_SKIP() << "this device has no " << k_AddressBinding;
+    }
+
+    validated.Stop();
+
+    DeviceConfig config = ValidatedConfig();
+
+    config.Validation = rhi::ValidationLayers::None;
+
+    DeviceStage plain;
+    const BootResult plainStarted = plain.StartHeadless(booted.content, requirements, config);
+
+    ASSERT_TRUE(plainStarted.Succeeded()) << bootstrap::FormatFailure(plainStarted);
+    EXPECT_FALSE(plain.Rhi().GetDevice()->HasExtension(k_AddressBinding));
 }
 
 TEST(BootstrapVulkan, ANeutralCapabilityMapsToItsFeatureAndReachesTheFilter)
@@ -592,10 +662,10 @@ namespace
         return pointers;
     }
 
-    BootedContent::BootedContent(std::span<const ModuleDescriptor> linked, std::initializer_list<std::string_view> _arguments) :
-        arguments(_arguments)
+    BootedContent::BootedContent(std::span<const ModuleDescriptor> linked, std::initializer_list<std::string_view> arguments) :
+        arguments(arguments)
     {
-        const BootResult launched = launch.Start(arguments.Span(), linked, Stage::Gpu);
+        const BootResult launched = launch.Start(this->arguments.Span(), linked, Stage::Gpu);
 
         EXPECT_TRUE(launched.Succeeded()) << bootstrap::FormatFailure(launched);
 

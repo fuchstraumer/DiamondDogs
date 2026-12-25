@@ -67,7 +67,7 @@ namespace detail
         static_assert(N >= 2 && N <= 4, "Mask width must be 2, 3, or 4");
         return (1u << N) - 1u;
     }
-} // namespace detail
+}
 
 template<int N>
 DD_MATH_FORCEINLINE bool VectorMask::AllTrue() const noexcept
@@ -113,6 +113,11 @@ DD_MATH_FORCEINLINE Vector::Vector(float x, float y, float z) noexcept
 DD_MATH_FORCEINLINE Vector Vector::Load(const float* ptr) noexcept
 {
     return Vector{ DirectX::XMLoadFloat4(reinterpret_cast<const DirectX::XMFLOAT4*>(ptr)) };
+}
+
+DD_MATH_FORCEINLINE Vector Vector::LoadHalf4(const uint16_t* ptr) noexcept
+{
+    return Vector{ _mm_cvtph_ps(_mm_loadl_epi64(reinterpret_cast<const __m128i*>(ptr))) };
 }
 
 DD_MATH_FORCEINLINE void Vector::Store(float* ptr) const noexcept
@@ -661,7 +666,7 @@ namespace detail
         DirectX::XMStoreFloat4(&result, vec.Data());
         return Float4(result.x, result.y, result.z, result.w);
     }
-} // namespace detail
+}
 
 // ================================
 // SIMD Matrix Implementation (DirectXMath)
@@ -1118,7 +1123,7 @@ DD_MATH_FORCEINLINE Float4x4 FromMatrix(const Matrix& mat) noexcept
                     result.m[3][3]);
 }
 
-} // namespace velox::math
+}
 
 // Quaternion implementations live in their own file to keep this one navigable
 #include "math/QuaternionBackendDX.inl"

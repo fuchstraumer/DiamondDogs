@@ -71,18 +71,18 @@ namespace ocean
         if (!normal.has_value())
         {
             // the surface image exists already, so a failed load must destroy it
-            (void)resources.Wait(resources.DestroyResource(*surface), k_TimeoutNs);
+            (void)resources.DestroyResource(*surface);
             return std::unexpected(std::format("{}: {}", normalPath.string(), normal.error()));
         }
 
         return std::make_unique<FoamMaterial>(resources, *surface, *normal, *tint);
     }
 
-    FoamMaterial::FoamMaterial(ResourceContext& _resources, const GraphicsResource& _surface, const GraphicsResource& _normal, const std::array<float, 3>& _tint) noexcept :
-        resources{ &_resources },
-        surface{ _surface },
-        normal{ _normal },
-        tint{ _tint }
+    FoamMaterial::FoamMaterial(ResourceContext& resources, const GraphicsResource& surface, const GraphicsResource& normal, const std::array<float, 3>& tint) noexcept :
+        resources{ &resources },
+        surface{ surface },
+        normal{ normal },
+        tint{ tint }
     {}
 
     FoamMaterial::~FoamMaterial()
@@ -91,7 +91,8 @@ namespace ocean
         {
             if (*image)
             {
-                (void)resources->Wait(resources->DestroyResource(*image), k_TimeoutNs);
+                // no wait: the context frees it when the GPU is done with it, and that can need a Tick from this thread
+                (void)resources->DestroyResource(*image);
             }
         }
     }

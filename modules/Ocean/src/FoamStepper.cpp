@@ -1,4 +1,5 @@
 #include "FoamStepper.hpp"
+#include "math/MathDouble.hpp"
 #include <algorithm>
 #include <cmath>
 
@@ -6,7 +7,6 @@ namespace ocean
 {
     namespace
     {
-        constexpr int32_t k_ClipmapLevels = 2;
         constexpr double k_MinDecayTime = 1.0e-3;
         constexpr double k_SubsurfaceDecayTime = 20.0;
         constexpr double k_SubsurfaceProductionScale = 0.8;
@@ -70,26 +70,19 @@ namespace ocean
         }
 
         const double halfSize = static_cast<double>(settings.Resolution / 2);
-        const std::array<double, k_ClipmapLevels> texelSizes
+        // one lane per (level, axis), in the order of origins
+        const double frameX = static_cast<double>(window_center_xz.x) - drift[0];
+        const double frameZ = static_cast<double>(window_center_xz.y) - drift[1];
+        const math::DoubleVector framePositions{ frameX, frameZ, frameX, frameZ };
+        const math::DoubleVector texelSizes
         {
-            static_cast<double>(settings.TexelSizes.x),
-            static_cast<double>(settings.TexelSizes.y),
-        };
-        const std::array<double, 2> center
-        {
-            static_cast<double>(window_center_xz.x),
-            static_cast<double>(window_center_xz.y),
+            settings.TexelSizes.x,
+            settings.TexelSizes.x,
+            settings.TexelSizes.y,
+            settings.TexelSizes.y,
         };
 
-        for (int32_t level = 0; level < k_ClipmapLevels; ++level)
-        {
-            for (int32_t axis = 0; axis < 2; ++axis)
-            {
-                const double framePosition = center[axis] - drift[axis];
-                origins[(2 * level) + axis] =
-                    static_cast<int32_t>(std::floor((framePosition / texelSizes[level]) - halfSize));
-            }
-        }
+        ((framePositions / texelSizes) - math::DoubleVector{ halfSize }).Floor().StoreInt32(origins.data());
 
         const bool advanceStep = tick.FoamStep > 0.0;
         const bool runStep = advanceStep || !hasHistory;

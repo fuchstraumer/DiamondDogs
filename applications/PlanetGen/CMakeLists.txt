@@ -1,3 +1,6 @@
+# Shared GPU multigrid + BiCGStab solver library and Slang primitives.
+add_subdirectory(solver)
+
 # PlanetGen: spherical nested-HEALPix thin-viscous-sheet continuum L0 (PlanetContinuumSphere).
 # continuum/README.md explains the model laws, solver, and captures.
 set(PLANET_CONTINUUM_SHADER_DIR "${PROJECT_SOURCE_DIR}/assets/shaders/compute/PlanetContinuum")
@@ -6,6 +9,7 @@ lodestone_add_shader_cook(planet_continuum_shaders
     OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/continuum_cooked"
     HOST_TYPES "math/ShaderHostTypes.hpp"
     TARGETS spirv
+    INCLUDE_DIRS "${PLANET_SOLVER_SHADER_DIR}"
     OPTIONS --O3 --g3
     MODULES "${PLANET_CONTINUUM_SHADER_DIR}/ContinuumSphere.slang")
 set_target_properties(planet_continuum_shaders PROPERTIES FOLDER "Applications/PlanetGen")
@@ -24,6 +28,16 @@ add_executable(PlanetContinuumSphere
     "continuum/sphere/SphereMgSetup.cpp"
     "continuum/sphere/SphereSimPasses.cpp"
     "continuum/sphere/SphereTransportPasses.cpp"
+    "continuum/sphere/MantleSchedule.cpp"
+    "continuum/sphere/MantleSchedule.hpp"
+    "continuum/sphere/MantleSources.cpp"
+    "continuum/sphere/MantleSources.hpp"
+    "continuum/sphere/SphereContinents.cpp"
+    "continuum/sphere/SphereContinents.hpp"
+    "continuum/sphere/SphereNoise.cpp"
+    "continuum/sphere/SphereNoise.hpp"
+    "continuum/sphere/SphereSurface.cpp"
+    "continuum/sphere/SphereSurface.hpp"
     "continuum/sphere/SphereMesh.cpp"
     "continuum/sphere/SphereMesh.hpp"
     "continuum/sphere/SphereOptions.cpp"
@@ -41,7 +55,7 @@ add_dependencies(PlanetContinuumSphere planet_continuum_shaders)
 target_include_directories(PlanetContinuumSphere PRIVATE
     "${CMAKE_CURRENT_BINARY_DIR}/continuum_cooked"
     "${PROJECT_SOURCE_DIR}/tests/integration_tests/fixtures")
-target_link_libraries(PlanetContinuumSphere PRIVATE bootstrap_vulkan loom_vulkan frame_capture planet_geo planet_patch)
+target_link_libraries(PlanetContinuumSphere PRIVATE bootstrap_vulkan loom_vulkan frame_capture planet_descriptor planet_geo planet_patch planet_gpu_solver)
 target_compile_definitions(PlanetContinuumSphere PRIVATE
     "NOMINMAX"
     "PLANET_CONTINUUM_MANIFEST=\"$<TARGET_PROPERTY:planet_continuum_shaders,LODESTONE_MANIFEST>\"")
@@ -70,12 +84,18 @@ add_library(planet_erosion_host STATIC
     "erosion/ErosionInheritedLakes.hpp"
     "erosion/ErosionLakes.cpp"
     "erosion/ErosionLakes.hpp"
+    "erosion/ErosionPlanet.cpp"
+    "erosion/ErosionPlanet.hpp"
     "erosion/ErosionRebound.cpp"
     "erosion/ErosionRebound.hpp"
     "erosion/ErosionTimers.cpp"
-    "erosion/ErosionTimers.hpp")
+    "erosion/ErosionTimers.hpp"
+    "erosion/ErosionRocks.cpp"
+    "erosion/ErosionRocks.hpp"
+    "erosion/ErosionVolcanoes.cpp"
+    "erosion/ErosionVolcanoes.hpp")
 target_include_directories(planet_erosion_host PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/erosion")
-target_link_libraries(planet_erosion_host PUBLIC foundation planet_geo)
+target_link_libraries(planet_erosion_host PUBLIC foundation planet_descriptor planet_geo)
 target_compile_definitions(planet_erosion_host PRIVATE "NOMINMAX")
 set_target_properties(planet_erosion_host PROPERTIES FOLDER "Applications/PlanetGen" CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES)
 diamond_dogs_add_pch(planet_erosion_host LIBRARY)
@@ -109,7 +129,8 @@ add_executable(PlanetErosionPatch
 add_dependencies(PlanetErosionPatch planet_erosion_shaders)
 target_include_directories(PlanetErosionPatch PRIVATE
     "${CMAKE_CURRENT_BINARY_DIR}/erosion_cooked"
-    "${PROJECT_SOURCE_DIR}/tests/integration_tests/fixtures")
+    "${PROJECT_SOURCE_DIR}/tests/integration_tests/fixtures"
+    "${PROJECT_SOURCE_DIR}/third_party/json/include")
 target_link_libraries(PlanetErosionPatch PRIVATE planet_erosion_host bootstrap_vulkan loom_vulkan planet_geo)
 target_compile_definitions(PlanetErosionPatch PRIVATE
     "NOMINMAX"
@@ -117,12 +138,33 @@ target_compile_definitions(PlanetErosionPatch PRIVATE
 set_target_properties(PlanetErosionPatch PROPERTIES FOLDER "Applications/PlanetGen" CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES)
 diamond_dogs_add_pch(PlanetErosionPatch LIBRARY)
 
+# The description of one world: the JSON file, its units and limits, and the constants that follow from it.
+add_library(planet_descriptor STATIC
+    "descriptor/DescriptorFile.cpp"
+    "descriptor/DescriptorFile.hpp"
+    "descriptor/PlanetConstants.cpp"
+    "descriptor/PlanetConstants.hpp"
+    "descriptor/PlanetDescriptor.hpp"
+    "descriptor/PlanetDescriptor.reflect.hpp"
+    "descriptor/Units.hpp"
+    "descriptor/Units.reflect.hpp")
+target_include_directories(planet_descriptor PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/descriptor"
+    "${PROJECT_SOURCE_DIR}/foundation/include")
+target_include_directories(planet_descriptor PRIVATE "${PROJECT_SOURCE_DIR}/third_party/json/include")
+target_link_libraries(planet_descriptor PUBLIC foundation)
+target_compile_definitions(planet_descriptor PRIVATE "NOMINMAX")
+set_target_properties(planet_descriptor PROPERTIES FOLDER "Applications/PlanetGen" CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES)
+diamond_dogs_add_pch(planet_descriptor LIBRARY)
+
 # Pure-CPU L0 -> L1 patch extraction transforms and ContentCompiler kinds (no RHI, no Vulkan).
 add_library(planet_patch STATIC
     "patch/BasinRim.cpp"
     "patch/BasinRim.hpp"
     "patch/ContinuumArchive.cpp"
     "patch/ContinuumArchive.hpp"
+    "patch/FoldFields.cpp"
+    "patch/FoldFields.hpp"
     "patch/PatchIo.cpp"
     "patch/PatchIo.hpp"
     "patch/PatchKinds.cpp"
@@ -131,13 +173,17 @@ add_library(planet_patch STATIC
     "patch/PatchTransforms.hpp"
     "patch/PatchTypes.cpp"
     "patch/PatchTypes.hpp"
+    "patch/TerraneStrata.cpp"
+    "patch/TerraneStrata.hpp"
     "patch/TerraneWeld.cpp"
-    "patch/TerraneWeld.hpp")
+    "patch/TerraneWeld.hpp"
+    "patch/VolcanoSites.cpp"
+    "patch/VolcanoSites.hpp")
 target_include_directories(planet_patch PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/patch")
 target_include_directories(planet_patch PRIVATE
     "${PROJECT_SOURCE_DIR}/third_party/json/include")
-target_link_libraries(planet_patch PUBLIC foundation planet_geo content_compiler)
+target_link_libraries(planet_patch PUBLIC foundation planet_descriptor planet_geo content_compiler)
 target_compile_definitions(planet_patch PRIVATE "NOMINMAX")
 set_target_properties(planet_patch PROPERTIES FOLDER "Applications/PlanetGen" CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES)
 diamond_dogs_add_pch(planet_patch LIBRARY)
@@ -151,8 +197,10 @@ diamond_dogs_add_pch(PlanetPatchExtract LIBRARY)
 
 # Pure-CPU spherical climate library (no RHI, no Vulkan).
 add_library(planet_climate STATIC
+    "climate/AggregationHierarchy.cpp"
     "climate/AtmosphereWinds.cpp"
     "climate/AtmosphereWinds.hpp"
+    "climate/BiCgStab.hpp"
     "climate/BiomeCohesion.cpp"
     "climate/BiomeCohesion.hpp"
     "climate/ClimateIo.cpp"
@@ -167,6 +215,7 @@ add_library(planet_climate STATIC
     "climate/Insolation.hpp"
     "climate/MoistureLfpm.cpp"
     "climate/MoistureLfpm.hpp"
+    "climate/MultigridCycle.cpp"
     "climate/OceanCirculation.cpp"
     "climate/OceanCirculation.hpp"
     "climate/SeasonalEbm.cpp"
@@ -175,6 +224,8 @@ add_library(planet_climate STATIC
     "climate/SphereMeshFV.hpp"
     "climate/SphereSolver.cpp"
     "climate/SphereSolver.hpp"
+    "climate/StencilKernels.cpp"
+    "climate/StencilSystem.hpp"
     "climate/TileDownscale.cpp"
     "climate/TileDownscale.hpp")
 target_include_directories(planet_climate PUBLIC
@@ -187,9 +238,53 @@ endif()
 set_target_properties(planet_climate PROPERTIES FOLDER "Applications/PlanetGen" CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES)
 diamond_dogs_add_pch(planet_climate LIBRARY)
 
+# GPU linear solver library for spherical climate (PlanetClimate --backend=gpu).
+set(PLANET_CLIMATE_SHADER_DIR "${PROJECT_SOURCE_DIR}/assets/shaders/compute/PlanetClimate")
+
+lodestone_add_shader_cook(planet_climate_shaders
+    OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/climate_cooked"
+    HOST_TYPES "math/ShaderHostTypes.hpp"
+    TARGETS spirv
+    INCLUDE_DIRS "${PLANET_SOLVER_SHADER_DIR}"
+    OPTIONS --O3 --g3
+    MODULES "${PLANET_CLIMATE_SHADER_DIR}/ClimateSphere.slang")
+set_target_properties(planet_climate_shaders PROPERTIES FOLDER "Applications/PlanetGen")
+
+add_library(planet_climate_gpu STATIC
+    "climate_gpu/ClimateGpuBlock2Ops.cpp"
+    "climate_gpu/ClimateGpuContext.cpp"
+    "climate_gpu/ClimateGpuContext.hpp"
+    "climate_gpu/ClimateGpuEnergyWinds.cpp"
+    "climate_gpu/ClimateGpuEnergyWinds.hpp"
+    "climate_gpu/ClimateGpuGraph.cpp"
+    "climate_gpu/ClimateGpuGraph.hpp"
+    "climate_gpu/ClimateGpuMoisture.cpp"
+    "climate_gpu/ClimateGpuMoisture.hpp"
+    "climate_gpu/ClimateGpuOps.hpp"
+    "climate_gpu/ClimateGpuPacking.cpp"
+    "climate_gpu/ClimateGpuRunner.cpp"
+    "climate_gpu/ClimateGpuRunner.hpp"
+    "climate_gpu/ClimateGpuScalarOps.cpp"
+    "climate_gpu/ClimateGpuTypes.hpp"
+    "${PLANET_CLIMATE_SHADER_DIR}/ClimateSphere.slang"
+    "${PROJECT_SOURCE_DIR}/tests/integration_tests/fixtures/HeadlessBoot.cpp"
+    "${PROJECT_SOURCE_DIR}/tests/integration_tests/fixtures/HeadlessBoot.hpp")
+add_dependencies(planet_climate_gpu planet_climate_shaders)
+target_include_directories(planet_climate_gpu PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/climate_gpu")
+target_include_directories(planet_climate_gpu PRIVATE
+    "${CMAKE_CURRENT_BINARY_DIR}/climate_cooked"
+    "${PROJECT_SOURCE_DIR}/tests/integration_tests/fixtures")
+target_link_libraries(planet_climate_gpu PUBLIC planet_climate planet_gpu_solver bootstrap_vulkan loom_vulkan)
+target_compile_definitions(planet_climate_gpu PRIVATE
+    "NOMINMAX"
+    "PLANET_CLIMATE_MANIFEST=\"$<TARGET_PROPERTY:planet_climate_shaders,LODESTONE_MANIFEST>\"")
+set_target_properties(planet_climate_gpu PROPERTIES FOLDER "Applications/PlanetGen" CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES)
+diamond_dogs_add_pch(planet_climate_gpu LIBRARY)
+
 add_executable(PlanetClimate
     "climate/climate_main.cpp")
-target_link_libraries(PlanetClimate PRIVATE planet_climate)
+target_link_libraries(PlanetClimate PRIVATE planet_climate planet_climate_gpu)
 target_compile_definitions(PlanetClimate PRIVATE "NOMINMAX")
 set_target_properties(PlanetClimate PROPERTIES FOLDER "Applications/PlanetGen" CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES)
 diamond_dogs_add_pch(PlanetClimate LIBRARY)

@@ -34,16 +34,16 @@ namespace
 
 namespace cc
 {
-    const Recipe& RecipeTable::Get(RecipeId _id) const
+    const Recipe& RecipeTable::Get(RecipeId id) const
     {
-        assert(_id.Value >= 1 && _id.Value <= stored.size() && "the id was not made by this table");
+        assert(id.Value >= 1 && id.Value <= stored.size() && "the id was not made by this table");
 
-        return stored[_id.Value - 1].Value;
+        return stored[id.Value - 1].Value;
     }
 
-    std::optional<RecipeId> RecipeTable::Find(const foundation::content::RecipeKey& _key) const
+    std::optional<RecipeId> RecipeTable::Find(const foundation::content::RecipeKey& key) const
     {
-        const auto found = idsByKey.find(_key);
+        const auto found = idsByKey.find(key);
 
         if (found == idsByKey.end())
         {
@@ -58,37 +58,37 @@ namespace cc
         return stored.size();
     }
 
-    std::span<const std::byte> RecipeTable::CanonicalBytes(RecipeId _id) const
+    std::span<const std::byte> RecipeTable::CanonicalBytes(RecipeId id) const
     {
-        assert(_id.Value >= 1 && _id.Value <= stored.size() && "the id was not made by this table");
+        assert(id.Value >= 1 && id.Value <= stored.size() && "the id was not made by this table");
 
-        return stored[_id.Value - 1].Bytes;
+        return stored[id.Value - 1].Bytes;
     }
 
-    PreparedRecipe RecipeTable::Prepare(const KindRegistry& _registry, KindId _kind, Quality _level,
-                                        const ParamsBox& _params,
-                                        std::span<const foundation::content::RecipeInput> _inputs)
+    PreparedRecipe RecipeTable::Prepare(const KindRegistry& registry, KindId kind_id, Quality level,
+                                        const ParamsBox& params,
+                                        std::span<const foundation::content::RecipeInput> inputs)
     {
-        const KindOps& kind = _registry.Ops(_kind);
-        assert(_params.TypeIdentity() == kind.ParamsType && "the params do not belong to this kind");
+        const KindOps& kind = registry.Ops(kind_id);
+        assert(params.TypeIdentity() == kind.ParamsType && "the params do not belong to this kind");
 
-        std::vector<std::byte> bytes = WriteCanonicalBytes(kind, _level, _params, _inputs);
+        std::vector<std::byte> bytes = WriteCanonicalBytes(kind, level, params, inputs);
         const foundation::content::RecipeKey key = HashCanonicalBytes(bytes);
 
         return PreparedRecipe{ key, std::move(bytes) };
     }
 
-    std::expected<RecipeId, Diagnostic> RecipeTable::Intern(const KindRegistry& _registry, KindId _kind,
-                                                            Quality _level, const ParamsBox& _params,
-                                                            std::span<const RecipeInputRef> _inputs)
+    std::expected<RecipeId, Diagnostic> RecipeTable::Intern(const KindRegistry& registry, KindId kind,
+                                                            Quality level, const ParamsBox& params,
+                                                            std::span<const RecipeInputRef> inputs)
     {
         std::vector<foundation::content::RecipeInput> keyInputs;
-        keyInputs.reserve(_inputs.size());
+        keyInputs.reserve(inputs.size());
 
-        for (const RecipeInputRef& input : _inputs)
+        for (const RecipeInputRef& input : inputs)
         {
             const Recipe& source = Get(input.Source);
-            const std::span<const Output> sourceOutputs = _registry.Ops(source.Kind).Outputs;
+            const std::span<const Output> sourceOutputs = registry.Ops(source.Kind).Outputs;
             assert(input.Output >= 0 && input.Output < std::ssize(sourceOutputs) &&
                    "the output index is not an output of the source's kind");
 
@@ -96,7 +96,7 @@ namespace cc
             keyInputs.push_back(foundation::content::RecipeInput{ input.Slot, source.Key, sourceOutput.Name });
         }
 
-        PreparedRecipe prepared = Prepare(_registry, _kind, _level, _params, keyInputs);
+        PreparedRecipe prepared = Prepare(registry, kind, level, params, keyInputs);
 
         const std::expected<std::optional<RecipeId>, Diagnostic> existing = Lookup(prepared.Key, prepared.Bytes);
 
@@ -113,19 +113,19 @@ namespace cc
         Recipe recipe
         {
             .Key = prepared.Key,
-            .Kind = _kind,
-            .Level = _level,
-            .Params = _params,
-            .Inputs = std::vector<RecipeInputRef>(_inputs.begin(), _inputs.end()),
+            .Kind = kind,
+            .Level = level,
+            .Params = params,
+            .Inputs = std::vector<RecipeInputRef>(inputs.begin(), inputs.end()),
         };
 
         return append(std::move(recipe), std::move(prepared.Bytes));
     }
 
-    std::expected<RecipeId, Diagnostic> RecipeTable::InternComputed(Recipe _recipe,
-                                                                    std::vector<std::byte> _bytes)
+    std::expected<RecipeId, Diagnostic> RecipeTable::InternComputed(Recipe recipe,
+                                                                    std::vector<std::byte> bytes)
     {
-        const std::expected<std::optional<RecipeId>, Diagnostic> existing = Lookup(_recipe.Key, _bytes);
+        const std::expected<std::optional<RecipeId>, Diagnostic> existing = Lookup(recipe.Key, bytes);
 
         if (!existing.has_value())
         {
@@ -137,13 +137,13 @@ namespace cc
             return **existing;
         }
 
-        return append(std::move(_recipe), std::move(_bytes));
+        return append(std::move(recipe), std::move(bytes));
     }
 
     std::expected<std::optional<RecipeId>, Diagnostic>
-    RecipeTable::Lookup(const foundation::content::RecipeKey& _key, std::span<const std::byte> _bytes) const
+    RecipeTable::Lookup(const foundation::content::RecipeKey& key, std::span<const std::byte> bytes) const
     {
-        const std::optional<RecipeId> found = Find(_key);
+        const std::optional<RecipeId> found = Find(key);
 
         if (!found.has_value())
         {
@@ -152,12 +152,12 @@ namespace cc
 
         const std::span<const std::byte> storedBytes = CanonicalBytes(*found);
 
-        if (std::ranges::equal(storedBytes, _bytes))
+        if (std::ranges::equal(storedBytes, bytes))
         {
             return found;
         }
 
-        const std::string keyText = foundation::content::ToHex(_key);
+        const std::string keyText = foundation::content::ToHex(key);
         const std::string message = std::format("recipe key {} is stored with other canonical bytes", keyText);
 
         return std::unexpected(Diagnostic
@@ -168,12 +168,12 @@ namespace cc
         });
     }
 
-    RecipeId RecipeTable::append(Recipe _recipe, std::vector<std::byte> _bytes)
+    RecipeId RecipeTable::append(Recipe recipe, std::vector<std::byte> bytes)
     {
         const RecipeId id{ static_cast<uint32_t>(stored.size()) + 1 };
-        const foundation::content::RecipeKey key = _recipe.Key;
+        const foundation::content::RecipeKey key = recipe.Key;
 
-        stored.push_back(StoredRecipe{ std::move(_recipe), std::move(_bytes) });
+        stored.push_back(StoredRecipe{ std::move(recipe), std::move(bytes) });
         idsByKey.emplace(key, id);
 
         return id;

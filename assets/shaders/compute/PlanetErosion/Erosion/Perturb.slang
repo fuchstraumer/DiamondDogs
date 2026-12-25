@@ -169,13 +169,40 @@ void ErosionPerturbAccumCS(uint3 tid : SV_DispatchThreadID, uniform float weight
     }
 }
 
+// The planet has cells of 25 km, so its ground has no relief below this wave.
+static const float k_StartReliefWaveM = 20000.0f;
+// A river can follow a wave of this many cells.
+static const float k_StartReliefCells = 4.0f;
+// The rms of StrataNoise.
+static const float k_StrataNoiseRms = 0.305f;
+static const uint k_StartReliefSeed = 0x57A47u;
+
+// Relief that depends on the place in the world, so a patch and its parent agree on the waves that both can hold. The longest
+// wave has an rms of 1, and each shorter one is as steep as it.
+internal float StartRelief(float2 place_m, float dx_m)
+{
+    float sum = 0.0f;
+    uint octave = 0u;
+
+    for (float waveM = k_StartReliefWaveM; waveM >= k_StartReliefCells * dx_m; waveM *= 0.5f)
+    {
+        sum += (waveM / k_StartReliefWaveM) * StrataNoise(place_m / waveM, k_StartReliefSeed + octave);
+        ++octave;
+    }
+
+    return sum / k_StrataNoiseRms;
+}
+
 [shader("compute")]
 [numthreads(16, 8, 1)]
 void ErosionPerturbApplyCS(uint3 tid : SV_DispatchThreadID,
                            uniform float perturbM,
                            uniform float minLand,
                            uniform float invTwoDx,
-                           uniform uint applySlopeScale)
+                           uniform uint applySlopeScale,
+                           uniform float2 originM,
+                           uniform float dxM,
+                           uniform float startReliefM)
 {
     if (tid.x >= Uniforms.Width || tid.y >= Uniforms.Height)
     {
@@ -203,7 +230,14 @@ void ErosionPerturbApplyCS(uint3 tid : SV_DispatchThreadID,
         }
 
         const float maxAbs = max(asfloat(PerturbMaxBitsIn[0]), 1.0e-12f);
-        const float delta = (PerturbAccumIn[idx] / maxAbs) * perturbM * relief;
+        float delta = (PerturbAccumIn[idx] / maxAbs) * perturbM * relief;
+
+        if (startReliefM > 0.0f)
+        {
+            const float2 placeM = originM + ((float2(tid.xy) + 0.5f) * dxM);
+            delta += startReliefM * StartRelief(placeM, dxM);
+        }
+
         BedrockDstRW[idx] = max(minLand, baseH + delta);
     }
     else

@@ -23,6 +23,14 @@ namespace planet::climate
                                                            const ClimateMask& mask,
                                                            std::span<const float> temp_monthly_c,
                                                            const GenotypeParams& params);
+
+/** Returns the part of the annual surface wind that blows along the pressure contours. The part that blows down
+ * the pressure gradient returns aloft, so it moves no net air, and the diffusivity already includes its heat
+ * transport. */
+[[nodiscard]] HeatWind ComputeHeatWind(const SphereMeshFV& mesh,
+                                       std::span<const uint8_t> connected_ocean,
+                                       const WindState& winds,
+                                       double rotation_rate_rad_s);
 }
 
 #endif // !DIAMOND_DOGS_PLANET_GEN_ATMOSPHERE_WINDS_HPP

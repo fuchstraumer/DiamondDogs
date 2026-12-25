@@ -62,20 +62,20 @@ namespace foundation::net
         return session;
     }
 
-    NetworkSession::NetworkSession(NetworkSession&& _other) noexcept :
-        active{ std::exchange(_other.active, false) }
+    NetworkSession::NetworkSession(NetworkSession&& other) noexcept :
+        active{ std::exchange(other.active, false) }
     {}
 
-    NetworkSession& NetworkSession::operator=(NetworkSession&& _other) noexcept
+    NetworkSession& NetworkSession::operator=(NetworkSession&& other) noexcept
     {
-        if (this != &_other)
+        if (this != &other)
         {
             if (active)
             {
                 WSACleanup();
             }
 
-            active = std::exchange(_other.active, false);
+            active = std::exchange(other.active, false);
         }
 
         return *this;
@@ -89,20 +89,20 @@ namespace foundation::net
         }
     }
 
-    TcpSocket::TcpSocket(uintptr_t _handle) noexcept :
-        handle{ _handle }
+    TcpSocket::TcpSocket(uintptr_t handle) noexcept :
+        handle{ handle }
     {}
 
-    TcpSocket::TcpSocket(TcpSocket&& _other) noexcept :
-        handle{ std::exchange(_other.handle, k_ClosedSocket) }
+    TcpSocket::TcpSocket(TcpSocket&& other) noexcept :
+        handle{ std::exchange(other.handle, k_ClosedSocket) }
     {}
 
-    TcpSocket& TcpSocket::operator=(TcpSocket&& _other) noexcept
+    TcpSocket& TcpSocket::operator=(TcpSocket&& other) noexcept
     {
-        if (this != &_other)
+        if (this != &other)
         {
             Close();
-            handle = std::exchange(_other.handle, k_ClosedSocket);
+            handle = std::exchange(other.handle, k_ClosedSocket);
         }
 
         return *this;

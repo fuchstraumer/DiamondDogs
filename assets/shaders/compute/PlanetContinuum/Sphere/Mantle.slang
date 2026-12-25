@@ -20,7 +20,7 @@ __include Sphere.Common;
 // continuum/README.md ("Mantle sources") has the law.
 
 static const uint k_MantleSourceStride = 6u;
-// Minimum dynamic-topography 1/e radii on the unit sphere (Arnould & Coltice 2020):
+// Minimum dynamic-topography 1/e radii on the unit sphere of Earth (Arnould & Coltice 2020):
 // 1000 km for point hotspots/LIPs, 1800 km for degree-1/2 mantle upwellings and downwellings.
 static const float k_DynamicTopoHotspotMinEps = 0.01228f;
 static const float k_DynamicTopoFlowMinEps = 0.03978f;
@@ -138,7 +138,8 @@ void MantleDriveCS(uint3 tid : SV_DispatchThreadID, uniform float timeMy, unifor
         const float4 shape = MantleSourcesIn[base + 2u];
         const float mapSign = MantleSourcesIn[base + 3u].w;
         const float swellKm = MantleSourcesIn[base + 5u].y;
-        const float minSwellEps = (shape.y != 0.0f) ? k_DynamicTopoFlowMinEps : k_DynamicTopoHotspotMinEps;
+        const float minSwellEps = ((shape.y != 0.0f) ? k_DynamicTopoFlowMinEps : k_DynamicTopoHotspotMinEps)
+            * Uniforms.DynamicTopoEpsScale;
         const float invSwellEps = 1.0f / max(shape.x, minSwellEps);
         const uint sampleCount = uint(first.w);
 
@@ -266,9 +267,10 @@ void MantleDepositCS(uint3 tid : SV_DispatchThreadID, uniform float timeMidMy, u
         const float bigSize = thinCrust ? eruptionBig : max(1.0f + (eruptionBig - 1.0f) * Uniforms.EruptionLandScale, 1.0f);
         const float eruption = (eruptionRoll < bigShare) ? bigSize : 1.0f;
         // Magma-head height limit: taper volcanic stacking above 4-6 km freeboard so piles spread rather than spire to 15+ km.
+        // The height at which a pile spreads under its own weight goes as 1 / gravity.
         const float freeboardKm = UnifiedElevationKm(tPrev, OceanElevIn[idx], OceanStateIn[idx].y, FlexureOffsetIn[idx], DynamicTopoIn[idx] - SeaStateIn[0].y)
             - SeaStateIn[0].x;
-        const float magmaHead = 1.0f - smoothstep(4.0f, 6.0f, freeboardKm);
+        const float magmaHead = 1.0f - smoothstep(4.0f, 6.0f, freeboardKm * Uniforms.GravityInEarths);
         const float added = envelope * lfo * Uniforms.HotspotScale * dtMy * deposit.x * footprint * crustGate * eruption * magmaHead;
 
         if (added > 0.0f)

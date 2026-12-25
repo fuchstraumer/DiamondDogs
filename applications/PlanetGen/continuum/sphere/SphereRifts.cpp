@@ -1,7 +1,7 @@
 #include "SphereRifts.hpp"
 #include "SphereConstants.hpp"
 #include "SphereMesh.hpp"
-#include "SphereScene.hpp"
+#include "MantleSources.hpp"
 #include "SphereTypes.hpp"
 #include "geo/Healpix.hpp"
 #include "math/MathDouble.hpp"
@@ -17,6 +17,8 @@
 
 namespace continuum::sphere
 {
+    using math::Double3;
+
     namespace
     {
         constexpr uint32_t k_HeatCoarseOrder = 4u;
@@ -52,31 +54,28 @@ namespace continuum::sphere
 
         struct WalkResult
         {
-            std::vector<Vec3d> Points;
+            std::vector<Double3> Points;
             bool ReachedOcean;
         };
 
-        Vec3d ToVec(const math::Double3& d) noexcept
-        {
-            return Vec3d{ d.x, d.y, d.z };
-        }
+        void BuildInsulationWeights(HeatRiftState& state, double planet_radius_km);
 
         double Smoothstep(double edge0, double edge1, double x) noexcept
         {
             const double t = std::clamp((x - edge0) / (edge1 - edge0), 0.0, 1.0);
-            return t * t * (3.0 - 2.0 * t);
+            return t * t * (3.0 - (2.0 * t));
         }
 
-        double SampleHeatAt(const HeatRiftState& state, Vec3d dir) noexcept
+        double SampleHeatAt(const HeatRiftState& state, Double3 dir) noexcept
         {
-            const uint64_t idx = geo::HealpixNestedIndex(math::Double3{ dir.X, dir.Y, dir.Z }, state.CoarseOrder);
+            const uint64_t idx = geo::HealpixNestedIndex(dir, state.CoarseOrder);
             return state.Heat[static_cast<size_t>(idx)];
         }
 
         WalkSample SampleAt(const SphereMeshData& mesh, std::span<const float> thickness_km,
-                            std::span<const float> trait_mass, Vec3d dir) noexcept
+                            std::span<const float> trait_mass, Double3 dir) noexcept
         {
-            const uint64_t idx = geo::HealpixNestedIndex(math::Double3{ dir.X, dir.Y, dir.Z }, mesh.Order);
+            const uint64_t idx = geo::HealpixNestedIndex(dir, mesh.Order);
             const double t = static_cast<double>(thickness_km[static_cast<size_t>(idx)]);
 
             if (t <= k_ContinentThickKm)
@@ -89,40 +88,40 @@ namespace continuum::sphere
         }
 
         // Move along the great circle with unit tangent heading; the heading is carried along (parallel transport).
-        void StepAlong(Vec3d& dir, Vec3d& heading, double km) noexcept
+        void StepAlong(Double3& dir, Double3& heading, double km, double planet_radius_km) noexcept
         {
-            const double a = km / k_PlanetRadiusKm;
-            const Vec3d nextDir = Norm3(Add3(Scale3(dir, std::cos(a)), Scale3(heading, std::sin(a))));
-            const Vec3d nextHeading = Norm3(Add3(Scale3(dir, -std::sin(a)), Scale3(heading, std::cos(a))));
+            const double a = km / planet_radius_km;
+            const Double3 nextDir = NormalizedOrPole(dir * std::cos(a) + heading * std::sin(a));
+            const Double3 nextHeading = NormalizedOrPole(dir * -std::sin(a) + heading * std::cos(a));
             dir = nextDir;
             heading = nextHeading;
         }
 
-        Vec3d Turn(Vec3d heading, Vec3d dir, double angle_rad) noexcept
+        Double3 Turn(Double3 heading, Double3 dir, double angle_rad) noexcept
         {
-            return Norm3(Add3(Scale3(heading, std::cos(angle_rad)), Scale3(Cross3(dir, heading), std::sin(angle_rad))));
+            return NormalizedOrPole(heading * std::cos(angle_rad) + dir.Cross(heading) * std::sin(angle_rad));
         }
 
-        Vec3d RefineNucleationCenter(const SphereMeshData& mesh,
+        Double3 RefineNucleationCenter(const SphereMeshData& mesh,
                                      std::span<const float> thickness_km,
                                      std::span<const float> trait_mass,
-                                     Vec3d coarse_center) noexcept
+                                     Double3 coarse_center) noexcept
         {
             const WalkSample centerSample = SampleAt(mesh, thickness_km, trait_mass, coarse_center);
-            Vec3d bestDir = coarse_center;
+            Double3 bestDir = coarse_center;
             double bestStiff = centerSample.Stiffness;
 
-            const Vec3d reference = (std::abs(coarse_center.Z) < 0.9) ? Vec3d{ 0.0, 0.0, 1.0 } : Vec3d{ 1.0, 0.0, 0.0 };
-            const Vec3d east = Norm3(Cross3(reference, coarse_center));
+            const Double3 reference = (std::abs(coarse_center.z) < 0.9) ? Double3{ 0.0, 0.0, 1.0 } : Double3{ 1.0, 0.0, 0.0 };
+            const Double3 east = NormalizedOrPole(reference.Cross(coarse_center));
             const std::array<double, 2> radii{ k_NucleationSearchKmA, k_NucleationSearchKmB };
 
             for (const double radiusKm : radii)
             {
                 for (int32_t k = 0; k < 12; ++k)
                 {
-                    Vec3d p = coarse_center;
-                    Vec3d h = Turn(east, coarse_center, 2.0 * std::numbers::pi * static_cast<double>(k) / 12.0);
-                    StepAlong(p, h, radiusKm);
+                    Double3 p = coarse_center;
+                    Double3 h = Turn(east, coarse_center, 2.0 * std::numbers::pi * static_cast<double>(k) / 12.0);
+                    StepAlong(p, h, radiusKm, mesh.RadiusKm);
                     const WalkSample sample = SampleAt(mesh, thickness_km, trait_mass, p);
 
                     if (!sample.Ocean && sample.Stiffness < bestStiff)
@@ -137,16 +136,16 @@ namespace continuum::sphere
         }
 
         double LookAhead(const SphereMeshData& mesh, std::span<const float> thickness_km, std::span<const float> trait_mass,
-                         Vec3d dir, Vec3d heading) noexcept
+                         Double3 dir, Double3 heading) noexcept
         {
             double sum = 0.0;
             int32_t count = 0;
 
             for (double d = k_WalkSampleKm; d <= k_WalkLookKm; d += k_WalkSampleKm)
             {
-                Vec3d p = dir;
-                Vec3d h = heading;
-                StepAlong(p, h, d);
+                Double3 p = dir;
+                Double3 h = heading;
+                StepAlong(p, h, d, mesh.RadiusKm);
                 sum += SampleAt(mesh, thickness_km, trait_mass, p).Stiffness;
                 ++count;
             }
@@ -160,8 +159,8 @@ namespace continuum::sphere
                                 std::span<const float> trait_mass,
                                 const HeatRiftState& state,
                                 const HeatRiftSpec& spec,
-                                Vec3d start,
-                                Vec3d heading,
+                                Double3 start,
+                                Double3 heading,
                                 double& stiffness_sum,
                                 int32_t& stiffness_count)
         {
@@ -170,8 +169,8 @@ namespace continuum::sphere
                 .Points = {},
                 .ReachedOcean = false,
             };
-            Vec3d dir = start;
-            Vec3d h = heading;
+            Double3 dir = start;
+            Double3 h = heading;
             constexpr std::array<double, 5> k_TurnsDeg{ 0.0, -15.0, 15.0, -30.0, 30.0 };
             const double maxWalkKm = spec.Legacy ? k_WalkMaxKm : k_WalkSafetyMaxKm;
             const double heatFloor = k_RiftHeatFloorFrac * spec.Threshold;
@@ -180,11 +179,11 @@ namespace continuum::sphere
             for (double walked = 0.0; walked < maxWalkKm; walked += k_WalkStepKm)
             {
                 double bestCost = 1e30;
-                Vec3d bestHeading = h;
+                Double3 bestHeading = h;
 
                 for (const double turnDeg : k_TurnsDeg)
                 {
-                    const Vec3d candidate = Turn(h, dir, turnDeg * std::numbers::pi / 180.0);
+                    const Double3 candidate = Turn(h, dir, turnDeg * std::numbers::pi / 180.0);
                     const double cost = LookAhead(mesh, thickness_km, trait_mass, dir, candidate)
                         + k_TurnPenaltyPer30Deg * std::abs(turnDeg) / 30.0;
 
@@ -196,7 +195,7 @@ namespace continuum::sphere
                 }
 
                 h = bestHeading;
-                StepAlong(dir, h, k_WalkStepKm);
+                StepAlong(dir, h, k_WalkStepKm, mesh.RadiusKm);
                 const WalkSample here = SampleAt(mesh, thickness_km, trait_mass, dir);
 
                 if (here.Ocean)
@@ -236,16 +235,21 @@ namespace continuum::sphere
             return result;
         }
 
-        double SegmentSwellKernelAt(Vec3d start, Vec3d end, double radius_km, Vec3d query) noexcept
+        double SegmentSwellKernelAt(Double3 start,
+                                    Double3 end,
+                                    double radius_km,
+                                    Double3 query,
+                                    double planet_radius_km) noexcept
         {
-            const double eps = 1.0 - std::cos(radius_km / k_PlanetRadiusKm);
-            const double invSwellEps = 1.0 / std::max(eps, k_DynamicTopoFlowMinEps);
-            const double arcAngle = std::acos(std::clamp(Dot3(start, end), -1.0, 1.0));
-            const double stepMax = k_MantleArcSpacingPerRadius * (radius_km / k_PlanetRadiusKm);
+            const double eps = 1.0 - std::cos(radius_km / planet_radius_km);
+            const double minSwellEps = k_DynamicTopoFlowMinEps * DynamicTopoEpsScale(planet_radius_km);
+            const double invSwellEps = 1.0 / std::max(eps, minSwellEps);
+            const double arcAngle = std::acos(std::clamp(start.Dot(end), -1.0, 1.0));
+            const double stepMax = k_MantleArcSpacingPerRadius * (radius_km / planet_radius_km);
             const int32_t sampleCount = (arcAngle > 1e-9)
                 ? (std::max(1, static_cast<int32_t>(std::ceil(arcAngle / stepMax))) + 1)
                 : 1;
-            const Vec3d axis = (sampleCount > 1) ? Norm3(Cross3(start, end)) : Vec3d{ 0.0, 0.0, 1.0 };
+            const Double3 axis = (sampleCount > 1) ? NormalizedOrPole(start.Cross(end)) : Double3{ 0.0, 0.0, 1.0 };
             const double stepRad = (sampleCount > 1) ? (arcAngle / static_cast<double>(sampleCount - 1)) : 0.0;
 
             double swellNearest = 0.0;
@@ -253,12 +257,39 @@ namespace continuum::sphere
             for (int32_t k = 0; k < sampleCount; ++k)
             {
                 const double angle = stepRad * static_cast<double>(k);
-                const Vec3d p = Add3(Scale3(start, std::cos(angle)), Scale3(Cross3(axis, start), std::sin(angle)));
-                const double oneMinusCos = std::max(1.0 - Dot3(query, p), 0.0);
+                const Double3 p = start * std::cos(angle) + axis.Cross(start) * std::sin(angle);
+                const double oneMinusCos = std::max(1.0 - query.Dot(p), 0.0);
                 swellNearest = std::max(swellNearest, std::exp(-oneMinusCos * invSwellEps));
             }
 
             return swellNearest;
+        }
+
+        // The Gaussian weight of each coarse cell around each other one. The directions never change.
+        void BuildInsulationWeights(HeatRiftState& state, double planet_radius_km)
+        {
+            const size_t count = state.CoarseDirs.size();
+            const double invTwoSigmaSq = 1.0 / (2.0 * k_InsulationSigmaKm * k_InsulationSigmaKm);
+            state.InsulationWeights.resize(count * count);
+            state.WeightSums.assign(count, 0.0);
+
+            // w(c, o) and w(o, c) have the same bits, so compute each pair once. Sums still add in ascending o.
+            for (size_t c = 0u; c < count; ++c)
+            {
+                for (size_t o = c; o < count; ++o)
+                {
+                    const double d = GeodesicKm(state.CoarseDirs[c], state.CoarseDirs[o], planet_radius_km);
+                    const double w = std::exp(-d * d * invTwoSigmaSq);
+                    state.InsulationWeights[((c & ~size_t{ 3u }) * count) + (o * 4u) + (c & 3u)] = w;
+                    state.InsulationWeights[((o & ~size_t{ 3u }) * count) + (c * 4u) + (o & 3u)] = w;
+                    state.WeightSums[c] += w;
+
+                    if (o != c)
+                    {
+                        state.WeightSums[o] += w;
+                    }
+                }
+            }
         }
     }
 
@@ -272,13 +303,15 @@ namespace continuum::sphere
             .LastTimeMy = start_my,
             .LastRiftMy = -1e9,
             .Events = {},
+            .InsulationWeights = {},
+            .WeightSums = {},
         };
         const uint64_t count = geo::HealpixPixelCount(k_HeatCoarseOrder);
         state.CoarseDirs.reserve(static_cast<size_t>(count));
 
         for (uint64_t c = 0u; c < count; ++c)
         {
-            state.CoarseDirs.push_back(ToVec(geo::HealpixPixelCenter(c, k_HeatCoarseOrder)));
+            state.CoarseDirs.push_back(geo::HealpixPixelCenter(c, k_HeatCoarseOrder));
         }
 
         state.Heat.assign(static_cast<size_t>(count), 0.0);
@@ -311,26 +344,35 @@ namespace continuum::sphere
         }
 
         // Insulation: the Gaussian-weighted continental fraction around each coarse cell
-        const double invTwoSigmaSq = 1.0 / (2.0 * k_InsulationSigmaKm * k_InsulationSigmaKm);
+        if (state.WeightSums.empty())
+        {
+            BuildInsulationWeights(state, mesh.RadiusKm);
+        }
+
         const double dt = std::max(time_my - state.LastTimeMy, 0.0);
         const double relax = 1.0 - std::exp(-dt / spec.TauMy);
         state.LastTimeMy = time_my;
 
-        for (size_t c = 0u; c < coarseCount; ++c)
+        // One cell per lane, each with its whole sum. The coarse cell count is a multiple of 4: no tail.
+        for (size_t c = 0u; c < coarseCount; c += 4u)
         {
-            double weightSum = 0.0;
-            double landSum = 0.0;
+            const double* weights = state.InsulationWeights.data() + c * coarseCount;
+            math::DoubleVector landSum = math::DoubleVector::Zero();
 
             for (size_t o = 0u; o < coarseCount; ++o)
             {
-                const double d = GeodesicKm(state.CoarseDirs[c], state.CoarseDirs[o]);
-                const double w = std::exp(-d * d * invTwoSigmaSq);
-                weightSum += w;
-                landSum += w * landFrac[o];
+                landSum = math::DoubleVector::Load(weights + o * 4u)
+                    .MultiplyAdd(math::DoubleVector::Replicate(landFrac[o]), landSum);
             }
 
-            const double insulation = landSum / weightSum;
-            state.Heat[c] += relax * (insulation - state.Heat[c]);
+            math::Double4 sums;
+            landSum.Store(sums);
+
+            for (size_t lane = 0u; lane < 4u; ++lane)
+            {
+                const double insulation = sums[lane] / state.WeightSums[c + lane];
+                state.Heat[c + lane] += relax * (insulation - state.Heat[c + lane]);
+            }
         }
 
         size_t hottest = 0u;
@@ -351,28 +393,28 @@ namespace continuum::sphere
         }
 
         // The hot spot must sit on continent for a rift to start there
-        const Vec3d coarseCenter = state.CoarseDirs[hottest];
+        const Double3 coarseCenter = state.CoarseDirs[hottest];
 
         if (SampleAt(mesh, thickness_km, trait_mass, coarseCenter).Ocean)
         {
             return 0;
         }
 
-        const Vec3d center = spec.Legacy
+        const Double3 center = spec.Legacy
             ? coarseCenter
             : RefineNucleationCenter(mesh, thickness_km, trait_mass, coarseCenter);
 
         // First heading: the weakest straight line through the centre (both ways), over 18 headings in 180 degrees
-        const Vec3d reference = (std::abs(center.Z) < 0.9) ? Vec3d{ 0.0, 0.0, 1.0 } : Vec3d{ 1.0, 0.0, 0.0 };
-        const Vec3d east = Norm3(Cross3(reference, center));
+        const Double3 reference = (std::abs(center.z) < 0.9) ? Double3{ 0.0, 0.0, 1.0 } : Double3{ 1.0, 0.0, 0.0 };
+        const Double3 east = NormalizedOrPole(reference.Cross(center));
         double bestScore = 1e30;
-        Vec3d bestHeading = east;
+        Double3 bestHeading = east;
 
         for (int32_t k = 0; k < 18; ++k)
         {
-            const Vec3d h = Turn(east, center, std::numbers::pi * static_cast<double>(k) / 18.0);
+            const Double3 h = Turn(east, center, std::numbers::pi * static_cast<double>(k) / 18.0);
             const double score = LookAhead(mesh, thickness_km, trait_mass, center, h)
-                + LookAhead(mesh, thickness_km, trait_mass, center, Scale3(h, -1.0));
+                + LookAhead(mesh, thickness_km, trait_mass, center, h * -1.0);
 
             if (score < bestScore)
             {
@@ -385,11 +427,11 @@ namespace continuum::sphere
         int32_t stiffnessCount = 0;
         WalkResult walkA = WalkWeakLine(mesh, thickness_km, trait_mass, state, spec, center, bestHeading,
                                         stiffnessSum, stiffnessCount);
-        const WalkResult walkB = WalkWeakLine(mesh, thickness_km, trait_mass, state, spec, center, Scale3(bestHeading, -1.0),
+        const WalkResult walkB = WalkWeakLine(mesh, thickness_km, trait_mass, state, spec, center, bestHeading * -1.0,
                                               stiffnessSum, stiffnessCount);
         std::reverse(walkA.Points.begin(), walkA.Points.end());
         const size_t centerIndex = walkA.Points.size();
-        std::vector<Vec3d> line = std::move(walkA.Points);
+        std::vector<Double3> line = std::move(walkA.Points);
         line.push_back(center);
         line.insert(line.end(), walkB.Points.begin(), walkB.Points.end());
 
@@ -397,15 +439,18 @@ namespace continuum::sphere
 
         for (size_t i = 1u; i < line.size(); ++i)
         {
-            cumDistKm[i] = cumDistKm[i - 1u] + GeodesicKm(line[i - 1u], line[i]);
+            cumDistKm[i] = cumDistKm[i - 1u] + GeodesicKm(line[i - 1u], line[i], mesh.RadiusKm);
         }
 
         const double lengthKm = cumDistKm.back();
 
         // Each segment is packed to its own peak, so scale it down: the whole chain then peaks at SpeedKmPerMy
         const double segmentKm = k_WalkStepKm * static_cast<double>(k_PointsPerSegment);
-        const double chainScale = MantleLinePeakKernel(spec.RadiusKm, std::min(segmentKm, lengthKm))
-            / MantleLinePeakKernel(spec.RadiusKm, std::max(lengthKm, segmentKm));
+        const double segmentPeak =
+            MantleLinePeakKernel(spec.RadiusKm, std::min(segmentKm, lengthKm), mesh.RadiusKm);
+        const double chainPeak =
+            MantleLinePeakKernel(spec.RadiusKm, std::max(lengthKm, segmentKm), mesh.RadiusKm);
+        const double chainScale = segmentPeak / chainPeak;
 
         struct SegmentInfo
         {
@@ -487,7 +532,8 @@ namespace continuum::sphere
                 const double u = std::clamp(relDist, 0.0, 1.0);
                 seg.SwellWeight = 0.5 * (1.0 + std::cos(std::numbers::pi * u));
 
-                const double kCenter = SegmentSwellKernelAt(line[seg.StartIdx], line[seg.EndIdx], spec.RadiusKm, center);
+                const double kCenter = SegmentSwellKernelAt(line[seg.StartIdx], line[seg.EndIdx], spec.RadiusKm, center,
+                                                            mesh.RadiusKm);
                 centerSwellKernelSum += seg.SwellWeight * kCenter;
             }
 
@@ -512,7 +558,7 @@ namespace continuum::sphere
                 .DepositTrait = 0.0,
                 .LipFactor = 0.0,
                 .SwellKm = seg.SwellWeight * swellScale,
-                .DriftAxis = Vec3d{ 0.0, 0.0, 1.0 },
+                .DriftAxis = Double3{ 0.0, 0.0, 1.0 },
                 .DriftRadPerMy = 0.0,
                 .PulsePeriodMy = 0.0,
                 .PulsePhaseMy = 0.0,
@@ -526,26 +572,26 @@ namespace continuum::sphere
 
         // A flood basalt erupts over the hot spot as the rift starts (Parana-Etendeka, CAMP)
         const double lipAreaKm2 = std::numbers::pi * std::sqrt(std::numbers::pi)
-            * k_CycleLipV2BreakupRadiusKm * k_CycleLipV2BreakupRadiusKm;
+            * k_RiftLipRadiusKm * k_RiftLipRadiusKm;
         out_sources.push_back(MantleSourceSpec
         {
             .Start = center,
             .End = center,
-            .RadiusKm = k_CycleLipV2BreakupRadiusKm,
+            .RadiusKm = k_RiftLipRadiusKm,
             .UpwellingKmPerMy = 0.0,
             .SwirlKmPerMy = 0.0,
-            .DepositKm3PerYr = (k_CycleLipV2BreakupThickKm / k_CycleLipV2DurationMy) * lipAreaKm2 / k_YearsPerMy,
-            .DepositTrait = k_CycleLipV2Trait,
+            .DepositKm3PerYr = (k_RiftLipThickKm / k_LipTrapDurationMy) * lipAreaKm2 / k_YearsPerMy,
+            .DepositTrait = k_LipTrapTrait,
             .LipFactor = 1.0,
             .SwellKm = 1.30,
-            .DriftAxis = Vec3d{ 0.0, 0.0, 1.0 },
+            .DriftAxis = Double3{ 0.0, 0.0, 1.0 },
             .DriftRadPerMy = 0.0,
             .PulsePeriodMy = 0.0,
             .PulsePhaseMy = 0.0,
             .StartMy = time_my + k_LipDelayMy,
-            .RampInMy = k_CycleLipV2RampMy,
-            .EndMy = time_my + k_LipDelayMy + k_CycleLipV2DurationMy + k_CycleLipV2RampMy,
-            .RampOutMy = k_CycleLipV2RampMy,
+            .RampInMy = k_LipTrapRampMy,
+            .EndMy = time_my + k_LipDelayMy + k_LipTrapDurationMy + k_LipTrapRampMy,
+            .RampOutMy = k_LipTrapRampMy,
         });
         ++added;
 
@@ -563,7 +609,7 @@ namespace continuum::sphere
         // The heat escapes through the new rift
         for (size_t c = 0u; c < coarseCount; ++c)
         {
-            if (GeodesicKm(state.CoarseDirs[c], center) < k_HeatResetKm)
+            if (GeodesicKm(state.CoarseDirs[c], center, mesh.RadiusKm) < k_HeatResetKm)
             {
                 state.Heat[c] = 0.0;
             }

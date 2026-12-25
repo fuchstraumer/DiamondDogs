@@ -18,6 +18,7 @@
 #include "TransferSystemMessagesInternal.hpp"
 #include "UploadBuffer.hpp"
 #include "VulkanConversions.hpp"
+#include "entt/entity/entity.hpp"
 #include "vulkan/vulkan_core.h"
 #include <algorithm>
 #include <array>
@@ -25,12 +26,16 @@
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <expected>
 #include <limits>
 #include <memory>
 #include <numeric>
 #include <optional>
+#ifndef NDEBUG
+#include <print>
+#endif
 #include <span>
 #include <string_view>
 #include <thread>
@@ -96,8 +101,8 @@ namespace
     /** @brief Returns true when both ranges have bytes, and share at least one. Both ranges must be inside a buffer. */
     [[nodiscard]] bool RangesOverlap(uint64_t first_offset, uint64_t first_size, uint64_t second_offset, uint64_t second_size) noexcept;
     /** @brief Returns true when every region is acceptable: a size above 0, offsets and sizes that are multiples of 4,
-     *  and both ranges inside their buffers. For a copy inside one buffer, no source range may overlap a destination
-     *  range, and no two destination ranges may overlap. */
+     *  both ranges inside their buffers, and no two destination ranges that overlap. For a copy inside one buffer, no
+     *  source range may overlap a destination range either. */
     [[nodiscard]] bool BufferCopyRegionsAreValid(std::span<const BufferCopyRegion> regions, uint64_t source_size, uint64_t destination_size, bool is_same_buffer) noexcept;
     /** @brief Returns true when every upload piece has an offset and a size that are multiples of 4, ends inside the
      *  buffer, and overlaps no other piece in the destination. */
@@ -252,6 +257,13 @@ ResourceContextError ResourceContextImpl::Construct(const ResourceContextCreateI
         createInfo.flags |= VMA_ALLOCATOR_CREATE_EXT_MEMORY_BUDGET_BIT;
     }
 
+    // the feature, not the extension: VMA chains a struct that is valid only with the feature
+    memoryPriorityEnabled = rhiView.DevicePtr->IsFeatureEnabled("VkPhysicalDeviceMemoryPriorityFeaturesEXT.memoryPriority");
+    if (memoryPriorityEnabled)
+    {
+        createInfo.flags |= VMA_ALLOCATOR_CREATE_EXT_MEMORY_PRIORITY_BIT;
+    }
+
     createInfo.physicalDevice = rhiView.DevicePtr->GetPhysicalDevice().As<VkPhysicalDevice>();
     createInfo.device = rhiView.DevicePtr->Handle().As<VkDevice>();
     createInfo.instance = instance;
@@ -275,6 +287,7 @@ ResourceContextError ResourceContextImpl::Construct(const ResourceContextCreateI
     // no message exists yet, so neither thread writes the table before this
     const rhi::TimelineSemaphoreHandle transferTimeline{ transferSystem.TimelineHandle() };
     futures.Initialize(create_info.MaxFutures, transferTimeline, reinterpret_cast<void*>(rhiView.DevicePtr->Handle().As<VkDevice>()));
+    futures.SetRetirementCheckRequest(&ResourceContextImpl::requestRetirementCheck, this);
 
     // set last: Destroy() treats a null device as "never initialized"
     device = rhiView.DevicePtr;
@@ -352,6 +365,15 @@ void ResourceContextImpl::Destroy()
 
     // last step, destroy the allocator and the registry. allocator last
     resourceRegistry.clear();
+    for (std::array<VmaPool, VK_MAX_MEMORY_TYPES>* pools : { &lowPriorityPools, &highPriorityPools })
+    {
+        for (VmaPool& pool : *pools)
+        {
+            vmaDestroyPool(allocatorHandle, pool);
+            pool = VK_NULL_HANDLE;
+        }
+    }
+
     vmaDestroyAllocator(allocatorHandle);
     allocatorHandle = VK_NULL_HANDLE;
     device = nullptr;
@@ -386,6 +408,11 @@ rhi::FutureTable& ResourceContextImpl::Futures() noexcept
 VkDevice ResourceContextImpl::VulkanDevice() const noexcept
 {
     return device->Handle().As<VkDevice>();
+}
+
+bool ResourceContextImpl::DeviceAddressesEnabled() const noexcept
+{
+    return deviceAddressesEnabled;
 }
 
 std::span<const uint32_t> ResourceContextImpl::QueueFamilies() const noexcept
@@ -589,7 +616,7 @@ std::expected<GraphicsResource, rhi::ResourceError> ResourceContextImpl::createB
 
 std::expected<entt::entity, rhi::ResourceError> ResourceContextImpl::beginBufferEntity(const BufferCreateInfo& info, const DebugName& name, const CreateChain& chain)
 {
-    if (info.Domain == ResourceDomain::Invalid || info.Size == 0u)
+    if (info.Domain == ResourceDomain::Invalid || info.Size == 0u || info.Priority == MemoryPriority::Invalid)
     {
         return std::unexpected(rhi::ResourceError::InvalidCreateInfo);
     }
@@ -607,7 +634,8 @@ std::expected<entt::entity, rhi::ResourceError> ResourceContextImpl::beginBuffer
 
     const entt::entity newEntity = resourceRegistry.create();
     resourceRegistry.emplace<ResourceFlags>(newEntity, ResourceType::Buffer, info.Flags, info.Domain);
-    resourceRegistry.emplace<BufferCreateInfo>(newEntity, info);
+    BufferCreateInfo& storedInfo = resourceRegistry.emplace<BufferCreateInfo>(newEntity, info);
+    storedInfo.Usage = WithStorageDeviceAddress(info.Usage, deviceAddressesEnabled);
     if (!name.Empty())
     {
         resourceRegistry.emplace<DebugName>(newEntity, name);
@@ -644,6 +672,13 @@ std::expected<GraphicsResource, rhi::ResourceError> ResourceContextImpl::finishB
         deviceAddress = vkGetBufferDeviceAddress(device->Handle().As<VkDevice>(), &addressInfo);
     }
 
+    // we align the offset in the memory, but the driver chooses where the memory starts
+    if ((deviceAddress % k_DeviceAddressAlignment) != 0u)
+    {
+        destroyEntityResources(new_entity);
+        return std::unexpected(rhi::ResourceError::MisalignedDeviceAddress);
+    }
+
     return GraphicsResource
     {
         storedInfo.Domain,
@@ -677,7 +712,7 @@ std::expected<GraphicsResource, rhi::ResourceError> ResourceContextImpl::createI
 
 std::expected<entt::entity, rhi::ResourceError> ResourceContextImpl::beginImageEntity(const ImageCreateInfo& info, const DebugName& name, const CreateChain& chain)
 {
-    if (info.Domain == ResourceDomain::Invalid || info.Width == 0u || !info.Format.IsValid())
+    if (info.Domain == ResourceDomain::Invalid || info.Width == 0u || !info.Format.IsValid() || info.Priority == MemoryPriority::Invalid)
     {
         return std::unexpected(rhi::ResourceError::InvalidCreateInfo);
     }
@@ -784,7 +819,7 @@ void ResourceContextImpl::processMessage(CreateSamplerMessage&& message)
 
 void ResourceContextImpl::processMessage(CreateMemoryHeapMessage&& message)
 {
-    if (message.Size == 0u || message.MemoryTypeBits == 0u)
+    if (message.Size == 0u || message.MemoryTypeBits == 0u || message.Priority == MemoryPriority::Invalid)
     {
         futures.Fail(message.Future, rhi::ResourceError::InvalidCreateInfo);
         return;
@@ -802,7 +837,7 @@ void ResourceContextImpl::processMessage(CreateMemoryHeapMessage&& message)
         .memoryTypeBits=0u,
         .pool=VK_NULL_HANDLE,
         .pUserData=nullptr,
-        .priority=0.0f,
+        .priority=ToVmaPriority(message.Priority),
     };
 
     VmaAllocation allocation = VK_NULL_HANDLE;
@@ -2157,6 +2192,7 @@ void ResourceContextImpl::processMessage(DestroyResourceMessage&& message)
         resourceRegistry.emplace_or_replace<Retiring>(view);
     }
 
+    futures.SetRetiring(entry.Future);
     retiring.push_back(entry);
     retirementsPending.store(static_cast<int64_t>(retiring.size()), std::memory_order_relaxed);
 }
@@ -2182,22 +2218,7 @@ void ResourceContextImpl::processMessage(TickMessage&& message)
     }
 
     // one counter read per registered timeline per tick, not one per resource
-    for (ConsumerTimelineSlot& slot : consumerTimelines)
-    {
-        if (slot.Semaphore == 0u)
-        {
-            continue;
-        }
-
-        uint64_t value = 0u;
-        if (vkGetSemaphoreCounterValue(device->Handle().As<VkDevice>(), reinterpret_cast<VkSemaphore>(slot.Semaphore), &value) == VK_SUCCESS)
-        {
-            slot.CompletedValue = value;
-        }
-
-        consumerTimelineReads.fetch_add(1, std::memory_order_relaxed);
-    }
-
+    readConsumerTimelines();
     publishMemoryBudgets();
 }
 
@@ -2284,6 +2305,17 @@ void ResourceContextImpl::processMessage([[maybe_unused]] TransferProgressMessag
     // nothing to do here: the worker runs retireReady() after every message
 }
 
+void ResourceContextImpl::processMessage(CheckRetirementsMessage&& message)
+{
+    // the worker runs retireReady() after this
+    readConsumerTimelines();
+
+    if (message.TimedOutFuture >= 0)
+    {
+        reportTimedOutDestroy(message.TimedOutFuture);
+    }
+}
+
 template<typename TransferMessage>
 void ResourceContextImpl::enqueueTransfer(TransferMessage&& message, std::span<const entt::entity> touched_entities, const TransferWaitSet& waits)
 {
@@ -2362,6 +2394,102 @@ bool ResourceContextImpl::isReadyToRetire(const RetiringResource& entry, uint64_
     }
 
     return true;
+}
+
+void ResourceContextImpl::readConsumerTimelines() noexcept
+{
+    for (ConsumerTimelineSlot& slot : consumerTimelines)
+    {
+        if (slot.Semaphore == 0u)
+        {
+            continue;
+        }
+
+        uint64_t value = 0u;
+        if (vkGetSemaphoreCounterValue(device->Handle().As<VkDevice>(), reinterpret_cast<VkSemaphore>(slot.Semaphore), &value) == VK_SUCCESS)
+        {
+            slot.CompletedValue = value;
+        }
+
+        consumerTimelineReads.fetch_add(1, std::memory_order_relaxed);
+    }
+}
+
+void ResourceContextImpl::requestRetirementCheck(void* worker, int32_t timed_out_slot) noexcept
+{
+    ResourceContextImpl* context = static_cast<ResourceContextImpl*>(worker);
+    [[maybe_unused]] const bool pushed = context->messageQueue.try_push(CheckRetirementsMessage{ timed_out_slot });
+}
+
+void ResourceContextImpl::reportTimedOutDestroy([[maybe_unused]] int32_t future_slot)
+{
+#ifndef NDEBUG
+    const auto entry = std::ranges::find(retiring, future_slot, &RetiringResource::Future);
+    if (entry == retiring.end() || entry->TimeoutReported || isReadyToRetire(*entry, transferSystem.CompletedTicket()))
+    {
+        return;
+    }
+
+    entry->TimeoutReported = true;
+    // a view that went with its image has no entity, and so no name
+    const DebugName* debugName = resourceRegistry.valid(entry->Entity) ? resourceRegistry.try_get<DebugName>(entry->Entity) : nullptr;
+    const std::string_view name = (debugName != nullptr && !debugName->Empty()) ? debugName->View() : std::string_view{ "unnamed" };
+    std::println(
+        stderr,
+        "[ResourceContext] Timed out waiting to destroy '{}' (entity {}). Still blocked by:",
+        name,
+        entt::to_integral(entry->Entity));
+
+    for (size_t i = 0; i < consumerTimelines.size(); ++i)
+    {
+        const ConsumerTimelineSlot& slot = consumerTimelines[i];
+        if (entry->TimelineValues[i] > slot.CompletedValue)
+        {
+            std::println(
+                stderr,
+                "    consumer timeline semaphore {:#x}: current {}, waiting for {}",
+                slot.Semaphore,
+                slot.CompletedValue,
+                entry->TimelineValues[i]);
+        }
+    }
+
+    if (entry->AfterValue != 0u)
+    {
+        uint64_t counter = 0u;
+        const VkResult result = vkGetSemaphoreCounterValue(
+            device->Handle().As<VkDevice>(),
+            reinterpret_cast<VkSemaphore>(entry->AfterSemaphore),
+            &counter);
+
+        if (result != VK_SUCCESS || counter < entry->AfterValue)
+        {
+            std::println(
+                stderr,
+                "    explicit 'after' semaphore {:#x}: current {}, waiting for {}",
+                entry->AfterSemaphore,
+                counter,
+                entry->AfterValue);
+        }
+    }
+
+    const uint64_t completedTransferTicket = transferSystem.CompletedTicket();
+    if (entry->TransferTicket > completedTransferTicket)
+    {
+        std::println(
+            stderr,
+            "    transfer queue ticket: current {}, waiting for {}",
+            completedTransferTicket,
+            entry->TransferTicket);
+    }
+
+    if (resourceRegistry.valid(entry->Entity) && viewsStillWaitOnTimelines(entry->Entity))
+    {
+        std::println(
+            stderr,
+            "    an image view that cannot be destroyed yet (still waiting on its semaphore)");
+    }
+#endif
 }
 
 bool ResourceContextImpl::timelineReached(uint64_t semaphore, uint64_t value) const noexcept
@@ -2595,6 +2723,29 @@ std::expected<entt::entity, rhi::ResourceError> ResourceContextImpl::resolveReso
     return entity;
 }
 
+VmaPool ResourceContextImpl::priorityPool(uint32_t memory_type_index, MemoryPriority priority)
+{
+    if (!memoryPriorityEnabled || priority == MemoryPriority::Normal)
+    {
+        return VK_NULL_HANDLE;
+    }
+
+    VmaPool& pool = priority == MemoryPriority::Low ? lowPriorityPools[memory_type_index] : highPriorityPools[memory_type_index];
+
+    if (pool == VK_NULL_HANDLE)
+    {
+        // a block size of 0 keeps VMA's own sizes, and lets the pool make dedicated allocations
+        const VmaPoolCreateInfo poolInfo{ .memoryTypeIndex = memory_type_index, .priority = ToVmaPriority(priority) };
+
+        if (vmaCreatePool(allocatorHandle, &poolInfo, &pool) != VK_SUCCESS)
+        {
+            pool = VK_NULL_HANDLE;
+        }
+    }
+
+    return pool;
+}
+
 VkBuffer ResourceContextImpl::createBuffer(entt::entity new_entity, const BufferCreateInfo& buffer_info, const CreateChain& chain)
 {
     VkBufferCreateInfo vkBufferInfo = ToVkBufferCreateInfo(buffer_info, chain.Families);
@@ -2604,7 +2755,7 @@ VkBuffer ResourceContextImpl::createBuffer(entt::entity new_entity, const Buffer
     const bool persistentlyMapped = HasFlag(buffer_info.Flags, ResourceCreationFlags::PersistentlyMapped);
     const VkMemoryPropertyFlags requiredMemory = persistentlyMapped ? VK_MEMORY_PROPERTY_HOST_COHERENT_BIT : 0u;
 
-    const VmaAllocationCreateInfo allocCreateInfo
+    VmaAllocationCreateInfo allocCreateInfo
     {
         ToVmaAllocationFlags(buffer_info.Domain, buffer_info.Flags),
         ToVmaMemoryUsage(buffer_info.Domain),
@@ -2613,12 +2764,30 @@ VkBuffer ResourceContextImpl::createBuffer(entt::entity new_entity, const Buffer
         UINT32_MAX,
         VK_NULL_HANDLE,
         nullptr, // userData from our struct is not passed into VMA: we haven't used it for anything
-        0.0f
+        ToVmaPriority(buffer_info.Priority),
+        BufferMemoryAlignment(buffer_info.Usage, 1u)
     };
+    allocCreateInfo.flags |= VMA_ALLOCATION_CREATE_DONT_BIND_BIT;
+
+    uint32_t memoryTypeIndex = 0u;
+
+    if (buffer_info.Priority != MemoryPriority::Normal &&
+        vmaFindMemoryTypeIndexForBufferInfo(allocatorHandle, &vkBufferInfo, &allocCreateInfo, &memoryTypeIndex) == VK_SUCCESS)
+    {
+        allocCreateInfo.pool = priorityPool(memoryTypeIndex, buffer_info.Priority);
+    }
 
     VkBuffer bufferHandle = VK_NULL_HANDLE;
     VmaAllocation alloc = VK_NULL_HANDLE;
     VkResult result = vmaCreateBuffer(allocatorHandle, &vkBufferInfo, &allocCreateInfo, &bufferHandle, &alloc, nullptr);
+
+    if (result != VK_SUCCESS && allocCreateInfo.pool != VK_NULL_HANDLE)
+    {
+        // a pool has one memory type. without the pool, VMA can fall back to another type
+        allocCreateInfo.pool = VK_NULL_HANDLE;
+        result = vmaCreateBuffer(allocatorHandle, &vkBufferInfo, &allocCreateInfo, &bufferHandle, &alloc, nullptr);
+    }
+
     if (result != VK_SUCCESS)
     {
         return VK_NULL_HANDLE;
@@ -2631,6 +2800,13 @@ VkBuffer ResourceContextImpl::createBuffer(entt::entity new_entity, const Buffer
     {
         setObjectName(VK_OBJECT_TYPE_BUFFER, reinterpret_cast<uint64_t>(bufferHandle), *debugName);
         vmaSetAllocationName(allocatorHandle, alloc, debugName->WithSuffix("_allocation").CString());
+    }
+
+    // last: a device fault report can name the buffer only when the driver has the name at the bind. on a failure the caller
+    // frees what the entity has
+    if (vmaBindBufferMemory(allocatorHandle, alloc, bufferHandle) != VK_SUCCESS)
+    {
+        return VK_NULL_HANDLE;
     }
 
     return bufferHandle;
@@ -2681,12 +2857,19 @@ rhi::ResourceError ResourceContextImpl::placeBuffer(entt::entity new_entity, con
     // the real requirements of this buffer decide, whatever the caller's query said
     VkMemoryRequirements requirements{};
     vkGetBufferMemoryRequirements(vkDevice, bufferHandle, &requirements);
+    requirements.alignment = BufferMemoryAlignment(buffer_info.Usage, requirements.alignment);
 
     const MemoryHeap& heap = resourceRegistry.get<MemoryHeap>(heap_entity);
     if (!PlacementFits(requirements, offset, heap.Size, heap.MemoryTypeIndex))
     {
         vkDestroyBuffer(vkDevice, bufferHandle, nullptr);
         return rhi::ResourceError::InvalidPlacement;
+    }
+
+    // before the bind, as in createBuffer
+    if (const DebugName* debugName = resourceRegistry.try_get<DebugName>(new_entity))
+    {
+        setObjectName(VK_OBJECT_TYPE_BUFFER, reinterpret_cast<uint64_t>(bufferHandle), *debugName);
     }
 
     // not vmaCreateAliasingBuffer2: it asserts on a bad placement, and the check above must be the one that answers
@@ -2699,11 +2882,6 @@ rhi::ResourceError ResourceContextImpl::placeBuffer(entt::entity new_entity, con
 
     resourceRegistry.emplace<VkBuffer>(new_entity, bufferHandle);
     registerPlacement(new_entity, heap_entity);
-
-    if (const DebugName* debugName = resourceRegistry.try_get<DebugName>(new_entity))
-    {
-        setObjectName(VK_OBJECT_TYPE_BUFFER, reinterpret_cast<uint64_t>(bufferHandle), *debugName);
-    }
 
     return rhi::ResourceError::Success;
 }
@@ -2729,6 +2907,12 @@ rhi::ResourceError ResourceContextImpl::placeImage(entt::entity new_entity, cons
         return rhi::ResourceError::InvalidPlacement;
     }
 
+    // before the bind, as in createImage
+    if (const DebugName* debugName = resourceRegistry.try_get<DebugName>(new_entity))
+    {
+        setObjectName(VK_OBJECT_TYPE_IMAGE, reinterpret_cast<uint64_t>(imageHandle), *debugName);
+    }
+
     // not vmaCreateAliasingImage2, for the reason given in placeBuffer
     const VmaAllocation heapAllocation = resourceRegistry.get<VmaAllocation>(heap_entity);
     if (vmaBindImageMemory2(allocatorHandle, heapAllocation, offset, imageHandle, nullptr) != VK_SUCCESS)
@@ -2739,11 +2923,6 @@ rhi::ResourceError ResourceContextImpl::placeImage(entt::entity new_entity, cons
 
     resourceRegistry.emplace<VkImage>(new_entity, imageHandle);
     registerPlacement(new_entity, heap_entity);
-
-    if (const DebugName* debugName = resourceRegistry.try_get<DebugName>(new_entity))
-    {
-        setObjectName(VK_OBJECT_TYPE_IMAGE, reinterpret_cast<uint64_t>(imageHandle), *debugName);
-    }
 
     return rhi::ResourceError::Success;
 }
@@ -2791,7 +2970,7 @@ VkImage ResourceContextImpl::createImage(entt::entity new_entity, const ImageCre
     VkImageCreateInfo vkImageInfo = ToVkImageCreateInfo(image_info, chain.Families);
     vkImageInfo.pNext = chain.PNext;
 
-    const VmaAllocationCreateInfo allocCreateInfo
+    VmaAllocationCreateInfo allocCreateInfo
     {
         ToVmaAllocationFlags(image_info.Domain, image_info.Flags),
         ToVmaMemoryUsage(image_info.Domain),
@@ -2800,12 +2979,29 @@ VkImage ResourceContextImpl::createImage(entt::entity new_entity, const ImageCre
         UINT32_MAX,
         VK_NULL_HANDLE,
         nullptr, // used to userData, but we only ever used that for names: Vma doesn't need those
-        0.0f
+        ToVmaPriority(image_info.Priority)
     };
+    allocCreateInfo.flags |= VMA_ALLOCATION_CREATE_DONT_BIND_BIT;
+
+    uint32_t memoryTypeIndex = 0u;
+
+    if (image_info.Priority != MemoryPriority::Normal &&
+        vmaFindMemoryTypeIndexForImageInfo(allocatorHandle, &vkImageInfo, &allocCreateInfo, &memoryTypeIndex) == VK_SUCCESS)
+    {
+        allocCreateInfo.pool = priorityPool(memoryTypeIndex, image_info.Priority);
+    }
 
     VkImage imageHandle = VK_NULL_HANDLE;
     VmaAllocation alloc = VK_NULL_HANDLE;
     VkResult result = vmaCreateImage(allocatorHandle, &vkImageInfo, &allocCreateInfo, &imageHandle, &alloc, nullptr);
+
+    if (result != VK_SUCCESS && allocCreateInfo.pool != VK_NULL_HANDLE)
+    {
+        // a pool has one memory type. without the pool, VMA can fall back to another type
+        allocCreateInfo.pool = VK_NULL_HANDLE;
+        result = vmaCreateImage(allocatorHandle, &vkImageInfo, &allocCreateInfo, &imageHandle, &alloc, nullptr);
+    }
+
     if (result != VK_SUCCESS)
     {
         return VK_NULL_HANDLE;
@@ -2819,6 +3015,13 @@ VkImage ResourceContextImpl::createImage(entt::entity new_entity, const ImageCre
     {
         setObjectName(VK_OBJECT_TYPE_IMAGE, reinterpret_cast<uint64_t>(imageHandle), *debugName);
         vmaSetAllocationName(allocatorHandle, alloc, debugName->WithSuffix("_allocation").CString());
+    }
+
+    // last: a device fault report can name the image only when the driver has the name at the bind. on a failure the caller
+    // frees what the entity has
+    if (vmaBindImageMemory(allocatorHandle, alloc, imageHandle) != VK_SUCCESS)
+    {
+        return VK_NULL_HANDLE;
     }
 
     return imageHandle;
@@ -3227,11 +3430,6 @@ namespace
             }
         }
 
-        if (!is_same_buffer)
-        {
-            return true;
-        }
-
         const int32_t regionCount = static_cast<int32_t>(regions.size());
         for (int32_t firstIndex = 0; firstIndex < regionCount; ++firstIndex)
         {
@@ -3239,7 +3437,8 @@ namespace
             for (int32_t secondIndex = 0; secondIndex < regionCount; ++secondIndex)
             {
                 const BufferCopyRegion& second = regions[static_cast<size_t>(secondIndex)];
-                const bool sourceHitsDestination = RangesOverlap(first.SourceOffset, first.Size, second.DestinationOffset, second.Size);
+                const bool sourceHitsDestination = is_same_buffer &&
+                                                   RangesOverlap(first.SourceOffset, first.Size, second.DestinationOffset, second.Size);
                 const bool destinationsOverlap = firstIndex < secondIndex &&
                                                  RangesOverlap(first.DestinationOffset, first.Size, second.DestinationOffset, second.Size);
                 if (sourceHitsDestination || destinationsOverlap)

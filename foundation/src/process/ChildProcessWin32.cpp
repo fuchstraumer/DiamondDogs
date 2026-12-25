@@ -39,11 +39,11 @@ namespace
     {
     public:
         OwnedHandle() noexcept = default;
-        explicit OwnedHandle(HANDLE _handle) noexcept;
+        explicit OwnedHandle(HANDLE handle) noexcept;
         OwnedHandle(const OwnedHandle&) = delete;
         OwnedHandle& operator=(const OwnedHandle&) = delete;
-        OwnedHandle(OwnedHandle&& _other) noexcept;
-        OwnedHandle& operator=(OwnedHandle&& _other) noexcept;
+        OwnedHandle(OwnedHandle&& other) noexcept;
+        OwnedHandle& operator=(OwnedHandle&& other) noexcept;
         ~OwnedHandle();
 
         [[nodiscard]] HANDLE Get() const noexcept;
@@ -248,16 +248,16 @@ namespace foundation::process
         return ChildProcess{ std::move(state) };
     }
 
-    ChildProcess::ChildProcess(ChildProcess&& _other) noexcept :
-        state{ std::move(_other.state) }
+    ChildProcess::ChildProcess(ChildProcess&& other) noexcept :
+        state{ std::move(other.state) }
     {}
 
-    ChildProcess& ChildProcess::operator=(ChildProcess&& _other) noexcept
+    ChildProcess& ChildProcess::operator=(ChildProcess&& other) noexcept
     {
-        if (this != &_other)
+        if (this != &other)
         {
             waitAndDiscard();
-            state = std::move(_other.state);
+            state = std::move(other.state);
         }
 
         return *this;
@@ -357,8 +357,8 @@ namespace foundation::process
         }
     }
 
-    ChildProcess::ChildProcess(std::unique_ptr<State> _state) noexcept :
-        state{ std::move(_state) }
+    ChildProcess::ChildProcess(std::unique_ptr<State> state) noexcept :
+        state{ std::move(state) }
     {}
 
     void ChildProcess::waitAndDiscard() noexcept
@@ -419,20 +419,20 @@ namespace foundation::process
 
 namespace
 {
-    OwnedHandle::OwnedHandle(HANDLE _handle) noexcept :
-        handle{ _handle == INVALID_HANDLE_VALUE ? nullptr : _handle }
+    OwnedHandle::OwnedHandle(HANDLE handle) noexcept :
+        handle{ handle == INVALID_HANDLE_VALUE ? nullptr : handle }
     {}
 
-    OwnedHandle::OwnedHandle(OwnedHandle&& _other) noexcept :
-        handle{ std::exchange(_other.handle, nullptr) }
+    OwnedHandle::OwnedHandle(OwnedHandle&& other) noexcept :
+        handle{ std::exchange(other.handle, nullptr) }
     {}
 
-    OwnedHandle& OwnedHandle::operator=(OwnedHandle&& _other) noexcept
+    OwnedHandle& OwnedHandle::operator=(OwnedHandle&& other) noexcept
     {
-        if (this != &_other)
+        if (this != &other)
         {
             Close();
-            handle = std::exchange(_other.handle, nullptr);
+            handle = std::exchange(other.handle, nullptr);
         }
 
         return *this;

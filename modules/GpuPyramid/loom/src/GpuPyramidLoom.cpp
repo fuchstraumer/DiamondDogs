@@ -22,9 +22,9 @@ namespace pyramid
                                                    ImageUsageBits::FragmentShaderSRV | ImageUsageBits::VertexShaderSRV;
     }
 
-    LoomMipChain::LoomMipChain(const MipGenerator& _generator, loom::ResourceKey<loom::Image> _image) noexcept :
-        generator{ _generator },
-        image{ _image }
+    LoomMipChain::LoomMipChain(const MipGenerator& generator, loom::ResourceKey<loom::Image> image) noexcept :
+        generator{ generator },
+        image{ image }
     {
     }
 

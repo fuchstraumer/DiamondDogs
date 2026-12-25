@@ -14,7 +14,7 @@ namespace
 
 namespace cc
 {
-    ArtifactTable::ArtifactTable(GpuArtifactOwner& _owner) noexcept : gpuOwner{ &_owner }
+    ArtifactTable::ArtifactTable(GpuArtifactOwner& owner) noexcept : gpuOwner{ &owner }
     {
     }
 
@@ -23,9 +23,9 @@ namespace cc
         assert(liveCount == 0 && "an artifact still has a holder: a row or a root did not release it");
     }
 
-    ArtifactRef ArtifactTable::Add(Artifact _artifact)
+    ArtifactRef ArtifactTable::Add(Artifact artifact)
     {
-        assert((!IsGpu(_artifact.Kind) || (gpuOwner != nullptr && _artifact.Gpu.IsValid())) &&
+        assert((!IsGpu(artifact.Kind) || (gpuOwner != nullptr && artifact.Gpu.IsValid())) &&
                "a GPU artifact needs a valid GpuArtifactId and a table with a GPU owner");
 
         uint32_t slot = 0;
@@ -51,25 +51,25 @@ namespace cc
             entry.Generation = 1;
         }
 
-        entry.Value = std::move(_artifact);
+        entry.Value = std::move(artifact);
         entry.Holders = 1;
         ++liveCount;
 
         return ArtifactRef{ slot, entry.Generation };
     }
 
-    void ArtifactTable::Hold(ArtifactRef _ref)
+    void ArtifactTable::Hold(ArtifactRef ref)
     {
-        assert(IsLive(_ref) && "Hold needs a live artifact");
+        assert(IsLive(ref) && "Hold needs a live artifact");
 
-        ++entries[_ref.Slot].Holders;
+        ++entries[ref.Slot].Holders;
     }
 
-    void ArtifactTable::Release(ArtifactRef _ref)
+    void ArtifactTable::Release(ArtifactRef ref)
     {
-        assert(IsLive(_ref) && "Release needs a live artifact");
+        assert(IsLive(ref) && "Release needs a live artifact");
 
-        Entry& entry = entries[_ref.Slot];
+        Entry& entry = entries[ref.Slot];
         --entry.Holders;
 
         if (entry.Holders > 0)
@@ -82,7 +82,7 @@ namespace cc
         entry.Value = Artifact{};
         // a new generation now, so every handle to the freed artifact is stale at once
         ++entry.Generation;
-        freeSlots.push_back(_ref.Slot);
+        freeSlots.push_back(ref.Slot);
         --liveCount;
 
         if (IsGpu(freed.Kind))
@@ -91,25 +91,25 @@ namespace cc
         }
     }
 
-    bool ArtifactTable::IsLive(ArtifactRef _ref) const noexcept
+    bool ArtifactTable::IsLive(ArtifactRef ref) const noexcept
     {
-        const bool inRange = _ref.Slot < entries.size();
+        const bool inRange = ref.Slot < entries.size();
 
-        if (!inRange || !_ref.IsValid())
+        if (!inRange || !ref.IsValid())
         {
             return false;
         }
 
-        const Entry& entry = entries[_ref.Slot];
+        const Entry& entry = entries[ref.Slot];
 
-        return entry.Generation == _ref.Generation && entry.Holders > 0;
+        return entry.Generation == ref.Generation && entry.Holders > 0;
     }
 
-    const Artifact& ArtifactTable::Get(ArtifactRef _ref) const
+    const Artifact& ArtifactTable::Get(ArtifactRef ref) const
     {
-        assert(IsLive(_ref) && "Get needs a live artifact");
+        assert(IsLive(ref) && "Get needs a live artifact");
 
-        return entries[_ref.Slot].Value;
+        return entries[ref.Slot].Value;
     }
 
     int32_t ArtifactTable::LiveCount() const noexcept

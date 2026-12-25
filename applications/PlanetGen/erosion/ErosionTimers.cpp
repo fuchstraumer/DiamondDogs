@@ -57,10 +57,10 @@ namespace planet::erosion
         std::cout << text;
     }
 
-    StageTimer::StageTimer(StageTimes& _times, HostStage _stage) noexcept :
-        times{ _times },
+    StageTimer::StageTimer(StageTimes& times, HostStage stage) noexcept :
+        times{ times },
         watch{},
-        stage{ _stage }
+        stage{ stage }
     {
     }
 
@@ -69,11 +69,11 @@ namespace planet::erosion
         times.Add(stage, watch.ElapsedNanoseconds());
     }
 
-    void StageTimer::Begin(HostStage _stage) noexcept
+    void StageTimer::Begin(HostStage stage) noexcept
     {
-        times.Add(stage, watch.ElapsedNanoseconds());
+        times.Add(this->stage, watch.ElapsedNanoseconds());
         watch.Restart();
-        stage = _stage;
+        this->stage = stage;
     }
 
     void StageTimer::Pause() noexcept

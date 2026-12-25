@@ -69,7 +69,28 @@ struct ErosionUniforms
     float IceClimbFadeStart;
     float IceClimbMax;
     float HeadwaterM;
-    float Pad0;
+    // Cooling of the air with height (K/m), and 1 / that from the host: a division here can round to another value.
+    float LapseKPerM;
+
+    float InvLapseMPerK;
+    // Shallow-ice deformation flux q_d = c S^3 H^5, c = 2 A (rho g)^3 / (n + 2), A = 7.57e-17 Pa^-3 yr^-1, n = 3.
+    float IceDeformC;
+    // Basal stress cap of 200 kPa: H <= 200e3 / (rho g S).
+    float IceStressCapM;
+    float IceMaxM;
+
+    // (K multiplier, D multiplier, talus tangent, scree tangent) of each kind of lava; 0 is unused
+    float4 LavaRock[5];
+    // The same four numbers for slate, gneiss and granulite: made from metamorphic rock, then made from shale.
+    float4 GradedRock[6];
+    // 0 = the basement has one strength at every depth
+    float BasementGrade;
+    // the fastest that bare rock turns into soil (m/yr); 0 = creep moves rock like soil
+    float SoilRateMYr;
+    float Pad1;
+    float Pad2;
+    // the same four numbers for basin fill; 0 = the patch does not say what its cover is made of
+    float4 FillRock;
 };
 
 // Per-step rates in the lateral and till rules were tuned at this step length; they scale with DtYr / k_RefDtYr.
@@ -80,10 +101,21 @@ ConstantBuffer<ErosionUniforms> Uniforms;
 
 [ls_resource_tags("SameAs:StrataModel")]
 StructuredBuffer<StrataModel> StrataModelIn;
+// The model of each cell: one for each terrane.
+[ls_resource_tags("SameAs:StrataIndex")]
+StructuredBuffer<uint> StrataIndexIn;
+// Band noise, metres to an old fault, lift of the cover's layers (m), share of the fault softness that is left.
+[ls_resource_tags("SameAs:RockStructure")]
+StructuredBuffer<float4> RockStructureIn;
 
 // The thickness of the layered cover on the basement when the first level started (m).
 [ls_resource_tags("SameAs:CoverThickness")]
 StructuredBuffer<float> CoverThicknessIn;
+
+// Rock that the planet wore off before the first level (km), and the metamorphic grade at the bottom of the crust (0 to 3).
+// Then how deep the basin fill and the old lava under it reached at that time (m).
+[ls_resource_tags("SameAs:RockDepth")]
+StructuredBuffer<float4> RockDepthIn;
 
 [ls_resource_tags("SameAs:UpliftRate")]
 StructuredBuffer<float> UpliftRateIn;
@@ -171,6 +203,15 @@ RWStructuredBuffer<float> WearHRW;
 StructuredBuffer<float> RockRiseIn;
 [ls_resource_tags("SameAs:RockRise")]
 RWStructuredBuffer<float> RockRiseRW;
+
+// Volcanoes (README): what the host pours on each cell, as metres per year and the kind of lava.
+[ls_resource_tags("SameAs:LavaFlux")]
+StructuredBuffer<float2> LavaFluxIn;
+// Lava on top of the old rock: metres left, WearH when this was last brought up to date, metres worn off so far, kind.
+[ls_resource_tags("SameAs:Lava")]
+StructuredBuffer<float4> LavaIn;
+[ls_resource_tags("SameAs:Lava")]
+RWStructuredBuffer<float4> LavaRW;
 
 [ls_resource_tags("SameAs:OceanBase")]
 RWStructuredBuffer<float> OceanBaseRW;
@@ -262,74 +303,26 @@ RWStructuredBuffer<uint> RockLayerRW;
 struct ErosionAmpUniforms
 {
     uint Seed;
-    uint VolcanoCount;
     uint BlurRadiusPx;
-    uint AmpFlags;
-
-    float Aspect;
-    float WarpKm;
-    float WarpWavelengthKm;
-    float KContrast;
-
-    float UContrast;
-    float FoldURel;
-    float FoldURefMYr;
-    float SegmentKm;
-
-    float OldBeltKBoost;
-    float OldBeltExhumLo;
-    float OldBeltExhumHi;
-    float EdotP50;
-
-    float EdotP90;
+    float BlurSigmaPx;
+    float FoldShare;
     float PlainsURel;
     float PlainsURefMYr;
-    float BlurSigmaPx;
-
-    float VolcanoKMult;
-    float AmpPad0;
-    float AmpPad1;
-    float AmpPad2;
-};
-
-struct VolcanoSiteGpu
-{
-    float PosXM;
-    float PosYM;
-    float HeightM;
-    float RadiusM;
-
-    float CraterRadiusM;
-    float CraterDepthM;
-    uint IsStrato;
-    uint Pad;
+    float Pad0;
+    float Pad1;
 };
 
 ConstantBuffer<ErosionAmpUniforms> AmpUniforms;
 
-[ls_resource_tags("SameAs:AmpStrikeE")]
-StructuredBuffer<float> AmpStrikeEIn;
-
-[ls_resource_tags("SameAs:AmpStrikeN")]
-StructuredBuffer<float> AmpStrikeNIn;
-
 [ls_resource_tags("SameAs:AmpBandStrength")]
 StructuredBuffer<float> AmpBandStrengthIn;
 
-[ls_resource_tags("SameAs:AmpWavelengthKm")]
-StructuredBuffer<float> AmpWavelengthKmIn;
-
-[ls_resource_tags("SameAs:AmpEdot")]
-StructuredBuffer<float> AmpEdotIn;
-
-[ls_resource_tags("SameAs:AmpExhumation")]
-StructuredBuffer<float> AmpExhumationIn;
+// how fast the folds of the rock layers rise and sink, if all of the squeeze of the crust went into folds, m/yr
+[ls_resource_tags("SameAs:AmpFoldGrowth")]
+StructuredBuffer<float> AmpFoldGrowthIn;
 
 [ls_resource_tags("SameAs:AmpBasinFill")]
 StructuredBuffer<float> AmpBasinFillIn;
-
-[ls_resource_tags("SameAs:AmpVolcanoSites")]
-StructuredBuffer<VolcanoSiteGpu> AmpVolcanoSitesIn;
 
 // ==== [perturb] Optional one-shot GPU initial relief perturbation ====
 [ls_resource_tags("SameAs:PerturbAccum")]
@@ -367,5 +360,3 @@ RWStructuredBuffer<float> CascadeDistBRW;
 [ls_resource_tags("SameAs:UpliftRate")]
 RWStructuredBuffer<float> UpliftRateRW;
 
-[ls_resource_tags("SameAs:KMult")]
-RWStructuredBuffer<float> KMultRW;

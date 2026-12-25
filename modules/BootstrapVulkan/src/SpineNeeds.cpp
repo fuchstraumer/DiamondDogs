@@ -11,7 +11,8 @@ namespace
     using bootstrap::NeedKind;
     using bootstrap::NeedLevel;
 
-    // ResourceContext: the transfer timeline, vkQueueSubmit2 and vkCmdPipelineBarrier2, and VMA's budget data
+    // ResourceContext: the transfer timeline, vkQueueSubmit2 and vkCmdPipelineBarrier2, VMA's budget data and memory
+    // priorities. A device loss prints the driver's fault report through either fault extension
     constexpr Need k_GpuSpineNeeds[]
     {
         Need
@@ -29,6 +30,30 @@ namespace
         Need
         {
             .Name = "VK_EXT_memory_budget",
+            .Kind = NeedKind::DeviceExtension,
+            .Level = NeedLevel::Wanted,
+        },
+        Need
+        {
+            .Name = "VK_EXT_memory_priority",
+            .Kind = NeedKind::DeviceExtension,
+            .Level = NeedLevel::Wanted,
+        },
+        Need
+        {
+            .Name = "VK_EXT_pageable_device_local_memory",
+            .Kind = NeedKind::DeviceExtension,
+            .Level = NeedLevel::Wanted,
+        },
+        Need
+        {
+            .Name = "VK_KHR_device_fault",
+            .Kind = NeedKind::DeviceExtension,
+            .Level = NeedLevel::Wanted,
+        },
+        Need
+        {
+            .Name = "VK_EXT_device_fault",
             .Kind = NeedKind::DeviceExtension,
             .Level = NeedLevel::Wanted,
         },

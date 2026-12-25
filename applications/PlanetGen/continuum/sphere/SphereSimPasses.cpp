@@ -179,6 +179,7 @@ namespace continuum::sphere::detail
                 pass.Shader("ContinuumSphere", "MarkerTileSortAndP2GCS");
                 pass.BindByName(sc::MarkerTileSortAndP2GCS::Bindings);
                 pass.Bind("ArcIn", ArcBKey);
+                pass.BindFrameStart("FlexureOffsetIn", FlexureOffsetKey);
                 pass.Params(MarkerTileSortPushKey);
                 pass.DispatchThreads(cfg.MarkerTileCount * k_MarkerTileCells, 1, 1);
             });

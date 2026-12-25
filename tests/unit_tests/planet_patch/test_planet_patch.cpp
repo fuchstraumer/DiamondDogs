@@ -9,6 +9,7 @@
 #include "ParamsBox.hpp"
 #include "BasinRim.hpp"
 #include "ContinuumArchive.hpp"
+#include "DescriptorFile.hpp"
 #include "PatchIo.hpp"
 #include "PatchKinds.hpp"
 #include "PatchTransforms.hpp"
@@ -161,45 +162,421 @@ namespace
         EXPECT_NEAR(static_cast<double>(patch.StartM[static_cast<size_t>(c)]), exactM, 20.0);
     }
 
-    TEST(PlanetPatchTests, DeriveStrataNormalizesCoverGeometricMeanToOne)
+    // The erosion knows the planet only from patch_meta.json, so a patch that loses it silently becomes a piece of Earth.
+    TEST(PlanetPatchTests, APatchHandsThePlanetOnAndUsesItsRadius)
     {
-        PatchGrid2D patch{};
-        patch.Width = 16;
-        patch.Height = 16;
-        patch.StartM.assign(256u, 1500.0f);
-        patch.Ocean.assign(256u, 0.0f);
-        patch.FoldShortening.assign(256u, 0.85f);
-        patch.FoldCoherence.assign(256u, 0.6f);
-        patch.FoldStrikeEast.assign(256u, 0.6f);
-        patch.FoldStrikeNorth.assign(256u, 0.8f);
-
+        const uint32_t order = 4u;
+        const size_t cellCount = static_cast<size_t>(geo::HealpixPixelCount(order));
+        planet::PlanetDescriptor world{};
+        world.Name = "small";
+        world.Body.Radius = planet::Length{ 0.5, planet::LengthUnit::EarthRadius };
+        ContinuumFrameData frame{};
+        frame.Order = order;
+        frame.CellCount = static_cast<int32_t>(cellCount);
+        frame.CellKm = 200.0;
+        frame.ElevationAboveSeaKm.assign(cellCount, 1.0f);
+        frame.UpliftMmYr.assign(cellCount, 0.5f);
+        frame.ThicknessKm.assign(cellCount, 40.0f);
+        frame.KMult.assign(cellCount, 1.0f);
         PatchGridSpec spec{};
-        spec.EmitStrata = true;
+        spec.SizeKm = 400.0;
+        spec.InnerPx = 32;
+        spec.MarginPx = 0;
+        spec.InflowContext = 0.0;
+        spec.UseL0ConnectedOcean = false;
 
-        EXPECT_EQ(DerivePatchFieldsAndStrata(spec, patch), PatchError::Success);
-        ASSERT_TRUE(patch.Strata.Valid);
+        const PatchResult<PatchGrid2D> onEarth = SampleGnomonicPatch(frame, spec);
+        frame.Planet = world;
+        frame.PlanetRadiusKm = 0.5 * 6371.0;
+        const PatchResult<PatchGrid2D> onSmall = SampleGnomonicPatch(frame, spec);
+        ASSERT_TRUE(onEarth.has_value());
+        ASSERT_TRUE(onSmall.has_value());
 
-        double totalThick = 0.0;
-        double logK = 0.0;
-        double logD = 0.0;
+        // the same kilometers are twice the angle on half the radius
+        const double earthDeg = static_cast<double>(onEarth->LatDeg.front() - onEarth->LatDeg.back());
+        const double smallDeg = static_cast<double>(onSmall->LatDeg.front() - onSmall->LatDeg.back());
+        EXPECT_NEAR(smallDeg / earthDeg, 2.0, 0.01);
 
-        for (uint32_t i = 0u; i < patch.Strata.Stack.LayerCount; ++i)
+        const std::filesystem::path folder = std::filesystem::temp_directory_path() / "dd_patch_planet_test";
+        ASSERT_EQ(WritePatchDirectory(folder, *onEarth, "run", false), PatchError::Success);
+        EXPECT_FALSE(planet::LoadRecordedPlanet(folder / "patch_meta.json").has_value());
+        ASSERT_EQ(WritePatchDirectory(folder, *onSmall, "run", false), PatchError::Success);
+        const std::optional<planet::DescriptorResult> recorded =
+            planet::LoadRecordedPlanet(folder / "patch_meta.json");
+        ASSERT_TRUE(recorded.has_value());
+        EXPECT_TRUE(recorded->Descriptor == world);
+        std::filesystem::remove_all(folder);
+    }
+
+    TEST(PlanetPatchTests, AStackFollowsThePastOfItsTerrane)
+    {
+        TerraneFacts facts{};
+        facts.Id = 4711;
+        facts.Cells = 500;
+        facts.FoldShortening = 0.4;
+        facts.Broken = 1.0;
+        facts.FamilyShare[static_cast<size_t>(geo::RockFamily::Metamorphic)] = 0.6;
+        facts.FamilyShare[static_cast<size_t>(geo::RockFamily::ShaleSlate)] = 0.4;
+        facts.Past = TerranePast{ .ShelfMy = 50.0, .WarmShelfMy = 45.0, .DesertMy = 10.0 };
+        const TerraneStack warm = BuildTerraneStack(facts);
+
+        EXPECT_EQ(warm.Kind, StackKind::CarbonatePlatform);
+        EXPECT_NEAR(warm.DepositedM, (50.0 * 40.0) + (10.0 * 3.0), 1.0e-9);
+        EXPECT_EQ(warm.Stack.Basement.Family, geo::RockFamily::Metamorphic);
+        EXPECT_EQ(warm.Stack.Bands.Rock.Family, geo::RockFamily::ShaleSlate);
+        EXPECT_NEAR(warm.Structure.BandShare, 0.4, 1.0e-9);
+        EXPECT_LT(warm.Stack.LayerCount, geo::k_StrataMaxLayers);
+
+        // the same terrane gives the same rock in every patch
+        const TerraneStack again = BuildTerraneStack(facts);
+        EXPECT_EQ(warm.Params.Seed, again.Params.Seed);
+        EXPECT_EQ(warm.Params.Datum_m, again.Params.Datum_m);
+
+        facts.Past = TerranePast{ .ShelfMy = 50.0, .WarmShelfMy = 5.0, .DesertMy = 0.0 };
+        EXPECT_EQ(BuildTerraneStack(facts).Kind, StackKind::ColdShelf);
+        facts.Past = TerranePast{ .ShelfMy = 5.0, .WarmShelfMy = 5.0, .DesertMy = 40.0 };
+        EXPECT_EQ(BuildTerraneStack(facts).Kind, StackKind::RedBeds);
+        facts.FamilyShare = {};
+        facts.FamilyShare[static_cast<size_t>(geo::RockFamily::MaficVolcanic)] = 0.9;
+        facts.LipKm = 8.0;
+        EXPECT_EQ(BuildTerraneStack(facts).Kind, StackKind::Traps);
+    }
+
+    // An arc on a meridian, a hot spot under thick crust, one under thin crust, and an arc that went out long ago.
+    TEST(PlanetPatchTests, EachKindOfVolcanoComesFromItsSource)
+    {
+        ContinuumFrameData frame{};
+        frame.Order = 6u;
+        frame.CellCount = static_cast<int32_t>(geo::HealpixPixelCount(frame.Order));
+        frame.TimeMy = 425.0;
+        frame.VolcSource.assign(static_cast<size_t>(frame.CellCount), 0.0f);
+        frame.LastEruptionMy.assign(static_cast<size_t>(frame.CellCount), -1.0f);
+        frame.ThicknessKm.assign(static_cast<size_t>(frame.CellCount), 36.0f);
+        const math::Double3 thick = math::Double3{ -1.0, 0.0, 0.3 }.Normalized();
+        const math::Double3 thin = math::Double3{ -1.0, 0.0, -0.3 }.Normalized();
+
+        for (int32_t cell = 0; cell < frame.CellCount; ++cell)
         {
-            const geo::StrataLayer& lyr = patch.Strata.Stack.Layers[i];
-            totalThick += lyr.Thickness_m;
+            const size_t i = static_cast<size_t>(cell);
+            const math::Double3 place = geo::HealpixPixelCenter(static_cast<uint64_t>(cell), frame.Order);
+            const bool onArc = place.x > 0.3 && std::abs(place.y) < 0.012;
+            const bool onOldArc = place.y > 0.3 && std::abs(place.x) < 0.012;
+            const bool onThick = place.Dot(thick) > 0.999;
+            const bool onThin = place.Dot(thin) > 0.999;
+            frame.VolcSource[i] = (onArc || onOldArc) ? 1.0f : ((onThick || onThin) ? 2.0f : 0.0f);
+            frame.LastEruptionMy[i] = onOldArc ? 380.0f : ((onArc || onThick || onThin) ? 425.0f : -1.0f);
+            frame.ThicknessKm[i] = onThin ? 9.0f : 36.0f;
         }
 
-        for (uint32_t i = 0u; i < patch.Strata.Stack.LayerCount; ++i)
+        const std::vector<Eruption> eruptions = PlanEruptions(frame, 25.0);
+        std::vector<math::Double3> arcSites;
+        int32_t cones = 0;
+        int32_t calderas = 0;
+        int32_t shields = 0;
+
+        for (const Eruption& eruption : eruptions)
         {
-            const geo::StrataLayer& lyr = patch.Strata.Stack.Layers[i];
-            const double w = lyr.Thickness_m / totalThick;
-            logK += w * std::log(lyr.Erodibility);
-            logD += w * std::log(lyr.Diffusivity);
+            EXPECT_GT(eruption.EndMy, 0.0);
+            EXPECT_GT(eruption.VolumeKm3, 0.0);
+            EXPECT_LT(std::abs(eruption.Direction.x) < 0.25 ? 1.0 : 0.0, 0.5) << "the old arc must stay quiet";
+
+            if (eruption.Kind == EruptionKind::Stratovolcano)
+            {
+                ++cones;
+                EXPECT_LT(std::abs(eruption.Direction.y), 0.03);
+            }
+
+            calderas += (eruption.Kind == EruptionKind::AshFlow) ? 1 : 0;
+            shields += (eruption.Kind == EruptionKind::Shield) ? 1 : 0;
+            EXPECT_EQ(eruption.SinkM > 0.0, eruption.Kind == EruptionKind::AshFlow);
         }
 
-        EXPECT_NEAR(std::exp(logK), 1.0, 1e-4);
-        EXPECT_NEAR(std::exp(logD), 1.0, 1e-4);
-        EXPECT_GE(patch.Strata.Stack.BasementDepth_m, 5000.0);
+        EXPECT_GT(calderas, 0);
+        EXPECT_GT(shields, 0);
+        // 145 degrees of arc hold about 160 sites, 65 to 130 km apart, with many eruptions in 25 My
+        EXPECT_GT(cones, 1000);
+
+        const std::vector<Eruption> again = PlanEruptions(frame, 25.0);
+        ASSERT_EQ(again.size(), eruptions.size());
+        EXPECT_EQ(again.back().StartMy, eruptions.back().StartMy);
+        EXPECT_EQ(again.back().VolumeKm3, eruptions.back().VolumeKm3);
+    }
+
+    TEST(PlanetPatchTests, ThePastCountsShallowSeaAndDesert)
+    {
+        constexpr uint32_t k_Order = 3u;
+        const size_t cells = geo::HealpixPixelCount(k_Order);
+        std::vector<float> id(cells, 0.0f);
+        std::vector<float> thickness(cells, 35.0f);
+        std::vector<float> height(cells, 3.0f);
+        double warmCells = 0.0;
+        double desertCells = 0.0;
+        double crustCells = 0.0;
+
+        for (size_t cell = 0u; cell < cells; ++cell)
+        {
+            const double latDeg = std::abs(std::asin(geo::HealpixPixelCenter(cell, k_Order).z)) * 180.0 / std::numbers::pi;
+            const bool isShelf = (cell % 2u) == 0u;
+            id[cell] = 5.0f;
+            // sea level stands at -0.5 km
+            height[cell] = isShelf ? -0.7f : -0.2f;
+            // thin crust is ocean floor and does not count
+            thickness[cell] = (cell % 5u == 0u) ? 7.0f : 35.0f;
+
+            if (thickness[cell] > 20.0f)
+            {
+                crustCells += 1.0;
+                warmCells += (isShelf && latDeg < 35.0) ? 1.0 : 0.0;
+                desertCells += (!isShelf && latDeg > 15.0 && latDeg < 35.0) ? 1.0 : 0.0;
+            }
+        }
+
+        TerranePastBuilder builder{ k_Order };
+        builder.AddFrame(id, thickness, height, -0.5, 10.0);
+        builder.AddFrame(id, thickness, height, -0.5, 6.0);
+        const std::vector<TerranePast> pasts = builder.Finish();
+
+        EXPECT_NEAR(pasts[5u].WarmShelfMy, 16.0 * warmCells / crustCells, 1.0e-9);
+        EXPECT_NEAR(pasts[5u].DesertMy, 16.0 * desertCells / crustCells, 1.0e-9);
+        EXPECT_GT(pasts[5u].ShelfMy, pasts[5u].WarmShelfMy);
+        EXPECT_EQ(pasts[6u].ShelfMy, 0.0);
+    }
+
+    // Folds that run in circles around a point outside the patch, as in a curved mountain range.
+    struct CurvedRange
+    {
+        FoldDirections Directions;
+        std::vector<float> Shortening;
+        std::vector<float> TerraneId;
+        std::vector<TerraneStack> Stacks;
+
+        CurvedRange(int32_t size, double dx_m)
+        {
+            const size_t cells = static_cast<size_t>(size) * static_cast<size_t>(size);
+            const double cornerM = -0.5 * dx_m * static_cast<double>(size);
+            Directions = FoldDirections{ .Width = size, .Height = size, .DxM = dx_m, .OriginM = { cornerM, cornerM }, .Cos2 = std::vector<float>(cells), .Sin2 = std::vector<float>(cells) };
+            Shortening.assign(cells, 0.4f);
+            TerraneId.assign(cells, 12.0f);
+
+            for (size_t i = 0u; i < cells; ++i)
+            {
+                const double angle = CircleAngle(PlaceOf(i));
+                Directions.Cos2[i] = static_cast<float>(0.6 * std::cos(2.0 * angle));
+                Directions.Sin2[i] = static_cast<float>(0.6 * std::sin(2.0 * angle));
+            }
+
+            TerraneFacts facts{};
+            facts.Id = 12;
+            facts.Cells = 300;
+            facts.FoldShortening = 0.4;
+            facts.Broken = 1.0;
+            facts.FamilyShare[static_cast<size_t>(geo::RockFamily::Metamorphic)] = 0.7;
+            facts.FamilyShare[static_cast<size_t>(geo::RockFamily::ShaleSlate)] = 0.3;
+            Stacks.push_back(BuildTerraneStack(facts));
+        }
+
+        [[nodiscard]] std::array<double, 2> PlaceOf(size_t cell) const
+        {
+            const size_t width = static_cast<size_t>(Directions.Width);
+            return { Directions.OriginM[0] + (static_cast<double>(cell % width) * Directions.DxM), Directions.OriginM[1] + (static_cast<double>(cell / width) * Directions.DxM) };
+        }
+
+        [[nodiscard]] static double CircleAngle(std::array<double, 2> place)
+        {
+            return std::atan2(place[1] - 500000.0, place[0] - 300000.0) + (0.5 * std::numbers::pi);
+        }
+    };
+
+    TEST(PlanetPatchTests, BandsCurveWithTheFolds)
+    {
+        CurvedRange range{ 192, 2500.0 };
+        const FoldFields fields = BuildFoldFields(range.Directions, range.Shortening, {}, range.TerraneId, range.Stacks);
+        const size_t width = 192u;
+        double along = 0.0;
+        double across = 0.0;
+        double under = 0.0;
+        double nearFault = 0.0;
+        double cells = 0.0;
+
+        for (size_t y = 16u; y < width - 16u; ++y)
+        {
+            for (size_t x = 16u; x < width - 16u; ++x)
+            {
+                const size_t i = (y * width) + x;
+                const double slopeX = static_cast<double>(fields.Band[i + 1u] - fields.Band[i - 1u]);
+                const double slopeY = static_cast<double>(fields.Band[i + width] - fields.Band[i - width]);
+                const double angle = CurvedRange::CircleAngle(range.PlaceOf(i));
+                along += std::pow((slopeX * std::cos(angle)) + (slopeY * std::sin(angle)), 2.0);
+                across += std::pow((slopeY * std::cos(angle)) - (slopeX * std::sin(angle)), 2.0);
+                under += (static_cast<double>(fields.Band[i]) < range.Stacks[0].Stack.Bands.Threshold) ? 1.0 : 0.0;
+                nearFault += (fields.FaultM[i] < 1000.0f) ? 1.0 : 0.0;
+                cells += 1.0;
+            }
+        }
+
+        // the noise changes at least three times faster across the folds than along them, everywhere on the curve
+        EXPECT_GT(across / along, 9.0);
+        EXPECT_NEAR(under / cells, 0.3, 0.06);
+        EXPECT_GT(nearFault / cells, 0.05);
+        EXPECT_LT(nearFault / cells, 0.35);
+    }
+
+    TEST(PlanetPatchTests, ParentAndPatchDrawTheSameBands)
+    {
+        CurvedRange coarse{ 96, 5000.0 };
+        CurvedRange fine{ 192, 2500.0 };
+        const FoldFields parent = BuildFoldFields(coarse.Directions, coarse.Shortening, {}, coarse.TerraneId, coarse.Stacks);
+        const FoldFields patch = BuildFoldFields(fine.Directions, fine.Shortening, {}, fine.TerraneId, fine.Stacks);
+        double both = 0.0;
+        double parentSquares = 0.0;
+        double patchSquares = 0.0;
+
+        for (size_t y = 8u; y < 88u; ++y)
+        {
+            for (size_t x = 8u; x < 88u; ++x)
+            {
+                // the two grids share their corner, so every second cell of the patch lies on a cell of the parent
+                const double a = static_cast<double>(parent.Band[(y * 96u) + x]);
+                const double b = static_cast<double>(patch.Band[(2u * y * 192u) + (2u * x)]);
+                both += a * b;
+                parentSquares += a * a;
+                patchSquares += b * b;
+            }
+        }
+
+        EXPECT_EQ(coarse.Stacks[0].Stack.Bands.Threshold, fine.Stacks[0].Stack.Bands.Threshold);
+        EXPECT_GT(both / std::sqrt(parentSquares * patchSquares), 0.95);
+    }
+
+    TEST(PlanetPatchTests, FoldsGrowOnlyWhereTheCrustIsSqueezed)
+    {
+        CurvedRange range{ 96, 5000.0 };
+        const size_t width = 96u;
+        std::vector<float> squeeze(range.TerraneId.size(), 0.0f);
+
+        // the right half is squeezed by 1 % per My
+        for (size_t i = 0u; i < squeeze.size(); ++i)
+        {
+            squeeze[i] = ((i % width) >= (width / 2u)) ? 0.01f : 0.0f;
+        }
+
+        // no faults, so the lift is the folds alone
+        range.Stacks[0].Structure.FaultThrowM = 0.0;
+        const FoldFields fields = BuildFoldFields(range.Directions, range.Shortening, squeeze, range.TerraneId, range.Stacks);
+        double sumSquares = 0.0;
+        double cells = 0.0;
+
+        for (size_t i = 0u; i < squeeze.size(); ++i)
+        {
+            if (squeeze[i] == 0.0f)
+            {
+                EXPECT_EQ(fields.GrowthMPerYr[i], 0.0f);
+                continue;
+            }
+
+            // an arch in the rock rises and a trough sinks, both by 25 times the squeeze
+            const double want = 1.0e-8 * 25.02 * static_cast<double>(fields.LiftM[i]);
+            EXPECT_NEAR(static_cast<double>(fields.GrowthMPerYr[i]), want, (0.002 * std::abs(want)) + 1.0e-12);
+            sumSquares += static_cast<double>(fields.GrowthMPerYr[i]) * static_cast<double>(fields.GrowthMPerYr[i]);
+            cells += 1.0;
+        }
+
+        EXPECT_GT(1000.0 * std::sqrt(sumSquares / cells), 0.05);
+    }
+
+    TEST(PlanetPatchTests, ASeamKeepsItsTotalOnACoarseGrid)
+    {
+        // two terranes that meet at one straight line: the extra softness summed across it is the same for both cell sizes
+        const auto softnessAcross = [](int32_t size, double dx_m) -> double
+        {
+            std::vector<float> id(static_cast<size_t>(size * size), 1.0f);
+
+            for (size_t i = 0u; i < id.size(); ++i)
+            {
+                id[i] = (static_cast<int32_t>(i) % size < size / 2) ? 1.0f : 2.0f;
+            }
+
+            const std::vector<float> factors = SeamFactors(id, {}, size, size, dx_m, 1.0);
+            double sum = 0.0;
+
+            for (int32_t x = 0; x < size; ++x)
+            {
+                sum += dx_m * static_cast<double>(factors[static_cast<size_t>(((size / 2) * size) + x)] - 1.0f);
+            }
+
+            return sum;
+        };
+
+        const double fine = softnessAcross(64, 625.0);
+        EXPECT_GT(fine, 3000.0);
+        EXPECT_NEAR(softnessAcross(16, 5000.0) / fine, 1.0, 0.12);
+        EXPECT_NEAR(softnessAcross(32, 1250.0) / fine, 1.0, 0.05);
+    }
+
+    // The damage marker counts stretching alone, so folds must break a belt too. An old run keeps its old scale.
+    TEST(PlanetPatchTests, FoldsAndStretchingBothBreakATerrane)
+    {
+        const std::vector<int32_t> ids{ 1, 2, 3 };
+        ContinuumFrameData frame{};
+        frame.CellCount = 3;
+        frame.TerraneId = { 1.0f, 2.0f, 3.0f };
+        frame.ThicknessKm = { 36.0f, 60.0f, 30.0f };
+        frame.ElevationAboveSeaKm = { 0.5f, 4.0f, 0.2f };
+        // a quiet platform, a belt, a rift
+        frame.FoldShortening = { 1.0f, 0.3f, 1.0f };
+        frame.PeakDamage = { 0.0f, 0.0f, 0.9f };
+        frame.HasWornMarker = true;
+        const math::Double3 east{ 0.0, 1.0, 0.0 };
+        const math::Double3 north{ 0.0, 0.0, 1.0 };
+        const std::vector<TerraneFacts> facts = GatherTerraneFacts(frame, ids, east, north);
+        ASSERT_EQ(facts.size(), 3u);
+        EXPECT_NEAR(facts[0].Broken, 0.0, 1.0e-9);
+        EXPECT_NEAR(facts[1].Broken, 1.0, 1.0e-9);
+        EXPECT_NEAR(facts[2].Broken, 1.0, 1.0e-9);
+
+        frame.HasWornMarker = false;
+        const std::vector<TerraneFacts> old = GatherTerraneFacts(frame, ids, east, north);
+        EXPECT_NEAR(old[1].Broken, 0.0, 1.0e-9);
+        EXPECT_NEAR(old[2].Broken, 0.6, 1.0e-6);
+    }
+
+    // The planet takes its wear off the shelf rock, the fill and the lava itself, so taking it off again removes cover that is there.
+    TEST(PlanetPatchTests, TheCoverOfACellIsNotWornTwice)
+    {
+        const std::vector<float> warm{ 0.0f, 10.0f, 10.0f, 200.0f, 0.0f, 0.0f, 0.0f, 0.0f, 25.0f };
+        const std::vector<float> cool{ 0.0f, 0.0f, 5.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+        const std::vector<float> shelf = ShelfCoverM(warm, cool);
+        EXPECT_FLOAT_EQ(shelf[1], 400.0f);
+        EXPECT_FLOAT_EQ(shelf[2], 600.0f);
+        EXPECT_FLOAT_EQ(shelf[3], 3500.0f);
+        EXPECT_FLOAT_EQ(shelf[8], 1000.0f);
+
+        const std::vector<float> desert(9u, 100.0f);
+        const std::vector<float> fill{ 0.0f, 0.0f, 0.0f, 0.0f, 2.0f, 0.0f, 0.0f, 0.0f, 2.0f };
+        const std::vector<float> lava{ 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f };
+        const std::vector<float> worn{ 0.0f, 6.0f, 0.0f, 6.0f, 1.5f, 6.0f, 6.0f, 0.05f, 6.0f };
+        const CoverLayers layers{ .ShelfM = shelf, .DesertM = desert, .FillKm = fill, .LavaKm = lava, .WornKm = worn };
+        const std::vector<float> net = CellCoverM(layers);
+        EXPECT_FLOAT_EQ(net[0], 100.0f);
+        EXPECT_FLOAT_EQ(net[1], 400.0f);
+        EXPECT_FLOAT_EQ(net[4], 2000.0f);
+        EXPECT_FLOAT_EQ(net[5], 1000.0f);
+        EXPECT_FLOAT_EQ(net[6], 0.0f);
+        EXPECT_FLOAT_EQ(net[7], 50.0f);
+        EXPECT_FLOAT_EQ(net[8], 3000.0f);
+    }
+
+    TEST(PlanetPatchTests, OldFaultsHealAndBreakingCrustStaysFresh)
+    {
+        // age 0, 100 and 300 My; no belt on record; no belt, but the crust breaks now; three cells to fill the group
+        const std::vector<float> lastOrogeny{ 400.0f, 300.0f, 100.0f, -1.0f, -1.0f, 400.0f, 400.0f, 400.0f };
+        const std::vector<float> damage{ 0.0f, 0.0f, 0.0f, 0.0f, 3.0f, 0.0f, 0.0f, 0.0f };
+        const std::vector<float> fresh = FaultFreshness(lastOrogeny, damage, 400.0, 100.0);
+        EXPECT_FLOAT_EQ(fresh[0], 1.0f);
+        EXPECT_FLOAT_EQ(fresh[1], 0.675f);
+        EXPECT_FLOAT_EQ(fresh[2], 0.5125f);
+        EXPECT_FLOAT_EQ(fresh[3], 0.35f);
+        EXPECT_FLOAT_EQ(fresh[4], 1.0f);
     }
 
     TEST(PlanetPatchTests, NpyRoundTripExact)
@@ -612,6 +989,24 @@ namespace
         EXPECT_FLOAT_EQ(loaded->ElevationAboveSeaKm[0], 2.0f);
         ASSERT_EQ(loaded->VolcGrowthKmMy.size(), k_Cells);
         EXPECT_NEAR(loaded->VolcGrowthKmMy[0], 0.1f, 1e-5f);
+        EXPECT_FALSE(loaded->Planet.has_value());
+        EXPECT_EQ(loaded->PlanetRadiusKm, 6371.0);
+
+        planet::PlanetDescriptor world{};
+        world.Body.Radius = planet::Length{ 3000.0, planet::LengthUnit::Kilometer };
+
+        {
+            std::ofstream metaFile{ tmpDir / "raw_frames.json" };
+            metaFile << R"({ "order": 0, "cells": 12, "archive_file": "continuum.pcon", "planet": )"
+                     << planet::WritePlanetDescriptor(world)
+                     << R"(, "frames": [ { "t_my": 0.0 }, { "t_my": 5.0 }, { "t_my": 10.0 } ] })";
+        }
+
+        loaded = LoadContinuumFrame(tmpDir, 2, 0.0);
+        ASSERT_TRUE(loaded.has_value());
+        ASSERT_TRUE(loaded->Planet.has_value());
+        EXPECT_TRUE(*loaded->Planet == world);
+        EXPECT_EQ(loaded->PlanetRadiusKm, 3000.0);
 
         std::filesystem::remove_all(tmpDir, ec);
     }

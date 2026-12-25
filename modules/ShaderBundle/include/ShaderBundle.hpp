@@ -74,7 +74,7 @@ namespace rhi
         [[nodiscard]] ShaderBundleResult<const lodestone::ManifestIndex*> ModuleIndex(std::string_view module_name) const;
 
     private:
-        explicit ShaderBundle(std::unique_ptr<ShaderBundleImpl>&& _impl) noexcept;
+        explicit ShaderBundle(std::unique_ptr<ShaderBundleImpl>&& impl) noexcept;
 
         std::unique_ptr<ShaderBundleImpl> impl;
     };

@@ -125,7 +125,7 @@ namespace
         for (int32_t window = 0; window < k_Windows; ++window)
         {
             const double nowYr = static_cast<double>(window) * k_WindowYr;
-            controller.Update(lakes, bed, nowYr, nowYr + k_WindowYr);
+            controller.Update(lakes, bed, {}, nowYr, nowYr + k_WindowYr);
 
             for (size_t i = 0u; i < k_Count; ++i)
             {

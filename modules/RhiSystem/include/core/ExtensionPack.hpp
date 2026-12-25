@@ -74,6 +74,6 @@ namespace rhi
         bool deviceExtensionsResolved{ false };
     };
 
-} // namespace rhi
+}
 
 #endif // RHI_SYSTEM_EXTENSION_PACK_HPP

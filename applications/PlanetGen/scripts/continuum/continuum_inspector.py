@@ -29,7 +29,7 @@ import threading
 import urllib.parse
 import webbrowser
 from collections import OrderedDict
-from typing import Any
+from typing import Any, NamedTuple
 
 import numpy as np
 from PIL import Image
@@ -429,6 +429,117 @@ def get_equirect_lut(order: int, w: int, h: int) -> np.ndarray:
     return pix
 
 
+# Colors of the volcano sources 1..4: arc, hot spot, rift, flood basalt.
+VOLCANO_SOURCE_RGB = np.array(
+    [[0, 0, 0], [255, 70, 40], [235, 70, 235], [255, 215, 60], [255, 140, 40]], dtype=np.float32
+)
+VOLCANO_FADE_MY = 60.0
+
+# Colors of the regional metamorphic grades 1..3: greenschist, amphibolite, granulite.
+META_GRADE_RGB = np.array([[0, 0, 0], [92, 176, 104], [78, 112, 224], [250, 170, 66]], dtype=np.float32)
+
+# Colors for 1, 2, 3, and 4 or more collisions.
+OROGENY_COUNT_RGB = np.array(
+    [[0, 0, 0], [112, 72, 150], [196, 84, 150], [250, 140, 110], [255, 232, 160]], dtype=np.float32
+)
+
+HISTORY_LAYERS = (
+    "volcanoes",
+    "meta_grade",
+    "orogeny_count",
+    "orogeny_age",
+    "shelf_cover",
+    "peak_extension",
+)
+
+
+def _color_ramp(u: np.ndarray, stops: tuple[tuple[int, int, int], ...]) -> np.ndarray:
+    """Returns the color at u in [0, 1] on evenly spaced RGB stops."""
+    table = np.array(stops, dtype=np.float32)
+    positions = np.linspace(0.0, 1.0, len(stops))
+    return np.stack([np.interp(u, positions, table[:, c]) for c in range(3)], axis=-1).astype(np.float32)
+
+
+def _quiet_ground_rgb(height_m: np.ndarray, crust: np.ndarray) -> np.ndarray:
+    """Returns a dark map of ocean, flooded crust, land, and coastline, so that a sparse layer has a place to sit."""
+    above_sea = height_m >= 0.0
+    rgb = np.empty(height_m.shape + (3,), dtype=np.float32)
+    rgb[:] = (14.0, 22.0, 38.0)
+    rgb[crust] = (32.0, 42.0, 60.0)
+    rgb[above_sea] = (62.0, 65.0, 72.0)
+
+    coast = np.zeros_like(above_sea)
+    coast[:, :-1] |= above_sea[:, :-1] != above_sea[:, 1:]
+    coast[:-1, :] |= above_sea[:-1, :] != above_sea[1:, :]
+    rgb[coast] = (128.0, 132.0, 138.0)
+    return rgb
+
+
+def _render_history_rgb(
+    raw_fields: dict[str, np.ndarray],
+    raw_meta: dict[str, Any] | None,
+    frame_idx: int,
+    layer_id: str,
+    pix: np.ndarray,
+) -> np.ndarray:
+    """Draws one of HISTORY_LAYERS: what happened to the crust, painted over a dark map."""
+
+    def field(name: str) -> np.ndarray:
+        arr = raw_fields[name]
+        return np.asarray(arr[max(0, min(frame_idx, arr.shape[0] - 1))])[pix]
+
+    height_m = _compute_elevation_m(raw_fields, raw_meta, frame_idx, pix)
+    crust = field("thickness_km") > 0.25
+    frames_meta = (raw_meta or {}).get("frames") or [{}]
+    now_my = float(frames_meta[max(0, min(frame_idx, len(frames_meta) - 1))].get("t_my", 0.0))
+
+    if layer_id == "volcanoes":
+        ground = _render_satmap_rgb(height_m).astype(np.float32) * 0.42
+        source = np.rint(field("volc_source")).astype(np.int32).clip(0, 4)
+        age_my = now_my - field("last_eruption_my")
+        color = VOLCANO_SOURCE_RGB[source]
+        active = (source > 0) & (age_my >= 0.0) & (age_my < VOLCANO_FADE_MY)
+        if "volc_intensity" in raw_fields:
+            brightness = 0.25 + 0.75 * field("volc_intensity").clip(0.0, 1.0)
+        else:
+            # Older captures have no strength, so the brightness shows the age.
+            brightness = 1.0 - 0.75 * np.clip(age_my / VOLCANO_FADE_MY, 0.0, 1.0)
+        cover = np.where(active, brightness, 0.0)
+        return (ground * (1.0 - cover[..., None]) + color * cover[..., None]).clip(0, 255).astype(np.uint8)
+
+    ground = _quiet_ground_rgb(height_m, crust)
+
+    if layer_id == "meta_grade":
+        grade = np.rint(field("meta_grade")).astype(np.int32).clip(0, 3)
+        color = META_GRADE_RGB[grade]
+        cover = np.where(grade > 0, 0.88, 0.0)
+    elif layer_id == "orogeny_count":
+        count = np.rint(field("orogeny_count")).astype(np.int32).clip(0, 4)
+        color = OROGENY_COUNT_RGB[count]
+        cover = np.where(count > 0, 0.94, 0.0)
+    elif layer_id == "orogeny_age":
+        last_my = field("last_orogeny_my")
+        age = np.clip((now_my - last_my) / 400.0, 0.0, 1.0)
+        color = _color_ramp(age, ((255, 238, 150), (236, 120, 80), (150, 60, 130), (72, 62, 140)))
+        cover = np.where(last_my >= 0.0, 0.94, 0.0)
+    elif layer_id == "shelf_cover":
+        warm = np.maximum(field("warm_carbonate_my"), 0.0)
+        cool = np.maximum(field("cool_clastic_my"), 0.0)
+        total = warm + cool
+        share = warm / np.maximum(total, 1.0e-6)
+        color = _color_ramp(share, ((230, 132, 58), (150, 172, 128), (60, 222, 208)))
+        cover = 1.0 - np.exp(-total / 40.0)
+    else:
+        value = field("peak_extension")
+        color = _color_ramp(
+            np.clip(value / 2.0, 0.0, 1.0), ((24, 70, 84), (30, 140, 140), (120, 214, 130), (250, 250, 170))
+        )
+        cover = _smoothstep_np(0.05, 0.25, value)
+
+    cover = np.where(crust, cover, 0.0)[..., None]
+    return (ground * (1.0 - cover) + color * cover).clip(0, 255).astype(np.uint8)
+
+
 def render_raw_layer_png(
     raw_fields: dict[str, np.ndarray],
     order: int,
@@ -441,7 +552,18 @@ def render_raw_layer_png(
     if "thickness_km" not in raw_fields:
         return None
 
+    required = LAYER_FIELDS.get(layer_id)
+    if required is None or not all(name in raw_fields for name in required):
+        return None
+
     pix = get_equirect_lut(order, w, h)
+
+    if layer_id in HISTORY_LAYERS:
+        rgb = _render_history_rgb(raw_fields, raw_meta, frame_idx, layer_id, pix)
+        buf = io.BytesIO()
+        Image.fromarray(rgb, mode="RGB").save(buf, format="PNG", compress_level=1)
+        return buf.getvalue()
+
     t_arr = raw_fields["thickness_km"]
     fi_t = max(0, min(frame_idx, t_arr.shape[0] - 1))
     t_img = t_arr[fi_t][pix]
@@ -674,31 +796,72 @@ _PCON_CHANNEL_MAP = {
 }
 
 
-def _load_pcon_memmap(archive_path: str) -> dict[str, np.ndarray] | None:
-    """Open a DDPCON01 continuum.pcon archive via read-only numpy.memmap views."""
-    file_size = os.path.getsize(archive_path)
-    if file_size < _PCON_HEADER_STRUCT.size:
-        return None
-    with open(archive_path, "rb") as f:
-        header_bytes = f.read(_PCON_HEADER_STRUCT.size)
-        magic, version, _flags, _order, cell_count, frame_count, _max_frames, channel_count, _res0, table_off, _data_off, _total_bytes = _PCON_HEADER_STRUCT.unpack(header_bytes)
-        if magic != _PCON_MAGIC or version != 1 or frame_count == 0 or cell_count == 0:
-            return None
-        f.seek(table_off)
-        table_bytes = f.read(channel_count * _PCON_ENTRY_STRUCT.size)
-    if len(table_bytes) < channel_count * _PCON_ENTRY_STRUCT.size:
-        return None
+# The raw fields that each marker layer reads. A run offers a layer only when it has all of them.
+LAYER_FIELDS: dict[str, tuple[str, ...]] = {
+    "satmap": ("thickness_km",),
+    "volcanoes": ("thickness_km", "volc_source", "last_eruption_my"),
+    "rock_family": ("thickness_km", "rock_family"),
+    "terrane_id": ("thickness_km", "terrane_id"),
+    "fold_shortening": ("thickness_km", "fold_shortening"),
+    "fold_strike": ("thickness_km", "fold_strike"),
+    "resurface_age": ("thickness_km", "resurface_age"),
+    "peak_burial": ("thickness_km", "peak_burial"),
+    "exhumation": ("thickness_km", "peak_burial"),
+    "paleo_lat": ("thickness_km", "paleo_lat"),
+    "peak_damage": ("thickness_km", "peak_damage"),
+    "lip": ("thickness_km", "lip_km"),
+    "basin_fill": ("thickness_km", "basin_fill_km"),
+    "depression_depth": ("thickness_km", "depression_depth_km"),
+    "dynamic_topo": ("thickness_km", "dynamic_topo_km"),
+    "meta_grade": ("thickness_km", "meta_grade"),
+    "orogeny_count": ("thickness_km", "orogeny_count"),
+    "orogeny_age": ("thickness_km", "last_orogeny_my"),
+    "shelf_cover": ("thickness_km", "warm_carbonate_my", "cool_clastic_my"),
+    "peak_extension": ("thickness_km", "peak_extension"),
+}
 
-    fields: dict[str, np.ndarray] = {}
+
+class PconChannel(NamedTuple):
+    byte_offset: int
+    shape: tuple[int, ...]
+
+
+def _read_pcon_channels(archive_path: str) -> dict[str, PconChannel]:
+    """Reads the header of a DDPCON01 archive. Returns its float channels by field name, or {} if it is not usable."""
+    try:
+        with open(archive_path, "rb") as f:
+            header_bytes = f.read(_PCON_HEADER_STRUCT.size)
+            if len(header_bytes) < _PCON_HEADER_STRUCT.size:
+                return {}
+            magic, version, _flags, _order, cell_count, frame_count, _max_frames, channel_count, _res0, table_off, _data_off, _total_bytes = _PCON_HEADER_STRUCT.unpack(header_bytes)
+            if magic != _PCON_MAGIC or version != 1 or frame_count == 0 or cell_count == 0:
+                return {}
+            f.seek(table_off)
+            table_bytes = f.read(channel_count * _PCON_ENTRY_STRUCT.size)
+    except OSError:
+        return {}
+    if len(table_bytes) < channel_count * _PCON_ENTRY_STRUCT.size:
+        return {}
+
+    channels: dict[str, PconChannel] = {}
     for i in range(channel_count):
-        off = i * _PCON_ENTRY_STRUCT.size
-        raw_name, components, elem_type, byte_offset, _frame_stride, _byte_length = _PCON_ENTRY_STRUCT.unpack_from(table_bytes, off)
+        raw_name, components, elem_type, byte_offset, _frame_stride, _byte_length = _PCON_ENTRY_STRUCT.unpack_from(
+            table_bytes, i * _PCON_ENTRY_STRUCT.size
+        )
         if elem_type != 1:
             continue
-        ch_name = raw_name.split(b"\x00", 1)[0].decode("ascii", errors="ignore")
-        key = _PCON_CHANNEL_MAP.get(ch_name, ch_name)
+        channel_name = raw_name.split(b"\x00", 1)[0].decode("ascii", errors="ignore")
         shape = (frame_count, cell_count) if components == 1 else (frame_count, cell_count, components)
-        fields[key] = np.memmap(archive_path, dtype=np.float32, mode="r", offset=byte_offset, shape=shape)
+        channels[_PCON_CHANNEL_MAP.get(channel_name, channel_name)] = PconChannel(byte_offset, shape)
+    return channels
+
+
+def _load_pcon_memmap(archive_path: str) -> dict[str, np.ndarray] | None:
+    """Open a DDPCON01 continuum.pcon archive via read-only numpy.memmap views."""
+    fields: dict[str, np.ndarray] = {
+        name: np.memmap(archive_path, dtype=np.float32, mode="r", offset=channel.byte_offset, shape=channel.shape)
+        for name, channel in _read_pcon_channels(archive_path).items()
+    }
     return fields if fields else None
 
 
@@ -826,6 +989,64 @@ class RawFieldCache:
             return fields
 
 
+def _load_json(path: str) -> dict[str, Any]:
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            loaded = json.load(f)
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return loaded if isinstance(loaded, dict) else {}
+
+
+def _match_raw_frames(sheets: list[tuple[int, int, str]], raw_times_my: list[float], raw_frame_count: int) -> list[int | None]:
+    """Returns the raw frame of each sheet, or None where the capture has no raw data for that time.
+
+    Many captures dump raw data for fewer frames than they draw, so the two are matched by time."""
+    if raw_times_my:
+        times = np.array(raw_times_my, dtype=np.float64)
+        matched: list[int | None] = []
+        for _idx, my, _name in sheets:
+            nearest = int(np.argmin(np.abs(times - my)))
+            matched.append(nearest if abs(times[nearest] - my) <= 1.0 else None)
+        return matched
+
+    if raw_frame_count == len(sheets):
+        return list(range(len(sheets)))
+    # one frame with no time is the final state
+    if raw_frame_count == 1:
+        return [None] * (len(sheets) - 1) + [0]
+    return [None] * len(sheets)
+
+
+def _describe_raw_data(run_dir: str, filenames: list[str], cell_count: int) -> tuple[bool, list[str], list[float], int]:
+    """Returns whether the run has raw fields, its marker layers, the time of each raw frame, and the frame count."""
+    raw_dir = os.path.join(run_dir, "raw")
+    search_dir = raw_dir if os.path.isdir(raw_dir) else run_dir
+    meta = _load_json(os.path.join(search_dir, "raw_frames.json"))
+    frames_meta = meta.get("frames")
+    times = [float(f["t_my"]) for f in frames_meta if "t_my" in f] if isinstance(frames_meta, list) else []
+
+    channels = _read_pcon_channels(os.path.join(search_dir, str(meta.get("archive_file") or "continuum.pcon")))
+    if channels:
+        fields = set(channels)
+        frame_count = next(iter(channels.values())).shape[0]
+    else:
+        # the per-field files that the captures had before the archive
+        fields = {
+            _PCON_CHANNEL_MAP.get(name, name)
+            for name in (fn[: -len("_frames.f32")] for fn in filenames if fn.endswith("_frames.f32"))
+        }
+        frame_count = 0
+        for candidate in ("T_frames.f32", "thickness.f32"):
+            path = os.path.join(search_dir, candidate)
+            if os.path.isfile(path):
+                frame_count = os.path.getsize(path) // (4 * max(cell_count, 1))
+                break
+
+    layers = [layer for layer, required in LAYER_FIELDS.items() if fields.issuperset(required)]
+    return frame_count > 0, layers, times[:frame_count], frame_count
+
+
 def discover_runs(captures_root: str) -> list[dict[str, Any]]:
     """Walk captures_root and return continuum runs sorted newest-first."""
     runs: list[dict[str, Any]] = []
@@ -913,42 +1134,16 @@ def discover_runs(captures_root: str) -> list[dict[str, Any]]:
         mp4s = sorted(fn for fn in filenames if fn.lower().endswith(".mp4"))
         gifs = sorted(fn for fn in filenames if fn.lower().endswith(".gif"))
 
-        raw_dir = os.path.join(dirpath, "raw")
-        has_raw = (
-            os.path.isfile(os.path.join(dirpath, "T_frames.f32"))
-            or os.path.isfile(os.path.join(raw_dir, "thickness.f32"))
-            or os.path.isfile(os.path.join(dirpath, "thickness.f32"))
-        )
-        marker_layers: list[str] = []
-        if os.path.isfile(os.path.join(dirpath, "T_frames.f32")):
-            marker_layers.append("satmap")
-            if os.path.isfile(os.path.join(dirpath, "rock_family_frames.f32")):
-                marker_layers.append("rock_family")
-            if os.path.isfile(os.path.join(dirpath, "resurface_age_frames.f32")):
-                marker_layers.append("resurface_age")
-            if os.path.isfile(os.path.join(dirpath, "fold_shortening_frames.f32")):
-                marker_layers.append("fold_shortening")
-            if os.path.isfile(os.path.join(dirpath, "fold_strike_frames.f32")):
-                marker_layers.append("fold_strike")
-            if os.path.isfile(os.path.join(dirpath, "terrane_id_frames.f32")):
-                marker_layers.append("terrane_id")
-            if os.path.isfile(os.path.join(dirpath, "peak_burial_frames.f32")):
-                marker_layers.append("peak_burial")
-                marker_layers.append("exhumation")
-            if os.path.isfile(os.path.join(dirpath, "paleo_lat_frames.f32")):
-                marker_layers.append("paleo_lat")
-            if os.path.isfile(os.path.join(dirpath, "peak_damage_frames.f32")):
-                marker_layers.append("peak_damage")
-            if os.path.isfile(os.path.join(dirpath, "lip_frames.f32")):
-                marker_layers.append("lip")
-            if os.path.isfile(os.path.join(dirpath, "basin_fill_frames.f32")):
-                marker_layers.append("basin_fill")
-            if os.path.isfile(os.path.join(dirpath, "depression_depth_frames.f32")):
-                marker_layers.append("depression_depth")
-            if os.path.isfile(os.path.join(dirpath, "dynamic_topo_frames.f32")):
-                marker_layers.append("dynamic_topo")
+        order = int(summary.get("order", 7))
+        cell_count = int(summary.get("cell_count", 12 * (4 ** order)))
+        has_raw, marker_layers, raw_times_my, raw_frame_count = _describe_raw_data(dirpath, filenames, cell_count)
+        raw_frames = _match_raw_frames(sheets, raw_times_my, raw_frame_count)
+        # order 8 has 1024 cells around the equator, more than a sheet panel has pixels
+        layer_scale = 2 if order >= 8 and sheet_w // 3 < 1024 else 1
 
-        frames = [{"idx": idx, "my": my, "file": fn} for idx, my, fn in sheets]
+        frames = [
+            {"idx": idx, "my": my, "file": fn, "raw": raw} for (idx, my, fn), raw in zip(sheets, raw_frames)
+        ]
         runs.append(
             {
                 "id": rel,
@@ -964,6 +1159,10 @@ def discover_runs(captures_root: str) -> list[dict[str, Any]]:
                 "polar_file": polar_file,
                 "has_raw": has_raw,
                 "marker_layers": marker_layers,
+                "layer_w": layer_scale * (sheet_w // 3),
+                "layer_h": layer_scale * (sheet_h // 2),
+                # part of each layer URL, so that a browser drops pictures of an older capture or older colors
+                "layer_version": f"{int(mtime)}-{int(os.path.getmtime(__file__))}",
                 "mp4s": mp4s,
                 "gifs": gifs,
                 "summary": summary,
@@ -1132,8 +1331,8 @@ class ContinuumInspectorHandler(http.server.BaseHTTPRequestHandler):
                 self.send_error(404, "No raw frames")
                 return
             raw_meta = self.state.raw_cache.get_meta(run_dir)
-            w = int(run.get("panel_w", 768))
-            h = int(run.get("panel_h", 384))
+            w = int(run.get("layer_w", 768))
+            h = int(run.get("layer_h", 384))
             png_bytes = render_raw_layer_png(raw_fields, order, frame_idx, layer_id, w=w, h=h, raw_meta=raw_meta)
             if png_bytes is None:
                 self.send_error(404, "Layer unavailable")
@@ -1180,16 +1379,19 @@ class ContinuumInspectorHandler(http.server.BaseHTTPRequestHandler):
                 "fields": None,
             }
 
-            if run.get("has_raw"):
+            run_frames = run.get("frames") or []
+            raw_idx = run_frames[max(0, min(frame_idx, len(run_frames) - 1))].get("raw") if run_frames else None
+
+            if run.get("has_raw") and raw_idx is not None:
                 run_dir = os.path.abspath(os.path.join(self.state.captures_root, run_id))
                 raw_fields = self.state.raw_cache.get(run_dir, cell_count)
                 if raw_fields:
                     raw_meta = self.state.raw_cache.get_meta(run_dir)
                     sampled: dict[str, Any] = {}
                     if "thickness_km" in raw_fields:
-                        sampled["elev_m"] = round(float(_compute_elevation_m(raw_fields, raw_meta, frame_idx, pix)), 1)
+                        sampled["elev_m"] = round(float(_compute_elevation_m(raw_fields, raw_meta, raw_idx, pix)), 1)
                     for fname, arr in raw_fields.items():
-                        fi = max(0, min(frame_idx, arr.shape[0] - 1))
+                        fi = max(0, min(raw_idx, arr.shape[0] - 1))
                         if arr.ndim == 2:
                             sampled[fname] = round(float(arr[fi, pix]), 4)
                         elif fname == "rock_family":
@@ -1211,6 +1413,13 @@ class ContinuumInspectorHandler(http.server.BaseHTTPRequestHandler):
 class ThreadedTCPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
     allow_reuse_address = True
     daemon_threads = True
+    # the page loads many pictures at once, and the default queue of 5 refuses connections
+    request_queue_size = 128
+
+    def handle_error(self, request: Any, client_address: Any) -> None:
+        # a browser drops the pictures that it no longer needs, which is not a fault
+        if not isinstance(sys.exc_info()[1], ConnectionError):
+            super().handle_error(request, client_address)
 
 
 def main() -> None:

@@ -1,6 +1,7 @@
 #include "bind/Layout.hpp"
 #include "ShaderManifestFormat.hpp"
 #include "ShaderLibraryTypes.hpp"
+#include "bind/AddressBlocks.hpp"
 #include "bind/BindContext.hpp"
 #include "bind/Helpers.hpp"
 #include "bind/BoundGraph.hpp"
@@ -14,7 +15,7 @@
 #include <cstdint>
 #include <optional>
 #include <span>
-#include <string_view>
+#include <string>
 #include <vector>
 
 // One pass's pipeline: MergedLayoutView gives each resource once, with the mask of stages that read it. A dispatch
@@ -24,8 +25,8 @@ namespace loom::bind
 
 namespace
 {
-    std::string_view DisagreeingBindingName(std::span<const lodestone::manifest::EntryPointInstanceView> instances,
-                                            uint32_t record)
+    std::string DisagreeingBindingName(std::span<const lodestone::manifest::EntryPointInstanceView> instances,
+                                       uint32_t record)
     {
         for (const lodestone::manifest::EntryPointInstanceView& instance : instances)
         {
@@ -78,6 +79,7 @@ namespace
         {
             // RecordIndex is the binding record that the stages disagree on
             const uint32_t record = merged.error().RecordIndex;
+            const std::string bindingName = DisagreeingBindingName(instances, record);
 
             Diagnostic diag
             {
@@ -85,7 +87,7 @@ namespace
                 .Severity = DefaultSeverityOf(DiagnosticCode::LM304),
                 .Where = pass.Shader.Where,
                 .Pass = pass.Key,
-                .Binding = DisagreeingBindingName(instances, record),
+                .Binding = bindingName,
             };
 
             context.Sink.Report(diag);
@@ -98,6 +100,8 @@ namespace
         {
             layout.Resources.push_back(resource);
         }
+
+        layout.Blocks = ClassifyBlocks(resolved, layout.Resources);
 
         // SPIR-V delivers constants as one push constant range from offset 0 for every stage. A target that delivers
         // them in a uniform buffer gives each instance its own constants.

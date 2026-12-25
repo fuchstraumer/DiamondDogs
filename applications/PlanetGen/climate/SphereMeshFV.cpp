@@ -9,15 +9,14 @@
 #include <cstdint>
 #include <expected>
 #include <numbers>
-#include <numeric>
 #include <span>
 #include <utility>
 #include <vector>
 
 namespace planet::climate
 {
-    namespace
-    {
+namespace
+{
     double GeodesicM(const math::Double3& a, const math::Double3& b, double radius_m) noexcept;
     double TriangleArea2(const math::Double3& a, const math::Double3& b, const math::Double3& c) noexcept;
     double AngleCot(const math::Double3& corner, const math::Double3& p1, const math::Double3& p2) noexcept;
@@ -41,7 +40,7 @@ namespace planet::climate
                      int32_t a,
                      int32_t b,
                      int32_t c);
-    }
+}
 
 ClimateResult<SphereMeshFV> BuildSphereMeshFV(uint32_t order, double radius_km)
 {
@@ -95,87 +94,45 @@ ClimateResult<SphereMeshFV> BuildSphereMeshFV(uint32_t order, double radius_km)
     }
 
     std::vector<math::Double3> cellDirs(n);
+    geo::HealpixPixelCenters(order, cellDirs);
 
-    for (int32_t i = 0; i < cellCount; ++i)
+    const math::DoubleVector zero = math::DoubleVector::Zero();
+    const math::DoubleVector one = math::DoubleVector::Replicate(1.0);
+    const math::DoubleVector minusOne = math::DoubleVector::Replicate(-1.0);
+    const math::DoubleVector poleLen = math::DoubleVector::Replicate(1e-12);
+
+    // a sphere has a multiple of 4 cells: no tail
+    for (size_t idx = 0; idx < n; idx += 4u)
     {
-        const math::Double3 dir = geo::HealpixPixelCenter(static_cast<uint64_t>(i), order);
-        const size_t idx = static_cast<size_t>(i);
-        cellDirs[idx] = dir;
+        const math::DoubleVector3x4 dir = math::DoubleVector3x4::Load4Contiguous(&cellDirs[idx]);
+        const math::DoubleVector sinLat = one.Min(minusOne.Max(dir.z));
+        const math::DoubleVector cosLat = (-sinLat).MultiplyAdd(sinLat, one).Max(zero).Sqrt();
 
-        const double sinLat = std::clamp(dir.z, -1.0, 1.0);
-        const double cosLat = std::sqrt(std::max(0.0, 1.0 - sinLat * sinLat));
+        const math::DoubleVector3x4 flatEast{ -dir.y, dir.x, zero };
+        const math::DoubleVector eastLen = flatEast.Length();
+        const math::VectorMaskD offPole = eastLen.CompareGreater(poleLen);
+        const math::DoubleVector3x4 east{ math::Select(offPole, one, flatEast.x / eastLen),
+                                          math::Select(offPole, zero, flatEast.y / eastLen),
+                                          math::Select(offPole, zero, flatEast.z / eastLen) };
 
-        math::Double3 east{ -dir.y, dir.x, 0.0 };
-        const double eastLen = east.Length();
+        const math::DoubleVector3x4 up = dir.Cross(east);
+        const math::DoubleVector upLen = up.Length();
+        const math::VectorMaskD degenerate = upLen.CompareEqual(zero);
+        const math::DoubleVector3x4 north{ math::Select(degenerate, up.x / upLen, zero),
+                                           math::Select(degenerate, up.y / upLen, zero),
+                                           math::Select(degenerate, up.z / upLen, zero) };
 
-        if (eastLen > 1e-12)
-        {
-            east = east / eastLen;
-        }
-        else
-        {
-            east = math::Double3{ 1.0, 0.0, 0.0 };
-        }
-
-        const math::Double3 north = dir.Cross(east).Normalized();
-
-        mesh.DirX[idx] = static_cast<float>(dir.x);
-        mesh.DirY[idx] = static_cast<float>(dir.y);
-        mesh.DirZ[idx] = static_cast<float>(dir.z);
-        mesh.SinLat[idx] = static_cast<float>(sinLat);
-        mesh.CosLat[idx] = static_cast<float>(cosLat);
-        mesh.EastX[idx] = static_cast<float>(east.x);
-        mesh.EastY[idx] = static_cast<float>(east.y);
-        mesh.EastZ[idx] = static_cast<float>(east.z);
-        mesh.NorthX[idx] = static_cast<float>(north.x);
-        mesh.NorthY[idx] = static_cast<float>(north.y);
-        mesh.NorthZ[idx] = static_cast<float>(north.z);
-    }
-
-    // Group pixels into iso-latitude rings ordered north to south.
-    std::vector<int32_t> sortedCells(n);
-    std::iota(sortedCells.begin(), sortedCells.end(), 0);
-    const auto compareZ = [&cellDirs](int32_t a, int32_t b)
-    {
-        return cellDirs[static_cast<size_t>(a)].z > cellDirs[static_cast<size_t>(b)].z;
-    };
-    std::ranges::sort(sortedCells, compareZ);
-
-    constexpr double k_RingSinLatTol = 1e-9;
-    double currentSinLat = cellDirs[static_cast<size_t>(sortedCells[0])].z;
-    double ringSumSinLat = 0.0;
-    int32_t ringCount = 0;
-
-    for (int32_t cell : sortedCells)
-    {
-        const double z = cellDirs[static_cast<size_t>(cell)].z;
-
-        if (ringCount > 0 && std::abs(z - currentSinLat) > k_RingSinLatTol)
-        {
-            mesh.RingSinLat.push_back(static_cast<float>(ringSumSinLat / static_cast<double>(ringCount)));
-            mesh.RingCellCount.push_back(ringCount);
-            currentSinLat = z;
-            ringSumSinLat = 0.0;
-            ringCount = 0;
-        }
-
-        const int32_t ringIdx = static_cast<int32_t>(mesh.RingSinLat.size());
-        mesh.RingIndex[static_cast<size_t>(cell)] = ringIdx;
-        ringSumSinLat += z;
-        ++ringCount;
-    }
-
-    if (ringCount > 0)
-    {
-        mesh.RingSinLat.push_back(static_cast<float>(ringSumSinLat / static_cast<double>(ringCount)));
-        mesh.RingCellCount.push_back(ringCount);
-    }
-
-    mesh.RingCount = static_cast<int32_t>(mesh.RingSinLat.size());
-
-    if (mesh.RingCount != 4 * nside - 1)
-    {
-        return std::unexpected(ClimateError::InvalidMesh);
+        dir.x.StoreFloat(&mesh.DirX[idx]);
+        dir.y.StoreFloat(&mesh.DirY[idx]);
+        dir.z.StoreFloat(&mesh.DirZ[idx]);
+        sinLat.StoreFloat(&mesh.SinLat[idx]);
+        cosLat.StoreFloat(&mesh.CosLat[idx]);
+        east.x.StoreFloat(&mesh.EastX[idx]);
+        east.y.StoreFloat(&mesh.EastY[idx]);
+        east.z.StoreFloat(&mesh.EastZ[idx]);
+        north.x.StoreFloat(&mesh.NorthX[idx]);
+        north.y.StoreFloat(&mesh.NorthY[idx]);
+        north.z.StoreFloat(&mesh.NorthZ[idx]);
     }
 
     // Cardinal directions in geo::HealpixNeighbors8: 0 = W(-x), 2 = N(+y), 4 = E(+x), 6 = S(-y).
@@ -197,7 +154,15 @@ ClimateResult<SphereMeshFV> BuildSphereMeshFV(uint32_t order, double radius_km)
         std::array<int32_t, 2>{ 2, 3 },
         std::array<int32_t, 2>{ 3, 0 },
     };
-    const double invNside = 1.0 / static_cast<double>(nside);
+    const uint32_t lastInFace = static_cast<uint32_t>(nside - 1);
+    const size_t cornerStride = static_cast<size_t>(nside) + 1u;
+    std::vector<math::Double3> faceCorners(cornerStride * cornerStride);
+
+    // HEALPix iso-latitude rings, north to south; all centres of a ring have the same z
+    mesh.RingCount = 4 * nside - 1;
+    mesh.RingSinLat.resize(static_cast<size_t>(mesh.RingCount));
+    mesh.RingCellCount.assign(static_cast<size_t>(mesh.RingCount), 0);
+    std::vector<double> ringZ(static_cast<size_t>(mesh.RingCount));
 
     std::vector<double> femAreaUnit(n, 0.0);
     std::vector<std::array<int32_t, 8>> femNbrs(n);
@@ -211,17 +176,26 @@ ClimateResult<SphereMeshFV> BuildSphereMeshFV(uint32_t order, double radius_km)
         const size_t idx = static_cast<size_t>(i);
         const math::Double3 rI = cellDirs[idx];
 
-        const double x0 = static_cast<double>(pix.X) * invNside;
-        const double x1 = static_cast<double>(pix.X + 1u) * invNside;
-        const double y0 = static_cast<double>(pix.Y) * invNside;
-        const double y1 = static_cast<double>(pix.Y + 1u) * invNside;
+        const int32_t southRing = 2 + static_cast<int32_t>(pix.Face / 4u);
+        const int32_t ring = southRing * nside - static_cast<int32_t>(pix.X + pix.Y) - 2;
+        mesh.RingIndex[idx] = ring;
+        ++mesh.RingCellCount[static_cast<size_t>(ring)];
+        ringZ[static_cast<size_t>(ring)] = rI.z;
 
+        // the cells of a face follow each other in the nested scheme
+        if ((i & (nside * nside - 1)) == 0)
+        {
+            geo::HealpixFaceCorners(pix.Face, order, faceCorners);
+        }
+
+        const size_t south = static_cast<size_t>(pix.Y) * cornerStride + pix.X;
+        const size_t north = south + cornerStride;
         const std::array<math::Double3, 4> corners
         {
-            geo::HealpixFaceToDirection(geo::HealpixFacePoint{ pix.Face, x0, y0 }),
-            geo::HealpixFaceToDirection(geo::HealpixFacePoint{ pix.Face, x0, y1 }),
-            geo::HealpixFaceToDirection(geo::HealpixFacePoint{ pix.Face, x1, y1 }),
-            geo::HealpixFaceToDirection(geo::HealpixFacePoint{ pix.Face, x1, y0 }),
+            faceCorners[south],
+            faceCorners[north],
+            faceCorners[north + 1u],
+            faceCorners[south + 1u],
         };
 
         for (int32_t e = 0; e < 4; ++e)
@@ -232,6 +206,13 @@ ClimateResult<SphereMeshFV> BuildSphereMeshFV(uint32_t order, double radius_km)
             if (nb < 0 || nb >= cellCount)
             {
                 return std::unexpected(ClimateError::InvalidMesh);
+            }
+
+            // An edge inside a face has the same bits from both cells: the west or south cell computes it.
+            if ((e == 0 && pix.X > 0u) || (e == 3 && pix.Y > 0u))
+            {
+                mesh.EdgeNbr[eIdx][idx] = nb;
+                continue;
             }
 
             const math::Double3 rNb = cellDirs[static_cast<size_t>(nb)];
@@ -251,6 +232,15 @@ ClimateResult<SphereMeshFV> BuildSphereMeshFV(uint32_t order, double radius_km)
             mesh.EdgeLenM[eIdx][idx] = static_cast<float>(edgeLenM);
             mesh.EdgeDistM[eIdx][idx] = static_cast<float>(edgeDistM);
             mesh.EdgeGeom[eIdx][idx] = static_cast<float>(edgeGeom);
+
+            if ((e == 2 && pix.X < lastInFace) || (e == 1 && pix.Y < lastInFace))
+            {
+                const size_t mirror = eIdx ^ 2u;
+                const size_t other = static_cast<size_t>(nb);
+                mesh.EdgeLenM[mirror][other] = mesh.EdgeLenM[eIdx][idx];
+                mesh.EdgeDistM[mirror][other] = mesh.EdgeDistM[eIdx][idx];
+                mesh.EdgeGeom[mirror][other] = mesh.EdgeGeom[eIdx][idx];
+            }
         }
 
         // Visit each dual corner (3-way or 4-way cell face) exactly once via its minimum cell index.
@@ -317,6 +307,19 @@ ClimateResult<SphereMeshFV> BuildSphereMeshFV(uint32_t order, double radius_km)
         }
     }
 
+    for (size_t ring = 0; ring < mesh.RingSinLat.size(); ++ring)
+    {
+        double sum = 0.0;
+
+        // repeated adds, not count * z: they round in another way
+        for (int32_t k = 0; k < mesh.RingCellCount[ring]; ++k)
+        {
+            sum += ringZ[ring];
+        }
+
+        mesh.RingSinLat[ring] = static_cast<float>(sum / static_cast<double>(mesh.RingCellCount[ring]));
+    }
+
     return mesh;
 }
 
@@ -349,8 +352,8 @@ ClimateResult<std::vector<SphereMeshFV>> BuildSphereMeshHierarchy(uint32_t fine_
     return levels;
 }
 
-    namespace
-    {
+namespace
+{
     double GeodesicM(const math::Double3& a, const math::Double3& b, double radius_m) noexcept
     {
         const double d = std::clamp(a.Dot(b), -1.0, 1.0);
@@ -435,5 +438,5 @@ ClimateResult<std::vector<SphereMeshFV>> BuildSphereMeshHierarchy(uint32_t fine_
         AddSymmetricEdge(nbrs, weights, counts, a, c, 0.5 * AngleCot(pb, pa, pc));
         AddSymmetricEdge(nbrs, weights, counts, a, b, 0.5 * AngleCot(pc, pa, pb));
     }
-    }
+}
 }

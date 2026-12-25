@@ -17,17 +17,40 @@ namespace
     constexpr double k_MaxRateMYr = 2.0e-3;
     constexpr double k_WindowYr = 2.0e5;
 
+    // One block that the anchor leaves out, and the height of one cell at its edge over the plain.
+    struct LeftOutBlock
+    {
+        float EdgeCellM;
+    };
+
+    constexpr size_t k_EdgeCell = (24u * static_cast<size_t>(k_Size)) + 17u;
+
+    [[nodiscard]] std::vector<float> CorrectionOf(float peak_m, float rise_m);
+
     // The corrections of one update of flat ground at 1000 m with one peak of peak_m in the middle of each block, which has to
-    // rise by rise_m in one window.
-    [[nodiscard]] std::vector<float> CorrectionOf(float peak_m, float rise_m)
+    // rise by rise_m in one window. The second block of the second row can be left out.
+    [[nodiscard]] std::vector<float> CorrectionOf(float peak_m, float rise_m, const LeftOutBlock* left_out)
     {
         std::vector<float> ground(k_Count, 1000.0f);
+        std::vector<float> oceanBase(k_Count, -1.0e30f);
 
         for (size_t i = 0u; i < k_Count; ++i)
         {
             const size_t x = i % static_cast<size_t>(k_Size);
             const size_t y = i / static_cast<size_t>(k_Size);
             ground[i] += (((x % 16u) == 8u) && ((y % 16u) == 8u)) ? peak_m : 0.0f;
+        }
+
+        if (left_out != nullptr)
+        {
+            for (size_t i = 0u; i < k_Count; ++i)
+            {
+                const size_t x = i % static_cast<size_t>(k_Size);
+                const size_t y = i / static_cast<size_t>(k_Size);
+                oceanBase[i] = ((x / 16u == 1u) && (y / 16u == 1u)) ? 1.0e30f : oceanBase[i];
+            }
+
+            ground[k_EdgeCell] = 1000.0f + left_out->EdgeCellM;
         }
 
         const std::vector<double> frameYr{ 0.0, k_WindowYr };
@@ -39,7 +62,6 @@ namespace
         }
 
         const std::vector<float> sediment(k_Count, 0.0f);
-        const std::vector<float> land(k_Count, -1.0e30f);
         const AnchorTarget target
         {
             .Width = k_Size,
@@ -47,13 +69,18 @@ namespace
             .BlockCells = 16,
             .FrameYr = frameYr,
             .FrameH = frames,
-            .OceanBase = land,
+            .OceanBase = oceanBase,
             .MaxRateMYr = k_MaxRateMYr,
         };
         AnchorController anchor{};
         anchor.Init(target, 1.0);
         anchor.Update(target, ground, sediment, 0.0, k_WindowYr, 0.0f);
         return anchor.CellU;
+    }
+
+    std::vector<float> CorrectionOf(float peak_m, float rise_m)
+    {
+        return CorrectionOf(peak_m, rise_m, nullptr);
     }
 
     // One high cell gets about ten times the rate of its block, because the correction goes to high ground first. The limit
@@ -84,6 +111,19 @@ namespace
         EXPECT_NEAR(bump / plain, 1.0, 0.1);
         const std::vector<float> steep = CorrectionOf(1000.0f, k_RiseM);
         EXPECT_GT(steep[(8u * static_cast<size_t>(k_Size)) + 8u] / steep[(8u * static_cast<size_t>(k_Size)) + 12u], 5.0f);
+    }
+
+    // No block counts this cell, so nothing slows it down. It rose faster the higher it stood, and such cells grew a square ring
+    // of hills around a block that a lake had taken out.
+    TEST(ErosionAnchor, ACellOfALeftOutBlockDoesNotRunAway)
+    {
+        constexpr float k_RiseM = 20.0f;
+        const LeftOutBlock high{ .EdgeCellM = 1000.0f };
+        const LeftOutBlock higher{ .EdgeCellM = 4000.0f };
+        const float rateHigh = CorrectionOf(1000.0f, k_RiseM, &high)[k_EdgeCell];
+        const float rateHigher = CorrectionOf(1000.0f, k_RiseM, &higher)[k_EdgeCell];
+        EXPECT_GT(rateHigh, 0.0f);
+        EXPECT_NEAR(rateHigher / rateHigh, 1.0, 0.01);
     }
 
     TEST(ErosionAnchor, FlatGroundGetsTheRateOfItsTarget)

@@ -93,6 +93,8 @@ CLAUDE.md ("Working with this author") has the rules. This file has the reasons 
   every agent, as an engine does to a team of engineers: when you find a bug there, fix it, test it, and update the
   module README. Do not leave it for an "owner". Lodestone source and her reserved design areas still need her yes.
   The exception is RhiResources: its atomic, async design has a subject-matter agent, so report bugs there to her.
+  Since 2026-12-23 that agent owns the module in full, the transfer system included ("that really only applied when the
+  engine was tiny"). It fixes problems there without asking first, and reports them.
 
 ## Tone
 

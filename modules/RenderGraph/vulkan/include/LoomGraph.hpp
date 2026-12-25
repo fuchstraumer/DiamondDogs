@@ -114,7 +114,7 @@ namespace loom
         PassKindNotYet = 4,             // no longer used: Draw and Record passes run since step 7
         ResourceKindNotYet = 5,         // a cube image, a format that RhiResources cannot create, or more frame targets
                                         // than LoomFrame holds (k_LoomMaxFrameTargets)
-        PlacementNotBound = 6,          // a Handle or Pointer form: the bindless and BDA binding model (T2)
+        PlacementNotBound = 6,          // a Handle form: bindless is not built yet (T2)
         BindingNotYet = 7,              // a texel buffer, an array, a combined texture-sampler, an input target, a
                                         // bound vertex buffer (step 7 Q8: vertices are pulled), or a view of a
                                         // declared image or of a history ring
@@ -129,7 +129,8 @@ namespace loom
         AliasingUnset = 16,             // RealizeInputs::Aliasing is Invalid
         DebugModesNotBuilt = 17,        // a LoomDebugModes mode is on, and this build has no LOOM_DEBUG_MODES_ENABLED
         ConditionalRenderingUnavailable = 18,   // a RunIf pass, and the device has no VK_EXT_conditional_rendering
-        MeshShaderUnavailable = 19              // a MeshShaders pass, and the device has no VK_EXT_mesh_shader
+        MeshShaderUnavailable = 19,             // a MeshShaders pass, and the device has no VK_EXT_mesh_shader
+        DeviceAddressesUnavailable = 20         // a shader reads buffers by address, and the ResourceContext has none
     };
 
     [[nodiscard]] std::string_view ToString(RealizeError error) noexcept;
@@ -237,7 +238,7 @@ namespace loom
         [[nodiscard]] bool RunsAsyncCompute() const noexcept;
 
     private:
-        explicit Graph(std::unique_ptr<GraphImpl> _impl) noexcept;
+        explicit Graph(std::unique_ptr<GraphImpl> impl) noexcept;
         void setParams(KeyRef params, std::span<const std::byte> bytes, uint32_t alignment, std::source_location where);
 
         std::unique_ptr<GraphImpl> impl;

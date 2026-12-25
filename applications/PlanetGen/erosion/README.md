@@ -14,7 +14,8 @@ This file holds the rules that the code does not show.
 | `ErosionRebound.cpp` | The isostatic rebound: the plate solver and the controller that turns erosion into uplift. |
 | `ErosionGpu.cpp` | Loom and buffer helpers shared by every GPU graph (compile, supply, tick, readback). |
 | `ErosionGraph.cpp` | The Loom graphs: the step graph and the one-shot noise, SDF and upsample graphs. |
-| `ErosionAmplifyPrep.cpp` | Host inputs for the amplification pre-pass (volcano sites, reference scales). |
+| `ErosionAmplifyPrep.cpp` | Host inputs for the amplification pre-pass (reference scales). |
+| `ErosionVolcanoes.cpp` | Volcanoes that grow during the run: where the lava of each window goes. |
 | `ErosionIo.cpp`, `ErosionOptions.cpp` | Patch load, `.npy` and `run.json` output; the command line. |
 
 ## Ocean: a sea-level test, not a mask (2026-12-19)
@@ -82,7 +83,8 @@ move the shore, and sediment could not settle offshore.
 - `--stream-n` accepts only 1: the implicit stream solve is linear in the slope.
 - **Fine start noise** (`--fine-perturb-m`, default 40, divided by the level): four octaves at 1.5, 3, 6 and 12 cells,
   amplitude rising 2^0.8 per octave, peak-normalized, then times `clamp(0.3 + 5 S, 0.3, 2.5)` of the coarse slope `S`.
-  Steep ground gets more relief and flats stay calm. Level 0 keeps its one-octave `--perturb-m` noise.
+  Steep ground gets more relief and flats stay calm. The levels with their own folder keep the one-octave `--perturb-m` noise, and the
+  patch also gets "Start relief" (below).
 - **Strata benches (fixed 2026-12-19).** The stepped rings were strata benches from the K contrast alone (uniform
   layers and talus-only contrast gave none). The model repeats its layer sequence every 270 m of depth with near-flat
   dip, so every repeat cut the same pair of benches along the contours. `ErosionStrataCS` now:
@@ -179,29 +181,28 @@ about 1e2) confirmed the cause.
 
 On very high ground at 156 m cells a small gain stays: 1e-5 of the volume moved, in every step. It can pass the ledger's limit (1 to 24 breaks at site C). Over a run it adds 1 to 3 cm.
 
-## Amplification bands (2026-12-20)
+## Growing folds and plains swells (`--gpu-amplify`, 2026-12-23)
 
-The L0 strike stripes and the pitted plains came from amplification (`scripts/erosion/band_check.py`, cand1 L0, 2-20 km
-band on crops). Not from the old-belt K boost (no change with it at 0), and not from the sub-grid octave (power above
-0.4 cycles per cell is 0.3 % with amplification on or off). Fixes in `Amplify.slang`:
+`Amplify.slang` runs once before the first step, on the first level below the parent. It changes the uplift only, and it keeps the mean uplift.
 
-- **Folds come in segments.** The segment mask is `smoothstep(-0.05, 0.25, n)`, so about half the belt has no fold
-  fabric. The old `0.5 + 0.5 tanh(2 n)` stayed near 0.5 everywhere. The mask now gates the fold U, the U contrast and
-  the K contrast together.
-- **Basin fill buries folds.** The fold gate, the U contrast and the K contrast fall to 0 as basin fill goes from 0.2
-  to 1, as the plains already did.
-- **Plains swells are broad rises.** The local zero-mean blur is a high-pass near 25 km. It ran on the plains field
-  too, and turned its 25 km + 60 km noise into 12 km pits. The plains pass now runs after the blur, with the positive
-  part of 60 km + 140 km noise at amplitude 0.4 and a soft gate on roughness and band strength. Two-sided swells sank
-  plains with no uplift of their own by up to 700 m and drowned their coasts. The exact global land mean of U is
-  still removed after it.
-- **Waves cut to a wave base of -5 m** (`Coastal.slang`), not to +1 m. The +1 m stop left flat remnant islets (70 on
-  cand1, median 1 m high) that nothing removed. Below the sea a cell is cut only with at least two open-ocean
-  neighbours, so closed below-sea basins are not deepened. Islets, bars and shoals made of sediment need marine
-  transport (S2).
+- **Folds grow where the crust is squeezed** (`--fold-growth`, 0.6). The planet gives the squeeze (`vel_div` below zero). The arches and troughs are those of the rock layers, so
+  a ridge that rises has an arch in the rock below it. A belt that is dead gets nothing: its ridges come from hard and soft layers alone. The patch tool writes the rate
+  (`fold_growth_m_per_yr.npy`, patch README "Growing folds").
+- `--fold-growth` is the share of the squeeze that goes into folds. 1 is the upper limit, because crust that is squeezed also gets thicker. At the squeezed test coast a ridge stands
+  83 m above its troughs at 0, 112 m at 0.3, 146 m at 0.6, 160 m at 0.8 and 190 m at 1 (mean of four). Troughs near the shore go under the sea, and the arches stay as long islands.
+- **Why not `edot`:** the strain rate does not say if the crust is squeezed or stretched. The old rule used it with percentiles of the patch, so parent and patch disagreed about the same ground.
+- **What this replaced:** fold waves of its own (Gabor noise) in the uplift and in the rock strength, with a boost for old belts. The rock layers already do that. Without it the maps were
+  nearly the same.
+- **Basin fill folds too.** The old drawn folds faded out under basin fill. Growing folds must not: the crust under the fill and the fill itself are squeezed together, as in the Zagros.
+  The squeezed test coast lies on 2 to 4 km of fill, and with the old rule it had no folds at all (T34 has such a basin). The plains swells still fade out there.
+- **Zero mean:** a local mean over 25 km is taken off the folds, then the exact mean of the whole land. The second step moves all ground a little (3.5 m in 7.5 My at the test coast), and it
+  depends on the patch. Neighbour tiles need one agreed value.
+- **Plains swells** are broad rises: the positive part of 60 km + 140 km noise, after the local mean, with a soft gate on roughness and band strength. Swells with two signs sank plains by up to
+  700 m and drowned their coasts. Their size still follows the uplift of the patch's own plains.
+- Tests: T34, `FoldsGrowOnlyWhereTheCrustIsSqueezed`.
 
-Basin crop, band rms / coherence: before 245 m / 0.51, amplification off 126 m / 0.15, now 158 m / 0.25. NW plain band
-rms: 76, 28, 46 m. Small land pieces: 0 (amplification off: 4).
+**Waves cut to a wave base of -5 m** (`Coastal.slang`), not to +1 m. The +1 m stop left flat remnant islets that nothing removed. Below the sea a cell is cut only with at least two open-ocean
+neighbours, so closed basins below the sea are not deepened. Islets, bars and shoals made of sediment need marine transport (S2).
 
 ## Block-mean anchoring (`--anchor-block=N`, 2026-12-20)
 
@@ -369,8 +370,6 @@ the glacial till. The glacial cut already used `dt`.
   sediment per step from nowhere. 65 % of the bank it cuts goes into the S1 flux.
 - **Diffuse border.** No flux crosses the patch border (2026-12-20). Border cells never uplift or erode, so as fixed
   walls they fed mass into the interior every step (cand1 L0: +7,938 km3). Ocean neighbours stay sinks at sea level.
-- **Amplification volcanoes.** The zero-mean step is clamped at 0 for volcano relief. A negative remainder was a
-  closed moat around each cone.
 - `run.json` records `glacial_strength`, `sea_level_temp_c`, `lateral_strength`, `shelf_width_km`,
   `cascade_levels` and `gpu_amplify`.
 
@@ -388,7 +387,7 @@ T25: 1250 against 312 m cells; it was 3.0 and 2.6 times faster on the large ones
   tell which case it is. A cell no larger than `--headwater-m` uses the plain law.
 
 Steady block uplift, coarse mean against fine mean: 11 to 24 % too high at 1250 m (with the old law 55 to 74 % too low).
-`--fine-response-times` / `--base-k` is the time span of a fine level, so a higher K shortens it: at 7e-6 the 312 m level covers the last 2.6 My, the 156 m level 1.3 My.
+`--fine-response-times` / K is the time span of a fine level, so a higher K shortens it: at 7e-6 the 312 m level covers the last 2.6 My, the 156 m level 1.3 My.
 A lower K also gives a planet with higher mountains (6.2 against 5.1 km for the high ground of the test area), for example one with low gravity.
 
 **Limit: long wear of a high plateau.** T25 wears a wall back by a few km. When a wall wears back by tens of km, the wear still depends on
@@ -423,7 +422,8 @@ The loss fed itself: no lake, no trapped sediment, no weight, so the crust did n
   level's, every 25 steps, and sets the uplift that closes the gap. `--anchor-max` limits the rate, and the ledger books it as uplift.
 - **The rock, not the ground.** With the ground as the target, each new delta pushed the floor down: the lake took 838 m of sediment, against
   536 m on the coarse level, and got holes 1,200 m deep. With the rock it takes 525 m, and the level's own rivers fill the basin.
-- **The block anchor steps aside** inside a held lake (`Share`), and leaves out each of its blocks that touches one. It follows the ground and moves high spots most, so the two
+- **The block anchor steps aside** inside a held lake (`Share`), and leaves out each of its blocks that is a quarter lake or more. (Until 2026-12-23 one lake
+  cell was enough. On a low coast the block then sank below the sea, a square bay, and the cells at its edge rose without a limit, a square ring of hills.) It follows the ground and moves high spots most, so the two
   controllers fought over the lake floor: 148 m rms off at 312 m cells, against 25 m, and the lake broke up into pits and islands.
 - **Result in the test area**, with "Mud under lakes": the same water level, 93 % of the lake cells shared,
   sediment 658 against 664 m, lake volume 3,600 against 2,400 km3. The next two levels share 81 and 86 % of the lake cells.
@@ -437,12 +437,79 @@ version took the height above the sea. In the test area a quarter of the land ri
 stood still, and a range that had lost 13 km of rock still showed the same sandstone.
 
 - `ErosionUpliftCS` adds the uplift, the rebound and the anchor to `RockRise`. A finer level gets it from its parent. Uneven uplift tilts the layers.
-- **The cover has a bottom.** `CoverThickness` is 3 km minus what the planet wore off already (`exhumation_km`). Where more rock is gone than that (`WearH`), the basement
-  shows. So worn ranges get a granite core with the cover on both flanks. The `basement_depth_m` of the model does not count here any more.
-- `KMult` is the strength of the rock at the surface at the start. Where the basement lay bare then (less than 500 m of cover), the basement's own factor is left out.
-- **Open:** a range that wears down to its basement after the start gets both factors, the planet's and the basement's (0.55 x 0.65). L0 got higher: p95 5.0 -> 5.6 km, highest peak 8.9 -> 11.4 km.
-- The layers are 45 to 95 m thick, so at 1250 m cells they are noise. L0 needs groups of layers of several hundred metres.
-- Outputs `rock_rise_m.npy`, `cover_m.npy`. Test T31. The rock pass reads `WearH` as it was at the start of the step (`BindFrameStart`): the rivers write it later.
+- **The cover has a bottom.** `CoverThickness` comes from the patch (`cover_m.npy`; 3 km everywhere without that file). Where more rock is gone than that (`WearH`), the
+  basement shows. So worn ranges get a core of gneiss or granite with the cover on both flanks. The `basement_depth_m` of the model does not count here.
+- **One stack for each terrane** (patch README, "Rock of a terrane"): `StrataModel` is an array, `StrataIndex` says which one a cell has.
+- **Bands, faults and folds are fields** of the patch (`RockStructure`; patch README, "Fields along the folds"). Finer levels interpolate them. Without the files there are none.
+- **The layers alone say how hard the rock is** (the author's decision, 2026-12-22). `KMult` is damage: crushed rock and seams. Before that, granite counted as hard twice.
+- **Thick groups, thin beds.** The layers are 200 to 800 m thick, so L0 can show them. Beds of 40 to 90 m inside them make a layer up to 1.7 times harder or softer.
+  They fade out where a cell spans more depth than one bed. That depth counts the slope of the ground against the dip of the layers.
+- `--rock-contrast` sets how much the rocks differ in strength: 0 = all rock alike, 1 = our rock table as it stands, 1.8 = the default (the author's choice, for now). It turns around a
+  middle rock of 0.5 that keeps its strength (`ContrastedStrength`; the rock at the surface of the two test places has a geometric mean of 0.47 and 0.55). So `--base-k` alone sets how high the land stands.
+  A plain exponent made all land harder too: from 1 to 2.3 the mean height of the coast rose by 30 %. Now it falls by 13 % from 1 to 2.1, and at the first patch by 5 %.
+  Above 1.8 single granite peaks of the 5 km level pass 14 km. `--fault-softness` scales the old faults (default 1).
+- Outputs `rock_rise_m.npy`, `cover_m.npy`, `rock_layer.npy`, `rock_family.npy`, `strata_index.npy`. Tests T31, T32. The rock pass reads `WearH` as it was at the start of the step (`BindFrameStart`): the rivers write it later.
+
+## The cover knows its rock (`cover_fill_m.npy`, `cover_lava_m.npy`, 2026-12-24)
+
+The cover has three parts, from the top: basin fill, flood basalt, and the layers of the terrane. The planet wears them off in this order. Without the two files the layers of the terrane are all of the
+cover, and at the place `old` 1.9 km of basalt wore like shale.
+
+- The shader compares the rock that is gone since the start (`WearH`) with the bottom of each part (`FillAndLavaShare`). A cell on a slope sees more than one part, so it takes a share of each.
+- **Basalt** is the lava rock of the volcanoes. **Basin fill** is the middle of sandstone and shale in the rock table (K multiplier 1.2): our choice, no source.
+- `rock_layer.npy`: 18 = basalt, 32 = basin fill. `rock_family.npy` calls the fill sandstone.
+- Test T39. A patch without the files keeps its bits.
+
+## Basement rock by depth (`--basement-grade`, 2026-12-24)
+
+Rock from deeper crust is harder. Where enough rock is gone, slate, then gneiss, then granulite come to the surface (`GradedRockProps` in `Core.slang`, table in `ErosionRocks.cpp`).
+
+- **Depth** = what the planet wore off (`exhumation_km.npy`) + the wear of this run. So a range that rivers cut down gets a harder core while they cut.
+- **The steps are at 10, 20 and 28 km**, each blended over 3 km, for crust that warms by 25 to 30 degrees per km. The rock never passes the grade at the bottom of the crust (`bottom_grade.npy`).
+- It changes the basement only, never the cover. The two rocks of a basement change apart, so the bands along the folds stay, with less contrast the deeper the rock:
+
+| K multiplier, before `--rock-contrast` | Above 10 km | Slate | Gneiss | Granulite |
+|---|---|---|---|---|
+| Shale | 1.4 | 0.70 | 0.55 | 0.35 |
+| Metamorphic rock | 0.55 | 0.55 | 0.40 | 0.30 |
+| Granite | 0.25 | 0.25 | 0.25 | 0.25 |
+
+- Slate and gneiss are inside the ranges of Zondervan et al. 2020. Granulite has no source: it is our estimate.
+- `--basement-grade` scales the change: 0.5 = the default (the author's choice, 2026-12-24), 1 = the table with the full `--rock-contrast`, 0 = one strength at every depth.
+  At 0.5 with a contrast of 1.8, gneiss wears at 75 % of the rock that it was made from. The table without any contrast says 73 %. A patch without `bottom_grade.npy` does not change at all.
+- Test T37. `rock_family.npy` does not name the grades yet.
+
+## Only soil creeps (`--soil-rate`, `--cliff-angles`, 2026-12-24)
+
+Creep is the slow slide of soil. `ErosionDiffuseCS` also moved bare rock, so it rounded every wall: at 156 m cells in `base` 1 % of the granite stood over 45 degrees.
+
+- **`--soil-rate`** (mm/yr, 0 = off): bare rock turns into soil no faster than this, times the creep multiplier of the rock, and more slowly under soil (e-fold 0.5 m). Creep moves only soil.
+  So hills that wear slowly keep their soft shape, and ground that rivers or ice cut faster goes bare and steep, until talus takes it.
+- Each face of a cell may take a quarter of its soil per substep. That keeps the mass exact with no extra pass. A straight ridge has two open faces, so its crest wears at half of the rate.
+- **`--cliff-angles`** (0 = off): how steep hard rock may stand. 1 = the table in our research note: granite and sandstone 50 degrees, limestone and welded ash 55, basalt 58. Shale and metamorphic rock keep their angle.
+- At `base` 0.1 to 0.3 mm/yr all give the same craggy ground, because the range wears faster than that. 1 (the default, the author's choice) keeps steep peaks with softer hills, and 3 is close to no limit.
+- Without the limit the shader runs the old formula in a path of its own, so old runs keep their bits. Test T38.
+- Our runs pass `--fine-diffusivity=0.25`. That is 25 to 125 times a measured soil creep (0.002 to 0.01 m2/yr), and no reason is on record. It may stand for gullies that the grid cannot show.
+
+## Volcanoes (`eruptions.json`, `--volcano-strength`, 2026-12-23)
+
+The patch tool lists the eruptions of the planet (patch README, "Volcanoes"): place, kind, start, end, volume. Every level reads the same list. They grow DURING
+the run, so rivers go round a young cone, and an old one ends as a stump.
+
+- **Where the lava goes** (`VolcanoController`, on the host, once per window of 25 steps). Each kind has a surface shape: how far the ground falls from the
+  summit with distance. Lava fills the ground under that surface, low ground first, and only where it can flow to from the vent. The summit height that holds
+  exactly the volume of the window is found by sorting. So a cone has the same volume at every cell size, fills the valleys beside it, and heals its own gullies while it is active.
+- **Kinds:** stratovolcano (31 degrees at the top, 4 at the foot), shield (6 to 3), ash flow (under 2), dome, small cones on rifts. Slopes and reach are our numbers.
+- **Calderas:** the ash spreads first, then the ground over the magma chamber sinks by about the depth of the lost volume. Later domes fill part of the hole.
+  Sinking ground is booked as uplift below zero, and the rock layers sink with it.
+- **Lava is its own rock on top** (`Lava`, four floats per cell: metres left, a mark of `WearH`, metres worn, kind). The layers below keep their place. Lava also
+  turns the loose sediment that it buries into rock, one metre per metre of lava.
+- **Strength** comes from the rock table (`LavaRockProps`). A cone of ash and rubble at 0.8 was gone 1.5 My after its last eruption, so a cone has the 0.4 of andesite.
+- `rock_layer.npy` has 16 + kind on lava, `lava_m.npy` the metres left. The ledger books lava with the uplift and prints it.
+- The weight of lava pushes the crust down (rebound). The anchor and the lake bed controller know the lava and the sinking of the next window. Without that they took a
+  caldera's fall for a trend and pushed back, inside the blocks of their masks: straight steps of 80 m in the floor.
+- **Limits.** Lava that runs into the sea is lost: no new land (the ocean mask only grows). A faint straight step can stay where the mask of a parent's lake ends. No craters yet, and no hard necks in old stumps.
+- Tests: T33, `test_erosion_volcanoes.cpp`.
 
 ## Mud under lakes (`--lake-mud`, 2026-12-22)
 
@@ -460,12 +527,37 @@ up to 960 m deep beside them where the floor sinks fast. So the mud of an open l
 - Cost: on a fine level that is half lake, a step takes 75 ms, not 49. A nearly flat floor has many small rounding pits, and `SolvePool` goes through
   all links of the lake again for each pit that merges (todo-perf). Tests: `MudLevelsOutUnderEachLake`, T22.
 
+## The planet (2026-12-24)
+
+The erosion takes the planet from `patch_meta.json` (`descriptor/README.md`). A patch without one is a piece of Earth, and Earth gives the same bytes as before. A patch and its parent must be from the same planet.
+
+| From the planet | Changes |
+|---|---|
+| Gravity | cutting and settling of the rivers (next section), thickness of the ice (deformation goes as g^3, the stress cap and the 2000 m limit as 1/g), stiffness of the plate against its load |
+| Crust and mantle density | share of the worn rock that comes back, weight of sediment |
+| Lapse rate (from gravity and the air) | snow line, frost band, evaporation of lakes |
+| Elastic thickness | default of `--plate-km` |
+
+Still tuned to Earth, whatever the planet: the channel head and the bank wear of the rivers, the shapes of volcanoes, waves, and the numbers of the orographic rain.
+
+## Rivers and gravity (2026-12-24)
+
+`--base-k` and `--deposition-g` are the values at Earth. The program multiplies both by the gravity of the planet in Earths (`ErosionPlanet.hpp`). `run.json` has both: `base_k` as given, `river_k` as used.
+
+- **K goes as g.** The stress of the water on its bed is `rho (f/8)^(1/3) (g q S)^(2/3)`, with `f` the friction, `q` the water per metre of width and `S` the slope. Our law (n = 1) means that a river cuts as stress^(3/2), so as `g q S`.
+  Other assumptions give a power of 0.7 (cut goes as stress, Manning friction) to 1.2 (rivers also get wider at low gravity).
+- **G goes as g.** The load that a river can carry goes as K / G. Coarse gravel far above its threshold of motion has a load that does not depend on gravity (Meyer-Peter and Mueller), so G must follow K.
+  Sand and mud in suspension travel more easily at low gravity (Braat et al. 2024). That is not in the law.
+- **Time.** A fine level covers `--fine-response-times` / `river_k` years, so it runs longer at low gravity and reaches the same share of its balance. The first level and the parent keep their years.
+- **Not scaled: the channel head** (`--channel-head-c-m2`). Loose grains make it go as g, roots and clay as 1 / g^2.
+- At 0.47 g the great range of our test area stands 2.3 km high on average, against 2.1 km with the rivers of Earth, and its high ground 5.3 against 4.3 km.
+
 ## Isostatic rebound (2026-12-22)
 
 The crust floats on the mantle. When erosion takes rock off it, it rises by 2800 / 3300 = 0.85 of what is gone (crust over mantle density, the
 planet's own values). So 1 km of erosion lowers the land by only 150 m, and valleys and peaks go up together.
 
-- **A stiff plate spreads the rise** (`PlateSolver`, `--plate-km`, default 40). A load of one wavelength rises by 0.85 / (1 + D k^4 / (mantle density x g)).
+- **A stiff plate spreads the rise** (`PlateSolver`, `--plate-km`, default: the elastic thickness of the planet, 40 for Earth). A load of one wavelength rises by 0.85 / (1 + D k^4 / (mantle density x g)).
   With 40 km the plate carries everything narrower than about 200 km by itself. 0 lifts each cell alone: peaks then run away to 34 km.
   The solver takes the load on blocks of 20 km and sums cosines, so the plate goes on as a mirror image past the border. Cost: under 1 % of a run.
 - **Sediment weighs less than rock:** 2200 against 2800 kg/m3, so a metre of it sinks the crust by 0.67 m, not 0.85. Volume is what the
@@ -493,6 +585,12 @@ These were constants in the code. They are options now, and the shaders read the
 | `--rebound`, `--plate-km` | 1, 40 | 1 is physical, 40 km is the planet's plate. See "Isostatic rebound". |
 | `--anchor-max` | 2 mm/yr | Our choice. How fast the anchor may pull a fine level back to its parent. It also limits the pull on lake basins. |
 | `--lake-mud` | 1 | Our choice. How fast mud levels out under lakes. See "Mud under lakes". |
+| `--rock-contrast`, `--fault-softness` | 1.8, 1 | The author's choice, and our tables. See "Rock layers move with the rock". |
+| `--basement-grade` | 0.5 | The author's choice. How much deep basement hardens; 1 = our table, 0 = off. See "Basement rock by depth". |
+| `--soil-rate`, `--cliff-angles` | 1, 1 | The author's choice, and our research table. See "Only soil creeps". |
+| `--fold-growth` | 0.6 | The author's choice. The share of the squeeze that goes into growing folds; 1 = all of it, 0 = off. See "Growing folds and plains swells". |
+| `--level-bend`, `--start-relief-m` | 1, 20 | Our choice. How much a new level bends its ground sideways, and the height of the relief that a patch starts with. See "Rivers leave the grid". |
+| `--volcano-strength` | 1 | Our choice. Scales the volume of every eruption, and how far calderas sink. 0 = no volcanoes. See "Volcanoes". |
 | `--lake-min-depth` | 10 m | The author's choice. A shallower lake is a seasonal pond, and the next level does not get it. |
 
 Ice physics (the flow law, the 200 kPa stress limit) and numerical guards stay constants. So does the ice routing exponent: the
@@ -516,7 +614,7 @@ compiler makes a power of 4 cheap only when it knows the 4.
   U dt, nothing else changes. Fluvial: no ground rises. Transport: the deposit is at most what fluvial and lateral
   removed in the same step. Diffuse,
   talus, lateral, coastal, glacial: the ground volume never grows. Diffuse, talus, glacial: bedrock never rises.
-  Amplify: the sum of U over land is kept to 0.1 %; bedrock is unchanged unless volcanoes are on.
+  Amplify: the sum of U over land is kept to 0.1 %; the ground is unchanged.
 - Limit: the passes never write ocean or border cells, so mass that leaves the land is gone, not moved. The ledger
   cannot tell export from a sink; it sees only the net change. The ring fields show where a gain enters.
 - The step ends with a copy back to the persistent buffers (`ErosionCopyScalarCS`) when an odd count of ping-pong
@@ -599,6 +697,25 @@ sediment that cross it, the rain, and the target of the anchor. It is the same c
 - `--glacial-first-level` and the start noise count from the patch, so they mean the same with and without a parent.
 - `--parent-anchor-block=N` ties the block means of the patch to the parent. Off by default.
 - Test T27.
+
+## Rivers leave the grid (`--level-bend`, `--start-relief-m`, 2026-12-23)
+
+Rivers ran in ruled lines, mostly at 45 degrees. The router is not the cause: on tilted planes the rivers follow the dip within 3 degrees at every angle
+to the grid (with D8 a dip of 34 degrees gives rivers at 45). A new level had nothing that bends a river, for two reasons.
+
+- **Bent ground** (`--level-bend`). A parent holds a river as straight pieces between its own cells, and the upsample copied them. At the dead belt,
+  85 % (312 m) and 94 % (156 m) of the ruled river cells lay on a river of the parent that ran the same way; by chance it is 25 %. Now each fine cell
+  reads all its fields from a place moved sideways by noise (`StrataBend` in ddStrata, the same noise that bends the edges between terranes), with
+  waves from 8 parent cells down to 2.5 fine cells. The typical shift is half a parent cell. It needs no scale for steep or flat ground and adds no height.
+  Terrane edges and the kind of lava move with the ground (`GroundShiftM`). The shift grows from 0 at the border over 4 parent cells, so
+  rivers still enter where the parent sends them. The noise depends on the place in the world.
+- **Start relief** (`--start-relief-m`). The planet has cells of 25 km, so an old plain starts as a smooth ramp, and the rivers take their courses in the first
+  0.3 My. The start noise had one wave of about two cells, too short for a river to follow. The patch now also gets waves of 20 km, 10 km and so on, down to
+  4 cells, all equally steep. The number is the rms height of the 20 km wave. Not for the parent: there it drained a lake that is wide and only
+  13 m deep, and the patch then had none to inherit.
+- 0 switches each of them off. The lakes and rivers of a run take other places with them, as with any change of the start. Bent flanks have more
+  gullies: the test cone of T33 loses 14 % more lava on the fine level.
+- Tests: T35. Measure with `grid_dir.py` (share of the river length in runs of 8 or more equal steps).
 
 ## The border of a fine level
 

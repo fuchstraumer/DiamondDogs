@@ -108,10 +108,12 @@ if(NOT EMSCRIPTEN)
     set(threading_source_files
         "include/threading/atomic128.hpp"
         "include/threading/concurrent_vector.hpp"
+        "include/threading/CpuTopology.hpp"
         "include/threading/CriticalSection.hpp"
         "include/threading/ExponentialBackoffSleeper.hpp"
         "include/threading/SrwLock.hpp"
         "src/threading/atomic128.cpp"
+        "src/threading/CpuTopology.cpp"
         "src/threading/ExponentialBackoffSleeper.cpp")
 else()
     set(threading_source_files)
@@ -132,6 +134,7 @@ set(event_source_files
 
 if(WIN32)
     set(threading_platform_source_files
+        "src/threading/win32/CpuTopologyWin32.cpp"
         "src/threading/win32/CriticalSectionWin32.cpp"
         "src/threading/win32/SrwLockWin32.cpp")
     set(timing_platform_source_files
@@ -142,6 +145,7 @@ elseif(EMSCRIPTEN)
         "src/timing/emscripten/HighResolutionWaitEmscripten.cpp")
 elseif(UNIX)
     set(threading_platform_source_files
+        "src/threading/unix/CpuTopologyUnix.cpp"
         "src/threading/unix/CriticalSectionUnix.cpp"
         "src/threading/unix/SrwLockUnix.cpp")
     set(timing_platform_source_files
@@ -189,6 +193,8 @@ set(maths_source_files
     "include/math/MathPolynomials.hpp"
     "include/math/MathDouble.hpp"
     "include/math/MathWide.hpp"
+    "include/math/MathBits.hpp"
+    "include/math/MathBits.inl"
     ${math_backend_source_files})
 
 source_group("foundation" FILES ${foundation_source_files})

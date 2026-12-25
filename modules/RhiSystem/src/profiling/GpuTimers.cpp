@@ -415,14 +415,14 @@ namespace rhi
         return impl->LostBlocks.load(std::memory_order_relaxed);
     }
 
-    GpuTimerBlock::GpuTimerBlock(GpuTimers& _timers, CommandBuffer& command_buffer, uint64_t submission) : timers{ &_timers }, commandBuffer{ &command_buffer }
+    GpuTimerBlock::GpuTimerBlock(GpuTimers& timers, CommandBuffer& command_buffer, uint64_t submission) : timers{ &timers }, commandBuffer{ &command_buffer }
     {
-        if (!timers->Active())
+        if (!this->timers->Active())
         {
             return;
         }
 
-        GpuTimersImpl& impl = *timers->impl;
+        GpuTimersImpl& impl = *this->timers->impl;
         // threads start their search at different blocks, so they rarely race for the same one
         const uint32_t start = impl.NextBlock.fetch_add(1u, std::memory_order_relaxed);
 
@@ -465,9 +465,9 @@ namespace rhi
         return index != ~0u;
     }
 
-    ScopedGpuTimer::ScopedGpuTimer(GpuTimerBlock& _block, std::string_view name) : block{ &_block }
+    ScopedGpuTimer::ScopedGpuTimer(GpuTimerBlock& block, std::string_view name) : block{ &block }
     {
-        if (!block->Active())
+        if (!this->block->Active())
         {
             return;
         }
@@ -475,9 +475,9 @@ namespace rhi
         begin(HashGpuTimerName(name), name);
     }
 
-    ScopedGpuTimer::ScopedGpuTimer(GpuTimerBlock& _block, uint64_t hash, std::string_view name) : block{ &_block }
+    ScopedGpuTimer::ScopedGpuTimer(GpuTimerBlock& block, uint64_t hash, std::string_view name) : block{ &block }
     {
-        if (!block->Active())
+        if (!this->block->Active())
         {
             return;
         }

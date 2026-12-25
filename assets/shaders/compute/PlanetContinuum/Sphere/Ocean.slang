@@ -40,6 +40,8 @@ void OceanStepCS(uint3 tid : SV_DispatchThreadID)
         // Active-margin volcanic arc seeding at the continental slope (T > 20 km bordering thin shelf/ocean),
         // where rigid continental velocity contrasts sharply with incoming oceanic mantle drive.
         float maxVSub = 0.0f;
+        float subAgeMy = 70.0f;
+        float minOceanDist = k_ArcNoDistKm;
         bool hasOceanNb = false;
 
         [unroll]
@@ -53,10 +55,16 @@ void OceanStepCS(uint3 tid : SV_DispatchThreadID)
             if (ThicknessIn[nb] <= k_OceanMarginKm)
             {
                 hasOceanNb = true;
+                minOceanDist = min(minOceanDist, EdgeMidDistIn[eIdx].w);
                 const float3 nOut = EdgeNormalLenIn[eIdx].xyz * sgn;
                 const float3 vOcean = DriveIn[nb].xyz;
                 const float vSub = dot(vSelf - vOcean, nOut);
-                maxVSub = max(maxVSub, vSub);
+
+                if (vSub > maxVSub)
+                {
+                    maxVSub = vSub;
+                    subAgeMy = OceanStateIn[nb].x;
+                }
             }
         }
 
@@ -64,8 +72,22 @@ void OceanStepCS(uint3 tid : SV_DispatchThreadID)
         // forearc (OceanStateOut.y = 1, .x = maxVSub) so volcanic deposition occurs inland and
         // the forearc crust sink can erode active margins in proportion to (v_sub - 12).
         const float arcSeed = saturate((maxVSub - k_SubductionMinSpeedKmPerMy) / 30.0f);
+        const float initDist = hasOceanNb ? (0.5f * minOceanDist) : k_ArcNoDistKm;
+        float localPeakKm = 0.0f;
+
+        if (Uniforms.ArcBandWidthKm > 0.0f && hasOceanNb)
+        {
+            // Design choice for arc-distance variety (not an empirical Earth law; Jarrard 1986 and Cruciani et al.
+            // 2005 find no global dip-vs-age correlation on Earth). Anchored at ArcSlabDipDeg at 70 My: young slabs
+            // dip shallowly (~16-22 deg, broad inland arcs) and old slabs dip steeply (~55-60 deg, tight coastal arcs).
+            const float tAge = saturate(subAgeMy / 160.0f);
+            const float localDipDeg = clamp(Uniforms.ArcSlabDipDeg + (tAge - 0.4375f) * 44.0f, 15.0f, 70.0f);
+            const float localDipRad = localDipDeg * (k_Pi / 180.0f);
+            localPeakKm = Uniforms.ArcSlabDepthKm / tan(localDipRad);
+        }
+
         OceanStateOut[idx] = float2(maxVSub, hasOceanNb ? 1.0f : 0.0f);
-        ArcOut[idx] = arcSeed;
+        ArcOut[idx] = float4(arcSeed, initDist, localPeakKm, 0.0f);
         return;
     }
 
@@ -132,7 +154,7 @@ void OceanStepCS(uint3 tid : SV_DispatchThreadID)
     const float trenchNext = lerp(trenchPrev, targetTrench, trenchBlend);
 
     OceanStateOut[idx] = float2(ageNext, trenchNext);
-    ArcOut[idx] = 0.0f;
+    ArcOut[idx] = float4(0.0f, k_ArcNoDistKm, 0.0f, 0.0f);
 }
 
 [shader("compute")]
@@ -191,27 +213,101 @@ void ArcPropagateCS(uint3 tid : SV_DispatchThreadID)
 
     if (ThicknessIn[idx] <= k_OceanMarginKm)
     {
-        ArcOut[idx] = 0.0f;
+        ArcOut[idx] = float4(0.0f, k_ArcNoDistKm, 0.0f, 0.0f);
         return;
     }
 
-    const uint4 nbrs = CellNbrsIn[idx];
-    float sum = ArcIn[idx];
-    float wSum = 1.0f;
+    if (Uniforms.ArcBandWidthKm <= 0.0f)
+    {
+        const uint4 nbrs = CellNbrsIn[idx];
+        float sum = ArcIn[idx].x;
+        float wSum = 1.0f;
+
+        [unroll]
+        for (uint k = 0u; k < 4u; ++k)
+        {
+            const uint nb = nbrs[k];
+
+            if (ThicknessIn[nb] > k_OceanMarginKm)
+            {
+                sum += 0.85f * ArcIn[nb].x;
+                wSum += 0.85f;
+            }
+        }
+
+        ArcOut[idx] = float4(sum / wSum, 0.0f, 0.0f, 0.0f);
+        return;
+    }
+
+    const float4 selfArc = ArcIn[idx];
+    const uint4 packedEdges = CellEdgesIn[idx];
+    float minDist = selfArc.y;
+    float candDists[4];
+    float candStrengths[4];
+    float candPeaks[4];
 
     [unroll]
     for (uint k = 0u; k < 4u; ++k)
     {
-        const uint nb = nbrs[k];
+        const uint eIdx = UnpackEdgeIdx(packedEdges[k]);
+        const uint nb = OtherCell(EdgeCellsIn[eIdx], idx);
+        float cDist = k_ArcNoDistKm;
+        float cStr = 0.0f;
+        float cPeak = 0.0f;
 
         if (ThicknessIn[nb] > k_OceanMarginKm)
         {
-            sum += 0.85f * ArcIn[nb];
-            wSum += 0.85f;
+            const float4 nbArc = ArcIn[nb];
+
+            if (nbArc.y < k_ArcNoDistKm * 0.5f)
+            {
+                cDist = nbArc.y + EdgeMidDistIn[eIdx].w;
+                cStr = nbArc.x;
+                cPeak = nbArc.z;
+            }
+        }
+
+        candDists[k] = cDist;
+        candStrengths[k] = cStr;
+        candPeaks[k] = cPeak;
+        minDist = min(minDist, cDist);
+    }
+
+    if (minDist >= k_ArcNoDistKm * 0.5f)
+    {
+        ArcOut[idx] = float4(0.0f, k_ArcNoDistKm, 0.0f, 0.0f);
+        return;
+    }
+
+    const float blendScale = max(0.35f * Uniforms.DxKm, 1.0f);
+    const float cutoff = minDist + 0.75f * Uniforms.DxKm;
+    float strSum = 0.0f;
+    float peakSum = 0.0f;
+    float wSum = 0.0f;
+
+    if (selfArc.y <= cutoff)
+    {
+        const float w = exp(-max(selfArc.y - minDist, 0.0f) / blendScale);
+        strSum += w * selfArc.x;
+        peakSum += w * selfArc.z;
+        wSum += w;
+    }
+
+    [unroll]
+    for (uint k = 0u; k < 4u; ++k)
+    {
+        if (candDists[k] <= cutoff)
+        {
+            const float w = exp(-max(candDists[k] - minDist, 0.0f) / blendScale);
+            strSum += w * candStrengths[k];
+            peakSum += w * candPeaks[k];
+            wSum += w;
         }
     }
 
-    ArcOut[idx] = sum / wSum;
+    const float outStrength = (wSum > k_TinyEps) ? (strSum / wSum) : 0.0f;
+    const float outPeak = (wSum > k_TinyEps) ? (peakSum / wSum) : 0.0f;
+    ArcOut[idx] = float4(outStrength, minDist, outPeak, 0.0f);
 }
 
 [shader("compute")]
@@ -246,7 +342,7 @@ void ArcDepositCS(uint3 tid : SV_DispatchThreadID, uint3 groupId : SV_GroupID, u
             }
             else if (Uniforms.ArcDepositRate > 0.0f)
             {
-                const float arcStrength = ArcIn[idx];
+                const float arcStrength = EvaluateArcStrength(ArcIn[idx]);
 
                 if (arcStrength > 0.01f)
                 {
@@ -461,7 +557,7 @@ internal float DenudeMarginRoom(uint idx, float t_km)
         return 0.0f;
     }
 
-    const float room = max(-Uniforms.DenudeShelfKm - DenudeHeight(idx, t_km), 0.0f) / (1.0f - 2800.0f / 3300.0f);
+    const float room = max(-Uniforms.DenudeShelfKm - DenudeHeight(idx, t_km), 0.0f) * Uniforms.InvCrustBuoyancy;
     return (room > 0.0f && HasOceanNeighbour(idx)) ? room : 0.0f;
 }
 
@@ -474,7 +570,7 @@ internal float DenudeBasinRoom(uint idx, float t_km)
         return 0.0f;
     }
 
-    return max(BasinTargetIn[idx] - DenudeHeight(idx, t_km), 0.0f) / (1.0f - 2800.0f / 3300.0f);
+    return max(BasinTargetIn[idx] - DenudeHeight(idx, t_km), 0.0f) * Uniforms.InvCrustBuoyancy;
 }
 
 [shader("compute")]

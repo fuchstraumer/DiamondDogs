@@ -46,7 +46,7 @@ namespace
         }
     };
 
-    [[nodiscard]] LakeInputs InputsOf(const Terrain& terrain, const geo::StrataGpuModel* strata)
+    [[nodiscard]] LakeInputs InputsOf(const Terrain& terrain, std::span<const geo::StrataGpuModel> strata)
     {
         return LakeInputs
         {
@@ -59,6 +59,7 @@ namespace
             .WaterSource = terrain.WaterSource,
             .RockLayer = terrain.RockLayer,
             .Strata = strata,
+            .StrataIndex = terrain.StrataIndex,
             .PrevOutlet = terrain.PrevOutlet,
         };
     }
@@ -91,6 +92,7 @@ namespace
             .EvapM0 = 1.2,
             .SeepScale = 1.0,
             .SeaLevelTempC = 22.0,
+            .LapseKPerM = 0.0065,
             .SeaLevelM = 0.0,
             .CellAreaM2 = 1.0e6,
             .FillEpsM = 1.0e-3f,
@@ -103,7 +105,7 @@ namespace
         {
             SCOPED_TRACE(seed);
             const Terrain terrain = test_terrain::MakeTerrain(seed);
-            const LakeInputs in = InputsOf(terrain, nullptr);
+            const LakeInputs in = InputsOf(terrain, {});
             Result fast{ terrain.GroundH.size() };
             Result plain{ terrain.GroundH.size() };
             StageTimes times{};
@@ -138,11 +140,11 @@ namespace
         for (uint32_t seed = 0u; seed < 300u; ++seed)
         {
             const Terrain terrain = test_terrain::MakeTerrain(seed);
-            const LakeParams params{ .EvapM0 = 1.2, .SeepScale = 1.0, .SeaLevelTempC = 22.0, .SeaLevelM = 0.0, .CellAreaM2 = 1.0e6, .FillEpsM = 1.0e-3f };
+            const LakeParams params{ .EvapM0 = 1.2, .SeepScale = 1.0, .SeaLevelTempC = 22.0, .LapseKPerM = 0.0065, .SeaLevelM = 0.0, .CellAreaM2 = 1.0e6, .FillEpsM = 1.0e-3f };
             Result result{ terrain.GroundH.size() };
             StageTimes times{};
             LakeSolver solver{ terrain.Width, terrain.Height };
-            result.Stats = solver.Solve(InputsOf(terrain, nullptr), params, result.Outputs(), times);
+            result.Stats = solver.Solve(InputsOf(terrain, {}), params, result.Outputs(), times);
 
             for (int32_t y = 1; y + 1 < terrain.Height; ++y)
             {
@@ -294,7 +296,8 @@ namespace
             .IsSeed = isSeed,
             .WaterSource = source,
             .RockLayer = rock,
-            .Strata = nullptr,
+            .Strata = {},
+            .StrataIndex = {},
             .PrevOutlet = noOutlet,
         };
         const LakeParams params
@@ -302,6 +305,7 @@ namespace
             .EvapM0 = 0.0,
             .SeepScale = 0.0,
             .SeaLevelTempC = 15.0,
+            .LapseKPerM = 0.0065,
             .SeaLevelM = 0.0,
             .CellAreaM2 = 1.0e6,
             .FillEpsM = 1.0e-3f,
@@ -363,7 +367,7 @@ namespace
     // Each closed basin gets back all that its outlet cell kept, on its own cells.
     TEST(ErosionLakes, BasinSedimentStaysInItsBasin)
     {
-        const LakeParams params{ .EvapM0 = 1.2, .SeepScale = 1.0, .SeaLevelTempC = 22.0, .SeaLevelM = 0.0, .CellAreaM2 = 1.0e6, .FillEpsM = 1.0e-3f };
+        const LakeParams params{ .EvapM0 = 1.2, .SeepScale = 1.0, .SeaLevelTempC = 22.0, .LapseKPerM = 0.0065, .SeaLevelM = 0.0, .CellAreaM2 = 1.0e6, .FillEpsM = 1.0e-3f };
         int32_t basins = 0;
 
         for (uint32_t seed = 0u; seed < 400u; ++seed)
@@ -374,7 +378,7 @@ namespace
             Result result{ count };
             StageTimes times{};
             LakeSolver solver{ terrain.Width, terrain.Height };
-            result.Stats = solver.Solve(InputsOf(terrain, nullptr), params, result.Outputs(), times);
+            result.Stats = solver.Solve(InputsOf(terrain, {}), params, result.Outputs(), times);
             const std::vector<float> none(count, 0.0f);
             std::vector<float> kept(count, 0.0f);
             double given = 0.0;

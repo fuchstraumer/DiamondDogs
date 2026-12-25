@@ -1,4 +1,5 @@
 #include "LoomGraph.hpp"
+#include "AddressBlocks.hpp"
 #include "alias/Packing.hpp"
 #include "GpuTimers.hpp"
 #include "FramePlan.hpp"
@@ -164,6 +165,8 @@ namespace
             return "ConditionalRenderingUnavailable";
         case RealizeError::MeshShaderUnavailable:
             return "MeshShaderUnavailable";
+        case RealizeError::DeviceAddressesUnavailable:
+            return "DeviceAddressesUnavailable";
         }
 
         return "Invalid";
@@ -221,6 +224,7 @@ namespace
             return std::unexpected(error);
         }
 
+        CreateAddressBlocks(*impl, inputs.FrameSlots);
         CreateResources(*impl, inputs.Aliasing);
         error = PrepareTargets(*impl, inputs);
 
@@ -281,7 +285,7 @@ namespace
         return std::unique_ptr<Graph>(new Graph(std::move(impl)));
     }
 
-    Graph::Graph(std::unique_ptr<GraphImpl> _impl) noexcept : impl{ std::move(_impl) }
+    Graph::Graph(std::unique_ptr<GraphImpl> impl) noexcept : impl{ std::move(impl) }
     {
     }
 
@@ -325,6 +329,16 @@ namespace
         if (graph.HasLoomFrame && frameBufferMissing)
         {
             return TickResult{ .Status = TickStatus::NothingToRun, .Ran = 0, .Skipped = graph.Compiled.PassCount() };
+        }
+
+        const ResourceReadiness addressBlocks = PollAddressBlocks(graph);
+
+        if (addressBlocks != ResourceReadiness::Complete)
+        {
+            const bool failed = addressBlocks == ResourceReadiness::Failed;
+            return TickResult{ .Status = failed ? TickStatus::Failed : TickStatus::NothingToRun,
+                               .Ran = 0,
+                               .Skipped = graph.Compiled.PassCount() };
         }
 
         const DecideHints hints{ .AllRecordable = graph.AllRowsRecordable, .AllPipelinesReady = graph.AllPipelinesReady };
@@ -569,7 +583,7 @@ namespace
             return state == PipelineReadiness::Ready;
         };
 
-        if (!std::ranges::all_of(graph.PipelineStates, isReady))
+        if (!std::ranges::all_of(graph.PipelineStates, isReady) || PollAddressBlocks(graph) != ResourceReadiness::Complete)
         {
             return false;
         }

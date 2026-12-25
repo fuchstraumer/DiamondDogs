@@ -5,21 +5,23 @@
 #include "ShaderLibraryTypes.hpp"
 #include "ShaderManifestLayout.hpp"
 #include <cstdint>
+#include <format>
+#include <string>
 #include <string_view>
 
 namespace loom::bind
 {
 
-    std::string_view BindingNameOf(const lodestone::manifest::ResolvedResource& resource)
+    std::string BindingNameOf(const lodestone::manifest::ResolvedResource& resource)
     {
-        constexpr std::string_view k_EntryPointScope{ "entryPointParams_" };
-        const std::string_view scope = resource.ScopeName();
-        if (scope.starts_with(k_EntryPointScope))
+        const std::string_view scope = lodestone::manifest::StripEntryPointScope(resource.ScopeName());
+
+        if (scope.empty())
         {
-            return scope.substr(k_EntryPointScope.size());
+            return std::string{ resource.Name() };
         }
 
-        return resource.Name();
+        return std::format("{}.{}", scope, resource.Name());
     }
 
     namespace
@@ -59,6 +61,11 @@ namespace loom::bind
 
                 seen_access = true;
                 out.Access = readOnly ? BindNarrowing::ReadOnly : BindNarrowing::WriteOnly;
+                return;
+            }
+
+            if (colon == std::string_view::npos)
+            {
                 return;
             }
 
@@ -181,7 +188,7 @@ namespace loom::bind
 
     bool IsLoomFrameBinding(const lodestone::manifest::ResolvedResource& resource)
     {
-        return resource.Kind() == lodestone::BindingKind::UniformBuffer && BindingNameOf(resource) == k_LoomFrameBindingName;
+        return resource.Kind() == lodestone::BindingKind::UniformBuffer && resource.MatchesQualifiedName(k_LoomFrameBindingName);
     }
 
 }

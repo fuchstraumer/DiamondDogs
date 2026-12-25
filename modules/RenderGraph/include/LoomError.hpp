@@ -82,6 +82,9 @@ namespace loom
         LM310 = 310, // A binding's tag string has a tag name Loom does not know (a warning)
         LM311 = 311, // A binding's tag string repeats a tag, or gives a bad value
         LM312 = 312, // BindArray and the binding's array count differ, or a Bind names an array binding
+        LM313 = 313, // A uniform block has buffer device addresses and plain data
+        LM314 = 314, // A buffer device address is in the push constants
+        LM315 = 315, // A Bind names a block of buffer device addresses
 
         // Size
         LM401 = 401, // A binding needs a byte size that the resource does not have

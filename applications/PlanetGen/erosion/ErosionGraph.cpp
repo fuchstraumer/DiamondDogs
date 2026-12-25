@@ -250,12 +250,11 @@ namespace
 
         loom::PassGroupScope ampScope = ctx.Seq.OpenGroup(Keys::AmplifyGroup);
 
-        AddErosionDispatch(ctx, "Erosion.PrePass.AmpGabor", "ErosionAmpGaborCS", ep::ErosionAmpGaborCS::Bindings, w, h,
+        AddErosionDispatch(ctx, "Erosion.PrePass.AmpFolds", "ErosionAmpFoldsCS", ep::ErosionAmpFoldsCS::Bindings, w, h,
             [&](loom::DispatchBuilder& pass)
             {
                 pass.BindFrameStart("OceanBaseIn", Keys::OceanBase);
                 pass.BindFrameStart("StepStateIn", Keys::StepState);
-                pass.BindFrameStart("UpliftRateIn", Keys::UpliftRate);
                 pass.Bind("ScalarDstRW", Keys::AmpRaw, loom::AccessModifier::WriteOnly);
             });
 
@@ -322,40 +321,6 @@ namespace
                 pass.DispatchThreads(w, h, 1u);
             });
 
-        if (cfg.VolcanoSiteCount > 0)
-        {
-            AddErosionDispatch(ctx, "Erosion.PrePass.AmpVolcano", "ErosionAmpVolcanoCS", ep::ErosionAmpVolcanoCS::Bindings, w, h,
-                [&](loom::DispatchBuilder& pass)
-                {
-                    pass.BindFrameStart("OceanBaseIn", Keys::OceanBase);
-                    pass.BindFrameStart("StepStateIn", Keys::StepState);
-                    pass.Bind("ScalarDstRW", Keys::AmpBlurA, loom::AccessModifier::WriteOnly);
-                });
-
-            AddErosionDispatch(ctx, "Erosion.PrePass.AmpBlurHVolcano", "ErosionAmpBlurHCS", ep::ErosionAmpBlurHCS::Bindings, w, h,
-                [&](loom::DispatchBuilder& pass)
-                {
-                    pass.BindFrameStart("OceanBaseIn", Keys::OceanBase);
-                    pass.BindFrameStart("StepStateIn", Keys::StepState);
-                    pass.Bind("ScalarSrcIn", Keys::AmpBlurA);
-                    pass.Bind("ScalarDstRW", Keys::AmpRaw, loom::AccessModifier::WriteOnly);
-                    pass.Bind("SedimentDstRW", Keys::AmpMaskA, loom::AccessModifier::WriteOnly);
-                });
-
-            AddErosionDispatch(ctx, "Erosion.PrePass.AmpBlurVBedrock", "ErosionAmpBlurVBedrockCS", ep::ErosionAmpBlurVBedrockCS::Bindings, w, h,
-                [&](loom::DispatchBuilder& pass)
-                {
-                    pass.BindFrameStart("OceanBaseIn", Keys::OceanBase);
-                    pass.BindFrameStart("StepStateIn", Keys::StepState);
-                    pass.Bind("ScalarSrcIn", Keys::AmpRaw);
-                    pass.Bind("SedimentSrcIn", Keys::AmpMaskA);
-                    pass.Bind("BedrockSrcIn", Keys::AmpBlurA);
-                });
-
-            // BedrockH is written in place above, so Uplift must read the updated buffer rather than FrameStart.
-            ctx.State.Bedrock.WrittenThisStep = true;
-        }
-
         AddAuditPass(ctx, AuditSlot::Amplify);
         AddAuditReduce(ctx, static_cast<uint32_t>(AuditSlot::Amplify), 1u, "Amplify");
     }
@@ -374,6 +339,7 @@ namespace
             [&](loom::DispatchBuilder& pass)
             {
                 pass.BindFrameStart("OceanBaseIn", Keys::OceanBase);
+                pass.BindFrameStart("WearHIn", Keys::WearH);
                 ctx.State.Bedrock.BindRead(pass, "BedrockSrcIn");
                 ctx.State.Sediment.BindRead(pass, "SedimentSrcIn");
                 ctx.State.Ice.BindRead(pass, "IceHIn");
@@ -864,7 +830,9 @@ namespace planet::erosion
 
         // Imported persistent uniforms, static inputs, and terrain state
         graph.Import(loom::BufferImportDeclaration{ .Key = Keys::Uniforms, .ByteSize = static_cast<int64_t>(sizeof(UniformsHost)) });
-        graph.Import(loom::BufferImportDeclaration{ .Key = Keys::StrataModel, .ByteSize = static_cast<int64_t>(sizeof(geo::StrataGpuModel)) });
+        graph.Import(loom::BufferImportDeclaration{ .Key = Keys::StrataModel, .ByteSize = static_cast<int64_t>(cfg.StrataModelCount) * static_cast<int64_t>(sizeof(geo::StrataGpuModel)) });
+        graph.Import(loom::BufferImportDeclaration{ .Key = Keys::StrataIndex, .ByteSize = cellU1Bytes });
+        graph.Import(loom::BufferImportDeclaration{ .Key = Keys::RockStructure, .ByteSize = cellF4Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = Keys::UpliftRate, .ByteSize = cellF1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = Keys::SedSupply, .ByteSize = cellF1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = Keys::AnchorU, .ByteSize = cellF1Bytes });
@@ -893,6 +861,9 @@ namespace planet::erosion
         graph.Import(loom::BufferImportDeclaration{ .Key = Keys::WearH, .ByteSize = cellF1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = Keys::RockRise, .ByteSize = cellF1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = Keys::CoverThickness, .ByteSize = cellF1Bytes });
+        graph.Import(loom::BufferImportDeclaration{ .Key = Keys::RockDepth, .ByteSize = 4 * cellF1Bytes });
+        graph.Import(loom::BufferImportDeclaration{ .Key = Keys::LavaFlux, .ByteSize = cellF1Bytes * 2 });
+        graph.Import(loom::BufferImportDeclaration{ .Key = Keys::Lava, .ByteSize = cellF4Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = Keys::SedProvenance, .ByteSize = cellU4Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = Keys::TransportDist, .ByteSize = cellF1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = Keys::WaterH, .ByteSize = cellF1Bytes });
@@ -917,16 +888,10 @@ namespace planet::erosion
 
         if (cfg.EnableAmplify)
         {
-            const int64_t siteCount = static_cast<int64_t>(cfg.VolcanoSiteCount > 0 ? cfg.VolcanoSiteCount : 1);
             graph.Import(loom::BufferImportDeclaration{ .Key = Keys::AmpUniforms, .ByteSize = static_cast<int64_t>(sizeof(AmpUniformsHost)) });
-            graph.Import(loom::BufferImportDeclaration{ .Key = Keys::AmpStrikeE, .ByteSize = cellF1Bytes });
-            graph.Import(loom::BufferImportDeclaration{ .Key = Keys::AmpStrikeN, .ByteSize = cellF1Bytes });
             graph.Import(loom::BufferImportDeclaration{ .Key = Keys::AmpBandStrength, .ByteSize = cellF1Bytes });
-            graph.Import(loom::BufferImportDeclaration{ .Key = Keys::AmpWavelengthKm, .ByteSize = cellF1Bytes });
-            graph.Import(loom::BufferImportDeclaration{ .Key = Keys::AmpEdot, .ByteSize = cellF1Bytes });
-            graph.Import(loom::BufferImportDeclaration{ .Key = Keys::AmpExhumation, .ByteSize = cellF1Bytes });
+            graph.Import(loom::BufferImportDeclaration{ .Key = Keys::AmpFoldGrowth, .ByteSize = cellF1Bytes });
             graph.Import(loom::BufferImportDeclaration{ .Key = Keys::AmpBasinFill, .ByteSize = cellF1Bytes });
-            graph.Import(loom::BufferImportDeclaration{ .Key = Keys::AmpVolcanoSites, .ByteSize = siteCount * static_cast<int64_t>(sizeof(VolcanoSiteHost)) });
         }
 
         const auto declareFrame = [&](loom::ResourceKey<loom::Buffer> key, int64_t bytes)
@@ -1199,6 +1164,9 @@ namespace planet::erosion
                 static_cast<float>(0.5 + cfg.SeaLevelOffsetM),
                 static_cast<float>(0.5 / cfg.DxM),
                 (cfg.PerturbOctaves > 1) ? 1u : 0u,
+                { static_cast<float>(cfg.OriginXM), static_cast<float>(cfg.OriginYM) },
+                static_cast<float>(cfg.DxM),
+                static_cast<float>(cfg.StartReliefM),
             };
             seq.AddDispatch(loom::PassKey::FromName(graph, "Erosion.Perturb.Apply"), k_Trigger, k_Queue,
                 [&](loom::DispatchBuilder& pass)
@@ -1333,6 +1301,11 @@ namespace planet::erosion
                 cfg.ClampMin,
                 cfg.HasClampMin ? 1u : 0u,
                 cfg.Interpolate ? 1u : 0u,
+                { static_cast<float>(cfg.OriginXM), static_cast<float>(cfg.OriginYM) },
+                static_cast<float>(cfg.FineDxM),
+                static_cast<float>(cfg.CoarsestBendM),
+                static_cast<float>(cfg.FinestBendM),
+                static_cast<float>(cfg.BendStrength),
             };
             seq.AddDispatch(loom::PassKey::FromName(graph, "Erosion.Cascade.UpsampleBSpline"), k_Trigger, k_Queue,
                 [&](loom::DispatchBuilder& pass)

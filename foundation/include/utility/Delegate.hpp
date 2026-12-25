@@ -43,8 +43,8 @@ protected:
             return (other.stub != stub) || (other.object != object);
         }
 
-        void* object = nullptr;
-        FuncStubType stub = nullptr;
+        void* object{ nullptr };
+        FuncStubType stub{ nullptr };
     };
 };
 
@@ -275,10 +275,10 @@ private:
         this->invocation.stub = stub;
     }
 
-    void Assign(void* object_ptr, typename BaseDelegate<Result(Args...)>::FuncStubType _stub)
+    void Assign(void* object_ptr, typename BaseDelegate<Result(Args...)>::FuncStubType stub)
     {
         this->invocation.object = object_ptr;
-        this->invocation.stub = _stub;
+        this->invocation.stub = stub;
     }
 
     typename BaseDelegate<Result(Args...)>::InvocationElement invocation;

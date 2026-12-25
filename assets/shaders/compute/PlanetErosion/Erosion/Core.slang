@@ -6,6 +6,31 @@ internal float BasinFillM(uint idx)
     return (LakeEpochIn[0] == StepStateIn[0]) ? LakeFillIn[idx] : 0.0;
 }
 
+// Metres of lava that this step pours on a cell.
+internal float LavaStepM(uint idx)
+{
+    return LavaFluxIn[idx].x * Uniforms.DtYr;
+}
+
+// Lava buries loose sediment and bakes it: as much of it as lava came turns into rock with the lava.
+internal float BuriedSedimentM(float sediment_m, float lava_m)
+{
+    return min(sediment_m, lava_m);
+}
+
+// Brings the lava of a cell up to date with the rock that is worn off, and adds new lava.
+internal void UpdateLava(uint idx, float added_m)
+{
+    float4 lava = LavaRW[idx];
+    const float wear = WearHIn[idx];
+    const float worn = min(lava.x, max(wear - lava.y, 0.0));
+    lava.x += added_m - worn;
+    lava.y = wear;
+    lava.z += worn;
+    lava.w = (added_m > 0.0) ? LavaFluxIn[idx].y : lava.w;
+    LavaRW[idx] = lava;
+}
+
 // Applies tectonic uplift U * dt to BedrockH on land, pins ocean cells to their base level
 // (+ optional SeaLevelOffsetM for glacial lowstand / ria coasts), and writes TotalH.
 [shader("compute")]
@@ -25,6 +50,7 @@ void ErosionUpliftCS(uint3 tid : SV_DispatchThreadID)
     float bed = BedrockSrcIn[idx];
     float sed = SedimentSrcIn[idx];
     const float ice = IceHIn[idx];
+    float lavaAdded = 0.0;
 
     // Ocean cells keep their seafloor (bed and sediment) and get no uplift.
     if (!IsOceanCell(oceanBase) && !IsBorderCell(x, y, Uniforms.Width, Uniforms.Height))
@@ -35,6 +61,11 @@ void ErosionUpliftCS(uint3 tid : SV_DispatchThreadID)
         // Planet basin fill arrives as sediment at the subsidence rate (an import; the ledger checks bed only here).
         sed += SedSupplyIn[idx] * Uniforms.UpliftScale * Uniforms.DtYr;
         sed += BasinFillM(idx);
+        const float lava = LavaStepM(idx);
+        const float buried = BuriedSedimentM(sed, lava);
+        bed += lava + buried;
+        sed -= buried;
+        lavaAdded = lava + buried;
     }
     else if (!IsOceanCell(oceanBase))
     {
@@ -47,41 +78,66 @@ void ErosionUpliftCS(uint3 tid : SV_DispatchThreadID)
         LakeSedRW[idx] = 0.0;
     }
 
+    UpdateLava(idx, lavaAdded);
     BedrockDstRW[idx] = bed;
     SedimentDstRW[idx] = sed;
     TotalHRW[idx] = bed + sed + ice;
 }
 
-// Under this much cover the start surface shows basement in places.
-static const float k_BareCoverM = 500.0;
+// The contact between two layers, and their jitter along strike, stay this thin under thick layers (m).
+static const float k_ContactThicknessM = 250.0;
+// The least width of the change from one basement rock to the other, in band noise (its spread is 1).
+static const float k_BandEdge = 0.2;
+// Half the width of the crushed rock along a fault (m).
+static const float k_FaultHalfWidthM = 700.0;
+static const uint k_BedSalt = 0x51A7u;
+// The rock layer of a cell with lava at its surface is this plus the kind of lava.
+static const uint k_FirstLavaLayer = 16u;
+// The rock layer of a cell with basin fill at its surface.
+static const uint k_FillLayer = 32u;
+static const uint k_LavaBasalt = 2u;
 
-// (K multiplier, D multiplier, talus tangent, scree tangent) of the strata at depth z. The model repeats its layer
-// sequence every period of depth; on its own that cut the same pair of benches every 270 m of relief, as concentric
-// rings. So each repeat gets its own contrast from a hash: some repeats make strong cliff bands, most are mild.
-internal float4 StrataRockProps(StrataModel model, float2 u, float z)
+internal float4 RockRecordProps(StrataLayerRecord rec)
 {
-    const StrataSample sample = EvaluateStrata(model, u, z);
-    const StrataLayerRecord rec = model.Layers[min(sample.Layer, 8u)];
-    float contrast = 1.0;
+    return float4(
+        max(rec.Rock.y, 1.0e-4),
+        max(rec.Rock.w, 1.0e-4),
+        tan(clamp(rec.Rock.z, 5.0, 82.0) * k_DegToRad),
+        tan(clamp(rec.Color.w > 1.0 ? rec.Color.w : (atan(Uniforms.DefaultScreeTan) / k_DegToRad), 5.0, 60.0) * k_DegToRad));
+}
 
-    if (sample.Layer < model.Counts.y)
+// (K multiplier, D multiplier, talus tangent, scree tangent) of the cover at a depth under the datum. The thin beds of a layer fade
+// out where a cell spans more depth than one of them.
+internal float4 StrataRockProps(StrataModel model, float depth_m, float footprint_half_m)
+{
+    float periodM = 0.0;
+
+    for (uint layer = 0u; layer < model.Counts.y; ++layer)
     {
-        const float periodM = max(StrataMeanThicknessM(model) * float(model.Counts.y), 1.0);
-        const int cycle = int(floor(sample.Depth_m / periodM));
-        const float h = AmpHashFloat(int2(cycle, 0), 0x51A7u);
-        contrast = 0.15 + (0.85 * h * h);
+        periodM += model.Layers[layer].Rock.x;
     }
 
-    // Weak repeats pull toward the run's default angles (--talus-deg, --scree-deg), not toward fixed literals.
-    const float defaultTalusDeg = atan(Uniforms.DefaultTalusTan) / k_DegToRad;
-    const float defaultScreeDeg = atan(Uniforms.DefaultScreeTan) / k_DegToRad;
-    const float talusDeg = lerp(defaultTalusDeg, clamp(rec.Rock.z, 5.0, 82.0), contrast);
-    const float screeDeg = lerp(defaultScreeDeg, clamp(rec.Color.w > 1.0 ? rec.Color.w : defaultScreeDeg, 5.0, 60.0), contrast);
-    return float4(
-        pow(max(rec.Rock.y, 1.0e-4), contrast),
-        pow(max(rec.Rock.w, 1.0e-4), contrast),
-        tan(talusDeg * k_DegToRad),
-        tan(screeDeg * k_DegToRad));
+    const float inPeriod = depth_m - (periodM * floor(depth_m / periodM));
+    uint at = 0u;
+    float bottom = model.Layers[0].Rock.x;
+
+    while (at + 1u < model.Counts.y && inPeriod >= bottom)
+    {
+        ++at;
+        bottom += model.Layers[at].Rock.x;
+    }
+
+    const StrataLayerRecord rec = model.Layers[at];
+    float4 props = RockRecordProps(rec);
+
+    if (rec.Beds.x > 0.0)
+    {
+        const float h = AmpHashFloat(int2(int(floor(depth_m / rec.Beds.x)), int(model.Counts.x & 0xFFFFu)), k_BedSalt);
+        const float resolved = saturate(rec.Beds.x / max(2.0 * footprint_half_m, 1.0));
+        props.xy *= exp((h < 0.5 ? -1.0 : 1.0) * resolved * rec.Beds.y);
+    }
+
+    return props;
 }
 
 internal float StrataMeanThicknessM(StrataModel model)
@@ -124,17 +180,74 @@ internal float RockRiseBeside(uint x, uint y, float own_rise)
     return isLand ? RockRiseIn[idx] : own_rise;
 }
 
-// The rock under the layered cover. KMult is the strength of the rock at the surface when the first level started, so where the
-// basement lay bare then, KMult is the basement's own strength already.
-internal float4 BasementRockProps(StrataModel model, float cover_m)
+// How much of a cell's basement is the second rock, whose bands follow the folds. noise_step is the change of the noise over a cell.
+internal float BandShare(StrataModel model, float noise, float noise_step)
 {
-    const StrataLayerRecord rec = model.Layers[min(model.Counts.y, 8u)];
-    const float wasCovered = saturate(cover_m / k_BareCoverM);
-    return float4(
-        lerp(1.0, max(rec.Rock.y, 1.0e-4), wasCovered),
-        lerp(1.0, max(rec.Rock.w, 1.0e-4), wasCovered),
-        tan(clamp(rec.Rock.z, 5.0, 82.0) * k_DegToRad),
-        tan(clamp(rec.Color.w > 1.0 ? rec.Color.w : (atan(Uniforms.DefaultScreeTan) / k_DegToRad), 5.0, 60.0) * k_DegToRad));
+    if (model.Counts.w == 0u)
+    {
+        return 0.0;
+    }
+
+    const float edge = max(k_BandEdge, 0.5 * noise_step);
+    return saturate(0.5 + ((model.Bands.x - noise) / (2.0 * edge)));
+}
+
+// Old faults are crushed rock. A zone thinner than a cell is spread over it, with the same total.
+internal float FaultFactor(StrataModel model, float fault_distance_m, float fresh)
+{
+    const float halfWidthM = max(k_FaultHalfWidthM, 0.75 * Uniforms.DxM);
+    const float away = min(fault_distance_m / halfWidthM, 8.0);
+    return 1.0 + (model.Bands.w * fresh * (k_FaultHalfWidthM / halfWidthM) * exp(-away * away));
+}
+
+// Slate, gneiss and granulite show where this much rock is gone (km), for a crust that warms by 25 to 30 degrees per km.
+static const float3 k_GradeDepthKm = float3(10.0, 20.0, 28.0);
+static const float k_GradeBlendKm = 1.5;
+static const uint k_FamilyShale = 4u;
+static const uint k_FamilyMetamorphic = 6u;
+
+internal float GradeAtSurface(float worn_km, float bottom_grade)
+{
+    const float3 reached = smoothstep(k_GradeDepthKm - k_GradeBlendKm, k_GradeDepthKm + k_GradeBlendKm, float3(worn_km));
+    return min(reached.x + reached.y + reached.z, bottom_grade);
+}
+
+// K changes by a share of its ratio, the other numbers by a share of their difference.
+internal float4 BlendRock(float4 from, float4 to, float share)
+{
+    float4 mixed = lerp(from, to, saturate(share));
+    mixed.x = from.x * pow(to.x / from.x, share);
+    return mixed;
+}
+
+// Mud hardens most, and granite does not change.
+internal float4 GradedRockProps(StrataLayerRecord rec, float grade)
+{
+    const float4 plain = RockRecordProps(rec);
+
+    if ((rec.Info.x != k_FamilyShale && rec.Info.x != k_FamilyMetamorphic) || grade <= 0.0)
+    {
+        return plain;
+    }
+
+    const uint first = (rec.Info.x == k_FamilyMetamorphic) ? 0u : 3u;
+    const uint below = min(uint(grade), 2u);
+    const float4 from = (below == 0u) ? plain : Uniforms.GradedRock[first + below - 1u];
+    const float4 graded = BlendRock(from, Uniforms.GradedRock[first + below], saturate(grade - float(below)));
+    return BlendRock(plain, graded, Uniforms.BasementGrade);
+}
+
+// How much of the cover that a cell shows is basin fill (x) and old lava (y). The rest is the layers of the terrane.
+// bottom_m: how deep the fill and the lava under it reached at the start. gone_m: the rock that is gone since then.
+internal float2 FillAndLavaShare(float2 bottom_m, float cover_m, float gone_m, float footprint_half_m)
+{
+    // the jitter of the contacts must not lift the view over the ground, where there is no rock
+    const float at = max(gone_m, 0.0);
+    const float top = max(at - footprint_half_m, 0.0);
+    const float bottom = min(at + footprint_half_m, cover_m);
+    const float fill = max(min(bottom_m.x, bottom) - top, 0.0);
+    const float lava = max(min(bottom_m.y, bottom) - max(bottom_m.x, top), 0.0);
+    return saturate(float2(fill, lava) / max(bottom - top, 1.0));
 }
 
 // Evaluates shared 3D stratigraphy s(p) via ddStrata and computes per-cell effective K, diffusivity,
@@ -161,7 +274,7 @@ void ErosionStrataCS(uint3 tid : SV_DispatchThreadID)
 
     if ((Uniforms.Flags & k_FlagUseStrata) != 0u)
     {
-        StrataModel model = StrataModelIn[0];
+        StrataModel model = StrataModelIn[StrataIndexIn[idx]];
         // The basement comes from the rock that is gone, below, not from a height.
         const bool hasBasement = model.Counts.z != 0u;
         model.Counts.z = 0u;
@@ -190,26 +303,31 @@ void ErosionStrataCS(uint3 tid : SV_DispatchThreadID)
             (spanY > 0.0) ? ((RockRiseBeside(x, yp, rise) - RockRiseBeside(x, ym, rise)) / spanY) : 0.0);
 
         // Layers vary in thickness along strike, so the depth is jittered by world-space noise. A cell on a slope
-        // spans |grad h| * dx of depth, so the rock properties are averaged over that footprint (plus a contact
+        // spans |grad h - grad datum| * dx of depth, so the rock properties are averaged over that footprint (plus a contact
         // ramp): a layer thinner than the cell blurs out, and only benches the grid resolves stay. A single sample
         // per cell turned near-flat layers into a terrace every two or three cells along each contour.
-        const float meanThickM = StrataMeanThicknessM(model);
-        const float depthJitterM = 0.6 * meanThickM * StrataJitter(u, Uniforms.DxM);
-        const float footprintHalfM = (0.15 * meanThickM) + (0.5 * length(gradH - gradRise) * Uniforms.DxM);
-        const float z = BedrockHIn[idx] - rise + depthJitterM;
+        const float contactM = min(StrataMeanThicknessM(model), k_ContactThicknessM);
+        const float depthJitterM = 0.6 * contactM * StrataJitter(u, Uniforms.DxM);
+        const float4 structure = RockStructureIn[idx];
+        const float2 structureStepX = RockStructureIn[CellIndex(xp, y, Uniforms.Width)].xz - RockStructureIn[CellIndex(xm, y, Uniforms.Width)].xz;
+        const float2 structureStepY = RockStructureIn[CellIndex(x, yp, Uniforms.Width)].xz - RockStructureIn[CellIndex(x, ym, Uniforms.Width)].xz;
+        const float2 liftSlope = float2((spanX > 0.0) ? (structureStepX.y / spanX) : 0.0, (spanY > 0.0) ? (structureStepY.y / spanY) : 0.0);
+        const float bandStep = 0.5 * length(float2(structureStepX.x, structureStepY.x));
+        const float4 lava = LavaIn[idx];
+        const float z = BedrockHIn[idx] - lava.x - rise - structure.z + depthJitterM;
         StrataSample sample = EvaluateStrata(model, u, z);
-        const float2 bedSlope = (-sample.BeddingNormal.xy / max(sample.BeddingNormal.z, 1.0e-3)) + gradRise;
+        const float2 bedSlope = (-sample.BeddingNormal.xy / max(sample.BeddingNormal.z, 1.0e-3)) + gradRise + liftSlope;
+        const float footprintHalfM = (0.15 * contactM) + (0.5 * length(gradH - bedSlope) * Uniforms.DxM);
         sample.BeddingNormal = normalize(float3(-bedSlope, 1.0));
         layerIdx = sample.Layer;
 
-        float4 props = StrataRockProps(model, u, z);
+        float4 props = StrataRockProps(model, sample.Depth_m, footprintHalfM);
 
         for (int tap = -2; tap <= 2; ++tap)
         {
             if (tap != 0)
             {
-                const float zTap = z + (0.5 * float(tap) * footprintHalfM);
-                props += StrataRockProps(model, u, zTap);
+                props += StrataRockProps(model, sample.Depth_m - (0.5 * float(tap) * footprintHalfM), footprintHalfM);
             }
         }
 
@@ -218,13 +336,45 @@ void ErosionStrataCS(uint3 tid : SV_DispatchThreadID)
         if (hasBasement)
         {
             const float cover = CoverThicknessIn[idx];
-            const float coverLeft = (cover > 0.0) ? (cover - WearHIn[idx] + depthJitterM) : -footprintHalfM;
+            const float coverLeft = (cover > 0.0) ? (cover - (WearHIn[idx] - lava.z) + depthJitterM) : -footprintHalfM;
             const float bare = saturate(0.5 - (0.5 * coverLeft / footprintHalfM));
-            props = lerp(props, BasementRockProps(model, cover), bare);
-            layerIdx = (bare > 0.5) ? model.Counts.y : layerIdx;
+            const float bands = BandShare(model, structure.x, bandStep);
+            const uint basement = min(model.Counts.y, 8u);
+
+            if (Uniforms.FillRock.x > 0.0)
+            {
+                const float2 share = FillAndLavaShare(RockDepthIn[idx].zw, cover, WearHIn[idx] - lava.z - depthJitterM, footprintHalfM);
+                props = (props * (1.0 - share.x - share.y)) + (Uniforms.FillRock * share.x) + (Uniforms.LavaRock[k_LavaBasalt] * share.y);
+                layerIdx = (share.y > 0.5) ? (k_FirstLavaLayer + k_LavaBasalt) : layerIdx;
+                layerIdx = (share.x > 0.5) ? k_FillLayer : layerIdx;
+            }
+
+            // Two whole paths: one shared formula rounds differently on the GPU, and old patches must keep their bits.
+            if (Uniforms.BasementGrade > 0.0)
+            {
+                const float2 rockDepth = RockDepthIn[idx].xy;
+                const float wornKm = rockDepth.x + (0.001 * max(WearHIn[idx] - lava.z, 0.0));
+                const float grade = GradeAtSurface(wornKm, rockDepth.y);
+                const float4 mainProps = GradedRockProps(model.Layers[basement], grade);
+                const float4 bandProps = GradedRockProps(model.Layers[min(basement + 1u, 8u)], grade);
+                props = lerp(props, lerp(mainProps, bandProps, bands), bare);
+            }
+            else
+            {
+                const float4 deepProps = lerp(RockRecordProps(model.Layers[basement]), RockRecordProps(model.Layers[min(basement + 1u, 8u)]), bands);
+                props = lerp(props, deepProps, bare);
+            }
+
+            layerIdx = (bare > 0.5) ? (basement + (bands > 0.5 ? 1u : 0u)) : layerIdx;
         }
 
-        kEff = kBase * props.x;
+        props.x *= FaultFactor(model, min(sample.FaultDistance_m, structure.y), structure.w);
+        // Lava is younger than the faults and the crushed rock under it.
+        const float lavaShare = saturate(lava.x / max(footprintHalfM, 1.0));
+        const uint lavaKind = min(uint(lava.w), 4u);
+        kEff = lerp(kBase * props.x, Uniforms.BaseK * Uniforms.LavaRock[lavaKind].x, lavaShare);
+        props = lerp(props, Uniforms.LavaRock[lavaKind], lavaShare);
+        layerIdx = (lavaShare > 0.5) ? (k_FirstLavaLayer + lavaKind) : layerIdx;
         dEff = Uniforms.BaseDiffusivity * props.y;
         tanTalus = props.z;
         tanScree = props.w;
@@ -255,7 +405,7 @@ void ErosionStrataCS(uint3 tid : SV_DispatchThreadID)
     if (!IsOceanCell(OceanBaseIn[idx]) && Uniforms.GlacialStrength > 0.0 && IceHIn[idx] < 10.0)
     {
         const float relH = max(TotalHIn[idx] - CurrentSeaLevelM(), 0.0);
-        const float tempC = Uniforms.SeaLevelTempC - (0.0065 * relH);
+        const float tempC = Uniforms.SeaLevelTempC - (Uniforms.LapseKPerM * relH);
         const float dtFrost = (tempC + 2.0) / 3.5;
         const float frost = exp(-0.5 * dtFrost * dtFrost);
         kEff *= (1.0 + (Uniforms.FrostKBoost * frost));

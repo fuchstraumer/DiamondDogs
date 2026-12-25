@@ -119,7 +119,7 @@ struct InternalResourceDataContainer
     struct BufferData
     {
         BufferData() noexcept;
-        BufferData(const RhiBufferResourceData& _data);
+        BufferData(const RhiBufferResourceData& data);
         ~BufferData() = default;
 
         BufferData(const BufferData&) = delete;
@@ -140,7 +140,7 @@ struct InternalResourceDataContainer
     struct ImageData
     {
         ImageData() noexcept;
-        ImageData(const RhiImageResourceData& _data);
+        ImageData(const RhiImageResourceData& data);
         ~ImageData() = default;
 
         ImageData(const ImageData&) = delete;
@@ -217,6 +217,7 @@ struct CreateMemoryHeapMessage
     uint64_t Size{ 0u };
     uint32_t MemoryTypeBits{ 0u };
     DebugName Name;
+    MemoryPriority Priority{ MemoryPriority::Normal };
     int32_t Future{ -1 };
 };
 
@@ -270,9 +271,9 @@ struct CreateImageViewMessage
 struct SetBufferDataMessage
 {
     SetBufferDataMessage() noexcept = default;
-    SetBufferDataMessage(GraphicsResource _destBuffer, std::span<const RhiBufferResourceData> data) noexcept;
-    SetBufferDataMessage(GraphicsResource _destBuffer,
-                         InternalResourceDataContainer&& _data,
+    SetBufferDataMessage(GraphicsResource dest_buffer, std::span<const RhiBufferResourceData> data) noexcept;
+    SetBufferDataMessage(GraphicsResource dest_buffer,
+                         InternalResourceDataContainer&& data,
                          int32_t future_slot) noexcept;
     SetBufferDataMessage(const SetBufferDataMessage&) = delete;
     SetBufferDataMessage& operator=(const SetBufferDataMessage&) = delete;
@@ -288,10 +289,10 @@ struct SetBufferDataMessage
 struct SetImageDataMessage
 {
     SetImageDataMessage() noexcept = default;
-    SetImageDataMessage(GraphicsResource _destImage, std::span<const RhiImageResourceData> data) noexcept;
+    SetImageDataMessage(GraphicsResource dest_image, std::span<const RhiImageResourceData> data) noexcept;
     // for use when transferring rest of work to the transfer system
-    SetImageDataMessage(GraphicsResource _destImage,
-                        InternalResourceDataContainer&& _data,
+    SetImageDataMessage(GraphicsResource dest_image,
+                        InternalResourceDataContainer&& data,
                         int32_t future_slot) noexcept;
     SetImageDataMessage(const SetImageDataMessage&) = delete;
     SetImageDataMessage& operator=(const SetImageDataMessage&) = delete;
@@ -432,6 +433,14 @@ struct TransferProgressMessage
 {
 };
 
+/** @brief Sent by a thread that waits for the destroy of a retiring resource. The worker reads the consumer timelines and
+ *  frees what is ready, so that the wait does not depend on the next Tick. */
+struct CheckRetirementsMessage
+{
+    // the future of a destroy whose wait timed out, so that a debug build prints what it waits for. -1 prints nothing
+    int32_t TimedOutFuture{ -1 };
+};
+
 using ResourceMessagePayloadType = std::variant<CreateBufferMessage,
                                                 CreateImageMessage,
                                                 CreateSamplerMessage,
@@ -455,6 +464,7 @@ using ResourceMessagePayloadType = std::variant<CreateBufferMessage,
                                                 TickMessage,
                                                 RegisterConsumerTimelineMessage,
                                                 UnregisterConsumerTimelineMessage,
-                                                TransferProgressMessage>;
+                                                TransferProgressMessage,
+                                                CheckRetirementsMessage>;
 
 #endif // RESOURCE_MESSAGE_TYPES_INTERNAL_HPP

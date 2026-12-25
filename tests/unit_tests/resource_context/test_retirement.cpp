@@ -5,11 +5,15 @@
 #include "ResourceFuture.hpp"
 #include "ResourceTypes.hpp"
 #include "Semaphore.hpp"
+#include <array>
+#include <chrono>
 #include <cstdint>
 #include <gtest/gtest.h>
 #include <iostream>
 #include <memory>
 #include <span>
+#include <string>
+#include <thread>
 #include <vector>
 
 namespace
@@ -273,3 +277,115 @@ TEST_F(ResourceContextTest, ShutdownFreesQueuedRetirements)
     destroys.clear();
     context.reset();
 }
+
+TEST_F(ResourceContextTest, AWaitOnADestroyNeedsNoTickAfterTheSignal)
+{
+    rhi::TimelineSemaphore timeline(rhiSystem->GetDevice()->Handle());
+    ASSERT_EQ(context->Wait(context->RegisterConsumerTimeline(timeline.Handle()), k_TimeoutNs), rhi::FutureState::Complete);
+    const ConsumerTimelineValue pending{ timeline.Handle(), 5u };
+    context->Tick(std::span{ &pending, 1u });
+
+    const GraphicsResource buffer = CreateBufferAndWait(DeviceLocalStorageBuffer(256u), {});
+    const rhi::OperationFuture destroy = context->DestroyResource(buffer);
+    EXPECT_EQ(context->Wait(destroy, k_ShortWaitNs), rhi::FutureState::Pending);
+
+    // the owner is this thread, so nothing calls Tick between the signal and the wait
+    ASSERT_TRUE(timeline.SetValue(5u).IsSuccess());
+    EXPECT_EQ(context->Wait(destroy, k_TimeoutNs), rhi::FutureState::Complete);
+    EXPECT_EQ(context->Counters().RetirementsPending, 0);
+
+    EXPECT_EQ(context->Wait(context->UnregisterConsumerTimeline(timeline.Handle()), k_TimeoutNs), rhi::FutureState::Complete);
+}
+
+TEST_F(ResourceContextTest, AWaitOnADestroySeesASignalThatComesDuringTheWait)
+{
+    // an `after` wait on a timeline that is not registered, signaled from another thread while this one waits
+    rhi::TimelineSemaphore timeline(rhiSystem->GetDevice()->Handle());
+    const GraphicsResource buffer = CreateBufferAndWait(DeviceLocalStorageBuffer(256u), {});
+    const rhi::OperationFuture destroy = context->DestroyResource(buffer, rhi::GpuWait{ timeline.Handle(), 5u, true });
+    EXPECT_EQ(context->Wait(destroy, k_ShortWaitNs), rhi::FutureState::Pending);
+
+    const auto signalLater = [&timeline]()
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        EXPECT_TRUE(timeline.SetValue(5u).IsSuccess());
+    };
+
+    std::thread signaler(signalLater);
+    EXPECT_EQ(context->Wait(destroy, k_TimeoutNs), rhi::FutureState::Complete);
+    signaler.join();
+}
+
+TEST_F(ResourceContextTest, AWaitOnADestroyNeedsEveryTimeline)
+{
+    rhi::TimelineSemaphore first(rhiSystem->GetDevice()->Handle());
+    rhi::TimelineSemaphore second(rhiSystem->GetDevice()->Handle());
+    ASSERT_EQ(context->Wait(context->RegisterConsumerTimeline(first.Handle()), k_TimeoutNs), rhi::FutureState::Complete);
+    ASSERT_EQ(context->Wait(context->RegisterConsumerTimeline(second.Handle()), k_TimeoutNs), rhi::FutureState::Complete);
+    const std::array<ConsumerTimelineValue, 2> pending
+    {
+        ConsumerTimelineValue{ first.Handle(), 3u },
+        ConsumerTimelineValue{ second.Handle(), 7u },
+    };
+    context->Tick(pending);
+
+    const GraphicsResource buffer = CreateBufferAndWait(DeviceLocalStorageBuffer(256u), {});
+    const rhi::OperationFuture destroy = context->DestroyResource(buffer);
+
+    ASSERT_TRUE(first.SetValue(3u).IsSuccess());
+    EXPECT_EQ(context->Wait(destroy, k_ShortWaitNs), rhi::FutureState::Pending);
+
+    // a create in this state is not held back by the destroy
+    const GraphicsResource other = CreateBufferAndWait(DeviceLocalStorageBuffer(256u), {});
+
+    ASSERT_TRUE(second.SetValue(7u).IsSuccess());
+    EXPECT_EQ(context->Wait(destroy, k_TimeoutNs), rhi::FutureState::Complete);
+
+    EXPECT_EQ(context->Wait(context->UnregisterConsumerTimeline(first.Handle()), k_TimeoutNs), rhi::FutureState::Complete);
+    EXPECT_EQ(context->Wait(context->UnregisterConsumerTimeline(second.Handle()), k_TimeoutNs), rhi::FutureState::Complete);
+    DestroyAndWait(other);
+}
+
+#ifndef NDEBUG
+TEST_F(ResourceContextTest, ATimedOutWaitOnADestroyPrintsTheMissingValueOnce)
+{
+    rhi::TimelineSemaphore timeline(rhiSystem->GetDevice()->Handle());
+    ASSERT_TRUE(timeline.SetValue(6u).IsSuccess());
+    ASSERT_EQ(context->Wait(context->RegisterConsumerTimeline(timeline.Handle()), k_TimeoutNs), rhi::FutureState::Complete);
+    // the owner calls Tick, and then never submits the frame that signals 7
+    const ConsumerTimelineValue pending{ timeline.Handle(), 7u };
+    context->Tick(std::span{ &pending, 1u });
+
+    BufferCreateInfo info = DeviceLocalStorageBuffer(256u);
+    info.Name = "stuck_buffer";
+    const GraphicsResource buffer = CreateBufferAndWait(info, {});
+    const rhi::OperationFuture destroy = context->DestroyResource(buffer);
+
+    // orders the destroy before the poll, so that the poll finds a retiring destroy
+    EXPECT_EQ(context->Wait(context->FillBuffer(buffer, 0u, 0u, 256u, {}), k_TimeoutNs), rhi::FutureState::Failed);
+
+    ::testing::internal::CaptureStderr();
+    // a timeout of 0 is a poll, and prints nothing
+    EXPECT_EQ(context->Wait(destroy, 0u), rhi::FutureState::Pending);
+    EXPECT_EQ(context->Wait(context->FillBuffer(buffer, 0u, 0u, 256u, {}), k_TimeoutNs), rhi::FutureState::Failed);
+    const std::string afterPoll = ::testing::internal::GetCapturedStderr();
+
+    ::testing::internal::CaptureStderr();
+    EXPECT_EQ(context->Wait(destroy, k_ShortWaitNs), rhi::FutureState::Pending);
+    EXPECT_EQ(context->Wait(destroy, k_ShortWaitNs), rhi::FutureState::Pending);
+    EXPECT_EQ(context->Wait(context->FillBuffer(buffer, 0u, 0u, 256u, {}), k_TimeoutNs), rhi::FutureState::Failed);
+    const std::string printed = ::testing::internal::GetCapturedStderr();
+    // the runner looks for validation messages in this output, so the capture must not hide one
+    std::cerr << afterPoll << printed;
+
+    EXPECT_EQ(afterPoll.find("Timed out waiting"), std::string::npos);
+    const size_t firstReport = printed.find("Timed out waiting to destroy 'stuck_buffer'");
+    ASSERT_NE(firstReport, std::string::npos);
+    EXPECT_NE(printed.find("current 6, waiting for 7"), std::string::npos);
+    EXPECT_EQ(printed.find("Timed out waiting", firstReport + 1u), std::string::npos);
+
+    // the unregister releases the wait, with the value still not signaled
+    EXPECT_EQ(context->Wait(context->UnregisterConsumerTimeline(timeline.Handle()), k_TimeoutNs), rhi::FutureState::Complete);
+    EXPECT_EQ(context->Wait(destroy, k_TimeoutNs), rhi::FutureState::Complete);
+}
+#endif

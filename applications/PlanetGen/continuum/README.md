@@ -5,6 +5,24 @@ continuum model. The shaders are `assets/shaders/compute/PlanetContinuum/Continu
 `ContinuumSphere.slang`. The design is `docs/planetgen-continuum-design.md`; the Python reference is
 `applications/PlanetGen/scripts/continuum/`.
 
+## The planet (sphere, 2026-12-24)
+
+`--planet=<file>` reads a planet descriptor (`descriptor/README.md`). Without it, the planet is Earth and every option
+keeps its default. An option on the command line wins over the file.
+
+| From the file | Used for |
+|---|---|
+| Radius | cell size, distances, mantle sources, time step |
+| Gravity (mass and radius), crust and mantle density | gravitational spreading, channel flow, flexure, isostasy, denudation |
+| `Seed`, `ContinentShare`, `LowerCrustFlow`, `ElasticThickness`, `HotspotScale`, `FloodBasaltScale` | the defaults of `--seed`, `--land-fraction`, `--channel-scale`, `--flexure-te`, `--hotspot-scale`, `--lip-scale` |
+
+`raw_frames.json` stores the whole descriptor in `planet`, for the patch tool. Earth gives the same bytes as before.
+
+- `MeanThickness` is not connected: many limits in the shaders are tuned to 36 km. `Regime`, age and heat flow have no rule yet.
+- **Argand number:** `--argand` is the value at Earth's gravity and densities. The program multiplies it by the spreading force of the planet (gravity, crust density, buoyancy) over that of Earth. So one value means one kind of rock on every planet (the author's decision, 2026-12-24).
+- **Height of hot spot volcanoes:** new crust tapers off between 4 and 6 km above the sea on Earth, and at 1 / g times that on another planet: a pile stops when it spreads under its own weight (the author's choice, 2026-12-24). Olympus Mons on Mars is about 22 km high. The height to which magma can float does not depend on gravity, and the model does not have that limit.
+- The shaders multiply by `InvCrustBuoyancy`. A division by `CrustBuoyancy` on the GPU rounds differently and changes the bytes of Earth.
+
 ## Sheet stiffness (sphere)
 
 `PrepCellsCS` sets the sheet coefficient `C = LC^2 * th`, with `th = clamp(T / T0, 0, 1)`, then applies the trait,
@@ -83,14 +101,14 @@ and 25 km cells. The knob is an art control for how sharp rifts are. Every value
 ## Scene `noise_earth` (sphere)
 
 `--scene=noise_earth --seed=N --land-fraction=F`: continents and provinces from noise (`SeedNoiseContinents`), and a
-drive from mantle sources that the seed also sets (`BuildSupercontinentCycle`, "Mantle sources" below). The noise is
+drive from mantle sources that the seed also sets (`BuildConvectionCells`, "Mantle sources" below). The noise is
 the plate generator's (`loom/PlanetPresets.cpp`):
 
 - **Continent score:** macro fBm on domain-warped positions (3 warp fields), plus unwarped detail fBm.
 - **Land:** the `F` of cells with the highest score (default 0.30). Thickness rises from 0 at the coast to `T0` over
   `k_NoiseCoastRampKm`, by distance to the nearest ocean cell (Dijkstra over cell centres).
-- **Provinces:** an independent warped fBm. Its rank among land cells sets the trait, uniform in [-1, 1], so the
-  strong and weak crust fractions do not depend on the noise amplitude.
+- **Provinces:** an independent warped fBm. Its rank among land cells sets the trait, so the strong and weak crust
+  fractions do not depend on the noise amplitude. A tanh makes rigid cratons with narrow weak belts between them.
 
 The noise is evaluated at cell centres, so a seed gives the same continents at every order.
 
@@ -101,7 +119,7 @@ order 6): see "Why Galerkin".
 
 The drive is the mantle flow under the sheet. `MantleDriveCS` writes it every step (`Drive`, xyz = velocity, w = the
 source map for the mantle panel): the scene's harmonic keyframes (`DriveA`, `DriveB`, blended) plus a list of sources.
-The keyframes are zero on `noise_earth`; `g2_earth` and `spin_pole` keep them and have no driving sources.
+The keyframes are zero on `noise_earth`; `spin_pole` (a rigid rotation, the transport test) has no sources.
 
 **A source** (`MantleSourceSpec`) is a point, or a great-circle arc sampled every half radius (a subduction zone or a
 rift). It has a radius, a peak upwelling speed (negative for a downwelling), a peak swirl speed, a crust deposit rate
@@ -122,26 +140,25 @@ uniform flow over the whole sphere. The host scales each source so that its own 
 share the volume rate, `Q / (count * 2 pi sigma^2)` at each peak, so the source adds `Q` per year in total. The crust
 goes everywhere, ocean included (oceanic plateaus, hotspot tracks), with `Volc` and the trait mass. The volume ledger
 counts it. This replaces the earlier plume law, which deposited only on crust thicker than 20 km and was pulsed in
-the shader. The `g2_earth` plumes are now pulse windows of deposit-only sources (1 My ramps, so each pulse adds about
-8% less than before).
+the shader.
 
-**The `noise_earth` schedule** (`BuildSupercontinentCycle`, constants `k_Cycle*`): supercontinent cycles after Zhong et
-al. (2007, EPSL 261), where mantle convection alternates between degree 1 and degree 2.
+**The `noise_earth` schedule** (`BuildConvectionCells`, `MantleSchedule.cpp`): waves of convection cells, 210 My each.
+The function returns a list of `MantleSourceSpec` and nothing else, so another generator can replace it.
 
-- **Assembly** (200 My, degree 1): a downwelling arc (50 degrees, 40 km/My, a seeded swirl of 10 km/My) at a seeded
-  gathering point, and a broad upwelling (3000 km, 25 km/My) at its antipode. The continents gather on the arc.
-- **Breakup** (150 My, degree 2): a rift upwelling (60-degree arc at a seeded angle, 35 km/My) across the gathering
-  point, the antipode upwelling, and a downwelling ring (30 km/My) 90 degrees from both. A flood basalt (1.5 km^3/yr
-  for 2 My, about the volume of CAMP, Marzoli et al. 1999) erupts at the gathering point when breakup starts.
-- **The next cycle** gathers at a seeded point on that ring, 90 degrees from the last supercontinent (orthoversion,
-  Mitchell et al. 2012, Nature 482). Phases cross-fade over 50 My. A cycle is 350 My here; Earth's are 400-600 My.
-- **Hotspots:** 3 at seeded points, 150 km, 0.1 km^3/yr for the whole run (Hawaii supplies about 0.2 today).
+- **Cells:** six centres per wave, a Fibonacci lattice in a random orientation, each centre moved by up to 15 degrees.
+- **Ridges:** one upwelling arc through each centre (44 to 60 degrees long, 550 km, 22 to 28 km/My).
+- **Belts:** downwelling arcs on the Voronoi edges between the cells (420 km, 22 to 28 km/My, a swirl of 5 to 10
+  km/My). At most 7 per wave. Edges shorter than 26 degrees, or with their middle above about 55 degrees of latitude,
+  get none.
+- **Switch times:** each source starts and ends up to 35 My from the wave limits, with fades of 45 My.
+- **Flood basalts:** two per wave, at a random cell centre, 25 % and 80 % into the wave.
+- **Hotspots:** 7 for the whole run, 95 km, about 0.07 km^3/yr, drifting and pulsing.
 
-A point upwelling under the supercontinent was tried first: it stretched the supercontinent radially into a ring of
-thin crust. A rift arc splits it into two blocks that drift apart.
+The supercontinent cycle schedules (`legacy`, `dispersed`, `ribbon`) and the scene `g2_earth` were removed on
+2026-12-23. Results below that name them were made before that.
 
 **Segmented drive (2026-12-18).** `--drive-segment-deg=D` (default 15 since 2026-12-18 evening; 0 = the straight arcs) cuts each drive arc of the
-supercontinent cycle into segments about D degrees long (`SegmentDriveArcs`, host only; the shader is unchanged).
+schedule into segments about D degrees long (`SegmentDriveArcs`, host only; the shader is unchanged).
 The segments follow a bent path (`--drive-bend`, offset as a fraction of the arc length, default 0.15; two sine waves
 with seeded phases), leave small gaps (up to 8 % of a segment at each end), and each has its own strength
 (`--drive-strength-jitter`, default +-45 %) and on/off times (`--drive-time-jitter`, default +-35 % of the fade).
@@ -167,7 +184,7 @@ scaled by `--eruption-land-scale` (default 1.0): hero stratovolcanoes on land. A
 at 430 My, volcanic island cells above the sea: 62 before large pulses, 1782 with every ocean pulse large and 15 % on
 land, 1370 at the defaults (`islands2_o7`).
 
-**Heat-driven rifting (2026-12-18, `--rift-mode=heat`; the default since 2026-12-18 evening, `scheduled` for the old rift).** `SphereRifts.cpp`. Continents insulate
+**Heat-driven rifting (2026-12-18, `--rift-mode=heat`; the default since 2026-12-18 evening, `scheduled` for a run without them).** `SphereRifts.cpp`. Continents insulate
 the mantle: at each capture a heat field on an order-4 grid relaxes (`--heat-tau-my`, default 80) toward the continental
 fraction (T > 25 km) smoothed with a 1500 km Gaussian. When its peak passes `--heat-threshold` (0.72) on continent, and
 `--rift-cooldown-my` (80) has passed since the last rift, a rift is placed: from the hot spot, the weakest of 18
@@ -286,6 +303,16 @@ Swiss f4, tau 300 / margin 0.7 / trench 0.3, 390 My: flooded continental 11.4 % 
 in dynamic topography lows (median -0.17 km). Sea -0.81 km (was -0.66: less crust fills the basins), land 43.3 %,
 median 1.23 km (was 0.99), > 3 km 16.0 % (was 12.4 %). Run `floor_o8_swiss_f4_t300`.
 
+## What a marker remembers of wear and damage (2026-12-24)
+
+- **`worn_km`:** the rock that the denudation sink took off the top of the crust, by the same law as `DenudeSinkCS`. Basin fill lies on top and goes first, so it does not count.
+  New crust (an arc, a hot spot, a flood basalt plateau) starts at 0. It has 11 bits in steps of 0.02 km, rounded by chance, because one step of time wears about 0.005 km.
+  Against the wear rebuilt from the frames: mean 2.0 and 2.0 km, correlation 0.94 where the crust moved least. `--erosion-d` is not in it.
+- **`peak_damage`:** the greatest damage, 8 bits from 0 to 1.5. `Sphere.Damage` is thickness x damage. Until 2026-12-24 the markers read it as damage, so they saw about 35 times
+  too much: half of the land was at the limit, and rift eruptions, the lowest metamorphic grade and the kind of shelf sediment came from that.
+- **`meta_grade`** comes from the greatest thickness, so it is the grade at the bottom of the crust.
+- None of these acts on the crust: heights, terranes and velocities stay the same bit for bit.
+
 ## Depressions (sphere, 2026-12-18)
 
 At each capture the CPU runs a priority-flood (Barnes, Lehman and Mulla 2014) on the atlas surface, seeded from the
@@ -398,7 +425,7 @@ The capture-time sea level comes from `--sea-level`:
 - `basin` (default): water volume = the t = 0 volume x (basin cells now / basin cells at t = 0). A basin cell has
   T <= 20 km. Dynamic topography still floods and drains land locally, but the sea does not drift.
 - `volume`: the t = 0 water volume, held constant (physical, and the 5.2 behaviour).
-- `fixed`: -0.5 km (G2Earth: the 30 % land level).
+- `fixed`: -0.5 km.
 
 The solve uses Airy elevation for crust and a flat -4 km floor for open ocean; it does not read `ocean_elev`.
 
@@ -416,7 +443,7 @@ sediment sink exist. Same run with `basin`: the sea stays between -0.43 and -0.6
 GPL-3.0, offline only; the erosion parts come from `scripts/planet_slice.py`).
 
 1. Run the sphere with raw frames around the time you want. Keep the same `--span-my` as the run you picked the
-   region from: `noise_earth` builds its supercontinent cycle from the span. Example:
+   region from: `noise_earth` builds its mantle schedule from the span. Example:
    `--order=8 --span-my=500 --capture-every-my=1 --dump-raw-window=76,86` (o8 raw frames are 19 MB each; the window
    keeps the dump small). The run writes `raw_frames.json`: time and sea level per raw frame, and the elevation
    law, so that readers such as PlanetView keep no copy of its constants.

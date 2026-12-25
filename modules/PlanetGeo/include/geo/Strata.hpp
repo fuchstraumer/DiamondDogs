@@ -1,8 +1,10 @@
 #pragma once
 #ifndef DIAMOND_DOGS_PLANET_GEO_STRATA_HPP
 #define DIAMOND_DOGS_PLANET_GEO_STRATA_HPP
+#include "math/MathDouble.hpp"
 #include <array>
 #include <cstdint>
+#include <span>
 
 // The stratigraphy function s(p) (README.md, "Stratigraphy"): which rock layer is at a 3D point. The double reference
 // for ddStrata.slang; the two must give the same result. No state: the same inputs give the same layer anywhere.
@@ -37,6 +39,9 @@ namespace geo
         double Diffusivity = 1.0;
         // repose angle of loose scree detached from this rock (degrees)
         double ScreeAngle_deg = 35.0;
+        // thin beds inside the layer: their thickness (0 = none), and how far ln(erodibility) goes up and down in them
+        double BedThickness_m = 0.0;
+        double BedContrast = 0.0;
     };
 
     // The geometry of the folded datum, in a local frame that the caller chooses: u is the horizontal position (m),
@@ -66,10 +71,21 @@ namespace geo
         double FaultSpacing_m;
         double FaultThrow_m;
         uint32_t Seed;
+        // erodibility at a fault plane is 1 + this times that of the rock beside it
+        double FaultSoftness = 0.0;
+    };
+
+    // A second rock in the basement, where a noise of the caller is under Threshold.
+    struct StrataBands
+    {
+        bool IsPresent = false;
+        double Threshold = 0.0;
+        StrataLayer Rock{};
     };
 
     // Layers 0 to LayerCount - 1 repeat downward from the datum (and upward above it). Below BasementDepth_m, when
-    // HasBasement is set, every point is the Basement layer. LayerCount is 1 to k_StrataMaxLayers.
+    // HasBasement is set, every point is the Basement layer. LayerCount is 1 to k_StrataMaxLayers,
+    // or one less with bands, whose rock takes the slot after the basement.
     struct StrataStack
     {
         std::array<StrataLayer, k_StrataMaxLayers> Layers;
@@ -77,6 +93,7 @@ namespace geo
         bool HasBasement;
         double BasementDepth_m;
         StrataLayer Basement;
+        StrataBands Bands{};
     };
 
     struct StrataSample
@@ -98,12 +115,34 @@ namespace geo
 
     // The 32-bit integer hash that ddStrata uses (lowbias32, Chris Wellons).
     [[nodiscard]] uint32_t StrataHash(uint32_t value) noexcept;
+    [[nodiscard]] math::IntVector4 StrataHash(math::IntVector4 value) noexcept;
 
     // Gradient noise in 2D, in [-1, 1], with the lattice at integer points. The same noise as ddStrata.
     [[nodiscard]] double StrataNoise(double x, double y, uint32_t seed) noexcept;
 
+    // Four points at once, one per lane: the same bits as StrataNoise while each x and y is in [-2^31, 2^31).
+    [[nodiscard]] math::DoubleVector StrataNoise4(math::DoubleVector x,
+                                                  math::DoubleVector y,
+                                                  uint32_t seed) noexcept;
+
+    // The weighted sum of StrataNoise4 along four paths, one path per lane: path[i] is { x of each path, y of each path } at
+    // point i, and scale multiplies both. One weight per point. Each step is a fused multiply-add, in path order.
+    [[nodiscard]] math::DoubleVector StrataNoisePath4(std::span<const std::array<math::DoubleVector, 2>> path,
+                                                      std::span<const double> weights,
+                                                      double scale,
+                                                      uint32_t seed) noexcept;
+
     // The noise and its derivatives by x and by y: { value, d/dx, d/dy }.
     [[nodiscard]] std::array<double, 3> StrataNoiseGradient(double x, double y, uint32_t seed) noexcept;
+
+    // Moves a point by noise with wavelengths from finest_m (not included) up to coarsest_m, so that the straight edges of a
+    // coarse cell map become natural lines. Levels that split the range between them add up to the whole.
+    [[nodiscard]] std::array<double, 2> BendStrataEdge(std::array<double, 2> u, double coarsest_m, double finest_m) noexcept;
+
+    // BendStrataEdge for four points: u is { x of each point, y of each point }. The same bits, while each
+    // coordinate divided by the finest wavelength used is in [-2^31, 2^31)
+    [[nodiscard]] std::array<math::DoubleVector, 2> BendStrataEdge4(
+        const std::array<math::DoubleVector, 2>& u, double coarsest_m, double finest_m) noexcept;
 
     [[nodiscard]] StrataSample EvaluateStrata(const StrataParams& params, const StrataStack& stack, std::array<double, 2> u, double z) noexcept;
 
@@ -118,6 +157,8 @@ namespace geo
         std::array<float, 4> Color;
         // family, 0, 0, 0
         std::array<uint32_t, 4> Info;
+        // bed thickness_m, bed contrast, 0, 0
+        std::array<float, 4> Beds;
     };
 
     struct StrataGpuModel
@@ -132,13 +173,15 @@ namespace geo
         std::array<float, 4> Faults;
         // plunge wavelength_m, basement depth_m, 0, 0
         std::array<float, 4> Plunge;
-        // seed, layer count, has basement, 0
+        // band threshold, 0, 0, fault softness
+        std::array<float, 4> Bands;
+        // seed, layer count, has basement, has bands
         std::array<uint32_t, 4> Counts;
-        // the repeating layers, then the basement at index LayerCount
+        // the repeating layers, then the basement at index LayerCount, then the rock of its bands
         std::array<StrataGpuLayer, k_StrataMaxLayers + 1u> Layers;
     };
 
-    static_assert(sizeof(StrataGpuModel) == (6u * 16u) + ((k_StrataMaxLayers + 1u) * 48u));
+    static_assert(sizeof(StrataGpuModel) == (7u * 16u) + ((k_StrataMaxLayers + 1u) * 64u));
 
     [[nodiscard]] StrataGpuModel PackStrataGpu(const StrataParams& params, const StrataStack& stack) noexcept;
 }

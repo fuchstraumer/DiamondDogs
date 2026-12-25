@@ -7,8 +7,8 @@
 
 namespace planet::climate
 {
-    namespace
-    {
+namespace
+{
     constexpr double k_ArrheniusRefK = 288.0;
     constexpr double k_ArrheniusSlopeK = 5419.0;
     constexpr double k_BetaMin = 0.5;
@@ -35,11 +35,25 @@ namespace planet::climate
                      std::span<const float> kernel,
                      std::span<const float> src,
                      std::span<float> dst);
-    }
+}
 
 double SaturationVaporPressurePa(double temp_c) noexcept
 {
     return 611.2 * std::exp((17.67 * temp_c) / (temp_c + 243.5));
+}
+
+std::span<const uint32_t> GetPerformanceCoreIds() noexcept
+{
+    static const foundation::threading::CpuTopology s_Topology =
+        foundation::threading::CpuTopology::Query(foundation::threading::CpuTopology::PhysicalCoresOnly::True);
+    const std::span<const uint32_t> pCores = s_Topology.PerformanceCores();
+
+    if (!pCores.empty())
+    {
+        return pCores;
+    }
+
+    return s_Topology.AllCores();
 }
 
 double SaturationSpecificHumidity(double temp_c, double pressure_pa) noexcept
@@ -290,8 +304,8 @@ void GaussianBlur2D(int32_t pad_w,
     BlurColumns(pad_w, pad_h, kernel, scratch, dst);
 }
 
-    namespace
-    {
+namespace
+{
     math::Double3 EastAxis(const SphereMeshFV& mesh, size_t cell) noexcept
     {
         return math::Double3{ mesh.EastX[cell], mesh.EastY[cell], mesh.EastZ[cell] };
@@ -441,5 +455,5 @@ void GaussianBlur2D(int32_t pad_w,
             }
         }
     }
-    }
+}
 }

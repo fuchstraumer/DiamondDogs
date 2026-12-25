@@ -27,6 +27,17 @@ namespace test_rhi
         rhi::DeviceNeed{ .Name = "VK_EXT_memory_budget", .Level = rhi::DeviceNeedLevel::Wanted },
     };
 
+    // the Wanted extensions of a validation run through the boot stages
+    inline constexpr rhi::DeviceNeed k_GpuSpineExtensions[]
+    {
+        rhi::DeviceNeed{ .Name = "VK_EXT_memory_budget", .Level = rhi::DeviceNeedLevel::Wanted },
+        rhi::DeviceNeed{ .Name = "VK_EXT_memory_priority", .Level = rhi::DeviceNeedLevel::Wanted },
+        rhi::DeviceNeed{ .Name = "VK_EXT_pageable_device_local_memory", .Level = rhi::DeviceNeedLevel::Wanted },
+        rhi::DeviceNeed{ .Name = "VK_KHR_device_fault", .Level = rhi::DeviceNeedLevel::Wanted },
+        rhi::DeviceNeed{ .Name = "VK_EXT_device_fault", .Level = rhi::DeviceNeedLevel::Wanted },
+        rhi::DeviceNeed{ .Name = "VK_EXT_device_address_binding_report", .Level = rhi::DeviceNeedLevel::Wanted },
+    };
+
     /** What one test starts its RhiSystem with. Each list may be empty. */
     struct Needs
     {

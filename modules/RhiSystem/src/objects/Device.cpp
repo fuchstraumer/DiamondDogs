@@ -1,4 +1,5 @@
 #include "Device.hpp"
+#include "core/DeviceFaultReporter.hpp"
 #include "core/FeatureChain.hpp"
 #include "DebugUtilFns.hpp"
 #include "RhiSystem.hpp"
@@ -6,7 +7,6 @@
 #include "RhiFlags.hpp"
 #include "RhiHandle.hpp"
 #include "RhiResult.hpp"
-#include "RhiAssert.hpp"
 #include <cstdint>
 #include <limits>
 #include <memory>
@@ -30,166 +30,6 @@ namespace rhi
     // Exceedingly rare to have more than 1 queue per family in the actual hardware anyways, otherwise it's just multiplexing to the actual command processor.
     // Two queues at least gives us some flexibility for parallelism without going overboard.
     constexpr static uint32_t k_MaxQueuesPerFamily = 2u;
-    static VkDevice k_LossHandlerDevice = VK_NULL_HANDLE;
-    PFN_vkGetDeviceFaultReportsKHR pfn_vkGetDeviceFaultReportsKHR = nullptr;
-
-    std::string DeviceFaultAddressTypeToStr(VkDeviceFaultAddressTypeKHR type)
-    {
-        switch (type)
-        {
-        case VK_DEVICE_FAULT_ADDRESS_TYPE_NONE_KHR:
-            return "None";
-        case VK_DEVICE_FAULT_ADDRESS_TYPE_READ_INVALID_KHR:
-            return "Read Invalid";
-        case VK_DEVICE_FAULT_ADDRESS_TYPE_WRITE_INVALID_KHR:
-            return "Write Invalid";
-        case VK_DEVICE_FAULT_ADDRESS_TYPE_EXECUTE_INVALID_KHR:
-            return "Execute Invalid";
-        case VK_DEVICE_FAULT_ADDRESS_TYPE_INSTRUCTION_POINTER_UNKNOWN_KHR:
-            return "Instruction Pointer Unknown";
-        case VK_DEVICE_FAULT_ADDRESS_TYPE_INSTRUCTION_POINTER_INVALID_KHR:
-            return "Instruction Pointer Invalid";
-        case VK_DEVICE_FAULT_ADDRESS_TYPE_INSTRUCTION_POINTER_FAULT_KHR:
-            return "Instruction Pointer Fault";
-        default:
-            return "Unknown VkDeviceFaultAddressTypeKHR value";
-        }
-    }
-
-    std::string DeviceFaultFlagBitsToStr(VkDeviceFaultFlagBitsKHR bits)
-    {
-        if (bits == 0)
-        {
-            return "None";
-        }
-
-        std::string result;
-
-        auto appendFault = [&](const char* name)
-        {
-            result += name;
-            if (!result.empty())
-            {
-                result += " | ";
-            }
-        };
-
-        if (bits & VK_DEVICE_FAULT_FLAG_DEVICE_LOST_KHR) 
-        {
-            appendFault("DeviceLost");
-        }
-
-        if (bits & VK_DEVICE_FAULT_FLAG_MEMORY_ADDRESS_KHR)
-        {
-            appendFault("MemoryAddress");
-        }
-
-        if (bits & VK_DEVICE_FAULT_FLAG_INSTRUCTION_ADDRESS_KHR)
-        {
-            appendFault("InstructionAddress");
-        }
-
-        if (bits & VK_DEVICE_FAULT_FLAG_VENDOR_KHR)
-        {
-            appendFault("VendorSpecificFault");
-        }
-
-        if (bits & VK_DEVICE_FAULT_FLAG_WATCHDOG_TIMEOUT_KHR)
-        {
-            appendFault("WatchdogTimeout");
-        }
-
-        if (bits & VK_DEVICE_FAULT_FLAG_OVERFLOW_KHR)
-        {
-            appendFault("Overflow");
-        }
-
-        // trim any trailing spaces and " | "
-        if (result.ends_with(" | "))
-        {
-            result = result.substr(0, result.size() - 3);
-        }
-
-        return result;
-    }
-
-    std::string VkDeviceFaultAddressInfoToStr(const VkDeviceFaultAddressInfoKHR& address_info)
-    {
-        if (address_info.addressPrecision == 0)
-        {
-            return std::format("Reported Address: 0x{:016X}, AddressType: {}",
-                address_info.reportedAddress,
-                DeviceFaultAddressTypeToStr(address_info.addressType));
-        }
-
-        const uint64_t mask = address_info.addressPrecision - 1;
-        const uint64_t lowerAddress = address_info.reportedAddress & ~mask;
-        const uint64_t upperAddress = lowerAddress + mask;
-        return std::format("Address Range Begin: 0x{:016X}, Address Range End: 0x{:016X}, AddressType: {}",
-            lowerAddress,
-            upperAddress,
-            DeviceFaultAddressTypeToStr(address_info.addressType));
-    }
-
-    void DeviceLostHandler(const Result& device_loss_result, const char* message)
-    {
-
-        std::cerr << std::format("Device Fault: {}\n", message);
-        if (pfn_vkGetDeviceFaultReportsKHR)
-        {
-            uint32_t faultCount = 0;
-            pfn_vkGetDeviceFaultReportsKHR(k_LossHandlerDevice, 0, &faultCount, nullptr);
-            std::vector<VkDeviceFaultInfoKHR> faultInfos(faultCount, { VK_STRUCTURE_TYPE_DEVICE_FAULT_INFO_KHR, nullptr });
-            pfn_vkGetDeviceFaultReportsKHR(k_LossHandlerDevice, 0, &faultCount, faultInfos.data());
-            for (auto& faultInfo : faultInfos)
-            {
-                std::string faultFlagsStr = DeviceFaultFlagBitsToStr(static_cast<VkDeviceFaultFlagBitsKHR>(faultInfo.flags));
-                uint64_t groupID = faultInfo.groupId;
-                std::string_view faultDescription(faultInfo.description);
-                std::string faultAddressInfoStr = VkDeviceFaultAddressInfoToStr(faultInfo.faultAddressInfo);
-                std::string faultInstructionAddressInfoStr = VkDeviceFaultAddressInfoToStr(faultInfo.instructionAddressInfo);
-                std::string_view vendorDescription(faultInfo.vendorInfo.description);
-                // no idea whatr we do with these vendor fault data currently? Old format used to suggest we could dump things like aftermath
-                // reports or nvdbg dumps or something
-                uint64_t vendorFaultCode = faultInfo.vendorInfo.vendorFaultCode;
-                uint64_t vendorFaultData = faultInfo.vendorInfo.vendorFaultData;
-
-                std::cerr << std::format("Fault Flags: {}, Group ID: {}\n", faultFlagsStr, groupID);
-
-                if (!faultDescription.empty())
-                {
-                    std::cerr << std::format("Description: {}\n", faultDescription);
-                }
-
-                if (faultInfo.faultAddressInfo.addressType != VK_DEVICE_FAULT_ADDRESS_TYPE_NONE_KHR)
-                {
-                    std::cerr << std::format("FaultAddressInfo: {}\n", faultAddressInfoStr);
-                }
-
-                if (faultInfo.instructionAddressInfo.addressType != VK_DEVICE_FAULT_ADDRESS_TYPE_NONE_KHR)
-                {
-                    std::cerr << std::format("InstructionAddressInfo: {}\n", faultInstructionAddressInfoStr);
-                }
-
-                if (!vendorDescription.empty() || vendorFaultCode != 0 || vendorFaultData != 0)
-                {
-                    std::cerr << "Vendor Fault Info:\n"; 
-                    if (!vendorDescription.empty())
-                    {
-                        std::cerr << std::format("VendorDescription: {}\n", vendorDescription);
-                    }
-                    if (vendorFaultCode != 0)
-                    {
-                        std::cerr << std::format("VendorFaultCode: 0x{:016X}\n", vendorFaultCode);
-                    }
-                    if (vendorFaultData != 0)
-                    {
-                        std::cerr << std::format("VendorFaultData: 0x{:016X}\n", vendorFaultData);
-                    }
-                }
-            }
-        }
-    }
 
     struct DeviceImpl
     {
@@ -459,15 +299,19 @@ namespace rhi
             checkLoadedPfn(reinterpret_cast<void*>(DebugUtilsHandler.vkSubmitDebugUtilsMessage), "vkSubmitDebugUtilsMessageEXT");
         }
 
-        void SetupDeviceFaultHandler(VkDevice handle)
+        void SetupFaultReporter(VkDevice handle)
         {
-            g_DeviceLossHandler = DeviceLostHandler;
-            k_LossHandlerDevice = handle;
-            pfn_vkGetDeviceFaultReportsKHR = reinterpret_cast<PFN_vkGetDeviceFaultReportsKHR>(vkGetDeviceProcAddr(handle, "vkGetDeviceFaultReportsKHR"));
-            if (pfn_vkGetDeviceFaultReportsKHR == nullptr)
+            const DeviceFaultReporter::CreateInfo createInfo
             {
-                std::cerr << "Warning: Device fault reporting function vkGetDeviceFaultReportsKHR not available. Device loss events may not report detailed fault information.\n";
-            }
+                .Instance = ParentInstance->Handle().As<VkInstance>(),
+                .Device = handle,
+                .FaultReportsKhr = EnabledFeatures.IsEnabled("VkPhysicalDeviceFaultFeaturesKHR.deviceFault"),
+                .FaultInfoExt = EnabledFeatures.IsEnabled("VkPhysicalDeviceFaultFeaturesEXT.deviceFault"),
+                .AddressBindings = ParentInstance->HasExtension("VK_EXT_debug_utils") &&
+                                   EnabledFeatures.IsEnabled("VkPhysicalDeviceAddressBindingReportFeaturesEXT.reportAddressBinding"),
+            };
+
+            FaultReporter = std::make_unique<DeviceFaultReporter>(createInfo);
         }
 
         const Instance* ParentInstance;
@@ -491,6 +335,7 @@ namespace rhi
         std::vector<std::string> CoreExtensions;
         FeatureChain EnabledFeatures;
         VkDebugUtilsFunctions DebugUtilsHandler;
+        std::unique_ptr<DeviceFaultReporter> FaultReporter;
 
         VkPhysicalDeviceProperties2 Properties;
         VkPhysicalDeviceFeatures2 Features;
@@ -517,6 +362,7 @@ namespace rhi
     {
         if (handle.IsValid())
         {
+            impl->FaultReporter->Detach();
             vkDestroyDevice(handle.As<VkDevice>(), nullptr);
         }
     }
@@ -617,6 +463,11 @@ namespace rhi
         {
             return VK_SUCCESS;
         }
+    }
+
+    std::string Device::DescribeDeviceAddress(uint64_t address) const
+    {
+        return impl->FaultReporter->DescribeAddress(address);
     }
 
     uint32_t Device::GetMemoryTypeIndex(const uint32_t type_bitfield, const uint32_t property_flags) const
@@ -768,15 +619,11 @@ namespace rhi
         handle.Set<VkDevice>(resultHandle);
         impl->SetupQueues(handle.As<VkDevice>());
         impl->SetupDebugUtils(handle.As<VkDevice>());
-
-        if (HasExtension("VK_KHR_device_fault"))
-        {
-            impl->SetupDeviceFaultHandler(handle.As<VkDevice>());
-        }
+        impl->SetupFaultReporter(handle.As<VkDevice>());
 
         return result;
     }
 
 #endif // RHI_SYSTEM_USE_VULKAN
 
-} // namespace rhi
+}

@@ -97,6 +97,9 @@ struct BufferCreateInfo
 {
     ResourceDomain Domain{ ResourceDomain::Invalid };
     ResourceCreationFlags Flags{ ResourceCreationFlags::None };
+    /** @brief Resources of one priority share memory blocks with each other only. A placed resource ignores this field: its
+     *  heap has the priority. `Invalid` fails the create. */
+    MemoryPriority Priority{ MemoryPriority::Normal };
     /** @brief If this member is given, the buffer will be created with a correponding BufferView object. Otherwise, we won't create a view. */
     std::optional<ImageFormat> ViewFormat{ std::nullopt };
     BufferUsageBits Usage{ BufferUsageBits::Invalid };
@@ -227,6 +230,9 @@ struct ImageCreateInfo
 {
     ResourceDomain Domain{ ResourceDomain::Invalid };
     ResourceCreationFlags Flags{ ResourceCreationFlags::None };
+    /** @brief Resources of one priority share memory blocks with each other only. A placed resource ignores this field: its
+     *  heap has the priority. `Invalid` fails the create. */
+    MemoryPriority Priority{ MemoryPriority::Normal };
     ImageType Type{ ImageType::Invalid };
     ImageFormat Format;
     ImageUsageBits Usage{ ImageUsageBits::Invalid };
@@ -260,6 +266,11 @@ namespace rhi
 
 /** @brief The most consumer timelines that a ResourceContext checks before it frees a destroyed resource. */
 constexpr inline int32_t k_MaxConsumerTimelines = 4;
+
+/** @brief Every nonzero GraphicsResource::DeviceAddress is a multiple of this. It is the largest std430 alignment (`double4`; a
+ *  `float4` needs 16). Cooked shaders promise the std430 alignment on each access through a pointer, and a base address that
+ *  breaks the promise is undefined behavior with no validation message. */
+constexpr inline uint64_t k_DeviceAddressAlignment = 32u;
 
 struct GraphicsResource
 {

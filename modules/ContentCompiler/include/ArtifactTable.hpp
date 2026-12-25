@@ -14,8 +14,8 @@ namespace cc
     public:
         // A table for CPU artifacts only: Add asserts on a GPU artifact.
         ArtifactTable() = default;
-        // The last Release of a GPU artifact gives it back to _owner, which must outlive the table.
-        explicit ArtifactTable(GpuArtifactOwner& _owner) noexcept;
+        // The last Release of a GPU artifact gives it back to owner, which must outlive the table.
+        explicit ArtifactTable(GpuArtifactOwner& owner) noexcept;
         // Asserts that every artifact was released: a hold left over is a leak in a row or a root.
         ~ArtifactTable();
         ArtifactTable(const ArtifactTable&) = delete;
@@ -24,15 +24,15 @@ namespace cc
         ArtifactTable& operator=(ArtifactTable&&) noexcept = default;
 
         // The new artifact has one holder: the caller.
-        [[nodiscard]] ArtifactRef Add(Artifact _artifact);
+        [[nodiscard]] ArtifactRef Add(Artifact artifact);
 
-        void Hold(ArtifactRef _ref);
+        void Hold(ArtifactRef ref);
         // Frees the artifact when its last holder releases it. The slot is reused with a new generation.
-        void Release(ArtifactRef _ref);
+        void Release(ArtifactRef ref);
 
-        [[nodiscard]] bool IsLive(ArtifactRef _ref) const noexcept;
+        [[nodiscard]] bool IsLive(ArtifactRef ref) const noexcept;
         // The handle must be live.
-        [[nodiscard]] const Artifact& Get(ArtifactRef _ref) const;
+        [[nodiscard]] const Artifact& Get(ArtifactRef ref) const;
         [[nodiscard]] int32_t LiveCount() const noexcept;
 
     private:

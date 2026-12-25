@@ -421,6 +421,56 @@ internal float RoeringFactor(float normal_dh, float tangent_dh, float sc)
     return 1.0 / (1.0 - (r * r));
 }
 
+// Fresh soil forms more slowly under soil that is there already (m).
+static const float k_SoilDepthM = 0.5;
+
+// The rise that one face gives this cell, when creep moves only soil. The higher cell has its sediment and the rock that turns into
+// soil in this substep, and each of its four faces may take a quarter of that.
+internal float SoilFluxM(float wanted_m, uint idx, uint idx_nbr)
+{
+    const uint donor = (wanted_m > 0.0) ? idx_nbr : idx;
+    const float sediment = SedimentSrcIn[donor];
+    const float rockRate = RockPropsIn[donor].y / max(Uniforms.BaseDiffusivity, 1.0e-9);
+    const float fresh = Uniforms.SoilRateMYr * Uniforms.DiffuseDtYr * rockRate * exp(-sediment / k_SoilDepthM);
+    const float most = 0.25 * (sediment + fresh);
+    return clamp(wanted_m, -most, most);
+}
+
+// Books a rise into sediment. A loss takes the sediment first, then rock.
+internal void ApplyCreep(float dh, uint idx, uint substep, float hC, inout float bed, inout float sed, inout float wear)
+{
+    if (dh >= 0.0)
+    {
+        float addSed = dh;
+
+        if (Uniforms.MaxDevM > 0.0)
+        {
+            const float maxH = CoarseRefHIn[idx] + Uniforms.MaxDevM;
+            addSed = max(0.0, min(addSed, maxH - hC));
+        }
+
+        sed = AddUnbiased(sed, addSed, idx, bed, substep);
+    }
+    else
+    {
+        float loss = -dh;
+
+        if (Uniforms.MaxDevM > 0.0)
+        {
+            const float minH = max(0.5 + CurrentSeaLevelM(), CoarseRefHIn[idx] - Uniforms.MaxDevM);
+            loss = max(0.0, min(loss, hC - minH));
+        }
+
+        const float sedLoss = min(sed, loss);
+        const float sedBefore = sed;
+        sed = (sedLoss >= sed) ? 0.0 : AddUnbiased(sed, -sedLoss, idx, bed, substep);
+        const float bedLoss = loss - sedLoss;
+        const float bedBefore = bed;
+        bed = AddUnbiased(bed, -bedLoss, idx, sedBefore, substep);
+        wear += bedBefore - bed;
+    }
+}
+
 // Explicit 2D hillslope diffusion (CFL-clamped) using per-layer diffusivity from RockProps.y.
 // Diffusion lowers convex crests (stripping sediment first, then bedrock) and fills concave hollows (into sediment).
 [shader("compute")]
@@ -494,37 +544,17 @@ void ErosionDiffuseCS(uint3 tid : SV_DispatchThreadID, uniform uint substep)
         const float cR = min(dFaceR * fR * dtOverDx2, 0.20);
         const float cD = min(dFaceD * fD * dtOverDx2, 0.20);
         const float cU = min(dFaceU * fU * dtOverDx2, 0.20);
-        const float dh = (cL * (hL - hC)) + (cR * (hR - hC)) + (cD * (hD - hC)) + (cU * (hU - hC));
-
-        if (dh >= 0.0)
+        // Two whole paths: one shared formula rounds differently on the GPU, and old runs must keep their bits.
+        if (Uniforms.SoilRateMYr > 0.0)
         {
-            float addSed = dh;
-
-            if (Uniforms.MaxDevM > 0.0)
-            {
-                const float maxH = CoarseRefHIn[idx] + Uniforms.MaxDevM;
-                addSed = max(0.0, min(addSed, maxH - hC));
-            }
-
-            sed = AddUnbiased(sed, addSed, idx, bed, substep);
+            const float dh = SoilFluxM(cL * (hL - hC), idx, idxL) + SoilFluxM(cR * (hR - hC), idx, idxR)
+                + SoilFluxM(cD * (hD - hC), idx, idxD) + SoilFluxM(cU * (hU - hC), idx, idxU);
+            ApplyCreep(dh, idx, substep, hC, bed, sed, wear);
         }
         else
         {
-            float loss = -dh;
-
-            if (Uniforms.MaxDevM > 0.0)
-            {
-                const float minH = max(0.5 + CurrentSeaLevelM(), CoarseRefHIn[idx] - Uniforms.MaxDevM);
-                loss = max(0.0, min(loss, hC - minH));
-            }
-
-            const float sedLoss = min(sed, loss);
-            const float sedBefore = sed;
-            sed = (sedLoss >= sed) ? 0.0 : AddUnbiased(sed, -sedLoss, idx, bed, substep);
-            const float bedLoss = loss - sedLoss;
-            const float bedBefore = bed;
-            bed = AddUnbiased(bed, -bedLoss, idx, sedBefore, substep);
-            wear += bedBefore - bed;
+            const float dh = (cL * (hL - hC)) + (cR * (hR - hC)) + (cD * (hD - hC)) + (cU * (hU - hC));
+            ApplyCreep(dh, idx, substep, hC, bed, sed, wear);
         }
     }
 

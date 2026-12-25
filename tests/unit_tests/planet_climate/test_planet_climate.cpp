@@ -701,9 +701,6 @@ TEST(PlanetClimateM2, F3_HarmonicVsTimeStepped)
         const double cPrev = std::cos(omegaYr * tPrev);
         const double cNext = std::cos(omegaYr * tNext);
 
-        planet::climate::ApplyScalar(fullOp, std::vector<float>(tCur.begin(), tCur.end()),
-                                     std::span<float>(rhs.data(), n));
-
         for (size_t i = 0; i < n; ++i)
         {
             const double fPrev = static_cast<double>(f0[i])
@@ -797,7 +794,7 @@ TEST(PlanetClimateM2, F4_IceAlbedoMultiStateAndBelt)
               << "C coldT=" << coldMeanT << "C\n";
     EXPECT_GT(warmMeanT, coldMeanT + 15.0);
     EXPECT_GE(warmMeanT, 8.0);
-    // All-ocean aquaplanet uses ocean albedo 0.24 without brighter continents, warming cleanly to ~24 C.
+    // All-ocean aquaplanet uses ocean albedo 0.257 without brighter continents, warming cleanly to ~24 C.
     EXPECT_LE(warmMeanT, 26.0);
     EXPECT_GT(warmEqT, 18.0);
 
@@ -1112,6 +1109,34 @@ TEST(PlanetClimateM2, F25_AdvectiveBoundsAndEkmanSanity)
     EXPECT_LT(st->Ocean.UpwellingMaxMDay, 25.0);
 }
 
+TEST(PlanetClimateM2, TransportConservesHeatAtEverySpin)
+{
+    const ClimateResult<SphereMeshFV> meshRes = BuildSphereMeshFV(5u, 6371.0);
+    ASSERT_TRUE(meshRes.has_value());
+    const planet::climate::ClimateMask mask = planet::climate::BuildTwoIslandMask(*meshRes);
+    SolverParams solver{};
+    solver.RelativeTolerance = 1e-6;
+
+    for (const double spin : { 1.0, 0.3, 0.087, 0.02 })
+    {
+        GenotypeParams params{};
+        params.RotationRateRadS *= spin;
+        const ClimateResult<planet::climate::ClimateStateM2> state =
+            planet::climate::SolveGlobalClimateM2(*meshRes, mask, params, solver);
+        ASSERT_TRUE(state.has_value());
+
+        std::cout << "[HeatBudget] spin=" << spin << " imbalance=" << state->HeatImbalanceWM2 << " W/m2\n";
+        EXPECT_LT(std::abs(state->HeatImbalanceWM2), 2.0) << "spin " << spin;
+    }
+}
+
+TEST(PlanetClimateM2, IceIsDarkerUnderARedStar)
+{
+    EXPECT_DOUBLE_EQ(planet::climate::ComputeIceAlbedo(5770.0), 0.58);
+    EXPECT_LT(planet::climate::ComputeIceAlbedo(3400.0), 0.45);
+    EXPECT_GT(planet::climate::ComputeIceAlbedo(8800.0), 0.60);
+}
+
 TEST(PlanetClimateM3, F5_WaterBalanceAndGenotypeScaling)
 {
     using planet::climate::BuildTwoIslandMask;
@@ -1297,6 +1322,69 @@ TEST(PlanetClimateM3, RainReachAndRecyclingDials)
     EXPECT_LT(shortMoist->WaterBalanceRelErr, 1e-3);
     EXPECT_LT(longMoist->WaterBalanceRelErr, 1e-3);
     EXPECT_GT(longMoist->PrecipLandMeanMYr, shortMoist->PrecipLandMeanMYr);
+}
+
+TEST(PlanetClimateM3, BaroclinicStormTrackConservesWaterAndWetsMidLatitudes)
+{
+    using planet::climate::BuildTwoIslandMask;
+    using planet::climate::ClimateMask;
+    using planet::climate::ClimateStateM2;
+    using planet::climate::MoistureState;
+    using planet::climate::SolveGlobalClimateM2;
+    using planet::climate::SolveMoistureLfpm;
+
+    ClimateResult<SphereMeshFV> meshRes = BuildSphereMeshFV(4u, 6371.0);
+    ASSERT_TRUE(meshRes.has_value());
+    const SphereMeshFV& mesh = *meshRes;
+    const ClimateMask mask = BuildTwoIslandMask(mesh);
+    GenotypeParams baseParams{};
+    SolverParams sp{};
+    sp.RelativeTolerance = 1e-5;
+    sp.MaxIterations = 100;
+
+    ClimateResult<ClimateStateM2> baseRes = SolveGlobalClimateM2(mesh, mask, baseParams, sp);
+    ASSERT_TRUE(baseRes.has_value());
+
+    GenotypeParams offParams = baseParams;
+    offParams.StormTrackScale = 0.0;
+    ClimateResult<MoistureState> offMoist = SolveMoistureLfpm(mesh, mask, *baseRes, offParams, sp);
+    ASSERT_TRUE(offMoist.has_value());
+
+    GenotypeParams physParams = baseParams;
+    physParams.StormTrackScale = 1.0;
+    ClimateResult<MoistureState> physMoist = SolveMoistureLfpm(mesh, mask, *baseRes, physParams, sp);
+    ASSERT_TRUE(physMoist.has_value());
+
+    EXPECT_LT(offMoist->WaterBalanceRelErr, 1e-3);
+    EXPECT_LT(physMoist->WaterBalanceRelErr, 1e-3);
+
+    const size_t n = static_cast<size_t>(mesh.CellCount);
+    double midLatOff = 0.0;
+    double midLatPhys = 0.0;
+    int32_t midLatCount = 0;
+
+    for (size_t i = 0; i < n; ++i)
+    {
+        EXPECT_TRUE(std::isfinite(physMoist->PrecipAnnualMYr[i]));
+        EXPECT_GE(physMoist->PrecipAnnualMYr[i], 0.0f);
+
+        const double absSin = std::abs(static_cast<double>(mesh.SinLat[i]));
+
+        if (mask.ConnectedOcean[i] == 0u && absSin >= 0.60 && absSin <= 0.87)
+        {
+            midLatOff += static_cast<double>(offMoist->PrecipAnnualMYr[i]);
+            midLatPhys += static_cast<double>(physMoist->PrecipAnnualMYr[i]);
+            ++midLatCount;
+        }
+    }
+
+    ASSERT_GT(midLatCount, 0);
+    midLatOff /= static_cast<double>(midLatCount);
+    midLatPhys /= static_cast<double>(midLatCount);
+    std::cout << "[StormTrack] midLatLandP off=" << midLatOff
+              << " phys=" << midLatPhys
+              << " wbPhys=" << physMoist->WaterBalanceRelErr << "\n";
+    EXPECT_GT(midLatPhys, midLatOff);
 }
 
 TEST(PlanetClimateM4, F17_ZeroOrographicDoubleCount)

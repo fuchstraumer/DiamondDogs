@@ -29,7 +29,7 @@ namespace
         VkPipelineLayout Layout{ VK_NULL_HANDLE };
         VkPipeline Pipeline{ VK_NULL_HANDLE };
 
-        ProbeObjects(VkDevice _device) noexcept;
+        ProbeObjects(VkDevice device) noexcept;
         ~ProbeObjects();
         ProbeObjects(const ProbeObjects&) = delete;
         ProbeObjects& operator=(const ProbeObjects&) = delete;
@@ -140,13 +140,13 @@ namespace rhi
         return executables;
     }
 
-} // namespace rhi
+}
 
 namespace
 {
 
-    ProbeObjects::ProbeObjects(VkDevice _device) noexcept :
-        Device{ _device }
+    ProbeObjects::ProbeObjects(VkDevice device) noexcept :
+        Device{ device }
     {}
 
     ProbeObjects::~ProbeObjects()

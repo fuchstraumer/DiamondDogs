@@ -140,7 +140,7 @@ Public API: `vulkan/include/LoomGraph.hpp` (`Graph`, `RealizeInputs`, `ShaderLim
 3. `tick/Polling`: poll resource futures and pipeline compile states.
 4. Core: run `DecideRuns` and check `ParamsStore`.
 5. `tick/Targets`: acquire `Render`/`Clear` frame targets via `FrameTarget::TryAcquire`.
-6. Core: run `PlanBarriers`. `tick/Uploads`: copy the pending host-written rows into this frame slot's buffers, and update descriptor sets only for rows whose epoch changed.
+6. Core: run `PlanBarriers`. `tick/Uploads`: copy the pending host-written rows into this frame slot's buffers, and update descriptor sets and device addresses only for rows whose epoch changed.
 7. `record/Passes` and `record/Barriers`: record `g_LoomFrame`, clears, level barriers + passes (compute dispatches, dynamic-rendering draws with Y-up negative viewport, or Record callbacks), and frame-end barriers.
 8. `tick/Submit`: submit (waiting on upload timelines and acquire semaphores; signaling the graph timeline and render-done semaphores). `tick/Targets`: present the targets. Then commit the run state.
 
@@ -165,7 +165,13 @@ Public API: `webgpu/include/LoomGraph.hpp`. Built only in the Emscripten preset 
 
 ## Key Features
 
-- **`BindByName` & shader tags:** `pass.BindByName(names)` binds each name to `<sequence_prefix><name>` (explicit `Bind` overrides it). Shaders can annotate bindings with `[ls_resource_tags("SameAs:<root> Access:ReadOnly|WriteOnly")]`.
+- **`BindByName` & shader tags:** `pass.BindByName(names)` binds each name to `<sequence_prefix><name>` (explicit `Bind` overrides it). Shaders can annotate bindings with `[ls_resource_tags("SameAs:<root> Access:ReadOnly|WriteOnly")]`. A tag with no `:` is a label for other tools, and Loom skips it.
+- **Binding names:** a binding has the name that the generated host header gives it. A field of a `ParameterBlock` or a `BindingGroup` is `block.field`, so its `BindByName` key is `<sequence_prefix>block.field`, and a `SameAs` tag states a field root the same way.
+- **Device addresses (Vulkan, profile `spirv-modern-mutable`):** a buffer that the shader declares as a `ReadBuffer<T>` or a `ReadWriteBuffer<T>` (Lodestone `USAGE.md`, 1.7 and 1.8) is a device address in a uniform block. The graph code does not change: bind each buffer by its name, and Loom writes the addresses.
+  - Bind finds the blocks (`src/bind/AddressBlocks.cpp`): a uniform buffer whose members are all stored values. Its slot is `BuiltInBinding::AddressBlock`. Each address is a slot of its own with a row, so its edges and barriers are those of a bound buffer. `loom_tests` suite `Addresses` compiles one graph on both profiles and compares every edge, use, barrier and queue segment.
+  - `loom_vulkan` has one mapped buffer per graph with a slice for each block of each pass, per set instance (`vulkan/src/AddressBlocks.cpp`). An address changes only when its row changes epoch, as a descriptor does. An address that the entry point does not read stays 0.
+  - Refused: plain data in a block with addresses (LM313), a buffer as an entry point parameter (LM314), a `Bind` of the block itself (LM315), a `ResourceContext` without device addresses (`DeviceAddressesUnavailable`), and descriptor heap handles (`PlacementNotBound`). An import with no address (no storage usage) is LM701, and its passes never run.
+  - `BindByName` with a generated `Bindings` list needs a cook with both `spirv` and `spirv-modern-mutable`: a cook of the address profile alone does not list the buffers. Loom skips the names of blocks.
 - **Triggers, pass groups, iterated passes, rings, static params:** (See `tests/integration_tests/LoomIterateTest` for a worked example.)
   - `Graph::Trigger(key)` fires `OnTrigger` passes by `PassKey`, `SequenceKey`, `PassGroupKey`, or iterated family key.
   - `sequence.OpenGroup(key)` / `PauseGroups()` group passes for triggering or predication.
@@ -199,7 +205,6 @@ Temporary workarounds waiting on Lodestone:
 | Stub | Location | Replaced by |
 |---|---|---|
 | Prefer `true` for unconstrained boolean capability axes | `PrefersCapableValue` (`src/resolve/Helpers.cpp`) | Lodestone C25 (`PreferCapable()`) |
-| Entry-point parameter shim reflects as `data` in `entryPointParams_<name>` | `BindingNameOf` (`src/bind/Helpers.cpp`) | Lodestone C26 |
 | Same-as root parsed from `SameAs:<root>` tag | `SameAsRootOf` (`src/bind/Helpers.cpp`) | Lodestone C27 |
 | Hardcoded NV12 `TextureFormat` value (`0xF0`) | `k_Nv12Format` (`include/LoomFormats.hpp`) | Lodestone C33 |
 
@@ -207,7 +212,7 @@ Temporary workarounds waiting on Lodestone:
 
 - **Unit tests (`loom_tests`, `tests/unit_tests/loom/`, no GPU):** Covers builders, all six compile stages, path lists, views, iteration/groups/rings, mesh draws, `RunIf`, async compute (`PlanQueues`, LM124), `DecideRuns`, `PlanBarriers`, `ParamsStore`, aliasing, and diagnostics.
 - **Vulkan integration tests (`tests/integration_tests/`):**
-  - `LoomComputeTest`: compute dispatches, variants, `LM701`, memory aliasing, debug modes, `RunIf`.
+  - `LoomComputeTest`: compute dispatches, variants, `LM701`, memory aliasing, debug modes, `RunIf`, parameter blocks, and one graph with bound buffers and with device addresses.
   - `LoomImageTest`: storage/sampled images, history rings, `WhenInputsChange`, `OnTrigger`, external `GpuWait`.
   - `LoomViewTest`: NV12 multi-planar image views.
   - `LoomMeshTest`: mesh shader draws (direct, indirect count, mixed with classic draws).

@@ -109,4 +109,4 @@ void HighResolutionWait::SleepUntil(const std::chrono::steady_clock::time_point&
     }
 }
 
-} // namespace foundation
+}

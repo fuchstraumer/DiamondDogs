@@ -48,7 +48,7 @@ namespace planet::patch
                           std::span<float> io_ocean);
 
     // Transform 3: gnomonic tangent-plane resampling from HEALPix (bilinear + half-cell Gaussian smoothing,
-    // nematic double-angle fold strike averaging, nearest-neighbor terrane_id).
+    // nematic double-angle fold strike averaging, terrane_id with bent edges).
     [[nodiscard]] PatchResult<PatchGrid2D> SampleGnomonicPatch(const ContinuumFrameData& frame,
                                                                const PatchGridSpec& spec);
 
@@ -57,11 +57,16 @@ namespace planet::patch
     [[nodiscard]] PatchResult<std::vector<float>> ComputeEdgeInflow(const ContinuumFrameData& frame,
                                                                     const PatchGridSpec& spec);
 
-    // Transform 5: derives band_strength, fold_wavelength_km, and an L0-driven ddStrata model (normalized to
-    // geometric-mean K = 1, D = 1 on the cover stack).
-    [[nodiscard]] PatchError DerivePatchFieldsAndStrata(const PatchGridSpec& spec, PatchGrid2D& io_patch);
+    // Transform 5: derives band_strength and fold_wavelength_km.
+    [[nodiscard]] PatchError DeriveFoldFields(PatchGrid2D& io_patch);
 
-    // Convenience composition of transforms 1..5 into a complete erosion-ready PatchGrid2D.
+    // Transform 6: the rock of each terrane in the patch, the thickness of its cover, and the soft seams (into KMult).
+    void DeriveTerraneRock(const ContinuumFrameData& frame, const PatchGridSpec& spec, PatchGrid2D& io_patch);
+
+    // Transform 7: the volcanoes that erupt in or near the patch during the erosion run.
+    void PlacePatchEruptions(const ContinuumFrameData& frame, const PatchGridSpec& spec, PatchGrid2D& io_patch);
+
+    // Convenience composition of transforms 1..7 into a complete erosion-ready PatchGrid2D.
     [[nodiscard]] PatchResult<PatchGrid2D> ExtractPatchPipeline(const std::filesystem::path& run_dir,
                                                                 int32_t frame_index,
                                                                 double target_t_my,
