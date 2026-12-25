@@ -1,7 +1,9 @@
 #include "SphereNoise.hpp"
 #include "SphereConstants.hpp"
+#include "math/MathDouble.hpp"
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <numbers>
 
 namespace continuum::sphere

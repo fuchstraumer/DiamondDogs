@@ -1,13 +1,18 @@
 #include "SphereSurface.hpp"
 #include "SphereConstants.hpp"
+#include "SphereTypes.hpp"
 #include "math/MathDouble.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <limits>
 #include <queue>
+#include <span>
 #include <utility>
+#include <vector>
 
 namespace continuum::sphere
 {

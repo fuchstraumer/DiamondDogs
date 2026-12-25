@@ -2,11 +2,16 @@
 #include "SphereConstants.hpp"
 #include "SphereMesh.hpp"
 #include "SphereNoise.hpp"
+#include "SphereTypes.hpp"
 #include "math/MathDouble.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <numbers>
+#include <span>
+#include <vector>
 
 namespace continuum::sphere
 {
@@ -43,10 +48,10 @@ namespace
     // The sources that are on at each breakpoint of the drive: the terms of time t end at TermEnds[t]
     struct DriveSchedule
     {
-        std::vector<DoubleVector> Blends;
+        std::vector<math::Double4> Blends;
         std::vector<size_t> TermEnds;
         std::vector<size_t> TermSlots;
-        std::vector<DoubleVector> TermEnvelopes;
+        std::vector<math::Double4> TermEnvelopes;
     };
 
     MantleArc MakeMantleArc(const MantleSourceSpec& spec, double planet_radius_km) noexcept;
@@ -290,12 +295,14 @@ double EvaluatePeakDrive(const SphereMeshData& mesh, const SphereSceneData& scen
 
         for (size_t time = 0; time < schedule.Blends.size(); ++time)
         {
-            DoubleVector3x4 v = driveStep[block].MultiplyAdd(schedule.Blends[time], driveA[block]);
+            const math::DoubleVector blend = math::ToDoubleVector(schedule.Blends[time]);
+            DoubleVector3x4 v = driveStep[block].MultiplyAdd(blend, driveA[block]);
 
             for (; term < schedule.TermEnds[time]; ++term)
             {
+                const math::DoubleVector envelope = math::ToDoubleVector(schedule.TermEnvelopes[term]);
                 v = v +
-                    flow[(block * drivingCount) + schedule.TermSlots[term]] * schedule.TermEnvelopes[term];
+                    flow[(block * drivingCount) + schedule.TermSlots[term]] * envelope;
             }
 
             peak = Length3x4(v - r * Dot3x4(v, r)).Max(peak);

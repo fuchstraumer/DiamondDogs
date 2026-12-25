@@ -2,9 +2,12 @@
 #include "SphereConstants.hpp"
 #include "SphereMesh.hpp"
 #include "SphereNoise.hpp"
+#include "SphereTypes.hpp"
+#include "math/MathDouble.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <limits>
 #include <numbers>

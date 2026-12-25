@@ -41,7 +41,7 @@ one of 2026-12-22 noon: `build/planetgen_captures/premerge_backup/`). Shared thr
 - **My error:** I had told her that `pt` was worth keeping as a check, before I had run it.
 
 **DO NEXT:**
-1. **Step 4 of the clean break:** tests check physics, not history (roadmap). The erosion suite first: which of the 42 tests hold an old rule or an old number alive? The tectonics have NO test in the repository, only the byte proof and `tools/water_check.py`: mass ledger, constant water, a rigid turn over the pole (`--scene=spin_pole`), and direct against probed assembly are good candidates. Show her the list before the build.
+1. **Step 4 of the clean break:** tests check physics, not history (roadmap). **The list is made (`docs/planetgen-tests.md`, 12:45); she has not answered yet. No test is changed.** She committed everything as `3b7bfa60`, freetype too. The erosion suite first: which of the 42 tests hold an old rule or an old number alive? The tectonics have NO test in the repository, only the byte proof and `tools/water_check.py`: mass ledger, constant water, a rigid turn over the pole (`--scene=spin_pole`), and direct against probed assembly are good candidates. Show her the list before the build.
 2. **Step 5:** the design of the shared history, WITH the author, before the large tidy.
 3. **Climate: hands off.** Neon converts it to BDA now (her word, 12:33), and flags wait for that. The author asks Neon about the three questions of #126 herself; do not chase them.
 Her rule for all of it: **no new constants of Earth; derive from the descriptor wherever a law allows it.** Lists of the Earth numbers: `planetgen-earth-constants*.md`.

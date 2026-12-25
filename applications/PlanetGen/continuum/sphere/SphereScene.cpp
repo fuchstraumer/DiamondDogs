@@ -1,12 +1,17 @@
 #include "SphereScene.hpp"
 #include "MantleSchedule.hpp"
 #include "MantleSources.hpp"
+#include "PlanetConstants.hpp"
+#include "PlanetDescriptor.hpp"
 #include "SphereConstants.hpp"
 #include "SphereContinents.hpp"
 #include "SphereMesh.hpp"
+#include "SphereTypes.hpp"
+#include "math/MathDouble.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <vector>
 
 namespace continuum::sphere

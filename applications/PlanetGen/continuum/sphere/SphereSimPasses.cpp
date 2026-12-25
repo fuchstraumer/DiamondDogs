@@ -3,10 +3,13 @@
 #include "LoomKeys.hpp"
 #include "PassBuilders.hpp"
 #include "SequenceBuilder.hpp"
+#include "ShaderLibrary.host.hpp"
+#include "SphereConstants.hpp"
 #include "SphereGraphCommon.hpp"
 #include "SphereTypes.hpp"
 #include <algorithm>
 #include <cstdint>
+#include <optional>
 
 namespace continuum::sphere::detail
 {

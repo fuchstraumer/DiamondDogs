@@ -154,6 +154,7 @@ constexpr Double3 operator*(double scalar, const Double3& value) noexcept { retu
 struct Double4
 {
     constexpr Double4() noexcept : x{ 0.0 }, y{ 0.0 }, z{ 0.0 }, w{ 0.0 } {}
+    constexpr Double4(double broadcast_val) noexcept : x{ broadcast_val }, y{ broadcast_val }, z{ broadcast_val }, w{ broadcast_val } {}
     constexpr Double4(double x_val, double y_val, double z_val, double w_val) noexcept
         : x{ x_val }, y{ y_val }, z{ z_val }, w{ w_val }
     {
