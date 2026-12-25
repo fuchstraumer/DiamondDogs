@@ -26,6 +26,8 @@ namespace planet::erosion
         int32_t BlockCells;
         std::span<const double> FrameYr;
         std::span<const std::vector<float>> FrameH;
+        // The coarse level's ground at the end: a cell under the sea there is not land. FrameH can leave silt out, this never does.
+        std::span<const float> EndGroundH;
         std::span<const float> OceanBase;
         // no correction of a block or of a cell is faster than this
         double MaxRateMYr;
@@ -37,6 +39,7 @@ namespace planet::erosion
     // takes the land mean height of each block, and sets a U correction per block that brings it to the coarse level's
     // height at the end of the next window, and cancels the drift that it measured in the last window (deadbeat). Bilinear
     // weights between block centres spread the correction over the cells.
+    // counted_sed is the silt that the means count, as FrameH does: all of sed, or a share of it (README, "The anchor follows the rock").
     struct AnchorController
     {
         int32_t Width{ 0 };
@@ -62,6 +65,7 @@ namespace planet::erosion
         void Update(const AnchorTarget& target,
                     std::span<const float> bed,
                     std::span<const float> sed,
+                    std::span<const float> counted_sed,
                     double now_yr,
                     double end_yr,
                     float sea_level_m);

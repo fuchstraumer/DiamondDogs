@@ -103,14 +103,28 @@ namespace
                                                     const planet::erosion::PatchData& fine,
                                                     const BentPlaces& places);
 
-    // Fills fine.AnchorFrameH with the coarse level's ground through the fine level's time (constant over each coarse
-    // cell, the same cell map that drift.py uses) and sets fine.AnchorBlockCells to block_coarse x zoom.
+    // Fills fine.AnchorFrameH with the coarse level's ground through the fine level's time, less link.AnchorRock of its silt
+    // (constant over each coarse cell, the same cell map that drift.py uses), fine.AnchorEndGroundH with the ground at the end,
+    // and sets fine.AnchorBlockCells to link.AnchorBlock x zoom.
     void BuildAnchorTarget(const planet::erosion::PatchData& coarse_patch,
                            const planet::erosion::LevelOutputs& coarse_final,
                            const NodePlace& place,
-                           int32_t block_coarse,
-                           double fine_span_yr,
+                           const planet::erosion::ParentLink& link,
                            planet::erosion::PatchData& fine);
+
+    // Returns the share of a cell's flow that goes one way, from its packed weights (Common.slang, UnpackMfdByte).
+    [[nodiscard]] double RouteShare(const std::array<uint32_t, 2>& route, int32_t direction) noexcept;
+
+    // Returns the ground without rock_share of the silt on it.
+    [[nodiscard]] std::vector<float> WithoutSilt(std::span<const float> ground, std::span<const float> bedrock, double rock_share);
+
+    // Returns a coarse field on the fine cells, constant over each coarse cell. columns = the coarse column of each fine column,
+    // a whole number of groups of 8.
+    [[nodiscard]] std::vector<float> OnFineCells(std::span<const float> coarse,
+                                                 const planet::erosion::PatchData& coarse_patch,
+                                                 const NodePlace& place,
+                                                 std::span<const int32_t> columns,
+                                                 const planet::erosion::PatchData& fine);
 
     // Fills fine.EdgeCells, EdgeFrameYr and EdgeFrameH: the path of each border cell from its start height to the coarse
     // level's final ground, through the coarse frames. Both levels end at the same time.
@@ -199,7 +213,8 @@ namespace planet::erosion
                             double sea_level_offset_m,
                             double sigma_perturb_px,
                             int32_t perturb_octaves,
-                            double start_relief_m)
+                            double start_relief_m,
+                            bool world_noise)
     {
         const int32_t cellCount = patch.Width * patch.Height;
         const PerturbGraphConfig cfg
@@ -215,6 +230,7 @@ namespace planet::erosion
             .OriginXM = patch.OriginXM,
             .OriginYM = patch.OriginYM,
             .StartReliefM = start_relief_m,
+            .WorldNoise = world_noise,
         };
 
         loom::GraphBuilder builder{ "ErosionPerturb", "planet_erosion_shaders" };
@@ -405,6 +421,7 @@ namespace planet::erosion
             (coarse_patch.FaultFresh.empty() || upsample(coarse_patch.FaultFresh, 0.0f, true, false, fine.FaultFresh)) &&
             (coarse_patch.WornKm.empty() || upsample(coarse_patch.WornKm, 0.0f, true, false, fine.WornKm)) &&
             (coarse_patch.BottomGrade.empty() || upsample(coarse_patch.BottomGrade, 0.0f, true, false, fine.BottomGrade)) &&
+            (coarse_patch.CracksLog10.empty() || upsample(coarse_patch.CracksLog10, 0.0f, false, false, fine.CracksLog10)) &&
             (coarse_patch.CoverFillM.empty() || upsample(coarse_patch.CoverFillM, 0.0f, true, false, fine.CoverFillM)) &&
             (coarse_patch.CoverLavaM.empty() || upsample(coarse_patch.CoverLavaM, 0.0f, true, false, fine.CoverLavaM)) &&
             upsample(coarse_patch.LayerLiftM, 0.0f, false, true, fine.LayerLiftM) &&
@@ -581,7 +598,7 @@ namespace planet::erosion
 
         if (link.AnchorBlock > 0)
         {
-            BuildAnchorTarget(parent, parent_state, place, link.AnchorBlock, link.SpanYr, io_node);
+            BuildAnchorTarget(parent, parent_state, place, link, io_node);
         }
 
         BuildEdgeInflow(parent, parent_state, link.SpanYr, io_node);
@@ -871,17 +888,16 @@ namespace
     void BuildAnchorTarget(const PatchData& coarse_patch,
                            const LevelOutputs& coarse_final,
                            const NodePlace& place,
-                           int32_t block_coarse,
-                           double fine_span_yr,
+                           const ParentLink& link,
                            PatchData& fine)
     {
-        const size_t fineCount = static_cast<size_t>(fine.Width) * static_cast<size_t>(fine.Height);
         const std::vector<double>& coarseYr = coarse_final.GroundFrameYr;
         const double startYr = coarse_final.NextStartYr;
         const double replayYr = coarseYr.empty() ? 1.0 : std::max(coarseYr.back() - startYr, 1.0);
-        fine.AnchorBlockCells = block_coarse * place.Zoom;
+        fine.AnchorBlockCells = link.AnchorBlock * place.Zoom;
         fine.AnchorFrameYr.clear();
         fine.AnchorFrameH.clear();
+        fine.AnchorEndGroundH.clear();
 
         // Every frame reads the same coarse column for each fine column. The last column fills the last
         // group.
@@ -893,40 +909,79 @@ namespace
             columns[i] = std::clamp(place.X0 + (fx / place.Zoom), 0, coarse_patch.Width - 1);
         }
 
-        std::vector<float> row(columns.size());
+        const bool leavesSilt = link.AnchorRock > 0.0;
 
         for (size_t frame = 0u; frame < coarseYr.size(); ++frame)
         {
             const std::vector<float>& ground = coarse_final.GroundFrames[frame];
-            std::vector<float> onFine;
-            onFine.reserve(fineCount);
-            int32_t gatheredRow = -1;
+            const std::vector<float> followed =
+                leavesSilt ? WithoutSilt(ground, coarse_final.BedrockFrames[frame], link.AnchorRock) : std::vector<float>{};
+            const std::span<const float> target = leavesSilt ? std::span<const float>{ followed } : std::span<const float>{ ground };
+            fine.AnchorFrameYr.push_back((coarseYr[frame] - startYr) * (link.SpanYr / replayYr));
+            fine.AnchorFrameH.push_back(OnFineCells(target, coarse_patch, place, columns, fine));
+        }
 
-            for (int32_t fy = 0; fy < fine.Height; ++fy)
+        if (!coarseYr.empty())
+        {
+            fine.AnchorEndGroundH = OnFineCells(coarse_final.GroundFrames.back(), coarse_patch, place, columns, fine);
+        }
+    }
+
+    double RouteShare(const std::array<uint32_t, 2>& route, int32_t direction) noexcept
+    {
+        const uint32_t packedShare = (route[static_cast<size_t>(direction / 4)] >> ((direction % 4) * 8)) & 0xFFu;
+        return static_cast<double>(packedShare) / 255.0;
+    }
+
+    std::vector<float> WithoutSilt(std::span<const float> ground, std::span<const float> bedrock, double rock_share)
+    {
+        const math::FloatVector8 share = math::FloatVector8::Replicate(static_cast<float>(rock_share));
+        std::vector<float> out(ground.size());
+
+        for (size_t i = 0u; i < out.size(); i += 8u)
+        {
+            const size_t first = std::min(i, out.size() - 8u);
+            const math::FloatVector8 top = math::FloatVector8::Load(ground.data() + first);
+            const math::FloatVector8 silt = top - math::FloatVector8::Load(bedrock.data() + first);
+            (top - (silt * share)).Store(out.data() + first);
+        }
+
+        return out;
+    }
+
+    std::vector<float> OnFineCells(std::span<const float> coarse,
+                                   const PatchData& coarse_patch,
+                                   const NodePlace& place,
+                                   std::span<const int32_t> columns,
+                                   const PatchData& fine)
+    {
+        std::vector<float> row(columns.size());
+        std::vector<float> onFine;
+        onFine.reserve(static_cast<size_t>(fine.Width) * static_cast<size_t>(fine.Height));
+        int32_t gatheredRow = -1;
+
+        for (int32_t fy = 0; fy < fine.Height; ++fy)
+        {
+            const int32_t cy = std::clamp(place.Y0 + (fy / place.Zoom), 0, coarse_patch.Height - 1);
+
+            // the fine rows of one coarse cell are equal
+            if (cy != gatheredRow)
             {
-                const int32_t cy = std::clamp(place.Y0 + (fy / place.Zoom), 0, coarse_patch.Height - 1);
+                const float* coarseRow = coarse.data() + (static_cast<size_t>(cy) * static_cast<size_t>(coarse_patch.Width));
 
-                // the fine rows of one coarse cell are equal
-                if (cy != gatheredRow)
+                for (size_t fx = 0u; fx < columns.size(); fx += 8u)
                 {
-                    const float* coarseRow =
-                        ground.data() + (static_cast<size_t>(cy) * static_cast<size_t>(coarse_patch.Width));
-
-                    for (size_t fx = 0u; fx < columns.size(); fx += 8u)
-                    {
-                        math::FloatVector8::Gather(coarseRow, math::IntVector8::Load(columns.data() + fx))
-                            .Store(row.data() + fx);
-                    }
-
-                    gatheredRow = cy;
+                    math::FloatVector8::Gather(coarseRow, math::IntVector8::Load(columns.data() + fx))
+                        .Store(row.data() + fx);
                 }
 
-                onFine.insert(onFine.end(), row.begin(), row.begin() + fine.Width);
+                gatheredRow = cy;
             }
 
-            fine.AnchorFrameYr.push_back((coarseYr[frame] - startYr) * (fine_span_yr / replayYr));
-            fine.AnchorFrameH.push_back(std::move(onFine));
+            onFine.insert(onFine.end(), row.begin(), row.begin() + fine.Width);
         }
+
+        return onFine;
     }
 
     void BuildEdgeHistory(const PatchData& coarse_patch,
@@ -1091,6 +1146,7 @@ namespace
         fine.InflowFrameYr.clear();
         fine.InflowFrameM2.clear();
         fine.InflowFrameSedM3Yr.clear();
+        fine.InflowFrameIceM3Yr.clear();
         fine.OutletCells.clear();
         fine.OutletFrameM2.clear();
         fine.EdgeInflow.assign(fineCount, 0.0f);
@@ -1166,7 +1222,9 @@ namespace
         const double replayYr = std::max(coarseYr.back() - startYr, 1.0);
         std::vector<double> waterIn(sharers.size(), 0.0);
         std::vector<double> sedimentIn(sharers.size(), 0.0);
+        std::vector<double> iceIn(sharers.size(), 0.0);
         std::vector<double> waterOut(sharers.size(), 0.0);
+        const bool hasIce = coarse_final.IceFluxFrames.size() == coarseYr.size();
         // Only the D8 steps that cross the edge of the inside cells carry water in or out, and they are the
         // same in every frame.
         struct Crossing
@@ -1222,6 +1280,7 @@ namespace
         std::vector<double> mostNear(sharers.size(), 0.0);
         std::vector<float> water4(cellParents.size());
         std::vector<float> sediment4(cellParents.size());
+        std::vector<float> ice4(cellParents.size());
         std::vector<float> outlet4(outletParents.size());
 
         for (size_t frame = 0u; frame < coarseYr.size(); ++frame)
@@ -1239,9 +1298,7 @@ namespace
                 const size_t from = static_cast<size_t>(crossing.From);
                 const size_t parent = static_cast<size_t>(crossing.Parent);
                 const int32_t dir = crossing.Direction;
-                const uint32_t packedShare =
-                    (route[from][static_cast<size_t>(dir / 4)] >> ((dir % 4) * 8)) & 0xFFu;
-                const double share = static_cast<double>(packedShare) / 255.0;
+                const double share = RouteShare(route[from], dir);
 
                 if (crossing.Leaves)
                 {
@@ -1252,6 +1309,33 @@ namespace
                     waterIn[parent] += static_cast<double>(water[from]) * share;
                     sedimentIn[parent] += static_cast<double>(sedFlux[from]) * share;
                 }
+            }
+
+            if (hasIce)
+            {
+                const std::vector<float>& iceFlux = coarse_final.IceFluxFrames[frame];
+                const std::vector<std::array<uint32_t, 2>>& iceRoute = coarse_final.IceRouteFrames[frame];
+                std::fill(iceIn.begin(), iceIn.end(), 0.0);
+
+                // scalar: several steps add to one parent
+                for (const Crossing& crossing : crossings)
+                {
+                    if (!crossing.Leaves)
+                    {
+                        const size_t from = static_cast<size_t>(crossing.From);
+                        iceIn[static_cast<size_t>(crossing.Parent)] +=
+                            static_cast<double>(iceFlux[from]) * RouteShare(iceRoute[from], crossing.Direction);
+                    }
+                }
+
+                for (size_t i = 0u; i < cellParents.size(); i += 4u)
+                {
+                    const math::IntVector4 parents = math::IntVector4::Load(cellParents.data() + i);
+                    const math::DoubleVector cells = math::DoubleVector::Load(cellSharers.data() + i);
+                    (math::DoubleVector::Gather(iceIn.data(), parents) / cells).StoreFloat(ice4.data() + i);
+                }
+
+                fine.InflowFrameIceM3Yr.insert(fine.InflowFrameIceM3Yr.end(), ice4.begin(), ice4.begin() + std::ssize(cellParent));
             }
 
             fine.InflowFrameYr.push_back((coarseYr[frame] - startYr) * (fine_span_yr / replayYr));

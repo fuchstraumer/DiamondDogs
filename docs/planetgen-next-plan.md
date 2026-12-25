@@ -1,4 +1,6 @@
-# PlanetGen: next plan (2026-12-24, 18:30)
+# PlanetGen: working notes of 24 and 25 December (was "next plan")
+
+**Open work is listed in `planetgen-roadmap.md`, "Open threads". This file keeps the details.**
 
 The author set the order. Steps marked **pick** are my proposals, she has not answered them. Nothing here is built.
 
@@ -14,38 +16,136 @@ The author set the order. Steps marked **pick** are my proposals, she has not an
 
 **Order decided 2026-12-24, late (her yes): the coarse whole-planet root comes before the sediment on the sea floor.** Roadmap, "The order in one view" and stage 4. Still before both: cover from the shelf times, the rift dial, the other constants.
 
-## Start here (2026-12-24, 22:50)
+## What she saw in the viewer, and the causes (2026-12-25, 08:15)
+
+Her words: "glaciers seem to run forever? like nearly out to sea. but also cut off by the lower cascades", "lakes still mismatch between cascades constantly. That's a perpetual bug", "slow creep definitely helps. These defaults really need me to wake up though." So NO default has her yes yet.
+Tests: `coast` and `old`, first tile level (625 m, 6.9 My), cracks 0.5, good ice, runs `runs/tiles/t_*`. One run each; the baseline repeats last night's to about 4 %. Lakes in cells of the parent (1.25 km).
+
+| Run | Ice to the sea | Land under 1000 m with ice | New lakes | Mean height against the parent |
+|---|---|---|---|---|
+| `coast` today | 13.8 km3/yr | 8,711 km2 | 2,153 | -4 m |
+| `--anchor-block=0` | 21.5 | 6,811 | 128 | +381 m |
+| `--glacial-strength=0` | 0 | 0 | 1,363 | -9 m |
+| `--ice-max-melt=25` (today 10) | 12.4 | 7,098 | 1,623 | -4 m |
+| `--ice-max-gain=1` (today 2) | 1.7 | 4,018 | 2,160 | -6 m |
+| `old` today | 0.2 | 8 | 5,059 | 0 m |
+| `old`, `--anchor-block=0` | 0 | 43 | 712 | +36 m |
+
+- **Lakes: the block anchor makes most of the new ones.** It holds the mean of the GROUND at the parent's height. Silt raises the ground, so it pushes the rock down, and the deeper hole takes more silt. The held lakes had the same fault until they followed the rock. Without the anchor the level drifts, so it cannot just go.
+  **Pick, not built:** the anchor compares the rock with the parent's rock, off by default first. Not known: how far the ground then drifts, and what is left of the mismatch (lakes that the parent has and the child fills with silt; new lakes of glaciers).
+  **BUILT as a first test (her words: "We should try that rock-following idea, at least as a first test"): `--anchor-rock`, 0 = default, 1 = rock.** Unit test 41/41, proof 324 files the same with it off. First tile level, new lakes: `old` 5,059 -> 261, `coast` 2,153 -> 1,074, `base` 2,203 -> 1,591.
+  The ground stays: 5, 11 and 2 m over the parent in the mean. Glaciers do not make the rest (`coast` without them: 1,175). Cause of the rest not known. Not tried: finer levels, a whole tree. Pictures `runs/morning/anchor_rock.png`, runs `runs/tiles/t_rock_*`.
+  Suspects for the rest: blocks with a held lake have no anchor (`LeaveOutLakeBlocks`), the correction that goes to high ground, the 2 mm per year limit.
+- **Glaciers, cut off:** `BuildEdgeInflow` hands down water and sediment, no ice. Pick, not built: hand down the ice flux the same way.
+- **Glaciers, too long:** too much snow, not too little melt. Pick: `--ice-max-gain` 1. Better later: less snow where it is very cold, or Neon's snow.
+- **Trap:** the time of a tile depends on the depth of the tree. For one level with the time of a six level tree use `--fine-response-times=48`, not 8.
+
+## Her ideas and notes while she woke up (2026-12-25, about 08:15 to 08:25)
+
+- **On cracks:** "I think the cracks do help. I can't see much of the tablelands though, as the current scheme seems to melt them." The `old` and `base` runs have creep 0.25; the canyon has 0.01.
+- **On the cascades:** "There has to be a way to better unite our cascades and layers in terms of detail, and not needing such extensive and challenging stitching, but it's not coming to me in my current state."
+  An answer to discuss (Opus, not decided): the trouble is that every level plays the same years again and invents its own rivers, lakes and ice. So (1) ONE history: the levels down to about 312 m run on one clock, neighbours swap their edges each step, and the parent takes the mean of its child (adaptive mesh refinement; the anchor goes away).
+  (2) Under that, rivers, lakes and ice come from the level above and stay; a fine tile only shapes the slopes between them. Then every border is fixed before a tile starts, and tiles need no order.
+- **On less snow:** "That looks better, but then the interior mountains get much more sparse and filled with lakes. Some of this also seems an argument for the better climate model." Measured at `coast`: over 2000 m the ice covers 91 and 89 %, so the snow limit takes the tongues in the valleys, not the ice on the mountains. So: no fit of the snow limit by hand before Neon's snow and melt are in.
+- **On rivers from orbit:** "uncannily long and snaky at high orbit. it feels like there isn't enough consolidation of drainage into major basins, just lots of medium-large rivers. not a huge problem."
+  Measured (`length` against `area` of rivers to the sea, 5 km level): length = 1.0 to 1.9 x area^0.54 to 0.59, near Hack's law for Earth (about 1.3 x area^0.6 in km, from memory). The ten largest basins hold 58 to 77 % of the land. So the basins are not too long, but the viewer drew every river over 200 km2 alike: fixed for the far levels.
+  What stays is real: even, parallel valleys down a smooth slope to the coast, because the planet's ground starts smooth. Candidates: more wide start relief (100 km and more), old rivers from the planet's history.
+- **On plants:** "won't vegetation affect erosion too? ... does that even really show up at the timescales our erosion runs at?" and "vegetation over and around rivers fuzzes the terrain even at high orbit". Nothing in the erosion knows plants today; the Earth-fitted K and channel head have them hidden inside.
+  Pick (not designed, all from memory, papers to find): plants change slowly enough to be one steady cover per cell from rain, warmth and season. Three effects: slower river wear (K), larger area before a channel starts, faster soil making and creep. Most wear at semi-dry places (rain without plants). An art dial, off by default; a world without life gets 0. The same cover is the mask for drawing. Needs Neon's climate first.
+
+## Start here (2026-12-25, morning)
+
+She explores the viewer. Then, together: fixes, defaults, planning. Nothing of the night is staged.
+
+**A. Defaults, her yes needed** (each one is one option):
+1. `--cracks` 0 -> **0.5**.
+2. `--ice-ground-hollows` 0 -> **1**. Changes every run with glaciers: `erosion_proof.ps1` then needs `--ice-ground-hollows=0`, as it has for the soil rate.
+3. `--fine-diffusivity`: our scripts pass 0.25, the program has 0.002, measured is 0.002 to 0.01. **Pick 0.01**, in the scripts and as the default. Not tried: a value between.
+4. Tell her again: the creep fix (T41) acts already, without a switch. It changed the look of `--soil-rate=1` at fine cells after she chose that value.
+
+**B. Fixes, in this order (pick):**
+1. **Seams:** a tile takes the finished edge of its neighbour ("The tile demo"). A design step with her: order of the tiles, what stays in memory, water that flows from the later tile into the earlier one.
+2. **The canyon that fades** from level to level. Cause not known. First test: one level of 312 m cells straight from the patch against the chain 625 -> 312, same place, same years.
+3. Spikes on the ice, then the many lakes at `coast`.
+
+**C. Planning:** merge Neon's climate, then the list of "The next planet". Then the order from before: rift dial, coarse root, sea floor.
+
+Space: `runs/tiles_old` (13 GB) may go when she says so; it holds the runs with the ice fault, the first chain and the canyon with fast creep.
+
+## Before that (2026-12-24, 22:50)
 
 0. **Built 2026-12-24, 23:20 (not committed): cover per cell**, patch tool `--cover=terrane|net`, default `net` (her yes, 23:50: "It looks awesome") (patch README, "The cover of each cell"). Unit tests 23/23, patch proof 6/6 the same.
    - Runs `runs/cover/`, sheets `runs/cover_<place>.png` (`tools/cover_runs.py`), replay `tools/cover_replay.py`. The markers are net of wear already; the old rule took the wear off twice.
    - **Built 2026-12-24, 23:45: the cover knows its rock** (`cover_fill_m.npy`, `cover_lava_m.npy`, `FillAndLavaShare`, T39). Proofs: patch 6/6, erosion short and -Full the same. `tools/cover_check.py`: 100 % of the cells show the part that their wear has reached.
-     Sheets `runs/cover_rock_<place>.png`. **Open:** at `coast` the land shrinks from 53 to 43 % of the window. The lost ground stood about 100 m over the sea (median) and now lies on 3 km of soft cover, so it wears to sea level. Likely cause, no test run yet. At `base` the smooth plain at the foot of the range is a belt of 2.8 km of soft shelf rock that rivers cut low, not a filled trough; the filled basin is behind the range, in the north.
+     Sheets `runs/cover_rock_<place>.png`. **Open:** at `coast` the land shrinks from 53 to 43 % of the window. The lost ground stood about 100 m over the sea (median) and now lies on 3 km of soft cover, so it wears to sea level. **Tested 2026-12-25: that is the cause.** The same cover with the strength of the basement keeps 53.4 % land, the soft one 43.3 % (`tools/coast_cover.py`; 63.9 % at the start). At `base` the smooth plain at the foot of the range is a belt of 2.8 km of soft shelf rock that rivers cut low, not a filled trough; the filled basin is behind the range, in the north.
    - In these runs level 0 is the 5 km parent, level 1 the 1.25 km patch, level 2 has 312 m cells.
    - Small: the marker strips shelf rock at 10 m per My at most; the true wear is faster. A fix in `TileSortP2G.slang` acts only with a new planet run.
    - **Cracks:** brief `docs/planetgen-rock-cracks-brief.md` (12 papers + Goehring, Slim, St Clair, Molnar). Carry `Jv`. Hoek-Brown cannot set our cliff angles. Only bedding, lava columns and depth have usable numbers. Ostermeijer 2020 and Huber 1987 are missing. **Molnar 2007 (her find): rock is massive where it missed brittle strain.** That gives the granite case a mechanism (brief, part k).
    - `docparse-storage` was merged with origin (cracks note). Its paper output is not committed: `papers/index.yaml` and 30 folders.
-1. **Cracks, tonight.** See "Overnight: cracks" below. After it: the rift dial ("Her idea for a dial").
+1. **Cracks: built, see below.** Next: the rift dial ("Her idea for a dial").
 2. Then the coarse root of the whole planet, then the sea floor.
 3. **Small:** a spot with limestone for the ledges of the Rockies (the window of `base` has none); the soil rate from climate and rock (her idea); the plain at `coast` with `--basement-grade=1`; a new baseline for `run_proof.ps1 planet`; `coast` and `old` at `--soil-rate=1` were not run; "warm and cold crust" in the roadmap.
 4. **`docs/planetgen-3d-patches-brief.md` is done** (14 of 18 papers). Checked by Opus against the converted text: AMReX has no refluxing equation, 4.74 l_p is the wavelength in one fracture, HyLands uses Hs/Hc as a landslide probability. The other numbers are not checked. The marker files flatten equations: use the PDF.
    - Missing: Debreu 2012 and Seroussi 2012 (dead links). They wait until the 3D patches.
    - The brief corrects Duet's note in seven places (its part g). `docparse-storage` has uncommitted output: `papers/index.yaml` and 14 folders in `papers/output_raw/`.
 
-## Overnight: cracks (her go, 2026-12-25, 00:00: "You can dig into the cracks overnight")
+## Cracks, built 2026-12-25 overnight (`--cracks`, off by default, waits for her)
 
-She sleeps. Work alone, take the pick at each fork, write the fork down, and keep every new thing **off by default** until she sees it. Not without her word: a new planet, a sweep, viewer work, the git index, messages to other sessions.
+READMEs: patch "Cracks", erosion "Cracks". Tests: unit 25/25 and 40/40, T40. Pictures: `runs/cracks_three.png` (0, 0.5, 1), `runs/cracks_first_law.png` (wrong), `runs/brittle_world.png` (world).
 
-**Idea (Molnar 2007; brief `planetgen-rock-cracks-brief.md`, part k):** rock is cracked where it was strained while it was cold and brittle, in the top 10 to 20 km. It is massive where it missed that: granite that came late, or rock that was deep and soft at the time and rose in quiet times.
+- **Molnar's depth rule does nothing on our planet**: strain while cold and all strain agree at 0.98 (1 % of the land loses half of it). **She doubted the number, and she was right to:** the planet wears high ranges 0.13 mm per year at most (99 % of the land), real ones 0.2 to several.
+  With 3 and 10 times the wear on high ground the correlation is 0.93 and 0.69, and 15 % and 34 % of the broken land keep under half (`tools/brittle_why.py`; an upper bound, because the replay keeps the mountains high).
+- **What works:** strain fast enough to break rock (over 1e-3 per My), counted only since the last granite came in. Folds and damage explain 67 % of it.
+- **Forks I took (her veto is open):** (1) build it, although a third is new and not all; (2) our own law from strain to joints; (3) the crushed rock of young belts is the reference, cracks only harden; (4) K with the square root of the joints; (5) cliffs up to 8 degrees steeper;
+  (6) the cover is left alone, no `Jv` from bedding; (7) off by default. **Pick for the default: 0.5.** At 1 the shield of `base` is nearly flat, and that is far outside Neely's data.
+- **My errors:** the first law took blocky rock as normal and melted the mountains; my Python sampler was wrong for longitudes over 180 degrees (the C++ was right).
+- **Bug of the evening before, found on the fine tiles and fixed:** the soil limit of `--soil-rate` (on by default) worked on each face alone, so creep knew only the directions of the grid. Steep faces along the grid at 78 m: 2.16 times too many, now 1.13. T41.
 
-1. **Measure first, no code in the tools.** Extend `tools/cover_replay.py` (it carries each land cell back through all frames in under a minute; control 0.96 and 0.97). Per cell, for the rock that is at the surface today: its depth over time (`worn` now minus `worn` then), and the strain (squeeze and stretch,
-   `vel_div`, `fold_shortening`, `damage`) summed only while the depth was under about 15 km. Compare with total strain. Draw world and the three places. **Stop here if the map only repeats `damage` or `fold_shortening`:** then it is not worth a channel.
-2. **The number to carry:** log10 of `Jv` (joints per metre, summed; densities add). No paper gives a law from strain to `Jv`: this step is ours, say so. Bounds from data: massive granite about 0.1 per metre and less, blocky 1 to 3, crushed rock 25 and more. Bedding gives cover rock its own `Jv` (spacing about 1 to 2 bed thicknesses).
-3. **What it feeds, in this order:** K (a share, as `FaultFactor` does), then the steepest angle. Hoek-Brown cannot set the angle. Neely 2019: 5 times the density, 2 to 5 times the wear, slopes of 49 against 57 degrees; one pair of sites, so a bound and not a fit.
-4. **Do not count twice:** `K_mult` (damage), old faults and seams (`FaultFactor`), and `--basement-grade` (deep rock is harder) already say parts of this. Write down which of them the new field replaces.
-5. **Method as always:** a dial that is 0 = off and keeps every byte, the old formula in its own path, a unit test, a pass test (T40), the proofs, then `base`, `coast`, `old` before and after in the usual style, at 2 or 3 values. One GPU job at a time.
-6. In the morning she gets: what the map shows, the pictures, the forks with my pick, my own errors. If it does not work, say so.
+## The next planet (her words, 2026-12-25, 00:23: "bite the bullet and stop trying to make this planet (though I treasure her) work around so many solver changes")
 
-If time is left: test the cause at `coast` (one run with the cover thickness of `net` and the strength of the basement).
+**Pick: collect everything that needs a new planet, then make ONE.** Not started, waits for her word.
+1. Merge Neon's climate (`dev/gpu-solver`, #121: done, clean at the seam). Alone it changes no planet.
+2. **Wear of high ground.** Today one relaxation time for all land (`--denude-tau-my=420`, linear in the height over 0.2 km, `DenudeSinkCS`). Needed: faster where the ground is high and steep. Fork: by height alone, by local relief, or by relief and Neon's rain.
+   The risk: ranges stand as high as they do because little wears off, so Argand number and wear must be balanced again, at order 6 first.
+3. Volcano strength per step (#114, Neon's queue).
+4. Shelf rock strips at the true wear (`TileSortP2G.slang`).
+5. A marker for the strain since the rock came near the surface, so that the patch tool needs no walk back through the frames.
+
+## The tile demo (her bonus request, 2026-12-25)
+
+Her words: tiles "down to the max resolution we can sustain", "a chance to assess the coherence of the data and that our route to erosion tiling for the whole surface is feasible".
+
+**Built:** `--tile-tree`, the viewer in `applications/PlanetGen/scripts/tile_viewer` (README there). `base` as 84 tiles of 512 cells (6 levels, 625 to 19.5 m), and `base`, `coast`, `old` and a canyon as one large piece of 1280 cells per level, all with cracks 0.5 and the good ice.
+
+**Is tiling feasible? Yes for the terrain, not yet for the seams.**
+- Tiles and the large piece give the same kind of ground on the same place: mean height within 20 m, median slope within 1 to 3 degrees, relief within 0 to 11 %. Which ridge stands where differs more with each level (correlation 0.97 at 625 m, 0.60 at 19.5 m).
+- **Seams** (`seams.py`, rms height difference on the line between two cores, and the share of the rivers that meet):
+
+| Cells | One parent | Rivers | Two parents | Rivers |
+|---|---|---|---|---|
+| 625 m | 390 m | 74 % | - | |
+| 312 m | 181 m | 61 % | 330 m | 62 % |
+| 156 m | 159 m | 65 % | 272 m | 60 % |
+| 78 m | 97 m | 66 % | 275 m | 49 % |
+| 39 m | 57 m | 68 % | 171 m | 59 % |
+| 19.5 m | 20 m | 71 % | 133 m | 41 % |
+
+- Tiles with one parent get better by themselves, tiles with two parents do not: the fault of a level goes down to all levels under it. A fade of 48 cells hides it in the picture and not in the data.
+- **Pick (hard part 3a of `planetgen-quadtree-erosion.md`):** a tile takes the finished edge of its neighbour as its border: heights and water, through the whole run. The seam is then the border of the later tile, where both have one height. Needs: frames of the neighbour's strip over the whole run, an order of the tiles (4 colours), neighbours of all parents kept in memory (a level at a time, not down one branch first).
+- **Rivers go down well:** in 22 of 24 steps of the large pieces the child has the largest river of its parent (`tools/river_handover.py`).
+
+**Time:** a tile of 512 cells takes 15 s, a large piece 110 to 230 s per level. The finest level took 1,000 s and more, 95 % of it on the GPU: creep needs many substeps at 0.25 m2/yr. With 0.01 the level takes 117 s.
+
+**Faults that the fine levels showed:**
+1. Soil limit in the directions of the grid: fixed, T41.
+2. Ice that never gets thinner: `--ice-ground-hollows`, T42, off by default. **Pick: 1.**
+3. **`--fine-diffusivity=0.25`** (our run scripts, 25 to 125 times a measured value) melts canyon walls. The canyon at 156 m cells: steepest 5 % of the ground from 6 to 18 degrees with 0.01. Fork for her: 0.01. `base` with both values is in the viewer ("base, one piece" and "base, slow creep"): at 19.5 m the median slope goes from 33 to 41 degrees and the ground over 45 degrees from 29 to 37 %, heights stay.
+   The canyon run in the viewer has 0.01. Not tried: a value between.
+4. **The canyon still fades from level to level** (floor 497 m at 1.25 km cells, 525, 592, 636, 652 m; the river is the same). Cause not known. Ideas: the walls come from the wide cells of the parent and stay, and a finer river is longer, so the cut climbs more slowly. In the last step the river leaves the gorge.
+5. Single-cell spikes on the ice: over 30 m on 1 to 6 % of it.
+6. Many lakes on silted basins at `coast` (up to 33 % of a level).
+7. `total_breaks` 1 in some fine tiles: the first uplift step, 0.03 % off, rounding of small steps on high ground.
+8. In the viewer the canyon place is therefore a wide valley, not a gorge.
 
 ## Cliffs, tested 2026-12-24, late (her photos: Yosemite, Canadian Rockies). Nothing built, waits for her
 

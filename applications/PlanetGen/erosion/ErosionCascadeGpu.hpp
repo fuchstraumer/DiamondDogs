@@ -20,7 +20,8 @@ namespace planet::erosion
                                           double sea_level_offset_m,
                                           double sigma_perturb_px,
                                           int32_t perturb_octaves,
-                                          double start_relief_m);
+                                          double start_relief_m,
+                                          bool world_noise);
 
     // Crops a fine_size x fine_size window around (roi_x, roi_y) in [0, 1]^2 of the coarse level, at zoom times the
     // coarse resolution. The GPU upsamples the coarse state with a cubic B-spline and takes the coastline from the
@@ -44,6 +45,8 @@ namespace planet::erosion
         double SpanYr;
         // Coarse cells per anchor block side; 0 = the node may drift from its parent's heights.
         int32_t AnchorBlock;
+        // RunOptions::AnchorRock
+        double AnchorRock;
         // false = debug, the border keeps its start height.
         bool EdgeFollow;
     };

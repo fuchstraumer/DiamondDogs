@@ -70,6 +70,7 @@ namespace
         planet::erosion::MappedBuffer PrecipBase;
         GraphicsResource OceanBase;
         planet::erosion::MappedBuffer EdgeInflow;
+        planet::erosion::MappedBuffer IceInflow;
         GraphicsResource CoarseRefH;
         GraphicsResource BedrockH;
         GraphicsResource SedimentH;
@@ -78,6 +79,7 @@ namespace
         GraphicsResource RockRise;
         GraphicsResource CoverThickness;
         GraphicsResource RockDepth;
+        GraphicsResource RockCracks;
         planet::erosion::MappedBuffer LavaFlux;
         GraphicsResource Lava;
         GraphicsResource SedProvenance;
@@ -86,6 +88,7 @@ namespace
         GraphicsResource DrainArea;
         GraphicsResource MfdWeights;
         GraphicsResource IceFlux;
+        GraphicsResource IceMfdWeights;
         GraphicsResource SedFlux;
         GraphicsResource RockLayer;
         GraphicsResource StepState;
@@ -376,6 +379,26 @@ namespace
         }
     }
 
+    // Sets the ice (m3/yr) that enters a fine level across its border to share of the coarse level's flux at time_yr.
+    void SetIceInflow(const planet::erosion::PatchData& patch, double time_yr, double share, std::span<float> io_inflow)
+    {
+        const planet::erosion::FrameBlend at = planet::erosion::BlendAt(patch.InflowFrameYr, time_yr);
+        const size_t cells = patch.InflowCells.size();
+        const float* const before = patch.InflowFrameIceM3Yr.data() + (at.Before * cells);
+        const float* const next = patch.InflowFrameIceM3Yr.data() + (at.Next * cells);
+        const math::DoubleVector beforeShare = math::DoubleVector::Replicate((1.0 - at.T) * share);
+        const math::DoubleVector nextShare = math::DoubleVector::Replicate(at.T * share);
+
+        // the last group overlaps the one before it and sets the same values
+        for (size_t i = 0u; i < cells; i += 4u)
+        {
+            const size_t first = std::min(i, cells - 4u);
+            const math::DoubleVector ice =
+                math::DoubleVector::LoadFloat(before + first).MultiplyAdd(beforeShare, math::DoubleVector::LoadFloat(next + first) * nextShare);
+            ice.ScatterFloat(io_inflow.data(), math::IntVector4::Load(patch.InflowCells.data() + first));
+        }
+    }
+
     // The base rain at a time between two frames of the level above.
     void SetBaseRain(const planet::erosion::PatchData& patch, double time_yr, std::span<float> out_rain)
     {
@@ -398,12 +421,14 @@ namespace
         }
     }
 
-    // Appends the drainage area, sediment flux and flow directions of the last step to the frames for the next level.
+    // Appends the drainage area, sediment flux and flow directions of the last step to the frames for the next level, and those of
+    // the ice with read_ice.
     [[nodiscard]] bool AppendWaterFrame(ResourceContext& resources,
                                         const loom::Graph& graph,
                                         const SimBuffers& bufs,
                                         size_t cell_count,
                                         bool read_rain,
+                                        bool read_ice,
                                         planet::erosion::LevelOutputs& io_state)
     {
         using planet::erosion::ReadbackBytes;
@@ -415,12 +440,33 @@ namespace
             return false;
         }
 
+        if (read_ice &&
+            (!ReadbackBytes(resources, graph, bufs.IceFlux, bufs.Readback,
+                            std::as_writable_bytes(std::span{ io_state.IceFluxFrames.emplace_back(cell_count, 0.0f) })) ||
+             !ReadbackBytes(resources, graph, bufs.IceMfdWeights, bufs.Readback,
+                            std::as_writable_bytes(std::span{ io_state.IceRouteFrames.emplace_back(cell_count) }))))
+        {
+            return false;
+        }
+
         std::vector<float>& water = io_state.WaterFrames.emplace_back(cell_count, 0.0f);
         std::vector<float>& sedFlux = io_state.SedFluxFrames.emplace_back(cell_count, 0.0f);
         std::vector<std::array<uint32_t, 2>>& route = io_state.RouteFrames.emplace_back(cell_count);
         return ReadbackBytes(resources, graph, bufs.DrainArea, bufs.Readback, std::as_writable_bytes(std::span{ water })) &&
                ReadbackBytes(resources, graph, bufs.SedFlux, bufs.Readback, std::as_writable_bytes(std::span{ sedFlux })) &&
                ReadbackBytes(resources, graph, bufs.MfdWeights, bufs.Readback, std::as_writable_bytes(std::span{ route }));
+    }
+
+    // Fills out_counted with a share of the silt. An empty out_counted stays empty.
+    void CountSilt(std::span<const float> sed, double share, std::span<float> out_counted)
+    {
+        const math::FloatVector8 shareLanes = math::FloatVector8::Replicate(static_cast<float>(share));
+
+        for (size_t i = 0u; i < out_counted.size(); i += 8u)
+        {
+            const size_t first = std::min(i, out_counted.size() - 8u);
+            (math::FloatVector8::Load(sed.data() + first) * shareLanes).Store(out_counted.data() + first);
+        }
     }
 
     // A held lake takes a whole anchor block out when it covers at least this share of it.
@@ -989,11 +1035,13 @@ namespace planet::erosion
             .GradedRock = GradedRockProps(options.RockContrast),
             .BasementGrade = patch.BottomGrade.empty() ? 0.0f : static_cast<float>(options.BasementGrade),
             .SoilRateMYr = static_cast<float>(0.001 * options.SoilRateMmYr),
+            .Cracks = patch.CracksLog10.empty() ? 0.0f : static_cast<float>(options.Cracks),
+            .IceGroundHollows = static_cast<float>(options.IceGroundHollows),
             .FillRock = patch.CoverFillM.empty() ? std::array<float, 4>{ 0.0f, 0.0f, 0.0f, 0.0f } : FillRockProps(options.RockContrast),
         };
 
         if (options.PerturbM > 0.0 &&
-            !RunGpuPerturbation(boot, uniforms, patch, options.PerturbM, options.SeaLevelOffsetM, sigma_perturb_px, perturb_octaves, options.StartReliefM))
+            !RunGpuPerturbation(boot, uniforms, patch, options.PerturbM, options.SeaLevelOffsetM, sigma_perturb_px, perturb_octaves, options.StartReliefM, options.WorldNoise))
         {
             std::cerr << "PlanetErosionPatch: GPU perturbation failed\n";
             return false;
@@ -1016,6 +1064,15 @@ namespace planet::erosion
         if (!patch.InflowCells.empty())
         {
             SetEdgeInflow(patch, 0.0, edgeInflow);
+        }
+
+        // The ice that the level above sends in. All zero where none enters.
+        std::vector<float> iceInflow(static_cast<size_t>(cellCount), 0.0f);
+        const bool iceEnters = hasIce && (options.IceInflow > 0.0) && !patch.InflowFrameIceM3Yr.empty();
+
+        if (iceEnters)
+        {
+            SetIceInflow(patch, 0.0, options.IceInflow, iceInflow);
         }
 
         // Exact Priority-Flood fill (Barnes 2014, with an epsilon gradient) from the ocean and the patch border. The GPU
@@ -1150,6 +1207,9 @@ namespace planet::erosion
             CreateAndSupplyMappedBuffer(resources, *graph, Keys::EdgeInflow,
                                         std::as_bytes(std::span{ edgeInflow }),
                                         "Erosion.EdgeInflow", bufs.EdgeInflow) &&
+            CreateAndSupplyMappedBuffer(resources, *graph, Keys::IceInflow,
+                                        std::as_bytes(std::span{ iceInflow }),
+                                        "Erosion.IceInflow", bufs.IceInflow) &&
             CreateAndSupplyBufferBytes(resources, *graph, Keys::CoarseRefH,
                                        std::as_bytes(std::span{ patch.CoarseRefH }),
                                        k_GpuUav, ResourceDomain::GPUOnly, "Erosion.CoarseRefH", bufs.CoarseRefH) &&
@@ -1174,6 +1234,9 @@ namespace planet::erosion
             CreateAndSupplyBufferBytes(resources, *graph, Keys::RockDepth,
                                        std::as_bytes(std::span{ rockDepth }),
                                        k_GpuUav, ResourceDomain::GPUOnly, "Erosion.RockDepth", bufs.RockDepth) &&
+            CreateAndSupplyBufferBytes(resources, *graph, Keys::RockCracks,
+                                       std::as_bytes(std::span{ patch.CracksLog10.empty() ? zeroFloats : patch.CracksLog10 }),
+                                       k_GpuUav, ResourceDomain::GPUOnly, "Erosion.RockCracks", bufs.RockCracks) &&
             CreateAndSupplyMappedBuffer(resources, *graph, Keys::LavaFlux,
                                         std::as_bytes(std::span{ noLava }),
                                         "Erosion.LavaFlux", bufs.LavaFlux) &&
@@ -1198,6 +1261,9 @@ namespace planet::erosion
             CreateAndSupplyBufferBytes(resources, *graph, Keys::IceFlux,
                                        std::as_bytes(std::span{ zeroFloats }),
                                        k_GpuUav, ResourceDomain::GPUOnly, "Erosion.IceFlux", bufs.IceFlux) &&
+            CreateAndSupplyBufferBytes(resources, *graph, Keys::IceMfdWeights,
+                                       std::as_bytes(std::span{ noRoute }),
+                                       k_GpuUav, ResourceDomain::GPUOnly, "Erosion.IceMfdWeights", bufs.IceMfdWeights) &&
             CreateAndSupplyBufferBytes(resources, *graph, Keys::SedFlux,
                                        std::as_bytes(std::span{ zeroFloats }),
                                        k_GpuUav, ResourceDomain::GPUOnly, "Erosion.SedFlux", bufs.SedFlux) &&
@@ -1360,11 +1426,14 @@ namespace planet::erosion
             .BlockCells = std::max(patch.AnchorBlockCells, 1),
             .FrameYr = patch.AnchorFrameYr,
             .FrameH = patch.AnchorFrameH,
+            .EndGroundH = patch.AnchorEndGroundH,
             .OceanBase = anchorBase,
             .MaxRateMYr = options.AnchorMaxMmYr * 1.0e-3,
             .PlannedM = plannedM,
         };
         AnchorController anchor{};
+        // the silt that the anchor counts; empty = all of it
+        std::vector<float> countedSilt((anchoring && (options.AnchorRock > 0.0)) ? static_cast<size_t>(cellCount) : 0u, 0.0f);
         std::vector<float> baseRain(patch.RainFrames.empty() ? 0u : static_cast<size_t>(cellCount), 0.0f);
         // The last readback of the ground.
         const std::span<const float> bedNow = bufs.BedrockOut.As<float>();
@@ -1383,6 +1452,8 @@ namespace planet::erosion
         out_state.WaterFrames.clear();
         out_state.SedFluxFrames.clear();
         out_state.RouteFrames.clear();
+        out_state.IceFluxFrames.clear();
+        out_state.IceRouteFrames.clear();
         out_state.RainFrames.clear();
         out_state.ReboundFrames.clear();
         out_state.RemovedFrames.clear();
@@ -1532,7 +1603,7 @@ namespace planet::erosion
                     out_state.RemovedFrames.push_back(rebound.Removed);
                 }
 
-                if (!AppendWaterFrame(resources, *graph, bufs, static_cast<size_t>(cellCount), enableOrographic, out_state))
+                if (!AppendWaterFrame(resources, *graph, bufs, static_cast<size_t>(cellCount), enableOrographic, hasIce && (options.IceInflow > 0.0), out_state))
                 {
                     std::cerr << "PlanetErosionPatch: water readback failed\n";
                     graph.reset();
@@ -1583,7 +1654,9 @@ namespace planet::erosion
 
             if (anchorNow)
             {
-                anchor.Update(anchorTarget, bedNow, sedNow, nowYr, windowEndYr, static_cast<float>(options.SeaLevelOffsetM));
+                CountSilt(sedNow, 1.0 - options.AnchorRock, countedSilt);
+                const std::span<const float> counted = countedSilt.empty() ? sedNow : std::span<const float>{ countedSilt };
+                anchor.Update(anchorTarget, bedNow, sedNow, counted, nowYr, windowEndYr, static_cast<float>(options.SeaLevelOffsetM));
             }
 
             if (rebounding && windowEnd)
@@ -1623,6 +1696,12 @@ namespace planet::erosion
                 SetEdgeInflow(patch, 0.5 * (nowYr + windowEndYr), edgeInflow);
                 WriteMapped(bufs.EdgeInflow, std::as_bytes(std::span{ edgeInflow }));
                 lakes.SetEdgeWater(edgeInflow);
+            }
+
+            if (iceEnters && windowEnd)
+            {
+                SetIceInflow(patch, 0.5 * (nowYr + windowEndYr), options.IceInflow, iceInflow);
+                WriteMapped(bufs.IceInflow, std::as_bytes(std::span{ iceInflow }));
             }
 
             if (rainNow)
@@ -1700,7 +1779,7 @@ namespace planet::erosion
         std::vector<float> basinSedOut(static_cast<size_t>(cellCount), 0.0f);
 
         const bool readOk =
-            (!options.RecordFrames || AppendWaterFrame(resources, *graph, bufs, static_cast<size_t>(cellCount), enableOrographic, out_state)) &&
+            (!options.RecordFrames || AppendWaterFrame(resources, *graph, bufs, static_cast<size_t>(cellCount), enableOrographic, hasIce && (options.IceInflow > 0.0), out_state)) &&
             ReadbackBytes(resources, *graph, bufs.BedrockH, bufs.Readback, std::as_writable_bytes(std::span{ out_state.BedrockH })) &&
             ReadbackBytes(resources, *graph, bufs.SedimentH, bufs.Readback, std::as_writable_bytes(std::span{ out_state.SedimentH })) &&
             ReadbackBytes(resources, *graph, bufs.IceH, bufs.Readback, std::as_writable_bytes(std::span{ iceOut })) &&
@@ -2342,6 +2421,7 @@ namespace
             bufs.PrecipBase.Handle,
             bufs.OceanBase,
             bufs.EdgeInflow.Handle,
+            bufs.IceInflow.Handle,
             bufs.CoarseRefH,
             bufs.BedrockH,
             bufs.SedimentH,
@@ -2350,6 +2430,7 @@ namespace
             bufs.RockRise,
             bufs.CoverThickness,
             bufs.RockDepth,
+            bufs.RockCracks,
             bufs.LavaFlux.Handle,
             bufs.Lava,
             bufs.SedProvenance,
@@ -2358,6 +2439,7 @@ namespace
             bufs.DrainArea,
             bufs.MfdWeights,
             bufs.IceFlux,
+            bufs.IceMfdWeights,
             bufs.SedFlux,
             bufs.RockLayer,
             bufs.StepState,

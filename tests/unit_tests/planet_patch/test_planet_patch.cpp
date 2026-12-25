@@ -15,6 +15,7 @@
 #include "PatchTransforms.hpp"
 #include "PatchTypes.hpp"
 #include "RecipeTable.hpp"
+#include "RockCracks.hpp"
 #include "async/Scheduler.hpp"
 #include "geo/Healpix.hpp"
 #include "math/MathDouble.hpp"
@@ -564,6 +565,86 @@ namespace
         EXPECT_FLOAT_EQ(net[6], 0.0f);
         EXPECT_FLOAT_EQ(net[7], 50.0f);
         EXPECT_FLOAT_EQ(net[8], 3000.0f);
+    }
+
+    TEST(PlanetPatchTests, CracksCountTheColdStrainOfTheRockAtTheSurface)
+    {
+        constexpr uint32_t k_Order = 2u;
+        const size_t cellCount = geo::HealpixPixelCount(k_Order);
+        const std::vector<float> still(cellCount, 0.0f);
+        const std::vector<float> strainRate = []
+        {
+            std::vector<float> rate(cellCount, 0.1f);
+            // cell 1 moves too slowly to break
+            rate[1] = 5.0e-4f;
+            return rate;
+        }();
+        std::vector<float> noMagma(cellCount, 0.0f);
+        std::vector<float> granite(cellCount, 0.0f);
+        std::vector<float> wornLate(cellCount, 0.0f);
+        // cell 2: a granite comes in during the first step, and its roof is gone now
+        granite[2] = 3.0f;
+        wornLate[2] = 3.0f;
+        // cell 3 lay 30 km deep in the first step
+        wornLate[3] = 30.0f;
+        // cell 4: the same granite, still under its roof
+        granite[4] = 3.0f;
+
+        const std::array<CrackFrame, 3> frames
+        {
+            CrackFrame{ .TimeMy = 0.0, .StrainPerMy = strainRate, .MagmaKm = noMagma, .WornKm = still, .VelEastMmYr = still, .VelNorthMmYr = still },
+            CrackFrame{ .TimeMy = 5.0, .StrainPerMy = strainRate, .MagmaKm = granite, .WornKm = still, .VelEastMmYr = still, .VelNorthMmYr = still },
+            CrackFrame{ .TimeMy = 10.0, .StrainPerMy = strainRate, .MagmaKm = granite, .WornKm = wornLate, .VelEastMmYr = still, .VelNorthMmYr = still },
+        };
+        const std::array<int32_t, 5> cells{ 0, 1, 2, 3, 4 };
+        const std::vector<float> strain = SurfaceRockStrain(k_Order, 6371.0, frames, cells);
+        ASSERT_EQ(strain.size(), cells.size());
+        EXPECT_NEAR(strain[0], 1.0f, 1.0e-5f);
+        EXPECT_FLOAT_EQ(strain[1], 0.0f);
+        EXPECT_NEAR(strain[2], 0.5f, 1.0e-5f);
+        EXPECT_NEAR(strain[3], 0.5f, 1.0e-5f);
+        EXPECT_NEAR(strain[4], 1.0f, 1.0e-5f);
+
+        const std::vector<float> joints = JointsPerMetreLog10(std::array<float, 9>{ 0.0f, 0.02f, 0.2f, 2.0f, 9.0f, 0.02f, 0.02f, 0.02f, 2.0f });
+        EXPECT_NEAR(joints[0], -1.0f, 1.0e-4f);
+        EXPECT_NEAR(joints[2], 0.199f, 1.0e-3f);
+        EXPECT_NEAR(joints[3], 1.398f, 1.0e-3f);
+        EXPECT_NEAR(joints[4], 1.398f, 1.0e-3f);
+        EXPECT_NEAR(joints[8], 1.398f, 1.0e-3f);
+    }
+
+    TEST(PlanetPatchTests, CracksTravelWithTheCrust)
+    {
+        // the crust turns by 90 degrees to the east, and only one cell broke, at the start
+        constexpr uint32_t k_Order = 4u;
+        constexpr size_t k_FrameCount = 11u;
+        const size_t cellCount = geo::HealpixPixelCount(k_Order);
+        const uint64_t broken = geo::HealpixNestedIndex(math::Double3{ 0.7, 0.714, 0.01 }, k_Order);
+        const math::Double3 start = geo::HealpixPixelCenter(broken, k_Order);
+        const uint64_t arrived = geo::HealpixNestedIndex(math::Double3{ -start.y, start.x, start.z }, k_Order);
+        const std::vector<float> still(cellCount, 0.0f);
+        std::vector<float> rate(cellCount, 0.0f);
+        rate[broken] = 0.2f;
+        std::vector<float> east(cellCount);
+
+        for (size_t i = 0u; i < cellCount; ++i)
+        {
+            const math::Double3 at = geo::HealpixPixelCenter(i, k_Order);
+            east[i] = static_cast<float>(6371.0 * 0.5 * std::numbers::pi * std::hypot(at.x, at.y) / 100.0);
+        }
+
+        std::vector<CrackFrame> frames;
+
+        for (size_t f = 0u; f < k_FrameCount; ++f)
+        {
+            frames.push_back(CrackFrame{ .TimeMy = 10.0 * static_cast<double>(f), .StrainPerMy = (f == 0u) ? rate : still, .MagmaKm = still,
+                                         .WornKm = still, .VelEastMmYr = east, .VelNorthMmYr = still });
+        }
+
+        const std::array<int32_t, 2> cells{ static_cast<int32_t>(arrived), static_cast<int32_t>(broken) };
+        const std::vector<float> strain = SurfaceRockStrain(k_Order, 6371.0, frames, cells);
+        EXPECT_NEAR(strain[0], 1.0f, 1.0e-5f);
+        EXPECT_FLOAT_EQ(strain[1], 0.0f);
     }
 
     TEST(PlanetPatchTests, OldFaultsHealAndBreakingCrustStaysFresh)

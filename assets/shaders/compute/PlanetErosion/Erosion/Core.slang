@@ -237,6 +237,22 @@ internal float4 GradedRockProps(StrataLayerRecord rec, float grade)
     return BlendRock(plain, graded, Uniforms.BasementGrade);
 }
 
+// The rock of a young mountain belt, 10 joints per metre and more: K and the cliff angles were set for it, so cracks change nothing there.
+static const float k_BeltJointsLog10 = 1.0;
+// A fifth of the joints wears 2 to 5 times slower and stands 8 degrees steeper (Neely et al. 2019, one pair of places).
+static const float k_WearPerJoints = 0.5;
+static const float k_CliffDegPerDecade = 11.4;
+static const float k_CliffDecades = 0.7;
+
+internal float4 CrackedRock(float4 rock, float joints_log10)
+{
+    const float missing = max(k_BeltJointsLog10 - joints_log10, 0.0);
+    const float steeperDeg = Uniforms.Cracks * k_CliffDegPerDecade * min(missing, k_CliffDecades);
+    rock.x *= pow(10.0, -Uniforms.Cracks * k_WearPerJoints * missing);
+    rock.z = tan(min((atan(rock.z) / k_DegToRad) + steeperDeg, 80.0) * k_DegToRad);
+    return rock;
+}
+
 // How much of the cover that a cell shows is basin fill (x) and old lava (y). The rest is the layers of the terrane.
 // bottom_m: how deep the fill and the lava under it reached at the start. gone_m: the rock that is gone since then.
 internal float2 FillAndLavaShare(float2 bottom_m, float cover_m, float gone_m, float footprint_half_m)
@@ -349,8 +365,17 @@ void ErosionStrataCS(uint3 tid : SV_DispatchThreadID)
                 layerIdx = (share.x > 0.5) ? k_FillLayer : layerIdx;
             }
 
-            // Two whole paths: one shared formula rounds differently on the GPU, and old patches must keep their bits.
-            if (Uniforms.BasementGrade > 0.0)
+            // Whole paths: one shared formula rounds differently on the GPU, and old patches must keep their bits.
+            if (Uniforms.Cracks > 0.0)
+            {
+                const float2 rockDepth = RockDepthIn[idx].xy;
+                const float wornKm = rockDepth.x + (0.001 * max(WearHIn[idx] - lava.z, 0.0));
+                const float grade = (Uniforms.BasementGrade > 0.0) ? GradeAtSurface(wornKm, rockDepth.y) : 0.0;
+                const float4 mainProps = GradedRockProps(model.Layers[basement], grade);
+                const float4 bandProps = GradedRockProps(model.Layers[min(basement + 1u, 8u)], grade);
+                props = lerp(props, CrackedRock(lerp(mainProps, bandProps, bands), RockCracksIn[idx]), bare);
+            }
+            else if (Uniforms.BasementGrade > 0.0)
             {
                 const float2 rockDepth = RockDepthIn[idx].xy;
                 const float wornKm = rockDepth.x + (0.001 * max(WearHIn[idx] - lava.z, 0.0));

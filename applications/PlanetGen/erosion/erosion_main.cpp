@@ -6,6 +6,7 @@
 #include "ErosionLevel.hpp"
 #include "ErosionOptions.hpp"
 #include "ErosionPlanet.hpp"
+#include "ErosionTileTree.hpp"
 #include "ErosionTypes.hpp"
 #include "DeviceConfig.hpp"
 #include "HeadlessBoot.hpp"
@@ -19,8 +20,10 @@
 #include <filesystem>
 #include <format>
 #include <iostream>
+#include <expected>
 #include <span>
 #include <optional>
+#include <string>
 #include <utility>
 
 namespace
@@ -41,7 +44,24 @@ namespace
                                 const LevelOutputs& parent_state,
                                 PatchData& out_node);
     [[nodiscard]] bool MakeLevelOptions(const RunOptions& options, int32_t level, RunOptions& out_options);
+    // Makes one level from the level above it, runs it and writes it.
+    [[nodiscard]] bool RunNode(HeadlessBoot& boot,
+                               const RunOptions& options,
+                               int32_t level,
+                               const std::filesystem::path& out_dir,
+                               const PatchData& parent,
+                               const LevelOutputs& parent_state,
+                               PatchData& out_node,
+                               LevelOutputs& out_state);
     [[nodiscard]] bool RunCascade(HeadlessBoot& boot, const RunOptions& options);
+    // The parent of the patch, the patch, and then each tile once, from the state of its parent.
+    [[nodiscard]] bool RunTileTree(HeadlessBoot& boot, const RunOptions& options, const TileTree& tree);
+    [[nodiscard]] bool RunTiles(HeadlessBoot& boot,
+                                const RunOptions& options,
+                                const TileTree& tree,
+                                std::span<const int32_t> tiles,
+                                const PatchData& parent,
+                                const LevelOutputs& parent_state);
     // Takes the planet that the patch stored. The parent patch must be from the same planet.
     [[nodiscard]] bool ApplyPlanet(RunOptions& io_options);
     [[nodiscard]] bool ReadPatchPlanet(const std::filesystem::path& patch_dir, planet::PlanetConstants& out_world);
@@ -63,6 +83,22 @@ int main(int argc, char** argv)
     if (parseRes != ParseOptionsResult::Success)
     {
         return 1;
+    }
+
+    std::optional<TileTree> tree;
+
+    if (!options.TileTreePath.empty())
+    {
+        std::expected<TileTree, std::string> loaded = LoadTileTree(options.TileTreePath);
+
+        if (!loaded.has_value())
+        {
+            std::cerr << std::format("PlanetErosionPatch: --tile-tree: {}\n", loaded.error());
+            return 1;
+        }
+
+        tree = std::move(*loaded);
+        options.CascadeLevels = (options.ParentDir.empty() ? 1 : 2) + tree->Depth;
     }
 
     if (!options.FftSelftestDir.has_value() && !ApplyPlanet(options))
@@ -93,6 +129,11 @@ int main(int argc, char** argv)
     if (options.FftSelftestDir.has_value())
     {
         return RunFftSelfTest(boot, *options.FftSelftestDir) ? 0 : 1;
+    }
+
+    if (tree.has_value())
+    {
+        return RunTileTree(boot, options, *tree) ? 0 : 1;
     }
 
     if (options.CascadeLevels <= 1)
@@ -160,10 +201,11 @@ namespace
         // Two levels under the patch: 1250 -> 312.5 -> 156.25 m (x4, then x2). Three: x2 at every step, with 625 m between,
         // so each level adds less detail.
         const int32_t levelsUnderPatch = LevelUnderPatch(options, options.CascadeLevels - 1);
-        const int32_t zoom = ((underPatch == 1) && (levelsUnderPatch < 3)) ? 4 : 2;
-        const double roiX = (underPatch == 1) ? options.RoiCenterX : 0.5;
-        const double roiY = (underPatch == 1) ? options.RoiCenterY : 0.5;
-        return UpsampleCascadeLevel(boot, parent, parent_state.NextStart, underPatch, zoom, 512, roiX, roiY, options.FineUOctave, options.LevelBend, out_node);
+        const bool isTile = !options.TileTreePath.empty();
+        const int32_t zoom = ((underPatch == 1) && (levelsUnderPatch < 3) && !isTile) ? 4 : 2;
+        const double roiX = (underPatch == 1 || isTile) ? options.RoiCenterX : 0.5;
+        const double roiY = (underPatch == 1 || isTile) ? options.RoiCenterY : 0.5;
+        return UpsampleCascadeLevel(boot, parent, parent_state.NextStart, underPatch, zoom, options.TileCells, roiX, roiY, options.FineUOctave, options.LevelBend, out_node);
     }
 
     bool ApplyPlanet(RunOptions& io_options)
@@ -290,6 +332,58 @@ namespace
         return true;
     }
 
+    bool RunNode(HeadlessBoot& boot,
+                 const RunOptions& options,
+                 int32_t level,
+                 const std::filesystem::path& out_dir,
+                 const PatchData& parent,
+                 const LevelOutputs& parent_state,
+                 PatchData& out_node,
+                 LevelOutputs& out_state)
+    {
+        const int32_t underPatch = LevelUnderPatch(options, level);
+        RunOptions levelOptions{};
+        PatchData next{};
+
+        if (!MakeLevelOptions(options, level, levelOptions) || !MakeNode(boot, options, level, parent, parent_state, next))
+        {
+            return false;
+        }
+
+        PrepareOceanFloor(next, options.ShelfWidthKm, underPatch <= 0);
+
+        if (level > 0)
+        {
+            next.StartYr = (underPatch > 0) ? (parent.StartYr + parent_state.NextStartYr) : 0.0;
+            const ParentLink link
+            {
+                .SpanYr = LevelSpanYr(options, level),
+                .AnchorBlock = (underPatch == 0) ? options.ParentAnchorBlock : options.AnchorBlock,
+                .AnchorRock = options.AnchorRock,
+                .EdgeFollow = options.EdgeFollow,
+            };
+
+            if (!ConnectToParent(parent, parent_state, link, next))
+            {
+                return false;
+            }
+        }
+
+        out_node = std::move(next);
+        std::cout << std::format(
+            "=== Cascade Level {} ({}x{}, dx={:.1f} m, dt={:.1f} yr, max_dev={:.1f} m) ===\n",
+            level,
+            out_node.Width,
+            out_node.Height,
+            out_node.DxM,
+            levelOptions.DtYr,
+            levelOptions.MaxDevM);
+
+        const double sigmaPx = (underPatch <= 0) ? 2.0 : 1.5;
+        const int32_t octaves = (underPatch <= 0) ? 1 : 4;
+        return RunSingleLevel(boot, levelOptions, out_node, out_dir, sigmaPx, octaves, out_state);
+    }
+
     bool RunCascade(HeadlessBoot& boot, const RunOptions& options)
     {
         PatchData node{};
@@ -297,47 +391,65 @@ namespace
 
         for (int32_t level = 0; level < options.CascadeLevels; ++level)
         {
-            const int32_t underPatch = LevelUnderPatch(options, level);
-            RunOptions levelOptions{};
             PatchData next{};
+            LevelOutputs nextState{};
 
-            if (!MakeLevelOptions(options, level, levelOptions) || !MakeNode(boot, options, level, node, state, next))
+            if (!RunNode(boot, options, level, options.OutputDir / std::format("level_{}", level), node, state, next, nextState))
             {
                 return false;
             }
 
-            PrepareOceanFloor(next, options.ShelfWidthKm, underPatch <= 0);
+            node = std::move(next);
+            state = std::move(nextState);
+        }
 
-            if (level > 0)
+        return true;
+    }
+
+    bool RunTileTree(HeadlessBoot& boot, const RunOptions& options, const TileTree& tree)
+    {
+        PatchData node{};
+        LevelOutputs state{};
+        const int32_t patchLevels = options.ParentDir.empty() ? 1 : 2;
+
+        for (int32_t level = 0; level < patchLevels; ++level)
+        {
+            PatchData next{};
+            LevelOutputs nextState{};
+
+            if (!RunNode(boot, options, level, options.OutputDir / std::format("level_{}", level), node, state, next, nextState))
             {
-                next.StartYr = (underPatch > 0) ? (node.StartYr + state.NextStartYr) : 0.0;
-                const ParentLink link
-                {
-                    .SpanYr = LevelSpanYr(options, level),
-                    .AnchorBlock = (underPatch == 0) ? options.ParentAnchorBlock : options.AnchorBlock,
-                    .EdgeFollow = options.EdgeFollow,
-                };
-
-                if (!ConnectToParent(node, state, link, next))
-                {
-                    return false;
-                }
+                return false;
             }
 
             node = std::move(next);
-            std::cout << std::format(
-                "=== Cascade Level {} ({}x{}, dx={:.1f} m, dt={:.1f} yr, max_dev={:.1f} m) ===\n",
-                level,
-                node.Width,
-                node.Height,
-                node.DxM,
-                levelOptions.DtYr,
-                levelOptions.MaxDevM);
+            state = std::move(nextState);
+        }
 
-            const double sigmaPx = (underPatch <= 0) ? 2.0 : 1.5;
-            const int32_t octaves = (underPatch <= 0) ? 1 : 4;
+        return RunTiles(boot, options, tree, tree.Roots, node, state);
+    }
 
-            if (!RunSingleLevel(boot, levelOptions, node, options.OutputDir / std::format("level_{}", level), sigmaPx, octaves, state))
+    bool RunTiles(HeadlessBoot& boot,
+                  const RunOptions& options,
+                  const TileTree& tree,
+                  std::span<const int32_t> tiles,
+                  const PatchData& parent,
+                  const LevelOutputs& parent_state)
+    {
+        for (const int32_t index : tiles)
+        {
+            const ErosionTile& tile = tree.Tiles[static_cast<size_t>(index)];
+            RunOptions tileOptions = options;
+            tileOptions.RoiCenterX = tile.CenterX;
+            tileOptions.RoiCenterY = tile.CenterY;
+            tileOptions.TileCells = tile.Cells;
+            PatchData node{};
+            LevelOutputs state{};
+            const int32_t level = (options.ParentDir.empty() ? 0 : 1) + tile.Depth;
+            std::cout << std::format("=== Tile {} ===\n", tile.Id);
+
+            if (!RunNode(boot, tileOptions, level, options.OutputDir / tile.Id, parent, parent_state, node, state) ||
+                !RunTiles(boot, options, tree, tile.Children, node, state))
             {
                 return false;
             }

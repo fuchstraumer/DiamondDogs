@@ -28,7 +28,7 @@ namespace
         std::string_view Help;
     };
 
-    constexpr std::array<TuningKnob, 24> k_TuningKnobs
+    constexpr std::array<TuningKnob, 28> k_TuningKnobs
     {
         TuningKnob{ "ice-balance-gradient", &planet::erosion::RunOptions::IceBalanceGradient, 0.0, 0.1, "Ice gain per year per metre above the snow line." },
         TuningKnob{ "ice-max-gain", &planet::erosion::RunOptions::IceMaxAccumulationMYr, 0.0, 20.0, "Most ice a cell gains, m/yr." },
@@ -37,6 +37,8 @@ namespace
         TuningKnob{ "ice-climb-fade", &planet::erosion::RunOptions::IceClimbFadeStart, 0.0, 1.0, "Bed slope toward the outlet where the cut starts to fade." },
         TuningKnob{ "ice-climb-max", &planet::erosion::RunOptions::IceClimbMax, 0.0, 1.0, "Bed slope toward the outlet where the cut ends." },
         TuningKnob{ "headwater-m", &planet::erosion::RunOptions::HeadwaterM, 0.0, 5000.0, "Length of slope above the start of a stream, m; 0 = off." },
+        TuningKnob{ "ice-inflow", &planet::erosion::RunOptions::IceInflow, 0.0, 1.0, "Share of the parent's glaciers that flows on across the border of a fine level; 1 = all, 0 = default, each glacier ends at the border." },
+        TuningKnob{ "ice-ground-hollows", &planet::erosion::RunOptions::IceGroundHollows, 0.0, 1.0, "1 = only hollows of the ground hold ice up; 0 = default, hollows of the ice surface too, so thick ice never gets thinner." },
         TuningKnob{ "frost-k", &planet::erosion::RunOptions::FrostKBoost, 0.0, 10.0, "Extra rock weakness at -2 C." },
         TuningKnob{ "frost-creep", &planet::erosion::RunOptions::FrostDiffBoost, 0.0, 10.0, "Extra soil creep at -2 C." },
         TuningKnob{ "frost-talus", &planet::erosion::RunOptions::FrostTalusCut, 0.0, 0.9, "How much gentler scree gets at -2 C." },
@@ -47,12 +49,14 @@ namespace
         TuningKnob{ "rock-contrast", &planet::erosion::RunOptions::RockContrast, 0.0, 3.0, "How much the rocks differ in strength, around a middle rock that stays; 1.8 = default, 1 = our rock table as it stands, 0 = all rock alike." },
         TuningKnob{ "fault-softness", &planet::erosion::RunOptions::FaultSoftness, 0.0, 10.0, "How much softer rock is at old faults; 1 = default, 0 = off." },
         TuningKnob{ "basement-grade", &planet::erosion::RunOptions::BasementGrade, 0.0, 2.0, "How much the basement hardens where deep rock comes up (slate, gneiss, granulite); 0.5 = default, 1 = our rock table with the full --rock-contrast, 0 = one strength at every depth." },
+        TuningKnob{ "cracks", &planet::erosion::RunOptions::Cracks, 0.0, 2.0, "How much harder basement is that no mountain building has cracked: it wears slower and stands steeper; 1 = our law, 0 = off." },
         TuningKnob{ "soil-rate", &planet::erosion::RunOptions::SoilRateMmYr, 0.0, 100.0, "Fastest that bare rock turns into soil, mm/yr. Creep moves only soil, so faster wear leaves bare cliffs; 1 = default, 0 = off, creep moves rock like soil." },
         TuningKnob{ "cliff-angles", &planet::erosion::RunOptions::CliffAngles, 0.0, 2.0, "How steep hard rock may stand; 0 = the angles of the patch, 1 = default, our research table (granite 50, limestone 55, basalt 58)." },
         TuningKnob{ "volcano-strength", &planet::erosion::RunOptions::VolcanoStrength, 0.0, 10.0, "Scales the volume of every eruption; 1 = default, 0 = no volcanoes." },
         TuningKnob{ "fold-growth", &planet::erosion::RunOptions::FoldGrowth, 0.0, 3.0, "Share of the squeeze of the crust that goes into growing folds (with --gpu-amplify); 0.6 = default, 0 = off." },
         TuningKnob{ "level-bend", &planet::erosion::RunOptions::LevelBend, 0.0, 2.0, "Bends the ground sideways when a level is made from its parent, so that rivers lose the straight pieces of the coarse grid; 0 = off." },
         TuningKnob{ "start-relief-m", &planet::erosion::RunOptions::StartReliefM, 0.0, 500.0, "Rms height of the start relief of a level cut from the planet, m, in waves of 20 km and shorter; 0 = off." },
+        TuningKnob{ "anchor-rock", &planet::erosion::RunOptions::AnchorRock, 0.0, 1.0, "What the anchor holds at the parent's height: 0 = default, the ground; 1 = the rock, so silt does not push the rock down." },
         TuningKnob{ "anchor-max", &planet::erosion::RunOptions::AnchorMaxMmYr, 0.0, 50.0, "Fastest anchor correction, mm/yr." },
     };
 }
@@ -66,6 +70,9 @@ RunOptions DefaultOptions() noexcept
     {
         .PatchDir = {},
         .ParentDir = {},
+        .TileTreePath = {},
+        .WorldNoise = false,
+        .TileCells = 512,
         .OutputDir = {},
         .StrataModelPath = std::nullopt,
         .Steps = 200,
@@ -102,6 +109,8 @@ RunOptions DefaultOptions() noexcept
         .IceMaxAccumulationMYr = 2.0,
         .IceMaxAblationMYr = 10.0,
         .IceSlidingFraction = 0.5,
+        .IceGroundHollows = 0.0,
+        .IceInflow = 0.0,
         .IceClimbFadeStart = 0.014,
         .IceClimbMax = 0.02,
         .HeadwaterM = 156.25,
@@ -126,6 +135,7 @@ RunOptions DefaultOptions() noexcept
         .MaxDevM = 0.0,
         .AnchorBlock = 0,
         .ParentAnchorBlock = 0,
+        .AnchorRock = 0.0,
         .AnchorMaxMmYr = 2.0,
         .Lakes = true,
         .LakeTrap = true,
@@ -137,6 +147,7 @@ RunOptions DefaultOptions() noexcept
         .RockContrast = 1.8,
         .FaultSoftness = 1.0,
         .BasementGrade = 0.5,
+        .Cracks = 0.0,
         .SoilRateMmYr = 1.0,
         .CliffAngles = 1.0,
         .VolcanoStrength = 1.0,
@@ -194,6 +205,7 @@ ParseOptionsResult ParseOptions(std::span<char* const> arguments, RunOptions& ou
     ioFlags
         .Value("patch-dir", out_options.PatchDir, "dir", "Input patch directory.")
         .Value("parent-dir", out_options.ParentDir, "dir", "Patch with larger cells around --patch-dir; runs first as level 0.")
+        .Value("tile-tree", out_options.TileTreePath, "json", "Tiles to run under --patch-dir, each inside its parent; sets the count of levels.")
         .Value("out", out_options.OutputDir, "dir", "Output directory.")
         .Value("strata-model", out_options.StrataModelPath, "json", "Optional ddStrata JSON model.")
         .Value("fft-selftest", out_options.FftSelftestDir, "dir", "Run the GPU FFT self-test, write .npy files, and exit (no patch needed).")
@@ -384,6 +396,13 @@ ParseOptionsResult ParseOptions(std::span<char* const> arguments, RunOptions& ou
         return ParseOptionsResult::Error;
     }
 
+    // The rock of the parent through time comes with its lakes.
+    if ((out_options.AnchorRock > 0.0) && !out_options.Lakes)
+    {
+        std::cerr << "PlanetErosionPatch: --anchor-rock needs --lakes=1\n";
+        return ParseOptionsResult::Error;
+    }
+
     if (out_options.IceClimbFadeStart >= out_options.IceClimbMax)
     {
         std::cerr << "PlanetErosionPatch: --ice-climb-fade must be smaller than --ice-climb-max\n";
@@ -403,8 +422,9 @@ ParseOptionsResult ParseOptions(std::span<char* const> arguments, RunOptions& ou
     }
 
     const int32_t parentLevels = out_options.ParentDir.empty() ? 0 : 1;
+    out_options.WorldNoise = !out_options.TileTreePath.empty();
 
-    if ((out_options.CascadeLevels <= parentLevels) || (out_options.CascadeLevels > parentLevels + 4))
+    if (!out_options.WorldNoise && ((out_options.CascadeLevels <= parentLevels) || (out_options.CascadeLevels > parentLevels + 4)))
     {
         std::cerr << std::format("PlanetErosionPatch: --cascade-levels={} is out of range (use 1..4, or 2..5 with --parent-dir)\n",
                                  out_options.CascadeLevels);

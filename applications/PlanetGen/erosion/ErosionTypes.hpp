@@ -114,8 +114,10 @@ namespace planet::erosion
         std::array<std::array<float, 4>, k_GradedRockCount> GradedRock;
         float BasementGrade;
         float SoilRateMYr;
-        float Pad1;
-        float Pad2;
+        // 0 = cracks change nothing
+        float Cracks;
+        // 1 = only hollows of the ground hold ice, 0 = hollows of the ice surface too
+        float IceGroundHollows;
         // 0 = the patch does not say what its cover is made of
         std::array<float, 4> FillRock;
     };
@@ -144,6 +146,12 @@ namespace planet::erosion
         std::filesystem::path PatchDir;
         // The patch around PatchDir's patch, with larger cells. Empty = the first level has no parent.
         std::filesystem::path ParentDir;
+        // Tiles to run under the patch (README, "A tree of tiles"). Empty = one chain of levels.
+        std::filesystem::path TileTreePath;
+        // The start noise depends on the place in the world, so tiles beside each other start with the same noise.
+        bool WorldNoise;
+        // cells per side of a level under the patch
+        int32_t TileCells;
         std::filesystem::path OutputDir;
         std::optional<std::filesystem::path> StrataModelPath;
         int32_t Steps;
@@ -184,6 +192,10 @@ namespace planet::erosion
         double IceMaxAccumulationMYr;
         double IceMaxAblationMYr;
         double IceSlidingFraction;
+        // 1 = only a hollow of the ground holds ice up; 0 = the old rule, where thick ice holds itself up (README, "Ice that holds itself up").
+        double IceGroundHollows;
+        // The share of the parent's ice that crosses the border of a fine level: 1 = all, 0 = none (README, "Ice across the border").
+        double IceInflow;
         double IceClimbFadeStart;
         double IceClimbMax;
         // The length of slope above a stream's start (README, "Headwaters inside a cell"). 0 = off.
@@ -213,6 +225,8 @@ namespace planet::erosion
         int32_t AnchorBlock;
         // The same for the patch under ParentDir's.
         int32_t ParentAnchorBlock;
+        // The share of the silt that the anchor leaves out: 0 = it holds the ground, 1 = it holds the rock (README, "The anchor follows the rock").
+        double AnchorRock;
         // The fastest correction of a block or a cell.
         double AnchorMaxMmYr;
         // S2 lakes (erosion README, "Lakes S2"): evaporation at 20 C in m/yr, and a multiplier on the rock seepage table.
@@ -232,6 +246,8 @@ namespace planet::erosion
         double FaultSoftness;
         // How much deep basement hardens: 0.5 = default, 1 = our rock table, 0 = off (README, "Basement rock by depth").
         double BasementGrade;
+        // How much the cracks of the basement change its wear and its cliffs: 1 = our law, 0 = off (README, "Cracks").
+        double Cracks;
         // The fastest that bare rock turns into soil, mm/yr, and creep moves only soil. 0 = creep moves rock like soil (README, "Only soil creeps").
         double SoilRateMmYr;
         // How steep hard rock may stand: 0 = the angles of the patch, 1 = our research table (README, "Only soil creeps").
@@ -312,6 +328,8 @@ namespace planet::erosion
         // time of each frame since the fine level started. The last frame is the coarse level's end. Empty = no anchoring.
         std::vector<double> AnchorFrameYr;
         std::vector<std::vector<float>> AnchorFrameH;
+        // The coarse level's ground at its end, with all of its silt.
+        std::vector<float> AnchorEndGroundH;
         // Fine cells per anchor block side.
         int32_t AnchorBlockCells;
         // The path of the border ground on a fine level: border cell indices, frame times since the level started, and
@@ -333,6 +351,8 @@ namespace planet::erosion
         std::vector<double> InflowFrameYr;
         std::vector<float> InflowFrameM2;
         std::vector<float> InflowFrameSedM3Yr;
+        // The same for ice (m3/yr); empty = no ice enters.
+        std::vector<float> InflowFrameIceM3Yr;
         // The land border cells, and frames x cells values: the water that the coarse level sends out there, less the most
         // that comes in nearby. A border cell is an outlet only while this is positive.
         std::vector<int32_t> OutletCells;
@@ -372,6 +392,8 @@ namespace planet::erosion
         // strength at every depth.
         std::vector<float> WornKm;
         std::vector<float> BottomGrade;
+        // log10 of the joints per metre in the basement; empty = no cracks
+        std::vector<float> CracksLog10;
         // The parts of the cover from the top: basin fill, then lava (m). Both empty = the layers of the terrane are all of the cover.
         std::vector<float> CoverFillM;
         std::vector<float> CoverLavaM;
@@ -391,6 +413,7 @@ namespace planet::erosion
         double OriginXM;
         double OriginYM;
         double StartReliefM;
+        bool WorldNoise;
     };
 
     struct CascadeSdfConfig
@@ -485,6 +508,7 @@ namespace planet::erosion
         constexpr loom::ResourceKey<loom::Buffer> OroNormTile{ "Erosion.OroNormTile" };
         constexpr loom::ResourceKey<loom::Buffer> OceanBase{ "Erosion.OceanBase" };
         constexpr loom::ResourceKey<loom::Buffer> EdgeInflow{ "Erosion.EdgeInflow" };
+        constexpr loom::ResourceKey<loom::Buffer> IceInflow{ "Erosion.IceInflow" };
         constexpr loom::ResourceKey<loom::Buffer> CoarseRefH{ "Erosion.CoarseRefH" };
 
         constexpr loom::ResourceKey<loom::Buffer> BedrockH{ "Erosion.BedrockH" };
@@ -497,6 +521,7 @@ namespace planet::erosion
         constexpr loom::ResourceKey<loom::Buffer> RockRise{ "Erosion.RockRise" };
         constexpr loom::ResourceKey<loom::Buffer> CoverThickness{ "Erosion.CoverThickness" };
         constexpr loom::ResourceKey<loom::Buffer> RockDepth{ "Erosion.RockDepth" };
+        constexpr loom::ResourceKey<loom::Buffer> RockCracks{ "Erosion.RockCracks" };
         constexpr loom::ResourceKey<loom::Buffer> LavaFlux{ "Erosion.LavaFlux" };
         constexpr loom::ResourceKey<loom::Buffer> Lava{ "Erosion.Lava" };
         constexpr loom::ResourceKey<loom::Buffer> SedProvenance{ "Erosion.SedProvenance" };

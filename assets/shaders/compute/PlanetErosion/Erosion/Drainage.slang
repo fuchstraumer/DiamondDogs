@@ -478,7 +478,7 @@ internal float AreaLocalSource(uint idx, uint mode)
 {
     if (mode == k_GatherIce)
     {
-        return Uniforms.CellAreaM2 * IceMassBalanceMYr(idx, TotalHIn[idx]);
+        return (Uniforms.CellAreaM2 * IceMassBalanceMYr(idx, TotalHIn[idx])) + IceInflowIn[idx];
     }
 
     if (mode == k_GatherSediment)

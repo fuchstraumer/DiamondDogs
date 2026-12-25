@@ -17,7 +17,7 @@ internal float PerturbHashFloat(int x, int y, uint seed)
 
 [shader("compute")]
 [numthreads(16, 8, 1)]
-void ErosionPerturbNoiseHCS(uint3 tid : SV_DispatchThreadID, uniform int radius, uniform uint seed, uniform float invTwoSigma2)
+void ErosionPerturbNoiseHCS(uint3 tid : SV_DispatchThreadID, uniform int radius, uniform uint seed, uniform float invTwoSigma2, uniform int firstX, uniform int firstY)
 {
     if (tid.x >= Uniforms.Width || tid.y >= Uniforms.Height)
     {
@@ -35,7 +35,7 @@ void ErosionPerturbNoiseHCS(uint3 tid : SV_DispatchThreadID, uniform int radius,
     {
         const float weight = exp(-float(k * k) * invTwoSigma2);
         const int sx = clamp(x + k, 0, w - 1);
-        acc += weight * PerturbHashFloat(sx, y, seed);
+        acc += weight * PerturbHashFloat(sx + firstX, y + firstY, seed);
         kSum += weight;
     }
 
@@ -122,7 +122,7 @@ void ErosionPerturbSumSquaresCS(uint3 tid : SV_DispatchThreadID, uint3 gtid : SV
 
 [shader("compute")]
 [numthreads(256, 1, 1)]
-void ErosionPerturbFinalizeSumCS(uint3 gtid : SV_GroupThreadID, uniform uint partialCount, uniform uint cellCount)
+void ErosionPerturbFinalizeSumCS(uint3 gtid : SV_GroupThreadID, uniform uint partialCount, uniform uint cellCount, uniform float knownInvStd)
 {
     float acc = 0.0f;
 
@@ -136,7 +136,8 @@ void ErosionPerturbFinalizeSumCS(uint3 gtid : SV_GroupThreadID, uniform uint par
     if (gtid.x == 0u)
     {
         const float meanSq = max(total / max(float(cellCount), 1.0f), 1.0e-24f);
-        PerturbStatsRW[0] = 1.0f / sqrt(meanSq);
+        // tiles beside each other need one scale, not the one of their own cells
+        PerturbStatsRW[0] = (knownInvStd > 0.0f) ? knownInvStd : (1.0f / sqrt(meanSq));
         PerturbMaxBitsRW[0] = 0u;
     }
 }
@@ -202,7 +203,8 @@ void ErosionPerturbApplyCS(uint3 tid : SV_DispatchThreadID,
                            uniform uint applySlopeScale,
                            uniform float2 originM,
                            uniform float dxM,
-                           uniform float startReliefM)
+                           uniform float startReliefM,
+                           uniform float knownPeak)
 {
     if (tid.x >= Uniforms.Width || tid.y >= Uniforms.Height)
     {
@@ -229,7 +231,7 @@ void ErosionPerturbApplyCS(uint3 tid : SV_DispatchThreadID,
             relief = clamp(0.3f + (5.0f * sqrt((sx * sx) + (sy * sy))), 0.3f, 2.5f);
         }
 
-        const float maxAbs = max(asfloat(PerturbMaxBitsIn[0]), 1.0e-12f);
+        const float maxAbs = (knownPeak > 0.0f) ? knownPeak : max(asfloat(PerturbMaxBitsIn[0]), 1.0e-12f);
         float delta = (PerturbAccumIn[idx] / maxAbs) * perturbM * relief;
 
         if (startReliefM > 0.0f)

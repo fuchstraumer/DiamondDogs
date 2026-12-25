@@ -69,12 +69,13 @@ namespace
             .BlockCells = 16,
             .FrameYr = frameYr,
             .FrameH = frames,
+            .EndGroundH = frames.back(),
             .OceanBase = oceanBase,
             .MaxRateMYr = k_MaxRateMYr,
         };
         AnchorController anchor{};
         anchor.Init(target, 1.0);
-        anchor.Update(target, ground, sediment, 0.0, k_WindowYr, 0.0f);
+        anchor.Update(target, ground, sediment, sediment, 0.0, k_WindowYr, 0.0f);
         return anchor.CellU;
     }
 
@@ -124,6 +125,42 @@ namespace
         const float rateHigher = CorrectionOf(1000.0f, k_RiseM, &higher)[k_EdgeCell];
         EXPECT_GT(rateHigh, 0.0f);
         EXPECT_NEAR(rateHigher / rateHigh, 1.0, 0.01);
+    }
+
+    // Silt on the parent's own rock: an anchor on the ground pushes the rock down to make room for it, an anchor on the rock leaves it.
+    TEST(ErosionAnchor, SiltDoesNotPushTheRockDown)
+    {
+        constexpr float k_SiltM = 100.0f;
+        const std::vector<float> rock(k_Count, 1000.0f);
+        const std::vector<float> silt(k_Count, k_SiltM);
+        const std::vector<float> none(k_Count, 0.0f);
+        const std::vector<float> oceanBase(k_Count, -1.0e30f);
+        const std::vector<double> frameYr{ 0.0, k_WindowYr };
+        const std::vector<std::vector<float>> frames{ rock, rock };
+        const AnchorTarget target
+        {
+            .Width = k_Size,
+            .Height = k_Size,
+            .BlockCells = 16,
+            .FrameYr = frameYr,
+            .FrameH = frames,
+            .EndGroundH = rock,
+            .OceanBase = oceanBase,
+            .MaxRateMYr = k_MaxRateMYr,
+        };
+
+        AnchorController onGround{};
+        onGround.Init(target, 1.0);
+        onGround.Update(target, rock, silt, silt, 0.0, k_WindowYr, 0.0f);
+        AnchorController onRock{};
+        onRock.Init(target, 1.0);
+        onRock.Update(target, rock, silt, none, 0.0, k_WindowYr, 0.0f);
+
+        for (size_t i = 0u; i < k_Count; ++i)
+        {
+            ASSERT_NEAR(onGround.CellU[i], -static_cast<double>(k_SiltM) / k_WindowYr, 1.0e-9);
+            ASSERT_EQ(onRock.CellU[i], 0.0f);
+        }
     }
 
     TEST(ErosionAnchor, FlatGroundGetsTheRateOfItsTarget)

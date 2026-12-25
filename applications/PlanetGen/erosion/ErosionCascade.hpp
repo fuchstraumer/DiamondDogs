@@ -44,6 +44,9 @@ namespace planet::erosion
         std::vector<std::vector<float>> WaterFrames;
         std::vector<std::vector<float>> SedFluxFrames;
         std::vector<std::vector<std::array<uint32_t, 2>>> RouteFrames;
+        // Ice flux (m3/yr) and its own weights at the same times; empty without glaciers or without IceInflow.
+        std::vector<std::vector<float>> IceFluxFrames;
+        std::vector<std::vector<std::array<uint32_t, 2>>> IceRouteFrames;
         // Effective rain at the same times; empty without orographic rain.
         std::vector<std::vector<float>> RainFrames;
         // Isostatic rise and removed rock since the first level started, at the same times; empty without rebound.

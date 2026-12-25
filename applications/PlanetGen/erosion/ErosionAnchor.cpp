@@ -62,12 +62,13 @@ namespace planet::erosion
     void AnchorController::Update(const AnchorTarget& target,
                                   std::span<const float> bed,
                                   std::span<const float> sed,
+                                  std::span<const float> counted_sed,
                                   double now_yr,
                                   double end_yr,
                                   float sea_level_m)
     {
         // Land of the coarse level's end: the same cells in every update.
-        const std::vector<float>& finalH = target.FrameH.back();
+        const std::span<const float> finalH = target.EndGroundH;
         const FrameBlend nowT = BlendAt(target.FrameYr, now_yr);
         const FrameBlend endT = BlendAt(target.FrameYr, end_yr);
         const auto targetAt = [&](const FrameBlend& at, size_t i) -> double
@@ -137,6 +138,7 @@ namespace planet::erosion
                         const DoubleMatrix finals = LoadFourBlocks(finalH.data() + i, BlockCells);
                         const DoubleMatrix rock = LoadFourBlocks(bed.data() + i, BlockCells);
                         const DoubleMatrix loose = LoadFourBlocks(sed.data() + i, BlockCells);
+                        const DoubleMatrix counted = LoadFourBlocks(counted_sed.data() + i, BlockCells);
                         const DoubleMatrix lava =
                             hasPlan ? LoadFourBlocks(target.PlannedM.data() + i, BlockCells)
                                     : DoubleMatrix{ zero, zero, zero, zero };
@@ -158,11 +160,12 @@ namespace planet::erosion
                                 finals.GetRow(j).CompareLessOrEqual(sea);
                             const VectorMaskD land = inside & ~sunk;
                             const DoubleVector h = RoundedToFloat(rock.GetRow(j) + loose.GetRow(j));
+                            const DoubleVector followed = RoundedToFloat(rock.GetRow(j) + counted.GetRow(j));
                             const DoubleVector atNow =
                                 now0.GetRow(j).MultiplyAdd(nowRest, now1.GetRow(j) * nowShare);
                             const DoubleVector atEnd =
                                 end0.GetRow(j).MultiplyAdd(endRest, end1.GetRow(j) * endShare);
-                            sumLanes += math::Select(land, zero, h);
+                            sumLanes += math::Select(land, zero, followed);
                             plannedLanes += math::Select(land, zero, lava.GetRow(j));
                             nowLanes += math::Select(land, zero, atNow);
                             endLanes += math::Select(land, zero, atEnd);
@@ -201,7 +204,7 @@ namespace planet::erosion
                         }
 
                         const double hCell = static_cast<double>(bed[i] + sed[i]);
-                        sum[b] += hCell;
+                        sum[b] += static_cast<double>(bed[i] + counted_sed[i]);
                         planned[b] += target.PlannedM.empty() ? 0.0 : static_cast<double>(target.PlannedM[i]);
                         targetNow[b] += targetAt(nowT, i);
                         targetEnd[b] += targetAt(endT, i);

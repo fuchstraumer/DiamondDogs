@@ -15,6 +15,7 @@
 #include <cmath>
 #include <cstdint>
 #include <format>
+#include <numbers>
 #include <optional>
 #include <span>
 #include <string>
@@ -26,6 +27,11 @@ namespace
 
     constexpr loom::RunPolicy k_Trigger = loom::RunPolicy::OnTrigger;
     constexpr loom::QueueAffinity k_Queue = loom::QueueAffinity::Graphics;
+    // The highest point of the start noise of a tile, in standard deviations. The program measures it when the noise is not that of the world.
+    constexpr float k_NoisePeakSigmas = 3.9f;
+
+    // 1 / the spread of white noise in [-1, 1] after the blur of ErosionPerturbNoise*CS.
+    [[nodiscard]] float BlurredNoiseInvStd(double sigma_px, int32_t radius_px) noexcept;
 
     // Tracks a persistent imported buffer (Home) paired with a frame-lifetime scratch buffer (Scratch).
     // Each pass reads the current buffer (using BindFrameStart before the first write of the frame)
@@ -853,6 +859,7 @@ namespace planet::erosion
         }
         graph.Import(loom::BufferImportDeclaration{ .Key = Keys::OceanBase, .ByteSize = cellF1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = Keys::EdgeInflow, .ByteSize = cellU2Bytes });
+        graph.Import(loom::BufferImportDeclaration{ .Key = Keys::IceInflow, .ByteSize = cellF1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = Keys::CoarseRefH, .ByteSize = cellF1Bytes });
 
         graph.Import(loom::BufferImportDeclaration{ .Key = Keys::BedrockH, .ByteSize = cellF1Bytes });
@@ -862,6 +869,7 @@ namespace planet::erosion
         graph.Import(loom::BufferImportDeclaration{ .Key = Keys::RockRise, .ByteSize = cellF1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = Keys::CoverThickness, .ByteSize = cellF1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = Keys::RockDepth, .ByteSize = 4 * cellF1Bytes });
+        graph.Import(loom::BufferImportDeclaration{ .Key = Keys::RockCracks, .ByteSize = cellF1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = Keys::LavaFlux, .ByteSize = cellF1Bytes * 2 });
         graph.Import(loom::BufferImportDeclaration{ .Key = Keys::Lava, .ByteSize = cellF4Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = Keys::SedProvenance, .ByteSize = cellU4Bytes });
@@ -870,6 +878,8 @@ namespace planet::erosion
         graph.Import(loom::BufferImportDeclaration{ .Key = Keys::DrainArea, .ByteSize = cellF1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = Keys::MfdWeights, .ByteSize = cellU2Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = Keys::IceFlux, .ByteSize = cellF1Bytes });
+        // the next level reads it back
+        graph.Import(loom::BufferImportDeclaration{ .Key = Keys::IceMfdWeights, .ByteSize = cellU2Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = Keys::SedFlux, .ByteSize = cellF1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = Keys::RockLayer, .ByteSize = cellU1Bytes });
         graph.Import(loom::BufferImportDeclaration{ .Key = Keys::StepState, .ByteSize = static_cast<int64_t>(2u * sizeof(uint32_t)) });
@@ -915,7 +925,6 @@ namespace planet::erosion
             declareFrame(Keys::IceB, cellF1Bytes);
             declareFrame(Keys::IceFluxB, cellF1Bytes);
             declareFrame(Keys::IceReceiver, cellU1Bytes);
-            declareFrame(Keys::IceMfdWeights, cellU2Bytes);
         }
 
         declareFrame(Keys::WaterB, cellF1Bytes);
@@ -1088,6 +1097,9 @@ namespace planet::erosion
             const uint32_t w = static_cast<uint32_t>(cfg.Width);
             const uint32_t h = static_cast<uint32_t>(cfg.Height);
             const uint32_t cells = static_cast<uint32_t>(cfg.CellCount);
+            const int32_t firstX = cfg.WorldNoise ? static_cast<int32_t>(std::lround(cfg.OriginXM / cfg.DxM)) : 0;
+            const int32_t firstY = cfg.WorldNoise ? static_cast<int32_t>(std::lround(cfg.OriginYM / cfg.DxM)) : 0;
+            double noiseVariance = 0.0;
 
             for (int32_t o = 0; o < cfg.PerturbOctaves; ++o)
             {
@@ -1096,8 +1108,9 @@ namespace planet::erosion
                 const float invTwoSigma2 = static_cast<float>(0.5 / (sigma * sigma));
                 const uint32_t seed = 7u + (977u * static_cast<uint32_t>(o));
                 const float weight = static_cast<float>(std::pow(2.0, 0.8 * static_cast<double>(o)));
+                noiseVariance += static_cast<double>(weight) * static_cast<double>(weight);
 
-                const ep::ErosionPerturbNoiseHCS::Params<planet_erosion_shaders::CookProfile::Spirv> hParams{ radius, seed, invTwoSigma2 };
+                const ep::ErosionPerturbNoiseHCS::Params<planet_erosion_shaders::CookProfile::Spirv> hParams{ radius, seed, invTwoSigma2, firstX, firstY };
                 seq.AddDispatch(loom::PassKey::FromName(graph, std::format("Erosion.Perturb.NoiseH.{}", o)), k_Trigger, k_Queue,
                     [&](loom::DispatchBuilder& pass)
                     {
@@ -1130,7 +1143,7 @@ namespace planet::erosion
                         pass.DispatchThreads(partialGroups * 256u, 1u, 1u);
                     });
 
-                const ep::ErosionPerturbFinalizeSumCS::Params<planet_erosion_shaders::CookProfile::Spirv> finParams{ partialGroups, cells };
+                const ep::ErosionPerturbFinalizeSumCS::Params<planet_erosion_shaders::CookProfile::Spirv> finParams{ partialGroups, cells, cfg.WorldNoise ? BlurredNoiseInvStd(sigma, radius) : 0.0f };
                 seq.AddDispatch(loom::PassKey::FromName(graph, std::format("Erosion.Perturb.FinalizeSum.{}", o)), k_Trigger, k_Queue,
                     [&](loom::DispatchBuilder& pass)
                     {
@@ -1167,6 +1180,7 @@ namespace planet::erosion
                 { static_cast<float>(cfg.OriginXM), static_cast<float>(cfg.OriginYM) },
                 static_cast<float>(cfg.DxM),
                 static_cast<float>(cfg.StartReliefM),
+                cfg.WorldNoise ? (k_NoisePeakSigmas * static_cast<float>(std::sqrt(noiseVariance))) : 0.0f,
             };
             seq.AddDispatch(loom::PassKey::FromName(graph, "Erosion.Perturb.Apply"), k_Trigger, k_Queue,
                 [&](loom::DispatchBuilder& pass)
@@ -1320,5 +1334,26 @@ namespace planet::erosion
         };
 
         graph.AddSequence(Keys::MainSequence, buildSequence);
+    }
+}
+
+namespace
+{
+    float BlurredNoiseInvStd(double sigma_px, int32_t radius_px) noexcept
+    {
+        double sum = 0.0;
+        double sumOfSquares = 0.0;
+
+        // SIMD exception (a): at most 73 weights, once for each octave of a tile
+        for (int32_t k = -radius_px; k <= radius_px; ++k)
+        {
+            const double weight = std::exp(-0.5 * static_cast<double>(k * k) / (sigma_px * sigma_px));
+            sum += weight;
+            sumOfSquares += weight * weight;
+        }
+
+        // the blur runs along both axes, and the white noise has a variance of 1/3
+        const double share = sumOfSquares / (sum * sum);
+        return static_cast<float>(std::numbers::sqrt3 / share);
     }
 }

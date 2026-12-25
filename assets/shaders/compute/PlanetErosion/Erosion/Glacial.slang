@@ -192,7 +192,9 @@ void ErosionGlacialCS(uint3 tid : SV_DispatchThreadID)
             targetIce = min(targetIce, Uniforms.IceStressCapM / bedDropSlope);
             // Ice fills closed basins of the filled surface. A trough the ice deepens keeps its ice surface high, so the
             // ice does not follow the bed down below the snowline and melt out into a lake.
-            targetIce = max(targetIce, min(WaterHIn[idx] - hBed, Uniforms.IceMaxM));
+            // The filled surface has the ice on it, so with it thick ice holds itself up and never gets thinner.
+            const float hollowSurface = (Uniforms.IceGroundHollows > 0.0) ? BareWaterIn[idx] : WaterHIn[idx];
+            targetIce = max(targetIce, min(hollowSurface - hBed, Uniforms.IceMaxM));
         }
 
         // Half way per pass: a full snap oscillates, because the slope depends on the ice of the last pass. Then half way

@@ -5,6 +5,56 @@ Design of the direction: `planetgen-quadtree-erosion.md`. State and commands: `p
 
 **Order since the evening of 2026-12-24 (hers):** the rest of the constants and stage 3 (Neon's markers: belt age done, basement rock next), stage 4, a first quadtree test. `modules/`, fewer programs and the content compiler wait for Neon: `planetgen-next-plan.md`.
 
+**This file is the one list again (2026-12-25, her question: "didn't we have another working plan we didn't complete too? Why did we split plans").** The split: on the evening of 24 December she put descriptor leftovers, rivers and constants, `modules/` and the content compiler
+in front, and I wrote them into a new file, `planetgen-next-plan.md`. The same evening `modules/` and the compiler were put off, so the work came back to stage 3 of this file, but the notes stayed in the other. From now on: open work is listed HERE. The next plan keeps the details, tests and pictures of the days it covers, and gets no work of its own.
+
+## Open threads, all plans together (2026-12-25)
+
+**A. Before the next planet**
+| Thread | From | State |
+|---|---|---|
+| Three defaults: `--cracks` 0.5, `--ice-ground-hollows` 1, `--fine-diffusivity` 0.01 | next plan | wait for her yes. She likes the slow creep and the cracks |
+| Merge Neon's climate, then rain, snow and melt into the erosion (C1, C2; units and K are a fork) | roadmap | trial merge clean; `CMakeLists.txt` of PlanetGen overlaps the unstaged work |
+| **One history for the cascade** (one clock down to about 312 m, fixed rivers, lakes and ice under it) | next plan | she agrees "entirely"; replaces seams, anchor, 4 colour order. Design next |
+| Wear of high ground; volcano strength per step (#114); shelf rock at the true wear; a strain marker | next plan | the list for the ONE new planet, with `--arc-v2` and rifts v2 |
+
+**B. Stage 3, not finished**
+| Thread | State |
+|---|---|
+| Real amplification (section "Amplification as a real pass" below) | new, her idea of 2026-12-25 |
+| Markers that nothing reads: `peak_extension`, `orogeny_count`, `volc_intensity`, `paleo_lat`, `resurface_age` | feed the point above |
+| Coast breakup between 25 and 5 km; noise on K and U per level; folds split by level | open since 2026-12-22 |
+| Uplift that follows the moving crust | open, Neon |
+| Rift volcano dial; rock by warm and cold crust; soil rate by climate and rock; limestone ledges; plants | ideas with her yes or interest, not designed |
+
+**C. Stages 4 to 8** as in the table below. Before the root: lake heights as whole numbers.
+
+**D. Faults and small work**
+| Thread | State |
+|---|---|
+| Canyon that fades from level to level | cause not known; look again after "one history" |
+| Half of the extra lakes at `coast` and `base` that stay with `--anchor-rock` | cause not known; may go with "one history" |
+| Spikes on the ice; crest ice as thick as trough ice | open |
+| `EpsFlood` past its array at -infinity | seen in the code, never in a run |
+| Lakes on the CPU: over half of a step at 1280 x 1280 (127 of 240 ms) | with the whole-number heights |
+| `run_proof.ps1 planet` needs a new baseline; `FollowFolds4` waits for a new reference set | with the next planet |
+| Four copies of Priority-Flood; ridge maze along the grid; relief depends on the time step; peaks too high on the 5 km parent | old, open |
+| Rain on slopes, waves and cone shapes still have numbers of Earth; Verse files in the old form; wind and temperature of a patch typed by hand | descriptor leftovers |
+| Mantle drive and rifts as their own file (brushes over time) | she likes it, no design |
+
+**E. After that:** PlanetGen into `modules/`, fewer programs between stages, the content compiler, the engine viewer.
+
+## Amplification as a real pass (her idea, 2026-12-25: "rebuild amplification as a more "real" pass, using more marker history and refining what we know is missing and needed by our later passes")
+
+**What is missing.** Today's pass (`Amplify.slang`) runs once on the 1.25 km level and changes only the uplift: growing folds and swells on plains. The 5 km parent gets nothing, and the start relief has only waves of 20 km and shorter. So between about 20 and 200 km the ground is as smooth as the planet's cells, water runs straight down to the coast, and many even rivers form side by side. Large basins need old, wide hollows.
+
+**Proposal (not decided), all on the coarsest erosion level, all through uplift, rock and start time, never drawn into the height:**
+1. **Old structure steers rivers.** Failed rifts and stretched margins (`peak_extension`, read by nothing today) become long troughs with soft fill: on Earth many great rivers follow such troughs. Dead belts (`last_orogeny_my`, `orogeny_count`, `worn_km`) become low, broad highs of hard roots. Thick crust and swells tilt whole regions.
+2. **A longer past.** The coarse level starts 50 to 100 My back and runs through the planet's frames, so that rivers are older than the ranges they cut, and basins have time to capture each other. This is the strong one. Hard part: the crust moves under the grid. It needs "one history" and the root first.
+3. **Noise only for what is left:** on rock strength and uplift, in the waves that a level is the first to see.
+
+**Test before any build:** point 1 as extra uplift and rock strength on the 5 km parent of `old` and `coast`. Measure: share of the land in the ten largest basins (today 58 and 61 %), spacing of river mouths, and how parallel the valleys are.
+
 ## The order in one view
 
 **Order since 2026-12-24: 3, then 5 (the root at about 6 km cells, where the sea only counts the sediment that arrives), then 4 (sea floor), then 6.** Reason: stage 4, "Her idea".

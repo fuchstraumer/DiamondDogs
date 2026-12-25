@@ -226,6 +226,9 @@ relief and its own K drifts away from the coarse mean (+343 / +304 m on L1 / L2 
   mean of 1. A uniform correction moved valley floors too, and dammed valleys into lakes up to 650 m deep on L1. The
   block low, span and scale are interpolated between block centres like the rate: taken per block, the weight
   jumped at block edges and printed the blocks into the terrain as flat rectangles and square lakes.
+- **The anchor follows the rock (`--anchor-rock`, 2026-12-25, off by default: a first test).** The mean above counts bed + silt. Where a basin of the fine level fills with silt, the ground passes the target,
+  so the anchor pushes the rock down, and the deeper hole takes more silt. That made most of the lakes that a parent does not have (`coast`: 2,153 cells, 128 without an anchor). 1 = the mean and the target count only rock, as for held lakes; 0 = the ground.
+  Which cells are land, and which ground is high in a block, still come from the ground. Needs `--lakes=1`: the parent's rock through time comes with its lakes. Unit test `SiltDoesNotPushTheRockDown`.
 - **On plains the correction is even.** Under 300 m of relief in a block the weight fades to 1 for all cells (`AnchorWeight`). The highest cells of a plain are
   bumps of a few metres: with the whole correction they grew into lumps with square pits between them (156 m cells, site N).
 
@@ -364,6 +367,11 @@ the glacial till. The glacial cut already used `dt`.
   - `--glacial-first-level` (default 1): late glaciation. Glaciers over the whole cascade cut the peaks down to the
     snowline (the glacial buzzsaw) and then mostly melt away. Level 0 builds the river valleys; the glaciers carve
     into them.
+  - **Ice that holds itself up (`--ice-ground-hollows`, 2026-12-25, off by default until the author has seen it).** The rule for closed basins reads the filled surface, and that has the ice on it. So the ice is never thinner than
+    it was: at 98 % of the icy cells the rule and not the flux set the thickness. Usual runs give glaciers little time, and there it stays small. In a tree of six levels the first one has 6.9 My, and half of `coast` lay under 1.9 km of ice with sheer walls, at 16 C.
+    1 = the rule reads the flood of the ground without its ice (`BareWater`). Same tile: median 61 m in place of 1992 m, 942 m at most, in the deep troughs. Test T42.
+  - **Ice across the border (`--ice-inflow`, 2026-12-25, off by default: a first test).** A level got water and sediment from its parent at the border and no ice, so each glacier ended there. The parent keeps its ice flux and the ice's own
+    weights at each window (`IceFluxFrames`, `IceRouteFrames`). `BuildEdgeInflow` sums what crosses the border, and the cells one in from it start with that flux (`IceInflow`). 1 = all of it. The first level with glaciers has a parent without ice, so none enters there.
   - Open: crest ice is still about 80 % of trough ice. Glacial cycles (an ELA swing over 100 kyr) are future work.
   - Model and sources: Hergarten 2021 (esurf 9, 937), Liebl et al. 2023 (GMD 16, 1315), Cordonnier et al. 2023.
 - **Lateral.** Major rivers only (50 km2 of drainage area). The playa rule is removed: it added up to 0.35 m of
@@ -479,13 +487,28 @@ Rock from deeper crust is harder. Where enough rock is gone, slate, then gneiss,
   At 0.5 with a contrast of 1.8, gneiss wears at 75 % of the rock that it was made from. The table without any contrast says 73 %. A patch without `bottom_grade.npy` does not change at all.
 - Test T37. `rock_family.npy` does not name the grades yet.
 
+## Cracks (`--cracks`, 2026-12-25)
+
+Basement that no mountain building has cracked wears more slowly and stands steeper. The patch says how cracked it is (`log_joints_per_m.npy`; patch README, "Cracks").
+
+- **The reference is the rock of a young belt, 10 joints per metre and more.** There nothing changes, because `--base-k` and the cliff angles were set for such rock. So cracks only make rock harder, never softer.
+  The first version took 3 joints per metre as normal: belts wore 2.9 times faster, `base` fell from 8.6 to 5.1 km, and `coast` lost a third of its land.
+- **Wear:** K goes with the square root of the joints. Neely et al. 2019 have 5 times the joints with 2 to 5 times the wear, from one pair of places, so an exponent of 0.43 to 1. Massive rock (0.1 per metre) is far outside that range.
+- **Cliffs:** 11.4 degrees more for each tenth of the joints, at most 8 degrees. That is Neely's range (49 and 57 degrees), and nothing beyond it.
+- It acts on the basement only. The cover has its own table, and its layers hold their bedding already.
+- **Not counted twice:** young faults, seams and `K_mult` make belts softer, and this makes the rest harder. Deep rock is harder through `--basement-grade`, and the depth rule of the cracks touches 1 % of the land.
+- 0 = off (the default), 1 = our law. Mountains keep their height, and quiet shields become smooth tableland with a few deep canyons. Test T40.
+
 ## Only soil creeps (`--soil-rate`, `--cliff-angles`, 2026-12-24)
 
 Creep is the slow slide of soil. `ErosionDiffuseCS` also moved bare rock, so it rounded every wall: at 156 m cells in `base` 1 % of the granite stood over 45 degrees.
 
 - **`--soil-rate`** (mm/yr, 0 = off): bare rock turns into soil no faster than this, times the creep multiplier of the rock, and more slowly under soil (e-fold 0.5 m). Creep moves only soil.
   So hills that wear slowly keep their soft shape, and ground that rivers or ice cut faster goes bare and steep, until talus takes it.
-- Each face of a cell may take a quarter of its soil per substep. That keeps the mass exact with no extra pass. A straight ridge has two open faces, so its crest wears at half of the rate.
+- The soil flows as one arrow down the slope, at most a quarter of what the cell has per substep, and each face takes the part of the arrow that points through it. That keeps the mass exact with no extra pass.
+  A straight ridge has two open faces, so its crest wears at half of the rate.
+- **Fixed 2026-12-25:** the limit was one for each face, without the direction. A round cone lost 6.7 m along the rows of the grid and nothing on the diagonals. At 300 m cells it hardly shows, but at 80 m and finer
+  steep faces stood along the grid. Test T41.
 - **`--cliff-angles`** (0 = off): how steep hard rock may stand. 1 = the table in our research note: granite and sandstone 50 degrees, limestone and welded ash 55, basalt 58. Shale and metamorphic rock keep their angle.
 - At `base` 0.1 to 0.3 mm/yr all give the same craggy ground, because the range wears faster than that. 1 (the default, the author's choice) keeps steep peaks with softer hills, and 3 is close to no limit.
 - Without the limit the shader runs the old formula in a path of its own, so old runs keep their bits. Test T38.
@@ -587,6 +610,8 @@ These were constants in the code. They are options now, and the shaders read the
 | `--lake-mud` | 1 | Our choice. How fast mud levels out under lakes. See "Mud under lakes". |
 | `--rock-contrast`, `--fault-softness` | 1.8, 1 | The author's choice, and our tables. See "Rock layers move with the rock". |
 | `--basement-grade` | 0.5 | The author's choice. How much deep basement hardens; 1 = our table, 0 = off. See "Basement rock by depth". |
+| `--ice-ground-hollows` | 0 | 1 is our pick, off until the author has seen it. See "Glacial", "Ice that holds itself up". |
+| `--cracks` | 0 | Off until the author has seen it; 0.5 is our pick. How much harder uncracked basement is; 1 = our law. See "Cracks". |
 | `--soil-rate`, `--cliff-angles` | 1, 1 | The author's choice, and our research table. See "Only soil creeps". |
 | `--fold-growth` | 0.6 | The author's choice. The share of the squeeze that goes into growing folds; 1 = all of it, 0 = off. See "Growing folds and plains swells". |
 | `--level-bend`, `--start-relief-m` | 1, 20 | Our choice. How much a new level bends its ground sideways, and the height of the relief that a patch starts with. See "Rivers leave the grid". |
@@ -716,6 +741,17 @@ to the grid (with D8 a dip of 34 degrees gives rivers at 45). A new level had no
 - 0 switches each of them off. The lakes and rivers of a run take other places with them, as with any change of the start. Bent flanks have more
   gullies: the test cone of T33 loses 14 % more lava on the fine level.
 - Tests: T35. Measure with `grid_dir.py` (share of the river length in runs of 8 or more equal steps).
+
+## A tree of tiles (`--tile-tree=<json>`, 2026-12-25)
+
+`RunCascade` follows one chain of levels. With `--tile-tree` the program runs the parent and the patch once, and then every tile of a tree, each from the state of its parent in memory (`ErosionTileTree.*`, `RunTiles`).
+
+- **The file:** `{"tiles": [{"id": "t0", "parent": "", "x": 0.4, "y": 0.4}, {"id": "t03", "parent": "t0", "x": 0.6875, "y": 0.6875}]}`. A parent comes before its children, and x and y are the centre in the parent. The id is the output folder.
+- **Shape:** 512 cells (`"cells"`, up to 2048), twice as fine as the parent. The tile answers for the 384 in the middle, and centres at 0.3125 and 0.6875 give four children that cover exactly that.
+- **Time:** the rule of the cascade, with the depth of the tree as the count of levels. The deepest chain must fit into the run: depth x `--fine-response-times` / K years. Six levels fit into 7.5 My with 8 in place of 9.
+- **One start noise for the whole world** (`RunOptions::WorldNoise`). A single level counts the cells of its noise from its own corner and scales it by its own peak. Tiles beside each other need the same bumps, so they count from the origin of the plane and
+  use a computed scale. Without a tree nothing changes.
+- **Neighbours do not talk to each other.** They share a parent, a border that follows it, and block means. They agree on the wide shape and not on each gully. `scripts/tile_viewer/seams.py` measures how well.
 
 ## The border of a fine level
 

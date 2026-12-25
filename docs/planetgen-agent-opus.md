@@ -7,7 +7,7 @@ one of 2026-12-22 noon: `build/planetgen_captures/premerge_backup/`). Shared thr
 
 1. `CLAUDE.md`, `.github/copilot-instructions.md`, `docs/working-relationship.md`.
 2. This file, then `docs/planetgen-roadmap.md` (all stages in order) and `docs/planetgen-quadtree-erosion.md` (where we are going). `applications/PlanetGen/erosion/README.md`: "A level is its own inputs plus a parent", "The border of a fine level", "Isostatic rebound", "Lakes S2", "Lake outlets".
-3. `docs/planetgen-next-plan.md` (the current work), `applications/PlanetGen/descriptor/README.md`. The mailbox after #120. `git status --short`, `git log --oneline -6` (she commits between turns).
+3. `docs/planetgen-roadmap.md` ("Open threads" = the one list of open work), `docs/planetgen-next-plan.md` (details of 24 and 25 December), `applications/PlanetGen/descriptor/README.md`. The mailbox after #122. `git status --short`, `git log --oneline -6` (she commits between turns).
 4. When the work needs them: `docs/planetgen-audit-locations.md`, `docs/simd-notes-from-planetgen.md`, `docs/planetgen-sediment-plan.md`.
 
 ## 2. Role and rules
@@ -27,11 +27,23 @@ one of 2026-12-22 noon: `build/planetgen_captures/premerge_backup/`). Shared thr
   final message. Stop and ask at modelling forks, with a pick.
 - **Teaching:** solver and numerical theory are her gap; teach from first principles with concrete numbers.
 
-## 3. State on 2026-12-25, 00:00 (start here)
+## 3. State on 2026-12-25, morning (start here)
 
-**NEXT: cracks of the rock, alone, overnight, with her go.** Plan: `docs/planetgen-next-plan.md`, "Overnight: cracks". Then the coarse root of the whole planet, then the sediment on the sea floor (her order).
-**Waits for Neon** (her words, 2026-12-24): PlanetGen into `modules/`, fewer programs between stages, the content compiler. No work on the viewer until whole-planet erosion and drainage patches build. Neon's last message is #120 (climate phases 1 to 4 done, needs nothing from us).
-**Git:** HEAD was `737a4967`. The author had staged the cover work and got the commit commands. A few files have changes on top of what she staged. Look at `git log` first. `docs/` is ignored by git; new files there need `git add -f`.
+**NEXT (her words): "we'll get right into the requisite fixes, default adjustments, and planning".** The list with my picks: `docs/planetgen-next-plan.md`, "Start here (2026-12-25, morning)". She looks at the viewer first ("I'm gonna take a look first"), so ask what she saw. **No default is changed yet.**
+Her verdict on the night: "At least now we have a clear map of where our gridding scheme fails, and that itself is worthy information."
+**Later that morning (08:30):** she looked, and found two faults (lakes that differ between levels, glaciers to the sea and cut at tile borders). Causes, her ideas and tests: next plan, "What she saw in the viewer" and "Her ideas and notes". Built: `--anchor-rock` (off by default), and in the web viewer holes for all finer levels and only large rivers on far levels. Not built: ice over tile borders.
+**Neon is done with the climate** (#121, `dev/gpu-solver`): the author wants to merge it on 25 December.
+**One new planet comes, not several** (her words, 00:23). Collect everything that changes the planet first. Do not start it without her word.
+**Waits:** PlanetGen into `modules/`, fewer programs between stages, the content compiler. No work on the viewer until whole-planet erosion and drainage patches build. (The web viewer in `scripts/tile_viewer` is a test tool that she asked for.)
+**Git:** nothing of this night is staged. HEAD is `baa63fee`.
+
+**Built in the night of 25 December** (READMEs of patch, erosion and `scripts/tile_viewer`):
+- **Cracks** (`RockCracks.*`, `log_joints_per_m.npy`, `--cracks`, T40), off by default. Pick 0.5.
+- **Bug fixed, acts by default:** the soil limit of `--soil-rate` knew only the directions of the grid (T41). It shows at 156 m cells and finer.
+- **Old fault in the glaciers, fix off by default:** `--ice-ground-hollows` (T42). Without it ice never gets thinner. Pick 1.
+- **A tree of tiles** (`--tile-tree`, `ErosionTileTree.*`), down to 19.5 m cells. Tiles that ran apart do not fit at their seams. Tools: `tools/tile_run.py` (`--whole` = one large piece per level), `tile_tree.py`, `tile_bias.py`, `ice_look.py`; runs in `runs/tiles`, old ones in `runs/tiles_old`.
+- Checks on the last program: suite 42/42, unit tests 25 and 40, patch proof 6/6, erosion proof `-Full` the same (it runs with `--soil-rate=0`, so it does not see the creep fix).
+- **Viewer:** `py -3.13 applications/PlanetGen/scripts/tile_viewer/server.py build/planetgen_captures/runs/tiles`, then `http://127.0.0.1:8765`.
 
 **Built on 2026-12-24, 23:00 to 23:55: the cover of each cell knows its thickness and its rock** (READMEs of patch and erosion):
 - Patch tool `--cover=net`, the default (her yes: "It looks awesome, dude"). Shelf rock per cell from the markers + basin fill + flood basalt. `terrane` = the old rule, and the only one for runs without `worn_km`.
@@ -151,4 +163,9 @@ ridge distance. Leftovers are on the board.
 - A remake of an old run takes its command line from `summary.json` of that run, never from a newer script: today's script had lost `--cycle-style=cells`, and a short test with the flag missing on both sides passed (2026-12-24). `tools/remake_kept.py`.
 - Her maps have one style: `tools/usual_sheet.py`. My own colours made her think that the terrain was broken (2026-12-24).
 - A baseline made after a change cannot show that change. Say what a proof compares against (2026-12-24).
+- A long run and a fine cell are a test of their own. One night of tiles found three faults (soil limit, ice, creep speed) that no wide map had shown (2026-12-25).
+- Test a rule on a shape without a direction, such as a cone. The soil limit passed its ridge test and wore a cone into a cross (2026-12-25).
+- When a law makes everything softer or harder, ask which rock its constant was set on. Cracks melted the mountains because K was already the K of crushed rock (2026-12-25).
+- When a check fails at one place only, one of the two sides is wrong: here my Python sampler, for longitudes over 180 degrees (2026-12-25).
+- Look at the place before a run of an hour. The first canyon run looked at the plain beside the canyon (2026-12-25).
 - Wrong turns, do not retry: MFD exponent; block size or in-block weight for the lakes; ice as the cause of T16's plateau.

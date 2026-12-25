@@ -425,14 +425,17 @@ internal float RoeringFactor(float normal_dh, float tangent_dh, float sc)
 static const float k_SoilDepthM = 0.5;
 
 // The rise that one face gives this cell, when creep moves only soil. The higher cell has its sediment and the rock that turns into
-// soil in this substep, and each of its four faces may take a quarter of that.
-internal float SoilFluxM(float wanted_m, uint idx, uint idx_nbr)
+// soil in this substep. The soil flows as one arrow down the slope, and the arrow is at most a quarter of what the cell has: a face takes
+// the part of the arrow that points through it. A limit for each face alone does not know the direction, and it wore cones into crosses.
+// step_m and along_m: the height differences across the face and along it.
+internal float SoilFluxM(float wanted_m, float step_m, float along_m, uint idx, uint idx_nbr)
 {
     const uint donor = (wanted_m > 0.0) ? idx_nbr : idx;
     const float sediment = SedimentSrcIn[donor];
     const float rockRate = RockPropsIn[donor].y / max(Uniforms.BaseDiffusivity, 1.0e-9);
     const float fresh = Uniforms.SoilRateMYr * Uniforms.DiffuseDtYr * rockRate * exp(-sediment / k_SoilDepthM);
-    const float most = 0.25 * (sediment + fresh);
+    const float throughFace = abs(step_m) / max(sqrt((step_m * step_m) + (along_m * along_m)), 1.0e-6);
+    const float most = 0.25 * (sediment + fresh) * throughFace;
     return clamp(wanted_m, -most, most);
 }
 
@@ -547,8 +550,12 @@ void ErosionDiffuseCS(uint3 tid : SV_DispatchThreadID, uniform uint substep)
         // Two whole paths: one shared formula rounds differently on the GPU, and old runs must keep their bits.
         if (Uniforms.SoilRateMYr > 0.0)
         {
-            const float dh = SoilFluxM(cL * (hL - hC), idx, idxL) + SoilFluxM(cR * (hR - hC), idx, idxR)
-                + SoilFluxM(cD * (hD - hC), idx, idxD) + SoilFluxM(cU * (hU - hC), idx, idxU);
+            const float alongL = 0.25 * ((hUTl - hDTl) + (hULr - hDLr));
+            const float alongR = 0.25 * ((hUTr - hDTr) + (hURr - hDRr));
+            const float alongD = 0.25 * ((hRTd - hLTd) + (hDR - hDL));
+            const float alongU = 0.25 * ((hRTu - hLTu) + (hUR - hUL));
+            const float dh = SoilFluxM(cL * (hL - hC), hL - hC, alongL, idx, idxL) + SoilFluxM(cR * (hR - hC), hR - hC, alongR, idx, idxR)
+                + SoilFluxM(cD * (hD - hC), hD - hC, alongD, idx, idxD) + SoilFluxM(cU * (hU - hC), hU - hC, alongU, idx, idxU);
             ApplyCreep(dh, idx, substep, hC, bed, sed, wear);
         }
         else

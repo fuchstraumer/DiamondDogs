@@ -255,6 +255,11 @@ namespace planet::erosion
             return false;
         }
 
+        if (std::filesystem::exists(patch_dir / "log_joints_per_m.npy") && !loadOptionalField("log_joints_per_m.npy", 0.0f, out_patch.CracksLog10))
+        {
+            return false;
+        }
+
         const bool hasParts = std::filesystem::exists(patch_dir / "cover_fill_m.npy") && std::filesystem::exists(patch_dir / "cover_lava_m.npy");
 
         if (hasParts && (!loadOptionalField("cover_fill_m.npy", 0.0f, out_patch.CoverFillM) ||
@@ -430,6 +435,9 @@ namespace planet::erosion
             "  \"lake_mud\": {},\n"
             "  \"rock_contrast\": {},\n"
             "  \"basement_grade\": {},\n"
+            "  \"cracks\": {},\n"
+            "  \"ice_ground_hollows\": {},\n"
+            "  \"ice_inflow\": {},\n"
             "  \"soil_rate_mm_yr\": {},\n"
             "  \"cliff_angles\": {},\n"
             "  \"volcano_strength\": {},\n"
@@ -442,6 +450,7 @@ namespace planet::erosion
             "  \"ice\": {{ \"balance_gradient\": {}, \"max_gain_m_yr\": {}, \"max_melt_m_yr\": {}, \"sliding\": {}, \"climb_fade\": {}, \"climb_max\": {} }},\n"
             "  \"frost\": {{ \"k\": {}, \"creep\": {}, \"talus\": {} }},\n"
             "  \"anchor_max_mm_yr\": {},\n"
+            "  \"anchor_rock\": {},\n"
             "  \"channel_head_km2\": {:.4f},\n"
             "  \"channel_head_c_m2\": {:.1f},\n"
             "  \"sea_level_temp_c\": {:.4f},\n"
@@ -506,6 +515,9 @@ namespace planet::erosion
             options.LakeMud,
             options.RockContrast,
             options.BasementGrade,
+            options.Cracks,
+            options.IceGroundHollows,
+            options.IceInflow,
             options.SoilRateMmYr,
             options.CliffAngles,
             options.VolcanoStrength,
@@ -525,6 +537,7 @@ namespace planet::erosion
             options.FrostDiffBoost,
             options.FrostTalusCut,
             options.AnchorMaxMmYr,
+            options.AnchorRock,
             options.ChannelHeadKm2,
             options.ChannelHeadCM2,
             options.HasTempOverride ? options.SeaLevelTempC : patch.SeaLevelTempC,

@@ -10,6 +10,7 @@ set(PLANET_EROSION_TEST_SOURCES
     test_erosion_planet.cpp
     test_erosion_rebound.cpp
     test_erosion_rocks.cpp
+    test_erosion_tile_tree.cpp
     test_erosion_volcanoes.cpp
 )
 

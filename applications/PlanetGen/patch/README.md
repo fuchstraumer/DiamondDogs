@@ -78,6 +78,20 @@ One mean per terrane hides most of the variation: on the test planet 70 % of the
 - **With `net` the cover knows its rock.** The tool also writes `cover_fill_m.npy` and `cover_lava_m.npy`, and the erosion takes the rock of each part (erosion README, "The cover knows its rock").
   At the test place `old` 89 % of the cover is flood basalt. As shale and sandstone, the rock of the terrane there, it turned the range into a smooth plateau.
 
+## Cracks (`RockCracks.*`, `log_joints_per_m.npy`)
+
+How cracked the basement at the surface is, as log10 of the joints per metre, summed over all sets. The erosion reads it with `--cracks` (erosion README, "Cracks").
+The idea is Molnar et al. 2007: rock is massive where it missed the strain of mountain building while it was cold.
+
+- **How.** `SurfaceRockStrain` carries each continental cell under the patch back along the crust velocity through all frames (8 steps per frame) and adds up the strain rate (`edot`). Three things do not count:
+  - strain slower than 1e-3 per My. Plates that do not break still flow a little in the model;
+  - strain before the last granite came in (magma of 2 km and more in all, in steps over 0.3 km), once 2 km of its roof are gone. This covers 12 % of the land;
+  - strain while the rock lay deeper than 20 km, half at 15 km, all counts above 10 km.
+- **From strain to joints: our own law.** 0.1 per metre at a strain of 0.02 and less, 25 at 2 and more, a power law between. No paper gives one. The two ends are massive granite and crushed rock.
+- **What it adds.** Folds and damage explain 67 % of it (gradient boosting, places not seen). The new part is quiet shields and late granite.
+- **The depth rule does almost nothing on our planet.** Only 1 % of the land loses more than half of its strain to it. The planet wears its high ranges by 0.13 mm per year at most, so rock from 15 km hardly comes up. With 10 times that wear it would be 34 %.
+- Only a run with `worn_km` has it, and only the cells near the patch are traced (1.2 s more for a parent of 3840 km, 0.1 s for a patch). Tests: `CracksCountTheColdStrainOfTheRockAtTheSurface`, `CracksTravelWithTheCrust`.
+
 ## Fields along the folds (`FoldFields.*`)
 
 Bands, faults and the folds of the cover follow the planet's fold direction at each place. The first version used one direction for a whole terrane. In a

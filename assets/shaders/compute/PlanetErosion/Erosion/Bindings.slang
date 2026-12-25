@@ -87,8 +87,10 @@ struct ErosionUniforms
     float BasementGrade;
     // the fastest that bare rock turns into soil (m/yr); 0 = creep moves rock like soil
     float SoilRateMYr;
-    float Pad1;
-    float Pad2;
+    // 0 = cracks change nothing
+    float Cracks;
+    // 1 = only hollows of the ground hold ice, 0 = hollows of the ice surface too
+    float IceGroundHollows;
     // the same four numbers for basin fill; 0 = the patch does not say what its cover is made of
     float4 FillRock;
 };
@@ -116,6 +118,10 @@ StructuredBuffer<float> CoverThicknessIn;
 // Then how deep the basin fill and the old lava under it reached at that time (m).
 [ls_resource_tags("SameAs:RockDepth")]
 StructuredBuffer<float4> RockDepthIn;
+
+// log10 of the joints per metre in the basement.
+[ls_resource_tags("SameAs:RockCracks")]
+StructuredBuffer<float> RockCracksIn;
 
 [ls_resource_tags("SameAs:UpliftRate")]
 StructuredBuffer<float> UpliftRateIn;
@@ -173,6 +179,10 @@ StructuredBuffer<float> OceanBaseIn;
 // of the coarse level's lake there, far below any ground without one (PinnedWater).
 [ls_resource_tags("SameAs:EdgeInflow")]
 StructuredBuffer<float2> EdgeInflowIn;
+
+// Ice (m3/yr) that enters across the patch border, in the cells one in from it.
+[ls_resource_tags("SameAs:IceInflow")]
+StructuredBuffer<float> IceInflowIn;
 
 [ls_resource_tags("SameAs:CoarseRefH")]
 StructuredBuffer<float> CoarseRefHIn;
