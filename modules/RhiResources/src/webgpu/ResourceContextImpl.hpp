@@ -37,6 +37,7 @@ public:
 
     [[nodiscard]] rhi::FutureTable& Futures() noexcept;
     [[nodiscard]] ResourceContextCounters Counters() const noexcept;
+    [[nodiscard]] bool DeviceAddressesEnabled() const noexcept;
     [[nodiscard]] MemoryBudgetSnapshot MemoryBudgets() const noexcept;
 
 private:
@@ -213,7 +214,6 @@ private:
     std::atomic<int64_t> uploadTicksAtBudget{ 0 };
     std::atomic<int64_t> uploadTicksAtTimeSlice{ 0 };
     bool validationEnabled{ false };
-    bool deviceAddressesEnabled{ false };
 };
 
 #endif // !RESOURCE_CONTEXT_IMPL_HPP

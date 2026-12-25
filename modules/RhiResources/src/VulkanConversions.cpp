@@ -39,6 +39,18 @@ bool BufferUsageIsSupported(BufferUsageBits usage, bool device_addresses_enabled
     return device_addresses_enabled || !HasAny(usage, BufferUsageBits::DeviceAddress);
 }
 
+BufferUsageBits WithStorageDeviceAddress(BufferUsageBits usage, bool device_addresses_enabled) noexcept
+{
+    const bool addressable = device_addresses_enabled && HasAny(usage, BufferUsageBits::AllShaderStorage);
+    return addressable ? usage | BufferUsageBits::DeviceAddress : usage;
+}
+
+uint64_t BufferMemoryAlignment(BufferUsageBits usage, uint64_t driver_alignment) noexcept
+{
+    const bool hasAddress = HasAny(usage, BufferUsageBits::DeviceAddress);
+    return hasAddress ? std::max(driver_alignment, k_DeviceAddressAlignment) : driver_alignment;
+}
+
 bool ImageUsageIsSupported(ImageUsageBits usage) noexcept
 {
     return !HasAny(usage, k_FeatureGatedImageUsages);

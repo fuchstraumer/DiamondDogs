@@ -115,6 +115,8 @@ namespace rhi
             return "InvalidTransferSet";
         case ResourceError::RangeHazard:
             return "RangeHazard";
+        case ResourceError::MisalignedDeviceAddress:
+            return "MisalignedDeviceAddress";
         }
 
         return "Unknown ResourceError";

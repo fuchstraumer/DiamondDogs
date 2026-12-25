@@ -62,6 +62,7 @@ public:
 
     /** @brief Returns the logical device. Valid from Construct on. */
     [[nodiscard]] VkDevice VulkanDevice() const noexcept;
+    [[nodiscard]] bool DeviceAddressesEnabled() const noexcept;
     /** @brief Returns the queue families that every resource is shared across. Fixed by Construct, so any thread can
      *  read it. */
     [[nodiscard]] std::span<const uint32_t> QueueFamilies() const noexcept;

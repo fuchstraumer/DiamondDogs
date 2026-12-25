@@ -11,6 +11,7 @@
 #include "RhiFlags.hpp"
 #include "RhiResourceFlags.hpp"
 #include "RhiTypes.hpp"
+#include "VulkanConversions.hpp"
 #include <array>
 #include <cstdint>
 #include <gtest/gtest.h>
@@ -91,6 +92,19 @@ namespace
     static_assert(sizeof(PatternPush) == 16u);
 
     [[nodiscard]] BufferCreateInfo AddressBuffer(size_t size);
+    // a storage buffer of k_BufferBytes whose usage does not name DeviceAddress
+    [[nodiscard]] BufferCreateInfo StorageBuffer();
+}
+
+// The base fixture's context has no device addresses.
+TEST_F(ResourceContextTest, AStorageBufferGetsNoAddressWhenTheContextHasNone)
+{
+    EXPECT_FALSE(context->DeviceAddressesEnabled());
+
+    const GraphicsResource buffer = CreateBufferAndWait(StorageBuffer(), {});
+    EXPECT_EQ(buffer.DeviceAddress, 0u);
+
+    DestroyAndWait(buffer);
 }
 
 // A context with device addresses on, and one compute pipeline that writes a known pattern through a 64-bit address
@@ -295,15 +309,119 @@ TEST_F(DeviceAddressTest, AddressIsNonzeroAndMatchesVulkan)
     DestroyAndWait(buffer);
 }
 
-TEST_F(DeviceAddressTest, ABufferWithoutTheUsageGetsNoAddress)
+TEST_F(DeviceAddressTest, EveryStorageBufferGetsAnAddress)
 {
-    BufferCreateInfo info = AddressBuffer(k_BufferBytes);
-    info.Usage = BufferUsageBits::ComputeShaderUAV | BufferUsageBits::TransferSource;
+    EXPECT_TRUE(context->DeviceAddressesEnabled());
+
+    constexpr std::array<BufferUsageBits, 3> k_StorageUsages
+    {
+        BufferUsageBits::ComputeShaderUAV,
+        BufferUsageBits::ComputeShaderSRV,
+        BufferUsageBits::VertexShaderSRV,
+    };
+
+    for (const BufferUsageBits usage : k_StorageUsages)
+    {
+        BufferCreateInfo info = StorageBuffer();
+        info.Usage = usage;
+
+        const GraphicsResource buffer = CreateBufferAndWait(info, {});
+        EXPECT_NE(buffer.DeviceAddress, 0u) << "usage " << static_cast<uint64_t>(usage);
+        EXPECT_EQ(buffer.DeviceAddress, queryDeviceAddress(buffer));
+
+        DestroyAndWait(buffer);
+    }
+}
+
+TEST_F(DeviceAddressTest, AStorageBufferNeedsNoAddressUsageToWork)
+{
+    const GraphicsResource buffer = CreateBufferAndWait(StorageBuffer(), {});
+    ASSERT_NE(buffer.DeviceAddress, 0u);
+
+    expectPattern(writePatternThroughAddress(buffer, 0x4444u), 0x4444u);
+
+    DestroyAndWait(buffer);
+}
+
+TEST_F(DeviceAddressTest, ABufferWithNoStorageUsageGetsNoAddress)
+{
+    BufferCreateInfo info = StorageBuffer();
+    info.Usage = BufferUsageBits::ComputeShaderUBO | BufferUsageBits::IndexInput | BufferUsageBits::TransferSource;
 
     const GraphicsResource buffer = CreateBufferAndWait(info, {});
     EXPECT_EQ(buffer.DeviceAddress, 0u);
 
     DestroyAndWait(buffer);
+}
+
+// Drivers differ in what they report for a storage buffer (16 on an RTX 4080), so this test gives the driver's part itself.
+TEST(BufferMemoryAlignment, AnAddressRaisesASmallDriverAlignment)
+{
+    constexpr BufferUsageBits k_WithAddress = BufferUsageBits::ComputeShaderUAV | BufferUsageBits::DeviceAddress;
+    constexpr uint64_t k_LargeAlignment = k_DeviceAddressAlignment * 16u;
+
+    EXPECT_EQ(BufferMemoryAlignment(k_WithAddress, 1u), k_DeviceAddressAlignment);
+    EXPECT_EQ(BufferMemoryAlignment(k_WithAddress, 4u), k_DeviceAddressAlignment);
+    EXPECT_EQ(BufferMemoryAlignment(k_WithAddress, k_DeviceAddressAlignment), k_DeviceAddressAlignment);
+    EXPECT_EQ(BufferMemoryAlignment(k_WithAddress, k_LargeAlignment), k_LargeAlignment);
+    EXPECT_EQ(BufferMemoryAlignment(BufferUsageBits::ComputeShaderUBO, 4u), 4u);
+}
+
+TEST_F(DeviceAddressTest, EveryAddressMeetsTheAlignment)
+{
+    constexpr std::array<size_t, 5> k_Sizes{ 4u, 20u, 36u, 100u, 4100u };
+    std::vector<GraphicsResource> buffers;
+
+    for (const size_t size : k_Sizes)
+    {
+        BufferCreateInfo info = StorageBuffer();
+        info.Size = size;
+
+        const GraphicsResource& buffer = buffers.emplace_back(CreateBufferAndWait(info, {}));
+        ASSERT_NE(buffer.DeviceAddress, 0u);
+        EXPECT_EQ(buffer.DeviceAddress % k_DeviceAddressAlignment, 0u) << "size " << size;
+    }
+
+    for (const GraphicsResource& buffer : buffers)
+    {
+        DestroyAndWait(buffer);
+    }
+}
+
+// No dispatch here: a wrong address must fail this test, and not reach the GPU.
+TEST_F(DeviceAddressTest, EveryPlacedAddressMeetsTheAlignment)
+{
+    BufferCreateInfo info = StorageBuffer();
+    info.Size = 20u;
+
+    const rhi::placement::MemoryRequirements requirements = rhi::placement::GetBufferMemoryRequirements(*context, info);
+    ASSERT_NE(requirements.Size, 0u);
+    ASSERT_EQ(requirements.Alignment % k_DeviceAddressAlignment, 0u);
+
+    const uint64_t heapSize = requirements.Alignment * 4u + requirements.Size;
+    const rhi::placement::MemoryHeapCreateInfo heapInfo{ heapSize, requirements.MemoryTypeBits, "alignment_heap" };
+    rhi::ResourceFuture<GraphicsResource> heapReply = rhi::placement::CreateMemoryHeap(*context, heapInfo);
+    ASSERT_EQ(context->Wait(heapReply, k_TimeoutNs), rhi::FutureState::Complete);
+    const GraphicsResource heap = heapReply.Get();
+
+    for (uint64_t slot = 0u; slot < 4u; ++slot)
+    {
+        const rhi::placement::Placement placement{ heap, slot * requirements.Alignment };
+        rhi::ResourceFuture<GraphicsResource> reply = rhi::placement::CreatePlacedBuffer(*context, info, placement);
+        ASSERT_EQ(context->Wait(reply, k_TimeoutNs), rhi::FutureState::Complete) << rhi::ToString(reply.Error());
+
+        const GraphicsResource placed = reply.Get();
+        EXPECT_NE(placed.DeviceAddress, 0u);
+        EXPECT_EQ(placed.DeviceAddress % k_DeviceAddressAlignment, 0u) << "slot " << slot;
+        DestroyAndWait(placed);
+    }
+
+    const rhi::placement::Placement halfway{ heap, k_DeviceAddressAlignment / 2u };
+    rhi::ResourceFuture<GraphicsResource> refused = rhi::placement::CreatePlacedBuffer(*context, info, halfway);
+    EXPECT_EQ(context->Wait(refused, k_TimeoutNs), rhi::FutureState::Failed);
+    EXPECT_EQ(refused.Error(), rhi::ResourceError::InvalidPlacement);
+
+    DestroyAndWait(heap);
 }
 
 TEST_F(DeviceAddressTest, AShaderWritesThroughTheAddress)
@@ -335,7 +453,8 @@ TEST_F(DeviceAddressTest, TwoBuffersHaveDifferentAddressesAndEachWorks)
 
 TEST_F(DeviceAddressTest, APlacedBufferGetsAnAddressThatWorks)
 {
-    const BufferCreateInfo info = AddressBuffer(k_BufferBytes);
+    // no DeviceAddress usage: the requirements query and the create must both add it
+    const BufferCreateInfo info = StorageBuffer();
     const rhi::placement::MemoryRequirements requirements = rhi::placement::GetBufferMemoryRequirements(*context, info);
     ASSERT_NE(requirements.Size, 0u);
 
@@ -348,7 +467,8 @@ TEST_F(DeviceAddressTest, APlacedBufferGetsAnAddressThatWorks)
     ASSERT_EQ(context->Wait(placedReply, k_TimeoutNs), rhi::FutureState::Complete) << "error: " << static_cast<int>(placedReply.Error());
     const GraphicsResource placed = placedReply.Get();
 
-    EXPECT_NE(placed.DeviceAddress, 0u);
+    // ASSERT, not EXPECT: a dispatch to address 0 is a real GPU fault
+    ASSERT_NE(placed.DeviceAddress, 0u);
     EXPECT_EQ(placed.DeviceAddress, queryDeviceAddress(placed));
     expectPattern(writePatternThroughAddress(placed, 0x3333u), 0x3333u);
 
@@ -416,6 +536,13 @@ namespace
         info.Domain = ResourceDomain::GPUOnly;
         info.Usage = BufferUsageBits::ComputeShaderUAV | BufferUsageBits::DeviceAddress | BufferUsageBits::TransferSource;
         info.Size = size;
+        return info;
+    }
+
+    BufferCreateInfo StorageBuffer()
+    {
+        BufferCreateInfo info = AddressBuffer(k_BufferBytes);
+        info.Usage = BufferUsageBits::ComputeShaderUAV | BufferUsageBits::TransferSource;
         return info;
     }
 }

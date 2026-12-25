@@ -267,6 +267,11 @@ namespace rhi
 /** @brief The most consumer timelines that a ResourceContext checks before it frees a destroyed resource. */
 constexpr inline int32_t k_MaxConsumerTimelines = 4;
 
+/** @brief Every nonzero GraphicsResource::DeviceAddress is a multiple of this. It is the largest std430 alignment (`double4`; a
+ *  `float4` needs 16). Cooked shaders promise the std430 alignment on each access through a pointer, and a base address that
+ *  breaks the promise is undefined behavior with no validation message. */
+constexpr inline uint64_t k_DeviceAddressAlignment = 32u;
+
 struct GraphicsResource
 {
     static GraphicsResource Null() noexcept;

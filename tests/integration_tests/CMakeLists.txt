@@ -56,6 +56,7 @@ ADD_SUBDIRECTORY(ColorPipeTest)
 ADD_SUBDIRECTORY(ImGuiTest)
 ADD_SUBDIRECTORY(DisplayProbe)
 ADD_SUBDIRECTORY(SharingBenchmark)
+ADD_SUBDIRECTORY(AddressBenchmark)
 #ADD_SUBDIRECTORY(ResourceContextTest)  # Requires rewrite for new RhiResources module
 #ADD_SUBDIRECTORY(ContentCompilerTest)
 #ADD_SUBDIRECTORY(VolumetricForward)

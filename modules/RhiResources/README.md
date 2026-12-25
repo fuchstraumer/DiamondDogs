@@ -112,7 +112,7 @@ the ticket, the `GraphicsResource`, and the mapped pointer.
 
 `rhi::ResourceError` says why a future failed. `rhi::ToString` gives the name. The resolve step returns
 `StaleResource`, `WrongResourceKind` or `ResourceRetiring`. The create checks return `InvalidCreateInfo` or
-`UnsupportedUsage`. The transfer checks return `MissingTransferUsage`, `InvalidFillRange`, `CopySizeMismatch`,
+`UnsupportedUsage`, and a create returns `MisalignedDeviceAddress` when the driver breaks the address alignment. The transfer checks return `MissingTransferUsage`, `InvalidFillRange`, `CopySizeMismatch`,
 `CopyShapeMismatch`, `UnsupportedCopy`, `InvalidUsageTransition`, `TooManyWaits`, `InvalidWait`, `WaitOnHostWrite` or
 `InvalidRegion`. A transfer set adds `InvalidTransferSet` and, in debug builds, `RangeHazard`. `CreateImageView` returns
 `InvalidCreateInfo`, `UnsupportedUsage` or `ViewCreationFailed` (see "Image views").
@@ -136,9 +136,26 @@ The second check catches a stale `GraphicsResource`. EnTT's 32-bit entity has a 
 The usage checks (transfer source, transfer destination, alignment) also run on the worker, before a message reaches
 the transfer system.
 
-A buffer with `DeviceAddress` usage fails with `UnsupportedUsage` unless the context was created with
-`DeviceAddressesEnabled`. Without that flag the allocator has no device address support, and VMA asserts on such a
-buffer. The usages that need a device feature that the context does not enable are refused in all cases for now: every
+With `DeviceAddressesEnabled`, every buffer that has a shader storage usage gets a `GraphicsResource::DeviceAddress`,
+placed buffers included. The caller names no extra usage. Other buffers (uniform, index, staging) get one only with
+`DeviceAddress` usage. The address is valid until the buffer retires. `GpuStage` turns the flag on when the device has the
+`bufferDeviceAddress` feature, and `ResourceContext::DeviceAddressesEnabled` returns it. Without the flag, a buffer with `DeviceAddress` usage fails with `UnsupportedUsage`, because the
+allocator then has no device address support, and VMA asserts on such a buffer.
+
+Every device address is a multiple of `k_DeviceAddressAlignment` (32, the largest std430 alignment). Cooked shaders promise the std430
+alignment on each access through a pointer, and a base address that breaks the promise is undefined behavior with no message.
+Vulkan ties the address only to the driver's own alignment, which is 16 on an RTX 4080 and can be less. So the context does three things:
+
+- `BufferMemoryAlignment` raises the alignment of the memory offset, for VMA and for placed buffers.
+- `GetBufferMemoryRequirements` returns the raised alignment, and a placed create at another offset fails with `InvalidPlacement`.
+- The create reads the final address, because the driver chooses where the memory starts. A wrong address frees the buffer and fails the
+  future with `MisalignedDeviceAddress`, in every build.
+
+`AddressBenchmark` (`tests/integration_tests`) times bound buffers against addresses. On an RTX 4080 (2026-12-24), a load through a Slang
+`Ptr` costs about the same as a bound load. That needs the local Slang patch that Lodestone's README lists (shader-slang/slang#15384):
+without it Slang marks a `float4` load `Aligned 4`, and it costs up to 3.9 times as much when the data is in cache.
+
+The usages that need a device feature that the context does not enable are refused in all cases for now: every
 acceleration structure, micromap, shader binding table, transform feedback and generated commands bit on a buffer, and
 `FragmentDensityMapRead` on an image. `ShadingRateRead` is not refused, and its extension is the caller's to enable.
 

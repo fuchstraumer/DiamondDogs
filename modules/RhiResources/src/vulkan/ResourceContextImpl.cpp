@@ -410,6 +410,11 @@ VkDevice ResourceContextImpl::VulkanDevice() const noexcept
     return device->Handle().As<VkDevice>();
 }
 
+bool ResourceContextImpl::DeviceAddressesEnabled() const noexcept
+{
+    return deviceAddressesEnabled;
+}
+
 std::span<const uint32_t> ResourceContextImpl::QueueFamilies() const noexcept
 {
     return queueFamilyIndices;
@@ -629,7 +634,8 @@ std::expected<entt::entity, rhi::ResourceError> ResourceContextImpl::beginBuffer
 
     const entt::entity newEntity = resourceRegistry.create();
     resourceRegistry.emplace<ResourceFlags>(newEntity, ResourceType::Buffer, info.Flags, info.Domain);
-    resourceRegistry.emplace<BufferCreateInfo>(newEntity, info);
+    BufferCreateInfo& storedInfo = resourceRegistry.emplace<BufferCreateInfo>(newEntity, info);
+    storedInfo.Usage = WithStorageDeviceAddress(info.Usage, deviceAddressesEnabled);
     if (!name.Empty())
     {
         resourceRegistry.emplace<DebugName>(newEntity, name);
@@ -664,6 +670,13 @@ std::expected<GraphicsResource, rhi::ResourceError> ResourceContextImpl::finishB
             bufferHandle
         };
         deviceAddress = vkGetBufferDeviceAddress(device->Handle().As<VkDevice>(), &addressInfo);
+    }
+
+    // we align the offset in the memory, but the driver chooses where the memory starts
+    if ((deviceAddress % k_DeviceAddressAlignment) != 0u)
+    {
+        destroyEntityResources(new_entity);
+        return std::unexpected(rhi::ResourceError::MisalignedDeviceAddress);
     }
 
     return GraphicsResource
@@ -2751,7 +2764,8 @@ VkBuffer ResourceContextImpl::createBuffer(entt::entity new_entity, const Buffer
         UINT32_MAX,
         VK_NULL_HANDLE,
         nullptr, // userData from our struct is not passed into VMA: we haven't used it for anything
-        ToVmaPriority(buffer_info.Priority)
+        ToVmaPriority(buffer_info.Priority),
+        BufferMemoryAlignment(buffer_info.Usage, 1u)
     };
     allocCreateInfo.flags |= VMA_ALLOCATION_CREATE_DONT_BIND_BIT;
 
@@ -2843,6 +2857,7 @@ rhi::ResourceError ResourceContextImpl::placeBuffer(entt::entity new_entity, con
     // the real requirements of this buffer decide, whatever the caller's query said
     VkMemoryRequirements requirements{};
     vkGetBufferMemoryRequirements(vkDevice, bufferHandle, &requirements);
+    requirements.alignment = BufferMemoryAlignment(buffer_info.Usage, requirements.alignment);
 
     const MemoryHeap& heap = resourceRegistry.get<MemoryHeap>(heap_entity);
     if (!PlacementFits(requirements, offset, heap.Size, heap.MemoryTypeIndex))
