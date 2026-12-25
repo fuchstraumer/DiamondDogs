@@ -68,6 +68,17 @@ history to the archive instead of growing the log.
 
 ## 4. State (2026-12-24)
 
+**Cost of device addresses, measured 2026-12-25 (BARKBOX, PlanetClimate o8 two_island, 287,185 identical dispatches, GPU timers,
+fastest of 3 or 4 interleaved runs). Slice sharing is BUILT (2026-12-25, she approved; not staged): core `src/runtime/AddressSlices`,
+5.4 % without it, 2.5 % with it. Not measured on the laptop.** Addresses cost 5 % against bound buffers:
+a fixed 0.3 to 0.6 us per dispatch, so only tiny dispatches notice. The laptop's two traces hold different passes: align them
+by shader sequence before comparing (the "+8 to 10 %" was partly different work; aligned it is about 5 %).
+- The blocks are in VRAM (memory type 4, device-local and mapped): not a PCIe cost.
+- Shared slices (an unread field is a wildcard, so passes with compatible blocks share one): 2,312 slices become 161, cost 2.4 to 3 %. BUILT.
+  Rows that can change epoch (imports, host-written) keep one slice per frame slot; the graph's own rows share across slots.
+- Inline uniform blocks: the same gain, but a 256 B limit per block. Both together: 2.2 %.
+- No gain: shared descriptor sets, dynamic offsets, and hot fields first in the group.
+- Not tried: addresses in push constants (needs Lodestone; ScalarLevel + ScalarCross is 256 B or more today).
 **Session 2026-12-24: buffer device addresses (brief `docs/agent-briefs/loom-device-addresses.md`, her three decisions in its
 section 9). BUILT, not staged, not committed. It stops after the GPU scenario, as the brief says.**
 - **Names (can land alone):** `BindingNameOf` returns the qualified name ("block.field") as a string, and compares go

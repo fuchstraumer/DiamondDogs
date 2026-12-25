@@ -1408,6 +1408,95 @@ namespace
         return failures;
     }
 
+    // An import behind an address, replaced while older frames can still run: each Tick after Supply must read the new
+    // object, in each frame slot, although the passes share address slices.
+    int32_t RunAddressSupply(HeadlessBoot& boot, size_t bundle_index)
+    {
+        constexpr std::string_view k_Name = "ADDRESS_SUPPLY";
+        constexpr uint32_t k_Frames = 8u;
+        ResourceContext& resources = boot.Gpu.Resources();
+        const rhi::ShaderBundle& bundle = boot.Content.Bundles()[bundle_index].Bundle;
+        loom::CollectingSink sink;
+
+        const auto toA = [](loom::DispatchBuilder& pass)
+        {
+            BuildAddressHash(pass, k_AddressImport, k_AddressResultA, 5u);
+        };
+
+        const auto toB = [](loom::DispatchBuilder& pass)
+        {
+            BuildAddressHash(pass, k_AddressImport, k_AddressResultB, 5u);
+        };
+
+        loom::GraphBuilder builder{ "LoomAddress.Graph", "LoomCompute.Shaders" };
+        builder.Import(loom::BufferImportDeclaration{ .Key = k_AddressImport, .ByteSize = static_cast<int64_t>(k_Bytes) });
+        builder.Declare(AddressBuffer(k_AddressResultA, loom::ResourceLifetime::Frame, loom::CpuAccess::Readback));
+        builder.Declare(AddressBuffer(k_AddressResultB, loom::ResourceLifetime::Frame, loom::CpuAccess::Readback));
+        builder.AddDispatch(k_AddressHashA, loom::RunPolicy::EveryFrame, loom::QueueAffinity::Graphics, toA);
+        builder.AddDispatch(k_AddressHashB, loom::RunPolicy::EveryFrame, loom::QueueAffinity::Graphics, toB);
+        std::unique_ptr<loom::Graph> graph = CompileWithBundle(boot, bundle, sink, builder, loom::MemoryAliasing::On,
+                                                               loom::LoomDebugModes{}, nullptr, k_Name);
+
+        if (!graph)
+        {
+            return 1;
+        }
+
+        int32_t failures = 0;
+        std::vector<GraphicsResource> supplied;
+
+        for (uint32_t frame = 0u; frame < k_Frames && failures == 0; ++frame)
+        {
+            // a new object on every third frame, so that both frame slots reuse an address and then change it
+            if (frame % 3u == 0u)
+            {
+                for (uint32_t word = 0u; word < k_ElementCount; ++word)
+                {
+                    HostMirror()[word] = word ^ ((frame + 7u) * 0x9E3779B9u);
+                }
+
+                const RhiBufferResourceData initial{ std::as_bytes(std::span{ HostMirror() }), 0u };
+                BufferCreateInfo info{};
+                info.Domain = ResourceDomain::GPUOnly;
+                info.Usage = BufferUsageBits::ComputeShaderSRV;
+                info.Size = k_Bytes;
+                info.Name = "LoomAddress.Import";
+                graph->Supply(k_AddressImport, resources.CreateBuffer(info, std::span{ &initial, 1u }));
+            }
+
+            if (!SubmitOneFrame(*graph, resources))
+            {
+                std::cerr << std::format("[{}] frame {} was not submitted\n{}", k_Name, frame, graph->ExplainLastTick());
+                ++failures;
+                break;
+            }
+
+            if (frame % 3u == 0u)
+            {
+                supplied.push_back(graph->BufferOf(k_AddressImport));
+            }
+
+            const std::string suffix = std::format("after frame {}", frame);
+            failures += CheckBuffer(resources, *graph, graph->BufferOf(k_AddressResultA), "ResultA " + suffix, k_Name, &ExpectedAddressResultA, false);
+            failures += CheckBuffer(resources, *graph, graph->BufferOf(k_AddressResultB), "ResultB " + suffix, k_Name, &ExpectedAddressResultA, false);
+        }
+
+        graph.reset();
+
+        for (const GraphicsResource buffer : supplied)
+        {
+            DestroyImport(resources, buffer);
+        }
+
+        if (sink.ErrorCount() != 0)
+        {
+            PrintDiagnostics(sink, k_Name);
+            ++failures;
+        }
+
+        return failures;
+    }
+
     // LM701 for an import that has no device address, because it has no storage usage. The test never calls Tick, only
     // Ready, which polls and records nothing: a broken check must not send a dispatch to address 0.
     int32_t RunAddresslessImport(HeadlessBoot& boot, size_t bundle_index)
@@ -1590,6 +1679,7 @@ int main(int argc, char* argv[])
         failures += RunAddresses(boot, k_AddressBundle, aliasing, std::format("ADDRESSES{}", suffix));
     }
 
+    failures += RunAddressSupply(boot, k_AddressBundle);
     failures += RunAddresslessImport(boot, k_AddressBundle);
     failures += RunAddresslessContext(boot, k_AddressBundle);
 

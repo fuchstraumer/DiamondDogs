@@ -13,11 +13,13 @@
 #include "ShaderLibraryTypes.hpp"
 #include "bind/BoundGraph.hpp"
 #include "compile/CompiledData.hpp"
+#include "runtime/AddressSlices.hpp"
 #include <vulkan/vulkan_core.h>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <string_view>
+#include <vector>
 
 namespace loom
 {
@@ -29,9 +31,6 @@ namespace
 
     uint32_t UniformOffsetAlignment(const GraphImpl& graph);
 
-    // The slices of one pass's blocks, and where each address of the pass goes in them. Returns the end of the slices.
-    uint32_t LayOutPass(GraphImpl& graph, int32_t pass_index, int32_t frame_slots, uint32_t alignment, uint32_t begin);
-
     std::byte* MappedBlocks(const GraphImpl& graph);
 
 }
@@ -39,19 +38,27 @@ namespace
 void CreateAddressBlocks(GraphImpl& graph, int32_t frame_slots)
 {
     const CompiledData& data = graph.Compiled.Data();
-    const uint32_t alignment = UniformOffsetAlignment(graph);
-    graph.AddressSlices.assign(data.Slots.size(), AddressSlice{});
     graph.AddressedRows.assign(static_cast<size_t>(data.RowCount), uint8_t{ 0u });
-    uint32_t end = 0u;
 
-    for (int32_t passIndex = 0; passIndex < graph.Compiled.PassCount(); ++passIndex)
+    for (const BindingSlot& slot : data.Slots)
     {
-        end = LayOutPass(graph, passIndex, frame_slots, alignment, end);
+        if (slot.Form == lodestone::PlacementKind::Pointer)
+        {
+            graph.AddressedRows[slot.Resource.Value] = 1u;
+        }
     }
 
-    graph.AddressBlockBytes = end;
+    std::vector<int32_t> phases;
+    phases.reserve(graph.Passes.size());
 
-    if (end == 0u)
+    for (const PassRuntime& pass : graph.Passes)
+    {
+        phases.push_back(pass.Phases);
+    }
+
+    graph.AddressSlices = PackAddressSlices(data, phases, frame_slots, UniformOffsetAlignment(graph));
+
+    if (graph.AddressSlices.ByteSize == 0u)
     {
         return;
     }
@@ -60,17 +67,17 @@ void CreateAddressBlocks(GraphImpl& graph, int32_t frame_slots)
     info.Domain = ResourceDomain::CPUToGPU;
     info.Flags = ResourceCreationFlags::PersistentlyMapped;
     info.Usage = BufferUsageBits::AllShaderUBO;
-    info.Size = end;
+    info.Size = graph.AddressSlices.ByteSize;
     info.Name = k_AddressBlocksName;
     graph.AddressBlocks.Future = graph.Resources.CreateBuffer(info, {});
 }
 
 ResourceReadiness PollAddressBlocks(GraphImpl& graph)
 {
-    if (graph.AddressBlockBytes == 0u || graph.AddressBlocksReadiness == ResourceReadiness::Complete ||
+    if (graph.AddressSlices.ByteSize == 0u || graph.AddressBlocksReadiness == ResourceReadiness::Complete ||
         graph.AddressBlocksReadiness == ResourceReadiness::Failed)
     {
-        return graph.AddressBlockBytes == 0u ? ResourceReadiness::Complete : graph.AddressBlocksReadiness;
+        return graph.AddressSlices.ByteSize == 0u ? ResourceReadiness::Complete : graph.AddressBlocksReadiness;
     }
 
     HostCopy& blocks = graph.AddressBlocks;
@@ -78,7 +85,7 @@ ResourceReadiness PollAddressBlocks(GraphImpl& graph)
 
     if (made == rhi::FutureState::Complete && blocks.Mapped.State() == rhi::FutureState::Invalid)
     {
-        blocks.Mapped = graph.Resources.MapBuffer(blocks.Future.Get(), graph.AddressBlockBytes, 0u);
+        blocks.Mapped = graph.Resources.MapBuffer(blocks.Future.Get(), graph.AddressSlices.ByteSize, 0u);
     }
 
     if (made == rhi::FutureState::Failed || blocks.Mapped.State() == rhi::FutureState::Failed)
@@ -98,7 +105,7 @@ ResourceReadiness PollAddressBlocks(GraphImpl& graph)
     if (blocks.Mapped.State() == rhi::FutureState::Complete)
     {
         // an address that no pass reads stays 0
-        std::memset(MappedBlocks(graph), 0, graph.AddressBlockBytes);
+        std::memset(MappedBlocks(graph), 0, graph.AddressSlices.ByteSize);
         graph.AddressBlocksReadiness = ResourceReadiness::Complete;
     }
 
@@ -107,21 +114,18 @@ ResourceReadiness PollAddressBlocks(GraphImpl& graph)
 
 VkDescriptorBufferInfo AddressBlockInfo(const GraphImpl& graph, int32_t slot_index, int32_t instance)
 {
-    const AddressSlice& slice = graph.AddressSlices[slot_index];
-
     return VkDescriptorBufferInfo
     {
         reinterpret_cast<VkBuffer>(graph.AddressBlocks.Future.Get().VkHandle),
-        slice.Offset + static_cast<VkDeviceSize>(instance) * slice.Stride,
+        graph.AddressSlices.OffsetOf(slot_index, instance),
         graph.Compiled.Data().Slots[slot_index].BlockBytes
     };
 }
 
 void WriteAddress(GraphImpl& graph, int32_t slot_index, int32_t instance, uint64_t address)
 {
-    const AddressSlice& slice = graph.AddressSlices[slot_index];
-    const size_t offset = slice.Offset + static_cast<size_t>(instance) * slice.Stride;
-    std::memcpy(MappedBlocks(graph) + offset, &address, sizeof(address));
+    // a slice can serve passes that a frame in flight already runs: they read this field only when it has this address
+    std::memcpy(MappedBlocks(graph) + graph.AddressSlices.OffsetOf(slot_index, instance), &address, sizeof(address));
 }
 
 namespace
@@ -132,46 +136,6 @@ namespace
         VkPhysicalDeviceProperties properties{};
         vkGetPhysicalDeviceProperties(graph.Device.GetPhysicalDevice().As<VkPhysicalDevice>(), &properties);
         return static_cast<uint32_t>(properties.limits.minUniformBufferOffsetAlignment);
-    }
-
-    uint32_t LayOutPass(GraphImpl& graph, int32_t pass_index, int32_t frame_slots, uint32_t alignment, uint32_t begin)
-    {
-        const CompiledData& data = graph.Compiled.Data();
-        const BoundPass& bound = data.BoundPasses[pass_index];
-        const uint32_t instances = static_cast<uint32_t>(frame_slots * graph.Passes[pass_index].Phases);
-        const int32_t slotEnd = bound.FirstSlot + bound.SlotCount;
-        uint32_t end = begin;
-
-        for (int32_t blockSlot = bound.FirstSlot; blockSlot < slotEnd; ++blockSlot)
-        {
-            const BindingSlot& block = data.Slots[blockSlot];
-
-            if (block.BuiltIn != BuiltInBinding::AddressBlock)
-            {
-                continue;
-            }
-
-            // Vulkan promises that the alignment is a power of two
-            const uint32_t stride = (block.BlockBytes + alignment - 1u) & ~(alignment - 1u);
-            graph.AddressSlices[blockSlot] = AddressSlice{ .Offset = end, .Stride = stride };
-
-            for (int32_t slotIndex = bound.FirstSlot; slotIndex < slotEnd; ++slotIndex)
-            {
-                const BindingSlot& slot = data.Slots[slotIndex];
-                const bool inBlock = slot.Form == lodestone::PlacementKind::Pointer && slot.Group == block.Group &&
-                                     slot.Binding == block.Binding;
-
-                if (inBlock)
-                {
-                    graph.AddressSlices[slotIndex] = AddressSlice{ .Offset = end + slot.ValueOffset, .Stride = stride };
-                    graph.AddressedRows[slot.Resource.Value] = 1u;
-                }
-            }
-
-            end += stride * instances;
-        }
-
-        return end;
     }
 
     std::byte* MappedBlocks(const GraphImpl& graph)

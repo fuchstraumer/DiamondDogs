@@ -22,11 +22,14 @@
 #include "freeze/FrozenGraph.hpp"
 #include "freeze_test_helpers.hpp"
 #include "order/OrderedGraph.hpp"
+#include "runtime/AddressSlices.hpp"
 #include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <format>
+#include <map>
+#include <numeric>
 #include <optional>
 #include <span>
 #include <string>
@@ -102,6 +105,13 @@ namespace
 
     int32_t SlotCountOf(const loom::CompiledData& data, loom::BuiltInBinding built_in);
     int32_t PointerCountOf(const loom::CompiledData& data);
+
+    // [pass] the least common multiple of the copy counts that the pass binds, as Realize computes it
+    std::vector<int32_t> PhasesOf(const loom::CompiledData& data);
+
+    // The buffer object behind an address: its copy, and its frame slot when each slot has its own object or the object
+    // can be replaced
+    std::string ObjectOf(const loom::CompiledData& data, const loom::BindingSlot& slot, int32_t frame_slot, int32_t phase);
 
     // The code of the one diagnostic of a graph that must not compile. It must name `binding` and a pass.
     loom::DiagnosticCode OnlyErrorOf(const loom::GraphBuilder& graph, std::string_view profile, std::string_view binding);
@@ -204,6 +214,131 @@ TEST(Addresses, EachAddressNamesItsBlock)
     }
 
     EXPECT_TRUE(slots[1].Previous) << "Previous is the first field";
+}
+
+// The property that keeps a shared slice safe: every place in the buffer has one buffer object, for every pass, frame
+// slot and ring phase that reads it. A second object there would be a wrong address, or a GPU fault.
+TEST(Addresses, ASharedSliceNeverNeedsTwoAddressesInOnePlace)
+{
+    constexpr int32_t k_FrameSlots = 3;
+    constexpr uint32_t k_Alignment = 64u;
+    loom::GraphBuilder graph{ "Addr.Graph", "Addr.Library" };
+    BuildPlanGraph(graph, k_Graphics);
+    const std::optional<loom::CompiledGraph> compiled = CompileClean(graph, k_Addresses);
+    ASSERT_TRUE(compiled.has_value());
+
+    const loom::CompiledData& data = compiled->Data();
+    const std::vector<int32_t> phases = PhasesOf(data);
+    const loom::AddressSliceLayout layout = loom::PackAddressSlices(data, phases, k_FrameSlots, k_Alignment);
+    std::map<uint32_t, std::string> objects;
+    int32_t blockInstances = 0;
+
+    for (size_t passIndex = 0u; passIndex < data.BoundPasses.size(); ++passIndex)
+    {
+        const loom::BoundPass& bound = data.BoundPasses[passIndex];
+        uint32_t blockOffset = 0u;
+        uint32_t blockBytes = 0u;
+
+        for (int32_t instance = 0; instance < k_FrameSlots * phases[passIndex]; ++instance)
+        {
+            // the blocks come first in the slot order, so each address finds its block by group and binding
+            std::map<std::pair<uint32_t, uint32_t>, std::pair<uint32_t, uint32_t>> blocks;
+
+            for (int32_t slotIndex = bound.FirstSlot; slotIndex < bound.FirstSlot + bound.SlotCount; ++slotIndex)
+            {
+                const loom::BindingSlot& slot = data.Slots[slotIndex];
+
+                if (slot.BuiltIn == loom::BuiltInBinding::AddressBlock)
+                {
+                    blockOffset = layout.OffsetOf(slotIndex, instance);
+                    blockBytes = slot.BlockBytes;
+                    blocks[{ slot.Group, slot.Binding }] = { blockOffset, blockBytes };
+                    EXPECT_EQ(blockOffset % k_Alignment, 0u);
+                    EXPECT_LE(blockOffset + blockBytes, layout.ByteSize);
+                    ++blockInstances;
+                    continue;
+                }
+
+                if (slot.Form != lodestone::PlacementKind::Pointer)
+                {
+                    continue;
+                }
+
+                const auto block = blocks.find({ slot.Group, slot.Binding });
+                ASSERT_NE(block, blocks.end());
+                const uint32_t offset = layout.OffsetOf(slotIndex, instance);
+                EXPECT_EQ(offset, block->second.first + slot.ValueOffset) << "the shader reads the address from its own block";
+
+                const std::string object = ObjectOf(data, slot, instance / phases[passIndex], instance % phases[passIndex]);
+                const auto [place, isNew] = objects.try_emplace(offset, object);
+                EXPECT_EQ(place->second, object) << "two objects at offset " << offset;
+            }
+        }
+    }
+
+    // 6 blocks of one phase and 3 of Uploaded in 3 frame slots, with Sum in two phases
+    EXPECT_EQ(blockInstances, 30);
+    EXPECT_LT(layout.SliceCount, blockInstances) << "nothing is shared";
+    EXPECT_EQ(layout.ByteSize, static_cast<uint32_t>(layout.SliceCount) * k_Alignment) << "every block here fits 64 bytes";
+}
+
+// The graph's own buffers never change their object, so their slices serve every frame slot. Uploaded has one object per
+// frame slot, and an import can be replaced while an older frame runs.
+TEST(Addresses, OnlyBuffersThatCanChangeGetASlicePerFrameSlot)
+{
+    loom::GraphBuilder graph{ "Addr.Graph", "Addr.Library" };
+    graph.Declare(BufferOf(k_Uploaded, loom::ResourceLifetime::Persistent, loom::CpuAccess::Upload));
+    graph.Declare(BufferOf(k_ScratchA, loom::ResourceLifetime::Frame, loom::CpuAccess::None));
+    graph.Declare(BufferOf(k_ResultA, loom::ResourceLifetime::Frame, loom::CpuAccess::Readback));
+    graph.Declare(BufferOf(k_ResultB, loom::ResourceLifetime::Frame, loom::CpuAccess::Readback));
+    graph.Import(loom::BufferImportDeclaration{ .Key = k_HashSource, .ByteSize = k_Bytes });
+
+    const auto writeScratch = [](loom::DispatchBuilder& pass)
+    {
+        BuildFirst(pass, k_ScratchA, 1u);
+    };
+
+    const auto readScratch = [](loom::DispatchBuilder& pass)
+    {
+        BuildHash(pass, k_ScratchA, k_ResultA, 2u);
+    };
+
+    const auto readImport = [](loom::DispatchBuilder& pass)
+    {
+        BuildHash(pass, k_HashSource, k_ResultB, 3u);
+    };
+
+    graph.AddDispatch(k_FirstA, k_EveryFrame, k_Graphics, writeScratch);
+    graph.AddDispatch(k_HashA, k_EveryFrame, k_Graphics, readScratch);
+    graph.AddDispatch(k_HashB, k_EveryFrame, k_Graphics, readImport);
+    const std::optional<loom::CompiledGraph> compiled = CompileClean(graph, k_Addresses);
+    ASSERT_TRUE(compiled.has_value());
+
+    const loom::CompiledData& data = compiled->Data();
+    const loom::AddressSliceLayout layout = loom::PackAddressSlices(data, PhasesOf(data), 2, 64u);
+
+    for (size_t slotIndex = 0u; slotIndex < data.Slots.size(); ++slotIndex)
+    {
+        const loom::BindingSlot& slot = data.Slots[slotIndex];
+
+        if (slot.Form != lodestone::PlacementKind::Pointer)
+        {
+            continue;
+        }
+
+        const std::string_view key = data.Frozen.Resources[slot.Resource.Value].Key.Name;
+        const bool same = layout.OffsetOf(static_cast<int32_t>(slotIndex), 0) == layout.OffsetOf(static_cast<int32_t>(slotIndex), 1);
+
+        if (key == k_Uploaded.Name || key == k_HashSource.Name)
+        {
+            EXPECT_FALSE(same) << key;
+        }
+
+        if (key == k_ScratchA.Name || key == k_ResultA.Name)
+        {
+            EXPECT_TRUE(same) << key;
+        }
+    }
 }
 
 // The generated Bindings list has the names of both profiles: the buffers of spirv, and the blocks of
@@ -668,6 +803,34 @@ namespace
         };
 
         return static_cast<int32_t>(std::ranges::count_if(data.Slots, isPointer));
+    }
+
+    std::vector<int32_t> PhasesOf(const loom::CompiledData& data)
+    {
+        std::vector<int32_t> phases;
+
+        for (const loom::BoundPass& bound : data.BoundPasses)
+        {
+            int32_t phase = 1;
+
+            for (int32_t slotIndex = bound.FirstSlot; slotIndex < bound.FirstSlot + bound.SlotCount; ++slotIndex)
+            {
+                const loom::ResourceIndex resource = data.Slots[slotIndex].Resource;
+                phase = resource.IsValid() ? std::lcm(phase, data.CopyCounts[resource.Value]) : phase;
+            }
+
+            phases.push_back(phase);
+        }
+
+        return phases;
+    }
+
+    std::string ObjectOf(const loom::CompiledData& data, const loom::BindingSlot& slot, int32_t frame_slot, int32_t phase)
+    {
+        const int32_t row = slot.Resource.Value;
+        const bool perSlot = data.Frozen.Resources[row].Origin == loom::ResourceOrigin::Imported || loom::IsHostWrittenRow(data, row);
+        const int32_t copy = loom::CopyOf(data, row, phase, slot.Previous);
+        return perSlot ? std::format("copy {} of slot {}", copy, frame_slot) : std::format("copy {}", copy);
     }
 
     loom::DiagnosticCode OnlyErrorOf(const loom::GraphBuilder& graph, std::string_view profile, std::string_view binding)
