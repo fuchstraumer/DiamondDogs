@@ -52,9 +52,13 @@ namespace
     constexpr double k_HighCo2RefBlueIce = 0.26;
     constexpr double k_HighCo2RefOcean = 0.13;
 
-    // Bhatnagar (2026) Eq. 3 sea-ice bare albedo thickness transition.
+    // Bhatnagar (2026) Eq. 3 sea-ice bare albedo thickness transition & land seasonal snowpack/glacier curve.
     constexpr double k_IceThicknessScaleM = 0.30;
     constexpr double k_IceMetersPerDegCold = 0.08;
+    constexpr double k_VegetationAlbedoDarkening = 0.65;
+    constexpr double k_LandSnowTempScaleC = 10.0;
+    constexpr double k_LandGlacierLoC = 12.0;
+    constexpr double k_LandGlacierHiC = 30.0;
 
     // Yang, Cowan & Abbot (2013) / Komacek & Abbot (2019) cloud & geoengineering constants.
     constexpr double k_CloudLwMaxWM2 = 48.0;
@@ -136,6 +140,14 @@ RadiationParams MakeRadiationParams(const ClimateConstants& pc,
                                                       pc.CO2Bar,
                                                       params.UseCustomLandAlbedo,
                                                       params.LandAlbedo);
+
+    if (!params.UseCustomLandAlbedo)
+    {
+        // Shields (2013) Table 2 land is bare kaolinite desert (~0.39). Blend down for vegetated worlds
+        // using PlantRecycling (0 = barren desert, 0.65 = Earth ~0.22 clear-sky land, 0.85 = dense forest).
+        const double vegScale = 1.0 - k_VegetationAlbedoDarkening * std::clamp(pc.PlantRecycling, 0.0, 1.0);
+        rad.ClearSkyAlbedos.Land = std::clamp(rad.ClearSkyAlbedos.Land * vegScale, 0.08, 0.85);
+    }
     rad.SurfacePressurePa = std::max(pc.SurfacePressurePa, 100.0);
     rad.GravityMS2 = std::max(pc.GravityMS2, 0.1);
     rad.GasConstantRd = std::max(pc.GasConstantRd, 10.0);
@@ -275,14 +287,26 @@ double EvaluateClearSkySurfaceAlbedo(bool is_ocean,
     }
 
     const double coldDeg = std::max(freezeC - temp_c, 0.0);
-    const double hIceM = k_IceMetersPerDegCold * coldDeg;
-    const double snowFrac = SmoothStep(0.15, 0.90, hIceM);
-    const double aMax = rad.ClearSkyAlbedos.BlueIce
-        + snowFrac * (rad.ClearSkyAlbedos.Snow - rad.ClearSkyAlbedos.BlueIce);
-    const double aMin = is_ocean ? rad.ClearSkyAlbedos.Ocean : rad.ClearSkyAlbedos.Land;
-    const double blend = 1.0 - std::exp(-hIceM / k_IceThicknessScaleM);
 
-    return aMin + (aMax - aMin) * blend;
+    if (is_ocean)
+    {
+        const double hIceM = k_IceMetersPerDegCold * coldDeg;
+        const double snowFrac = SmoothStep(0.15, 0.90, hIceM);
+        const double aMax = rad.ClearSkyAlbedos.BlueIce
+            + snowFrac * (rad.ClearSkyAlbedos.Snow - rad.ClearSkyAlbedos.BlueIce);
+        const double blend = 1.0 - std::exp(-hIceM / k_IceThicknessScaleM);
+
+        return iceFree + (aMax - iceFree) * blend;
+    }
+
+    // Seasonal land snowpack is masked by terrain and canopy (~SnowIce50) and reaches full ice-sheet snow
+    // only under deep polar or snowball cold.
+    const double aSeasonal = 0.5 * (rad.ClearSkyAlbedos.BlueIce + rad.ClearSkyAlbedos.Snow);
+    const double glacierFrac = SmoothStep(k_LandGlacierLoC, k_LandGlacierHiC, coldDeg);
+    const double aTarget = aSeasonal + glacierFrac * (rad.ClearSkyAlbedos.Snow - aSeasonal);
+    const double landBlend = 1.0 - std::exp(-coldDeg / k_LandSnowTempScaleC);
+
+    return iceFree + (aTarget - iceFree) * landBlend;
 }
 
 CloudEvaluation EvaluateCloudForcing(bool is_ocean,
@@ -478,6 +502,11 @@ void UpdateRadiationAlbedoAndClouds(const SphereMeshFV& mesh,
     const math::FloatVector8 vNegInvIceH = math::FloatVector8::Replicate(static_cast<float>(-1.0 / k_IceThicknessScaleM));
     const math::FloatVector8 vSnowLo = math::FloatVector8::Replicate(0.15f);
     const math::FloatVector8 vSnowHi = math::FloatVector8::Replicate(0.90f);
+    const math::FloatVector8 vLandSeasonal = (vBlueIce + vSnow) * math::FloatVector8::Replicate(0.5f);
+    const math::FloatVector8 vLandGlacLo = math::FloatVector8::Replicate(static_cast<float>(k_LandGlacierLoC));
+    const math::FloatVector8 vLandGlacHi = math::FloatVector8::Replicate(static_cast<float>(k_LandGlacierHiC));
+    const math::FloatVector8 vNegInvLandSnowT =
+        math::FloatVector8::Replicate(static_cast<float>(-1.0 / k_LandSnowTempScaleC));
     const math::FloatVector8 vWarmLo = math::FloatVector8::Replicate(245.0f);
     const math::FloatVector8 vWarmHi = math::FloatVector8::Replicate(295.0f);
     const math::FloatVector8 vRh = math::FloatVector8::Replicate(static_cast<float>(rad.RelHumidity));
@@ -533,13 +562,20 @@ void UpdateRadiationAlbedoAndClouds(const SphereMeshFV& mesh,
             const math::FloatVector8 tC = math::FloatVector8::Load(temp_monthly_c.data() + idx);
             const math::VectorMask8 frozen = tC.CompareLess(freezeC);
 
-            // Shields2013 + Bhatnagar2026 Eq. 3 clear-sky surface albedo.
+            // Shields2013 + Bhatnagar2026 Eq. 3 sea ice & canopy/terrain-masked land snowpack albedo.
             const math::FloatVector8 coldDeg = (freezeC - tC).Max(vZero);
             const math::FloatVector8 hIce = coldDeg * vIceMPerDeg;
             const math::FloatVector8 snowFrac = SmoothStepVec8(vSnowLo, vSnowHi, hIce);
-            const math::FloatVector8 aMax = vBlueIce + snowFrac * (vSnow - vBlueIce);
-            const math::FloatVector8 iceBlend = vOne - ExpVec8(hIce * vNegInvIceH);
-            const math::FloatVector8 frozenAlb = iceFreeAlb + (aMax - iceFreeAlb) * iceBlend;
+            const math::FloatVector8 aMaxOcean = vBlueIce + snowFrac * (vSnow - vBlueIce);
+            const math::FloatVector8 oceanBlend = vOne - ExpVec8(hIce * vNegInvIceH);
+            const math::FloatVector8 oceanFrozenAlb = iceFreeAlb + (aMaxOcean - iceFreeAlb) * oceanBlend;
+
+            const math::FloatVector8 glacierFrac = SmoothStepVec8(vLandGlacLo, vLandGlacHi, coldDeg);
+            const math::FloatVector8 aMaxLand = vLandSeasonal + glacierFrac * (vSnow - vLandSeasonal);
+            const math::FloatVector8 landBlend = vOne - ExpVec8(coldDeg * vNegInvLandSnowT);
+            const math::FloatVector8 landFrozenAlb = iceFreeAlb + (aMaxLand - iceFreeAlb) * landBlend;
+
+            const math::FloatVector8 frozenAlb = math::Select(isOcean, landFrozenAlb, oceanFrozenAlb);
             const math::FloatVector8 clearAlb = math::Select(frozen, iceFreeAlb, frozenAlb);
 
             // Dynamical cloud fraction & cloud-top albedo.

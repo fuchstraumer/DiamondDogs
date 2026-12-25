@@ -17,9 +17,11 @@
 #include <cstdint>
 #include <filesystem>
 #include <format>
+#include <fstream>
 #include <iostream>
 #include <optional>
 #include <span>
+#include <sstream>
 #include <string>
 #include <string_view>
 
@@ -84,6 +86,12 @@ namespace
     [[nodiscard]] FieldParity ComputeFieldParity(std::span<const float> ref, std::span<const float> test) noexcept;
     [[nodiscard]] bool VerifyCpuVsGpuParity(const planet::climate::ClimateStateM3& cpu_state,
                                             const planet::climate::ClimateStateM3& gpu_state);
+    [[nodiscard]] bool ExtractTopLevelJsonObject(std::string_view json_text,
+                                                 std::string_view key,
+                                                 std::string_view& out_object) noexcept;
+    [[nodiscard]] bool TryLoadRecordedPlanetFromRunDir(const std::filesystem::path& run_dir,
+                                                       planet::PlanetDescriptor& out_descriptor,
+                                                       std::string& out_error);
 }
 
 int main(int argc, char** argv)
@@ -213,6 +221,25 @@ int main(int argc, char** argv)
         planet::climate::ApplyDescriptorToGenotypeParams(descRes.Descriptor, params);
         biomeK = descRes.Descriptor.Art.BiomeCount;
         biomeGamma = descRes.Descriptor.Art.BiomeSpread;
+    }
+    else if (opts.RunDir.has_value())
+    {
+        planet::PlanetDescriptor recordedDesc{};
+        std::string recordedErr;
+
+        if (TryLoadRecordedPlanetFromRunDir(*opts.RunDir, recordedDesc, recordedErr))
+        {
+            planet::climate::ApplyDescriptorToGenotypeParams(recordedDesc, params);
+            biomeK = recordedDesc.Art.BiomeCount;
+            biomeGamma = recordedDesc.Art.BiomeSpread;
+        }
+        else if (!recordedErr.empty())
+        {
+            std::cerr << std::format("PlanetClimate: recorded planet descriptor in '{}': {}\n",
+                                     opts.RunDir->string(),
+                                     recordedErr);
+            return 1;
+        }
     }
 
     if (opts.S0.has_value())
@@ -837,5 +864,222 @@ namespace
         }
 
         return ok;
+    }
+
+    bool ExtractTopLevelJsonObject(std::string_view json_text,
+                                   std::string_view key,
+                                   std::string_view& out_object) noexcept
+    {
+        const size_t n = json_text.size();
+        int32_t braceDepth = 0;
+        bool inString = false;
+        bool escaped = false;
+        size_t i = 0u;
+
+        while (i < n)
+        {
+            const char c = json_text[i];
+
+            if (inString)
+            {
+                if (escaped)
+                {
+                    escaped = false;
+                }
+                else if (c == '\\')
+                {
+                    escaped = true;
+                }
+                else if (c == '"')
+                {
+                    inString = false;
+                }
+
+                ++i;
+                continue;
+            }
+
+            if (c == '{')
+            {
+                ++braceDepth;
+                ++i;
+                continue;
+            }
+
+            if (c == '}')
+            {
+                --braceDepth;
+                ++i;
+                continue;
+            }
+
+            if (c == '"')
+            {
+                const size_t keyStart = i + 1u;
+                size_t keyEnd = keyStart;
+                bool keyEscaped = false;
+
+                while (keyEnd < n)
+                {
+                    const char kc = json_text[keyEnd];
+
+                    if (keyEscaped)
+                    {
+                        keyEscaped = false;
+                    }
+                    else if (kc == '\\')
+                    {
+                        keyEscaped = true;
+                    }
+                    else if (kc == '"')
+                    {
+                        break;
+                    }
+
+                    ++keyEnd;
+                }
+
+                if (keyEnd >= n)
+                {
+                    return false;
+                }
+
+                const std::string_view foundKey = json_text.substr(keyStart, keyEnd - keyStart);
+                i = keyEnd + 1u;
+
+                if (braceDepth == 1 && foundKey == key)
+                {
+                    while (i < n && (json_text[i] == ' ' || json_text[i] == '\t' || json_text[i] == '\r'
+                                     || json_text[i] == '\n'))
+                    {
+                        ++i;
+                    }
+
+                    if (i >= n || json_text[i] != ':')
+                    {
+                        return false;
+                    }
+
+                    ++i;
+
+                    while (i < n && (json_text[i] == ' ' || json_text[i] == '\t' || json_text[i] == '\r'
+                                     || json_text[i] == '\n'))
+                    {
+                        ++i;
+                    }
+
+                    if (i >= n || json_text[i] != '{')
+                    {
+                        return false;
+                    }
+
+                    const size_t objStart = i;
+                    int32_t objDepth = 0;
+                    bool objStr = false;
+                    bool objEsc = false;
+
+                    while (i < n)
+                    {
+                        const char oc = json_text[i];
+
+                        if (objStr)
+                        {
+                            if (objEsc)
+                            {
+                                objEsc = false;
+                            }
+                            else if (oc == '\\')
+                            {
+                                objEsc = true;
+                            }
+                            else if (oc == '"')
+                            {
+                                objStr = false;
+                            }
+                        }
+                        else if (oc == '"')
+                        {
+                            objStr = true;
+                        }
+                        else if (oc == '{')
+                        {
+                            ++objDepth;
+                        }
+                        else if (oc == '}')
+                        {
+                            --objDepth;
+
+                            if (objDepth == 0)
+                            {
+                                out_object = json_text.substr(objStart, (i - objStart) + 1u);
+                                return true;
+                            }
+                        }
+
+                        ++i;
+                    }
+
+                    return false;
+                }
+
+                continue;
+            }
+
+            ++i;
+        }
+
+        return false;
+    }
+
+    bool TryLoadRecordedPlanetFromRunDir(const std::filesystem::path& run_dir,
+                                         planet::PlanetDescriptor& out_descriptor,
+                                         std::string& out_error)
+    {
+        const std::filesystem::path rawFramesPath = run_dir / "raw_frames.json";
+
+        if (!std::filesystem::exists(rawFramesPath))
+        {
+            return false;
+        }
+
+        std::ifstream file(rawFramesPath, std::ios::binary);
+
+        if (!file.is_open())
+        {
+            return false;
+        }
+
+        std::ostringstream buffer;
+        buffer << file.rdbuf();
+        const std::string text = buffer.str();
+        std::string_view planetObj;
+
+        if (!ExtractTopLevelJsonObject(text, "planet", planetObj))
+        {
+            return false;
+        }
+
+        const planet::DescriptorResult res = planet::ParsePlanetDescriptor(planetObj);
+
+        if (!res.Succeeded())
+        {
+            if (!res.Issues.empty())
+            {
+                const planet::DescriptorIssue& issue = res.Issues.front();
+                out_error = std::format("[{}] {}: {}",
+                                        planet::ToString(issue.Kind),
+                                        issue.Field,
+                                        issue.Message);
+            }
+            else
+            {
+                out_error = "failed to parse recorded planet descriptor";
+            }
+
+            return false;
+        }
+
+        out_descriptor = res.Descriptor;
+        return true;
     }
 }
