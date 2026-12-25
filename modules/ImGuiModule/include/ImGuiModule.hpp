@@ -5,6 +5,7 @@
 #include "RhiHandle.hpp"
 #include <cstdint>
 #include <filesystem>
+#include <string>
 
 struct ImDrawData;
 struct ImFont;
@@ -15,15 +16,19 @@ namespace rhi
     class Instance;
 }
 
+/** @brief The editor's faces. Each slot is one face; the size is chosen at each PushFont */
 struct ImGuiFontSet
 {
-    ImFont* Body{ nullptr };
-    ImFont* BodyBold{ nullptr };
-    ImFont* BodyItalic{ nullptr };
-    ImFont* HeaderBlinker{ nullptr };
-    ImFont* SectionBlinker{ nullptr };
-    ImFont* HeaderMichroma{ nullptr };
-    ImFont* SectionMichroma{ nullptr };
+    /** @brief Inria Sans Tab Light, with the Greek merge */
+    ImFont* Light{ nullptr };
+    /** @brief Inria Sans Tab Regular, with the Greek merge. ImGui's default font */
+    ImFont* Regular{ nullptr };
+    /** @brief Inria Sans Tab Bold, with the Greek merge */
+    ImFont* Bold{ nullptr };
+    /** @brief Inria Sans Tab Regular with the caption tracking (+6 % at 12.5 px) */
+    ImFont* Caption{ nullptr };
+    /** @brief Saira Tab Medium, for hero numbers only */
+    ImFont* Hero{ nullptr };
 };
 
 /** @brief What draws ImGui's lists */
@@ -52,6 +57,8 @@ struct ImGuiModuleCreateInfo
     bool InstallInputCallbacks{ false };
     /** @brief Optional root folder of the engine's TTF fonts (assets/fonts). Empty keeps ImGui's default font. */
     std::filesystem::path FontDirectory{};
+    /** @brief Where ImGui keeps the window and dock layout. Empty keeps no file */
+    std::filesystem::path IniFilePath{};
     ImGuiRenderer Renderer{ ImGuiRenderer::OfficialVulkan };
 };
 
@@ -80,9 +87,17 @@ public:
     void SetMinImageCount(uint32_t min_image_count);
     /** @brief Returns the loaded font slots. Every slot is non-null: missing files fall back to ImGui's default font. */
     [[nodiscard]] const ImGuiFontSet& Fonts() const noexcept;
+    /** @brief True when an input event waits for the next BeginFrame, or the window size is not the last frame's. Valid
+     *  between frames: the UI tick policy reads it to decide whether to begin a frame. */
+    [[nodiscard]] bool HasPendingInput() const;
+    /** @brief True when the last frame ended with an active item (a drag, a text field) or a moving window */
+    [[nodiscard]] bool IsInteracting() const;
 
 private:
     ImGuiFontSet fonts{};
+    // ImGui keeps a pointer to the path, so the module owns the string
+    std::string iniFilePath{};
+    void* window{ nullptr };
     ImGuiRenderer renderer{ ImGuiRenderer::Invalid };
 };
 

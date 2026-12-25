@@ -1,4 +1,5 @@
 #include "UiControls.hpp"
+#include "UiFrame.hpp"
 #include "ImGuiModule.hpp"
 #include "containers/SmallVector.hpp"
 #include "imgui.h"
@@ -6,94 +7,78 @@
 #include <algorithm>
 #include <cassert>
 #include <cmath>
+#include <cstdio>
 #include <format>
 #include <string>
 
 namespace
 {
     [[nodiscard]] bool HasActiveImGuiWindow() noexcept;
-    [[nodiscard]] float Scale() noexcept;
-    [[nodiscard]] float Px(float pixels) noexcept;
-    [[nodiscard]] float TextWidth(const ImGuiFontSet& fonts,
-                                  const dd::ui::UiTheme& theme,
-                                  dd::ui::TextRole role,
+    [[nodiscard]] float TextWidth(dd::ui::TextRole role,
                                   std::string_view text);
-    [[nodiscard]] float LineHeight(const ImGuiFontSet& fonts,
-                                   const dd::ui::UiTheme& theme,
-                                   dd::ui::TextRole role);
+    [[nodiscard]] float LineHeight(dd::ui::TextRole role);
     void PutText(ImDrawList* draw_list,
-                 const ImGuiFontSet& fonts,
-                 const dd::ui::UiTheme& theme,
                  dd::ui::TextRole role,
                  const ImVec2& position,
                  uint32_t color,
                  std::string_view text);
     void PutTextRight(ImDrawList* draw_list,
-                      const ImGuiFontSet& fonts,
-                      const dd::ui::UiTheme& theme,
                       dd::ui::TextRole role,
                       const ImVec2& right_position,
                       uint32_t color,
                       std::string_view text);
-    void TextItem(const ImGuiFontSet& fonts,
-                  const dd::ui::UiTheme& theme,
-                  dd::ui::TextRole role,
+    void TextItem(dd::ui::TextRole role,
                   uint32_t color,
                   std::string_view text);
-    void DrawSliderTooltip(const ImGuiFontSet& fonts,
-                           const dd::ui::UiTheme& theme,
-                           std::string_view label,
+    void DrawSliderTooltip(std::string_view label,
                            std::string_view hint);
     [[nodiscard]] int32_t DrawOptionRow(const char* id,
                                         std::string_view label,
                                         std::span<const std::string_view> options,
                                         std::span<const bool> on,
                                         int32_t columns,
-                                        uint32_t selected_color,
-                                        const dd::ui::UiTheme& theme,
-                                        const ImGuiFontSet& fonts);
+                                        uint32_t selected_color);
     [[nodiscard]] bool DrawSliderRowImpl(const dd::ui::SliderParams& params,
                                          bool centered,
-                                         float* value,
-                                         const dd::ui::UiTheme& theme,
-                                         const ImGuiFontSet& fonts);
+                                         float* value);
+    void FormatValue(double value,
+                     std::string_view format,
+                     foundation::SmallVector<char, 64>& out);
 }
 
 namespace dd::ui
 {
-    void DrawSectionHeader(std::string_view label, const UiTheme& theme, const ImGuiFontSet& fonts)
+    void DrawSectionHeader(std::string_view label)
     {
         if (!HasActiveImGuiWindow())
         {
             return;
         }
 
-        ImGui::Dummy(ImVec2{ 0.0f, Px(theme.Spacing.Space2) });
+        ImGui::Dummy(ImVec2{ 0.0f, dd::ui::Px(dd::ui::CurrentTheme().Spacing.Space2) });
 
         ImDrawList* drawList = ImGui::GetWindowDrawList();
         const ImVec2 position = ImGui::GetCursorScreenPos();
         const float availWidth = std::max(ImGui::GetContentRegionAvail().x, 0.0f);
-        const float labelHeight = LineHeight(fonts, theme, TextRole::Caps);
+        const float labelHeight = LineHeight(TextRole::Caption);
 
-        PutText(drawList, fonts, theme, TextRole::Caps, position, theme.Colors.TextLabel, label);
+        PutText(drawList, TextRole::Caption, position, dd::ui::CurrentTheme().Colors.TextLabel, label);
 
-        const float lineStart = position.x + TextWidth(fonts, theme, TextRole::Caps, label) + Px(theme.Spacing.Space2);
+        const float lineStart = position.x + TextWidth(TextRole::Caption, label) + dd::ui::Px(dd::ui::CurrentTheme().Spacing.Space2);
         const float lineY = position.y + 0.5f * labelHeight;
         const float lineEnd = position.x + availWidth;
 
         if (lineStart < lineEnd)
         {
-            drawList->AddLineH(lineStart, lineEnd, lineY, theme.Colors.LineWeak, 1.0f);
+            drawList->AddLineH(lineStart, lineEnd, lineY, dd::ui::CurrentTheme().Colors.LineWeak, 1.0f);
         }
 
-        ImGui::Dummy(ImVec2{ availWidth, labelHeight + Px(theme.Spacing.Space1) });
+        ImGui::Dummy(ImVec2{ availWidth, labelHeight + dd::ui::Px(dd::ui::CurrentTheme().Spacing.Space1) });
     }
 
     void DrawKeyValue(std::string_view label,
                       std::string_view value,
-                      std::string_view unit,
-                      const UiTheme& theme,
-                      const ImGuiFontSet& fonts)
+                      std::string_view unit)
     {
         if (!HasActiveImGuiWindow())
         {
@@ -103,58 +88,240 @@ namespace dd::ui
         ImDrawList* drawList = ImGui::GetWindowDrawList();
         const ImVec2 position = ImGui::GetCursorScreenPos();
         const float availWidth = std::max(ImGui::GetContentRegionAvail().x, 0.0f);
-        const float rowHeight = Px(theme.Spacing.KeyValueHeight);
+        const float rowHeight = dd::ui::Px(dd::ui::CurrentTheme().Spacing.KeyValueHeight);
         const float centerY = position.y + 0.5f * rowHeight;
-        const float bodyHeight = LineHeight(fonts, theme, TextRole::Body);
+        const float bodyHeight = LineHeight(TextRole::Row);
 
         PutText(drawList,
-                fonts,
-                theme,
-                TextRole::Body,
+                TextRole::Row,
                 ImVec2{ position.x, centerY - 0.5f * bodyHeight },
-                theme.Colors.TextLabel,
+                dd::ui::CurrentTheme().Colors.TextLabel,
                 label);
 
         float rightEdge = position.x + availWidth;
 
         if (!unit.empty())
         {
-            const float smallHeight = LineHeight(fonts, theme, TextRole::Small);
+            const float smallHeight = LineHeight(TextRole::Unit);
             const ImVec2 unitPos{ rightEdge, centerY - 0.5f * smallHeight };
-            PutTextRight(drawList, fonts, theme, TextRole::Small, unitPos, theme.Colors.TextHint, unit);
-            rightEdge -= TextWidth(fonts, theme, TextRole::Small, unit) + Px(theme.Spacing.Space1);
+            PutTextRight(drawList, TextRole::Unit, unitPos, dd::ui::CurrentTheme().Colors.TextHint, unit);
+            rightEdge -= TextWidth(TextRole::Unit, unit) + dd::ui::Px(dd::ui::CurrentTheme().Spacing.Space1);
         }
 
         PutTextRight(drawList,
-                     fonts,
-                     theme,
-                     TextRole::Body,
+                     TextRole::Row,
                      ImVec2{ rightEdge, centerY - 0.5f * bodyHeight },
-                     theme.Colors.TextValue,
+                     dd::ui::CurrentTheme().Colors.TextValue,
                      value);
 
         const float dummyHeight = std::max(rowHeight - ImGui::GetStyle().ItemSpacing.y, 0.0f);
         ImGui::Dummy(ImVec2{ availWidth, dummyHeight });
     }
 
-    void DrawNote(std::string_view text, const UiTheme& theme, const ImGuiFontSet& fonts)
+    bool DrawLitDrag(const LitDragParams& params,
+                     double* value)
+    {
+        if (value == nullptr || params.Id == nullptr || !HasActiveImGuiWindow())
+        {
+            return false;
+        }
+
+        const UiTheme& theme = CurrentTheme();
+        const ImGuiID id = ImGui::GetID(params.Id);
+        const bool typing = ImGui::TempInputIsActive(id);
+        ImDrawList* drawList = ImGui::GetWindowDrawList();
+        const ImVec2 fieldMin = ImGui::GetCursorScreenPos();
+        const float width = std::max(ImGui::CalcItemWidth(), 1.0f);
+        const ImVec2 fieldMax{ fieldMin.x + width, fieldMin.y + ImGui::GetFrameHeight() };
+        const uint32_t tint = params.Tint != 0u ? params.Tint : IM_COL32(255, 255, 255, 255);
+        const bool bounded = params.HasBounds && params.Max > params.Min;
+
+        drawList->AddRectFilled(fieldMin, fieldMax, theme.Colors.FieldRest);
+
+        if (!typing)
+        {
+            drawList->AddRectFilled(fieldMin, fieldMax, WithAlpha(tint, 0.05f));
+
+            if (bounded)
+            {
+                double fraction = (*value - params.Min) / (params.Max - params.Min);
+
+                if (params.Logarithmic && params.Min > 0.0 && *value > 0.0)
+                {
+                    fraction = std::log(*value / params.Min) / std::log(params.Max / params.Min);
+                }
+
+                fraction = std::clamp(fraction, 0.0, 1.0);
+                const float thumbX = fieldMin.x + static_cast<float>(fraction) * width;
+                const float halfThumb = Px(1.0f);
+                drawList->AddRectFilled(fieldMin, ImVec2{ thumbX, fieldMax.y }, WithAlpha(tint, 0.14f));
+                drawList->AddRectFilled(ImVec2{ std::max(thumbX - halfThumb, fieldMin.x), fieldMin.y },
+                                        ImVec2{ std::min(thumbX + halfThumb, fieldMax.x), fieldMax.y },
+                                        WithAlpha(tint, 0.85f));
+            }
+        }
+
+        const bool fixedFormat = params.Format.size() == 4 && params.Format[0] == '%' && params.Format[3] == 'f';
+        const std::string editFormat = fixedFormat ? std::string{ params.Format } : std::string{ "%.6g" };
+
+        const double speed = params.Speed > 0.0 ? params.Speed
+                                                : bounded ? (params.Max - params.Min) / std::max(2.0 * width, 1.0)
+                                                          : 0.01;
+        const double* minPointer = bounded ? &params.Min : nullptr;
+        const double* maxPointer = bounded ? &params.Max : nullptr;
+        ImGuiSliderFlags flags = ImGuiSliderFlags_NoRoundToFormat;
+
+        if (bounded)
+        {
+            flags |= ImGuiSliderFlags_AlwaysClamp;
+        }
+
+        if (params.Logarithmic)
+        {
+            flags |= ImGuiSliderFlags_Logarithmic;
+        }
+
+        // the drag widget draws no frame and, except while typing, no text: the field above is its look
+        ImGui::PushStyleColor(ImGuiCol_FrameBg, IM_COL32(0, 0, 0, 0));
+        ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, IM_COL32(0, 0, 0, 0));
+        ImGui::PushStyleColor(ImGuiCol_FrameBgActive, IM_COL32(0, 0, 0, 0));
+        ImGui::PushStyleColor(ImGuiCol_Border, IM_COL32(0, 0, 0, 0));
+        ImGui::PushStyleColor(ImGuiCol_Text, typing ? theme.Colors.TextValue : IM_COL32(0, 0, 0, 0));
+        const bool changed = ImGui::DragScalar(params.Id,
+                                               ImGuiDataType_Double,
+                                               value,
+                                               static_cast<float>(speed),
+                                               minPointer,
+                                               maxPointer,
+                                               editFormat.c_str(),
+                                               flags);
+        ImGui::PopStyleColor(5);
+
+        const bool hot = ImGui::IsItemHovered() || ImGui::IsItemActive();
+
+        if (!typing)
+        {
+            foundation::SmallVector<char, 64> valueText;
+            FormatValue(*value, params.Format, valueText);
+            const std::string_view shown{ valueText.data() };
+            const float padding = Px(theme.Spacing.Space2);
+            const float valueY = 0.5f * (fieldMin.y + fieldMax.y) - 0.5f * LineHeight(TextRole::Row);
+            PutText(drawList, TextRole::Row, ImVec2{ fieldMin.x + padding, valueY }, theme.Colors.TextValue, shown);
+
+            if (!params.Unit.empty())
+            {
+                const float unitX = fieldMin.x + padding + TextWidth(TextRole::Row, shown) + Px(theme.Spacing.Space1);
+                const float unitY = 0.5f * (fieldMin.y + fieldMax.y) - 0.5f * LineHeight(TextRole::Unit);
+                PutText(drawList, TextRole::Unit, ImVec2{ unitX, unitY }, theme.Colors.TextHint, params.Unit);
+            }
+
+            if (!params.Secondary.empty())
+            {
+                const float secondaryY = 0.5f * (fieldMin.y + fieldMax.y) - 0.5f * LineHeight(TextRole::Unit);
+                PutTextRight(drawList,
+                             TextRole::Unit,
+                             ImVec2{ fieldMax.x - padding, secondaryY },
+                             theme.Colors.TextHint,
+                             params.Secondary);
+            }
+        }
+
+        if (hot)
+        {
+            drawList->AddRect(fieldMin, fieldMax, theme.Colors.Accent, 0.0f, Px(1.0f), 0);
+        }
+
+        return changed;
+    }
+
+    bool DrawSectionFold(std::string_view label,
+                         bool default_open)
+    {
+        if (!HasActiveImGuiWindow())
+        {
+            return default_open;
+        }
+
+        const UiTheme& theme = CurrentTheme();
+        ImGui::PushID(label.data(), label.data() + label.size());
+        const ImGuiID stateId = ImGui::GetID("##fold_state");
+        ImGuiStorage* storage = ImGui::GetStateStorage();
+        bool open = storage->GetBool(stateId, default_open);
+
+        ImGui::Dummy(ImVec2{ 0.0f, Px(theme.Spacing.Space2) });
+        ImDrawList* drawList = ImGui::GetWindowDrawList();
+        const ImVec2 position = ImGui::GetCursorScreenPos();
+        const float availWidth = std::max(ImGui::GetContentRegionAvail().x, 1.0f);
+        const float labelHeight = LineHeight(TextRole::Caption);
+
+        if (ImGui::InvisibleButton("##fold", ImVec2{ availWidth, std::max(labelHeight, 1.0f) }))
+        {
+            open = !open;
+            storage->SetBool(stateId, open);
+        }
+
+        const uint32_t color = ImGui::IsItemHovered() ? theme.Colors.TextValue : theme.Colors.TextLabel;
+        const float arrowSize = Px(7.0f);
+        const ImVec2 arrowCenter{ position.x + 0.5f * arrowSize, position.y + 0.5f * labelHeight };
+
+        if (open)
+        {
+            drawList->AddTriangleFilled(ImVec2{ arrowCenter.x - 0.5f * arrowSize, arrowCenter.y - 0.25f * arrowSize },
+                                        ImVec2{ arrowCenter.x + 0.5f * arrowSize, arrowCenter.y - 0.25f * arrowSize },
+                                        ImVec2{ arrowCenter.x, arrowCenter.y + 0.35f * arrowSize },
+                                        color);
+        }
+        else
+        {
+            drawList->AddTriangleFilled(ImVec2{ arrowCenter.x - 0.25f * arrowSize, arrowCenter.y - 0.5f * arrowSize },
+                                        ImVec2{ arrowCenter.x + 0.35f * arrowSize, arrowCenter.y },
+                                        ImVec2{ arrowCenter.x - 0.25f * arrowSize, arrowCenter.y + 0.5f * arrowSize },
+                                        color);
+        }
+
+        const float textX = position.x + arrowSize + Px(theme.Spacing.Space1);
+        PutText(drawList, TextRole::Caption, ImVec2{ textX, position.y }, color, label);
+
+        const float lineStart = textX + TextWidth(TextRole::Caption, label) + Px(theme.Spacing.Space2);
+        const float lineEnd = position.x + availWidth;
+
+        if (lineStart < lineEnd)
+        {
+            drawList->AddLineH(lineStart, lineEnd, position.y + 0.5f * labelHeight, theme.Colors.LineWeak, 1.0f);
+        }
+
+        ImGui::Dummy(ImVec2{ availWidth, Px(theme.Spacing.Space1) });
+        ImGui::PopID();
+        return open;
+    }
+
+    void DrawWarning(std::string_view text)
     {
         if (!HasActiveImGuiWindow())
         {
             return;
         }
 
-        ImGui::Dummy(ImVec2{ 0.0f, Px(theme.Spacing.Space1) });
-        TextItem(fonts, theme, TextRole::Note, theme.Colors.TextHint, text);
+        ImGui::Dummy(ImVec2{ 0.0f, dd::ui::Px(dd::ui::CurrentTheme().Spacing.Space1) });
+        TextItem(TextRole::Note, dd::ui::CurrentTheme().Colors.Warning, text);
+    }
+
+    void DrawNote(std::string_view text)
+    {
+        if (!HasActiveImGuiWindow())
+        {
+            return;
+        }
+
+        ImGui::Dummy(ImVec2{ 0.0f, dd::ui::Px(dd::ui::CurrentTheme().Spacing.Space1) });
+        TextItem(TextRole::Note, dd::ui::CurrentTheme().Colors.TextHint, text);
     }
 
     bool DrawTelemetryToggle(const char* id,
                              std::string_view label,
                              std::string_view state_off,
                              std::string_view state_on,
-                             bool* value,
-                             const UiTheme& theme,
-                             const ImGuiFontSet& fonts)
+                             bool* value)
     {
         if (value == nullptr || !HasActiveImGuiWindow())
         {
@@ -171,8 +338,8 @@ namespace dd::ui
         on.push_back(!(*value));
         on.push_back(*value);
 
-        const uint32_t selectedColor = *value ? theme.Colors.Accent : theme.Colors.TextValue;
-        const int32_t clicked = DrawOptionRow(id, label, options, on, 2, selectedColor, theme, fonts);
+        const uint32_t selectedColor = *value ? dd::ui::CurrentTheme().Colors.Accent : dd::ui::CurrentTheme().Colors.TextValue;
+        const int32_t clicked = DrawOptionRow(id, label, options, on, 2, selectedColor);
 
         if (clicked < 0)
         {
@@ -188,9 +355,7 @@ namespace dd::ui
     bool DrawSegmentedSelector(const char* id,
                                std::span<const std::string_view> options,
                                int32_t& selected,
-                               int32_t columns,
-                               const UiTheme& theme,
-                               const ImGuiFontSet& fonts)
+                               int32_t columns)
     {
         const int32_t count = static_cast<int32_t>(std::ssize(options));
 
@@ -213,9 +378,7 @@ namespace dd::ui
                                               options,
                                               on,
                                               columns,
-                                              theme.Colors.Accent,
-                                              theme,
-                                              fonts);
+                                              dd::ui::CurrentTheme().Colors.Accent);
 
         if (clicked < 0)
         {
@@ -227,17 +390,13 @@ namespace dd::ui
     }
 
     bool DrawArtistSlider(const SliderParams& params,
-                          float* value,
-                          const UiTheme& theme,
-                          const ImGuiFontSet& fonts)
+                          float* value)
     {
-        return DrawSliderRowImpl(params, false, value, theme, fonts);
+        return DrawSliderRowImpl(params, false, value);
     }
 
     bool DrawAngleSlider(const SliderParams& params,
-                         float* degrees,
-                         const UiTheme& theme,
-                         const ImGuiFontSet& fonts)
+                         float* degrees)
     {
         if (degrees == nullptr || !HasActiveImGuiWindow())
         {
@@ -259,7 +418,7 @@ namespace dd::ui
             resolved.UnitText = "deg";
         }
 
-        const bool changed = DrawSliderRowImpl(resolved, true, degrees, theme, fonts);
+        const bool changed = DrawSliderRowImpl(resolved, true, degrees);
 
         if (changed && std::abs(*degrees) < k_AngleSnapDegrees && ImGui::IsItemActive())
         {
@@ -277,39 +436,19 @@ namespace
         return ImGui::GetCurrentContext() != nullptr && ImGui::GetCurrentWindowRead() != nullptr;
     }
 
-    float Scale() noexcept
-    {
-        if (ImGui::GetCurrentContext() == nullptr)
-        {
-            return 1.0f;
-        }
-
-        const ImGuiStyle& style = ImGui::GetStyle();
-        return style.FontScaleMain * style.FontScaleDpi;
-    }
-
-    float Px(float pixels) noexcept
-    {
-        return pixels * Scale();
-    }
-
-    float TextWidth(const ImGuiFontSet& fonts,
-                    const dd::ui::UiTheme& theme,
-                    dd::ui::TextRole role,
+    float TextWidth(dd::ui::TextRole role,
                     std::string_view text)
     {
-        const dd::ui::ResolvedFont resolved = dd::ui::ResolveFont(fonts, theme, role);
+        const dd::ui::ResolvedFont resolved = dd::ui::ResolveFont(role);
         ImGui::PushFont(resolved.Font, resolved.Size);
         const ImVec2 size = ImGui::CalcTextSize(text.data(), text.data() + text.size());
         ImGui::PopFont();
         return size.x;
     }
 
-    float LineHeight(const ImGuiFontSet& fonts,
-                     const dd::ui::UiTheme& theme,
-                     dd::ui::TextRole role)
+    float LineHeight(dd::ui::TextRole role)
     {
-        const dd::ui::ResolvedFont resolved = dd::ui::ResolveFont(fonts, theme, role);
+        const dd::ui::ResolvedFont resolved = dd::ui::ResolveFont(role);
         ImGui::PushFont(resolved.Font, resolved.Size);
         const float height = ImGui::GetTextLineHeight();
         ImGui::PopFont();
@@ -317,14 +456,12 @@ namespace
     }
 
     void PutText(ImDrawList* draw_list,
-                 const ImGuiFontSet& fonts,
-                 const dd::ui::UiTheme& theme,
                  dd::ui::TextRole role,
                  const ImVec2& position,
                  uint32_t color,
                  std::string_view text)
     {
-        const dd::ui::ResolvedFont resolved = dd::ui::ResolveFont(fonts, theme, role);
+        const dd::ui::ResolvedFont resolved = dd::ui::ResolveFont(role);
         ImGui::PushFont(resolved.Font, resolved.Size);
         draw_list->AddText(ImGui::GetFont(),
                            ImGui::GetFontSize(),
@@ -336,30 +473,24 @@ namespace
     }
 
     void PutTextRight(ImDrawList* draw_list,
-                      const ImGuiFontSet& fonts,
-                      const dd::ui::UiTheme& theme,
                       dd::ui::TextRole role,
                       const ImVec2& right_position,
                       uint32_t color,
                       std::string_view text)
     {
-        const float width = TextWidth(fonts, theme, role, text);
+        const float width = TextWidth(role, text);
         PutText(draw_list,
-                fonts,
-                theme,
                 role,
                 ImVec2{ right_position.x - width, right_position.y },
                 color,
                 text);
     }
 
-    void TextItem(const ImGuiFontSet& fonts,
-                  const dd::ui::UiTheme& theme,
-                  dd::ui::TextRole role,
+    void TextItem(dd::ui::TextRole role,
                   uint32_t color,
                   std::string_view text)
     {
-        const dd::ui::ResolvedFont resolved = dd::ui::ResolveFont(fonts, theme, role);
+        const dd::ui::ResolvedFont resolved = dd::ui::ResolveFont(role);
         ImGui::PushFont(resolved.Font, resolved.Size);
         ImGui::PushStyleColor(ImGuiCol_Text, color);
         ImGui::TextUnformatted(text.data(), text.data() + text.size());
@@ -367,14 +498,12 @@ namespace
         ImGui::PopFont();
     }
 
-    void DrawSliderTooltip(const ImGuiFontSet& fonts,
-                           const dd::ui::UiTheme& theme,
-                           std::string_view label,
+    void DrawSliderTooltip(std::string_view label,
                            std::string_view hint)
     {
         ImGui::BeginTooltip();
-        TextItem(fonts, theme, dd::ui::TextRole::Caps, theme.Colors.TextValue, label);
-        TextItem(fonts, theme, dd::ui::TextRole::Small, theme.Colors.TextLabel, hint);
+        TextItem(dd::ui::TextRole::Caption, dd::ui::CurrentTheme().Colors.TextValue, label);
+        TextItem(dd::ui::TextRole::Row, dd::ui::CurrentTheme().Colors.TextLabel, hint);
         ImGui::EndTooltip();
     }
 
@@ -383,9 +512,7 @@ namespace
                           std::span<const std::string_view> options,
                           std::span<const bool> on,
                           int32_t columns,
-                          uint32_t selected_color,
-                          const dd::ui::UiTheme& theme,
-                          const ImGuiFontSet& fonts)
+                          uint32_t selected_color)
     {
         constexpr float k_OptionPadding = 20.0f;
         const int32_t count = static_cast<int32_t>(std::ssize(options));
@@ -400,7 +527,7 @@ namespace
         const float availWidth = std::max(ImGui::GetContentRegionAvail().x, 1.0f);
         const int32_t clampedColumns = std::clamp(columns, 1, count);
         const int32_t rows = (count + clampedColumns - 1) / clampedColumns;
-        const float cellHeight = Px(theme.Spacing.OptionHeight);
+        const float cellHeight = dd::ui::Px(dd::ui::CurrentTheme().Spacing.OptionHeight);
 
         foundation::SmallVector<float, 16> textWidths;
         static_assert(decltype(textWidths)::k_UseFixedInlineCopy);
@@ -409,7 +536,7 @@ namespace
 
         for (int32_t index = 0; index < count; ++index)
         {
-            const float width = TextWidth(fonts, theme, dd::ui::TextRole::Caps, options[static_cast<size_t>(index)]);
+            const float width = TextWidth(dd::ui::TextRole::Caption, options[static_cast<size_t>(index)]);
             textWidths[static_cast<size_t>(index)] = width;
             textTotal += width;
         }
@@ -420,28 +547,26 @@ namespace
 
         if (!label.empty())
         {
-            const float labelWidth = TextWidth(fonts, theme, dd::ui::TextRole::Body, label);
+            const float labelWidth = TextWidth(dd::ui::TextRole::Row, label);
             const float besideOffset =
-                std::max(Px(theme.Spacing.LabelColumnWidth), labelWidth + Px(theme.Spacing.Space3));
+                std::max(dd::ui::Px(dd::ui::CurrentTheme().Spacing.LabelColumnWidth), labelWidth + dd::ui::Px(dd::ui::CurrentTheme().Spacing.Space3));
             const float besideWidth = availWidth - besideOffset;
-            const float neededWidth = textTotal + static_cast<float>(count) * Px(k_OptionPadding);
+            const float neededWidth = textTotal + static_cast<float>(count) * dd::ui::Px(k_OptionPadding);
             const bool stacked = rows == 1 && neededWidth > besideWidth;
-            const float bodyHeight = LineHeight(fonts, theme, dd::ui::TextRole::Body);
+            const float bodyHeight = LineHeight(dd::ui::TextRole::Row);
 
             if (stacked)
             {
-                PutText(drawList, fonts, theme, dd::ui::TextRole::Body, start, theme.Colors.TextLabel, label);
-                cellsTop = start.y + bodyHeight + Px(theme.Spacing.Space1);
+                PutText(drawList, dd::ui::TextRole::Row, start, dd::ui::CurrentTheme().Colors.TextLabel, label);
+                cellsTop = start.y + bodyHeight + dd::ui::Px(dd::ui::CurrentTheme().Spacing.Space1);
             }
             else
             {
                 const float labelY = start.y + 0.5f * (cellHeight - bodyHeight);
                 PutText(drawList,
-                        fonts,
-                        theme,
-                        dd::ui::TextRole::Body,
+                        dd::ui::TextRole::Row,
                         ImVec2{ start.x, labelY },
-                        theme.Colors.TextLabel,
+                        dd::ui::CurrentTheme().Colors.TextLabel,
                         label);
                 left = start.x + besideOffset;
                 width = std::max(besideWidth, 1.0f);
@@ -449,7 +574,7 @@ namespace
         }
 
         const float rowsBottom = cellsTop + static_cast<float>(rows) * cellHeight;
-        const float captionHeight = LineHeight(fonts, theme, dd::ui::TextRole::Caps);
+        const float captionHeight = LineHeight(dd::ui::TextRole::Caption);
         int32_t clicked = -1;
         const char* safeId = (id != nullptr && id[0] != '\0') ? id : "##option_row";
 
@@ -489,7 +614,7 @@ namespace
 
                 const bool hovered = ImGui::IsItemHovered();
                 const bool selected = index < static_cast<int32_t>(std::ssize(on)) && on[static_cast<size_t>(index)];
-                uint32_t textColor = hovered ? theme.Colors.TextValue : theme.Colors.TextLabel;
+                uint32_t textColor = hovered ? dd::ui::CurrentTheme().Colors.TextValue : dd::ui::CurrentTheme().Colors.TextLabel;
 
                 if (selected)
                 {
@@ -499,16 +624,14 @@ namespace
                 const float textX = cellLeft + 0.5f * (cellWidth - textWidth);
                 const float textY = cellTop + 0.5f * (cellHeight - captionHeight);
                 PutText(drawList,
-                        fonts,
-                        theme,
-                        dd::ui::TextRole::Caps,
+                        dd::ui::TextRole::Caption,
                         ImVec2{ textX, textY },
                         textColor,
                         options[static_cast<size_t>(index)]);
 
                 if (selected)
                 {
-                    const float underlineY = cellTop + cellHeight - Px(1.0f);
+                    const float underlineY = cellTop + cellHeight - dd::ui::Px(1.0f);
                     drawList->AddLineH(textX, textX + textWidth, underlineY, selected_color, 1.0f);
                 }
 
@@ -518,7 +641,7 @@ namespace
 
         ImGui::PopID();
 
-        const float trailingGap = label.empty() ? Px(theme.Spacing.Space2) : 0.0f;
+        const float trailingGap = label.empty() ? dd::ui::Px(dd::ui::CurrentTheme().Spacing.Space2) : 0.0f;
         ImGui::SetCursorScreenPos(ImVec2{ start.x, rowsBottom });
         ImGui::Dummy(ImVec2{ 1.0f, trailingGap });
         return clicked;
@@ -526,9 +649,7 @@ namespace
 
     bool DrawSliderRowImpl(const dd::ui::SliderParams& params,
                            bool centered,
-                           float* value,
-                           const dd::ui::UiTheme& theme,
-                           const ImGuiFontSet& fonts)
+                           float* value)
     {
         if (value == nullptr || !HasActiveImGuiWindow())
         {
@@ -556,7 +677,7 @@ namespace
         const ImGuiID id = window->GetID(safeId);
         const ImVec2 origin = window->DC.CursorPos;
         const float width = std::max(ImGui::GetContentRegionAvail().x, 1.0f);
-        const float rowHeight = Px(theme.Spacing.SliderRowHeight);
+        const float rowHeight = dd::ui::Px(dd::ui::CurrentTheme().Spacing.SliderRowHeight);
         const ImRect rowBounds{ origin, ImVec2{ origin.x + width, origin.y + rowHeight } };
 
         ImGui::ItemSize(rowBounds);
@@ -598,17 +719,17 @@ namespace
 
         const bool active = context.ActiveId == id;
         ImDrawList* drawList = window->DrawList;
-        const uint32_t labelColor = (hovered || active || typing) ? theme.Colors.TextValue : theme.Colors.TextLabel;
-        PutText(drawList, fonts, theme, dd::ui::TextRole::Body, origin, labelColor, params.Label);
+        const uint32_t labelColor = (hovered || active || typing) ? dd::ui::CurrentTheme().Colors.TextValue : dd::ui::CurrentTheme().Colors.TextLabel;
+        PutText(drawList, dd::ui::TextRole::Row, origin, labelColor, params.Label);
 
         float minValue = params.Min;
         float maxValue = params.Max;
 
         if (typing)
         {
-            const float entryWidth = Px(k_EntryWidth);
-            const ImVec2 entryMax{ origin.x + width, origin.y + Px(k_EntryHeight) };
-            const ImRect entryBounds{ ImVec2{ entryMax.x - entryWidth, origin.y - Px(k_EntryOffsetY) }, entryMax };
+            const float entryWidth = dd::ui::Px(k_EntryWidth);
+            const ImVec2 entryMax{ origin.x + width, origin.y + dd::ui::Px(k_EntryHeight) };
+            const ImRect entryBounds{ ImVec2{ entryMax.x - entryWidth, origin.y - dd::ui::Px(k_EntryOffsetY) }, entryMax };
             return ImGui::TempInputScalar(entryBounds,
                                           id,
                                           safeId,
@@ -642,29 +763,25 @@ namespace
 
         if (!params.UnitText.empty())
         {
-            const float unitWidth = TextWidth(fonts, theme, dd::ui::TextRole::Small, params.UnitText);
-            const float bodyHeight = LineHeight(fonts, theme, dd::ui::TextRole::Body);
-            const float smallHeight = LineHeight(fonts, theme, dd::ui::TextRole::Small);
+            const float unitWidth = TextWidth(dd::ui::TextRole::Unit, params.UnitText);
+            const float bodyHeight = LineHeight(dd::ui::TextRole::Row);
+            const float smallHeight = LineHeight(dd::ui::TextRole::Unit);
             const float unitY = origin.y + 0.5f * (bodyHeight - smallHeight);
             PutTextRight(drawList,
-                         fonts,
-                         theme,
-                         dd::ui::TextRole::Small,
+                         dd::ui::TextRole::Unit,
                          ImVec2{ valueRight, unitY },
-                         theme.Colors.TextHint,
+                         dd::ui::CurrentTheme().Colors.TextHint,
                          params.UnitText);
-            valueRight -= unitWidth + Px(theme.Spacing.Space1);
+            valueRight -= unitWidth + dd::ui::Px(dd::ui::CurrentTheme().Spacing.Space1);
         }
 
         PutTextRight(drawList,
-                     fonts,
-                     theme,
-                     dd::ui::TextRole::Body,
+                     dd::ui::TextRole::Row,
                      ImVec2{ valueRight, origin.y },
-                     theme.Colors.TextValue,
+                     dd::ui::CurrentTheme().Colors.TextValue,
                      params.ValueText);
 
-        const float trackY = origin.y + Px(k_SliderTrackOffset);
+        const float trackY = origin.y + dd::ui::Px(k_SliderTrackOffset);
         const float handleX = 0.5f * (grabBounds.Min.x + grabBounds.Max.x);
         const float grabSize = ImGui::GetStyle().GrabMinSize;
         const float usableWidth = std::max(width - grabSize, 1.0f);
@@ -674,35 +791,53 @@ namespace
         const float zeroX = origin.x + 0.5f * grabSize + zeroFraction * usableWidth;
         const float fillStartX = centered ? zeroX : origin.x;
 
-        drawList->AddLineH(origin.x, origin.x + width, trackY, theme.Colors.LineStrong, 1.0f);
+        drawList->AddLineH(origin.x, origin.x + width, trackY, dd::ui::CurrentTheme().Colors.FieldEdge, 1.0f);
         // the 2 px fill keeps the pre-1.93 centred stroke; the look pass decides its new position
         drawList->AddLine(ImVec2{ fillStartX, trackY },
                           ImVec2{ handleX, trackY },
-                          theme.Colors.Accent,
+                          dd::ui::CurrentTheme().Colors.Accent,
                           2.0f,
                           ImDrawFlags_StrokeLegacy);
 
         if (centered)
         {
             drawList->AddLineV(zeroX,
-                               trackY - Px(k_ZeroTickHalfHeight),
-                               trackY + Px(k_ZeroTickHalfHeight),
-                               theme.Colors.LineStrong,
+                               trackY - dd::ui::Px(k_ZeroTickHalfHeight),
+                               trackY + dd::ui::Px(k_ZeroTickHalfHeight),
+                               dd::ui::CurrentTheme().Colors.LineStrong,
                                1.0f);
         }
 
         const bool hot = hovered || active;
-        const float handleRadius = Px(hot ? k_HandleRadiusHot : k_HandleRadius);
+        const float handleRadius = dd::ui::Px(hot ? k_HandleRadiusHot : k_HandleRadius);
         drawList->AddCircleFilled(ImVec2{ handleX, trackY },
                                   handleRadius,
-                                  active ? theme.Colors.Accent : theme.Colors.TextValue,
+                                  active ? dd::ui::CurrentTheme().Colors.Accent : dd::ui::CurrentTheme().Colors.TextValue,
                                   k_HandleSegments);
 
         if (hovered && !active && !params.Hint.empty() && ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal))
         {
-            DrawSliderTooltip(fonts, theme, params.Label, params.Hint);
+            DrawSliderTooltip(params.Label, params.Hint);
         }
 
         return changed;
+    }
+
+    void FormatValue(double value,
+                     std::string_view format,
+                     foundation::SmallVector<char, 64>& out)
+    {
+        out.resize(64, '\0');
+
+        // literal format strings only, so that -Wformat-security stays clean
+        if (format.size() == 4 && format[0] == '%' && format[1] == '.' && format[2] >= '0' && format[2] <= '6'
+            && format[3] == 'f')
+        {
+            const int precision = format[2] - '0';
+            std::snprintf(out.data(), out.size(), "%.*f", precision, value);
+            return;
+        }
+
+        std::snprintf(out.data(), out.size(), "%.4g", value);
     }
 }

@@ -18,6 +18,7 @@ enum class ClimateError : uint8_t
     InvalidDimensions,
     DidNotConverge,
     NonFiniteResult,
+    NotImplemented,
 };
 
 template<typename T>
@@ -25,18 +26,67 @@ using ClimateResult = std::expected<T, ClimateError>;
 
 [[nodiscard]] std::string_view ToString(ClimateError error) noexcept;
 
+enum class FidelityTier : uint8_t
+{
+    Invalid = 0,
+    Fast = 1,
+    Standard = 2,
+    Deep = 3,
+};
+
+[[nodiscard]] std::string_view ToString(FidelityTier tier) noexcept;
+
+enum class SpinMode : uint8_t
+{
+    Invalid = 0,
+    Free = 1,
+    LockedToStar = 2,
+    LockedToPlanet = 3,
+};
+
+[[nodiscard]] std::string_view ToString(SpinMode spin) noexcept;
+
+struct NonDimNumbers
+{
+    double ThermalRossbyRt{ 0.0 };
+    double SupercriticalitySc{ 0.0 };
+    double ShallowWaterG{ 0.0 };
+    double WtgLambda{ 0.0 };
+    double RossbyWavenumberK{ 0.0 };
+    double WaveToRadRatio{ 0.0 };
+    double RadToOrbRatio{ 0.0 };
+};
+
+struct ConservationLedger
+{
+    double NetTorque{ 0.0 };
+    double HeatImbalanceWM2{ 0.0 };
+    double WaterBalanceRelErr{ 0.0 };
+    NonDimNumbers NonDim{};
+};
+
 struct GenotypeParams
 {
     double S0{ 1360.0 };
+    double YearDays{ 365.25 };
     double ObliquityDeg{ 23.45 };
     double Eccentricity{ 0.0 };
     double PerihelionDeg{ 0.0 };
+    SpinMode Spin{ SpinMode::Free };
     double RotationRateRadS{ 7.292115e-5 };
+    double MassEarths{ 1.0 };
     double RadiusKm{ 6371.0 };
+    double HeatFlowWPerM2{ 0.09 };
     double SurfacePressurePa{ 101325.0 };
+    double MolarMassGPerMol{ 28.97 };
     double GreenhouseA{ 203.3 };
     double OlrB{ 2.09 };
+    double CO2Bar{ 4.0e-4 };
+    double CH4Bar{ 0.0 };
+    double StratosphericAerosolTau{ 0.0 };
+    double MarineSulfateAlbedoDelta{ 0.0 };
     double LandAlbedo{ 0.30 };
+    bool UseCustomLandAlbedo{ false };
     double StarTemperatureK{ 5770.0 };
     double BaseDiffusivityWPerM2K{ 0.649 };
     double DryDiffusivityForMoistWPerM2K{ 0.24 };
@@ -46,6 +96,7 @@ struct GenotypeParams
     double SubstellarLonDeg{ 0.0 };
     double SubstellarLatDeg{ 0.0 };
     bool IceStartCold{ false };
+    double SeaIceFreezeC{ -1.8 };
     double OceanMixedLayerM{ 75.0 };
     double LandHeatCapJPerM2K{ 1.06e7 };
     double ShallowLakeM{ 15.0 };
@@ -58,6 +109,7 @@ struct GenotypeParams
     double RecycleScaleHeightKm{ 4.5 };
     double EddyMoistureDiffusivityM2S{ 8.0e5 };
     double StormTrackScale{ 1.0 };
+    FidelityTier Fidelity{ FidelityTier::Standard };
 };
 
 // Finite-volume spherical mesh on nested HEALPix stored in SoA layout.
@@ -92,6 +144,9 @@ struct SphereMeshFV
     std::array<std::vector<float>, 4> EdgeLenM;
     std::array<std::vector<float>, 4> EdgeDistM;
     std::array<std::vector<float>, 4> EdgeGeom;
+    std::array<std::vector<float>, 4> EdgeNormX;
+    std::array<std::vector<float>, 4> EdgeNormY;
+    std::array<std::vector<float>, 4> EdgeNormZ;
 
     // Exact cotangent Laplace-Beltrami stencil on the cell-center dual triangle fan (7 or 8 neighbors).
     std::array<std::vector<int32_t>, 8> LapNbr;
@@ -103,6 +158,8 @@ struct InsolationHarmonics
     int32_t RingCount{ 0 };
     int32_t SamplesPerYear{ 0 };
     double MeanInsolationQ{ 0.0 };
+    double YearSeconds{ 0.0 };
+    double OmegaOrbRadS{ 0.0 };
 
     std::vector<float> S0;
     std::vector<float> S1Re;
@@ -155,25 +212,27 @@ struct OceanState
 {
     std::vector<float> WindStressEast;
     std::vector<float> WindStressNorth;
-    std::vector<float> Psi;
-    std::vector<float> GyreVelEast;
-    std::vector<float> GyreVelNorth;
     std::vector<float> EkmanEast;
     std::vector<float> EkmanNorth;
+    std::vector<float> MassFluxEast;
+    std::vector<float> MassFluxNorth;
     std::vector<float> UpwellingMS;
-    std::vector<uint8_t> StommelOcean;
-    std::vector<int32_t> IslandId;
-    int32_t IslandCount{ 0 };
-    double PsiMaxAbsSv{ 0.0 };
+    std::vector<float> DeepTempC;
+    std::vector<float> OceanHeatFluxWM2;
+    std::vector<float> MeridionalOhtPW;
+    double PeakMeridionalOhtPW{ 0.0 };
+    double MocOhtPW{ 0.0 };
     double UpwellingMaxMDay{ 0.0 };
-    double FrictionR{ 0.0 };
-    double BoundaryWidthCells{ 0.0 };
+    double HeatFluxMeanWM2{ 0.0 };
+    double MixedLayerDepthM{ 75.0 };
+    double DeepLayerDepthM{ 225.0 };
 };
 
 struct WindState
 {
     int32_t MonthCount{ 12 };
     double HadleyWidthDeg{ 30.0 };
+    double HadleyAscentLatDeg{ 0.0 };
     int32_t BandCount{ 3 };
     std::vector<float> ItczLatDeg;
     std::vector<float> PressurePa;
@@ -181,6 +240,8 @@ struct WindState
     std::vector<float> WindNorth;
     std::vector<float> AnnualWindEast;
     std::vector<float> AnnualWindNorth;
+    std::vector<float> AnnualSurfaceTauEast;
+    std::vector<float> AnnualSurfaceTauNorth;
 };
 
 // The part of the surface wind that carries heat, see ComputeHeatWind.
@@ -196,9 +257,11 @@ struct ClimateStateM2
     int32_t CellCount{ 0 };
     double DxKm{ 0.0 };
     double EffectiveDiffusivityD{ 0.0 };
+    double BondAlbedo{ 0.0 };
     // Absorbed minus emitted heat after the last temperature solve. Transport must not add or remove heat.
     // Only the CPU solver sets it.
     double HeatImbalanceWM2{ 0.0 };
+    ConservationLedger Ledger{};
     double SolveTimeMs{ 0.0 };
     int32_t PicardIterations{ 0 };
 
@@ -214,6 +277,8 @@ struct ClimateStateM2
     std::vector<float> TempMonthlyC;
     std::vector<float> SeaIceFrac;
     std::vector<float> AlbedoMonthly;
+    std::vector<float> CloudFracMean;
+    std::vector<float> OlrMeanWM2;
 
     OceanState Ocean;
     WindState Winds;
@@ -224,11 +289,18 @@ struct MoistureState
     int32_t MonthCount{ 12 };
     double SolveTimeMs{ 0.0 };
     double WaterBalanceRelErr{ 0.0 };
+    double MaxMonthlyWaterBalanceRelErr{ 0.0 };
     double MaxRelResidual{ 0.0 };
     double PrecipMeanMYr{ 0.0 };
+    double PrecipBudgetMeanMYr{ 0.0 };
+    double PrecipCapMeanMYr{ 0.0 };
     double PrecipLandMeanMYr{ 0.0 };
     double EvapOceanMeanMYr{ 0.0 };
     double WetShareLandMean{ 0.0 };
+    std::array<double, 12> MonthlyWaterBalanceRelErr{};
+    std::array<double, 12> MonthlyPrecipBudgetMYr{};
+    std::array<double, 12> MonthlyPrecipCapMYr{};
+    std::array<double, 12> MonthlyEvapScale{};
 
     // Row-major [month * CellCount + cell].
     std::vector<float> PrecipMonthlyMS;

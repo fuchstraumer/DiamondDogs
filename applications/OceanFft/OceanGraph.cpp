@@ -78,7 +78,6 @@ namespace ocean_loom
         constexpr ResourceKey<Image> FoamNormalTexture{ "Ocean.FoamNormal" };
         constexpr ResourceKey<Image> SkyDomeTexture{ "Ocean.SkyDome" };
         constexpr ResourceKey<Image> HistoryColorPlaceholder{ "Ocean.HistoryColor" };
-        constexpr ResourceKey<Image> UiPlaceholder{ "Ocean.UiPlaceholder" };
         constexpr ResourceKey<Image> BloomPlaceholder{ "Ocean.BloomPlaceholder" };
         constexpr ResourceKey<Sampler> OceanSampler{ "Ocean.OceanSampler" };
         constexpr ResourceKey<Sampler> LinearClampSampler{ "Ocean.LinearClampSampler" };
@@ -262,7 +261,6 @@ namespace ocean_loom
         }
 
         const std::array<uint16_t, 4> zeroRgba16{ 0u, 0u, 0u, 0u };
-        const std::array<uint8_t, 4> transparentRgba8{ 0u, 0u, 0u, 0u };
 
         rhi::ResourceFuture<GraphicsResource> skyDomeFuture =
             CreateSolidImage2D(resource_context,
@@ -270,12 +268,6 @@ namespace ocean_loom
                                std::as_bytes(std::span{ zeroRgba16 }),
                                ImageUsageBits::ComputeShaderSRV,
                                "Ocean.SkyDome");
-        rhi::ResourceFuture<GraphicsResource> uiFuture =
-            CreateSolidImage2D(resource_context,
-                               CommonFormats::RGBA8_UNorm,
-                               std::as_bytes(std::span{ transparentRgba8 }),
-                               ImageUsageBits::FragmentShaderSRV,
-                               "Ocean.UiPlaceholder");
         rhi::ResourceFuture<GraphicsResource> bloomFuture =
             CreateSolidImage2D(resource_context,
                                CommonFormats::RGBA16_Float,
@@ -284,7 +276,6 @@ namespace ocean_loom
                                "Ocean.BloomPlaceholder");
 
         graph.Supply(SkyDomeTexture, std::move(skyDomeFuture), ImageUsageBits::ComputeShaderSRV);
-        graph.Supply(UiPlaceholder, std::move(uiFuture), ImageUsageBits::FragmentShaderSRV);
         graph.Supply(BloomPlaceholder, std::move(bloomFuture), ImageUsageBits::FragmentShaderSRV);
 
         if (graph.Compiled().ResourceIndexOf(HistoryColorPlaceholder.ToRef()) >= 0)
@@ -310,7 +301,6 @@ namespace ocean_loom
         imports.PatchIndices = graph.BufferOf(ocean::OceanSurfaceGraph::PatchIndicesKey());
         imports.NormalizationLut = graph.ImageOf(NormalizationLut);
         imports.SkyDome = graph.ImageOf(SkyDomeTexture);
-        imports.UiPlaceholder = graph.ImageOf(UiPlaceholder);
         imports.BloomPlaceholder = graph.ImageOf(BloomPlaceholder);
         imports.HistoryColorPlaceholder = graph.ImageOf(HistoryColorPlaceholder);
 
@@ -335,7 +325,6 @@ namespace ocean_loom
         DestroyIfValid(resource_context, imports.FallbackFoamSurface);
         DestroyIfValid(resource_context, imports.FallbackFoamNormal);
         DestroyIfValid(resource_context, imports.SkyDome);
-        DestroyIfValid(resource_context, imports.UiPlaceholder);
         DestroyIfValid(resource_context, imports.BloomPlaceholder);
         DestroyIfValid(resource_context, imports.HistoryColorPlaceholder);
     }
@@ -698,11 +687,20 @@ namespace ocean_loom
                            color::TonemapperKind tonemapper,
                            color::DisplayEncoding encoding)
     {
-        const ImageExpectation uiExpectation =
-            ImageExpectation::AnyExtent(lodestone::TextureFormat::RGBA8Unorm, 1);
         const ImageExpectation bloomExpectation =
             ImageExpectation::AnyExtent(lodestone::TextureFormat::RGBA16Float, 1);
-        graph.Import(ImportDeclaration{ .Key = UiPlaceholder, .Expectation = uiExpectation });
+        graph.Declare(loom::ImageDeclaration
+        {
+            .Key = k_UiImage,
+            .Lifetime = loom::ResourceLifetime::Persistent,
+            .Format = lodestone::TextureFormat::RGBA8Unorm,
+            .Extent = loom::ExtentSource::OfTarget(k_Screen, 1.0f),
+            .Mips = loom::MipSource::One(),
+            .Layers = loom::LayerSource::Fixed(1),
+            .Cpu = loom::CpuAccess::None,
+            .HistoryDepth = 0,
+            .NoHistoryAction = loom::OnNoHistory::Invalid,
+        });
         graph.Import(ImportDeclaration{ .Key = BloomPlaceholder, .Expectation = bloomExpectation });
 
         if (auto_exposure != ocean::TemporalAutoExposureMode::Enabled)
@@ -746,7 +744,7 @@ namespace ocean_loom
                 pass.Pin("TONEMAPPER", loom::AxisValue::Interface(TonemapperTypeName(tonemapper)));
                 pass.Pin("ENCODE", loom::AxisValue::EnumCase(EncodingCaseName(encoding)));
                 pass.Bind(entryPoint::SceneTarget, sceneKey);
-                pass.Bind(entryPoint::UiTarget, UiPlaceholder);
+                pass.Bind(entryPoint::UiTarget, k_UiImage);
                 pass.Bind(entryPoint::BloomTarget, BloomPlaceholder);
                 pass.Bind(entryPoint::BloomSampler, LinearClampSampler);
                 pass.Bind(entryPoint::ExposureEv, exposureKey);

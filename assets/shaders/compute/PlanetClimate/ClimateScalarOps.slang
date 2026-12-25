@@ -48,8 +48,9 @@ void ScalarApplyCS(uint3 tid : SV_DispatchThreadID)
     }
 
     const uint stencil = SolverUniforms.StencilSize;
-    const uint4 n03 = Nbr03In[idx];
-    const uint4 n47 = (stencil > 4u) ? Nbr47In[idx] : uint4(0u, 0u, 0u, 0u);
+    uint4 n03;
+    uint4 n47;
+    LoadLevelNeighbors(idx, stencil, n03, n47);
     const float4 o03 = ScalarOff03In[idx];
     const float4 o47 = (stencil > 4u) ? ScalarOff47In[idx] : float4(0.0f, 0.0f, 0.0f, 0.0f);
 
@@ -71,8 +72,9 @@ void ScalarInitResidualCS(uint3 tid : SV_DispatchThreadID)
     }
 
     const uint stencil = SolverUniforms.StencilSize;
-    const uint4 n03 = Nbr03In[idx];
-    const uint4 n47 = (stencil > 4u) ? Nbr47In[idx] : uint4(0u, 0u, 0u, 0u);
+    uint4 n03;
+    uint4 n47;
+    LoadLevelNeighbors(idx, stencil, n03, n47);
     const float4 o03 = ScalarOff03In[idx];
     const float4 o47 = (stencil > 4u) ? ScalarOff47In[idx] : float4(0.0f, 0.0f, 0.0f, 0.0f);
 
@@ -94,7 +96,9 @@ void ScalarRefineResidualCS(uint3 tid : SV_DispatchThreadID)
     }
 
     const uint stencil = SolverUniforms.StencilSize;
-    const uint4 n03 = Nbr03In[idx];
+    uint4 n03;
+    uint4 n47;
+    LoadLevelNeighbors(idx, stencil, n03, n47);
     const float4 o03 = ScalarOff03In[idx];
 
     float2 ax = DfMulScalar(ScalarOuterXIn[idx], ScalarDiagIn[idx]);
@@ -105,7 +109,6 @@ void ScalarRefineResidualCS(uint3 tid : SV_DispatchThreadID)
 
     if (stencil > 4u)
     {
-        const uint4 n47 = Nbr47In[idx];
         const float4 o47 = ScalarOff47In[idx];
         ax = DfAdd(ax, DfMulScalar(ScalarOuterXIn[n47.x], o47.x));
         ax = DfAdd(ax, DfMulScalar(ScalarOuterXIn[n47.y], o47.y));
@@ -194,9 +197,10 @@ void ScalarCoarsenCS(uint3 tid : SV_DispatchThreadID)
         ++activeCount;
         diagSum += 0.25f * FineScalarDiagIn[fs];
 
-        const uint4 fn03 = FineNbr03In[fs];
+        uint4 fn03;
+        uint4 fn47;
+        LoadFineNeighbors(fs, stencil, fn03, fn47);
         const float4 fo03 = FineScalarOff03In[fs];
-        const uint4 fn47 = (stencil > 4u) ? FineNbr47In[fs] : uint4(0u, 0u, 0u, 0u);
         const float4 fo47 = (stencil > 4u) ? FineScalarOff47In[fs] : float4(0.0f, 0.0f, 0.0f, 0.0f);
 
         for (uint e = 0u; e < stencil; ++e)
@@ -322,8 +326,9 @@ void ScalarJacobiSweepCS(uint3 tid : SV_DispatchThreadID)
     const float diag = ScalarDiagIn[idx];
     const float invDiag = (abs(diag) > k_ClimateTinyEps) ? (1.0f / diag) : 0.0f;
     const float xVal = ScalarVecSrcIn[idx];
-    const uint4 n03 = Nbr03In[idx];
-    const uint4 n47 = (stencil > 4u) ? Nbr47In[idx] : uint4(0u, 0u, 0u, 0u);
+    uint4 n03;
+    uint4 n47;
+    LoadLevelNeighbors(idx, stencil, n03, n47);
     const float offSum = EvalScalarOffH(n03, n47, ScalarOffHIn[idx], ScalarRowScaleIn[idx], stencil, ScalarVecSrcIn);
     const float res = ScalarMgBIn[idx] - (diag * xVal + offSum);
     ScalarVecDstOut[idx] = xVal + SolverUniforms.JacobiOmega * invDiag * res;
@@ -354,8 +359,9 @@ void ScalarResRestrictCS(uint3 tid : SV_DispatchThreadID)
             continue;
         }
 
-        const uint4 n03 = FineNbr03In[fs];
-        const uint4 n47 = (stencil > 4u) ? FineNbr47In[fs] : uint4(0u, 0u, 0u, 0u);
+        uint4 n03;
+        uint4 n47;
+        LoadFineNeighbors(fs, stencil, n03, n47);
         const float offSum = EvalScalarOffH(n03, n47, FineScalarOffHIn[fs], FineScalarRowScaleIn[fs], stencil, FineScalarMgXIn);
         const float ax = FineScalarDiagIn[fs] * FineScalarMgXIn[fs] + offSum;
         rSum += FineScalarMgBIn[fs] - ax;

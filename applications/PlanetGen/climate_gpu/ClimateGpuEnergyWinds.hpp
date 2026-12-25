@@ -26,7 +26,6 @@ namespace planet::climate::gpu
 {
 inline constexpr int32_t k_EwMonthCount = 12;
 inline constexpr int32_t k_EwLonBinCount = 72;
-inline constexpr int32_t k_EwMaxIslandConstants = 12;
 inline constexpr int32_t k_EwWindScalarsCount = 4;
 
 inline constexpr uint32_t k_EwFlagPinFirstCell = 1u;
@@ -34,6 +33,7 @@ inline constexpr uint32_t k_EwFlagTidalLock = 2u;
 inline constexpr uint32_t k_EwFlagHasOcean = 4u;
 inline constexpr uint32_t k_EwFlagHasWinds = 8u;
 inline constexpr uint32_t k_EwFlagIceStartCold = 16u;
+inline constexpr uint32_t k_EwFlagBroadcastAnnual = 32u;
 
 // Static input buffer keys (imported and uploaded once per planet).
 inline constexpr loom::ResourceKey<loom::Buffer> EwUniformsKey{ "Climate.EnergyWinds.Uniforms" };
@@ -42,9 +42,13 @@ inline constexpr loom::ResourceKey<loom::Buffer> EwCellBasisEastKey{ "Climate.En
 inline constexpr loom::ResourceKey<loom::Buffer> EwCellBasisNorthKey{ "Climate.EnergyWinds.CellBasisNorth" };
 inline constexpr loom::ResourceKey<loom::Buffer> EwCellRingIdxKey{ "Climate.EnergyWinds.CellRingIdx" };
 inline constexpr loom::ResourceKey<loom::Buffer> EwCellMaskFlagsKey{ "Climate.EnergyWinds.CellMaskFlags" };
-inline constexpr loom::ResourceKey<loom::Buffer> EwIslandIdKey{ "Climate.EnergyWinds.IslandId" };
 inline constexpr loom::ResourceKey<loom::Buffer> EwEdgeNbrKey{ "Climate.EnergyWinds.EdgeNbr" };
 inline constexpr loom::ResourceKey<loom::Buffer> EwEdgeLenMKey{ "Climate.EnergyWinds.EdgeLenM" };
+inline constexpr loom::ResourceKey<loom::Buffer> EwEdgeDistMKey{ "Climate.EnergyWinds.EdgeDistM" };
+inline constexpr loom::ResourceKey<loom::Buffer> EwEdgeGeomKey{ "Climate.EnergyWinds.EdgeGeom" };
+inline constexpr loom::ResourceKey<loom::Buffer> EwEdgeNormXKey{ "Climate.EnergyWinds.EdgeNormX" };
+inline constexpr loom::ResourceKey<loom::Buffer> EwEdgeNormYKey{ "Climate.EnergyWinds.EdgeNormY" };
+inline constexpr loom::ResourceKey<loom::Buffer> EwEdgeNormZKey{ "Climate.EnergyWinds.EdgeNormZ" };
 inline constexpr loom::ResourceKey<loom::Buffer> EwLapNbr03Key{ "Climate.EnergyWinds.LapNbr03" };
 inline constexpr loom::ResourceKey<loom::Buffer> EwLapNbr47Key{ "Climate.EnergyWinds.LapNbr47" };
 inline constexpr loom::ResourceKey<loom::Buffer> EwLapGeom03Key{ "Climate.EnergyWinds.LapGeom03" };
@@ -57,33 +61,32 @@ inline constexpr loom::ResourceKey<loom::Buffer> EwRingW2ImKey{ "Climate.Thermal
 inline constexpr loom::ResourceKey<loom::Buffer> EwTidalQKey{ "Climate.Thermal.TidalQ" };
 inline constexpr loom::ResourceKey<loom::Buffer> EwRingStartKey{ "Climate.Winds.RingStart" };
 inline constexpr loom::ResourceKey<loom::Buffer> EwRingCellsKey{ "Climate.Winds.RingCells" };
+inline constexpr loom::ResourceKey<loom::Buffer> EwRingSinLatKey{ "Climate.Winds.RingSinLat" };
 inline constexpr loom::ResourceKey<loom::Buffer> EwLonBinStartKey{ "Climate.Winds.LonBinStart" };
 inline constexpr loom::ResourceKey<loom::Buffer> EwLonBinCellsKey{ "Climate.Winds.LonBinCells" };
 inline constexpr loom::ResourceKey<loom::Buffer> EwCellLonFracLatKey{ "Climate.Winds.CellLonFracLat" };
-inline constexpr loom::ResourceKey<loom::Buffer> EwStommelCoeffKey{ "Climate.Ocean.StommelCoeff" };
 
 // Imported GPU-only readback target keys (written by GPU, read back once at end of M2 or Picard check).
 inline constexpr loom::ResourceKey<loom::Buffer> EwT0Key{ "Climate.Thermal.T0" };
 inline constexpr loom::ResourceKey<loom::Buffer> EwWindStressKey{ "Climate.Ocean.WindStress" };
 inline constexpr loom::ResourceKey<loom::Buffer> EwAnnualWindKey{ "Climate.Winds.AnnualWind" };
+inline constexpr loom::ResourceKey<loom::Buffer> EwAnnualSurfaceTauKey{ "Climate.Winds.AnnualSurfaceTau" };
 inline constexpr loom::ResourceKey<loom::Buffer> EwWindScalarsKey{ "Climate.Winds.Scalars" };
 inline constexpr loom::ResourceKey<loom::Buffer> EwItczMonthlyKey{ "Climate.Winds.ItczMonthly" };
 inline constexpr loom::ResourceKey<loom::Buffer> SeaIceFracKey{ "Climate.Thermal.SeaIceFrac" };
 inline constexpr loom::ResourceKey<loom::Buffer> UpwellingMDayKey{ "Climate.Ocean.UpwellingMDay" };
-inline constexpr loom::ResourceKey<loom::Buffer> StommelPsiKey{ "Climate.Ocean.StommelPsi" };
+inline constexpr loom::ResourceKey<loom::Buffer> EwOceanDeepTKey{ "Climate.Ocean.DeepTempC" };
+inline constexpr loom::ResourceKey<loom::Buffer> EwOceanHeatFluxKey{ "Climate.Ocean.HeatFluxWM2" };
+inline constexpr loom::ResourceKey<loom::Buffer> EwOceanStatsKey{ "Climate.Ocean.Stats" };
+inline constexpr loom::ResourceKey<loom::Buffer> EwCloudFracKey{ "Climate.Thermal.CloudFracMean" };
+inline constexpr loom::ResourceKey<loom::Buffer> EwOlrMeanKey{ "Climate.Thermal.OlrMeanWM2" };
 inline constexpr loom::ResourceKey<loom::Buffer> TempMeanCKey{ "Climate.Thermal.TempMeanC" };
 inline constexpr loom::ResourceKey<loom::Buffer> TempAmpCKey{ "Climate.Thermal.TempAmpC" };
 
 // Energy balance, ocean, and winds pass group keys.
 inline constexpr loom::PassGroupKey ClimateEwInitGroup{ "Climate.EnergyWinds.Group.Init" };
 inline constexpr loom::PassGroupKey ClimateInsolationGroup{ "Climate.Thermal.Group.Insolation" };
-inline constexpr loom::PassGroupKey ClimateStommelPrepGroup{ "Climate.Ocean.Group.StommelPrep" };
-inline constexpr loom::PassGroupKey ClimateStommelAssembleGroup{ "Climate.Ocean.Group.StommelAssemble" };
-inline constexpr loom::PassGroupKey ClimateStommelCopyPsi0Group{ "Climate.Ocean.Group.StommelCopyPsi0" };
-inline constexpr loom::PassGroupKey ClimateStommelInitBasisGroup{ "Climate.Ocean.Group.StommelInitBasis" };
-inline constexpr loom::PassGroupKey ClimateStommelStoreBasisGroup{ "Climate.Ocean.Group.StommelStoreBasis" };
-inline constexpr loom::PassGroupKey ClimateStommelCombineBasisGroup{ "Climate.Ocean.Group.StommelCombineBasis" };
-inline constexpr loom::PassGroupKey ClimateOceanVelGroup{ "Climate.Ocean.Group.OceanVel" };
+inline constexpr loom::PassGroupKey ClimateOceanSlabGroup{ "Climate.Ocean.Group.SlabStep" };
 inline constexpr loom::PassGroupKey ClimateEbmPrepGroup{ "Climate.Thermal.Group.EbmPrep" };
 inline constexpr loom::PassGroupKey ClimateEbmAssembleScalarGroup{ "Climate.Thermal.Group.EbmAssembleScalar" };
 inline constexpr loom::PassGroupKey ClimateEbmStoreT0Group{ "Climate.Thermal.Group.EbmStoreT0" };
@@ -92,8 +95,10 @@ inline constexpr loom::PassGroupKey ClimateEbmStoreT1Group{ "Climate.Thermal.Gro
 inline constexpr loom::PassGroupKey ClimateEbmStoreT2Group{ "Climate.Thermal.Group.EbmStoreT2" };
 inline constexpr loom::PassGroupKey ClimateMonthlyTempGroup{ "Climate.Thermal.Group.MonthlyTemp" };
 inline constexpr loom::PassGroupKey ClimateAlbedoUpdateGroup{ "Climate.Thermal.Group.AlbedoUpdate" };
-inline constexpr loom::PassGroupKey ClimateWindsZonalWeightGroup{ "Climate.Winds.Group.ZonalWeight" };
-inline constexpr loom::PassGroupKey ClimateWindsMonthGroup{ "Climate.Winds.Group.Month" };
+inline constexpr loom::PassGroupKey ClimateMatsunoGillAssembleGroup{ "Climate.Winds.Group.MatsunoGillAssemble" };
+inline constexpr loom::PassGroupKey ClimateWindsMonthPrepGroup{ "Climate.Winds.Group.MonthPrep" };
+inline constexpr loom::PassGroupKey ClimateWindsMonthPostGroup{ "Climate.Winds.Group.MonthPost" };
+inline constexpr loom::PassGroupKey ClimateAnnualRingMeanGroup{ "Climate.Winds.Group.AnnualRingMean" };
 
 // Exact std140 layout matching ClimateEnergyWindsUniforms in ClimateOceanEbm.slang.
 struct ClimateEnergyWindsUniforms
@@ -105,8 +110,8 @@ struct ClimateEnergyWindsUniforms
 
     uint32_t Flags;
     uint32_t BandCount;
-    uint32_t IslandCount;
-    uint32_t ActiveIslandId;
+    float SeaIceFreezeC;
+    float OceanInitMode;
 
     float RadiusM;
     float CellAreaM2;
@@ -126,7 +131,7 @@ struct ClimateEnergyWindsUniforms
     float ShallowLakeM;
     float DiffusivityScale;
     float DiffusivityCap;
-    float FrictionR;
+    float OceanDeepLayerM;
 
     float HadleyWidthDeg;
     float ItczSigmaBins;
@@ -137,6 +142,51 @@ struct ClimateEnergyWindsUniforms
     int32_t ItczRadius;
     float LandAlbedo;
     float IceAlbedo;
+
+    float OmegaOrbRadS;
+    float GravityMS2;
+    float RhoAirKgM3;
+    float SpecificHeatCp;
+
+    float WaterAirMolarRatio;
+    float LapseRateKPerKm;
+    float ReferenceTempK;
+    float ThermalLowPaPerK;
+
+    float ObliquityDeg;
+    float ScaleHeightM;
+    float DryLapseRateKPerKm;
+    float EadyThermalWindCoeff;
+
+    float GasConstantRd;
+    float MgC2TauRad;
+    float MgAlphaOcean;
+    float MgAlphaLand;
+
+    float ClearSkyOceanAlbedo;
+    float ClearSkyLandAlbedo;
+    float ClearSkyBlueIceAlbedo;
+    float ClearSkySnowAlbedo;
+
+    float RadLnTauCo2Base;
+    float RadLnTauH2oRh;
+    float RadInvCntDenom;
+    float RadGreyFloorEpsSigma;
+
+    float RadExtraLwWM2;
+    float RadAerosolSwTrans;
+    float RadMarineSulfateDelta;
+    float RadCloudLwMaxWM2;
+
+    float RadSlowDeck;
+    float RadInvMaxTidalQ;
+    float RadInvMidPressurePa;
+    float RadDryGammaLr;
+
+    float RadLvOverRd;
+    float RadLv2OverCpRv;
+    float RadInvAreaM2;
+    float RadPad0;
 };
 
 struct ClimateEnergyWindsRingWeights
@@ -149,16 +199,6 @@ struct ClimateEnergyWindsRingWeights
     std::vector<float> W2Im;
 };
 
-struct CoastalIslandEdge
-{
-    int32_t OceanCell;
-    int32_t IslandCell;
-    int32_t IslandRow;
-    double Geom;
-    double TauEastCoeff;
-    double TauNorthCoeff;
-};
-
 struct ClimateEnergyWindsStaticInputs
 {
     std::vector<float> CellDirSinLat;
@@ -166,25 +206,23 @@ struct ClimateEnergyWindsStaticInputs
     std::vector<float> CellBasisNorth;
     std::vector<uint32_t> CellRingIdx;
     std::vector<uint32_t> CellMaskFlags;
-    std::vector<int32_t> IslandId;
-    std::vector<uint8_t> StommelOcean;
     std::vector<uint32_t> EdgeNbr;
     std::vector<float> EdgeLenM;
+    std::vector<float> EdgeDistM;
+    std::vector<float> EdgeGeom;
+    std::vector<float> EdgeNormX;
+    std::vector<float> EdgeNormY;
+    std::vector<float> EdgeNormZ;
     std::vector<uint32_t> LapNbr03;
     std::vector<uint32_t> LapNbr47;
     std::vector<float> LapGeom03;
     std::vector<float> LapGeom47;
     std::vector<uint32_t> RingStart;
     std::vector<uint32_t> RingCells;
+    std::vector<float> RingSinLat;
     std::vector<uint32_t> LonBinStart;
     std::vector<uint32_t> LonBinCells;
     std::vector<float> CellLonFracLat;
-    std::vector<CoastalIslandEdge> CoastalEdges;
-    int32_t IslandCount;
-    int32_t CappedIslands;
-    double FrictionR;
-    double BoundaryWidthCells;
-    bool PinnedFirstCell;
 };
 
 struct ClimateEnergyWindsConfig
@@ -199,24 +237,14 @@ struct ClimateEnergyWindsConfig
 [[nodiscard]] bool BuildClimateRingWeights(const InsolationHarmonics& harmonics,
                                            ClimateEnergyWindsRingWeights& out_weights);
 
-/** Packs static mesh, mask, Stommel island IDs, ring/lon-bin CSR tables, and sparse coastal edges. */
+/** Packs static mesh, mask, and ring/lon-bin CSR tables for GPU upload. */
 void PackClimateEnergyWindsStaticInputs(const SphereMeshFV& mesh,
                                         const ClimateMask& mask,
-                                        const GenotypeParams& params,
                                         ClimateEnergyWindsStaticInputs& out_inputs);
-
-/** Solves a small dense K x K island circulation system (K <= 12) in double precision. */
-[[nodiscard]] bool SolveIslandDenseSystem(int32_t count,
-                                          std::span<const double> mat,
-                                          std::span<const double> rhs,
-                                          std::span<double> out_x);
 
 /** Populates ClimateEnergyWindsUniforms from planet genotype parameters and mesh metadata. */
 [[nodiscard]] ClimateEnergyWindsUniforms MakeClimateEnergyWindsUniforms(const SphereMeshFV& mesh,
-                                                                        const GenotypeParams& params,
-                                                                        int32_t island_count,
-                                                                        double friction_r,
-                                                                        bool pin_first_cell);
+                                                                        const GenotypeParams& params);
 
 /** Declares all energy, ocean, and winds GPU buffers on `graph` (excludes MonthlyTemp/Wind shared with Moisture). */
 void DeclareClimateEnergyWindsBuffers(loom::GraphBuilder& graph, const ClimateEnergyWindsConfig& config);

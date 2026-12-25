@@ -30,10 +30,20 @@ struct EdgeOutwardUnit
 /** Returns the Magnus saturation vapour pressure in Pa for a temperature in degrees Celsius. */
 [[nodiscard]] double SaturationVaporPressurePa(double temp_c) noexcept;
 
-/** Returns the saturation specific humidity in kg/kg. The temperature is clamped to [-80, 60] C. */
+/** Returns the saturation specific humidity in kg/kg using the derived water-to-air molar mass ratio. */
+[[nodiscard]] double SaturationSpecificHumidity(double temp_c,
+                                                double pressure_pa,
+                                                double water_air_molar_ratio) noexcept;
+
+/** Legacy overload using Earth's dry-air molar mass ratio. */
 [[nodiscard]] double SaturationSpecificHumidity(double temp_c, double pressure_pa) noexcept;
 
-/** Returns d(q_sat)/dT in kg/kg/K at the Earth surface pressure. */
+/** Returns d(q_sat)/dT in kg/kg/K for the given surface pressure and water-to-air molar mass ratio. */
+[[nodiscard]] double DqStarDT(double temp_k,
+                              double pressure_pa,
+                              double water_air_molar_ratio) noexcept;
+
+/** Legacy overload at Earth surface pressure and dry-air molar mass. */
 [[nodiscard]] double DqStarDT(double temp_k) noexcept;
 
 /** Returns the Arrhenius moisture-transport coefficient, clamped to the configured beta range. */

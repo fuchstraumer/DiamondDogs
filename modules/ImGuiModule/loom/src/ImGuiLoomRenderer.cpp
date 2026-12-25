@@ -358,6 +358,7 @@ bool Renderer::Update(loom::Graph& graph, ImDrawData& draw_data)
         retireSet(set);
         createSet(set, std::max(set.Bytes[Vertices], vertexBytes + vertexBytes / 2),
                   std::max(set.Bytes[Indices], indexBytes + indexBytes / 2));
+        ++counts.SetGrowths;
         return false;
     }
 

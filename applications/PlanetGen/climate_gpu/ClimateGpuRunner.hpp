@@ -53,12 +53,14 @@ private:
     bool uploadScalarUniformsRaw(int32_t stencil_size,
                                  bool use_active_mask,
                                  float coarse_off_scale,
-                                 float jacobi_omega);
+                                 float jacobi_omega,
+                                 bool use_alu_healpix);
     bool uploadBlock2Uniforms(const Block2LinearSystem& sys, const SolverParams& params);
     bool uploadBlock2UniformsRaw(int32_t stencil_size,
                                  bool shared_off,
                                  float coarse_off_scale,
-                                 float jacobi_omega);
+                                 float jacobi_omega,
+                                 bool use_alu_healpix);
     [[nodiscard]] ClimateResult<MoistureState> runMoistureLfpmOnGpu(const SphereMeshFV& mesh,
                                                                     const ClimateMask& mask,
                                                                     const ClimateStateM2* base_state,

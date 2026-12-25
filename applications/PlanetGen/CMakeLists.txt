@@ -203,11 +203,15 @@ diamond_dogs_add_pch(PlanetPatchExtract LIBRARY)
 # Pure-CPU spherical climate library (no RHI, no Vulkan).
 add_library(planet_climate STATIC
     "climate/AggregationHierarchy.cpp"
+    "climate/AnalyticRadiation.cpp"
+    "climate/AnalyticRadiation.hpp"
     "climate/AtmosphereWinds.cpp"
     "climate/AtmosphereWinds.hpp"
     "climate/BiCgStab.hpp"
     "climate/BiomeCohesion.cpp"
     "climate/BiomeCohesion.hpp"
+    "climate/ClimateConstants.cpp"
+    "climate/ClimateConstants.hpp"
     "climate/ClimateIo.cpp"
     "climate/ClimateIo.hpp"
     "climate/ClimateKinds.cpp"
@@ -235,7 +239,7 @@ add_library(planet_climate STATIC
     "climate/TileDownscale.hpp")
 target_include_directories(planet_climate PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/climate")
-target_link_libraries(planet_climate PUBLIC foundation planet_geo planet_patch content_compiler)
+target_link_libraries(planet_climate PUBLIC foundation planet_descriptor planet_geo planet_patch content_compiler)
 target_compile_definitions(planet_climate PRIVATE "NOMINMAX")
 if(MSVC)
     target_compile_options(planet_climate PRIVATE "/arch:AVX2")

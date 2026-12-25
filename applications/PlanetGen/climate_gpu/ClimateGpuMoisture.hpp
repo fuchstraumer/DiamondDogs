@@ -19,6 +19,7 @@ namespace planet::climate::gpu
 inline constexpr int32_t k_LfpmMonthCount = 12;
 inline constexpr int32_t k_LfpmGlobalStatsCount = 16;
 inline constexpr uint32_t k_LfpmFlagTidalLock = 1u;
+inline constexpr uint32_t k_LfpmFlagBroadcastAnnual = 2u;
 
 inline constexpr loom::PassGroupKey ClimateLfpmGeomGroup{ "Climate.Moisture.Group.Geom" };
 inline constexpr loom::PassGroupKey ClimateLfpmMonthAssembleGroup{ "Climate.Moisture.Group.MonthAssemble" };
@@ -42,6 +43,9 @@ inline constexpr loom::ResourceKey<loom::Buffer> LfpmLapGeom47Key{ "Climate.Mois
 inline constexpr loom::ResourceKey<loom::Buffer> LfpmStormGeomKey{ "Climate.Moisture.StormGeom" };
 inline constexpr loom::ResourceKey<loom::Buffer> LfpmBaroStateKey{ "Climate.Moisture.BaroState" };
 inline constexpr loom::ResourceKey<loom::Buffer> LfpmCellStateKey{ "Climate.Moisture.CellState" };
+inline constexpr loom::ResourceKey<loom::Buffer> LfpmRingQMonthlyKey{ "Climate.Moisture.RingQMonthly" };
+inline constexpr loom::ResourceKey<loom::Buffer> LfpmBudgetPartialKey{ "Climate.Moisture.BudgetPartial" };
+inline constexpr loom::ResourceKey<loom::Buffer> LfpmBudgetScalarKey{ "Climate.Moisture.BudgetScalar" };
 inline constexpr loom::ResourceKey<loom::Buffer> MonthlyPrecipMSKey{ "Climate.Moisture.MonthlyPrecipMS" };
 inline constexpr loom::ResourceKey<loom::Buffer> MonthlyPrecipMYrKey{ "Climate.Moisture.MonthlyPrecipMYr" };
 inline constexpr loom::ResourceKey<loom::Buffer> MonthlyEvapMSKey{ "Climate.Moisture.MonthlyEvapMS" };
@@ -57,13 +61,16 @@ inline constexpr loom::ResourceKey<loom::Buffer> LfpmWbPartialKey{ "Climate.Mois
 inline constexpr loom::ResourceKey<loom::Buffer> LfpmAnnualPartialKey{ "Climate.Moisture.AnnualPartial" };
 inline constexpr loom::ResourceKey<loom::Buffer> LfpmGlobalStatsKey{ "Climate.Moisture.GlobalStats" };
 
-// Exact 80-byte std140 layout matching LfpmUniforms in ClimateMoisture.slang.
+// Exact 128-byte std140 layout matching LfpmUniforms in ClimateMoisture.slang.
 struct LfpmGpuUniforms
 {
     float LengthParams[4];
     float PhysicsParams[4];
     float SurfaceParams[4];
     float PlanetParams[4];
+    float DerivedParams[4];
+    float EnergyParams[4];
+    float JrParams[4];
     uint32_t CellCount;
     uint32_t MonthIndex;
     uint32_t PartialCount;
@@ -84,7 +91,7 @@ struct LfpmStaticMeshInputs
     std::vector<float> LapGeom47;
 };
 
-/** Builds the 80-byte GPU uniform record for LFPM month `month_index`. */
+/** Builds the 128-byte GPU uniform record for LFPM month `month_index`. */
 [[nodiscard]] LfpmGpuUniforms MakeLfpmGpuUniforms(const SphereMeshFV& mesh,
                                                   const GenotypeParams& params,
                                                   int32_t month_index,

@@ -1,4 +1,5 @@
 #include "UiLayout.hpp"
+#include "UiFrame.hpp"
 #include "ImGuiModule.hpp"
 #include "imgui.h"
 #include "imgui_internal.h"
@@ -539,13 +540,14 @@ namespace dd::ui
         }
     }
 
-    Card::Card(std::string_view title, const UiTheme& theme, AccentTone tone) :
+    Card::Card(std::string_view title) :
         outerBounds{ CurrentAvailableRect() },
-        borderColor{ theme.ToneColor(tone) },
-        backgroundColor{ theme.Colors.SurfaceTop },
-        rounding{ theme.Spacing.CardRounding },
-        paddingY{ theme.Spacing.Space3 }
+        borderColor{ CurrentTheme().Colors.LineWeak },
+        backgroundColor{ CurrentTheme().Colors.Surface },
+        rounding{ CurrentTheme().Spacing.CardRounding },
+        paddingY{ CurrentTheme().Spacing.Space3 }
     {
+        const UiTheme& theme = CurrentTheme();
         const float paddingX = theme.Spacing.Space3;
         float headerHeight = 0.0f;
 
@@ -557,14 +559,12 @@ namespace dd::ui
             if (!title.empty())
             {
                 const float lineHeight = ImGui::GetTextLineHeight();
-                const uint32_t titleColor =
-                    tone == AccentTone::Neutral ? theme.Colors.TextLabel : borderColor;
                 const ImVec2 titlePos{ outerBounds.MinX + paddingX, outerBounds.MinY + paddingY };
                 drawList->AddText(
                     ImGui::GetFont(),
                     ImGui::GetFontSize(),
                     titlePos,
-                    titleColor,
+                    theme.Colors.TextLabel,
                     title.data(),
                     title.data() + title.size());
                 headerHeight = lineHeight + theme.Spacing.Space2;
@@ -609,17 +609,21 @@ namespace dd::ui
         }
     }
 
-    PropertyRow::PropertyRow(std::string_view label, const UiTheme& theme, float height)
+    float LabelColumnWidth(float row_width) noexcept
     {
-        initRow(label, theme, nullptr, height);
+        const UiSpacing& spacing = CurrentTheme().Spacing;
+        const float wanted = std::max(row_width, 0.0f) * spacing.LabelColumnFraction;
+        return std::clamp(wanted, Px(spacing.LabelColumnMin), Px(spacing.LabelColumnMax));
     }
 
-    PropertyRow::PropertyRow(std::string_view label,
-                             const UiTheme& theme,
-                             const ImGuiFontSet& fonts,
-                             float height)
+    PropertyRow::PropertyRow(std::string_view label, float height)
     {
-        initRow(label, theme, &fonts, height);
+        initRow(RowSpec{ .Label = label, .Doc = {}, .Badge = {}, .Height = height, .NonDefault = false });
+    }
+
+    PropertyRow::PropertyRow(const RowSpec& spec)
+    {
+        initRow(spec);
     }
 
     PropertyRow::~PropertyRow()
@@ -651,57 +655,112 @@ namespace dd::ui
         return valueRect;
     }
 
-    void PropertyRow::initRow(std::string_view label,
-                              const UiTheme& theme,
-                              const ImGuiFontSet* fonts,
-                              float height)
+    bool PropertyRow::LabelRightClicked() const noexcept
     {
+        return labelRightClicked;
+    }
+
+    void PropertyRow::initRow(const RowSpec& spec)
+    {
+        const UiTheme& theme = CurrentTheme();
         rowBounds = CurrentAvailableRect();
         const float defaultHeight =
             HasActiveImGuiWindow() ? ImGui::GetFrameHeight() : theme.Spacing.OptionHeight;
-        const float resolvedHeight = height > 0.0f ? height : defaultHeight;
+        const float resolvedHeight = spec.Height > 0.0f ? spec.Height : defaultHeight;
         rowBounds.MaxY = rowBounds.MinY + resolvedHeight;
 
-        foundation::SmallVector<SizeSpec, 2> columns;
-        static_assert(decltype(columns)::k_UseFixedInlineCopy);
-        columns.push_back(SizeSpec::Fixed(theme.Spacing.LabelColumnWidth));
-        columns.push_back(SizeSpec::FillEqual());
+        const float labelWidth = std::min(LabelColumnWidth(rowBounds.Width()), rowBounds.Width());
+        const float gap = Px(theme.Spacing.Space2);
+        const Rect labelRect{ rowBounds.MinX, rowBounds.MinY, rowBounds.MinX + labelWidth, rowBounds.MaxY };
+        valueRect = Rect{ std::min(labelRect.MaxX + gap, rowBounds.MaxX), rowBounds.MinY, rowBounds.MaxX, rowBounds.MaxY };
 
-        foundation::SmallVector<Rect, 2> rects;
-        static_assert(decltype(rects)::k_UseFixedInlineCopy);
-        rects.resize(2);
-
-        BoxStyle rowStyle{};
-        rowStyle.Gap = theme.Spacing.Space2;
-        SolveHorizontalRects(rowBounds, columns, rowStyle, rects);
-
-        const Rect labelRect = rects[0];
-        valueRect = rects[1];
-
-        if (HasActiveImGuiWindow() && !label.empty())
+        if (HasActiveImGuiWindow() && labelRect.Width() > 0.0f)
         {
-            bool pushedFont = false;
+            ImDrawList* drawList = ImGui::GetWindowDrawList();
+            // the mark sits in a gutter that every row keeps, so that the labels line up
+            const float gutter = Px(theme.Spacing.Space2);
+            const float centerY = 0.5f * (labelRect.MinY + labelRect.MaxY);
 
-            if (fonts != nullptr)
+            if (spec.NonDefault)
             {
-                const ResolvedFont resolved = ResolveFont(*fonts, theme, TextRole::Body);
-                ImGui::PushFont(resolved.Font, resolved.Size);
-                pushedFont = true;
+                drawList->AddCircleFilled(ImVec2{ labelRect.MinX + 0.5f * gutter - Px(1.0f), centerY },
+                                          Px(2.0f),
+                                          theme.Colors.Accent,
+                                          12);
             }
 
-            const float textHeight = ImGui::GetTextLineHeight();
-            const float textY = labelRect.MinY + 0.5f * (labelRect.Height() - textHeight);
-            ImGui::GetWindowDrawList()->AddText(
-                ImGui::GetFont(),
-                ImGui::GetFontSize(),
-                ImVec2{ labelRect.MinX, textY },
-                theme.Colors.TextLabel,
-                label.data(),
-                label.data() + label.size());
+            float textEnd = labelRect.MaxX;
 
-            if (pushedFont)
+            if (!spec.Badge.empty())
             {
+                const ResolvedFont badgeFont = ResolveFont(TextRole::Caption);
+                ImGui::PushFont(badgeFont.Font, badgeFont.Size);
+                const float badgeTextWidth =
+                    ImGui::CalcTextSize(spec.Badge.data(), spec.Badge.data() + spec.Badge.size()).x;
+                const float badgeHeight = ImGui::GetTextLineHeight() + Px(2.0f);
+                const float badgeWidth = badgeTextWidth + Px(theme.Spacing.Space2);
+                const ImVec2 badgeMin{ labelRect.MaxX - badgeWidth, centerY - 0.5f * badgeHeight };
+                const ImVec2 badgeMax{ labelRect.MaxX, centerY + 0.5f * badgeHeight };
+                drawList->AddRect(badgeMin, badgeMax, theme.Colors.LineStrong, 0.0f, Px(1.0f), 0);
+                drawList->AddText(ImGui::GetFont(),
+                                  ImGui::GetFontSize(),
+                                  ImVec2{ badgeMin.x + 0.5f * Px(theme.Spacing.Space2), badgeMin.y + Px(1.0f) },
+                                  theme.Colors.TextHint,
+                                  spec.Badge.data(),
+                                  spec.Badge.data() + spec.Badge.size());
                 ImGui::PopFont();
+                textEnd = badgeMin.x - Px(theme.Spacing.Space1);
+            }
+
+            const float textStart = labelRect.MinX + gutter;
+
+            if (!spec.Label.empty() && textEnd > textStart)
+            {
+                const ResolvedFont resolved = ResolveFont(TextRole::Row);
+                ImGui::PushFont(resolved.Font, resolved.Size);
+
+                const char* text = spec.Label.data();
+                const char* textStop = spec.Label.data() + spec.Label.size();
+                const ImVec2 textSize = ImGui::CalcTextSize(text, textStop);
+                const float textY = centerY - 0.5f * ImGui::GetTextLineHeight();
+                const bool clipped = textSize.x > textEnd - textStart;
+
+                ImGui::PushStyleColor(ImGuiCol_Text, theme.Colors.TextLabel);
+                ImGui::RenderTextEllipsis(drawList,
+                                          ImVec2{ textStart, textY },
+                                          ImVec2{ textEnd, labelRect.MaxY },
+                                          textEnd,
+                                          text,
+                                          textStop,
+                                          &textSize);
+                ImGui::PopStyleColor();
+                ImGui::PopFont();
+
+                // the label is an item for the tooltip and the row menu only: a click sets nothing
+                ImGui::SetCursorScreenPos(ImVec2{ labelRect.MinX, labelRect.MinY });
+                ImGui::InvisibleButton("##row_label",
+                                       ImVec2{ std::max(labelRect.Width(), 1.0f), std::max(labelRect.Height(), 1.0f) },
+                                       ImGuiButtonFlags_MouseButtonRight);
+                labelRightClicked = ImGui::IsItemClicked(ImGuiMouseButton_Right);
+
+                if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal) && (clipped || !spec.Doc.empty()))
+                {
+                    ImGui::BeginTooltip();
+                    ImGui::PushTextWrapPos(Px(320.0f));
+
+                    if (clipped)
+                    {
+                        ImGui::TextUnformatted(text, textStop);
+                    }
+
+                    if (!spec.Doc.empty())
+                    {
+                        ImGui::TextUnformatted(spec.Doc.data(), spec.Doc.data() + spec.Doc.size());
+                    }
+
+                    ImGui::PopTextWrapPos();
+                    ImGui::EndTooltip();
+                }
             }
         }
 

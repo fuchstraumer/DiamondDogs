@@ -5,6 +5,8 @@
 #include "ClimateGpuOps.hpp"
 #include "GpuBicgStabRunner.hpp"
 #include "Insolation.hpp"
+#include "OceanCirculation.hpp"
+#include "ClimateConstants.hpp"
 #include "SeasonalEbm.hpp"
 #include "math/MathWide.hpp"
 #include <algorithm>
@@ -21,12 +23,11 @@ namespace
 {
     constexpr int32_t k_BicgRestartIters = 15;
     constexpr int32_t k_MaxRefinementPasses = 6;
-    constexpr int32_t k_MaxPicardIters = 6;
+    constexpr int32_t k_MaxPicardIters = 8;
     constexpr double k_InexactPicardTol = 1e-4;
     constexpr double k_AlbedoRelax = 0.5;
     constexpr double k_IceDeltaTol = 0.005;
-    constexpr double k_MaxChannelVelMS = 0.3;
-    constexpr double k_RefDepthM = 500.0;
+    constexpr double k_TempDeltaTolK = 0.15;
     constexpr float k_InvSecondsPerDay = 1.0f / 86400.0f;
     constexpr int32_t k_FloatLanes = 8;
 
@@ -55,16 +56,9 @@ namespace
                           const SolverParams& params,
                           bool reuse_hierarchy,
                           SolveStats& out_stats);
+    void BuildMonthlyRingInsolationForGpu(const InsolationHarmonics& harmonics,
+                                          std::vector<float>& out_ring_q_monthly);
     [[nodiscard]] bool UploadEwUniforms(ClimateGpuContext& ctx, const ClimateEnergyWindsUniforms& u);
-    void AccumulateIslandRhs(std::span<const CoastalIslandEdge> edges,
-                             std::span<const float> wind_stress_f2,
-                             std::span<const double> psi0,
-                             std::span<double> out_rhs) noexcept;
-    void AccumulateIslandMatColumn(std::span<const CoastalIslandEdge> edges,
-                                   int32_t count,
-                                   int32_t col,
-                                   std::span<const double> pk,
-                                   std::span<double> io_mat) noexcept;
     void ScaleUpwellingMDayToMS(std::span<const float> m_day,
                                 std::span<float> out_ms,
                                 double& out_max_m_day) noexcept;
@@ -329,20 +323,36 @@ bool ClimateGpuRunner::uploadScalarUniforms(const ScalarLinearSystem& sys, const
     return uploadScalarUniformsRaw(sys.StencilSize,
                                    !sys.ActiveMask.empty(),
                                    sys.CoarseOffScale,
-                                   static_cast<float>(params.JacobiOmega));
+                                   static_cast<float>(params.JacobiOmega),
+                                   false);
 }
 
 bool ClimateGpuRunner::uploadScalarUniformsRaw(int32_t stencil_size,
                                                bool use_active_mask,
                                                float coarse_off_scale,
-                                               float jacobi_omega)
+                                               float jacobi_omega,
+                                               bool use_alu_healpix)
 {
     const ClimateGpuGraphConfig& cfg = ctx.Layout().Config;
     const ClimateScalarGpuBuffers& bufs = ctx.ScalarBuffers();
-    const uint32_t flags = use_active_mask ? k_ClimateFlagUseActiveMask : 0u;
+    const uint32_t baseFlags = use_active_mask ? k_ClimateFlagUseActiveMask : 0u;
 
     for (int32_t level = 0; level < cfg.LevelCount; ++level)
     {
+        uint32_t flags = baseFlags;
+
+        if (use_alu_healpix && stencil_size == 8)
+        {
+            if (level == 0)
+            {
+                flags |= k_ClimateFlagAluHealpixNbr;
+            }
+            else if (level == 1)
+            {
+                flags |= k_ClimateFlagFineAluHealpixNbr;
+            }
+        }
+
         const ClimateGpuUniforms u = MakeClimateLevelUniforms(cfg,
                                                               level,
                                                               stencil_size,
@@ -364,20 +374,36 @@ bool ClimateGpuRunner::uploadBlock2Uniforms(const Block2LinearSystem& sys, const
     return uploadBlock2UniformsRaw(sys.StencilSize,
                                   sys.SharedOffDiagonal,
                                   sys.CoarseOffScale,
-                                  static_cast<float>(params.JacobiOmega));
+                                  static_cast<float>(params.JacobiOmega),
+                                  false);
 }
 
 bool ClimateGpuRunner::uploadBlock2UniformsRaw(int32_t stencil_size,
                                               bool shared_off,
                                               float coarse_off_scale,
-                                              float jacobi_omega)
+                                              float jacobi_omega,
+                                              bool use_alu_healpix)
 {
     const ClimateGpuGraphConfig& cfg = ctx.Layout().Config;
     const ClimateBlock2GpuBuffers& bufs = ctx.Block2Buffers();
-    const uint32_t flags = shared_off ? k_ClimateFlagSharedOffDiagonal : 0u;
+    const uint32_t baseFlags = shared_off ? k_ClimateFlagSharedOffDiagonal : 0u;
 
     for (int32_t level = 0; level < cfg.LevelCount; ++level)
     {
+        uint32_t flags = baseFlags;
+
+        if (use_alu_healpix && stencil_size == 8)
+        {
+            if (level == 0)
+            {
+                flags |= k_ClimateFlagAluHealpixNbr;
+            }
+            else if (level == 1)
+            {
+                flags |= k_ClimateFlagFineAluHealpixNbr;
+            }
+        }
+
         const ClimateGpuUniforms u = MakeClimateLevelUniforms(cfg,
                                                               level,
                                                               stencil_size,
@@ -412,6 +438,16 @@ ClimateResult<ClimateStateM3> ClimateGpuRunner::SolveGlobalClimateM3OnGpu(const 
     const size_t n = static_cast<size_t>(mesh.CellCount);
     const size_t monthlySize = n * static_cast<size_t>(k_EwMonthCount);
 
+    if (params.Fidelity == FidelityTier::Deep)
+    {
+        return std::unexpected(ClimateError::NotImplemented);
+    }
+
+    if (params.Fidelity == FidelityTier::Invalid)
+    {
+        return std::unexpected(ClimateError::InvalidArguments);
+    }
+
     if (!ctx.IsReady()
         || mesh.CellCount != ctx.Layout().Config.LevelCells[0]
         || mask.ElevKm.size() != n
@@ -420,6 +456,9 @@ ClimateResult<ClimateStateM3> ClimateGpuRunner::SolveGlobalClimateM3OnGpu(const 
     {
         return std::unexpected(ClimateError::InvalidDimensions);
     }
+
+    const bool fastMode = (params.Fidelity == FidelityTier::Fast);
+    const int32_t maxPicardIters = fastMode ? 3 : k_MaxPicardIters;
 
     scalarSetupValid = false;
     lastScalarSys = nullptr;
@@ -440,13 +479,9 @@ ClimateResult<ClimateStateM3> ClimateGpuRunner::SolveGlobalClimateM3OnGpu(const 
     }
 
     ClimateEnergyWindsStaticInputs staticInputs{};
-    PackClimateEnergyWindsStaticInputs(mesh, mask, params, staticInputs);
+    PackClimateEnergyWindsStaticInputs(mesh, mask, staticInputs);
 
-    ClimateEnergyWindsUniforms ewU = MakeClimateEnergyWindsUniforms(mesh,
-                                                                    params,
-                                                                    staticInputs.CappedIslands,
-                                                                    staticInputs.FrictionR,
-                                                                    staticInputs.PinnedFirstCell);
+    ClimateEnergyWindsUniforms ewU = MakeClimateEnergyWindsUniforms(mesh, params);
 
     const ClimateEnergyWindsGpuBuffers& ewBufs = ctx.EnergyWindsBuffers();
     const ClimateScalarGpuBuffers& sBufs = ctx.ScalarBuffers();
@@ -472,9 +507,13 @@ ClimateResult<ClimateStateM3> ClimateGpuRunner::SolveGlobalClimateM3OnGpu(const 
         || !ctx.UploadFloats(ewBufs.CellBasisNorth, staticInputs.CellBasisNorth)
         || !ctx.UploadUints(ewBufs.CellRingIdx, staticInputs.CellRingIdx)
         || !ctx.UploadUints(ewBufs.CellMaskFlags, staticInputs.CellMaskFlags)
-        || !ctx.UploadInts(ewBufs.IslandId, staticInputs.IslandId)
         || !ctx.UploadUints(ewBufs.EdgeNbr, staticInputs.EdgeNbr)
         || !ctx.UploadFloats(ewBufs.EdgeLenM, staticInputs.EdgeLenM)
+        || !ctx.UploadFloats(ewBufs.EdgeDistM, staticInputs.EdgeDistM)
+        || !ctx.UploadFloats(ewBufs.EdgeGeom, staticInputs.EdgeGeom)
+        || !ctx.UploadFloats(ewBufs.EdgeNormX, staticInputs.EdgeNormX)
+        || !ctx.UploadFloats(ewBufs.EdgeNormY, staticInputs.EdgeNormY)
+        || !ctx.UploadFloats(ewBufs.EdgeNormZ, staticInputs.EdgeNormZ)
         || !ctx.UploadUints(ewBufs.LapNbr03, staticInputs.LapNbr03)
         || !ctx.UploadUints(ewBufs.LapNbr47, staticInputs.LapNbr47)
         || !ctx.UploadFloats(ewBufs.LapGeom03, staticInputs.LapGeom03)
@@ -487,6 +526,7 @@ ClimateResult<ClimateStateM3> ClimateGpuRunner::SolveGlobalClimateM3OnGpu(const 
         || !ctx.UploadFloats(ewBufs.TidalQ, tidalQ)
         || !ctx.UploadUints(ewBufs.RingStart, staticInputs.RingStart)
         || !ctx.UploadUints(ewBufs.RingCells, staticInputs.RingCells)
+        || !ctx.UploadFloats(ewBufs.RingSinLat, staticInputs.RingSinLat)
         || !ctx.UploadUints(ewBufs.LonBinStart, staticInputs.LonBinStart)
         || !ctx.UploadUints(ewBufs.LonBinCells, staticInputs.LonBinCells)
         || !ctx.UploadFloats(ewBufs.CellLonFracLat, staticInputs.CellLonFracLat))
@@ -528,134 +568,22 @@ ClimateResult<ClimateStateM3> ClimateGpuRunner::SolveGlobalClimateM3OnGpu(const 
         .OnIterationComplete = nullptr,
     };
 
-    const planet::solver::GpuSolverConfig stommelCfg
-    {
-        .LevelCount = gcfg.LevelCount,
-        .LevelCells = gcfg.LevelCells,
-        .PreSweeps = gcfg.PreSweeps,
-        .PostSweeps = gcfg.PostSweeps,
-        .CycleKind = gcfg.CycleKind,
-        .WCycleStartLevel = gcfg.WCycleStartLevel,
-        .BicgRestartIters = k_BicgRestartIters,
-        .MaxIterations = solver_params.MaxIterations,
-        .RelativeTolerance = std::min(solver_params.RelativeTolerance, 1e-6),
-        .MaxRefinementPasses = k_MaxRefinementPasses,
-        .VerboseStats = solver_params.VerboseStats,
-    };
+    // A3: initial Bhatnagar (2026) two-layer dynamical slab ocean on GPU (zero linear solves).
+    ewU.OceanInitMode = 1.0f;
 
-    const int32_t cappedIslands = staticInputs.CappedIslands;
-    const double maxAllowedPsi = k_MaxChannelVelMS * k_RefDepthM * (mesh.DxM * 4.0);
-    std::vector<double> islandMat(static_cast<size_t>(cappedIslands) * static_cast<size_t>(cappedIslands), 0.0);
-    std::vector<double> islandRhs(static_cast<size_t>(cappedIslands), 0.0);
-    std::vector<double> islandCoeff(static_cast<size_t>(cappedIslands), 0.0);
-    std::vector<double> psiScratch;
-    std::vector<float> windStressHost;
-
-    // A3: initial Stommel ocean circulation + cached island basis on GPU.
     if (!ctx.WaitForGpu()
-        || !uploadScalarUniformsRaw(8,
-                                    !staticInputs.PinnedFirstCell,
-                                    1.0f,
-                                    static_cast<float>(solver_params.JacobiOmega))
-        || !ctx.TickGroup(ClimateStommelPrepGroup)
-        || !ctx.TickGroup(ClimateStommelAssembleGroup))
+        || !UploadEwUniforms(ctx, ewU)
+        || !ctx.TickGroup(ClimateOceanSlabGroup))
     {
         return std::unexpected(ClimateError::DidNotConverge);
     }
 
-    planet::solver::GpuSolverStats stommelStats{};
-
-    if (!planet::solver::RunGpuBicgStab(stommelCfg,
-                                        MakeClimateScalarGroupKeys(),
-                                        ClimateScalarSetupGroup,
-                                        true,
-                                        scalarCbs,
-                                        stommelStats)
-        || !stommelStats.Converged
-        || !ctx.TickGroup(ClimateStommelCopyPsi0Group))
-    {
-        return std::unexpected(ClimateError::DidNotConverge);
-    }
-
-    if (cappedIslands > 0)
-    {
-        dekkerScratch.resize(n * 2u);
-        psiScratch.resize(n);
-        windStressHost.resize(n * 2u);
-
-        if (!ctx.ReadbackFloats(sBufs.OuterX, sBufs.OuterXReadback, dekkerScratch)
-            || !ctx.ReadbackFloats(ewBufs.EwWindStress, ewBufs.CellF2Readback, windStressHost))
-        {
-            return std::unexpected(ClimateError::DidNotConverge);
-        }
-
-        UnpackDekkerScalarToDouble(dekkerScratch, psiScratch);
-        AccumulateIslandRhs(staticInputs.CoastalEdges, windStressHost, psiScratch, islandRhs);
-
-        for (int32_t islandId = 1; islandId <= cappedIslands; ++islandId)
-        {
-            ewU.ActiveIslandId = static_cast<uint32_t>(islandId);
-
-            if (!ctx.WaitForGpu()
-                || !UploadEwUniforms(ctx, ewU)
-                || !ctx.TickGroup(ClimateStommelInitBasisGroup))
-            {
-                return std::unexpected(ClimateError::DidNotConverge);
-            }
-
-            planet::solver::GpuSolverStats basisStats{};
-
-            if (planet::solver::RunGpuBicgStab(stommelCfg,
-                                               MakeClimateScalarGroupKeys(),
-                                               ClimateScalarSetupGroup,
-                                               false,
-                                               scalarCbs,
-                                               basisStats)
-                && basisStats.Converged)
-            {
-                if (!ctx.TickGroup(ClimateStommelStoreBasisGroup)
-                    || !ctx.ReadbackFloats(sBufs.OuterX, sBufs.OuterXReadback, dekkerScratch))
-                {
-                    return std::unexpected(ClimateError::DidNotConverge);
-                }
-
-                UnpackDekkerScalarToDouble(dekkerScratch, psiScratch);
-                AccumulateIslandMatColumn(staticInputs.CoastalEdges,
-                                          cappedIslands,
-                                          islandId - 1,
-                                          psiScratch,
-                                          islandMat);
-            }
-        }
-
-        if (SolveIslandDenseSystem(cappedIslands, islandMat, islandRhs, islandCoeff))
-        {
-            std::array<float, k_EwMaxIslandConstants> coeffF32{};
-
-            for (int32_t k = 0; k < cappedIslands; ++k)
-            {
-                coeffF32[static_cast<size_t>(k)] = static_cast<float>(
-                    std::clamp(islandCoeff[static_cast<size_t>(k)], -maxAllowedPsi, maxAllowedPsi));
-            }
-
-            if (!ctx.WaitForGpu()
-                || !ctx.UploadFloats(ewBufs.StommelCoeff, coeffF32)
-                || !ctx.TickGroup(ClimateStommelCombineBasisGroup))
-            {
-                return std::unexpected(ClimateError::DidNotConverge);
-            }
-        }
-    }
-
-    if (!ctx.TickGroup(ClimateOceanVelGroup))
-    {
-        return std::unexpected(ClimateError::DidNotConverge);
-    }
+    ewU.OceanInitMode = 0.0f;
 
     // A4-A5: GPU-resident under-relaxed Picard loop on albedo & per-cell moist diffusivity.
     if (!ctx.WaitForGpu()
-        || !uploadScalarUniformsRaw(8, false, 0.5f, static_cast<float>(solver_params.JacobiOmega))
-        || !uploadBlock2UniformsRaw(8, true, 0.5f, static_cast<float>(solver_params.JacobiOmega)))
+        || !uploadScalarUniformsRaw(8, false, 0.5f, static_cast<float>(solver_params.JacobiOmega), true)
+        || !uploadBlock2UniformsRaw(8, true, 0.5f, static_cast<float>(solver_params.JacobiOmega), true))
     {
         return std::unexpected(ClimateError::DidNotConverge);
     }
@@ -665,10 +593,10 @@ ClimateResult<ClimateStateM3> ClimateGpuRunner::SolveGlobalClimateM3OnGpu(const 
     int32_t picardIters = 0;
     std::array<float, k_EwWindScalarsCount> windScalars{};
 
-    for (int32_t pass = 0; pass < k_MaxPicardIters; ++pass)
+    for (int32_t pass = 0; pass < maxPicardIters; ++pass)
     {
         picardIters = pass + 1;
-        const bool isFinalTightPass = runFinalTightPass || (pass + 1 == k_MaxPicardIters);
+        const bool isFinalTightPass = runFinalTightPass || (pass + 1 == maxPicardIters);
         const double passTol = isFinalTightPass
             ? solver_params.RelativeTolerance
             : std::max(solver_params.RelativeTolerance, k_InexactPicardTol);
@@ -679,6 +607,7 @@ ClimateResult<ClimateStateM3> ClimateGpuRunner::SolveGlobalClimateM3OnGpu(const 
         if (!ctx.WaitForGpu()
             || !UploadEwUniforms(ctx, ewU)
             || !ctx.TickGroup(ClimateInsolationGroup)
+            || !ctx.TickGroup(ClimateOceanSlabGroup)
             || !ctx.TickGroup(ClimateEbmPrepGroup)
             || !ctx.TickGroup(ClimateEbmAssembleScalarGroup))
         {
@@ -714,7 +643,7 @@ ClimateResult<ClimateStateM3> ClimateGpuRunner::SolveGlobalClimateM3OnGpu(const 
             return std::unexpected(ClimateError::DidNotConverge);
         }
 
-        if (!params.TidalLock)
+        if (!IsLockedToStar(params.Spin, params.TidalLock))
         {
             planet::solver::GpuSolverStats t1Stats{};
 
@@ -731,22 +660,25 @@ ClimateResult<ClimateStateM3> ClimateGpuRunner::SolveGlobalClimateM3OnGpu(const 
                 return std::unexpected(ClimateError::DidNotConverge);
             }
 
-            ewU.Harmonic = 2.0f;
-            planet::solver::GpuSolverStats t2Stats{};
-
-            if (!ctx.WaitForGpu()
-                || !UploadEwUniforms(ctx, ewU)
-                || !ctx.TickGroup(ClimateEbmAssembleBlock2Group)
-                || !planet::solver::RunGpuBicgStab(ebmCfg,
-                                                   MakeClimateBlock2GroupKeys(),
-                                                   ClimateBlock2SetupGroup,
-                                                   true,
-                                                   block2Cbs,
-                                                   t2Stats)
-                || !t2Stats.Converged
-                || !ctx.TickGroup(ClimateEbmStoreT2Group))
+            if (!fastMode)
             {
-                return std::unexpected(ClimateError::DidNotConverge);
+                ewU.Harmonic = 2.0f;
+                planet::solver::GpuSolverStats t2Stats{};
+
+                if (!ctx.WaitForGpu()
+                    || !UploadEwUniforms(ctx, ewU)
+                    || !ctx.TickGroup(ClimateEbmAssembleBlock2Group)
+                    || !planet::solver::RunGpuBicgStab(ebmCfg,
+                                                       MakeClimateBlock2GroupKeys(),
+                                                       ClimateBlock2SetupGroup,
+                                                       true,
+                                                       block2Cbs,
+                                                       t2Stats)
+                    || !t2Stats.Converged
+                    || !ctx.TickGroup(ClimateEbmStoreT2Group))
+                {
+                    return std::unexpected(ClimateError::DidNotConverge);
+                }
             }
         }
 
@@ -758,15 +690,19 @@ ClimateResult<ClimateStateM3> ClimateGpuRunner::SolveGlobalClimateM3OnGpu(const 
         }
 
         const double curMeanIce = static_cast<double>(windScalars[2]);
+        const double maxDeltaT0 = static_cast<double>(windScalars[3]);
+        const bool converged = (pass >= 2)
+            && (std::abs(curMeanIce - prevMeanIce) < k_IceDeltaTol)
+            && (maxDeltaT0 < k_TempDeltaTolK);
 
         if (isFinalTightPass)
         {
-            if (pass >= 2 && std::abs(curMeanIce - prevMeanIce) < k_IceDeltaTol)
+            if (converged)
             {
                 break;
             }
         }
-        else if (pass >= 2 && std::abs(curMeanIce - prevMeanIce) < k_IceDeltaTol)
+        else if (converged)
         {
             runFinalTightPass = true;
         }
@@ -774,82 +710,99 @@ ClimateResult<ClimateStateM3> ClimateGpuRunner::SolveGlobalClimateM3OnGpu(const 
         prevMeanIce = curMeanIce;
     }
 
-    // A7: 12 monthly ITCZ, pressure, and frictional-geostrophic winds on GPU.
-    if (!ctx.TickGroup(ClimateWindsZonalWeightGroup))
+    // A7: 12 monthly ITCZ, conservative zonal momentum, and collapsed 1-scalar Matsuno-Gill winds on GPU.
+    // Assemble the Matsuno-Gill operator ONCE per planet and share its MG hierarchy across all 12 months.
+    if (!ctx.WaitForGpu()
+        || !uploadScalarUniformsRaw(8, false, 0.5f, static_cast<float>(solver_params.JacobiOmega), true)
+        || !ctx.TickGroup(ClimateMatsunoGillAssembleGroup))
     {
         return std::unexpected(ClimateError::DidNotConverge);
     }
 
-    for (int32_t m = 0; m < k_EwMonthCount; ++m)
+    const planet::solver::GpuSolverConfig mgCfg
+    {
+        .LevelCount = gcfg.LevelCount,
+        .LevelCells = gcfg.LevelCells,
+        .PreSweeps = gcfg.PreSweeps,
+        .PostSweeps = gcfg.PostSweeps,
+        .CycleKind = gcfg.CycleKind,
+        .WCycleStartLevel = gcfg.WCycleStartLevel,
+        .BicgRestartIters = k_BicgRestartIters,
+        .MaxIterations = std::max(solver_params.MaxIterations, 100),
+        .RelativeTolerance = std::min(solver_params.RelativeTolerance, 1e-6),
+        .MaxRefinementPasses = k_MaxRefinementPasses,
+        .VerboseStats = solver_params.VerboseStats,
+    };
+
+    const int32_t windMonthLimit = fastMode ? 1 : k_EwMonthCount;
+
+    for (int32_t m = 0; m < windMonthLimit; ++m)
     {
         ewU.MonthIndex = static_cast<uint32_t>(m);
 
         if (!ctx.WaitForGpu()
             || !UploadEwUniforms(ctx, ewU)
-            || !ctx.TickGroup(ClimateWindsMonthGroup))
+            || !ctx.TickGroup(ClimateWindsMonthPrepGroup))
+        {
+            return std::unexpected(ClimateError::DidNotConverge);
+        }
+
+        planet::solver::GpuSolverStats mgStats{};
+
+        if (!planet::solver::RunGpuBicgStab(mgCfg,
+                                            MakeClimateScalarGroupKeys(),
+                                            ClimateScalarSetupGroup,
+                                            m == 0,
+                                            scalarCbs,
+                                            mgStats)
+            || !mgStats.Converged
+            || !ctx.TickGroup(ClimateWindsMonthPostGroup))
         {
             return std::unexpected(ClimateError::DidNotConverge);
         }
     }
 
-    // A9: outer Stommel/Ekman ocean refresh reusing cached GPU island basis & CPU island matrix.
-    if (!ctx.WaitForGpu()
-        || !uploadScalarUniformsRaw(8,
-                                    !staticInputs.PinnedFirstCell,
-                                    1.0f,
-                                    static_cast<float>(solver_params.JacobiOmega))
-        || !ctx.TickGroup(ClimateStommelPrepGroup)
-        || !ctx.TickGroup(ClimateStommelAssembleGroup))
+    // A9: outer refresh of the two-layer dynamical slab ocean with the converged monthly winds,
+    // followed by one final T0 solve so SST matches the converged Matsuno-Gill winds and ocean heat flux.
+    if (!fastMode)
     {
-        return std::unexpected(ClimateError::DidNotConverge);
-    }
+        ewU.OceanInitMode = 0.0f;
 
-    planet::solver::GpuSolverStats refreshStats{};
-
-    if (planet::solver::RunGpuBicgStab(stommelCfg,
-                                       MakeClimateScalarGroupKeys(),
-                                       ClimateScalarSetupGroup,
-                                       true,
-                                       scalarCbs,
-                                       refreshStats)
-        && refreshStats.Converged)
-    {
-        if (!ctx.TickGroup(ClimateStommelCopyPsi0Group))
+        if (!ctx.WaitForGpu()
+            || !UploadEwUniforms(ctx, ewU)
+            || !ctx.TickGroup(ClimateAnnualRingMeanGroup)
+            || !ctx.TickGroup(ClimateOceanSlabGroup)
+            || !ctx.TickGroup(ClimateEbmPrepGroup)
+            || !ctx.TickGroup(ClimateEbmAssembleScalarGroup))
         {
             return std::unexpected(ClimateError::DidNotConverge);
         }
 
-        if (cappedIslands > 0)
+        const planet::solver::GpuSolverConfig finalT0Cfg
         {
-            if (!ctx.ReadbackFloats(sBufs.OuterX, sBufs.OuterXReadback, dekkerScratch)
-                || !ctx.ReadbackFloats(ewBufs.EwWindStress, ewBufs.CellF2Readback, windStressHost))
-            {
-                return std::unexpected(ClimateError::DidNotConverge);
-            }
+            .LevelCount = gcfg.LevelCount,
+            .LevelCells = gcfg.LevelCells,
+            .PreSweeps = gcfg.PreSweeps,
+            .PostSweeps = gcfg.PostSweeps,
+            .CycleKind = gcfg.CycleKind,
+            .WCycleStartLevel = gcfg.WCycleStartLevel,
+            .BicgRestartIters = k_BicgRestartIters,
+            .MaxIterations = solver_params.MaxIterations,
+            .RelativeTolerance = solver_params.RelativeTolerance,
+            .MaxRefinementPasses = k_MaxRefinementPasses,
+            .VerboseStats = solver_params.VerboseStats,
+        };
+        planet::solver::GpuSolverStats finalT0Stats{};
 
-            UnpackDekkerScalarToDouble(dekkerScratch, psiScratch);
-            AccumulateIslandRhs(staticInputs.CoastalEdges, windStressHost, psiScratch, islandRhs);
-
-            if (SolveIslandDenseSystem(cappedIslands, islandMat, islandRhs, islandCoeff))
-            {
-                std::array<float, k_EwMaxIslandConstants> coeffF32{};
-
-                for (int32_t k = 0; k < cappedIslands; ++k)
-                {
-                    coeffF32[static_cast<size_t>(k)] = static_cast<float>(
-                        std::clamp(islandCoeff[static_cast<size_t>(k)], -maxAllowedPsi, maxAllowedPsi));
-                }
-
-                if (!ctx.WaitForGpu()
-                    || !ctx.UploadFloats(ewBufs.StommelCoeff, coeffF32)
-                    || !ctx.TickGroup(ClimateStommelCombineBasisGroup))
-                {
-                    return std::unexpected(ClimateError::DidNotConverge);
-                }
-            }
-        }
-
-        if (!ctx.TickGroup(ClimateOceanVelGroup))
+        if (!planet::solver::RunGpuBicgStab(finalT0Cfg,
+                                            MakeClimateScalarGroupKeys(),
+                                            ClimateScalarSetupGroup,
+                                            true,
+                                            scalarCbs,
+                                            finalT0Stats)
+            || !finalT0Stats.Converged
+            || !ctx.TickGroup(ClimateEbmStoreT0Group)
+            || !ctx.TickGroup(ClimateMonthlyTempGroup))
         {
             return std::unexpected(ClimateError::DidNotConverge);
         }
@@ -876,12 +829,12 @@ ClimateResult<ClimateStateM3> ClimateGpuRunner::SolveGlobalClimateM3OnGpu(const 
     base.TempAmpC.resize(n);
     base.TempMonthlyC.resize(monthlySize);
     base.SeaIceFrac.resize(n);
-    base.Ocean.StommelOcean = std::move(staticInputs.StommelOcean);
-    base.Ocean.IslandId = std::move(staticInputs.IslandId);
-    base.Ocean.IslandCount = staticInputs.IslandCount;
-    base.Ocean.FrictionR = staticInputs.FrictionR;
-    base.Ocean.BoundaryWidthCells = staticInputs.BoundaryWidthCells;
-    base.Ocean.Psi.resize(n);
+    base.CloudFracMean.resize(n);
+    base.OlrMeanWM2.resize(n);
+    base.Ocean.MixedLayerDepthM = std::max(params.OceanMixedLayerM, 10.0);
+    base.Ocean.DeepLayerDepthM = 3.0 * base.Ocean.MixedLayerDepthM;
+    base.Ocean.DeepTempC.resize(n);
+    base.Ocean.OceanHeatFluxWM2.resize(n);
     base.Ocean.UpwellingMS.resize(n);
     base.Winds.MonthCount = k_EwMonthCount;
     base.Winds.HadleyWidthDeg = ComputeHadleyWidthDeg(params.RotationRateRadS);
@@ -891,17 +844,26 @@ ClimateResult<ClimateStateM3> ClimateGpuRunner::SolveGlobalClimateM3OnGpu(const 
     base.Winds.ItczLatDeg.resize(monthlySize);
     base.Winds.AnnualWindEast.resize(n);
     base.Winds.AnnualWindNorth.resize(n);
+    base.Winds.AnnualSurfaceTauEast.resize(n);
+    base.Winds.AnnualSurfaceTauNorth.resize(n);
 
     std::vector<float> upwellingMDay(n);
     std::vector<float> annualWindF2(n * 2u);
+    std::vector<float> annualSurfaceTauF2(n * 2u);
+    std::array<float, 8> oceanStats{};
 
     if (!ctx.ReadbackFloats(ewBufs.EwT0, mBufs.AnnualReadback, base.T0C)
         || !ctx.ReadbackFloats(ewBufs.TempMeanC, mBufs.AnnualReadback, base.TempMeanC)
         || !ctx.ReadbackFloats(ewBufs.TempAmpC, mBufs.AnnualReadback, base.TempAmpC)
         || !ctx.ReadbackFloats(ewBufs.SeaIceFrac, mBufs.AnnualReadback, base.SeaIceFrac)
-        || !ctx.ReadbackFloats(ewBufs.StommelPsi, mBufs.AnnualReadback, base.Ocean.Psi)
+        || !ctx.ReadbackFloats(ewBufs.CloudFracMean, mBufs.AnnualReadback, base.CloudFracMean)
+        || !ctx.ReadbackFloats(ewBufs.OlrMeanWM2, mBufs.AnnualReadback, base.OlrMeanWM2)
+        || !ctx.ReadbackFloats(ewBufs.OceanDeepT, mBufs.AnnualReadback, base.Ocean.DeepTempC)
+        || !ctx.ReadbackFloats(ewBufs.OceanHeatFlux, mBufs.AnnualReadback, base.Ocean.OceanHeatFluxWM2)
+        || !ctx.ReadbackFloats(ewBufs.OceanStats, ewBufs.OceanStatsReadback, oceanStats)
         || !ctx.ReadbackFloats(ewBufs.UpwellingMDay, mBufs.AnnualReadback, upwellingMDay)
         || !ctx.ReadbackFloats(ewBufs.EwAnnualWind, ewBufs.CellF2Readback, annualWindF2)
+        || !ctx.ReadbackFloats(ewBufs.EwAnnualSurfaceTau, ewBufs.CellF2Readback, annualSurfaceTauF2)
         || !ctx.ReadbackFloats(mBufs.MonthlyTempC, mBufs.MonthlyReadback, base.TempMonthlyC)
         || !ctx.ReadbackFloats(mBufs.MonthlyWindEast, mBufs.MonthlyReadback, base.Winds.WindEast)
         || !ctx.ReadbackFloats(mBufs.MonthlyWindNorth, mBufs.MonthlyReadback, base.Winds.WindNorth)
@@ -910,19 +872,42 @@ ClimateResult<ClimateStateM3> ClimateGpuRunner::SolveGlobalClimateM3OnGpu(const 
         return std::unexpected(ClimateError::DidNotConverge);
     }
 
+    const ClimateConstants pc = MakeClimateConstants(params);
     base.TempSeaLevelC = base.T0C;
     base.EffectiveDiffusivityD = ComputeMeanEffectiveDiffusivity(params, base.T0C);
     ScaleUpwellingMDayToMS(upwellingMDay, base.Ocean.UpwellingMS, base.Ocean.UpwellingMaxMDay);
     UnpackAnnualWindF2(annualWindF2, base.Winds.AnnualWindEast, base.Winds.AnnualWindNorth);
-
-    double psiMaxAbs = 0.0;
+    UnpackAnnualWindF2(annualSurfaceTauF2,
+                       base.Winds.AnnualSurfaceTauEast,
+                       base.Winds.AnnualSurfaceTauNorth);
+    ComputeWindStress(mesh,
+                      mask.ConnectedOcean,
+                      base.Winds.AnnualWindEast,
+                      base.Winds.AnnualWindNorth,
+                      pc.RhoAirKgM3,
+                      base.Ocean.WindStressEast,
+                      base.Ocean.WindStressNorth);
+    ComputeMeridionalOhtProfile(mesh,
+                                mask.ConnectedOcean,
+                                base.Ocean.OceanHeatFluxWM2,
+                                base.Ocean.MeridionalOhtPW,
+                                base.Ocean.PeakMeridionalOhtPW);
+    double fluxSum = 0.0;
+    double olrSum = 0.0;
 
     for (size_t i = 0u; i < n; ++i)
     {
-        psiMaxAbs = std::max(psiMaxAbs, std::abs(static_cast<double>(base.Ocean.Psi[i])));
+        fluxSum += static_cast<double>(base.Ocean.OceanHeatFluxWM2[i]);
+        olrSum += static_cast<double>(base.OlrMeanWM2[i]);
     }
 
-    base.Ocean.PsiMaxAbsSv = psiMaxAbs * 1.0e-6;
+    base.Ocean.MocOhtPW = static_cast<double>(oceanStats[2]);
+    base.Ocean.HeatFluxMeanWM2 = fluxSum / static_cast<double>(n);
+    const double meanOlr = olrSum / static_cast<double>(n);
+    base.BondAlbedo = std::clamp(1.0 - meanOlr / std::max(pc.MeanInsolationQ, 1.0), 0.0, 1.0);
+    base.Ledger.NonDim = pc.NonDim;
+    base.Ledger.NetTorque = ComputeGlobalNetTorque(mesh, base.Winds.AnnualSurfaceTauEast);
+    base.Ledger.WaterBalanceRelErr = moistureRes->WaterBalanceRelErr;
     base.SolveTimeMs = std::chrono::duration<double, std::milli>(tM2GpuDone - tM2Start).count();
 
     ClimateStateM3 fullState{};
@@ -949,6 +934,16 @@ ClimateResult<MoistureState> ClimateGpuRunner::runMoistureLfpmOnGpu(const Sphere
     LfpmStaticMeshInputs staticInputs{};
     PackLfpmStaticInputsForGpu(mesh, mask, staticInputs);
 
+    const ClimateResult<InsolationHarmonics> harmRes = ComputeInsolationHarmonics(mesh, params, 365);
+
+    if (!harmRes.has_value())
+    {
+        return std::unexpected(harmRes.error());
+    }
+
+    std::vector<float> ringQMonthly;
+    BuildMonthlyRingInsolationForGpu(*harmRes, ringQMonthly);
+
     const ClimateMoistureGpuBuffers& moistureBufs = ctx.MoistureBuffers();
     const ClimateBlock2GpuBuffers& b2Bufs = ctx.Block2Buffers();
     const ClimateGpuGraphConfig& gcfg = ctx.Layout().Config;
@@ -965,7 +960,8 @@ ClimateResult<MoistureState> ClimateGpuRunner::runMoistureLfpmOnGpu(const Sphere
         || !ctx.UploadUints(moistureBufs.LapNbr03, staticInputs.LapNbr03)
         || !ctx.UploadUints(moistureBufs.LapNbr47, staticInputs.LapNbr47)
         || !ctx.UploadFloats(moistureBufs.LapGeom03, staticInputs.LapGeom03)
-        || !ctx.UploadFloats(moistureBufs.LapGeom47, staticInputs.LapGeom47))
+        || !ctx.UploadFloats(moistureBufs.LapGeom47, staticInputs.LapGeom47)
+        || !ctx.UploadFloats(moistureBufs.RingQMonthly, ringQMonthly))
     {
         return std::unexpected(ClimateError::DidNotConverge);
     }
@@ -980,7 +976,7 @@ ClimateResult<MoistureState> ClimateGpuRunner::runMoistureLfpmOnGpu(const Sphere
         }
     }
 
-    if (!uploadBlock2UniformsRaw(8, false, 1.0f, static_cast<float>(solver_params.JacobiOmega))
+    if (!uploadBlock2UniformsRaw(8, false, 1.0f, static_cast<float>(solver_params.JacobiOmega), true)
         || !ctx.TickGroup(ClimateLfpmGeomGroup))
     {
         return std::unexpected(ClimateError::DidNotConverge);
@@ -995,8 +991,8 @@ ClimateResult<MoistureState> ClimateGpuRunner::runMoistureLfpmOnGpu(const Sphere
         .CycleKind = gcfg.CycleKind,
         .WCycleStartLevel = gcfg.WCycleStartLevel,
         .BicgRestartIters = k_BicgRestartIters,
-        .MaxIterations = std::max(solver_params.MaxIterations, 120),
-        .RelativeTolerance = std::min(solver_params.RelativeTolerance, 1e-5),
+        .MaxIterations = std::max(solver_params.MaxIterations, 160),
+        .RelativeTolerance = std::min(solver_params.RelativeTolerance, 1e-6),
         .MaxRefinementPasses = k_MaxRefinementPasses,
         .VerboseStats = solver_params.VerboseStats,
     };
@@ -1017,8 +1013,9 @@ ClimateResult<MoistureState> ClimateGpuRunner::runMoistureLfpmOnGpu(const Sphere
 
     double maxRelRes = 0.0;
     dekkerScratch.assign(n * 4u, 0.0f);
+    const int32_t moistureMonthLimit = (params.Fidelity == FidelityTier::Fast) ? 1 : k_LfpmMonthCount;
 
-    for (int32_t m = 0; m < k_LfpmMonthCount; ++m)
+    for (int32_t m = 0; m < moistureMonthLimit; ++m)
     {
         const LfpmGpuUniforms mu = MakeLfpmGpuUniforms(mesh, params, m, gcfg.PartialCount);
         const std::span<const std::byte> muBytes{ reinterpret_cast<const std::byte*>(&mu), sizeof(mu) };
@@ -1147,45 +1144,51 @@ namespace
         return runner.SolveBlock2(sys, rhs0, rhs1, x0, x1, params, reuse_hierarchy, out_stats);
     }
 
+    void BuildMonthlyRingInsolationForGpu(const InsolationHarmonics& harmonics,
+                                          std::vector<float>& out_ring_q_monthly)
+    {
+        const int32_t ringCount = harmonics.RingCount;
+        const int32_t sampleCount = harmonics.SamplesPerYear;
+        const size_t tableSize = static_cast<size_t>(ringCount) * static_cast<size_t>(k_LfpmMonthCount);
+        out_ring_q_monthly.assign(tableSize, 0.0f);
+
+        if (ringCount <= 0 || sampleCount <= 0 || harmonics.DailyQ.empty())
+        {
+            return;
+        }
+
+        const double invSamples = 1.0 / static_cast<double>(sampleCount);
+        const size_t nSamples = static_cast<size_t>(sampleCount);
+
+        for (int32_t r = 0; r < ringCount; ++r)
+        {
+            const size_t rowBase = static_cast<size_t>(r) * nSamples;
+            const size_t outBase = static_cast<size_t>(r) * static_cast<size_t>(k_LfpmMonthCount);
+            std::array<double, k_LfpmMonthCount> accum{};
+
+            for (size_t s = 0u; s < nSamples; ++s)
+            {
+                const double u = static_cast<double>(s) * invSamples;
+                const double mf = u * 12.0;
+                const int32_t m0 = static_cast<int32_t>(std::floor(mf)) % k_LfpmMonthCount;
+                const int32_t m1 = (m0 + 1) % k_LfpmMonthCount;
+                const double frac = mf - std::floor(mf);
+                const double q = static_cast<double>(harmonics.DailyQ[rowBase + s]) * invSamples;
+                accum[static_cast<size_t>(m0)] += (1.0 - frac) * q;
+                accum[static_cast<size_t>(m1)] += frac * q;
+            }
+
+            for (size_t m = 0u; m < static_cast<size_t>(k_LfpmMonthCount); ++m)
+            {
+                out_ring_q_monthly[outBase + m] = static_cast<float>(12.0 * accum[m]);
+            }
+        }
+    }
+
     bool UploadEwUniforms(ClimateGpuContext& ctx, const ClimateEnergyWindsUniforms& u)
     {
         const std::span<const std::byte> bytes{ reinterpret_cast<const std::byte*>(&u), sizeof(u) };
         return ctx.UploadBytes(ctx.EnergyWindsBuffers().Uniforms, bytes);
-    }
-
-    void AccumulateIslandRhs(std::span<const CoastalIslandEdge> edges,
-                             std::span<const float> wind_stress_f2,
-                             std::span<const double> psi0,
-                             std::span<double> out_rhs) noexcept
-    {
-        std::ranges::fill(out_rhs, 0.0);
-
-        for (const CoastalIslandEdge& edge : edges)
-        {
-            const size_t si = static_cast<size_t>(edge.OceanCell);
-            const size_t snb = static_cast<size_t>(edge.IslandCell);
-            const double tauEast = static_cast<double>(wind_stress_f2[si * 2u]);
-            const double tauNorth = static_cast<double>(wind_stress_f2[si * 2u + 1u]);
-            const double tauDotDl = tauEast * edge.TauEastCoeff + tauNorth * edge.TauNorthCoeff;
-            out_rhs[static_cast<size_t>(edge.IslandRow)] += tauDotDl - edge.Geom * (psi0[si] - psi0[snb]);
-        }
-    }
-
-    void AccumulateIslandMatColumn(std::span<const CoastalIslandEdge> edges,
-                                   int32_t count,
-                                   int32_t col,
-                                   std::span<const double> pk,
-                                   std::span<double> io_mat) noexcept
-    {
-        const size_t ns = static_cast<size_t>(count);
-
-        for (const CoastalIslandEdge& edge : edges)
-        {
-            const size_t si = static_cast<size_t>(edge.OceanCell);
-            const size_t snb = static_cast<size_t>(edge.IslandCell);
-            const size_t row = static_cast<size_t>(edge.IslandRow);
-            io_mat[row * ns + static_cast<size_t>(col)] += edge.Geom * (pk[si] - pk[snb]);
-        }
     }
 
     void ScaleUpwellingMDayToMS(std::span<const float> m_day,

@@ -1,7 +1,9 @@
 #include "Inspector.hpp"
+#include "UiFrame.hpp"
 #include "ImGuiModule.hpp"
 #include "UiControls.hpp"
 #include "UiLayout.hpp"
+#include "Remap.hpp"
 #include "containers/SmallVector.hpp"
 #include "imgui.h"
 #include "imgui_internal.h"
@@ -13,6 +15,8 @@
 #include <cstring>
 #include <format>
 #include <limits>
+#include <optional>
+#include <span>
 #include <string>
 
 namespace
@@ -42,9 +46,6 @@ namespace
 
     [[nodiscard]] NumericBounds ResolveNumericBounds(
         const foundation::reflect::FieldMetadata* metadata) noexcept;
-    void FormatFloatValue(double value,
-                          std::string_view ui_format,
-                          foundation::SmallVector<char, 64>& out);
     [[nodiscard]] ImGuiDataType IntegerImGuiType(const foundation::reflect::TypeInfo& type) noexcept;
     [[nodiscard]] int64_t ReadInt64FromStorage(const foundation::reflect::TypeInfo& type,
                                                uint64_t storage) noexcept;
@@ -153,6 +154,11 @@ namespace
     void DrawPercentTag(const dd::ui::DrawContext& context,
                         const foundation::reflect::TypeInfo& type,
                         const void* value);
+    struct FloatRowStyle;
+    void DrawFloatTag(const dd::ui::DrawContext& context,
+                      const foundation::reflect::TypeInfo& type,
+                      const void* value,
+                      const FloatRowStyle& style);
     void DrawColorTag(const dd::ui::DrawContext& context,
                       const foundation::reflect::TypeInfo& type,
                       const void* value,
@@ -163,6 +169,45 @@ namespace
     void DrawColorRgbaTag(const dd::ui::DrawContext& context,
                           const foundation::reflect::TypeInfo& type,
                           const void* value);
+
+    // how a float row shows its value: percent rows scale by 100, angle rows fall back to -180 to 180
+    struct FloatRowStyle
+    {
+        double DisplayScale{ 1.0 };
+        std::string_view Unit{};
+        std::string_view Format{};
+        bool HasFallbackBounds{ false };
+        double FallbackMin{ 0.0 };
+        double FallbackMax{ 0.0 };
+    };
+
+    [[nodiscard]] dd::ui::RowSpec MakeRowSpec(const dd::ui::DrawContext& context,
+                                              const foundation::reflect::TypeInfo& type,
+                                              const void* value,
+                                              float height);
+    [[nodiscard]] bool DiffersFromDefault(const foundation::reflect::TypeInfo& type,
+                                          const void* value,
+                                          const void* default_value) noexcept;
+    [[nodiscard]] std::string CopyValueText(const foundation::reflect::TypeInfo& type, const void* value);
+    [[nodiscard]] std::optional<dd::ui::OwnedScalarValue> DefaultScalar(const foundation::reflect::TypeInfo& type,
+                                                                        const void* default_value);
+    [[nodiscard]] bool DrawRowMenu(const dd::ui::DrawContext& context,
+                                   const dd::ui::PropertyRow& row,
+                                   std::string_view copy_text,
+                                   bool can_reset);
+    void EmitReset(const dd::ui::DrawContext& context, const foundation::reflect::TypeInfo& type);
+    [[nodiscard]] uint32_t RowTint(std::string_view tint_name);
+    void DrawFloatRow(const dd::ui::DrawContext& context,
+                      const foundation::reflect::TypeInfo& type,
+                      const void* value,
+                      const FloatRowStyle& style);
+    [[nodiscard]] bool SkippedByInspector(const foundation::reflect::FieldInfo& field) noexcept;
+    void DrawOneField(const dd::ui::DrawContext& context,
+                      const foundation::reflect::FieldInfo& field,
+                      const void* value);
+    void DrawDecorationNotes(bool numeric, const dd::ui::FieldDecoration* decoration);
+    void DrawRemapRow(const dd::ui::DrawContext& context, const dd::ui::Remap& remap, const void* object);
+    void CopyUpperCase(std::string_view source, foundation::SmallVector<char, 128>& out) noexcept;
 }
 
 namespace dd::ui
@@ -179,14 +224,14 @@ namespace dd::ui
         const DrawContext childContext
         {
             .Owner = Owner,
-            .Theme = Theme,
-            .Fonts = Fonts,
             .Proposals = Proposals,
             .TargetId = TargetId,
             .FieldPath = FieldPath,
             .Metadata = Metadata,
             .ReadOnly = ReadOnly,
             .Decorator = decorator,
+            .Default = Default,
+            .Decoration = nullptr,
         };
         DrawStructFields(childContext, type, object);
     }
@@ -246,6 +291,16 @@ namespace dd::ui
         RegisterTag("ColorRgb", &DrawColorRgbTag);
         RegisterTag("ColorRgba", &DrawColorRgbaTag);
         RegisterTag("Percent", &DrawPercentTag);
+    }
+
+    RemapRegistry& WidgetRegistry::Remaps() noexcept
+    {
+        return remaps;
+    }
+
+    const RemapRegistry& WidgetRegistry::Remaps() const noexcept
+    {
+        return remaps;
     }
 
     ErasedDrawerFn WidgetRegistry::Resolve(const foundation::reflect::TypeInfo& type,
@@ -314,12 +369,7 @@ namespace dd::ui
         return nullptr;
     }
 
-    Inspector::Inspector(const WidgetRegistry& registry,
-                         const UiTheme& theme,
-                         const ImGuiFontSet& fonts) :
-        registry{ registry },
-        theme{ theme },
-        fonts{ fonts }
+    Inspector::Inspector(const WidgetRegistry& registry) : registry{ registry }
     {}
 
     const WidgetRegistry& Inspector::Registry() const noexcept
@@ -331,6 +381,7 @@ namespace dd::ui
                                std::string_view root_label,
                                const foundation::reflect::TypeInfo& type,
                                const void* object,
+                               const void* defaults,
                                EditProposalSink& proposals,
                                FieldDecorator decorator) const
     {
@@ -342,7 +393,7 @@ namespace dd::ui
 
         if (!root_label.empty())
         {
-            DrawSectionHeader(root_label, theme, fonts);
+            DrawSectionHeader(root_label);
         }
 
         const int rootIdSeed = static_cast<int>(target_id ^ (target_id >> 32));
@@ -356,14 +407,14 @@ namespace dd::ui
         const DrawContext rootContext
         {
             .Owner = *this,
-            .Theme = theme,
-            .Fonts = fonts,
             .Proposals = proposals,
             .TargetId = target_id,
             .FieldPath = std::string_view{},
             .Metadata = nullptr,
             .ReadOnly = false,
             .Decorator = decorator,
+            .Default = defaults,
+            .Decoration = nullptr,
         };
 
         const ErasedDrawerFn drawer = registry.Resolve(type, nullptr);
@@ -547,24 +598,6 @@ namespace
         return NumericBounds{};
     }
 
-    void FormatFloatValue(double value,
-                          std::string_view ui_format,
-                          foundation::SmallVector<char, 64>& out)
-    {
-        out.resize(64, '\0');
-
-        // Use literal format strings with snprintf so Clang's -Wformat-security stays clean.
-        if (ui_format.size() == 4 && ui_format[0] == '%' && ui_format[1] == '.'
-            && ui_format[2] >= '0' && ui_format[2] <= '6' && ui_format[3] == 'f')
-        {
-            const int precision = ui_format[2] - '0';
-            std::snprintf(out.data(), out.size(), "%.*f", precision, value);
-            return;
-        }
-
-        std::snprintf(out.data(), out.size(), "%.4g", value);
-    }
-
     ImGuiDataType IntegerImGuiType(const foundation::reflect::TypeInfo& type) noexcept
     {
         switch (type.IntegerWidthBytes)
@@ -646,17 +679,257 @@ namespace
 
         if (!decoration->SecondaryText.empty())
         {
-            dd::ui::DrawNote(decoration->SecondaryText, context.Theme, context.Fonts);
+            dd::ui::DrawNote(decoration->SecondaryText);
         }
 
         if (!decoration->HintText.empty())
         {
-            dd::ui::DrawNote(decoration->HintText, context.Theme, context.Fonts);
+            dd::ui::DrawNote(decoration->HintText);
+        }
+    }
+
+    dd::ui::RowSpec MakeRowSpec(const dd::ui::DrawContext& context,
+                                const foundation::reflect::TypeInfo& type,
+                                const void* value,
+                                float height)
+    {
+        return dd::ui::RowSpec
+        {
+            .Label = LeafLabel(context),
+            .Doc = context.Metadata != nullptr ? context.Metadata->Doc : std::string_view{},
+            .Badge = context.Metadata != nullptr ? context.Metadata->Ui.Badge : std::string_view{},
+            .Height = height,
+            .NonDefault = DiffersFromDefault(type, value, context.Default),
+        };
+    }
+
+    bool DiffersFromDefault(const foundation::reflect::TypeInfo& type,
+                            const void* value,
+                            const void* default_value) noexcept
+    {
+        if (value == nullptr || default_value == nullptr)
+        {
+            return false;
+        }
+
+        switch (type.Kind)
+        {
+        case foundation::reflect::TypeKind::Bool:
+            return *static_cast<const bool*>(value) != *static_cast<const bool*>(default_value);
+        case foundation::reflect::TypeKind::Int:
+        case foundation::reflect::TypeKind::Enum:
+            return foundation::reflect::ReadIntegerBits(type, value)
+                   != foundation::reflect::ReadIntegerBits(type, default_value);
+        case foundation::reflect::TypeKind::Float32:
+            return *static_cast<const float*>(value) != *static_cast<const float*>(default_value);
+        case foundation::reflect::TypeKind::Float64:
+            return *static_cast<const double*>(value) != *static_cast<const double*>(default_value);
+        case foundation::reflect::TypeKind::String:
+            return type.ReadString != nullptr && type.ReadString(value) != type.ReadString(default_value);
+        default:
+            return false;
+        }
+    }
+
+    std::string CopyValueText(const foundation::reflect::TypeInfo& type, const void* value)
+    {
+        if (value == nullptr)
+        {
+            return {};
+        }
+
+        switch (type.Kind)
+        {
+        case foundation::reflect::TypeKind::Bool:
+            return *static_cast<const bool*>(value) ? "true" : "false";
+        case foundation::reflect::TypeKind::Int:
+            return std::format("{}", foundation::reflect::ReadIntegerBits(type, value));
+        case foundation::reflect::TypeKind::Enum:
+        {
+            const foundation::reflect::EnumCaseInfo* found =
+                foundation::reflect::FindEnumCase(type, foundation::reflect::ReadIntegerBits(type, value));
+            return found != nullptr ? std::string{ found->Name } : std::string{};
+        }
+        case foundation::reflect::TypeKind::Float32:
+            // shortest text that reads back to the same float
+            return std::format("{}", *static_cast<const float*>(value));
+        case foundation::reflect::TypeKind::Float64:
+            return std::format("{}", *static_cast<const double*>(value));
+        case foundation::reflect::TypeKind::String:
+            return type.ReadString != nullptr ? std::string{ type.ReadString(value) } : std::string{};
+        default:
+            return {};
+        }
+    }
+
+    std::optional<dd::ui::OwnedScalarValue> DefaultScalar(const foundation::reflect::TypeInfo& type,
+                                                         const void* default_value)
+    {
+        if (default_value == nullptr)
+        {
+            return std::nullopt;
+        }
+
+        switch (type.Kind)
+        {
+        case foundation::reflect::TypeKind::Bool:
+            return dd::ui::OwnedScalarValue{ *static_cast<const bool*>(default_value) };
+        case foundation::reflect::TypeKind::Int:
+            return MakeOwnedInteger(type,
+                                    WriteBitsToStorage(type, foundation::reflect::ReadIntegerBits(type, default_value)));
+        case foundation::reflect::TypeKind::Enum:
+        {
+            const foundation::reflect::EnumCaseInfo* found =
+                foundation::reflect::FindEnumCase(type, foundation::reflect::ReadIntegerBits(type, default_value));
+
+            if (found == nullptr)
+            {
+                return std::nullopt;
+            }
+
+            return dd::ui::OwnedScalarValue{ std::string{ found->Name } };
+        }
+        case foundation::reflect::TypeKind::Float32:
+            return dd::ui::OwnedScalarValue{ static_cast<double>(*static_cast<const float*>(default_value)) };
+        case foundation::reflect::TypeKind::Float64:
+            return dd::ui::OwnedScalarValue{ *static_cast<const double*>(default_value) };
+        case foundation::reflect::TypeKind::String:
+            if (type.ReadString == nullptr)
+            {
+                return std::nullopt;
+            }
+
+            return dd::ui::OwnedScalarValue{ std::string{ type.ReadString(default_value) } };
+        default:
+            return std::nullopt;
+        }
+    }
+
+    bool DrawRowMenu(const dd::ui::DrawContext& context,
+                     const dd::ui::PropertyRow& row,
+                     std::string_view copy_text,
+                     bool can_reset)
+    {
+        if (ImGui::IsItemClicked(ImGuiMouseButton_Right) || row.LabelRightClicked())
+        {
+            ImGui::OpenPopup("##row_menu");
+        }
+
+        bool reset = false;
+
+        if (ImGui::BeginPopup("##row_menu"))
+        {
+            if (ImGui::MenuItem("Reset to default", nullptr, false, can_reset && !IsContextReadOnly(context)))
+            {
+                reset = true;
+            }
+
+            if (ImGui::MenuItem("Copy value", nullptr, false, !copy_text.empty()))
+            {
+                const std::string text{ copy_text };
+                ImGui::SetClipboardText(text.c_str());
+            }
+
+            if (ImGui::MenuItem("Copy field path", nullptr, false, !context.FieldPath.empty()))
+            {
+                const std::string path{ context.FieldPath };
+                ImGui::SetClipboardText(path.c_str());
+            }
+
+            ImGui::EndPopup();
+        }
+
+        return reset;
+    }
+
+    void EmitReset(const dd::ui::DrawContext& context, const foundation::reflect::TypeInfo& type)
+    {
+        std::optional<dd::ui::OwnedScalarValue> value = DefaultScalar(type, context.Default);
+
+        if (value.has_value())
+        {
+            context.EmitScalarProposal(std::move(*value), dd::ui::CommitKind::Commit);
+        }
+    }
+
+    uint32_t RowTint(std::string_view tint_name)
+    {
+        return tint_name.empty() ? 0u : dd::ui::DataColor(tint_name);
+    }
+
+    void DrawFloatRow(const dd::ui::DrawContext& context,
+                      const foundation::reflect::TypeInfo& type,
+                      const void* value,
+                      const FloatRowStyle& style)
+    {
+        if (value == nullptr)
+        {
+            return;
+        }
+
+        const bool readOnly = IsContextReadOnly(context);
+        const bool isFloat32 = type.Kind == foundation::reflect::TypeKind::Float32;
+        const double current = isFloat32 ? static_cast<double>(*static_cast<const float*>(value))
+                                         : *static_cast<const double*>(value);
+        const NumericBounds bounds = ResolveNumericBounds(context.Metadata);
+        const bool hasBounds = bounds.HasFiniteBounds || style.HasFallbackBounds;
+        const double minValue = bounds.HasFiniteBounds ? bounds.Min : style.FallbackMin;
+        const double maxValue = bounds.HasFiniteBounds ? bounds.Max : style.FallbackMax;
+        const std::string_view metadataFormat =
+            context.Metadata != nullptr ? context.Metadata->Ui.Format : std::string_view{};
+        const std::string_view metadataUnit =
+            context.Metadata != nullptr ? context.Metadata->Unit : std::string_view{};
+        const double step = context.Metadata != nullptr ? context.Metadata->Ui.Step : 0.0;
+
+        double edited = current * style.DisplayScale;
+        bool changed = false;
+        bool deactivated = false;
+        bool reset = false;
+
+        PushPathId(context.FieldPath);
+
+        {
+            const dd::ui::PropertyRow row(MakeRowSpec(context, type, value, 0.0f));
+            const dd::ui::LitDragParams params
+            {
+                .Id = "##float",
+                .Format = style.Format.empty() ? metadataFormat : style.Format,
+                .Unit = style.Unit.empty() ? metadataUnit : style.Unit,
+                .Secondary = context.Decoration != nullptr ? std::string_view{ context.Decoration->SecondaryText }
+                                                           : std::string_view{},
+                .Tint = RowTint(context.Metadata != nullptr ? context.Metadata->Ui.Tint : std::string_view{}),
+                .Min = minValue * style.DisplayScale,
+                .Max = maxValue * style.DisplayScale,
+                .HasBounds = hasBounds,
+                .Logarithmic = bounds.Logarithmic,
+                .Speed = step * style.DisplayScale,
+            };
+
+            ImGui::BeginDisabled(readOnly);
+            changed = dd::ui::DrawLitDrag(params, &edited);
+            deactivated = ImGui::IsItemDeactivatedAfterEdit();
+            ImGui::EndDisabled();
+            reset = DrawRowMenu(context, row, CopyValueText(type, value), context.Default != nullptr);
+        }
+
+        ImGui::PopID();
+
+        if (reset)
+        {
+            EmitReset(context, type);
+            return;
+        }
+
+        if ((changed || deactivated) && !readOnly)
+        {
+            const dd::ui::CommitKind commit =
+                deactivated ? dd::ui::CommitKind::Commit : dd::ui::CommitKind::Preview;
+            context.EmitScalarProposal(edited / style.DisplayScale, commit);
         }
     }
 
     void DrawBool(const dd::ui::DrawContext& context,
-                  const foundation::reflect::TypeInfo& /*type*/,
+                  const foundation::reflect::TypeInfo& type,
                   const void* value)
     {
         if (value == nullptr)
@@ -666,22 +939,30 @@ namespace
 
         const bool readOnly = IsContextReadOnly(context);
         bool editedValue = *static_cast<const bool*>(value);
-        const std::string_view label = LeafLabel(context);
         bool changed = false;
+        bool reset = false;
+
+        PushPathId(context.FieldPath);
 
         {
-            dd::ui::PropertyRow row(label, context.Theme, context.Fonts, context.Theme.Spacing.OptionHeight);
-            PushPathId(context.FieldPath);
+            const dd::ui::PropertyRow row(
+                MakeRowSpec(context, type, value, dd::ui::CurrentTheme().Spacing.OptionHeight));
             ImGui::BeginDisabled(readOnly);
             changed = dd::ui::DrawTelemetryToggle("##bool",
                                                   "",
                                                   "OFF",
                                                   "ON",
-                                                  &editedValue,
-                                                  context.Theme,
-                                                  context.Fonts);
+                                                  &editedValue);
             ImGui::EndDisabled();
-            ImGui::PopID();
+            reset = DrawRowMenu(context, row, CopyValueText(type, value), context.Default != nullptr);
+        }
+
+        ImGui::PopID();
+
+        if (reset)
+        {
+            EmitReset(context, type);
+            return;
         }
 
         if (changed && !readOnly)
@@ -704,7 +985,6 @@ namespace
         uint64_t storage = WriteBitsToStorage(type, bits);
         const ImGuiDataType dataType = IntegerImGuiType(type);
         const NumericBounds bounds = ResolveNumericBounds(context.Metadata);
-        const std::string_view label = LeafLabel(context);
 
         foundation::SmallVector<char, 64> formatBuf;
         const std::string_view uiFormat =
@@ -714,10 +994,12 @@ namespace
 
         bool changed = false;
         bool deactivated = false;
+        bool reset = false;
+
+        PushPathId(context.FieldPath);
 
         {
-            dd::ui::PropertyRow row(label, context.Theme, context.Fonts, 0.0f);
-            PushPathId(context.FieldPath);
+            const dd::ui::PropertyRow row(MakeRowSpec(context, type, value, 0.0f));
             ImGui::BeginDisabled(readOnly);
 
             if (bounds.HasFiniteBounds)
@@ -752,7 +1034,15 @@ namespace
 
             deactivated = ImGui::IsItemDeactivatedAfterEdit();
             ImGui::EndDisabled();
-            ImGui::PopID();
+            reset = DrawRowMenu(context, row, CopyValueText(type, value), context.Default != nullptr);
+        }
+
+        ImGui::PopID();
+
+        if (reset)
+        {
+            EmitReset(context, type);
+            return;
         }
 
         if ((changed || deactivated) && !readOnly)
@@ -767,115 +1057,7 @@ namespace
                    const foundation::reflect::TypeInfo& type,
                    const void* value)
     {
-        if (value == nullptr)
-        {
-            return;
-        }
-
-        const bool readOnly = IsContextReadOnly(context);
-        const bool isFloat32 = type.Kind == foundation::reflect::TypeKind::Float32;
-        const double current = isFloat32 ? static_cast<double>(*static_cast<const float*>(value))
-                                         : *static_cast<const double*>(value);
-        const NumericBounds bounds = ResolveNumericBounds(context.Metadata);
-        const std::string_view label = LeafLabel(context);
-        const std::string_view uiFormat =
-            context.Metadata != nullptr ? context.Metadata->Ui.Format : std::string_view{};
-
-        if (!label.empty() && bounds.HasFiniteBounds)
-        {
-            float sliderValue = static_cast<float>(current);
-            foundation::SmallVector<char, 64> valueTextBuf;
-            FormatFloatValue(current, uiFormat, valueTextBuf);
-
-            const dd::ui::SliderParams params
-            {
-                .Id = "##float_slider",
-                .Label = label,
-                .Hint = context.Metadata != nullptr ? context.Metadata->Doc : std::string_view{},
-                .ValueText = std::string_view{ valueTextBuf.data() },
-                .UnitText = context.Metadata != nullptr ? context.Metadata->Unit : std::string_view{},
-                .Min = static_cast<float>(bounds.Min),
-                .Max = static_cast<float>(bounds.Max),
-                .Logarithmic = bounds.Logarithmic,
-            };
-
-            PushPathId(context.FieldPath);
-            ImGui::BeginDisabled(readOnly);
-            const bool changed = dd::ui::DrawArtistSlider(params, &sliderValue, context.Theme, context.Fonts);
-            const bool deactivated = ImGui::IsItemDeactivatedAfterEdit();
-            ImGui::EndDisabled();
-            ImGui::PopID();
-
-            if ((changed || deactivated) && !readOnly)
-            {
-                const dd::ui::CommitKind commit =
-                    deactivated ? dd::ui::CommitKind::Commit : dd::ui::CommitKind::Preview;
-                context.EmitScalarProposal(static_cast<double>(sliderValue), commit);
-            }
-
-            return;
-        }
-
-        foundation::SmallVector<char, 64> formatBuf;
-        CopySmallFormat(uiFormat, "%.4g", formatBuf);
-        const float stepSpeed =
-            (context.Metadata != nullptr && context.Metadata->Ui.Step > 0.0)
-                ? static_cast<float>(context.Metadata->Ui.Step)
-                : 0.05f;
-
-        float editFloat = static_cast<float>(current);
-        double editDouble = current;
-        bool changed = false;
-        bool deactivated = false;
-
-        {
-            dd::ui::PropertyRow row(label, context.Theme, context.Fonts, 0.0f);
-            PushPathId(context.FieldPath);
-            ImGui::BeginDisabled(readOnly);
-
-            if (isFloat32)
-            {
-                const float minFloat = static_cast<float>(bounds.Min);
-                const float maxFloat = static_cast<float>(bounds.Max);
-                const float* minPtr = bounds.HasFiniteBounds ? &minFloat : nullptr;
-                const float* maxPtr = bounds.HasFiniteBounds ? &maxFloat : nullptr;
-                const ImGuiSliderFlags flags = bounds.HasFiniteBounds ? ImGuiSliderFlags_AlwaysClamp : 0;
-                changed = ImGui::DragScalar("##float",
-                                            ImGuiDataType_Float,
-                                            &editFloat,
-                                            stepSpeed,
-                                            minPtr,
-                                            maxPtr,
-                                            formatBuf.data(),
-                                            flags);
-            }
-            else
-            {
-                const double* minPtr = bounds.HasFiniteBounds ? &bounds.Min : nullptr;
-                const double* maxPtr = bounds.HasFiniteBounds ? &bounds.Max : nullptr;
-                const ImGuiSliderFlags flags = bounds.HasFiniteBounds ? ImGuiSliderFlags_AlwaysClamp : 0;
-                changed = ImGui::DragScalar("##double",
-                                            ImGuiDataType_Double,
-                                            &editDouble,
-                                            stepSpeed,
-                                            minPtr,
-                                            maxPtr,
-                                            formatBuf.data(),
-                                            flags);
-            }
-
-            deactivated = ImGui::IsItemDeactivatedAfterEdit();
-            ImGui::EndDisabled();
-            ImGui::PopID();
-        }
-
-        if ((changed || deactivated) && !readOnly)
-        {
-            const dd::ui::CommitKind commit =
-                deactivated ? dd::ui::CommitKind::Commit : dd::ui::CommitKind::Preview;
-            const double emitted = isFloat32 ? static_cast<double>(editFloat) : editDouble;
-            context.EmitScalarProposal(emitted, commit);
-        }
+        DrawFloatRow(context, type, value, FloatRowStyle{});
     }
 
     void DrawString(const dd::ui::DrawContext& context,
@@ -901,13 +1083,14 @@ namespace
 
         textBuffer[copyLen] = '\0';
 
-        const std::string_view label = LeafLabel(context);
         bool changed = false;
         bool deactivated = false;
+        bool reset = false;
+
+        PushPathId(context.FieldPath);
 
         {
-            dd::ui::PropertyRow row(label, context.Theme, context.Fonts, 0.0f);
-            PushPathId(context.FieldPath);
+            const dd::ui::PropertyRow row(MakeRowSpec(context, type, value, 0.0f));
             ImGui::BeginDisabled(readOnly);
             const ImGuiInputTextFlags flags =
                 readOnly ? ImGuiInputTextFlags_ReadOnly : ImGuiInputTextFlags_None;
@@ -919,7 +1102,15 @@ namespace
                                        nullptr);
             deactivated = ImGui::IsItemDeactivatedAfterEdit();
             ImGui::EndDisabled();
-            ImGui::PopID();
+            reset = DrawRowMenu(context, row, CopyValueText(type, value), context.Default != nullptr);
+        }
+
+        ImGui::PopID();
+
+        if (reset)
+        {
+            EmitReset(context, type);
+            return;
         }
 
         if ((changed || deactivated) && !readOnly)
@@ -953,7 +1144,10 @@ namespace
             }
         }
 
-        const std::string_view label = LeafLabel(context);
+        int32_t chosenIndex = -1;
+        bool reset = false;
+
+        PushPathId(context.FieldPath);
 
         if (caseCount <= 4)
         {
@@ -965,46 +1159,31 @@ namespace
             }
 
             int32_t editedIndex = selectedIndex;
-            bool changed = false;
 
             {
-                dd::ui::PropertyRow row(label,
-                                        context.Theme,
-                                        context.Fonts,
-                                        context.Theme.Spacing.OptionHeight);
-                PushPathId(context.FieldPath);
+                const dd::ui::PropertyRow row(
+                    MakeRowSpec(context, type, value, dd::ui::CurrentTheme().Spacing.OptionHeight));
                 ImGui::BeginDisabled(readOnly);
-                changed = dd::ui::DrawSegmentedSelector("##enum_seg",
-                                                        options,
-                                                        editedIndex,
-                                                        caseCount,
-                                                        context.Theme,
-                                                        context.Fonts);
+
+                if (dd::ui::DrawSegmentedSelector("##enum_seg", options, editedIndex, caseCount))
+                {
+                    chosenIndex = editedIndex;
+                }
+
                 ImGui::EndDisabled();
-                ImGui::PopID();
+                reset = DrawRowMenu(context, row, CopyValueText(type, value), context.Default != nullptr);
             }
-
-            if (changed && !readOnly && editedIndex >= 0 && editedIndex < caseCount)
-            {
-                context.EmitScalarProposal(std::string{ type.Cases[static_cast<size_t>(editedIndex)].Name },
-                                           dd::ui::CommitKind::Commit);
-            }
-
-            return;
         }
-
-        const std::string_view preview =
-            (selectedIndex >= 0 && selectedIndex < caseCount)
-                ? type.Cases[static_cast<size_t>(selectedIndex)].Name
-                : std::string_view{ "<invalid>" };
-        foundation::SmallVector<char, 128> previewBuf;
-        CopyNullTerminated(preview, previewBuf);
-
-        int32_t chosenIndex = -1;
-
+        else
         {
-            dd::ui::PropertyRow row(label, context.Theme, context.Fonts, 0.0f);
-            PushPathId(context.FieldPath);
+            const std::string_view preview =
+                (selectedIndex >= 0 && selectedIndex < caseCount)
+                    ? type.Cases[static_cast<size_t>(selectedIndex)].Name
+                    : std::string_view{ "<invalid>" };
+            foundation::SmallVector<char, 128> previewBuf;
+            CopyNullTerminated(preview, previewBuf);
+
+            const dd::ui::PropertyRow row(MakeRowSpec(context, type, value, 0.0f));
             ImGui::BeginDisabled(readOnly);
 
             if (ImGui::BeginCombo("##enum_combo", previewBuf.data(), 0))
@@ -1031,10 +1210,18 @@ namespace
             }
 
             ImGui::EndDisabled();
-            ImGui::PopID();
+            reset = DrawRowMenu(context, row, CopyValueText(type, value), context.Default != nullptr);
         }
 
-        if (chosenIndex >= 0 && !readOnly)
+        ImGui::PopID();
+
+        if (reset)
+        {
+            EmitReset(context, type);
+            return;
+        }
+
+        if (chosenIndex >= 0 && chosenIndex < caseCount && !readOnly)
         {
             context.EmitScalarProposal(std::string{ type.Cases[static_cast<size_t>(chosenIndex)].Name },
                                        dd::ui::CommitKind::Commit);
@@ -1058,19 +1245,172 @@ namespace
             return;
         }
 
+        // a nested struct is a heading, not a fold: only groups fold, so a fold is at most one level deep
         foundation::SmallVector<char, 128> headerBuf;
-        CopyNullTerminated(label, headerBuf);
+        CopyUpperCase(label, headerBuf);
+        dd::ui::DrawSectionHeader(std::string_view{ headerBuf.data() });
         PushPathId(context.FieldPath);
-        const bool open = ImGui::CollapsingHeader(headerBuf.data(), ImGuiTreeNodeFlags_DefaultOpen);
+        DrawStructFields(context, type, value);
+        ImGui::PopID();
+    }
 
-        if (open)
+    bool SkippedByInspector(const foundation::reflect::FieldInfo& field) noexcept
+    {
+        return field.Metadata.Hidden || field.Metadata.Ui.NotInInspector;
+    }
+
+    void DrawOneField(const dd::ui::DrawContext& context,
+                      const foundation::reflect::FieldInfo& field,
+                      const void* value)
+    {
+        const std::string childPath = BuildChildPath(context.FieldPath, field.Name);
+        const foundation::reflect::TypeInfo& fieldType = field.Type();
+        const void* fieldPtr = foundation::reflect::FieldAddress(field, value);
+        const void* fieldDefault =
+            context.Default != nullptr ? foundation::reflect::FieldAddress(field, context.Default) : nullptr;
+
+        std::optional<dd::ui::FieldDecoration> decoration{};
+
+        if (context.Decorator.Callback != nullptr)
         {
-            ImGui::Indent();
-            DrawStructFields(context, type, value);
-            ImGui::Unindent();
+            decoration = context.Decorator.Callback(childPath, context.Decorator.UserData);
+        }
+
+        const dd::ui::DrawContext fieldContext
+        {
+            .Owner = context.Owner,
+            .Proposals = context.Proposals,
+            .TargetId = context.TargetId,
+            .FieldPath = childPath,
+            .Metadata = &field.Metadata,
+            .ReadOnly = context.ReadOnly || field.Metadata.ReadOnly || field.Metadata.Ui.Locked,
+            .Decorator = context.Decorator,
+            .Default = fieldDefault,
+            .Decoration = decoration.has_value() ? &*decoration : nullptr,
+        };
+
+        const dd::ui::ErasedDrawerFn drawer = context.Owner.Registry().Resolve(fieldType, &field.Metadata);
+
+        if (drawer != nullptr)
+        {
+            drawer(fieldContext, fieldType, fieldPtr);
+        }
+
+        const bool numeric = fieldType.Kind == foundation::reflect::TypeKind::Float32
+                             || fieldType.Kind == foundation::reflect::TypeKind::Float64;
+        DrawDecorationNotes(numeric, fieldContext.Decoration);
+    }
+
+    void DrawDecorationNotes(bool numeric, const dd::ui::FieldDecoration* decoration)
+    {
+        if (decoration == nullptr)
+        {
+            return;
+        }
+
+        // a numeric row shows the secondary text in its field
+        if (!numeric && !decoration->SecondaryText.empty())
+        {
+            dd::ui::DrawNote(decoration->SecondaryText);
+        }
+
+        if (!decoration->HintText.empty())
+        {
+            if (decoration->HintIsWarning)
+            {
+                dd::ui::DrawWarning(decoration->HintText);
+            }
+            else
+            {
+                dd::ui::DrawNote(decoration->HintText);
+            }
+        }
+    }
+
+    void DrawRemapRow(const dd::ui::DrawContext& context, const dd::ui::Remap& remap, const void* object)
+    {
+        const dd::ui::RemapControl control = remap.Control();
+        const std::string_view name = remap.Name();
+        const bool readOnly = IsContextReadOnly(context);
+
+        std::optional<dd::ui::FieldDecoration> decoration{};
+
+        if (context.Decorator.Callback != nullptr)
+        {
+            decoration = context.Decorator.Callback(name, context.Decorator.UserData);
+        }
+
+        const double current = remap.Read(object);
+        const bool hasDefault = context.Default != nullptr;
+        const double defaultValue = hasDefault ? remap.Read(context.Default) : current;
+        double edited = current;
+        bool changed = false;
+        bool deactivated = false;
+        bool reset = false;
+
+        PushPathId(name);
+
+        {
+            const dd::ui::PropertyRow row(dd::ui::RowSpec
+            {
+                .Label = control.Label,
+                .Doc = control.Doc,
+                .Badge = "REMAP",
+                .Height = 0.0f,
+                .NonDefault = hasDefault && std::abs(current - defaultValue) > 1.0e-9,
+            });
+            const dd::ui::LitDragParams params
+            {
+                .Id = "##remap",
+                .Format = control.Format,
+                .Unit = control.Unit,
+                .Secondary = decoration.has_value() ? std::string_view{ decoration->SecondaryText } : std::string_view{},
+                .Tint = RowTint(control.Tint),
+                .Min = control.Min,
+                .Max = control.Max,
+                .HasBounds = control.Max > control.Min,
+                .Logarithmic = false,
+                .Speed = 0.0,
+            };
+
+            ImGui::BeginDisabled(readOnly);
+            changed = dd::ui::DrawLitDrag(params, &edited);
+            deactivated = ImGui::IsItemDeactivatedAfterEdit();
+            ImGui::EndDisabled();
+            reset = DrawRowMenu(context, row, std::format("{}", current), hasDefault);
         }
 
         ImGui::PopID();
+
+        if (decoration.has_value())
+        {
+            DrawDecorationNotes(true, &*decoration);
+        }
+
+        if (readOnly)
+        {
+            return;
+        }
+
+        if (reset)
+        {
+            (void)dd::ui::ProposeRemap(remap,
+                                       defaultValue,
+                                       object,
+                                       context.FieldPath,
+                                       context.TargetId,
+                                       dd::ui::CommitKind::Commit,
+                                       context.Proposals);
+            return;
+        }
+
+        if (changed || deactivated)
+        {
+            const dd::ui::CommitKind commit =
+                deactivated ? dd::ui::CommitKind::Commit : dd::ui::CommitKind::Preview;
+            (void)dd::ui::ProposeRemap(remap, edited, object, context.FieldPath, context.TargetId, commit,
+                                       context.Proposals);
+        }
     }
 
     void DrawStructFields(const dd::ui::DrawContext& context,
@@ -1082,90 +1422,114 @@ namespace
             return;
         }
 
-        std::string_view activeGroup{};
-        bool insideGroup = false;
-        bool groupOpen = true;
-        foundation::SmallVector<char, 128> groupLabelBuf;
+        struct GroupEntry
+        {
+            std::string_view Name;
+            bool Folded{ false };
+        };
+
+        // groups in the order of their first field; folded groups after the open ones
+        foundation::SmallVector<GroupEntry, 16> groups;
 
         for (const foundation::reflect::FieldInfo& field : type.Fields)
         {
-            if (field.Metadata.Hidden)
+            if (SkippedByInspector(field))
             {
                 continue;
             }
 
-            const std::string_view fieldGroup = field.Metadata.Ui.Group;
+            const std::string_view groupName = field.Metadata.Ui.Group;
+            GroupEntry* found = nullptr;
 
-            if (fieldGroup != activeGroup)
+            for (GroupEntry& entry : groups)
             {
-                if (insideGroup)
+                if (entry.Name == groupName)
                 {
-                    if (groupOpen)
-                    {
-                        ImGui::Unindent();
-                    }
-
-                    ImGui::PopID();
-                    insideGroup = false;
-                    groupOpen = true;
-                }
-
-                activeGroup = fieldGroup;
-
-                if (!activeGroup.empty())
-                {
-                    ImGui::PushID(activeGroup.data(), activeGroup.data() + activeGroup.size());
-                    CopyNullTerminated(activeGroup, groupLabelBuf);
-                    groupOpen = ImGui::CollapsingHeader(groupLabelBuf.data(), ImGuiTreeNodeFlags_DefaultOpen);
-                    insideGroup = true;
-
-                    if (groupOpen)
-                    {
-                        ImGui::Indent();
-                    }
+                    found = &entry;
+                    break;
                 }
             }
 
-            if (insideGroup && !groupOpen)
+            if (found == nullptr)
             {
-                continue;
+                groups.push_back(GroupEntry{ groupName, field.Metadata.Ui.Folded });
             }
-
-            const std::string childPath = BuildChildPath(context.FieldPath, field.Name);
-            const foundation::reflect::TypeInfo& fieldType = field.Type();
-            const void* fieldPtr = foundation::reflect::FieldAddress(field, value);
-            const dd::ui::DrawContext fieldContext
+            else
             {
-                .Owner = context.Owner,
-                .Theme = context.Theme,
-                .Fonts = context.Fonts,
-                .Proposals = context.Proposals,
-                .TargetId = context.TargetId,
-                .FieldPath = childPath,
-                .Metadata = &field.Metadata,
-                .ReadOnly = context.ReadOnly || field.Metadata.ReadOnly,
-                .Decorator = context.Decorator,
-            };
-
-            const dd::ui::ErasedDrawerFn drawer =
-                context.Owner.Registry().Resolve(fieldType, &field.Metadata);
-
-            if (drawer != nullptr)
-            {
-                drawer(fieldContext, fieldType, fieldPtr);
+                found->Folded = found->Folded || field.Metadata.Ui.Folded;
             }
-
-            DrawFieldDecoration(context, childPath);
         }
 
-        if (insideGroup)
+        foundation::SmallVector<GroupEntry, 16> ordered;
+
+        for (const bool foldedPass : { false, true })
         {
-            if (groupOpen)
+            for (const GroupEntry& entry : groups)
             {
-                ImGui::Unindent();
+                if (entry.Folded == foldedPass)
+                {
+                    ordered.push_back(entry);
+                }
+            }
+        }
+
+        const std::span<const dd::ui::RemapRegistry::Entry> remaps = context.Owner.Registry().Remaps().Entries();
+        foundation::SmallVector<char, 128> groupLabelBuf;
+
+        for (const GroupEntry& group : ordered)
+        {
+            bool open = true;
+
+            if (!group.Name.empty())
+            {
+                ImGui::PushID(group.Name.data(), group.Name.data() + group.Name.size());
+                CopyUpperCase(group.Name, groupLabelBuf);
+                open = dd::ui::DrawSectionFold(std::string_view{ groupLabelBuf.data() }, !group.Folded);
             }
 
-            ImGui::PopID();
+            if (open)
+            {
+                for (const foundation::reflect::FieldInfo& field : type.Fields)
+                {
+                    if (SkippedByInspector(field) || field.Metadata.Ui.Group != group.Name)
+                    {
+                        continue;
+                    }
+
+                    DrawOneField(context, field, value);
+
+                    if (type.Name.empty())
+                    {
+                        continue;
+                    }
+
+                    for (const dd::ui::RemapRegistry::Entry& entry : remaps)
+                    {
+                        if (entry.Target != nullptr && entry.TypeName == type.Name && entry.AfterField == field.Name)
+                        {
+                            DrawRemapRow(context, *entry.Target, value);
+                        }
+                    }
+                }
+            }
+
+            if (!group.Name.empty())
+            {
+                ImGui::PopID();
+            }
+        }
+    }
+
+    void CopyUpperCase(std::string_view source, foundation::SmallVector<char, 128>& out) noexcept
+    {
+        CopyNullTerminated(source, out);
+
+        for (char& character : out)
+        {
+            if (character >= 'a' && character <= 'z')
+            {
+                character = static_cast<char>(character - 'a' + 'A');
+            }
         }
     }
 
@@ -1278,7 +1642,7 @@ namespace
         if (isCompactNumeric)
         {
             const bool elemReadOnly = readOnly || !type.ElementsAreWritable;
-            dd::ui::PropertyRow row(label, context.Theme, context.Fonts, 0.0f);
+            dd::ui::PropertyRow row(label, 0.0f);
             PushPathId(context.FieldPath);
             ImGui::BeginDisabled(elemReadOnly);
 
@@ -1290,7 +1654,7 @@ namespace
             }
 
             dd::ui::BoxStyle boxStyle{};
-            boxStyle.Gap = context.Theme.Spacing.Space1;
+            boxStyle.Gap = dd::ui::CurrentTheme().Spacing.Space1;
             dd::ui::HBox hbox(row.ValueRect(), columns, boxStyle);
 
             for (int64_t index = 0; index < count; ++index)
@@ -1357,8 +1721,6 @@ namespace
                 const dd::ui::DrawContext elemContext
                 {
                     .Owner = context.Owner,
-                    .Theme = context.Theme,
-                    .Fonts = context.Fonts,
                     .Proposals = context.Proposals,
                     .TargetId = context.TargetId,
                     .FieldPath = elemPath,
@@ -1401,7 +1763,7 @@ namespace
         PushPathId(context.FieldPath);
 
         {
-            dd::ui::PropertyRow row(label, context.Theme, context.Fonts, 0.0f);
+            dd::ui::PropertyRow row(label, 0.0f);
             ImGui::BeginDisabled(readOnly);
             toggled = ImGui::Checkbox("##present", &present);
             ImGui::EndDisabled();
@@ -1457,7 +1819,7 @@ namespace
         PushPathId(context.FieldPath);
 
         {
-            dd::ui::PropertyRow row(label, context.Theme, context.Fonts, 0.0f);
+            dd::ui::PropertyRow row(label, 0.0f);
             ImGui::BeginDisabled(readOnly);
 
             if (ImGui::BeginCombo("##variant", previewBuf.data(), 0))
@@ -1512,9 +1874,10 @@ namespace
         ImGui::PopID();
     }
 
-    void DrawAngleSliderTag(const dd::ui::DrawContext& context,
-                            const foundation::reflect::TypeInfo& type,
-                            const void* value)
+    void DrawFloatTag(const dd::ui::DrawContext& context,
+                      const foundation::reflect::TypeInfo& type,
+                      const void* value,
+                      const FloatRowStyle& style)
     {
         if (value == nullptr)
         {
@@ -1534,100 +1897,37 @@ namespace
             return;
         }
 
-        const bool readOnly = IsContextReadOnly(context);
-        const double current = type.Kind == foundation::reflect::TypeKind::Float32
-                                   ? static_cast<double>(*static_cast<const float*>(value))
-                                   : *static_cast<const double*>(value);
-        const NumericBounds bounds = ResolveNumericBounds(context.Metadata);
-        float degrees = static_cast<float>(current);
+        DrawFloatRow(context, type, value, style);
+    }
 
-        const dd::ui::SliderParams params
-        {
-            .Id = "##angle_slider",
-            .Label = LeafLabel(context),
-            .Hint = context.Metadata != nullptr ? context.Metadata->Doc : std::string_view{},
-            .ValueText = std::string_view{},
-            .UnitText = context.Metadata != nullptr ? context.Metadata->Unit : std::string_view{},
-            .Min = bounds.HasFiniteBounds ? static_cast<float>(bounds.Min) : -180.0f,
-            .Max = bounds.HasFiniteBounds ? static_cast<float>(bounds.Max) : 180.0f,
-            .Logarithmic = false,
-        };
-
-        PushPathId(context.FieldPath);
-        ImGui::BeginDisabled(readOnly);
-        const bool changed = dd::ui::DrawAngleSlider(params, &degrees, context.Theme, context.Fonts);
-        const bool deactivated = ImGui::IsItemDeactivatedAfterEdit();
-        ImGui::EndDisabled();
-        ImGui::PopID();
-
-        if ((changed || deactivated) && !readOnly)
-        {
-            const dd::ui::CommitKind commit =
-                deactivated ? dd::ui::CommitKind::Commit : dd::ui::CommitKind::Preview;
-            context.EmitScalarProposal(static_cast<double>(degrees), commit);
-        }
+    void DrawAngleSliderTag(const dd::ui::DrawContext& context,
+                            const foundation::reflect::TypeInfo& type,
+                            const void* value)
+    {
+        DrawFloatTag(context,
+                     type,
+                     value,
+                     FloatRowStyle{ .DisplayScale = 1.0,
+                                    .Unit = {},
+                                    .Format = {},
+                                    .HasFallbackBounds = true,
+                                    .FallbackMin = -180.0,
+                                    .FallbackMax = 180.0 });
     }
 
     void DrawPercentTag(const dd::ui::DrawContext& context,
                         const foundation::reflect::TypeInfo& type,
                         const void* value)
     {
-        if (value == nullptr)
-        {
-            return;
-        }
-
-        if (type.Kind != foundation::reflect::TypeKind::Float32
-            && type.Kind != foundation::reflect::TypeKind::Float64)
-        {
-            const dd::ui::ErasedDrawerFn fallback = context.Owner.Registry().ResolveKindFallback(type.Kind);
-
-            if (fallback != nullptr)
-            {
-                fallback(context, type, value);
-            }
-
-            return;
-        }
-
-        const bool readOnly = IsContextReadOnly(context);
-        const double current = type.Kind == foundation::reflect::TypeKind::Float32
-                                   ? static_cast<double>(*static_cast<const float*>(value))
-                                   : *static_cast<const double*>(value);
-        const NumericBounds bounds = ResolveNumericBounds(context.Metadata);
-        const double minNorm = bounds.HasFiniteBounds ? bounds.Min : 0.0;
-        const double maxNorm = bounds.HasFiniteBounds ? bounds.Max : 1.0;
-        float percent = static_cast<float>(current * 100.0);
-
-        foundation::SmallVector<char, 64> valueBuf;
-        valueBuf.resize(64, '\0');
-        std::snprintf(valueBuf.data(), valueBuf.size(), "%.0f", static_cast<double>(percent));
-
-        const dd::ui::SliderParams params
-        {
-            .Id = "##percent_slider",
-            .Label = LeafLabel(context),
-            .Hint = context.Metadata != nullptr ? context.Metadata->Doc : std::string_view{},
-            .ValueText = std::string_view{ valueBuf.data() },
-            .UnitText = "%",
-            .Min = static_cast<float>(minNorm * 100.0),
-            .Max = static_cast<float>(maxNorm * 100.0),
-            .Logarithmic = false,
-        };
-
-        PushPathId(context.FieldPath);
-        ImGui::BeginDisabled(readOnly);
-        const bool changed = dd::ui::DrawArtistSlider(params, &percent, context.Theme, context.Fonts);
-        const bool deactivated = ImGui::IsItemDeactivatedAfterEdit();
-        ImGui::EndDisabled();
-        ImGui::PopID();
-
-        if ((changed || deactivated) && !readOnly)
-        {
-            const dd::ui::CommitKind commit =
-                deactivated ? dd::ui::CommitKind::Commit : dd::ui::CommitKind::Preview;
-            context.EmitScalarProposal(static_cast<double>(percent) * 0.01, commit);
-        }
+        DrawFloatTag(context,
+                     type,
+                     value,
+                     FloatRowStyle{ .DisplayScale = 100.0,
+                                    .Unit = "%",
+                                    .Format = "%.0f",
+                                    .HasFallbackBounds = true,
+                                    .FallbackMin = 0.0,
+                                    .FallbackMax = 1.0 });
     }
 
     void DrawColorTag(const dd::ui::DrawContext& context,
@@ -1675,7 +1975,7 @@ namespace
         bool deactivated = false;
 
         {
-            dd::ui::PropertyRow row(label, context.Theme, context.Fonts, 0.0f);
+            dd::ui::PropertyRow row(label, 0.0f);
             PushPathId(context.FieldPath);
             ImGui::BeginDisabled(readOnly);
             changed = has_alpha ? ImGui::ColorEdit4("##color", color.data(), ImGuiColorEditFlags_None)

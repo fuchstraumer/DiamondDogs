@@ -197,7 +197,7 @@ namespace dd::ui
     class Card
     {
     public:
-        Card(std::string_view title, const UiTheme& theme, AccentTone tone);
+        explicit Card(std::string_view title);
         ~Card();
 
         Card(const Card&) = delete;
@@ -213,29 +213,49 @@ namespace dd::ui
         bool pushedScope{ false };
     };
 
-    /** @brief Two-column RAII inspector row: renders label on the left and prepares the value column on the right. */
+    /** @brief What one property row shows in its label column. */
+    struct RowSpec
+    {
+        std::string_view Label;
+        // the label's tooltip
+        std::string_view Doc;
+        // a small tag at the right end of the label column. Empty means none
+        std::string_view Badge;
+        // 0 means the frame height
+        float Height{ 0.0f };
+        // draws the mark of a value that is not its default
+        bool NonDefault{ false };
+    };
+
+    /** @brief The label column width for a row of this width, in pixels: a fraction of the row, clamped to the
+     *  theme's minimum and maximum (scaled by the frame DPI). */
+    [[nodiscard]] float LabelColumnWidth(float row_width) noexcept;
+
+    /** @brief Two-column RAII inspector row, the one row layout for every scalar kind. The label column holds the
+     *  non-default mark, the label (with an ellipsis and a tooltip when it does not fit) and the badge. A click on
+     *  the label does nothing to the value. */
     class PropertyRow
     {
     public:
-        PropertyRow(std::string_view label, const UiTheme& theme, float height);
-        PropertyRow(std::string_view label, const UiTheme& theme, const ImGuiFontSet& fonts, float height);
+        PropertyRow(std::string_view label, float height);
+        explicit PropertyRow(const RowSpec& spec);
         ~PropertyRow();
 
         PropertyRow(const PropertyRow&) = delete;
         PropertyRow& operator=(const PropertyRow&) = delete;
 
         [[nodiscard]] const Rect& ValueRect() const noexcept;
+        // true in the frame of a right click on the label, so that the caller can open the row's menu
+        [[nodiscard]] bool LabelRightClicked() const noexcept;
 
     private:
-        void initRow(std::string_view label,
-                     const UiTheme& theme,
-                     const ImGuiFontSet* fonts,
-                     float height);
+        void initRow(const RowSpec& spec);
 
         Rect rowBounds{};
         Rect valueRect{};
         bool pushedItemWidth{ false };
         bool pushedScope{ false };
+        bool labelRightClicked{ false };
     };
 }
 

@@ -241,19 +241,16 @@ TEST(UiLayoutGrid, MultiRowCellPositions)
     EXPECT_FLOAT_EQ(c4.Height(), 24.0f);
 }
 
-TEST(UiThemeTests, TokensTonesAlphaAndFonts)
+TEST(UiThemeTests, TokensAlphaAndRoleSizes)
 {
-    const dd::ui::UiTheme theme = dd::ui::MakeTelemetryTheme();
-    EXPECT_EQ(theme.Colors.Accent, IM_COL32(72, 208, 232, 255));
-    EXPECT_EQ(theme.Colors.Warning, IM_COL32(242, 112, 82, 255));
-    EXPECT_EQ(theme.Colors.SurfaceTop, IM_COL32(12, 16, 22, 255));
-
-    EXPECT_EQ(theme.ToneColor(dd::ui::AccentTone::Accent), theme.Colors.Accent);
-    EXPECT_EQ(theme.ToneColor(dd::ui::AccentTone::Warning), theme.Colors.Warning);
-    EXPECT_EQ(theme.ToneColor(dd::ui::AccentTone::Wind), theme.Colors.DataWind);
-    EXPECT_EQ(theme.ToneColor(dd::ui::AccentTone::Swell), theme.Colors.DataSwell);
-    EXPECT_EQ(theme.ToneColor(dd::ui::AccentTone::Neutral), theme.Colors.LineWeak);
-    EXPECT_EQ(theme.ToneColor(dd::ui::AccentTone::Invalid), theme.Colors.LineWeak);
+    // the review's proposed token values
+    const dd::ui::UiTheme theme = dd::ui::MakeEditorTheme();
+    EXPECT_EQ(theme.Colors.Surface, IM_COL32(20, 23, 28, 255));
+    EXPECT_EQ(theme.Colors.TextValue, IM_COL32(214, 219, 226, 255));
+    EXPECT_EQ(theme.Colors.TextLabel, IM_COL32(150, 158, 170, 255));
+    EXPECT_EQ(theme.Colors.TextHint, IM_COL32(124, 133, 146, 255));
+    EXPECT_EQ(theme.Colors.FieldEdge, IM_COL32(96, 103, 114, 255));
+    EXPECT_EQ(theme.Colors.Accent, IM_COL32(110, 200, 222, 255));
 
     const uint32_t halfAlpha = dd::ui::WithAlpha(IM_COL32(72, 208, 232, 200), 0.5f);
     EXPECT_EQ((halfAlpha >> IM_COL32_A_SHIFT) & 0xFFu, 100u);
@@ -262,42 +259,26 @@ TEST(UiThemeTests, TokensTonesAlphaAndFonts)
     const uint32_t clampedAlpha = dd::ui::WithAlpha(IM_COL32(72, 208, 232, 200), 2.0f);
     EXPECT_EQ((clampedAlpha >> IM_COL32_A_SHIFT) & 0xFFu, 255u);
 
-    const ImGuiFontSet emptyFonts{};
-    const dd::ui::ResolvedFont blinkerCaps = dd::ui::ResolveFont(emptyFonts, theme, dd::ui::TextRole::Caps);
-    EXPECT_FLOAT_EQ(blinkerCaps.Size, 12.5f);
-
-    const dd::ui::ResolvedFont blinkerTitle = dd::ui::ResolveFont(emptyFonts, theme, dd::ui::TextRole::Title);
-    EXPECT_FLOAT_EQ(blinkerTitle.Size, 19.0f);
-
-    const dd::ui::ResolvedFont blinkerHero = dd::ui::ResolveFont(emptyFonts, theme, dd::ui::TextRole::Hero);
-    EXPECT_FLOAT_EQ(blinkerHero.Size, 56.0f);
-
-    const dd::ui::ResolvedFont body = dd::ui::ResolveFont(emptyFonts, theme, dd::ui::TextRole::Body);
-    EXPECT_FLOAT_EQ(body.Size, 15.0f);
-
-    const dd::ui::ResolvedFont small = dd::ui::ResolveFont(emptyFonts, theme, dd::ui::TextRole::Small);
-    EXPECT_FLOAT_EQ(small.Size, 12.5f);
-
-    const dd::ui::ResolvedFont note = dd::ui::ResolveFont(emptyFonts, theme, dd::ui::TextRole::Note);
-    EXPECT_FLOAT_EQ(note.Size, 12.5f);
-
-    dd::ui::UiTheme michromaTheme = theme;
-    michromaTheme.FontMode = dd::ui::HeaderFontMode::Michroma;
-    EXPECT_FLOAT_EQ(dd::ui::ResolveFont(emptyFonts, michromaTheme, dd::ui::TextRole::Caps).Size, 9.5f);
-    EXPECT_FLOAT_EQ(dd::ui::ResolveFont(emptyFonts, michromaTheme, dd::ui::TextRole::Title).Size, 14.0f);
-    EXPECT_FLOAT_EQ(dd::ui::ResolveFont(emptyFonts, michromaTheme, dd::ui::TextRole::Hero).Size, 40.0f);
+    EXPECT_FLOAT_EQ(dd::ui::RoleSize(dd::ui::TextRole::Hero), 56.0f);
+    EXPECT_FLOAT_EQ(dd::ui::RoleSize(dd::ui::TextRole::HeroNarrow), 40.0f);
+    EXPECT_FLOAT_EQ(dd::ui::RoleSize(dd::ui::TextRole::Title), 19.0f);
+    EXPECT_FLOAT_EQ(dd::ui::RoleSize(dd::ui::TextRole::Body), 15.0f);
+    EXPECT_FLOAT_EQ(dd::ui::RoleSize(dd::ui::TextRole::Row), 13.5f);
+    EXPECT_FLOAT_EQ(dd::ui::RoleSize(dd::ui::TextRole::Caption), 12.5f);
+    EXPECT_FLOAT_EQ(dd::ui::RoleSize(dd::ui::TextRole::Unit), 12.0f);
+    EXPECT_FLOAT_EQ(dd::ui::RoleSize(dd::ui::TextRole::Log), 12.5f);
+    EXPECT_FLOAT_EQ(dd::ui::RoleSize(dd::ui::TextRole::Note), 12.5f);
 }
 
 TEST(UiLayoutHeadlessImGui, ContainersAndControlsSmokeAndStackBalance)
 {
     HeadlessImGuiFrame frame;
-    const dd::ui::UiTheme theme = dd::ui::MakeTelemetryTheme();
+    const dd::ui::UiTheme theme = dd::ui::MakeEditorTheme();
     dd::ui::ApplyImGuiTheme(theme);
 
     frame.BeginWindow("EditorUiSmoke", 640.0f, 480.0f);
     ImGuiWindow* window = ImGui::GetCurrentWindow();
     const int32_t initialItemWidthDepth = window->DC.ItemWidthStack.Size;
-    const ImGuiFontSet emptyFonts{};
 
     {
         dd::ui::BoxStyle outerStyle{};
@@ -314,7 +295,7 @@ TEST(UiLayoutHeadlessImGui, ContainersAndControlsSmokeAndStackBalance)
         EXPECT_FLOAT_EQ(headerSlot.Height(), 30.0f);
         EXPECT_FLOAT_EQ(ImGui::GetCursorScreenPos().x, 52.0f);
         EXPECT_FLOAT_EQ(ImGui::GetCursorScreenPos().y, 60.0f);
-        dd::ui::DrawSectionHeader("SIMULATION", theme, emptyFonts);
+        dd::ui::DrawSectionHeader("SIMULATION");
 
         outer.Spacer(6.0f);
         outer.Divider();
@@ -328,11 +309,11 @@ TEST(UiLayoutHeadlessImGui, ContainersAndControlsSmokeAndStackBalance)
             EXPECT_FLOAT_EQ(innerFirst.MinX, nestedSlot.MinX);
             EXPECT_FLOAT_EQ(innerFirst.MinY, nestedSlot.MinY);
             EXPECT_FLOAT_EQ(innerFirst.Width(), nestedSlot.Width());
-            dd::ui::DrawKeyValue("Wind Speed", "12.4", "m/s", theme, emptyFonts);
+            dd::ui::DrawKeyValue("Wind Speed", "12.4", "m/s");
 
             const dd::ui::Rect innerSecond = inner.Slot(dd::ui::SizeSpec::Fixed(24.0f));
             EXPECT_FLOAT_EQ(innerSecond.MinY, innerFirst.MaxY + 4.0f);
-            dd::ui::DrawNote("Telemetry note", theme, emptyFonts);
+            dd::ui::DrawNote("Telemetry note");
         }
 
         const dd::ui::Rect hboxSlot = outer.Slot(dd::ui::SizeSpec::Fixed(32.0f));
@@ -382,20 +363,18 @@ TEST(UiLayoutHeadlessImGui, ContainersAndControlsSmokeAndStackBalance)
 
         const dd::ui::Rect cardSlot = outer.Slot(dd::ui::SizeSpec::Fixed(150.0f));
         {
-            dd::ui::Card card("OCEAN CARD", theme, dd::ui::AccentTone::Accent);
+            dd::ui::Card card("OCEAN CARD");
             EXPECT_GE(ImGui::GetCursorScreenPos().x, cardSlot.MinX);
 
             {
-                dd::ui::PropertyRow prop("Enable Swell", theme, emptyFonts, 28.0f);
+                dd::ui::PropertyRow prop("Enable Swell", 28.0f);
                 EXPECT_GT(prop.ValueRect().Width(), 0.0f);
                 bool enabled = true;
                 EXPECT_FALSE(dd::ui::DrawTelemetryToggle("##swell_toggle",
                                                           "",
                                                           "OFF",
                                                           "ON",
-                                                          &enabled,
-                                                          theme,
-                                                          emptyFonts));
+                                                          &enabled));
             }
 
             foundation::SmallVector<std::string_view, 3> options;
@@ -403,7 +382,7 @@ TEST(UiLayoutHeadlessImGui, ContainersAndControlsSmokeAndStackBalance)
             options.push_back("MED");
             options.push_back("HIGH");
             int32_t selected = 1;
-            EXPECT_FALSE(dd::ui::DrawSegmentedSelector("##quality", options, selected, 3, theme, emptyFonts));
+            EXPECT_FALSE(dd::ui::DrawSegmentedSelector("##quality", options, selected, 3));
 
             float windSpeed = 10.0f;
             const dd::ui::SliderParams windParams
@@ -416,7 +395,7 @@ TEST(UiLayoutHeadlessImGui, ContainersAndControlsSmokeAndStackBalance)
                 .Min = 0.0f,
                 .Max = 30.0f,
             };
-            EXPECT_FALSE(dd::ui::DrawArtistSlider(windParams, &windSpeed, theme, emptyFonts));
+            EXPECT_FALSE(dd::ui::DrawArtistSlider(windParams, &windSpeed));
 
             float directionDeg = 45.0f;
             const dd::ui::SliderParams angleParams
@@ -427,7 +406,7 @@ TEST(UiLayoutHeadlessImGui, ContainersAndControlsSmokeAndStackBalance)
                 .Min = -180.0f,
                 .Max = 180.0f,
             };
-            EXPECT_FALSE(dd::ui::DrawAngleSlider(angleParams, &directionDeg, theme, emptyFonts));
+            EXPECT_FALSE(dd::ui::DrawAngleSlider(angleParams, &directionDeg));
         }
     }
 

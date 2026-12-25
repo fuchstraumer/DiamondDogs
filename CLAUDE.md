@@ -33,7 +33,7 @@ cmake --preset ninja-msvc
 ```
 
 ```bat
-cmake --build build/ninja-msvc --config Debug --target foundation_tests rhi_system_tests platform_system_tests resource_context_tests loom_tests color_pipe_tests frame_capture_tests input_system_tests ocean_camera_tests sea_state_tests content_compiler_tests agent_tools_tests bootstrap_tests bootstrap_vulkan_tests ContentCooker TriangleTest ComputeManifestTest ContentGpuTest ImGuiTest OceanFft loom_tests LoomComputeTest LoomImageTest LoomDrawTest LoomTriangleTest LoomViewTest LoomMeshTest LoomAsyncTest video_encode_tests VideoEncodeTest
+cmake --build build/ninja-msvc --config Debug --target foundation_tests rhi_system_tests platform_system_tests resource_context_tests loom_tests color_pipe_tests frame_capture_tests input_system_tests ocean_camera_tests sea_state_tests editor_ui_tests imgui_module_tests content_compiler_tests agent_tools_tests bootstrap_tests bootstrap_vulkan_tests ContentCooker TriangleTest ComputeManifestTest ContentGpuTest ImGuiTest OceanFft loom_tests LoomComputeTest LoomImageTest LoomDrawTest LoomTriangleTest LoomViewTest LoomMeshTest LoomAsyncTest video_encode_tests VideoEncodeTest
 ```
 
 The configurations are Debug, Release, RelWithDebInfo and Profile. Profile is Release code with a PDB and no `/JMC`,
@@ -118,8 +118,10 @@ VMA asserts this way when a mapped allocation is destroyed.
 | `loom_tests` | Loom with no GPU: the builder, the diagnostic catalog, the sinks (counts, text and JSON Lines output), the JSON writer, Freeze, Resolve, Bind, Size (buffers and images), Order and explain, Layout (group counts, attachments, feedback loops, device limits), against test shaders cooked with a generated host header. |
 | `content_compiler_tests` | The content compiler with no GPU: kinds, the kind registry, the parameter box, the recipe table and ingestion. |
 | `input_system_tests` | InputSystem with no window: the control space, frame assembly and the record-and-replay log. |
+| `imgui_module_tests` | The UI tick policy with no window: input and forced ticks at once, 60 Hz while animating, 4 Hz idle. |
 | `ocean_camera_tests` | The OceanFft camera and its controller: the view basis, picking, pan and smoothed zoom. |
-| `sea_state_tests` | The sea state descriptor and the sea command that reads it. |
+| `sea_state_tests` | The sea state descriptor and the sea command that reads it. OceanFft's Sea State editor pieces that need no window (`SeaStateEditor.cpp`): the Wave order and Swell length remaps, the decorator, and the apply step that raises `PanelChanges::SeaState`. |
+| `editor_ui_tests` | EditorUi with a headless ImGui context: layout solvers, the theme tokens and roles, `ui::Frame`, data colors, the output log and command history, the label column, edit proposals, and the Inspector (drawers, decorator paths, groups, folds, remap rows, skipped fields). |
 | `bootstrap_tests` | The boot stages with no GPU: arguments, the config file, profiles, module selection and its refusals, module start and stop order, `Require`, the content stage against cooked test bundles, the device requirements (Required and Wanted capabilities, limits), and the boot timings. Its CMake file checks that it links no RHI. |
 | `bootstrap_vulkan_tests` | The window, device and GPU stages on a real device: headless and windowed boot, the spine needs at work (a device-local upload), `Declined`, a limit and a module need that no device meets, a GPU module that requires a core module, stop and start again, and `ReadDeviceConfig`. One test opens a small window. |
 | `agent_tools_tests` | AgentTools with no GPU: the registry, its schemas and text form, and the transport (`ToolServer`, `ToolRpc`) over real loopback sockets. |
@@ -138,7 +140,7 @@ VMA asserts this way when a mapped allocation is destroyed.
 | `GpuPyramidTest` | `pyramid::MipGenerator` fills every level of rgba32f and rgba16f 2D arrays, on the fast and the general pipeline, for power-of-two, odd and non-square sizes. Each level matches the CPU reduction of the level above it: min and max bit for bit, averages within float rounding. Two Loom cases run the same chain as one Record pass (`pyramid::AddMipChain`) between a copy-in and a copy-out pass. |
 | `OceanFftTest` | The ocean compute chain (IFFT kernels, spectrum, tick, resolve, mips) against double precision on the CPU. |
 | `TriangleTest` | A windowed frame loop with shader objects and dynamic rendering. With `--resize`, swapchain recreation and depth images rebuilt at the new size. |
-| `ImGuiTest` | `ImGuiModule` on the official backends draws the demo window. With `--resize`, swapchain recreation. |
+| `ImGuiTest` | `ImGuiModule` draws the demo window, with `--backend=official|loom`. With `--resize`, swapchain recreation. With `--stress` (Loom), texture destroy and buffer-set growth. |
 | `planet_geo_tests` | PlanetGeo with no GPU: HEALPix (the continuous face map and its inverse, nested indices, neighbours) against astropy-healpix reference samples at orders 0 to 10, millimetre accuracy near the poles at Earth radius, and `SphereShape` (locate, altitude, up, patches as nested pixels). `HealpixFaceToDirection4` against the scalar map. |
 | `planet_view_tests` | PlanetView with no GPU: options, frame pick, and the capture import (the elevation law and its fallback) against a small fake capture. |
 | `StrataGpuTest` | ddStrata (`assets/shaders/common/Geo`, the stratigraphy function) on the GPU, headless: four models x 8192 points against `geo::EvaluateStrata` in double: the datum, the layer, the noise and the bedding normal. `--dump=<folder>` writes the samples for `strata_check.py` (the numpy copy). |
@@ -174,7 +176,7 @@ VMA asserts this way when a mapped allocation is destroyed.
 | `foundation/include/net/` | TCP sockets and `SocketWaker`, over `std::byte` spans. Only `src/net/SocketWin32.cpp` touches Winsock. |
 | `foundation/include/process/` | `ChildProcess`: starts a program with an argument list (no shell), pipes stdin, captures stdout and stderr on reader threads, in a kill-on-close job. Only `src/process/ChildProcessWin32.cpp` touches Win32. Its README has the rules. |
 | `applications/ContentCooker/` | The offline cooker console. A stub today: it boots the launch and core stages, and its CMake file proves that it links no RHI. `--boot-timings` prints the table. |
-| `applications/OceanFft/` | The ocean demo. `--tool-port=N` starts the tool server on 127.0.0.1 (`0` prints the port that the system chose). `OceanSceneTools.cpp` holds the scene's tools. |
+| `applications/OceanFft/` | The ocean demo. `--tool-port=N` starts the tool server on 127.0.0.1 (`0` prints the port that the system chose). `--paper-white=<nits>` sets the display paper white; captures encode nits/80, so judge UI colors on a capture at 80. `OceanSceneTools.cpp` holds the scene's tools. `OceanShell` is the docked editor shell. |
 | `scripts/agent_sidecar/` | The MCP sidecar between an agent and the tool server, its tests, and `check_engine.py`. The README lists the tools. |
 | `scripts/profiler/` | GPU profiling into SQLite: benchmark times, Nsight GPU Trace scopes and counters, and the shader profiler (stall reasons per shader and per source line, through Nsight's `ngfx-mcp`). Use it to find a shader's bottleneck; the README has the loop and a stall reason guide. Also CPU profiling (`cpu_runner.py`, AMD uProf timer sampling): startup milestones, steady-state CPU per step, and watch groups, into `cpu_profiles.db`. |
 | `cmake/ConfigureLodestone.cmake` | Adds Lodestone, and works around its embedding issues (each one is listed in the Lodestone requests file). |
