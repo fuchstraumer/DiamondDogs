@@ -41,11 +41,79 @@ namespace dd::ui
         double Speed{ 0.0 };
     };
 
+    enum class ButtonKind : uint8_t
+    {
+        Invalid = 0,
+        Primary,
+        Secondary,
+        Ghost,
+    };
+
+    enum class IconKind : uint8_t
+    {
+        Invalid = 0,
+        None,
+        Play,
+        Pause,
+        Dice,
+        Copy,
+        ChevronDown,
+        ChevronRight,
+    };
+
+    struct ButtonParams
+    {
+        const char* Id{ nullptr };
+        std::string_view Label{};
+        ButtonKind Kind{ ButtonKind::Secondary };
+        IconKind Icon{ IconKind::None };
+        // 0 fits content; negative fills available width; positive uses Px(Width)
+        float Width{ 0.0f };
+        // 0 uses ControlHeight; positive uses Px(Height)
+        float Height{ 0.0f };
+    };
+
+    struct IntFieldParams
+    {
+        const char* Id{ nullptr };
+        IconKind ActionIcon{ IconKind::None };
+        std::string_view ActionTooltip{};
+        int32_t Min{ 0 };
+        int32_t Max{ 0 };
+        bool HasBounds{ false };
+    };
+
+    struct IntFieldResult
+    {
+        bool Changed{ false };
+        bool ActionClicked{ false };
+    };
+
+    struct ScrubberParams
+    {
+        const char* Id{ nullptr };
+        std::string_view FrameLabel{};
+        int32_t FrameCount{ 0 };
+        // 0 fills available width; positive uses Px(Width)
+        float Width{ 0.0f };
+    };
+
+    struct ChoiceRowParams
+    {
+        const char* Id{ nullptr };
+        std::string_view Label{};
+        std::string_view Doc{};
+        std::string_view PreviewOverride{};
+        bool NonDefault{ false };
+    };
+
+    [[nodiscard]] bool DrawButton(const ButtonParams& params);
+
     [[nodiscard]] bool DrawLitDrag(const LitDragParams& params,
                                    double* value);
 
-    /** @brief A section heading that folds: small caps, a hairline and an arrow. Keeps its state in ImGui's
-     *  storage. Returns true while the section is open. */
+    /** @brief A section heading that folds: sentence case, a full-width top divider, and a stroked chevron.
+     *  Keeps its state in ImGui's storage. Returns true while the section is open. */
     [[nodiscard]] bool DrawSectionFold(std::string_view label,
                                        bool default_open);
 
@@ -58,6 +126,29 @@ namespace dd::ui
                       std::string_view unit);
 
     void DrawNote(std::string_view text);
+
+    [[nodiscard]] bool DrawToggle(const char* id,
+                                  std::string_view label,
+                                  bool* value);
+
+    [[nodiscard]] IntFieldResult DrawIntField(const IntFieldParams& params,
+                                              int32_t* value);
+
+    [[nodiscard]] bool DrawScrubber(const ScrubberParams& params,
+                                    int32_t* current_frame);
+
+    [[nodiscard]] int32_t ScrubberFrameFromX(float x,
+                                             float track_min_x,
+                                             float track_max_x,
+                                             int32_t frame_count) noexcept;
+
+    [[nodiscard]] bool DrawChoiceRow(const ChoiceRowParams& params,
+                                     std::span<const std::string_view> options,
+                                     int32_t& selected);
+
+    [[nodiscard]] bool DrawViewTabs(const char* id,
+                                    std::span<const std::string_view> options,
+                                    int32_t& selected);
 
     [[nodiscard]] bool DrawTelemetryToggle(const char* id,
                                            std::string_view label,

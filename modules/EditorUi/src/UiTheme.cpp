@@ -13,11 +13,13 @@ namespace dd::ui
         UiTheme theme{};
         theme.Colors = UiColors
         {
+            .Chrome = IM_COL32(11, 13, 16, 255),
             .Surface = IM_COL32(20, 23, 28, 255),
-            .SurfacePopup = IM_COL32(24, 28, 34, 252),
+            .SurfaceRaised = IM_COL32(30, 34, 41, 255),
             .FieldRest = IM_COL32(255, 255, 255, 14),
             .FieldHover = IM_COL32(255, 255, 255, 26),
             .FieldActive = IM_COL32(255, 255, 255, 38),
+            .FieldFill = IM_COL32(255, 255, 255, 20),
             .FieldEdge = IM_COL32(96, 103, 114, 255),
             .TextValue = IM_COL32(214, 219, 226, 255),
             .TextLabel = IM_COL32(150, 158, 170, 255),
@@ -25,6 +27,8 @@ namespace dd::ui
             .LineWeak = IM_COL32(255, 255, 255, 28),
             .LineStrong = IM_COL32(255, 255, 255, 70),
             .Accent = IM_COL32(110, 200, 222, 255),
+            .AccentHover = IM_COL32(138, 214, 232, 255),
+            .OnAccent = IM_COL32(10, 24, 29, 255),
             .Warning = IM_COL32(242, 112, 82, 255),
         };
         theme.Spacing = UiSpacing{};
@@ -68,14 +72,14 @@ namespace dd::ui
 
         style.WindowRounding = 0.0f;
         style.ChildRounding = 0.0f;
-        style.FrameRounding = Px(theme.Spacing.CardRounding);
-        style.PopupRounding = Px(theme.Spacing.CardRounding);
-        style.ScrollbarRounding = Px(theme.Spacing.CardRounding);
-        style.GrabRounding = Px(theme.Spacing.CardRounding);
+        style.FrameRounding = Px(theme.Spacing.Radius);
+        style.PopupRounding = Px(theme.Spacing.Radius);
+        style.ScrollbarRounding = Px(theme.Spacing.Radius);
+        style.GrabRounding = Px(theme.Spacing.Radius);
         style.WindowBorderSize = 0.0f;
-        // a field at rest shows by its 3:1 edge, not by its fill
-        style.FrameBorderSize = 1.0f;
+        style.FrameBorderSize = 0.0f;
         style.PopupBorderSize = k_PopupBorderSize;
+        style.WindowMenuButtonPosition = ImGuiDir_None;
 
         ImVec4* colors = style.Colors;
         colors[ImGuiCol_Text] = ImGui::ColorConvertU32ToFloat4(theme.Colors.TextValue);
@@ -85,8 +89,8 @@ namespace dd::ui
         // docked panels are opaque; the scene shows through the dockspace's central node only
         colors[ImGuiCol_WindowBg] = ImGui::ColorConvertU32ToFloat4(theme.Colors.Surface);
         colors[ImGuiCol_ChildBg] = ImVec4{ 0.0f, 0.0f, 0.0f, 0.0f };
-        colors[ImGuiCol_PopupBg] = ImGui::ColorConvertU32ToFloat4(theme.Colors.SurfacePopup);
-        colors[ImGuiCol_Border] = ImGui::ColorConvertU32ToFloat4(theme.Colors.FieldEdge);
+        colors[ImGuiCol_PopupBg] = ImGui::ColorConvertU32ToFloat4(theme.Colors.SurfaceRaised);
+        colors[ImGuiCol_Border] = ImGui::ColorConvertU32ToFloat4(theme.Colors.LineWeak);
         colors[ImGuiCol_FrameBg] = ImGui::ColorConvertU32ToFloat4(theme.Colors.FieldRest);
         colors[ImGuiCol_BorderShadow] = ImVec4{ 0.0f, 0.0f, 0.0f, 0.0f };
         colors[ImGuiCol_FrameBgHovered] = ImGui::ColorConvertU32ToFloat4(theme.Colors.FieldHover);
@@ -104,7 +108,7 @@ namespace dd::ui
         colors[ImGuiCol_ScrollbarGrab] = ImGui::ColorConvertU32ToFloat4(theme.Colors.LineStrong);
         colors[ImGuiCol_ScrollbarGrabHovered] = ImGui::ColorConvertU32ToFloat4(theme.Colors.TextLabel);
         colors[ImGuiCol_ScrollbarGrabActive] = ImGui::ColorConvertU32ToFloat4(theme.Colors.Accent);
-        colors[ImGuiCol_Separator] = ImGui::ColorConvertU32ToFloat4(theme.Colors.LineWeak);
+        colors[ImGuiCol_Separator] = ImGui::ColorConvertU32ToFloat4(theme.Colors.Chrome);
         colors[ImGuiCol_TableHeaderBg] = ImVec4{ 0.0f, 0.0f, 0.0f, 0.0f };
         colors[ImGuiCol_TableBorderStrong] = ImGui::ColorConvertU32ToFloat4(theme.Colors.LineStrong);
         colors[ImGuiCol_TableBorderLight] = ImGui::ColorConvertU32ToFloat4(theme.Colors.LineWeak);
@@ -115,14 +119,15 @@ namespace dd::ui
         colors[ImGuiCol_ResizeGripActive] = ImGui::ColorConvertU32ToFloat4(theme.Colors.Accent);
         colors[ImGuiCol_NavCursor] = ImGui::ColorConvertU32ToFloat4(theme.Colors.Accent);
 
-        // tabs: text with no box; the selected tab has the surface and a thin accent line
+        // tabs: chrome strip darker than panels; selected tab matches panel with a thin accent overline
         const ImVec4 clear{ 0.0f, 0.0f, 0.0f, 0.0f };
+        const ImVec4 chrome = ImGui::ColorConvertU32ToFloat4(theme.Colors.Chrome);
         const ImVec4 surface = ImGui::ColorConvertU32ToFloat4(theme.Colors.Surface);
         const ImVec4 accent = ImGui::ColorConvertU32ToFloat4(theme.Colors.Accent);
-        colors[ImGuiCol_TitleBg] = ImGui::ColorConvertU32ToFloat4(theme.Colors.SurfacePopup);
-        colors[ImGuiCol_TitleBgActive] = ImGui::ColorConvertU32ToFloat4(theme.Colors.SurfacePopup);
-        colors[ImGuiCol_TitleBgCollapsed] = ImGui::ColorConvertU32ToFloat4(theme.Colors.SurfacePopup);
-        colors[ImGuiCol_MenuBarBg] = ImGui::ColorConvertU32ToFloat4(theme.Colors.SurfacePopup);
+        colors[ImGuiCol_TitleBg] = chrome;
+        colors[ImGuiCol_TitleBgActive] = chrome;
+        colors[ImGuiCol_TitleBgCollapsed] = chrome;
+        colors[ImGuiCol_MenuBarBg] = chrome;
         colors[ImGuiCol_Tab] = clear;
         colors[ImGuiCol_TabHovered] = ImGui::ColorConvertU32ToFloat4(theme.Colors.FieldHover);
         colors[ImGuiCol_TabSelected] = surface;
@@ -134,7 +139,7 @@ namespace dd::ui
         colors[ImGuiCol_DockingEmptyBg] = clear;
         colors[ImGuiCol_SeparatorHovered] = ImGui::ColorConvertU32ToFloat4(theme.Colors.LineStrong);
         colors[ImGuiCol_SeparatorActive] = accent;
-        style.TabRounding = 0.0f;
+        style.TabRounding = Px(theme.Spacing.Radius);
         style.TabBarBorderSize = 1.0f;
         style.TabBarOverlineSize = Px(1.0f);
         style.DockingSeparatorSize = Px(2.0f);

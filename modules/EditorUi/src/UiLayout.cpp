@@ -544,7 +544,7 @@ namespace dd::ui
         outerBounds{ CurrentAvailableRect() },
         borderColor{ CurrentTheme().Colors.LineWeak },
         backgroundColor{ CurrentTheme().Colors.Surface },
-        rounding{ CurrentTheme().Spacing.CardRounding },
+        rounding{ CurrentTheme().Spacing.Radius },
         paddingY{ CurrentTheme().Spacing.Space3 }
     {
         const UiTheme& theme = CurrentTheme();
@@ -701,7 +701,7 @@ namespace dd::ui
                 const float badgeWidth = badgeTextWidth + Px(theme.Spacing.Space2);
                 const ImVec2 badgeMin{ labelRect.MaxX - badgeWidth, centerY - 0.5f * badgeHeight };
                 const ImVec2 badgeMax{ labelRect.MaxX, centerY + 0.5f * badgeHeight };
-                drawList->AddRect(badgeMin, badgeMax, theme.Colors.LineStrong, 0.0f, Px(1.0f), 0);
+                drawList->AddRect(badgeMin, badgeMax, theme.Colors.LineStrong, Px(theme.Spacing.Radius), Px(1.0f), 0);
                 drawList->AddText(ImGui::GetFont(),
                                   ImGui::GetFontSize(),
                                   ImVec2{ badgeMin.x + 0.5f * Px(theme.Spacing.Space2), badgeMin.y + Px(1.0f) },
@@ -737,6 +737,7 @@ namespace dd::ui
                 ImGui::PopFont();
 
                 // the label is an item for the tooltip and the row menu only: a click sets nothing
+                ImGui::PushID(text, textStop);
                 ImGui::SetCursorScreenPos(ImVec2{ labelRect.MinX, labelRect.MinY });
                 ImGui::InvisibleButton("##row_label",
                                        ImVec2{ std::max(labelRect.Width(), 1.0f), std::max(labelRect.Height(), 1.0f) },
@@ -761,6 +762,8 @@ namespace dd::ui
                     ImGui::PopTextWrapPos();
                     ImGui::EndTooltip();
                 }
+
+                ImGui::PopID();
             }
         }
 
@@ -772,6 +775,52 @@ namespace dd::ui
             ImGui::SetCursorScreenPos(ImVec2{ valueRect.MinX, valueRect.MinY });
             ImGui::PushItemWidth(std::max(valueRect.Width(), 1.0f));
             pushedItemWidth = true;
+        }
+    }
+
+    PanelBody::PanelBody(const char* id, float footer_height)
+    {
+        if (!HasActiveImGuiWindow())
+        {
+            return;
+        }
+
+        const float availY = ImGui::GetContentRegionAvail().y;
+        const float bodyHeight = std::max(availY - footer_height, Px(40.0f));
+        const char* safeId = (id != nullptr && id[0] != '\0') ? id : "##panel_body";
+        begun = ImGui::BeginChild(safeId, ImVec2{ 0.0f, bodyHeight }, ImGuiChildFlags_None, ImGuiWindowFlags_None);
+    }
+
+    PanelBody::~PanelBody()
+    {
+        if (HasActiveImGuiWindow())
+        {
+            ImGui::EndChild();
+        }
+    }
+
+    PanelFooter::PanelFooter(const char* id)
+    {
+        if (!HasActiveImGuiWindow())
+        {
+            return;
+        }
+
+        const UiTheme& theme = CurrentTheme();
+        ImGuiWindow* window = ImGui::GetCurrentWindow();
+        ImDrawList* drawList = ImGui::GetWindowDrawList();
+        const float y = ImGui::GetCursorScreenPos().y;
+        drawList->AddLineH(window->Pos.x, window->Pos.x + window->Size.x, y, theme.Colors.LineWeak, 1.0f);
+        ImGui::Dummy(ImVec2{ 0.0f, Px(theme.Spacing.Space2) });
+        ImGui::PushID((id != nullptr && id[0] != '\0') ? id : "##panel_footer");
+        pushed = true;
+    }
+
+    PanelFooter::~PanelFooter()
+    {
+        if (pushed && HasActiveImGuiWindow())
+        {
+            ImGui::PopID();
         }
     }
 }

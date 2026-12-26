@@ -1681,17 +1681,13 @@ namespace
         }
 
         const std::string_view title = label.empty() ? std::string_view{ "Items" } : label;
-        const std::string headerText = std::format("{} ({})###seq", title, count);
-        foundation::SmallVector<char, 128> headerBuf;
-        CopyNullTerminated(headerText, headerBuf);
+        const std::string headerText = std::format("{} ({})", title, count);
 
         PushPathId(context.FieldPath);
-        const bool open = ImGui::CollapsingHeader(headerBuf.data(), ImGuiTreeNodeFlags_DefaultOpen);
+        const bool open = dd::ui::DrawSectionFold(headerText, true);
 
         if (open)
         {
-            ImGui::Indent();
-
             if (type.ResizeSequence != nullptr && !readOnly)
             {
                 ImGui::BeginDisabled(count <= 0);
@@ -1738,8 +1734,6 @@ namespace
 
                 DrawFieldDecoration(context, elemPath);
             }
-
-            ImGui::Unindent();
         }
 
         ImGui::PopID();
@@ -1784,9 +1778,7 @@ namespace
 
             if (elemDrawer != nullptr)
             {
-                ImGui::Indent();
                 elemDrawer(context, elemType, contained);
-                ImGui::Unindent();
             }
         }
 
@@ -1865,9 +1857,7 @@ namespace
 
             if (activeDrawer != nullptr)
             {
-                ImGui::Indent();
                 activeDrawer(context, activeType, activeValue);
-                ImGui::Unindent();
             }
         }
 

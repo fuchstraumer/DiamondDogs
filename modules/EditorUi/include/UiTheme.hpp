@@ -33,12 +33,17 @@ namespace dd::ui
 
     struct UiColors
     {
+        /** @brief Tab strip, dock gaps, menu bar, and map backdrop */
+        uint32_t Chrome{ 0u };
         uint32_t Surface{ 0u };
-        uint32_t SurfacePopup{ 0u };
+        /** @brief Popups, tooltips, and combo lists */
+        uint32_t SurfaceRaised{ 0u };
         uint32_t FieldRest{ 0u };
         uint32_t FieldHover{ 0u };
         uint32_t FieldActive{ 0u };
-        /** @brief The 3:1 edge of a field at rest, and the slider track */
+        /** @brief Neutral fill left of the thumb inside bounded value fields */
+        uint32_t FieldFill{ 0u };
+        /** @brief Bottom hairline of a value field at rest, and the slider track */
         uint32_t FieldEdge{ 0u };
         uint32_t TextValue{ 0u };
         uint32_t TextLabel{ 0u };
@@ -46,6 +51,9 @@ namespace dd::ui
         uint32_t LineWeak{ 0u };
         uint32_t LineStrong{ 0u };
         uint32_t Accent{ 0u };
+        uint32_t AccentHover{ 0u };
+        /** @brief Text drawn over Accent fills */
+        uint32_t OnAccent{ 0u };
         uint32_t Warning{ 0u };
     };
 
@@ -64,7 +72,9 @@ namespace dd::ui
         float SliderRowHeight{ 34.0f };
         float OptionHeight{ 28.0f };
         float KeyValueHeight{ 22.0f };
-        float CardRounding{ 2.0f };
+        float Radius{ 4.0f };
+        float ControlHeight{ 26.0f };
+        float SectionGap{ 16.0f };
     };
 
     struct UiTheme

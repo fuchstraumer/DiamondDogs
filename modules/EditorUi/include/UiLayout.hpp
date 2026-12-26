@@ -257,6 +257,34 @@ namespace dd::ui
         bool pushedScope{ false };
         bool labelRightClicked{ false };
     };
+
+    /** @brief Scrollable upper region of a panel that leaves space at the bottom for a pinned PanelFooter. */
+    class PanelBody
+    {
+    public:
+        PanelBody(const char* id, float footer_height);
+        ~PanelBody();
+
+        PanelBody(const PanelBody&) = delete;
+        PanelBody& operator=(const PanelBody&) = delete;
+
+    private:
+        bool begun{ false };
+    };
+
+    /** @brief Pinned bottom bar of a panel with a full-width top divider. Place right after PanelBody closes. */
+    class PanelFooter
+    {
+    public:
+        explicit PanelFooter(const char* id);
+        ~PanelFooter();
+
+        PanelFooter(const PanelFooter&) = delete;
+        PanelFooter& operator=(const PanelFooter&) = delete;
+
+    private:
+        bool pushed{ false };
+    };
 }
 
 #endif // !DIAMOND_DOGS_EDITOR_UI_UI_LAYOUT_HPP
