@@ -83,6 +83,7 @@ namespace continuum::sphere
                 .CellCount = 6,
                 .WaveMy = 210.0,
                 .WaveBlend = 45.0 / 210.0,
+                .SpeedScale = 1.0,
                 .HotspotCount = k_HotspotCount,
                 .LipPerWave = 2,
             },
@@ -176,7 +177,7 @@ namespace continuum::sphere
             .Value("trait-span", out_options.TraitLog2Span, ValueRange<double>{ 0.0, 4.0 }, "log2", "How much stiffer cratons are than belts.")
             .Value("flexure-gain", out_options.FlexureGain, ValueRange<double>{ 0.0, 5.0 }, "G", "How far the plate bends under mountains.")
             .Value("dynamic-topo-scale", out_options.DynamicTopoScale, ValueRange<double>{ 0.0, 5.0 }, "S", "Swells and troughs of the mantle.")
-            .Value("terrane-count", out_options.TerraneCount, ValueRange<int32_t>{ 0, 16 }, "N", "Small plateaus in the ocean at the start.")
+            .Value("terrane-count", out_options.TerraneCount, ValueRange<int32_t>{ 0, 32 }, "N", "Small plateaus in the ocean at the start.")
             .Value("voronoi-cratons", out_options.TraitField.VoronoiCount, ValueRange<int32_t>{ 4, 400 }, "N", "Number of cratons.")
             .Value("voronoi-belt-km", out_options.TraitField.VoronoiBeltKm, ValueRange<double>{ 25.0, 1000.0 }, "km", "Half-width of the weak belts between cratons.")
             .Value("voronoi-belt-share", out_options.TraitField.VoronoiBeltShare, ValueRange<double>{ 0.0, 1.0 }, "F", "Share of craton edges with a belt.")
@@ -215,6 +216,7 @@ namespace continuum::sphere
             .Value("drive-cells", out_options.DriveShape.CellCount, ValueRange<int32_t>{ 4, 16 }, "N", "Mantle convection cells per wave (default 6).")
             .Value("drive-wave-my", out_options.DriveShape.WaveMy, ValueRange<double>{ 60.0, 450.0 }, "My", "Duration of one mantle convection wave in My (default 210).")
             .Value("drive-wave-blend", out_options.DriveShape.WaveBlend, ValueRange<double>{ 0.0, 1.0 }, "B", "Crossfade blend strength between mantle waves (0 sharp, 1 continuous).")
+            .Value("drive-speed", out_options.DriveShape.SpeedScale, ValueRange<double>{ 0.1, 2.0 }, "S", "Scale mantle convection drive speed (default 1.0).")
             .Value("drive-hotspots", out_options.DriveShape.HotspotCount, ValueRange<int32_t>{ 0, 24 }, "N", "Number of drifting mantle hotspot plumes (default 6).")
             .Value("drive-lips", out_options.DriveShape.LipPerWave, ValueRange<int32_t>{ 0, 8 }, "N", "Number of flood basalt traps per convection wave (default 2).")
             .Value("heat-threshold", out_options.HeatRift.Threshold, ValueRange<double>{ 0.1, 1.0 }, "H", "Heat under a continent at which it rifts.")

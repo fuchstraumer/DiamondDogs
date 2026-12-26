@@ -24,7 +24,8 @@ namespace
     constexpr double k_SwitchJitterMy = 35.0;
     constexpr double k_CenterJitterRad = 15.0 * std::numbers::pi / 180.0;
     constexpr double k_MinBeltRad = 26.0 * std::numbers::pi / 180.0;
-    constexpr double k_MaxPolarZ = 0.82; // ~55 deg latitude cap to avoid polar continent crowding
+    constexpr double k_PolarSoftStartZ = 0.82;     // ~55 deg latitude: lightly disfavor polar belts above this
+    constexpr double k_PolarBeltKeyPenalty = 0.25; // light preference against polar belts without banning them
     constexpr double k_GoldenAngle = 2.39996322972865332;
     constexpr double k_BisectorStepRad = 2.0 * std::numbers::pi / static_cast<double>(k_BisectorSamples);
 
@@ -62,6 +63,7 @@ namespace
                             double switch_jitter_my) noexcept;
     MantleSourceSpec MakeHotspot(uint64_t& state, double after_end, double planet_radius_km) noexcept;
     MantleSourceSpec MakeLipTrap(const Double3& center, double start_my) noexcept;
+    double PolarWeight(double abs_z) noexcept;
     void SetWindow(MantleSourceSpec& source,
                    const SourceWindow& window,
                    double fade_my,
@@ -84,6 +86,7 @@ std::vector<MantleSourceSpec> BuildConvectionCells(uint32_t seed,
                                              / static_cast<double>(k_DefaultCellCount))));
     const double waveMy = std::max(drive_shape.WaveMy, 30.0);
     const double fadeMy = std::max(10.0, std::clamp(drive_shape.WaveBlend, 0.0, 1.0) * waveMy);
+    const double speedScale = std::clamp(drive_shape.SpeedScale, 0.1, 2.0);
     const double switchJitterMy = k_SwitchJitterMy * (waveMy / k_DefaultWaveMy);
     const double minBeltRad = k_MinBeltRad * cellScale;
     const int32_t lipPerWave = std::clamp(drive_shape.LipPerWave, 0, 8);
@@ -108,7 +111,7 @@ std::vector<MantleSourceSpec> BuildConvectionCells(uint32_t seed,
             ridge.Start = PointOnArc(center, along, -halfArc);
             ridge.End = PointOnArc(center, along, halfArc);
             ridge.RadiusKm = 550.0 * cellScale;
-            ridge.UpwellingKmPerMy = 22.0 + (6.0 * SeedUniform(state));
+            ridge.UpwellingKmPerMy = (22.0 + (6.0 * SeedUniform(state))) * speedScale;
             ridge.SwellKm = 0.75;
             SetWindow(ridge, DrawWindow(state, waveStart, waveMy, switchJitterMy), fadeMy, afterEnd);
             sources.push_back(ridge);
@@ -124,7 +127,8 @@ std::vector<MantleSourceSpec> BuildConvectionCells(uint32_t seed,
 
                 if (belt.has_value())
                 {
-                    belt->Key = SeedUniform(state);
+                    const Double3 mid = NormalizedOrPole(belt->Start + belt->End);
+                    belt->Key = SeedUniform(state) + (k_PolarBeltKeyPenalty * PolarWeight(std::abs(mid.z)));
                     belts.push_back(*belt);
                 }
             }
@@ -139,9 +143,9 @@ std::vector<MantleSourceSpec> BuildConvectionCells(uint32_t seed,
             source.Start = belt.Start;
             source.End = belt.End;
             source.RadiusKm = 420.0 * cellScale;
-            source.UpwellingKmPerMy = -(22.0 + (6.0 * SeedUniform(state)));
+            source.UpwellingKmPerMy = -(22.0 + (6.0 * SeedUniform(state))) * speedScale;
             const double swirlSign = (SeedUniform(state) < 0.5) ? -1.0 : 1.0;
-            source.SwirlKmPerMy = swirlSign * (5.0 + (5.0 * SeedUniform(state)));
+            source.SwirlKmPerMy = swirlSign * (5.0 + (5.0 * SeedUniform(state))) * speedScale;
             source.SwellKm = -0.85;
             SetWindow(source, DrawWindow(state, waveStart, waveMy, switchJitterMy), fadeMy, afterEnd);
             sources.push_back(source);
@@ -272,12 +276,6 @@ namespace
         const double trim = 0.10 * edgeSamples;
         const double startRad = k_BisectorStepRad * (static_cast<double>(start) + trim);
         const double endRad = k_BisectorStepRad * (static_cast<double>(start) + edgeSamples - trim);
-
-        if (std::abs(PointOnArc(u, v, 0.5 * (startRad + endRad)).z) > k_MaxPolarZ)
-        {
-            return std::nullopt;
-        }
-
         return Belt{ .Start = PointOnArc(u, v, startRad), .End = PointOnArc(u, v, endRad), .Key = 0.0 };
     }
 
@@ -338,8 +336,15 @@ namespace
         return trap;
     }
 
+    double PolarWeight(double abs_z) noexcept
+    {
+        const double t = std::clamp((abs_z - k_PolarSoftStartZ) / (1.0 - k_PolarSoftStartZ), 0.0, 1.0);
+        return t * t * (3.0 - (2.0 * t));
+    }
+
     // The fades are centred on the switch times. A source that is on from the start, or on at the end of the
     // run, has its ramp outside the run.
+    double PolarWeight(double abs_z) noexcept;
     void SetWindow(MantleSourceSpec& source,
                    const SourceWindow& window,
                    double fade_my,

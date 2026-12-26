@@ -37,13 +37,16 @@ namespace
     constexpr int32_t k_LogCapacity = 1024;
     constexpr double k_PollIntervalSec = 0.20;
     constexpr double k_PlaybackFps = 10.0;
-    constexpr std::array<std::string_view, 5> k_PresetNames
+    constexpr std::array<std::string_view, 8> k_PresetNames
     {
         "Default",
+        "Earthlike",
+        "Tethys",
+        "Archipelago",
+        "Broken Pangaea",
+        "Scattered cratons",
         "Blocky cratons",
         "Highland shields",
-        "Archipelago",
-        "Scattered cratons",
     };
 
     void BuildDefaultLayout(uint32_t dockspace_id, float width, float height);
@@ -348,8 +351,12 @@ void StartEditorUi::drawDialsPanel()
                                     "%.0f", "My", 60.0, 450.0, dd.WaveMy, simTint, d.WaveMy);
             mChanged |= DrawDialRow("##drive_wave_blend", "State blend", "Crossfade smoothness between mantle waves (0 = sharp, 1 = continuous roll).",
                                     "%.2f", "", 0.0, 1.0, dd.WaveBlend, simTint, d.WaveBlend);
+            mChanged |= DrawDialRow("##drive_speed", "Drive speed", "Multiplier on mantle flow speed (lower = less drift, more islands survive).",
+                                    "%.2f", "x", 0.1, 2.0, dd.SpeedScale, simTint, d.SpeedScale);
             mChanged |= DrawIntDialRow("##drive_hotspots", "Hotspot plumes", "Number of drifting mantle plumes.",
                                        0, 24, dd.HotspotCount, simTint, d.HotspotCount);
+            mChanged |= DrawDialRow("##hotspot_scale", "Hotspot volume", "Multiplier on oceanic hotspot volcano crust output.",
+                                    "%.2f", "x", 0.0, 5.0, defaults.HotspotScale, simTint, options.HotspotScale);
             mChanged |= DrawIntDialRow("##drive_lips", "Flood basalt traps", "Flood basalt LIP eruptions per convection wave.",
                                        0, 8, dd.LipPerWave, simTint, d.LipPerWave);
 
@@ -507,40 +514,79 @@ void StartEditorUi::applyPreset(int32_t preset_index)
     options = defaults;
     options.Seed = keepSeed;
     options.Order = keepOrder;
-    options.Planet.Water.Water = planet::Quantity<planet::MassUnit>{ waterOceans, planet::MassUnit::EarthOcean };
-    options.World = planet::MakePlanetConstants(options.Planet);
+    waterOceans = 0.80;
     activePreset = std::clamp(preset_index, 0, static_cast<int32_t>(k_PresetNames.size()) - 1);
     presetEdited = false;
 
     switch (activePreset)
     {
     case 1:
-        options.ContinentShape.CratonOutlineMix = 0.75;
-        options.ContinentShape.WarpAmp = 0.18;
-        options.ContinentShape.CoastRampKm = 70.0;
-        options.TraitField.VoronoiCount = 32;
-        Log(dd::ui::LogLevel::Info, "Preset: Blocky cratons.");
-        break;
-    case 2:
-        options.ContinentShape.CratonOutlineMix = 0.60;
-        options.ContinentShape.CratonThickSpreadKm = 8.0;
-        options.ContinentShape.WarpAmp = 0.25;
-        options.TraitField.VoronoiCount = 42;
-        Log(dd::ui::LogLevel::Info, "Preset: Highland shields (+/-8 km).");
-        break;
-    case 3:
-        options.ContinentShape.MacroFreq = 3.2;
-        options.ContinentShape.MacroWeight = 0.55;
-        options.ContinentShape.CratonOutlineMix = 0.35;
-        options.ContinentShape.CratonThickSpreadKm = 6.0;
-        options.TraitField.VoronoiCount = 48;
-        Log(dd::ui::LogLevel::Info, "Preset: Archipelago.");
-        break;
-    case 4:
         options.LandFraction = 0.42;
         waterOceans = 0.95;
-        options.Planet.Water.Water = planet::Quantity<planet::MassUnit>{ waterOceans, planet::MassUnit::EarthOcean };
-        options.World = planet::MakePlanetConstants(options.Planet);
+        options.TerraneCount = 14;
+        options.ContinentShape.CratonThickSpreadKm = 5.0;
+        options.ContinentShape.CratonOutlineMix = 0.65;
+        options.ContinentShape.CratonIsolation = 0.65;
+        options.TraitField.VoronoiCount = 16;
+        options.DriveShape.CellCount = 12;
+        options.DriveShape.WaveMy = 191.0;
+        options.DriveShape.WaveBlend = 0.78;
+        options.DriveShape.HotspotCount = 10;
+        Log(dd::ui::LogLevel::Info, "Preset: Earthlike (12 cells, 0.78 blend, isolated cratons).");
+        break;
+    case 2:
+        options.LandFraction = 0.456;
+        waterOceans = 0.85;
+        options.TerraneCount = 12;
+        options.ContinentShape.CratonOutlineMix = 0.40;
+        options.ContinentShape.CratonIsolation = 0.80;
+        options.TraitField.VoronoiCount = 32;
+        options.TraitField.VoronoiBeltShare = 0.48;
+        options.TraitField.VoronoiMobileShare = 0.35;
+        options.DriveShape.CellCount = 12;
+        options.DriveShape.WaveMy = 150.0;
+        options.DriveShape.WaveBlend = 0.85;
+        options.DriveShape.HotspotCount = 12;
+        Log(dd::ui::LogLevel::Info, "Preset: Tethys (inland seas, 32 cratons, fast 150 My waves).");
+        break;
+    case 3:
+        options.LandFraction = 0.32;
+        waterOceans = 1.05;
+        options.TerraneCount = 24;
+        options.ContinentShape.MacroFreq = 3.4;
+        options.ContinentShape.MacroWeight = 0.50;
+        options.ContinentShape.CratonOutlineMix = 0.45;
+        options.ContinentShape.CratonIsolation = 0.80;
+        options.ContinentShape.CratonThickSpreadKm = 6.0;
+        options.TraitField.VoronoiCount = 48;
+        options.DriveShape.CellCount = 14;
+        options.DriveShape.WaveMy = 140.0;
+        options.DriveShape.WaveBlend = 0.85;
+        options.DriveShape.SpeedScale = 0.50;
+        options.DriveShape.HotspotCount = 18;
+        options.HotspotScale = 2.5;
+        Log(dd::ui::LogLevel::Info, "Preset: Archipelago (0.5x drift, 18 hotspots at 2.5x volume).");
+        break;
+    case 4:
+        options.LandFraction = 0.48;
+        waterOceans = 0.80;
+        options.TerraneCount = 8;
+        options.ContinentShape.MacroFreq = 1.0;
+        options.ContinentShape.CratonOutlineMix = 0.55;
+        options.ContinentShape.CratonIsolation = 0.25;
+        options.ContinentShape.CratonThickSpreadKm = 4.0;
+        options.TraitField.VoronoiCount = 20;
+        options.TraitField.VoronoiBeltShare = 0.85;
+        options.TraitField.VoronoiMobileShare = 0.25;
+        options.DriveShape.CellCount = 9;
+        options.DriveShape.WaveMy = 220.0;
+        options.DriveShape.WaveBlend = 0.70;
+        options.DriveShape.HotspotCount = 8;
+        Log(dd::ui::LogLevel::Info, "Preset: Broken Pangaea (supercontinent breakup along weak belts).");
+        break;
+    case 5:
+        options.LandFraction = 0.42;
+        waterOceans = 0.95;
         options.TerraneCount = 14;
         options.ContinentShape.CratonOutlineMix = 0.65;
         options.ContinentShape.CratonIsolation = 0.65;
@@ -551,11 +597,27 @@ void StartEditorUi::applyPreset(int32_t preset_index)
         options.DriveShape.HotspotCount = 10;
         Log(dd::ui::LogLevel::Info, "Preset: Scattered cratons (isolated blocks, 10 mantle cells, 0.75 blend).");
         break;
+    case 6:
+        options.ContinentShape.CratonOutlineMix = 0.75;
+        options.ContinentShape.WarpAmp = 0.18;
+        options.ContinentShape.CoastRampKm = 70.0;
+        options.TraitField.VoronoiCount = 32;
+        Log(dd::ui::LogLevel::Info, "Preset: Blocky cratons.");
+        break;
+    case 7:
+        options.ContinentShape.CratonOutlineMix = 0.60;
+        options.ContinentShape.CratonThickSpreadKm = 8.0;
+        options.ContinentShape.WarpAmp = 0.25;
+        options.TraitField.VoronoiCount = 42;
+        Log(dd::ui::LogLevel::Info, "Preset: Highland shields (+/-8 km).");
+        break;
     default:
         Log(dd::ui::LogLevel::Info, "Preset: Default (bit-exact baseline).");
         break;
     }
 
+    options.Planet.Water.Water = planet::Quantity<planet::MassUnit>{ waterOceans, planet::MassUnit::EarthOcean };
+    options.World = planet::MakePlanetConstants(options.Planet);
     viewportMode = ViewportMode::StartPreview;
     previewDirty = true;
 }

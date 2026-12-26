@@ -303,7 +303,9 @@ namespace
             std::format("--drive-cells={}", d.CellCount),
             std::format("--drive-wave-my={:.1f}", d.WaveMy),
             std::format("--drive-wave-blend={:.4f}", d.WaveBlend),
+            std::format("--drive-speed={:.4f}", d.SpeedScale),
             std::format("--drive-hotspots={}", d.HotspotCount),
+            std::format("--hotspot-scale={:.4f}", options.HotspotScale),
             std::format("--drive-lips={}", d.LipPerWave),
         };
     }

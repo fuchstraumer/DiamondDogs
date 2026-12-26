@@ -664,9 +664,19 @@ std::string BuildCliFlags(const continuum::sphere::RunOptions& options)
         flags += std::format(" --drive-wave-blend={:.2f}", d.WaveBlend);
     }
 
+    if (Differs(d.SpeedScale, dd.SpeedScale))
+    {
+        flags += std::format(" --drive-speed={:.2f}", d.SpeedScale);
+    }
+
     if (d.HotspotCount != dd.HotspotCount)
     {
         flags += std::format(" --drive-hotspots={}", d.HotspotCount);
+    }
+
+    if (Differs(options.HotspotScale, def.HotspotScale))
+    {
+        flags += std::format(" --hotspot-scale={:.2f}", options.HotspotScale);
     }
 
     if (d.LipPerWave != dd.LipPerWave)

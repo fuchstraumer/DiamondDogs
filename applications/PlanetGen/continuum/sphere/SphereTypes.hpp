@@ -80,6 +80,7 @@ namespace continuum::sphere
         int32_t CellCount;    // convection cells per wave (default 6)
         double WaveMy;        // wave duration in My (default 210)
         double WaveBlend;     // crossfade strength between waves [0..1] (default 45/210)
+        double SpeedScale;    // multiplier on ridge/belt upwelling and swirl speeds (default 1.0)
         int32_t HotspotCount; // drifting mantle plumes (default 6)
         int32_t LipPerWave;   // flood basalt traps per wave (default 2)
     };
