@@ -56,11 +56,17 @@ namespace
     constexpr double k_IceThicknessScaleM = 0.30;
     constexpr double k_IceMetersPerDegCold = 0.08;
     constexpr double k_ShieldsGStarLandAlbedo = 0.38829;
+    constexpr double k_ShieldsGStarOceanAlbedo = 0.14155;
+    constexpr double k_InvShieldsGStarOceanAlbedo = 1.0 / k_ShieldsGStarOceanAlbedo;
+    // Briegleb (1986) Fresnel direct albedo at mu = 0.5 is 0.026 / (0.5^1.7 + 0.065) = 0.06975;
+    // the remainder of Shields (2013) Table 2 G-star clear-sky ocean (0.14155) is Rayleigh scattering.
+    constexpr double k_BrieglebRayleighRef = 0.07180;
     constexpr double k_DefaultCrustLandAlbedo = 0.24;
     constexpr double k_BareLandSnowTempScaleC = 5.0;
     constexpr double k_CanopyLandSnowTempScaleC = 10.0;
     constexpr double k_LandGlacierLoC = 12.0;
     constexpr double k_LandGlacierHiC = 30.0;
+    constexpr double k_DegToRad = std::numbers::pi / 180.0;
 
     // Yang, Cowan & Abbot (2013) / Komacek & Abbot (2019) cloud & geoengineering constants.
     constexpr double k_CloudLwMaxWM2 = 48.0;
@@ -103,12 +109,21 @@ namespace
     math::FloatVector8 Exp2Vec8(math::FloatVector8 x) noexcept;
     math::FloatVector8 ExpVec8(math::FloatVector8 x) noexcept;
     math::FloatVector8 PowVec8(math::FloatVector8 base, math::FloatVector8 exponent) noexcept;
+    math::FloatVector8 AcosApproxVec8(math::FloatVector8 x) noexcept;
+    math::FloatVector8 ComputeDaytimeMeanCosZenithVec8(math::FloatVector8 sin_lat,
+                                                       math::FloatVector8 cos_lat,
+                                                       math::FloatVector8 sin_decl,
+                                                       math::FloatVector8 cos_decl) noexcept;
+    math::FloatVector8 EvaluateZenithOceanAlbedoVec8(math::FloatVector8 shields_ocean_scale,
+                                                     math::FloatVector8 cos_zenith_mu) noexcept;
     double ComputeMoistGammaLr(double temp_k, const RadiationParams& rad) noexcept;
     double EvaluateKjl23RawScalar(double temp_k, double gamma_lr, const RadiationParams& rad) noexcept;
     double EvaluateClearSkyOlrScalarInternal(double temp_k,
                                              double gamma_lr,
                                              const RadiationParams& rad) noexcept;
     math::FloatVector8 EvaluateClearSkyOlrVec8(math::FloatVector8 temp_k,
+                                               math::FloatVector8 ln_tau_co2_base,
+                                               math::FloatVector8 ln_tau_h2o_rh,
                                                const RadiationParams& rad) noexcept;
     double CloudLwTrappingScalar(double cloud_frac, double temp_k, double cloud_lw_max) noexcept;
     math::FloatVector8 CloudLwTrappingVec8(math::FloatVector8 cloud_frac,
@@ -225,9 +240,22 @@ RadiationParams MakeRadiationParams(const ClimateConstants& pc,
     rad.SeaIceFreezeC = pc.SeaFreezingC;
     rad.LandFreezeC = 0.0;
     rad.InvMaxTidalQ = 1.0 / std::max(4.0 * pc.MeanInsolationQ, 1.0);
+    rad.ObliquityRad = pc.ObliquityDeg * k_DegToRad;
+    rad.LapseRateKPerKm = pc.LapseRateKPerKm;
+    rad.ScaleHeightKm = std::max(pc.ScaleHeightM * 1.0e-3, 0.1);
     rad.LockedToStar = (pc.Spin == SpinMode::LockedToStar);
 
     return rad;
+}
+
+double EvaluateZenithOceanAlbedo(double shields_ocean_60, double cos_zenith_mu) noexcept
+{
+    const double muF = std::clamp(cos_zenith_mu, 0.08, 1.0);
+    const double muR = std::clamp(cos_zenith_mu, 0.15, 1.0);
+    const double fresnel = 0.026 / (std::pow(muF, 1.7) + 0.065);
+    const double rayleigh = k_BrieglebRayleighRef * std::sqrt(0.5 / muR);
+    const double scale = shields_ocean_60 * k_InvShieldsGStarOceanAlbedo;
+    return std::clamp(scale * (fresnel + rayleigh), 0.04, 0.60);
 }
 
 OlrEvaluation EvaluateKjl23ClearSkyOlr(double temp_k, const RadiationParams& rad) noexcept
@@ -294,12 +322,17 @@ void EvaluateKjl23ClearSkyOlrBatch(std::span<const float> temp_c,
             return;
         }
 
+        const math::FloatVector8 vLnTauCo2Base = math::FloatVector8::Replicate(
+            static_cast<float>(std::log(std::max(rad.TauCo2Scale * rad.Co2MassMixingRatio, 1.0e-30))));
+        const math::FloatVector8 vLnTauH2oRh = math::FloatVector8::Replicate(
+            static_cast<float>(std::log(std::max(rad.TauH2oScale * rad.RelHumidity, 1.0e-30))));
+
         const math::FloatVector8 tK = (math::FloatVector8::Load(temp_c.data() + i) + vKelvin)
             .Max(vMinT)
             .Min(vMaxT);
-        const math::FloatVector8 olr = EvaluateClearSkyOlrVec8(tK, rad);
-        const math::FloatVector8 olrLo = EvaluateClearSkyOlrVec8(tK - vDt, rad);
-        const math::FloatVector8 olrHi = EvaluateClearSkyOlrVec8(tK + vDt, rad);
+        const math::FloatVector8 olr = EvaluateClearSkyOlrVec8(tK, vLnTauCo2Base, vLnTauH2oRh, rad);
+        const math::FloatVector8 olrLo = EvaluateClearSkyOlrVec8(tK - vDt, vLnTauCo2Base, vLnTauH2oRh, rad);
+        const math::FloatVector8 olrHi = EvaluateClearSkyOlrVec8(tK + vDt, vLnTauCo2Base, vLnTauH2oRh, rad);
         const math::FloatVector8 beff = ((olrHi - olrLo) * vInv2Dt).Max(vMinBeff);
 
         olr.Store(out_olr_w_m2.data() + i);
@@ -529,7 +562,32 @@ void EvaluateNetOlrAndBeffBatch(std::span<const float> temp_c,
                                 std::span<float> out_olr_net_w_m2,
                                 std::span<float> out_beff_w_m2_k) noexcept
 {
-    const size_t n = temp_c.size();
+    EvaluateNetOlrAndBeffBatchWithElevation(temp_c,
+                                            std::span<const float>{},
+                                            cloud_frac_mean,
+                                            rad,
+                                            out_olr_net_w_m2,
+                                            out_beff_w_m2_k);
+}
+
+void EvaluateNetOlrAndBeffBatchWithElevation(std::span<const float> temp_sl_c,
+                                             std::span<const float> elev_km,
+                                             std::span<const float> cloud_frac_mean,
+                                             const RadiationParams& rad,
+                                             std::span<float> out_olr_net_w_m2,
+                                             std::span<float> out_beff_w_m2_k) noexcept
+{
+    const size_t n = temp_sl_c.size();
+    const bool hasElev = (elev_km.size() == n);
+    const math::FloatVector8 vZero = math::FloatVector8::Zero();
+    const math::FloatVector8 vTwo = math::FloatVector8::Replicate(2.0f);
+    const math::FloatVector8 vMaxZOverH = math::FloatVector8::Replicate(4.0f);
+    const math::FloatVector8 vLapse = math::FloatVector8::Replicate(static_cast<float>(rad.LapseRateKPerKm));
+    const math::FloatVector8 vInvH = math::FloatVector8::Replicate(static_cast<float>(1.0 / std::max(rad.ScaleHeightKm, 0.1)));
+    const math::FloatVector8 vLnTauCo2Base = math::FloatVector8::Replicate(
+        static_cast<float>(std::log(std::max(rad.TauCo2Scale * rad.Co2MassMixingRatio, 1.0e-30))));
+    const math::FloatVector8 vLnTauH2oRh = math::FloatVector8::Replicate(
+        static_cast<float>(std::log(std::max(rad.TauH2oScale * rad.RelHumidity, 1.0e-30))));
     const math::FloatVector8 vKelvin = math::FloatVector8::Replicate(static_cast<float>(k_KelvinOffset));
     const math::FloatVector8 vDt = math::FloatVector8::Replicate(static_cast<float>(k_FiniteDiffDtK));
     const math::FloatVector8 vInv2Dt = math::FloatVector8::Replicate(static_cast<float>(0.5 / k_FiniteDiffDtK));
@@ -543,14 +601,26 @@ void EvaluateNetOlrAndBeffBatch(std::span<const float> temp_c,
     for (size_t next = 0u; next < n; next += static_cast<size_t>(k_FloatLanes))
     {
         const size_t i = std::min(next, n - static_cast<size_t>(k_FloatLanes));
-        const math::FloatVector8 tK = (math::FloatVector8::Load(temp_c.data() + i) + vKelvin)
-            .Max(vMinT)
-            .Min(vMaxT);
+        const math::FloatVector8 tSl = math::FloatVector8::Load(temp_sl_c.data() + i);
+        math::FloatVector8 tSurfC = tSl;
+        math::FloatVector8 lnCo2 = vLnTauCo2Base;
+        math::FloatVector8 lnH2o = vLnTauH2oRh;
+
+        if (hasElev)
+        {
+            const math::FloatVector8 zPosKm = math::FloatVector8::Load(elev_km.data() + i).Max(vZero);
+            const math::FloatVector8 zOverH = (zPosKm * vInvH).Min(vMaxZOverH);
+            tSurfC = tSl - vLapse * zPosKm;
+            lnCo2 = vLnTauCo2Base - vTwo * zOverH;
+            lnH2o = vLnTauH2oRh - zOverH;
+        }
+
+        const math::FloatVector8 tK = (tSurfC + vKelvin).Max(vMinT).Min(vMaxT);
         const math::FloatVector8 cf = math::FloatVector8::Load(cloud_frac_mean.data() + i);
 
-        const math::FloatVector8 olrClr = EvaluateClearSkyOlrVec8(tK, rad);
-        const math::FloatVector8 olrLo = EvaluateClearSkyOlrVec8(tK - vDt, rad);
-        const math::FloatVector8 olrHi = EvaluateClearSkyOlrVec8(tK + vDt, rad);
+        const math::FloatVector8 olrClr = EvaluateClearSkyOlrVec8(tK, lnCo2, lnH2o, rad);
+        const math::FloatVector8 olrLo = EvaluateClearSkyOlrVec8(tK - vDt, lnCo2, lnH2o, rad);
+        const math::FloatVector8 olrHi = EvaluateClearSkyOlrVec8(tK + vDt, lnCo2, lnH2o, rad);
         const math::FloatVector8 beff = ((olrHi - olrLo) * vInv2Dt).Max(vMinBeff);
 
         const math::FloatVector8 cloudLw = CloudLwTrappingVec8(cf, tK, vCloudLwMax);
@@ -671,7 +741,8 @@ void UpdateRadiationAlbedoAndClouds(const SphereMeshFV& mesh,
     const math::FloatVector8 vKelvin = math::FloatVector8::Replicate(static_cast<float>(k_KelvinOffset));
     const math::FloatVector8 vSeaFreeze = math::FloatVector8::Replicate(static_cast<float>(rad.SeaIceFreezeC));
     const math::FloatVector8 vLandFreeze = math::FloatVector8::Replicate(static_cast<float>(rad.LandFreezeC));
-    const math::FloatVector8 vOceanAlb = math::FloatVector8::Replicate(static_cast<float>(rad.ClearSkyAlbedos.Ocean));
+    const math::FloatVector8 vOceanScale = math::FloatVector8::Replicate(
+        static_cast<float>(rad.ClearSkyAlbedos.Ocean * k_InvShieldsGStarOceanAlbedo));
     const math::FloatVector8 vLandAlb = math::FloatVector8::Replicate(static_cast<float>(rad.ClearSkyAlbedos.Land));
     const math::FloatVector8 vBlueIce = math::FloatVector8::Replicate(static_cast<float>(rad.ClearSkyAlbedos.BlueIce));
     const math::FloatVector8 vSnow = math::FloatVector8::Replicate(static_cast<float>(rad.ClearSkyAlbedos.Snow));
@@ -716,12 +787,25 @@ void UpdateRadiationAlbedoAndClouds(const SphereMeshFV& mesh,
 
     (void)vSlowDeck;
     const bool hasTidalQ = rad.LockedToStar && (tidal_q.size() == n);
+    std::array<float, k_MonthCount> monthSinDecl{};
+    std::array<float, k_MonthCount> monthCosDecl{};
+
+    for (int32_t m = 0; m < k_MonthCount; ++m)
+    {
+        const double lambdaS = (2.0 * std::numbers::pi * static_cast<double>(m) / 12.0) - (0.5 * std::numbers::pi);
+        const double sDecl = std::sin(rad.ObliquityRad) * std::sin(lambdaS);
+        monthSinDecl[static_cast<size_t>(m)] = static_cast<float>(sDecl);
+        monthCosDecl[static_cast<size_t>(m)] = static_cast<float>(std::sqrt(std::max(1.0 - sDecl * sDecl, 0.0)));
+    }
+
     double totalIceMonths = 0.0;
 
     for (size_t i = 0u; i < n; i += static_cast<size_t>(k_FloatLanes))
     {
         const math::VectorMask8 isOcean = math::VectorMask8::LoadBytes(mask.ConnectedOcean.data() + i);
         const math::FloatVector8 freezeC = math::Select(isOcean, vLandFreeze, vSeaFreeze);
+        const math::FloatVector8 sinLat = math::FloatVector8::Load(mesh.SinLat.data() + i);
+        const math::FloatVector8 cosLat = math::FloatVector8::Load(mesh.CosLat.data() + i);
         math::FloatVector8 cellLandAlb = vLandAlb;
 
         if (hasLandOverride)
@@ -738,12 +822,12 @@ void UpdateRadiationAlbedoAndClouds(const SphereMeshFV& mesh,
         const math::FloatVector8 cellCanopyMask = hasCanopyMask
             ? math::FloatVector8::Load(mask.CanopySnowMask.data() + i).Max(vZero).Min(vOne)
             : vZero;
-        const math::FloatVector8 iceFreeAlb = math::Select(isOcean, cellLandAlb, vOceanAlb);
         const math::FloatVector8 convNorm = (math::FloatVector8::Load(wind_conv_s.data() + i) * vConvScale)
             .Max(vNegOne)
             .Min(vOne);
         const math::FloatVector8 oceanBias = math::Select(isOcean, vZero, math::FloatVector8::Replicate(0.10f));
         math::FloatVector8 muPow = vZero;
+        math::FloatVector8 tidalOceanAlb = math::FloatVector8::Replicate(static_cast<float>(rad.ClearSkyAlbedos.Ocean));
 
         if (hasTidalQ)
         {
@@ -752,6 +836,7 @@ void UpdateRadiationAlbedoAndClouds(const SphereMeshFV& mesh,
                 .Min(vOne);
             const math::VectorMask8 posMu = mu.CompareGreater(math::FloatVector8::Replicate(1.0e-6f));
             muPow = math::Select(posMu, vZero, PowVec8(mu.Max(math::FloatVector8::Replicate(1.0e-6f)), vMuExp));
+            tidalOceanAlb = EvaluateZenithOceanAlbedoVec8(vOceanScale, mu);
         }
 
         math::FloatVector8 iceMonths = vZero;
@@ -762,6 +847,16 @@ void UpdateRadiationAlbedoAndClouds(const SphereMeshFV& mesh,
             const size_t idx = m * n + i;
             const math::FloatVector8 tC = math::FloatVector8::Load(temp_monthly_c.data() + idx);
             const math::VectorMask8 frozen = tC.CompareLess(freezeC);
+
+            const math::FloatVector8 oceanAlbM = hasTidalQ
+                ? tidalOceanAlb
+                : EvaluateZenithOceanAlbedoVec8(
+                    vOceanScale,
+                    ComputeDaytimeMeanCosZenithVec8(sinLat,
+                                                    cosLat,
+                                                    math::FloatVector8::Replicate(monthSinDecl[m]),
+                                                    math::FloatVector8::Replicate(monthCosDecl[m])));
+            const math::FloatVector8 iceFreeAlb = math::Select(isOcean, cellLandAlb, oceanAlbM);
 
             // Shields2013 + Bhatnagar2026 Eq. 3 sea ice & canopy/terrain-masked land snowpack albedo.
             const math::FloatVector8 coldDeg = (freezeC - tC).Max(vZero);
@@ -946,6 +1041,67 @@ namespace
         return Exp2Vec8(exponent * base.Log2());
     }
 
+    math::FloatVector8 AcosApproxVec8(math::FloatVector8 x) noexcept
+    {
+        // Abramowitz & Stegun 4.4.45 (< 5e-5 rad error on [-1, 1]), matched bit-for-bit in ClimateRadiation.slang.
+        const math::FloatVector8 vZero = math::FloatVector8::Zero();
+        const math::FloatVector8 vOne = math::FloatVector8::Replicate(1.0f);
+        const math::FloatVector8 vPi = math::FloatVector8::Replicate(static_cast<float>(std::numbers::pi));
+        const math::FloatVector8 xc = x.Max(math::FloatVector8::Replicate(-1.0f)).Min(vOne);
+        const math::VectorMask8 neg = xc.CompareLess(vZero);
+        const math::FloatVector8 a = math::Select(neg, xc, vZero - xc);
+
+        math::FloatVector8 poly = math::FloatVector8::Replicate(-0.0187293f);
+        poly = poly.MultiplyAdd(a, math::FloatVector8::Replicate(0.0742610f));
+        poly = poly.MultiplyAdd(a, math::FloatVector8::Replicate(-0.2121144f));
+        poly = poly.MultiplyAdd(a, math::FloatVector8::Replicate(1.5707288f));
+        const math::FloatVector8 p = (vOne - a).Max(vZero).Sqrt() * poly;
+        return math::Select(neg, p, vPi - p);
+    }
+
+    math::FloatVector8 ComputeDaytimeMeanCosZenithVec8(math::FloatVector8 sin_lat,
+                                                       math::FloatVector8 cos_lat,
+                                                       math::FloatVector8 sin_decl,
+                                                       math::FloatVector8 cos_decl) noexcept
+    {
+        const math::FloatVector8 vZero = math::FloatVector8::Zero();
+        const math::FloatVector8 vOne = math::FloatVector8::Replicate(1.0f);
+        const math::FloatVector8 vHalf = math::FloatVector8::Replicate(0.5f);
+        const math::FloatVector8 vTwo = math::FloatVector8::Replicate(2.0f);
+        const math::FloatVector8 vEps = math::FloatVector8::Replicate(1.0e-6f);
+        const math::FloatVector8 vFloorMu = math::FloatVector8::Replicate(0.08f);
+
+        const math::FloatVector8 a = sin_lat * sin_decl;
+        const math::FloatVector8 b = cos_lat * cos_decl;
+        const math::FloatVector8 cosH0 = ((vZero - a) / b.Max(vEps))
+            .Max(math::FloatVector8::Replicate(-1.0f))
+            .Min(vOne);
+        const math::FloatVector8 h0 = AcosApproxVec8(cosH0);
+        const math::FloatVector8 sinH0 = (vOne - cosH0 * cosH0).Max(vZero).Sqrt();
+        const math::FloatVector8 den = a * h0 + b * sinH0;
+        const math::FloatVector8 b2 = b * b;
+        const math::FloatVector8 num = (a * a + vHalf * b2) * h0
+            + (vTwo * a * b + vHalf * b2 * cosH0) * sinH0;
+        const math::VectorMask8 lit = den.CompareGreater(math::FloatVector8::Replicate(1.0e-5f));
+        const math::FloatVector8 muRaw = num / den.Max(math::FloatVector8::Replicate(1.0e-5f));
+        return math::Select(lit, vFloorMu, muRaw).Max(vFloorMu).Min(vOne);
+    }
+
+    math::FloatVector8 EvaluateZenithOceanAlbedoVec8(math::FloatVector8 shields_ocean_scale,
+                                                     math::FloatVector8 cos_zenith_mu) noexcept
+    {
+        const math::FloatVector8 vOne = math::FloatVector8::Replicate(1.0f);
+        const math::FloatVector8 muF = cos_zenith_mu.Max(math::FloatVector8::Replicate(0.08f)).Min(vOne);
+        const math::FloatVector8 muR = cos_zenith_mu.Max(math::FloatVector8::Replicate(0.15f)).Min(vOne);
+        const math::FloatVector8 fresnel = math::FloatVector8::Replicate(0.026f)
+            / (PowVec8(muF, math::FloatVector8::Replicate(1.7f)) + math::FloatVector8::Replicate(0.065f));
+        const math::FloatVector8 rayleigh = math::FloatVector8::Replicate(static_cast<float>(k_BrieglebRayleighRef))
+            * (math::FloatVector8::Replicate(0.5f) / muR).Sqrt();
+        return (shields_ocean_scale * (fresnel + rayleigh))
+            .Max(math::FloatVector8::Replicate(0.04f))
+            .Min(math::FloatVector8::Replicate(0.60f));
+    }
+
     double ComputeMoistGammaLr(double /*temp_k*/, const RadiationParams& rad) noexcept
     {
         return rad.BulkGammaLr;
@@ -1022,6 +1178,8 @@ namespace
     }
 
     math::FloatVector8 EvaluateClearSkyOlrVec8(math::FloatVector8 temp_k,
+                                               math::FloatVector8 ln_tau_co2_base,
+                                               math::FloatVector8 ln_tau_h2o_rh,
                                                const RadiationParams& rad) noexcept
     {
         const std::array<SpectralBand, k_BandCount>& bands = GetSpectralBands();
@@ -1036,17 +1194,14 @@ namespace
         const math::FloatVector8 vGammaWv = math::FloatVector8::Replicate(static_cast<float>(k_KjlGammaWv));
         const math::FloatVector8 vLn2 = math::FloatVector8::Replicate(0.69314718056f);
 
-        const math::FloatVector8 vLnTauCo2Base = math::FloatVector8::Replicate(
-            static_cast<float>(std::log(std::max(rad.TauCo2Scale * rad.Co2MassMixingRatio, 1.0e-30))));
+        const math::FloatVector8 vLnTauCo2Base = ln_tau_co2_base;
         const math::FloatVector8 denomH2o = vOne + vGammaWv * safeGamma;
         const math::FloatVector8 h2oExp = safeGamma / denomH2o;
-        const float tauH2oRh = static_cast<float>(std::max(rad.TauH2oScale * rad.RelHumidity, 1.0e-30));
-        const math::FloatVector8 lnH2oBase = denomH2o.Log2() * vLn2
-            - math::FloatVector8::Replicate(std::log(tauH2oRh));
+        const math::FloatVector8 tauH2oRh = ExpVec8(ln_tau_h2o_rh);
+        const math::FloatVector8 lnH2oBase = denomH2o.Log2() * vLn2 - ln_tau_h2o_rh;
         const math::FloatVector8 tsRatio = temp_k * vInvT0;
         const math::FloatVector8 tsH2oFactor = vT0 * PowVec8(tsRatio, vOne / denomH2o);
-        const math::FloatVector8 tauH2oTsBase = (math::FloatVector8::Replicate(tauH2oRh) / denomH2o)
-            * PowVec8(tsRatio, vGammaWv);
+        const math::FloatVector8 tauH2oTsBase = (tauH2oRh / denomH2o) * PowVec8(tsRatio, vGammaWv);
 
         const float cntPower = static_cast<float>(2.0 * k_KjlGammaWv - k_KjlContinuumA);
         const float cntDenom = static_cast<float>(

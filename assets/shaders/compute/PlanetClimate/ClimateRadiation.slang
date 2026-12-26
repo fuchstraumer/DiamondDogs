@@ -30,6 +30,8 @@ internal static const float k_RadLandGlacierHiC = 30.0f;
 internal static const float k_RadCloudAlbedoRotating = 0.37f;
 internal static const float k_RadCloudAlbedoLockedFast = 0.34f;
 internal static const float k_RadCloudAlbedoLockedSlowDelta = 0.26f;
+internal static const float k_RadInvShieldsGStarOceanAlb = 1.0f / 0.14155f;
+internal static const float k_RadBrieglebRayleighRef = 0.07180f;
 
 // 24 spectral bands spanning 0..2500 cm^-1 (finer spacing across the 15-um CO2 band 540..795 cm^-1).
 internal static const float k_RadC1Nu3Dnu[24] = {
@@ -70,6 +72,47 @@ internal float RadSmoothStep(float edge0, float edge1, float x)
 {
     const float t = clamp((x - edge0) / max(edge1 - edge0, 1.0e-12f), 0.0f, 1.0f);
     return t * t * (3.0f - 2.0f * t);
+}
+
+internal float RadAcosApprox(float x)
+{
+    const float xc = clamp(x, -1.0f, 1.0f);
+    const float a = abs(xc);
+    float poly = -0.0187293f;
+    poly = poly * a + 0.0742610f;
+    poly = poly * a - 0.2121144f;
+    poly = poly * a + 1.5707288f;
+    const float p = sqrt(max(1.0f - a, 0.0f)) * poly;
+    return (xc < 0.0f) ? (3.14159265358979323846f - p) : p;
+}
+
+internal float RadDaytimeMeanCosZenith(float sin_lat, float cos_lat, float sin_decl, float cos_decl)
+{
+    const float a = sin_lat * sin_decl;
+    const float b = cos_lat * cos_decl;
+    const float cosH0 = clamp(-a / max(b, 1.0e-6f), -1.0f, 1.0f);
+    const float h0 = RadAcosApprox(cosH0);
+    const float sinH0 = sqrt(max(1.0f - cosH0 * cosH0, 0.0f));
+    const float den = a * h0 + b * sinH0;
+
+    if (den <= 1.0e-5f)
+    {
+        return 0.08f;
+    }
+
+    const float b2 = b * b;
+    const float num = (a * a + 0.5f * b2) * h0 + (2.0f * a * b + 0.5f * b2 * cosH0) * sinH0;
+    return clamp(num / den, 0.08f, 1.0f);
+}
+
+internal float RadEvalZenithOceanAlbedo(float shields_ocean_60, float cos_zenith_mu)
+{
+    const float muF = clamp(cos_zenith_mu, 0.08f, 1.0f);
+    const float muR = clamp(cos_zenith_mu, 0.15f, 1.0f);
+    const float fresnel = 0.026f / (pow(muF, 1.7f) + 0.065f);
+    const float rayleigh = k_RadBrieglebRayleighRef * sqrt(0.5f / muR);
+    const float scale = shields_ocean_60 * k_RadInvShieldsGStarOceanAlb;
+    return clamp(scale * (fresnel + rayleigh), 0.04f, 0.60f);
 }
 
 internal float RadEvalClearSkyOlr(float temp_k,

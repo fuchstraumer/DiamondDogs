@@ -1057,11 +1057,14 @@ void EbmDiffHeatCapCS(uint3 tid : SV_DispatchThreadID)
     }
 
     const float t0 = Thermal.T0In[i];
-    const float2 olrBeff = RadEvalNetOlrAndBeff(t0,
+    const float elevPosKm = max(EnergyWinds.CellBasisNorth[i].w, 0.0f);
+    const float tSurfC = t0 - EwUniforms.LapseRateKPerKm * elevPosKm;
+    const float zOverH = clamp((elevPosKm * 1000.0f) / max(EwUniforms.ScaleHeightM, 100.0f), 0.0f, 4.0f);
+    const float2 olrBeff = RadEvalNetOlrAndBeff(tSurfC,
                                                 Thermal.CloudFracMeanIn[i],
                                                 EwUniforms.RadDryGammaLr,
-                                                EwUniforms.RadLnTauCo2Base,
-                                                EwUniforms.RadLnTauH2oRh,
+                                                EwUniforms.RadLnTauCo2Base - 2.0f * zOverH,
+                                                EwUniforms.RadLnTauH2oRh - zOverH,
                                                 EwUniforms.RadInvCntDenom,
                                                 EwUniforms.RadGreyFloorEpsSigma,
                                                 EwUniforms.RadCloudLwMaxWM2,
@@ -1221,11 +1224,14 @@ void EbmStoreT0CS(uint3 tid : SV_DispatchThreadID)
     const float tNew = v.x + v.y;
     Thermal.T0Out[i] = tNew;
 
-    const float2 olrBeff = RadEvalNetOlrAndBeff(tNew,
+    const float elevPosKm = max(EnergyWinds.CellBasisNorth[i].w, 0.0f);
+    const float tSurfC = tNew - EwUniforms.LapseRateKPerKm * elevPosKm;
+    const float zOverH = clamp((elevPosKm * 1000.0f) / max(EwUniforms.ScaleHeightM, 100.0f), 0.0f, 4.0f);
+    const float2 olrBeff = RadEvalNetOlrAndBeff(tSurfC,
                                                 Thermal.CloudFracMeanIn[i],
                                                 EwUniforms.RadDryGammaLr,
-                                                EwUniforms.RadLnTauCo2Base,
-                                                EwUniforms.RadLnTauH2oRh,
+                                                EwUniforms.RadLnTauCo2Base - 2.0f * zOverH,
+                                                EwUniforms.RadLnTauH2oRh - zOverH,
                                                 EwUniforms.RadInvCntDenom,
                                                 EwUniforms.RadGreyFloorEpsSigma,
                                                 EwUniforms.RadCloudLwMaxWM2,
@@ -1397,13 +1403,18 @@ void AlbedoUpdatePartialCS(uint3 tid : SV_DispatchThreadID, uint3 gtid : SV_Grou
         const float oceanBias = isOcean ? 0.10f : 0.0f;
 
         float muPow = 0.0f;
+        float tidalOceanAlb = EwUniforms.ClearSkyOceanAlbedo;
 
         if (lockedToStar)
         {
             const float mu = clamp(Thermal.TidalQ[i] * EwUniforms.RadInvMaxTidalQ, 0.0f, 1.0f);
             muPow = (mu > 1.0e-6f) ? pow(mu, 0.65f) : 0.0f;
+            tidalOceanAlb = RadEvalZenithOceanAlbedo(EwUniforms.ClearSkyOceanAlbedo, mu);
         }
 
+        const float sinLat = EnergyWinds.CellDirSinLat[i].w;
+        const float cosLat = EnergyWinds.CellBasisEast[i].w;
+        const float sinObliq = sin(EwUniforms.ObliquityDeg * k_EwDegToRad);
         const float lockedSubCoeff = 0.12f + 0.72f * EwUniforms.RadSlowDeck;
         const float lockedCldAlb = k_RadCloudAlbedoLockedFast
             + k_RadCloudAlbedoLockedSlowDelta * EwUniforms.RadSlowDeck;
@@ -1420,10 +1431,21 @@ void AlbedoUpdatePartialCS(uint3 tid : SV_DispatchThreadID, uint3 gtid : SV_Grou
             const float tC = Thermal.MonthlyTempCIn[idx];
             const bool frozen = tC < freezeC;
 
+            float oceanAlbM = tidalOceanAlb;
+
+            if (!lockedToStar)
+            {
+                const float lambdaS = (k_EwTwoPi * float(m) / 12.0f) - k_EwHalfPi;
+                const float sinDecl = sinObliq * sin(lambdaS);
+                const float cosDecl = sqrt(max(1.0f - sinDecl * sinDecl, 0.0f));
+                const float muDay = RadDaytimeMeanCosZenith(sinLat, cosLat, sinDecl, cosDecl);
+                oceanAlbM = RadEvalZenithOceanAlbedo(EwUniforms.ClearSkyOceanAlbedo, muDay);
+            }
+
             const float clearAlb = RadEvalClearSkySurfaceAlbedo(isOcean,
                                                                 tC,
                                                                 freezeC,
-                                                                EwUniforms.ClearSkyOceanAlbedo,
+                                                                oceanAlbM,
                                                                 cellLandAlb,
                                                                 cellCanopyMask,
                                                                 EwUniforms.ClearSkyBlueIceAlbedo,

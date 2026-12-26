@@ -447,7 +447,7 @@ ClimateResult<ClimateStateM2> SolveGlobalClimateM2(const SphereMeshFV& mesh,
 
             state.Ocean = std::move(*oceanStep);
         }
-        EvaluateNetOlrAndBeffBatch(state.T0C, state.CloudFracMean, rad, olrNetAtT0, cellBeff);
+        EvaluateNetOlrAndBeffBatchWithElevation(state.T0C, mask.ElevKm, state.CloudFracMean, rad, olrNetAtT0, cellBeff);
         prevT0C = state.T0C;
 
         ScalarLinearSystem sys0{};
@@ -495,7 +495,7 @@ ClimateResult<ClimateStateM2> SolveGlobalClimateM2(const SphereMeshFV& mesh,
 
         NarrowToFloat(x0, state.T0C);
         const double maxDeltaT0 = MaxAbsDiff(state.T0C, prevT0C);
-        EvaluateNetOlrAndBeffBatch(state.T0C, state.CloudFracMean, rad, state.OlrMeanWM2, cellBeff);
+        EvaluateNetOlrAndBeffBatchWithElevation(state.T0C, mask.ElevKm, state.CloudFracMean, rad, state.OlrMeanWM2, cellBeff);
         state.HeatImbalanceWM2 = MeanOf(f0) + MeanOf(state.Ocean.OceanHeatFluxWM2) - MeanOf(state.OlrMeanWM2);
         state.BondAlbedo = std::clamp(1.0 - MeanOf(f0) / std::max(pc.MeanInsolationQ, 1.0), 0.0, 1.0);
 
@@ -663,7 +663,7 @@ ClimateResult<ClimateStateM2> SolveGlobalClimateM2(const SphereMeshFV& mesh,
             // Matsuno-Gill winds and eastward equatorial heat transport (e.g. Hu & Yang 2014 lobster pattern).
             const HeatWind refreshedHeatWind = ComputeHeatWind(mesh, mask.ConnectedOcean, state.Winds, pc);
             UpdateCellDiffusivity(params, pc, state.T0C, cellD, state.EffectiveDiffusivityD);
-            EvaluateNetOlrAndBeffBatch(state.T0C, state.CloudFracMean, rad, olrNetAtT0, cellBeff);
+            EvaluateNetOlrAndBeffBatchWithElevation(state.T0C, mask.ElevKm, state.CloudFracMean, rad, olrNetAtT0, cellBeff);
             ScalarLinearSystem finalSys0{};
             Block2LinearSystem unusedSys1{};
             Block2LinearSystem unusedSys2{};
@@ -689,7 +689,7 @@ ClimateResult<ClimateStateM2> SolveGlobalClimateM2(const SphereMeshFV& mesh,
             if (stFinal.Status == ClimateError::Success)
             {
                 NarrowToFloat(x0, state.T0C);
-                EvaluateNetOlrAndBeffBatch(state.T0C, state.CloudFracMean, rad, state.OlrMeanWM2, cellBeff);
+                EvaluateNetOlrAndBeffBatchWithElevation(state.T0C, mask.ElevKm, state.CloudFracMean, rad, state.OlrMeanWM2, cellBeff);
                 state.HeatImbalanceWM2 = MeanOf(f0) + MeanOf(state.Ocean.OceanHeatFluxWM2) - MeanOf(state.OlrMeanWM2);
                 ReconstructMonthlyTemp(mesh.CellCount,
                                        state.T0C,

@@ -32,6 +32,9 @@ struct RadiationParams
     double LandFreezeC{ 0.0 };
     double StarLandScale{ 1.0 };
     double InvMaxTidalQ{ 1.0 };
+    double ObliquityRad{ 0.40928 };
+    double LapseRateKPerKm{ 6.5 };
+    double ScaleHeightKm{ 8.4 };
     bool LockedToStar{ false };
 };
 
@@ -62,6 +65,9 @@ struct CloudEvaluation
 
 /** Returns star-adapted broadband photosynthetic canopy albedo vs. star temperature (Kiang et al. 2007). */
 [[nodiscard]] double ComputeStarAdaptedPlantAlbedo(double star_temperature_k) noexcept;
+
+/** Evaluates clear-sky ocean TOA albedo at daytime cos(zenith) mu, anchored to Shields (2013) Table 2 at mu = 0.5. */
+[[nodiscard]] double EvaluateZenithOceanAlbedo(double shields_ocean_60, double cos_zenith_mu) noexcept;
 
 /** Evaluates clear-sky surface albedo at one column with explicit land albedo and canopy snow-masking factor. */
 [[nodiscard]] double EvaluateClearSkySurfaceAlbedo(bool is_ocean,
@@ -116,6 +122,14 @@ void EvaluateNetOlrAndBeffBatch(std::span<const float> temp_c,
                                 const RadiationParams& rad,
                                 std::span<float> out_olr_net_w_m2,
                                 std::span<float> out_beff_w_m2_k) noexcept;
+
+/** Evaluates elevation-aware net OLR and B_eff at T_surf = T_sl - Gamma * z_pos and p_s(z) = p_0 * exp(-z_pos / H). */
+void EvaluateNetOlrAndBeffBatchWithElevation(std::span<const float> temp_sl_c,
+                                             std::span<const float> elev_km,
+                                             std::span<const float> cloud_frac_mean,
+                                             const RadiationParams& rad,
+                                             std::span<float> out_olr_net_w_m2,
+                                             std::span<float> out_beff_w_m2_k) noexcept;
 
 /** Computes 4-edge finite-volume horizontal wind convergence (-div u) in s^-1. */
 void ComputeWindConvergence(const SphereMeshFV& mesh,
