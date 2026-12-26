@@ -195,14 +195,9 @@ UniformsHost MakeUniforms(const SphereMeshData& mesh,
 
     u.ArcReturnRatio = static_cast<float>(k_ArcReturnRatio);
 
-    // Freeboard relaxes as exp(-t / tau). Removing dT of crust lowers the surface by dT (rho_m - rho_c) /
-    // rho_m, so one step removes (1 - exp(-dt / tau)) * rho_m / (rho_m - rho_c) km of crust per km of
-    // freeboard.
-    u.DenudeFrac = (options.DenudeTauMy > 0.0)
-        ? static_cast<float>(-std::expm1(-scene.DtMy / options.DenudeTauMy) 
-                             * (world.MantleDensityKgPerM3
-                                / (world.MantleDensityKgPerM3 - world.CrustDensityKgPerM3)))
-        : 0.0f;
+    // Rivers cut in proportion to gravity, as in the erosion program.
+    u.WearFrac = static_cast<float>(options.Wear * k_WearPerMy * std::pow(mesh.DxKm / k_WearCellKm, k_WearCellPower)
+        * planet::GravityInEarths(world) * scene.DtMy);
     u.DenudeMarginShare = static_cast<float>(k_DenudeMarginShare);
     u.DenudeShelfKm = static_cast<float>(k_DenudeShelfKm);
     u.DenudeFloorKm = static_cast<float>(k_DenudeFloorKm);

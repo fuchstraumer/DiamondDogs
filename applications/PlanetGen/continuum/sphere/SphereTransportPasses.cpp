@@ -289,7 +289,16 @@ namespace continuum::sphere::detail
             pass.DispatchThreads(k_ReduceThreads, 1, 1);
         });
 
-        // Land denudation sink (--denude-tau-my): freeboard relaxes toward the reference sea level
+        // The markers read this too, so it runs even without wear.
+        seq.AddDispatch(WearStepPassKey, k_Trigger, k_Queue, [&](loom::DispatchBuilder& pass)
+        {
+            pass.Shader("ContinuumSphere", "WearStepCS");
+            pass.BindByName(sc::WearStepCS::Bindings);
+            pass.Bind("OceanStateIn", OceanStateScratchKey);
+            pass.BindFrameStart("FlexureOffsetIn", FlexureOffsetKey);
+            pass.DispatchThreads(cfg.CellCount, 1, 1);
+        });
+
         if (cfg.Denude)
         {
             seq.AddDispatch(DenudeSinkPassKey, k_Trigger, k_Queue, [&](loom::DispatchBuilder& pass)

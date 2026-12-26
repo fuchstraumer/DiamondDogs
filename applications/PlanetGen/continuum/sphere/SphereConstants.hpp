@@ -94,6 +94,11 @@ namespace continuum::sphere
     constexpr double k_ChannelOnsetKm = 35.0;
     constexpr double k_ChannelRecvLoKm = 28.0;
     constexpr double k_ChannelRecvHiKm = 30.0;
+    // How fast land wears (continuum README, "How fast land wears"), read from our own erosion with its default K, on land worn for 14 to 22 My: rock per My for
+    // each unit of height step to the neighbours, on cells of k_WearCellKm. Larger cells hide more of the relief.
+    constexpr double k_WearPerMy = 0.85;
+    constexpr double k_WearCellKm = 25.0;
+    constexpr double k_WearCellPower = -0.5;
     // Wear of the land (continuum README, "Denudation sink"): where the worn rock goes. The parts must make 1, or worn
     // rock leaves the crust without a place to go.
     constexpr double k_DenudeMarginShare = 0.5;
@@ -209,6 +214,7 @@ namespace continuum::sphere
     constexpr loom::ResourceKey<loom::Buffer> FlexureOffsetKey{ "Sphere.FlexureOffset" };
     constexpr loom::ResourceKey<loom::Buffer> DynamicTopoKey{ "Sphere.DynamicTopo" };
     constexpr loom::ResourceKey<loom::Buffer> HotspotDepositKey{ "Sphere.HotspotDeposit" };
+    constexpr loom::ResourceKey<loom::Buffer> WearStepKey{ "Sphere.WearStep" };
     constexpr loom::ResourceKey<loom::Buffer> DriveAKey{ "Sphere.DriveA" };
     constexpr loom::ResourceKey<loom::Buffer> DriveBKey{ "Sphere.DriveB" };
     constexpr loom::ResourceKey<loom::Buffer> DriveKey{ "Sphere.Drive" };
@@ -365,6 +371,7 @@ namespace continuum::sphere
     constexpr loom::PassKey ArcBudgetFinishPassKey{ "Sphere.ArcBudgetFinish" };
     constexpr loom::PassKey ForearcSinkPassKey{ "Sphere.ForearcSink" };
     constexpr loom::PassKey ForearcSinkFinishPassKey{ "Sphere.ForearcSinkFinish" };
+    constexpr loom::PassKey WearStepPassKey{ "Sphere.FindWear" };
     constexpr loom::PassKey DenudeSinkPassKey{ "Sphere.DenudeSink" };
     constexpr loom::PassKey DenudeSinkFinishPassKey{ "Sphere.DenudeSinkFinish" };
     constexpr loom::PassKey DenudeDepositPassKey{ "Sphere.DenudeDeposit" };

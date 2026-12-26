@@ -11,14 +11,14 @@ PlanetContinuumSphere.exe --planet=<file> --out-dir=<folder>
 ```
 
 No other flag is needed (2026-12-25): the defaults are the values of our planet at order 8 for 600 My, with a frame each 5 My and the raw frames that the patch tool and the climate read (14 GB; `--no-dump-raw` leaves them out).
-`--help` shows the dials in groups: the planet file, rock and mountains, volcanic arcs, mantle drive and rifts. The group "For tests" turns the wear off (`--denude-tau-my=0`) or asks for a slow check. All other numbers are in `SphereConstants.hpp`.
+`--help` shows the dials in groups: the planet file, rock and mountains, volcanic arcs, mantle drive and rifts. The group "For tests" asks for a slow check. All other numbers are in `SphereConstants.hpp`.
 Older parts of this file name flags of the time when they were written (`--ex-w`, `--rheology-n`, `--basal-drag`, `--flexure-te`, `--denude-margin` and others). They are gone.
 
 `--arc-rate`, `--slab-depth-km`, `--slab-dip-deg` and `--arc-band-width-km` shape the volcanic arcs: the arc stands at depth / tan(dip) from the coast, and a flat dip puts it far inland.
 
 Tests (Release, about 10 s): `py -3.13 applications/PlanetGen/scripts/continuum/test_tectonics.py`, or with names, `c1 c3`. They check the
 ledger of the crust, the constant amount of water, a continent that turns by 90 degrees over the pole, and the direct assembly of the
-solver's matrix against the probes. The last one compares one solve: over many steps the two runs drift apart, because each solve stops
+solver's matrix against the probes, and that steep land wears faster than flat high land. The fourth one compares one solve: over many steps the two runs drift apart, because each solve stops
 at a tolerance.
 
 ## The planet (sphere, 2026-12-24)
@@ -245,10 +245,31 @@ plots the entries over time.
 
 ## Denudation sink (sphere)
 
-`--denude-tau-my=tau` (420; 0 = no wear, for tests) removes crust from every land cell in proportion to its Airy freeboard above the reference sea
-level (`DenudeSinkCS`, after the forearc sink), so freeboard relaxes as exp(-t / tau). One km of freeboard needs
-3300 / 500 = 6.6 km of crust removed, because the column rises back as it thins. Transport along
-slopes (tried 2026-12-16, removed) could not lower flat high ground; this can.
+### How fast land wears (2026-12-25)
+
+Steep land wears, a flat plateau does not. `WearStepCS` finds the crust that each cell loses in a step, `DenudeSinkCS` removes it, and the markers add the same number to `worn_km`.
+
+`wear = 0.85 per My x h x (cell / 25 km)^-0.5`, with `h` the rms height step to the four neighbours (the sea counts as 0). Gravity scales it, as it scales the rivers. Nothing wears below 0.2 km above the sea.
+
+- **Where the numbers come from:** our own erosion program with its default K (`PlanetErosionPatch`, 1.25 km cells, no ice, three places of our planet, up to 22 My). The rock that left each block of 25 km was compared with what a planet
+  cell can see. Relief explains the wear (power 0.98, rank correlation 0.81), height almost not (power 0.13). Young, rough land wears up to four times faster for the same step; the factor settles after about 14 My, and that value is used.
+  At 12 to 100 km cells the same place needs a smaller factor on larger cells, hence the power. Orders 6 and 7 then give the same planet (mean land 1.13 and 1.19 km).
+- **A new K in the erosion needs a new factor here.**
+- **`--wear=S`** scales it: 0.5 = default (the author's choice, 2026-12-25), 1 = as in our erosion, 0 = none. Tune it together with `--argand`.
+- **Before:** every km above the plains wore 0.016 mm per year, steep or flat (`--denude-tau-my=420`). High ranges lost 0.09 mm per year (99th percentile), real ones lose 0.2 to several. With `--wear=1` and Argand 0.6 it is 0.65.
+- **More wear needs more mountain building**, and a higher `--argand` gives it. Order 6, our planet at 425 My (old wear, Argand 0.32: mean land 1.86 km, 30 % land):
+
+  | `--wear` | `--argand` | Mean land | Land | Land that lost over 40 km of rock |
+  |---|---|---|---|---|
+  | 0.5 | 0.45 (default) | 1.56 km | 29 % | 1.9 % |
+  | 0.5 | 0.6 | 1.84 km | 28 % | - |
+  | 1 | 0.32 | 0.77 km | 27 % | - |
+  | 1 | 0.6 | 1.21 km | 27.5 % | 7.4 % |
+  | 1 | 1.2 | 1.72 km | 24 % | 7.4 % |
+
+- **Worn rock feeds the arcs.** What sinks at the trenches pays for the new crust of the arcs first, and the forearcs give only the rest (`ForearcSinkCS`). Before, the continents paid twice.
+
+Removing 1 km of crust lowers the ground by 0.15 km, because the column rises back as it thins. Transport along slopes (tried 2026-12-16, removed) could not lower flat high ground.
 
 **Where the worn rock goes** (`k_Denude*Share`): half goes back as crust on submerged margin crust (T > 20 km, freeboard <= 0,
 weighted toward the shallowest cells; `DenudeDepositCS`), a fifth fills closed basins, and 30 % leaves the model at the
@@ -256,7 +277,7 @@ trenches. The parts must make 1. A step with no margin cell sends all its volume
 that left; `summary.json` has `denuded_lost_vol_km3`. The "deep fill" in the results below went into the sea floor and raised
 the sea too far; it is gone.
 
-Results: o8 `s41` 400 My with the standard flags (`--land-fraction=0.65 --cycle-style=dispersed --argand=1.2 --ex-w=0
+Results of the old law: o8 `s41` 400 My with the standard flags (`--land-fraction=0.65 --cycle-style=dispersed --argand=1.2 --ex-w=0
 --channel-scale=0 --trait-span=2.5 --rheology-n=3.0 --arc-rate=0.6 --flexure-te=40 --flexure-gain=1.25`, as Neon's
 `u54_o8_s41_400my`), land at the last raw frame (390 My, `--dump-raw-window=380,400`), BARKBOX:
 
@@ -305,8 +326,8 @@ median 1.23 km (was 0.99), > 3 km 16.0 % (was 12.4 %). Run `floor_o8_swiss_f4_t3
 ## What a marker remembers of wear and damage (2026-12-24)
 
 - **`worn_km`:** the rock that the denudation sink took off the top of the crust, by the same law as `DenudeSinkCS`. Basin fill lies on top and goes first, so it does not count.
-  New crust (an arc, a hot spot, a flood basalt plateau) starts at 0. It has 11 bits in steps of 0.02 km, rounded by chance, because one step of time wears about 0.005 km.
-  Against the wear rebuilt from the frames: mean 2.0 and 2.0 km, correlation 0.94 where the crust moved least. `--erosion-d` is not in it.
+  New crust (an arc, a hot spot, a flood basalt plateau) starts at 0. It has 11 bits in steps of 0.05 km up to 102 km, rounded by chance, because one step of time wears less than that.
+  Against the wear rebuilt from the frames, with the old law: mean 2.0 and 2.0 km, correlation 0.94 where the crust moved least. `--erosion-d` is not in it.
 - **`peak_damage`:** the greatest damage, 8 bits from 0 to 1.5. `Sphere.Damage` is thickness x damage. Until 2026-12-24 the markers read it as damage, so they saw about 35 times
   too much: half of the land was at the limit, and rift eruptions, the lowest metamorphic grade and the kind of shelf sediment came from that.
 - **`meta_grade`** comes from the greatest thickness, so it is the grade at the bottom of the crust.
@@ -375,7 +396,7 @@ was stiffer than its surroundings (trait +0.40 against +0.14).
 
 Lower drag is the same as a lower Argand number: dividing the balance by `f` turns drag x 1/f into `C` x f and GPE x f,
 and `--argand` scales only `C`, so it lowers drag without faster orogen collapse. At 0.2 (the lowest
-the parser and the `LC` formula allow; the default is 0.32): `L` about 2.4 times longer, opened crust weak (trait -0.27 against +0.35), and
+the parser and the `LC` formula allow; the default is 0.45): `L` about 2.4 times longer, opened crust weak (trait -0.27 against +0.35), and
 stiff crust 500 to 1000 km from the rift stays closed. Cost: about 2x solver iterations. The 500 km core of a rift
 still opens whatever the crust.
 

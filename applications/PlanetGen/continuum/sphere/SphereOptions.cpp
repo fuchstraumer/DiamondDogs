@@ -37,7 +37,7 @@ namespace continuum::sphere
             .DumpSolveStep = -1,
             .SpanMy = 600.0,
             .CaptureEveryMy = 5.0,
-            .Argand = 0.32,
+            .Argand = 0.45,
             .ChannelScale = 1.0,
             .TraitLog2Span = 2.5,
             .ArcDepositRate = 0.85,
@@ -51,7 +51,7 @@ namespace continuum::sphere
             .HotspotScale = 1.0,
             .EruptionOceanShare = 0.6,
             .EruptionLandScale = 1.0,
-            .DenudeTauMy = 420.0,
+            .Wear = 0.5,
             .TraitField = TraitFieldSpec{ .VoronoiCount = 28, .VoronoiBeltKm = 700.0, .VoronoiBeltShare = 0.7, .VoronoiBeltSpread = 1.0 },
             .DriveShape = DriveShapeSpec{ .SegmentDeg = 15.0, .Bend = 0.15, .StrengthJitter = 0.45, .TimeJitter = 0.35 },
             .HeatRift = HeatRiftSpec{ .Threshold = 0.62, .SpeedKmPerMy = 35.0, .RadiusKm = 260.0, .RampMy = 40.0, .CooldownMy = 55.0 },
@@ -138,6 +138,7 @@ namespace continuum::sphere
         rockFlags
             .Value("argand", out_options.Argand, ValueRange<double>{ k_MinArgand, 20.0 }, "Ar",
                    "Sheet Argand number at Earth's gravity. The planet scales it, so the rock stays the same.")
+            .Value("wear", out_options.Wear, ValueRange<double>{ 0.0, 10.0 }, "S", "How fast steep land wears; 0.5 = default, 1 = as in our erosion, 0 = none.")
             .Value("trait-span", out_options.TraitLog2Span, ValueRange<double>{ 0.0, 4.0 }, "log2", "How much stiffer cratons are than belts.")
             .Value("flexure-gain", out_options.FlexureGain, ValueRange<double>{ 0.0, 5.0 }, "G", "How far the plate bends under mountains.")
             .Value("dynamic-topo-scale", out_options.DynamicTopoScale, ValueRange<double>{ 0.0, 5.0 }, "S", "Swells and troughs of the mantle.")
@@ -172,7 +173,6 @@ namespace continuum::sphere
         FlagSet testFlags("For tests");
         testFlags
             .Choice("scene", out_options.Scene, std::span<const NamedValue<SphereSceneKind>>{ k_SceneChoices }, "spin_pole: a stiff continent that turns over the pole.")
-            .Value("denude-tau-my", out_options.DenudeTauMy, ValueRange<double>{ 0.0, 100000.0 }, "My", "Time constant of the wear of land (0 = no wear).")
             .Choice("gal-assemble", out_options.GalAssemble, std::span<const NamedValue<GalAssembleKind>>{ k_GalAssembleChoices }, "probe: the slow assembly that checks the direct one.")
             .Value("dump-solve-step", out_options.DumpSolveStep, "N", "Write the inputs and the result of the velocity solve at step N.")
             .Value("dump-groups", out_options.DumpGroupsDir, "dir", "Write the buffers after each group of passes.")

@@ -132,7 +132,7 @@ namespace continuum::sphere
         double HotspotScale;
         double EruptionOceanShare;              // share of large hotspot pulses on crust <= 34 km
         double EruptionLandScale;               // size of large pulses on continent, relative to ocean ones
-        double DenudeTauMy;
+        double Wear;                            // strength of the wear of land, 1 = our erosion program
         TraitFieldSpec TraitField;
         DriveShapeSpec DriveShape;
         HeatRiftSpec HeatRift;

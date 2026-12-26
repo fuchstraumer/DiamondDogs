@@ -1,4 +1,4 @@
-"""Physics tests (C1 to C4) for PlanetContinuumSphere: mass, water, a rigid turn, and the assembly of the solver's matrix.
+"""Physics tests (C1 to C5) for PlanetContinuumSphere: mass, water, a rigid turn, the assembly of the solver's matrix, and wear.
 
 Each test makes its own small runs and compares them with an exact answer or a second derivation. Prints a table, and exits 0 if every
 test passes or 1 otherwise. Names on the command line select tests: test_tectonics.py c1 c3
@@ -142,7 +142,7 @@ def test_c3_a_continent_turns_as_one() -> TestResult:
     # A stiff continent turns about an axis in the equator plane and covers the pole on its way. Its centre must be where the turn puts it,
     # and its volume must stay. The coast smears over some cells, so the shape is not compared.
     t0 = time.perf_counter()
-    out_dir = run_planet("c3_turn", ["--scene=spin_pole", "--order=5", "--span-my=200", "--capture-every-my=20", "--denude-tau-my=0", "--dump-solve-step=0"])
+    out_dir = run_planet("c3_turn", ["--scene=spin_pole", "--order=5", "--span-my=200", "--capture-every-my=20", "--wear=0", "--dump-solve-step=0"])
     thickness = load_channels(out_dir)["T"]
     times = np.array([frame["t_my"] for frame in load_frames(out_dir)["frames"]])
     place = load_solve(out_dir, "cell_pos")
@@ -199,12 +199,43 @@ def run_guarded(test) -> TestResult:
         return TestResult(name=test.__name__, passed=False, measured=str(error)[:600], target="no crash", elapsed_s=0.0)
 
 
+def test_c5_steep_land_wears() -> TestResult:
+    # Flat high land must keep its rock, and steep land must lose it, whatever its height. A wear that follows the height fails here.
+    t0 = time.perf_counter()
+    out_dir = run_planet("c5_wear", [f"--planet={OUR_PLANET.as_posix()}", "--order=6", "--span-my=60", "--capture-every-my=5", "--dump-solve-step=0"])
+    channels = load_channels(out_dir)
+    levels = np.array([frame["sea_level_km"] for frame in load_frames(out_dir)["frames"]])[:, None]
+    height = np.maximum(channels["elevation"] - levels, 0.0)
+    place = load_solve(out_dir, "cell_pos")
+    place /= np.linalg.norm(place, axis=1, keepdims=True)
+    # the four nearest cells stand for the four neighbours
+    near = nearest_four(place)
+    step = np.sqrt(((height[:, near] - height[:, :, None]) ** 2).mean(axis=2)).max(axis=0)
+    worn = channels["worn_km"][-1]
+    high = (height.min(axis=0) > 0.8) & (channels["basin_fill"].max(axis=0) < 0.01)
+    flat = high & (step < 0.1)
+    steep = high & (step > 0.6)
+    ratio = float(np.median(worn[steep]) / max(np.median(worn[flat]), 1.0e-3))
+    return TestResult(
+        name="C5 Steep land wears",
+        passed=flat.sum() >= 50 and steep.sum() >= 50 and ratio >= 5.0,
+        measured=f"land that stays over 0.8 km: {int(flat.sum())} flat cells lost {np.median(worn[flat]):.2f} km, {int(steep.sum())} steep cells {np.median(worn[steep]):.2f} km, {ratio:.1f} times as much",
+        target=">= 50 cells each, >= 5 times",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
+def nearest_four(place: np.ndarray) -> np.ndarray:
+    from scipy.spatial import cKDTree
+
+    return cKDTree(place).query(place, k=5)[1][:, 1:]
+
 def main() -> int:
     if not EXE_PATH.exists():
         print(f"ERROR: PlanetContinuumSphere.exe not found at {EXE_PATH}", file=sys.stderr)
         return 1
 
-    tests = [test_c1_crust_is_booked, test_c2_water_is_constant, test_c3_a_continent_turns_as_one, test_c4_direct_assembly_matches_probes]
+    tests = [test_c1_crust_is_booked, test_c2_water_is_constant, test_c3_a_continent_turns_as_one, test_c4_direct_assembly_matches_probes, test_c5_steep_land_wears]
     wanted = sys.argv[1:]
 
     if wanted:

@@ -87,6 +87,7 @@ namespace continuum::sphere
             // Arc and hotspot keys
             DeclarePersistentBuffer(graph, ArcBKey, sizes.CellF4, cfg);
             DeclarePersistentBuffer(graph, HotspotDepositKey, sizes.CellF2, cfg);
+            DeclarePersistentBuffer(graph, WearStepKey, sizes.CellF1, cfg);
         }
 
         loom::PingPong<loom::Buffer> DeclarePerFrameBuffers(loom::GraphBuilder& graph,
@@ -328,7 +329,7 @@ namespace continuum::sphere
             .ChannelSubsteps = channelSubsteps,
             .ForearcDilatePasses = forearcDilatePasses,
             .ArcPropPasses = arcPropPasses,
-            .Denude = options.DenudeTauMy > 0.0,
+            .Denude = options.Wear > 0.0,
             .FlexureSweeps = flexureSweeps,
             .PartialCount = partialCount,
             .MarkerTileCount = markerTileCount,

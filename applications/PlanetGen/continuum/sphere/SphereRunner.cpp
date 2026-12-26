@@ -667,7 +667,8 @@ namespace
             .UserData = &runCtx,
             .TickGroup = &TickContinuumBicgGroup,
             .ReadBicgScalars = &ReadContinuumBicgScalars,
-            .OnIterationComplete = &OnContinuumBicgIteration,
+            // any callback makes the solver wait for each iteration, so only the dump has one
+            .OnIterationComplete = runCtx.DumpGroups ? &OnContinuumBicgIteration : nullptr,
         };
 
         // every step: a preconditioner that is one step old diverges at once (README, "Velocity solve")
@@ -1617,7 +1618,7 @@ namespace
             json += std::format("  \"arc_band_width_km\": {:.1f},\n", options.ArcBandWidthKm);
             json += std::format("  \"terrane_count\": {},\n", options.TerraneCount);
             json += std::format("  \"subducted_vol_km3\": {:.3e},\n", result.FinalSubductedVolKm3);
-            json += std::format("  \"denude_tau_my\": {:.1f},\n", options.DenudeTauMy);
+            json += std::format("  \"wear\": {:.3f},\n", options.Wear);
             json += "  \"heat_rifts\": [";
 
             for (size_t e = 0u; e < result.HeatRiftEvents.size(); ++e)
@@ -1980,11 +1981,6 @@ namespace
     {
         ContinuumBicgRunContext* ctx = static_cast<ContinuumBicgRunContext*>(user_data);
         (void)rel_residual;
-
-        if (!ctx->DumpGroups)
-        {
-            return true;
-        }
 
         if (iteration == 0)
         {

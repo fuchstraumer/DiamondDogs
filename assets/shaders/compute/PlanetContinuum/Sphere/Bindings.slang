@@ -57,8 +57,8 @@ struct SphereUniforms
     float DynamicTopoScale;
     float HotspotScale;
     float ArcReturnRatio;
-    // Land denudation sink (Ocean.slang, DenudeSinkCS): crust removed per step per km of freeboard (km/km).
-    float DenudeFrac;
+    // Wear of the land (Ocean.slang, WearStepCS): crust removed per step per km of height step to the neighbours (km/km).
+    float WearFrac;
     // Share of the removed volume put back on submerged margin crust (DenudeDepositCS); the rest leaves the crust.
     float DenudeMarginShare;
     // Depth below the sea that margin deposits fill up to (km).
@@ -94,7 +94,7 @@ struct MarkerRecord
     float2 OctPos;
     uint PackedHalfs;  // lo f16 = resurfaceTimeMy, hi f16 = lipKm
     uint Meta;         // bits 0..3 rockFamily, bit 4 alive, bits 5..8 orogenyCount, bit 9 inOrogeny, bits 10..14 peakDamage (low bits), bit 15 exhumedMeta, bits 16..22 peakThickKm, bits 23..28 paleoSinLat, bits 29..31 peakDamage (high bits)
-    uint TerraneVolc;  // bits 0..15 terraneId (0..65535), bits 16..18 volcSource (0..4), bits 19..20 metaGrade (0..3 at the bottom of the crust), bits 21..31 wornKm (0..40.94 km, 0.02 km steps)
+    uint TerraneVolc;  // bits 0..15 terraneId (0..65535), bits 16..18 volcSource (0..4), bits 19..20 metaGrade (0..3 at the bottom of the crust), bits 21..31 wornKm (0..102.35 km, 0.05 km steps)
     uint VolcHalfs;    // lo f16 = lastEruptionTimeMy (-9999.0f when never erupted), hi f16 = volcIntensity in [0, 1]
     uint CoverHalfs;   // lo u16 = warmCarbonateMy (1/64 My fixed-point, 0..1023.98 My), hi u16 = coolClasticMy (1/64 My fixed-point)
     uint TectHalfs;    // lo f16 = lastOrogenyTimeMy (-9999.0f when never), hi u16 = peakExtension (1/8192 fixed-point, 0..8.0 ln(beta))
@@ -232,6 +232,12 @@ StructuredBuffer<float> BasinTargetIn;
 StructuredBuffer<float> ConnectedOceanIn;
 
 // Per-step non-LIP hotspot deposit (x = addedKm, y = source/pulse tag) for marker stamping
+// The crust that wears off each cell in this step (km). The sink removes it, and the markers remember it.
+[ls_resource_tags("Access:WriteOnly SameAs:WearStep")]
+RWStructuredBuffer<float> WearStepOut;
+[ls_resource_tags("SameAs:WearStep")]
+StructuredBuffer<float> WearStepIn;
+
 [ls_resource_tags("Access:WriteOnly SameAs:HotspotDeposit")]
 RWStructuredBuffer<float2> HotspotDepositOut;
 [ls_resource_tags("SameAs:HotspotDeposit")]

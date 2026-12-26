@@ -29,7 +29,7 @@ She read the order below and wants to "get right into that with a clean context 
 5. **Design of the shared history** (section below), BEFORE the large tidy, so that we do not polish code that it deletes. A design step with her, not a build.
 6. **Tidy:** parameters into binding groups (Lodestone, Loom), the BDA shims (both deferred; BDA and Loom design are hers or their agents': ask what is ready), `tools/` down to what we use, the largest files (`ErosionLevel.cpp`, `ErosionCascadeGpu.cpp`), READMEs that tell the present and not the history.
 7. **Build the shared history.** Goal beside the seams: time and memory. Today each level plays millions of years again, and the lakes take over half of a step on the CPU.
-8. Then the list for the new planet, and her new world.
+8. Then the list for the new planet, and her new world. **MOVED FORWARD on 2026-12-25 (her yes): new planets come before steps 6 and 7.** Step 5 is done. Wear of high ground is built (continuum README, "How fast land wears"). Next: markers, a scatter of seeds at order 6 on her word, she picks, order 8.
 
 **How we work from now on:** a new process may start behind a switch. Once she has seen it, it becomes the model, a dial, or it goes, in the same week, and the old path goes with it. No flag that only a script knows.
 
@@ -308,6 +308,11 @@ next planet run. That run makes a new planet, so both test places may go. Volcan
 The climate model writes monthly rain, but winds only for January, July and the year: ask Neon for all months first. It belongs with connecting the climate.
 
 Rest of the SIMD round (`planetgen-simd-audit.md`; each under 1 % of a run). Branches in the lake flood (bound 1.45 times faster). Threads: ask the author first. Relief depends on the time step.
+
+**Backlog, a viewer and editor for planet formation (her idea, 2026-12-25):** "I eventually want us to have a viewer/editor that lets us play with sliders for planet formation, and then we move to the erosion and climate step by "committing" the sim. We also can allow users to edit things widely, but raise warning flags or messages that say "hey, this planet may not be what you intended!""
+- What fits already: one planet file for all stages, order 6 as a preview (about 20 s for 425 My), dials that keep their meaning. "Commit" = freeze the run and its planet file, then patches, erosion and climate read it.
+- Warn, never refuse: the program can measure land share, mean height, crust lost, land that wore over 40 km deep, solver steps at the limit, and say which dials belong together (wear and Argand).
+- Not designed. The engine viewer stays shelved until she opens it.
 
 ## Parked on purpose
 

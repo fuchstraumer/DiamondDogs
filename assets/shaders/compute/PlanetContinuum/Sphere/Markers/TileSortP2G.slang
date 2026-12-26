@@ -398,10 +398,8 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
         const float coverStrip = (elevKm > 0.5f)
             ? (Uniforms.DtMy * 0.25f * saturate((elevKm - 0.5f) / 2.0f))
             : 0.0f;
-        // The same law as DenudeSinkCS. Basin fill lies on top, so it goes first and is not wear of the crust.
-        const bool inBasin = Uniforms.DenudeBasinShare > 0.0f && BasinTargetIn[cell] > k_NoBasinTarget;
-        const float removedKm = min(Uniforms.DenudeFrac * max(elevKm - Uniforms.DenudeFloorKm, 0.0f), 0.5f * tSelf);
-        const float wornStepKm = inBasin ? 0.0f : max(removedKm - BasinFillIn[cell], 0.0f);
+        // Basin fill lies on top, so it goes first and is not wear of the crust.
+        const float wornStepKm = max(WearStepIn[cell] - BasinFillIn[cell], 0.0f);
         const bool enterOrogeny = (divV < -0.008f && tSelf > 42.0f);
         const bool exitOrogeny = (divV > -0.002f || tSelf < 38.0f);
         const float extInc = (tSelf > 6.0f && tSelf < 44.0f && divV > 0.015f)
