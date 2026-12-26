@@ -274,16 +274,6 @@ const ClimateMoistureGpuBuffers& ClimateGpuContext::MoistureBuffers() const noex
     return moistureBuffers;
 }
 
-loom::Graph& ClimateGpuContext::Graph() noexcept
-{
-    return *graph;
-}
-
-ResourceContext& ClimateGpuContext::Resources() noexcept
-{
-    return boot->Gpu.Resources();
-}
-
 bool ClimateGpuContext::UploadBytes(GraphicsResource dst, std::span<const std::byte> src)
 {
     ResourceContext& resources = boot->Gpu.Resources();
@@ -306,11 +296,6 @@ bool ClimateGpuContext::UploadFloats(GraphicsResource dst, std::span<const float
 }
 
 bool ClimateGpuContext::UploadUints(GraphicsResource dst, std::span<const uint32_t> src)
-{
-    return UploadBytes(dst, std::as_bytes(src));
-}
-
-bool ClimateGpuContext::UploadInts(GraphicsResource dst, std::span<const int32_t> src)
 {
     return UploadBytes(dst, std::as_bytes(src));
 }

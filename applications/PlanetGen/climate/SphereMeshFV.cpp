@@ -334,35 +334,6 @@ ClimateResult<SphereMeshFV> BuildSphereMeshFV(uint32_t order, double radius_km)
     return mesh;
 }
 
-ClimateResult<std::vector<SphereMeshFV>> BuildSphereMeshHierarchy(uint32_t fine_order,
-                                                                  uint32_t coarsest_order,
-                                                                  double radius_km)
-{
-    if (coarsest_order > fine_order || fine_order > 10u)
-    {
-        return std::unexpected(ClimateError::InvalidArguments);
-    }
-
-    const uint32_t levelCount = fine_order - coarsest_order + 1u;
-    std::vector<SphereMeshFV> levels;
-    levels.reserve(static_cast<size_t>(levelCount));
-
-    for (uint32_t offset = 0u; offset < levelCount; ++offset)
-    {
-        const uint32_t order = fine_order - offset;
-        ClimateResult<SphereMeshFV> mesh = BuildSphereMeshFV(order, radius_km);
-
-        if (!mesh.has_value())
-        {
-            return std::unexpected(mesh.error());
-        }
-
-        levels.push_back(std::move(*mesh));
-    }
-
-    return levels;
-}
-
 namespace
 {
     double GeodesicM(const math::Double3& a, const math::Double3& b, double radius_m) noexcept

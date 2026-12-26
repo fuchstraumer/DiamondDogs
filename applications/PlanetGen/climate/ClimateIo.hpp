@@ -26,14 +26,7 @@ namespace planet::climate
 /** Builds a synthetic ocean mask with two small continents separated by a channel. */
 [[nodiscard]] ClimateMask BuildTwoIslandMask(const SphereMeshFV& mesh);
 
-/** Writes all M2 binary .f32 fields and climate_meta.json to out_dir. */
-[[nodiscard]] ClimateError WriteClimateStateM2(const std::filesystem::path& out_dir,
-                                               const SphereMeshFV& mesh,
-                                               const ClimateMask& mask,
-                                               const GenotypeParams& params,
-                                               const ClimateStateM2& state);
-
-/** Writes all M2 + M3 binary .f32 fields (physical units, no clipping) and climate_meta.json to out_dir. */
+/** Writes all M2 + M3 fields to climate.pclm and climate_meta.json in out_dir. */
 [[nodiscard]] ClimateError WriteClimateStateM3(const std::filesystem::path& out_dir,
                                                const SphereMeshFV& mesh,
                                                const ClimateMask& mask,

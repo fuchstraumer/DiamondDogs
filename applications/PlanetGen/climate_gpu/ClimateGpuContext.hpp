@@ -13,7 +13,6 @@
 #include <vector>
 
 struct HeadlessBoot;
-class ResourceContext;
 
 namespace loom
 {
@@ -191,13 +190,10 @@ public:
     [[nodiscard]] const ClimateBlock2GpuBuffers& Block2Buffers() const noexcept;
     [[nodiscard]] const ClimateEnergyWindsGpuBuffers& EnergyWindsBuffers() const noexcept;
     [[nodiscard]] const ClimateMoistureGpuBuffers& MoistureBuffers() const noexcept;
-    [[nodiscard]] loom::Graph& Graph() noexcept;
-    [[nodiscard]] ResourceContext& Resources() noexcept;
 
     [[nodiscard]] bool UploadBytes(GraphicsResource dst, std::span<const std::byte> src);
     [[nodiscard]] bool UploadFloats(GraphicsResource dst, std::span<const float> src);
     [[nodiscard]] bool UploadUints(GraphicsResource dst, std::span<const uint32_t> src);
-    [[nodiscard]] bool UploadInts(GraphicsResource dst, std::span<const int32_t> src);
     [[nodiscard]] bool UploadUniform(GraphicsResource dst, const ClimateGpuUniforms& uniform);
     [[nodiscard]] bool ReadbackFloats(GraphicsResource src,
                                       GraphicsResource staging,
