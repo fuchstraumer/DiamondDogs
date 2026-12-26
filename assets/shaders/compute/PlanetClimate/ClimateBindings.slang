@@ -438,6 +438,8 @@ struct ScalarBicgBuffers
     ReadBuffer<float> BiRIn;
     [ls_resource_tags("Access:WriteOnly SameAs:BiR")]
     ReadWriteBuffer<float> BiROut;
+    [ls_resource_tags("SameAs:BiR0")]
+    ReadBuffer<float> BiR0In;
     [ls_resource_tags("SameAs:BiV")]
     ReadBuffer<float> BiVIn;
     [ls_resource_tags("SameAs:BiP")]
@@ -450,8 +452,12 @@ struct ScalarBicgBuffers
     ReadBuffer<float> BiTIn;
     [ls_resource_tags("SameAs:BiPh")]
     ReadBuffer<float> BiPhIn;
+    [ls_resource_tags("Access:WriteOnly SameAs:BiPh")]
+    ReadWriteBuffer<float> BiPhOut;
     [ls_resource_tags("SameAs:BiSh")]
     ReadBuffer<float> BiShIn;
+    [ls_resource_tags("Access:WriteOnly SameAs:BiSh")]
+    ReadWriteBuffer<float> BiShOut;
     [ls_resource_tags("SameAs:BiX")]
     ReadWriteBuffer<float> BiXRW;
     [ls_resource_tags("SameAs:BiX")]
@@ -477,6 +483,8 @@ struct BlockBicgBuffers
     ReadBuffer<float2> BiRIn;
     [ls_resource_tags("Access:WriteOnly SameAs:BiR")]
     ReadWriteBuffer<float2> BiROut;
+    [ls_resource_tags("SameAs:BiR0")]
+    ReadBuffer<float2> BiR0In;
     [ls_resource_tags("SameAs:BiV")]
     ReadBuffer<float2> BiVIn;
     [ls_resource_tags("SameAs:BiP")]
@@ -489,8 +497,12 @@ struct BlockBicgBuffers
     ReadBuffer<float2> BiTIn;
     [ls_resource_tags("SameAs:BiPh")]
     ReadBuffer<float2> BiPhIn;
+    [ls_resource_tags("Access:WriteOnly SameAs:BiPh")]
+    ReadWriteBuffer<float2> BiPhOut;
     [ls_resource_tags("SameAs:BiSh")]
     ReadBuffer<float2> BiShIn;
+    [ls_resource_tags("Access:WriteOnly SameAs:BiSh")]
+    ReadWriteBuffer<float2> BiShOut;
     [ls_resource_tags("SameAs:BiX")]
     ReadWriteBuffer<float2> BiXRW;
     [ls_resource_tags("SameAs:BiX")]

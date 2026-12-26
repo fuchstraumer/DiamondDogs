@@ -48,10 +48,16 @@ namespace
         std::span<const std::string_view> DotPartialBindings;
         std::string_view BicgPEntry;
         std::span<const std::string_view> BicgPBindings;
+        std::string_view BicgPToMgBEntry;
+        std::span<const std::string_view> BicgPToMgBBindings;
         std::string_view BicgSEntry;
         std::span<const std::string_view> BicgSBindings;
+        std::string_view BicgSToMgBEntry;
+        std::span<const std::string_view> BicgSToMgBBindings;
         std::string_view BicgXREntry;
         std::span<const std::string_view> BicgXRBindings;
+        std::string_view BicgXRDot2Entry;
+        std::span<const std::string_view> BicgXRDot2Bindings;
         std::string_view JacobiZeroEntry;
         std::span<const std::string_view> JacobiZeroBindings;
         std::string_view JacobiSweepEntry;
@@ -94,10 +100,16 @@ namespace
         .DotPartialBindings = sc::ScalarDotPartialCS::Bindings,
         .BicgPEntry = "ScalarBicgUpdatePCS",
         .BicgPBindings = sc::ScalarBicgUpdatePCS::Bindings,
+        .BicgPToMgBEntry = "ScalarBicgUpdatePToMgBCS",
+        .BicgPToMgBBindings = sc::ScalarBicgUpdatePToMgBCS::Bindings,
         .BicgSEntry = "ScalarBicgUpdateSCS",
         .BicgSBindings = sc::ScalarBicgUpdateSCS::Bindings,
+        .BicgSToMgBEntry = "ScalarBicgUpdateSToMgBCS",
+        .BicgSToMgBBindings = sc::ScalarBicgUpdateSToMgBCS::Bindings,
         .BicgXREntry = "ScalarBicgUpdateXRCS",
         .BicgXRBindings = sc::ScalarBicgUpdateXRCS::Bindings,
+        .BicgXRDot2Entry = "ScalarBicgUpdateXRDot2CS",
+        .BicgXRDot2Bindings = sc::ScalarBicgUpdateXRDot2CS::Bindings,
         .JacobiZeroEntry = "ScalarJacobiZeroCS",
         .JacobiZeroBindings = sc::ScalarJacobiZeroCS::Bindings,
         .JacobiSweepEntry = "ScalarJacobiSweepCS",
@@ -140,10 +152,16 @@ namespace
         .DotPartialBindings = sc::Block2DotPartialCS::Bindings,
         .BicgPEntry = "Block2BicgUpdatePCS",
         .BicgPBindings = sc::Block2BicgUpdatePCS::Bindings,
+        .BicgPToMgBEntry = "Block2BicgUpdatePToMgBCS",
+        .BicgPToMgBBindings = sc::Block2BicgUpdatePToMgBCS::Bindings,
         .BicgSEntry = "Block2BicgUpdateSCS",
         .BicgSBindings = sc::Block2BicgUpdateSCS::Bindings,
+        .BicgSToMgBEntry = "Block2BicgUpdateSToMgBCS",
+        .BicgSToMgBBindings = sc::Block2BicgUpdateSToMgBCS::Bindings,
         .BicgXREntry = "Block2BicgUpdateXRCS",
         .BicgXRBindings = sc::Block2BicgUpdateXRCS::Bindings,
+        .BicgXRDot2Entry = "Block2BicgUpdateXRDot2CS",
+        .BicgXRDot2Bindings = sc::Block2BicgUpdateXRDot2CS::Bindings,
         .JacobiZeroEntry = "Block2JacobiZeroCS",
         .JacobiZeroBindings = sc::Block2JacobiZeroCS::Bindings,
         .JacobiSweepEntry = "Block2JacobiSweepCS",
@@ -210,6 +228,20 @@ namespace
                              loom::ResourceKey<loom::Buffer> dot_vec,
                              uint32_t slot_a,
                              uint32_t slot_b);
+    void EmitBicgUpdateToMgBCommon(const SolverOpNames& ops,
+                                   const ClimateGpuGraphConfig& cfg,
+                                   loom::SequenceBuilder& seq,
+                                   loom::PassKey pass_key,
+                                   std::string_view entry,
+                                   std::span<const std::string_view> bindings,
+                                   loom::ResourceKey<loom::Buffer> mg_b);
+    void EmitBicgUpdateXRDot2Common(const SolverOpNames& ops,
+                                    const ClimateGpuGraphConfig& cfg,
+                                    loom::GraphBuilder& graph,
+                                    loom::SequenceBuilder& seq,
+                                    std::string_view pass_prefix,
+                                    uint32_t slot_rr,
+                                    uint32_t slot_rho_new);
     void EmitInitResidualCommon(const SolverOpNames& ops,
                                 const ClimateGpuGraphConfig& cfg,
                                 loom::GraphBuilder& graph,
@@ -472,6 +504,32 @@ namespace
             {
                 const HookCtx& c = *static_cast<const HookCtx*>(ud);
                 EmitApplyDot2Common(Ops, *c.Config, graph, seq, pass_prefix, x, y, dot_vec, slot_a, slot_b);
+            },
+            .EmitBicgUpdatePToMgB = [](void* ud,
+                                       loom::SequenceBuilder& seq,
+                                       loom::PassKey pass_key,
+                                       loom::ResourceKey<loom::Buffer> mg_b)
+            {
+                const HookCtx& c = *static_cast<const HookCtx*>(ud);
+                EmitBicgUpdateToMgBCommon(Ops, *c.Config, seq, pass_key, Ops.BicgPToMgBEntry, Ops.BicgPToMgBBindings, mg_b);
+            },
+            .EmitBicgUpdateSToMgB = [](void* ud,
+                                       loom::SequenceBuilder& seq,
+                                       loom::PassKey pass_key,
+                                       loom::ResourceKey<loom::Buffer> mg_b)
+            {
+                const HookCtx& c = *static_cast<const HookCtx*>(ud);
+                EmitBicgUpdateToMgBCommon(Ops, *c.Config, seq, pass_key, Ops.BicgSToMgBEntry, Ops.BicgSToMgBBindings, mg_b);
+            },
+            .EmitBicgUpdateXRDot2 = [](void* ud,
+                                       loom::GraphBuilder& graph,
+                                       loom::SequenceBuilder& seq,
+                                       std::string_view pass_prefix,
+                                       uint32_t slot_rr,
+                                       uint32_t slot_rho_new)
+            {
+                const HookCtx& c = *static_cast<const HookCtx*>(ud);
+                EmitBicgUpdateXRDot2Common(Ops, *c.Config, graph, seq, pass_prefix, slot_rr, slot_rho_new);
             },
         };
     }
@@ -810,6 +868,41 @@ namespace
         };
         seq.AddDispatch(partialKey, k_Trigger, k_Queue, buildPartial);
         AddClimateDotFinish2(seq, finishKey, partialCount, slot_a, slot_b);
+    }
+
+    void EmitBicgUpdateToMgBCommon(const SolverOpNames& ops,
+                                   const ClimateGpuGraphConfig& cfg,
+                                   loom::SequenceBuilder& seq,
+                                   loom::PassKey pass_key,
+                                   std::string_view entry,
+                                   std::span<const std::string_view> bindings,
+                                   loom::ResourceKey<loom::Buffer> mg_b)
+    {
+        const int32_t cells = cfg.LevelCells[0];
+        const auto build = [&ops, entry, bindings, mg_b, cells](loom::DispatchBuilder& pass)
+        {
+            pass.Shader("ClimateSphere", entry);
+            pass.BindByName(bindings);
+            pass.Bind(ops.VecDstBind, mg_b, loom::AccessModifier::WriteOnly);
+            pass.DispatchThreads(cells, 1, 1);
+        };
+        seq.AddDispatch(pass_key, k_Trigger, k_Queue, build);
+    }
+
+    void EmitBicgUpdateXRDot2Common(const SolverOpNames& ops,
+                                    const ClimateGpuGraphConfig& cfg,
+                                    loom::GraphBuilder& graph,
+                                    loom::SequenceBuilder& seq,
+                                    std::string_view pass_prefix,
+                                    uint32_t slot_rr,
+                                    uint32_t slot_rho_new)
+    {
+        const int32_t cells = cfg.LevelCells[0];
+        const uint32_t partialCount = static_cast<uint32_t>(cfg.PartialCount);
+        const loom::PassKey partialKey = loom::PassKey::FromName(graph, std::format("{}Dot2", pass_prefix));
+        const loom::PassKey finishKey = loom::PassKey::FromName(graph, std::format("{}Dot2Finish", pass_prefix));
+        AddClimateDispatch(seq, partialKey, ops.BicgXRDot2Entry, ops.BicgXRDot2Bindings, cells);
+        AddClimateDotFinish2(seq, finishKey, partialCount, slot_rr, slot_rho_new);
     }
 
     void EmitInitResidualCommon(const SolverOpNames& ops,

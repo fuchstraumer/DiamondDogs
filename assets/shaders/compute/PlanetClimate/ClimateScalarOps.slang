@@ -63,7 +63,7 @@ void ScalarApplyCS(uint3 tid : SV_DispatchThreadID)
     ScalarLevel.VecDstOut[idx] = EvalScalarApplyAt(idx);
 }
 
-// Fused Level-0 apply + single dot: y = A x, partial dot(DotAIn, y).
+// Fused Level-0 copy + apply + single dot: BiPh = x, y = A x, partial dot(DotAIn, y).
 [shader("compute")]
 [numthreads(256, 1, 1)]
 void ScalarApplyDot1CS(uint3 tid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID, uint3 gid : SV_GroupID)
@@ -73,6 +73,7 @@ void ScalarApplyDot1CS(uint3 tid : SV_DispatchThreadID, uint3 gtid : SV_GroupThr
 
     if (idx < SolverUniforms.CellCount)
     {
+        ScalarBicg.BiPhOut[idx] = ScalarLevel.VecSrcIn[idx];
         const float ax = EvalScalarApplyAt(idx);
         ScalarLevel.VecDstOut[idx] = ax;
         prod = SolverDot1Df(SolverShared.ScalarDotAIn[idx], ax);
@@ -86,7 +87,7 @@ void ScalarApplyDot1CS(uint3 tid : SV_DispatchThreadID, uint3 gtid : SV_GroupThr
     }
 }
 
-// Fused Level-0 apply + dual dot: y = A x, partial dot(y, DotAIn) and dot(y, y).
+// Fused Level-0 copy + apply + dual dot: BiSh = x, y = A x, partial dot(y, DotAIn) and dot(y, y).
 [shader("compute")]
 [numthreads(256, 1, 1)]
 void ScalarApplyDot2CS(uint3 tid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID, uint3 gid : SV_GroupID)
@@ -97,6 +98,7 @@ void ScalarApplyDot2CS(uint3 tid : SV_DispatchThreadID, uint3 gtid : SV_GroupThr
 
     if (idx < SolverUniforms.CellCount)
     {
+        ScalarBicg.BiShOut[idx] = ScalarLevel.VecSrcIn[idx];
         const float ax = EvalScalarApplyAt(idx);
         ScalarLevel.VecDstOut[idx] = ax;
         prodA = SolverDot1Df(ax, SolverShared.ScalarDotAIn[idx]);
@@ -534,21 +536,52 @@ void ScalarVecZeroCS(uint3 tid : SV_DispatchThreadID)
     }
 }
 
+internal float EvalScalarBicgUpdateP(uint idx)
+{
+    const float beta = SolverShared.BicgScalarsIn[k_BicgSlotBeta];
+    const float omega = SolverShared.BicgScalarsIn[k_BicgSlotOmega];
+    const float pNew = ScalarBicg.BiRIn[idx] + beta * (ScalarBicg.BiPRW[idx] - omega * ScalarBicg.BiVIn[idx]);
+    ScalarBicg.BiPRW[idx] = pNew;
+    return pNew;
+}
+
+internal float EvalScalarBicgUpdateS(uint idx)
+{
+    const float sNew = ScalarBicg.BiRIn[idx] - SolverShared.BicgScalarsIn[k_BicgSlotAlpha] * ScalarBicg.BiVIn[idx];
+    ScalarBicg.BiSOut[idx] = sNew;
+    return sNew;
+}
+
+internal float EvalScalarBicgUpdateXR(uint idx)
+{
+    const float alpha = SolverShared.BicgScalarsIn[k_BicgSlotAlpha];
+    const float omega = SolverShared.BicgScalarsIn[k_BicgSlotOmega];
+    ScalarBicg.BiXRW[idx] += alpha * ScalarBicg.BiPhIn[idx] + omega * ScalarBicg.BiShIn[idx];
+    const float rNew = ScalarBicg.BiSIn[idx] - omega * ScalarBicg.BiTIn[idx];
+    ScalarBicg.BiROut[idx] = rNew;
+    return rNew;
+}
+
 // p = r + beta * (p - omega * v)
 [shader("compute")]
 [numthreads(256, 1, 1)]
 void ScalarBicgUpdatePCS(uint3 tid : SV_DispatchThreadID)
 {
-    const uint idx = tid.x;
-
-    if (idx >= SolverUniforms.CellCount)
+    if (tid.x < SolverUniforms.CellCount)
     {
-        return;
+        EvalScalarBicgUpdateP(tid.x);
     }
+}
 
-    const float beta = SolverShared.BicgScalarsIn[k_BicgSlotBeta];
-    const float omega = SolverShared.BicgScalarsIn[k_BicgSlotOmega];
-    ScalarBicg.BiPRW[idx] = ScalarBicg.BiRIn[idx] + beta * (ScalarBicg.BiPRW[idx] - omega * ScalarBicg.BiVIn[idx]);
+// Fused p update + copy to TopMgB: p = r + beta * (p - omega * v); MgB = p.
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void ScalarBicgUpdatePToMgBCS(uint3 tid : SV_DispatchThreadID)
+{
+    if (tid.x < SolverUniforms.CellCount)
+    {
+        ScalarLevel.VecDstOut[tid.x] = EvalScalarBicgUpdateP(tid.x);
+    }
 }
 
 // s = r - alpha * v
@@ -556,11 +589,20 @@ void ScalarBicgUpdatePCS(uint3 tid : SV_DispatchThreadID)
 [numthreads(256, 1, 1)]
 void ScalarBicgUpdateSCS(uint3 tid : SV_DispatchThreadID)
 {
-    const uint idx = tid.x;
-
-    if (idx < SolverUniforms.CellCount)
+    if (tid.x < SolverUniforms.CellCount)
     {
-        ScalarBicg.BiSOut[idx] = ScalarBicg.BiRIn[idx] - SolverShared.BicgScalarsIn[k_BicgSlotAlpha] * ScalarBicg.BiVIn[idx];
+        EvalScalarBicgUpdateS(tid.x);
+    }
+}
+
+// Fused s update + copy to TopMgB: s = r - alpha * v; MgB = s.
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void ScalarBicgUpdateSToMgBCS(uint3 tid : SV_DispatchThreadID)
+{
+    if (tid.x < SolverUniforms.CellCount)
+    {
+        ScalarLevel.VecDstOut[tid.x] = EvalScalarBicgUpdateS(tid.x);
     }
 }
 
@@ -569,17 +611,37 @@ void ScalarBicgUpdateSCS(uint3 tid : SV_DispatchThreadID)
 [numthreads(256, 1, 1)]
 void ScalarBicgUpdateXRCS(uint3 tid : SV_DispatchThreadID)
 {
-    const uint idx = tid.x;
-
-    if (idx >= SolverUniforms.CellCount)
+    if (tid.x < SolverUniforms.CellCount)
     {
-        return;
+        EvalScalarBicgUpdateXR(tid.x);
+    }
+}
+
+// Fused XR update + dual dot: x, r update + partial dot(r, r) and dot(r0, r).
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void ScalarBicgUpdateXRDot2CS(uint3 tid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID, uint3 gid : SV_GroupID)
+{
+    const uint idx = tid.x;
+    float2 prodRR = float2(0.0f, 0.0f);
+    float2 prodR0R = float2(0.0f, 0.0f);
+
+    if (idx < SolverUniforms.CellCount)
+    {
+        const float rNew = EvalScalarBicgUpdateXR(idx);
+        prodRR = SolverDot1Df(rNew, rNew);
+        prodR0R = SolverDot1Df(ScalarBicg.BiR0In[idx], rNew);
     }
 
-    const float alpha = SolverShared.BicgScalarsIn[k_BicgSlotAlpha];
-    const float omega = SolverShared.BicgScalarsIn[k_BicgSlotOmega];
-    ScalarBicg.BiXRW[idx] += alpha * ScalarBicg.BiPhIn[idx] + omega * ScalarBicg.BiShIn[idx];
-    ScalarBicg.BiROut[idx] = ScalarBicg.BiSIn[idx] - omega * ScalarBicg.BiTIn[idx];
+    float2 sumRR;
+    float2 sumR0R;
+    SolverWorkgroupSum2Df(prodRR, prodR0R, gtid.x, sumRR, sumR0R);
+
+    if (gtid.x == 0u)
+    {
+        SolverShared.PartialDotOut[gid.x] = sumRR;
+        SolverShared.PartialDotOut[SolverUniforms.PartialCount + gid.x] = sumR0R;
+    }
 }
 
 // Compensated Dekker double-float dot product pass 1 (scalar).

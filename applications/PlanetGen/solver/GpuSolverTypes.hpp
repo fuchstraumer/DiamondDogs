@@ -33,6 +33,7 @@ inline constexpr uint32_t k_BicgModeInit = 0u;
 inline constexpr uint32_t k_BicgModeBetaRho = 1u;
 inline constexpr uint32_t k_BicgModeAlpha = 2u;
 inline constexpr uint32_t k_BicgModeOmega = 3u;
+inline constexpr uint32_t k_BicgModeCopyRRToRhoNew = 4u;
 
 enum class GpuCycleKind : uint8_t
 {
@@ -260,6 +261,26 @@ struct GpuSolverHooks
                           loom::ResourceKey<loom::Buffer> dot_vec,
                           uint32_t slot_a,
                           uint32_t slot_b);
+
+    // Optional: fused p update + copy to TopMgB (skips separate CopyPToB).
+    void (*EmitBicgUpdatePToMgB)(void* user_data,
+                                 loom::SequenceBuilder& seq,
+                                 loom::PassKey pass_key,
+                                 loom::ResourceKey<loom::Buffer> mg_b);
+
+    // Optional: fused s update + copy to TopMgB (skips separate CopySToB).
+    void (*EmitBicgUpdateSToMgB)(void* user_data,
+                                 loom::SequenceBuilder& seq,
+                                 loom::PassKey pass_key,
+                                 loom::ResourceKey<loom::Buffer> mg_b);
+
+    // Optional: fused XR update + dot(r, r) + dot(r0, r) (skips DotRR and next-iter DotR0R).
+    void (*EmitBicgUpdateXRDot2)(void* user_data,
+                                 loom::GraphBuilder& graph,
+                                 loom::SequenceBuilder& seq,
+                                 std::string_view pass_prefix,
+                                 uint32_t slot_rr,
+                                 uint32_t slot_rho_new);
 };
 }
 

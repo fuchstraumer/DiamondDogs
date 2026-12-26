@@ -22,6 +22,7 @@ public static const uint k_BicgModeInit = 0u;
 public static const uint k_BicgModeBetaRho = 1u;
 public static const uint k_BicgModeAlpha = 2u;
 public static const uint k_BicgModeOmega = 3u;
+public static const uint k_BicgModeCopyRRToRhoNew = 4u;
 
 public static const float k_BicgTinyEps = 1e-30f;
 
@@ -78,6 +79,10 @@ public void SolverUpdateBicgScalars(ReadWriteBuffer<float> scalars, uint mode)
 
         break;
     }
+    case k_BicgModeCopyRRToRhoNew:
+        scalars[k_BicgSlotRhoNew] = scalars[k_BicgSlotRR];
+        break;
+    case k_BicgModeOmega:
     default:
     {
         const float rr = scalars[k_BicgSlotRR];

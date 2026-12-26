@@ -69,6 +69,14 @@ void BuildGpuBicgInitGroup(loom::GraphBuilder& graph,
                          buffers.R,
                          buffers.R,
                          k_BicgSlotRR);
+
+    if (hooks.EmitBicgUpdateXRDot2 != nullptr)
+    {
+        hooks.EmitBicgScalars(hooks.UserData,
+                              seq,
+                              MakePassKey(graph, groups.KeyPrefix, "BicgInitRhoNew"),
+                              k_BicgModeCopyRRToRhoNew);
+    }
 }
 
 void BuildGpuBicgIterGroup(loom::GraphBuilder& graph,
@@ -87,46 +95,61 @@ void BuildGpuBicgIterGroup(loom::GraphBuilder& graph,
 
     const int32_t cellCount = config.LevelCells[0];
 
-    hooks.EmitDotProduct(hooks.UserData,
-                         seq,
-                         MakePassKey(graph, groups.KeyPrefix, "BicgDotR0RPartial"),
-                         MakePassKey(graph, groups.KeyPrefix, "BicgDotR0RFinish"),
-                         buffers.R0,
-                         buffers.R,
-                         k_BicgSlotRhoNew);
+    if (hooks.EmitBicgUpdateXRDot2 == nullptr)
+    {
+        hooks.EmitDotProduct(hooks.UserData,
+                             seq,
+                             MakePassKey(graph, groups.KeyPrefix, "BicgDotR0RPartial"),
+                             MakePassKey(graph, groups.KeyPrefix, "BicgDotR0RFinish"),
+                             buffers.R0,
+                             buffers.R,
+                             k_BicgSlotRhoNew);
+    }
+
     hooks.EmitBicgScalars(hooks.UserData,
                           seq,
                           MakePassKey(graph, groups.KeyPrefix, "BicgBeta"),
                           k_BicgModeBetaRho);
-    hooks.EmitBicgUpdateP(hooks.UserData, seq, MakePassKey(graph, groups.KeyPrefix, "BicgUpdateP"));
-    hooks.EmitVecCopy(hooks.UserData,
-                      seq,
-                      MakePassKey(graph, groups.KeyPrefix, "BicgCopyPToB"),
-                      buffers.P,
-                      buffers.TopMgB,
-                      cellCount);
+
+    if (hooks.EmitBicgUpdatePToMgB != nullptr)
+    {
+        hooks.EmitBicgUpdatePToMgB(hooks.UserData,
+                                   seq,
+                                   MakePassKey(graph, groups.KeyPrefix, "BicgUpdatePToMgB"),
+                                   buffers.TopMgB);
+    }
+    else
+    {
+        hooks.EmitBicgUpdateP(hooks.UserData, seq, MakePassKey(graph, groups.KeyPrefix, "BicgUpdateP"));
+        hooks.EmitVecCopy(hooks.UserData,
+                          seq,
+                          MakePassKey(graph, groups.KeyPrefix, "BicgCopyPToB"),
+                          buffers.P,
+                          buffers.TopMgB,
+                          cellCount);
+    }
 
     BuildGpuMgCycle(graph, seq, config, hooks, groups.KeyPrefix, "VcA");
 
-    hooks.EmitVecCopy(hooks.UserData,
-                      seq,
-                      MakePassKey(graph, groups.KeyPrefix, "BicgCopyXToPh"),
-                      buffers.TopMgX,
-                      buffers.Ph,
-                      cellCount);
     if (hooks.EmitApplyDot1 != nullptr)
     {
         hooks.EmitApplyDot1(hooks.UserData,
                             graph,
                             seq,
                             std::format("{}BicgApplyPh", groups.KeyPrefix),
-                            buffers.Ph,
+                            buffers.TopMgX,
                             buffers.V,
                             buffers.R0,
                             k_BicgSlotR0V);
     }
     else
     {
+        hooks.EmitVecCopy(hooks.UserData,
+                          seq,
+                          MakePassKey(graph, groups.KeyPrefix, "BicgCopyXToPh"),
+                          buffers.TopMgX,
+                          buffers.Ph,
+                          cellCount);
         hooks.EmitApplyOp(hooks.UserData,
                           graph,
                           seq,
@@ -141,33 +164,39 @@ void BuildGpuBicgIterGroup(loom::GraphBuilder& graph,
                              buffers.V,
                              k_BicgSlotR0V);
     }
+
     hooks.EmitBicgScalars(hooks.UserData,
                           seq,
                           MakePassKey(graph, groups.KeyPrefix, "BicgAlpha"),
                           k_BicgModeAlpha);
-    hooks.EmitBicgUpdateS(hooks.UserData, seq, MakePassKey(graph, groups.KeyPrefix, "BicgUpdateS"));
-    hooks.EmitVecCopy(hooks.UserData,
-                      seq,
-                      MakePassKey(graph, groups.KeyPrefix, "BicgCopySToB"),
-                      buffers.S,
-                      buffers.TopMgB,
-                      cellCount);
+
+    if (hooks.EmitBicgUpdateSToMgB != nullptr)
+    {
+        hooks.EmitBicgUpdateSToMgB(hooks.UserData,
+                                   seq,
+                                   MakePassKey(graph, groups.KeyPrefix, "BicgUpdateSToMgB"),
+                                   buffers.TopMgB);
+    }
+    else
+    {
+        hooks.EmitBicgUpdateS(hooks.UserData, seq, MakePassKey(graph, groups.KeyPrefix, "BicgUpdateS"));
+        hooks.EmitVecCopy(hooks.UserData,
+                          seq,
+                          MakePassKey(graph, groups.KeyPrefix, "BicgCopySToB"),
+                          buffers.S,
+                          buffers.TopMgB,
+                          cellCount);
+    }
 
     BuildGpuMgCycle(graph, seq, config, hooks, groups.KeyPrefix, "VcB");
 
-    hooks.EmitVecCopy(hooks.UserData,
-                      seq,
-                      MakePassKey(graph, groups.KeyPrefix, "BicgCopyXToSh"),
-                      buffers.TopMgX,
-                      buffers.Sh,
-                      cellCount);
     if (hooks.EmitApplyDot2 != nullptr)
     {
         hooks.EmitApplyDot2(hooks.UserData,
                             graph,
                             seq,
                             std::format("{}BicgApplySh", groups.KeyPrefix),
-                            buffers.Sh,
+                            buffers.TopMgX,
                             buffers.T,
                             buffers.S,
                             k_BicgSlotTS,
@@ -175,6 +204,12 @@ void BuildGpuBicgIterGroup(loom::GraphBuilder& graph,
     }
     else
     {
+        hooks.EmitVecCopy(hooks.UserData,
+                          seq,
+                          MakePassKey(graph, groups.KeyPrefix, "BicgCopyXToSh"),
+                          buffers.TopMgX,
+                          buffers.Sh,
+                          cellCount);
         hooks.EmitApplyOp(hooks.UserData,
                           graph,
                           seq,
@@ -196,18 +231,32 @@ void BuildGpuBicgIterGroup(loom::GraphBuilder& graph,
                              buffers.T,
                              k_BicgSlotTT);
     }
+
     hooks.EmitBicgScalars(hooks.UserData,
                           seq,
                           MakePassKey(graph, groups.KeyPrefix, "BicgOmega"),
                           k_BicgModeOmega);
-    hooks.EmitBicgUpdateXR(hooks.UserData, seq, MakePassKey(graph, groups.KeyPrefix, "BicgUpdateXR"));
-    hooks.EmitDotProduct(hooks.UserData,
-                         seq,
-                         MakePassKey(graph, groups.KeyPrefix, "BicgDotRRPartial"),
-                         MakePassKey(graph, groups.KeyPrefix, "BicgDotRRFinish"),
-                         buffers.R,
-                         buffers.R,
-                         k_BicgSlotRR);
+
+    if (hooks.EmitBicgUpdateXRDot2 != nullptr)
+    {
+        hooks.EmitBicgUpdateXRDot2(hooks.UserData,
+                                   graph,
+                                   seq,
+                                   std::format("{}BicgUpdateXR", groups.KeyPrefix),
+                                   k_BicgSlotRR,
+                                   k_BicgSlotRhoNew);
+    }
+    else
+    {
+        hooks.EmitBicgUpdateXR(hooks.UserData, seq, MakePassKey(graph, groups.KeyPrefix, "BicgUpdateXR"));
+        hooks.EmitDotProduct(hooks.UserData,
+                             seq,
+                             MakePassKey(graph, groups.KeyPrefix, "BicgDotRRPartial"),
+                             MakePassKey(graph, groups.KeyPrefix, "BicgDotRRFinish"),
+                             buffers.R,
+                             buffers.R,
+                             k_BicgSlotRR);
+    }
 }
 
 void BuildGpuBicgRefineGroups(loom::GraphBuilder& graph,
