@@ -122,7 +122,7 @@ namespace planet::patch
     [[nodiscard]] double DesertCoverM(const TerranePast& past) noexcept;
 
     // The shelf rock that each cell of the planet still has, in metres. The markers already took off what wore away.
-    [[nodiscard]] std::vector<float> ShelfCoverM(std::span<const float> warm_carbonate_my, std::span<const float> cool_clastic_my);
+    [[nodiscard]] std::vector<float> ShelfCoverM(std::span<const float> warm_carbonate_km, std::span<const float> cool_clastic_km);
 
     // Kilometres to metres, not below 0.
     [[nodiscard]] std::vector<float> PartM(std::span<const float> part_km);

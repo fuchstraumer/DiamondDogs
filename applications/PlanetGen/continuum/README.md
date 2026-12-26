@@ -333,8 +333,12 @@ median 1.23 km (was 0.99), > 3 km 16.0 % (was 12.4 %). Run `floor_o8_swiss_f4_t3
 - **`meta_grade`** comes from the greatest thickness, so it is the grade at the bottom of the crust.
 - **`cold_strain`:** the strain that cracked the rock which is now at the surface, 12 bits from 0 to 4.095. Each step adds the strain rate (`edot`, only above 1e-3 per My) and takes away a share `wear / 15 km`, because wear brings up rock
   that was too warm to break. The 15 km belong to the heat flow of Earth (0.09 W/m2) and shrink as the heat flow grows. New crust starts at 0. On rock that can be followed the marker is 1.01 (5 My) to 1.06 (425 My) times its rule (median).
-- **`warm_carbonate_my`, `cool_clastic_my`:** wear takes them first, 25 My for each km (the patch tool counts 40 m of rock per My), both in the shares that they have. Order 6, 425 My: land that lost 8 to 20 km of rock has 0.13 km of shelf rock left (0.53 with
-  the old rule, which took 10 m per My at most), land that lost less than 1 km has 1.15 km.
+- **`rock_uplift`:** how fast thicker crust lifts the rock, before the wear, in km per My (= mm per year), the mean of the last 7.5 My along the rock. It is 0.15 x (new arc crust - thickness x divergence), 16 bits in steps of 0.0001. Sea floor that
+  arrives at a coast is no squeeze. Not in it: the bending of the plate, the mantle swells and hot spots. Against the height change of the rock plus its wear, inland: correlation 0.80, slope 1.03. The old rule of the patch tool (height change of a cell) had 0.24 and 0.19.
+- **`warm_carbonate_km`, `cool_clastic_km`:** the shelf rock that is left, steps of 0.01 km up to 20.47. Where the planet lays its worn rock on a margin (`DenudeDepositCS`), the marker gets that thickness, as clastic rock. Other shallow sea grows 40 m per My,
+  limestone in warm clear water. Wear takes shelf rock first, both kinds in the shares that they have. `Sphere.WearStep` holds the laid rock as a negative number.
+- **`land_my`:** My since the rock came above the sea, -1 under it. Land at the start has the age of the run. It agrees with a walk back over 150 My for 97 % of the land (order 6).
+- **`hot_my`:** My since the crust was stretched or magma came in. Crust that never was has the age of the run.
 - **`volc_intensity`** has 4 bits.
 - **The sea level that the wear, the shelves and the hot spots see changes only when a frame is written.** So `--capture-every-my` changes the planet: 1.63 km mean land with 5 My, 1.56 km with 25 My. Compare runs with the same value.
 - None of these acts on the crust: heights, terranes and velocities stay the same bit for bit.

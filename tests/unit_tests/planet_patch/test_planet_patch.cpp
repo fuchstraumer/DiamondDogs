@@ -534,8 +534,8 @@ namespace
     // The planet takes its wear off the shelf rock, the fill and the lava itself, so taking it off again removes cover that is there.
     TEST(PlanetPatchTests, TheCoverOfACellIsNotWornTwice)
     {
-        const std::vector<float> warm{ 0.0f, 10.0f, 10.0f, 200.0f, 0.0f, 0.0f, 0.0f, 0.0f, 25.0f };
-        const std::vector<float> cool{ 0.0f, 0.0f, 5.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+        const std::vector<float> warm{ 0.0f, 0.4f, 0.4f, 8.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f };
+        const std::vector<float> cool{ 0.0f, 0.0f, 0.2f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
         const std::vector<float> shelf = ShelfCoverM(warm, cool);
         EXPECT_FLOAT_EQ(shelf[1], 400.0f);
         EXPECT_FLOAT_EQ(shelf[2], 600.0f);
@@ -808,15 +808,6 @@ namespace
         EXPECT_NEAR(start[static_cast<size_t>((60 * k_Size) + 50)], k_RimM, 1.0f);
         EXPECT_EQ(start[static_cast<size_t>((60 * k_Size) + 90)], -300.0f);
         EXPECT_EQ(start[static_cast<size_t>((20 * k_Size) + 50)], 900.0f);
-    }
-
-    TEST(PlanetPatchTests, OnlyUpliftThatGoesOnIsKept)
-    {
-        // a range that arrives and stops, one that leaves, steady growth, slowing growth, a sinking basin, calm ground
-        std::vector<float> uplift{ 1.5f, 1.2f, 0.3f, 0.4f, -0.5f, 0.0f };
-        const std::vector<float> next{ 0.1f, -1.0f, 0.3f, 0.2f, -0.8f, 0.7f };
-        KeepLastingUplift(next, uplift);
-        EXPECT_EQ(uplift, (std::vector<float>{ 0.1f, 0.0f, 0.3f, 0.2f, -0.5f, 0.0f }));
     }
 
     TEST(PlanetPatchTests, WeldRemovesSpecksAndKeepsACornerStrip)

@@ -6,7 +6,7 @@ Pure-CPU C++23 data transforms that replace the Python `e0_patch.py` + `patch_np
 
 Each step is a stateless function in `PatchTransforms.hpp` and composes into `ExtractPatchPipeline`:
 
-1. **`LoadContinuumFrame`**: Reads `raw_frames.json` and frames `f - 1`, `f` and `f + 1` from a continuum capture, computes `ElevationAboveSeaKm`, the lasting `UpliftMmYr` (see "Lasting uplift"), and `KMult` (from `damage` only: the rock layers carry the strength of the rock), and loads optional tectonic/lithology layers. It also walks back through the frames for the past of each terrane.
+1. **`LoadContinuumFrame`**: Reads `raw_frames.json` and frames `f - 1` and `f` from a continuum capture, computes `ElevationAboveSeaKm`, `UpliftMmYr` (see "Uplift"), and `KMult` (from `damage` only: the rock layers carry the strength of the rock), and loads optional tectonic/lithology layers. It also walks back through the frames for the past of each terrane.
 2. **`FloodConnectedOceanSphere`**: Global L0 connected-ocean BFS on nested HEALPix (`geo::HealpixNeighbors8`). Seeds from thin oceanic crust (`T <= 20 km` and `elev < 0`, or the global minimum if none exist) and floods across `elev < 0`. Enclosed below-sea continental rift basins are kept as land / inland basins instead of ocean.
 3. **`FloodConnectedOceanPatch`**: 2D border-seeded 4-connected BFS on a gnomonic patch (`start_m <= 0`), converting enclosed below-sea ponds to inland basins.
    - **`GrowOceanToShore`**: the planet's ocean mask has cells of 25 km that stand at 45 degrees to the patch in places. Without this step the coast copied them: slivers of ground below the sea counted as land. The mask grows over ground below the sea by at most one planet cell, so a closed basin behind a narrow neck stays a basin.
@@ -55,9 +55,11 @@ of its id for the rest (thickness, tilt). So a parent and a patch agree with no 
 | `volc_source`, `last_eruption_my` | The last eruption | Volcanoes |
 | `cold_strain` | Strain of the rock at the surface since it was cold enough to break | Cracks |
 | `peak_extension`, `volc_intensity` | See `raw_frames.json` | Nothing yet |
-| `warm_carbonate_my`, `cool_clastic_my` | Time as a warm or a cool shelf, **less what wore away since** | The thickness of the shelf rock of each cell. The kind of rock still comes from the frames, per terrane |
+| `warm_carbonate_km`, `cool_clastic_km` | Shelf rock that is left, in km | The thickness of the shelf rock of each cell, at most 3.5 km. The kind of rock still comes from the frames, per terrane |
+| `rock_uplift` | Uplift by thicker crust, before the wear | `UpliftMmYr` |
+| `land_my`, `hot_my` | My above the sea; My since the crust was hot | Nothing yet |
 
-A run without `worn_km`, `meta_grade` and `cold_strain` (before 2026-12-25, 18:00) is too old. The tool refuses it (`NoWearMarkers`). The climate can still read it.
+A run without `rock_uplift` (before 2026-12-25, evening) is too old. The tool refuses it (`NoWearMarkers`). The climate can still read it.
 
 ## The cover of each cell
 
@@ -123,16 +125,12 @@ for the next 25 My, on the whole sphere, so a parent and its patch get the same 
 - Old flood basalt has no eruption here: it is in the rock layers (`lip_km`). Lava is no longer in the basement either, because it lies on top.
 - On the test planet 59 % of the active arc is under water (island arcs). At the coast the arc runs along the shore, so a quarter of its cones start in the sea.
 
-## Lasting uplift (`KeepLastingUplift`)
+## Uplift
 
-The height change of a fixed cell is not the uplift of the crust in it. A mountain range that moves into a cell raises it by kilometres
-in one frame and then stops. In the test area (frame 85) the cells with more than 0.8 mm/yr rose by 5.8 km in the last 5 My and rise by
-0.5 km in the next 5 My. The erosion keeps one rate for 7.5 My, so it added 8.5 km that the planet never makes.
+The uplift is the planet's marker `rock_uplift` on land, and 0 under the sea (continuum README, "What a marker remembers"). It counts what the crust does before the planet's own wear.
 
-- The patch takes the smaller of the rates of the last and the next frame where both have one sign, and 0 elsewhere. It works on the
-  cells of the planet, before the sampling.
-- It is a stopgap. The clean answer is an uplift that follows the moving crust, and it needs the crust's velocity from the planet.
-- The last frame of a run, and an old capture with no `elevation_file`, keep the rate of the last frame alone.
+- **Until 2026-12-25** the tool took the height change of a fixed cell. That is the rest after the wear, so a range in balance got none and the erosion wore it down a second time. It also saw a range that moves into a cell as fast uplift.
+- **Effect** (order 6 planet, two places, 7.5 My of erosion): mean land 1188 to 1243 m and 1478 to 1458 m. With the old rule it fell to 1109 and 1332 m.
 
 ## Small terranes (`WeldSmallTerranes`)
 

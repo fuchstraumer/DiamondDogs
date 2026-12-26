@@ -35,10 +35,6 @@ namespace planet::patch
                                                                std::span<const float> ocean_mask,
                                                                std::vector<float>& out_connected_ocean);
 
-    // Keeps the uplift that goes on in the next frame too: the smaller of the two rates where they have one sign, else 0. The
-    // rate is the height change of a fixed cell, so a range that moves through the cell looks like fast uplift for one frame.
-    void KeepLastingUplift(std::span<const float> next_rate, std::span<float> io_uplift);
-
     // Transform 2c: the ocean mask of the planet has cells of about 25 km. This moves its edge to the shore of the patch:
     // ground below the sea becomes ocean when a way of at most reach_px over such ground leads to the mask.
     void GrowOceanToShore(int32_t width,

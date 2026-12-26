@@ -29,7 +29,24 @@ one of 2026-12-22 noon: `build/planetgen_captures/premerge_backup/`). Shared thr
 
 ## 3. State on 2026-12-25, checkpoint before compaction (start here)
 
-### Newest checkpoint: 2026-12-25, evening: markers for the next planet (read this first)
+### Newest checkpoint: 2026-12-25, 18:50: rest until 2026-12-26 (read this first)
+**Tonight the author and Neon work on the start of the planets** (dials for the outline, an editor with EditorUi). Plan and suggested dials: mailbox #128. Opus built NONE of the dials and leaves `SphereContinents.*`, `SphereNoise.*` and the option table to Neon for tonight. The author commits the markers and #128.
+**After the rest, do not trust this file for the state of the tree.** The author says what changed. Then read the mailbox from #128, `git log` and `git status`, and look at what Neon changed before you touch those files.
+**Then (her plan):** run the sims properly, and start the erosion work for real. Open points, in the order that seems right, she decides:
+1. Which planets. Pick at order 7, because order 6 shows only the family. Save every 5 My.
+2. Order 8 of her picks (about 7 to 8 minutes each, computed from 30 My; no full run with the new wear yet). New test places on them, and another look at K. The old places cannot be cut again.
+3. Breaks along old weak belts for blocky coasts: the idea is not tested, and rifts are a modelling fork, so ask first.
+4. Readers for `land_my` (soil and old valleys at the start), `hot_my`, `volc_intensity` (her wish) and `cold_strain` for how broken a terrane is.
+5. The sea level of the tectonics changes only when a frame is written. It should not depend on that.
+6. After the planets: the tidy (step 6), then the build of the shared history (step 7).
+
+### The work behind it: 2026-12-25, 18:47: four new markers, and the shapes of the planets
+**Built, not committed (she commits):** `rock_uplift`, `warm_carbonate_km` and `cool_clastic_km` (real laid rock), `land_my`, `hot_my` (continuum README, "What a marker remembers"). The patch tool takes the uplift from the marker; `KeepLastingUplift` and the readers of loose elevation files are gone; runs without `rock_uplift` are refused, the 24 of the scatter too. Tests 9/9 (new C8, C9), `planet_patch_tests` 23/23, new `tect_proof` baseline. All bits of `MarkerRecord` are used.
+**The model is sensitive.** A rounding change of one formula moves the land: after 425 My 72 to 73 % of the land is in the same place (99 % at 100 My). Order 6 against order 7: 63 to 65 %. So an order 6 planet shows the family, not the planet. Pick at order 7 (about 100 s with four runs at once), or accept the change.
+**Her wish:** blocky coasts, more variety, and an editor for the start with immediate feedback. She may ask Neon herself. Facts and numbers: roadmap, "Shapes of the planets, and an editor for the start". Times: start alone 0.7 s, order 5 for 425 My 7.7 s, order 6 21 s.
+Tools: `four_check.py`, `uplift_effect.py`, `shapes.py`, `shapes_sheet.py`.
+
+### Before that: 2026-12-25, evening: markers for the next planet
 **Built, not committed (she commits):** marker `cold_strain` (12 bits taken from `volc_intensity`, which now has 4), shelf rock strips at the true wear, the patch tool reads the marker and its walk back is gone (it lost its rock), runs without `cold_strain` are refused. Continuum README, "What a marker remembers"; patch README, "Cracks". Tests C6 and C7, 7/7; C6 fails without the wear term, C7 fails with the old program; `planet_patch_tests` 24/24.
 **Her word (18:05):** "this is a hard break, total match of bytes means less than valid physics".
 **Found:** the tectonics sees a new sea level only when a frame is written, so `--capture-every-my` changes the planet. Not fixed. Use 5 My for the scatter and for order 8.

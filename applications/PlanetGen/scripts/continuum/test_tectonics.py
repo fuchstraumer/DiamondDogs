@@ -1,4 +1,4 @@
-"""Physics tests (C1 to C7) for PlanetContinuumSphere: mass, water, a rigid turn, the assembly of the solver's matrix, wear, strain, and shelf rock.
+"""Physics tests (C1 to C9) for PlanetContinuumSphere: mass, water, a rigid turn, the assembly of the solver's matrix, wear, strain, shelf rock, uplift, and the ages of land.
 
 Each test makes its own small runs and compares them with an exact answer or a second derivation. Prints a table, and exits 0 if every
 test passes or 1 otherwise. Names on the command line select tests: test_tectonics.py c1 c3
@@ -263,7 +263,7 @@ def test_c7_wear_takes_shelf_rock() -> TestResult:
     out_dir = run_planet("c7_shelf", [f"--planet={OUR_PLANET.as_posix()}", "--order=6", "--span-my=150", "--capture-every-my=25"])
     channels = load_channels(out_dir)
     height = channels["elevation"][-1] - load_frames(out_dir)["frames"][-1]["sea_level_km"]
-    shelf_km = 0.04 * (channels["warm_carbonate_my"][-1] + channels["cool_clastic_my"][-1])
+    shelf_km = channels["warm_carbonate_km"][-1] + channels["cool_clastic_km"][-1]
     worn = channels["worn_km"][-1]
     kept = (height > 0.0) & (worn < 1.0)
     stripped = (height > 0.0) & (worn > 5.0)
@@ -277,6 +277,83 @@ def test_c7_wear_takes_shelf_rock() -> TestResult:
     )
 
 
+def test_c8_squeezed_crust_rises() -> TestResult:
+    # Crust that is squeezed gets thicker and floats higher, by 0.15 km for each km. The marker holds the mean of the last 7.5 My, before the
+    # wear, so strong wear must not lower it. Cells near an arc or a coast are left out: sea floor that arrives does not squeeze a continent.
+    # The run is short, so rock stays close to its cell.
+    t0 = time.perf_counter()
+    measured = []
+    passed = True
+
+    for wear in (0, 10):
+        out_dir = run_planet(f"c8_uplift_{wear}", [f"--planet={OUR_PLANET.as_posix()}", "--order=5", "--span-my=8", "--capture-every-my=1", f"--wear={wear}"])
+        channels = load_channels(out_dir)
+        times = np.array([frame["t_my"] for frame in load_frames(out_dir)["frames"]])
+        now = -(1.0 - (2800.0 / 3300.0)) * channels["T"] * channels["vel_div"]
+        want = np.zeros(now.shape[1])
+
+        for i, step_my in enumerate(np.diff(times)):
+            kept = math.exp(-step_my / 7.5)
+            want = (want * kept) + (0.5 * (now[i + 1] + (now[i] if i > 0 else now[1])) * (1.0 - kept))
+
+        near = nearest_four(cell_places(5))
+        inland = (channels["T"].min(axis=0)[near].min(axis=1) > 21.0) & (channels["volc"].max(axis=0)[near].max(axis=1) < 0.05)
+        cells = inland & (channels["T"].min(axis=0) > 25.0) & (np.abs(want) > 0.003)
+        marker = channels["rock_uplift"][-1]
+        slope = float((marker[cells] * want[cells]).sum() / (want[cells] ** 2).sum())
+        agree = float(np.corrcoef(marker[cells], want[cells])[0, 1])
+        passed = passed and cells.sum() >= 200 and abs(slope - 1.0) <= 0.1 and agree >= 0.95
+        measured.append(f"wear {wear}: {int(cells.sum())} cells, marker / rule {slope:.3f}, correlation {agree:.3f}")
+
+    return TestResult(
+        name="C8 Squeezed crust rises",
+        passed=passed,
+        measured="; ".join(measured),
+        target=">= 200 cells, 1 +- 0.1, >= 0.95",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
+def test_c9_ages_of_land_and_heat() -> TestResult:
+    # Sea floor and flooded crust have no land age. Land has one, and it cannot be older than the run. Crust that erupted is at least as young
+    # as its eruption.
+    t0 = time.perf_counter()
+    out_dir = run_planet("c9_ages", [f"--planet={OUR_PLANET.as_posix()}", "--order=6", "--span-my=100", "--capture-every-my=5"])
+    channels = load_channels(out_dir)
+    frames = load_frames(out_dir)["frames"]
+    levels = np.array([frame["sea_level_km"] for frame in frames])[:, None]
+    now = frames[-1]["t_my"]
+    height = channels["elevation"] - levels
+    land_my = channels["land_my"][-1]
+    # 50 m away from the sea level, which changes between the steps
+    sea = height[-1] < -0.05
+    land = height[-1] > 0.05
+    sea_right = float((land_my[sea] < 0.0).mean())
+    land_right = float(((land_my[land] >= 0.0) & (land_my[land] <= now + 1.0)).mean())
+    # land that rose from the sea, against land that was never under it. A coast that travels is not new land, so the neighbours were sea too.
+    near = nearest_four(cell_places(6))
+    young = float(np.median(land_my[land & (height[-3] < -0.05) & (height[-3][near].max(axis=1) < -0.05)]))
+    old = float(np.median(land_my[land & (height.min(axis=0) > 0.3)]))
+    erupted = channels["last_eruption_my"][-1]
+    crust = channels["T"][-1] > 25.0
+    hot = float(np.median(channels["hot_my"][-1][crust & (erupted > now - 5.0)]))
+    cold = float(np.median(channels["hot_my"][-1][crust & (erupted < 0.0) & (channels["peak_extension"][-1] < 0.01)]))
+    return TestResult(
+        name="C9 Ages of land and heat",
+        passed=sea_right >= 0.98 and land_right >= 0.98 and young <= 12.0 and old >= 90.0 and hot <= 10.0 and cold >= 90.0,
+        measured=f"no age under the sea {sea_right:.1%}, an age on land {land_right:.1%}, risen in the last 10 My: {young:.0f} My, always land: {old:.0f} My, hot crust: {hot:.0f} My, quiet crust: {cold:.0f} My",
+        target=">= 98 %, >= 98 %, <= 12, >= 90, <= 10, >= 90",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
+def cell_places(order: int) -> np.ndarray:
+    from astropy_healpix import HEALPix
+
+    lon, lat = (angle.to_value("rad") for angle in HEALPix(1 << order, "nested").healpix_to_lonlat(np.arange(12 << (2 * order))))
+    return np.stack([np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)], axis=1)
+
+
 def nearest_four(place: np.ndarray) -> np.ndarray:
     from scipy.spatial import cKDTree
 
@@ -288,7 +365,8 @@ def main() -> int:
         return 1
 
     tests = [test_c1_crust_is_booked, test_c2_water_is_constant, test_c3_a_continent_turns_as_one, test_c4_direct_assembly_matches_probes, test_c5_steep_land_wears,
-             test_c6_wear_takes_old_cracks, test_c7_wear_takes_shelf_rock]
+             test_c6_wear_takes_old_cracks, test_c7_wear_takes_shelf_rock,
+             test_c8_squeezed_crust_rises, test_c9_ages_of_land_and_heat]
     wanted = sys.argv[1:]
 
     if wanted:

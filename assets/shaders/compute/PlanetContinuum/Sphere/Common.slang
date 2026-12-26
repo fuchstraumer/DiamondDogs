@@ -150,6 +150,12 @@ internal float EvaluateArcStrength(float4 arcState)
     return 0.5f * arcState.x * band;
 }
 
+// Crust that an arc adds, at most 0.35 km/My. It tapers to zero at 78 km of thickness.
+internal float ArcGrowthKmPerMy(float arcStrength, float thickKm)
+{
+    return min(Uniforms.ArcDepositRate * arcStrength * saturate((78.0f - thickKm) / 42.0f), 0.35f);
+}
+
 // Unified elevation law (km) shared by Atlas, coastline mask, denudation sink, volcanic height limit, and C++ export.
 // Trenches (oceanStateY on T <= 20 km) are subtracted after the 20 km Airy blend so coast-ramp trenches stay visible.
 internal float UnifiedElevationKm(float tVal, float oceanElevKm, float oceanStateY, float flexOffsetKm, float dynTopoKm)

@@ -29,7 +29,7 @@ She read the order below and wants to "get right into that with a clean context 
 5. **Design of the shared history** (section below), BEFORE the large tidy, so that we do not polish code that it deletes. A design step with her, not a build.
 6. **Tidy:** parameters into binding groups (Lodestone, Loom), the BDA shims (both deferred; BDA and Loom design are hers or their agents': ask what is ready), `tools/` down to what we use, the largest files (`ErosionLevel.cpp`, `ErosionCascadeGpu.cpp`), READMEs that tell the present and not the history.
 7. **Build the shared history.** Goal beside the seams: time and memory. Today each level plays millions of years again, and the lakes take over half of a step on the CPU.
-8. Then the list for the new planet, and her new world. **MOVED FORWARD on 2026-12-25 (her yes): new planets come before steps 6 and 7.** Step 5 is done. Wear of high ground is built (continuum README, "How fast land wears"). Next: markers, a scatter of seeds at order 6 on her word, she picks, order 8.
+8. Then the list for the new planet, and her new world. **MOVED FORWARD on 2026-12-25 (her yes): new planets come before steps 6 and 7.** Step 5 is done. Wear of high ground is built (continuum README, "How fast land wears"). Markers and a first scatter are done (2026-12-25). Next: the start of the planets (Neon and the author), then she picks, order 7 and 8.
 
 **How we work from now on:** a new process may start behind a switch. Once she has seen it, it becomes the model, a dial, or it goes, in the same week, and the old path goes with it. No flag that only a script knows.
 
@@ -86,9 +86,17 @@ She read the order below and wants to "get right into that with a clean context 
 
 **E. After that:** PlanetGen into `modules/`, fewer programs between stages, the content compiler, the engine viewer.
 
-## Markers that would replace a shortcut (her question, 2026-12-25; ideas of Opus, not decided)
+## Shapes of the planets, and an editor for the start (her words, 2026-12-25: "they also share many of the same fundamental shapes ... quite rounded ... I really want to wrench around in this stuff, but with immediate feedback")
 
-`MarkerRecord` has 26 free bits: 16 in `LipHalf`, 4 and 6 in `Meta`.
+**With Neon since the evening of 2026-12-25** (mailbox #128: plan, suggested dials, editor). What a test showed (`tools/shapes.py`, `runs/shapes/sheet.png`, one seed, order 6):
+
+- **The start matters.** Other blocks (cratons) with the same seed: only 32 to 62 % of the land lies in the same place after 425 My.
+- **The coast of the start has no dial.** All five starts have the same outline: `SeedNoiseContinents` cuts one noise field at the land share. Its scale, warp, detail and coast ramp are constants (`k_Noise*` in `SphereConstants.hpp`), and all continents are equally thick.
+- **The run rounds coasts by a quarter** (length over root of the area: 56 at the start, 41 to 42 after 425 My). Stiffer blocks (`--trait-span=4`) keep more (48).
+- **Idea, not tested:** blocky coasts on Earth come from breaks along old weak belts with straight steps. Ours break along a mantle flow 260 km wide (`rift-radius-km`).
+- **Speed today** (whole program): the start alone 0.7 s, order 5 for 425 My 7.7 s, order 6 21 s.
+
+## Markers that replace a shortcut (**all four BUILT on 2026-12-25**, her word; `land_my` and `hot_my` have no reader yet)
 
 | Marker | Shortcut today | What we know |
 |---|---|---|

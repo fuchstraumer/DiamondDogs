@@ -119,6 +119,7 @@ void MarkerSeedTilesCS(uint3 groupId : SV_GroupID, uint3 laneId : SV_GroupThread
         MarkerHistoryOut[cell] = float4(0.0f, 0.0f, 0.0f, 0.0f);
         VolcHistoryOut[cell] = float4(0.0f, -1.0f, 0.0f, 0.0f);
         TectHistoryOut[cell] = float4(0.0f, 0.0f, 0.0f, -1.0f);
+        RockTimesOut[cell] = float4(0.0f, -1.0f, 0.0f, 0.0f);
         MarkerTraitRawOut[cell] = k_FamilyStiffness[4];
         return;
     }
@@ -166,6 +167,7 @@ void MarkerSeedTilesCS(uint3 groupId : SV_GroupID, uint3 laneId : SV_GroupThread
         MarkerHistoryOut[cell] = float4(float(terraneId), 0.0f, 0.0f, 0.0f);
         VolcHistoryOut[cell] = float4(0.0f, -1.0f, 0.0f, 0.0f);
         TectHistoryOut[cell] = float4(0.0f, 0.0f, 0.0f, -1.0f);
+        RockTimesOut[cell] = float4(0.0f, -1.0f, 0.0f, 0.0f);
         MarkerTraitRawOut[cell] = k_FamilyStiffness[family];
     }
     else
@@ -179,6 +181,7 @@ void MarkerSeedTilesCS(uint3 groupId : SV_GroupID, uint3 laneId : SV_GroupThread
         MarkerHistoryOut[cell] = float4(0.0f, 0.0f, 0.0f, 0.0f);
         VolcHistoryOut[cell] = float4(0.0f, -1.0f, 0.0f, 0.0f);
         TectHistoryOut[cell] = float4(0.0f, 0.0f, 0.0f, -1.0f);
+        RockTimesOut[cell] = float4(0.0f, -1.0f, 0.0f, 0.0f);
         MarkerTraitRawOut[cell] = k_FamilyStiffness[4];
     }
 

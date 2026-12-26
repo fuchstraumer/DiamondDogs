@@ -157,7 +157,9 @@ namespace
                 CreateAndSupplyBufferBytes(resources, graph, VolcHistoryKey, std::as_bytes(std::span{ zeroVolcHistory }), "Sphere.VolcHistory", bufs.VolcHistory) &&
                 CreateReadbackBuffer(resources, sizeof(float) * 4u * static_cast<uint64_t>(mesh.CellCount), "Sphere.VolcHistoryReadback", bufs.VolcHistoryReadback) &&
                 CreateAndSupplyBufferBytes(resources, graph, TectHistoryKey, std::as_bytes(std::span{ zeroVolcHistory }), "Sphere.TectHistory", bufs.TectHistory) &&
+                CreateAndSupplyBufferBytes(resources, graph, RockTimesKey, std::as_bytes(std::span{ zeroVolcHistory }), "Sphere.RockTimes", bufs.RockTimes) &&
                 CreateReadbackBuffer(resources, sizeof(float) * 4u * static_cast<uint64_t>(mesh.CellCount), "Sphere.TectHistoryReadback", bufs.TectHistoryReadback) &&
+                CreateReadbackBuffer(resources, sizeof(float) * 4u * static_cast<uint64_t>(mesh.CellCount), "Sphere.RockTimesReadback", bufs.RockTimesReadback) &&
                 CreateReadbackBuffer(resources, sizeof(int32_t) * static_cast<uint64_t>(k_MarkerAllocHeaderInts + cfg.MarkerPoolTiles), "Sphere.MarkerAllocReadback", bufs.MarkerAllocReadback) &&
                 CreateReadbackBuffer(resources, sizeof(float) * static_cast<uint64_t>(mesh.CellCount) * static_cast<uint64_t>(k_MarkerFamilyCount), "Sphere.RockFamilyReadback", bufs.RockFamilyReadback);
         }
@@ -432,8 +434,12 @@ namespace
     std::vector<float> scratchMetaGrade;
     std::vector<float> scratchWornKm;
     std::vector<float> scratchTectHistory;
-    std::vector<float> scratchWarmCarbonateMy;
-    std::vector<float> scratchCoolClasticMy;
+    std::vector<float> scratchRockTimes;
+    std::vector<float> scratchRockUplift;
+    std::vector<float> scratchLandMy;
+    std::vector<float> scratchHotMy;
+    std::vector<float> scratchWarmCarbonateKm;
+    std::vector<float> scratchCoolClasticKm;
     std::vector<float> scratchPeakExtension;
     std::vector<float> scratchLastOrogenyMy;
     DepressionStats finalDepressions{};
@@ -512,8 +518,11 @@ namespace
                 channels.push_back(planet::patch::PconChannelSpec{ "cold_strain", 1u, planet::patch::PconElementType::Float32 });
                 channels.push_back(planet::patch::PconChannelSpec{ "worn_km", 1u, planet::patch::PconElementType::Float32 });
                 channels.push_back(planet::patch::PconChannelSpec{ "last_orogeny_my", 1u, planet::patch::PconElementType::Float32 });
-                channels.push_back(planet::patch::PconChannelSpec{ "warm_carbonate_my", 1u, planet::patch::PconElementType::Float32 });
-                channels.push_back(planet::patch::PconChannelSpec{ "cool_clastic_my", 1u, planet::patch::PconElementType::Float32 });
+                channels.push_back(planet::patch::PconChannelSpec{ "warm_carbonate_km", 1u, planet::patch::PconElementType::Float32 });
+                channels.push_back(planet::patch::PconChannelSpec{ "cool_clastic_km", 1u, planet::patch::PconElementType::Float32 });
+                channels.push_back(planet::patch::PconChannelSpec{ "rock_uplift", 1u, planet::patch::PconElementType::Float32 });
+                channels.push_back(planet::patch::PconChannelSpec{ "land_my", 1u, planet::patch::PconElementType::Float32 });
+                channels.push_back(planet::patch::PconChannelSpec{ "hot_my", 1u, planet::patch::PconElementType::Float32 });
                 channels.push_back(planet::patch::PconChannelSpec{ "peak_extension", 1u, planet::patch::PconElementType::Float32 });
 
                 const size_t nCells = static_cast<size_t>(mesh.CellCount);
@@ -529,8 +538,12 @@ namespace
                 scratchMetaGrade.resize(nCells, 0.0f);
                 scratchWornKm.resize(nCells, 0.0f);
                 scratchTectHistory.resize(nCells * 4u, 0.0f);
-                scratchWarmCarbonateMy.resize(nCells, 0.0f);
-                scratchCoolClasticMy.resize(nCells, 0.0f);
+                scratchRockTimes.resize(nCells * 4u, 0.0f);
+                scratchRockUplift.resize(nCells, 0.0f);
+                scratchLandMy.resize(nCells, 0.0f);
+                scratchHotMy.resize(nCells, 0.0f);
+                scratchWarmCarbonateKm.resize(nCells, 0.0f);
+                scratchCoolClasticKm.resize(nCells, 0.0f);
                 scratchPeakExtension.resize(nCells, 0.0f);
                 scratchLastOrogenyMy.resize(nCells, -1.0f);
             }
@@ -1153,6 +1166,18 @@ namespace
                         scratchWornKm[c] = scratchVolcHistory[c * 4u + 3u];
                     }
 
+                    if (!ReadbackFloats(resources, *graph, bufs.RockTimes, bufs.RockTimesReadback, scratchRockTimes))
+                    {
+                        return false;
+                    }
+
+                    for (size_t c = 0u; c < nCells; ++c)
+                    {
+                        scratchRockUplift[c] = scratchRockTimes[c * 4u + 0u];
+                        scratchLandMy[c] = scratchRockTimes[c * 4u + 1u];
+                        scratchHotMy[c] = scratchRockTimes[c * 4u + 2u];
+                    }
+
                     if (!ReadbackFloats(resources, *graph, bufs.TectHistory, bufs.TectHistoryReadback, scratchTectHistory))
                     {
                         return false;
@@ -1160,8 +1185,8 @@ namespace
 
                     for (size_t c = 0u; c < nCells; ++c)
                     {
-                        scratchWarmCarbonateMy[c] = scratchTectHistory[c * 4u + 0u];
-                        scratchCoolClasticMy[c] = scratchTectHistory[c * 4u + 1u];
+                        scratchWarmCarbonateKm[c] = scratchTectHistory[c * 4u + 0u];
+                        scratchCoolClasticKm[c] = scratchTectHistory[c * 4u + 1u];
                         scratchPeakExtension[c] = scratchTectHistory[c * 4u + 2u];
                         scratchLastOrogenyMy[c] = scratchTectHistory[c * 4u + 3u];
                     }
@@ -1173,8 +1198,11 @@ namespace
                         rawArchive->WriteFloatFrame("cold_strain", rawFrameIdx, scratchColdStrain) != planet::patch::PconError::Success ||
                         rawArchive->WriteFloatFrame("worn_km", rawFrameIdx, scratchWornKm) != planet::patch::PconError::Success ||
                         rawArchive->WriteFloatFrame("last_orogeny_my", rawFrameIdx, scratchLastOrogenyMy) != planet::patch::PconError::Success ||
-                        rawArchive->WriteFloatFrame("warm_carbonate_my", rawFrameIdx, scratchWarmCarbonateMy) != planet::patch::PconError::Success ||
-                        rawArchive->WriteFloatFrame("cool_clastic_my", rawFrameIdx, scratchCoolClasticMy) != planet::patch::PconError::Success ||
+                        rawArchive->WriteFloatFrame("warm_carbonate_km", rawFrameIdx, scratchWarmCarbonateKm) != planet::patch::PconError::Success ||
+                        rawArchive->WriteFloatFrame("cool_clastic_km", rawFrameIdx, scratchCoolClasticKm) != planet::patch::PconError::Success ||
+                        rawArchive->WriteFloatFrame("rock_uplift", rawFrameIdx, scratchRockUplift) != planet::patch::PconError::Success ||
+                        rawArchive->WriteFloatFrame("land_my", rawFrameIdx, scratchLandMy) != planet::patch::PconError::Success ||
+                        rawArchive->WriteFloatFrame("hot_my", rawFrameIdx, scratchHotMy) != planet::patch::PconError::Success ||
                         rawArchive->WriteFloatFrame("peak_extension", rawFrameIdx, scratchPeakExtension) != planet::patch::PconError::Success)
                     {
                         return false;
@@ -1515,7 +1543,8 @@ namespace
                     rawIndex << "  \"cold_strain_note\": \"strain of the rock now at the surface since it was cold enough to break, 0 to 4.095\",\n";
                     rawIndex << "  \"worn_km_note\": \"rock that denudation took off the top of the crust, in km\",\n";
                     rawIndex << "  \"damage_note\": \"damage is thickness x damage (km); peak_damage is damage, 0 to 1.5\",\n";
-                    rawIndex << "  \"tect_history_note\": \"last_orogeny_my (-1 if none), warm_carbonate_my (clear tropical shelf -0.6..0 km), cool_clastic_my (cool or turbid shelf -0.6..0 km), peak_extension (cumulative ln(beta), damped on basin inversion)\",\n";
+                    rawIndex << "  \"tect_history_note\": \"last_orogeny_my (-1 if none), warm_carbonate_km and cool_clastic_km (shelf rock that is left), peak_extension (cumulative ln(beta), damped on basin inversion)\",\n";
+                    rawIndex << "  \"rock_times_note\": \"rock_uplift: km per My from thicker or thinner crust, before the wear, mean over 7.5 My; land_my: My above the sea, -1 under it; hot_my: My since the crust was stretched or magma came in\",\n";
                 }
 
                 rawIndex << "  \"frames\": [\n";
@@ -1704,7 +1733,9 @@ namespace
         WaitAndDestroy(resources, bufs.RockFamilyReadback);
         WaitAndDestroy(resources, bufs.MarkerAllocReadback);
         WaitAndDestroy(resources, bufs.TectHistoryReadback);
+        WaitAndDestroy(resources, bufs.RockTimesReadback);
         WaitAndDestroy(resources, bufs.TectHistory);
+        WaitAndDestroy(resources, bufs.RockTimes);
         WaitAndDestroy(resources, bufs.VolcHistoryReadback);
         WaitAndDestroy(resources, bufs.VolcHistory);
         WaitAndDestroy(resources, bufs.MarkerHistory);

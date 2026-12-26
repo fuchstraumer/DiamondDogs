@@ -326,9 +326,7 @@ void ArcDepositCS(uint3 tid : SV_DispatchThreadID, uint3 groupId : SV_GroupID, u
                 {
                     // Bounded Andean/Cascade volcanic arc accretion (tapers to zero by 78 km thickness,
                     // with a hard per-cell per-step rate cap of 0.35 km/My to prevent single-cell spikes)
-                    const float capFactor = saturate((78.0f - tSelf) / 42.0f);
-                    const float rawAdd = Uniforms.DtMy * Uniforms.ArcDepositRate * arcStrength * capFactor;
-                    const float addT = min(rawAdd, 0.35f * Uniforms.DtMy);
+                    const float addT = Uniforms.DtMy * ArcGrowthKmPerMy(arcStrength, tSelf);
                     localArcAdd = addT;
                     ThicknessRW[idx] = tSelf + addT;
                     VolcRW[idx] = VolcRW[idx] + addT;
@@ -762,6 +760,10 @@ void DenudeDepositCS(uint3 tid : SV_DispatchThreadID)
         if (basinCell)
         {
             BasinFillRW[idx] = BasinFillRW[idx] + addT;
+        }
+        else
+        {
+            WearStepRW[idx] = -addT;
         }
     }
 }

@@ -20,20 +20,34 @@ static const uint k_MarkerMaxPerCell = 8u;
 // Meta word bit layout (32 bits total):
 //   bits  0..3  (4b): rockFamily   (0..9; column family that drives Trait stiffness)
 //   bit   4     (1b): alive
-//   bits  5..8  (4b): free
+//   bits  5..8  (4b): hotTime      (low bits)
 //   bit   9     (1b): inOrogeny    (hysteresis flag for active collision episode)
 //   bits 10..14 (5b): peakDamage   (low bits)
 //   bit  15     (1b): exhumedMeta  (surface-only metamorphic label when unroofed >= 15 km)
 //   bits 16..22 (7b): peakThickKm  (0..127 km, 1.0 km steps)
-//   bits 23..28 (6b): free
+//   bits 23..28 (6b): hotTime      (high bits; My, 0 = hot at the start or before)
 //   bits 29..31 (3b): peakDamage   (high bits; D in [0, 1.5] -> 0..255)
 static const uint k_MetaInOrogenyBit = 0x0200u;
-static const float k_CoverFixedScale = 64.0f;
-static const float k_CoverInvFixedScale = 1.0f / 64.0f;
+static const float k_CoverFixedScale = 100.0f;
+static const uint k_CoverMask = 0x7FFu;
+static const uint k_CoolCoverShift = 11u;
+static const uint k_LandTimeShift = 22u;
+static const uint k_LandTimeSea = 1023u;
+static const uint k_LatestTime = 1022u;
+static const uint k_LandTimeBits = 0x3FFu << k_LandTimeShift;
+static const uint k_HotTimeLowShift = 5u;
+static const uint k_HotTimeLowMask = 0xFu;
+static const uint k_HotTimeHighShift = 23u;
+static const uint k_HotTimeHighMask = 0x3Fu;
+static const uint k_HotTimeBits = (k_HotTimeLowMask << k_HotTimeLowShift) | (k_HotTimeHighMask << k_HotTimeHighShift);
+static const float k_UpliftFixedScale = 10000.0f;
+static const float k_LowestUplift = -2.0f;
+// The uplift is a mean over the time that the erosion runs.
+static const float k_UpliftMemoryMy = 7.5f;
 static const float k_PeakExtFixedScale = 8192.0f;
 static const float k_PeakExtInvFixedScale = 1.0f / 8192.0f;
 static const float k_ShelfFloorKm = -0.6f;
-// Shelf rock that lasts. The patch tool turns shelf time into rock with the same number (TerraneStrata, k_ShelfMPerMy).
+// Shelf rock that lasts, where the planet brings no worn rock.
 static const float k_ShelfKmPerMy = 0.04f;
 static const uint k_MetaTerraneMask = 0xFFFFu;
 static const uint k_VolcSourceShift = 16u;
@@ -153,9 +167,15 @@ internal float3 ParallelTransport(float3 v, float3 p0, float3 p1)
     return ProjectTangent(vNew, p1);
 }
 
+// New crust: no uplift yet.
 internal uint PackLipKm(float lipKm)
 {
-    return (f32tof16(max(lipKm, 0.0f)) & 0xFFFFu) << 16u;
+    return ((f32tof16(max(lipKm, 0.0f)) & 0xFFFFu) << 16u) | uint(-k_LowestUplift * k_UpliftFixedScale);
+}
+
+internal uint ReplaceLipKm(uint lipHalf, float lipKm)
+{
+    return ((f32tof16(max(lipKm, 0.0f)) & 0xFFFFu) << 16u) | (lipHalf & 0xFFFFu);
 }
 
 internal float UnpackLipKm(uint lipHalf)
@@ -296,21 +316,53 @@ internal uint ReplaceGradeAndWorn(uint terraneVolc, uint metaGrade, float wornKm
     return kept | ((metaGrade & k_MetaGradeMask) << k_MetaGradeShift) | (wornSteps << k_WornShift);
 }
 
-internal uint PackCoverHalfs(float warmCarbonateMy, float coolClasticMy, uint seed)
+internal float UnpackUplift(uint lipHalf)
 {
-    const uint lo = QuantizeFixedU16Stochastic(warmCarbonateMy, k_CoverFixedScale, seed ^ 0x13579BDFu);
-    const uint hi = QuantizeFixedU16Stochastic(coolClasticMy, k_CoverFixedScale, seed ^ 0x2468ACE0u);
-    return (lo & 0xFFFFu) | ((hi & 0xFFFFu) << 16u);
+    return (float(lipHalf & 0xFFFFu) / k_UpliftFixedScale) + k_LowestUplift;
 }
 
-internal float UnpackWarmCarbonateMy(uint coverHalfs)
+internal uint ReplaceUplift(uint lipHalf, float upliftKmPerMy, uint seed)
 {
-    return float(coverHalfs & 0xFFFFu) * k_CoverInvFixedScale;
+    return (lipHalf & 0xFFFF0000u) | QuantizeFixedU16Stochastic(upliftKmPerMy - k_LowestUplift, k_UpliftFixedScale, seed ^ 0x1B873593u);
 }
 
-internal float UnpackCoolClasticMy(uint coverHalfs)
+internal uint TimeStamp(float timeMy)
 {
-    return float((coverHalfs >> 16u) & 0xFFFFu) * k_CoverInvFixedScale;
+    return uint(clamp(timeMy + 0.5f, 1.0f, float(k_LatestTime)));
+}
+
+internal uint ReplaceHotTime(uint meta, uint stamp)
+{
+    return (meta & ~k_HotTimeBits)
+        | ((stamp & k_HotTimeLowMask) << k_HotTimeLowShift)
+        | (((stamp >> 4u) & k_HotTimeHighMask) << k_HotTimeHighShift);
+}
+
+internal uint UnpackHotTime(uint meta)
+{
+    return ((meta >> k_HotTimeLowShift) & k_HotTimeLowMask) | (((meta >> k_HotTimeHighShift) & k_HotTimeHighMask) << 4u);
+}
+
+internal uint UnpackLandTime(uint cover)
+{
+    return cover >> k_LandTimeShift;
+}
+
+internal uint PackCover(float warmCarbonateKm, float coolClasticKm, uint landTime, uint seed)
+{
+    const uint warm = min(QuantizeFixedU16Stochastic(warmCarbonateKm, k_CoverFixedScale, seed ^ 0x13579BDFu), k_CoverMask);
+    const uint cool = min(QuantizeFixedU16Stochastic(coolClasticKm, k_CoverFixedScale, seed ^ 0x2468ACE0u), k_CoverMask);
+    return warm | (cool << k_CoolCoverShift) | (landTime << k_LandTimeShift);
+}
+
+internal float UnpackWarmCarbonateKm(uint cover)
+{
+    return float(cover & k_CoverMask) / k_CoverFixedScale;
+}
+
+internal float UnpackCoolClasticKm(uint cover)
+{
+    return float((cover >> k_CoolCoverShift) & k_CoverMask) / k_CoverFixedScale;
 }
 
 internal uint PackTectHalfs(float lastOrogenyTimeMy, float peakExtension, uint seed)

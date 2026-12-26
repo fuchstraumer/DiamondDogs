@@ -275,6 +275,7 @@ namespace continuum::sphere
     constexpr loom::ResourceKey<loom::Buffer> MarkerHistoryKey{ "Sphere.MarkerHistory" };
     constexpr loom::ResourceKey<loom::Buffer> VolcHistoryKey{ "Sphere.VolcHistory" };
     constexpr loom::ResourceKey<loom::Buffer> TectHistoryKey{ "Sphere.TectHistory" };
+    constexpr loom::ResourceKey<loom::Buffer> RockTimesKey{ "Sphere.RockTimes" };
 
     constexpr loom::ResourceKey<loom::Image> SheetImageKey{ "Sphere.SheetImage" };
 

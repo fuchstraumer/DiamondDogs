@@ -513,12 +513,12 @@ def _render_history_rgb(
         color = _color_ramp(age, ((255, 238, 150), (236, 120, 80), (150, 60, 130), (72, 62, 140)))
         cover = np.where(last_my >= 0.0, 0.94, 0.0)
     elif layer_id == "shelf_cover":
-        warm = np.maximum(field("warm_carbonate_my"), 0.0)
-        cool = np.maximum(field("cool_clastic_my"), 0.0)
+        warm = np.maximum(field("warm_carbonate_km"), 0.0)
+        cool = np.maximum(field("cool_clastic_km"), 0.0)
         total = warm + cool
         share = warm / np.maximum(total, 1.0e-6)
         color = _color_ramp(share, ((230, 132, 58), (150, 172, 128), (60, 222, 208)))
-        cover = 1.0 - np.exp(-total / 40.0)
+        cover = 1.0 - np.exp(-total / 1.6)
     else:
         value = field("peak_extension")
         color = _color_ramp(
@@ -759,7 +759,7 @@ LAYER_FIELDS: dict[str, tuple[str, ...]] = {
     "dynamic_topo": ("thickness_km", "dynamic_topo_km"),
     "meta_grade": ("thickness_km", "meta_grade"),
     "orogeny_age": ("thickness_km", "last_orogeny_my"),
-    "shelf_cover": ("thickness_km", "warm_carbonate_my", "cool_clastic_my"),
+    "shelf_cover": ("thickness_km", "warm_carbonate_km", "cool_clastic_km"),
     "peak_extension": ("thickness_km", "peak_extension"),
 }
 
