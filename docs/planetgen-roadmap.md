@@ -8,6 +8,24 @@ Design of the direction: `planetgen-quadtree-erosion.md`. State and commands: `p
 **This file is the one list again (2026-12-25, her question: "didn't we have another working plan we didn't complete too? Why did we split plans").** The split: on the evening of 24 December she put descriptor leftovers, rivers and constants, `modules/` and the content compiler
 in front, and I wrote them into a new file, `planetgen-next-plan.md`. The same evening `modules/` and the compiler were put off, so the work came back to stage 3 of this file, but the notes stayed in the other. From now on: open work is listed HERE. The next plan keeps the details, tests and pictures of the days it covers, and gets no work of its own.
 
+## Order of 2026-12-26 (her yes)
+
+0. Neon: seas without a strait are water in the climate (#140), then new climate runs.
+1. Reference runs on 4 of the 16 new places, chain of levels, today's program. Look at K, bumps, volcanoes.
+2. Rain, snow and evaporation of the climate into the erosion (C1). Rain changes K, so look at K once more here.
+3. One region on one clock (step 7): "known first" transport, then faster lakes, then the neighbour table. This is the tile work and the speed work together. Tidy only the files that it touches.
+4. Coarse root that counts the sediment per shore cell (stage 5), then the sea floor (stage 4), then sand and mud, waves, wind (stage 7).
+5. Amplification as a real pass, beside 3 or after it. A fork for her.
+State of sediment: S1 (rivers) and S2 (lakes) done; S3 (sea floor), S4 (where the grains come from) not started; of S5 only the banks and fans.
+
+## Edit a planet by hand, and last steps at order 9 (her ideas, 2026-12-26; plan: `planetgen-clocks-plan.md`, waits for her)
+
+- **Her words:** tectonics does "the heavy lifting", and then "we can go in and say "hey, cut this strait open" or "move this coastline a bit"". First case: the great sea of Inland sea, today only a rule (thin floor = ocean).
+- **Her second idea:** a few "finalization" steps over the last 10 to 20 My at order 9 (12.7 km cells), so that patch and amplification have a smaller step to bridge.
+- **Opus, proposal:** the two fit together: refine, apply the edits, let sea level, plate bending and wear settle, then hand over. The saved planets stay as they are; the result is a new file.
+- **Known:** computed from order 8 (962 s for 445 My): about 17 s per My, so 3 to 6 minutes for 10 to 20 My, and about 8 GB. Not measured. The option accepts order 9. There is no restart from a saved frame, and markers are not in the frames.
+- **Gain only where the ground is active:** torn coasts, rifts, volcano edges. Mantle (260 km) and plate bending are already smooth at 25 km. The bumps on torn coasts are no argument for it: they come from the grid, and must go first.
+
 ## THE NEXT STEP: the clean break (her decision, 2026-12-25, about 09:15)
 
 Her words: "now more than ever is a time to make our break from the existing model". "Polish the hard edges and distill our code to it's purest essence (also merge the climate model once I commit ...)". "Come off the throttle and do a bit of the art of zen type stuff: clean the code, maintain it, tend to it, make it pretty and maintainable and consistent."
