@@ -189,7 +189,6 @@ namespace planet::patch
         const double tNow = framesJson[static_cast<size_t>(chosenFrame)].value("t_my", 0.0);
         const double tPrev = framesJson[static_cast<size_t>(chosenFrame - 1)].value("t_my", 0.0);
         const double seaNow = framesJson[static_cast<size_t>(chosenFrame)].value("sea_level_km", -0.5);
-        const double seaPrev = framesJson[static_cast<size_t>(chosenFrame - 1)].value("sea_level_km", -0.5);
 
         out.TimeMy = tNow;
         out.DtMy = std::max(tNow - tPrev, 1e-6);
@@ -241,190 +240,33 @@ namespace planet::patch
             return std::unexpected(PatchError::MissingField);
         }
 
-        // Load elevation (prefer unified elevation, fall back to Airy + ocean_elev + flexure + dyn_topo)
-        std::vector<float> elevNow;
-        std::vector<float> elevPrev;
-        std::vector<float> elevNext;
-        const bool hasNext = chosenFrame + 1 < frameCount;
-        const bool hasElevInArchive = archive.has_value() && archive->FindChannel("elevation").has_value();
-        const bool hasElevMeta = meta.contains("elevation_file") && meta["elevation_file"].is_string();
+        std::vector<float> elevation;
 
-        if (hasElevInArchive || (!archive.has_value() && hasElevMeta))
+        if (!ReadChannelFrame(archive, run_dir, "elevation", "elevation_frames.f32", chosenFrame, out.CellCount, 1, elevation))
         {
-            const std::filesystem::path elevFile = hasElevMeta ? meta["elevation_file"].get<std::string>() : "elevation_frames.f32";
-
-            if (!ReadChannelFrame(archive, run_dir, "elevation", elevFile, chosenFrame, out.CellCount, 1, elevNow) ||
-                !ReadChannelFrame(archive, run_dir, "elevation", elevFile, chosenFrame - 1, out.CellCount, 1, elevPrev) ||
-                (hasNext && !ReadChannelFrame(archive, run_dir, "elevation", elevFile, chosenFrame + 1, out.CellCount, 1, elevNext)))
-            {
-                return std::unexpected(PatchError::MissingField);
-            }
-        }
-        else
-        {
-            std::vector<float> tPrevVec;
-
-            if (!ReadChannelFrame(archive, run_dir, "T", "T_frames.f32", chosenFrame - 1, out.CellCount, 1, tPrevVec))
-            {
-                return std::unexpected(PatchError::MissingField);
-            }
-
-            const nlohmann::json elevCfg = meta.value("elevation", nlohmann::json::object());
-            const double t0Km = elevCfg.value("t0_km", 36.0);
-            const double elevPerT = elevCfg.value("elev_per_t", 1.0 - (2800.0 / 3300.0));
-            const double oceanFloorKm = elevCfg.value("ocean_floor_km", -4.0);
-            const double oceanBlendKm = meta.value("ocean_blend_km", 20.0);
-
-            std::vector<float> oceanNow;
-            std::vector<float> oceanPrev;
-            const std::filesystem::path oceanFile = (meta.contains("ocean_elev_file") && meta["ocean_elev_file"].is_string())
-                ? meta["ocean_elev_file"].get<std::string>()
-                : "ocean_elev_frames.f32";
-            const bool hasOceanElev =
-                (archive.has_value() ? archive->FindChannel("ocean_elev").has_value() : (meta.contains("ocean_elev_file") && meta["ocean_elev_file"].is_string())) &&
-                ReadChannelFrame(archive, run_dir, "ocean_elev", oceanFile, chosenFrame, out.CellCount, 1, oceanNow) &&
-                ReadChannelFrame(archive, run_dir, "ocean_elev", oceanFile, chosenFrame - 1, out.CellCount, 1, oceanPrev);
-
-            std::vector<float> flexNow;
-            std::vector<float> flexPrev;
-            const std::filesystem::path flexFile = (meta.contains("flexure_offset_file") && meta["flexure_offset_file"].is_string())
-                ? meta["flexure_offset_file"].get<std::string>()
-                : "flexure_offset_frames.f32";
-            const bool hasFlex =
-                (archive.has_value() ? archive->FindChannel("flexure_offset").has_value() : (meta.contains("flexure_offset_file") && meta["flexure_offset_file"].is_string())) &&
-                ReadChannelFrame(archive, run_dir, "flexure_offset", flexFile, chosenFrame, out.CellCount, 1, flexNow) &&
-                ReadChannelFrame(archive, run_dir, "flexure_offset", flexFile, chosenFrame - 1, out.CellCount, 1, flexPrev);
-
-            std::vector<float> dynNow;
-            std::vector<float> dynPrev;
-            const std::filesystem::path dynFile = (meta.contains("dynamic_topo_file") && meta["dynamic_topo_file"].is_string())
-                ? meta["dynamic_topo_file"].get<std::string>()
-                : "dynamic_topo_frames.f32";
-            const bool hasDyn =
-                (archive.has_value() ? archive->FindChannel("dynamic_topo").has_value() : (meta.contains("dynamic_topo_file") && meta["dynamic_topo_file"].is_string())) &&
-                ReadChannelFrame(archive, run_dir, "dynamic_topo", dynFile, chosenFrame, out.CellCount, 1, dynNow) &&
-                ReadChannelFrame(archive, run_dir, "dynamic_topo", dynFile, chosenFrame - 1, out.CellCount, 1, dynPrev);
-
-            elevNow.resize(static_cast<size_t>(out.CellCount));
-            elevPrev.resize(static_cast<size_t>(out.CellCount));
-
-            const math::DoubleVector t0Lanes = math::DoubleVector::Replicate(t0Km);
-            const math::DoubleVector perTLanes = math::DoubleVector::Replicate(elevPerT);
-            const math::DoubleVector floorLanes = math::DoubleVector::Replicate(oceanFloorKm);
-            const math::DoubleVector oneLanes = math::DoubleVector::Replicate(1.0);
-            const float blendKm = std::max(static_cast<float>(oceanBlendKm), 1e-6f);
-            const math::FloatVector8 blendSpan = math::FloatVector8::Replicate(blendKm);
-            const math::FloatVector8 zero8 = math::FloatVector8::Zero();
-            const math::FloatVector8 one8 = math::FloatVector8::Replicate(1.0f);
-            const math::FloatVector8 minusTwo8 = math::FloatVector8::Replicate(-2.0f);
-            const math::FloatVector8 three8 = math::FloatVector8::Replicate(3.0f);
-
-            // CellCount is 12 * 4^order, so there is no tail after the groups of 4
-            for (int32_t i = 0; i < out.CellCount; i += 4)
-            {
-                // The smoothstep is float math, 8 lanes wide. The last group overlaps and computes the
-                // same values.
-                const int32_t wide = std::min(i, out.CellCount - 8);
-                math::FloatVector8 t = math::FloatVector8::Load(out.ThicknessKm.data() + wide) / blendSpan;
-                t = math::Select(t.CompareLess(zero8), t, zero8);
-                t = math::Select(t.CompareGreater(one8), t, one8);
-                std::array<float, 16> blend;
-                const math::FloatVector8 smoothA = t * t * minusTwo8.MultiplyAdd(t, three8);
-                smoothA.Store(blend.data());
-                t = math::FloatVector8::Load(tPrevVec.data() + wide) / blendSpan;
-                t = math::Select(t.CompareLess(zero8), t, zero8);
-                t = math::Select(t.CompareGreater(one8), t, one8);
-                const math::FloatVector8 smoothB = t * t * minusTwo8.MultiplyAdd(t, three8);
-                smoothB.Store(blend.data() + 8);
-
-                const math::DoubleVector tA = math::DoubleVector::LoadFloat(out.ThicknessKm.data() + i);
-                const math::DoubleVector tB = math::DoubleVector::LoadFloat(tPrevVec.data() + i);
-                const math::DoubleVector airyA = (tA - t0Lanes) * perTLanes;
-                const math::DoubleVector airyB = (tB - t0Lanes) * perTLanes;
-                const math::DoubleVector ocA = hasOceanElev
-                    ? math::DoubleVector::LoadFloat(oceanNow.data() + i)
-                    : floorLanes;
-                const math::DoubleVector ocB = hasOceanElev
-                    ? math::DoubleVector::LoadFloat(oceanPrev.data() + i)
-                    : floorLanes;
-                const math::DoubleVector bA = math::DoubleVector::LoadFloat(blend.data() + (i - wide));
-                const math::DoubleVector bB = math::DoubleVector::LoadFloat(blend.data() + 8 + (i - wide));
-                math::DoubleVector hA = tA.MultiplyAdd(perTLanes, ocA).MultiplyAdd(oneLanes - bA, airyA * bA);
-                math::DoubleVector hB = tB.MultiplyAdd(perTLanes, ocB).MultiplyAdd(oneLanes - bB, airyB * bB);
-
-                if (hasFlex)
-                {
-                    hA += math::DoubleVector::LoadFloat(flexNow.data() + i);
-                    hB += math::DoubleVector::LoadFloat(flexPrev.data() + i);
-                }
-
-                if (hasDyn)
-                {
-                    hA += math::DoubleVector::LoadFloat(dynNow.data() + i);
-                    hB += math::DoubleVector::LoadFloat(dynPrev.data() + i);
-                }
-
-                hA.StoreFloat(elevNow.data() + i);
-                hB.StoreFloat(elevPrev.data() + i);
-            }
+            return std::unexpected(PatchError::MissingField);
         }
 
         out.ElevationAboveSeaKm.resize(static_cast<size_t>(out.CellCount));
-        out.UpliftMmYr.resize(static_cast<size_t>(out.CellCount));
+        const math::FloatVector8 seaLanes = math::FloatVector8::Replicate(static_cast<float>(seaNow));
+        const math::FloatVector8 noLanes = math::FloatVector8::Zero();
 
-        
-
+        // CellCount is 12 * 4^order: whole groups of 8 from order 1 on, and order 0 repeats 4 cells
+        for (size_t next = 0u; next < elevation.size(); next += 8u)
         {
-            int32_t i = 0;
-            const math::Vector seaNowV{ static_cast<float>(seaNow) };
-            const math::Vector seaPrevV{ static_cast<float>(seaPrev) };
-            const math::Vector invDtV{ static_cast<float>(1.0 / out.DtMy) };
-            const math::Vector zeroV{ 0.0f };
-
-            for (; i + 4 <= out.CellCount; i += 4)
-            {
-                const math::Vector hNowV = math::Vector::Load(elevNow.data() + i) - seaNowV;
-                const math::Vector hPrevV = math::Vector::Load(elevPrev.data() + i) - seaPrevV;
-                const math::Vector rateV = (hNowV - hPrevV) * invDtV;
-                const math::VectorMask landMask = hNowV.CompareGreater(zeroV);
-                const math::Vector upliftV = math::Select(landMask, zeroV, rateV);
-                hNowV.Store(out.ElevationAboveSeaKm.data() + i);
-                upliftV.Store(out.UpliftMmYr.data() + i);
-            }
-
-            for (; i < out.CellCount; ++i)
-            {
-                const size_t idx = static_cast<size_t>(i);
-                const float hNow = elevNow[idx] - static_cast<float>(seaNow);
-                const float hPrev = elevPrev[idx] - static_cast<float>(seaPrev);
-                out.ElevationAboveSeaKm[idx] = hNow;
-                out.UpliftMmYr[idx] = (hNow > 0.0f) ? ((hNow - hPrev) / static_cast<float>(out.DtMy)) : 0.0f;
-            }
+            const size_t i = std::min(next, elevation.size() - 8u);
+            (math::FloatVector8::Load(elevation.data() + i) - seaLanes).Store(out.ElevationAboveSeaKm.data() + i);
         }
 
-        if (!elevNext.empty())
+        // the uplift counts on land only
+        if (ReadChannelFrame(archive, run_dir, "rock_uplift", "rock_uplift_frames.f32", chosenFrame, out.CellCount, 1, out.UpliftMmYr))
         {
-            const nlohmann::json& nextJson = framesJson[static_cast<size_t>(chosenFrame + 1)];
-            const float seaRise = static_cast<float>(nextJson.value("sea_level_km", -0.5) - seaNow);
-            const float invNextMy = static_cast<float>(1.0 / std::max(nextJson.value("t_my", 0.0) - tNow, 1.0e-6));
-
-            const math::FloatVector8 riseLanes = math::FloatVector8::Replicate(seaRise);
-            const math::FloatVector8 invLanes = math::FloatVector8::Replicate(invNextMy);
-            size_t i = 0u;
-
-            for (; i + 8u <= elevNext.size(); i += 8u)
+            for (size_t next = 0u; next < elevation.size(); next += 8u)
             {
-                const math::FloatVector8 rise = math::FloatVector8::Load(elevNext.data() + i) -
-                    math::FloatVector8::Load(elevNow.data() + i);
-                ((rise - riseLanes) * invLanes).Store(elevNext.data() + i);
+                const size_t i = std::min(next, elevation.size() - 8u);
+                const math::VectorMask8 isLand = math::FloatVector8::Load(out.ElevationAboveSeaKm.data() + i).CompareGreater(noLanes);
+                math::Select(isLand, noLanes, math::FloatVector8::Load(out.UpliftMmYr.data() + i)).Store(out.UpliftMmYr.data() + i);
             }
-
-            for (; i < elevNext.size(); ++i)
-            {
-                elevNext[i] = (elevNext[i] - elevNow[i] - seaRise) * invNextMy;
-            }
-
-            KeepLastingUplift(elevNext, out.UpliftMmYr);
         }
 
         // Damage -> KMult. The rock layers carry the strength of the rock.
@@ -537,13 +379,23 @@ namespace planet::patch
         {
             ReadChannelFrame(archive, run_dir, "worn_km", "worn_km_frames.f32", chosenFrame, out.CellCount, 1, out.ExhumationKm);
             ReadChannelFrame(archive, run_dir, "meta_grade", "meta_grade_frames.f32", chosenFrame, out.CellCount, 1, out.BottomGrade);
-            std::vector<float> warmMy;
-            std::vector<float> coolMy;
+            std::vector<float> warmKm;
+            std::vector<float> coolKm;
 
-            if (ReadChannelFrame(archive, run_dir, "warm_carbonate_my", "warm_carbonate_my_frames.f32", chosenFrame, out.CellCount, 1, warmMy) &&
-                ReadChannelFrame(archive, run_dir, "cool_clastic_my", "cool_clastic_my_frames.f32", chosenFrame, out.CellCount, 1, coolMy))
+            if (ReadChannelFrame(archive, run_dir, "warm_carbonate_km", "warm_carbonate_km_frames.f32", chosenFrame, out.CellCount, 1, warmKm) &&
+                ReadChannelFrame(archive, run_dir, "cool_clastic_km", "cool_clastic_km_frames.f32", chosenFrame, out.CellCount, 1, coolKm))
             {
-                out.ShelfCoverM = ShelfCoverM(warmMy, coolMy);
+                out.ShelfCoverM = ShelfCoverM(warmKm, coolKm);
+            }
+        }
+
+        if (archive.has_value() && archive->FindChannel("cold_strain").has_value())
+        {
+            std::vector<float> coldStrain;
+
+            if (ReadChannelFrame(archive, run_dir, "cold_strain", "cold_strain_frames.f32", chosenFrame, out.CellCount, 1, coldStrain))
+            {
+                out.CracksLog10 = JointsPerMetreLog10(coldStrain, out.ThicknessKm, k_DefaultSeaBasinThickKm);
             }
         }
 
@@ -614,74 +466,6 @@ namespace planet::patch
         }
 
         return out;
-    }
-
-    PatchResult<std::vector<float>> LoadRockCracks(const std::filesystem::path& run_dir,
-                                                   const ContinuumFrameData& frame,
-                                                   const PatchGridSpec& spec)
-    {
-        const std::filesystem::path archivePath = run_dir / "continuum.pcon";
-
-        const std::expected<ContinuumArchiveReader, PconError> archive = ContinuumArchiveReader::Open(archivePath);
-        std::ifstream metaFile{ run_dir / "raw_frames.json" };
-        const nlohmann::json meta = nlohmann::json::parse(metaFile, nullptr, false);
-
-        if (!archive.has_value() || meta.is_discarded())
-        {
-            return std::unexpected(PatchError::IoError);
-        }
-
-        std::vector<CrackFrame> frames;
-        frames.reserve(static_cast<size_t>(frame.FrameIndex) + 1u);
-
-        for (int32_t i = 0; i <= frame.FrameIndex; ++i)
-        {
-            frames.push_back(CrackFrame
-            {
-                .TimeMy = meta["frames"][static_cast<size_t>(i)].value("t_my", 0.0),
-                .StrainPerMy = archive->ReadFloatFrameView("edot", i),
-                .MagmaKm = archive->ReadFloatFrameView("volc", i),
-                .WornKm = archive->ReadFloatFrameView("worn_km", i),
-                .VelEastMmYr = archive->ReadFloatFrameView("vel_east", i),
-                .VelNorthMmYr = archive->ReadFloatFrameView("vel_north", i),
-            });
-            const CrackFrame& last = frames.back();
-            const size_t cellCount = static_cast<size_t>(frame.CellCount);
-
-            if (last.StrainPerMy.size() != cellCount || last.MagmaKm.size() != cellCount || last.WornKm.size() != cellCount ||
-                last.VelEastMmYr.size() != cellCount || last.VelNorthMmYr.size() != cellCount)
-            {
-                return std::vector<float>{};
-            }
-        }
-
-        const TangentBasis basis = BuildTangentBasis(spec.CenterLatDeg, spec.CenterLonDeg);
-        const double fullKm = spec.SizeKm * static_cast<double>(spec.InnerPx + (2 * spec.MarginPx)) / static_cast<double>(spec.InnerPx);
-        // the corner of the patch, and four cells for the smoothing
-        const double reachRad = std::atan(fullKm * std::numbers::sqrt2 * 0.5 / frame.PlanetRadiusKm) + (4.0 * frame.CellKm / frame.PlanetRadiusKm);
-        const double nearest = std::cos(reachRad);
-        std::vector<int32_t> cells;
-
-        // SIMD exception (b): a list of the cells that pass, and most do not
-        for (int32_t i = 0; i < frame.CellCount; ++i)
-        {
-            if (frame.ThicknessKm[static_cast<size_t>(i)] > k_DefaultSeaBasinThickKm &&
-                geo::HealpixPixelCenter(static_cast<uint64_t>(i), frame.Order).Dot(basis.Center) >= nearest)
-            {
-                cells.push_back(i);
-            }
-        }
-
-        const std::vector<float> strain = SurfaceRockStrain(frame.Order, frame.PlanetRadiusKm, frames, cells);
-        const std::vector<float> joints = JointsPerMetreLog10(strain);
-        std::vector<float> cracks(static_cast<size_t>(frame.CellCount), k_BeltJointsLog10);
-
-        for (size_t i = 0u; i < cells.size(); ++i)
-        {
-            cracks[static_cast<size_t>(cells[i])] = joints[i];
-        }
-
-        return cracks;
     }
 
     ConnectedOceanStats FloodConnectedOceanSphere(uint32_t healpix_order,
@@ -766,17 +550,6 @@ namespace planet::patch
 
         stats.EnclosedBasinCells = stats.TotalBelowSeaCells - stats.ConnectedOceanCells;
         return stats;
-    }
-
-    void KeepLastingUplift(std::span<const float> next_rate, std::span<float> io_uplift)
-    {
-        for (size_t i = 0u; i < io_uplift.size(); ++i)
-        {
-            const float last = io_uplift[i];
-            const float next = next_rate[i];
-            const float smaller = (std::abs(next) < std::abs(last)) ? next : last;
-            io_uplift[i] = (last * next > 0.0f) ? smaller : 0.0f;
-        }
     }
 
     void GrowOceanToShore(int32_t width,
@@ -1817,7 +1590,7 @@ namespace planet::patch
 
         ContinuumFrameData frame = std::move(*frameRes);
 
-        if (frame.ShelfCoverM.empty() || frame.BottomGrade.empty() || frame.TerraneId.empty())
+        if (frame.ShelfCoverM.empty() || frame.BottomGrade.empty() || frame.TerraneId.empty() || frame.CracksLog10.empty() || frame.UpliftMmYr.empty())
         {
             return std::unexpected(PatchError::NoWearMarkers);
         }
@@ -1833,14 +1606,6 @@ namespace planet::patch
                                                                 k_MinTerraneCells,
                                                                 frame.TerraneId);
 
-        PatchResult<std::vector<float>> cracksRes = LoadRockCracks(run_dir, frame, spec);
-
-        if (!cracksRes.has_value())
-        {
-            return std::unexpected(cracksRes.error());
-        }
-
-        frame.CracksLog10 = std::move(*cracksRes);
         PatchResult<PatchGrid2D> patchRes = SampleGnomonicPatch(frame, spec);
 
         if (!patchRes.has_value())

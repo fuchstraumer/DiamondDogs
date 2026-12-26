@@ -77,7 +77,7 @@ namespace planet::patch
         std::vector<float> BottomGrade;
         // the shelf rock that is left, in metres
         std::vector<float> ShelfCoverM;
-        // log10 of the joints per metre of the rock at the surface, only near the patch
+        // log10 of the joints per metre of the rock at the surface
         std::vector<float> CracksLog10;
         // the damage of today (how far the crust stretched, ln beta), which heals, and the time of the last mountain building (below 0 = none on record)
         std::vector<float> DamageNow;

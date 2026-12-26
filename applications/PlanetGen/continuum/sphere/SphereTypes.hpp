@@ -132,7 +132,7 @@ namespace continuum::sphere
         double HotspotScale;
         double EruptionOceanShare;              // share of large hotspot pulses on crust <= 34 km
         double EruptionLandScale;               // size of large pulses on continent, relative to ocean ones
-        double DenudeTauMy;
+        double Wear;                            // strength of the wear of land, 1 = our erosion program
         TraitFieldSpec TraitField;
         DriveShapeSpec DriveShape;
         HeatRiftSpec HeatRift;
@@ -320,13 +320,14 @@ namespace continuum::sphere
         GraphicsResource CellReadback;
         GraphicsResource MarkerAllocator;
         GraphicsResource RockFamily;
-        GraphicsResource ResurfaceAge;
         GraphicsResource FoldField;
         GraphicsResource MarkerHistory;
         GraphicsResource VolcHistory;
         GraphicsResource VolcHistoryReadback;
         GraphicsResource TectHistory;
         GraphicsResource TectHistoryReadback;
+        GraphicsResource RockTimes;
+        GraphicsResource RockTimesReadback;
         GraphicsResource MarkerAllocReadback;
         GraphicsResource RockFamilyReadback;
         GraphicsResource FoldFieldReadback;

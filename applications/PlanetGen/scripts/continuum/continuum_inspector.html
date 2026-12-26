@@ -377,28 +377,10 @@
       ticks: ["0 deg (N-S)", "45 deg", "90 deg (E-W)", "135 deg", "180 deg"]
     },
     {
-      id: "resurface_age", label: "Resurf Age", key: "", col: -3, row: -3, raw: true,
-      desc: "Time since last volcanic/arc/LIP resurfacing (LD6). Gold = fresh (< 30 My), coral/violet = mid-age, dark indigo = ancient untouched craton.",
-      grad: "linear-gradient(90deg, #fae14b 0%, #d96b52 38%, #6b4896 72%, #24264f 100%)",
-      ticks: ["0 My (fresh)", "Mid", "Ancient"]
-    },
-    {
-      id: "peak_burial", label: "Peak Burial", key: "", col: -3, row: -3, raw: true,
-      desc: "Running maximum crustal thickness (km) experienced by markers (7-bit Meta). Separates slate (< 40 km), schist (40-55 km), and gneiss (> 55 km).",
-      grad: "linear-gradient(90deg, #1c1878 0%, #8a2c8a 38%, #eb8a2f 74%, #ffffff 100%)",
-      ticks: ["25 km", "40 km", "55 km", "70+ km"]
-    },
-    {
       id: "exhumation", label: "Exhumation", key: "", col: -3, row: -3, raw: true,
-      desc: "Exhumed depth max(peak_burial - T_now, 0) in km. Bright cyan/gold highlights deep orogenic roots brought back toward the surface.",
+      desc: "Rock that wear took off the top of the crust (worn_km). Bright cyan/gold highlights deep orogenic roots brought back toward the surface.",
       grad: "linear-gradient(90deg, #182030 0%, #1d788a 42%, #44d4c4 75%, #f5e862 100%)",
       ticks: ["0 km", "8 km", "16 km", "25+ km"]
-    },
-    {
-      id: "paleo_lat", label: "Paleo Lat", key: "", col: -3, row: -3, raw: true,
-      desc: "Palaeolatitude sin(lat) recorded when crust formed (6-bit Meta). Gold = equatorial tropics, cyan = southern high lat, cobalt = northern high lat.",
-      grad: "linear-gradient(90deg, #288cb8 0%, #f0c448 50%, #3b68c7 100%)",
-      ticks: ["South Pole", "Equator", "North Pole"]
     },
     {
       id: "peak_damage", label: "Peak Damage", key: "", col: -3, row: -3, raw: true,
@@ -435,12 +417,6 @@
       desc: "Metamorphic grade of the crust: how hot and deep it was cooked. Green = greenschist, blue = amphibolite, orange = granulite. Grey = not cooked.",
       grad: "linear-gradient(90deg, #5cb068 0%, #5cb068 33%, #4e70e0 33%, #4e70e0 66%, #faaa42 66%, #faaa42 100%)",
       ticks: ["Greenschist", "Amphibolite", "Granulite"]
-    },
-    {
-      id: "orogeny_count", label: "Collisions", key: "", col: -3, row: -3, raw: true,
-      desc: "How many separate collisions the crust went through (a new one counts after 25 My of quiet). Grey = none.",
-      grad: "linear-gradient(90deg, #704896 0%, #704896 25%, #c45496 25%, #c45496 50%, #fa8c6e 50%, #fa8c6e 75%, #ffe8a0 75%, #ffe8a0 100%)",
-      ticks: ["1", "2", "3", "4+"]
     },
     {
       id: "orogeny_age", label: "Collision Age", key: "", col: -3, row: -3, raw: true,

@@ -94,6 +94,14 @@ namespace continuum::sphere
     constexpr double k_ChannelOnsetKm = 35.0;
     constexpr double k_ChannelRecvLoKm = 28.0;
     constexpr double k_ChannelRecvHiKm = 30.0;
+    // How fast land wears (continuum README, "How fast land wears"), read from our own erosion with its default K, on land worn for 14 to 22 My: rock per My for
+    // each unit of height step to the neighbours, on cells of k_WearCellKm. Larger cells hide more of the relief.
+    constexpr double k_WearPerMy = 0.85;
+    constexpr double k_WearCellKm = 25.0;
+    constexpr double k_WearCellPower = -0.5;
+    // Rock breaks above 10 km and flows below 20 km on Earth, where it gets warmer with depth at the heat flow of the second number. The marker cold_strain uses the middle.
+    constexpr double k_ColdRockKm = 15.0;
+    constexpr double k_ColdRockHeatFlowWPerM2 = 0.09;
     // Wear of the land (continuum README, "Denudation sink"): where the worn rock goes. The parts must make 1, or worn
     // rock leaves the crust without a place to go.
     constexpr double k_DenudeMarginShare = 0.5;
@@ -209,6 +217,7 @@ namespace continuum::sphere
     constexpr loom::ResourceKey<loom::Buffer> FlexureOffsetKey{ "Sphere.FlexureOffset" };
     constexpr loom::ResourceKey<loom::Buffer> DynamicTopoKey{ "Sphere.DynamicTopo" };
     constexpr loom::ResourceKey<loom::Buffer> HotspotDepositKey{ "Sphere.HotspotDeposit" };
+    constexpr loom::ResourceKey<loom::Buffer> WearStepKey{ "Sphere.WearStep" };
     constexpr loom::ResourceKey<loom::Buffer> DriveAKey{ "Sphere.DriveA" };
     constexpr loom::ResourceKey<loom::Buffer> DriveBKey{ "Sphere.DriveB" };
     constexpr loom::ResourceKey<loom::Buffer> DriveKey{ "Sphere.Drive" };
@@ -262,11 +271,11 @@ namespace continuum::sphere
     constexpr loom::ResourceKey<loom::Buffer> MarkerTileNeedKey{ "Sphere.MarkerTileNeed" };
     constexpr loom::ResourceKey<loom::Buffer> MarkerTraitRawKey{ "Sphere.MarkerTraitRaw" };
     constexpr loom::ResourceKey<loom::Buffer> RockFamilyKey{ "Sphere.RockFamily" };
-    constexpr loom::ResourceKey<loom::Buffer> ResurfaceAgeKey{ "Sphere.ResurfaceAge" };
     constexpr loom::ResourceKey<loom::Buffer> FoldFieldKey{ "Sphere.FoldField" };
     constexpr loom::ResourceKey<loom::Buffer> MarkerHistoryKey{ "Sphere.MarkerHistory" };
     constexpr loom::ResourceKey<loom::Buffer> VolcHistoryKey{ "Sphere.VolcHistory" };
     constexpr loom::ResourceKey<loom::Buffer> TectHistoryKey{ "Sphere.TectHistory" };
+    constexpr loom::ResourceKey<loom::Buffer> RockTimesKey{ "Sphere.RockTimes" };
 
     constexpr loom::ResourceKey<loom::Image> SheetImageKey{ "Sphere.SheetImage" };
 
@@ -365,6 +374,7 @@ namespace continuum::sphere
     constexpr loom::PassKey ArcBudgetFinishPassKey{ "Sphere.ArcBudgetFinish" };
     constexpr loom::PassKey ForearcSinkPassKey{ "Sphere.ForearcSink" };
     constexpr loom::PassKey ForearcSinkFinishPassKey{ "Sphere.ForearcSinkFinish" };
+    constexpr loom::PassKey WearStepPassKey{ "Sphere.FindWear" };
     constexpr loom::PassKey DenudeSinkPassKey{ "Sphere.DenudeSink" };
     constexpr loom::PassKey DenudeSinkFinishPassKey{ "Sphere.DenudeSinkFinish" };
     constexpr loom::PassKey DenudeDepositPassKey{ "Sphere.DenudeDeposit" };

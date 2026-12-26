@@ -23,7 +23,7 @@ namespace planet::patch
         case PatchError::InvalidArguments:
             return "InvalidArguments";
         case PatchError::NoWearMarkers:
-            return "NoWearMarkers: the run is older than the markers worn_km and meta_grade, make the planet again";
+            return "NoWearMarkers: the run is older than the marker rock_uplift, make the planet again";
         }
 
         return "Unknown";

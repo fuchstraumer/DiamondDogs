@@ -20,22 +20,35 @@ static const uint k_MarkerMaxPerCell = 8u;
 // Meta word bit layout (32 bits total):
 //   bits  0..3  (4b): rockFamily   (0..9; column family that drives Trait stiffness)
 //   bit   4     (1b): alive
-//   bits  5..8  (4b): orogenyCount (0..15 distinct collision episodes)
+//   bits  5..8  (4b): hotTime      (low bits)
 //   bit   9     (1b): inOrogeny    (hysteresis flag for active collision episode)
 //   bits 10..14 (5b): peakDamage   (low bits)
 //   bit  15     (1b): exhumedMeta  (surface-only metamorphic label when unroofed >= 15 km)
 //   bits 16..22 (7b): peakThickKm  (0..127 km, 1.0 km steps)
-//   bits 23..28 (6b): paleoSinLat  (sin(lat) in [-1, 1] -> 0..63)
+//   bits 23..28 (6b): hotTime      (high bits; My, 0 = hot at the start or before)
 //   bits 29..31 (3b): peakDamage   (high bits; D in [0, 1.5] -> 0..255)
-static const uint k_MetaOrogenyCountShift = 5u;
-static const uint k_MetaOrogenyCountMask = 0x0Fu;
 static const uint k_MetaInOrogenyBit = 0x0200u;
-static const uint k_MetaOrogenyBitsMask = k_MetaInOrogenyBit | (k_MetaOrogenyCountMask << k_MetaOrogenyCountShift);
-static const float k_CoverFixedScale = 64.0f;
-static const float k_CoverInvFixedScale = 1.0f / 64.0f;
+static const float k_CoverFixedScale = 100.0f;
+static const uint k_CoverMask = 0x7FFu;
+static const uint k_CoolCoverShift = 11u;
+static const uint k_LandTimeShift = 22u;
+static const uint k_LandTimeSea = 1023u;
+static const uint k_LatestTime = 1022u;
+static const uint k_LandTimeBits = 0x3FFu << k_LandTimeShift;
+static const uint k_HotTimeLowShift = 5u;
+static const uint k_HotTimeLowMask = 0xFu;
+static const uint k_HotTimeHighShift = 23u;
+static const uint k_HotTimeHighMask = 0x3Fu;
+static const uint k_HotTimeBits = (k_HotTimeLowMask << k_HotTimeLowShift) | (k_HotTimeHighMask << k_HotTimeHighShift);
+static const float k_UpliftFixedScale = 10000.0f;
+static const float k_LowestUplift = -2.0f;
+// The uplift is a mean over the time that the erosion runs.
+static const float k_UpliftMemoryMy = 7.5f;
 static const float k_PeakExtFixedScale = 8192.0f;
 static const float k_PeakExtInvFixedScale = 1.0f / 8192.0f;
 static const float k_ShelfFloorKm = -0.6f;
+// Shelf rock that lasts, where the planet brings no worn rock.
+static const float k_ShelfKmPerMy = 0.04f;
 static const uint k_MetaTerraneMask = 0xFFFFu;
 static const uint k_VolcSourceShift = 16u;
 static const uint k_VolcSourceMask = 0x7u;
@@ -44,24 +57,29 @@ static const uint k_MetaGradeMask = 0x3u;
 static const uint k_WornShift = 21u;
 static const uint k_WornMask = 0x7FFu;
 static const uint k_TerraneGradeWornBits = k_MetaTerraneMask | (k_MetaGradeMask << k_MetaGradeShift) | (k_WornMask << k_WornShift);
-static const float k_WornFixedScale = 50.0f;
+static const float k_WornFixedScale = 20.0f;
 static const uint k_MetaGradeNone = 0u;
 static const uint k_MetaGradeGreenschist = 1u;
 static const uint k_MetaGradeAmphibolite = 2u;
 static const uint k_MetaGradeGranulite = 3u;
-static const float k_OrogenyCooldownMy = 25.0f;
 static const uint k_VolcSourceNone = 0u;
 static const uint k_VolcSourceArc = 1u;
 static const uint k_VolcSourceHotspot = 2u;
 static const uint k_VolcSourceRift = 3u;
 static const uint k_VolcSourceLip = 4u;
 static const float k_NoEruptionTimeMy = -9999.0f;
+static const uint k_VolcIntensityShift = 16u;
+static const uint k_VolcIntensityMask = 0xFu;
+static const uint k_ColdStrainShift = 20u;
+static const uint k_ColdStrainMask = 0xFFFu;
+static const uint k_ColdStrainBits = k_ColdStrainMask << k_ColdStrainShift;
+static const float k_ColdStrainFixedScale = 1000.0f;
+// Plates that do not break strain slower than this.
+static const float k_BreakingPerMy = 1.0e-3f;
 static const uint k_MetaExhumedBit = 0x8000u;
 static const float k_ExhumationMetaKm = 15.0f;
 static const uint k_MetaPeakThickShift = 16u;
 static const uint k_MetaPeakThickMask = 0x7Fu;
-static const uint k_MetaPaleoLatShift = 23u;
-static const uint k_MetaPaleoLatMask = 0x3Fu;
 static const uint k_MetaPeakDamageHighShift = 29u;
 static const uint k_MetaPeakDamageLowShift = 10u;
 static const uint k_MetaPeakDamageLowBits = 5u;
@@ -149,21 +167,20 @@ internal float3 ParallelTransport(float3 v, float3 p0, float3 p1)
     return ProjectTangent(vNew, p1);
 }
 
-internal uint PackMarkerHalfs(float resurfaceTimeMy, float lipKm)
+// New crust: no uplift yet.
+internal uint PackLipKm(float lipKm)
 {
-    const uint lo = f32tof16(clamp(resurfaceTimeMy, -2000.0f, 60000.0f));
-    const uint hi = f32tof16(max(lipKm, 0.0f));
-    return (lo & 0xFFFFu) | ((hi & 0xFFFFu) << 16u);
+    return ((f32tof16(max(lipKm, 0.0f)) & 0xFFFFu) << 16u) | uint(-k_LowestUplift * k_UpliftFixedScale);
 }
 
-internal float UnpackResurfaceTimeMy(uint packedHalfs)
+internal uint ReplaceLipKm(uint lipHalf, float lipKm)
 {
-    return f16tof32(packedHalfs & 0xFFFFu);
+    return ((f32tof16(max(lipKm, 0.0f)) & 0xFFFFu) << 16u) | (lipHalf & 0xFFFFu);
 }
 
-internal float UnpackLipKm(uint packedHalfs)
+internal float UnpackLipKm(uint lipHalf)
 {
-    return f16tof32((packedHalfs >> 16u) & 0xFFFFu);
+    return f16tof32(lipHalf >> 16u);
 }
 
 internal uint EncodePeakThick(float thickKm)
@@ -174,16 +191,6 @@ internal uint EncodePeakThick(float thickKm)
 internal float DecodePeakThick(uint meta)
 {
     return float((meta >> k_MetaPeakThickShift) & k_MetaPeakThickMask);
-}
-
-internal uint EncodePaleoSinLat(float sinLat)
-{
-    return uint(clamp(sinLat * 0.5f + 0.5f, 0.0f, 1.0f) * float(k_MetaPaleoLatMask) + 0.5f);
-}
-
-internal float DecodePaleoSinLat(uint meta)
-{
-    return (float((meta >> k_MetaPaleoLatShift) & k_MetaPaleoLatMask) / float(k_MetaPaleoLatMask)) * 2.0f - 1.0f;
 }
 
 internal uint EncodePeakDamage(float dmg)
@@ -242,16 +249,17 @@ internal float UnpackWornKm(uint terraneVolc)
     return float((terraneVolc >> k_WornShift) & k_WornMask) / k_WornFixedScale;
 }
 
-internal uint UnpackOrogenyCount(uint meta)
-{
-    return (meta >> k_MetaOrogenyCountShift) & k_MetaOrogenyCountMask;
-}
-
+// New crust: no strain yet.
 internal uint PackVolcHalfs(float lastEruptionTimeMy, float volcIntensity)
 {
-    const uint lo = f32tof16(clamp(lastEruptionTimeMy, -60000.0f, 60000.0f));
-    const uint hi = f32tof16(clamp(volcIntensity, 0.0f, 1.0f));
-    return (lo & 0xFFFFu) | ((hi & 0xFFFFu) << 16u);
+    const uint time = f32tof16(clamp(lastEruptionTimeMy, -60000.0f, 60000.0f));
+    const uint intensity = uint(clamp(volcIntensity, 0.0f, 1.0f) * float(k_VolcIntensityMask) + 0.5f);
+    return (time & 0xFFFFu) | (intensity << k_VolcIntensityShift);
+}
+
+internal uint ReplaceEruption(uint volcHalfs, float lastEruptionTimeMy, float volcIntensity)
+{
+    return (volcHalfs & k_ColdStrainBits) | PackVolcHalfs(lastEruptionTimeMy, volcIntensity);
 }
 
 internal float UnpackLastEruptionTimeMy(uint volcHalfs)
@@ -261,7 +269,13 @@ internal float UnpackLastEruptionTimeMy(uint volcHalfs)
 
 internal float UnpackVolcIntensity(uint volcHalfs)
 {
-    return f16tof32((volcHalfs >> 16u) & 0xFFFFu);
+    return float((volcHalfs >> k_VolcIntensityShift) & k_VolcIntensityMask) / float(k_VolcIntensityMask);
+}
+
+// The strain of the rock at the surface from the time when it was cold enough to break.
+internal float UnpackColdStrain(uint volcHalfs)
+{
+    return float(volcHalfs >> k_ColdStrainShift) / k_ColdStrainFixedScale;
 }
 
 internal uint HashUint(uint x)
@@ -289,6 +303,12 @@ internal uint QuantizeFixedU16Stochastic(float val, float scale, uint seed)
     return min(uint(base) + ((u < frac) ? 1u : 0u), 65535u);
 }
 
+internal uint ReplaceColdStrain(uint volcHalfs, float coldStrain, uint seed)
+{
+    const uint steps = min(QuantizeFixedU16Stochastic(coldStrain, k_ColdStrainFixedScale, seed ^ 0x3C6EF35Fu), k_ColdStrainMask);
+    return (volcHalfs & ~k_ColdStrainBits) | (steps << k_ColdStrainShift);
+}
+
 internal uint ReplaceGradeAndWorn(uint terraneVolc, uint metaGrade, float wornKm, uint seed)
 {
     const uint wornSteps = min(QuantizeFixedU16Stochastic(wornKm, k_WornFixedScale, seed ^ 0x5BD1E995u), k_WornMask);
@@ -296,21 +316,53 @@ internal uint ReplaceGradeAndWorn(uint terraneVolc, uint metaGrade, float wornKm
     return kept | ((metaGrade & k_MetaGradeMask) << k_MetaGradeShift) | (wornSteps << k_WornShift);
 }
 
-internal uint PackCoverHalfs(float warmCarbonateMy, float coolClasticMy, uint seed)
+internal float UnpackUplift(uint lipHalf)
 {
-    const uint lo = QuantizeFixedU16Stochastic(warmCarbonateMy, k_CoverFixedScale, seed ^ 0x13579BDFu);
-    const uint hi = QuantizeFixedU16Stochastic(coolClasticMy, k_CoverFixedScale, seed ^ 0x2468ACE0u);
-    return (lo & 0xFFFFu) | ((hi & 0xFFFFu) << 16u);
+    return (float(lipHalf & 0xFFFFu) / k_UpliftFixedScale) + k_LowestUplift;
 }
 
-internal float UnpackWarmCarbonateMy(uint coverHalfs)
+internal uint ReplaceUplift(uint lipHalf, float upliftKmPerMy, uint seed)
 {
-    return float(coverHalfs & 0xFFFFu) * k_CoverInvFixedScale;
+    return (lipHalf & 0xFFFF0000u) | QuantizeFixedU16Stochastic(upliftKmPerMy - k_LowestUplift, k_UpliftFixedScale, seed ^ 0x1B873593u);
 }
 
-internal float UnpackCoolClasticMy(uint coverHalfs)
+internal uint TimeStamp(float timeMy)
 {
-    return float((coverHalfs >> 16u) & 0xFFFFu) * k_CoverInvFixedScale;
+    return uint(clamp(timeMy + 0.5f, 1.0f, float(k_LatestTime)));
+}
+
+internal uint ReplaceHotTime(uint meta, uint stamp)
+{
+    return (meta & ~k_HotTimeBits)
+        | ((stamp & k_HotTimeLowMask) << k_HotTimeLowShift)
+        | (((stamp >> 4u) & k_HotTimeHighMask) << k_HotTimeHighShift);
+}
+
+internal uint UnpackHotTime(uint meta)
+{
+    return ((meta >> k_HotTimeLowShift) & k_HotTimeLowMask) | (((meta >> k_HotTimeHighShift) & k_HotTimeHighMask) << 4u);
+}
+
+internal uint UnpackLandTime(uint cover)
+{
+    return cover >> k_LandTimeShift;
+}
+
+internal uint PackCover(float warmCarbonateKm, float coolClasticKm, uint landTime, uint seed)
+{
+    const uint warm = min(QuantizeFixedU16Stochastic(warmCarbonateKm, k_CoverFixedScale, seed ^ 0x13579BDFu), k_CoverMask);
+    const uint cool = min(QuantizeFixedU16Stochastic(coolClasticKm, k_CoverFixedScale, seed ^ 0x2468ACE0u), k_CoverMask);
+    return warm | (cool << k_CoolCoverShift) | (landTime << k_LandTimeShift);
+}
+
+internal float UnpackWarmCarbonateKm(uint cover)
+{
+    return float(cover & k_CoverMask) / k_CoverFixedScale;
+}
+
+internal float UnpackCoolClasticKm(uint cover)
+{
+    return float((cover >> k_CoolCoverShift) & k_CoverMask) / k_CoverFixedScale;
 }
 
 internal uint PackTectHalfs(float lastOrogenyTimeMy, float peakExtension, uint seed)
@@ -333,13 +385,11 @@ internal float UnpackPeakExtension(uint tectHalfs)
 internal uint PackMarkerMetaFull(uint rockFamily,
                                  bool alive,
                                  float peakThickKm,
-                                 float paleoSinLat,
                                  float peakDamage)
 {
     return (rockFamily & k_MarkerFamilyMask)
         | (alive ? k_MarkerAliveBit : 0u)
         | (EncodePeakThick(peakThickKm) << k_MetaPeakThickShift)
-        | (EncodePaleoSinLat(paleoSinLat) << k_MetaPaleoLatShift)
         | PlacePeakDamage(EncodePeakDamage(peakDamage));
 }
 
@@ -437,24 +487,4 @@ internal uint InitialFamilyFromTrait(float traitNorm)
     }
 
     return 4u; // shale_slate weak margin
-}
-
-// Negative pre-simulation formation timestamp (My) per coarse province and rock family so
-// t = 0 starts with distinct craton, basement, and mobile-margin age provinces.
-internal float InitialResurfaceTimeMy(uint province, uint family)
-{
-    const uint h = HashUint((province << 4u) ^ (family * 2654435761u) ^ 0x4F1BBCDCu);
-    const float u = float(h & 0xFFFFu) / 65535.0f;
-
-    if (family == 2u)
-    {
-        return -(250.0f + 400.0f * u);
-    }
-
-    if (family == 6u)
-    {
-        return -(100.0f + 200.0f * u);
-    }
-
-    return -(15.0f + 65.0f * u);
 }

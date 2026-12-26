@@ -29,7 +29,7 @@ She read the order below and wants to "get right into that with a clean context 
 5. **Design of the shared history** (section below), BEFORE the large tidy, so that we do not polish code that it deletes. A design step with her, not a build.
 6. **Tidy:** parameters into binding groups (Lodestone, Loom), the BDA shims (both deferred; BDA and Loom design are hers or their agents': ask what is ready), `tools/` down to what we use, the largest files (`ErosionLevel.cpp`, `ErosionCascadeGpu.cpp`), READMEs that tell the present and not the history.
 7. **Build the shared history.** Goal beside the seams: time and memory. Today each level plays millions of years again, and the lakes take over half of a step on the CPU.
-8. Then the list for the new planet, and her new world.
+8. Then the list for the new planet, and her new world. **MOVED FORWARD on 2026-12-25 (her yes): new planets come before steps 6 and 7.** Step 5 is done. Wear of high ground is built (continuum README, "How fast land wears"). Markers and a first scatter are done (2026-12-25). Next: the start of the planets (Neon and the author), then she picks, order 7 and 8.
 
 **How we work from now on:** a new process may start behind a switch. Once she has seen it, it becomes the model, a dial, or it goes, in the same week, and the old path goes with it. No flag that only a script knows.
 
@@ -40,7 +40,7 @@ She read the order below and wants to "get right into that with a clean context 
 - **DONE 2026-12-25 (HER YES).** 0.80000 oceans in every frame of 600 My at order 6. The first drop came from a flat sea floor at the start; it now has the depth of its age. The rule: water = `Water` of the descriptor, constant. `basin`, `volume` and `fixed` go. Our planet then says 0.8 oceans: with 1.0 the sea stands 0.7 to 0.9 km higher and land falls from about 31 to 20 %.
 - Changes the next planet only a little (the wear reads the sea level), but not zero.
 
-### Shared history: what we know so far (input for the design)
+### Shared history: what we know so far (input for the design; the design with numbers and forks: `planetgen-shared-history.md`)
 
 - **Shape (she agrees "entirely"):** down to about 312 m all levels run on one clock, neighbours swap edges each step, the parent takes the mean of its child. Below that rivers, lakes and ice come from above and stay, and a fine tile shapes only the slopes between them.
 - **Evidence:** the anchor made most of the extra lakes (it pushed rock down under silt). Ice handed down over the border fixed the canyon tile (ice 0 -> about half in place, lakes -72 %), and did nothing where ice flows out: only a way back from child to parent helps there. Tiles with two parents never agree (130 to 330 m).
@@ -60,7 +60,7 @@ She read the order below and wants to "get right into that with a clean context 
 | Thread | State |
 |---|---|
 | Real amplification (section "Amplification as a real pass" below) | new, her idea of 2026-12-25 |
-| Markers that nothing reads: `peak_extension`, `orogeny_count`, `volc_intensity`, `paleo_lat`, `resurface_age` | feed the point above |
+| Markers that nothing reads: `peak_extension`, `volc_intensity` (the others are gone since 2026-12-25). New markers: section "Markers that would replace a shortcut" | feed the point above |
 | Coast breakup between 25 and 5 km; noise on K and U per level; folds split by level | open since 2026-12-22 |
 | Uplift that follows the moving crust | open, Neon |
 | Rift volcano dial; rock by warm and cold crust; soil rate by climate and rock; limestone ledges; plants | ideas with her yes or interest, not designed |
@@ -86,11 +86,32 @@ She read the order below and wants to "get right into that with a clean context 
 
 **E. After that:** PlanetGen into `modules/`, fewer programs between stages, the content compiler, the engine viewer.
 
+## Shapes of the planets, and an editor for the start (her words, 2026-12-25: "they also share many of the same fundamental shapes ... quite rounded ... I really want to wrench around in this stuff, but with immediate feedback")
+
+**With Neon since the evening of 2026-12-25** (mailbox #128: plan, suggested dials, editor). What a test showed (`tools/shapes.py`, `runs/shapes/sheet.png`, one seed, order 6):
+
+- **The start matters.** Other blocks (cratons) with the same seed: only 32 to 62 % of the land lies in the same place after 425 My.
+- **The coast of the start has no dial.** All five starts have the same outline: `SeedNoiseContinents` cuts one noise field at the land share. Its scale, warp, detail and coast ramp are constants (`k_Noise*` in `SphereConstants.hpp`), and all continents are equally thick.
+- **The run rounds coasts by a quarter** (length over root of the area: 56 at the start, 41 to 42 after 425 My). Stiffer blocks (`--trait-span=4`) keep more (48).
+- **Idea, not tested:** blocky coasts on Earth come from breaks along old weak belts with straight steps. Ours break along a mantle flow 260 km wide (`rift-radius-km`).
+- **Speed today** (whole program): the start alone 0.7 s, order 5 for 425 My 7.7 s, order 6 21 s.
+
+## Markers that replace a shortcut (**all four BUILT on 2026-12-25**, her word; `land_my` and `hot_my` have no reader yet)
+
+| Marker | Shortcut today | What we know |
+|---|---|---|
+| **Uplift of the rock, before wear** (thickening x buoyancy, averaged along the rock) | the patch tool takes the change of the height of a cell (`UpliftMmYr`, `KeepLastingUplift`). That is the rest AFTER the planet's own wear, so a range in balance gets none, and the erosion wears it a second time | order 6 (`tools/idea_uplift.py`): land over 4 km needs 0.015 mm per year to stand against the planet's wear and gets 0.003; 3 to 4 km: 0.012 and 0.004. Half of all land cells get none. Averaged along the rock the rise also predicts the next 10 My a little better (rms error 0.036 against 0.044 km per My, `tools/idea_checks.py`) |
+| **Shelf rock in km that was really laid down** (same bits as the two shelf times) | 40 m per My everywhere, at most 3.5 km. The planet lays its worn rock on the margins in another place of the code (`DenudeDepositCS`), and the two do not know each other | not measured |
+| **Time above the sea** | the erosion starts all land with the same soil and no old valleys; desert rock comes from the latitude alone | not measured |
+| **Time since the crust was last hot** (stretched, or magma came in) | `ElasticThickness` is one number for the planet; an old rift does not sink as it cools | not measured |
+
+No new marker needed: how broken a terrane is comes from stretching or folds (`TerraneStrata.cpp`, `Broken`), and `cold_strain` now holds both and sideways slip too. `volc_intensity` can set the size and the number of the volcanoes.
+
 ## Amplification as a real pass (her idea, 2026-12-25: "rebuild amplification as a more "real" pass, using more marker history and refining what we know is missing and needed by our later passes")
 
 **What is missing.** Today's pass (`Amplify.slang`) runs once on the 1.25 km level and changes only the uplift: growing folds and swells on plains. The 5 km parent gets nothing, and the start relief has only waves of 20 km and shorter. So between about 20 and 200 km the ground is as smooth as the planet's cells, water runs straight down to the coast, and many even rivers form side by side. Large basins need old, wide hollows.
 
-**Proposal (not decided), all on the coarsest erosion level, all through uplift, rock and start time, never drawn into the height:**
+**Proposal (Opus, not hers, not decided), all on the coarsest erosion level, all through uplift, rock and start time, never drawn into the height:**
 1. **Old structure steers rivers.** Failed rifts and stretched margins (`peak_extension`, read by nothing today) become long troughs with soft fill: on Earth many great rivers follow such troughs. Dead belts (`last_orogeny_my`, `orogeny_count`, `worn_km`) become low, broad highs of hard roots. Thick crust and swells tilt whole regions.
 2. **A longer past.** The coarse level starts 50 to 100 My back and runs through the planet's frames, so that rivers are older than the ranges they cut, and basins have time to capture each other. This is the strong one. Hard part: the crust moves under the grid. It needs "one history" and the root first.
 3. **Noise only for what is left:** on rock strength and uplift, in the waves that a level is the first to see.
@@ -215,7 +236,7 @@ They need a new planet run. Without `--arc-v2` the tectonics are the same bit fo
 
 | Field | What we do with it | Stage |
 |---|---|---|
-| `last_orogeny_my`, `orogeny_count` | **done 2026-12-24** (`--fault-heal-my`). Age of a belt: old faults and seams heal, so their softness fades with age. It replaces my trace back through the frames | 3 |
+| `last_orogeny_my` | **done 2026-12-24** (`--fault-heal-my`). Age of a belt: old faults and seams heal, so their softness fades with age. It replaces my trace back through the frames | 3 |
 | `meta_grade` | **done 2026-12-24** (`--basement-grade`, 0.5; needs `worn_km`). The basement rock under the cover: slate, schist, gneiss, granulite, each with its own strength. Erosion decides when it shows. Hornfels rings round plutons and calderas later | 3 |
 | `warm_carbonate_my`, `cool_clastic_my` | thickness and kind of the cover per cell, in place of my mean per terrane (`TerranePast`, every second frame). First fix the rounding and the depth limit (below) | 3 |
 | `volc_intensity` | how often and how much a volcano erupts, always together with its source and the crust under it | 3 |
@@ -308,6 +329,11 @@ next planet run. That run makes a new planet, so both test places may go. Volcan
 The climate model writes monthly rain, but winds only for January, July and the year: ask Neon for all months first. It belongs with connecting the climate.
 
 Rest of the SIMD round (`planetgen-simd-audit.md`; each under 1 % of a run). Branches in the lake flood (bound 1.45 times faster). Threads: ask the author first. Relief depends on the time step.
+
+**Backlog, a viewer and editor for planet formation (her idea, 2026-12-25):** "I eventually want us to have a viewer/editor that lets us play with sliders for planet formation, and then we move to the erosion and climate step by "committing" the sim. We also can allow users to edit things widely, but raise warning flags or messages that say "hey, this planet may not be what you intended!""
+- What fits already: one planet file for all stages, order 6 as a preview (about 20 s for 425 My), dials that keep their meaning. "Commit" = freeze the run and its planet file, then patches, erosion and climate read it.
+- Warn, never refuse: the program can measure land share, mean height, crust lost, land that wore over 40 km deep, solver steps at the limit, and say which dials belong together (wear and Argand).
+- Not designed. The engine viewer stays shelved until she opens it.
 
 ## Parked on purpose
 

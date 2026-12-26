@@ -68,11 +68,11 @@ namespace continuum::sphere
                     * static_cast<int64_t>(sizeof(int32_t));
                 graph.Import(loom::BufferImportDeclaration{ .Key = MarkerAllocatorKey, .ByteSize = allocBytes });
                 graph.Import(loom::BufferImportDeclaration{ .Key = RockFamilyKey, .ByteSize = sizes.CellF1 * k_MarkerFamilyCount });
-                graph.Import(loom::BufferImportDeclaration{ .Key = ResurfaceAgeKey, .ByteSize = sizes.CellF1 });
                 graph.Import(loom::BufferImportDeclaration{ .Key = FoldFieldKey, .ByteSize = sizes.CellF4 });
                 graph.Import(loom::BufferImportDeclaration{ .Key = MarkerHistoryKey, .ByteSize = sizes.CellF4 });
                 graph.Import(loom::BufferImportDeclaration{ .Key = VolcHistoryKey, .ByteSize = sizes.CellF4 });
                 graph.Import(loom::BufferImportDeclaration{ .Key = TectHistoryKey, .ByteSize = sizes.CellF4 });
+                graph.Import(loom::BufferImportDeclaration{ .Key = RockTimesKey, .ByteSize = sizes.CellF4 });
             }
         }
 
@@ -87,6 +87,7 @@ namespace continuum::sphere
             // Arc and hotspot keys
             DeclarePersistentBuffer(graph, ArcBKey, sizes.CellF4, cfg);
             DeclarePersistentBuffer(graph, HotspotDepositKey, sizes.CellF2, cfg);
+            DeclarePersistentBuffer(graph, WearStepKey, sizes.CellF1, cfg);
         }
 
         loom::PingPong<loom::Buffer> DeclarePerFrameBuffers(loom::GraphBuilder& graph,
@@ -328,7 +329,7 @@ namespace continuum::sphere
             .ChannelSubsteps = channelSubsteps,
             .ForearcDilatePasses = forearcDilatePasses,
             .ArcPropPasses = arcPropPasses,
-            .Denude = options.DenudeTauMy > 0.0,
+            .Denude = options.Wear > 0.0,
             .FlexureSweeps = flexureSweeps,
             .PartialCount = partialCount,
             .MarkerTileCount = markerTileCount,

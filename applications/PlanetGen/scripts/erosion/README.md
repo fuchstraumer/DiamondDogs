@@ -81,6 +81,9 @@ py -3.13 drift_check.py $R
 py -3.13 test_erosion_passes.py
 ```
 
+**After every change of a pass, first run `quick_check.py "<name of the change>"` (18 s).** It prints what must not matter: the time step, the cell size, the direction of the land
+and thin soil, beside the values of the last run. Then the maps, then the suite (100 s).
+
 What `test_erosion_passes.py` may contain: mass balance, exact solutions, symmetry and limits. A test may turn a process off to see another
 one alone. It may not keep an old rule or old bytes alive, and a new test must fail when its process is off. T43 runs the program with its
 defaults, T44 checks that no direction is special. Names select tests: `test_erosion_passes.py t7 t43`. The tests of the tectonics are in

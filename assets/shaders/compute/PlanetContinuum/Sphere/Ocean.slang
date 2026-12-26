@@ -326,9 +326,7 @@ void ArcDepositCS(uint3 tid : SV_DispatchThreadID, uint3 groupId : SV_GroupID, u
                 {
                     // Bounded Andean/Cascade volcanic arc accretion (tapers to zero by 78 km thickness,
                     // with a hard per-cell per-step rate cap of 0.35 km/My to prevent single-cell spikes)
-                    const float capFactor = saturate((78.0f - tSelf) / 42.0f);
-                    const float rawAdd = Uniforms.DtMy * Uniforms.ArcDepositRate * arcStrength * capFactor;
-                    const float addT = min(rawAdd, 0.35f * Uniforms.DtMy);
+                    const float addT = Uniforms.DtMy * ArcGrowthKmPerMy(arcStrength, tSelf);
                     localArcAdd = addT;
                     ThicknessRW[idx] = tSelf + addT;
                     VolcRW[idx] = VolcRW[idx] + addT;
@@ -422,7 +420,8 @@ void ForearcSinkCS(uint3 tid : SV_DispatchThreadID, uint3 groupId : SV_GroupID, 
         {
             const float w = oState.x - k_SubductionMinSpeedKmPerMy;
             const float4 budget = ArcBudgetIn[0];
-            const float totalArcT = budget.x;
+            // Worn rock that sank at the trenches in the last step feeds the arcs first. The forearcs give the rest.
+            const float totalArcT = max(budget.x - ArcBudgetIn[3].y, 0.0f);
             const float totalForearcW = budget.y;
 
             // Arc-balanced return plus Clift & Vannucchi (2009) basal subduction erosion along active trenches
@@ -507,9 +506,7 @@ void ForearcSinkFinishCS(uint3 laneId : SV_GroupThreadID, uniform uint partialCo
     }
 }
 
-// Land denudation sink (--denude-tau-my). Removes crust in proportion to the land's height above the sea of the last
-// capture plus DenudeFloorKm (Airy base height plus dynamic topography), so that height relaxes as exp(-t / tau): high
-// ground and flat plateaus wear down, low plains barely, and plains settle DenudeFloorKm above the sea.
+// Land denudation sink. Removes the crust that WearStepCS found: steep ground wears, a flat plateau does not.
 // It sums two rooms for the removed volume. Margin room: crust thicker than k_OceanMarginKm, next to oceanic crust,
 // whose top is below DenudeShelfKm under the sea. Basin room: cells of a closed inland depression (the capture-time
 // solve writes a fill target per cell to BasinTargetIn, in the same height measure as DenudeHeight), up to that target,
@@ -551,6 +548,44 @@ internal float DenudeBasinRoom(uint idx, float t_km)
     return max(BasinTargetIn[idx] - DenudeHeight(idx, t_km), 0.0f) * Uniforms.InvCrustBuoyancy;
 }
 
+// Wear follows the steepness of the ground, not its height (README, "How fast land wears"). The step is measured to the four
+// neighbours, and the sea counts as height 0. Nothing wears below DenudeFloorKm above the sea.
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void WearStepCS(uint3 tid : SV_DispatchThreadID)
+{
+    const uint idx = tid.x;
+
+    if (idx >= Uniforms.CellCount)
+    {
+        return;
+    }
+
+    const float tSelf = ThicknessIn[idx];
+    const float height = DenudeHeight(idx, tSelf);
+    const float freeboard = height - Uniforms.DenudeFloorKm;
+    // Every cell of a basin keeps its crust, so the sink and the deposit pass see the same room.
+    const bool inBasin = Uniforms.DenudeBasinShare > 0.0f && BasinTargetIn[idx] > k_NoBasinTarget;
+    float wear = 0.0f;
+
+    if (freeboard > 0.0f && !inBasin)
+    {
+        const uint4 nbrs = CellNbrsIn[idx];
+        float sumSquares = 0.0f;
+
+        [unroll]
+        for (uint k = 0u; k < 4u; ++k)
+        {
+            const float step = max(DenudeHeight(nbrs[k], ThicknessIn[nbrs[k]]), 0.0f) - height;
+            sumSquares += step * step;
+        }
+
+        wear = min(Uniforms.WearFrac * sqrt(0.25f * sumSquares), min(freeboard * Uniforms.InvCrustBuoyancy, 0.5f * tSelf));
+    }
+
+    WearStepOut[idx] = wear;
+}
+
 [shader("compute")]
 [numthreads(256, 1, 1)]
 void DenudeSinkCS(uint3 tid : SV_DispatchThreadID, uint3 groupId : SV_GroupID, uint3 laneId : SV_GroupThreadID)
@@ -571,7 +606,7 @@ void DenudeSinkCS(uint3 tid : SV_DispatchThreadID, uint3 groupId : SV_GroupID, u
         }
         else if (freeboard > 0.0f)
         {
-            const float removeT = min(Uniforms.DenudeFrac * freeboard, 0.5f * tSelf);
+            const float removeT = WearStepIn[idx];
             const float tNew = tSelf - removeT;
             local.x = removeT;
             ThicknessRW[idx] = tNew;
@@ -630,7 +665,8 @@ void DenudeSinkCS(uint3 tid : SV_DispatchThreadID, uint3 groupId : SV_GroupID, u
 
 // ArcBudget[1] = (step placed on margins, step margin room, Kahan hi/lo of the cumulative volume that leaves the
 // crust). ArcBudget[2] = (step placed in basins, step basin room, Kahan hi/lo of the cumulative basin infill).
-// Placed = min(share * removed, room) for each; the rest leaves, so the ledger closes.
+// Placed = min(share * removed, room) for each; the rest leaves, so the ledger closes. ArcBudget[3] = (step of worn volcanic
+// crust, step that leaves, Kahan hi/lo of the cumulative worn volcanic crust).
 [shader("compute")]
 [numthreads(256, 1, 1)]
 void DenudeSinkFinishCS(uint3 laneId : SV_GroupThreadID, uniform uint partialCount)
@@ -682,7 +718,7 @@ void DenudeSinkFinishCS(uint3 laneId : SV_GroupThreadID, uniform uint partialCou
         const float4 prevVolc = ArcBudgetRW[3];
         const float yv = step.w - prevVolc.w;
         const float tv = prevVolc.z + yv;
-        ArcBudgetRW[3] = float4(step.w, 0.0f, tv, (tv - prevVolc.z) - yv);
+        ArcBudgetRW[3] = float4(step.w, stepLost, tv, (tv - prevVolc.z) - yv);
     }
 }
 
@@ -724,6 +760,10 @@ void DenudeDepositCS(uint3 tid : SV_DispatchThreadID)
         if (basinCell)
         {
             BasinFillRW[idx] = BasinFillRW[idx] + addT;
+        }
+        else
+        {
+            WearStepRW[idx] = -addT;
         }
     }
 }

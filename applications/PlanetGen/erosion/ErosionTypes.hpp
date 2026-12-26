@@ -496,6 +496,7 @@ namespace planet::erosion
         constexpr loom::ResourceKey<loom::Buffer> Lava{ "Erosion.Lava" };
         constexpr loom::ResourceKey<loom::Buffer> SedProvenance{ "Erosion.SedProvenance" };
         constexpr loom::ResourceKey<loom::Buffer> TransportDist{ "Erosion.TransportDist" };
+        constexpr loom::ResourceKey<loom::Buffer> SiltDrop{ "Erosion.SiltDrop" };
 
         constexpr loom::ResourceKey<loom::Buffer> WaterH{ "Erosion.WaterH" };
         constexpr loom::ResourceKey<loom::Buffer> WaterB{ "Erosion.WaterB" };

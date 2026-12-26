@@ -552,20 +552,20 @@ namespace planet::patch
         return std::min(k_DesertMPerMy * past.DesertMy, k_MostDepositedM);
     }
 
-    std::vector<float> ShelfCoverM(std::span<const float> warm_carbonate_my, std::span<const float> cool_clastic_my)
+    std::vector<float> ShelfCoverM(std::span<const float> warm_carbonate_km, std::span<const float> cool_clastic_km)
     {
-        const size_t cellCount = warm_carbonate_my.size();
+        const size_t cellCount = warm_carbonate_km.size();
         std::vector<float> shelfM(cellCount);
-        const math::FloatVector8 metresPerMy = math::FloatVector8::Replicate(static_cast<float>(k_ShelfMPerMy));
+        const math::FloatVector8 metresPerKm = math::FloatVector8::Replicate(1000.0f);
         const math::FloatVector8 mostM = math::FloatVector8::Replicate(static_cast<float>(k_MostDepositedM));
 
         // the last group overlaps the one before it; a planet has more than 8 cells
         for (size_t next = 0u; next < cellCount; next += 8u)
         {
             const size_t i = std::min(next, cellCount - 8u);
-            const math::FloatVector8 warm = math::FloatVector8::Load(warm_carbonate_my.data() + i);
-            const math::FloatVector8 cool = math::FloatVector8::Load(cool_clastic_my.data() + i);
-            ((warm + cool) * metresPerMy).Min(mostM).Store(shelfM.data() + i);
+            const math::FloatVector8 warm = math::FloatVector8::Load(warm_carbonate_km.data() + i);
+            const math::FloatVector8 cool = math::FloatVector8::Load(cool_clastic_km.data() + i);
+            ((warm + cool) * metresPerKm).Min(mostM).Store(shelfM.data() + i);
         }
 
         return shelfM;

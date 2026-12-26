@@ -224,6 +224,9 @@ RWStructuredBuffer<uint4> SedProvenanceRW;
 
 [ls_resource_tags("SameAs:TransportDist")]
 RWStructuredBuffer<float> TransportDistRW;
+// Read before it is written in a step, so it has one binding: Loom puts readers of a binding of its own after the writer.
+[ls_resource_tags("SameAs:SiltDrop")]
+RWStructuredBuffer<float> SiltDropRW;
 
 // ==== [pingpong] Explicitly bound ping-pong state buffers ====
 StructuredBuffer<float> ScalarSrcIn;
