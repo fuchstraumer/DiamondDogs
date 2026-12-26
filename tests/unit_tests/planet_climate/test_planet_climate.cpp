@@ -75,8 +75,8 @@ namespace
         }
     };
 
-    [[maybe_unused]] const ::testing::Environment* k_GpuPoolEnv =
-        ::testing::AddGlobalTestEnvironment(new GpuPoolEnvironment());
+    const ::testing::Environment* const k_GpuPoolEnv =
+        ::testing::AddGlobalTestEnvironment(new GpuPoolEnvironment()); // NOLINT(cppcoreguidelines-owning-memory)
 
     ClimateGpuRunner* GetSharedGpuRunner(uint32_t order)
     {
@@ -98,6 +98,7 @@ namespace
             .WCycleStartLevel = 1,
             .Validation = ClimateGpuValidation::None,
             .Profile = ClimateGpuProfile::DeviceAddress,
+            .CommandLineArgs = {},
         };
 
         if (!ctx->Initialize(cfg))
@@ -106,9 +107,9 @@ namespace
         }
 
         auto runner = std::make_unique<ClimateGpuRunner>(*ctx);
-        ClimateGpuRunner* raw = runner.get();
-        pool.emplace(order, SharedGpuSlot{ std::move(ctx), std::move(runner) });
-        return raw;
+        auto [inserted, ok] = pool.emplace(order, SharedGpuSlot{ std::move(ctx), std::move(runner) });
+        (void)ok;
+        return inserted->second.Runner.get();
     }
 
     ClimateResult<ClimateStateM3> SolveGlobalClimateM3(const SphereMeshFV& mesh,
@@ -164,10 +165,11 @@ namespace
 
     double LegendreP2(double x) noexcept
     {
-        return 0.5 * (3.0 * x * x - 1.0);
+        return 0.5 * ((3.0 * x * x) - 1.0);
     }
 }
 
+// NOLINTBEGIN(readability-function-cognitive-complexity)
 TEST(PlanetClimateM1, F1_EarthInsolationHarmonics)
 {
     ClimateResult<SphereMeshFV> meshResult = BuildSphereMeshFV(6u, 6371.0);
@@ -240,7 +242,7 @@ TEST(PlanetClimateM1, F1_EarthInsolationHarmonics)
     }
 
     eccMeanS0 /= weightSum;
-    const double expectedEccScale = 1.0 / std::sqrt(1.0 - eccParams.Eccentricity * eccParams.Eccentricity);
+    const double expectedEccScale = 1.0 / std::sqrt(1.0 - (eccParams.Eccentricity * eccParams.Eccentricity));
     EXPECT_NEAR(eccMeanS0, expectedEccScale, 1e-4);
 }
 
@@ -693,16 +695,16 @@ TEST(PlanetClimateM4, F17_ZeroOrographicDoubleCount)
         ClimateResult<TileGridInput> gridRes = BuildGnomonicTileGrid(15.0, 20.0, 800.0, 64, 16, mode);
         ASSERT_TRUE(gridRes.has_value());
         TileGridInput& input = *gridRes;
-        const int32_t padW = input.Width + 2 * input.HaloCells;
-        const int32_t padH = input.Height + 2 * input.HaloCells;
+        const int32_t padW = input.Width + (2 * input.HaloCells);
+        const int32_t padH = input.Height + (2 * input.HaloCells);
 
         for (int32_t iy = 0; iy < padH; ++iy)
         {
             for (int32_t ix = 0; ix < padW; ++ix)
             {
-                const double xOffM = (static_cast<double>(ix) - 0.5 * (padW - 1)) * input.DxM;
+                const double xOffM = (static_cast<double>(ix) - (0.5 * (padW - 1))) * input.DxM;
                 const double ridge = 2000.0 * std::exp(-0.5 * (xOffM / ridgeSigmaM) * (xOffM / ridgeSigmaM));
-                input.ElevM[static_cast<size_t>(iy) * static_cast<size_t>(padW)
+                input.ElevM[(static_cast<size_t>(iy) * static_cast<size_t>(padW))
                             + static_cast<size_t>(ix)] = static_cast<float>(ridge);
             }
         }
@@ -762,8 +764,8 @@ TEST(PlanetClimateM4, F18_NeighborTileSharedEdgeContinuity)
     const int32_t w = 32;
     const int32_t h = 32;
     const int32_t halo = 12;
-    const int32_t padW = w + 2 * halo;
-    const int32_t padH = h + 2 * halo;
+    const int32_t padW = w + (2 * halo);
+    const int32_t padH = h + (2 * halo);
     const double dxM = 12000.0;
     const double latRad = 18.0 * std::numbers::pi / 180.0;
     const double lonRad = 30.0 * std::numbers::pi / 180.0;
@@ -776,7 +778,7 @@ TEST(PlanetClimateM4, F18_NeighborTileSharedEdgeContinuity)
     const double ny = -std::sin(latRad) * std::sin(lonRad);
     const double nz = std::cos(latRad);
 
-    auto buildShifted = [&](int32_t xStartOffset, DownscaleMode mode) -> TileGridInput
+    auto buildShifted = [&](int32_t x_start_offset, DownscaleMode mode) -> TileGridInput
     {
         TileGridInput inp{};
         inp.Width = w;
@@ -796,20 +798,20 @@ TEST(PlanetClimateM4, F18_NeighborTileSharedEdgeContinuity)
 
             for (int32_t ix = 0; ix < padW; ++ix)
             {
-                const double gx = static_cast<double>(xStartOffset + ix - halo);
+                const double gx = static_cast<double>(x_start_offset + ix - halo);
                 const double tx = (gx - 31.0) * (dxM / 6371000.0);
                 const double ty = (gy - 16.0) * (dxM / 6371000.0);
-                const double px = cx + tx * ex + ty * nx;
-                const double py = cy + tx * ey + ty * ny;
-                const double pz = cz + ty * nz;
-                const double invL = 1.0 / std::sqrt(px * px + py * py + pz * pz);
-                const size_t idx = static_cast<size_t>(iy) * static_cast<size_t>(padW)
+                const double px = cx + (tx * ex) + (ty * nx);
+                const double py = cy + (tx * ey) + (ty * ny);
+                const double pz = cz + (ty * nz);
+                const double invL = 1.0 / std::sqrt((px * px) + (py * py) + (pz * pz));
+                const size_t idx = (static_cast<size_t>(iy) * static_cast<size_t>(padW))
                     + static_cast<size_t>(ix);
                 inp.DirX[idx] = static_cast<float>(px * invL);
                 inp.DirY[idx] = static_cast<float>(py * invL);
                 inp.DirZ[idx] = static_cast<float>(pz * invL);
-                inp.ElevM[idx] = static_cast<float>(1200.0 * std::exp(-0.005 * ((gx - 31.0) * (gx - 31.0)
-                    + (gy - 16.0) * (gy - 16.0))));
+                inp.ElevM[idx] = static_cast<float>(1200.0 * std::exp(-0.005 * (((gx - 31.0) * (gx - 31.0))
+                    + ((gy - 16.0) * (gy - 16.0)))));
             }
         }
 
@@ -830,7 +832,7 @@ TEST(PlanetClimateM4, F18_NeighborTileSharedEdgeContinuity)
         for (int32_t iy = 0; iy < h; ++iy)
         {
             const double pL = static_cast<double>(leftOut->PrecipAnnualMYr[
-                static_cast<size_t>(iy) * static_cast<size_t>(w) + static_cast<size_t>(w - 1)]);
+                (static_cast<size_t>(iy) * static_cast<size_t>(w)) + static_cast<size_t>(w - 1)]);
             const double pR = static_cast<double>(rightOut->PrecipAnnualMYr[
                 static_cast<size_t>(iy) * static_cast<size_t>(w)]);
             maxDiff = std::max(maxDiff, std::abs(pL - pR));
@@ -895,7 +897,17 @@ TEST(PlanetClimateM4, F19_F20_F21_F22_TilePhysicsInvariants)
     for (int32_t m = 0; m < 12; ++m)
     {
         // DJF (11,0,1): eastward (+6 m/s); JJA (5,6,7): westward (-6 m/s).
-        const float uEast = (m == 11 || m == 0 || m == 1) ? 6.0f : ((m >= 5 && m <= 7) ? -6.0f : 0.0f);
+        float uEast = 0.0f;
+
+        if (m == 11 || m == 0 || m == 1)
+        {
+            uEast = 6.0f;
+        }
+        else if (m >= 5 && m <= 7)
+        {
+            uEast = -6.0f;
+        }
+
         const size_t base = static_cast<size_t>(m) * cn;
 
         for (size_t i = 0; i < cn; ++i)
@@ -908,15 +920,15 @@ TEST(PlanetClimateM4, F19_F20_F21_F22_TilePhysicsInvariants)
     ClimateResult<TileGridInput> ridgeRes = BuildGnomonicTileGrid(0.0, 0.0, 320.0, 48, 16, DownscaleMode::LfpmNative);
     ASSERT_TRUE(ridgeRes.has_value());
     TileGridInput& ridge = *ridgeRes;
-    const int32_t padW = ridge.Width + 2 * ridge.HaloCells;
-    const int32_t padH = ridge.Height + 2 * ridge.HaloCells;
+    const int32_t padW = ridge.Width + (2 * ridge.HaloCells);
+    const int32_t padH = ridge.Height + (2 * ridge.HaloCells);
 
     for (int32_t iy = 0; iy < padH; ++iy)
     {
         for (int32_t ix = 0; ix < padW; ++ix)
         {
-            const double xM = (static_cast<double>(ix) - 0.5 * (padW - 1)) * ridge.DxM;
-            ridge.ElevM[static_cast<size_t>(iy) * static_cast<size_t>(padW) + static_cast<size_t>(ix)] =
+            const double xM = (static_cast<double>(ix) - (0.5 * (padW - 1))) * ridge.DxM;
+            ridge.ElevM[(static_cast<size_t>(iy) * static_cast<size_t>(padW)) + static_cast<size_t>(ix)] =
                 static_cast<float>(3000.0 * std::exp(-0.5 * (xM / 25000.0) * (xM / 25000.0)));
         }
     }
@@ -928,14 +940,14 @@ TEST(PlanetClimateM4, F19_F20_F21_F22_TilePhysicsInvariants)
     const size_t innerN = static_cast<size_t>(w) * static_cast<size_t>(h);
     const size_t midRow = static_cast<size_t>(h / 2) * static_cast<size_t>(w);
     const int32_t offset = 4;
-    const size_t westIdx = midRow + static_cast<size_t>(w / 2 - 1 - offset);
-    const size_t eastIdx = midRow + static_cast<size_t>(w / 2 + offset);
+    const size_t westIdx = midRow + static_cast<size_t>((w / 2) - 1 - offset);
+    const size_t eastIdx = midRow + static_cast<size_t>((w / 2) + offset);
 
     // Season 0 = DJF (+6 m/s eastward -> west flank windward), Season 2 = JJA (-6 m/s westward -> east flank windward).
-    const double djfWest = static_cast<double>(ridgeOut->SeasonalPrecipMYr[0u * innerN + westIdx]);
-    const double djfEast = static_cast<double>(ridgeOut->SeasonalPrecipMYr[0u * innerN + eastIdx]);
-    const double jjaWest = static_cast<double>(ridgeOut->SeasonalPrecipMYr[2u * innerN + westIdx]);
-    const double jjaEast = static_cast<double>(ridgeOut->SeasonalPrecipMYr[2u * innerN + eastIdx]);
+    const double djfWest = static_cast<double>(ridgeOut->SeasonalPrecipMYr[(0u * innerN) + westIdx]);
+    const double djfEast = static_cast<double>(ridgeOut->SeasonalPrecipMYr[(0u * innerN) + eastIdx]);
+    const double jjaWest = static_cast<double>(ridgeOut->SeasonalPrecipMYr[(2u * innerN) + westIdx]);
+    const double jjaEast = static_cast<double>(ridgeOut->SeasonalPrecipMYr[(2u * innerN) + eastIdx]);
     std::cout << "[F22] DJF(W=" << djfWest << ", E=" << djfEast
               << ") JJA(W=" << jjaWest << ", E=" << jjaEast << ")\n";
     EXPECT_GT(djfWest, djfEast);
@@ -970,8 +982,9 @@ TEST(PlanetClimateM4, F25_BiomeCohesionIdentityAndWaterBudget)
     ASSERT_TRUE(idState.has_value());
 
     double maxIdDiff = 0.0;
+    const size_t cellCount = static_cast<size_t>(mesh.CellCount);
 
-    for (size_t i = 0; i < static_cast<size_t>(mesh.CellCount); ++i)
+    for (size_t i = 0u; i < cellCount; ++i)
     {
         maxIdDiff = std::max(maxIdDiff,
                              std::abs(static_cast<double>(idState->PrecipEffMYr[i]
@@ -1223,8 +1236,9 @@ TEST(PlanetClimatePhase0, SpinModeLockedToPlanetAndYearDays)
 
     double ampShort = 0.0;
     double ampLong = 0.0;
+    const size_t cellCount = static_cast<size_t>(mesh.CellCount);
 
-    for (size_t i = 0u; i < static_cast<size_t>(mesh.CellCount); ++i)
+    for (size_t i = 0u; i < cellCount; ++i)
     {
         ampShort += static_cast<double>(stShort->TempAmpC[i]);
         ampLong += static_cast<double>(stLong->TempAmpC[i]);
@@ -1647,8 +1661,8 @@ TEST(PlanetClimatePhase2, MonsoonStationaryWaveReversal)
 
         if (absSin > 0.15 && absSin < 0.65)
         {
-            const double du = static_cast<double>(st->Winds.WindEast[6u * n + i] - st->Winds.WindEast[0u * n + i]);
-            const double dv = static_cast<double>(st->Winds.WindNorth[6u * n + i] - st->Winds.WindNorth[0u * n + i]);
+            const double du = static_cast<double>(st->Winds.WindEast[(6u * n) + i] - st->Winds.WindEast[(0u * n) + i]);
+            const double dv = static_cast<double>(st->Winds.WindNorth[(6u * n) + i] - st->Winds.WindNorth[(0u * n) + i]);
             const double shift = std::hypot(du, dv);
             maxShiftMS = std::max(maxShiftMS, shift);
             meanShiftSq += shift * shift;
@@ -2027,19 +2041,22 @@ TEST(PlanetClimatePhase3, EdgeNormalAntiSymmetryAndUniformFieldDivergence)
             const double nx = static_cast<double>(mesh.EdgeNormX[e][i]);
             const double ny = static_cast<double>(mesh.EdgeNormY[e][i]);
             const double nz = static_cast<double>(mesh.EdgeNormZ[e][i]);
-            const double lenN = std::sqrt(nx * nx + ny * ny + nz * nz);
+            const double lenN = std::sqrt((nx * nx) + (ny * ny) + (nz * nz));
             maxNormErr = std::max(maxNormErr, std::abs(lenN - 1.0));
 
             bool found = false;
 
             for (size_t me = 0u; me < 4u; ++me)
             {
-                if (mesh.EdgeNbr[me][nb] == static_cast<int32_t>(i))
+                const int32_t revNbr = mesh.EdgeNbr[me][nb];
+                const int32_t cellI = static_cast<int32_t>(i);
+
+                if (revNbr == cellI)
                 {
                     const double ex = nx + static_cast<double>(mesh.EdgeNormX[me][nb]);
                     const double ey = ny + static_cast<double>(mesh.EdgeNormY[me][nb]);
                     const double ez = nz + static_cast<double>(mesh.EdgeNormZ[me][nb]);
-                    maxSymErr = std::max(maxSymErr, std::sqrt(ex * ex + ey * ey + ez * ez));
+                    maxSymErr = std::max(maxSymErr, std::sqrt((ex * ex) + (ey * ey) + (ez * ez)));
                     found = true;
                     break;
                 }
@@ -2051,18 +2068,15 @@ TEST(PlanetClimatePhase3, EdgeNormalAntiSymmetryAndUniformFieldDivergence)
             const double mx1 = static_cast<double>(mesh.EastX[nb]) * static_cast<double>(mesh.CosLat[nb]);
             const double my1 = static_cast<double>(mesh.EastY[nb]) * static_cast<double>(mesh.CosLat[nb]);
             const double mz1 = static_cast<double>(mesh.EastZ[nb]) * static_cast<double>(mesh.CosLat[nb]);
-            const double dotMid = 0.5 * (mx0 + mx1) * nx + 0.5 * (my0 + my1) * ny + 0.5 * (mz0 + mz1) * nz;
+            const double dotMid = (0.5 * (mx0 + mx1) * nx)
+                + (0.5 * (my0 + my1) * ny)
+                + (0.5 * (mz0 + mz1) * nz);
             divSum += dotMid * static_cast<double>(mesh.EdgeLenM[e][i]);
         }
 
         // Dimensionless divergence: div(M) * R / |M_eq|.
         const double divDimless = (divSum / mesh.CellAreaM2) * mesh.RadiusM;
-
-        if (std::abs(divDimless) > maxZonalDiv)
-        {
-            maxZonalDiv = std::abs(divDimless);
-        }
-
+        maxZonalDiv = std::max(maxZonalDiv, std::abs(divDimless));
         sumZonalDiv += divDimless;
     }
 
@@ -2083,21 +2097,25 @@ TEST(PlanetClimatePhase3, EdgeNormalAntiSymmetryAndUniformFieldDivergence)
             const double mx1 = static_cast<double>(mesh.EastX[nb]) * static_cast<double>(mesh.CosLat[nb]);
             const double my1 = static_cast<double>(mesh.EastY[nb]) * static_cast<double>(mesh.CosLat[nb]);
             const double mz1 = static_cast<double>(mesh.EastZ[nb]) * static_cast<double>(mesh.CosLat[nb]);
-            divSum += (0.5 * (mx0 + mx1) * mesh.EdgeNormX[e][i]
-                       + 0.5 * (my0 + my1) * mesh.EdgeNormY[e][i]
-                       + 0.5 * (mz0 + mz1) * mesh.EdgeNormZ[e][i]) * mesh.EdgeLenM[e][i];
+            const double enx = static_cast<double>(mesh.EdgeNormX[e][i]);
+            const double eny = static_cast<double>(mesh.EdgeNormY[e][i]);
+            const double enz = static_cast<double>(mesh.EdgeNormZ[e][i]);
+            const double elen = static_cast<double>(mesh.EdgeLenM[e][i]);
+            divSum += ((0.5 * (mx0 + mx1) * enx)
+                       + (0.5 * (my0 + my1) * eny)
+                       + (0.5 * (mz0 + mz1) * enz)) * elen;
         }
 
-        ranked.push_back({ std::abs((divSum / mesh.CellAreaM2) * mesh.RadiusM), static_cast<int32_t>(i) });
+        ranked.emplace_back(std::abs((divSum / mesh.CellAreaM2) * mesh.RadiusM), static_cast<int32_t>(i));
     }
 
-    std::ranges::sort(ranked, std::greater{});
+    std::ranges::sort(ranked, std::greater<std::pair<double, int32_t>>{});
     const double p99 = ranked[n / 100u].first;
     const double p999 = ranked[n / 1000u].first;
 
     for (int32_t k = 0; k < 5; ++k)
     {
-        const int32_t ci = ranked[static_cast<size_t>(k)].second;
+        const size_t ci = static_cast<size_t>(ranked[static_cast<size_t>(k)].second);
         const double lat = std::asin(std::clamp(static_cast<double>(mesh.SinLat[ci]), -1.0, 1.0))
             * (180.0 / std::numbers::pi);
         const double lon = std::atan2(static_cast<double>(mesh.DirY[ci]),
@@ -3087,3 +3105,4 @@ TEST(PlanetClimatePhase6, ClimateArchivePclmRoundTrip)
     readerRes->Close();
     std::filesystem::remove_all(tmpDir, ec);
 }
+// NOLINTEND(readability-function-cognitive-complexity)
