@@ -543,11 +543,11 @@ uint32_t StartPreviewMap::CurrentOrder() const noexcept
 std::string BuildCliFlags(const continuum::sphere::RunOptions& options)
 {
     const continuum::sphere::RunOptions def = continuum::sphere::DefaultRunOptions();
-    std::string flags = std::format("--seed={} --land-fraction={:.3f}", options.Seed, options.LandFraction);
+    std::string flags = std::format("--seed={} --land-fraction={}", options.Seed, options.LandFraction);
 
     if (Differs(options.World.WaterEarthOceans, def.World.WaterEarthOceans))
     {
-        flags += std::format(" --water-oceans={:.2f}", options.World.WaterEarthOceans);
+        flags += std::format(" --water-oceans={}", options.World.WaterEarthOceans);
     }
 
     if (options.TerraneCount != def.TerraneCount)
@@ -557,7 +557,7 @@ std::string BuildCliFlags(const continuum::sphere::RunOptions& options)
 
     if (Differs(options.TraitLog2Span, def.TraitLog2Span))
     {
-        flags += std::format(" --trait-span={:.2f}", options.TraitLog2Span);
+        flags += std::format(" --trait-span={}", options.TraitLog2Span);
     }
 
     const continuum::sphere::ContinentShapeSpec& s = options.ContinentShape;
@@ -565,52 +565,52 @@ std::string BuildCliFlags(const continuum::sphere::RunOptions& options)
 
     if (Differs(s.MacroFreq, ds.MacroFreq))
     {
-        flags += std::format(" --start-macro-freq={:.2f}", s.MacroFreq);
+        flags += std::format(" --start-macro-freq={}", s.MacroFreq);
     }
 
     if (Differs(s.WarpAmp, ds.WarpAmp))
     {
-        flags += std::format(" --start-warp-amp={:.2f}", s.WarpAmp);
+        flags += std::format(" --start-warp-amp={}", s.WarpAmp);
     }
 
     if (Differs(s.WarpFreq, ds.WarpFreq))
     {
-        flags += std::format(" --start-warp-freq={:.2f}", s.WarpFreq);
+        flags += std::format(" --start-warp-freq={}", s.WarpFreq);
     }
 
     if (Differs(s.MacroWeight, ds.MacroWeight))
     {
-        flags += std::format(" --start-macro-weight={:.2f}", s.MacroWeight);
+        flags += std::format(" --start-macro-weight={}", s.MacroWeight);
     }
 
     if (Differs(s.DetailFreq, ds.DetailFreq))
     {
-        flags += std::format(" --start-detail-freq={:.2f}", s.DetailFreq);
+        flags += std::format(" --start-detail-freq={}", s.DetailFreq);
     }
 
     if (Differs(s.NoiseGain, ds.NoiseGain))
     {
-        flags += std::format(" --start-noise-gain={:.2f}", s.NoiseGain);
+        flags += std::format(" --start-noise-gain={}", s.NoiseGain);
     }
 
     if (Differs(s.CoastRampKm, ds.CoastRampKm))
     {
-        flags += std::format(" --start-coast-ramp-km={:.1f}", s.CoastRampKm);
+        flags += std::format(" --start-coast-ramp-km={}", s.CoastRampKm);
     }
 
     if (Differs(s.CratonThickSpreadKm, ds.CratonThickSpreadKm))
     {
-        flags += std::format(" --start-thick-spread-km={:.2f}", s.CratonThickSpreadKm);
+        flags += std::format(" --start-thick-spread-km={}", s.CratonThickSpreadKm);
     }
 
     if (Differs(s.CratonOutlineMix, ds.CratonOutlineMix))
     {
-        flags += std::format(" --start-craton-outline={:.2f}", s.CratonOutlineMix);
+        flags += std::format(" --start-craton-outline={}", s.CratonOutlineMix);
     }
 
     if (Differs(s.CratonIsolation, ds.CratonIsolation))
     {
-        flags += std::format(" --start-craton-isolation={:.2f}", s.CratonIsolation);
+        flags += std::format(" --start-craton-isolation={}", s.CratonIsolation);
     }
 
     const continuum::sphere::TraitFieldSpec& t = options.TraitField;
@@ -623,27 +623,27 @@ std::string BuildCliFlags(const continuum::sphere::RunOptions& options)
 
     if (Differs(t.VoronoiBeltKm, dt.VoronoiBeltKm))
     {
-        flags += std::format(" --voronoi-belt-km={:.1f}", t.VoronoiBeltKm);
+        flags += std::format(" --voronoi-belt-km={}", t.VoronoiBeltKm);
     }
 
     if (Differs(t.VoronoiBeltShare, dt.VoronoiBeltShare))
     {
-        flags += std::format(" --voronoi-belt-share={:.2f}", t.VoronoiBeltShare);
+        flags += std::format(" --voronoi-belt-share={}", t.VoronoiBeltShare);
     }
 
     if (Differs(t.VoronoiBeltSpread, dt.VoronoiBeltSpread))
     {
-        flags += std::format(" --voronoi-belt-spread={:.2f}", t.VoronoiBeltSpread);
+        flags += std::format(" --voronoi-belt-spread={}", t.VoronoiBeltSpread);
     }
 
     if (Differs(t.VoronoiMobileShare, dt.VoronoiMobileShare))
     {
-        flags += std::format(" --voronoi-mobile-share={:.2f}", t.VoronoiMobileShare);
+        flags += std::format(" --voronoi-mobile-share={}", t.VoronoiMobileShare);
     }
 
     if (Differs(t.BeltTrait, dt.BeltTrait))
     {
-        flags += std::format(" --voronoi-belt-trait={:.2f}", t.BeltTrait);
+        flags += std::format(" --voronoi-belt-trait={}", t.BeltTrait);
     }
 
     const continuum::sphere::DriveShapeSpec& d = options.DriveShape;
@@ -656,17 +656,17 @@ std::string BuildCliFlags(const continuum::sphere::RunOptions& options)
 
     if (Differs(d.WaveMy, dd.WaveMy))
     {
-        flags += std::format(" --drive-wave-my={:.0f}", d.WaveMy);
+        flags += std::format(" --drive-wave-my={}", d.WaveMy);
     }
 
     if (Differs(d.WaveBlend, dd.WaveBlend))
     {
-        flags += std::format(" --drive-wave-blend={:.2f}", d.WaveBlend);
+        flags += std::format(" --drive-wave-blend={}", d.WaveBlend);
     }
 
     if (Differs(d.SpeedScale, dd.SpeedScale))
     {
-        flags += std::format(" --drive-speed={:.2f}", d.SpeedScale);
+        flags += std::format(" --drive-speed={}", d.SpeedScale);
     }
 
     if (d.HotspotCount != dd.HotspotCount)
@@ -676,7 +676,7 @@ std::string BuildCliFlags(const continuum::sphere::RunOptions& options)
 
     if (Differs(options.HotspotScale, def.HotspotScale))
     {
-        flags += std::format(" --hotspot-scale={:.2f}", options.HotspotScale);
+        flags += std::format(" --hotspot-scale={}", options.HotspotScale);
     }
 
     if (d.LipPerWave != dd.LipPerWave)

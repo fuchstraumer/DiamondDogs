@@ -48,7 +48,8 @@ internal static const float k_LfpmBaroDiffVapourM2S = 3.2e6f;
 internal static const float k_LfpmBaroWindSpeedMS = 6.0f;
 internal static const float k_LfpmBaroFrontCondCoeff = 2.0f;
 internal static const float k_LfpmOroCondCoeff = 2.5f;
-internal static const float k_LfpmRefOroVerticalMS = 0.04f;
+internal static const float k_LfpmRefOroVerticalMS = 0.06f;
+internal static const float k_LfpmOroSatCoeff = 0.80f;
 internal static const float k_LfpmArrheniusRefK = 288.0f;
 internal static const float k_LfpmArrheniusSlopeK = 5419.0f;
 internal static const float k_LfpmBetaMin = 0.5f;
@@ -715,7 +716,7 @@ void LfpmAssembleCS(uint3 tid : SV_DispatchThreadID)
     {
         oroUpdraftMS += 0.5f * uStorm * stormGeom.y;
         const float rawOro = oroUpdraftMS / k_LfpmRefOroVerticalMS;
-        const float oroIndex = rawOro / fma(rawOro, 0.25f, 1.0f);
+        const float oroIndex = rawOro / fma(rawOro, k_LfpmOroSatCoeff, 1.0f);
         const float frontLift = k_LfpmBaroFrontCondCoeff * sBaro;
         const float oroLift = k_LfpmOroCondCoeff * oroIndex;
         kC = kCBase * fma(stormTrackScale, frontLift + oroLift, 1.0f);

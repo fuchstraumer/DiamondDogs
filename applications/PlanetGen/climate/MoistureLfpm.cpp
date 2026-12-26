@@ -59,7 +59,8 @@ namespace
     constexpr double k_BaroWindSpeedMS = 6.0;
     constexpr double k_BaroFrontCondCoeff = 2.0;
     constexpr double k_OroCondCoeff = 2.5;
-    constexpr double k_RefOroVerticalMS = 0.04;
+    constexpr double k_RefOroVerticalMS = 0.06;
+    constexpr double k_OroSatCoeff = 0.80;
 
     struct MoistureParams
     {
@@ -1381,7 +1382,9 @@ namespace
             {
                 oroUpdraftMS += 0.5 * uStorm * static_cast<double>(storm_geom.ElevGradMag[i]);
                 const double rawOro = oroUpdraftMS / k_RefOroVerticalMS;
-                const double oroIndex = rawOro / (1.0 + 0.25 * rawOro);
+                // Froude-limited flow blocking: steep o8 (25 km) cliff walls deflect air rather than
+                // turning into diffusive moisture sinkholes (asymptote oroIndex -> 1 / 0.80 = 1.25).
+                const double oroIndex = rawOro / (1.0 + k_OroSatCoeff * rawOro);
                 const double frontLift = k_BaroFrontCondCoeff * sBaro;
                 const double oroLift = k_OroCondCoeff * oroIndex;
                 kC = kCBase * (1.0 + mp.StormTrackScale * (frontLift + oroLift));

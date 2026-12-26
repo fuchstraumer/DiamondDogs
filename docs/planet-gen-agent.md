@@ -37,7 +37,7 @@ Keep this file pruned: add what is true now, delete superseded history.
 
 ---
 
-## 3. Current State (2026-12-25, `dev/gpu-solver` merged with `origin/dev/lodestone`)
+## 3. Current State (2026-12-26, `dev/gpu-solver` merged with `origin/dev/lodestone` `329aec53`)
 
 ### L0 Continuum Sphere (`PlanetContinuumSphere` + `planet_continuum_start`)
 - **Solver & Markers:** `assets/shaders/compute/PlanetContinuum/ContinuumSphere.slang` (`67` entry points, `0` warnings) reuses shared `planet_gpu_solver` + `PlanetSolver`. Runs exact-water sea level (`WaterVolumeKm3` from `planet_descriptor`), always-on age-driven slab volcanic arcs (`--slab-depth-km=105`, `--slab-dip-deg=35`, `--arc-band-width-km=45`), 48-byte `MarkerRecord` (`rock_uplift`, `land_my`, `hot_my`, `cold_strain`, `warm_carbonate_km`, `cool_clastic_km`, 2-bit regional `meta_grade`, `volc_source`/`volc_intensity`), and streams single-file `DDPCON01` `continuum.pcon`.
@@ -56,9 +56,11 @@ Keep this file pruned: add what is true now, delete superseded history.
   - Supercritical Hadley + conservative ring angular momentum flux divergence (`|NetTorque| ~ 1e-9..1e-12 N/m²`, `V1`/`V6`).
   - Collapsed 1-scalar spherical damped Matsuno–Gill stationary waves with monthly warm-start (`V3`).
   - `Bhatnagar2026` 2-layer dynamical slab ocean + `Cullum2014` `Omega^(-1/3)` MOC (Stommel dropped, `0` ocean linear solves, `V7`/`V8`).
-  - `KJL23` 24-band spectral OLR + `C1` cold floor, `Shields2013` F/G/K/M albedos, `YCA13`/`KA19` dynamical clouds, Fork #4 gas/aerosol hooks (`--ch4-bar`, `--aerosol-tau`, `--marine-sulfate-delta`, `--extra-greenhouse`), and coupled `M2 -> M3 -> M2` biosphere albedo feedback (`--biosphere=none|lichen|vascular`, `Kiang2007` `--plant-albedo`, `RockFamilyWeights` bare-rock albedo, `V4`/`V5`).
-  - `OS08` + `JR18` energy-limited monthly `E = P` hydrology (`V2`/`V8`/`V9`).
-- **GPU Execution & Parity:** `ClimateSphere.slang` runs on 12 `BindingGroup<T>`s + BDA (`--gpu-profile=bda|bound`, default `bda`, `92` entry points × 2 profiles = `184` variants, `0` warnings) with ALU L0 HEALPix 8-neighbors (`-50.33 MB` VRAM at o8) and fused BiCGStab hooks. Verified `planet_climate_tests` **52/52 PASS**, `ValidationLayers::Full` `0` messages, CPU/GPU `T/P corr = 1.0000000`. Wall times (`two_island`, `--validation=none`, 2-pass coupled): `o6 fast` `~490 ms` (`57.8 ms` GPU), `o6 std` `~606 ms`, `o8 std` **`~5.68 s`** (`m2 1066 ms`, `m3 1220 ms`).
+  - `KJL23` 24-band spectral OLR + hydrostatic column elevation `(T_surf, p_s(z) = p_0 exp(-z/H))` + `C1` cold floor, zenith-angle Briegleb (1986) Fresnel+Rayleigh ocean albedo anchored to `Shields2013` Table 2 at `60°` zenith (`mu = 0.5`), `YCA13`/`KA19` dynamical clouds, Fork #4 gas/aerosol hooks (`--ch4-bar`, `--aerosol-tau`, `--marine-sulfate-delta`, `--extra-greenhouse`), and coupled `M2 -> M3 -> M2` biosphere albedo feedback (`--biosphere=none|lichen|vascular`, `Kiang2007` `--plant-albedo`, `RockFamilyWeights` bare-rock albedo, `V4`/`V5`). Real Earth o6 hits **`14.71 °C`**, Bond **`0.291`**, OLR **`241.0 W/m²`**, `P_land = 0.746 m/yr`.
+  - Trade winds tuned (`vAmp = 0.80 * uMmc`, Jan tropical ocean `v` p5/p95 `[-3.63, +3.47] m/s`) + `--hadley-wind-scale` (`0.1..3.0`, `1.0` = physical) art knob; clean `WaterInventoryScale > 0` gate.
+  - `OS08` + `JR18` energy-limited monthly `E = P` hydrology (`V2`/`V8`/`V9`) with Froude-limited orographic cliff saturation (`k_RefOroVerticalMS = 0.06`, `k_OroSatCoeff = 0.80`, cutting o8 1-cell cliff snow spikes by 24–43%).
+  - **Single-file `.pclm` Archive (`ClimateArchive.{hpp,cpp}`, `DDPCLM01`):** `ClimateIo` writes `climate.pclm` (mapped via `foundation::io::MappedFile`, 64-byte aligned channels including `temp_sea_level_monthly_c`, `rain_annual_m_yr`, `snow_annual_m_yr`) + `climate_meta.json` (`lapse_rate_k_per_km`, `hadley_wind_scale`).
+- **GPU Execution & Parity:** `ClimateSphere.slang` runs on 12 `BindingGroup<T>`s + BDA (`--gpu-profile=bda|bound`, default `bda`, `92` entry points × 2 profiles = `184` variants, `0` warnings) with ALU L0 HEALPix 8-neighbors (`-50.33 MB` VRAM at o8) and fused BiCGStab hooks. Verified `planet_climate_tests` **54/54 PASS**, `ValidationLayers::Full` `0` messages, CPU/GPU `T/P/cloud/olr corr = 1.0000000`. All 13 Order 8 planets (4 chosen refreshed with Froude cap + 9 others) captured on BARKBOX (`3.9–5.5 s` each; sheets in `build/planetgen_captures/2026-12-26/climate_o8/`).
 
 ### Patch Extraction & Erosion (`planet_patch`, `PlanetErosionPatch` — Opus Seam)
 - Opus owns `descriptor/`, `continuum/` (core), `erosion/`, and `PlanetView/`. Keep changes in our active seam (`start_editor/`, `climate/`, `climate_gpu/`, `solver/`, `continuum/sphere/` start dials) and coordinate via BARKBOX mailbox.
@@ -66,7 +68,7 @@ Keep this file pruned: add what is true now, delete superseded history.
 ### Active Backlog
 1. **L0 -> L1/L2 Terrain Handoff Idea (Author, 2026-12-25):** Marker-sidechained DAW-style dynamics on `PlanetPatch`/`PlanetErosionPatch` upsampling — an **upward expander** gated on `rock_uplift`/`cold_strain`/`volc_intensity` to kick active convergent ranges into craggy alpine peaks without inflating continents or shifting coasts, plus its **inverse** (lightly smoothing broad ancient shields and softening coasts).
 2. Opt `PlanetContinuumSphere` into the 5 fused `planet_gpu_solver` BiCGStab hooks + `#114` `dtMy`-normalized hotspot/LIP rates before the next o8 continuum run.
-3. Climate follow-ups from `#129`: replace `WaterInventoryScale` factor in `EvapPrefactor` with a clean `> 0` gate; optional Earth ocean/cloud albedo & tropical `vAmp` trade-wind tune; wire `Biosphere`/`PlantAlbedo` into `planet_descriptor` once Opus adds them.
+3. Climate follow-ups: wire `Biosphere`/`PlantAlbedo`/`HadleyWindScale` into `planet_descriptor` once Opus adds them.
 4. Optional `PlanetStartEditor` stretch: Order 8 async preview worker; run `OceanFft` / `PlanetView` visual spot-check against `EditorUi` `FrameBorderSize = 0`.
 5. Future stages: GPU `TileDownscale` + live ES2 biome shading, Dynamic Weather Director climatology deck, and unifying the 4 Priority-Flood copies.
 
