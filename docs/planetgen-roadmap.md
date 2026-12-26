@@ -96,6 +96,16 @@ She read the order below and wants to "get right into that with a clean context 
 - **Idea, not tested:** blocky coasts on Earth come from breaks along old weak belts with straight steps. Ours break along a mantle flow 260 km wide (`rift-radius-km`).
 - **Speed today** (whole program): the start alone 0.7 s, order 5 for 425 My 7.7 s, order 6 21 s.
 
+**Night of 2026-12-25: built by Neon and the author** (#130, #131): the editor `PlanetStartEditor`, all seven dials, more mantle dials, eight presets, six hero planets. Merged into `dev/lodestone` and pushed (`8295548c`, her word).
+- **Neon's polar change is right** (`tools/polar_test.py`, eight seeds, order 5, 400 My): land above 55 degrees 13 % before and 28 % after, near the equator 37 % before and 28 % after.
+- **Wave overlap, fixed by Opus:** near the end of a run the old mantle wave stayed on under the new one, so the drive was up to twice as strong. Old fault; long fades made it large. Order 6, 445 My: the fix gives 2 to 5 points more land on four heroes (`tools/fade_test.py`). Continuum README, `noise_earth` schedule; `planet_continuum_tests`.
+- **Save interval, fixed by Opus** (her question: why not 1 My?): the sea level, basin targets, plate bending and heat rifts were updated only when a frame was saved. Now every 1 My, saved or not (`k_SurfaceUpdateMy`). Test C10: saves every 5 or 25 My give the same bits. A basin fills half of the depth that it has left per 5 My at most.
+- **Still depends on the span:** the time step follows the strongest drive of the whole run, so a longer run can have other rounding.
+- **Chosen for the erosion (2026-12-26):** Volcanic chains, Rifted plateau, Long coasts, Inland sea, saved in `build/planetgen_captures/chosen`. Thirteen planets at order 8 exist.
+- **Terranes** start from the continent blocks since 2026-12-26 (continuum README).
+- **Later, her word:** a seed for the mantle alone (same continents, other mantle). Not now. "Maybe might be the one spot adding a temporary flag, honestly."
+- **Her idea for the hand-over to the erosion** (#131, point 4): the markers drive an expander that makes active ranges sharper, and old shields and coasts smoother. Belongs to "Amplification as a real pass" below.
+
 ## Markers that replace a shortcut (**all four BUILT on 2026-12-25**, her word; `land_my` and `hot_my` have no reader yet)
 
 | Marker | Shortcut today | What we know |

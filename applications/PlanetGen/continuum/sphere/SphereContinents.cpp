@@ -3,6 +3,7 @@
 #include "SphereMesh.hpp"
 #include "SphereNoise.hpp"
 #include "SphereTypes.hpp"
+#include "geo/Healpix.hpp"
 #include "math/MathDouble.hpp"
 #include "math/MathWide.hpp"
 #include "threading/CpuTopology.hpp"
@@ -29,6 +30,15 @@ namespace
 {
     constexpr uint64_t k_VoronoiSeedSalt = 0x766f726f6e6f69ull;
     constexpr uint64_t k_CratonExtraSalt = 0x637261746f6e7332ull;
+    constexpr uint64_t k_TerraneSalt = 0x7465727261ull;
+    // Bends of the terrane borders: about 1000 km long, and up to 400 km to a side
+    constexpr double k_TerraneWarpFreq = 6.0;
+    constexpr double k_TerraneWarpAmp = 0.25;
+    constexpr size_t k_MaxTerraneBlocks = 1024u;
+    // Pieces of crust that are one terrane: a belt between two cratons, or a plateau in the ocean
+    constexpr uint32_t k_BeltPiece = k_WholePieceBit;
+    constexpr uint32_t k_PlateauPiece = k_WholePieceBit | 0x40000000u;
+    constexpr uint32_t k_MaxCratons = 1024u;
 
     struct VoronoiCratons
     {
@@ -70,11 +80,13 @@ namespace
     void SeedVoronoiTraits(const LandField& land,
                            const VoronoiCratons& cratons,
                            const TraitFieldSpec& spec,
+                           std::span<uint32_t> out_piece,
                            SphereSceneData& scene);
     void SeedTerranes(const SphereMeshData& mesh,
                       uint32_t seed,
                       uint32_t noise_seed,
                       int32_t terrane_count,
+                      std::span<uint32_t> out_piece,
                       SphereSceneData& scene);
     std::vector<Double3> PlaceTerranes(const SphereMeshData& mesh,
                                        std::span<const uint32_t> deep_ocean,
@@ -182,6 +194,88 @@ StartPreviewMetrics SeedNoiseContinentsPreview(const SphereMeshData& mesh,
                                 scene,
                                 &out_craton_id);
     return ComputeStartMetrics(mesh, scene);
+}
+
+void SeedTerraneIds(const SphereMeshData& mesh,
+                    uint32_t seed,
+                    std::span<const uint32_t> piece_of_cell,
+                    SphereSceneData& scene)
+{
+    const double sphereKm2 = 4.0 * std::numbers::pi * mesh.RadiusKm * mesh.RadiusKm;
+    const double wanted = std::round(sphereKm2 / (k_TerraneWidthKm * k_TerraneWidthKm));
+    const size_t blockCount = static_cast<size_t>(std::clamp(wanted, 1.0, static_cast<double>(k_MaxTerraneBlocks)));
+    const uint32_t noiseSeed = static_cast<uint32_t>(MixSeed64(static_cast<uint64_t>(seed) ^ k_TerraneSalt));
+    uint64_t state = MixSeed64(static_cast<uint64_t>(noiseSeed) ^ k_TerraneSalt);
+    VoronoiCratons blocks{};
+    std::vector<uint32_t> pieceOfBlock(blockCount);
+
+    for (size_t b = 0; b < blockCount; ++b)
+    {
+        const Double3 dir = SeedDirection(state);
+        blocks.Seeds.push_back(dir);
+        blocks.SeedX.push_back(dir.x);
+        blocks.SeedY.push_back(dir.y);
+        blocks.SeedZ.push_back(dir.z);
+        pieceOfBlock[b] = piece_of_cell[geo::HealpixNestedIndex(dir, mesh.Order)];
+    }
+
+    // Belts, plateaus, and cratons without a block of their own: one id for each, after the ids of the blocks
+    std::vector<uint32_t> wholePieces;
+
+    for (const uint32_t piece : piece_of_cell)
+    {
+        if (piece != 0u && (wholePieces.empty() || wholePieces.back() != piece)
+            && ((piece & k_WholePieceBit) != 0u || std::ranges::find(pieceOfBlock, piece) == pieceOfBlock.end()))
+        {
+            wholePieces.push_back(piece);
+        }
+    }
+
+    std::ranges::sort(wholePieces);
+    const auto repeats = std::ranges::unique(wholePieces);
+    wholePieces.erase(repeats.begin(), repeats.end());
+    scene.TerraneSeed.assign(piece_of_cell.size(), 0u);
+
+    const auto nameSlice = [&](size_t begin, size_t end)
+    {
+        for (size_t i = begin; i < end; ++i)
+        {
+            const Double3 bent = WarpDirection(mesh.CellDirs[i], noiseSeed, k_TerraneWarpFreq, k_TerraneWarpAmp);
+            const size_t province = FindNearestSeeds(bent, blocks).First;
+            const uint32_t piece = piece_of_cell[i];
+            size_t block = province;
+
+            // A terrane does not cross the border of its craton: the nearest block of the same craton
+            if (piece != 0u && pieceOfBlock[province] != piece)
+            {
+                const auto whole = std::ranges::lower_bound(wholePieces, piece);
+
+                if (whole != wholePieces.end() && *whole == piece)
+                {
+                    block = blockCount + static_cast<size_t>(whole - wholePieces.begin());
+                }
+                else
+                {
+                    double nearestDot = -2.0;
+
+                    for (size_t b = 0; b < blockCount; ++b)
+                    {
+                        const double dot = bent.Dot(blocks.Seeds[b]);
+
+                        if (pieceOfBlock[b] == piece && dot > nearestDot)
+                        {
+                            nearestDot = dot;
+                            block = b;
+                        }
+                    }
+                }
+            }
+
+            const uint32_t terrane = std::min(static_cast<uint32_t>(block) + 1u, k_FirstEventTerrane - 1u);
+            scene.TerraneSeed[i] = terrane | (static_cast<uint32_t>(province) << 16u);
+        }
+    };
+    ParallelForRange(piece_of_cell.size(), nameSlice);
 }
 
 namespace
@@ -299,11 +393,18 @@ namespace
             .RadiusKm = mesh.RadiusKm,
         };
 
-        SeedVoronoiTraits(land, cratons, trait_field, scene);
+        std::vector<uint32_t> pieceOfCell(cellCount, 0u);
+        SeedVoronoiTraits(land, cratons, trait_field, pieceOfCell, scene);
 
         if (terrane_count > 0)
         {
-            SeedTerranes(mesh, seed, noiseSeed, terrane_count, scene);
+            SeedTerranes(mesh, seed, noiseSeed, terrane_count, pieceOfCell, scene);
+        }
+
+        // The editor's preview draws no terranes
+        if (out_craton_id == nullptr)
+        {
+            SeedTerraneIds(mesh, seed, pieceOfCell, scene);
         }
     }
 
@@ -539,6 +640,7 @@ namespace
     void SeedVoronoiTraits(const LandField& land,
                            const VoronoiCratons& cratons,
                            const TraitFieldSpec& spec,
+                           std::span<uint32_t> out_piece,
                            SphereSceneData& scene)
     {
         const auto traitSlice = [&](size_t begin, size_t end)
@@ -563,9 +665,11 @@ namespace
                 const double widthJitter = 0.7 + (0.6 * Fbm3D(w * k_NoiseBeltFreq, land.NoiseSeed + 2222u, 2));
                 const double x =
                     std::clamp(1.0 - (edgeKm / (spec.VoronoiBeltKm * edgeWidth * widthJitter)), 0.0, 1.0);
-                SetTrait(scene,
-                         cell,
-                         WeakenByBelt(cratons.Traits[nearest.First], hasBelt ? Smoothstep01(x) : 0.0, spec.BeltTrait));
+                const double belt = hasBelt ? Smoothstep01(x) : 0.0;
+                SetTrait(scene, cell, WeakenByBelt(cratons.Traits[nearest.First], belt, spec.BeltTrait));
+                out_piece[cell] = (belt > 0.5)
+                    ? (k_BeltPiece | static_cast<uint32_t>((pairLo * k_MaxCratons) + pairHi))
+                    : static_cast<uint32_t>(nearest.First + 1u);
             }
         };
         ParallelForRange(land.LandCells.size(), traitSlice);
@@ -576,6 +680,7 @@ namespace
                       uint32_t seed,
                       uint32_t noise_seed,
                       int32_t terrane_count,
+                      std::span<uint32_t> out_piece,
                       SphereSceneData& scene)
     {
         const std::vector<uint32_t> deepOcean = FindDeepOcean(mesh, scene);
@@ -627,6 +732,7 @@ namespace
                     scene.T0[i] = static_cast<float>(thicknessKm);
                     scene.Trait0[i] = static_cast<float>(thicknessKm * 0.55);
                     scene.Lip0[i] = static_cast<float>(thicknessKm * 0.85);
+                    out_piece[i] = k_PlateauPiece | static_cast<uint32_t>(k);
                 }
             }
         }

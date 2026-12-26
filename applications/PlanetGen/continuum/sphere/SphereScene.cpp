@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include <vector>
 
 namespace continuum::sphere
@@ -25,7 +26,7 @@ namespace
     // strength of the rock, so it scales by the same factor when the rock stays the same.
     [[nodiscard]] double SpreadingForceInEarths(const planet::PlanetConstants& world) noexcept;
     void SeedSpinPole(const SphereMeshData& mesh, SphereSceneData& scene);
-    std::vector<int32_t> BuildCaptureSteps(int32_t total_steps, double dt_my, double capture_every_my);
+    std::vector<int32_t> StepsEvery(int32_t total_steps, double dt_my, double every_my);
     void FinishSceneTiming(const SphereMeshData& mesh,
                            double span_my,
                            double capture_every_my,
@@ -58,6 +59,8 @@ SphereSceneData BuildSphereScene(SphereSceneKind kind,
     {
         scene.Name = "spin_pole";
         SeedSpinPole(mesh, scene);
+        const std::vector<uint32_t> oneBlock(cellCount, 1u);
+        SeedTerraneIds(mesh, seed, oneBlock, scene);
         FinishSceneTiming(mesh, span_my, capture_every_my, 0.0, scene);
         return scene;
     }
@@ -173,11 +176,8 @@ UniformsHost MakeUniforms(const SphereMeshData& mesh,
     u.LipScale = static_cast<float>(options.LipScale);
 
     const int32_t markerTileCount = (mesh.Order >= 3u) ? (mesh.CellCount >> k_MarkerTileShift) : 0;
-    const int32_t markerPoolTiles = (mesh.Order <= 7u)
-        ? markerTileCount
-        : std::max(64, (markerTileCount * 4) / 5);
     const int32_t markerMigrateCap = std::max(16384, mesh.CellCount / 2);
-    u.MarkerPoolTiles = static_cast<uint32_t>(markerPoolTiles);
+    u.MarkerPoolTiles = static_cast<uint32_t>(markerTileCount);
     u.MarkerMigrateCap = static_cast<uint32_t>(markerMigrateCap);
     u.DynamicTopoScale = static_cast<float>(options.DynamicTopoScale);
     u.HotspotScale = static_cast<float>(options.HotspotScale);
@@ -256,17 +256,18 @@ namespace
         }
     }
 
-    std::vector<int32_t> BuildCaptureSteps(int32_t total_steps, double dt_my, double capture_every_my)
+    // The step nearest to each multiple of every_my, and the last step
+    std::vector<int32_t> StepsEvery(int32_t total_steps, double dt_my, double every_my)
     {
         const double spanMy = static_cast<double>(total_steps) * dt_my;
-        const int32_t count = std::max(1, static_cast<int32_t>(std::floor((spanMy / capture_every_my) + 1e-6)));
+        const int32_t count = std::max(1, static_cast<int32_t>(std::floor((spanMy / every_my) + 1e-6)));
         std::vector<int32_t> steps;
         steps.reserve(static_cast<size_t>(count) + 2u);
 
         for (int32_t f = 0; f <= count; ++f)
         {
             const int32_t st = std::clamp(
-                static_cast<int32_t>(std::round(static_cast<double>(f) * capture_every_my / dt_my)),
+                static_cast<int32_t>(std::round(static_cast<double>(f) * every_my / dt_my)),
                 0,
                 total_steps);
 
@@ -303,7 +304,10 @@ namespace
             std::max(k_DriveSpeedKmPerMy, scene.PeakDriveKmPerMy + dynamic_rift_speed_km_per_my);
         scene.DtMy = k_CourantNumber * mesh.DxKm / effectivePeakDrive;
         scene.Steps = std::max(1, static_cast<int32_t>(std::round(span_my / scene.DtMy)));
-        scene.CaptureSteps = BuildCaptureSteps(scene.Steps, scene.DtMy, capture_every_my);
+        scene.CaptureSteps = StepsEvery(scene.Steps, scene.DtMy, capture_every_my);
+        // Frames at whole multiples of k_SurfaceUpdateMy add no step here, so they do not change the planet
+        const std::vector<int32_t> regularSteps = StepsEvery(scene.Steps, scene.DtMy, k_SurfaceUpdateMy);
+        std::ranges::set_union(regularSteps, scene.CaptureSteps, std::back_inserter(scene.SurfaceSteps));
     }
 }
 

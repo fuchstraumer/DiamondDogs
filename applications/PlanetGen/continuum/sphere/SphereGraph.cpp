@@ -37,10 +37,10 @@ namespace continuum::sphere
             using BufferKey = loom::ResourceKey<loom::Buffer>;
             graph.Import(loom::BufferImportDeclaration{ .Key = ParamsKey, .ByteSize = static_cast<int64_t>(sizeof(UniformsHost)) });
 
-            const auto f1SizedKeys = std::array<BufferKey, 13>
+            const auto f1SizedKeys = std::array<BufferKey, 14>
             {
                 LipKey, ThicknessKey, VolcKey, TraitKey, DamageKey, BasinFillKey, LipDepositKey, BasinTargetKey,
-                ConnectedOceanKey, FlexureOffsetKey, DynamicTopoKey, EdotKey, OceanElevKey
+                ConnectedOceanKey, FlexureOffsetKey, DynamicTopoKey, EdotKey, OceanElevKey, TerraneSeedKey
             };
             DeclareSameSizedPersistentBuffers(graph, f1SizedKeys, sizes.CellF1);
 
@@ -303,9 +303,8 @@ namespace continuum::sphere
         }
 
         const int32_t markerTileCount = (mesh.Order >= 3u) ? (mesh.CellCount >> k_MarkerTileShift) : 0;
-        const int32_t markerPoolTiles = (mesh.Order <= 7u)
-            ? markerTileCount
-            : std::max(64, (markerTileCount * 4) / 5);
+        // Room for every tile: with less, crust that spreads over the whole planet loses its markers
+        const int32_t markerPoolTiles = markerTileCount;
         const int32_t markerMigrateCap = std::max(16384, mesh.CellCount / 2);
 
         const int32_t forearcCells = std::max(1, static_cast<int32_t>(std::round(k_ForearcWidthKm / mesh.DxKm)));

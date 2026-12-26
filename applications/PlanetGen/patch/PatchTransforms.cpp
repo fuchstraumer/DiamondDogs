@@ -46,7 +46,6 @@ namespace
     constexpr double k_DamageFull{ 0.5 };
     constexpr float k_DefaultSeaBasinThickKm{ 20.0f };
     // smaller pieces of a terrane join their neighbour
-    constexpr int32_t k_MinTerraneCells{ 10 };
     // reads every second frame of the planet's past (10 My apart)
     constexpr int32_t k_PastFrameStep{ 2 };
     // eruptions are planned this far ahead, longer than any erosion run so far (7.5 My)
@@ -1600,10 +1599,13 @@ namespace planet::patch
                                                                            frame.ElevationAboveSeaKm,
                                                                            k_DefaultSeaBasinThickKm,
                                                                            frame.ConnectedOcean);
+        // Frames since 2026-12-26 are welded when they are saved, and this changes nothing in them
+        const double radiusKm = frame.PlanetRadiusKm;
+        const double cellAreaKm2 = 4.0 * std::numbers::pi * radiusKm * radiusKm / static_cast<double>(frame.TerraneId.size());
         const TerraneWeldStats terraneStats = WeldSmallTerranes(frame.Order,
                                                                 frame.ThicknessKm,
                                                                 k_DefaultSeaBasinThickKm,
-                                                                k_MinTerraneCells,
+                                                                MinTerraneCells(cellAreaKm2),
                                                                 frame.TerraneId);
 
         PatchResult<PatchGrid2D> patchRes = SampleGnomonicPatch(frame, spec);

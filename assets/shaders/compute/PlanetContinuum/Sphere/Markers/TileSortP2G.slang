@@ -282,7 +282,7 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
     // the buffer has thickness x damage
     const float dmgSelf = DamageIn[cell] / max(tSelf, k_TracerFloor);
     const float3 cellPos = CellPosIn[cell].xyz;
-    const uint province = CoarseProvinceOfCell(cell);
+    const uint province = ProvinceOfCell(cell);
 
     gs_CellProtoSlot[lane] = (cCount > 0u) ? (gs_MarkerKeyLo[cStart] & 0x1FFu) : 0xFFFFFFFFu;
     GroupMemoryBarrierWithGroupSync();
@@ -358,7 +358,7 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
             else
             {
                 // Newly crusted cell with no neighbor in this tile: default to mafic_volcanic (new L0 rift/spreading crust)
-                const uint freshId = 1u + (HashUint((province << 8u) ^ uint(timeMidMy * 0.25f) ^ 0x1A2B3C4Du) % k_MetaTerraneMask);
+                const uint freshId = EventTerrane((province << 8u) ^ uint(timeMidMy * k_InvTerraneBirthMy) ^ 0x1A2B3C4Du);
                 MarkerRecord fresh;
                 fresh.F = float4(1.0f, 0.0f, 0.0f, 1.0f);
                 fresh.OctPos = OctEncode(JitterCellPosition(cell, keptCount + uint(timeMidMy * 10.0f), cellPos));
@@ -510,7 +510,7 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
 
         if (lipAdded > 1e-4f)
         {
-            const uint lipTerraneId = 1u + (HashUint(uint(timeMidMy * 0.1f) ^ 0x55AA33CCu) % k_MetaTerraneMask);
+            const uint lipTerraneId = EventTerrane(uint(timeMidMy * 0.1f) ^ 0x55AA33CCu);
             const float lipIntensity = max(saturate(lipAdded / 0.15f), 0.35f);
 
             for (uint k = 0u; k < keptCount; ++k)
@@ -548,7 +548,7 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
         {
             const uint hsTag = uint(hsDep.y + 0.5f);
             const uint hsFamily = (tSelf < 24.0f) ? 0u : 1u;
-            const uint hsTerraneId = 1u + (HashUint((hsTag * 2654435761u) ^ 0x3C6EF372u) % k_MetaTerraneMask);
+            const uint hsTerraneId = EventTerrane((hsTag * 2654435761u) ^ 0x3C6EF372u);
             const float hsIntensity = saturate(hsAdded / 0.12f);
 
             for (uint k = 0u; k < keptCount; ++k)
@@ -582,7 +582,7 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
 
         if (arcVal > 0.05f && arcCapFactor > 0.01f)
         {
-            const uint arcTerraneId = 1u + (HashUint((province << 6u) ^ uint(timeMidMy * 0.05f) ^ 0x77EE1122u) % k_MetaTerraneMask);
+            const uint arcTerraneId = EventTerrane((province << 6u) ^ uint(timeMidMy * k_InvTerraneBirthMy) ^ 0x77EE1122u);
             const float arcIntensity = saturate((arcVal * arcCapFactor) / 0.40f);
 
             for (uint k = 0u; k < keptCount; ++k)

@@ -4,6 +4,7 @@
 #include "GpuBicgStabRunner.hpp"
 #include "GpuSolverTypes.hpp"
 #include "PatchTransforms.hpp"
+#include "TerraneWeld.hpp"
 #include "geo/Drainage.hpp"
 #include "geo/Healpix.hpp"
 #include "LoomKeys.hpp"
@@ -122,6 +123,7 @@ namespace
             CreateAndSupplyBufferBytes(resources, graph, TraitKey, std::as_bytes(std::span{ scene.Trait0 }), "Sphere.Trait", bufs.Trait) &&
             CreateAndSupplyBufferBytes(resources, graph, DamageKey, std::as_bytes(std::span{ zeroCells }), "Sphere.Damage", bufs.Damage) &&
             CreateAndSupplyBufferBytes(resources, graph, LipKey, std::as_bytes(std::span{ scene.Lip0 }), "Sphere.Lip", bufs.Lip) &&
+            CreateAndSupplyBufferBytes(resources, graph, TerraneSeedKey, std::as_bytes(std::span{ scene.TerraneSeed }), "Sphere.TerraneSeed", bufs.TerraneSeed) &&
             CreateAndSupplyBufferBytes(resources, graph, BasinFillKey, std::as_bytes(std::span{ zeroCells }), "Sphere.BasinFill", bufs.BasinFill) &&
             CreateAndSupplyHostWriteBufferBytes(resources, graph, LipDepositKey, std::as_bytes(std::span{ zeroCells }), "Sphere.LipDeposit", bufs.LipDeposit) &&
             CreateAndSupplyHostWriteBufferBytes(resources, graph, BasinTargetKey, std::as_bytes(std::span{ noBasinTargets }), "Sphere.BasinTarget", bufs.BasinTarget) &&
@@ -442,6 +444,7 @@ namespace
     std::vector<float> scratchCoolClasticKm;
     std::vector<float> scratchPeakExtension;
     std::vector<float> scratchLastOrogenyMy;
+    std::vector<float> savedThickness;
     DepressionStats finalDepressions{};
     int32_t finalEnclosedBasinCells = 0;
     int32_t peakEnclosedBasinCells = 0;
@@ -733,8 +736,12 @@ namespace
         const bool rawFrame = options.DumpRawFrames && shouldCapture
             && tMy >= options.DumpRawFromMy && tMy <= options.DumpRawToMy;
         const bool isFinal = (step == scene.Steps);
+        double seaLevelKm = 0.0;
+        float dynTopoMean = 0.0f;
+        DepressionStats depressions{};
+        std::array<float, 16> arcBudgetVals{};
 
-        if (shouldCapture || isFinal)
+        if (std::ranges::binary_search(scene.SurfaceSteps, step))
         {
             if (options.World.ElasticThicknessKm > 0.0)
             {
@@ -762,7 +769,7 @@ namespace
                 dynTopoSum += static_cast<double>(dVal);
             }
 
-            const float dynTopoMean = (!scratchDynTopo.empty())
+            dynTopoMean = (!scratchDynTopo.empty())
                 ? static_cast<float>(dynTopoSum / static_cast<double>(scratchDynTopo.size()))
                 : 0.0f;
 
@@ -798,8 +805,6 @@ namespace
                 maxCflSeen = std::max(maxCflSeen, captureCfl);
             }
 
-            std::array<float, 16> arcBudgetVals{};
-
             if (!ReadbackFloats(resources, *graph, bufs.ArcBudget, bufs.ArcBudgetReadback, arcBudgetVals))
             {
                 return false;
@@ -818,7 +823,7 @@ namespace
                                   options.World.CrustBuoyancy,
                                   scratchElevation);
 
-            const double seaLevelKm = SolveSeaLevelForWaterVolume(scratchElevation, mesh.CellAreaKm2, options.World.WaterVolumeKm3);
+            seaLevelKm = SolveSeaLevelForWaterVolume(scratchElevation, mesh.CellAreaKm2, options.World.WaterVolumeKm3);
             const float seaLevelF = static_cast<float>(seaLevelKm);
 
             for (size_t i = 0u; i < scratchElevation.size(); ++i)
@@ -850,9 +855,12 @@ namespace
                 finalEnclosedBasinCells = connectedStats.EnclosedBasinCells;
             }
 
-            capturedShelf.push_back(MeasureShelf(scratchCell, scratchElevation, scratchConnectedOceanU8, mesh, seaLevelKm, tMy, captureCfl));
+            if (shouldCapture || isFinal)
+            {
+                capturedShelf.push_back(MeasureShelf(scratchCell, scratchElevation, scratchConnectedOceanU8, mesh, seaLevelKm, tMy, captureCfl));
+            }
 
-            // The sink measures land height against this sea until the next capture.
+            // The sink measures land height against this sea until the next update.
             const std::array<float, 4> seaState{ static_cast<float>(seaLevelKm), dynTopoMean, 0.0f, 0.0f };
 
             if (!UploadHostFloats(resources, bufs.SeaState, seaState))
@@ -861,9 +869,10 @@ namespace
             }
 
             // Closed depressions of the unified surface (depth below their spill height), a raw layer for L1
-            const DepressionStats depressions = SolveDepressions(mesh, scratchCell, scratchElevation,
+            const double basinFillFraction = 1.0 - std::exp2(-k_SurfaceUpdateMy / k_BasinHalfFillMy);
+            depressions = SolveDepressions(mesh, scratchCell, scratchElevation,
                                                            seaLevelKm, k_DepressionMinDepthKm,
-                                                           k_BasinFillFraction, scratchDepressionDepth, scratchBasinTarget);
+                                                           basinFillFraction, scratchDepressionDepth, scratchBasinTarget);
 
             if (!UploadHostFloats(resources, bufs.BasinTarget, scratchBasinTarget))
             {
@@ -902,7 +911,10 @@ namespace
                     std::cout << std::format("[heat rift] t={:.1f} My: no free source slots, rift dropped\n", tMy);
                 }
             }
+        }
 
+        if (shouldCapture || isFinal)
+        {
             if (isFinal)
             {
                 finalDepressions = depressions;
@@ -946,6 +958,8 @@ namespace
 
             if (rawFrame && rawArchive.has_value())
             {
+                savedThickness = scratchCell;
+
                 if (rawArchive->WriteFloatFrame("T", rawFrameIdx, scratchCell) != planet::patch::PconError::Success ||
                     rawArchive->WriteFloatFrame("dynamic_topo", rawFrameIdx, scratchDynTopo) != planet::patch::PconError::Success ||
                     rawArchive->WriteFloatFrame("elevation", rawFrameIdx, scratchElevation) != planet::patch::PconError::Success ||
@@ -1146,6 +1160,13 @@ namespace
                         scratchColdStrain[c] = scratchFoldField[c * 4u + 2u];
                         scratchMetaGrade[c] = scratchFoldField[c * 4u + 3u];
                     }
+
+                    // Only the saved map: the markers keep the origin of every small piece
+                    (void)planet::patch::WeldSmallTerranes(mesh.Order,
+                                                           savedThickness,
+                                                           static_cast<float>(k_SeaBasinThickKm),
+                                                           planet::patch::MinTerraneCells(mesh.CellAreaKm2),
+                                                           scratchTerraneId);
 
                     if (rawArchive->WriteFloatFrame("terrane_id", rawFrameIdx, scratchTerraneId) != planet::patch::PconError::Success ||
                         rawArchive->WriteFloatFrame("peak_damage", rawFrameIdx, scratchPeakDamage) != planet::patch::PconError::Success)
@@ -1759,6 +1780,7 @@ namespace
         WaitAndDestroy(resources, bufs.BasinFill);
         WaitAndDestroy(resources, bufs.SeaState);
         WaitAndDestroy(resources, bufs.BasinTarget);
+        WaitAndDestroy(resources, bufs.TerraneSeed);
         WaitAndDestroy(resources, bufs.ConnectedOcean);
         WaitAndDestroy(resources, bufs.Lip);
         WaitAndDestroy(resources, bufs.Damage);

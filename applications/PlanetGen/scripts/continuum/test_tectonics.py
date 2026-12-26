@@ -1,4 +1,4 @@
-"""Physics tests (C1 to C9) for PlanetContinuumSphere: mass, water, a rigid turn, the assembly of the solver's matrix, wear, strain, shelf rock, uplift, and the ages of land.
+"""Physics tests (C1 to C11) for PlanetContinuumSphere: mass, water, a rigid turn, the assembly of the solver's matrix, wear, strain, shelf rock, uplift, the ages of land, saved frames, and terranes.
 
 Each test makes its own small runs and compares them with an exact answer or a second derivation. Prints a table, and exits 0 if every
 test passes or 1 otherwise. Names on the command line select tests: test_tectonics.py c1 c3
@@ -347,6 +347,84 @@ def test_c9_ages_of_land_and_heat() -> TestResult:
     )
 
 
+def test_c10_saving_changes_nothing() -> TestResult:
+    # The planet must not know how often its frames are saved. Every field of the frames that both runs have must be the same bit for bit.
+    t0 = time.perf_counter()
+    runs = {}
+
+    for every in (5, 25):
+        out_dir = run_planet(f"c10_every_{every}", [f"--planet={OUR_PLANET.as_posix()}", "--order=5", "--span-my=200", f"--capture-every-my={every}"])
+        frames = load_frames(out_dir)["frames"]
+        runs[every] = (load_channels(out_dir), [frame["t_my"] for frame in frames], [frame["sea_level_km"] for frame in frames])
+
+    often, often_my, often_sea = runs[5]
+    seldom, seldom_my, seldom_sea = runs[25]
+    pick = [int(np.argmin(np.abs(np.array(often_my) - t))) for t in seldom_my]
+    same_times = all(often_my[k] == t for k, t in zip(pick, seldom_my))
+    different = [name for name in seldom if not np.array_equal(often[name][pick], seldom[name], equal_nan=True)]
+    sea_mm = 1.0e6 * max(abs(often_sea[k] - level) for k, level in zip(pick, seldom_sea))
+    return TestResult(
+        name="C10 Saving changes nothing",
+        passed=same_times and len(seldom_my) >= 8 and not different and sea_mm == 0.0,
+        measured=f"{len(seldom_my)} frames, {len(seldom)} fields, different: {', '.join(different[:4]) or 'none'}, sea level off by {sea_mm:.0f} mm",
+        target=">= 8, none, 0",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
+def test_c11_terranes_are_pieces_of_crust() -> TestResult:
+    # A terrane is one piece of crust with one origin. At the start its rock has one stiffness, and its border does not know the grid: the
+    # borders must not lie on the edges of the coarse blocks of cells more often than anywhere else. Terranes made of grid blocks fail the second.
+    t0 = time.perf_counter()
+    order = 6
+    out_dir = run_planet("c11_terranes", [f"--planet={OUR_PLANET.as_posix()}", f"--order={order}", "--span-my=5", "--capture-every-my=5"])
+    channels = load_channels(out_dir)
+    terrane, crust = channels["terrane_id"][0], channels["T"][0] > 25.0
+    trait = channels["trait"][0] / np.maximum(channels["T"][0], 1.0)
+    ids, index = np.unique(terrane[crust], return_inverse=True)
+    middle = np.array([np.median(trait[crust][index == i]) for i in range(len(ids))])
+    alike = float((np.abs(trait[crust] - middle[index]) < 0.25).mean())
+    side, faces = 1 << order, 12
+    column, row = nested_places(order)
+    grid = np.zeros((2, faces, side, side))
+
+    for face in range(faces):
+        cells = slice(face * side * side, (face + 1) * side * side)
+        grid[0, face, row, column] = terrane[cells]
+        grid[1, face, row, column] = crust[cells]
+
+    share = np.zeros(side - 1)
+    count = np.zeros(side - 1)
+
+    for axis in (1, 2):
+        both = np.take(grid[1], range(side - 1), axis) * np.take(grid[1], range(1, side), axis)
+        share += ((np.diff(grid[0], axis=axis) != 0) * both).sum(axis=(0, 3 - axis))
+        count += both.sum(axis=(0, 3 - axis))
+
+    # the edges of blocks of a quarter of a face, against all other places
+    on_block = np.arange(1, side) % (side // 4) == 0
+    trace = float((share[on_block].sum() / count[on_block].sum()) / (share[~on_block].sum() / count[~on_block].sum()))
+    return TestResult(
+        name="C11 Terranes are crust",
+        passed=alike >= 0.85 and trace <= 2.0 and 20 <= len(ids) <= 400,
+        measured=f"{len(ids)} terranes, {alike:.0%} of the crust as stiff as its terrane, borders on block edges {trace:.2f} times as often",
+        target="20 to 400, >= 85 %, <= 2",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
+def nested_places(order: int) -> tuple[np.ndarray, np.ndarray]:
+    # column and row in its face of each cell, from the bits of the nested number
+    cell = np.arange(1 << (2 * order))
+    column, row = np.zeros_like(cell), np.zeros_like(cell)
+
+    for bit in range(order):
+        column |= ((cell >> (2 * bit)) & 1) << bit
+        row |= ((cell >> ((2 * bit) + 1)) & 1) << bit
+
+    return column, row
+
+
 def cell_places(order: int) -> np.ndarray:
     from astropy_healpix import HEALPix
 
@@ -366,7 +444,7 @@ def main() -> int:
 
     tests = [test_c1_crust_is_booked, test_c2_water_is_constant, test_c3_a_continent_turns_as_one, test_c4_direct_assembly_matches_probes, test_c5_steep_land_wears,
              test_c6_wear_takes_old_cracks, test_c7_wear_takes_shelf_rock,
-             test_c8_squeezed_crust_rises, test_c9_ages_of_land_and_heat]
+             test_c8_squeezed_crust_rises, test_c9_ages_of_land_and_heat, test_c10_saving_changes_nothing, test_c11_terranes_are_pieces_of_crust]
     wanted = sys.argv[1:]
 
     if wanted:

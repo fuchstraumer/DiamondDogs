@@ -160,17 +160,24 @@ goes everywhere, ocean included (oceanic plateaus, hotspot tracks), with `Volc` 
 counts it. This replaces the earlier plume law, which deposited only on crust thicker than 20 km and was pulsed in
 the shader.
 
-**The `noise_earth` schedule** (`BuildConvectionCells`, `MantleSchedule.cpp`): waves of convection cells, 210 My each.
+**The `noise_earth` schedule** (`BuildConvectionCells`, `MantleSchedule.cpp`): waves of convection cells, 210 My each
+(`--drive-wave-my`). The numbers below are for the default of six cells (`--drive-cells`); more cells make shorter,
+narrower arcs. `--drive-speed` scales the speeds.
 The function returns a list of `MantleSourceSpec` and nothing else, so another generator can replace it.
 
 - **Cells:** six centres per wave, a Fibonacci lattice in a random orientation, each centre moved by up to 15 degrees.
 - **Ridges:** one upwelling arc through each centre (44 to 60 degrees long, 550 km, 22 to 28 km/My).
 - **Belts:** downwelling arcs on the Voronoi edges between the cells (420 km, 22 to 28 km/My, a swirl of 5 to 10
-  km/My). At most 7 per wave. Edges shorter than 26 degrees, or with their middle above about 55 degrees of latitude,
-  get none.
-- **Switch times:** each source starts and ends up to 35 My from the wave limits, with fades of 45 My.
-- **Flood basalts:** two per wave, at a random cell centre, 25 % and 80 % into the wave.
-- **Hotspots:** 7 for the whole run, 95 km, about 0.07 km^3/yr, drifting and pulsing.
+  km/My). At most 7 per wave, drawn at random; an edge above about 55 degrees of latitude is a little less likely. Edges
+  shorter than 26 degrees get none.
+- **Switch times:** each source starts and ends up to 35 My from the wave limits, with fades of 45 My
+  (`--drive-wave-blend`, a share of the wave).
+- **The schedule does not know where the run ends.** A fade can pass the end, and a wave starts as soon as its fade in
+  reaches into the run. So about one wave is on at every time, and a longer run has the same mantle for longer
+  (`planet_continuum_tests`). Until 2026-12-25 a source whose fade passed the end stayed fully on, and the drive was up to
+  twice as strong in the last 25 to 135 My.
+- **Flood basalts:** two per wave (`--drive-lips`), at a random cell centre, 25 % and 80 % into the wave.
+- **Hotspots:** 7 for the whole run (`--drive-hotspots`), with random numbers of their own from the seed, 95 km, about 0.07 km^3/yr, drifting and pulsing.
 
 The supercontinent cycle schedules (`legacy`, `dispersed`, `ribbon`) and the scene `g2_earth` were removed on
 2026-12-23. Results below that name them were made before that.
@@ -314,7 +321,7 @@ the sink off, 11.4 % with it on). Now:
 
 - Margin room needs an edge neighbour of oceanic crust (T <= 20 km). Inland basins keep their depth: they are lakes,
   for the planned lake solve (spill height), not shelves.
-- The sink and the room measure land height against the sea of the last capture's solve (`Sphere.SeaState`, written
+- The sink and the room measure land height against the sea of the last update (`Sphere.SeaState`, written
   by the CPU after each solve), plus dynamic topography, not against the fixed -0.5 km.
 - The sink relaxes land toward `--denude-floor-km` (default 0.2) above that sea, not to the sea itself, so plains stay
   clear of dynamic topography dips.
@@ -340,8 +347,19 @@ median 1.23 km (was 0.99), > 3 km 16.0 % (was 12.4 %). Run `floor_o8_swiss_f4_t3
 - **`land_my`:** My since the rock came above the sea, -1 under it. Land at the start has the age of the run. It agrees with a walk back over 150 My for 97 % of the land (order 6).
 - **`hot_my`:** My since the crust was stretched or magma came in. Crust that never was has the age of the run.
 - **`volc_intensity`** has 4 bits.
-- **The sea level that the wear, the shelves and the hot spots see changes only when a frame is written.** So `--capture-every-my` changes the planet: 1.63 km mean land with 5 My, 1.56 km with 25 My. Compare runs with the same value.
+- `--capture-every-my` does not change the planet when it is a whole number of My ("Sea level").
+- **`terrane_id`** ("Terranes" below).
 - None of these acts on the crust: heights, terranes and velocities stay the same bit for bit.
+
+## Terranes
+
+A terrane is a piece of crust with one origin. Each marker carries the id of its terrane; the patch tool gives each terrane its rock layers.
+
+- **At the start** (`SeedTerraneIds`): a craton is split into blocks about 1,600 km wide with bent borders, and no block crosses the border of its craton. A weak belt between two cratons is one terrane, and so is each plateau in the ocean. Until 2026-12-26 the terranes were coarse blocks of the grid, with straight borders (test C11).
+- **During the run:** arcs, new crust, traps and hot spots make terranes. Arcs and new crust take one id per province and 20 My. A province is a fixed place with the same bent borders. New crust had 4 My before, and margins were full of thin strips.
+- **Ids:** below 8,192 the start, above it the run. An id of the run is a hash, so two far terranes can share one. No id is used up.
+- **Small pieces:** in the saved map a piece under 10,000 km2 (about 100 km wide) takes the id of the neighbour with the longest shared border (`WeldSmallTerranes`). Islands keep theirs. The markers keep the true origin: a merge inside the run would lose the history of small pieces for good.
+- Order 7, 445 My: 453 ids where there were 887, and 210 single cells where there were 983. All other fields are the same bit for bit.
 
 ## Depressions (sphere, 2026-12-18)
 
@@ -357,9 +375,9 @@ fudge (0.3 km: 131 basins, 1.3 %). Whether a depression holds water is the resul
 and climate: L1 erosion decides it. L0 keeps the depressions alive (the margin deposit skips inland basins) and hands
 their depth to L1.
 
-**Partial basin infill (`k_DenudeBasinShare`, `k_BasinFillFraction`).** A fifth of the denuded volume goes into closed inland basins. At each capture the depression solve writes a fill
-target per basin cell to `Sphere.BasinTarget`: a flat floor half of the basin's depth up from
-its deepest point, so the basin keeps the rest of its depth and stays a basin (Baikal: about 7 km of sediment under
+**Partial basin infill (`k_DenudeBasinShare`, `k_BasinHalfFillMy`).** A fifth of the denuded volume goes into closed inland basins. Every 1 My the depression solve writes a fill
+target per basin cell to `Sphere.BasinTarget`: a flat floor a part of the basin's depth up from
+its deepest point. The part is so large that a basin fills half of the depth that it has left in 5 My at most, however often the target is set. So a deep basin stays a basin (Baikal: about 7 km of sediment under
 1.6 km of water). The sink fills basin cells by room up to that target, and never denudes a basin cell (so the room it
 counts is the room the deposit pass sees; the ledger closes). Sink partials are now float4 (removed, margin room,
 basin room); `ArcBudget[2]` holds the basin placement and the cumulative infill (`basin_infill_vol_km3`).
@@ -437,8 +455,8 @@ height distribution; judge it by eye (`crat_o8_*` against `den3_o8_*` in `build/
 ## Sea level (sphere)
 
 The sea holds the water of the planet file (`Water`, with the density from `Salinity`), and the amount never changes (2026-12-25).
-At each capture `SolveSeaLevelForWaterVolume` finds the level at which the surface holds that volume, with the depth of the sea floor from its age, trenches,
-flexure and swells. The wear and the volcanoes measure height against that sea until the next capture. A planet with no water has its sea level at its lowest point.
+Every 1 My (`k_SurfaceUpdateMy`) `SolveSeaLevelForWaterVolume` finds the level at which the surface holds that volume, with the depth of the sea floor from its age, trenches,
+flexure and swells. The wear and the volcanoes measure height against that sea until the next update. The same update sets the lakes, the basin targets, the bending of the plate and the heat rifts. Saving a frame changes none of them (test C10); until 2026-12-25 all of this happened only when a frame was saved. A planet with no water has its sea level at its lowest point.
 
 - **Size matters.** One Earth ocean on a planet of 0.6 Earth radii is 2.8 times as deep, and drowns it.
 - The sea floor starts with the depth of its age (60 My). With a flat floor at -4 km the sea fell by about 1 km in the first 5 My.

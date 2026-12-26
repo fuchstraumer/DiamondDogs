@@ -36,6 +36,10 @@ namespace continuum::sphere
 
     // Sparse 8x8 tiled Marker-in-Cell constants (must match Sphere/Markers/Common.slang)
     constexpr int32_t k_MarkerTileShift = 6;
+    // A craton starts as several terranes of about this width (continuum README, "Terranes")
+    constexpr double k_TerraneWidthKm = 1600.0;
+    // Terranes that are born during the run have this id or a higher one (Markers/Common.slang has the same number)
+    constexpr uint32_t k_FirstEventTerrane = 8192u;
     constexpr int32_t k_MarkerTileCells = 64;
     constexpr int32_t k_MarkerTileCapacity = 512;
     constexpr int32_t k_MarkerRecordBytes = 48;
@@ -112,7 +116,10 @@ namespace continuum::sphere
     constexpr double k_DenudeShelfKm = 0.15;
     constexpr double k_DenudeFloorKm = 0.2;
     // A closed basin fills up to this share of its depth
-    constexpr double k_BasinFillFraction = 0.5;
+    // A basin can fill half of the depth that it has left in this time
+    constexpr double k_BasinHalfFillMy = 5.0;
+    // Time between two updates of the sea level, the lakes, the bending of the plate and the rifts
+    constexpr double k_SurfaceUpdateMy = 1.0;
     // As much crust comes back at the arcs as sinks at the forearcs
     constexpr double k_ArcReturnRatio = 1.0;
     // Mantle heat under a continent approaches its limit with this time constant
@@ -174,8 +181,8 @@ namespace continuum::sphere
     // Lanes per row in GalResidualCS (the shader's k_GalRowLanes): its dispatch is cells x this
     constexpr int32_t k_GalRowLanes = 8;
     constexpr int32_t k_BicgRestartIters = 20;
-    // The kept planet needed at most 65 iterations at order 8
-    constexpr int32_t k_BicgMaxIters = 80;
+    // A safety stop. Order 8 needs up to 75 iterations, and 199 at the start of a planet with thin, bent continents
+    constexpr int32_t k_BicgMaxIters = 400;
     constexpr float k_SolveTolerance = 1e-3f;
     // --dump-groups: BiCGStab iterations dumped at step 0, after the init dump
     constexpr int32_t k_DumpGroupIters = 3;
@@ -210,6 +217,7 @@ namespace continuum::sphere
     constexpr loom::ResourceKey<loom::Buffer> LipDepositKey{ "Sphere.LipDeposit" };
     constexpr loom::ResourceKey<loom::Buffer> SeaStateKey{ "Sphere.SeaState" };
     constexpr loom::ResourceKey<loom::Buffer> BasinTargetKey{ "Sphere.BasinTarget" };
+    constexpr loom::ResourceKey<loom::Buffer> TerraneSeedKey{ "Sphere.TerraneSeed" };
     constexpr loom::ResourceKey<loom::Buffer> ConnectedOceanKey{ "Sphere.ConnectedOcean" };
     constexpr loom::ResourceKey<loom::Buffer> EdotKey{ "Sphere.Edot" };
     constexpr loom::ResourceKey<loom::Buffer> OceanStateKey{ "Sphere.OceanState" };

@@ -402,10 +402,24 @@ internal uint UpdateMarkerMetaPeaks(uint meta, float thickKm, float damage)
     return (meta & clearMask) | (newThick << k_MetaPeakThickShift) | PlacePeakDamage(newDmg);
 }
 
-internal uint CoarseProvinceOfCell(uint cellIdx)
+// Terranes that are born during the run: arcs, new crust, traps and hot spots (SphereConstants.hpp has the same number)
+static const uint k_FirstEventTerrane = 8192u;
+// Crust that is born in one province within this time is one terrane
+static const float k_InvTerraneBirthMy = 0.05f;
+
+internal uint StartTerraneOfCell(uint cellIdx)
 {
-    const uint shift = (Uniforms.Order > 2u) ? (2u * (Uniforms.Order - 2u)) : 0u;
-    return cellIdx >> shift;
+    return TerraneSeedIn[cellIdx] & 0xFFFFu;
+}
+
+internal uint ProvinceOfCell(uint cellIdx)
+{
+    return TerraneSeedIn[cellIdx] >> 16u;
+}
+
+internal uint EventTerrane(uint key)
+{
+    return k_FirstEventTerrane + (HashUint(key) % (k_MetaTerraneMask + 1u - k_FirstEventTerrane));
 }
 
 internal void HashOctPos(float2 octPos, out uint h1, out uint h2)

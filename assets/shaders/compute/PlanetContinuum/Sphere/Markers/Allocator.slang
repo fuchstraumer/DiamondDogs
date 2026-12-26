@@ -133,11 +133,8 @@ void MarkerSeedTilesCS(uint3 groupId : SV_GroupID, uint3 laneId : SV_GroupThread
         const float lipVal = LipIn[cell];
         const bool isOceanicPlateau = (lipVal >= 0.5f * tSelf);
         const uint family = isOceanicPlateau ? 0u : InitialFamilyFromTrait(traitNorm);
-        const uint province = CoarseProvinceOfCell(cell);
         const uint lipHalf = PackLipKm(lipVal);
-        const uint terraneId = isOceanicPlateau
-            ? (1u + (HashUint((province << 4u) ^ 0x511E721Au) % k_MetaTerraneMask))
-            : (1u + (HashUint((province << 4u) | family) % k_MetaTerraneMask));
+        const uint terraneId = StartTerraneOfCell(cell);
         const uint meta = PackMarkerMetaFull(family, true, tSelf, 0.0f);
         const uint terraneVolc = PackTerraneVolc(terraneId, k_VolcSourceNone, k_MetaGradeNone);
         const uint volcHalfs = PackVolcHalfs(k_NoEruptionTimeMy, 0.0f);

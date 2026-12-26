@@ -3,6 +3,7 @@
 #include "geo/Healpix.hpp"
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <numeric>
 #include <utility>
@@ -63,6 +64,12 @@ namespace
 
 namespace planet::patch
 {
+    int32_t MinTerraneCells(double cell_area_km2) noexcept
+    {
+        constexpr double k_MinTerraneAreaKm2 = 1.0e4;
+        return std::max(1, static_cast<int32_t>(std::ceil(k_MinTerraneAreaKm2 / cell_area_km2)));
+    }
+
     TerraneWeldStats WeldSmallTerranes(uint32_t healpix_order,
                                        std::span<const float> thickness_km,
                                        float continental_thick_km,

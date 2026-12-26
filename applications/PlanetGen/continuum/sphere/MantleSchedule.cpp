@@ -64,10 +64,7 @@ namespace
     MantleSourceSpec MakeHotspot(uint64_t& state, double after_end, double planet_radius_km) noexcept;
     MantleSourceSpec MakeLipTrap(const Double3& center, double start_my) noexcept;
     double PolarWeight(double abs_z) noexcept;
-    void SetWindow(MantleSourceSpec& source,
-                   const SourceWindow& window,
-                   double fade_my,
-                   double after_end) noexcept;
+    void SetWindow(MantleSourceSpec& source, const SourceWindow& window, double fade_my) noexcept;
 }
 
 std::vector<MantleSourceSpec> BuildConvectionCells(uint32_t seed,
@@ -92,12 +89,17 @@ std::vector<MantleSourceSpec> BuildConvectionCells(uint32_t seed,
     const int32_t lipPerWave = std::clamp(drive_shape.LipPerWave, 0, 8);
     const int32_t hotspotCount = std::clamp(drive_shape.HotspotCount, 0, 24);
 
+    // The plumes have their own numbers, so that the number of waves does not change them
     uint64_t state = MixSeed64(static_cast<uint64_t>(seed) ^ 0x63656c6c7331ull);
+    uint64_t hotspotState = MixSeed64(static_cast<uint64_t>(seed) ^ 0x706c756d6573ull);
     const double afterEnd = span_my + k_SourceSwitchRampMy;
     const BisectorAngles angles = MakeBisectorAngles();
     std::vector<MantleSourceSpec> sources;
 
-    for (int32_t wave = 0; static_cast<double>(wave) * waveMy < span_my; ++wave)
+    // A wave comes in before its start time, by half its fade and its jitter at most
+    const double earliestStartMy = switchJitterMy + ((0.5 + drive_shape.TimeJitter) * fadeMy);
+
+    for (int32_t wave = 0; (static_cast<double>(wave) * waveMy) - earliestStartMy < span_my; ++wave)
     {
         const double waveStart = static_cast<double>(wave) * waveMy;
         const std::vector<Double3> centers = PlaceCellCenters(state, cellCount);
@@ -113,7 +115,7 @@ std::vector<MantleSourceSpec> BuildConvectionCells(uint32_t seed,
             ridge.RadiusKm = 550.0 * cellScale;
             ridge.UpwellingKmPerMy = (22.0 + (6.0 * SeedUniform(state))) * speedScale;
             ridge.SwellKm = 0.75;
-            SetWindow(ridge, DrawWindow(state, waveStart, waveMy, switchJitterMy), fadeMy, afterEnd);
+            SetWindow(ridge, DrawWindow(state, waveStart, waveMy, switchJitterMy), fadeMy);
             sources.push_back(ridge);
         }
 
@@ -147,7 +149,7 @@ std::vector<MantleSourceSpec> BuildConvectionCells(uint32_t seed,
             const double swirlSign = (SeedUniform(state) < 0.5) ? -1.0 : 1.0;
             source.SwirlKmPerMy = swirlSign * (5.0 + (5.0 * SeedUniform(state))) * speedScale;
             source.SwellKm = -0.85;
-            SetWindow(source, DrawWindow(state, waveStart, waveMy, switchJitterMy), fadeMy, afterEnd);
+            SetWindow(source, DrawWindow(state, waveStart, waveMy, switchJitterMy), fadeMy);
             sources.push_back(source);
         }
 
@@ -170,7 +172,7 @@ std::vector<MantleSourceSpec> BuildConvectionCells(uint32_t seed,
 
     for (int32_t h = 0; h < hotspotCount; ++h)
     {
-        sources.push_back(MakeHotspot(state, afterEnd, planet_radius_km));
+        sources.push_back(MakeHotspot(hotspotState, afterEnd, planet_radius_km));
     }
 
     return sources;
@@ -342,20 +344,15 @@ namespace
         return t * t * (3.0 - (2.0 * t));
     }
 
-    // The fades are centred on the switch times. A source that is on from the start, or on at the end of the
-    // run, has its ramp outside the run.
-    double PolarWeight(double abs_z) noexcept;
-    void SetWindow(MantleSourceSpec& source,
-                   const SourceWindow& window,
-                   double fade_my,
-                   double after_end) noexcept
+    // The fades are centred on the switch times. A source that is on from the start has its ramp before the run.
+    // A fade can pass the end of the run: a source that stayed on instead would add to the wave that replaces it.
+    void SetWindow(MantleSourceSpec& source, const SourceWindow& window, double fade_my) noexcept
     {
-        const double fadeEnd = window.OffMy + (0.5 * fade_my);
         const bool fromStart = window.OnMy <= 0.0;
         source.StartMy = fromStart ? -k_SourceSwitchRampMy : window.OnMy - (0.5 * fade_my);
         source.RampInMy = fromStart ? k_SourceSwitchRampMy : fade_my;
-        source.EndMy = std::min(fadeEnd, after_end);
-        source.RampOutMy = (fadeEnd < after_end) ? fade_my : k_SourceSwitchRampMy;
+        source.EndMy = window.OffMy + (0.5 * fade_my);
+        source.RampOutMy = fade_my;
     }
 }
 

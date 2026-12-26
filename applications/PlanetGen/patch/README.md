@@ -135,8 +135,9 @@ The uplift is the planet's marker `rock_uplift` on land, and 0 under the sea (co
 ## Small terranes (`WeldSmallTerranes`)
 
 A cell of the planet is about 25 km wide, and its terrane id is the vote of a few markers. So old collision belts are full of
-pieces of one to three cells. Hot spots and arcs also give new crust its own id. Before the sampling, a piece with less than
-10 cells takes the id of the neighbour that it shares the longest border with. Islands keep theirs.
+pieces of one to three cells. Hot spots and arcs also give new crust its own id. A piece under
+10,000 km2 (`MinTerraneCells`) takes the id of the neighbour that it shares the longest border with. Islands keep theirs. The planet does this
+when it saves a frame; the patch tool does it again, for older frames.
 
 - The filter runs on the whole sphere, so every patch of one planet gets the same terranes.
 - Two cells also belong to one piece when they touch at a corner, or when one cell lies between them. A strip one cell wide

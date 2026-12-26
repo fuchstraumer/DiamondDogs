@@ -29,7 +29,34 @@ one of 2026-12-22 noon: `build/planetgen_captures/premerge_backup/`). Shared thr
 
 ## 3. State on 2026-12-25, checkpoint before compaction (start here)
 
-### Newest checkpoint: 2026-12-25, 18:50: rest until 2026-12-26 (read this first)
+### Newest checkpoint: 2026-12-26, 10:10: four chosen planets, the erosion starts (read this first)
+**Her four planets for the erosion work of today and tomorrow** (10:00): Volcanic chains ("one of the first times ive seen us actually manage to get highly angular landforms", almost only small islands), Rifted plateau, Long coasts (reminds her of 804129517), Inland sea (big sea, a few narrow straits). Shattered seas is good too, for later.
+**SAVED: `build/planetgen_captures/chosen/`** (52 GB, read-only, SHA-256 checked, with program, shaders, source patch and commands; `chosen/README.md`). NEVER delete or change it. Work on copies or read from it. The other nine: `runs/heroes`, `runs/opus_o8` (KEEP until she says so).
+**Goal of all this, her words:** "I just don't want to have to say goodbye to another planet I get attached to." So: no change to the tectonics that alters these planets without her word. A marker-only change is fine when it is proven bit for bit (`tools/terrane_check.py` shows how).
+
+**State of the code (dev/lodestone, on top of `8295548c`):** all changes of the night are staged by her at 10:06, perhaps committed since. Neon's `dev/gpu-solver` is merged and pushed. Built in the night, each with a test:
+- Mantle waves no longer overlap at the end of a run; plumes have their own random numbers (`planet_continuum_tests`).
+- Sea, basins, plate bending and rifts update every 1 My, saved or not (C10). Basin fill is a rate.
+- Solver stop at 400 iterations (was 80), marker pool for all tiles at order 8 (was 80 %).
+- Terranes from the continent blocks and belts, small pieces welded by area in the saved map (C11; continuum README, "Terranes"). She likes it.
+Tests: `test_tectonics.py` 11/11 (20 s), patch 23, continuum 2, climate 52, editor 25.
+
+**What we know about the planets** (`tools/marker_audit.py`, `grid_null.py`, `alpine.py`, `step_look.py`, `handover.py`):
+- Markers clean on all 13. The steps that she saw on Rifted plateau are edges of basalt sheets, volcanoes on stiff shields, and one mountain front.
+- Ranges are broad domes and rise slowly (p99 0.1 km/My, Earth several times faster). Heroes have few ranges over 3 km (slow drive, small blocks), Inland sea many.
+- Hand-over to the erosion works on four planets (one place each, 1.25 km cells, 7.5 My, `--glacial-strength=0`): no grid lines, highest peak 9.2 km on Long coasts. **One-level runs need `--glacial-strength=0`**; I forgot it once and got a peak of 14 km.
+- Not tested: Volcanic chains in the erosion, finer levels, a chain with a parent on these planets, the climate.
+
+**DO NEXT, with her:** erosion for real on the four. Proposal, she decides:
+1. Good test places on each of the four (a range, a coast, an old shield, a volcanic island), as a sheet to choose from. The old places `base`, `coast`, `old` belong to the old planet.
+2. A chain of levels with ice on two or three of them; look at K (1.4e-5) again.
+3. Ranges that look alpine: her expander idea (#131, point 4) and "Amplification as a real pass" (roadmap). A modelling fork: teach first, ask, then build.
+4. Rain and ice from Neon when the temperature is settled (#134 has my requests and three questions). Then vegetation.
+**Neon:** #132 and #133 (the night), #134 (climate request). She works on `climate/` today and may use the GPU on BARKBOX: ask the author before long runs.
+**Later, her word:** a seed for the mantle alone. "Maybe might be the one spot adding a temporary flag, honestly."
+**My scratch copy** `C:/SoftwareDev/DiamondDogs-neon` can go.
+
+### Before that: 2026-12-25, 18:50: rest until 2026-12-26
 **Tonight the author and Neon work on the start of the planets** (dials for the outline, an editor with EditorUi). Plan and suggested dials: mailbox #128. Opus built NONE of the dials and leaves `SphereContinents.*`, `SphereNoise.*` and the option table to Neon for tonight. The author commits the markers and #128.
 **After the rest, do not trust this file for the state of the tree.** The author says what changed. Then read the mailbox from #128, `git log` and `git status`, and look at what Neon changed before you touch those files.
 **Then (her plan):** run the sims properly, and start the erosion work for real. Open points, in the order that seems right, she decides:

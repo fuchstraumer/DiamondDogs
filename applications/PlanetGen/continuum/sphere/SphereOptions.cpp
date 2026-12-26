@@ -217,7 +217,7 @@ namespace continuum::sphere
             .Value("drive-wave-my", out_options.DriveShape.WaveMy, ValueRange<double>{ 60.0, 450.0 }, "My", "Duration of one mantle convection wave in My (default 210).")
             .Value("drive-wave-blend", out_options.DriveShape.WaveBlend, ValueRange<double>{ 0.0, 1.0 }, "B", "Crossfade blend strength between mantle waves (0 sharp, 1 continuous).")
             .Value("drive-speed", out_options.DriveShape.SpeedScale, ValueRange<double>{ 0.1, 2.0 }, "S", "Scale mantle convection drive speed (default 1.0).")
-            .Value("drive-hotspots", out_options.DriveShape.HotspotCount, ValueRange<int32_t>{ 0, 24 }, "N", "Number of drifting mantle hotspot plumes (default 6).")
+            .Value("drive-hotspots", out_options.DriveShape.HotspotCount, ValueRange<int32_t>{ 0, 24 }, "N", "Number of drifting mantle hotspot plumes (default 7).")
             .Value("drive-lips", out_options.DriveShape.LipPerWave, ValueRange<int32_t>{ 0, 8 }, "N", "Number of flood basalt traps per convection wave (default 2).")
             .Value("heat-threshold", out_options.HeatRift.Threshold, ValueRange<double>{ 0.1, 1.0 }, "H", "Heat under a continent at which it rifts.")
             .Value("rift-cooldown-my", out_options.HeatRift.CooldownMy, ValueRange<double>{ 0.0, 1000.0 }, "My", "Minimum time between two rifts.")

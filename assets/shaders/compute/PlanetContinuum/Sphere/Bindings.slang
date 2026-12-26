@@ -228,6 +228,10 @@ StructuredBuffer<float4> SeaStateIn;
 [ls_resource_tags("SameAs:BasinTarget")]
 StructuredBuffer<float> BasinTargetIn;
 
+// Per cell: low 16 bits the terrane at the start, high 16 bits the province, a fixed place with bent borders
+[ls_resource_tags("SameAs:TerraneSeed")]
+StructuredBuffer<uint> TerraneSeedIn;
+
 // Connected ocean mask at capture time (1.0 = below-sea cell connected to ocean, 0.0 = land or enclosed below-sea
 // continental basin). Written by CPU FloodConnectedOceanSphere before RenderSheetCS.
 [ls_resource_tags("SameAs:ConnectedOcean")]

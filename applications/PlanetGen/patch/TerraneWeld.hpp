@@ -13,6 +13,9 @@ namespace planet::patch
         int32_t ChangedCells{ 0 };
     };
 
+    // The least number of cells of a terrane: a piece under 10,000 km2, about 100 km wide, is no terrane of its own.
+    [[nodiscard]] int32_t MinTerraneCells(double cell_area_km2) noexcept;
+
     // Gives every piece of continental crust with fewer than min_cells cells the terrane id of the neighbour piece that it
     // shares the longest border with. Islands keep their id. README, "Small terranes".
     [[nodiscard]] TerraneWeldStats WeldSmallTerranes(uint32_t healpix_order,

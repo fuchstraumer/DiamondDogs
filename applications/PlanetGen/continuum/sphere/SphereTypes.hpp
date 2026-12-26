@@ -81,7 +81,7 @@ namespace continuum::sphere
         double WaveMy;        // wave duration in My (default 210)
         double WaveBlend;     // crossfade strength between waves [0..1] (default 45/210)
         double SpeedScale;    // multiplier on ridge/belt upwelling and swirl speeds (default 1.0)
-        int32_t HotspotCount; // drifting mantle plumes (default 6)
+        int32_t HotspotCount; // drifting mantle plumes (default 7)
         int32_t LipPerWave;   // flood basalt traps per wave (default 2)
     };
 
@@ -212,9 +212,11 @@ namespace continuum::sphere
         double DriveBlendStartMy;
         double DriveBlendEndMy;
         std::vector<int32_t> CaptureSteps;
+        std::vector<int32_t> SurfaceSteps; // steps that update the sea, lakes and rifts; all of CaptureSteps are in it
         std::vector<float> T0;
         std::vector<float> Trait0;
         std::vector<float> Lip0;
+        std::vector<uint32_t> TerraneSeed; // per cell: low 16 bits the terrane at the start, high 16 bits the province
         std::vector<float> DriveA; // 4 floats/cell
         std::vector<float> DriveB; // 4 floats/cell
         std::vector<MantleSourceSpec> MantleSources;
@@ -328,6 +330,7 @@ namespace continuum::sphere
         GraphicsResource BasinFill;
         GraphicsResource SeaState;
         GraphicsResource BasinTarget;
+        GraphicsResource TerraneSeed;
         GraphicsResource ConnectedOcean;
         GraphicsResource Edot;
         GraphicsResource OceanState;
