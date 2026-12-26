@@ -24,9 +24,6 @@ namespace planet::climate
                               double pressure_pa,
                               double water_air_molar_ratio) noexcept;
 
-/** Returns the Arrhenius moisture-transport coefficient, clamped to the configured beta range. */
-[[nodiscard]] double ComputeBeta(double t_surf_c, double beta0) noexcept;
-
 /** Blurs a pad_w by pad_h row-major field with a separable Gaussian and clamped edges. */
 void GaussianBlur2D(int32_t pad_w,
                     int32_t pad_h,

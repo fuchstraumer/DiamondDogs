@@ -1,5 +1,4 @@
 #include "ClimateMath.hpp"
-#include "ClimateConstants.hpp"
 #include "math/MathWide.hpp"
 #include <algorithm>
 #include <cmath>
@@ -59,16 +58,6 @@ double DqStarDT(double temp_k, double pressure_pa, double water_air_molar_ratio)
         * SaturationVaporPressurePa(temp_k - k_KelvinOffset)
         / std::max(pressure_pa, 100.0);
     return qStar * k_Lv / (k_Rv * temp_k * temp_k);
-}
-
-double ComputeBeta(double t_surf_c, double beta0) noexcept
-{
-    const double tK = t_surf_c + k_KelvinOffset;
-    const double exponent = LfpmPhysicsConstants::k_ArrheniusSlopeOverRefSq
-        * (tK - LfpmPhysicsConstants::k_ArrheniusRefK);
-    return std::clamp(beta0 * std::exp(exponent),
-                      LfpmPhysicsConstants::k_BetaMin,
-                      LfpmPhysicsConstants::k_BetaMax);
 }
 
 void GaussianBlur2D(int32_t pad_w,

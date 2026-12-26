@@ -568,7 +568,7 @@ ClimateError WriteTileClimateOutput(const std::filesystem::path& out_dir,
         ? 0.25
         : (floodShareSum / static_cast<double>(output.FloodRainShare.size()));
 
-    const std::string modeStr = (input.Mode == DownscaleMode::GeoDsHighPass) ? "geods" : "lfpm";
+    const std::string modeStr = "geods";
     const std::string json = std::format(
         "{{\n"
         "  \"width\": {},\n"

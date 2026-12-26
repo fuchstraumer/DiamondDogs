@@ -58,7 +58,6 @@ namespace
         std::optional<double> StarTemperatureK;
         std::optional<int32_t> BiomeK;
         std::optional<double> BiomeGamma;
-        std::optional<std::string> TileMode;
         std::optional<std::string> TileCenter;
         double TileSizeKm{ 768.0 };
         int32_t TileGrid{ 256 };
@@ -151,7 +150,6 @@ int main(int argc, char** argv)
                "Biome cohesion cluster count (0=disabled, 1=ES2 single-identity, 2..5=hybrid).")
         .Value("biome-gamma", opts.BiomeGamma, foundation::cli::ValueRange<double>{ 0.0, 1.0 }, "g",
                "Biome cohesion compression factor (1.0=physical, 0.15..0.35=ES2).")
-        .Value("tile-mode", opts.TileMode, "mode", "Fine-tile downscale mode: lfpm or geods.")
         .Value("tile-center", opts.TileCenter, "lat,lon", "Fine-tile center coordinates in degrees.")
         .Value("tile-size-km", opts.TileSizeKm, foundation::cli::ValueRange<double>{ 64.0, 4000.0 }, "km",
                "Fine-tile interior width/height in km (default 768).")
@@ -583,7 +581,7 @@ int main(int argc, char** argv)
         return 1;
     }
 
-    if (opts.TileMode.has_value() && opts.TileCenter.has_value())
+    if (opts.TileCenter.has_value())
     {
         double centerLat = 0.0;
         double centerLon = 0.0;
@@ -608,9 +606,6 @@ int main(int argc, char** argv)
             return 1;
         }
 
-        const planet::climate::DownscaleMode tileMode = (*opts.TileMode == "geods")
-            ? planet::climate::DownscaleMode::GeoDsHighPass
-            : planet::climate::DownscaleMode::LfpmNative;
         const int32_t haloCells = std::max(16, opts.TileGrid / 8);
 
         planet::climate::ClimateResult<planet::climate::TileGridInput> gridRes =
@@ -618,8 +613,7 @@ int main(int argc, char** argv)
                                                    centerLon,
                                                    opts.TileSizeKm,
                                                    opts.TileGrid,
-                                                   haloCells,
-                                                   tileMode);
+                                                   haloCells);
 
         if (!gridRes.has_value())
         {
@@ -662,8 +656,7 @@ int main(int argc, char** argv)
             return 1;
         }
 
-        std::cout << std::format("PlanetClimate tile ({}): {}x{} (+{} halo), {:.1f} ms\n",
-                                 *opts.TileMode,
+        std::cout << std::format("PlanetClimate tile (geods): {}x{} (+{} halo), {:.1f} ms\n",
                                  tileRes->Width,
                                  tileRes->Height,
                                  haloCells,

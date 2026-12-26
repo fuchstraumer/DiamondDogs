@@ -110,15 +110,11 @@ foundation::Task<cc::KindResult> ClimateTileKind::Run(const Params& params,
                           std::format("planet.ClimateTile: solve failed ({})", ToString(stateRes.error())));
     }
 
-    const DownscaleMode mode = (params.Mode == "geods")
-        ? DownscaleMode::GeoDsHighPass
-        : DownscaleMode::LfpmNative;
     ClimateResult<TileGridInput> gridRes = BuildGnomonicTileGrid(params.CenterLatDeg,
                                                                  params.CenterLonDeg,
                                                                  params.SizeKm,
                                                                  static_cast<int32_t>(params.InnerPx),
-                                                                 static_cast<int32_t>(params.HaloPx),
-                                                                 mode);
+                                                                 static_cast<int32_t>(params.HaloPx));
 
     if (!gridRes.has_value())
     {

@@ -39,7 +39,6 @@ struct ClimateTileParams
     double SizeKm{ 512.0 };
     uint32_t InnerPx{ 64u };
     uint32_t HaloPx{ 16u };
-    std::string Mode{ "lfpm" };
 };
 
 struct ClimateSphereKind
@@ -118,7 +117,6 @@ struct Describe<planet::climate::ClimateTileParams>
         Field<T, double>{ "SizeKm", &T::SizeKm },
         Field<T, uint32_t>{ "InnerPx", &T::InnerPx },
         Field<T, uint32_t>{ "HaloPx", &T::HaloPx },
-        Field<T, std::string>{ "Mode", &T::Mode },
     };
 };
 }

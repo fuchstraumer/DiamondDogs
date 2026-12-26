@@ -671,7 +671,6 @@ TEST(PlanetClimateM4, F17_ZeroOrographicDoubleCount)
     using planet::climate::BuildTwoIslandMask;
     using planet::climate::ClimateMask;
     using planet::climate::ClimateStateM3;
-    using planet::climate::DownscaleMode;
     using planet::climate::DownscaleTileClimate;
     using planet::climate::TileClimateOutput;
     using planet::climate::TileGridInput;
@@ -689,54 +688,49 @@ TEST(PlanetClimateM4, F17_ZeroOrographicDoubleCount)
 
     // Build a smooth ridge ~3 * dx_coarse wide on padded grid.
     const double ridgeSigmaM = 1.5 * mesh.DxM;
+    ClimateResult<TileGridInput> gridRes = BuildGnomonicTileGrid(15.0, 20.0, 800.0, 64, 16);
+    ASSERT_TRUE(gridRes.has_value());
+    TileGridInput& input = *gridRes;
+    const int32_t padW = input.Width + (2 * input.HaloCells);
+    const int32_t padH = input.Height + (2 * input.HaloCells);
 
-    for (DownscaleMode mode : { DownscaleMode::LfpmNative, DownscaleMode::GeoDsHighPass })
+    for (int32_t iy = 0; iy < padH; ++iy)
     {
-        ClimateResult<TileGridInput> gridRes = BuildGnomonicTileGrid(15.0, 20.0, 800.0, 64, 16, mode);
-        ASSERT_TRUE(gridRes.has_value());
-        TileGridInput& input = *gridRes;
-        const int32_t padW = input.Width + (2 * input.HaloCells);
-        const int32_t padH = input.Height + (2 * input.HaloCells);
-
-        for (int32_t iy = 0; iy < padH; ++iy)
+        for (int32_t ix = 0; ix < padW; ++ix)
         {
-            for (int32_t ix = 0; ix < padW; ++ix)
-            {
-                const double xOffM = (static_cast<double>(ix) - (0.5 * (padW - 1))) * input.DxM;
-                const double ridge = 2000.0 * std::exp(-0.5 * (xOffM / ridgeSigmaM) * (xOffM / ridgeSigmaM));
-                input.ElevM[(static_cast<size_t>(iy) * static_cast<size_t>(padW))
-                            + static_cast<size_t>(ix)] = static_cast<float>(ridge);
-            }
+            const double xOffM = (static_cast<double>(ix) - (0.5 * (padW - 1))) * input.DxM;
+            const double ridge = 2000.0 * std::exp(-0.5 * (xOffM / ridgeSigmaM) * (xOffM / ridgeSigmaM));
+            input.ElevM[(static_cast<size_t>(iy) * static_cast<size_t>(padW))
+                        + static_cast<size_t>(ix)] = static_cast<float>(ridge);
         }
-
-        ClimateResult<TileClimateOutput> outRes = DownscaleTileClimate(mesh, *stateRes, gen, input);
-        ASSERT_TRUE(outRes.has_value());
-
-        double fineMean = 0.0;
-        double coarseMean = 0.0;
-        double fineMin = 1e30;
-        double fineMax = 0.0;
-        const size_t n = outRes->PrecipAnnualMYr.size();
-
-        for (size_t i = 0; i < n; ++i)
-        {
-            const double fp = static_cast<double>(outRes->PrecipAnnualMYr[i]);
-            fineMean += fp;
-            fineMin = std::min(fineMin, fp);
-            fineMax = std::max(fineMax, fp);
-            coarseMean += static_cast<double>(outRes->PrecipCoarseMYr[i]);
-        }
-
-        fineMean /= static_cast<double>(n);
-        coarseMean /= static_cast<double>(n);
-        const double relDiff = std::abs(fineMean - coarseMean) / std::max(coarseMean, 1e-6);
-        std::cout << "[F17] mode=" << static_cast<int32_t>(mode)
-                  << " fineMean=" << fineMean
-                  << " fine=[" << fineMin << ", " << fineMax << "]"
-                  << " coarseMean=" << coarseMean
-                  << " relDiff=" << relDiff << "\n";
-        EXPECT_LT(relDiff, 0.05);
     }
+
+    ClimateResult<TileClimateOutput> outRes = DownscaleTileClimate(mesh, *stateRes, gen, input);
+    ASSERT_TRUE(outRes.has_value());
+
+    double fineMean = 0.0;
+    double coarseMean = 0.0;
+    double fineMin = 1e30;
+    double fineMax = 0.0;
+    const size_t n = outRes->PrecipAnnualMYr.size();
+
+    for (size_t i = 0; i < n; ++i)
+    {
+        const double fp = static_cast<double>(outRes->PrecipAnnualMYr[i]);
+        fineMean += fp;
+        fineMin = std::min(fineMin, fp);
+        fineMax = std::max(fineMax, fp);
+        coarseMean += static_cast<double>(outRes->PrecipCoarseMYr[i]);
+    }
+
+    fineMean /= static_cast<double>(n);
+    coarseMean /= static_cast<double>(n);
+    const double relDiff = std::abs(fineMean - coarseMean) / std::max(coarseMean, 1e-6);
+    std::cout << "[F17] fineMean=" << fineMean
+              << " fine=[" << fineMin << ", " << fineMax << "]"
+              << " coarseMean=" << coarseMean
+              << " relDiff=" << relDiff << "\n";
+    EXPECT_LT(relDiff, 0.05);
 }
 
 TEST(PlanetClimateM4, F18_NeighborTileSharedEdgeContinuity)
@@ -744,7 +738,6 @@ TEST(PlanetClimateM4, F18_NeighborTileSharedEdgeContinuity)
     using planet::climate::BuildTwoIslandMask;
     using planet::climate::ClimateMask;
     using planet::climate::ClimateStateM3;
-    using planet::climate::DownscaleMode;
     using planet::climate::DownscaleTileClimate;
     using planet::climate::TileClimateOutput;
     using planet::climate::TileGridInput;
@@ -778,14 +771,13 @@ TEST(PlanetClimateM4, F18_NeighborTileSharedEdgeContinuity)
     const double ny = -std::sin(latRad) * std::sin(lonRad);
     const double nz = std::cos(latRad);
 
-    auto buildShifted = [&](int32_t x_start_offset, DownscaleMode mode) -> TileGridInput
+    auto buildShifted = [&](int32_t x_start_offset) -> TileGridInput
     {
         TileGridInput inp{};
         inp.Width = w;
         inp.Height = h;
         inp.HaloCells = halo;
         inp.DxM = dxM;
-        inp.Mode = mode;
         const size_t padCount = static_cast<size_t>(padW) * static_cast<size_t>(padH);
         inp.DirX.resize(padCount);
         inp.DirY.resize(padCount);
@@ -818,30 +810,26 @@ TEST(PlanetClimateM4, F18_NeighborTileSharedEdgeContinuity)
         return inp;
     };
 
-    for (DownscaleMode mode : { DownscaleMode::LfpmNative, DownscaleMode::GeoDsHighPass })
+    const TileGridInput leftIn = buildShifted(0);
+    const TileGridInput rightIn = buildShifted(w - 1);
+    ClimateResult<TileClimateOutput> leftOut = DownscaleTileClimate(mesh, *stateRes, gen, leftIn);
+    ClimateResult<TileClimateOutput> rightOut = DownscaleTileClimate(mesh, *stateRes, gen, rightIn);
+    ASSERT_TRUE(leftOut.has_value());
+    ASSERT_TRUE(rightOut.has_value());
+
+    double maxDiff = 0.0;
+
+    for (int32_t iy = 0; iy < h; ++iy)
     {
-        const TileGridInput leftIn = buildShifted(0, mode);
-        const TileGridInput rightIn = buildShifted(w - 1, mode);
-        ClimateResult<TileClimateOutput> leftOut = DownscaleTileClimate(mesh, *stateRes, gen, leftIn);
-        ClimateResult<TileClimateOutput> rightOut = DownscaleTileClimate(mesh, *stateRes, gen, rightIn);
-        ASSERT_TRUE(leftOut.has_value());
-        ASSERT_TRUE(rightOut.has_value());
-
-        double maxDiff = 0.0;
-
-        for (int32_t iy = 0; iy < h; ++iy)
-        {
-            const double pL = static_cast<double>(leftOut->PrecipAnnualMYr[
-                (static_cast<size_t>(iy) * static_cast<size_t>(w)) + static_cast<size_t>(w - 1)]);
-            const double pR = static_cast<double>(rightOut->PrecipAnnualMYr[
-                static_cast<size_t>(iy) * static_cast<size_t>(w)]);
-            maxDiff = std::max(maxDiff, std::abs(pL - pR));
-        }
-
-        std::cout << "[F18] mode=" << static_cast<int32_t>(mode)
-                  << " sharedEdgeMaxDiff=" << maxDiff << "\n";
-        EXPECT_LT(maxDiff, 0.05);
+        const double pL = static_cast<double>(leftOut->PrecipAnnualMYr[
+            (static_cast<size_t>(iy) * static_cast<size_t>(w)) + static_cast<size_t>(w - 1)]);
+        const double pR = static_cast<double>(rightOut->PrecipAnnualMYr[
+            static_cast<size_t>(iy) * static_cast<size_t>(w)]);
+        maxDiff = std::max(maxDiff, std::abs(pL - pR));
     }
+
+    std::cout << "[F18] sharedEdgeMaxDiff=" << maxDiff << "\n";
+    EXPECT_LT(maxDiff, 0.01);
 }
 
 TEST(PlanetClimateM4, F19_F20_F21_F22_TilePhysicsInvariants)
@@ -850,7 +838,6 @@ TEST(PlanetClimateM4, F19_F20_F21_F22_TilePhysicsInvariants)
     using planet::climate::BuildGnomonicTileGrid;
     using planet::climate::ClimateMask;
     using planet::climate::ClimateStateM3;
-    using planet::climate::DownscaleMode;
     using planet::climate::DownscaleTileClimate;
     using planet::climate::TileClimateOutput;
     using planet::climate::TileGridInput;
@@ -867,7 +854,7 @@ TEST(PlanetClimateM4, F19_F20_F21_F22_TilePhysicsInvariants)
     ASSERT_TRUE(stateRes.has_value());
 
     // F19/F20/F21: flat tile has T_mean == T_sl and smooth precip without edge spikes.
-    ClimateResult<TileGridInput> flatRes = BuildGnomonicTileGrid(0.0, 0.0, 400.0, 32, 12, DownscaleMode::LfpmNative);
+    ClimateResult<TileGridInput> flatRes = BuildGnomonicTileGrid(0.0, 0.0, 400.0, 32, 12);
     ASSERT_TRUE(flatRes.has_value());
     ClimateResult<TileClimateOutput> flatOut = DownscaleTileClimate(mesh, *stateRes, gen, *flatRes);
     ASSERT_TRUE(flatOut.has_value());
@@ -917,7 +904,7 @@ TEST(PlanetClimateM4, F19_F20_F21_F22_TilePhysicsInvariants)
         }
     }
 
-    ClimateResult<TileGridInput> ridgeRes = BuildGnomonicTileGrid(0.0, 0.0, 320.0, 48, 16, DownscaleMode::LfpmNative);
+    ClimateResult<TileGridInput> ridgeRes = BuildGnomonicTileGrid(0.0, 0.0, 320.0, 48, 16);
     ASSERT_TRUE(ridgeRes.has_value());
     TileGridInput& ridge = *ridgeRes;
     const int32_t padW = ridge.Width + (2 * ridge.HaloCells);
@@ -1024,7 +1011,6 @@ TEST(PlanetClimateM4, ContentCompilerClimateKindsRun)
             .Order = 3u,
             .InnerPx = 16u,
             .HaloPx = 8u,
-            .Mode = "lfpm",
         }),
     });
 
