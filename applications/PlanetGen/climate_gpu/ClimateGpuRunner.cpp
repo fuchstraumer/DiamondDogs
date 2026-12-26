@@ -839,6 +839,11 @@ ClimateResult<MoistureState> ClimateGpuRunner::runMoistureLfpmOnGpu(const Sphere
     moisture.EvapMonthlyMS.resize(monthlySize);
     moisture.VapourFluxMonthlyM2S.resize(monthlySize);
     moisture.CloudFluxMonthlyM2S.resize(monthlySize);
+    moisture.StormTrackMonthly.resize(monthlySize);
+    moisture.ConvectiveIndexMonthly.resize(monthlySize);
+    moisture.CloudLowMonthly.resize(monthlySize);
+    moisture.CloudMidMonthly.resize(monthlySize);
+    moisture.CloudHighMonthly.resize(monthlySize);
     moisture.PrecipAnnualMYr.resize(n);
     moisture.EvapAnnualMYr.resize(n);
     moisture.PetAnnualMYr.resize(n);
@@ -853,6 +858,11 @@ ClimateResult<MoistureState> ClimateGpuRunner::runMoistureLfpmOnGpu(const Sphere
         || !ctx.ReadbackFloats(moistureBufs.MonthlyEvapMS, moistureBufs.MonthlyReadback, moisture.EvapMonthlyMS)
         || !ctx.ReadbackFloats(moistureBufs.MonthlyVapourFlux, moistureBufs.MonthlyReadback, moisture.VapourFluxMonthlyM2S)
         || !ctx.ReadbackFloats(moistureBufs.MonthlyCloudFlux, moistureBufs.MonthlyReadback, moisture.CloudFluxMonthlyM2S)
+        || !ctx.ReadbackFloats(moistureBufs.MonthlyStormTrack, moistureBufs.MonthlyReadback, moisture.StormTrackMonthly)
+        || !ctx.ReadbackFloats(moistureBufs.MonthlyConvective, moistureBufs.MonthlyReadback, moisture.ConvectiveIndexMonthly)
+        || !ctx.ReadbackFloats(moistureBufs.MonthlyCloudLow, moistureBufs.MonthlyReadback, moisture.CloudLowMonthly)
+        || !ctx.ReadbackFloats(moistureBufs.MonthlyCloudMid, moistureBufs.MonthlyReadback, moisture.CloudMidMonthly)
+        || !ctx.ReadbackFloats(moistureBufs.MonthlyCloudHigh, moistureBufs.MonthlyReadback, moisture.CloudHighMonthly)
         || !ctx.ReadbackFloats(moistureBufs.PrecipAnnualMYr, moistureBufs.AnnualReadback, moisture.PrecipAnnualMYr)
         || !ctx.ReadbackFloats(moistureBufs.EvapAnnualMYr, moistureBufs.AnnualReadback, moisture.EvapAnnualMYr)
         || !ctx.ReadbackFloats(moistureBufs.PetAnnualMYr, moistureBufs.AnnualReadback, moisture.PetAnnualMYr)

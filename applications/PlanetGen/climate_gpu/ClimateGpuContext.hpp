@@ -155,6 +155,11 @@ struct ClimateMoistureGpuBuffers
     GraphicsResource MonthlyEvapMS;
     GraphicsResource MonthlyVapourFlux;
     GraphicsResource MonthlyCloudFlux;
+    GraphicsResource MonthlyStormTrack;
+    GraphicsResource MonthlyConvective;
+    GraphicsResource MonthlyCloudLow;
+    GraphicsResource MonthlyCloudMid;
+    GraphicsResource MonthlyCloudHigh;
     GraphicsResource PrecipAnnualMYr;
     GraphicsResource EvapAnnualMYr;
     GraphicsResource PetAnnualMYr;

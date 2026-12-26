@@ -326,6 +326,11 @@ struct MoistureState
     std::vector<float> EvapMonthlyMS;
     std::vector<float> VapourFluxMonthlyM2S;
     std::vector<float> CloudFluxMonthlyM2S;
+    std::vector<float> StormTrackMonthly;
+    std::vector<float> ConvectiveIndexMonthly;
+    std::vector<float> CloudLowMonthly;
+    std::vector<float> CloudMidMonthly;
+    std::vector<float> CloudHighMonthly;
 
     // Physical annual and monthly exports without percentile clipping.
     std::vector<float> PrecipAnnualMYr;

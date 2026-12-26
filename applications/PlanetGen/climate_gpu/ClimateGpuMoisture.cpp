@@ -209,6 +209,11 @@ void DeclareClimateMoistureBuffers(loom::GraphBuilder& graph,
     ImportBuffer(graph, MonthlyEvapMSKey, monthlyBytes);
     ImportBuffer(graph, MonthlyVapourFluxKey, monthlyBytes);
     ImportBuffer(graph, MonthlyCloudFluxKey, monthlyBytes);
+    ImportBuffer(graph, MonthlyStormTrackKey, monthlyBytes);
+    ImportBuffer(graph, MonthlyConvectiveKey, monthlyBytes);
+    ImportBuffer(graph, MonthlyCloudLowKey, monthlyBytes);
+    ImportBuffer(graph, MonthlyCloudMidKey, monthlyBytes);
+    ImportBuffer(graph, MonthlyCloudHighKey, monthlyBytes);
     ImportBuffer(graph, PrecipAnnualMYrKey, f1Bytes);
     ImportBuffer(graph, EvapAnnualMYrKey, f1Bytes);
     ImportBuffer(graph, PetAnnualMYrKey, f1Bytes);

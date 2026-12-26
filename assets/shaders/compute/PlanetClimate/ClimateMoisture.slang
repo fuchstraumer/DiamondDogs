@@ -107,6 +107,16 @@ struct MoistureBuffers
     ReadWriteBuffer<float> MonthlyVapourFluxOut;
     [ls_resource_tags("Access:WriteOnly SameAs:Moisture.MonthlyCloudFlux")]
     ReadWriteBuffer<float> MonthlyCloudFluxOut;
+    [ls_resource_tags("Access:WriteOnly SameAs:Moisture.MonthlyStormTrack")]
+    ReadWriteBuffer<float> MonthlyStormTrackOut;
+    [ls_resource_tags("Access:WriteOnly SameAs:Moisture.MonthlyConvective")]
+    ReadWriteBuffer<float> MonthlyConvectiveOut;
+    [ls_resource_tags("Access:WriteOnly SameAs:Moisture.MonthlyCloudLow")]
+    ReadWriteBuffer<float> MonthlyCloudLowOut;
+    [ls_resource_tags("Access:WriteOnly SameAs:Moisture.MonthlyCloudMid")]
+    ReadWriteBuffer<float> MonthlyCloudMidOut;
+    [ls_resource_tags("Access:WriteOnly SameAs:Moisture.MonthlyCloudHigh")]
+    ReadWriteBuffer<float> MonthlyCloudHighOut;
 
     [ls_resource_tags("Access:WriteOnly SameAs:Moisture.PrecipAnnualMYr")]
     ReadWriteBuffer<float> PrecipAnnualMYrOut;
@@ -867,6 +877,30 @@ void LfpmPrecipPostCS(uint3 tid : SV_DispatchThreadID,
         const float vFlux = uMag * wv;
         const float cFlux = uMag * wc;
 
+        // Weather Director diagnostics: monthly storm track, deep-convection proxy, and 3-band cloud layers.
+        const float sBaro = Moisture.BaroStateIn[i].x;
+        const float tSurfC = LfpmSampleTempC(i, base, n, broadcastAnnual);
+        const uint maskBits = GetLfpmMaskBits(Moisture.NorthMask[i].w);
+        const bool isWater = (maskBits & 3u) != 0u;
+        const float pWet = precipMYr / (precipMYr + 0.8f);
+        const float wcFrac = wc / (wc + 0.015f);
+
+        const float tWarmNorm = clamp((tSurfC - 10.0f) * (1.0f / 18.0f), 0.0f, 1.0f);
+        const float tWarm = tWarmNorm * tWarmNorm * (3.0f - 2.0f * tWarmNorm);
+        const float shearBoost = 0.60f + 0.40f * clamp(0.50f * sBaro + (isWater ? 0.0f : 0.45f), 0.0f, 1.0f);
+        const float convIdx = clamp(tWarm * pWet * shearBoost, 0.0f, 1.0f);
+
+        const float tCoolNorm = clamp((24.0f - tSurfC) * (1.0f / 18.0f), 0.0f, 1.0f);
+        const float tCool = tCoolNorm * tCoolNorm * (3.0f - 2.0f * tCoolNorm);
+        const float seaIceFreezeC = LfpmParams.EnergyParams.y;
+        const float iceFree = (isWater && tSurfC < seaIceFreezeC) ? 0.15f : 1.0f;
+        const float marineLow = isWater ? (0.45f * tCool * iceFree) : (0.35f * tCool * pWet);
+        const float cloudLow = clamp(marineLow + 0.65f * wcFrac * (0.40f + 0.60f * tCool), 0.0f, 1.0f);
+
+        const float baroFrac = sBaro / (sBaro + 0.70f);
+        const float cloudMid = clamp(baroFrac * (0.35f + 0.65f * max(pWet, wcFrac)) + 0.25f * wcFrac, 0.0f, 1.0f);
+        const float cloudHigh = clamp(convIdx + 0.45f * (sBaro / (sBaro + 1.0f)) * pWet, 0.0f, 1.0f);
+
         if (broadcastAnnual)
         {
             [unroll]
@@ -877,6 +911,11 @@ void LfpmPrecipPostCS(uint3 tid : SV_DispatchThreadID,
                 Moisture.MonthlyPrecipMYrOut[idx] = precipMYr;
                 Moisture.MonthlyVapourFluxOut[idx] = vFlux;
                 Moisture.MonthlyCloudFluxOut[idx] = cFlux;
+                Moisture.MonthlyStormTrackOut[idx] = sBaro;
+                Moisture.MonthlyConvectiveOut[idx] = convIdx;
+                Moisture.MonthlyCloudLowOut[idx] = cloudLow;
+                Moisture.MonthlyCloudMidOut[idx] = cloudMid;
+                Moisture.MonthlyCloudHighOut[idx] = cloudHigh;
             }
         }
         else
@@ -885,6 +924,11 @@ void LfpmPrecipPostCS(uint3 tid : SV_DispatchThreadID,
             Moisture.MonthlyPrecipMYrOut[base + i] = precipMYr;
             Moisture.MonthlyVapourFluxOut[base + i] = vFlux;
             Moisture.MonthlyCloudFluxOut[base + i] = cFlux;
+            Moisture.MonthlyStormTrackOut[base + i] = sBaro;
+            Moisture.MonthlyConvectiveOut[base + i] = convIdx;
+            Moisture.MonthlyCloudLowOut[base + i] = cloudLow;
+            Moisture.MonthlyCloudMidOut[base + i] = cloudMid;
+            Moisture.MonthlyCloudHighOut[base + i] = cloudHigh;
         }
 
         evapVal = cell.w;

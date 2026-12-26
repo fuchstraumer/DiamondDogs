@@ -51,6 +51,11 @@ inline constexpr loom::ResourceKey<loom::Buffer> MonthlyPrecipMYrKey{ "Climate.M
 inline constexpr loom::ResourceKey<loom::Buffer> MonthlyEvapMSKey{ "Climate.Moisture.MonthlyEvapMS" };
 inline constexpr loom::ResourceKey<loom::Buffer> MonthlyVapourFluxKey{ "Climate.Moisture.MonthlyVapourFlux" };
 inline constexpr loom::ResourceKey<loom::Buffer> MonthlyCloudFluxKey{ "Climate.Moisture.MonthlyCloudFlux" };
+inline constexpr loom::ResourceKey<loom::Buffer> MonthlyStormTrackKey{ "Climate.Moisture.MonthlyStormTrack" };
+inline constexpr loom::ResourceKey<loom::Buffer> MonthlyConvectiveKey{ "Climate.Moisture.MonthlyConvective" };
+inline constexpr loom::ResourceKey<loom::Buffer> MonthlyCloudLowKey{ "Climate.Moisture.MonthlyCloudLow" };
+inline constexpr loom::ResourceKey<loom::Buffer> MonthlyCloudMidKey{ "Climate.Moisture.MonthlyCloudMid" };
+inline constexpr loom::ResourceKey<loom::Buffer> MonthlyCloudHighKey{ "Climate.Moisture.MonthlyCloudHigh" };
 inline constexpr loom::ResourceKey<loom::Buffer> PrecipAnnualMYrKey{ "Climate.Moisture.PrecipAnnualMYr" };
 inline constexpr loom::ResourceKey<loom::Buffer> EvapAnnualMYrKey{ "Climate.Moisture.EvapAnnualMYr" };
 inline constexpr loom::ResourceKey<loom::Buffer> PetAnnualMYrKey{ "Climate.Moisture.PetAnnualMYr" };

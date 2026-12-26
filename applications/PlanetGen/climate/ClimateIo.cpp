@@ -837,8 +837,8 @@ namespace
                                          const ClimateStateM2& base_state,
                                          const MoistureState* moisture_state)
     {
-        constexpr int32_t k_BaseChannelCount = 21;
-        constexpr int32_t k_TotalChannelCount = 32;
+        constexpr int32_t k_BaseChannelCount = 23;
+        constexpr int32_t k_TotalChannelCount = 39;
         static constexpr std::array<PclmChannelSpec, static_cast<size_t>(k_TotalChannelCount)> k_AllSpecs
         {
             PclmChannelSpec{ "elev_km", 1u, PclmElementType::Float32 },
@@ -862,6 +862,8 @@ namespace
             PclmChannelSpec{ "wind_annual_north_ms", 1u, PclmElementType::Float32 },
             PclmChannelSpec{ "itcz_jan_deg", 1u, PclmElementType::Float32 },
             PclmChannelSpec{ "itcz_jul_deg", 1u, PclmElementType::Float32 },
+            PclmChannelSpec{ "wind_monthly_east_ms", 12u, PclmElementType::Float32 },
+            PclmChannelSpec{ "wind_monthly_north_ms", 12u, PclmElementType::Float32 },
             PclmChannelSpec{ "precip_annual_m_yr", 1u, PclmElementType::Float32 },
             PclmChannelSpec{ "precip_monthly_m_yr", 12u, PclmElementType::Float32 },
             PclmChannelSpec{ "rain_annual_m_yr", 1u, PclmElementType::Float32 },
@@ -873,6 +875,11 @@ namespace
             PclmChannelSpec{ "aridity_index", 1u, PclmElementType::Float32 },
             PclmChannelSpec{ "flux_vapour_monthly_m2s", 12u, PclmElementType::Float32 },
             PclmChannelSpec{ "flux_cloud_monthly_m2s", 12u, PclmElementType::Float32 },
+            PclmChannelSpec{ "storm_track_monthly", 12u, PclmElementType::Float32 },
+            PclmChannelSpec{ "convective_index_monthly", 12u, PclmElementType::Float32 },
+            PclmChannelSpec{ "cloud_low_monthly", 12u, PclmElementType::Float32 },
+            PclmChannelSpec{ "cloud_mid_monthly", 12u, PclmElementType::Float32 },
+            PclmChannelSpec{ "cloud_high_monthly", 12u, PclmElementType::Float32 },
         };
 
         const size_t n = static_cast<size_t>(mesh.CellCount);
@@ -917,7 +924,9 @@ namespace
             && ok(writer.WriteFloatChannel(17, base_state.Winds.AnnualWindEast))
             && ok(writer.WriteFloatChannel(18, base_state.Winds.AnnualWindNorth))
             && ok(writer.WriteFloatChannel(19, std::span<const float>(base_state.Winds.ItczLatDeg.data(), n)))
-            && ok(writer.WriteFloatChannel(20, std::span<const float>(base_state.Winds.ItczLatDeg.data() + 6u * n, n)));
+            && ok(writer.WriteFloatChannel(20, std::span<const float>(base_state.Winds.ItczLatDeg.data() + 6u * n, n)))
+            && ok(writer.WriteFloatChannel(21, base_state.Winds.WindEast))
+            && ok(writer.WriteFloatChannel(22, base_state.Winds.WindNorth));
 
         if (!baseOk)
         {
@@ -949,23 +958,28 @@ namespace
 
         if (moisture_state != nullptr)
         {
-            const bool moistOk = ok(writer.WriteFloatChannel(21, moisture_state->PrecipAnnualMYr))
-                && ok(writer.WriteFloatChannel(22, moisture_state->PrecipMonthlyMYr))
-                && ok(writer.WriteFloatChannel(25, moisture_state->EvapAnnualMYr))
-                && ok(writer.WriteFloatChannel(26, moisture_state->PetAnnualMYr))
-                && ok(writer.WriteFloatChannel(27, moisture_state->FloodRainShare))
-                && ok(writer.WriteFloatChannel(28, moisture_state->SeasonalityIndex))
-                && ok(writer.WriteFloatChannel(29, moisture_state->AridityIndex))
-                && ok(writer.WriteFloatChannel(30, moisture_state->VapourFluxMonthlyM2S))
-                && ok(writer.WriteFloatChannel(31, moisture_state->CloudFluxMonthlyM2S));
+            const bool moistOk = ok(writer.WriteFloatChannel(23, moisture_state->PrecipAnnualMYr))
+                && ok(writer.WriteFloatChannel(24, moisture_state->PrecipMonthlyMYr))
+                && ok(writer.WriteFloatChannel(27, moisture_state->EvapAnnualMYr))
+                && ok(writer.WriteFloatChannel(28, moisture_state->PetAnnualMYr))
+                && ok(writer.WriteFloatChannel(29, moisture_state->FloodRainShare))
+                && ok(writer.WriteFloatChannel(30, moisture_state->SeasonalityIndex))
+                && ok(writer.WriteFloatChannel(31, moisture_state->AridityIndex))
+                && ok(writer.WriteFloatChannel(32, moisture_state->VapourFluxMonthlyM2S))
+                && ok(writer.WriteFloatChannel(33, moisture_state->CloudFluxMonthlyM2S))
+                && ok(writer.WriteFloatChannel(34, moisture_state->StormTrackMonthly))
+                && ok(writer.WriteFloatChannel(35, moisture_state->ConvectiveIndexMonthly))
+                && ok(writer.WriteFloatChannel(36, moisture_state->CloudLowMonthly))
+                && ok(writer.WriteFloatChannel(37, moisture_state->CloudMidMonthly))
+                && ok(writer.WriteFloatChannel(38, moisture_state->CloudHighMonthly));
 
             if (!moistOk)
             {
                 return ClimateError::InvalidArguments;
             }
 
-            const std::span<float> rainMapped = writer.MapFloatChannel(23);
-            const std::span<float> snowMapped = writer.MapFloatChannel(24);
+            const std::span<float> rainMapped = writer.MapFloatChannel(25);
+            const std::span<float> snowMapped = writer.MapFloatChannel(26);
 
             if (rainMapped.size() != n || snowMapped.size() != n)
             {

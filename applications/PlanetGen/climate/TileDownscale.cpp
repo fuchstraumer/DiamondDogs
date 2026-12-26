@@ -21,7 +21,7 @@ namespace
 {
     constexpr int32_t k_SeasonCount = 4;
     constexpr int32_t k_FloatLanes = 8;
-    constexpr double k_MinWindMS = 1.0;
+    constexpr double k_GustWindReactionMS = 2.5;
     constexpr double k_GeoDsBeta = 16.0;
     constexpr double k_GeoDsMaxSearchKm = 60.0;
     constexpr int32_t k_GeoDsAzimuthCount = 16;
@@ -995,7 +995,8 @@ namespace
         std::vector<float> betaVec(count, 0.0f);
 
         const math::FloatVector8 zeroF = math::FloatVector8::Zero();
-        const math::FloatVector8 minWindF = math::FloatVector8::Replicate(static_cast<float>(k_MinWindMS));
+        const float gustSq = static_cast<float>(k_GustWindReactionMS * k_GustWindReactionMS);
+        const math::FloatVector8 gustSqF = math::FloatVector8::Replicate(gustSq);
         const math::FloatVector8 splitF = math::FloatVector8::Replicate(cloudSplit);
         const math::FloatVector8 invLcF = math::FloatVector8::Replicate(invLc);
         const math::FloatVector8 invLfF = math::FloatVector8::Replicate(invLf);
@@ -1006,7 +1007,7 @@ namespace
         {
             const math::FloatVector8 ux = math::FloatVector8::Load(ux_ms.data() + i);
             const math::FloatVector8 uy = math::FloatVector8::Load(uy_ms.data() + i);
-            const math::FloatVector8 uEff = ux.MultiplyAdd(ux, uy * uy).Sqrt().Max(minWindF);
+            const math::FloatVector8 uEff = ux.MultiplyAdd(ux, uy.MultiplyAdd(uy, gustSqF)).Sqrt();
             const math::FloatVector8 flux = math::FloatVector8::Load(coarse_flux_m2s.data() + i).Max(zeroF);
             const math::FloatVector8 fc = flux * splitF;
             const math::FloatVector8 fv = flux - fc;
@@ -1022,7 +1023,7 @@ namespace
         {
             const float ux = ux_ms[i];
             const float uy = uy_ms[i];
-            const float uEff = std::max(std::hypot(ux, uy), static_cast<float>(k_MinWindMS));
+            const float uEff = std::sqrt((ux * ux) + (uy * uy) + gustSq);
             const float flux = std::max(0.0f, coarse_flux_m2s[i]);
             const float fc = flux * cloudSplit;
             wV[i] = (flux - fc) / uEff;
