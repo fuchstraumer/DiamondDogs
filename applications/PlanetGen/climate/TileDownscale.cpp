@@ -1,7 +1,7 @@
 #include "TileDownscale.hpp"
+#include "ClimateConstants.hpp"
 #include "ClimateMath.hpp"
 #include "PatchTransforms.hpp"
-#include "ClimateConstants.hpp"
 #include "geo/Healpix.hpp"
 #include "math/MathDouble.hpp"
 #include "math/MathWide.hpp"
@@ -21,14 +21,14 @@ namespace
 {
     constexpr int32_t k_SeasonCount = 4;
     constexpr int32_t k_FloatLanes = 8;
-    constexpr double k_GustWindReactionMS = 2.5;
+    constexpr int32_t k_DoubleLanes = 4;
     constexpr double k_GeoDsBeta = 16.0;
     constexpr double k_GeoDsMaxSearchKm = 60.0;
     constexpr int32_t k_GeoDsAzimuthCount = 16;
-    constexpr double k_RatioMin = 0.1;
-    constexpr double k_RatioMax = 20.0;
+    constexpr float k_RatioMin = 0.1f;
+    constexpr float k_RatioMax = 20.0f;
     constexpr int32_t k_MaxLfpmSweeps = 128;
-    constexpr double k_LfpmRelTol = 1e-4;
+    constexpr float k_LfpmRelTol = 1e-4f;
     constexpr double k_DegToRad = std::numbers::pi / 180.0;
     constexpr double k_EarthRadiusM = 6371000.0;
 
@@ -40,6 +40,18 @@ namespace
         std::array<int32_t, 3>{ 8, 9, 10 },
     };
 
+    struct PadHealpixTaps
+    {
+        std::vector<int32_t> C0;
+        std::vector<int32_t> C1;
+        std::vector<int32_t> C2;
+        std::vector<int32_t> C3;
+        std::vector<float> W0;
+        std::vector<float> W1;
+        std::vector<float> W2;
+        std::vector<float> W3;
+    };
+
     struct TileTangentAxes
     {
         std::vector<float> TxX;
@@ -48,18 +60,6 @@ namespace
         std::vector<float> TyX;
         std::vector<float> TyY;
         std::vector<float> TyZ;
-    };
-
-    struct SeasonCoarseFields
-    {
-        std::vector<float> TSl;
-        std::vector<float> Precip;
-        std::vector<float> Flux;
-        std::vector<float> WindEast;
-        std::vector<float> WindNorth;
-        std::vector<float> Wind3x;
-        std::vector<float> Wind3y;
-        std::vector<float> Wind3z;
     };
 
     struct SeasonPadFields
@@ -74,7 +74,6 @@ namespace
         std::vector<float> PRaw;
         std::vector<float> GCoarse;
         std::vector<float> GFine;
-        std::vector<float> PAnnual;
         std::vector<float> BlurA;
         std::vector<float> BlurB;
     };
@@ -99,7 +98,7 @@ namespace
     {
         int32_t PadW;
         int32_t PadH;
-        double DxM;
+        float InvDxM;
         int32_t MaxSteps;
         std::span<const float> HighPassM;
         std::span<const float> DirX;
@@ -109,42 +108,41 @@ namespace
         std::span<const float> WindEast;
         std::span<const float> WindNorth;
         std::span<const float> CoarsePMYr;
+        std::array<float, k_GeoDsAzimuthCount> AzCos;
+        std::array<float, k_GeoDsAzimuthCount> AzSin;
     };
 
     double ElapsedMs(std::chrono::steady_clock::time_point start) noexcept;
+    int32_t ResolveHealpixCorner(uint32_t order,
+                                 uint32_t face,
+                                 int32_t nside,
+                                 int32_t ix,
+                                 int32_t iy) noexcept;
+    PadHealpixTaps BuildPadHealpixTaps(const TileGridInput& tile_input, uint32_t order);
     TileTangentAxes BuildTileTangentAxes(const TileGridInput& tile_input, int32_t pad_w, int32_t pad_h);
-    double SampleHealpixCorner(std::span<const float> field,
-                               uint32_t order,
-                               uint32_t face,
-                               int32_t nside,
-                               int32_t ix,
-                               int32_t iy) noexcept;
-    double SampleHealpixBilinear(std::span<const float> field,
-                                 uint32_t order,
-                                 double dx,
-                                 double dy,
-                                 double dz) noexcept;
-    void ComputeDifference(std::span<const float> a, std::span<const float> b, std::span<float> out) noexcept;
-    void SampleInteriorTemperature(const SphereMeshFV& coarse_mesh,
-                                   const ClimateStateM3& coarse_state,
-                                   const TileGridInput& tile_input,
-                                   double lapse_rate_k_per_km,
-                                   TileClimateOutput& io_out) noexcept;
-    void AccumulateSeasonCoarse(const SphereMeshFV& coarse_mesh,
-                                const ClimateStateM3& coarse_state,
-                                const std::array<int32_t, 3>& months,
-                                SeasonCoarseFields& out_coarse) noexcept;
-    void ProjectPadWinds(const TileTangentAxes& axes,
-                         std::span<const float> u3x,
-                         std::span<const float> u3y,
-                         std::span<const float> u3z,
-                         std::span<float> out_ux,
-                         std::span<float> out_uy) noexcept;
+    void GatherBilinear(const PadHealpixTaps& taps,
+                        std::span<const float> field,
+                        std::span<float> out) noexcept;
+    void GatherSeasonBilinear(const PadHealpixTaps& taps,
+                              std::span<const float> monthly_field,
+                              size_t coarse_n,
+                              const std::array<int32_t, 3>& months,
+                              std::span<float> out) noexcept;
+    void GatherSeasonWindTangent(const SphereMeshFV& coarse_mesh,
+                                 const ClimateStateM3& coarse_state,
+                                 const PadHealpixTaps& taps,
+                                 const TileTangentAxes& axes,
+                                 const std::array<int32_t, 3>& months,
+                                 std::span<float> out_ux,
+                                 std::span<float> out_uy) noexcept;
     void SampleSeasonToPad(const SphereMeshFV& coarse_mesh,
+                           const ClimateStateM3& coarse_state,
                            const TileGridInput& tile_input,
+                           const PadHealpixTaps& taps,
                            const TileTangentAxes& axes,
-                           const SeasonCoarseFields& coarse,
-                           double lapse_rate_k_per_km,
+                           std::span<const float> t_offset_pad,
+                           const std::array<int32_t, 3>& months,
+                           float lapse_rate_k_per_km,
                            SeasonPadFields& io_pad) noexcept;
     void RescaleAndAccumulateSeason(const TileGridInput& tile_input,
                                     int32_t season_idx,
@@ -152,7 +150,7 @@ namespace
                                     std::span<float> io_annual_pad,
                                     TileClimateOutput& io_out) noexcept;
     void FinalizeTileSummary(const TileGridInput& tile_input,
-                             SeasonPadFields& io_pad,
+                             std::span<const float> g_fine_annual,
                              TileClimateOutput& io_out) noexcept;
     float UpdateLfpmCell(const LfpmGrid& grid, size_t idx) noexcept;
     float SweepLfpmDirection(const LfpmGrid& grid,
@@ -220,16 +218,43 @@ ClimateResult<TileGridInput> BuildGnomonicTileGrid(double center_lat_deg,
     input.ElevM.assign(padCount, 0.0f);
 
     const double halfPad = 0.5 * static_cast<double>(padW - 1);
+    const math::DoubleVector laneOffsets{ 0.0, 1.0, 2.0, 3.0 };
+    const math::DoubleVector halfPadV = math::DoubleVector::Replicate(halfPad);
+    const math::DoubleVector tanStepV = math::DoubleVector::Replicate(tanStep);
+    const math::DoubleVector eastXV = math::DoubleVector::Replicate(east.x);
+    const math::DoubleVector eastYV = math::DoubleVector::Replicate(east.y);
+    const math::DoubleVector eastZV = math::DoubleVector::Replicate(east.z);
+    const math::DoubleVector oneV = math::DoubleVector::Replicate(1.0);
 
     for (int32_t iy = 0; iy < padH; ++iy)
     {
         const double ty = (static_cast<double>(iy) - halfPad) * tanStep;
+        const math::Double3 rowOrigin = center + (north * ty);
+        const math::DoubleVector baseXV = math::DoubleVector::Replicate(rowOrigin.x);
+        const math::DoubleVector baseYV = math::DoubleVector::Replicate(rowOrigin.y);
+        const math::DoubleVector baseZV = math::DoubleVector::Replicate(rowOrigin.z);
         const size_t rowBase = static_cast<size_t>(iy) * static_cast<size_t>(padW);
+        int32_t ix = 0;
 
-        for (int32_t ix = 0; ix < padW; ++ix)
+        for (; ix + k_DoubleLanes <= padW; ix += k_DoubleLanes)
+        {
+            const math::DoubleVector tx = (math::DoubleVector::Replicate(static_cast<double>(ix))
+                                           + laneOffsets - halfPadV)
+                * tanStepV;
+            const math::DoubleVector vx = eastXV.MultiplyAdd(tx, baseXV);
+            const math::DoubleVector vy = eastYV.MultiplyAdd(tx, baseYV);
+            const math::DoubleVector vz = eastZV.MultiplyAdd(tx, baseZV);
+            const math::DoubleVector invLen = oneV / vx.MultiplyAdd(vx, vy.MultiplyAdd(vy, vz * vz)).Sqrt();
+
+            (vx * invLen).StoreFloat(input.DirX.data() + rowBase + static_cast<size_t>(ix));
+            (vy * invLen).StoreFloat(input.DirY.data() + rowBase + static_cast<size_t>(ix));
+            (vz * invLen).StoreFloat(input.DirZ.data() + rowBase + static_cast<size_t>(ix));
+        }
+
+        for (; ix < padW; ++ix)
         {
             const double tx = (static_cast<double>(ix) - halfPad) * tanStep;
-            const math::Double3 dir = (center + east * tx + north * ty).Normalized();
+            const math::Double3 dir = (rowOrigin + (east * tx)).Normalized();
             const size_t idx = rowBase + static_cast<size_t>(ix);
             input.DirX[idx] = static_cast<float>(dir.x);
             input.DirY[idx] = static_cast<float>(dir.y);
@@ -262,16 +287,21 @@ ClimateError SampleElevFromContinuumFrame(const std::filesystem::path& run_dir,
         return ClimateError::InvalidDimensions;
     }
 
+    const PadHealpixTaps taps = BuildPadHealpixTaps(io_input, frame.Order);
     io_input.ElevM.resize(padCount);
+    GatherBilinear(taps, frame.ElevationAboveSeaKm, io_input.ElevM);
 
-    for (size_t i = 0; i < padCount; ++i)
+    const math::FloatVector8 kmToM = math::FloatVector8::Replicate(1000.0f);
+    size_t i = 0u;
+
+    for (; i + k_FloatLanes <= padCount; i += k_FloatLanes)
     {
-        const double elevKm = SampleHealpixBilinear(frame.ElevationAboveSeaKm,
-                                                    frame.Order,
-                                                    static_cast<double>(io_input.DirX[i]),
-                                                    static_cast<double>(io_input.DirY[i]),
-                                                    static_cast<double>(io_input.DirZ[i]));
-        io_input.ElevM[i] = static_cast<float>(elevKm * 1000.0);
+        (math::FloatVector8::Load(io_input.ElevM.data() + i) * kmToM).Store(io_input.ElevM.data() + i);
+    }
+
+    for (; i < padCount; ++i)
+    {
+        io_input.ElevM[i] *= 1000.0f;
     }
 
     return ClimateError::Success;
@@ -290,10 +320,9 @@ ClimateResult<TileClimateOutput> DownscaleTileClimate(const SphereMeshFV& coarse
     const int32_t padH = h + 2 * halo;
     const size_t padCount = static_cast<size_t>(padW) * static_cast<size_t>(padH);
     const size_t innerCount = static_cast<size_t>(w) * static_cast<size_t>(h);
-    const size_t coarseN = static_cast<size_t>(coarse_mesh.CellCount);
 
     const bool invalidSizes = w <= 0 || h <= 0 || halo < 0 || tile_input.DxM <= 0.0
-        || tile_input.Mode == DownscaleMode::Invalid || coarseN == 0u;
+        || tile_input.Mode == DownscaleMode::Invalid || coarse_mesh.CellCount <= 0;
     const bool badBuffers = tile_input.DirX.size() != padCount || tile_input.DirY.size() != padCount
         || tile_input.DirZ.size() != padCount || tile_input.ElevM.size() != padCount;
 
@@ -309,9 +338,11 @@ ClimateResult<TileClimateOutput> DownscaleTileClimate(const SphereMeshFV& coarse
     const double reachKm = params.ContinentalityLengthKm * std::max(params.RainReachScale, 0.01);
     const double lLM = std::max(reachKm, tile_input.CondensationLengthKm + 1.0) * 1000.0;
     const double lDM = std::max(tile_input.DispersionLengthKm, 0.0) * 1000.0;
-    const double beta0 = (1.0 - lCM / lLM) * (lLM / lFM - 1.0);
-
+    const double beta0 = ComputeLfpmBeta0(lCM, lFM, lLM);
     const ClimateConstants pc = MakeClimateConstants(params);
+    const float lapseRateF = static_cast<float>(pc.LapseRateKPerKm);
+
+    const PadHealpixTaps taps = BuildPadHealpixTaps(tile_input, coarse_mesh.Order);
     const TileTangentAxes axes = BuildTileTangentAxes(tile_input, padW, padH);
 
     TileClimateOutput out{};
@@ -325,21 +356,87 @@ ClimateResult<TileClimateOutput> DownscaleTileClimate(const SphereMeshFV& coarse
     out.RainAnomalyLog.assign(innerCount, 0.0f);
     out.SeasonalPrecipMYr.assign(innerCount * static_cast<size_t>(k_SeasonCount), 0.0f);
 
-    SampleInteriorTemperature(coarse_mesh, coarse_state, tile_input, pc.LapseRateKPerKm, out);
+    // Pre-sample sea-level and mean temperatures onto the pad once (F19 single lapse application).
+    std::vector<float> tSlPad(padCount, 0.0f);
+    std::vector<float> tMeanPad(padCount, 0.0f);
+    std::vector<float> tOffsetPad(padCount, 0.0f);
+    GatherBilinear(taps, coarse_state.Base.TempSeaLevelC, tSlPad);
+    GatherBilinear(taps, coarse_state.Base.TempMeanC, tMeanPad);
 
-    SeasonPadFields pad{};
-    pad.PAnnual.assign(padCount, 0.0f);
-    pad.GFine.assign(padCount, 0.0f);
-    pad.BlurA.assign(padCount, 0.0f);
-    pad.BlurB.assign(padCount, 0.0f);
+    size_t pIdx = 0u;
 
-    // High-pass elevation for GeoDS mode (F17: zero coarse double-count).
+    for (; pIdx + k_FloatLanes <= padCount; pIdx += k_FloatLanes)
+    {
+        (math::FloatVector8::Load(tSlPad.data() + pIdx)
+         - math::FloatVector8::Load(tMeanPad.data() + pIdx))
+            .Store(tOffsetPad.data() + pIdx);
+    }
+
+    for (; pIdx < padCount; ++pIdx)
+    {
+        tOffsetPad[pIdx] = tSlPad[pIdx] - tMeanPad[pIdx];
+    }
+
+    const math::FloatVector8 zeroF = math::FloatVector8::Zero();
+    const math::FloatVector8 lapsePerMF = math::FloatVector8::Replicate(lapseRateF * 0.001f);
+
+    for (int32_t iy = 0; iy < h; ++iy)
+    {
+        const size_t padRow = (static_cast<size_t>(iy + halo) * static_cast<size_t>(padW))
+            + static_cast<size_t>(halo);
+        const size_t outRow = static_cast<size_t>(iy) * static_cast<size_t>(w);
+        int32_t ix = 0;
+
+        for (; ix + k_FloatLanes <= w; ix += k_FloatLanes)
+        {
+            const math::FloatVector8 tSl = math::FloatVector8::Load(tSlPad.data() + padRow + ix);
+            const math::FloatVector8 elevPos =
+                math::FloatVector8::Load(tile_input.ElevM.data() + padRow + ix).Max(zeroF);
+
+            tSl.Store(out.TempSeaLevelC.data() + outRow + ix);
+            (tSl - (elevPos * lapsePerMF)).Store(out.TempMeanC.data() + outRow + ix);
+        }
+
+        for (; ix < w; ++ix)
+        {
+            const float tSl = tSlPad[padRow + static_cast<size_t>(ix)];
+            const float elevPosM = std::max(0.0f, tile_input.ElevM[padRow + static_cast<size_t>(ix)]);
+            out.TempSeaLevelC[outRow + static_cast<size_t>(ix)] = tSl;
+            out.TempMeanC[outRow + static_cast<size_t>(ix)] = tSl - (lapseRateF * 0.001f * elevPosM);
+        }
+    }
+
+    std::vector<float> annualPad(padCount, 0.0f);
+    std::vector<float> gFineAnnual(padCount, 0.0f);
+    std::vector<float> blurScratch(padCount, 0.0f);
     std::vector<float> highPassElevM(padCount, 0.0f);
+    std::array<float, k_GeoDsAzimuthCount> azCos{};
+    std::array<float, k_GeoDsAzimuthCount> azSin{};
 
     if (tile_input.Mode == DownscaleMode::GeoDsHighPass)
     {
-        GaussianBlur2D(padW, padH, sigmaPx, tile_input.ElevM, pad.BlurA, pad.BlurB);
-        ComputeDifference(tile_input.ElevM, pad.BlurA, highPassElevM);
+        GaussianBlur2D(padW, padH, sigmaPx, tile_input.ElevM, gFineAnnual, blurScratch);
+        size_t i = 0u;
+
+        for (; i + k_FloatLanes <= padCount; i += k_FloatLanes)
+        {
+            (math::FloatVector8::Load(tile_input.ElevM.data() + i)
+             - math::FloatVector8::Load(gFineAnnual.data() + i))
+                .Store(highPassElevM.data() + i);
+        }
+
+        for (; i < padCount; ++i)
+        {
+            highPassElevM[i] = tile_input.ElevM[i] - gFineAnnual[i];
+        }
+
+        for (int32_t a = 0; a < k_GeoDsAzimuthCount; ++a)
+        {
+            const double ang = (2.0 * std::numbers::pi * static_cast<double>(a))
+                / static_cast<double>(k_GeoDsAzimuthCount);
+            azCos[static_cast<size_t>(a)] = static_cast<float>(std::cos(ang));
+            azSin[static_cast<size_t>(a)] = static_cast<float>(std::sin(ang));
+        }
     }
 
     const double maxSearchM = std::min(k_GeoDsMaxSearchKm * 1000.0,
@@ -352,16 +449,6 @@ ClimateResult<TileClimateOutput> DownscaleTileClimate(const SphereMeshFV& coarse
     const auto solveSeason = [&](int32_t /*worker_idx*/, int32_t season_idx)
     {
         const size_t sIdx = static_cast<size_t>(season_idx);
-        SeasonCoarseFields localCoarse{};
-        localCoarse.TSl.assign(coarseN, 0.0f);
-        localCoarse.Precip.assign(coarseN, 0.0f);
-        localCoarse.Flux.assign(coarseN, 0.0f);
-        localCoarse.WindEast.assign(coarseN, 0.0f);
-        localCoarse.WindNorth.assign(coarseN, 0.0f);
-        localCoarse.Wind3x.assign(coarseN, 0.0f);
-        localCoarse.Wind3y.assign(coarseN, 0.0f);
-        localCoarse.Wind3z.assign(coarseN, 0.0f);
-
         SeasonPadFields& localPad = seasonPads[sIdx];
         localPad.TFine.assign(padCount, 0.0f);
         localPad.PCoarse.assign(padCount, 0.0f);
@@ -376,10 +463,16 @@ ClimateResult<TileClimateOutput> DownscaleTileClimate(const SphereMeshFV& coarse
         localPad.BlurA.assign(padCount, 0.0f);
         localPad.BlurB.assign(padCount, 0.0f);
 
-        AccumulateSeasonCoarse(coarse_mesh, coarse_state, k_SeasonMonths[sIdx], localCoarse);
-        SampleSeasonToPad(coarse_mesh, tile_input, axes, localCoarse, pc.LapseRateKPerKm, localPad);
+        SampleSeasonToPad(coarse_mesh,
+                          coarse_state,
+                          tile_input,
+                          taps,
+                          axes,
+                          tOffsetPad,
+                          k_SeasonMonths[sIdx],
+                          lapseRateF,
+                          localPad);
 
-        // Lightly smooth coarse-derived fields across half a coarse cell to eliminate HEALPix diamond facets.
         if (smoothCoarsePx >= 1.0)
         {
             GaussianBlur2D(padW, padH, smoothCoarsePx, localPad.PCoarse, localPad.BlurA, localPad.BlurB);
@@ -412,7 +505,7 @@ ClimateResult<TileClimateOutput> DownscaleTileClimate(const SphereMeshFV& coarse
             {
                 padW,
                 padH,
-                tile_input.DxM,
+                static_cast<float>(1.0 / tile_input.DxM),
                 maxGeoSteps,
                 highPassElevM,
                 tile_input.DirX,
@@ -422,11 +515,12 @@ ClimateResult<TileClimateOutput> DownscaleTileClimate(const SphereMeshFV& coarse
                 localPad.Ue,
                 localPad.Un,
                 localPad.PCoarse,
+                azCos,
+                azSin,
             };
             SolveSeasonGeoDsHighPass(geoCtx, localPad.PRaw);
         }
 
-        // B3: smooth scale-separated Gaussian rescale (Eq. 6.1, no per-tile scalar seams).
         GaussianBlur2D(padW, padH, sigmaPx, localPad.PCoarse, localPad.GCoarse, localPad.BlurB);
         GaussianBlur2D(padW, padH, sigmaPx, localPad.PRaw, localPad.GFine, localPad.BlurB);
     };
@@ -435,11 +529,11 @@ ClimateResult<TileClimateOutput> DownscaleTileClimate(const SphereMeshFV& coarse
 
     for (int32_t s = 0; s < k_SeasonCount; ++s)
     {
-        RescaleAndAccumulateSeason(tile_input, s, seasonPads[static_cast<size_t>(s)], pad.PAnnual, out);
+        RescaleAndAccumulateSeason(tile_input, s, seasonPads[static_cast<size_t>(s)], annualPad, out);
     }
 
-    GaussianBlur2D(padW, padH, sigmaPx, pad.PAnnual, pad.GFine, pad.BlurB);
-    FinalizeTileSummary(tile_input, pad, out);
+    GaussianBlur2D(padW, padH, sigmaPx, annualPad, gFineAnnual, blurScratch);
+    FinalizeTileSummary(tile_input, gFineAnnual, out);
     out.SolveTimeMs = ElapsedMs(tStart);
 
     return out;
@@ -452,59 +546,11 @@ namespace
         return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
     }
 
-    TileTangentAxes BuildTileTangentAxes(const TileGridInput& tile_input, int32_t pad_w, int32_t pad_h)
-    {
-        const size_t padCount = static_cast<size_t>(pad_w) * static_cast<size_t>(pad_h);
-        TileTangentAxes axes{};
-        axes.TxX.assign(padCount, 0.0f);
-        axes.TxY.assign(padCount, 0.0f);
-        axes.TxZ.assign(padCount, 0.0f);
-        axes.TyX.assign(padCount, 0.0f);
-        axes.TyY.assign(padCount, 0.0f);
-        axes.TyZ.assign(padCount, 0.0f);
-
-        for (int32_t iy = 0; iy < pad_h; ++iy)
-        {
-            const size_t rowBase = static_cast<size_t>(iy) * static_cast<size_t>(pad_w);
-            const size_t ymBase = static_cast<size_t>(std::max(0, iy - 1)) * static_cast<size_t>(pad_w);
-            const size_t ypBase = static_cast<size_t>(std::min(pad_h - 1, iy + 1))
-                * static_cast<size_t>(pad_w);
-
-            for (int32_t ix = 0; ix < pad_w; ++ix)
-            {
-                const size_t idx = rowBase + static_cast<size_t>(ix);
-                const size_t iXm = rowBase + static_cast<size_t>(std::max(0, ix - 1));
-                const size_t iXp = rowBase + static_cast<size_t>(std::min(pad_w - 1, ix + 1));
-                const size_t iYm = ymBase + static_cast<size_t>(ix);
-                const size_t iYp = ypBase + static_cast<size_t>(ix);
-
-                const math::Double3 dx{ static_cast<double>(tile_input.DirX[iXp] - tile_input.DirX[iXm]),
-                                        static_cast<double>(tile_input.DirY[iXp] - tile_input.DirY[iXm]),
-                                        static_cast<double>(tile_input.DirZ[iXp] - tile_input.DirZ[iXm]) };
-                const math::Double3 tx = dx * (1.0 / std::max(dx.Length(), 1e-12));
-                axes.TxX[idx] = static_cast<float>(tx.x);
-                axes.TxY[idx] = static_cast<float>(tx.y);
-                axes.TxZ[idx] = static_cast<float>(tx.z);
-
-                const math::Double3 dy{ static_cast<double>(tile_input.DirX[iYp] - tile_input.DirX[iYm]),
-                                        static_cast<double>(tile_input.DirY[iYp] - tile_input.DirY[iYm]),
-                                        static_cast<double>(tile_input.DirZ[iYp] - tile_input.DirZ[iYm]) };
-                const math::Double3 ty = dy * (1.0 / std::max(dy.Length(), 1e-12));
-                axes.TyX[idx] = static_cast<float>(ty.x);
-                axes.TyY[idx] = static_cast<float>(ty.y);
-                axes.TyZ[idx] = static_cast<float>(ty.z);
-            }
-        }
-
-        return axes;
-    }
-
-    double SampleHealpixCorner(std::span<const float> field,
-                               uint32_t order,
-                               uint32_t face,
-                               int32_t nside,
-                               int32_t ix,
-                               int32_t iy) noexcept
+    int32_t ResolveHealpixCorner(uint32_t order,
+                                 uint32_t face,
+                                 int32_t nside,
+                                 int32_t ix,
+                                 int32_t iy) noexcept
     {
         if (ix >= 0 && ix < nside && iy >= 0 && iy < nside)
         {
@@ -514,8 +560,7 @@ namespace
                 .X = static_cast<uint32_t>(ix),
                 .Y = static_cast<uint32_t>(iy),
             };
-
-            return static_cast<double>(field[geo::HealpixFromFacePixel(px, order)]);
+            return static_cast<int32_t>(geo::HealpixFromFacePixel(px, order));
         }
 
         // Seam-free fallback across face boundaries using exact spherical direction.
@@ -531,239 +576,362 @@ namespace
             geo::HealpixFacePoint{ face, cx, std::clamp(cy + invNside, 0.0, 1.0) });
         const double stepScale = static_cast<double>(nside);
         const math::Double3 approxDir = baseDir
-            + (dX - baseDir) * ((rawX - cx) * stepScale)
-            + (dY - baseDir) * ((rawY - cy) * stepScale);
+            + ((dX - baseDir) * ((rawX - cx) * stepScale))
+            + ((dY - baseDir) * ((rawY - cy) * stepScale));
 
-        return static_cast<double>(field[geo::HealpixNestedIndex(approxDir, order)]);
+        return static_cast<int32_t>(geo::HealpixNestedIndex(approxDir, order));
     }
 
-    double SampleHealpixBilinear(std::span<const float> field,
-                                 uint32_t order,
-                                 double dx,
-                                 double dy,
-                                 double dz) noexcept
+    PadHealpixTaps BuildPadHealpixTaps(const TileGridInput& tile_input, uint32_t order)
     {
-        const geo::HealpixFacePoint fp = geo::HealpixDirectionToFace(math::Double3{ dx, dy, dz });
+        const size_t padCount = tile_input.DirX.size();
         const int32_t nside = static_cast<int32_t>(1u << order);
-        const double gx = fp.X * static_cast<double>(nside) - 0.5;
-        const double gy = fp.Y * static_cast<double>(nside) - 0.5;
-        const int32_t x0 = static_cast<int32_t>(std::floor(gx));
-        const int32_t y0 = static_cast<int32_t>(std::floor(gy));
-        const double tx = gx - static_cast<double>(x0);
-        const double ty = gy - static_cast<double>(y0);
+        const double nsideD = static_cast<double>(nside);
 
-        const double v00 = SampleHealpixCorner(field, order, fp.Face, nside, x0, y0);
-        const double v10 = SampleHealpixCorner(field, order, fp.Face, nside, x0 + 1, y0);
-        const double v01 = SampleHealpixCorner(field, order, fp.Face, nside, x0, y0 + 1);
-        const double v11 = SampleHealpixCorner(field, order, fp.Face, nside, x0 + 1, y0 + 1);
-        const double v0 = v00 + tx * (v10 - v00);
-        const double v1 = v01 + tx * (v11 - v01);
+        PadHealpixTaps taps{};
+        taps.C0.resize(padCount);
+        taps.C1.resize(padCount);
+        taps.C2.resize(padCount);
+        taps.C3.resize(padCount);
+        taps.W0.resize(padCount);
+        taps.W1.resize(padCount);
+        taps.W2.resize(padCount);
+        taps.W3.resize(padCount);
 
-        return v0 + ty * (v1 - v0);
-    }
-
-    void ComputeDifference(std::span<const float> a, std::span<const float> b, std::span<float> out) noexcept
-    {
-        const size_t n = a.size();
-        size_t i = 0;
-
-        for (; i + k_FloatLanes <= n; i += k_FloatLanes)
+        for (size_t i = 0u; i < padCount; ++i)
         {
-            (math::FloatVector8::Load(a.data() + i) - math::FloatVector8::Load(b.data() + i))
-                .Store(out.data() + i);
+            const math::Double3 dir{ tile_input.DirX[i], tile_input.DirY[i], tile_input.DirZ[i] };
+            const geo::HealpixFacePoint fp = geo::HealpixDirectionToFace(dir);
+            const double gx = (fp.X * nsideD) - 0.5;
+            const double gy = (fp.Y * nsideD) - 0.5;
+            const int32_t x0 = static_cast<int32_t>(std::floor(gx));
+            const int32_t y0 = static_cast<int32_t>(std::floor(gy));
+            const float tx = static_cast<float>(gx - static_cast<double>(x0));
+            const float ty = static_cast<float>(gy - static_cast<double>(y0));
+            const float omx = 1.0f - tx;
+            const float omy = 1.0f - ty;
+
+            taps.C0[i] = ResolveHealpixCorner(order, fp.Face, nside, x0, y0);
+            taps.C1[i] = ResolveHealpixCorner(order, fp.Face, nside, x0 + 1, y0);
+            taps.C2[i] = ResolveHealpixCorner(order, fp.Face, nside, x0, y0 + 1);
+            taps.C3[i] = ResolveHealpixCorner(order, fp.Face, nside, x0 + 1, y0 + 1);
+            taps.W0[i] = omx * omy;
+            taps.W1[i] = tx * omy;
+            taps.W2[i] = omx * ty;
+            taps.W3[i] = tx * ty;
         }
 
-        for (; i < n; ++i)
-        {
-            out[i] = a[i] - b[i];
-        }
+        return taps;
     }
 
-    void SampleInteriorTemperature(const SphereMeshFV& coarse_mesh,
-                                   const ClimateStateM3& coarse_state,
-                                   const TileGridInput& tile_input,
-                                   double lapse_rate_k_per_km,
-                                   TileClimateOutput& io_out) noexcept
+    TileTangentAxes BuildTileTangentAxes(const TileGridInput& tile_input, int32_t pad_w, int32_t pad_h)
     {
-        // B1: smoothly interpolate coarse sea-level temperature and apply lapse rate once (F19).
-        const int32_t w = tile_input.Width;
-        const int32_t h = tile_input.Height;
-        const int32_t halo = tile_input.HaloCells;
-        const int32_t padW = w + 2 * halo;
+        const size_t padCount = static_cast<size_t>(pad_w) * static_cast<size_t>(pad_h);
+        TileTangentAxes axes{};
+        axes.TxX.resize(padCount);
+        axes.TxY.resize(padCount);
+        axes.TxZ.resize(padCount);
+        axes.TyX.resize(padCount);
+        axes.TyY.resize(padCount);
+        axes.TyZ.resize(padCount);
 
-        for (int32_t iy = 0; iy < h; ++iy)
+        const math::FloatVector8 epsV = math::FloatVector8::Replicate(1e-12f);
+        const math::FloatVector8 oneV = math::FloatVector8::Replicate(1.0f);
+
+        for (int32_t iy = 0; iy < pad_h; ++iy)
         {
-            const size_t padRow = static_cast<size_t>(iy + halo) * static_cast<size_t>(padW);
-            const size_t outRow = static_cast<size_t>(iy) * static_cast<size_t>(w);
+            const size_t rowBase = static_cast<size_t>(iy) * static_cast<size_t>(pad_w);
+            const size_t ymBase = static_cast<size_t>(std::max(0, iy - 1)) * static_cast<size_t>(pad_w);
+            const size_t ypBase = static_cast<size_t>(std::min(pad_h - 1, iy + 1))
+                * static_cast<size_t>(pad_w);
 
-            for (int32_t ix = 0; ix < w; ++ix)
+            const auto storeScalar = [&](int32_t ix)
             {
-                const size_t pIdx = padRow + static_cast<size_t>(ix + halo);
-                const size_t iIdx = outRow + static_cast<size_t>(ix);
-                const double tSl = SampleHealpixBilinear(coarse_state.Base.TempSeaLevelC,
-                                                         coarse_mesh.Order,
-                                                         static_cast<double>(tile_input.DirX[pIdx]),
-                                                         static_cast<double>(tile_input.DirY[pIdx]),
-                                                         static_cast<double>(tile_input.DirZ[pIdx]));
-                const double elevPosKm = std::max(0.0, static_cast<double>(tile_input.ElevM[pIdx]) * 0.001);
-                io_out.TempSeaLevelC[iIdx] = static_cast<float>(tSl);
-                io_out.TempMeanC[iIdx] = static_cast<float>(tSl - lapse_rate_k_per_km * elevPosKm);
+                const size_t idx = rowBase + static_cast<size_t>(ix);
+                const size_t iXm = rowBase + static_cast<size_t>(std::max(0, ix - 1));
+                const size_t iXp = rowBase + static_cast<size_t>(std::min(pad_w - 1, ix + 1));
+                const size_t iYm = ymBase + static_cast<size_t>(ix);
+                const size_t iYp = ypBase + static_cast<size_t>(ix);
+
+                const float dxx = tile_input.DirX[iXp] - tile_input.DirX[iXm];
+                const float dxy = tile_input.DirY[iXp] - tile_input.DirY[iXm];
+                const float dxz = tile_input.DirZ[iXp] - tile_input.DirZ[iXm];
+                const float invX = 1.0f / std::max(std::sqrt((dxx * dxx) + (dxy * dxy) + (dxz * dxz)), 1e-12f);
+                axes.TxX[idx] = dxx * invX;
+                axes.TxY[idx] = dxy * invX;
+                axes.TxZ[idx] = dxz * invX;
+
+                const float dyx = tile_input.DirX[iYp] - tile_input.DirX[iYm];
+                const float dyy = tile_input.DirY[iYp] - tile_input.DirY[iYm];
+                const float dyz = tile_input.DirZ[iYp] - tile_input.DirZ[iYm];
+                const float invY = 1.0f / std::max(std::sqrt((dyx * dyx) + (dyy * dyy) + (dyz * dyz)), 1e-12f);
+                axes.TyX[idx] = dyx * invY;
+                axes.TyY[idx] = dyy * invY;
+                axes.TyZ[idx] = dyz * invY;
+            };
+
+            storeScalar(0);
+            int32_t ix = 1;
+
+            for (; ix + k_FloatLanes <= pad_w - 1; ix += k_FloatLanes)
+            {
+                const size_t base = rowBase + static_cast<size_t>(ix);
+                const math::FloatVector8 dxx = math::FloatVector8::Load(tile_input.DirX.data() + base + 1u)
+                    - math::FloatVector8::Load(tile_input.DirX.data() + base - 1u);
+                const math::FloatVector8 dxy = math::FloatVector8::Load(tile_input.DirY.data() + base + 1u)
+                    - math::FloatVector8::Load(tile_input.DirY.data() + base - 1u);
+                const math::FloatVector8 dxz = math::FloatVector8::Load(tile_input.DirZ.data() + base + 1u)
+                    - math::FloatVector8::Load(tile_input.DirZ.data() + base - 1u);
+                const math::FloatVector8 invX = oneV
+                    / dxx.MultiplyAdd(dxx, dxy.MultiplyAdd(dxy, dxz * dxz)).Sqrt().Max(epsV);
+
+                (dxx * invX).Store(axes.TxX.data() + base);
+                (dxy * invX).Store(axes.TxY.data() + base);
+                (dxz * invX).Store(axes.TxZ.data() + base);
+
+                const math::FloatVector8 dyx = math::FloatVector8::Load(tile_input.DirX.data() + ypBase + ix)
+                    - math::FloatVector8::Load(tile_input.DirX.data() + ymBase + ix);
+                const math::FloatVector8 dyy = math::FloatVector8::Load(tile_input.DirY.data() + ypBase + ix)
+                    - math::FloatVector8::Load(tile_input.DirY.data() + ymBase + ix);
+                const math::FloatVector8 dyz = math::FloatVector8::Load(tile_input.DirZ.data() + ypBase + ix)
+                    - math::FloatVector8::Load(tile_input.DirZ.data() + ymBase + ix);
+                const math::FloatVector8 invY = oneV
+                    / dyx.MultiplyAdd(dyx, dyy.MultiplyAdd(dyy, dyz * dyz)).Sqrt().Max(epsV);
+
+                (dyx * invY).Store(axes.TyX.data() + base);
+                (dyy * invY).Store(axes.TyY.data() + base);
+                (dyz * invY).Store(axes.TyZ.data() + base);
+            }
+
+            for (; ix < pad_w; ++ix)
+            {
+                storeScalar(ix);
             }
         }
+
+        return axes;
     }
 
-    void AccumulateSeasonCoarse(const SphereMeshFV& coarse_mesh,
-                                const ClimateStateM3& coarse_state,
-                                const std::array<int32_t, 3>& months,
-                                SeasonCoarseFields& out_coarse) noexcept
+    void GatherBilinear(const PadHealpixTaps& taps,
+                        std::span<const float> field,
+                        std::span<float> out) noexcept
     {
-        const size_t n = static_cast<size_t>(coarse_mesh.CellCount);
+        const size_t n = out.size();
+        const float* src = field.data();
+        size_t i = 0u;
+
+        for (; i + k_FloatLanes <= n; i += k_FloatLanes)
+        {
+            const math::FloatVector8 v0 = math::FloatVector8::Gather(src, math::IntVector8::Load(taps.C0.data() + i));
+            const math::FloatVector8 v1 = math::FloatVector8::Gather(src, math::IntVector8::Load(taps.C1.data() + i));
+            const math::FloatVector8 v2 = math::FloatVector8::Gather(src, math::IntVector8::Load(taps.C2.data() + i));
+            const math::FloatVector8 v3 = math::FloatVector8::Gather(src, math::IntVector8::Load(taps.C3.data() + i));
+
+            const math::FloatVector8 sum = v0.MultiplyAdd(
+                math::FloatVector8::Load(taps.W0.data() + i),
+                v1.MultiplyAdd(math::FloatVector8::Load(taps.W1.data() + i),
+                               v2.MultiplyAdd(math::FloatVector8::Load(taps.W2.data() + i),
+                                              v3 * math::FloatVector8::Load(taps.W3.data() + i))));
+            sum.Store(out.data() + i);
+        }
+
+        for (; i < n; ++i)
+        {
+            out[i] = (src[taps.C0[i]] * taps.W0[i]) + (src[taps.C1[i]] * taps.W1[i])
+                + (src[taps.C2[i]] * taps.W2[i]) + (src[taps.C3[i]] * taps.W3[i]);
+        }
+    }
+
+    void GatherSeasonBilinear(const PadHealpixTaps& taps,
+                              std::span<const float> monthly_field,
+                              size_t coarse_n,
+                              const std::array<int32_t, 3>& months,
+                              std::span<float> out) noexcept
+    {
+        const size_t n = out.size();
+        const float* s0 = monthly_field.data() + (static_cast<size_t>(months[0]) * coarse_n);
+        const float* s1 = monthly_field.data() + (static_cast<size_t>(months[1]) * coarse_n);
+        const float* s2 = monthly_field.data() + (static_cast<size_t>(months[2]) * coarse_n);
         const math::FloatVector8 inv3 = math::FloatVector8::Replicate(1.0f / 3.0f);
-        const size_t m0 = static_cast<size_t>(months[0]) * n;
-        const size_t m1 = static_cast<size_t>(months[1]) * n;
-        const size_t m2 = static_cast<size_t>(months[2]) * n;
-        const float* tSlBase = coarse_state.Base.TempSeaLevelC.data();
-        const float* tMeanBase = coarse_state.Base.TempMeanC.data();
-        const float* tMon = coarse_state.Base.TempMonthlyC.data();
-        const float* pMon = coarse_state.Moisture.PrecipMonthlyMYr.data();
-        const float* vFlux = coarse_state.Moisture.VapourFluxMonthlyM2S.data();
-        const float* cFlux = coarse_state.Moisture.CloudFluxMonthlyM2S.data();
-        const float* wEast = coarse_state.Base.Winds.WindEast.data();
-        const float* wNorth = coarse_state.Base.Winds.WindNorth.data();
-        size_t i = 0;
+        size_t i = 0u;
 
         for (; i + k_FloatLanes <= n; i += k_FloatLanes)
         {
-            const math::FloatVector8 tOffset = math::FloatVector8::Load(tSlBase + i)
-                - math::FloatVector8::Load(tMeanBase + i);
-            const math::FloatVector8 tSum = math::FloatVector8::Load(tMon + m0 + i)
-                + math::FloatVector8::Load(tMon + m1 + i)
-                + math::FloatVector8::Load(tMon + m2 + i);
-            (tOffset + tSum * inv3).Store(out_coarse.TSl.data() + i);
+            const math::IntVector8 c0 = math::IntVector8::Load(taps.C0.data() + i);
+            const math::IntVector8 c1 = math::IntVector8::Load(taps.C1.data() + i);
+            const math::IntVector8 c2 = math::IntVector8::Load(taps.C2.data() + i);
+            const math::IntVector8 c3 = math::IntVector8::Load(taps.C3.data() + i);
 
-            const math::FloatVector8 pSum = math::FloatVector8::Load(pMon + m0 + i)
-                + math::FloatVector8::Load(pMon + m1 + i)
-                + math::FloatVector8::Load(pMon + m2 + i);
-            (pSum * inv3).Store(out_coarse.Precip.data() + i);
+            const math::FloatVector8 v0 = (math::FloatVector8::Gather(s0, c0)
+                                           + math::FloatVector8::Gather(s1, c0))
+                + math::FloatVector8::Gather(s2, c0);
+            const math::FloatVector8 v1 = (math::FloatVector8::Gather(s0, c1)
+                                           + math::FloatVector8::Gather(s1, c1))
+                + math::FloatVector8::Gather(s2, c1);
+            const math::FloatVector8 v2 = (math::FloatVector8::Gather(s0, c2)
+                                           + math::FloatVector8::Gather(s1, c2))
+                + math::FloatVector8::Gather(s2, c2);
+            const math::FloatVector8 v3 = (math::FloatVector8::Gather(s0, c3)
+                                           + math::FloatVector8::Gather(s1, c3))
+                + math::FloatVector8::Gather(s2, c3);
 
-            const math::FloatVector8 fSum = (math::FloatVector8::Load(vFlux + m0 + i)
-                                             + math::FloatVector8::Load(cFlux + m0 + i))
-                + (math::FloatVector8::Load(vFlux + m1 + i) + math::FloatVector8::Load(cFlux + m1 + i))
-                + (math::FloatVector8::Load(vFlux + m2 + i) + math::FloatVector8::Load(cFlux + m2 + i));
-            (fSum * inv3).Store(out_coarse.Flux.data() + i);
-
-            const math::FloatVector8 ueSum = math::FloatVector8::Load(wEast + m0 + i)
-                + math::FloatVector8::Load(wEast + m1 + i)
-                + math::FloatVector8::Load(wEast + m2 + i);
-            (ueSum * inv3).Store(out_coarse.WindEast.data() + i);
-
-            const math::FloatVector8 unSum = math::FloatVector8::Load(wNorth + m0 + i)
-                + math::FloatVector8::Load(wNorth + m1 + i)
-                + math::FloatVector8::Load(wNorth + m2 + i);
-            (unSum * inv3).Store(out_coarse.WindNorth.data() + i);
+            const math::FloatVector8 sum = v0.MultiplyAdd(
+                math::FloatVector8::Load(taps.W0.data() + i),
+                v1.MultiplyAdd(math::FloatVector8::Load(taps.W1.data() + i),
+                               v2.MultiplyAdd(math::FloatVector8::Load(taps.W2.data() + i),
+                                              v3 * math::FloatVector8::Load(taps.W3.data() + i))));
+            (sum * inv3).Store(out.data() + i);
         }
 
         for (; i < n; ++i)
         {
-            const double tOffset = static_cast<double>(tSlBase[i]) - static_cast<double>(tMeanBase[i]);
-            const double inv3D = 1.0 / 3.0;
-            const double tSum = static_cast<double>(tMon[m0 + i]) + static_cast<double>(tMon[m1 + i])
-                + static_cast<double>(tMon[m2 + i]);
-            const double pSum = static_cast<double>(pMon[m0 + i]) + static_cast<double>(pMon[m1 + i])
-                + static_cast<double>(pMon[m2 + i]);
-            const double fSum = static_cast<double>(vFlux[m0 + i]) + static_cast<double>(cFlux[m0 + i])
-                + static_cast<double>(vFlux[m1 + i]) + static_cast<double>(cFlux[m1 + i])
-                + static_cast<double>(vFlux[m2 + i]) + static_cast<double>(cFlux[m2 + i]);
-            const double ueSum = static_cast<double>(wEast[m0 + i]) + static_cast<double>(wEast[m1 + i])
-                + static_cast<double>(wEast[m2 + i]);
-            const double unSum = static_cast<double>(wNorth[m0 + i]) + static_cast<double>(wNorth[m1 + i])
-                + static_cast<double>(wNorth[m2 + i]);
-
-            out_coarse.TSl[i] = static_cast<float>(tOffset + tSum * inv3D);
-            out_coarse.Precip[i] = static_cast<float>(pSum * inv3D);
-            out_coarse.Flux[i] = static_cast<float>(fSum * inv3D);
-            out_coarse.WindEast[i] = static_cast<float>(ueSum * inv3D);
-            out_coarse.WindNorth[i] = static_cast<float>(unSum * inv3D);
+            const int32_t c0 = taps.C0[i];
+            const int32_t c1 = taps.C1[i];
+            const int32_t c2 = taps.C2[i];
+            const int32_t c3 = taps.C3[i];
+            const float sum = ((s0[c0] + s1[c0] + s2[c0]) * taps.W0[i])
+                + ((s0[c1] + s1[c1] + s2[c1]) * taps.W1[i])
+                + ((s0[c2] + s1[c2] + s2[c2]) * taps.W2[i])
+                + ((s0[c3] + s1[c3] + s2[c3]) * taps.W3[i]);
+            out[i] = sum * (1.0f / 3.0f);
         }
-
-        ProjectTangentToCartesian(coarse_mesh,
-                                  out_coarse.WindEast,
-                                  out_coarse.WindNorth,
-                                  out_coarse.Wind3x,
-                                  out_coarse.Wind3y,
-                                  out_coarse.Wind3z);
     }
 
-    void ProjectPadWinds(const TileTangentAxes& axes,
-                         std::span<const float> u3x,
-                         std::span<const float> u3y,
-                         std::span<const float> u3z,
-                         std::span<float> out_ux,
-                         std::span<float> out_uy) noexcept
+    void GatherSeasonWindTangent(const SphereMeshFV& coarse_mesh,
+                                 const ClimateStateM3& coarse_state,
+                                 const PadHealpixTaps& taps,
+                                 const TileTangentAxes& axes,
+                                 const std::array<int32_t, 3>& months,
+                                 std::span<float> out_ux,
+                                 std::span<float> out_uy) noexcept
     {
-        const size_t n = u3x.size();
-        size_t i = 0;
+        const size_t n = out_ux.size();
+        const size_t coarseN = static_cast<size_t>(coarse_mesh.CellCount);
+        const float* ue0 = coarse_state.Base.Winds.WindEast.data() + (static_cast<size_t>(months[0]) * coarseN);
+        const float* ue1 = coarse_state.Base.Winds.WindEast.data() + (static_cast<size_t>(months[1]) * coarseN);
+        const float* ue2 = coarse_state.Base.Winds.WindEast.data() + (static_cast<size_t>(months[2]) * coarseN);
+        const float* un0 = coarse_state.Base.Winds.WindNorth.data() + (static_cast<size_t>(months[0]) * coarseN);
+        const float* un1 = coarse_state.Base.Winds.WindNorth.data() + (static_cast<size_t>(months[1]) * coarseN);
+        const float* un2 = coarse_state.Base.Winds.WindNorth.data() + (static_cast<size_t>(months[2]) * coarseN);
+        const float* ex = coarse_mesh.EastX.data();
+        const float* ey = coarse_mesh.EastY.data();
+        const float* ez = coarse_mesh.EastZ.data();
+        const float* nx = coarse_mesh.NorthX.data();
+        const float* ny = coarse_mesh.NorthY.data();
+        const float* nz = coarse_mesh.NorthZ.data();
+        const math::FloatVector8 inv3 = math::FloatVector8::Replicate(1.0f / 3.0f);
+        const std::array<const int32_t*, 4> cornerPtrs{ taps.C0.data(), taps.C1.data(), taps.C2.data(), taps.C3.data() };
+        const std::array<const float*, 4> weightPtrs{ taps.W0.data(), taps.W1.data(), taps.W2.data(), taps.W3.data() };
+        size_t i = 0u;
 
         for (; i + k_FloatLanes <= n; i += k_FloatLanes)
         {
-            const math::FloatVector8 vx = math::FloatVector8::Load(u3x.data() + i);
-            const math::FloatVector8 vy = math::FloatVector8::Load(u3y.data() + i);
-            const math::FloatVector8 vz = math::FloatVector8::Load(u3z.data() + i);
+            math::FloatVector8 wx = math::FloatVector8::Zero();
+            math::FloatVector8 wy = math::FloatVector8::Zero();
+            math::FloatVector8 wz = math::FloatVector8::Zero();
 
-            const math::FloatVector8 ux = vx.MultiplyAdd(
-                math::FloatVector8::Load(axes.TxX.data() + i),
-                vy.MultiplyAdd(math::FloatVector8::Load(axes.TxY.data() + i),
-                               vz * math::FloatVector8::Load(axes.TxZ.data() + i)));
-            const math::FloatVector8 uy = vx.MultiplyAdd(
-                math::FloatVector8::Load(axes.TyX.data() + i),
-                vy.MultiplyAdd(math::FloatVector8::Load(axes.TyY.data() + i),
-                               vz * math::FloatVector8::Load(axes.TyZ.data() + i)));
+            for (size_t k = 0u; k < 4u; ++k)
+            {
+                const math::IntVector8 idx = math::IntVector8::Load(cornerPtrs[k] + i);
+                const math::FloatVector8 w = math::FloatVector8::Load(weightPtrs[k] + i);
+                const math::FloatVector8 ue = ((math::FloatVector8::Gather(ue0, idx)
+                                                + math::FloatVector8::Gather(ue1, idx))
+                                               + math::FloatVector8::Gather(ue2, idx))
+                    * inv3;
+                const math::FloatVector8 un = ((math::FloatVector8::Gather(un0, idx)
+                                                + math::FloatVector8::Gather(un1, idx))
+                                               + math::FloatVector8::Gather(un2, idx))
+                    * inv3;
 
-            ux.Store(out_ux.data() + i);
-            uy.Store(out_uy.data() + i);
+                wx = w.MultiplyAdd(ue.MultiplyAdd(math::FloatVector8::Gather(ex, idx),
+                                                  un * math::FloatVector8::Gather(nx, idx)),
+                                   wx);
+                wy = w.MultiplyAdd(ue.MultiplyAdd(math::FloatVector8::Gather(ey, idx),
+                                                  un * math::FloatVector8::Gather(ny, idx)),
+                                   wy);
+                wz = w.MultiplyAdd(ue.MultiplyAdd(math::FloatVector8::Gather(ez, idx),
+                                                  un * math::FloatVector8::Gather(nz, idx)),
+                                   wz);
+            }
+
+            wx.MultiplyAdd(math::FloatVector8::Load(axes.TxX.data() + i),
+                           wy.MultiplyAdd(math::FloatVector8::Load(axes.TxY.data() + i),
+                                          wz * math::FloatVector8::Load(axes.TxZ.data() + i)))
+                .Store(out_ux.data() + i);
+            wx.MultiplyAdd(math::FloatVector8::Load(axes.TyX.data() + i),
+                           wy.MultiplyAdd(math::FloatVector8::Load(axes.TyY.data() + i),
+                                          wz * math::FloatVector8::Load(axes.TyZ.data() + i)))
+                .Store(out_uy.data() + i);
         }
 
         for (; i < n; ++i)
         {
-            out_ux[i] = u3x[i] * axes.TxX[i] + u3y[i] * axes.TxY[i] + u3z[i] * axes.TxZ[i];
-            out_uy[i] = u3x[i] * axes.TyX[i] + u3y[i] * axes.TyY[i] + u3z[i] * axes.TyZ[i];
+            float wx = 0.0f;
+            float wy = 0.0f;
+            float wz = 0.0f;
+
+            for (size_t k = 0u; k < 4u; ++k)
+            {
+                const int32_t c = cornerPtrs[k][i];
+                const float w = weightPtrs[k][i];
+                const float ue = (ue0[c] + ue1[c] + ue2[c]) * (1.0f / 3.0f);
+                const float un = (un0[c] + un1[c] + un2[c]) * (1.0f / 3.0f);
+                wx += w * ((ue * ex[c]) + (un * nx[c]));
+                wy += w * ((ue * ey[c]) + (un * ny[c]));
+                wz += w * ((ue * ez[c]) + (un * nz[c]));
+            }
+
+            out_ux[i] = (wx * axes.TxX[i]) + (wy * axes.TxY[i]) + (wz * axes.TxZ[i]);
+            out_uy[i] = (wx * axes.TyX[i]) + (wy * axes.TyY[i]) + (wz * axes.TyZ[i]);
         }
     }
 
     void SampleSeasonToPad(const SphereMeshFV& coarse_mesh,
+                           const ClimateStateM3& coarse_state,
                            const TileGridInput& tile_input,
+                           const PadHealpixTaps& taps,
                            const TileTangentAxes& axes,
-                           const SeasonCoarseFields& coarse,
-                           double lapse_rate_k_per_km,
+                           std::span<const float> t_offset_pad,
+                           const std::array<int32_t, 3>& months,
+                           float lapse_rate_k_per_km,
                            SeasonPadFields& io_pad) noexcept
     {
+        const size_t coarseN = static_cast<size_t>(coarse_mesh.CellCount);
         const size_t padCount = tile_input.DirX.size();
-        const uint32_t order = coarse_mesh.Order;
-        std::vector<float>& u3x = io_pad.GCoarse;
-        std::vector<float>& u3y = io_pad.GFine;
-        std::vector<float>& u3z = io_pad.BlurA;
 
-        for (size_t i = 0; i < padCount; ++i)
+        GatherSeasonBilinear(taps, coarse_state.Base.TempMonthlyC, coarseN, months, io_pad.TFine);
+        GatherSeasonBilinear(taps, coarse_state.Moisture.PrecipMonthlyMYr, coarseN, months, io_pad.PCoarse);
+        GatherSeasonBilinear(taps, coarse_state.Moisture.VapourFluxMonthlyM2S, coarseN, months, io_pad.Flux);
+        GatherSeasonBilinear(taps, coarse_state.Moisture.CloudFluxMonthlyM2S, coarseN, months, io_pad.BlurA);
+        GatherSeasonBilinear(taps, coarse_state.Base.Winds.WindEast, coarseN, months, io_pad.Ue);
+        GatherSeasonBilinear(taps, coarse_state.Base.Winds.WindNorth, coarseN, months, io_pad.Un);
+        GatherSeasonWindTangent(coarse_mesh, coarse_state, taps, axes, months, io_pad.Ux, io_pad.Uy);
+
+        const math::FloatVector8 zeroF = math::FloatVector8::Zero();
+        const math::FloatVector8 lapsePerMF = math::FloatVector8::Replicate(lapse_rate_k_per_km * 0.001f);
+        size_t i = 0u;
+
+        for (; i + k_FloatLanes <= padCount; i += k_FloatLanes)
         {
-            const double dx = static_cast<double>(tile_input.DirX[i]);
-            const double dy = static_cast<double>(tile_input.DirY[i]);
-            const double dz = static_cast<double>(tile_input.DirZ[i]);
-            const double tSl = SampleHealpixBilinear(coarse.TSl, order, dx, dy, dz);
-            const double elevPosKm = std::max(0.0, static_cast<double>(tile_input.ElevM[i]) * 0.001);
+            const math::FloatVector8 tSl = math::FloatVector8::Load(t_offset_pad.data() + i)
+                + math::FloatVector8::Load(io_pad.TFine.data() + i);
+            const math::FloatVector8 elevPos = math::FloatVector8::Load(tile_input.ElevM.data() + i).Max(zeroF);
 
-            io_pad.TFine[i] = static_cast<float>(tSl - lapse_rate_k_per_km * elevPosKm);
-            io_pad.PCoarse[i] = static_cast<float>(
-                std::max(0.0, SampleHealpixBilinear(coarse.Precip, order, dx, dy, dz)));
-            io_pad.Flux[i] = static_cast<float>(
-                std::max(0.0, SampleHealpixBilinear(coarse.Flux, order, dx, dy, dz)));
-            io_pad.Ue[i] = static_cast<float>(SampleHealpixBilinear(coarse.WindEast, order, dx, dy, dz));
-            io_pad.Un[i] = static_cast<float>(SampleHealpixBilinear(coarse.WindNorth, order, dx, dy, dz));
-            u3x[i] = static_cast<float>(SampleHealpixBilinear(coarse.Wind3x, order, dx, dy, dz));
-            u3y[i] = static_cast<float>(SampleHealpixBilinear(coarse.Wind3y, order, dx, dy, dz));
-            u3z[i] = static_cast<float>(SampleHealpixBilinear(coarse.Wind3z, order, dx, dy, dz));
+            (tSl - (elevPos * lapsePerMF)).Store(io_pad.TFine.data() + i);
+            math::FloatVector8::Load(io_pad.PCoarse.data() + i).Max(zeroF).Store(io_pad.PCoarse.data() + i);
+            (math::FloatVector8::Load(io_pad.Flux.data() + i)
+             + math::FloatVector8::Load(io_pad.BlurA.data() + i))
+                .Max(zeroF)
+                .Store(io_pad.Flux.data() + i);
         }
 
-        ProjectPadWinds(axes, u3x, u3y, u3z, io_pad.Ux, io_pad.Uy);
+        for (; i < padCount; ++i)
+        {
+            const float elevPosM = std::max(0.0f, tile_input.ElevM[i]);
+            io_pad.TFine[i] = (t_offset_pad[i] + io_pad.TFine[i]) - (lapse_rate_k_per_km * 0.001f * elevPosM);
+            io_pad.PCoarse[i] = std::max(0.0f, io_pad.PCoarse[i]);
+            io_pad.Flux[i] = std::max(0.0f, io_pad.Flux[i] + io_pad.BlurA[i]);
+        }
     }
 
     void RescaleAndAccumulateSeason(const TileGridInput& tile_input,
@@ -781,11 +949,11 @@ namespace
         const size_t sBase = static_cast<size_t>(season_idx) * innerCount;
 
         const math::FloatVector8 minDenom = math::FloatVector8::Replicate(1e-6f);
-        const math::FloatVector8 minRatio = math::FloatVector8::Replicate(static_cast<float>(k_RatioMin));
-        const math::FloatVector8 maxRatio = math::FloatVector8::Replicate(static_cast<float>(k_RatioMax));
+        const math::FloatVector8 minRatio = math::FloatVector8::Replicate(k_RatioMin);
+        const math::FloatVector8 maxRatio = math::FloatVector8::Replicate(k_RatioMax);
         const math::FloatVector8 zero = math::FloatVector8::Zero();
         const math::FloatVector8 quarter = math::FloatVector8::Replicate(0.25f);
-        size_t i = 0;
+        size_t i = 0u;
 
         for (; i + k_FloatLanes <= padCount; i += k_FloatLanes)
         {
@@ -803,12 +971,9 @@ namespace
 
         for (; i < padCount; ++i)
         {
-            const double denom = std::max(static_cast<double>(io_pad.GFine[i]), 1e-6);
-            const double ratio = std::clamp(static_cast<double>(io_pad.GCoarse[i]) / denom,
-                                            k_RatioMin,
-                                            k_RatioMax);
-            const double rawFinal = std::max(0.0, static_cast<double>(io_pad.PRaw[i]) * ratio);
-            const float pFinal = static_cast<float>(rawFinal);
+            const float denom = std::max(io_pad.GFine[i], 1e-6f);
+            const float ratio = std::clamp(io_pad.GCoarse[i] / denom, k_RatioMin, k_RatioMax);
+            const float pFinal = std::max(0.0f, io_pad.PRaw[i] * ratio);
 
             io_pad.BlurA[i] = pFinal;
             io_annual_pad[i] += 0.25f * pFinal;
@@ -816,7 +981,7 @@ namespace
 
         for (int32_t iy = 0; iy < h; ++iy)
         {
-            const size_t padRow = static_cast<size_t>(iy + halo) * static_cast<size_t>(padW)
+            const size_t padRow = (static_cast<size_t>(iy + halo) * static_cast<size_t>(padW))
                 + static_cast<size_t>(halo);
             const size_t outRow = static_cast<size_t>(iy) * static_cast<size_t>(w);
             int32_t ix = 0;
@@ -828,13 +993,11 @@ namespace
                     math::FloatVector8::Load(io_pad.PCoarse.data() + padRow + ix);
 
                 pFinal.Store(io_out.SeasonalPrecipMYr.data() + sBase + outRow + ix);
-                const math::FloatVector8 curAnn =
-                    math::FloatVector8::Load(io_out.PrecipAnnualMYr.data() + outRow + ix);
-                quarter.MultiplyAdd(pFinal, curAnn)
+                quarter.MultiplyAdd(pFinal,
+                                    math::FloatVector8::Load(io_out.PrecipAnnualMYr.data() + outRow + ix))
                     .Store(io_out.PrecipAnnualMYr.data() + outRow + ix);
-                const math::FloatVector8 curCoarse =
-                    math::FloatVector8::Load(io_out.PrecipCoarseMYr.data() + outRow + ix);
-                quarter.MultiplyAdd(pCoarse, curCoarse)
+                quarter.MultiplyAdd(pCoarse,
+                                    math::FloatVector8::Load(io_out.PrecipCoarseMYr.data() + outRow + ix))
                     .Store(io_out.PrecipCoarseMYr.data() + outRow + ix);
             }
 
@@ -852,7 +1015,7 @@ namespace
     }
 
     void FinalizeTileSummary(const TileGridInput& tile_input,
-                             SeasonPadFields& io_pad,
+                             std::span<const float> g_fine_annual,
                              TileClimateOutput& io_out) noexcept
     {
         const int32_t w = tile_input.Width;
@@ -860,34 +1023,58 @@ namespace
         const int32_t halo = tile_input.HaloCells;
         const int32_t padW = w + 2 * halo;
         const size_t innerCount = static_cast<size_t>(w) * static_cast<size_t>(h);
+        const float* s0 = io_out.SeasonalPrecipMYr.data();
+        const float* s1 = s0 + innerCount;
+        const float* s2 = s1 + innerCount;
+        const float* s3 = s2 + innerCount;
+
+        const math::FloatVector8 minSum = math::FloatVector8::Replicate(1e-6f);
+        const math::FloatVector8 minAnn = math::FloatVector8::Replicate(1e-4f);
+        const math::FloatVector8 ln2 = math::FloatVector8::Replicate(static_cast<float>(std::numbers::ln2));
+        const math::FloatVector8 quarter = math::FloatVector8::Replicate(0.25f);
+        const math::FloatVector8 one = math::FloatVector8::Replicate(1.0f);
 
         for (int32_t iy = 0; iy < h; ++iy)
         {
-            const size_t padRow = static_cast<size_t>(iy + halo) * static_cast<size_t>(padW);
+            const size_t padRow = (static_cast<size_t>(iy + halo) * static_cast<size_t>(padW))
+                + static_cast<size_t>(halo);
             const size_t outRow = static_cast<size_t>(iy) * static_cast<size_t>(w);
+            int32_t ix = 0;
 
-            for (int32_t ix = 0; ix < w; ++ix)
+            for (; ix + k_FloatLanes <= w; ix += k_FloatLanes)
             {
-                const size_t pIdx = padRow + static_cast<size_t>(ix + halo);
+                const size_t base = outRow + static_cast<size_t>(ix);
+                const math::FloatVector8 p0 = math::FloatVector8::Load(s0 + base);
+                const math::FloatVector8 p1 = math::FloatVector8::Load(s1 + base);
+                const math::FloatVector8 p2 = math::FloatVector8::Load(s2 + base);
+                const math::FloatVector8 p3 = math::FloatVector8::Load(s3 + base);
+                const math::FloatVector8 pSum = (p0 + p1) + (p2 + p3);
+                const math::FloatVector8 pMax = p0.Max(p1).Max(p2.Max(p3));
+                const math::FloatVector8 share = (pMax / pSum.Max(minSum)).Max(quarter).Min(one);
+                const math::VectorMask8 validMask = pSum.CompareGreater(minSum);
+
+                math::Select(validMask, quarter, share).Store(io_out.FloodRainShare.data() + base);
+
+                const math::FloatVector8 pAnn =
+                    math::FloatVector8::Load(io_out.PrecipAnnualMYr.data() + base).Max(minAnn);
+                const math::FloatVector8 gAnn =
+                    math::FloatVector8::Load(g_fine_annual.data() + padRow + ix).Max(minAnn);
+
+                ((pAnn.Log2() - gAnn.Log2()) * ln2).Store(io_out.RainAnomalyLog.data() + base);
+            }
+
+            for (; ix < w; ++ix)
+            {
+                const size_t pIdx = padRow + static_cast<size_t>(ix);
                 const size_t iIdx = outRow + static_cast<size_t>(ix);
-                const double pAnn = static_cast<double>(io_out.PrecipAnnualMYr[iIdx]);
-                const double gAnn = static_cast<double>(io_pad.GFine[pIdx]);
-                io_out.RainAnomalyLog[iIdx] = static_cast<float>(
-                    std::log(std::max(pAnn, 1e-4)) - std::log(std::max(gAnn, 1e-4)));
-
-                double pSum = 0.0;
-                double pMax = 0.0;
-
-                for (size_t s = 0; s < static_cast<size_t>(k_SeasonCount); ++s)
-                {
-                    const double ps = static_cast<double>(io_out.SeasonalPrecipMYr[s * innerCount + iIdx]);
-                    pSum += ps;
-                    pMax = std::max(pMax, ps);
-                }
-
-                io_out.FloodRainShare[iIdx] = (pSum > 1e-6)
-                    ? static_cast<float>(std::clamp(pMax / pSum, 0.25, 1.0))
+                const float pSum = s0[iIdx] + s1[iIdx] + s2[iIdx] + s3[iIdx];
+                const float pMax = std::max({ s0[iIdx], s1[iIdx], s2[iIdx], s3[iIdx] });
+                io_out.FloodRainShare[iIdx] = (pSum > 1e-6f)
+                    ? std::clamp(pMax / pSum, 0.25f, 1.0f)
                     : 0.25f;
+                const float pAnn = std::max(io_out.PrecipAnnualMYr[iIdx], 1e-4f);
+                const float gAnn = std::max(g_fine_annual[pIdx], 1e-4f);
+                io_out.RainAnomalyLog[iIdx] = std::log(pAnn) - std::log(gAnn);
             }
         }
     }
@@ -912,22 +1099,21 @@ namespace
         const size_t iYm = idx - stride;
         const size_t iYp = idx + stride;
 
-        // Add L0-balanced moisture recharge (P_coarse) so flat tiles stay in equilibrium
-        // instead of decaying exponentially away from the outer halo boundary.
+        // L0-balanced moisture recharge keeps flat tiles in equilibrium across the interior.
         const float bgSourceMS = std::max(0.0f, grid.CoarsePMYr[idx]) * grid.InvSecondsPerYear;
-        const float rhsV = bgSourceMS + (axP + kD) * grid.WV[iXm] + (axM + kD) * grid.WV[iXp]
-            + (ayP + kD) * grid.WV[iYm] + (ayM + kD) * grid.WV[iYp];
-        const float rhsC = (axP + kD) * grid.WC[iXm] + (axM + kD) * grid.WC[iXp]
-            + (ayP + kD) * grid.WC[iYm] + (ayM + kD) * grid.WC[iYp];
+        const float rhsV = bgSourceMS + ((axP + kD) * grid.WV[iXm]) + ((axM + kD) * grid.WV[iXp])
+            + ((ayP + kD) * grid.WV[iYm]) + ((ayM + kD) * grid.WV[iYp]);
+        const float rhsC = ((axP + kD) * grid.WC[iXm]) + ((axM + kD) * grid.WC[iXp])
+            + ((ayP + kD) * grid.WC[iYm]) + ((ayM + kD) * grid.WC[iYp]);
 
-        const float a00 = outAdv + 4.0f * kD + kC;
+        const float a00 = outAdv + (4.0f * kD) + kC;
         const float a01 = -kC * beta;
         const float a10 = -kC;
-        const float a11 = outAdv + 4.0f * kD + kC * beta + kF;
-        const float invDet = 1.0f / (a00 * a11 - a01 * a10);
+        const float a11 = outAdv + (4.0f * kD) + (kC * beta) + kF;
+        const float invDet = 1.0f / ((a00 * a11) - (a01 * a10));
 
-        const float newV = std::max(0.0f, (a11 * rhsV - a01 * rhsC) * invDet);
-        const float newC = std::max(0.0f, (-a10 * rhsV + a00 * rhsC) * invDet);
+        const float newV = std::max(0.0f, ((a11 * rhsV) - (a01 * rhsC)) * invDet);
+        const float newC = std::max(0.0f, ((-a10 * rhsV) + (a00 * rhsC)) * invDet);
         const float delta = std::abs(newV - grid.WV[idx]) + std::abs(newC - grid.WC[idx]);
         const float mag = std::max(newV + newC, 1e-8f);
         grid.WV[idx] = newV;
@@ -981,11 +1167,12 @@ namespace
     {
         const size_t count = static_cast<size_t>(pad_w) * static_cast<size_t>(pad_h);
         const float invDx = static_cast<float>(1.0 / dx_m);
-        const float invDxSq = invDx * invDx;
         const float cloudSplit = static_cast<float>(std::clamp(l_f_m / l_l_m, 0.0, 0.5));
         const float invLc = static_cast<float>(1.0 / l_c_m);
         const float invLf = static_cast<float>(1.0 / l_f_m);
-        const float dispCoeff = static_cast<float>(l_d_m) * invDxSq;
+        const float dispCoeff = static_cast<float>(l_d_m) * invDx * invDx;
+        const float gustSq = static_cast<float>(LfpmPhysicsConstants::k_GustWindReactionMS
+                                                * LfpmPhysicsConstants::k_GustWindReactionMS);
 
         std::vector<float> wV(count, 0.0f);
         std::vector<float> wC(count, 0.0f);
@@ -995,13 +1182,12 @@ namespace
         std::vector<float> betaVec(count, 0.0f);
 
         const math::FloatVector8 zeroF = math::FloatVector8::Zero();
-        const float gustSq = static_cast<float>(k_GustWindReactionMS * k_GustWindReactionMS);
         const math::FloatVector8 gustSqF = math::FloatVector8::Replicate(gustSq);
         const math::FloatVector8 splitF = math::FloatVector8::Replicate(cloudSplit);
         const math::FloatVector8 invLcF = math::FloatVector8::Replicate(invLc);
         const math::FloatVector8 invLfF = math::FloatVector8::Replicate(invLf);
         const math::FloatVector8 dispCoeffF = math::FloatVector8::Replicate(dispCoeff);
-        size_t i = 0;
+        size_t i = 0u;
 
         for (; i + k_FloatLanes <= count; i += k_FloatLanes)
         {
@@ -1010,9 +1196,8 @@ namespace
             const math::FloatVector8 uEff = ux.MultiplyAdd(ux, uy.MultiplyAdd(uy, gustSqF)).Sqrt();
             const math::FloatVector8 flux = math::FloatVector8::Load(coarse_flux_m2s.data() + i).Max(zeroF);
             const math::FloatVector8 fc = flux * splitF;
-            const math::FloatVector8 fv = flux - fc;
 
-            (fv / uEff).Store(wV.data() + i);
+            ((flux - fc) / uEff).Store(wV.data() + i);
             (fc / uEff).Store(wC.data() + i);
             (uEff * invLcF).Store(kCVec.data() + i);
             (uEff * invLfF).Store(kFVec.data() + i);
@@ -1033,7 +1218,7 @@ namespace
             kDVec[i] = uEff * dispCoeff;
         }
 
-        for (size_t j = 0; j < count; ++j)
+        for (size_t j = 0u; j < count; ++j)
         {
             betaVec[j] = static_cast<float>(ComputeBeta(static_cast<double>(t_fine_c[j]), beta0));
         }
@@ -1054,25 +1239,23 @@ namespace
             .Beta = betaVec.data(),
         };
 
-        const float relTolF = static_cast<float>(k_LfpmRelTol);
-
         for (int32_t sweep = 0; sweep < k_MaxLfpmSweeps; ++sweep)
         {
-            // Alternating 4-direction Gauss-Seidel sweeps handle any curved wind field without tile rotation.
             float maxRel = SweepLfpmDirection(grid, pad_w, pad_h, false, false);
             maxRel = std::max(maxRel, SweepLfpmDirection(grid, pad_w, pad_h, false, true));
             maxRel = std::max(maxRel, SweepLfpmDirection(grid, pad_w, pad_h, true, false));
             maxRel = std::max(maxRel, SweepLfpmDirection(grid, pad_w, pad_h, true, true));
 
-            if (maxRel < relTolF)
+            if (maxRel < k_LfpmRelTol)
             {
                 break;
             }
         }
 
         out_precip_m_yr.resize(count);
-        const math::FloatVector8 secPerYearF = math::FloatVector8::Replicate(static_cast<float>(seconds_per_year));
-        size_t o = 0;
+        const math::FloatVector8 secPerYearF =
+            math::FloatVector8::Replicate(static_cast<float>(seconds_per_year));
+        size_t o = 0u;
 
         for (; o + k_FloatLanes <= count; o += k_FloatLanes)
         {
@@ -1090,79 +1273,88 @@ namespace
 
     float ComputeGeoDsCell(const GeoDsContext& ctx, int32_t ix, int32_t iy) noexcept
     {
-        const size_t idx = static_cast<size_t>(iy) * static_cast<size_t>(ctx.PadW) + static_cast<size_t>(ix);
-        const double ue = static_cast<double>(ctx.WindEast[idx]);
-        const double un = static_cast<double>(ctx.WindNorth[idx]);
-        const double uMag = std::hypot(ue, un);
+        const size_t idx = (static_cast<size_t>(iy) * static_cast<size_t>(ctx.PadW))
+            + static_cast<size_t>(ix);
+        const float ue = ctx.WindEast[idx];
+        const float un = ctx.WindNorth[idx];
+        const float uMag = std::hypot(ue, un);
 
-        if (uMag < 0.1)
+        if (uMag < 0.1f)
         {
             return ctx.CoarsePMYr[idx];
         }
 
-        // Local east/north tangent vectors to keep azimuths global (no tile rotation seam).
-        const math::Double3 radial{ ctx.DirX[idx], ctx.DirY[idx], ctx.DirZ[idx] };
-        const double eLen = std::hypot(-radial.y, radial.x);
-        const math::Double3 east = (eLen > 1e-8)
-            ? math::Double3{ -radial.y / eLen, radial.x / eLen, 0.0 }
-            : math::Double3{ 1.0, 0.0, 0.0 };
-        const math::Double3 north = radial.Cross(east);
-        const math::Double3 tx{ ctx.Axes.TxX[idx], ctx.Axes.TxY[idx], ctx.Axes.TxZ[idx] };
-        const math::Double3 ty{ ctx.Axes.TyX[idx], ctx.Axes.TyY[idx], ctx.Axes.TyZ[idx] };
+        const float rx = ctx.DirX[idx];
+        const float ry = ctx.DirY[idx];
+        const float rz = ctx.DirZ[idx];
+        const float eLen = std::hypot(-ry, rx);
+        const float ex = (eLen > 1e-6f) ? (-ry / eLen) : 1.0f;
+        const float ey = (eLen > 1e-6f) ? (rx / eLen) : 0.0f;
+        const float nx = -rz * ey;
+        const float ny = rz * ex;
+        const float nz = (rx * ey) - (ry * ex);
 
-        const double h0 = static_cast<double>(ctx.HighPassM[idx]);
-        const double uHatE = ue / uMag;
-        const double uHatN = un / uMag;
-        double wSum = 0.0;
-        double teiSum = 0.0;
+        const float txX = ctx.Axes.TxX[idx];
+        const float txY = ctx.Axes.TxY[idx];
+        const float txZ = ctx.Axes.TxZ[idx];
+        const float tyX = ctx.Axes.TyX[idx];
+        const float tyY = ctx.Axes.TyY[idx];
+        const float tyZ = ctx.Axes.TyZ[idx];
+
+        const float h0 = ctx.HighPassM[idx];
+        const float invUMag = 1.0f / uMag;
+        const float uHatE = ue * invUMag;
+        const float uHatN = un * invUMag;
+        float wSum = 0.0f;
+        float teiSum = 0.0f;
 
         for (int32_t a = 0; a < k_GeoDsAzimuthCount; ++a)
         {
-            const double ang = (2.0 * std::numbers::pi * static_cast<double>(a))
-                / static_cast<double>(k_GeoDsAzimuthCount);
-            const double de = std::cos(ang);
-            const double dn = std::sin(ang);
-            // Upwind weight: positive when searching into the incoming wind (-u_hat).
-            const double align = -(de * uHatE + dn * uHatN);
+            const float de = ctx.AzCos[static_cast<size_t>(a)];
+            const float dn = ctx.AzSin[static_cast<size_t>(a)];
+            const float align = -((de * uHatE) + (dn * uHatN));
 
-            if (align <= 0.0)
+            if (align <= 0.0f)
             {
                 continue;
             }
 
-            const math::Double3 dir3 = east * de + north * dn;
-            const double sx = dir3.Dot(tx);
-            const double sy = dir3.Dot(ty);
-            const double sNorm = std::max(std::hypot(sx, sy), 1e-8);
-            const double stepX = sx / sNorm;
-            const double stepY = sy / sNorm;
-
-            double maxSlope = -1.0;
+            const float d3x = (ex * de) + (nx * dn);
+            const float d3y = (ey * de) + (ny * dn);
+            const float d3z = nz * dn;
+            const float sx = (d3x * txX) + (d3y * txY) + (d3z * txZ);
+            const float sy = (d3x * tyX) + (d3y * tyY) + (d3z * tyZ);
+            const float invSNorm = 1.0f / std::max(std::hypot(sx, sy), 1e-6f);
+            const float stepX = sx * invSNorm;
+            const float stepY = sy * invSNorm;
+            float maxSlope = -1.0f;
 
             for (int32_t st = 1; st <= ctx.MaxSteps; ++st)
             {
-                const int32_t qx = std::clamp(static_cast<int32_t>(std::llround(ix + st * stepX)),
+                const float stF = static_cast<float>(st);
+                const int32_t qx = std::clamp(static_cast<int32_t>(std::lround(static_cast<float>(ix)
+                                                                               + (stF * stepX))),
                                               0,
                                               ctx.PadW - 1);
-                const int32_t qy = std::clamp(static_cast<int32_t>(std::llround(iy + st * stepY)),
+                const int32_t qy = std::clamp(static_cast<int32_t>(std::lround(static_cast<float>(iy)
+                                                                               + (stF * stepY))),
                                               0,
                                               ctx.PadH - 1);
-                const size_t qIdx = static_cast<size_t>(qy) * static_cast<size_t>(ctx.PadW)
+                const size_t qIdx = (static_cast<size_t>(qy) * static_cast<size_t>(ctx.PadW))
                     + static_cast<size_t>(qx);
-                const double slope = (h0 - static_cast<double>(ctx.HighPassM[qIdx]))
-                    / (static_cast<double>(st) * ctx.DxM);
+                const float slope = ((h0 - ctx.HighPassM[qIdx]) * ctx.InvDxM) / stF;
                 maxSlope = std::max(maxSlope, slope);
             }
 
-            const double w = align * align;
+            const float w = align * align;
             wSum += w;
             teiSum += w * maxSlope;
         }
 
-        const double tei = (wSum > 0.0) ? (teiSum / wSum) : 0.0;
-        const double factor = std::clamp(std::exp(k_GeoDsBeta * tei), 0.25, 4.0);
+        const float tei = (wSum > 0.0f) ? (teiSum / wSum) : 0.0f;
+        const float factor = std::clamp(std::exp(static_cast<float>(k_GeoDsBeta) * tei), 0.25f, 4.0f);
 
-        return static_cast<float>(static_cast<double>(ctx.CoarsePMYr[idx]) * factor);
+        return ctx.CoarsePMYr[idx] * factor;
     }
 
     void SolveSeasonGeoDsHighPass(const GeoDsContext& ctx, std::vector<float>& out_precip_m_yr)

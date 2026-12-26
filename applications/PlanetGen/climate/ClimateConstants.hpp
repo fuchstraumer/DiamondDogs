@@ -22,6 +22,25 @@ struct ShieldsClearSkyAlbedos
     double Land{ 0.38829 };
 };
 
+/** Shared LFPM moisture-transport constants used by GPU global moisture and fine-tile downscaling. */
+struct LfpmPhysicsConstants
+{
+    static constexpr double k_GustWindReactionMS = 2.5;
+    static constexpr double k_GustWindEvapMS = 3.8;
+    static constexpr double k_ArrheniusRefK = 288.0;
+    static constexpr double k_ArrheniusSlopeK = 5419.0;
+    static constexpr double k_ArrheniusSlopeOverRefSq =
+        k_ArrheniusSlopeK / (k_ArrheniusRefK * k_ArrheniusRefK);
+    static constexpr double k_BetaMin = 0.5;
+    static constexpr double k_BetaMax = 80.0;
+};
+
+/** Computes the equilibrium vapour-to-cloud ratio beta0 from condensation, fallout, and reach lengths. */
+[[nodiscard]] constexpr double ComputeLfpmBeta0(double l_c_m, double l_f_m, double l_l_m) noexcept
+{
+    return (1.0 - (l_c_m / l_l_m)) * ((l_l_m / l_f_m) - 1.0);
+}
+
 /** Immutable physical constants layered on top of planet::PlanetConstants with temperature-aware derivations. */
 struct ClimateConstants
 {

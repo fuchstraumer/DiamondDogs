@@ -25,7 +25,6 @@ struct TileGridInput
     double CondensationLengthKm{ 25.0 };
     double FalloutLengthKm{ 25.0 };
     double DispersionLengthKm{ 10.0 };
-    bool EnforceCoarseCellMean{ false };
 
     // Padded arrays of size (Width + 2 * HaloCells) * (Height + 2 * HaloCells).
     std::vector<float> DirX;

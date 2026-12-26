@@ -22,6 +22,10 @@ struct LfpmUniforms
     float4 EnergyParams;
     // (TropopauseTempK, InvJrTempRefSpan, JrCoolingCoeff, InvMonthCount)
     float4 JrParams;
+    // (GustWindReactionMS, GustWindEvapMS, BetaMin, BetaMax)
+    float4 GustBetaParams;
+    // (ArrheniusRefK, ArrheniusSlopeOverRefSq, 0, 0)
+    float4 ArrheniusParams;
 
     uint CellCount;
     uint MonthIndex;
@@ -35,8 +39,6 @@ internal static const uint k_LfpmMonthCount = 12u;
 internal static const uint k_LfpmReduceThreads = 256u;
 
 internal static const float k_LfpmPi = 3.14159265358979323846f;
-internal static const float k_LfpmGustWindReactionMS = 2.5f;
-internal static const float k_LfpmGustWindEvapMS = 3.8f;
 internal static const float k_LfpmMinEvapScaleDenom = 1e-18f;
 internal static const float k_LfpmFreezeWarmC = 2.0f;
 internal static const float k_LfpmFreezeColdC = -5.0f;
@@ -50,10 +52,6 @@ internal static const float k_LfpmBaroFrontCondCoeff = 2.0f;
 internal static const float k_LfpmOroCondCoeff = 2.5f;
 internal static const float k_LfpmRefOroVerticalMS = 0.06f;
 internal static const float k_LfpmOroSatCoeff = 0.80f;
-internal static const float k_LfpmArrheniusRefK = 288.0f;
-internal static const float k_LfpmArrheniusSlopeK = 5419.0f;
-internal static const float k_LfpmBetaMin = 0.5f;
-internal static const float k_LfpmBetaMax = 80.0f;
 internal static const float k_LfpmKelvinOffset = 273.15f;
 
 // Uniform buffer (never named Params).
@@ -172,9 +170,8 @@ internal float LfpmSatSpecificHumidity(float temp_c, float pressure_pa, float mo
 internal float LfpmComputeBeta(float t_surf_c, float beta0)
 {
     const float tK = t_surf_c + k_LfpmKelvinOffset;
-    const float exponent = k_LfpmArrheniusSlopeK * (tK - k_LfpmArrheniusRefK)
-        / (k_LfpmArrheniusRefK * k_LfpmArrheniusRefK);
-    return clamp(beta0 * exp(exponent), k_LfpmBetaMin, k_LfpmBetaMax);
+    const float exponent = LfpmParams.ArrheniusParams.y * (tK - LfpmParams.ArrheniusParams.x);
+    return clamp(beta0 * exp(exponent), LfpmParams.GustBetaParams.z, LfpmParams.GustBetaParams.w);
 }
 
 internal float LfpmComputeLandRecycling(float elev_km,
@@ -303,7 +300,8 @@ internal float LfpmComputeRawEvap(bool is_water,
 
     const float qSat = LfpmSatSpecificHumidity(t_surf_c, pressure_pa, molar_ratio);
     // Quadrature subgrid gustiness prevents a sharp calm-belt cusp where monthly-mean vector wind crosses zero.
-    const float uEvapSq = fma(u_mag, u_mag, fma(0.25f * u_storm, u_storm, k_LfpmGustWindEvapMS * k_LfpmGustWindEvapMS));
+    const float gustEvap = LfpmParams.GustBetaParams.y;
+    const float uEvapSq = fma(u_mag, u_mag, fma(0.25f * u_storm, u_storm, gustEvap * gustEvap));
     const float uEvap = sqrt(uEvapSq);
     return evap_prefactor * uEvap * max(0.0f, (1.0f - rel_humidity) * qSat);
 }
@@ -652,7 +650,8 @@ void LfpmAssembleCS(uint3 tid : SV_DispatchThreadID)
     const float diffSelfV = baroState.y;
 
     const float uStorm = stormActive ? (stormTrackScale * k_LfpmBaroWindSpeedMS * sBaro) : 0.0f;
-    const float uEff = sqrt(fma(uMag, uMag, fma(uStorm, uStorm, k_LfpmGustWindReactionMS * k_LfpmGustWindReactionMS)));
+    const float gustReact = LfpmParams.GustBetaParams.x;
+    const float uEff = sqrt(fma(uMag, uMag, fma(uStorm, uStorm, gustReact * gustReact)));
     const float kCBase = uEff / lC;
     const float kF = uEff / lF;
     const float beta = LfpmComputeBeta(tSurfC, beta0);

@@ -47,7 +47,7 @@ namespace
     void ImportBuffer(loom::GraphBuilder& graph, loom::ResourceKey<loom::Buffer> key, int64_t bytes);
 }
 
-static_assert(sizeof(LfpmGpuUniforms) == 128u);
+static_assert(sizeof(LfpmGpuUniforms) == 160u);
 
 LfpmGpuUniforms MakeLfpmGpuUniforms(const SphereMeshFV& mesh,
                                     const GenotypeParams& params,
@@ -59,7 +59,7 @@ LfpmGpuUniforms MakeLfpmGpuUniforms(const SphereMeshFV& mesh,
     const double lF = std::max(params.FalloutLengthKm, 1.0) * 1000.0;
     const double reachKm = params.ContinentalityLengthKm * std::max(params.RainReachScale, 0.01);
     const double lL = std::max(reachKm, params.CondensationLengthKm + 1.0) * 1000.0;
-    const double beta0 = (1.0 - lC / lL) * (lL / lF - 1.0);
+    const double beta0 = ComputeLfpmBeta0(lC, lF, lL);
     const double invArea = 1.0 / mesh.CellAreaM2;
     const double evapPrefactor = ((params.WaterInventoryScale > 0.0) ? 1.0 : 0.0)
         * (pc.RhoAirKgM3 / k_RhoWater) * k_EvapCoeffCE;
@@ -119,6 +119,20 @@ LfpmGpuUniforms MakeLfpmGpuUniforms(const SphereMeshFV& mesh,
             static_cast<float>(k_InvJrRefTempSpanK),
             static_cast<float>(k_JrCoolingCoeff),
             static_cast<float>(k_InvMonthCount),
+        },
+        .GustBetaParams =
+        {
+            static_cast<float>(LfpmPhysicsConstants::k_GustWindReactionMS),
+            static_cast<float>(LfpmPhysicsConstants::k_GustWindEvapMS),
+            static_cast<float>(LfpmPhysicsConstants::k_BetaMin),
+            static_cast<float>(LfpmPhysicsConstants::k_BetaMax),
+        },
+        .ArrheniusParams =
+        {
+            static_cast<float>(LfpmPhysicsConstants::k_ArrheniusRefK),
+            static_cast<float>(LfpmPhysicsConstants::k_ArrheniusSlopeOverRefSq),
+            0.0f,
+            0.0f,
         },
         .CellCount = static_cast<uint32_t>(mesh.CellCount),
         .MonthIndex = static_cast<uint32_t>(month_index),
