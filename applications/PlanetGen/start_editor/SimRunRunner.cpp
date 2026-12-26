@@ -270,6 +270,7 @@ namespace
     {
         const continuum::sphere::ContinentShapeSpec& s = options.ContinentShape;
         const continuum::sphere::TraitFieldSpec& t = options.TraitField;
+        const continuum::sphere::DriveShapeSpec& d = options.DriveShape;
 
         return std::vector<std::string>
         {
@@ -292,12 +293,18 @@ namespace
             std::format("--start-coast-ramp-km={:.2f}", s.CoastRampKm),
             std::format("--start-thick-spread-km={:.3f}", s.CratonThickSpreadKm),
             std::format("--start-craton-outline={:.4f}", s.CratonOutlineMix),
+            std::format("--start-craton-isolation={:.4f}", s.CratonIsolation),
             std::format("--voronoi-cratons={}", t.VoronoiCount),
             std::format("--voronoi-belt-km={:.2f}", t.VoronoiBeltKm),
             std::format("--voronoi-belt-share={:.4f}", t.VoronoiBeltShare),
             std::format("--voronoi-belt-spread={:.4f}", t.VoronoiBeltSpread),
             std::format("--voronoi-mobile-share={:.4f}", t.VoronoiMobileShare),
             std::format("--voronoi-belt-trait={:.4f}", t.BeltTrait),
+            std::format("--drive-cells={}", d.CellCount),
+            std::format("--drive-wave-my={:.1f}", d.WaveMy),
+            std::format("--drive-wave-blend={:.4f}", d.WaveBlend),
+            std::format("--drive-hotspots={}", d.HotspotCount),
+            std::format("--drive-lips={}", d.LipPerWave),
         };
     }
 

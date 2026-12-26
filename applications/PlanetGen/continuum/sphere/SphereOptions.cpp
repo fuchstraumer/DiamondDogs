@@ -63,6 +63,7 @@ namespace continuum::sphere
                 .CoastRampKm = k_NoiseCoastRampKm,
                 .CratonThickSpreadKm = 0.0,
                 .CratonOutlineMix = 0.0,
+                .CratonIsolation = 0.0,
             },
             .TraitField = TraitFieldSpec
             {
@@ -73,7 +74,18 @@ namespace continuum::sphere
                 .VoronoiMobileShare = 0.15,
                 .BeltTrait = -0.95,
             },
-            .DriveShape = DriveShapeSpec{ .SegmentDeg = 15.0, .Bend = 0.15, .StrengthJitter = 0.45, .TimeJitter = 0.35 },
+            .DriveShape = DriveShapeSpec
+            {
+                .SegmentDeg = 15.0,
+                .Bend = 0.15,
+                .StrengthJitter = 0.45,
+                .TimeJitter = 0.35,
+                .CellCount = 6,
+                .WaveMy = 210.0,
+                .WaveBlend = 45.0 / 210.0,
+                .HotspotCount = k_HotspotCount,
+                .LipPerWave = 2,
+            },
             .HeatRift = HeatRiftSpec{ .Threshold = 0.62, .SpeedKmPerMy = 35.0, .RadiusKm = 260.0, .RampMy = 40.0, .CooldownMy = 55.0 },
             .GalAssemble = GalAssembleKind::Direct,
             .RiftOnsetStrain = k_DamageSoftScale,
@@ -182,7 +194,8 @@ namespace continuum::sphere
             .Value("start-noise-gain", out_options.ContinentShape.NoiseGain, ValueRange<double>{ 0.15, 0.85 }, "G", "Per-octave amplitude gain of outline fBm.")
             .Value("start-coast-ramp-km", out_options.ContinentShape.CoastRampKm, ValueRange<double>{ 20.0, 600.0 }, "km", "Distance over which coastal crust ramps to interior thickness.")
             .Value("start-thick-spread-km", out_options.ContinentShape.CratonThickSpreadKm, ValueRange<double>{ 0.0, 15.0 }, "km", "Per-craton interior crust thickness spread (+/- km).")
-            .Value("start-craton-outline", out_options.ContinentShape.CratonOutlineMix, ValueRange<double>{ 0.0, 1.0 }, "M", "Blend from noise outline (0) to craton-block outline (1).");
+            .Value("start-craton-outline", out_options.ContinentShape.CratonOutlineMix, ValueRange<double>{ 0.0, 1.0 }, "M", "Blend from noise outline (0) to craton-block outline (1).")
+            .Value("start-craton-isolation", out_options.ContinentShape.CratonIsolation, ValueRange<double>{ 0.0, 1.0 }, "I", "Carve ocean channels along craton sutures to isolate starting continents.");
 
         FlagSet arcFlags("Dials: volcanic arcs");
         arcFlags
@@ -199,6 +212,11 @@ namespace continuum::sphere
             .Value("drive-bend", out_options.DriveShape.Bend, ValueRange<double>{ 0.0, 0.5 }, "F", "Drive arc bend fraction.")
             .Value("drive-strength-jitter", out_options.DriveShape.StrengthJitter, ValueRange<double>{ 0.0, 0.9 }, "F", "Per-segment drive strength jitter.")
             .Value("drive-time-jitter", out_options.DriveShape.TimeJitter, ValueRange<double>{ 0.0, 1.0 }, "F", "Per-segment drive timing jitter.")
+            .Value("drive-cells", out_options.DriveShape.CellCount, ValueRange<int32_t>{ 4, 16 }, "N", "Mantle convection cells per wave (default 6).")
+            .Value("drive-wave-my", out_options.DriveShape.WaveMy, ValueRange<double>{ 60.0, 450.0 }, "My", "Duration of one mantle convection wave in My (default 210).")
+            .Value("drive-wave-blend", out_options.DriveShape.WaveBlend, ValueRange<double>{ 0.0, 1.0 }, "B", "Crossfade blend strength between mantle waves (0 sharp, 1 continuous).")
+            .Value("drive-hotspots", out_options.DriveShape.HotspotCount, ValueRange<int32_t>{ 0, 24 }, "N", "Number of drifting mantle hotspot plumes (default 6).")
+            .Value("drive-lips", out_options.DriveShape.LipPerWave, ValueRange<int32_t>{ 0, 8 }, "N", "Number of flood basalt traps per convection wave (default 2).")
             .Value("heat-threshold", out_options.HeatRift.Threshold, ValueRange<double>{ 0.1, 1.0 }, "H", "Heat under a continent at which it rifts.")
             .Value("rift-cooldown-my", out_options.HeatRift.CooldownMy, ValueRange<double>{ 0.0, 1000.0 }, "My", "Minimum time between two rifts.")
             .Value("rift-speed", out_options.HeatRift.SpeedKmPerMy, ValueRange<double>{ 1.0, 80.0 }, "km/My", "Peak speed of a rift.")

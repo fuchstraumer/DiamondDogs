@@ -37,12 +37,13 @@ namespace
     constexpr int32_t k_LogCapacity = 1024;
     constexpr double k_PollIntervalSec = 0.20;
     constexpr double k_PlaybackFps = 10.0;
-    constexpr std::array<std::string_view, 4> k_PresetNames
+    constexpr std::array<std::string_view, 5> k_PresetNames
     {
         "Default",
         "Blocky cratons",
         "Highland shields",
         "Archipelago",
+        "Scattered cratons",
     };
 
     void BuildDefaultLayout(uint32_t dockspace_id, float width, float height);
@@ -138,12 +139,20 @@ void StartEditorUi::Draw()
     {
         rebuildPreviewTexture();
         previewDirty = false;
+        mantleDirty = false;
         seaLevelDirty = false;
+    }
+    else if (mantleDirty)
+    {
+        preview.RebuildMantle(options);
+        preview.RenderToRgba(previewLayer, showMantleOverlay, previewRgba);
+        uploadRgbaToTexture(previewTexture, k_PreviewWidth, k_PreviewHeight, previewRgba);
+        mantleDirty = false;
     }
     else if (seaLevelDirty)
     {
         preview.UpdateSeaLevel(options.World.WaterVolumeKm3);
-        preview.RenderToRgba(previewLayer, previewRgba);
+        preview.RenderToRgba(previewLayer, showMantleOverlay, previewRgba);
         uploadRgbaToTexture(previewTexture, k_PreviewWidth, k_PreviewHeight, previewRgba);
         seaLevelDirty = false;
     }
@@ -276,7 +285,7 @@ void StartEditorUi::drawDialsPanel()
             }
 
             changed |= DrawIntDialRow("##terranes", "Ocean terranes", "Buoyant plateaus placed in deep ocean basins.",
-                                      0, 16, defaults.TerraneCount, outlineTint, options.TerraneCount);
+                                      0, 32, defaults.TerraneCount, outlineTint, options.TerraneCount);
         }
 
         if (dd::ui::DrawSectionFold("Continent outline", true))
@@ -286,6 +295,8 @@ void StartEditorUi::drawDialsPanel()
 
             changed |= DrawDialRow("##craton_outline", "Craton outline", "Blend from noise (0) to blocky craton edges (1).",
                                    "%.2f", "", 0.0, 1.0, ds.CratonOutlineMix, cratonTint, s.CratonOutlineMix);
+            changed |= DrawDialRow("##craton_isolation", "Craton isolation", "Carve ocean channels along craton sutures to separate starting blocks.",
+                                   "%.2f", "", 0.0, 1.0, ds.CratonIsolation, cratonTint, s.CratonIsolation);
             changed |= DrawDialRow("##thick_spread", "Thickness spread", "Per-craton crust thickness variation (+/- km).",
                                    "%.1f", "km", 0.0, 15.0, ds.CratonThickSpreadKm, cratonTint, s.CratonThickSpreadKm);
             changed |= DrawDialRow("##macro_freq", "Macro frequency", "Large-scale continent frequency (low = supercontinent).",
@@ -323,6 +334,30 @@ void StartEditorUi::drawDialsPanel()
                                    "%.2f", "", -1.0, 0.5, dt.BeltTrait, cratonTint, t.BeltTrait);
             changed |= DrawDialRow("##trait_span", "Viscosity contrast", "Log2 viscosity contrast between cratons and belts.",
                                    "%.2f", "log2", 0.0, 4.0, defaults.TraitLog2Span, cratonTint, options.TraitLog2Span);
+        }
+
+        if (dd::ui::DrawSectionFold("Mantle drive", true))
+        {
+            continuum::sphere::DriveShapeSpec& d = options.DriveShape;
+            const continuum::sphere::DriveShapeSpec& dd = defaults.DriveShape;
+            bool mChanged = false;
+
+            mChanged |= DrawIntDialRow("##drive_cells", "Convection cells", "Mantle convection cells per wave (more cells = more separate continents).",
+                                       4, 16, dd.CellCount, simTint, d.CellCount);
+            mChanged |= DrawDialRow("##drive_wave_my", "Wave period", "Duration of each mantle convection wave in My.",
+                                    "%.0f", "My", 60.0, 450.0, dd.WaveMy, simTint, d.WaveMy);
+            mChanged |= DrawDialRow("##drive_wave_blend", "State blend", "Crossfade smoothness between mantle waves (0 = sharp, 1 = continuous roll).",
+                                    "%.2f", "", 0.0, 1.0, dd.WaveBlend, simTint, d.WaveBlend);
+            mChanged |= DrawIntDialRow("##drive_hotspots", "Hotspot plumes", "Number of drifting mantle plumes.",
+                                       0, 24, dd.HotspotCount, simTint, d.HotspotCount);
+            mChanged |= DrawIntDialRow("##drive_lips", "Flood basalt traps", "Flood basalt LIP eruptions per convection wave.",
+                                       0, 8, dd.LipPerWave, simTint, d.LipPerWave);
+
+            if (mChanged)
+            {
+                presetEdited = true;
+                mantleDirty = true;
+            }
         }
 
         if (dd::ui::DrawSectionFold("Start metrics", true))
@@ -501,6 +536,21 @@ void StartEditorUi::applyPreset(int32_t preset_index)
         options.TraitField.VoronoiCount = 48;
         Log(dd::ui::LogLevel::Info, "Preset: Archipelago.");
         break;
+    case 4:
+        options.LandFraction = 0.42;
+        waterOceans = 0.95;
+        options.Planet.Water.Water = planet::Quantity<planet::MassUnit>{ waterOceans, planet::MassUnit::EarthOcean };
+        options.World = planet::MakePlanetConstants(options.Planet);
+        options.TerraneCount = 14;
+        options.ContinentShape.CratonOutlineMix = 0.65;
+        options.ContinentShape.CratonIsolation = 0.65;
+        options.ContinentShape.CratonThickSpreadKm = 5.0;
+        options.TraitField.VoronoiCount = 16;
+        options.DriveShape.CellCount = 10;
+        options.DriveShape.WaveBlend = 0.75;
+        options.DriveShape.HotspotCount = 10;
+        Log(dd::ui::LogLevel::Info, "Preset: Scattered cratons (isolated blocks, 10 mantle cells, 0.75 blend).");
+        break;
     default:
         Log(dd::ui::LogLevel::Info, "Preset: Default (bit-exact baseline).");
         break;
@@ -530,13 +580,25 @@ void StartEditorUi::drawMapPanel()
 
     if (viewportMode == ViewportMode::StartPreview)
     {
-        static constexpr std::array<std::string_view, 4> k_Layers{ "Combined", "Crust", "Stiffness", "Cratons" };
+        static constexpr std::array<std::string_view, 5> k_Layers{ "Combined", "Crust", "Stiffness", "Cratons", "Mantle" };
         int32_t layerIdx = static_cast<int32_t>(previewLayer) - 1;
 
-        if (dd::ui::DrawSegmentedSelector("##preview_layer", k_Layers, layerIdx, 4))
+        if (dd::ui::DrawSegmentedSelector("##preview_layer", k_Layers, layerIdx, 5))
         {
             previewLayer = static_cast<PreviewLayer>(layerIdx + 1);
-            previewDirty = true;
+            preview.RenderToRgba(previewLayer, showMantleOverlay, previewRgba);
+            uploadRgbaToTexture(previewTexture, k_PreviewWidth, k_PreviewHeight, previewRgba);
+        }
+
+        if (previewLayer != PreviewLayer::MantleDrive)
+        {
+            ImGui::SameLine(0.0f, dd::ui::Px(theme.Spacing.Space3));
+
+            if (dd::ui::DrawToggle("##show_mantle", "Mantle overlay", &showMantleOverlay))
+            {
+                preview.RenderToRgba(previewLayer, showMantleOverlay, previewRgba);
+                uploadRgbaToTexture(previewTexture, k_PreviewWidth, k_PreviewHeight, previewRgba);
+            }
         }
     }
     else
@@ -640,7 +702,7 @@ void StartEditorUi::drawLogPanel()
 void StartEditorUi::rebuildPreviewTexture()
 {
     preview.RebuildStart(options);
-    preview.RenderToRgba(previewLayer, previewRgba);
+    preview.RenderToRgba(previewLayer, showMantleOverlay, previewRgba);
     uploadRgbaToTexture(previewTexture, k_PreviewWidth, k_PreviewHeight, previewRgba);
 }
 

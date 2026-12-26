@@ -71,6 +71,7 @@ private:
 
     PreviewLayer previewLayer{ PreviewLayer::Combined };
     ViewportMode viewportMode{ ViewportMode::StartPreview };
+    bool showMantleOverlay{ false };
     int32_t activePreset{ 0 };
     bool presetEdited{ false };
     int32_t previewOrderChoice{ 0 }; // 0 = order 5 (fast), 1 = order 6 (sharp)
@@ -98,6 +99,7 @@ private:
     double lastTimeSeconds{ 0.0 };
     bool layoutBuilt{ false };
     bool previewDirty{ true };
+    bool mantleDirty{ true };
     bool seaLevelDirty{ false };
 };
 

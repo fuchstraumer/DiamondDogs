@@ -8,6 +8,7 @@
 #include <numbers>
 #include <optional>
 #include <span>
+#include <vector>
 
 namespace continuum::sphere
 {
@@ -16,19 +17,16 @@ using math::Double3;
 
 namespace
 {
-    constexpr size_t k_CellCount = 6u;
+    constexpr size_t k_DefaultCellCount = 6u;
     constexpr size_t k_BisectorSamples = 128u;
-    constexpr size_t k_MaxBeltsPerWave = 7u;
-    constexpr double k_WaveMy = 210.0;
-    constexpr double k_FadeMy = 45.0;
+    constexpr size_t k_DefaultMaxBeltsPerWave = 7u;
+    constexpr double k_DefaultWaveMy = 210.0;
     constexpr double k_SwitchJitterMy = 35.0;
     constexpr double k_CenterJitterRad = 15.0 * std::numbers::pi / 180.0;
     constexpr double k_MinBeltRad = 26.0 * std::numbers::pi / 180.0;
     constexpr double k_MaxPolarZ = 0.82; // ~55 deg latitude cap to avoid polar continent crowding
     constexpr double k_GoldenAngle = 2.39996322972865332;
     constexpr double k_BisectorStepRad = 2.0 * std::numbers::pi / static_cast<double>(k_BisectorSamples);
-
-    using CellCenters = std::array<Double3, k_CellCount>;
 
     struct Belt
     {
@@ -52,51 +50,77 @@ namespace
     using BisectorAngles = std::array<SampleAngle, k_BisectorSamples>;
 
     BisectorAngles MakeBisectorAngles() noexcept;
-    CellCenters PlaceCellCenters(uint64_t& state) noexcept;
-    std::optional<Belt> FindBelt(const CellCenters& centers,
+    std::vector<Double3> PlaceCellCenters(uint64_t& state, size_t cell_count);
+    std::optional<Belt> FindBelt(std::span<const Double3> centers,
                                  const BisectorAngles& angles,
                                  size_t first,
-                                 size_t second) noexcept;
-    SourceWindow DrawWindow(uint64_t& state, double wave_start) noexcept;
+                                 size_t second,
+                                 double min_belt_rad) noexcept;
+    SourceWindow DrawWindow(uint64_t& state,
+                            double wave_start,
+                            double wave_my,
+                            double switch_jitter_my) noexcept;
     MantleSourceSpec MakeHotspot(uint64_t& state, double after_end, double planet_radius_km) noexcept;
     MantleSourceSpec MakeLipTrap(const Double3& center, double start_my) noexcept;
-    void SetWindow(MantleSourceSpec& source, const SourceWindow& window, double after_end) noexcept;
+    void SetWindow(MantleSourceSpec& source,
+                   const SourceWindow& window,
+                   double fade_my,
+                   double after_end) noexcept;
 }
 
-std::vector<MantleSourceSpec> BuildConvectionCells(uint32_t seed, double span_my, double planet_radius_km)
+std::vector<MantleSourceSpec> BuildConvectionCells(uint32_t seed,
+                                                   double span_my,
+                                                   double planet_radius_km,
+                                                   const DriveShapeSpec& drive_shape)
 {
+    const size_t cellCount = static_cast<size_t>(std::clamp(drive_shape.CellCount, 4, 16));
+    const double cellScale = (cellCount == k_DefaultCellCount)
+        ? 1.0
+        : std::sqrt(static_cast<double>(k_DefaultCellCount) / static_cast<double>(cellCount));
+    const size_t maxBelts = (cellCount == k_DefaultCellCount)
+        ? k_DefaultMaxBeltsPerWave
+        : static_cast<size_t>(std::lround(static_cast<double>(cellCount)
+                                          * (static_cast<double>(k_DefaultMaxBeltsPerWave)
+                                             / static_cast<double>(k_DefaultCellCount))));
+    const double waveMy = std::max(drive_shape.WaveMy, 30.0);
+    const double fadeMy = std::max(10.0, std::clamp(drive_shape.WaveBlend, 0.0, 1.0) * waveMy);
+    const double switchJitterMy = k_SwitchJitterMy * (waveMy / k_DefaultWaveMy);
+    const double minBeltRad = k_MinBeltRad * cellScale;
+    const int32_t lipPerWave = std::clamp(drive_shape.LipPerWave, 0, 8);
+    const int32_t hotspotCount = std::clamp(drive_shape.HotspotCount, 0, 24);
+
     uint64_t state = MixSeed64(static_cast<uint64_t>(seed) ^ 0x63656c6c7331ull);
     const double afterEnd = span_my + k_SourceSwitchRampMy;
     const BisectorAngles angles = MakeBisectorAngles();
     std::vector<MantleSourceSpec> sources;
 
-    for (int32_t wave = 0; static_cast<double>(wave) * k_WaveMy < span_my; ++wave)
+    for (int32_t wave = 0; static_cast<double>(wave) * waveMy < span_my; ++wave)
     {
-        const double waveStart = static_cast<double>(wave) * k_WaveMy;
-        const CellCenters centers = PlaceCellCenters(state);
+        const double waveStart = static_cast<double>(wave) * waveMy;
+        const std::vector<Double3> centers = PlaceCellCenters(state, cellCount);
 
         // Spreading ridges across the cell interiors, with about the speed of the downwelling belts
         for (const Double3& center : centers)
         {
             const Double3 along = NormalizedOrPole(center.Cross(SeedDirection(state)));
-            const double halfArc = (22.0 + (8.0 * SeedUniform(state))) * std::numbers::pi / 180.0;
+            const double halfArc = (22.0 + (8.0 * SeedUniform(state))) * cellScale * std::numbers::pi / 180.0;
             MantleSourceSpec ridge{};
             ridge.Start = PointOnArc(center, along, -halfArc);
             ridge.End = PointOnArc(center, along, halfArc);
-            ridge.RadiusKm = 550.0;
+            ridge.RadiusKm = 550.0 * cellScale;
             ridge.UpwellingKmPerMy = 22.0 + (6.0 * SeedUniform(state));
             ridge.SwellKm = 0.75;
-            SetWindow(ridge, DrawWindow(state, waveStart), afterEnd);
+            SetWindow(ridge, DrawWindow(state, waveStart, waveMy, switchJitterMy), fadeMy, afterEnd);
             sources.push_back(ridge);
         }
 
         std::vector<Belt> belts;
 
-        for (size_t i = 0; i < k_CellCount; ++i)
+        for (size_t i = 0; i < cellCount; ++i)
         {
-            for (size_t j = i + 1u; j < k_CellCount; ++j)
+            for (size_t j = i + 1u; j < cellCount; ++j)
             {
-                std::optional<Belt> belt = FindBelt(centers, angles, i, j);
+                std::optional<Belt> belt = FindBelt(centers, angles, i, j, minBeltRad);
 
                 if (belt.has_value())
                 {
@@ -107,28 +131,31 @@ std::vector<MantleSourceSpec> BuildConvectionCells(uint32_t seed, double span_my
         }
 
         std::ranges::sort(belts, {}, &Belt::Key);
-        belts.resize(std::min(belts.size(), k_MaxBeltsPerWave));
+        belts.resize(std::min(belts.size(), maxBelts));
 
         for (const Belt& belt : belts)
         {
             MantleSourceSpec source{};
             source.Start = belt.Start;
             source.End = belt.End;
-            source.RadiusKm = 420.0;
+            source.RadiusKm = 420.0 * cellScale;
             source.UpwellingKmPerMy = -(22.0 + (6.0 * SeedUniform(state)));
             const double swirlSign = (SeedUniform(state) < 0.5) ? -1.0 : 1.0;
             source.SwirlKmPerMy = swirlSign * (5.0 + (5.0 * SeedUniform(state)));
             source.SwellKm = -0.85;
-            SetWindow(source, DrawWindow(state, waveStart), afterEnd);
+            SetWindow(source, DrawWindow(state, waveStart, waveMy, switchJitterMy), fadeMy, afterEnd);
             sources.push_back(source);
         }
 
-        // Two staggered flood basalt traps per wave
-        for (int32_t trap = 0; trap < 2; ++trap)
+        // Staggered flood basalt traps per wave
+        for (int32_t trap = 0; trap < lipPerWave; ++trap)
         {
             const size_t cell =
-                static_cast<size_t>(SeedUniform(state) * static_cast<double>(k_CellCount)) % k_CellCount;
-            const double trapMy = waveStart + ((0.25 + (0.55 * static_cast<double>(trap))) * k_WaveMy);
+                static_cast<size_t>(SeedUniform(state) * static_cast<double>(cellCount)) % cellCount;
+            const double frac = (lipPerWave <= 1)
+                ? 0.45
+                : (0.25 + (0.55 * static_cast<double>(trap) / static_cast<double>(lipPerWave - 1)));
+            const double trapMy = waveStart + (frac * waveMy);
 
             if (trapMy < span_my)
             {
@@ -137,7 +164,7 @@ std::vector<MantleSourceSpec> BuildConvectionCells(uint32_t seed, double span_my
         }
     }
 
-    for (int32_t h = 0; h < k_HotspotCount; ++h)
+    for (int32_t h = 0; h < hotspotCount; ++h)
     {
         sources.push_back(MakeHotspot(state, afterEnd, planet_radius_km));
     }
@@ -162,16 +189,16 @@ namespace
     }
 
     // A Fibonacci lattice in a random orientation, each centre moved by up to 15 degrees
-    CellCenters PlaceCellCenters(uint64_t& state) noexcept
+    std::vector<Double3> PlaceCellCenters(uint64_t& state, size_t cell_count)
     {
         const Double3 rotZ = SeedDirection(state);
         const Double3 rotX = NormalizedOrPole(rotZ.Cross(SeedDirection(state)));
         const Double3 rotY = rotZ.Cross(rotX);
-        CellCenters centers{};
+        std::vector<Double3> centers(cell_count);
 
-        for (size_t i = 0; i < k_CellCount; ++i)
+        for (size_t i = 0; i < cell_count; ++i)
         {
-            const double z = 1.0 - (2.0 * (static_cast<double>(i) + 0.5) / static_cast<double>(k_CellCount));
+            const double z = 1.0 - (2.0 * (static_cast<double>(i) + 0.5) / static_cast<double>(cell_count));
             const double radius = std::sqrt(std::max(0.0, 1.0 - (z * z)));
             const double phi = k_GoldenAngle * static_cast<double>(i);
             const Double3 base = NormalizedOrPole(rotX * (radius * std::cos(phi))
@@ -187,10 +214,11 @@ namespace
 
     // The Voronoi edge between two cells: the part of their bisector circle on which no other centre is
     // closer
-    std::optional<Belt> FindBelt(const CellCenters& centers,
+    std::optional<Belt> FindBelt(std::span<const Double3> centers,
                                  const BisectorAngles& angles,
                                  size_t first,
-                                 size_t second) noexcept
+                                 size_t second,
+                                 double min_belt_rad) noexcept
     {
         const Double3 between = centers[second] - centers[first];
         const double distance = between.Length();
@@ -206,6 +234,7 @@ namespace
         const Double3 u = NormalizedOrPole(normal.Cross(reference));
         const Double3 v = normal.Cross(u);
         std::array<bool, k_BisectorSamples> onEdge{};
+        const size_t cellCount = centers.size();
 
         for (size_t s = 0; s < k_BisectorSamples; ++s)
         {
@@ -213,7 +242,7 @@ namespace
             const double pairDot = point.Dot(centers[first]);
             onEdge[s] = true;
 
-            for (size_t k = 0; k < k_CellCount; ++k)
+            for (size_t k = 0; k < cellCount; ++k)
             {
                 const bool closer = point.Dot(centers[k]) > pairDot + 1e-9;
                 onEdge[s] = onEdge[s] && (k == first || k == second || !closer);
@@ -235,7 +264,7 @@ namespace
         const double edgeRad = 2.0 * std::numbers::pi * edgeSamples / static_cast<double>(k_BisectorSamples);
 
         // No start: the edge is empty or a full circle
-        if (start == k_BisectorSamples || edgeRad < k_MinBeltRad)
+        if (start == k_BisectorSamples || edgeRad < min_belt_rad)
         {
             return std::nullopt;
         }
@@ -253,17 +282,20 @@ namespace
     }
 
     // The sources of the first wave are on from the start
-    SourceWindow DrawWindow(uint64_t& state, double wave_start) noexcept
+    SourceWindow DrawWindow(uint64_t& state,
+                            double wave_start,
+                            double wave_my,
+                            double switch_jitter_my) noexcept
     {
         SourceWindow window{ .OnMy = 0.0, .OffMy = 0.0 };
 
         if (wave_start > 0.0)
         {
-            window.OnMy = std::max(0.0, wave_start + (((2.0 * SeedUniform(state)) - 1.0) * k_SwitchJitterMy));
+            window.OnMy = std::max(0.0, wave_start + (((2.0 * SeedUniform(state)) - 1.0) * switch_jitter_my));
         }
 
-        const double waveEnd = wave_start + k_WaveMy;
-        window.OffMy = waveEnd + (((2.0 * SeedUniform(state)) - 1.0) * k_SwitchJitterMy);
+        const double waveEnd = wave_start + wave_my;
+        window.OffMy = waveEnd + (((2.0 * SeedUniform(state)) - 1.0) * switch_jitter_my);
         return window;
     }
 
@@ -308,14 +340,17 @@ namespace
 
     // The fades are centred on the switch times. A source that is on from the start, or on at the end of the
     // run, has its ramp outside the run.
-    void SetWindow(MantleSourceSpec& source, const SourceWindow& window, double after_end) noexcept
+    void SetWindow(MantleSourceSpec& source,
+                   const SourceWindow& window,
+                   double fade_my,
+                   double after_end) noexcept
     {
-        const double fadeEnd = window.OffMy + (0.5 * k_FadeMy);
+        const double fadeEnd = window.OffMy + (0.5 * fade_my);
         const bool fromStart = window.OnMy <= 0.0;
-        source.StartMy = fromStart ? -k_SourceSwitchRampMy : window.OnMy - (0.5 * k_FadeMy);
-        source.RampInMy = fromStart ? k_SourceSwitchRampMy : k_FadeMy;
+        source.StartMy = fromStart ? -k_SourceSwitchRampMy : window.OnMy - (0.5 * fade_my);
+        source.RampInMy = fromStart ? k_SourceSwitchRampMy : fade_my;
         source.EndMy = std::min(fadeEnd, after_end);
-        source.RampOutMy = (fadeEnd < after_end) ? k_FadeMy : k_SourceSwitchRampMy;
+        source.RampOutMy = (fadeEnd < after_end) ? fade_my : k_SourceSwitchRampMy;
     }
 }
 

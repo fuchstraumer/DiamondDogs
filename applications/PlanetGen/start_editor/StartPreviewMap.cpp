@@ -1,4 +1,6 @@
 #include "StartPreviewMap.hpp"
+#include "MantleSchedule.hpp"
+#include "MantleSources.hpp"
 #include "SphereConstants.hpp"
 #include "SphereContinents.hpp"
 #include "SphereMesh.hpp"
@@ -60,6 +62,14 @@ namespace
                                      IntVector8 craton_id,
                                      FloatVector8 trait,
                                      VectorMask8 is_coast) noexcept;
+    Rgb8Vec ColorizeMantleBase8(FloatVector8 thick_km,
+                                FloatVector8 rel_elev_km,
+                                FloatVector8 mantle_drive,
+                                FloatVector8 mantle_hotspot,
+                                VectorMask8 is_coast) noexcept;
+    Rgb8Vec BlendMantleOverlay8(const Rgb8Vec& base,
+                                FloatVector8 mantle_drive,
+                                FloatVector8 mantle_hotspot) noexcept;
     bool Differs(double a, double b) noexcept;
 }
 
@@ -77,6 +87,19 @@ void StartPreviewMap::EnsureOrder(uint32_t target_order, double radius_km)
     const float initSeaFloorKm = static_cast<float>(continuum::sphere::k_RidgeElevationKm
         - (continuum::sphere::k_SeaFloorSinkKmPerRootMy * std::sqrt(continuum::sphere::k_InitialSeaFloorAgeMy)));
     initOceanElevKm.assign(cellCount, initSeaFloorKm);
+    cellDirX.resize(cellCount);
+    cellDirY.resize(cellCount);
+    cellDirZ.resize(cellCount);
+
+    for (size_t i = 0u; i < cellCount; ++i)
+    {
+        cellDirX[i] = static_cast<float>(mesh.CellDirs[i].x);
+        cellDirY[i] = static_cast<float>(mesh.CellDirs[i].y);
+        cellDirZ[i] = static_cast<float>(mesh.CellDirs[i].z);
+    }
+
+    mantleDrive.assign(cellCount, 0.0f);
+    mantleHotspot.assign(cellCount, 0.0f);
     isCoast.assign(cellCount, 0u);
     cellRgba.assign(cellCount, 0);
 
@@ -140,9 +163,153 @@ void StartPreviewMap::RebuildStart(const continuum::sphere::RunOptions& options)
                                              options.World.CrustBuoyancy,
                                              elevKm);
     UpdateSeaLevel(options.World.WaterVolumeKm3);
+    RebuildMantle(options);
 
     const auto tEnd = std::chrono::steady_clock::now();
     lastBuildMs = std::chrono::duration<double, std::milli>(tEnd - tStart).count();
+}
+
+void StartPreviewMap::RebuildMantle(const continuum::sphere::RunOptions& options)
+{
+    EnsureOrder(options.Order, options.World.RadiusKm);
+    const int32_t cellCount = static_cast<int32_t>(cellDirX.size());
+    mantleDrive.assign(static_cast<size_t>(cellCount), 0.0f);
+    mantleHotspot.assign(static_cast<size_t>(cellCount), 0.0f);
+
+    std::vector<continuum::sphere::MantleSourceSpec> sources =
+        continuum::sphere::BuildConvectionCells(options.Seed,
+                                                options.SpanMy,
+                                                options.World.RadiusKm,
+                                                options.DriveShape);
+
+    if (options.DriveShape.SegmentDeg > 0.0)
+    {
+        sources = continuum::sphere::SegmentDriveArcs(sources, options.Seed, options.DriveShape, options.World.RadiusKm);
+    }
+
+    struct DriveStamp
+    {
+        float X;
+        float Y;
+        float Z;
+        float InvTwoSigmaSq;
+        float SignedWeight;
+    };
+
+    struct HotspotStamp
+    {
+        float X;
+        float Y;
+        float Z;
+        float CosThreshold;
+    };
+
+    std::vector<DriveStamp> driveStamps;
+    std::vector<HotspotStamp> hotspotStamps;
+    const double radiusKm = options.World.RadiusKm;
+
+    for (const continuum::sphere::MantleSourceSpec& src : sources)
+    {
+        if (src.StartMy > 0.0 || src.EndMy <= 0.0)
+        {
+            continue;
+        }
+
+        if (src.UpwellingKmPerMy != 0.0)
+        {
+            const math::Double3 a = continuum::sphere::NormalizedOrPole(src.Start);
+            const math::Double3 b = continuum::sphere::NormalizedOrPole(src.End);
+            const double arcRad = std::acos(std::clamp(a.Dot(b), -1.0, 1.0));
+            const double sigmaRad = std::max(src.RadiusKm / radiusKm, 0.015);
+            const int32_t sampleCount = std::max(1, static_cast<int32_t>(std::ceil(arcRad / (0.65 * sigmaRad))) + 1);
+            const math::Double3 axis = continuum::sphere::NormalizedOrPole(a.Cross(b));
+            const math::Double3 ahead = axis.Cross(a);
+            const float invTwoSigmaSq = static_cast<float>(1.0 / (sigmaRad * sigmaRad));
+            const float signWeight = static_cast<float>((src.UpwellingKmPerMy > 0.0 ? 1.0 : -1.0)
+                                                        * std::clamp(std::abs(src.UpwellingKmPerMy) / 25.0, 0.25, 1.5));
+
+            for (int32_t k = 0; k < sampleCount; ++k)
+            {
+                const double frac = (sampleCount > 1)
+                    ? (static_cast<double>(k) / static_cast<double>(sampleCount - 1))
+                    : 0.0;
+                const math::Double3 p = (sampleCount > 1)
+                    ? continuum::sphere::PointOnArc(a, ahead, arcRad * frac)
+                    : a;
+                driveStamps.push_back(DriveStamp
+                {
+                    .X = static_cast<float>(p.x),
+                    .Y = static_cast<float>(p.y),
+                    .Z = static_cast<float>(p.z),
+                    .InvTwoSigmaSq = invTwoSigmaSq,
+                    .SignedWeight = signWeight,
+                });
+            }
+        }
+        else if (src.DepositKm3PerYr > 0.0 && src.LipFactor <= 0.0)
+        {
+            const math::Double3 p = continuum::sphere::NormalizedOrPole(src.Start);
+            const double dotRadiusRad = std::max(src.RadiusKm * 1.1 / radiusKm, 0.032);
+            hotspotStamps.push_back(HotspotStamp
+            {
+                .X = static_cast<float>(p.x),
+                .Y = static_cast<float>(p.y),
+                .Z = static_cast<float>(p.z),
+                .CosThreshold = static_cast<float>(std::cos(dotRadiusRad)),
+            });
+        }
+    }
+
+    const FloatVector8 zero = FloatVector8::Zero();
+    const FloatVector8 one = FloatVector8::Replicate(1.0f);
+    const FloatVector8 negOne = FloatVector8::Replicate(-1.0f);
+
+    for (int32_t i = 0; i + 8 <= cellCount; i += 8)
+    {
+        const FloatVector8 cx = FloatVector8::Load(cellDirX.data() + i);
+        const FloatVector8 cy = FloatVector8::Load(cellDirY.data() + i);
+        const FloatVector8 cz = FloatVector8::Load(cellDirZ.data() + i);
+
+        FloatVector8 posMax = zero;
+        FloatVector8 negMax = zero;
+
+        for (const DriveStamp& st : driveStamps)
+        {
+            const FloatVector8 dot = (cx * FloatVector8::Replicate(st.X))
+                                     + (cy * FloatVector8::Replicate(st.Y))
+                                     + (cz * FloatVector8::Replicate(st.Z));
+            const FloatVector8 oneMinusDot = (one - dot).Max(zero);
+            // Fast rational kernel 1 / (1 + d^2 / sigma^2) avoids exp() in the preview pass.
+            const FloatVector8 falloff = one / (one + (oneMinusDot * FloatVector8::Replicate(st.InvTwoSigmaSq * 3.5f)));
+            const FloatVector8 contrib = (falloff - FloatVector8::Replicate(0.28f)).Max(zero)
+                                         * FloatVector8::Replicate(std::abs(st.SignedWeight) * 1.45f);
+
+            if (st.SignedWeight > 0.0f)
+            {
+                posMax = posMax.Max(contrib);
+            }
+            else
+            {
+                negMax = negMax.Max(contrib);
+            }
+        }
+
+        const FloatVector8 netDrive = (posMax - negMax).Max(negOne).Min(one);
+        netDrive.Store(mantleDrive.data() + i);
+
+        FloatVector8 hot = zero;
+
+        for (const HotspotStamp& hs : hotspotStamps)
+        {
+            const FloatVector8 dot = (cx * FloatVector8::Replicate(hs.X))
+                                     + (cy * FloatVector8::Replicate(hs.Y))
+                                     + (cz * FloatVector8::Replicate(hs.Z));
+            const VectorMask8 inside = dot.CompareGreaterOrEqual(FloatVector8::Replicate(hs.CosThreshold));
+            hot = math::Select(inside, hot, one);
+        }
+
+        hot.Store(mantleHotspot.data() + i);
+    }
 }
 
 void StartPreviewMap::UpdateSeaLevel(double target_water_vol_km3) noexcept
@@ -245,7 +412,7 @@ void StartPreviewMap::UpdateSeaLevel(double target_water_vol_km3) noexcept
     dryCoastRoughness = (dryAreaKm2 > 0.0) ? (coastLenKm / std::sqrt(dryAreaKm2)) : 0.0;
 }
 
-void StartPreviewMap::RenderToRgba(PreviewLayer layer, std::span<uint8_t> out_rgba)
+void StartPreviewMap::RenderToRgba(PreviewLayer layer, bool overlay_mantle, std::span<uint8_t> out_rgba)
 {
     const size_t pixelCount = static_cast<size_t>(k_PreviewWidth) * static_cast<size_t>(k_PreviewHeight);
 
@@ -263,8 +430,9 @@ void StartPreviewMap::RenderToRgba(PreviewLayer layer, std::span<uint8_t> out_rg
     const FloatVector8 zeroVec = FloatVector8::Zero();
     const FloatVector8 negOneVec = FloatVector8::Replicate(-1.0f);
     const FloatVector8 posOneVec = FloatVector8::Replicate(1.0f);
+    const bool applyOverlay = overlay_mantle && (layer != PreviewLayer::MantleDrive);
 
-    // Colorize per-cell (12k at o5 / 49k at o6) in 8-wide SIMD, then gather-blit 524k pixels.
+    // Colorize per-cell (12k at o5 / 49k at o6 / 196k at o7) in 8-wide SIMD, then gather-blit 524k pixels.
     for (int32_t i = 0; i + 8 <= cellCount; i += 8)
     {
         const FloatVector8 thick = FloatVector8::Load(scene.T0.data() + i);
@@ -276,28 +444,49 @@ void StartPreviewMap::RenderToRgba(PreviewLayer layer, std::span<uint8_t> out_rg
         const FloatVector8 clampedTrait = rawTrait.Max(negOneVec).Min(posOneVec);
         const FloatVector8 trait = math::Select(hasCrust, zeroVec, clampedTrait);
         const VectorMask8 coastMask = VectorMask8::LoadBytes(isCoast.data() + i);
+        const FloatVector8 drive = FloatVector8::Load(mantleDrive.data() + i);
+        const FloatVector8 hot = FloatVector8::Load(mantleHotspot.data() + i);
 
         IntVector8 packed = IntVector8::Zero();
 
-        switch (layer)
+        if (layer == PreviewLayer::MantleDrive)
         {
-        case PreviewLayer::CrustThickness:
-            packed = ColorizeCrust8(thick, relElev, coastMask);
-            break;
-        case PreviewLayer::Stiffness:
-            packed = ColorizeStiffness8(thick, relElev, trait, coastMask);
-            break;
-        case PreviewLayer::CratonBlocks:
-            packed = ColorizeCratonBlocks8(thick,
-                                           relElev,
-                                           IntVector8::Load(cratonIds.data() + i),
-                                           trait,
-                                           coastMask);
-            break;
-        case PreviewLayer::Combined:
-        default:
-            packed = ColorizeCombined8(thick, relElev, trait, coastMask);
-            break;
+            packed = PackRgba8(ColorizeMantleBase8(thick, relElev, drive, hot, coastMask));
+        }
+        else
+        {
+            switch (layer)
+            {
+            case PreviewLayer::CrustThickness:
+                packed = ColorizeCrust8(thick, relElev, coastMask);
+                break;
+            case PreviewLayer::Stiffness:
+                packed = ColorizeStiffness8(thick, relElev, trait, coastMask);
+                break;
+            case PreviewLayer::CratonBlocks:
+                packed = ColorizeCratonBlocks8(thick,
+                                               relElev,
+                                               IntVector8::Load(cratonIds.data() + i),
+                                               trait,
+                                               coastMask);
+                break;
+            case PreviewLayer::Combined:
+            default:
+                packed = ColorizeCombined8(thick, relElev, trait, coastMask);
+                break;
+            }
+
+            if (applyOverlay)
+            {
+                const IntVector8 maskFF = IntVector8::Replicate(0xFF);
+                const Rgb8Vec baseRgb
+                {
+                    FloatVector8::FromInt(packed & maskFF),
+                    FloatVector8::FromInt(packed.ShiftRightLogical(8) & maskFF),
+                    FloatVector8::FromInt(packed.ShiftRightLogical(16) & maskFF),
+                };
+                packed = PackRgba8(BlendMantleOverlay8(baseRgb, drive, hot));
+            }
         }
 
         packed.Store(cellRgba.data() + i);
@@ -419,6 +608,11 @@ std::string BuildCliFlags(const continuum::sphere::RunOptions& options)
         flags += std::format(" --start-craton-outline={:.2f}", s.CratonOutlineMix);
     }
 
+    if (Differs(s.CratonIsolation, ds.CratonIsolation))
+    {
+        flags += std::format(" --start-craton-isolation={:.2f}", s.CratonIsolation);
+    }
+
     const continuum::sphere::TraitFieldSpec& t = options.TraitField;
     const continuum::sphere::TraitFieldSpec& dt = def.TraitField;
 
@@ -450,6 +644,34 @@ std::string BuildCliFlags(const continuum::sphere::RunOptions& options)
     if (Differs(t.BeltTrait, dt.BeltTrait))
     {
         flags += std::format(" --voronoi-belt-trait={:.2f}", t.BeltTrait);
+    }
+
+    const continuum::sphere::DriveShapeSpec& d = options.DriveShape;
+    const continuum::sphere::DriveShapeSpec& dd = def.DriveShape;
+
+    if (d.CellCount != dd.CellCount)
+    {
+        flags += std::format(" --drive-cells={}", d.CellCount);
+    }
+
+    if (Differs(d.WaveMy, dd.WaveMy))
+    {
+        flags += std::format(" --drive-wave-my={:.0f}", d.WaveMy);
+    }
+
+    if (Differs(d.WaveBlend, dd.WaveBlend))
+    {
+        flags += std::format(" --drive-wave-blend={:.2f}", d.WaveBlend);
+    }
+
+    if (d.HotspotCount != dd.HotspotCount)
+    {
+        flags += std::format(" --drive-hotspots={}", d.HotspotCount);
+    }
+
+    if (d.LipPerWave != dd.LipPerWave)
+    {
+        flags += std::format(" --drive-lips={}", d.LipPerWave);
     }
 
     return flags;
@@ -644,6 +866,35 @@ namespace
 
         const Rgb8Vec landOrShelf = SelectRgb(isPlateau, cratonColor, plateauColor);
         return PackRgba8(SelectRgb(isOcean, landOrShelf, SolidRgb(14.0f, 26.0f, 46.0f)));
+    }
+
+    Rgb8Vec ColorizeMantleBase8(FloatVector8 thick_km,
+                                FloatVector8 rel_elev_km,
+                                FloatVector8 mantle_drive,
+                                FloatVector8 mantle_hotspot,
+                                VectorMask8 is_coast) noexcept
+    {
+        const FloatVector8 zero = FloatVector8::Zero();
+        const VectorMask8 isOcean = thick_km.CompareLessOrEqual(FloatVector8::Replicate(static_cast<float>(continuum::sphere::k_EpsKm)));
+        const VectorMask8 isDry = (~isOcean) & rel_elev_km.CompareGreaterOrEqual(zero);
+
+        Rgb8Vec base = SelectRgb(isDry, SolidRgb(20.0f, 24.0f, 32.0f), SolidRgb(54.0f, 60.0f, 68.0f));
+        base = BlendMantleOverlay8(base, mantle_drive, mantle_hotspot);
+        return SelectRgb(is_coast, base, LerpRgb(base, SolidRgb(236.0f, 242.0f, 248.0f), FloatVector8::Replicate(0.65f)));
+    }
+
+    Rgb8Vec BlendMantleOverlay8(const Rgb8Vec& base,
+                                FloatVector8 mantle_drive,
+                                FloatVector8 mantle_hotspot) noexcept
+    {
+        const FloatVector8 upStrength = Clamp01((mantle_drive - FloatVector8::Replicate(0.10f)) * FloatVector8::Replicate(1.15f))
+                                        * FloatVector8::Replicate(0.75f);
+        const FloatVector8 downStrength = Clamp01(((-mantle_drive) - FloatVector8::Replicate(0.10f)) * FloatVector8::Replicate(1.15f))
+                                          * FloatVector8::Replicate(0.75f);
+        Rgb8Vec out = LerpRgb(base, SolidRgb(238.0f, 92.0f, 56.0f), upStrength);
+        out = LerpRgb(out, SolidRgb(64.0f, 144.0f, 246.0f), downStrength);
+        const VectorMask8 isHot = mantle_hotspot.CompareGreater(FloatVector8::Replicate(0.5f));
+        return SelectRgb(isHot, out, SolidRgb(252.0f, 214.0f, 76.0f));
     }
 
     bool Differs(double a, double b) noexcept

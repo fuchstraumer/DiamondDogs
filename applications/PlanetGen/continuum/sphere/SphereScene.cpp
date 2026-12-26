@@ -74,7 +74,7 @@ SphereSceneData BuildSphereScene(SphereSceneKind kind,
                         continent_shape,
                         trait_field,
                         scene);
-    scene.MantleSources = BuildConvectionCells(seed, span_my, mesh.RadiusKm);
+    scene.MantleSources = BuildConvectionCells(seed, span_my, mesh.RadiusKm, drive_shape);
     scene.MantleSourceReserve = k_HeatRiftReserve;
 
     if (drive_shape.SegmentDeg > 0.0)

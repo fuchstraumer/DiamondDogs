@@ -22,6 +22,7 @@ enum class PreviewLayer : uint8_t
     CrustThickness = 2,
     Stiffness = 3,
     CratonBlocks = 4,
+    MantleDrive = 5,
 };
 
 // Holds a cached HEALPix mesh and equirectangular pixel->cell lookup table for instant start-state preview.
@@ -30,8 +31,9 @@ class StartPreviewMap
 public:
     void EnsureOrder(uint32_t order, double radius_km);
     void RebuildStart(const continuum::sphere::RunOptions& options);
+    void RebuildMantle(const continuum::sphere::RunOptions& options);
     void UpdateSeaLevel(double target_water_vol_km3) noexcept;
-    void RenderToRgba(PreviewLayer layer, std::span<uint8_t> out_rgba);
+    void RenderToRgba(PreviewLayer layer, bool overlay_mantle, std::span<uint8_t> out_rgba);
 
     [[nodiscard]] const continuum::sphere::StartPreviewMetrics& Metrics() const noexcept;
     [[nodiscard]] double DryLandFraction() const noexcept;
@@ -52,6 +54,11 @@ private:
     std::vector<int32_t> edgeCellA;
     std::vector<int32_t> edgeCellB;
     std::vector<float> edgeLenKm;
+    std::vector<float> cellDirX;
+    std::vector<float> cellDirY;
+    std::vector<float> cellDirZ;
+    std::vector<float> mantleDrive;
+    std::vector<float> mantleHotspot;
     std::vector<uint8_t> isCoast;
     std::vector<int32_t> cellRgba;
     std::vector<int32_t> pixelToCell;

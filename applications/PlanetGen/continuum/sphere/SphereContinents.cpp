@@ -223,13 +223,16 @@ namespace
 
         const VoronoiCratons cratons = BuildVoronoiCratons(noiseSeed, trait_field);
         const double outlineMix = std::clamp(continent_shape.CratonOutlineMix, 0.0, 1.0);
+        const double isolation = std::clamp(continent_shape.CratonIsolation, 0.0, 1.0);
         const double thickSpreadKm = std::max(continent_shape.CratonThickSpreadKm, 0.0);
-        const bool needAllCratons = (outlineMix > 0.0 || thickSpreadKm > 0.0 || out_craton_id != nullptr);
+        const bool needAllCratons =
+            (outlineMix > 0.0 || isolation > 0.0 || thickSpreadKm > 0.0 || out_craton_id != nullptr);
         std::vector<size_t> cellCraton;
 
         if (needAllCratons)
         {
             cellCraton.resize(cellCount);
+            const double channelKm = std::max(trait_field.VoronoiBeltKm * 0.75, 180.0);
             const auto assignCratonSlice = [&](size_t begin, size_t end)
             {
                 for (size_t i = begin; i < end; ++i)
@@ -240,6 +243,13 @@ namespace
                     if (outlineMix > 0.0)
                     {
                         score[i] = ((1.0 - outlineMix) * score[i]) + (outlineMix * cratons.OutlineScores[nearest.First]);
+                    }
+
+                    if (isolation > 0.0)
+                    {
+                        const double edgeKm = 0.5 * (nearest.SecondRad - nearest.FirstRad) * mesh.RadiusKm;
+                        const double t = Smoothstep01(std::clamp(edgeKm / channelKm, 0.0, 1.0));
+                        score[i] -= isolation * 0.65 * (1.0 - t);
                     }
                 }
             };

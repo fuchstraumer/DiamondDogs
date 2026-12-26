@@ -13,7 +13,8 @@ namespace continuum::sphere
 // downwelling belts on the edges between them, flood basalt traps and drifting hotspots.
 [[nodiscard]] std::vector<MantleSourceSpec> BuildConvectionCells(uint32_t seed,
                                                                  double span_my,
-                                                                 double planet_radius_km);
+                                                                 double planet_radius_km,
+                                                                 const DriveShapeSpec& drive_shape);
 
 }
 

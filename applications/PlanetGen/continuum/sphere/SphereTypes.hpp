@@ -43,6 +43,7 @@ namespace continuum::sphere
         double CoastRampKm;         // distance over which coastal crust ramps to craton interior thickness
         double CratonThickSpreadKm; // per-craton interior crust thickness offset +/-spread in km (0 = uniform)
         double CratonOutlineMix;    // blend [0..1] from continuous noise to per-craton block land/sea outline
+        double CratonIsolation;     // blend [0..1] carving ocean channels along craton sutures to separate starting blocks
     };
 
     // Initial trait (stiffness) field of noise_earth: convex cratons with weak belts between them (continuum README,
@@ -76,6 +77,11 @@ namespace continuum::sphere
         double Bend;
         double StrengthJitter;
         double TimeJitter;
+        int32_t CellCount;    // convection cells per wave (default 6)
+        double WaveMy;        // wave duration in My (default 210)
+        double WaveBlend;     // crossfade strength between waves [0..1] (default 45/210)
+        int32_t HotspotCount; // drifting mantle plumes (default 6)
+        int32_t LipPerWave;   // flood basalt traps per wave (default 2)
     };
 
     // Heat-driven rifting. Continents insulate the mantle: a heat field relaxes toward the smoothed continental
