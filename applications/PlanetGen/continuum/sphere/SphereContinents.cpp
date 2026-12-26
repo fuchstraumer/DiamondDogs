@@ -23,8 +23,17 @@ using math::Double3;
 
 namespace
 {
-    constexpr double k_BeltTrait = -0.95;
-    constexpr double k_VoronoiMobileShare = 0.15;
+    constexpr uint64_t k_VoronoiSeedSalt = 0x766f726f6e6f69ull;
+    constexpr uint64_t k_CratonExtraSalt = 0x637261746f6e7332ull;
+
+    struct VoronoiCratons
+    {
+        std::vector<Double3> Seeds;
+        std::vector<double> Traits;
+        std::vector<double> OutlineScores;
+        std::vector<double> ThickOffsetNorm;
+        uint64_t EdgeBaseState{ 0ull };
+    };
 
     struct LandField
     {
@@ -42,12 +51,19 @@ namespace
         double SecondRad;
     };
 
-    Double3 WarpDirection(const Double3& dir, uint32_t noise_seed) noexcept;
+    Double3 WarpDirection(const Double3& dir,
+                          uint32_t noise_seed,
+                          double warp_freq,
+                          double warp_amp) noexcept;
+    VoronoiCratons BuildVoronoiCratons(uint32_t noise_seed, const TraitFieldSpec& spec);
     std::vector<uint32_t> FindOceanCells(std::span<const double> score, double land_fraction);
     std::vector<double> DistanceFromCellsKm(const SphereMeshData& mesh,
                                             std::span<const uint32_t> cells,
                                             double reach_km);
-    void SeedVoronoiTraits(const LandField& land, const TraitFieldSpec& spec, SphereSceneData& scene);
+    void SeedVoronoiTraits(const LandField& land,
+                           const VoronoiCratons& cratons,
+                           const TraitFieldSpec& spec,
+                           SphereSceneData& scene);
     void SeedTerranes(const SphereMeshData& mesh,
                       uint32_t seed,
                       uint32_t noise_seed,
@@ -60,7 +76,17 @@ namespace
     std::vector<uint32_t> FindDeepOcean(const SphereMeshData& mesh, const SphereSceneData& scene);
     NearestSeeds FindNearestSeeds(const Double3& dir, std::span<const Double3> seeds) noexcept;
     double Smoothstep01(double x) noexcept;
-    double WeakenByBelt(double craton_trait, double belt) noexcept;
+    double WeakenByBelt(double craton_trait, double belt, double belt_trait) noexcept;
+    void SeedNoiseContinentsInternal(const SphereMeshData& mesh,
+                                     uint32_t seed,
+                                     double land_fraction,
+                                     double craton_interior_km,
+                                     int32_t terrane_count,
+                                     const ContinentShapeSpec& continent_shape,
+                                     const TraitFieldSpec& trait_field,
+                                     SphereSceneData& scene,
+                                     std::vector<int32_t>* out_craton_id);
+    StartPreviewMetrics ComputeStartMetrics(const SphereMeshData& mesh, const SphereSceneData& scene) noexcept;
     void SetTrait(SphereSceneData& scene, uint32_t cell, double trait) noexcept;
 }
 
@@ -69,68 +95,262 @@ void SeedNoiseContinents(const SphereMeshData& mesh,
                          double land_fraction,
                          double craton_interior_km,
                          int32_t terrane_count,
+                         const ContinentShapeSpec& continent_shape,
                          const TraitFieldSpec& trait_field,
                          SphereSceneData& scene)
 {
+    SeedNoiseContinentsInternal(mesh,
+                                seed,
+                                land_fraction,
+                                craton_interior_km,
+                                terrane_count,
+                                continent_shape,
+                                trait_field,
+                                scene,
+                                nullptr);
+}
+
+StartPreviewMetrics SeedNoiseContinentsPreview(const SphereMeshData& mesh,
+                                               uint32_t seed,
+                                               double land_fraction,
+                                               double craton_interior_km,
+                                               int32_t terrane_count,
+                                               const ContinentShapeSpec& continent_shape,
+                                               const TraitFieldSpec& trait_field,
+                                               SphereSceneData& scene,
+                                               std::vector<int32_t>& out_craton_id)
+{
     const size_t cellCount = mesh.CellDirs.size();
-    const uint32_t noiseSeed = static_cast<uint32_t>(MixSeed64(seed) & 0xffffffffu);
-    std::vector<Double3> warpedDirs(cellCount);
-    std::vector<double> score(cellCount);
-
-    // Continent score: domain-warped macro fBm plus unwarped detail
-    for (size_t i = 0; i < cellCount; ++i)
-    {
-        const Double3 r = mesh.CellDirs[i];
-        warpedDirs[i] = WarpDirection(r, noiseSeed);
-        const double macro = Fbm3D(warpedDirs[i] * k_NoiseMacroFreq, noiseSeed + 707u, k_NoiseMacroOctaves);
-        const double detail = Fbm3D(r * k_NoiseDetailFreq, noiseSeed + 808u, k_NoiseDetailOctaves);
-        score[i] = (k_NoiseMacroWeight * macro) + ((1.0 - k_NoiseMacroWeight) * detail);
-    }
-
-    const std::vector<double> coastKm = DistanceFromCellsKm(mesh,
-                                                            FindOceanCells(score, land_fraction),
-                                                            std::numeric_limits<double>::infinity());
-    std::vector<uint32_t> landCells;
-
-    for (size_t i = 0; i < cellCount; ++i)
-    {
-        const double thicknessKm = craton_interior_km * std::clamp(coastKm[i] / k_NoiseCoastRampKm, 0.0, 1.0);
-        scene.T0[i] = static_cast<float>(thicknessKm);
-
-        if (thicknessKm > 0.0)
-        {
-            landCells.push_back(static_cast<uint32_t>(i));
-        }
-    }
-
-    const LandField land
-    {
-        .WarpedDirs = warpedDirs,
-        .LandCells = landCells,
-        .NoiseSeed = noiseSeed,
-        .RadiusKm = mesh.RadiusKm,
-    };
-
-    SeedVoronoiTraits(land, trait_field, scene);
-
-    if (terrane_count > 0)
-    {
-        SeedTerranes(mesh, seed, noiseSeed, terrane_count, scene);
-    }
+    scene.T0.assign(cellCount, 0.0f);
+    scene.Trait0.assign(cellCount, 0.0f);
+    scene.Lip0.assign(cellCount, 0.0f);
+    SeedNoiseContinentsInternal(mesh,
+                                seed,
+                                land_fraction,
+                                craton_interior_km,
+                                terrane_count,
+                                continent_shape,
+                                trait_field,
+                                scene,
+                                &out_craton_id);
+    return ComputeStartMetrics(mesh, scene);
 }
 
 namespace
 {
-    Double3 WarpDirection(const Double3& dir, uint32_t noise_seed) noexcept
+    void SeedNoiseContinentsInternal(const SphereMeshData& mesh,
+                                     uint32_t seed,
+                                     double land_fraction,
+                                     double craton_interior_km,
+                                     int32_t terrane_count,
+                                     const ContinentShapeSpec& continent_shape,
+                                     const TraitFieldSpec& trait_field,
+                                     SphereSceneData& scene,
+                                     std::vector<int32_t>* out_craton_id)
     {
-        const Double3 p = dir * k_NoiseWarpFreq;
+        const size_t cellCount = mesh.CellDirs.size();
+        const uint32_t noiseSeed = static_cast<uint32_t>(MixSeed64(seed) & 0xffffffffu);
+        std::vector<Double3> warpedDirs(cellCount);
+        std::vector<double> score(cellCount);
+
+        // Continent score: domain-warped macro fBm plus unwarped detail.
+        for (size_t i = 0; i < cellCount; ++i)
+        {
+            const Double3 r = mesh.CellDirs[i];
+            warpedDirs[i] = WarpDirection(r, noiseSeed, continent_shape.WarpFreq, continent_shape.WarpAmp);
+            const double macro = Fbm3D(warpedDirs[i] * continent_shape.MacroFreq,
+                                       noiseSeed + 707u,
+                                       k_NoiseMacroOctaves,
+                                       continent_shape.NoiseGain);
+            const double detail = Fbm3D(r * continent_shape.DetailFreq,
+                                        noiseSeed + 808u,
+                                        k_NoiseDetailOctaves,
+                                        continent_shape.NoiseGain);
+            score[i] = (continent_shape.MacroWeight * macro) + ((1.0 - continent_shape.MacroWeight) * detail);
+        }
+
+        const VoronoiCratons cratons = BuildVoronoiCratons(noiseSeed, trait_field);
+        const double outlineMix = std::clamp(continent_shape.CratonOutlineMix, 0.0, 1.0);
+        const double thickSpreadKm = std::max(continent_shape.CratonThickSpreadKm, 0.0);
+        const bool needAllCratons = (outlineMix > 0.0 || thickSpreadKm > 0.0 || out_craton_id != nullptr);
+        std::vector<size_t> cellCraton;
+
+        if (needAllCratons)
+        {
+            cellCraton.resize(cellCount);
+
+            for (size_t i = 0; i < cellCount; ++i)
+            {
+                const NearestSeeds nearest = FindNearestSeeds(warpedDirs[i], cratons.Seeds);
+                cellCraton[i] = nearest.First;
+
+                if (outlineMix > 0.0)
+                {
+                    score[i] = ((1.0 - outlineMix) * score[i]) + (outlineMix * cratons.OutlineScores[nearest.First]);
+                }
+            }
+        }
+
+        const std::vector<double> coastKm = DistanceFromCellsKm(mesh,
+                                                                FindOceanCells(score, land_fraction),
+                                                                std::numeric_limits<double>::infinity());
+        const double rampKm = std::max(continent_shape.CoastRampKm, 1.0);
+        std::vector<uint32_t> landCells;
+
+        if (out_craton_id != nullptr)
+        {
+            out_craton_id->assign(cellCount, -1);
+        }
+
+        for (size_t i = 0; i < cellCount; ++i)
+        {
+            double interiorKm = craton_interior_km;
+
+            if (thickSpreadKm > 0.0)
+            {
+                interiorKm = std::max(k_EpsKm + 1.0,
+                                      craton_interior_km + (thickSpreadKm * cratons.ThickOffsetNorm[cellCraton[i]]));
+            }
+
+            const double thicknessKm = interiorKm * std::clamp(coastKm[i] / rampKm, 0.0, 1.0);
+            scene.T0[i] = static_cast<float>(thicknessKm);
+
+            if (thicknessKm > 0.0)
+            {
+                landCells.push_back(static_cast<uint32_t>(i));
+
+                if (out_craton_id != nullptr)
+                {
+                    (*out_craton_id)[i] = static_cast<int32_t>(cellCraton[i]);
+                }
+            }
+        }
+
+        const LandField land
+        {
+            .WarpedDirs = warpedDirs,
+            .LandCells = landCells,
+            .NoiseSeed = noiseSeed,
+            .RadiusKm = mesh.RadiusKm,
+        };
+
+        SeedVoronoiTraits(land, cratons, trait_field, scene);
+
+        if (terrane_count > 0)
+        {
+            SeedTerranes(mesh, seed, noiseSeed, terrane_count, scene);
+        }
+    }
+
+    StartPreviewMetrics ComputeStartMetrics(const SphereMeshData& mesh, const SphereSceneData& scene) noexcept
+    {
+        StartPreviewMetrics m{};
+        const size_t cellCount = scene.T0.size();
+
+        if (cellCount == 0u)
+        {
+            return m;
+        }
+
+        size_t landCount = 0u;
+        size_t mobileCount = 0u;
+        double minThick = std::numeric_limits<double>::max();
+        double maxThick = 0.0;
+        double sumThick = 0.0;
+
+        for (size_t i = 0; i < cellCount; ++i)
+        {
+            const double thick = static_cast<double>(scene.T0[i]);
+
+            if (thick > k_EpsKm)
+            {
+                ++landCount;
+                minThick = std::min(minThick, thick);
+                maxThick = std::max(maxThick, thick);
+                sumThick += thick;
+
+                if (static_cast<double>(scene.Trait0[i]) < 0.0)
+                {
+                    ++mobileCount;
+                }
+            }
+        }
+
+        if (landCount == 0u)
+        {
+            return m;
+        }
+
+        double coastLenKm = 0.0;
+
+        for (int32_t e = 0; e < mesh.EdgeCount; ++e)
+        {
+            const size_t eIdx = static_cast<size_t>(e);
+            const uint32_t a = mesh.EdgeCells[eIdx * 2u];
+            const uint32_t b = mesh.EdgeCells[(eIdx * 2u) + 1u];
+            const bool landA = static_cast<double>(scene.T0[a]) > k_EpsKm;
+            const bool landB = static_cast<double>(scene.T0[b]) > k_EpsKm;
+
+            if (landA != landB)
+            {
+                coastLenKm += static_cast<double>(mesh.EdgeNormalLen[(eIdx * 4u) + 3u]);
+            }
+        }
+
+        const double landAreaKm2 = static_cast<double>(landCount) * mesh.CellAreaKm2;
+        m.LandFraction = static_cast<double>(landCount) / static_cast<double>(cellCount);
+        m.CoastRoughness = (landAreaKm2 > 0.0) ? (coastLenKm / std::sqrt(landAreaKm2)) : 0.0;
+        m.MinLandThickKm = minThick;
+        m.MaxLandThickKm = maxThick;
+        m.MeanLandThickKm = sumThick / static_cast<double>(landCount);
+        m.MobileLandFraction = static_cast<double>(mobileCount) / static_cast<double>(landCount);
+        return m;
+    }
+    Double3 WarpDirection(const Double3& dir,
+                          uint32_t noise_seed,
+                          double warp_freq,
+                          double warp_amp) noexcept
+    {
+        const Double3 p = dir * warp_freq;
         const Double3 warp
         {
             Fbm3D(p + Double3{ 3.1, -1.7, 0.5 }, noise_seed + 101u, k_NoiseWarpOctaves) - 0.5,
             Fbm3D(p + Double3{ -4.3, 2.9, -1.2 }, noise_seed + 202u, k_NoiseWarpOctaves) - 0.5,
             Fbm3D(p + Double3{ 1.4, 3.7, 2.3 }, noise_seed + 303u, k_NoiseWarpOctaves) - 0.5,
         };
-        return NormalizedOrPole(dir + warp * k_NoiseWarpAmp);
+        return NormalizedOrPole(dir + warp * warp_amp);
+    }
+
+    VoronoiCratons BuildVoronoiCratons(uint32_t noise_seed, const TraitFieldSpec& spec)
+    {
+        uint64_t state = MixSeed64(static_cast<uint64_t>(noise_seed) ^ k_VoronoiSeedSalt);
+        const size_t seedCount = static_cast<size_t>(std::max(spec.VoronoiCount, 1));
+        VoronoiCratons cratons{};
+        cratons.Seeds.resize(seedCount);
+        cratons.Traits.resize(seedCount);
+        cratons.OutlineScores.resize(seedCount);
+        cratons.ThickOffsetNorm.resize(seedCount);
+
+        for (size_t s = 0; s < seedCount; ++s)
+        {
+            cratons.Seeds[s] = SeedDirection(state);
+            const bool mobile = SeedUniform(state) < spec.VoronoiMobileShare;
+            cratons.Traits[s] =
+                mobile ? (-0.35 + (0.2 * SeedUniform(state))) : (0.55 + (0.4 * SeedUniform(state)));
+        }
+
+        cratons.EdgeBaseState = state;
+
+        // Salted stream for per-craton outline and thickness offsets so default seeds/traits stay bit-identical.
+        uint64_t extraState = MixSeed64(state ^ k_CratonExtraSalt);
+
+        for (size_t s = 0; s < seedCount; ++s)
+        {
+            cratons.OutlineScores[s] = SeedUniform(extraState);
+            cratons.ThickOffsetNorm[s] = (2.0 * SeedUniform(extraState)) - 1.0;
+        }
+
+        return cratons;
     }
 
     // Land is the land_fraction of the cells with the highest score
@@ -216,40 +436,33 @@ namespace
     // along the cell edges with a set half-width, so no belt is thinner than that and the belts form a
     // connected network (sutures between cratons). Each craton has its own stiffness; a few are weak mobile
     // blocks.
-    void SeedVoronoiTraits(const LandField& land, const TraitFieldSpec& spec, SphereSceneData& scene)
+    void SeedVoronoiTraits(const LandField& land,
+                           const VoronoiCratons& cratons,
+                           const TraitFieldSpec& spec,
+                           SphereSceneData& scene)
     {
-        uint64_t state = MixSeed64(static_cast<uint64_t>(land.NoiseSeed) ^ 0x766f726f6e6f69ull);
-        const size_t seedCount = static_cast<size_t>(spec.VoronoiCount);
-        std::vector<Double3> seeds(seedCount);
-        std::vector<double> seedTrait(seedCount);
-
-        for (size_t s = 0; s < seedCount; ++s)
-        {
-            seeds[s] = SeedDirection(state);
-            const bool mobile = SeedUniform(state) < k_VoronoiMobileShare;
-            seedTrait[s] =
-                mobile ? (-0.35 + (0.2 * SeedUniform(state))) : (0.55 + (0.4 * SeedUniform(state)));
-        }
-
         for (const uint32_t cell : land.LandCells)
         {
             const Double3 w = land.WarpedDirs[cell];
-            const NearestSeeds nearest = FindNearestSeeds(w, seeds);
+            const NearestSeeds nearest = FindNearestSeeds(w, cratons.Seeds);
 
-            // Each edge (seed pair) has its own belt: present or not, and its own width
+            // Each edge (seed pair) has its own belt: present or not, and its own width.
             const uint64_t pairLo = static_cast<uint64_t>(std::min(nearest.First, nearest.Second));
             const uint64_t pairHi = static_cast<uint64_t>(std::max(nearest.First, nearest.Second));
-            uint64_t edgeState = MixSeed64(state ^ (pairLo * 0x9e3779b97f4a7c15ull) ^ (pairHi << 32u));
+            uint64_t edgeState =
+                MixSeed64(cratons.EdgeBaseState ^ (pairLo * 0x9e3779b97f4a7c15ull) ^ (pairHi << 32u));
             const bool hasBelt = SeedUniform(edgeState) < spec.VoronoiBeltShare;
             const double edgeWidth =
                 std::exp2(spec.VoronoiBeltSpread * ((2.0 * SeedUniform(edgeState)) - 1.0));
 
-            // Distance to the bisector between the two nearest seeds, about half the angle difference
+            // Distance to the bisector between the two nearest seeds, about half the angle difference.
             const double edgeKm = 0.5 * (nearest.SecondRad - nearest.FirstRad) * land.RadiusKm;
             const double widthJitter = 0.7 + (0.6 * Fbm3D(w * k_NoiseBeltFreq, land.NoiseSeed + 2222u, 2));
             const double x =
                 std::clamp(1.0 - (edgeKm / (spec.VoronoiBeltKm * edgeWidth * widthJitter)), 0.0, 1.0);
-            SetTrait(scene, cell, WeakenByBelt(seedTrait[nearest.First], hasBelt ? Smoothstep01(x) : 0.0));
+            SetTrait(scene,
+                     cell,
+                     WeakenByBelt(cratons.Traits[nearest.First], hasBelt ? Smoothstep01(x) : 0.0, spec.BeltTrait));
         }
     }
 
@@ -407,9 +620,9 @@ namespace
         return x * x * (3.0 - (2.0 * x));
     }
 
-    double WeakenByBelt(double craton_trait, double belt) noexcept
+    double WeakenByBelt(double craton_trait, double belt, double belt_trait) noexcept
     {
-        return craton_trait + ((k_BeltTrait - craton_trait) * belt);
+        return craton_trait + ((belt_trait - craton_trait) * belt);
     }
 
     void SetTrait(SphereSceneData& scene, uint32_t cell, double trait) noexcept

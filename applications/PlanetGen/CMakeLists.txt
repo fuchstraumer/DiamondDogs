@@ -14,9 +14,28 @@ lodestone_add_shader_cook(planet_continuum_shaders
     MODULES "${PLANET_CONTINUUM_SHADER_DIR}/ContinuumSphere.slang")
 set_target_properties(planet_continuum_shaders PROPERTIES FOLDER "Applications/PlanetGen")
 
+add_library(planet_continuum_start STATIC
+    "continuum/sphere/SphereConstants.hpp"
+    "continuum/sphere/SphereContinents.cpp"
+    "continuum/sphere/SphereContinents.hpp"
+    "continuum/sphere/SphereMesh.cpp"
+    "continuum/sphere/SphereMesh.hpp"
+    "continuum/sphere/SphereNoise.cpp"
+    "continuum/sphere/SphereNoise.hpp"
+    "continuum/sphere/SphereOptions.cpp"
+    "continuum/sphere/SphereOptions.hpp"
+    "continuum/sphere/SphereTypes.hpp")
+add_dependencies(planet_continuum_start planet_continuum_shaders)
+target_include_directories(planet_continuum_start PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/continuum/sphere"
+    "${CMAKE_CURRENT_BINARY_DIR}/continuum_cooked")
+target_link_libraries(planet_continuum_start PUBLIC foundation loom_vulkan planet_descriptor planet_geo)
+target_compile_definitions(planet_continuum_start PRIVATE "NOMINMAX")
+set_target_properties(planet_continuum_start PROPERTIES FOLDER "Applications/PlanetGen" CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES)
+diamond_dogs_add_pch(planet_continuum_start LIBRARY)
+
 add_executable(PlanetContinuumSphere
     "continuum/sphere_main.cpp"
-    "continuum/sphere/SphereConstants.hpp"
     "continuum/sphere/SphereGpu.cpp"
     "continuum/sphere/SphereGpu.hpp"
     "continuum/sphere/SphereGraph.cpp"
@@ -32,22 +51,13 @@ add_executable(PlanetContinuumSphere
     "continuum/sphere/MantleSchedule.hpp"
     "continuum/sphere/MantleSources.cpp"
     "continuum/sphere/MantleSources.hpp"
-    "continuum/sphere/SphereContinents.cpp"
-    "continuum/sphere/SphereContinents.hpp"
-    "continuum/sphere/SphereNoise.cpp"
-    "continuum/sphere/SphereNoise.hpp"
     "continuum/sphere/SphereSurface.cpp"
     "continuum/sphere/SphereSurface.hpp"
-    "continuum/sphere/SphereMesh.cpp"
-    "continuum/sphere/SphereMesh.hpp"
-    "continuum/sphere/SphereOptions.cpp"
-    "continuum/sphere/SphereOptions.hpp"
     "continuum/sphere/SphereRunner.cpp"
     "continuum/sphere/SphereRunner.hpp"
     "continuum/sphere/SphereScene.cpp"
     "continuum/sphere/SphereRifts.cpp"
     "continuum/sphere/SphereScene.hpp"
-    "continuum/sphere/SphereTypes.hpp"
     "${PLANET_CONTINUUM_SHADER_DIR}/ContinuumSphere.slang"
     "${PROJECT_SOURCE_DIR}/tests/integration_tests/fixtures/HeadlessBoot.cpp"
     "${PROJECT_SOURCE_DIR}/tests/integration_tests/fixtures/HeadlessBoot.hpp")
@@ -55,7 +65,7 @@ add_dependencies(PlanetContinuumSphere planet_continuum_shaders)
 target_include_directories(PlanetContinuumSphere PRIVATE
     "${CMAKE_CURRENT_BINARY_DIR}/continuum_cooked"
     "${PROJECT_SOURCE_DIR}/tests/integration_tests/fixtures")
-target_link_libraries(PlanetContinuumSphere PRIVATE bootstrap_vulkan loom_vulkan frame_capture planet_descriptor planet_geo planet_patch planet_gpu_solver)
+target_link_libraries(PlanetContinuumSphere PRIVATE planet_continuum_start bootstrap_vulkan loom_vulkan frame_capture planet_descriptor planet_geo planet_patch planet_gpu_solver)
 target_compile_definitions(PlanetContinuumSphere PRIVATE
     "NOMINMAX"
     "PLANET_CONTINUUM_MANIFEST=\"$<TARGET_PROPERTY:planet_continuum_shaders,LODESTONE_MANIFEST>\"")
@@ -296,3 +306,41 @@ target_link_libraries(PlanetClimate PRIVATE planet_climate planet_climate_gpu)
 target_compile_definitions(PlanetClimate PRIVATE "NOMINMAX")
 set_target_properties(PlanetClimate PROPERTIES FOLDER "Applications/PlanetGen" CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES)
 diamond_dogs_add_pch(PlanetClimate LIBRARY)
+
+# Interactive starting-state planet editor (EditorUi + imgui_loom + shared planet_continuum_start).
+lodestone_add_shader_cook(planet_start_editor_shaders
+    OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/start_editor_cooked"
+    TARGETS spirv
+    MODULES "${IMGUI_LOOM_SHADER_MODULE}")
+set_target_properties(planet_start_editor_shaders PROPERTIES FOLDER "Applications/PlanetGen")
+
+add_executable(PlanetStartEditor
+    "start_editor/start_editor_main.cpp"
+    "start_editor/SimRunRunner.cpp"
+    "start_editor/SimRunRunner.hpp"
+    "start_editor/StartEditorUi.cpp"
+    "start_editor/StartEditorUi.hpp"
+    "start_editor/StartPreviewMap.cpp"
+    "start_editor/StartPreviewMap.hpp"
+    "${PROJECT_SOURCE_DIR}/tests/integration_tests/fixtures/WindowedBoot.cpp"
+    "${PROJECT_SOURCE_DIR}/tests/integration_tests/fixtures/WindowedBoot.hpp")
+add_dependencies(PlanetStartEditor planet_start_editor_shaders PlanetContinuumSphere)
+target_include_directories(PlanetStartEditor PRIVATE
+    "${PROJECT_SOURCE_DIR}/tests/integration_tests/fixtures"
+    "${PROJECT_SOURCE_DIR}/third_party/stb")
+target_link_libraries(PlanetStartEditor PRIVATE
+    planet_continuum_start
+    editor_ui
+    frame_capture
+    imgui_module
+    imgui_loom
+    bootstrap_vulkan
+    loom_vulkan
+    loom_vulkan_platform
+    platform_system)
+target_compile_definitions(PlanetStartEditor PRIVATE
+    "NOMINMAX"
+    "PLANET_START_EDITOR_FONT_DIR=\"${PROJECT_SOURCE_DIR}/assets/fonts\""
+    "PLANET_START_EDITOR_MANIFEST=\"$<TARGET_PROPERTY:planet_start_editor_shaders,LODESTONE_MANIFEST>\"")
+set_target_properties(PlanetStartEditor PROPERTIES FOLDER "Applications/PlanetGen" CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES)
+diamond_dogs_add_pch(PlanetStartEditor LIBRARY)

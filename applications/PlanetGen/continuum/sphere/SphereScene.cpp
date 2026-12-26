@@ -41,6 +41,7 @@ SphereSceneData BuildSphereScene(SphereSceneKind kind,
                                  double land_fraction,
                                  double craton_interior_km,
                                  int32_t terrane_count,
+                                 const ContinentShapeSpec& continent_shape,
                                  const TraitFieldSpec& trait_field,
                                  const DriveShapeSpec& drive_shape,
                                  const HeatRiftSpec& heat_rift)
@@ -70,6 +71,7 @@ SphereSceneData BuildSphereScene(SphereSceneKind kind,
                         land_fraction,
                         craton_interior_km,
                         terrane_count,
+                        continent_shape,
                         trait_field,
                         scene);
     scene.MantleSources = BuildConvectionCells(seed, span_my, mesh.RadiusKm);

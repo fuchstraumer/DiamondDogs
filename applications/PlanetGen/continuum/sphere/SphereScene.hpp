@@ -17,6 +17,7 @@ namespace continuum::sphere
                                                    double land_fraction,
                                                    double craton_interior_km,
                                                    int32_t terrane_count,
+                                                   const ContinentShapeSpec& continent_shape,
                                                    const TraitFieldSpec& trait_field,
                                                    const DriveShapeSpec& drive_shape,
                                                    const HeatRiftSpec& heat_rift);

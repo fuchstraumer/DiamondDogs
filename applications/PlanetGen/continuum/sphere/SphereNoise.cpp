@@ -40,6 +40,11 @@ Double3 SeedDirection(uint64_t& state) noexcept
 
 double Fbm3D(const Double3& p, uint32_t seed, int32_t octaves) noexcept
 {
+    return Fbm3D(p, seed, octaves, k_NoiseGain);
+}
+
+double Fbm3D(const Double3& p, uint32_t seed, int32_t octaves, double gain) noexcept
+{
     double sum = 0.0;
     double norm = 0.0;
     double amp = 1.0;
@@ -50,7 +55,7 @@ double Fbm3D(const Double3& p, uint32_t seed, int32_t octaves) noexcept
         sum +=
             amp * ValueNoise3D(p.x * freq, p.y * freq, p.z * freq, seed + (static_cast<uint32_t>(o) * 97u));
         norm += amp;
-        amp *= k_NoiseGain;
+        amp *= gain;
         freq *= k_NoiseLacunarity;
     }
 

@@ -52,7 +52,27 @@ namespace continuum::sphere
             .EruptionOceanShare = 0.6,
             .EruptionLandScale = 1.0,
             .Wear = 0.5,
-            .TraitField = TraitFieldSpec{ .VoronoiCount = 28, .VoronoiBeltKm = 700.0, .VoronoiBeltShare = 0.7, .VoronoiBeltSpread = 1.0 },
+            .ContinentShape = ContinentShapeSpec
+            {
+                .MacroFreq = k_NoiseMacroFreq,
+                .WarpAmp = k_NoiseWarpAmp,
+                .WarpFreq = k_NoiseWarpFreq,
+                .MacroWeight = k_NoiseMacroWeight,
+                .DetailFreq = k_NoiseDetailFreq,
+                .NoiseGain = k_NoiseGain,
+                .CoastRampKm = k_NoiseCoastRampKm,
+                .CratonThickSpreadKm = 0.0,
+                .CratonOutlineMix = 0.0,
+            },
+            .TraitField = TraitFieldSpec
+            {
+                .VoronoiCount = 28,
+                .VoronoiBeltKm = 700.0,
+                .VoronoiBeltShare = 0.7,
+                .VoronoiBeltSpread = 1.0,
+                .VoronoiMobileShare = 0.15,
+                .BeltTrait = -0.95,
+            },
             .DriveShape = DriveShapeSpec{ .SegmentDeg = 15.0, .Bend = 0.15, .StrengthJitter = 0.45, .TimeJitter = 0.35 },
             .HeatRift = HeatRiftSpec{ .Threshold = 0.62, .SpeedKmPerMy = 35.0, .RadiusKm = 260.0, .RampMy = 40.0, .CooldownMy = 55.0 },
             .GalAssemble = GalAssembleKind::Direct,
@@ -146,7 +166,21 @@ namespace continuum::sphere
             .Value("voronoi-cratons", out_options.TraitField.VoronoiCount, ValueRange<int32_t>{ 4, 400 }, "N", "Number of cratons.")
             .Value("voronoi-belt-km", out_options.TraitField.VoronoiBeltKm, ValueRange<double>{ 25.0, 1000.0 }, "km", "Half-width of the weak belts between cratons.")
             .Value("voronoi-belt-share", out_options.TraitField.VoronoiBeltShare, ValueRange<double>{ 0.0, 1.0 }, "F", "Share of craton edges with a belt.")
-            .Value("voronoi-belt-spread", out_options.TraitField.VoronoiBeltSpread, ValueRange<double>{ 0.0, 3.0 }, "S", "Log2 spread of the belt widths.");
+            .Value("voronoi-belt-spread", out_options.TraitField.VoronoiBeltSpread, ValueRange<double>{ 0.0, 3.0 }, "S", "Log2 spread of the belt widths.")
+            .Value("voronoi-mobile-share", out_options.TraitField.VoronoiMobileShare, ValueRange<double>{ 0.0, 0.8 }, "F", "Share of cratons that start as weak mobile blocks.")
+            .Value("voronoi-belt-trait", out_options.TraitField.BeltTrait, ValueRange<double>{ -1.0, 0.5 }, "T", "Stiffness trait inside weak suture belts.");
+
+        FlagSet startFlags("Dials: starting continent outline");
+        startFlags
+            .Value("start-macro-freq", out_options.ContinentShape.MacroFreq, ValueRange<double>{ 0.4, 6.0 }, "F", "Outline macro noise frequency (few large vs many small continents).")
+            .Value("start-warp-amp", out_options.ContinentShape.WarpAmp, ValueRange<double>{ 0.0, 1.5 }, "A", "Domain warp amplitude for outlines and cratons.")
+            .Value("start-warp-freq", out_options.ContinentShape.WarpFreq, ValueRange<double>{ 0.4, 6.0 }, "F", "Domain warp frequency.")
+            .Value("start-macro-weight", out_options.ContinentShape.MacroWeight, ValueRange<double>{ 0.0, 1.0 }, "W", "Share of macro vs detail noise in the outline.")
+            .Value("start-detail-freq", out_options.ContinentShape.DetailFreq, ValueRange<double>{ 1.0, 14.0 }, "F", "Unwarped detail noise frequency for the outline.")
+            .Value("start-noise-gain", out_options.ContinentShape.NoiseGain, ValueRange<double>{ 0.15, 0.85 }, "G", "Per-octave amplitude gain of outline fBm.")
+            .Value("start-coast-ramp-km", out_options.ContinentShape.CoastRampKm, ValueRange<double>{ 20.0, 600.0 }, "km", "Distance over which coastal crust ramps to interior thickness.")
+            .Value("start-thick-spread-km", out_options.ContinentShape.CratonThickSpreadKm, ValueRange<double>{ 0.0, 15.0 }, "km", "Per-craton interior crust thickness spread (+/- km).")
+            .Value("start-craton-outline", out_options.ContinentShape.CratonOutlineMix, ValueRange<double>{ 0.0, 1.0 }, "M", "Blend from noise outline (0) to craton-block outline (1).");
 
         FlagSet arcFlags("Dials: volcanic arcs");
         arcFlags
@@ -191,11 +225,12 @@ namespace continuum::sphere
             .Switch("loom-poison", out_options.LoomPoison, "Poison transient buffers before each pass.")
             .Switch("robust-buffers", out_options.RobustBuffers, "Enable Vulkan robustBufferAccess.");
 
-        const std::array<const FlagSet*, 7> layers
+        const std::array<const FlagSet*, 8> layers
         {
             &runFlags,
             &worldFlags,
             &rockFlags,
+            &startFlags,
             &arcFlags,
             &driveFlags,
             &testFlags,

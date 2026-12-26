@@ -68,6 +68,7 @@ int main(int argc, char** argv)
                                                    options.LandFraction,
                                                    options.World.CrustThicknessKm,
                                                    options.TerraneCount,
+                                                   options.ContinentShape,
                                                    options.TraitField,
                                                    options.DriveShape,
                                                    options.HeatRift);

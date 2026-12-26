@@ -31,14 +31,30 @@ namespace continuum::sphere
         double LowestSurfaceKm;
     };
 
+    // Initial continent outline and crust-thickness shape dials for noise_earth.
+    struct ContinentShapeSpec
+    {
+        double MacroFreq;           // macro continent noise frequency (per unit sphere radius)
+        double WarpAmp;             // domain warp amplitude for outline and cratons
+        double WarpFreq;            // domain warp frequency (per unit sphere radius)
+        double MacroWeight;         // blend share of macro vs detail noise [0..1]
+        double DetailFreq;          // unwarped detail noise frequency (per unit sphere radius)
+        double NoiseGain;           // per-octave amplitude gain for outline macro & detail fBm
+        double CoastRampKm;         // distance over which coastal crust ramps to craton interior thickness
+        double CratonThickSpreadKm; // per-craton interior crust thickness offset +/-spread in km (0 = uniform)
+        double CratonOutlineMix;    // blend [0..1] from continuous noise to per-craton block land/sea outline
+    };
+
     // Initial trait (stiffness) field of noise_earth: convex cratons with weak belts between them (continuum README,
     // "Trait field").
     struct TraitFieldSpec
     {
-        int32_t VoronoiCount;      // craton seeds on the whole sphere
-        double VoronoiBeltKm;      // half-width of the weak belt along each cell edge
-        double VoronoiBeltShare;   // share of cell edges that have a belt (the rest: craton meets craton)
-        double VoronoiBeltSpread;  // per-edge width factor 2^(spread * u), u uniform in -1..1
+        int32_t VoronoiCount;       // craton seeds on the whole sphere
+        double VoronoiBeltKm;       // half-width of the weak belt along each cell edge
+        double VoronoiBeltShare;    // share of cell edges that have a belt (the rest: craton meets craton)
+        double VoronoiBeltSpread;   // per-edge width factor 2^(spread * u), u uniform in -1..1
+        double VoronoiMobileShare;  // share of cratons that start as weak mobile blocks
+        double BeltTrait;           // trait value inside weak suture belts (-1 weak .. +1 stiff)
     };
 
     // How the setup builds the level 0 Galerkin blocks (continuum README, "Direct assembly").
@@ -133,6 +149,7 @@ namespace continuum::sphere
         double EruptionOceanShare;              // share of large hotspot pulses on crust <= 34 km
         double EruptionLandScale;               // size of large pulses on continent, relative to ocean ones
         double Wear;                            // strength of the wear of land, 1 = our erosion program
+        ContinentShapeSpec ContinentShape;
         TraitFieldSpec TraitField;
         DriveShapeSpec DriveShape;
         HeatRiftSpec HeatRift;
