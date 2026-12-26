@@ -280,6 +280,7 @@ namespace
             std::format("--out-dir={}", out_dir.string()),
             std::format("--seed={}", options.Seed),
             std::format("--land-fraction={:.4f}", options.LandFraction),
+            std::format("--water-oceans={:.4f}", options.World.WaterEarthOceans),
             std::format("--terrane-count={}", options.TerraneCount),
             std::format("--trait-span={:.3f}", options.TraitLog2Span),
             std::format("--start-macro-freq={:.4f}", s.MacroFreq),

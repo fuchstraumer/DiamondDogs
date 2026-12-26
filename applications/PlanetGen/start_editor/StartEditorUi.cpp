@@ -1,6 +1,7 @@
 #include "StartEditorUi.hpp"
 #include "ImGuiModule.hpp"
 #include "OutputLog.hpp"
+#include "PlanetConstants.hpp"
 #include "SimRunRunner.hpp"
 #include "SphereContinents.hpp"
 #include "SphereNoise.hpp"
@@ -11,6 +12,7 @@
 #include "UiFrame.hpp"
 #include "UiLayout.hpp"
 #include "UiTheme.hpp"
+#include "Units.hpp"
 #include "imgui.h"
 #include "imgui_internal.h"
 #include <algorithm>
@@ -70,8 +72,12 @@ StartEditorUi::StartEditorUi(const ImGuiFontSet& font_set,
 {
     options.Order = 5u;
     options.Seed = 804129517u;
+    options.Planet.Water.Water = planet::Quantity<planet::MassUnit>{ waterOceans, planet::MassUnit::EarthOcean };
+    options.World = planet::MakePlanetConstants(options.Planet);
     defaults.Order = 5u;
     defaults.Seed = 804129517u;
+    defaults.Planet.Water.Water = planet::Quantity<planet::MassUnit>{ waterOceans, planet::MassUnit::EarthOcean };
+    defaults.World = planet::MakePlanetConstants(defaults.Planet);
 
     dataColors.Set("Start.Outline", IM_COL32(104, 198, 168, 255));
     dataColors.Set("Start.Craton", IM_COL32(236, 186, 112, 255));
@@ -125,6 +131,14 @@ void StartEditorUi::Draw()
     {
         rebuildPreviewTexture();
         previewDirty = false;
+        seaLevelDirty = false;
+    }
+    else if (seaLevelDirty)
+    {
+        preview.UpdateSeaLevel(options.World.WaterVolumeKm3);
+        preview.RenderToRgba(previewLayer, previewRgba);
+        uploadRgbaToTexture(previewTexture, k_PreviewWidth, k_PreviewHeight, previewRgba);
+        seaLevelDirty = false;
     }
 
     if (viewportMode == ViewportMode::SimFrames && selectedFrame >= 0 && selectedFrame != loadedFrame)
@@ -190,6 +204,7 @@ void StartEditorUi::drawDialsPanel()
     if (dd::ui::DrawSectionFold("Seed & Grid", true))
     {
         {
+            ImGui::PushID("seed_row");
             const dd::ui::PropertyRow row(dd::ui::RowSpec
             {
                 .Label = "Seed",
@@ -217,10 +232,13 @@ void StartEditorUi::drawDialsPanel()
                 options.Seed = static_cast<uint32_t>(mixed & 0x7fffffffu);
                 changed = true;
             }
+
+            ImGui::PopID();
         }
 
         static constexpr std::array<std::string_view, 2> k_PreviewOrders{ "Order 5 (fast)", "Order 6 (sharp)" };
         {
+            ImGui::PushID("preview_grid_row");
             const dd::ui::PropertyRow row("Preview Grid", 0.0f);
 
             if (dd::ui::DrawSegmentedSelector("##preview_order", k_PreviewOrders, previewOrderChoice, 2))
@@ -228,10 +246,21 @@ void StartEditorUi::drawDialsPanel()
                 options.Order = (previewOrderChoice == 0) ? 5u : 6u;
                 changed = true;
             }
+
+            ImGui::PopID();
         }
 
         changed |= DrawDialRow("##land_frac", "Land Fraction", "Target continental crust share at t = 0.",
                                "%.3f", "", 0.10, 0.85, defaults.LandFraction, outlineTint, options.LandFraction);
+
+        if (DrawDialRow("##water_oceans", "Water Volume", "Ocean water inventory in Earth oceans (0.8 = our planet, 1.0 = Earth).",
+                        "%.2f", "oceans", 0.05, 2.00, 0.80, dataColors.Get("Start.Sim"), waterOceans))
+        {
+            options.Planet.Water.Water = planet::Quantity<planet::MassUnit>{ waterOceans, planet::MassUnit::EarthOcean };
+            options.World = planet::MakePlanetConstants(options.Planet);
+            seaLevelDirty = true;
+        }
+
         changed |= DrawIntDialRow("##terranes", "Ocean Terranes", "Buoyant plateaus placed in deep ocean basins.",
                                   0, 16, defaults.TerraneCount, outlineTint, options.TerraneCount);
     }
@@ -285,16 +314,19 @@ void StartEditorUi::drawDialsPanel()
     if (dd::ui::DrawSectionFold("Start Metrics", true))
     {
         const continuum::sphere::StartPreviewMetrics& m = preview.Metrics();
-        dd::ui::DrawKeyValue("Land Share", std::format("{:.1f}", m.LandFraction * 100.0), "%");
-        dd::ui::DrawKeyValue("Coast Roughness", std::format("{:.1f}", m.CoastRoughness), "L/sqrt(A)");
+        dd::ui::DrawKeyValue("Dry Land", std::format("{:.1f}", preview.DryLandFraction() * 100.0), "%");
+        dd::ui::DrawKeyValue("Flooded Shelf", std::format("{:.1f}", preview.FloodedShelfFraction() * 100.0), "%");
+        dd::ui::DrawKeyValue("Crust Share", std::format("{:.1f}", m.LandFraction * 100.0), "%");
+        dd::ui::DrawKeyValue("Sea Level", std::format("{:+.2f}", preview.SeaLevelKm()), "km");
+        dd::ui::DrawKeyValue("Coast Roughness", std::format("{:.1f}", preview.DryCoastRoughness()), "L/sqrt(A)");
         dd::ui::DrawKeyValue("Crust Thick", std::format("{:.1f} / {:.1f} / {:.1f}",
                                                         m.MinLandThickKm, m.MeanLandThickKm, m.MaxLandThickKm), "km");
         dd::ui::DrawKeyValue("Mobile Land", std::format("{:.1f}", m.MobileLandFraction * 100.0), "%");
         dd::ui::DrawKeyValue("Seed Time", std::format("{:.1f}", preview.LastBuildMs()), "ms");
 
-        if (m.LandFraction < 0.15 || m.LandFraction > 0.80)
+        if (preview.DryLandFraction() < 0.10 || preview.DryLandFraction() > 0.80)
         {
-            dd::ui::DrawWarning("Extreme land share may stall subduction or drain oceans.");
+            dd::ui::DrawWarning("Dry land is outside 10-80%: adjust Land Fraction or Water Volume.");
         }
 
         if (options.TraitField.VoronoiCount < 8)
@@ -307,8 +339,10 @@ void StartEditorUi::drawDialsPanel()
     {
         static constexpr std::array<std::string_view, 2> k_SimOrders{ "Order 5 (~8s)", "Order 6 (~21s)" };
         {
+            ImGui::PushID("sim_order_row");
             const dd::ui::PropertyRow row("Sim Order", 0.0f);
             (void)dd::ui::DrawSegmentedSelector("##sim_order", k_SimOrders, simOrderChoice, 2);
+            ImGui::PopID();
         }
 
         (void)DrawDialRow("##sim_span", "Span", "Simulation duration in My (capture every 5 My).",
@@ -406,6 +440,8 @@ void StartEditorUi::applyPreset(int32_t preset_index)
     options = defaults;
     options.Seed = keepSeed;
     options.Order = keepOrder;
+    options.Planet.Water.Water = planet::Quantity<planet::MassUnit>{ waterOceans, planet::MassUnit::EarthOcean };
+    options.World = planet::MakePlanetConstants(options.Planet);
 
     switch (preset_index)
     {
@@ -679,6 +715,7 @@ namespace
                      uint32_t tint,
                      double& io_value)
     {
+        ImGui::PushID(id);
         const bool nonDefault = std::abs(io_value - default_val) > 1.0e-6;
         const dd::ui::PropertyRow row(dd::ui::RowSpec
         {
@@ -711,6 +748,7 @@ namespace
             changed = true;
         }
 
+        ImGui::PopID();
         return changed;
     }
 

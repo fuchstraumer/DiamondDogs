@@ -3,6 +3,7 @@
 #include "SphereContinents.hpp"
 #include "SphereMesh.hpp"
 #include "SphereOptions.hpp"
+#include "SphereSurface.hpp"
 #include "SphereTypes.hpp"
 #include "geo/Healpix.hpp"
 #include "math/MathDouble.hpp"
@@ -32,10 +33,11 @@ namespace
     };
 
     Rgba8 LerpColor(Rgba8 a, Rgba8 b, double t) noexcept;
-    Rgba8 ColorCrustThickness(double thick_km, bool is_coast) noexcept;
-    Rgba8 ColorStiffness(double thick_km, double trait, bool is_coast) noexcept;
-    Rgba8 ColorCombined(double thick_km, double trait, bool is_coast) noexcept;
-    Rgba8 ColorCratonBlock(double thick_km, int32_t craton_id, double trait, bool is_coast) noexcept;
+    Rgba8 ColorFloodedShelf(double rel_elev_km) noexcept;
+    Rgba8 ColorCrustThickness(double thick_km, double rel_elev_km, bool is_coast) noexcept;
+    Rgba8 ColorStiffness(double thick_km, double rel_elev_km, double trait, bool is_coast) noexcept;
+    Rgba8 ColorCombined(double thick_km, double rel_elev_km, double trait, bool is_coast) noexcept;
+    Rgba8 ColorCratonBlock(double thick_km, double rel_elev_km, int32_t craton_id, double trait, bool is_coast) noexcept;
     bool Differs(double a, double b) noexcept;
 }
 
@@ -49,6 +51,9 @@ void StartPreviewMap::EnsureOrder(uint32_t target_order, double radius_km)
     this->order = target_order;
     this->radiusKm = radius_km;
     mesh = continuum::sphere::BuildSphereMesh(target_order, radius_km);
+    const float initSeaFloorKm = static_cast<float>(continuum::sphere::k_RidgeElevationKm
+        - (continuum::sphere::k_SeaFloorSinkKmPerRootMy * std::sqrt(continuum::sphere::k_InitialSeaFloorAgeMy)));
+    initOceanElevKm.assign(static_cast<size_t>(mesh.CellCount), initSeaFloorKm);
 
     const size_t pixelCount = static_cast<size_t>(k_PreviewWidth) * static_cast<size_t>(k_PreviewHeight);
     pixelToCell.resize(pixelCount);
@@ -90,15 +95,73 @@ void StartPreviewMap::RebuildStart(const continuum::sphere::RunOptions& options)
                                                             scene,
                                                             cratonIds);
 
+    continuum::sphere::ComputeElevationField(scene.T0,
+                                             initOceanElevKm,
+                                             {},
+                                             {},
+                                             {},
+                                             options.World.CrustBuoyancy,
+                                             elevKm);
+    UpdateSeaLevel(options.World.WaterVolumeKm3);
+
     const auto tEnd = std::chrono::steady_clock::now();
     lastBuildMs = std::chrono::duration<double, std::milli>(tEnd - tStart).count();
+}
+
+void StartPreviewMap::UpdateSeaLevel(double target_water_vol_km3) noexcept
+{
+    if (elevKm.empty() || mesh.CellCount <= 0)
+    {
+        return;
+    }
+
+    seaLevelKm = continuum::sphere::SolveSeaLevelForWaterVolume(elevKm, mesh.CellAreaKm2, target_water_vol_km3);
+
+    size_t dryCount = 0u;
+    size_t shelfCount = 0u;
+    const size_t cellCount = elevKm.size();
+
+    for (size_t i = 0u; i < cellCount; ++i)
+    {
+        const bool dry = static_cast<double>(elevKm[i]) >= seaLevelKm;
+
+        if (dry)
+        {
+            ++dryCount;
+        }
+        else if (static_cast<double>(scene.T0[i]) > continuum::sphere::k_EpsKm)
+        {
+            ++shelfCount;
+        }
+    }
+
+    double coastLenKm = 0.0;
+
+    for (int32_t e = 0; e < mesh.EdgeCount; ++e)
+    {
+        const size_t eIdx = static_cast<size_t>(e);
+        const uint32_t a = mesh.EdgeCells[eIdx * 2u];
+        const uint32_t b = mesh.EdgeCells[(eIdx * 2u) + 1u];
+        const bool dryA = static_cast<double>(elevKm[a]) >= seaLevelKm;
+        const bool dryB = static_cast<double>(elevKm[b]) >= seaLevelKm;
+
+        if (dryA != dryB)
+        {
+            coastLenKm += static_cast<double>(mesh.EdgeNormalLen[(eIdx * 4u) + 3u]);
+        }
+    }
+
+    const double dryAreaKm2 = static_cast<double>(dryCount) * mesh.CellAreaKm2;
+    dryLandFraction = static_cast<double>(dryCount) / static_cast<double>(cellCount);
+    floodedShelfFraction = static_cast<double>(shelfCount) / static_cast<double>(cellCount);
+    dryCoastRoughness = (dryAreaKm2 > 0.0) ? (coastLenKm / std::sqrt(dryAreaKm2)) : 0.0;
 }
 
 void StartPreviewMap::RenderToRgba(PreviewLayer layer, std::span<uint8_t> out_rgba) const
 {
     const size_t pixelCount = static_cast<size_t>(k_PreviewWidth) * static_cast<size_t>(k_PreviewHeight);
 
-    if (out_rgba.size() < pixelCount * 4u || scene.T0.empty() || pixelToCell.size() != pixelCount)
+    if (out_rgba.size() < pixelCount * 4u || scene.T0.empty() || elevKm.size() != scene.T0.size() || pixelToCell.size() != pixelCount)
     {
         return;
     }
@@ -111,12 +174,12 @@ void StartPreviewMap::RenderToRgba(PreviewLayer layer, std::span<uint8_t> out_rg
         const size_t eIdx = static_cast<size_t>(e);
         const uint32_t a = mesh.EdgeCells[eIdx * 2u];
         const uint32_t b = mesh.EdgeCells[(eIdx * 2u) + 1u];
-        const bool landA = static_cast<double>(scene.T0[a]) > continuum::sphere::k_EpsKm;
-        const bool landB = static_cast<double>(scene.T0[b]) > continuum::sphere::k_EpsKm;
+        const bool dryA = static_cast<double>(elevKm[a]) >= seaLevelKm;
+        const bool dryB = static_cast<double>(elevKm[b]) >= seaLevelKm;
 
-        if (landA != landB)
+        if (dryA != dryB)
         {
-            isCoast[landA ? a : b] = 1u;
+            isCoast[dryA ? a : b] = 1u;
         }
     }
 
@@ -124,6 +187,7 @@ void StartPreviewMap::RenderToRgba(PreviewLayer layer, std::span<uint8_t> out_rg
     {
         const uint32_t cell = pixelToCell[p];
         const double thick = static_cast<double>(scene.T0[cell]);
+        const double relElevKm = static_cast<double>(elevKm[cell]) - seaLevelKm;
         const double trait = (thick > continuum::sphere::k_EpsKm)
             ? std::clamp(static_cast<double>(scene.Trait0[cell]) / thick, -1.0, 1.0)
             : 0.0;
@@ -133,17 +197,17 @@ void StartPreviewMap::RenderToRgba(PreviewLayer layer, std::span<uint8_t> out_rg
         switch (layer)
         {
         case PreviewLayer::CrustThickness:
-            color = ColorCrustThickness(thick, coast);
+            color = ColorCrustThickness(thick, relElevKm, coast);
             break;
         case PreviewLayer::Stiffness:
-            color = ColorStiffness(thick, trait, coast);
+            color = ColorStiffness(thick, relElevKm, trait, coast);
             break;
         case PreviewLayer::CratonBlocks:
-            color = ColorCratonBlock(thick, cratonIds[cell], trait, coast);
+            color = ColorCratonBlock(thick, relElevKm, cratonIds[cell], trait, coast);
             break;
         case PreviewLayer::Combined:
         default:
-            color = ColorCombined(thick, trait, coast);
+            color = ColorCombined(thick, relElevKm, trait, coast);
             break;
         }
 
@@ -160,6 +224,26 @@ const continuum::sphere::StartPreviewMetrics& StartPreviewMap::Metrics() const n
     return metrics;
 }
 
+double StartPreviewMap::DryLandFraction() const noexcept
+{
+    return dryLandFraction;
+}
+
+double StartPreviewMap::FloodedShelfFraction() const noexcept
+{
+    return floodedShelfFraction;
+}
+
+double StartPreviewMap::DryCoastRoughness() const noexcept
+{
+    return dryCoastRoughness;
+}
+
+double StartPreviewMap::SeaLevelKm() const noexcept
+{
+    return seaLevelKm;
+}
+
 double StartPreviewMap::LastBuildMs() const noexcept
 {
     return lastBuildMs;
@@ -174,6 +258,11 @@ std::string BuildCliFlags(const continuum::sphere::RunOptions& options)
 {
     const continuum::sphere::RunOptions def = continuum::sphere::DefaultRunOptions();
     std::string flags = std::format("--seed={} --land-fraction={:.3f}", options.Seed, options.LandFraction);
+
+    if (Differs(options.World.WaterEarthOceans, def.World.WaterEarthOceans))
+    {
+        flags += std::format(" --water-oceans={:.2f}", options.World.WaterEarthOceans);
+    }
 
     if (options.TerraneCount != def.TerraneCount)
     {
@@ -281,36 +370,42 @@ namespace
         return Rgba8{ mix(a.R, b.R), mix(a.G, b.G), mix(a.B, b.B), 255u };
     }
 
-    Rgba8 ColorCrustThickness(double thick_km, bool is_coast) noexcept
+    Rgba8 ColorFloodedShelf(double rel_elev_km) noexcept
+    {
+        const double depth = std::clamp(-rel_elev_km / 2.5, 0.0, 1.0);
+        return LerpColor(Rgba8{ 64u, 134u, 168u, 255u }, Rgba8{ 28u, 62u, 102u, 255u }, depth);
+    }
+
+    Rgba8 ColorCrustThickness(double thick_km, double rel_elev_km, bool is_coast) noexcept
     {
         if (thick_km <= continuum::sphere::k_EpsKm)
         {
             return Rgba8{ 16u, 32u, 58u, 255u };
         }
 
-        const Rgba8 shelf{ 52u, 118u, 148u, 255u };
+        if (rel_elev_km < 0.0)
+        {
+            return ColorFloodedShelf(rel_elev_km);
+        }
+
         const Rgba8 lowland{ 98u, 152u, 108u, 255u };
         const Rgba8 craton{ 196u, 178u, 118u, 255u };
         const Rgba8 shield{ 176u, 122u, 82u, 255u };
         const Rgba8 peak{ 238u, 232u, 224u, 255u };
 
-        Rgba8 base = shelf;
+        Rgba8 base = lowland;
 
-        if (thick_km < 26.0)
+        if (rel_elev_km < 0.5)
         {
-            base = LerpColor(shelf, lowland, thick_km / 26.0);
+            base = LerpColor(lowland, craton, rel_elev_km / 0.5);
         }
-        else if (thick_km < 36.0)
+        else if (rel_elev_km < 1.5)
         {
-            base = LerpColor(lowland, craton, (thick_km - 26.0) / 10.0);
-        }
-        else if (thick_km < 46.0)
-        {
-            base = LerpColor(craton, shield, (thick_km - 36.0) / 10.0);
+            base = LerpColor(craton, shield, (rel_elev_km - 0.5) / 1.0);
         }
         else
         {
-            base = LerpColor(shield, peak, (thick_km - 46.0) / 10.0);
+            base = LerpColor(shield, peak, (rel_elev_km - 1.5) / 1.5);
         }
 
         if (is_coast)
@@ -321,7 +416,7 @@ namespace
         return base;
     }
 
-    Rgba8 ColorStiffness(double thick_km, double trait, bool is_coast) noexcept
+    Rgba8 ColorStiffness(double thick_km, double rel_elev_km, double trait, bool is_coast) noexcept
     {
         if (thick_km <= continuum::sphere::k_EpsKm)
         {
@@ -334,6 +429,11 @@ namespace
 
         Rgba8 base = (trait < 0.0) ? LerpColor(neutral, belt, -trait) : LerpColor(neutral, stiff, trait);
 
+        if (rel_elev_km < 0.0)
+        {
+            return LerpColor(base, Rgba8{ 22u, 52u, 86u, 255u }, 0.62);
+        }
+
         if (is_coast)
         {
             return LerpColor(base, Rgba8{ 240u, 244u, 250u, 255u }, 0.25);
@@ -342,14 +442,21 @@ namespace
         return base;
     }
 
-    Rgba8 ColorCombined(double thick_km, double trait, bool is_coast) noexcept
+    Rgba8 ColorCombined(double thick_km, double rel_elev_km, double trait, bool is_coast) noexcept
     {
         if (thick_km <= continuum::sphere::k_EpsKm)
         {
             return Rgba8{ 14u, 28u, 52u, 255u };
         }
 
-        const Rgba8 elev = ColorCrustThickness(thick_km, false);
+        if (rel_elev_km < 0.0)
+        {
+            const Rgba8 shelf = ColorFloodedShelf(rel_elev_km);
+            const double beltBlend = std::clamp(-trait, 0.0, 1.0) * 0.35;
+            return LerpColor(shelf, Rgba8{ 26u, 42u, 92u, 255u }, beltBlend);
+        }
+
+        const Rgba8 elev = ColorCrustThickness(thick_km, rel_elev_km, false);
         const Rgba8 suture{ 42u, 58u, 118u, 255u };
         const double beltBlend = std::clamp(-trait, 0.0, 1.0) * 0.62;
         Rgba8 base = LerpColor(elev, suture, beltBlend);
@@ -362,7 +469,7 @@ namespace
         return base;
     }
 
-    Rgba8 ColorCratonBlock(double thick_km, int32_t craton_id, double trait, bool is_coast) noexcept
+    Rgba8 ColorCratonBlock(double thick_km, double rel_elev_km, int32_t craton_id, double trait, bool is_coast) noexcept
     {
         if (thick_km <= continuum::sphere::k_EpsKm)
         {
@@ -371,8 +478,8 @@ namespace
 
         if (craton_id < 0)
         {
-            // Oceanic plateau terrane.
-            return Rgba8{ 168u, 112u, 164u, 255u };
+            const Rgba8 plateau{ 168u, 112u, 164u, 255u };
+            return (rel_elev_km < 0.0) ? LerpColor(plateau, Rgba8{ 26u, 52u, 86u, 255u }, 0.58) : plateau;
         }
 
         const double hue = std::fmod(static_cast<double>(craton_id) * 0.61803398875, 1.0);
@@ -434,6 +541,11 @@ namespace
         if (trait < -0.15)
         {
             base = LerpColor(base, Rgba8{ 22u, 30u, 52u, 255u }, std::clamp(-trait * 0.65, 0.0, 0.65));
+        }
+
+        if (rel_elev_km < 0.0)
+        {
+            return LerpColor(base, Rgba8{ 22u, 50u, 82u, 255u }, 0.62);
         }
 
         if (is_coast)

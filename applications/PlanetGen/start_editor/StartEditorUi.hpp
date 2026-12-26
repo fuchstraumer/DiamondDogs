@@ -73,6 +73,7 @@ private:
     ViewportMode viewportMode{ ViewportMode::StartPreview };
     int32_t previewOrderChoice{ 0 }; // 0 = order 5 (fast), 1 = order 6 (sharp)
     int32_t simOrderChoice{ 0 };     // 0 = order 5 (~8s), 1 = order 6 (~21s)
+    double waterOceans{ 0.80 };
     double simSpanMy{ 425.0 };
     int32_t runCounter{ 0 };
 
@@ -95,6 +96,7 @@ private:
     double lastTimeSeconds{ 0.0 };
     bool layoutBuilt{ false };
     bool previewDirty{ true };
+    bool seaLevelDirty{ false };
 };
 
 }

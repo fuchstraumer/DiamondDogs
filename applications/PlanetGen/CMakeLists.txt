@@ -24,6 +24,8 @@ add_library(planet_continuum_start STATIC
     "continuum/sphere/SphereNoise.hpp"
     "continuum/sphere/SphereOptions.cpp"
     "continuum/sphere/SphereOptions.hpp"
+    "continuum/sphere/SphereSurface.cpp"
+    "continuum/sphere/SphereSurface.hpp"
     "continuum/sphere/SphereTypes.hpp")
 add_dependencies(planet_continuum_start planet_continuum_shaders)
 target_include_directories(planet_continuum_start PUBLIC
@@ -51,8 +53,6 @@ add_executable(PlanetContinuumSphere
     "continuum/sphere/MantleSchedule.hpp"
     "continuum/sphere/MantleSources.cpp"
     "continuum/sphere/MantleSources.hpp"
-    "continuum/sphere/SphereSurface.cpp"
-    "continuum/sphere/SphereSurface.hpp"
     "continuum/sphere/SphereRunner.cpp"
     "continuum/sphere/SphereRunner.hpp"
     "continuum/sphere/SphereScene.cpp"

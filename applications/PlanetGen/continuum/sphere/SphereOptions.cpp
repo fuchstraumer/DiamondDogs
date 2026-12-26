@@ -134,6 +134,7 @@ namespace continuum::sphere
 
         std::optional<std::array<double, 2>> dumpRawWindow;
         std::optional<std::array<int32_t, 2>> loomBarrierRange;
+        std::optional<double> waterOceans;
 
         FlagSet runFlags("Files & Run");
         runFlags
@@ -150,6 +151,7 @@ namespace continuum::sphere
         worldFlags
             .Value("seed", out_options.Seed, "N", "Seed of the continents and the mantle.")
             .Value("land-fraction", out_options.LandFraction, "F", "Share of continental crust at the start.")
+            .Value("water-oceans", waterOceans, ValueRange<double>{ 0.0, 5.0 }, "O", "Ocean water inventory in Earth oceans (overrides descriptor Water).")
             .Value("channel-scale", out_options.ChannelScale, ValueRange<double>{ 0.0, 10.0 }, "S", "Flow of the lower crust.")
             .Value("lip-scale", out_options.LipScale, ValueRange<double>{ 0.0, 5.0 }, "S", "Flood basalt volume.")
             .Value("hotspot-scale", out_options.HotspotScale, ValueRange<double>{ 0.0, 5.0 }, "S", "Hotspot volcano volume.");
@@ -260,6 +262,12 @@ namespace continuum::sphere
         {
             PrintCliError(finishRes);
             return ParseOptionsResult::Error;
+        }
+
+        if (waterOceans.has_value())
+        {
+            out_options.Planet.Water.Water = planet::Quantity<planet::MassUnit>{ *waterOceans, planet::MassUnit::EarthOcean };
+            out_options.World = planet::MakePlanetConstants(out_options.Planet);
         }
 
         if (dumpRawWindow.has_value())

@@ -30,9 +30,14 @@ class StartPreviewMap
 public:
     void EnsureOrder(uint32_t order, double radius_km);
     void RebuildStart(const continuum::sphere::RunOptions& options);
+    void UpdateSeaLevel(double target_water_vol_km3) noexcept;
     void RenderToRgba(PreviewLayer layer, std::span<uint8_t> out_rgba) const;
 
     [[nodiscard]] const continuum::sphere::StartPreviewMetrics& Metrics() const noexcept;
+    [[nodiscard]] double DryLandFraction() const noexcept;
+    [[nodiscard]] double FloodedShelfFraction() const noexcept;
+    [[nodiscard]] double DryCoastRoughness() const noexcept;
+    [[nodiscard]] double SeaLevelKm() const noexcept;
     [[nodiscard]] double LastBuildMs() const noexcept;
     [[nodiscard]] uint32_t CurrentOrder() const noexcept;
 
@@ -42,8 +47,14 @@ private:
     continuum::sphere::SphereMeshData mesh{};
     continuum::sphere::SphereSceneData scene{};
     std::vector<int32_t> cratonIds;
+    std::vector<float> initOceanElevKm;
+    std::vector<float> elevKm;
     std::vector<uint32_t> pixelToCell;
     continuum::sphere::StartPreviewMetrics metrics{};
+    double seaLevelKm{ 0.0 };
+    double dryLandFraction{ 0.0 };
+    double floodedShelfFraction{ 0.0 };
+    double dryCoastRoughness{ 0.0 };
     double lastBuildMs{ 0.0 };
 };
 
