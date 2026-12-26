@@ -339,6 +339,23 @@ MappedFileResult MappedFile::Flush() noexcept
         return MappedFileResult::FlushFailed;
     }
 
+    return MappedFileResult::Success;
+}
+
+MappedFileResult MappedFile::FlushDurable() noexcept
+{
+    const MappedFileResult viewRes = Flush();
+
+    if (viewRes != MappedFileResult::Success)
+    {
+        return viewRes;
+    }
+
+    if (access != MappedFileAccess::ReadWrite)
+    {
+        return MappedFileResult::Success;
+    }
+
     const BOOL fileFlushed = FlushFileBuffers(ToHandle(fileHandle));
 
     if (fileFlushed == FALSE)
@@ -347,6 +364,19 @@ MappedFileResult MappedFile::Flush() noexcept
     }
 
     return MappedFileResult::Success;
+}
+
+void MappedFile::Prefetch() const noexcept
+{
+    if (!IsOpen() || byteSize == 0u)
+    {
+        return;
+    }
+
+    WIN32_MEMORY_RANGE_ENTRY range{};
+    range.VirtualAddress = viewBase;
+    range.NumberOfBytes = static_cast<SIZE_T>(byteSize);
+    [[maybe_unused]] const BOOL prefetched = PrefetchVirtualMemory(GetCurrentProcess(), 1u, &range, 0u);
 }
 
 void MappedFile::Close() noexcept
@@ -403,7 +433,7 @@ namespace
             share_mode,
             nullptr,
             creation_disposition,
-            FILE_ATTRIBUTE_NORMAL,
+            FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN,
             nullptr);
 
         if (handle == INVALID_HANDLE_VALUE)

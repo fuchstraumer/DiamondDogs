@@ -9,7 +9,6 @@
 #include <filesystem>
 #include <optional>
 #include <span>
-#include <string>
 #include <string_view>
 #include <vector>
 
@@ -75,7 +74,7 @@ static_assert(sizeof(PclmChannelEntry) == 64u);
 
 struct PclmChannelSpec
 {
-    std::string Name;
+    std::string_view Name;
     uint32_t Components;
     PclmElementType ElementType;
 };
@@ -99,6 +98,16 @@ public:
 
     [[nodiscard]] PclmError WriteFloatChannel(std::string_view channel_name,
                                               std::span<const float> values) noexcept;
+    [[nodiscard]] PclmError WriteFloatChannel(int32_t channel_index,
+                                              std::span<const float> values) noexcept;
+    [[nodiscard]] PclmError WriteUint8Channel(std::string_view channel_name,
+                                              std::span<const uint8_t> values) noexcept;
+    [[nodiscard]] PclmError WriteUint8Channel(int32_t channel_index,
+                                              std::span<const uint8_t> values) noexcept;
+    [[nodiscard]] std::span<float> MapFloatChannel(std::string_view channel_name) noexcept;
+    [[nodiscard]] std::span<float> MapFloatChannel(int32_t channel_index) noexcept;
+    [[nodiscard]] std::span<uint8_t> MapUint8Channel(std::string_view channel_name) noexcept;
+    [[nodiscard]] std::span<uint8_t> MapUint8Channel(int32_t channel_index) noexcept;
     [[nodiscard]] PclmError Finalize() noexcept;
     [[nodiscard]] uint64_t TotalFileBytes() const noexcept;
     [[nodiscard]] bool IsOpen() const noexcept;
@@ -128,6 +137,10 @@ public:
     [[nodiscard]] std::span<const PclmChannelEntry> Channels() const noexcept;
     [[nodiscard]] std::optional<PclmChannelEntry> FindChannel(std::string_view channel_name) const noexcept;
     [[nodiscard]] std::span<const float> ReadFloatChannelView(std::string_view channel_name) const noexcept;
+    [[nodiscard]] std::span<const float> ReadFloatChannelMonthView(std::string_view channel_name,
+                                                                   uint32_t month_index) const noexcept;
+    [[nodiscard]] std::span<const uint8_t> ReadUint8ChannelView(std::string_view channel_name) const noexcept;
+    void Prefetch() const noexcept;
     [[nodiscard]] bool IsOpen() const noexcept;
     void Close() noexcept;
 

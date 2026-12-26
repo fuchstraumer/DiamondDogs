@@ -5,11 +5,13 @@
 #include "geo/Healpix.hpp"
 #include "math/MathWide.hpp"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <format>
 #include <fstream>
+#include <limits>
 #include <numbers>
 #include <vector>
 
@@ -17,22 +19,33 @@ namespace planet::climate
 {
 namespace
 {
+    struct ClimateSummaryStats
+    {
+        double TMean{ 0.0 };
+        double TMin{ 0.0 };
+        double TMax{ 0.0 };
+        double IceMean{ 0.0 };
+        double CloudMean{ 0.0 };
+        double OlrMean{ 0.0 };
+    };
+
     ClimateError WriteBinaryFloat32(const std::filesystem::path& path, std::span<const float> data);
     ClimateResult<std::vector<float>> ReadBinaryFloat32(const std::filesystem::path& path,
                                                         size_t expected_count);
     ClimateResult<std::vector<uint8_t>> ReadBinaryUint8(const std::filesystem::path& path,
                                                         size_t expected_count);
     double BareRockAlbedoForFamily(std::string_view family_name) noexcept;
+    ClimateSummaryStats ComputeClimateSummaryStats(const ClimateStateM2& state, size_t cell_count) noexcept;
     void ComputeSeaLevelMonthlyTemp(std::span<const float> temp_monthly_c,
                                     std::span<const float> elev_km,
                                     float lapse_rate_k_per_km,
                                     size_t cell_count,
-                                    std::vector<float>& out_temp_sl_monthly_c);
+                                    std::span<float> out_temp_sl_monthly_c) noexcept;
     void ComputeAnnualRainSnowSplit(std::span<const float> temp_monthly_c,
                                     std::span<const float> precip_monthly_m_yr,
                                     size_t cell_count,
-                                    std::vector<float>& out_rain_m_yr,
-                                    std::vector<float>& out_snow_m_yr);
+                                    std::span<float> out_rain_m_yr,
+                                    std::span<float> out_snow_m_yr) noexcept;
     ClimateError WriteClimateArchivePclm(const std::filesystem::path& archive_path,
                                          const SphereMeshFV& mesh,
                                          const ClimateMask& mask,
@@ -229,32 +242,7 @@ ClimateError WriteClimateStateM2(const std::filesystem::path& out_dir,
 
     const size_t n = static_cast<size_t>(mesh.CellCount);
     const ClimateConstants pc = MakeClimateConstants(params);
-    double tSum = 0.0;
-    double iceSum = 0.0;
-    double cloudSum = 0.0;
-    double olrSum = 0.0;
-    const auto [minT, maxT] = std::ranges::minmax_element(state.TempMeanC);
-
-    for (size_t i = 0; i < n; ++i)
-    {
-        tSum += static_cast<double>(state.TempMeanC[i]);
-        iceSum += static_cast<double>(state.SeaIceFrac[i]);
-
-        if (i < state.CloudFracMean.size())
-        {
-            cloudSum += static_cast<double>(state.CloudFracMean[i]);
-        }
-
-        if (i < state.OlrMeanWM2.size())
-        {
-            olrSum += static_cast<double>(state.OlrMeanWM2[i]);
-        }
-    }
-
-    const double tMean = tSum / static_cast<double>(n);
-    const double iceMean = iceSum / static_cast<double>(n);
-    const double cloudMean = cloudSum / static_cast<double>(n);
-    const double olrMean = olrSum / static_cast<double>(n);
+    const ClimateSummaryStats stats = ComputeClimateSummaryStats(state, n);
 
     const std::string json = std::format(
         "{{\n"
@@ -299,12 +287,12 @@ ClimateError WriteClimateStateM2(const std::filesystem::path& out_dir,
         state.PicardIterations,
         state.EffectiveDiffusivityD,
         state.BondAlbedo,
-        cloudMean,
-        olrMean,
-        iceMean,
-        tMean,
-        static_cast<double>(*minT),
-        static_cast<double>(*maxT),
+        stats.CloudMean,
+        stats.OlrMean,
+        stats.IceMean,
+        stats.TMean,
+        stats.TMin,
+        stats.TMax,
         state.Ocean.PeakMeridionalOhtPW,
         state.Ocean.MocOhtPW,
         state.Ocean.HeatFluxMeanWM2,
@@ -361,32 +349,7 @@ ClimateError WriteClimateStateM3(const std::filesystem::path& out_dir,
 
     const size_t n = static_cast<size_t>(mesh.CellCount);
     const ClimateConstants pc = MakeClimateConstants(params);
-    double tSum = 0.0;
-    double iceSum = 0.0;
-    double cloudSum = 0.0;
-    double olrSum = 0.0;
-    const auto [minT, maxT] = std::ranges::minmax_element(state.Base.TempMeanC);
-
-    for (size_t i = 0; i < n; ++i)
-    {
-        tSum += static_cast<double>(state.Base.TempMeanC[i]);
-        iceSum += static_cast<double>(state.Base.SeaIceFrac[i]);
-
-        if (i < state.Base.CloudFracMean.size())
-        {
-            cloudSum += static_cast<double>(state.Base.CloudFracMean[i]);
-        }
-
-        if (i < state.Base.OlrMeanWM2.size())
-        {
-            olrSum += static_cast<double>(state.Base.OlrMeanWM2[i]);
-        }
-    }
-
-    const double tMean = tSum / static_cast<double>(n);
-    const double iceMean = iceSum / static_cast<double>(n);
-    const double cloudMean = cloudSum / static_cast<double>(n);
-    const double olrMean = olrSum / static_cast<double>(n);
+    const ClimateSummaryStats stats = ComputeClimateSummaryStats(state.Base, n);
 
     const std::string json = std::format(
         "{{\n"
@@ -442,12 +405,12 @@ ClimateError WriteClimateStateM3(const std::filesystem::path& out_dir,
         state.Base.PicardIterations,
         state.Base.EffectiveDiffusivityD,
         state.Base.BondAlbedo,
-        cloudMean,
-        olrMean,
-        iceMean,
-        tMean,
-        static_cast<double>(*minT),
-        static_cast<double>(*maxT),
+        stats.CloudMean,
+        stats.OlrMean,
+        stats.IceMean,
+        stats.TMean,
+        stats.TMin,
+        stats.TMax,
         state.Base.Ocean.PeakMeridionalOhtPW,
         state.Base.Ocean.MocOhtPW,
         state.Base.Ocean.HeatFluxMeanWM2,
@@ -754,26 +717,78 @@ namespace
         return 0.24;
     }
 
+    ClimateSummaryStats ComputeClimateSummaryStats(const ClimateStateM2& state, size_t cell_count) noexcept
+    {
+        ClimateSummaryStats stats{};
+
+        if (cell_count == 0u)
+        {
+            return stats;
+        }
+
+        double tSum = 0.0;
+        double tMin = std::numeric_limits<double>::infinity();
+        double tMax = -std::numeric_limits<double>::infinity();
+        double iceSum = 0.0;
+        double cloudSum = 0.0;
+        double olrSum = 0.0;
+        const bool hasCloud = (state.CloudFracMean.size() == cell_count);
+        const bool hasOlr = (state.OlrMeanWM2.size() == cell_count);
+
+        for (size_t i = 0u; i < cell_count; ++i)
+        {
+            const double tVal = static_cast<double>(state.TempMeanC[i]);
+            tSum += tVal;
+            tMin = std::min(tMin, tVal);
+            tMax = std::max(tMax, tVal);
+            iceSum += static_cast<double>(state.SeaIceFrac[i]);
+        }
+
+        if (hasCloud)
+        {
+            for (size_t i = 0u; i < cell_count; ++i)
+            {
+                cloudSum += static_cast<double>(state.CloudFracMean[i]);
+            }
+        }
+
+        if (hasOlr)
+        {
+            for (size_t i = 0u; i < cell_count; ++i)
+            {
+                olrSum += static_cast<double>(state.OlrMeanWM2[i]);
+            }
+        }
+
+        const double invN = 1.0 / static_cast<double>(cell_count);
+        stats.TMean = tSum * invN;
+        stats.TMin = tMin;
+        stats.TMax = tMax;
+        stats.IceMean = iceSum * invN;
+        stats.CloudMean = cloudSum * invN;
+        stats.OlrMean = olrSum * invN;
+        return stats;
+    }
+
     void ComputeSeaLevelMonthlyTemp(std::span<const float> temp_monthly_c,
                                     std::span<const float> elev_km,
                                     float lapse_rate_k_per_km,
                                     size_t cell_count,
-                                    std::vector<float>& out_temp_sl_monthly_c)
+                                    std::span<float> out_temp_sl_monthly_c) noexcept
     {
-        out_temp_sl_monthly_c.resize(12u * cell_count);
         const math::FloatVector8 vZero = math::FloatVector8::Zero();
         const math::FloatVector8 vLapse = math::FloatVector8::Replicate(lapse_rate_k_per_km);
 
-        for (size_t m = 0u; m < 12u; ++m)
+        for (size_t next = 0u; next < cell_count; next += 8u)
         {
-            const size_t base = m * cell_count;
+            const size_t i = std::min(next, cell_count - 8u);
+            const math::FloatVector8 lapseOffset = math::FloatVector8::Load(elev_km.data() + i).Max(vZero) * vLapse;
 
-            for (size_t next = 0u; next < cell_count; next += 8u)
+            for (size_t m = 0u; m < 12u; ++m)
             {
-                const size_t i = std::min(next, cell_count - 8u);
-                const math::FloatVector8 tSurf = math::FloatVector8::Load(temp_monthly_c.data() + base + i);
-                const math::FloatVector8 zPos = math::FloatVector8::Load(elev_km.data() + i).Max(vZero);
-                zPos.MultiplyAdd(vLapse, tSurf).Store(out_temp_sl_monthly_c.data() + base + i);
+                const size_t idx = m * cell_count + i;
+                const math::FloatVector8 tSurf = math::FloatVector8::Load(temp_monthly_c.data() + idx);
+                (tSurf + lapseOffset).Store(out_temp_sl_monthly_c.data() + idx);
             }
         }
     }
@@ -781,12 +796,9 @@ namespace
     void ComputeAnnualRainSnowSplit(std::span<const float> temp_monthly_c,
                                     std::span<const float> precip_monthly_m_yr,
                                     size_t cell_count,
-                                    std::vector<float>& out_rain_m_yr,
-                                    std::vector<float>& out_snow_m_yr)
+                                    std::span<float> out_rain_m_yr,
+                                    std::span<float> out_snow_m_yr) noexcept
     {
-        out_rain_m_yr.assign(cell_count, 0.0f);
-        out_snow_m_yr.assign(cell_count, 0.0f);
-
         const math::FloatVector8 vZero = math::FloatVector8::Zero();
         const math::FloatVector8 vOne = math::FloatVector8::Replicate(1.0f);
         const math::FloatVector8 vTwo = math::FloatVector8::Replicate(2.0f);
@@ -795,23 +807,26 @@ namespace
         const math::FloatVector8 vInv12 = math::FloatVector8::Replicate(1.0f / 12.0f);
 
         // Smooth rain/snow partition across [-2 C, +2 C] so rain + snow == precip_annual identically.
-        for (size_t m = 0u; m < 12u; ++m)
+        for (size_t next = 0u; next < cell_count; next += 8u)
         {
-            const size_t base = m * cell_count;
+            const size_t i = std::min(next, cell_count - 8u);
+            math::FloatVector8 rainAcc = vZero;
+            math::FloatVector8 snowAcc = vZero;
 
-            for (size_t next = 0u; next < cell_count; next += 8u)
+            for (size_t m = 0u; m < 12u; ++m)
             {
-                const size_t i = std::min(next, cell_count - 8u);
-                const math::FloatVector8 tC = math::FloatVector8::Load(temp_monthly_c.data() + base + i);
+                const size_t idx = m * cell_count + i;
+                const math::FloatVector8 tC = math::FloatVector8::Load(temp_monthly_c.data() + idx);
                 const math::FloatVector8 u = ((tC + vTwo) * vQuarter).Max(vZero).Min(vOne);
                 const math::FloatVector8 rainFrac = (u * u) * (vThree - vTwo * u);
-                const math::FloatVector8 pMonth = math::FloatVector8::Load(precip_monthly_m_yr.data() + base + i) * vInv12;
-                const math::FloatVector8 rainCur = math::FloatVector8::Load(out_rain_m_yr.data() + i);
-                const math::FloatVector8 snowCur = math::FloatVector8::Load(out_snow_m_yr.data() + i);
+                const math::FloatVector8 pMonth = math::FloatVector8::Load(precip_monthly_m_yr.data() + idx) * vInv12;
 
-                rainFrac.MultiplyAdd(pMonth, rainCur).Store(out_rain_m_yr.data() + i);
-                (vOne - rainFrac).MultiplyAdd(pMonth, snowCur).Store(out_snow_m_yr.data() + i);
+                rainAcc = rainFrac.MultiplyAdd(pMonth, rainAcc);
+                snowAcc = (vOne - rainFrac).MultiplyAdd(pMonth, snowAcc);
             }
+
+            rainAcc.Store(out_rain_m_yr.data() + i);
+            snowAcc.Store(out_snow_m_yr.data() + i);
         }
     }
 
@@ -822,88 +837,56 @@ namespace
                                          const ClimateStateM2& base_state,
                                          const MoistureState* moisture_state)
     {
-        const size_t n = static_cast<size_t>(mesh.CellCount);
-        const ClimateConstants pc = MakeClimateConstants(params);
-
-        std::vector<float> oceanF32(n);
-        std::vector<float> wEMDay(n);
-        const math::FloatVector8 secondsPerDay = math::FloatVector8::Replicate(86400.0f);
-
-        for (size_t next = 0u; next < n; next += 8u)
+        constexpr int32_t k_BaseChannelCount = 21;
+        constexpr int32_t k_TotalChannelCount = 32;
+        static constexpr std::array<PclmChannelSpec, static_cast<size_t>(k_TotalChannelCount)> k_AllSpecs
         {
-            const size_t i = std::min(next, n - 8u);
-            const math::IntVector8 ocean = math::IntVector8::LoadBytes(&mask.ConnectedOcean[i]);
-            math::FloatVector8::FromInt(ocean).Store(&oceanF32[i]);
-            (math::FloatVector8::Load(&base_state.Ocean.UpwellingMS[i]) * secondsPerDay).Store(&wEMDay[i]);
-        }
-
-        std::vector<float> tempSlMonthlyC;
-        ComputeSeaLevelMonthlyTemp(base_state.TempMonthlyC,
-                                   mask.ElevKm,
-                                   static_cast<float>(pc.LapseRateKPerKm),
-                                   n,
-                                   tempSlMonthlyC);
-
-        std::vector<float> rainAnnualMYr;
-        std::vector<float> snowAnnualMYr;
-
-        if (moisture_state != nullptr)
-        {
-            ComputeAnnualRainSnowSplit(base_state.TempMonthlyC,
-                                       moisture_state->PrecipMonthlyMYr,
-                                       n,
-                                       rainAnnualMYr,
-                                       snowAnnualMYr);
-        }
-
-        std::vector<PclmChannelSpec> specs
-        {
-            { "elev_km", 1u, PclmElementType::Float32 },
-            { "connected_ocean", 1u, PclmElementType::Float32 },
-            { "temp_mean_c", 1u, PclmElementType::Float32 },
-            { "temp_sea_level_c", 1u, PclmElementType::Float32 },
-            { "temp_amp_c", 1u, PclmElementType::Float32 },
-            { "temp_jan_c", 1u, PclmElementType::Float32 },
-            { "temp_jul_c", 1u, PclmElementType::Float32 },
-            { "temp_monthly_c", 12u, PclmElementType::Float32 },
-            { "temp_sea_level_monthly_c", 12u, PclmElementType::Float32 },
-            { "sea_ice_frac", 1u, PclmElementType::Float32 },
-            { "cloud_frac_mean", 1u, PclmElementType::Float32 },
-            { "olr_mean_w_m2", 1u, PclmElementType::Float32 },
-            { "deep_temp_c", 1u, PclmElementType::Float32 },
-            { "ocean_heat_flux_w_m2", 1u, PclmElementType::Float32 },
-            { "upwelling_m_day", 1u, PclmElementType::Float32 },
-            { "wind_jan_east_ms", 1u, PclmElementType::Float32 },
-            { "wind_jan_north_ms", 1u, PclmElementType::Float32 },
-            { "wind_jul_east_ms", 1u, PclmElementType::Float32 },
-            { "wind_jul_north_ms", 1u, PclmElementType::Float32 },
-            { "wind_annual_east_ms", 1u, PclmElementType::Float32 },
-            { "wind_annual_north_ms", 1u, PclmElementType::Float32 },
-            { "itcz_jan_deg", 1u, PclmElementType::Float32 },
-            { "itcz_jul_deg", 1u, PclmElementType::Float32 },
+            PclmChannelSpec{ "elev_km", 1u, PclmElementType::Float32 },
+            PclmChannelSpec{ "connected_ocean", 1u, PclmElementType::Uint8 },
+            PclmChannelSpec{ "temp_mean_c", 1u, PclmElementType::Float32 },
+            PclmChannelSpec{ "temp_sea_level_c", 1u, PclmElementType::Float32 },
+            PclmChannelSpec{ "temp_amp_c", 1u, PclmElementType::Float32 },
+            PclmChannelSpec{ "temp_monthly_c", 12u, PclmElementType::Float32 },
+            PclmChannelSpec{ "temp_sea_level_monthly_c", 12u, PclmElementType::Float32 },
+            PclmChannelSpec{ "sea_ice_frac", 1u, PclmElementType::Float32 },
+            PclmChannelSpec{ "cloud_frac_mean", 1u, PclmElementType::Float32 },
+            PclmChannelSpec{ "olr_mean_w_m2", 1u, PclmElementType::Float32 },
+            PclmChannelSpec{ "deep_temp_c", 1u, PclmElementType::Float32 },
+            PclmChannelSpec{ "ocean_heat_flux_w_m2", 1u, PclmElementType::Float32 },
+            PclmChannelSpec{ "upwelling_m_day", 1u, PclmElementType::Float32 },
+            PclmChannelSpec{ "wind_jan_east_ms", 1u, PclmElementType::Float32 },
+            PclmChannelSpec{ "wind_jan_north_ms", 1u, PclmElementType::Float32 },
+            PclmChannelSpec{ "wind_jul_east_ms", 1u, PclmElementType::Float32 },
+            PclmChannelSpec{ "wind_jul_north_ms", 1u, PclmElementType::Float32 },
+            PclmChannelSpec{ "wind_annual_east_ms", 1u, PclmElementType::Float32 },
+            PclmChannelSpec{ "wind_annual_north_ms", 1u, PclmElementType::Float32 },
+            PclmChannelSpec{ "itcz_jan_deg", 1u, PclmElementType::Float32 },
+            PclmChannelSpec{ "itcz_jul_deg", 1u, PclmElementType::Float32 },
+            PclmChannelSpec{ "precip_annual_m_yr", 1u, PclmElementType::Float32 },
+            PclmChannelSpec{ "precip_monthly_m_yr", 12u, PclmElementType::Float32 },
+            PclmChannelSpec{ "rain_annual_m_yr", 1u, PclmElementType::Float32 },
+            PclmChannelSpec{ "snow_annual_m_yr", 1u, PclmElementType::Float32 },
+            PclmChannelSpec{ "evap_annual_m_yr", 1u, PclmElementType::Float32 },
+            PclmChannelSpec{ "pet_annual_m_yr", 1u, PclmElementType::Float32 },
+            PclmChannelSpec{ "flood_rain_share", 1u, PclmElementType::Float32 },
+            PclmChannelSpec{ "seasonality_index", 1u, PclmElementType::Float32 },
+            PclmChannelSpec{ "aridity_index", 1u, PclmElementType::Float32 },
+            PclmChannelSpec{ "flux_vapour_monthly_m2s", 12u, PclmElementType::Float32 },
+            PclmChannelSpec{ "flux_cloud_monthly_m2s", 12u, PclmElementType::Float32 },
         };
 
-        if (moisture_state != nullptr)
-        {
-            specs.push_back({ "precip_annual_m_yr", 1u, PclmElementType::Float32 });
-            specs.push_back({ "precip_monthly_m_yr", 12u, PclmElementType::Float32 });
-            specs.push_back({ "rain_annual_m_yr", 1u, PclmElementType::Float32 });
-            specs.push_back({ "snow_annual_m_yr", 1u, PclmElementType::Float32 });
-            specs.push_back({ "evap_annual_m_yr", 1u, PclmElementType::Float32 });
-            specs.push_back({ "pet_annual_m_yr", 1u, PclmElementType::Float32 });
-            specs.push_back({ "flood_rain_share", 1u, PclmElementType::Float32 });
-            specs.push_back({ "seasonality_index", 1u, PclmElementType::Float32 });
-            specs.push_back({ "aridity_index", 1u, PclmElementType::Float32 });
-            specs.push_back({ "flux_vapour_monthly_m2s", 12u, PclmElementType::Float32 });
-            specs.push_back({ "flux_cloud_monthly_m2s", 12u, PclmElementType::Float32 });
-        }
+        const size_t n = static_cast<size_t>(mesh.CellCount);
+        const ClimateConstants pc = MakeClimateConstants(params);
+        const size_t specCount = (moisture_state != nullptr)
+            ? static_cast<size_t>(k_TotalChannelCount)
+            : static_cast<size_t>(k_BaseChannelCount);
 
         std::expected<ClimateArchiveWriter, PclmError> writerRes = ClimateArchiveWriter::Create(
             archive_path,
             mesh.Order,
             static_cast<uint32_t>(mesh.CellCount),
             12u,
-            specs);
+            std::span<const PclmChannelSpec>{ k_AllSpecs.data(), specCount });
 
         if (!writerRes.has_value())
         {
@@ -916,61 +899,84 @@ namespace
             return err == PclmError::Success;
         };
 
-        const bool baseOk = ok(writer.WriteFloatChannel("elev_km", mask.ElevKm))
-            && ok(writer.WriteFloatChannel("connected_ocean", oceanF32))
-            && ok(writer.WriteFloatChannel("temp_mean_c", base_state.TempMeanC))
-            && ok(writer.WriteFloatChannel("temp_sea_level_c", base_state.TempSeaLevelC))
-            && ok(writer.WriteFloatChannel("temp_amp_c", base_state.TempAmpC))
-            && ok(writer.WriteFloatChannel("temp_jan_c",
-                                           std::span<const float>(base_state.TempMonthlyC.data(), n)))
-            && ok(writer.WriteFloatChannel("temp_jul_c",
-                                           std::span<const float>(base_state.TempMonthlyC.data() + 6u * n, n)))
-            && ok(writer.WriteFloatChannel("temp_monthly_c", base_state.TempMonthlyC))
-            && ok(writer.WriteFloatChannel("temp_sea_level_monthly_c", tempSlMonthlyC))
-            && ok(writer.WriteFloatChannel("sea_ice_frac", base_state.SeaIceFrac))
-            && ok(writer.WriteFloatChannel("cloud_frac_mean", base_state.CloudFracMean))
-            && ok(writer.WriteFloatChannel("olr_mean_w_m2", base_state.OlrMeanWM2))
-            && ok(writer.WriteFloatChannel("deep_temp_c", base_state.Ocean.DeepTempC))
-            && ok(writer.WriteFloatChannel("ocean_heat_flux_w_m2", base_state.Ocean.OceanHeatFluxWM2))
-            && ok(writer.WriteFloatChannel("upwelling_m_day", wEMDay))
-            && ok(writer.WriteFloatChannel("wind_jan_east_ms",
-                                           std::span<const float>(base_state.Winds.WindEast.data(), n)))
-            && ok(writer.WriteFloatChannel("wind_jan_north_ms",
-                                           std::span<const float>(base_state.Winds.WindNorth.data(), n)))
-            && ok(writer.WriteFloatChannel("wind_jul_east_ms",
-                                           std::span<const float>(base_state.Winds.WindEast.data() + 6u * n, n)))
-            && ok(writer.WriteFloatChannel("wind_jul_north_ms",
-                                           std::span<const float>(base_state.Winds.WindNorth.data() + 6u * n, n)))
-            && ok(writer.WriteFloatChannel("wind_annual_east_ms", base_state.Winds.AnnualWindEast))
-            && ok(writer.WriteFloatChannel("wind_annual_north_ms", base_state.Winds.AnnualWindNorth))
-            && ok(writer.WriteFloatChannel("itcz_jan_deg",
-                                           std::span<const float>(base_state.Winds.ItczLatDeg.data(), n)))
-            && ok(writer.WriteFloatChannel("itcz_jul_deg",
-                                           std::span<const float>(base_state.Winds.ItczLatDeg.data() + 6u * n, n)));
+        const bool baseOk = ok(writer.WriteFloatChannel(0, mask.ElevKm))
+            && ok(writer.WriteUint8Channel(1, mask.ConnectedOcean))
+            && ok(writer.WriteFloatChannel(2, base_state.TempMeanC))
+            && ok(writer.WriteFloatChannel(3, base_state.TempSeaLevelC))
+            && ok(writer.WriteFloatChannel(4, base_state.TempAmpC))
+            && ok(writer.WriteFloatChannel(5, base_state.TempMonthlyC))
+            && ok(writer.WriteFloatChannel(7, base_state.SeaIceFrac))
+            && ok(writer.WriteFloatChannel(8, base_state.CloudFracMean))
+            && ok(writer.WriteFloatChannel(9, base_state.OlrMeanWM2))
+            && ok(writer.WriteFloatChannel(10, base_state.Ocean.DeepTempC))
+            && ok(writer.WriteFloatChannel(11, base_state.Ocean.OceanHeatFluxWM2))
+            && ok(writer.WriteFloatChannel(13, std::span<const float>(base_state.Winds.WindEast.data(), n)))
+            && ok(writer.WriteFloatChannel(14, std::span<const float>(base_state.Winds.WindNorth.data(), n)))
+            && ok(writer.WriteFloatChannel(15, std::span<const float>(base_state.Winds.WindEast.data() + 6u * n, n)))
+            && ok(writer.WriteFloatChannel(16, std::span<const float>(base_state.Winds.WindNorth.data() + 6u * n, n)))
+            && ok(writer.WriteFloatChannel(17, base_state.Winds.AnnualWindEast))
+            && ok(writer.WriteFloatChannel(18, base_state.Winds.AnnualWindNorth))
+            && ok(writer.WriteFloatChannel(19, std::span<const float>(base_state.Winds.ItczLatDeg.data(), n)))
+            && ok(writer.WriteFloatChannel(20, std::span<const float>(base_state.Winds.ItczLatDeg.data() + 6u * n, n)));
 
         if (!baseOk)
         {
             return ClimateError::InvalidArguments;
         }
 
+        const std::span<float> tempSlMonthlyMapped = writer.MapFloatChannel(6);
+        const std::span<float> upwellingMapped = writer.MapFloatChannel(12);
+
+        if (tempSlMonthlyMapped.size() != 12u * n || upwellingMapped.size() != n)
+        {
+            return ClimateError::InvalidArguments;
+        }
+
+        ComputeSeaLevelMonthlyTemp(base_state.TempMonthlyC,
+                                   mask.ElevKm,
+                                   static_cast<float>(pc.LapseRateKPerKm),
+                                   n,
+                                   tempSlMonthlyMapped);
+
+        const math::FloatVector8 secondsPerDay = math::FloatVector8::Replicate(86400.0f);
+
+        for (size_t next = 0u; next < n; next += 8u)
+        {
+            const size_t i = std::min(next, n - 8u);
+            (math::FloatVector8::Load(&base_state.Ocean.UpwellingMS[i]) * secondsPerDay)
+                .Store(upwellingMapped.data() + i);
+        }
+
         if (moisture_state != nullptr)
         {
-            const bool moistOk = ok(writer.WriteFloatChannel("precip_annual_m_yr", moisture_state->PrecipAnnualMYr))
-                && ok(writer.WriteFloatChannel("precip_monthly_m_yr", moisture_state->PrecipMonthlyMYr))
-                && ok(writer.WriteFloatChannel("rain_annual_m_yr", rainAnnualMYr))
-                && ok(writer.WriteFloatChannel("snow_annual_m_yr", snowAnnualMYr))
-                && ok(writer.WriteFloatChannel("evap_annual_m_yr", moisture_state->EvapAnnualMYr))
-                && ok(writer.WriteFloatChannel("pet_annual_m_yr", moisture_state->PetAnnualMYr))
-                && ok(writer.WriteFloatChannel("flood_rain_share", moisture_state->FloodRainShare))
-                && ok(writer.WriteFloatChannel("seasonality_index", moisture_state->SeasonalityIndex))
-                && ok(writer.WriteFloatChannel("aridity_index", moisture_state->AridityIndex))
-                && ok(writer.WriteFloatChannel("flux_vapour_monthly_m2s", moisture_state->VapourFluxMonthlyM2S))
-                && ok(writer.WriteFloatChannel("flux_cloud_monthly_m2s", moisture_state->CloudFluxMonthlyM2S));
+            const bool moistOk = ok(writer.WriteFloatChannel(21, moisture_state->PrecipAnnualMYr))
+                && ok(writer.WriteFloatChannel(22, moisture_state->PrecipMonthlyMYr))
+                && ok(writer.WriteFloatChannel(25, moisture_state->EvapAnnualMYr))
+                && ok(writer.WriteFloatChannel(26, moisture_state->PetAnnualMYr))
+                && ok(writer.WriteFloatChannel(27, moisture_state->FloodRainShare))
+                && ok(writer.WriteFloatChannel(28, moisture_state->SeasonalityIndex))
+                && ok(writer.WriteFloatChannel(29, moisture_state->AridityIndex))
+                && ok(writer.WriteFloatChannel(30, moisture_state->VapourFluxMonthlyM2S))
+                && ok(writer.WriteFloatChannel(31, moisture_state->CloudFluxMonthlyM2S));
 
             if (!moistOk)
             {
                 return ClimateError::InvalidArguments;
             }
+
+            const std::span<float> rainMapped = writer.MapFloatChannel(23);
+            const std::span<float> snowMapped = writer.MapFloatChannel(24);
+
+            if (rainMapped.size() != n || snowMapped.size() != n)
+            {
+                return ClimateError::InvalidArguments;
+            }
+
+            ComputeAnnualRainSnowSplit(base_state.TempMonthlyC,
+                                       moisture_state->PrecipMonthlyMYr,
+                                       n,
+                                       rainMapped,
+                                       snowMapped);
         }
 
         return ok(writer.Finalize()) ? ClimateError::Success : ClimateError::InvalidArguments;

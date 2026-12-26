@@ -98,11 +98,16 @@ std::expected<ClimateArchiveWriter, PclmError> ClimateArchiveWriter::Create(
         }
 
         cursor = AlignUp(cursor, k_PclmAlignmentBytes);
-        const uint64_t byteLength = static_cast<uint64_t>(cell_count)
-            * static_cast<uint64_t>(spec.Components)
-            * elemBytes;
+        const uint64_t elemCount = static_cast<uint64_t>(cell_count) * static_cast<uint64_t>(spec.Components);
 
-        if (byteLength == 0u || cursor > std::numeric_limits<uint64_t>::max() - byteLength)
+        if (elemCount == 0u || elemCount > std::numeric_limits<uint64_t>::max() / elemBytes)
+        {
+            return std::unexpected(PclmError::InvalidArguments);
+        }
+
+        const uint64_t byteLength = elemCount * elemBytes;
+
+        if (cursor > std::numeric_limits<uint64_t>::max() - byteLength)
         {
             return std::unexpected(PclmError::InvalidArguments);
         }
@@ -158,11 +163,6 @@ std::expected<ClimateArchiveWriter, PclmError> ClimateArchiveWriter::Create(
 PclmError ClimateArchiveWriter::WriteFloatChannel(std::string_view channel_name,
                                                   std::span<const float> values) noexcept
 {
-    if (!IsOpen())
-    {
-        return PclmError::IoError;
-    }
-
     const int32_t channelIndex = FindChannelIndex(entries, channel_name);
 
     if (channelIndex < 0)
@@ -170,7 +170,23 @@ PclmError ClimateArchiveWriter::WriteFloatChannel(std::string_view channel_name,
         return PclmError::ChannelNotFound;
     }
 
-    const PclmChannelEntry& entry = entries[static_cast<size_t>(channelIndex)];
+    return WriteFloatChannel(channelIndex, values);
+}
+
+PclmError ClimateArchiveWriter::WriteFloatChannel(int32_t channel_index,
+                                                  std::span<const float> values) noexcept
+{
+    if (!IsOpen())
+    {
+        return PclmError::IoError;
+    }
+
+    if (channel_index < 0 || channel_index >= static_cast<int32_t>(entries.size()))
+    {
+        return PclmError::ChannelNotFound;
+    }
+
+    const PclmChannelEntry& entry = entries[static_cast<size_t>(channel_index)];
 
     if (entry.ElementType != static_cast<uint32_t>(PclmElementType::Float32))
     {
@@ -189,6 +205,104 @@ PclmError ClimateArchiveWriter::WriteFloatChannel(std::string_view channel_name,
                 values.data(),
                 static_cast<size_t>(providedBytes));
     return PclmError::Success;
+}
+
+PclmError ClimateArchiveWriter::WriteUint8Channel(std::string_view channel_name,
+                                                  std::span<const uint8_t> values) noexcept
+{
+    const int32_t channelIndex = FindChannelIndex(entries, channel_name);
+
+    if (channelIndex < 0)
+    {
+        return PclmError::ChannelNotFound;
+    }
+
+    return WriteUint8Channel(channelIndex, values);
+}
+
+PclmError ClimateArchiveWriter::WriteUint8Channel(int32_t channel_index,
+                                                  std::span<const uint8_t> values) noexcept
+{
+    if (!IsOpen())
+    {
+        return PclmError::IoError;
+    }
+
+    if (channel_index < 0 || channel_index >= static_cast<int32_t>(entries.size()))
+    {
+        return PclmError::ChannelNotFound;
+    }
+
+    const PclmChannelEntry& entry = entries[static_cast<size_t>(channel_index)];
+
+    if (entry.ElementType != static_cast<uint32_t>(PclmElementType::Uint8))
+    {
+        return PclmError::TypeMismatch;
+    }
+
+    const uint64_t providedBytes = static_cast<uint64_t>(values.size());
+
+    if (providedBytes != entry.ByteLength)
+    {
+        return PclmError::InvalidArguments;
+    }
+
+    std::span<std::byte> mappedBytes = file.WriteBytes();
+    std::memcpy(mappedBytes.data() + static_cast<size_t>(entry.ByteOffset),
+                values.data(),
+                static_cast<size_t>(providedBytes));
+    return PclmError::Success;
+}
+
+std::span<float> ClimateArchiveWriter::MapFloatChannel(std::string_view channel_name) noexcept
+{
+    return MapFloatChannel(FindChannelIndex(entries, channel_name));
+}
+
+std::span<float> ClimateArchiveWriter::MapFloatChannel(int32_t channel_index) noexcept
+{
+    if (!IsOpen() || channel_index < 0 || channel_index >= static_cast<int32_t>(entries.size()))
+    {
+        return std::span<float>{};
+    }
+
+    const PclmChannelEntry& entry = entries[static_cast<size_t>(channel_index)];
+
+    if (entry.ElementType != static_cast<uint32_t>(PclmElementType::Float32)
+        || (entry.ByteOffset % alignof(float)) != 0u
+        || (entry.ByteLength % sizeof(float)) != 0u)
+    {
+        return std::span<float>{};
+    }
+
+    std::span<std::byte> mappedBytes = file.WriteBytes();
+    float* ptr = reinterpret_cast<float*>(mappedBytes.data() + static_cast<size_t>(entry.ByteOffset));
+    const size_t floatCount = static_cast<size_t>(entry.ByteLength / sizeof(float));
+    return std::span<float>{ ptr, floatCount };
+}
+
+std::span<uint8_t> ClimateArchiveWriter::MapUint8Channel(std::string_view channel_name) noexcept
+{
+    return MapUint8Channel(FindChannelIndex(entries, channel_name));
+}
+
+std::span<uint8_t> ClimateArchiveWriter::MapUint8Channel(int32_t channel_index) noexcept
+{
+    if (!IsOpen() || channel_index < 0 || channel_index >= static_cast<int32_t>(entries.size()))
+    {
+        return std::span<uint8_t>{};
+    }
+
+    const PclmChannelEntry& entry = entries[static_cast<size_t>(channel_index)];
+
+    if (entry.ElementType != static_cast<uint32_t>(PclmElementType::Uint8))
+    {
+        return std::span<uint8_t>{};
+    }
+
+    std::span<std::byte> mappedBytes = file.WriteBytes();
+    uint8_t* ptr = reinterpret_cast<uint8_t*>(mappedBytes.data() + static_cast<size_t>(entry.ByteOffset));
+    return std::span<uint8_t>{ ptr, static_cast<size_t>(entry.ByteLength) };
 }
 
 PclmError ClimateArchiveWriter::Finalize() noexcept
@@ -223,11 +337,6 @@ void ClimateArchiveWriter::Close() noexcept
 {
     if (IsOpen())
     {
-        if (!finalized)
-        {
-            [[maybe_unused]] const foundation::io::MappedFileResult flushRes = file.Flush();
-        }
-
         file.Close();
     }
 
@@ -378,6 +487,59 @@ std::span<const float> ClimateArchiveReader::ReadFloatChannelView(std::string_vi
     return std::span<const float>{ ptr, floatCount };
 }
 
+std::span<const float> ClimateArchiveReader::ReadFloatChannelMonthView(
+    std::string_view channel_name,
+    uint32_t month_index) const noexcept
+{
+    if (!IsOpen() || month_index >= header.MonthCount)
+    {
+        return std::span<const float>{};
+    }
+
+    const std::span<const float> fullView = ReadFloatChannelView(channel_name);
+    const size_t cellCount = static_cast<size_t>(header.CellCount);
+    const size_t offset = static_cast<size_t>(month_index) * cellCount;
+
+    if (cellCount == 0u || offset + cellCount > fullView.size())
+    {
+        return std::span<const float>{};
+    }
+
+    return fullView.subspan(offset, cellCount);
+}
+
+std::span<const uint8_t> ClimateArchiveReader::ReadUint8ChannelView(
+    std::string_view channel_name) const noexcept
+{
+    if (!IsOpen())
+    {
+        return std::span<const uint8_t>{};
+    }
+
+    const int32_t channelIndex = FindChannelIndex(entries, channel_name);
+
+    if (channelIndex < 0)
+    {
+        return std::span<const uint8_t>{};
+    }
+
+    const PclmChannelEntry& entry = entries[static_cast<size_t>(channelIndex)];
+
+    if (entry.ElementType != static_cast<uint32_t>(PclmElementType::Uint8))
+    {
+        return std::span<const uint8_t>{};
+    }
+
+    const std::span<const std::byte> bytes = file.ReadBytes();
+    const uint8_t* ptr = reinterpret_cast<const uint8_t*>(bytes.data() + static_cast<size_t>(entry.ByteOffset));
+    return std::span<const uint8_t>{ ptr, static_cast<size_t>(entry.ByteLength) };
+}
+
+void ClimateArchiveReader::Prefetch() const noexcept
+{
+    file.Prefetch();
+}
+
 bool ClimateArchiveReader::IsOpen() const noexcept
 {
     return file.IsOpen();
@@ -429,9 +591,17 @@ namespace
     int32_t FindChannelIndex(std::span<const planet::climate::PclmChannelEntry> entries,
                              std::string_view channel_name) noexcept
     {
+        if (channel_name.empty() || channel_name.size() >= sizeof(planet::climate::PclmChannelEntry::Name))
+        {
+            return -1;
+        }
+
+        char paddedName[sizeof(planet::climate::PclmChannelEntry::Name)]{};
+        std::memcpy(paddedName, channel_name.data(), channel_name.size());
+
         for (int32_t i = 0; i < static_cast<int32_t>(entries.size()); ++i)
         {
-            if (EntryNameView(entries[static_cast<size_t>(i)]) == channel_name)
+            if (std::memcmp(entries[static_cast<size_t>(i)].Name, paddedName, sizeof(paddedName)) == 0)
             {
                 return i;
             }

@@ -3086,12 +3086,19 @@ TEST(PlanetClimatePhase6, ClimateArchivePclmRoundTrip)
     EXPECT_EQ(reader.Header().Order, 3u);
     EXPECT_EQ(reader.Header().CellCount, static_cast<uint32_t>(mesh.CellCount));
     EXPECT_EQ(reader.Header().MonthCount, 12u);
+    reader.Prefetch();
 
+    const std::span<const uint8_t> oceanU8 = reader.ReadUint8ChannelView("connected_ocean");
+    const std::span<const float> tJan = reader.ReadFloatChannelMonthView("temp_monthly_c", 0u);
+    const std::span<const float> tJul = reader.ReadFloatChannelMonthView("temp_monthly_c", 6u);
     const std::span<const float> precip = reader.ReadFloatChannelView("precip_annual_m_yr");
     const std::span<const float> rain = reader.ReadFloatChannelView("rain_annual_m_yr");
     const std::span<const float> snow = reader.ReadFloatChannelView("snow_annual_m_yr");
     const std::span<const float> tSlMon = reader.ReadFloatChannelView("temp_sea_level_monthly_c");
 
+    ASSERT_EQ(oceanU8.size(), static_cast<size_t>(mesh.CellCount));
+    ASSERT_EQ(tJan.size(), static_cast<size_t>(mesh.CellCount));
+    ASSERT_EQ(tJul.size(), static_cast<size_t>(mesh.CellCount));
     ASSERT_EQ(precip.size(), static_cast<size_t>(mesh.CellCount));
     ASSERT_EQ(rain.size(), static_cast<size_t>(mesh.CellCount));
     ASSERT_EQ(snow.size(), static_cast<size_t>(mesh.CellCount));
@@ -3099,6 +3106,9 @@ TEST(PlanetClimatePhase6, ClimateArchivePclmRoundTrip)
 
     for (size_t i = 0u; i < precip.size(); ++i)
     {
+        EXPECT_EQ(oceanU8[i], mask.ConnectedOcean[i]);
+        EXPECT_FLOAT_EQ(tJan[i], st->Base.TempMonthlyC[i]);
+        EXPECT_FLOAT_EQ(tJul[i], st->Base.TempMonthlyC[(6u * precip.size()) + i]);
         EXPECT_NEAR(rain[i] + snow[i], precip[i], 1.0e-5f);
     }
 

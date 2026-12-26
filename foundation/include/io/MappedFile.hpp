@@ -56,6 +56,8 @@ public:
     [[nodiscard]] std::span<const std::byte> ReadBytes() const noexcept;
     [[nodiscard]] std::span<std::byte> WriteBytes() noexcept;
     [[nodiscard]] MappedFileResult Flush() noexcept;
+    [[nodiscard]] MappedFileResult FlushDurable() noexcept;
+    void Prefetch() const noexcept;
     void Close() noexcept;
 
 private:

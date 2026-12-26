@@ -226,14 +226,24 @@ def render_sheet(run_dir: Path, out_path: Path | None = None, title: str | None 
     n_cells = int(temp_mean.size)
     order = healpix_order_from_count(n_cells)
 
+    temp_jan = load_field(run_dir, "temp_jan_c", required=False)
+    temp_jul = load_field(run_dir, "temp_jul_c", required=False)
+    if temp_jan is None or temp_jul is None:
+        temp_mon = load_field(run_dir, "temp_monthly_c", required=False)
+        if temp_mon is not None and temp_mon.size >= 7 * n_cells:
+            if temp_jan is None:
+                temp_jan = temp_mon[0:n_cells]
+            if temp_jul is None:
+                temp_jul = temp_mon[6 * n_cells : 7 * n_cells]
+
     fields = {
         "elev_km": load_field(run_dir, "elev_km", required=False),
         "connected_ocean": load_field(run_dir, "connected_ocean", required=False),
         "temp_mean_c": temp_mean,
         "temp_sea_level_c": load_field(run_dir, "temp_sea_level_c", required=False),
         "temp_amp_c": load_field(run_dir, "temp_amp_c", required=False),
-        "temp_jan_c": load_field(run_dir, "temp_jan_c", required=False),
-        "temp_jul_c": load_field(run_dir, "temp_jul_c", required=False),
+        "temp_jan_c": temp_jan,
+        "temp_jul_c": temp_jul,
         "sea_ice_frac": load_field(run_dir, "sea_ice_frac", required=False),
         "stommel_psi_sv": load_field(run_dir, "stommel_psi_sv", required=False),
         "upwelling_m_day": load_field(run_dir, "upwelling_m_day", required=False),
