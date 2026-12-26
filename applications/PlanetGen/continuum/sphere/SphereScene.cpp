@@ -192,6 +192,8 @@ UniformsHost MakeUniforms(const SphereMeshData& mesh,
     u.InvCrustBuoyancy = static_cast<float>(1.0 / static_cast<double>(u.CrustBuoyancy));
     u.DynamicTopoEpsScale = static_cast<float>(DynamicTopoEpsScale(mesh.RadiusKm));
     u.GravityInEarths = static_cast<float>(planet::GravityInEarths(world));
+    // twice the heat flow reaches the same temperature at half the depth
+    u.InvColdRockKm = static_cast<float>(world.HeatFlowWPerM2 / (k_ColdRockKm * k_ColdRockHeatFlowWPerM2));
 
     u.ArcReturnRatio = static_cast<float>(k_ArcReturnRatio);
 

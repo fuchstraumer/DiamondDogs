@@ -60,7 +60,7 @@ She read the order below and wants to "get right into that with a clean context 
 | Thread | State |
 |---|---|
 | Real amplification (section "Amplification as a real pass" below) | new, her idea of 2026-12-25 |
-| Markers that nothing reads: `peak_extension`, `orogeny_count`, `volc_intensity`, `paleo_lat`, `resurface_age` | feed the point above |
+| Markers that nothing reads: `peak_extension`, `volc_intensity` (the others are gone since 2026-12-25). New markers: section "Markers that would replace a shortcut" | feed the point above |
 | Coast breakup between 25 and 5 km; noise on K and U per level; folds split by level | open since 2026-12-22 |
 | Uplift that follows the moving crust | open, Neon |
 | Rift volcano dial; rock by warm and cold crust; soil rate by climate and rock; limestone ledges; plants | ideas with her yes or interest, not designed |
@@ -86,11 +86,24 @@ She read the order below and wants to "get right into that with a clean context 
 
 **E. After that:** PlanetGen into `modules/`, fewer programs between stages, the content compiler, the engine viewer.
 
+## Markers that would replace a shortcut (her question, 2026-12-25; ideas of Opus, not decided)
+
+`MarkerRecord` has 26 free bits: 16 in `LipHalf`, 4 and 6 in `Meta`.
+
+| Marker | Shortcut today | What we know |
+|---|---|---|
+| **Uplift of the rock, before wear** (thickening x buoyancy, averaged along the rock) | the patch tool takes the change of the height of a cell (`UpliftMmYr`, `KeepLastingUplift`). That is the rest AFTER the planet's own wear, so a range in balance gets none, and the erosion wears it a second time | order 6 (`tools/idea_uplift.py`): land over 4 km needs 0.015 mm per year to stand against the planet's wear and gets 0.003; 3 to 4 km: 0.012 and 0.004. Half of all land cells get none. Averaged along the rock the rise also predicts the next 10 My a little better (rms error 0.036 against 0.044 km per My, `tools/idea_checks.py`) |
+| **Shelf rock in km that was really laid down** (same bits as the two shelf times) | 40 m per My everywhere, at most 3.5 km. The planet lays its worn rock on the margins in another place of the code (`DenudeDepositCS`), and the two do not know each other | not measured |
+| **Time above the sea** | the erosion starts all land with the same soil and no old valleys; desert rock comes from the latitude alone | not measured |
+| **Time since the crust was last hot** (stretched, or magma came in) | `ElasticThickness` is one number for the planet; an old rift does not sink as it cools | not measured |
+
+No new marker needed: how broken a terrane is comes from stretching or folds (`TerraneStrata.cpp`, `Broken`), and `cold_strain` now holds both and sideways slip too. `volc_intensity` can set the size and the number of the volcanoes.
+
 ## Amplification as a real pass (her idea, 2026-12-25: "rebuild amplification as a more "real" pass, using more marker history and refining what we know is missing and needed by our later passes")
 
 **What is missing.** Today's pass (`Amplify.slang`) runs once on the 1.25 km level and changes only the uplift: growing folds and swells on plains. The 5 km parent gets nothing, and the start relief has only waves of 20 km and shorter. So between about 20 and 200 km the ground is as smooth as the planet's cells, water runs straight down to the coast, and many even rivers form side by side. Large basins need old, wide hollows.
 
-**Proposal (not decided), all on the coarsest erosion level, all through uplift, rock and start time, never drawn into the height:**
+**Proposal (Opus, not hers, not decided), all on the coarsest erosion level, all through uplift, rock and start time, never drawn into the height:**
 1. **Old structure steers rivers.** Failed rifts and stretched margins (`peak_extension`, read by nothing today) become long troughs with soft fill: on Earth many great rivers follow such troughs. Dead belts (`last_orogeny_my`, `orogeny_count`, `worn_km`) become low, broad highs of hard roots. Thick crust and swells tilt whole regions.
 2. **A longer past.** The coarse level starts 50 to 100 My back and runs through the planet's frames, so that rivers are older than the ranges they cut, and basins have time to capture each other. This is the strong one. Hard part: the crust moves under the grid. It needs "one history" and the root first.
 3. **Noise only for what is left:** on rock strength and uplift, in the waves that a level is the first to see.
@@ -215,7 +228,7 @@ They need a new planet run. Without `--arc-v2` the tectonics are the same bit fo
 
 | Field | What we do with it | Stage |
 |---|---|---|
-| `last_orogeny_my`, `orogeny_count` | **done 2026-12-24** (`--fault-heal-my`). Age of a belt: old faults and seams heal, so their softness fades with age. It replaces my trace back through the frames | 3 |
+| `last_orogeny_my` | **done 2026-12-24** (`--fault-heal-my`). Age of a belt: old faults and seams heal, so their softness fades with age. It replaces my trace back through the frames | 3 |
 | `meta_grade` | **done 2026-12-24** (`--basement-grade`, 0.5; needs `worn_km`). The basement rock under the cover: slate, schist, gneiss, granulite, each with its own strength. Erosion decides when it shows. Hornfels rings round plutons and calderas later | 3 |
 | `warm_carbonate_my`, `cool_clastic_my` | thickness and kind of the cover per cell, in place of my mean per terrane (`TerranePast`, every second frame). First fix the rounding and the depth limit (below) | 3 |
 | `volc_intensity` | how often and how much a volcano erupts, always together with its source and the crust under it | 3 |

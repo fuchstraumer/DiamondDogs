@@ -152,7 +152,6 @@ namespace
             markerCreated =
                 CreateAndSupplyBufferBytes(resources, graph, MarkerAllocatorKey, std::as_bytes(std::span{ zeroAlloc }), "Sphere.MarkerAllocator", bufs.MarkerAllocator) &&
                 CreateAndSupplyBufferBytes(resources, graph, RockFamilyKey, std::as_bytes(std::span{ zeroRockFamily }), "Sphere.RockFamily", bufs.RockFamily) &&
-                CreateAndSupplyBufferBytes(resources, graph, ResurfaceAgeKey, std::as_bytes(std::span{ zeroCells }), "Sphere.ResurfaceAge", bufs.ResurfaceAge) &&
                 CreateAndSupplyBufferBytes(resources, graph, FoldFieldKey, std::as_bytes(std::span{ zeroCellVec4 }), "Sphere.FoldField", bufs.FoldField) &&
                 CreateAndSupplyBufferBytes(resources, graph, MarkerHistoryKey, std::as_bytes(std::span{ zeroCellVec4 }), "Sphere.MarkerHistory", bufs.MarkerHistory) &&
                 CreateAndSupplyBufferBytes(resources, graph, VolcHistoryKey, std::as_bytes(std::span{ zeroVolcHistory }), "Sphere.VolcHistory", bufs.VolcHistory) &&
@@ -421,8 +420,6 @@ namespace
     std::vector<float> scratchFoldStrike;
     std::vector<float> scratchFoldShortening;
     std::vector<float> scratchTerraneId;
-    std::vector<float> scratchPeakBurial;
-    std::vector<float> scratchPaleoLat;
     std::vector<float> scratchPeakDamage;
     std::vector<float> scratchVelEast;
     std::vector<float> scratchVelNorth;
@@ -431,9 +428,9 @@ namespace
     std::vector<float> scratchVolcSource;
     std::vector<float> scratchLastEruptionMy;
     std::vector<float> scratchVolcIntensity;
+    std::vector<float> scratchColdStrain;
     std::vector<float> scratchMetaGrade;
     std::vector<float> scratchWornKm;
-    std::vector<float> scratchOrogenyCount;
     std::vector<float> scratchTectHistory;
     std::vector<float> scratchWarmCarbonateMy;
     std::vector<float> scratchCoolClasticMy;
@@ -504,19 +501,16 @@ namespace
                     static_cast<uint32_t>(k_MarkerFamilyCount),
                     planet::patch::PconElementType::Float32,
                 });
-                channels.push_back(planet::patch::PconChannelSpec{ "resurface_age", 1u, planet::patch::PconElementType::Float32 });
                 channels.push_back(planet::patch::PconChannelSpec{ "fold_strike", 3u, planet::patch::PconElementType::Float32 });
                 channels.push_back(planet::patch::PconChannelSpec{ "fold_shortening", 1u, planet::patch::PconElementType::Float32 });
                 channels.push_back(planet::patch::PconChannelSpec{ "terrane_id", 1u, planet::patch::PconElementType::Float32 });
-                channels.push_back(planet::patch::PconChannelSpec{ "peak_burial", 1u, planet::patch::PconElementType::Float32 });
-                channels.push_back(planet::patch::PconChannelSpec{ "paleo_lat", 1u, planet::patch::PconElementType::Float32 });
                 channels.push_back(planet::patch::PconChannelSpec{ "peak_damage", 1u, planet::patch::PconElementType::Float32 });
                 channels.push_back(planet::patch::PconChannelSpec{ "volc_source", 1u, planet::patch::PconElementType::Float32 });
                 channels.push_back(planet::patch::PconChannelSpec{ "last_eruption_my", 1u, planet::patch::PconElementType::Float32 });
                 channels.push_back(planet::patch::PconChannelSpec{ "volc_intensity", 1u, planet::patch::PconElementType::Float32 });
                 channels.push_back(planet::patch::PconChannelSpec{ "meta_grade", 1u, planet::patch::PconElementType::Float32 });
+                channels.push_back(planet::patch::PconChannelSpec{ "cold_strain", 1u, planet::patch::PconElementType::Float32 });
                 channels.push_back(planet::patch::PconChannelSpec{ "worn_km", 1u, planet::patch::PconElementType::Float32 });
-                channels.push_back(planet::patch::PconChannelSpec{ "orogeny_count", 1u, planet::patch::PconElementType::Float32 });
                 channels.push_back(planet::patch::PconChannelSpec{ "last_orogeny_my", 1u, planet::patch::PconElementType::Float32 });
                 channels.push_back(planet::patch::PconChannelSpec{ "warm_carbonate_my", 1u, planet::patch::PconElementType::Float32 });
                 channels.push_back(planet::patch::PconChannelSpec{ "cool_clastic_my", 1u, planet::patch::PconElementType::Float32 });
@@ -526,16 +520,14 @@ namespace
                 scratchFoldStrike.resize(nCells * 3u, 0.0f);
                 scratchFoldShortening.resize(nCells, 0.0f);
                 scratchTerraneId.resize(nCells, 0.0f);
-                scratchPeakBurial.resize(nCells, 0.0f);
-                scratchPaleoLat.resize(nCells, 0.0f);
                 scratchPeakDamage.resize(nCells, 0.0f);
                 scratchVolcHistory.resize(nCells * 4u, 0.0f);
                 scratchVolcSource.resize(nCells, 0.0f);
                 scratchLastEruptionMy.resize(nCells, -1.0f);
                 scratchVolcIntensity.resize(nCells, 0.0f);
+                scratchColdStrain.resize(nCells, 0.0f);
                 scratchMetaGrade.resize(nCells, 0.0f);
                 scratchWornKm.resize(nCells, 0.0f);
-                scratchOrogenyCount.resize(nCells, 0.0f);
                 scratchTectHistory.resize(nCells * 4u, 0.0f);
                 scratchWarmCarbonateMy.resize(nCells, 0.0f);
                 scratchCoolClasticMy.resize(nCells, 0.0f);
@@ -1108,12 +1100,6 @@ namespace
                         return false;
                     }
 
-                    if (!ReadbackFloats(resources, *graph, bufs.ResurfaceAge, bufs.CellReadback, scratchCell) ||
-                        rawArchive->WriteFloatFrame("resurface_age", rawFrameIdx, scratchCell) != planet::patch::PconError::Success)
-                    {
-                        return false;
-                    }
-
                     if (!ReadbackFloats(resources, *graph, bufs.FoldField, bufs.FoldFieldReadback, scratchFoldField))
                     {
                         return false;
@@ -1143,14 +1129,12 @@ namespace
                     for (size_t c = 0u; c < nCells; ++c)
                     {
                         scratchTerraneId[c] = scratchFoldField[c * 4u + 0u];
-                        scratchPeakBurial[c] = scratchFoldField[c * 4u + 1u];
-                        scratchPaleoLat[c] = scratchFoldField[c * 4u + 2u];
-                        scratchPeakDamage[c] = scratchFoldField[c * 4u + 3u];
+                        scratchPeakDamage[c] = scratchFoldField[c * 4u + 1u];
+                        scratchColdStrain[c] = scratchFoldField[c * 4u + 2u];
+                        scratchMetaGrade[c] = scratchFoldField[c * 4u + 3u];
                     }
 
                     if (rawArchive->WriteFloatFrame("terrane_id", rawFrameIdx, scratchTerraneId) != planet::patch::PconError::Success ||
-                        rawArchive->WriteFloatFrame("peak_burial", rawFrameIdx, scratchPeakBurial) != planet::patch::PconError::Success ||
-                        rawArchive->WriteFloatFrame("paleo_lat", rawFrameIdx, scratchPaleoLat) != planet::patch::PconError::Success ||
                         rawArchive->WriteFloatFrame("peak_damage", rawFrameIdx, scratchPeakDamage) != planet::patch::PconError::Success)
                     {
                         return false;
@@ -1166,11 +1150,7 @@ namespace
                         scratchVolcSource[c] = scratchVolcHistory[c * 4u + 0u];
                         scratchLastEruptionMy[c] = scratchVolcHistory[c * 4u + 1u];
                         scratchVolcIntensity[c] = scratchVolcHistory[c * 4u + 2u];
-                        // bits 0 to 3 orogeny count, 4 and 5 grade, from 6 the worn rock in 0.01 km
-                        const uint32_t packedMetaOrog = static_cast<uint32_t>(std::max(scratchVolcHistory[c * 4u + 3u], 0.0f) + 0.5f);
-                        scratchMetaGrade[c] = static_cast<float>((packedMetaOrog >> 4u) & 0x3u);
-                        scratchWornKm[c] = 0.01f * static_cast<float>(packedMetaOrog >> 6u);
-                        scratchOrogenyCount[c] = static_cast<float>(packedMetaOrog & 0x0Fu);
+                        scratchWornKm[c] = scratchVolcHistory[c * 4u + 3u];
                     }
 
                     if (!ReadbackFloats(resources, *graph, bufs.TectHistory, bufs.TectHistoryReadback, scratchTectHistory))
@@ -1190,8 +1170,8 @@ namespace
                         rawArchive->WriteFloatFrame("last_eruption_my", rawFrameIdx, scratchLastEruptionMy) != planet::patch::PconError::Success ||
                         rawArchive->WriteFloatFrame("volc_intensity", rawFrameIdx, scratchVolcIntensity) != planet::patch::PconError::Success ||
                         rawArchive->WriteFloatFrame("meta_grade", rawFrameIdx, scratchMetaGrade) != planet::patch::PconError::Success ||
+                        rawArchive->WriteFloatFrame("cold_strain", rawFrameIdx, scratchColdStrain) != planet::patch::PconError::Success ||
                         rawArchive->WriteFloatFrame("worn_km", rawFrameIdx, scratchWornKm) != planet::patch::PconError::Success ||
-                        rawArchive->WriteFloatFrame("orogeny_count", rawFrameIdx, scratchOrogenyCount) != planet::patch::PconError::Success ||
                         rawArchive->WriteFloatFrame("last_orogeny_my", rawFrameIdx, scratchLastOrogenyMy) != planet::patch::PconError::Success ||
                         rawArchive->WriteFloatFrame("warm_carbonate_my", rawFrameIdx, scratchWarmCarbonateMy) != planet::patch::PconError::Success ||
                         rawArchive->WriteFloatFrame("cool_clastic_my", rawFrameIdx, scratchCoolClasticMy) != planet::patch::PconError::Success ||
@@ -1529,13 +1509,13 @@ namespace
                 if (result.RawMarkersWritten)
                 {
                     rawIndex << "  \"rock_families\": [\"mafic_volcanic\", \"felsic_volcanic\", \"granitic\", \"sandstone\", \"shale_slate\", \"limestone\", \"metamorphic\", \"impact_breccia\", \"regolith\", \"ice_rich\"],\n";
-                    rawIndex << "  \"peak_burial_note\": \"peak crustal thickness in km (for the rock that is worn off, see worn_km)\",\n";
                     rawIndex << "  \"volc_source_note\": \"0=none, 1=arc, 2=hotspot, 3=rift, 4=LIP\",\n";
                     rawIndex << "  \"volc_intensity_note\": \"0..1 normalized eruption intensity of the most recent volcanic source\",\n";
                     rawIndex << "  \"meta_grade_note\": \"0=none, 1=greenschist, 2=amphibolite, 3=granulite, at the bottom of the crust at its thickest\",\n";
+                    rawIndex << "  \"cold_strain_note\": \"strain of the rock now at the surface since it was cold enough to break, 0 to 4.095\",\n";
                     rawIndex << "  \"worn_km_note\": \"rock that denudation took off the top of the crust, in km\",\n";
                     rawIndex << "  \"damage_note\": \"damage is thickness x damage (km); peak_damage is damage, 0 to 1.5\",\n";
-                    rawIndex << "  \"tect_history_note\": \"orogeny_count (0..15, 25 My cooldown), last_orogeny_my (-1 if none), warm_carbonate_my (clear tropical shelf -0.6..0 km), cool_clastic_my (cool or turbid shelf -0.6..0 km), peak_extension (cumulative ln(beta), damped on basin inversion)\",\n";
+                    rawIndex << "  \"tect_history_note\": \"last_orogeny_my (-1 if none), warm_carbonate_my (clear tropical shelf -0.6..0 km), cool_clastic_my (cool or turbid shelf -0.6..0 km), peak_extension (cumulative ln(beta), damped on basin inversion)\",\n";
                 }
 
                 rawIndex << "  \"frames\": [\n";
@@ -1729,7 +1709,6 @@ namespace
         WaitAndDestroy(resources, bufs.VolcHistory);
         WaitAndDestroy(resources, bufs.MarkerHistory);
         WaitAndDestroy(resources, bufs.FoldField);
-        WaitAndDestroy(resources, bufs.ResurfaceAge);
         WaitAndDestroy(resources, bufs.RockFamily);
         WaitAndDestroy(resources, bufs.MarkerAllocator);
         WaitAndDestroy(resources, bufs.CellReadback);

@@ -1,4 +1,4 @@
-"""Physics tests (C1 to C5) for PlanetContinuumSphere: mass, water, a rigid turn, the assembly of the solver's matrix, and wear.
+"""Physics tests (C1 to C7) for PlanetContinuumSphere: mass, water, a rigid turn, the assembly of the solver's matrix, wear, strain, and shelf rock.
 
 Each test makes its own small runs and compares them with an exact answer or a second derivation. Prints a table, and exits 0 if every
 test passes or 1 otherwise. Names on the command line select tests: test_tectonics.py c1 c3
@@ -225,6 +225,58 @@ def test_c5_steep_land_wears() -> TestResult:
     )
 
 
+def test_c6_wear_takes_old_cracks() -> TestResult:
+    # Strain cracks the rock at the surface, and wear brings up rock that has fewer cracks. The run is so short that rock stays in its cell,
+    # so the marker must be the sum of the strain rate, less a share wear / 15 km at each step. The wear is strong, so a marker without it fails.
+    t0 = time.perf_counter()
+    out_dir = run_planet("c6_strain", [f"--planet={OUR_PLANET.as_posix()}", "--order=5", "--span-my=8", "--capture-every-my=1", "--wear=10"])
+    channels = load_channels(out_dir)
+    times = np.array([frame["t_my"] for frame in load_frames(out_dir)["frames"]])
+    rate = np.where(channels["edot"] > 1.0e-3, channels["edot"], 0.0)
+    want = np.zeros(rate.shape[1])
+    without_wear = np.zeros(rate.shape[1])
+
+    for i, step_my in enumerate(np.diff(times)):
+        added = 0.5 * (rate[i] + rate[i + 1]) * step_my
+        kept = np.exp(-np.maximum(channels["worn_km"][i + 1] - channels["worn_km"][i], 0.0) / 15.0)
+        want = (want * kept) + (added * np.sqrt(kept))
+        without_wear += added
+
+    # cells with real strain, and where wear took much of it
+    worn = (want > 0.02) & (want < 0.8 * without_wear) & (channels["T"].min(axis=0) > 25.0)
+    marker = channels["cold_strain"][-1]
+    ratio = float(np.median(marker[worn] / want[worn]))
+    no_wear_ratio = float(np.median(without_wear[worn] / want[worn]))
+    agree = float(np.corrcoef(marker[worn], want[worn])[0, 1])
+    return TestResult(
+        name="C6 Wear takes old cracks",
+        passed=worn.sum() >= 50 and abs(ratio - 1.0) <= 0.1 and agree >= 0.9 and no_wear_ratio >= 1.25,
+        measured=f"{int(worn.sum())} cells, marker / rule {ratio:.3f}, correlation {agree:.3f}, the rule without wear gives {no_wear_ratio:.2f}",
+        target=">= 50, 1 +- 0.1, >= 0.9, >= 1.25",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
+def test_c7_wear_takes_shelf_rock() -> TestResult:
+    # Shelf rock lies on top of the crust, so wear takes it first. Land that lost many kilometres can only have what the sea laid down later.
+    t0 = time.perf_counter()
+    out_dir = run_planet("c7_shelf", [f"--planet={OUR_PLANET.as_posix()}", "--order=6", "--span-my=150", "--capture-every-my=25"])
+    channels = load_channels(out_dir)
+    height = channels["elevation"][-1] - load_frames(out_dir)["frames"][-1]["sea_level_km"]
+    shelf_km = 0.04 * (channels["warm_carbonate_my"][-1] + channels["cool_clastic_my"][-1])
+    worn = channels["worn_km"][-1]
+    kept = (height > 0.0) & (worn < 1.0)
+    stripped = (height > 0.0) & (worn > 5.0)
+    share = float(shelf_km[stripped].mean() / shelf_km[kept].mean())
+    return TestResult(
+        name="C7 Wear takes shelf rock",
+        passed=kept.sum() >= 200 and stripped.sum() >= 200 and shelf_km[kept].mean() >= 0.05 and share <= 0.4,
+        measured=f"{int(kept.sum())} cells worn under 1 km have {shelf_km[kept].mean():.2f} km, {int(stripped.sum())} worn over 5 km have {shelf_km[stripped].mean():.2f} km, a share of {share:.2f}",
+        target=">= 200 cells each, >= 0.05 km, <= 0.4",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
 def nearest_four(place: np.ndarray) -> np.ndarray:
     from scipy.spatial import cKDTree
 
@@ -235,7 +287,8 @@ def main() -> int:
         print(f"ERROR: PlanetContinuumSphere.exe not found at {EXE_PATH}", file=sys.stderr)
         return 1
 
-    tests = [test_c1_crust_is_booked, test_c2_water_is_constant, test_c3_a_continent_turns_as_one, test_c4_direct_assembly_matches_probes, test_c5_steep_land_wears]
+    tests = [test_c1_crust_is_booked, test_c2_water_is_constant, test_c3_a_continent_turns_as_one, test_c4_direct_assembly_matches_probes, test_c5_steep_land_wears,
+             test_c6_wear_takes_old_cracks, test_c7_wear_takes_shelf_rock]
     wanted = sys.argv[1:]
 
     if wanted:

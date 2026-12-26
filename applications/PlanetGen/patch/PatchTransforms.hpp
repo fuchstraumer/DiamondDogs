@@ -47,12 +47,6 @@ namespace planet::patch
                           int32_t reach_px,
                           std::span<float> io_ocean);
 
-    // Transform 2d: how cracked the rock at the surface is (log10 of joints per metre), for the cells under the patch; the others get
-    // the rock of a young belt. Empty when the run does not have the channels.
-    [[nodiscard]] PatchResult<std::vector<float>> LoadRockCracks(const std::filesystem::path& run_dir,
-                                                                 const ContinuumFrameData& frame,
-                                                                 const PatchGridSpec& spec);
-
     // Transform 3: gnomonic tangent-plane resampling from HEALPix (bilinear + half-cell Gaussian smoothing,
     // nematic double-angle fold strike averaging, terrane_id with bent edges).
     [[nodiscard]] PatchResult<PatchGrid2D> SampleGnomonicPatch(const ContinuumFrameData& frame,

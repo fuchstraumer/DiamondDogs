@@ -331,6 +331,12 @@ median 1.23 km (was 0.99), > 3 km 16.0 % (was 12.4 %). Run `floor_o8_swiss_f4_t3
 - **`peak_damage`:** the greatest damage, 8 bits from 0 to 1.5. `Sphere.Damage` is thickness x damage. Until 2026-12-24 the markers read it as damage, so they saw about 35 times
   too much: half of the land was at the limit, and rift eruptions, the lowest metamorphic grade and the kind of shelf sediment came from that.
 - **`meta_grade`** comes from the greatest thickness, so it is the grade at the bottom of the crust.
+- **`cold_strain`:** the strain that cracked the rock which is now at the surface, 12 bits from 0 to 4.095. Each step adds the strain rate (`edot`, only above 1e-3 per My) and takes away a share `wear / 15 km`, because wear brings up rock
+  that was too warm to break. The 15 km belong to the heat flow of Earth (0.09 W/m2) and shrink as the heat flow grows. New crust starts at 0. On rock that can be followed the marker is 1.01 (5 My) to 1.06 (425 My) times its rule (median).
+- **`warm_carbonate_my`, `cool_clastic_my`:** wear takes them first, 25 My for each km (the patch tool counts 40 m of rock per My), both in the shares that they have. Order 6, 425 My: land that lost 8 to 20 km of rock has 0.13 km of shelf rock left (0.53 with
+  the old rule, which took 10 m per My at most), land that lost less than 1 km has 1.15 km.
+- **`volc_intensity`** has 4 bits.
+- **The sea level that the wear, the shelves and the hot spots see changes only when a frame is written.** So `--capture-every-my` changes the planet: 1.63 km mean land with 5 My, 1.56 km with 25 My. Compare runs with the same value.
 - None of these acts on the crust: heights, terranes and velocities stay the same bit for bit.
 
 ## Depressions (sphere, 2026-12-18)

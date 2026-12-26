@@ -99,6 +99,9 @@ namespace continuum::sphere
     constexpr double k_WearPerMy = 0.85;
     constexpr double k_WearCellKm = 25.0;
     constexpr double k_WearCellPower = -0.5;
+    // Rock breaks above 10 km and flows below 20 km on Earth, where it gets warmer with depth at the heat flow of the second number. The marker cold_strain uses the middle.
+    constexpr double k_ColdRockKm = 15.0;
+    constexpr double k_ColdRockHeatFlowWPerM2 = 0.09;
     // Wear of the land (continuum README, "Denudation sink"): where the worn rock goes. The parts must make 1, or worn
     // rock leaves the crust without a place to go.
     constexpr double k_DenudeMarginShare = 0.5;
@@ -268,7 +271,6 @@ namespace continuum::sphere
     constexpr loom::ResourceKey<loom::Buffer> MarkerTileNeedKey{ "Sphere.MarkerTileNeed" };
     constexpr loom::ResourceKey<loom::Buffer> MarkerTraitRawKey{ "Sphere.MarkerTraitRaw" };
     constexpr loom::ResourceKey<loom::Buffer> RockFamilyKey{ "Sphere.RockFamily" };
-    constexpr loom::ResourceKey<loom::Buffer> ResurfaceAgeKey{ "Sphere.ResurfaceAge" };
     constexpr loom::ResourceKey<loom::Buffer> FoldFieldKey{ "Sphere.FoldField" };
     constexpr loom::ResourceKey<loom::Buffer> MarkerHistoryKey{ "Sphere.MarkerHistory" };
     constexpr loom::ResourceKey<loom::Buffer> VolcHistoryKey{ "Sphere.VolcHistory" };

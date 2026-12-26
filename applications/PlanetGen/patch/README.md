@@ -47,28 +47,26 @@ of its id for the rest (thickness, tilt). So a parent and a patch agree with no 
 | Channel | Means | Used for |
 |---|---|---|
 | `worn_km` | Rock that denudation took off the top of the crust | `exhumation_km.npy`: how much cover is gone, and which basement rock shows |
-| `peak_burial` | The greatest thickness of the crust | Nothing: it also counts stretching |
 | `meta_grade` | The grade at the bottom of the crust at its thickest, not at the surface | The highest grade that the basement can show |
 | `damage` | **Thickness x damage**, in km. Damage is ln beta, how far the crust stretched. Squeezing takes it away | Divided by the thickness: `K_mult`, and the faults of crust that breaks now |
 | `peak_damage` | The greatest damage, 0 to 1.5 | How shattered a terrane is, together with its folds |
 | `last_orogeny_my` | The last mountain building | Old faults heal |
 | `terrane_id`, `rock_family`, `fold_strike`, `fold_shortening` | Origin, rock and folds | The stack of each terrane, bands, folds |
 | `volc_source`, `last_eruption_my` | The last eruption | Volcanoes |
-| `orogeny_count`, `peak_extension`, `volc_intensity`, `paleo_lat`, `resurface_age` | See `raw_frames.json` | Nothing yet |
+| `cold_strain` | Strain of the rock at the surface since it was cold enough to break | Cracks |
+| `peak_extension`, `volc_intensity` | See `raw_frames.json` | Nothing yet |
 | `warm_carbonate_my`, `cool_clastic_my` | Time as a warm or a cool shelf, **less what wore away since** | The thickness of the shelf rock of each cell. The kind of rock still comes from the frames, per terrane |
 
-A run without `worn_km` and `meta_grade` (before 2026-12-24, 21:00) has no wear and has `peak_damage` in another unit. The tool refuses it (`NoWearMarkers`). The climate can still read it.
+A run without `worn_km`, `meta_grade` and `cold_strain` (before 2026-12-25, 18:00) is too old. The tool refuses it (`NoWearMarkers`). The climate can still read it.
 
 ## The cover of each cell
 
 The cover is the shelf rock of the cell + basin fill + lava + (desert rock - wear, not below 0). The shelf rock comes from the markers, because one mean per terrane hides most of the variation:
 on the test planet 70 % of the variance of the shelf time is inside terranes.
 
-- **The planet already takes its wear off.** `DenudeSinkCS` strips the basin fill first, then the lava, and makes both fields smaller. The markers make the shelf time smaller where the ground is
-  higher than 0.5 km. So taking `worn_km` off these three counts their wear twice.
-- **Check.** Each land cell was carried back along the crust velocity through all frames, and shelf rock was laid down and worn off in the true order. That gives the marker's own shelf time and `worn_km`
+- **The planet already takes its wear off.** `DenudeSinkCS` strips the basin fill first, then the lava, and makes both fields smaller. The markers make the shelf time smaller by the wear of the crust. So taking `worn_km` off these three counts their wear twice.
+- **Check (2026-12-24, with the old rule for shelf rock).** Each land cell was carried back along the crust velocity through all frames, and shelf rock was laid down and worn off in the true order. That gives the marker's own shelf time and `worn_km`
   again (correlation 0.96 and 0.97). Against it the shelf rock of the markers has a correlation of 0.95 and a mean of 0.58 km (0.53 with the true order). Shelf rock minus `worn_km` leaves none at the coast place, where 46 % of the land has some.
-- **Known limit.** The markers strip at most 10 m per My, much slower than high ranges wear. So thin shelf rock covers 25 % of the land in place of 19 %.
 - The desert has no marker. It stays a mean of the terrane.
 - **The cover knows its rock.** The tool also writes `cover_fill_m.npy` and `cover_lava_m.npy`, and the erosion takes the rock of each part (erosion README, "The cover knows its rock").
   At the test place `old` 89 % of the cover is flood basalt. As shale and sandstone, the rock of the terrane there, it turned the range into a smooth plateau.
@@ -78,14 +76,11 @@ on the test planet 70 % of the variance of the shelf time is inside terranes.
 How cracked the basement at the surface is, as log10 of the joints per metre, summed over all sets. The erosion reads it with `--cracks` (erosion README, "Cracks").
 The idea is Molnar et al. 2007: rock is massive where it missed the strain of mountain building while it was cold.
 
-- **How.** `SurfaceRockStrain` carries each continental cell under the patch back along the crust velocity through all frames (8 steps per frame) and adds up the strain rate (`edot`). Three things do not count:
-  - strain slower than 1e-3 per My. Plates that do not break still flow a little in the model;
-  - strain before the last granite came in (magma of 2 km and more in all, in steps over 0.3 km), once 2 km of its roof are gone. This covers 12 % of the land;
-  - strain while the rock lay deeper than 20 km, half at 15 km, all counts above 10 km.
+- **How.** The planet's marker `cold_strain` (continuum README, "What a marker remembers"). The tool only changes strain to joints. Until 2026-12-25 it followed each cell back through the frames, but that walk lost its rock: it summed 27.6 km of wear where the markers
+  have 6.4 km (medians, order 6, 425 My).
+- **New volcanic crust has no cracks**, so arcs are massive.
 - **From strain to joints: our own law.** 0.1 per metre at a strain of 0.02 and less, 25 at 2 and more, a power law between. No paper gives one. The two ends are massive granite and crushed rock.
-- **What it adds.** Folds and damage explain 67 % of it (gradient boosting, places not seen). The new part is quiet shields and late granite.
-- **The depth rule does almost nothing on our planet.** Only 1 % of the land loses more than half of its strain to it. The planet wears its high ranges by 0.13 mm per year at most, so rock from 15 km hardly comes up. With 10 times that wear it would be 34 %.
-- Only the cells near the patch are traced (1.2 s more for a parent of 3840 km, 0.1 s for a patch). Tests: `CracksCountTheColdStrainOfTheRockAtTheSurface`, `CracksTravelWithTheCrust`.
+- Crust up to 20 km thick (sea floor) gets the rock of a young belt. Test: `JointsGrowWithTheColdStrain`, and C6 of `test_tectonics.py` for the marker.
 
 ## Fields along the folds (`FoldFields.*`)
 

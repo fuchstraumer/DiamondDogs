@@ -547,6 +547,16 @@ namespace planet::patch
             }
         }
 
+        if (archive.has_value() && archive->FindChannel("cold_strain").has_value())
+        {
+            std::vector<float> coldStrain;
+
+            if (ReadChannelFrame(archive, run_dir, "cold_strain", "cold_strain_frames.f32", chosenFrame, out.CellCount, 1, coldStrain))
+            {
+                out.CracksLog10 = JointsPerMetreLog10(coldStrain, out.ThicknessKm, k_DefaultSeaBasinThickKm);
+            }
+        }
+
         if ((archive.has_value() && archive->FindChannel("terrane_id").has_value()) ||
             (!archive.has_value() && meta.contains("terrane_id_file") && meta["terrane_id_file"].is_string()))
         {
@@ -614,74 +624,6 @@ namespace planet::patch
         }
 
         return out;
-    }
-
-    PatchResult<std::vector<float>> LoadRockCracks(const std::filesystem::path& run_dir,
-                                                   const ContinuumFrameData& frame,
-                                                   const PatchGridSpec& spec)
-    {
-        const std::filesystem::path archivePath = run_dir / "continuum.pcon";
-
-        const std::expected<ContinuumArchiveReader, PconError> archive = ContinuumArchiveReader::Open(archivePath);
-        std::ifstream metaFile{ run_dir / "raw_frames.json" };
-        const nlohmann::json meta = nlohmann::json::parse(metaFile, nullptr, false);
-
-        if (!archive.has_value() || meta.is_discarded())
-        {
-            return std::unexpected(PatchError::IoError);
-        }
-
-        std::vector<CrackFrame> frames;
-        frames.reserve(static_cast<size_t>(frame.FrameIndex) + 1u);
-
-        for (int32_t i = 0; i <= frame.FrameIndex; ++i)
-        {
-            frames.push_back(CrackFrame
-            {
-                .TimeMy = meta["frames"][static_cast<size_t>(i)].value("t_my", 0.0),
-                .StrainPerMy = archive->ReadFloatFrameView("edot", i),
-                .MagmaKm = archive->ReadFloatFrameView("volc", i),
-                .WornKm = archive->ReadFloatFrameView("worn_km", i),
-                .VelEastMmYr = archive->ReadFloatFrameView("vel_east", i),
-                .VelNorthMmYr = archive->ReadFloatFrameView("vel_north", i),
-            });
-            const CrackFrame& last = frames.back();
-            const size_t cellCount = static_cast<size_t>(frame.CellCount);
-
-            if (last.StrainPerMy.size() != cellCount || last.MagmaKm.size() != cellCount || last.WornKm.size() != cellCount ||
-                last.VelEastMmYr.size() != cellCount || last.VelNorthMmYr.size() != cellCount)
-            {
-                return std::vector<float>{};
-            }
-        }
-
-        const TangentBasis basis = BuildTangentBasis(spec.CenterLatDeg, spec.CenterLonDeg);
-        const double fullKm = spec.SizeKm * static_cast<double>(spec.InnerPx + (2 * spec.MarginPx)) / static_cast<double>(spec.InnerPx);
-        // the corner of the patch, and four cells for the smoothing
-        const double reachRad = std::atan(fullKm * std::numbers::sqrt2 * 0.5 / frame.PlanetRadiusKm) + (4.0 * frame.CellKm / frame.PlanetRadiusKm);
-        const double nearest = std::cos(reachRad);
-        std::vector<int32_t> cells;
-
-        // SIMD exception (b): a list of the cells that pass, and most do not
-        for (int32_t i = 0; i < frame.CellCount; ++i)
-        {
-            if (frame.ThicknessKm[static_cast<size_t>(i)] > k_DefaultSeaBasinThickKm &&
-                geo::HealpixPixelCenter(static_cast<uint64_t>(i), frame.Order).Dot(basis.Center) >= nearest)
-            {
-                cells.push_back(i);
-            }
-        }
-
-        const std::vector<float> strain = SurfaceRockStrain(frame.Order, frame.PlanetRadiusKm, frames, cells);
-        const std::vector<float> joints = JointsPerMetreLog10(strain);
-        std::vector<float> cracks(static_cast<size_t>(frame.CellCount), k_BeltJointsLog10);
-
-        for (size_t i = 0u; i < cells.size(); ++i)
-        {
-            cracks[static_cast<size_t>(cells[i])] = joints[i];
-        }
-
-        return cracks;
     }
 
     ConnectedOceanStats FloodConnectedOceanSphere(uint32_t healpix_order,
@@ -1817,7 +1759,7 @@ namespace planet::patch
 
         ContinuumFrameData frame = std::move(*frameRes);
 
-        if (frame.ShelfCoverM.empty() || frame.BottomGrade.empty() || frame.TerraneId.empty())
+        if (frame.ShelfCoverM.empty() || frame.BottomGrade.empty() || frame.TerraneId.empty() || frame.CracksLog10.empty())
         {
             return std::unexpected(PatchError::NoWearMarkers);
         }
@@ -1833,14 +1775,6 @@ namespace planet::patch
                                                                 k_MinTerraneCells,
                                                                 frame.TerraneId);
 
-        PatchResult<std::vector<float>> cracksRes = LoadRockCracks(run_dir, frame, spec);
-
-        if (!cracksRes.has_value())
-        {
-            return std::unexpected(cracksRes.error());
-        }
-
-        frame.CracksLog10 = std::move(*cracksRes);
         PatchResult<PatchGrid2D> patchRes = SampleGnomonicPatch(frame, spec);
 
         if (!patchRes.has_value())

@@ -438,15 +438,9 @@ VOLCANO_FADE_MY = 60.0
 # Colors of the regional metamorphic grades 1..3: greenschist, amphibolite, granulite.
 META_GRADE_RGB = np.array([[0, 0, 0], [92, 176, 104], [78, 112, 224], [250, 170, 66]], dtype=np.float32)
 
-# Colors for 1, 2, 3, and 4 or more collisions.
-OROGENY_COUNT_RGB = np.array(
-    [[0, 0, 0], [112, 72, 150], [196, 84, 150], [250, 140, 110], [255, 232, 160]], dtype=np.float32
-)
-
 HISTORY_LAYERS = (
     "volcanoes",
     "meta_grade",
-    "orogeny_count",
     "orogeny_age",
     "shelf_cover",
     "peak_extension",
@@ -513,10 +507,6 @@ def _render_history_rgb(
         grade = np.rint(field("meta_grade")).astype(np.int32).clip(0, 3)
         color = META_GRADE_RGB[grade]
         cover = np.where(grade > 0, 0.88, 0.0)
-    elif layer_id == "orogeny_count":
-        count = np.rint(field("orogeny_count")).astype(np.int32).clip(0, 4)
-        color = OROGENY_COUNT_RGB[count]
-        cover = np.where(count > 0, 0.94, 0.0)
     elif layer_id == "orogeny_age":
         last_my = field("last_orogeny_my")
         age = np.clip((now_my - last_my) / 400.0, 0.0, 1.0)
@@ -582,21 +572,6 @@ def render_raw_layer_png(
         fi = max(0, min(frame_idx, arr.shape[0] - 1))
         dom = np.argmax(arr[fi], axis=-1)[pix]
         rgb = ROCK_FAMILY_RGB[dom]
-    elif layer_id == "resurface_age" and "resurface_age" in raw_fields:
-        arr = raw_fields["resurface_age"]
-        fi = max(0, min(frame_idx, arr.shape[0] - 1))
-        age = arr[fi][pix]
-        max_age = max(float(np.percentile(age[land], 98)) if np.any(land) else 240.0, 20.0)
-        u = np.clip(age / max_age, 0.0, 1.0)
-        # Young = bright gold, mid = coral/violet, ancient = deep indigo
-        rgb = np.stack(
-            [
-                250 - 200 * np.clip(u * 1.35, 0.0, 1.0),
-                225 - 195 * np.clip(u * 1.45, 0.0, 1.0),
-                75 + 115 * np.sin(u * math.pi) - 20 * u,
-            ],
-            axis=-1,
-        ).clip(0, 255).astype(np.uint8)
     elif layer_id == "fold_shortening" and "fold_shortening" in raw_fields:
         arr = raw_fields["fold_shortening"]
         fi = max(0, min(frame_idx, arr.shape[0] - 1))
@@ -647,41 +622,16 @@ def render_raw_layer_png(
         g = ((tid * np.uint32(2246822519)) >> np.uint32(16)) & np.uint32(0xFF)
         b = ((tid * np.uint32(3266489917)) >> np.uint32(16)) & np.uint32(0xFF)
         rgb = np.stack([55 + (r * 190) // 255, 55 + (g * 190) // 255, 55 + (b * 190) // 255], axis=-1).astype(np.uint8)
-    elif layer_id == "peak_burial" and "peak_burial" in raw_fields:
-        arr = raw_fields["peak_burial"]
+    elif layer_id == "exhumation" and "worn_km" in raw_fields:
+        arr = raw_fields["worn_km"]
         fi = max(0, min(frame_idx, arr.shape[0] - 1))
-        u = np.clip((arr[fi][pix] - 25.0) / 55.0, 0.0, 1.0)
-        rgb = np.stack(
-            [
-                np.clip(u * 2.0, 0.0, 1.0) * 255,
-                np.clip(u * 1.4 - 0.15, 0.0, 1.0) * 255,
-                np.clip(1.0 - u * 1.2 + np.maximum(u - 0.7, 0.0) * 3.0, 0.0, 1.0) * 255,
-            ],
-            axis=-1,
-        ).clip(0, 255).astype(np.uint8)
-    elif layer_id == "exhumation" and "peak_burial" in raw_fields:
-        arr = raw_fields["peak_burial"]
-        fi = max(0, min(frame_idx, arr.shape[0] - 1))
-        exh = np.maximum(arr[fi][pix] - t_img, 0.0)
+        exh = arr[fi][pix]
         u = np.clip(exh / 25.0, 0.0, 1.0)
         rgb = np.stack(
             [
                 24 + 220 * np.clip(u * 1.8 - 0.6, 0.0, 1.0),
                 32 + 205 * np.clip(u * 1.4, 0.0, 1.0),
                 48 + 185 * np.sin(u * math.pi * 0.85),
-            ],
-            axis=-1,
-        ).clip(0, 255).astype(np.uint8)
-    elif layer_id == "paleo_lat" and "paleo_lat" in raw_fields:
-        arr = raw_fields["paleo_lat"]
-        fi = max(0, min(frame_idx, arr.shape[0] - 1))
-        pl = arr[fi][pix]
-        eq_warm = np.clip(1.0 - np.abs(pl) * 1.6, 0.0, 1.0)
-        rgb = np.stack(
-            [
-                40 + 210 * eq_warm + 40 * np.clip(pl, 0.0, 1.0),
-                80 + 140 * eq_warm + 60 * np.clip(-pl, 0.0, 1.0),
-                210 - 160 * eq_warm + 30 * np.clip(-pl, 0.0, 1.0),
             ],
             axis=-1,
         ).clip(0, 255).astype(np.uint8)
@@ -779,11 +729,8 @@ _PCON_CHANNEL_MAP = {
     "depression_depth": "depression_depth_km",
     "dynamic_topo": "dynamic_topo_km",
     "edot": "edot",
-    "resurface_age": "resurface_age",
     "fold_shortening": "fold_shortening",
     "terrane_id": "terrane_id",
-    "peak_burial": "peak_burial",
-    "paleo_lat": "paleo_lat",
     "peak_damage": "peak_damage",
     "rock_family": "rock_family",
     "fold_strike": "fold_strike",
@@ -804,17 +751,13 @@ LAYER_FIELDS: dict[str, tuple[str, ...]] = {
     "terrane_id": ("thickness_km", "terrane_id"),
     "fold_shortening": ("thickness_km", "fold_shortening"),
     "fold_strike": ("thickness_km", "fold_strike"),
-    "resurface_age": ("thickness_km", "resurface_age"),
-    "peak_burial": ("thickness_km", "peak_burial"),
-    "exhumation": ("thickness_km", "peak_burial"),
-    "paleo_lat": ("thickness_km", "paleo_lat"),
+    "exhumation": ("thickness_km", "worn_km"),
     "peak_damage": ("thickness_km", "peak_damage"),
     "lip": ("thickness_km", "lip_km"),
     "basin_fill": ("thickness_km", "basin_fill_km"),
     "depression_depth": ("thickness_km", "depression_depth_km"),
     "dynamic_topo": ("thickness_km", "dynamic_topo_km"),
     "meta_grade": ("thickness_km", "meta_grade"),
-    "orogeny_count": ("thickness_km", "orogeny_count"),
     "orogeny_age": ("thickness_km", "last_orogeny_my"),
     "shelf_cover": ("thickness_km", "warm_carbonate_my", "cool_clastic_my"),
     "peak_extension": ("thickness_km", "peak_extension"),
@@ -933,11 +876,9 @@ class RawFieldCache:
             ("depression_depth_km", ("depression_depth_frames.f32",)),
             ("dynamic_topo_km", ("dynamic_topo_frames.f32",)),
             ("edot", ("edot_frames.f32", "edot.f32")),
-            ("resurface_age", ("resurface_age_frames.f32",)),
             ("fold_shortening", ("fold_shortening_frames.f32",)),
             ("terrane_id", ("terrane_id_frames.f32",)),
-            ("peak_burial", ("peak_burial_frames.f32",)),
-            ("paleo_lat", ("paleo_lat_frames.f32",)),
+            ("worn_km", ("worn_km_frames.f32",)),
             ("peak_damage", ("peak_damage_frames.f32",)),
         )
         for name, candidates in scalar_specs:
@@ -1398,10 +1339,6 @@ class ContinuumInspectorHandler(http.server.BaseHTTPRequestHandler):
                             w_vec = arr[fi, pix]
                             dom = int(np.argmax(w_vec))
                             sampled["rock_family"] = ROCK_FAMILY_NAMES[dom] if float(w_vec.sum()) > 0.0 else "ocean"
-                    if "peak_burial" in sampled and "thickness_km" in sampled:
-                        sampled["exhumation_km"] = round(max(float(sampled["peak_burial"]) - float(sampled["thickness_km"]), 0.0), 3)
-                    if "paleo_lat" in sampled:
-                        sampled["paleo_lat_deg"] = round(math.degrees(math.asin(max(-1.0, min(1.0, float(sampled["paleo_lat"]))))), 1)
                     result["fields"] = sampled
 
             self._send_json(result)

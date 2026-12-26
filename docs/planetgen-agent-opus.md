@@ -29,7 +29,17 @@ one of 2026-12-22 noon: `build/planetgen_captures/premerge_backup/`). Shared thr
 
 ## 3. State on 2026-12-25, checkpoint before compaction (start here)
 
-### Newest checkpoint: 2026-12-25, late afternoon: wear of high ground (read this first)
+### Newest checkpoint: 2026-12-25, evening: markers for the next planet (read this first)
+**Built, not committed (she commits):** marker `cold_strain` (12 bits taken from `volc_intensity`, which now has 4), shelf rock strips at the true wear, the patch tool reads the marker and its walk back is gone (it lost its rock), runs without `cold_strain` are refused. Continuum README, "What a marker remembers"; patch README, "Cracks". Tests C6 and C7, 7/7; C6 fails without the wear term, C7 fails with the old program; `planet_patch_tests` 24/24.
+**Her word (18:05):** "this is a hard break, total match of bytes means less than valid physics".
+**Found:** the tectonics sees a new sea level only when a frame is written, so `--capture-every-my` changes the planet. Not fixed. Use 5 My for the scatter and for order 8.
+**Checked with the new wear:** small world (0.6 radius) and Earth at order 6, clean. A full order 8 run is still not checked.
+**My error:** the failed-rift idea for `peak_extension` is point 1 of MY proposal under "Amplification as a real pass", not hers. She does not remember it, because she never asked for it.
+**Dropped on her word (18:20):** `paleo_lat`, `orogeny_count`, `resurface_age`; `peak_burial` is not saved any more. 26 bits free. `volc_intensity` should be used (her word). The other channels stayed the same.
+**The scatter is done (18:26, her word):** 24 planets, 231 s, all clean, 19 GB. WAITS FOR HER: which planets go to order 8, and whether the uplift marker comes first (Opus's pick: yes, or the order 8 planets must be made again). Small worlds have 18 to 19 % land, because they got the same 0.8 oceans on a smaller globe. Not looked into: regular small ridges on some plateaus (volcanic3, dry3). `tools/scatter.py`, `tools/scatter_sheet.py`, `runs/scatter`. Ideas for markers: roadmap, "Markers that would replace a shortcut"; the strongest is the uplift before wear.
+Tools: `mark_strain.py`, `mark_steps.py`, `mark_shelf.py`, `mark_sheet.py`, `mark_build.ps1`, `mark_sabotage.ps1`. Old program: `bin/before_markers`.
+
+### Before that: 2026-12-25, late afternoon: wear of high ground
 **Order changed (her yes, 15:19): new planets come before the tidy (step 6) and the build (step 7).** Wear law first, then the marker fixes, then a scatter of seeds at order 6 (WAITS FOR HER WORD), she picks, order 8. Her words: tune and improve the markers in the next run, and do not get fixed on one ideal planet. "A pure wear increase has to be balanced in turn" with mountain building: the old planets were not bad, their markers were.
 **Built; she commits it herself (tectonics):** wear follows the steepness, not the height (continuum README, "How fast land wears"; pass `WearStepCS`, dial `--wear`, 1 = our erosion; `--denude-tau-my` is gone). Worn rock that sinks at the trenches pays for the arcs first. `worn_km` reaches 102 km in steps of 0.05. The solver sends up to four iterations at once: 10 % off at order 8. Test C5 (the old program fails it). Tests 5/5, order 6 with full validation clean.
 **LOCKED IN, her choice (15:50):** `--wear=0.5 --argand=0.45` are the defaults. Our planet at order 6, 425 My: mean land 1.56 km, 29 % land, belts worn 14 to 18 km. New baseline of `tect_proof.ps1`, repeats the same. It stays open for tuning ("not something we're forbidden from tuning further").

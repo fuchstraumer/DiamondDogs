@@ -85,6 +85,8 @@ struct SphereUniforms
     // Changes 1 - cos of a small angle on Earth to the same distance on this planet: (Earth radius / radius)^2.
     float DynamicTopoEpsScale;
     float GravityInEarths;
+    // 1 / the depth (km) over which wear brings up rock without cracks: rock breaks while it is cold, and flows when it is warm.
+    float InvColdRockKm;
 };
 
 // Exact 48-byte std430 layout (float4 first -> 0 padding bytes)
@@ -92,10 +94,10 @@ struct MarkerRecord
 {
     float4 F;
     float2 OctPos;
-    uint PackedHalfs;  // lo f16 = resurfaceTimeMy, hi f16 = lipKm
-    uint Meta;         // bits 0..3 rockFamily, bit 4 alive, bits 5..8 orogenyCount, bit 9 inOrogeny, bits 10..14 peakDamage (low bits), bit 15 exhumedMeta, bits 16..22 peakThickKm, bits 23..28 paleoSinLat, bits 29..31 peakDamage (high bits)
+    uint LipHalf;      // bits 0..15 free, hi f16 = lipKm
+    uint Meta;         // bits 0..3 rockFamily, bit 4 alive, bits 5..8 free, bit 9 inOrogeny, bits 10..14 peakDamage (low bits), bit 15 exhumedMeta, bits 16..22 peakThickKm, bits 23..28 free, bits 29..31 peakDamage (high bits)
     uint TerraneVolc;  // bits 0..15 terraneId (0..65535), bits 16..18 volcSource (0..4), bits 19..20 metaGrade (0..3 at the bottom of the crust), bits 21..31 wornKm (0..102.35 km, 0.05 km steps)
-    uint VolcHalfs;    // lo f16 = lastEruptionTimeMy (-9999.0f when never erupted), hi f16 = volcIntensity in [0, 1]
+    uint VolcHalfs;    // lo f16 = lastEruptionTimeMy (-9999.0f when never erupted), bits 16..19 volcIntensity (0..1), bits 20..31 coldStrain (0..4.095, steps of 0.001)
     uint CoverHalfs;   // lo u16 = warmCarbonateMy (1/64 My fixed-point, 0..1023.98 My), hi u16 = coolClasticMy (1/64 My fixed-point)
     uint TectHalfs;    // lo f16 = lastOrogenyTimeMy (-9999.0f when never), hi u16 = peakExtension (1/8192 fixed-point, 0..8.0 ln(beta))
 };
@@ -541,8 +543,6 @@ StructuredBuffer<float> MarkerTraitRawIn;
 
 [ls_resource_tags("Access:WriteOnly SameAs:RockFamily")]
 RWStructuredBuffer<float> RockFamilyOut;
-[ls_resource_tags("Access:WriteOnly SameAs:ResurfaceAge")]
-RWStructuredBuffer<float> ResurfaceAgeOut;
 [ls_resource_tags("Access:WriteOnly SameAs:FoldField")]
 RWStructuredBuffer<float4> FoldFieldOut;
 [ls_resource_tags("Access:WriteOnly SameAs:MarkerHistory")]

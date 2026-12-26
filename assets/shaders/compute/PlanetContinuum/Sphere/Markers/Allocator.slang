@@ -115,7 +115,6 @@ void MarkerSeedTilesCS(uint3 groupId : SV_GroupID, uint3 laneId : SV_GroupThread
             RockFamilyOut[cell * k_MarkerFamilyCount + f] = 0.0f;
         }
 
-        ResurfaceAgeOut[cell] = 0.0f;
         FoldFieldOut[cell] = float4(0.0f, 0.0f, 0.0f, 1.0f);
         MarkerHistoryOut[cell] = float4(0.0f, 0.0f, 0.0f, 0.0f);
         VolcHistoryOut[cell] = float4(0.0f, -1.0f, 0.0f, 0.0f);
@@ -134,20 +133,11 @@ void MarkerSeedTilesCS(uint3 groupId : SV_GroupID, uint3 laneId : SV_GroupThread
         const bool isOceanicPlateau = (lipVal >= 0.5f * tSelf);
         const uint family = isOceanicPlateau ? 0u : InitialFamilyFromTrait(traitNorm);
         const uint province = CoarseProvinceOfCell(cell);
-        float initResurfaceTimeMy = InitialResurfaceTimeMy(province, family);
-
-        if (isOceanicPlateau)
-        {
-            const uint h = HashUint((province << 4u) ^ 0x511E721Au);
-            const float u = float(h & 0xFFFFu) / 65535.0f;
-            initResurfaceTimeMy = -(20.0f + 70.0f * u);
-        }
-
-        const uint packedHalfs = PackMarkerHalfs(initResurfaceTimeMy, lipVal);
+        const uint lipHalf = PackLipKm(lipVal);
         const uint terraneId = isOceanicPlateau
             ? (1u + (HashUint((province << 4u) ^ 0x511E721Au) % k_MetaTerraneMask))
             : (1u + (HashUint((province << 4u) | family) % k_MetaTerraneMask));
-        const uint meta = PackMarkerMetaFull(family, true, tSelf, r.z, 0.0f);
+        const uint meta = PackMarkerMetaFull(family, true, tSelf, 0.0f);
         const uint terraneVolc = PackTerraneVolc(terraneId, k_VolcSourceNone, k_MetaGradeNone);
         const uint volcHalfs = PackVolcHalfs(k_NoEruptionTimeMy, 0.0f);
         const uint tectHalfs = PackTectHalfs(k_NoEruptionTimeMy, 0.0f, 0u);
@@ -158,7 +148,7 @@ void MarkerSeedTilesCS(uint3 groupId : SV_GroupID, uint3 laneId : SV_GroupThread
             MarkerRecord rec;
             rec.F = float4(1.0f, 0.0f, 0.0f, 1.0f);
             rec.OctPos = OctEncode(JitterCellPosition(cell, k, r));
-            rec.PackedHalfs = packedHalfs;
+            rec.LipHalf = lipHalf;
             rec.Meta = meta;
             rec.TerraneVolc = terraneVolc;
             rec.VolcHalfs = volcHalfs;
@@ -172,9 +162,8 @@ void MarkerSeedTilesCS(uint3 groupId : SV_GroupID, uint3 laneId : SV_GroupThread
             RockFamilyOut[cell * k_MarkerFamilyCount + f] = (f == family) ? 1.0f : 0.0f;
         }
 
-        ResurfaceAgeOut[cell] = max(-initResurfaceTimeMy, 0.0f);
         FoldFieldOut[cell] = float4(0.0f, 0.0f, 0.0f, 1.0f);
-        MarkerHistoryOut[cell] = float4(float(terraneId), DecodePeakThick(meta), DecodePaleoSinLat(meta), 0.0f);
+        MarkerHistoryOut[cell] = float4(float(terraneId), 0.0f, 0.0f, 0.0f);
         VolcHistoryOut[cell] = float4(0.0f, -1.0f, 0.0f, 0.0f);
         TectHistoryOut[cell] = float4(0.0f, 0.0f, 0.0f, -1.0f);
         MarkerTraitRawOut[cell] = k_FamilyStiffness[family];
@@ -186,7 +175,6 @@ void MarkerSeedTilesCS(uint3 groupId : SV_GroupID, uint3 laneId : SV_GroupThread
             RockFamilyOut[cell * k_MarkerFamilyCount + f] = 0.0f;
         }
 
-        ResurfaceAgeOut[cell] = 0.0f;
         FoldFieldOut[cell] = float4(0.0f, 0.0f, 0.0f, 1.0f);
         MarkerHistoryOut[cell] = float4(0.0f, 0.0f, 0.0f, 0.0f);
         VolcHistoryOut[cell] = float4(0.0f, -1.0f, 0.0f, 0.0f);

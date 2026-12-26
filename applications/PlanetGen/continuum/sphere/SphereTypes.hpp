@@ -320,7 +320,6 @@ namespace continuum::sphere
         GraphicsResource CellReadback;
         GraphicsResource MarkerAllocator;
         GraphicsResource RockFamily;
-        GraphicsResource ResurfaceAge;
         GraphicsResource FoldField;
         GraphicsResource MarkerHistory;
         GraphicsResource VolcHistory;
