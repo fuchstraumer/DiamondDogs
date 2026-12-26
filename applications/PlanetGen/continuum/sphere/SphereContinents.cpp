@@ -4,7 +4,9 @@
 #include "SphereNoise.hpp"
 #include "SphereTypes.hpp"
 #include "math/MathDouble.hpp"
+#include "math/MathWide.hpp"
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -29,6 +31,9 @@ namespace
     struct VoronoiCratons
     {
         std::vector<Double3> Seeds;
+        std::vector<double> SeedX;
+        std::vector<double> SeedY;
+        std::vector<double> SeedZ;
         std::vector<double> Traits;
         std::vector<double> OutlineScores;
         std::vector<double> ThickOffsetNorm;
@@ -74,7 +79,7 @@ namespace
                                        size_t wanted,
                                        uint64_t& rng);
     std::vector<uint32_t> FindDeepOcean(const SphereMeshData& mesh, const SphereSceneData& scene);
-    NearestSeeds FindNearestSeeds(const Double3& dir, std::span<const Double3> seeds) noexcept;
+    NearestSeeds FindNearestSeeds(const Double3& dir, const VoronoiCratons& cratons) noexcept;
     double Smoothstep01(double x) noexcept;
     double WeakenByBelt(double craton_trait, double belt, double belt_trait) noexcept;
     void SeedNoiseContinentsInternal(const SphereMeshData& mesh,
@@ -181,7 +186,7 @@ namespace
 
             for (size_t i = 0; i < cellCount; ++i)
             {
-                const NearestSeeds nearest = FindNearestSeeds(warpedDirs[i], cratons.Seeds);
+                const NearestSeeds nearest = FindNearestSeeds(warpedDirs[i], cratons);
                 cellCraton[i] = nearest.First;
 
                 if (outlineMix > 0.0)
@@ -245,22 +250,50 @@ namespace
     StartPreviewMetrics ComputeStartMetrics(const SphereMeshData& mesh, const SphereSceneData& scene) noexcept
     {
         StartPreviewMetrics m{};
-        const size_t cellCount = scene.T0.size();
+        const int32_t cellCount = static_cast<int32_t>(scene.T0.size());
 
-        if (cellCount == 0u)
+        if (cellCount == 0)
         {
             return m;
         }
 
-        size_t landCount = 0u;
-        size_t mobileCount = 0u;
-        double minThick = std::numeric_limits<double>::max();
-        double maxThick = 0.0;
-        double sumThick = 0.0;
+        const float epsF = static_cast<float>(k_EpsKm);
+        const math::FloatVector8 epsVec = math::FloatVector8::Replicate(epsF);
+        const math::FloatVector8 zeroVec = math::FloatVector8::Zero();
+        const math::FloatVector8 maxSentinel = math::FloatVector8::Replicate(std::numeric_limits<float>::max());
 
-        for (size_t i = 0; i < cellCount; ++i)
+        int32_t landCount = 0;
+        int32_t mobileCount = 0;
+        math::FloatVector8 minVec = maxSentinel;
+        math::FloatVector8 maxVec = zeroVec;
+        math::FloatVector8 sumVec = zeroVec;
+        int32_t i = 0;
+
+        for (; i + 8 <= cellCount; i += 8)
         {
-            const double thick = static_cast<double>(scene.T0[i]);
+            const math::FloatVector8 thick = math::FloatVector8::Load(scene.T0.data() + i);
+            const math::FloatVector8 trait = math::FloatVector8::Load(scene.Trait0.data() + i);
+            const math::VectorMask8 isLand = thick.CompareGreater(epsVec);
+            const uint32_t landBits = isLand.LaneBits();
+
+            if (landBits != 0u)
+            {
+                landCount += std::popcount(landBits);
+                const math::VectorMask8 isMobile = isLand & trait.CompareLess(zeroVec);
+                mobileCount += std::popcount(isMobile.LaneBits());
+                minVec = minVec.Min(math::Select(isLand, maxSentinel, thick));
+                maxVec = maxVec.Max(math::Select(isLand, zeroVec, thick));
+                sumVec = sumVec + math::Select(isLand, zeroVec, thick);
+            }
+        }
+
+        double minThick = static_cast<double>(minVec.HorizontalMin());
+        double maxThick = static_cast<double>(maxVec.HorizontalMax());
+        double sumThick = static_cast<double>(sumVec.HorizontalSum());
+
+        for (; i < cellCount; ++i)
+        {
+            const double thick = static_cast<double>(scene.T0[static_cast<size_t>(i)]);
 
             if (thick > k_EpsKm)
             {
@@ -269,14 +302,14 @@ namespace
                 maxThick = std::max(maxThick, thick);
                 sumThick += thick;
 
-                if (static_cast<double>(scene.Trait0[i]) < 0.0)
+                if (static_cast<double>(scene.Trait0[static_cast<size_t>(i)]) < 0.0)
                 {
                     ++mobileCount;
                 }
             }
         }
 
-        if (landCount == 0u)
+        if (landCount == 0)
         {
             return m;
         }
@@ -288,8 +321,8 @@ namespace
             const size_t eIdx = static_cast<size_t>(e);
             const uint32_t a = mesh.EdgeCells[eIdx * 2u];
             const uint32_t b = mesh.EdgeCells[(eIdx * 2u) + 1u];
-            const bool landA = static_cast<double>(scene.T0[a]) > k_EpsKm;
-            const bool landB = static_cast<double>(scene.T0[b]) > k_EpsKm;
+            const bool landA = scene.T0[a] > epsF;
+            const bool landB = scene.T0[b] > epsF;
 
             if (landA != landB)
             {
@@ -327,13 +360,20 @@ namespace
         const size_t seedCount = static_cast<size_t>(std::max(spec.VoronoiCount, 1));
         VoronoiCratons cratons{};
         cratons.Seeds.resize(seedCount);
+        cratons.SeedX.resize(seedCount);
+        cratons.SeedY.resize(seedCount);
+        cratons.SeedZ.resize(seedCount);
         cratons.Traits.resize(seedCount);
         cratons.OutlineScores.resize(seedCount);
         cratons.ThickOffsetNorm.resize(seedCount);
 
         for (size_t s = 0; s < seedCount; ++s)
         {
-            cratons.Seeds[s] = SeedDirection(state);
+            const Double3 dir = SeedDirection(state);
+            cratons.Seeds[s] = dir;
+            cratons.SeedX[s] = dir.x;
+            cratons.SeedY[s] = dir.y;
+            cratons.SeedZ[s] = dir.z;
             const bool mobile = SeedUniform(state) < spec.VoronoiMobileShare;
             cratons.Traits[s] =
                 mobile ? (-0.35 + (0.2 * SeedUniform(state))) : (0.55 + (0.4 * SeedUniform(state)));
@@ -444,7 +484,7 @@ namespace
         for (const uint32_t cell : land.LandCells)
         {
             const Double3 w = land.WarpedDirs[cell];
-            const NearestSeeds nearest = FindNearestSeeds(w, cratons.Seeds);
+            const NearestSeeds nearest = FindNearestSeeds(w, cratons);
 
             // Each edge (seed pair) has its own belt: present or not, and its own width.
             const uint64_t pairLo = static_cast<uint64_t>(std::min(nearest.First, nearest.Second));
@@ -590,29 +630,78 @@ namespace
         return cells;
     }
 
-    NearestSeeds FindNearestSeeds(const Double3& dir, std::span<const Double3> seeds) noexcept
+    NearestSeeds FindNearestSeeds(const Double3& dir, const VoronoiCratons& cratons) noexcept
     {
-        NearestSeeds nearest{ .First = 0, .Second = 0, .FirstRad = 4.0, .SecondRad = 4.0 };
+        const size_t seedCount = cratons.SeedX.size();
+        size_t first = 0u;
+        size_t second = 0u;
+        double firstDot = -2.0;
+        double secondDot = -2.0;
 
-        for (size_t s = 0; s < seeds.size(); ++s)
+        const math::DoubleVector dx{ dir.x };
+        const math::DoubleVector dy{ dir.y };
+        const math::DoubleVector dz{ dir.z };
+        size_t s = 0u;
+
+        // Larger dot product equals smaller geodesic angle on the unit sphere; defer acos to the final pair.
+        for (; s + 4u <= seedCount; s += 4u)
         {
-            const double angle = std::acos(std::clamp(dir.Dot(seeds[s]), -1.0, 1.0));
+            const math::DoubleVector sx = math::DoubleVector::Load(cratons.SeedX.data() + s);
+            const math::DoubleVector sy = math::DoubleVector::Load(cratons.SeedY.data() + s);
+            const math::DoubleVector sz = math::DoubleVector::Load(cratons.SeedZ.data() + s);
+            const math::DoubleVector dots = (dx * sx) + (dy * sy) + (dz * sz);
+            const uint32_t beatSecond = dots.CompareGreater(math::DoubleVector{ secondDot }).LaneBits();
 
-            if (angle < nearest.FirstRad)
+            if (beatSecond != 0u)
             {
-                nearest = { .First = s,
-                            .Second = nearest.First,
-                            .FirstRad = angle,
-                            .SecondRad = nearest.FirstRad };
-            }
-            else if (angle < nearest.SecondRad)
-            {
-                nearest.Second = s;
-                nearest.SecondRad = angle;
+                math::Double4 vals{};
+                dots.Store(vals);
+
+                for (size_t lane = 0u; lane < 4u; ++lane)
+                {
+                    const double d = vals[lane];
+
+                    if (d > firstDot)
+                    {
+                        second = first;
+                        secondDot = firstDot;
+                        first = s + lane;
+                        firstDot = d;
+                    }
+                    else if (d > secondDot)
+                    {
+                        second = s + lane;
+                        secondDot = d;
+                    }
+                }
             }
         }
 
-        return nearest;
+        for (; s < seedCount; ++s)
+        {
+            const double d = (dir.x * cratons.SeedX[s]) + (dir.y * cratons.SeedY[s]) + (dir.z * cratons.SeedZ[s]);
+
+            if (d > firstDot)
+            {
+                second = first;
+                secondDot = firstDot;
+                first = s;
+                firstDot = d;
+            }
+            else if (d > secondDot)
+            {
+                second = s;
+                secondDot = d;
+            }
+        }
+
+        return NearestSeeds
+        {
+            .First = first,
+            .Second = second,
+            .FirstRad = (firstDot >= -1.0) ? std::acos(std::clamp(firstDot, -1.0, 1.0)) : 4.0,
+            .SecondRad = (secondDot >= -1.0) ? std::acos(std::clamp(secondDot, -1.0, 1.0)) : 4.0,
+        };
     }
 
     double Smoothstep01(double x) noexcept

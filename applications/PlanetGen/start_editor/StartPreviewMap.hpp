@@ -31,7 +31,7 @@ public:
     void EnsureOrder(uint32_t order, double radius_km);
     void RebuildStart(const continuum::sphere::RunOptions& options);
     void UpdateSeaLevel(double target_water_vol_km3) noexcept;
-    void RenderToRgba(PreviewLayer layer, std::span<uint8_t> out_rgba) const;
+    void RenderToRgba(PreviewLayer layer, std::span<uint8_t> out_rgba);
 
     [[nodiscard]] const continuum::sphere::StartPreviewMetrics& Metrics() const noexcept;
     [[nodiscard]] double DryLandFraction() const noexcept;
@@ -49,7 +49,12 @@ private:
     std::vector<int32_t> cratonIds;
     std::vector<float> initOceanElevKm;
     std::vector<float> elevKm;
-    std::vector<uint32_t> pixelToCell;
+    std::vector<int32_t> edgeCellA;
+    std::vector<int32_t> edgeCellB;
+    std::vector<float> edgeLenKm;
+    std::vector<uint8_t> isCoast;
+    std::vector<int32_t> cellRgba;
+    std::vector<int32_t> pixelToCell;
     continuum::sphere::StartPreviewMetrics metrics{};
     double seaLevelKm{ 0.0 };
     double dryLandFraction{ 0.0 };

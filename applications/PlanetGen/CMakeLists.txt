@@ -33,6 +33,9 @@ target_include_directories(planet_continuum_start PUBLIC
     "${CMAKE_CURRENT_BINARY_DIR}/continuum_cooked")
 target_link_libraries(planet_continuum_start PUBLIC foundation loom_vulkan planet_descriptor planet_geo)
 target_compile_definitions(planet_continuum_start PRIVATE "NOMINMAX")
+if(MSVC)
+    target_compile_options(planet_continuum_start PRIVATE "/arch:AVX2")
+endif()
 set_target_properties(planet_continuum_start PROPERTIES FOLDER "Applications/PlanetGen" CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES)
 diamond_dogs_add_pch(planet_continuum_start LIBRARY)
 
@@ -342,5 +345,8 @@ target_compile_definitions(PlanetStartEditor PRIVATE
     "NOMINMAX"
     "PLANET_START_EDITOR_FONT_DIR=\"${PROJECT_SOURCE_DIR}/assets/fonts\""
     "PLANET_START_EDITOR_MANIFEST=\"$<TARGET_PROPERTY:planet_start_editor_shaders,LODESTONE_MANIFEST>\"")
+if(MSVC)
+    target_compile_options(PlanetStartEditor PRIVATE "/arch:AVX2")
+endif()
 set_target_properties(PlanetStartEditor PROPERTIES FOLDER "Applications/PlanetGen" CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES)
 diamond_dogs_add_pch(PlanetStartEditor LIBRARY)
