@@ -253,13 +253,13 @@ void StartEditorUi::drawDialsPanel()
                 }
             }
 
-            static constexpr std::array<std::string_view, 2> k_PreviewOrders{ "Order 5", "Order 6" };
+            static constexpr std::array<std::string_view, 3> k_PreviewOrders{ "Order 5", "Order 6", "Order 7" };
             {
                 const dd::ui::PropertyRow row("Preview grid", dd::ui::Px(theme.Spacing.ControlHeight));
 
-                if (dd::ui::DrawSegmentedSelector("##preview_order", k_PreviewOrders, previewOrderChoice, 2))
+                if (dd::ui::DrawSegmentedSelector("##preview_order", k_PreviewOrders, previewOrderChoice, 3))
                 {
-                    options.Order = (previewOrderChoice == 0) ? 5u : 6u;
+                    options.Order = static_cast<uint32_t>(5 + std::clamp(previewOrderChoice, 0, 2));
                     changed = true;
                 }
             }
@@ -352,11 +352,11 @@ void StartEditorUi::drawDialsPanel()
 
     {
         const dd::ui::PanelFooter footer("##dials_footer");
-        static constexpr std::array<std::string_view, 2> k_SimOrders{ "Order 5 (~8s)", "Order 6 (~21s)" };
+        static constexpr std::array<std::string_view, 3> k_SimOrders{ "O5 (~8s)", "O6 (~21s)", "O7 (~2m)" };
 
         {
             const dd::ui::PropertyRow row("Sim order", dd::ui::Px(theme.Spacing.ControlHeight));
-            (void)dd::ui::DrawSegmentedSelector("##sim_order", k_SimOrders, simOrderChoice, 2);
+            (void)dd::ui::DrawSegmentedSelector("##sim_order", k_SimOrders, simOrderChoice, 3);
         }
 
         (void)DrawDialRow("##sim_span", "Span", "Simulation duration in My (capture every 5 My).",
@@ -379,7 +379,7 @@ void StartEditorUi::drawDialsPanel()
             }))
             {
                 ++runCounter;
-                const uint32_t simOrder = (simOrderChoice == 0) ? 5u : 6u;
+                const uint32_t simOrder = static_cast<uint32_t>(5 + std::clamp(simOrderChoice, 0, 2));
                 const std::filesystem::path runDir = captureRoot / std::format("run_{:03d}_s{}_o{}",
                                                                                runCounter, options.Seed, simOrder);
                 std::string error;

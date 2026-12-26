@@ -5,6 +5,7 @@
 #include "SphereTypes.hpp"
 #include "math/MathDouble.hpp"
 #include "math/MathWide.hpp"
+#include "threading/CpuTopology.hpp"
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -15,6 +16,7 @@
 #include <numbers>
 #include <queue>
 #include <span>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -93,6 +95,47 @@ namespace
                                      std::vector<int32_t>* out_craton_id);
     StartPreviewMetrics ComputeStartMetrics(const SphereMeshData& mesh, const SphereSceneData& scene) noexcept;
     void SetTrait(SphereSceneData& scene, uint32_t cell, double trait) noexcept;
+    [[nodiscard]] std::span<const uint32_t> GetPerformanceCoreIds() noexcept;
+
+    template <class Fn>
+    void ParallelForRange(size_t count, Fn&& fn)
+    {
+        constexpr size_t k_ParallelThreshold = 16384u;
+        const std::span<const uint32_t> pCores = GetPerformanceCoreIds();
+        const size_t workerCount = std::clamp(pCores.size(), size_t{ 1u }, size_t{ 16u });
+
+        if (count < k_ParallelThreshold || workerCount <= 1u)
+        {
+            fn(size_t{ 0u }, count);
+            return;
+        }
+
+        const size_t chunk = (count + workerCount - 1u) / workerCount;
+        std::vector<std::jthread> workers;
+        workers.reserve(workerCount - 1u);
+
+        for (size_t t = 1u; t < workerCount; ++t)
+        {
+            const size_t begin = t * chunk;
+
+            if (begin >= count)
+            {
+                break;
+            }
+
+            const size_t end = std::min(begin + chunk, count);
+            const uint32_t coreId = pCores[t];
+            const auto runSlice = [&fn, begin, end, coreId]()
+            {
+                const foundation::threading::ScopedThreadPin pin(coreId);
+                fn(begin, end);
+            };
+            workers.emplace_back(runSlice);
+        }
+
+        const foundation::threading::ScopedThreadPin mainPin(pCores[0u]);
+        fn(size_t{ 0u }, std::min(chunk, count));
+    }
 }
 
 void SeedNoiseContinents(const SphereMeshData& mesh,
@@ -159,20 +202,24 @@ namespace
         std::vector<double> score(cellCount);
 
         // Continent score: domain-warped macro fBm plus unwarped detail.
-        for (size_t i = 0; i < cellCount; ++i)
+        const auto computeScoreSlice = [&](size_t begin, size_t end)
         {
-            const Double3 r = mesh.CellDirs[i];
-            warpedDirs[i] = WarpDirection(r, noiseSeed, continent_shape.WarpFreq, continent_shape.WarpAmp);
-            const double macro = Fbm3D(warpedDirs[i] * continent_shape.MacroFreq,
-                                       noiseSeed + 707u,
-                                       k_NoiseMacroOctaves,
-                                       continent_shape.NoiseGain);
-            const double detail = Fbm3D(r * continent_shape.DetailFreq,
-                                        noiseSeed + 808u,
-                                        k_NoiseDetailOctaves,
-                                        continent_shape.NoiseGain);
-            score[i] = (continent_shape.MacroWeight * macro) + ((1.0 - continent_shape.MacroWeight) * detail);
-        }
+            for (size_t i = begin; i < end; ++i)
+            {
+                const Double3 r = mesh.CellDirs[i];
+                warpedDirs[i] = WarpDirection(r, noiseSeed, continent_shape.WarpFreq, continent_shape.WarpAmp);
+                const double macro = Fbm3D(warpedDirs[i] * continent_shape.MacroFreq,
+                                           noiseSeed + 707u,
+                                           k_NoiseMacroOctaves,
+                                           continent_shape.NoiseGain);
+                const double detail = Fbm3D(r * continent_shape.DetailFreq,
+                                            noiseSeed + 808u,
+                                            k_NoiseDetailOctaves,
+                                            continent_shape.NoiseGain);
+                score[i] = (continent_shape.MacroWeight * macro) + ((1.0 - continent_shape.MacroWeight) * detail);
+            }
+        };
+        ParallelForRange(cellCount, computeScoreSlice);
 
         const VoronoiCratons cratons = BuildVoronoiCratons(noiseSeed, trait_field);
         const double outlineMix = std::clamp(continent_shape.CratonOutlineMix, 0.0, 1.0);
@@ -183,23 +230,26 @@ namespace
         if (needAllCratons)
         {
             cellCraton.resize(cellCount);
-
-            for (size_t i = 0; i < cellCount; ++i)
+            const auto assignCratonSlice = [&](size_t begin, size_t end)
             {
-                const NearestSeeds nearest = FindNearestSeeds(warpedDirs[i], cratons);
-                cellCraton[i] = nearest.First;
-
-                if (outlineMix > 0.0)
+                for (size_t i = begin; i < end; ++i)
                 {
-                    score[i] = ((1.0 - outlineMix) * score[i]) + (outlineMix * cratons.OutlineScores[nearest.First]);
+                    const NearestSeeds nearest = FindNearestSeeds(warpedDirs[i], cratons);
+                    cellCraton[i] = nearest.First;
+
+                    if (outlineMix > 0.0)
+                    {
+                        score[i] = ((1.0 - outlineMix) * score[i]) + (outlineMix * cratons.OutlineScores[nearest.First]);
+                    }
                 }
-            }
+            };
+            ParallelForRange(cellCount, assignCratonSlice);
         }
 
+        const double rampKm = std::max(continent_shape.CoastRampKm, 1.0);
         const std::vector<double> coastKm = DistanceFromCellsKm(mesh,
                                                                 FindOceanCells(score, land_fraction),
-                                                                std::numeric_limits<double>::infinity());
-        const double rampKm = std::max(continent_shape.CoastRampKm, 1.0);
+                                                                rampKm);
         std::vector<uint32_t> landCells;
 
         if (out_craton_id != nullptr)
@@ -481,29 +531,34 @@ namespace
                            const TraitFieldSpec& spec,
                            SphereSceneData& scene)
     {
-        for (const uint32_t cell : land.LandCells)
+        const auto traitSlice = [&](size_t begin, size_t end)
         {
-            const Double3 w = land.WarpedDirs[cell];
-            const NearestSeeds nearest = FindNearestSeeds(w, cratons);
+            for (size_t idx = begin; idx < end; ++idx)
+            {
+                const uint32_t cell = land.LandCells[idx];
+                const Double3 w = land.WarpedDirs[cell];
+                const NearestSeeds nearest = FindNearestSeeds(w, cratons);
 
-            // Each edge (seed pair) has its own belt: present or not, and its own width.
-            const uint64_t pairLo = static_cast<uint64_t>(std::min(nearest.First, nearest.Second));
-            const uint64_t pairHi = static_cast<uint64_t>(std::max(nearest.First, nearest.Second));
-            uint64_t edgeState =
-                MixSeed64(cratons.EdgeBaseState ^ (pairLo * 0x9e3779b97f4a7c15ull) ^ (pairHi << 32u));
-            const bool hasBelt = SeedUniform(edgeState) < spec.VoronoiBeltShare;
-            const double edgeWidth =
-                std::exp2(spec.VoronoiBeltSpread * ((2.0 * SeedUniform(edgeState)) - 1.0));
+                // Each edge (seed pair) has its own belt: present or not, and its own width.
+                const uint64_t pairLo = static_cast<uint64_t>(std::min(nearest.First, nearest.Second));
+                const uint64_t pairHi = static_cast<uint64_t>(std::max(nearest.First, nearest.Second));
+                uint64_t edgeState =
+                    MixSeed64(cratons.EdgeBaseState ^ (pairLo * 0x9e3779b97f4a7c15ull) ^ (pairHi << 32u));
+                const bool hasBelt = SeedUniform(edgeState) < spec.VoronoiBeltShare;
+                const double edgeWidth =
+                    std::exp2(spec.VoronoiBeltSpread * ((2.0 * SeedUniform(edgeState)) - 1.0));
 
-            // Distance to the bisector between the two nearest seeds, about half the angle difference.
-            const double edgeKm = 0.5 * (nearest.SecondRad - nearest.FirstRad) * land.RadiusKm;
-            const double widthJitter = 0.7 + (0.6 * Fbm3D(w * k_NoiseBeltFreq, land.NoiseSeed + 2222u, 2));
-            const double x =
-                std::clamp(1.0 - (edgeKm / (spec.VoronoiBeltKm * edgeWidth * widthJitter)), 0.0, 1.0);
-            SetTrait(scene,
-                     cell,
-                     WeakenByBelt(cratons.Traits[nearest.First], hasBelt ? Smoothstep01(x) : 0.0, spec.BeltTrait));
-        }
+                // Distance to the bisector between the two nearest seeds, about half the angle difference.
+                const double edgeKm = 0.5 * (nearest.SecondRad - nearest.FirstRad) * land.RadiusKm;
+                const double widthJitter = 0.7 + (0.6 * Fbm3D(w * k_NoiseBeltFreq, land.NoiseSeed + 2222u, 2));
+                const double x =
+                    std::clamp(1.0 - (edgeKm / (spec.VoronoiBeltKm * edgeWidth * widthJitter)), 0.0, 1.0);
+                SetTrait(scene,
+                         cell,
+                         WeakenByBelt(cratons.Traits[nearest.First], hasBelt ? Smoothstep01(x) : 0.0, spec.BeltTrait));
+            }
+        };
+        ParallelForRange(land.LandCells.size(), traitSlice);
     }
 
     // Siletzia-style buoyant oceanic plateaus in the deep ocean basins
@@ -717,6 +772,14 @@ namespace
     void SetTrait(SphereSceneData& scene, uint32_t cell, double trait) noexcept
     {
         scene.Trait0[cell] = static_cast<float>(static_cast<double>(scene.T0[cell]) * trait);
+    }
+
+    std::span<const uint32_t> GetPerformanceCoreIds() noexcept
+    {
+        static const foundation::threading::CpuTopology s_Topology =
+            foundation::threading::CpuTopology::Query(foundation::threading::CpuTopology::PhysicalCoresOnly::True);
+        const std::span<const uint32_t> pCores = s_Topology.PerformanceCores();
+        return !pCores.empty() ? pCores : s_Topology.AllCores();
     }
 }
 
