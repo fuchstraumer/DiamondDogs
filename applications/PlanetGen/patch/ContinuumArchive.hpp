@@ -104,6 +104,8 @@ public:
     [[nodiscard]] PconError WriteFloatFrame(std::string_view channel_name,
                                             int32_t frame_index,
                                             std::span<const float> values) noexcept;
+    /** Makes the first finished_frame_count frames visible to readers that open the file during the run. */
+    [[nodiscard]] PconError PublishFrames(uint32_t finished_frame_count) noexcept;
     [[nodiscard]] PconError Finalize(uint32_t actual_frame_count) noexcept;
     [[nodiscard]] uint64_t TotalFileBytes() const noexcept;
     [[nodiscard]] bool IsOpen() const noexcept;
@@ -129,6 +131,8 @@ public:
     [[nodiscard]] static std::expected<ContinuumArchiveReader, PconError> Open(
         const std::filesystem::path& path);
 
+    /** Reads the count of finished frames again, for a file that a run still writes, and returns it. */
+    uint32_t RefreshFrameCount() noexcept;
     [[nodiscard]] const PconHeader& Header() const noexcept;
     [[nodiscard]] std::span<const PconChannelEntry> Channels() const noexcept;
     [[nodiscard]] std::optional<PconChannelEntry> FindChannel(std::string_view channel_name) const noexcept;

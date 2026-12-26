@@ -1,5 +1,6 @@
 #include "ContinuumArchive.hpp"
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -125,7 +126,10 @@ std::expected<ContinuumArchiveWriter, PconError> ContinuumArchiveWriter::Create(
 
     const uint64_t totalFileBytes = cursor;
     std::expected<foundation::io::MappedFile, foundation::io::MappedFileResult> mappedRes =
-        foundation::io::MappedFile::CreateReadWrite(path, totalFileBytes);
+        foundation::io::MappedFile::Create(path,
+                                           totalFileBytes,
+                                           foundation::io::MappedFile::AccessOrdering::Sequential,
+                                           foundation::io::MappedFile::ShareIntent::SingleWriter);
 
     if (!mappedRes.has_value())
     {
@@ -204,6 +208,26 @@ PconError ContinuumArchiveWriter::WriteFloatFrame(std::string_view channel_name,
     return PconError::Success;
 }
 
+PconError ContinuumArchiveWriter::PublishFrames(uint32_t finished_frame_count) noexcept
+{
+    if (!IsOpen())
+    {
+        return PconError::IoError;
+    }
+
+    if (finished_frame_count < header.FrameCount || finished_frame_count > header.MaxFrames)
+    {
+        return PconError::OutOfBounds;
+    }
+
+    header.FrameCount = finished_frame_count;
+    std::byte* mappedCount = file.WriteBytes().data() + offsetof(PconHeader, FrameCount);
+    std::atomic_ref<uint32_t> count{ *reinterpret_cast<uint32_t*>(mappedCount) };
+    // the frames must be visible to a reader in another process before their count is
+    count.store(finished_frame_count, std::memory_order_release);
+    return PconError::Success;
+}
+
 PconError ContinuumArchiveWriter::Finalize(uint32_t actual_frame_count) noexcept
 {
     if (!IsOpen())
@@ -272,7 +296,7 @@ ContinuumArchiveReader& ContinuumArchiveReader::operator=(ContinuumArchiveReader
 std::expected<ContinuumArchiveReader, PconError> ContinuumArchiveReader::Open(const std::filesystem::path& path)
 {
     std::expected<foundation::io::MappedFile, foundation::io::MappedFileResult> mappedRes =
-        foundation::io::MappedFile::OpenReadOnly(path);
+        foundation::io::MappedFile::Open(path, foundation::io::MappedFile::OpenOptions{});
 
     if (!mappedRes.has_value())
     {
@@ -353,7 +377,22 @@ std::expected<ContinuumArchiveReader, PconError> ContinuumArchiveReader::Open(co
     reader.file = std::move(*mappedRes);
     reader.header = header;
     reader.entries = std::move(entries);
+    [[maybe_unused]] const uint32_t finishedFrames = reader.RefreshFrameCount();
     return reader;
+}
+
+uint32_t ContinuumArchiveReader::RefreshFrameCount() noexcept
+{
+    if (!IsOpen())
+    {
+        return 0u;
+    }
+
+    const std::byte* mappedCount = file.ReadBytes().data() + offsetof(PconHeader, FrameCount);
+    // atomic_ref takes no const type before C++26; a load does not write
+    uint32_t& count = *const_cast<uint32_t*>(reinterpret_cast<const uint32_t*>(mappedCount));
+    header.FrameCount = std::min(std::atomic_ref<uint32_t>{ count }.load(std::memory_order_acquire), header.MaxFrames);
+    return header.FrameCount;
 }
 
 const PconHeader& ContinuumArchiveReader::Header() const noexcept

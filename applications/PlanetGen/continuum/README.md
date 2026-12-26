@@ -230,6 +230,16 @@ segment carrying the full swell summed it to the 2.5 km clamp over the whole rif
 floor stood above the sea inside a flooded ring. Each segment now has swell / count (rift segments and the segmented
 drive arcs alike). `vor500_heat3_o7`: rift swell 1.1 to 1.2 km at most, the raised floors are gone, ledger 1.1e-9.
 
+## The timeline (`Timeline.hpp`)
+
+`Timeline` owns the time of a run: the step length, the time now, and the steps at which each listener is due. Nothing else decides when something happens.
+
+- **`SlowProcesses`** (every `k_SurfaceUpdateMy`): sea level, basin targets, plate bending and rifts. Only this listener writes what the physics reads.
+- **`SavedFrame`** (`--capture-every-my`): only watches. It measures the surface as it is now, with the plate bending of the last slow update, and writes nothing back.
+  Until 2026-12-26 each saved frame was also a slow update, so frames between whole My changed the planet: at order 5 and 200 My, 5 % of the land stood in another place with a frame every 0.7 My. Test C10.
+- Each listener is due at the start, at the step nearest to each multiple of its interval, and at the end.
+- The step has one length for the whole run, from the strongest drive of the span. So the span still changes the planet a little.
+
 ## Captures (sphere)
 
 The sheet is 3 x 2 panels (2304 x 768): atlas, thickness, mantle / trait, strain rate, motion. The mantle panel shows
@@ -347,7 +357,7 @@ median 1.23 km (was 0.99), > 3 km 16.0 % (was 12.4 %). Run `floor_o8_swiss_f4_t3
 - **`land_my`:** My since the rock came above the sea, -1 under it. Land at the start has the age of the run. It agrees with a walk back over 150 My for 97 % of the land (order 6).
 - **`hot_my`:** My since the crust was stretched or magma came in. Crust that never was has the age of the run.
 - **`volc_intensity`** has 4 bits.
-- `--capture-every-my` does not change the planet when it is a whole number of My ("Sea level").
+- `--capture-every-my` does not change the planet ("The timeline").
 - **`terrane_id`** ("Terranes" below).
 - None of these acts on the crust: heights, terranes and velocities stay the same bit for bit.
 

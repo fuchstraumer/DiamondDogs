@@ -29,7 +29,23 @@ one of 2026-12-22 noon: `build/planetgen_captures/premerge_backup/`). Shared thr
 
 ## 3. State on 2026-12-25, checkpoint before compaction (start here)
 
-### Newest checkpoint: 2026-12-26, 14:07: climate merged, places cut, the inland sea fault (read this first)
+### Newest checkpoint: 2026-12-26, 15:42: the timeline stands, next the marker race, then checkpoints (read this first)
+**Read also:** `planetgen-clocks-plan.md` (the design, all of it agreed with her), continuum README "The timeline", `foundation/include/io/README.md`.
+**Built and tested today; she commits it herself:** the timeline (`Timeline.hpp/.cpp`; saves only watch), live frame count of the planet archive (`PublishFrames`, `RefreshFrameCount`), `MappedFile` (hers; finished by Opus: ranges, copy-on-write, sharing). `tools/merge_check.py` runs all PlanetGen checks in about 1.5 minutes: patch 25, continuum 6, editor 25, foundation 373, climate 43, tectonics 11/11, quick check, same planet at order 6.
+
+**DO NEXT 1: the race in the marker averages.**
+- Fact: the SAME timeline program made Rifted plateau (order 8) twice. One run equals the chosen planet in all 34 fields x 90 frames. The other, on a card that also ran a test suite, had 19 differences: one cell each, last digit, frames 58 to 83, only `fold_strike`, `fold_shortening`, `warm_carbonate_km`. The old program was run again once and repeated exactly.
+- Suspect, NOT proven: `TileSortP2G.slang` sorts markers by cell, then a 48-bit hash of `OctPos`, then the slot. The slot comes from an atomic counter in `Advect.slang`. Two markers in one place then add up in any order. New markers get their place from 32 bits (`JitterCellPosition`).
+- First look for such a pair (count markers with the same `OctPos` at order 8, or force one in a small run) BEFORE the fix. Fix to try: break ties by the content of the marker. Then prove that only these averages can change: `tools/same_planet.py`, `tools/field_diff.py <a> <b>` against `chosen/rifted_plateau`. An order 8 run takes about 9 minutes alone. `tools/race_test.py` at order 6 with five copies showed nothing.
+- **DO NEXT 2: checkpoints.** List of the state and the trap (the end of a run is always a slow update) are in the plan, "Order of work", point 2. Test: stop at 200 My, go on, same bits as one run. Open checkpoints with `Exclusive`.
+- Then: the ridges (checkpoint before a rift, with and without basin fill), whole years and adaptive steps (new planets only), refine to order 9, hand edits. The erosion reference runs wait; she still chooses among the 16 places.
+
+**Decisions of hers today:** the great sea of Inland sea stays at sea level; erosion runs after the last tectonic step for now; hand edits are events on the timeline; one checkpoint may have several futures; at one moment: edits, new order, slow processes, watchers; time goes forward only; one world and one app later, files stay as a check; a free-running GPU after the adaptive step, for robustness and not for speed.
+**With Neon:** #140 to #142 (ocean mask of the climate; lakes wait for the author's design). She may start on tectonics of planets unlike Earth; the timeline and checkpoints should land first.
+**Small and open:** time and sea level of a frame are only in `raw_frames.json`, written at the end, so a live viewer has no dates; the patch cut reads every second saved frame for the rock history, so the save interval changes the rocks; lakes under 30,000 km2 can be left out of the climate (pick, not agreed).
+**Slips to avoid:** I called the race "an older fault" before it was tested, and the first check said the opposite. Say what is measured, then what is guessed. A stale header in the scratch folder gave a false compile error.
+
+### Before that: 2026-12-26, 14:07: climate merged, places cut, the inland sea fault
 - **Merged on her word:** `dev/gpu-solver` into `dev/lodestone`, fast-forward to `c86fbc29`, NOT pushed. Checks (`tools/merge_check.py`, about 1 minute): climate 43, tectonics 11/11, patch 23, continuum 2, editor 25, foundation 367, quick check exit 0, and a test planet the same bit for bit. The full erosion suite was not run (no erosion file changed).
 - **On her word:** two laptop paths (`d:/DiamondDogs`) in `climate/ClimateConstants.cpp` made relative. Not committed.
 - **Her find: the climate does not see the inland sea of Inland sea** (6.71 M km2). `ClimateIo.cpp` line 71 floods with -1 in place of 20 km, so seas without a strait are land. The planet file and the patch tool have it right. Test with Neon's own program: rain within 250 km 0.04 -> 0.59 m/yr, yearly swing 35 -> 16 C (`tools/sea_test.py`, `runs/places/sea_test.png`). Sent to Neon as #140, with a question on lakes: the first balance said that it shrinks to about 60 %; WRONG, see the loop below (corrected in #141). She wants such faults fixed BEFORE the serious erosion.
@@ -41,7 +57,8 @@ one of 2026-12-22 noon: `build/planetgen_captures/premerge_backup/`). Shared thr
 - **Floor for lakes in the climate:** 30,000 km2 keeps 88 % of the effect with 20 of 222 lakes (`tools/lake_floor.py`). My pick, not agreed yet.
 - **Order 9 and three clocks:** she wants both. Plan in `planetgen-clocks-plan.md`. Found: saves at times that are not whole My still change the planet (`tools/tick_test.py`).
 - **Order 8 run without basin fill, done (465 s alone), mixed answer** (`tools/ridge_global.py`). The planet took another path, so the same coast does not exist. All torn land: cells with fill 49 m rms and 7.6 % over 100 m, cells without 19 m and 0.8 %; the planet without fill 21 m and 0.8 %. But well torn land is about as rough without fill (32 against 35 m). So the fill makes speckle where it lies, and the tearing makes some of its own. No fix yet. Run deleted.
-- **She wants Opus to build the clocks and checkpoints**, around her "timeline" (`planetgen-clocks-plan.md`).
+- **She wants Opus to build the clocks and checkpoints**, around her "timeline" (`planetgen-clocks-plan.md`). **Step 1, the timeline, is built and proven at order 8; not committed.** Next: the marker race, then checkpoints.
+- **`MappedFile` is new (hers, finished by Opus on her word, 2026-12-26):** ranges, copy-on-write, sharing modes; `foundation/include/io/README.md`. A planet can be read while it is written (`PublishFrames`, `tools/live_read.py`). Copy-on-write reserves memory for all that it maps, so map only the part that changes.
 - **She agreed to the order in the roadmap** (2026-12-26). She still chooses the places; do not start the runs before that. She thinks of copy-on-write for `MappedFile` as backlog; the loop does not need it.
 - **Volcanic chains:** its high ground does not rise (median -5 m per My over 2.5 km). Volcanoes hold it up.
 - `last_eruption_my` is a time on the clock of the run, not an age. `evap_annual_m_yr` is 0 on land.

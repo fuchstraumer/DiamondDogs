@@ -1,5 +1,6 @@
 set(PLANET_CONTINUUM_TEST_SOURCES
     test_mantle_schedule.cpp
+    test_timeline.cpp
 )
 
 add_unit_test_target(planet_continuum_tests

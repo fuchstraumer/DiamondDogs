@@ -126,7 +126,10 @@ std::expected<ClimateArchiveWriter, PclmError> ClimateArchiveWriter::Create(
 
     const uint64_t totalFileBytes = cursor;
     std::expected<foundation::io::MappedFile, foundation::io::MappedFileResult> mappedRes =
-        foundation::io::MappedFile::CreateReadWrite(path, totalFileBytes);
+        foundation::io::MappedFile::Create(path,
+                                           totalFileBytes,
+                                           foundation::io::MappedFile::AccessOrdering::Sequential,
+                                           foundation::io::MappedFile::ShareIntent::SingleWriter);
 
     if (!mappedRes.has_value())
     {
@@ -359,7 +362,7 @@ ClimateArchiveReader& ClimateArchiveReader::operator=(ClimateArchiveReader&& oth
 std::expected<ClimateArchiveReader, PclmError> ClimateArchiveReader::Open(const std::filesystem::path& path)
 {
     std::expected<foundation::io::MappedFile, foundation::io::MappedFileResult> mappedRes =
-        foundation::io::MappedFile::OpenReadOnly(path);
+        foundation::io::MappedFile::Open(path, foundation::io::MappedFile::OpenOptions{});
 
     if (!mappedRes.has_value())
     {

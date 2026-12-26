@@ -7,6 +7,7 @@
 #include "ResourceTypes.hpp"
 #include "RhiFlags.hpp"
 #include "PlanetConstants.hpp"
+#include "Timeline.hpp"
 #include "math/MathDouble.hpp"
 #include <cstdint>
 #include <filesystem>
@@ -207,12 +208,9 @@ namespace continuum::sphere
     struct SphereSceneData
     {
         std::string Name;
-        double DtMy;
-        int32_t Steps;
+        Timeline Time;
         double DriveBlendStartMy;
         double DriveBlendEndMy;
-        std::vector<int32_t> CaptureSteps;
-        std::vector<int32_t> SurfaceSteps; // steps that update the sea, lakes and rifts; all of CaptureSteps are in it
         std::vector<float> T0;
         std::vector<float> Trait0;
         std::vector<float> Lip0;

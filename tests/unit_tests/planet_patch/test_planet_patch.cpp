@@ -886,6 +886,91 @@ namespace
         EXPECT_EQ(planet.Weld().ChangedCells, 0);
     }
 
+    TEST(PlanetPatchTests, ArchiveShowsFinishedFramesDuringTheRun)
+    {
+        const std::filesystem::path path = std::filesystem::temp_directory_path() / "dd_pcon_live_test.pcon";
+        constexpr uint32_t k_Cells = 12u;
+        const std::array<PconChannelSpec, 1> specs{ PconChannelSpec{ "T", 1u, PconElementType::Float32 } };
+        {
+            std::expected<ContinuumArchiveWriter, PconError> writer =
+                ContinuumArchiveWriter::Create(path, 0u, k_Cells, 3u, specs);
+            ASSERT_TRUE(writer.has_value());
+            std::expected<ContinuumArchiveReader, PconError> reader = ContinuumArchiveReader::Open(path);
+            ASSERT_TRUE(reader.has_value()) << ToString(reader.error());
+            EXPECT_EQ(reader->Header().FrameCount, 0u);
+
+            const std::vector<float> values(k_Cells, 7.0f);
+            ASSERT_EQ(writer->WriteFloatFrame("T", 0, values), PconError::Success);
+            EXPECT_TRUE(reader->ReadFloatFrameView("T", 0).empty());
+            ASSERT_EQ(writer->PublishFrames(1u), PconError::Success);
+            EXPECT_EQ(reader->RefreshFrameCount(), 1u);
+            ASSERT_EQ(reader->ReadFloatFrameView("T", 0).size(), k_Cells);
+            EXPECT_FLOAT_EQ(reader->ReadFloatFrameView("T", 0)[11], 7.0f);
+            EXPECT_TRUE(reader->ReadFloatFrameView("T", 1).empty());
+            EXPECT_EQ(writer->PublishFrames(0u), PconError::OutOfBounds);
+            EXPECT_EQ(writer->PublishFrames(4u), PconError::OutOfBounds);
+        }
+
+        std::filesystem::remove(path);
+    }
+
+    TEST(PlanetPatchTests, OneFrameOfAnArchiveOpensAlone)
+    {
+        using foundation::io::MappedFile;
+        const std::filesystem::path path = std::filesystem::temp_directory_path() / "dd_pcon_range_test.pcon";
+        constexpr uint32_t k_Cells = 12288u;
+        constexpr int32_t k_Frame = 2;
+        const std::array<PconChannelSpec, 2> specs
+        {
+            PconChannelSpec{ "T", 1u, PconElementType::Float32 },
+            PconChannelSpec{ "elevation", 1u, PconElementType::Float32 },
+        };
+        {
+            std::expected<ContinuumArchiveWriter, PconError> writer =
+                ContinuumArchiveWriter::Create(path, 5u, k_Cells, 4u, specs);
+            ASSERT_TRUE(writer.has_value());
+
+            for (int32_t frame = 0; frame < 4; ++frame)
+            {
+                const std::vector<float> values(k_Cells, 10.0f + static_cast<float>(frame));
+                ASSERT_EQ(writer->WriteFloatFrame("elevation", frame, values), PconError::Success);
+            }
+
+            ASSERT_EQ(writer->Finalize(4u), PconError::Success);
+        }
+        std::optional<PconChannelEntry> entry;
+        {
+            const std::expected<ContinuumArchiveReader, PconError> reader = ContinuumArchiveReader::Open(path);
+            ASSERT_TRUE(reader.has_value());
+            entry = reader->FindChannel("elevation");
+            ASSERT_TRUE(entry.has_value());
+        }
+        {
+            const MappedFile::OpenOptions options
+            {
+                .Qualifier = MappedFile::AccessQualifier::CopyOnWrite,
+                .Sharing = MappedFile::ShareIntent::Exclusive,
+                .Offset = entry->ByteOffset + (static_cast<uint64_t>(k_Frame) * entry->FrameStrideBytes),
+                .Size = entry->FrameStrideBytes,
+            };
+            std::expected<MappedFile, foundation::io::MappedFileResult> frame = MappedFile::Open(path, options);
+            ASSERT_TRUE(frame.has_value()) << foundation::io::ToString(frame.error());
+            const std::span<std::byte> bytes = frame->WriteBytes();
+            ASSERT_EQ(bytes.size(), k_Cells * sizeof(float));
+            const std::span<float> values{ reinterpret_cast<float*>(bytes.data()), k_Cells };
+            EXPECT_FLOAT_EQ(values.front(), 12.0f);
+            EXPECT_FLOAT_EQ(values.back(), 12.0f);
+            values.front() = -1.0f;
+        }
+        {
+            const std::expected<ContinuumArchiveReader, PconError> reader = ContinuumArchiveReader::Open(path);
+            ASSERT_TRUE(reader.has_value());
+            EXPECT_FLOAT_EQ(reader->ReadFloatFrameView("elevation", k_Frame).front(), 12.0f);
+        }
+
+        std::filesystem::remove(path);
+    }
+
     TEST(PlanetPatchTests, ContinuumArchiveRoundTripAndLoadContinuumFrame)
     {
         const std::filesystem::path tmpDir = std::filesystem::temp_directory_path() / "dd_pcon_roundtrip_test";

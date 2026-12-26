@@ -454,21 +454,21 @@ namespace
     std::vector<double> rawSeaLevels;
     std::vector<ShelfStats> capturedShelf;
     std::vector<int32_t> ptItersPerStep;
-    ptItersPerStep.reserve(static_cast<size_t>(scene.Steps) + 1u);
+    ptItersPerStep.reserve(static_cast<size_t>(scene.Time.StepCount()) + 1u);
     std::vector<float> stepTimeMy;
     std::vector<float> ptInitResidPerStep;
     std::vector<float> ptFinalResidPerStep;
-    stepTimeMy.reserve(static_cast<size_t>(scene.Steps) + 1u);
-    ptInitResidPerStep.reserve(static_cast<size_t>(scene.Steps) + 1u);
-    ptFinalResidPerStep.reserve(static_cast<size_t>(scene.Steps) + 1u);
+    stepTimeMy.reserve(static_cast<size_t>(scene.Time.StepCount()) + 1u);
+    ptInitResidPerStep.reserve(static_cast<size_t>(scene.Time.StepCount()) + 1u);
+    ptFinalResidPerStep.reserve(static_cast<size_t>(scene.Time.StepCount()) + 1u);
 
     if (options.DumpRawFrames && !options.OutDir.empty())
     {
         uint32_t maxRawFrames = 0u;
 
-        for (const int32_t captureStep : scene.CaptureSteps)
+        for (const int32_t captureStep : scene.Time.DueSteps(TimelineListener::SavedFrame))
         {
-            const double captureMy = static_cast<double>(captureStep) * scene.DtMy;
+            const double captureMy = static_cast<double>(captureStep) * scene.Time.StepMy();
 
             if (captureMy >= options.DumpRawFromMy && captureMy <= options.DumpRawToMy)
             {
@@ -617,9 +617,10 @@ namespace
         }
     }
 
-    for (int32_t step = 0; step <= scene.Steps; ++step)
+    for (Timeline time = scene.Time;; time.Advance())
     {
-        const double tMy = static_cast<double>(step) * scene.DtMy;
+        const int32_t step = time.Step();
+        const double tMy = time.NowMy();
         float driveAlpha = 0.0f;
 
         if (scene.DriveBlendEndMy > scene.DriveBlendStartMy)
@@ -732,18 +733,20 @@ namespace
             return false;
         }
 
-        const bool shouldCapture = (nextCaptureIdx < scene.CaptureSteps.size() && scene.CaptureSteps[nextCaptureIdx] == step);
+        const bool slowProcessesDue = time.IsDue(TimelineListener::SlowProcesses);
+        const bool shouldCapture = time.IsDue(TimelineListener::SavedFrame);
         const bool rawFrame = options.DumpRawFrames && shouldCapture
             && tMy >= options.DumpRawFromMy && tMy <= options.DumpRawToMy;
-        const bool isFinal = (step == scene.Steps);
+        const bool isFinal = time.AtEnd();
         double seaLevelKm = 0.0;
         float dynTopoMean = 0.0f;
         DepressionStats depressions{};
         std::array<float, 16> arcBudgetVals{};
 
-        if (std::ranges::binary_search(scene.SurfaceSteps, step))
+        // A frame measures the surface as it is now. Only the slow processes write what the physics reads.
+        if (slowProcessesDue || shouldCapture)
         {
-            if (options.World.ElasticThicknessKm > 0.0)
+            if (slowProcessesDue && options.World.ElasticThicknessKm > 0.0)
             {
                 if (!TickGroup(*graph, resources, FlexureGroup, gpuBook))
                 {
@@ -801,7 +804,7 @@ namespace
                     maxSpeedSq = std::max(maxSpeedSq, vx * vx + vy * vy + vz * vz);
                 }
 
-                captureCfl = std::sqrt(maxSpeedSq) * scene.DtMy / mesh.DxKm;
+                captureCfl = std::sqrt(maxSpeedSq) * scene.Time.StepMy() / mesh.DxKm;
                 maxCflSeen = std::max(maxCflSeen, captureCfl);
             }
 
@@ -863,7 +866,7 @@ namespace
             // The sink measures land height against this sea until the next update.
             const std::array<float, 4> seaState{ static_cast<float>(seaLevelKm), dynTopoMean, 0.0f, 0.0f };
 
-            if (!UploadHostFloats(resources, bufs.SeaState, seaState))
+            if (slowProcessesDue && !UploadHostFloats(resources, bufs.SeaState, seaState))
             {
                 return false;
             }
@@ -874,12 +877,12 @@ namespace
                                                            seaLevelKm, k_DepressionMinDepthKm,
                                                            basinFillFraction, scratchDepressionDepth, scratchBasinTarget);
 
-            if (!UploadHostFloats(resources, bufs.BasinTarget, scratchBasinTarget))
+            if (slowProcessesDue && !UploadHostFloats(resources, bufs.BasinTarget, scratchBasinTarget))
             {
                 return false;
             }
 
-            if (options.Scene == SphereSceneKind::NoiseEarth && !isFinal)
+            if (slowProcessesDue && options.Scene == SphereSceneKind::NoiseEarth && !isFinal)
             {
                 if (!ReadbackFloats(resources, *graph, bufs.Trait, bufs.CellReadback, scratchTrait))
                 {
@@ -1241,6 +1244,11 @@ namespace
                     rawTimes.push_back(tMy);
                     rawSeaLevels.push_back(seaLevelKm);
                     ++rawFrameIdx;
+
+                    if (rawArchive->PublishFrames(static_cast<uint32_t>(rawFrameIdx)) != planet::patch::PconError::Success)
+                    {
+                        return false;
+                    }
                 }
 
                 if (frameCapture)
@@ -1311,7 +1319,7 @@ namespace
             break;
         }
 
-        const double timeMidMy = tMy + 0.5 * scene.DtMy;
+        const double timeMidMy = tMy + 0.5 * scene.Time.StepMy();
         float lipStepFrac = 0.0f;
         float lipTrait = 0.0f;
 
@@ -1361,7 +1369,7 @@ namespace
                     activeLipSourceIdx = s;
                 }
 
-                lipStepFrac = static_cast<float>((env * scene.DtMy) / effDurationMy);
+                lipStepFrac = static_cast<float>((env * scene.Time.StepMy()) / effDurationMy);
                 lipTrait = static_cast<float>(spec.DepositTrait);
                 break;
             }
@@ -1370,7 +1378,7 @@ namespace
         const MantleDepositPushParams depositPush
         {
             .timeMidMy = static_cast<float>(timeMidMy),
-            .dtMy = static_cast<float>(scene.DtMy),
+            .dtMy = static_cast<float>(scene.Time.StepMy()),
             .lipStepFrac = lipStepFrac,
             .lipTrait = lipTrait,
         };
@@ -1503,7 +1511,7 @@ namespace
             maxPtIters = std::max(maxPtIters, it);
         }
 
-        const double stepCountD = static_cast<double>(scene.Steps + 1);
+        const double stepCountD = static_cast<double>(scene.Time.StepCount() + 1);
         const double meanPtIters = static_cast<double>(totalPtIters) / stepCountD;
 
         // Solver histogram: percentiles, steps that hit the iteration cap, and the count for each iteration number
@@ -1602,10 +1610,10 @@ namespace
             json += std::format("  \"cell_count\": {},\n", mesh.CellCount);
             json += std::format("  \"edge_count\": {},\n", mesh.EdgeCount);
             json += std::format("  \"dx_km\": {:.4f},\n", mesh.DxKm);
-            json += std::format("  \"dt_my\": {:.6f},\n", scene.DtMy);
+            json += std::format("  \"dt_my\": {:.6f},\n", scene.Time.StepMy());
             json += std::format("  \"mantle_sources\": {},\n", scene.MantleSources.size());
             json += std::format("  \"peak_drive_km_per_my\": {:.3f},\n", scene.PeakDriveKmPerMy);
-            json += std::format("  \"n_steps\": {},\n", scene.Steps);
+            json += std::format("  \"n_steps\": {},\n", scene.Time.StepCount());
             json += std::format("  \"n_frames\": {},\n", result.CapturedTimes.size());
             json += std::format("  \"mesh_max_closure_err\": {:.6e},\n", mesh.MaxClosureErr);
             json += std::format("  \"pt_iters_mean\": {:.2f},\n", meanPtIters);
@@ -1710,7 +1718,7 @@ namespace
             "meanT_land={:.1f}km film={:.2f}% cfl={:.3f} "
             "land={:.1f}% shelf={:.1f}% shelf_width={:.0f}km edotMax={:.4f} ledger={:.2e} pt_mean={:.1f} pt_max={} resid={:.2e} "
             "gpu_ms/step={:.3f} (prep={:.3f} pt={:.3f} vel={:.3f} tr={:.3f} mk={:.3f} tiles={} ovf={} lost={}) wall={:.2f}s pngs={}\n",
-            scene.Name, mesh.Order, mesh.CellCount, mesh.DxKm, scene.DtMy, scene.Steps, result.CapturedTimes.size(),
+            scene.Name, mesh.Order, mesh.CellCount, mesh.DxKm, scene.Time.StepMy(), scene.Time.StepCount(), result.CapturedTimes.size(),
             result.FinalTMaxKm, result.FinalTMinKm, finalShelf.MeanLandThickKm, finalShelf.FilmFrac * 100.0,
             result.MaxCfl, result.FinalLandFrac * 100.0,
             finalShelf.ShelfFrac * 100.0, finalShelf.MeanShelfWidthKm, result.MaxEdot, ledgerRelErr,

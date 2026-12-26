@@ -241,7 +241,7 @@ namespace continuum::sphere
         const double kFull = kappaPerS * 1e-6 * k_SecondsPerMy * world.CrustBuoyancy;
         const int32_t channelSubsteps = std::max(
             1,
-            static_cast<int32_t>(std::ceil(scene.DtMy * kFull / (0.18 * mesh.DxKm * mesh.DxKm))));
+            static_cast<int32_t>(std::ceil(scene.Time.StepMy() * kFull / (0.18 * mesh.DxKm * mesh.DxKm))));
 
         int32_t flexureSweeps = 0;
 

@@ -30,7 +30,9 @@ add_library(planet_continuum_start STATIC
     "continuum/sphere/SphereOptions.hpp"
     "continuum/sphere/SphereSurface.cpp"
     "continuum/sphere/SphereSurface.hpp"
-    "continuum/sphere/SphereTypes.hpp")
+    "continuum/sphere/SphereTypes.hpp"
+    "continuum/sphere/Timeline.cpp"
+    "continuum/sphere/Timeline.hpp")
 add_dependencies(planet_continuum_start planet_continuum_shaders)
 target_include_directories(planet_continuum_start PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/continuum/sphere"

@@ -348,26 +348,33 @@ def test_c9_ages_of_land_and_heat() -> TestResult:
 
 
 def test_c10_saving_changes_nothing() -> TestResult:
-    # The planet must not know how often its frames are saved. Every field of the frames that both runs have must be the same bit for bit.
+    # The planet must not know how often its frames are saved. Every field of the frames that two runs share must be the same bit for bit.
+    # Saves every 2.5 and 0.7 My fall between the updates of the sea and the basins, which come every 1 My.
     t0 = time.perf_counter()
     runs = {}
 
-    for every in (5, 25):
+    for every in ("25", "2.5", "0.7"):
         out_dir = run_planet(f"c10_every_{every}", [f"--planet={OUR_PLANET.as_posix()}", "--order=5", "--span-my=200", f"--capture-every-my={every}"])
         frames = load_frames(out_dir)["frames"]
-        runs[every] = (load_channels(out_dir), [frame["t_my"] for frame in frames], [frame["sea_level_km"] for frame in frames])
+        runs[every] = (load_channels(out_dir), [(frame["t_my"], frame["sea_level_km"]) for frame in frames])
 
-    often, often_my, often_sea = runs[5]
-    seldom, seldom_my, seldom_sea = runs[25]
-    pick = [int(np.argmin(np.abs(np.array(often_my) - t))) for t in seldom_my]
-    same_times = all(often_my[k] == t for k, t in zip(pick, seldom_my))
-    different = [name for name in seldom if not np.array_equal(often[name][pick], seldom[name], equal_nan=True)]
-    sea_mm = 1.0e6 * max(abs(often_sea[k] - level) for k, level in zip(pick, seldom_sea))
+    seldom, seldom_frames = runs["25"]
+    shared, different, sea_mm = [], set(), 0.0
+
+    for every in ("2.5", "0.7"):
+        often, often_frames = runs[every]
+        often_at = {t_my: k for k, (t_my, _) in enumerate(often_frames)}
+        pairs = [(k, often_at[t_my]) for k, (t_my, _) in enumerate(seldom_frames) if t_my in often_at]
+        shared.append(len(pairs))
+        rows, picks = [a for a, _ in pairs], [b for _, b in pairs]
+        different |= {name for name in seldom if not np.array_equal(often[name][picks], seldom[name][rows], equal_nan=True)}
+        sea_mm = max([sea_mm] + [1.0e6 * abs(often_frames[b][1] - seldom_frames[a][1]) for a, b in pairs])
+
     return TestResult(
         name="C10 Saving changes nothing",
-        passed=same_times and len(seldom_my) >= 8 and not different and sea_mm == 0.0,
-        measured=f"{len(seldom_my)} frames, {len(seldom)} fields, different: {', '.join(different[:4]) or 'none'}, sea level off by {sea_mm:.0f} mm",
-        target=">= 8, none, 0",
+        passed=shared[0] >= 8 and shared[1] >= 3 and not different and sea_mm == 0.0,
+        measured=f"{shared[0]} and {shared[1]} shared frames, {len(seldom)} fields, different: {', '.join(sorted(different)[:4]) or 'none'}, sea level off by {sea_mm:.0f} mm",
+        target=">= 8 and 3, none, 0",
         elapsed_s=time.perf_counter() - t0,
     )
 
