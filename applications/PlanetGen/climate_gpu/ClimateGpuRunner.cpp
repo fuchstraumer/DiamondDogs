@@ -1,22 +1,29 @@
 #include "ClimateGpuRunner.hpp"
-#include "AnalyticRadiation.hpp"
-#include "AtmosphereWinds.hpp"
+#include "ClimateConstants.hpp"
+#include "ClimateGpuContext.hpp"
 #include "ClimateGpuEnergyWinds.hpp"
 #include "ClimateGpuMoisture.hpp"
 #include "ClimateGpuOps.hpp"
+#include "ClimateGpuTypes.hpp"
+#include "ClimateTypes.hpp"
 #include "GpuBicgStabRunner.hpp"
+#include "GpuSolverTypes.hpp"
 #include "Insolation.hpp"
-#include "OceanCirculation.hpp"
-#include "ClimateConstants.hpp"
-#include "SeasonalEbm.hpp"
+#include "LoomKeys.hpp"
+#include "ResourceTypes.hpp"
 #include "math/MathWide.hpp"
 #include <algorithm>
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <optional>
+#include <ratio>
 #include <span>
+#include <utility>
+#include <vector>
 
 namespace planet::climate::gpu
 {
@@ -29,6 +36,8 @@ namespace
     constexpr double k_AlbedoRelax = 0.5;
     constexpr double k_IceDeltaTol = 0.005;
     constexpr double k_TempDeltaTolK = 0.15;
+    constexpr double k_EarthOmega = 7.292115e-5;
+    constexpr double k_OceanDragCoeff = 1.5e-3;
     constexpr float k_InvSecondsPerDay = 1.0f / 86400.0f;
     constexpr int32_t k_FloatLanes = 8;
 
@@ -41,22 +50,6 @@ namespace
 
     bool TickGroupCb(void* user_data, loom::PassGroupKey group);
     bool ReadBicgScalarsCb(void* user_data, std::span<float> dst);
-    bool SolveScalarThunk(void* user_data,
-                          const ScalarLinearSystem& sys,
-                          std::span<const float> rhs,
-                          std::span<double> x,
-                          const SolverParams& params,
-                          bool reuse_hierarchy,
-                          SolveStats& out_stats);
-    bool SolveBlock2Thunk(void* user_data,
-                          const Block2LinearSystem& sys,
-                          std::span<const float> rhs0,
-                          std::span<const float> rhs1,
-                          std::span<double> x0,
-                          std::span<double> x1,
-                          const SolverParams& params,
-                          bool reuse_hierarchy,
-                          SolveStats& out_stats);
     void BuildMonthlyRingInsolationForGpu(const InsolationHarmonics& harmonics,
                                           std::vector<float>& out_ring_q_monthly);
     [[nodiscard]] bool UploadEwUniforms(ClimateGpuContext& ctx, const ClimateEnergyWindsUniforms& u);
@@ -68,260 +61,23 @@ namespace
                             std::span<float> out_north) noexcept;
     [[nodiscard]] double ComputeMeanEffectiveDiffusivity(const GenotypeParams& params,
                                                          std::span<const float> t0_c) noexcept;
+    void ComputeWindStress(const SphereMeshFV& mesh,
+                           std::span<const uint8_t> connected_ocean,
+                           std::span<const float> wind_east,
+                           std::span<const float> wind_north,
+                           double rho_air_kg_m3,
+                           std::vector<float>& out_tau_east,
+                           std::vector<float>& out_tau_north);
+    void ComputeMeridionalOhtProfile(const SphereMeshFV& mesh,
+                                     std::span<const uint8_t> connected_ocean,
+                                     std::span<const float> ocean_heat_flux_w_m2,
+                                     std::vector<float>& out_oht_pw,
+                                     double& out_peak_abs_pw);
 }
 
 ClimateGpuRunner::ClimateGpuRunner(ClimateGpuContext& context) noexcept :
     ctx{ context }
 {
-}
-
-SolverBackendHooks ClimateGpuRunner::MakeBackendHooks() noexcept
-{
-    return SolverBackendHooks
-    {
-        .UserData = this,
-        .SolveScalar = SolveScalarThunk,
-        .SolveBlock2 = SolveBlock2Thunk,
-    };
-}
-
-bool ClimateGpuRunner::SolveScalar(const ScalarLinearSystem& sys,
-                                   std::span<const float> rhs,
-                                   std::span<double> x,
-                                   const SolverParams& params,
-                                   bool reuse_hierarchy,
-                                   SolveStats& out_stats)
-{
-    out_stats = SolveStats{};
-
-    if (!ctx.IsReady() || sys.CellCount != ctx.Layout().Config.LevelCells[0])
-    {
-        out_stats.Status = ClimateError::InvalidArguments;
-        return false;
-    }
-
-    const ClimateScalarGpuBuffers& bufs = ctx.ScalarBuffers();
-    const bool runSetup = !(reuse_hierarchy && scalarSetupValid && lastScalarSys == &sys);
-
-    if (runSetup)
-    {
-        scalarSetupValid = false;
-        lastScalarSys = nullptr;
-        PackScalarSystemForGpu(sys,
-                               nbr03Scratch,
-                               nbr47Scratch,
-                               off03Scratch,
-                               off47Scratch,
-                               activeMaskScratch);
-
-        if (!uploadScalarUniforms(sys, params)
-            || !ctx.UploadFloats(bufs.Diag, sys.Diag)
-            || !ctx.UploadFloats(bufs.Off03, off03Scratch)
-            || !ctx.UploadFloats(bufs.Off47, off47Scratch)
-            || !ctx.UploadUints(bufs.ActiveMask, activeMaskScratch))
-        {
-            out_stats.Status = ClimateError::DidNotConverge;
-            return false;
-        }
-    }
-
-    const size_t n = static_cast<size_t>(sys.CellCount);
-    dekkerScratch.resize(n * 2u);
-    PackDoubleToDekkerScalar(x, dekkerScratch);
-
-    if (!ctx.UploadFloats(bufs.OuterX, dekkerScratch) || !ctx.UploadFloats(bufs.OuterB, rhs))
-    {
-        out_stats.Status = ClimateError::DidNotConverge;
-        return false;
-    }
-
-    const ClimateGpuGraphConfig& gcfg = ctx.Layout().Config;
-    const planet::solver::GpuSolverConfig solverCfg
-    {
-        .LevelCount = gcfg.LevelCount,
-        .LevelCells = gcfg.LevelCells,
-        .PreSweeps = gcfg.PreSweeps,
-        .PostSweeps = gcfg.PostSweeps,
-        .CycleKind = gcfg.CycleKind,
-        .WCycleStartLevel = gcfg.WCycleStartLevel,
-        .BicgRestartIters = k_BicgRestartIters,
-        .MaxIterations = params.MaxIterations,
-        .RelativeTolerance = params.RelativeTolerance,
-        .MaxRefinementPasses = k_MaxRefinementPasses,
-        .VerboseStats = params.VerboseStats,
-    };
-
-    CallbackEnv env
-    {
-        .Ctx = &ctx,
-        .ScalarsBuf = bufs.BicgScalars,
-        .ScalarsReadback = bufs.ScalarsReadback,
-    };
-    const planet::solver::GpuSolverRunnerCallbacks cbs
-    {
-        .UserData = &env,
-        .TickGroup = TickGroupCb,
-        .ReadBicgScalars = ReadBicgScalarsCb,
-        .OnIterationComplete = nullptr,
-    };
-
-    planet::solver::GpuSolverStats gpuStats{};
-    const bool ok = planet::solver::RunGpuBicgStab(solverCfg,
-                                                   MakeClimateScalarGroupKeys(),
-                                                   ClimateScalarSetupGroup,
-                                                   runSetup,
-                                                   cbs,
-                                                   gpuStats);
-
-    if (runSetup && ok)
-    {
-        scalarSetupValid = true;
-        lastScalarSys = &sys;
-    }
-
-    out_stats.Iterations = gpuStats.Iterations;
-    out_stats.TrueRelResidual = gpuStats.TrueRelResidual;
-    out_stats.SolveTimeMs = gpuStats.SetupMs + gpuStats.SolveMs;
-
-    if (!ok)
-    {
-        out_stats.Status = ClimateError::DidNotConverge;
-        return false;
-    }
-
-    if (!ctx.ReadbackFloats(bufs.OuterX, bufs.OuterXReadback, dekkerScratch))
-    {
-        out_stats.Status = ClimateError::DidNotConverge;
-        return false;
-    }
-
-    UnpackDekkerScalarToDouble(dekkerScratch, x);
-    out_stats.Status = gpuStats.Converged ? ClimateError::Success : ClimateError::DidNotConverge;
-    return gpuStats.Converged;
-}
-
-bool ClimateGpuRunner::SolveBlock2(const Block2LinearSystem& sys,
-                                   std::span<const float> rhs0,
-                                   std::span<const float> rhs1,
-                                   std::span<double> x0,
-                                   std::span<double> x1,
-                                   const SolverParams& params,
-                                   bool /*reuse_hierarchy*/,
-                                   SolveStats& out_stats)
-{
-    out_stats = SolveStats{};
-
-    if (!ctx.IsReady() || sys.CellCount != ctx.Layout().Config.LevelCells[0])
-    {
-        out_stats.Status = ClimateError::InvalidArguments;
-        return false;
-    }
-
-    const ClimateBlock2GpuBuffers& bufs = ctx.Block2Buffers();
-    PackBlock2SystemForGpu(sys,
-                           diagScratch,
-                           nbr03Scratch,
-                           nbr47Scratch,
-                           off03Scratch,
-                           off47Scratch,
-                           off11_03Scratch,
-                           off11_47Scratch);
-
-    if (!uploadBlock2Uniforms(sys, params)
-        || !ctx.UploadFloats(bufs.Diag, diagScratch)
-        || !ctx.UploadFloats(bufs.Off00_03, off03Scratch)
-        || !ctx.UploadFloats(bufs.Off00_47, off47Scratch)
-        || !ctx.UploadFloats(bufs.Off11_03, off11_03Scratch)
-        || !ctx.UploadFloats(bufs.Off11_47, off11_47Scratch))
-    {
-        out_stats.Status = ClimateError::DidNotConverge;
-        return false;
-    }
-
-    const size_t n = static_cast<size_t>(sys.CellCount);
-    dekkerScratch.resize(n * 4u);
-    PackDoubleToDekkerBlock2(x0, x1, dekkerScratch);
-
-    rhsInterleavedScratch.resize(n * 2u);
-
-    for (size_t i = 0u; i < n; ++i)
-    {
-        rhsInterleavedScratch[i * 2u] = rhs0[i];
-        rhsInterleavedScratch[i * 2u + 1u] = rhs1[i];
-    }
-
-    if (!ctx.UploadFloats(bufs.OuterX, dekkerScratch) || !ctx.UploadFloats(bufs.OuterB, rhsInterleavedScratch))
-    {
-        out_stats.Status = ClimateError::DidNotConverge;
-        return false;
-    }
-
-    const ClimateGpuGraphConfig& gcfg = ctx.Layout().Config;
-    const planet::solver::GpuSolverConfig solverCfg
-    {
-        .LevelCount = gcfg.LevelCount,
-        .LevelCells = gcfg.LevelCells,
-        .PreSweeps = gcfg.PreSweeps,
-        .PostSweeps = gcfg.PostSweeps,
-        .CycleKind = gcfg.CycleKind,
-        .WCycleStartLevel = gcfg.WCycleStartLevel,
-        .BicgRestartIters = k_BicgRestartIters,
-        .MaxIterations = params.MaxIterations,
-        .RelativeTolerance = params.RelativeTolerance,
-        .MaxRefinementPasses = k_MaxRefinementPasses,
-        .VerboseStats = params.VerboseStats,
-    };
-
-    CallbackEnv env
-    {
-        .Ctx = &ctx,
-        .ScalarsBuf = bufs.BicgScalars,
-        .ScalarsReadback = bufs.ScalarsReadback,
-    };
-    const planet::solver::GpuSolverRunnerCallbacks cbs
-    {
-        .UserData = &env,
-        .TickGroup = TickGroupCb,
-        .ReadBicgScalars = ReadBicgScalarsCb,
-        .OnIterationComplete = nullptr,
-    };
-
-    planet::solver::GpuSolverStats gpuStats{};
-    const bool ok = planet::solver::RunGpuBicgStab(solverCfg,
-                                                   MakeClimateBlock2GroupKeys(),
-                                                   ClimateBlock2SetupGroup,
-                                                   true,
-                                                   cbs,
-                                                   gpuStats);
-
-    out_stats.Iterations = gpuStats.Iterations;
-    out_stats.TrueRelResidual = gpuStats.TrueRelResidual;
-    out_stats.SolveTimeMs = gpuStats.SetupMs + gpuStats.SolveMs;
-
-    if (!ok)
-    {
-        out_stats.Status = ClimateError::DidNotConverge;
-        return false;
-    }
-
-    if (!ctx.ReadbackFloats(bufs.OuterX, bufs.OuterXReadback, dekkerScratch))
-    {
-        out_stats.Status = ClimateError::DidNotConverge;
-        return false;
-    }
-
-    UnpackDekkerBlock2ToDouble(dekkerScratch, x0, x1);
-    out_stats.Status = gpuStats.Converged ? ClimateError::Success : ClimateError::DidNotConverge;
-    return gpuStats.Converged;
-}
-
-bool ClimateGpuRunner::uploadScalarUniforms(const ScalarLinearSystem& sys, const SolverParams& params)
-{
-    return uploadScalarUniformsRaw(sys.StencilSize,
-                                   !sys.ActiveMask.empty(),
-                                   sys.CoarseOffScale,
-                                   static_cast<float>(params.JacobiOmega),
-                                   false);
 }
 
 bool ClimateGpuRunner::uploadScalarUniformsRaw(int32_t stencil_size,
@@ -364,15 +120,6 @@ bool ClimateGpuRunner::uploadScalarUniformsRaw(int32_t stencil_size,
     }
 
     return true;
-}
-
-bool ClimateGpuRunner::uploadBlock2Uniforms(const Block2LinearSystem& sys, const SolverParams& params)
-{
-    return uploadBlock2UniformsRaw(sys.StencilSize,
-                                  sys.SharedOffDiagonal,
-                                  sys.CoarseOffScale,
-                                  static_cast<float>(params.JacobiOmega),
-                                  false);
 }
 
 bool ClimateGpuRunner::uploadBlock2UniformsRaw(int32_t stencil_size,
@@ -423,6 +170,11 @@ ClimateResult<MoistureState> ClimateGpuRunner::SolveMoistureLfpmOnGpu(const Sphe
                                                                       const GenotypeParams& params,
                                                                       const SolverParams& solver_params)
 {
+    if (params.Fidelity == FidelityTier::Deep)
+    {
+        return std::unexpected(ClimateError::NotImplemented);
+    }
+
     return runMoistureLfpmOnGpu(mesh, mask, &base_state, params, solver_params);
 }
 
@@ -480,9 +232,6 @@ ClimateResult<ClimateStateM3> ClimateGpuRunner::solveGlobalClimateM3SinglePassOn
 
     const bool fastMode = (params.Fidelity == FidelityTier::Fast);
     const int32_t maxPicardIters = fastMode ? 3 : k_MaxPicardIters;
-
-    scalarSetupValid = false;
-    lastScalarSys = nullptr;
 
     // A1: exact daily-mean insolation harmonics & 12x5 ring weights (< 1 ms on CPU).
     ClimateResult<InsolationHarmonics> harmRes = ComputeInsolationHarmonics(mesh, params, 365);
@@ -862,8 +611,11 @@ ClimateResult<ClimateStateM3> ClimateGpuRunner::solveGlobalClimateM3SinglePassOn
     base.Ocean.OceanHeatFluxWM2.resize(n);
     base.Ocean.UpwellingMS.resize(n);
     base.Winds.MonthCount = k_EwMonthCount;
-    base.Winds.HadleyWidthDeg = ComputeHadleyWidthDeg(params.RotationRateRadS);
-    base.Winds.BandCount = ComputeBandCount(params.RotationRateRadS);
+    const double omegaSafe = std::max(std::abs(params.RotationRateRadS), 1.0e-12);
+    base.Winds.HadleyWidthDeg = std::min(30.0 * std::sqrt(k_EarthOmega / omegaSafe), 90.0);
+    base.Winds.BandCount = std::clamp(static_cast<int32_t>(std::llround(3.0 * std::sqrt(omegaSafe / k_EarthOmega))),
+                                      1,
+                                      9);
     base.Winds.WindEast.resize(monthlySize);
     base.Winds.WindNorth.resize(monthlySize);
     base.Winds.ItczLatDeg.resize(monthlySize);
@@ -1037,7 +789,7 @@ ClimateResult<MoistureState> ClimateGpuRunner::runMoistureLfpmOnGpu(const Sphere
     };
 
     double maxRelRes = 0.0;
-    dekkerScratch.assign(n * 4u, 0.0f);
+    const std::vector<float> zeroOuterX(n * 4u, 0.0f);
     const int32_t moistureMonthLimit = (params.Fidelity == FidelityTier::Fast) ? 1 : k_LfpmMonthCount;
 
     for (int32_t m = 0; m < moistureMonthLimit; ++m)
@@ -1047,7 +799,7 @@ ClimateResult<MoistureState> ClimateGpuRunner::runMoistureLfpmOnGpu(const Sphere
 
         if (!ctx.WaitForGpu()
             || !ctx.UploadBytes(moistureBufs.Uniforms, muBytes)
-            || !ctx.UploadFloats(b2Bufs.OuterX, dekkerScratch)
+            || !ctx.UploadFloats(b2Bufs.OuterX, zeroOuterX)
             || !ctx.TickGroup(ClimateLfpmMonthAssembleGroup))
         {
             return std::unexpected(ClimateError::DidNotConverge);
@@ -1141,32 +893,6 @@ namespace
     {
         CallbackEnv& env = *static_cast<CallbackEnv*>(user_data);
         return env.Ctx->ReadbackFloats(env.ScalarsBuf, env.ScalarsReadback, dst);
-    }
-
-    bool SolveScalarThunk(void* user_data,
-                          const ScalarLinearSystem& sys,
-                          std::span<const float> rhs,
-                          std::span<double> x,
-                          const SolverParams& params,
-                          bool reuse_hierarchy,
-                          SolveStats& out_stats)
-    {
-        ClimateGpuRunner& runner = *static_cast<ClimateGpuRunner*>(user_data);
-        return runner.SolveScalar(sys, rhs, x, params, reuse_hierarchy, out_stats);
-    }
-
-    bool SolveBlock2Thunk(void* user_data,
-                          const Block2LinearSystem& sys,
-                          std::span<const float> rhs0,
-                          std::span<const float> rhs1,
-                          std::span<double> x0,
-                          std::span<double> x1,
-                          const SolverParams& params,
-                          bool reuse_hierarchy,
-                          SolveStats& out_stats)
-    {
-        ClimateGpuRunner& runner = *static_cast<ClimateGpuRunner*>(user_data);
-        return runner.SolveBlock2(sys, rhs0, rhs1, x0, x1, params, reuse_hierarchy, out_stats);
     }
 
     void BuildMonthlyRingInsolationForGpu(const InsolationHarmonics& harmonics,
@@ -1280,6 +1006,89 @@ namespace
         }
 
         return sumD / static_cast<double>(t0_c.size());
+    }
+
+    void ComputeWindStress(const SphereMeshFV& mesh,
+                           std::span<const uint8_t> connected_ocean,
+                           std::span<const float> wind_east,
+                           std::span<const float> wind_north,
+                           double rho_air_kg_m3,
+                           std::vector<float>& out_tau_east,
+                           std::vector<float>& out_tau_north)
+    {
+        const size_t n = static_cast<size_t>(mesh.CellCount);
+        out_tau_east.assign(n, 0.0f);
+        out_tau_north.assign(n, 0.0f);
+
+        const float dragFactor = static_cast<float>(rho_air_kg_m3 * k_OceanDragCoeff);
+        const math::FloatVector8 factor = math::FloatVector8::Replicate(dragFactor);
+        const math::FloatVector8 zero = math::FloatVector8::Zero();
+        size_t i = 0u;
+
+        for (; i + static_cast<size_t>(k_FloatLanes) <= n; i += static_cast<size_t>(k_FloatLanes))
+        {
+            const math::FloatVector8 ue = math::FloatVector8::Load(wind_east.data() + i);
+            const math::FloatVector8 un = math::FloatVector8::Load(wind_north.data() + i);
+            const math::FloatVector8 speed = ue.MultiplyAdd(ue, un * un).Sqrt();
+            const math::FloatVector8 scale = factor * speed;
+            const math::VectorMask8 ocean = math::VectorMask8::LoadBytes(connected_ocean.data() + i);
+
+            math::Select(ocean, zero, scale * ue).Store(out_tau_east.data() + i);
+            math::Select(ocean, zero, scale * un).Store(out_tau_north.data() + i);
+        }
+
+        for (; i < n; ++i)
+        {
+            if (connected_ocean[i] == 0u)
+            {
+                continue;
+            }
+
+            const double ue = static_cast<double>(wind_east[i]);
+            const double un = static_cast<double>(wind_north[i]);
+            const double scale = rho_air_kg_m3 * k_OceanDragCoeff * std::hypot(ue, un);
+            out_tau_east[i] = static_cast<float>(scale * ue);
+            out_tau_north[i] = static_cast<float>(scale * un);
+        }
+    }
+
+    void ComputeMeridionalOhtProfile(const SphereMeshFV& mesh,
+                                     std::span<const uint8_t> connected_ocean,
+                                     std::span<const float> ocean_heat_flux_w_m2,
+                                     std::vector<float>& out_oht_pw,
+                                     double& out_peak_abs_pw)
+    {
+        const int32_t ringCount = mesh.RingCount;
+        const size_t n = static_cast<size_t>(mesh.CellCount);
+        out_oht_pw.assign(static_cast<size_t>(ringCount), 0.0f);
+        out_peak_abs_pw = 0.0;
+
+        if (ringCount <= 0 || ocean_heat_flux_w_m2.size() != n)
+        {
+            return;
+        }
+
+        std::vector<double> ringFluxW(static_cast<size_t>(ringCount), 0.0);
+
+        for (size_t i = 0u; i < n; ++i)
+        {
+            if (connected_ocean[i] != 0u)
+            {
+                const size_t r = static_cast<size_t>(mesh.RingIndex[i]);
+                ringFluxW[r] += static_cast<double>(ocean_heat_flux_w_m2[i]) * mesh.CellAreaM2;
+            }
+        }
+
+        double cumWatts = 0.0;
+
+        for (int32_t r = 0; r < ringCount; ++r)
+        {
+            const size_t sr = static_cast<size_t>(r);
+            cumWatts += ringFluxW[sr];
+            const double pw = cumWatts * 1.0e-15;
+            out_oht_pw[sr] = static_cast<float>(pw);
+            out_peak_abs_pw = std::max(out_peak_abs_pw, std::abs(pw));
+        }
     }
 }
 }

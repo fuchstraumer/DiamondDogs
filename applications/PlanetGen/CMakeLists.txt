@@ -213,14 +213,8 @@ target_compile_definitions(PlanetPatchExtract PRIVATE "NOMINMAX")
 set_target_properties(PlanetPatchExtract PROPERTIES FOLDER "Applications/PlanetGen" CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES)
 diamond_dogs_add_pch(PlanetPatchExtract LIBRARY)
 
-# Pure-CPU spherical climate library (no RHI, no Vulkan).
+# Host plumbing, I/O, archive, and M4 downscaling library for spherical climate (no RHI, no Vulkan).
 add_library(planet_climate STATIC
-    "climate/AggregationHierarchy.cpp"
-    "climate/AnalyticRadiation.cpp"
-    "climate/AnalyticRadiation.hpp"
-    "climate/AtmosphereWinds.cpp"
-    "climate/AtmosphereWinds.hpp"
-    "climate/BiCgStab.hpp"
     "climate/BiomeCohesion.cpp"
     "climate/BiomeCohesion.hpp"
     "climate/ClimateArchive.cpp"
@@ -229,32 +223,19 @@ add_library(planet_climate STATIC
     "climate/ClimateConstants.hpp"
     "climate/ClimateIo.cpp"
     "climate/ClimateIo.hpp"
-    "climate/ClimateKinds.cpp"
-    "climate/ClimateKinds.hpp"
     "climate/ClimateMath.cpp"
     "climate/ClimateMath.hpp"
     "climate/ClimateTypes.cpp"
     "climate/ClimateTypes.hpp"
     "climate/Insolation.cpp"
     "climate/Insolation.hpp"
-    "climate/MoistureLfpm.cpp"
-    "climate/MoistureLfpm.hpp"
-    "climate/MultigridCycle.cpp"
-    "climate/OceanCirculation.cpp"
-    "climate/OceanCirculation.hpp"
-    "climate/SeasonalEbm.cpp"
-    "climate/SeasonalEbm.hpp"
     "climate/SphereMeshFV.cpp"
     "climate/SphereMeshFV.hpp"
-    "climate/SphereSolver.cpp"
-    "climate/SphereSolver.hpp"
-    "climate/StencilKernels.cpp"
-    "climate/StencilSystem.hpp"
     "climate/TileDownscale.cpp"
     "climate/TileDownscale.hpp")
 target_include_directories(planet_climate PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/climate")
-target_link_libraries(planet_climate PUBLIC foundation planet_descriptor planet_geo planet_patch content_compiler)
+target_link_libraries(planet_climate PUBLIC foundation planet_descriptor planet_geo planet_patch)
 target_compile_definitions(planet_climate PRIVATE "NOMINMAX")
 if(MSVC)
     target_compile_options(planet_climate PRIVATE "/arch:AVX2")
@@ -262,7 +243,7 @@ endif()
 set_target_properties(planet_climate PROPERTIES FOLDER "Applications/PlanetGen" CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES)
 diamond_dogs_add_pch(planet_climate LIBRARY)
 
-# GPU linear solver library for spherical climate (PlanetClimate --backend=gpu).
+# GPU spherical climate solver library (PlanetClimate).
 set(PLANET_CLIMATE_SHADER_DIR "${PROJECT_SOURCE_DIR}/assets/shaders/compute/PlanetClimate")
 
 lodestone_add_shader_cook(planet_climate_shaders
@@ -275,6 +256,8 @@ lodestone_add_shader_cook(planet_climate_shaders
 set_target_properties(planet_climate_shaders PROPERTIES FOLDER "Applications/PlanetGen")
 
 add_library(planet_climate_gpu STATIC
+    "climate/ClimateKinds.cpp"
+    "climate/ClimateKinds.hpp"
     "climate_gpu/ClimateGpuContext.cpp"
     "climate_gpu/ClimateGpuContext.hpp"
     "climate_gpu/ClimateGpuEnergyWinds.cpp"
@@ -298,7 +281,7 @@ target_include_directories(planet_climate_gpu PUBLIC
 target_include_directories(planet_climate_gpu PRIVATE
     "${CMAKE_CURRENT_BINARY_DIR}/climate_cooked"
     "${PROJECT_SOURCE_DIR}/tests/integration_tests/fixtures")
-target_link_libraries(planet_climate_gpu PUBLIC planet_climate planet_gpu_solver bootstrap_vulkan loom_vulkan)
+target_link_libraries(planet_climate_gpu PUBLIC planet_climate planet_gpu_solver bootstrap_vulkan loom_vulkan content_compiler)
 target_compile_definitions(planet_climate_gpu PRIVATE
     "NOMINMAX"
     "PLANET_CLIMATE_MANIFEST=\"$<TARGET_PROPERTY:planet_climate_shaders,LODESTONE_MANIFEST>\"")

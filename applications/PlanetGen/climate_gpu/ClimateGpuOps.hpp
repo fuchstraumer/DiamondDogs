@@ -15,12 +15,6 @@ class GraphBuilder;
 class SequenceBuilder;
 }
 
-namespace planet::climate
-{
-struct ScalarLinearSystem;
-struct Block2LinearSystem;
-}
-
 namespace planet::climate::gpu
 {
 struct ClimateScalarHookContext
@@ -82,24 +76,6 @@ void BuildClimateBlock2SetupGroup(loom::GraphBuilder& graph,
                                   loom::SequenceBuilder& seq,
                                   const ClimateBlock2HookContext& ctx);
 
-/** Packs a CPU ScalarLinearSystem into GPU uint4/float4 buffers, normalizing invalid -1 corners to self. */
-void PackScalarSystemForGpu(const ScalarLinearSystem& sys,
-                            std::vector<uint32_t>& out_nbr03,
-                            std::vector<uint32_t>& out_nbr47,
-                            std::vector<float>& out_off03,
-                            std::vector<float>& out_off47,
-                            std::vector<uint32_t>& out_active_mask);
-
-/** Packs a CPU Block2LinearSystem into GPU float4/uint4 buffers, normalizing invalid -1 corners to self. */
-void PackBlock2SystemForGpu(const Block2LinearSystem& sys,
-                            std::vector<float>& out_diag,
-                            std::vector<uint32_t>& out_nbr03,
-                            std::vector<uint32_t>& out_nbr47,
-                            std::vector<float>& out_off00_03,
-                            std::vector<float>& out_off00_47,
-                            std::vector<float>& out_off11_03,
-                            std::vector<float>& out_off11_47);
-
 /** Resizes `out_packed` to 4 values per cell and writes source k to value k of each cell. */
 void InterleaveFour(const std::array<std::span<const float>, 4>& sources, std::vector<float>& out_packed);
 void InterleaveFour(const std::array<std::span<const int32_t>, 4>& sources, std::vector<uint32_t>& out_packed);
@@ -109,22 +85,6 @@ void InterleaveLaplacian(std::span<const std::vector<int32_t>, 4> neighbors,
                          std::span<const std::vector<float>, 4> weights,
                          std::vector<uint32_t>& out_neighbors,
                          std::vector<float>& out_weights);
-
-/** Converts double scalar vector `x` to interleaved Dekker float2(hi, lo) values (`2 * x.size()` floats). */
-void PackDoubleToDekkerScalar(std::span<const double> x, std::span<float> out_hi_lo) noexcept;
-
-/** Converts interleaved Dekker float2(hi, lo) values back to double scalar vector `out_x`. */
-void UnpackDekkerScalarToDouble(std::span<const float> hi_lo, std::span<double> out_x) noexcept;
-
-/** Converts double 2-component vectors `(x0, x1)` to interleaved Dekker float4 (`4 * x0.size()` floats). */
-void PackDoubleToDekkerBlock2(std::span<const double> x0,
-                              std::span<const double> x1,
-                              std::span<float> out_x01_hilo) noexcept;
-
-/** Converts interleaved Dekker float4 `(x0_hi, x0_lo, x1_hi, x1_lo)` back to `(out_x0, out_x1)`. */
-void UnpackDekkerBlock2ToDouble(std::span<const float> x01_hilo,
-                                std::span<double> out_x0,
-                                std::span<double> out_x1) noexcept;
 }
 
 #endif // !DIAMOND_DOGS_PLANETGEN_CLIMATE_GPU_OPS_HPP

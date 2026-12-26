@@ -5,8 +5,6 @@
 #include "ClimateIo.hpp"
 #include "ClimateTypes.hpp"
 #include "DescriptorFile.hpp"
-#include "MoistureLfpm.hpp"
-#include "SeasonalEbm.hpp"
 #include "SphereMeshFV.hpp"
 #include "TileDownscale.hpp"
 #include "cli/CommandLine.hpp"
@@ -70,24 +68,12 @@ namespace
         bool IceCold{ false };
         bool DryD{ false };
         bool VerboseSolver{ false };
-        bool VerifyCpu{ false };
-        std::string Backend{ "gpu" };
         std::string Validation{ "none" };
         std::string GpuCycle{ "v" };
         std::string GpuProfile{ "bda" };
     };
 
-    struct FieldParity
-    {
-        double Corr;
-        double MaxDiff;
-        double MeanDiff;
-    };
-
     void PrintCliError(const foundation::cli::CliResult& result, const foundation::cli::CommandLine& cmd);
-    [[nodiscard]] FieldParity ComputeFieldParity(std::span<const float> ref, std::span<const float> test) noexcept;
-    [[nodiscard]] bool VerifyCpuVsGpuParity(const planet::climate::ClimateStateM3& cpu_state,
-                                            const planet::climate::ClimateStateM3& gpu_state);
     [[nodiscard]] bool TryLoadRecordedPlanetFromRunDir(const std::filesystem::path& run_dir,
                                                        planet::PlanetDescriptor& out_descriptor,
                                                        std::string& out_error);
@@ -175,8 +161,6 @@ int main(int argc, char** argv)
         .Toggle("ice-cold", opts.IceCold, "Start Picard iteration from cold snowball albedo.")
         .Toggle("dry-d", opts.DryD, "Use dry North diffusivity (0.649) instead of moist D.")
         .Toggle("verbose-solver", opts.VerboseSolver, "Log per-solve iteration count, residual, and wall time.")
-        .Toggle("verify-cpu", opts.VerifyCpu, "Run CPU reference alongside GPU and fail if parity breaks.")
-        .Value("backend", opts.Backend, "gpu|cpu", "Linear solver backend (default gpu).")
         .Value("validation", opts.Validation, "full|none", "Vulkan validation mode (default none).")
         .Value("gpu-cycle", opts.GpuCycle, "v|w", "GPU multigrid cycle kind (default v).")
         .Value("gpu-profile", opts.GpuProfile, "bda|bound", "GPU shader binding profile (default bda).");
@@ -505,15 +489,6 @@ int main(int argc, char** argv)
     solverParams.MaxIterations = 120;
     solverParams.VerboseStats = opts.VerboseSolver;
 
-    const bool useGpu = (opts.Backend == "gpu");
-    const bool useCpu = (opts.Backend == "cpu");
-
-    if (!useGpu && !useCpu)
-    {
-        std::cerr << std::format("PlanetClimate: invalid --backend '{}' (expected gpu or cpu)\n", opts.Backend);
-        return 1;
-    }
-
     const bool valFull = (opts.Validation == "full");
     const bool valNone = (opts.Validation == "none");
 
@@ -543,73 +518,36 @@ int main(int argc, char** argv)
         return 1;
     }
 
+    planet::climate::gpu::ClimateGpuContext gpuCtx{};
+    const planet::climate::gpu::ClimateGpuContextConfig gpuCfg
+    {
+        .Order = order,
+        .PreSweeps = solverParams.PreSmoothSweeps,
+        .PostSweeps = solverParams.PostSmoothSweeps,
+        .CycleKind = cycleW ? planet::solver::GpuCycleKind::WCycle : planet::solver::GpuCycleKind::VCycle,
+        .WCycleStartLevel = 1,
+        .Validation = valFull ? planet::climate::gpu::ClimateGpuValidation::Full
+                              : planet::climate::gpu::ClimateGpuValidation::None,
+        .Profile = profileBda ? planet::climate::gpu::ClimateGpuProfile::DeviceAddress
+                              : planet::climate::gpu::ClimateGpuProfile::Bound,
+        .CommandLineArgs = std::span<char* const>{ argv, static_cast<size_t>(argc) },
+    };
+
+    if (!gpuCtx.Initialize(gpuCfg))
+    {
+        std::cerr << "PlanetClimate: GPU context initialization failed\n";
+        return 1;
+    }
+
+    planet::climate::gpu::ClimateGpuRunner gpuRunner(gpuCtx);
     planet::climate::ClimateResult<planet::climate::ClimateStateM3> stateRes =
-        std::unexpected(planet::climate::ClimateError::Invalid);
-    std::optional<planet::climate::ClimateStateM3> cpuRefState;
+        gpuRunner.SolveGlobalClimateM3OnGpu(mesh, mask, params, solverParams);
 
-    if (useGpu && opts.VerifyCpu)
+    if (!stateRes.has_value())
     {
-        planet::climate::ClimateResult<planet::climate::ClimateStateM3> cpuRes =
-            planet::climate::SolveGlobalClimateM3(mesh, mask, params, solverParams);
-
-        if (!cpuRes.has_value())
-        {
-            std::cerr << std::format("PlanetClimate: CPU reference solve failed ({})\n",
-                                     planet::climate::ToString(cpuRes.error()));
-            return 1;
-        }
-
-        cpuRefState = std::move(*cpuRes);
-    }
-
-    if (useGpu)
-    {
-        planet::climate::gpu::ClimateGpuContext gpuCtx{};
-        const planet::climate::gpu::ClimateGpuContextConfig gpuCfg
-        {
-            .Order = order,
-            .PreSweeps = solverParams.PreSmoothSweeps,
-            .PostSweeps = solverParams.PostSmoothSweeps,
-            .CycleKind = cycleW ? planet::solver::GpuCycleKind::WCycle : planet::solver::GpuCycleKind::VCycle,
-            .WCycleStartLevel = 1,
-            .Validation = valFull ? planet::climate::gpu::ClimateGpuValidation::Full
-                                  : planet::climate::gpu::ClimateGpuValidation::None,
-            .Profile = profileBda ? planet::climate::gpu::ClimateGpuProfile::DeviceAddress
-                                  : planet::climate::gpu::ClimateGpuProfile::Bound,
-            .CommandLineArgs = std::span<char* const>{ argv, static_cast<size_t>(argc) },
-        };
-
-        if (!gpuCtx.Initialize(gpuCfg))
-        {
-            std::cerr << "PlanetClimate: GPU context initialization failed\n";
-            return 1;
-        }
-
-        planet::climate::gpu::ClimateGpuRunner gpuRunner(gpuCtx);
-        stateRes = gpuRunner.SolveGlobalClimateM3OnGpu(mesh, mask, params, solverParams);
-
-        if (!stateRes.has_value())
-        {
-            std::cerr << std::format("PlanetClimate: GPU climate solve failed ({})\n",
-                                     planet::climate::ToString(stateRes.error()));
-            return 1;
-        }
-
-        if (cpuRefState.has_value() && !VerifyCpuVsGpuParity(*cpuRefState, *stateRes))
-        {
-            return 1;
-        }
-    }
-    else
-    {
-        stateRes = planet::climate::SolveGlobalClimateM3(mesh, mask, params, solverParams);
-
-        if (!stateRes.has_value())
-        {
-            std::cerr << std::format("PlanetClimate: solve failed ({})\n",
-                                     planet::climate::ToString(stateRes.error()));
-            return 1;
-        }
+        std::cerr << std::format("PlanetClimate: GPU climate solve failed ({})\n",
+                                 planet::climate::ToString(stateRes.error()));
+        return 1;
     }
 
     const planet::climate::ClimateError writeErr =
@@ -796,126 +734,6 @@ namespace
         }
 
         std::cerr << cmd.Usage();
-    }
-
-    FieldParity ComputeFieldParity(std::span<const float> ref, std::span<const float> test) noexcept
-    {
-        const size_t n = std::min(ref.size(), test.size());
-
-        if (n == 0u)
-        {
-            return FieldParity{ 1.0, 0.0, 0.0 };
-        }
-
-        double sumRef = 0.0;
-        double sumTest = 0.0;
-        double sumAbsDiff = 0.0;
-        double maxDiff = 0.0;
-
-        for (size_t i = 0u; i < n; ++i)
-        {
-            const double r = static_cast<double>(ref[i]);
-            const double t = static_cast<double>(test[i]);
-            const double diff = std::abs(r - t);
-            sumRef += r;
-            sumTest += t;
-            sumAbsDiff += diff;
-            maxDiff = std::max(maxDiff, diff);
-        }
-
-        const double meanRef = sumRef / static_cast<double>(n);
-        const double meanTest = sumTest / static_cast<double>(n);
-        const double meanDiff = sumAbsDiff / static_cast<double>(n);
-        double num = 0.0;
-        double denRef = 0.0;
-        double denTest = 0.0;
-
-        for (size_t i = 0u; i < n; ++i)
-        {
-            const double dr = static_cast<double>(ref[i]) - meanRef;
-            const double dt = static_cast<double>(test[i]) - meanTest;
-            num += dr * dt;
-            denRef += dr * dr;
-            denTest += dt * dt;
-        }
-
-        const double denom = std::sqrt(denRef * denTest);
-        const double corr = (maxDiff < 1.0e-4)
-            ? 1.0
-            : ((denom > 0.0) ? (num / denom) : 0.0);
-        return FieldParity{ corr, maxDiff, meanDiff };
-    }
-
-    bool VerifyCpuVsGpuParity(const planet::climate::ClimateStateM3& cpu_state,
-                              const planet::climate::ClimateStateM3& gpu_state)
-    {
-        const FieldParity tempParity = ComputeFieldParity(cpu_state.Base.TempMeanC, gpu_state.Base.TempMeanC);
-        const FieldParity precipParity = ComputeFieldParity(cpu_state.Moisture.PrecipAnnualMYr,
-                                                            gpu_state.Moisture.PrecipAnnualMYr);
-        const FieldParity deepParity = ComputeFieldParity(cpu_state.Base.Ocean.DeepTempC,
-                                                          gpu_state.Base.Ocean.DeepTempC);
-        const FieldParity upwellParity = ComputeFieldParity(cpu_state.Base.Ocean.UpwellingMS,
-                                                            gpu_state.Base.Ocean.UpwellingMS);
-        const FieldParity heatFluxParity = ComputeFieldParity(cpu_state.Base.Ocean.OceanHeatFluxWM2,
-                                                              gpu_state.Base.Ocean.OceanHeatFluxWM2);
-        const FieldParity iceParity = ComputeFieldParity(cpu_state.Base.SeaIceFrac, gpu_state.Base.SeaIceFrac);
-        const FieldParity cloudParity = ComputeFieldParity(cpu_state.Base.CloudFracMean,
-                                                           gpu_state.Base.CloudFracMean);
-        const FieldParity olrParity = ComputeFieldParity(cpu_state.Base.OlrMeanWM2,
-                                                         gpu_state.Base.OlrMeanWM2);
-
-        std::cout << std::format(
-            "PlanetClimate --verify-cpu: "
-            "T(corr={:.7f}, max={:.4e} K, mean={:.4e} K), "
-            "P(corr={:.7f}, max={:.4e} m/yr, mean={:.4e} m/yr), "
-            "Td(corr={:.7f}, max={:.4e} K), "
-            "W(corr={:.7f}, max={:.4e} m/day), "
-            "Fo(corr={:.7f}, max={:.4e} W/m2), "
-            "ice(corr={:.7f}, max={:.4e}), "
-            "cloud(corr={:.7f}, max={:.4e}), "
-            "olr(corr={:.7f}, max={:.4e} W/m2), "
-            "wb_err(cpu={:.4f}%, gpu={:.4f}%)\n",
-            tempParity.Corr,
-            tempParity.MaxDiff,
-            tempParity.MeanDiff,
-            precipParity.Corr,
-            precipParity.MaxDiff,
-            precipParity.MeanDiff,
-            deepParity.Corr,
-            deepParity.MaxDiff,
-            upwellParity.Corr,
-            upwellParity.MaxDiff * 86400.0,
-            heatFluxParity.Corr,
-            heatFluxParity.MaxDiff,
-            iceParity.Corr,
-            iceParity.MaxDiff,
-            cloudParity.Corr,
-            cloudParity.MaxDiff,
-            olrParity.Corr,
-            olrParity.MaxDiff,
-            cpu_state.Moisture.WaterBalanceRelErr * 100.0,
-            gpu_state.Moisture.WaterBalanceRelErr * 100.0);
-
-        const bool ok = tempParity.Corr >= 0.9999
-            && precipParity.Corr >= 0.9999
-            && deepParity.Corr >= 0.9999
-            && upwellParity.Corr >= 0.9999
-            && heatFluxParity.Corr >= 0.9999
-            && iceParity.Corr >= 0.9999
-            && cloudParity.Corr >= 0.9999
-            && olrParity.Corr >= 0.9999
-            && tempParity.MeanDiff < 0.03
-            && tempParity.MaxDiff < 0.1
-            && precipParity.MeanDiff < 1e-3
-            && gpu_state.Moisture.WaterBalanceRelErr < 0.001
-            && std::abs(cpu_state.Moisture.WaterBalanceRelErr - gpu_state.Moisture.WaterBalanceRelErr) < 0.0002;
-
-        if (!ok)
-        {
-            std::cerr << "PlanetClimate --verify-cpu: FAILED parity threshold\n";
-        }
-
-        return ok;
     }
 
     bool TryLoadRecordedPlanetFromRunDir(const std::filesystem::path& run_dir,

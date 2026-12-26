@@ -188,7 +188,7 @@ struct InsolationHarmonics
     std::vector<float> TidalQ;
 };
 
-struct SolverBackendHooks;
+constexpr int32_t k_LfpmMonthCount = 12;
 
 struct SolverParams
 {
@@ -204,7 +204,6 @@ struct SolverParams
     bool VerboseStats{ false };
     bool ReuseHierarchy{ false };
     std::string_view Label{};
-    const SolverBackendHooks* Backend{ nullptr };
 };
 
 struct SolveStats

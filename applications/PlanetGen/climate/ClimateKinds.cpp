@@ -1,12 +1,13 @@
 #include "ClimateKinds.hpp"
 #include "BiomeCohesion.hpp"
+#include "ClimateGpuContext.hpp"
+#include "ClimateGpuRunner.hpp"
 #include "ClimateIo.hpp"
 #include "ContentDiagnostic.hpp"
 #include "ContentTypes.hpp"
 #include "ExecutorTypes.hpp"
 #include "FieldKinds.hpp"
 #include "KindRegistry.hpp"
-#include "MoistureLfpm.hpp"
 #include "SphereMeshFV.hpp"
 #include "TileDownscale.hpp"
 #include "async/Task.hpp"
@@ -22,6 +23,11 @@ namespace
     [[nodiscard]] cc::KindResult FailRun(cc::Context& context, std::string message);
     [[nodiscard]] cc::KindResult SucceedRun() noexcept;
     [[nodiscard]] cc::Artifact PackField2D(int32_t width, int32_t height, const std::vector<float>& values);
+    [[nodiscard]] planet::climate::ClimateResult<planet::climate::ClimateStateM3> RunGlobalClimateOnGpu(
+        const planet::climate::SphereMeshFV& mesh,
+        const planet::climate::ClimateMask& mask,
+        const planet::climate::GenotypeParams& params,
+        const planet::climate::SolverParams& solver_params);
 }
 
 static_assert(cc::Kind<planet::climate::ClimateSphereKind>);
@@ -51,7 +57,7 @@ foundation::Task<cc::KindResult> ClimateSphereKind::Run(const Params& params,
     sp.RelativeTolerance = 1e-5;
     sp.MaxIterations = 100;
 
-    ClimateResult<ClimateStateM3> stateRes = SolveGlobalClimateM3(*meshRes, mask, gen, sp);
+    ClimateResult<ClimateStateM3> stateRes = RunGlobalClimateOnGpu(*meshRes, mask, gen, sp);
 
     if (!stateRes.has_value())
     {
@@ -96,7 +102,7 @@ foundation::Task<cc::KindResult> ClimateTileKind::Run(const Params& params,
     sp.RelativeTolerance = 1e-5;
     sp.MaxIterations = 100;
 
-    ClimateResult<ClimateStateM3> stateRes = SolveGlobalClimateM3(*meshRes, mask, gen, sp);
+    ClimateResult<ClimateStateM3> stateRes = RunGlobalClimateOnGpu(*meshRes, mask, gen, sp);
 
     if (!stateRes.has_value())
     {
@@ -181,5 +187,32 @@ namespace
         samples.Height = static_cast<uint32_t>(height);
         samples.Samples = values;
         return cc::field::MakeFieldArtifact(samples);
+    }
+
+    planet::climate::ClimateResult<planet::climate::ClimateStateM3> RunGlobalClimateOnGpu(
+        const planet::climate::SphereMeshFV& mesh,
+        const planet::climate::ClimateMask& mask,
+        const planet::climate::GenotypeParams& params,
+        const planet::climate::SolverParams& solver_params)
+    {
+        planet::climate::gpu::ClimateGpuContext gpuCtx{};
+        const planet::climate::gpu::ClimateGpuContextConfig cfg
+        {
+            .Order = mesh.Order,
+            .PreSweeps = solver_params.PreSmoothSweeps,
+            .PostSweeps = solver_params.PostSmoothSweeps,
+            .CycleKind = planet::solver::GpuCycleKind::VCycle,
+            .WCycleStartLevel = 1,
+            .Validation = planet::climate::gpu::ClimateGpuValidation::None,
+            .Profile = planet::climate::gpu::ClimateGpuProfile::DeviceAddress,
+        };
+
+        if (!gpuCtx.Initialize(cfg))
+        {
+            return std::unexpected(planet::climate::ClimateError::DidNotConverge);
+        }
+
+        planet::climate::gpu::ClimateGpuRunner runner(gpuCtx);
+        return runner.SolveGlobalClimateM3OnGpu(mesh, mask, params, solver_params);
     }
 }

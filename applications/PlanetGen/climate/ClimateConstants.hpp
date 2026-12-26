@@ -99,6 +99,82 @@ void ApplyDescriptorToGenotypeParams(const planet::PlanetDescriptor& descriptor,
 /** Computes the global area-weighted zonal surface torque integral <tau_x * cos(lat)> in N/m^2. */
 [[nodiscard]] double ComputeGlobalNetTorque(const SphereMeshFV& mesh,
                                             std::span<const float> tau_east) noexcept;
+
+/** Host-precomputed radiative, albedo, cloud, and geoengineering parameters uploaded to GPU. */
+struct RadiationParams
+{
+    ShieldsClearSkyAlbedos ClearSkyAlbedos{};
+    double SurfacePressurePa{ 101325.0 };
+    double GravityMS2{ 9.82 };
+    double GasConstantRd{ 287.0 };
+    double SpecificHeatCp{ 1004.5 };
+    double WaterAirMolarRatio{ 0.622 };
+    double BulkGammaLr{ 0.19 };
+    double Co2MassMixingRatio{ 6.08e-4 };
+    double RelHumidity{ 0.8 };
+    double TauCo2Scale{ 0.0 };
+    double TauH2oScale{ 0.0 };
+    double TauCntScale{ 0.0 };
+    double GreyFloorEmissivity{ 0.85 };
+    double ExtraLwForcingWM2{ 0.0 };
+    double AerosolSwTransmittance{ 1.0 };
+    double MarineSulfateAlbedoDelta{ 0.0 };
+    double CloudLwMaxWM2{ 44.0 };
+    double SlowRotatorCloudDeck{ 0.0 };
+    double SeaIceFreezeC{ -1.8 };
+    double LandFreezeC{ 0.0 };
+    double StarLandScale{ 1.0 };
+    double InvMaxTidalQ{ 1.0 };
+    double ObliquityRad{ 0.40928 };
+    double LapseRateKPerKm{ 6.5 };
+    double ScaleHeightKm{ 8.4 };
+    bool LockedToStar{ false };
+};
+
+/** Physical parameters for the collapsed 1-scalar spherical damped Matsuno-Gill stationary-wave operator. */
+struct MatsunoGillParams
+{
+    double CEffMS{ 50.0 };
+    double C2TauRadM2{ 0.0 };
+    double AlphaOceanS{ 0.0 };
+    double AlphaLandS{ 0.0 };
+    double TauRadS{ 0.0 };
+};
+
+/** Computes Shields (2013) Table 2 clear-sky albedos with high-CO2 near-IR snow masking. */
+[[nodiscard]] ShieldsClearSkyAlbedos ComputeMaskedShieldsAlbedos(double star_temperature_k,
+                                                                   double co2_bar,
+                                                                   bool use_custom_land,
+                                                                   double custom_land_albedo) noexcept;
+
+/** Returns star-adapted broadband photosynthetic canopy albedo vs. star temperature (Kiang et al. 2007). */
+[[nodiscard]] double ComputeStarAdaptedPlantAlbedo(double star_temperature_k) noexcept;
+
+/** Derives immutable radiation, star-color albedo, cloud, and geoengineering parameters for a planet. */
+[[nodiscard]] RadiationParams MakeRadiationParams(const ClimateConstants& pc,
+                                                  const GenotypeParams& params) noexcept;
+
+/** Resolves per-cell (clear-sky land albedo, canopy snow-mask) pairs for GPU upload. */
+void ResolveCellSurfaceProps(const ClimateMask& mask,
+                             const RadiationParams& rad,
+                             bool use_custom_land,
+                             std::span<float> out_land_albedo,
+                             std::span<float> out_canopy_snow_mask) noexcept;
+
+/** Builds a coupled-biosphere ClimateMask from Pass-1 climate (TempMeanC, AridityIndex) and base rock albedo. */
+[[nodiscard]] ClimateMask BuildCoupledBiosphereMask(const ClimateMask& base_mask,
+                                                    const ClimateStateM3& pass1_state,
+                                                    const RadiationParams& rad,
+                                                    const GenotypeParams& params);
+
+/** Derives Matsuno-Gill gravity-wave speed, drag damping rates, and radiative timescale from ClimateConstants. */
+[[nodiscard]] MatsunoGillParams ComputeMatsunoGillParams(const ClimateConstants& constants) noexcept;
+
+/** Returns star-temperature-scaled snow/ice albedo (visible vs. near-IR reflectance). */
+[[nodiscard]] double ComputeIceAlbedo(double star_temperature_k) noexcept;
+
+/** Returns effective latitudinal diffusivity D (W m^-2 K^-1) with moist MSE and Vladilo (2015) genotype scaling. */
+[[nodiscard]] double ComputeEffectiveDiffusivityD(const GenotypeParams& params, double t0_mean_c) noexcept;
 }
 
 #endif // !DIAMOND_DOGS_PLANET_GEN_CLIMATE_CONSTANTS_HPP
