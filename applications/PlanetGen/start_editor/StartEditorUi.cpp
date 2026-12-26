@@ -31,12 +31,19 @@ namespace planet::start_editor
 {
 namespace
 {
-    constexpr const char* k_DialsWindow = "Start Dials";
-    constexpr const char* k_MapWindow = "Planet Map";
-    constexpr const char* k_LogWindow = "Output Log";
+    constexpr const char* k_DialsWindow = "Start dials";
+    constexpr const char* k_MapWindow = "Planet map";
+    constexpr const char* k_LogWindow = "Output log";
     constexpr int32_t k_LogCapacity = 1024;
     constexpr double k_PollIntervalSec = 0.20;
     constexpr double k_PlaybackFps = 10.0;
+    constexpr std::array<std::string_view, 4> k_PresetNames
+    {
+        "Default",
+        "Blocky cratons",
+        "Highland shields",
+        "Archipelago",
+    };
 
     void BuildDefaultLayout(uint32_t dockspace_id, float width, float height);
     bool DrawDialRow(const char* id,
@@ -160,13 +167,16 @@ void StartEditorUi::Draw()
     dd::ui::ApplyImGuiTheme(theme);
 
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
-    const ImGuiID dockspaceId = ImHashStr("PlanetStartEditor.Dockspace");
+    const ImGuiID dockspaceId = ImHashStr("PlanetStartEditor.Dockspace.v2");
 
     if (!layoutBuilt)
     {
         const ImGuiDockNode* node = ImGui::DockBuilderGetNode(dockspaceId);
+        const bool hasAllWindows = (ImGui::FindWindowSettingsByID(ImHashStr(k_DialsWindow)) != nullptr)
+                                   && (ImGui::FindWindowSettingsByID(ImHashStr(k_MapWindow)) != nullptr)
+                                   && (ImGui::FindWindowSettingsByID(ImHashStr(k_LogWindow)) != nullptr);
 
-        if (node == nullptr || node->IsLeafNode())
+        if (node == nullptr || node->IsLeafNode() || !hasAllWindows)
         {
             BuildDefaultLayout(dockspaceId, viewport->WorkSize.x, viewport->WorkSize.y);
         }
@@ -197,162 +207,176 @@ void StartEditorUi::drawDialsPanel()
     bool changed = false;
     const uint32_t outlineTint = dataColors.Get("Start.Outline");
     const uint32_t cratonTint = dataColors.Get("Start.Craton");
+    const uint32_t simTint = dataColors.Get("Start.Sim");
+    const float footerHeight = dd::ui::Px((theme.Spacing.ControlHeight * 4.0f) + (theme.Spacing.Space2 * 5.0f));
 
-    drawPresetRow();
-    ImGui::Spacing();
-
-    if (dd::ui::DrawSectionFold("Seed & Grid", true))
     {
-        {
-            ImGui::PushID("seed_row");
-            const dd::ui::PropertyRow row(dd::ui::RowSpec
-            {
-                .Label = "Seed",
-                .Doc = "Master seed for continents, cratons, and mantle convection.",
-                .Badge = {},
-                .Height = 0.0f,
-                .NonDefault = (options.Seed != defaults.Seed),
-            });
-            int seedSigned = static_cast<int>(options.Seed);
-            const float avail = ImGui::GetContentRegionAvail().x;
-            ImGui::SetNextItemWidth(std::max(avail - 78.0f, 60.0f));
+        const dd::ui::PanelBody body("##dials_body", footerHeight);
 
-            if (ImGui::InputInt("##seed", &seedSigned, 0, 0))
+        drawPresetRow();
+
+        if (dd::ui::DrawSectionFold("Seed & grid", true))
+        {
             {
-                options.Seed = static_cast<uint32_t>(seedSigned);
-                changed = true;
+                const dd::ui::PropertyRow row(dd::ui::RowSpec
+                {
+                    .Label = "Seed",
+                    .Doc = "Master seed for continents, cratons, and mantle convection.",
+                    .Badge = {},
+                    .Height = dd::ui::Px(theme.Spacing.ControlHeight),
+                    .NonDefault = (options.Seed != defaults.Seed),
+                });
+                int32_t seedSigned = static_cast<int32_t>(options.Seed);
+                const dd::ui::IntFieldResult res = dd::ui::DrawIntField(dd::ui::IntFieldParams
+                {
+                    .Id = "##seed",
+                    .ActionIcon = dd::ui::IconKind::Dice,
+                    .ActionTooltip = "Randomize seed",
+                    .Min = 0,
+                    .Max = 0,
+                    .HasBounds = false,
+                },
+                                                                        &seedSigned);
+
+                if (res.Changed)
+                {
+                    options.Seed = static_cast<uint32_t>(seedSigned);
+                    changed = true;
+                }
+
+                if (res.ActionClicked)
+                {
+                    const uint64_t mixed = continuum::sphere::MixSeed64(static_cast<uint64_t>(options.Seed)
+                                                                        ^ static_cast<uint64_t>(timeSeconds * 1.0e6));
+                    options.Seed = static_cast<uint32_t>(mixed & 0x7fffffffu);
+                    changed = true;
+                }
             }
 
-            ImGui::SameLine();
-
-            if (ImGui::Button("Random", ImVec2{ 70.0f, 0.0f }))
+            static constexpr std::array<std::string_view, 2> k_PreviewOrders{ "Order 5", "Order 6" };
             {
-                uint64_t mixed = continuum::sphere::MixSeed64(static_cast<uint64_t>(options.Seed)
-                                                              ^ static_cast<uint64_t>(timeSeconds * 1.0e6));
-                options.Seed = static_cast<uint32_t>(mixed & 0x7fffffffu);
-                changed = true;
+                const dd::ui::PropertyRow row("Preview grid", dd::ui::Px(theme.Spacing.ControlHeight));
+
+                if (dd::ui::DrawSegmentedSelector("##preview_order", k_PreviewOrders, previewOrderChoice, 2))
+                {
+                    options.Order = (previewOrderChoice == 0) ? 5u : 6u;
+                    changed = true;
+                }
             }
 
-            ImGui::PopID();
-        }
+            changed |= DrawDialRow("##land_frac", "Land fraction", "Target continental crust share at t = 0.",
+                                   "%.3f", "", 0.10, 0.85, defaults.LandFraction, outlineTint, options.LandFraction);
 
-        static constexpr std::array<std::string_view, 2> k_PreviewOrders{ "Order 5 (fast)", "Order 6 (sharp)" };
-        {
-            ImGui::PushID("preview_grid_row");
-            const dd::ui::PropertyRow row("Preview Grid", 0.0f);
-
-            if (dd::ui::DrawSegmentedSelector("##preview_order", k_PreviewOrders, previewOrderChoice, 2))
+            if (DrawDialRow("##water_oceans", "Water volume", "Ocean water inventory in Earth oceans (0.8 = our planet, 1.0 = Earth).",
+                            "%.2f", "oceans", 0.05, 2.00, 0.80, simTint, waterOceans))
             {
-                options.Order = (previewOrderChoice == 0) ? 5u : 6u;
-                changed = true;
+                options.Planet.Water.Water = planet::Quantity<planet::MassUnit>{ waterOceans, planet::MassUnit::EarthOcean };
+                options.World = planet::MakePlanetConstants(options.Planet);
+                seaLevelDirty = true;
             }
 
-            ImGui::PopID();
+            changed |= DrawIntDialRow("##terranes", "Ocean terranes", "Buoyant plateaus placed in deep ocean basins.",
+                                      0, 16, defaults.TerraneCount, outlineTint, options.TerraneCount);
         }
 
-        changed |= DrawDialRow("##land_frac", "Land Fraction", "Target continental crust share at t = 0.",
-                               "%.3f", "", 0.10, 0.85, defaults.LandFraction, outlineTint, options.LandFraction);
-
-        if (DrawDialRow("##water_oceans", "Water Volume", "Ocean water inventory in Earth oceans (0.8 = our planet, 1.0 = Earth).",
-                        "%.2f", "oceans", 0.05, 2.00, 0.80, dataColors.Get("Start.Sim"), waterOceans))
+        if (dd::ui::DrawSectionFold("Continent outline", true))
         {
-            options.Planet.Water.Water = planet::Quantity<planet::MassUnit>{ waterOceans, planet::MassUnit::EarthOcean };
-            options.World = planet::MakePlanetConstants(options.Planet);
-            seaLevelDirty = true;
+            continuum::sphere::ContinentShapeSpec& s = options.ContinentShape;
+            const continuum::sphere::ContinentShapeSpec& ds = defaults.ContinentShape;
+
+            changed |= DrawDialRow("##craton_outline", "Craton outline", "Blend from noise (0) to blocky craton edges (1).",
+                                   "%.2f", "", 0.0, 1.0, ds.CratonOutlineMix, cratonTint, s.CratonOutlineMix);
+            changed |= DrawDialRow("##thick_spread", "Thickness spread", "Per-craton crust thickness variation (+/- km).",
+                                   "%.1f", "km", 0.0, 15.0, ds.CratonThickSpreadKm, cratonTint, s.CratonThickSpreadKm);
+            changed |= DrawDialRow("##macro_freq", "Macro frequency", "Large-scale continent frequency (low = supercontinent).",
+                                   "%.2f", "", 0.4, 6.0, ds.MacroFreq, outlineTint, s.MacroFreq);
+            changed |= DrawDialRow("##warp_amp", "Warp amplitude", "Domain warp strength for outlines and cratons.",
+                                   "%.2f", "", 0.0, 1.5, ds.WarpAmp, outlineTint, s.WarpAmp);
+            changed |= DrawDialRow("##warp_freq", "Warp frequency", "Domain warp spatial frequency.",
+                                   "%.2f", "", 0.4, 6.0, ds.WarpFreq, outlineTint, s.WarpFreq);
+            changed |= DrawDialRow("##macro_weight", "Macro weight", "Share of macro vs fine detail noise.",
+                                   "%.2f", "", 0.0, 1.0, ds.MacroWeight, outlineTint, s.MacroWeight);
+            changed |= DrawDialRow("##detail_freq", "Detail frequency", "Unwarped high-frequency coastline detail.",
+                                   "%.2f", "", 1.0, 14.0, ds.DetailFreq, outlineTint, s.DetailFreq);
+            changed |= DrawDialRow("##noise_gain", "Noise gain", "Per-octave amplitude gain of outline fBm.",
+                                   "%.2f", "", 0.15, 0.85, ds.NoiseGain, outlineTint, s.NoiseGain);
+            changed |= DrawDialRow("##coast_ramp", "Coast ramp", "Distance over which coastal crust reaches interior depth.",
+                                   "%.0f", "km", 20.0, 600.0, ds.CoastRampKm, outlineTint, s.CoastRampKm);
         }
 
-        changed |= DrawIntDialRow("##terranes", "Ocean Terranes", "Buoyant plateaus placed in deep ocean basins.",
-                                  0, 16, defaults.TerraneCount, outlineTint, options.TerraneCount);
-    }
-
-    if (dd::ui::DrawSectionFold("Continent Outline", true))
-    {
-        continuum::sphere::ContinentShapeSpec& s = options.ContinentShape;
-        const continuum::sphere::ContinentShapeSpec& ds = defaults.ContinentShape;
-
-        changed |= DrawDialRow("##craton_outline", "Craton Outline", "Blend from noise (0) to blocky craton edges (1).",
-                               "%.2f", "", 0.0, 1.0, ds.CratonOutlineMix, cratonTint, s.CratonOutlineMix);
-        changed |= DrawDialRow("##thick_spread", "Thick Spread", "Per-craton crust thickness variation (+/- km).",
-                               "%.1f", "km", 0.0, 15.0, ds.CratonThickSpreadKm, cratonTint, s.CratonThickSpreadKm);
-        changed |= DrawDialRow("##macro_freq", "Macro Freq", "Large-scale continent frequency (low = supercontinent).",
-                               "%.2f", "", 0.4, 6.0, ds.MacroFreq, outlineTint, s.MacroFreq);
-        changed |= DrawDialRow("##warp_amp", "Warp Amp", "Domain warp strength for outlines and cratons.",
-                               "%.2f", "", 0.0, 1.5, ds.WarpAmp, outlineTint, s.WarpAmp);
-        changed |= DrawDialRow("##warp_freq", "Warp Freq", "Domain warp spatial frequency.",
-                               "%.2f", "", 0.4, 6.0, ds.WarpFreq, outlineTint, s.WarpFreq);
-        changed |= DrawDialRow("##macro_weight", "Macro Weight", "Share of macro vs fine detail noise.",
-                               "%.2f", "", 0.0, 1.0, ds.MacroWeight, outlineTint, s.MacroWeight);
-        changed |= DrawDialRow("##detail_freq", "Detail Freq", "Unwarped high-frequency coastline detail.",
-                               "%.2f", "", 1.0, 14.0, ds.DetailFreq, outlineTint, s.DetailFreq);
-        changed |= DrawDialRow("##noise_gain", "Noise Gain", "Per-octave amplitude gain of outline fBm.",
-                               "%.2f", "", 0.15, 0.85, ds.NoiseGain, outlineTint, s.NoiseGain);
-        changed |= DrawDialRow("##coast_ramp", "Coast Ramp", "Distance over which coastal crust reaches interior depth.",
-                               "%.0f", "km", 20.0, 600.0, ds.CoastRampKm, outlineTint, s.CoastRampKm);
-    }
-
-    if (dd::ui::DrawSectionFold("Cratons & Weak Belts", true))
-    {
-        continuum::sphere::TraitFieldSpec& t = options.TraitField;
-        const continuum::sphere::TraitFieldSpec& dt = defaults.TraitField;
-
-        changed |= DrawIntDialRow("##craton_count", "Craton Count", "Voronoi craton seeds across the sphere.",
-                                  4, 160, dt.VoronoiCount, cratonTint, t.VoronoiCount);
-        changed |= DrawDialRow("##belt_km", "Belt Width", "Half-width of weak suture belts between cratons.",
-                               "%.0f", "km", 25.0, 1000.0, dt.VoronoiBeltKm, cratonTint, t.VoronoiBeltKm);
-        changed |= DrawDialRow("##belt_share", "Belt Share", "Fraction of craton boundaries that carry a weak belt.",
-                               "%.2f", "", 0.0, 1.0, dt.VoronoiBeltShare, cratonTint, t.VoronoiBeltShare);
-        changed |= DrawDialRow("##belt_spread", "Belt Spread", "Log2 width spread across suture belts.",
-                               "%.2f", "", 0.0, 3.0, dt.VoronoiBeltSpread, cratonTint, t.VoronoiBeltSpread);
-        changed |= DrawDialRow("##mobile_share", "Mobile Share", "Share of cratons that start as weak mobile blocks.",
-                               "%.2f", "", 0.0, 0.8, dt.VoronoiMobileShare, cratonTint, t.VoronoiMobileShare);
-        changed |= DrawDialRow("##belt_trait", "Belt Trait", "Stiffness trait inside weak belts (-1 weak .. +1 stiff).",
-                               "%.2f", "", -1.0, 0.5, dt.BeltTrait, cratonTint, t.BeltTrait);
-        changed |= DrawDialRow("##trait_span", "Trait Span", "Log2 viscosity contrast between cratons and belts.",
-                               "%.2f", "log2", 0.0, 4.0, defaults.TraitLog2Span, cratonTint, options.TraitLog2Span);
-    }
-
-    if (dd::ui::DrawSectionFold("Start Metrics", true))
-    {
-        const continuum::sphere::StartPreviewMetrics& m = preview.Metrics();
-        dd::ui::DrawKeyValue("Dry Land", std::format("{:.1f}", preview.DryLandFraction() * 100.0), "%");
-        dd::ui::DrawKeyValue("Flooded Shelf", std::format("{:.1f}", preview.FloodedShelfFraction() * 100.0), "%");
-        dd::ui::DrawKeyValue("Crust Share", std::format("{:.1f}", m.LandFraction * 100.0), "%");
-        dd::ui::DrawKeyValue("Sea Level", std::format("{:+.2f}", preview.SeaLevelKm()), "km");
-        dd::ui::DrawKeyValue("Coast Roughness", std::format("{:.1f}", preview.DryCoastRoughness()), "L/sqrt(A)");
-        dd::ui::DrawKeyValue("Crust Thick", std::format("{:.1f} / {:.1f} / {:.1f}",
-                                                        m.MinLandThickKm, m.MeanLandThickKm, m.MaxLandThickKm), "km");
-        dd::ui::DrawKeyValue("Mobile Land", std::format("{:.1f}", m.MobileLandFraction * 100.0), "%");
-        dd::ui::DrawKeyValue("Seed Time", std::format("{:.1f}", preview.LastBuildMs()), "ms");
-
-        if (preview.DryLandFraction() < 0.10 || preview.DryLandFraction() > 0.80)
+        if (dd::ui::DrawSectionFold("Cratons & weak belts", true))
         {
-            dd::ui::DrawWarning("Dry land is outside 10-80%: adjust Land Fraction or Water Volume.");
+            continuum::sphere::TraitFieldSpec& t = options.TraitField;
+            const continuum::sphere::TraitFieldSpec& dt = defaults.TraitField;
+
+            changed |= DrawIntDialRow("##craton_count", "Craton count", "Voronoi craton seeds across the sphere.",
+                                      4, 160, dt.VoronoiCount, cratonTint, t.VoronoiCount);
+            changed |= DrawDialRow("##belt_km", "Belt width", "Half-width of weak suture belts between cratons.",
+                                   "%.0f", "km", 25.0, 1000.0, dt.VoronoiBeltKm, cratonTint, t.VoronoiBeltKm);
+            changed |= DrawDialRow("##belt_share", "Belt share", "Fraction of craton boundaries that carry a weak belt.",
+                                   "%.2f", "", 0.0, 1.0, dt.VoronoiBeltShare, cratonTint, t.VoronoiBeltShare);
+            changed |= DrawDialRow("##belt_spread", "Belt spread", "Log2 width spread across suture belts.",
+                                   "%.2f", "", 0.0, 3.0, dt.VoronoiBeltSpread, cratonTint, t.VoronoiBeltSpread);
+            changed |= DrawDialRow("##mobile_share", "Mobile share", "Share of cratons that start as weak mobile blocks.",
+                                   "%.2f", "", 0.0, 0.8, dt.VoronoiMobileShare, cratonTint, t.VoronoiMobileShare);
+            changed |= DrawDialRow("##belt_trait", "Belt stiffness", "Stiffness trait inside weak belts (-1 weak .. +1 stiff).",
+                                   "%.2f", "", -1.0, 0.5, dt.BeltTrait, cratonTint, t.BeltTrait);
+            changed |= DrawDialRow("##trait_span", "Viscosity contrast", "Log2 viscosity contrast between cratons and belts.",
+                                   "%.2f", "log2", 0.0, 4.0, defaults.TraitLog2Span, cratonTint, options.TraitLog2Span);
         }
 
-        if (options.TraitField.VoronoiCount < 8)
+        if (dd::ui::DrawSectionFold("Start metrics", true))
         {
-            dd::ui::DrawWarning("Very few cratons: supercontinent breakup may be rigid.");
+            const continuum::sphere::StartPreviewMetrics& m = preview.Metrics();
+            dd::ui::DrawKeyValue("Dry land", std::format("{:.1f}", preview.DryLandFraction() * 100.0), "%");
+            dd::ui::DrawKeyValue("Flooded shelf", std::format("{:.1f}", preview.FloodedShelfFraction() * 100.0), "%");
+            dd::ui::DrawKeyValue("Crust share", std::format("{:.1f}", m.LandFraction * 100.0), "%");
+            dd::ui::DrawKeyValue("Sea level", std::format("{:+.2f}", preview.SeaLevelKm()), "km");
+            dd::ui::DrawKeyValue("Coast roughness", std::format("{:.1f}", preview.DryCoastRoughness()), "L/sqrt(A)");
+            dd::ui::DrawKeyValue("Crust thickness", std::format("{:.1f} / {:.1f} / {:.1f}",
+                                                                m.MinLandThickKm, m.MeanLandThickKm, m.MaxLandThickKm), "km");
+            dd::ui::DrawKeyValue("Mobile land", std::format("{:.1f}", m.MobileLandFraction * 100.0), "%");
+            dd::ui::DrawKeyValue("Seed time", std::format("{:.1f}", preview.LastBuildMs()), "ms");
+
+            if (preview.DryLandFraction() < 0.10 || preview.DryLandFraction() > 0.80)
+            {
+                dd::ui::DrawWarning("Dry land is outside 10-80%: adjust Land fraction or Water volume.");
+            }
+
+            if (options.TraitField.VoronoiCount < 8)
+            {
+                dd::ui::DrawWarning("Very few cratons: supercontinent breakup may be rigid.");
+            }
         }
     }
 
-    if (dd::ui::DrawSectionFold("Run Tectonics", true))
     {
+        const dd::ui::PanelFooter footer("##dials_footer");
         static constexpr std::array<std::string_view, 2> k_SimOrders{ "Order 5 (~8s)", "Order 6 (~21s)" };
+
         {
-            ImGui::PushID("sim_order_row");
-            const dd::ui::PropertyRow row("Sim Order", 0.0f);
+            const dd::ui::PropertyRow row("Sim order", dd::ui::Px(theme.Spacing.ControlHeight));
             (void)dd::ui::DrawSegmentedSelector("##sim_order", k_SimOrders, simOrderChoice, 2);
-            ImGui::PopID();
         }
 
         (void)DrawDialRow("##sim_span", "Span", "Simulation duration in My (capture every 5 My).",
-                          "%.0f", "My", 50.0, 600.0, 425.0, dataColors.Get("Start.Sim"), simSpanMy);
+                          "%.0f", "My", 50.0, 600.0, 425.0, simTint, simSpanMy);
+
+        ImGui::Dummy(ImVec2{ 0.0f, dd::ui::Px(theme.Spacing.Space1) });
 
         const bool isRunning = runner.IsRunning();
 
         if (!isRunning)
         {
-            if (ImGui::Button("Run Tectonics", ImVec2{ -1.0f, 30.0f }))
+            if (dd::ui::DrawButton(dd::ui::ButtonParams
+            {
+                .Id = "##run_tectonics",
+                .Label = "Run tectonics",
+                .Kind = dd::ui::ButtonKind::Primary,
+                .Icon = dd::ui::IconKind::Play,
+                .Width = -1.0f,
+                .Height = 30.0f,
+            }))
             {
                 ++runCounter;
                 const uint32_t simOrder = (simOrderChoice == 0) ? 5u : 6u;
@@ -379,14 +403,30 @@ void StartEditorUi::drawDialsPanel()
         }
         else
         {
-            if (ImGui::Button("Stop Run", ImVec2{ -1.0f, 30.0f }))
+            if (dd::ui::DrawButton(dd::ui::ButtonParams
+            {
+                .Id = "##stop_run",
+                .Label = "Stop run",
+                .Kind = dd::ui::ButtonKind::Primary,
+                .Icon = dd::ui::IconKind::Pause,
+                .Width = -1.0f,
+                .Height = 30.0f,
+            }))
             {
                 runner.Stop();
                 Log(dd::ui::LogLevel::Warning, "Stopped running tectonics process.");
             }
         }
 
-        if (ImGui::Button("Copy CLI Flags", ImVec2{ -1.0f, 0.0f }))
+        if (dd::ui::DrawButton(dd::ui::ButtonParams
+        {
+            .Id = "##copy_cli",
+            .Label = "Copy CLI flags",
+            .Kind = dd::ui::ButtonKind::Ghost,
+            .Icon = dd::ui::IconKind::Copy,
+            .Width = -1.0f,
+            .Height = 0.0f,
+        }))
         {
             const std::string flags = BuildCliFlags(options);
             ImGui::SetClipboardText(flags.c_str());
@@ -396,6 +436,7 @@ void StartEditorUi::drawDialsPanel()
 
     if (changed)
     {
+        presetEdited = true;
         previewDirty = true;
     }
 
@@ -404,32 +445,23 @@ void StartEditorUi::drawDialsPanel()
 
 void StartEditorUi::drawPresetRow()
 {
-    ImGui::TextUnformatted("Presets");
-    const float spacing = ImGui::GetStyle().ItemSpacing.x;
-    const float halfW = (ImGui::GetContentRegionAvail().x - spacing) * 0.5f;
+    const std::string previewText = presetEdited
+        ? std::format("{} (edited)", k_PresetNames[static_cast<size_t>(activePreset)])
+        : std::string{ k_PresetNames[static_cast<size_t>(activePreset)] };
+    int32_t chosen = activePreset;
 
-    if (ImGui::Button("Default", ImVec2{ halfW, 0.0f }))
+    if (dd::ui::DrawChoiceRow(dd::ui::ChoiceRowParams
     {
-        applyPreset(0);
-    }
-
-    ImGui::SameLine();
-
-    if (ImGui::Button("Blocky Cratons", ImVec2{ halfW, 0.0f }))
+        .Id = "##preset",
+        .Label = "Preset",
+        .Doc = "Starting continent archetype preset.",
+        .PreviewOverride = previewText,
+        .NonDefault = (activePreset != 0 || presetEdited),
+    },
+                              k_PresetNames,
+                              chosen))
     {
-        applyPreset(1);
-    }
-
-    if (ImGui::Button("Highland Shields", ImVec2{ halfW, 0.0f }))
-    {
-        applyPreset(2);
-    }
-
-    ImGui::SameLine();
-
-    if (ImGui::Button("Archipelago", ImVec2{ halfW, 0.0f }))
-    {
-        applyPreset(3);
+        applyPreset(chosen);
     }
 }
 
@@ -442,22 +474,24 @@ void StartEditorUi::applyPreset(int32_t preset_index)
     options.Order = keepOrder;
     options.Planet.Water.Water = planet::Quantity<planet::MassUnit>{ waterOceans, planet::MassUnit::EarthOcean };
     options.World = planet::MakePlanetConstants(options.Planet);
+    activePreset = std::clamp(preset_index, 0, static_cast<int32_t>(k_PresetNames.size()) - 1);
+    presetEdited = false;
 
-    switch (preset_index)
+    switch (activePreset)
     {
     case 1:
         options.ContinentShape.CratonOutlineMix = 0.75;
         options.ContinentShape.WarpAmp = 0.18;
         options.ContinentShape.CoastRampKm = 70.0;
         options.TraitField.VoronoiCount = 32;
-        Log(dd::ui::LogLevel::Info, "Preset: Blocky Cratons.");
+        Log(dd::ui::LogLevel::Info, "Preset: Blocky cratons.");
         break;
     case 2:
         options.ContinentShape.CratonOutlineMix = 0.60;
         options.ContinentShape.CratonThickSpreadKm = 8.0;
         options.ContinentShape.WarpAmp = 0.25;
         options.TraitField.VoronoiCount = 42;
-        Log(dd::ui::LogLevel::Info, "Preset: Highland Shields (+/-8 km).");
+        Log(dd::ui::LogLevel::Info, "Preset: Highland shields (+/-8 km).");
         break;
     case 3:
         options.ContinentShape.MacroFreq = 3.2;
@@ -484,21 +518,20 @@ void StartEditorUi::drawMapPanel()
         return;
     }
 
-    static constexpr std::array<std::string_view, 2> k_Modes{ "Start Preview", "Sim Frames" };
+    static constexpr std::array<std::string_view, 2> k_Modes{ "Start preview", "Sim frames" };
     int32_t modeIdx = (viewportMode == ViewportMode::SimFrames) ? 1 : 0;
-    ImGui::SetNextItemWidth(240.0f);
 
-    if (dd::ui::DrawSegmentedSelector("##view_mode", k_Modes, modeIdx, 2))
+    if (dd::ui::DrawViewTabs("##view_mode", k_Modes, modeIdx))
     {
         viewportMode = (modeIdx == 1) ? ViewportMode::SimFrames : ViewportMode::StartPreview;
     }
 
+    ImGui::SameLine(0.0f, dd::ui::Px(theme.Spacing.Space3));
+
     if (viewportMode == ViewportMode::StartPreview)
     {
-        ImGui::SameLine();
         static constexpr std::array<std::string_view, 4> k_Layers{ "Combined", "Crust", "Stiffness", "Cratons" };
         int32_t layerIdx = static_cast<int32_t>(previewLayer) - 1;
-        ImGui::SetNextItemWidth(340.0f);
 
         if (dd::ui::DrawSegmentedSelector("##preview_layer", k_Layers, layerIdx, 4))
         {
@@ -508,65 +541,85 @@ void StartEditorUi::drawMapPanel()
     }
     else
     {
-        ImGui::SameLine();
-
         if (simFrames.empty())
         {
-            ImGui::TextUnformatted(runner.IsRunning() ? "Running tectonics... waiting for first frame" : "No sim frames yet.");
+            dd::ui::DrawNote(runner.IsRunning() ? "Running tectonics... waiting for first frame." : "No sim frames yet.");
         }
         else
         {
-            if (ImGui::Button(playingFrames ? "Pause" : "Play"))
+            if (dd::ui::DrawButton(dd::ui::ButtonParams
+            {
+                .Id = "##play_pause",
+                .Label = playingFrames ? "Pause" : "Play",
+                .Kind = dd::ui::ButtonKind::Secondary,
+                .Icon = playingFrames ? dd::ui::IconKind::Pause : dd::ui::IconKind::Play,
+                .Width = 0.0f,
+                .Height = 0.0f,
+            }))
             {
                 playingFrames = !playingFrames;
                 followLatestFrame = false;
             }
 
-            ImGui::SameLine();
-            ImGui::Checkbox("Follow", &followLatestFrame);
-            ImGui::SameLine();
-            const int32_t maxIdx = static_cast<int32_t>(simFrames.size()) - 1;
-            const std::string label = (selectedFrame >= 0 && selectedFrame <= maxIdx)
-                ? simFrames[static_cast<size_t>(selectedFrame)].Label
-                : std::string{};
-            ImGui::SetNextItemWidth(std::max(ImGui::GetContentRegionAvail().x - 90.0f, 120.0f));
+            ImGui::SameLine(0.0f, dd::ui::Px(theme.Spacing.Space2));
+            (void)dd::ui::DrawToggle("##follow_latest", "Follow", &followLatestFrame);
+            ImGui::SameLine(0.0f, dd::ui::Px(theme.Spacing.Space2));
 
-            if (ImGui::SliderInt("##frame_scrub", &selectedFrame, 0, maxIdx, label.c_str()))
+            const int32_t frameCount = static_cast<int32_t>(simFrames.size());
+            const std::string_view frameLabel = (selectedFrame >= 0 && selectedFrame < frameCount)
+                ? std::string_view{ simFrames[static_cast<size_t>(selectedFrame)].Label }
+                : std::string_view{};
+
+            if (dd::ui::DrawScrubber(dd::ui::ScrubberParams
+            {
+                .Id = "##frame_scrub",
+                .FrameLabel = frameLabel,
+                .FrameCount = frameCount,
+                .Width = 0.0f,
+            },
+                                     &selectedFrame))
             {
                 followLatestFrame = false;
                 playingFrames = false;
             }
-
-            ImGui::SameLine();
-            ImGui::Text("%d/%d", selectedFrame + 1, static_cast<int32_t>(simFrames.size()));
         }
     }
 
-    ImGui::Separator();
+    ImGui::Dummy(ImVec2{ 0.0f, dd::ui::Px(theme.Spacing.Space1) });
 
-    ImTextureData* activeTex = (viewportMode == ViewportMode::SimFrames) ? simFrameTexture : previewTexture;
-    const int32_t texW = (viewportMode == ViewportMode::SimFrames) ? simFrameWidth : k_PreviewWidth;
-    const int32_t texH = (viewportMode == ViewportMode::SimFrames) ? simFrameHeight : k_PreviewHeight;
+    const ImVec2 canvasMin = ImGui::GetCursorScreenPos();
+    const ImVec2 avail = ImGui::GetContentRegionAvail();
 
-    if (activeTex != nullptr && activeTex->TexID != ImTextureID_Invalid && texW > 0 && texH > 0)
+    if (avail.x > dd::ui::Px(16.0f) && avail.y > dd::ui::Px(16.0f))
     {
-        const ImVec2 avail = ImGui::GetContentRegionAvail();
+        const ImVec2 canvasMax{ canvasMin.x + avail.x, canvasMin.y + avail.y };
+        ImGui::GetWindowDrawList()->AddRectFilled(canvasMin,
+                                                  canvasMax,
+                                                  theme.Colors.Chrome,
+                                                  dd::ui::Px(theme.Spacing.Radius));
 
-        if (avail.x > 16.0f && avail.y > 16.0f)
+        ImTextureData* activeTex = (viewportMode == ViewportMode::SimFrames) ? simFrameTexture : previewTexture;
+        const int32_t texW = (viewportMode == ViewportMode::SimFrames) ? simFrameWidth : k_PreviewWidth;
+        const int32_t texH = (viewportMode == ViewportMode::SimFrames) ? simFrameHeight : k_PreviewHeight;
+
+        if (activeTex != nullptr && activeTex->TexID != ImTextureID_Invalid && texW > 0 && texH > 0)
         {
+            const float pad = dd::ui::Px(theme.Spacing.Space2);
+            const float innerW = std::max(avail.x - (2.0f * pad), 1.0f);
+            const float innerH = std::max(avail.y - (2.0f * pad), 1.0f);
             const float aspect = static_cast<float>(texW) / static_cast<float>(texH);
-            float drawW = avail.x;
+            float drawW = innerW;
             float drawH = drawW / aspect;
 
-            if (drawH > avail.y)
+            if (drawH > innerH)
             {
-                drawH = avail.y;
+                drawH = innerH;
                 drawW = drawH * aspect;
             }
 
-            const float padX = std::max((avail.x - drawW) * 0.5f, 0.0f);
-            const float padY = std::max((avail.y - drawH) * 0.5f, 0.0f);
-            ImGui::SetCursorPos(ImVec2{ ImGui::GetCursorPosX() + padX, ImGui::GetCursorPosY() + padY });
+            const float offsetX = pad + std::max((innerW - drawW) * 0.5f, 0.0f);
+            const float offsetY = pad + std::max((innerH - drawH) * 0.5f, 0.0f);
+            ImGui::SetCursorScreenPos(ImVec2{ canvasMin.x + offsetX, canvasMin.y + offsetY });
             ImGui::Image(activeTex->GetTexRef(), ImVec2{ drawW, drawH });
         }
     }
@@ -715,14 +768,13 @@ namespace
                      uint32_t tint,
                      double& io_value)
     {
-        ImGui::PushID(id);
         const bool nonDefault = std::abs(io_value - default_val) > 1.0e-6;
         const dd::ui::PropertyRow row(dd::ui::RowSpec
         {
             .Label = label,
             .Doc = doc,
             .Badge = {},
-            .Height = 0.0f,
+            .Height = dd::ui::Px(dd::ui::CurrentTheme().Spacing.ControlHeight),
             .NonDefault = nonDefault,
         });
 
@@ -748,7 +800,6 @@ namespace
             changed = true;
         }
 
-        ImGui::PopID();
         return changed;
     }
 

@@ -71,6 +71,8 @@ private:
 
     PreviewLayer previewLayer{ PreviewLayer::Combined };
     ViewportMode viewportMode{ ViewportMode::StartPreview };
+    int32_t activePreset{ 0 };
+    bool presetEdited{ false };
     int32_t previewOrderChoice{ 0 }; // 0 = order 5 (fast), 1 = order 6 (sharp)
     int32_t simOrderChoice{ 0 };     // 0 = order 5 (~8s), 1 = order 6 (~21s)
     double waterOceans{ 0.80 };

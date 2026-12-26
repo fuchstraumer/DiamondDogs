@@ -49,7 +49,7 @@ namespace
     constexpr int32_t k_FrameSlots = 2;
     constexpr double k_SettleSeconds = 0.1;
     constexpr int64_t k_TimeoutNs = 5'000'000'000;
-    constexpr std::array<float, 4> k_ClearColor{ 0.06f, 0.07f, 0.09f, 1.0f };
+    constexpr std::array<float, 4> k_ClearColor{ 11.0f / 255.0f, 13.0f / 255.0f, 16.0f / 255.0f, 1.0f };
 
     constexpr bootstrap::BundleRequest k_Bundles[]
     {
@@ -184,6 +184,40 @@ int main(int argc, char** argv)
     const rhi::Device& device = *boot.Device.Rhi().GetDevice();
     PlatformWindowSystem& platform = boot.Window.Platform();
     ResourceContext& resources = boot.Gpu.Resources();
+
+    // ImGuiLoomRenderer writes sRGB-encoded RGBA8 directly; use an 8-bit UNORM sRGB_Nonlinear swapchain
+    // so HDR displays do not apply a second sRGB transfer to the UI tokens.
+    if (const Swapchain* activeSc = platform.GetActiveSwapchain();
+        activeSc != nullptr && activeSc->ColorSpace() != ColorSpace::sRGB_Nonlinear)
+    {
+        const std::vector<SurfaceFormatPair> pairs =
+            platform.QuerySurfaceFormats(boot.Device.Rhi().GetInstance(), boot.Device.Rhi().GetDevice());
+        std::optional<SurfaceFormatPair> chosen;
+
+        for (const SurfaceFormatPair& pair : pairs)
+        {
+            if (pair.Space == ColorSpace::sRGB_Nonlinear
+                && pair.Format.DataType == ImageDataType::UNorm
+                && (pair.Format.ComponentFormat == ImageComponentFormats::BGRA8
+                    || pair.Format.ComponentFormat == ImageComponentFormats::RGBA8))
+            {
+                chosen = pair;
+
+                if (pair.Format.ComponentFormat == ImageComponentFormats::BGRA8)
+                {
+                    break;
+                }
+            }
+        }
+
+        if (chosen.has_value())
+        {
+            platform.DestroySwapchain();
+            platform.CreateSwapchainWithSurfaceFormat(boot.Device.Rhi().GetInstance(),
+                                                      boot.Device.Rhi().GetDevice(),
+                                                      *chosen);
+        }
+    }
 
     const ImGuiModuleCreateInfo imguiInfo
     {
