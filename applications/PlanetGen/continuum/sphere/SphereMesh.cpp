@@ -34,6 +34,7 @@ namespace continuum::sphere
             uint32_t Cell;
         };
 
+        [[nodiscard]] Double3 ProjectToTangent(const Double3& vec, const Double3& up) noexcept;
         void SetCellPositions(SphereMeshData& mesh);
         void BuildEdges(SphereMeshData& mesh);
         void AddEdge(
@@ -73,11 +74,6 @@ namespace continuum::sphere
         }
 
         return vec * (1.0 / length);
-    }
-
-    Double3 ProjectToTangent(const Double3& vec, const Double3& up) noexcept
-    {
-        return vec - up * vec.Dot(up);
     }
 
     Double3 PointOnArc(const Double3& from, const Double3& toward, double angle_rad) noexcept
@@ -525,6 +521,11 @@ namespace continuum::sphere
                                         size_t row) noexcept
         {
             return cols.subspan(start[row], start[row + 1u] - start[row]);
+        }
+
+        Double3 ProjectToTangent(const Double3& vec, const Double3& up) noexcept
+        {
+            return vec - up * vec.Dot(up);
         }
     }
 }

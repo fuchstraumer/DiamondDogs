@@ -287,14 +287,6 @@ namespace
         };
     }
 
-    // z = M^-1 b: one V-cycle, b in level 0's MgB, z in level 0's MgX
-    void AddVCycle(const MgBuildContext& ctx, std::string_view tag)
-    {
-        const planet::solver::GpuSolverConfig config = MakeContinuumSolverConfig(ctx.Cfg);
-        const planet::solver::GpuSolverHooks hooks = MakeContinuumSolverHooks(ctx);
-        planet::solver::BuildGpuMgCycle(ctx.Graph, ctx.Seq, config, hooks, "Sphere.", tag);
-    }
-
 namespace
 {
     // Block Jacobi sweeps on one level: residual, update

@@ -326,7 +326,7 @@ namespace
     }
 
     // --dump-groups: every DumpBuffers entry as <dir>/<stage>/<name>.f32
-    bool DumpGraphBuffers(ResourceContext& resources,
+    static bool DumpGraphBuffers(ResourceContext& resources,
                           const loom::Graph& graph,
                           std::span<const DumpBuffer> buffers,
                           GraphicsResource staging,

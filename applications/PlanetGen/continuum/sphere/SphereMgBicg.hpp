@@ -112,7 +112,6 @@ namespace continuum::sphere::detail
                         uint32_t mode);
     [[nodiscard]] planet::solver::GpuSolverConfig MakeContinuumSolverConfig(const GraphConfig& cfg);
     [[nodiscard]] planet::solver::GpuSolverHooks MakeContinuumSolverHooks(const MgBuildContext& ctx);
-    void AddVCycle(const MgBuildContext& ctx, std::string_view tag);
 
     // BiCGStab orchestrator (SphereMgBicg.cpp)
     void BuildMultipassBiCGPassGroups(loom::GraphBuilder& graph,
