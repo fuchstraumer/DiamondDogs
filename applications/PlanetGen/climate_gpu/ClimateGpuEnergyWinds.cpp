@@ -413,7 +413,7 @@ ClimateEnergyWindsUniforms MakeClimateEnergyWindsUniforms(const SphereMeshFV& me
         .RadLvOverRd = static_cast<float>(k_Lv / rad.GasConstantRd),
         .RadLv2OverCpRv = static_cast<float>((k_Lv * k_Lv) / (rad.SpecificHeatCp * k_Rv)),
         .RadInvAreaM2 = static_cast<float>(1.0 / std::max(mesh.CellAreaM2, 1.0)),
-        .RadPad0 = 0.0f,
+        .HadleyWindScale = static_cast<float>(std::clamp(params.HadleyWindScale, 0.1, 3.0)),
     };
 }
 

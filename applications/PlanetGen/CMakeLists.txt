@@ -223,6 +223,8 @@ add_library(planet_climate STATIC
     "climate/BiCgStab.hpp"
     "climate/BiomeCohesion.cpp"
     "climate/BiomeCohesion.hpp"
+    "climate/ClimateArchive.cpp"
+    "climate/ClimateArchive.hpp"
     "climate/ClimateConstants.cpp"
     "climate/ClimateConstants.hpp"
     "climate/ClimateIo.cpp"

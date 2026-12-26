@@ -92,7 +92,7 @@ struct ClimateEnergyWindsUniforms
     float RadLvOverRd;
     float RadLv2OverCpRv;
     float RadInvAreaM2;
-    float RadPad0;
+    float HadleyWindScale;
 };
 
 internal static const uint k_EwFlagPinFirstCell = 1u;

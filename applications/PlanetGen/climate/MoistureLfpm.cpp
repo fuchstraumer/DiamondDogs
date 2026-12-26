@@ -594,7 +594,8 @@ namespace
             .FalloutLengthM = lF,
             .Beta0 = (1.0 - lC / lL) * (lL / lF - 1.0),
             .InvArea = 1.0 / mesh.CellAreaM2,
-            .EvapPrefactor = params.WaterInventoryScale * (pc.RhoAirKgM3 / k_RhoWater) * k_EvapCoeffCE,
+            .EvapPrefactor = ((params.WaterInventoryScale > 0.0) ? 1.0 : 0.0)
+                * (pc.RhoAirKgM3 / k_RhoWater) * k_EvapCoeffCE,
             .DiffVapour = diffVapour,
             .DiffCloud = 0.25 * diffVapour,
             .StormTrackScale = std::max(params.StormTrackScale, 0.0),

@@ -477,8 +477,9 @@ void WindsZonalMomentumCS(uint3 tid : SV_DispatchThreadID)
     const float tAscent = (tAscentW > 0.0f) ? (tAscentSum / tAscentW) : tMeanK;
     const float tEdge = (tEdgeW > 0.0f) ? (tEdgeSum / tEdgeW) : tMeanK;
     const float directFactor = 0.20f + 0.80f * EwSmoothStep(-5.0f, 15.0f, tAscent - tEdge);
+    const float windScale = clamp(EwUniforms.HadleyWindScale, 0.1f, 3.0f);
     const float uMmcCap = min(7.5f, 0.03f * omegaA);
-    const float uMmc = min((0.18f * rt * omegaA) / max(sin(phiH), 0.25f), uMmcCap) * directFactor;
+    const float uMmc = min((0.18f * rt * omegaA) / max(sin(phiH), 0.25f), uMmcCap) * directFactor * windScale;
     const float mmcAmp = EwUniforms.RhoAirKgM3 * k_EwDragCoeff * uMmc * uMmc * min(max(phiH, 0.15f), 0.70f);
 
     // M_tot[f] -> gs_RingWorkA[0..ringCount], with exact M_tot[0] = M_tot[ringCount] = 0.
@@ -498,7 +499,7 @@ void WindsZonalMomentumCS(uint3 tid : SV_DispatchThreadID)
         gs_RingWorkA[f] = 0.5f * totalCells * (mEddyPhys + mMmcPhys);
     }
 
-    const float vAmp = 0.35f * max(uMmc, 1.0f);
+    const float vAmp = 0.80f * max(uMmc, 1.0f * windScale);
     const float safePhiH = max(phiH, 0.12f);
 
     for (uint r = 0u; r < ringCount; ++r)

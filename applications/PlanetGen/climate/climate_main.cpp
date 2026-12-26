@@ -52,6 +52,7 @@ namespace
         std::optional<double> LandRecycling;
         double RecycleElevKm{ 4.5 };
         std::optional<double> StormTrackScale;
+        std::optional<double> HadleyWindScale;
         std::optional<double> GreenhouseA;
         std::optional<double> LandAlbedo;
         std::optional<std::string> Biosphere;
@@ -148,6 +149,8 @@ int main(int argc, char** argv)
                "Elevation e-folding scale height for land recycling in km (default 4.5).")
         .Value("storm-track", opts.StormTrackScale, foundation::cli::ValueRange<double>{ 0.0, 5.0 }, "s",
                "Baroclinic mid-latitude storm-track strength (1.0=physical, 0.0=off).")
+        .Value("hadley-wind-scale", opts.HadleyWindScale, foundation::cli::ValueRange<double>{ 0.1, 3.0 }, "s",
+               "Hadley surface trade-wind art-direction multiplier (1.0=physical).")
         .Value("greenhouse-a", opts.GreenhouseA, foundation::cli::ValueRange<double>{ 40.0, 280.0 }, "W/m2",
                "OLR intercept A in W/m2 (default 203.3). Low values are a thick greenhouse.")
         .Value("land-albedo", opts.LandAlbedo, foundation::cli::ValueRange<double>{ 0.05, 0.6 }, "a",
@@ -323,6 +326,11 @@ int main(int argc, char** argv)
     if (opts.StormTrackScale.has_value())
     {
         params.StormTrackScale = *opts.StormTrackScale;
+    }
+
+    if (opts.HadleyWindScale.has_value())
+    {
+        params.HadleyWindScale = *opts.HadleyWindScale;
     }
 
     if (opts.GreenhouseA.has_value())

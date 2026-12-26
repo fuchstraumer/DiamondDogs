@@ -122,6 +122,7 @@ struct GenotypeParams
     double RecycleScaleHeightKm{ 4.5 };
     double EddyMoistureDiffusivityM2S{ 8.0e5 };
     double StormTrackScale{ 1.0 };
+    double HadleyWindScale{ 1.0 };
     FidelityTier Fidelity{ FidelityTier::Standard };
 };
 

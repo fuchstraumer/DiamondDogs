@@ -60,7 +60,8 @@ LfpmGpuUniforms MakeLfpmGpuUniforms(const SphereMeshFV& mesh,
     const double lL = std::max(reachKm, params.CondensationLengthKm + 1.0) * 1000.0;
     const double beta0 = (1.0 - lC / lL) * (lL / lF - 1.0);
     const double invArea = 1.0 / mesh.CellAreaM2;
-    const double evapPrefactor = params.WaterInventoryScale * (pc.RhoAirKgM3 / k_RhoWater) * k_EvapCoeffCE;
+    const double evapPrefactor = ((params.WaterInventoryScale > 0.0) ? 1.0 : 0.0)
+        * (pc.RhoAirKgM3 / k_RhoWater) * k_EvapCoeffCE;
     const double diffVapour = std::max(params.EddyMoistureDiffusivityM2S, 0.0);
     const double diffCloud = 0.25 * diffVapour;
     const double stormTrackScale = std::max(params.StormTrackScale, 0.0);

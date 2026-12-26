@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import struct
 from pathlib import Path
 
 import matplotlib
@@ -149,7 +150,41 @@ def make_equirect_lookup(width: int, height: int, order: int) -> np.ndarray:
     return healpix_vec2pix(dirs, order)
 
 
+_PCLM_CACHE: dict[Path, dict[str, tuple[int, int, int]]] = {}
+
+
+def _read_pclm_index(pclm_path: Path) -> dict[str, tuple[int, int, int]]:
+    cached = _PCLM_CACHE.get(pclm_path)
+    if cached is not None:
+        return cached
+    with open(pclm_path, "rb") as f:
+        hdr = f.read(64)
+        magic, ver, flags, order, cell_count, month_count, ch_count, tbl_off, data_off, total_bytes, _ = struct.unpack(
+            "<8sIIIIIIQQQQ", hdr
+        )
+        if magic != b"DDPCLM01" or ver != 1:
+            raise ValueError(f"Unsupported .pclm archive {pclm_path}: {magic!r} v{ver}")
+        f.seek(tbl_off)
+        index: dict[str, tuple[int, int, int]] = {}
+        for _ in range(ch_count):
+            raw_name, comps, elem_type, byte_off, byte_len, _ = struct.unpack("<32sIIQQQ", f.read(64))
+            cname = raw_name.split(b"\x00", 1)[0].decode("ascii")
+            index[cname] = (elem_type, byte_off, byte_len)
+    _PCLM_CACHE[pclm_path] = index
+    return index
+
+
 def load_field(run_dir: Path, name: str, required: bool = True) -> np.ndarray | None:
+    p_pclm = run_dir / "climate.pclm"
+    if p_pclm.exists():
+        index = _read_pclm_index(p_pclm)
+        entry = index.get(name)
+        if entry is not None:
+            elem_type, byte_off, byte_len = entry
+            dtype = np.float32 if elem_type == 1 else np.uint8
+            count = byte_len // np.dtype(dtype).itemsize
+            arr = np.fromfile(p_pclm, dtype=dtype, count=count, offset=byte_off)
+            return arr.astype(np.float32) if dtype != np.float32 else arr
     p_f32 = run_dir / f"{name}.f32"
     if p_f32.exists():
         return np.fromfile(p_f32, dtype=np.float32)
@@ -157,7 +192,7 @@ def load_field(run_dir: Path, name: str, required: bool = True) -> np.ndarray | 
     if p_u8.exists():
         return np.fromfile(p_u8, dtype=np.uint8).astype(np.float32)
     if required:
-        raise FileNotFoundError(f"Missing required field {name}.f32 in {run_dir}")
+        raise FileNotFoundError(f"Missing required field {name} in {run_dir}")
     return None
 
 

@@ -187,7 +187,7 @@ struct ClimateEnergyWindsUniforms
     float RadLvOverRd;
     float RadLv2OverCpRv;
     float RadInvAreaM2;
-    float RadPad0;
+    float HadleyWindScale;
 };
 
 struct ClimateEnergyWindsRingWeights

@@ -80,7 +80,8 @@ namespace
                                std::vector<double>& out_ring_temp_c);
     ZonalMomentumProfile SolveRingZonalMomentum(const SphereMeshFV& mesh,
                                                 const ClimateConstants& pc,
-                                                std::span<const double> ring_temp_c);
+                                                std::span<const double> ring_temp_c,
+                                                double hadley_wind_scale);
     double ComputeCarnotWindBoundMS(const ClimateConstants& pc, double max_temp_c) noexcept;
     void ScanMoistStaticEnergy(const SphereMeshFV& mesh,
                                const LonGrid& grid,
@@ -262,7 +263,7 @@ ClimateResult<WindState> ComputeInitialAnnualWinds(const SphereMeshFV& mesh,
 
     std::vector<double> ringTempC;
     BuildInitialRingTempC(mesh, pc, ringTempC);
-    const ZonalMomentumProfile zonal = SolveRingZonalMomentum(mesh, pc, ringTempC);
+    const ZonalMomentumProfile zonal = SolveRingZonalMomentum(mesh, pc, ringTempC, params.HadleyWindScale);
     out.HadleyWidthDeg = zonal.HadleyDeg;
     out.HadleyAscentLatDeg = zonal.AscentLatDeg;
 
@@ -423,7 +424,7 @@ ClimateResult<WindState> ComputeMonthlyWinds(const SphereMeshFV& mesh,
 
         if (pc.Spin != SpinMode::LockedToStar)
         {
-            zonal = SolveRingZonalMomentum(mesh, pc, ringMeanT);
+            zonal = SolveRingZonalMomentum(mesh, pc, ringMeanT, params.HadleyWindScale);
             hadleySumDeg += zonal.HadleyDeg;
             ascentMaxAbsDeg = std::max(ascentMaxAbsDeg, std::abs(zonal.AscentLatDeg));
         }
@@ -666,7 +667,8 @@ namespace
 
     ZonalMomentumProfile SolveRingZonalMomentum(const SphereMeshFV& mesh,
                                                 const ClimateConstants& pc,
-                                                std::span<const double> ring_temp_c)
+                                                std::span<const double> ring_temp_c,
+                                                double hadley_wind_scale)
     {
         const int32_t ringCountI = mesh.RingCount;
         const size_t ringCount = static_cast<size_t>(ringCountI);
@@ -881,8 +883,10 @@ namespace
         const double tAscent = (tAscentW > 0.0) ? (tAscentSum / tAscentW) : tMeanK;
         const double tEdge = (tEdgeW > 0.0) ? (tEdgeSum / tEdgeW) : tMeanK;
         const double directFactor = 0.20 + 0.80 * SmoothStep(-5.0, 15.0, tAscent - tEdge);
+        const double windScale = std::clamp(hadley_wind_scale, 0.1, 3.0);
         const double uMmcCap = std::min(7.5, 0.03 * omegaA);
-        const double uMmc = std::min((0.18 * rt * omegaA) / std::max(std::sin(phiH), 0.25), uMmcCap) * directFactor;
+        const double uMmc = std::min((0.18 * rt * omegaA) / std::max(std::sin(phiH), 0.25), uMmcCap)
+            * directFactor * windScale;
         const double mmcAmp = pc.RhoAirKgM3 * k_DragOcean * uMmc * uMmc * std::min(std::max(phiH, 0.15), 0.70);
 
         // Single total angular momentum flux M_tot[f] on faces 0..R with exact M_tot[0] = M_tot[R] = 0.
@@ -903,7 +907,7 @@ namespace
         }
 
         // Conservative finite-volume surface stress: n_r * cos(theta_r) * tau_x(r) = M_tot[r+1] - M_tot[r].
-        const double vAmp = 0.35 * std::max(uMmc, 1.0);
+        const double vAmp = 0.80 * std::max(uMmc, 1.0 * windScale);
 
         for (size_t r = 0u; r < ringCount; ++r)
         {
