@@ -35,8 +35,8 @@ internal static const uint k_LfpmMonthCount = 12u;
 internal static const uint k_LfpmReduceThreads = 256u;
 
 internal static const float k_LfpmPi = 3.14159265358979323846f;
-internal static const float k_LfpmMinWindReactionMS = 1.0f;
-internal static const float k_LfpmMinWindEvapMS = 2.0f;
+internal static const float k_LfpmGustWindReactionMS = 2.5f;
+internal static const float k_LfpmGustWindEvapMS = 3.8f;
 internal static const float k_LfpmMinEvapScaleDenom = 1e-18f;
 internal static const float k_LfpmFreezeWarmC = 2.0f;
 internal static const float k_LfpmFreezeColdC = -5.0f;
@@ -82,6 +82,11 @@ struct MoistureBuffers
     ReadBuffer<float4> BaroStateIn;
     [ls_resource_tags("Access:WriteOnly SameAs:Moisture.BaroState")]
     ReadWriteBuffer<float4> BaroStateOut;
+
+    [ls_resource_tags("SameAs:Moisture.BaroTmp")]
+    ReadBuffer<float4> BaroTmpIn;
+    [ls_resource_tags("Access:WriteOnly SameAs:Moisture.BaroTmp")]
+    ReadWriteBuffer<float4> BaroTmpOut;
 
     [ls_resource_tags("SameAs:Moisture.CellState")]
     ReadBuffer<float4> CellStateIn;
@@ -287,7 +292,9 @@ internal float LfpmComputeRawEvap(bool is_water,
     }
 
     const float qSat = LfpmSatSpecificHumidity(t_surf_c, pressure_pa, molar_ratio);
-    const float uEvap = max(sqrt(fma(u_mag, u_mag, 0.25f * u_storm * u_storm)), k_LfpmMinWindEvapMS);
+    // Quadrature subgrid gustiness prevents a sharp calm-belt cusp where monthly-mean vector wind crosses zero.
+    const float uEvapSq = fma(u_mag, u_mag, fma(0.25f * u_storm, u_storm, k_LfpmGustWindEvapMS * k_LfpmGustWindEvapMS));
+    const float uEvap = sqrt(uEvapSq);
     return evap_prefactor * uEvap * max(0.0f, (1.0f - rel_humidity) * qSat);
 }
 
@@ -526,11 +533,67 @@ void LfpmBaroclinicIndexCS(uint3 tid : SV_DispatchThreadID)
     const float gradTMag = sqrt(0.5f * gradSqSum);
     const float rotFactor = Moisture.StormGeomIn[i].x;
     const float eadyScale = eadyThermalWindCoeff / k_LfpmEadyRefGrowthRateS;
-    const float sRaw = rotFactor * eadyScale * gradTMag;
+    // Taper moisture storm index in freezing polar air so sea-ice/polar cliff edges do not inject phantom storms.
+    const float tWarm = clamp((tSlSelf + 15.0f) * (1.0f / 15.0f), 0.0f, 1.0f);
+    const float warmFactor = 0.15f + 0.85f * (tWarm * tWarm * (3.0f - 2.0f * tWarm));
+    const float sRaw = rotFactor * warmFactor * eadyScale * gradTMag;
     const float sBaro = sRaw / fma(sRaw, 0.25f, 1.0f);
     const float diffV = fma(stormTrackScale * k_LfpmBaroDiffVapourM2S, sBaro, baseDiff);
 
     Moisture.BaroStateOut[i] = float4(sBaro, diffV, tSlSelf, 0.0f);
+}
+
+internal float4 LfpmSmoothBaroCell(uint i, ReadBuffer<float4> src)
+{
+    const float4 selfState = src[i];
+    const float stormTrackScale = LfpmParams.PhysicsParams.w;
+
+    if (stormTrackScale <= 0.0f)
+    {
+        return selfState;
+    }
+
+    const uint hpOrder = HealpixOrderFromCellCount(LfpmParams.CellCount);
+    uint4 n03;
+    uint4 n47;
+    HealpixNeighbors8(i, hpOrder, n03, n47);
+
+    float sSum = 2.0f * selfState.x;
+    sSum += src[n03.x].x + src[n03.y].x + src[n03.z].x + src[n03.w].x;
+    sSum += src[n47.x].x + src[n47.y].x + src[n47.z].x + src[n47.w].x;
+
+    const float sSmooth = sSum * 0.1f;
+    const float baseDiff = LfpmParams.PhysicsParams.y;
+    const float diffV = fma(stormTrackScale * k_LfpmBaroDiffVapourM2S, sSmooth, baseDiff);
+    return float4(sSmooth, diffV, selfState.z, 0.0f);
+}
+
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void LfpmBaroSmoothToTmpCS(uint3 tid : SV_DispatchThreadID)
+{
+    const uint i = tid.x;
+
+    if (i >= LfpmParams.CellCount)
+    {
+        return;
+    }
+
+    Moisture.BaroTmpOut[i] = LfpmSmoothBaroCell(i, Moisture.BaroStateIn);
+}
+
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void LfpmBaroSmoothFromTmpCS(uint3 tid : SV_DispatchThreadID)
+{
+    const uint i = tid.x;
+
+    if (i >= LfpmParams.CellCount)
+    {
+        return;
+    }
+
+    Moisture.BaroStateOut[i] = LfpmSmoothBaroCell(i, Moisture.BaroTmpIn);
 }
 
 [shader("compute")]
@@ -579,7 +642,7 @@ void LfpmAssembleCS(uint3 tid : SV_DispatchThreadID)
     const float diffSelfV = baroState.y;
 
     const float uStorm = stormActive ? (stormTrackScale * k_LfpmBaroWindSpeedMS * sBaro) : 0.0f;
-    const float uEff = max(sqrt(fma(uMag, uMag, uStorm * uStorm)), k_LfpmMinWindReactionMS);
+    const float uEff = sqrt(fma(uMag, uMag, fma(uStorm, uStorm, k_LfpmGustWindReactionMS * k_LfpmGustWindReactionMS)));
     const float kCBase = uEff / lC;
     const float kF = uEff / lF;
     const float beta = LfpmComputeBeta(tSurfC, beta0);
@@ -712,13 +775,19 @@ void LfpmAssembleCS(uint3 tid : SV_DispatchThreadID)
     float kC = kCBase;
     const float kReevap = kCBase * beta;
 
-    if (stormActive && !isWater)
+    if (stormActive)
     {
-        oroUpdraftMS += 0.5f * uStorm * stormGeom.y;
-        const float rawOro = oroUpdraftMS / k_LfpmRefOroVerticalMS;
-        const float oroIndex = rawOro / fma(rawOro, k_LfpmOroSatCoeff, 1.0f);
         const float frontLift = k_LfpmBaroFrontCondCoeff * sBaro;
-        const float oroLift = k_LfpmOroCondCoeff * oroIndex;
+        float oroLift = 0.0f;
+
+        if (!isWater)
+        {
+            oroUpdraftMS += 0.5f * uStorm * stormGeom.y;
+            const float rawOro = oroUpdraftMS / k_LfpmRefOroVerticalMS;
+            const float oroIndex = rawOro / fma(rawOro, k_LfpmOroSatCoeff, 1.0f);
+            oroLift = k_LfpmOroCondCoeff * oroIndex;
+        }
+
         kC = kCBase * fma(stormTrackScale, frontLift + oroLift, 1.0f);
     }
 

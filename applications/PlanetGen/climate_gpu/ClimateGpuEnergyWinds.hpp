@@ -26,7 +26,7 @@ namespace planet::climate::gpu
 {
 inline constexpr int32_t k_EwMonthCount = 12;
 inline constexpr int32_t k_EwLonBinCount = 72;
-inline constexpr int32_t k_EwWindScalarsCount = 4;
+inline constexpr int32_t k_EwWindScalarsCount = 8;
 
 inline constexpr uint32_t k_EwFlagPinFirstCell = 1u;
 inline constexpr uint32_t k_EwFlagTidalLock = 2u;

@@ -280,6 +280,7 @@ void WindsZonalMomentumCS(uint3 tid : SV_DispatchThreadID)
         }
 
         Winds.ScalarsRW[0].x = EwUniforms.HadleyWidthDeg;
+        Winds.ScalarsRW[1] = float4(0.12f, 0.0f, 0.0f, 0.0f);
         return;
     }
 
@@ -501,6 +502,7 @@ void WindsZonalMomentumCS(uint3 tid : SV_DispatchThreadID)
 
     const float vAmp = 0.80f * max(uMmc, 1.0f * windScale);
     const float safePhiH = max(phiH, 0.12f);
+    Winds.ScalarsRW[1] = float4(safePhiH, phiA, vAmp, 0.0f);
 
     for (uint r = 0u; r < ringCount; ++r)
     {
@@ -962,7 +964,36 @@ void MatsunoGillRecoverWindCS(uint3 tid : SV_DispatchThreadID)
         const float2 tauV = Winds.RingZonalTauVIn[EnergyWinds.CellRingIdx[i]];
         const float tauZ = tauV.x;
         const float uZon = ((tauZ >= 0.0f) ? 1.0f : -1.0f) * sqrt(abs(tauZ) / max(rhoCd, 1.0e-12f));
-        const float vZon = tauV.y * sqrt(k_EwDragCoeff / cd);
+
+        // Local smoothed ITCZ blended with zonal-mean ascent keeps open-ocean convergence near the SST ridge
+        // and softens the ITCZ core derivative while preserving peak mid-tropical trade wind speed.
+        const float4 hadleyParams = Winds.ScalarsIn[1];
+        const float safePhiH = max(hadleyParams.x, 0.12f);
+        const float phiA = hadleyParams.y;
+        const float vAmp = hadleyParams.z;
+        const float2 lonFracLat = Winds.CellLonFracLat[i];
+        const float phiLocal = EwInterpolateItczDeg(lonFracLat.x) * k_EwDegToRad;
+        const float phiCenter = 0.70f * phiLocal + 0.30f * phiA;
+        const float theta = lonFracLat.y * k_EwDegToRad;
+        const float cLat = EnergyWinds.CellBasisEast[i].w;
+        // Slightly wider meridional span decouples v=0 from the fixed zonal tau=0 ring so both do not vanish together.
+        const float vSpan = 1.15f * safePhiH;
+        const float rel = theta - phiCenter;
+        const float absRel = abs(rel);
+        float vLocal = 0.0f;
+
+        if (absRel < vSpan)
+        {
+            const float s = sin((k_EwPi * rel) / vSpan);
+            vLocal = -vAmp * s * (0.45f + 0.55f * abs(s)) * cLat;
+        }
+        else if (absRel < 2.0f * vSpan)
+        {
+            const float signRel = (rel >= 0.0f) ? 1.0f : -1.0f;
+            vLocal = 0.35f * vAmp * sin((k_EwPi * (absRel - vSpan)) / vSpan) * signRel * cLat;
+        }
+
+        const float vZon = vLocal * sqrt(k_EwDragCoeff / cd);
         rawWind += float2(uZon, vZon);
     }
 

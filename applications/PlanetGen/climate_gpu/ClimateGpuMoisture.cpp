@@ -41,6 +41,7 @@ namespace
     constexpr loom::QueueAffinity k_Queue = loom::QueueAffinity::Graphics;
 
     constexpr loom::ResourceKey<loom::Buffer> k_LfpmScratchOuterXKey{ "Climate.Moisture.ScratchOuterX" };
+    constexpr loom::ResourceKey<loom::Buffer> k_LfpmBaroTmpKey{ "Climate.Moisture.BaroTmp" };
 
     void DeclarePersistent(loom::GraphBuilder& graph, loom::ResourceKey<loom::Buffer> key, int64_t bytes);
     void ImportBuffer(loom::GraphBuilder& graph, loom::ResourceKey<loom::Buffer> key, int64_t bytes);
@@ -193,6 +194,7 @@ void DeclareClimateMoistureBuffers(loom::GraphBuilder& graph,
 
     DeclarePersistent(graph, LfpmStormGeomKey, f2Bytes);
     DeclarePersistent(graph, LfpmBaroStateKey, f4Bytes);
+    DeclarePersistent(graph, k_LfpmBaroTmpKey, f4Bytes);
     DeclarePersistent(graph, LfpmCellStateKey, f4Bytes);
     const int64_t ringCount = 4 * static_cast<int64_t>(std::lround(std::sqrt(static_cast<double>(cell_count) / 12.0))) - 1;
     const int64_t ringQBytes = std::max<int64_t>(ringCount, 1) * static_cast<int64_t>(k_LfpmMonthCount) * static_cast<int64_t>(sizeof(float));
@@ -254,6 +256,30 @@ void EmitClimateMoisturePreSolveGroups(loom::GraphBuilder& graph,
                         k_Trigger,
                         k_Queue,
                         buildBaro);
+
+        const auto buildBaroSmoothToTmp = [cell_count](loom::DispatchBuilder& pass)
+        {
+            pass.Shader("ClimateSphere", "LfpmBaroSmoothToTmpCS");
+            pass.BindByName(sc::LfpmBaroSmoothToTmpCS::Bindings);
+            pass.Bind("LfpmParams", LfpmUniformsKey);
+            pass.DispatchThreads(cell_count, 1, 1);
+        };
+        seq.AddDispatch(loom::PassKey::FromName(graph, "Climate.Moisture.Pass.BaroSmoothToTmp"),
+                        k_Trigger,
+                        k_Queue,
+                        buildBaroSmoothToTmp);
+
+        const auto buildBaroSmoothFromTmp = [cell_count](loom::DispatchBuilder& pass)
+        {
+            pass.Shader("ClimateSphere", "LfpmBaroSmoothFromTmpCS");
+            pass.BindByName(sc::LfpmBaroSmoothFromTmpCS::Bindings);
+            pass.Bind("LfpmParams", LfpmUniformsKey);
+            pass.DispatchThreads(cell_count, 1, 1);
+        };
+        seq.AddDispatch(loom::PassKey::FromName(graph, "Climate.Moisture.Pass.BaroSmoothFromTmp"),
+                        k_Trigger,
+                        k_Queue,
+                        buildBaroSmoothFromTmp);
 
         const auto buildBudgetPartial = [cell_count](loom::DispatchBuilder& pass)
         {
