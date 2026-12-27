@@ -171,6 +171,8 @@ namespace loom
                                "Trigger names a family, sequence or pass group that has no OnTrigger pass. Nothing runs." },
             CatalogEntry{ LM708, "LM708", k_Error,
                                "Write names no declared buffer with CpuAccess::Upload, or gives more bytes than the buffer has. The write is dropped." },
+            CatalogEntry{ LM709, "LM709", k_Warning,
+                               "The ResourceContext did not register the graph's timeline, so a plain DestroyResource does not wait for this graph. Give the destroy the graph's LastSubmit()." },
         };
 
         consteval bool CatalogIsSorted()

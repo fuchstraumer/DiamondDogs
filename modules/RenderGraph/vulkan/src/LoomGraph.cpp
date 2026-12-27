@@ -321,6 +321,7 @@ namespace
         CreatePlacedRows(graph);
         PollRows(graph);
         PollPipelines(graph);
+        PollTimelineRegistration(graph);
 
         // the LoomFrame buffer must exist before a set names it; it is made at Realize, so this waits only at start
         const rhi::FutureState frameBuffer = graph.LoomFrameBuffer.State();
@@ -577,6 +578,7 @@ namespace
         CreatePlacedRows(graph);
         PollRows(graph);
         PollPipelines(graph);
+        PollTimelineRegistration(graph);
 
         const auto isReady = [](PipelineReadiness state)
         {

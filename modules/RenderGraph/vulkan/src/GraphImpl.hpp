@@ -168,6 +168,7 @@ namespace loom
         rhi::TimelineSemaphore Timeline;
         uint64_t LastSignaled{ 0u };
         rhi::OperationFuture TimelineRegistration;
+        bool RegistrationReported{ false };             // LM709 went to the sink
 
         std::vector<RowRuntime> Rows;                   // [resource row]; frame-target rows have none
         std::vector<ViewRuntime> Views;                 // [view]: made by PollRows for each epoch of the parent

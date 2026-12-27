@@ -228,6 +228,33 @@ void PollPipelines(GraphImpl& graph)
     graph.AllPipelinesReady = ready;
 }
 
+void PollTimelineRegistration(GraphImpl& graph)
+{
+    if (graph.RegistrationReported || graph.TimelineRegistration.State() != rhi::FutureState::Failed)
+    {
+        return;
+    }
+
+    const rhi::ResourceError error = graph.TimelineRegistration.Error();
+
+    const Diagnostic diag
+    {
+        .Code = DiagnosticCode::LM709,
+        .Severity = DefaultSeverityOf(DiagnosticCode::LM709),
+        .Actual = DiagnosticValue
+        {
+            .FieldName = "Result",
+            .Kind = DiagnosticValueKind::Text,
+            .Text = rhi::ToString(error),
+            .Integer = static_cast<int64_t>(error),
+            .Real = 0.0,
+        },
+    };
+
+    graph.Sink.Report(diag);
+    graph.RegistrationReported = true;
+}
+
 namespace
 {
 

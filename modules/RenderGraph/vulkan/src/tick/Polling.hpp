@@ -15,6 +15,9 @@ void PollRows(GraphImpl& graph);
 // Step 2: copies the compile thread's pipeline states into graph.PipelineStates. Reports LM705 once per pipeline.
 void PollPipelines(GraphImpl& graph);
 
+// Reports LM709 once if the context refused the graph's timeline (every k_MaxConsumerTimelines slot is in use).
+void PollTimelineRegistration(GraphImpl& graph);
+
 }
 
 #endif // !DIAMOND_DOGS_LOOM_VULKAN_TICK_POLLING_HPP

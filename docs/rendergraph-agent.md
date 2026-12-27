@@ -46,7 +46,7 @@ a fact when you learn it, delete it when it stops being true, and let git keep t
 - **Build:** clang-cl only; she builds msvc before a merge. From `cmd /c "<vcvars64.bat> >nul && cmake --build
   build/ninja-clang-cl --config Debug --target ..."` with VS 18 BuildTools, never VS 2022. Output to a scratchpad log. Never
   pipe a build into `Select-Object -First N`: it kills ninja.
-- **The usual set:** `loom_tests`, LoomCompute, Image, Draw, View, Mesh, Async, Iterate, `ContentGpuTest`, `GpuPyramidTest`,
+- **The usual set:** `loom_tests`, LoomCompute, Image, Draw, View, Mesh, Async, Threads, Iterate, `ContentGpuTest`, `GpuPyramidTest`,
   `LoomTriangleTest --frames=120 --resize`: about 10 s in total. Then OceanFft and PlanetView (`--frames=400`; PlanetView
   needs `--capture=<dir> --time-my=<t>`), and PlanetContinuumSphere (`--order=6 --span-my=3 --validation=full`).
 - **Read-backs beside a live graph** use `tests/integration_tests/fixtures/DestroyAndWait`: a plain wait on a destroy runs its
@@ -84,14 +84,12 @@ memory aliasing, async compute, NV12 views, `BindArray`, mip chains (`gpu_pyrami
 **Approved next (2026-12-26), after she commits the open PlanetGen files: the content compiler's requests.** The use: a
 simulation graph on its own thread and compute queue beside the editor's graph, with one Device and one ResourceContext.
 Order: CC-R8's fixes, then CC-R7, then CC-R6. The picks below are mine; she has not ruled on each fork.
-- **CC-R8, two graphs on two threads.** Fix: `ShaderProgram.cpp` fills four global function pointers with no synchronization
-  (relaxed atomics, no lock); Loom ignores a failed timeline registration (`k_MaxConsumerTimelines` is 4; pick: report it to
-  the sink). README rule: one thread per graph at a time, `LastSubmit()` included; each graph has its own sink, shader cache
-  and queue; the submit value goes to the other thread through an atomic. Tricky points, for later:
-  - `vkDeviceWaitIdle` needs every queue quiet: swapchain recreate without `maintenance1`, teardown with unfinished presents,
-    and several apps.
-  - A paused graph that reported `PendingValue()` holds back every later destroy. It must report `LastSubmit().Value`.
+- **CC-R8, two graphs on two threads: BUILT 2026-12-26, waits for her review.** `ShaderProgram` loads its four entry points per
+  program (no globals, so no atomics); LM709 (a warning) reports a refused timeline; the rules are in the README, "Threads".
+  `LoomThreadsTest` overlaps Compile, Realize and destroy. Ticks cannot overlap until CC-R6: every graph submits to the
+  general queue. When CC-R6 lands, add overlapped Ticks there, and correct the README's "Queues" rule. Still open:
   - `SphereGpu.cpp:401` submits to the general queue itself. Uploads do too, with no transfer queue and one graphics queue.
+  - The apps that call `vkDeviceWaitIdle`. GpuBatch makes one graph per shape, so it can pass the four-timeline limit.
 - **CC-R7, `Supply(ResourceKey<Buffer>, future, supplier_wait)`.** Rows and submits already handle it, and concurrent sharing
   needs no ownership transfer. Trap: the wait repeats on each submit until the next Supply, so a dead supplier graph leaves a
   dead semaphore. Pick: drop the wait once each queue submitted it and that submit finished (the image form changes too).

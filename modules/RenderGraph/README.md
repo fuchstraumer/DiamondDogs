@@ -152,6 +152,16 @@ Each source file has a header of the same name. `record/RecordContext.cpp` is th
 Because `Tick` never blocks, pacing and waiting live in the app loop:
 `FramePacer::WaitForFrameStart` -> `PlatformWindowSystem::Update` -> `ResourceContext::Tick` -> `Graph::Tick`.
 
+### Threads
+One thread at a time uses a graph: `Ready`, `Tick`, `Set`, `Supply`, `LastSubmit` and the destructor. A graph can move to another thread between calls. To give a submit to another thread, read `LastSubmit()` on the graph's thread, and pass the value through an atomic.
+
+Two graphs can Compile, Realize, poll `Ready` and be destroyed on two threads at the same time, with one `rhi::Device`, one `ShaderBundle` and one `ResourceContext`. Rules:
+- **Queues.** Only one thread at a time submits to a queue. Every graph submits to the device's general queue today, also with `AsyncComputeQueue`, and the swapchain presents on it. So two graphs must not Tick at the same time.
+- **One each.** Give each graph its own `DiagnosticSink`, `ShaderBinaryCache` and `AsyncComputeQueue`.
+- **No idle wait.** `vkDeviceWaitIdle` needs every queue of the device to be quiet. Loom calls it in two cases: a swapchain recreate without `VK_EXT_swapchain_maintenance1`, and a teardown whose presents do not finish. Do not call it while another graph submits.
+- **A graph that pauses.** A plain `DestroyResource` waits for the last value that `ResourceContext::Tick` got for each registered timeline. A graph that reports `PendingValue()` and then does not submit holds back every later destroy. If a graph can pause, report `LastSubmit().Value` after each submit instead.
+- **Four timelines.** A `ResourceContext` registers `k_MaxConsumerTimelines` (4) at most. A graph past that limit works, and reports LM709 once. A plain `DestroyResource` does not wait for it, so use `DestroyResource(resource, graph.LastSubmit())`.
+
 *Note on Vulkan sync validation:* The validation layer currently checks image layouts and draw attachments, but does not validate descriptor accesses inside shader-object compute dispatches. Barrier correctness for compute is covered by unit tests in `loom_tests`.
 
 ## WebGPU Backend (`loom_webgpu`)
@@ -219,6 +229,7 @@ Temporary workarounds waiting on Lodestone:
   - `LoomViewTest`: NV12 multi-planar image views.
   - `LoomMeshTest`: mesh shader draws (direct, indirect count, mixed with classic draws).
   - `LoomAsyncTest`: async compute, compute -> graphics -> compute every frame with a new seed, against the CPU; one frame only; the single-queue fallback.
+  - `LoomThreadsTest`: two threads that Compile, Realize and destroy at the same time, each graph's words against the CPU; LM709.
   - `LoomDrawTest`: headless render pipeline (cull, depth prepass path list, GBuffer, lighting, fallback clear).
   - `LoomTriangleTest`: windowed swapchain presentation, resize/minimize, present modes, `FramePacer`.
   - `LoomIterateTest`: triggers, pass groups, `AddIterated`, ping-pong rings, `StaticParams`.
