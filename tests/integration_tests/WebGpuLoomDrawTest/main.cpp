@@ -15,6 +15,7 @@
 #include "LoomDrawPasses.hpp"
 #include "LoomDrawPixels.hpp"
 #include "LoomGraph.hpp"
+#include "LoomImportPasses.hpp"
 #include "LoomKeys.hpp"
 #include "PassBuilders.hpp"
 #include "PassStatements.hpp"
@@ -59,6 +60,7 @@
 //  - Record: RecordScene's passes, with targets and with copies only, into the offscreen image at half render scale.
 //    Realize refuses a Record pass with targets of two sizes, and one that reads a predicate.
 //  - Count: CountScene's two DrawIndirectCount passes, or Realize's refusal on a device without DrawIndirectCount.
+//  - Import: LoomImportPasses' graph into an imported image of unknown extent, and then into a larger one.
 //  - Canvas: the first graph, always on SinglePath, into the page's canvas, read back through a 2D canvas, so the check sees what the browser
 //    shows, and through a Record pass that copies the canvas's own texture. The canvas shrinks and grows: each time the
 //    images follow only after the settle time.
@@ -71,6 +73,7 @@ using OverlayParams = host::LoomOverlay::OverlayPS::Params<host::CookProfile::Wg
 using namespace loom_draw;
 
 constexpr int32_t k_Size = 64;
+constexpr loom::Extent2D k_ScreenExtent{ .Width = k_Size, .Height = k_Size };
 constexpr int32_t k_LitTicks = 4;
 constexpr int32_t k_FallbackTicks = 2;
 constexpr int32_t k_MaxWaitTicks = 6000;
@@ -106,13 +109,17 @@ enum class TestPhase : uint8_t
     StartCount = 13,
     TickCount = 14,
     MapCount = 15,
-    StartCanvas = 16,
-    TickCanvas = 17,
-    MapCanvas = 18,
-    CanvasShrunk = 19,
-    CanvasSettles = 20,
-    CanvasGrown = 21,
-    Finished = 22,
+    StartImport = 16,
+    SupplyImport = 17,
+    TickImport = 18,
+    MapImport = 19,
+    StartCanvas = 20,
+    TickCanvas = 21,
+    MapCanvas = 22,
+    CanvasShrunk = 23,
+    CanvasSettles = 24,
+    CanvasGrown = 25,
+    Finished = 26,
 };
 
 struct ReadbackSlot
@@ -139,6 +146,7 @@ struct AppState
     std::unique_ptr<loom::Graph> Graph;
     GraphicsResource Screen;
     ReadbackSlot Readback{};
+    size_t ImportIndex{ 0u };       // into loom_import::k_Extents
     int32_t SubmittedTicks{ 0 };
     int32_t WaitTicks{ 0 };
 };
@@ -158,7 +166,8 @@ void DropGraph(AppState& state);
 void FinishTest(AppState& state, bool passed, std::string_view summary);
 // One Tick. True when it was submitted. It ends the test on a failure or a timeout.
 [[nodiscard]] bool TickOnce(AppState& state, double delta_seconds);
-void StartReadback(AppState& state);
+// Copies out an rgba8 image whose rows are a multiple of 256 bytes, as WebGPU wants
+void StartReadback(AppState& state, const GraphicsResource& image, loom::Extent2D extent);
 [[nodiscard]] wgpu::Buffer CreateStaging(const AppState& state, uint64_t bytes);
 // Maps state.Readback.Buffer, after the submit that fills it
 void MapReadback(AppState& state);
@@ -192,6 +201,10 @@ void StepMapRecord(AppState& state);
 void StepStartCount(AppState& state);
 void StepTickCount(AppState& state);
 void StepMapCount(AppState& state);
+void StepStartImport(AppState& state);
+void StepSupplyImport(AppState& state);
+void StepTickImport(AppState& state);
+void StepMapImport(AppState& state);
 void StepStartCanvas(AppState& state);
 void StepTickCanvas(AppState& state);
 void StepMapCanvas(AppState& state);
@@ -513,24 +526,24 @@ bool TickOnce(AppState& state, double delta_seconds)
     return true;
 }
 
-void StartReadback(AppState& state)
+void StartReadback(AppState& state, const GraphicsResource& image, loom::Extent2D extent)
 {
-    // 64 texels of 4 bytes are 256 bytes, which is the row alignment that WebGPU wants
-    constexpr uint32_t k_RowBytes = static_cast<uint32_t>(k_Size) * 4u;
-    constexpr uint64_t k_Bytes = uint64_t{ k_RowBytes } * static_cast<uint64_t>(k_Size);
+    const uint32_t width = static_cast<uint32_t>(extent.Width);
+    const uint32_t height = static_cast<uint32_t>(extent.Height);
+    const uint32_t rowBytes = width * 4u;
 
-    state.Readback = ReadbackSlot{ .Buffer = CreateStaging(state, k_Bytes) };
+    state.Readback = ReadbackSlot{ .Buffer = CreateStaging(state, uint64_t{ rowBytes } * height) };
 
     wgpu::TexelCopyTextureInfo source{};
-    source.texture = rhi::UnwrapWebGpuTexture(state.Screen);
+    source.texture = rhi::UnwrapWebGpuTexture(image);
     wgpu::TexelCopyBufferInfo destination{};
     destination.buffer = state.Readback.Buffer;
-    destination.layout.bytesPerRow = k_RowBytes;
-    destination.layout.rowsPerImage = static_cast<uint32_t>(k_Size);
-    const wgpu::Extent3D extent{ static_cast<uint32_t>(k_Size), static_cast<uint32_t>(k_Size), 1u };
+    destination.layout.bytesPerRow = rowBytes;
+    destination.layout.rowsPerImage = height;
+    const wgpu::Extent3D copyExtent{ width, height, 1u };
 
     const wgpu::CommandEncoder encoder = state.View.Device.CreateCommandEncoder();
-    encoder.CopyTextureToBuffer(&source, &destination, &extent);
+    encoder.CopyTextureToBuffer(&source, &destination, &copyExtent);
     const wgpu::CommandBuffer commands = encoder.Finish();
     state.View.Queue.Submit(1u, &commands);
     MapReadback(state);
@@ -735,7 +748,7 @@ void StepTickLit(AppState& state)
 {
     if (TickOnce(state, k_DeltaSeconds) && state.SubmittedTicks == k_LitTicks)
     {
-        StartReadback(state);
+        StartReadback(state, state.Screen, k_ScreenExtent);
         state.Phase = TestPhase::MapLit;
     }
 }
@@ -761,7 +774,7 @@ void StepTickFallback(AppState& state)
 {
     if (TickOnce(state, k_DeltaSeconds) && state.SubmittedTicks == k_LitTicks + k_FallbackTicks)
     {
-        StartReadback(state);
+        StartReadback(state, state.Screen, k_ScreenExtent);
         state.Phase = TestPhase::MapFallback;
     }
 }
@@ -824,7 +837,7 @@ void StepTickOverlay(AppState& state)
 {
     if (TickOnce(state, k_DeltaSeconds))
     {
-        StartReadback(state);
+        StartReadback(state, state.Screen, k_ScreenExtent);
         state.Phase = TestPhase::MapOverlay;
     }
 }
@@ -849,6 +862,7 @@ void StepMapOverlay(AppState& state)
 void StepStartRecord(AppState& state)
 {
     if (!RealizeRefuses(state, &loom_record::BuildMixedSizes, loom::RealizeError::AttachmentSizesDiffer) ||
+        !RealizeRefuses(state, &loom_record::BuildUnknownSizes, loom::RealizeError::AttachmentSizesDiffer) ||
         !RealizeRefuses(state, &loom_record::BuildPredicateUse, loom::RealizeError::ConditionalRenderingUnavailable))
     {
         FinishTest(state, false, "Realize did not refuse a Record pass that WebGPU cannot run");
@@ -878,7 +892,7 @@ void StepTickRecord(AppState& state)
     // two frames, so the second one shows that the first left nothing behind
     if (TickOnce(state, k_DeltaSeconds) && state.SubmittedTicks == 2)
     {
-        StartReadback(state);
+        StartReadback(state, state.Screen, k_ScreenExtent);
         state.Phase = TestPhase::MapRecord;
     }
 }
@@ -914,7 +928,7 @@ void StepStartCount(AppState& state)
 
     if (!HasDrawIndirectCount(state) && error == loom::RealizeError::DrawIndirectCountUnavailable)
     {
-        state.Phase = TestPhase::StartCanvas;
+        state.Phase = TestPhase::StartImport;
         return;
     }
 
@@ -934,7 +948,7 @@ void StepTickCount(AppState& state)
 {
     if (TickOnce(state, k_DeltaSeconds))
     {
-        StartReadback(state);
+        StartReadback(state, state.Screen, k_ScreenExtent);
         state.Phase = TestPhase::MapCount;
     }
 }
@@ -953,7 +967,73 @@ void StepMapCount(AppState& state)
     }
 
     DropGraph(state);
-    state.Phase = TestPhase::StartCanvas;
+    state.Phase = TestPhase::StartImport;
+}
+
+void StepStartImport(AppState& state)
+{
+    loom::GraphBuilder builder{ "LoomImport.Graph", "LoomDraw.Shaders" };
+    loom_import::BuildImportGraph(builder);
+    const loom::FrameTargetBinding binding{ .Key = k_Screen, .Target = *state.Offscreen };
+    loom::RealizeError error = loom::RealizeError::Invalid;
+    state.Graph = MakeGraph(state, builder, binding, 0.0, {}, error);
+
+    if (!state.Graph)
+    {
+        FinishTest(state, false, "the import graph was refused");
+        return;
+    }
+
+    state.ImportIndex = 0u;
+    state.Phase = TestPhase::SupplyImport;
+}
+
+void StepSupplyImport(AppState& state)
+{
+    const loom::Extent2D extent = loom_import::k_Extents[state.ImportIndex];
+    state.Graph->Supply(loom_import::k_Imported, loom_import::CreateImported(*state.Resources, extent), ImageUsageBits::Invalid);
+    state.SubmittedTicks = 0;
+    state.WaitTicks = 0;
+    state.Phase = TestPhase::TickImport;
+}
+
+void StepTickImport(AppState& state)
+{
+    if (TickOnce(state, k_DeltaSeconds))
+    {
+        StartReadback(state, state.Graph->ImageOf(loom_import::k_Imported), loom_import::k_Extents[state.ImportIndex]);
+        state.Phase = TestPhase::MapImport;
+    }
+}
+
+void StepMapImport(AppState& state)
+{
+    if (!ReadbackIsMapped(state))
+    {
+        return;
+    }
+
+    if (!loom_import::ImportMatches(TakePixels(state), loom_import::k_Extents[state.ImportIndex]))
+    {
+        FinishTest(state, false, "the imported image differs from the CPU");
+        return;
+    }
+
+    // the test owns the import, and its frame is done
+    const GraphicsResource image = state.Graph->ImageOf(loom_import::k_Imported);
+    ++state.ImportIndex;
+
+    if (state.ImportIndex < loom_import::k_Extents.size())
+    {
+        state.Phase = TestPhase::SupplyImport;
+    }
+    else
+    {
+        DropGraph(state);
+        state.Phase = TestPhase::StartCanvas;
+    }
+
+    [[maybe_unused]] const rhi::OperationFuture destroyed = state.Resources->DestroyResource(image);
 }
 
 void StepStartCanvas(AppState& state)
@@ -1159,6 +1239,18 @@ void MainLoopTick(void* user_data)
         break;
     case TestPhase::MapCount:
         StepMapCount(state);
+        break;
+    case TestPhase::StartImport:
+        StepStartImport(state);
+        break;
+    case TestPhase::SupplyImport:
+        StepSupplyImport(state);
+        break;
+    case TestPhase::TickImport:
+        StepTickImport(state);
+        break;
+    case TestPhase::MapImport:
+        StepMapImport(state);
         break;
     case TestPhase::StartCanvas:
         StepStartCanvas(state);

@@ -201,6 +201,14 @@ namespace
         {
             const int32_t row = data.Attachments[index].Row;
             const AttachmentSize size = SizeOfAttachment(data, row);
+            const bool unknown = size.Target < 0 && size.Width == k_UnknownExtent;
+
+            // an AnyExtent import can have any size, so it can only be alone
+            if (unknown && pass.AttachmentCount > 1)
+            {
+                return false;
+            }
+
             hasFrameTarget = hasFrameTarget || IsFrameTargetRow(data, row);
             hasTargetImage = hasTargetImage || (!IsFrameTargetRow(data, row) && size.Target >= 0);
 

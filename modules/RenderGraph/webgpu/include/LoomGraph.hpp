@@ -83,7 +83,8 @@ namespace loom
         SettleUnset = 16,               // RealizeInputs::TargetSettleSeconds < 0
         RasterStateUnavailable = 17,    // PolygonMode::Line, CullMode::FrontAndBack, or an indexed triangle strip
         // WebGPU wants one size for every attachment of a pass. A frame target beside an OfTarget image needs a
-        // TargetSettleSeconds of 0, because the image keeps its old size until a resize settles.
+        // TargetSettleSeconds of 0, because the image keeps its old size until a resize settles. An AnyExtent import
+        // must be the only attachment: give it an Exact expectation to put another one beside it.
         AttachmentSizesDiffer = 18,
         // A DrawIndirectCount pass on a device without DeviceCapability::DrawIndirectCount: ask for it as Wanted, and give
         // the pass a fallback in a path list

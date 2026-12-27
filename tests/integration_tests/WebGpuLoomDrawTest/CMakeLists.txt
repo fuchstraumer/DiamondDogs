@@ -16,6 +16,8 @@ add_executable(WebGpuLoomDrawTest
     "RecordScene.cpp"
     "../LoomDrawTest/LoomDrawPasses.hpp"
     "../LoomDrawTest/LoomDrawPasses.cpp"
+    "../LoomDrawTest/LoomImportPasses.hpp"
+    "../LoomDrawTest/LoomImportPasses.cpp"
     "../LoomDrawTest/LoomDrawPixels.hpp"
     "../LoomDrawTest/LoomDrawPixels.cpp"
 )

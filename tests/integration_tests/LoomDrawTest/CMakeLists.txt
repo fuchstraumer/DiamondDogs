@@ -15,6 +15,8 @@ ADD_INTEGRATION_TEST(LoomDrawTest
     "LoomDrawGraph.cpp"
     "LoomDrawPasses.hpp"
     "LoomDrawPasses.cpp"
+    "LoomImportPasses.hpp"
+    "LoomImportPasses.cpp"
     "LoomDrawPixels.hpp"
     "LoomDrawPixels.cpp"
     "LoomDraw.slang"

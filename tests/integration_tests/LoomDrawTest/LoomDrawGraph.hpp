@@ -25,6 +25,7 @@ namespace rhi
 namespace loom
 {
     class CollectingSink;
+    class GraphBuilder;
 }
 
 // LoomDrawPasses' graph on loom_vulkan, for LoomDrawTest (headless) and LoomTriangleTest (a swapchain)
@@ -47,8 +48,11 @@ namespace loom_draw
         std::span<const loom::ForcedPath> ForcedPaths;
     };
 
-    // Builds, compiles and realizes the graph. Prints the failure to stderr and returns null when a stage fails.
+    // Compiles and realizes LoomDrawPasses' graph. Prints the failure to stderr and returns null when a stage fails.
     [[nodiscard]] std::unique_ptr<loom::Graph> BuildAndRealize(const RealizeArguments& arguments);
+    // The same for the graph that `build` declares
+    [[nodiscard]] std::unique_ptr<loom::Graph> BuildAndRealize(const RealizeArguments& arguments,
+                                                               void (*build)(loom::GraphBuilder&));
 
     void PrintDiagnostics(const loom::CollectingSink& sink);
 }

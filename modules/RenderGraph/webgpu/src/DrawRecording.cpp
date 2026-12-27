@@ -7,6 +7,7 @@
 #include "RecordContext.hpp"
 #include "Records.hpp"
 #include "ResourceContextWebGpu.hpp"
+#include "ResourceTypes.hpp"
 #include "TargetExtents.hpp"
 #include "compile/CompiledData.hpp"
 #include "freeze/FrozenGraph.hpp"
@@ -156,6 +157,14 @@ namespace
         }
 
         const ImageExtent& extent = data.Sized.Resources[row].Extent;
+
+        // an AnyExtent import: only the supplied object has the extent
+        if (extent.Width == k_UnknownExtent)
+        {
+            const ResourceDescription& description = graph.Rows[row].Future.Description();
+            return Extent2D{ .Width = description.Width, .Height = description.Height };
+        }
+
         return Extent2D{ .Width = extent.Width, .Height = extent.Height };
     }
 

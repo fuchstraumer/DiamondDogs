@@ -55,6 +55,8 @@ namespace loom_record
     void AddCapture(loom::GraphBuilder& graph, TargetCapture& capture);
     // One Record pass with color targets of two sizes, which WebGPU does not have
     void BuildMixedSizes(loom::GraphBuilder& graph);
+    // One Record pass with two imported color targets of unknown extent, whose sizes can differ
+    void BuildUnknownSizes(loom::GraphBuilder& graph);
     // One Record pass that reads a predicate, which WebGPU does not have
     void BuildPredicateUse(loom::GraphBuilder& graph);
 

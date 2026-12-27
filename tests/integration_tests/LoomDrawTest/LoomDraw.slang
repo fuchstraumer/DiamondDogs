@@ -52,6 +52,13 @@ VertexOut FullscreenVS(uint vertexId : SV_VertexID)
     return result;
 }
 
+// The UV itself, so each pixel shows the extent that the draw covered
+[shader("fragment")]
+float4 UvPS(VertexOut input) : SV_Target0
+{
+    return float4(input.Uv, 0.25f, 1.0f);
+}
+
 Texture2D<float4> Albedo;
 Texture2D<float4> Normal;
 SamplerState PointSampler;

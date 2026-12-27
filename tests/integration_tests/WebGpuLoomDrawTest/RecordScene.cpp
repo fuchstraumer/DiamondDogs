@@ -88,6 +88,8 @@ loom::ImageDeclaration ImageOfExtent(loom::ResourceKey<loom::Image> key, lodesto
                                      const loom::ExtentSource& extent);
 loom::BufferDeclaration ArgumentBuffer(loom::ResourceKey<loom::Buffer> key, int32_t bytes);
 void AddCull(loom::SequenceBuilder& sequence, loom::PassKey pass, loom::ResourceKey<loom::Buffer> arguments);
+// A Record pass that draws into k_Color and k_Small
+void AddTwoTargets(loom::GraphBuilder& graph);
 void RecordNothing(loom::RecordContext& context);
 wgpu::ShaderModule MakeModule(const wgpu::Device& device, std::string_view code);
 
@@ -313,15 +315,15 @@ void BuildMixedSizes(loom::GraphBuilder& graph)
     constexpr lodestone::TextureFormat k_Format = lodestone::TextureFormat::RGBA8Unorm;
     graph.Declare(ImageOfExtent(k_Color, k_Format, loom::ExtentSource::Fixed(64, 64, 1)));
     graph.Declare(ImageOfExtent(k_Small, k_Format, loom::ExtentSource::Fixed(32, 32, 1)));
+    AddTwoTargets(graph);
+}
 
-    const auto build = [](loom::RecordBuilder& pass)
-    {
-        pass.Uses(k_Color, loom::ResourceAccess::Write, loom::ImageUse::ColorTarget);
-        pass.Uses(k_Small, loom::ResourceAccess::Write, loom::ImageUse::ColorTarget);
-        pass.Record(RecordDelegate::Create<&RecordNothing>());
-    };
-
-    graph.AddRecord(k_Refused, k_EveryFrame, k_Graphics, build);
+void BuildUnknownSizes(loom::GraphBuilder& graph)
+{
+    const loom::ImageExpectation expectation = loom::ImageExpectation::AnyExtent(lodestone::TextureFormat::RGBA8Unorm, 1);
+    graph.Import(loom::ImportDeclaration{ .Key = k_Color, .Expectation = expectation });
+    graph.Import(loom::ImportDeclaration{ .Key = k_Small, .Expectation = expectation });
+    AddTwoTargets(graph);
 }
 
 void BuildPredicateUse(loom::GraphBuilder& graph)
@@ -390,6 +392,18 @@ void AddCull(loom::SequenceBuilder& sequence, loom::PassKey pass, loom::Resource
     };
 
     sequence.AddDispatch(pass, k_EveryFrame, k_Graphics, cull);
+}
+
+void AddTwoTargets(loom::GraphBuilder& graph)
+{
+    const auto build = [](loom::RecordBuilder& pass)
+    {
+        pass.Uses(k_Color, loom::ResourceAccess::Write, loom::ImageUse::ColorTarget);
+        pass.Uses(k_Small, loom::ResourceAccess::Write, loom::ImageUse::ColorTarget);
+        pass.Record(RecordDelegate::Create<&RecordNothing>());
+    };
+
+    graph.AddRecord(k_Refused, k_EveryFrame, k_Graphics, build);
 }
 
 void RecordNothing([[maybe_unused]] loom::RecordContext& context)

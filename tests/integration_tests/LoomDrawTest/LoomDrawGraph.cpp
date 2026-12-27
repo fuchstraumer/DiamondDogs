@@ -68,8 +68,13 @@ namespace loom_draw
 
     std::unique_ptr<loom::Graph> BuildAndRealize(const RealizeArguments& arguments)
     {
+        return BuildAndRealize(arguments, &BuildDrawGraph);
+    }
+
+    std::unique_ptr<loom::Graph> BuildAndRealize(const RealizeArguments& arguments, void (*build)(loom::GraphBuilder&))
+    {
         loom::GraphBuilder builder{ "LoomDraw.Graph", "LoomDraw.Shaders" };
-        BuildDrawGraph(builder);
+        build(builder);
 
         const loom::CompileInputs inputs
         {

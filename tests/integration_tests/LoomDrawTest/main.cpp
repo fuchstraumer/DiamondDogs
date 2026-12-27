@@ -13,6 +13,7 @@
 #include "DestroyAndWait.hpp"
 #include "LoomDrawGraph.hpp"
 #include "LoomDrawPixels.hpp"
+#include "LoomImportPasses.hpp"
 #include "ImageDataFormats.hpp"
 #include "LoadedBundle.hpp"
 #include "LoomDiagnostic.hpp"
@@ -54,6 +55,7 @@
 //  - GBuffer draws vertices 0 to 2 (the same triangle) into two colors, depth Equal with no write, back faces culled.
 //  - Light draws a fullscreen triangle into the frame target: albedo x normal.z, at the UV that LoomFrame scales.
 // The triangle is counterclockwise in Y-up NDC, so it shows only if the negative viewport keeps that winding front.
+// A second graph (LoomImportPasses) draws into an imported image of unknown extent, and then into a larger one.
 // Each pixel away from the triangle's edges must match the CPU within one code value. Then Light is disabled, and the
 // frame target must hold the output's Clear fallback. Synchronization validation is on: a missing attachment or
 // present barrier prints a message, and the run fails.
@@ -63,6 +65,7 @@ namespace
     using namespace loom_draw;
 
     constexpr int32_t k_Size = 64;
+    constexpr loom::Extent2D k_ScreenExtent{ .Width = k_Size, .Height = k_Size };
     constexpr int32_t k_FrameSlots = 2;
     constexpr int32_t k_Ticks = 4;
     constexpr uint64_t k_TimeoutNs = 5'000'000'000ull;
@@ -105,15 +108,16 @@ namespace
         return reply.Get();
     }
 
-    // Copies the frame target out behind the graph's last submit. Empty when a step failed.
-    std::vector<std::byte> ReadScreen(ResourceContext& resources, const loom::Graph& graph, GraphicsResource screen)
+    // Copies an rgba8 image that is a copy source out behind the graph's last submit. Empty when a step failed.
+    std::vector<std::byte> ReadScreen(ResourceContext& resources, const loom::Graph& graph, GraphicsResource screen,
+                                      loom::Extent2D extent)
     {
-        constexpr size_t k_Bytes = size_t{ k_Size } * size_t{ k_Size } * 4u;
+        const size_t byteCount = static_cast<size_t>(extent.Width) * static_cast<size_t>(extent.Height) * 4u;
 
         BufferCreateInfo readbackInfo{};
         readbackInfo.Domain = ResourceDomain::GPUToCPU;
         readbackInfo.Usage = BufferUsageBits::TransferDestination;
-        readbackInfo.Size = k_Bytes;
+        readbackInfo.Size = byteCount;
         rhi::ResourceFuture<GraphicsResource> readbackReply = resources.CreateBuffer(readbackInfo, {});
 
         if (resources.Wait(readbackReply, k_TimeoutNs) != rhi::FutureState::Complete)
@@ -126,7 +130,7 @@ namespace
         const rhi::TransferWait afterGraph{ last.Semaphore, last.Value };
         const rhi::ImageUsageTransition usage{ .Before = ImageUsageBits::TransferSource, .After = ImageUsageBits::TransferSource };
         rhi::OperationFuture copyReply = resources.CopyImageToBuffer(screen, usage, readback, std::span{ &afterGraph, 1u });
-        rhi::ResourceFuture<void*> mapReply = resources.MapBuffer(readback, k_Bytes, 0u);
+        rhi::ResourceFuture<void*> mapReply = resources.MapBuffer(readback, byteCount, 0u);
         std::vector<std::byte> result;
 
         const bool copied = resources.Wait(copyReply, k_TimeoutNs) == rhi::FutureState::Complete &&
@@ -135,10 +139,10 @@ namespace
         if (copied)
         {
             const std::byte* mapped = static_cast<const std::byte*>(mapReply.Get());
-            result.assign(mapped, mapped + k_Bytes);
+            result.assign(mapped, mapped + byteCount);
         }
 
-        rhi::OperationFuture unmapReply = resources.UnmapBuffer(readback, k_Bytes, 0u);
+        rhi::OperationFuture unmapReply = resources.UnmapBuffer(readback, byteCount, 0u);
         [[maybe_unused]] const rhi::FutureState unmapped = resources.Wait(unmapReply, k_TimeoutNs);
 
         if (!DestroyAndWait(resources, readback, k_TimeoutNs))
@@ -149,8 +153,8 @@ namespace
         return result;
     }
 
-    // Ticks until `count` frames are submitted, and checks that each pass ran or skipped as `light_enabled` says
-    bool TickFrames(loom::Graph& graph, ResourceContext& resources, int32_t count, bool light_enabled)
+    // Ticks until `count` frames are submitted
+    bool SubmitFrames(loom::Graph& graph, ResourceContext& resources, int32_t count)
     {
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::nanoseconds(k_TimeoutNs);
         int32_t submitted = 0;
@@ -200,6 +204,17 @@ namespace
             return false;
         }
 
+        return true;
+    }
+
+    // SubmitFrames, and checks that each pass ran or skipped as `light_enabled` says
+    bool TickFrames(loom::Graph& graph, ResourceContext& resources, int32_t count, bool light_enabled)
+    {
+        if (!SubmitFrames(graph, resources, count))
+        {
+            return false;
+        }
+
         const std::span<const loom::PassDecision> decisions = graph.LastPlan().Decisions;
         const bool lightRan = decisions[Light].Reason == loom::SkipReason::Ran;
         const bool othersRan = decisions[Cull].Reason == loom::SkipReason::Ran &&
@@ -236,7 +251,7 @@ namespace
             return 1;
         }
 
-        failures += CheckPixels(ReadScreen(resources, graph, screen), k_Size, "Lit frame", &ExpectedLit);
+        failures += CheckPixels(ReadScreen(resources, graph, screen, k_ScreenExtent), k_Size, "Lit frame", &ExpectedLit);
 
         graph.Enable(k_Light, false);
 
@@ -245,7 +260,7 @@ namespace
             return failures + 1;
         }
 
-        failures += CheckPixels(ReadScreen(resources, graph, screen), k_Size, "Clear fallback", &ExpectedFallback);
+        failures += CheckPixels(ReadScreen(resources, graph, screen, k_ScreenExtent), k_Size, "Clear fallback", &ExpectedFallback);
 
         const uint32_t presents = target.PresentCount();
 
@@ -335,6 +350,66 @@ namespace
         return failures;
     }
 
+    // Draws into each imported image in turn, on one graph
+    int32_t RunImportTest(HeadlessBoot& boot)
+    {
+        ResourceContext& resources = boot.Gpu.Resources();
+        loom::CollectingSink sink;
+
+        const RealizeArguments arguments
+        {
+            .Bundle = boot.Content.Bundles().front().Bundle,
+            .Filter = boot.Device.Filter(),
+            .Resources = resources,
+            .Device = *boot.Device.Rhi().GetDevice(),
+            .FrameSlots = k_FrameSlots,
+            .Sink = sink,
+            .Targets = {},
+            .TargetSettleSeconds = 0.0,
+            .ForcedPaths = {},
+        };
+
+        std::unique_ptr<loom::Graph> graph = BuildAndRealize(arguments, &loom_import::BuildImportGraph);
+
+        if (!graph)
+        {
+            return 1;
+        }
+
+        int32_t failures = 0;
+        std::vector<GraphicsResource> images;
+
+        for (const loom::Extent2D extent : loom_import::k_Extents)
+        {
+            graph->Supply(loom_import::k_Imported, loom_import::CreateImported(resources, extent), ImageUsageBits::Invalid);
+
+            if (!SubmitFrames(*graph, resources, k_FrameSlots))
+            {
+                ++failures;
+                break;
+            }
+
+            images.push_back(graph->ImageOf(loom_import::k_Imported));
+            const std::vector<std::byte> pixels = ReadScreen(resources, *graph, images.back(), extent);
+            failures += loom_import::ImportMatches(pixels, extent) ? 0 : 1;
+        }
+
+        graph.reset();
+
+        for (const GraphicsResource image : images)
+        {
+            DestroyResource(resources, image);
+        }
+
+        if (sink.ErrorCount() != 0)
+        {
+            PrintDiagnostics(sink);
+            ++failures;
+        }
+
+        return failures;
+    }
+
 }
 
 int main(int argc, char* argv[])
@@ -357,6 +432,7 @@ int main(int argc, char* argv[])
     const loom::ForcedPath forceSingle[]{ loom::ForcedPath{ .List = k_DepthList, .Path = k_SinglePath } };
     int32_t failures = RunTest(boot, {});
     failures += RunTest(boot, forceSingle);
+    failures += RunImportTest(boot);
 
     if (failures != 0)
     {
@@ -364,6 +440,6 @@ int main(int argc, char* argv[])
         return 1;
     }
 
-    std::cout << "LoomDrawTest: both depth paths, the draw passes and the Clear fallback match the CPU\n";
+    std::cout << "LoomDrawTest: both depth paths, the draw passes, the Clear fallback and the imports match the CPU\n";
     return 0;
 }
