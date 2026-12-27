@@ -20,6 +20,64 @@ internal void CompareSwapMarkerKey(inout uint hiA, inout uint loA, inout uint hi
     }
 }
 
+internal bool IsMarkerContentBefore(MarkerRecord a, MarkerRecord b)
+{
+    const uint wordsA[12] =
+    {
+        asuint(a.OctPos.x), asuint(a.OctPos.y),
+        asuint(a.F.x), asuint(a.F.y), asuint(a.F.z), asuint(a.F.w),
+        a.LipHalf, a.Meta, a.TerraneVolc, a.VolcHalfs, a.CoverHalfs, a.TectHalfs,
+    };
+    const uint wordsB[12] =
+    {
+        asuint(b.OctPos.x), asuint(b.OctPos.y),
+        asuint(b.F.x), asuint(b.F.y), asuint(b.F.z), asuint(b.F.w),
+        b.LipHalf, b.Meta, b.TerraneVolc, b.VolcHalfs, b.CoverHalfs, b.TectHalfs,
+    };
+
+    for (uint w = 0u; w < 12u; ++w)
+    {
+        if (wordsA[w] != wordsB[w])
+        {
+            return wordsA[w] < wordsB[w];
+        }
+    }
+
+    return false;
+}
+
+// Markers that meet at one position stay together, and their slots come from an atomic counter. So their content
+// decides the order. Each lane changes only the keys of its own cell.
+internal void OrderTiedMarkersByContent(uint tileBase, uint cellStart, uint cellEnd)
+{
+    for (uint i = cellStart + 1u; i < cellEnd; ++i)
+    {
+        for (uint j = i; j > cellStart; --j)
+        {
+            const uint keyLo = gs_MarkerKeyLo[j];
+            const uint previousLo = gs_MarkerKeyLo[j - 1u];
+            const bool isTie = (gs_MarkerKeyHi[j] == gs_MarkerKeyHi[j - 1u])
+                && ((keyLo & ~0x1FFu) == (previousLo & ~0x1FFu));
+
+            if (!isTie)
+            {
+                break;
+            }
+
+            const MarkerRecord current = MarkerPoolRW[tileBase + (keyLo & 0x1FFu)];
+            const MarkerRecord previous = MarkerPoolRW[tileBase + (previousLo & 0x1FFu)];
+
+            if (!IsMarkerContentBefore(current, previous))
+            {
+                break;
+            }
+
+            gs_MarkerKeyLo[j] = previousLo;
+            gs_MarkerKeyLo[j - 1u] = keyLo;
+        }
+    }
+}
+
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
@@ -59,7 +117,7 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
     const uint tileBase = poolTile * k_MarkerTileCapacity;
 
     // Step 1: Load 8 keys per thread (64 threads x 8 = 512 slots).
-    // Deterministic 48-bit OctPos hash breaks intra-cell ties independently of MarkerMigrateCS slot order.
+    // A 48-bit hash of OctPos orders the markers of a cell. The slot only names the marker.
     static const uint k_KeysPerThread = 8u;
     uint localKeyHi[k_KeysPerThread];
     uint localKeyLo[k_KeysPerThread];
@@ -278,6 +336,8 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
     const uint cStart = gs_CellStart[lane];
     const uint cEnd = gs_CellEnd[lane];
     const uint cCount = (cStart < cEnd) ? (cEnd - cStart) : 0u;
+    OrderTiedMarkersByContent(tileBase, cStart, cEnd);
+
     const float tSelf = ThicknessIn[cell];
     // the buffer has thickness x damage
     const float dmgSelf = DamageIn[cell] / max(tSelf, k_TracerFloor);

@@ -75,6 +75,43 @@ TEST(Timeline, StartAndEndAreAlwaysDue)
     EXPECT_NEAR(time.NowMy(), 10.0, 0.5 * k_StepMy);
 }
 
+TEST(Timeline, StopAndStartMoveNoDueTime)
+{
+    Timeline whole{ k_SpanMy, k_StepMy };
+    whole.Listen(TimelineListener::SlowProcesses, 1.0);
+    Timeline first = whole;
+    first.StopAt(200.0);
+    EXPECT_TRUE(first.StopsEarly());
+    EXPECT_NEAR(static_cast<double>(first.LastStep()) * k_StepMy, 200.0, 0.5 * k_StepMy);
+    Timeline second = whole;
+    second.StartAt(first.LastStep());
+    EXPECT_FALSE(second.StopsEarly());
+
+    std::vector<int32_t> wholeSteps;
+    std::vector<int32_t> partSteps;
+
+    for (; !whole.AtEnd(); whole.Advance())
+    {
+        if (whole.IsDue(TimelineListener::SlowProcesses))
+        {
+            wholeSteps.push_back(whole.Step());
+        }
+    }
+
+    for (Timeline* part : { &first, &second })
+    {
+        for (; !part->AtEnd(); part->Advance())
+        {
+            if (part->IsDue(TimelineListener::SlowProcesses))
+            {
+                partSteps.push_back(part->Step());
+            }
+        }
+    }
+
+    EXPECT_EQ(wholeSteps, partSteps);
+}
+
 TEST(Timeline, ListenerWithoutScheduleIsNeverDue)
 {
     const Timeline time{ 10.0, k_StepMy };

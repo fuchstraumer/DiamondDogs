@@ -66,6 +66,9 @@ namespace continuum::sphere
             {
                 const int64_t allocBytes = static_cast<int64_t>(k_MarkerAllocHeaderInts + cfg.MarkerPoolTiles)
                     * static_cast<int64_t>(sizeof(int32_t));
+                graph.Import(loom::BufferImportDeclaration{ .Key = MarkerPoolKey, .ByteSize = sizes.MarkerPool });
+                graph.Import(loom::BufferImportDeclaration{ .Key = MarkerPageTableKey, .ByteSize = sizes.MarkerTileU1 });
+                graph.Import(loom::BufferImportDeclaration{ .Key = MarkerTileCountKey, .ByteSize = sizes.MarkerTileU1 });
                 graph.Import(loom::BufferImportDeclaration{ .Key = MarkerAllocatorKey, .ByteSize = allocBytes });
                 graph.Import(loom::BufferImportDeclaration{ .Key = RockFamilyKey, .ByteSize = sizes.CellF1 * k_MarkerFamilyCount });
                 graph.Import(loom::BufferImportDeclaration{ .Key = FoldFieldKey, .ByteSize = sizes.CellF4 });
@@ -159,20 +162,12 @@ namespace continuum::sphere
                 return;
             }
 
-            const int64_t poolBytes = static_cast<int64_t>(cfg.MarkerPoolTiles)
-                * static_cast<int64_t>(k_MarkerTileCapacity)
-                * static_cast<int64_t>(k_MarkerRecordBytes);
-            const int64_t tileU32Bytes = static_cast<int64_t>(cfg.MarkerTileCount) * static_cast<int64_t>(sizeof(uint32_t));
             const int64_t migrateRecBytes = static_cast<int64_t>(cfg.MarkerMigrateCap) * static_cast<int64_t>(k_MarkerRecordBytes);
             const int64_t migrateCellBytes = static_cast<int64_t>(cfg.MarkerMigrateCap) * static_cast<int64_t>(sizeof(uint32_t));
 
-            DeclarePersistentBuffer(graph, MarkerPoolKey, poolBytes, cfg);
-            DeclarePersistentBuffer(graph, MarkerPageTableKey, tileU32Bytes, cfg);
-            DeclarePersistentBuffer(graph, MarkerTileCountKey, tileU32Bytes, cfg);
-
             DeclarePerFrameBuffer(graph, MarkerMigrateBufKey, migrateRecBytes);
             DeclarePerFrameBuffer(graph, MarkerMigrateCellKey, migrateCellBytes);
-            DeclarePerFrameBuffer(graph, MarkerTileNeedKey, tileU32Bytes);
+            DeclarePerFrameBuffer(graph, MarkerTileNeedKey, sizes.MarkerTileU1);
             DeclarePerFrameBuffer(graph, MarkerTraitRawKey, sizes.CellF1);
         }
 

@@ -1,4 +1,4 @@
-"""Physics tests (C1 to C11) for PlanetContinuumSphere: mass, water, a rigid turn, the assembly of the solver's matrix, wear, strain, shelf rock, uplift, the ages of land, saved frames, and terranes.
+"""Physics tests (C1 to C12) for PlanetContinuumSphere: mass, water, a rigid turn, the assembly of the solver's matrix, wear, strain, shelf rock, uplift, the ages of land, saved frames, terranes, and checkpoints.
 
 Each test makes its own small runs and compares them with an exact answer or a second derivation. Prints a table, and exits 0 if every
 test passes or 1 otherwise. Names on the command line select tests: test_tectonics.py c1 c3
@@ -420,6 +420,50 @@ def test_c11_terranes_are_pieces_of_crust() -> TestResult:
     )
 
 
+def test_c12_a_checkpoint_goes_on() -> TestResult:
+    # A run that stops, writes its state and goes on in a new process must be the run that never stopped, bit for bit. The stop lies between two
+    # updates of the slow processes: at an update, the sea, the basins and the plate bending are made again, and a checkpoint without them passes.
+    t0 = time.perf_counter()
+    start = [f"--planet={OUR_PLANET.as_posix()}", "--order=5", "--span-my=200", "--capture-every-my=5"]
+    whole_dir = run_planet("c12_whole", start)
+    step_my = json.loads((whole_dir / "summary.json").read_text(encoding="utf-8"))["dt_my"]
+    slow_steps = {round(my / step_my) for my in range(201)}
+    stop_step = next(step for step in range(round(90.0 / step_my), round(200.0 / step_my)) if step not in slow_steps)
+
+    for old in (OUT_ROOT / "c12_stop").glob("*.ckpt"):
+        old.unlink()
+
+    stop_dir = run_planet("c12_stop", [*start, f"--stop-my={stop_step * step_my:.4f}"])
+    checkpoint = next(stop_dir.glob("*.ckpt"))
+    on_dir = run_planet("c12_on", [*start, f"--resume={checkpoint.as_posix()}"])
+    whole, whole_frames = load_channels(whole_dir), load_frames(whole_dir)["frames"]
+    different, counts = set(), []
+
+    for part_dir in (stop_dir, on_dir):
+        part, part_frames = load_channels(part_dir), load_frames(part_dir)["frames"]
+        whole_at = {frame["t_my"]: k for k, frame in enumerate(whole_frames)}
+        picks = [whole_at[frame["t_my"]] for frame in part_frames]
+        counts.append(len(picks))
+        different |= {name for name in whole if not np.array_equal(whole[name][picks], part[name], equal_nan=True)}
+        different |= {"sea level" for frame, k in zip(part_frames, picks) if frame["sea_level_km"] != whole_frames[k]["sea_level_km"]}
+
+    rifts = [json.loads((folder / "summary.json").read_text(encoding="utf-8"))["heat_rifts"] for folder in (whole_dir, on_dir)]
+
+    try:
+        run_planet("c12_other_start", [*start, "--seed=5", f"--resume={checkpoint.as_posix()}"])
+        refused = False
+    except RuntimeError as error:
+        refused = "another start" in str(error)
+
+    return TestResult(
+        name="C12 A checkpoint goes on",
+        passed=sum(counts) == len(whole_frames) and not different and rifts[0] == rifts[1] and refused,
+        measured=f"{counts[0]} + {counts[1]} of {len(whole_frames)} frames, {len(whole)} fields, different: {', '.join(sorted(different)[:4]) or 'none'}, rifts {'the same' if rifts[0] == rifts[1] else 'differ'}, other seed {'refused' if refused else 'accepted'}",
+        target="all, none, the same, refused",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
 def nested_places(order: int) -> tuple[np.ndarray, np.ndarray]:
     # column and row in its face of each cell, from the bits of the nested number
     cell = np.arange(1 << (2 * order))
@@ -451,7 +495,8 @@ def main() -> int:
 
     tests = [test_c1_crust_is_booked, test_c2_water_is_constant, test_c3_a_continent_turns_as_one, test_c4_direct_assembly_matches_probes, test_c5_steep_land_wears,
              test_c6_wear_takes_old_cracks, test_c7_wear_takes_shelf_rock,
-             test_c8_squeezed_crust_rises, test_c9_ages_of_land_and_heat, test_c10_saving_changes_nothing, test_c11_terranes_are_pieces_of_crust]
+             test_c8_squeezed_crust_rises, test_c9_ages_of_land_and_heat, test_c10_saving_changes_nothing, test_c11_terranes_are_pieces_of_crust,
+             test_c12_a_checkpoint_goes_on]
     wanted = sys.argv[1:]
 
     if wanted:

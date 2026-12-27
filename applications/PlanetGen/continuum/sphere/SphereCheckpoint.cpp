@@ -1,0 +1,248 @@
+#include "SphereCheckpoint.hpp"
+#include "Checkpoint.hpp"
+#include "LoomGraph.hpp"
+#include "ResourceContext.hpp"
+#include "SphereGpu.hpp"
+#include "SphereRifts.hpp"
+#include "SphereTypes.hpp"
+#include "Timeline.hpp"
+#include "content/HashSink.hpp"
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <format>
+#include <iostream>
+#include <optional>
+#include <print>
+#include <span>
+#include <string>
+#include <string_view>
+#include <type_traits>
+#include <utility>
+#include <vector>
+
+namespace continuum::sphere
+{
+
+namespace
+{
+    constexpr std::string_view LiveSourcesBlock = "Host.LiveSources";
+    constexpr std::string_view HeatBlock = "Host.Heat";
+    constexpr std::string_view RiftTimesBlock = "Host.RiftTimes";
+    constexpr std::string_view RiftEventsBlock = "Host.RiftEvents";
+
+    static_assert(std::is_trivially_copyable_v<MantleSourceSpec>);
+    static_assert(std::is_trivially_copyable_v<RiftEvent>);
+
+    template<typename T>
+    [[nodiscard]] bool LoadBlock(const CheckpointReader& checkpoint,
+                                 std::string_view name,
+                                 std::vector<T>& out_values)
+    {
+        const std::optional<std::span<const std::byte>> block = checkpoint.Block(name);
+
+        if (!block.has_value() || (block->size() % sizeof(T)) != 0u)
+        {
+            std::println(stderr, "PlanetContinuumSphere: the checkpoint has no valid block {}", name);
+            return false;
+        }
+
+        out_values.resize(block->size() / sizeof(T));
+        std::ranges::copy(*block, std::as_writable_bytes(std::span{ out_values }).begin());
+        return true;
+    }
+}
+
+foundation::content::Hash128 HashOfStart(const SphereMeshData& mesh, const SphereSceneData& scene) noexcept
+{
+    const std::array<double, 4> numbers
+    {
+        mesh.RadiusKm,
+        scene.Time.StepMy(),
+        scene.DriveBlendStartMy,
+        scene.DriveBlendEndMy,
+    };
+    foundation::content::HashSink sink{};
+    sink.WriteRawBytes(std::as_bytes(std::span{ numbers }));
+    sink.WriteRawBytes(std::as_bytes(std::span{ scene.T0 }));
+    sink.WriteRawBytes(std::as_bytes(std::span{ scene.Trait0 }));
+    sink.WriteRawBytes(std::as_bytes(std::span{ scene.TerraneSeed }));
+    sink.WriteRawBytes(std::as_bytes(std::span{ scene.DriveA }));
+    sink.WriteRawBytes(std::as_bytes(std::span{ scene.DriveB }));
+    sink.WriteRawBytes(std::as_bytes(std::span{ scene.MantleSourceRecords }));
+    return sink.Finish();
+}
+
+std::optional<CheckpointReader> OpenCheckpointForRun(const std::filesystem::path& path,
+                                                     const SphereMeshData& mesh,
+                                                     SphereSceneData& scene)
+{
+    CheckpointResult<CheckpointReader> opened = CheckpointReader::Open(path);
+
+    if (!opened.has_value())
+    {
+        std::println(stderr, "PlanetContinuumSphere: {}: {}", path.string(), ToString(opened.error()));
+        return std::nullopt;
+    }
+
+    const CheckpointHeader& header = opened->Header();
+
+    if (header.Order != mesh.Order)
+    {
+        std::println(stderr,
+                     "PlanetContinuumSphere: {} has order {}, this run has order {}",
+                     path.string(),
+                     header.Order,
+                     mesh.Order);
+        return std::nullopt;
+    }
+
+    const foundation::content::Hash128 startHash = HashOfStart(mesh, scene);
+
+    if (header.StartHash.Low != startHash.Low || header.StartHash.High != startHash.High)
+    {
+        std::println(stderr,
+                     "PlanetContinuumSphere: {} comes from another start. Give the options of its run again.",
+                     path.string());
+        return std::nullopt;
+    }
+
+    if (header.Step < 0 || header.Step >= scene.Time.LastStep())
+    {
+        std::println(stderr, "PlanetContinuumSphere: {} is not before the end of this run", path.string());
+        return std::nullopt;
+    }
+
+    scene.Time.StartAt(header.Step);
+    return std::move(*opened);
+}
+
+HostRunState StartHostState(const SphereSceneData& scene)
+{
+    return HostRunState
+    {
+        .LiveSources = scene.MantleSources,
+        .HeatRifts = MakeHeatRiftState(0.0),
+        .ActiveLipSource = -1,
+    };
+}
+
+std::optional<HostRunState> LoadHostState(const CheckpointReader& checkpoint)
+{
+    HostRunState host
+    {
+        .LiveSources = {},
+        .HeatRifts = MakeHeatRiftState(0.0),
+        .ActiveLipSource = checkpoint.Header().ActiveLipSource,
+    };
+    const size_t heatCells = host.HeatRifts.Heat.size();
+    std::vector<double> times;
+
+    const bool loaded = LoadBlock(checkpoint, LiveSourcesBlock, host.LiveSources)
+        && LoadBlock(checkpoint, HeatBlock, host.HeatRifts.Heat)
+        && LoadBlock(checkpoint, RiftTimesBlock, times)
+        && LoadBlock(checkpoint, RiftEventsBlock, host.HeatRifts.Events);
+
+    if (!loaded || host.HeatRifts.Heat.size() != heatCells || times.size() != 2u)
+    {
+        return std::nullopt;
+    }
+
+    host.HeatRifts.LastTimeMy = times[0];
+    host.HeatRifts.LastRiftMy = times[1];
+    return host;
+}
+
+bool SaveCheckpoint(ResourceContext& resources,
+                    const loom::Graph& graph,
+                    const SimResources& sim,
+                    const SphereMeshData& mesh,
+                    const Timeline& time,
+                    const foundation::content::Hash128& start_hash,
+                    const HostRunState& host,
+                    const std::filesystem::path& out_dir)
+{
+    using HostBlock = std::pair<std::string_view, std::span<const std::byte>>;
+    const std::array<double, 2> riftTimes{ host.HeatRifts.LastTimeMy, host.HeatRifts.LastRiftMy };
+    const std::array<HostBlock, 4> hostBlocks
+    {
+        HostBlock{ LiveSourcesBlock, std::as_bytes(std::span{ host.LiveSources }) },
+        HostBlock{ HeatBlock, std::as_bytes(std::span{ host.HeatRifts.Heat }) },
+        HostBlock{ RiftTimesBlock, std::as_bytes(std::span{ riftTimes }) },
+        HostBlock{ RiftEventsBlock, std::as_bytes(std::span{ host.HeatRifts.Events }) },
+    };
+    std::vector<CheckpointBlockSpec> specs;
+    specs.reserve(sim.State.size() + hostBlocks.size());
+    uint64_t largest = 0u;
+
+    for (const StateBuffer& state : sim.State)
+    {
+        specs.push_back(CheckpointBlockSpec{ .Name = state.Name, .ByteSize = state.ByteSize });
+        largest = std::max(largest, state.ByteSize);
+    }
+
+    for (const HostBlock& block : hostBlocks)
+    {
+        specs.push_back(CheckpointBlockSpec{ .Name = block.first, .ByteSize = block.second.size() });
+    }
+
+    const CheckpointMoment moment
+    {
+        .Order = mesh.Order,
+        .CellCount = static_cast<uint32_t>(mesh.CellCount),
+        .Step = time.Step(),
+        .ActiveLipSource = host.ActiveLipSource,
+        .StepMy = time.StepMy(),
+        .StartHash = start_hash,
+    };
+    const std::filesystem::path path = out_dir / std::format("checkpoint_{:06.1f}my.ckpt", time.NowMy());
+    CheckpointResult<CheckpointWriter> created = CheckpointWriter::Create(path, moment, specs);
+
+    if (!created.has_value())
+    {
+        std::println(stderr, "PlanetContinuumSphere: {}: {}", path.string(), ToString(created.error()));
+        return false;
+    }
+
+    GraphicsResource staging{};
+
+    if (!CreateReadbackBuffer(resources, largest, "Sphere.CheckpointReadback", staging))
+    {
+        return false;
+    }
+
+    bool read = true;
+
+    for (const StateBuffer& state : sim.State)
+    {
+        read = read && ReadbackBytes(resources, graph, state.Buffer, staging, created->Block(state.Name));
+    }
+
+    for (const HostBlock& block : hostBlocks)
+    {
+        std::ranges::copy(block.second, created->Block(block.first).begin());
+    }
+
+    const bool destroyed = WaitAndDestroy(resources, staging);
+
+    if (!read || !destroyed)
+    {
+        return false;
+    }
+
+    const CheckpointError finished = created->Finish();
+
+    if (finished != CheckpointError::Success)
+    {
+        std::println(stderr, "PlanetContinuumSphere: {}: {}", path.string(), ToString(finished));
+        return false;
+    }
+
+    const std::string pathText = path.string();
+    std::cout << std::format("[checkpoint] t={:.2f} My step {}: {}\n", time.NowMy(), time.Step(), pathText);
+    return true;
+}
+
+}

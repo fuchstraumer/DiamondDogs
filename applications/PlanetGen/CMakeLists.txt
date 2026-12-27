@@ -15,6 +15,8 @@ lodestone_add_shader_cook(planet_continuum_shaders
 set_target_properties(planet_continuum_shaders PROPERTIES FOLDER "Applications/PlanetGen")
 
 add_library(planet_continuum_start STATIC
+    "continuum/sphere/Checkpoint.cpp"
+    "continuum/sphere/Checkpoint.hpp"
     "continuum/sphere/MantleSchedule.cpp"
     "continuum/sphere/MantleSchedule.hpp"
     "continuum/sphere/MantleSources.cpp"
@@ -47,6 +49,8 @@ diamond_dogs_add_pch(planet_continuum_start LIBRARY)
 
 add_executable(PlanetContinuumSphere
     "continuum/sphere_main.cpp"
+    "continuum/sphere/SphereCheckpoint.cpp"
+    "continuum/sphere/SphereCheckpoint.hpp"
     "continuum/sphere/SphereGpu.cpp"
     "continuum/sphere/SphereGpu.hpp"
     "continuum/sphere/SphereGraph.cpp"

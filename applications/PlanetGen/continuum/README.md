@@ -240,6 +240,21 @@ drive arcs alike). `vor500_heat3_o7`: rift swell 1.1 to 1.2 km at most, the rais
 - Each listener is due at the start, at the step nearest to each multiple of its interval, and at the end.
 - The step has one length for the whole run, from the strongest drive of the span. So the span still changes the planet a little.
 
+## Checkpoints (`Checkpoint.hpp`, `SphereCheckpoint.hpp`)
+
+A checkpoint is the whole state of a run at one moment, in one file. A run that goes on from it gives the same bits as a run that never stopped (test C12).
+
+- `--checkpoint-every-my=50` writes one every 50 My and one at the end. `--stop-my=200` writes one at 200 My and stops. The length of the step and all due times stay those of the whole span.
+- `--resume=<file>` goes on. Give the options of the run again. Options that set the start (planet, seed, span, outline, drive) must be the same: the file has a hash of the start, and another start is refused.
+  Other options may change (`--wear`, `--argand`, `--capture-every-my`), so one checkpoint can have several futures. The output folder has only the frames from the checkpoint on.
+- **The moment is before all work that is due then.** The slow update of that time belongs to the run that goes on. So the end of a run, which is always a slow update, never gets into a checkpoint.
+- **What is in it:** every buffer that `CreateSimResources` makes with `createState`, `createHostState` or `createEmptyState`, and `HostRunState` (live mantle sources, heat under the continents, rifts, the active flood basalt).
+  A new buffer that a later step reads must go through one of these. The maps of the markers are in it too, because a frame at that moment shows them.
+- **What is not:** all that a step makes again before it reads it (solver, drive, mantle swells, arcs, connected ocean).
+- Zero one block of the file and go on: the planet differs. This was done for each block (2026-12-26); only `Host.RiftEvents` changes no field, because it is the list for `summary.json`. At a time when a slow update is due, the sea state, the basin targets and the plate bending are made again, so only a stop between two updates tests them.
+- The file has the name `.part` until it is whole and on the disk. Raise `k_CheckpointVersion` when the meaning of a block changes, such as the layout of a marker.
+- Size: 7 MB at order 5, 28 MB at order 6, times 4 for each order.
+
 ## Captures (sphere)
 
 The sheet is 3 x 2 panels (2304 x 768): atlas, thickness, mantle / trait, strain rate, motion. The mantle panel shows

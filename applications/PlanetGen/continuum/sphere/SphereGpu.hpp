@@ -45,6 +45,13 @@ namespace continuum::sphere
                                              std::span<const std::byte> initial_bytes,
                                              std::string_view name,
                                              GraphicsResource& out_handle);
+    // Without initial data: the first pass writes it
+    bool CreateAndSupplyEmptyBuffer(ResourceContext& resources,
+                                    loom::Graph& graph,
+                                    loom::ResourceKey<loom::Buffer> key,
+                                    uint64_t byte_size,
+                                    std::string_view name,
+                                    GraphicsResource& out_handle);
     bool UploadHostFloats(ResourceContext& resources,
                           GraphicsResource dst,
                           std::span<const float> src);
@@ -93,6 +100,11 @@ namespace continuum::sphere
                    ResourceContext& resources,
                    loom::PassGroupKey group,
                    GpuTimeBook& book);
+    bool ReadbackBytes(ResourceContext& resources,
+                       const loom::Graph& graph,
+                       GraphicsResource src,
+                       GraphicsResource staging,
+                       std::span<std::byte> dst);
     bool ReadbackFloats(ResourceContext& resources,
                         const loom::Graph& graph,
                         GraphicsResource src,

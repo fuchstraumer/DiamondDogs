@@ -12,6 +12,7 @@ namespace continuum::sphere
 Timeline::Timeline() noexcept :
     stepMy{ 0.0 },
     stepCount{ 0 },
+    lastStep{ 0 },
     step{ 0 },
     dueSteps{}
 {
@@ -20,6 +21,7 @@ Timeline::Timeline() noexcept :
 Timeline::Timeline(double span_my, double longest_step_my) :
     stepMy{ longest_step_my },
     stepCount{ std::max(1, static_cast<int32_t>(std::round(span_my / longest_step_my))) },
+    lastStep{ stepCount },
     step{ 0 },
     dueSteps{}
 {
@@ -55,6 +57,16 @@ void Timeline::Advance() noexcept
     ++step;
 }
 
+void Timeline::StartAt(int32_t first_step) noexcept
+{
+    step = first_step;
+}
+
+void Timeline::StopAt(double stop_my) noexcept
+{
+    lastStep = std::clamp(static_cast<int32_t>(std::round(stop_my / stepMy)), 1, stepCount);
+}
+
 bool Timeline::IsDue(TimelineListener listener) const noexcept
 {
     return std::ranges::binary_search(dueSteps[static_cast<size_t>(listener)], step);
@@ -62,7 +74,7 @@ bool Timeline::IsDue(TimelineListener listener) const noexcept
 
 bool Timeline::AtEnd() const noexcept
 {
-    return step >= stepCount;
+    return step >= lastStep;
 }
 
 int32_t Timeline::Step() const noexcept
@@ -73,6 +85,16 @@ int32_t Timeline::Step() const noexcept
 int32_t Timeline::StepCount() const noexcept
 {
     return stepCount;
+}
+
+int32_t Timeline::LastStep() const noexcept
+{
+    return lastStep;
+}
+
+bool Timeline::StopsEarly() const noexcept
+{
+    return lastStep < stepCount;
 }
 
 double Timeline::StepMy() const noexcept

@@ -1,4 +1,5 @@
 set(PLANET_CONTINUUM_TEST_SOURCES
+    test_checkpoint.cpp
     test_mantle_schedule.cpp
     test_timeline.cpp
 )

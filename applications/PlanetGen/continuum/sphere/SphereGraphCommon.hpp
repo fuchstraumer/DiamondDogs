@@ -32,6 +32,8 @@ namespace continuum::sphere::detail
         int64_t EdgeF1;
         int64_t EdgeF4;
         int64_t Partial;
+        int64_t MarkerPool;
+        int64_t MarkerTileU1;
     };
 
     [[nodiscard]] inline GraphBufferSizes GetGraphBufferSizes(const GraphConfig& cfg)
@@ -44,6 +46,10 @@ namespace continuum::sphere::detail
         const int64_t edgeF1Bytes = static_cast<int64_t>(cfg.EdgeCount) * static_cast<int64_t>(sizeof(float));
         const int64_t edgeF4Bytes = edgeF1Bytes * 4;
         const int64_t partialBytes = static_cast<int64_t>(cfg.PartialCount) * static_cast<int64_t>(sizeof(float));
+        const int64_t markerPoolBytes = static_cast<int64_t>(cfg.MarkerPoolTiles)
+            * static_cast<int64_t>(k_MarkerTileCapacity)
+            * static_cast<int64_t>(k_MarkerRecordBytes);
+        const int64_t markerTileU1Bytes = static_cast<int64_t>(cfg.MarkerTileCount) * static_cast<int64_t>(sizeof(uint32_t));
 
         return GraphBufferSizes
         {
@@ -54,7 +60,9 @@ namespace continuum::sphere::detail
             .EdgeU2 = edgeU2Bytes,
             .EdgeF1 = edgeF1Bytes,
             .EdgeF4 = edgeF4Bytes,
-            .Partial = partialBytes
+            .Partial = partialBytes,
+            .MarkerPool = markerPoolBytes,
+            .MarkerTileU1 = markerTileU1Bytes
         };
     }
 

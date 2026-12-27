@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace continuum::sphere
@@ -142,6 +143,9 @@ namespace continuum::sphere
         int32_t DumpSolveStep;
         double SpanMy;
         double CaptureEveryMy;
+        double CheckpointEveryMy; // 0 = none
+        double StopMy;            // 0 = at the end of the span
+        std::filesystem::path ResumeFile;
         double Argand;
         double ChannelScale;
         double TraitLog2Span;
@@ -343,6 +347,9 @@ namespace continuum::sphere
         GraphicsResource MantleSources;
         GraphicsResource Vel;
         GraphicsResource CellReadback;
+        GraphicsResource MarkerPool;
+        GraphicsResource MarkerPageTable;
+        GraphicsResource MarkerTileCount;
         GraphicsResource MarkerAllocator;
         GraphicsResource RockFamily;
         GraphicsResource FoldField;
@@ -392,9 +399,18 @@ namespace continuum::sphere
         int64_t Bytes;
     };
 
+    // A buffer that the next step or the next frame needs, so a checkpoint has it
+    struct StateBuffer
+    {
+        std::string_view Name;
+        GraphicsResource Buffer;
+        uint64_t ByteSize;
+    };
+
     struct SimResources
     {
         SimBuffers Buffers;
+        std::vector<StateBuffer> State;
         std::vector<GraphicsResource> MgImports;
         GraphicsResource BicgScalars;
         GraphicsResource BicgScalarsReadback;
@@ -404,6 +420,7 @@ namespace continuum::sphere
 
     struct RunResult
     {
+        int32_t FirstStep; // above 0 for a run from a checkpoint
         double V0Km3;
         double FinalVolKm3;
         double FinalPlumeVolKm3;

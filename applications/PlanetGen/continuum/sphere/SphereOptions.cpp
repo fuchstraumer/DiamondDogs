@@ -37,6 +37,9 @@ namespace continuum::sphere
             .DumpSolveStep = -1,
             .SpanMy = 600.0,
             .CaptureEveryMy = 5.0,
+            .CheckpointEveryMy = 0.0,
+            .StopMy = 0.0,
+            .ResumeFile = {},
             .Argand = 0.45,
             .ChannelScale = 1.0,
             .TraitLog2Span = 2.5,
@@ -156,6 +159,9 @@ namespace continuum::sphere
             .Value("order", out_options.Order, ValueRange<uint32_t>{ 3u, 9u }, "N", "HEALPix grid order. A tile of markers needs order 3.")
             .Value("span-my", out_options.SpanMy, ValueRange<double>{ 0.01, 10000.0 }, "My", "Length of the run in My.")
             .Value("capture-every-my", out_options.CaptureEveryMy, ValueRange<double>{ 0.01, 10000.0 }, "My", "Time between two frames in My.")
+            .Value("checkpoint-every-my", out_options.CheckpointEveryMy, ValueRange<double>{ 0.0, 10000.0 }, "My", "Time between two checkpoints in My, and one at the end. 0: none.")
+            .Value("stop-my", out_options.StopMy, ValueRange<double>{ 0.0, 10000.0 }, "My", "Write a checkpoint at this time and stop. 0: run the whole span.")
+            .Value("resume", out_options.ResumeFile, "file", "Go on from this checkpoint. Give the options of its run again; those that do not set the start may change.")
             .Toggle("dump-raw", out_options.DumpRawFrames, "Write the raw frames that the patch tool and the climate read.")
             .List("dump-raw-window", dumpRawWindow, "from,to", "Write raw frames only in [from, to] My.")
             .Choice("validation", out_options.Validation, std::span<const NamedValue<rhi::ValidationLayers>>{ k_ValidationChoices }, "Vulkan validation layer level.");
@@ -281,6 +287,14 @@ namespace continuum::sphere
         if (!finishRes.Succeeded())
         {
             PrintCliError(finishRes);
+            return ParseOptionsResult::Error;
+        }
+
+        const bool writesCheckpoints = out_options.CheckpointEveryMy > 0.0 || out_options.StopMy > 0.0;
+
+        if (writesCheckpoints && out_options.OutDir.empty())
+        {
+            std::cerr << "PlanetContinuumSphere: a checkpoint needs --out-dir\n";
             return ParseOptionsResult::Error;
         }
 
