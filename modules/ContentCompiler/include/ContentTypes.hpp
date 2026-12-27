@@ -43,6 +43,16 @@ namespace cc
         StopsEarly,
     };
 
+    // Whether the results of a kind go to the store on disk. A kind states it as StoreUsage. A kind that states nothing
+    // is MemoryOnly: a result on disk outlives the program, so a forgotten Version gives wrong content for months.
+    enum class StoreUse : uint8_t
+    {
+        Invalid = 0,
+        MemoryOnly,
+        // Every output must be CpuBytes. Everything that changes the result must be in the key.
+        Disk,
+    };
+
     enum class ArtifactKind : uint8_t
     {
         Invalid = 0,

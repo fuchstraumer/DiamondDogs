@@ -27,6 +27,8 @@ kinds").
 | `src/OpenSourceFile*.cpp` | One per platform: Windows maps the file, others read a copy. |
 | `ExecutorTypes.hpp` | What a kind's `Run` sees: `Inputs`, `Context`, `KindResult`, `Artifact`, `ArtifactRef`, `ContentError`. |
 | `ArtifactTable.hpp` | `ArtifactTable`: every artifact, by slot and generation, with a holder count. |
+| `ArtifactStore.hpp` | `ArtifactStore`: finished results on disk. See "The store on disk". |
+| `src/WriteWholeFile*.cpp` | One per platform: Windows writes through a mapping and waits for the disk, others use a stream. |
 | `Executor.hpp` | `Executor`, `Root`, `RootView`, `Transience`. See "Executor". |
 | `src/NodeRow.hpp` | `NodeRow` and `NodeState`: one row per recipe. |
 | `ParamsBox.hpp` | `ParamsBox`: one kind's params, type-erased. |
@@ -261,6 +263,47 @@ cache would return the old result. So a file enters a graph as a `cc.Source` nod
   folder, or destroy the table first.
 - A platform without mapped files reads a copy. The copy is the snapshot, so nothing is locked there.
 
+## The store on disk
+
+`ArtifactStore` keeps finished results in a folder, so that they survive the program. A kind asks for it, and the app opens the store:
+
+```cpp
+static constexpr cc::StoreUse StoreUsage{ cc::StoreUse::Disk };
+
+const auto store = cc::ArtifactStore::Open({ .Folder = folder, .MaxUnnamedBytes = cc::k_DefaultStoreBytes, .Origin = "card, driver, program" });
+executor.UseStore(**store);
+```
+
+**Which kinds.** Only those whose run costs more than a file. A result on disk outlives the program, so a kind that changes and keeps its `Version` gives wrong
+content until somebody deletes the folder. Put everything that changes the result into the key, for example the hash of a program that the kind starts. The
+`Kind` concept refuses `Disk` for an output that is not `CpuBytes`.
+
+**Loading.** When a row starts, the executor asks the store before it wants the inputs. A stored result makes the row `Succeeded` at once, in the same call, and none
+of its inputs run or load. The outputs are mapped from the file, so nothing is copied, and they count 0 in the transient budget.
+
+**Writing.** Only a `Committed` row is written. A scrub writes nothing; when an edit commits a result that a scrub made, it is written then, with no second run. The
+write runs on the workers when the executor has them, else inside `Tick`. A worker that holds a long run delays it. `Idle` is false until each write has ended, and
+a stop does not interrupt it. A write that fails costs only the file: the result is shown, and `LastProblem` says why.
+
+**The file** is `<key>.ccresult`: a header, a table of outputs, the canonical bytes of the recipe, the origin text, then each output on a multiple of 64 bytes.
+
+- It has a `.part` name until all of it is on the disk, and then it gets its real name in one step. `Open` removes `.part` files that a crash left.
+- `Load` checks the head against its own hash, and compares the recipe byte for byte, as `RecipeTable` does. A file that fails is not used: the recipe runs, and
+  the new result replaces it.
+- `Load` does not check the contents of the outputs, because that reads the whole file. `Verify` does.
+- The origin is for people. It is never compared, so do not copy a store from one card to another: the same key can have other bits there. Move a result as a
+  source file.
+
+**What is deleted.** `MaxUnnamedBytes` limits the results that have no name. Above it, the ones that were not used for the longest time go first (`Load` sets the time of
+the file). It runs at `Open` and after each write.
+
+- `AddName` protects a result for good, and a named result does not count. A name is a small text file with the key in it. A name is never moved to another
+  result: remove it first.
+- The result that was just written always stays, also when it alone is over the limit.
+- If any name file cannot be read, nothing is deleted.
+- On Windows a file that somebody shows cannot be deleted or replaced. It goes another time.
+- Only files with the exact name of a result are ever deleted.
+
 ## Field kinds
 
 `FieldKinds.hpp` holds three CPU kinds on a 2D grid of float samples. They prove the chain from a graph file to a
@@ -485,7 +528,7 @@ cache and the failure memo, so no second table can disagree with it.
 
 | Event | Effect |
 |---|---|
-| `Wanted` 0 to 1 on an `Idle` row | It becomes `Waiting`, and wants each input in turn. |
+| `Wanted` 0 to 1 on an `Idle` row | It becomes `Waiting`. If the store on disk has its result, it is `Succeeded` at once. Else it wants each input in turn. |
 | `Unresolved` reaches 0 on a wanted row | `Ready`: its run is spawned. |
 | `Wanted` reaches 0 on a `Waiting` row | Cancelled: back to `Idle`, and it releases each input in turn. No frame exists yet. |
 | `Wanted` reaches 0 on a `Ready` row | Its run cancels it when it starts. This avoids a second spawn if it is wanted again first. |
@@ -505,6 +548,7 @@ wants its own inputs, which may start them in turn. So one call can start a whol
 1. **`addWant`** on the target: `Wanted` plus 1, and the stronger transience kept. If `Wanted` went 0 to 1 on an `Idle`
    row, the row becomes `Waiting` at once and goes on the `starting` list.
 2. **The loop.** Pop a row from `starting` and call **`startRow`** on it, until the list is empty:
+   - If the store on disk has its result, the row is `Succeeded` now, its dependents are told, and it wants none of its inputs.
    - If any input is `Failed`, the row fails now with `InputFailed` and that input's `Origin`. It wants none of its
      inputs. `failDependents` fails every row that already waits on it.
    - Else, for each input edge: if the input has not succeeded, the row joins the input's `Dependents` and its own
@@ -607,11 +651,14 @@ output with `context.SetOutput(index, artifact)` and reports diagnostics with `c
 only a status, so it is trivially copyable. A failure's diagnostics stay in the executor under a `FailureId`.
 
 **Teardown.** Destroy every `Root` first. Then call `Shutdown()`, tick the scheduler until `Idle()`, and destroy the
-executor. The destructor asserts `Idle()`, then releases each row's outputs. The artifact table's destructor runs
+executor, and after it the store. The destructor asserts `Idle()`, then releases each row's outputs. The artifact table's destructor runs
 after that and asserts that no artifact is left: a hold that remains is a leak in a row or a root. Both asserts are
 Debug only.
 
 ## Executor tests
+
+`test_artifact_store.cpp` (19 tests) covers the store alone and through an executor, with a new session over the same folder as a restart. Twenty-two planted faults
+were caught. The same tests pass with the stream backend of `WriteWholeFile`.
 
 `test_stop_and_progress.cpp` (13 tests) and one test in `test_worker_kinds.cpp` cover stop and progress. Thirteen planted faults were caught, one of them as a
 hang: without the check for a request, a kind that invents `Stopped` starts again without end.

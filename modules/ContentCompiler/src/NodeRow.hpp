@@ -36,6 +36,8 @@ namespace cc
         Transience Strongest{ Transience::Invalid };
         // one for each output of the kind; Succeeded only. The row holds each one in the artifact table
         std::vector<ArtifactRef> Outputs;
+        // Succeeded only: the store on disk has the result, or was told to write it
+        bool IsStored{ false };
         // Failed only
         ContentError Error;
         // Running only: the context in the frame of the run

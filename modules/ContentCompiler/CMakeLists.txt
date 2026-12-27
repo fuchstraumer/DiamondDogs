@@ -1,4 +1,5 @@
 set(CONTENT_COMPILER_HEADERS
+    "${CMAKE_CURRENT_SOURCE_DIR}/include/ArtifactStore.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/ArtifactTable.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/ContentDiagnostic.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/ContentTypes.hpp"
@@ -16,9 +17,11 @@ set(CONTENT_COMPILER_HEADERS
     "${CMAKE_CURRENT_SOURCE_DIR}/src/IngestValidation.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/NodeRow.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/OpenSourceFile.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/WriteWholeFile.hpp"
 )
 
 set(CONTENT_COMPILER_SOURCES
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/ArtifactStore.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ArtifactTable.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ContentTypes.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/Executor.cpp"
@@ -36,9 +39,13 @@ set(CONTENT_COMPILER_SOURCES
 
 # foundation maps files on Windows only
 if(WIN32)
-    list(APPEND CONTENT_COMPILER_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/OpenSourceFileMapped.cpp")
+    list(APPEND CONTENT_COMPILER_SOURCES
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/OpenSourceFileMapped.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/WriteWholeFileMapped.cpp")
 else()
-    list(APPEND CONTENT_COMPILER_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/OpenSourceFileRead.cpp")
+    list(APPEND CONTENT_COMPILER_SOURCES
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/OpenSourceFileRead.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/WriteWholeFileStream.cpp")
 endif()
 
 add_module(content_compiler

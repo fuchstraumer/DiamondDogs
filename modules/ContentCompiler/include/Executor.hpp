@@ -20,6 +20,7 @@ namespace foundation
 
 namespace cc
 {
+    class ArtifactStore;
     class KindRegistry;
     class RecipeTable;
     class Root;
@@ -65,11 +66,14 @@ namespace cc
         // Gives the kinds threads for blocking work. They must belong to the executor's scheduler and outlive the
         // executor. Call it before the first run.
         void UseWorkers(foundation::WorkerThreads& threads);
+        // Gives the kinds that are StoreUse::Disk a place for their results. The store must outlive the executor. Call it
+        // before the first run. Results are written on the workers when the executor has them, else inside Tick.
+        void UseStore(ArtifactStore& artifact_store);
 
         // Releases the request of every root. A running node finishes, or stops if its kind is StopUse::StopsEarly.
         // Tick the scheduler until Idle().
         void Shutdown();
-        // True when no node is Ready or Running.
+        // True when no node is Ready or Running, and no result is being written to the store.
         [[nodiscard]] bool Idle() const noexcept;
         // The runs that started since the executor was made. A Ready row that is cancelled before its run starts
         // does not count. A test or a tool reads how many nodes an edit ran again.
@@ -104,6 +108,15 @@ namespace cc
         void completeStopped(RecipeId recipe, Context& context);
         // The outputs of a run that made no result never reach the table, so their GPU objects go back here.
         void returnGpuOutputs(Context& context);
+
+        // Stores the outputs of a row and tells its dependents.
+        void succeed(RecipeId recipe, NodeRow& row, std::span<Artifact> outputs);
+        // Makes a Waiting row Succeeded from the store, so that it wants none of its inputs. Returns false when the kind
+        // is not stored or the store does not have the result.
+        [[nodiscard]] bool loadStored(RecipeId recipe, NodeRow& row);
+        // Starts the write of a Succeeded row that is Committed, when its kind is stored and the store lacks it.
+        void storeCommitted(RecipeId recipe, NodeRow& row);
+        foundation::Task<void> writeStored(RecipeId recipe);
 
         // The steps of want. addWant adds one to the row's Wanted, and on 0 to 1 it makes an Idle row Waiting and
         // puts it on starting. startRow wants each input of a row from starting, or fails it on a Failed input.
@@ -140,6 +153,7 @@ namespace cc
         GpuSeam gpu;
         const SourceTable* sources{ nullptr };
         foundation::WorkerThreads* workers{ nullptr };
+        ArtifactStore* store{ nullptr };
         ArtifactTable artifacts;
         // indexed by RecipeId; index 0 is unused, because id 0 is invalid
         std::vector<NodeRow> rows;
@@ -152,6 +166,7 @@ namespace cc
         uint64_t transientBudget{ k_DefaultTransientBudgetBytes };
         int32_t readyCount{ 0 };
         int32_t runningCount{ 0 };
+        int32_t writingCount{ 0 };
         uint64_t runsStarted{ 0 };
     };
 

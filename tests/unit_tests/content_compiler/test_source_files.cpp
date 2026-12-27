@@ -20,6 +20,7 @@
 #include <fstream>
 #include <ios>
 #include <optional>
+#include <random>
 #include <span>
 #include <string>
 #include <string_view>
@@ -224,7 +225,8 @@ namespace
     void SourceFilesTest::SetUp()
     {
         const std::string testName = testing::UnitTest::GetInstance()->current_test_info()->name();
-        directory = std::filesystem::temp_directory_path() / "dd_cc_source_files" / testName;
+        directory = std::filesystem::temp_directory_path() / "dd_cc_source_files" /
+                    (testName + std::to_string(std::random_device{}()));
         std::error_code error;
         std::filesystem::remove_all(directory, error);
         ASSERT_TRUE(std::filesystem::create_directories(directory, error));

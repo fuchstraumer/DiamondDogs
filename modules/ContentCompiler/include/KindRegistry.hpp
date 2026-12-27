@@ -106,6 +106,38 @@ namespace cc
                 return StopUse::RunsToEnd;
             }
         }
+
+        // MemoryOnly for a kind that states no StoreUsage
+        template<typename K>
+        constexpr StoreUse StoreUseOf() noexcept
+        {
+            if constexpr (requires { K::StoreUsage; })
+            {
+                return K::StoreUsage;
+            }
+            else
+            {
+                return StoreUse::MemoryOnly;
+            }
+        }
+
+        constexpr bool OutputsFitStore(std::span<const Output> outputs, StoreUse use) noexcept
+        {
+            if (use == StoreUse::MemoryOnly)
+            {
+                return true;
+            }
+
+            for (const Output& output : outputs)
+            {
+                if (output.Produces != ArtifactKind::CpuBytes)
+                {
+                    return false;
+                }
+            }
+
+            return use == StoreUse::Disk;
+        }
     }
 
     // A kind is a struct with a name, a version, a params type, its slots, its outputs and a Run function.
@@ -123,6 +155,7 @@ namespace cc
         requires detail::OutputsAreWellFormed(std::span<const Output>{ K::Outputs });
         requires (detail::QualityUseOf<K>() != QualityUse::Invalid);
         requires (detail::StopUseOf<K>() != StopUse::Invalid);
+        requires detail::OutputsFitStore(std::span<const Output>{ K::Outputs }, detail::StoreUseOf<K>());
         {
             K::Run(std::declval<const typename K::Params&>(), std::declval<Inputs>(),
                    std::declval<Context&>())
@@ -148,6 +181,7 @@ namespace cc
         uint32_t Version{ 0 };
         QualityUse QualityUsage{ QualityUse::Invalid };
         StopUse StopUsage{ StopUse::Invalid };
+        StoreUse StoreUsage{ StoreUse::Invalid };
         // points into the kind's static array
         std::span<const Slot> Slots;
         // points into the kind's static array
@@ -199,6 +233,7 @@ namespace cc
                 .Version = K::Version,
                 .QualityUsage = QualityUseOf<K>(),
                 .StopUsage = StopUseOf<K>(),
+                .StoreUsage = StoreUseOf<K>(),
                 .Slots = std::span<const Slot>{ K::Slots },
                 .Outputs = std::span<const Output>{ K::Outputs },
                 .ParamsType = ParamsTypeIdentity<typename K::Params>(),

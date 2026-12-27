@@ -45,10 +45,10 @@ namespace cctest
 
     float FloatOf(const cc::Artifact& artifact)
     {
-        assert(artifact.Bytes.size() == sizeof(float) && "the artifact is not a float");
+        assert(artifact.ReadBytes().size() == sizeof(float) && "the artifact is not a float");
 
         float value = 0.0f;
-        std::memcpy(&value, artifact.Bytes.data(), sizeof(float));
+        std::memcpy(&value, artifact.ReadBytes().data(), sizeof(float));
 
         return value;
     }

@@ -1,4 +1,5 @@
 #include "Executor.hpp"
+#include "ArtifactStore.hpp"
 #include "ArtifactTable.hpp"
 #include "ContentDiagnostic.hpp"
 #include "ContentTypes.hpp"
@@ -8,6 +9,7 @@
 #include "RecipeTable.hpp"
 #include "async/Scheduler.hpp"
 #include "async/Task.hpp"
+#include "async/WorkerThreads.hpp"
 #include "containers/SmallVector.hpp"
 #include <algorithm>
 #include <cassert>
@@ -15,6 +17,7 @@
 #include <cstdint>
 #include <span>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace
@@ -30,6 +33,8 @@ namespace
 
 namespace cc
 {
+    using foundation::content::RecipeKey;
+
     Executor::Executor(foundation::Scheduler& scheduler, const KindRegistry& registry, const RecipeTable& recipes)
         : scheduler{ &scheduler }, registry{ &registry }, recipes{ &recipes }, failures(1)
     {
@@ -73,6 +78,13 @@ namespace cc
         workers = &threads;
     }
 
+    void Executor::UseStore(ArtifactStore& artifact_store)
+    {
+        assert(runsStarted == 0 && "give the executor its store before the first run");
+
+        store = &artifact_store;
+    }
+
     void Executor::Shutdown()
     {
         // Clear unregisters nothing, but a copy keeps the loop independent of what the roots do
@@ -86,7 +98,7 @@ namespace cc
 
     bool Executor::Idle() const noexcept
     {
-        return readyCount == 0 && runningCount == 0;
+        return readyCount == 0 && runningCount == 0 && writingCount == 0;
     }
 
     uint64_t Executor::RunsStarted() const noexcept
@@ -180,6 +192,11 @@ namespace cc
             // too late if the run has seen the request; completeStopped then starts the row again
             row.Run->WithdrawStop();
         }
+        else if (row.State == NodeState::Succeeded)
+        {
+            // a scrub made it, and an edit commits it now
+            storeCommitted(recipe, row);
+        }
     }
 
     void Executor::startRow(RecipeId recipe_id, Transience transience, RecipeList& starting,
@@ -187,6 +204,13 @@ namespace cc
     {
         NodeRow& row = rowOf(recipe_id);
         assert(row.State == NodeState::Waiting && row.Unresolved == 0 && "only a row that addWant started is set up");
+
+        // before the inputs: a stored result needs none of them, not even one that failed
+        if (loadStored(recipe_id, row))
+        {
+            finished.push_back(recipe_id);
+            return;
+        }
 
         const Recipe& recipe = recipes->Get(recipe_id);
         const NodeRow* failedInput = nullptr;
@@ -247,7 +271,7 @@ namespace cc
     void Executor::cancel(RecipeId recipe, RecipeList& unwants)
     {
         NodeRow& row = rowOf(recipe);
-        const bool cancellable = row.State == NodeState::Waiting || row.State == NodeState::Ready;
+        [[maybe_unused]] const bool cancellable = row.State == NodeState::Waiting || row.State == NodeState::Ready;
         assert(cancellable && row.Wanted == 0 && "only a Waiting or Ready row that nobody wants is cancelled");
         assert(row.Dependents.empty() && "each dependent counts in Wanted, so a row with Wanted 0 has none");
 
@@ -287,14 +311,7 @@ namespace cc
 
         if (code == ContentErrorCode::Invalid)
         {
-            for (Artifact& output : context.Outputs())
-            {
-                row.OutputBytes += MemoryOf(output);
-                // the table's first holder is the row; the destructor releases it
-                row.Outputs.push_back(artifacts.Add(std::move(output)));
-            }
-
-            row.State = NodeState::Succeeded;
+            succeed(recipe_id, row, context.Outputs());
 
             // nobody wants it any more, but the result is correct, so it is cached like any other
             if (row.Wanted == 0 && row.Strongest == Transience::Transient)
@@ -302,25 +319,9 @@ namespace cc
                 addUnused(recipe_id, row);
             }
 
-            const std::vector<RecipeId> dependents = std::move(row.Dependents);
-            row.Dependents.clear();
-
+            storeCommitted(recipe_id, row);
             releaseInputs(recipe_id, unwants);
             finished.push_back(recipe_id);
-
-            for (const RecipeId dependent : dependents)
-            {
-                NodeRow& dependentRow = rowOf(dependent);
-                assert(dependentRow.State == NodeState::Waiting && dependentRow.Unresolved > 0);
-
-                --dependentRow.Unresolved;
-
-                // a Waiting row is still wanted: cancel takes it out of every Dependents list
-                if (dependentRow.Unresolved == 0)
-                {
-                    spawnRun(dependent);
-                }
-            }
         }
         else
         {
@@ -342,6 +343,112 @@ namespace cc
         {
             notifyRoots(done);
         }
+    }
+
+    void Executor::succeed(RecipeId recipe, NodeRow& row, std::span<Artifact> outputs)
+    {
+        for (Artifact& output : outputs)
+        {
+            row.OutputBytes += MemoryOf(output);
+            // the table's first holder is the row; the destructor releases it
+            row.Outputs.push_back(artifacts.Add(std::move(output)));
+        }
+
+        row.State = NodeState::Succeeded;
+
+        const std::vector<RecipeId> dependents = std::move(row.Dependents);
+        row.Dependents.clear();
+
+        for (const RecipeId dependent : dependents)
+        {
+            NodeRow& dependentRow = rowOf(dependent);
+            assert(dependentRow.State == NodeState::Waiting && dependentRow.Unresolved > 0);
+
+            --dependentRow.Unresolved;
+
+            // a Waiting row is still wanted: cancel takes it out of every Dependents list
+            if (dependentRow.Unresolved == 0)
+            {
+                spawnRun(dependent);
+            }
+        }
+    }
+
+    bool Executor::loadStored(RecipeId recipe_id, NodeRow& row)
+    {
+        const Recipe& recipe = recipes->Get(recipe_id);
+        const KindOps& kind = registry->Ops(recipe.Kind);
+
+        if (store == nullptr || kind.StoreUsage != StoreUse::Disk)
+        {
+            return false;
+        }
+
+        StoreResult<std::vector<Artifact>> outputs = store->Load(recipe.Key,
+                                                                 recipes->CanonicalBytes(recipe_id),
+                                                                 static_cast<int32_t>(kind.Outputs.size()));
+
+        // the store counts why. The recipe runs, and its result takes the place of a file that was refused
+        if (!outputs.has_value())
+        {
+            return false;
+        }
+
+        row.IsStored = true;
+        succeed(recipe_id, row, *outputs);
+
+        return true;
+    }
+
+    void Executor::storeCommitted(RecipeId recipe_id, NodeRow& row)
+    {
+        const Recipe& recipe = recipes->Get(recipe_id);
+        const bool belongsInStore = store != nullptr && row.Strongest == Transience::Committed &&
+                                    registry->Ops(recipe.Kind).StoreUsage == StoreUse::Disk;
+
+        if (!belongsInStore || row.IsStored)
+        {
+            return;
+        }
+
+        row.IsStored = true;
+        ++writingCount;
+        scheduler->Spawn(writeStored(recipe_id));
+    }
+
+    foundation::Task<void> Executor::writeStored(RecipeId recipe_id)
+    {
+        // a Committed row is never freed, and the executor waits for this write, so the artifacts stay
+        const std::vector<ArtifactRef> refs = rowOf(recipe_id).Outputs;
+        std::vector<const Artifact*> outputs;
+
+        for (const ArtifactRef ref : refs)
+        {
+            outputs.push_back(&artifacts.Get(ref));
+        }
+
+        const RecipeKey key = recipes->Get(recipe_id).Key;
+        const StoreEntry entry{ .Key = key, .Recipe = recipes->CanonicalBytes(recipe_id), .Outputs = outputs };
+        const auto write = [target = store, &entry]
+        {
+            return target->Write(entry);
+        };
+        StoreError result = StoreError::Invalid;
+
+// the web build has no WorkerThreads
+#ifndef __EMSCRIPTEN__
+        if (workers != nullptr)
+        {
+            result = co_await workers->Run(write);
+        }
+        else
+#endif
+        {
+            result = write();
+        }
+
+        store->FinishWrite(key, result);
+        --writingCount;
     }
 
     void Executor::completeStopped(RecipeId recipe, Context& context)
@@ -546,6 +653,7 @@ namespace cc
 
             row.Outputs.clear();
             row.OutputBytes = 0;
+            row.IsStored = false;
             row.Strongest = Transience::Invalid;
             row.State = NodeState::Idle;
         }

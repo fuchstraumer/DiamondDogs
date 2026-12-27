@@ -49,6 +49,8 @@ namespace cc
         GpuGraphShapeChanged,
         // a GPU node's pass skipped for good after its run recorded (a failed create or pipeline)
         GpuPassFailed,
+        // the store on disk could not be opened, or could not write or delete a result
+        StoreProblem,
     };
 
     struct Diagnostic

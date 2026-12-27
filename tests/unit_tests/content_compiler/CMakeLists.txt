@@ -10,6 +10,7 @@ set(CONTENT_COMPILER_TEST_SOURCES
     test_ingest.cpp
     test_executor_kinds.hpp
     test_executor_kinds.cpp
+    test_artifact_store.cpp
     test_artifact_table.cpp
     test_executor.cpp
     test_graph_json.cpp
