@@ -187,7 +187,7 @@ namespace
             createState(TraitKey, std::as_bytes(std::span{ scene.Trait0 }), bufs.Trait) &&
             createState(DamageKey, std::as_bytes(std::span{ zeroCells }), bufs.Damage) &&
             createState(LipKey, std::as_bytes(std::span{ scene.Lip0 }), bufs.Lip) &&
-            CreateAndSupplyBufferBytes(resources, graph, TerraneSeedKey, std::as_bytes(std::span{ scene.TerraneSeed }), "Sphere.TerraneSeed", bufs.TerraneSeed) &&
+            createState(TerraneSeedKey, std::as_bytes(std::span{ scene.TerraneSeed }), bufs.TerraneSeed) &&
             createState(BasinFillKey, std::as_bytes(std::span{ zeroCells }), bufs.BasinFill) &&
             createHostState(LipDepositKey, std::as_bytes(std::span{ zeroCells }), bufs.LipDeposit) &&
             createHostState(BasinTargetKey, std::as_bytes(std::span{ noBasinTargets }), bufs.BasinTarget) &&
@@ -455,19 +455,10 @@ namespace
         frameCapture = std::make_unique<capture::FrameCapture>(resources, 1u, options.OutDir, 4u);
     }
 
-    double v0 = 0.0;
-
-    for (const float tVal : scene.T0)
-    {
-        v0 += static_cast<double>(tVal);
-    }
-
-    v0 *= mesh.CellAreaKm2;
-
     std::vector<float> scratchCell(static_cast<size_t>(mesh.CellCount), 0.0f);
     std::vector<float> scratchTrait(static_cast<size_t>(mesh.CellCount), 0.0f);
     // Live mantle sources: heat-driven rifts are added at captures into the reserved slots
-    std::optional<HostRunState> hostStart = (checkpoint != nullptr) ? LoadHostState(*checkpoint) : StartHostState(scene);
+    std::optional<HostRunState> hostStart = (checkpoint != nullptr) ? LoadHostState(*checkpoint) : StartHostState(mesh, scene);
 
     if (!hostStart.has_value())
     {
@@ -475,6 +466,7 @@ namespace
     }
 
     HostRunState host = std::move(*hostStart);
+    const double v0 = host.StartVolumeKm3;
     std::vector<MantleSourceSpec>& liveSources = host.LiveSources;
     std::vector<float> liveRecords = scene.MantleSourceRecords;
     const size_t sourceSlots = scene.MantleSourceRecords.size() / (k_MantleSourceStride * 4u);
@@ -961,7 +953,9 @@ namespace
             }
 
             // Closed depressions of the unified surface (depth below their spill height), a raw layer for L1
-            const double basinFillFraction = 1.0 - std::exp2(-k_SurfaceUpdateMy / k_BasinHalfFillMy);
+            // small orders have steps longer than the interval
+            const double sinceUpdateMy = std::max(k_SurfaceUpdateMy, scene.Time.StepMy());
+            const double basinFillFraction = 1.0 - std::exp2(-sinceUpdateMy / k_BasinHalfFillMy);
             depressions = SolveDepressions(mesh, scratchCell, scratchElevation,
                                                            seaLevelKm, k_DepressionMinDepthKm,
                                                            basinFillFraction, scratchDepressionDepth, scratchBasinTarget);

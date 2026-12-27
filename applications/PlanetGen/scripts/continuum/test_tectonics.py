@@ -1,4 +1,4 @@
-"""Physics tests (C1 to C12) for PlanetContinuumSphere: mass, water, a rigid turn, the assembly of the solver's matrix, wear, strain, shelf rock, uplift, the ages of land, saved frames, terranes, and checkpoints.
+"""Physics tests (C1 to C13) for PlanetContinuumSphere: mass, water, a rigid turn, the assembly of the solver's matrix, wear, strain, shelf rock, uplift, the ages of land, saved frames, terranes, checkpoints, and a new order.
 
 Each test makes its own small runs and compares them with an exact answer or a second derivation. Prints a table, and exits 0 if every
 test passes or 1 otherwise. Names on the command line select tests: test_tectonics.py c1 c3
@@ -349,7 +349,7 @@ def test_c9_ages_of_land_and_heat() -> TestResult:
 
 def test_c10_saving_changes_nothing() -> TestResult:
     # The planet must not know how often its frames are saved. Every field of the frames that two runs share must be the same bit for bit.
-    # Saves every 2.5 and 0.7 My fall between the updates of the sea and the basins, which come every 1 My.
+    # Saves every 2.5 and 0.7 My fall between the updates of the sea and the basins, which come every step at this order.
     t0 = time.perf_counter()
     runs = {}
 
@@ -421,14 +421,13 @@ def test_c11_terranes_are_pieces_of_crust() -> TestResult:
 
 
 def test_c12_a_checkpoint_goes_on() -> TestResult:
-    # A run that stops, writes its state and goes on in a new process must be the run that never stopped, bit for bit. The stop lies between two
-    # updates of the slow processes: at an update, the sea, the basins and the plate bending are made again, and a checkpoint without them passes.
+    # A run that stops, writes its state and goes on in a new process must be the run that never stopped, bit for bit. At this order each
+    # step is a slow update, which makes the sea, the basins and the plate bending again. So this test cannot see them: that needs order 8 and a stop between two updates.
     t0 = time.perf_counter()
     start = [f"--planet={OUR_PLANET.as_posix()}", "--order=5", "--span-my=200", "--capture-every-my=5"]
     whole_dir = run_planet("c12_whole", start)
     step_my = json.loads((whole_dir / "summary.json").read_text(encoding="utf-8"))["dt_my"]
-    slow_steps = {round(my / step_my) for my in range(201)}
-    stop_step = next(step for step in range(round(90.0 / step_my), round(200.0 / step_my)) if step not in slow_steps)
+    stop_step = round(92.0 / step_my)  # between two frames
 
     for old in (OUT_ROOT / "c12_stop").glob("*.ckpt"):
         old.unlink()
@@ -460,6 +459,44 @@ def test_c12_a_checkpoint_goes_on() -> TestResult:
         passed=sum(counts) == len(whole_frames) and not different and rifts[0] == rifts[1] and refused,
         measured=f"{counts[0]} + {counts[1]} of {len(whole_frames)} frames, {len(whole)} fields, different: {', '.join(sorted(different)[:4]) or 'none'}, rifts {'the same' if rifts[0] == rifts[1] else 'differ'}, other seed {'refused' if refused else 'accepted'}",
         target="all, none, the same, refused",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
+def test_c13_a_new_order_keeps_the_planet() -> TestResult:
+    # A checkpoint of order 5 goes on at order 6. The first frame is before any crust moves, so the mean of four children must be the parent.
+    # After 5 My both orders must still be the same planet, and the volume must balance back to the start of the coarse run.
+    t0 = time.perf_counter()
+    start = [f"--planet={OUR_PLANET.as_posix()}", "--span-my=100", "--capture-every-my=5"]
+
+    for old in (OUT_ROOT / "c13_coarse").glob("*.ckpt"):
+        old.unlink()
+
+    coarse_dir = run_planet("c13_coarse", [*start, "--order=5", "--checkpoint-every-my=50"])
+    checkpoint = next(coarse_dir.glob("checkpoint_0050*.ckpt"))
+    fine_dir = run_planet("c13_fine", [*start, "--order=6", f"--resume={checkpoint.as_posix()}"])
+    coarse, fine = load_channels(coarse_dir), load_channels(fine_dir)
+    coarse_frames, fine_frames = load_frames(coarse_dir)["frames"], load_frames(fine_dir)["frames"]
+    split = min(range(len(coarse_frames)), key=lambda k: abs(coarse_frames[k]["t_my"] - fine_frames[0]["t_my"]))
+    # not the damage: the first solve changes it before the frame
+    amounts = ("T", "volc", "trait", "lip", "basin_fill")
+    worst = max(float(np.abs(fine[name][0].reshape(-1, 4).mean(axis=1) - coarse[name][split]).max()) for name in amounts)
+    sea_step_m = 1000.0 * abs(fine_frames[0]["sea_level_km"] - coarse_frames[split]["sea_level_km"])
+    later_coarse, later_fine = coarse["T"][split + 1], fine["T"][1].reshape(-1, 4).mean(axis=1)
+    alike = float(np.corrcoef(later_coarse, later_fine)[0, 1])
+    ledger = json.loads((fine_dir / "summary.json").read_text(encoding="utf-8"))["ledger_rel_err"]
+
+    try:
+        run_planet("c13_other_start", [*start, "--order=6", "--seed=5", f"--resume={checkpoint.as_posix()}"])
+        refused = False
+    except RuntimeError as error:
+        refused = "another start" in str(error)
+
+    return TestResult(
+        name="C13 A new order keeps the planet",
+        passed=worst <= 2.0e-5 and sea_step_m <= 30.0 and alike >= 0.98 and ledger <= 1.0e-5 and refused,
+        measured=f"children miss the parent by {worst:.1e} km, sea level steps {sea_step_m:.1f} m, thickness after 5 My alike {alike:.3f}, volume off by {ledger:.1e}, other seed {'refused' if refused else 'accepted'}",
+        target="<= 2e-5, <= 30, >= 0.98, <= 1e-5, refused",
         elapsed_s=time.perf_counter() - t0,
     )
 
@@ -496,7 +533,7 @@ def main() -> int:
     tests = [test_c1_crust_is_booked, test_c2_water_is_constant, test_c3_a_continent_turns_as_one, test_c4_direct_assembly_matches_probes, test_c5_steep_land_wears,
              test_c6_wear_takes_old_cracks, test_c7_wear_takes_shelf_rock,
              test_c8_squeezed_crust_rises, test_c9_ages_of_land_and_heat, test_c10_saving_changes_nothing, test_c11_terranes_are_pieces_of_crust,
-             test_c12_a_checkpoint_goes_on]
+             test_c12_a_checkpoint_goes_on, test_c13_a_new_order_keeps_the_planet]
     wanted = sys.argv[1:]
 
     if wanted:

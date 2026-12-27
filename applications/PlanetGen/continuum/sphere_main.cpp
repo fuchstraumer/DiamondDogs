@@ -1,6 +1,7 @@
 #include "DeviceFilter.hpp"
 #include "sphere/Checkpoint.hpp"
 #include "sphere/SphereCheckpoint.hpp"
+#include "sphere/SphereRefine.hpp"
 #include "sphere/SphereConstants.hpp"
 #include "sphere/SphereGpu.hpp"
 #include "sphere/SphereGraph.hpp"
@@ -25,6 +26,7 @@
 #include "SpineNeeds.hpp"
 #include "process/CrashReport.hpp"
 #include <cstddef>
+#include <filesystem>
 #include <format>
 #include <iostream>
 #include <iterator>
@@ -62,18 +64,7 @@ int main(int argc, char** argv)
         return 1;
     }
 
-    SphereSceneData scene = BuildSphereScene(options.Scene,
-                                                   mesh,
-                                                   options.SpanMy,
-                                                   options.CaptureEveryMy,
-                                                   options.Seed,
-                                                   options.LandFraction,
-                                                   options.World.CrustThicknessKm,
-                                                   options.TerraneCount,
-                                                   options.ContinentShape,
-                                                   options.TraitField,
-                                                   options.DriveShape,
-                                                   options.HeatRift);
+    SphereSceneData scene = BuildSceneOfRun(options, mesh);
 
     if (options.StopMy > 0.0)
     {
@@ -89,7 +80,14 @@ int main(int argc, char** argv)
 
     if (!options.ResumeFile.empty())
     {
-        checkpoint = OpenCheckpointForRun(options.ResumeFile, mesh, scene);
+        const std::optional<std::filesystem::path> resumeFile = CheckpointOfThisOrder(options, mesh, scene);
+
+        if (!resumeFile.has_value())
+        {
+            return 1;
+        }
+
+        checkpoint = OpenCheckpointForRun(*resumeFile, mesh, scene);
 
         if (!checkpoint.has_value())
         {

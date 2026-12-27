@@ -88,6 +88,22 @@ SphereSceneData BuildSphereScene(SphereSceneKind kind,
     return scene;
 }
 
+SphereSceneData BuildSceneOfRun(const RunOptions& options, const SphereMeshData& mesh)
+{
+    return BuildSphereScene(options.Scene,
+                            mesh,
+                            options.SpanMy,
+                            options.CaptureEveryMy,
+                            options.Seed,
+                            options.LandFraction,
+                            options.World.CrustThicknessKm,
+                            options.TerraneCount,
+                            options.ContinentShape,
+                            options.TraitField,
+                            options.DriveShape,
+                            options.HeatRift);
+}
+
 UniformsHost MakeUniforms(const SphereMeshData& mesh,
                           const SphereSceneData& scene,
                           const RunOptions& options,

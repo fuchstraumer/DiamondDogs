@@ -28,6 +28,7 @@ struct HostRunState
     std::vector<MantleSourceSpec> LiveSources; // rifts that open during the run join the sources of the scene
     HeatRiftState HeatRifts;
     int32_t ActiveLipSource; // whose lava is in the LipDeposit buffer, -1 for none
+    double StartVolumeKm3;   // of the crust. After a new order, the start of this run has another volume
 };
 
 /** Returns a hash of all that the scene gives to the physics. A checkpoint fits only a run with the same start. */
@@ -40,7 +41,7 @@ struct HostRunState
                                                                    const SphereMeshData& mesh,
                                                                    SphereSceneData& scene);
 
-[[nodiscard]] HostRunState StartHostState(const SphereSceneData& scene);
+[[nodiscard]] HostRunState StartHostState(const SphereMeshData& mesh, const SphereSceneData& scene);
 [[nodiscard]] std::optional<HostRunState> LoadHostState(const CheckpointReader& checkpoint);
 
 /** Writes the state at the time now, before any work that is due now. */

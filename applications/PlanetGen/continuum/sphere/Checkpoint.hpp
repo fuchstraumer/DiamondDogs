@@ -110,6 +110,7 @@ public:
 
     [[nodiscard]] const CheckpointHeader& Header() const noexcept;
     [[nodiscard]] std::optional<std::span<const std::byte>> Block(std::string_view name) const noexcept;
+    [[nodiscard]] std::vector<CheckpointBlockSpec> Blocks() const;
 
 private:
     CheckpointReader() noexcept;

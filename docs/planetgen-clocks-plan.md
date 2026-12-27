@@ -109,14 +109,45 @@ Settled without her, unless she objects: time goes forward only, and back means 
 1. **BUILT 2026-12-26 (not committed; she commits): `Timeline.hpp/.cpp`, continuum README "The timeline", four unit tests, C10 with 2.5 and 0.7 My (the old program fails it, sea level off by 4.3 m).** Still a fixed step in My and frames at the nearest step, so that the chosen planets repeat; whole years come with the adaptive step. **Observers off the physics.** Saves no longer add surface updates. Test: saves every 0.7 My give the same bits as every 5. The chosen planets keep their bits.
    **Proof at order 8:** the timeline program made Rifted plateau again, 34 fields x 90 frames, all the same bits as the chosen planet (`tools/same_planet.py`).
    **A race, found on the way:** a first run of the SAME program, on a card that also ran a test suite, had 19 differences: one cell each, last digit, only in averages over markers (fold direction, fold shortening, warm shelf rock). Two runs of one program differ, so it is a race and not the timeline. Likely cause, not proven: markers are sorted by a hash of their position and then by slot (`TileSortP2G.slang`), the slot comes from an atomic counter, and two markers can have one position (`JitterCellPosition` starts from 32 bits). Fix to try before the checkpoints: break ties by the content of the marker. `tools/field_diff.py`, `tools/race_test.py` (order 6 is too small to show it).
-2. **NEXT. What a checkpoint holds (read in the code, not proven complete; the test below proves it).** GPU: thickness, volcanic crust, trait, damage, flood basalt, basin fill, strain rate (its memory), ocean state and floor height, plate bending, mantle swells, velocity (start of the next solve), arc budget, sea state, basin targets, lava waiting to be laid, mantle sources; markers with their page table, counts and allocator. CPU: heat under the continents with its last times and rift events, the live mantle sources, the active flood basalt, step and step length. One trap: the end of a run is always a slow update, also when none is due; a run that goes on later must not have had it.
+2. **BUILT 2026-12-26 (`d7f194be`), the race of point 1 fixed too; continuum README "Checkpoints". Mantle swells are not state: each step makes them again. The first list, from before the build:** GPU: thickness, volcanic crust, trait, damage, flood basalt, basin fill, strain rate (its memory), ocean state and floor height, plate bending, mantle swells, velocity (start of the next solve), arc budget, sea state, basin targets, lava waiting to be laid, mantle sources; markers with their page table, counts and allocator. CPU: heat under the continents with its last times and rift events, the live mantle sources, the active flood basalt, step and step length. One trap: the end of a run is always a slow update, also when none is due; a run that goes on later must not have had it.
    **State by name, and checkpoints.** Test: stop at 200 My, go on, and get the same bits as one run.
 3. **Observers on copies.** Test: with and without a slow viewer, the same bits.
-4. **The ridges on torn coasts** (handbook, 2026-12-26). Before order 9, or they come along finer. A checkpoint just before a rift, continued once with and once without basin fill, is the clean test that was not possible until now.
-5. **Refine to order 9.** Tests: sums stay the same; the mean of the children is the parent; a planet at rest stays at rest. Then the last 10 to 20 My of one planet at order 8 and 9, side by side.
+4. **ANSWERED 2026-12-26: the fill makes them, because the basin map is old; see "Forks" below. No rule changed yet.** The ridges on torn coasts (handbook, 2026-12-26). Before order 9, or they come along finer. A checkpoint just before a rift, continued once with and once without basin fill, is the clean test that was not possible until now.
+5. **BUILT 2026-12-26 (not committed; she commits): continuum README "A new order during a run", test C13.** **Refine to order 9.** Tests: sums stay the same; the mean of the children is the parent; a planet at rest stays at rest. Then the last 10 to 20 My of one planet at order 8 and 9, side by side.
 6. **Edits:** a list of changes (cut a strait, move a coast) that goes in at the checkpoint, before the last steps. The saved planet stays as it is, the result is a new file.
 
 1 is small. 2 is the large one. 3 is not needed for 5 and 6.
+
+## Forks of 2026-12-26, evening (for her)
+
+**1. How often is the basin map made?** Today every 1 My. Measured on Rifted plateau, 387 to 445 My, order 8 (`tools/ridge_slow.py`, `fill_knobs.py`, `fill_sum.py`; sea level, bending and rifts were renewed at the same interval):
+
+| New map every | Knobs on filled ground, per M km2 | Fill on the planet at 445 My, M km3 | Fill in the trough of the torn coast, thousand km3 |
+|---|---|---|---|
+| 3 My | 5.1 | 23.5 | 370 |
+| 1 My (today) | 3.5 | 16.7 | 540 |
+| 0.2 My | 0.07 | 12.7 | 32 |
+| 0.1 My (each step) | 0.00 | 12.1 | 25 |
+
+So the interval is not only a matter of looks: from one start, a fresh map gives about a quarter less fill in 58 My. Over a whole run the total is not lower (18.1 against 16.7), because it is another planet. Guess, not proven: an old map puts sediment on the wrong cell, the knob dams a pit, and the pit is filled in turn.
+Order 9 does not cure it: 4.5 knobs per M km2 of filled ground with a map every 1 My (387 to 445 My at order 9).
+Ruled out: the missing wear in basin cells (same coast without fill, with and without that protection: both clean).
+- **DECIDED (her, 2026-12-26, evening): 0.2 My for new planets. Built.** At orders 7 and below each step is an update, so C12 no longer sees sea state, basins and bending; check a checkpoint at order 8 with a stop between two updates.
+- **Pick: a new map every 0.2 My.** No new rule, only the number, tested. For new planets only; the four chosen ones stay. Cost alone at order 8: 62 -> 91 s for 58 My.
+- Or: a map that moves with the crust (the rule "map of is it in" above). Cheaper, but a new rule, not tested.
+- Not separated yet: sea level, plate bending and rifts had the short interval too. The basins alone may be enough.
+
+**2. When does order 9 begin?** Pick: the last 15 My (3 minutes). A start before a rift makes the rift itself at 13 km (about 12 minutes from 387 My).
+**3. Relief inside wide ranges** does not come from order 9. That stays with the amplification (roadmap).
+
+## Memory at order 9 (her question, 2026-12-26)
+
+About 8 GB measured. From the buffer sizes in the code: matrix blocks and columns 2.0 GB, products for the coarse matrices 0.7 to 1 GB (estimated), marker pool 1.2 GB, vectors of the levels 0.7 GB, vectors of BiCGStab 0.4 GB, the rest about 3 GB. Not urgent, order 10 needs it. Best first:
+
+1. Solver rows only for tiles with crust. Ocean cells never enter the solve, but have rows. About half of the tiles have crust (24,817 of 49,152 at the start).
+2. Matrices share memory with transport and marker scratch: they are made again in each step. Loom does this inside a frame; these buffers live over several submits.
+3. No column lists on level 0 (52 bytes per cell): the grid is regular.
+4. A marker pool that grows with the tiles in use.
 
 ## For later, not now
 

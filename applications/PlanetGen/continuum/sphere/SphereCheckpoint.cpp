@@ -32,6 +32,7 @@ namespace
     constexpr std::string_view HeatBlock = "Host.Heat";
     constexpr std::string_view RiftTimesBlock = "Host.RiftTimes";
     constexpr std::string_view RiftEventsBlock = "Host.RiftEvents";
+    constexpr std::string_view StartVolumeBlock = "Host.StartVolume";
 
     static_assert(std::is_trivially_copyable_v<MantleSourceSpec>);
     static_assert(std::is_trivially_copyable_v<RiftEvent>);
@@ -119,13 +120,21 @@ std::optional<CheckpointReader> OpenCheckpointForRun(const std::filesystem::path
     return std::move(*opened);
 }
 
-HostRunState StartHostState(const SphereSceneData& scene)
+HostRunState StartHostState(const SphereMeshData& mesh, const SphereSceneData& scene)
 {
+    double thicknessSum = 0.0;
+
+    for (const float thickness : scene.T0)
+    {
+        thicknessSum += static_cast<double>(thickness);
+    }
+
     return HostRunState
     {
         .LiveSources = scene.MantleSources,
         .HeatRifts = MakeHeatRiftState(0.0),
         .ActiveLipSource = -1,
+        .StartVolumeKm3 = thicknessSum * mesh.CellAreaKm2,
     };
 }
 
@@ -136,22 +145,28 @@ std::optional<HostRunState> LoadHostState(const CheckpointReader& checkpoint)
         .LiveSources = {},
         .HeatRifts = MakeHeatRiftState(0.0),
         .ActiveLipSource = checkpoint.Header().ActiveLipSource,
+        .StartVolumeKm3 = 0.0,
     };
     const size_t heatCells = host.HeatRifts.Heat.size();
     std::vector<double> times;
+    std::vector<double> startVolume;
 
     const bool loaded = LoadBlock(checkpoint, LiveSourcesBlock, host.LiveSources)
         && LoadBlock(checkpoint, HeatBlock, host.HeatRifts.Heat)
         && LoadBlock(checkpoint, RiftTimesBlock, times)
-        && LoadBlock(checkpoint, RiftEventsBlock, host.HeatRifts.Events);
+        && LoadBlock(checkpoint, RiftEventsBlock, host.HeatRifts.Events)
+        && LoadBlock(checkpoint, StartVolumeBlock, startVolume);
+    const bool sizesFit =
+        host.HeatRifts.Heat.size() == heatCells && times.size() == 2u && startVolume.size() == 1u;
 
-    if (!loaded || host.HeatRifts.Heat.size() != heatCells || times.size() != 2u)
+    if (!loaded || !sizesFit)
     {
         return std::nullopt;
     }
 
     host.HeatRifts.LastTimeMy = times[0];
     host.HeatRifts.LastRiftMy = times[1];
+    host.StartVolumeKm3 = startVolume[0];
     return host;
 }
 
@@ -166,12 +181,13 @@ bool SaveCheckpoint(ResourceContext& resources,
 {
     using HostBlock = std::pair<std::string_view, std::span<const std::byte>>;
     const std::array<double, 2> riftTimes{ host.HeatRifts.LastTimeMy, host.HeatRifts.LastRiftMy };
-    const std::array<HostBlock, 4> hostBlocks
+    const std::array<HostBlock, 5> hostBlocks
     {
         HostBlock{ LiveSourcesBlock, std::as_bytes(std::span{ host.LiveSources }) },
         HostBlock{ HeatBlock, std::as_bytes(std::span{ host.HeatRifts.Heat }) },
         HostBlock{ RiftTimesBlock, std::as_bytes(std::span{ riftTimes }) },
         HostBlock{ RiftEventsBlock, std::as_bytes(std::span{ host.HeatRifts.Events }) },
+        HostBlock{ StartVolumeBlock, std::as_bytes(std::span{ &host.StartVolumeKm3, 1u }) },
     };
     std::vector<CheckpointBlockSpec> specs;
     specs.reserve(sim.State.size() + hostBlocks.size());

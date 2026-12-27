@@ -21,6 +21,8 @@ namespace continuum::sphere
                                                    const TraitFieldSpec& trait_field,
                                                    const DriveShapeSpec& drive_shape,
                                                    const HeatRiftSpec& heat_rift);
+    // The scene that the options describe, on this mesh
+    [[nodiscard]] SphereSceneData BuildSceneOfRun(const RunOptions& options, const SphereMeshData& mesh);
     [[nodiscard]] UniformsHost MakeUniforms(const SphereMeshData& mesh,
                                             const SphereSceneData& scene,
                                             const RunOptions& options,

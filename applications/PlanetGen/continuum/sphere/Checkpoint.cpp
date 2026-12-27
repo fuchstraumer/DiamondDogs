@@ -20,7 +20,7 @@ namespace
 {
     constexpr std::array<char, 8> k_CheckpointMagic{ 'D', 'D', 'C', 'K', 'P', 'T', '0', '1' };
     // Raise it when the meaning of a block changes, for example the layout of a marker.
-    constexpr uint32_t k_CheckpointVersion = 1u;
+    constexpr uint32_t k_CheckpointVersion = 2u;
     constexpr uint64_t k_BlockAlignment = 64u;
 
     [[nodiscard]] uint64_t AlignUp(uint64_t value) noexcept;
@@ -242,6 +242,19 @@ std::optional<std::span<const std::byte>> CheckpointReader::Block(std::string_vi
     }
 
     return file.ReadBytes().subspan(entry->ByteOffset, entry->ByteSize);
+}
+
+std::vector<CheckpointBlockSpec> CheckpointReader::Blocks() const
+{
+    std::vector<CheckpointBlockSpec> blocks;
+    blocks.reserve(entries.size());
+
+    for (const CheckpointBlockEntry& entry : entries)
+    {
+        blocks.push_back(CheckpointBlockSpec{ .Name = NameOf(entry), .ByteSize = entry.ByteSize });
+    }
+
+    return blocks;
 }
 
 namespace

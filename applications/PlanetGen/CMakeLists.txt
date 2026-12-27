@@ -15,12 +15,16 @@ lodestone_add_shader_cook(planet_continuum_shaders
 set_target_properties(planet_continuum_shaders PROPERTIES FOLDER "Applications/PlanetGen")
 
 add_library(planet_continuum_start STATIC
+    "continuum/sphere/CellSplit.cpp"
+    "continuum/sphere/CellSplit.hpp"
     "continuum/sphere/Checkpoint.cpp"
     "continuum/sphere/Checkpoint.hpp"
     "continuum/sphere/MantleSchedule.cpp"
     "continuum/sphere/MantleSchedule.hpp"
     "continuum/sphere/MantleSources.cpp"
     "continuum/sphere/MantleSources.hpp"
+    "continuum/sphere/MarkerSplit.cpp"
+    "continuum/sphere/MarkerSplit.hpp"
     "continuum/sphere/SphereConstants.hpp"
     "continuum/sphere/SphereContinents.cpp"
     "continuum/sphere/SphereContinents.hpp"
@@ -62,6 +66,8 @@ add_executable(PlanetContinuumSphere
     "continuum/sphere/SphereMgSetup.cpp"
     "continuum/sphere/SphereSimPasses.cpp"
     "continuum/sphere/SphereTransportPasses.cpp"
+    "continuum/sphere/SphereRefine.cpp"
+    "continuum/sphere/SphereRefine.hpp"
     "continuum/sphere/SphereRunner.cpp"
     "continuum/sphere/SphereRunner.hpp"
     "continuum/sphere/SphereScene.cpp"
