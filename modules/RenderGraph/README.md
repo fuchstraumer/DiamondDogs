@@ -176,14 +176,15 @@ Import the resource in both graphs, and give each `Supply` the other graph's `La
 
 Public API: `webgpu/include/LoomGraph.hpp`. Built only in the Emscripten preset (`emdawnwebgpu_cpp`). Reuses `CompiledData` and `FramePlan` without barrier planning (Dawn tracks hazards).
 
-- Runs Dispatch and Draw passes. Not yet: Record passes, `DrawIndirectCount` (use a path list), mesh draws, and push constants.
+- Runs Dispatch, Draw and Record passes. Not yet: `DrawIndirectCount` (use a path list), mesh draws, and push constants.
 - Pipelines compile asynchronously. A render pipeline bakes the draw state and the target formats, so Realize makes one for each pipeline description that Layout made (`src/RenderPipelines`), and `FrameTarget::Format()` must not change. The baked pipelines are private to the backend.
 - **Frame targets** (`webgpu/include`): `CanvasFrameTarget` over the surface of `WebGpuDeviceStage`, and `OffscreenFrameTarget`. Give the canvas a CSS size: its extent is that size times `devicePixelRatio`.
+- **Record passes** (`webgpu/include/RecordContext.hpp`): the names of loom_vulkan's class, with a WebGPU encoder in place of `CommandBuffer()`. A pass that declares targets gets `RenderPass()`: Loom begins it, sets the viewport and scissor, and ends it. Any other pass gets `CommandEncoder()`, and ends each pass that it begins there. The other one of the two is null, because WebGPU locks the encoder while a pass is open. A `Write` target clears to 0. A canvas can be a copy source (a capture), not a copy destination.
 - **One size per pass:** WebGPU wants the same size for every attachment of a pass. Realize refuses a pass that mixes sizes, and a frame target beside an `OfTarget` image unless `TargetSettleSeconds` is 0 (`AttachmentSizesDiffer`).
 - No equal in WebGPU: `PolygonMode::Line`, `CullMode::FrontAndBack`, an indexed triangle strip (`RasterStateUnavailable`).
 - Bind group layouts use the un-narrowed shader-reflected access (`SlotReflectedAccess`) to match WGSL declarations.
-- `RunIf` is refused at Realize (`ConditionalRenderingUnavailable`): WebGPU has no conditional rendering.
-- Dispatches that follow each other share one compute pass, and each draw has its own render pass. `LoomFrame` and each pass's params are 256-byte-aligned slices of one uniform buffer, and `Tick` sends the range that changed in one write.
+- `RunIf` and `BufferUse::Predicate` are refused at Realize (`ConditionalRenderingUnavailable`): WebGPU has no conditional rendering.
+- Dispatches that follow each other share one compute pass, and each draw, and each Record pass with targets, has its own render pass. `LoomFrame` and each pass's params are 256-byte-aligned slices of one uniform buffer, and `Tick` sends the range that changed in one write.
 
 ## Key Features
 
@@ -245,4 +246,4 @@ Temporary workarounds waiting on Lodestone:
   - `LoomDrawTest`: headless render pipeline (cull, depth prepass path list, GBuffer, lighting, fallback clear).
   - `LoomTriangleTest`: windowed swapchain presentation, resize/minimize, present modes, `FramePacer`.
   - `LoomIterateTest`: triggers, pass groups, `AddIterated`, ping-pong rings, `StaticParams`.
-- **WebGPU tests:** `WebGpuLoomComputeTest`, `WebGpuLoomImageTest` and `WebGpuLoomDrawTest` (built with `cmake --preset emscripten`, served from `build/emscripten/tests/integration_tests` and run in a WebGPU-enabled browser). `WebGpuLoomComputeTest` also covers `Graph::Write`, `LoomFrame` with the count of buffer writes, and the `RunIf` refusal, and `WebGpuLoomImageTest` an indirect dispatch from a history buffer. `WebGpuLoomDrawTest` runs `LoomDrawTest`'s graph (`LoomDrawPasses`) into an image and into a canvas that changes size, and two indexed draws with params and blending. A pass is `window.__ddTestPassed` and no `[webgpu]` line in the console.
+- **WebGPU tests:** `WebGpuLoomComputeTest`, `WebGpuLoomImageTest` and `WebGpuLoomDrawTest` (built with `cmake --preset emscripten`, served from `build/emscripten/tests/integration_tests` and run in a WebGPU-enabled browser). `WebGpuLoomComputeTest` also covers `Graph::Write`, `LoomFrame` with the count of buffer writes, and the `RunIf` refusal, and `WebGpuLoomImageTest` an indirect dispatch from a history buffer. `WebGpuLoomDrawTest` runs `LoomDrawTest`'s graph (`LoomDrawPasses`) into an image and into a canvas that changes size, two indexed draws with params and blending, and Record passes (`RecordScene`: copies between two dispatches, targets, a depth that is tested and sampled, a canvas capture). A pass is `window.__ddTestPassed` and no `[webgpu]` line in the console.

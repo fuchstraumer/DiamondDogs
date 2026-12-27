@@ -126,11 +126,11 @@ namespace
             return targets;
         }
 
-        const RealizeError draws = CheckDraws(data, inputs.TargetSettleSeconds);
+        const RealizeError renderPasses = CheckRenderPasses(data, inputs.TargetSettleSeconds);
 
-        if (draws != RealizeError::Invalid)
+        if (renderPasses != RealizeError::Invalid)
         {
-            return draws;
+            return renderPasses;
         }
 
         for (int32_t rowIndex = 0; rowIndex < static_cast<int32_t>(data.Frozen.Resources.size()); ++rowIndex)
@@ -408,6 +408,16 @@ namespace
                     usage |= ImageUsageBits::DepthWrite;
                 }
 
+                if ((use.Scope.Accesses & rhi::Access::TransferRead) != rhi::Access::None)
+                {
+                    usage |= ImageUsageBits::TransferSource;
+                }
+
+                if ((use.Scope.Accesses & rhi::Access::TransferWrite) != rhi::Access::None)
+                {
+                    usage |= ImageUsageBits::TransferDestination;
+                }
+
                 for (const StageImageUsage& stage : k_StageImageUsages)
                 {
                     if ((use.Scope.Stages & stage.Stage) != rhi::PipelineStage::None)
@@ -559,12 +569,17 @@ namespace
     {
         const bool unsupportedDraw = IsMeshDraw(pass.Draw.Form) || pass.Draw.Form == DrawForm::DrawIndirectCount;
 
-        if (pass.Kind == PassKind::Record || (pass.Kind == PassKind::Draw && unsupportedDraw))
+        if (pass.Kind == PassKind::Draw && unsupportedDraw)
         {
             return RealizeError::PassKindNotYet;
         }
 
-        if (pass.Predicate.Buffer.IsValid())
+        const auto isPredicate = [](const FrozenUse& use)
+        {
+            return use.AsBuffer == BufferUse::Predicate;
+        };
+
+        if (pass.Predicate.Buffer.IsValid() || std::ranges::any_of(pass.Uses, isPredicate))
         {
             return RealizeError::ConditionalRenderingUnavailable;
         }
@@ -690,6 +705,21 @@ namespace
                 if ((use.Scope.Accesses & rhi::Access::IndexRead) != rhi::Access::None)
                 {
                     usage |= BufferUsageBits::IndexInput;
+                }
+
+                if ((use.Scope.Accesses & rhi::Access::VertexAttributeRead) != rhi::Access::None)
+                {
+                    usage |= BufferUsageBits::VertexInput;
+                }
+
+                if ((use.Scope.Accesses & rhi::Access::TransferRead) != rhi::Access::None)
+                {
+                    usage |= BufferUsageBits::TransferSource;
+                }
+
+                if ((use.Scope.Accesses & rhi::Access::TransferWrite) != rhi::Access::None)
+                {
+                    usage |= BufferUsageBits::TransferDestination;
                 }
             }
         }

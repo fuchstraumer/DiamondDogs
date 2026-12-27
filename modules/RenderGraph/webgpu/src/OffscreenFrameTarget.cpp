@@ -36,7 +36,12 @@ namespace loom
             return std::nullopt;
         }
 
-        return AcquiredTarget{ .View = rhi::UnwrapWebGpuTextureView(image), .Extent = extent };
+        return AcquiredTarget
+        {
+            .Texture = rhi::UnwrapWebGpuTexture(image),
+            .View = rhi::UnwrapWebGpuTextureView(image),
+            .Extent = extent,
+        };
     }
 
     void OffscreenFrameTarget::Present()

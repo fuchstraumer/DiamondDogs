@@ -274,10 +274,17 @@ void UploadParams(GraphImpl& graph)
     for (const int32_t passIndex : graph.Plan.Runs)
     {
         const int32_t params = data.Passes[passIndex].Params;
+
+        // a Record pass has no params, and no pipeline
+        if (params < 0)
+        {
+            continue;
+        }
+
         const PassRuntime& pass = graph.Passes[passIndex];
         const CompiledPipeline& pipeline = data.Pipelines[data.LaidOut.Passes[passIndex].Pipeline];
 
-        if (pipeline.ConstantsDelivery == lodestone::EntryPointConstantsDelivery::UniformBuffer && params >= 0)
+        if (pipeline.ConstantsDelivery == lodestone::EntryPointConstantsDelivery::UniformBuffer)
         {
             const std::span<const std::byte> bytes = graph.Params.Bytes(params);
             const size_t used = std::min(bytes.size(), static_cast<size_t>(pass.ParamsSize));
@@ -342,32 +349,41 @@ bool SubmitFrame(GraphImpl& graph)
     RecordBufferClears(graph, encoder);
     RecordTargetClears(graph, encoder);
 
-    // Dispatches that follow each other share one compute pass, and a draw ends it. The runs are in level order, and Dawn
-    // orders the writes and reads between them.
+    // Dispatches that follow each other share one compute pass, and a pass of another kind ends it. The runs are in level
+    // order, and Dawn orders the writes and reads between them.
     wgpu::ComputePassEncoder computePass;
     int32_t boundPipeline = -1;
 
     for (const int32_t passIndex : graph.Plan.Runs)
     {
-        if (data.Passes[passIndex].Kind == PassKind::Draw)
+        const PassKind kind = data.Passes[passIndex].Kind;
+
+        if (kind == PassKind::Dispatch)
         {
-            if (computePass)
+            if (!computePass)
             {
-                computePass.End();
-                computePass = nullptr;
+                computePass = encoder.BeginComputePass();
+                boundPipeline = -1;
             }
 
-            RecordDraw(graph, encoder, passIndex);
+            RecordDispatch(graph, computePass, passIndex, boundPipeline);
             continue;
         }
 
-        if (!computePass)
+        if (computePass)
         {
-            computePass = encoder.BeginComputePass();
-            boundPipeline = -1;
+            computePass.End();
+            computePass = nullptr;
         }
 
-        RecordDispatch(graph, computePass, passIndex, boundPipeline);
+        if (kind == PassKind::Draw)
+        {
+            RecordDraw(graph, encoder, passIndex);
+        }
+        else
+        {
+            RecordCallback(graph, encoder, passIndex);
+        }
     }
 
     if (computePass)

@@ -92,7 +92,7 @@ namespace loom
             return std::nullopt;
         }
 
-        return AcquiredTarget{ .View = current.texture.CreateView(), .Extent = extent };
+        return AcquiredTarget{ .Texture = current.texture, .View = current.texture.CreateView(), .Extent = extent };
     }
 
     void CanvasFrameTarget::Present()
@@ -103,7 +103,7 @@ namespace loom
     {
     }
 
-    // The settings of WebGpuDeviceStage's own Configure, at another extent
+    // The settings of WebGpuDeviceStage's own Configure, at another extent, and with the copy that a capture needs
     void CanvasFrameTarget::configure(Extent2D extent)
     {
         wgpu::SurfaceColorManagement colorManagement{};
@@ -114,7 +114,7 @@ namespace loom
         configuration.nextInChain = &colorManagement;
         configuration.device = device;
         configuration.format = surfaceFormat;
-        configuration.usage = wgpu::TextureUsage::RenderAttachment;
+        configuration.usage = wgpu::TextureUsage::RenderAttachment | wgpu::TextureUsage::CopySrc;
         configuration.width = static_cast<uint32_t>(extent.Width);
         configuration.height = static_cast<uint32_t>(extent.Height);
         configuration.alphaMode = wgpu::CompositeAlphaMode::Auto;

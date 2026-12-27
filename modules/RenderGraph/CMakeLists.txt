@@ -218,6 +218,8 @@ else()
         "${CMAKE_CURRENT_SOURCE_DIR}/webgpu/include/LoomGraph.hpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/webgpu/include/FrameTarget.hpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/webgpu/include/CanvasFrameTarget.hpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/webgpu/include/RecordContext.hpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/webgpu/src/RecordContext.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/webgpu/src/OffscreenFrameTarget.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/webgpu/src/CanvasFrameTarget.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/webgpu/src/Targets.hpp"

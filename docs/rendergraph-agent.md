@@ -72,13 +72,13 @@ a fact when you learn it, delete it when it stops being true, and let git keep t
 
 ## 4. State (2026-12-27)
 
-**Open work: WebGPU parity, step d** (item 3 below). When this was written, step b was staged and step c was unstaged on top, for
-her review: check `git status` and `git log`. The CC requests are all committed.
+**Open work: WebGPU parity, step d** (item 3 below). When this was written, steps a to c were committed, and the Record part of
+step d was unstaged, for her review. The CC requests are all committed.
 
 **Built:** all six Compile stages, paths, runtime keys, `BindByName` and tags, groups, `AddIterated`, rings, `RunIf`, mesh draws,
 memory aliasing, async compute, NV12 views, `BindArray`, mip chains (`gpu_pyramid_loom`), debug modes, the shader binary cache
 (off by default: no gain over NVIDIA's own cache), `Graph::Write` (host-written rows), device addresses, `SoleQueue`,
-buffer `Supply` with a wait. WebGPU: compute, `LoomFrame`, draws, canvas and offscreen targets. The README covers each.
+buffer `Supply` with a wait. WebGPU: compute, `LoomFrame`, draws, Record passes, canvas and offscreen targets. The README covers each.
 
 **Device addresses (2026-12-24 and 25):**
 - A `Pointer` slot is an ordinary slot with a row, so edges and barriers never depend on the form (`loom_tests` suite `Addresses`).
@@ -103,28 +103,26 @@ simulation graph on its own thread and compute queue beside the editor's graph. 
 1. **Group data** (`Graph::Set` for the plain data of a group): lifts LM313. Lodestone's own example shaders need it.
 2. **Bindless:** waits for the descriptor heap in RhiResources. Then Loom writes the handles into the same blocks and binds the
    heap. Bind already accepts handles as stored values; Realize refuses them (`PlacementNotBound`).
-3. **WebGPU parity (her call, 2026-12-26): a to c done, d is NEXT.** Settled decisions: section 5. One review each:
+3. **WebGPU parity (her call, 2026-12-26): a to c done, d in progress.** Settled decisions: section 5. One review each:
    - a. Baseline: committed 2026-12-27 (`c8ab4497`, and `e1303286` for Vulkan). The old tests passed as they were; `Graph::Write` works in the
      browser. Three faults fixed: `RunIf` was ignored (the pass always ran; Realize now refuses it), an indirect dispatch read
      its arguments from the first copy of a history ring, and `EmptyCopyCount` counted the wrong way (CPU cost only).
      Vulkan had the same indirect fault (dispatch and draw arguments, count, indices, predicate). Fixed 2026-12-27: all of
      them go through `BufferOfRow`, which takes this frame's copy. `LoomImageTest` covers the dispatch only.
-   - b. DONE 2026-12-27, staged by her. LoomFrame is the first slice of the params buffer. `ParamsBytes` mirrors the
+   - b. DONE 2026-12-27 (`81079763`). LoomFrame is the first slice of the params buffer. `ParamsBytes` mirrors the
      buffer, and Tick sends the changed range in one write. `TargetCount` is 0 until c.
-   - c. DONE 2026-12-27, waits for her review: draws, canvas and offscreen targets. The baked pipelines stay private (her yes).
+   - c. DONE 2026-12-27 (`12767dd6`): draws, canvas and offscreen targets. The baked pipelines stay private (her yes).
      **Do not suggest a `VkPipeline` path for Vulkan, or one pipeline shape for both: she calls it the third rail.**
      Core fault found: `Bind` took the params block of the first stage only, so WGSL fragment params did not compile
      (`FindUniformConstants`). A pass with params in both stages is LM302 on WGSL.
-     Not tested: a sampled depth image. Its layout says `Depth`, which needs `texture_depth_2d` in the WGSL.
+     Not tested: a depth image that Loom binds. Its layout says `Depth`, which needs `texture_depth_2d` in the WGSL.
      Open, for her: a blend over a target that the same pass clears is LM503 (`ColorTargetAccess` in `order/Accesses.cpp`).
-   - d. NEXT: she said to pick it up after her review (2026-12-27). The order below is mine.
-     1. **Record passes.** A `webgpu/include/RecordContext.hpp` with the names of loom_vulkan's class: `BufferOf`, `ImageOf`,
-        `ImageInfoOf`, `TargetOf`, `RenderExtent`. In place of `CommandBuffer()`: the `RenderPassEncoder` when the pass declares
-        targets (load Keep or DontCare as on Vulkan, store Store, viewport set), else the `CommandEncoder`. `SubmitFrame`
-        (`Tick.cpp`) ends the shared compute pass first, as it does for a draw. `CheckPass` in `Realize.cpp` refuses Record
-        today. `CheckDraws` checks attachment sizes for draws only: a Record pass with targets needs the same check, but has
-        no pipeline description, so `DepthAttachmentOf` must take read-only from the declared use. Reuse `BeginRenderPass`.
-        Test: a Record pass in `WebGpuLoomDrawTest`, and one with only transfer uses.
+   - d. In progress. The order below is mine.
+     1. **Record passes: DONE 2026-12-27, waits for her review.** README, "Record passes". `RecordScene` in `WebGpuLoomDrawTest`
+        tests them. Also fixed: buffers and images never got the copy and vertex usages of a Record pass; nothing checked the count of
+        a Record pass's color targets (now LM601 in the core, both backends). `CompiledData::FindUse` replaces three loops.
+        Open, both backends: an attachment that is an `AnyExtent` import has an unknown extent, so its render area is 1x1.
+        Not tested: a Record pass that reads a history ring, one that loads a frame target, and vertex buffers.
      2. **`DrawIndirectCount`.** `CheckPass` must accept it when the device has `DrawIndirectCount`
         (`MultiDrawIndirect(arguments, offset, max, count, count_offset)`). The draw test must ask for the capability as Wanted, then
         run both paths, as `LoomDrawTest` does: the count path in her Chrome, and the fallback in both browsers.

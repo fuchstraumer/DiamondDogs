@@ -21,6 +21,7 @@
 #include <array>
 #include <cstdint>
 #include <optional>
+#include <source_location>
 #include <string_view>
 #include <gtest/gtest.h>
 #include <utility>
@@ -717,6 +718,49 @@ TEST(Layout, DescriptorLimitsAreLM601)
         EXPECT_EQ(diagnostic.Expected.FieldName, limit.Name);
         EXPECT_EQ(diagnostic.Expected.Integer, static_cast<int64_t>(limit.Value));
         EXPECT_EQ(diagnostic.Actual.Integer, limit.Used) << limit.Name;
+    }
+}
+
+// LM601: Loom begins rendering on a Record pass's targets, so their count meets the limit. Where is the last target's use.
+TEST(Layout, RecordTargetsMeetTheColorLimit)
+{
+    for (const uint32_t limit : { 1u, 2u })
+    {
+        loom::GraphBuilder graph{ "Test.Graph", "Test.Library" };
+        graph.Declare(FixedImage(k_Color, lodestone::TextureFormat::RGBA8Unorm, 64, 32));
+        graph.Declare(FixedImage(k_Grid, lodestone::TextureFormat::RGBA32Float, 64, 32));
+        uint32_t lastLine = 0u;
+
+        const auto build = [&lastLine](loom::RecordBuilder& pass)
+        {
+            pass.Uses(k_Color, loom::ResourceAccess::Write, loom::ImageUse::ColorTarget);
+            lastLine = std::source_location::current().line() + 1u;
+            pass.Uses(k_Grid, loom::ResourceAccess::Write, loom::ImageUse::ColorTarget);
+            pass.Record(Delegate<void(loom::RecordContext&)>::Create<&RecordNothing>());
+        };
+
+        graph.AddRecord(k_First, k_EveryFrame, k_Graphics, build);
+
+        loom::LayoutLimits limits = RoomyLimits();
+        limits.MaxColorAttachments = limit;
+
+        LayoutRun run;
+        RunLayout(graph, limits, run);
+
+        if (limit == 2u)
+        {
+            EXPECT_TRUE(run.LaidOut.has_value());
+            EXPECT_TRUE(run.Sink.Diagnostics().empty());
+            continue;
+        }
+
+        EXPECT_FALSE(run.LaidOut.has_value());
+        ASSERT_EQ(OnlyCode(run.Sink), loom::DiagnosticCode::LM601);
+
+        const loom::Diagnostic& diagnostic = run.Sink.Diagnostics().front();
+        EXPECT_EQ(diagnostic.Expected.FieldName, "MaxColorAttachments");
+        EXPECT_EQ(diagnostic.Actual.Integer, 2);
+        EXPECT_EQ(diagnostic.Where.line(), lastLine);
     }
 }
 

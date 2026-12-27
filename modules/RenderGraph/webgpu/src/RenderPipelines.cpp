@@ -43,6 +43,7 @@ namespace
 
     AttachmentSize SizeOfAttachment(const CompiledData& data, int32_t row);
     bool RasterStateExists(const RasterState& raster, bool indexed) noexcept;
+    bool DrawStateExists(const CompiledData& data, int32_t pass_index) noexcept;
     // False when the pass's attachments can have different sizes in some frame
     bool AttachmentSizesMatch(const CompiledData& data, const CompiledPass& pass, double settle_seconds);
     wgpu::PrimitiveTopology ToWgpuTopology(PrimitiveTopology topology) noexcept;
@@ -56,20 +57,12 @@ namespace
 
 }
 
-    RealizeError CheckDraws(const CompiledData& data, double settle_seconds)
+    RealizeError CheckRenderPasses(const CompiledData& data, double settle_seconds)
     {
-        for (size_t passIndex = 0u; passIndex < data.Passes.size(); ++passIndex)
+        for (int32_t passIndex = 0; passIndex < static_cast<int32_t>(data.Passes.size()); ++passIndex)
         {
-            const FrozenPass& frozen = data.Frozen.Passes[passIndex];
-
-            if (frozen.Kind != PassKind::Draw)
-            {
-                continue;
-            }
-
-            const PipelineDescription& description = data.LaidOut.Pipelines[data.LaidOut.Passes[passIndex].Pipeline];
-
-            if (!RasterStateExists(description.Raster, frozen.Index.Buffer.IsValid()))
+            // a Record pass brings its own pipelines
+            if (data.Passes[passIndex].Kind == PassKind::Draw && !DrawStateExists(data, passIndex))
             {
                 return RealizeError::RasterStateUnavailable;
             }
@@ -190,6 +183,12 @@ namespace
         // an indexed strip needs its index type in the pipeline, and WebGPU always restarts it at the highest index
         const bool indexedStrip = indexed && raster.Topology == PrimitiveTopology::TriangleStrip;
         return raster.Polygon != PolygonMode::Line && raster.Cull != CullMode::FrontAndBack && !indexedStrip;
+    }
+
+    bool DrawStateExists(const CompiledData& data, int32_t pass_index) noexcept
+    {
+        const PipelineDescription& description = data.LaidOut.Pipelines[data.LaidOut.Passes[pass_index].Pipeline];
+        return RasterStateExists(description.Raster, data.Frozen.Passes[pass_index].Index.Buffer.IsValid());
     }
 
     bool AttachmentSizesMatch(const CompiledData& data, const CompiledPass& pass, double settle_seconds)

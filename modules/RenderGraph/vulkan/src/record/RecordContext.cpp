@@ -87,23 +87,7 @@ Extent2D RecordContext::RenderExtent() const noexcept
 
 bool RecordContext::declares(int32_t row) const noexcept
 {
-    if (row < 0)
-    {
-        return false;
-    }
-
-    const CompiledData& data = graph.Compiled.Data();
-    const CompiledPass& compiled = data.Passes[pass];
-
-    for (int32_t useIndex = compiled.FirstUse; useIndex < compiled.FirstUse + compiled.UseCount; ++useIndex)
-    {
-        if (data.Uses[useIndex].Resource == row)
-        {
-            return true;
-        }
-    }
-
-    return false;
+    return row >= 0 && FindUse(graph.Compiled.Data(), pass, row) != nullptr;
 }
 
 }

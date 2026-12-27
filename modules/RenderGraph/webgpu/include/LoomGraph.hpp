@@ -66,7 +66,7 @@ namespace loom
         FrameSlotCount = 1,             // FrameSlots < 1
         TimestampsUnset = 2,
         CodeNotWgsl = 3,                // the bundle's profile does not hold WGSL
-        PassKindNotYet = 4,             // a Record pass, a mesh draw, or DrawIndirectCount
+        PassKindNotYet = 4,             // a mesh draw, or DrawIndirectCount
         ResourceKindNotYet = 5,         // a cube image, a format that WebGPU does not have, a depth image with
                                         // OnNoHistory::Clear, or more frame targets than LoomFrame holds
         PlacementNotBound = 6,          // a Handle or Pointer form
@@ -78,7 +78,7 @@ namespace loom
         PipelineCreateFailed = 11,      // no longer used: CreateComputePipelineAsync reports failures (LM705)
         ParamsBufferFailed = 12,
         BindGroupMaxExceeded = 13, // WGPU can only have up to 4 bind group layouts per pipeline
-        ConditionalRenderingUnavailable = 14,   // a RunIf pass: WebGPU has no conditional rendering
+        ConditionalRenderingUnavailable = 14,   // a RunIf pass or a Predicate use: WebGPU has no conditional rendering
         FrameTargetUnbound = 15,        // an imported FrameTargetKey with no RealizeInputs::FrameTargets entry
         SettleUnset = 16,               // RealizeInputs::TargetSettleSeconds < 0
         RasterStateUnavailable = 17,    // PolygonMode::Line, CullMode::FrontAndBack, or an indexed triangle strip

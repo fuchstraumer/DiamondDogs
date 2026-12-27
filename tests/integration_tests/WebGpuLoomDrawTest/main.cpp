@@ -16,6 +16,7 @@
 #include "LoomKeys.hpp"
 #include "PassBuilders.hpp"
 #include "PassStatements.hpp"
+#include "RecordScene.hpp"
 #include "ResourceContext.hpp"
 #include "ResourceContextWebGpu.hpp"
 #include "ResourceFlags.hpp"
@@ -52,8 +53,11 @@
 //  - Offscreen: LoomDrawPasses' graph into an image. Then the Light pass is off, and the target holds its Clear fallback.
 //  - Overlay: two indexed draws with params, the second one blended and beside an OfTarget depth image. Realize refuses
 //    a frame target beside such an image with a settle time, because WebGPU wants one size for every attachment of a pass.
+//  - Record: RecordScene's passes, with targets and with copies only, into the offscreen image at half render scale.
+//    Realize refuses a Record pass with targets of two sizes, and one that reads a predicate.
 //  - Canvas: the first graph into the page's canvas, read back through a 2D canvas, so the check sees what the browser
-//    shows. The canvas shrinks and grows: each time the images follow only after the settle time.
+//    shows, and through a Record pass that copies the canvas's own texture. The canvas shrinks and grows: each time the
+//    images follow only after the settle time.
 // The device's uncaptured-error callback prints every WebGPU error, so a clean console is part of a pass.
 namespace
 {
@@ -92,12 +96,16 @@ enum class TestPhase : uint8_t
     StartOverlay = 7,
     TickOverlay = 8,
     MapOverlay = 9,
-    StartCanvas = 10,
-    TickCanvas = 11,
-    CanvasShrunk = 12,
-    CanvasSettles = 13,
-    CanvasGrown = 14,
-    Finished = 15,
+    StartRecord = 10,
+    TickRecord = 11,
+    MapRecord = 12,
+    StartCanvas = 13,
+    TickCanvas = 14,
+    MapCanvas = 15,
+    CanvasShrunk = 16,
+    CanvasSettles = 17,
+    CanvasGrown = 18,
+    Finished = 19,
 };
 
 struct ReadbackSlot
@@ -118,6 +126,9 @@ struct AppState
     // the graph uses its target until it is destroyed, so the targets come first
     std::unique_ptr<loom::OffscreenFrameTarget> Offscreen;
     std::unique_ptr<loom::CanvasFrameTarget> Canvas;
+    // the graph's Record passes call into these
+    loom_record::RecordScene Record;
+    loom_record::TargetCapture Capture{ .Target = k_Screen };
     std::unique_ptr<loom::Graph> Graph;
     GraphicsResource Screen;
     ReadbackSlot Readback{};
@@ -138,11 +149,19 @@ void FinishTest(AppState& state, bool passed, std::string_view summary);
 // One Tick. True when it was submitted. It ends the test on a failure or a timeout.
 [[nodiscard]] bool TickOnce(AppState& state, double delta_seconds);
 void StartReadback(AppState& state);
+[[nodiscard]] wgpu::Buffer CreateStaging(const AppState& state, uint64_t bytes);
+// Maps state.Readback.Buffer, after the submit that fills it
+void MapReadback(AppState& state);
 // True when the pixels are here; it ends the test on a failure
 [[nodiscard]] bool ReadbackIsMapped(AppState& state);
 [[nodiscard]] std::vector<std::byte> TakePixels(AppState& state);
 [[nodiscard]] std::optional<std::array<int32_t, 4u>> ExpectedOverlay(int32_t x, int32_t y, int32_t size) noexcept;
+// True when Realize refuses the graph that `build` makes with `expected`
+[[nodiscard]] bool RealizeRefuses(AppState& state, void (*build)(loom::GraphBuilder&), loom::RealizeError expected);
 void SetCanvasCssSize(int32_t size);
+// The captured canvas as tightly packed RGBA rows
+[[nodiscard]] std::vector<std::byte> UnpackCapture(std::span<const std::byte> bytes, int32_t size, uint32_t row_bytes,
+                                                   lodestone::TextureFormat format);
 // What the canvas shows, through a 2D canvas. Call it in the task that ticked: the browser takes the texture after it.
 [[nodiscard]] std::vector<std::byte> ReadCanvas(int32_t size);
 // Compares the canvas with the lit frame at the target's extent; it ends the test on a failure
@@ -157,8 +176,12 @@ void StepMapFallback(AppState& state);
 void StepStartOverlay(AppState& state);
 void StepTickOverlay(AppState& state);
 void StepMapOverlay(AppState& state);
+void StepStartRecord(AppState& state);
+void StepTickRecord(AppState& state);
+void StepMapRecord(AppState& state);
 void StepStartCanvas(AppState& state);
 void StepTickCanvas(AppState& state);
+void StepMapCanvas(AppState& state);
 void StepCanvasShrunk(AppState& state);
 void StepCanvasSettles(AppState& state);
 void StepCanvasGrown(AppState& state);
@@ -325,6 +348,12 @@ bool StartScene(AppState& state, loom::FrameTarget& target, double settle_second
 {
     loom::GraphBuilder builder{ "LoomDraw.Graph", "LoomDraw.Shaders" };
     BuildDrawGraph(builder);
+
+    if (&target == state.Canvas.get())
+    {
+        loom_record::AddCapture(builder, state.Capture);
+    }
+
     const loom::FrameTargetBinding binding{ .Key = k_Screen, .Target = target };
     loom::RealizeError error = loom::RealizeError::Invalid;
     state.Graph = MakeGraph(state, builder, binding, settle_seconds, error);
@@ -344,7 +373,7 @@ bool CreateScreen(AppState& state)
 {
     ImageCreateInfo info{};
     info.Domain = ResourceDomain::GPUOnly;
-    info.Usage = ImageUsageBits::RenderTargetWrite | ImageUsageBits::TransferSource;
+    info.Usage = ImageUsageBits::RenderTargetWrite | ImageUsageBits::TransferSource | ImageUsageBits::TransferDestination;
     info.Type = ImageType::Type2D;
     info.Format = ImageFormat{ ImageComponentFormats::RGBA8, ImageDataType::UNorm };
     info.Width = static_cast<uint32_t>(k_Size);
@@ -461,12 +490,7 @@ void StartReadback(AppState& state)
     constexpr uint32_t k_RowBytes = static_cast<uint32_t>(k_Size) * 4u;
     constexpr uint64_t k_Bytes = uint64_t{ k_RowBytes } * static_cast<uint64_t>(k_Size);
 
-    wgpu::BufferDescriptor stagingInfo{};
-    stagingInfo.size = k_Bytes;
-    stagingInfo.usage = wgpu::BufferUsage::CopyDst | wgpu::BufferUsage::MapRead;
-    stagingInfo.label = "LoomDraw.Staging";
-    state.Readback = ReadbackSlot{ .Buffer = state.View.Device.CreateBuffer(&stagingInfo) };
-    state.WaitTicks = 0;
+    state.Readback = ReadbackSlot{ .Buffer = CreateStaging(state, k_Bytes) };
 
     wgpu::TexelCopyTextureInfo source{};
     source.texture = rhi::UnwrapWebGpuTexture(state.Screen);
@@ -480,7 +504,21 @@ void StartReadback(AppState& state)
     encoder.CopyTextureToBuffer(&source, &destination, &extent);
     const wgpu::CommandBuffer commands = encoder.Finish();
     state.View.Queue.Submit(1u, &commands);
+    MapReadback(state);
+}
 
+wgpu::Buffer CreateStaging(const AppState& state, uint64_t bytes)
+{
+    wgpu::BufferDescriptor info{};
+    info.size = bytes;
+    info.usage = wgpu::BufferUsage::CopyDst | wgpu::BufferUsage::MapRead;
+    info.label = "LoomDraw.Staging";
+    return state.View.Device.CreateBuffer(&info);
+}
+
+void MapReadback(AppState& state)
+{
+    state.WaitTicks = 0;
     ReadbackSlot* const slot = &state.Readback;
     const auto onMapped = [slot](wgpu::MapAsyncStatus status, wgpu::StringView)
     {
@@ -488,7 +526,7 @@ void StartReadback(AppState& state)
         slot->Done = true;
     };
 
-    slot->Buffer.MapAsync(wgpu::MapMode::Read, 0u, k_Bytes, wgpu::CallbackMode::AllowSpontaneous, onMapped);
+    slot->Buffer.MapAsync(wgpu::MapMode::Read, 0u, slot->Buffer.GetSize(), wgpu::CallbackMode::AllowSpontaneous, onMapped);
 }
 
 bool ReadbackIsMapped(AppState& state)
@@ -526,6 +564,44 @@ std::optional<std::array<int32_t, 4u>> ExpectedOverlay(int32_t x, [[maybe_unused
 {
     // half red over green on the left, and the clear color on the right
     return x < size / 2 ? std::array<int32_t, 4u>{ 128, 128, 0, 255 } : std::array<int32_t, 4u>{ 0, 0, 255, 255 };
+}
+
+bool RealizeRefuses(AppState& state, void (*build)(loom::GraphBuilder&), loom::RealizeError expected)
+{
+    loom::GraphBuilder builder{ "LoomRecord.Refused", "LoomDraw.Shaders" };
+    build(builder);
+    const loom::FrameTargetBinding binding{ .Key = k_Screen, .Target = *state.Offscreen };
+    loom::RealizeError error = loom::RealizeError::Invalid;
+    const std::unique_ptr<loom::Graph> graph = MakeGraph(state, builder, binding, 0.0, error);
+    return graph == nullptr && error == expected;
+}
+
+std::vector<std::byte> UnpackCapture(std::span<const std::byte> bytes, int32_t size, uint32_t row_bytes,
+                                     lodestone::TextureFormat format)
+{
+    const size_t texelsPerRow = static_cast<size_t>(size);
+    const bool blueFirst = format == lodestone::TextureFormat::BGRA8Unorm;
+    std::vector<std::byte> pixels(texelsPerRow * texelsPerRow * 4u);
+
+    // a failed map gives no bytes, and black pixels then fail the compare
+    if (bytes.size() < static_cast<size_t>(row_bytes) * texelsPerRow)
+    {
+        return pixels;
+    }
+
+    for (size_t row = 0u; row < texelsPerRow; ++row)
+    {
+        const std::span<const std::byte> source = bytes.subspan(row * row_bytes, texelsPerRow * 4u);
+        const std::span<std::byte> destination = std::span{ pixels }.subspan(row * texelsPerRow * 4u, texelsPerRow * 4u);
+        std::ranges::copy(source, destination.begin());
+
+        for (size_t texel = 0u; blueFirst && texel < texelsPerRow; ++texel)
+        {
+            std::swap(destination[texel * 4u], destination[texel * 4u + 2u]);
+        }
+    }
+
+    return pixels;
 }
 
 void SetCanvasCssSize(int32_t size)
@@ -736,6 +812,64 @@ void StepMapOverlay(AppState& state)
     }
 
     DropGraph(state);
+    state.Phase = TestPhase::StartRecord;
+}
+
+void StepStartRecord(AppState& state)
+{
+    if (!RealizeRefuses(state, &loom_record::BuildMixedSizes, loom::RealizeError::AttachmentSizesDiffer) ||
+        !RealizeRefuses(state, &loom_record::BuildPredicateUse, loom::RealizeError::ConditionalRenderingUnavailable))
+    {
+        FinishTest(state, false, "Realize did not refuse a Record pass that WebGPU cannot run");
+        return;
+    }
+
+    loom_record::CreatePipelines(state.Record, state.View.Device);
+    loom::GraphBuilder builder{ "LoomRecord.Graph", "LoomDraw.Shaders" };
+    loom_record::BuildRecordGraph(builder, state.Record);
+    const loom::FrameTargetBinding binding{ .Key = loom_record::k_RecordScreen, .Target = *state.Offscreen };
+    loom::RealizeError error = loom::RealizeError::Invalid;
+    state.Graph = MakeGraph(state, builder, binding, 0.0, error);
+
+    if (!state.Graph || !state.Graph->SetRenderScale(loom_record::k_RecordScreen, 0.5f))
+    {
+        FinishTest(state, false, "the record graph was refused");
+        return;
+    }
+
+    state.SubmittedTicks = 0;
+    state.WaitTicks = 0;
+    state.Phase = TestPhase::TickRecord;
+}
+
+void StepTickRecord(AppState& state)
+{
+    // two frames, so the second one shows that the first left nothing behind
+    if (TickOnce(state, k_DeltaSeconds) && state.SubmittedTicks == 2)
+    {
+        StartReadback(state);
+        state.Phase = TestPhase::MapRecord;
+    }
+}
+
+void StepMapRecord(AppState& state)
+{
+    if (!ReadbackIsMapped(state))
+    {
+        return;
+    }
+
+    const int32_t failures = CheckPixels(TakePixels(state), k_Size, "Record", &loom_record::ExpectedRecord);
+
+    if (!state.Record.Failure.empty() || failures != 0)
+    {
+        const std::string_view reason = state.Record.Failure.empty() ? "the record frame differs from the CPU" :
+                                                                       std::string_view{ state.Record.Failure };
+        FinishTest(state, false, reason);
+        return;
+    }
+
+    DropGraph(state);
     state.Phase = TestPhase::StartCanvas;
 }
 
@@ -756,13 +890,43 @@ void StepStartCanvas(AppState& state)
 
 void StepTickCanvas(AppState& state)
 {
+    // the last Tick here also copies the canvas's texture
+    if (state.SubmittedTicks == k_LitTicks - 1 && !state.Readback.Buffer)
+    {
+        constexpr uint32_t k_RowAlignment = 256u;
+        const loom::Extent2D extent = ScreenExtents(state).Target;
+        const uint32_t texelBytes = static_cast<uint32_t>(extent.Width) * 4u;
+        state.Capture.RowBytes = (texelBytes + k_RowAlignment - 1u) / k_RowAlignment * k_RowAlignment;
+        const uint64_t bytes = uint64_t{ state.Capture.RowBytes } * static_cast<uint64_t>(extent.Height);
+        state.Readback.Buffer = CreateStaging(state, bytes);
+        state.Capture.Destination = state.Readback.Buffer;
+    }
+
     if (!TickOnce(state, k_DeltaSeconds) || state.SubmittedTicks < k_LitTicks)
     {
         return;
     }
 
-    if (!CheckCanvas(state, "Canvas"))
+    if (CheckCanvas(state, "Canvas"))
     {
+        MapReadback(state);
+        state.Phase = TestPhase::MapCanvas;
+    }
+}
+
+void StepMapCanvas(AppState& state)
+{
+    if (!ReadbackIsMapped(state))
+    {
+        return;
+    }
+
+    const int32_t size = ScreenExtents(state).Target.Width;
+    const std::vector<std::byte> pixels = UnpackCapture(TakePixels(state), size, state.Capture.RowBytes, state.Canvas->Format());
+
+    if (CheckPixels(pixels, size, "Canvas capture", &ExpectedLit) != 0)
+    {
+        FinishTest(state, false, "the captured canvas differs from the CPU");
         return;
     }
 
@@ -858,7 +1022,7 @@ void StepCanvasGrown(AppState& state)
         return;
     }
 
-    FinishTest(state, true, "the offscreen, overlay and canvas frames match the CPU, and the images follow the canvas");
+    FinishTest(state, true, "the offscreen, overlay, record and canvas frames match the CPU, and the images follow the canvas");
 }
 
 void MainLoopTick(void* user_data)
@@ -894,11 +1058,23 @@ void MainLoopTick(void* user_data)
     case TestPhase::MapOverlay:
         StepMapOverlay(state);
         break;
+    case TestPhase::StartRecord:
+        StepStartRecord(state);
+        break;
+    case TestPhase::TickRecord:
+        StepTickRecord(state);
+        break;
+    case TestPhase::MapRecord:
+        StepMapRecord(state);
+        break;
     case TestPhase::StartCanvas:
         StepStartCanvas(state);
         break;
     case TestPhase::TickCanvas:
         StepTickCanvas(state);
+        break;
+    case TestPhase::MapCanvas:
+        StepMapCanvas(state);
         break;
     case TestPhase::CanvasShrunk:
         StepCanvasShrunk(state);

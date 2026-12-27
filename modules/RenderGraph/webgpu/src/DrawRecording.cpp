@@ -4,6 +4,7 @@
 #include "FrameTarget.hpp"
 #include "GraphImpl.hpp"
 #include "PassStatements.hpp"
+#include "RecordContext.hpp"
 #include "Records.hpp"
 #include "ResourceContextWebGpu.hpp"
 #include "TargetExtents.hpp"
@@ -26,6 +27,7 @@ namespace
 {
 
     wgpu::TextureView ViewOfAttachment(const GraphImpl& graph, int32_t row);
+    lodestone::TextureFormat FormatOfAttachment(const CompiledData& data, int32_t row);
     // The part of an attachment that this frame draws into
     Extent2D RenderExtentOf(const GraphImpl& graph, int32_t row);
     Extent2D RenderAreaOf(const GraphImpl& graph, const CompiledPass& pass);
@@ -34,8 +36,10 @@ namespace
     wgpu::StoreOp ToWgpuStoreOp(AttachmentStore store) noexcept;
     wgpu::Color ToWgpuColor(const math::Float4& color) noexcept;
     wgpu::RenderPassDepthStencilAttachment DepthAttachmentOf(const GraphImpl& graph, const CompiledAttachment& attachment,
-                                                             const PipelineDescription& description);
-    wgpu::RenderPassEncoder BeginRenderPass(const GraphImpl& graph, const wgpu::CommandEncoder& encoder, int32_t pass_index);
+                                                             int32_t pass_index);
+    // Begins a render pass on the pass's attachments, and sets the viewport and the scissor to `area`
+    wgpu::RenderPassEncoder BeginRenderPass(const GraphImpl& graph, const wgpu::CommandEncoder& encoder, int32_t pass_index,
+                                            Extent2D area);
     void RecordDrawCommand(const GraphImpl& graph, const wgpu::RenderPassEncoder& render_pass, const FrozenPass& pass);
     void RecordIndirectDraw(const GraphImpl& graph, const wgpu::RenderPassEncoder& render_pass, const FrozenDraw& draw,
                             bool indexed);
@@ -71,13 +75,7 @@ namespace
         const CompiledData& data = graph.Compiled.Data();
         const PassRuntime& pass = graph.Passes[pass_index];
         const Extent2D area = RenderAreaOf(graph, data.Passes[pass_index]);
-        const uint32_t width = static_cast<uint32_t>(std::max(area.Width, 1));
-        const uint32_t height = static_cast<uint32_t>(std::max(area.Height, 1));
-
-        const wgpu::RenderPassEncoder renderPass = BeginRenderPass(graph, encoder, pass_index);
-        // WebGPU's clip space is Y-up, as Loom's is
-        renderPass.SetViewport(0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height), 0.0f, 1.0f);
-        renderPass.SetScissorRect(0u, 0u, width, height);
+        const wgpu::RenderPassEncoder renderPass = BeginRenderPass(graph, encoder, pass_index, area);
         renderPass.SetPipeline(graph.Pipelines[data.LaidOut.Passes[pass_index].Pipeline].Render);
 
         for (int32_t group = 0; group < pass.GroupCount; ++group)
@@ -86,6 +84,28 @@ namespace
         }
 
         RecordDrawCommand(graph, renderPass, data.Frozen.Passes[pass_index]);
+        renderPass.End();
+    }
+
+    void RecordCallback(const GraphImpl& graph, const wgpu::CommandEncoder& encoder, int32_t pass_index)
+    {
+        const CompiledData& data = graph.Compiled.Data();
+        const CompiledPass& pass = data.Passes[pass_index];
+        const FrozenPass& frozen = data.Frozen.Passes[pass_index];
+
+        if (pass.AttachmentCount == 0)
+        {
+            const wgpu::RenderPassEncoder noRenderPass;
+            RecordContext context{ graph, encoder, noRenderPass, pass_index, Extent2D{} };
+            frozen.Recorder(context);
+            return;
+        }
+
+        const Extent2D area = RenderAreaOf(graph, pass);
+        const wgpu::CommandEncoder noEncoder;
+        const wgpu::RenderPassEncoder renderPass = BeginRenderPass(graph, encoder, pass_index, area);
+        RecordContext context{ graph, noEncoder, renderPass, pass_index, area };
+        frozen.Recorder(context);
         renderPass.End();
     }
 
@@ -102,6 +122,18 @@ namespace
         }
 
         return rhi::UnwrapWebGpuTextureView(FutureOfCopy(graph, CopyOf(data, row, graph.FrameIndex, false)).Get());
+    }
+
+    lodestone::TextureFormat FormatOfAttachment(const CompiledData& data, int32_t row)
+    {
+        const FrozenResource& frozen = data.Frozen.Resources[row];
+
+        if (frozen.Origin == ResourceOrigin::Declared)
+        {
+            return data.Frozen.Images[frozen.DeclarationIndex].Declaration.Format;
+        }
+
+        return data.Frozen.Imports[frozen.DeclarationIndex].Expectation.Format;
     }
 
     Extent2D RenderExtentOf(const GraphImpl& graph, int32_t row)
@@ -156,16 +188,17 @@ namespace
     }
 
     wgpu::RenderPassDepthStencilAttachment DepthAttachmentOf(const GraphImpl& graph, const CompiledAttachment& attachment,
-                                                             const PipelineDescription& description)
+                                                             int32_t pass_index)
     {
+        const CompiledData& data = graph.Compiled.Data();
         wgpu::RenderPassDepthStencilAttachment depth{};
         depth.view = ViewOfAttachment(graph, attachment.Row);
         // the default is NaN, which the browser refuses even for a read-only depth
         depth.depthClearValue = attachment.ClearValue.x;
 
         // a depth that the pass only tests is read-only, so the pass can also sample it
-        const bool readOnly = description.DepthWrites == DepthWrite::Disabled && attachment.Load == AttachmentLoad::Keep;
-        const bool stencil = description.DepthFormat == lodestone::TextureFormat::Depth24PlusStencil8;
+        const bool readOnly = FindUse(data, pass_index, attachment.Row)->Access == ResourceAccess::Read;
+        const bool stencil = FormatOfAttachment(data, attachment.Row) == lodestone::TextureFormat::Depth24PlusStencil8;
         depth.depthReadOnly = readOnly;
         depth.stencilReadOnly = readOnly && stencil;
 
@@ -187,11 +220,11 @@ namespace
         return depth;
     }
 
-    wgpu::RenderPassEncoder BeginRenderPass(const GraphImpl& graph, const wgpu::CommandEncoder& encoder, int32_t pass_index)
+    wgpu::RenderPassEncoder BeginRenderPass(const GraphImpl& graph, const wgpu::CommandEncoder& encoder, int32_t pass_index,
+                                            Extent2D area)
     {
         const CompiledData& data = graph.Compiled.Data();
         const CompiledPass& pass = data.Passes[pass_index];
-        const PipelineDescription& description = data.LaidOut.Pipelines[data.LaidOut.Passes[pass_index].Pipeline];
         std::array<wgpu::RenderPassColorAttachment, k_MaxColorSlots> colors{};
         wgpu::RenderPassDepthStencilAttachment depth{};
         wgpu::RenderPassDescriptor info{};
@@ -202,7 +235,7 @@ namespace
 
             if (attachment.Role == AttachmentRole::Depth)
             {
-                depth = DepthAttachmentOf(graph, attachment, description);
+                depth = DepthAttachmentOf(graph, attachment, pass_index);
                 info.depthStencilAttachment = &depth;
                 continue;
             }
@@ -216,7 +249,14 @@ namespace
         }
 
         info.colorAttachments = colors.data();
-        return encoder.BeginRenderPass(&info);
+        const wgpu::RenderPassEncoder renderPass = encoder.BeginRenderPass(&info);
+
+        const uint32_t width = static_cast<uint32_t>(std::max(area.Width, 1));
+        const uint32_t height = static_cast<uint32_t>(std::max(area.Height, 1));
+        // WebGPU's clip space is Y-up, as Loom's is
+        renderPass.SetViewport(0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height), 0.0f, 1.0f);
+        renderPass.SetScissorRect(0u, 0u, width, height);
+        return renderPass;
     }
 
     void RecordDrawCommand(const GraphImpl& graph, const wgpu::RenderPassEncoder& render_pass, const FrozenPass& pass)

@@ -13,8 +13,9 @@ namespace loom
     struct GraphImpl;
     struct PipelineRuntime;
 
-    // The draws that WebGPU cannot run: a raster state with no equal, and attachments of different sizes in one pass
-    [[nodiscard]] RealizeError CheckDraws(const CompiledData& data, double settle_seconds);
+    // The render passes that WebGPU cannot run: a draw's raster state with no equal, and attachments of different sizes
+    // in one Draw or Record pass
+    [[nodiscard]] RealizeError CheckRenderPasses(const CompiledData& data, double settle_seconds);
 
     // Starts the browser's compile. The result arrives in graph.Results, as for a compute pipeline.
     [[nodiscard]] RealizeError CreateRenderPipeline(GraphImpl& graph, int32_t pipeline_index,

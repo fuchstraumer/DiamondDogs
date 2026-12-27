@@ -268,6 +268,24 @@ namespace loom
         return data.Frozen.Images[data.Frozen.Resources[row].DeclarationIndex].ExtentTarget.Value;
     }
 
+    // The pass's use of this frame's copy of a row, or nullptr when it has none
+    [[nodiscard]] inline const PassUse* FindUse(const CompiledData& data, int32_t pass_index, int32_t row) noexcept
+    {
+        const CompiledPass& pass = data.Passes[pass_index];
+
+        for (int32_t useIndex = pass.FirstUse; useIndex < pass.FirstUse + pass.UseCount; ++useIndex)
+        {
+            const PassUse& use = data.Uses[useIndex];
+
+            if (use.Resource == row && !use.Previous)
+            {
+                return &use;
+            }
+        }
+
+        return nullptr;
+    }
+
     // The key of any row, for the explain text
     [[nodiscard]] inline KeyRef KeyOfRow(const CompiledData& data, int32_t row) noexcept
     {

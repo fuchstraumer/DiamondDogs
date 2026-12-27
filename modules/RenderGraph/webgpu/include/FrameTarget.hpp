@@ -19,6 +19,7 @@ namespace loom
     // One acquired image. A canvas's texture is valid only until the browser's frame ends.
     struct AcquiredTarget
     {
+        wgpu::Texture Texture;
         wgpu::TextureView View;
         Extent2D Extent;
     };

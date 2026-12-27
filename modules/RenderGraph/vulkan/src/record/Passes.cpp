@@ -272,17 +272,8 @@ namespace
 
     rhi::ImageLayout LayoutOfUse(const CompiledData& data, int32_t pass_index, int32_t row)
     {
-        const CompiledPass& pass = data.Passes[pass_index];
-
-        for (int32_t useIndex = pass.FirstUse; useIndex < pass.FirstUse + pass.UseCount; ++useIndex)
-        {
-            if (data.Uses[useIndex].Resource == row && !data.Uses[useIndex].Previous)
-            {
-                return data.Uses[useIndex].Layout;
-            }
-        }
-
-        return rhi::ImageLayout::Undefined;
+        const PassUse* const use = FindUse(data, pass_index, row);
+        return use == nullptr ? rhi::ImageLayout::Undefined : use->Layout;
     }
 
     Extent2D ExtentOfAttachment(const GraphImpl& graph, int32_t row)
