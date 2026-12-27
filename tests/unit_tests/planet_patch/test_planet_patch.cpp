@@ -691,7 +691,7 @@ namespace
         });
 
         const std::expected<cc::IngestResult, std::vector<cc::Diagnostic>> ingest =
-            cc::Ingest(graph, cc::Quality::Final, registry, recipes);
+            cc::Ingest(graph, registry, recipes);
         ASSERT_TRUE(ingest.has_value());
         ASSERT_EQ(ingest->NodeRecipes.size(), 2u);
 

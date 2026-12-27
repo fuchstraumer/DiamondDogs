@@ -76,6 +76,10 @@ namespace
     constexpr int32_t k_Free = 4;
     constexpr int32_t k_Below = 5;
     constexpr int32_t k_Huge = 6;
+    constexpr int32_t k_SizedByInput = 7;
+
+    // a heavy node with this many units takes the number from its input
+    constexpr int32_t k_UnitsFromInput = -1;
 
     // The fixture resets it. A heavy run yields until its tag is in one of the first two lists.
     struct HeavyControls
@@ -90,7 +94,7 @@ namespace
 
     HeavyControls g_Heavy;
 
-    // states its memory from its params: Units gigabytes
+    // states its memory from its params or from its input: Units gigabytes
     struct HeavyKind
     {
         static constexpr std::string_view Name{ "memorytest.Heavy" };
@@ -106,18 +110,18 @@ namespace
             cc::Output{ "Value", cc::ArtifactKind::CpuBytes },
         };
 
-        static uint64_t GpuMemoryBytes(const Params& params);
+        static uint64_t GpuMemoryBytes(const Params& params, const cc::Inputs& inputs);
         static foundation::Task<cc::KindResult> Run(const Params& params, cc::Inputs inputs, cc::Context& context);
     };
 
-    struct TakesNoParamsKind : HeavyKind
+    struct TakesNoInputsKind : HeavyKind
     {
-        static uint64_t GpuMemoryBytes();
+        static uint64_t GpuMemoryBytes(const Params& params);
     };
 
     struct ReturnsSignedKind : HeavyKind
     {
-        static int32_t GpuMemoryBytes(const Params& params);
+        static int32_t GpuMemoryBytes(const Params& params, const cc::Inputs& inputs);
     };
 
     struct StatesAConstantKind : HeavyKind
@@ -127,12 +131,12 @@ namespace
 
     static_assert(cc::Kind<HeavyKind>);
     // a wrong form must not compile, or the kind would run with no limit and nobody would notice
-    static_assert(!cc::Kind<TakesNoParamsKind>);
+    static_assert(!cc::Kind<TakesNoInputsKind>);
     static_assert(!cc::Kind<ReturnsSignedKind>);
     static_assert(!cc::Kind<StatesAConstantKind>);
 
     // Number -> each heavy node; Large -> Below. The budget is 16 units: Large and OtherLarge need 10 each, Huge 14,
-    // Small and Below 4, Free 0. Unused results are freed at once. Declare every Root after the fixture.
+    // Small and Below 4, Free 0, SizedByInput 5 (the Number). Unused results are freed at once. Declare every Root after the fixture.
     class MemoryFixture
     {
     public:
@@ -147,6 +151,7 @@ namespace
         cc::RecipeId Free;
         cc::RecipeId Below;
         cc::RecipeId Huge;
+        cc::RecipeId SizedByInput;
 
         foundation::Scheduler Scheduler;
         std::unique_ptr<cc::Executor> Executor;
@@ -324,6 +329,17 @@ TEST(GpuMemoryTest, TheMemoryFollowsTheParams)
 
     EXPECT_THAT(g_Heavy.Started, ElementsAre(k_Large, k_Small));
     EXPECT_EQ(fixture.Executor->GpuMemoryInUse(), 14 * k_BytesPerUnit);
+}
+
+TEST(GpuMemoryTest, TheMemoryCanFollowAnInput)
+{
+    MemoryFixture fixture;
+    cc::Root root{ *fixture.Executor };
+    root.Retarget(fixture.SizedByInput, cc::Transience::Transient);
+    fixture.Scheduler.Tick();
+
+    EXPECT_THAT(g_Heavy.Started, ElementsAre(k_SizedByInput));
+    EXPECT_EQ(fixture.Executor->GpuMemoryInUse(), 5 * k_BytesPerUnit);
 }
 
 TEST(GpuMemoryTest, ARunThatNeedsNoMemoryNeverWaits)
@@ -517,9 +533,12 @@ TEST(GpuMemoryTest, ShutdownEmptiesTheQueue)
 
 namespace
 {
-    uint64_t HeavyKind::GpuMemoryBytes(const Params& params)
+    uint64_t HeavyKind::GpuMemoryBytes(const Params& params, const cc::Inputs& inputs)
     {
-        return static_cast<uint64_t>(params.Units) * k_BytesPerUnit;
+        const bool isFromInput = params.Units == k_UnitsFromInput;
+        const int32_t units = isFromInput ? static_cast<int32_t>(cctest::FloatOf(inputs.Get(0))) : params.Units;
+
+        return static_cast<uint64_t>(units) * k_BytesPerUnit;
     }
 
     foundation::Task<cc::KindResult> HeavyKind::Run(const Params& params, cc::Inputs inputs, cc::Context& context)
@@ -578,8 +597,9 @@ namespace
         const uint32_t free = addHeavy(k_Free, 0, number);
         const uint32_t below = addHeavy(k_Below, 4, large);
         const uint32_t huge = addHeavy(k_Huge, 14, number);
+        const uint32_t sizedByInput = addHeavy(k_SizedByInput, k_UnitsFromInput, number);
 
-        const auto ingest = cc::Ingest(graph, cc::Quality::Final, registry, recipes);
+        const auto ingest = cc::Ingest(graph, registry, recipes);
 
         if (!ingest.has_value())
         {
@@ -594,6 +614,7 @@ namespace
         Free = ids[free];
         Below = ids[below];
         Huge = ids[huge];
+        SizedByInput = ids[sizedByInput];
 
         Executor = std::make_unique<cc::Executor>(Scheduler, registry, recipes);
         Executor->SetTransientBudget(0);
@@ -602,7 +623,7 @@ namespace
 
     MemoryFixture::~MemoryFixture()
     {
-        g_Heavy.Finish = { k_Large, k_OtherLarge, k_Small, k_Free, k_Below, k_Huge };
+        g_Heavy.Finish = { k_Large, k_OtherLarge, k_Small, k_Free, k_Below, k_Huge, k_SizedByInput };
         Executor->Shutdown();
 
         for (int32_t tick = 0; tick < k_MaxTeardownTicks && !Executor->Idle(); ++tick)

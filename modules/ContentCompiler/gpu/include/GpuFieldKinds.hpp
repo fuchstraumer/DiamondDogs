@@ -42,7 +42,6 @@ namespace cc::gpufield
     {
         static constexpr std::string_view Name{ "gpufield.Const" };
         static constexpr uint32_t Version{ 1 };
-        static constexpr QualityUse QualityUsage{ QualityUse::Ignored };
         using Params = field::ConstParams;
         static constexpr std::array<Slot, 0> Slots{};
         static constexpr std::array Outputs
@@ -66,7 +65,6 @@ namespace cc::gpufield
     {
         static constexpr std::string_view Name{ "gpufield.ScaleBias" };
         static constexpr uint32_t Version{ 1 };
-        static constexpr QualityUse QualityUsage{ QualityUse::Ignored };
         using Params = field::ScaleBiasParams;
         static constexpr std::array Slots
         {
@@ -93,7 +91,6 @@ namespace cc::gpufield
     {
         static constexpr std::string_view Name{ "gpufield.Add" };
         static constexpr uint32_t Version{ 1 };
-        static constexpr QualityUse QualityUsage{ QualityUse::Ignored };
         using Params = field::AddParams;
         static constexpr std::array Slots
         {

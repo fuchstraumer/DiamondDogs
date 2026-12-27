@@ -134,7 +134,7 @@ TEST(WorkerKindTest, OtherNodesRunWhileAKindWorksOnAWorker)
     }
 
     cc::RecipeTable recipes;
-    const auto ingest = cc::Ingest(graph, cc::Quality::Preview, registry, recipes);
+    const auto ingest = cc::Ingest(graph, registry, recipes);
     ASSERT_TRUE(ingest.has_value());
 
     foundation::Scheduler scheduler;
@@ -188,7 +188,7 @@ TEST(WorkerKindTest, WorkOnAWorkerSeesTheStopRequestAndReportsProgress)
     cc::AuthoredGraph graph;
     const uint32_t endless = cctest::AddNode(graph, EndlessKind::Name, cc::ParamsBox::Make(cc::field::AddParams{}));
     cc::RecipeTable recipes;
-    const auto ingest = cc::Ingest(graph, cc::Quality::Preview, registry, recipes);
+    const auto ingest = cc::Ingest(graph, registry, recipes);
     ASSERT_TRUE(ingest.has_value());
 
     foundation::Scheduler scheduler;

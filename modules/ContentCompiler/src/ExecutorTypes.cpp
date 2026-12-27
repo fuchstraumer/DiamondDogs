@@ -39,16 +39,9 @@ namespace cc
         return table->Get(refs[slot]);
     }
 
-    Context::Context(Quality level, int32_t output_count, RecipeId recipe, const RunServices& services)
-        : level{ level }, recipe{ recipe }, services{ services }, outputs(output_count)
+    Context::Context(int32_t output_count, RecipeId recipe, const RunServices& services)
+        : recipe{ recipe }, services{ services }, outputs(output_count)
     {
-    }
-
-    Quality Context::Level() const noexcept
-    {
-        assert(level != Quality::Any && "a kind that ignores quality must not read it");
-
-        return level;
     }
 
     RecipeId Context::Recipe() const noexcept

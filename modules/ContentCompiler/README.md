@@ -10,7 +10,7 @@ For design rationale, subtle executor invariant proofs, GPU retirement traps, an
 
 ## Core Model
 
-- **Content-addressed deduplication:** Every edit produces a new recipe key and a new recipe ID—no explicit invalidation logic exists. Two nodes with identical kind, quality, parameters, and input keys intern to the same `RecipeId` (IDs start at `1`; `0` is invalid).
+- **Content-addressed deduplication:** Every edit produces a new recipe key and a new recipe ID—no explicit invalidation logic exists. Two nodes with identical kind, parameters, and input keys intern to the same `RecipeId` (IDs start at `1`; `0` is invalid).
 - **Single-threaded core:** The executor and all `cc` APIs run on one thread with no locks. Long-running CPU work offloads explicitly to `foundation::WorkerThreads` via `Context::Workers()`.
 - **Unified state:** One `NodeRow` per `RecipeId` holds the in-flight execution state, in-memory artifact cache, and failure memo, preventing cache/state desynchronization.
 
@@ -20,8 +20,8 @@ For design rationale, subtle executor invariant proofs, GPU retirement traps, an
 
 | Path | Responsibility |
 |---|---|
-| `include/ContentTypes.hpp`, `ContentDiagnostic.hpp` | Core enums/IDs (`Quality`, `ArtifactKind`, `SlotUse`, `KindId`, `RecipeId`, `Slot`, `Output`) and diagnostic codes. |
-| `include/KindRegistry.hpp`, `ParamsBox.hpp`, `RecipeParams.hpp` | Compile-time `Kind` concept, type-erased `KindOps`, heap-boxed `ParamsBox`, and `RecipeParams<P>` key wrapper. |
+| `include/ContentTypes.hpp`, `ContentDiagnostic.hpp` | Core enums/IDs (`ArtifactKind`, `SlotUse`, `KindId`, `RecipeId`, `Slot`, `Output`) and diagnostic codes. |
+| `include/KindRegistry.hpp`, `ParamsBox.hpp` | Compile-time `Kind` concept, type-erased `KindOps`, and heap-boxed `ParamsBox`. |
 | `include/RecipeTable.hpp`, `Ingest.hpp`, `src/IngestValidation.*` | Recipe interner (XXH3-128 + canonical byte comparison), 2-phase graph validation, Kahn topological sort, and cycle extraction. |
 | `include/GraphJson.hpp` | JSON graph loader (`ReadGraphJson`, schema v1) using private `nlohmann::json`. |
 | `include/SourceTable.hpp`, `SourceKind.hpp`, `src/OpenSourceFile*.cpp` | Content-hashed external file registry (`cc.Source`, zero-copy mmap on Windows, copy read elsewhere). |
@@ -62,10 +62,9 @@ registry.Freeze();
 - **Compile-time rules:** Slot names must be unique per kind; at least one output is required; output names must be non-empty and unique with a valid `Produces` kind; `Params` must be default-constructible (for JSON decoding). Registering a duplicate name returns `DuplicateKindName`; registering after `Freeze()` asserts.
 - **Multiple outputs:** A single kind may declare multiple `Output` entries (e.g., `Height`, `Normal`, `Stats`) of mixed `CpuBytes` and `GpuImage` kinds.
 - **Optional opt-ins on the kind struct:**
-  - `QualityUsage`: defaults to `QualityUse::InKey` (separate recipes for `Preview` vs. `Final`). Set `QualityUse::Ignored` to share one recipe (`Quality::Any`); calling `Context::Level()` in an ignored kind asserts. Upstream quality-sensitive inputs still split downstream keys.
   - `StopUsage`: defaults to `StopUse::RunsToEnd`. Set `StopUse::StopsEarly` to enable cooperative cancellation.
   - `StoreUsage`: set `StoreUse::Disk` to cache results in `ArtifactStore` (compile-time restricted to `CpuBytes` outputs only).
-  - `static uint64_t GpuMemoryBytes(const Params&)`: the GPU memory that one run needs, computed from its parameters. The run waits until that fits the budget. A wrong signature does not compile.
+  - `static uint64_t GpuMemoryBytes(const Params&, const Inputs&)`: the GPU memory that one run needs, computed from its parameters and its finished inputs. The run waits until that fits the budget. A wrong signature does not compile.
 - **Type erasure (`KindOps` and `ParamsBox`):** `Register<K>` generates a static `KindOps` function table (`Run`, `DecodeParams`, slot/output spans, params type token). `ParamsBox::Make(value)` stores a heap copy plus a static vtable (copy, destroy, `CanonicalSink` encode, `FindNaN`). Type identity uses the address of a non-`const` per-type variable (`ParamsTypeIdentity<P>()`)—RTTI-free and safe from linker ICF folding.
 
 ---
@@ -76,12 +75,14 @@ registry.Freeze();
 
 Every recipe's canonical byte stream encodes, in order:
 1. Domain, encoding version, kind name, and kind version.
-2. `cc.RecipeParams` containing `Quality` and `Params`.
+2. The kind's `Params`.
 3. Connected input slots in declared slot order: `(slot name, input recipe key, producer output name)`. Disconnected optional slots are omitted.
 
 Keys hash the **output name** (not index), so reordering a kind's `Outputs` preserves cache keys while renaming an output invalidates them. Ingestion resolves names to indices (`RecipeInputRef::Output`) for fast execution.
 
 `RecipeTable` hashes canonical bytes with XXH3-128 and compares full canonical bytes on every lookup: matching bytes return the existing `RecipeId`; differing bytes with the same hash raise `KeyCollision` without merging. The table is backed by a `std::deque`, so references from `Get()` remain valid for the table's lifetime.
+
+There is no built-in preview or final quality. A kind that can work at several resolutions has the resolution in its `Params`, so each resolution is a recipe of its own.
 
 ### Two-Phase Ingestion (`Ingest`)
 
@@ -176,14 +177,14 @@ The budget limits the sum of `GpuMemoryBytes()` over the runs in progress. A run
 - **A run larger than the whole budget** starts when no other run holds memory, and runs alone.
 - **Order:** oldest first. A smaller run may pass the oldest one only while older runs alone keep the oldest from starting. So a slider stays usable during a long run, and small runs cannot starve a large one.
 - **Not counted:** kinds that state nothing (the `gpufield.*` kinds), and finished results. The transient budget counts those.
-- **The statement is trusted.** Nothing measures what a run allocates. It sees the parameters only, not the inputs.
+- **The statement is trusted.** Nothing measures what a run allocates.
 - **Where the number comes from:** `ResourceContext::MemoryBudgets()` has it (`BudgetBytes - UsageBytes` of the device-local heap, less a reserve for rendering). Read it only while `GpuMemoryInUse()` is `0`. During a run the driver's numbers already include what that run allocated, and the queue would count the same memory twice. No app does this yet.
 
 ### Transient Budget (`SetTransientBudget`)
 
 `Succeeded` transient rows with `Wanted == 0` sit on an intrusive LRU list (default budget `256 MiB`, counting `Bytes` and `GpuByteSize`; mapped source/store files count `0`). Exceeding the budget evicts oldest rows back to `Idle`. `Committed` rows and failure memos are never evicted—commit a graph once before scrubbing parameters to pin slow upstream inputs.
 
-**A commit does not reach inputs that finished before it (known gap).** `want()` raises transience on the target and on the rows that the call starts. If a scrub already made the inputs, a later commit keeps and stores only the target: its inputs stay transient, can be evicted, and are not written to disk.
+**A commit covers everything above its target.** Each upstream row that has a result, or is getting one, becomes `Committed` too, and is written to disk if its kind asks for it. A commit starts no run for an input that was already evicted, so that result is lost: a scrub result larger than the whole budget is evicted as soon as its last consumer finishes.
 
 ### Persistent Disk Cache (`ArtifactStore`)
 
@@ -254,5 +255,5 @@ The CPU core never touches Vulkan types: `Artifact::Gpu` holds an opaque `GpuArt
 
 ## Tests
 
-- **CPU unit suite (`content_compiler_tests`):** Covers `KindRegistry`, `ParamsBox`, `RecipeTable` (including `InternComputed` collision tests), `Ingest`, `GraphJson` (11 tests), `FieldKinds` (14 tests), `QualityUse` (2), `SourceTable` (7), `ArtifactTable` (4), `Executor` (16 + 4 budget tests), `StopUse`/progress (13 + 1 worker test), GPU memory (8 on the queue alone, 12 through the executor), `ArtifactStore` (19, mapped and stream backends), and CPU-only `GpuSeam` (5). `test_main.cpp` redirects Debug asserts to stderr and exits with code `3` (never opens blocking dialogs).
+- **CPU unit suite (`content_compiler_tests`):** Covers `KindRegistry`, `ParamsBox`, `RecipeTable` (including `InternComputed` collision tests), `Ingest`, `GraphJson` (11 tests), `FieldKinds` (14 tests), `SourceTable` (7), `ArtifactTable` (4), `Executor` (16 + 4 budget + 3 commit tests), `StopUse`/progress (13 + 1 worker test), GPU memory (8 on the queue alone, 13 through the executor), `ArtifactStore` (21, mapped and stream backends), and CPU-only `GpuSeam` (5). `test_main.cpp` redirects Debug asserts to stderr and exits with code `3` (never opens blocking dialogs).
 - **GPU integration (`ContentGpuTest`):** Headless Vulkan with synchronization validation verifying 3-node chains against CPU `field.*` reference across edits, undo, same-frame double edits, topology changes, cached-image re-supply, zero transient budget, and busy-GPU image retirement (`RetirementsPending == 0`).

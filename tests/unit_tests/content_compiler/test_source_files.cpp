@@ -83,7 +83,7 @@ TEST_F(SourceFilesTest, AGraphFileRunsFromASourceFileWithoutACopyOfIt)
     ASSERT_TRUE(file.has_value());
 
     cc::RecipeTable recipes;
-    const auto ingest = cc::Ingest(file->Graph, cc::Quality::Preview, registry, recipes);
+    const auto ingest = cc::Ingest(file->Graph, registry, recipes);
     ASSERT_TRUE(ingest.has_value());
 
     foundation::Scheduler scheduler;
@@ -125,7 +125,7 @@ TEST_F(SourceFilesTest, ChangedContentsGiveNewRecipesAndEqualContentsKeepThem)
             return std::nullopt;
         }
 
-        const auto ingest = cc::Ingest(file->Graph, cc::Quality::Preview, registry, recipes);
+        const auto ingest = cc::Ingest(file->Graph, registry, recipes);
 
         return ingest.has_value() ? std::optional{ *ingest } : std::nullopt;
     };
@@ -199,7 +199,7 @@ TEST_F(SourceFilesTest, ARunWithNoSourceTableFailsAndSaysWhy)
     cc::AuthoredGraph graph;
     graph.Nodes.push_back(cc::MakeSourceNode(foundation::content::BlobKey{ .Low = 1u, .High = 2u }));
     cc::RecipeTable recipes;
-    const auto ingest = cc::Ingest(graph, cc::Quality::Preview, registry, recipes);
+    const auto ingest = cc::Ingest(graph, registry, recipes);
     ASSERT_TRUE(ingest.has_value());
 
     foundation::Scheduler scheduler;

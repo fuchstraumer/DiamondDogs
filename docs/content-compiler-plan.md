@@ -49,7 +49,7 @@ machine for one domain.
    - each random seed comes from the recipe key, never from global state.
    GPU artifacts cannot be byte-exact across drivers. Each kind declares its verify comparison: exact, or a tolerance
    (as the ColorPipe and OceanFft tests do).
-7. **Quality is part of the request.** Preview resolution and final resolution are different requests with different
+7. **Quality is part of the request.** *(Dropped 2026-12-27: resolution belongs in the params. Module `HISTORY.md`, CC-INGEST-02.)* Preview resolution and final resolution are different requests with different
    keys. Mode A runs at preview resolution, and mode B (fused) at final resolution.
 8. **Several roots.** The viewport output and each pinned or inspected node are roots. A new request cancels the
    stale walk of the root that it replaces (`stop_token`).

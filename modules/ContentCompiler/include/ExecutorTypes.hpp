@@ -152,10 +152,8 @@ namespace cc
     class Context
     {
     public:
-        Context(Quality level, int32_t output_count, RecipeId recipe, const RunServices& services);
+        Context(int32_t output_count, RecipeId recipe, const RunServices& services);
 
-        // Asserts if the kind declared QualityUse::Ignored.
-        [[nodiscard]] Quality Level() const noexcept;
         [[nodiscard]] RecipeId Recipe() const noexcept;
         [[nodiscard]] GpuBatch* Gpu() const noexcept;
         [[nodiscard]] const SourceTable* Sources() const noexcept;
@@ -190,7 +188,6 @@ namespace cc
             Seen,
         };
 
-        Quality level{ Quality::Invalid };
         RecipeId recipe;
         RunServices services;
         // Unset outputs retain Kind == ArtifactKind::Invalid.

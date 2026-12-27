@@ -39,14 +39,14 @@ Do not copy those documents here. `docs/audit.md` gets one pointer line per sess
 - **Design scope can grow; build scope needs a consumer** (her words on 2026-11-06, in the plan section "Beyond
   content"). The first consumer is now PlanetGen's long runs. Noise mode A and B and FX come later.
 
-## 3. State (2026-12-27, on the laptop, branch `dev/gpu-solver` at `a58a340f`)
+## 3. State (2026-12-27, on the laptop, branch `dev/gpu-solver` at `3098f216`)
 
 ### Resume here
 
-1. **Next: the review items of section 7, with the additions of section 8.** She said on 2026-12-27 that we start them on the turn after the budget. The order I proposed: `Quality`
-   out of the key, the commit gap and payload tags; then the first long kind; then the GPU items (the equal-node crash, 3, 1); then 4 and 7; then 5.
-2. Stop and progress and the store on disk are committed (`d2072960`, `e6dbed42`). No real kind uses either yet, only test kinds.
-   The memory budget for running kinds is built (2026-12-27), not staged and not committed.
+1. **Next: RAM and disk limits. Section 9 is the plan, parts 1 to 4.** She approved it on 2026-12-27 and said to start right after the compaction. It goes in front of
+   section 7 for now. No more questions are needed to begin.
+2. **After it:** payload tags (section 7, item 2), then parts 5 and 6 of section 9, then the first long kind (tectonics, a child process), then the GPU items (the equal-node
+   crash of section 8, items 3 and 1), then items 4 and 7, then 5. Item 6 and the commit gap are done.
 3. **She said on 2026-12-26 that she barely understood the last round, and that she feels buried.** Explain each round in plain English before the next one:
    what was wrong, what it does now, and what she would notice. No type names first.
 
@@ -61,8 +61,9 @@ Do not copy those documents here. `docs/audit.md` gets one pointer line per sess
 
 ### In the tree
 
-- The GPU memory budget: `src/GpuMemoryQueue.*`, `cc::Kind`'s optional `GpuMemoryBytes`, `Executor::SetGpuMemoryBudget`, `TargetState::WaitingForMemory`,
-  `test_gpu_memory.cpp`, the two CMake files, and the documents.
+- Committed: stop and progress (`d2072960`), the store on disk (`e6dbed42`), the GPU memory budget (`3098f216`). No real kind uses any of them yet.
+- Not committed (she staged the code; five documents are not staged): `GpuMemoryBytes` sees the inputs, `Quality` removed (two files deleted, and one line in each of `test_planet_patch.cpp` and
+  `test_planet_climate.cpp`), `Executor::commitUpstream`.
 - `third_party/slang/` is untracked and not mine. Leave it out of a commit.
 
 ### Committed on 2026-12-26 (`20fbd933`, documents and scripts in `03d4cc91`)
@@ -75,11 +76,10 @@ bad `cc.Source` node in a graph file, the root that keeps its outputs after its 
 | `Inputs::Get` | `ArtifactTable::entries` is a deque, so a reference survives an `Add` while a run is suspended. |
 | Transient budget | `Executor::SetTransientBudget` (256 MiB), the longest unused freed first. Committed rows are never freed. |
 | GPU image lifetime | `GpuBatch` holds a released image until the last submit of its program has finished. Before, no freed image gave its memory back (38 in the test), and a fifth program had no protection. |
-| `QualityUse` | A kind that states `Ignored` has one recipe for Preview and Final. The field kinds and `cc.Source` state it. |
 | Source files | `cc.Source`, `SourceTable`, `Artifact::ReadBytes`, `"file"` in graph files. The key is the hash of the contents. |
 | `WorkerThreads` | In `foundation/async`: `co_await workers.Run(work)`, no lock. `Executor::UseWorkers`, `Context::Workers`. |
 
-**Last results**, on the merged code (clang-cl Debug, `build/ninja-clang-cl`, zero validation messages): `content_compiler_tests` 173 (with the memory budget), `foundation_tests` 392,
+**Last results**, on the merged code (clang-cl Debug, `build/ninja-clang-cl`, zero validation messages): `content_compiler_tests` 175, `foundation_tests` 392,
 `planet_patch_tests` 26, `ContentGpuTest` eight scenarios, the climate kinds test. **MSVC was not run, and Release was not run.**
 
 ### Built before, committed
@@ -100,7 +100,8 @@ Keys (encoding version 2), recipes, ingestion, several outputs per kind, the exe
 - **The store:** a kind that starts a program which writes its own file pays for a second copy (1.8 GB at order 9), and nothing was timed. The names have no
   user interface. Nothing marks a result of an older program yet.
 - **The memory budget:** no kind states memory yet, and no app sets the budget. `ResourceContext::MemoryBudgets()` has the live numbers (the README says how to use
-  them), so no request to RhiResources is needed. A kind sees only its params: a segment that takes its order from a checkpoint must have the order in its params too.
+  them), so no request to RhiResources is needed.
+- **RAM and disk:** section 9.
 - **Large:** no CPU to GPU edge. Artifacts have no domain (a sphere field is stored as N x 1). No variable count of
   inputs. No early cutoff, no verify mode, no store of authored graphs. Noise mode A and B are not kinds yet.
 
@@ -147,6 +148,11 @@ counts validation messages.
 
 ## 5. Log
 
+- **2026-12-27.** She read the budget code and asked for the same for RAM and disk, and for a warning and a safe exit in place of a crash. Section 9 is the result. She called this
+  kind of "boring" core work what pays off in reliability months later. Compacted at her request before the build.
+- **2026-12-27.** She asked whether kinds should state their memory now. Checked: the climate kinds hold the thread for a whole run, so two never overlap; the GPU field
+  kinds end when they record (item 3). She agreed: tectonics states it from birth, GPU field kinds with item 3 (required there), climate when it stops blocking (Neon's).
+  Removed `Quality`, and fixed the commit gap.
 - **2026-12-27.** Read the review of the docs agent (section 7) and checked it (section 8). Built the GPU memory budget and corrected the README. She asked whether
   `VK_EXT_memory_budget` helps: it does, and `ResourceContext` has it since 2026-11-04.
 - **2026-12-26.** Built the store on disk. Three choices of mine beyond the plan, told to her: a kind opts in; a stored result is looked up before its inputs are
@@ -336,11 +342,64 @@ All seven items are real. Additions and corrections:
 | 3 | Agreed. It cannot reach `ArtifactStore`, because a stored kind has only `CpuBytes` outputs. Add: a failure is remembered for the session, so a failed allocation needs a way to be tried again. |
 | 4 | Agreed on reclaim. An arena frees all at once and recipes die one by one, so an arena fits scratch and not the recipes. `IngestResult` holds ids without a count, so reclaim needs a rule for who holds an id. |
 | 5 | Agreed. Rule to keep: if two ways to expand can give other bits, the choice is in the key. |
-| 6 | Agreed, and it has a deadline. No kind calls `Context::Level`, and the climate kinds do not state `Ignored`, so Preview and Final solve twice. Removing `Quality` changes every key, so do it before the first long kind stores a planet. |
+| 6 | **Done 2026-12-27.** Agreed, and it had a deadline. No kind calls `Context::Level`, and the climate kinds do not state `Ignored`, so Preview and Final solve twice. Removing `Quality` changes every key, so do it before the first long kind stores a planet. |
 | 7 | `containers/LruCache.hpp` exists since 2026-11-08 and nothing uses it. Its limit is a count of entries; the store needs a limit in bytes, and pins. An index in memory does not see the writes of a second process. |
 
 **Found on the way: a commit does not reach the inputs.** `addWant` raises `Strongest` only on rows that this call starts, and on the target. If a scrub made the slow
 inputs, a later commit keeps and stores only the target. The inputs stay transient: they can be freed, and they are never written to disk.
-The old README stated the rule for transience; the store made it matter. Fix it before the first long kind.
+The old README stated the rule for transience; the store made it matter. **Fixed 2026-12-27** (`HISTORY.md`, CC-EXEC-05). What remains: a scrub result larger than the
+transient budget (256 MiB; a checkpoint of order 8 is 450 MB) is evicted when its last consumer ends, so a later commit cannot save it. A rule for that is her decision.
 
 The README and `HISTORY.md` corrections from this check are made (2026-12-27).
+
+---
+
+## 9. RAM and disk limits: the plan (approved by the author, 2026-12-27)
+
+**Why.** Her words: Unreal "kept freaking crashing" while it converted assets, because it took all system RAM, and once asked for 200 GB. `cc` must only use RAM for work
+that runs now, clean up after itself, and never take the machine or somebody's work down with it. An estimate may be inexact; some guard is better than none.
+
+**Facts, checked in the code on 2026-12-27**
+
+- `foundation` has no query for system memory, free disk space or CPU caches.
+- **A committed result never leaves RAM, also when it is on disk.** This is our own small copy of the Unreal failure.
+- Her laptop: 31.8 GB of RAM, a commit limit of 104.5 GB. "Available virtual memory" says that all is well long after the machine crawls. Budget against RAM.
+- `WriteWholeFileMapped` makes the file at its full size first, so a full disk fails cleanly today. The store's 64 GiB limit does not look at the free space.
+- `ChildProcess` puts each child in a job object (`CreateKillOnCloseJob`), and the job has no memory limit.
+- A `Queued` row has no coroutine, but it pins its inputs in RAM.
+
+**Build now, in this order. Tests first, planted faults after, as always.**
+
+1. **A RAM budget.**
+   - `foundation` gets a small query: total and available RAM, the commit limit and what is left of it, and the memory of this process. No elevation is needed
+     (`GlobalMemoryStatusEx`, `GetProcessMemoryInfo`). One source file per platform, as with `ChildProcess`. `content_compiler` also builds for the web, so it needs a version there.
+   - A kind states `RamBytes(const Params&, const Inputs&)`, the same form as `GpuMemoryBytes`. A kind that starts a program states the RAM of that program.
+   - One queue for both, not two. A run gets all that it needs at once or nothing, so two runs can never wait for each other. `GpuMemoryQueue` becomes a queue over two amounts.
+   - Trap: each rule must hold per resource. A run that is too large for the GPU budget must be alone among runs that hold GPU memory, and not among all. A run may pass the oldest
+     one only if it does not take from what the oldest one waits for, or if older runs alone hold that one back.
+   - Open, pick a default and tell her: the default budget. For the GPU it is 0 (take turns), because the core cannot know the card. For RAM the core can ask the system.
+2. **A disk reserve.** Before a write, compare the exact file size with the free space (`std::filesystem::space`, `available`) less a reserve. Delete old unnamed results to make
+   room, then refuse with an error of its own. Another program can take the space in between, so the create at full size stays the real guard.
+3. **Results leave RAM when they are on disk.**
+   - A row that is stored and that nobody wants can be freed, `Committed` or not. A want loads it again from the file, mapped, which costs no private RAM.
+   - A result of a `StoreUse::Disk` kind that is not stored yet is written before it is freed. This bends "a scrub writes nothing", for these kinds only. It closes the hole that a
+     450 MB scrub result is lost before the commit (`HISTORY.md`, CC-EXEC-05).
+   - Traps: `NodeRow::IsStored` is set when the write is queued, not when it has ended, so this needs a state of its own, and a failed write must keep the result. `writeStored`
+     relies on "a Committed row is never freed", so the write must hold its artifacts. A row can be wanted again during its write. `freeUnusedOverBudget` loops until it is under the
+     budget, and must not spin on a row that waits for its write.
+   - What stays: committed results of `MemoryOnly` kinds are still never freed. Count them, and tell her the number that a session can reach.
+4. **A hard limit for programs that we start.**
+   - `ChildProcessDescription` gets a limit in bytes, and 0 means none. In the job: `JOB_OBJECT_LIMIT_JOB_MEMORY` with `JobMemoryLimit`. It covers the child and everything that it starts,
+     and it counts committed memory. An allocation above it fails inside the child.
+   - `ChildExit` reports the peak (`PeakJobMemoryUsed`), so a kind can compare what it stated with what was used. That is how wrong estimates get found.
+   - Test it with a mode of `child_process_helper` that allocates. A child may crash when an allocation fails: that is a failed run with a clear message. `cc` remembers
+     failures for the whole session (section 8, item 3), so this one needs a way to be tried again.
+
+**Later, after the payload tags**
+
+5. **A pressure warning.** `cc` cannot prove a leak. It knows what its results and running kinds should use, so it can see that the process grows well past that. Then: start no new work,
+   free and store what it can, report it. **The app decides whether to exit**, not `cc`.
+6. **Save the authored graph.** Results can be made again; three hours of edits cannot, and nothing saves a graph today. The file is tiny, so save it after each edit, not only in an
+   emergency: one request of 200 GB is faster than any warning.
+
+CPU cache sizes (her idea, for non-temporal stores in SIMD kernels) are easy to add to the same query when a kernel needs them. She said that it is not important now.

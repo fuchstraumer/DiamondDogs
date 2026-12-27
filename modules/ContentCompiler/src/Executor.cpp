@@ -163,6 +163,11 @@ namespace cc
         // Grow rows up front so pointers/references stay stable during the walk.
         NodeRow& target = rowOf(recipe);
 
+        if (transience == Transience::Committed)
+        {
+            commitUpstream(recipe);
+        }
+
         RecipeList starting;
         RecipeList unwants;
         RecipeList finished;
@@ -183,6 +188,48 @@ namespace cc
         for (const RecipeId done : finished)
         {
             notifyRoots(done);
+        }
+    }
+
+    void Executor::commitUpstream(RecipeId recipe)
+    {
+        std::vector<bool> visited(rows.size(), false);
+        RecipeList pending{ recipe };
+
+        while (!pending.empty())
+        {
+            const RecipeId current = pending.back();
+            pending.pop_back();
+
+            for (const RecipeInputRef& input : recipes->Get(current).Inputs)
+            {
+                if (visited[input.Source.Value])
+                {
+                    continue;
+                }
+
+                // An Idle row is walked through: it was freed, and a slow result above it may still be here.
+                visited[input.Source.Value] = true;
+                pending.push_back(input.Source);
+                NodeRow& row = rowOf(input.Source);
+
+                if (!IsUnfinished(row) && row.State != NodeState::Succeeded)
+                {
+                    continue;
+                }
+
+                row.Strongest = Transience::Committed;
+
+                if (row.IsUnused)
+                {
+                    removeUnused(row);
+                }
+
+                if (row.State == NodeState::Succeeded)
+                {
+                    storeCommitted(input.Source, row);
+                }
+            }
         }
     }
 
@@ -689,6 +736,24 @@ namespace cc
         return rows[recipe.Value];
     }
 
+    std::vector<ArtifactRef> Executor::inputRefsOf(RecipeId recipe_id)
+    {
+        const Recipe& recipe = recipes->Get(recipe_id);
+        const KindOps& kind = registry->Ops(recipe.Kind);
+        std::vector<ArtifactRef> inputRefs(kind.Slots.size());
+
+        for (const RecipeInputRef& input : recipe.Inputs)
+        {
+            const int32_t slot = SlotIndexOf(kind.Slots, input.Slot);
+            const NodeRow& source = rowOf(input.Source);
+            assert(source.State == NodeState::Succeeded && "a node runs only after every input succeeded");
+
+            inputRefs[slot] = source.Outputs[input.Output];
+        }
+
+        return inputRefs;
+    }
+
     void Executor::spawnRun(RecipeId recipe)
     {
         NodeRow& row = rowOf(recipe);
@@ -696,7 +761,13 @@ namespace cc
 
         const Recipe& stored = recipes->Get(recipe);
         const KindOps& kind = registry->Ops(stored.Kind);
-        const uint64_t memoryBytes = kind.GpuMemoryBytes != nullptr ? kind.GpuMemoryBytes(stored.Params.Data()) : 0;
+        uint64_t memoryBytes = 0;
+
+        if (kind.GpuMemoryBytes != nullptr)
+        {
+            const std::vector<ArtifactRef> inputRefs = inputRefsOf(recipe);
+            memoryBytes = kind.GpuMemoryBytes(stored.Params.Data(), Inputs{ artifacts, inputRefs });
+        }
 
         if (memoryBytes == 0)
         {
@@ -747,19 +818,9 @@ namespace cc
         const Recipe& recipe = recipes->Get(recipe_id);
         const KindOps& kind = registry->Ops(recipe.Kind);
 
-        std::vector<ArtifactRef> inputRefs(kind.Slots.size());
-
-        for (const RecipeInputRef& input : recipe.Inputs)
-        {
-            const int32_t slot = SlotIndexOf(kind.Slots, input.Slot);
-            const NodeRow& source = rowOf(input.Source);
-            assert(source.State == NodeState::Succeeded && "a node runs only after every input succeeded");
-
-            inputRefs[slot] = source.Outputs[input.Output];
-        }
-
+        const std::vector<ArtifactRef> inputRefs = inputRefsOf(recipe_id);
         const RunServices services{ .Gpu = gpu.Batch, .Sources = sources, .Workers = workers };
-        Context context{ recipe.Level, static_cast<int32_t>(kind.Outputs.size()), recipe_id, services };
+        Context context{ static_cast<int32_t>(kind.Outputs.size()), recipe_id, services };
         const Inputs inputs{ artifacts, inputRefs };
         rowOf(recipe_id).Run = &context;
         const KindResult result = co_await kind.Run(recipe.Params.Data(), inputs, context);

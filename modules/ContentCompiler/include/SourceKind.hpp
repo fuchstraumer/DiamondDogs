@@ -27,7 +27,6 @@ namespace cc
     {
         static constexpr std::string_view Name{ "cc.Source" };
         static constexpr uint32_t Version{ 1 };
-        static constexpr QualityUse QualityUsage{ QualityUse::Ignored };
         using Params = SourceParams;
         static constexpr std::array<Slot, 0> Slots{};
         static constexpr std::array Outputs

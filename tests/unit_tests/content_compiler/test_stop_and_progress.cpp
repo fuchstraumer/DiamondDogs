@@ -521,7 +521,7 @@ namespace
         cctest::Connect(graph, after, "Value", join, "Left");
         cctest::Connect(graph, after, "Value", join, "Right");
 
-        const auto ingest = cc::Ingest(graph, cc::Quality::Final, registry, recipes);
+        const auto ingest = cc::Ingest(graph, registry, recipes);
 
         if (!ingest.has_value())
         {

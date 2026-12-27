@@ -97,7 +97,7 @@ namespace
     };
 
     // One session: a new recipe table, executor and store over the same folder, as after a restart of the program.
-    // Number 1 -> stored Offset +10 -> Offset +100, and a Sum that reads the stored one and the Number 5.
+    // Number 1 -> stored Offset +10 -> Offset +100 -> Offset +1000, and a Sum that reads the stored one and the Number 5.
     class Session
     {
     public:
@@ -112,6 +112,7 @@ namespace
 
         cc::RecipeId Stored;
         cc::RecipeId After;
+        cc::RecipeId Last;
         cc::RecipeId Mixed;
         cc::RecipeId Failing;
         cc::RecipeId Twice;
@@ -379,6 +380,36 @@ TEST_F(ArtifactStoreTest, AScrubWritesNothingAndTheCommitOfItsResultDoes)
     EXPECT_EQ(g_StoredRuns, 1);
 }
 
+TEST_F(ArtifactStoreTest, ACommitWritesTheInputsThatAScrubMade)
+{
+    Session session{ OpenStore(k_NoLimit) };
+    session.Show(session.Last, cc::Transience::Transient);
+    ASSERT_EQ(session.Store->Counts().Writes, 0);
+
+    session.Show(session.Last, cc::Transience::Committed);
+
+    EXPECT_EQ(session.Store->Counts().Writes, 1);
+    EXPECT_EQ(g_StoredRuns, 1);
+}
+
+TEST_F(ArtifactStoreTest, ACommitReachesAResultAboveAnInputThatWasFreed)
+{
+    Session session{ OpenStore(k_NoLimit) };
+    session.Show(session.Last, cc::Transience::Transient);
+    // Stored is used again, so After is the oldest of the two that nobody wants
+    session.Show(session.Stored, cc::Transience::Transient);
+    cc::Root last{ *session.Executor };
+    last.Retarget(session.Last, cc::Transience::Transient);
+    session.Executor->SetTransientBudget(sizeof(float));
+    ASSERT_EQ(session.Executor->UnusedTransientBytes(), sizeof(float));
+
+    last.Retarget(session.Last, cc::Transience::Committed);
+    session.TickUntilIdle();
+
+    EXPECT_EQ(session.Store->Counts().Writes, 1);
+    EXPECT_EQ(g_StoredRuns, 1);
+}
+
 TEST_F(ArtifactStoreTest, ADamagedResultRunsAgainAndIsReplaced)
 {
     RecipeKey key;
@@ -581,17 +612,19 @@ namespace
         const uint32_t stored = cctest::AddNode(graph, StoredOffsetKind::Name, offsetParams(10.0f));
         const uint32_t failing = cctest::AddNode(graph, StoredOffsetKind::Name, offsetParams(-1.0f));
         const uint32_t after = cctest::AddNode(graph, cctest::OffsetKind::Name, offsetParams(100.0f));
+        const uint32_t last = cctest::AddNode(graph, cctest::OffsetKind::Name, offsetParams(1000.0f));
         const uint32_t mixed = cctest::AddNode(graph, cctest::SumKind::Name, cc::ParamsBox::Make(cctest::TagParams{ 1 }));
         const uint32_t twice = cctest::AddNode(graph, cctest::SumKind::Name, cc::ParamsBox::Make(cctest::TagParams{ 2 }));
         cctest::Connect(graph, number, "Value", stored, "Source");
         cctest::Connect(graph, number, "Value", failing, "Source");
         cctest::Connect(graph, stored, "Value", after, "Source");
+        cctest::Connect(graph, after, "Value", last, "Source");
         cctest::Connect(graph, stored, "Value", mixed, "Left");
         cctest::Connect(graph, other, "Value", mixed, "Right");
         cctest::Connect(graph, stored, "Value", twice, "Left");
         cctest::Connect(graph, stored, "Value", twice, "Right");
 
-        const auto ingest = cc::Ingest(graph, cc::Quality::Final, registry, Recipes);
+        const auto ingest = cc::Ingest(graph, registry, Recipes);
 
         if (!ingest.has_value())
         {
@@ -602,6 +635,7 @@ namespace
         const std::vector<cc::RecipeId>& ids = ingest->NodeRecipes;
         Stored = ids[stored];
         After = ids[after];
+        Last = ids[last];
         Mixed = ids[mixed];
         Failing = ids[failing];
         Twice = ids[twice];

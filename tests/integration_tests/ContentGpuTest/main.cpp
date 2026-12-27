@@ -228,7 +228,7 @@ namespace
         std::optional<cc::IngestResult> Ingest(const cc::AuthoredGraph& graph)
         {
             std::expected<cc::IngestResult, std::vector<cc::Diagnostic>> ingest =
-                cc::Ingest(graph, cc::Quality::Preview, *registry, recipes);
+                cc::Ingest(graph, *registry, recipes);
 
             if (!ingest.has_value())
             {
@@ -400,7 +400,7 @@ namespace
         }
 
         std::expected<cc::IngestResult, std::vector<cc::Diagnostic>> ingest =
-            cc::Ingest(file->Graph, cc::Quality::Preview, registry, recipes);
+            cc::Ingest(file->Graph, registry, recipes);
 
         if (!ingest.has_value())
         {

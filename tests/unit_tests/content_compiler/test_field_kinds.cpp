@@ -131,10 +131,9 @@ namespace
 
         // Reads a graph file that must be read. A refusal fails the test, and the file is empty.
         cc::GraphFile ReadOrFail(std::string_view text) const;
-        std::expected<cc::IngestResult, std::vector<cc::Diagnostic>> Ingest(const cc::AuthoredGraph& graph,
-                                                                          cc::Quality quality);
+        std::expected<cc::IngestResult, std::vector<cc::Diagnostic>> Ingest(const cc::AuthoredGraph& graph);
         // A refusal fails the test, and the result is empty.
-        std::vector<cc::RecipeId> IngestOrFail(const cc::AuthoredGraph& graph, cc::Quality quality);
+        std::vector<cc::RecipeId> IngestOrFail(const cc::AuthoredGraph& graph);
 
         // Ticks at least once, and until the executor is Idle.
         void TickUntilIdle();
@@ -251,7 +250,7 @@ TEST(FieldKindsTest, ConstMakesAFieldOfOneValue)
     FieldFixture fixture;
     cc::AuthoredGraph graph;
     const uint32_t node = AddConst(graph, 3, 2, 1.5f);
-    const std::vector<cc::RecipeId> ids = fixture.IngestOrFail(graph, cc::Quality::Final);
+    const std::vector<cc::RecipeId> ids = fixture.IngestOrFail(graph);
     ASSERT_EQ(ids.size(), 1u);
     cc::Root root{ fixture.GetExecutor() };
 
@@ -272,7 +271,7 @@ TEST(FieldKindsTest, ConstOfSizeZeroFailsAndItsDependentFailsWithTheSameOrigin)
     const uint32_t ground = AddConst(graph, 0, 2, 1.0f);
     const uint32_t raised = AddScaleBias(graph, 2.0f, 0.0f);
     Link(graph, ground, raised, "Source");
-    const std::vector<cc::RecipeId> ids = fixture.IngestOrFail(graph, cc::Quality::Final);
+    const std::vector<cc::RecipeId> ids = fixture.IngestOrFail(graph);
     ASSERT_EQ(ids.size(), 2u);
     cc::Root dependentRoot{ fixture.GetExecutor() };
     cc::Root originRoot{ fixture.GetExecutor() };
@@ -303,7 +302,7 @@ TEST(FieldKindsTest, ScaleBiasMultipliesThenAdds)
     const uint32_t ramp = AddRamp(graph, 4, 3);
     const uint32_t scaled = AddScaleBias(graph, 3.0f, 0.5f);
     Link(graph, ramp, scaled, "Source");
-    const std::vector<cc::RecipeId> ids = fixture.IngestOrFail(graph, cc::Quality::Final);
+    const std::vector<cc::RecipeId> ids = fixture.IngestOrFail(graph);
     ASSERT_EQ(ids.size(), 2u);
     cc::Root root{ fixture.GetExecutor() };
 
@@ -326,7 +325,7 @@ TEST(FieldKindsTest, AddSumsTwoFieldsOfOneSize)
     const uint32_t sum = AddAdd(graph);
     Link(graph, ramp, sum, "Left");
     Link(graph, ten, sum, "Right");
-    const std::vector<cc::RecipeId> ids = fixture.IngestOrFail(graph, cc::Quality::Final);
+    const std::vector<cc::RecipeId> ids = fixture.IngestOrFail(graph);
     ASSERT_EQ(ids.size(), 3u);
     cc::Root root{ fixture.GetExecutor() };
 
@@ -349,7 +348,7 @@ TEST(FieldKindsTest, AddFailsForTwoFieldsOfDifferentSizesAndTheMessageGivesBothS
     const uint32_t sum = AddAdd(graph);
     Link(graph, small, sum, "Left");
     Link(graph, large, sum, "Right");
-    const std::vector<cc::RecipeId> ids = fixture.IngestOrFail(graph, cc::Quality::Final);
+    const std::vector<cc::RecipeId> ids = fixture.IngestOrFail(graph);
     ASSERT_EQ(ids.size(), 3u);
     cc::Root root{ fixture.GetExecutor() };
 
@@ -372,7 +371,7 @@ TEST(FieldKindsTest, AnInputThatIsNotAFieldFailsTheKindWithTheNameOfTheSlot)
     const uint32_t bytes = AddBytes(graph);
     const uint32_t scaled = AddScaleBias(graph, 2.0f, 0.0f);
     Link(graph, bytes, scaled, "Source");
-    const std::vector<cc::RecipeId> ids = fixture.IngestOrFail(graph, cc::Quality::Final);
+    const std::vector<cc::RecipeId> ids = fixture.IngestOrFail(graph);
     ASSERT_EQ(ids.size(), 2u);
     cc::Root root{ fixture.GetExecutor() };
 
@@ -405,7 +404,7 @@ TEST(FieldChainTest, AFileReadsIngestsAndRunsToAField)
 {
     FieldFixture fixture;
     const cc::GraphFile file = fixture.ReadOrFail(ExampleFile("2.0"));
-    const std::vector<cc::RecipeId> ids = fixture.IngestOrFail(file.Graph, cc::Quality::Preview);
+    const std::vector<cc::RecipeId> ids = fixture.IngestOrFail(file.Graph);
     ASSERT_EQ(ids.size(), 3u);
     cc::Root root{ fixture.GetExecutor() };
 
@@ -428,7 +427,7 @@ TEST(FieldChainTest, AnEditRunsOnlyTheNodesThatChanged)
 {
     FieldFixture fixture;
     const cc::GraphFile before = fixture.ReadOrFail(ExampleFile("2.0"));
-    const std::vector<cc::RecipeId> idsBefore = fixture.IngestOrFail(before.Graph, cc::Quality::Preview);
+    const std::vector<cc::RecipeId> idsBefore = fixture.IngestOrFail(before.Graph);
     ASSERT_EQ(idsBefore.size(), 3u);
     cc::Root root{ fixture.GetExecutor() };
 
@@ -438,7 +437,7 @@ TEST(FieldChainTest, AnEditRunsOnlyTheNodesThatChanged)
     EXPECT_EQ(fixture.GetExecutor().RunsStarted(), uint64_t{ 3 });
 
     const cc::GraphFile after = fixture.ReadOrFail(ExampleFile("3.0"));
-    const std::vector<cc::RecipeId> idsAfter = fixture.IngestOrFail(after.Graph, cc::Quality::Preview);
+    const std::vector<cc::RecipeId> idsAfter = fixture.IngestOrFail(after.Graph);
     ASSERT_EQ(idsAfter.size(), 3u);
 
     EXPECT_EQ(idsAfter[0], idsBefore[0]);
@@ -461,7 +460,7 @@ TEST(FieldChainTest, RenamingANodeChangesNoRecipeAndRunsNothing)
 {
     FieldFixture fixture;
     const cc::GraphFile before = fixture.ReadOrFail(ExampleFile("2.0"));
-    const std::vector<cc::RecipeId> idsBefore = fixture.IngestOrFail(before.Graph, cc::Quality::Preview);
+    const std::vector<cc::RecipeId> idsBefore = fixture.IngestOrFail(before.Graph);
     ASSERT_EQ(idsBefore.size(), 3u);
     cc::Root root{ fixture.GetExecutor() };
 
@@ -469,7 +468,7 @@ TEST(FieldChainTest, RenamingANodeChangesNoRecipeAndRunsNothing)
     fixture.TickUntilIdle();
 
     const cc::GraphFile after = fixture.ReadOrFail(ReplaceAll(ExampleFile("2.0"), "\"ground\"", "\"base\""));
-    const std::vector<cc::RecipeId> idsAfter = fixture.IngestOrFail(after.Graph, cc::Quality::Preview);
+    const std::vector<cc::RecipeId> idsAfter = fixture.IngestOrFail(after.Graph);
 
     ASSERT_EQ(after.NodeNames.size(), 3u);
     EXPECT_EQ(after.NodeNames[0], "base");
@@ -487,7 +486,7 @@ TEST(FieldChainTest, AFileThatReadsButDoesNotIngestGivesDiagnosticsThatTheNodeNa
     FieldFixture fixture;
     const cc::GraphFile file = fixture.ReadOrFail(k_FileWithoutRightEdge);
     const std::expected<cc::IngestResult, std::vector<cc::Diagnostic>> result =
-        fixture.Ingest(file.Graph, cc::Quality::Preview);
+        fixture.Ingest(file.Graph);
 
     ASSERT_FALSE(result.has_value());
     ASSERT_EQ(result.error().size(), 1u);
@@ -505,7 +504,7 @@ TEST(FieldChainTest, ARunsStartedCountIgnoresAReadyRowThatIsCancelledBeforeItsRu
     FieldFixture fixture;
     cc::AuthoredGraph graph;
     const uint32_t node = AddConst(graph, 2, 2, 1.0f);
-    const std::vector<cc::RecipeId> ids = fixture.IngestOrFail(graph, cc::Quality::Final);
+    const std::vector<cc::RecipeId> ids = fixture.IngestOrFail(graph);
     ASSERT_EQ(ids.size(), 1u);
     cc::Root root{ fixture.GetExecutor() };
 
@@ -600,15 +599,14 @@ namespace
         return std::move(*result);
     }
 
-    std::expected<cc::IngestResult, std::vector<cc::Diagnostic>> FieldFixture::Ingest(const cc::AuthoredGraph& graph,
-                                                                                    cc::Quality quality)
+    std::expected<cc::IngestResult, std::vector<cc::Diagnostic>> FieldFixture::Ingest(const cc::AuthoredGraph& graph)
     {
-        return cc::Ingest(graph, quality, registry, recipes);
+        return cc::Ingest(graph, registry, recipes);
     }
 
-    std::vector<cc::RecipeId> FieldFixture::IngestOrFail(const cc::AuthoredGraph& graph, cc::Quality quality)
+    std::vector<cc::RecipeId> FieldFixture::IngestOrFail(const cc::AuthoredGraph& graph)
     {
-        std::expected<cc::IngestResult, std::vector<cc::Diagnostic>> result = Ingest(graph, quality);
+        std::expected<cc::IngestResult, std::vector<cc::Diagnostic>> result = Ingest(graph);
 
         if (!result.has_value())
         {

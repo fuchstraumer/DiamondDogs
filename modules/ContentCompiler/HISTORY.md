@@ -7,10 +7,12 @@ Topic-indexed log of design decisions, subtle invariant proofs, GPU retirement b
 | ID | Subsystem | Outcome | Summary | Symbols / Flags |
 |---|---|---|---|---|
 | CC-INGEST-01 | Ingestion | Decided | Added `SlotAlreadyConnected` beyond original plan; dual-path key parity (`ParamsBox` vs `MakeRecipeKey`) | `IngestValidation.*`, `RecipeTable.cpp` |
+| CC-INGEST-02 | Ingestion | Rejected | Built-in Preview/Final quality in every key; removed 2026-12-27 | `Quality`, `QualityUse`, `RecipeParams` |
 | CC-EXEC-01 | Executor | Verified | `want()` walk invariants: why rows enter `Waiting` before pop, why `drainUnwants` defers, and diamond trace | `Executor.cpp`, `NodeRow.hpp` |
 | CC-EXEC-02 | Executor | Fixed | Sticky 3-state stop atomic prevents partial-result caching; unrequested `Stopped` caused infinite restart hang | `Executor.cpp`, `test_stop_and_progress.cpp` |
 | CC-EXEC-03 | Executor | Tuned | `SmallVector<RecipeId, 16>` (`64 B` inline) for walk lists vs `std::vector` for `NodeRow::Dependents` (`80` vs `136 B`) | `NodeRow.hpp`, `Executor.cpp` |
 | CC-EXEC-04 | Executor | Decided | GPU memory budget: who may pass a waiting large run, and why the order is the queue order (2026-12-27) | `GpuMemoryQueue`, `SetGpuMemoryBudget` |
+| CC-EXEC-05 | Executor | Fixed | A commit did not reach inputs that a scrub had made (2026-12-27) | `commitUpstream` |
 | CC-GPU-01 | GPU | Decided | One Loom `GpuProgram` per authored graph shape (2026-11-27); `R32Float` `General` layout convention | `GpuBatch.*`, `GpuKind.hpp` |
 | CC-GPU-02 | GPU | Fixed | Direct per-program timeline retirement fixed 38 leaked freed images (2026-12-26) and avoided `k_MaxConsumerTimelines=4` / `PendingValue` traps | `DestroyIfUnneeded`, `DestroyFinishedImages`, `ContentGpuTest` |
 | CC-GPU-03 | GPU | Verified | Cached-image re-supply via `ResourceContext::ReferenceResource` with pre-commit checks | `GpuBatch::Record` |
@@ -25,6 +27,12 @@ Topic-indexed log of design decisions, subtle invariant proofs, GPU retirement b
 - **Notes:**
   - `SlotAlreadyConnected` was added beyond the original T3 code list because two edges targeting one input slot required a dedicated diagnostic.
   - `RecipeTable` encodes recipe keys through the type-erased `ParamsBox` → `BytesSink` path, while unit tests independently construct keys through the typed `foundation::content::MakeRecipeKey` path. The two paths share no encoding code and must produce identical bytes and keys.
+
+### [CC-INGEST-02] Built-in Preview/Final Quality (`Rejected` · 2026-12-27)
+- **Symbols / Files:** removed `Quality`, `QualityUse`, `Context::Level`, `RecipeParams.hpp`, `test_quality_use.cpp`
+- **What it was:** every key had a two-value quality, and a kind could state that it ignored it.
+- **Why it went:** no kind ever read it. The climate kinds did not state that they ignored it, so Preview and Final would have solved the same climate twice. Real resolutions are numbers (a HEALPix order), and they belong in the parameters.
+- **Cost:** every recipe key changed. It was done before any real result was on disk. The encoding version did not change, because blob keys use it too.
 
 ---
 
@@ -65,6 +73,13 @@ Topic-indexed log of design decisions, subtle invariant proofs, GPU retirement b
 - **Memory is released before `complete()`**, so that a dependent can use what its input held.
 - **Planted faults:** 18, all caught. Two unchanged copies passed.
 
+### [CC-EXEC-05] A Commit Did Not Reach Finished Inputs (`Fixed` · 2026-12-27)
+- **Symbols / Files:** `src/Executor.cpp` (`commitUpstream`), `test_executor.cpp`, `test_artifact_store.cpp`
+- **Bug:** `want()` raised transience on the target and on rows that the call started. After a scrub, a commit kept and stored the target only, and its slow inputs could be evicted.
+- **The walk goes through evicted rows.** A cheap middle step can be gone while the slow result above it is still in memory.
+- **The walk visits every upstream row on each commit**, with no early exit at a `Committed` row. That row's inputs can have been evicted and made again by a later scrub, so its state proves nothing about them.
+- **Planted faults:** 8 on the walk, all caught.
+
 ---
 
 ## GPU Batch Design and Retirement Bugs
@@ -95,7 +110,7 @@ Topic-indexed log of design decisions, subtle invariant proofs, GPU retirement b
 - **Planted-fault coverage verified across suites:**
   - `test_artifact_store.cpp` (19 tests): 22 planted faults caught (mapped and stream backends).
   - `test_stop_and_progress.cpp` (13 tests + 1 worker test): 13 planted faults caught (including the infinite-restart hang).
-  - `test_quality_use.cpp`, `test_source_files.cpp`, `test_executor.cpp` budget tests: caught newest-first eviction, evicting committed rows, quality leaked into ignored key, and duplicate-content source path left unlocked.
+  - `test_source_files.cpp`, `test_executor.cpp` budget tests: caught newest-first eviction, evicting committed rows, and duplicate-content source path left unlocked.
   - `test_graph_json.cpp` (11), `test_field_kinds.cpp` (14), `test_gpu_seam.cpp` (5), `test_executor.cpp` (16), `test_artifact_table.cpp` (4): every test verified failing against planted faults (except the node-rename invariance test, where names never enter `AuthoredNode`).
 - **Two weaker proofs to keep in mind:**
   1. *"A retarget keeps the rows that the old and the new target share"* detects cancel+restart only via execution ordering, relying on the scheduler running spawned roots FIFO.

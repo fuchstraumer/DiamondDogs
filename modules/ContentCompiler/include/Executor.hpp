@@ -100,6 +100,8 @@ namespace cc
         void storeCommitted(RecipeId recipe, NodeRow& row);
         foundation::Task<void> writeStored(RecipeId recipe);
 
+        // Raises every upstream row that has or will have a result to Committed, and starts no run.
+        void commitUpstream(RecipeId recipe);
         void addWant(RecipeId recipe, NodeRow& row, Transience transience, RecipeList& starting);
         void startRow(RecipeId recipe, Transience transience, RecipeList& starting,
                       RecipeList& unwants, RecipeList& finished);
@@ -114,6 +116,8 @@ namespace cc
         void freeUnusedOverBudget();
 
         [[nodiscard]] NodeRow& rowOf(RecipeId recipe);
+        // Indexed by slot. Every input of recipe must have succeeded.
+        [[nodiscard]] std::vector<ArtifactRef> inputRefsOf(RecipeId recipe);
         // Starts the run of a row with no input left, or queues it until its GPU memory fits.
         void spawnRun(RecipeId recipe);
         void startRun(RecipeId recipe);

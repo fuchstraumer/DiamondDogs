@@ -10,7 +10,6 @@ set(CONTENT_COMPILER_HEADERS
     "${CMAKE_CURRENT_SOURCE_DIR}/include/Ingest.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/KindRegistry.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/ParamsBox.hpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/include/RecipeParams.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/RecipeTable.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/SourceKind.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/SourceTable.hpp"

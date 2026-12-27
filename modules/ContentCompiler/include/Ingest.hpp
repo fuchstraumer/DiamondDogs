@@ -44,7 +44,6 @@ namespace cc
 
     // Validates the entire graph before interning; rejected graphs never mutate recipes. Requires a frozen registry.
     std::expected<IngestResult, std::vector<Diagnostic>> Ingest(const AuthoredGraph& graph,
-                                                                Quality quality,
                                                                 const KindRegistry& registry,
                                                                 RecipeTable& recipes);
 }

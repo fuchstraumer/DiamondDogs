@@ -31,7 +31,6 @@ namespace cc
     {
         foundation::content::RecipeKey Key;
         KindId Kind;
-        Quality Level{ Quality::Invalid };
         ParamsBox Params;
         // Stored in slot order; disconnected optional slots are omitted.
         std::vector<RecipeInputRef> Inputs;
@@ -55,7 +54,7 @@ namespace cc
         [[nodiscard]] std::span<const std::byte> CanonicalBytes(RecipeId id) const;
 
         // Encodes and hashes a recipe without touching the table; safe to run across a whole graph before interning.
-        [[nodiscard]] static PreparedRecipe Prepare(const KindRegistry& registry, KindId kind, Quality level,
+        [[nodiscard]] static PreparedRecipe Prepare(const KindRegistry& registry, KindId kind,
                                                     const ParamsBox& params,
                                                     std::span<const foundation::content::RecipeInput> inputs);
 
@@ -65,7 +64,7 @@ namespace cc
 
         // Sources must already be interned and each Output index must be valid for its producer kind.
         std::expected<RecipeId, Diagnostic> Intern(const KindRegistry& registry, KindId kind,
-                                                   Quality level, const ParamsBox& params,
+                                                   const ParamsBox& params,
                                                    std::span<const RecipeInputRef> inputs);
 
         // Interns pre-encoded recipe bytes directly (used by Phase-2 ingest and collision tests).

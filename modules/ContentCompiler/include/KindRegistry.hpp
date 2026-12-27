@@ -78,19 +78,6 @@ namespace cc
         }
 
         template<typename K>
-        constexpr QualityUse QualityUseOf() noexcept
-        {
-            if constexpr (requires { K::QualityUsage; })
-            {
-                return K::QualityUsage;
-            }
-            else
-            {
-                return QualityUse::InKey;
-            }
-        }
-
-        template<typename K>
         constexpr StopUse StopUseOf() noexcept
         {
             if constexpr (requires { K::StopUsage; })
@@ -121,9 +108,10 @@ namespace cc
 
         // A wrong signature must not compile: the kind would otherwise run outside the GPU memory budget.
         template<typename K>
-        concept GpuMemoryIsWellFormed = !StatesGpuMemory<K> || requires(const typename K::Params& params)
+        concept GpuMemoryIsWellFormed = !StatesGpuMemory<K> ||
+                                        requires(const typename K::Params& params, const Inputs& inputs)
         {
-            { K::GpuMemoryBytes(params) } -> std::same_as<uint64_t>;
+            { K::GpuMemoryBytes(params, inputs) } -> std::same_as<uint64_t>;
         };
 
         constexpr bool OutputsFitStore(std::span<const Output> outputs, StoreUse use) noexcept
@@ -157,7 +145,6 @@ namespace cc
         requires std::default_initializable<typename K::Params>;
         requires detail::SlotsAreWellFormed(std::span<const Slot>{ K::Slots });
         requires detail::OutputsAreWellFormed(std::span<const Output>{ K::Outputs });
-        requires (detail::QualityUseOf<K>() != QualityUse::Invalid);
         requires (detail::StopUseOf<K>() != StopUse::Invalid);
         requires detail::OutputsFitStore(std::span<const Output>{ K::Outputs }, detail::StoreUseOf<K>());
         requires detail::GpuMemoryIsWellFormed<K>;
@@ -169,7 +156,7 @@ namespace cc
 
     using KindRunFunction = foundation::Task<KindResult>(*)(const void* params, Inputs inputs, Context& context);
 
-    using KindGpuMemoryFunction = uint64_t(*)(const void* params);
+    using KindGpuMemoryFunction = uint64_t(*)(const void* params, const Inputs& inputs);
 
     struct ParamsDecode
     {
@@ -184,7 +171,6 @@ namespace cc
     {
         std::string_view Name;
         uint32_t Version{ 0 };
-        QualityUse QualityUsage{ QualityUse::Invalid };
         StopUse StopUsage{ StopUse::Invalid };
         StoreUse StoreUsage{ StoreUse::Invalid };
         std::span<const Slot> Slots;
@@ -197,9 +183,6 @@ namespace cc
         KindParamsDecodeFunction DecodeParams{ nullptr };
     };
 
-    // Returns Quality::Any if kind ignores quality, otherwise requested.
-    [[nodiscard]] Quality RecipeLevel(const KindOps& kind, Quality requested) noexcept;
-
     namespace detail
     {
         template<typename K>
@@ -211,9 +194,9 @@ namespace cc
         }
 
         template<typename K>
-        uint64_t KindGpuMemoryBytes(const void* params)
+        uint64_t KindGpuMemoryBytes(const void* params, const Inputs& inputs)
         {
-            return K::GpuMemoryBytes(*static_cast<const typename K::Params*>(params));
+            return K::GpuMemoryBytes(*static_cast<const typename K::Params*>(params), inputs);
         }
 
         template<typename K>
@@ -254,7 +237,6 @@ namespace cc
             {
                 .Name = K::Name,
                 .Version = K::Version,
-                .QualityUsage = QualityUseOf<K>(),
                 .StopUsage = StopUseOf<K>(),
                 .StoreUsage = StoreUseOf<K>(),
                 .Slots = std::span<const Slot>{ K::Slots },

@@ -16,7 +16,7 @@
 
 namespace
 {
-    std::vector<cc::PreparedRecipe> PrepareNodes(const cc::AuthoredGraph& graph, cc::Quality quality,
+    std::vector<cc::PreparedRecipe> PrepareNodes(const cc::AuthoredGraph& graph,
                                                  const cc::KindRegistry& registry,
                                                  const cc::detail::ValidatedGraph& validated);
     std::vector<cc::Diagnostic> FindCollisions(std::span<const cc::PreparedRecipe> prepared,
@@ -28,12 +28,11 @@ namespace
 
 namespace cc
 {
-    std::expected<IngestResult, std::vector<Diagnostic>> Ingest(const AuthoredGraph& graph, Quality quality,
+    std::expected<IngestResult, std::vector<Diagnostic>> Ingest(const AuthoredGraph& graph,
                                                                 const KindRegistry& registry,
                                                                 RecipeTable& recipes)
     {
         assert(registry.IsFrozen() && "Freeze the registry before ingestion");
-        assert((quality == Quality::Preview || quality == Quality::Final) && "ask for a real quality");
 
         detail::ValidatedGraph validated;
         std::vector<Diagnostic> diagnostics = detail::ValidateGraph(graph, registry, validated);
@@ -44,7 +43,7 @@ namespace cc
         }
 
         // Prepare and collision-check all keys before mutating recipes so rejected graphs leave it untouched.
-        std::vector<PreparedRecipe> prepared = PrepareNodes(graph, quality, registry, validated);
+        std::vector<PreparedRecipe> prepared = PrepareNodes(graph, registry, validated);
         std::vector<Diagnostic> collisions = FindCollisions(prepared, recipes);
 
         if (!collisions.empty())
@@ -64,7 +63,6 @@ namespace cc
             {
                 .Key = prepared[node].Key,
                 .Kind = kindId,
-                .Level = RecipeLevel(kind, quality),
                 .Params = graph.Nodes[node].Params,
                 .Inputs = GatherInputs(node, kind.Slots, validated, result.NodeRecipes),
             };
@@ -83,7 +81,7 @@ namespace cc
 
 namespace
 {
-    std::vector<cc::PreparedRecipe> PrepareNodes(const cc::AuthoredGraph& graph, cc::Quality quality,
+    std::vector<cc::PreparedRecipe> PrepareNodes(const cc::AuthoredGraph& graph,
                                                  const cc::KindRegistry& registry,
                                                  const cc::detail::ValidatedGraph& validated)
     {
@@ -116,7 +114,7 @@ namespace
                     foundation::content::RecipeInput{ slots[slotIndex].Name, prepared[producer].Key, output.Name });
             }
 
-            prepared[node] = cc::RecipeTable::Prepare(registry, kindId, quality, graph.Nodes[node].Params, keyInputs);
+            prepared[node] = cc::RecipeTable::Prepare(registry, kindId, graph.Nodes[node].Params, keyInputs);
         }
 
         return prepared;

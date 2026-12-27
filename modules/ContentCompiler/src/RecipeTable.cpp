@@ -3,7 +3,6 @@
 #include "ContentTypes.hpp"
 #include "KindRegistry.hpp"
 #include "ParamsBox.hpp"
-#include "RecipeParams.hpp"
 #include "content/BytesSink.hpp"
 #include "content/CanonicalSink.hpp"
 #include "content/Encode.hpp"
@@ -24,9 +23,7 @@
 
 namespace
 {
-    void WriteRecipeParams(foundation::content::CanonicalSink& sink, cc::Quality level,
-                           const cc::ParamsBox& params);
-    std::vector<std::byte> WriteCanonicalBytes(const cc::KindOps& kind, cc::Quality level,
+    std::vector<std::byte> WriteCanonicalBytes(const cc::KindOps& kind,
                                                const cc::ParamsBox& params,
                                                std::span<const foundation::content::RecipeInput> inputs);
     foundation::content::RecipeKey HashCanonicalBytes(std::span<const std::byte> bytes);
@@ -65,21 +62,21 @@ namespace cc
         return stored[id.Value - 1].Bytes;
     }
 
-    PreparedRecipe RecipeTable::Prepare(const KindRegistry& registry, KindId kind_id, Quality level,
+    PreparedRecipe RecipeTable::Prepare(const KindRegistry& registry, KindId kind_id,
                                         const ParamsBox& params,
                                         std::span<const foundation::content::RecipeInput> inputs)
     {
         const KindOps& kind = registry.Ops(kind_id);
         assert(params.TypeIdentity() == kind.ParamsType && "the params do not belong to this kind");
 
-        std::vector<std::byte> bytes = WriteCanonicalBytes(kind, RecipeLevel(kind, level), params, inputs);
+        std::vector<std::byte> bytes = WriteCanonicalBytes(kind, params, inputs);
         const foundation::content::RecipeKey key = HashCanonicalBytes(bytes);
 
         return PreparedRecipe{ key, std::move(bytes) };
     }
 
     std::expected<RecipeId, Diagnostic> RecipeTable::Intern(const KindRegistry& registry, KindId kind,
-                                                            Quality level, const ParamsBox& params,
+                                                            const ParamsBox& params,
                                                             std::span<const RecipeInputRef> inputs)
     {
         std::vector<foundation::content::RecipeInput> keyInputs;
@@ -96,7 +93,7 @@ namespace cc
             keyInputs.push_back(foundation::content::RecipeInput{ input.Slot, source.Key, sourceOutput.Name });
         }
 
-        PreparedRecipe prepared = Prepare(registry, kind, level, params, keyInputs);
+        PreparedRecipe prepared = Prepare(registry, kind, params, keyInputs);
 
         const std::expected<std::optional<RecipeId>, Diagnostic> existing = Lookup(prepared.Key, prepared.Bytes);
 
@@ -114,7 +111,6 @@ namespace cc
         {
             .Key = prepared.Key,
             .Kind = kind,
-            .Level = RecipeLevel(registry.Ops(kind), level),
             .Params = params,
             .Inputs = std::vector<RecipeInputRef>(inputs.begin(), inputs.end()),
         };
@@ -182,26 +178,13 @@ namespace cc
 
 namespace
 {
-    // The same stream as Encode makes for cc::RecipeParams<P>, written by hand because the params are
-    // type-erased.
-    void WriteRecipeParams(foundation::content::CanonicalSink& sink, cc::Quality level,
-                           const cc::ParamsBox& params)
-    {
-        sink.BeginStruct(cc::k_RecipeParamsName);
-        sink.BeginField("Quality");
-        foundation::content::Encode(level, sink);
-        sink.BeginField("Params");
-        params.Encode(sink);
-        sink.EndStruct();
-    }
-
-    std::vector<std::byte> WriteCanonicalBytes(const cc::KindOps& kind, cc::Quality level,
+    std::vector<std::byte> WriteCanonicalBytes(const cc::KindOps& kind,
                                                const cc::ParamsBox& params,
                                                std::span<const foundation::content::RecipeInput> inputs)
     {
         foundation::content::BytesSink sink;
         foundation::content::detail::BeginRecipeKey(sink, kind.Name, kind.Version);
-        WriteRecipeParams(sink, level, params);
+        params.Encode(sink);
         foundation::content::detail::AppendRecipeInputs(sink, inputs);
 
         return sink.TakeBytes();

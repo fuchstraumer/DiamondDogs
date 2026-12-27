@@ -708,6 +708,70 @@ TEST(ExecutorTest, ACommittedResultStaysWhenNobodyWantsIt)
     EXPECT_EQ(executor.UnusedTransientBytes(), 0u);
 }
 
+TEST(ExecutorTest, ACommitKeepsTheInputsThatAScrubMade)
+{
+    cctest::ResetRuns();
+    ExecutorFixture fixture;
+    cc::AuthoredGraph graph;
+    const DiamondNodes nodes = AddDiamond(graph);
+    const std::vector<cc::RecipeId> ids = fixture.IngestOrFail(graph);
+    cc::Executor& executor = fixture.GetExecutor();
+    cc::Root root{ executor };
+    root.Retarget(ids[nodes.Join], cc::Transience::Transient);
+    fixture.Tick();
+    ASSERT_GT(executor.UnusedTransientBytes(), 0u);
+
+    root.Retarget(ids[nodes.Join], cc::Transience::Committed);
+    EXPECT_EQ(executor.UnusedTransientBytes(), 0u);
+    executor.SetTransientBudget(0);
+    root.Clear();
+
+    EXPECT_EQ(executor.Artifacts().LiveCount(), 4);
+    EXPECT_EQ(cctest::Counts().Sum, 1);
+}
+
+TEST(ExecutorTest, ACommitDuringARunKeepsTheInputsWhenTheyFinish)
+{
+    cctest::ResetRuns();
+    ExecutorFixture fixture;
+    cc::AuthoredGraph graph;
+    const DiamondNodes nodes = AddDiamond(graph);
+    const std::vector<cc::RecipeId> ids = fixture.IngestOrFail(graph);
+    cc::Executor& executor = fixture.GetExecutor();
+    executor.SetTransientBudget(0);
+    cc::Root root{ executor };
+
+    // no Tick between the two, so each row waits for its inputs or for its start
+    root.Retarget(ids[nodes.Join], cc::Transience::Transient);
+    root.Retarget(ids[nodes.Join], cc::Transience::Committed);
+    fixture.Tick();
+    root.Clear();
+
+    EXPECT_EQ(executor.Artifacts().LiveCount(), 4);
+}
+
+TEST(ExecutorTest, ACommitRunsNoInputThatWasFreed)
+{
+    cctest::ResetRuns();
+    ExecutorFixture fixture;
+    cc::AuthoredGraph graph;
+    const DiamondNodes nodes = AddDiamond(graph);
+    const std::vector<cc::RecipeId> ids = fixture.IngestOrFail(graph);
+    cc::Executor& executor = fixture.GetExecutor();
+    executor.SetTransientBudget(0);
+    cc::Root root{ executor };
+    root.Retarget(ids[nodes.Join], cc::Transience::Transient);
+    fixture.Tick();
+    ASSERT_EQ(executor.Artifacts().LiveCount(), 1);
+    const uint64_t runsBefore = executor.RunsStarted();
+
+    root.Retarget(ids[nodes.Join], cc::Transience::Committed);
+    fixture.Tick();
+
+    EXPECT_EQ(executor.RunsStarted(), runsBefore);
+    EXPECT_EQ(executor.Artifacts().LiveCount(), 1);
+}
+
 TEST(ExecutorTest, ARootKeepsTheOutputsItShowsAfterTheirRowIsFreed)
 {
     cctest::ResetRuns();
@@ -759,7 +823,7 @@ namespace
     std::vector<cc::RecipeId> ExecutorFixture::IngestOrFail(const cc::AuthoredGraph& graph)
     {
         std::expected<cc::IngestResult, std::vector<cc::Diagnostic>> result =
-            cc::Ingest(graph, cc::Quality::Final, registry, recipes);
+            cc::Ingest(graph, registry, recipes);
 
         if (!result.has_value())
         {

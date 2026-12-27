@@ -9,11 +9,6 @@
 
 namespace cc
 {
-    Quality RecipeLevel(const KindOps& kind, Quality requested) noexcept
-    {
-        return kind.QualityUsage == QualityUse::Ignored ? Quality::Any : requested;
-    }
-
     void KindRegistry::Freeze() noexcept
     {
         frozen = true;

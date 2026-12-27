@@ -2,9 +2,6 @@
 #ifndef DIAMOND_DOGS_CC_CONTENT_TYPES_HPP
 #define DIAMOND_DOGS_CC_CONTENT_TYPES_HPP
 
-#include "reflect/Describe.hpp"
-
-#include <array>
 #include <compare>
 #include <cstddef>
 #include <cstdint>
@@ -12,24 +9,6 @@
 
 namespace cc
 {
-    enum class Quality : uint8_t
-    {
-        Invalid = 0,
-        Preview,
-        Final,
-        // Assigned to recipes whose kind declares QualityUse::Ignored; never requested by callers.
-        Any,
-    };
-
-    // Defaults to InKey so kinds never accidentally share quality-dependent results across Preview and Final.
-    enum class QualityUse : uint8_t
-    {
-        Invalid = 0,
-        InKey,
-        // Shares one recipe across qualities; calling Context::Level() asserts.
-        Ignored,
-    };
-
     // Defaults to RunsToEnd; opt in to StopsEarly to poll Context::StopRequested() and return KindStatus::Stopped.
     enum class StopUse : uint8_t
     {
@@ -93,22 +72,6 @@ namespace cc
     {
         std::string_view Name;
         ArtifactKind Produces{ ArtifactKind::Invalid };
-    };
-}
-
-namespace foundation::reflect
-{
-    template<>
-    struct Describe<cc::Quality>
-    {
-        static constexpr std::string_view Name = "cc.Quality";
-        static constexpr std::array<EnumCase<cc::Quality>, 4> Cases
-        {
-            EnumCase<cc::Quality>{ "Invalid", cc::Quality::Invalid },
-            EnumCase<cc::Quality>{ "Preview", cc::Quality::Preview },
-            EnumCase<cc::Quality>{ "Final", cc::Quality::Final },
-            EnumCase<cc::Quality>{ "Any", cc::Quality::Any },
-        };
     };
 }
 

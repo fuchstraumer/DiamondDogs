@@ -68,7 +68,7 @@ with the new program. This is the author's own practice today (`tools/move_plane
    2026-12-26). It has the name `.part` until it is whole. A checkpoint is 450 MB at order 8 and 1.8 GB at order 9.
 4. **A memory budget for running kinds. BUILT 2026-12-27.** The module README, "GPU Memory Budget", has the rules. The plan for it was: A large kind states its GPU memory. A `Ready` row waits until it fits. Count memory and not runs:
    order 8 (about 3 GB) beside order 9 (about 8 GB) worked on a 16 GB card, and two order 9 runs do not fit.
-5. **The first long kind** (fork 1). NEXT, after the review items that change keys (handbook, sections 7 and 8).
+5. **The first long kind** (fork 1). After the RAM and disk limits (handbook, section 9), which it needs.
 
 1 to 4 need nothing from PlanetGen and can be tested with small kinds on the CPU.
 
@@ -77,7 +77,7 @@ with the new program. This is the author's own practice today (`tools/move_plane
 One thing was built differently: the request is not a flag but three states, and a new want takes it back only while the run has not seen it. A flag that is
 cleared after the run saw it could make the run store half a result.
 
-- **A kind asks for it** with a static member, as with `QualityUsage`. A kind that states nothing always finishes, as today.
+- **A kind asks for it** with a static member, as with `StoreUsage`. A kind that states nothing always finishes, as today.
 - **`Context::StopRequested()`** reads an atomic in the run's frame. Work on a worker thread may call it, and the run looks at it between steps. The executor sets it when
   `Wanted` of a `Running` row reaches 0 (`drainUnwants`).
 - **`KindStatus::Stopped`** is a new result. The row goes back to `Idle`, releases its inputs, and nothing is memoized. Outputs that the run set are dropped, and GPU ones
