@@ -83,6 +83,8 @@ namespace
             return "RasterStateUnavailable";
         case RealizeError::AttachmentSizesDiffer:
             return "AttachmentSizesDiffer";
+        case RealizeError::DrawIndirectCountUnavailable:
+            return "DrawIndirectCountUnavailable";
         }
 
         return "Invalid";

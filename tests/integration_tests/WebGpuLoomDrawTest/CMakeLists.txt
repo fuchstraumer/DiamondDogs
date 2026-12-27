@@ -10,6 +10,8 @@ set_target_properties(webgpu_loom_draw_test_shaders PROPERTIES FOLDER "Tests/Int
 
 add_executable(WebGpuLoomDrawTest
     "main.cpp"
+    "CountScene.hpp"
+    "CountScene.cpp"
     "RecordScene.hpp"
     "RecordScene.cpp"
     "../LoomDrawTest/LoomDrawPasses.hpp"

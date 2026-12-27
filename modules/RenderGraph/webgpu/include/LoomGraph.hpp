@@ -66,7 +66,7 @@ namespace loom
         FrameSlotCount = 1,             // FrameSlots < 1
         TimestampsUnset = 2,
         CodeNotWgsl = 3,                // the bundle's profile does not hold WGSL
-        PassKindNotYet = 4,             // a mesh draw, or DrawIndirectCount
+        PassKindNotYet = 4,             // a mesh draw
         ResourceKindNotYet = 5,         // a cube image, a format that WebGPU does not have, a depth image with
                                         // OnNoHistory::Clear, or more frame targets than LoomFrame holds
         PlacementNotBound = 6,          // a Handle or Pointer form
@@ -84,7 +84,10 @@ namespace loom
         RasterStateUnavailable = 17,    // PolygonMode::Line, CullMode::FrontAndBack, or an indexed triangle strip
         // WebGPU wants one size for every attachment of a pass. A frame target beside an OfTarget image needs a
         // TargetSettleSeconds of 0, because the image keeps its old size until a resize settles.
-        AttachmentSizesDiffer = 18
+        AttachmentSizesDiffer = 18,
+        // A DrawIndirectCount pass on a device without DeviceCapability::DrawIndirectCount: ask for it as Wanted, and give
+        // the pass a fallback in a path list
+        DrawIndirectCountUnavailable = 19
     };
 
     [[nodiscard]] std::string_view ToString(RealizeError error) noexcept;

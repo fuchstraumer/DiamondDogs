@@ -12,6 +12,7 @@
 #include "ResourceFlags.hpp"
 #include "ResourceFuture.hpp"
 #include "ResourceTypes.hpp"
+#include "RhiContextWebGpu.hpp"
 #include "RhiFlags.hpp"
 #include "RhiResourceFlags.hpp"
 #include "ShaderLibraryTypes.hpp"
@@ -78,7 +79,7 @@ namespace
     rhi::ResourceFuture<GraphicsResource> CreateImage(GraphImpl& graph, int32_t row, std::string_view name,
                                                       const ImageExtent& extent);
     // The passes and frame targets that this backend can run
-    RealizeError CheckPass(const FrozenPass& pass);
+    RealizeError CheckPass(const FrozenPass& pass, bool has_multi_draw);
     RealizeError CheckTargets(const CompiledData& data, std::span<const FrameTargetBinding> bindings);
     RealizeError CheckResource(const CompiledData& data, int32_t row);
     BufferUsageBits UsageOf(const CompiledData& data, int32_t row, CpuAccess cpu);
@@ -109,9 +110,12 @@ namespace
             return RealizeError::CodeNotWgsl;
         }
 
+        const wgpu::Device device = rhi::UnwrapWebGpuRhiContext(inputs.Context).Device;
+        const bool hasMultiDraw = device.HasFeature(wgpu::FeatureName::MultiDrawIndirect);
+
         for (const FrozenPass& pass : data.Frozen.Passes)
         {
-            const RealizeError error = CheckPass(pass);
+            const RealizeError error = CheckPass(pass, hasMultiDraw);
 
             if (error != RealizeError::Invalid)
             {
@@ -565,13 +569,17 @@ namespace
         return graph.Resources.CreateImage(info);
     }
 
-    RealizeError CheckPass(const FrozenPass& pass)
+    RealizeError CheckPass(const FrozenPass& pass, bool has_multi_draw)
     {
-        const bool unsupportedDraw = IsMeshDraw(pass.Draw.Form) || pass.Draw.Form == DrawForm::DrawIndirectCount;
-
-        if (pass.Kind == PassKind::Draw && unsupportedDraw)
+        // the other pass kinds have no draw form
+        if (IsMeshDraw(pass.Draw.Form))
         {
             return RealizeError::PassKindNotYet;
+        }
+
+        if (pass.Draw.Form == DrawForm::DrawIndirectCount && !has_multi_draw)
+        {
+            return RealizeError::DrawIndirectCountUnavailable;
         }
 
         const auto isPredicate = [](const FrozenUse& use)

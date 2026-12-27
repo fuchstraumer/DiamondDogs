@@ -2,7 +2,9 @@
 #include "CanvasFrameTarget.hpp"
 #include "Compile.hpp"
 #include "CompiledGraph.hpp"
+#include "CountScene.hpp"
 #include "Declarations.hpp"
+#include "DeviceCapability.hpp"
 #include "DeviceConfig.hpp"
 #include "DeviceRequirements.hpp"
 #include "FramePlan.hpp"
@@ -50,12 +52,14 @@
 #include <vector>
 
 // LoomDrawTest on WebGPU, in a browser, against the same CPU model:
-//  - Offscreen: LoomDrawPasses' graph into an image. Then the Light pass is off, and the target holds its Clear fallback.
+//  - Offscreen: LoomDrawPasses' graph into an image, on the depth path that the device has: CountPath with
+//    DrawIndirectCount (only an experimental Chrome has it), else SinglePath. Then the Light pass is off, and the target holds its Clear fallback.
 //  - Overlay: two indexed draws with params, the second one blended and beside an OfTarget depth image. Realize refuses
 //    a frame target beside such an image with a settle time, because WebGPU wants one size for every attachment of a pass.
 //  - Record: RecordScene's passes, with targets and with copies only, into the offscreen image at half render scale.
 //    Realize refuses a Record pass with targets of two sizes, and one that reads a predicate.
-//  - Canvas: the first graph into the page's canvas, read back through a 2D canvas, so the check sees what the browser
+//  - Count: CountScene's two DrawIndirectCount passes, or Realize's refusal on a device without DrawIndirectCount.
+//  - Canvas: the first graph, always on SinglePath, into the page's canvas, read back through a 2D canvas, so the check sees what the browser
 //    shows, and through a Record pass that copies the canvas's own texture. The canvas shrinks and grows: each time the
 //    images follow only after the settle time.
 // The device's uncaptured-error callback prints every WebGPU error, so a clean console is part of a pass.
@@ -99,13 +103,16 @@ enum class TestPhase : uint8_t
     StartRecord = 10,
     TickRecord = 11,
     MapRecord = 12,
-    StartCanvas = 13,
-    TickCanvas = 14,
-    MapCanvas = 15,
-    CanvasShrunk = 16,
-    CanvasSettles = 17,
-    CanvasGrown = 18,
-    Finished = 19,
+    StartCount = 13,
+    TickCount = 14,
+    MapCount = 15,
+    StartCanvas = 16,
+    TickCanvas = 17,
+    MapCanvas = 18,
+    CanvasShrunk = 19,
+    CanvasSettles = 20,
+    CanvasGrown = 21,
+    Finished = 22,
 };
 
 struct ReadbackSlot
@@ -141,8 +148,11 @@ void PrintDiagnostics(const loom::CollectingSink& sink);
 // Compiles and realizes. `error` gets Realize's refusal, or Invalid.
 [[nodiscard]] std::unique_ptr<loom::Graph> MakeGraph(AppState& state, loom::GraphBuilder& builder,
                                                      const loom::FrameTargetBinding& binding, double settle_seconds,
-                                                     loom::RealizeError& error);
-[[nodiscard]] bool StartScene(AppState& state, loom::FrameTarget& target, double settle_seconds);
+                                                     std::span<const loom::ForcedPath> forced, loom::RealizeError& error);
+// Starts the lit graph. False when the graph did not take `path`: `forced`, or the device's own choice.
+[[nodiscard]] bool StartScene(AppState& state, loom::FrameTarget& target, double settle_seconds,
+                              std::span<const loom::ForcedPath> forced, loom::PathKey path);
+[[nodiscard]] bool HasDrawIndirectCount(const AppState& state);
 [[nodiscard]] bool CreateScreen(AppState& state);
 void DropGraph(AppState& state);
 void FinishTest(AppState& state, bool passed, std::string_view summary);
@@ -179,6 +189,9 @@ void StepMapOverlay(AppState& state);
 void StepStartRecord(AppState& state);
 void StepTickRecord(AppState& state);
 void StepMapRecord(AppState& state);
+void StepStartCount(AppState& state);
+void StepTickCount(AppState& state);
+void StepMapCount(AppState& state);
 void StepStartCanvas(AppState& state);
 void StepTickCanvas(AppState& state);
 void StepMapCanvas(AppState& state);
@@ -206,8 +219,9 @@ int main()
     surfaceConfig.Width = static_cast<uint32_t>(k_Size);
     surfaceConfig.Height = static_cast<uint32_t>(k_Size);
 
-    // DrawIndirectCount is not asked for, so the depth list takes its DrawIndirect path in every browser
-    const bootstrap::DeviceRequirements requirements{};
+    bootstrap::DeviceRequirements requirements{};
+    requirements.NeutralCapabilities.push_back(bootstrap::NeutralNeed(bootstrap::DeviceCapability::DrawIndirectCount,
+                                                                      bootstrap::NeedLevel::Wanted));
 
     state.DeviceStage.Start(requirements, deviceConfig, surfaceConfig);
     emscripten_set_main_loop_arg(&MainLoopTick, &state, 0, 1);
@@ -294,7 +308,8 @@ void PrintDiagnostics(const loom::CollectingSink& sink)
 }
 
 std::unique_ptr<loom::Graph> MakeGraph(AppState& state, loom::GraphBuilder& builder, const loom::FrameTargetBinding& binding,
-                                       double settle_seconds, loom::RealizeError& error)
+                                       double settle_seconds, std::span<const loom::ForcedPath> forced,
+                                       loom::RealizeError& error)
 {
     const rhi::RhiContext& context = state.DeviceStage.Context();
     const bootstrap::DeviceFilter filter = state.DeviceStage.Filter();
@@ -309,7 +324,7 @@ std::unique_ptr<loom::Graph> MakeGraph(AppState& state, loom::GraphBuilder& buil
         .ShaderLimits = loom::ShaderLimitsOf(context),
         .Limits = loom::LayoutLimitsOf(context),
         .Capabilities = filter.Capabilities,
-        .ForcedPaths = {},
+        .ForcedPaths = forced,
     };
 
     std::optional<loom::CompiledGraph> compiled = loom::Compile(builder, compileInputs, *state.Sink);
@@ -344,7 +359,8 @@ std::unique_ptr<loom::Graph> MakeGraph(AppState& state, loom::GraphBuilder& buil
     return std::move(*realized);
 }
 
-bool StartScene(AppState& state, loom::FrameTarget& target, double settle_seconds)
+bool StartScene(AppState& state, loom::FrameTarget& target, double settle_seconds, std::span<const loom::ForcedPath> forced,
+                loom::PathKey path)
 {
     loom::GraphBuilder builder{ "LoomDraw.Graph", "LoomDraw.Shaders" };
     BuildDrawGraph(builder);
@@ -356,9 +372,17 @@ bool StartScene(AppState& state, loom::FrameTarget& target, double settle_second
 
     const loom::FrameTargetBinding binding{ .Key = k_Screen, .Target = target };
     loom::RealizeError error = loom::RealizeError::Invalid;
-    state.Graph = MakeGraph(state, builder, binding, settle_seconds, error);
+    state.Graph = MakeGraph(state, builder, binding, settle_seconds, forced, error);
 
     if (!state.Graph)
+    {
+        return false;
+    }
+
+    const loom::KeyRef chosen = state.Graph->Compiled().ChosenPath(k_DepthList);
+    std::println("The depth list takes {}", chosen.Name);
+
+    if (chosen.Hash != path.Hash)
     {
         return false;
     }
@@ -367,6 +391,11 @@ bool StartScene(AppState& state, loom::FrameTarget& target, double settle_second
     state.SubmittedTicks = 0;
     state.WaitTicks = 0;
     return true;
+}
+
+bool HasDrawIndirectCount(const AppState& state)
+{
+    return bootstrap::HasCapability(state.DeviceStage.Filter(), bootstrap::DeviceCapability::DrawIndirectCount);
 }
 
 bool CreateScreen(AppState& state)
@@ -572,7 +601,7 @@ bool RealizeRefuses(AppState& state, void (*build)(loom::GraphBuilder&), loom::R
     build(builder);
     const loom::FrameTargetBinding binding{ .Key = k_Screen, .Target = *state.Offscreen };
     loom::RealizeError error = loom::RealizeError::Invalid;
-    const std::unique_ptr<loom::Graph> graph = MakeGraph(state, builder, binding, 0.0, error);
+    const std::unique_ptr<loom::Graph> graph = MakeGraph(state, builder, binding, 0.0, {}, error);
     return graph == nullptr && error == expected;
 }
 
@@ -691,7 +720,9 @@ void StepBooting(AppState& state)
 
 void StepStartOffscreen(AppState& state)
 {
-    if (!CreateScreen(state) || !StartScene(state, *state.Offscreen, 0.0))
+    const loom::PathKey path = HasDrawIndirectCount(state) ? k_CountPath : k_SinglePath;
+
+    if (!CreateScreen(state) || !StartScene(state, *state.Offscreen, 0.0, {}, path))
     {
         FinishTest(state, false, "the offscreen graph was refused");
         return;
@@ -764,7 +795,7 @@ void StepStartOverlay(AppState& state)
     loom::RealizeError error = loom::RealizeError::Invalid;
     loom::GraphBuilder settles{ "LoomOverlay.Settles", "LoomDraw.Shaders" };
     BuildOverlayGraph(settles);
-    state.Graph = MakeGraph(state, settles, binding, k_CanvasSettleSeconds, error);
+    state.Graph = MakeGraph(state, settles, binding, k_CanvasSettleSeconds, {}, error);
 
     if (state.Graph || error != loom::RealizeError::AttachmentSizesDiffer)
     {
@@ -774,7 +805,7 @@ void StepStartOverlay(AppState& state)
 
     loom::GraphBuilder builder{ "LoomOverlay.Graph", "LoomDraw.Shaders" };
     BuildOverlayGraph(builder);
-    state.Graph = MakeGraph(state, builder, binding, 0.0, error);
+    state.Graph = MakeGraph(state, builder, binding, 0.0, {}, error);
 
     if (!state.Graph)
     {
@@ -829,7 +860,7 @@ void StepStartRecord(AppState& state)
     loom_record::BuildRecordGraph(builder, state.Record);
     const loom::FrameTargetBinding binding{ .Key = loom_record::k_RecordScreen, .Target = *state.Offscreen };
     loom::RealizeError error = loom::RealizeError::Invalid;
-    state.Graph = MakeGraph(state, builder, binding, 0.0, error);
+    state.Graph = MakeGraph(state, builder, binding, 0.0, {}, error);
 
     if (!state.Graph || !state.Graph->SetRenderScale(loom_record::k_RecordScreen, 0.5f))
     {
@@ -870,6 +901,58 @@ void StepMapRecord(AppState& state)
     }
 
     DropGraph(state);
+    state.Phase = TestPhase::StartCount;
+}
+
+void StepStartCount(AppState& state)
+{
+    loom::GraphBuilder builder{ "LoomCount.Graph", "LoomDraw.Shaders" };
+    loom_count::BuildCountGraph(builder);
+    const loom::FrameTargetBinding binding{ .Key = loom_count::k_CountScreen, .Target = *state.Offscreen };
+    loom::RealizeError error = loom::RealizeError::Invalid;
+    state.Graph = MakeGraph(state, builder, binding, 0.0, {}, error);
+
+    if (!HasDrawIndirectCount(state) && error == loom::RealizeError::DrawIndirectCountUnavailable)
+    {
+        state.Phase = TestPhase::StartCanvas;
+        return;
+    }
+
+    if (!HasDrawIndirectCount(state) || !state.Graph)
+    {
+        FinishTest(state, false, "Realize's answer to DrawIndirectCount does not match the device");
+        return;
+    }
+
+    loom_count::WriteCountInputs(*state.Graph);
+    state.SubmittedTicks = 0;
+    state.WaitTicks = 0;
+    state.Phase = TestPhase::TickCount;
+}
+
+void StepTickCount(AppState& state)
+{
+    if (TickOnce(state, k_DeltaSeconds))
+    {
+        StartReadback(state);
+        state.Phase = TestPhase::MapCount;
+    }
+}
+
+void StepMapCount(AppState& state)
+{
+    if (!ReadbackIsMapped(state))
+    {
+        return;
+    }
+
+    if (CheckPixels(TakePixels(state), k_Size, "Count", &loom_count::ExpectedCount) != 0)
+    {
+        FinishTest(state, false, "the counted draws differ from the CPU");
+        return;
+    }
+
+    DropGraph(state);
     state.Phase = TestPhase::StartCanvas;
 }
 
@@ -878,8 +961,9 @@ void StepStartCanvas(AppState& state)
     state.Canvas = std::make_unique<loom::CanvasFrameTarget>(state.View.Device, state.DeviceStage.Surface(),
                                                              state.DeviceStage.SurfaceFormat(), "#canvas");
     SetCanvasCssSize(k_LargeCssSize);
+    const loom::ForcedPath single{ .List = k_DepthList, .Path = k_SinglePath };
 
-    if (!StartScene(state, *state.Canvas, k_CanvasSettleSeconds))
+    if (!StartScene(state, *state.Canvas, k_CanvasSettleSeconds, std::span{ &single, 1u }, k_SinglePath))
     {
         FinishTest(state, false, "the canvas graph was refused");
         return;
@@ -1022,7 +1106,7 @@ void StepCanvasGrown(AppState& state)
         return;
     }
 
-    FinishTest(state, true, "the offscreen, overlay, record and canvas frames match the CPU, and the images follow the canvas");
+    FinishTest(state, true, "the frames of every scene match the CPU, and the images follow the canvas");
 }
 
 void MainLoopTick(void* user_data)
@@ -1066,6 +1150,15 @@ void MainLoopTick(void* user_data)
         break;
     case TestPhase::MapRecord:
         StepMapRecord(state);
+        break;
+    case TestPhase::StartCount:
+        StepStartCount(state);
+        break;
+    case TestPhase::TickCount:
+        StepTickCount(state);
+        break;
+    case TestPhase::MapCount:
+        StepMapCount(state);
         break;
     case TestPhase::StartCanvas:
         StepStartCanvas(state);

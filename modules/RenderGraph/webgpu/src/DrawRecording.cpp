@@ -43,6 +43,8 @@ namespace
     void RecordDrawCommand(const GraphImpl& graph, const wgpu::RenderPassEncoder& render_pass, const FrozenPass& pass);
     void RecordIndirectDraw(const GraphImpl& graph, const wgpu::RenderPassEncoder& render_pass, const FrozenDraw& draw,
                             bool indexed);
+    void RecordIndirectCountDraw(const GraphImpl& graph, const wgpu::RenderPassEncoder& render_pass, const FrozenDraw& draw,
+                                 bool indexed);
 
 }
 
@@ -285,7 +287,10 @@ namespace
         case DrawForm::DrawIndirect:
             RecordIndirectDraw(graph, render_pass, draw, indexed);
             break;
-        // CheckSupported refused the other forms
+        case DrawForm::DrawIndirectCount:
+            RecordIndirectCountDraw(graph, render_pass, draw, indexed);
+            break;
+        // CheckSupported refused the mesh forms
         default:
             break;
         }
@@ -304,6 +309,24 @@ namespace
         }
 
         render_pass.DrawIndirect(arguments, offset);
+    }
+
+    void RecordIndirectCountDraw(const GraphImpl& graph, const wgpu::RenderPassEncoder& render_pass, const FrozenDraw& draw,
+                                 bool indexed)
+    {
+        const wgpu::Buffer arguments = BufferOfRow(graph, draw.Arguments.Value);
+        const wgpu::Buffer count = BufferOfRow(graph, draw.Count.Value);
+        const uint64_t offset = static_cast<uint64_t>(draw.ArgumentOffset);
+        const uint64_t countOffset = static_cast<uint64_t>(draw.CountOffset);
+        const uint32_t maxDraws = static_cast<uint32_t>(draw.MaxDraws);
+
+        if (indexed)
+        {
+            render_pass.MultiDrawIndexedIndirect(arguments, offset, maxDraws, count, countOffset);
+            return;
+        }
+
+        render_pass.MultiDrawIndirect(arguments, offset, maxDraws, count, countOffset);
     }
 
 }

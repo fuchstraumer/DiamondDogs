@@ -73,7 +73,7 @@ a fact when you learn it, delete it when it stops being true, and let git keep t
 ## 4. State (2026-12-27)
 
 **Open work: WebGPU parity, step d** (item 3 below). When this was written, steps a to c were committed, and the Record part of
-step d was unstaged, for her review. The CC requests are all committed.
+step d was staged, and `DrawIndirectCount` was unstaged on top. Timestamps are next, and need her choice first. The CC requests are all committed.
 
 **Built:** all six Compile stages, paths, runtime keys, `BindByName` and tags, groups, `AddIterated`, rings, `RunIf`, mesh draws,
 memory aliasing, async compute, NV12 views, `BindArray`, mip chains (`gpu_pyramid_loom`), debug modes, the shader binary cache
@@ -118,14 +118,14 @@ simulation graph on its own thread and compute queue beside the editor's graph. 
      Not tested: a depth image that Loom binds. Its layout says `Depth`, which needs `texture_depth_2d` in the WGSL.
      Open, for her: a blend over a target that the same pass clears is LM503 (`ColorTargetAccess` in `order/Accesses.cpp`).
    - d. In progress. The order below is mine.
-     1. **Record passes: DONE 2026-12-27, waits for her review.** README, "Record passes". `RecordScene` in `WebGpuLoomDrawTest`
+     1. **Record passes: DONE 2026-12-27, staged by her.** README, "Record passes". `RecordScene` in `WebGpuLoomDrawTest`
         tests them. Also fixed: buffers and images never got the copy and vertex usages of a Record pass; nothing checked the count of
         a Record pass's color targets (now LM601 in the core, both backends). `CompiledData::FindUse` replaces three loops.
         Open, both backends: an attachment that is an `AnyExtent` import has an unknown extent, so its render area is 1x1.
         Not tested: a Record pass that reads a history ring, one that loads a frame target, and vertex buffers.
-     2. **`DrawIndirectCount`.** `CheckPass` must accept it when the device has `DrawIndirectCount`
-        (`MultiDrawIndirect(arguments, offset, max, count, count_offset)`). The draw test must ask for the capability as Wanted, then
-        run both paths, as `LoomDrawTest` does: the count path in her Chrome, and the fallback in both browsers.
+     2. **`DrawIndirectCount`: DONE 2026-12-27, waits for her review.** `RecordIndirectCountDraw`, and Realize refuses it without the
+        feature (`DrawIndirectCountUnavailable`). `WebGpuLoomDrawTest` asks for it as Wanted: CountPath and `CountScene` run in her
+        Chrome only; the built-in browser takes SinglePath and checks the refusal. Core and Vulkan did not change.
      3. **Timestamps.** `RealizeInputs::Timestamps` does nothing today. `timestamp-query` gives a time per pass encoder, so
         the shared compute pass has one time for all its dispatches; `timestamp-query-inside-passes` (her Chrome only) can
         time each dispatch. Bring her that choice: split the compute pass when timestamps are on, or report the group.
