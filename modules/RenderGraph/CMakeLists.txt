@@ -174,6 +174,8 @@ if(NOT EMSCRIPTEN)
         "${CMAKE_CURRENT_SOURCE_DIR}/vulkan/src/AddressBlocks.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/vulkan/src/Realize.hpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/vulkan/src/Realize.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/vulkan/src/RealizeUtils.hpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/vulkan/src/RealizeUtils.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/vulkan/src/SoleQueue.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/vulkan/src/tick/Polling.hpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/vulkan/src/tick/Polling.cpp"
