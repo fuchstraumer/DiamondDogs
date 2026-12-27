@@ -155,9 +155,11 @@ Because `Tick` never blocks, pacing and waiting live in the app loop:
 ### Threads
 One thread at a time uses a graph: `Ready`, `Tick`, `Set`, `Supply`, `LastSubmit` and the destructor. A graph can move to another thread between calls. To give a submit to another thread, read `LastSubmit()` on the graph's thread, and pass the value through an atomic.
 
-Two graphs can Compile, Realize, poll `Ready` and be destroyed on two threads at the same time, with one `rhi::Device`, one `ShaderBundle` and one `ResourceContext`. Rules:
-- **Queues.** Only one thread at a time submits to a queue. Every graph submits to the device's general queue today, also with `AsyncComputeQueue`, and the swapchain presents on it. So two graphs must not Tick at the same time.
-- **One each.** Give each graph its own `DiagnosticSink`, `ShaderBinaryCache` and `AsyncComputeQueue`.
+Two graphs can Compile, Realize, Tick and be destroyed on two threads at the same time, with one `rhi::Device`, one `ShaderBundle` and one `ResourceContext`. Rules:
+- **Queues.** Only one thread at a time submits to a queue. A graph submits to the device's general queue, also with `AsyncComputeQueue`, and the swapchain presents on it. To Tick two graphs at the same time, give one of them a `SoleQueue`.
+- **`RealizeInputs::SoleQueue`** runs the whole graph on one compute queue, whatever affinity its passes have, and nothing reaches the general queue: LoomFrame, clears and timestamps included. Realize refuses a Draw pass, a render target, a vertex or index use, or a frame target (LM710, `SoleQueueGraphicsWork`). It refuses the general queue, and an `AsyncComputeQueue` beside it (`SoleQueueUnusable`). It never falls back. A device with no compute queue has no `SoleQueue`: the app then ticks both graphs on one thread.
+- **The upload queue.** `ResourceContext` submits on its own thread to a transfer queue. On a device with none, it uses the second graphics queue: do not give that queue to a graph. With one graphics queue only, it uses the general queue.
+- **One each.** Give each graph its own `DiagnosticSink`, `ShaderBinaryCache`, and `AsyncComputeQueue` or `SoleQueue`.
 - **No idle wait.** `vkDeviceWaitIdle` needs every queue of the device to be quiet. Loom calls it in two cases: a swapchain recreate without `VK_EXT_swapchain_maintenance1`, and a teardown whose presents do not finish. Do not call it while another graph submits.
 - **A graph that pauses.** A plain `DestroyResource` waits for the last value that `ResourceContext::Tick` got for each registered timeline. A graph that reports `PendingValue()` and then does not submit holds back every later destroy. If a graph can pause, report `LastSubmit().Value` after each submit instead.
 - **Four timelines.** A `ResourceContext` registers `k_MaxConsumerTimelines` (4) at most. A graph past that limit works, and reports LM709 once. A plain `DestroyResource` does not wait for it, so use `DestroyResource(resource, graph.LastSubmit())`.
@@ -231,11 +233,12 @@ Temporary workarounds waiting on Lodestone:
 - **Unit tests (`loom_tests`, `tests/unit_tests/loom/`, no GPU):** Covers builders, all six compile stages, path lists, views, iteration/groups/rings, mesh draws, `RunIf`, async compute (`PlanQueues`, LM124), `DecideRuns`, `PlanBarriers`, `ParamsStore`, aliasing, and diagnostics.
 - **Vulkan integration tests (`tests/integration_tests/`):**
   - `LoomComputeTest`: compute dispatches, variants, `LM701`, memory aliasing, debug modes, `RunIf`, parameter blocks, and one graph with bound buffers and with device addresses.
+  - `LoomComputeTest` and `LoomImageTest` take `--sole-queue`: the same checks with `SoleQueue`.
   - `LoomImageTest`: storage/sampled images, history rings, `WhenInputsChange`, `OnTrigger`, external `GpuWait`.
   - `LoomViewTest`: NV12 multi-planar image views.
   - `LoomMeshTest`: mesh shader draws (direct, indirect count, mixed with classic draws).
   - `LoomAsyncTest`: async compute, compute -> graphics -> compute every frame with a new seed, against the CPU; one frame only; the single-queue fallback; two graphs that share a buffer across two compute queues.
-  - `LoomThreadsTest`: two threads that Compile, Realize and destroy at the same time, each graph's words against the CPU; LM709.
+  - `LoomThreadsTest`: two threads that Compile, Realize and destroy at the same time, each graph's words against the CPU; LM709; `SoleQueue`: a graph that finishes while the general queue is blocked, two graphs that Tick at the same time, and the refusals.
   - `LoomDrawTest`: headless render pipeline (cull, depth prepass path list, GBuffer, lighting, fallback clear).
   - `LoomTriangleTest`: windowed swapchain presentation, resize/minimize, present modes, `FramePacer`.
   - `LoomIterateTest`: triggers, pass groups, `AddIterated`, ping-pong rings, `StaticParams`.

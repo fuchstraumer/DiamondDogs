@@ -99,6 +99,12 @@ namespace loom
         // QueueAffinity::AsyncCompute. The app makes sure that only one thread submits to it. An empty handle, or the
         // device's general queue, runs those passes on the graphics queue.
         rhi::QueueHandle AsyncComputeQueue{};
+        // Runs the whole graph on this one queue from rhi::Device::GetComputeQueue (or a second graphics queue), whatever
+        // affinity its passes have: nothing reaches the device's general queue, so another thread can submit and present
+        // there. Only the thread that ticks the graph may submit to it. Realize refuses a graph that needs a graphics
+        // queue (SoleQueueGraphicsWork), and the general queue, another family's queue or an AsyncComputeQueue beside it
+        // (SoleQueueUnusable). It never falls back to the general queue. An empty handle: the general queue, as before.
+        rhi::QueueHandle SoleQueue{};
         // Shader object binaries on disk, or nullptr for none. From Realize until the graph is destroyed, only the
         // graph's pipeline thread uses the cache: the caller must not use it or give it to another graph in that time
         rhi::ShaderBinaryCache* ShaderCache{ nullptr };
@@ -130,7 +136,9 @@ namespace loom
         DebugModesNotBuilt = 17,        // a LoomDebugModes mode is on, and this build has no LOOM_DEBUG_MODES_ENABLED
         ConditionalRenderingUnavailable = 18,   // a RunIf pass, and the device has no VK_EXT_conditional_rendering
         MeshShaderUnavailable = 19,             // a MeshShaders pass, and the device has no VK_EXT_mesh_shader
-        DeviceAddressesUnavailable = 20         // a shader reads buffers by address, and the ResourceContext has none
+        DeviceAddressesUnavailable = 20,        // a shader reads buffers by address, and the ResourceContext has none
+        SoleQueueUnusable = 21,                 // RealizeInputs::SoleQueue says which queues it takes
+        SoleQueueGraphicsWork = 22              // the sink has an LM710 for each pass and frame target
     };
 
     [[nodiscard]] std::string_view ToString(RealizeError error) noexcept;
@@ -238,7 +246,8 @@ namespace loom
         // The per-pass times of the latest collected frame, when Realize had PassTimestamps::On. With async compute,
         // the scopes of both queues, graphics first.
         [[nodiscard]] std::optional<rhi::GpuTimingBlock> LatestTimings() const;
-        // True when the AsyncCompute passes run on their own queue: the graph has one, and RealizeInputs gave a queue.
+        // True when the AsyncCompute passes run on their own queue, beside the graphics queue: the graph has one, and
+        // RealizeInputs gave an AsyncComputeQueue. False with a SoleQueue: nothing runs beside it.
         [[nodiscard]] bool RunsAsyncCompute() const noexcept;
 
     private:

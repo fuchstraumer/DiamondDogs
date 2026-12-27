@@ -25,7 +25,8 @@ void PrepareBarrierAspects(GraphImpl& graph);
 // The aspects of an image row: depth (and stencil) for a depth format, color for the rest and for frame targets
 [[nodiscard]] rhi::ImageAspect AspectOfRow(const CompiledData& data, int32_t row);
 
-// The lane of a segment; the graphics lane for -1 (the whole frame on one queue)
+// The lane of a segment; for -1 (the whole frame on one queue), the graphics lane, or the
+// compute lane with a SoleQueue
 [[nodiscard]] QueueLane LaneOfSegment(const GraphImpl& graph, int32_t segment);
 
 // True when the segment records this barrier: always for -1, else when PlanQueues gave it to the segment

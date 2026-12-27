@@ -24,3 +24,4 @@ target_compile_definitions(LoomComputeTest PRIVATE
 target_include_directories(LoomComputeTest PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/cooked")
 
 add_test(NAME LoomComputeTest COMMAND LoomComputeTest)
+add_test(NAME LoomComputeTestSoleQueue COMMAND LoomComputeTest --sole-queue)

@@ -117,6 +117,7 @@ namespace loom
         LM707 = 707, // Warning: Trigger names a family, sequence or group with no OnTrigger pass
         LM708 = 708, // Write names no CpuAccess::Upload buffer, or gives more bytes than the buffer has
         LM709 = 709, // Warning: the ResourceContext did not register the graph's timeline
+        LM710 = 710, // RealizeInputs::SoleQueue is set, and the graph needs a graphics queue
     };
 
     [[nodiscard]] constexpr DiagnosticStage StageOf(DiagnosticCode code) noexcept

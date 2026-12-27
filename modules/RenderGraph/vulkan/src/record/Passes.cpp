@@ -99,7 +99,7 @@ bool RecordFrame(GraphImpl& graph, rhi::CommandBuffer& command_buffer, int32_t f
     const FramePlan& plan = graph.Plan;
     const bool whole = segment < 0;
     const QueueLane lane = LaneOfSegment(graph, segment);
-    std::optional<rhi::GpuTimers>& timers = lane == QueueLane::Compute ? graph.ComputeTimers : graph.Timers;
+    std::optional<rhi::GpuTimers>& timers = !whole && lane == QueueLane::Compute ? graph.ComputeTimers : graph.Timers;
     std::optional<rhi::GpuTimerBlock> timerBlock;
 
     if (timers.has_value())

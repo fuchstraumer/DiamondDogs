@@ -173,6 +173,8 @@ namespace loom
                                "Write names no declared buffer with CpuAccess::Upload, or gives more bytes than the buffer has. The write is dropped." },
             CatalogEntry{ LM709, "LM709", k_Warning,
                                "The ResourceContext did not register the graph's timeline, so a plain DestroyResource does not wait for this graph. Give the destroy the graph's LastSubmit()." },
+            CatalogEntry{ LM710, "LM710", k_Error,
+                               "RealizeInputs::SoleQueue puts the whole graph on a compute queue, and this pass or frame target needs a graphics queue: a Draw pass, a render target, a vertex or index buffer use, or a frame target." },
         };
 
         consteval bool CatalogIsSorted()

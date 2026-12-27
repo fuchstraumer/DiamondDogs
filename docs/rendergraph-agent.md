@@ -46,7 +46,7 @@ a fact when you learn it, delete it when it stops being true, and let git keep t
 - **Build:** clang-cl only; she builds msvc before a merge. From `cmd /c "<vcvars64.bat> >nul && cmake --build
   build/ninja-clang-cl --config Debug --target ..."` with VS 18 BuildTools, never VS 2022. Output to a scratchpad log. Never
   pipe a build into `Select-Object -First N`: it kills ninja.
-- **The usual set:** `loom_tests`, LoomCompute, Image, Draw, View, Mesh, Async, Threads, Iterate, `ContentGpuTest`, `GpuPyramidTest`,
+- **The usual set:** `loom_tests`, LoomCompute and Image (also with `--sole-queue`), Draw, View, Mesh, Async, Threads, Iterate, `ContentGpuTest`, `GpuPyramidTest`,
   `LoomTriangleTest --frames=120 --resize`: about 10 s in total. `VideoEncodeTest` takes over a minute in Debug: run its scenarios in parallel (`--scenario=<name>`). Then OceanFft and
   PlanetView (`--frames=400`; PlanetView
   needs `--capture=<dir> --time-my=<t>`), and PlanetContinuumSphere (`--order=6 --span-my=3 --validation=full`).
@@ -85,26 +85,31 @@ memory aliasing, async compute, NV12 views, `BindArray`, mip chains (`gpu_pyrami
 **Approved next (2026-12-26), after she commits the open PlanetGen files: the content compiler's requests.** The use: a
 simulation graph on its own thread and compute queue beside the editor's graph, with one Device and one ResourceContext.
 Order: CC-R8's fixes, then CC-R7, then CC-R6. The picks below are mine; she has not ruled on each fork.
-- **CC-R8, two graphs on two threads: BUILT 2026-12-26, waits for her review.** `ShaderProgram` loads its four entry points per
+- **CC-R8, two graphs on two threads: committed 2026-12-26.** `ShaderProgram` loads its four entry points per
   program (no globals, so no atomics); LM709 (a warning) reports a refused timeline; the rules are in the README, "Threads".
-  `LoomThreadsTest` overlaps Compile, Realize and destroy. Ticks cannot overlap until CC-R6: every graph submits to the
-  general queue. When CC-R6 lands, add overlapped Ticks there, and correct the README's "Queues" rule. Still open:
+  `LoomThreadsTest` overlaps Compile, Realize and destroy. Ticks
+  overlap only when one graph has a `SoleQueue` (CC-R6). Still open:
   - `SphereGpu.cpp:401` submits to the general queue itself. Uploads do too, with no transfer queue and one graphics queue.
   - The apps that call `vkDeviceWaitIdle`. GpuBatch makes one graph per shape, so it can pass the four-timeline limit.
-- **CC-R7, `Supply(ResourceKey<Buffer>, future, supplier_wait)`: BUILT 2026-12-26, waits for her review.** A supplier wait is
+- **CC-R7, `Supply(ResourceKey<Buffer>, future, supplier_wait)`: committed 2026-12-26.** A supplier wait is
   pending per lane, and the first submit on that lane's queue that uses the row drops it (`DropSubmittedWaits`): a semaphore
   wait also covers what is later in submission order. The image form does the same. Proof: `LoomAsyncTest` two-graphs.
   Not tested: a row that each lane first uses in a different frame. The join on the general queue hides it until CC-R6.
-- **CC-R6, `RealizeInputs::SoleQueue`.** The whole graph uses `SubmitFrame` on that queue: no segments, no join. Barriers drop
-  the graphics stages. Realize refuses draws, graphics uses, frame targets and the general queue; the affinity is ignored.
-  Proof: a submit that waits on a host timeline blocks the general queue, and the graph must still finish with correct words.
+- **CC-R6, `RealizeInputs::SoleQueue`: BUILT 2026-12-26, waits for her review.** The whole graph uses `SubmitFrame` on that queue
+  (`src/SoleQueue`): one lane, `ComputeOnly` strips the barriers. The affinity is ignored. Refusals: `SoleQueueUnusable`,
+  `SoleQueueGraphicsWork` with LM710. PlanetGen does not use it yet: `SphereGpu.cpp:401` submits to the general queue itself.
 
-**Next, when she asks:**
 1. **Group data** (`Graph::Set` for the plain data of a group): lifts LM313. Lodestone's own example shaders need it.
 2. **Bindless:** waits for the descriptor heap in RhiResources. Then Loom writes the handles into the same blocks and binds the
    heap. Bind already accepts handles as stored values; Realize refuses them (`PlacementNotBound`).
-3. **WebGPU parity step 6** (section 5): Draw, Record, frame targets, `LoomFrame`, MDI, `RunIf`, one params write per Tick,
-   timestamps. `Graph::Write` has never run in a browser.
+3. **WebGPU parity step 6: NEXT (her call, 2026-12-26).** Settled decisions: section 5. Proposed order, one review each:
+   - a. Baseline: build the `emscripten` preset, run `WebGpuLoomComputeTest` and `WebGpuLoomImageTest` in the browser, and run
+     `Graph::Write` there for the first time. The backend was only edited for shared API changes since 2026-12-05.
+   - b. `LoomFrame`, and one params write per Tick (compute only, so small).
+   - c. Draw and frame targets (canvas and offscreen): the large step. Reuse LoomDrawTest's graph. Her pipeline-shape design
+     touches this one: ask before the baked pipelines get a public form.
+   - d. Record passes and the WebGPU `RecordContext`; then `DrawIndirectCount` through its path list; timestamps.
+   - `RunIf` has no WebGPU equal (no conditional rendering): bring her a fork (refuse, or zeroed indirect arguments).
 4. **AddIterated body form** (`build(SequenceBuilder&, const Iteration&)`; the ring steps once per iteration): removes the
    `% N` tricks for 2 and 3 pass bodies. After it, a ring that adopts existing keys. She has not answered yet.
 

@@ -20,6 +20,7 @@
 #include "ResourceTypes.hpp"
 #include "ShaderProgram.hpp"
 #include "ShaderTypes.hpp"
+#include "SoleQueue.hpp"
 #include "alias/Packing.hpp"
 #include "bind/BoundGraph.hpp"
 #include "compile/CompiledData.hpp"
@@ -907,7 +908,7 @@ namespace
             }
         }
 
-        return RealizeError::Invalid;
+        return CheckSoleQueue(data, inputs);
     }
 
     RealizeError CreatePipelines(GraphImpl& graph)
@@ -1108,19 +1109,7 @@ namespace
             return;
         }
 
-        // the queue's family: the compute family when it is one of its queues, else the graphics family
-        graph.ComputeFamily = graph.Device.GetQueueFamilyIndices().Graphics;
-
-        for (uint32_t index = 0u; index < graph.Device.GetComputeQueueCount(); ++index)
-        {
-            if (graph.Device.GetComputeQueue(index) == queue)
-            {
-                graph.ComputeFamily = graph.Device.GetQueueFamilyIndices().Compute;
-                break;
-            }
-
-        }
-
+        graph.ComputeFamily = ComputeFamilyOf(graph.Device, queue).value_or(graph.Device.GetQueueFamilyIndices().Graphics);
         graph.ComputeQueue = queue;
         graph.GraphicsSegments.emplace(graph.Device.Handle());
         graph.ComputeSegments.emplace(graph.Device.Handle());
@@ -1152,7 +1141,7 @@ namespace
 
     RealizeError CreateFrameSlots(GraphImpl& graph, int32_t frame_slots)
     {
-        const uint32_t family = graph.Device.GetQueueFamilyIndices().Graphics;
+        const rhi::CommandPool::Type poolType = graph.ComputeOnly ? rhi::CommandPool::Type::Compute : rhi::CommandPool::Type::Graphics;
         const bool async = graph.ComputeQueue.IsValid();
         const uint32_t buffers = async ? graph.SegmentBuffers : 1u;
         graph.FrameSlots.reserve(static_cast<size_t>(frame_slots));
@@ -1160,7 +1149,7 @@ namespace
         for (int32_t frameSlot = 0; frameSlot < frame_slots; ++frameSlot)
         {
             FrameSlotRuntime& slot = graph.FrameSlots.emplace_back(
-                FrameSlotRuntime{ rhi::CommandPool(graph.Device.Handle(), rhi::CommandPool::Type::Graphics, family), 0u });
+                FrameSlotRuntime{ rhi::CommandPool(graph.Device.Handle(), poolType, graph.QueueFamily), 0u });
 
             if (slot.Pool.AllocateCommandBuffers(buffers).IsFailure())
             {

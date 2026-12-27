@@ -16,6 +16,7 @@
 #include "PlanQueues.hpp"
 #include "ParamsStore.hpp"
 #include "ResourceBarriers.hpp"
+#include "SoleQueue.hpp"
 #include "RhiResourceFlags.hpp"
 #include "RhiFlags.hpp"
 #include "CompiledGraph.hpp"
@@ -171,6 +172,10 @@ namespace
             return "MeshShaderUnavailable";
         case RealizeError::DeviceAddressesUnavailable:
             return "DeviceAddressesUnavailable";
+        case RealizeError::SoleQueueUnusable:
+            return "SoleQueueUnusable";
+        case RealizeError::SoleQueueGraphicsWork:
+            return "SoleQueueGraphicsWork";
         }
 
         return "Invalid";
@@ -219,6 +224,7 @@ namespace
 
         if (error == RealizeError::Invalid)
         {
+            PrepareSoleQueue(*impl, inputs);
             PrepareAsyncCompute(*impl, inputs);
             error = CreateFrameSlots(*impl, inputs.FrameSlots);
         }
@@ -259,7 +265,7 @@ namespace
 
             const rhi::GpuTimersCreateInfo timersInfo
             {
-                .QueueFamily = inputs.Device.GetQueueFamilyIndices().Graphics,
+                .QueueFamily = impl->QueueFamily,
                 .BlockCount = (static_cast<uint32_t>(inputs.FrameSlots) + 1u) * blocksPerFrame,
                 .MaxScopesPerBlock = static_cast<uint32_t>(impl->Compiled.PassCount()),
             };
@@ -644,6 +650,12 @@ namespace
     {
         std::string text = loom::ExplainLastTick(impl->Compiled, impl->Plan);
         const FramePlan& plan = impl->Plan;
+
+        if (impl->ComputeOnly)
+        {
+            text += "every pass is on RealizeInputs::SoleQueue\n";
+            return text;
+        }
 
         const auto asyncPass = [](const FrozenPass& pass)
         {

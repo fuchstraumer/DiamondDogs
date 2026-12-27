@@ -173,7 +173,11 @@ namespace loom
         const rhi::Device& Device;
         DiagnosticSink& Sink;
         VkDevice VulkanDevice{ VK_NULL_HANDLE };
+        // The general queue, or RealizeInputs::SoleQueue. ComputeOnly: it is a SoleQueue, so barriers keep only what a
+        // compute queue has.
         rhi::QueueHandle Queue;
+        uint32_t QueueFamily{ 0u };
+        bool ComputeOnly{ false };
 
         rhi::TimelineSemaphore Timeline;
         uint64_t LastSignaled{ 0u };
