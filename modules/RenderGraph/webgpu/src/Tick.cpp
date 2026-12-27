@@ -364,7 +364,7 @@ void MarkContents(GraphImpl& graph)
                 if (!graph.Sync[copyIdx].HasContents)
                 {
                     graph.Sync[copyIdx].HasContents = true;
-                    ++graph.EmptyCopyCount;
+                    --graph.EmptyCopyCount;
                 }
             }
         }
@@ -779,7 +779,8 @@ namespace
         if (dispatch.Source == GroupCountSource::Indirect)
         {
             const FrozenDispatch& frozen = data.Frozen.Passes[pass_index].Dispatch;
-            const wgpu::Buffer buffer = rhi::UnwrapWebGpuBuffer(graph.Rows[frozen.Resource.Value].Future.Get());
+            const int32_t copy = CopyOf(data, frozen.Resource.Value, graph.FrameIndex, false);
+            const wgpu::Buffer buffer = rhi::UnwrapWebGpuBuffer(FutureOfCopy(graph, copy).Get());
             compute_pass.DispatchWorkgroupsIndirect(buffer, static_cast<uint64_t>(frozen.ArgumentOffset));
             return;
         }

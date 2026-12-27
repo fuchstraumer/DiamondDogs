@@ -59,6 +59,10 @@ a fact when you learn it, delete it when it stops being true, and let git keep t
   hold different passes: align them by shader sequence before you compare totals.
 - **GPU-AV on shader objects** works only through `VK_EXT_layer_settings` (`gpuav_enable` beside `validate_sync` in
   `Instance.cpp`); the env var is ignored once the app chains layer settings.
+- **Web tests:** `cmake --build build/emscripten --config Debug --target WebGpuLoomComputeTest WebGpuLoomImageTest` (`EMSDK` is
+  set; no vcvars). Serve `build/emscripten/tests/integration_tests` with `python -m http.server` on 127.0.0.1, open
+  `<Test>/Debug/<Test>.html` in the built-in browser, read `window.__ddTestPassed`, then the console. An exception in the
+  browser stops the page: "not done" is a fail. `loom_tests` runs under node. Serve plants from the scratchpad.
 - `lldb` with commands on stdin gives stacks; `cdb.exe` does not start on this machine. Bash heredocs with quotes fail: write
   Python to the scratchpad.
 
@@ -95,7 +99,7 @@ Order: CC-R8's fixes, then CC-R7, then CC-R6. The picks below are mine; she has 
   pending per lane, and the first submit on that lane's queue that uses the row drops it (`DropSubmittedWaits`): a semaphore
   wait also covers what is later in submission order. The image form does the same. Proof: `LoomAsyncTest` two-graphs.
   Not tested: a row that each lane first uses in a different frame. The join on the general queue hides it until CC-R6.
-- **CC-R6, `RealizeInputs::SoleQueue`: BUILT 2026-12-26, waits for her review.** The whole graph uses `SubmitFrame` on that queue
+- **CC-R6, `RealizeInputs::SoleQueue`: committed (`7d541363`).** The whole graph uses `SubmitFrame` on that queue
   (`src/SoleQueue`): one lane, `ComputeOnly` strips the barriers. The affinity is ignored. Refusals: `SoleQueueUnusable`,
   `SoleQueueGraphicsWork` with LM710. PlanetGen does not use it yet: `SphereGpu.cpp:401` submits to the general queue itself.
 
@@ -103,13 +107,18 @@ Order: CC-R8's fixes, then CC-R7, then CC-R6. The picks below are mine; she has 
 2. **Bindless:** waits for the descriptor heap in RhiResources. Then Loom writes the handles into the same blocks and binds the
    heap. Bind already accepts handles as stored values; Realize refuses them (`PlacementNotBound`).
 3. **WebGPU parity step 6: NEXT (her call, 2026-12-26).** Settled decisions: section 5. Proposed order, one review each:
-   - a. Baseline: build the `emscripten` preset, run `WebGpuLoomComputeTest` and `WebGpuLoomImageTest` in the browser, and run
-     `Graph::Write` there for the first time. The backend was only edited for shared API changes since 2026-12-05.
+   - a. Baseline: DONE 2026-12-27, waits for her review. The old tests passed as they were; `Graph::Write` works in the
+     browser. Three faults fixed: `RunIf` was ignored (the pass always ran; Realize now refuses it), an indirect dispatch read
+     its arguments from the first copy of a history ring, and `EmptyCopyCount` counted the wrong way (CPU cost only).
+     **The Vulkan backend has the same indirect fault** (`BufferOfRow` and `BufferOfStatement` in `record/Passes.cpp`: dispatch
+     and draw arguments, count, indices, predicate). Read, not run. No app hits it today. Not fixed: she asked for WebGPU.
    - b. `LoomFrame`, and one params write per Tick (compute only, so small).
    - c. Draw and frame targets (canvas and offscreen): the large step. Reuse LoomDrawTest's graph. Her pipeline-shape design
      touches this one: ask before the baked pipelines get a public form.
    - d. Record passes and the WebGPU `RecordContext`; then `DrawIndirectCount` through its path list; timestamps.
-   - `RunIf` has no WebGPU equal (no conditional rendering): bring her a fork (refuse, or zeroed indirect arguments).
+     The desktop app's browser (Chrome 156, RTX 4080) has `timestamp-query` and `indirect-first-instance`, and no multi-draw.
+   - `RunIf` has no WebGPU equal (no conditional rendering): refused today. Bring her the fork (keep that, or zeroed
+     indirect arguments).
 4. **AddIterated body form** (`build(SequenceBuilder&, const Iteration&)`; the ring steps once per iteration): removes the
    `% N` tricks for 2 and 3 pass bodies. After it, a ring that adopts existing keys. She has not answered yet.
 
@@ -222,7 +231,8 @@ indexed key families (`docs/loom-planetgraph-ergonomics.md`).
 **AMD session (she swaps in her 6900 XT once, for many probes):** image and descriptor layouts (NVIDIA ignores them; the
 validation layer does catch wrong ones), the depth write-to-read dependency alone, one GPU-AV run, the cost of device addresses.
 
-**Lodestone stubs:** `PrefersCapableValue` until C25; the `SameAs:` tag until C27; `k_Nv12Format` until C33.
+**Lodestone stubs:** `PrefersCapableValue` until C25; the `SameAs:` tag until C27; `k_Nv12Format` until C33
+(Lodestone has `G8B8R8TwoPlane420Unorm` since 2026-12: the stub can go).
 
 **Raw Vulkan in `loom_vulkan`, because RhiSystem has no form for it:** indirect draws, dynamic state, barrier batches
 (`RecordBatch`). RhiResources copies refuse multi-planar images.

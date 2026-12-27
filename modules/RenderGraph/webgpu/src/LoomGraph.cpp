@@ -70,6 +70,8 @@ namespace
             return "ParamsBufferFailed";
         case RealizeError::BindGroupMaxExceeded:
             return "BindGroupMaxExceeded";
+        case RealizeError::ConditionalRenderingUnavailable:
+            return "ConditionalRenderingUnavailable";
         }
 
         return "Invalid";

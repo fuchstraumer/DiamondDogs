@@ -24,9 +24,11 @@
 #include <emscripten/emscripten.h>
 #include <webgpu/webgpu_cpp.h>
 
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <format>
 #include <memory>
 #include <optional>
@@ -54,6 +56,8 @@ constexpr int32_t k_MaxWaitTicks = 6000;
 
 constexpr loom::ResourceKey<loom::Buffer> k_Output{ "LoomCompute.Output" };
 constexpr loom::ResourceKey<loom::Buffer> k_Output2{ "LoomCompute.Output2" };
+constexpr loom::ResourceKey<loom::Buffer> k_Upload{ "LoomCompute.Upload" };
+constexpr loom::ResourceKey<loom::Buffer> k_Gate{ "LoomCompute.Gate" };
 constexpr loom::PassKey k_Fill{ "LoomCompute.Fill" };
 constexpr loom::PassKey k_Again{ "LoomCompute.Again" };
 constexpr loom::ParamsKey<FillParams> k_FillParams{ "LoomCompute.FillParams" };
@@ -68,7 +72,34 @@ enum class TestPhase : uint8_t
     MappingReadback = 4,
     StartShortImport = 5,
     TickingShortImport = 6,
-    Finished = 7,
+    StartHostWrites = 7,
+    TickingHostWrites = 8,
+    MappingHostWrites = 9,
+    Finished = 10,
+};
+
+// How many leading bytes the app writes before the Tick, or k_NoWrite
+struct HostWriteStep
+{
+    int32_t Bytes;
+    uint32_t Seed;
+};
+
+constexpr int32_t k_NoWrite = -1;
+constexpr int32_t k_AllBytes = static_cast<int32_t>(k_Bytes);
+
+// 402 is not a multiple of 4: WebGPU writes whole words, so Loom must send the kept bytes of the last word too
+constexpr std::array<HostWriteStep, 9> k_HostWriteSteps
+{
+    HostWriteStep{ k_AllBytes, 1u },
+    HostWriteStep{ k_NoWrite, 0u },
+    HostWriteStep{ k_NoWrite, 0u },
+    HostWriteStep{ 400, 2u },
+    HostWriteStep{ k_NoWrite, 0u },
+    HostWriteStep{ k_AllBytes, 3u },
+    HostWriteStep{ 28, 4u },
+    HostWriteStep{ 402, 5u },
+    HostWriteStep{ k_NoWrite, 0u },
 };
 
 struct ReadbackSlot
@@ -94,18 +125,33 @@ struct AppState
     int32_t SubmittedTicks{ 0 };
     int32_t TicksAfterReport{ 0 };
     int32_t WaitTicks{ 0 };
+    int32_t HostWriteIndex{ 0 };
+    bool HostWriteIssued{ false };
 };
 
 [[nodiscard]] uint32_t PcgHash(uint32_t value) noexcept;
 [[nodiscard]] uint32_t ExpectedOutput(uint32_t index, bool hash_twice) noexcept;
 [[nodiscard]] uint32_t ExpectedOutput2(uint32_t index, bool hash_twice) noexcept;
+// What the CPU expects in the host-written buffer
+[[nodiscard]] std::vector<uint32_t>& HostMirror();
+[[nodiscard]] uint32_t ExpectedFromMirror(uint32_t index, bool hash_twice) noexcept;
 void BuildGraph(loom::GraphBuilder& graph, bool hash_twice);
+void BuildUploadGraph(loom::GraphBuilder& graph);
+void BuildPredicateGraph(loom::GraphBuilder& graph);
 void PrintDiagnostics(const loom::CollectingSink& sink, std::string_view variant_name);
 [[nodiscard]] rhi::ResourceFuture<GraphicsResource> CreateOutput(ResourceContext& resources, uint64_t byte_count);
 [[nodiscard]] std::unique_ptr<loom::Graph> BuildAndRealize(const AppState& state, loom::CollectingSink& sink,
                                                            bool hash_twice, std::string_view variant_name);
+[[nodiscard]] loom::CompileInputs CompileInputsOf(const AppState& state);
+[[nodiscard]] loom::RealizeInputs RealizeInputsOf(const AppState& state, loom::CollectingSink& sink);
+[[nodiscard]] std::unique_ptr<loom::Graph> CompileAndRealize(const AppState& state, loom::CollectingSink& sink,
+                                                             loom::GraphBuilder& builder, std::string_view variant_name);
+// WebGPU cannot skip a pass on the GPU, so Realize must refuse RunIf: a pass that always runs is wrong data
+[[nodiscard]] bool RefusesRunIf(const AppState& state);
 void FinishTest(AppState& state, bool passed, std::string_view summary);
 void CleanupCurrentRun(AppState& state);
+[[nodiscard]] bool CopyToStaging(const AppState& state, const GraphicsResource& source, ReadbackSlot& slot,
+                                 std::string_view label);
 [[nodiscard]] bool StartReadback(AppState& state, std::string_view variant_name);
 [[nodiscard]] int32_t VerifyStagingBuffer(const wgpu::Buffer& buffer, std::string_view name,
                                           std::string_view variant_name, uint32_t (*expected)(uint32_t, bool),
@@ -116,6 +162,10 @@ void StepTickingVariant(AppState& state);
 void StepMappingReadback(AppState& state);
 void StepStartShortImport(AppState& state);
 void StepTickingShortImport(AppState& state);
+void StepStartHostWrites(AppState& state);
+void IssueHostWrite(AppState& state);
+void StepTickingHostWrites(AppState& state);
+void StepMappingHostWrites(AppState& state);
 void MainLoopTick(void* user_data);
 
 }
@@ -161,6 +211,18 @@ uint32_t ExpectedOutput2(uint32_t index, bool hash_twice) noexcept
     return PcgHash(ExpectedOutput(index, hash_twice));
 }
 
+std::vector<uint32_t>& HostMirror()
+{
+    static std::vector<uint32_t> mirror(k_ElementCount, 0u);
+    return mirror;
+}
+
+uint32_t ExpectedFromMirror(uint32_t index, [[maybe_unused]] bool hash_twice) noexcept
+{
+    const std::vector<uint32_t>& mirror = HostMirror();
+    return PcgHash(mirror[index]);
+}
+
 void BuildGraph(loom::GraphBuilder& graph, bool hash_twice)
 {
     graph.Pin("HASH_TWICE", loom::AxisValue::Boolean(hash_twice));
@@ -194,6 +256,55 @@ void BuildGraph(loom::GraphBuilder& graph, bool hash_twice)
 
     graph.AddDispatch(k_Fill, loom::RunPolicy::EveryFrame, loom::QueueAffinity::Graphics, fill);
     graph.AddDispatch(k_Again, loom::RunPolicy::EveryFrame, loom::QueueAffinity::Graphics, again);
+}
+
+void BuildUploadGraph(loom::GraphBuilder& graph)
+{
+    graph.Pin("HASH_TWICE", loom::AxisValue::Boolean(false));
+
+    loom::BufferDeclaration declaration
+    {
+        .Key = k_Upload,
+        .Lifetime = loom::ResourceLifetime::Persistent,
+        .Size = loom::SizeSource::Bytes(static_cast<int64_t>(k_Bytes)),
+        .Cpu = loom::CpuAccess::Upload,
+        .HistoryDepth = 0,
+        .NoHistoryAction = loom::OnNoHistory::Invalid,
+    };
+    graph.Declare(declaration);
+
+    declaration.Key = k_Output2;
+    declaration.Cpu = loom::CpuAccess::Readback;
+    graph.Declare(declaration);
+
+    const auto again = [](loom::DispatchBuilder& pass)
+    {
+        pass.Shader("LoomHashFill", "HashAgainCS");
+        pass.Bind("Hashed", k_Upload);
+        pass.Bind("Output2", k_Output2, loom::AccessModifier::WriteOnly);
+        pass.Params(k_AgainParams);
+        pass.DispatchThreads(static_cast<int32_t>(k_ElementCount), 1, 1);
+    };
+
+    graph.AddDispatch(k_Again, loom::RunPolicy::EveryFrame, loom::QueueAffinity::Graphics, again);
+}
+
+void BuildPredicateGraph(loom::GraphBuilder& graph)
+{
+    graph.Pin("HASH_TWICE", loom::AxisValue::Boolean(false));
+    graph.Import(loom::BufferImportDeclaration{ .Key = k_Gate, .ByteSize = 64 });
+    graph.Import(loom::BufferImportDeclaration{ .Key = k_Output, .ByteSize = static_cast<int64_t>(k_Bytes) });
+
+    const auto fill = [](loom::DispatchBuilder& pass)
+    {
+        pass.Shader("LoomHashFill", "HashFillCS");
+        pass.Bind("Output", k_Output, loom::AccessModifier::WriteOnly);
+        pass.Params(k_FillParams);
+        pass.RunIf(k_Gate, 0, loom::PredicateSense::NonZero);
+        pass.DispatchThreads(static_cast<int32_t>(k_ElementCount), 1, 1);
+    };
+
+    graph.AddDispatch(k_Fill, loom::RunPolicy::EveryFrame, loom::QueueAffinity::Graphics, fill);
 }
 
 void PrintDiagnostics(const loom::CollectingSink& sink, std::string_view variant_name)
@@ -232,11 +343,16 @@ rhi::ResourceFuture<GraphicsResource> CreateOutput(ResourceContext& resources, u
 std::unique_ptr<loom::Graph> BuildAndRealize(const AppState& state, loom::CollectingSink& sink,
                                              bool hash_twice, std::string_view variant_name)
 {
-    const rhi::RhiContext& context = state.DeviceStage.Context();
     loom::GraphBuilder builder{ "LoomCompute.Graph", "LoomCompute.Shaders" };
     BuildGraph(builder, hash_twice);
+    return CompileAndRealize(state, sink, builder, variant_name);
+}
 
-    const loom::CompileInputs inputs
+loom::CompileInputs CompileInputsOf(const AppState& state)
+{
+    const rhi::RhiContext& context = state.DeviceStage.Context();
+
+    return loom::CompileInputs
     {
         .Bundle = *state.Bundle,
         .Supports = nullptr,
@@ -244,8 +360,24 @@ std::unique_ptr<loom::Graph> BuildAndRealize(const AppState& state, loom::Collec
         .ShaderLimits = loom::ShaderLimitsOf(context),
         .Limits = loom::LayoutLimitsOf(context),
     };
+}
 
-    std::optional<loom::CompiledGraph> compiled = loom::Compile(builder, inputs, sink);
+loom::RealizeInputs RealizeInputsOf(const AppState& state, loom::CollectingSink& sink)
+{
+    return loom::RealizeInputs
+    {
+        .Resources = *state.Resources,
+        .Context = state.DeviceStage.Context(),
+        .FrameSlots = k_FrameSlots,
+        .Timestamps = loom::PassTimestamps::On,
+        .Sink = sink,
+    };
+}
+
+std::unique_ptr<loom::Graph> CompileAndRealize(const AppState& state, loom::CollectingSink& sink,
+                                               loom::GraphBuilder& builder, std::string_view variant_name)
+{
+    std::optional<loom::CompiledGraph> compiled = loom::Compile(builder, CompileInputsOf(state), sink);
 
     if (!compiled.has_value())
     {
@@ -254,16 +386,7 @@ std::unique_ptr<loom::Graph> BuildAndRealize(const AppState& state, loom::Collec
         return nullptr;
     }
 
-    const loom::RealizeInputs realizeInputs
-    {
-        .Resources = *state.Resources,
-        .Context = context,
-        .FrameSlots = k_FrameSlots,
-        .Timestamps = loom::PassTimestamps::On,
-        .Sink = sink,
-    };
-
-    loom::RealizeResult realized = loom::Graph::Realize(std::move(*compiled), realizeInputs);
+    loom::RealizeResult realized = loom::Graph::Realize(std::move(*compiled), RealizeInputsOf(state, sink));
 
     if (!realized.has_value())
     {
@@ -272,6 +395,31 @@ std::unique_ptr<loom::Graph> BuildAndRealize(const AppState& state, loom::Collec
     }
 
     return std::move(*realized);
+}
+
+bool RefusesRunIf(const AppState& state)
+{
+    loom::CollectingSink sink;
+    loom::GraphBuilder builder{ "LoomCompute.PredicateGraph", "LoomCompute.Shaders" };
+    BuildPredicateGraph(builder);
+    std::optional<loom::CompiledGraph> compiled = loom::Compile(builder, CompileInputsOf(state), sink);
+
+    if (!compiled.has_value())
+    {
+        PrintDiagnostics(sink, "RUN_IF");
+        return false;
+    }
+
+    const loom::RealizeResult realized = loom::Graph::Realize(std::move(*compiled), RealizeInputsOf(state, sink));
+
+    if (realized.has_value())
+    {
+        std::println(stderr, "[RUN_IF] Realize accepted a pass that WebGPU cannot predicate");
+        return false;
+    }
+
+    std::println("[RUN_IF] Realize refused the graph: {}", loom::ToString(realized.error()));
+    return realized.error() == loom::RealizeError::ConditionalRenderingUnavailable;
 }
 
 void FinishTest(AppState& state, bool passed, std::string_view summary)
@@ -324,71 +472,53 @@ void CleanupCurrentRun(AppState& state)
     }
 }
 
-bool StartReadback(AppState& state, std::string_view variant_name)
+bool CopyToStaging(const AppState& state, const GraphicsResource& source, ReadbackSlot& slot, std::string_view label)
 {
-    const GraphicsResource output = state.Graph->BufferOf(k_Output);
-    const GraphicsResource output2 = state.Graph->BufferOf(k_Output2);
-    state.ImportedOutput = output;
+    const wgpu::Buffer sourceBuffer = rhi::UnwrapWebGpuBuffer(source);
 
-    const wgpu::Buffer wgpuOutput = rhi::UnwrapWebGpuBuffer(output);
-    const wgpu::Buffer wgpuOutput2 = rhi::UnwrapWebGpuBuffer(output2);
-
-    if (!wgpuOutput || !wgpuOutput2)
+    if (!sourceBuffer)
     {
-        std::println(stderr, "[{}] graph output WebGPU buffer is null", variant_name);
+        std::println(stderr, "{}: the graph's WebGPU buffer is null", label);
         return false;
     }
 
     wgpu::BufferDescriptor stagingDesc{};
     stagingDesc.size = k_Bytes;
     stagingDesc.usage = wgpu::BufferUsage::CopyDst | wgpu::BufferUsage::MapRead;
-    stagingDesc.label = "LoomCompute.StagingOutput";
+    stagingDesc.label = label;
 
-    state.StagingOutput = ReadbackSlot{};
-    state.StagingOutput.Buffer = state.View.Device.CreateBuffer(&stagingDesc);
-    stagingDesc.label = "LoomCompute.StagingOutput2";
-    state.StagingOutput2 = ReadbackSlot{};
-    state.StagingOutput2.Buffer = state.View.Device.CreateBuffer(&stagingDesc);
+    slot = ReadbackSlot{};
+    slot.Buffer = state.View.Device.CreateBuffer(&stagingDesc);
 
-    if (!state.StagingOutput.Buffer || !state.StagingOutput2.Buffer)
+    if (!slot.Buffer)
     {
-        std::println(stderr, "[{}] CreateBuffer for readback staging failed", variant_name);
+        std::println(stderr, "{}: CreateBuffer for the staging buffer failed", label);
         return false;
     }
 
     const wgpu::CommandEncoder encoder = state.View.Device.CreateCommandEncoder();
-    encoder.CopyBufferToBuffer(wgpuOutput, 0u, state.StagingOutput.Buffer, 0u, k_Bytes);
-    encoder.CopyBufferToBuffer(wgpuOutput2, 0u, state.StagingOutput2.Buffer, 0u, k_Bytes);
-
+    encoder.CopyBufferToBuffer(sourceBuffer, 0u, slot.Buffer, 0u, k_Bytes);
     const wgpu::CommandBuffer commands = encoder.Finish();
     state.View.Queue.Submit(1u, &commands);
 
-    ReadbackSlot* const outputSlot = &state.StagingOutput;
-    ReadbackSlot* const output2Slot = &state.StagingOutput2;
+    ReadbackSlot* const mappedSlot = &slot;
+    const auto onMapped = [mappedSlot](wgpu::MapAsyncStatus status, wgpu::StringView)
+    {
+        mappedSlot->Failed = (status != wgpu::MapAsyncStatus::Success);
+        mappedSlot->Done = true;
+    };
 
-    state.StagingOutput.Buffer.MapAsync(
-        wgpu::MapMode::Read,
-        0u,
-        k_Bytes,
-        wgpu::CallbackMode::AllowSpontaneous,
-        [outputSlot](wgpu::MapAsyncStatus status, wgpu::StringView)
-        {
-            outputSlot->Failed = (status != wgpu::MapAsyncStatus::Success);
-            outputSlot->Done = true;
-        });
-
-    state.StagingOutput2.Buffer.MapAsync(
-        wgpu::MapMode::Read,
-        0u,
-        k_Bytes,
-        wgpu::CallbackMode::AllowSpontaneous,
-        [output2Slot](wgpu::MapAsyncStatus status, wgpu::StringView)
-        {
-            output2Slot->Failed = (status != wgpu::MapAsyncStatus::Success);
-            output2Slot->Done = true;
-        });
-
+    slot.Buffer.MapAsync(wgpu::MapMode::Read, 0u, k_Bytes, wgpu::CallbackMode::AllowSpontaneous, onMapped);
     return true;
+}
+
+bool StartReadback(AppState& state, [[maybe_unused]] std::string_view variant_name)
+{
+    state.ImportedOutput = state.Graph->BufferOf(k_Output);
+    const GraphicsResource output2 = state.Graph->BufferOf(k_Output2);
+
+    return CopyToStaging(state, state.ImportedOutput, state.StagingOutput, "LoomCompute.StagingOutput") &&
+           CopyToStaging(state, output2, state.StagingOutput2, "LoomCompute.StagingOutput2");
 }
 
 int32_t VerifyStagingBuffer(const wgpu::Buffer& buffer, std::string_view name, std::string_view variant_name,
@@ -486,6 +616,13 @@ void StepBooting(AppState& state)
     }
 
     state.Bundle = std::move(*bundleResult);
+
+    if (!RefusesRunIf(state))
+    {
+        FinishTest(state, false, "WebGpuLoomComputeTest: [RUN_IF] Realize did not refuse a RunIf pass");
+        return;
+    }
+
     state.VariantIndex = 0;
     state.Phase = TestPhase::StartVariant;
 }
@@ -628,7 +765,7 @@ void StepMappingReadback(AppState& state)
         return;
     }
 
-    state.Phase = TestPhase::StartShortImport;
+    state.Phase = TestPhase::StartHostWrites;
 }
 
 void StepStartShortImport(AppState& state)
@@ -731,7 +868,159 @@ void StepTickingShortImport(AppState& state)
     std::println("[{}] LM701 reported once: promised {} bytes, supplied {}", k_Name, k_Bytes, k_ShortBytes);
     FinishTest(state,
                true,
-               "WebGpuLoomComputeTest: both variants match the CPU reference, and LM701 caught the short import");
+               "WebGpuLoomComputeTest: both variants and the host writes match the CPU, and LM701 caught the short import");
+}
+
+// A frame with no Write must read the last contents, and a short Write must keep the rest.
+void StepStartHostWrites(AppState& state)
+{
+    constexpr std::string_view k_Name = "HOST_WRITES";
+
+    state.Sink = std::make_unique<loom::CollectingSink>();
+    loom::GraphBuilder builder{ "LoomCompute.UploadGraph", "LoomCompute.Shaders" };
+    BuildUploadGraph(builder);
+    state.Graph = CompileAndRealize(state, *state.Sink, builder, k_Name);
+
+    if (!state.Graph)
+    {
+        FinishTest(state, false, "WebGpuLoomComputeTest: [HOST_WRITES] the graph was refused");
+        return;
+    }
+
+    state.Graph->Set(k_AgainParams, AgainParams{ .count = k_ElementCount });
+    HostMirror().assign(k_ElementCount, 0u);
+    state.HostWriteIndex = 0;
+    state.HostWriteIssued = false;
+    state.TicksAfterReport = 0;
+    state.WaitTicks = 0;
+    state.Phase = TestPhase::TickingHostWrites;
+}
+
+void IssueHostWrite(AppState& state)
+{
+    const HostWriteStep& step = k_HostWriteSteps[static_cast<size_t>(state.HostWriteIndex)];
+    state.HostWriteIssued = true;
+
+    if (step.Bytes == k_NoWrite)
+    {
+        return;
+    }
+
+    std::vector<uint32_t> words(k_ElementCount, 0u);
+
+    for (uint32_t word = 0u; word < k_ElementCount; ++word)
+    {
+        words[word] = word ^ (step.Seed * k_Seed);
+    }
+
+    const std::span<const std::byte> written = std::as_bytes(std::span{ words }).first(static_cast<size_t>(step.Bytes));
+    std::memcpy(HostMirror().data(), written.data(), written.size());
+    state.Graph->Write(k_Upload, written);
+}
+
+void StepTickingHostWrites(AppState& state)
+{
+    // enough frames for the buffers and the pipeline to exist, so that only the missing Write can stop the pass
+    constexpr int32_t k_TicksBeforeFirstWrite = 60;
+
+    state.Resources->Tick({});
+    const bool beforeFirstWrite = state.TicksAfterReport < k_TicksBeforeFirstWrite;
+
+    if (!beforeFirstWrite && !state.HostWriteIssued)
+    {
+        IssueHostWrite(state);
+    }
+
+    const loom::TickResult result = state.Graph->Tick(std::chrono::duration<double>{ 1.0 / 60.0 });
+
+    if (beforeFirstWrite)
+    {
+        ++state.TicksAfterReport;
+
+        if (result.Status != loom::TickStatus::NothingToRun || state.Graph->Ready())
+        {
+            FinishTest(state, false, "WebGpuLoomComputeTest: [HOST_WRITES] the reader did not wait for the first Write");
+        }
+
+        return;
+    }
+
+    if (result.Status == loom::TickStatus::NothingToRun)
+    {
+        ++state.WaitTicks;
+
+        if (state.WaitTicks > k_MaxWaitTicks || state.Sink->ErrorCount() != 0)
+        {
+            PrintDiagnostics(*state.Sink, "HOST_WRITES");
+            FinishTest(state, false, "WebGpuLoomComputeTest: [HOST_WRITES] the graph did not run");
+        }
+
+        return;
+    }
+
+    if (result.Status != loom::TickStatus::Submitted)
+    {
+        FinishTest(state, false, "WebGpuLoomComputeTest: [HOST_WRITES] Tick failed");
+        return;
+    }
+
+    if (!CopyToStaging(state, state.Graph->BufferOf(k_Output2), state.StagingOutput2, "LoomCompute.StagingHostWrites"))
+    {
+        FinishTest(state, false, "WebGpuLoomComputeTest: [HOST_WRITES] the read-back failed");
+        return;
+    }
+
+    state.WaitTicks = 0;
+    state.Phase = TestPhase::MappingHostWrites;
+}
+
+void StepMappingHostWrites(AppState& state)
+{
+    state.View.Instance.ProcessEvents();
+
+    if (!state.StagingOutput2.Done)
+    {
+        ++state.WaitTicks;
+
+        if (state.WaitTicks > k_MaxWaitTicks)
+        {
+            FinishTest(state, false, "WebGpuLoomComputeTest: [HOST_WRITES] MapAsync timed out");
+        }
+
+        return;
+    }
+
+    if (state.StagingOutput2.Failed)
+    {
+        FinishTest(state, false, "WebGpuLoomComputeTest: [HOST_WRITES] MapAsync failed");
+        return;
+    }
+
+    const std::string name = std::format("Output2 after step {}", state.HostWriteIndex);
+    int32_t failures = VerifyStagingBuffer(state.StagingOutput2.Buffer, name, "HOST_WRITES", &ExpectedFromMirror, false);
+    state.StagingOutput2.Buffer.Unmap();
+
+    if (state.Sink->ErrorCount() != 0)
+    {
+        PrintDiagnostics(*state.Sink, "HOST_WRITES");
+        ++failures;
+    }
+
+    if (failures != 0)
+    {
+        FinishTest(state, false, std::format("WebGpuLoomComputeTest: [HOST_WRITES] step {} failed", state.HostWriteIndex));
+        return;
+    }
+
+    ++state.HostWriteIndex;
+    state.HostWriteIssued = false;
+    state.Phase = TestPhase::TickingHostWrites;
+
+    if (std::cmp_equal(state.HostWriteIndex, k_HostWriteSteps.size()))
+    {
+        CleanupCurrentRun(state);
+        state.Phase = TestPhase::StartShortImport;
+    }
 }
 
 void MainLoopTick(void* user_data)
@@ -757,6 +1046,15 @@ void MainLoopTick(void* user_data)
         break;
     case TestPhase::TickingShortImport:
         StepTickingShortImport(state);
+        break;
+    case TestPhase::StartHostWrites:
+        StepStartHostWrites(state);
+        break;
+    case TestPhase::TickingHostWrites:
+        StepTickingHostWrites(state);
+        break;
+    case TestPhase::MappingHostWrites:
+        StepMappingHostWrites(state);
         break;
     case TestPhase::Invalid:
     case TestPhase::Finished:

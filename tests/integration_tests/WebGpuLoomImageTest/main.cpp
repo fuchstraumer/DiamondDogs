@@ -43,7 +43,7 @@
 #include <utility>
 #include <vector>
 
-// LoomImageTest on WebGPU, in a browser, against the same CPU values. One graph of seven passes, ticked k_Ticks times:
+// LoomImageTest on WebGPU, in a browser, against the same CPU values. One graph of eight passes, ticked k_Ticks times:
 //  - Paint writes Painted, a storage image; Sample samples it in the next level. Sample also samples Lut, an imported
 //    image the test uploads, with a point sampler, and its dispatch covers Lut's extent, which Loom learns only from
 //    the supplied image.
@@ -52,6 +52,8 @@
 //    number of times its pass ran.
 //  - Changed (WhenInputsChange) adds its params value to Changed: the same value every Tick, and a new one once, so it
 //    must run twice. Triggered (OnTrigger) adds 1 to Triggered: two triggers before one Tick and one later make two runs.
+//  - Indirect takes its group counts from this frame's Counter, a history buffer, whose words are all the frame's
+//    number. So the last frame touches the most words, and only this frame's copy of the ring has that count.
 // The device's uncaptured-error callback prints every WebGPU error, so a clean console is part of a pass.
 namespace
 {
@@ -81,6 +83,7 @@ namespace
     constexpr loom::ResourceKey<loom::Buffer> k_CountOut{ "LoomImage.CountOut" };
     constexpr loom::ResourceKey<loom::Buffer> k_Changed{ "LoomImage.Changed" };
     constexpr loom::ResourceKey<loom::Buffer> k_Triggered{ "LoomImage.Triggered" };
+    constexpr loom::ResourceKey<loom::Buffer> k_Touched{ "LoomImage.Touched" };
 
     constexpr loom::PassKey k_Paint{ "LoomImage.Paint" };
     constexpr loom::PassKey k_Sample{ "LoomImage.Sample" };
@@ -89,6 +92,7 @@ namespace
     constexpr loom::PassKey k_CopyCount{ "LoomImage.CopyCount" };
     constexpr loom::PassKey k_ChangedPass{ "LoomImage.ChangedPass" };
     constexpr loom::PassKey k_TriggeredPass{ "LoomImage.TriggeredPass" };
+    constexpr loom::PassKey k_IndirectPass{ "LoomImage.IndirectPass" };
 
     constexpr loom::ParamsKey<PaintParams> k_PaintParams{ "LoomImage.PaintParams" };
     constexpr loom::ParamsKey<SampleParams> k_SampleParams{ "LoomImage.SampleParams" };
@@ -107,7 +111,8 @@ namespace
         CopyCount = 4,
         ChangedPass = 5,
         TriggeredPass = 6,
-        PassCount = 7
+        IndirectPass = 7,
+        PassCount = 8
     };
 
     // The buffers the test reads back, in the order of AppState::Readbacks
@@ -118,7 +123,8 @@ namespace
         CountOutReadback = 2,
         ChangedReadback = 3,
         TriggeredReadback = 4,
-        ReadbackCount = 5
+        TouchedReadback = 5,
+        ReadbackCount = 6
     };
 
     enum class TestPhase : uint8_t
@@ -151,7 +157,7 @@ namespace
         std::optional<rhi::ShaderBundle> Bundle;
         std::unique_ptr<loom::CollectingSink> Sink;
         std::unique_ptr<loom::Graph> Graph;
-        std::array<GraphicsResource, 3u> Imports{};
+        std::array<GraphicsResource, 4u> Imports{};
         std::array<ReadbackSlot, ReadbackCount> Readbacks{};
         RunCounts Runs{};
         int32_t SubmittedTicks{ 0 };
@@ -211,6 +217,7 @@ namespace
         graph.Declare(ReadbackBuffer(k_CountOut, static_cast<int64_t>(k_WordBytes), 0, loom::OnNoHistory::Invalid));
         graph.Import(loom::BufferImportDeclaration{ .Key = k_Changed, .ByteSize = static_cast<int64_t>(k_WordBytes) });
         graph.Import(loom::BufferImportDeclaration{ .Key = k_Triggered, .ByteSize = static_cast<int64_t>(k_WordBytes) });
+        graph.Import(loom::BufferImportDeclaration{ .Key = k_Touched, .ByteSize = static_cast<int64_t>(k_WordBytes) });
     }
 
     void AddPasses(loom::GraphBuilder& graph)
@@ -279,6 +286,14 @@ namespace
             pass.DispatchThreads(static_cast<int32_t>(k_Texels), 1, 1);
         };
 
+        const auto indirect = [](loom::DispatchBuilder& pass)
+        {
+            pass.Shader("LoomImages", "TriggeredCS");
+            pass.Bind("Triggered", k_Touched);
+            pass.StaticParams(TriggeredParams{ .count = k_Texels });
+            pass.DispatchIndirect(k_Counter);
+        };
+
         graph.AddDispatch(k_Paint, k_EveryFrame, k_Graphics, paint);
         graph.AddDispatch(k_Sample, k_EveryFrame, k_Graphics, sample);
         graph.AddDispatch(k_Accumulate, k_EveryFrame, k_Graphics, accumulate);
@@ -286,6 +301,7 @@ namespace
         graph.AddDispatch(k_CopyCount, k_EveryFrame, k_Graphics, copyCount);
         graph.AddDispatch(k_ChangedPass, loom::RunPolicy::WhenInputsChange, k_Graphics, changed);
         graph.AddDispatch(k_TriggeredPass, loom::RunPolicy::OnTrigger, k_Graphics, triggered);
+        graph.AddDispatch(k_IndirectPass, k_EveryFrame, k_Graphics, indirect);
     }
 
     void PrintDiagnostics(const loom::CollectingSink& sink)
@@ -546,6 +562,7 @@ namespace
             state.Graph->BufferOf(k_CountOut),
             state.Graph->BufferOf(k_Changed),
             state.Graph->BufferOf(k_Triggered),
+            state.Graph->BufferOf(k_Touched),
         };
 
         const wgpu::CommandEncoder encoder = state.View.Device.CreateCommandEncoder();
@@ -602,6 +619,38 @@ namespace
         return std::span<const std::byte>{ static_cast<const std::byte*>(mapped), static_cast<size_t>(slot.Bytes) };
     }
 
+    // Groups that share a word race on it, so only "not 0" is certain, not the value.
+    int32_t CheckTouchedWords(std::span<const std::byte> bytes, int32_t last_group_count)
+    {
+        constexpr int32_t k_ThreadsPerGroup = 64;
+        std::vector<uint32_t> words(k_Texels, 0u);
+
+        if (bytes.size() != std::as_bytes(std::span{ words }).size())
+        {
+            std::println(stderr, "Touched: the readback failed");
+            return 1;
+        }
+
+        std::memcpy(words.data(), bytes.data(), bytes.size());
+
+        const auto isTouched = [](uint32_t word)
+        {
+            return word != 0u;
+        };
+
+        const int64_t touched = std::ranges::count_if(words, isTouched);
+        const int64_t expected = int64_t{ last_group_count } * k_ThreadsPerGroup;
+
+        if (touched != expected)
+        {
+            std::println(stderr, "Touched (indirect from a history buffer): expected {} words, got {}", expected, touched);
+            return 1;
+        }
+
+        std::println("Touched (indirect from a history buffer): {} words", touched);
+        return 0;
+    }
+
     int32_t CheckResults(const AppState& state)
     {
         const RunCounts& runs = state.Runs;
@@ -632,6 +681,7 @@ namespace
                                counted(static_cast<uint32_t>(runs[AccumulateImage])));
         failures += CheckWords(MappedBytes(slots[ChangedReadback]), "Changed", k_Texels, counted(3u));
         failures += CheckWords(MappedBytes(slots[TriggeredReadback]), "Triggered", k_Texels, counted(2u));
+        failures += CheckTouchedWords(MappedBytes(slots[TouchedReadback]), runs[Accumulate]);
 
         // every frame-driven pass ran once the resources existed; the policy passes ran exactly twice
         const bool counts = runs[ChangedPass] == 2 && runs[TriggeredPass] == 2 && runs[Accumulate] > 0 &&
@@ -644,9 +694,9 @@ namespace
             ++failures;
         }
 
-        std::println("runs: Paint {}, Sample {}, Accumulate {}, AccumulateImage {}, CopyCount {}, Changed {}, Triggered {}",
+        std::println("runs: Paint {}, Sample {}, Accumulate {}, AccumulateImage {}, CopyCount {}, Changed {}, Triggered {}, Indirect {}",
                      runs[Paint], runs[Sample], runs[Accumulate], runs[AccumulateImage], runs[CopyCount],
-                     runs[ChangedPass], runs[TriggeredPass]);
+                     runs[ChangedPass], runs[TriggeredPass], runs[IndirectPass]);
         return failures;
     }
 
@@ -712,6 +762,7 @@ namespace
         graph.Supply(k_Lut, CreateLut(resources), ImageUsageBits::ComputeShaderSRV);
         graph.Supply(k_Changed, CreateZeroBuffer(resources, "LoomImage.Changed"));
         graph.Supply(k_Triggered, CreateZeroBuffer(resources, "LoomImage.Triggered"));
+        graph.Supply(k_Touched, CreateZeroBuffer(resources, "LoomImage.Touched"));
         graph.Set(k_PaintParams, PaintParams{ .seed = k_Seed });
         graph.Set(k_SampleParams, SampleParams{ .width = static_cast<uint32_t>(k_Size) });
         graph.Set(k_AccumulateParams, AccumulateParams{ .count = k_Texels });
@@ -786,7 +837,8 @@ namespace
         }
 
         // the imports are the test's: keep them for the cleanup
-        state.Imports = { graph.ImageOf(k_Lut), graph.BufferOf(k_Changed), graph.BufferOf(k_Triggered) };
+        state.Imports = { graph.ImageOf(k_Lut), graph.BufferOf(k_Changed), graph.BufferOf(k_Triggered),
+                          graph.BufferOf(k_Touched) };
 
         if (!StartReadback(state))
         {

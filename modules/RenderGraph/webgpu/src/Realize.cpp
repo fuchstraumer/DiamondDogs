@@ -99,6 +99,11 @@ namespace
             {
                 return RealizeError::PassKindNotYet;
             }
+
+            if (pass.Predicate.Buffer.IsValid())
+            {
+                return RealizeError::ConditionalRenderingUnavailable;
+            }
         }
 
         if (!data.Frozen.FrameTargets.empty())

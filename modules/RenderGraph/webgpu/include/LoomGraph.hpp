@@ -69,7 +69,8 @@ namespace loom
         ShaderCreateFailed = 10,        // a pipeline with no compute stage
         PipelineCreateFailed = 11,      // no longer used: CreateComputePipelineAsync reports failures (LM705)
         ParamsBufferFailed = 12,
-        BindGroupMaxExceeded = 13 // WGPU can only have up to 4 bind group layouts per pipeline
+        BindGroupMaxExceeded = 13, // WGPU can only have up to 4 bind group layouts per pipeline
+        ConditionalRenderingUnavailable = 14    // a RunIf pass: WebGPU has no conditional rendering
     };
 
     [[nodiscard]] std::string_view ToString(RealizeError error) noexcept;
