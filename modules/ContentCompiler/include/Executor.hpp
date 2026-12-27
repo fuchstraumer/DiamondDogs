@@ -7,6 +7,7 @@
 #include "async/Task.hpp"
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <span>
 #include <vector>
 
@@ -21,6 +22,7 @@ namespace foundation
 namespace cc
 {
     class ArtifactStore;
+    class GpuMemoryQueue;
     class KindRegistry;
     class RecipeTable;
     class Root;
@@ -71,6 +73,11 @@ namespace cc
         void SetTransientBudget(uint64_t bytes);
         [[nodiscard]] uint64_t UnusedTransientBytes() const noexcept;
 
+        // Limits the sum of GpuMemoryBytes() over the runs in progress; other runs wait. The default of 0 lets the
+        // runs that state memory take turns. Runs that already started keep their memory when bytes is smaller.
+        void SetGpuMemoryBudget(uint64_t bytes);
+        [[nodiscard]] uint64_t GpuMemoryInUse() const noexcept;
+
         [[nodiscard]] const ArtifactTable& Artifacts() const noexcept;
         [[nodiscard]] std::span<const Diagnostic> FailureDiagnostics(FailureId failure) const;
 
@@ -107,7 +114,10 @@ namespace cc
         void freeUnusedOverBudget();
 
         [[nodiscard]] NodeRow& rowOf(RecipeId recipe);
+        // Starts the run of a row with no input left, or queues it until its GPU memory fits.
         void spawnRun(RecipeId recipe);
+        void startRun(RecipeId recipe);
+        void startQueuedRuns();
         foundation::Task<void> runNode(RecipeId recipe);
         void notifyRoots(RecipeId recipe);
 
@@ -118,6 +128,7 @@ namespace cc
         const SourceTable* sources{ nullptr };
         foundation::WorkerThreads* workers{ nullptr };
         ArtifactStore* store{ nullptr };
+        std::unique_ptr<GpuMemoryQueue> memoryQueue;
         ArtifactTable artifacts;
         // Indexed by RecipeId; index 0 is unused because RecipeId 0 is invalid.
         std::vector<NodeRow> rows;
@@ -138,6 +149,8 @@ namespace cc
     {
         Invalid = 0,
         Waiting,
+        // Every input is ready, and the run waits until its GPU memory fits the budget.
+        WaitingForMemory,
         Running,
         Succeeded,
         Failed,

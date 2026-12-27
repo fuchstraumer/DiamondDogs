@@ -1,6 +1,6 @@
 # ContentCompiler (`cc`)
 
-`ContentCompiler` is a demand-driven, content-addressed DAG compiler. It parses authored node graphs, interns deduplicated recipes keyed by a cryptographic hash of everything that affects their output, and executes only what changed.
+`ContentCompiler` is a demand-driven, content-addressed DAG compiler. It parses authored node graphs, interns deduplicated recipes keyed by a 128-bit hash (XXH3, not cryptographic) of everything that affects their output, and executes only what changed.
 
 The core target (`content_compiler`) depends only on `foundation` (no Vulkan, RHI, or Loom; key/descriptor primitives live in `foundation/include/content/`). GPU compute kinds live in a separate target, `content_compiler_gpu` (`gpu/`).
 
@@ -26,6 +26,7 @@ For design rationale, subtle executor invariant proofs, GPU retirement traps, an
 | `include/GraphJson.hpp` | JSON graph loader (`ReadGraphJson`, schema v1) using private `nlohmann::json`. |
 | `include/SourceTable.hpp`, `SourceKind.hpp`, `src/OpenSourceFile*.cpp` | Content-hashed external file registry (`cc.Source`, zero-copy mmap on Windows, copy read elsewhere). |
 | `include/Executor.hpp`, `ExecutorTypes.hpp`, `src/NodeRow.hpp` | Demand-driven coroutine executor (`Executor`, `Root`, `RootView`, `Transience`, `Context`, `Inputs`). |
+| `src/GpuMemoryQueue.*` | Decides which runs that need GPU memory may start, so that together they fit the budget. |
 | `include/ArtifactTable.hpp`, `ArtifactStore.hpp`, `src/WriteWholeFile*.cpp` | Ref-counted in-memory artifact table and persistent disk cache (`.ccresult`, mapped/stream writers). |
 | `include/FieldKinds.hpp` | Built-in 2D float-grid CPU kinds (`field.Const`, `field.ScaleBias`, `field.Add`). |
 | `gpu/include/GpuKindTypes.hpp`, `GpuKind.hpp`, `GpuBatch.hpp`, `GpuFieldKinds.hpp` | `content_compiler_gpu`: Loom-backed `GpuProgram` per graph shape, async record/tick batch, and `gpufield.*` kinds. |
@@ -64,6 +65,7 @@ registry.Freeze();
   - `QualityUsage`: defaults to `QualityUse::InKey` (separate recipes for `Preview` vs. `Final`). Set `QualityUse::Ignored` to share one recipe (`Quality::Any`); calling `Context::Level()` in an ignored kind asserts. Upstream quality-sensitive inputs still split downstream keys.
   - `StopUsage`: defaults to `StopUse::RunsToEnd`. Set `StopUse::StopsEarly` to enable cooperative cancellation.
   - `StoreUsage`: set `StoreUse::Disk` to cache results in `ArtifactStore` (compile-time restricted to `CpuBytes` outputs only).
+  - `static uint64_t GpuMemoryBytes(const Params&)`: the GPU memory that one run needs, computed from its parameters. The run waits until that fits the budget. A wrong signature does not compile.
 - **Type erasure (`KindOps` and `ParamsBox`):** `Register<K>` generates a static `KindOps` function table (`Run`, `DecodeParams`, slot/output spans, params type token). `ParamsBox::Make(value)` stores a heap copy plus a static vtable (copy, destroy, `CanonicalSink` encode, `FindNaN`). Type identity uses the address of a non-`const` per-type variable (`ParamsTypeIdentity<P>()`)—RTTI-free and safe from linker ICF folding.
 
 ---
@@ -84,6 +86,18 @@ Keys hash the **output name** (not index), so reordering a kind's `Outputs` pres
 ### Two-Phase Ingestion (`Ingest`)
 
 - **Phase 1 (Validate all):** Collects every diagnostic in deterministic order without early exit: node kinds/params (`UnknownKind`, `ParamsTypeMismatch`, `NaNParameter` with relative `FieldPath` like `Nested.Weights[2]`) → edges (`DanglingEdge`, `UnknownSlot`, `SlotAlreadyConnected`, `UnknownOutput`, `SlotKindMismatch` checked per output) → `MissingRequiredSlot` (also fires when an edge failed) → `CycleDetected` (walks backward from the lowest Kahn-unsorted node to report one exact cycle, excluding downstream non-cycle nodes).
+
+  | Code | `Diagnostic::Nodes` contains |
+  |---|---|
+  | `UnknownKind`, `ParamsTypeMismatch`, `NaNParameter`, `MissingRequiredSlot` | the node |
+  | `DanglingEdge` | the end of the edge that exists (none if both are missing) |
+  | `UnknownSlot`, `SlotAlreadyConnected`, `SlotKindMismatch` | the consumer |
+  | `UnknownOutput` | the producer |
+  | `CycleDetected` | the nodes of one cycle in edge order, starting at the lowest index |
+  | `MalformedGraphFile`, `InvalidParams`, `SourceFileNotReadable` (graph files) | the node, if the problem is in one |
+  | `DuplicateNodeName` (graph files) | both nodes, the first one first |
+  | `UnknownNodeName`, `UnsupportedGraphFile` (graph files) | none; the message has the edge index or the version |
+
 - **Phase 2 (Prepare → Check → Intern):** Runs only if Phase 1 passed. Computes canonical bytes and keys in deterministic Kahn order (lowest authored index first), checks all keys against `RecipeTable` and each other for collisions, and interns all recipes atomically. Rejected graphs never mutate `RecipeTable`.
 
 ---
@@ -133,8 +147,8 @@ Each `NodeRow` tracks two per-edge counters:
 | Trigger | Transition |
 |---|---|
 | `Wanted` 0 → 1 on `Idle` | Enters `Waiting` immediately. If `ArtifactStore` hits, transitions to `Succeeded` immediately without starting inputs; otherwise wants each input. |
-| `Unresolved` → 0 while wanted | Enters `Ready` and spawns coroutine. |
-| `Wanted` → 0 while `Waiting` | Cancels back to `Idle` and releases inputs. |
+| `Unresolved` → 0 while wanted | Enters `Ready` and spawns coroutine. A run that states GPU memory enters `Queued` first, and becomes `Ready` when its memory fits. |
+| `Wanted` → 0 while `Waiting` or `Queued` | Cancels back to `Idle` and releases inputs. |
 | `Wanted` → 0 while `Ready` | Cancels itself upon coroutine start (avoids double-spawn if re-wanted before start). |
 | Coroutine begins | Enters `Running`. |
 | `Wanted` → 0 while `Running` | Requests stop if `StopsEarly`; otherwise runs to completion and caches result. |
@@ -154,9 +168,22 @@ Register workers via `executor.UseWorkers(workers)`. Worker lambdas may read cap
 
 Cancellation is cooperative (`StopsEarly` kinds only): `StopRequested()` reads a sticky 3-state atomic (`NotRequested → Requested → Seen`). A new `want()` can retract `Requested`, but once `Seen`, the run cannot un-see it—preventing partial results from being cached. Returning `Stopped` without seeing a request is treated as a failure. Return `Stopped` (not `Failed`) when aborting due to cancellation, because failures are memoized permanently. `Root::CountUnfinished()` counts remaining rows in the target subgraph.
 
+### GPU Memory Budget (`SetGpuMemoryBudget`)
+
+The budget limits the sum of `GpuMemoryBytes()` over the runs in progress. A run with every input ready waits as `Queued` (`TargetState::WaitingForMemory`) until its memory fits, and holds the memory until `Run` ends in any way. No coroutine exists while it waits, so a cancel is immediate.
+
+- **Default `0`:** runs that state memory take turns. An app that never sets a budget is slow, not out of memory.
+- **A run larger than the whole budget** starts when no other run holds memory, and runs alone.
+- **Order:** oldest first. A smaller run may pass the oldest one only while older runs alone keep the oldest from starting. So a slider stays usable during a long run, and small runs cannot starve a large one.
+- **Not counted:** kinds that state nothing (the `gpufield.*` kinds), and finished results. The transient budget counts those.
+- **The statement is trusted.** Nothing measures what a run allocates. It sees the parameters only, not the inputs.
+- **Where the number comes from:** `ResourceContext::MemoryBudgets()` has it (`BudgetBytes - UsageBytes` of the device-local heap, less a reserve for rendering). Read it only while `GpuMemoryInUse()` is `0`. During a run the driver's numbers already include what that run allocated, and the queue would count the same memory twice. No app does this yet.
+
 ### Transient Budget (`SetTransientBudget`)
 
 `Succeeded` transient rows with `Wanted == 0` sit on an intrusive LRU list (default budget `256 MiB`, counting `Bytes` and `GpuByteSize`; mapped source/store files count `0`). Exceeding the budget evicts oldest rows back to `Idle`. `Committed` rows and failure memos are never evicted—commit a graph once before scrubbing parameters to pin slow upstream inputs.
+
+**A commit does not reach inputs that finished before it (known gap).** `want()` raises transience on the target and on the rows that the call starts. If a scrub already made the inputs, a later commit keeps and stores only the target: its inputs stay transient, can be evicted, and are not written to disk.
 
 ### Persistent Disk Cache (`ArtifactStore`)
 
@@ -170,7 +197,7 @@ executor.UseStore(**store);
 ```
 
 - **Format (`<key>.ccresult`):** Header, output table, canonical recipe bytes, human-readable `Origin`, and 64-byte-aligned output payloads. Written atomically via `.part` (`Open` cleans orphaned `.part` files).
-- **Load & write rules:** Only `Committed` rows of `StoreUse::Disk` kinds are written (offloaded to workers if available; `Idle()` stays false until writes finish; write failures record `LastProblem` without failing the result). `Load` verifies header hash and recipe bytes byte-for-byte, maps outputs zero-copy, and touches mtime for LRU; `Verify()` additionally hashes output payloads.
+- **Load & write rules:** Only `Committed` rows of `StoreUse::Disk` kinds are written (offloaded to workers if available, where a long run can delay the write; `Idle()` stays false until writes finish; write failures record `LastProblem` without failing the result). `Load` verifies header hash and recipe bytes byte-for-byte, maps outputs zero-copy, and touches mtime for LRU; `Verify()` additionally hashes output payloads.
 - **Eviction & pins:** Unnamed entries exceeding `MaxUnnamedBytes` evict oldest-first at `Open` and after each write (the just-written file is always kept). `AddName` permanently pins a key via a small name file (excluded from the budget; remove before reassigning). If any name file is unreadable, eviction aborts safely.
 
 ### Built-In CPU Field Kinds (`FieldKinds.hpp`)
@@ -227,5 +254,5 @@ The CPU core never touches Vulkan types: `Artifact::Gpu` holds an opaque `GpuArt
 
 ## Tests
 
-- **CPU unit suite (`content_compiler_tests`):** Covers `KindRegistry`, `ParamsBox`, `RecipeTable` (including `InternComputed` collision tests), `Ingest`, `GraphJson` (11 tests), `FieldKinds` (14 tests), `QualityUse` (2), `SourceTable` (7), `ArtifactTable` (4), `Executor` (16 + 4 budget tests), `StopUse`/progress (13 + 1 worker test), `ArtifactStore` (19, mapped and stream backends), and CPU-only `GpuSeam` (5). `test_main.cpp` redirects Debug asserts to stderr and exits with code `3` (never opens blocking dialogs).
+- **CPU unit suite (`content_compiler_tests`):** Covers `KindRegistry`, `ParamsBox`, `RecipeTable` (including `InternComputed` collision tests), `Ingest`, `GraphJson` (11 tests), `FieldKinds` (14 tests), `QualityUse` (2), `SourceTable` (7), `ArtifactTable` (4), `Executor` (16 + 4 budget tests), `StopUse`/progress (13 + 1 worker test), GPU memory (8 on the queue alone, 12 through the executor), `ArtifactStore` (19, mapped and stream backends), and CPU-only `GpuSeam` (5). `test_main.cpp` redirects Debug asserts to stderr and exits with code `3` (never opens blocking dialogs).
 - **GPU integration (`ContentGpuTest`):** Headless Vulkan with synchronization validation verifying 3-node chains against CPU `field.*` reference across edits, undo, same-frame double edits, topology changes, cached-image re-supply, zero transient budget, and busy-GPU image retirement (`RetirementsPending == 0`).

@@ -4,6 +4,7 @@
 #include "ContentDiagnostic.hpp"
 #include "ContentTypes.hpp"
 #include "ExecutorTypes.hpp"
+#include "GpuMemoryQueue.hpp"
 #include "KindRegistry.hpp"
 #include "NodeRow.hpp"
 #include "RecipeTable.hpp"
@@ -15,6 +16,8 @@
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
+#include <optional>
 #include <span>
 #include <string_view>
 #include <utility>
@@ -36,7 +39,8 @@ namespace cc
     using foundation::content::RecipeKey;
 
     Executor::Executor(foundation::Scheduler& scheduler, const KindRegistry& registry, const RecipeTable& recipes)
-        : scheduler{ &scheduler }, registry{ &registry }, recipes{ &recipes }, failures(1)
+        : scheduler{ &scheduler }, registry{ &registry }, recipes{ &recipes },
+          memoryQueue{ std::make_unique<GpuMemoryQueue>() }, failures(1)
     {
         assert(registry.IsFrozen() && "Freeze the registry before the executor uses it");
     }
@@ -44,7 +48,7 @@ namespace cc
     Executor::Executor(foundation::Scheduler& scheduler, const KindRegistry& registry, const RecipeTable& recipes,
                        GpuSeam gpu)
         : scheduler{ &scheduler }, registry{ &registry }, recipes{ &recipes }, gpu{ gpu },
-          artifacts{ *gpu.Owner }, failures(1)
+          memoryQueue{ std::make_unique<GpuMemoryQueue>() }, artifacts{ *gpu.Owner }, failures(1)
     {
         assert(registry.IsFrozen() && "Freeze the registry before the executor uses it");
         assert(gpu.Batch != nullptr && gpu.Owner != nullptr && "a GPU seam needs a batch and an owner");
@@ -98,6 +102,7 @@ namespace cc
 
     bool Executor::Idle() const noexcept
     {
+        // A queued run is not counted: it only waits while another run holds memory.
         return readyCount == 0 && runningCount == 0 && writingCount == 0;
     }
 
@@ -115,6 +120,17 @@ namespace cc
     uint64_t Executor::UnusedTransientBytes() const noexcept
     {
         return unusedBytes;
+    }
+
+    void Executor::SetGpuMemoryBudget(uint64_t bytes)
+    {
+        memoryQueue->SetBudget(bytes);
+        startQueuedRuns();
+    }
+
+    uint64_t Executor::GpuMemoryInUse() const noexcept
+    {
+        return memoryQueue->HeldBytes();
     }
 
     const ArtifactTable& Executor::Artifacts() const noexcept
@@ -268,9 +284,15 @@ namespace cc
     void Executor::cancel(RecipeId recipe, RecipeList& unwants)
     {
         NodeRow& row = rowOf(recipe);
-        [[maybe_unused]] const bool cancellable = row.State == NodeState::Waiting || row.State == NodeState::Ready;
-        assert(cancellable && row.Wanted == 0 && "only a Waiting or Ready row that nobody wants is cancelled");
+        [[maybe_unused]] const bool cancellable = row.State == NodeState::Waiting ||
+                                                  row.State == NodeState::Queued || row.State == NodeState::Ready;
+        assert(cancellable && row.Wanted == 0 && "only a row that nobody wants, and that does not run, is cancelled");
         assert(row.Dependents.empty() && "each dependent counts in Wanted, so a row with Wanted 0 has none");
+
+        if (row.State == NodeState::Queued)
+        {
+            memoryQueue->Remove(recipe);
+        }
 
         row.State = NodeState::Idle;
         row.Unresolved = 0;
@@ -493,8 +515,10 @@ namespace cc
 
             --row.Wanted;
 
+            const bool hasNoCoroutine = row.State == NodeState::Waiting || row.State == NodeState::Queued;
+
             // Ready rows self-cancel on coroutine entry; Running rows are signalled only if StopsEarly.
-            if (row.Wanted == 0 && row.State == NodeState::Waiting)
+            if (row.Wanted == 0 && hasNoCoroutine)
             {
                 cancel(current, unwants);
             }
@@ -514,6 +538,8 @@ namespace cc
         }
 
         freeUnusedOverBudget();
+        // A row that ended or left the queue can make room for others.
+        startQueuedRuns();
     }
 
     void Executor::releaseInputs(RecipeId recipe_id, RecipeList& unwants)
@@ -668,9 +694,34 @@ namespace cc
         NodeRow& row = rowOf(recipe);
         assert(row.State == NodeState::Waiting && row.Unresolved == 0 && "only a Waiting row with no input left is spawned");
 
-        row.State = NodeState::Ready;
+        const Recipe& stored = recipes->Get(recipe);
+        const KindOps& kind = registry->Ops(stored.Kind);
+        const uint64_t memoryBytes = kind.GpuMemoryBytes != nullptr ? kind.GpuMemoryBytes(stored.Params.Data()) : 0;
+
+        if (memoryBytes == 0)
+        {
+            startRun(recipe);
+            return;
+        }
+
+        row.State = NodeState::Queued;
+        memoryQueue->Add(recipe, memoryBytes);
+        startQueuedRuns();
+    }
+
+    void Executor::startRun(RecipeId recipe)
+    {
+        rowOf(recipe).State = NodeState::Ready;
         ++readyCount;
         scheduler->Spawn(runNode(recipe));
+    }
+
+    void Executor::startQueuedRuns()
+    {
+        while (const std::optional<RecipeId> next = memoryQueue->TakeNext())
+        {
+            startRun(*next);
+        }
     }
 
     foundation::Task<void> Executor::runNode(RecipeId recipe_id)
@@ -680,6 +731,8 @@ namespace cc
 
         if (readyRow.Wanted == 0)
         {
+            memoryQueue->Release(recipe_id);
+
             RecipeList unwants;
             cancel(recipe_id, unwants);
             drainUnwants(unwants);
@@ -714,6 +767,8 @@ namespace cc
         // Re-index rows[recipe_id] because rows may have reallocated while Run() was suspended.
         rowOf(recipe_id).Run = nullptr;
         --runningCount;
+        // Before complete(), so that a dependent it spawns can use this memory.
+        memoryQueue->Release(recipe_id);
         complete(recipe_id, result, context);
     }
 
@@ -905,8 +960,8 @@ namespace
 
     bool IsUnfinished(const cc::NodeRow& row) noexcept
     {
-        return row.State == cc::NodeState::Waiting || row.State == cc::NodeState::Ready ||
-               row.State == cc::NodeState::Running;
+        return row.State == cc::NodeState::Waiting || row.State == cc::NodeState::Queued ||
+               row.State == cc::NodeState::Ready || row.State == cc::NodeState::Running;
     }
 
     cc::TargetState TargetStateOf(cc::NodeState state) noexcept
@@ -916,6 +971,8 @@ namespace
         case cc::NodeState::Waiting:
         case cc::NodeState::Ready:
             return cc::TargetState::Waiting;
+        case cc::NodeState::Queued:
+            return cc::TargetState::WaitingForMemory;
         case cc::NodeState::Running:
             return cc::TargetState::Running;
         case cc::NodeState::Succeeded:

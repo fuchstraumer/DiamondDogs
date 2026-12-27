@@ -10,6 +10,7 @@ Topic-indexed log of design decisions, subtle invariant proofs, GPU retirement b
 | CC-EXEC-01 | Executor | Verified | `want()` walk invariants: why rows enter `Waiting` before pop, why `drainUnwants` defers, and diamond trace | `Executor.cpp`, `NodeRow.hpp` |
 | CC-EXEC-02 | Executor | Fixed | Sticky 3-state stop atomic prevents partial-result caching; unrequested `Stopped` caused infinite restart hang | `Executor.cpp`, `test_stop_and_progress.cpp` |
 | CC-EXEC-03 | Executor | Tuned | `SmallVector<RecipeId, 16>` (`64 B` inline) for walk lists vs `std::vector` for `NodeRow::Dependents` (`80` vs `136 B`) | `NodeRow.hpp`, `Executor.cpp` |
+| CC-EXEC-04 | Executor | Decided | GPU memory budget: who may pass a waiting large run, and why the order is the queue order (2026-12-27) | `GpuMemoryQueue`, `SetGpuMemoryBudget` |
 | CC-GPU-01 | GPU | Decided | One Loom `GpuProgram` per authored graph shape (2026-11-27); `R32Float` `General` layout convention | `GpuBatch.*`, `GpuKind.hpp` |
 | CC-GPU-02 | GPU | Fixed | Direct per-program timeline retirement fixed 38 leaked freed images (2026-12-26) and avoided `k_MaxConsumerTimelines=4` / `PendingValue` traps | `DestroyIfUnneeded`, `DestroyFinishedImages`, `ContentGpuTest` |
 | CC-GPU-03 | GPU | Verified | Cached-image re-supply via `ResourceContext::ReferenceResource` with pre-commit checks | `GpuBatch::Record` |
@@ -52,7 +53,17 @@ Topic-indexed log of design decisions, subtle invariant proofs, GPU retirement b
 
 ### [CC-EXEC-03] Walk List vs. `NodeRow::Dependents` Container Sizing (`Tuned`)
 - **Symbols / Files:** `src/NodeRow.hpp`, `src/Executor.cpp`
-- **Trade-off:** Temporary walk lists (`starting`, unwant queue, finished list, `failDependents` queue) use `foundation::SmallVector<RecipeId, 16>` (`64` inline bytes, zero heap allocs on short walks; tested past 16 with a 24-consumer fanout). `NodeRow::Dependents` stays `std::vector` because 16 inline IDs would bloat every persistent row from ~80 B to ~136 B before real graph fanout profiles are measured.
+- **Trade-off:** Temporary walk lists (`starting`, unwant queue, finished list, `failDependents` queue) use `foundation::SmallVector<RecipeId, 16>` (`64` inline bytes, zero heap allocs on short walks; tested past 16 with a 24-consumer fanout). `NodeRow::Dependents` stays `std::vector` because 16 inline IDs would bloat every persistent row by 56 B before real graph fanout profiles are measured. The row was ~80 B when this was decided (2026-11-27), and is 120 B now (2026-12-27, clang-cl, release library).
+
+### [CC-EXEC-04] GPU Memory Budget: Passing Without Starvation (`Decided` · 2026-12-27)
+- **Symbols / Files:** `src/GpuMemoryQueue.*`, `src/Executor.cpp` (`spawnRun`, `startQueuedRuns`), `test_gpu_memory.cpp`
+- **Rejected, strict order:** one waiting order 9 run would block every small GPU step behind it for the minutes that the run before it takes.
+- **Rejected, first that fits:** a steady stream of small runs could keep a large one waiting forever.
+- **Rejected, a limit on the count of passes:** a scrub uses up the count in a second, and then waits as with strict order.
+- **Chosen:** a run may pass the oldest one only while the runs older than it are enough to hold it back. When they end, nothing else may pass, and the runs that passed are the last ones it waits for.
+- **Trap:** "older" is the order of joining the queue, not of starting. With A running and B, C waiting (all large), B starts after C joined. By start order B would look like a run that passed C, and small runs would freeze for all of B.
+- **Memory is released before `complete()`**, so that a dependent can use what its input held.
+- **Planted faults:** 18, all caught. Two unchanged copies passed.
 
 ---
 

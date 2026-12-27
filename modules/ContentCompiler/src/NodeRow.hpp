@@ -14,6 +14,8 @@ namespace cc
         Invalid = 0,
         Idle,
         Waiting,
+        // In Executor::memoryQueue with no unresolved input and no coroutine yet.
+        Queued,
         // Spawned on scheduler, awaiting coroutine start.
         Ready,
         Running,

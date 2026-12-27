@@ -8,6 +8,7 @@ gaps and the log. Keep it current: add a fact when you learn it, and delete a fa
 |---|---|
 | The design, the rules, the decisions and their dates, T4 rows and counters | `docs/content-compiler-plan.md` |
 | Kinds, recipes, keys, ingestion, the executor event table | `modules/ContentCompiler/README.md` |
+| Why the code is as it is: rejected designs, proofs, bugs, fault audits | `modules/ContentCompiler/HISTORY.md` (read its Quick Index, then one card) |
 | Scheduler, `Post`/`Yield`, `WorkerThreads`, the `Task` destroy assert, `Shared<T>` (not built) | `foundation/include/async/README.md` |
 | Key encoding (version 2), known answers | `foundation/include/content/README.md` |
 | `Describe`, `TypeInfo`, paths | `foundation/include/reflect/README.md` |
@@ -38,12 +39,14 @@ Do not copy those documents here. `docs/audit.md` gets one pointer line per sess
 - **Design scope can grow; build scope needs a consumer** (her words on 2026-11-06, in the plan section "Beyond
   content"). The first consumer is now PlanetGen's long runs. Noise mode A and B and FX come later.
 
-## 3. State (2026-12-26, late evening, on the laptop, branch `dev/gpu-solver` at `03d4cc91`)
+## 3. State (2026-12-27, on the laptop, branch `dev/gpu-solver` at `a58a340f`)
 
 ### Resume here
 
-1. **Next to build: the memory budget for running kinds** (`content-compiler-long-runs.md`, build order, item 4). Then the first long kind.
-2. Stop and progress is staged (she asked for it). The store on disk is built, not staged and not committed. No real kind uses either yet, only test kinds.
+1. **Next: the review items of section 7, with the additions of section 8.** She said on 2026-12-27 that we start them on the turn after the budget. The order I proposed: `Quality`
+   out of the key, the commit gap and payload tags; then the first long kind; then the GPU items (the equal-node crash, 3, 1); then 4 and 7; then 5.
+2. Stop and progress and the store on disk are committed (`d2072960`, `e6dbed42`). No real kind uses either yet, only test kinds.
+   The memory budget for running kinds is built (2026-12-27), not staged and not committed.
 3. **She said on 2026-12-26 that she barely understood the last round, and that she feels buried.** Explain each round in plain English before the next one:
    what was wrong, what it does now, and what she would notice. No type names first.
 
@@ -56,13 +59,10 @@ Do not copy those documents here. `docs/audit.md` gets one pointer line per sess
   she merged it on 2026-12-26. `cc` does not use it yet. She talks to that agent herself: send it nothing without her word.
 - BARKBOX is reachable over SSH (`docs/lan-ssh.md`). Read there, and write nothing.
 
-### In the tree, not committed
+### In the tree
 
-- `modules/ContentCompiler/src/OpenSourceFileMapped.cpp`: calls `MappedFile::Open` (`ReadOnly`, `Exclusive`). **`03d4cc91` does not build without it**, because
-  the merge removed `OpenReadOnly`.
-- The store on disk: `ArtifactStore`, `WriteWholeFile*`, `cc::StoreUse`, `Executor::UseStore`, `test_artifact_store.cpp`, and the documents.
-- Stop and progress (staged): `cc::StopUse`, `Context::StopRequested`, `Executor::completeStopped`, `RootView::State` and `Progress`, `Root::CountUnfinished`, their tests,
-  and the documents.
+- The GPU memory budget: `src/GpuMemoryQueue.*`, `cc::Kind`'s optional `GpuMemoryBytes`, `Executor::SetGpuMemoryBudget`, `TargetState::WaitingForMemory`,
+  `test_gpu_memory.cpp`, the two CMake files, and the documents.
 - `third_party/slang/` is untracked and not mine. Leave it out of a commit.
 
 ### Committed on 2026-12-26 (`20fbd933`, documents and scripts in `03d4cc91`)
@@ -79,7 +79,7 @@ bad `cc.Source` node in a graph file, the root that keeps its outputs after its 
 | Source files | `cc.Source`, `SourceTable`, `Artifact::ReadBytes`, `"file"` in graph files. The key is the hash of the contents. |
 | `WorkerThreads` | In `foundation/async`: `co_await workers.Run(work)`, no lock. `Executor::UseWorkers`, `Context::Workers`. |
 
-**Last results**, on the merged code (clang-cl Debug, `build/ninja-clang-cl`, zero validation messages): `content_compiler_tests` 153, `foundation_tests` 392,
+**Last results**, on the merged code (clang-cl Debug, `build/ninja-clang-cl`, zero validation messages): `content_compiler_tests` 173 (with the memory budget), `foundation_tests` 392,
 `planet_patch_tests` 26, `ContentGpuTest` eight scenarios, the climate kinds test. **MSVC was not run, and Release was not run.**
 
 ### Built before, committed
@@ -99,6 +99,8 @@ Keys (encoding version 2), recipes, ingestion, several outputs per kind, the exe
   `PlanetConstants`, not from the descriptor (`planetgen-descriptor-plan.md`, item 4). `planet.ClimateTile` boots a device and solves a whole climate for each tile.
 - **The store:** a kind that starts a program which writes its own file pays for a second copy (1.8 GB at order 9), and nothing was timed. The names have no
   user interface. Nothing marks a result of an older program yet.
+- **The memory budget:** no kind states memory yet, and no app sets the budget. `ResourceContext::MemoryBudgets()` has the live numbers (the README says how to use
+  them), so no request to RhiResources is needed. A kind sees only its params: a segment that takes its order from a checkpoint must have the order in its params too.
 - **Large:** no CPU to GPU edge. Artifacts have no domain (a sphere field is stored as N x 1). No variable count of
   inputs. No early cutoff, no verify mode, no store of authored graphs. Noise mode A and B are not kinds yet.
 
@@ -145,6 +147,8 @@ counts validation messages.
 
 ## 5. Log
 
+- **2026-12-27.** Read the review of the docs agent (section 7) and checked it (section 8). Built the GPU memory budget and corrected the README. She asked whether
+  `VK_EXT_memory_budget` helps: it does, and `ResourceContext` has it since 2026-11-04.
 - **2026-12-26.** Built the store on disk. Three choices of mine beyond the plan, told to her: a kind opts in; a stored result is looked up before its inputs are
   wanted; the size limit counts only results with no name.
 - **2026-12-26.** Built stop and progress. She asked for a plain English review after each round: she knows what `cc` is for, and the source details are what
@@ -318,3 +322,25 @@ Follow-up architecture review against the scaling roadmap (RenderGraphs, PlanetG
 7. **`ArtifactStore` in-memory LRU index & cross-machine `Origin` safety:**
    - Rescanning the store directory on every `FinishWrite` (`deleteOverLimit`) will hit an NTFS cliff if disk caching is used on fine-grained tiles/PCG outputs; also `Origin` is unchecked across machines (laptop vs. BARKBOX).
    - **Author's direction:** Add a reusable **LRU container to `foundation` containers** (`todo` for `foundation`) and use it to index `ArtifactStore` in memory at `Open` instead of rescanning on every write; add optional backend/determinism fingerprint checking for non-deterministic GPU results.
+
+---
+
+## 8. Check of section 7 against the code (2026-12-27, by the `cc` agent; read, not run)
+
+All seven items are real. Additions and corrections:
+
+| Item | What the code says |
+|---|---|
+| 1 | Worse than written. **Two equal GPU nodes in one graph** are one recipe, and `Bind` keeps only the last node. A consumer linked to the other node finds a row that does not hold the image, and `SupplyAgain` asserts, because the image is still `Recorded`. Two programs that share a recipe reach the same assert. `ContentGpuTest` has no such graph. Also, a held image waits only for the timeline and the claims of the program that made it, not of another program that reads it. |
+| 2 | Agreed. All four `planet.*` kinds pass `CpuBytes` only, so a temperature fits a height slot. Open: does a tag name the layout or the meaning? `cc.Source` makes any bytes, so it needs a rule. |
+| 3 | Agreed. It cannot reach `ArtifactStore`, because a stored kind has only `CpuBytes` outputs. Add: a failure is remembered for the session, so a failed allocation needs a way to be tried again. |
+| 4 | Agreed on reclaim. An arena frees all at once and recipes die one by one, so an arena fits scratch and not the recipes. `IngestResult` holds ids without a count, so reclaim needs a rule for who holds an id. |
+| 5 | Agreed. Rule to keep: if two ways to expand can give other bits, the choice is in the key. |
+| 6 | Agreed, and it has a deadline. No kind calls `Context::Level`, and the climate kinds do not state `Ignored`, so Preview and Final solve twice. Removing `Quality` changes every key, so do it before the first long kind stores a planet. |
+| 7 | `containers/LruCache.hpp` exists since 2026-11-08 and nothing uses it. Its limit is a count of entries; the store needs a limit in bytes, and pins. An index in memory does not see the writes of a second process. |
+
+**Found on the way: a commit does not reach the inputs.** `addWant` raises `Strongest` only on rows that this call starts, and on the target. If a scrub made the slow
+inputs, a later commit keeps and stores only the target. The inputs stay transient: they can be freed, and they are never written to disk.
+The old README stated the rule for transience; the store made it matter. Fix it before the first long kind.
+
+The README and `HISTORY.md` corrections from this check are made (2026-12-27).

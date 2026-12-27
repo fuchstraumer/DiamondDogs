@@ -1,6 +1,6 @@
 # Content compiler: runs that take minutes (the plan, 2026-12-26)
 
-Written by the content compiler agent (Opus). **State 2026-12-26: the author agreed to every fork in this file, the Loom ones included.** Steps 1 to 3 of the
+Written by the content compiler agent (Opus). **State 2026-12-26: the author agreed to every fork in this file, the Loom ones included.** Steps 1 to 4 of the
 build order are built. Inputs: the PlanetGen
 agent's answers of 2026-12-26, `planetgen-clocks-plan.md`, `planetgen-shared-history.md`, and the code. "Checked" means that I read it
 in the code.
@@ -66,9 +66,9 @@ with the new program. This is the author's own practice today (`tools/move_plane
 2. **Stop and progress. BUILT 2026-12-26.** The module README, "Stop and progress", has the rules.
 3. **A store on disk. BUILT 2026-12-26.** The module README, "The store on disk", has the rules. The plan for it was: A result becomes a file named by its recipe key, and an artifact maps it (`Artifact::ReadBytes` can do that since
    2026-12-26). It has the name `.part` until it is whole. A checkpoint is 450 MB at order 8 and 1.8 GB at order 9.
-4. **A memory budget for running kinds. NEXT.** A large kind states its GPU memory. A `Ready` row waits until it fits. Count memory and not runs:
+4. **A memory budget for running kinds. BUILT 2026-12-27.** The module README, "GPU Memory Budget", has the rules. The plan for it was: A large kind states its GPU memory. A `Ready` row waits until it fits. Count memory and not runs:
    order 8 (about 3 GB) beside order 9 (about 8 GB) worked on a 16 GB card, and two order 9 runs do not fit.
-5. **The first long kind** (fork 1).
+5. **The first long kind** (fork 1). NEXT, after the review items that change keys (handbook, sections 7 and 8).
 
 1 to 4 need nothing from PlanetGen and can be tested with small kinds on the CPU.
 
