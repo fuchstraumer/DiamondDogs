@@ -4,6 +4,7 @@
 #include "ArtifactTable.hpp"
 #include "ContentTypes.hpp"
 #include "ExecutorTypes.hpp"
+#include "MemoryPressure.hpp"
 #include "async/Task.hpp"
 #include <cstddef>
 #include <cstdint>
@@ -87,6 +88,15 @@ namespace cc
         void SetRamBudget(uint64_t bytes);
         [[nodiscard]] uint64_t RamInUse() const noexcept;
 
+        // Compares the memory of the machine and of this process with what the executor can explain. Call it about once
+        // a second. While the pressure is not Normal, no new run starts and every result that nobody wants is freed.
+        // The app decides what else to do: tell the user, save, exit.
+        MemoryReport CheckMemory();
+        MemoryReport CheckMemory(const foundation::system::SystemMemory& machine,
+                                 const foundation::system::ProcessMemory& process);
+        // ProcessIsLarge starts above this many unexplained bytes. The default is a quarter of the machine's RAM.
+        void SetUnexplainedMemoryLimit(uint64_t bytes) noexcept;
+
         [[nodiscard]] const ArtifactTable& Artifacts() const noexcept;
         [[nodiscard]] std::span<const Diagnostic> FailureDiagnostics(FailureId failure) const;
 
@@ -129,6 +139,8 @@ namespace cc
         void addUnusedIfFreeable(RecipeId recipe, NodeRow& row);
         void addUnused(RecipeId recipe, NodeRow& row);
         void removeUnused(NodeRow& row);
+        // The transient budget, or 0 under memory pressure.
+        [[nodiscard]] uint64_t unusedBudget() const noexcept;
         void freeUnusedOverBudget();
         [[nodiscard]] bool hasNewerUnsaved(const NodeRow& row);
         void freeOutputs(NodeRow& row);
@@ -156,6 +168,8 @@ namespace cc
         bool usesDefaultRamBudget{ true };
         // A run that states more can never work on this machine.
         uint64_t machineRamBytes{ 0 };
+        uint64_t unexplainedLimit{ 0 };
+        MemoryPressure pressure{ MemoryPressure::Normal };
         ArtifactTable artifacts;
         // Indexed by RecipeId; index 0 is unused because RecipeId 0 is invalid.
         std::vector<NodeRow> rows;
@@ -177,7 +191,7 @@ namespace cc
     {
         Invalid = 0,
         Waiting,
-        // Every input is ready, and the run waits until its memory fits the budgets.
+        // Every input is ready, and the run waits until its memory fits the budgets, or until a memory pressure ends.
         WaitingForMemory,
         Running,
         Succeeded,

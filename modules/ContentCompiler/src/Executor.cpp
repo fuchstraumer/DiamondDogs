@@ -5,6 +5,7 @@
 #include "ContentTypes.hpp"
 #include "ExecutorTypes.hpp"
 #include "KindRegistry.hpp"
+#include "MemoryPressure.hpp"
 #include "MemoryQueue.hpp"
 #include "NodeRow.hpp"
 #include "RecipeTable.hpp"
@@ -30,6 +31,7 @@ namespace
 {
     // Results that wait for the disk may use this many times the transient budget (1 GiB by default).
     constexpr uint64_t k_WritingBudgetFactor = 4;
+    constexpr uint64_t k_UnexplainedPartOfRam = 4;
 
     int32_t SlotIndexOf(std::span<const cc::Slot> slots, std::string_view name);
     bool OutputsMatch(std::span<const cc::Output> declared, std::span<const cc::Artifact> made);
@@ -48,7 +50,8 @@ namespace cc
 
     Executor::Executor(foundation::Scheduler& scheduler, const KindRegistry& registry, const RecipeTable& recipes)
         : scheduler{ &scheduler }, registry{ &registry }, recipes{ &recipes },
-          memoryQueue{ std::make_unique<MemoryQueue>() }, machineRamBytes{ MachineRamBytes() }, failures(1)
+          memoryQueue{ std::make_unique<MemoryQueue>() }, machineRamBytes{ MachineRamBytes() },
+          unexplainedLimit{ machineRamBytes / k_UnexplainedPartOfRam }, failures(1)
     {
         assert(registry.IsFrozen() && "Freeze the registry before the executor uses it");
     }
@@ -57,7 +60,7 @@ namespace cc
                        GpuSeam gpu)
         : scheduler{ &scheduler }, registry{ &registry }, recipes{ &recipes }, gpu{ gpu },
           memoryQueue{ std::make_unique<MemoryQueue>() }, machineRamBytes{ MachineRamBytes() },
-          artifacts{ *gpu.Owner }, failures(1)
+          unexplainedLimit{ machineRamBytes / k_UnexplainedPartOfRam }, artifacts{ *gpu.Owner }, failures(1)
     {
         assert(registry.IsFrozen() && "Freeze the registry before the executor uses it");
         assert(gpu.Batch != nullptr && gpu.Owner != nullptr && "a GPU seam needs a batch and an owner");
@@ -169,6 +172,47 @@ namespace cc
     uint64_t Executor::RamInUse() const noexcept
     {
         return memoryQueue->Held().RamBytes;
+    }
+
+    MemoryReport Executor::CheckMemory()
+    {
+        const std::optional<foundation::system::SystemMemory> machine = foundation::system::QuerySystemMemory();
+        const std::optional<foundation::system::ProcessMemory> process = foundation::system::QueryProcessMemory();
+
+        // no answer is no reason to stop the work
+        if (!machine.has_value() || !process.has_value())
+        {
+            return MemoryReport{ .Pressure = pressure };
+        }
+
+        return CheckMemory(*machine, *process);
+    }
+
+    MemoryReport Executor::CheckMemory(const foundation::system::SystemMemory& machine,
+                                       const foundation::system::ProcessMemory& process)
+    {
+        MemoryReport report
+        {
+            .MachineRamBytes = machine.TotalRamBytes,
+            .AvailableRamBytes = machine.AvailableRamBytes,
+            .ProcessBytes = process.CommittedBytes,
+            .ResultBytes = artifacts.HeapBytes(),
+            .RunningBytes = RamInUse(),
+        };
+        const uint64_t explained = report.ResultBytes + report.RunningBytes;
+        report.UnexplainedBytes = report.ProcessBytes > explained ? report.ProcessBytes - explained : 0;
+        report.Pressure = PressureOf(report, machine.AvailableCommitBytes, unexplainedLimit, pressure);
+        pressure = report.Pressure;
+
+        freeUnusedOverBudget();
+        startQueuedRuns();
+
+        return report;
+    }
+
+    void Executor::SetUnexplainedMemoryLimit(uint64_t bytes) noexcept
+    {
+        unexplainedLimit = bytes;
     }
 
     const ArtifactTable& Executor::Artifacts() const noexcept
@@ -835,12 +879,18 @@ namespace cc
         unusedBytes -= row.OutputBytes;
     }
 
+    uint64_t Executor::unusedBudget() const noexcept
+    {
+        return pressure == MemoryPressure::Normal ? transientBudget : 0;
+    }
+
     void Executor::freeUnusedOverBudget()
     {
+        const uint64_t budget = unusedBudget();
         RecipeId next = oldestUnused;
         uint64_t keptBytes = 0;
 
-        while (next.Value != 0 && unusedBytes - keptBytes > transientBudget)
+        while (next.Value != 0 && unusedBytes - keptBytes > budget)
         {
             const RecipeId current = next;
             NodeRow& row = rowOf(current);
@@ -848,7 +898,7 @@ namespace cc
 
             const bool unsaved = isUnsaved(current, row);
             const bool hasRoomToWrite = writingBytes == 0 ||
-                                        (writingBytes + row.OutputBytes) / k_WritingBudgetFactor <= transientBudget;
+                                        (writingBytes + row.OutputBytes) / k_WritingBudgetFactor <= budget;
 
             if (unsaved && row.Store == StoreState::NotStored && hasRoomToWrite)
             {
@@ -969,7 +1019,9 @@ namespace cc
         const MemoryAmounts need = memoryNeedOf(recipe);
 
         // runNode() refuses a run that is too large for the machine, so it must not hold up the queue
-        if (need.IsZero() || need.RamBytes > machineRamBytes)
+        const bool startsAtOnce = need.IsZero() && pressure == MemoryPressure::Normal;
+
+        if (startsAtOnce || need.RamBytes > machineRamBytes)
         {
             startRun(recipe);
             return;
@@ -989,6 +1041,11 @@ namespace cc
 
     void Executor::startQueuedRuns()
     {
+        if (pressure != MemoryPressure::Normal)
+        {
+            return;
+        }
+
         // While a run holds RAM, the available RAM already lacks a part of what that run stated.
         if (usesDefaultRamBudget && memoryQueue->HasWaiting() && memoryQueue->Held().RamBytes == 0)
         {

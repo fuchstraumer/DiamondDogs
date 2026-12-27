@@ -14,6 +14,7 @@
 #include "async/Scheduler.hpp"
 #include "async/Task.hpp"
 #include "content/Key.hpp"
+#include "system/MemoryInfo.hpp"
 
 #ifndef __EMSCRIPTEN__
 #include "async/WorkerThreads.hpp"
@@ -606,6 +607,20 @@ TEST_F(ArtifactStoreTest, OnAFullDiskOnlyTheNewestScrubResultStaysInRam)
     EXPECT_EQ(session.Executor->Artifacts().LiveCount(), 1);
     session.Show(session.Steps[3], cc::Transience::Committed);
     EXPECT_EQ(g_StoredRuns, 4);
+}
+
+TEST_F(ArtifactStoreTest, MemoryPressureWritesAResultBeforeItFreesIt)
+{
+    Session session{ OpenStore(k_NoLimit) };
+    session.Show(session.Stored, cc::Transience::Transient);
+    ASSERT_EQ(session.Store->Counts().Writes, 0);
+    const foundation::system::SystemMemory low{ .TotalRamBytes = 16'000 };
+
+    session.Executor->CheckMemory(low, foundation::system::ProcessMemory{});
+    session.TickUntilIdle();
+
+    EXPECT_EQ(session.Store->Counts().Writes, 1);
+    EXPECT_EQ(session.Executor->Artifacts().LiveCount(), 0);
 }
 
 TEST_F(ArtifactStoreTest, AResultThatCannotBeWrittenDoesNotPushOutTheOthers)

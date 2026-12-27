@@ -51,6 +51,7 @@ namespace cc
             entry.Generation = 1;
         }
 
+        heapBytes += artifact.Bytes.size();
         entry.Value = std::move(artifact);
         entry.Holders = 1;
         ++liveCount;
@@ -84,6 +85,7 @@ namespace cc
         ++entry.Generation;
         freeSlots.push_back(ref.Slot);
         --liveCount;
+        heapBytes -= freed.Bytes.size();
 
         if (IsGpu(freed.Kind))
         {
@@ -115,5 +117,10 @@ namespace cc
     int32_t ArtifactTable::LiveCount() const noexcept
     {
         return liveCount;
+    }
+
+    uint64_t ArtifactTable::HeapBytes() const noexcept
+    {
+        return heapBytes;
     }
 }

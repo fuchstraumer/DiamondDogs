@@ -31,6 +31,8 @@ namespace cc
         [[nodiscard]] bool IsLive(ArtifactRef ref) const noexcept;
         [[nodiscard]] const Artifact& Get(ArtifactRef ref) const;
         [[nodiscard]] int32_t LiveCount() const noexcept;
+        // The private memory of every live artifact. Mapped files and GPU memory are not in it.
+        [[nodiscard]] uint64_t HeapBytes() const noexcept;
 
     private:
         struct Entry
@@ -44,6 +46,7 @@ namespace cc
         std::deque<Entry> entries;
         std::vector<uint32_t> freeSlots;
         int32_t liveCount{ 0 };
+        uint64_t heapBytes{ 0 };
         GpuArtifactOwner* gpuOwner{ nullptr };
     };
 }

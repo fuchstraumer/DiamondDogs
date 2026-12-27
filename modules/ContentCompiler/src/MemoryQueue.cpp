@@ -44,8 +44,6 @@ void MemoryQueue::SetRamBudget(uint64_t bytes) noexcept
 
 void MemoryQueue::Add(RecipeId recipe, const MemoryAmounts& need)
 {
-    assert(!need.IsZero() && "a run that needs no memory does not queue");
-
     waiting.push_back(Entry{ recipe, need, nextOrder });
     ++nextOrder;
 }

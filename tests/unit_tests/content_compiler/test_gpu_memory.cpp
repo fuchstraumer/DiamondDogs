@@ -9,6 +9,7 @@
 #include "ExecutorTypes.hpp"
 #include "Ingest.hpp"
 #include "KindRegistry.hpp"
+#include "MemoryPressure.hpp"
 #include "MemoryQueue.hpp"
 #include "ParamsBox.hpp"
 #include "RecipeTable.hpp"
@@ -189,6 +190,12 @@ namespace
     cc::MemoryAmounts Gpu(uint64_t bytes);
     cc::MemoryAmounts Ram(uint64_t bytes);
     std::vector<uint32_t> TakeAll(cc::MemoryQueue& queue);
+
+    // a machine with k_MachineBytes of RAM and enough of everything else
+    constexpr uint64_t k_MachineBytes = 16'000;
+    constexpr uint64_t k_CalmBytes = 8'000;
+    foundation::system::SystemMemory MachineWith(uint64_t available_bytes);
+    foundation::system::ProcessMemory ProcessWith(uint64_t committed_bytes);
 }
 
 TEST(MemoryQueueTest, RunsThatFitStartTogetherAndTheNextOneWaits)
@@ -667,6 +674,155 @@ TEST(GpuMemoryTest, ShutdownEmptiesTheQueue)
     EXPECT_EQ(fixture.Executor->GpuMemoryInUse(), 0u);
 }
 
+TEST(MemoryPressureTest, NoRunStartsWhileTheMachineIsLow)
+{
+    MemoryFixture fixture;
+    cc::Root running{ *fixture.Executor };
+    cc::Root free{ *fixture.Executor };
+    cc::Root small{ *fixture.Executor };
+    running.Retarget(fixture.Large, cc::Transience::Committed);
+    fixture.Scheduler.Tick();
+    EXPECT_EQ(fixture.Executor->CheckMemory(MachineWith(100), ProcessWith(0)).Pressure, cc::MemoryPressure::MachineIsLow);
+
+    // Free states no memory, and Small would fit
+    free.Retarget(fixture.Free, cc::Transience::Committed);
+    small.Retarget(fixture.Small, cc::Transience::Committed);
+    fixture.Scheduler.Tick();
+    EXPECT_THAT(g_Heavy.Started, ElementsAre(k_Large));
+    EXPECT_EQ(running.View().State, cc::TargetState::Running);
+    EXPECT_EQ(free.View().State, cc::TargetState::WaitingForMemory);
+
+    // the end of a run is no reason to start another
+    g_Heavy.Finish = { k_Large };
+    fixture.Scheduler.Tick();
+    EXPECT_EQ(running.View().State, cc::TargetState::Succeeded);
+    EXPECT_THAT(g_Heavy.Started, ElementsAre(k_Large));
+
+    EXPECT_EQ(fixture.Executor->CheckMemory(MachineWith(k_CalmBytes), ProcessWith(0)).Pressure, cc::MemoryPressure::Normal);
+    fixture.Scheduler.Tick();
+    EXPECT_THAT(g_Heavy.Started, ElementsAre(k_Large, k_Free, k_Small));
+    EXPECT_EQ(fixture.Executor->GpuMemoryInUse(), 4 * k_BytesPerUnit);
+}
+
+TEST(MemoryPressureTest, ARunThatWaitsForThePressureToEndCanBeCancelled)
+{
+    MemoryFixture fixture;
+    fixture.Executor->CheckMemory(MachineWith(100), ProcessWith(0));
+    cc::Root source{ *fixture.Executor };
+    source.Retarget(fixture.Free, cc::Transience::Transient);
+    EXPECT_TRUE(fixture.Executor->Idle());
+
+    source.Clear();
+    fixture.Executor->CheckMemory(MachineWith(k_CalmBytes), ProcessWith(0));
+    fixture.Scheduler.Tick();
+    EXPECT_THAT(g_Heavy.Started, IsEmpty());
+    EXPECT_EQ(cctest::Counts().Number, 0);
+}
+
+TEST(MemoryPressureTest, ThePressureEndsLaterThanItStarts)
+{
+    MemoryFixture fixture;
+    const auto pressureWith = [&fixture](uint64_t available_bytes)
+    {
+        return fixture.Executor->CheckMemory(MachineWith(available_bytes), ProcessWith(0)).Pressure;
+    };
+
+    // it starts below a sixteenth and ends at an eighth
+    EXPECT_EQ(pressureWith(1'000), cc::MemoryPressure::Normal);
+    EXPECT_EQ(pressureWith(999), cc::MemoryPressure::MachineIsLow);
+    EXPECT_EQ(pressureWith(1'999), cc::MemoryPressure::MachineIsLow);
+    EXPECT_EQ(pressureWith(2'000), cc::MemoryPressure::Normal);
+    EXPECT_EQ(pressureWith(1'999), cc::MemoryPressure::Normal);
+}
+
+TEST(MemoryPressureTest, AFullPageFileIsPressureToo)
+{
+    MemoryFixture fixture;
+    foundation::system::SystemMemory machine = MachineWith(k_CalmBytes);
+    machine.AvailableCommitBytes = 999;
+
+    EXPECT_EQ(fixture.Executor->CheckMemory(machine, ProcessWith(0)).Pressure, cc::MemoryPressure::MachineIsLow);
+}
+
+TEST(MemoryPressureTest, OnlyMemoryThatTheExecutorCannotExplainCountsAsALeak)
+{
+    MemoryFixture fixture;
+    fixture.Executor->SetUnexplainedMemoryLimit(4'000);
+    cc::Root running{ *fixture.Executor };
+    running.Retarget(fixture.Ram, cc::Transience::Committed);
+    fixture.Scheduler.Tick();
+    // the Number is the one result, and Ram runs
+    constexpr uint64_t k_Explained = k_RamBytes + sizeof(float);
+    const foundation::system::SystemMemory calm = MachineWith(k_CalmBytes);
+
+    const cc::MemoryReport atLimit = fixture.Executor->CheckMemory(calm, ProcessWith(k_Explained + 4'000));
+    EXPECT_EQ(atLimit.Pressure, cc::MemoryPressure::Normal);
+    EXPECT_EQ(atLimit.ResultBytes, sizeof(float));
+    EXPECT_EQ(atLimit.RunningBytes, k_RamBytes);
+    EXPECT_EQ(atLimit.UnexplainedBytes, 4'000u);
+
+    EXPECT_EQ(fixture.Executor->CheckMemory(calm, ProcessWith(k_Explained + 4'001)).Pressure, cc::MemoryPressure::ProcessIsLarge);
+    EXPECT_EQ(fixture.Executor->CheckMemory(calm, ProcessWith(k_Explained + 3'001)).Pressure, cc::MemoryPressure::ProcessIsLarge);
+    EXPECT_EQ(fixture.Executor->CheckMemory(calm, ProcessWith(k_Explained + 3'000)).Pressure, cc::MemoryPressure::Normal);
+    // a run can use less than it stated
+    EXPECT_EQ(fixture.Executor->CheckMemory(calm, ProcessWith(10)).UnexplainedBytes, 0u);
+}
+
+TEST(MemoryPressureTest, PressureFreesEveryResultThatNobodyWants)
+{
+    MemoryFixture fixture;
+    fixture.Executor->SetTransientBudget(cc::k_DefaultTransientBudgetBytes);
+    cc::Root shown{ *fixture.Executor };
+    g_Heavy.Finish = { k_Free, k_Small };
+    shown.Retarget(fixture.Small, cc::Transience::Transient);
+    fixture.Scheduler.Tick();
+    shown.Retarget(fixture.Free, cc::Transience::Transient);
+    fixture.Scheduler.Tick();
+    // the Number, Small and Free
+    ASSERT_EQ(fixture.Executor->Artifacts().HeapBytes(), 3 * sizeof(float));
+
+    fixture.Executor->CheckMemory(MachineWith(100), ProcessWith(0));
+    EXPECT_EQ(fixture.Executor->Artifacts().HeapBytes(), sizeof(float));
+    EXPECT_FALSE(shown.View().Stale);
+
+    // the budget is back when the pressure ends
+    fixture.Executor->CheckMemory(MachineWith(k_CalmBytes), ProcessWith(0));
+    shown.Retarget(fixture.Small, cc::Transience::Transient);
+    fixture.Scheduler.Tick();
+    EXPECT_EQ(fixture.Executor->Artifacts().HeapBytes(), 3 * sizeof(float));
+}
+
+TEST(MemoryPressureTest, TheMessageTellsWhichOfTheTwoItIs)
+{
+    constexpr uint64_t k_Gigabyte = 1ull << 30;
+    cc::MemoryReport report
+    {
+        .Pressure = cc::MemoryPressure::MachineIsLow,
+        .MachineRamBytes = 32 * k_Gigabyte,
+        .AvailableRamBytes = k_Gigabyte,
+        .ProcessBytes = 12 * k_Gigabyte,
+        .UnexplainedBytes = 9 * k_Gigabyte,
+    };
+    EXPECT_THAT(cc::MessageOf(report), testing::HasSubstr("1.0 of 32.0 GB are free"));
+    report.Pressure = cc::MemoryPressure::ProcessIsLarge;
+    EXPECT_THAT(cc::MessageOf(report), testing::HasSubstr("9.0 GB"));
+    report.Pressure = cc::MemoryPressure::Normal;
+    EXPECT_THAT(cc::MessageOf(report), IsEmpty());
+}
+
+TEST(MemoryPressureTest, TheNumbersComeFromThisMachine)
+{
+    MemoryFixture fixture;
+    const std::optional<foundation::system::SystemMemory> machine = foundation::system::QuerySystemMemory();
+    ASSERT_TRUE(machine.has_value());
+    const cc::MemoryReport report = fixture.Executor->CheckMemory();
+
+    EXPECT_NE(report.Pressure, cc::MemoryPressure::Invalid);
+    EXPECT_EQ(report.MachineRamBytes, machine->TotalRamBytes);
+    EXPECT_GT(report.ProcessBytes, 0u);
+    EXPECT_NE(report.Pressure, cc::MemoryPressure::ProcessIsLarge) << cc::MessageOf(report);
+}
+
 TEST(RetryTest, ARetryRunsTheFailedInputAgainForEveryRootThatItStopped)
 {
     MemoryFixture fixture;
@@ -969,6 +1125,22 @@ namespace
     cc::MemoryAmounts Ram(uint64_t bytes)
     {
         return cc::MemoryAmounts{ .RamBytes = bytes };
+    }
+
+    foundation::system::SystemMemory MachineWith(uint64_t available_bytes)
+    {
+        return foundation::system::SystemMemory
+        {
+            .TotalRamBytes = k_MachineBytes,
+            .AvailableRamBytes = available_bytes,
+            .CommitLimitBytes = 3 * k_MachineBytes,
+            .AvailableCommitBytes = 2 * k_MachineBytes,
+        };
+    }
+
+    foundation::system::ProcessMemory ProcessWith(uint64_t committed_bytes)
+    {
+        return foundation::system::ProcessMemory{ .CommittedBytes = committed_bytes };
     }
 
     std::vector<uint32_t> TakeAll(cc::MemoryQueue& queue)
