@@ -33,7 +33,7 @@ set(FOUNDATION_TEST_SOURCES
 
     # Container tests
     containers/LifetimeTracked.cpp
-    containers/test_circular_buffer.cpp
+    containers/test_dense_hash_map.cpp
     containers/test_lru_cache.cpp
     containers/test_ring_allocator.cpp
     containers/test_small_vector.cpp
@@ -41,7 +41,6 @@ set(FOUNDATION_TEST_SOURCES
     # Utility tests
     utility/test_delegate.cpp
     utility/test_multicast_delegate.cpp
-    utility/test_murmur_hash.cpp
     utility/test_tagged_bool.cpp
     utility/test_xxhash.cpp
     

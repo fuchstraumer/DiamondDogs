@@ -16,7 +16,7 @@
  * @tparam Args Parameter types of the callables
  */
 template<typename Result, typename...Args>
-class MulticastDelegate final : private BaseDelegate<Result(Args...)>
+class MulticastDelegate<Result(Args...)> final : private BaseDelegate<Result(Args...)>
 {
 public:
 
@@ -104,7 +104,7 @@ public:
      * @param args Arguments to pass to each delegate
      * @param handler Callback to handle each delegate's return value
      */
-    void operator()(Args...args, delegate_t<void(size_t,Result*)> handler) const
+    void operator()(Args...args, Delegate<void(size_t, Result*)> handler) const
     {
         size_t idx{ 0u };
         for (const auto& item : invocationVector)

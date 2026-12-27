@@ -3,7 +3,7 @@
 #define DIAMONDDOGS_FOUNDATION_MATH_WIDE_HPP
 #include "math/Batch.hpp"
 
-// The older names of the batches of eight. New code uses Batch and names its count.
+// Legacy aliases for 8-lane batches. New code should use Batch<T, N> directly.
 namespace math
 {
 

@@ -27,8 +27,7 @@
 // todo-ship: I left too many function definitions inline here, against style rules. Find time to clean them
 // up and move them into the actual `.inl` files soon.
 
-// Double-precision storage types, for positions at planet and solar-system scale. No SIMD backend: the math is per
-// point and scalar. README.md ("Double precision") says when to use them.
+// Double-precision storage and SIMD types for planet- and solar-system-scale positions.
 namespace math
 {
 
@@ -381,7 +380,7 @@ public:
     [[nodiscard]] static DoubleVector FromInt(IntVector4 value) noexcept;
     // Each lane is read as a uint32_t. The conversion is exact.
     [[nodiscard]] static DoubleVector FromUInt(IntVector4 value) noexcept;
-    // Truncates toward zero. A NaN, or a value outside the int32_t range, gives INT32_MIN.
+    // Truncates toward zero. NaN or out-of-range values return INT32_MIN.
     [[nodiscard]] IntVector4 ToInt() const noexcept;
     // Lane i reads base[index lane i]. GatherFloat converts to double.
     [[nodiscard]] static DoubleVector Gather(const double* base, IntVector4 index) noexcept;
@@ -422,16 +421,16 @@ struct DoubleSinCosResult
 // The AVX2 backend is FDLIBM in lanes. The other backends call std:: per lane. The ulp figures are the worst
 // difference from the std:: functions of the MSVC runtime in the unit tests.
 
-// A result below the normal range is a subnormal, as std::exp gives. Within 1 ulp.
+// Underflow returns a subnormal, matching std::exp. Accurate within 1 ulp.
 [[nodiscard]] DoubleVector Exp(DoubleVector value) noexcept;
-// Zero gives -inf and a negative value gives NaN. Within 1 ulp.
+// Zero returns -inf and negative values return NaN. Accurate within 1 ulp.
 [[nodiscard]] DoubleVector Log(DoubleVector value) noexcept;
-// Requires base > 0. The error grows with |exponent * ln(base)|. Worst 2 ulp up to 1,
-// 34 ulp up to 20 and 1128 ulp up to 700.
+// Requires base > 0. Error grows with |exponent * ln(base)|: up to 2 ulp below 1,
+// 34 ulp below 20, and 1128 ulp below 700.
 [[nodiscard]] DoubleVector Pow(DoubleVector base, DoubleVector exponent) noexcept;
-// |value| > 1 gives NaN. Within 1 ulp.
+// |value| > 1 returns NaN. Accurate within 1 ulp.
 [[nodiscard]] DoubleVector ACos(DoubleVector value) noexcept;
-// |value| > 1 gives NaN. Within 1 ulp.
+// |value| > 1 returns NaN. Accurate within 1 ulp.
 [[nodiscard]] DoubleVector ASin(DoubleVector value) noexcept;
 // Signed zeros and infinities follow std::atan2. Within 2 ulp.
 [[nodiscard]] DoubleVector ATan2(DoubleVector y, DoubleVector x) noexcept;
@@ -495,7 +494,7 @@ struct alignas(32) DoubleVector3x4
     [[nodiscard]] DoubleVector3x4 MultiplyAdd(const DoubleVector3x4& factor, const DoubleVector3x4& addend) const noexcept;
     [[nodiscard]] DoubleVector3x4 MultiplyAdd(DoubleVector lane_scale, const DoubleVector3x4& addend) const noexcept;
 
-    // 4 parallel 3D dot products -> lane i holds dot(this[i], other[i])
+    // 4 parallel 3D dot products; lane i stores dot(this[i], other[i]).
     [[nodiscard]] DoubleVector Dot(const DoubleVector3x4& other) const noexcept;
     // 4 parallel cross products. Each component is a*b - c*d, fused as a*b - (rounded c*d).
     [[nodiscard]] DoubleVector3x4 Cross(const DoubleVector3x4& other) const noexcept;

@@ -4,10 +4,10 @@
 #include <cstdint>
 #include "math/MathStorage.hpp"
 
-// The host types that a Lodestone host header names (HOST_TYPES on lodestone_add_shader_cook). The header writes the
-// Slang spellings unqualified inside its own namespace, so these aliases sit in the global namespace. Every type here
-// is plain storage with 4-byte alignment or less: the generated header adds the padding and asserts each offset.
-// Matrices are row-major (rows contiguous), which is the cooker's default.
+// Host-side storage aliases referenced by Lodestone-generated headers (HOST_TYPES on lodestone_add_shader_cook).
+// Generated headers emit unqualified Slang names inside their namespace, so these aliases sit at global scope.
+// Every type is plain storage with alignment <= 4 bytes; generated headers insert padding and static_assert offsets.
+// Matrices are row-major (contiguous rows), matching the cooker default.
 
 namespace math::shader_host
 {
@@ -54,7 +54,7 @@ namespace math::shader_host
         uint32_t w;
     };
 
-    // The bits of an IEEE half. No arithmetic: the CPU only stores and sends it.
+    // Raw IEEE 754 binary16 bit pattern for CPU storage and GPU upload (no arithmetic).
     struct Half
     {
         uint16_t Bits;
