@@ -1,21 +1,41 @@
 #include "io/MappedFile.hpp"
 #include <gtest/gtest.h>
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <expected>
 #include <filesystem>
+#include <limits>
 #include <span>
 #include <string>
+#include <string_view>
+#include <system_error>
+#include <utility>
 #include <vector>
 
 namespace
 {
     using foundation::io::MappedFile;
-    using foundation::io::MappedFileAccess;
     using foundation::io::MappedFileResult;
+    using AccessOrdering = MappedFile::AccessOrdering;
+    using AccessQualifier = MappedFile::AccessQualifier;
+    using OpenOptions = MappedFile::OpenOptions;
+    using ShareIntent = MappedFile::ShareIntent;
+    using OpenResult = std::expected<MappedFile, MappedFileResult>;
+
+    // More than two steps of the 64 KB at which Windows can start a view
+    constexpr uint64_t k_RangeFileSize = 200'000u;
 
     [[nodiscard]] std::filesystem::path MakeTempFilePath(std::string_view suffix);
+    [[nodiscard]] OpenResult CreateTestFile(const std::filesystem::path& path, uint64_t byte_size);
+    [[nodiscard]] OpenResult OpenAs(const std::filesystem::path& path, AccessQualifier qualifier, ShareIntent sharing);
+    [[nodiscard]] OpenResult OpenRange(const std::filesystem::path& path,
+                                       AccessQualifier qualifier,
+                                       uint64_t offset,
+                                       uint64_t size);
+    [[nodiscard]] std::byte PatternByte(uint64_t position) noexcept;
+    void WritePatternFile(const std::filesystem::path& path, uint64_t byte_size);
 }
 
 TEST(MappedFileTest, CreateWriteFlushAndReopenReadOnly)
@@ -33,10 +53,10 @@ TEST(MappedFileTest, CreateWriteFlushAndReopenReadOnly)
     }
 
     {
-        std::expected<MappedFile, MappedFileResult> created = MappedFile::CreateReadWrite(path, k_Size);
+        OpenResult created = CreateTestFile(path, k_Size);
         ASSERT_TRUE(created.has_value()) << foundation::io::ToString(created.error());
         EXPECT_TRUE(created->IsOpen());
-        EXPECT_EQ(created->Access(), MappedFileAccess::ReadWrite);
+        EXPECT_EQ(created->Qualifier(), AccessQualifier::ReadWrite);
         EXPECT_EQ(created->ByteSize(), k_Size);
 
         std::span<std::byte> dst = created->WriteBytes();
@@ -46,10 +66,10 @@ TEST(MappedFileTest, CreateWriteFlushAndReopenReadOnly)
     }
 
     {
-        std::expected<MappedFile, MappedFileResult> opened = MappedFile::OpenReadOnly(path);
+        OpenResult opened = OpenAs(path, AccessQualifier::ReadOnly, ShareIntent::SingleWriter);
         ASSERT_TRUE(opened.has_value()) << foundation::io::ToString(opened.error());
         EXPECT_TRUE(opened->IsOpen());
-        EXPECT_EQ(opened->Access(), MappedFileAccess::ReadOnly);
+        EXPECT_EQ(opened->Qualifier(), AccessQualifier::ReadOnly);
         EXPECT_EQ(opened->ByteSize(), k_Size);
         EXPECT_TRUE(opened->WriteBytes().empty());
 
@@ -69,7 +89,7 @@ TEST(MappedFileTest, OpenReadWriteModifiesInPlace)
 
     constexpr uint64_t k_Size = 64u;
     {
-        std::expected<MappedFile, MappedFileResult> created = MappedFile::CreateReadWrite(path, k_Size);
+        OpenResult created = CreateTestFile(path, k_Size);
         ASSERT_TRUE(created.has_value());
         std::span<std::byte> dst = created->WriteBytes();
         std::memset(dst.data(), 0x11, dst.size());
@@ -77,7 +97,7 @@ TEST(MappedFileTest, OpenReadWriteModifiesInPlace)
     }
 
     {
-        std::expected<MappedFile, MappedFileResult> rw = MappedFile::OpenReadWrite(path);
+        OpenResult rw = OpenAs(path, AccessQualifier::ReadWrite, ShareIntent::SingleWriter);
         ASSERT_TRUE(rw.has_value());
         std::span<std::byte> dst = rw->WriteBytes();
         ASSERT_EQ(dst.size(), static_cast<size_t>(k_Size));
@@ -87,7 +107,7 @@ TEST(MappedFileTest, OpenReadWriteModifiesInPlace)
     }
 
     {
-        std::expected<MappedFile, MappedFileResult> ro = MappedFile::OpenReadOnly(path);
+        OpenResult ro = OpenAs(path, AccessQualifier::ReadOnly, ShareIntent::SingleWriter);
         ASSERT_TRUE(ro.has_value());
         std::span<const std::byte> src = ro->ReadBytes();
         EXPECT_EQ(static_cast<uint8_t>(src[0]), 0xAAu);
@@ -104,19 +124,19 @@ TEST(MappedFileTest, ReportsErrorCodesForInvalidArgumentsAndMissingFiles)
     std::error_code ec{};
     std::filesystem::remove(missing, ec);
 
-    std::expected<MappedFile, MappedFileResult> emptyCreate = MappedFile::CreateReadWrite(missing, 0u);
+    OpenResult emptyCreate = CreateTestFile(missing, 0u);
     ASSERT_FALSE(emptyCreate.has_value());
     EXPECT_EQ(emptyCreate.error(), MappedFileResult::InvalidArguments);
 
-    std::expected<MappedFile, MappedFileResult> emptyPath = MappedFile::OpenReadOnly(std::filesystem::path{});
+    OpenResult emptyPath = OpenAs(std::filesystem::path{}, AccessQualifier::ReadOnly, ShareIntent::SingleWriter);
     ASSERT_FALSE(emptyPath.has_value());
     EXPECT_EQ(emptyPath.error(), MappedFileResult::InvalidArguments);
 
-    std::expected<MappedFile, MappedFileResult> openMissingRo = MappedFile::OpenReadOnly(missing);
+    OpenResult openMissingRo = OpenAs(missing, AccessQualifier::ReadOnly, ShareIntent::SingleWriter);
     ASSERT_FALSE(openMissingRo.has_value());
     EXPECT_EQ(openMissingRo.error(), MappedFileResult::OpenFailed);
 
-    std::expected<MappedFile, MappedFileResult> openMissingRw = MappedFile::OpenReadWrite(missing);
+    OpenResult openMissingRw = OpenAs(missing, AccessQualifier::ReadWrite, ShareIntent::SingleWriter);
     ASSERT_FALSE(openMissingRw.has_value());
     EXPECT_EQ(openMissingRw.error(), MappedFileResult::OpenFailed);
 
@@ -134,7 +154,7 @@ TEST(MappedFileTest, MoveTransfersOwnershipCleanly)
     std::filesystem::remove(path, ec);
 
     constexpr uint64_t k_Size = 128u;
-    std::expected<MappedFile, MappedFileResult> created = MappedFile::CreateReadWrite(path, k_Size);
+    OpenResult created = CreateTestFile(path, k_Size);
     ASSERT_TRUE(created.has_value());
 
     MappedFile moved{ std::move(*created) };
@@ -155,10 +175,192 @@ TEST(MappedFileTest, MoveTransfersOwnershipCleanly)
     std::filesystem::remove(path, ec);
 }
 
+TEST(MappedFileTest, ReaderSeesWritesWhileTheWriterIsOpen)
+{
+    const std::filesystem::path path = MakeTempFilePath("live.bin");
+    {
+        OpenResult writer = CreateTestFile(path, 4096u);
+        ASSERT_TRUE(writer.has_value());
+        const OpenResult reader = OpenAs(path, AccessQualifier::ReadOnly, ShareIntent::SingleWriter);
+        ASSERT_TRUE(reader.has_value()) << foundation::io::ToString(reader.error());
+        writer->WriteBytes()[4000] = std::byte{ 42u };
+        EXPECT_EQ(reader->ReadBytes()[4000], std::byte{ 42u });
+    }
+
+    std::filesystem::remove(path);
+}
+
+TEST(MappedFileTest, SharingRefusesASecondWriterAndCutsNoOpenFile)
+{
+    const std::filesystem::path path = MakeTempFilePath("share.bin");
+    WritePatternFile(path, 4096u);
+    {
+        const OpenResult writer = OpenAs(path, AccessQualifier::ReadWrite, ShareIntent::SingleWriter);
+        ASSERT_TRUE(writer.has_value());
+        EXPECT_FALSE(OpenAs(path, AccessQualifier::ReadWrite, ShareIntent::SingleWriter).has_value());
+        EXPECT_FALSE(OpenAs(path, AccessQualifier::ReadOnly, ShareIntent::Exclusive).has_value());
+    }
+    {
+        const OpenResult reader = OpenAs(path, AccessQualifier::ReadOnly, ShareIntent::SingleWriter);
+        ASSERT_TRUE(reader.has_value());
+        EXPECT_FALSE(CreateTestFile(path, 16u).has_value());
+        EXPECT_EQ(reader->ReadBytes()[4095], PatternByte(4095u));
+    }
+    {
+        const OpenResult reader = OpenAs(path, AccessQualifier::ReadOnly, ShareIntent::Exclusive);
+        ASSERT_TRUE(reader.has_value());
+        EXPECT_FALSE(OpenAs(path, AccessQualifier::ReadWrite, ShareIntent::SingleWriter).has_value());
+        EXPECT_TRUE(OpenAs(path, AccessQualifier::ReadOnly, ShareIntent::Exclusive).has_value());
+    }
+
+    std::filesystem::remove(path);
+}
+
+TEST(MappedFileTest, CopyOnWriteKeepsItsWrites)
+{
+    const std::filesystem::path path = MakeTempFilePath("branch.bin");
+    WritePatternFile(path, 4096u);
+    {
+        OpenResult first = OpenAs(path, AccessQualifier::CopyOnWrite, ShareIntent::Exclusive);
+        OpenResult second = OpenAs(path, AccessQualifier::CopyOnWrite, ShareIntent::Exclusive);
+        ASSERT_TRUE(first.has_value());
+        ASSERT_TRUE(second.has_value());
+        const std::byte changed = ~PatternByte(7u);
+        first->WriteBytes()[7] = changed;
+        EXPECT_EQ(first->ReadBytes()[7], changed);
+        EXPECT_EQ(second->ReadBytes()[7], PatternByte(7u));
+        EXPECT_EQ(first->Flush(), MappedFileResult::PrivateWrites);
+        EXPECT_EQ(first->Flush(0u, 16u), MappedFileResult::PrivateWrites);
+        EXPECT_EQ(first->FlushDurable(), MappedFileResult::PrivateWrites);
+    }
+
+    {
+        const OpenResult after = OpenAs(path, AccessQualifier::ReadOnly, ShareIntent::SingleWriter);
+        ASSERT_TRUE(after.has_value());
+        after->Prefetch();
+        EXPECT_EQ(after->ReadBytes()[7], PatternByte(7u));
+    }
+
+    std::filesystem::remove(path);
+}
+
+TEST(MappedFileTest, RangeStartsAtTheAskedByte)
+{
+    const std::filesystem::path path = MakeTempFilePath("range.bin");
+    WritePatternFile(path, k_RangeFileSize);
+
+    for (const uint64_t offset : { uint64_t{ 0u }, uint64_t{ 1u }, uint64_t{ 65'535u }, uint64_t{ 65'536u }, uint64_t{ 131'077u } })
+    {
+        const OpenResult part = OpenRange(path, AccessQualifier::ReadOnly, offset, 5'000u);
+        ASSERT_TRUE(part.has_value()) << offset;
+        ASSERT_EQ(part->ReadBytes().size(), 5'000u);
+        EXPECT_EQ(part->ByteOffset(), offset);
+        EXPECT_EQ(part->ReadBytes().front(), PatternByte(offset));
+        EXPECT_EQ(part->ReadBytes().back(), PatternByte(offset + 4'999u));
+
+        const OpenResult rest = OpenRange(path, AccessQualifier::ReadOnly, offset, 0u);
+        ASSERT_TRUE(rest.has_value()) << offset;
+        EXPECT_EQ(rest->ByteSize(), k_RangeFileSize - offset);
+        EXPECT_EQ(rest->ReadBytes().back(), PatternByte(k_RangeFileSize - 1u));
+    }
+
+    std::filesystem::remove(path);
+}
+
+TEST(MappedFileTest, RangeOutsideTheFileIsRefused)
+{
+    const std::filesystem::path path = MakeTempFilePath("outside.bin");
+    WritePatternFile(path, k_RangeFileSize);
+    const uint64_t huge = std::numeric_limits<uint64_t>::max();
+
+    for (const auto& [offset, size] : { std::pair{ k_RangeFileSize, uint64_t{ 0u } },
+                                        std::pair{ k_RangeFileSize - 1u, uint64_t{ 2u } },
+                                        std::pair{ uint64_t{ 1u }, huge },
+                                        std::pair{ huge, uint64_t{ 1u } } })
+    {
+        const OpenResult part = OpenRange(path, AccessQualifier::ReadOnly, offset, size);
+        ASSERT_FALSE(part.has_value());
+        EXPECT_EQ(part.error(), MappedFileResult::InvalidArguments);
+    }
+
+    std::filesystem::remove(path);
+}
+
+TEST(MappedFileTest, RangeWritesOnlyItsBytes)
+{
+    constexpr uint64_t k_Offset = 70'001u;
+    const std::filesystem::path path = MakeTempFilePath("range_write.bin");
+    WritePatternFile(path, k_RangeFileSize);
+    {
+        OpenResult part = OpenRange(path, AccessQualifier::ReadWrite, k_Offset, 3u);
+        ASSERT_TRUE(part.has_value());
+        std::ranges::fill(part->WriteBytes(), std::byte{ 0u });
+        EXPECT_EQ(part->FlushDurable(1u, 2u), MappedFileResult::Success);
+        EXPECT_EQ(part->FlushDurable(), MappedFileResult::Success);
+        EXPECT_EQ(part->Flush(3u, 0u), MappedFileResult::Success);
+        EXPECT_EQ(part->Flush(3u, 1u), MappedFileResult::InvalidArguments);
+        EXPECT_EQ(part->FlushDurable(0u, 4u), MappedFileResult::InvalidArguments);
+        part->Prefetch(1u, 100u);
+
+        MappedFile moved{ std::move(*part) };
+        EXPECT_EQ(moved.ByteOffset(), k_Offset);
+        EXPECT_EQ(part->ByteOffset(), 0u);
+    }
+    {
+        const OpenResult whole = OpenAs(path, AccessQualifier::ReadOnly, ShareIntent::SingleWriter);
+        ASSERT_TRUE(whole.has_value());
+        const std::span<const std::byte> bytes = whole->ReadBytes();
+        int32_t wrongBytes = 0;
+
+        for (uint64_t i = 0u; i < k_RangeFileSize; ++i)
+        {
+            const bool inRange = i >= k_Offset && i < k_Offset + 3u;
+            wrongBytes += (bytes[i] == (inRange ? std::byte{ 0u } : PatternByte(i))) ? 0 : 1;
+        }
+
+        EXPECT_EQ(wrongBytes, 0);
+    }
+
+    std::filesystem::remove(path);
+}
+
 namespace
 {
     std::filesystem::path MakeTempFilePath(std::string_view suffix)
     {
         return std::filesystem::temp_directory_path() / ("dd_mapped_file_test_" + std::string{ suffix });
+    }
+
+    OpenResult CreateTestFile(const std::filesystem::path& path, uint64_t byte_size)
+    {
+        return MappedFile::Create(path, byte_size, AccessOrdering::Default, ShareIntent::SingleWriter);
+    }
+
+    OpenResult OpenAs(const std::filesystem::path& path, AccessQualifier qualifier, ShareIntent sharing)
+    {
+        return MappedFile::Open(path, OpenOptions{ .Qualifier = qualifier, .Sharing = sharing });
+    }
+
+    OpenResult OpenRange(const std::filesystem::path& path, AccessQualifier qualifier, uint64_t offset, uint64_t size)
+    {
+        return MappedFile::Open(path, OpenOptions{ .Qualifier = qualifier, .Offset = offset, .Size = size });
+    }
+
+    // A prime period, so that no step of 4 KB or 64 KB repeats it
+    std::byte PatternByte(uint64_t position) noexcept
+    {
+        return static_cast<std::byte>(position % 251u);
+    }
+
+    void WritePatternFile(const std::filesystem::path& path, uint64_t byte_size)
+    {
+        OpenResult created = CreateTestFile(path, byte_size);
+        ASSERT_TRUE(created.has_value());
+        const std::span<std::byte> bytes = created->WriteBytes();
+
+        for (uint64_t i = 0u; i < byte_size; ++i)
+        {
+            bytes[i] = PatternByte(i);
+        }
     }
 }

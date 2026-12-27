@@ -24,16 +24,15 @@ namespace
     constexpr double k_RadToDeg{ 180.0 / std::numbers::pi };
     constexpr double k_DegToRad{ std::numbers::pi / 180.0 };
     constexpr float k_CrustKm{ 20.0f };
-    // a shallow sea over continental crust, and low dry land
+    // low dry land
     constexpr float k_ShelfTopKm{ 0.05f };
-    constexpr float k_ShelfFloorKm{ -0.6f };
     constexpr float k_LowlandKm{ 0.7f };
     constexpr float k_WarmLatDeg{ 35.0f };
     constexpr float k_DesertLatDeg{ 15.0f };
-    // sediment that lasts, in metres per My: a platform sea, and dune and river sand on dry land
-    constexpr double k_ShelfMPerMy{ 40.0 };
+    // sediment that lasts, in metres per My: dune and river sand on dry land
     constexpr double k_DesertMPerMy{ 3.0 };
     constexpr double k_MostDepositedM{ 3500.0 };
+    constexpr float k_LeastCoverM{ 1.0f };
     constexpr double k_SeamHalfWidthM{ 2500.0 };
     // crust that stretched by this much (ln beta) is broken through; the planet weakens it fully at the same number
     constexpr double k_BrokenStretch{ 0.45 };
@@ -89,11 +88,11 @@ namespace planet::patch
         }
     }
 
-    TerranePastBuilder::TerranePastBuilder(uint32_t healpix_order) :
+    DesertClock::DesertClock(uint32_t healpix_order, std::span<const double> my_by_terrane) :
         absLatDeg(geo::HealpixPixelCount(healpix_order)),
-        sums(k_TerraneIdCount),
-        frameCells(k_TerraneIdCount, 0.0),
-        frameSums(k_TerraneIdCount)
+        myByTerrane(my_by_terrane.begin(), my_by_terrane.end()),
+        crustCells(k_TerraneIdCount, 0),
+        desertCells(k_TerraneIdCount, 0)
     {
         // A pixel's z depends only on its ring, so we ask for one pixel of every ring. The rings count from
         // the north pole, 1 to 4 nside - 1: face 0 has those above 2 nside, face 4 has that one, face 8 has
@@ -144,102 +143,66 @@ namespace planet::patch
         }
     }
 
-    void TerranePastBuilder::AddFrame(std::span<const float> terrane_id,
-                                      std::span<const float> thickness_km,
-                                      std::span<const float> elevation_km,
-                                      double sea_level_km,
-                                      double span_my)
+    void DesertClock::Add(std::span<const float> terrane_id,
+                          std::span<const float> thickness_km,
+                          std::span<const float> elevation_km,
+                          double sea_level_km,
+                          double span_my)
     {
-        std::ranges::fill(frameCells, 0.0);
-        std::ranges::fill(frameSums, TerranePast{});
-        const float seaKm = static_cast<float>(sea_level_km);
-
+        std::ranges::fill(crustCells, 0);
+        std::ranges::fill(desertCells, 0);
         const math::FloatVector8 crustKm = math::FloatVector8::Replicate(k_CrustKm);
-        const math::FloatVector8 seaLevelKm = math::FloatVector8::Replicate(seaKm);
+        const math::FloatVector8 seaLevelKm = math::FloatVector8::Replicate(static_cast<float>(sea_level_km));
         const math::FloatVector8 shelfTopKm = math::FloatVector8::Replicate(k_ShelfTopKm);
-        const math::FloatVector8 shelfFloorKm = math::FloatVector8::Replicate(k_ShelfFloorKm);
         const math::FloatVector8 lowlandKm = math::FloatVector8::Replicate(k_LowlandKm);
         const math::FloatVector8 warmLatDeg = math::FloatVector8::Replicate(k_WarmLatDeg);
         const math::FloatVector8 desertLatDeg = math::FloatVector8::Replicate(k_DesertLatDeg);
 
-        // the settings of eight cells in lanes, and then one add per cell into its terrane
-        const auto addEight = [&](const float* ids,
-                                  const float* thickness,
-                                  const float* elevation,
-                                  const float* lats)
+        // the test of eight cells in lanes, and then one add per cell into its terrane. A planet has whole groups of 8.
+        for (size_t cell = 0u; cell + 8u <= absLatDeg.size(); cell += 8u)
         {
-            const math::FloatVector8 height = math::FloatVector8::Load(elevation) - seaLevelKm;
-            const math::FloatVector8 lat = math::FloatVector8::Load(lats);
-            const math::VectorMask8 isWarm = lat.CompareLess(warmLatDeg);
-            const math::VectorMask8 isShelf =
-                height.CompareLess(shelfTopKm) & height.CompareGreater(shelfFloorKm);
-            const math::VectorMask8 isDesert = height.CompareGreaterOrEqual(shelfTopKm) &
-                                               height.CompareLess(lowlandKm) &
-                                               lat.CompareGreater(desertLatDeg) & isWarm;
-            const uint32_t shelfBits = isShelf.LaneBits();
-            const uint32_t warmShelfBits = (isShelf & isWarm).LaneBits();
-            const uint32_t desertBits = isDesert.LaneBits();
+            const math::FloatVector8 height = math::FloatVector8::Load(&elevation_km[cell]) - seaLevelKm;
+            const math::FloatVector8 lat = math::FloatVector8::Load(&absLatDeg[cell]);
+            const uint32_t desertBits =
+                (height.CompareGreaterOrEqual(shelfTopKm) & height.CompareLess(lowlandKm) &
+                 lat.CompareGreater(desertLatDeg) & lat.CompareLess(warmLatDeg)).LaneBits();
 
-            for (uint32_t bits =
-                     (~math::FloatVector8::Load(thickness).CompareLessOrEqual(crustKm)).LaneBits();
+            for (uint32_t bits = math::FloatVector8::Load(&thickness_km[cell]).CompareGreater(crustKm).LaneBits();
                  bits != 0u;
                  bits &= bits - 1u)
             {
-                const int32_t lane = std::countr_zero(bits);
-                const size_t id = static_cast<size_t>(ids[lane]);
-                TerranePast& past = frameSums[id];
-                frameCells[id] += 1.0;
-                past.ShelfMy += static_cast<double>((shelfBits >> lane) & 1u);
-                past.WarmShelfMy += static_cast<double>((warmShelfBits >> lane) & 1u);
-                past.DesertMy += static_cast<double>((desertBits >> lane) & 1u);
+                const size_t lane = static_cast<size_t>(std::countr_zero(bits));
+                const size_t id = static_cast<size_t>(terrane_id[cell + lane]);
+                crustCells[id] += 1;
+                desertCells[id] += static_cast<int32_t>((desertBits >> lane) & 1u);
             }
-        };
-
-        const size_t cellCount = absLatDeg.size();
-        size_t cell = 0u;
-
-        for (; cell + 8u <= cellCount; cell += 8u)
-        {
-            addEight(&terrane_id[cell], &thickness_km[cell], &elevation_km[cell], &absLatDeg[cell]);
         }
 
-        if (cell < cellCount)
+        // scalar, exception (b): most ids have no desert
+        for (size_t id = 0u; id < k_TerraneIdCount; ++id)
         {
-            // a padded cell has no crust, so it adds nothing
-            math::Float32x8 ids{};
-            math::Float32x8 thickness{};
-            math::Float32x8 elevation{};
-            math::Float32x8 lats{};
-            const size_t rest = cellCount - cell;
-            std::copy_n(&terrane_id[cell], rest, ids.values.begin());
-            std::copy_n(&thickness_km[cell], rest, thickness.values.begin());
-            std::copy_n(&elevation_km[cell], rest, elevation.values.begin());
-            std::copy_n(&absLatDeg[cell], rest, lats.values.begin());
-            addEight(ids.values.data(), thickness.values.data(), elevation.values.data(), lats.values.data());
-        }
-
-        // most ids have no cell, so four are skipped at once
-        static_assert(k_TerraneIdCount % 4u == 0u);
-
-        for (size_t first = 0u; first < k_TerraneIdCount; first += 4u)
-        {
-            const math::DoubleVector counts = math::DoubleVector::Load(&frameCells[first]);
-
-            for (uint32_t bits = counts.CompareGreater(math::DoubleVector::Zero()).LaneBits(); bits != 0u;
-                 bits &= bits - 1u)
+            if (desertCells[id] > 0)
             {
-                const size_t id = first + static_cast<size_t>(std::countr_zero(bits));
-                const double weight = span_my / frameCells[id];
-                sums[id].ShelfMy += weight * frameSums[id].ShelfMy;
-                sums[id].WarmShelfMy += weight * frameSums[id].WarmShelfMy;
-                sums[id].DesertMy += weight * frameSums[id].DesertMy;
+                myByTerrane[id] +=
+                    span_my * static_cast<double>(desertCells[id]) / static_cast<double>(crustCells[id]);
             }
         }
     }
 
-    std::vector<TerranePast> TerranePastBuilder::Finish() const
+    std::span<const double> DesertClock::MyByTerrane() const noexcept
     {
-        return sums;
+        return myByTerrane;
+    }
+
+    void DesertClock::WriteCells(std::span<const float> terrane_id,
+                                 std::span<const float> thickness_km,
+                                 std::span<float> out_my) const noexcept
+    {
+        for (size_t cell = 0u; cell < out_my.size(); ++cell)
+        {
+            const bool isCrust = thickness_km[cell] > k_CrustKm;
+            out_my[cell] = isCrust ? static_cast<float>(myByTerrane[static_cast<size_t>(terrane_id[cell])]) : 0.0f;
+        }
     }
 
     std::vector<TerraneFacts> GatherTerraneFacts(const ContinuumFrameData& frame,
@@ -269,6 +232,9 @@ namespace planet::patch
             fact.PeakDamage += frame.PeakDamage.empty() ? 0.0 : static_cast<double>(frame.PeakDamage[cell]);
             fact.LipKm += frame.LipKm.empty() ? 0.0 : static_cast<double>(frame.LipKm[cell]);
             fact.VolcKm += frame.VolcKm.empty() ? 0.0 : static_cast<double>(frame.VolcKm[cell]);
+            fact.WarmShelfM += frame.WarmShelfM.empty() ? 0.0 : static_cast<double>(frame.WarmShelfM[cell]);
+            fact.CoolShelfM += frame.CoolShelfM.empty() ? 0.0 : static_cast<double>(frame.CoolShelfM[cell]);
+            fact.DesertM += frame.DesertM.empty() ? 0.0 : static_cast<double>(frame.DesertM[cell]);
             const double shortening = frame.FoldShortening.empty() ? 1.0 : static_cast<double>(frame.FoldShortening[cell]);
             // the member starts at 1, and the first cell replaces it
             fact.FoldShortening = (fact.Cells == 1) ? shortening : (fact.FoldShortening + shortening);
@@ -301,6 +267,9 @@ namespace planet::patch
             fact.PeakDamage *= inverse;
             fact.LipKm *= inverse;
             fact.VolcKm *= inverse;
+            fact.WarmShelfM *= inverse;
+            fact.CoolShelfM *= inverse;
+            fact.DesertM *= inverse;
             fact.FoldShortening *= (fact.Cells > 0) ? inverse : 1.0;
             const double stretched = std::clamp(fact.PeakDamage / k_BrokenStretch, 0.0, 1.0);
             // damage counts only stretching, so a belt shows in its folds
@@ -314,11 +283,6 @@ namespace planet::patch
             const bool hasAxis = std::hypot(strike[slot][0], strike[slot][1]) > 1.0e-9;
             const double angle = hasAxis ? (0.5 * std::atan2(strike[slot][1], strike[slot][0])) : (std::numbers::pi * Pick(fact.Id, 1u));
             fact.FoldAxis = { std::cos(angle), std::sin(angle) };
-
-            if (!frame.TerranePasts.empty())
-            {
-                fact.Past = frame.TerranePasts[static_cast<size_t>(fact.Id)];
-            }
         }
 
         return facts;
@@ -333,28 +297,17 @@ namespace planet::patch
         const double tiltDeg = 0.05 + (0.5 * Pick(id, 3u) * Pick(id, 3u));
         const double tiltAngle = 2.0 * std::numbers::pi * Pick(id, 4u);
         const double tilt = std::tan(tiltDeg * k_DegToRad);
-        const double thickScale = std::exp2(1.2 * (Pick(id, 5u) - 0.5));
 
         TerraneStack out{};
         out.Facts = facts;
-        out.Kind = PickKind(facts);
-        out.DepositedM = std::min((k_ShelfMPerMy * facts.Past.ShelfMy) + (k_DesertMPerMy * facts.Past.DesertMy), k_MostDepositedM);
-
         geo::StrataStack& stack = out.Stack;
-        double periodM = 0.0;
-
-        for (const LayerRecipe& recipe : RecipeOf(out.Kind))
-        {
-            stack.Layers[stack.LayerCount] = MakeLayer(recipe, thickScale * std::lerp(0.75, 1.3, Pick(id, 16u + stack.LayerCount)));
-            periodM += stack.Layers[stack.LayerCount].Thickness_m;
-            ++stack.LayerCount;
-        }
 
         out.Params = geo::StrataParams
         {
             .FoldAxis = facts.FoldAxis,
             .Dip = { tilt * std::cos(tiltAngle), tilt * std::sin(tiltAngle) },
-            .Datum_m = (1000.0 * facts.ElevationKm) + (periodM * Pick(id, 6u)),
+            // WithKind sets it, from the layers
+            .Datum_m = 0.0,
             // folds and faults come from FoldFields
             .Shortening = 1.0,
             .Wavelength_m = 50000.0,
@@ -420,7 +373,34 @@ namespace planet::patch
             stack.Bands.Rock = MakeLayer(LayerRecipe{ second, 0.0, 0.0, 0.0 }, 1.0);
         }
 
+        return WithKind(out, PickKind(facts));
+    }
+
+    TerraneStack WithKind(const TerraneStack& stack, StackKind kind) noexcept
+    {
+        const int32_t id = stack.Facts.Id;
+        const double thickScale = std::exp2(1.2 * (Pick(id, 5u) - 0.5));
+        TerraneStack out = stack;
+        out.Kind = kind;
+        out.Stack.LayerCount = 0u;
+        double periodM = 0.0;
+
+        for (const LayerRecipe& recipe : RecipeOf(kind))
+        {
+            geo::StrataLayer& layer = out.Stack.Layers[out.Stack.LayerCount];
+            layer = MakeLayer(recipe, thickScale * std::lerp(0.75, 1.3, Pick(id, 16u + out.Stack.LayerCount)));
+            periodM += layer.Thickness_m;
+            ++out.Stack.LayerCount;
+        }
+
+        out.Params.Datum_m = (1000.0 * stack.Facts.ElevationKm) + (periodM * Pick(id, 6u));
         return out;
+    }
+
+    int32_t StackId(int32_t terrane_id, StackKind kind) noexcept
+    {
+        constexpr int32_t k_KindsPerTerrane{ 8 };
+        return (terrane_id * k_KindsPerTerrane) + static_cast<int32_t>(kind);
     }
 
     std::vector<float> SeamFactors(std::span<const float> terrane_id,
@@ -547,15 +527,26 @@ namespace planet::patch
         return fresh;
     }
 
-    double DesertCoverM(const TerranePast& past) noexcept
+    std::vector<float> DesertCoverM(std::span<const float> desert_my)
     {
-        return std::min(k_DesertMPerMy * past.DesertMy, k_MostDepositedM);
+        std::vector<float> desertM(desert_my.size());
+        const math::FloatVector8 metresPerMy = math::FloatVector8::Replicate(static_cast<float>(k_DesertMPerMy));
+        const math::FloatVector8 mostM = math::FloatVector8::Replicate(static_cast<float>(k_MostDepositedM));
+
+        // the last group overlaps the one before it; a planet has more than 8 cells
+        for (size_t next = 0u; next < desertM.size(); next += 8u)
+        {
+            const size_t i = std::min(next, desertM.size() - 8u);
+            (math::FloatVector8::Load(desert_my.data() + i) * metresPerMy).Min(mostM).Store(desertM.data() + i);
+        }
+
+        return desertM;
     }
 
-    std::vector<float> ShelfCoverM(std::span<const float> warm_carbonate_km, std::span<const float> cool_clastic_km)
+    ShelfRock ShelfRockM(std::span<const float> warm_carbonate_km, std::span<const float> cool_clastic_km)
     {
         const size_t cellCount = warm_carbonate_km.size();
-        std::vector<float> shelfM(cellCount);
+        ShelfRock rock{ .WarmM = std::vector<float>(cellCount), .CoolM = std::vector<float>(cellCount) };
         const math::FloatVector8 metresPerKm = math::FloatVector8::Replicate(1000.0f);
         const math::FloatVector8 mostM = math::FloatVector8::Replicate(static_cast<float>(k_MostDepositedM));
 
@@ -563,12 +554,46 @@ namespace planet::patch
         for (size_t next = 0u; next < cellCount; next += 8u)
         {
             const size_t i = std::min(next, cellCount - 8u);
-            const math::FloatVector8 warm = math::FloatVector8::Load(warm_carbonate_km.data() + i);
-            const math::FloatVector8 cool = math::FloatVector8::Load(cool_clastic_km.data() + i);
-            ((warm + cool) * metresPerKm).Min(mostM).Store(shelfM.data() + i);
+            const math::FloatVector8 warm = math::FloatVector8::Load(warm_carbonate_km.data() + i) * metresPerKm;
+            const math::FloatVector8 cool = math::FloatVector8::Load(cool_clastic_km.data() + i) * metresPerKm;
+            // the limit is for both together
+            const math::FloatVector8 kept = mostM / (warm + cool).Max(mostM);
+            (warm * kept).Store(rock.WarmM.data() + i);
+            (cool * kept).Store(rock.CoolM.data() + i);
         }
 
-        return shelfM;
+        return rock;
+    }
+
+    std::vector<StackKind> CoverKinds(const CoverLayers& layers)
+    {
+        const size_t cellCount = layers.WarmShelfM.size();
+        std::vector<StackKind> kinds(cellCount, StackKind::Invalid);
+        const auto lanesOf = [](StackKind kind) { return math::IntVector8::Replicate(static_cast<int32_t>(kind)); };
+        const math::FloatVector8 leastM = math::FloatVector8::Replicate(k_LeastCoverM);
+        const math::FloatVector8 metresPerKm = math::FloatVector8::Replicate(1000.0f);
+
+        // the last group overlaps the one before it; a patch has more than 8 cells
+        for (size_t next = 0u; next < cellCount; next += 8u)
+        {
+            const size_t i = std::min(next, cellCount - 8u);
+            const math::FloatVector8 warm = math::FloatVector8::Load(layers.WarmShelfM.data() + i);
+            const math::FloatVector8 cool = math::FloatVector8::Load(layers.CoolShelfM.data() + i);
+            const math::FloatVector8 worn = math::FloatVector8::Load(layers.WornKm.data() + i) * metresPerKm;
+            const math::FloatVector8 desert = math::FloatVector8::Load(layers.DesertM.data() + i) - worn;
+            const math::FloatVector8 shelf = warm + cool;
+            const math::IntVector8 shelfKind = math::Select(warm.CompareGreater(cool),
+                                                            lanesOf(StackKind::ColdShelf),
+                                                            lanesOf(StackKind::CarbonatePlatform));
+            const math::IntVector8 kind =
+                math::Select(desert.CompareGreater(shelf), shelfKind, lanesOf(StackKind::RedBeds));
+            const math::VectorMask8 isBare = shelf.Max(desert).CompareLess(leastM);
+            static_assert(sizeof(StackKind) == 1u);
+            math::Select(isBare, kind, lanesOf(StackKind::Invalid))
+                .StoreBytes(reinterpret_cast<uint8_t*>(kinds.data() + i));
+        }
+
+        return kinds;
     }
 
     std::vector<float> PartM(std::span<const float> part_km)
@@ -590,7 +615,7 @@ namespace planet::patch
 
     std::vector<float> CellCoverM(const CoverLayers& layers)
     {
-        const size_t cellCount = layers.ShelfM.size();
+        const size_t cellCount = layers.WarmShelfM.size();
         std::vector<float> coverM(cellCount);
         const math::FloatVector8 zero = math::FloatVector8::Zero();
         const math::FloatVector8 metresPerKm = math::FloatVector8::Replicate(1000.0f);
@@ -599,7 +624,8 @@ namespace planet::patch
         for (size_t next = 0u; next < cellCount; next += 8u)
         {
             const size_t i = std::min(next, cellCount - 8u);
-            const math::FloatVector8 shelf = math::FloatVector8::Load(layers.ShelfM.data() + i);
+            const math::FloatVector8 shelf = math::FloatVector8::Load(layers.WarmShelfM.data() + i) +
+                                             math::FloatVector8::Load(layers.CoolShelfM.data() + i);
             const math::FloatVector8 desert = math::FloatVector8::Load(layers.DesertM.data() + i);
             const math::FloatVector8 fill = math::FloatVector8::Load(layers.FillKm.data() + i);
             const math::FloatVector8 lava = math::FloatVector8::Load(layers.LavaKm.data() + i);
@@ -677,12 +703,12 @@ namespace
             return StackKind::VolcanicPile;
         }
 
-        if (facts.Past.DesertMy > facts.Past.ShelfMy)
+        if (facts.DesertM > facts.WarmShelfM + facts.CoolShelfM)
         {
             return StackKind::RedBeds;
         }
 
-        return (facts.Past.WarmShelfMy > 0.5 * facts.Past.ShelfMy) ? StackKind::CarbonatePlatform : StackKind::ColdShelf;
+        return (facts.WarmShelfM > facts.CoolShelfM) ? StackKind::CarbonatePlatform : StackKind::ColdShelf;
     }
 
     std::array<LayerRecipe, 4> RecipeOf(planet::patch::StackKind kind) noexcept

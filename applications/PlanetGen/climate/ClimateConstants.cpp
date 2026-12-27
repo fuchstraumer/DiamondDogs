@@ -2,8 +2,8 @@
 #include "../descriptor/PlanetConstants.hpp"
 #include "ClimateMath.hpp"
 #include "ClimateTypes.hpp"
-#include "d:/DiamondDogs/applications/PlanetGen/descriptor/PlanetDescriptor.hpp"
-#include "d:/DiamondDogs/applications/PlanetGen/descriptor/Units.hpp"
+#include "../descriptor/PlanetDescriptor.hpp"
+#include "../descriptor/Units.hpp"
 #include "math/MathDouble.hpp"
 #include "math/MathWide.hpp"
 #include <algorithm>

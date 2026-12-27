@@ -17,6 +17,9 @@ namespace geo
 {
     namespace
     {
+        using Doubles = math::Batch<double, math::k_DoubleLanes>;
+        using Ints = Doubles::Index;
+
         // the ring number of each face's south corner, and its longitude in eighths of a turn, both at Nside = 1
         constexpr std::array<int32_t, 12> k_FaceSouthRing{ 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4 };
         constexpr std::array<int32_t, 12> k_FaceLongitude{ 1, 3, 5, 7, 0, 2, 4, 6, 1, 3, 5, 7 };
@@ -65,6 +68,11 @@ namespace geo
                                                   int64_t nside,
                                                   int64_t ring,
                                                   int64_t eighths) noexcept;
+        // HealpixFaceToDirection in lanes, with the values of k_FaceSouthRing and k_FaceLongitude for each face.
+        [[nodiscard]] HealpixDirections DirectionsOnFaces(Doubles south_ring,
+                                                          Doubles longitude,
+                                                          Doubles x,
+                                                          Doubles y) noexcept;
         [[nodiscard]] double Fraction(double value) noexcept;
     }
 
@@ -123,46 +131,30 @@ namespace geo
         return math::Double3(sinTheta * std::cos(phi), sinTheta * std::sin(phi), z);
     }
 
+    HealpixDirections HealpixFaceToDirection(math::Batch<int32_t, 4> faces,
+                                             math::Batch<double, 4> x,
+                                             math::Batch<double, 4> y) noexcept
+    {
+        const Doubles southRing = Doubles::FromInt(Ints::Gather(k_FaceSouthRing.data(), faces));
+        const Doubles longitude = Doubles::FromInt(Ints::Gather(k_FaceLongitude.data(), faces));
+        return DirectionsOnFaces(southRing, longitude, x, y);
+    }
+
     math::DoubleVector3x4 HealpixFaceToDirection4(const std::array<uint32_t, 4>& faces,
                                                   math::DoubleVector x,
                                                   math::DoubleVector y) noexcept
     {
-        using math::DoubleVector;
+        // One lookup per lane: callers have just stored the faces one by one, and a load of all four at once would
+        // stall on those stores.
+        const auto lookUp = [&faces](const std::array<int32_t, 12>& table)
+        {
+            return Doubles{ static_cast<double>(table[faces[0]]), static_cast<double>(table[faces[1]]),
+                            static_cast<double>(table[faces[2]]), static_cast<double>(table[faces[3]]) };
+        };
 
-        const DoubleVector southRing{ static_cast<double>(k_FaceSouthRing[faces[0]]), static_cast<double>(k_FaceSouthRing[faces[1]]),
-                                      static_cast<double>(k_FaceSouthRing[faces[2]]), static_cast<double>(k_FaceSouthRing[faces[3]]) };
-        const DoubleVector longitude{ static_cast<double>(k_FaceLongitude[faces[0]]), static_cast<double>(k_FaceLongitude[faces[1]]),
-                                      static_cast<double>(k_FaceLongitude[faces[2]]), static_cast<double>(k_FaceLongitude[faces[3]]) };
-        const DoubleVector one = DoubleVector::Replicate(1.0);
-        const DoubleVector zero = DoubleVector::Zero();
-
-        // the same steps as HealpixFaceToDirection; both branches run, and a select keeps one per lane
-        const DoubleVector ringFromNorth = southRing - x - y;
-        const math::VectorMaskD north = ringFromNorth.CompareLess(one);
-        const math::VectorMaskD south = ringFromNorth.CompareGreater(DoubleVector::Replicate(3.0));
-        const math::VectorMaskD polar = north | south;
-
-        const DoubleVector capWidth = math::Select(north, DoubleVector::Replicate(4.0) - ringFromNorth, ringFromNorth);
-        const DoubleVector ringWidth = math::Select(polar, one, capWidth);
-        const DoubleVector fromPole = ringWidth * ringWidth / 3.0;
-        const DoubleVector zCap = math::Select(north, fromPole - one, one - fromPole);
-        const DoubleVector sinCap = ringWidth * ((DoubleVector::Replicate(2.0) - fromPole) / 3.0).Max(zero).Sqrt();
-        const DoubleVector zBelt = (DoubleVector::Replicate(2.0) - ringFromNorth) * (2.0 / 3.0);
-        const DoubleVector sinBelt = ((one - zBelt) * (one + zBelt)).Max(zero).Sqrt();
-        const DoubleVector z = math::Select(polar, zBelt, zCap);
-        const DoubleVector sinTheta = math::Select(polar, sinBelt, sinCap);
-
-        DoubleVector eighths = longitude.MultiplyAdd(ringWidth, x - y);
-        eighths = math::Select(eighths.CompareLess(zero), eighths, eighths + DoubleVector::Replicate(8.0));
-        eighths = math::Select(eighths.CompareGreaterOrEqual(DoubleVector::Replicate(8.0)), eighths,
-                               eighths - DoubleVector::Replicate(8.0));
-
-        // at the pole ringWidth is 0 and phi is 0; the guarded divide keeps the unused lane finite
-        const math::VectorMaskD atPole = ringWidth.CompareLess(DoubleVector::Replicate(1e-15));
-        const DoubleVector safeWidth = math::Select(atPole, ringWidth, one);
-        const DoubleVector phi = math::Select(atPole, eighths * (0.25 * std::numbers::pi) / safeWidth, zero);
-        const math::DoubleSinCosResult angles = math::SinCos(phi);
-        return math::DoubleVector3x4{ sinTheta * angles.Cos, sinTheta * angles.Sin, z };
+        const HealpixDirections directions =
+            DirectionsOnFaces(lookUp(k_FaceSouthRing), lookUp(k_FaceLongitude), Doubles{ x }, Doubles{ y });
+        return math::DoubleVector3x4{ directions.X.ToVector(), directions.Y.ToVector(), directions.Z.ToVector() };
     }
 
     HealpixFacePoint HealpixDirectionToFace(const math::Double3& direction) noexcept
@@ -451,18 +443,16 @@ namespace geo
                 .SinPhi = std::vector<double>(turns),
             };
 
-            const math::DoubleVector one = math::DoubleVector::Replicate(1.0);
-            const math::DoubleVector two = math::DoubleVector::Replicate(2.0);
-            const math::DoubleVector twoThirds = math::DoubleVector::Replicate(2.0 / 3.0);
-            const math::DoubleVector lanes{ 0.0, 1.0, 2.0, 3.0 };
+            constexpr size_t k_Lanes = static_cast<size_t>(Doubles::k_Lanes);
+            const Doubles one = Doubles::Replicate(1.0);
+            const Doubles two = Doubles::Replicate(2.0);
+            const Doubles twoThirds = Doubles::Replicate(2.0 / 3.0);
+            const Doubles sides = Doubles::Replicate(side);
 
-            for (size_t i = 0u; i < rings; i += 4u)
+            for (size_t i = 0u; i < rings; i += k_Lanes)
             {
-                const math::DoubleVector ring =
-                    (math::DoubleVector::Replicate(static_cast<double>(nside + static_cast<int64_t>(i))) +
-                     lanes) /
-                    side;
-                const math::DoubleVector z = (two - ring) * twoThirds;
+                const Doubles ring = Doubles::Ramp(static_cast<double>(nside + static_cast<int64_t>(i))) / sides;
+                const Doubles z = (two - ring) * twoThirds;
                 z.Store(&tables.Z[i]);
                 ((one - z) * (one + z)).Sqrt().Store(&tables.SinTheta[i]);
             }
@@ -499,6 +489,42 @@ namespace geo
             return math::Double3(sinTheta * tables.CosPhi[turn],
                                  sinTheta * tables.SinPhi[turn],
                                  tables.Z[row]);
+        }
+
+        HealpixDirections DirectionsOnFaces(Doubles south_ring, Doubles longitude, Doubles x, Doubles y) noexcept
+        {
+            const Doubles zero = Doubles::Zero();
+            const Doubles one = Doubles::Replicate(1.0);
+            const Doubles two = Doubles::Replicate(2.0);
+            const Doubles three = Doubles::Replicate(3.0);
+            const Doubles turn = Doubles::Replicate(8.0);
+
+            // the same steps as for one point; both branches run, and a select keeps one per lane
+            const Doubles ringFromNorth = south_ring - x - y;
+            const Doubles::Mask north = ringFromNorth.CompareLess(one);
+            const Doubles::Mask south = ringFromNorth.CompareGreater(three);
+            const Doubles::Mask polar = north | south;
+
+            const Doubles capWidth = Select(north, Doubles::Replicate(4.0) - ringFromNorth, ringFromNorth);
+            const Doubles ringWidth = Select(polar, one, capWidth);
+            const Doubles fromPole = ringWidth * ringWidth / three;
+            const Doubles zCap = Select(north, fromPole - one, one - fromPole);
+            const Doubles sinCap = ringWidth * zero.Max((two - fromPole) / three).Sqrt();
+            const Doubles zBelt = (two - ringFromNorth) * Doubles::Replicate(2.0 / 3.0);
+            const Doubles sinBelt = zero.Max((one - zBelt) * (one + zBelt)).Sqrt();
+            const Doubles z = Select(polar, zBelt, zCap);
+            const Doubles sinTheta = Select(polar, sinBelt, sinCap);
+
+            Doubles eighths = longitude.MultiplyAdd(ringWidth, x - y);
+            eighths = Select(eighths.CompareLess(zero), eighths, eighths + turn);
+            eighths = Select(eighths.CompareGreaterOrEqual(turn), eighths, eighths - turn);
+
+            // at the pole ringWidth is 0 and phi is 0; the guarded divide keeps the unused lane finite
+            const Doubles::Mask atPole = ringWidth.CompareLess(Doubles::Replicate(1e-15));
+            const Doubles safeWidth = Select(atPole, ringWidth, one);
+            const Doubles angle = eighths * Doubles::Replicate(0.25 * std::numbers::pi) / safeWidth;
+            const math::BatchSinCos phi = math::SinCos(Select(atPole, angle, zero));
+            return HealpixDirections{ sinTheta * phi.Cos, sinTheta * phi.Sin, z };
         }
 
         double Fraction(double value) noexcept

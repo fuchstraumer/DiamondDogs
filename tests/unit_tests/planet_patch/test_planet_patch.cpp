@@ -205,7 +205,7 @@ namespace
         std::filesystem::remove_all(folder);
     }
 
-    TEST(PlanetPatchTests, AStackFollowsThePastOfItsTerrane)
+    TEST(PlanetPatchTests, AStackFollowsTheCoverOfItsTerrane)
     {
         TerraneFacts facts{};
         facts.Id = 4711;
@@ -214,11 +214,12 @@ namespace
         facts.Broken = 1.0;
         facts.FamilyShare[static_cast<size_t>(geo::RockFamily::Metamorphic)] = 0.6;
         facts.FamilyShare[static_cast<size_t>(geo::RockFamily::ShaleSlate)] = 0.4;
-        facts.Past = TerranePast{ .ShelfMy = 50.0, .WarmShelfMy = 45.0, .DesertMy = 10.0 };
+        facts.WarmShelfM = 900.0;
+        facts.CoolShelfM = 100.0;
+        facts.DesertM = 30.0;
         const TerraneStack warm = BuildTerraneStack(facts);
 
         EXPECT_EQ(warm.Kind, StackKind::CarbonatePlatform);
-        EXPECT_NEAR(warm.DepositedM, (50.0 * 40.0) + (10.0 * 3.0), 1.0e-9);
         EXPECT_EQ(warm.Stack.Basement.Family, geo::RockFamily::Metamorphic);
         EXPECT_EQ(warm.Stack.Bands.Rock.Family, geo::RockFamily::ShaleSlate);
         EXPECT_NEAR(warm.Structure.BandShare, 0.4, 1.0e-9);
@@ -229,9 +230,23 @@ namespace
         EXPECT_EQ(warm.Params.Seed, again.Params.Seed);
         EXPECT_EQ(warm.Params.Datum_m, again.Params.Datum_m);
 
-        facts.Past = TerranePast{ .ShelfMy = 50.0, .WarmShelfMy = 5.0, .DesertMy = 0.0 };
-        EXPECT_EQ(BuildTerraneStack(facts).Kind, StackKind::ColdShelf);
-        facts.Past = TerranePast{ .ShelfMy = 5.0, .WarmShelfMy = 5.0, .DesertMy = 40.0 };
+        facts.WarmShelfM = 100.0;
+        facts.CoolShelfM = 900.0;
+        const TerraneStack cold = BuildTerraneStack(facts);
+        EXPECT_EQ(cold.Kind, StackKind::ColdShelf);
+
+        // another cover on the same terrane: other layers, the same basement and faults
+        const TerraneStack warmPart = WithKind(cold, StackKind::CarbonatePlatform);
+        EXPECT_EQ(warmPart.Stack.Layers[0].Family, geo::RockFamily::Limestone);
+        EXPECT_EQ(warmPart.Stack.LayerCount, warm.Stack.LayerCount);
+        EXPECT_EQ(warmPart.Params.Datum_m, warm.Params.Datum_m);
+        EXPECT_EQ(warmPart.Stack.Basement.Family, cold.Stack.Basement.Family);
+        EXPECT_EQ(warmPart.Params.Seed, cold.Params.Seed);
+        EXPECT_NE(StackId(facts.Id, warmPart.Kind), StackId(facts.Id, cold.Kind));
+        EXPECT_NE(StackId(facts.Id, StackKind::VolcanicPile), StackId(facts.Id + 1, StackKind::Invalid));
+        facts.WarmShelfM = 5.0;
+        facts.CoolShelfM = 0.0;
+        facts.DesertM = 40.0;
         EXPECT_EQ(BuildTerraneStack(facts).Kind, StackKind::RedBeds);
         facts.FamilyShare = {};
         facts.FamilyShare[static_cast<size_t>(geo::RockFamily::MaficVolcanic)] = 0.9;
@@ -299,14 +314,13 @@ namespace
         EXPECT_EQ(again.back().VolumeKm3, eruptions.back().VolumeKm3);
     }
 
-    TEST(PlanetPatchTests, ThePastCountsShallowSeaAndDesert)
+    TEST(PlanetPatchTests, TheClockCountsDryLowlandInTheDesertBelt)
     {
         constexpr uint32_t k_Order = 3u;
         const size_t cells = geo::HealpixPixelCount(k_Order);
-        std::vector<float> id(cells, 0.0f);
+        std::vector<float> id(cells, 5.0f);
         std::vector<float> thickness(cells, 35.0f);
         std::vector<float> height(cells, 3.0f);
-        double warmCells = 0.0;
         double desertCells = 0.0;
         double crustCells = 0.0;
 
@@ -314,7 +328,6 @@ namespace
         {
             const double latDeg = std::abs(std::asin(geo::HealpixPixelCenter(cell, k_Order).z)) * 180.0 / std::numbers::pi;
             const bool isShelf = (cell % 2u) == 0u;
-            id[cell] = 5.0f;
             // sea level stands at -0.5 km
             height[cell] = isShelf ? -0.7f : -0.2f;
             // thin crust is ocean floor and does not count
@@ -323,20 +336,59 @@ namespace
             if (thickness[cell] > 20.0f)
             {
                 crustCells += 1.0;
-                warmCells += (isShelf && latDeg < 35.0) ? 1.0 : 0.0;
                 desertCells += (!isShelf && latDeg > 15.0 && latDeg < 35.0) ? 1.0 : 0.0;
             }
         }
 
-        TerranePastBuilder builder{ k_Order };
-        builder.AddFrame(id, thickness, height, -0.5, 10.0);
-        builder.AddFrame(id, thickness, height, -0.5, 6.0);
-        const std::vector<TerranePast> pasts = builder.Finish();
+        // a run that goes on starts with the time that it had
+        std::vector<double> before(k_TerraneIdCount, 0.0);
+        before[5u] = 7.0;
+        DesertClock clock{ k_Order, before };
+        clock.Add(id, thickness, height, -0.5, 10.0);
+        clock.Add(id, thickness, height, -0.5, 6.0);
+        const double expected = 7.0 + (16.0 * desertCells / crustCells);
+        EXPECT_GT(desertCells, 0.0);
+        EXPECT_NEAR(clock.MyByTerrane()[5u], expected, 1.0e-9);
+        EXPECT_EQ(clock.MyByTerrane()[6u], 0.0);
 
-        EXPECT_NEAR(pasts[5u].WarmShelfMy, 16.0 * warmCells / crustCells, 1.0e-9);
-        EXPECT_NEAR(pasts[5u].DesertMy, 16.0 * desertCells / crustCells, 1.0e-9);
-        EXPECT_GT(pasts[5u].ShelfMy, pasts[5u].WarmShelfMy);
-        EXPECT_EQ(pasts[6u].ShelfMy, 0.0);
+        std::vector<float> perCell(cells, -1.0f);
+        clock.WriteCells(id, thickness, perCell);
+        EXPECT_EQ(perCell[0], 0.0f);
+        EXPECT_FLOAT_EQ(perCell[1], static_cast<float>(expected));
+    }
+
+    // One terrane can have limestone at its warm end and shale at its cold one
+    TEST(PlanetPatchTests, TheKindOfCoverIsLocal)
+    {
+        const std::vector<float> warm{ 900.0f, 100.0f, 0.0f, 10.0f, 0.0f, 0.4f, 900.0f, 900.0f, 100.0f };
+        const std::vector<float> cool{ 100.0f, 900.0f, 0.0f, 10.0f, 0.0f, 0.4f, 100.0f, 100.0f, 900.0f };
+        const std::vector<float> desert{ 60.0f, 60.0f, 60.0f, 60.0f, 60.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+        const std::vector<float> worn{ 0.0f, 0.0f, 0.0f, 0.03f, 6.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+        const std::vector<float> none(9u, 0.0f);
+        const CoverLayers layers
+        {
+            .WarmShelfM = warm,
+            .CoolShelfM = cool,
+            .DesertM = desert,
+            .FillKm = none,
+            .LavaKm = none,
+            .WornKm = worn,
+        };
+        const std::vector<StackKind> expected
+        {
+            StackKind::CarbonatePlatform,
+            StackKind::ColdShelf,
+            StackKind::RedBeds,
+            // 30 m of sand are left on 20 m of shelf rock
+            StackKind::RedBeds,
+            // worn to the basement
+            StackKind::Invalid,
+            StackKind::Invalid,
+            StackKind::CarbonatePlatform,
+            StackKind::CarbonatePlatform,
+            StackKind::ColdShelf,
+        };
+        EXPECT_EQ(CoverKinds(layers), expected);
     }
 
     // Folds that run in circles around a point outside the patch, as in a curved mountain range.
@@ -536,17 +588,25 @@ namespace
     {
         const std::vector<float> warm{ 0.0f, 0.4f, 0.4f, 8.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f };
         const std::vector<float> cool{ 0.0f, 0.0f, 0.2f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
-        const std::vector<float> shelf = ShelfCoverM(warm, cool);
-        EXPECT_FLOAT_EQ(shelf[1], 400.0f);
-        EXPECT_FLOAT_EQ(shelf[2], 600.0f);
-        EXPECT_FLOAT_EQ(shelf[3], 3500.0f);
-        EXPECT_FLOAT_EQ(shelf[8], 1000.0f);
+        const ShelfRock shelf = ShelfRockM(warm, cool);
+        EXPECT_FLOAT_EQ(shelf.WarmM[1], 400.0f);
+        EXPECT_FLOAT_EQ(shelf.WarmM[2] + shelf.CoolM[2], 600.0f);
+        EXPECT_FLOAT_EQ(shelf.WarmM[3], 3500.0f);
+        EXPECT_FLOAT_EQ(shelf.WarmM[8], 1000.0f);
 
         const std::vector<float> desert(9u, 100.0f);
         const std::vector<float> fill{ 0.0f, 0.0f, 0.0f, 0.0f, 2.0f, 0.0f, 0.0f, 0.0f, 2.0f };
         const std::vector<float> lava{ 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f };
         const std::vector<float> worn{ 0.0f, 6.0f, 0.0f, 6.0f, 1.5f, 6.0f, 6.0f, 0.05f, 6.0f };
-        const CoverLayers layers{ .ShelfM = shelf, .DesertM = desert, .FillKm = fill, .LavaKm = lava, .WornKm = worn };
+        const CoverLayers layers
+        {
+            .WarmShelfM = shelf.WarmM,
+            .CoolShelfM = shelf.CoolM,
+            .DesertM = desert,
+            .FillKm = fill,
+            .LavaKm = lava,
+            .WornKm = worn,
+        };
         const std::vector<float> net = CellCoverM(layers);
         EXPECT_FLOAT_EQ(net[0], 100.0f);
         EXPECT_FLOAT_EQ(net[1], 400.0f);
@@ -884,6 +944,91 @@ namespace
         EXPECT_EQ(planet.Count(2.0f), terraneTwo + 1);
         EXPECT_EQ(planet.Terrane[9000u], 6.0f);
         EXPECT_EQ(planet.Weld().ChangedCells, 0);
+    }
+
+    TEST(PlanetPatchTests, ArchiveShowsFinishedFramesDuringTheRun)
+    {
+        const std::filesystem::path path = std::filesystem::temp_directory_path() / "dd_pcon_live_test.pcon";
+        constexpr uint32_t k_Cells = 12u;
+        const std::array<PconChannelSpec, 1> specs{ PconChannelSpec{ "T", 1u, PconElementType::Float32 } };
+        {
+            std::expected<ContinuumArchiveWriter, PconError> writer =
+                ContinuumArchiveWriter::Create(path, 0u, k_Cells, 3u, specs);
+            ASSERT_TRUE(writer.has_value());
+            std::expected<ContinuumArchiveReader, PconError> reader = ContinuumArchiveReader::Open(path);
+            ASSERT_TRUE(reader.has_value()) << ToString(reader.error());
+            EXPECT_EQ(reader->Header().FrameCount, 0u);
+
+            const std::vector<float> values(k_Cells, 7.0f);
+            ASSERT_EQ(writer->WriteFloatFrame("T", 0, values), PconError::Success);
+            EXPECT_TRUE(reader->ReadFloatFrameView("T", 0).empty());
+            ASSERT_EQ(writer->PublishFrames(1u), PconError::Success);
+            EXPECT_EQ(reader->RefreshFrameCount(), 1u);
+            ASSERT_EQ(reader->ReadFloatFrameView("T", 0).size(), k_Cells);
+            EXPECT_FLOAT_EQ(reader->ReadFloatFrameView("T", 0)[11], 7.0f);
+            EXPECT_TRUE(reader->ReadFloatFrameView("T", 1).empty());
+            EXPECT_EQ(writer->PublishFrames(0u), PconError::OutOfBounds);
+            EXPECT_EQ(writer->PublishFrames(4u), PconError::OutOfBounds);
+        }
+
+        std::filesystem::remove(path);
+    }
+
+    TEST(PlanetPatchTests, OneFrameOfAnArchiveOpensAlone)
+    {
+        using foundation::io::MappedFile;
+        const std::filesystem::path path = std::filesystem::temp_directory_path() / "dd_pcon_range_test.pcon";
+        constexpr uint32_t k_Cells = 12288u;
+        constexpr int32_t k_Frame = 2;
+        const std::array<PconChannelSpec, 2> specs
+        {
+            PconChannelSpec{ "T", 1u, PconElementType::Float32 },
+            PconChannelSpec{ "elevation", 1u, PconElementType::Float32 },
+        };
+        {
+            std::expected<ContinuumArchiveWriter, PconError> writer =
+                ContinuumArchiveWriter::Create(path, 5u, k_Cells, 4u, specs);
+            ASSERT_TRUE(writer.has_value());
+
+            for (int32_t frame = 0; frame < 4; ++frame)
+            {
+                const std::vector<float> values(k_Cells, 10.0f + static_cast<float>(frame));
+                ASSERT_EQ(writer->WriteFloatFrame("elevation", frame, values), PconError::Success);
+            }
+
+            ASSERT_EQ(writer->Finalize(4u), PconError::Success);
+        }
+        std::optional<PconChannelEntry> entry;
+        {
+            const std::expected<ContinuumArchiveReader, PconError> reader = ContinuumArchiveReader::Open(path);
+            ASSERT_TRUE(reader.has_value());
+            entry = reader->FindChannel("elevation");
+            ASSERT_TRUE(entry.has_value());
+        }
+        {
+            const MappedFile::OpenOptions options
+            {
+                .Qualifier = MappedFile::AccessQualifier::CopyOnWrite,
+                .Sharing = MappedFile::ShareIntent::Exclusive,
+                .Offset = entry->ByteOffset + (static_cast<uint64_t>(k_Frame) * entry->FrameStrideBytes),
+                .Size = entry->FrameStrideBytes,
+            };
+            std::expected<MappedFile, foundation::io::MappedFileResult> frame = MappedFile::Open(path, options);
+            ASSERT_TRUE(frame.has_value()) << foundation::io::ToString(frame.error());
+            const std::span<std::byte> bytes = frame->WriteBytes();
+            ASSERT_EQ(bytes.size(), k_Cells * sizeof(float));
+            const std::span<float> values{ reinterpret_cast<float*>(bytes.data()), k_Cells };
+            EXPECT_FLOAT_EQ(values.front(), 12.0f);
+            EXPECT_FLOAT_EQ(values.back(), 12.0f);
+            values.front() = -1.0f;
+        }
+        {
+            const std::expected<ContinuumArchiveReader, PconError> reader = ContinuumArchiveReader::Open(path);
+            ASSERT_TRUE(reader.has_value());
+            EXPECT_FLOAT_EQ(reader->ReadFloatFrameView("elevation", k_Frame).front(), 12.0f);
+        }
+
+        std::filesystem::remove(path);
     }
 
     TEST(PlanetPatchTests, ContinuumArchiveRoundTripAndLoadContinuumFrame)

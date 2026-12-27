@@ -3,7 +3,7 @@
 #include "ExecutorTypes.hpp"
 #include "KindRegistry.hpp"
 #include "async/Task.hpp"
-#include "math/MathWide.hpp"
+#include "math/Batch.hpp"
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
@@ -155,11 +155,12 @@ namespace cc::field
         const float* rightSamples = right->Samples.data();
         size_t index = 0;
 
-        for (; index + 8u <= sampleCount; index += 8u)
-        {
-            const math::FloatVector8 sum = math::FloatVector8::Load(leftSamples + index) +
-                                           math::FloatVector8::Load(rightSamples + index);
+        using Samples = math::Batch<float, math::k_FloatLanes>;
+        constexpr size_t k_Lanes = static_cast<size_t>(Samples::k_Lanes);
 
+        for (; index + k_Lanes <= sampleCount; index += k_Lanes)
+        {
+            const Samples sum = Samples::Load(leftSamples + index) + Samples::Load(rightSamples + index);
             sum.Store(leftSamples + index);
         }
 

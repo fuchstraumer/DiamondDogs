@@ -119,7 +119,8 @@ namespace continuum::sphere
     // A basin can fill half of the depth that it has left in this time
     constexpr double k_BasinHalfFillMy = 5.0;
     // Time between two updates of the sea level, the lakes, the bending of the plate and the rifts
-    constexpr double k_SurfaceUpdateMy = 1.0;
+    // The crust moves under the basin map between two updates: at 1 My the fill made knobs on the wrong cells
+    constexpr double k_SurfaceUpdateMy = 0.2;
     // As much crust comes back at the arcs as sinks at the forearcs
     constexpr double k_ArcReturnRatio = 1.0;
     // Mantle heat under a continent approaches its limit with this time constant

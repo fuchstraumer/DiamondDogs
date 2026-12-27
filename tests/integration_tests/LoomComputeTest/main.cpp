@@ -29,6 +29,7 @@
 #include "ShaderBundle.hpp"
 #include "ShaderLibrary.host.hpp"
 #include "SpineNeeds.hpp"
+#include <algorithm>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -58,6 +59,9 @@
 
 namespace
 {
+    // --sole-queue: every graph runs on the first compute queue (RealizeInputs::SoleQueue). Set once, in main.
+    rhi::QueueHandle g_SoleQueue{};
+
     namespace host = loom_compute_test_shaders;
     using FillParams = host::LoomHashFill::HashFillCS::Params<host::CookProfile::Spirv>;
     using AgainParams = host::LoomHashFill::HashAgainCS::Params<host::CookProfile::Spirv>;
@@ -356,6 +360,7 @@ namespace
             .FrameTargets = {},
             .TargetSettleSeconds = 0.0,
             .Debug = debug,
+            .SoleQueue = g_SoleQueue,
             .ShaderCache = cache,
         };
 
@@ -1652,6 +1657,21 @@ int main(int argc, char* argv[])
     if (!StartHeadlessBoot(boot, std::span{ argv, static_cast<size_t>(argc) }, k_Bundles, needs, config))
     {
         return 1;
+    }
+
+    const rhi::Device& device = *boot.Device.Rhi().GetDevice();
+    const std::span<char* const> arguments{ argv, static_cast<size_t>(argc) };
+    const bool soleQueue = std::ranges::find(arguments, std::string_view{ "--sole-queue" }) != arguments.end();
+
+    if (soleQueue && device.GetComputeQueueCount() == 0u)
+    {
+        std::cerr << "LoomComputeTest: --sole-queue needs a compute queue\n";
+        return 1;
+    }
+
+    if (soleQueue)
+    {
+        g_SoleQueue = device.GetComputeQueue(0u);
     }
 
     int32_t failures = 0;

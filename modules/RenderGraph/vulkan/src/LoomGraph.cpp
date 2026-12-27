@@ -16,6 +16,7 @@
 #include "PlanQueues.hpp"
 #include "ParamsStore.hpp"
 #include "ResourceBarriers.hpp"
+#include "SoleQueue.hpp"
 #include "RhiResourceFlags.hpp"
 #include "RhiFlags.hpp"
 #include "CompiledGraph.hpp"
@@ -71,12 +72,16 @@ namespace
             --graph.SupplierWaitRows;
         }
 
-        if (supplier_wait.Value != 0u)
+        const bool waits = supplier_wait.Value != 0u && supplier_wait.Submitted;
+
+        if (waits)
         {
             ++graph.SupplierWaitRows;
         }
 
-        graph.Rows[row].SupplierWait = supplier_wait;
+        // only a graph with a compute queue has a second lane to wait on
+        graph.Rows[row].SupplierWait = waits ? supplier_wait : rhi::GpuWait{};
+        graph.Rows[row].SupplierWaitPending = { waits, waits && graph.ComputeQueue.IsValid() };
         graph.Rows[row].KindMismatch = false;
         graph.Rows[row].ImportChecked = false;
         graph.States[row].Readiness = ResourceReadiness::Pending;
@@ -167,6 +172,10 @@ namespace
             return "MeshShaderUnavailable";
         case RealizeError::DeviceAddressesUnavailable:
             return "DeviceAddressesUnavailable";
+        case RealizeError::SoleQueueUnusable:
+            return "SoleQueueUnusable";
+        case RealizeError::SoleQueueGraphicsWork:
+            return "SoleQueueGraphicsWork";
         }
 
         return "Invalid";
@@ -215,6 +224,7 @@ namespace
 
         if (error == RealizeError::Invalid)
         {
+            PrepareSoleQueue(*impl, inputs);
             PrepareAsyncCompute(*impl, inputs);
             error = CreateFrameSlots(*impl, inputs.FrameSlots);
         }
@@ -255,7 +265,7 @@ namespace
 
             const rhi::GpuTimersCreateInfo timersInfo
             {
-                .QueueFamily = inputs.Device.GetQueueFamilyIndices().Graphics,
+                .QueueFamily = impl->QueueFamily,
                 .BlockCount = (static_cast<uint32_t>(inputs.FrameSlots) + 1u) * blocksPerFrame,
                 .MaxScopesPerBlock = static_cast<uint32_t>(impl->Compiled.PassCount()),
             };
@@ -321,6 +331,7 @@ namespace
         CreatePlacedRows(graph);
         PollRows(graph);
         PollPipelines(graph);
+        PollTimelineRegistration(graph);
 
         // the LoomFrame buffer must exist before a set names it; it is made at Realize, so this waits only at start
         const rhi::FutureState frameBuffer = graph.LoomFrameBuffer.State();
@@ -405,6 +416,7 @@ namespace
             return TickResult{ .Status = TickStatus::Failed, .Ran = 0, .Skipped = counts.Skipped };
         }
 
+        DropSubmittedWaits(graph);
         slot.SignaledValue = signalValue;
         graph.LastSignaled = signalValue;
 
@@ -453,6 +465,19 @@ namespace
         }
 
         SupplyRow(*impl, row, std::move(future), rhi::ImageLayout::Undefined, rhi::GpuWait{});
+    }
+
+    void Graph::Supply(ResourceKey<Buffer> resource, rhi::ResourceFuture<GraphicsResource>&& future,
+                       const rhi::GpuWait& supplier_wait)
+    {
+        const int32_t row = impl->Compiled.ResourceIndexOf(resource.ToRef());
+
+        if (!IsImported(impl->Compiled.Data(), row, ResourceKind::Buffer))
+        {
+            return;
+        }
+
+        SupplyRow(*impl, row, std::move(future), rhi::ImageLayout::Undefined, supplier_wait);
     }
 
     void Graph::Supply(ResourceKey<Image> resource, rhi::ResourceFuture<GraphicsResource>&& future,
@@ -577,6 +602,7 @@ namespace
         CreatePlacedRows(graph);
         PollRows(graph);
         PollPipelines(graph);
+        PollTimelineRegistration(graph);
 
         const auto isReady = [](PipelineReadiness state)
         {
@@ -624,6 +650,12 @@ namespace
     {
         std::string text = loom::ExplainLastTick(impl->Compiled, impl->Plan);
         const FramePlan& plan = impl->Plan;
+
+        if (impl->ComputeOnly)
+        {
+            text += "every pass is on RealizeInputs::SoleQueue\n";
+            return text;
+        }
 
         const auto asyncPass = [](const FrozenPass& pass)
         {

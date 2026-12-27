@@ -75,6 +75,7 @@ namespace
         Sink{ inputs.Sink },
         VulkanDevice{ inputs.Device.Handle().As<VkDevice>() },
         Queue{ inputs.Device.GetGeneralQueue() },
+        QueueFamily{ inputs.Device.GetQueueFamilyIndices().Graphics },
         Timeline{ inputs.Device.Handle() },
         SettleSeconds{ inputs.TargetSettleSeconds },
         Debug{ inputs.Debug },

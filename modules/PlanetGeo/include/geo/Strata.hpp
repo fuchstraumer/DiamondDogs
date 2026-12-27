@@ -1,6 +1,7 @@
 #pragma once
 #ifndef DIAMOND_DOGS_PLANET_GEO_STRATA_HPP
 #define DIAMOND_DOGS_PLANET_GEO_STRATA_HPP
+#include "math/BatchDouble.hpp"
 #include "math/MathDouble.hpp"
 #include <array>
 #include <cstdint>
@@ -115,18 +116,27 @@ namespace geo
 
     // The 32-bit integer hash that ddStrata uses (lowbias32, Chris Wellons).
     [[nodiscard]] uint32_t StrataHash(uint32_t value) noexcept;
-    [[nodiscard]] math::IntVector4 StrataHash(math::IntVector4 value) noexcept;
+    [[nodiscard]] math::Batch<int32_t, 4> StrataHash(math::Batch<int32_t, 4> value) noexcept;
 
     // Gradient noise in 2D, in [-1, 1], with the lattice at integer points. The same noise as ddStrata.
     [[nodiscard]] double StrataNoise(double x, double y, uint32_t seed) noexcept;
 
-    // Four points at once, one per lane: the same bits as StrataNoise while each x and y is in [-2^31, 2^31).
+    // Four points at once, one per lane: the same bits as for one point while each x and y is in [-2^31, 2^31).
+    [[nodiscard]] math::Batch<double, 4> StrataNoise(math::Batch<double, 4> x,
+                                                     math::Batch<double, 4> y,
+                                                     uint32_t seed) noexcept;
+
+    // The weighted sum of StrataNoise along four paths, one path per lane: path[i] is { x of each path, y of each
+    // path } at point i, and scale multiplies both. One weight per point. Each step is a MultiplyAdd, in path order.
+    [[nodiscard]] math::Batch<double, 4> StrataNoisePath(std::span<const std::array<math::Batch<double, 4>, 2>> path,
+                                                         std::span<const double> weights,
+                                                         double scale,
+                                                         uint32_t seed) noexcept;
+
+    // The older forms of the two functions above. New code uses Batch.
     [[nodiscard]] math::DoubleVector StrataNoise4(math::DoubleVector x,
                                                   math::DoubleVector y,
                                                   uint32_t seed) noexcept;
-
-    // The weighted sum of StrataNoise4 along four paths, one path per lane: path[i] is { x of each path, y of each path } at
-    // point i, and scale multiplies both. One weight per point. Each step is a fused multiply-add, in path order.
     [[nodiscard]] math::DoubleVector StrataNoisePath4(std::span<const std::array<math::DoubleVector, 2>> path,
                                                       std::span<const double> weights,
                                                       double scale,
@@ -139,8 +149,13 @@ namespace geo
     // coarse cell map become natural lines. Levels that split the range between them add up to the whole.
     [[nodiscard]] std::array<double, 2> BendStrataEdge(std::array<double, 2> u, double coarsest_m, double finest_m) noexcept;
 
-    // BendStrataEdge for four points: u is { x of each point, y of each point }. The same bits, while each
-    // coordinate divided by the finest wavelength used is in [-2^31, 2^31)
+    // Four points at once: u is { x of each point, y of each point }. The same bits, while each coordinate divided
+    // by the finest wavelength used is in [-2^31, 2^31).
+    [[nodiscard]] std::array<math::Batch<double, 4>, 2> BendStrataEdge(const std::array<math::Batch<double, 4>, 2>& u,
+                                                                       double coarsest_m,
+                                                                       double finest_m) noexcept;
+
+    // The older form. New code uses Batch.
     [[nodiscard]] std::array<math::DoubleVector, 2> BendStrataEdge4(
         const std::array<math::DoubleVector, 2>& u, double coarsest_m, double finest_m) noexcept;
 

@@ -53,7 +53,8 @@ namespace
     void AddWait(std::vector<rhi::SemaphoreSubmitInfo>& waits, const rhi::GpuWait& wait);
 
     // CC-R2: every row a running pass uses that is Created and not Complete waits for its completion, from any
-    // timeline. One wait per semaphore, at the highest value. With a lane, only the runs on that lane count, and the
+    // timeline, and each supplier wait that is pending on the lane goes in too (and into graph.SubmittedWaits). One wait
+    // per semaphore, at the highest value. With a lane, only the runs on that lane count, and the
     // acquired targets only on the graphics lane.
     void GatherWaits(GraphImpl& graph, std::optional<QueueLane> lane, std::vector<rhi::SemaphoreSubmitInfo>& waits);
 
@@ -62,6 +63,7 @@ namespace
 bool SubmitFrame(GraphImpl& graph, int32_t frame_slot, uint64_t signal_value)
 {
     FrameSlotRuntime& slot = graph.FrameSlots[frame_slot];
+    graph.SubmittedWaits.clear();
     GatherWaits(graph, std::nullopt, graph.WaitScratch);
 
     if (slot.Pool.Reset().IsFailure())
@@ -119,6 +121,7 @@ bool SubmitFrame(GraphImpl& graph, int32_t frame_slot, uint64_t signal_value)
 bool SubmitSegments(GraphImpl& graph, int32_t frame_slot, uint64_t signal_value)
 {
     FrameSlotRuntime& slot = graph.FrameSlots[frame_slot];
+    graph.SubmittedWaits.clear();
     GatherWaits(graph, QueueLane::Graphics, graph.WaitScratch);
     GatherWaits(graph, QueueLane::Compute, graph.ComputeWaitScratch);
 
@@ -165,6 +168,26 @@ bool SubmitSegments(GraphImpl& graph, int32_t frame_slot, uint64_t signal_value)
     }
 
     return rhi::QueueSubmit(graph.ComputeQueue, std::span<const rhi::SubmitInfo>{ graph.ComputeBatches }).IsSuccess();
+}
+
+void DropSubmittedWaits(GraphImpl& graph)
+{
+    const auto isPending = [](bool pending)
+    {
+        return pending;
+    };
+
+    for (const SubmittedWait& submitted : graph.SubmittedWaits)
+    {
+        RowRuntime& row = graph.Rows[submitted.Row];
+        row.SupplierWaitPending[LaneIndex(submitted.Lane)] = false;
+
+        if (row.SupplierWait.Value != 0u && std::ranges::none_of(row.SupplierWaitPending, isPending))
+        {
+            row.SupplierWait = rhi::GpuWait{};
+            --graph.SupplierWaitRows;
+        }
+    }
 }
 
 void CollectTimings(GraphImpl& graph, uint64_t completed)
@@ -349,7 +372,9 @@ namespace
     void GatherWaits(GraphImpl& graph, std::optional<QueueLane> lane, std::vector<rhi::SemaphoreSubmitInfo>& waits)
     {
         waits.clear();
-        const bool graphics = !lane.has_value() || *lane == QueueLane::Graphics;
+        // a graph with one lane submits it to the graphics queue
+        const QueueLane waitLane = lane.value_or(QueueLane::Graphics);
+        const bool graphics = waitLane == QueueLane::Graphics;
 
         // an acquired image is ready only when its acquire semaphore signals
         for (const TargetRuntime& target : graph.Targets)
@@ -394,9 +419,12 @@ namespace
                 }
 
                 // the supplier's outside work counts whether or not the contents are on the GPU yet
-                if (readiness == ResourceReadiness::Created || readiness == ResourceReadiness::Complete)
+                const bool exists = readiness == ResourceReadiness::Created || readiness == ResourceReadiness::Complete;
+
+                if (exists && graph.Rows[row].SupplierWaitPending[LaneIndex(waitLane)])
                 {
                     AddWait(waits, graph.Rows[row].SupplierWait);
+                    graph.SubmittedWaits.push_back(SubmittedWait{ .Row = row, .Lane = waitLane });
                 }
             }
         }

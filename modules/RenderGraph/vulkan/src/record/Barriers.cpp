@@ -86,7 +86,12 @@ rhi::ImageAspect AspectOfRow(const CompiledData& data, int32_t row)
 
 QueueLane LaneOfSegment(const GraphImpl& graph, int32_t segment)
 {
-    return segment < 0 ? QueueLane::Graphics : graph.Plan.Segments[segment].Lane;
+    if (segment < 0)
+    {
+        return graph.ComputeOnly ? QueueLane::Compute : QueueLane::Graphics;
+    }
+
+    return graph.Plan.Segments[segment].Lane;
 }
 
 bool SegmentRecords(const GraphImpl& graph, int32_t barrier, int32_t segment)

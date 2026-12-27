@@ -75,16 +75,16 @@ namespace planet::patch
         std::vector<float> PeakDamage;
         // the metamorphic grade at the bottom of the crust, 0 to 3
         std::vector<float> BottomGrade;
-        // the shelf rock that is left, in metres
-        std::vector<float> ShelfCoverM;
+        // the shelf rock that is left, and the sand of the desert before any wear, in metres
+        std::vector<float> WarmShelfM;
+        std::vector<float> CoolShelfM;
+        std::vector<float> DesertM;
         // log10 of the joints per metre of the rock at the surface
         std::vector<float> CracksLog10;
         // the damage of today (how far the crust stretched, ln beta), which heals, and the time of the last mountain building (below 0 = none on record)
         std::vector<float> DamageNow;
         std::vector<float> LastOrogenyMy;
         std::vector<float> TerraneId;
-        // by terrane id; empty when the run has no ids
-        std::vector<TerranePast> TerranePasts;
         // How far a cell lies below the lowest way to the ocean
         std::vector<float> DepressionDepthKm;
     };
@@ -159,7 +159,9 @@ namespace planet::patch
         std::vector<float> ExhumationKm;
         // the metamorphic grade at the bottom of the crust, 0 to 3
         std::vector<float> BottomGrade;
-        std::vector<float> ShelfCoverM;
+        std::vector<float> WarmShelfM;
+        std::vector<float> CoolShelfM;
+        std::vector<float> DesertM;
         // log10 of the joints per metre in the basement
         std::vector<float> CracksLog10;
         std::vector<float> BasinFillKm;
@@ -167,6 +169,8 @@ namespace planet::patch
         std::vector<float> VolcGrowthKmMy;
         std::vector<float> LipKm;
         std::vector<float> TerraneId;
+        // the terrane and the kind of its cover: names one of Strata
+        std::vector<float> StackId;
         // how much of the softness of faults and seams is left, 1 = fresh; empty when nothing heals
         std::vector<float> FaultFresh;
         // the layered cover on the basement at the start, in metres
@@ -184,7 +188,7 @@ namespace planet::patch
         TerraneWeldStats TerraneStats{};
         int32_t RimPixels{ 0 };
         ConnectedOceanStats PatchOceanStats{};
-        // sorted by terrane id
+        // sorted by StackId
         std::vector<TerraneStack> Strata;
         FoldFields Folds;
         // those whose lava can reach the patch

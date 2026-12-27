@@ -22,3 +22,4 @@ target_compile_definitions(LoomImageTest PRIVATE
 target_include_directories(LoomImageTest PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/cooked")
 
 add_test(NAME LoomImageTest COMMAND LoomImageTest)
+add_test(NAME LoomImageTestSoleQueue COMMAND LoomImageTest --sole-queue)

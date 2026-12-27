@@ -26,7 +26,6 @@ namespace
     // strength of the rock, so it scales by the same factor when the rock stays the same.
     [[nodiscard]] double SpreadingForceInEarths(const planet::PlanetConstants& world) noexcept;
     void SeedSpinPole(const SphereMeshData& mesh, SphereSceneData& scene);
-    std::vector<int32_t> StepsEvery(int32_t total_steps, double dt_my, double every_my);
     void FinishSceneTiming(const SphereMeshData& mesh,
                            double span_my,
                            double capture_every_my,
@@ -89,6 +88,22 @@ SphereSceneData BuildSphereScene(SphereSceneKind kind,
     return scene;
 }
 
+SphereSceneData BuildSceneOfRun(const RunOptions& options, const SphereMeshData& mesh)
+{
+    return BuildSphereScene(options.Scene,
+                            mesh,
+                            options.SpanMy,
+                            options.CaptureEveryMy,
+                            options.Seed,
+                            options.LandFraction,
+                            options.World.CrustThicknessKm,
+                            options.TerraneCount,
+                            options.ContinentShape,
+                            options.TraitField,
+                            options.DriveShape,
+                            options.HeatRift);
+}
+
 UniformsHost MakeUniforms(const SphereMeshData& mesh,
                           const SphereSceneData& scene,
                           const RunOptions& options,
@@ -103,8 +118,8 @@ UniformsHost MakeUniforms(const SphereMeshData& mesh,
     const double lcKm = std::sqrt(
         2.0 * kgOverA0 * k_LithosphereKm * k_LithosphereKm * k_LithosphereKm / (argand * k_ArgandU0));
 
-    const double edotDecayW = std::exp(-scene.DtMy / k_TauEMy);
-    const double damageHealDecayW = std::exp(-scene.DtMy / k_DamageHealTauMy);
+    const double edotDecayW = std::exp(-scene.Time.StepMy() / k_TauEMy);
+    const double damageHealDecayW = std::exp(-scene.Time.StepMy() / k_DamageHealTauMy);
     const double damageGainMy = k_DamageHealTauMy * (1.0 - damageHealDecayW);
     const double smoothK = (k_LwKm * k_LwKm) / (2.0 * static_cast<double>(smooth_sweeps));
 
@@ -112,7 +127,7 @@ UniformsHost MakeUniforms(const SphereMeshData& mesh,
     const double kappaPerS = (world.CrustDensityKgPerM3 * world.GravityMPerS2) * (hMeters * hMeters * hMeters)
         / (12.0 * k_ChannelMuPaS);
     const double kFull = kappaPerS * 1e-6 * k_SecondsPerMy * world.CrustBuoyancy;
-    const double channelKSub = (scene.DtMy / static_cast<double>(channel_substeps)) * kFull
+    const double channelKSub = (scene.Time.StepMy() / static_cast<double>(channel_substeps)) * kFull
         * std::max(options.ChannelScale, 0.0);
 
     UniformsHost u{};
@@ -124,7 +139,7 @@ UniformsHost MakeUniforms(const SphereMeshData& mesh,
     u.CellAreaKm2 = static_cast<float>(mesh.CellAreaKm2);
     u.InvCellAreaKm2 = static_cast<float>(1.0 / mesh.CellAreaKm2);
     u.DxKm = static_cast<float>(mesh.DxKm);
-    u.DtMy = static_cast<float>(scene.DtMy);
+    u.DtMy = static_cast<float>(scene.Time.StepMy());
 
     u.T0Km = static_cast<float>(k_T0Km);
     u.EpsKm = static_cast<float>(k_EpsKm);
@@ -201,7 +216,7 @@ UniformsHost MakeUniforms(const SphereMeshData& mesh,
 
     // Rivers cut in proportion to gravity, as in the erosion program.
     u.WearFrac = static_cast<float>(options.Wear * k_WearPerMy * std::pow(mesh.DxKm / k_WearCellKm, k_WearCellPower)
-        * planet::GravityInEarths(world) * scene.DtMy);
+        * planet::GravityInEarths(world) * scene.Time.StepMy());
     u.DenudeMarginShare = static_cast<float>(k_DenudeMarginShare);
     u.DenudeShelfKm = static_cast<float>(k_DenudeShelfKm);
     u.DenudeFloorKm = static_cast<float>(k_DenudeFloorKm);
@@ -257,34 +272,6 @@ namespace
     }
 
     // The step nearest to each multiple of every_my, and the last step
-    std::vector<int32_t> StepsEvery(int32_t total_steps, double dt_my, double every_my)
-    {
-        const double spanMy = static_cast<double>(total_steps) * dt_my;
-        const int32_t count = std::max(1, static_cast<int32_t>(std::floor((spanMy / every_my) + 1e-6)));
-        std::vector<int32_t> steps;
-        steps.reserve(static_cast<size_t>(count) + 2u);
-
-        for (int32_t f = 0; f <= count; ++f)
-        {
-            const int32_t st = std::clamp(
-                static_cast<int32_t>(std::round(static_cast<double>(f) * every_my / dt_my)),
-                0,
-                total_steps);
-
-            if (steps.empty() || steps.back() != st)
-            {
-                steps.push_back(st);
-            }
-        }
-
-        if (steps.back() != total_steps)
-        {
-            steps.push_back(total_steps);
-        }
-
-        return steps;
-    }
-
     void FinishSceneTiming(const SphereMeshData& mesh,
                            double span_my,
                            double capture_every_my,
@@ -302,12 +289,9 @@ namespace
         // run.
         const double effectivePeakDrive =
             std::max(k_DriveSpeedKmPerMy, scene.PeakDriveKmPerMy + dynamic_rift_speed_km_per_my);
-        scene.DtMy = k_CourantNumber * mesh.DxKm / effectivePeakDrive;
-        scene.Steps = std::max(1, static_cast<int32_t>(std::round(span_my / scene.DtMy)));
-        scene.CaptureSteps = StepsEvery(scene.Steps, scene.DtMy, capture_every_my);
-        // Frames at whole multiples of k_SurfaceUpdateMy add no step here, so they do not change the planet
-        const std::vector<int32_t> regularSteps = StepsEvery(scene.Steps, scene.DtMy, k_SurfaceUpdateMy);
-        std::ranges::set_union(regularSteps, scene.CaptureSteps, std::back_inserter(scene.SurfaceSteps));
+        scene.Time = Timeline{ span_my, k_CourantNumber * mesh.DxKm / effectivePeakDrive };
+        scene.Time.Listen(TimelineListener::SlowProcesses, k_SurfaceUpdateMy);
+        scene.Time.Listen(TimelineListener::SavedFrame, capture_every_my);
     }
 }
 

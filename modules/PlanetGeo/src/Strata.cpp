@@ -7,7 +7,8 @@
 namespace
 {
     using math::DoubleVector;
-    using math::IntVector4;
+    using Doubles = math::Batch<double, math::k_DoubleLanes>;
+    using Ints = Doubles::Index;
 
     constexpr double k_MinShortening = 0.05;
     constexpr double k_Rsqrt2 = 0.70710678118654752;
@@ -33,11 +34,30 @@ namespace
     [[nodiscard]] double FadeDerivative(double t) noexcept;
     [[nodiscard]] const std::array<double, 2>& Gradient(int64_t x, int64_t y, uint32_t seed) noexcept;
     [[nodiscard]] uint32_t ChannelSeed(uint32_t seed, uint32_t salt) noexcept;
-    [[nodiscard]] DoubleVector FuseAsScalar(DoubleVector a, DoubleVector b, DoubleVector c) noexcept;
-    [[nodiscard]] DoubleVector Fade4(DoubleVector t) noexcept;
-    [[nodiscard]] DoubleVector CornerDot4(IntVector4 hash,
-                                          DoubleVector offset_x,
-                                          DoubleVector offset_y) noexcept;
+    [[nodiscard]] Doubles FuseAsScalar(Doubles a, Doubles b, Doubles c) noexcept;
+    [[nodiscard]] Doubles Fade(Doubles t) noexcept;
+    [[nodiscard]] Doubles CornerDot(Ints hash, Doubles offset_x, Doubles offset_y) noexcept;
+
+    // The body of StrataNoisePath and StrataNoisePath4, which differ only in the type of a point.
+    template <typename Coordinate>
+    [[nodiscard]] Doubles NoiseAlongPath(std::span<const std::array<Coordinate, 2>> path,
+                                         std::span<const double> weights,
+                                         double scale,
+                                         uint32_t seed) noexcept
+    {
+        const Doubles scales = Doubles::Replicate(scale);
+        Doubles sum = Doubles::Zero();
+
+        for (size_t i = 0u; i < path.size(); ++i)
+        {
+            const Doubles x = Doubles{ path[i][0] } * scales;
+            const Doubles y = Doubles{ path[i][1] } * scales;
+            sum = geo::StrataNoise(x, y, seed).MultiplyAdd(Doubles::Replicate(weights[i]), sum);
+        }
+
+        return sum;
+    }
+
     [[nodiscard]] std::array<float, 4> ToFloat4(double x, double y, double z, double w) noexcept;
     [[nodiscard]] geo::StrataGpuLayer PackLayer(const geo::StrataLayer& layer) noexcept;
 }
@@ -54,44 +74,57 @@ namespace geo
         return value;
     }
 
-    IntVector4 StrataHash(IntVector4 value) noexcept
+    Ints StrataHash(Ints value) noexcept
     {
         value = value ^ value.ShiftRightLogical(16);
-        value = value * IntVector4::Replicate(0x7FEB352D);
+        value = value * Ints::Replicate(0x7FEB352D);
         value = value ^ value.ShiftRightLogical(15);
-        value = value * IntVector4::Replicate(static_cast<int32_t>(0x846CA68Bu));
+        value = value * Ints::Replicate(static_cast<int32_t>(0x846CA68Bu));
         value = value ^ value.ShiftRightLogical(16);
         return value;
     }
 
-    DoubleVector StrataNoise4(DoubleVector x, DoubleVector y, uint32_t seed) noexcept
+    Doubles StrataNoise(Doubles x, Doubles y, uint32_t seed) noexcept
     {
-        const DoubleVector cellX = x.Floor();
-        const DoubleVector cellY = y.Floor();
-        const IntVector4 ix = cellX.ToInt();
-        const IntVector4 iy = cellY.ToInt();
-        const DoubleVector fx = x - cellX;
-        const DoubleVector fy = y - cellY;
-        const DoubleVector one = DoubleVector::Replicate(1.0);
-        const DoubleVector fromX = fx - one;
-        const DoubleVector fromY = fy - one;
+        const Doubles cellX = x.Floor();
+        const Doubles cellY = y.Floor();
+        const Ints ix = cellX.ToInt();
+        const Ints iy = cellY.ToInt();
+        const Doubles fx = x - cellX;
+        const Doubles fy = y - cellY;
+        const Doubles one = Doubles::Replicate(1.0);
+        const Doubles fromX = fx - one;
+        const Doubles fromY = fy - one;
 
         // HashCell for the four corners of each cell
-        const IntVector4 next = IntVector4::Replicate(1);
-        const IntVector4 seedHash = IntVector4::Replicate(static_cast<int32_t>(StrataHash(seed)));
-        const IntVector4 hashY0 = StrataHash(iy ^ seedHash);
-        const IntVector4 hashY1 = StrataHash((iy + next) ^ seedHash);
+        const Ints next = Ints::Replicate(1);
+        const Ints seedHash = Ints::Replicate(static_cast<int32_t>(StrataHash(seed)));
+        const Ints hashY0 = StrataHash(iy ^ seedHash);
+        const Ints hashY1 = StrataHash((iy + next) ^ seedHash);
 
-        const DoubleVector n00 = CornerDot4(StrataHash(ix ^ hashY0), fx, fy);
-        const DoubleVector n10 = CornerDot4(StrataHash((ix + next) ^ hashY0), fromX, fy);
-        const DoubleVector n01 = CornerDot4(StrataHash(ix ^ hashY1), fx, fromY);
-        const DoubleVector n11 = CornerDot4(StrataHash((ix + next) ^ hashY1), fromX, fromY);
+        const Doubles n00 = CornerDot(StrataHash(ix ^ hashY0), fx, fy);
+        const Doubles n10 = CornerDot(StrataHash((ix + next) ^ hashY0), fromX, fy);
+        const Doubles n01 = CornerDot(StrataHash(ix ^ hashY1), fx, fromY);
+        const Doubles n11 = CornerDot(StrataHash((ix + next) ^ hashY1), fromX, fromY);
 
-        const DoubleVector sx = Fade4(fx);
-        const DoubleVector sy = Fade4(fy);
-        const DoubleVector bottom = FuseAsScalar(sx, n10 - n00, n00);
-        const DoubleVector top = FuseAsScalar(sx, n11 - n01, n01);
-        return DoubleVector::Replicate(std::numbers::sqrt2) * FuseAsScalar(sy, top - bottom, bottom);
+        const Doubles sx = Fade(fx);
+        const Doubles sy = Fade(fy);
+        const Doubles bottom = FuseAsScalar(sx, n10 - n00, n00);
+        const Doubles top = FuseAsScalar(sx, n11 - n01, n01);
+        return Doubles::Replicate(std::numbers::sqrt2) * FuseAsScalar(sy, top - bottom, bottom);
+    }
+
+    Doubles StrataNoisePath(std::span<const std::array<Doubles, 2>> path,
+                            std::span<const double> weights,
+                            double scale,
+                            uint32_t seed) noexcept
+    {
+        return NoiseAlongPath(path, weights, scale, seed);
+    }
+
+    DoubleVector StrataNoise4(DoubleVector x, DoubleVector y, uint32_t seed) noexcept
+    {
+        return StrataNoise(Doubles{ x }, Doubles{ y }, seed).ToVector();
     }
 
     DoubleVector StrataNoisePath4(std::span<const std::array<DoubleVector, 2>> path,
@@ -99,16 +132,7 @@ namespace geo
                                   double scale,
                                   uint32_t seed) noexcept
     {
-        const DoubleVector scales = DoubleVector::Replicate(scale);
-        DoubleVector sum = DoubleVector::Zero();
-
-        for (size_t i = 0u; i < path.size(); ++i)
-        {
-            const DoubleVector value = StrataNoise4(path[i][0] * scales, path[i][1] * scales, seed);
-            sum = value.MultiplyAdd(DoubleVector::Replicate(weights[i]), sum);
-        }
-
-        return sum;
+        return NoiseAlongPath(path, weights, scale, seed).ToVector();
     }
 
     double StrataNoise(double x, double y, uint32_t seed) noexcept
@@ -328,29 +352,35 @@ namespace geo
         return bent;
     }
 
-    std::array<DoubleVector, 2> BendStrataEdge4(const std::array<DoubleVector, 2>& u,
-                                                double coarsest_m,
-                                                double finest_m) noexcept
+    std::array<Doubles, 2> BendStrataEdge(const std::array<Doubles, 2>& u, double coarsest_m, double finest_m) noexcept
     {
-        std::array<DoubleVector, 2> bent = u;
+        std::array<Doubles, 2> bent = u;
         uint32_t octave = 0u;
 
         for (double wave_m = k_LongestBend_m; wave_m > std::max(finest_m, 1.0); wave_m *= 0.5)
         {
             if (wave_m <= coarsest_m)
             {
-                const DoubleVector wave = DoubleVector::Replicate(wave_m);
-                const DoubleVector share = DoubleVector::Replicate(k_BendShare * wave_m);
-                const DoubleVector x = u[0] / wave;
-                const DoubleVector y = u[1] / wave;
-                bent[0] = FuseAsScalar(share, StrataNoise4(x, y, k_BendSeed + (2u * octave)), bent[0]);
-                bent[1] = FuseAsScalar(share, StrataNoise4(x, y, k_BendSeed + (2u * octave) + 1u), bent[1]);
+                const Doubles wave = Doubles::Replicate(wave_m);
+                const Doubles share = Doubles::Replicate(k_BendShare * wave_m);
+                const Doubles x = u[0] / wave;
+                const Doubles y = u[1] / wave;
+                bent[0] = FuseAsScalar(share, StrataNoise(x, y, k_BendSeed + (2u * octave)), bent[0]);
+                bent[1] = FuseAsScalar(share, StrataNoise(x, y, k_BendSeed + (2u * octave) + 1u), bent[1]);
             }
 
             ++octave;
         }
 
         return bent;
+    }
+
+    std::array<DoubleVector, 2> BendStrataEdge4(const std::array<DoubleVector, 2>& u,
+                                                double coarsest_m,
+                                                double finest_m) noexcept
+    {
+        const std::array<Doubles, 2> bent = BendStrataEdge({ Doubles{ u[0] }, Doubles{ u[1] } }, coarsest_m, finest_m);
+        return { bent[0].ToVector(), bent[1].ToVector() };
     }
 }
 
@@ -384,7 +414,7 @@ namespace
         return geo::StrataHash(seed + salt);
     }
 
-    DoubleVector FuseAsScalar(DoubleVector a, DoubleVector b, DoubleVector c) noexcept
+    Doubles FuseAsScalar(Doubles a, Doubles b, Doubles c) noexcept
     {
         // clang fuses the a * b + c of the scalar code and cl does not; the lanes must do the same
     #if defined(__clang__)
@@ -394,19 +424,18 @@ namespace
     #endif
     }
 
-    DoubleVector Fade4(DoubleVector t) noexcept
+    Doubles Fade(Doubles t) noexcept
     {
-        const DoubleVector inner =
-            FuseAsScalar(t, DoubleVector::Replicate(6.0), DoubleVector::Replicate(-15.0));
-        return t * t * t * FuseAsScalar(t, inner, DoubleVector::Replicate(10.0));
+        const Doubles inner = FuseAsScalar(t, Doubles::Replicate(6.0), Doubles::Replicate(-15.0));
+        return t * t * t * FuseAsScalar(t, inner, Doubles::Replicate(10.0));
     }
 
-    DoubleVector CornerDot4(IntVector4 hash, DoubleVector offset_x, DoubleVector offset_y) noexcept
+    Doubles CornerDot(Ints hash, Doubles offset_x, Doubles offset_y) noexcept
     {
         // k_Gradients is 16 doubles in pairs
-        const IntVector4 pair = (hash & IntVector4::Replicate(7)).ShiftLeft(1);
-        const DoubleVector gradientX = DoubleVector::Gather(k_Gradients[0].data(), pair);
-        const DoubleVector gradientY = DoubleVector::Gather(k_Gradients[0].data() + 1, pair);
+        const Ints pair = (hash & Ints::Replicate(7)).ShiftLeft(1);
+        const Doubles gradientX = Doubles::Gather(k_Gradients[0].data(), pair);
+        const Doubles gradientY = Doubles::Gather(k_Gradients[0].data() + 1, pair);
         return FuseAsScalar(gradientX, offset_x, gradientY * offset_y);
     }
 

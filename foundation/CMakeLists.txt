@@ -180,14 +180,15 @@ if(NOT EMSCRIPTEN)
         "include/math/QuaternionBackendDX.inl"
         "include/math/TranscendentalBackendDX.inl"
         "include/math/MathDoubleBackendAVX.inl"
-        "include/math/MathWideBackendAVX.inl")
+        "include/math/BatchBackendAVX.inl")
 elseif(EMSCRIPTEN)
     set(math_backend_source_files
         "include/math/MathBackendWASM.inl"
         "include/math/QuaternionBackendWASM.inl"
         "include/math/TranscendentalBackendWASM.inl"
-        "include/math/MathDoubleBackendScalar.inl"
-        "include/math/MathWideBackendScalar.inl")
+        "include/math/MathDoubleBackendWASM.inl"
+        "include/math/MathDoubleShared.inl"
+        "include/math/BatchBackendWASM.inl")
 else()
     message(FATAL_ERROR "Unsupported platform for math backend source files")
 endif()
@@ -199,6 +200,11 @@ set(maths_source_files
     "include/math/MathPolynomials.hpp"
     "include/math/MathDouble.hpp"
     "include/math/MathWide.hpp"
+    "include/math/Batch.hpp"
+    "include/math/Batch.inl"
+    "include/math/BatchHalves.inl"
+    "include/math/BatchDouble.hpp"
+    "include/math/BatchDouble.inl"
     "include/math/MathBits.hpp"
     "include/math/MathBits.inl"
     ${math_backend_source_files})

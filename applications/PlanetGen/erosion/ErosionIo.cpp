@@ -53,12 +53,12 @@ namespace
     [[nodiscard]] bool LoadEruptions(const std::filesystem::path& path, std::vector<planet::erosion::Eruption>& out_eruptions);
     // False when the model has no layers, or more than the shader takes.
     [[nodiscard]] bool ReadStrataModel(const nlohmann::json& model, geo::StrataGpuModel& out_model);
-    // Reads one model, or a list of them under "terranes" with the terrane id of each.
+    // Reads one model, or a list of them under "stacks" with the stack id of each.
     [[nodiscard]] bool LoadStrataJson(const std::filesystem::path& path,
                                       std::vector<geo::StrataGpuModel>& out_models,
-                                      std::vector<int32_t>& out_terranes);
+                                      std::vector<int32_t>& out_stacks);
     // The model of each cell. False when a cell's terrane has no model.
-    [[nodiscard]] bool IndexStrataModels(std::span<const float> terrane_id, std::span<const int32_t> terranes, std::vector<uint32_t>& out_index);
+    [[nodiscard]] bool IndexStrataModels(std::span<const float> stack_id, std::span<const int32_t> stacks, std::vector<uint32_t>& out_index);
     [[nodiscard]] bool WriteNpyRaw(const std::filesystem::path& file_path,
                                    std::string_view descr,
                                    int32_t height,
@@ -302,12 +302,12 @@ namespace planet::erosion
 
         if (std::filesystem::exists(strataPath))
         {
-            std::vector<int32_t> terranes;
-            std::vector<float> terraneId;
+            std::vector<int32_t> stacks;
+            std::vector<float> stackId;
 
-            if (!LoadStrataJson(strataPath, out_patch.StrataModels, terranes) ||
-                !loadOptionalField("terrane_id.npy", 0.0f, terraneId) ||
-                !IndexStrataModels(terraneId, terranes, out_patch.StrataIndex))
+            if (!LoadStrataJson(strataPath, out_patch.StrataModels, stacks) ||
+                !loadOptionalField("stack_id.npy", 0.0f, stackId) ||
+                !IndexStrataModels(stackId, stacks, out_patch.StrataIndex))
             {
                 std::cerr << std::format("PlanetErosionPatch: failed to load strata model {}\n", strataPath.string());
                 return false;
@@ -1306,10 +1306,10 @@ namespace
 
     bool LoadStrataJson(const std::filesystem::path& path,
                         std::vector<geo::StrataGpuModel>& out_models,
-                        std::vector<int32_t>& out_terranes)
+                        std::vector<int32_t>& out_stacks)
     {
         out_models.clear();
-        out_terranes.clear();
+        out_stacks.clear();
         std::ifstream file{ path };
         const nlohmann::json root = nlohmann::json::parse(file, nullptr, false);
 
@@ -1319,11 +1319,11 @@ namespace
         }
 
         const nlohmann::json single = nlohmann::json::array({ root });
-        const nlohmann::json& models = root.contains("terranes") ? root["terranes"] : single;
+        const nlohmann::json& models = root.contains("stacks") ? root["stacks"] : single;
 
         for (const nlohmann::json& model : models)
         {
-            out_terranes.push_back(model.value("terrane", 0));
+            out_stacks.push_back(model.value("stack", 0));
 
             if (!ReadStrataModel(model, out_models.emplace_back()))
             {
@@ -1334,25 +1334,25 @@ namespace
         return !out_models.empty();
     }
 
-    bool IndexStrataModels(std::span<const float> terrane_id, std::span<const int32_t> terranes, std::vector<uint32_t>& out_index)
+    bool IndexStrataModels(std::span<const float> stack_id, std::span<const int32_t> stacks, std::vector<uint32_t>& out_index)
     {
-        out_index.assign(terrane_id.size(), 0u);
+        out_index.assign(stack_id.size(), 0u);
 
-        if (terranes.size() < 2u)
+        if (stacks.size() < 2u)
         {
             return true;
         }
 
         foundation::DenseHashMap<int32_t, uint32_t> indexOf;
 
-        for (size_t i = 0u; i < terranes.size(); ++i)
+        for (size_t i = 0u; i < stacks.size(); ++i)
         {
-            indexOf.emplace(terranes[i], static_cast<uint32_t>(i));
+            indexOf.emplace(stacks[i], static_cast<uint32_t>(i));
         }
 
-        for (size_t i = 0u; i < terrane_id.size(); ++i)
+        for (size_t i = 0u; i < stack_id.size(); ++i)
         {
-            const auto place = indexOf.find(static_cast<int32_t>(terrane_id[i]));
+            const auto place = indexOf.find(static_cast<int32_t>(stack_id[i]));
 
             if (place == indexOf.end())
             {

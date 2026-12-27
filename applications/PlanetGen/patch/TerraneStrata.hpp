@@ -9,21 +9,13 @@
 #include <string_view>
 #include <vector>
 
-// One stack of rock layers for each terrane, from what the whole terrane is and where it has been. README, "Rock of a terrane".
+// The rock layers of each terrane, and the kind of cover at each place. README, "Rock of a terrane".
 namespace planet::patch
 {
     struct ContinuumFrameData;
 
     constexpr size_t k_TerraneIdCount{ 65536u };
     constexpr size_t k_RockFamilyCount{ 10u };
-
-    // The time that a terrane spent in each setting up to the chosen frame, in My, as a mean over its cells.
-    struct TerranePast
-    {
-        double ShelfMy{ 0.0 };
-        double WarmShelfMy{ 0.0 };
-        double DesertMy{ 0.0 };
-    };
 
     enum class StackKind : uint8_t
     {
@@ -37,10 +29,11 @@ namespace planet::patch
 
     [[nodiscard]] std::string_view ToString(StackKind kind) noexcept;
 
-    // One value per cell, all of the same size. DesertM and ShelfM in metres, the rest in kilometres.
+    // One value per cell, all of the same size. The shelf rock and DesertM in metres, the rest in kilometres.
     struct CoverLayers
     {
-        std::span<const float> ShelfM;
+        std::span<const float> WarmShelfM;
+        std::span<const float> CoolShelfM;
         std::span<const float> DesertM;
         std::span<const float> FillKm;
         std::span<const float> LavaKm;
@@ -61,7 +54,10 @@ namespace planet::patch
         double ElevationKm{ 0.0 };
         // the mean fold axis in the plane of the patch: x east, y south
         std::array<double, 2> FoldAxis{ 1.0, 0.0 };
-        TerranePast Past;
+        // the cover that is left, in metres, as a mean over the cells
+        double WarmShelfM{ 0.0 };
+        double CoolShelfM{ 0.0 };
+        double DesertM{ 0.0 };
     };
 
     // The size of the bands, faults and folds of a terrane. FoldFields draws them along the planet's fold direction.
@@ -83,31 +79,35 @@ namespace planet::patch
     {
         TerraneFacts Facts;
         StackKind Kind{ StackKind::Invalid };
-        // the sediment that its past laid down, before any wear
-        double DepositedM{ 0.0 };
         geo::StrataParams Params{};
         geo::StrataStack Stack{};
         TerraneStructure Structure;
     };
 
-    // Adds up the settings of every terrane, one frame at a time.
-    class TerranePastBuilder
+    // Counts how long each terrane was dry lowland in the desert belt, in My, as a mean over its cells. The tectonics
+    // keeps one while it runs (continuum README, "Desert time").
+    class DesertClock
     {
     public:
-        explicit TerranePastBuilder(uint32_t healpix_order);
+        // my_by_terrane has k_TerraneIdCount values
+        DesertClock(uint32_t healpix_order, std::span<const double> my_by_terrane);
 
-        void AddFrame(std::span<const float> terrane_id,
-                      std::span<const float> thickness_km,
-                      std::span<const float> elevation_km,
-                      double sea_level_km,
-                      double span_my);
-        [[nodiscard]] std::vector<TerranePast> Finish() const;
+        void Add(std::span<const float> terrane_id,
+                 std::span<const float> thickness_km,
+                 std::span<const float> elevation_km,
+                 double sea_level_km,
+                 double span_my);
+        [[nodiscard]] std::span<const double> MyByTerrane() const noexcept;
+        // The time of the terrane of each cell, 0 on sea floor.
+        void WriteCells(std::span<const float> terrane_id,
+                        std::span<const float> thickness_km,
+                        std::span<float> out_my) const noexcept;
 
     private:
         std::vector<float> absLatDeg;
-        std::vector<TerranePast> sums;
-        std::vector<double> frameCells;
-        std::vector<TerranePast> frameSums;
+        std::vector<double> myByTerrane;
+        std::vector<int32_t> crustCells;
+        std::vector<int32_t> desertCells;
     };
 
     // The facts of every terrane in ids (sorted, unique), over the whole sphere.
@@ -116,13 +116,31 @@ namespace planet::patch
                                                                const math::Double3& east,
                                                                const math::Double3& north);
 
+    // The stack that most of the terrane has.
     [[nodiscard]] TerraneStack BuildTerraneStack(const TerraneFacts& facts);
 
-    // The sand and dust that a terrane collected as dry lowland, in metres, before any wear.
-    [[nodiscard]] double DesertCoverM(const TerranePast& past) noexcept;
+    // The same terrane under another cover: its basement, folds and faults stay.
+    [[nodiscard]] TerraneStack WithKind(const TerraneStack& stack, StackKind kind) noexcept;
+
+    // Names one cover of one terrane. A float holds every one of them.
+    [[nodiscard]] int32_t StackId(int32_t terrane_id, StackKind kind) noexcept;
+
+    // The sand and dust that dry lowland collected, in metres, before any wear.
+    [[nodiscard]] std::vector<float> DesertCoverM(std::span<const float> desert_my);
 
     // The shelf rock that each cell of the planet still has, in metres. The markers already took off what wore away.
-    [[nodiscard]] std::vector<float> ShelfCoverM(std::span<const float> warm_carbonate_km, std::span<const float> cool_clastic_km);
+    struct ShelfRock
+    {
+        std::vector<float> WarmM;
+        std::vector<float> CoolM;
+    };
+
+    [[nodiscard]] ShelfRock ShelfRockM(std::span<const float> warm_carbonate_km,
+                                       std::span<const float> cool_clastic_km);
+
+    // The kind of cover that has the most rock in each cell, Invalid where there is less than a metre of all. Lava and
+    // basin fill have rock of their own and do not count.
+    [[nodiscard]] std::vector<StackKind> CoverKinds(const CoverLayers& layers);
 
     // Kilometres to metres, not below 0.
     [[nodiscard]] std::vector<float> PartM(std::span<const float> part_km);

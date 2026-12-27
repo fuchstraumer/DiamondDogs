@@ -1317,12 +1317,12 @@ def test_t32_a_stack_for_each_terrane() -> TestResult:
     start_m = (200.0 + (12.0 * np.minimum(yy, n - 1 - yy))).astype(np.float32)
     patch_dir = sp.write_patch(base / "patch", start_m, dx_m=dx, uplift_m_yr=np.full((n, n), 2.0e-4, np.float32))
     west = xx < n / 2
-    np.save(patch_dir / "terrane_id.npy", np.where(west, 40000.0, 7.0).astype(np.float32))
+    np.save(patch_dir / "stack_id.npy", np.where(west, 40000.0, 7.0).astype(np.float32))
     np.save(patch_dir / "cover_m.npy", np.zeros((n, n), np.float32))
     cake = json.loads(_layer_cake(patch_dir).read_text())
     rock = {"granitic": 0.25, "shale_slate": 1.4}
-    stacks = [{**cake, "terrane": tid, "basement": {**cake["basement"], "family": fam, "erodibility": rock[fam]}} for tid, fam in ((7, "shale_slate"), (40000, "granitic"))]
-    (patch_dir / "strata_model.json").write_text(json.dumps({"terranes": stacks}))
+    stacks = [{**cake, "stack": tid, "basement": {**cake["basement"], "family": fam, "erodibility": rock[fam]}} for tid, fam in ((7, "shale_slate"), (40000, "granitic"))]
+    (patch_dir / "strata_model.json").write_text(json.dumps({"stacks": stacks}))
     flags = ["--perturb-m=5", "--layers=uplift,fluvial,diffuse,talus,lakes", "--steps=200", "--dt-yr=10000", "--base-k=7e-6", "--audit"]
     out_dir = run_patch("T32", flags, patch_dir, base / "out")
     even_dir = run_patch("T32 even", [*flags, "--rock-contrast=0"], patch_dir, base / "even")
@@ -1356,11 +1356,11 @@ def test_t33_a_volcano_grows() -> TestResult:
     yy, xx = np.mgrid[0:n, 0:n].astype(np.float64)
     start_m = (300.0 + (4.0 * np.minimum(yy, n - 1 - yy))).astype(np.float32)
     patch_dir = sp.write_patch(base / "patch", start_m, dx_m=dx, uplift_m_yr=(1.0e-4 * (1.0 + (0.3 * np.sin(xx / 7.0) * np.sin(yy / 9.0)))).astype(np.float32))
-    np.save(patch_dir / "terrane_id.npy", np.full((n, n), 7.0, np.float32))
+    np.save(patch_dir / "stack_id.npy", np.full((n, n), 7.0, np.float32))
     np.save(patch_dir / "cover_m.npy", np.zeros((n, n), np.float32))
     cake = json.loads(_layer_cake(patch_dir).read_text())
-    stack = {**cake, "terrane": 7, "basement": {**cake["basement"], "family": "granitic", "erodibility": 0.25}}
-    (patch_dir / "strata_model.json").write_text(json.dumps({"terranes": [stack]}))
+    stack = {**cake, "stack": 7, "basement": {**cake["basement"], "family": "granitic", "erodibility": 0.25}}
+    (patch_dir / "strata_model.json").write_text(json.dumps({"stacks": [stack]}))
     meta = json.loads((patch_dir / "patch_meta.json").read_text()) if (patch_dir / "patch_meta.json").exists() else {}
     centre = [float(meta.get(key, 0.0)) + (0.5 * n * dx) for key in ("origin_x_m", "origin_y_m")]
     eruption = {"kind": "stratovolcano", "x_m": centre[0], "y_m": centre[1], "start_my": 0.3, "end_my": 1.0, "volume_km3": volume_km3}

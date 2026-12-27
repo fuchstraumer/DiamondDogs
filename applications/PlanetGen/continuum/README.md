@@ -230,6 +230,51 @@ segment carrying the full swell summed it to the 2.5 km clamp over the whole rif
 floor stood above the sea inside a flooded ring. Each segment now has swell / count (rift segments and the segmented
 drive arcs alike). `vor500_heat3_o7`: rift swell 1.1 to 1.2 km at most, the raised floors are gone, ledger 1.1e-9.
 
+## The timeline (`Timeline.hpp`)
+
+`Timeline` owns the time of a run: the step length, the time now, and the steps at which each listener is due. Nothing else decides when something happens.
+
+- **`SlowProcesses`** (every `k_SurfaceUpdateMy`): sea level, basin targets, plate bending and rifts. Only this listener writes what the physics reads.
+  The interval is 0.2 My since 2026-12-26 (her decision, for new planets), or one step where a step is longer (order 7 and below). It was 1 My. The crust moved under the old basin map, so the fill made knobs on the wrong cells.
+  Rifted plateau, 387 to 445 My, order 8: 5.1, 3.5, 0.07 and 0.00 knobs per million km2 of filled ground with 3, 1, 0.2 and 0.1 My, and 23.5, 16.7, 12.7 and 12.1 million km3 of fill. A whole run at order 8 takes about 11 minutes with it. Planets made before (the four chosen ones) come from the program of their time and do not repeat with this one.
+- **`SavedFrame`** (`--capture-every-my`): only watches. It measures the surface as it is now, with the plate bending of the last slow update, and writes nothing back.
+  Until 2026-12-26 each saved frame was also a slow update, so frames between whole My changed the planet: at order 5 and 200 My, 5 % of the land stood in another place with a frame every 0.7 My. Test C10.
+- Each listener is due at the start, at the step nearest to each multiple of its interval, and at the end.
+- The step has one length for the whole run, from the strongest drive of the span. So the span still changes the planet a little.
+
+## Checkpoints (`Checkpoint.hpp`, `SphereCheckpoint.hpp`)
+
+A checkpoint is the whole state of a run at one moment, in one file. A run that goes on from it gives the same bits as a run that never stopped (test C12).
+
+- `--checkpoint-every-my=50` writes one every 50 My and one at the end. `--stop-my=200` writes one at 200 My and stops. The length of the step and all due times stay those of the whole span.
+- `--resume=<file>` goes on. Give the options of the run again. Options that set the start (planet, seed, span, outline, drive) must be the same: the file has a hash of the start, and another start is refused.
+  Other options may change (`--wear`, `--argand`, `--capture-every-my`), so one checkpoint can have several futures. The output folder has only the frames from the checkpoint on.
+- **The moment is before all work that is due then.** The slow update of that time belongs to the run that goes on. So the end of a run, which is always a slow update, never gets into a checkpoint.
+- **What is in it:** every buffer that `CreateSimResources` makes with `createState`, `createHostState` or `createEmptyState`, and `HostRunState` (live mantle sources, heat under the continents, rifts, the active flood basalt, the volume at the start, desert time).
+  A new buffer that a later step reads must go through one of these. The maps of the markers are in it too, because a frame at that moment shows them.
+- **What is not:** all that a step makes again before it reads it (solver, drive, mantle swells, arcs, connected ocean).
+- Zero one block of the file and go on: the planet differs. This was done for each block (2026-12-26); only `Host.RiftEvents` changes no field, because it is the list for `summary.json`. At a time when a slow update is due, the sea state, the basin targets and the plate bending are made again, so only a stop between two updates tests them.
+- The file has the name `.part` until it is whole and on the disk. Raise `k_CheckpointVersion` when the meaning of a block changes, such as the layout of a marker.
+- Size: 7 MB at order 5, 450 MB at order 8, 1.8 GB at order 9.
+- Order 8 (Rifted plateau, stop at 252 My): all 34 fields of all 90 frames the same (2026-12-26).
+
+## A new order during a run (`SphereRefine.hpp`, `CellSplit.hpp`, `MarkerSplit.hpp`)
+
+`--resume=<checkpoint of order 8> --order=9` splits every cell in four and goes on. Give the other options of the run again. The split is a file of its own (`checkpoint_0430.0my_order9.ckpt`), and the run starts from it as from any checkpoint. It goes up one order at a time.
+
+HEALPix is nested: cell p has the children 4p to 4p + 3, all of one area. So a split needs no resampling between two grids, and "the mean of the children is the parent" is the law of mass.
+
+- **Thickness:** a plane through the parent, from a least squares fit to its four neighbours. The offsets of the children add up to zero, so the mean stays. The slope is cut until no child leaves the range of the parent and its neighbours. At a cliff the slope is zero, so a coast stays a coast and gets no false ridge.
+- **Parts of the crust** (volcanic crust, basalt, basin fill, thickness x stiffness, thickness x damage): the plane belongs to their share of the thickness, weighted with the thickness of the children. So the sum stays, and thin crust gets no impossible stiffness.
+- **Sea floor:** its age has a slope too. The child of a continent can be thin enough to be sea floor. It takes the age of the sea floor beside it. The height follows from the age.
+- **Markers** keep their place and their words. A child needs three; the missing ones are copies of the nearest markers of the parent cell. Without them the marker pass takes the child for new crust and gives it basalt and a new terrane. A copy turns its deformation into the axes of its new place.
+- **Sums over cells** (`ArcBudget`) grow by four, because a cell has a quarter of the area. The start volume is state (`Host.StartVolume`), because the noise of the start is another planet at another order.
+- **The moment** must be a slow update. The sea level, the basins and the plate bending are then made again at the new order at once. The time moves to the nearest step of the new order, less than one coarse step.
+- **A new block needs a rule** in `k_BlockRules`. Without one the split stops.
+
+**The split adds no detail.** It gives the same planet without stairs. The physics makes the detail, in the My that follow. Rifted plateau, split at 430 My and run for 15 My at order 9 (2026-12-26): the same land and sea on 99.6 % of the planet, heights 51 m apart (rms, on land), highest point 4.58 against 4.57 km. Coasts and scarps get finer. The inside of old, wide ranges does not: half of the inland cells of order 8 have less than 7 m of relief between their children.
+Order 9 needs about 8 GB on the GPU and 12.5 s per My (order 8 alone: about 1 s). Test C13, and `CellSplit` and `MarkerSplit` in `planet_continuum_tests`.
+
 ## Captures (sphere)
 
 The sheet is 3 x 2 panels (2304 x 768): atlas, thickness, mantle / trait, strain rate, motion. The mantle panel shows
@@ -347,9 +392,17 @@ median 1.23 km (was 0.99), > 3 km 16.0 % (was 12.4 %). Run `floor_o8_swiss_f4_t3
 - **`land_my`:** My since the rock came above the sea, -1 under it. Land at the start has the age of the run. It agrees with a walk back over 150 My for 97 % of the land (order 6).
 - **`hot_my`:** My since the crust was stretched or magma came in. Crust that never was has the age of the run.
 - **`volc_intensity`** has 4 bits.
-- `--capture-every-my` does not change the planet when it is a whole number of My ("Sea level").
+- `--capture-every-my` does not change the planet ("The timeline").
 - **`terrane_id`** ("Terranes" below).
 - None of these acts on the crust: heights, terranes and velocities stay the same bit for bit.
+
+**The order of the markers in a cell** comes from a hash of their place, and for two markers at one place from their content (`OrderTiedMarkersByContent`). It must not come from the slot, because an atomic counter gives the slot. Two markers can round to one place (steps of about 0.4 m), and then they move as one for good.
+Order 8 has a few such pairs; until 2026-12-26 they changed the last digit of a few averages from run to run. Proof: a program that turns the slot order round gives the same bits (34 fields, 90 frames, order 8). With many pairs, forced in a small run, the slot order changed the whole planet.
+
+## Desert time
+
+The erosion wants to know how long each terrane was dry lowland (0.05 to 0.7 km above the sea) between 15 and 35 degrees of latitude: that made its sand. `planet::patch::DesertClock` counts it on the CPU at each slow update, as a mean over the cells of the terrane, and the frames have it as `desert_my`.
+It only counts, and nothing in the physics reads it. It is state (`Host.DesertMy`), so a run that goes on keeps the count. Test C14 counts it again from saved frames.
 
 ## Terranes
 
@@ -375,7 +428,7 @@ fudge (0.3 km: 131 basins, 1.3 %). Whether a depression holds water is the resul
 and climate: L1 erosion decides it. L0 keeps the depressions alive (the margin deposit skips inland basins) and hands
 their depth to L1.
 
-**Partial basin infill (`k_DenudeBasinShare`, `k_BasinHalfFillMy`).** A fifth of the denuded volume goes into closed inland basins. Every 1 My the depression solve writes a fill
+**Partial basin infill (`k_DenudeBasinShare`, `k_BasinHalfFillMy`).** A fifth of the denuded volume goes into closed inland basins. Every 0.2 My the depression solve writes a fill
 target per basin cell to `Sphere.BasinTarget`: a flat floor a part of the basin's depth up from
 its deepest point. The part is so large that a basin fills half of the depth that it has left in 5 My at most, however often the target is set. So a deep basin stays a basin (Baikal: about 7 km of sediment under
 1.6 km of water). The sink fills basin cells by room up to that target, and never denudes a basin cell (so the room it
@@ -455,7 +508,7 @@ height distribution; judge it by eye (`crat_o8_*` against `den3_o8_*` in `build/
 ## Sea level (sphere)
 
 The sea holds the water of the planet file (`Water`, with the density from `Salinity`), and the amount never changes (2026-12-25).
-Every 1 My (`k_SurfaceUpdateMy`) `SolveSeaLevelForWaterVolume` finds the level at which the surface holds that volume, with the depth of the sea floor from its age, trenches,
+Every 0.2 My (`k_SurfaceUpdateMy`) `SolveSeaLevelForWaterVolume` finds the level at which the surface holds that volume, with the depth of the sea floor from its age, trenches,
 flexure and swells. The wear and the volcanoes measure height against that sea until the next update. The same update sets the lakes, the basin targets, the bending of the plate and the heat rifts. Saving a frame changes none of them (test C10); until 2026-12-25 all of this happened only when a frame was saved. A planet with no water has its sea level at its lowest point.
 
 - **Size matters.** One Earth ocean on a planet of 0.6 Earth radii is 2.8 times as deep, and drowns it.

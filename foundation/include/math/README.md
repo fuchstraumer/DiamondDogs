@@ -88,15 +88,41 @@ Float4x4 f4x4 = FromMatrix<Float4x4>(m); // Explicit template required for Matri
 *   **Hot loops:** if a loop over many `Double3` values is hot, write a file-local AVX2 (`__m256d`) kernel in the
     `.cpp`. The maintainer moves proven kernels into this library, with a scalar WASM fallback.
 
-## 8. Wide vectors
+## 8. Batches
 
-`MathWide.hpp` has eight lanes for loops over long arrays: `FloatVector8`, `IntVector8` and `VectorMask8`. One lane is one cell of a
-field. Use `Vector` for one 3D or 4D value. The backends are AVX2 and plain loops (`DD_MATH_WIDE_FORCE_SCALAR`).
+`Batch.hpp` has `Batch<T, N>`: N items of T side by side, one lane per item, for loops over long arrays. T is `float` or `int32_t`.
+`BatchDouble.hpp` adds `Batch<double, 4>`. Use `Vector` or `DoubleVector` for one 3D or 4D value.
 
+**N is a count of items, not a register size.** The backend decides how many registers that takes:
+
+| | AVX2 | WASM SIMD128 |
+|---|---|---|
+| `Batch<float, 8>`, `Batch<int32_t, 8>` | one register | two |
+| `Batch<float, 4>`, `Batch<int32_t, 4>` | one, of 128 bits | one |
+| `Batch<double, 4>` | one | two |
+| 16 lanes and more | two and more | four and more |
+
+*   **Name the count once per loop**, and write no other 4 or 8: `constexpr int32_t k_Lanes = math::k_FloatLanes;`. A loop that has
+    doubles in it uses `k_DoubleLanes` for all its types.
+*   **A float sum keeps a fixed count**, for example `Batch<float, 8>`. The bits of a sum depend on the count, so a count that follows
+    the machine changes the result from machine to machine.
+*   **One `BatchMask<N>` serves all types** of a loop: a compare of floats can select doubles.
+*   **`MultiplyAdd` rounds once on the desktop and twice on WASM** (`k_FusesMultiplyAdd`), so the last bits can differ there.
+*   **`Min` and `Max` of a batch** give the same lane as `std::min` and `std::max` on a tie, signed zeros included. Those of
+    `DoubleVector` give the other operand.
+*   `Batch::Ramp(first)` is first, first + 1, and so on.
 *   **Do not load data that overlaps a store of a moment ago.** A load that is only partly inside a fresh store cannot take the
     data from the store buffer, and it stalls. An in-place sweep over a row does this. Hold the store back by one group.
 *   **The last group** of a row can overlap the one before it, when the result of a cell does not depend on being done twice.
-*   `Min` and `Max` give the same lane as `std::min` and `std::max` on a tie, signed zeros included.
-*   Gathers help when the scalar loop mispredicts its branches. They do not help a loop that waits for memory.
+*   Gathers help when the scalar loop mispredicts its branches. They do not help a loop that waits for memory. WASM has no gather: it is
+    one load per lane.
+*   `StoredBatch<T, N>` is the form that you can keep in memory.
+
+`FloatVector8`, `IntVector8`, `VectorMask8` (`MathWide.hpp`), `IntVector4` and `VectorMaskD` (`MathDouble.hpp`) are older names of these
+types. New code uses `Batch`.
+
+The backends are AVX2, WASM SIMD128 and plain loops (`DD_MATH_BATCH_FORCE_SCALAR`, for all types above and for `MathDouble.hpp`).
+`Batch.hpp` declares each function once. A backend file defines it for the counts that fit a register, and `BatchHalves.inl` makes the larger
+counts from two halves. `BatchTests.cpp` tests every count on every backend.
 
 Note that all matrix types are default-initialized (when not given constructor arguments) as identity matrices.

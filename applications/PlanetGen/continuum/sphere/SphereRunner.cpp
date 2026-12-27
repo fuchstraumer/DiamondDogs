@@ -4,14 +4,18 @@
 #include "GpuBicgStabRunner.hpp"
 #include "GpuSolverTypes.hpp"
 #include "PatchTransforms.hpp"
+#include "TerraneStrata.hpp"
 #include "TerraneWeld.hpp"
 #include "geo/Drainage.hpp"
 #include "geo/Healpix.hpp"
 #include "LoomKeys.hpp"
 #include "ResourceFuture.hpp"
 #include "ResourceTypes.hpp"
+#include "Checkpoint.hpp"
+#include "SphereCheckpoint.hpp"
 #include "SphereConstants.hpp"
 #include "SphereGpu.hpp"
+#include "SphereGraphCommon.hpp"
 #include "SphereMesh.hpp"
 #include "MantleSources.hpp"
 #include "SphereScene.hpp"
@@ -82,6 +86,7 @@ namespace
                             const GraphConfig& cfg,
                             const RunOptions& options,
                             std::span<const MgLevelKeys> level_keys,
+                            const CheckpointReader* checkpoint,
                             UniformsHost& out_uniforms,
                             SimResources& out_sim)
     {
@@ -109,6 +114,66 @@ namespace
         out_uniforms = MakeUniforms(mesh, scene, options, cfg.SmoothSweeps, cfg.ChannelSubsteps);
 
         SimBuffers& bufs = out_sim.Buffers;
+        // All state goes through createState, createHostState or createEmptyState, so that a checkpoint has it and a
+        // run can go on from it.
+        using BufferKey = loom::ResourceKey<loom::Buffer>;
+        using StartBytes = std::optional<std::span<const std::byte>>;
+        const auto saved = [&](BufferKey key, uint64_t byte_size) -> StartBytes
+        {
+            const StartBytes block = checkpoint->Block(key.Name);
+
+            if (!block.has_value() || block->size() != byte_size)
+            {
+                std::cerr << std::format("PlanetContinuumSphere: the checkpoint has no valid block {}\n", key.Name);
+                return std::nullopt;
+            }
+
+            return block;
+        };
+        const auto savedOr = [&](BufferKey key, std::span<const std::byte> at_start) -> StartBytes
+        {
+            return (checkpoint != nullptr) ? saved(key, at_start.size()) : StartBytes{ at_start };
+        };
+        const auto listAsState = [&](BufferKey key, uint64_t byte_size, GraphicsResource handle)
+        {
+            out_sim.State.push_back(StateBuffer{ .Name = key.Name, .Buffer = handle, .ByteSize = byte_size });
+        };
+        const auto createState = [&](BufferKey key, std::span<const std::byte> at_start, GraphicsResource& out_handle)
+        {
+            const StartBytes bytes = savedOr(key, at_start);
+            const bool made = bytes.has_value()
+                && CreateAndSupplyBufferBytes(resources, graph, key, *bytes, key.Name, out_handle);
+            listAsState(key, at_start.size(), out_handle);
+            return made;
+        };
+        const auto createHostState = [&](BufferKey key, std::span<const std::byte> at_start, GraphicsResource& out_handle)
+        {
+            const StartBytes bytes = savedOr(key, at_start);
+            const bool made = bytes.has_value()
+                && CreateAndSupplyHostWriteBufferBytes(resources, graph, key, *bytes, key.Name, out_handle);
+            listAsState(key, at_start.size(), out_handle);
+            return made;
+        };
+        // MarkerInitGroup writes these at the start of a run
+        const auto createEmptyState = [&](BufferKey key, int64_t byte_size, GraphicsResource& out_handle)
+        {
+            const uint64_t size = static_cast<uint64_t>(byte_size);
+            const StartBytes bytes = (checkpoint != nullptr) ? saved(key, size) : std::nullopt;
+            bool made = false;
+
+            if (bytes.has_value())
+            {
+                made = CreateAndSupplyBufferBytes(resources, graph, key, *bytes, key.Name, out_handle);
+            }
+            else if (checkpoint == nullptr)
+            {
+                made = CreateAndSupplyEmptyBuffer(resources, graph, key, size, key.Name, out_handle);
+            }
+
+            listAsState(key, size, out_handle);
+            return made;
+        };
+
         const bool created =
             CreateAndSupplyUniformBuffer(resources, graph, ParamsKey, out_uniforms, bufs.Params) &&
             CreateAndSupplyBufferBytes(resources, graph, CellPosKey, std::as_bytes(std::span{ mesh.CellPos }), "Sphere.CellPos", bufs.CellPos) &&
@@ -118,29 +183,29 @@ namespace
             CreateAndSupplyBufferBytes(resources, graph, EdgeMidDistKey, std::as_bytes(std::span{ mesh.EdgeMidDist }), "Sphere.EdgeMidDist", bufs.EdgeMidDist) &&
             CreateAndSupplyBufferBytes(resources, graph, CellNbrsKey, std::as_bytes(std::span{ mesh.CellNbrs }), "Sphere.CellNbrs", bufs.CellNbrs) &&
             CreateAndSupplyBufferBytes(resources, graph, CellNbrWKey, std::as_bytes(std::span{ mesh.CellNbrW }), "Sphere.CellNbrW", bufs.CellNbrW) &&
-            CreateAndSupplyBufferBytes(resources, graph, ThicknessKey, std::as_bytes(std::span{ scene.T0 }), "Sphere.Thickness", bufs.Thickness) &&
-            CreateAndSupplyBufferBytes(resources, graph, VolcKey, std::as_bytes(std::span{ zeroCells }), "Sphere.Volc", bufs.Volc) &&
-            CreateAndSupplyBufferBytes(resources, graph, TraitKey, std::as_bytes(std::span{ scene.Trait0 }), "Sphere.Trait", bufs.Trait) &&
-            CreateAndSupplyBufferBytes(resources, graph, DamageKey, std::as_bytes(std::span{ zeroCells }), "Sphere.Damage", bufs.Damage) &&
-            CreateAndSupplyBufferBytes(resources, graph, LipKey, std::as_bytes(std::span{ scene.Lip0 }), "Sphere.Lip", bufs.Lip) &&
-            CreateAndSupplyBufferBytes(resources, graph, TerraneSeedKey, std::as_bytes(std::span{ scene.TerraneSeed }), "Sphere.TerraneSeed", bufs.TerraneSeed) &&
-            CreateAndSupplyBufferBytes(resources, graph, BasinFillKey, std::as_bytes(std::span{ zeroCells }), "Sphere.BasinFill", bufs.BasinFill) &&
-            CreateAndSupplyHostWriteBufferBytes(resources, graph, LipDepositKey, std::as_bytes(std::span{ zeroCells }), "Sphere.LipDeposit", bufs.LipDeposit) &&
-            CreateAndSupplyHostWriteBufferBytes(resources, graph, BasinTargetKey, std::as_bytes(std::span{ noBasinTargets }), "Sphere.BasinTarget", bufs.BasinTarget) &&
+            createState(ThicknessKey, std::as_bytes(std::span{ scene.T0 }), bufs.Thickness) &&
+            createState(VolcKey, std::as_bytes(std::span{ zeroCells }), bufs.Volc) &&
+            createState(TraitKey, std::as_bytes(std::span{ scene.Trait0 }), bufs.Trait) &&
+            createState(DamageKey, std::as_bytes(std::span{ zeroCells }), bufs.Damage) &&
+            createState(LipKey, std::as_bytes(std::span{ scene.Lip0 }), bufs.Lip) &&
+            createState(TerraneSeedKey, std::as_bytes(std::span{ scene.TerraneSeed }), bufs.TerraneSeed) &&
+            createState(BasinFillKey, std::as_bytes(std::span{ zeroCells }), bufs.BasinFill) &&
+            createHostState(LipDepositKey, std::as_bytes(std::span{ zeroCells }), bufs.LipDeposit) &&
+            createHostState(BasinTargetKey, std::as_bytes(std::span{ noBasinTargets }), bufs.BasinTarget) &&
             CreateAndSupplyHostWriteBufferBytes(resources, graph, ConnectedOceanKey, std::as_bytes(std::span{ zeroCells }), "Sphere.ConnectedOcean", bufs.ConnectedOcean) &&
-            CreateAndSupplyHostWriteBufferBytes(resources, graph, SeaStateKey, std::as_bytes(std::span{ initialSeaState }), "Sphere.SeaState", bufs.SeaState) &&
-            CreateAndSupplyBufferBytes(resources, graph, EdotKey, std::as_bytes(std::span{ zeroCells }), "Sphere.Edot", bufs.Edot) &&
-            CreateAndSupplyBufferBytes(resources, graph, OceanStateKey, std::as_bytes(std::span{ initOceanState }), "Sphere.OceanState", bufs.OceanState) &&
-            CreateAndSupplyBufferBytes(resources, graph, OceanElevKey, std::as_bytes(std::span{ initOceanElev }), "Sphere.OceanElev", bufs.OceanElev) &&
-            CreateAndSupplyBufferBytes(resources, graph, ArcBudgetKey, std::as_bytes(std::span{ zeroArcBudget }), "Sphere.ArcBudget", bufs.ArcBudget) &&
+            createHostState(SeaStateKey, std::as_bytes(std::span{ initialSeaState }), bufs.SeaState) &&
+            createState(EdotKey, std::as_bytes(std::span{ zeroCells }), bufs.Edot) &&
+            createState(OceanStateKey, std::as_bytes(std::span{ initOceanState }), bufs.OceanState) &&
+            createState(OceanElevKey, std::as_bytes(std::span{ initOceanElev }), bufs.OceanElev) &&
+            createState(ArcBudgetKey, std::as_bytes(std::span{ zeroArcBudget }), bufs.ArcBudget) &&
             CreateReadbackBuffer(resources, sizeof(float) * 16u, "Sphere.ArcBudgetReadback", bufs.ArcBudgetReadback) &&
-            CreateAndSupplyBufferBytes(resources, graph, FlexureOffsetKey, std::as_bytes(std::span{ zeroCells }), "Sphere.FlexureOffset", bufs.FlexureOffset) &&
+            createState(FlexureOffsetKey, std::as_bytes(std::span{ zeroCells }), bufs.FlexureOffset) &&
             CreateAndSupplyBufferBytes(resources, graph, DynamicTopoKey, std::as_bytes(std::span{ zeroCells }), "Sphere.DynamicTopo", bufs.DynamicTopo) &&
             CreateAndSupplyBufferBytes(resources, graph, DriveAKey, std::as_bytes(std::span{ scene.DriveA }), "Sphere.DriveA", bufs.DriveA) &&
             CreateAndSupplyBufferBytes(resources, graph, DriveBKey, std::as_bytes(std::span{ scene.DriveB }), "Sphere.DriveB", bufs.DriveB) &&
             CreateAndSupplyBufferBytes(resources, graph, DriveKey, std::as_bytes(std::span{ zeroCellVec4 }), "Sphere.Drive", bufs.Drive) &&
-            CreateAndSupplyHostWriteBufferBytes(resources, graph, MantleSourcesKey, std::as_bytes(std::span{ scene.MantleSourceRecords }), "Sphere.MantleSources", bufs.MantleSources) &&
-            CreateAndSupplyBufferBytes(resources, graph, VelKey, std::as_bytes(std::span{ zeroCellVec4 }), "Sphere.Vel", bufs.Vel) &&
+            createHostState(MantleSourcesKey, std::as_bytes(std::span{ scene.MantleSourceRecords }), bufs.MantleSources) &&
+            createState(VelKey, std::as_bytes(std::span{ zeroCellVec4 }), bufs.Vel) &&
             CreateReadbackBuffer(resources, sizeof(float) * static_cast<uint64_t>(mesh.CellCount), "Sphere.CellReadback", bufs.CellReadback) &&
             CreateReadbackBuffer(resources, sizeof(float) * 4u * static_cast<uint64_t>(mesh.CellCount), "Sphere.FoldFieldReadback", bufs.FoldFieldReadback);
 
@@ -151,15 +216,19 @@ namespace
             const std::vector<int32_t> zeroAlloc(static_cast<size_t>(k_MarkerAllocHeaderInts + cfg.MarkerPoolTiles), 0);
             const std::vector<float> zeroRockFamily(static_cast<size_t>(mesh.CellCount) * static_cast<size_t>(k_MarkerFamilyCount), 0.0f);
             const std::vector<float> zeroVolcHistory(static_cast<size_t>(mesh.CellCount) * 4u, 0.0f);
+            const detail::GraphBufferSizes sizes = detail::GetGraphBufferSizes(cfg);
             markerCreated =
-                CreateAndSupplyBufferBytes(resources, graph, MarkerAllocatorKey, std::as_bytes(std::span{ zeroAlloc }), "Sphere.MarkerAllocator", bufs.MarkerAllocator) &&
-                CreateAndSupplyBufferBytes(resources, graph, RockFamilyKey, std::as_bytes(std::span{ zeroRockFamily }), "Sphere.RockFamily", bufs.RockFamily) &&
-                CreateAndSupplyBufferBytes(resources, graph, FoldFieldKey, std::as_bytes(std::span{ zeroCellVec4 }), "Sphere.FoldField", bufs.FoldField) &&
-                CreateAndSupplyBufferBytes(resources, graph, MarkerHistoryKey, std::as_bytes(std::span{ zeroCellVec4 }), "Sphere.MarkerHistory", bufs.MarkerHistory) &&
-                CreateAndSupplyBufferBytes(resources, graph, VolcHistoryKey, std::as_bytes(std::span{ zeroVolcHistory }), "Sphere.VolcHistory", bufs.VolcHistory) &&
+                createEmptyState(MarkerPoolKey, sizes.MarkerPool, bufs.MarkerPool) &&
+                createEmptyState(MarkerPageTableKey, sizes.MarkerTileU1, bufs.MarkerPageTable) &&
+                createEmptyState(MarkerTileCountKey, sizes.MarkerTileU1, bufs.MarkerTileCount) &&
+                createState(MarkerAllocatorKey, std::as_bytes(std::span{ zeroAlloc }), bufs.MarkerAllocator) &&
+                createState(RockFamilyKey, std::as_bytes(std::span{ zeroRockFamily }), bufs.RockFamily) &&
+                createState(FoldFieldKey, std::as_bytes(std::span{ zeroCellVec4 }), bufs.FoldField) &&
+                createState(MarkerHistoryKey, std::as_bytes(std::span{ zeroCellVec4 }), bufs.MarkerHistory) &&
+                createState(VolcHistoryKey, std::as_bytes(std::span{ zeroVolcHistory }), bufs.VolcHistory) &&
                 CreateReadbackBuffer(resources, sizeof(float) * 4u * static_cast<uint64_t>(mesh.CellCount), "Sphere.VolcHistoryReadback", bufs.VolcHistoryReadback) &&
-                CreateAndSupplyBufferBytes(resources, graph, TectHistoryKey, std::as_bytes(std::span{ zeroVolcHistory }), "Sphere.TectHistory", bufs.TectHistory) &&
-                CreateAndSupplyBufferBytes(resources, graph, RockTimesKey, std::as_bytes(std::span{ zeroVolcHistory }), "Sphere.RockTimes", bufs.RockTimes) &&
+                createState(TectHistoryKey, std::as_bytes(std::span{ zeroVolcHistory }), bufs.TectHistory) &&
+                createState(RockTimesKey, std::as_bytes(std::span{ zeroVolcHistory }), bufs.RockTimes) &&
                 CreateReadbackBuffer(resources, sizeof(float) * 4u * static_cast<uint64_t>(mesh.CellCount), "Sphere.TectHistoryReadback", bufs.TectHistoryReadback) &&
                 CreateReadbackBuffer(resources, sizeof(float) * 4u * static_cast<uint64_t>(mesh.CellCount), "Sphere.RockTimesReadback", bufs.RockTimesReadback) &&
                 CreateReadbackBuffer(resources, sizeof(int32_t) * static_cast<uint64_t>(k_MarkerAllocHeaderInts + cfg.MarkerPoolTiles), "Sphere.MarkerAllocReadback", bufs.MarkerAllocReadback) &&
@@ -365,6 +434,7 @@ namespace
                            const RunOptions& options,
                            const UniformsHost& initialUniforms,
                            const SimResources& sim,
+                           const CheckpointReader* checkpoint,
                            RunResult& out_result)
     {
         loom::Graph* const graph = &graph_ref;
@@ -386,26 +456,30 @@ namespace
         frameCapture = std::make_unique<capture::FrameCapture>(resources, 1u, options.OutDir, 4u);
     }
 
-    double v0 = 0.0;
-
-    for (const float tVal : scene.T0)
-    {
-        v0 += static_cast<double>(tVal);
-    }
-
-    v0 *= mesh.CellAreaKm2;
-
     std::vector<float> scratchCell(static_cast<size_t>(mesh.CellCount), 0.0f);
     std::vector<float> scratchTrait(static_cast<size_t>(mesh.CellCount), 0.0f);
     // Live mantle sources: heat-driven rifts are added at captures into the reserved slots
-    std::vector<MantleSourceSpec> liveSources = scene.MantleSources;
+    std::optional<HostRunState> hostStart = (checkpoint != nullptr) ? LoadHostState(*checkpoint) : StartHostState(mesh, scene);
+
+    if (!hostStart.has_value())
+    {
+        return false;
+    }
+
+    HostRunState host = std::move(*hostStart);
+    const double v0 = host.StartVolumeKm3;
+    planet::patch::DesertClock desertClock{ mesh.Order, host.DesertMy };
+    std::vector<MantleSourceSpec>& liveSources = host.LiveSources;
     std::vector<float> liveRecords = scene.MantleSourceRecords;
     const size_t sourceSlots = scene.MantleSourceRecords.size() / (k_MantleSourceStride * 4u);
-    HeatRiftState heatRifts = MakeHeatRiftState(0.0);
+    HeatRiftState& heatRifts = host.HeatRifts;
+    const foundation::content::Hash128 startHash = HashOfStart(mesh, scene);
+    const int32_t firstStep = scene.Time.Step();
     std::vector<float> scratchDynTopo(static_cast<size_t>(mesh.CellCount), 0.0f);
     std::vector<float> scratchOceanElev(static_cast<size_t>(mesh.CellCount), 0.0f);
     std::vector<float> scratchOceanState(static_cast<size_t>(mesh.CellCount) * 2u, 0.0f);
     std::vector<float> scratchFlexure(static_cast<size_t>(mesh.CellCount), 0.0f);
+    std::vector<float> scratchDesertIds(static_cast<size_t>(mesh.CellCount), 0.0f);
     std::vector<float> scratchElevation(static_cast<size_t>(mesh.CellCount), 0.0f);
     std::vector<float> scratchElevAboveSea(static_cast<size_t>(mesh.CellCount), 0.0f);
     std::vector<uint8_t> scratchConnectedOceanU8(static_cast<size_t>(mesh.CellCount), 0u);
@@ -415,7 +489,6 @@ namespace
     std::vector<float> scratchRockFamily(static_cast<size_t>(mesh.CellCount) * static_cast<size_t>(k_MarkerFamilyCount), 0.0f);
     std::vector<float> scratchFoldField(static_cast<size_t>(mesh.CellCount) * 4u, 0.0f);
     std::vector<float> lipFootprintKm(static_cast<size_t>(mesh.CellCount), 0.0f);
-    int32_t activeLipSourceIdx = -1;
     const bool markersActive = mesh.Order >= 3u;
     std::optional<planet::patch::ContinuumArchiveWriter> rawArchive;
     int32_t rawFrameIdx = 0;
@@ -424,6 +497,7 @@ namespace
     std::vector<float> scratchFoldStrike;
     std::vector<float> scratchFoldShortening;
     std::vector<float> scratchTerraneId;
+    std::vector<float> scratchDesertMy;
     std::vector<float> scratchPeakDamage;
     std::vector<float> scratchVelEast;
     std::vector<float> scratchVelNorth;
@@ -454,23 +528,24 @@ namespace
     std::vector<double> rawSeaLevels;
     std::vector<ShelfStats> capturedShelf;
     std::vector<int32_t> ptItersPerStep;
-    ptItersPerStep.reserve(static_cast<size_t>(scene.Steps) + 1u);
+    ptItersPerStep.reserve(static_cast<size_t>(scene.Time.StepCount()) + 1u);
     std::vector<float> stepTimeMy;
     std::vector<float> ptInitResidPerStep;
     std::vector<float> ptFinalResidPerStep;
-    stepTimeMy.reserve(static_cast<size_t>(scene.Steps) + 1u);
-    ptInitResidPerStep.reserve(static_cast<size_t>(scene.Steps) + 1u);
-    ptFinalResidPerStep.reserve(static_cast<size_t>(scene.Steps) + 1u);
+    stepTimeMy.reserve(static_cast<size_t>(scene.Time.StepCount()) + 1u);
+    ptInitResidPerStep.reserve(static_cast<size_t>(scene.Time.StepCount()) + 1u);
+    ptFinalResidPerStep.reserve(static_cast<size_t>(scene.Time.StepCount()) + 1u);
 
     if (options.DumpRawFrames && !options.OutDir.empty())
     {
         uint32_t maxRawFrames = 0u;
 
-        for (const int32_t captureStep : scene.CaptureSteps)
+        for (const int32_t captureStep : scene.Time.DueSteps(TimelineListener::SavedFrame))
         {
-            const double captureMy = static_cast<double>(captureStep) * scene.DtMy;
+            const double captureMy = static_cast<double>(captureStep) * scene.Time.StepMy();
+            const bool inRun = captureStep >= firstStep && captureStep <= scene.Time.LastStep();
 
-            if (captureMy >= options.DumpRawFromMy && captureMy <= options.DumpRawToMy)
+            if (inRun && captureMy >= options.DumpRawFromMy && captureMy <= options.DumpRawToMy)
             {
                 ++maxRawFrames;
             }
@@ -513,6 +588,7 @@ namespace
                 channels.push_back(planet::patch::PconChannelSpec{ "fold_strike", 3u, planet::patch::PconElementType::Float32 });
                 channels.push_back(planet::patch::PconChannelSpec{ "fold_shortening", 1u, planet::patch::PconElementType::Float32 });
                 channels.push_back(planet::patch::PconChannelSpec{ "terrane_id", 1u, planet::patch::PconElementType::Float32 });
+                channels.push_back(planet::patch::PconChannelSpec{ "desert_my", 1u, planet::patch::PconElementType::Float32 });
                 channels.push_back(planet::patch::PconChannelSpec{ "peak_damage", 1u, planet::patch::PconElementType::Float32 });
                 channels.push_back(planet::patch::PconChannelSpec{ "volc_source", 1u, planet::patch::PconElementType::Float32 });
                 channels.push_back(planet::patch::PconChannelSpec{ "last_eruption_my", 1u, planet::patch::PconElementType::Float32 });
@@ -532,6 +608,7 @@ namespace
                 scratchFoldStrike.resize(nCells * 3u, 0.0f);
                 scratchFoldShortening.resize(nCells, 0.0f);
                 scratchTerraneId.resize(nCells, 0.0f);
+                scratchDesertMy.resize(nCells, 0.0f);
                 scratchPeakDamage.resize(nCells, 0.0f);
                 scratchVolcHistory.resize(nCells * 4u, 0.0f);
                 scratchVolcSource.resize(nCells, 0.0f);
@@ -609,7 +686,7 @@ namespace
 
     const auto wallStart = std::chrono::steady_clock::now();
 
-    if (markersActive)
+    if (markersActive && checkpoint == nullptr)
     {
         if (!TickGroup(*graph, resources, MarkerInitGroup, gpuBook))
         {
@@ -617,9 +694,22 @@ namespace
         }
     }
 
-    for (int32_t step = 0; step <= scene.Steps; ++step)
+    for (Timeline time = scene.Time;; time.Advance())
     {
-        const double tMy = static_cast<double>(step) * scene.DtMy;
+        const int32_t step = time.Step();
+        const double tMy = time.NowMy();
+        const bool checkpointDue = time.IsDue(TimelineListener::Checkpoint) || (time.AtEnd() && time.StopsEarly());
+
+        if (checkpointDue && step != firstStep)
+        {
+            host.DesertMy.assign_range(desertClock.MyByTerrane());
+
+            if (!SaveCheckpoint(resources, *graph, sim, mesh, time, startHash, host, options.OutDir))
+            {
+                return false;
+            }
+        }
+
         float driveAlpha = 0.0f;
 
         if (scene.DriveBlendEndMy > scene.DriveBlendStartMy)
@@ -732,18 +822,20 @@ namespace
             return false;
         }
 
-        const bool shouldCapture = (nextCaptureIdx < scene.CaptureSteps.size() && scene.CaptureSteps[nextCaptureIdx] == step);
+        const bool slowProcessesDue = time.IsDue(TimelineListener::SlowProcesses);
+        const bool shouldCapture = time.IsDue(TimelineListener::SavedFrame);
         const bool rawFrame = options.DumpRawFrames && shouldCapture
             && tMy >= options.DumpRawFromMy && tMy <= options.DumpRawToMy;
-        const bool isFinal = (step == scene.Steps);
+        const bool isFinal = time.AtEnd();
         double seaLevelKm = 0.0;
         float dynTopoMean = 0.0f;
         DepressionStats depressions{};
         std::array<float, 16> arcBudgetVals{};
 
-        if (std::ranges::binary_search(scene.SurfaceSteps, step))
+        // A frame measures the surface as it is now. Only the slow processes write what the physics reads.
+        if (slowProcessesDue || shouldCapture || isFinal)
         {
-            if (options.World.ElasticThicknessKm > 0.0)
+            if (slowProcessesDue && options.World.ElasticThicknessKm > 0.0)
             {
                 if (!TickGroup(*graph, resources, FlexureGroup, gpuBook))
                 {
@@ -801,7 +893,7 @@ namespace
                     maxSpeedSq = std::max(maxSpeedSq, vx * vx + vy * vy + vz * vz);
                 }
 
-                captureCfl = std::sqrt(maxSpeedSq) * scene.DtMy / mesh.DxKm;
+                captureCfl = std::sqrt(maxSpeedSq) * scene.Time.StepMy() / mesh.DxKm;
                 maxCflSeen = std::max(maxCflSeen, captureCfl);
             }
 
@@ -860,26 +952,45 @@ namespace
                 capturedShelf.push_back(MeasureShelf(scratchCell, scratchElevation, scratchConnectedOceanU8, mesh, seaLevelKm, tMy, captureCfl));
             }
 
+            // Only counts, for the rock of the erosion. The terrane is the one of the last marker pass.
+            if (slowProcessesDue && markersActive)
+            {
+                if (!ReadbackFloats(resources, *graph, bufs.MarkerHistory, bufs.FoldFieldReadback, scratchFoldField))
+                {
+                    return false;
+                }
+
+                for (size_t i = 0u; i < scratchDesertIds.size(); ++i)
+                {
+                    scratchDesertIds[i] = scratchFoldField[i * 4u];
+                }
+
+                desertClock.Add(scratchDesertIds, scratchCell, scratchElevation, seaLevelKm, tMy - host.DesertUntilMy);
+                host.DesertUntilMy = tMy;
+            }
+
             // The sink measures land height against this sea until the next update.
             const std::array<float, 4> seaState{ static_cast<float>(seaLevelKm), dynTopoMean, 0.0f, 0.0f };
 
-            if (!UploadHostFloats(resources, bufs.SeaState, seaState))
+            if (slowProcessesDue && !UploadHostFloats(resources, bufs.SeaState, seaState))
             {
                 return false;
             }
 
             // Closed depressions of the unified surface (depth below their spill height), a raw layer for L1
-            const double basinFillFraction = 1.0 - std::exp2(-k_SurfaceUpdateMy / k_BasinHalfFillMy);
+            // small orders have steps longer than the interval
+            const double sinceUpdateMy = std::max(k_SurfaceUpdateMy, scene.Time.StepMy());
+            const double basinFillFraction = 1.0 - std::exp2(-sinceUpdateMy / k_BasinHalfFillMy);
             depressions = SolveDepressions(mesh, scratchCell, scratchElevation,
                                                            seaLevelKm, k_DepressionMinDepthKm,
                                                            basinFillFraction, scratchDepressionDepth, scratchBasinTarget);
 
-            if (!UploadHostFloats(resources, bufs.BasinTarget, scratchBasinTarget))
+            if (slowProcessesDue && !UploadHostFloats(resources, bufs.BasinTarget, scratchBasinTarget))
             {
                 return false;
             }
 
-            if (options.Scene == SphereSceneKind::NoiseEarth && !isFinal)
+            if (slowProcessesDue && options.Scene == SphereSceneKind::NoiseEarth && !isFinal)
             {
                 if (!ReadbackFloats(resources, *graph, bufs.Trait, bufs.CellReadback, scratchTrait))
                 {
@@ -1168,7 +1279,10 @@ namespace
                                                            planet::patch::MinTerraneCells(mesh.CellAreaKm2),
                                                            scratchTerraneId);
 
+                    desertClock.WriteCells(scratchTerraneId, savedThickness, scratchDesertMy);
+
                     if (rawArchive->WriteFloatFrame("terrane_id", rawFrameIdx, scratchTerraneId) != planet::patch::PconError::Success ||
+                        rawArchive->WriteFloatFrame("desert_my", rawFrameIdx, scratchDesertMy) != planet::patch::PconError::Success ||
                         rawArchive->WriteFloatFrame("peak_damage", rawFrameIdx, scratchPeakDamage) != planet::patch::PconError::Success)
                     {
                         return false;
@@ -1241,6 +1355,11 @@ namespace
                     rawTimes.push_back(tMy);
                     rawSeaLevels.push_back(seaLevelKm);
                     ++rawFrameIdx;
+
+                    if (rawArchive->PublishFrames(static_cast<uint32_t>(rawFrameIdx)) != planet::patch::PconError::Success)
+                    {
+                        return false;
+                    }
                 }
 
                 if (frameCapture)
@@ -1311,7 +1430,7 @@ namespace
             break;
         }
 
-        const double timeMidMy = tMy + 0.5 * scene.DtMy;
+        const double timeMidMy = tMy + 0.5 * scene.Time.StepMy();
         float lipStepFrac = 0.0f;
         float lipTrait = 0.0f;
 
@@ -1337,7 +1456,7 @@ namespace
                     (spec.EndMy - spec.StartMy) - 0.5 * (spec.RampInMy + spec.RampOutMy),
                     1e-6);
 
-                if (s != activeLipSourceIdx)
+                if (s != host.ActiveLipSource)
                 {
                     if (!ReadbackFloats(resources, *graph, bufs.Thickness, bufs.CellReadback, scratchCell))
                     {
@@ -1358,10 +1477,10 @@ namespace
                         return false;
                     }
 
-                    activeLipSourceIdx = s;
+                    host.ActiveLipSource = s;
                 }
 
-                lipStepFrac = static_cast<float>((env * scene.DtMy) / effDurationMy);
+                lipStepFrac = static_cast<float>((env * scene.Time.StepMy()) / effDurationMy);
                 lipTrait = static_cast<float>(spec.DepositTrait);
                 break;
             }
@@ -1370,7 +1489,7 @@ namespace
         const MantleDepositPushParams depositPush
         {
             .timeMidMy = static_cast<float>(timeMidMy),
-            .dtMy = static_cast<float>(scene.DtMy),
+            .dtMy = static_cast<float>(scene.Time.StepMy()),
             .lipStepFrac = lipStepFrac,
             .lipTrait = lipTrait,
         };
@@ -1441,6 +1560,7 @@ namespace
         frameCapture->Flush();
     }
 
+        out_result.FirstStep = firstStep;
         out_result.V0Km3 = v0;
         out_result.FinalVolKm3 = finalVol;
         out_result.FinalPlumeVolKm3 = finalPlumeVol;
@@ -1503,7 +1623,8 @@ namespace
             maxPtIters = std::max(maxPtIters, it);
         }
 
-        const double stepCountD = static_cast<double>(scene.Steps + 1);
+        // a run from a checkpoint, or one that stops early, has only a part of the steps
+        const double stepCountD = static_cast<double>(std::max(result.PtItersPerStep.size(), size_t{ 1u }));
         const double meanPtIters = static_cast<double>(totalPtIters) / stepCountD;
 
         // Solver histogram: percentiles, steps that hit the iteration cap, and the count for each iteration number
@@ -1565,6 +1686,7 @@ namespace
                     rawIndex << "  \"worn_km_note\": \"rock that denudation took off the top of the crust, in km\",\n";
                     rawIndex << "  \"damage_note\": \"damage is thickness x damage (km); peak_damage is damage, 0 to 1.5\",\n";
                     rawIndex << "  \"tect_history_note\": \"last_orogeny_my (-1 if none), warm_carbonate_km and cool_clastic_km (shelf rock that is left), peak_extension (cumulative ln(beta), damped on basin inversion)\",\n";
+                    rawIndex << "  \"desert_my_note\": \"My that the terrane of the cell was dry lowland in the desert belt, mean over the terrane\",\n";
                     rawIndex << "  \"rock_times_note\": \"rock_uplift: km per My from thicker or thinner crust, before the wear, mean over 7.5 My; land_my: My above the sea, -1 under it; hot_my: My since the crust was stretched or magma came in\",\n";
                 }
 
@@ -1602,10 +1724,11 @@ namespace
             json += std::format("  \"cell_count\": {},\n", mesh.CellCount);
             json += std::format("  \"edge_count\": {},\n", mesh.EdgeCount);
             json += std::format("  \"dx_km\": {:.4f},\n", mesh.DxKm);
-            json += std::format("  \"dt_my\": {:.6f},\n", scene.DtMy);
+            json += std::format("  \"dt_my\": {:.6f},\n", scene.Time.StepMy());
             json += std::format("  \"mantle_sources\": {},\n", scene.MantleSources.size());
             json += std::format("  \"peak_drive_km_per_my\": {:.3f},\n", scene.PeakDriveKmPerMy);
-            json += std::format("  \"n_steps\": {},\n", scene.Steps);
+            json += std::format("  \"n_steps\": {},\n", scene.Time.StepCount());
+            json += std::format("  \"first_step\": {},\n", result.FirstStep);
             json += std::format("  \"n_frames\": {},\n", result.CapturedTimes.size());
             json += std::format("  \"mesh_max_closure_err\": {:.6e},\n", mesh.MaxClosureErr);
             json += std::format("  \"pt_iters_mean\": {:.2f},\n", meanPtIters);
@@ -1695,7 +1818,7 @@ namespace
 
             for (size_t i = 0u; i < result.PtItersPerStep.size(); ++i)
             {
-                csv += std::format("{},{:.4f},{},{:.4e},{:.4e}\n", i, result.StepTimeMy[i], result.PtItersPerStep[i],
+                csv += std::format("{},{:.4f},{},{:.4e},{:.4e}\n", static_cast<size_t>(result.FirstStep) + i, result.StepTimeMy[i], result.PtItersPerStep[i],
                                    result.PtInitResidPerStep[i], result.PtFinalResidPerStep[i]);
             }
 
@@ -1710,7 +1833,7 @@ namespace
             "meanT_land={:.1f}km film={:.2f}% cfl={:.3f} "
             "land={:.1f}% shelf={:.1f}% shelf_width={:.0f}km edotMax={:.4f} ledger={:.2e} pt_mean={:.1f} pt_max={} resid={:.2e} "
             "gpu_ms/step={:.3f} (prep={:.3f} pt={:.3f} vel={:.3f} tr={:.3f} mk={:.3f} tiles={} ovf={} lost={}) wall={:.2f}s pngs={}\n",
-            scene.Name, mesh.Order, mesh.CellCount, mesh.DxKm, scene.DtMy, scene.Steps, result.CapturedTimes.size(),
+            scene.Name, mesh.Order, mesh.CellCount, mesh.DxKm, scene.Time.StepMy(), scene.Time.StepCount(), result.CapturedTimes.size(),
             result.FinalTMaxKm, result.FinalTMinKm, finalShelf.MeanLandThickKm, finalShelf.FilmFrac * 100.0,
             result.MaxCfl, result.FinalLandFrac * 100.0,
             finalShelf.ShelfFrac * 100.0, finalShelf.MeanShelfWidthKm, result.MaxEdot, ledgerRelErr,
@@ -1763,6 +1886,9 @@ namespace
         WaitAndDestroy(resources, bufs.FoldField);
         WaitAndDestroy(resources, bufs.RockFamily);
         WaitAndDestroy(resources, bufs.MarkerAllocator);
+        WaitAndDestroy(resources, bufs.MarkerTileCount);
+        WaitAndDestroy(resources, bufs.MarkerPageTable);
+        WaitAndDestroy(resources, bufs.MarkerPool);
         WaitAndDestroy(resources, bufs.CellReadback);
         WaitAndDestroy(resources, bufs.Vel);
         WaitAndDestroy(resources, bufs.MantleSources);

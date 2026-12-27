@@ -89,11 +89,36 @@ namespace continuum::sphere
         const RhiBufferResourceData init{ initial_bytes, 0u };
         BufferCreateInfo info{};
         info.Domain = ResourceDomain::CPUToGPU;
-        info.Usage = BufferUsageBits::ComputeShaderUAV;
+        info.Usage = BufferUsageBits::ComputeShaderUAV | BufferUsageBits::TransferSource;
         info.Size = initial_bytes.size();
         info.Name = name;
 
         rhi::ResourceFuture<GraphicsResource> reply = resources.CreateBuffer(info, std::span{ &init, 1u });
+
+        if (resources.Wait(reply, k_TimeoutNs) != rhi::FutureState::Complete)
+        {
+            return false;
+        }
+
+        out_handle = reply.Get();
+        graph.Supply(key, std::move(reply));
+        return true;
+    }
+
+    bool CreateAndSupplyEmptyBuffer(ResourceContext& resources,
+                                    loom::Graph& graph,
+                                    loom::ResourceKey<loom::Buffer> key,
+                                    uint64_t byte_size,
+                                    std::string_view name,
+                                    GraphicsResource& out_handle)
+    {
+        BufferCreateInfo info{};
+        info.Domain = ResourceDomain::GPUOnly;
+        info.Usage = BufferUsageBits::ComputeShaderUAV | BufferUsageBits::TransferSource;
+        info.Size = byte_size;
+        info.Name = name;
+
+        rhi::ResourceFuture<GraphicsResource> reply = resources.CreateBuffer(info, {});
 
         if (resources.Wait(reply, k_TimeoutNs) != rhi::FutureState::Complete)
         {
@@ -287,6 +312,15 @@ namespace continuum::sphere
                         GraphicsResource src,
                         GraphicsResource staging,
                         std::span<float> dst)
+    {
+        return ReadbackBytes(resources, graph, src, staging, std::as_writable_bytes(dst));
+    }
+
+    bool ReadbackBytes(ResourceContext& resources,
+                       const loom::Graph& graph,
+                       GraphicsResource src,
+                       GraphicsResource staging,
+                       std::span<std::byte> dst)
     {
         const rhi::GpuWait last = graph.LastSubmit();
         const rhi::TransferWait afterGraph{ last.Semaphore, last.Value };

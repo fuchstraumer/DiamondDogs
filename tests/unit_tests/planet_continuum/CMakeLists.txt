@@ -1,5 +1,9 @@
 set(PLANET_CONTINUUM_TEST_SOURCES
+    test_cell_split.cpp
+    test_checkpoint.cpp
     test_mantle_schedule.cpp
+    test_marker_split.cpp
+    test_timeline.cpp
 )
 
 add_unit_test_target(planet_continuum_tests

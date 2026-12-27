@@ -21,12 +21,13 @@ Each step is a stateless function in `PatchTransforms.hpp` and composes into `Ex
 A terrane is a piece of crust with one origin. Each one gets its own stack of layers from facts about the whole terrane on the sphere, and a hash
 of its id for the rest (thickness, tilt). So a parent and a patch agree with no tuning, and no patch has a model of its own.
 
-- **The past picks the kind of rock** (Neon's idea). The ids stay the same through a run, so the tool reads every second frame back to the start and adds up, for
-  each terrane, the time under a shallow sea (warm: under 35 degrees of latitude) and as dry lowland in the desert belt. Mostly basalt with lava on it: traps. Mostly
-  volcanic: a volcanic pile. More desert than sea: red beds (sandstone, shale). A warm sea: a limestone platform. A cold one: shale and sandstone.
-- **The cover** is 40 m of sediment for each My under a shallow sea and 3 m for each My of desert, at most 3.5 km (our numbers), plus the basin fill and the flood
+- **The rock that is there picks the kind of layers, at each place** (`CoverKinds`). More warm shelf rock than cold: a limestone platform. More cold: shale and sandstone. More desert sand than shelf rock: red beds. So one terrane can have limestone at its warm end and shale at its cold one.
+  Terranes of mostly basalt with lava on it (traps), or mostly volcanic (a volcanic pile), keep that kind everywhere. Where a cell has less than 1 m of cover, it takes the kind of its whole terrane.
+- **A stack is a terrane with one kind of cover** (`stack_id.npy`; `StackId` = 8 x terrane + kind). The stacks of one terrane share the basement, folds, bands and faults (`WithKind`), and no seam runs between them.
+- **The cover** is the shelf rock from the markers and 3 m of sand for each My of desert (our number), at most 3.5 km, plus the basin fill and the flood
   basalt of the cell, minus the rock that the planet wore off. So some plains are bare shield, and others carry kilometres of layers.
   See "The cover of each cell".
+- **One frame is enough.** Until 2026-12-26 the tool read every second saved frame back to the start, so the save interval changed the rocks. Now the markers carry the shelf rock, and the run counts the desert time (`desert_my`, continuum README, "Desert time").
 - **The basement has two rocks.** The planet's most common deep rock, and the next one in bands along the folds, with the planet's own shares.
   Belts are 50 to 80 % gneiss and 20 to 50 % slate that way.
 - **Strength** comes from one table (`RockOf`): shale 1.4, sandstone 1, limestone and gneiss 0.55, felsic lava 0.4, basalt 0.3, granite 0.25.
@@ -39,7 +40,7 @@ of its id for the rest (thickness, tilt). So a parent and a patch agree with no 
 - **Seams** between terranes are crushed rock: twice as soft in the middle, 5 km wide (`--seam-softness`, 1 = default, 0 = off).
 - **Bent edges.** The planet's cells are 25 km wide. `geo::BendStrataEdge` moves the place where the id is read by noise, with the wavelengths that the grid can show.
   Each finer level of the erosion adds only its own.
-- **Known limits.** The time under the sea does not know when the planet wore the cover off. Two patches with different centres have different frames, so their
+- **Known limits.** Two patches with different centres have different frames, so their
   noise differs: the HEALPix root (stage 5) needs noise on the sphere.
 
 ## What the markers record, and what this tool makes of it
@@ -55,11 +56,12 @@ of its id for the rest (thickness, tilt). So a parent and a patch agree with no 
 | `volc_source`, `last_eruption_my` | The last eruption | Volcanoes |
 | `cold_strain` | Strain of the rock at the surface since it was cold enough to break | Cracks |
 | `peak_extension`, `volc_intensity` | See `raw_frames.json` | Nothing yet |
-| `warm_carbonate_km`, `cool_clastic_km` | Shelf rock that is left, in km | The thickness of the shelf rock of each cell, at most 3.5 km. The kind of rock still comes from the frames, per terrane |
+| `warm_carbonate_km`, `cool_clastic_km` | Shelf rock that is left, in km | The thickness and the kind of the shelf rock of each cell, at most 3.5 km |
+| `desert_my` | My that the terrane was dry lowland in the desert belt | The sand of the desert, and red beds |
 | `rock_uplift` | Uplift by thicker crust, before the wear | `UpliftMmYr` |
 | `land_my`, `hot_my` | My above the sea; My since the crust was hot | Nothing yet |
 
-A run without `rock_uplift` (before 2026-12-25, evening) is too old. The tool refuses it (`NoWearMarkers`). The climate can still read it.
+A run without `desert_my` (before 2026-12-26, evening) is too old. The tool refuses it (`NoWearMarkers`). The climate can still read it.
 
 ## The cover of each cell
 
@@ -69,7 +71,7 @@ on the test planet 70 % of the variance of the shelf time is inside terranes.
 - **The planet already takes its wear off.** `DenudeSinkCS` strips the basin fill first, then the lava, and makes both fields smaller. The markers make the shelf time smaller by the wear of the crust. So taking `worn_km` off these three counts their wear twice.
 - **Check (2026-12-24, with the old rule for shelf rock).** Each land cell was carried back along the crust velocity through all frames, and shelf rock was laid down and worn off in the true order. That gives the marker's own shelf time and `worn_km`
   again (correlation 0.96 and 0.97). Against it the shelf rock of the markers has a correlation of 0.95 and a mean of 0.58 km (0.53 with the true order). Shelf rock minus `worn_km` leaves none at the coast place, where 46 % of the land has some.
-- The desert has no marker. It stays a mean of the terrane.
+- The desert has no marker, because a marker has no free bits. The run counts it for each terrane, so it stays a mean of the terrane.
 - **The cover knows its rock.** The tool also writes `cover_fill_m.npy` and `cover_lava_m.npy`, and the erosion takes the rock of each part (erosion README, "The cover knows its rock").
   At the test place `old` 89 % of the cover is flood basalt. As shale and sandstone, the rock of the terrane there, it turned the range into a smooth plateau.
 

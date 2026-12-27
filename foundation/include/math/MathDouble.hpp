@@ -1,6 +1,7 @@
 #pragma once
 #ifndef DIAMONDDOGS_FOUNDATION_MATH_DOUBLE_HPP
 #define DIAMONDDOGS_FOUNDATION_MATH_DOUBLE_HPP
+#include "math/Batch.hpp"
 #include "math/MathStorage.hpp"
 #include <array>
 #include <cmath>
@@ -8,22 +9,12 @@
 #include <cstring>
 #include <limits>
 
-// Autodetects AVX2; override with DD_MATH_DOUBLE_FORCE_AVX2 / DD_MATH_DOUBLE_FORCE_SCALAR
-#if defined(DD_MATH_DOUBLE_FORCE_AVX2) && defined(DD_MATH_DOUBLE_FORCE_SCALAR)
-    #error "Define at most one of DD_MATH_DOUBLE_FORCE_AVX2 / DD_MATH_DOUBLE_FORCE_SCALAR"
-#elif defined(DD_MATH_DOUBLE_FORCE_AVX2)
-    #define DD_MATH_DOUBLE_BACKEND_AVX2 1
-#elif defined(DD_MATH_DOUBLE_FORCE_SCALAR)
-    #define DD_MATH_DOUBLE_BACKEND_AVX2 0
-#elif defined(__AVX2__)
-    #define DD_MATH_DOUBLE_BACKEND_AVX2 1
-#else
-    #define DD_MATH_DOUBLE_BACKEND_AVX2 0
-#endif
+// The backend is the one of Batch.hpp, because the masks and the integer lanes are batches.
+#define DD_MATH_DOUBLE_BACKEND_AVX2 DD_MATH_BATCH_BACKEND_AVX2
+#define DD_MATH_DOUBLE_BACKEND_WASM DD_MATH_BATCH_BACKEND_WASM
 
 #if DD_MATH_DOUBLE_BACKEND_AVX2
     #include "math/MathPolynomials.hpp"
-    #include <immintrin.h>
     #if defined(__FMA__) || (defined(_MSC_VER) && !defined(__clang__) && defined(__AVX2__))
         #define DD_MATH_DOUBLE_HAS_FMA 1
     #else
@@ -42,11 +33,9 @@ namespace math
 {
 
 // Forward declarations
-struct VectorMaskD;
 struct DoubleSinCosResult;
 struct DoubleVector3x4;
 struct DoubleFrustumSoA;
-struct IntVector4;
 
 struct Double2
 {
@@ -273,124 +262,27 @@ struct Double4x4
     }
 };
 
-// ============================================================================
-// Start SIMD types with VectorMaskD (4x 64-bit lane mask, matches VectorMask API in Math.hpp)
-// ============================================================================
-struct alignas(32) VectorMaskD
+// The older names of the batches of four that go with DoubleVector. Set lanes of a mask pick when_set in Select.
+using IntVector4 = Batch<int32_t, 4>;
+using VectorMaskD = BatchMask<4>;
+
+namespace detail
 {
-public:
-    VectorMaskD() noexcept;
-
 #if DD_MATH_DOUBLE_BACKEND_AVX2
-    explicit VectorMaskD(__m256d mask) noexcept : data{ mask } {}
-    [[nodiscard]] __m256d Data() const noexcept { return data; }
+    using DoubleRegister = __m256d;
+#elif DD_MATH_DOUBLE_BACKEND_WASM
+    struct DoubleRegister
+    {
+        v128_t Low;
+        v128_t High;
+    };
 #else
-    explicit VectorMaskD(const std::array<uint64_t, 4>& mask) noexcept : data{ mask } {}
-    [[nodiscard]] const std::array<uint64_t, 4>& Data() const noexcept { return data; }
+    using DoubleRegister = std::array<double, 4>;
 #endif
+}
 
-    VectorMaskD(const VectorMaskD&) noexcept = default;
-    VectorMaskD(VectorMaskD&&) noexcept = default;
-    VectorMaskD& operator=(const VectorMaskD&) noexcept = default;
-    VectorMaskD& operator=(VectorMaskD&&) noexcept = default;
-
-    [[nodiscard]] VectorMaskD operator&(VectorMaskD rhs) const noexcept;
-    [[nodiscard]] VectorMaskD operator|(VectorMaskD rhs) const noexcept;
-    [[nodiscard]] VectorMaskD operator^(VectorMaskD rhs) const noexcept;
-    [[nodiscard]] VectorMaskD operator~() const noexcept;
-
-    VectorMaskD& operator&=(VectorMaskD rhs) noexcept;
-    VectorMaskD& operator|=(VectorMaskD rhs) noexcept;
-    VectorMaskD& operator^=(VectorMaskD rhs) noexcept;
-
-    template <int N = 4>
-    [[nodiscard]] bool AllTrue() const noexcept;
-
-    template <int N = 4>
-    [[nodiscard]] bool AnyTrue() const noexcept;
-
-    // 4-bit mask: bit i corresponds to lane i
-    [[nodiscard]] uint32_t LaneBits() const noexcept;
-
-    [[nodiscard]] static VectorMaskD AllSet() noexcept;
-    [[nodiscard]] static VectorMaskD AllClear() noexcept;
-
-    // A lane is set where its byte is not 0. Reads 4 bytes.
-    [[nodiscard]] static VectorMaskD LoadBytes(const uint8_t* ptr) noexcept;
-
-private:
-#if DD_MATH_DOUBLE_BACKEND_AVX2
-    __m256d data;
-#else
-    std::array<uint64_t, 4> data;
-#endif
-};
-
-// Four int32 lanes, the partner of DoubleVector. + - * and left shifts wrap.
-struct alignas(16) IntVector4
-{
-public:
-    IntVector4() noexcept;
-    IntVector4(int32_t x, int32_t y, int32_t z, int32_t w) noexcept;
-
-#if DD_MATH_DOUBLE_BACKEND_AVX2
-    explicit IntVector4(__m128i vec) noexcept : data{ vec } {}
-    [[nodiscard]] __m128i Data() const noexcept { return data; }
-#else
-    explicit IntVector4(const std::array<int32_t, 4>& vec) noexcept : data{ vec } {}
-    [[nodiscard]] const std::array<int32_t, 4>& Data() const noexcept { return data; }
-#endif
-
-    [[nodiscard]] static IntVector4 Zero() noexcept;
-    [[nodiscard]] static IntVector4 Replicate(int32_t scalar) noexcept;
-    // No alignment requirement. The byte forms zero-extend and truncate 4 bytes.
-    [[nodiscard]] static IntVector4 Load(const int32_t* ptr) noexcept;
-    [[nodiscard]] static IntVector4 LoadBytes(const uint8_t* ptr) noexcept;
-    // Lane i reads base[index lane i].
-    [[nodiscard]] static IntVector4 Gather(const int32_t* base, IntVector4 index) noexcept;
-    // Zero-extends. Reads only the four bytes that the lanes index.
-    [[nodiscard]] static IntVector4 GatherBytes(const uint8_t* base, IntVector4 index) noexcept;
-    [[nodiscard]] static IntVector4 Load(const Int4& value) noexcept;
-    void Store(int32_t* ptr) const noexcept;
-    void Store(Int4& value) const noexcept;
-    void StoreBytes(uint8_t* ptr) const noexcept;
-
-    [[nodiscard]] IntVector4 operator+(IntVector4 rhs) const noexcept;
-    [[nodiscard]] IntVector4 operator-(IntVector4 rhs) const noexcept;
-    [[nodiscard]] IntVector4 operator*(IntVector4 rhs) const noexcept;
-    [[nodiscard]] IntVector4 operator&(IntVector4 rhs) const noexcept;
-    [[nodiscard]] IntVector4 operator|(IntVector4 rhs) const noexcept;
-    [[nodiscard]] IntVector4 operator^(IntVector4 rhs) const noexcept;
-    [[nodiscard]] IntVector4 operator~() const noexcept;
-
-    // A count outside [0, 31] shifts every bit out. ShiftRight keeps the sign, ShiftRightLogical does not.
-    [[nodiscard]] IntVector4 ShiftLeft(int32_t count) const noexcept;
-    [[nodiscard]] IntVector4 ShiftRight(int32_t count) const noexcept;
-    [[nodiscard]] IntVector4 ShiftRightLogical(int32_t count) const noexcept;
-
-    [[nodiscard]] IntVector4 Min(IntVector4 other) const noexcept;
-    [[nodiscard]] IntVector4 Max(IntVector4 other) const noexcept;
-
-    [[nodiscard]] VectorMaskD CompareEqual(IntVector4 other) const noexcept;
-    [[nodiscard]] VectorMaskD CompareNotEqual(IntVector4 other) const noexcept;
-    [[nodiscard]] VectorMaskD CompareGreater(IntVector4 other) const noexcept;
-    [[nodiscard]] VectorMaskD CompareLess(IntVector4 other) const noexcept;
-
-    [[nodiscard]] int32_t HorizontalSum() const noexcept;
-    [[nodiscard]] int32_t HorizontalMin() const noexcept;
-    [[nodiscard]] int32_t HorizontalMax() const noexcept;
-
-private:
-#if DD_MATH_DOUBLE_BACKEND_AVX2
-    __m128i data;
-#else
-    std::array<int32_t, 4> data;
-#endif
-};
-
-// Set lanes take when_set, clear lanes take when_clear.
-[[nodiscard]] IntVector4 Select(VectorMaskD mask, IntVector4 when_clear, IntVector4 when_set) noexcept;
-
+// Four doubles as one value: a point, a direction, a row of a matrix. For four items side by side, use
+// Batch<double, 4> of BatchDouble.hpp.
 struct alignas(32) DoubleVector
 {
 public:
@@ -398,13 +290,8 @@ public:
     DoubleVector(double x, double y, double z, double w = 0.0) noexcept;
     explicit DoubleVector(double scalar) noexcept;
 
-#if DD_MATH_DOUBLE_BACKEND_AVX2
-    explicit DoubleVector(__m256d vec) noexcept : data{ vec } {}
-    [[nodiscard]] __m256d Data() const noexcept { return data; }
-#else
-    explicit DoubleVector(const std::array<double, 4>& vec) noexcept : data{ vec } {}
-    [[nodiscard]] const std::array<double, 4>& Data() const noexcept { return data; }
-#endif
+    explicit DoubleVector(detail::DoubleRegister vec) noexcept : data{ vec } {}
+    [[nodiscard]] detail::DoubleRegister Data() const noexcept { return data; }
 
     DoubleVector(const DoubleVector&) noexcept = default;
     DoubleVector(DoubleVector&&) noexcept = default;
@@ -505,18 +392,14 @@ public:
     // The same as std::round: a half goes away from zero.
     [[nodiscard]] DoubleVector RoundHalfAway() const noexcept;
 
-    // (x + z) + (y + w) in both backends, the order of the AVX2 Dot<4>.
+    // (x + z) + (y + w) in every backend, the order of the AVX2 Dot<4>.
     [[nodiscard]] double HorizontalSum() const noexcept;
     // Min(Min(x, z), Min(y, w)) and the same for Max, so a NaN or a signed zero follows the lane order.
     [[nodiscard]] double HorizontalMin() const noexcept;
     [[nodiscard]] double HorizontalMax() const noexcept;
 
 private:
-#if DD_MATH_DOUBLE_BACKEND_AVX2
-    __m256d data;
-#else
-    std::array<double, 4> data;
-#endif
+    detail::DoubleRegister data;
 };
 
 [[nodiscard]] inline DoubleVector operator*(double scalar, DoubleVector vec) noexcept
@@ -536,7 +419,7 @@ struct DoubleSinCosResult
 // Full double-precision (~1-2 ULP) simultaneous sin/cos for |angle| < 1.6e6 rad
 [[nodiscard]] DoubleSinCosResult SinCos(DoubleVector radians) noexcept;
 
-// The AVX2 backend is FDLIBM in lanes. The scalar backend calls std:: per lane. The ulp figures are the worst
+// The AVX2 backend is FDLIBM in lanes. The other backends call std:: per lane. The ulp figures are the worst
 // difference from the std:: functions of the MSVC runtime in the unit tests.
 
 // A result below the normal range is a subnormal, as std::exp gives. Within 1 ulp.
@@ -799,8 +682,12 @@ void WriteRows(Rows& rows, const Double4x4& matrix) noexcept;
 
 #if DD_MATH_DOUBLE_BACKEND_AVX2
     #include "math/MathDoubleBackendAVX.inl"
+#elif DD_MATH_DOUBLE_BACKEND_WASM
+    #include "math/MathDoubleBackendWASM.inl"
+    #include "math/MathDoubleShared.inl"
 #else
     #include "math/MathDoubleBackendScalar.inl"
+    #include "math/MathDoubleShared.inl"
 #endif
 
 #endif // !DIAMONDDOGS_FOUNDATION_MATH_DOUBLE_HPP

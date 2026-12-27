@@ -1,4 +1,4 @@
-"""Physics tests (C1 to C11) for PlanetContinuumSphere: mass, water, a rigid turn, the assembly of the solver's matrix, wear, strain, shelf rock, uplift, the ages of land, saved frames, and terranes.
+"""Physics tests (C1 to C14) for PlanetContinuumSphere: mass, water, a rigid turn, the assembly of the solver's matrix, wear, strain, shelf rock, uplift, the ages of land, saved frames, terranes, checkpoints, a new order, and desert time.
 
 Each test makes its own small runs and compares them with an exact answer or a second derivation. Prints a table, and exits 0 if every
 test passes or 1 otherwise. Names on the command line select tests: test_tectonics.py c1 c3
@@ -348,26 +348,33 @@ def test_c9_ages_of_land_and_heat() -> TestResult:
 
 
 def test_c10_saving_changes_nothing() -> TestResult:
-    # The planet must not know how often its frames are saved. Every field of the frames that both runs have must be the same bit for bit.
+    # The planet must not know how often its frames are saved. Every field of the frames that two runs share must be the same bit for bit.
+    # Saves every 2.5 and 0.7 My fall between the updates of the sea and the basins, which come every step at this order.
     t0 = time.perf_counter()
     runs = {}
 
-    for every in (5, 25):
+    for every in ("25", "2.5", "0.7"):
         out_dir = run_planet(f"c10_every_{every}", [f"--planet={OUR_PLANET.as_posix()}", "--order=5", "--span-my=200", f"--capture-every-my={every}"])
         frames = load_frames(out_dir)["frames"]
-        runs[every] = (load_channels(out_dir), [frame["t_my"] for frame in frames], [frame["sea_level_km"] for frame in frames])
+        runs[every] = (load_channels(out_dir), [(frame["t_my"], frame["sea_level_km"]) for frame in frames])
 
-    often, often_my, often_sea = runs[5]
-    seldom, seldom_my, seldom_sea = runs[25]
-    pick = [int(np.argmin(np.abs(np.array(often_my) - t))) for t in seldom_my]
-    same_times = all(often_my[k] == t for k, t in zip(pick, seldom_my))
-    different = [name for name in seldom if not np.array_equal(often[name][pick], seldom[name], equal_nan=True)]
-    sea_mm = 1.0e6 * max(abs(often_sea[k] - level) for k, level in zip(pick, seldom_sea))
+    seldom, seldom_frames = runs["25"]
+    shared, different, sea_mm = [], set(), 0.0
+
+    for every in ("2.5", "0.7"):
+        often, often_frames = runs[every]
+        often_at = {t_my: k for k, (t_my, _) in enumerate(often_frames)}
+        pairs = [(k, often_at[t_my]) for k, (t_my, _) in enumerate(seldom_frames) if t_my in often_at]
+        shared.append(len(pairs))
+        rows, picks = [a for a, _ in pairs], [b for _, b in pairs]
+        different |= {name for name in seldom if not np.array_equal(often[name][picks], seldom[name][rows], equal_nan=True)}
+        sea_mm = max([sea_mm] + [1.0e6 * abs(often_frames[b][1] - seldom_frames[a][1]) for a, b in pairs])
+
     return TestResult(
         name="C10 Saving changes nothing",
-        passed=same_times and len(seldom_my) >= 8 and not different and sea_mm == 0.0,
-        measured=f"{len(seldom_my)} frames, {len(seldom)} fields, different: {', '.join(different[:4]) or 'none'}, sea level off by {sea_mm:.0f} mm",
-        target=">= 8, none, 0",
+        passed=shared[0] >= 8 and shared[1] >= 3 and not different and sea_mm == 0.0,
+        measured=f"{shared[0]} and {shared[1]} shared frames, {len(seldom)} fields, different: {', '.join(sorted(different)[:4]) or 'none'}, sea level off by {sea_mm:.0f} mm",
+        target=">= 8 and 3, none, 0",
         elapsed_s=time.perf_counter() - t0,
     )
 
@@ -413,6 +420,118 @@ def test_c11_terranes_are_pieces_of_crust() -> TestResult:
     )
 
 
+def test_c12_a_checkpoint_goes_on() -> TestResult:
+    # A run that stops, writes its state and goes on in a new process must be the run that never stopped, bit for bit. At this order each
+    # step is a slow update, which makes the sea, the basins and the plate bending again. So this test cannot see them: that needs order 8 and a stop between two updates.
+    t0 = time.perf_counter()
+    start = [f"--planet={OUR_PLANET.as_posix()}", "--order=5", "--span-my=200", "--capture-every-my=5"]
+    whole_dir = run_planet("c12_whole", start)
+    step_my = json.loads((whole_dir / "summary.json").read_text(encoding="utf-8"))["dt_my"]
+    stop_step = round(92.0 / step_my)  # between two frames
+
+    for old in (OUT_ROOT / "c12_stop").glob("*.ckpt"):
+        old.unlink()
+
+    stop_dir = run_planet("c12_stop", [*start, f"--stop-my={stop_step * step_my:.4f}"])
+    checkpoint = next(stop_dir.glob("*.ckpt"))
+    on_dir = run_planet("c12_on", [*start, f"--resume={checkpoint.as_posix()}"])
+    whole, whole_frames = load_channels(whole_dir), load_frames(whole_dir)["frames"]
+    different, counts = set(), []
+
+    for part_dir in (stop_dir, on_dir):
+        part, part_frames = load_channels(part_dir), load_frames(part_dir)["frames"]
+        whole_at = {frame["t_my"]: k for k, frame in enumerate(whole_frames)}
+        picks = [whole_at[frame["t_my"]] for frame in part_frames]
+        counts.append(len(picks))
+        different |= {name for name in whole if not np.array_equal(whole[name][picks], part[name], equal_nan=True)}
+        different |= {"sea level" for frame, k in zip(part_frames, picks) if frame["sea_level_km"] != whole_frames[k]["sea_level_km"]}
+
+    rifts = [json.loads((folder / "summary.json").read_text(encoding="utf-8"))["heat_rifts"] for folder in (whole_dir, on_dir)]
+
+    try:
+        run_planet("c12_other_start", [*start, "--seed=5", f"--resume={checkpoint.as_posix()}"])
+        refused = False
+    except RuntimeError as error:
+        refused = "another start" in str(error)
+
+    return TestResult(
+        name="C12 A checkpoint goes on",
+        passed=sum(counts) == len(whole_frames) and not different and rifts[0] == rifts[1] and refused,
+        measured=f"{counts[0]} + {counts[1]} of {len(whole_frames)} frames, {len(whole)} fields, different: {', '.join(sorted(different)[:4]) or 'none'}, rifts {'the same' if rifts[0] == rifts[1] else 'differ'}, other seed {'refused' if refused else 'accepted'}",
+        target="all, none, the same, refused",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
+def test_c13_a_new_order_keeps_the_planet() -> TestResult:
+    # A checkpoint of order 5 goes on at order 6. The first frame is before any crust moves, so the mean of four children must be the parent.
+    # After 5 My both orders must still be the same planet, and the volume must balance back to the start of the coarse run.
+    t0 = time.perf_counter()
+    start = [f"--planet={OUR_PLANET.as_posix()}", "--span-my=100", "--capture-every-my=5"]
+
+    for old in (OUT_ROOT / "c13_coarse").glob("*.ckpt"):
+        old.unlink()
+
+    coarse_dir = run_planet("c13_coarse", [*start, "--order=5", "--checkpoint-every-my=50"])
+    checkpoint = next(coarse_dir.glob("checkpoint_0050*.ckpt"))
+    fine_dir = run_planet("c13_fine", [*start, "--order=6", f"--resume={checkpoint.as_posix()}"])
+    coarse, fine = load_channels(coarse_dir), load_channels(fine_dir)
+    coarse_frames, fine_frames = load_frames(coarse_dir)["frames"], load_frames(fine_dir)["frames"]
+    split = min(range(len(coarse_frames)), key=lambda k: abs(coarse_frames[k]["t_my"] - fine_frames[0]["t_my"]))
+    # not the damage: the first solve changes it before the frame
+    amounts = ("T", "volc", "trait", "lip", "basin_fill")
+    worst = max(float(np.abs(fine[name][0].reshape(-1, 4).mean(axis=1) - coarse[name][split]).max()) for name in amounts)
+    sea_step_m = 1000.0 * abs(fine_frames[0]["sea_level_km"] - coarse_frames[split]["sea_level_km"])
+    later_coarse, later_fine = coarse["T"][split + 1], fine["T"][1].reshape(-1, 4).mean(axis=1)
+    alike = float(np.corrcoef(later_coarse, later_fine)[0, 1])
+    ledger = json.loads((fine_dir / "summary.json").read_text(encoding="utf-8"))["ledger_rel_err"]
+
+    try:
+        run_planet("c13_other_start", [*start, "--order=6", "--seed=5", f"--resume={checkpoint.as_posix()}"])
+        refused = False
+    except RuntimeError as error:
+        refused = "another start" in str(error)
+
+    return TestResult(
+        name="C13 A new order keeps the planet",
+        passed=worst <= 2.0e-5 and sea_step_m <= 30.0 and alike >= 0.98 and ledger <= 1.0e-5 and refused,
+        measured=f"children miss the parent by {worst:.1e} km, sea level steps {sea_step_m:.1f} m, thickness after 5 My alike {alike:.3f}, volume off by {ledger:.1e}, other seed {'refused' if refused else 'accepted'}",
+        target="<= 2e-5, <= 30, >= 0.98, <= 1e-5, refused",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
+def test_c14_desert_time_matches_the_frames() -> TestResult:
+    # The run counts how long each terrane was dry lowland between 15 and 35 degrees. Here the count is made again from saved frames, one per My.
+    # The run counts every step, so the two differ a little. The run must also give the same count with other frames.
+    t0 = time.perf_counter()
+    start = [f"--planet={OUR_PLANET.as_posix()}", "--order=5", "--span-my=150"]
+    run_dir, few_dir = run_planet("c14_every_my", [*start, "--capture-every-my=1"]), run_planet("c14_few", [*start, "--capture-every-my=50"])
+    fields, frames = load_channels(run_dir), load_frames(run_dir)["frames"]
+    latitude = np.degrees(np.abs(np.arcsin(cell_places(5)[:, 2])))
+    belt = (latitude > 15.0) & (latitude < 35.0)
+    counted = np.zeros(65536)
+
+    for k in range(1, len(frames)):
+        ids, crust = fields["terrane_id"][k].astype(int), fields["T"][k] > 20.0
+        height = fields["elevation"][k] - frames[k]["sea_level_km"]
+        desert = crust & belt & (height >= 0.05) & (height < 0.7)
+        cells = np.bincount(ids[crust], minlength=65536)
+        counted += (frames[k]["t_my"] - frames[k - 1]["t_my"]) * np.bincount(ids[desert], minlength=65536) / np.maximum(cells, 1)
+
+    crust = fields["T"][-1] > 20.0
+    ours, second = fields["desert_my"][-1][crust], counted[fields["terrane_id"][-1].astype(int)][crust]
+    alike, ratio = float(np.corrcoef(ours, second)[0, 1]), float(ours.sum() / second.sum())
+    same = np.array_equal(fields["desert_my"][-1], load_channels(few_dir)["desert_my"][-1])
+    return TestResult(
+        name="C14 Desert time is counted",
+        passed=alike >= 0.98 and abs(ratio - 1.0) <= 0.05 and float(second.mean()) >= 1.0 and same,
+        measured=f"mean {ours.mean():.1f} My, count from the frames {second.mean():.1f} My, correlation {alike:.3f}, ratio {ratio:.3f}, with other frames {'the same' if same else 'another count'}",
+        target=">= 1 My, >= 0.98, 1 +- 0.05, the same",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
 def nested_places(order: int) -> tuple[np.ndarray, np.ndarray]:
     # column and row in its face of each cell, from the bits of the nested number
     cell = np.arange(1 << (2 * order))
@@ -444,7 +563,9 @@ def main() -> int:
 
     tests = [test_c1_crust_is_booked, test_c2_water_is_constant, test_c3_a_continent_turns_as_one, test_c4_direct_assembly_matches_probes, test_c5_steep_land_wears,
              test_c6_wear_takes_old_cracks, test_c7_wear_takes_shelf_rock,
-             test_c8_squeezed_crust_rises, test_c9_ages_of_land_and_heat, test_c10_saving_changes_nothing, test_c11_terranes_are_pieces_of_crust]
+             test_c8_squeezed_crust_rises, test_c9_ages_of_land_and_heat, test_c10_saving_changes_nothing, test_c11_terranes_are_pieces_of_crust,
+             test_c12_a_checkpoint_goes_on, test_c13_a_new_order_keeps_the_planet,
+             test_c14_desert_time_matches_the_frames]
     wanted = sys.argv[1:]
 
     if wanted:

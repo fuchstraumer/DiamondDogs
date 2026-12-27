@@ -298,7 +298,8 @@ TEST(Strata, PathNoiseIsTheFusedSumOfItsPoints)
         for (size_t i = 0u; i < path.size(); ++i)
         {
             const double noise = geo::StrataNoise(points[i][0][lane] * k_Scale, points[i][1][lane] * k_Scale, 77u);
-            expected = std::fma(noise, weights[i], expected);
+            expected = math::k_FusesMultiplyAdd ? std::fma(noise, weights[i], expected)
+                                                : (noise * weights[i]) + expected;
         }
 
         EXPECT_EQ(sums[lane], expected);

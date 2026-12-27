@@ -225,15 +225,15 @@ namespace planet::patch
     PatchError WriteStrataModelJson(const std::filesystem::path& file_path,
                                     std::span<const TerraneStack> stacks)
     {
-        nlohmann::json terranes = nlohmann::json::array();
+        nlohmann::json list = nlohmann::json::array();
 
         for (const TerraneStack& stack : stacks)
         {
-            terranes.push_back(TerraneStackToJson(stack));
+            list.push_back(TerraneStackToJson(stack));
         }
 
         nlohmann::json j;
-        j["terranes"] = std::move(terranes);
+        j["stacks"] = std::move(list);
         const std::string text = j.dump(1) + "\n";
         std::ofstream file{ file_path, std::ios::binary | std::ios::trunc };
 
@@ -307,7 +307,7 @@ namespace planet::patch
             return WriteNpyFloat2D(out_dir / name, patch.Height, patch.Width, vec);
         };
 
-        const std::array<std::pair<const char*, std::span<const float>>, 26> fields
+        const std::array<std::pair<const char*, std::span<const float>>, 27> fields
         {
             std::pair{ "start_m.npy", std::span<const float>{ patch.StartM } },
             std::pair{ "U_m_per_yr.npy", std::span<const float>{ patch.UMPerYr } },
@@ -335,6 +335,7 @@ namespace planet::patch
             std::pair{ "fault_fresh.npy", std::span<const float>{ patch.FaultFresh } },
             std::pair{ "layer_lift_m.npy", std::span<const float>{ patch.Folds.LiftM } },
             std::pair{ "terrane_id.npy", std::span<const float>{ patch.TerraneId } },
+            std::pair{ "stack_id.npy", std::span<const float>{ patch.StackId } },
         };
 
         for (const auto& [name, data] : fields)
@@ -395,14 +396,14 @@ namespace
     nlohmann::json TerraneStackToJson(const planet::patch::TerraneStack& stack)
     {
         nlohmann::json j;
+        j["stack"] = planet::patch::StackId(stack.Facts.Id, stack.Kind);
         j["terrane"] = stack.Facts.Id;
         j["kind"] = planet::patch::ToString(stack.Kind);
         j["cells"] = stack.Facts.Cells;
-        j["shelf_my"] = stack.Facts.Past.ShelfMy;
-        j["warm_shelf_my"] = stack.Facts.Past.WarmShelfMy;
-        j["desert_my"] = stack.Facts.Past.DesertMy;
+        j["warm_shelf_m"] = stack.Facts.WarmShelfM;
+        j["cool_shelf_m"] = stack.Facts.CoolShelfM;
+        j["desert_m"] = stack.Facts.DesertM;
         j["peak_damage"] = stack.Facts.PeakDamage;
-        j["deposited_m"] = stack.DepositedM;
 
         const geo::StrataParams& params = stack.Params;
         j["fold_axis"] = params.FoldAxis;
