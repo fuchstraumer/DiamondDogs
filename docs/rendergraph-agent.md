@@ -81,6 +81,24 @@ memory aliasing, async compute, NV12 views, `BindArray`, mip chains (`gpu_pyrami
   256 B; both together 2.2 %. Not tried: push constants (needs Lodestone). NOT measured on the laptop after the fix.
 - **Refused today, by her decision:** plain data in a group with addresses (LM313), addresses in push constants (LM314).
 
+**Approved next (2026-12-26), after she commits the open PlanetGen files: the content compiler's requests.** The use: a
+simulation graph on its own thread and compute queue beside the editor's graph, with one Device and one ResourceContext.
+Order: CC-R8's fixes, then CC-R7, then CC-R6. The picks below are mine; she has not ruled on each fork.
+- **CC-R8, two graphs on two threads.** Fix: `ShaderProgram.cpp` fills four global function pointers with no synchronization
+  (relaxed atomics, no lock); Loom ignores a failed timeline registration (`k_MaxConsumerTimelines` is 4; pick: report it to
+  the sink). README rule: one thread per graph at a time, `LastSubmit()` included; each graph has its own sink, shader cache
+  and queue; the submit value goes to the other thread through an atomic. Tricky points, for later:
+  - `vkDeviceWaitIdle` needs every queue quiet: swapchain recreate without `maintenance1`, teardown with unfinished presents,
+    and several apps.
+  - A paused graph that reported `PendingValue()` holds back every later destroy. It must report `LastSubmit().Value`.
+  - `SphereGpu.cpp:401` submits to the general queue itself. Uploads do too, with no transfer queue and one graphics queue.
+- **CC-R7, `Supply(ResourceKey<Buffer>, future, supplier_wait)`.** Rows and submits already handle it, and concurrent sharing
+  needs no ownership transfer. Trap: the wait repeats on each submit until the next Supply, so a dead supplier graph leaves a
+  dead semaphore. Pick: drop the wait once each queue submitted it and that submit finished (the image form changes too).
+- **CC-R6, `RealizeInputs::SoleQueue`.** The whole graph uses `SubmitFrame` on that queue: no segments, no join. Barriers drop
+  the graphics stages. Realize refuses draws, graphics uses, frame targets and the general queue; the affinity is ignored.
+  Proof: a submit that waits on a host timeline blocks the general queue, and the graph must still finish with correct words.
+
 **Next, when she asks:**
 1. **Group data** (`Graph::Set` for the plain data of a group): lifts LM313. Lodestone's own example shaders need it.
 2. **Bindless:** waits for the descriptor heap in RhiResources. Then Loom writes the handles into the same blocks and binds the

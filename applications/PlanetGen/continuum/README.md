@@ -250,7 +250,7 @@ A checkpoint is the whole state of a run at one moment, in one file. A run that 
 - `--resume=<file>` goes on. Give the options of the run again. Options that set the start (planet, seed, span, outline, drive) must be the same: the file has a hash of the start, and another start is refused.
   Other options may change (`--wear`, `--argand`, `--capture-every-my`), so one checkpoint can have several futures. The output folder has only the frames from the checkpoint on.
 - **The moment is before all work that is due then.** The slow update of that time belongs to the run that goes on. So the end of a run, which is always a slow update, never gets into a checkpoint.
-- **What is in it:** every buffer that `CreateSimResources` makes with `createState`, `createHostState` or `createEmptyState`, and `HostRunState` (live mantle sources, heat under the continents, rifts, the active flood basalt, the volume at the start).
+- **What is in it:** every buffer that `CreateSimResources` makes with `createState`, `createHostState` or `createEmptyState`, and `HostRunState` (live mantle sources, heat under the continents, rifts, the active flood basalt, the volume at the start, desert time).
   A new buffer that a later step reads must go through one of these. The maps of the markers are in it too, because a frame at that moment shows them.
 - **What is not:** all that a step makes again before it reads it (solver, drive, mantle swells, arcs, connected ocean).
 - Zero one block of the file and go on: the planet differs. This was done for each block (2026-12-26); only `Host.RiftEvents` changes no field, because it is the list for `summary.json`. At a time when a slow update is due, the sea state, the basin targets and the plate bending are made again, so only a stop between two updates tests them.
@@ -398,6 +398,11 @@ median 1.23 km (was 0.99), > 3 km 16.0 % (was 12.4 %). Run `floor_o8_swiss_f4_t3
 
 **The order of the markers in a cell** comes from a hash of their place, and for two markers at one place from their content (`OrderTiedMarkersByContent`). It must not come from the slot, because an atomic counter gives the slot. Two markers can round to one place (steps of about 0.4 m), and then they move as one for good.
 Order 8 has a few such pairs; until 2026-12-26 they changed the last digit of a few averages from run to run. Proof: a program that turns the slot order round gives the same bits (34 fields, 90 frames, order 8). With many pairs, forced in a small run, the slot order changed the whole planet.
+
+## Desert time
+
+The erosion wants to know how long each terrane was dry lowland (0.05 to 0.7 km above the sea) between 15 and 35 degrees of latitude: that made its sand. `planet::patch::DesertClock` counts it on the CPU at each slow update, as a mean over the cells of the terrane, and the frames have it as `desert_my`.
+It only counts, and nothing in the physics reads it. It is state (`Host.DesertMy`), so a run that goes on keeps the count. Test C14 counts it again from saved frames.
 
 ## Terranes
 

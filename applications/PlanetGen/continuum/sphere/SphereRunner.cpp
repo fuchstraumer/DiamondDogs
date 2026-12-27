@@ -4,6 +4,7 @@
 #include "GpuBicgStabRunner.hpp"
 #include "GpuSolverTypes.hpp"
 #include "PatchTransforms.hpp"
+#include "TerraneStrata.hpp"
 #include "TerraneWeld.hpp"
 #include "geo/Drainage.hpp"
 #include "geo/Healpix.hpp"
@@ -467,6 +468,7 @@ namespace
 
     HostRunState host = std::move(*hostStart);
     const double v0 = host.StartVolumeKm3;
+    planet::patch::DesertClock desertClock{ mesh.Order, host.DesertMy };
     std::vector<MantleSourceSpec>& liveSources = host.LiveSources;
     std::vector<float> liveRecords = scene.MantleSourceRecords;
     const size_t sourceSlots = scene.MantleSourceRecords.size() / (k_MantleSourceStride * 4u);
@@ -477,6 +479,7 @@ namespace
     std::vector<float> scratchOceanElev(static_cast<size_t>(mesh.CellCount), 0.0f);
     std::vector<float> scratchOceanState(static_cast<size_t>(mesh.CellCount) * 2u, 0.0f);
     std::vector<float> scratchFlexure(static_cast<size_t>(mesh.CellCount), 0.0f);
+    std::vector<float> scratchDesertIds(static_cast<size_t>(mesh.CellCount), 0.0f);
     std::vector<float> scratchElevation(static_cast<size_t>(mesh.CellCount), 0.0f);
     std::vector<float> scratchElevAboveSea(static_cast<size_t>(mesh.CellCount), 0.0f);
     std::vector<uint8_t> scratchConnectedOceanU8(static_cast<size_t>(mesh.CellCount), 0u);
@@ -494,6 +497,7 @@ namespace
     std::vector<float> scratchFoldStrike;
     std::vector<float> scratchFoldShortening;
     std::vector<float> scratchTerraneId;
+    std::vector<float> scratchDesertMy;
     std::vector<float> scratchPeakDamage;
     std::vector<float> scratchVelEast;
     std::vector<float> scratchVelNorth;
@@ -584,6 +588,7 @@ namespace
                 channels.push_back(planet::patch::PconChannelSpec{ "fold_strike", 3u, planet::patch::PconElementType::Float32 });
                 channels.push_back(planet::patch::PconChannelSpec{ "fold_shortening", 1u, planet::patch::PconElementType::Float32 });
                 channels.push_back(planet::patch::PconChannelSpec{ "terrane_id", 1u, planet::patch::PconElementType::Float32 });
+                channels.push_back(planet::patch::PconChannelSpec{ "desert_my", 1u, planet::patch::PconElementType::Float32 });
                 channels.push_back(planet::patch::PconChannelSpec{ "peak_damage", 1u, planet::patch::PconElementType::Float32 });
                 channels.push_back(planet::patch::PconChannelSpec{ "volc_source", 1u, planet::patch::PconElementType::Float32 });
                 channels.push_back(planet::patch::PconChannelSpec{ "last_eruption_my", 1u, planet::patch::PconElementType::Float32 });
@@ -603,6 +608,7 @@ namespace
                 scratchFoldStrike.resize(nCells * 3u, 0.0f);
                 scratchFoldShortening.resize(nCells, 0.0f);
                 scratchTerraneId.resize(nCells, 0.0f);
+                scratchDesertMy.resize(nCells, 0.0f);
                 scratchPeakDamage.resize(nCells, 0.0f);
                 scratchVolcHistory.resize(nCells * 4u, 0.0f);
                 scratchVolcSource.resize(nCells, 0.0f);
@@ -696,6 +702,8 @@ namespace
 
         if (checkpointDue && step != firstStep)
         {
+            host.DesertMy.assign_range(desertClock.MyByTerrane());
+
             if (!SaveCheckpoint(resources, *graph, sim, mesh, time, startHash, host, options.OutDir))
             {
                 return false;
@@ -942,6 +950,23 @@ namespace
             if (shouldCapture || isFinal)
             {
                 capturedShelf.push_back(MeasureShelf(scratchCell, scratchElevation, scratchConnectedOceanU8, mesh, seaLevelKm, tMy, captureCfl));
+            }
+
+            // Only counts, for the rock of the erosion. The terrane is the one of the last marker pass.
+            if (slowProcessesDue && markersActive)
+            {
+                if (!ReadbackFloats(resources, *graph, bufs.MarkerHistory, bufs.FoldFieldReadback, scratchFoldField))
+                {
+                    return false;
+                }
+
+                for (size_t i = 0u; i < scratchDesertIds.size(); ++i)
+                {
+                    scratchDesertIds[i] = scratchFoldField[i * 4u];
+                }
+
+                desertClock.Add(scratchDesertIds, scratchCell, scratchElevation, seaLevelKm, tMy - host.DesertUntilMy);
+                host.DesertUntilMy = tMy;
             }
 
             // The sink measures land height against this sea until the next update.
@@ -1254,7 +1279,10 @@ namespace
                                                            planet::patch::MinTerraneCells(mesh.CellAreaKm2),
                                                            scratchTerraneId);
 
+                    desertClock.WriteCells(scratchTerraneId, savedThickness, scratchDesertMy);
+
                     if (rawArchive->WriteFloatFrame("terrane_id", rawFrameIdx, scratchTerraneId) != planet::patch::PconError::Success ||
+                        rawArchive->WriteFloatFrame("desert_my", rawFrameIdx, scratchDesertMy) != planet::patch::PconError::Success ||
                         rawArchive->WriteFloatFrame("peak_damage", rawFrameIdx, scratchPeakDamage) != planet::patch::PconError::Success)
                     {
                         return false;
@@ -1658,6 +1686,7 @@ namespace
                     rawIndex << "  \"worn_km_note\": \"rock that denudation took off the top of the crust, in km\",\n";
                     rawIndex << "  \"damage_note\": \"damage is thickness x damage (km); peak_damage is damage, 0 to 1.5\",\n";
                     rawIndex << "  \"tect_history_note\": \"last_orogeny_my (-1 if none), warm_carbonate_km and cool_clastic_km (shelf rock that is left), peak_extension (cumulative ln(beta), damped on basin inversion)\",\n";
+                    rawIndex << "  \"desert_my_note\": \"My that the terrane of the cell was dry lowland in the desert belt, mean over the terrane\",\n";
                     rawIndex << "  \"rock_times_note\": \"rock_uplift: km per My from thicker or thinner crust, before the wear, mean over 7.5 My; land_my: My above the sea, -1 under it; hot_my: My since the crust was stretched or magma came in\",\n";
                 }
 

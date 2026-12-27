@@ -87,6 +87,8 @@ namespace
         { "Host.RiftTimes", SplitRule::Keep },
         { "Host.RiftEvents", SplitRule::Keep },
         { "Host.StartVolume", SplitRule::Keep },
+        { "Host.DesertMy", SplitRule::Keep },
+        { "Host.DesertUntil", SplitRule::Keep },
     };
 
     [[nodiscard]] SplitRule RuleOf(std::string_view block_name) noexcept;

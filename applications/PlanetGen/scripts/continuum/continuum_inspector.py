@@ -1079,8 +1079,8 @@ def discover_runs(captures_root: str) -> list[dict[str, Any]]:
         cell_count = int(summary.get("cell_count", 12 * (4 ** order)))
         has_raw, marker_layers, raw_times_my, raw_frame_count = _describe_raw_data(dirpath, filenames, cell_count)
         raw_frames = _match_raw_frames(sheets, raw_times_my, raw_frame_count)
-        # order 8 has 1024 cells around the equator, more than a sheet panel has pixels
-        layer_scale = 2 if order >= 8 and sheet_w // 3 < 1024 else 1
+        # order 8 has 1024 cells around the equator and order 9 has 2048, more than a sheet panel has pixels
+        layer_scale = 2 ** (order - 7) if order >= 8 and sheet_w // 3 < 1024 else 1
 
         frames = [
             {"idx": idx, "my": my, "file": fn, "raw": raw} for (idx, my, fn), raw in zip(sheets, raw_frames)

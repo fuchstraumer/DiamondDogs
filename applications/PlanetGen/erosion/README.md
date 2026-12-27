@@ -456,7 +456,7 @@ stood still, and a range that had lost 13 km of rock still showed the same sands
 - `ErosionUpliftCS` adds the uplift, the rebound and the anchor to `RockRise`. A finer level gets it from its parent. Uneven uplift tilts the layers.
 - **The cover has a bottom.** `CoverThickness` comes from the patch (`cover_m.npy`; 3 km everywhere without that file). Where more rock is gone than that (`WearH`), the
   basement shows. So worn ranges get a core of gneiss or granite with the cover on both flanks. The `basement_depth_m` of the model does not count here.
-- **One stack for each terrane** (patch README, "Rock of a terrane"): `StrataModel` is an array, `StrataIndex` says which one a cell has.
+- **One stack for each terrane and kind of cover** (patch README, "Rock of a terrane"): `StrataModel` is an array, `StrataIndex` says which one a cell has (`stack_id.npy`).
 - **Bands, faults and folds are fields** of the patch (`RockStructure`; patch README, "Fields along the folds"). Finer levels interpolate them. Without the files there are none.
 - **The layers alone say how hard the rock is** (the author's decision, 2026-12-22). `KMult` is damage: crushed rock and seams. Before that, granite counted as hard twice.
 - **Thick groups, thin beds.** The layers are 200 to 800 m thick, so L0 can show them. Beds of 40 to 90 m inside them make a layer up to 1.7 times harder or softer.

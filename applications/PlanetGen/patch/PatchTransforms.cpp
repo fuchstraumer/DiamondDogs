@@ -47,7 +47,6 @@ namespace
     constexpr float k_DefaultSeaBasinThickKm{ 20.0f };
     // smaller pieces of a terrane join their neighbour
     // reads every second frame of the planet's past (10 My apart)
-    constexpr int32_t k_PastFrameStep{ 2 };
     // eruptions are planned this far ahead, longer than any erosion run so far (7.5 My)
     constexpr double k_EruptionSpanMy{ 25.0 };
     // lava and ash reach at most this far from their vent
@@ -101,8 +100,10 @@ namespace
                                                      uint32_t order) noexcept;
     void StoreStencil(StencilPlanes& io_planes, int32_t cell, const BilinearStencil& stencil);
     // terrane_ids is sorted and matches patch.Strata.
-    std::vector<float> MarkedCover(const planet::patch::PatchGrid2D& patch,
-                                   std::span<const int32_t> terrane_ids);
+    // Gives each cell the stack of its terrane and of its own kind of cover. Lava country keeps the kind of the terrane.
+    void PlaceStacks(std::span<const planet::patch::TerraneStack> terranes,
+                     std::span<const planet::patch::StackKind> cover_kinds,
+                     planet::patch::PatchGrid2D& io_patch);
     [[nodiscard]] std::vector<float> GaussianBlur2D(std::span<const float> src,
                                                     int32_t width,
                                                     int32_t height,
@@ -384,7 +385,17 @@ namespace planet::patch
             if (ReadChannelFrame(archive, run_dir, "warm_carbonate_km", "warm_carbonate_km_frames.f32", chosenFrame, out.CellCount, 1, warmKm) &&
                 ReadChannelFrame(archive, run_dir, "cool_clastic_km", "cool_clastic_km_frames.f32", chosenFrame, out.CellCount, 1, coolKm))
             {
-                out.ShelfCoverM = ShelfCoverM(warmKm, coolKm);
+                ShelfRock shelf = ShelfRockM(warmKm, coolKm);
+                out.WarmShelfM = std::move(shelf.WarmM);
+                out.CoolShelfM = std::move(shelf.CoolM);
+            }
+
+            std::vector<float> desertMy;
+
+            if (archive->FindChannel("desert_my").has_value() &&
+                ReadChannelFrame(archive, run_dir, "desert_my", "desert_my_frames.f32", chosenFrame, out.CellCount, 1, desertMy))
+            {
+                out.DesertM = DesertCoverM(desertMy);
             }
         }
 
@@ -430,29 +441,6 @@ namespace planet::patch
         {
             ReadChannelFrame(archive, run_dir, "volc_source", "volc_source_frames.f32", chosenFrame, out.CellCount, 1, out.VolcSource);
             ReadChannelFrame(archive, run_dir, "last_eruption_my", "last_eruption_my_frames.f32", chosenFrame, out.CellCount, 1, out.LastEruptionMy);
-        }
-
-        if (!out.TerraneId.empty())
-        {
-            TerranePastBuilder pasts{ out.Order };
-            std::vector<float> pastId;
-            std::vector<float> pastThickness;
-            std::vector<float> pastElevation;
-
-            for (int32_t frame = chosenFrame; frame > 0; frame -= k_PastFrameStep)
-            {
-                const nlohmann::json& pastJson = framesJson[static_cast<size_t>(frame)];
-                const double startMy = framesJson[static_cast<size_t>(std::max(frame - k_PastFrameStep, 0))].value("t_my", 0.0);
-
-                if (ReadChannelFrame(archive, run_dir, "terrane_id", "terrane_id_frames.f32", frame, out.CellCount, 1, pastId) &&
-                    ReadChannelFrame(archive, run_dir, "T", "T_frames.f32", frame, out.CellCount, 1, pastThickness) &&
-                    ReadChannelFrame(archive, run_dir, "elevation", "elevation_frames.f32", frame, out.CellCount, 1, pastElevation))
-                {
-                    pasts.AddFrame(pastId, pastThickness, pastElevation, pastJson.value("sea_level_km", -0.5), pastJson.value("t_my", 0.0) - startMy);
-                }
-            }
-
-            out.TerranePasts = pasts.Finish();
         }
 
         if ((archive.has_value() && archive->FindChannel("depression_depth").has_value()) ||
@@ -1084,9 +1072,15 @@ namespace planet::patch
             patch.CracksLog10 = SampleScalarField(frame.CracksLog10, stencils, fullPx, fullPx, sigmaPx);
         }
 
-        if (!frame.ShelfCoverM.empty())
+        if (!frame.WarmShelfM.empty())
         {
-            patch.ShelfCoverM = SampleScalarField(frame.ShelfCoverM, stencils, fullPx, fullPx, sigmaPx);
+            patch.WarmShelfM = SampleScalarField(frame.WarmShelfM, stencils, fullPx, fullPx, sigmaPx);
+            patch.CoolShelfM = SampleScalarField(frame.CoolShelfM, stencils, fullPx, fullPx, sigmaPx);
+        }
+
+        if (!frame.DesertM.empty())
+        {
+            patch.DesertM = SampleScalarField(frame.DesertM, stencils, fullPx, fullPx, sigmaPx);
         }
 
         if (!frame.BasinFillKm.empty())
@@ -1496,12 +1490,12 @@ namespace planet::patch
         ids.erase(std::ranges::unique(ids).begin(), ids.end());
         const TangentBasis basis = BuildTangentBasis(spec.CenterLatDeg, spec.CenterLonDeg);
         const std::vector<TerraneFacts> facts = GatherTerraneFacts(frame, ids, basis.East, basis.North);
-        io_patch.Strata.clear();
-        io_patch.Strata.reserve(facts.size());
+        std::vector<TerraneStack> terranes;
+        terranes.reserve(facts.size());
 
         for (const TerraneFacts& fact : facts)
         {
-            io_patch.Strata.push_back(BuildTerraneStack(fact));
+            terranes.push_back(BuildTerraneStack(fact));
         }
 
         FoldDirections directions
@@ -1541,10 +1535,20 @@ namespace planet::patch
             }
         }
 
-        io_patch.Folds = BuildFoldFields(directions, io_patch.FoldShortening, io_patch.SqueezePerMy, io_patch.TerraneId, io_patch.Strata);
+        io_patch.Folds = BuildFoldFields(directions, io_patch.FoldShortening, io_patch.SqueezePerMy, io_patch.TerraneId, terranes);
 
-        io_patch.CoverM = MarkedCover(io_patch, ids);
         const std::vector<float> none(cellCount, 0.0f);
+        const CoverLayers layers
+        {
+            .WarmShelfM = io_patch.WarmShelfM.empty() ? none : io_patch.WarmShelfM,
+            .CoolShelfM = io_patch.CoolShelfM.empty() ? none : io_patch.CoolShelfM,
+            .DesertM = io_patch.DesertM.empty() ? none : io_patch.DesertM,
+            .FillKm = io_patch.BasinFillKm.empty() ? none : io_patch.BasinFillKm,
+            .LavaKm = io_patch.LipKm.empty() ? none : io_patch.LipKm,
+            .WornKm = io_patch.ExhumationKm.empty() ? none : io_patch.ExhumationKm,
+        };
+        io_patch.CoverM = CellCoverM(layers);
+        PlaceStacks(terranes, CoverKinds(layers), io_patch);
         io_patch.CoverFillM = PartM(io_patch.BasinFillKm.empty() ? none : io_patch.BasinFillKm);
         io_patch.CoverLavaM = PartM(io_patch.LipKm.empty() ? none : io_patch.LipKm);
     }
@@ -1589,7 +1593,7 @@ namespace planet::patch
 
         ContinuumFrameData frame = std::move(*frameRes);
 
-        if (frame.ShelfCoverM.empty() || frame.BottomGrade.empty() || frame.TerraneId.empty() || frame.CracksLog10.empty() || frame.UpliftMmYr.empty())
+        if (frame.WarmShelfM.empty() || frame.DesertM.empty() || frame.BottomGrade.empty() || frame.TerraneId.empty() || frame.CracksLog10.empty() || frame.UpliftMmYr.empty())
         {
             return std::unexpected(PatchError::NoWearMarkers);
         }
@@ -1646,41 +1650,52 @@ namespace planet::patch
 
 namespace
 {
-    std::vector<float> MarkedCover(const planet::patch::PatchGrid2D& patch,
-                                   std::span<const int32_t> terrane_ids)
+    void PlaceStacks(std::span<const planet::patch::TerraneStack> terranes,
+                     std::span<const planet::patch::StackKind> cover_kinds,
+                     planet::patch::PatchGrid2D& io_patch)
     {
-        const size_t cellCount = patch.TerraneId.size();
-        const std::vector<float> none(cellCount, 0.0f);
-        std::vector<float> desertM(cellCount);
-        int32_t lastId = -1;
-        float lastDesertM = 0.0f;
+        using planet::patch::StackKind;
+        using planet::patch::TerraneStack;
+        const size_t cellCount = io_patch.TerraneId.size();
+        io_patch.StackId.resize(cellCount);
+        std::vector<std::pair<int32_t, const TerraneStack*>> used;
+        int32_t lastTerrane = -1;
+        const TerraneStack* terrane = nullptr;
 
         // scalar, exception (b): a search for each new id, and most cells skip it
         for (size_t i = 0u; i < cellCount; ++i)
         {
-            const int32_t id = static_cast<int32_t>(patch.TerraneId[i]);
+            const int32_t id = static_cast<int32_t>(io_patch.TerraneId[i]);
 
-            if (id != lastId)
+            if (id != lastTerrane)
             {
-                const auto place = std::ranges::lower_bound(terrane_ids, id);
-                const planet::patch::TerraneStack& stack = patch.Strata[static_cast<size_t>(place - terrane_ids.begin())];
-                lastId = id;
-                lastDesertM = static_cast<float>(planet::patch::DesertCoverM(stack.Facts.Past));
+                const auto terraneId = [](const TerraneStack& stack) -> int32_t { return stack.Facts.Id; };
+                terrane = &*std::ranges::lower_bound(terranes, id, {}, terraneId);
+                lastTerrane = id;
             }
 
-            desertM[i] = lastDesertM;
+            const bool isLava = terrane->Kind == StackKind::Traps || terrane->Kind == StackKind::VolcanicPile;
+            const StackKind kind =
+                (isLava || cover_kinds[i] == StackKind::Invalid) ? terrane->Kind : cover_kinds[i];
+            const int32_t stackId = planet::patch::StackId(id, kind);
+            io_patch.StackId[i] = static_cast<float>(stackId);
+
+            if (used.empty() || used.back().first != stackId)
+            {
+                used.emplace_back(stackId, terrane);
+            }
         }
 
-        const planet::patch::CoverLayers layers
-        {
-            .ShelfM = patch.ShelfCoverM,
-            .DesertM = desertM,
-            .FillKm = patch.BasinFillKm.empty() ? none : patch.BasinFillKm,
-            .LavaKm = patch.LipKm.empty() ? none : patch.LipKm,
-            .WornKm = patch.ExhumationKm.empty() ? none : patch.ExhumationKm,
-        };
+        std::ranges::sort(used, {}, &std::pair<int32_t, const TerraneStack*>::first);
+        used.erase(std::ranges::unique(used).begin(), used.end());
+        io_patch.Strata.clear();
+        io_patch.Strata.reserve(used.size());
 
-        return planet::patch::CellCoverM(layers);
+        for (const auto& [stackId, source] : used)
+        {
+            const int32_t kind = stackId - planet::patch::StackId(source->Facts.Id, StackKind::Invalid);
+            io_patch.Strata.push_back(planet::patch::WithKind(*source, static_cast<StackKind>(kind)));
+        }
     }
 
     double FamilyFoldSusceptibility(std::string_view name) noexcept

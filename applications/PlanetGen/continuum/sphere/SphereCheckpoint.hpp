@@ -29,6 +29,8 @@ struct HostRunState
     HeatRiftState HeatRifts;
     int32_t ActiveLipSource; // whose lava is in the LipDeposit buffer, -1 for none
     double StartVolumeKm3;   // of the crust. After a new order, the start of this run has another volume
+    std::vector<double> DesertMy; // per terrane, for the rock of the erosion (planet::patch::DesertClock)
+    double DesertUntilMy;    // DesertMy counts up to this time
 };
 
 /** Returns a hash of all that the scene gives to the physics. A checkpoint fits only a run with the same start. */

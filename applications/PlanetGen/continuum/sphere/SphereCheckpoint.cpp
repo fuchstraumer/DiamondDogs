@@ -5,6 +5,7 @@
 #include "SphereGpu.hpp"
 #include "SphereRifts.hpp"
 #include "SphereTypes.hpp"
+#include "TerraneStrata.hpp"
 #include "Timeline.hpp"
 #include "content/HashSink.hpp"
 #include <algorithm>
@@ -33,6 +34,8 @@ namespace
     constexpr std::string_view RiftTimesBlock = "Host.RiftTimes";
     constexpr std::string_view RiftEventsBlock = "Host.RiftEvents";
     constexpr std::string_view StartVolumeBlock = "Host.StartVolume";
+    constexpr std::string_view DesertBlock = "Host.DesertMy";
+    constexpr std::string_view DesertUntilBlock = "Host.DesertUntil";
 
     static_assert(std::is_trivially_copyable_v<MantleSourceSpec>);
     static_assert(std::is_trivially_copyable_v<RiftEvent>);
@@ -135,6 +138,8 @@ HostRunState StartHostState(const SphereMeshData& mesh, const SphereSceneData& s
         .HeatRifts = MakeHeatRiftState(0.0),
         .ActiveLipSource = -1,
         .StartVolumeKm3 = thicknessSum * mesh.CellAreaKm2,
+        .DesertMy = std::vector<double>(planet::patch::k_TerraneIdCount, 0.0),
+        .DesertUntilMy = 0.0,
     };
 }
 
@@ -146,18 +151,24 @@ std::optional<HostRunState> LoadHostState(const CheckpointReader& checkpoint)
         .HeatRifts = MakeHeatRiftState(0.0),
         .ActiveLipSource = checkpoint.Header().ActiveLipSource,
         .StartVolumeKm3 = 0.0,
+        .DesertMy = {},
+        .DesertUntilMy = 0.0,
     };
     const size_t heatCells = host.HeatRifts.Heat.size();
     std::vector<double> times;
     std::vector<double> startVolume;
+    std::vector<double> desertUntil;
 
     const bool loaded = LoadBlock(checkpoint, LiveSourcesBlock, host.LiveSources)
         && LoadBlock(checkpoint, HeatBlock, host.HeatRifts.Heat)
         && LoadBlock(checkpoint, RiftTimesBlock, times)
         && LoadBlock(checkpoint, RiftEventsBlock, host.HeatRifts.Events)
-        && LoadBlock(checkpoint, StartVolumeBlock, startVolume);
+        && LoadBlock(checkpoint, StartVolumeBlock, startVolume)
+        && LoadBlock(checkpoint, DesertBlock, host.DesertMy)
+        && LoadBlock(checkpoint, DesertUntilBlock, desertUntil);
     const bool sizesFit =
-        host.HeatRifts.Heat.size() == heatCells && times.size() == 2u && startVolume.size() == 1u;
+        host.HeatRifts.Heat.size() == heatCells && times.size() == 2u && startVolume.size() == 1u
+        && host.DesertMy.size() == planet::patch::k_TerraneIdCount && desertUntil.size() == 1u;
 
     if (!loaded || !sizesFit)
     {
@@ -167,6 +178,7 @@ std::optional<HostRunState> LoadHostState(const CheckpointReader& checkpoint)
     host.HeatRifts.LastTimeMy = times[0];
     host.HeatRifts.LastRiftMy = times[1];
     host.StartVolumeKm3 = startVolume[0];
+    host.DesertUntilMy = desertUntil[0];
     return host;
 }
 
@@ -181,13 +193,15 @@ bool SaveCheckpoint(ResourceContext& resources,
 {
     using HostBlock = std::pair<std::string_view, std::span<const std::byte>>;
     const std::array<double, 2> riftTimes{ host.HeatRifts.LastTimeMy, host.HeatRifts.LastRiftMy };
-    const std::array<HostBlock, 5> hostBlocks
+    const std::array<HostBlock, 7> hostBlocks
     {
         HostBlock{ LiveSourcesBlock, std::as_bytes(std::span{ host.LiveSources }) },
         HostBlock{ HeatBlock, std::as_bytes(std::span{ host.HeatRifts.Heat }) },
         HostBlock{ RiftTimesBlock, std::as_bytes(std::span{ riftTimes }) },
         HostBlock{ RiftEventsBlock, std::as_bytes(std::span{ host.HeatRifts.Events }) },
         HostBlock{ StartVolumeBlock, std::as_bytes(std::span{ &host.StartVolumeKm3, 1u }) },
+        HostBlock{ DesertBlock, std::as_bytes(std::span{ host.DesertMy }) },
+        HostBlock{ DesertUntilBlock, std::as_bytes(std::span{ &host.DesertUntilMy, 1u }) },
     };
     std::vector<CheckpointBlockSpec> specs;
     specs.reserve(sim.State.size() + hostBlocks.size());

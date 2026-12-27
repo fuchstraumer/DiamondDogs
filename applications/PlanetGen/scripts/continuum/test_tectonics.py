@@ -1,4 +1,4 @@
-"""Physics tests (C1 to C13) for PlanetContinuumSphere: mass, water, a rigid turn, the assembly of the solver's matrix, wear, strain, shelf rock, uplift, the ages of land, saved frames, terranes, checkpoints, and a new order.
+"""Physics tests (C1 to C14) for PlanetContinuumSphere: mass, water, a rigid turn, the assembly of the solver's matrix, wear, strain, shelf rock, uplift, the ages of land, saved frames, terranes, checkpoints, a new order, and desert time.
 
 Each test makes its own small runs and compares them with an exact answer or a second derivation. Prints a table, and exits 0 if every
 test passes or 1 otherwise. Names on the command line select tests: test_tectonics.py c1 c3
@@ -501,6 +501,37 @@ def test_c13_a_new_order_keeps_the_planet() -> TestResult:
     )
 
 
+def test_c14_desert_time_matches_the_frames() -> TestResult:
+    # The run counts how long each terrane was dry lowland between 15 and 35 degrees. Here the count is made again from saved frames, one per My.
+    # The run counts every step, so the two differ a little. The run must also give the same count with other frames.
+    t0 = time.perf_counter()
+    start = [f"--planet={OUR_PLANET.as_posix()}", "--order=5", "--span-my=150"]
+    run_dir, few_dir = run_planet("c14_every_my", [*start, "--capture-every-my=1"]), run_planet("c14_few", [*start, "--capture-every-my=50"])
+    fields, frames = load_channels(run_dir), load_frames(run_dir)["frames"]
+    latitude = np.degrees(np.abs(np.arcsin(cell_places(5)[:, 2])))
+    belt = (latitude > 15.0) & (latitude < 35.0)
+    counted = np.zeros(65536)
+
+    for k in range(1, len(frames)):
+        ids, crust = fields["terrane_id"][k].astype(int), fields["T"][k] > 20.0
+        height = fields["elevation"][k] - frames[k]["sea_level_km"]
+        desert = crust & belt & (height >= 0.05) & (height < 0.7)
+        cells = np.bincount(ids[crust], minlength=65536)
+        counted += (frames[k]["t_my"] - frames[k - 1]["t_my"]) * np.bincount(ids[desert], minlength=65536) / np.maximum(cells, 1)
+
+    crust = fields["T"][-1] > 20.0
+    ours, second = fields["desert_my"][-1][crust], counted[fields["terrane_id"][-1].astype(int)][crust]
+    alike, ratio = float(np.corrcoef(ours, second)[0, 1]), float(ours.sum() / second.sum())
+    same = np.array_equal(fields["desert_my"][-1], load_channels(few_dir)["desert_my"][-1])
+    return TestResult(
+        name="C14 Desert time is counted",
+        passed=alike >= 0.98 and abs(ratio - 1.0) <= 0.05 and float(second.mean()) >= 1.0 and same,
+        measured=f"mean {ours.mean():.1f} My, count from the frames {second.mean():.1f} My, correlation {alike:.3f}, ratio {ratio:.3f}, with other frames {'the same' if same else 'another count'}",
+        target=">= 1 My, >= 0.98, 1 +- 0.05, the same",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
 def nested_places(order: int) -> tuple[np.ndarray, np.ndarray]:
     # column and row in its face of each cell, from the bits of the nested number
     cell = np.arange(1 << (2 * order))
@@ -533,7 +564,8 @@ def main() -> int:
     tests = [test_c1_crust_is_booked, test_c2_water_is_constant, test_c3_a_continent_turns_as_one, test_c4_direct_assembly_matches_probes, test_c5_steep_land_wears,
              test_c6_wear_takes_old_cracks, test_c7_wear_takes_shelf_rock,
              test_c8_squeezed_crust_rises, test_c9_ages_of_land_and_heat, test_c10_saving_changes_nothing, test_c11_terranes_are_pieces_of_crust,
-             test_c12_a_checkpoint_goes_on, test_c13_a_new_order_keeps_the_planet]
+             test_c12_a_checkpoint_goes_on, test_c13_a_new_order_keeps_the_planet,
+             test_c14_desert_time_matches_the_frames]
     wanted = sys.argv[1:]
 
     if wanted:
