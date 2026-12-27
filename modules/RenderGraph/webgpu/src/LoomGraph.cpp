@@ -129,9 +129,13 @@ namespace
 
     Graph::~Graph() = default;
 
-    TickResult Graph::Tick([[maybe_unused]] std::chrono::duration<double> delta_time)
+    TickResult Graph::Tick(std::chrono::duration<double> delta_time)
     {
         GraphImpl& graph = *impl;
+
+        // LoomFrame's time counts every Tick, whether or not it submits
+        graph.TimeSeconds += delta_time.count();
+        graph.FrameConstants.DeltaTime = static_cast<float>(delta_time.count());
 
         PollRows(graph);
         PollPipelines(graph);

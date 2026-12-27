@@ -176,11 +176,11 @@ Import the resource in both graphs, and give each `Supply` the other graph's `La
 
 Public API: `webgpu/include/LoomGraph.hpp`. Built only in the Emscripten preset (`emdawnwebgpu_cpp`). Reuses `CompiledData` and `FramePlan` without barrier planning (Dawn tracks hazards).
 
-- Currently **compute-only** (Draw/Record passes, frame targets, `LoomFrame`, and push constants are not yet supported).
+- Currently **compute-only** (Draw/Record passes, frame targets, and push constants are not yet supported).
 - Pipelines compile asynchronously via `CreateComputePipelineAsync`.
 - Bind group layouts use the un-narrowed shader-reflected access (`SlotReflectedAccess`) to match WGSL declarations.
 - `RunIf` is refused at Realize (`ConditionalRenderingUnavailable`): WebGPU has no conditional rendering.
-- Dispatches are recorded into a single compute pass per `Tick`; params are written into a 256-byte-aligned uniform buffer slice per pass.
+- Dispatches are recorded into a single compute pass per `Tick`; `LoomFrame` and each pass's params are 256-byte-aligned slices of one uniform buffer, and `Tick` sends the range that changed in one write.
 
 ## Key Features
 
@@ -242,4 +242,4 @@ Temporary workarounds waiting on Lodestone:
   - `LoomDrawTest`: headless render pipeline (cull, depth prepass path list, GBuffer, lighting, fallback clear).
   - `LoomTriangleTest`: windowed swapchain presentation, resize/minimize, present modes, `FramePacer`.
   - `LoomIterateTest`: triggers, pass groups, `AddIterated`, ping-pong rings, `StaticParams`.
-- **WebGPU tests:** `WebGpuLoomComputeTest` and `WebGpuLoomImageTest` (built with `cmake --preset emscripten`, served from `build/emscripten/tests/integration_tests` and run in a WebGPU-enabled browser). `WebGpuLoomComputeTest` also covers `Graph::Write` and the `RunIf` refusal, and `WebGpuLoomImageTest` an indirect dispatch from a history buffer. A pass is `window.__ddTestPassed` and no `[webgpu]` line in the console.
+- **WebGPU tests:** `WebGpuLoomComputeTest` and `WebGpuLoomImageTest` (built with `cmake --preset emscripten`, served from `build/emscripten/tests/integration_tests` and run in a WebGPU-enabled browser). `WebGpuLoomComputeTest` also covers `Graph::Write`, `LoomFrame` with the count of buffer writes, and the `RunIf` refusal, and `WebGpuLoomImageTest` an indirect dispatch from a history buffer. A pass is `window.__ddTestPassed` and no `[webgpu]` line in the console.

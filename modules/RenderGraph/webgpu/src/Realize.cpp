@@ -4,6 +4,7 @@
 #include "GraphImpl.hpp"
 #include "ImageDataFormats.hpp"
 #include "LoomFormats.hpp"
+#include "LoomFrame.hpp"
 #include "LoomGraph.hpp"
 #include "Records.hpp"
 #include "ResourceContext.hpp"
@@ -134,8 +135,8 @@ namespace
                 return RealizeError::PlacementNotBound;
             }
 
-            // the LoomFrame buffer is not written by this backend yet
-            if (!SlotIsSupported(slot) || slot.BuiltIn != BuiltInBinding::None)
+            // WGSL has no device addresses, so an address block has nothing to hold
+            if (!SlotIsSupported(slot) || slot.BuiltIn == BuiltInBinding::AddressBlock)
             {
                 return RealizeError::BindingNotYet;
             }
@@ -224,8 +225,13 @@ namespace
             alignment = std::max(limits.minUniformBufferOffsetAlignment, k_MinParamsOffsetAlignment);
         }
 
-        uint64_t total = 0u;
-        uint64_t largest = 0u;
+        const auto isLoomFrame = [](const BindingSlot& slot)
+        {
+            return slot.BuiltIn == BuiltInBinding::LoomFrame;
+        };
+
+        graph.HasLoomFrame = std::ranges::any_of(data.Slots, isLoomFrame);
+        uint64_t total = graph.HasLoomFrame ? AlignUp(sizeof(LoomFrameConstants), alignment) : 0u;
 
         for (int32_t passIndex = 0; passIndex < static_cast<int32_t>(data.Passes.size()); ++passIndex)
         {
@@ -238,7 +244,6 @@ namespace
                 pass.ParamsOffset = total;
                 pass.ParamsSize = AlignUp(std::max<uint64_t>(data.Pipelines[pipeline].ConstantsBytes, 1u), k_ConstantsPadBytes);
                 total += AlignUp(pass.ParamsSize, alignment);
-                largest = std::max(largest, pass.ParamsSize);
             }
         }
 
@@ -252,7 +257,8 @@ namespace
         descriptor.usage = wgpu::BufferUsage::Uniform | wgpu::BufferUsage::CopyDst;
         descriptor.size = total;
         graph.ParamsBuffer = graph.Device.CreateBuffer(&descriptor);
-        graph.ParamsScratch.assign(static_cast<size_t>(largest), std::byte{ 0 });
+        // a new WebGPU buffer is all zeroes, so the two start equal
+        graph.ParamsBytes.assign(static_cast<size_t>(total), std::byte{ 0 });
 
         return graph.ParamsBuffer ? RealizeError::Invalid : RealizeError::ParamsBufferFailed;
     }
@@ -709,7 +715,7 @@ namespace
                 {
                     constants_placed = true;
                 }
-                else
+                else if (slot.BuiltIn != BuiltInBinding::LoomFrame)
                 {
                     slotValid = false;
                 }

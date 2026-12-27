@@ -2,7 +2,9 @@ lodestone_add_shader_cook(webgpu_loom_compute_test_shaders
     OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/cooked"
     TARGETS wgsl
     HOST_TYPES "math/ShaderHostTypes.hpp"
-    MODULES "${CMAKE_CURRENT_SOURCE_DIR}/../LoomComputeTest/LoomHashFill.slang")
+    # LoomFrameValues imports LoomFrame
+    INCLUDE_DIRS "${LOOM_SHADER_DIR}"
+    MODULES "${CMAKE_CURRENT_SOURCE_DIR}/../LoomComputeTest/LoomHashFill.slang" LoomFrameValues.slang)
 set_target_properties(webgpu_loom_compute_test_shaders PROPERTIES FOLDER "Tests/Integration Tests")
 
 add_executable(WebGpuLoomComputeTest

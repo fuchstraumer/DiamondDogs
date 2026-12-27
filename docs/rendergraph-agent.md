@@ -62,7 +62,9 @@ a fact when you learn it, delete it when it stops being true, and let git keep t
 - **Web tests:** `cmake --build build/emscripten --config Debug --target WebGpuLoomComputeTest WebGpuLoomImageTest` (`EMSDK` is
   set; no vcvars). Serve `build/emscripten/tests/integration_tests` with `python -m http.server` on 127.0.0.1, open
   `<Test>/Debug/<Test>.html` in the built-in browser, read `window.__ddTestPassed`, then the console. An exception in the
-  browser stops the page: "not done" is a fail. `loom_tests` runs under node. Serve plants from the scratchpad.
+  browser stops the page: "not done" is a fail.
+  **A hidden page gets no animation frames, so the test does not start.** Show the pane (`show_pane`, "preview"). In Chrome, open
+  the `Debug/` folder listing, replace `requestAnimationFrame` with a `setTimeout`, and `document.write` the test's html. `loom_tests` runs under node. Serve plants from the scratchpad.
 - `lldb` with commands on stdin gives stacks; `cdb.exe` does not start on this machine. Bash heredocs with quotes fail: write
   Python to the scratchpad.
 
@@ -107,14 +109,13 @@ Order: CC-R8's fixes, then CC-R7, then CC-R6. The picks below are mine; she has 
 2. **Bindless:** waits for the descriptor heap in RhiResources. Then Loom writes the handles into the same blocks and binds the
    heap. Bind already accepts handles as stored values; Realize refuses them (`PlacementNotBound`).
 3. **WebGPU parity step 6: NEXT (her call, 2026-12-26).** Settled decisions: section 5. Proposed order, one review each:
-   - a. Baseline: DONE 2026-12-27, waits for her review. The old tests passed as they were; `Graph::Write` works in the
+   - a. Baseline: committed 2026-12-27 (`c8ab4497`, and `e1303286` for Vulkan). The old tests passed as they were; `Graph::Write` works in the
      browser. Three faults fixed: `RunIf` was ignored (the pass always ran; Realize now refuses it), an indirect dispatch read
      its arguments from the first copy of a history ring, and `EmptyCopyCount` counted the wrong way (CPU cost only).
      Vulkan had the same indirect fault (dispatch and draw arguments, count, indices, predicate). Fixed 2026-12-27: all of
      them go through `BufferOfRow`, which takes this frame's copy. `LoomImageTest` covers the dispatch only.
-   - b. `LoomFrame`, and one params write per Tick (compute only, so small). Plan: give LoomFrame a slice of the params
-     buffer, build the whole buffer in `ParamsScratch`, and write it once per Tick. `Tick` ignores `delta_time` today: keep the
-     time as Vulkan does. `TargetCount` is 0 until c. Test: `LoomThreadsTest/LoomFrameWords.slang` in `WebGpuLoomComputeTest`.
+   - b. DONE 2026-12-27, waits for her review. LoomFrame is the first slice of the params buffer. `ParamsBytes` mirrors the
+     buffer, and Tick sends the changed range in one write. `TargetCount` is 0 until c.
    - c. Draw and frame targets (canvas and offscreen): the large step. Reuse LoomDrawTest's graph. Her pipeline-shape design
      touches this one: ask before the baked pipelines get a public form.
    - d. Record passes and the WebGPU `RecordContext`; then `DrawIndirectCount` through its path list; timestamps.

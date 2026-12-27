@@ -5,6 +5,7 @@
 #include "LoomDiagnostic.hpp"
 #include "LoomError.hpp"
 #include "LoomFormats.hpp"
+#include "LoomFrame.hpp"
 #include "LoomGraph.hpp"
 #include "Records.hpp"
 #include "ResourceContextWebGpu.hpp"
@@ -65,6 +66,16 @@ namespace
     ImportMismatch CheckImageImport(const CompiledData& data, int32_t row, const ResourceDescription& description);
     ImportMismatch CheckImport(const CompiledData& data, int32_t row, const ResourceDescription& description);
     void ReportMismatch(GraphImpl& graph, int32_t row, const ImportMismatch& mismatch);
+
+    // The bytes of ParamsBytes that this Tick changed: [Begin, End), and empty when Begin >= End
+    struct ByteRange
+    {
+        size_t Begin{ SIZE_MAX };
+        size_t End{ 0u };
+    };
+
+    // Copies `bytes` to `offset`, and grows `changed` over them when they differ from what is there
+    void StageBytes(std::span<std::byte> staged, size_t offset, std::span<const std::byte> bytes, ByteRange& changed);
 
     // True when the group was never built, or one of its slots' rows has a newer epoch than the build saw.
     bool GroupIsStale(const GraphImpl& graph, int32_t pass_index, int32_t phase, int32_t group);
@@ -244,6 +255,14 @@ void FlushHostRows(GraphImpl& graph)
 void UploadParams(GraphImpl& graph)
 {
     const CompiledData& data = graph.Compiled.Data();
+    ByteRange changed;
+
+    if (graph.HasLoomFrame)
+    {
+        graph.FrameConstants.Time = static_cast<float>(graph.TimeSeconds);
+        graph.FrameConstants.FrameIndex = static_cast<uint32_t>(graph.FrameIndex);
+        StageBytes(graph.ParamsBytes, 0u, std::as_bytes(std::span{ &graph.FrameConstants, 1u }), changed);
+    }
 
     for (const int32_t passIndex : graph.Plan.Runs)
     {
@@ -253,14 +272,22 @@ void UploadParams(GraphImpl& graph)
 
         if (pipeline.ConstantsDelivery == lodestone::EntryPointConstantsDelivery::UniformBuffer && params >= 0)
         {
-            // a write is a whole number of 4-byte words, and the block is padded to the slice's size
             const std::span<const std::byte> bytes = graph.Params.Bytes(params);
-            const size_t sliceSize = static_cast<size_t>(pass.ParamsSize);
-            std::fill_n(graph.ParamsScratch.begin(), sliceSize, std::byte{ 0 });
-            std::memcpy(graph.ParamsScratch.data(), bytes.data(), std::min(bytes.size(), sliceSize));
-            graph.Queue.WriteBuffer(graph.ParamsBuffer, pass.ParamsOffset, graph.ParamsScratch.data(), sliceSize);
+            const size_t used = std::min(bytes.size(), static_cast<size_t>(pass.ParamsSize));
+            StageBytes(graph.ParamsBytes, static_cast<size_t>(pass.ParamsOffset), bytes.first(used), changed);
         }
     }
+
+    if (changed.Begin >= changed.End)
+    {
+        return;
+    }
+
+    // a write is a whole number of 4-byte words. A slice starts on one, and is padded to one
+    constexpr size_t k_WordBytes = 4u;
+    const size_t end = (changed.End + k_WordBytes - 1u) / k_WordBytes * k_WordBytes;
+    const std::byte* const bytes = graph.ParamsBytes.data() + changed.Begin;
+    graph.Queue.WriteBuffer(graph.ParamsBuffer, changed.Begin, bytes, end - changed.Begin);
 }
 
 void UpdateBindGroups(GraphImpl& graph)
@@ -567,6 +594,20 @@ namespace
         graph.Sink.Report(diag);
     }
 
+    void StageBytes(std::span<std::byte> staged, size_t offset, std::span<const std::byte> bytes, ByteRange& changed)
+    {
+        std::byte* const target = staged.data() + offset;
+
+        if (bytes.empty() || std::memcmp(target, bytes.data(), bytes.size()) == 0)
+        {
+            return;
+        }
+
+        std::memcpy(target, bytes.data(), bytes.size());
+        changed.Begin = std::min(changed.Begin, offset);
+        changed.End = std::max(changed.End, offset + bytes.size());
+    }
+
     bool GroupIsStale(const GraphImpl& graph, int32_t pass_index, int32_t phase, int32_t group)
     {
         const CompiledData& data = graph.Compiled.Data();
@@ -639,6 +680,15 @@ namespace
 
                 graph.EntryScratch.push_back(entry);
                 pass.WrittenEpochs[(static_cast<size_t>(phase) * bound.SlotCount) + slotOffset] = graph.States[row].Epoch;
+            }
+            else if (std::cmp_equal(slot.Group, group) && slot.BuiltIn == BuiltInBinding::LoomFrame)
+            {
+                wgpu::BindGroupEntry entry{};
+                entry.binding = slot.Binding;
+                entry.buffer = graph.ParamsBuffer;
+                entry.offset = 0u;
+                entry.size = sizeof(LoomFrameConstants);
+                graph.EntryScratch.push_back(entry);
             }
         }
 

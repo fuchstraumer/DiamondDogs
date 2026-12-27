@@ -4,6 +4,7 @@
 #include "CompiledGraph.hpp"
 #include "FramePlan.hpp"
 #include "HostRows.hpp"
+#include "LoomFrame.hpp"
 #include "LoomGraph.hpp"
 #include "ParamsStore.hpp"
 #include "ResourceFuture.hpp"
@@ -97,8 +98,13 @@ namespace loom
         std::vector<uint8_t> PipelineReported;          // [pipeline]: LM705 went to the sink, or the pipeline moved in
         bool AllPipelinesSettled{ false };
         std::vector<PassRuntime> Passes;
-        // one buffer for the constants of every pass that takes them in a uniform buffer
+        // One buffer for LoomFrame and the constants of every pass that takes them in a uniform buffer. ParamsBytes is
+        // what the buffer holds, so Tick sends the changed range in one write.
         wgpu::Buffer ParamsBuffer;
+        std::vector<std::byte> ParamsBytes;
+        bool HasLoomFrame{ false };     // LoomFrame is the first slice
+        LoomFrameConstants FrameConstants{};
+        double TimeSeconds{ 0.0 };
         int64_t FrameIndex{ 0 };
 
         // the core's state. States[row] is what the last poll saw. Sync has one entry per copy: here it only tells
@@ -113,7 +119,6 @@ namespace loom
 
         // Tick's scratch, sized at Realize
         std::vector<wgpu::BindGroupEntry> EntryScratch;
-        std::vector<std::byte> ParamsScratch;
         std::vector<std::byte> ZeroScratch;
         uint64_t SupplyGeneration{ 1u };
         uint64_t SyncedGeneration{ 0u };

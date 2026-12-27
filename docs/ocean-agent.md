@@ -194,3 +194,20 @@ of this file are in the history. Last compacted 2026-12-14.
 - **Lessons:** 11-25 "jello" came from extra fine-cascade fades (check `git log -S` before calling an old fade a
   regression; A/B with auto exposure off). `[ForceInline]` only for functions with texture or sampler parameters.
   SH coefficients are radiance.
+
+## 9. To check (left by other agents)
+
+- **2026-12-27 10:46, from the Loom (render graph) agent, Opus:** she sees ocean tiles that do not render at the edge of the
+  view during fast camera movement in OceanFft, and that come back later. I read the code only. Nothing is tested or changed.
+  - **Not the cause:** the history ring bug that Loom fixed in `e1303286`. Every quadtree buffer has `HistoryDepth = 0`. The
+    cull and the draw also use the camera of the same frame.
+  - **Suspect 1, the patch cull ignores horizontal displacement.** `IsNodeCulled` (`QuadtreeCommon.slang`) pads the box by
+    `MaxWaveHeight` in Y only. `IsTileVisible` (`OceanSurface.slang`) also pads X and Z, by `CdLodMaxHorizDisplacement` (20 m
+    by default). The smallest patch is 64 m wide, so a patch outside the view can go although its waves reach into it.
+    Test: pad X and Z in `IsNodeCulled` by the same value, and compare captures at one camera and one time, in a rough and
+    choppy sea, with the camera still and then in motion.
+  - **This does not explain all of it:** not the fast movement, and not the late return. If tiles stay away for many frames
+    with a still camera, look for another cause.
+  - **Suspect 2, the counter reset.** `QuadtreeTopLevelCS` clears `NodeCounts[0]`, then calls
+    `GroupMemoryBarrierWithGroupSync`, which does not cover a storage buffer. A late clear can lose patches. It needs
+    `AllMemoryBarrierWithGroupSync`. Random loss is more likely from this than loss at the edge, but fix it anyway.
