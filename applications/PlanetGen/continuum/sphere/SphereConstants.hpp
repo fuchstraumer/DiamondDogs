@@ -88,6 +88,8 @@ namespace continuum::sphere
     constexpr double k_DamageHealTauMy = 62.8;
     constexpr double k_DamageSoftScale = 0.15;
     constexpr double k_DamageMaxSoftFactor = 30.0;
+    // of rock, the value behind k_DamageHealTauMy
+    constexpr double k_ThermalDiffusivityM2PerS = 8e-7;
     constexpr double k_AFloor = 1e-6 / 0.06;
     constexpr double k_TauEMy = 0.45 / std::numbers::ln2;
     constexpr double k_LwKm = 200.0;
@@ -213,6 +215,7 @@ namespace continuum::sphere
     constexpr loom::ResourceKey<loom::Buffer> VolcKey{ "Sphere.Volc" };
     constexpr loom::ResourceKey<loom::Buffer> TraitKey{ "Sphere.Trait" };
     constexpr loom::ResourceKey<loom::Buffer> DamageKey{ "Sphere.Damage" };
+    constexpr loom::ResourceKey<loom::Buffer> CrustHeatKey{ "Sphere.CrustHeat" };
     constexpr loom::ResourceKey<loom::Buffer> LipKey{ "Sphere.Lip" };
     constexpr loom::ResourceKey<loom::Buffer> BasinFillKey{ "Sphere.BasinFill" };
     constexpr loom::ResourceKey<loom::Buffer> LipDepositKey{ "Sphere.LipDeposit" };
@@ -251,12 +254,14 @@ namespace continuum::sphere
     constexpr loom::ResourceKey<loom::Buffer> VolcStage1Key{ "Sphere.VolcStage1" };
     constexpr loom::ResourceKey<loom::Buffer> TraitStage1Key{ "Sphere.TraitStage1" };
     constexpr loom::ResourceKey<loom::Buffer> DamageStage1Key{ "Sphere.DamageStage1" };
+    constexpr loom::ResourceKey<loom::Buffer> CrustHeatStage1Key{ "Sphere.CrustHeatStage1" };
     constexpr loom::ResourceKey<loom::Buffer> LipStage1Key{ "Sphere.LipStage1" };
     constexpr loom::ResourceKey<loom::Buffer> BasinFillStage1Key{ "Sphere.BasinFillStage1" };
     constexpr loom::ResourceKey<loom::Buffer> ThicknessScratchKey{ "Sphere.ThicknessScratch" };
     constexpr loom::ResourceKey<loom::Buffer> VolcScratchKey{ "Sphere.VolcScratch" };
     constexpr loom::ResourceKey<loom::Buffer> TraitScratchKey{ "Sphere.TraitScratch" };
     constexpr loom::ResourceKey<loom::Buffer> DamageScratchKey{ "Sphere.DamageScratch" };
+    constexpr loom::ResourceKey<loom::Buffer> CrustHeatScratchKey{ "Sphere.CrustHeatScratch" };
     constexpr loom::ResourceKey<loom::Buffer> LipScratchKey{ "Sphere.LipScratch" };
     constexpr loom::ResourceKey<loom::Buffer> BasinFillScratchKey{ "Sphere.BasinFillScratch" };
     constexpr loom::ResourceKey<loom::Buffer> OceanStateScratchKey{ "Sphere.OceanStateScratch" };

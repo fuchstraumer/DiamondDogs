@@ -57,6 +57,7 @@ namespace
         { VolcKey.Name, SplitRule::Share },
         { TraitKey.Name, SplitRule::Share },
         { DamageKey.Name, SplitRule::Share },
+        { CrustHeatKey.Name, SplitRule::Share },
         { LipKey.Name, SplitRule::Share },
         { BasinFillKey.Name, SplitRule::Share },
         { LipDepositKey.Name, SplitRule::Slope },

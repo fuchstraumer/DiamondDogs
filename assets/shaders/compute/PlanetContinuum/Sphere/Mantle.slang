@@ -301,6 +301,7 @@ void MantleDepositCS(uint3 tid : SV_DispatchThreadID, uniform float timeMidMy, u
     {
         ThicknessRW[idx] = ThicknessRW[idx] + addT;
         VolcRW[idx] = VolcRW[idx] + addT;
+        CrustHeatRW[idx] = CrustHeatRW[idx] + addT;
         TraitRW[idx] = TraitRW[idx] + addTrait;
     }
 

@@ -330,6 +330,7 @@ void ArcDepositCS(uint3 tid : SV_DispatchThreadID, uint3 groupId : SV_GroupID, u
                     localArcAdd = addT;
                     ThicknessRW[idx] = tSelf + addT;
                     VolcRW[idx] = VolcRW[idx] + addT;
+                    CrustHeatRW[idx] = CrustHeatRW[idx] + addT;
 
                     // Subduction-arc granitoid batholith: stiffer than soft margin sediment (-0.70), softer than craton/LIP (+0.85)
                     const float arcTrait = 0.45f;

@@ -81,6 +81,17 @@ Result (2026-12-07, Earth scene, 1e15 Pa s/m drag, 500 My): every step converges
 iterations per step on average, 34 and 38 at most; order 8 in 161 s); the two orders give the same continents and
 Tmax 48.4 km.
 
+## The lower crust flows while it is hot (2026-12-27)
+
+Under very thick crust the lower crust is hot and soft, and it creeps from thick to thin crust (Clark and Royden 2000; `ChannelFluxCS`). That makes plateaus like Tibet. Until 2026-12-27 the layer was hot forever, in all crust over 35 km. It moved 3,650 km2 per My,
+so every range spread over about 1,200 km in 100 My and became a broad dome.
+
+- **The layer now cools.** `Sphere.CrustHeat` is the thickness times the recent thickening `H` (a logarithm, like the damage). Squeezing, arcs and lava add to it, stretching takes it away, and it fades with `T^2 / (pi^2 kappa)`: 10 My under 50 km of crust, 14 My under 60 km (`UpdateEdotCS`).
+- **The flow** goes with the cube of the thickness of the hot layer. The layer is full where the crust thickened from 35 to 50 km (`H` = ln(50 / 35)) within its own cooling time. So there is no new dial. `--channel-scale` still scales all of it.
+- **Left out:** the heat of radioactive rock, which keeps a thick root warm for longer. So real plateaus may live longer than ours.
+- **Order 6, whole runs:** width of the ground over 2.5 km 1,864 -> 1,092 km (Long coasts) and 1,563 -> 477 km (Rifted plateau), relief within 200 km 0.74 -> 1.62 km and 0.56 -> 1.27 km. With no flow at all: 888 and 565 km, 1.48 and 1.51 km.
+- Channel `crust_heat` in the captures. Tests C15 (the field against its rule) and C16 (cold thick crust keeps its shape: the flow moves 0.06 km, with the old program 3.56 km). Checkpoints have version 4, and older ones are refused.
+
 ## Rift damage: thinning memory (sphere, M1, 2026-12-08)
 
 The sheet carries a damage value `D` per cell (`Sphere.Damage`, stored as `T * D` and advected with the crust).
@@ -306,7 +317,8 @@ Steep land wears, a flat plateau does not. `WearStepCS` finds the crust that eac
 - **Where the numbers come from:** our own erosion program with its default K (`PlanetErosionPatch`, 1.25 km cells, no ice, three places of our planet, up to 22 My). The rock that left each block of 25 km was compared with what a planet
   cell can see. Relief explains the wear (power 0.98, rank correlation 0.81), height almost not (power 0.13). Young, rough land wears up to four times faster for the same step; the factor settles after about 14 My, and that value is used.
   At 12 to 100 km cells the same place needs a smaller factor on larger cells, hence the power. Orders 6 and 7 then give the same planet (mean land 1.13 and 1.19 km).
-- **A new K in the erosion needs a new factor here.**
+- **A new K in the erosion needs a new factor here.** The river law of 2026-12-27 (steepness power 2, K 4e-6) asks for about half of 0.85: on eight regions of 5 km cells without ice, 2 to 5 My, the factor fell from 1.37 to 0.72 per My. So `--wear=0.5`, the default, is now about "as in our erosion".
+  A first estimate: cells of 1.25 km and longer runs, as in the first fit, are still to do.
 - **`--wear=S`** scales it: 0.5 = default (the author's choice, 2026-12-25), 1 = as in our erosion, 0 = none. Tune it together with `--argand`.
 - **Before:** every km above the plains wore 0.016 mm per year, steep or flat (`--denude-tau-my=420`). High ranges lost 0.09 mm per year (99th percentile), real ones lose 0.2 to several. With `--wear=1` and Argand 0.6 it is 0.65.
 - **More wear needs more mountain building**, and a higher `--argand` gives it. Order 6, our planet at 425 My (old wear, Argand 0.32: mean land 1.86 km, 30 % land):

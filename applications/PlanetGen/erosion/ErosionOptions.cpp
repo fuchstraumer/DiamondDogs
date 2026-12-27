@@ -36,7 +36,7 @@ namespace
     // What the user turns. The value on Earth: the planet scales it.
     constexpr std::array<Knob, 14> k_Dials
     {
-        Knob{ "base-k", &RunOptions::BaseK, 1.0e-12, 1.0, "How fast rivers cut (default 1.4e-5). The planet scales it by its gravity." },
+        Knob{ "base-k", &RunOptions::BaseK, 1.0e-12, 1.0, "How fast a river of steepness 250 m cuts (default 4e-6). The planet scales it by its gravity." },
         Knob{ "rebound", &RunOptions::ReboundStrength, 0.0, 1.1, "How much the crust rises when rock wears off; 1 = physical (default), 0 = none." },
         Knob{ "rock-contrast", &RunOptions::RockContrast, 0.0, 3.0, "How much the rocks differ in strength; 1.8 = default, 1 = our rock table, 0 = all rock alike." },
         Knob{ "basement-grade", &RunOptions::BasementGrade, 0.0, 2.0, "How much harder deep rock is (slate, gneiss, granulite); 0.5 = default, 0 = one strength at every depth." },
@@ -53,13 +53,14 @@ namespace
     };
 
     // Numbers that a run never changes. A test sets one to look at one process alone.
-    constexpr std::array<Knob, 20> k_TestNumbers
+    constexpr std::array<Knob, 21> k_TestNumbers
     {
         Knob{ "perturb-m", &RunOptions::PerturbM, 0.0, k_NoLimit, "Start noise of the patch, m." },
         Knob{ "fine-perturb-m", &RunOptions::FinePerturbM, 0.0, k_NoLimit, "Start noise of a finer level, m." },
         Knob{ "start-relief-m", &RunOptions::StartReliefM, 0.0, 500.0, "Start relief in waves of 20 km and shorter, m." },
         Knob{ "level-bend", &RunOptions::LevelBend, 0.0, 2.0, "Sideways bend of the ground of a finer level." },
         Knob{ "mfd-p", &RunOptions::MfdExponent, 0.0, k_NoLimit, "Exponent of the split of the flow; 0 = one receiver." },
+        Knob{ "stream-n", &RunOptions::StreamN, 1.0, 5.0, "Power of the steepness in the river law (default 2); 1 = linear." },
         Knob{ "headwater-m", &RunOptions::HeadwaterM, 0.0, 5000.0, "Length of slope above the start of a stream, m; 0 = the plain river law." },
         Knob{ "deposition-g", &RunOptions::DepositionG, 0.0, k_NoLimit, "Settling of river sediment; 0 = none." },
         Knob{ "sediment-k-factor", &RunOptions::SedimentKFactor, 1.0, k_NoLimit, "How much faster loose sediment wears than rock." },
@@ -102,8 +103,9 @@ RunOptions DefaultOptions() noexcept
         .TalusPasses = 8,
         .MfdExponent = 1.1,
         .PerturbM = 5.0,
-        .BaseK = 1.4e-5,
+        .BaseK = 4.0e-6,
         .StreamM = 0.5,
+        .StreamN = 2.0,
         .BaseDiffusivity = 0.3,
         .DefaultTalusDeg = 40.0,
         .DefaultScreeDeg = 35.0,
@@ -161,7 +163,7 @@ RunOptions DefaultOptions() noexcept
         .FinePerturbM = 40.0,
         .LevelBend = 1.0,
         .StartReliefM = 20.0,
-        .FineResponseTimes = 9.0,
+        .FineResponseTimes = 2.6,
         .FineDiffusivity = 0.01,
         .ChannelHeadCM2 = 4500.0,
         .ChannelHeadKm2 = 1.0,

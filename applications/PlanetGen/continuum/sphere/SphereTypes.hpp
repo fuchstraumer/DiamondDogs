@@ -327,6 +327,7 @@ namespace continuum::sphere
         GraphicsResource Volc;
         GraphicsResource Trait;
         GraphicsResource Damage;
+        GraphicsResource CrustHeat;
         GraphicsResource Lip;
         GraphicsResource LipDeposit;
         GraphicsResource BasinFill;

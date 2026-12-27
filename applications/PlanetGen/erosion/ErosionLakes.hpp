@@ -57,6 +57,7 @@ namespace planet::erosion
         // empty when the patch has no strata; StrataIndex is the model of each cell
         std::span<const geo::StrataGpuModel> Strata;
         std::span<const uint32_t> StrataIndex;
+        std::span<const uint32_t> FillIndex;
         // 1 on the outlet cell (Saddle CellHere) of each open lake at the last update: the outlet hysteresis
         std::span<const uint8_t> PrevOutlet;
     };

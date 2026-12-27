@@ -187,6 +187,7 @@ namespace
             createState(VolcKey, std::as_bytes(std::span{ zeroCells }), bufs.Volc) &&
             createState(TraitKey, std::as_bytes(std::span{ scene.Trait0 }), bufs.Trait) &&
             createState(DamageKey, std::as_bytes(std::span{ zeroCells }), bufs.Damage) &&
+            createState(CrustHeatKey, std::as_bytes(std::span{ zeroCells }), bufs.CrustHeat) &&
             createState(LipKey, std::as_bytes(std::span{ scene.Lip0 }), bufs.Lip) &&
             createState(TerraneSeedKey, std::as_bytes(std::span{ scene.TerraneSeed }), bufs.TerraneSeed) &&
             createState(BasinFillKey, std::as_bytes(std::span{ zeroCells }), bufs.BasinFill) &&
@@ -560,6 +561,7 @@ namespace
                 planet::patch::PconChannelSpec{ "volc", 1u, planet::patch::PconElementType::Float32 },
                 planet::patch::PconChannelSpec{ "trait", 1u, planet::patch::PconElementType::Float32 },
                 planet::patch::PconChannelSpec{ "damage", 1u, planet::patch::PconElementType::Float32 },
+                planet::patch::PconChannelSpec{ "crust_heat", 1u, planet::patch::PconElementType::Float32 },
                 planet::patch::PconChannelSpec{ "edot", 1u, planet::patch::PconElementType::Float32 },
                 planet::patch::PconChannelSpec{ "ocean_elev", 1u, planet::patch::PconElementType::Float32 },
                 planet::patch::PconChannelSpec{ "flexure_offset", 1u, planet::patch::PconElementType::Float32 },
@@ -1139,6 +1141,12 @@ namespace
 
                 if (!ReadbackFloats(resources, *graph, bufs.Damage, bufs.CellReadback, scratchCell) ||
                     rawArchive->WriteFloatFrame("damage", rawFrameIdx, scratchCell) != planet::patch::PconError::Success)
+                {
+                    return false;
+                }
+
+                if (!ReadbackFloats(resources, *graph, bufs.CrustHeat, bufs.CellReadback, scratchCell) ||
+                    rawArchive->WriteFloatFrame("crust_heat", rawFrameIdx, scratchCell) != planet::patch::PconError::Success)
                 {
                     return false;
                 }
@@ -1910,6 +1918,7 @@ namespace
         WaitAndDestroy(resources, bufs.ConnectedOcean);
         WaitAndDestroy(resources, bufs.Lip);
         WaitAndDestroy(resources, bufs.Damage);
+        WaitAndDestroy(resources, bufs.CrustHeat);
         WaitAndDestroy(resources, bufs.Trait);
         WaitAndDestroy(resources, bufs.Volc);
         WaitAndDestroy(resources, bufs.Thickness);

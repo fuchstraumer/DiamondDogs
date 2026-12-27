@@ -92,8 +92,18 @@ namespace planet::erosion
         return props;
     }
 
+    uint32_t SurfaceModel(uint32_t strata_index, uint32_t fill_index, uint32_t rock_layer) noexcept
+    {
+        return (rock_layer >= k_FirstLayeredFill) ? (fill_index - 1u) : strata_index;
+    }
+
     uint32_t SurfaceFamily(const geo::StrataGpuModel& model, uint32_t rock_layer) noexcept
     {
+        if (rock_layer >= k_FirstLayeredFill)
+        {
+            return model.Layers[std::min(rock_layer - k_FirstLayeredFill, geo::k_StrataMaxLayers)].Info[0];
+        }
+
         if (rock_layer == k_FillLayer)
         {
             return static_cast<uint32_t>(geo::RockFamily::Sandstone);

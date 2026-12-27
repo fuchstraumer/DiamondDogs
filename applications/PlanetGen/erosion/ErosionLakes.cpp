@@ -1990,7 +1990,7 @@ namespace
 
         if (!in.Strata.empty())
         {
-            const geo::StrataGpuModel& model = in.Strata[in.StrataIndex[i]];
+            const geo::StrataGpuModel& model = in.Strata[planet::erosion::SurfaceModel(in.StrataIndex[i], in.FillIndex[i], in.RockLayer[i])];
             const uint32_t family = std::min(planet::erosion::SurfaceFamily(model, in.RockLayer[i]), static_cast<uint32_t>(k_FamilySeepMYr.size() - 1u));
             rate = k_FamilySeepMYr[family];
         }

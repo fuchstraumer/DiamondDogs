@@ -92,9 +92,10 @@ namespace
         int32_t x,
         int32_t y);
 
-    // The rock model of each cell of the fine level. The edges between terranes move with the ground, and get the bends that only
+    // The rock model of each cell of the fine level, from StrataIndex or FillIndex of the coarse one. The edges between terranes move with the ground, and get the bends that only
     // this level resolves.
-    [[nodiscard]] std::vector<uint32_t> RefineStrataIndex(const planet::erosion::PatchData& coarse_patch,
+    [[nodiscard]] std::vector<uint32_t> RefineStrataIndex(std::span<const uint32_t> coarse_index,
+                                                          const planet::erosion::PatchData& coarse_patch,
                                                           const planet::erosion::PatchData& fine,
                                                           const BentPlaces& places);
     // The kind of lava of each fine cell: that of its coarse cell, or of the nearest one with lava beside it. 0 = none.
@@ -448,7 +449,8 @@ namespace planet::erosion
             }
         }
 
-        fine.StrataIndex = RefineStrataIndex(coarse_patch, fine, places);
+        fine.StrataIndex = RefineStrataIndex(coarse_patch.StrataIndex, coarse_patch, fine, places);
+        fine.FillIndex = RefineStrataIndex(coarse_patch.FillIndex, coarse_patch, fine, places);
         const std::vector<float> lavaKind = RefineLavaKind(coarse_patch, coarse_start.Lava, fine, places);
         fine.InitialLava.resize(fineCount);
 
@@ -655,12 +657,13 @@ namespace
         return { column.MultiplyAdd(fineDx, originX) + shiftX, rowM + shiftY };
     }
 
-    std::vector<uint32_t> RefineStrataIndex(const planet::erosion::PatchData& coarse_patch,
+    std::vector<uint32_t> RefineStrataIndex(std::span<const uint32_t> coarse_index,
+                                            const planet::erosion::PatchData& coarse_patch,
                                             const planet::erosion::PatchData& fine,
                                             const BentPlaces& places)
     {
         std::vector<uint32_t> index(static_cast<size_t>(fine.Width) * static_cast<size_t>(fine.Height));
-        const int32_t* coarseIndex = reinterpret_cast<const int32_t*>(coarse_patch.StrataIndex.data());
+        const int32_t* coarseIndex = reinterpret_cast<const int32_t*>(coarse_index.data());
         const math::DoubleVector coarseX = math::DoubleVector::Replicate(coarse_patch.OriginXM);
         const math::DoubleVector coarseY = math::DoubleVector::Replicate(coarse_patch.OriginYM);
         const math::DoubleVector coarseDx = math::DoubleVector::Replicate(coarse_patch.DxM);

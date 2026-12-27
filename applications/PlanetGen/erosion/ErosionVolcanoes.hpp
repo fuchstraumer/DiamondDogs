@@ -30,6 +30,8 @@ namespace planet::erosion
     constexpr uint32_t k_FirstLavaLayer = 16u;
     // the rock layer of a cell with basin fill at its surface
     constexpr uint32_t k_FillLayer = 32u;
+    // with layered basin fill at its surface: this plus the layer of the stack that the fill comes from
+    constexpr uint32_t k_FirstLayeredFill = 33u;
 
     enum class EruptionKind : uint8_t
     {
@@ -61,7 +63,10 @@ namespace planet::erosion
     // (K multiplier, D multiplier, talus tangent, scree tangent) of each LavaKind, as RockRecordProps gives them for a layer.
     [[nodiscard]] std::array<std::array<float, 4>, k_LavaKindCount> LavaRockProps(double rock_contrast) noexcept;
 
-    // The rock family at the surface of a cell, from its rock layer.
+    // The index of the model that a cell's rock layer belongs to. fill_index is that of PatchData::FillIndex.
+    [[nodiscard]] uint32_t SurfaceModel(uint32_t strata_index, uint32_t fill_index, uint32_t rock_layer) noexcept;
+
+    // The rock family at the surface of a cell, from its rock layer and the model that SurfaceModel gives.
     [[nodiscard]] uint32_t SurfaceFamily(const geo::StrataGpuModel& model, uint32_t rock_layer) noexcept;
 
     struct VolcanoGrid

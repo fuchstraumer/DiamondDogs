@@ -60,6 +60,8 @@ namespace
     [[nodiscard]] geo::StrataLayer MakeLayer(const LayerRecipe& recipe, double scale) noexcept;
     [[nodiscard]] planet::patch::StackKind PickKind(const planet::patch::TerraneFacts& facts) noexcept;
     [[nodiscard]] std::array<LayerRecipe, 4> RecipeOf(planet::patch::StackKind kind) noexcept;
+    // how far each cell of the planet is from the equator
+    [[nodiscard]] std::vector<float> AbsLatitudeDeg(uint32_t healpix_order);
     // a number in [0, 1) from the terrane's id
     [[nodiscard]] double Pick(int32_t id, uint32_t salt) noexcept;
     [[nodiscard]] double SmoothRange(double low, double high, double value) noexcept;
@@ -88,59 +90,97 @@ namespace planet::patch
         }
     }
 
+    std::vector<float> DesertBelt(uint32_t healpix_order)
+    {
+        std::vector<float> belt = AbsLatitudeDeg(healpix_order);
+        const math::FloatVector8 warmLatDeg = math::FloatVector8::Replicate(k_WarmLatDeg);
+        const math::FloatVector8 desertLatDeg = math::FloatVector8::Replicate(k_DesertLatDeg);
+        const math::FloatVector8 zero = math::FloatVector8::Zero();
+        const math::FloatVector8 one = math::FloatVector8::Replicate(1.0f);
+
+        // a planet of order 1 and more has whole groups of 8
+        for (size_t cell = 0u; cell + 8u <= belt.size(); cell += 8u)
+        {
+            const math::FloatVector8 lat = math::FloatVector8::Load(&belt[cell]);
+            math::Select(lat.CompareGreater(desertLatDeg) & lat.CompareLess(warmLatDeg), zero, one).Store(&belt[cell]);
+        }
+
+        return belt;
+    }
+
+    std::vector<float> DryBasins(uint32_t healpix_order,
+                                 std::span<const float> fill_km,
+                                 std::span<const uint8_t> connected_ocean)
+    {
+        const std::vector<float> belt = DesertBelt(healpix_order);
+        std::vector<float> dry = belt;
+        // the thickest fill beside each cell without fill, which picks the basin that the cell follows
+        std::vector<float> besideKm(belt.size(), 0.0f);
+        std::vector<uint8_t> isDone(belt.size(), 0u);
+        std::vector<size_t> basin;
+
+        const auto hasFill = [&](size_t cell) -> bool
+        {
+            return connected_ocean[cell] == 0u && (1000.0f * fill_km[cell]) >= k_LeastCoverM;
+        };
+
+        // scalar, exception (b): most cells have no fill, and a basin has any shape
+        for (size_t first = 0u; first < belt.size(); ++first)
+        {
+            if (isDone[first] != 0u || !hasFill(first))
+            {
+                continue;
+            }
+
+            basin.assign(1u, first);
+            isDone[first] = 1u;
+            double fill = 0.0;
+            double dryFill = 0.0;
+
+            for (size_t next = 0u; next < basin.size(); ++next)
+            {
+                const size_t cell = basin[next];
+                fill += static_cast<double>(fill_km[cell]);
+                dryFill += static_cast<double>(fill_km[cell] * belt[cell]);
+
+                for (const int64_t neighbor : geo::HealpixNeighbors8(cell, healpix_order))
+                {
+                    if (neighbor >= 0 && isDone[static_cast<size_t>(neighbor)] == 0u &&
+                        hasFill(static_cast<size_t>(neighbor)))
+                    {
+                        isDone[static_cast<size_t>(neighbor)] = 1u;
+                        basin.push_back(static_cast<size_t>(neighbor));
+                    }
+                }
+            }
+
+            const float isDry = (dryFill > 0.5 * fill) ? 1.0f : 0.0f;
+
+            for (const size_t cell : basin)
+            {
+                dry[cell] = isDry;
+
+                for (const int64_t neighbor : geo::HealpixNeighbors8(cell, healpix_order))
+                {
+                    if (neighbor >= 0 && !hasFill(static_cast<size_t>(neighbor)) &&
+                        fill_km[cell] > besideKm[static_cast<size_t>(neighbor)])
+                    {
+                        besideKm[static_cast<size_t>(neighbor)] = fill_km[cell];
+                        dry[static_cast<size_t>(neighbor)] = isDry;
+                    }
+                }
+            }
+        }
+
+        return dry;
+    }
+
     DesertClock::DesertClock(uint32_t healpix_order, std::span<const double> my_by_terrane) :
-        absLatDeg(geo::HealpixPixelCount(healpix_order)),
+        absLatDeg(AbsLatitudeDeg(healpix_order)),
         myByTerrane(my_by_terrane.begin(), my_by_terrane.end()),
         crustCells(k_TerraneIdCount, 0),
         desertCells(k_TerraneIdCount, 0)
     {
-        // A pixel's z depends only on its ring, so we ask for one pixel of every ring. The rings count from
-        // the north pole, 1 to 4 nside - 1: face 0 has those above 2 nside, face 4 has that one, face 8 has
-        // the rest.
-        const int64_t nside = int64_t{ 1 } << healpix_order;
-        std::vector<float> ringLat(static_cast<size_t>(4 * nside));
-
-        for (int64_t ring = 1; ring < 4 * nside; ++ring)
-        {
-            const uint32_t face = (ring < 2 * nside) ? 0u : ((ring == 2 * nside) ? 4u : 8u);
-            const int64_t diagonal = ((2 + static_cast<int64_t>(face / 4u)) * nside) - ring - 1;
-            const int64_t x = std::min(diagonal, nside - 1);
-            const geo::HealpixFacePixel pixel
-            {
-                .Face = face,
-                .X = static_cast<uint32_t>(x),
-                .Y = static_cast<uint32_t>(diagonal - x),
-            };
-            const math::Double3 center =
-                geo::HealpixPixelCenter(geo::HealpixFromFacePixel(pixel, healpix_order), healpix_order);
-            ringLat[static_cast<size_t>(ring)] =
-                static_cast<float>(std::abs(std::asin(std::clamp(center.z, -1.0, 1.0))) * k_RadToDeg);
-        }
-
-        const auto ringOfCell = [&](size_t cell) -> int32_t
-        {
-            const geo::HealpixFacePixel pixel = geo::HealpixToFacePixel(cell, healpix_order);
-            const int64_t southRing = 2 + static_cast<int64_t>(pixel.Face / 4u);
-            return static_cast<int32_t>((southRing * nside) - pixel.X - pixel.Y - 1);
-        };
-
-        // Nested indices are in Morton order, so in a group of 8 cells x + y goes up from the first cell like
-        // this.
-        const math::Int32x8 diagonalSteps{ { 0, 1, 1, 2, 2, 3, 3, 4 } };
-        const math::IntVector8 steps = math::IntVector8::Load(diagonalSteps);
-        size_t cell = 0u;
-
-        // a face of order 2 or more holds whole groups
-        for (; healpix_order >= 2u && cell < absLatDeg.size(); cell += 8u)
-        {
-            const math::IntVector8 rings = math::IntVector8::Replicate(ringOfCell(cell)) - steps;
-            math::FloatVector8::Gather(ringLat.data(), rings).Store(&absLatDeg[cell]);
-        }
-
-        for (; cell < absLatDeg.size(); ++cell)
-        {
-            absLatDeg[cell] = ringLat[static_cast<size_t>(ringOfCell(cell))];
-        }
     }
 
     void DesertClock::Add(std::span<const float> terrane_id,
@@ -733,6 +773,60 @@ namespace
             return {{ { RockFamily::ShaleSlate, 480.0, 50.0, 0.35 }, { RockFamily::Sandstone, 260.0, 60.0, 0.45 },
                       { RockFamily::ShaleSlate, 340.0, 45.0, 0.35 }, { RockFamily::Sandstone, 420.0, 80.0, 0.45 } }};
         }
+    }
+
+    std::vector<float> AbsLatitudeDeg(uint32_t healpix_order)
+    {
+        std::vector<float> absLatDeg(geo::HealpixPixelCount(healpix_order));
+        // A pixel's z depends only on its ring, so we ask for one pixel of every ring. The rings count from
+        // the north pole, 1 to 4 nside - 1: face 0 has those above 2 nside, face 4 has that one, face 8 has
+        // the rest.
+        const int64_t nside = int64_t{ 1 } << healpix_order;
+        std::vector<float> ringLat(static_cast<size_t>(4 * nside));
+
+        for (int64_t ring = 1; ring < 4 * nside; ++ring)
+        {
+            const uint32_t face = (ring < 2 * nside) ? 0u : ((ring == 2 * nside) ? 4u : 8u);
+            const int64_t diagonal = ((2 + static_cast<int64_t>(face / 4u)) * nside) - ring - 1;
+            const int64_t x = std::min(diagonal, nside - 1);
+            const geo::HealpixFacePixel pixel
+            {
+                .Face = face,
+                .X = static_cast<uint32_t>(x),
+                .Y = static_cast<uint32_t>(diagonal - x),
+            };
+            const math::Double3 center =
+                geo::HealpixPixelCenter(geo::HealpixFromFacePixel(pixel, healpix_order), healpix_order);
+            ringLat[static_cast<size_t>(ring)] =
+                static_cast<float>(std::abs(std::asin(std::clamp(center.z, -1.0, 1.0))) * k_RadToDeg);
+        }
+
+        const auto ringOfCell = [&](size_t cell) -> int32_t
+        {
+            const geo::HealpixFacePixel pixel = geo::HealpixToFacePixel(cell, healpix_order);
+            const int64_t southRing = 2 + static_cast<int64_t>(pixel.Face / 4u);
+            return static_cast<int32_t>((southRing * nside) - pixel.X - pixel.Y - 1);
+        };
+
+        // Nested indices are in Morton order, so in a group of 8 cells x + y goes up from the first cell like
+        // this.
+        const math::Int32x8 diagonalSteps{ { 0, 1, 1, 2, 2, 3, 3, 4 } };
+        const math::IntVector8 steps = math::IntVector8::Load(diagonalSteps);
+        size_t cell = 0u;
+
+        // a face of order 2 or more holds whole groups
+        for (; healpix_order >= 2u && cell < absLatDeg.size(); cell += 8u)
+        {
+            const math::IntVector8 rings = math::IntVector8::Replicate(ringOfCell(cell)) - steps;
+            math::FloatVector8::Gather(ringLat.data(), rings).Store(&absLatDeg[cell]);
+        }
+
+        for (; cell < absLatDeg.size(); ++cell)
+        {
+            absLatDeg[cell] = ringLat[static_cast<size_t>(ringOfCell(cell))];
+        }
+
+        return absLatDeg;
     }
 
     double Pick(int32_t id, uint32_t salt) noexcept

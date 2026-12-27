@@ -95,6 +95,8 @@ static const uint k_BedSalt = 0x51A7u;
 static const uint k_FirstLavaLayer = 16u;
 // The rock layer of a cell with basin fill at its surface.
 static const uint k_FillLayer = 32u;
+// With layered basin fill at its surface: this plus the layer in the model of the fill.
+static const uint k_FirstLayeredFill = 33u;
 static const uint k_LavaBasalt = 2u;
 
 internal float4 RockRecordProps(StrataLayerRecord rec)
@@ -138,6 +140,22 @@ internal float4 StrataRockProps(StrataModel model, float depth_m, float footprin
     }
 
     return props;
+}
+
+// The mean over the depth that a cell spans.
+internal float4 MeanRockProps(StrataModel model, float depth_m, float footprint_half_m)
+{
+    float4 props = StrataRockProps(model, depth_m, footprint_half_m);
+
+    for (int tap = -2; tap <= 2; ++tap)
+    {
+        if (tap != 0)
+        {
+            props += StrataRockProps(model, depth_m - (0.5 * float(tap) * footprint_half_m), footprint_half_m);
+        }
+    }
+
+    return props * 0.2;
 }
 
 internal float StrataMeanThicknessM(StrataModel model)
@@ -290,7 +308,9 @@ void ErosionStrataCS(uint3 tid : SV_DispatchThreadID)
 
     if ((Uniforms.Flags & k_FlagUseStrata) != 0u)
     {
-        StrataModel model = StrataModelIn[StrataIndexIn[idx]];
+        const uint rockModels = StrataIndexIn[idx];
+        const uint fillIndex = rockModels >> 16u;
+        StrataModel model = StrataModelIn[rockModels & 0xFFFFu];
         // The basement comes from the rock that is gone, below, not from a height.
         const bool hasBasement = model.Counts.z != 0u;
         model.Counts.z = 0u;
@@ -337,17 +357,7 @@ void ErosionStrataCS(uint3 tid : SV_DispatchThreadID)
         sample.BeddingNormal = normalize(float3(-bedSlope, 1.0));
         layerIdx = sample.Layer;
 
-        float4 props = StrataRockProps(model, sample.Depth_m, footprintHalfM);
-
-        for (int tap = -2; tap <= 2; ++tap)
-        {
-            if (tap != 0)
-            {
-                props += StrataRockProps(model, sample.Depth_m - (0.5 * float(tap) * footprintHalfM), footprintHalfM);
-            }
-        }
-
-        props *= 0.2;
+        float4 props = MeanRockProps(model, sample.Depth_m, footprintHalfM);
 
         if (hasBasement)
         {
@@ -360,9 +370,26 @@ void ErosionStrataCS(uint3 tid : SV_DispatchThreadID)
             if (Uniforms.FillRock.x > 0.0)
             {
                 const float2 share = FillAndLavaShare(RockDepthIn[idx].zw, cover, WearHIn[idx] - lava.z - depthJitterM, footprintHalfM);
-                props = (props * (1.0 - share.x - share.y)) + (Uniforms.FillRock * share.x) + (Uniforms.LavaRock[k_LavaBasalt] * share.y);
+                float4 fillProps = Uniforms.FillRock;
+                uint fillLayer = k_FillLayer;
+
+                if (fillIndex != 0u && share.x > 0.0)
+                {
+                    StrataModel fillModel = StrataModelIn[fillIndex - 1u];
+                    fillModel.Counts.z = 0u;
+                    // basin fill is younger than the folds, so their lift does not reach it
+                    const StrataSample inFill = EvaluateStrata(fillModel, u, z + structure.z);
+                    const float2 fillSlope = (-inFill.BeddingNormal.xy / max(inFill.BeddingNormal.z, 1.0e-3)) + gradRise;
+                    const float fillContactM = min(StrataMeanThicknessM(fillModel), k_ContactThicknessM);
+                    const float fillHalfM = (0.15 * fillContactM) + (0.5 * length(gradH - fillSlope) * Uniforms.DxM);
+                    fillProps = MeanRockProps(fillModel, inFill.Depth_m, fillHalfM);
+                    fillLayer = k_FirstLayeredFill + inFill.Layer;
+                    sample.BeddingNormal = (share.x > 0.5) ? normalize(float3(-fillSlope, 1.0)) : sample.BeddingNormal;
+                }
+
+                props = (props * (1.0 - share.x - share.y)) + (fillProps * share.x) + (Uniforms.LavaRock[k_LavaBasalt] * share.y);
                 layerIdx = (share.y > 0.5) ? (k_FirstLavaLayer + k_LavaBasalt) : layerIdx;
-                layerIdx = (share.x > 0.5) ? k_FillLayer : layerIdx;
+                layerIdx = (share.x > 0.5) ? fillLayer : layerIdx;
             }
 
             // Whole paths: one shared formula rounds differently on the GPU, and old patches must keep their bits.

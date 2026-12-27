@@ -168,7 +168,7 @@ namespace
             return static_cast<double>(options.Steps) * options.DtYr;
         }
 
-        return static_cast<double>(options.CascadeLevels - level) * options.FineResponseTimes / RiverK(options.BaseK, options.World);
+        return static_cast<double>(options.CascadeLevels - level) * options.FineResponseTimes / RiverK(options.BaseK, options.StreamN, options.World);
     }
 
     bool MakeNode(HeadlessBoot& boot,

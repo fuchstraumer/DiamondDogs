@@ -46,6 +46,7 @@ namespace continuum::sphere::detail
             loom::ResourceKey<loom::Buffer> Volc;
             loom::ResourceKey<loom::Buffer> Trait;
             loom::ResourceKey<loom::Buffer> Damage;
+            loom::ResourceKey<loom::Buffer> Heat;
             loom::ResourceKey<loom::Buffer> Lip;
             loom::ResourceKey<loom::Buffer> BasinFill;
         };
@@ -92,6 +93,7 @@ namespace continuum::sphere::detail
                 BindBaseOrBuf(pass, "VolcIn", in.Volc);
                 BindBaseOrBuf(pass, "TraitIn", in.Trait);
                 pass.Bind("DamageIn", in.Damage);
+                pass.Bind("CrustHeatIn", in.Heat);
                 BindBaseOrBuf(pass, "LipIn", in.Lip);
                 BindBaseOrBuf(pass, "BasinFillIn", in.BasinFill);
                 pass.BindFrameStart("ThicknessBaseIn", ThicknessKey);
@@ -103,6 +105,7 @@ namespace continuum::sphere::detail
                 pass.Bind("VolcOut", out.Volc, loom::AccessModifier::WriteOnly);
                 pass.Bind("TraitOut", out.Trait, loom::AccessModifier::WriteOnly);
                 pass.Bind("DamageOut", out.Damage, loom::AccessModifier::WriteOnly);
+                pass.Bind("CrustHeatOut", out.Heat, loom::AccessModifier::WriteOnly);
                 pass.Bind("LipOut", out.Lip, loom::AccessModifier::WriteOnly);
                 pass.Bind("BasinFillOut", out.BasinFill, loom::AccessModifier::WriteOnly);
                 pass.StaticParams(AdvectApplyPushParams{ .isStage2 = isStage2 });
@@ -119,9 +122,9 @@ namespace continuum::sphere::detail
         namespace sc = shaders::ContinuumSphere;
         loom::PassGroupScope scope = seq.OpenGroup(TransportGroup);
 
-        const StateSet baseSet{ ThicknessKey, VolcKey, TraitKey, DamageKey, LipKey, BasinFillKey };
-        const StateSet stage1Set{ ThicknessStage1Key, VolcStage1Key, TraitStage1Key, DamageStage1Key, LipStage1Key, BasinFillStage1Key };
-        const StateSet scratchSet{ ThicknessScratchKey, VolcScratchKey, TraitScratchKey, DamageScratchKey, LipScratchKey, BasinFillScratchKey };
+        const StateSet baseSet{ ThicknessKey, VolcKey, TraitKey, DamageKey, CrustHeatKey, LipKey, BasinFillKey };
+        const StateSet stage1Set{ ThicknessStage1Key, VolcStage1Key, TraitStage1Key, DamageStage1Key, CrustHeatStage1Key, LipStage1Key, BasinFillStage1Key };
+        const StateSet scratchSet{ ThicknessScratchKey, VolcScratchKey, TraitScratchKey, DamageScratchKey, CrustHeatScratchKey, LipScratchKey, BasinFillScratchKey };
 
         // SSP-RK2 Stage 1: Base -> Stage1
         AddAdvectStage(seq, cfg,
@@ -149,6 +152,7 @@ namespace continuum::sphere::detail
                 pass.Shader("ContinuumSphere", "ChannelFluxCS");
                 pass.BindByName(sc::ChannelFluxCS::Bindings);
                 pass.Bind("ThicknessIn", src.Thickness);
+                pass.Bind("CrustHeatIn", src.Heat);
                 pass.DispatchThreads(cfg.EdgeCount, 1, 1);
                 return;
             }
@@ -159,12 +163,14 @@ namespace continuum::sphere::detail
             pass.Bind("VolcIn", src.Volc);
             pass.Bind("TraitIn", src.Trait);
             pass.Bind("DamageIn", src.Damage);
+            pass.Bind("CrustHeatIn", src.Heat);
             pass.Bind("LipIn", src.Lip);
             pass.Bind("BasinFillIn", src.BasinFill);
             pass.Bind("ThicknessOut", dst.Thickness, loom::AccessModifier::WriteOnly);
             pass.Bind("VolcOut", dst.Volc, loom::AccessModifier::WriteOnly);
             pass.Bind("TraitOut", dst.Trait, loom::AccessModifier::WriteOnly);
             pass.Bind("DamageOut", dst.Damage, loom::AccessModifier::WriteOnly);
+            pass.Bind("CrustHeatOut", dst.Heat, loom::AccessModifier::WriteOnly);
             pass.Bind("LipOut", dst.Lip, loom::AccessModifier::WriteOnly);
             pass.Bind("BasinFillOut", dst.BasinFill, loom::AccessModifier::WriteOnly);
             pass.DispatchThreads(cfg.CellCount, 1, 1);
@@ -183,6 +189,7 @@ namespace continuum::sphere::detail
             pass.Bind("VolcIn", channelFinal.Volc);
             pass.Bind("TraitIn", channelFinal.Trait);
             pass.Bind("DamageIn", channelFinal.Damage);
+            pass.Bind("CrustHeatIn", channelFinal.Heat);
             pass.Bind("LipIn", channelFinal.Lip);
             pass.Bind("BasinFillIn", channelFinal.BasinFill);
             pass.DispatchThreads(cfg.CellCount, 1, 1);

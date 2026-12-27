@@ -112,7 +112,8 @@ namespace planet::erosion
         float SoilRateMYr;
         // 0 = cracks change nothing
         float Cracks;
-        float Pad0;
+        // power of the steepness in the river law, 1 = linear
+        float StreamN;
         // 0 = the patch does not say what its cover is made of
         std::array<float, 4> FillRock;
     };
@@ -161,6 +162,7 @@ namespace planet::erosion
         double PerturbM;
         double BaseK;
         double StreamM;
+        double StreamN;
         double BaseDiffusivity;
         double DefaultTalusDeg;
         double DefaultScreeDeg;
@@ -354,6 +356,8 @@ namespace planet::erosion
         // one model for each terrane, and the model of each cell; one empty model without strata
         std::vector<geo::StrataGpuModel> StrataModels;
         std::vector<uint32_t> StrataIndex;
+        // 1 + the model that the basin fill of each cell takes its layers from, 0 = fill without layers
+        std::vector<uint32_t> FillIndex;
         // band noise, metres to an old fault, lift of the cover's layers in metres (patch README, "Fields along the folds")
         std::vector<float> BandNoise;
         std::vector<float> FaultM;

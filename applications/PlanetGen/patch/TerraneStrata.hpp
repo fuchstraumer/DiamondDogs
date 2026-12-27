@@ -84,6 +84,15 @@ namespace planet::patch
         TerraneStructure Structure;
     };
 
+    // 1 for each cell of the planet in the desert belts north and south of the equator, 0 elsewhere.
+    [[nodiscard]] std::vector<float> DesertBelt(uint32_t healpix_order);
+
+    // DesertBelt, but a whole basin has one kind: that of most of its fill. A basin is land with fill, joined over the
+    // 8 neighbours. The cells around it follow it, because the fill of a patch is smooth and reaches over them.
+    [[nodiscard]] std::vector<float> DryBasins(uint32_t healpix_order,
+                                               std::span<const float> fill_km,
+                                               std::span<const uint8_t> connected_ocean);
+
     // Counts how long each terrane was dry lowland in the desert belt, in My, as a mean over its cells. The tectonics
     // keeps one while it runs (continuum README, "Desert time").
     class DesertClock

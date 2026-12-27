@@ -27,6 +27,10 @@ of its id for the rest (thickness, tilt). So a parent and a patch agree with no 
 - **The cover** is the shelf rock from the markers and 3 m of sand for each My of desert (our number), at most 3.5 km, plus the basin fill and the flood
   basalt of the cell, minus the rock that the planet wore off. So some plains are bare shield, and others carry kilometres of layers.
   See "The cover of each cell".
+- **Red beds in dry basins** (`fill_stack_id.npy`, 0 = plain fill). Basin fill in a dry basin (`DryBasins`) takes its layers from the red bed stack of its terrane. The rock under the fill keeps its own kind: in the median 0.7 to 3.5 km of shelf rock lies there.
+  - A whole basin has one kind, because it shares its sediment: dry when most of its fill lies in the desert belt (15 to 35 degrees, `DesertBelt`). A basin is land with 1 m of fill or more, joined over the 8 neighbours. Tests: `AWholeBasinHasOneKindOfFill`.
+  - The belt is that of today. On the four test planets it was also the belt when 80 to 92 % of the top 100 m of dry fill was laid down, but only for 44 to 76 % of all of it. An aridity from the climate will replace it.
+  - The id is also set where there is no fill, because a finer level of the erosion has some beside the edge of a basin. Test: `DryBasinsHoldRedBeds`.
 - **One frame is enough.** Until 2026-12-26 the tool read every second saved frame back to the start, so the save interval changed the rocks. Now the markers carry the shelf rock, and the run counts the desert time (`desert_my`, continuum README, "Desert time").
 - **The basement has two rocks.** The planet's most common deep rock, and the next one in bands along the folds, with the planet's own shares.
   Belts are 50 to 80 % gneiss and 20 to 50 % slate that way.

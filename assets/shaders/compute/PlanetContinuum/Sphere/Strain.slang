@@ -96,6 +96,7 @@ void UpdateEdotCS(uint3 tid : SV_DispatchThreadID)
     {
         EdotRW[idx] = 0.0f;
         DamageRW[idx] = 0.0f;
+        CrustHeatRW[idx] = 0.0f;
         return;
     }
 
@@ -108,5 +109,13 @@ void UpdateEdotCS(uint3 tid : SV_DispatchThreadID)
     const float prevD = max(DamageRW[idx] / tVal, 0.0f);
     const float nextD = max(prevD * Uniforms.DamageHealDecayW + smoothed.x * Uniforms.DamageGainMy, 0.0f);
     DamageRW[idx] = nextD * tVal;
+
+    // Squeezing heats the lower crust and stretching takes the heat away, exact over the step like the damage. The strain
+    // is that of the cell: the wide smoothing of the damage would heat 200 km beside a belt.
+    const float4 grad = CellGradIn[idx];
+    const float coolTauMy = (tVal * tVal) / Uniforms.CrustCoolKm2PerMy;
+    const float kept = exp(-Uniforms.DtMy / coolTauMy);
+    const float prevHeat = max(CrustHeatRW[idx] / tVal, 0.0f);
+    CrustHeatRW[idx] = tVal * max((prevHeat * kept) - ((grad.x + grad.w) * coolTauMy * (1.0f - kept)), 0.0f);
 }
 

@@ -41,7 +41,7 @@ def cell_size(tilt: float) -> float:
     for factor in (4, 1):
         n, dx = 256 // factor, 312.5 * factor
         start_m = suite._wall_terrain(tilt).reshape(n, factor, n, factor).mean(axis=(1, 3)).astype(np.float32)
-        flags = ["--layers=uplift,fluvial,diffuse,talus,lakes", "--base-k=3e-6", "--diffusivity=0.002", "--steps=100", "--dt-yr=5000", "--perturb-m=0"]
+        flags = ["--layers=uplift,fluvial,diffuse,talus,lakes", "--base-k=1e-6", "--diffusivity=0.002", "--steps=100", "--dt-yr=5000", "--perturb-m=0"]
         behind = (np.arange(n) + 0.5) * dx > 17500.0
         lost.append(float((start_m - height(f"size_{tilt}_{factor}", start_m, dx, flags, None, None))[:, behind].sum()) * dx * dx)
 
@@ -62,7 +62,7 @@ def thin_soil() -> float:
     """How much lower the land stands because soil wears faster than rock (T46)."""
     fields = suite._range_at_the_sea(256)
     land = fields[2] < -1.0e20
-    flags = [*PLAIN, "--layers=uplift,fluvial,diffuse,talus,lakes", "--steps=200", "--base-k=7e-6"]
+    flags = [*PLAIN, "--layers=uplift,fluvial,diffuse,talus,lakes", "--steps=200", "--base-k=2e-6"]
     mean = [height(f"soil_{factor}", fields[0], 1250.0, [*flags, f"--sediment-k-factor={factor}"], fields[1], fields[2])[land].mean() for factor in (4, 1)]
     return float(100.0 * (mean[0] / mean[1] - 1.0))
 
@@ -70,8 +70,8 @@ def thin_soil() -> float:
 def main() -> int:
     began = time.perf_counter()
     rows = {
-        "time step, K 1.4e-5": (lambda: time_step("1.4e-5"), "%", 4.0),
-        "time step, K 7e-6": (lambda: time_step("7e-6"), "%", 4.0),
+        "time step, K 4e-6": (lambda: time_step("4e-6"), "%", 4.0),
+        "time step, K 2e-6": (lambda: time_step("2e-6"), "%", 4.0),
         "cell size, plateau falls away": (lambda: cell_size(-0.004), "%", 35.0),
         "cell size, falls to the wall": (lambda: cell_size(0.004), "%", 35.0),
         "direction": (direction, "mm", 50.0),

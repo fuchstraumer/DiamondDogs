@@ -79,7 +79,7 @@ move the shore, and sediment could not settle offshore.
   -0.01 % over 500 steps (some flux leaves into ocean cells).
 - **Strata talus and scree pull toward `--talus-deg` and `--scree-deg` (fixed 2026-12-20)**, not toward fixed 40 and 35
   degrees, so the flags work with strata on. Found by the 2026-12-20 erosion-variation note.
-- The implicit stream solve is linear in the slope, so the river law has no slope exponent.
+- The river law has a power of the steepness since 2026-12-27; see "The steepness power".
 - **Fine start noise** (`--fine-perturb-m`, default 40, divided by the level): four octaves at 1.5, 3, 6 and 12 cells,
   amplitude rising 2^0.8 per octave, peak-normalized, then times `clamp(0.3 + 5 S, 0.3, 2.5)` of the coarse slope `S`.
   Steep ground gets more relief and flats stay calm. The levels with their own folder keep the one-octave `--perturb-m` noise, and the
@@ -389,7 +389,7 @@ the glacial till. The glacial cut already used `dt`.
 
 ## One K for every cell size (2026-12-22)
 
-K is a property of the rock, so all levels use `--base-k` (default 1.4e-5, see "The dials"). Factors per level hid two faults of the
+K is a property of the rock, so all levels use `--base-k` (default 4e-6, see "The dials"). Factors per level hid two faults of the
 law, and they were fitted for one rock and one uplift rate. A wall must wear back by the same distance at every cell size (test
 T25: 1250 against 312 m cells; it was 3.0 and 2.6 times faster on the large ones, now 1.26 and 1.26). The two faults:
 
@@ -404,7 +404,7 @@ T25: 1250 against 312 m cells; it was 3.0 and 2.6 times faster on the large ones
   looked east for its neighbours, and the land depended on its direction (T44).
 
 Steady block uplift, coarse mean against fine mean: 11 to 24 % too high at 1250 m (with the old law 55 to 74 % too low).
-`--fine-response-times` / K is the time span of a fine level, so a higher K shortens it: at 1.4e-5 the 312 m level covers the last 1.3 My, the 156 m level 0.6 My.
+`--fine-response-times` / K is the time span of a fine level, so a higher K shortens it: at 4e-6 the 312 m level covers the last 1.3 My, the 156 m level 0.6 My.
 A lower K also gives a planet with higher mountains (6.2 against 5.1 km for the high ground of the test area), for example one with low gravity.
 
 **Limit: long wear of a high plateau.** T25 wears a wall back by a few km. When a wall wears back by tens of km, the wear still depends on
@@ -474,8 +474,9 @@ cover, and at the place `old` 1.9 km of basalt wore like shale.
 
 - The shader compares the rock that is gone since the start (`WearH`) with the bottom of each part (`FillAndLavaShare`). A cell on a slope sees more than one part, so it takes a share of each.
 - **Basalt** is the lava rock of the volcanoes. **Basin fill** is the middle of sandstone and shale in the rock table (K multiplier 1.2): our choice, no source.
-- `rock_layer.npy`: 18 = basalt, 32 = basin fill. `rock_family.npy` calls the fill sandstone.
-- Test T39. A patch without the files keeps its bits.
+- **Fill with layers** (`fill_stack_id.npy`): the fill takes its rock from the layers of that stack, as red beds do in dry basins (patch README). Its beds lie flat over the folds, because fill is younger. 0 or no file = plain fill.
+- `rock_layer.npy`: 18 = basalt, 32 = plain basin fill, 33 and more = layer 0 and up of the stack of the fill. `rock_family.npy` calls plain fill sandstone.
+- Tests T39 and T47. A patch without the files keeps its bits.
 
 ## Basement rock by depth (`--basement-grade`, 2026-12-24)
 
@@ -570,11 +571,31 @@ The erosion takes the planet from `patch_meta.json` (`descriptor/README.md`). A 
 
 Still tuned to Earth, whatever the planet: the channel head and the bank wear of the rivers, the shapes of volcanoes, waves, and the numbers of the orographic rain.
 
+## The steepness power (`--stream-n`, 2026-12-27)
+
+`cut = K x s x (s / 250 m)^(n - 1)`, with the steepness `s = sqrt(A) x S` in metres. So K is the rate at a steepness of 250 m, whatever n is. The default is n = 2 with K = 4e-6; n = 1 is the linear law, bit for bit as before.
+
+- **Why.** With the linear law one K cannot fit both ends. K 1.4e-5, set by eye on young ranges, took 119 to 699 m per My off ice-free land at 16 places; the planet itself wears the same land by 3 to 40 m per My.
+- **How it was set.** Eight parents without ice, first My, and a range 160 km wide in balance with its uplift (middle rock, no ice, no rebound; peaks = 99.5th percentile):
+
+  | n, K | Mean wear | Median cell | Peaks at 1 mm/yr | Peaks at 3 mm/yr |
+  |---|---|---|---|---|
+  | 1, 1.4e-5 | 499 m | 212 m | 2.6 km | 7.3 km |
+  | 2, 8.8e-6 | 445 m | 107 m | 3.4 km | 5.5 km |
+  | **2, 4e-6** | 284 m | 21 m | 4.7 km | 8.2 km |
+  | 2, 2e-6 | 186 m | 6 m | 6.4 km | 11.5 km |
+  | 2.5, 3e-6 | 282 m | 15 m | 4.8 km | 7.2 km |
+
+  What is left is the retreat of the steep edges of plateaus. The aim of 10 to 100 m per My for flat land and the power near 2 are from memory of field studies, with no source checked.
+- **How it is solved.** Each cell takes a Newton step in every sweep (`NewtonStreamStep`). The cut is convex, so the steps come down to the answer. A power taken from the start of the step would let a cliff move by one cell per step at most.
+- **Test T48:** four times the uplift gives a river twice as steep, and a wall wears back the same way with steps of 1, 5 and 20 ky (0.97 and 0.93). T25 holds with n = 2 (1.12 and 1.10). Tests that compare with a linear law set `--stream-n=1`.
+- `--fine-response-times` went from 9 to 2.6, so the finer levels cover the same years.
+
 ## Rivers and gravity (2026-12-24)
 
 `--base-k` and `--deposition-g` are the values at Earth. The program multiplies both by the gravity of the planet in Earths (`ErosionPlanet.hpp`). `run.json` has both: `base_k` as given, `river_k` as used.
 
-- **K goes as g.** The stress of the water on its bed is `rho (f/8)^(1/3) (g q S)^(2/3)`, with `f` the friction, `q` the water per metre of width and `S` the slope. Our law (n = 1) means that a river cuts as stress^(3/2), so as `g q S`.
+- **K goes as g.** The stress of the water on its bed is `rho (f/8)^(1/3) (g q S)^(2/3)`, with `f` the friction, `q` the water per metre of width and `S` the slope. With a linear law a river cuts as stress^(3/2), so as `g q S`. With a steepness power n, K and G both go as g^n.
   Other assumptions give a power of 0.7 (cut goes as stress, Manning friction) to 1.2 (rivers also get wider at low gravity).
 - **G goes as g.** The load that a river can carry goes as K / G. Coarse gravel far above its threshold of motion has a load that does not depend on gravity (Meyer-Peter and Mueller), so G must follow K.
   Sand and mud in suspension travel more easily at low gravity (Braat et al. 2024). That is not in the law.
@@ -609,7 +630,7 @@ The value of a dial is the one on Earth. The planet scales it where a law says h
 
 | Dial | Default | Where the number comes from |
 |---|---|---|
-| `--base-k` | 1.4e-5 | The author's choice of 2026-12-25: it gives the mean heights that she chose by eye with 7e-6, before the faults in the soil and lake rules were repaired. See "One K for every cell size" and "Dials that belong together". |
+| `--base-k` | 4e-6 | With `--stream-n` 2. The two were set together on 2026-12-27; see "The steepness power". Before: 1.4e-5 with a linear law. |
 | `--rebound` | 1 | Physical. See "Isostatic rebound". |
 | `--rock-contrast`, `--fault-softness` | 1.8, 1 | The author's choice, and our tables. See "Rock layers move with the rock". |
 | `--basement-grade` | 0.5 | The author's choice. See "Basement rock by depth". |
@@ -628,7 +649,7 @@ The land does not depend on each number alone, but on a few ratios (measured on 
 
 - **K, uplift, creep, soil rate and time are one clock.** Half of all four rates for twice the time gives the same land (mean height 0.4 % apart). K alone at half gives 91 % more height.
   So K has no meaning without the uplift rate and the span of the run.
-- **K and the settling of silt G work as K / (1 + G).** A river that drops silt cuts it again. K 1.4e-5 with G 1, K 7e-6 with G 0 and K 2.1e-5 with G 2 stand within 6 % after 3 My and 10 % after
+- **K and the settling of silt G work as K / (1 + G)** (measured with the linear law, as is the rest of this list). A river that drops silt cuts it again. K 1.4e-5 with G 1, K 7e-6 with G 0 and K 2.1e-5 with G 2 stand within 6 % after 3 My and 10 % after
   24 My. K at twice the value stands 45 % lower.
 - **`--fine-response-times` / K is a time.** A new K also changes how many years a finer level sees. This goes with the shared history.
 - **Silt wears at K x `--sediment-k-factor`.** A new K also empties or fills basins.

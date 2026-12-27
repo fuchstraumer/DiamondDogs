@@ -1106,6 +1106,7 @@ namespace planet::patch
         if (!frame.TerraneId.empty())
         {
             patch.TerraneId.resize(static_cast<size_t>(cellCount));
+            patch.DryBasin.assign(static_cast<size_t>(cellCount), 0.0f);
 
             const math::DoubleVector cellM = math::DoubleVector::Replicate(dxM);
             const math::DoubleVector halfCellM = math::DoubleVector::Replicate(0.5 * dxM);
@@ -1155,6 +1156,11 @@ namespace planet::patch
                     const geo::HealpixFacePoint point = geo::HealpixDirectionToFace(dir);
                     const BilinearStencil stencil = MakeHealpixStencil(dir, point, frame.Order);
                     patch.TerraneId[static_cast<size_t>(first + lane)] = HeaviestId(frame.TerraneId, stencil);
+
+                    if (!frame.DryBasin.empty())
+                    {
+                        patch.DryBasin[static_cast<size_t>(first + lane)] = HeaviestId(frame.DryBasin, stencil);
+                    }
                 }
             }
         }
@@ -1612,6 +1618,11 @@ namespace planet::patch
                                                                 MinTerraneCells(cellAreaKm2),
                                                                 frame.TerraneId);
 
+        if (!frame.BasinFillKm.empty())
+        {
+            frame.DryBasin = DryBasins(frame.Order, frame.BasinFillKm, frame.ConnectedOcean);
+        }
+
         PatchResult<PatchGrid2D> patchRes = SampleGnomonicPatch(frame, spec);
 
         if (!patchRes.has_value())
@@ -1658,7 +1669,9 @@ namespace
         using planet::patch::TerraneStack;
         const size_t cellCount = io_patch.TerraneId.size();
         io_patch.StackId.resize(cellCount);
+        io_patch.FillStackId.assign(cellCount, 0.0f);
         std::vector<std::pair<int32_t, const TerraneStack*>> used;
+        int32_t lastDryTerrane = -1;
         int32_t lastTerrane = -1;
         const TerraneStack* terrane = nullptr;
 
@@ -1683,6 +1696,19 @@ namespace
             if (used.empty() || used.back().first != stackId)
             {
                 used.emplace_back(stackId, terrane);
+            }
+
+            // also where there is no fill: a finer level has some beside the edge of a basin
+            if (io_patch.DryBasin[i] > 0.5f)
+            {
+                const int32_t redBeds = planet::patch::StackId(id, StackKind::RedBeds);
+                io_patch.FillStackId[i] = static_cast<float>(redBeds);
+
+                if (id != lastDryTerrane)
+                {
+                    used.emplace_back(redBeds, terrane);
+                    lastDryTerrane = id;
+                }
             }
         }
 
