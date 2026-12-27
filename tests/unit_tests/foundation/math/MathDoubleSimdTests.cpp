@@ -1,6 +1,6 @@
 // A differential test of the SIMD double math (MathDouble.hpp) against plain double references. The same file builds
 // twice: in foundation_tests (the AVX2 backend, /arch:AVX2) and in math_double_scalar_tests
-// (DD_MATH_DOUBLE_FORCE_SCALAR), so both backends meet one reference.
+// (DD_MATH_BATCH_FORCE_SCALAR), so every backend meets one reference.
 #include "math/MathDouble.hpp"
 #include <gtest/gtest.h>
 #include <algorithm>
@@ -32,9 +32,14 @@ namespace
     constexpr int k_Trials = 4000;
     const double k_NaN = std::numeric_limits<double>::quiet_NaN();
 
+    [[nodiscard]] double MultiplyAdd(double a, double b, double c)
+    {
+        return math::k_FusesMultiplyAdd ? std::fma(a, b, c) : ((a * b) + c);
+    }
+
     [[nodiscard]] const char* BackendName()
     {
-        return DD_MATH_DOUBLE_BACKEND_AVX2 ? "AVX2" : "scalar";
+        return DD_MATH_DOUBLE_BACKEND_AVX2 ? "AVX2" : (DD_MATH_DOUBLE_BACKEND_WASM ? "WASM" : "scalar");
     }
 
     class Random
@@ -254,8 +259,8 @@ namespace
 TEST(MathDoubleSimd, ReportsBackend)
 {
     std::cout << "MathDouble backend: " << BackendName() << ", FMA " << DD_MATH_DOUBLE_HAS_FMA << '\n';
-#if defined(DD_MATH_DOUBLE_FORCE_SCALAR)
-    EXPECT_EQ(DD_MATH_DOUBLE_BACKEND_AVX2, 0);
+#if defined(DD_MATH_BATCH_FORCE_SCALAR)
+    EXPECT_EQ(DD_MATH_DOUBLE_BACKEND_AVX2 + DD_MATH_DOUBLE_BACKEND_WASM, 0);
 #endif
 }
 
@@ -346,7 +351,7 @@ TEST(MathDoubleSimd, LaneArithmetic)
             scaled[lane] = a[lane] * s;
             divided[lane] = a[lane] / s;
             negated[lane] = -a[lane];
-            fused[lane] = std::fma(a[lane], b[lane], c[lane]);
+            fused[lane] = MultiplyAdd(a[lane], b[lane], c[lane]);
         }
 
         // + - * / are correctly rounded in IEEE: both backends must match bit for bit
@@ -1411,9 +1416,9 @@ TEST(MathDoubleSimd, HorizontalAndSoaCross)
             const double zy = c[2][lane] * c[4][lane];
             const double xz = c[0][lane] * c[5][lane];
             const double yx = c[1][lane] * c[3][lane];
-            x[lane] = std::fma(c[1][lane], c[5][lane], -zy);
-            y[lane] = std::fma(c[2][lane], c[3][lane], -xz);
-            z[lane] = std::fma(c[0][lane], c[4][lane], -yx);
+            x[lane] = MultiplyAdd(c[1][lane], c[5][lane], -zy);
+            y[lane] = MultiplyAdd(c[2][lane], c[3][lane], -xz);
+            z[lane] = MultiplyAdd(c[0][lane], c[4][lane], -yx);
         }
 
         ExpectLanesSame(Read(cross.x), x, "Cross x");

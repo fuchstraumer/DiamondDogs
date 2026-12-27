@@ -1,7 +1,7 @@
 // The 8-lane types against plain scalar code. This file builds in foundation_tests (AVX2) and in
-// math_double_scalar_tests (DD_MATH_WIDE_FORCE_SCALAR), so both backends meet one reference.
+// math_double_scalar_tests (DD_MATH_BATCH_FORCE_SCALAR), so every backend meets one reference.
 #include "math/MathWide.hpp"
-#if DD_MATH_WIDE_BACKEND_AVX2
+#if DD_MATH_BATCH_BACKEND_AVX2
     #include "math/Math.hpp"
 #endif
 #include <gtest/gtest.h>
@@ -178,6 +178,11 @@ namespace
         return inRange ? static_cast<int32_t>(static_cast<uint32_t>(value) >> count) : 0;
     }
 
+    [[nodiscard]] float MultiplyAdd(float a, float b, float c)
+    {
+        return math::k_FusesMultiplyAdd ? std::fma(a, b, c) : ((a * b) + c);
+    }
+
     void ExpectBits(float value, float expected, const char* what)
     {
         ASSERT_EQ(std::bit_cast<uint32_t>(value), std::bit_cast<uint32_t>(expected)) << what;
@@ -210,7 +215,7 @@ namespace
             // SVML, which cl.exe builds use, has its own NaN bits
             if (std::isnan(std::bit_cast<float>(special)))
             {
-#if defined(_XM_SVML_INTRINSICS_) && DD_MATH_WIDE_BACKEND_AVX2
+#if defined(_XM_SVML_INTRINSICS_) && DD_MATH_BATCH_BACKEND_AVX2
                 ASSERT_TRUE(std::isnan(actual)) << what << " of " << input;
                 return;
 #endif
@@ -238,7 +243,7 @@ namespace
             ExpectLog(input[i], log10[i], std::log10(x), 8.0e-6, "log10");
         }
 
-#if DD_MATH_WIDE_BACKEND_AVX2
+#if DD_MATH_BATCH_BACKEND_AVX2
         for (size_t half = 0u; half < 8u; half += 4u)
         {
             const math::Vector narrow = math::Vector::Load(input.data() + half);
@@ -459,7 +464,7 @@ namespace
             ExpectLanes(noNaN(va - vb), [&](size_t i) { return finite(a[i] - b[i]); }, "subtract");
             ExpectLanes(noNaN(va * vb), [&](size_t i) { return finite(a[i] * b[i]); }, "multiply");
             ExpectLanes(noNaN(va / vb), [&](size_t i) { return finite(a[i] / b[i]); }, "divide");
-            ExpectLanes(noNaN(va.MultiplyAdd(vb, vc)), [&](size_t i) { return finite(std::fma(a[i], b[i], c[i])); }, "fused");
+            ExpectLanes(noNaN(va.MultiplyAdd(vb, vc)), [&](size_t i) { return finite(MultiplyAdd(a[i], b[i], c[i])); }, "fused");
             ExpectLanes(va.Abs().Sqrt(), [&](size_t i) { return std::sqrt(std::abs(a[i])); }, "abs, sqrt");
             ExpectLanes(va.Truncate(), [&](size_t i) { return std::trunc(a[i]); }, "truncate");
             ExpectLanes(va.Min(vb), [&](size_t i) { return std::min(a[i], b[i]); }, "min");
