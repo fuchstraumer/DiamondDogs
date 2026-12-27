@@ -354,3 +354,11 @@ ridge distance. Leftovers are on the board.
 - When a check fails at one place only, one of the two sides is wrong: here my Python sampler, for longitudes over 180 degrees (2026-12-25).
 - Look at the place before a run of an hour. The first canyon run looked at the plain beside the canyon (2026-12-25).
 - Wrong turns, do not retry: MFD exponent; block size or in-block weight for the lakes; ice as the cause of T16's plateau.
+
+---
+
+## 7. Quick Update (2026-12-27 — Docs Reorganization, No Code Changes)
+
+- Rewrote `applications/PlanetGen/{continuum,erosion,patch}/README.md` into concise, present-tense technical specs in **ASD-STE100 lite** (architecture, file layout, core math, key shortcuts/caveats, CLI/tests, and data contracts).
+- Moved all chronological history, parameter sweeps, GPU/CPU profiling tables, rejected experiments, and bug post-mortems into sibling, git-tracked `HISTORY.md` files (`continuum/HISTORY.md`, `erosion/HISTORY.md`, `patch/HISTORY.md`). Zero factual loss: every sweep table, benchmark, and post-mortem is preserved under subsystem sections with a top-of-file **Quick Index** (`ID | Subsystem | Outcome | Summary | Symbols / Flags`) for fast, low-context lookup.
+- Updated `CLAUDE.md` with the `README.md` vs. `HISTORY.md` split and ASD-STE100 lite writing guideline. When recording future sweeps, rejected approaches, or bug post-mortems, add an indexed card to `HISTORY.md` (+ one row in its Quick Index) and keep `README.md` strictly current-state.

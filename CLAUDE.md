@@ -5,7 +5,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 The style rules live in `.github/copilot-instructions.md`. Read that file first, and obey it. This file adds code
 context only. It does not repeat the style rules.
 
-Write your text in ASD-STE100 (Simplified Technical English), as the style file says.
+Write prose in **ASD-STE100 lite**: keep short active-voice sentences, concrete verbs, one topic per paragraph, and tables/lists over dense walls of text, but use standard domain terminology directly (*exhumation*, *sediment*, *interpolates*, *bit-exact*, *deterministic*). Avoid forced circumlocutions or pseudo-archaic phrasing that hurts readability.
 
 ## What this repository is now
 
@@ -245,3 +245,11 @@ The code spacing rules, default arguments and every other style rule are in `.gi
 ## Documents
 
 `docs/` is not tracked. Code comments must not point into it; state the fact in the comment instead.
+
+### Module `README.md` vs. `HISTORY.md`
+
+Keep module documentation split by purpose so neither humans nor agents burn context scanning lab-diary bloat:
+
+- **`README.md` (current-state spec only):** Architecture, technical file/pass layout, core math and physics, key shortcuts or broken assumptions, CLI/tests, and cross-stage data contracts. Write in present tense. Never append dated change logs, dead flags, parameter sweeps, benchmark run IDs, or "Before this change..." narratives to `README.md`.
+- **`HISTORY.md` (topic-indexed trap, sweep, and decision log):** Preserve rejected designs, calibration sweeps, GPU/CPU profiling numbers, and bug post-mortems in a sibling `HISTORY.md` grouped by subsystem, with a compact **Quick Index** table at the top (`ID | Subsystem | Outcome | Summary | Symbols / Flags`).
+- **Agent lookup workflow:** Before modifying a subsystem, read its `README.md` for current behavior, then read only the **Quick Index** at the top of `HISTORY.md` (or grep a symbol/flag) and pull specific `[ID]` cards as needed. When adding a new experiment, sweep, or subtle bug post-mortem, append a compact card under the matching subsystem in `HISTORY.md` and add one row to its Quick Index.

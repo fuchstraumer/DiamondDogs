@@ -68,7 +68,7 @@ flags:
 .\run_cand1.ps1 mytry '--audit'
 ```
 
-The dials are in the erosion README, "The dials". `--lake-evap-m=F` is for tests: 0 = every hollow full, 3 and more = a dry
+The dials are in [`erosion/README.md`](../../erosion/README.md#active-dials-earth-reference-values). `--lake-evap-m=F` is for tests: 0 = every hollow full, 3 and more = a dry
 world. The log
 `<name>.log` has the ledger table (`--audit`; every row must end in `breaks 0`), and the `lakes (last update)` and
 `anchor` lines per level.

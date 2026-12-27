@@ -82,3 +82,11 @@ Keep this file pruned: add what is true now, delete superseded history.
 - **Lodestone rules:** Never bind a read-only alias (`...In`) and its RW backing buffer in the same entrypoint; never name a ConstantBuffer `Params` (use `Uniforms`); pass reciprocals from host rather than dividing by uniforms on GPU.
 - **Loom rules:** First writer of a `Frame` buffer binds `AccessModifier::WriteOnly`; pre-passes reading `Frame` buffers before writers must use `BindFrameStart`; odd ping-pong parity settles back to `Home` via `SettleHome()`.
 - **FrameCapture rule:** Use `RecordCopy` (not `RecordTrackedCopy`) for fire-and-forget PNG dumps, and map `Swapchain::ColorSpace()` to `CaptureEncoding` on HDR displays.
+
+---
+
+## 5. Quick Update (2026-12-27 — Docs Reorganization, No Code Changes)
+
+- Rewrote `applications/PlanetGen/{continuum,erosion,patch}/README.md` into concise, present-tense technical specs in **ASD-STE100 lite** (architecture, file layout, core math, key shortcuts/caveats, CLI/tests, and data contracts).
+- Moved all chronological version history, parameter sweeps, GPU profiling tables, rejected experiments, and bug post-mortems out of those READMEs into sibling, git-tracked `HISTORY.md` files (`continuum/HISTORY.md`, `erosion/HISTORY.md`, `patch/HISTORY.md`). Nothing was deleted — every sweep table and trap is indexed by subsystem with a top-of-file **Quick Index** (`ID | Subsystem | Outcome | Summary | Symbols / Flags`) so you can look up past traps without scanning whole files.
+- Updated `CLAUDE.md` with the `README.md` vs. `HISTORY.md` split and ASD-STE100 lite prose rule. Going forward, keep `README.md` strictly current-state and append new sweeps/traps/post-mortems as indexed cards in `HISTORY.md`.

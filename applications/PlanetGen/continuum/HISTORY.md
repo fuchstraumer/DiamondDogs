@@ -1,0 +1,305 @@
+# PlanetGen Continuum — Engineering History, Traps, and Sweeps
+
+Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and GPU profiling benchmarks for `PlanetContinuumSphere`. Read the **Quick Index** first, then jump to specific `[C-...]` entries rather than scanning the whole file.
+
+## Quick Index
+
+| ID | Subsystem | Outcome | Summary | Symbols / Flags |
+|---|---|---|---|---|
+| C-RHEO-01 | Rheology | Replaced | `th^3` bending stiffness stretched margins into thin ribbons → linear `th` | `PrepCellsCS` |
+| C-RHEO-02 | Rheology | Fixed | Brittle crust masking broke margins into un-dampable 1-cell lace (o8 stall 147 My) → `LMIN^2` floor drop | `PrepCellsCS`, `RuptureSinkCS`, `k_RuptureStretchFactor` |
+| C-RHEO-03 | Damage | Fixed | Strain-rate invariant source caused compressive plateau banding → divergence-only `div(v)` | `UpdateEdotCS`, `PostSolveStrainCS` |
+| C-RHEO-04 | Damage | Tuned | Non-monotonic `--rift-onset` (`D_w`) sweep (0.5 / 0.15 / 0.05) on seed 6 | `--rift-onset`, `m1_damage_proto.py` |
+| C-MANTLE-01 | Mantle | Replaced | Old crust-only pulsed plume law and supercontinent schedules removed | `MantleDepositCS`, `MantleSchedule.cpp`, `g2_earth` |
+| C-MANTLE-02 | Mantle | Fixed | Sources fading past run end stayed fully on, doubling drive in final 25–135 My | `BuildConvectionCells`, `MantleSchedule.cpp` |
+| C-MANTLE-03 | Mantle | Measured | Segmented drive arcs (15°) vs. straight arcs on o8 `s41`; breakup still oval | `SegmentDriveArcs`, `--drive-segment-deg` |
+| C-MANTLE-04 | Mantle | Tuned | Lobate LIPs and large hotspot island pulses (62 → 1370 island cells) | `BuildLobateLipFootprint`, `--eruption-ocean-share` |
+| C-MANTLE-05 | Rifts | Fixed | Heat-driven rifts stacked 1800 km swell to +2.2 km raised floors → divide swell by segment count | `SphereRifts.cpp`, `Sphere.MantleSources` |
+| C-MANTLE-06 | Drive | Rejected | Flank-pull downwellings merged continents into one blob (CFL 87, no rift) | `MantleDriveCS`, basal drag |
+| C-MANTLE-07 | Trait | Tuned | Voronoi per-edge belts (70% share) vs. all-edge "cubes in a bowl" and removed seeds | `--voronoi-belt-share`, `SphereContinents.cpp` |
+| C-SURF-01 | Denudation | Replaced | Flat height-based `--denude-tau-my` wear and deep-sea fill (+0.65 km sea rise) → relief wear + 50/20/30 split | `WearStepCS`, `DenudeSinkCS`, `--wear`, `--argand` |
+| C-SURF-02 | Denudation | Fixed | Margin deposit locked 12.3% of crust to sea level (speckle) → room-weighted shelf target | `DenudeDepositCS`, `--denude-shelf-km` |
+| C-SURF-03 | Denudation | Fixed | Deposit filled inland foreland basins into flat lakes (11.4% → 4.5%) → ocean-neighbor gate + live sea + floor | `DenudeDepositCS`, `Sphere.SeaState`, `--denude-floor-km` |
+| C-SURF-04 | Basins | Measured | Partial basin infill A/B table (o8 `s41` 390 My) and metamorphic relabel removal | `BasinFill`, `Sphere.BasinTarget` |
+| C-SURF-05 | Sea Level | Replaced | Three superseded sea-level laws before exact constant water volume; 60 My seafloor init | `SolveSeaLevelForWaterVolume` |
+| C-SURF-06 | Timeline | Fixed | 1 My `SlowProcesses` cadence left fill knobs on moving crust (3.5 → 0.07/Mkm² at 0.2 My); decoupled `SavedFrame` | `Timeline.hpp`, `k_SurfaceUpdateMy`, C10 |
+| C-MARK-01 | Markers | Fixed | `peak_damage` read `T*D` as `D` (35× too high); atomic slot order broke run-to-run determinism | `OrderTiedMarkersByContent`, `Sphere.Damage` |
+| C-MARK-02 | Markers | Verified | `worn_km`, `cold_strain`, `rock_uplift`, `land_my` accuracy checks; terrane curved borders & welding counts | `SeedTerraneIds`, `WeldSmallTerranes`, C11 |
+| C-CKPT-01 | Checkpoints | Verified | Zero-each-block sensitivity audit, o8 bit-exact resume (34 fields × 90 frames), o8→o9 refinement metrics | `SphereCheckpoint.hpp`, `SphereRefine.hpp`, C12, C13 |
+| C-SLICE-01 | Offline | Superseded | `continuum_slice.py` offline `fastscapelib` region erosion (superseded by `patch` + `erosion`) | `scripts/continuum/continuum_slice.py` |
+| C-MG-01 | Solver | Replaced | Pseudo-transient solver (FastIceFlo) doubled iters per order and diverged at o8 → BiCGStab + Galerkin MG | `Pt*` legacy names, `SphereMgBicg.cpp` |
+| C-MG-02 | Solver | Replaced | Rediscretized MG stalled on 260× brittle coastal jumps → Galerkin `R A P` + order-1 direct inverse | `mg_sphere_proto.py`, `mg_galerkin_proto.py`, `GalRapCS` |
+| C-MG-03 | Solver | Fixed | Indefinite level-1 coarse diagonal block at brittle/stiff edge (o8 step 1065) → $\ell_1$ block Jacobi | `GalSmoothInvCS`, `gpu_vcycle.py`, `gal_block_report.py` |
+| C-MG-04 | Solver | Tuned | BiCGStab iteration tail, `--edot-tau-my`, and restart interval sweeps (o8 `s41` 400 My) | `--bicg-restart`, `--mg-max-iters`, `solver_steps.csv` |
+| C-MG-05 | Perf | Measured | Nsight GPU trace & optimization chain: 345 s → 145 s on o8 `s41` 400 My (direct L0, `CellNbrs`, 8-lane CSR, fp16, fused sweep, 2-pass RAP) | `GalAssembleL0CS`, `GalSweepCS`, `GalApCS`, `GalPackHalfCS` |
+| C-MG-06 | Perf | Reverted | GPU-side `RunIf` stopping trial added +14% to +72% overhead; host round-trip measured at ~0.94 ms | `RunIf`, `vkQueueSubmit` |
+| C-MG-07 | Solver | Fixed | Stale setup (rebuilding every 2 steps) diverged immediately (correction 2e12) | `SphereMgSetup.cpp` |
+| C-MG-08 | Bindings | Verified | `BindByName` migration (255 → 87 explicit binds) verified bit-exact on o6 30 My | `Bindings.slang`, `SphereGraph.cpp`, `--loom-diagnostics` |
+
+---
+
+## Rheology and Rift Damage
+
+### [C-RHEO-01] Linear Thickness Stiffness vs. Cubic (`Replaced` · 2026-12-07)
+- **Symbols / Files:** `PrepCellsCS`
+- **Problem:** The initial port used $C \propto \text{th}^3$ (plate bending stiffness rather than England & McKenzie membrane viscosity). At 8 km thickness, crust was ~80× softer than at $T_0$, causing stretched continental margins to pull out into long, thin ribbons.
+- **Fix:** Switched to linear $C = L_C^2 \cdot \text{th}$. Margins stayed compact (2026-12-07 captures, 500 My at o7).
+- **Trade-off:** Higher solve iteration counts because thin slivers stay viscously coupled over longer distances.
+
+### [C-RHEO-02] Brittle Crust Coefficient Floor vs. Masking (`Fixed` · 2026-12-07)
+- **Symbols / Files:** `PrepCellsCS`, `RuptureSinkCS` (removed), `k_RuptureStretchFactor`
+- **Symptom:** With linear stiffness, $C / a$ is independent of thickness below $T_0$, so 0.5 km crust films left behind separating continents were as stiff relative to drag as cratons. 1–3 cell chains could not be represented on coarse MG grids or damped by Jacobi; o8 Earth diverged at 205 My (relative residual `2e3`, reproduced in float64 prototype).
+- **Tried / Rejected:** Masking thin crust out of the sheet (`velocity = drive`) broke margins near 9 km into a lace of sheet and non-sheet cells with the same 1-cell chains; o8 stalled at 147 My. Earlier `RuptureSinkCS` deleted crust and required three ad-hoc gates.
+- **Fix:** Drop $C$ to `LMIN^2` below $T_0 / 4$ (9 km), keeping the sheet connected with ~260× contrast handled by Galerkin MG.
+- **Evidence:** Earth scene (`1e15 Pa s/m` drag, 500 My): converged every step at o7 and o8 (mean 13.0 / 17.0 iters, max 34 / 38; o8 in 161 s), matching continents and $T_\text{max} = 48.4$ km across orders.
+
+### [C-RHEO-03] Divergence-Only Rift Damage Source (`Fixed` · 2026-12-08)
+- **Symbols / Files:** `UpdateEdotCS`, `PostSolveStrainCS`
+- **Symptom:** Using the strain-rate invariant as the damage source made steady-state stress fall with rising strain rate ($d\ln\sigma / d\ln\dot\varepsilon$ down to `-4.4`), splitting compressed plateaus into alternating slow/fast stripes (`noise_earth` seed 6, o7 at 500 My: striped thickness, `edotMax 1.25 /My`).
+- **Fix:** Source damage from smoothed areal divergence $\nabla\cdot\mathbf{v}$ only; compression removes damage.
+- **Evidence:** Seed 6 plateau stayed smooth (`edotMax 0.13 /My`).
+
+### [C-RHEO-04] Rift Damage Onset `D_w` Sweep (`Tuned` · 2026-12-08)
+- **Symbols / Files:** `--rift-onset`, `k_DamageSoftScale`, `scripts/continuum/m1_damage_proto.py`, `plot_shelf.py`, `compare_runs.py`
+- **Sweep:** Seed 6, o7, 500 My, `--basal-drag=1e15` (captures `2026-12-08/s6_o7_500my_thin_onset*`):
+
+  | `D_w` | Peak shelf (% sphere) | Shelf width at 300 My | Final shelf | Morphology |
+  |---|---|---|---|---|
+  | `0.50` | 21.1% | 950 km | 16.5% | Wide diffuse stretching zone (onset ~230 My, already 1500 km wide) |
+  | `0.15` | 18.6% | 670 km | 14.5% | Single linear rift, then breakup (chosen default) |
+  | `0.05` | 21.8% | 850 km | 17.5% | Weakening triggers everywhere; rifts spread |
+
+- **Notes:** Response is non-monotonic (confirmed in 1D prototype at 50 km and 25 km cells). All values converged (`pt_max 30`).
+
+---
+
+## Mantle Drive, Rifts, and Trait Field
+
+### [C-MANTLE-01] Removed Plume Law and Supercontinent Schedules (`Replaced` · 2026-12-07 / 2026-12-23)
+- **Symbols / Files:** `MantleDepositCS`, `MantleSchedule.cpp`, `g2_earth`
+- **History:** The earlier plume law deposited only on crust thicker than 20 km and pulsed inside the shader; replaced by universal Gaussian `MantleDepositCS` (2026-12-07). Supercontinent cycle schedules (`legacy`, `dispersed`, `ribbon`) and scene `g2_earth` were removed on 2026-12-23 in favor of `BuildConvectionCells`. Historical benchmarks below mentioning `s41 dispersed` or `g2_earth` predate that removal.
+
+### [C-MANTLE-02] End-of-Run Mantle Fade Bug (`Fixed` · 2026-12-25)
+- **Symbols / Files:** `BuildConvectionCells`, `MantleSchedule.cpp`, `planet_continuum_tests`
+- **Symptom:** Sources whose fade-out extended past `--span-my` remained fully active instead of fading, making mantle drive up to 2× too strong in the final 25–135 My.
+- **Fix:** Made the convection schedule completely independent of `--span-my` (waves start whenever their fade-in reaches the run window).
+
+### [C-MANTLE-03] Segmented Drive Arcs vs. Straight Arcs (`Measured` · 2026-12-18)
+- **Symbols / Files:** `SegmentDriveArcs`, `--drive-segment-deg`, `--drive-bend`, `--drive-strength-jitter`, `--drive-time-jitter`
+- **Evidence:** o8 `s41` Swiss f4 settings, 400 My — `seg15_o8_swiss_f4_b20_f50` (15° segments) vs. `nometa_o8_swiss_f4_b20_f50` (straight): 77 vs. 27 sources; peak drive 68.5 vs. 57.5 km/My; land 40.5% vs. 43.5%; $T_\text{max}$ 84.8 vs. 75.1 km; ledger `6.9e-8`.
+- **Finding:** Arcs bent and broke, varying belts and coasts, but breakup oceans remained ovals because a single smooth upwelling kernel pushes radially regardless of line geometry.
+
+### [C-MANTLE-04] Lobate LIPs and Hotspot Island Pulses (`Tuned` · 2026-12-18)
+- **Symbols / Files:** `BuildLobateLipFootprint`, `MantleDepositCS`, `--eruption-ocean-share`, `--eruption-land-scale`
+- **Problem:** Uniform slope cost in priority-flood LIPs made circular discs on flat interiors, and uniform hotspot deposition created too few islands.
+- **Evidence:** o7 at 430 My, volcanic island cells above sea level: `62` before large pulses → `1782` with 100% ocean / 15% land large pulses → `1370` at defaults (`islands2_o7`, 60% ocean / 30% land).
+
+### [C-MANTLE-05] Heat-Driven Rifting and Stacked Swell Bug (`Fixed` · 2026-12-18)
+- **Symbols / Files:** `SphereRifts.cpp`, `Sphere.MantleSources`
+- **Test (`vor500_heat2_o7` vs. `vor500_sched_o7`, o7 `s41`, Voronoi 500 km, 15° segments, 500 My):** Triggered 5 rifts (120, 210, 290, 370, 460 My, each hitting the 4000 km total length cap). CFL rose to `0.54` vs. `0.35` scheduled because `dt` excludes late rifts. Opened oceans remained ovals; within 500 km of a rift, opened crust was stiffer than surroundings (trait `+0.40` vs. `+0.14` at 460 My). Lowering `--argand` to `0.2` (2.4× longer coupling length $L$, ~2× solver iters) kept stiff crust 500–1000 km away closed and shifted opened crust to weak trait (`-0.27` vs. `+0.35`), though the 500 km core still opened everywhere.
+- **Bug:** The dynamic-topography kernel (≥ 1800 km wide) spanned multiple 500 km segments, summing each segment's full swell to the 2.5 km clamp (`+2.2 km` at 490 My) and lifting rift floors above sea level inside a flooded ring.
+- **Fix:** Divide dynamic-topography swell by segment count for both rifts and segmented drive arcs (`vor500_heat3_o7`: max rift swell 1.1–1.2 km, raised floors eliminated, ledger `1.1e-9`).
+
+### [C-MANTLE-06] Rejected Flank-Pull Rift Drive (`Rejected` · 2026-12-18)
+- **Symbols / Files:** `MantleDriveCS`
+- **Tried:** Placed downwellings on both flanks of a rift with no central upwelling to pull crust apart without forcing radial oval openings.
+- **Symptom:** Under basal drag, each downwelling pulled all crust within reach toward itself, merging continents into one blob (land 13–31%, CFL up to `87`) with no rift opening. Code removed.
+
+### [C-MANTLE-07] Trait Field Seeds and Per-Edge Voronoi Belts (`Tuned` · 2026-12-18)
+- **Symbols / Files:** `SphereContinents.cpp`, `--voronoi-cratons`, `--voronoi-belt-share`, `--voronoi-belt-km`, `--voronoi-belt-spread`
+- **Removed seeds:** Rank noise, round cratons, and Swiss crests (Swiss crests produced long, thin, folded ribbons).
+- **Finding:** Placing a weak belt on 100% of Voronoi edges concentrated all convergence in the belts so continents moved like rigid "cubes in a bowl." Per-edge selection (`share = 0.7`, `land = 0.55`, `argand = 0.2`, run `edge_s70_l55_o7`) introduced craton-craton collisions and varied relief.
+- **Hypsometry note (o8 `s41` 400 My):** Trait seed changes strain localization, not global hypsometry (median land: 1.75 km fBm vs. 1.70 km cratons without wear; 0.88 vs. 0.87 km with tau 300 wear).
+
+---
+
+## Denudation, Basins, Sea Level, and Timeline
+
+### [C-SURF-01] Relief-Driven Wear Calibration & Old Flat-Wear Sweeps (`Replaced` · 2026-12-16 to 2026-12-25)
+- **Symbols / Files:** `WearStepCS`, `DenudeSinkCS`, `--wear`, `--argand`, removed `--denude-tau-my`
+- **Superseded attempts:**
+  - Slope-transport diffusion (tried 2026-12-16, removed): could not lower flat high plateaus.
+  - Height-based exponential wear (`--denude-tau-my=420`, ~0.016 mm/yr per km): eroded flat plateaus and steep ranges identically; 99th-percentile range erosion was only 0.09 mm/yr (vs. 0.2 to several mm/yr on Earth; `--wear=1`, Argand 0.6 gives 0.65 mm/yr).
+  - Deep-sea sediment fill: dumping `2.1e8 km³` onto `1.7e8 km²` of ocean raised sea level by ~0.65 km and drowned a third of land (removed; real pelagic sediment compacts and subducts).
+- **Old flat-wear sweep (o8 `s41` 400 My, dispersed, `--argand=1.2`, `--rheology-n=3`, `--flexure-te=40`, 390 My raw frame):**
+
+  | Run (tau My / margin / trench) | Land | < 0.5 km | > 2 km | > 3 km | Mean / p50 / p90 / max (km) | Sea (km) |
+  |---|---|---|---|---|---|---|
+  | off | 43.3% | 8.3% | 43.4% | 25.0% | 2.14 / 1.75 / 4.39 / 8.63 | -0.66 |
+  | 300 / 0.7 / 0.2 (+0.1 deep) | 29.7% | 34.5% | 24.6% | 11.7% | 1.31 / 0.84 / 3.19 / 6.81 | -0.01 |
+  | 300 / 0.7 / 0.3 (no deep) | 49.5% | 32.0% | 22.6% | 11.9% | 1.32 / 0.88 / 3.24 / 7.47 | -0.68 |
+  | 100 / 0.9 / 0.05 (+0.05 deep) | 20.1% | 45.2% | 16.9% | 6.2% | 1.00 / 0.62 / 2.59 / 5.38 | -0.03 |
+  | 100 / 0.9 / 0.1 (no deep) | 55.0% | 53.9% | 10.3% | 4.7% | 0.80 / 0.44 / 2.04 / 6.05 | -0.69 |
+
+  Wall time: 142 s off vs. 146–154 s on; ledger `4e-9` to `1e-7`.
+- **Current relief-driven calibration (2026-12-25):** Fitted to `PlanetErosionPatch` (1.25 km cells, no ice, 3 sites, 22 My) aggregated to 25 km blocks. Relief power `0.98` (rank corr `0.81`) vs. elevation power `0.13`. Young rough land erodes up to 4× faster; settled factor after ~14 My used. Cell-size exponent `-0.5` matched o6 and o7 (mean land 1.13 vs. 1.19 km).
+- **`--wear` / `--argand` sweep (o6, our planet, 425 My; old wear Argand 0.32 gave mean land 1.86 km, 30% land):**
+
+  | `--wear` | `--argand` | Mean land | Land % | Land with > 40 km worn |
+  |---|---|---|---|---|
+  | `0.5` | `0.45` (default) | 1.56 km | 29% | 1.9% |
+  | `0.5` | `0.60` | 1.84 km | 28% | — |
+  | `1.0` | `0.32` | 0.77 km | 27% | — |
+  | `1.0` | `0.60` | 1.21 km | 27.5% | 7.4% |
+  | `1.0` | `1.20` | 1.72 km | 24% | 7.4% |
+
+- **Arc accounting fix (2026-12-25):** Trench denudation loss now pays for volcanic arcs first (`ForearcSinkCS` takes only the remainder), avoiding double-charging continents.
+
+### [C-SURF-02] Coastal Margin Pile-Up and Speckle (`Fixed` · 2026-12-18)
+- **Symbols / Files:** `DenudeDepositCS`, `--denude-shelf-km`
+- **Symptom:** Weighting margin deposit toward shallowest cells while shaving everything above reference sea locked 10–12% of all crust onto a single flat level (`freeboard = 0`, `-0.5 km`), which flexure and dynamic topography flipped pixel-by-pixel between land and sea.
+- **Fix:** Allocate `min(margin_share * removed, total_room)` proportional to available room below `--denude-shelf-km` (0.15 km; deeper cells take more); excess exits via trench share.
+- **Evidence:** Crust within 20 m of reference sea dropped `12.3% → 1.3%` (2.5% at shelf target). o8 `s41` 400 My: fBm land 45.4%, median 1.00 km, >3 km 13.1%; cratons 45.9%, 0.98 km, 12.3%; wall 145–148 s.
+
+### [C-SURF-03] Margin Deposit Flooding Inland Basins (`Fixed` · 2026-12-18)
+- **Symbols / Files:** `DenudeDepositCS`, `Sphere.SeaState`, `--denude-floor-km`
+- **Symptom:** Treating any submerged cell with $T > 20$ km as margin filled inland foreland basins and rifts up to near sea level, where -50 m dynamic topography dips flooded them into flat lakes (flooded continental crust $T > 30$ km rose `3.8% → 11.4%`).
+- **Fix:** Require an oceanic neighbor ($T \le 20$ km) for margin eligibility; reference wear and room against live `Sphere.SeaState` + dynamic topography; stop wear at `--denude-floor-km` (0.2 km) above sea.
+- **Evidence:** Swiss f4 (`floor_o8_swiss_f4_t300`, 390 My): flooded continental dropped `11.4% → 4.5%` (off: 3.8%); sea `-0.81 km` (was `-0.66`), land 43.3%, median 1.23 km (was 0.99), >3 km 16.0% (was 12.4%).
+
+### [C-SURF-04] Partial Basin Infill A/B and Metamorphic Relabel Removal (`Measured` · 2026-12-18)
+- **Symbols / Files:** `BasinFill`, `Sphere.BasinTarget`, marker rock family
+- **Traps avoided:**
+  - Stamping sandstone/shale onto markers for 0.5 km of `BasinFill` softened 20% of continental area (stiff fraction `60% → 39%` at 390 My, pixel noise in orogens) because marker family controls whole-column `Trait`.
+  - Metamorphic relabeling (stiffness `+0.10`) after 15 km unroofing weakened exhumed granitic cratons (stiff fraction `0.594` vs. `0.628` with granite spared at 280 My) and stiffened collapsing shale orogen sutures (`-0.70 → +0.10`, ~4000 cells at 120 My), violating the Wilson cycle. Turned off.
+- **Infill A/B (o8 `s41` Swiss f4, tau 300, 390 My, `basin_o8_swiss_f4_b20_f50` vs. `floor_o8_swiss_f4_t300`):**
+
+  | Basins with max depth | No infill | Partial infill (20% share) |
+  |---|---|---|
+  | > 0.25 km | 124 (20.7 Mkm²) | 71 (6.7 Mkm²) |
+  | > 0.50 km | 59 (13.5 Mkm²) | 24 (1.9 Mkm²) |
+  | > 1.00 km | 16 (7.4 Mkm²) | 3 (0.4 Mkm²) |
+  | Deepest | 2.70 km | 1.66 km |
+
+  Total infill `2.8e8 km³`, ledger `1.4e-9`, land 43.7%, median 1.31 km. Total shallow basin count rose (`567 → 1124`) as partial fill split large basins. (Note: raw L0 depression counts before infill on o8 `s41` 400 My: 562 basins / 5.2% cells; 0.3 km breach fudge gave 131 / 1.3%.)
+
+### [C-SURF-05] Superseded Sea-Level Laws and Initial Seafloor Depth (`Replaced` · 2026-12-25)
+- **Symbols / Files:** `SolveSeaLevelForWaterVolume`
+- **History:** Three earlier laws were replaced: (1) basin-area-scaled water volume (a workaround when continents thickened without wear and drained oceans), (2) step-0 volume lock, and (3) fixed sea level. Initializing ocean floor flat at -4 km instead of 60 My age depth caused sea level to drop ~1 km in the first 5 My.
+- **Evidence:** Constant water volume with wear (o6, our planet, 600 My) keeps sea between `-1.4` and `-0.9 km` and land between `28%` and `39%`. Note: 1 Earth ocean on a $0.6\,R_\oplus$ planet is 2.8× deeper and drowns it.
+
+### [C-SURF-06] `SlowProcesses` Cadence Sweep & `SavedFrame` Decoupling (`Fixed` · 2026-12-26)
+- **Symbols / Files:** `Timeline.hpp`, `k_SurfaceUpdateMy`, test C10
+- **Bug 1 (Coupled saves):** Until 2026-12-26, every saved frame triggered a slow update, so `--capture-every-my=0.7` moved 5% of land at o5 / 200 My. Fixed by making `SavedFrame` strictly read-only.
+- **Bug 2 (Basin fill knobs):** At 1 My `SlowProcesses` intervals, crust drifted beneath stale basin targets and deposited knobs on wrong cells.
+- **Sweep (Rifted plateau, 387–445 My, o8):**
+
+  | `k_SurfaceUpdateMy` | Knobs / Mkm² filled | Total fill (Mkm³) |
+  |---|---|---|
+  | `3.0 My` | 5.1 | 23.5 |
+  | `1.0 My` | 3.5 | 16.7 |
+  | `0.2 My` (chosen) | 0.07 | 12.7 |
+  | `0.1 My` | 0.00 | 12.1 |
+
+  Full o8 run takes ~11 minutes at `0.2 My`. Pre-2026-12-26 hero planets do not reproduce bit-for-bit under the new cadence.
+
+---
+
+## Markers, Terranes, Checkpoints, and Refinement
+
+### [C-MARK-01] `peak_damage` 35× Bug & Marker Slot-Order Nondeterminism (`Fixed` · 2026-12-24 / 2026-12-26)
+- **Symbols / Files:** `Sphere.Damage`, `OrderTiedMarkersByContent`
+- **Bug 1 (`peak_damage`, 2026-12-24):** Markers read `Sphere.Damage` (which stores $T \cdot D$) directly as $D$, inflating readings ~35× and saturating half of land at the cap (corrupting rift eruptions, lowest metamorphic grade, and shelf sediment classification).
+- **Bug 2 (Tie-break determinism, 2026-12-26):** Markers that rounded to identical ~0.4 m positions broke ties by atomic slot index, causing last-digit drift on o8 averages (and diverging whole small runs when ties were forced). Fixed with content-hash tie-breaking (`OrderTiedMarkersByContent`); reversing slot order produced bit-identical output across 34 fields × 90 frames at o8.
+
+### [C-MARK-02] Marker Validation Checks & Terrane Cleanup Metrics (`Verified` · 2026-12-24 / 2026-12-26)
+- **Symbols / Files:** `SeedTerraneIds`, `WeldSmallTerranes`, test C11
+- **Marker checks:**
+  - `worn_km` vs. frame-reconstructed wear (old law): mean `2.0` vs. `2.0 km`, correlation `0.94` in low-motion crust (`--erosion-d` excluded).
+  - `cold_strain` on tracked crust: median ratio `1.01` (5 My) to `1.06` (425 My) vs. reference rule.
+  - `rock_uplift` vs. Lagrangian height change + wear inland: correlation `0.80`, slope `1.03` (old fixed-cell Eulerian diff in patch tool had correlation `0.24`, slope `0.19`).
+  - `land_my`: agrees with 150 My walk-back on 97% of land (o6).
+- **Terranes (2026-12-26):** Replaced coarse straight-bordered grid-block initial terranes with curved ~1600 km craton blocks, increased runtime new-crust province window from 4 My to 20 My (eliminating thin margin strips), and welded pieces `< 10,000 km²` on save. o7 at 445 My: IDs dropped `887 → 453`, single-cell fragments `983 → 210`, all other fields bit-identical.
+
+### [C-CKPT-01] Checkpoint Block Audit & Order 8→9 Refinement Check (`Verified` · 2026-12-26)
+- **Symbols / Files:** `SphereCheckpoint.hpp`, `SphereRefine.hpp`, tests C12, C13
+- **Checkpoint audit:** Zeroing each serialized block individually changed the resumed planet for every block except `Host.RiftEvents` (which is only logged to `summary.json`). Note: sea state, basin targets, and flexure are only exercised when resuming *between* `SlowProcesses` updates. o8 Rifted plateau stopped at 252 My matched all 34 fields × 90 frames bit-for-bit.
+- **Refinement check (Rifted plateau, split o8→o9 at 430 My, run 15 My):** 99.6% land/sea agreement, 51 m RMS land elevation difference, max elevation 4.58 vs. 4.57 km. Coasts and scarps sharpened; interior of old wide ranges stayed smooth (half of inland o8 cells had `< 7 m` child relief).
+
+### [C-SLICE-01] Offline `continuum_slice.py` Erosion Prototype (`Superseded` · 2026-12-08)
+- **Symbols / Files:** `scripts/continuum/continuum_slice.py`, `scripts/planet_slice.py`, `slice_params.json`
+- **History:** Early offline CPU prototype using `fastscapelib` (GPL-3.0, ~6 min for 1024 px) to sanity-check erosion on an ROI cut from raw frames (`--dump-raw-window=76,86`, 19 MB/frame at o8). Used Eulerian $\Delta T \cdot (1 - \rho_c/\rho_m)$ uplift, fractal coast noise, and smoothstep rock blends (`K = 4e-6`, `kd = 1.5 m²/yr`, MFD 1.1, 3 My). Superseded by `PlanetPatchExtract` + `PlanetErosionPatch`.
+
+---
+
+## Velocity Solver and GPU Performance
+
+### [C-MG-01] Removal of Pseudo-Transient Solver (FastIceFlo) (`Replaced` · 2026-12-25)
+- **Symbols / Files:** Legacy `PtCellGradCS`, `PtEdgeTractionCS`, `pt_iters_*`
+- **Symptom:** Accelerated pseudo-transient iterations (Sandip, Raess & Morlighem 2024) doubled per HEALPix order: `384`, `1376`, `> 2048` at orders 5, 6, 7 (Earth 150 My), hitting cap at o7 and diverging at o8. With $n = 3$ rheology it converged only in early steps on 400 km grids (agreeing with BiCGStab to 0.02 of 19 km/My). Code removed; `Pt` symbol prefixes remain.
+
+### [C-MG-02] Galerkin Multigrid vs. Rediscretized Coarse Grids (`Replaced` · 2026-12-07)
+- **Symbols / Files:** `mg_sphere_proto.py`, `mg_galerkin_proto.py`, `GalRapCS`, `MgCoarsenCS`
+- **Problem:** Rediscretized coarse operators stalled within 5 My on 5 of 6 `noise_earth` seeds at o6 whenever the 260× brittle-crust viscosity jump lay along ragged coasts. Earlier prototype findings on `mg_sphere_proto.py`: CG stalls at o7 (non-symmetric tangential correction) so BiCGStab is required; piecewise-constant transfers cost ~1.5× more iters/order than bilinear; majority-land coarsening dropped small islands/slivers and stalled o8 Earth at 190 My (fixed by "any child is land").
+- **Float64 prototype sweep (`noise_earth` seed 6, o6 stalled state, iters to `1e-3`):**
+
+  | Coarse-level scheme | Iterations |
+  |---|---|
+  | Rediscretized (old) | 43 (with blow-ups) |
+  | Rediscretized, geometric/harmonic coarse viscosity | diverges / worse |
+  | Rediscretized + rigid-body modes per land piece | 41 |
+  | Lu et al. 2025 (diagonal only, step 0.5) | 14 |
+  | Galerkin, normalized restriction, point Jacobi L0, 8 coarsest sweeps | 80 (diverges) |
+  | Galerkin, $R = P^T$, block Jacobi 0.7, 8 coarsest sweeps | 10 |
+  | Galerkin, $R = P^T$, block Jacobi 0.7, 30 or 100 coarsest sweeps | diverges |
+  | Galerkin, $R = P^T$, $\ell_1$ block Jacobi, order-1 direct solve | 16 |
+  | **Galerkin, $R = P^T$, block Jacobi 0.5 or 0.7, order-1 direct solve** | **7** |
+  | Same, block Jacobi 0.85 | diverges |
+
+- **Key lesson:** Iterative block Jacobi diverges as a coarsest solver on Galerkin matrices, necessitating the order-1 direct inverse.
+- **GPU verification (2026-12-07, `1e15` drag):** `spin_pole` o6: `1.0` iter/step; `noise_earth` seed 6 o6: `4.5` mean (`8` max); `g2_earth` o7 500 My: `4.1` mean (`8` max; was `13.0` / `34`), $T_\text{max}$ `48.39` vs. `48.40 km`.
+
+### [C-MG-03] $\ell_1$ Block Jacobi for Indefinite Coarse Blocks (`Fixed` · 2026-12-08)
+- **Symbols / Files:** `GalSmoothInvCS`, `scripts/continuum/gpu_vcycle.py`, `gal_block_report.py`
+- **Symptom:** o8 `noise_earth` seed 6 diverged at step 1065 (190 My, residual `6.4e3` after 200 iters).
+- **Root Cause:** Four brittle cells (8–9 km, $C$ at floor) bordered two 430× stiffer cells; bilinear prolongation coupled stiff rows into a non-symmetric level-1 diagonal block with negative symmetric eigenvalue (`-1.7` vs. `70.9`), causing plain block Jacobi to amplify error.
+- **Fix:** Add row off-diagonal $|a_{ij}|$ sums to diagonal blocks ($\ell_1$ Jacobi, Baker et al. 2011, weight 1.0).
+- **Evidence:** Float64 replay (`gpu_vcycle.py`): block Jacobi 0.5 took 18 iters with jumps; $\ell_1$ 0.5 took 7; $\ell_1$ 1.0 took 5. o7 seed 6 500 My: mean `5.6`, max `15` iters (was `4.7` mean, `30` max), 21.2 s vs. 19.9 s.
+
+### [C-MG-04] BiCGStab Tail, Viscosity Memory, and Restart Sweeps (`Tuned` · 2026-12-16)
+- **Symbols / Files:** `--mg-max-iters`, `--bicg-restart`, `--edot-tau-my`, `solver_steps.csv`
+- **Baseline (`s41` dispersed, $n=3$, gain 1.25):** o7 (674 steps): p50/p90/p99 `6/8/12`, max `22`. o8 (2581 steps): `7/10/14`, max `33` (at 1.7 My). Tail occurred in first 7 My settling and isolated single steps (33.6, 51, 252 My). Lagged $n=3$ viscosity caused ~half the tail ($n=1$ o7 max was `12`). Initial residual `0.5–1 |f|` even from warm start due to high-contrast operator sensitivity.
+- **Sweep (o8 `s41` 400 My, Profile, cap 80):**
+
+  | Trial | Mean iters | p99 | Max | GPU ms/step (solve) | Wall |
+  |---|---|---|---|---|---|
+  | Base (`edot-tau 0.65`, restart 10) | 7.33 | 14 | 33 | 83.3 (62.9) | 338 s |
+  | `--edot-tau-my=1.3` | 7.43 | 14 | 23 | 84.1 (63.6) | 340 s |
+  | `--edot-tau-my=2.6` | 7.60 | 15 | 43 | 85.5 (65.0) | 344 s |
+  | `--bicg-restart=20` | 7.29 | 13 | 28 | 83.0 (62.5) | 337 s |
+  | `--bicg-restart=1000` (none) | 7.31 | 14 | 29 | 83.1 (62.6) | 337 s |
+
+- **Decision:** Keep `--edot-tau-my=0.65` (non-monotonic), raise default `--mg-max-iters=80` (safety margin; `tau=2.6` would fail at 40), and set `--bicg-restart=20` (restarting every 10 added ~2 iters).
+
+### [C-MG-05] GPU Solver Optimization Progression (`Measured` · 2026-12-07 to 2026-12-17)
+- **Symbols / Files:** `GalAssembleL0CS`, `CellNbrs`, `GalToFrameCS`, `GalResidualCS`, `GalPackHalfCS`, `GalSweepCS`, `GalApCS`, `GalRapCS`, `GalInvertCS`
+- **Initial Nsight GPU Trace (2026-12-16, o8 `s41` step ~16 My, base clocks, 9 BiCGStab iters, ~157 ms GPU time):** 95% GPU busy, 1.3 ms barriers in 217 ms, ~8 ms host round-trip idle, DRAM-bound (85–97% long-scoreboard stalls, 80–90% DRAM peak):
+  - `MgSetupProbe` (26 colors × 2 axes × 5 passes): 260 dispatches, `34.5 ms`
+  - `MgSetupRapL1`–`L7` + setup: 36 dispatches, `13.4 ms`
+  - BiCGStab (2 V-cycles/iter): 208 dispatches/iter, `9.3–9.9 ms/iter` (L0 smoother 38%, L1 27%)
+  - `SmoothEdot` (162 sweeps at o8, scales $4\times$/order): `18.3 ms`
+  - Rest (transport, markers, prep): ~50 dispatches, `4.3 ms`
+- **Step-by-step Release gains (o8 `s41` 400 My, BARKBOX; note ~10% day-to-day clock drift on BARKBOX, so compare same-day builds):**
+  1. **Probe baseline (2026-12-16):** `345.0 s` (`134 ms/step`).
+  2. **Direct L0 assembly (`GalAssembleL0CS`):** `263.2 s` (`-24%`, `102 ms/step`). Setup L0 `34.5 → 2.6 ms`. Matched probe blocks within `5e-7` row scale at o6/o8 (`10.2M` entries, `61k` pairs > 100× contrast; `2e-5` coarse). Note: probe buffers must not be declared in direct mode (unused buffer triggers `VUID-VkBufferCreateInfo-None-09500`, hidden by `--dump-groups`).
+  3. **Precomputed neighbor table (`CellNbrs`, `CellNbrW`, `CellLandCS`):** `216.8 s` (`84 ms/step`). `SmoothEdot` dropped `18.3 → 1.8 ms` (`113 → 10 us/sweep`) because working set shrank `110 → 37 MB`, fitting inside 4080's 64 MB L2. Step-0 solve bit-identical (42 buffers); 1.7% atlas pixel rounding drift at 400 My.
+  4. **Coarse frame coords (`GalToFrameCS`) + 8-lane CSR vector residual (`GalResidualCS`, `WaveReadLaneAt`):** `180.7 s` (`70 ms/step`). L1 residual `226–289 → 117–130 us` (35% → 92% DRAM BW); iter `9.07 → 6.96 ms`.
+  5. **16-bit row-scaled blocks (`GalPackHalfCS`) + assembled L0 + fused sweep (`GalSweepCS`, removing `GalUpdateCS` and later matrix-free L0 smoother on 2026-12-25):** `167.0 s` (fp16 coarse) → `154.4 s` (assembled L0) → `146.0 s` (`56.6 ms/step`, fused sweep; L0 residual `320 → 212 us`; iter `6.96 → 5.35 ms` unfused). At o7, assembled L0 was slightly slower (`4.35 s` vs. `3.97 s` / 100 My) because matrix-free L0 already fit in L2.
+  6. **Two-pass `R A P` (`GalApCS` + `GalRapCS`, 2026-12-17):** `-9.7%` same-day (`161.4 / 160.5 s` one-pass vs. `146.1 / 144.2 / 145.4 s` two-pass); `R A P` `11.85 → 5.41 ms/step` (L1 `6.38 → 1.38 + 1.78`, L2 `3.41 → 0.82 + 0.61`). Cut index compares from ~830/thread to ~52 + ~120 (`ApBlocks` scratch ~180 MB at o8 L0; flat contribution list would need >600 MB / 163M entries). Matched one-pass within `1.2e-6` (L1) to `3e-5` (L7). Earlier 2026-12-07 o7 `R A P` rewrite cut step time `25 → 1.5 ms` (`11.5 → 3.9 s` / 100 My); `GalInvertCS` pre-inversion cut o7 100 My `3.9 → 3.53 s` (`0.19 ms` × 2/iter → few us).
+- **Profiling caveat:** `RHI_GPU_TIMERS_ENABLED` is `0` in Release (`gpu_timers: compiled out`). Profile timers undercount (~13% blocks uncollected, `MgSetupGroup` credited to solve). Use `capture_runner --mode gputrace --trace-start-submits 1500 --trace-submit-count 30` for accurate splits.
+
+### [C-MG-06] Reverted GPU `RunIf` Loop & Host Round-Trip Measurement (`Reverted` · 2026-12-16 / 2026-12-17)
+- **Symbols / Files:** Loom `RunIf`, `vkQueueSubmit`
+- **Tried:** Predicating N BiCGStab iterations per submit under Loom `RunIf` with a GPU convergence flag to eliminate host round-trips.
+- **Symptom:** Matched step-for-step, but slower: o8 `136.6–138.0` vs. `130.5 ms/step` (+72% on predicated solve passes), o7 `24.7–27.0` vs. `20.2 ms/step` (+14%). Code reverted.
+- **Round-trip measurement (2026-12-17):** Gap between 5 ms o8 submits was `0.94 ms` (`0.27 ms` host `Tick` + `0.67 ms` driver/OS `vkQueueSubmit` latency; ~7–8 ms/step total). Mapped host readback without transfer copy changed nothing (`140.4 / 136.2 s` vs. `137.4 / 136.5 s`). Closed as acceptable.
+
+### [C-MG-07] Stale Multigrid Setup Divergence (`Fixed` · 2026-12-07)
+- **Symbols / Files:** `SphereMgSetup.cpp`
+- **Symptom:** Rebuilding the Galerkin hierarchy every 2 steps diverged on the first stale step (o7: level-6 correction `8.7e4`, level-0 `2e12` after one V-cycle).
+- **Cause:** Coefficients change up to 26%/step and brittle transitions jump $C$ by ~260×, leaving stale diagonal smoother blocks vastly undersized. Setup must run every step.
+
+### [C-MG-08] `BindByName` Graph Migration Verification (`Verified` · 2026-12-17)
+- **Symbols / Files:** `Bindings.slang`, `SphereGraph.cpp`
+- **Change:** Migrated all sphere passes to `BindByName`, cutting explicit binds from 255 to 87.
+- **Evidence:** o6 30 My with `--dump-raw` bit-identical across 24 data files; zero `LM1xx` diagnostics; o6 `--validation=full` clean in direct and probe modes. (`ParameterBlock` reflection with `BindByName` tags was not yet tested here.)
