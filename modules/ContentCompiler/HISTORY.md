@@ -1,0 +1,91 @@
+# ContentCompiler — Engineering History, Invariants, and Traps
+
+Topic-indexed log of design decisions, subtle invariant proofs, GPU retirement bugs, and test-verification audits for `ContentCompiler`. Read the **Quick Index** first, then jump to specific `[CC-...]` entries.
+
+## Quick Index
+
+| ID | Subsystem | Outcome | Summary | Symbols / Flags |
+|---|---|---|---|---|
+| CC-INGEST-01 | Ingestion | Decided | Added `SlotAlreadyConnected` beyond original plan; dual-path key parity (`ParamsBox` vs `MakeRecipeKey`) | `IngestValidation.*`, `RecipeTable.cpp` |
+| CC-EXEC-01 | Executor | Verified | `want()` walk invariants: why rows enter `Waiting` before pop, why `drainUnwants` defers, and diamond trace | `Executor.cpp`, `NodeRow.hpp` |
+| CC-EXEC-02 | Executor | Fixed | Sticky 3-state stop atomic prevents partial-result caching; unrequested `Stopped` caused infinite restart hang | `Executor.cpp`, `test_stop_and_progress.cpp` |
+| CC-EXEC-03 | Executor | Tuned | `SmallVector<RecipeId, 16>` (`64 B` inline) for walk lists vs `std::vector` for `NodeRow::Dependents` (`80` vs `136 B`) | `NodeRow.hpp`, `Executor.cpp` |
+| CC-GPU-01 | GPU | Decided | One Loom `GpuProgram` per authored graph shape (2026-11-27); `R32Float` `General` layout convention | `GpuBatch.*`, `GpuKind.hpp` |
+| CC-GPU-02 | GPU | Fixed | Direct per-program timeline retirement fixed 38 leaked freed images (2026-12-26) and avoided `k_MaxConsumerTimelines=4` / `PendingValue` traps | `DestroyIfUnneeded`, `DestroyFinishedImages`, `ContentGpuTest` |
+| CC-GPU-03 | GPU | Verified | Cached-image re-supply via `ResourceContext::ReferenceResource` with pre-commit checks | `GpuBatch::Record` |
+| CC-TEST-01 | Tests | Audited | Planted-fault verification record across CPU/GPU suites and two known weaker test assertions | `content_compiler_tests`, `ContentGpuTest` |
+
+---
+
+## Ingestion and Keys
+
+### [CC-INGEST-01] `SlotAlreadyConnected` & Dual-Path Key Parity (`Decided`)
+- **Symbols / Files:** `src/IngestValidation.cpp`, `src/RecipeTable.cpp`, `test_recipe_table.cpp`
+- **Notes:**
+  - `SlotAlreadyConnected` was added beyond the original T3 code list because two edges targeting one input slot required a dedicated diagnostic.
+  - `RecipeTable` encodes recipe keys through the type-erased `ParamsBox` → `BytesSink` path, while unit tests independently construct keys through the typed `foundation::content::MakeRecipeKey` path. The two paths share no encoding code and must produce identical bytes and keys.
+
+---
+
+## Executor Invariants and Traps
+
+### [CC-EXEC-01] `want()` Iterative DFS Invariants & Diamond Walkthrough (`Verified`)
+- **Symbols / Files:** `src/Executor.cpp` (`want`, `addWant`, `startRow`, `drainUnwants`, `releaseInputs`, `failDependents`), `src/NodeRow.hpp`
+- **Invariant 1 — Transition to `Waiting` *before* popping:** Suppose `P` reads `S` then `R`. `startRow(P)` pushes `S`, then `R`, so `R` pops first. If `R` fails immediately (cached failed input), `failDependents` fails `P`, and `releaseInputs(P)` removes `P` from every input that is `Waiting`/`Ready`/`Running`. Because `S` has not popped yet, leaving `S` as `Idle` would leave a stale `P` entry in `S`'s `Dependents`, crashing `complete()` later.
+- **Invariant 2 — Defer `drainUnwants` until the loop ends:** In the same failure of `P`, `P` unwants `S` (bringing `S.Wanted` back to `0`). Cancelling `S` immediately while `S` is still on `starting`—before `S` has wanted its own inputs—would cause `releaseInputs(S)` to decrement input counts `S` never incremented (underflow below `0`). Deferring `drainUnwants` lets `S` finish wanting its inputs so the subsequent cancel unwinds them cleanly.
+- **Diamond trace (`A → B, C → D`, uncached, `want(D)`):**
+
+  | Step | Action | `starting` stack | A | B | C | D |
+  |---|---|---|---|---|---|---|
+  | 1 | `addWant(D)` (`0→1`, `Idle→Waiting`) | `D` | | | | `W1 Waiting` |
+  | 2 | Pop `D`; subscribe to `B, C` (`D.U=2`), start `B, C` | `B, C` | | `W1 Waiting` | `W1 Waiting` | `U2` |
+  | 3 | Pop `C`; subscribe to `A` (`C.U=1`), start `A` | `B, A` | `W1 Waiting` | | `U1` | |
+  | 4 | Pop `A`; `A.U=0` → spawn (`Ready`) | `B` | `Ready` | | | |
+  | 5 | Pop `B`; subscribe to `A` (`B.U=1`), `addWant(A)` (`W2`, already non-`Idle`) | *(empty)* | `W2` | `U1` | | |
+
+  Single-flight deduplication falls out naturally because only the `0→1` transition on `Idle` pushes onto `starting`.
+
+### [CC-EXEC-02] Sticky 3-State Stop Atomic & Phantom-`Stopped` Hang (`Fixed`)
+- **Symbols / Files:** `src/Executor.cpp`, `test_stop_and_progress.cpp`
+- **Trap 1 (Partial-result corruption):** If a new `want()` could clear a stop request *after* a worker thread already observed it, the worker could exit early with a partial result, and the coroutine could re-check `StopRequested()`, see `false`, and cache the corrupted partial output as `Succeeded`. Making `Seen` irreversible prevents this.
+- **Trap 2 (Infinite restart hang):** Caught via planted fault: without verifying that a stop request was actually seen, a buggy kind returning `Stopped` spontaneously caused the executor to restart it in an infinite loop. Unrequested `Stopped` now fails the row.
+
+### [CC-EXEC-03] Walk List vs. `NodeRow::Dependents` Container Sizing (`Tuned`)
+- **Symbols / Files:** `src/NodeRow.hpp`, `src/Executor.cpp`
+- **Trade-off:** Temporary walk lists (`starting`, unwant queue, finished list, `failDependents` queue) use `foundation::SmallVector<RecipeId, 16>` (`64` inline bytes, zero heap allocs on short walks; tested past 16 with a 24-consumer fanout). `NodeRow::Dependents` stays `std::vector` because 16 inline IDs would bloat every persistent row from ~80 B to ~136 B before real graph fanout profiles are measured.
+
+---
+
+## GPU Batch Design and Retirement Bugs
+
+### [CC-GPU-01] One Loom Graph per Authored Shape (`Decided` · 2026-11-27 / 2026-11-28)
+- **Symbols / Files:** `gpu/include/GpuBatch.hpp`, `gpu/src/GpuBatch.cpp`, `assets/shaders/compute/ContentCompiler/ContentFields.slang`
+- **Decision:** Chose one `GpuProgram` (Loom graph) per authored graph shape (2026-11-27). Parameter edits reuse the compiled graph with zero re-realization; topology edits compile/realize a fresh program (skipping `PipelinePending` for 1–2 ticks as latency, not a hitch). Initial phase-3 core seam, `gpu/` target, shaders, and `ContentGpuTest` verified on clang-cl Debug on 2026-11-28.
+- **Layout constraint:** All GPU field images use `R32Float` storage bindings (`General` / `ComputeShaderUAV`) because Loom does not yet report or pin an import's exit layout after sampled (`ShaderReadOnly`) reads.
+
+### [CC-GPU-02] Direct Per-Program Timeline Retirement & 38-Image Leak (`Fixed` · 2026-12-26)
+- **Symbols / Files:** `gpu/src/GpuBatch.cpp` (`DestroyIfUnneeded`, `DestroyFinishedImages`), `ContentGpuTest`
+- **Bug:** Before 2026-12-26, freed GPU images were retained indefinitely (`38` leaked images in `ContentGpuTest` step 8).
+- **Why `GpuBatch` does not register timelines with `ResourceContext`:**
+  1. `ResourceContext` enforces `k_MaxConsumerTimelines = 4` (and Loom silently ignores failed registrations), so a 5th `GpuProgram` would have no destruction synchronization.
+  2. `AppendPendingValues` uses `LastSubmit()`, not `PendingValue()`; an idle program that is never triggered again would never signal a pending value, blocking all `ResourceContext` destructions until program teardown.
+- **Planted faults verified in `ContentGpuTest` step 8 (busy GPU):** Removing completion hold triggered `VUID-vkDestroyImage-image-01000`; removing claim check in `DestroyIfUnneeded` triggered `VUID-vkCmdDispatch-None-08114`; pre-2026-12-26 code failed `RetirementsPending == 0`.
+
+### [CC-GPU-03] Cached-Image Re-Supply Commit Discipline (`Verified` · 2026-11-28)
+- **Symbols / Files:** `gpu/src/GpuBatch.cpp` (`GpuBatch::Record`)
+- **Rule:** All claim and shape checks run before committing any `ReferenceResource` supply or row-holding update, so a `Blocked` or `Failed` record never mutates row state. The pending reference future may skip `NotCreated` for one Tick while the worker thread resolves it; the pass retains its trigger and executes on a subsequent Tick.
+
+---
+
+## Test Verification Notes
+
+### [CC-TEST-01] Planted-Fault Audit & Known Weak Proofs (`Audited`)
+- **Symbols / Files:** `tests/unit_tests/content_compiler/*`, `ContentGpuTest`
+- **Planted-fault coverage verified across suites:**
+  - `test_artifact_store.cpp` (19 tests): 22 planted faults caught (mapped and stream backends).
+  - `test_stop_and_progress.cpp` (13 tests + 1 worker test): 13 planted faults caught (including the infinite-restart hang).
+  - `test_quality_use.cpp`, `test_source_files.cpp`, `test_executor.cpp` budget tests: caught newest-first eviction, evicting committed rows, quality leaked into ignored key, and duplicate-content source path left unlocked.
+  - `test_graph_json.cpp` (11), `test_field_kinds.cpp` (14), `test_gpu_seam.cpp` (5), `test_executor.cpp` (16), `test_artifact_table.cpp` (4): every test verified failing against planted faults (except the node-rename invariance test, where names never enter `AuthoredNode`).
+- **Two weaker proofs to keep in mind:**
+  1. *"A retarget keeps the rows that the old and the new target share"* detects cancel+restart only via execution ordering, relying on the scheduler running spawned roots FIFO.
+  2. Generation-counter bumps in `ArtifactTable::Add` and `ArtifactTable::Release` mask each other; the stale-handle test only fails when *both* bumps are removed.

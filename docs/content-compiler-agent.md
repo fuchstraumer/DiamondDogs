@@ -282,3 +282,39 @@ counts validation messages.
   - PlanetGen (crust sim on Loom, HEALPix) is a separate track (since 2026-12-22 it has four `cc` kinds: section 3a).
 - **2026-11-09.** The noise shaders work is its own agent now (handbook `docs/noise-shaders-agent.md`), detached from
   this session at her request. She directs it; this role does not.
+
+---
+
+## 6. Quick Update (2026-12-27 — Docs Reorganization, No Code Changes)
+
+- Rewrote `modules/ContentCompiler/README.md` into a concise, present-tense technical spec in **ASD-STE100 lite** (architecture, file layout, kinds, keys/ingestion, graph JSON/sources, executor/cancellation/budget/disk cache, GPU kinds, key caveats, and tests).
+- Moved design rationale, executor `want()` invariant proofs and diamond trace, GPU timeline-retirement traps, and planted-fault test-verification notes into a sibling, git-tracked `modules/ContentCompiler/HISTORY.md` with a top-of-file **Quick Index** (`ID | Subsystem | Outcome | Summary | Symbols / Flags`) for low-context lookup.
+- Updated `CLAUDE.md` with the `README.md` vs. `HISTORY.md` split and ASD-STE100 lite prose rule. Going forward, keep `README.md` strictly current-state and append new design decisions, sweeps, or bug post-mortems as indexed cards in `HISTORY.md`.
+
+---
+
+## 7. Architectural Review & Refactoring Priorities (2026-12-27 — Author-Approved Direction)
+
+Follow-up architecture review against the scaling roadmap (RenderGraphs, PlanetGen multi-stage pipelines, and UE PCG-style wide procgen noise graphs). Author reviewed and confirmed all seven items below; incorporate into the refactoring plan before expanding kind count:
+
+1. **Decouple `GpuBatch` from whole-`AuthoredGraph` 1:1 Loom graphs:**
+   - Current single-`GpuProgram`-per-graph-shape design breaks on frequent topology edits, clobbers `RecipeId → (Program, Node)` mappings when two graphs share a recipe, forbids CPU ↔ GPU interleaving, and creates a VRAM bandwidth cliff on 100-node PCG graphs.
+   - **Direction:** Move toward compiling connected GPU islands with explicit/automatic CPU↔GPU boundaries, and reusable per-kind compute pipelines or fused subgraph lowering for wide noise/PCG chains. Fix multi-graph recipe mapping clobbering in `Bind`.
+2. **Semantic payload typing + generalized GPU resource descriptors (do before adding more kinds):**
+   - `ArtifactKind` (`CpuBytes`, `GpuImage`, `GpuBuffer`) cannot catch mismatched payloads at Phase-1 `IngestValidation`; `GpuImageShape` hardcodes 2D `R32Float` in `General`/`ComputeShaderUAV`.
+   - **Author's direction:** Do **not** add compile-time C++ declared payload types (breaks runtime authored graphs). Add a **string-based key/tag** on `Slot`/`Output` for semantic payload type checked in Phase-1 `IngestValidation` as a stepping stone toward a fuller payload-descriptor system, and expand `GpuImageShape` to cover real image formats/dimensions/mips/layers/buffers and sampled vs. storage usage.
+3. **Distinct `Recorded` state on `NodeRow` for async GPU passes (high priority):**
+   - Returning `KindStatus::Succeeded` at record time poisons the cache if `GpuBatch::Tick` later hits `PipelineFailed` or allocation failure, and breaks downstream CPU consumers / `ArtifactStore` / `RootView` error reporting.
+   - **Author's direction:** Add a distinct `Recorded` state on `NodeRow` so same-batch GPU dependents can still chain into the same Loom `Tick`, while CPU dependents, `RootView`, and `ArtifactStore` wait for `Ready`, and late GPU failures cleanly transition the row to `Failed` + `failDependents`.
+4. **Reclaimable transient recipes & mimalloc arenas for scrubbing/heavy recipes:**
+   - `SetTransientBudget` evicts `Artifact` bytes, not `RecipeTable` entries, `Executor::rows`, or `GpuBatch` mappings—60 Hz interactive slider scrubbing leaks hundreds of MB of permanent transient recipe metadata.
+   - **Author's direction:** Combine both approaches—support reclaiming `Idle` transient recipes (slot reuse + generation counters like `ArtifactTable`) as a baseline refinement, and use dedicated **mimalloc arenas** for transient scrub scratch / realized recipes with significant RAM footprints.
+5. **Prepare for dynamic / hardware-adaptive graph expansion (`AuthoredGraph`):**
+   - `Executor` currently holds `const RecipeTable*` (strictly static/applicative DAG), which blocks data-dependent fanout (PlanetGen tile trees, PCG spatial partitioning/loops).
+   - **Author's direction:** Keep `RecipeTable` / `Executor` open to dynamic subgraph expansion (`AuthoredGraph` subgraphs expanded optimally for the current platform and hardware, e.g., choosing how to evaluate complex compute chains).
+6. **Re-evaluate hardcoded 2-value `Quality` (`Preview` / `Final`) in core recipe keys:**
+   - Real domains (PlanetGen HEALPix orders, tile resolutions, solver fidelity) are multi-axis/numeric rather than binary, so most kinds will set `QualityUse::Ignored` and carry resolution/LOD in `Params`.
+   - **Direction:** Revisit whether `Quality` belongs baked into `cc.RecipeParams` or should become an editor/graph-level parameter override.
+7. **`ArtifactStore` in-memory LRU index & cross-machine `Origin` safety:**
+   - Rescanning the store directory on every `FinishWrite` (`deleteOverLimit`) will hit an NTFS cliff if disk caching is used on fine-grained tiles/PCG outputs; also `Origin` is unchecked across machines (laptop vs. BARKBOX).
+   - **Author's direction:** Add a reusable **LRU container to `foundation` containers** (`todo` for `foundation`) and use it to index `ArtifactStore` in memory at `Open` instead of rescanning on every write; add optional backend/determinism fingerprint checking for non-deterministic GPU results.
