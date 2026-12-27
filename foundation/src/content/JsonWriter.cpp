@@ -1,5 +1,6 @@
 #include "content/JsonWriter.hpp"
 #include <charconv>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -103,6 +104,7 @@ namespace foundation::content
         char digits[32];
         const auto result = std::to_chars(digits, digits + sizeof(digits), value);
         buffer.append(digits, result.ptr);
+        endNegativeZero(value == 0.0 && std::signbit(value));
     }
 
     void JsonWriter::Float(float value) noexcept
@@ -111,6 +113,16 @@ namespace foundation::content
         char digits[32];
         const auto result = std::to_chars(digits, digits + sizeof(digits), value);
         buffer.append(digits, result.ptr);
+        endNegativeZero(value == 0.0f && std::signbit(value));
+    }
+
+    void JsonWriter::endNegativeZero(bool is_negative_zero) noexcept
+    {
+        // to_chars writes "-0", and a JSON parser reads that as the integer 0, with no sign
+        if (is_negative_zero)
+        {
+            buffer.append(".0");
+        }
     }
 
     void JsonWriter::Bool(bool value) noexcept

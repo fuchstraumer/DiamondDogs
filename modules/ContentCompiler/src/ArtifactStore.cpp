@@ -1,6 +1,7 @@
 #include "ArtifactStore.hpp"
 #include "ContentDiagnostic.hpp"
 #include "ExecutorTypes.hpp"
+#include "MoveIntoPlace.hpp"
 #include "OpenSourceFile.hpp"
 #include "SourceTable.hpp"
 #include "WriteWholeFile.hpp"
@@ -110,8 +111,6 @@ namespace
     [[nodiscard]] bool IsValidName(std::string_view name);
     // Use generic_u8string() because path::string() throws on non-ANSI characters under Windows code pages.
     [[nodiscard]] std::string TextOf(const std::filesystem::path& path);
-    // Atomically renames unfinished to target; deletes unfinished on failure.
-    [[nodiscard]] bool MoveIntoPlace(const std::filesystem::path& unfinished, const std::filesystem::path& target);
     [[nodiscard]] std::filesystem::path UnfinishedPathOf(const std::filesystem::path& target);
     // Matches strictly 32-hex-char .ccresult filenames so unrelated files in Folder are never evicted.
     [[nodiscard]] std::vector<cc::StoredFile> ListResults(const std::filesystem::path& folder);
@@ -323,7 +322,7 @@ StoreError ArtifactStore::Write(const StoreEntry& entry) const
         return StoreError::CannotWrite;
     }
 
-    if (MoveIntoPlace(unfinished, target))
+    if (detail::MoveIntoPlace(unfinished, target))
     {
         return StoreError::Success;
     }
@@ -429,7 +428,7 @@ StoreError ArtifactStore::AddName(std::string_view name, const RecipeKey& key)
         return StoreError::CannotWrite;
     }
 
-    return MoveIntoPlace(unfinished, path) ? StoreError::Success : StoreError::CannotWrite;
+    return detail::MoveIntoPlace(unfinished, path) ? StoreError::Success : StoreError::CannotWrite;
 }
 
 StoreError ArtifactStore::RemoveName(std::string_view name)
@@ -770,20 +769,6 @@ namespace
         const std::u8string text = path.generic_u8string();
 
         return std::string{ text.begin(), text.end() };
-    }
-
-    bool MoveIntoPlace(const std::filesystem::path& unfinished, const std::filesystem::path& target)
-    {
-        std::error_code error;
-        std::filesystem::rename(unfinished, target, error);
-
-        if (error)
-        {
-            std::error_code ignored;
-            std::filesystem::remove(unfinished, ignored);
-        }
-
-        return !error;
     }
 
     // Random suffix prevents temp-file collisions across concurrent writers and processes.

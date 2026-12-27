@@ -14,6 +14,7 @@ gaps and the log. Keep it current: add a fact when you learn it, and delete a fa
 | `Describe`, `TypeInfo`, paths | `foundation/include/reflect/README.md` |
 | What `cc` asks of Loom (CC-R1 to CC-R5) | `docs/rendergraph-api-spec.md`, "Requests from the content compiler" |
 | **The current plan:** runs of minutes, segments, keys, stop, the disk store, coroutines, Loom requests CC-R6 to R8 | `docs/content-compiler-long-runs.md` |
+| **The first long kind** (tectonics as a child process): for review | `docs/content-compiler-tectonics-plan.md` |
 | Briefs given to Sonnet | `docs/agent-briefs/t2-*.md`, `t3-*.md`, `t4a-recipe-outputs.md` |
 
 Do not copy those documents here. `docs/audit.md` gets one pointer line per session, not details.
@@ -39,15 +40,16 @@ Do not copy those documents here. `docs/audit.md` gets one pointer line per sess
 - **Design scope can grow; build scope needs a consumer** (her words on 2026-11-06, in the plan section "Beyond
   content"). The first consumer is now PlanetGen's long runs. Noise mode A and B and FX come later.
 
-## 3. State (2026-12-27, on the laptop, branch `dev/gpu-solver` at `b33ea57a`)
+## 3. State (2026-12-27, on the laptop, branch `dev/gpu-solver` at `7730f310`)
 
 ### Resume here
 
-1. **Payload tags are built (2026-12-27), not committed.** The module README has the rule, `HISTORY.md` CC-INGEST-03 the reasons. No `planet.*` kind has a tag yet:
-   see "Tags to propose" below.
-2. **Next:** parts 5 and 6 of section 9 (pressure warning, save the authored graph), then the first long kind (tectonics, a child process, which states `RamBytes`, sets
-   `MaxMemoryBytes` and tags its checkpoint), then the GPU items (the equal-node crash of section 8, items 3 and 1, and the other half of item 2: `GpuImageShape` for
-   real formats, mips, layers, buffers and sampled reads), then items 4 and 7, then 5.
+1. **First talk, then build.** After the compaction she reviews two things with me and brings feedback on the code that she has not pushed yet. Build nothing before that.
+   - `docs/content-compiler-tectonics-plan.md`: the plan for the first long kind, with four questions for her. Not reviewed.
+   - Section 10: what is left of section 7, in the order that I propose. She leans to do section 7 before PlanetGen (2026-12-27: "maybe we want to do section 7 before the
+     PlanetGen stuff").
+2. **Section 9 is complete, and the payload tags are built (2026-12-27).** Parts 5 and 6 (`CheckMemory`, `GraphAutosave`) are not committed. No `planet.*` kind has a tag yet:
+   see "Tags to propose" below. No app calls `CheckMemory` or `GraphAutosave`: the first editor for `cc` graphs has to.
 3. **She said on 2026-12-26 that she barely understood the last round, and that she feels buried.** Explain each round in plain English before the next one:
    what was wrong, what it does now, and what she would notice. No type names first.
 
@@ -64,7 +66,7 @@ Do not copy those documents here. `docs/audit.md` gets one pointer line per sess
 
 - Committed: stop and progress (`d2072960`), the store on disk (`e6dbed42`), the GPU memory budget (`3098f216`), memory stated from the inputs, `Quality` removed and
   the commit gap fixed (`b4060cfc`). No real kind uses any of them yet.
-- Committed: section 9, parts 1 to 4 (`b33ea57a`). Not committed: the payload tags. She stages during the run.
+- Committed: section 9, parts 1 to 4 (`b33ea57a`). The payload tags (`7730f310`). Not committed: section 9, parts 5 and 6 (she staged the pressure half).
 - `third_party/slang/` is untracked and not mine. Leave it out of a commit.
 
 ### Committed on 2026-12-26 (`20fbd933`, documents and scripts in `03d4cc91`)
@@ -80,7 +82,7 @@ bad `cc.Source` node in a graph file, the root that keeps its outputs after its 
 | Source files | `cc.Source`, `SourceTable`, `Artifact::ReadBytes`, `"file"` in graph files. The key is the hash of the contents. |
 | `WorkerThreads` | In `foundation/async`: `co_await workers.Run(work)`, no lock. `Executor::UseWorkers`, `Context::Workers`. |
 
-**Last results**, on the merged code (clang-cl Debug, `build/ninja-clang-cl`, zero validation messages): `content_compiler_tests` 209, `foundation_tests` 397,
+**Last results**, on the merged code (clang-cl Debug, `build/ninja-clang-cl`, zero validation messages): `content_compiler_tests` 229, `foundation_tests` 398, `agent_tools_tests` 68, `loom_tests` 380,
 `planet_patch_tests` 26, `ContentGpuTest` eight scenarios, the climate kinds test. **MSVC was not run, and Release was not run.**
 
 ### Built before, committed
@@ -111,7 +113,7 @@ Keys (encoding version 2), recipes, ingestion, several outputs per kind, the exe
   user interface. Nothing marks a result of an older program yet.
 - **The memory budget:** no kind states memory yet, and no app sets the budget. `ResourceContext::MemoryBudgets()` has the live numbers (the README says how to use
   them), so no request to RhiResources is needed.
-- **RAM and disk:** parts 5 and 6 of section 9. Committed results that are not on disk stay in RAM: about 19 MB for each committed erosion patch and 12.6 MB for a climate
+- **RAM and disk:** committed results that are not on disk stay in RAM: about 19 MB for each committed erosion patch and 12.6 MB for a climate
   sphere of order 8 (computed from the sizes, not measured). All `planet.*` kinds are `MemoryOnly`. `StoreUse::Disk` on them would end that; it is Neon's and PlanetGen's code.
 - **Large:** no CPU to GPU edge. Artifacts have no domain (a sphere field is stored as N x 1). No variable count of
   inputs. No early cutoff, no verify mode, no store of authored graphs. Noise mode A and B are not kinds yet.
@@ -159,6 +161,10 @@ counts validation messages.
 
 ## 5. Log
 
+- **2026-12-27.** Wrote the tectonics plan and section 10. She asked whether section 7 should come first, and whether we both got distracted: the order "tectonics, then the GPU items"
+  was mine in "Resume here", and I followed it without asking again. Compacted at her request.
+- **2026-12-27.** Built parts 5 and 6 of section 9. The save tests found two faults in the JSON code of `foundation` that would have damaged saved graphs (`HISTORY.md`,
+  CC-INGEST-04).
 - **2026-12-27.** Built the payload tags. The open question of section 8 (layout or meaning) is answered with both, general part first. Trap: a shard variable that my own script
   left set made a fault look like a race (`HISTORY.md`, CC-TEST-01).
 - **2026-12-27.** Built section 9, parts 1 to 4, after the compaction. 48 planted faults caught; four passed at first and got tests. A compile of single files with em++
@@ -371,7 +377,7 @@ The README and `HISTORY.md` corrections from this check are made (2026-12-27).
 
 ## 9. RAM and disk limits: the plan (approved by the author, 2026-12-27)
 
-**Parts 1 to 4 are built (2026-12-27).** Beyond the plan, told to her: the default RAM budget (available RAM less an eighth of the total); a run that states more than the machine's
+**All six parts are built (2026-12-27).** Beyond the plan, told to her: the default RAM budget (available RAM less an eighth of the total); a run that states more than the machine's
 RAM fails; the default disk reserve (10 GiB); a limit on results that wait for the disk; after a failed write only the newest result stays, not all; `Root::Retry`.
 
 **Why.** Her words: Unreal "kept freaking crashing" while it converted assets, because it took all system RAM, and once asked for 200 GB. `cc` must only use RAM for work
@@ -421,3 +427,21 @@ that runs now, clean up after itself, and never take the machine or somebody's w
    emergency: one request of 200 GB is faster than any warning.
 
 CPU cache sizes (her idea, for non-temporal stores in SIMD kernels) are easy to add to the same query when a kernel needs them. She said that it is not important now.
+
+---
+
+## 10. What is left of section 7: the order that I propose (2026-12-27, not reviewed)
+
+Done: item 6 (`Quality`) and the tags of item 2. The rest, with the ones that give wrong results first:
+
+| Step | What | Why here |
+|---|---|---|
+| A | **The crash with two equal GPU nodes** (section 8, item 1), and the same recipe in two programs. First a test that crashes: it was found by reading and never seen. | The only known crash |
+| B | **Item 3, a `Recorded` state.** A GPU run counts as done when it is recorded. If the GPU fails later, `cc` still says "succeeded". With it: GPU field kinds must state their memory, and the memory stays held until the GPU has finished. | Wrong results that look right. Do it with A: both change how `GpuBatch` maps recipes to nodes |
+| C | **Item 4, recipes of a scrub are never freed.** Slot reuse with generations. The open rule: who holds a `RecipeId` (`IngestResult` has ids and no count). | A slow leak, and we just built the alarm for leaks. Touches every table that uses the id as an index |
+| D | **Item 7, the store.** An index in memory in place of a scan of the folder after each write. `LruCache` limits a count of entries, and the store needs bytes and pins. Also compare the card and driver (`Origin`) for GPU results. | The tectonics store needs the second half |
+| E | **Item 1, GPU islands,** CPU to GPU edges, and `GpuImageShape` for real formats, mips, layers, buffers and sampled reads. | A large design. It needs a talk with her first, and noise graphs as the consumer |
+| F | **Item 5, graphs that grow while they run.** | Design only, until planet tiles need it. Rule: if two ways to expand can give other bits, the choice is in the key |
+
+**My pick: A to D, then tectonics, then E and F.** Tectonics is a CPU kind that starts a program, so it needs nothing from E and F, and a real user will teach us more about them
+than a design without one. If she wants all of section 7 first, the order stays the same.

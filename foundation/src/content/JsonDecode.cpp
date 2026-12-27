@@ -50,6 +50,11 @@ namespace
 
     [[nodiscard]] float NarrowFloatLimit(double limit) noexcept;
 
+    // Returns the value of a string that JsonSink writes for a non-finite number.
+    [[nodiscard]] std::optional<double> NonFiniteValue(std::string_view text) noexcept;
+
+    void StoreFloat(const foundation::reflect::TypeInfo& type, void* object, double value) noexcept;
+
     void DecodeBool(void* object,
                     const json& value,
                     std::string_view path,
@@ -927,6 +932,32 @@ namespace
         *static_cast<double*>(object) = number;
     }
 
+    std::optional<double> NonFiniteValue(std::string_view text) noexcept
+    {
+        if (text == "NaN")
+        {
+            return std::numeric_limits<double>::quiet_NaN();
+        }
+
+        if (text == "Infinity")
+        {
+            return std::numeric_limits<double>::infinity();
+        }
+
+        return text == "-Infinity" ? std::optional{ -std::numeric_limits<double>::infinity() } : std::nullopt;
+    }
+
+    void StoreFloat(const foundation::reflect::TypeInfo& type, void* object, double value) noexcept
+    {
+        if (type.Kind == foundation::reflect::TypeKind::Float32)
+        {
+            *static_cast<float*>(object) = static_cast<float>(value);
+            return;
+        }
+
+        *static_cast<double*>(object) = value;
+    }
+
     void DecodeFloat(const foundation::reflect::TypeInfo& type,
                      void* object,
                      const json& value,
@@ -939,7 +970,15 @@ namespace
         {
             const std::string& text = value.get_ref<const std::string&>();
 
-            if (text == "NaN" || text == "Infinity" || text == "-Infinity")
+            const std::optional<double> nonFinite = NonFiniteValue(text);
+
+            if (nonFinite.has_value() && options.AcceptNonFinite)
+            {
+                StoreFloat(type, object, *nonFinite);
+                return;
+            }
+
+            if (nonFinite.has_value())
             {
                 AddError(result,
                          foundation::content::DecodeIssueKind::OutOfRange,

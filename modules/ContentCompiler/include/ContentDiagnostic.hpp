@@ -44,6 +44,7 @@ namespace cc
         // The kind states more RAM than the machine has.
         NotEnoughRam,
         SlotPayloadMismatch,
+        GraphNotSaved,
     };
 
     struct Diagnostic

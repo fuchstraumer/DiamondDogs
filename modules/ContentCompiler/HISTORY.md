@@ -9,6 +9,8 @@ Topic-indexed log of design decisions, subtle invariant proofs, GPU retirement b
 | CC-INGEST-01 | Ingestion | Decided | Added `SlotAlreadyConnected` beyond original plan; dual-path key parity (`ParamsBox` vs `MakeRecipeKey`) | `IngestValidation.*`, `RecipeTable.cpp` |
 | CC-INGEST-02 | Ingestion | Rejected | Built-in Preview/Final quality in every key; removed 2026-12-27 | `Quality`, `QualityUse`, `RecipeParams` |
 | CC-INGEST-03 | Ingestion | Decided | Payload tags: layout and meaning in one tag, a tag that says less fits, not in the key (2026-12-27) | `PayloadsFit`, `SlotPayloadMismatch` |
+| CC-INGEST-04 | Graph files | Fixed | What a saved graph lost on the way back: `-0.0`, NaN and infinity, source paths (2026-12-27) | `WriteGraphJson`, `AcceptNonFinite`, `NodeFiles` |
+| CC-INGEST-05 | Graph files | Decided | Autosave on the calling thread, once a second, with a flush (2026-12-27) | `GraphAutosave`, `SaveGraphFile` |
 | CC-EXEC-01 | Executor | Verified | `want()` walk invariants: why rows enter `Waiting` before pop, why `drainUnwants` defers, and diamond trace | `Executor.cpp`, `NodeRow.hpp` |
 | CC-EXEC-02 | Executor | Fixed | Sticky 3-state stop atomic prevents partial-result caching; unrequested `Stopped` caused infinite restart hang | `Executor.cpp`, `test_stop_and_progress.cpp` |
 | CC-EXEC-03 | Executor | Tuned | `SmallVector<RecipeId, 16>` (`64 B` inline) for walk lists vs `std::vector` for `NodeRow::Dependents` (`80` vs `136 B`) | `NodeRow.hpp`, `Executor.cpp` |
@@ -16,6 +18,7 @@ Topic-indexed log of design decisions, subtle invariant proofs, GPU retirement b
 | CC-EXEC-05 | Executor | Fixed | A commit did not reach inputs that a scrub had made (2026-12-27) | `commitUpstream` |
 | CC-EXEC-06 | Executor | Decided | RAM budget in the same queue: one line per memory, the default from the machine, refusal above the machine's RAM (2026-12-27) | `MemoryQueue`, `SetRamBudget`, `NotEnoughRam` |
 | CC-EXEC-07 | Executor | Decided | Results leave RAM once on disk; the limit on results that wait for the disk; a write that failed (2026-12-27) | `StoreState`, `freeUnusedOverBudget`, `PinnedBytes` |
+| CC-EXEC-08 | Executor | Decided | Memory pressure: two causes, hysteresis, every run waits, the app decides to exit (2026-12-27) | `CheckMemory`, `PressureOf` |
 | CC-STORE-01 | Store | Decided | Free space is checked before a write, and nothing is deleted in vain (2026-12-27) | `MakeRoomFor`, `MinFreeDiskBytes` |
 | CC-STORE-02 | Store | Fixed | On the web, `writeStored` was not a coroutine (2026-12-27) | `writeStored` |
 | CC-GPU-01 | GPU | Decided | One Loom `GpuProgram` per authored graph shape (2026-11-27); `R32Float` `General` layout convention | `GpuBatch.*`, `GpuKind.hpp` |
@@ -48,6 +51,20 @@ Topic-indexed log of design decisions, subtle invariant proofs, GPU retirement b
 - **Not in the key:** a tag does not change the bytes. In the key, each new tag would discard every stored result of that kind.
 - **Known hole:** a general kind forgets the meaning. A rule such as "this output has the tag of that slot" would close it. No kind needs it yet.
 - **Planted faults:** 15, all caught; two unchanged copies passed. Nine of them were in headers and stop the test file from compiling.
+
+### [CC-INGEST-04] What a Saved Graph Lost (`Fixed` · 2026-12-27)
+- **Symbols / Files:** `src/GraphJson.cpp`, `foundation/content/JsonWriter.cpp`, `JsonDecode.*` (`AcceptNonFinite`), `test_graph_save.cpp`
+- **`-0.0` lost its sign:** `std::to_chars` writes `-0`, and a parser reads the integer 0. The key changed, so a reload would have made the node again. The writer writes `-0.0` now.
+- **One NaN or infinity kept the whole file from opening:** the sink writes them as strings, and the decoder refuses those (right for tools). The graph loader accepts them now, and `Ingest` names a NaN field.
+- **The path of a `cc.Source` node was not kept:** the node has only the hash of the contents. `GraphFile::NodeFiles` keeps the authored path.
+- **A value outside its `Describe` range is saved, and a reload refuses it with its field path.** A file that needs one correction by hand is better than no file.
+- **Proof:** 2,000 floats with random bits come back bit for bit, and a saved graph has the same recipe keys.
+
+### [CC-INGEST-05] Autosave (`Decided` · 2026-12-27)
+- **Symbols / Files:** `src/GraphAutosave.cpp`, `src/MoveIntoPlace.*`
+- **No thread:** a flushed save of 60 KB took 3.6 ms (median of 60, a Python copy of the steps, on the author's laptop), and 2.4 ms without the flush. Once a second, that does not need a worker.
+- **Rejected, a write for each edit:** a slider edits on every frame.
+- **The unfinished file always has the same name**, so a file that a crash left is replaced and never collects.
 
 ---
 
@@ -113,6 +130,15 @@ Topic-indexed log of design decisions, subtle invariant proofs, GPU retirement b
 - **A kept result does not count against the budget**, or it would push out every small result on each step.
 - **What stays:** `Committed` results that are not on disk.
 - **A stored result can be lost to the store's size limit** after it left RAM. It is then made again.
+
+### [CC-EXEC-08] Memory Pressure (`Decided` · 2026-12-27)
+- **Symbols / Files:** `src/MemoryPressure.cpp`, `src/Executor.cpp` (`CheckMemory`, `unusedBudget`), `test_gpu_memory.cpp`
+- **Two causes, because the advice differs:** close other programs, or save and restart this one.
+- **Rejected, a baseline of the process at start:** an app that loads its textures later would look like a leak. The limit is a plain amount that the executor cannot explain.
+- **Commit and not resident memory for the process:** a leak that was paged out has left the resident number.
+- **Every run waits, also one that states nothing.** All kinds state nothing today, so the check would otherwise stop no work.
+- **The end is at a safer number than the start**, or the freed memory would end the pressure, start a run, and bring it back.
+- **Planted faults** for this card, CC-INGEST-04 and CC-INGEST-05: 37, all caught; four unchanged copies passed.
 
 ---
 

@@ -23,9 +23,10 @@ For design rationale, subtle executor invariant proofs, GPU retirement traps, an
 | `include/ContentTypes.hpp`, `ContentDiagnostic.hpp` | Core enums/IDs (`ArtifactKind`, `SlotUse`, `KindId`, `RecipeId`, `Slot`, `Output`) and diagnostic codes. |
 | `include/KindRegistry.hpp`, `ParamsBox.hpp` | Compile-time `Kind` concept, type-erased `KindOps`, and heap-boxed `ParamsBox`. |
 | `include/RecipeTable.hpp`, `Ingest.hpp`, `src/IngestValidation.*` | Recipe interner (XXH3-128 + canonical byte comparison), 2-phase graph validation, Kahn topological sort, and cycle extraction. |
-| `include/GraphJson.hpp` | JSON graph loader (`ReadGraphJson`, schema v1) using private `nlohmann::json`. |
+| `include/GraphJson.hpp`, `GraphAutosave.hpp` | JSON graph loader and writer (`ReadGraphJson`, `WriteGraphJson`, schema v1) using private `nlohmann::json`; `SaveGraphFile` and `GraphAutosave`. |
 | `include/SourceTable.hpp`, `SourceKind.hpp`, `src/OpenSourceFile*.cpp` | Content-hashed external file registry (`cc.Source`, zero-copy mmap on Windows, copy read elsewhere). |
 | `include/Executor.hpp`, `ExecutorTypes.hpp`, `src/NodeRow.hpp` | Demand-driven coroutine executor (`Executor`, `Root`, `RootView`, `Transience`, `Context`, `Inputs`). |
+| `include/MemoryPressure.hpp` | `MemoryReport`, the rule for memory pressure, and its message for the user. |
 | `src/MemoryQueue.*` | Decides which runs that need GPU memory or RAM may start, so that together they fit both budgets. |
 | `include/ArtifactTable.hpp`, `ArtifactStore.hpp`, `src/WriteWholeFile*.cpp` | Ref-counted in-memory artifact table and persistent disk cache (`.ccresult`, mapped/stream writers). |
 | `include/FieldKinds.hpp` | Built-in 2D float-grid CPU kinds (`field.Const`, `field.ScaleBias`, `field.Add`). |
@@ -149,6 +150,24 @@ There is no built-in preview or final quality. A kind that can work at several r
 - `params` is optional (decoded as `{}` for defaults). Decoding is strict: unknown fields or decode warnings produce `InvalidParams`, and unknown structural keys produce `MalformedGraphFile`. Every edge must specify `output`.
 - Structural validation only (`MalformedGraphFile`, `UnsupportedGraphFile`, `DuplicateNodeName`, `UnknownKind`, `UnknownNodeName`, `InvalidParams`, `SourceFileNotReadable`); graph semantics (cycles, missing slots) are validated by `Ingest`.
 
+### Saving a Graph (`SaveGraphFile`, `GraphAutosave`)
+
+Results can be made again; edits cannot. An editor marks each edit, and calls `Tick` once per frame:
+
+```cpp
+cc::GraphAutosave autosave{ folder / "planet.autosave.json", cc::k_DefaultAutosaveNanoseconds };
+
+autosave.MarkChanged();                                                                     // after each edit
+const std::vector<cc::Diagnostic> problems = autosave.Tick(file, foundation::MonotonicNanoseconds());  // each frame
+const std::vector<cc::Diagnostic> last = autosave.SaveNow(file);                            // before exit
+```
+
+- **When it writes:** at once for the first edit, then at most once per interval (one second). The last edit of a slider drag is always saved.
+- **The file is always whole.** The text goes to `<file>.part`, is flushed to the disk, and is renamed over the old file. If anything fails, the old file stays, the diagnostic says why, and the next interval tries again.
+- **An unfinished graph can be saved:** cycles, open slots, and NaN or infinite parameters. A reload opens it, and `Ingest` names the problem.
+- **Refused, because the reader could not open it:** node names that are missing or not unique, an edge to a node that does not exist, a `cc.Source` node with no path in `GraphFile::NodeFiles`, and text that is not UTF-8.
+- **Keep the file in the folder of the original.** The paths of `cc.Source` nodes are relative to the folder that the graph is read from.
+
 ### External Files (`cc.Source` and `SourceTable`)
 
 External files enter as `cc.Source` nodes (`"file": "relative/path"` in place of `"params"`), never as path parameters. `SourceTable::Add` opens the file and hashes its contents; the hash becomes the node's parameter, so moving a file or saving identical bytes preserves cache keys. Pass the table to `executor.UseSources(sources)`. Output `Contents` is a zero-copy mapped `CpuBytes` artifact—always read `CpuBytes` artifacts via `Artifact::ReadBytes()` (not `.Bytes`). `Contents` has no payload tag, because a file can be anything: a kind that reads one must check the bytes itself.
@@ -200,6 +219,31 @@ Two budgets limit the sums of `GpuMemoryBytes()` and `RamBytes()` over the runs 
 - **Not counted:** kinds that state nothing (all kinds today), and finished results. The transient budget counts those.
 - **The statement is trusted.** Nothing measures what a run in this process allocates. A kind that starts a program can compare its statement with `ChildExit::PeakMemoryBytes`, and can set `MaxMemoryBytes` as a hard limit.
 - **Where the GPU number comes from:** `ResourceContext::MemoryBudgets()` has it (`BudgetBytes - UsageBytes` of the device-local heap, less a reserve for rendering). Read it only while `GpuMemoryInUse()` is `0`. During a run the driver's numbers already include what that run allocated, and the queue would count the same memory twice. No app does this yet.
+
+### Memory Pressure (`CheckMemory`)
+
+The budgets trust what a kind states. `CheckMemory()` compares with the real numbers. An app calls it about once a second:
+
+```cpp
+const cc::MemoryReport report = executor.CheckMemory();
+
+if (report.Pressure != cc::MemoryPressure::Normal)
+{
+    ShowWarning(cc::MessageOf(report));
+    problems = autosave.SaveNow(file);
+}
+```
+
+| Pressure | Starts | Ends |
+|---|---|---|
+| `MachineIsLow` | Less than a sixteenth of the machine's RAM (or of the same amount of commit) is available, whoever uses it. | An eighth is available. |
+| `ProcessIsLarge` | More than a quarter of the machine's RAM is in this process and is neither a result nor stated by a run (`SetUnexplainedMemoryLimit`). | Less than three quarters of that limit. |
+
+While there is pressure, no new run starts (`TargetState::WaitingForMemory`), and every result that nobody wants is freed, after a write to disk if its kind asks for one. Runs in progress continue. Work starts again by itself when a later call finds the pressure gone. **The executor never exits the program:** that is the app's decision.
+
+- **It cannot prove a leak.** The memory of the app itself, and runs of kinds that state nothing, count as unexplained. An app that is large by design raises the limit.
+- **One huge request is faster than any check.** For that there are the budgets, and `MaxMemoryBytes` for a program that a kind starts.
+- **Nothing happens without the call.** No app makes it yet.
 
 ### When Results Leave Memory (`SetTransientBudget`)
 
@@ -293,5 +337,5 @@ The CPU core never touches Vulkan types: `Artifact::Gpu` holds an opaque `GpuArt
 
 ## Tests
 
-- **CPU unit suite (`content_compiler_tests`):** Covers `KindRegistry`, `ParamsBox`, `RecipeTable` (including `InternComputed` collision tests), `Ingest`, payload tags (8 tests), `GraphJson` (11 tests), `FieldKinds` (14 tests), `SourceTable` (7), `ArtifactTable` (4), `Executor` (16 + 4 budget + 3 commit tests), `StopUse`/progress (13 + 1 worker test), memory budgets (14 on the queue alone, 13 GPU and 5 RAM through the executor), `Root::Retry` (3), `ArtifactStore` (33, mapped and stream backends), and CPU-only `GpuSeam` (5). `test_main.cpp` redirects Debug asserts to stderr and exits with code `3` (never opens blocking dialogs).
+- **CPU unit suite (`content_compiler_tests`):** Covers `KindRegistry`, `ParamsBox`, `RecipeTable` (including `InternComputed` collision tests), `Ingest`, payload tags (8 tests), graph saves (11 tests), `GraphJson` (11 tests), `FieldKinds` (14 tests), `SourceTable` (7), `ArtifactTable` (4), `Executor` (16 + 4 budget + 3 commit tests), `StopUse`/progress (13 + 1 worker test), memory budgets (14 on the queue alone, 13 GPU and 5 RAM through the executor), `Root::Retry` (3), memory pressure (8), `ArtifactStore` (34, mapped and stream backends), and CPU-only `GpuSeam` (5). `test_main.cpp` redirects Debug asserts to stderr and exits with code `3` (never opens blocking dialogs).
 - **GPU integration (`ContentGpuTest`):** Headless Vulkan with synchronization validation verifying 3-node chains against CPU `field.*` reference across edits, undo, same-frame double edits, topology changes, cached-image re-supply, zero transient budget, and busy-GPU image retirement (`RetirementsPending == 0`).

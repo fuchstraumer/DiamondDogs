@@ -14,6 +14,7 @@ set(CONTENT_COMPILER_TEST_SOURCES
     test_artifact_table.cpp
     test_executor.cpp
     test_graph_json.cpp
+    test_graph_save.cpp
     test_field_kinds.cpp
     test_gpu_memory.cpp
     test_gpu_seam.cpp

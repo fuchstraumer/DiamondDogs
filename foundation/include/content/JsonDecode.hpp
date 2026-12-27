@@ -42,6 +42,9 @@ namespace foundation::content
     {
         bool IgnoreUnknownFields{ true };
         bool ClampOutOfRange{ false };
+        // Reads the strings "NaN", "Infinity" and "-Infinity" that JsonSink writes, with no range check. Use it for a
+        // file that must open again as it was saved, and not for input from a tool.
+        bool AcceptNonFinite{ false };
     };
 
     inline constexpr DecodeOptions k_LenientDecodeOptions

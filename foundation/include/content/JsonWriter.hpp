@@ -10,7 +10,7 @@
 
 // A copy of Lodestone's tools/json/JsonWriter (same author, MIT). Changes: the style is an explicit argument, not a
 // default; a control character escapes as \u00XX with both hex digits; a Float overload that writes the shortest
-// text for a float; the namespace and spacing of this repository.
+// text for a float; negative zero is -0.0 and not -0, which parsers read as an integer; the namespace and spacing of this repository.
 namespace foundation::content
 {
 
@@ -83,6 +83,7 @@ namespace foundation::content
         void beginContainer(ContainerKind kind, char opening) noexcept;
         void endContainer(char closing) noexcept;
         void beforeValue() noexcept;
+        void endNegativeZero(bool is_negative_zero) noexcept;
         void writeIndent(size_t depth) noexcept;
         void writeEscaped(std::string_view text) noexcept;
 
