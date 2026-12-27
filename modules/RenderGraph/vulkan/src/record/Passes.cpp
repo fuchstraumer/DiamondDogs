@@ -45,6 +45,7 @@ namespace
     // The plane shift (PlaneExtentShiftOf) of a view
     int32_t PlaneShiftOfView(const CompiledData& data, int32_t view);
 
+    // This frame's copy of the row, when it is a history ring
     rhi::BufferHandle BufferOfRow(const GraphImpl& graph, int32_t row);
 
     // DispatchThreadsOver an image whose extent was unknown at Compile (an AnyExtent import): the threads cover its
@@ -240,7 +241,8 @@ namespace
 
     rhi::BufferHandle BufferOfRow(const GraphImpl& graph, int32_t row)
     {
-        return rhi::BufferHandle{ FutureOfCopy(graph, row).Get().VkHandle };
+        const int32_t copy = CopyOf(graph.Compiled.Data(), row, graph.FrameIndex, false);
+        return rhi::BufferHandle{ FutureOfCopy(graph, copy).Get().VkHandle };
     }
 
     UInt3 GroupsOverImage(const GraphImpl& graph, int32_t row, int32_t shift, const lodestone::WorkgroupSize& workgroup)
@@ -447,7 +449,7 @@ namespace
             return VK_NULL_HANDLE;
         }
 
-        return reinterpret_cast<VkBuffer>(FutureOfCopy(graph, resource.Value).Get().VkHandle);
+        return BufferOfRow(graph, resource.Value).As<VkBuffer>();
     }
 
     bool RecordDraw(GraphImpl& graph, rhi::CommandBuffer& command_buffer, int32_t pass_index, int32_t frame_slot,

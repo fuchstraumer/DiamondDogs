@@ -129,7 +129,8 @@ namespace
 
     void DeclareResources(loom::GraphBuilder& graph)
     {
-        const loom::ImageExpectation nv12 = loom::ImageExpectation::AnyExtent(loom::k_Nv12Format, 1);
+        constexpr lodestone::TextureFormat k_Format = lodestone::TextureFormat::G8B8R8TwoPlane420Unorm;
+        const loom::ImageExpectation nv12 = loom::ImageExpectation::AnyExtent(k_Format, 1);
         graph.Import(loom::ImportDeclaration{ .Key = k_Nv12, .Expectation = nv12 });
         graph.Declare(loom::ImageViewDeclaration::OfPlane(k_Luma, k_Nv12, 0));
         graph.Declare(loom::ImageViewDeclaration::OfPlane(k_Chroma, k_Nv12, 1));

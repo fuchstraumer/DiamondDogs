@@ -1125,7 +1125,8 @@ namespace
     void DeclareNv12(loom::GraphBuilder& graph, int32_t width, int32_t height)
     {
         graph.Declare(ImageOf(k_Rgb, lodestone::TextureFormat::RGBA8Unorm, loom::ExtentSource::Fixed(width, height, 1)));
-        const loom::ImageExpectation nv12 = loom::ImageExpectation::Exact(loom::k_Nv12Format, width, height, 1, 1, 1);
+        constexpr lodestone::TextureFormat k_Format = lodestone::TextureFormat::G8B8R8TwoPlane420Unorm;
+        const loom::ImageExpectation nv12 = loom::ImageExpectation::Exact(k_Format, width, height, 1, 1, 1);
         graph.Import(loom::ImportDeclaration{ .Key = k_Nv12, .Expectation = nv12 });
         graph.Declare(loom::ImageViewDeclaration::OfPlane(k_Luma, k_Nv12, 0));
         graph.Declare(loom::ImageViewDeclaration::OfPlane(k_Chroma, k_Nv12, 1));
@@ -1286,21 +1287,21 @@ TEST(Views, APlaneTheParentLacksIsLM109)
 
 TEST(Views, TheNv12PlaneTable)
 {
-    EXPECT_EQ(loom::PlaneCountOf(loom::k_Nv12Format), 2);
+    EXPECT_EQ(loom::PlaneCountOf(lodestone::TextureFormat::G8B8R8TwoPlane420Unorm), 2);
     EXPECT_EQ(loom::PlaneCountOf(lodestone::TextureFormat::RGBA8Unorm), 1);
     EXPECT_EQ(loom::PlaneCountOf(loom::k_NoTextureFormat), 0);
-    EXPECT_EQ(loom::PlaneFormatOf(loom::k_Nv12Format, 0), lodestone::TextureFormat::R8Unorm);
-    EXPECT_EQ(loom::PlaneFormatOf(loom::k_Nv12Format, 1), lodestone::TextureFormat::RG8Unorm);
-    EXPECT_EQ(loom::PlaneFormatOf(loom::k_Nv12Format, 2), loom::k_NoTextureFormat);
+    EXPECT_EQ(loom::PlaneFormatOf(lodestone::TextureFormat::G8B8R8TwoPlane420Unorm, 0), lodestone::TextureFormat::R8Unorm);
+    EXPECT_EQ(loom::PlaneFormatOf(lodestone::TextureFormat::G8B8R8TwoPlane420Unorm, 1), lodestone::TextureFormat::RG8Unorm);
+    EXPECT_EQ(loom::PlaneFormatOf(lodestone::TextureFormat::G8B8R8TwoPlane420Unorm, 2), loom::k_NoTextureFormat);
     EXPECT_EQ(loom::PlaneFormatOf(lodestone::TextureFormat::RGBA8Unorm, 0), lodestone::TextureFormat::RGBA8Unorm);
-    EXPECT_EQ(loom::PlaneExtentShiftOf(loom::k_Nv12Format, 0), 0);
-    EXPECT_EQ(loom::PlaneExtentShiftOf(loom::k_Nv12Format, 1), 1);
+    EXPECT_EQ(loom::PlaneExtentShiftOf(lodestone::TextureFormat::G8B8R8TwoPlane420Unorm, 0), 0);
+    EXPECT_EQ(loom::PlaneExtentShiftOf(lodestone::TextureFormat::G8B8R8TwoPlane420Unorm, 1), 1);
 
     const ImageFormat nv12{ ImageComponentFormats::G8_B8R8_2Plane420, ImageDataType::UNorm };
-    EXPECT_EQ(loom::ToTextureFormat(nv12), loom::k_Nv12Format);
+    EXPECT_EQ(loom::ToTextureFormat(nv12), lodestone::TextureFormat::G8B8R8TwoPlane420Unorm);
 
-    const std::optional<ImageFormat> back = loom::ToImageFormat(loom::k_Nv12Format);
+    const std::optional<ImageFormat> back = loom::ToImageFormat(lodestone::TextureFormat::G8B8R8TwoPlane420Unorm);
     ASSERT_TRUE(back.has_value());
     EXPECT_TRUE(IsMultiPlanarFormat(*back));
-    EXPECT_EQ(loom::TextureFormatName(loom::k_Nv12Format), "Nv12");
+    EXPECT_EQ(loom::TextureFormatName(lodestone::TextureFormat::G8B8R8TwoPlane420Unorm), "G8B8R8TwoPlane420Unorm");
 }

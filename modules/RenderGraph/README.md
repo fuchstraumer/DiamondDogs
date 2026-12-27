@@ -227,7 +227,6 @@ Temporary workarounds waiting on Lodestone:
 |---|---|---|
 | Prefer `true` for unconstrained boolean capability axes | `PrefersCapableValue` (`src/resolve/Helpers.cpp`) | Lodestone C25 (`PreferCapable()`) |
 | Same-as root parsed from `SameAs:<root>` tag | `SameAsRootOf` (`src/bind/Helpers.cpp`) | Lodestone C27 |
-| Hardcoded NV12 `TextureFormat` value (`0xF0`) | `k_Nv12Format` (`include/LoomFormats.hpp`) | Lodestone C33 |
 
 ## Tests
 
@@ -235,7 +234,7 @@ Temporary workarounds waiting on Lodestone:
 - **Vulkan integration tests (`tests/integration_tests/`):**
   - `LoomComputeTest`: compute dispatches, variants, `LM701`, memory aliasing, debug modes, `RunIf`, parameter blocks, and one graph with bound buffers and with device addresses.
   - `LoomComputeTest` and `LoomImageTest` take `--sole-queue`: the same checks with `SoleQueue`.
-  - `LoomImageTest`: storage/sampled images, history rings, `WhenInputsChange`, `OnTrigger`, external `GpuWait`.
+  - `LoomImageTest`: storage/sampled images, history rings, `WhenInputsChange`, `OnTrigger`, an indirect dispatch from a history buffer, external `GpuWait`.
   - `LoomViewTest`: NV12 multi-planar image views.
   - `LoomMeshTest`: mesh shader draws (direct, indirect count, mixed with classic draws).
   - `LoomAsyncTest`: async compute, compute -> graphics -> compute every frame with a new seed, against the CPU; one frame only; the single-queue fallback; two graphs that share a buffer across two compute queues.

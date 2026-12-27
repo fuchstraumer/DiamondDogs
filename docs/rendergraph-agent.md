@@ -110,13 +110,18 @@ Order: CC-R8's fixes, then CC-R7, then CC-R6. The picks below are mine; she has 
    - a. Baseline: DONE 2026-12-27, waits for her review. The old tests passed as they were; `Graph::Write` works in the
      browser. Three faults fixed: `RunIf` was ignored (the pass always ran; Realize now refuses it), an indirect dispatch read
      its arguments from the first copy of a history ring, and `EmptyCopyCount` counted the wrong way (CPU cost only).
-     **The Vulkan backend has the same indirect fault** (`BufferOfRow` and `BufferOfStatement` in `record/Passes.cpp`: dispatch
-     and draw arguments, count, indices, predicate). Read, not run. No app hits it today. Not fixed: she asked for WebGPU.
-   - b. `LoomFrame`, and one params write per Tick (compute only, so small).
+     Vulkan had the same indirect fault (dispatch and draw arguments, count, indices, predicate). Fixed 2026-12-27: all of
+     them go through `BufferOfRow`, which takes this frame's copy. `LoomImageTest` covers the dispatch only.
+   - b. `LoomFrame`, and one params write per Tick (compute only, so small). Plan: give LoomFrame a slice of the params
+     buffer, build the whole buffer in `ParamsScratch`, and write it once per Tick. `Tick` ignores `delta_time` today: keep the
+     time as Vulkan does. `TargetCount` is 0 until c. Test: `LoomThreadsTest/LoomFrameWords.slang` in `WebGpuLoomComputeTest`.
    - c. Draw and frame targets (canvas and offscreen): the large step. Reuse LoomDrawTest's graph. Her pipeline-shape design
      touches this one: ask before the baked pipelines get a public form.
    - d. Record passes and the WebGPU `RecordContext`; then `DrawIndirectCount` through its path list; timestamps.
-     The desktop app's browser (Chrome 156, RTX 4080) has `timestamp-query` and `indirect-first-instance`, and no multi-draw.
+     Two browsers, both on the RTX 4080. The app's browser (Chrome 156) is the baseline: `timestamp-query`,
+     `indirect-first-instance`, no multi-draw. Her Chrome (159, `enable-unsafe-webgpu`, through Claude in Chrome) also has
+     `chromium-experimental-multi-draw-indirect`, `-timestamp-query-inside-passes` and `-sampling-resource-table`. So step d can
+     prove both paths. All four web tests pass in both.
    - `RunIf` has no WebGPU equal (no conditional rendering): refused today. Bring her the fork (keep that, or zeroed
      indirect arguments).
 4. **AddIterated body form** (`build(SequenceBuilder&, const Iteration&)`; the ring steps once per iteration): removes the
@@ -231,8 +236,7 @@ indexed key families (`docs/loom-planetgraph-ergonomics.md`).
 **AMD session (she swaps in her 6900 XT once, for many probes):** image and descriptor layouts (NVIDIA ignores them; the
 validation layer does catch wrong ones), the depth write-to-read dependency alone, one GPU-AV run, the cost of device addresses.
 
-**Lodestone stubs:** `PrefersCapableValue` until C25; the `SameAs:` tag until C27; `k_Nv12Format` until C33
-(Lodestone has `G8B8R8TwoPlane420Unorm` since 2026-12: the stub can go).
+**Lodestone stubs:** `PrefersCapableValue` until C25; the `SameAs:` tag until C27.
 
 **Raw Vulkan in `loom_vulkan`, because RhiSystem has no form for it:** indirect draws, dynamic state, barrier batches
 (`RecordBatch`). RhiResources copies refuse multi-planar images.

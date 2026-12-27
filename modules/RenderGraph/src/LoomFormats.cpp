@@ -117,7 +117,7 @@ std::optional<lodestone::TextureFormat> ToTextureFormat(const ImageFormat& forma
 {
     if (IsMultiPlanarFormat(format))
     {
-        return k_Nv12Format;
+        return TextureFormat::G8B8R8TwoPlane420Unorm;
     }
 
     const std::optional<TextureFormat> depth = DepthFormatOf(format.ComponentFormat);
@@ -205,11 +205,6 @@ std::optional<ImageFormat> ToImageFormat(lodestone::TextureFormat format) noexce
 
 std::string_view TextureFormatName(lodestone::TextureFormat format) noexcept
 {
-    if (format == k_Nv12Format)
-    {
-        return "Nv12";
-    }
-
     switch (format)
     {
     case TextureFormat::R8Unorm:
@@ -260,6 +255,8 @@ std::string_view TextureFormatName(lodestone::TextureFormat format) noexcept
         return "BC6HRgbUfloat";
     case TextureFormat::BC7RgbaUnorm:
         return "BC7RgbaUnorm";
+    case TextureFormat::G8B8R8TwoPlane420Unorm:
+        return "G8B8R8TwoPlane420Unorm";
     case TextureFormat::Invalid:
         break;
     }
@@ -346,6 +343,9 @@ int32_t ComponentCountOf(lodestone::TextureFormat format) noexcept
         [[fallthrough]];
     case TextureFormat::BC7RgbaUnorm:
         return 4;
+    // a shader reads one plane, and each plane has its own format
+    case TextureFormat::G8B8R8TwoPlane420Unorm:
+        [[fallthrough]];
     case TextureFormat::Invalid:
         break;
     }
@@ -361,7 +361,7 @@ int32_t PlaneCountOf(lodestone::TextureFormat format) noexcept
         return 0;
     }
 
-    return format == k_Nv12Format ? 2 : 1;
+    return format == TextureFormat::G8B8R8TwoPlane420Unorm ? 2 : 1;
 }
 
 lodestone::TextureFormat PlaneFormatOf(lodestone::TextureFormat format, int32_t plane) noexcept
@@ -371,7 +371,7 @@ lodestone::TextureFormat PlaneFormatOf(lodestone::TextureFormat format, int32_t 
         return k_NoTextureFormat;
     }
 
-    if (format != k_Nv12Format)
+    if (format != TextureFormat::G8B8R8TwoPlane420Unorm)
     {
         return format;
     }
@@ -381,7 +381,7 @@ lodestone::TextureFormat PlaneFormatOf(lodestone::TextureFormat format, int32_t 
 
 int32_t PlaneExtentShiftOf(lodestone::TextureFormat format, int32_t plane) noexcept
 {
-    return format == k_Nv12Format && plane == 1 ? 1 : 0;
+    return format == TextureFormat::G8B8R8TwoPlane420Unorm && plane == 1 ? 1 : 0;
 }
 
 }

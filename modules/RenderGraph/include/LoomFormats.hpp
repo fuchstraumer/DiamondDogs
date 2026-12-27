@@ -20,12 +20,8 @@ namespace loom
     // The value 0 of TextureFormat: no format.
     inline constexpr lodestone::TextureFormat k_NoTextureFormat{};
 
-    // NV12 (foundation's G8_B8R8_2Plane420): an R8 luma plane, and an RG8 chroma plane at half the width and height.
-    // Stub for a Lodestone request: Lodestone's TextureFormat has no multi-planar format yet, so Loom uses a value
-    // that Lodestone's enum does not name. No shader binds it: a shader binds a plane, through a view.
-    inline constexpr lodestone::TextureFormat k_Nv12Format{ 0xF0 };
-
-    // The planes of a format: 2 for NV12, 1 for every other format, 0 for no format.
+    // The planes of a format: 2 for NV12 (G8B8R8TwoPlane420Unorm: an R8 luma plane, and an RG8 chroma plane at half
+    // the width and height), 1 for every other format, 0 for no format. A shader binds one plane, through a view.
     [[nodiscard]] int32_t PlaneCountOf(lodestone::TextureFormat format) noexcept;
 
     // The format of one plane: a single-plane format is its own plane 0. No format for a plane the format lacks.

@@ -6,6 +6,8 @@
 #include "Declarations.hpp"
 #include "LoomKeys.hpp"
 #include "PassStatements.hpp"
+#include "Records.hpp"
+#include "RhiFlags.hpp"
 #include "ShaderLibraryTypes.hpp"
 #include "bind/BoundGraph.hpp"
 #include "compile/PathChoice.hpp"
