@@ -57,6 +57,17 @@ the job. `Terminate` ends the job, so it also kills every process that the child
 job handle, which does not change from Start to the destructor, so a watchdog thread can call it while another thread
 waits or writes.
 
+## The memory limit
+
+`MaxMemoryBytes` limits what the child and every process that it starts allocate together. `0` means no limit. An
+allocation above the limit fails inside the child, and the child decides what happens then: many programs crash. The
+parent sees an exit code, not a reason.
+
+`ChildExit::PeakMemoryBytes` is the most that they had allocated at one time, with or without a limit. Compare it with
+an estimate to find a wrong one. Both numbers are committed memory, so memory that was allocated and never touched
+counts too. After a refused allocation the peak can be a little above the limit (160 KB was seen), because Windows
+counts a part of the refused request.
+
 ## Inherited handles
 
 The child inherits its three standard handles and no others (`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`). Without this, a
@@ -71,7 +82,7 @@ a console window open.
 `tests/unit_tests/foundation/process/test_child_process.cpp` runs `child_process_helper`, a small program with one mode
 per test (echo, exit code, flood stderr, print arguments, print the working directory, sleep, and start a grandchild).
 The tests cover the round trip of 1 MiB, the deadlock case, `Wait` closing stdin, the exit code, argument quoting, the
-working directory, `Terminate`, the job (the test kills only the parent, and the grandchild must die), a write to a
+working directory, the memory limit and the peak, `Terminate`, the job (the test kills only the parent, and the grandchild must die), a write to a
 child that exited, the refusals, and `FindOnPath`. A watchdog terminates a child that hangs, so a deadlock fails the
 test instead of hanging the run.
 

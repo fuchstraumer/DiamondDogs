@@ -94,6 +94,15 @@ else()
     set(foundation_process_source_files)
 endif()
 
+# another platform adds one source file beside these
+set(foundation_system_source_files "include/system/MemoryInfo.hpp")
+
+if(WIN32)
+    list(APPEND foundation_system_source_files "src/system/MemoryInfoWin32.cpp")
+elseif(EMSCRIPTEN)
+    list(APPEND foundation_system_source_files "src/system/MemoryInfoEmscripten.cpp")
+endif()
+
 set(foundation_reflect_source_files
     "include/reflect/Describe.hpp"
     "include/reflect/TypeInfo.hpp"
@@ -217,6 +226,7 @@ source_group("io" FILES ${foundation_io_source_files})
 source_group("net" FILES ${foundation_net_source_files})
 source_group("process" FILES ${foundation_process_source_files})
 source_group("reflect" FILES ${foundation_reflect_source_files})
+source_group("system" FILES ${foundation_system_source_files})
 source_group("containers" FILES ${foundation_containers_source_files})
 source_group("threading" FILES ${threading_source_files} ${threading_platform_source_files})
 source_group("timing" FILES ${timing_source_files} ${timing_platform_source_files})
@@ -233,6 +243,7 @@ add_library(foundation STATIC
     ${foundation_net_source_files}
     ${foundation_process_source_files}
     ${foundation_reflect_source_files}
+    ${foundation_system_source_files}
     ${foundation_source_files}
     ${foundation_containers_source_files}
     ${threading_source_files}

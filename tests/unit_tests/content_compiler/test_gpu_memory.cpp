@@ -3,18 +3,20 @@
 
 #include "test_executor_kinds.hpp"
 #include "test_kinds.hpp"
+#include "ContentDiagnostic.hpp"
 #include "ContentTypes.hpp"
 #include "Executor.hpp"
 #include "ExecutorTypes.hpp"
-#include "GpuMemoryQueue.hpp"
 #include "Ingest.hpp"
 #include "KindRegistry.hpp"
+#include "MemoryQueue.hpp"
 #include "ParamsBox.hpp"
 #include "RecipeTable.hpp"
 #include "async/Scheduler.hpp"
 #include "async/Task.hpp"
 #include "async/Yield.hpp"
 #include "reflect/Describe.hpp"
+#include "system/MemoryInfo.hpp"
 
 #include <algorithm>
 #include <array>
@@ -24,6 +26,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string_view>
 #include <tuple>
 #include <vector>
@@ -38,6 +41,7 @@ struct HeavyParams
 {
     int32_t Tag{ 0 };
     int32_t Units{ 0 };
+    uint64_t RamBytes{ 0 };
 };
 
 }
@@ -55,6 +59,7 @@ struct Describe<gpumemorytest::HeavyParams>
     {
         Field<T, int32_t>{ "Tag", &T::Tag },
         Field<T, int32_t>{ "Units", &T::Units },
+        Field<T, uint64_t>{ "RamBytes", &T::RamBytes },
     };
 };
 
@@ -77,6 +82,12 @@ namespace
     constexpr int32_t k_Below = 5;
     constexpr int32_t k_Huge = 6;
     constexpr int32_t k_SizedByInput = 7;
+    constexpr int32_t k_Ram = 8;
+    constexpr int32_t k_OtherRam = 9;
+    constexpr int32_t k_BelowRam = 10;
+    constexpr int32_t k_TooMuchRam = 11;
+
+    constexpr uint64_t k_RamBytes = 1000;
 
     // a heavy node with this many units takes the number from its input
     constexpr int32_t k_UnitsFromInput = -1;
@@ -94,7 +105,7 @@ namespace
 
     HeavyControls g_Heavy;
 
-    // states its memory from its params or from its input: Units gigabytes
+    // states its GPU memory from its params or from its input: Units gigabytes. RamBytes is a number of bytes
     struct HeavyKind
     {
         static constexpr std::string_view Name{ "memorytest.Heavy" };
@@ -111,6 +122,7 @@ namespace
         };
 
         static uint64_t GpuMemoryBytes(const Params& params, const cc::Inputs& inputs);
+        static uint64_t RamBytes(const Params& params, const cc::Inputs& inputs);
         static foundation::Task<cc::KindResult> Run(const Params& params, cc::Inputs inputs, cc::Context& context);
     };
 
@@ -129,14 +141,22 @@ namespace
         static constexpr uint64_t GpuMemoryBytes{ 1 };
     };
 
+    struct ReturnsSignedRamKind : HeavyKind
+    {
+        static int32_t RamBytes(const Params& params, const cc::Inputs& inputs);
+    };
+
     static_assert(cc::Kind<HeavyKind>);
     // a wrong form must not compile, or the kind would run with no limit and nobody would notice
     static_assert(!cc::Kind<TakesNoInputsKind>);
     static_assert(!cc::Kind<ReturnsSignedKind>);
     static_assert(!cc::Kind<StatesAConstantKind>);
+    static_assert(!cc::Kind<ReturnsSignedRamKind>);
 
     // Number -> each heavy node; Large -> Below. The budget is 16 units: Large and OtherLarge need 10 each, Huge 14,
-    // Small and Below 4, Free 0, SizedByInput 5 (the Number). Unused results are freed at once. Declare every Root after the fixture.
+    // Small and Below 4, Free 0, SizedByInput 5 (the Number). Ram, OtherRam and BelowRam need k_RamBytes of RAM each and
+    // no GPU memory, and Ram -> BelowRam. TooMuchRam states more than any machine has, and TooMuchRam -> BelowTooMuch.
+    // Unused results are freed at once. Declare every Root after the fixture.
     class MemoryFixture
     {
     public:
@@ -152,6 +172,11 @@ namespace
         cc::RecipeId Below;
         cc::RecipeId Huge;
         cc::RecipeId SizedByInput;
+        cc::RecipeId Ram;
+        cc::RecipeId OtherRam;
+        cc::RecipeId BelowRam;
+        cc::RecipeId TooMuchRam;
+        cc::RecipeId BelowTooMuch;
 
         foundation::Scheduler Scheduler;
         std::unique_ptr<cc::Executor> Executor;
@@ -161,132 +186,243 @@ namespace
         cc::RecipeTable recipes;
     };
 
-    std::vector<uint32_t> TakeAll(cc::GpuMemoryQueue& queue);
+    cc::MemoryAmounts Gpu(uint64_t bytes);
+    cc::MemoryAmounts Ram(uint64_t bytes);
+    std::vector<uint32_t> TakeAll(cc::MemoryQueue& queue);
 }
 
-TEST(GpuMemoryQueueTest, RunsThatFitStartTogetherAndTheNextOneWaits)
+TEST(MemoryQueueTest, RunsThatFitStartTogetherAndTheNextOneWaits)
 {
-    cc::GpuMemoryQueue queue;
-    queue.SetBudget(16);
-    queue.Add(cc::RecipeId{ 1 }, 8);
-    queue.Add(cc::RecipeId{ 2 }, 8);
-    queue.Add(cc::RecipeId{ 3 }, 8);
+    cc::MemoryQueue queue;
+    queue.SetGpuBudget(16);
+    queue.Add(cc::RecipeId{ 1 }, Gpu(8));
+    queue.Add(cc::RecipeId{ 2 }, Gpu(8));
+    queue.Add(cc::RecipeId{ 3 }, Gpu(8));
 
     EXPECT_THAT(TakeAll(queue), ElementsAre(1u, 2u));
-    EXPECT_EQ(queue.HeldBytes(), 16u);
+    EXPECT_EQ(queue.Held().GpuBytes, 16u);
 
     queue.Release(cc::RecipeId{ 1 });
     EXPECT_THAT(TakeAll(queue), ElementsAre(3u));
 }
 
-TEST(GpuMemoryQueueTest, WithNoBudgetTheRunsTakeTurns)
+TEST(MemoryQueueTest, WithNoBudgetTheRunsTakeTurns)
 {
-    cc::GpuMemoryQueue queue;
-    queue.Add(cc::RecipeId{ 1 }, 1);
-    queue.Add(cc::RecipeId{ 2 }, 1);
+    cc::MemoryQueue queue;
+    queue.Add(cc::RecipeId{ 1 }, Gpu(1));
+    queue.Add(cc::RecipeId{ 2 }, Gpu(1));
 
     EXPECT_THAT(TakeAll(queue), ElementsAre(1u));
     queue.Release(cc::RecipeId{ 1 });
     EXPECT_THAT(TakeAll(queue), ElementsAre(2u));
 }
 
-TEST(GpuMemoryQueueTest, ARunLargerThanTheBudgetRunsAlone)
+TEST(MemoryQueueTest, ARunLargerThanTheBudgetRunsAlone)
 {
-    cc::GpuMemoryQueue queue;
-    queue.SetBudget(16);
-    queue.Add(cc::RecipeId{ 1 }, 4);
+    cc::MemoryQueue queue;
+    queue.SetGpuBudget(16);
+    queue.Add(cc::RecipeId{ 1 }, Gpu(4));
     ASSERT_THAT(TakeAll(queue), ElementsAre(1u));
 
     // so large that a sum with it would wrap
-    queue.Add(cc::RecipeId{ 2 }, std::numeric_limits<uint64_t>::max());
+    queue.Add(cc::RecipeId{ 2 }, Gpu(std::numeric_limits<uint64_t>::max()));
     EXPECT_THAT(TakeAll(queue), IsEmpty());
     queue.Release(cc::RecipeId{ 1 });
     EXPECT_THAT(TakeAll(queue), ElementsAre(2u));
 
-    queue.Add(cc::RecipeId{ 3 }, 1);
+    queue.Add(cc::RecipeId{ 3 }, Gpu(1));
     EXPECT_THAT(TakeAll(queue), IsEmpty());
     queue.Release(cc::RecipeId{ 2 });
     EXPECT_THAT(TakeAll(queue), ElementsAre(3u));
 }
 
-TEST(GpuMemoryQueueTest, ASmallRunPassesALargeOneThatCouldNotStartAnyway)
+TEST(MemoryQueueTest, ASmallRunPassesALargeOneThatCouldNotStartAnyway)
 {
-    cc::GpuMemoryQueue queue;
-    queue.SetBudget(16);
-    queue.Add(cc::RecipeId{ 1 }, 10);
-    queue.Add(cc::RecipeId{ 2 }, 10);
-    queue.Add(cc::RecipeId{ 3 }, 4);
+    cc::MemoryQueue queue;
+    queue.SetGpuBudget(16);
+    queue.Add(cc::RecipeId{ 1 }, Gpu(10));
+    queue.Add(cc::RecipeId{ 2 }, Gpu(10));
+    queue.Add(cc::RecipeId{ 3 }, Gpu(4));
 
     EXPECT_THAT(TakeAll(queue), ElementsAre(1u, 3u));
 }
 
-TEST(GpuMemoryQueueTest, SmallRunsCannotKeepALargeOneWaitingForEver)
+TEST(MemoryQueueTest, SmallRunsCannotKeepALargeOneWaitingForEver)
 {
-    cc::GpuMemoryQueue queue;
-    queue.SetBudget(16);
-    queue.Add(cc::RecipeId{ 1 }, 10);
-    queue.Add(cc::RecipeId{ 2 }, 14);
-    queue.Add(cc::RecipeId{ 3 }, 4);
+    cc::MemoryQueue queue;
+    queue.SetGpuBudget(16);
+    queue.Add(cc::RecipeId{ 1 }, Gpu(10));
+    queue.Add(cc::RecipeId{ 2 }, Gpu(14));
+    queue.Add(cc::RecipeId{ 3 }, Gpu(4));
     ASSERT_THAT(TakeAll(queue), ElementsAre(1u, 3u));
 
     // only the run that passed holds the large one back now, so no other may pass
     queue.Release(cc::RecipeId{ 1 });
-    queue.Add(cc::RecipeId{ 4 }, 4);
+    queue.Add(cc::RecipeId{ 4 }, Gpu(4));
     EXPECT_THAT(TakeAll(queue), IsEmpty());
+
+    // run 3 is older than run 5 and holds it back, which must not let run 6 pass run 2
+    queue.Add(cc::RecipeId{ 5 }, Gpu(14));
+    queue.Add(cc::RecipeId{ 6 }, Gpu(4));
+    EXPECT_THAT(TakeAll(queue), IsEmpty());
+    // RAM is not what run 2 waits for
+    queue.Add(cc::RecipeId{ 7 }, Ram(4));
+    EXPECT_THAT(TakeAll(queue), ElementsAre(7u));
 
     queue.Release(cc::RecipeId{ 3 });
     EXPECT_THAT(TakeAll(queue), ElementsAre(2u));
 }
 
-TEST(GpuMemoryQueueTest, ASmallRunPassesTheThirdLargeOneWhileTheSecondRuns)
+TEST(MemoryQueueTest, ASmallRunPassesTheThirdLargeOneWhileTheSecondRuns)
 {
-    cc::GpuMemoryQueue queue;
-    queue.SetBudget(16);
-    queue.Add(cc::RecipeId{ 1 }, 10);
-    queue.Add(cc::RecipeId{ 2 }, 10);
-    queue.Add(cc::RecipeId{ 3 }, 10);
+    cc::MemoryQueue queue;
+    queue.SetGpuBudget(16);
+    queue.Add(cc::RecipeId{ 1 }, Gpu(10));
+    queue.Add(cc::RecipeId{ 2 }, Gpu(10));
+    queue.Add(cc::RecipeId{ 3 }, Gpu(10));
     ASSERT_THAT(TakeAll(queue), ElementsAre(1u));
     queue.Release(cc::RecipeId{ 1 });
     ASSERT_THAT(TakeAll(queue), ElementsAre(2u));
 
     // run 2 started after 3 joined, and it did not pass 3
-    queue.Add(cc::RecipeId{ 4 }, 4);
+    queue.Add(cc::RecipeId{ 4 }, Gpu(4));
     EXPECT_THAT(TakeAll(queue), ElementsAre(4u));
 }
 
-TEST(GpuMemoryQueueTest, ARemovedRunMakesWayForTheNext)
+TEST(MemoryQueueTest, ARemovedRunMakesWayForTheNext)
 {
-    cc::GpuMemoryQueue queue;
-    queue.SetBudget(16);
-    queue.Add(cc::RecipeId{ 1 }, 4);
+    cc::MemoryQueue queue;
+    queue.SetGpuBudget(16);
+    queue.Add(cc::RecipeId{ 1 }, Gpu(4));
     ASSERT_THAT(TakeAll(queue), ElementsAre(1u));
-    queue.Add(cc::RecipeId{ 2 }, 16);
-    queue.Add(cc::RecipeId{ 3 }, 12);
+    queue.Add(cc::RecipeId{ 2 }, Gpu(16));
+    queue.Add(cc::RecipeId{ 3 }, Gpu(12));
     ASSERT_THAT(TakeAll(queue), ElementsAre(3u));
-    queue.Add(cc::RecipeId{ 4 }, 12);
+    queue.Add(cc::RecipeId{ 4 }, Gpu(12));
     queue.Release(cc::RecipeId{ 1 });
     queue.Remove(cc::RecipeId{ 2 });
     EXPECT_THAT(TakeAll(queue), IsEmpty());
 
     queue.Release(cc::RecipeId{ 3 });
     EXPECT_THAT(TakeAll(queue), ElementsAre(4u));
-    EXPECT_EQ(queue.HeldBytes(), 12u);
+    EXPECT_EQ(queue.Held().GpuBytes, 12u);
 }
 
-TEST(GpuMemoryQueueTest, ASmallerBudgetLetsTheRunsThatStartedFinish)
+TEST(MemoryQueueTest, ASmallerBudgetLetsTheRunsThatStartedFinish)
 {
-    cc::GpuMemoryQueue queue;
-    queue.SetBudget(16);
-    queue.Add(cc::RecipeId{ 1 }, 8);
-    queue.Add(cc::RecipeId{ 2 }, 8);
+    cc::MemoryQueue queue;
+    queue.SetGpuBudget(16);
+    queue.Add(cc::RecipeId{ 1 }, Gpu(8));
+    queue.Add(cc::RecipeId{ 2 }, Gpu(8));
     ASSERT_THAT(TakeAll(queue), ElementsAre(1u, 2u));
 
-    queue.SetBudget(8);
-    queue.Add(cc::RecipeId{ 3 }, 8);
+    queue.SetGpuBudget(8);
+    queue.Add(cc::RecipeId{ 3 }, Gpu(8));
     queue.Release(cc::RecipeId{ 1 });
     EXPECT_THAT(TakeAll(queue), IsEmpty());
     queue.Release(cc::RecipeId{ 2 });
     EXPECT_THAT(TakeAll(queue), ElementsAre(3u));
+}
+
+TEST(MemoryQueueTest, ARunThatWaitsForOneMemoryDoesNotHoldUpTheOther)
+{
+    cc::MemoryQueue queue;
+    queue.SetGpuBudget(16);
+    queue.SetRamBudget(16);
+    queue.Add(cc::RecipeId{ 1 }, Gpu(10));
+    queue.Add(cc::RecipeId{ 2 }, Ram(10));
+    queue.Add(cc::RecipeId{ 3 }, Gpu(10));
+    queue.Add(cc::RecipeId{ 4 }, Ram(4));
+
+    EXPECT_THAT(TakeAll(queue), ElementsAre(1u, 2u, 4u));
+    EXPECT_EQ(queue.Held().GpuBytes, 10u);
+    EXPECT_EQ(queue.Held().RamBytes, 14u);
+}
+
+TEST(MemoryQueueTest, ARunTakesBothMemoriesOrNone)
+{
+    cc::MemoryQueue queue;
+    queue.SetGpuBudget(16);
+    queue.SetRamBudget(16);
+    queue.Add(cc::RecipeId{ 1 }, Gpu(10));
+    queue.Add(cc::RecipeId{ 2 }, { .GpuBytes = 10, .RamBytes = 10 });
+    ASSERT_THAT(TakeAll(queue), ElementsAre(1u));
+    EXPECT_EQ(queue.Held().RamBytes, 0u);
+
+    queue.Release(cc::RecipeId{ 1 });
+    EXPECT_THAT(TakeAll(queue), ElementsAre(2u));
+    EXPECT_EQ(queue.Held().RamBytes, 10u);
+}
+
+TEST(MemoryQueueTest, ARunTooLargeForOneMemoryIsAloneOnlyThere)
+{
+    cc::MemoryQueue queue;
+    queue.SetGpuBudget(16);
+    queue.SetRamBudget(16);
+    queue.Add(cc::RecipeId{ 1 }, Ram(4));
+    queue.Add(cc::RecipeId{ 2 }, Gpu(100));
+    queue.Add(cc::RecipeId{ 3 }, Gpu(1));
+    queue.Add(cc::RecipeId{ 4 }, Ram(4));
+
+    EXPECT_THAT(TakeAll(queue), ElementsAre(1u, 2u, 4u));
+}
+
+TEST(MemoryQueueTest, SmallRunsCannotKeepAMixedRunWaitingForEver)
+{
+    cc::MemoryQueue queue;
+    queue.SetGpuBudget(16);
+    queue.SetRamBudget(16);
+    queue.Add(cc::RecipeId{ 1 }, Gpu(10));
+    queue.Add(cc::RecipeId{ 2 }, { .GpuBytes = 14, .RamBytes = 14 });
+    queue.Add(cc::RecipeId{ 3 }, Ram(4));
+    // run 1 keeps run 2 out anyway, so run 3 passes
+    ASSERT_THAT(TakeAll(queue), ElementsAre(1u, 3u));
+
+    // only run 3 keeps it out now, and through RAM alone
+    queue.Release(cc::RecipeId{ 1 });
+    queue.Add(cc::RecipeId{ 4 }, Ram(4));
+    queue.Add(cc::RecipeId{ 5 }, Gpu(4));
+    EXPECT_THAT(TakeAll(queue), IsEmpty());
+
+    queue.Release(cc::RecipeId{ 3 });
+    EXPECT_THAT(TakeAll(queue), ElementsAre(2u));
+}
+
+TEST(MemoryQueueTest, SmallRunsCannotPassTheFirstRunThatWaitsForTheirMemory)
+{
+    cc::MemoryQueue queue;
+    queue.SetGpuBudget(16);
+    queue.SetRamBudget(16);
+    queue.Add(cc::RecipeId{ 1 }, Gpu(10));
+    queue.Add(cc::RecipeId{ 2 }, Gpu(10));
+    queue.Add(cc::RecipeId{ 3 }, Ram(4));
+    ASSERT_THAT(TakeAll(queue), ElementsAre(1u, 3u));
+    queue.Add(cc::RecipeId{ 4 }, Ram(14));
+    queue.Add(cc::RecipeId{ 5 }, Ram(4));
+    // run 3 is older than run 4 and keeps it out, so run 5 may pass
+    ASSERT_THAT(TakeAll(queue), ElementsAre(5u));
+
+    // run 2 is the oldest and waits for GPU memory. for RAM, the first in line is run 4
+    queue.Release(cc::RecipeId{ 3 });
+    queue.Add(cc::RecipeId{ 6 }, Ram(4));
+    EXPECT_THAT(TakeAll(queue), IsEmpty());
+
+    queue.Release(cc::RecipeId{ 5 });
+    EXPECT_THAT(TakeAll(queue), ElementsAre(4u));
+}
+
+TEST(MemoryQueueTest, TheDefaultRamBudgetLeavesAnEighthOfTheMachineFree)
+{
+    using foundation::system::SystemMemory;
+
+    const SystemMemory calm{ .TotalRamBytes = 32, .AvailableRamBytes = 20, .CommitLimitBytes = 100, .AvailableCommitBytes = 80 };
+    EXPECT_EQ(cc::DefaultRamBudget(calm), 16u);
+
+    const SystemMemory fullPageFile{ .TotalRamBytes = 32, .AvailableRamBytes = 20, .CommitLimitBytes = 40, .AvailableCommitBytes = 10 };
+    EXPECT_EQ(cc::DefaultRamBudget(fullPageFile), 6u);
+
+    const SystemMemory busy{ .TotalRamBytes = 32, .AvailableRamBytes = 3, .CommitLimitBytes = 100, .AvailableCommitBytes = 80 };
+    EXPECT_EQ(cc::DefaultRamBudget(busy), 0u);
 }
 
 TEST(GpuMemoryTest, ALargeRunWaitsAndStartsInTheTickThatFreesTheMemory)
@@ -531,8 +667,178 @@ TEST(GpuMemoryTest, ShutdownEmptiesTheQueue)
     EXPECT_EQ(fixture.Executor->GpuMemoryInUse(), 0u);
 }
 
+TEST(RetryTest, ARetryRunsTheFailedInputAgainForEveryRootThatItStopped)
+{
+    MemoryFixture fixture;
+    cc::Root below{ *fixture.Executor };
+    cc::Root large{ *fixture.Executor };
+    cc::Root alsoLarge{ *fixture.Executor };
+    cc::Root other{ *fixture.Executor };
+    below.Retarget(fixture.Below, cc::Transience::Transient);
+    large.Retarget(fixture.Large, cc::Transience::Transient);
+    alsoLarge.Retarget(fixture.Large, cc::Transience::Transient);
+    other.Retarget(fixture.TooMuchRam, cc::Transience::Transient);
+    g_Heavy.Fail = { k_Large };
+    fixture.Scheduler.Tick();
+    ASSERT_EQ(below.View().Error.Code, cc::ContentErrorCode::InputFailed);
+    ASSERT_EQ(large.View().Error.Code, cc::ContentErrorCode::KindFailed);
+
+    g_Heavy.Fail = {};
+    g_Heavy.Finish = { k_Large, k_Below };
+    below.Retry();
+    EXPECT_EQ(below.View().Error.Code, cc::ContentErrorCode::Invalid);
+    EXPECT_EQ(large.View().Error.Code, cc::ContentErrorCode::Invalid);
+    fixture.Scheduler.Tick();
+
+    EXPECT_THAT(g_Heavy.Started, ElementsAre(k_Large, k_Large, k_Below));
+    EXPECT_EQ(below.View().State, cc::TargetState::Succeeded);
+    EXPECT_FALSE(large.View().Stale);
+    EXPECT_FALSE(alsoLarge.View().Stale);
+    EXPECT_EQ(other.View().State, cc::TargetState::Failed);
+
+    // a row that was counted wrongly would keep its result
+    below.Clear();
+    large.Clear();
+    EXPECT_EQ(large.View().Outputs.size(), 1u);
+    alsoLarge.Clear();
+    EXPECT_EQ(fixture.Executor->UnusedTransientBytes(), 0u);
+    fixture.Scheduler.Tick();
+    large.Retarget(fixture.Large, cc::Transience::Transient);
+    fixture.Scheduler.Tick();
+    EXPECT_THAT(g_Heavy.Started, ElementsAre(k_Large, k_Large, k_Below, k_Large));
+}
+
+TEST(RetryTest, ARetryDoesNothingWithoutAFailure)
+{
+    MemoryFixture fixture;
+    cc::Root root{ *fixture.Executor };
+    root.Retry();
+    root.Retarget(fixture.Large, cc::Transience::Transient);
+    fixture.Scheduler.Tick();
+    root.Retry();
+    g_Heavy.Finish = { k_Large };
+    fixture.Scheduler.Tick();
+    root.Retry();
+    fixture.Scheduler.Tick();
+
+    EXPECT_THAT(g_Heavy.Started, ElementsAre(k_Large));
+    EXPECT_EQ(root.View().State, cc::TargetState::Succeeded);
+}
+
+TEST(RetryTest, ARunThatFailsAgainReportsANewFailure)
+{
+    MemoryFixture fixture;
+    cc::Root root{ *fixture.Executor };
+    root.Retarget(fixture.TooMuchRam, cc::Transience::Transient);
+    fixture.Scheduler.Tick();
+    const cc::FailureId first = root.View().Error.Failure;
+
+    root.Retry();
+    fixture.Scheduler.Tick();
+
+    EXPECT_EQ(root.View().State, cc::TargetState::Failed);
+    EXPECT_NE(root.View().Error.Failure, first);
+}
+
+TEST(RamBudgetTest, ARunWaitsUntilItsRamFits)
+{
+    MemoryFixture fixture;
+    fixture.Executor->SetRamBudget(k_RamBytes * 3 / 2);
+    cc::Root first{ *fixture.Executor };
+    cc::Root second{ *fixture.Executor };
+    cc::Root gpu{ *fixture.Executor };
+    first.Retarget(fixture.Ram, cc::Transience::Committed);
+    second.Retarget(fixture.OtherRam, cc::Transience::Committed);
+    gpu.Retarget(fixture.Large, cc::Transience::Committed);
+    fixture.Scheduler.Tick();
+
+    EXPECT_THAT(g_Heavy.Started, ElementsAre(k_Ram, k_Large));
+    EXPECT_EQ(second.View().State, cc::TargetState::WaitingForMemory);
+    EXPECT_EQ(fixture.Executor->RamInUse(), k_RamBytes);
+    EXPECT_EQ(fixture.Executor->GpuMemoryInUse(), 10 * k_BytesPerUnit);
+
+    g_Heavy.Finish = { k_Ram };
+    fixture.Scheduler.Tick();
+    EXPECT_THAT(g_Heavy.Started, ElementsAre(k_Ram, k_Large, k_OtherRam));
+}
+
+TEST(RamBudgetTest, ALargerRamBudgetStartsAWaitingRun)
+{
+    MemoryFixture fixture;
+    fixture.Executor->SetRamBudget(k_RamBytes);
+    cc::Root first{ *fixture.Executor };
+    cc::Root second{ *fixture.Executor };
+    first.Retarget(fixture.Ram, cc::Transience::Committed);
+    second.Retarget(fixture.OtherRam, cc::Transience::Committed);
+    fixture.Scheduler.Tick();
+    ASSERT_THAT(g_Heavy.Started, ElementsAre(k_Ram));
+
+    fixture.Executor->SetRamBudget(2 * k_RamBytes);
+    fixture.Scheduler.Tick();
+    EXPECT_THAT(g_Heavy.Started, ElementsAre(k_Ram, k_OtherRam));
+}
+
+TEST(RamBudgetTest, ABudgetOfZeroStaysZero)
+{
+    MemoryFixture fixture;
+    fixture.Executor->SetRamBudget(0);
+    cc::Root first{ *fixture.Executor };
+    cc::Root second{ *fixture.Executor };
+    first.Retarget(fixture.Ram, cc::Transience::Committed);
+    second.Retarget(fixture.OtherRam, cc::Transience::Committed);
+    fixture.Scheduler.Tick();
+
+    EXPECT_THAT(g_Heavy.Started, ElementsAre(k_Ram));
+}
+
+TEST(RamBudgetTest, WithoutACallTheBudgetComesFromTheMachine)
+{
+    const std::optional<foundation::system::SystemMemory> memory = foundation::system::QuerySystemMemory();
+    ASSERT_TRUE(memory.has_value());
+
+    if (cc::DefaultRamBudget(*memory) < k_BytesPerUnit)
+    {
+        GTEST_SKIP() << "too little RAM is available to prove it";
+    }
+
+    MemoryFixture fixture;
+    cc::Root first{ *fixture.Executor };
+    cc::Root second{ *fixture.Executor };
+    first.Retarget(fixture.Ram, cc::Transience::Committed);
+    second.Retarget(fixture.OtherRam, cc::Transience::Committed);
+    fixture.Scheduler.Tick();
+
+    EXPECT_THAT(g_Heavy.Started, ElementsAre(k_Ram, k_OtherRam));
+}
+
+TEST(RamBudgetTest, ARunThatNeedsMoreRamThanTheMachineHasFailsWithAMessage)
+{
+    MemoryFixture fixture;
+    cc::Root running{ *fixture.Executor };
+    cc::Root refused{ *fixture.Executor };
+    running.Retarget(fixture.Ram, cc::Transience::Committed);
+    refused.Retarget(fixture.BelowTooMuch, cc::Transience::Committed);
+    fixture.Scheduler.Tick();
+
+    // it does not wait for the run that holds RAM
+    EXPECT_THAT(g_Heavy.Started, ElementsAre(k_Ram));
+    EXPECT_EQ(fixture.Executor->RamInUse(), k_RamBytes);
+    const cc::ContentError error = refused.View().Error;
+    ASSERT_EQ(error.Code, cc::ContentErrorCode::InputFailed);
+    EXPECT_EQ(error.Origin, fixture.TooMuchRam);
+    const std::span<const cc::Diagnostic> diagnostics = fixture.Executor->FailureDiagnostics(error.Failure);
+    ASSERT_EQ(diagnostics.size(), 1u);
+    EXPECT_EQ(diagnostics[0].Code, cc::DiagnosticCode::NotEnoughRam);
+    EXPECT_THAT(diagnostics[0].Message, testing::HasSubstr("memorytest.Heavy"));
+}
+
 namespace
 {
+    uint64_t HeavyKind::RamBytes(const Params& params, const cc::Inputs&)
+    {
+        return params.RamBytes;
+    }
+
     uint64_t HeavyKind::GpuMemoryBytes(const Params& params, const cc::Inputs& inputs)
     {
         const bool isFromInput = params.Units == k_UnitsFromInput;
@@ -586,7 +892,7 @@ namespace
                                                 cc::ParamsBox::Make(cctest::NumberParams{ k_SourceValue }));
         const auto addHeavy = [&graph](int32_t tag, int32_t units, uint32_t source)
         {
-            const uint32_t node = cctest::AddNode(graph, HeavyKind::Name, cc::ParamsBox::Make(HeavyParams{ tag, units }));
+            const uint32_t node = cctest::AddNode(graph, HeavyKind::Name, cc::ParamsBox::Make(HeavyParams{ tag, units, 0 }));
             cctest::Connect(graph, source, "Value", node, "Source");
 
             return node;
@@ -598,6 +904,18 @@ namespace
         const uint32_t below = addHeavy(k_Below, 4, large);
         const uint32_t huge = addHeavy(k_Huge, 14, number);
         const uint32_t sizedByInput = addHeavy(k_SizedByInput, k_UnitsFromInput, number);
+        const auto addRam = [&graph](int32_t tag, uint64_t bytes, uint32_t source)
+        {
+            const uint32_t node = cctest::AddNode(graph, HeavyKind::Name, cc::ParamsBox::Make(HeavyParams{ tag, 0, bytes }));
+            cctest::Connect(graph, source, "Value", node, "Source");
+
+            return node;
+        };
+        const uint32_t ram = addRam(k_Ram, k_RamBytes, number);
+        const uint32_t otherRam = addRam(k_OtherRam, k_RamBytes, number);
+        const uint32_t belowRam = addRam(k_BelowRam, k_RamBytes, ram);
+        const uint32_t tooMuchRam = addRam(k_TooMuchRam, std::numeric_limits<uint64_t>::max(), number);
+        const uint32_t belowTooMuch = addRam(k_BelowRam, k_RamBytes, tooMuchRam);
 
         const auto ingest = cc::Ingest(graph, registry, recipes);
 
@@ -615,6 +933,11 @@ namespace
         Below = ids[below];
         Huge = ids[huge];
         SizedByInput = ids[sizedByInput];
+        Ram = ids[ram];
+        OtherRam = ids[otherRam];
+        BelowRam = ids[belowRam];
+        TooMuchRam = ids[tooMuchRam];
+        BelowTooMuch = ids[belowTooMuch];
 
         Executor = std::make_unique<cc::Executor>(Scheduler, registry, recipes);
         Executor->SetTransientBudget(0);
@@ -623,7 +946,8 @@ namespace
 
     MemoryFixture::~MemoryFixture()
     {
-        g_Heavy.Finish = { k_Large, k_OtherLarge, k_Small, k_Free, k_Below, k_Huge, k_SizedByInput };
+        g_Heavy.Finish = { k_Large, k_OtherLarge, k_Small, k_Free, k_Below, k_Huge, k_SizedByInput,
+                           k_Ram, k_OtherRam, k_BelowRam };
         Executor->Shutdown();
 
         for (int32_t tick = 0; tick < k_MaxTeardownTicks && !Executor->Idle(); ++tick)
@@ -637,7 +961,17 @@ namespace
         Executor.reset();
     }
 
-    std::vector<uint32_t> TakeAll(cc::GpuMemoryQueue& queue)
+    cc::MemoryAmounts Gpu(uint64_t bytes)
+    {
+        return cc::MemoryAmounts{ .GpuBytes = bytes };
+    }
+
+    cc::MemoryAmounts Ram(uint64_t bytes)
+    {
+        return cc::MemoryAmounts{ .RamBytes = bytes };
+    }
+
+    std::vector<uint32_t> TakeAll(cc::MemoryQueue& queue)
     {
         std::vector<uint32_t> taken;
 

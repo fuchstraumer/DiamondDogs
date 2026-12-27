@@ -72,7 +72,8 @@ namespace
     [[nodiscard]] OwnedHandle OpenInheritableNullDevice(DWORD access) noexcept;
     [[nodiscard]] ProcessResult MakeStdin(StdinMode mode, StandardHandles& handles) noexcept;
     [[nodiscard]] ProcessResult MakeOutput(OutputMode mode, DWORD standard_handle, OwnedHandle& child_end, OwnedHandle& parent_end) noexcept;
-    [[nodiscard]] OwnedHandle CreateKillOnCloseJob() noexcept;
+    [[nodiscard]] OwnedHandle CreateKillOnCloseJob(uint64_t max_memory_bytes) noexcept;
+    [[nodiscard]] uint64_t PeakMemoryOf(HANDLE job) noexcept;
     [[nodiscard]] bool UsesParentConsole(const ChildProcessDescription& description) noexcept;
     void ReadUntilEnd(HANDLE pipe, CapturedOutput* output) noexcept;
 }
@@ -151,7 +152,7 @@ namespace foundation::process
             return std::unexpected(ProcessResult::PipeFailed);
         }
 
-        OwnedHandle job = CreateKillOnCloseJob();
+        OwnedHandle job = CreateKillOnCloseJob(description.MaxMemoryBytes);
 
         if (!job.IsOpen())
         {
@@ -343,6 +344,7 @@ namespace foundation::process
 
         ChildExit exit = std::move(state->Exit);
         exit.ExitCode = static_cast<int32_t>(exitCode);
+        exit.PeakMemoryBytes = PeakMemoryOf(state->Job.Get());
         exit.Terminated = state->TerminateCalled.load(std::memory_order_acquire) && exitCode == k_TerminatedExitCode;
 
         return exit;
@@ -610,7 +612,7 @@ namespace
         return child_end.IsOpen() ? ProcessResult::Success : ProcessResult::PipeFailed;
     }
 
-    OwnedHandle CreateKillOnCloseJob() noexcept
+    OwnedHandle CreateKillOnCloseJob(uint64_t max_memory_bytes) noexcept
     {
         OwnedHandle job{ CreateJobObjectW(nullptr, nullptr) };
 
@@ -622,12 +624,26 @@ namespace
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
         limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
 
+        if (max_memory_bytes > 0)
+        {
+            limits.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_JOB_MEMORY;
+            limits.JobMemoryLimit = max_memory_bytes;
+        }
+
         if (!SetInformationJobObject(job.Get(), JobObjectExtendedLimitInformation, &limits, sizeof(limits)))
         {
             job.Close();
         }
 
         return job;
+    }
+
+    uint64_t PeakMemoryOf(HANDLE job) noexcept
+    {
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION usage{};
+        const BOOL answered = QueryInformationJobObject(job, JobObjectExtendedLimitInformation, &usage, sizeof(usage), nullptr);
+
+        return answered ? usage.PeakJobMemoryUsed : 0;
     }
 
     bool UsesParentConsole(const ChildProcessDescription& description) noexcept

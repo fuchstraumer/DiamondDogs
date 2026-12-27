@@ -30,6 +30,19 @@
 #include <utility>
 #include <vector>
 
+namespace cc
+{
+
+struct StoredFile
+{
+    std::filesystem::path Path;
+    foundation::content::RecipeKey Key;
+    uint64_t Size{ 0 };
+    std::filesystem::file_time_type LastUsed;
+};
+
+}
+
 namespace
 {
     using foundation::content::RecipeKey;
@@ -78,15 +91,17 @@ namespace
         std::span<const std::byte> Recipe;
     };
 
-    struct StoredFile
+    struct StoredLayout
     {
-        std::filesystem::path Path;
-        RecipeKey Key;
-        uint64_t Size{ 0 };
-        std::filesystem::file_time_type LastUsed;
+        uint64_t HeadSize{ 0 };
+        // One for each output of the entry.
+        std::vector<uint64_t> Offsets;
+        uint64_t FileSize{ 0 };
     };
 
     [[nodiscard]] uint64_t AlignUp(uint64_t value) noexcept;
+    [[nodiscard]] StoredLayout LayoutOf(const cc::StoreEntry& entry, size_t origin_size);
+    [[nodiscard]] uint64_t TotalSize(std::span<const cc::StoredFile> files) noexcept;
     template<typename T>
     void AppendObject(std::vector<std::byte>& bytes, const T& value);
     [[nodiscard]] foundation::content::Hash128 HashHead(StoredHeader header, std::span<const std::byte> rest);
@@ -99,7 +114,7 @@ namespace
     [[nodiscard]] bool MoveIntoPlace(const std::filesystem::path& unfinished, const std::filesystem::path& target);
     [[nodiscard]] std::filesystem::path UnfinishedPathOf(const std::filesystem::path& target);
     // Matches strictly 32-hex-char .ccresult filenames so unrelated files in Folder are never evicted.
-    [[nodiscard]] std::vector<StoredFile> ListResults(const std::filesystem::path& folder);
+    [[nodiscard]] std::vector<cc::StoredFile> ListResults(const std::filesystem::path& folder);
 }
 
 namespace cc
@@ -131,6 +146,8 @@ std::string_view ToString(StoreError error) noexcept
         return "a name is 1 to 64 letters, digits, spaces, '-' and '_', and does not start or end with a space";
     case StoreError::NameTaken:
         return "the name belongs to another result";
+    case StoreError::NotEnoughDiskSpace:
+        return "the disk would have less free space than the store must leave";
     }
 
     return "Unknown";
@@ -212,28 +229,58 @@ StoreResult<std::vector<Artifact>> ArtifactStore::Load(const RecipeKey& key, std
     return outputs;
 }
 
+StoreError ArtifactStore::MakeRoomFor(const StoreEntry& entry)
+{
+    std::error_code error;
+    const std::filesystem::space_info space = std::filesystem::space(options.Folder, error);
+
+    // no answer is no reason to refuse: Write() fails cleanly on a full disk
+    return error ? StoreError::Success : MakeRoomFor(entry, space.available);
+}
+
+StoreError ArtifactStore::MakeRoomFor(const StoreEntry& entry, uint64_t available_bytes)
+{
+    const uint64_t fileSize = LayoutOf(entry, options.Origin.size()).FileSize;
+    const uint64_t usable = available_bytes > options.MinFreeDiskBytes ? available_bytes - options.MinFreeDiskBytes : 0;
+
+    if (fileSize <= usable)
+    {
+        return StoreError::Success;
+    }
+
+    // the reserve may already be broken, and the file and the reserve can both be any number
+    const uint64_t brokenReserve = options.MinFreeDiskBytes > available_bytes ? options.MinFreeDiskBytes - available_bytes : 0;
+    const uint64_t missing = brokenReserve + (fileSize - usable);
+    const std::optional<std::vector<StoredFile>> files = listUnnamed();
+
+    if (!files.has_value() || missing < brokenReserve || TotalSize(*files) < missing)
+    {
+        return StoreError::NotEnoughDiskSpace;
+    }
+
+    return deleteOldest(*files, missing, RecipeKey{}) >= missing ? StoreError::Success : StoreError::NotEnoughDiskSpace;
+}
+
 StoreError ArtifactStore::Write(const StoreEntry& entry) const
 {
-    const uint64_t headSize = sizeof(StoredHeader) + entry.Outputs.size() * sizeof(StoredOutput) +
-                              entry.Recipe.size() + options.Origin.size();
+    const StoredLayout layout = LayoutOf(entry, options.Origin.size());
     std::vector<StoredOutput> table;
     std::vector<detail::FilePart> parts{ detail::FilePart{} };
-    uint64_t fileSize = headSize;
 
-    for (const Artifact* output : entry.Outputs)
+    for (size_t index = 0; index < entry.Outputs.size(); ++index)
     {
-        assert(output->Kind == ArtifactKind::CpuBytes && "the Kind concept refuses a stored kind with a GPU output");
+        assert(entry.Outputs[index]->Kind == ArtifactKind::CpuBytes &&
+               "the Kind concept refuses a stored kind with a GPU output");
 
-        const std::span<const std::byte> bytes = output->ReadBytes();
+        const std::span<const std::byte> bytes = entry.Outputs[index]->ReadBytes();
         const foundation::content::BlobKey hash = foundation::content::HashBlob(bytes);
-        const uint64_t offset = AlignUp(fileSize);
+        const uint64_t offset = layout.Offsets[index];
         table.push_back(StoredOutput{ offset, bytes.size(), hash.Low, hash.High });
         parts.push_back(detail::FilePart{ offset, bytes });
-        fileSize = offset + bytes.size();
     }
 
     std::vector<std::byte> rest;
-    rest.reserve(headSize - sizeof(StoredHeader));
+    rest.reserve(layout.HeadSize - sizeof(StoredHeader));
 
     for (const StoredOutput& output : table)
     {
@@ -253,14 +300,14 @@ StoreError ArtifactStore::Write(const StoreEntry& entry) const
         .KeyHigh = entry.Key.High,
         .RecipeSize = entry.Recipe.size(),
         .OriginSize = options.Origin.size(),
-        .FileSize = fileSize,
+        .FileSize = layout.FileSize,
     };
     const foundation::content::Hash128 headHash = HashHead(header, rest);
     header.HeadHashLow = headHash.Low;
     header.HeadHashHigh = headHash.High;
 
     std::vector<std::byte> head;
-    head.reserve(headSize);
+    head.reserve(layout.HeadSize);
     AppendObject(head, header);
     head.insert(head.end(), rest.begin(), rest.end());
     parts.front() = detail::FilePart{ 0, head };
@@ -268,7 +315,7 @@ StoreError ArtifactStore::Write(const StoreEntry& entry) const
     const std::filesystem::path target = entryPath(entry.Key);
     const std::filesystem::path unfinished = UnfinishedPathOf(target);
 
-    if (!detail::WriteWholeFile(unfinished, fileSize, parts))
+    if (!detail::WriteWholeFile(unfinished, layout.FileSize, parts))
     {
         std::error_code ignored;
         std::filesystem::remove(unfinished, ignored);
@@ -493,6 +540,24 @@ void ArtifactStore::removeUnfinishedFiles() const
 
 void ArtifactStore::deleteOverLimit(const RecipeKey& newest)
 {
+    const std::optional<std::vector<StoredFile>> files = listUnnamed();
+
+    if (!files.has_value())
+    {
+        return;
+    }
+
+    const uint64_t total = TotalSize(*files);
+
+    if (total > options.MaxUnnamedBytes)
+    {
+        // The entry that was just written stays, even if it alone exceeds MaxUnnamedBytes.
+        deleteOldest(*files, total - options.MaxUnnamedBytes, newest);
+    }
+}
+
+std::optional<std::vector<StoredFile>> ArtifactStore::listUnnamed()
+{
     const StoreResult<std::vector<StoredName>> names = Names();
 
     // Abort eviction if any pin file is unreadable so a protected result cannot be deleted.
@@ -500,7 +565,7 @@ void ArtifactStore::deleteOverLimit(const RecipeKey& newest)
     {
         reportProblem(std::format("a name file in \"{}\" cannot be read, so no old result is deleted",
                                   TextOf(options.Folder)));
-        return;
+        return std::nullopt;
     }
 
     std::vector<StoredFile> files = ListResults(options.Folder);
@@ -510,22 +575,22 @@ void ArtifactStore::deleteOverLimit(const RecipeKey& newest)
     };
     std::erase_if(files, hasName);
     std::ranges::sort(files, {}, &StoredFile::LastUsed);
-    uint64_t total = 0;
+
+    return files;
+}
+
+uint64_t ArtifactStore::deleteOldest(std::span<const StoredFile> files, uint64_t bytes_to_free, const RecipeKey& kept)
+{
+    uint64_t freed = 0;
 
     for (const StoredFile& file : files)
     {
-        total += file.Size;
-    }
-
-    for (const StoredFile& file : files)
-    {
-        if (total <= options.MaxUnnamedBytes)
+        if (freed >= bytes_to_free)
         {
-            return;
+            break;
         }
 
-        // Never evict the entry that was just written even if it alone exceeds MaxUnnamedBytes.
-        if (file.Key == newest)
+        if (file.Key == kept)
         {
             continue;
         }
@@ -535,10 +600,12 @@ void ArtifactStore::deleteOverLimit(const RecipeKey& newest)
         // On Windows remove() fails while mapped in a viewer; skip and retry on a later sweep.
         if (std::filesystem::remove(file.Path, error))
         {
-            total -= file.Size;
+            freed += file.Size;
             ++counts.Deleted;
         }
     }
+
+    return freed;
 }
 
 void ArtifactStore::reportProblem(std::string message)
@@ -558,6 +625,36 @@ namespace
     uint64_t AlignUp(uint64_t value) noexcept
     {
         return (value + k_PayloadAlignment - 1) / k_PayloadAlignment * k_PayloadAlignment;
+    }
+
+    StoredLayout LayoutOf(const cc::StoreEntry& entry, size_t origin_size)
+    {
+        StoredLayout layout;
+        layout.HeadSize = sizeof(StoredHeader) + entry.Outputs.size() * sizeof(StoredOutput) + entry.Recipe.size() +
+                          origin_size;
+        layout.Offsets.reserve(entry.Outputs.size());
+        layout.FileSize = layout.HeadSize;
+
+        for (const cc::Artifact* output : entry.Outputs)
+        {
+            const uint64_t offset = AlignUp(layout.FileSize);
+            layout.Offsets.push_back(offset);
+            layout.FileSize = offset + output->ReadBytes().size();
+        }
+
+        return layout;
+    }
+
+    uint64_t TotalSize(std::span<const cc::StoredFile> files) noexcept
+    {
+        uint64_t total = 0;
+
+        for (const cc::StoredFile& file : files)
+        {
+            total += file.Size;
+        }
+
+        return total;
     }
 
     template<typename T>
@@ -699,9 +796,9 @@ namespace
         return path;
     }
 
-    std::vector<StoredFile> ListResults(const std::filesystem::path& folder)
+    std::vector<cc::StoredFile> ListResults(const std::filesystem::path& folder)
     {
-        std::vector<StoredFile> results;
+        std::vector<cc::StoredFile> results;
         std::error_code error;
         std::filesystem::directory_iterator files{ folder, error };
 
@@ -723,7 +820,7 @@ namespace
 
             if (key.has_value() && !sizeError && !timeError)
             {
-                results.push_back(StoredFile{ files->path(), *key, size, lastUsed });
+                results.push_back(cc::StoredFile{ files->path(), *key, size, lastUsed });
             }
         }
 

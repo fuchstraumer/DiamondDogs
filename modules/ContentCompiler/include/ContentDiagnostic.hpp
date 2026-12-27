@@ -41,6 +41,8 @@ namespace cc
         // GPU pass skipped permanently during GpuBatch::Tick after GpuRun already recorded it.
         GpuPassFailed,
         StoreProblem,
+        // The kind states more RAM than the machine has.
+        NotEnoughRam,
     };
 
     struct Diagnostic

@@ -11,8 +11,12 @@ Topic-indexed log of design decisions, subtle invariant proofs, GPU retirement b
 | CC-EXEC-01 | Executor | Verified | `want()` walk invariants: why rows enter `Waiting` before pop, why `drainUnwants` defers, and diamond trace | `Executor.cpp`, `NodeRow.hpp` |
 | CC-EXEC-02 | Executor | Fixed | Sticky 3-state stop atomic prevents partial-result caching; unrequested `Stopped` caused infinite restart hang | `Executor.cpp`, `test_stop_and_progress.cpp` |
 | CC-EXEC-03 | Executor | Tuned | `SmallVector<RecipeId, 16>` (`64 B` inline) for walk lists vs `std::vector` for `NodeRow::Dependents` (`80` vs `136 B`) | `NodeRow.hpp`, `Executor.cpp` |
-| CC-EXEC-04 | Executor | Decided | GPU memory budget: who may pass a waiting large run, and why the order is the queue order (2026-12-27) | `GpuMemoryQueue`, `SetGpuMemoryBudget` |
+| CC-EXEC-04 | Executor | Decided | GPU memory budget: who may pass a waiting large run, and why the order is the queue order (2026-12-27) | `MemoryQueue`, `SetGpuMemoryBudget` |
 | CC-EXEC-05 | Executor | Fixed | A commit did not reach inputs that a scrub had made (2026-12-27) | `commitUpstream` |
+| CC-EXEC-06 | Executor | Decided | RAM budget in the same queue: one line per memory, the default from the machine, refusal above the machine's RAM (2026-12-27) | `MemoryQueue`, `SetRamBudget`, `NotEnoughRam` |
+| CC-EXEC-07 | Executor | Decided | Results leave RAM once on disk; the limit on results that wait for the disk; a write that failed (2026-12-27) | `StoreState`, `freeUnusedOverBudget`, `PinnedBytes` |
+| CC-STORE-01 | Store | Decided | Free space is checked before a write, and nothing is deleted in vain (2026-12-27) | `MakeRoomFor`, `MinFreeDiskBytes` |
+| CC-STORE-02 | Store | Fixed | On the web, `writeStored` was not a coroutine (2026-12-27) | `writeStored` |
 | CC-GPU-01 | GPU | Decided | One Loom `GpuProgram` per authored graph shape (2026-11-27); `R32Float` `General` layout convention | `GpuBatch.*`, `GpuKind.hpp` |
 | CC-GPU-02 | GPU | Fixed | Direct per-program timeline retirement fixed 38 leaked freed images (2026-12-26) and avoided `k_MaxConsumerTimelines=4` / `PendingValue` traps | `DestroyIfUnneeded`, `DestroyFinishedImages`, `ContentGpuTest` |
 | CC-GPU-03 | GPU | Verified | Cached-image re-supply via `ResourceContext::ReferenceResource` with pre-commit checks | `GpuBatch::Record` |
@@ -64,7 +68,7 @@ Topic-indexed log of design decisions, subtle invariant proofs, GPU retirement b
 - **Trade-off:** Temporary walk lists (`starting`, unwant queue, finished list, `failDependents` queue) use `foundation::SmallVector<RecipeId, 16>` (`64` inline bytes, zero heap allocs on short walks; tested past 16 with a 24-consumer fanout). `NodeRow::Dependents` stays `std::vector` because 16 inline IDs would bloat every persistent row by 56 B before real graph fanout profiles are measured. The row was ~80 B when this was decided (2026-11-27), and is 120 B now (2026-12-27, clang-cl, release library).
 
 ### [CC-EXEC-04] GPU Memory Budget: Passing Without Starvation (`Decided` · 2026-12-27)
-- **Symbols / Files:** `src/GpuMemoryQueue.*`, `src/Executor.cpp` (`spawnRun`, `startQueuedRuns`), `test_gpu_memory.cpp`
+- **Symbols / Files:** `src/MemoryQueue.*` (`GpuMemoryQueue` at that time), `src/Executor.cpp` (`spawnRun`, `startQueuedRuns`), `test_gpu_memory.cpp`
 - **Rejected, strict order:** one waiting order 9 run would block every small GPU step behind it for the minutes that the run before it takes.
 - **Rejected, first that fits:** a steady stream of small runs could keep a large one waiting forever.
 - **Rejected, a limit on the count of passes:** a scrub uses up the count in a second, and then waits as with strict order.
@@ -79,6 +83,39 @@ Topic-indexed log of design decisions, subtle invariant proofs, GPU retirement b
 - **The walk goes through evicted rows.** A cheap middle step can be gone while the slow result above it is still in memory.
 - **The walk visits every upstream row on each commit**, with no early exit at a `Committed` row. That row's inputs can have been evicted and made again by a later scrub, so its state proves nothing about them.
 - **Planted faults:** 8 on the walk, all caught.
+
+### [CC-EXEC-06] One Queue for GPU Memory and RAM (`Decided` · 2026-12-27)
+- **Symbols / Files:** `src/MemoryQueue.*`, `src/Executor.cpp` (`memoryNeedOf`, `startQueuedRuns`, `runNode`), `test_gpu_memory.cpp`
+- **Rejected, two queues:** a run could hold one memory and wait for the other, and two such runs wait forever.
+- **Each rule holds per memory.** The first waiting run that needs a memory protects that memory only. A run that needs just RAM continues while the oldest waits for the GPU.
+- **Trap:** only the first in line decides. A later waiting run that older runs hold back must not open the memory again, or small runs starve the first one. The first test set missed this fault.
+- **Default RAM budget:** available RAM less an eighth of the total, read while no run holds RAM. A fixed part of the total would ignore what other programs use. If RAM runs overlap without a gap, the number stays old until a gap comes. No test covers the condition "no run holds RAM".
+- **Budget against RAM and not the commit limit:** the author's laptop has 31.8 GB of RAM and a commit limit of 104.5 GB.
+- **A run that states more than the machine's RAM fails and does not run alone.** It cannot work, and it would make the machine crawl. For the GPU the core does not know the size of the card.
+
+### [CC-EXEC-07] Results Leave RAM When They Are on Disk (`Decided` · 2026-12-27)
+- **Symbols / Files:** `src/NodeRow.hpp` (`StoreState`), `src/Executor.cpp` (`finishWrite`, `freeUnusedOverBudget`, `hasNewerUnsaved`), `test_artifact_store.cpp`
+- **Before:** a `Committed` result stayed in RAM for the session, also when it was on disk. A scrub result above the budget was lost before the commit.
+- **A row that is `Writing` is never on the unused list.** So it cannot be freed under the writer, and the loop cannot spin on it.
+- **Writing every scrub result needs a limit of its own.** A slider can make 450 MB results faster than a disk takes them, and the waiting ones would fill the RAM. Hence the limit of four times the budget, and the rule for the newest unsaved result.
+- **A failed write keeps the newest result only.** Keeping all of them would fill the RAM on a full disk.
+- **A kept result does not count against the budget**, or it would push out every small result on each step.
+- **What stays:** `Committed` results that are not on disk.
+- **A stored result can be lost to the store's size limit** after it left RAM. It is then made again.
+
+---
+
+## Store on Disk
+
+### [CC-STORE-01] Free Space Before a Write (`Decided` · 2026-12-27)
+- **Symbols / Files:** `src/ArtifactStore.cpp` (`MakeRoomFor`, `deleteOldest`), `test_artifact_store.cpp`
+- **Rejected, delete and then look:** on a disk that other programs filled, that deletes every unnamed result and still refuses. The sum of the deletable files is compared first.
+- **Limit:** a file that this session has mapped cannot be deleted on Windows, but it is in that sum. Then some results are deleted and the write is still refused.
+- **Test trap:** the first tests made 1 GiB files and read the real free space. They failed when eight copies ran at once. `MakeRoomFor` now also takes the free space as an argument.
+
+### [CC-STORE-02] `writeStored` Was Not a Coroutine on the Web (`Fixed` · 2026-12-27)
+- The web build has no `WorkerThreads`, so the only `co_await` in the function was compiled out. Without a `co_` keyword it is a plain function that returns no `Task`. The final `co_return` makes it a coroutine in every build.
+- Found by a compile of single files with em++. Nothing builds the module for the web regularly.
 
 ---
 
@@ -112,6 +149,8 @@ Topic-indexed log of design decisions, subtle invariant proofs, GPU retirement b
   - `test_stop_and_progress.cpp` (13 tests + 1 worker test): 13 planted faults caught (including the infinite-restart hang).
   - `test_source_files.cpp`, `test_executor.cpp` budget tests: caught newest-first eviction, evicting committed rows, and duplicate-content source path left unlocked.
   - `test_graph_json.cpp` (11), `test_field_kinds.cpp` (14), `test_gpu_seam.cpp` (5), `test_executor.cpp` (16), `test_artifact_table.cpp` (4): every test verified failing against planted faults (except the node-rename invariance test, where names never enter `AuthoredNode`).
+  - RAM budget, disk reserve, results that leave RAM, `Root::Retry`, `ChildProcess` memory limit and `MemoryInfo` (2026-12-27): 48 planted faults caught, four unchanged copies passed. Four of the faults passed at first, and each got a test.
+- **Trap:** `GTEST_TOTAL_SHARDS` that stays set in a shell makes the next run skip most tests and still exit 0. Check the count of tests.
 - **Two weaker proofs to keep in mind:**
   1. *"A retarget keeps the rows that the old and the new target share"* detects cancel+restart only via execution ordering, relying on the scheduler running spawned roots FIFO.
   2. Generation-counter bumps in `ArtifactTable::Add` and `ArtifactTable::Release` mask each other; the stale-handle test only fails when *both* bumps are removed.

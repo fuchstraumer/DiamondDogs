@@ -68,7 +68,7 @@ with the new program. This is the author's own practice today (`tools/move_plane
    2026-12-26). It has the name `.part` until it is whole. A checkpoint is 450 MB at order 8 and 1.8 GB at order 9.
 4. **A memory budget for running kinds. BUILT 2026-12-27.** The module README, "GPU Memory Budget", has the rules. The plan for it was: A large kind states its GPU memory. A `Ready` row waits until it fits. Count memory and not runs:
    order 8 (about 3 GB) beside order 9 (about 8 GB) worked on a 16 GB card, and two order 9 runs do not fit.
-5. **The first long kind** (fork 1). After the RAM and disk limits (handbook, section 9), which it needs.
+5. **The first long kind** (fork 1). The RAM and disk limits that it needs are built (2026-12-27).
 
 1 to 4 need nothing from PlanetGen and can be tested with small kinds on the CPU.
 

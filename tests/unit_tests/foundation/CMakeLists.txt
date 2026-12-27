@@ -62,6 +62,7 @@ if(NOT EMSCRIPTEN)
         io/test_mapped_file.cpp
         net/test_socket.cpp
         process/test_child_process.cpp
+        system/test_memory_info.cpp
         threading/test_atomic128.cpp
         threading/test_cpu_topology.cpp
         threading/test_critical_section.cpp

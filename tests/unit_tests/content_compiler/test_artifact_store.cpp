@@ -29,6 +29,7 @@
 #include <fstream>
 #include <ios>
 #include <iterator>
+#include <latch>
 #include <memory>
 #include <random>
 #include <span>
@@ -47,6 +48,7 @@ namespace
 {
     constexpr std::chrono::seconds k_Timeout{ 20 };
     constexpr uint64_t k_NoLimit = 1ull << 40;
+    constexpr uint64_t k_MoreThanAnyDisk = 1ull << 62;
 
     int32_t g_StoredRuns{ 0 };
 
@@ -87,6 +89,7 @@ namespace
         void TearDown() override;
 
         std::unique_ptr<cc::ArtifactStore> OpenStore(uint64_t max_unnamed_bytes) const;
+        std::unique_ptr<cc::ArtifactStore> OpenStoreWithReserve(uint64_t min_free_disk_bytes) const;
         // Stores one output of this many bytes under a key made from the number.
         void StoreOne(cc::ArtifactStore& store, uint64_t number, size_t byte_count) const;
         std::filesystem::path EntryPath(const RecipeKey& key) const;
@@ -98,6 +101,7 @@ namespace
 
     // One session: a new recipe table, executor and store over the same folder, as after a restart of the program.
     // Number 1 -> stored Offset +10 -> Offset +100 -> Offset +1000, and a Sum that reads the stored one and the Number 5.
+    // Number 1 -> each of Steps, stored Offsets of +20, +21, +22 and +23: the results of a slider.
     class Session
     {
     public:
@@ -116,6 +120,8 @@ namespace
         cc::RecipeId Mixed;
         cc::RecipeId Failing;
         cc::RecipeId Twice;
+        cc::RecipeId Other;
+        std::array<cc::RecipeId, 4> Steps;
 
         cc::RecipeTable Recipes;
         std::unique_ptr<cc::ArtifactStore> Store;
@@ -455,7 +461,260 @@ TEST_F(ArtifactStoreTest, AResultThatCannotBeWrittenIsShownAndReported)
     EXPECT_TRUE(session.Store->LastProblem().has_value());
 }
 
+TEST_F(ArtifactStoreTest, AFullDiskRefusesAResultAndDeletesNothingForIt)
+{
+    Session session{ OpenStoreWithReserve(k_MoreThanAnyDisk) };
+    StoreOne(*session.Store, 1, 10);
+
+    EXPECT_EQ(session.Show(session.Stored, cc::Transience::Committed), 11.0f);
+
+    EXPECT_EQ(session.Store->Counts().WriteFailures, 1);
+    EXPECT_EQ(session.Store->Counts().Deleted, 0);
+    ASSERT_TRUE(session.Store->LastProblem().has_value());
+    EXPECT_THAT(session.Store->LastProblem()->Message, testing::HasSubstr("free space"));
+    EXPECT_THAT(StoredNumbers(), ElementsAre(1u));
+    EXPECT_FALSE(std::filesystem::exists(EntryPath(session.Recipes.Get(session.Stored).Key)));
+}
+
+TEST_F(ArtifactStoreTest, OldUnnamedResultsMakeRoomForANewOne)
+{
+    const std::unique_ptr<cc::ArtifactStore> store = OpenStoreWithReserve(100'000);
+    StoreOne(*store, 1, 10'000);
+    StoreOne(*store, 2, 10'000);
+    StoreOne(*store, 3, 10'000);
+    ASSERT_EQ(store->AddName("home", KeyOf(1)), cc::StoreError::Success);
+    const cc::Artifact output = ArtifactOf(std::vector<std::byte>(10'000));
+    const std::array<const cc::Artifact*, 1> outputs{ &output };
+    const std::vector<std::byte> recipe = BytesOf("the recipe");
+    const cc::StoreEntry entry{ .Key = KeyOf(4), .Recipe = recipe, .Outputs = outputs };
+
+    // the file is a little larger than its output, so it does not fit above the reserve
+    EXPECT_EQ(store->MakeRoomFor(entry, 111'000), cc::StoreError::Success);
+    EXPECT_THAT(StoredNumbers(), ElementsAre(1u, 2u, 3u));
+
+    // the two without a name would not be enough, so they stay
+    EXPECT_EQ(store->MakeRoomFor(entry, 80'000), cc::StoreError::NotEnoughDiskSpace);
+    EXPECT_THAT(StoredNumbers(), ElementsAre(1u, 2u, 3u));
+
+    // number 1 is the oldest and has a name, and number 2 is enough
+    EXPECT_EQ(store->MakeRoomFor(entry, 110'000), cc::StoreError::Success);
+    EXPECT_THAT(StoredNumbers(), ElementsAre(1u, 3u));
+    EXPECT_EQ(store->Counts().Deleted, 1);
+}
+
+TEST_F(ArtifactStoreTest, ACommittedResultOnDiskLeavesRamAndComesBackWithoutARun)
+{
+    Session session{ OpenStore(k_NoLimit) };
+    session.Show(session.Stored, cc::Transience::Committed);
+    EXPECT_EQ(session.Executor->UnusedTransientBytes(), sizeof(float));
+    EXPECT_EQ(session.Executor->PinnedBytes(), sizeof(float));
+
+    session.Executor->SetTransientBudget(0);
+    // the Number is Committed too, and its kind is not stored
+    EXPECT_EQ(session.Executor->Artifacts().LiveCount(), 1);
+
+    EXPECT_EQ(session.Show(session.Stored, cc::Transience::Transient), 11.0f);
+    EXPECT_EQ(g_StoredRuns, 1);
+    EXPECT_EQ(session.Store->Counts().Hits, 1);
+    EXPECT_EQ(session.Store->Counts().Writes, 1);
+}
+
+TEST_F(ArtifactStoreTest, AResultThatNobodyWantsLeavesRamWhenItsWriteEnds)
+{
+    Session session{ OpenStore(k_NoLimit) };
+    session.Show(session.After, cc::Transience::Committed);
+
+    // Number and After stay, and Stored between them is on disk
+    EXPECT_EQ(session.Executor->Artifacts().LiveCount(), 2);
+    EXPECT_EQ(session.Executor->UnusedTransientBytes(), 0u);
+    EXPECT_EQ(session.Show(session.Mixed, cc::Transience::Committed), 16.0f);
+    EXPECT_EQ(g_StoredRuns, 1);
+}
+
+TEST_F(ArtifactStoreTest, ACommitKeepsAStoredResultFreeable)
+{
+    {
+        Session session{ OpenStore(k_NoLimit) };
+        session.Show(session.Stored, cc::Transience::Committed);
+    }
+
+    Session session{ OpenStore(k_NoLimit) };
+    session.Show(session.After, cc::Transience::Transient);
+    // both are finished now, so the commit only passes over Stored
+    session.Show(session.After, cc::Transience::Committed);
+    session.Executor->SetTransientBudget(0);
+    // the file is mapped and counts as 0 bytes, so it leaves only when something that costs memory does
+    session.Show(session.Steps[0], cc::Transience::Transient);
+    session.TickUntilIdle();
+
+    // only After, which its kind does not store
+    EXPECT_EQ(session.Executor->Artifacts().LiveCount(), 1);
+}
+
+TEST_F(ArtifactStoreTest, AScrubResultOverTheBudgetIsWrittenBeforeItIsFreed)
+{
+    Session session{ OpenStore(k_NoLimit) };
+    session.Executor->SetTransientBudget(0);
+    session.Show(session.Stored, cc::Transience::Transient);
+    session.TickUntilIdle();
+
+    EXPECT_EQ(session.Store->Counts().Writes, 1);
+    EXPECT_EQ(session.Executor->Artifacts().LiveCount(), 0);
+
+    EXPECT_EQ(session.Show(session.Last, cc::Transience::Committed), 1111.0f);
+    EXPECT_EQ(g_StoredRuns, 1);
+}
+
+TEST_F(ArtifactStoreTest, AScrubResultThatCannotBeWrittenStaysForTheCommit)
+{
+    Session session{ OpenStore(k_NoLimit) };
+    session.Executor->SetTransientBudget(0);
+    std::filesystem::remove_all(folder);
+    session.Show(session.Stored, cc::Transience::Transient);
+    session.TickUntilIdle();
+    ASSERT_EQ(session.Store->Counts().WriteFailures, 1);
+    EXPECT_EQ(session.Executor->UnusedTransientBytes(), sizeof(float));
+
+    // a scrub does not try the disk again, and a commit does
+    session.Show(session.Stored, cc::Transience::Transient);
+    EXPECT_EQ(session.Store->Counts().WriteFailures, 1);
+    session.Show(session.Stored, cc::Transience::Committed);
+    EXPECT_EQ(session.Store->Counts().WriteFailures, 2);
+    EXPECT_EQ(session.Executor->PinnedBytes(), sizeof(float));
+    session.Show(session.Stored, cc::Transience::Transient);
+    EXPECT_EQ(session.Store->Counts().WriteFailures, 2);
+
+    std::filesystem::create_directories(folder);
+    session.Show(session.Stored, cc::Transience::Committed);
+    EXPECT_EQ(session.Store->Counts().Writes, 1);
+    EXPECT_EQ(session.Executor->PinnedBytes(), 0u);
+    EXPECT_EQ(g_StoredRuns, 1);
+}
+
+TEST_F(ArtifactStoreTest, OnAFullDiskOnlyTheNewestScrubResultStaysInRam)
+{
+    Session session{ OpenStoreWithReserve(k_MoreThanAnyDisk) };
+    session.Executor->SetTransientBudget(0);
+
+    for (const cc::RecipeId step : session.Steps)
+    {
+        session.Show(step, cc::Transience::Transient);
+        session.TickUntilIdle();
+        EXPECT_LE(session.Executor->UnusedTransientBytes(), sizeof(float));
+    }
+
+    EXPECT_EQ(session.Executor->Artifacts().LiveCount(), 1);
+    session.Show(session.Steps[3], cc::Transience::Committed);
+    EXPECT_EQ(g_StoredRuns, 4);
+}
+
+TEST_F(ArtifactStoreTest, AResultThatCannotBeWrittenDoesNotPushOutTheOthers)
+{
+    Session session{ OpenStoreWithReserve(k_MoreThanAnyDisk) };
+    session.Executor->SetTransientBudget(0);
+    session.Show(session.Steps[0], cc::Transience::Transient);
+    session.TickUntilIdle();
+    session.Executor->SetTransientBudget(sizeof(float));
+
+    session.Show(session.Other, cc::Transience::Transient);
+    const int32_t runsBefore = cctest::Counts().Number;
+    session.Show(session.Other, cc::Transience::Transient);
+
+    EXPECT_EQ(cctest::Counts().Number, runsBefore);
+    EXPECT_EQ(session.Executor->UnusedTransientBytes(), 2 * sizeof(float));
+}
+
 #ifndef __EMSCRIPTEN__
+TEST_F(ArtifactStoreTest, AResultThatIsWantedDuringItsWriteStays)
+{
+    Session session{ OpenStore(k_NoLimit) };
+    foundation::WorkerThreads workers{ session.Scheduler, 1 };
+    session.Executor->UseWorkers(workers);
+    session.Executor->SetTransientBudget(0);
+
+    {
+        cc::Root root{ *session.Executor };
+        root.Retarget(session.Stored, cc::Transience::Transient);
+        session.TickUntilIdle();
+        root.Clear();
+        ASSERT_FALSE(session.Executor->Idle());
+        root.Retarget(session.Stored, cc::Transience::Committed);
+        session.TickUntilIdle();
+
+        EXPECT_EQ(session.Store->Counts().Writes, 1);
+        EXPECT_EQ(root.View().State, cc::TargetState::Succeeded);
+        EXPECT_EQ(session.Executor->UnusedTransientBytes(), 0u);
+    }
+
+    EXPECT_EQ(session.Executor->Artifacts().LiveCount(), 0);
+    EXPECT_EQ(g_StoredRuns, 1);
+    session.Scheduler.Tick();
+}
+
+TEST_F(ArtifactStoreTest, AResultThatIsLetGoAgainDuringItsWriteStaysUntilTheWriteEnds)
+{
+    Session session{ OpenStore(k_NoLimit) };
+    foundation::WorkerThreads workers{ session.Scheduler, 1 };
+    session.Executor->UseWorkers(workers);
+    session.Executor->SetTransientBudget(0);
+    cc::Root root{ *session.Executor };
+    root.Retarget(session.Stored, cc::Transience::Transient);
+    session.TickUntilIdle();
+    cc::Root other{ *session.Executor };
+    other.Retarget(session.Other, cc::Transience::Transient);
+    session.TickUntilIdle();
+    // the root lets go of its outputs too, so only the row still keeps them
+    root.Retarget(session.Other, cc::Transience::Transient);
+    root.Retarget(session.Stored, cc::Transience::Transient);
+    root.Retarget(session.Other, cc::Transience::Transient);
+
+    EXPECT_EQ(session.Executor->Artifacts().LiveCount(), 2);
+    EXPECT_EQ(session.Executor->UnusedTransientBytes(), 0u);
+    session.TickUntilIdle();
+    EXPECT_EQ(session.Executor->Artifacts().LiveCount(), 1);
+    EXPECT_EQ(session.Store->Counts().Writes, 1);
+}
+
+TEST_F(ArtifactStoreTest, ASlowDiskDoesNotFillTheRam)
+{
+    Session session{ OpenStore(k_NoLimit) };
+    foundation::WorkerThreads workers{ session.Scheduler, 1 };
+    session.Executor->UseWorkers(workers);
+    session.Executor->SetTransientBudget(0);
+    std::latch diskIsReady{ 1 };
+    const auto blockTheWorker = [&]() -> foundation::Task<void>
+    {
+        co_await workers.Run([&diskIsReady] { diskIsReady.wait(); });
+    };
+    session.Scheduler.Spawn(blockTheWorker());
+    session.Scheduler.Tick();
+
+    cc::Root root{ *session.Executor };
+
+    for (const cc::RecipeId step : session.Steps)
+    {
+        root.Retarget(step, cc::Transience::Transient);
+        session.Scheduler.Tick();
+        ASSERT_EQ(root.View().State, cc::TargetState::Succeeded);
+    }
+
+    // step 0 waits for the disk, step 1 was freed, step 2 is the newest that nobody wants, and step 3 is shown
+    EXPECT_EQ(session.Executor->Artifacts().LiveCount(), 3);
+    EXPECT_EQ(session.Executor->UnusedTransientBytes(), sizeof(float));
+
+    diskIsReady.count_down();
+    session.TickUntilIdle();
+    EXPECT_EQ(session.Store->Counts().Writes, 2);
+    EXPECT_EQ(session.Executor->Artifacts().LiveCount(), 1);
+
+    session.Show(session.Steps[0], cc::Transience::Transient);
+    session.Show(session.Steps[2], cc::Transience::Transient);
+    EXPECT_EQ(g_StoredRuns, 4);
+    // the result that it shows is written now, and the workers must outlive that
+    root.Clear();
+    session.TickUntilIdle();
+}
+
 TEST_F(ArtifactStoreTest, TheExecutorIsNotIdleWhileAWorkerWritesAResult)
 {
     Session session{ OpenStore(k_NoLimit) };
@@ -553,6 +812,25 @@ namespace
         return std::move(*store);
     }
 
+    std::unique_ptr<cc::ArtifactStore> ArtifactStoreTest::OpenStoreWithReserve(uint64_t min_free_disk_bytes) const
+    {
+        auto store = cc::ArtifactStore::Open(cc::StoreOptions
+        {
+            .Folder = folder,
+            .MaxUnnamedBytes = k_NoLimit,
+            .MinFreeDiskBytes = min_free_disk_bytes,
+            .Origin = "test",
+        });
+
+        if (!store.has_value())
+        {
+            ADD_FAILURE() << store.error().Message;
+            std::abort();
+        }
+
+        return std::move(*store);
+    }
+
     void ArtifactStoreTest::StoreOne(cc::ArtifactStore& store, uint64_t number, size_t byte_count) const
     {
         const cc::Artifact output = ArtifactOf(std::vector<std::byte>(byte_count, std::byte{ 3 }));
@@ -623,6 +901,14 @@ namespace
         cctest::Connect(graph, other, "Value", mixed, "Right");
         cctest::Connect(graph, stored, "Value", twice, "Left");
         cctest::Connect(graph, stored, "Value", twice, "Right");
+        std::array<uint32_t, 4> steps{};
+
+        for (size_t index = 0; index < steps.size(); ++index)
+        {
+            const float delta = 20.0f + static_cast<float>(index);
+            steps[index] = cctest::AddNode(graph, StoredOffsetKind::Name, offsetParams(delta));
+            cctest::Connect(graph, number, "Value", steps[index], "Source");
+        }
 
         const auto ingest = cc::Ingest(graph, registry, Recipes);
 
@@ -639,6 +925,12 @@ namespace
         Mixed = ids[mixed];
         Failing = ids[failing];
         Twice = ids[twice];
+        Other = ids[other];
+
+        for (size_t index = 0; index < steps.size(); ++index)
+        {
+            Steps[index] = ids[steps[index]];
+        }
 
         Executor = std::make_unique<cc::Executor>(Scheduler, registry, Recipes);
         Executor->UseStore(*Store);

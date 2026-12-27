@@ -23,6 +23,17 @@ namespace cc
         Failed,
     };
 
+    // Whether ArtifactStore has the outputs of a Succeeded row.
+    enum class StoreState : uint8_t
+    {
+        Invalid = 0,
+        NotStored,
+        // The row keeps its outputs until the write ends.
+        Writing,
+        Stored,
+        WriteFailed,
+    };
+
     struct NodeRow
     {
         NodeState State{ NodeState::Idle };
@@ -34,13 +45,12 @@ namespace cc
         Transience Strongest{ Transience::Invalid };
         // Populated when Succeeded; owned in Executor::artifacts.
         std::vector<ArtifactRef> Outputs;
-        // Succeeded only: loaded from ArtifactStore or queued for disk write.
-        bool IsStored{ false };
+        StoreState Store{ StoreState::NotStored };
         ContentError Error;
         // Valid only while Running (points into the active coroutine frame).
         Context* Run{ nullptr };
         uint64_t OutputBytes{ 0 };
-        // Intrusive LRU links for Executor's unused transient list.
+        // Intrusive LRU links for Executor's list of results that nobody wants.
         RecipeId OlderUnused;
         RecipeId NewerUnused;
         bool IsUnused{ false };

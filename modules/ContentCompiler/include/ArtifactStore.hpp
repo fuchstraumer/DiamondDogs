@@ -18,6 +18,8 @@
 namespace cc
 {
 
+struct StoredFile;
+
 enum class StoreError : uint8_t
 {
     Invalid = 0,
@@ -31,6 +33,7 @@ enum class StoreError : uint8_t
     CannotDelete,
     InvalidName,
     NameTaken,
+    NotEnoughDiskSpace,
 };
 
 [[nodiscard]] std::string_view ToString(StoreError error) noexcept;
@@ -39,12 +42,15 @@ template<typename T>
 using StoreResult = std::expected<T, StoreError>;
 
 inline constexpr uint64_t k_DefaultStoreBytes{ 64ull * 1024ull * 1024ull * 1024ull };
+inline constexpr uint64_t k_DefaultFreeDiskBytes{ 10ull * 1024ull * 1024ull * 1024ull };
 
 struct StoreOptions
 {
     std::filesystem::path Folder;
     // Unnamed entries above this limit are evicted LRU; named entries are pinned and excluded.
     uint64_t MaxUnnamedBytes{ k_DefaultStoreBytes };
+    // A write must leave this much of the disk free for everything else.
+    uint64_t MinFreeDiskBytes{ k_DefaultFreeDiskBytes };
     // Human-readable provenance metadata (GPU, driver, app); stored in the file but not hashed or compared.
     std::string Origin;
 };
@@ -91,6 +97,11 @@ public:
                                                           std::span<const std::byte> recipe,
                                                           int32_t output_count);
 
+    /** Checks that the disk has room for the entry above MinFreeDiskBytes. Deletes the oldest unnamed results if that
+     * is enough to make the room, and otherwise deletes nothing and returns NotEnoughDiskSpace. */
+    [[nodiscard]] StoreError MakeRoomFor(const StoreEntry& entry);
+    /** Does the same for a disk with this much free space. */
+    [[nodiscard]] StoreError MakeRoomFor(const StoreEntry& entry, uint64_t available_bytes);
     /** Writes an entry atomically to disk. Thread-safe; call FinishWrite() on the owner thread with the result. */
     [[nodiscard]] StoreError Write(const StoreEntry& entry) const;
     /** Records write metrics and last error, then trims unnamed entries without evicting key. */
@@ -117,6 +128,11 @@ private:
     [[nodiscard]] std::filesystem::path namePath(std::string_view name) const;
     void removeUnfinishedFiles() const;
     void deleteOverLimit(const foundation::content::RecipeKey& newest);
+    // Oldest first. Reports a problem and returns nothing if a name file cannot be read.
+    [[nodiscard]] std::optional<std::vector<StoredFile>> listUnnamed();
+    // Returns the number of bytes that it freed, which can be fewer.
+    uint64_t deleteOldest(std::span<const StoredFile> files, uint64_t bytes_to_free,
+                          const foundation::content::RecipeKey& kept);
     void reportProblem(std::string message);
 
     StoreOptions options;

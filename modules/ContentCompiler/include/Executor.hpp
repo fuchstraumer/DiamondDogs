@@ -22,11 +22,12 @@ namespace foundation
 namespace cc
 {
     class ArtifactStore;
-    class GpuMemoryQueue;
     class KindRegistry;
+    class MemoryQueue;
     class RecipeTable;
     class Root;
     class SourceTable;
+    struct MemoryAmounts;
     struct NodeRow;
 
     // 16 ids fit inline in SmallVector (64 B); deeper walks spill to the heap.
@@ -69,20 +70,30 @@ namespace cc
         // Excludes Ready rows cancelled before their coroutine started.
         [[nodiscard]] uint64_t RunsStarted() const noexcept;
 
-        // Evicts oldest unused transient rows immediately if current usage exceeds bytes; Committed rows stay pinned.
+        // Limits the memory of the results that nobody wants, and frees the oldest at once if they exceed it. These
+        // are the Transient results and the ones that are on disk. A StoreUse::Disk result is written before it is freed.
         void SetTransientBudget(uint64_t bytes);
         [[nodiscard]] uint64_t UnusedTransientBytes() const noexcept;
+        // The memory of the Committed results that are not on disk. The executor never frees them. Visits every row.
+        [[nodiscard]] uint64_t PinnedBytes() const noexcept;
 
         // Limits the sum of GpuMemoryBytes() over the runs in progress; other runs wait. The default of 0 lets the
         // runs that state memory take turns. Runs that already started keep their memory when bytes is smaller.
         void SetGpuMemoryBudget(uint64_t bytes);
         [[nodiscard]] uint64_t GpuMemoryInUse() const noexcept;
 
+        // Limits the sum of RamBytes() over the runs in progress. Without a call, the executor takes the RAM that is
+        // available, less an eighth of the machine's RAM, each time that a run waits and none holds RAM.
+        void SetRamBudget(uint64_t bytes);
+        [[nodiscard]] uint64_t RamInUse() const noexcept;
+
         [[nodiscard]] const ArtifactTable& Artifacts() const noexcept;
         [[nodiscard]] std::span<const Diagnostic> FailureDiagnostics(FailureId failure) const;
 
     private:
         friend class Root;
+
+        void retry(FailureId failure);
 
         void addRoot(Root& root);
         void removeRoot(Root& root);
@@ -97,8 +108,12 @@ namespace cc
 
         void succeed(RecipeId recipe, NodeRow& row, std::span<Artifact> outputs);
         [[nodiscard]] bool loadStored(RecipeId recipe, NodeRow& row);
+        // True for a result that belongs in the store and is not there yet.
+        [[nodiscard]] bool isUnsaved(RecipeId recipe, const NodeRow& row) const;
         void storeCommitted(RecipeId recipe, NodeRow& row);
+        void startWrite(RecipeId recipe, NodeRow& row);
         foundation::Task<void> writeStored(RecipeId recipe);
+        void finishWrite(RecipeId recipe, bool succeeded);
 
         // Raises every upstream row that has or will have a result to Committed, and starts no run.
         void commitUpstream(RecipeId recipe);
@@ -110,15 +125,20 @@ namespace cc
         void releaseInputs(RecipeId recipe, RecipeList& unwants);
         void failDependents(RecipeId failed, RecipeList& unwants, RecipeList& finished);
 
-        // Intrusive LRU list of Succeeded transient rows with Wanted == 0 (oldest first).
+        // Intrusive LRU list (oldest first) of the Succeeded rows with Wanted == 0 that may be freed.
+        void addUnusedIfFreeable(RecipeId recipe, NodeRow& row);
         void addUnused(RecipeId recipe, NodeRow& row);
         void removeUnused(NodeRow& row);
         void freeUnusedOverBudget();
+        [[nodiscard]] bool hasNewerUnsaved(const NodeRow& row);
+        void freeOutputs(NodeRow& row);
 
         [[nodiscard]] NodeRow& rowOf(RecipeId recipe);
         // Indexed by slot. Every input of recipe must have succeeded.
         [[nodiscard]] std::vector<ArtifactRef> inputRefsOf(RecipeId recipe);
-        // Starts the run of a row with no input left, or queues it until its GPU memory fits.
+        // What the kind states for this run. Every input of recipe must have succeeded.
+        [[nodiscard]] MemoryAmounts memoryNeedOf(RecipeId recipe);
+        // Starts the run of a row with no input left, or queues it until its memory fits.
         void spawnRun(RecipeId recipe);
         void startRun(RecipeId recipe);
         void startQueuedRuns();
@@ -132,7 +152,10 @@ namespace cc
         const SourceTable* sources{ nullptr };
         foundation::WorkerThreads* workers{ nullptr };
         ArtifactStore* store{ nullptr };
-        std::unique_ptr<GpuMemoryQueue> memoryQueue;
+        std::unique_ptr<MemoryQueue> memoryQueue;
+        bool usesDefaultRamBudget{ true };
+        // A run that states more can never work on this machine.
+        uint64_t machineRamBytes{ 0 };
         ArtifactTable artifacts;
         // Indexed by RecipeId; index 0 is unused because RecipeId 0 is invalid.
         std::vector<NodeRow> rows;
@@ -146,6 +169,7 @@ namespace cc
         int32_t readyCount{ 0 };
         int32_t runningCount{ 0 };
         int32_t writingCount{ 0 };
+        uint64_t writingBytes{ 0 };
         uint64_t runsStarted{ 0 };
     };
 
@@ -153,7 +177,7 @@ namespace cc
     {
         Invalid = 0,
         Waiting,
-        // Every input is ready, and the run waits until its GPU memory fits the budget.
+        // Every input is ready, and the run waits until its memory fits the budgets.
         WaitingForMemory,
         Running,
         Succeeded,
@@ -187,6 +211,9 @@ namespace cc
 
         // Wants the new target before releasing the old one so shared upstream rows are not cancelled.
         void Retarget(RecipeId recipe, Transience transience);
+        // Runs a failed target again, and every input that failed with it. A failure is remembered until then, also one
+        // that had a passing cause, such as too little memory. Does nothing if the target has not failed.
+        void Retry();
         // Releases the target while keeping last-known-good outputs until the next success or destruction.
         void Clear();
 

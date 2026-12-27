@@ -176,6 +176,7 @@ VMA asserts this way when a mapped allocation is destroyed.
 | `modules/AgentTools/` | The tool surface for agents (namespace `agent`): the registry and the JSON-RPC transport, `ToolServer`. |
 | `foundation/include/net/` | TCP sockets and `SocketWaker`, over `std::byte` spans. Only `src/net/SocketWin32.cpp` touches Winsock. |
 | `foundation/include/process/` | `ChildProcess`: starts a program with an argument list (no shell), pipes stdin, captures stdout and stderr on reader threads, in a kill-on-close job. Only `src/process/ChildProcessWin32.cpp` touches Win32. Its README has the rules. |
+| `foundation/include/system/` | `MemoryInfo.hpp`: the RAM and the commit limit of the machine, and the memory of this process. One source file per platform. |
 | `applications/ContentCooker/` | The offline cooker console. A stub today: it boots the launch and core stages, and its CMake file proves that it links no RHI. `--boot-timings` prints the table. |
 | `applications/OceanFft/` | The ocean demo. `--tool-port=N` starts the tool server on 127.0.0.1 (`0` prints the port that the system chose). `--paper-white=<nits>` sets the display paper white; captures encode nits/80, so judge UI colors on a capture at 80. `OceanSceneTools.cpp` holds the scene's tools. `OceanShell` is the docked editor shell. |
 | `scripts/agent_sidecar/` | The MCP sidecar between an agent and the tool server, its tests, and `check_engine.py`. The README lists the tools. |

@@ -39,14 +39,13 @@ Do not copy those documents here. `docs/audit.md` gets one pointer line per sess
 - **Design scope can grow; build scope needs a consumer** (her words on 2026-11-06, in the plan section "Beyond
   content"). The first consumer is now PlanetGen's long runs. Noise mode A and B and FX come later.
 
-## 3. State (2026-12-27, on the laptop, branch `dev/gpu-solver` at `3098f216`)
+## 3. State (2026-12-27, on the laptop, branch `dev/gpu-solver` at `b4060cfc`)
 
 ### Resume here
 
-1. **Next: RAM and disk limits. Section 9 is the plan, parts 1 to 4.** She approved it on 2026-12-27 and said to start right after the compaction. It goes in front of
-   section 7 for now. No more questions are needed to begin.
-2. **After it:** payload tags (section 7, item 2), then parts 5 and 6 of section 9, then the first long kind (tectonics, a child process), then the GPU items (the equal-node
-   crash of section 8, items 3 and 1), then items 4 and 7, then 5. Item 6 and the commit gap are done.
+1. **RAM and disk limits (section 9), parts 1 to 4: built 2026-12-27.** Not committed. The module README has the rules, `HISTORY.md` the reasons (CC-EXEC-06, 07, CC-STORE-01, 02).
+2. **Next:** payload tags (section 7, item 2), then parts 5 and 6 of section 9, then the first long kind (tectonics, a child process, which states `RamBytes` and sets
+   `MaxMemoryBytes`), then the GPU items (the equal-node crash of section 8, items 3 and 1), then items 4 and 7, then 5.
 3. **She said on 2026-12-26 that she barely understood the last round, and that she feels buried.** Explain each round in plain English before the next one:
    what was wrong, what it does now, and what she would notice. No type names first.
 
@@ -61,9 +60,9 @@ Do not copy those documents here. `docs/audit.md` gets one pointer line per sess
 
 ### In the tree
 
-- Committed: stop and progress (`d2072960`), the store on disk (`e6dbed42`), the GPU memory budget (`3098f216`). No real kind uses any of them yet.
-- Not committed (she staged the code; five documents are not staged): `GpuMemoryBytes` sees the inputs, `Quality` removed (two files deleted, and one line in each of `test_planet_patch.cpp` and
-  `test_planet_climate.cpp`), `Executor::commitUpstream`.
+- Committed: stop and progress (`d2072960`), the store on disk (`e6dbed42`), the GPU memory budget (`3098f216`), memory stated from the inputs, `Quality` removed and
+  the commit gap fixed (`b4060cfc`). No real kind uses any of them yet.
+- Not committed: section 9, parts 1 to 4. She stages during the run.
 - `third_party/slang/` is untracked and not mine. Leave it out of a commit.
 
 ### Committed on 2026-12-26 (`20fbd933`, documents and scripts in `03d4cc91`)
@@ -79,7 +78,7 @@ bad `cc.Source` node in a graph file, the root that keeps its outputs after its 
 | Source files | `cc.Source`, `SourceTable`, `Artifact::ReadBytes`, `"file"` in graph files. The key is the hash of the contents. |
 | `WorkerThreads` | In `foundation/async`: `co_await workers.Run(work)`, no lock. `Executor::UseWorkers`, `Context::Workers`. |
 
-**Last results**, on the merged code (clang-cl Debug, `build/ninja-clang-cl`, zero validation messages): `content_compiler_tests` 175, `foundation_tests` 392,
+**Last results**, on the merged code (clang-cl Debug, `build/ninja-clang-cl`, zero validation messages): `content_compiler_tests` 201, `foundation_tests` 397,
 `planet_patch_tests` 26, `ContentGpuTest` eight scenarios, the climate kinds test. **MSVC was not run, and Release was not run.**
 
 ### Built before, committed
@@ -101,7 +100,8 @@ Keys (encoding version 2), recipes, ingestion, several outputs per kind, the exe
   user interface. Nothing marks a result of an older program yet.
 - **The memory budget:** no kind states memory yet, and no app sets the budget. `ResourceContext::MemoryBudgets()` has the live numbers (the README says how to use
   them), so no request to RhiResources is needed.
-- **RAM and disk:** section 9.
+- **RAM and disk:** parts 5 and 6 of section 9. Committed results that are not on disk stay in RAM: about 19 MB for each committed erosion patch and 12.6 MB for a climate
+  sphere of order 8 (computed from the sizes, not measured). All `planet.*` kinds are `MemoryOnly`. `StoreUse::Disk` on them would end that; it is Neon's and PlanetGen's code.
 - **Large:** no CPU to GPU edge. Artifacts have no domain (a sphere field is stored as N x 1). No variable count of
   inputs. No early cutoff, no verify mode, no store of authored graphs. Noise mode A and B are not kinds yet.
 
@@ -148,6 +148,8 @@ counts validation messages.
 
 ## 5. Log
 
+- **2026-12-27.** Built section 9, parts 1 to 4, after the compaction. 48 planted faults caught; four passed at first and got tests. A compile of single files with em++
+  (`D:\emsdk\upstream\emscripten\em++`) found that `writeStored` was not a coroutine on the web. The fault script is `faults6.py` in the scratchpad.
 - **2026-12-27.** She read the budget code and asked for the same for RAM and disk, and for a warning and a safe exit in place of a crash. Section 9 is the result. She called this
   kind of "boring" core work what pays off in reliability months later. Compacted at her request before the build.
 - **2026-12-27.** She asked whether kinds should state their memory now. Checked: the climate kinds hold the thread for a whole run, so two never overlap; the GPU field
@@ -355,6 +357,9 @@ The README and `HISTORY.md` corrections from this check are made (2026-12-27).
 ---
 
 ## 9. RAM and disk limits: the plan (approved by the author, 2026-12-27)
+
+**Parts 1 to 4 are built (2026-12-27).** Beyond the plan, told to her: the default RAM budget (available RAM less an eighth of the total); a run that states more than the machine's
+RAM fails; the default disk reserve (10 GiB); a limit on results that wait for the disk; after a failed write only the newest result stays, not all; `Root::Retry`.
 
 **Why.** Her words: Unreal "kept freaking crashing" while it converted assets, because it took all system RAM, and once asked for 200 GB. `cc` must only use RAM for work
 that runs now, clean up after itself, and never take the machine or somebody's work down with it. An estimate may be inexact; some guard is better than none.

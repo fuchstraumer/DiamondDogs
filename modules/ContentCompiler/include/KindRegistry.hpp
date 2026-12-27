@@ -106,12 +106,21 @@ namespace cc
         template<typename K>
         concept StatesGpuMemory = requires { &K::GpuMemoryBytes; };
 
-        // A wrong signature must not compile: the kind would otherwise run outside the GPU memory budget.
+        template<typename K>
+        concept StatesRam = requires { &K::RamBytes; };
+
+        // A wrong signature must not compile: the kind would otherwise run outside the memory budgets.
         template<typename K>
         concept GpuMemoryIsWellFormed = !StatesGpuMemory<K> ||
                                         requires(const typename K::Params& params, const Inputs& inputs)
         {
             { K::GpuMemoryBytes(params, inputs) } -> std::same_as<uint64_t>;
+        };
+
+        template<typename K>
+        concept RamIsWellFormed = !StatesRam<K> || requires(const typename K::Params& params, const Inputs& inputs)
+        {
+            { K::RamBytes(params, inputs) } -> std::same_as<uint64_t>;
         };
 
         constexpr bool OutputsFitStore(std::span<const Output> outputs, StoreUse use) noexcept
@@ -148,6 +157,7 @@ namespace cc
         requires (detail::StopUseOf<K>() != StopUse::Invalid);
         requires detail::OutputsFitStore(std::span<const Output>{ K::Outputs }, detail::StoreUseOf<K>());
         requires detail::GpuMemoryIsWellFormed<K>;
+        requires detail::RamIsWellFormed<K>;
         {
             K::Run(std::declval<const typename K::Params&>(), std::declval<Inputs>(),
                    std::declval<Context&>())
@@ -156,7 +166,7 @@ namespace cc
 
     using KindRunFunction = foundation::Task<KindResult>(*)(const void* params, Inputs inputs, Context& context);
 
-    using KindGpuMemoryFunction = uint64_t(*)(const void* params, const Inputs& inputs);
+    using KindMemoryFunction = uint64_t(*)(const void* params, const Inputs& inputs);
 
     struct ParamsDecode
     {
@@ -179,7 +189,9 @@ namespace cc
         std::string_view ParamsTypeName;
         KindRunFunction Run{ nullptr };
         // Null when the kind states no GpuMemoryBytes().
-        KindGpuMemoryFunction GpuMemoryBytes{ nullptr };
+        KindMemoryFunction GpuMemoryBytes{ nullptr };
+        // Null when the kind states no RamBytes().
+        KindMemoryFunction RamBytes{ nullptr };
         KindParamsDecodeFunction DecodeParams{ nullptr };
     };
 
@@ -200,11 +212,30 @@ namespace cc
         }
 
         template<typename K>
-        constexpr KindGpuMemoryFunction GpuMemoryFunctionOf() noexcept
+        constexpr KindMemoryFunction GpuMemoryFunctionOf() noexcept
         {
             if constexpr (StatesGpuMemory<K>)
             {
                 return &KindGpuMemoryBytes<K>;
+            }
+            else
+            {
+                return nullptr;
+            }
+        }
+
+        template<typename K>
+        uint64_t KindRamBytes(const void* params, const Inputs& inputs)
+        {
+            return K::RamBytes(*static_cast<const typename K::Params*>(params), inputs);
+        }
+
+        template<typename K>
+        constexpr KindMemoryFunction RamFunctionOf() noexcept
+        {
+            if constexpr (StatesRam<K>)
+            {
+                return &KindRamBytes<K>;
             }
             else
             {
@@ -245,6 +276,7 @@ namespace cc
                 .ParamsTypeName = foundation::reflect::Describe<typename K::Params>::Name,
                 .Run = &RunKind<K>,
                 .GpuMemoryBytes = GpuMemoryFunctionOf<K>(),
+                .RamBytes = RamFunctionOf<K>(),
                 .DecodeParams = &DecodeKindParams<K>,
             };
         }
