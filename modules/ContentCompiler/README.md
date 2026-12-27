@@ -489,7 +489,9 @@ cache and the failure memo, so no second table can disagree with it.
 | `Unresolved` reaches 0 on a wanted row | `Ready`: its run is spawned. |
 | `Wanted` reaches 0 on a `Waiting` row | Cancelled: back to `Idle`, and it releases each input in turn. No frame exists yet. |
 | `Wanted` reaches 0 on a `Ready` row | Its run cancels it when it starts. This avoids a second spawn if it is wanted again first. |
-| The run starts | `Running`. It is never cancelled from here, and its result is cached, because it is correct. |
+| The run starts | `Running`. From here only the run itself can end early (see "Stop and progress"). |
+| `Wanted` reaches 0 on a `Running` row | If its kind is `StopsEarly`, the run is asked to stop. Else nothing: it finishes, and its result is cached, because it is correct. |
+| The run returns `Stopped` | Nothing is stored. `Idle` if nobody wants the row, and it releases its inputs. If something wants it again, it starts again. |
 | The run finishes | `Succeeded` or `Failed`. Each dependent is told; a failure fails the dependents with `InputFailed`. Then the row releases its inputs. |
 
 Two old rules come free from `Wanted`. A running node pins its inputs, because it still counts in their `Wanted`. A
@@ -560,8 +562,36 @@ context.SetOutput(0, co_await context.Workers()->Run([&source] { return Compute(
 
 The app makes the threads (`foundation::WorkerThreads`, its README has the rules) and calls `executor.UseWorkers(workers)`. Without
 that call `Workers()` is null. The work may read the params and an `Artifact&` that the run got before, because both stay
-until `Run` returns. It must not call `Inputs` or `Context`: the artifact table changes on the executor's thread at the same
-time. Teardown: the executor first, then the workers, then the scheduler.
+until `Run` returns. It may call `Context::StopRequested` and `Context::SetProgress`. It must not make any other call of `Inputs` or `Context`:
+the artifact table changes on the executor's thread at the same time. Teardown: the executor first, then the workers, then the scheduler.
+
+### Stop and progress
+
+A run that takes minutes must be able to end when nobody wants its result any more. A kind asks for this:
+
+```cpp
+static constexpr cc::StopUse StopUsage{ cc::StopUse::StopsEarly };
+
+// in Run, between steps, or in the work on a worker thread
+context.SetProgress(static_cast<float>(step) / static_cast<float>(stepCount));
+
+if (context.StopRequested())
+{
+    co_return cc::KindResult{ .Status = cc::KindStatus::Stopped };
+}
+```
+
+- **Nothing is killed.** The executor asks, and the run answers when it looks. How often it looks decides how fast it stops. A kind that states nothing is
+  `RunsToEnd` and is never asked.
+- **Once a run has seen the request, it stays.** The state is one atomic: not requested, requested, seen. A new want takes the request back only while the run has
+  not seen it, and then no work is lost. If the request could go away after that, a worker could return half a result because of it, and the run would look
+  again, see no request, and store the half result as good.
+- **A row that is wanted again after its run has seen the request runs from the start**, when the old run has ended. The rows that wait on it stay on its list, and
+  its inputs never left.
+- A run that saw the request may still finish and return `Succeeded`. Its result must be whole, and it is cached.
+- `Stopped` with no request seen is a failure. Return `Stopped` and not `Failed` when the stop is the cause, for example a child process that the run ended: a
+  failure is remembered, and the recipe does not run again.
+- `RootView::State` and `RootView::Progress` show the target itself. `Root::CountUnfinished` counts the rows that still have to finish, the target included.
 
 **The transient budget.** A `Succeeded` transient row with `Wanted` 0 goes on the unused list, which links the rows
 themselves, oldest first. When the list holds more than the budget (`SetTransientBudget`, 256 MiB by default), the oldest
@@ -582,6 +612,9 @@ after that and asserts that no artifact is left: a hold that remains is a leak i
 Debug only.
 
 ## Executor tests
+
+`test_stop_and_progress.cpp` (13 tests) and one test in `test_worker_kinds.cpp` cover stop and progress. Thirteen planted faults were caught, one of them as a
+hang: without the check for a request, a kind that invents `Stopped` starts again without end.
 
 `test_executor.cpp` (16 tests) and `test_artifact_table.cpp` (4) run the executor on the CPU, with the kinds in
 `test_executor_kinds.*` (`exec.Number`, `Sum`, `Offset`, `Pair`, `Fail`, `Forget`, `Slow`). Each kind counts its runs

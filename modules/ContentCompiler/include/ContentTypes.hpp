@@ -32,6 +32,17 @@ namespace cc
         Ignored,
     };
 
+    // What a run does when nobody wants its result any more. A kind states it as StopUsage. A kind that states nothing
+    // is RunsToEnd.
+    enum class StopUse : uint8_t
+    {
+        Invalid = 0,
+        // the run is never asked to stop, and its result is cached
+        RunsToEnd,
+        // Run looks at Context::StopRequested, and returns KindStatus::Stopped when it is true
+        StopsEarly,
+    };
+
     enum class ArtifactKind : uint8_t
     {
         Invalid = 0,

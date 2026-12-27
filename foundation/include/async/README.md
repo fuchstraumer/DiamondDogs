@@ -123,7 +123,8 @@ const Bending bending = co_await workers.Run(bend);    // the owner thread is fr
 - Work starts in the order of the calls. With more than one thread it can finish in any order. So a simulation must not take a
   result "when it is ready": give it a fixed time to enter, or the speed of the CPU changes the result.
 - A result is noticed at the start of a Tick, and its coroutine resumes in that Tick.
-- A started call always finishes. There is no stop yet.
+- A started call always finishes, and this class cannot stop it. Work that takes long can look at a flag of its own and return early, as the
+  content compiler's kinds do with `Context::StopRequested`.
 
 **There is no lock.** The handoff has two steps:
 

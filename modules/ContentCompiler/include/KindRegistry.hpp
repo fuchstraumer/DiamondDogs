@@ -92,6 +92,20 @@ namespace cc
                 return QualityUse::InKey;
             }
         }
+
+        // RunsToEnd for a kind that states no StopUsage
+        template<typename K>
+        constexpr StopUse StopUseOf() noexcept
+        {
+            if constexpr (requires { K::StopUsage; })
+            {
+                return K::StopUsage;
+            }
+            else
+            {
+                return StopUse::RunsToEnd;
+            }
+        }
     }
 
     // A kind is a struct with a name, a version, a params type, its slots, its outputs and a Run function.
@@ -108,6 +122,7 @@ namespace cc
         requires detail::SlotsAreWellFormed(std::span<const Slot>{ K::Slots });
         requires detail::OutputsAreWellFormed(std::span<const Output>{ K::Outputs });
         requires (detail::QualityUseOf<K>() != QualityUse::Invalid);
+        requires (detail::StopUseOf<K>() != StopUse::Invalid);
         {
             K::Run(std::declval<const typename K::Params&>(), std::declval<Inputs>(),
                    std::declval<Context&>())
@@ -132,6 +147,7 @@ namespace cc
         std::string_view Name;
         uint32_t Version{ 0 };
         QualityUse QualityUsage{ QualityUse::Invalid };
+        StopUse StopUsage{ StopUse::Invalid };
         // points into the kind's static array
         std::span<const Slot> Slots;
         // points into the kind's static array
@@ -182,6 +198,7 @@ namespace cc
                 .Name = K::Name,
                 .Version = K::Version,
                 .QualityUsage = QualityUseOf<K>(),
+                .StopUsage = StopUseOf<K>(),
                 .Slots = std::span<const Slot>{ K::Slots },
                 .Outputs = std::span<const Output>{ K::Outputs },
                 .ParamsType = ParamsTypeIdentity<typename K::Params>(),

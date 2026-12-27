@@ -38,6 +38,8 @@ namespace cc
         std::vector<ArtifactRef> Outputs;
         // Failed only
         ContentError Error;
+        // Running only: the context in the frame of the run
+        Context* Run{ nullptr };
         // the memory of Outputs; Succeeded only
         uint64_t OutputBytes{ 0 };
         // the neighbours on the executor's unused list, and whether the row is on it

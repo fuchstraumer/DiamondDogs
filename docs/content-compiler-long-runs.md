@@ -1,7 +1,7 @@
 # Content compiler: runs that take minutes (the plan, 2026-12-26)
 
-Written by the content compiler agent (Opus). **State 2026-12-26: the author agreed to every fork in this file, the Loom ones included.** Step 1 of the
-build order is built. Inputs: the PlanetGen
+Written by the content compiler agent (Opus). **State 2026-12-26: the author agreed to every fork in this file, the Loom ones included.** Steps 1 and 2 of the
+build order are built. Inputs: the PlanetGen
 agent's answers of 2026-12-26, `planetgen-clocks-plan.md`, `planetgen-shared-history.md`, and the code. "Checked" means that I read it
 in the code.
 
@@ -61,10 +61,10 @@ with the new program. This is the author's own practice today (`tools/move_plane
 
 ## What `cc` lacks, in build order
 
-1. **A worker lane. BUILT 2026-12-26, not committed:** `foundation::WorkerThreads`, `Executor::UseWorkers`, `Context::Workers`. No lock. A long run
+1. **A worker lane. BUILT 2026-12-26:** `foundation::WorkerThreads`, `Executor::UseWorkers`, `Context::Workers`. No lock. A long run
    takes one thread for all of its time, so the app needs one more thread than long runs at once.
-2. **Stop and progress. NEXT.** See the design below.
-3. **A store on disk.** A result becomes a file named by its recipe key, and an artifact maps it (`Artifact::ReadBytes` can do that since
+2. **Stop and progress. BUILT 2026-12-26.** The module README, "Stop and progress", has the rules.
+3. **A store on disk. NEXT.** A result becomes a file named by its recipe key, and an artifact maps it (`Artifact::ReadBytes` can do that since
    2026-12-26). It has the name `.part` until it is whole. A checkpoint is 450 MB at order 8 and 1.8 GB at order 9.
 4. **A memory budget for running kinds.** A large kind states its GPU memory. A `Ready` row waits until it fits. Count memory and not runs:
    order 8 (about 3 GB) beside order 9 (about 8 GB) worked on a 16 GB card, and two order 9 runs do not fit.
@@ -72,7 +72,10 @@ with the new program. This is the author's own practice today (`tools/move_plane
 
 1 to 4 need nothing from PlanetGen and can be tested with small kinds on the CPU.
 
-### Stop and progress: the design (step 2, not built)
+### Stop and progress: the design (step 2, built)
+
+One thing was built differently: the request is not a flag but three states, and a new want takes it back only while the run has not seen it. A flag that is
+cleared after the run saw it could make the run store half a result.
 
 - **A kind asks for it** with a static member, as with `QualityUsage`. A kind that states nothing always finishes, as today.
 - **`Context::StopRequested()`** reads an atomic in the run's frame. Work on a worker thread may call it, and the run looks at it between steps. The executor sets it when
@@ -129,7 +132,8 @@ complete. Neither waits for the other. It is the same shape as "observers get a 
 **No queue ownership transfer is needed.** RhiResources makes every resource with concurrent sharing (its README). A snapshot image stays in
 one layout (`General`), as the field images of `GpuBatch` do. The semaphore wait does the rest.
 
-**What Loom lacks for it.** The Loom agent wrote a plan on 2026-12-26 (second table). Nothing is built, because it shares BARKBOX with PlanetGen.
+**What Loom lacked for it. BUILT and merged on 2026-12-26**; the RenderGraph README, "Threads" and "Sharing a resource between graphs", is the truth now. The two
+tables stay for the reasons.
 
 | # | Request | Why (checked) |
 |---|---|---|
@@ -137,9 +141,7 @@ one layout (`General`), as the field images of `GpuBatch` do. The semaphore wait
 | CC-R7 | `Supply(ResourceKey<Buffer>, future, supplier_wait)`, like the image form. | The image form takes a `GpuWait` from outside. The buffer form does not, and PlanetGen's fields are buffers. |
 | CC-R8 | The README says which calls may come from which thread: `Realize`, `Tick` and the destructor of two graphs on two threads, with one `ResourceContext`. | The RhiResources side is settled (the author, 2026-12-26, and checked): every call is a message on the lock-free queue, and a `Tick` changes only the timelines that it names. So each thread can report its own. Only Loom's own rule is not written down. |
 
-**The Loom agent's plan. The author agreed to the picks on 2026-12-26 and tells that agent herself.** Not built, and we do not need all of it yet. My view on the order:
-the race and the timeline limit when BARKBOX is free, the rest when a simulation really runs beside the editor. I checked most of its claims in the code at
-`c86fbc29`, and those hold.
+**The Loom agent's plan, as the author agreed to it on 2026-12-26.** It is built. `cc` does not use it yet.
 
 | # | Plan | Forks, decided |
 |---|---|---|

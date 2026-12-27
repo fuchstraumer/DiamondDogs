@@ -17,6 +17,7 @@ set(CONTENT_COMPILER_TEST_SOURCES
     test_gpu_seam.cpp
     test_quality_use.cpp
     test_source_files.cpp
+    test_stop_and_progress.cpp
 )
 
 if(NOT EMSCRIPTEN)

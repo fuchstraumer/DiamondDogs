@@ -1,6 +1,8 @@
 #include "ExecutorTypes.hpp"
 #include "ArtifactTable.hpp"
 #include "ContentDiagnostic.hpp"
+#include <algorithm>
+#include <atomic>
 #include <cassert>
 #include <cstdint>
 #include <span>
@@ -81,6 +83,45 @@ namespace cc
     void Context::Report(Diagnostic diagnostic)
     {
         diagnostics.push_back(std::move(diagnostic));
+    }
+
+    // relaxed in all of these: neither value publishes other memory
+    bool Context::StopRequested() noexcept
+    {
+        StopState expected = StopState::Requested;
+        const bool sawNow = stop.compare_exchange_strong(expected, StopState::Seen, std::memory_order_relaxed);
+
+        // a failed exchange loads the current state into expected
+        return sawNow || expected == StopState::Seen;
+    }
+
+    void Context::SetProgress(float value) noexcept
+    {
+        // NaN fails the comparison
+        const float clamped = value > 0.0f ? std::min(value, 1.0f) : 0.0f;
+        progress.store(clamped, std::memory_order_relaxed);
+    }
+
+    void Context::RequestStop() noexcept
+    {
+        StopState expected = StopState::NotRequested;
+        stop.compare_exchange_strong(expected, StopState::Requested, std::memory_order_relaxed);
+    }
+
+    void Context::WithdrawStop() noexcept
+    {
+        StopState expected = StopState::Requested;
+        stop.compare_exchange_strong(expected, StopState::NotRequested, std::memory_order_relaxed);
+    }
+
+    float Context::Progress() const noexcept
+    {
+        return progress.load(std::memory_order_relaxed);
+    }
+
+    bool Context::SawStopRequest() const noexcept
+    {
+        return stop.load(std::memory_order_relaxed) == StopState::Seen;
     }
 
     std::span<Artifact> Context::Outputs() noexcept

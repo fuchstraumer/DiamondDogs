@@ -23,6 +23,9 @@ namespace
     bool OutputsMatch(std::span<const cc::Output> declared, std::span<const cc::Artifact> made);
     cc::Transience Stronger(cc::Transience current, cc::Transience offered);
     uint64_t MemoryOf(const cc::Artifact& artifact) noexcept;
+    bool IsUnfinished(const cc::NodeRow& row) noexcept;
+    cc::TargetState TargetStateOf(cc::NodeState state) noexcept;
+    float ProgressOf(const cc::NodeRow& row) noexcept;
 }
 
 namespace cc
@@ -172,6 +175,11 @@ namespace cc
             row.State = NodeState::Waiting;
             starting.push_back(recipe);
         }
+        else if (row.Wanted == 1 && row.State == NodeState::Running)
+        {
+            // too late if the run has seen the request; completeStopped then starts the row again
+            row.Run->WithdrawStop();
+        }
     }
 
     void Executor::startRow(RecipeId recipe_id, Transience transience, RecipeList& starting,
@@ -252,6 +260,12 @@ namespace cc
 
     void Executor::complete(RecipeId recipe_id, KindResult result, Context& context)
     {
+        if (result.Status == KindStatus::Stopped && context.SawStopRequest())
+        {
+            completeStopped(recipe_id, context);
+            return;
+        }
+
         const Recipe& recipe = recipes->Get(recipe_id);
         const KindOps& kind = registry->Ops(recipe.Kind);
         ContentErrorCode code = ContentErrorCode::Invalid;
@@ -317,16 +331,7 @@ namespace cc
             row.State = NodeState::Failed;
             row.Error = ContentError{ .Code = code, .Origin = recipe_id, .Failure = failure };
 
-            // the outputs of a failed run never reach the table, so their GPU objects go back to the owner here
-            for (const Artifact& output : context.Outputs())
-            {
-                if (output.Gpu.IsValid())
-                {
-                    assert(gpu.Owner != nullptr && "a GPU artifact needs an executor with a GPU seam");
-                    gpu.Owner->ReleaseGpuArtifact(output.Gpu);
-                }
-            }
-
+            returnGpuOutputs(context);
             releaseInputs(recipe_id, unwants);
             failDependents(recipe_id, unwants, finished);
         }
@@ -336,6 +341,43 @@ namespace cc
         for (const RecipeId done : finished)
         {
             notifyRoots(done);
+        }
+    }
+
+    void Executor::completeStopped(RecipeId recipe, Context& context)
+    {
+        returnGpuOutputs(context);
+
+        NodeRow& row = rowOf(recipe);
+        assert(row.State == NodeState::Running && "only a Running row stops");
+
+        // Wanted again while it stopped. Its inputs never left, and the rows that wait on it stay in Dependents
+        if (row.Wanted > 0)
+        {
+            row.State = NodeState::Waiting;
+            spawnRun(recipe);
+            return;
+        }
+
+        assert(row.Dependents.empty() && "each dependent counts in Wanted, so a row with Wanted 0 has none");
+
+        row.State = NodeState::Idle;
+        row.Strongest = Transience::Invalid;
+
+        RecipeList unwants;
+        releaseInputs(recipe, unwants);
+        drainUnwants(unwants);
+    }
+
+    void Executor::returnGpuOutputs(Context& context)
+    {
+        for (const Artifact& output : context.Outputs())
+        {
+            if (output.Gpu.IsValid())
+            {
+                assert(gpu.Owner != nullptr && "a GPU artifact needs an executor with a GPU seam");
+                gpu.Owner->ReleaseGpuArtifact(output.Gpu);
+            }
         }
     }
 
@@ -351,7 +393,8 @@ namespace cc
 
             --row.Wanted;
 
-            // a Ready row is cancelled by its run when it starts; Running, Succeeded and Failed rows keep their state
+            // a Ready row is cancelled by its run when it starts; Running, Succeeded and Failed rows keep their state,
+            // and a Running row may be asked to stop
             if (row.Wanted == 0 && row.State == NodeState::Waiting)
             {
                 cancel(current, unwants);
@@ -359,6 +402,15 @@ namespace cc
             else if (row.Wanted == 0 && row.State == NodeState::Succeeded && row.Strongest == Transience::Transient)
             {
                 addUnused(current, row);
+            }
+            else if (row.Wanted == 0 && row.State == NodeState::Running)
+            {
+                const Recipe& recipe = recipes->Get(current);
+
+                if (registry->Ops(recipe.Kind).StopUsage == StopUse::StopsEarly)
+                {
+                    row.Run->RequestStop();
+                }
             }
         }
 
@@ -372,11 +424,9 @@ namespace cc
         for (const RecipeInputRef& input : recipe.Inputs)
         {
             NodeRow& source = rowOf(input.Source);
-            const bool unfinished = source.State == NodeState::Waiting || source.State == NodeState::Ready ||
-                                    source.State == NodeState::Running;
 
             // one entry for each edge, so a source that feeds two slots loses one entry here for each
-            if (unfinished)
+            if (IsUnfinished(source))
             {
                 const auto found = std::ranges::find(source.Dependents, recipe_id);
                 assert(found != source.Dependents.end() && "an unfinished input lists each row that waits on it");
@@ -561,10 +611,12 @@ namespace cc
         const RunServices services{ .Gpu = gpu.Batch, .Sources = sources, .Workers = workers };
         Context context{ recipe.Level, static_cast<int32_t>(kind.Outputs.size()), recipe_id, services };
         const Inputs inputs{ artifacts, inputRefs };
+        rowOf(recipe_id).Run = &context;
         const KindResult result = co_await kind.Run(recipe.Params.Data(), inputs, context);
 
         // the inputs stay alive until here: this row still counts in their Wanted. complete looks the row up again,
         // because rows can grow while Run is suspended
+        rowOf(recipe_id).Run = nullptr;
         --runningCount;
         complete(recipe_id, result, context);
     }
@@ -631,7 +683,7 @@ namespace cc
 
     RootView Root::View() const noexcept
     {
-        return RootView
+        RootView view
         {
             .Target = target,
             .Shown = shown,
@@ -639,6 +691,48 @@ namespace cc
             .Stale = shown != target,
             .Error = error,
         };
+
+        if (target.Value != 0)
+        {
+            const NodeRow& row = executor->rowOf(target);
+            view.State = TargetStateOf(row.State);
+            view.Progress = ProgressOf(row);
+        }
+
+        return view;
+    }
+
+    int32_t Root::CountUnfinished() const
+    {
+        if (target.Value == 0 || !IsUnfinished(executor->rowOf(target)))
+        {
+            return 0;
+        }
+
+        std::vector<bool> counted(executor->rows.size(), false);
+        RecipeList pending{ target };
+        counted[target.Value] = true;
+        int32_t count = 0;
+
+        while (!pending.empty())
+        {
+            const RecipeId current = pending.back();
+            pending.pop_back();
+            ++count;
+
+            const Recipe& recipe = executor->recipes->Get(current);
+
+            for (const RecipeInputRef& input : recipe.Inputs)
+            {
+                if (!counted[input.Source.Value] && IsUnfinished(executor->rowOf(input.Source)))
+                {
+                    counted[input.Source.Value] = true;
+                    pending.push_back(input.Source);
+                }
+            }
+        }
+
+        return count;
     }
 
     void Root::onFinished(const NodeRow& row)
@@ -714,5 +808,39 @@ namespace
     uint64_t MemoryOf(const cc::Artifact& artifact) noexcept
     {
         return static_cast<uint64_t>(artifact.Bytes.size()) + artifact.GpuByteSize;
+    }
+
+    bool IsUnfinished(const cc::NodeRow& row) noexcept
+    {
+        return row.State == cc::NodeState::Waiting || row.State == cc::NodeState::Ready ||
+               row.State == cc::NodeState::Running;
+    }
+
+    cc::TargetState TargetStateOf(cc::NodeState state) noexcept
+    {
+        switch (state)
+        {
+        case cc::NodeState::Waiting:
+        case cc::NodeState::Ready:
+            return cc::TargetState::Waiting;
+        case cc::NodeState::Running:
+            return cc::TargetState::Running;
+        case cc::NodeState::Succeeded:
+            return cc::TargetState::Succeeded;
+        case cc::NodeState::Failed:
+            return cc::TargetState::Failed;
+        default:
+            return cc::TargetState::Invalid;
+        }
+    }
+
+    float ProgressOf(const cc::NodeRow& row) noexcept
+    {
+        if (row.State == cc::NodeState::Running)
+        {
+            return row.Run->Progress();
+        }
+
+        return row.State == cc::NodeState::Succeeded ? 1.0f : 0.0f;
     }
 }

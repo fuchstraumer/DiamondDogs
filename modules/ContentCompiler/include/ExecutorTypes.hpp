@@ -3,6 +3,7 @@
 #define DIAMOND_DOGS_CC_EXECUTOR_TYPES_HPP
 #include "ContentDiagnostic.hpp"
 #include "ContentTypes.hpp"
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -122,6 +123,8 @@ namespace cc
         Invalid = 0,
         Succeeded,
         Failed,
+        // The run saw StopRequested and gave up. Nothing is stored. With no request, the executor takes it as Failed.
+        Stopped,
     };
 
     // What Run returns. The artifacts go through Context::SetOutput and the diagnostics through Context::Report.
@@ -174,24 +177,50 @@ namespace cc
         // the source files that cc.Source reads, or null when the executor has none
         [[nodiscard]] const SourceTable* Sources() const noexcept;
         // the threads for blocking work, or null when the executor has none. Work on them may read the params and the
-        // bytes of the inputs, and must not call the Context or Inputs: those belong to the executor's thread
+        // bytes of the inputs, and may call StopRequested and SetProgress. Every other call of Context and Inputs
+        // belongs to the executor's thread
         [[nodiscard]] foundation::WorkerThreads* Workers() const noexcept;
 
         // Each output of the kind needs exactly one artifact of the kind that the output declares.
         void SetOutput(int32_t output, Artifact artifact);
         void Report(Diagnostic diagnostic);
 
+        // Any thread. True when nobody wants the result any more: return KindStatus::Stopped soon. Once it has returned
+        // true, it stays true for this run. Always false for a kind that is StopUse::RunsToEnd.
+        [[nodiscard]] bool StopRequested() noexcept;
+        // Any thread. From 0 to 1; a value outside is clamped, and NaN is 0.
+        void SetProgress(float value) noexcept;
+
+        // for the executor, while Run is suspended
+        void RequestStop() noexcept;
+        // Takes the request back, unless the run has seen it already.
+        void WithdrawStop() noexcept;
+        [[nodiscard]] float Progress() const noexcept;
+
         // for the executor, after Run returns
+        // true when StopRequested returned true at least once
+        [[nodiscard]] bool SawStopRequest() const noexcept;
         [[nodiscard]] std::span<Artifact> Outputs() noexcept;
         [[nodiscard]] std::span<const Diagnostic> Diagnostics() const noexcept;
 
     private:
+        enum class StopState : uint8_t
+        {
+            Invalid = 0,
+            NotRequested,
+            Requested,
+            // the run knows, so the request can no longer be withdrawn
+            Seen,
+        };
+
         Quality level{ Quality::Invalid };
         RecipeId recipe;
         RunServices services;
         // an artifact with Kind Invalid is an output that Run did not set
         std::vector<Artifact> outputs;
         std::vector<Diagnostic> diagnostics;
+        std::atomic<StopState> stop{ StopState::NotRequested };
+        std::atomic<float> progress{ 0.0f };
     };
 }
 

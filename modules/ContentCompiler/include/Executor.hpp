@@ -66,7 +66,8 @@ namespace cc
         // executor. Call it before the first run.
         void UseWorkers(foundation::WorkerThreads& threads);
 
-        // Releases the request of every root. Running nodes finish; tick the scheduler until Idle().
+        // Releases the request of every root. A running node finishes, or stops if its kind is StopUse::StopsEarly.
+        // Tick the scheduler until Idle().
         void Shutdown();
         // True when no node is Ready or Running.
         [[nodiscard]] bool Idle() const noexcept;
@@ -99,6 +100,10 @@ namespace cc
         void cancel(RecipeId recipe, RecipeList& unwants);
         // Stores the result of a run, tells the dependents, releases the inputs, and tells the roots.
         void complete(RecipeId recipe, KindResult result, Context& context);
+        // Ends a run that stopped: the row is Idle, or it runs again when something wants it by now.
+        void completeStopped(RecipeId recipe, Context& context);
+        // The outputs of a run that made no result never reach the table, so their GPU objects go back here.
+        void returnGpuOutputs(Context& context);
 
         // The steps of want. addWant adds one to the row's Wanted, and on 0 to 1 it makes an Idle row Waiting and
         // puts it on starting. startRow wants each input of a row from starting, or fails it on a Failed input.
@@ -150,6 +155,17 @@ namespace cc
         uint64_t runsStarted{ 0 };
     };
 
+    enum class TargetState : uint8_t
+    {
+        // the root has no target
+        Invalid = 0,
+        // for its inputs, or for its turn to start
+        Waiting,
+        Running,
+        Succeeded,
+        Failed,
+    };
+
     // What a root shows. Outputs are the last good outputs, which can be older than Error.
     struct RootView
     {
@@ -161,6 +177,10 @@ namespace cc
         bool Stale{ false };
         // Code is Invalid when the target has not failed
         ContentError Error;
+        TargetState State{ TargetState::Invalid };
+        // From 0 to 1: what the run of the target last reported, and not that of its inputs. A run that starts again
+        // starts at 0.
+        float Progress{ 0.0f };
     };
 
     // One viewer slot: the viewport, or a pinned or inspected node (rule 8). It holds its last good outputs, so a
@@ -182,6 +202,9 @@ namespace cc
         void Clear();
 
         [[nodiscard]] RootView View() const noexcept;
+        // Returns the rows that must still finish before the target does, the target included. Walks those rows and
+        // allocates, so call it for display and not in a loop.
+        [[nodiscard]] int32_t CountUnfinished() const;
 
     private:
         friend class Executor;

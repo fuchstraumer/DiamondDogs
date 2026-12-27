@@ -38,26 +38,34 @@ Do not copy those documents here. `docs/audit.md` gets one pointer line per sess
 - **Design scope can grow; build scope needs a consumer** (her words on 2026-11-06, in the plan section "Beyond
   content"). The first consumer is now PlanetGen's long runs. Noise mode A and B and FX come later.
 
-## 3. State (2026-12-26, evening, on the laptop, branch `dev/gpu-solver` at `c86fbc29`)
+## 3. State (2026-12-26, late evening, on the laptop, branch `dev/gpu-solver` at `03d4cc91`)
 
 ### Resume here
 
-1. **Ask her about the commit if she has not made it.** Everything in "In the tree" below is uncommitted. She was offered two commits: the fixes
-   to `cc`, then `WorkerThreads` with its use in `cc`. She has not answered.
-2. **Next to build: stop and progress** (`content-compiler-long-runs.md`, "Stop and progress: the design"). It touches only
-   `modules/ContentCompiler` and its tests.
-3. Then the store on disk, the memory budget, and the first long kind, in the order of that file.
+1. **Next to build: the store on disk** (`content-compiler-long-runs.md`, build order, item 3). Then the memory budget for running kinds, and the first long
+   kind.
+2. Stop and progress is built (2026-12-26) and not committed. No real kind uses it yet, only test kinds.
+3. **She said on 2026-12-26 that she barely understood the last round, and that she feels buried.** Explain each round in plain English before the next one:
+   what was wrong, what it does now, and what she would notice. No type names first.
 
 ### Who does what
 
 - **This session** works on the laptop, behind the scenes, so that PlanetGen can later cross over into a core module that uses the `cc` graph.
 - **`PlanetGen Impl`** (Opus, BARKBOX) owns `applications/PlanetGen/continuum`, `erosion`, `patch`, `descriptor`. **Neon** owns `climate`.
   Stay out of `continuum`, its tests and `test_tectonics.py`: she has staged work there on BARKBOX.
-- **The Loom agent** has a plan for CC-R6 to R8. She agreed to all the picks on 2026-12-26 and tells that agent herself. Nothing is built, and no work of
-  ours waits for it. Do not send it more on this without her word.
+- **The Loom agent** built CC-R6 to R8 (`RealizeInputs::SoleQueue`, a buffer `Supply` with a wait, the "Threads" section of the RenderGraph README), and
+  she merged it on 2026-12-26. `cc` does not use it yet. She talks to that agent herself: send it nothing without her word.
 - BARKBOX is reachable over SSH (`docs/lan-ssh.md`). Read there, and write nothing.
 
 ### In the tree, not committed
+
+- `modules/ContentCompiler/src/OpenSourceFileMapped.cpp`: calls `MappedFile::Open` (`ReadOnly`, `Exclusive`). **`03d4cc91` does not build without it**, because
+  the merge removed `OpenReadOnly`.
+- Stop and progress: `cc::StopUse`, `Context::StopRequested`, `Executor::completeStopped`, `RootView::State` and `Progress`, `Root::CountUnfinished`, their tests,
+  and the documents.
+- `third_party/slang/` is untracked and not mine. Leave it out of a commit.
+
+### Committed on 2026-12-26 (`20fbd933`, documents and scripts in `03d4cc91`)
 
 Module READMEs have the rules. The main test of each row was seen to fail with a planted fault, or against the old code. Not tried with a fault: the refusals of a
 bad `cc.Source` node in a graph file, the root that keeps its outputs after its row is freed, and the worker kind test in `cc`.
@@ -71,21 +79,16 @@ bad `cc.Source` node in a graph file, the root that keeps its outputs after its 
 | Source files | `cc.Source`, `SourceTable`, `Artifact::ReadBytes`, `"file"` in graph files. The key is the hash of the contents. |
 | `WorkerThreads` | In `foundation/async`: `co_await workers.Run(work)`, no lock. `Executor::UseWorkers`, `Context::Workers`. |
 
-**Not mine in `git status`:** `docs/planet-gen-agent.md` (Neon) and `third_party/slang/` (untracked, unknown). Leave both out of a commit.
-**`docs/content-compiler-long-runs.md` is not tracked** (`docs/` is in `.gitignore`; this file and the plan were added by force). Tell her when she commits.
-
-**Last results** (clang-cl Debug, `build/ninja-clang-cl`, zero validation messages): `content_compiler_tests` 120, `foundation_tests` 382,
-`planet_patch_tests` 23, `ContentGpuTest` eight scenarios, the climate kinds test. **MSVC was not run, and Release was not run.**
+**Last results**, on the merged code (clang-cl Debug, `build/ninja-clang-cl`, zero validation messages): `content_compiler_tests` 134, `foundation_tests` 392,
+`planet_patch_tests` 26, `ContentGpuTest` eight scenarios, the climate kinds test. **MSVC was not run, and Release was not run.**
 
 ### Built before, committed
 
 Keys (encoding version 2), recipes, ingestion, several outputs per kind, the executor (rows and counters), graph files, three CPU field kinds, the GPU seam,
 `GpuBatch` on Loom with three GPU field kinds, `foundation::ChildProcess`. `ContentCooker` is a stub.
 
-### Waits for the merge of BARKBOX's `dev/lodestone` (3 commits ahead of `c86fbc29` on 2026-12-26, plus staged work)
+### Open since the merge of `dev/lodestone` (2026-12-26). PlanetGen's code: ask her first
 
-- `MappedFile::OpenReadOnly` is gone there. `modules/ContentCompiler/src/OpenSourceFileMapped.cpp` must call `Open` with `ReadOnly` and
-  `ShareIntent::Exclusive`.
 - `planet.ExtractContinuumPatch` still has the path `RunDir` in its params, so a second run into one folder can return the old patch. It needs two `cc.Source`
   slots (the JSON and the archive) and a `ContinuumArchiveReader` over bytes: one parser with two sources, which that agent accepts.
 - `RefreshFrameCount` reads an archive that still grows. `cc` must never cache it.
@@ -94,7 +97,7 @@ Keys (encoding version 2), recipes, ingestion, several outputs per kind, the exe
 
 - **Small:** kind versions are by hand and drift (14 commits touched the climate after its kinds went to version 2). A planet's key must come from
   `PlanetConstants`, not from the descriptor (`planetgen-descriptor-plan.md`, item 4). `planet.ClimateTile` boots a device and solves a whole climate for each tile.
-- **Large:** no stop and no progress. No disk store. No CPU to GPU edge. Artifacts have no domain (a sphere field is stored as N x 1). No variable count of
+- **Large:** no disk store. No CPU to GPU edge. Artifacts have no domain (a sphere field is stored as N x 1). No variable count of
   inputs. No early cutoff, no verify mode, no store of authored graphs. Noise mode A and B are not kinds yet.
 
 ## 4. Traps and open items
@@ -104,7 +107,9 @@ Keys (encoding version 2), recipes, ingestion, several outputs per kind, the exe
   `PendingValue()` and then stops blocks every destroy in the context. Report `LastSubmit().Value`.
 - **A GPU test that passes can pass by luck.** Block the queue with a submit that waits on a timeline of the CPU (scenario 8 of `ContentGpuTest`). I explained one
   uncaught fault wrongly before I did that.
-- **Started runs always finish** today. "Stop and progress" changes this for the kinds that ask for it.
+- **Started runs finish**, except for a kind that is `StopUse::StopsEarly`.
+- **Do not run two copies of `content_compiler_tests` at once.** The source file tests share a temp folder and fail. A fault run beside the tree does this: judge
+  it by the other tests, and run a control alone.
 - **`HoldsFrame` can miss** a bad destroy in the batch that the running `Tick` resumes now. It never reports a good one.
   The assert itself has no test, because a Debug assert opens a dialog.
 - **Key encoding version 2 changed every blob key too** (`HashBlob` hashes the version). Nothing stores keys yet.
@@ -139,6 +144,11 @@ counts validation messages.
   to prove it still reproduces the version-1 keys before you trust its new output.
 
 ## 5. Log
+
+- **2026-12-26.** Built stop and progress. She asked for a plain English review after each round: she knows what `cc` is for, and the source details are what
+  she loses. **She understands coroutines, and why we use them.** I read her wrong and explained what one is. What is hard is the C++ API (the promise type,
+  `get_return_object`, `suspend_never` and `suspend_always`) and applying it correctly in code, and that needs constant practice. So show the API at work in
+  our own code.
 
 - **2026-12-26.** New instance on the laptop; the context of the last one was lost. Read all `cc` documents and code, and surveyed PlanetGen. Four fixes, then
   `WorkerThreads`. BARKBOX's copies of this file and of the plan equalled the laptop's; 76 documents that the laptop did not have are now in `docs/`.
