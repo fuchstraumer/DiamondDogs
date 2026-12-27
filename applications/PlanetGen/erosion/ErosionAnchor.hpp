@@ -8,7 +8,6 @@
 
 namespace planet::erosion
 {
-    // Two frames of a coarse path and the weight of the second at a time.
     struct FrameBlend
     {
         size_t Before;
@@ -18,7 +17,6 @@ namespace planet::erosion
 
     [[nodiscard]] FrameBlend BlendAt(std::span<const double> frame_yr, double time_yr);
 
-    // The coarse level's path that a fine level follows.
     struct AnchorTarget
     {
         int32_t Width;
@@ -26,20 +24,16 @@ namespace planet::erosion
         int32_t BlockCells;
         std::span<const double> FrameYr;
         std::span<const std::vector<float>> FrameH;
-        // The coarse level's ground at the end: a cell under the sea there is not land. FrameH can leave silt out, this never does.
+        // Parent's final surface elevation (bed + sed) for land/ocean classification even when FrameH tracks bedrock only.
         std::span<const float> EndGroundH;
         std::span<const float> OceanBase;
-        // no correction of a block or of a cell is faster than this
+        // Max correction rate (m/yr) clamped at both block and cell level.
         double MaxRateMYr;
-        // Metres that lava will add to each cell until end_yr. Empty = none.
+        // Anticipated lava + caldera displacement through end_yr (empty = none).
         std::span<const float> PlannedM;
     };
 
-    // Block-mean anchoring (erosion README, "Block-mean anchoring"). At the end of each window the host reads the terrain,
-    // takes the land mean height of each block, and sets a U correction per block that brings it to the coarse level's
-    // height at the end of the next window, and cancels the drift that it measured in the last window (deadbeat). Bilinear
-    // weights between block centres spread the correction over the cells.
-    // counted_sed is the silt that the means count, as FrameH does: all of sed, or a share of it (README, "The anchor follows the rock").
+    // Deadbeat block-mean anchor controller (see erosion/README.md); bilinearly interpolates per-block uplift corrections.
     struct AnchorController
     {
         int32_t Width{ 0 };
@@ -51,10 +45,9 @@ namespace planet::erosion
         double UpliftScale{ 0.0 };
         bool HavePrevious{ false };
         std::vector<double> PrevMean;
-        // the block mean of PlannedM of the last update
         std::vector<double> PrevPlanned;
         std::vector<double> Rate;
-        // the correction of each cell, in the units of UpliftRate
+        // Per-cell correction in UpliftRate units.
         std::vector<float> CellU;
         double MaxAbsRate{ 0.0 };
         double LastMeanError{ 0.0 };
@@ -62,6 +55,7 @@ namespace planet::erosion
         int32_t Updates{ 0 };
 
         void Init(const AnchorTarget& target, double uplift_scale);
+        // counted_sed selects how much sediment enters block means (matches FrameH's rock vs. ground target).
         void Update(const AnchorTarget& target,
                     std::span<const float> bed,
                     std::span<const float> sed,

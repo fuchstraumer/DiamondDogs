@@ -35,8 +35,7 @@ namespace planet::patch
                                                                std::span<const float> ocean_mask,
                                                                std::vector<float>& out_connected_ocean);
 
-    // Transform 2c: the ocean mask of the planet has cells of about 25 km. This moves its edge to the shore of the patch:
-    // ground below the sea becomes ocean when a way of at most reach_px over such ground leads to the mask.
+    // Extends the coarse planet ocean mask across below-sea patch cells by up to reach_px to remove coastline slivers.
     void GrowOceanToShore(int32_t width,
                           int32_t height,
                           std::span<const float> start_m,
@@ -53,13 +52,10 @@ namespace planet::patch
     [[nodiscard]] PatchResult<std::vector<float>> ComputeEdgeInflow(const ContinuumFrameData& frame,
                                                                     const PatchGridSpec& spec);
 
-    // Transform 5: derives band_strength and fold_wavelength_km.
     [[nodiscard]] PatchError DeriveFoldFields(PatchGrid2D& io_patch);
 
-    // Transform 6: the rock of each terrane in the patch, the thickness of its cover, and the soft seams (into KMult).
     void DeriveTerraneRock(const ContinuumFrameData& frame, const PatchGridSpec& spec, PatchGrid2D& io_patch);
 
-    // Transform 7: the volcanoes that erupt in or near the patch during the erosion run.
     void PlacePatchEruptions(const ContinuumFrameData& frame, const PatchGridSpec& spec, PatchGrid2D& io_patch);
 
     // Convenience composition of transforms 1..7 into a complete erosion-ready PatchGrid2D.

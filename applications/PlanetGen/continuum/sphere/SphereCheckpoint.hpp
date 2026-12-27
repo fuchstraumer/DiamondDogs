@@ -22,23 +22,22 @@ namespace continuum::sphere
 
 class CheckpointReader;
 
-// The part of the state that lives on the CPU
+// Serializable CPU-side simulation state.
 struct HostRunState
 {
-    std::vector<MantleSourceSpec> LiveSources; // rifts that open during the run join the sources of the scene
+    std::vector<MantleSourceSpec> LiveSources; // Scheduled sources plus spawned heat-driven rifts.
     HeatRiftState HeatRifts;
-    int32_t ActiveLipSource; // whose lava is in the LipDeposit buffer, -1 for none
-    double StartVolumeKm3;   // of the crust. After a new order, the start of this run has another volume
-    std::vector<double> DesertMy; // per terrane, for the rock of the erosion (planet::patch::DesertClock)
-    double DesertUntilMy;    // DesertMy counts up to this time
+    int32_t ActiveLipSource; // Source index currently populating LipDeposit, or -1.
+    double StartVolumeKm3;   // Preserved across order refinement where start noise would differ.
+    std::vector<double> DesertMy;
+    double DesertUntilMy;
 };
 
-/** Returns a hash of all that the scene gives to the physics. A checkpoint fits only a run with the same start. */
+/** Hashes start-defining scene inputs so checkpoints reject mismatched start configurations. */
 [[nodiscard]] foundation::content::Hash128 HashOfStart(const SphereMeshData& mesh,
                                                        const SphereSceneData& scene) noexcept;
 
-/** Opens a checkpoint and sets the time of the scene to its moment. Prints why and returns nothing when it does not
- * fit this run. */
+/** Opens a checkpoint, validates its start hash, and advances scene's Timeline; returns nullopt on mismatch. */
 [[nodiscard]] std::optional<CheckpointReader> OpenCheckpointForRun(const std::filesystem::path& path,
                                                                    const SphereMeshData& mesh,
                                                                    SphereSceneData& scene);
@@ -46,7 +45,7 @@ struct HostRunState
 [[nodiscard]] HostRunState StartHostState(const SphereMeshData& mesh, const SphereSceneData& scene);
 [[nodiscard]] std::optional<HostRunState> LoadHostState(const CheckpointReader& checkpoint);
 
-/** Writes the state at the time now, before any work that is due now. */
+/** Serializes current simulation state before any listeners due at this step execute. */
 [[nodiscard]] bool SaveCheckpoint(ResourceContext& resources,
                                   const loom::Graph& graph,
                                   const SimResources& sim,
