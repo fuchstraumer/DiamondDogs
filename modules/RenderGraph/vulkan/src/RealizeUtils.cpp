@@ -175,18 +175,6 @@ rhi::ResourceFuture<GraphicsResource> CreateImage(GraphImpl& graph, int32_t row,
     return graph.Resources.CreateImage(ImageInfoOf(graph, row, name, extent));
 }
 
-bool IsTargetSized(const CompiledData& data, int32_t row)
-{
-    const FrozenResource& frozen = data.Frozen.Resources[row];
-
-    if (frozen.Kind != ResourceKind::Image || frozen.Origin != ResourceOrigin::Declared)
-    {
-        return false;
-    }
-
-    return data.Frozen.Images[frozen.DeclarationIndex].Declaration.Extent.Kind == ExtentSource::Kind::Target;
-}
-
 std::string CopyName(const CompiledData& data, int32_t row, int32_t copy)
 {
     const std::string_view key = data.Frozen.Resources[row].Key.Name;

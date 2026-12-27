@@ -93,19 +93,6 @@ namespace
 
     }
 
-    int32_t FrameTargetIndexOf(const CompiledData& data, KeyRef target)
-    {
-        for (size_t index = 0u; index < data.Frozen.FrameTargets.size(); ++index)
-        {
-            if (data.Frozen.FrameTargets[index].Key.Hash == target.Hash)
-            {
-                return static_cast<int32_t>(index);
-            }
-        }
-
-        return -1;
-    }
-
     // For a history ring: the copy that the last submitted frame wrote.
     GraphicsResource ObjectOfRow(const GraphImpl& graph, int32_t row)
     {

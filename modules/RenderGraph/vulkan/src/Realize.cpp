@@ -597,17 +597,6 @@ namespace loom
         graph.AllRowsSettled = false;
     }
 
-    int32_t TargetOfImage(const CompiledData& data, int32_t row) noexcept
-    {
-        // Tick makes no image for an unused row
-        if (!IsTargetSized(data, row) || data.UnusedRows[row] != 0u)
-        {
-            return -1;
-        }
-
-        return data.Frozen.Images[data.Frozen.Resources[row].DeclarationIndex].ExtentTarget.Value;
-    }
-
     rhi::ResourceFuture<GraphicsResource> CreateTargetImage(GraphImpl& graph, int32_t row, int32_t copy, Extent2D extent)
     {
         const CompiledData& data = graph.Compiled.Data();

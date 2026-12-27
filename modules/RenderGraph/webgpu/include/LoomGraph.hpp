@@ -3,15 +3,18 @@
 #define DIAMOND_DOGS_LOOM_WEBGPU_GRAPH_HPP
 #include "CompiledGraph.hpp"
 #include "FramePlan.hpp"
+#include "FrameTarget.hpp"
 #include "LoomDeviceLimits.hpp"
 #include "LoomKeys.hpp"
 #include "ResourceFuture.hpp"
 #include "RhiResourceFlags.hpp"
+#include "TargetExtents.hpp"
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <memory>
+#include <optional>
 #include <source_location>
 #include <span>
 #include <string>
@@ -42,6 +45,9 @@ namespace loom
 
     // `Sink` receives the runtime diagnostics (LM701 to LM705) and must outlive the Graph. FrameSlots is accepted for
     // parity with loom_vulkan: WebGPU needs no per-frame objects, so it must only be 1 or more.
+    // FrameTargets names the object of each imported FrameTargetKey; every one must outlive the Graph.
+    // TargetSettleSeconds is how long a frame target's extent must keep one value before the OfTarget images follow it.
+    // It must be set, to 0 or more, even with no frame targets.
     struct RealizeInputs
     {
         ResourceContext& Resources;
@@ -49,6 +55,8 @@ namespace loom
         int32_t FrameSlots{ 0 };
         PassTimestamps Timestamps{ PassTimestamps::Invalid };
         DiagnosticSink& Sink;
+        std::span<const FrameTargetBinding> FrameTargets;
+        double TargetSettleSeconds{ -1.0 };
     };
 
     // Why Realize refused a graph. The "NotYet" values name work of later steps; the rest are API failures.
@@ -58,19 +66,25 @@ namespace loom
         FrameSlotCount = 1,             // FrameSlots < 1
         TimestampsUnset = 2,
         CodeNotWgsl = 3,                // the bundle's profile does not hold WGSL
-        PassKindNotYet = 4,             // a Draw or Record pass
-        ResourceKindNotYet = 5,         // a frame target or an image sized from one, a cube image, or a format that
-                                        // RhiResources cannot create
+        PassKindNotYet = 4,             // a Record pass, a mesh draw, or DrawIndirectCount
+        ResourceKindNotYet = 5,         // a cube image, a format that WebGPU does not have, a depth image with
+                                        // OnNoHistory::Clear, or more frame targets than LoomFrame holds
         PlacementNotBound = 6,          // a Handle or Pointer form
         BindingNotYet = 7,              // a texel buffer, an array, a combined texture-sampler, an input target,
-                                        // push constant delivery, or a view
+                                        // push constant delivery, a bound vertex buffer, or a view
         BindGroupLayoutFailed = 8,
         PipelineLayoutFailed = 9,
-        ShaderCreateFailed = 10,        // a pipeline with no compute stage
+        ShaderCreateFailed = 10,        // a pipeline with no compute or vertex stage
         PipelineCreateFailed = 11,      // no longer used: CreateComputePipelineAsync reports failures (LM705)
         ParamsBufferFailed = 12,
         BindGroupMaxExceeded = 13, // WGPU can only have up to 4 bind group layouts per pipeline
-        ConditionalRenderingUnavailable = 14    // a RunIf pass: WebGPU has no conditional rendering
+        ConditionalRenderingUnavailable = 14,   // a RunIf pass: WebGPU has no conditional rendering
+        FrameTargetUnbound = 15,        // an imported FrameTargetKey with no RealizeInputs::FrameTargets entry
+        SettleUnset = 16,               // RealizeInputs::TargetSettleSeconds < 0
+        RasterStateUnavailable = 17,    // PolygonMode::Line, CullMode::FrontAndBack, or an indexed triangle strip
+        // WebGPU wants one size for every attachment of a pass. A frame target beside an OfTarget image needs a
+        // TargetSettleSeconds of 0, because the image keeps its old size until a resize settles.
+        AttachmentSizesDiffer = 18
     };
 
     [[nodiscard]] std::string_view ToString(RealizeError error) noexcept;
@@ -134,6 +148,10 @@ namespace loom
         [[nodiscard]] GraphicsResource BufferOf(ResourceKey<Buffer> resource) const noexcept;
         // The object of an image row, or a null resource while it does not exist.
         [[nodiscard]] GraphicsResource ImageOf(ResourceKey<Image> resource) const noexcept;
+        // Renders into a part of the target's images: 0 < scale <= 1. False for another scale or an unknown key.
+        [[nodiscard]] bool SetRenderScale(FrameTargetKey target, float scale);
+        // A frame target's three extents (TargetExtents.hpp), or nothing for a key the graph did not import
+        [[nodiscard]] std::optional<TargetExtents> ExtentsOf(FrameTargetKey target) const noexcept;
         [[nodiscard]] const FramePlan& LastPlan() const noexcept;
         [[nodiscard]] const CompiledGraph& Compiled() const noexcept;
 

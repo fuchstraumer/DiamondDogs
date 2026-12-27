@@ -148,12 +148,13 @@ namespace
             }
             else
             {
-                const lodestone::manifest::EntryPointConstantsView constants = instances.front().Constants();
+                const lodestone::manifest::EntryPointInstanceView* const instance = bind::FindUniformConstants(instances);
 
-                if (constants.Delivery() == lodestone::EntryPointConstantsDelivery::UniformBuffer)
+                if (instance != nullptr)
                 {
+                    const lodestone::manifest::EntryPointConstantsView constants = instance->Constants();
                     const lodestone::manifest::ResolvedResource constantResource =
-                        instances.front().Layout()[constants.BindingPosition()];
+                        instance->Layout()[constants.BindingPosition()];
                     pipeline.ConstantsDelivery = lodestone::EntryPointConstantsDelivery::UniformBuffer;
                     pipeline.ConstantsBytes = constants.ByteSize();
                     pipeline.ConstantsGroup = constantResource.PlacementValue().Word0;

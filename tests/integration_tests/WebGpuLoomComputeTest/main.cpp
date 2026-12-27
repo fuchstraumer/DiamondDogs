@@ -445,6 +445,8 @@ loom::RealizeInputs RealizeInputsOf(const AppState& state, loom::CollectingSink&
         .FrameSlots = k_FrameSlots,
         .Timestamps = loom::PassTimestamps::On,
         .Sink = sink,
+        .FrameTargets = {},
+        .TargetSettleSeconds = 0.0,
     };
 }
 

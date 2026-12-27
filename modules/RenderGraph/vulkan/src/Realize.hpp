@@ -31,8 +31,6 @@ namespace loom
     // An OfTarget image of `row`, at `extent`. Tick makes them when a target's allocation extent changes.
     [[nodiscard]] rhi::ResourceFuture<GraphicsResource> CreateTargetImage(GraphImpl& graph, int32_t row, int32_t copy,
                                                                          Extent2D extent);
-    // The frame target that an OfTarget image row follows, or -1
-    [[nodiscard]] int32_t TargetOfImage(const CompiledData& data, int32_t row) noexcept;
 
 }
 

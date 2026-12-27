@@ -1,4 +1,5 @@
 #include "TargetExtents.hpp"
+#include "LoomFrame.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -119,6 +120,22 @@ namespace
         };
 
         return Extent2D{ .Width = scaleAxis(extent.Width), .Height = scaleAxis(extent.Height) };
+    }
+
+    LoomTargetInfo TargetInfoOf(const TargetExtents& extents)
+    {
+        const float width = static_cast<float>(std::max(extents.Allocation.Width, 1));
+        const float height = static_cast<float>(std::max(extents.Allocation.Height, 1));
+
+        return LoomTargetInfo
+        {
+            .TargetExtent = { static_cast<uint32_t>(extents.Target.Width), static_cast<uint32_t>(extents.Target.Height) },
+            .AllocationExtent = { static_cast<uint32_t>(extents.Allocation.Width),
+                                  static_cast<uint32_t>(extents.Allocation.Height) },
+            .RenderExtent = { static_cast<uint32_t>(extents.Render.Width), static_cast<uint32_t>(extents.Render.Height) },
+            .RenderToAllocation = { static_cast<float>(extents.Render.Width) / width,
+                                    static_cast<float>(extents.Render.Height) / height },
+        };
     }
 
 }

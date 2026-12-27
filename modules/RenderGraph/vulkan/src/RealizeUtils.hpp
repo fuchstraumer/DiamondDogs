@@ -41,8 +41,6 @@ enum class RealizeError : uint8_t;
                                                                 std::string_view name,
                                                                 const ImageExtent& extent);
 
-[[nodiscard]] bool IsTargetSized(const CompiledData& data, int32_t row);
-
 // The name of a copy: the key, and #n for a history ring's other copies
 [[nodiscard]] std::string CopyName(const CompiledData& data, int32_t row, int32_t copy);
 

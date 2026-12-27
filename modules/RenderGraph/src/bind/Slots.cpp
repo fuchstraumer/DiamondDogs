@@ -452,21 +452,13 @@ void CheckUnboundResources(BindContext& context,
                            const PassLayout& layout,
                            const std::vector<int32_t>& matches)
 {
-    // The constants uniform buffer is the graph's own: the backend writes it, so no Bind names it. A dispatch merges its
-    // one instance, so the binding position in the instance's layout is the position in the merged resources.
-    int32_t constantsPosition = k_NotInVariant;
-
-    if (layout.Constants.has_value() && layout.Constants->Delivery() == lodestone::EntryPointConstantsDelivery::UniformBuffer)
-    {
-        constantsPosition = static_cast<int32_t>(layout.Constants->BindingPosition());
-    }
-
     for (size_t position = 0u; position < layout.Resources.size(); ++position)
     {
         const bool bound = std::ranges::contains(matches, static_cast<int32_t>(position));
         const bool builtIn = IsLoomFrameBinding(layout.Resources[position].Resource) || StoresAddresses(layout, position);
 
-        if (bound || builtIn || std::cmp_equal(position, constantsPosition))
+        // the constants uniform buffer is the graph's own: the backend writes it, so no Bind names it
+        if (bound || builtIn || std::cmp_equal(position, layout.ConstantsPosition))
         {
             continue;
         }

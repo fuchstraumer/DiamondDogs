@@ -16,6 +16,8 @@
 namespace loom
 {
 
+    struct LoomTargetInfo;
+
     struct Extent2D
     {
         int32_t Width{ 0 };
@@ -68,6 +70,9 @@ namespace loom
     // extent x scale per axis, rounded to the nearest pixel, at least 1 pixel. An OfTarget image is
     // ScaledExtent(allocation, its declared scale).
     [[nodiscard]] Extent2D ScaledExtent(Extent2D extent, float scale);
+
+    // What LoomFrame tells the shaders about a frame target (LoomFrame.hpp)
+    [[nodiscard]] LoomTargetInfo TargetInfoOf(const TargetExtents& extents);
 
 }
 

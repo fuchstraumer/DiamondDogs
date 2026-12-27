@@ -216,6 +216,16 @@ else()
     # core's src folder; the core never sees this one.
     add_module(loom_webgpu
         "${CMAKE_CURRENT_SOURCE_DIR}/webgpu/include/LoomGraph.hpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/webgpu/include/FrameTarget.hpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/webgpu/include/CanvasFrameTarget.hpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/webgpu/src/OffscreenFrameTarget.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/webgpu/src/CanvasFrameTarget.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/webgpu/src/Targets.hpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/webgpu/src/Targets.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/webgpu/src/RenderPipelines.hpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/webgpu/src/RenderPipelines.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/webgpu/src/DrawRecording.hpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/webgpu/src/DrawRecording.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/webgpu/src/LoomGraph.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/webgpu/src/GraphImpl.hpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/webgpu/src/GraphImpl.cpp"

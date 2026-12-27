@@ -1,0 +1,919 @@
+#include "BootResult.hpp"
+#include "CanvasFrameTarget.hpp"
+#include "Compile.hpp"
+#include "CompiledGraph.hpp"
+#include "Declarations.hpp"
+#include "DeviceConfig.hpp"
+#include "DeviceRequirements.hpp"
+#include "FramePlan.hpp"
+#include "FrameTarget.hpp"
+#include "GraphBuilder.hpp"
+#include "ImageDataFormats.hpp"
+#include "LoomDiagnostic.hpp"
+#include "LoomDrawPasses.hpp"
+#include "LoomDrawPixels.hpp"
+#include "LoomGraph.hpp"
+#include "LoomKeys.hpp"
+#include "PassBuilders.hpp"
+#include "PassStatements.hpp"
+#include "ResourceContext.hpp"
+#include "ResourceContextWebGpu.hpp"
+#include "ResourceFlags.hpp"
+#include "ResourceFuture.hpp"
+#include "ResourceTypes.hpp"
+#include "RhiContextWebGpu.hpp"
+#include "RhiFlags.hpp"
+#include "RhiResourceFlags.hpp"
+#include "SequenceBuilder.hpp"
+#include "ShaderBundle.hpp"
+#include "ShaderLibrary.host.hpp"
+#include "TargetExtents.hpp"
+#include "WebGpuDeviceStage.hpp"
+
+#include <emscripten/emscripten.h>
+#include <webgpu/webgpu_cpp.h>
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <format>
+#include <memory>
+#include <optional>
+#include <print>
+#include <span>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+// LoomDrawTest on WebGPU, in a browser, against the same CPU model:
+//  - Offscreen: LoomDrawPasses' graph into an image. Then the Light pass is off, and the target holds its Clear fallback.
+//  - Overlay: two indexed draws with params, the second one blended and beside an OfTarget depth image. Realize refuses
+//    a frame target beside such an image with a settle time, because WebGPU wants one size for every attachment of a pass.
+//  - Canvas: the first graph into the page's canvas, read back through a 2D canvas, so the check sees what the browser
+//    shows. The canvas shrinks and grows: each time the images follow only after the settle time.
+// The device's uncaptured-error callback prints every WebGPU error, so a clean console is part of a pass.
+namespace
+{
+
+namespace host = webgpu_loom_draw_test_shaders;
+using OverlayParams = host::LoomOverlay::OverlayPS::Params<host::CookProfile::Wgsl>;
+using namespace loom_draw;
+
+constexpr int32_t k_Size = 64;
+constexpr int32_t k_LitTicks = 4;
+constexpr int32_t k_FallbackTicks = 2;
+constexpr int32_t k_MaxWaitTicks = 6000;
+constexpr double k_DeltaSeconds = 1.0 / 60.0;
+constexpr double k_CanvasSettleSeconds = 0.1;
+// the settle time is six Ticks
+constexpr int32_t k_MaxSettleTicks = 12;
+constexpr int32_t k_SmallCssSize = 48;
+constexpr int32_t k_LargeCssSize = 96;
+
+constexpr loom::FrameTargetKey k_OverlayTarget{ "LoomOverlay.Target" };
+constexpr loom::ResourceKey<loom::Image> k_OverlayDepth{ "LoomOverlay.Depth" };
+constexpr loom::ResourceKey<loom::Buffer> k_OverlayIndices{ "LoomOverlay.Indices" };
+constexpr loom::SequenceKey k_OverlayPasses{ "LoomOverlay.Passes" };
+constexpr loom::PassKey k_OverlayBase{ "LoomOverlay.Base" };
+constexpr loom::PassKey k_Overlay{ "LoomOverlay.Overlay" };
+
+enum class TestPhase : uint8_t
+{
+    Invalid = 0,
+    Booting = 1,
+    StartOffscreen = 2,
+    TickLit = 3,
+    MapLit = 4,
+    TickFallback = 5,
+    MapFallback = 6,
+    StartOverlay = 7,
+    TickOverlay = 8,
+    MapOverlay = 9,
+    StartCanvas = 10,
+    TickCanvas = 11,
+    CanvasShrunk = 12,
+    CanvasSettles = 13,
+    CanvasGrown = 14,
+    Finished = 15,
+};
+
+struct ReadbackSlot
+{
+    wgpu::Buffer Buffer;
+    bool Done{ false };
+    bool Failed{ false };
+};
+
+struct AppState
+{
+    TestPhase Phase{ TestPhase::Booting };
+    bootstrap::WebGpuDeviceStage DeviceStage;
+    rhi::WebGpuRhiContextView View{};
+    std::unique_ptr<ResourceContext> Resources;
+    std::optional<rhi::ShaderBundle> Bundle;
+    std::unique_ptr<loom::CollectingSink> Sink;
+    // the graph uses its target until it is destroyed, so the targets come first
+    std::unique_ptr<loom::OffscreenFrameTarget> Offscreen;
+    std::unique_ptr<loom::CanvasFrameTarget> Canvas;
+    std::unique_ptr<loom::Graph> Graph;
+    GraphicsResource Screen;
+    ReadbackSlot Readback{};
+    int32_t SubmittedTicks{ 0 };
+    int32_t WaitTicks{ 0 };
+};
+
+void BuildOverlayGraph(loom::GraphBuilder& graph);
+void PrintDiagnostics(const loom::CollectingSink& sink);
+// Compiles and realizes. `error` gets Realize's refusal, or Invalid.
+[[nodiscard]] std::unique_ptr<loom::Graph> MakeGraph(AppState& state, loom::GraphBuilder& builder,
+                                                     const loom::FrameTargetBinding& binding, double settle_seconds,
+                                                     loom::RealizeError& error);
+[[nodiscard]] bool StartScene(AppState& state, loom::FrameTarget& target, double settle_seconds);
+[[nodiscard]] bool CreateScreen(AppState& state);
+void DropGraph(AppState& state);
+void FinishTest(AppState& state, bool passed, std::string_view summary);
+// One Tick. True when it was submitted. It ends the test on a failure or a timeout.
+[[nodiscard]] bool TickOnce(AppState& state, double delta_seconds);
+void StartReadback(AppState& state);
+// True when the pixels are here; it ends the test on a failure
+[[nodiscard]] bool ReadbackIsMapped(AppState& state);
+[[nodiscard]] std::vector<std::byte> TakePixels(AppState& state);
+[[nodiscard]] std::optional<std::array<int32_t, 4u>> ExpectedOverlay(int32_t x, int32_t y, int32_t size) noexcept;
+void SetCanvasCssSize(int32_t size);
+// What the canvas shows, through a 2D canvas. Call it in the task that ticked: the browser takes the texture after it.
+[[nodiscard]] std::vector<std::byte> ReadCanvas(int32_t size);
+// Compares the canvas with the lit frame at the target's extent; it ends the test on a failure
+[[nodiscard]] bool CheckCanvas(AppState& state, std::string_view name);
+[[nodiscard]] loom::TargetExtents ScreenExtents(const AppState& state);
+void StepBooting(AppState& state);
+void StepStartOffscreen(AppState& state);
+void StepTickLit(AppState& state);
+void StepMapLit(AppState& state);
+void StepTickFallback(AppState& state);
+void StepMapFallback(AppState& state);
+void StepStartOverlay(AppState& state);
+void StepTickOverlay(AppState& state);
+void StepMapOverlay(AppState& state);
+void StepStartCanvas(AppState& state);
+void StepTickCanvas(AppState& state);
+void StepCanvasShrunk(AppState& state);
+void StepCanvasSettles(AppState& state);
+void StepCanvasGrown(AppState& state);
+void MainLoopTick(void* user_data);
+
+}
+
+int main()
+{
+    EM_ASM(
+        window['__ddTestDone'] = false;
+        window['__ddTestPassed'] = false;
+        window['__ddTestSummary'] = "";
+    );
+
+    AppState state{};
+    bootstrap::DeviceConfig deviceConfig{};
+    deviceConfig.Validation = rhi::ValidationLayers::BaseOnly;
+    deviceConfig.ApplicationName = "WebGpuLoomDrawTest";
+
+    bootstrap::WebGpuSurfaceConfig surfaceConfig{};
+    surfaceConfig.Width = static_cast<uint32_t>(k_Size);
+    surfaceConfig.Height = static_cast<uint32_t>(k_Size);
+
+    // DrawIndirectCount is not asked for, so the depth list takes its DrawIndirect path in every browser
+    const bootstrap::DeviceRequirements requirements{};
+
+    state.DeviceStage.Start(requirements, deviceConfig, surfaceConfig);
+    emscripten_set_main_loop_arg(&MainLoopTick, &state, 0, 1);
+    return 0;
+}
+
+namespace
+{
+
+void BuildOverlayGraph(loom::GraphBuilder& graph)
+{
+    graph.Import(k_OverlayTarget);
+    graph.Declare(loom::ImageDeclaration
+    {
+        .Key = k_OverlayDepth,
+        .Lifetime = loom::ResourceLifetime::Frame,
+        .Format = lodestone::TextureFormat::Depth32Float,
+        .Extent = loom::ExtentSource::OfTarget(k_OverlayTarget, 1.0f),
+        .Mips = loom::MipSource::One(),
+        .Layers = loom::LayerSource::Fixed(1),
+        .Cpu = loom::CpuAccess::None,
+        .HistoryDepth = 0,
+        .NoHistoryAction = loom::OnNoHistory::Invalid,
+    });
+    graph.Declare(loom::BufferDeclaration
+    {
+        .Key = k_OverlayIndices,
+        .Lifetime = loom::ResourceLifetime::Persistent,
+        .Size = loom::SizeSource::Bytes(12),
+        .Cpu = loom::CpuAccess::Upload,
+        .HistoryDepth = 0,
+        .NoHistoryAction = loom::OnNoHistory::Invalid,
+    });
+
+    const auto quad = [](loom::DrawBuilder& pass, const OverlayParams& params)
+    {
+        pass.Shaders("LoomOverlay", "OverlayVS", "OverlayPS");
+        pass.StaticParams(params);
+        pass.IndexBuffer(k_OverlayIndices, loom::IndexType::UInt16);
+        pass.DrawIndexed(6, 1, 0, 1, 0);
+    };
+
+    const auto base = [&quad](loom::DrawBuilder& pass)
+    {
+        quad(pass, OverlayParams{ .color = { 0.0f, 1.0f, 0.0f, 1.0f } });
+        pass.Color(0, k_OverlayTarget, loom::ColorLoad::Clear(0.0f, 0.0f, 1.0f, 1.0f), loom::AttachmentStore::Store,
+                   loom::BlendMode::Opaque);
+    };
+
+    const auto overlay = [&quad](loom::DrawBuilder& pass)
+    {
+        quad(pass, OverlayParams{ .color = { 1.0f, 0.0f, 0.0f, 0.5f } });
+        pass.Color(0, k_OverlayTarget, loom::ColorLoad::Keep(), loom::AttachmentStore::Store, loom::BlendMode::AlphaBlend);
+        pass.Depth(k_OverlayDepth, loom::DepthLoad::Clear(1.0f), loom::AttachmentStore::DontCare, loom::CompareOp::Less,
+                   loom::DepthWrite::Enabled);
+    };
+
+    const auto passes = [&base, &overlay](loom::SequenceBuilder& sequence)
+    {
+        sequence.AddDraw(k_OverlayBase, loom::RunPolicy::EveryFrame, loom::QueueAffinity::Graphics, base);
+        sequence.AddDraw(k_Overlay, loom::RunPolicy::EveryFrame, loom::QueueAffinity::Graphics, overlay);
+    };
+
+    graph.AddSequence(k_OverlayPasses, passes);
+}
+
+void PrintDiagnostics(const loom::CollectingSink& sink)
+{
+    for (const loom::Diagnostic& diagnostic : sink.Diagnostics())
+    {
+        // a text value is the backend's own words, for example the browser's message in LM705
+        const bool hasText = diagnostic.Actual.Kind == loom::DiagnosticValueKind::Text;
+
+        std::println(stderr,
+                     "{} {}: {} (pass '{}', resource '{}'){}{}",
+                     loom::ToString(diagnostic.Code),
+                     loom::ToString(diagnostic.Severity),
+                     loom::SummaryOf(diagnostic.Code),
+                     diagnostic.Pass.Name,
+                     diagnostic.Resource.Name,
+                     hasText ? ": " : "",
+                     hasText ? diagnostic.Actual.Text : std::string_view{});
+    }
+}
+
+std::unique_ptr<loom::Graph> MakeGraph(AppState& state, loom::GraphBuilder& builder, const loom::FrameTargetBinding& binding,
+                                       double settle_seconds, loom::RealizeError& error)
+{
+    const rhi::RhiContext& context = state.DeviceStage.Context();
+    const bootstrap::DeviceFilter filter = state.DeviceStage.Filter();
+    state.Sink = std::make_unique<loom::CollectingSink>();
+    error = loom::RealizeError::Invalid;
+
+    const loom::CompileInputs compileInputs
+    {
+        .Bundle = *state.Bundle,
+        .Supports = filter.Supports,
+        .SupportsUser = filter.User,
+        .ShaderLimits = loom::ShaderLimitsOf(context),
+        .Limits = loom::LayoutLimitsOf(context),
+        .Capabilities = filter.Capabilities,
+        .ForcedPaths = {},
+    };
+
+    std::optional<loom::CompiledGraph> compiled = loom::Compile(builder, compileInputs, *state.Sink);
+
+    if (!compiled.has_value())
+    {
+        std::println(stderr, "Compile failed");
+        PrintDiagnostics(*state.Sink);
+        return nullptr;
+    }
+
+    const loom::RealizeInputs realizeInputs
+    {
+        .Resources = *state.Resources,
+        .Context = context,
+        .FrameSlots = 2,
+        .Timestamps = loom::PassTimestamps::Off,
+        .Sink = *state.Sink,
+        .FrameTargets = std::span{ &binding, 1u },
+        .TargetSettleSeconds = settle_seconds,
+    };
+
+    loom::RealizeResult realized = loom::Graph::Realize(std::move(*compiled), realizeInputs);
+
+    if (!realized.has_value())
+    {
+        error = realized.error();
+        std::println("Realize refused the graph: {}", loom::ToString(error));
+        return nullptr;
+    }
+
+    return std::move(*realized);
+}
+
+bool StartScene(AppState& state, loom::FrameTarget& target, double settle_seconds)
+{
+    loom::GraphBuilder builder{ "LoomDraw.Graph", "LoomDraw.Shaders" };
+    BuildDrawGraph(builder);
+    const loom::FrameTargetBinding binding{ .Key = k_Screen, .Target = target };
+    loom::RealizeError error = loom::RealizeError::Invalid;
+    state.Graph = MakeGraph(state, builder, binding, settle_seconds, error);
+
+    if (!state.Graph)
+    {
+        return false;
+    }
+
+    state.Graph->Supply(k_Positions, CreatePositions(*state.Resources));
+    state.SubmittedTicks = 0;
+    state.WaitTicks = 0;
+    return true;
+}
+
+bool CreateScreen(AppState& state)
+{
+    ImageCreateInfo info{};
+    info.Domain = ResourceDomain::GPUOnly;
+    info.Usage = ImageUsageBits::RenderTargetWrite | ImageUsageBits::TransferSource;
+    info.Type = ImageType::Type2D;
+    info.Format = ImageFormat{ ImageComponentFormats::RGBA8, ImageDataType::UNorm };
+    info.Width = static_cast<uint32_t>(k_Size);
+    info.Height = static_cast<uint32_t>(k_Size);
+    info.Depth = 1u;
+    info.Name = "LoomDraw.Screen";
+
+    ImageViewCreateInfo view{};
+    view.ViewType = ImageViewType::Type2D;
+    view.Range = ImageRange{ ImageAspectFlags::Color, 0u, 1u, 0u, 1u };
+    info.ViewInfo = view;
+
+    const rhi::ResourceFuture<GraphicsResource> reply = state.Resources->CreateImage(info);
+
+    if (reply.State() != rhi::FutureState::Complete)
+    {
+        return false;
+    }
+
+    state.Screen = reply.Get();
+    state.Offscreen = std::make_unique<loom::OffscreenFrameTarget>(state.Screen, lodestone::TextureFormat::RGBA8Unorm,
+                                                                   loom::Extent2D{ k_Size, k_Size },
+                                                                   rhi::ImageLayout::TransferSource);
+    return true;
+}
+
+void DropGraph(AppState& state)
+{
+    state.Readback = ReadbackSlot{};
+
+    if (!state.Graph)
+    {
+        return;
+    }
+
+    const GraphicsResource positions = state.Graph->BufferOf(k_Positions);
+    state.Graph.reset();
+
+    if (positions)
+    {
+        [[maybe_unused]] const rhi::OperationFuture destroyed = state.Resources->DestroyResource(positions);
+    }
+}
+
+void FinishTest(AppState& state, bool passed, std::string_view summary)
+{
+    DropGraph(state);
+    state.Phase = TestPhase::Finished;
+    const std::string text = std::format("WebGpuLoomDrawTest: {}", summary);
+
+    if (passed)
+    {
+        std::println("{}", text);
+    }
+    else
+    {
+        std::println(stderr, "{}", text);
+    }
+
+    EM_ASM(
+        {
+            var summaryText = UTF8ToString($1);
+            document['getElementById']('status')['textContent'] = summaryText;
+            window['__ddTestDone'] = true;
+            window['__ddTestPassed'] = Boolean($0);
+            window['__ddTestSummary'] = summaryText;
+        },
+        passed ? 1 : 0,
+        text.c_str());
+
+    emscripten_cancel_main_loop();
+}
+
+bool TickOnce(AppState& state, double delta_seconds)
+{
+    state.Resources->Tick({});
+    ++state.WaitTicks;
+
+    if (state.WaitTicks > k_MaxWaitTicks || state.Sink->ErrorCount() != 0)
+    {
+        PrintDiagnostics(*state.Sink);
+        FinishTest(state, false, "the graph did not run");
+        return false;
+    }
+
+    // whole frames only: no Tick until every pipeline exists
+    if (state.SubmittedTicks == 0 && !state.Graph->Ready())
+    {
+        return false;
+    }
+
+    const loom::TickResult result = state.Graph->Tick(std::chrono::duration<double>{ delta_seconds });
+
+    if (result.Status == loom::TickStatus::Failed)
+    {
+        std::println(stderr, "{}", state.Graph->ExplainLastTick());
+        FinishTest(state, false, "Tick failed");
+        return false;
+    }
+
+    if (result.Status != loom::TickStatus::Submitted)
+    {
+        return false;
+    }
+
+    ++state.SubmittedTicks;
+    state.WaitTicks = 0;
+    return true;
+}
+
+void StartReadback(AppState& state)
+{
+    // 64 texels of 4 bytes are 256 bytes, which is the row alignment that WebGPU wants
+    constexpr uint32_t k_RowBytes = static_cast<uint32_t>(k_Size) * 4u;
+    constexpr uint64_t k_Bytes = uint64_t{ k_RowBytes } * static_cast<uint64_t>(k_Size);
+
+    wgpu::BufferDescriptor stagingInfo{};
+    stagingInfo.size = k_Bytes;
+    stagingInfo.usage = wgpu::BufferUsage::CopyDst | wgpu::BufferUsage::MapRead;
+    stagingInfo.label = "LoomDraw.Staging";
+    state.Readback = ReadbackSlot{ .Buffer = state.View.Device.CreateBuffer(&stagingInfo) };
+    state.WaitTicks = 0;
+
+    wgpu::TexelCopyTextureInfo source{};
+    source.texture = rhi::UnwrapWebGpuTexture(state.Screen);
+    wgpu::TexelCopyBufferInfo destination{};
+    destination.buffer = state.Readback.Buffer;
+    destination.layout.bytesPerRow = k_RowBytes;
+    destination.layout.rowsPerImage = static_cast<uint32_t>(k_Size);
+    const wgpu::Extent3D extent{ static_cast<uint32_t>(k_Size), static_cast<uint32_t>(k_Size), 1u };
+
+    const wgpu::CommandEncoder encoder = state.View.Device.CreateCommandEncoder();
+    encoder.CopyTextureToBuffer(&source, &destination, &extent);
+    const wgpu::CommandBuffer commands = encoder.Finish();
+    state.View.Queue.Submit(1u, &commands);
+
+    ReadbackSlot* const slot = &state.Readback;
+    const auto onMapped = [slot](wgpu::MapAsyncStatus status, wgpu::StringView)
+    {
+        slot->Failed = status != wgpu::MapAsyncStatus::Success;
+        slot->Done = true;
+    };
+
+    slot->Buffer.MapAsync(wgpu::MapMode::Read, 0u, k_Bytes, wgpu::CallbackMode::AllowSpontaneous, onMapped);
+}
+
+bool ReadbackIsMapped(AppState& state)
+{
+    state.View.Instance.ProcessEvents();
+    ++state.WaitTicks;
+
+    if (state.Readback.Failed || state.WaitTicks > k_MaxWaitTicks)
+    {
+        FinishTest(state, false, "the read-back failed");
+        return false;
+    }
+
+    return state.Readback.Done;
+}
+
+std::vector<std::byte> TakePixels(AppState& state)
+{
+    const size_t byteCount = static_cast<size_t>(state.Readback.Buffer.GetSize());
+    const void* const mapped = state.Readback.Buffer.GetConstMappedRange(0u, byteCount);
+    std::vector<std::byte> pixels;
+
+    if (mapped != nullptr)
+    {
+        const std::byte* const first = static_cast<const std::byte*>(mapped);
+        pixels.assign(first, first + byteCount);
+    }
+
+    state.Readback.Buffer.Unmap();
+    state.Readback = ReadbackSlot{};
+    return pixels;
+}
+
+std::optional<std::array<int32_t, 4u>> ExpectedOverlay(int32_t x, [[maybe_unused]] int32_t y, int32_t size) noexcept
+{
+    // half red over green on the left, and the clear color on the right
+    return x < size / 2 ? std::array<int32_t, 4u>{ 128, 128, 0, 255 } : std::array<int32_t, 4u>{ 0, 0, 255, 255 };
+}
+
+void SetCanvasCssSize(int32_t size)
+{
+    EM_ASM(
+        {
+            var style = document['getElementById']('canvas')['style'];
+            style['width'] = $0 + 'px';
+            style['height'] = $0 + 'px';
+        },
+        size);
+}
+
+std::vector<std::byte> ReadCanvas(int32_t size)
+{
+    std::vector<std::byte> pixels(static_cast<size_t>(size) * static_cast<size_t>(size) * 4u);
+
+    EM_ASM(
+        {
+            var copy = document['createElement']('canvas');
+            copy['width'] = $1;
+            copy['height'] = $1;
+            var context = copy['getContext']('2d');
+            context['drawImage'](document['getElementById']('canvas'), 0, 0);
+            HEAPU8['set'](context['getImageData'](0, 0, $1, $1)['data'], $0);
+        },
+        pixels.data(),
+        size);
+
+    return pixels;
+}
+
+bool CheckCanvas(AppState& state, std::string_view name)
+{
+    const loom::Extent2D extent = ScreenExtents(state).Target;
+
+    if (CheckPixels(ReadCanvas(extent.Width), extent.Width, name, &ExpectedLit) == 0)
+    {
+        return true;
+    }
+
+    FinishTest(state, false, std::format("{} differs from the CPU", name));
+    return false;
+}
+
+loom::TargetExtents ScreenExtents(const AppState& state)
+{
+    return state.Graph->ExtentsOf(k_Screen).value_or(loom::TargetExtents{});
+}
+
+void StepBooting(AppState& state)
+{
+    state.DeviceStage.Step();
+
+    if (state.DeviceStage.HasFailed())
+    {
+        FinishTest(state, false, bootstrap::FormatFailure(state.DeviceStage.Failure()));
+        return;
+    }
+
+    if (!state.DeviceStage.IsReady())
+    {
+        return;
+    }
+
+    state.View = rhi::UnwrapWebGpuRhiContext(state.DeviceStage.Context());
+    state.Resources = std::make_unique<ResourceContext>();
+    const ResourceContextCreateInfo resourceInfo{ .Context = &state.DeviceStage.Context() };
+
+    if (state.Resources->Initialize(resourceInfo) != ResourceContextError::Success)
+    {
+        FinishTest(state, false, "ResourceContext::Initialize failed");
+        return;
+    }
+
+    rhi::ShaderBundleResult<rhi::ShaderBundle> bundle = rhi::ShaderBundle::Open("/ShaderLibrary.ldmanifest", "wgsl");
+
+    if (!bundle.has_value())
+    {
+        FinishTest(state, false, rhi::ToString(bundle.error()));
+        return;
+    }
+
+    state.Bundle = std::move(*bundle);
+    state.Phase = TestPhase::StartOffscreen;
+}
+
+void StepStartOffscreen(AppState& state)
+{
+    if (!CreateScreen(state) || !StartScene(state, *state.Offscreen, 0.0))
+    {
+        FinishTest(state, false, "the offscreen graph was refused");
+        return;
+    }
+
+    state.Phase = TestPhase::TickLit;
+}
+
+void StepTickLit(AppState& state)
+{
+    if (TickOnce(state, k_DeltaSeconds) && state.SubmittedTicks == k_LitTicks)
+    {
+        StartReadback(state);
+        state.Phase = TestPhase::MapLit;
+    }
+}
+
+void StepMapLit(AppState& state)
+{
+    if (!ReadbackIsMapped(state))
+    {
+        return;
+    }
+
+    if (CheckPixels(TakePixels(state), k_Size, "Lit frame", &ExpectedLit) != 0)
+    {
+        FinishTest(state, false, "the lit frame differs from the CPU");
+        return;
+    }
+
+    state.Graph->Enable(k_Light, false);
+    state.Phase = TestPhase::TickFallback;
+}
+
+void StepTickFallback(AppState& state)
+{
+    if (TickOnce(state, k_DeltaSeconds) && state.SubmittedTicks == k_LitTicks + k_FallbackTicks)
+    {
+        StartReadback(state);
+        state.Phase = TestPhase::MapFallback;
+    }
+}
+
+void StepMapFallback(AppState& state)
+{
+    if (!ReadbackIsMapped(state))
+    {
+        return;
+    }
+
+    if (CheckPixels(TakePixels(state), k_Size, "Clear fallback", &ExpectedFallback) != 0)
+    {
+        FinishTest(state, false, "the Clear fallback differs from the CPU");
+        return;
+    }
+
+    if (state.Offscreen->PresentCount() != static_cast<uint32_t>(k_LitTicks + k_FallbackTicks))
+    {
+        FinishTest(state, false, std::format("the target was handed back {} times", state.Offscreen->PresentCount()));
+        return;
+    }
+
+    DropGraph(state);
+    state.Phase = TestPhase::StartOverlay;
+}
+
+void StepStartOverlay(AppState& state)
+{
+    const loom::FrameTargetBinding binding{ .Key = k_OverlayTarget, .Target = *state.Offscreen };
+    loom::RealizeError error = loom::RealizeError::Invalid;
+    loom::GraphBuilder settles{ "LoomOverlay.Settles", "LoomDraw.Shaders" };
+    BuildOverlayGraph(settles);
+    state.Graph = MakeGraph(state, settles, binding, k_CanvasSettleSeconds, error);
+
+    if (state.Graph || error != loom::RealizeError::AttachmentSizesDiffer)
+    {
+        FinishTest(state, false, "Realize did not refuse attachments that can differ in size");
+        return;
+    }
+
+    loom::GraphBuilder builder{ "LoomOverlay.Graph", "LoomDraw.Shaders" };
+    BuildOverlayGraph(builder);
+    state.Graph = MakeGraph(state, builder, binding, 0.0, error);
+
+    if (!state.Graph)
+    {
+        FinishTest(state, false, "the overlay graph was refused");
+        return;
+    }
+
+    constexpr std::array<uint16_t, 6u> k_Indices{ 0u, 1u, 2u, 2u, 1u, 3u };
+    state.Graph->Write(k_OverlayIndices, std::as_bytes(std::span{ k_Indices }));
+    state.SubmittedTicks = 0;
+    state.WaitTicks = 0;
+    state.Phase = TestPhase::TickOverlay;
+}
+
+void StepTickOverlay(AppState& state)
+{
+    if (TickOnce(state, k_DeltaSeconds))
+    {
+        StartReadback(state);
+        state.Phase = TestPhase::MapOverlay;
+    }
+}
+
+void StepMapOverlay(AppState& state)
+{
+    if (!ReadbackIsMapped(state))
+    {
+        return;
+    }
+
+    if (CheckPixels(TakePixels(state), k_Size, "Overlay", &ExpectedOverlay) != 0)
+    {
+        FinishTest(state, false, "the overlay differs from the CPU");
+        return;
+    }
+
+    DropGraph(state);
+    state.Phase = TestPhase::StartCanvas;
+}
+
+void StepStartCanvas(AppState& state)
+{
+    state.Canvas = std::make_unique<loom::CanvasFrameTarget>(state.View.Device, state.DeviceStage.Surface(),
+                                                             state.DeviceStage.SurfaceFormat(), "#canvas");
+    SetCanvasCssSize(k_LargeCssSize);
+
+    if (!StartScene(state, *state.Canvas, k_CanvasSettleSeconds))
+    {
+        FinishTest(state, false, "the canvas graph was refused");
+        return;
+    }
+
+    state.Phase = TestPhase::TickCanvas;
+}
+
+void StepTickCanvas(AppState& state)
+{
+    if (!TickOnce(state, k_DeltaSeconds) || state.SubmittedTicks < k_LitTicks)
+    {
+        return;
+    }
+
+    if (!CheckCanvas(state, "Canvas"))
+    {
+        return;
+    }
+
+    SetCanvasCssSize(k_SmallCssSize);
+    state.Phase = TestPhase::CanvasShrunk;
+}
+
+// The first frame after the canvas shrank: the images keep their size, the scene fills a part of them, and the light pass
+// samples only that part (LoomFrame's RenderToAllocation).
+void StepCanvasShrunk(AppState& state)
+{
+    const loom::Extent2D before = ScreenExtents(state).Allocation;
+
+    if (!TickOnce(state, k_DeltaSeconds))
+    {
+        return;
+    }
+
+    const loom::TargetExtents extents = ScreenExtents(state);
+
+    if (extents.Allocation != before || extents.Target == before || extents.Render != extents.Target)
+    {
+        FinishTest(state, false, "the images did not wait for the settle time");
+        return;
+    }
+
+    if (CheckCanvas(state, "Canvas, shrunk, before it settles"))
+    {
+        state.SubmittedTicks = 1;
+        state.Phase = TestPhase::CanvasSettles;
+    }
+}
+
+void StepCanvasSettles(AppState& state)
+{
+    if (!TickOnce(state, k_DeltaSeconds))
+    {
+        return;
+    }
+
+    const loom::TargetExtents extents = ScreenExtents(state);
+
+    if (extents.Allocation != extents.Target)
+    {
+        if (state.SubmittedTicks > k_MaxSettleTicks)
+        {
+            FinishTest(state, false, "the images did not follow the smaller canvas");
+        }
+
+        return;
+    }
+
+    if (!CheckCanvas(state, "Canvas, shrunk, settled"))
+    {
+        return;
+    }
+
+    SetCanvasCssSize(k_LargeCssSize);
+    state.SubmittedTicks = 1;
+    state.Phase = TestPhase::CanvasGrown;
+}
+
+// The images are too small until the larger size settles; then the frame must be sharp again
+void StepCanvasGrown(AppState& state)
+{
+    if (!TickOnce(state, k_DeltaSeconds))
+    {
+        return;
+    }
+
+    const loom::TargetExtents extents = ScreenExtents(state);
+
+    if (extents.Allocation != extents.Target)
+    {
+        if (state.SubmittedTicks > k_MaxSettleTicks)
+        {
+            FinishTest(state, false, "the images did not follow the larger canvas");
+        }
+
+        return;
+    }
+
+    if (!CheckCanvas(state, "Canvas, grown, settled"))
+    {
+        return;
+    }
+
+    // a half render scale draws into a quarter of the images, and still fills the canvas
+    if (!state.Graph->SetRenderScale(k_Screen, 0.5f) || state.Graph->SetRenderScale(k_Screen, 1.5f) ||
+        ScreenExtents(state).Render != loom::ScaledExtent(extents.Target, 0.5f))
+    {
+        FinishTest(state, false, "SetRenderScale gave the wrong render extent");
+        return;
+    }
+
+    FinishTest(state, true, "the offscreen, overlay and canvas frames match the CPU, and the images follow the canvas");
+}
+
+void MainLoopTick(void* user_data)
+{
+    AppState& state = *static_cast<AppState*>(user_data);
+
+    switch (state.Phase)
+    {
+    case TestPhase::Booting:
+        StepBooting(state);
+        break;
+    case TestPhase::StartOffscreen:
+        StepStartOffscreen(state);
+        break;
+    case TestPhase::TickLit:
+        StepTickLit(state);
+        break;
+    case TestPhase::MapLit:
+        StepMapLit(state);
+        break;
+    case TestPhase::TickFallback:
+        StepTickFallback(state);
+        break;
+    case TestPhase::MapFallback:
+        StepMapFallback(state);
+        break;
+    case TestPhase::StartOverlay:
+        StepStartOverlay(state);
+        break;
+    case TestPhase::TickOverlay:
+        StepTickOverlay(state);
+        break;
+    case TestPhase::MapOverlay:
+        StepMapOverlay(state);
+        break;
+    case TestPhase::StartCanvas:
+        StepStartCanvas(state);
+        break;
+    case TestPhase::TickCanvas:
+        StepTickCanvas(state);
+        break;
+    case TestPhase::CanvasShrunk:
+        StepCanvasShrunk(state);
+        break;
+    case TestPhase::CanvasSettles:
+        StepCanvasSettles(state);
+        break;
+    case TestPhase::CanvasGrown:
+        StepCanvasGrown(state);
+        break;
+    case TestPhase::Invalid:
+        [[fallthrough]];
+    case TestPhase::Finished:
+        break;
+    }
+}
+
+}

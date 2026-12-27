@@ -1,5 +1,6 @@
 #include "Tick.hpp"
 #include "Declarations.hpp"
+#include "DrawRecording.hpp"
 #include "FramePlan.hpp"
 #include "GraphImpl.hpp"
 #include "LoomDiagnostic.hpp"
@@ -93,8 +94,6 @@ namespace
                         int32_t& bound_pipeline);
     bool WritesUse(const PassUse& use);
     uint32_t MipExtent(int32_t base, uint32_t mip);
-    int32_t PhaseOf(int32_t phase, int64_t frame_index) noexcept;
-
 }
 
 // Spec 5.1 step 2. LM701 and LM702 are reported once per epoch.
@@ -126,7 +125,8 @@ void PollPipelines(GraphImpl& graph)
 
         if (state == PipelineReadiness::Ready)
         {
-            graph.Pipelines[pipeline].Pipeline = std::move(results.Made[pipeline]);
+            graph.Pipelines[pipeline].Compute = std::move(results.Made[pipeline]);
+            graph.Pipelines[pipeline].Render = std::move(results.MadeRender[pipeline]);
         }
         else if (state == PipelineReadiness::Failed)
         {
@@ -261,6 +261,13 @@ void UploadParams(GraphImpl& graph)
     {
         graph.FrameConstants.Time = static_cast<float>(graph.TimeSeconds);
         graph.FrameConstants.FrameIndex = static_cast<uint32_t>(graph.FrameIndex);
+        graph.FrameConstants.TargetCount = static_cast<uint32_t>(graph.Targets.size());
+
+        for (size_t target = 0u; target < graph.Targets.size(); ++target)
+        {
+            graph.FrameConstants.Targets[target] = TargetInfoOf(graph.Targets[target].Extents);
+        }
+
         StageBytes(graph.ParamsBytes, 0u, std::as_bytes(std::span{ &graph.FrameConstants, 1u }), changed);
     }
 
@@ -331,25 +338,43 @@ bool SubmitFrame(GraphImpl& graph)
         return false;
     }
 
-    // OnNoHistory::Clear: the clears come before every run
+    // OnNoHistory::Clear and a target's Clear fallback: the clears come before every run
     RecordBufferClears(graph, encoder);
+    RecordTargetClears(graph, encoder);
 
-    // Every pass is a compute dispatch, so one compute pass holds them all: the runs are in level order, so level k is
-    // recorded back-to-back before level k + 1, and Dawn orders the storage writes and reads between dispatches.
-    wgpu::ComputePassEncoder computePass = encoder.BeginComputePass();
-
-    if (!computePass)
-    {
-        return false;
-    }
-
+    // Dispatches that follow each other share one compute pass, and a draw ends it. The runs are in level order, and Dawn
+    // orders the writes and reads between them.
+    wgpu::ComputePassEncoder computePass;
     int32_t boundPipeline = -1;
+
     for (const int32_t passIndex : graph.Plan.Runs)
     {
+        if (data.Passes[passIndex].Kind == PassKind::Draw)
+        {
+            if (computePass)
+            {
+                computePass.End();
+                computePass = nullptr;
+            }
+
+            RecordDraw(graph, encoder, passIndex);
+            continue;
+        }
+
+        if (!computePass)
+        {
+            computePass = encoder.BeginComputePass();
+            boundPipeline = -1;
+        }
+
         RecordDispatch(graph, computePass, passIndex, boundPipeline);
     }
 
-    computePass.End();
+    if (computePass)
+    {
+        computePass.End();
+    }
+
     const wgpu::CommandBuffer commandBuffer = encoder.Finish();
 
     if (!commandBuffer)
@@ -358,7 +383,6 @@ bool SubmitFrame(GraphImpl& graph)
     }
 
     graph.Queue.Submit(1u, &commandBuffer);
-    static_cast<void>(data);
     return true;
 }
 
@@ -373,8 +397,12 @@ void MarkContents(GraphImpl& graph)
 
     for (const int32_t copy : graph.Plan.Clears)
     {
-        graph.Sync[copy].HasContents = true;
-        --graph.EmptyCopyCount;
+        // a frame target can clear again every Tick
+        if (!graph.Sync[copy].HasContents)
+        {
+            graph.Sync[copy].HasContents = true;
+            --graph.EmptyCopyCount;
+        }
     }
 
     for (const int32_t passIndex : graph.Plan.Runs)
@@ -746,7 +774,7 @@ namespace
 
         for (const int32_t copy : graph.Plan.Clears)
         {
-            if (data.Frozen.Resources[data.CopyRows[copy]].Kind != ResourceKind::Image)
+            if (!IsImageRow(data, data.CopyRows[copy]))
             {
                 encoder.ClearBuffer(rhi::UnwrapWebGpuBuffer(FutureOfCopy(graph, copy).Get()), 0u, wgpu::kWholeSize);
             }
@@ -759,7 +787,8 @@ namespace
 
         for (const int32_t copy : graph.Plan.Clears)
         {
-            if (data.Frozen.Resources[data.CopyRows[copy]].Kind == ResourceKind::Image)
+            // RecordTargetClears clears a frame target
+            if (IsImageRow(data, data.CopyRows[copy]) && !IsFrameTargetRow(data, copy))
             {
                 const GraphicsResource& object = FutureOfCopy(graph, copy).Get();
                 const ResourceDescription& description = FutureOfCopy(graph, copy).Description();
@@ -811,17 +840,16 @@ namespace
         const LaidOutPass& laidOut = data.LaidOut.Passes[pass_index];
         const PipelineRuntime& pipeline = graph.Pipelines[laidOut.Pipeline];
         const PassRuntime& pass = graph.Passes[pass_index];
-        const int32_t phase = PhaseOf(pass.Phases, graph.FrameIndex);
 
         if (laidOut.Pipeline != bound_pipeline)
         {
-            compute_pass.SetPipeline(pipeline.Pipeline);
+            compute_pass.SetPipeline(pipeline.Compute);
             bound_pipeline = laidOut.Pipeline;
         }
 
         for (int32_t group = 0; group < pass.GroupCount; ++group)
         {
-            compute_pass.SetBindGroup(static_cast<uint32_t>(group), pass.BindGroups[static_cast<size_t>(phase) * pass.GroupCount + group]);
+            compute_pass.SetBindGroup(static_cast<uint32_t>(group), BindGroupOf(pass, group, graph.FrameIndex));
         }
 
         const LaidOutDispatch& dispatch = laidOut.Dispatch;
@@ -829,9 +857,8 @@ namespace
         if (dispatch.Source == GroupCountSource::Indirect)
         {
             const FrozenDispatch& frozen = data.Frozen.Passes[pass_index].Dispatch;
-            const int32_t copy = CopyOf(data, frozen.Resource.Value, graph.FrameIndex, false);
-            const wgpu::Buffer buffer = rhi::UnwrapWebGpuBuffer(FutureOfCopy(graph, copy).Get());
-            compute_pass.DispatchWorkgroupsIndirect(buffer, static_cast<uint64_t>(frozen.ArgumentOffset));
+            compute_pass.DispatchWorkgroupsIndirect(BufferOfRow(graph, frozen.Resource.Value),
+                                                    static_cast<uint64_t>(frozen.ArgumentOffset));
             return;
         }
 
@@ -857,11 +884,6 @@ namespace
     uint32_t MipExtent(int32_t base, uint32_t mip)
     {
         return std::max(static_cast<uint32_t>(std::max(base, 1)) >> mip, 1u);
-    }
-
-    int32_t PhaseOf(int32_t phases, int64_t frame_index) noexcept
-    {
-        return phases == 1 ? 0 : static_cast<int32_t>(frame_index % phases);
     }
 
 }

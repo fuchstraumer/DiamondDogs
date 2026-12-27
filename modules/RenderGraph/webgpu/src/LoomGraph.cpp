@@ -5,6 +5,8 @@
 #include "GraphImpl.hpp"
 #include "LoomKeys.hpp"
 #include "Realize.hpp"
+#include "TargetExtents.hpp"
+#include "Targets.hpp"
 #include "Records.hpp"
 #include "ResourceBarriers.hpp"
 #include "ResourceFuture.hpp"
@@ -20,6 +22,7 @@
 #include <cstdint>
 #include <expected>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -72,6 +75,14 @@ namespace
             return "BindGroupMaxExceeded";
         case RealizeError::ConditionalRenderingUnavailable:
             return "ConditionalRenderingUnavailable";
+        case RealizeError::FrameTargetUnbound:
+            return "FrameTargetUnbound";
+        case RealizeError::SettleUnset:
+            return "SettleUnset";
+        case RealizeError::RasterStateUnavailable:
+            return "RasterStateUnavailable";
+        case RealizeError::AttachmentSizesDiffer:
+            return "AttachmentSizesDiffer";
         }
 
         return "Invalid";
@@ -94,7 +105,7 @@ namespace
             return std::unexpected(RealizeError::Invalid);
         }
 
-        const RealizeError unsupported = CheckSupported(compiled.Data());
+        const RealizeError unsupported = CheckSupported(compiled.Data(), inputs);
 
         if (unsupported != RealizeError::Invalid)
         {
@@ -102,6 +113,8 @@ namespace
         }
 
         auto impl = std::make_unique<GraphImpl>(std::move(compiled), inputs);
+        // the pipelines bake each target's format
+        BindTargets(*impl, inputs.FrameTargets);
         RealizeError error = CreatePipelines(*impl);
 
         if (error != RealizeError::Invalid)
@@ -137,6 +150,7 @@ namespace
         graph.TimeSeconds += delta_time.count();
         graph.FrameConstants.DeltaTime = static_cast<float>(delta_time.count());
 
+        UpdateTargets(graph, delta_time.count());
         PollRows(graph);
         PollPipelines(graph);
         RefreshSync(graph);
@@ -146,7 +160,13 @@ namespace
         const int32_t ran = static_cast<int32_t>(graph.Plan.Runs.size());
         const TickResult counts{ .Status = TickStatus::Invalid, .Ran = ran, .Skipped = graph.Compiled.PassCount() - ran };
 
-        if (ran == 0)
+        // a target that clears to its fallback is work, even with no pass to run
+        const auto clears = [](TargetAction action)
+        {
+            return action == TargetAction::Clear;
+        };
+
+        if (ran == 0 && std::ranges::none_of(graph.Plan.TargetActions, clears))
         {
             return TickResult{ .Status = TickStatus::NothingToRun, .Ran = 0, .Skipped = counts.Skipped };
         }
@@ -156,15 +176,23 @@ namespace
             return TickResult{ .Status = TickStatus::Failed, .Ran = 0, .Skipped = counts.Skipped };
         }
 
+        // nothing is recorded yet, so a target that cannot be acquired loses nothing
+        if (!AcquireTargets(graph))
+        {
+            return TickResult{ .Status = TickStatus::TargetNotReady, .Ran = 0, .Skipped = counts.Skipped };
+        }
+
         FlushHostRows(graph);
         UploadParams(graph);
         UpdateBindGroups(graph);
 
         if (!SubmitFrame(graph))
         {
+            ReleaseTargets(graph);
             return TickResult{ .Status = TickStatus::Failed, .Ran = 0, .Skipped = counts.Skipped };
         }
 
+        PresentTargets(graph);
         MarkContents(graph);
         CommitRuns(graph.Compiled, graph.Plan, graph.Controls);
         ++graph.FrameIndex;
@@ -183,12 +211,26 @@ namespace
             return state == PipelineReadiness::Ready;
         };
 
-        const auto exists = [](const ResourceState& state)
+        if (!std::ranges::all_of(graph.Results->States, isReady))
         {
-            return state.Readiness == ResourceReadiness::Created || state.Readiness == ResourceReadiness::Complete;
-        };
+            return false;
+        }
 
-        return std::ranges::all_of(graph.Results->States, isReady) && std::ranges::all_of(graph.States, exists);
+        const CompiledData& data = graph.Compiled.Data();
+
+        for (int32_t row = 0; row < static_cast<int32_t>(data.Frozen.Resources.size()); ++row)
+        {
+            const ResourceReadiness readiness = graph.States[row].Readiness;
+            const bool exists = readiness == ResourceReadiness::Created || readiness == ResourceReadiness::Complete;
+
+            // Tick makes an image sized from a target once the target reports an extent
+            if (!exists && TargetOfImage(data, row) < 0)
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     void Graph::Write(ResourceKey<Buffer> resource, std::span<const std::byte> bytes, std::source_location where)
@@ -244,6 +286,24 @@ namespace
     GraphicsResource Graph::ImageOf(ResourceKey<Image> resource) const noexcept
     {
         return ObjectOfRow(*impl, impl->Compiled.ResourceIndexOf(resource.ToRef()));
+    }
+
+    bool Graph::SetRenderScale(FrameTargetKey target, float scale)
+    {
+        const int32_t index = FrameTargetIndexOf(impl->Compiled.Data(), target.ToRef());
+        return index >= 0 && loom::SetRenderScale(impl->Targets[index].Extents, scale);
+    }
+
+    std::optional<TargetExtents> Graph::ExtentsOf(FrameTargetKey target) const noexcept
+    {
+        const int32_t index = FrameTargetIndexOf(impl->Compiled.Data(), target.ToRef());
+
+        if (index < 0)
+        {
+            return std::nullopt;
+        }
+
+        return impl->Targets[index].Extents;
     }
 
     const FramePlan& Graph::LastPlan() const noexcept

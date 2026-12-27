@@ -230,6 +230,44 @@ namespace loom
         return IsFrameTargetRow(data, row) || data.Frozen.Resources[row].Kind == ResourceKind::Image;
     }
 
+    // The frame target of a key, or -1 for a key that the graph did not import
+    [[nodiscard]] inline int32_t FrameTargetIndexOf(const CompiledData& data, KeyRef target) noexcept
+    {
+        for (size_t index = 0u; index < data.Frozen.FrameTargets.size(); ++index)
+        {
+            if (data.Frozen.FrameTargets[index].Key.Hash == target.Hash)
+            {
+                return static_cast<int32_t>(index);
+            }
+        }
+
+        return -1;
+    }
+
+    // A declared image whose extent follows a frame target (ExtentSource::OfTarget)
+    [[nodiscard]] inline bool IsTargetSized(const CompiledData& data, int32_t row) noexcept
+    {
+        const FrozenResource& frozen = data.Frozen.Resources[row];
+
+        if (frozen.Kind != ResourceKind::Image || frozen.Origin != ResourceOrigin::Declared)
+        {
+            return false;
+        }
+
+        return data.Frozen.Images[frozen.DeclarationIndex].Declaration.Extent.Kind == ExtentSource::Kind::Target;
+    }
+
+    // The frame target that an OfTarget image row follows, or -1. Tick makes no image for an unused row.
+    [[nodiscard]] inline int32_t TargetOfImage(const CompiledData& data, int32_t row) noexcept
+    {
+        if (!IsTargetSized(data, row) || data.UnusedRows[row] != 0u)
+        {
+            return -1;
+        }
+
+        return data.Frozen.Images[data.Frozen.Resources[row].DeclarationIndex].ExtentTarget.Value;
+    }
+
     // The key of any row, for the explain text
     [[nodiscard]] inline KeyRef KeyOfRow(const CompiledData& data, int32_t row) noexcept
     {
