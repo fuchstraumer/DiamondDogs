@@ -20,9 +20,9 @@
 #include "SceneDeferredLoom.hpp"
 #include "SequenceBuilder.hpp"
 #include "geo/Healpix.hpp"
+#include "math/Batch.hpp"
 #include "math/MathDouble.hpp"
 #include "math/MathStorage.hpp"
-#include "math/MathWide.hpp"
 #include "math/ShaderHostTypes.hpp"
 #include <algorithm>
 #include <array>
@@ -179,6 +179,9 @@ namespace planet_view
         // area at its outlet. Ocean: 0 everywhere.
         [[nodiscard]] std::vector<float> DrainageLayers(const geo::DrainageField& drainage)
         {
+            constexpr size_t k_Lanes = math::k_FloatLanes;
+            using FloatBatch = math::Batch<float, math::k_FloatLanes>;
+
             const size_t cellCount = drainage.Area_km2.size();
             std::array<std::vector<float>, 4> channels{};
 
@@ -211,16 +214,16 @@ namespace planet_view
             std::vector<float> texels(texelCount * 4u);
             size_t texel = 0u;
 
-            for (; texel + 8u <= texelCount; texel += 8u)
+            for (; texel + k_Lanes <= texelCount; texel += k_Lanes)
             {
                 math::StoreInterleaved4(texels.data() + texel * 4u,
-                                        math::FloatVector8::Load(layers[0].data() + texel),
-                                        math::FloatVector8::Load(layers[1].data() + texel),
-                                        math::FloatVector8::Load(layers[2].data() + texel),
-                                        math::FloatVector8::Load(layers[3].data() + texel));
+                                        FloatBatch::Load(layers[0].data() + texel),
+                                        FloatBatch::Load(layers[1].data() + texel),
+                                        FloatBatch::Load(layers[2].data() + texel),
+                                        FloatBatch::Load(layers[3].data() + texel));
             }
 
-            // 12 faces of (n + 2)^2 texels are not a multiple of 8 for every n
+            // 12 faces of (n + 2)^2 texels are not a multiple of the lanes for every n
             for (; texel < texelCount; ++texel)
             {
                 for (size_t channel = 0u; channel < 4u; ++channel)

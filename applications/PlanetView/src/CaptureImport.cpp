@@ -1,8 +1,8 @@
 #include "CaptureImport.hpp"
 #include "geo/Healpix.hpp"
+#include "math/Batch.hpp"
+#include "math/BatchDouble.hpp"
 #include "math/MathBits.hpp"
-#include "math/MathDouble.hpp"
-#include "math/MathWide.hpp"
 #include "nlohmann/json_fwd.hpp"
 #include <cstddef>
 #include <cstdint>
@@ -27,13 +27,14 @@ namespace planet_view
     {
         constexpr double k_MetresPerKm = 1000.0;
 
+        using DoubleBatch = math::Batch<double, math::k_DoubleLanes>;
+
         // ElevationKm and BlendedElevationKm (CaptureImport.hpp), one cell per lane
-        [[nodiscard]] math::DoubleVector ElevationKm4(const ElevationLaw& law,
-                                                      math::DoubleVector thickness_km) noexcept;
-        [[nodiscard]] math::DoubleVector BlendedElevationKm4(const ElevationLaw& law,
-                                                             math::DoubleVector thickness_km,
-                                                             math::DoubleVector ocean_elevation_km,
-                                                             double blend_km) noexcept;
+        [[nodiscard]] DoubleBatch ElevationKm(const ElevationLaw& law, DoubleBatch thickness_km) noexcept;
+        [[nodiscard]] DoubleBatch BlendedElevationKm(const ElevationLaw& law,
+                                                     DoubleBatch thickness_km,
+                                                     DoubleBatch ocean_elevation_km,
+                                                     double blend_km) noexcept;
 
         // One border texel of a face layer, copied from across the face edge
         [[nodiscard]] float ApronTexel(std::span<const float> values,
@@ -88,30 +89,26 @@ namespace planet_view
             return values;
         }
 
-        math::DoubleVector ElevationKm4(const ElevationLaw& law, math::DoubleVector thickness_km) noexcept
+        DoubleBatch ElevationKm(const ElevationLaw& law, DoubleBatch thickness_km) noexcept
         {
-            using math::DoubleVector;
-
-            const DoubleVector land = (thickness_km - DoubleVector::Replicate(law.T0Km)) * law.ElevPerT;
-            const math::VectorMaskD isLand =
-                thickness_km.CompareGreater(DoubleVector::Replicate(law.LandEpsKm));
-            return math::Select(isLand, DoubleVector::Replicate(law.OceanFloorKm), land);
+            const DoubleBatch elevPerT = DoubleBatch::Replicate(law.ElevPerT);
+            const DoubleBatch land = (thickness_km - DoubleBatch::Replicate(law.T0Km)) * elevPerT;
+            const DoubleBatch::Mask isLand = thickness_km.CompareGreater(DoubleBatch::Replicate(law.LandEpsKm));
+            return math::Select(isLand, DoubleBatch::Replicate(law.OceanFloorKm), land);
         }
 
-        math::DoubleVector BlendedElevationKm4(const ElevationLaw& law,
-                                               math::DoubleVector thickness_km,
-                                               math::DoubleVector ocean_elevation_km,
-                                               double blend_km) noexcept
+        DoubleBatch BlendedElevationKm(const ElevationLaw& law,
+                                       DoubleBatch thickness_km,
+                                       DoubleBatch ocean_elevation_km,
+                                       double blend_km) noexcept
         {
-            using math::DoubleVector;
-
+            const DoubleBatch elevPerT = DoubleBatch::Replicate(law.ElevPerT);
+            const DoubleBatch ratio = thickness_km / DoubleBatch::Replicate(blend_km);
             // operand order keeps a NaN and a -0.0 as std::clamp does
-            const DoubleVector ratio = thickness_km / blend_km;
-            const DoubleVector u = DoubleVector::Replicate(1.0).Min(DoubleVector::Zero().Max(ratio));
-            const DoubleVector blend = u * u * (DoubleVector::Replicate(3.0) - u * 2.0);
-            const DoubleVector airy = (thickness_km - DoubleVector::Replicate(law.T0Km)) * law.ElevPerT;
-            const DoubleVector seamount =
-                thickness_km.MultiplyAdd(DoubleVector::Replicate(law.ElevPerT), ocean_elevation_km);
+            const DoubleBatch u = ratio.Max(DoubleBatch::Zero()).Min(DoubleBatch::Replicate(1.0));
+            const DoubleBatch blend = u * u * (DoubleBatch::Replicate(3.0) - u * DoubleBatch::Replicate(2.0));
+            const DoubleBatch airy = (thickness_km - DoubleBatch::Replicate(law.T0Km)) * elevPerT;
+            const DoubleBatch seamount = thickness_km.MultiplyAdd(elevPerT, ocean_elevation_km);
             return (airy - seamount).MultiplyAdd(blend, seamount);
         }
 
@@ -298,15 +295,15 @@ namespace planet_view
 
     double ElevationKm(const ElevationLaw& law, double thickness_km) noexcept
     {
-        return ElevationKm4(law, math::DoubleVector::Replicate(thickness_km)).x();
+        return ElevationKm(law, DoubleBatch::Replicate(thickness_km)).ToVector().x();
     }
 
     double BlendedElevationKm(const ElevationLaw& law, double thickness_km, double ocean_elevation_km,
                               double blend_km) noexcept
     {
-        const math::DoubleVector thickness = math::DoubleVector::Replicate(thickness_km);
-        const math::DoubleVector ocean = math::DoubleVector::Replicate(ocean_elevation_km);
-        return BlendedElevationKm4(law, thickness, ocean, blend_km).x();
+        const DoubleBatch thickness = DoubleBatch::Replicate(thickness_km);
+        const DoubleBatch ocean = DoubleBatch::Replicate(ocean_elevation_km);
+        return BlendedElevationKm(law, thickness, ocean, blend_km).ToVector().x();
     }
 
     std::expected<HeightField, std::string> ImportHeightField(const CaptureIndex& index, uint32_t frame)
@@ -336,13 +333,13 @@ namespace planet_view
                 return std::unexpected(elevKm.error());
             }
 
-            const math::DoubleVector seaLevel = math::DoubleVector::Replicate(seaLevelKm);
+            const DoubleBatch seaLevel = DoubleBatch::Replicate(seaLevelKm);
 
             // the cell count is 12 * 4^order, so four lanes cover it with no tail
-            for (uint64_t cell = 0u; cell < index.CellCount; cell += 4u)
+            for (uint64_t cell = 0u; cell < index.CellCount; cell += math::k_DoubleLanes)
             {
-                const math::DoubleVector elevationKm = math::DoubleVector::LoadFloat(elevKm->data() + cell);
-                ((elevationKm - seaLevel) * k_MetresPerKm).StoreFloat(field.Elevation_m.data() + cell);
+                const DoubleBatch elevationKm = DoubleBatch::LoadFloat(elevKm->data() + cell);
+                ((elevationKm - seaLevel) * DoubleBatch::Replicate(k_MetresPerKm)).StoreFloat(field.Elevation_m.data() + cell);
             }
 
             return field;
@@ -400,29 +397,29 @@ namespace planet_view
             dyn_topo_km = std::move(*dynTopo);
         }
 
-        const math::DoubleVector seaLevel = math::DoubleVector::Replicate(seaLevelKm);
+        const DoubleBatch seaLevel = DoubleBatch::Replicate(seaLevelKm);
         // local copies, so the stores below cannot alias them and force a reload per pass
         const ElevationLaw law = index.Law;
         const double blendKm = index.Ocean.has_value() ? index.Ocean->BlendKm : 0.0;
 
-        for (uint64_t cell = 0u; cell < index.CellCount; cell += 4u)
+        for (uint64_t cell = 0u; cell < index.CellCount; cell += math::k_DoubleLanes)
         {
-            const math::DoubleVector t = math::DoubleVector::LoadFloat(thickness_km->data() + cell);
-            math::DoubleVector elevationKm = ocean_km.empty()
-                ? ElevationKm4(law, t)
-                : BlendedElevationKm4(law, t, math::DoubleVector::LoadFloat(ocean_km.data() + cell), blendKm);
+            const DoubleBatch t = DoubleBatch::LoadFloat(thickness_km->data() + cell);
+            DoubleBatch elevationKm = ocean_km.empty()
+                ? ElevationKm(law, t)
+                : BlendedElevationKm(law, t, DoubleBatch::LoadFloat(ocean_km.data() + cell), blendKm);
 
             if (!flexure_km.empty())
             {
-                elevationKm += math::DoubleVector::LoadFloat(flexure_km.data() + cell);
+                elevationKm = elevationKm + DoubleBatch::LoadFloat(flexure_km.data() + cell);
             }
 
             if (!dyn_topo_km.empty())
             {
-                elevationKm += math::DoubleVector::LoadFloat(dyn_topo_km.data() + cell);
+                elevationKm = elevationKm + DoubleBatch::LoadFloat(dyn_topo_km.data() + cell);
             }
 
-            ((elevationKm - seaLevel) * k_MetresPerKm).StoreFloat(field.Elevation_m.data() + cell);
+            ((elevationKm - seaLevel) * DoubleBatch::Replicate(k_MetresPerKm)).StoreFloat(field.Elevation_m.data() + cell);
         }
 
         return field;
@@ -430,6 +427,8 @@ namespace planet_view
 
     std::vector<float> FaceLayersWithApron(uint32_t order, std::span<const float> values)
     {
+        using FloatBatch = math::Batch<float, math::k_FloatLanes>;
+
         const int32_t side = 1 << order;
         const int32_t padded = side + 2;
         std::vector<float> layers(size_t{ geo::k_HealpixFaceCount } * padded * padded);
@@ -450,17 +449,17 @@ namespace planet_view
             for (int32_t y = 0; y < side; ++y)
             {
                 const int32_t rowBits = spread[y] << 1;
-                const math::IntVector8 rowLanes = math::IntVector8::Replicate(rowBits);
+                const FloatBatch::Index rowLanes = FloatBatch::Index::Replicate(rowBits);
                 float* row = layer + (y + 1) * padded + 1;
                 int32_t x = 0;
 
-                for (; x + 8 <= side; x += 8)
+                for (; x + math::k_FloatLanes <= side; x += math::k_FloatLanes)
                 {
-                    const math::IntVector8 cells = math::IntVector8::Load(spread.data() + x) | rowLanes;
-                    math::FloatVector8::Gather(faceValues, cells).Store(row + x);
+                    const FloatBatch::Index cells = FloatBatch::Index::Load(spread.data() + x) | rowLanes;
+                    FloatBatch::Gather(faceValues, cells).Store(row + x);
                 }
 
-                // only faces narrower than one vector (orders 0 to 2) get here
+                // only faces narrower than one batch get here
                 for (; x < side; ++x)
                 {
                     row[x] = faceValues[spread[x] | rowBits];

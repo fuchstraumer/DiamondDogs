@@ -1,7 +1,7 @@
 #include "TerrainLod.hpp"
 #include "CaptureImport.hpp"
 #include "geo/Healpix.hpp"
-#include "math/MathWide.hpp"
+#include "math/Batch.hpp"
 #include <algorithm>
 #include <cmath>
 #include <numbers>
@@ -27,6 +27,9 @@ namespace planet_view
 
         constexpr uint64_t k_EmptySlot = ~uint64_t{ 0 };
         constexpr uint32_t k_InitialSlotBits = 12u;
+
+        constexpr size_t k_Lanes = math::k_FloatLanes;
+        using FloatBatch = math::Batch<float, math::k_FloatLanes>;
 
         // child k of a nested pixel is (2x + (k & 1), 2y + (k >> 1)): the nested index puts x in the even bits
         [[nodiscard]] LodNode ChildOf(const LodNode& parent, uint32_t child) noexcept
@@ -187,20 +190,19 @@ namespace planet_view
                 float* lows = base.Min.data() + y * side;
                 float* highs = base.Max.data() + y * side;
 
-                // the side is a power of two, so a face is either whole groups of 8 or smaller than one group
-                if (side >= 8u)
+                // the side is a power of two, so a face is either whole batches or smaller than one batch
+                if (side >= k_Lanes)
                 {
-                    for (size_t x = 0u; x < side; x += 8u)
+                    for (size_t x = 0u; x < side; x += k_Lanes)
                     {
-                        math::FloatVector8 low = math::FloatVector8::Load(above + stride + x + 1u);
-                        math::FloatVector8 high = low;
+                        FloatBatch low = FloatBatch::Load(above + stride + x + 1u);
+                        FloatBatch high = low;
 
                         for (size_t ny = 0u; ny < 3u; ++ny)
                         {
                             for (size_t nx = 0u; nx < 3u; ++nx)
                             {
-                                const math::FloatVector8 value =
-                                    math::FloatVector8::Load(above + ny * stride + x + nx);
+                                const FloatBatch value = FloatBatch::Load(above + ny * stride + x + nx);
                                 low = low.Min(value);
                                 high = high.Max(value);
                             }
@@ -213,7 +215,7 @@ namespace planet_view
                     continue;
                 }
 
-                // policy (c): fewer than 8 cells in a row
+                // policy (c): fewer cells in a row than lanes
                 for (size_t x = 0u; x < side; ++x)
                 {
                     float low = above[stride + x + 1u];
@@ -249,18 +251,18 @@ namespace planet_view
                     const size_t bottom = top + childSide;
                     const size_t first = y * parentSide;
 
-                    if (parentSide >= 8u)
+                    if (parentSide >= k_Lanes)
                     {
-                        for (size_t x = 0u; x < parentSide; x += 8u)
+                        for (size_t x = 0u; x < parentSide; x += k_Lanes)
                         {
-                            const math::FloatVector8x2 topMin =
-                                math::LoadInterleaved2(children.Min.data() + top + 2u * x);
-                            const math::FloatVector8x2 bottomMin =
-                                math::LoadInterleaved2(children.Min.data() + bottom + 2u * x);
-                            const math::FloatVector8x2 topMax =
-                                math::LoadInterleaved2(children.Max.data() + top + 2u * x);
-                            const math::FloatVector8x2 bottomMax =
-                                math::LoadInterleaved2(children.Max.data() + bottom + 2u * x);
+                            const math::Interleaved2<math::k_FloatLanes> topMin =
+                                math::LoadInterleaved2<math::k_FloatLanes>(children.Min.data() + top + 2u * x);
+                            const math::Interleaved2<math::k_FloatLanes> bottomMin =
+                                math::LoadInterleaved2<math::k_FloatLanes>(children.Min.data() + bottom + 2u * x);
+                            const math::Interleaved2<math::k_FloatLanes> topMax =
+                                math::LoadInterleaved2<math::k_FloatLanes>(children.Max.data() + top + 2u * x);
+                            const math::Interleaved2<math::k_FloatLanes> bottomMax =
+                                math::LoadInterleaved2<math::k_FloatLanes>(children.Max.data() + bottom + 2u * x);
                             topMin.First.Min(topMin.Second).Min(bottomMin.First).Min(bottomMin.Second)
                                 .Store(parents.Min.data() + first + x);
                             topMax.First.Max(topMax.Second).Max(bottomMax.First).Max(bottomMax.Second)
@@ -270,7 +272,7 @@ namespace planet_view
                         continue;
                     }
 
-                    // policy (c): fewer than 8 parents in a row
+                    // policy (c): fewer parents in a row than lanes
                     for (size_t x = 0u; x < parentSide; ++x)
                     {
                         float low = children.Min[top + 2u * x];

@@ -127,6 +127,34 @@ namespace
         return bytes;
     }
 
+    /** The value of any float16 bit pattern */
+    [[nodiscard]] double HalfValue(uint16_t bits)
+    {
+        const int32_t exponent = (bits >> 10u) & 0x1F;
+        const int32_t mantissa = bits & 0x3FF;
+        const double sign = (bits & 0x8000u) != 0u ? -1.0 : 1.0;
+
+        if (exponent == 31)
+        {
+            return mantissa != 0 ? std::numeric_limits<double>::quiet_NaN() : sign * std::numeric_limits<double>::infinity();
+        }
+
+        if (exponent == 0)
+        {
+            return sign * std::ldexp(mantissa, -24);
+        }
+
+        return sign * std::ldexp(mantissa + 1024, exponent - 25);
+    }
+
+    /** The code of a value that is already sRGB encoded. NaN is black */
+    [[nodiscard]] uint8_t EncodedCode(double encoded)
+    {
+        const double unit = std::isnan(encoded) ? 0.0 : std::clamp(encoded, 0.0, 1.0);
+
+        return static_cast<uint8_t>(std::lround(unit * 255.0));
+    }
+
     [[nodiscard]] std::vector<uint8_t> DecodeThenEncode(std::span<const std::byte> pixels, size_t count, ImageFormat format, CaptureEncoding encoding, float linear_scale)
     {
         std::vector<uint8_t> rgb;
@@ -428,6 +456,56 @@ TEST(CaptureConversion, ConvertHandlesTheSpecialHalfValues)
     };
 
     EXPECT_EQ(rgb, expected);
+}
+
+TEST(CaptureConversion, ConvertRoundsEveryEncodedHalfAndTenBitCodeToTheNearestByte)
+{
+    constexpr uint32_t k_HalfPatterns = 65536u;
+    std::vector<uint16_t> halves(size_t{ k_HalfPatterns } * 4u);
+
+    // three patterns per texel, a third of the range apart, so that every channel gets every pattern
+    for (uint32_t i = 0u; i < k_HalfPatterns; ++i)
+    {
+        halves[(i * 4u) + 0u] = static_cast<uint16_t>(i);
+        halves[(i * 4u) + 1u] = static_cast<uint16_t>(i + 21845u);
+        halves[(i * 4u) + 2u] = static_cast<uint16_t>(i + 43690u);
+    }
+
+    const std::vector<uint8_t> fromHalves =
+        conversion::ConvertToSrgb8(std::as_bytes(std::span{ halves }), k_HalfPatterns, 1u, k_Rgba16Float, CaptureEncoding::sRGB, 1.0f);
+    size_t halfMismatches = 0u;
+
+    for (uint32_t i = 0u; i < k_HalfPatterns; ++i)
+    {
+        for (uint32_t channel = 0u; channel < 3u; ++channel)
+        {
+            const uint8_t expected = EncodedCode(HalfValue(halves[(i * 4u) + channel]));
+            halfMismatches += fromHalves[(i * 3u) + channel] != expected ? 1u : 0u;
+        }
+    }
+
+    EXPECT_EQ(halfMismatches, 0u);
+
+    constexpr uint32_t k_TenBitCodes = 1024u;
+    std::vector<uint32_t> packed(k_TenBitCodes);
+
+    for (uint32_t code = 0u; code < k_TenBitCodes; ++code)
+    {
+        packed[code] = Pack10(code, 1023u - code, code ^ 512u);
+    }
+
+    const std::vector<uint8_t> fromPacked =
+        conversion::ConvertToSrgb8(std::as_bytes(std::span{ packed }), k_TenBitCodes, 1u, k_A2B10G10R10, CaptureEncoding::sRGB, 1.0f);
+    size_t packedMismatches = 0u;
+
+    for (uint32_t code = 0u; code < k_TenBitCodes; ++code)
+    {
+        packedMismatches += fromPacked[(code * 3u) + 0u] != EncodedCode(code / 1023.0) ? 1u : 0u;
+        packedMismatches += fromPacked[(code * 3u) + 1u] != EncodedCode((1023u - code) / 1023.0) ? 1u : 0u;
+        packedMismatches += fromPacked[(code * 3u) + 2u] != EncodedCode((code ^ 512u) / 1023.0) ? 1u : 0u;
+    }
+
+    EXPECT_EQ(packedMismatches, 0u);
 }
 
 TEST(CaptureConversion, DownsampleAveragesInLinearLight)
