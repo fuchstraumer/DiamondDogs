@@ -32,7 +32,11 @@ set(foundation_async_source_files
 if(EMSCRIPTEN)
     list(APPEND foundation_async_source_files "src/async/FrameHeapWeb.cpp")
 else()
-    list(APPEND foundation_async_source_files "src/async/FrameHeap.cpp")
+    # the web build has no threads by default
+    list(APPEND foundation_async_source_files
+        "include/async/WorkerThreads.hpp"
+        "src/async/FrameHeap.cpp"
+        "src/async/WorkerThreads.cpp")
 endif()
 
 set(foundation_cli_source_files

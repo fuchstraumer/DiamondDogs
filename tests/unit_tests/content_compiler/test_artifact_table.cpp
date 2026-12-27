@@ -5,6 +5,7 @@
 #include "ExecutorTypes.hpp"
 
 #include <cstdint>
+#include <vector>
 
 TEST(ArtifactTableTest, AnAddedArtifactIsLiveAndReleaseFreesIt)
 {
@@ -74,4 +75,25 @@ TEST(ArtifactTableTest, HoldNeedsOneMoreReleaseBeforeTheArtifactIsFreed)
 
     EXPECT_FALSE(table.IsLive(handle));
     EXPECT_EQ(table.LiveCount(), 0);
+}
+
+TEST(ArtifactTableTest, AReferenceFromGetStaysValidWhileOtherArtifactsAreAdded)
+{
+    constexpr int32_t k_AddedArtifacts = 256;
+    cc::ArtifactTable table;
+    std::vector<cc::ArtifactRef> handles{ table.Add(cctest::MakeFloatArtifact(5.0f)) };
+    const cc::Artifact* const before = &table.Get(handles.front());
+
+    for (int32_t index = 0; index < k_AddedArtifacts; ++index)
+    {
+        handles.push_back(table.Add(cctest::MakeFloatArtifact(static_cast<float>(index))));
+    }
+
+    // a run that is suspended keeps the reference that Inputs::Get returned to it
+    EXPECT_EQ(&table.Get(handles.front()), before);
+
+    for (const cc::ArtifactRef handle : handles)
+    {
+        table.Release(handle);
+    }
 }

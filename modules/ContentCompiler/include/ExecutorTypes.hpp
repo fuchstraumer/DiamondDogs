@@ -5,13 +5,20 @@
 #include "ContentTypes.hpp"
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <span>
 #include <vector>
+
+namespace foundation
+{
+    class WorkerThreads;
+}
 
 // What a kind's Run sees: its inputs, its context, and the result it returns.
 namespace cc
 {
     class ArtifactTable;
+    class SourceTable;
     // content_compiler_gpu defines it; the core only passes the pointer on
     class GpuBatch;
 
@@ -66,12 +73,21 @@ namespace cc
         friend constexpr bool operator==(const ArtifactRef&, const ArtifactRef&) noexcept = default;
     };
 
-    // CpuBytes holds Bytes. GpuImage and GpuBuffer hold Gpu: the batch's table has the object and its readiness.
+    // CpuBytes holds Bytes, or Mapped for bytes that something else stores, such as a mapped file. Read them through
+    // ReadBytes. GpuImage and GpuBuffer hold Gpu: the batch's table has the object and its readiness.
     struct Artifact
     {
         ArtifactKind Kind{ ArtifactKind::Invalid };
         std::vector<std::byte> Bytes;
         GpuArtifactId Gpu;
+        // the memory of the GPU object, which the kind that made it states; the transient budget counts it
+        uint64_t GpuByteSize{ 0 };
+        std::span<const std::byte> Mapped;
+        // keeps the bytes of Mapped alive
+        std::shared_ptr<const void> MappedOwner;
+
+        // The bytes of a CpuBytes artifact, wherever they are stored. Valid while the artifact lives.
+        [[nodiscard]] std::span<const std::byte> ReadBytes() const noexcept;
     };
 
     enum class ContentErrorCode : uint8_t
@@ -135,18 +151,31 @@ namespace cc
         std::span<const ArtifactRef> refs;
     };
 
+    // What the app gave the executor for its runs. Each one is null when the app gave none.
+    struct RunServices
+    {
+        GpuBatch* Gpu{ nullptr };
+        const SourceTable* Sources{ nullptr };
+        foundation::WorkerThreads* Workers{ nullptr };
+    };
+
     // One per run. It lives in the executor's run frame, so it outlives the kind's Run.
     class Context
     {
     public:
-        // gpu is null when the executor has no GPU seam
-        Context(Quality level, int32_t output_count, RecipeId recipe, GpuBatch* gpu);
+        Context(Quality level, int32_t output_count, RecipeId recipe, const RunServices& services);
 
+        // Asserts for a kind that states QualityUse::Ignored: its result serves every quality.
         [[nodiscard]] Quality Level() const noexcept;
         // the recipe that this run makes
         [[nodiscard]] RecipeId Recipe() const noexcept;
         // the batch that a GPU kind records into, or null when the executor has none
         [[nodiscard]] GpuBatch* Gpu() const noexcept;
+        // the source files that cc.Source reads, or null when the executor has none
+        [[nodiscard]] const SourceTable* Sources() const noexcept;
+        // the threads for blocking work, or null when the executor has none. Work on them may read the params and the
+        // bytes of the inputs, and must not call the Context or Inputs: those belong to the executor's thread
+        [[nodiscard]] foundation::WorkerThreads* Workers() const noexcept;
 
         // Each output of the kind needs exactly one artifact of the kind that the output declares.
         void SetOutput(int32_t output, Artifact artifact);
@@ -159,7 +188,7 @@ namespace cc
     private:
         Quality level{ Quality::Invalid };
         RecipeId recipe;
-        GpuBatch* gpu{ nullptr };
+        RunServices services;
         // an artifact with Kind Invalid is an output that Run did not set
         std::vector<Artifact> outputs;
         std::vector<Diagnostic> diagnostics;

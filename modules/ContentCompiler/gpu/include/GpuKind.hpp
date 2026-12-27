@@ -168,6 +168,7 @@ namespace cc
                     Artifact artifact;
                     artifact.Kind = ArtifactKind::GpuImage;
                     artifact.Gpu = result.Outputs[output];
+                    artifact.GpuByteSize = ByteSizeOf((*outputShapes)[output]);
                     context.SetOutput(static_cast<int32_t>(output), std::move(artifact));
                 }
 

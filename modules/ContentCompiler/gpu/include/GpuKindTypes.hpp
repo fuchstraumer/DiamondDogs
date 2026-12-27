@@ -30,6 +30,9 @@ namespace cc
         friend constexpr bool operator==(const GpuImageShape&, const GpuImageShape&) noexcept = default;
     };
 
+    // The memory of one field image.
+    [[nodiscard]] uint64_t ByteSizeOf(GpuImageShape shape) noexcept;
+
     // Declares the node's ParamsKey on its pass. False when key_name is not a Loom key name.
     using GpuDeclareParamsFunction = bool (*)(loom::DispatchBuilder& pass, loom::GraphBuilder& graph,
                                               std::string_view key_name);

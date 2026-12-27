@@ -11,8 +11,11 @@ set(CONTENT_COMPILER_HEADERS
     "${CMAKE_CURRENT_SOURCE_DIR}/include/ParamsBox.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/RecipeParams.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/RecipeTable.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/include/SourceKind.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/include/SourceTable.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/IngestValidation.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/NodeRow.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/OpenSourceFile.hpp"
 )
 
 set(CONTENT_COMPILER_SOURCES
@@ -27,7 +30,16 @@ set(CONTENT_COMPILER_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/src/KindRegistry.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ParamsBox.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/RecipeTable.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/SourceKind.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/SourceTable.cpp"
 )
+
+# foundation maps files on Windows only
+if(WIN32)
+    list(APPEND CONTENT_COMPILER_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/OpenSourceFileMapped.cpp")
+else()
+    list(APPEND CONTENT_COMPILER_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/OpenSourceFileRead.cpp")
+endif()
 
 add_module(content_compiler
     ${CONTENT_COMPILER_HEADERS}

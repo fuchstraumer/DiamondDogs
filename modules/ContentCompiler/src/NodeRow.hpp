@@ -38,6 +38,12 @@ namespace cc
         std::vector<ArtifactRef> Outputs;
         // Failed only
         ContentError Error;
+        // the memory of Outputs; Succeeded only
+        uint64_t OutputBytes{ 0 };
+        // the neighbours on the executor's unused list, and whether the row is on it
+        RecipeId OlderUnused;
+        RecipeId NewerUnused;
+        bool IsUnused{ false };
     };
 }
 

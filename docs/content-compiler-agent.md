@@ -8,22 +8,24 @@ gaps and the log. Keep it current: add a fact when you learn it, and delete a fa
 |---|---|
 | The design, the rules, the decisions and their dates, T4 rows and counters | `docs/content-compiler-plan.md` |
 | Kinds, recipes, keys, ingestion, the executor event table | `modules/ContentCompiler/README.md` |
-| Scheduler, `Post`/`Yield`, same-`Tick` `Spawn`, the `Task` destroy assert, `Shared<T>` (not built) | `foundation/include/async/README.md` |
+| Scheduler, `Post`/`Yield`, `WorkerThreads`, the `Task` destroy assert, `Shared<T>` (not built) | `foundation/include/async/README.md` |
 | Key encoding (version 2), known answers | `foundation/include/content/README.md` |
 | `Describe`, `TypeInfo`, paths | `foundation/include/reflect/README.md` |
 | What `cc` asks of Loom (CC-R1 to CC-R5) | `docs/rendergraph-api-spec.md`, "Requests from the content compiler" |
+| **The current plan:** runs of minutes, segments, keys, stop, the disk store, coroutines, Loom requests CC-R6 to R8 | `docs/content-compiler-long-runs.md` |
 | Briefs given to Sonnet | `docs/agent-briefs/t2-*.md`, `t3-*.md`, `t4a-recipe-outputs.md` |
 
 Do not copy those documents here. `docs/audit.md` gets one pointer line per session, not details.
 
 ## 1. Read at the start of every session (and after a compaction)
 
-1. Run `Get-Date` in PowerShell. Compare with the log in section 7.
+1. Run `Get-Date` in PowerShell. Compare with the log in section 5.
 2. `CLAUDE.md` and `.github/copilot-instructions.md` (rules), `docs/working-relationship.md` (the author and the tone).
-3. This file.
-4. `docs/content-compiler-plan.md`, sections "Decisions (the author, 2026-11-07)", "Batch 1 results" and "T4 design:
-   rows and counters". The older sections are history; read them only when a question needs them.
-5. `git status`. She stages and commits during a run. Never touch the index.
+3. This file. Section 3, "Resume here", says what to do next.
+4. `docs/content-compiler-long-runs.md`, all of it. It is the plan that we build now.
+5. `modules/ContentCompiler/README.md`, and `foundation/include/async/README.md` before you change the executor.
+6. `docs/content-compiler-plan.md` only for a question of design: "Rules to keep", "T4 design: rows and counters". The rest is history.
+7. `git status`. She stages and commits during a run. Never touch the index, and commit only when she asks.
 
 ## 2. How we work on this stage
 
@@ -31,83 +33,78 @@ Do not copy those documents here. `docs/audit.md` gets one pointer line per sess
   decide correctness. She answers, then writes those parts or delegates them. She may delegate more, because Loom fills
   her plate, and she still wants to understand each part as it lands. Teach first: concrete numbers, a small worked
   graph (the diamond in the plan), and the link to work she has done (Kahn's in-degree from Loom Order).
-- **Opus plans, reviews, and writes small or subtle core code. Sonnet ports and tests from a brief. Haiku does narrow
-  checked jobs.** One building agent at a time. Read every diff before calling work done; a report is a claim.
-- **Briefs that worked:** `t4a-recipe-outputs.md`. It lists the files the agent may edit, each proof with the exact
-  fault to plant, and "stop and report" points. Sonnet followed it well and reported its own deviations.
+- **The agent writes its own code, with no builder subagent** (`working-relationship.md`, 2026-12-15). Build with one compiler per turn, clang-cl.
+- **She takes messages to other agents herself when she says so.** Ask a peer only on her word, and treat its answer as input, not as her decision.
 - **Design scope can grow; build scope needs a consumer** (her words on 2026-11-06, in the plan section "Beyond
-  content"). The first consumers are noise mode A, then mode B and planet tiles. FX is a later second consumer.
+  content"). The first consumer is now PlanetGen's long runs. Noise mode A and B and FX come later.
 
-## 3. State (2026-11-28)
+## 3. State (2026-12-26, evening, on the laptop, branch `dev/gpu-solver` at `c86fbc29`)
 
-Phase 3 is done and staged for her one commit (2026-11-28, at her request): the review bundle lists the files. The
-GPU module is in the build again, and re-supply works on CC-RR1 (`ed78f92d`).
+### Resume here
 
-`ChildProcess` is done and staged (2026-11-28): `foundation/include/process/`, README beside the header. Next, on her
-word: MSVC builds of `ChildProcess`, of `content_compiler_gpu` and `ContentGpuTest`
-(only clang-cl was run). The planted fault patterns are in the scratchpad `gpufaults.ps1` (seven faults, a 120 s run
-timeout, restore by hash); write them again if the scratchpad is cleared.
+1. **Ask her about the commit if she has not made it.** Everything in "In the tree" below is uncommitted. She was offered two commits: the fixes
+   to `cc`, then `WorkerThreads` with its use in `cc`. She has not answered.
+2. **Next to build: stop and progress** (`content-compiler-long-runs.md`, "Stop and progress: the design"). It touches only
+   `modules/ContentCompiler` and its tests.
+3. Then the store on disk, the memory budget, and the first long kind, in the order of that file.
 
-| Piece | State |
+### Who does what
+
+- **This session** works on the laptop, behind the scenes, so that PlanetGen can later cross over into a core module that uses the `cc` graph.
+- **`PlanetGen Impl`** (Opus, BARKBOX) owns `applications/PlanetGen/continuum`, `erosion`, `patch`, `descriptor`. **Neon** owns `climate`.
+  Stay out of `continuum`, its tests and `test_tectonics.py`: she has staged work there on BARKBOX.
+- **The Loom agent** has a plan for CC-R6 to R8. She agreed to all the picks on 2026-12-26 and tells that agent herself. Nothing is built, and no work of
+  ours waits for it. Do not send it more on this without her word.
+- BARKBOX is reachable over SSH (`docs/lan-ssh.md`). Read there, and write nothing.
+
+### In the tree, not committed
+
+Module READMEs have the rules. The main test of each row was seen to fail with a planted fault, or against the old code. Not tried with a fault: the refusals of a
+bad `cc.Source` node in a graph file, the root that keeps its outputs after its row is freed, and the worker kind test in `cc`.
+
+| Change | What |
 |---|---|
-| T2 keys, T3 recipes and ingestion | Built, committed earlier. |
-| T4a several outputs per kind (key encoding version 2) | Committed. |
-| `Task` destroy assert (`Scheduler::HoldsFrame`), same-`Tick` `Spawn` | Committed. |
-| CC-R1: Loom's stub `ResourceFuture.hpp` deleted | Done. `rhi::GpuWait` is the one type. |
-| T4 executor | Committed (`822a4de4`): all four parts written by Opus (`want` 2026-11-27), with 19 tests plus the fan-out test. |
-| T5a (phase 2): graph files, field kinds | Committed (`c910f47e`): `ReadGraphJson` (`GraphJson.hpp/.cpp`, nlohmann private to `cc`), `KindOps::DecodeParams` (`Kind` now needs a default-constructible `Params`), `field.Const`/`ScaleBias`/`Add` (`FieldKinds.hpp/.cpp`), `Executor::RunsStarted()`, 5 new `DiagnosticCode`s. Tests by Sonnet, brief `docs/agent-briefs/t5a-graph-file-and-field-kinds.md`. Her five design choices approved as they are (2026-11-27). |
-| Phase 3 core seam | Committed (`10cbee6e`): `GpuArtifactId`, `GpuArtifactOwner`, `GpuSeam`, `Artifact::Gpu`, `Context::Recipe()/Gpu()`, the executor overload, the owner in `ArtifactTable`, failed runs release GPU outputs, README section "GPU kinds (phase 3)". |
-| Phase 3 seam tests, diagnostic codes | Staged 2026-11-28: `test_gpu_seam.cpp` (5 tests), `GpuProgramRefused`, `GpuGraphShapeChanged`, `GpuPassFailed`. |
-| Phase 3 GPU module | Built and tested 2026-11-28 (clang-cl Debug), staged: `modules/ContentCompiler/gpu/`, `ContentFields.slang` (not in the shared cook, on purpose), `ContentGpuTest` (six scenarios, all pass, zero validation messages). Re-supply gives a Ready image back to its row as a `ReferenceResource`, stating `ComputeShaderUAV`, with the artifact's Ready wait. |
-| CC-RR1 `ReferenceResource` | Committed by her in `ed78f92d`. `cc` uses it in `GpuBatchState::SupplyAgain`. |
-| CC-R5 runtime Loom keys | Built 2026-11-27, in the tree, not committed: she reviews it first. `ResourceKey<Buffer\|Image\|Sampler>::FromName(GraphBuilder&, std::string_view)`, `BaseKey::FromName` (PassKey, SequenceKey and the rest), `ParamsKey<T>::FromName`; each returns `std::optional`, empty when the name is not `Module.Name` (empty, no dot, a dot at either end). `cc` reports that refusal where it ingests the kind. `HashArxSv` is constexpr: a runtime key equals the literal key of the same name. The builder keeps one copy of each name, shared with every `CompiledGraph` and `Graph` made from it, so source strings and the builder can die after Compile. Typed runtime keys work in `Supply`, `Set`, `Enable`, `Trigger`. Tests: `RuntimeKeys.*` in `test_runtime.cpp`; Loom README section "Keys". |
+| `Inputs::Get` | `ArtifactTable::entries` is a deque, so a reference survives an `Add` while a run is suspended. |
+| Transient budget | `Executor::SetTransientBudget` (256 MiB), the longest unused freed first. Committed rows are never freed. |
+| GPU image lifetime | `GpuBatch` holds a released image until the last submit of its program has finished. Before, no freed image gave its memory back (38 in the test), and a fifth program had no protection. |
+| `QualityUse` | A kind that states `Ignored` has one recipe for Preview and Final. The field kinds and `cc.Source` state it. |
+| Source files | `cc.Source`, `SourceTable`, `Artifact::ReadBytes`, `"file"` in graph files. The key is the hash of the contents. |
+| `WorkerThreads` | In `foundation/async`: `co_await workers.Run(work)`, no lock. `Executor::UseWorkers`, `Context::Workers`. |
 
-Last result (2026-11-27): `content_compiler_tests` 105 pass, exit 0, clang-cl Debug, `build/content-compiler-agent`.
-MSVC was not run that day (down on her side). The last result on both presets (2026-11-07): `foundation_tests` 240,
-`content_compiler_tests` 55, `rhi_system_tests` 44, `loom_tests` 76, zero validation messages.
+**Not mine in `git status`:** `docs/planet-gen-agent.md` (Neon) and `third_party/slang/` (untracked, unknown). Leave both out of a commit.
+**`docs/content-compiler-long-runs.md` is not tracked** (`docs/` is in `.gitignore`; this file and the plan were added by force). Tell her when she commits.
 
-## 4. Questions T4-Q1 to Q6 (asked 2026-11-07, answered 2026-11-08)
+**Last results** (clang-cl Debug, `build/ninja-clang-cl`, zero validation messages): `content_compiler_tests` 120, `foundation_tests` 382,
+`planet_patch_tests` 23, `ContentGpuTest` eight scenarios, the climate kinds test. **MSVC was not run, and Release was not run.**
 
-**Answered 2026-11-08: she approved every recommendation below.** She writes `want` herself, to learn the system;
-Opus writes `unwant`, `cancel` and `complete`. She asked for an explainer of the core elements first (given in chat
-2026-11-08). Found while writing it: `want` must handle an input that is already `Failed` (a memo), or the row waits
-forever. The contract comment in `src/Executor.cpp` now says so, and the failure cascade is shared with `complete`.
+### Built before, committed
 
-The recommendation comes first in each. The plan section "T4 design: rows and counters" has the walkthrough.
+Keys (encoding version 2), recipes, ingestion, several outputs per kind, the executor (rows and counters), graph files, three CPU field kinds, the GPU seam,
+`GpuBatch` on Loom with three GPU field kinds, `foundation::ChildProcess`. `ContentCooker` is a stub.
 
-1. **One counter, `Wanted`, for interest and pins.** `Wanted` = roots that target the row + dependents that are
-   Waiting, Ready or Running. Two counters always move together, except that a root adds interest with no pin, and the
-   root's hold in the artifact table covers that case. Teaching point: reference counting leaks only on cycles, and rule
-   10 makes the graph a DAG, so the count is exact.
-2. **A `Ready` row is cancelled when its run starts, not in `unwant`.** Otherwise a row cancelled and wanted again
-   before its run starts gets a second spawn. The alternative is a run ticket on the row.
-3. **Outputs through `context.SetOutput(index, artifact)`; `KindResult` holds a status only** (trivially copyable).
-   Diagnostics through `context.Report`, kept under a `FailureId`.
-4. **Memoize `InputFailed`** like any failure: the input's failure is permanent.
-5. **Rows dense by `RecipeId`.** About 80 bytes a row, so 100,000 recipes is about 8 MB. The recipe table never shrinks
-   in v0.
-6. **Who writes the four parts.** Recommendation: she writes `want` (an iterative walk with Kahn counting, closest to
-   her Loom Order work). Opus writes `unwant`, `cancel` and `complete`, and she reviews.
+### Waits for the merge of BARKBOX's `dev/lodestone` (3 commits ahead of `c86fbc29` on 2026-12-26, plus staged work)
 
-## 5. Next, after her answers
+- `MappedFile::OpenReadOnly` is gone there. `modules/ContentCompiler/src/OpenSourceFileMapped.cpp` must call `Open` with `ReadOnly` and
+  `ShareIntent::Exclusive`.
+- `planet.ExtractContinuumPatch` still has the path `RunDir` in its params, so a second run into one folder can return the old patch. It needs two `cc.Source`
+  slots (the JSON and the archive) and a `ContinuumArchiveReader` over bytes: one parser with two sources, which that agent accepts.
+- `RefreshFrameCount` reads an archive that still grows. `cc` must never cache it.
 
-1. The four parts, per her answer to Q6.
-2. Executor tests (Sonnet brief, each with a planted fault): a diamond runs its shared node once; a failed node is not
-   retried and its dependents get `InputFailed` with the right `Origin`; a retarget that shares a node with the old
-   target does not cancel it (the old E5 case); a cancelled `Waiting` row starts no work; a `Ready` row whose `Wanted`
-   fell to 0 does no work and is not spawned twice; a root keeps its last good outputs while a new target fails; a
-   chain of 10,000 rows does not overflow the stack in Debug on both compilers; teardown (`Shutdown`, tick until
-   `Idle`) leaves `ArtifactTable::LiveCount()` at 0; `MissingOutput` when `Run` leaves an output unset. Also unit tests
-   for `ArtifactTable` (stale generation, slot reuse, holder counts).
-3. T5: a CPU kind first, then GpuPyramid as the first GPU kind. The GPU seam (`cc::GpuBatch`, Q5 in the plan) is still
-   open, and `cc` depends on foundation only today: a GPU artifact needs `rhi::GpuWait`, so decide where that dependency
-   lives before T5's GPU half.
+### Gaps that remain
 
-## 6. Open items and traps
+- **Small:** kind versions are by hand and drift (14 commits touched the climate after its kinds went to version 2). A planet's key must come from
+  `PlanetConstants`, not from the descriptor (`planetgen-descriptor-plan.md`, item 4). `planet.ClimateTile` boots a device and solves a whole climate for each tile.
+- **Large:** no stop and no progress. No disk store. No CPU to GPU edge. Artifacts have no domain (a sphere field is stored as N x 1). No variable count of
+  inputs. No early cutoff, no verify mode, no store of authored graphs. Noise mode A and B are not kinds yet.
 
-- **Not designed in code yet:** eviction of the transient tier (bounded, LRU, rows with `Wanted` 0); the cache policy
-  per kind; GPU artifacts; `Inputs::Find(name)` (dropped from the draft: kinds use slot indices).
-- **Started runs always finish** (no stop token in `Context`). A kind that wants to stop early needs a decision first.
+## 4. Traps and open items
+
+- **Artifacts and threads.** Work on a worker may read the params and an `Artifact&` that the run got before. It must not call `Inputs` or `Context`.
+- **`ResourceContext` knows 4 consumer timelines** (`k_MaxConsumerTimelines`), and Loom ignores a registration that fails. A graph that reports
+  `PendingValue()` and then stops blocks every destroy in the context. Report `LastSubmit().Value`.
+- **A GPU test that passes can pass by luck.** Block the queue with a submit that waits on a timeline of the CPU (scenario 8 of `ContentGpuTest`). I explained one
+  uncaught fault wrongly before I did that.
+- **Started runs always finish** today. "Stop and progress" changes this for the kinds that ask for it.
 - **`HoldsFrame` can miss** a bad destroy in the batch that the running `Tick` resumes now. It never reports a good one.
   The assert itself has no test, because a Debug assert opens a dialog.
 - **Key encoding version 2 changed every blob key too** (`HashBlob` hashes the version). Nothing stores keys yet.
@@ -122,10 +119,14 @@ The recommendation comes first in each. The plan section "T4 design: rows and co
   that drops them (or a layout check in Loom) can catch it. Loom's README says the same of image layouts.
 - **Another agent's CMake edits make my tree configure again** and rebuild Lodestone's Slang (390 steps, about 10
   minutes per build). Check `git status` for root or `third_party` CMake edits before a fault loop.
-- **A stray empty `test_ingest.cpp` at the repository root**, created 2026-11-07 12:33, not by an agent of this stage.
-  Told her; left alone.
 
-Build and test traps learned this session:
+**Build and test.** `docs/agent-scripts/cc-build.cmd <targets>` builds Debug in `build/ninja-clang-cl`, and `cc-run.ps1` runs several test programs at once and
+counts validation messages.
+
+- **`python` on the laptop is LLVM's embedded one.** It ignores the folder of the script, so `import` of a file beside it fails. `py -3.13` is the normal one (from Neon's handbook, not tried here).
+- **`cmd` on the laptop does not run a program from the current folder** without a path.
+- **Small variants beside the tree** are the fast way for faults in one source file: compile that file and its test alone against `foundation.lib`, all
+  variants at once. Faults in the tree build one after another.
 
 - **`%errorlevel%` inside a `cmd` `for` block is read when the block is parsed**, so it reports a stale exit code. Read
   exit codes in PowerShell with `$LASTEXITCODE`.
@@ -134,11 +135,18 @@ Build and test traps learned this session:
 - **She edits Loom while agents build.** A Loom failure in a build that ran during her edit may be her work in progress
   (it was, on 2026-11-07). Check `git diff` and the file's write time before blaming a change.
 - **Check what exists before planning a move.** CC-R1 planned to move `GpuWait`; `rhi::GpuWait` already existed.
-- **Parameters:** multi-word parameters are snake_case with no prefix; single-word ones take `_`.
 - **The known-answer keys come from `tests/unit_tests/foundation/content/known_answer_keys.py`.** Run it with `--old`
   to prove it still reproduces the version-1 keys before you trust its new output.
 
-## 7. Log
+## 5. Log
+
+- **2026-12-26.** New instance on the laptop; the context of the last one was lost. Read all `cc` documents and code, and surveyed PlanetGen. Four fixes, then
+  `WorkerThreads`. BARKBOX's copies of this file and of the plan equalled the laptop's; 76 documents that the laptop did not have are now in `docs/`.
+  The roadmap with phases 1 to 4 and the questions G2 and G5 are on neither machine, so they were probably only in the chat. Asked
+  `PlanetGen Impl` ten questions on her word; its answers shaped `content-compiler-long-runs.md`. She agreed to all three forks there. Two of my statements were wrong
+  and she or a peer found it: I blamed Loom for a block that is PlanetGen's own loop (`Tick` never blocks), and I said that `ResourceContext`
+  protected a freed image. The Loom agent planned CC-R6 to R8, and its warning about timelines led to the leak in `GpuBatch`. She agreed to
+  its picks. Compacted at her request at the end of the day.
 
 - **2026-11-28 (ChildProcess).** She approved the four forks as recommended: the destructor closes stdin and waits
   (never kills), a kill-on-close job, an argument list with no shell, a 4 MiB cap per captured stream. Built
@@ -259,6 +267,6 @@ Build and test traps learned this session:
   - complexplanet (libnoise) uses Cache 26, ScaleBias 25, Turbulence 12, RidgedMulti 11, Add 9, Select 7, Perlin 6,
     Curve 5, Exponent 4, Multiply 4, Terrace 3, Max 3, Clamp 3, Billow 3, Const 2, Blend 2, Min 2, Voronoi 1. `Cache`
     is free in `cc` (shared recipes). Turbulence is the main shader gap.
-  - PlanetGen (crust sim on Loom, HEALPix) is a separate track and not a `cc` consumer yet.
+  - PlanetGen (crust sim on Loom, HEALPix) is a separate track (since 2026-12-22 it has four `cc` kinds: section 3a).
 - **2026-11-09.** The noise shaders work is its own agent now (handbook `docs/noise-shaders-agent.md`), detached from
   this session at her request. She directs it; this role does not.

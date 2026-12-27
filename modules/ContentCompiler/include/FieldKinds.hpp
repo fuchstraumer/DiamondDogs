@@ -66,6 +66,7 @@ namespace cc::field
     {
         static constexpr std::string_view Name{ "field.Const" };
         static constexpr uint32_t Version{ 1 };
+        static constexpr QualityUse QualityUsage{ QualityUse::Ignored };
         using Params = ConstParams;
         static constexpr std::array<Slot, 0> Slots{};
         static constexpr std::array Outputs
@@ -81,6 +82,7 @@ namespace cc::field
     {
         static constexpr std::string_view Name{ "field.ScaleBias" };
         static constexpr uint32_t Version{ 1 };
+        static constexpr QualityUse QualityUsage{ QualityUse::Ignored };
         using Params = ScaleBiasParams;
         static constexpr std::array Slots
         {
@@ -99,6 +101,7 @@ namespace cc::field
     {
         static constexpr std::string_view Name{ "field.Add" };
         static constexpr uint32_t Version{ 1 };
+        static constexpr QualityUse QualityUsage{ QualityUse::Ignored };
         using Params = AddParams;
         static constexpr std::array Slots
         {

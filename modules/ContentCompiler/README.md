@@ -13,7 +13,8 @@ kinds").
 - An edit changes a key. A changed key is a new recipe. No code invalidates anything.
 - Recipes are stored once. Two nodes with the same kind, quality, params and input keys are one recipe.
 - The table only grows in v0. Ids start at 1. Id 0 is invalid.
-- Everything runs on one thread. The module has no lock and no atomic.
+- The executor and every call of the module run on one thread, with no lock. Only the work that a kind gives to
+  `Context::Workers` runs on other threads.
 
 ## Files
 
@@ -21,6 +22,9 @@ kinds").
 |---|---|
 | `ContentTypes.hpp` | `Quality`, `ArtifactKind`, `SlotUse`, `KindId`, `RecipeId`, `Slot`, `Output`. |
 | `ContentDiagnostic.hpp` | `Severity`, `DiagnosticCode`, `Diagnostic`. |
+| `SourceTable.hpp` | `SourceTable`: the open source files, by the hash of their contents. See "Source files". |
+| `SourceKind.hpp` | `cc.Source`, the kind that gives a source file to a graph, and `MakeSourceNode`. |
+| `src/OpenSourceFile*.cpp` | One per platform: Windows maps the file, others read a copy. |
 | `ExecutorTypes.hpp` | What a kind's `Run` sees: `Inputs`, `Context`, `KindResult`, `Artifact`, `ArtifactRef`, `ContentError`. |
 | `ArtifactTable.hpp` | `ArtifactTable`: every artifact, by slot and generation, with a holder count. |
 | `Executor.hpp` | `Executor`, `Root`, `RootView`, `Transience`. See "Executor". |
@@ -116,7 +120,13 @@ outputs of a kind therefore keeps the keys of its readers, and renaming an outpu
 name to the index, and the executor uses the index. `RecipeTable::Intern` takes the index, looks up the name in the
 registry through the kind of the source recipe, and asserts that the index is in range.
 
-`Quality` is in every key (Preview and Final are different recipes). `RecipeTable` writes the stream through the
+`Quality` is in every key, so Preview and Final are different recipes. A kind whose result does not depend on it states
+`static constexpr cc::QualityUse QualityUsage{ cc::QualityUse::Ignored };`. Its recipes have the level `Any`, and one run
+serves both. Its `Run` must not call `Context::Level`, which asserts. A kind that states nothing is `InKey`, because a
+needless second run costs time and a wrongly shared result is wrong content. An input that depends on the quality still
+gives its consumer two recipes, through the input keys.
+
+`RecipeTable` writes the stream through the
 type-erased path of `ParamsBox`, into a `BytesSink`. The tests make the same key through the typed path of
 `MakeRecipeKey`. The two paths share no code, and the keys must be equal.
 
@@ -228,6 +238,28 @@ envelope is wrong (not JSON, a wrong schema or version, no `data`, or no `nodes`
 | `UnknownKind` | the kind is not registered | the node |
 | `UnknownNodeName` | an edge names a node that the file does not have | none; the message gives the edge index |
 | `InvalidParams` | the params do not decode as the kind's params type | the node; `FieldPath` is the decode path |
+| `SourceFileNotReadable` | the file of a `cc.Source` node is missing, empty or cannot be opened, or the caller gave no source table | the node |
+
+## Source files
+
+A file is an input, and never a parameter. A path in the params would let an edit of the file keep the key, and the
+cache would return the old result. So a file enters a graph as a `cc.Source` node:
+
+```json
+{ "name": "planet", "kind": "cc.Source", "file": "runs/a/continuum.pcon" }
+```
+
+- `file` takes the place of `params`. A relative path starts at the base directory that the caller gives.
+- `ReadGraphJson(text, registry, base_directory, sources)` calls `SourceTable::Add` for each one. `Add` opens the file
+  and hashes all of it. The params of the node are that hash, so the path is not in the key: a moved file keeps its
+  recipes, and a file that was saved with no change does too.
+- The executor needs the same table: `executor.UseSources(sources)`.
+- The output `Contents` is a `CpuBytes` artifact over the mapped file, with no copy. Read any `CpuBytes` artifact with
+  `Artifact::ReadBytes`, not through `Bytes`.
+- **The table keeps each file open until it is destroyed, and on Windows nobody can write to an open file.** So a run
+  reads the bytes that were hashed. The cost: a program that writes to the same path fails. Write a new run to a new
+  folder, or destroy the table first.
+- A platform without mapped files reads a copy. The copy is the snapshot, so nothing is locked there.
 
 ## Field kinds
 
@@ -308,6 +340,15 @@ each recipe of one ingest to its node in the program, and refuses a graph whose 
    `Discard` usage (it has no contents).
 4. Set the params, trigger the pass, and set each output to a `GpuImage` artifact whose entry is `Recorded`.
 
+An artifact's image is destroyed when the core releases it, no recorded pass still reads it (`DestroyIfUnneeded`), and the last
+submit of its program has finished (`DestroyFinishedImages`). The executor can free a cached input after its consumer recorded and
+before the batch submits that pass. The batch reads its programs' counters itself, for two reasons:
+
+- `ResourceContext` waits for at most `k_MaxConsumerTimelines` (4) registered timelines, and Loom ignores a registration that fails.
+  A batch has one timeline for each program, so a fifth program would have no protection.
+- `AppendPendingValues` gives `LastSubmit()`, not `PendingValue()`. A program that is not triggered again never signals its pending
+  value, and every destroy in the context would wait for it until that program goes.
+
 The run then succeeds, so its dependents start in the same scheduler Tick and record into the same Loom Tick. Loom
 orders them by their reads and writes and places every barrier. `GpuBatch::Tick` ticks each program's graph. After a
 `Submitted` Tick it reads `LastPlan()`: for each triggered pass that ran, each output entry becomes `Ready`, with the
@@ -365,6 +406,10 @@ timelines), then the batch (each graph waits for its last submit).
 
 ## Tests
 
+`test_quality_use.cpp` (2 tests) and `test_source_files.cpp` (7) cover `QualityUse` and source files. The transient
+budget has 4 tests in `test_executor.cpp`. Planted faults were caught: the newest result freed first, a committed result
+freed, quality always in the key, and a second path with equal contents left open for writers.
+
 `content_compiler_tests` covers the proofs of the T3 brief. The test kinds are in `test_kinds.hpp`. Their `Run`
 functions exist only so that the kinds register.
 
@@ -397,6 +442,11 @@ executor and a `GpuBatch`, and compares every sample with the `field.` kinds on 
 5. A structure change: `Bind` refuses it, a new program runs it, and an `Add` of 4 x 4 and 2 x 2 fails with both sizes.
 6. A re-supply: a cached producer whose row holds a newer image. Only the consumer runs, and it reads the cached
    image (12.5 in every sample).
+7. A transient budget of 0: images are freed as soon as nobody wants them. One step frees a Ready image between the
+   record and the submit of its reader.
+8. A busy GPU: the queue waits for the CPU while an image that the waiting pass reads is freed. Then, with the programs still
+   alive, `RetirementsPending` must reach 0. Planted faults, each caught: no hold (`VUID-vkDestroyImage-image-01000`), no claim
+   check in `DestroyIfUnneeded` (`VUID-vkCmdDispatch-None-08114`), and the code before 2026-12-26, which kept 38 freed images forever.
 
 ## Executor (T4)
 
@@ -499,8 +549,28 @@ counts 2 in the pair's `Wanted` and in its own `Unresolved`. `complete` takes 1 
 `releaseInputs` releases once per edge, so every count returns to where it was.
 
 **Transience.** Each row whose `Wanted` this call raises keeps the stronger of its old transience and the request's.
-Rows below a row that had already started are not reached, so they keep theirs. Nothing reads transience yet: it is
-for the transient tier's eviction, which is not designed in code.
+Rows below a row that had already started are not reached, so they keep theirs. The transient budget reads it.
+
+**Blocking work.** A run blocks every other run, so a kind that computes for long gives that part to a worker thread:
+
+```cpp
+const Artifact& source = inputs.Get(0);
+context.SetOutput(0, co_await context.Workers()->Run([&source] { return Compute(source.ReadBytes()); }));
+```
+
+The app makes the threads (`foundation::WorkerThreads`, its README has the rules) and calls `executor.UseWorkers(workers)`. Without
+that call `Workers()` is null. The work may read the params and an `Artifact&` that the run got before, because both stay
+until `Run` returns. It must not call `Inputs` or `Context`: the artifact table changes on the executor's thread at the same
+time. Teardown: the executor first, then the workers, then the scheduler.
+
+**The transient budget.** A `Succeeded` transient row with `Wanted` 0 goes on the unused list, which links the rows
+themselves, oldest first. When the list holds more than the budget (`SetTransientBudget`, 256 MiB by default), the oldest
+rows are freed: their outputs are released and the row is `Idle`, so the recipe runs again when it is wanted. A want
+takes a row off the list.
+
+- `Committed` rows are never freed. Commit a graph once before you scrub it, so that its slow inputs stay.
+- The budget counts `Bytes` and `GpuByteSize`. Mapped source files count 0, because the system can drop their pages.
+- A failure memo is never freed. It is small.
 
 **What a kind writes.** `Run(const Params&, Inputs, Context&)` returns `foundation::Task<KindResult>`. It sets each
 output with `context.SetOutput(index, artifact)` and reports diagnostics with `context.Report`. `KindResult` holds

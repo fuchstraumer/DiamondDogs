@@ -10,6 +10,7 @@
 #include <cstring>
 #include <expected>
 #include <format>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -49,13 +50,15 @@ namespace cc::field
 
     std::expected<FieldSamples, std::string> ReadFieldArtifact(const Artifact& artifact)
     {
-        if (artifact.Kind != ArtifactKind::CpuBytes || artifact.Bytes.size() < k_HeaderBytes)
+        const std::span<const std::byte> stored = artifact.ReadBytes();
+
+        if (artifact.Kind != ArtifactKind::CpuBytes || stored.size() < k_HeaderBytes)
         {
             return std::unexpected(std::string{ "the artifact is not a field: it has no field header" });
         }
 
         FieldSamples field;
-        const std::byte* bytes = artifact.Bytes.data();
+        const std::byte* bytes = stored.data();
         std::memcpy(&field.Width, bytes, sizeof(uint32_t));
         std::memcpy(&field.Height, bytes + sizeof(uint32_t), sizeof(uint32_t));
 
@@ -70,11 +73,11 @@ namespace cc::field
 
         const uint64_t expectedBytes = k_HeaderBytes + sampleCount * sizeof(float);
 
-        if (artifact.Bytes.size() != expectedBytes)
+        if (stored.size() != expectedBytes)
         {
             return std::unexpected(std::format("the artifact is not a field: a {} x {} field needs {} bytes, and it "
                                                "has {}", field.Width, field.Height, expectedBytes,
-                                               artifact.Bytes.size()));
+                                               stored.size()));
         }
 
         field.Samples.resize(static_cast<size_t>(sampleCount));

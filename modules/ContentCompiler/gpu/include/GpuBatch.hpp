@@ -70,7 +70,7 @@ namespace cc
         void Tick(std::chrono::duration<double> delta_time);
         // True when every program's graph has its rows and pipelines (loom::Graph::Ready). Never blocks.
         [[nodiscard]] bool Ready();
-        // Each program's timeline and pending value, for ResourceContext::Tick.
+        // Each program's timeline and the value of its last submit, for ResourceContext::Tick.
         void AppendPendingValues(std::vector<ConsumerTimelineValue>& values) const;
 
         // The artifact must not be released yet.

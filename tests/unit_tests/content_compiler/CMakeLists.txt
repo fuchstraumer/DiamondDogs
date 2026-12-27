@@ -15,7 +15,13 @@ set(CONTENT_COMPILER_TEST_SOURCES
     test_graph_json.cpp
     test_field_kinds.cpp
     test_gpu_seam.cpp
+    test_quality_use.cpp
+    test_source_files.cpp
 )
+
+if(NOT EMSCRIPTEN)
+    list(APPEND CONTENT_COMPILER_TEST_SOURCES test_worker_kinds.cpp)
+endif()
 
 add_unit_test_target(content_compiler_tests
     "${CONTENT_COMPILER_TEST_SOURCES}"

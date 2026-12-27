@@ -101,6 +101,45 @@ Rules:
 - `DumpState` lists ready and yielded frames with `ready: N ticks` and `yielded: N ticks`, followed by the frame lines,
   like parked frames.
 
+## WorkerThreads: blocking work for a coroutine
+
+A coroutine runs on the owner thread, so work that takes long there stops every other coroutine. `WorkerThreads` runs it
+on another thread:
+
+```cpp
+WorkerThreads workers{ scheduler, 2 };
+
+const auto bend = [&plate]
+{
+    return SolveBending(plate);
+};
+
+const Bending bending = co_await workers.Run(bend);    // the owner thread is free until the result is here
+```
+
+- `Run` copies the callable into its own coroutine frame and returns its result, also a move-only one. References that the
+  callable captures must live until `Run` returns, which locals of the awaiting coroutine do.
+- **The callable must not touch the Scheduler, and must not start or await a coroutine.** Those belong to the owner thread.
+- Work starts in the order of the calls. With more than one thread it can finish in any order. So a simulation must not take a
+  result "when it is ready": give it a fixed time to enter, or the speed of the CPU changes the result.
+- A result is noticed at the start of a Tick, and its coroutine resumes in that Tick.
+- A started call always finishes. There is no stop yet.
+
+**There is no lock.** The handoff has two steps:
+
+1. The owner thread stores a pointer to the job in a queue slot. One worker exchanges it out. From then on the job is the worker's.
+2. The worker writes the result, then stores `Finished`. That store is the last time it touches the job. `Poll`, on the owner
+   thread, reads it and signals the job's timeline.
+
+A worker does not signal the timeline itself, on purpose. The timeline lives in the coroutine frame. `Timeline::Signal` stores and
+then notifies, and between those two the owner thread could resume the coroutine and free the frame.
+
+The queue has 256 slots, and an idle worker sleeps on its slot. When the queue is full, `Run` yields the coroutine and tries again
+on the next Tick, so the owner thread never waits.
+
+**Teardown:** tick until every coroutine that awaits `Run` has finished, then destroy `WorkerThreads`, then the `Scheduler`. The
+destructor asserts that no work is left. The web build does not have this class.
+
 ## Destroying a Task
 
 Cancellation is cooperative. Code stops starting new work, and a frame that already started runs to its end. So a

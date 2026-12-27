@@ -17,6 +17,19 @@ namespace cc
         Invalid = 0,
         Preview,
         Final,
+        // the level of a recipe whose kind ignores quality; never a level that a caller asks for
+        Any,
+    };
+
+    // Whether the quality of a request changes what a kind makes. A kind states it as QualityUsage. A kind that
+    // states nothing is InKey: a needless second run costs time, and a wrongly shared result is wrong content.
+    enum class QualityUse : uint8_t
+    {
+        Invalid = 0,
+        // Preview and Final are two recipes
+        InKey,
+        // one recipe serves both, and Run must not read Context::Level
+        Ignored,
     };
 
     enum class ArtifactKind : uint8_t
@@ -75,11 +88,12 @@ namespace foundation::reflect
     struct Describe<cc::Quality>
     {
         static constexpr std::string_view Name = "cc.Quality";
-        static constexpr std::array<EnumCase<cc::Quality>, 3> Cases
+        static constexpr std::array<EnumCase<cc::Quality>, 4> Cases
         {
             EnumCase<cc::Quality>{ "Invalid", cc::Quality::Invalid },
             EnumCase<cc::Quality>{ "Preview", cc::Quality::Preview },
             EnumCase<cc::Quality>{ "Final", cc::Quality::Final },
+            EnumCase<cc::Quality>{ "Any", cc::Quality::Any },
         };
     };
 }

@@ -56,6 +56,7 @@ set(FOUNDATION_TEST_SOURCES
 if(NOT EMSCRIPTEN)
     list(APPEND FOUNDATION_TEST_SOURCES
         async/test_frame_heap.cpp
+        async/test_worker_threads.cpp
         containers/test_mwsr_queue.cpp
         io/test_mapped_file.cpp
         net/test_socket.cpp

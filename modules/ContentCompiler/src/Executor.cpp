@@ -22,6 +22,7 @@ namespace
     int32_t SlotIndexOf(std::span<const cc::Slot> slots, std::string_view name);
     bool OutputsMatch(std::span<const cc::Output> declared, std::span<const cc::Artifact> made);
     cc::Transience Stronger(cc::Transience current, cc::Transience offered);
+    uint64_t MemoryOf(const cc::Artifact& artifact) noexcept;
 }
 
 namespace cc
@@ -55,6 +56,20 @@ namespace cc
         }
     }
 
+    void Executor::UseSources(const SourceTable& table)
+    {
+        assert(runsStarted == 0 && "give the executor its sources before the first run");
+
+        sources = &table;
+    }
+
+    void Executor::UseWorkers(foundation::WorkerThreads& threads)
+    {
+        assert(runsStarted == 0 && "give the executor its workers before the first run");
+
+        workers = &threads;
+    }
+
     void Executor::Shutdown()
     {
         // Clear unregisters nothing, but a copy keeps the loop independent of what the roots do
@@ -74,6 +89,17 @@ namespace cc
     uint64_t Executor::RunsStarted() const noexcept
     {
         return runsStarted;
+    }
+
+    void Executor::SetTransientBudget(uint64_t bytes)
+    {
+        transientBudget = bytes;
+        freeUnusedOverBudget();
+    }
+
+    uint64_t Executor::UnusedTransientBytes() const noexcept
+    {
+        return unusedBytes;
     }
 
     const ArtifactTable& Executor::Artifacts() const noexcept
@@ -134,6 +160,11 @@ namespace cc
     {
         ++row.Wanted;
         row.Strongest = Stronger(row.Strongest, transience);
+
+        if (row.IsUnused)
+        {
+            removeUnused(row);
+        }
 
         // Waiting at once, not when it is popped: a row that fails during the walk must find it in releaseInputs
         if (row.Wanted == 1 && row.State == NodeState::Idle)
@@ -244,11 +275,19 @@ namespace cc
         {
             for (Artifact& output : context.Outputs())
             {
+                row.OutputBytes += MemoryOf(output);
                 // the table's first holder is the row; the destructor releases it
                 row.Outputs.push_back(artifacts.Add(std::move(output)));
             }
 
             row.State = NodeState::Succeeded;
+
+            // nobody wants it any more, but the result is correct, so it is cached like any other
+            if (row.Wanted == 0 && row.Strongest == Transience::Transient)
+            {
+                addUnused(recipe_id, row);
+            }
+
             const std::vector<RecipeId> dependents = std::move(row.Dependents);
             row.Dependents.clear();
 
@@ -317,7 +356,13 @@ namespace cc
             {
                 cancel(current, unwants);
             }
+            else if (row.Wanted == 0 && row.State == NodeState::Succeeded && row.Strongest == Transience::Transient)
+            {
+                addUnused(current, row);
+            }
         }
+
+        freeUnusedOverBudget();
     }
 
     void Executor::releaseInputs(RecipeId recipe_id, RecipeList& unwants)
@@ -387,6 +432,75 @@ namespace cc
         }
     }
 
+    void Executor::addUnused(RecipeId recipe, NodeRow& row)
+    {
+        assert(!row.IsUnused && row.Wanted == 0 && row.State == NodeState::Succeeded);
+
+        row.IsUnused = true;
+        row.OlderUnused = newestUnused;
+        row.NewerUnused = RecipeId{};
+
+        if (newestUnused.Value != 0)
+        {
+            rowOf(newestUnused).NewerUnused = recipe;
+        }
+        else
+        {
+            oldestUnused = recipe;
+        }
+
+        newestUnused = recipe;
+        unusedBytes += row.OutputBytes;
+    }
+
+    void Executor::removeUnused(NodeRow& row)
+    {
+        assert(row.IsUnused && "the row is not on the unused list");
+
+        if (row.OlderUnused.Value != 0)
+        {
+            rowOf(row.OlderUnused).NewerUnused = row.NewerUnused;
+        }
+        else
+        {
+            oldestUnused = row.NewerUnused;
+        }
+
+        if (row.NewerUnused.Value != 0)
+        {
+            rowOf(row.NewerUnused).OlderUnused = row.OlderUnused;
+        }
+        else
+        {
+            newestUnused = row.OlderUnused;
+        }
+
+        row.IsUnused = false;
+        row.OlderUnused = RecipeId{};
+        row.NewerUnused = RecipeId{};
+        unusedBytes -= row.OutputBytes;
+    }
+
+    void Executor::freeUnusedOverBudget()
+    {
+        while (unusedBytes > transientBudget)
+        {
+            NodeRow& row = rowOf(oldestUnused);
+            removeUnused(row);
+
+            // a root that still shows these outputs has its own hold on them
+            for (const ArtifactRef output : row.Outputs)
+            {
+                artifacts.Release(output);
+            }
+
+            row.Outputs.clear();
+            row.OutputBytes = 0;
+            row.Strongest = Transience::Invalid;
+            row.State = NodeState::Idle;
+        }
+    }
+
     NodeRow& Executor::rowOf(RecipeId recipe)
     {
         assert(recipe.Value >= 1 && recipe.Value <= recipes->Count() && "the recipe is not in the table");
@@ -444,7 +558,8 @@ namespace cc
             inputRefs[slot] = source.Outputs[input.Output];
         }
 
-        Context context{ recipe.Level, static_cast<int32_t>(kind.Outputs.size()), recipe_id, gpu.Batch };
+        const RunServices services{ .Gpu = gpu.Batch, .Sources = sources, .Workers = workers };
+        Context context{ recipe.Level, static_cast<int32_t>(kind.Outputs.size()), recipe_id, services };
         const Inputs inputs{ artifacts, inputRefs };
         const KindResult result = co_await kind.Run(recipe.Params.Data(), inputs, context);
 
@@ -594,5 +709,10 @@ namespace
         const bool stronger = static_cast<uint8_t>(offered) > static_cast<uint8_t>(current);
 
         return stronger ? offered : current;
+    }
+
+    uint64_t MemoryOf(const cc::Artifact& artifact) noexcept
+    {
+        return static_cast<uint64_t>(artifact.Bytes.size()) + artifact.GpuByteSize;
     }
 }

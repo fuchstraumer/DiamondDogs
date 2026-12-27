@@ -72,7 +72,7 @@ namespace cc
         const KindOps& kind = registry.Ops(kind_id);
         assert(params.TypeIdentity() == kind.ParamsType && "the params do not belong to this kind");
 
-        std::vector<std::byte> bytes = WriteCanonicalBytes(kind, level, params, inputs);
+        std::vector<std::byte> bytes = WriteCanonicalBytes(kind, RecipeLevel(kind, level), params, inputs);
         const foundation::content::RecipeKey key = HashCanonicalBytes(bytes);
 
         return PreparedRecipe{ key, std::move(bytes) };
@@ -114,7 +114,7 @@ namespace cc
         {
             .Key = prepared.Key,
             .Kind = kind,
-            .Level = level,
+            .Level = RecipeLevel(registry.Ops(kind), level),
             .Params = params,
             .Inputs = std::vector<RecipeInputRef>(inputs.begin(), inputs.end()),
         };

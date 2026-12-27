@@ -33,6 +33,7 @@ namespace cc
                                                                 RecipeTable& recipes)
     {
         assert(registry.IsFrozen() && "Freeze the registry before ingestion");
+        assert((quality == Quality::Preview || quality == Quality::Final) && "ask for a real quality");
 
         detail::ValidatedGraph validated;
         std::vector<Diagnostic> diagnostics = detail::ValidateGraph(graph, registry, validated);
@@ -58,15 +59,15 @@ namespace cc
         for (const int32_t node : validated.TopologicalOrder)
         {
             const KindId kindId = validated.NodeKinds[node];
-            const std::span<const Slot> slots = registry.Ops(kindId).Slots;
+            const KindOps& kind = registry.Ops(kindId);
 
             Recipe recipe
             {
                 .Key = prepared[node].Key,
                 .Kind = kindId,
-                .Level = quality,
+                .Level = RecipeLevel(kind, quality),
                 .Params = graph.Nodes[node].Params,
-                .Inputs = GatherInputs(node, slots, validated, result.NodeRecipes),
+                .Inputs = GatherInputs(node, kind.Slots, validated, result.NodeRecipes),
             };
 
             // FindCollisions checked every key, so this cannot fail

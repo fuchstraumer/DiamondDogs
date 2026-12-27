@@ -8,6 +8,11 @@
 
 namespace cc
 {
+    std::span<const std::byte> Artifact::ReadBytes() const noexcept
+    {
+        return MappedOwner != nullptr ? Mapped : std::span<const std::byte>{ Bytes };
+    }
+
     Inputs::Inputs(const ArtifactTable& table, std::span<const ArtifactRef> refs) noexcept
         : table{ &table }, refs{ refs }
     {
@@ -32,13 +37,15 @@ namespace cc
         return table->Get(refs[slot]);
     }
 
-    Context::Context(Quality level, int32_t output_count, RecipeId recipe, GpuBatch* gpu)
-        : level{ level }, recipe{ recipe }, gpu{ gpu }, outputs(output_count)
+    Context::Context(Quality level, int32_t output_count, RecipeId recipe, const RunServices& services)
+        : level{ level }, recipe{ recipe }, services{ services }, outputs(output_count)
     {
     }
 
     Quality Context::Level() const noexcept
     {
+        assert(level != Quality::Any && "a kind that ignores quality must not read it");
+
         return level;
     }
 
@@ -49,7 +56,17 @@ namespace cc
 
     GpuBatch* Context::Gpu() const noexcept
     {
-        return gpu;
+        return services.Gpu;
+    }
+
+    const SourceTable* Context::Sources() const noexcept
+    {
+        return services.Sources;
+    }
+
+    foundation::WorkerThreads* Context::Workers() const noexcept
+    {
+        return services.Workers;
     }
 
     void Context::SetOutput(int32_t output, Artifact artifact)

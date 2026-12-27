@@ -13,6 +13,7 @@
 namespace foundation
 {
     class Scheduler;
+    class WorkerThreads;
     template<typename T, std::size_t N>
     class SmallVector;
 }
@@ -22,6 +23,7 @@ namespace cc
     class KindRegistry;
     class RecipeTable;
     class Root;
+    class SourceTable;
     struct NodeRow;
 
     // The executor's walk lists. 16 ids are 64 bytes, SmallVector's limit for its fast inline copy; a longer list
@@ -35,6 +37,9 @@ namespace cc
         Transient,
         Committed,
     };
+
+    // The memory that transient results nobody wants may keep before the oldest are freed.
+    inline constexpr uint64_t k_DefaultTransientBudgetBytes{ 256ull * 1024ull * 1024ull };
 
     // Runs recipes on one scheduler, on its owner thread. One row per recipe: the row is the in-flight entry, the
     // memory cache and the failure memo. The module README, section "Executor", explains the counters.
@@ -55,6 +60,12 @@ namespace cc
         Executor(Executor&&) = delete;
         Executor& operator=(Executor&&) = delete;
 
+        // Gives cc.Source its files. The table must outlive the executor. Call it before the first run.
+        void UseSources(const SourceTable& table);
+        // Gives the kinds threads for blocking work. They must belong to the executor's scheduler and outlive the
+        // executor. Call it before the first run.
+        void UseWorkers(foundation::WorkerThreads& threads);
+
         // Releases the request of every root. Running nodes finish; tick the scheduler until Idle().
         void Shutdown();
         // True when no node is Ready or Running.
@@ -62,6 +73,13 @@ namespace cc
         // The runs that started since the executor was made. A Ready row that is cancelled before its run starts
         // does not count. A test or a tool reads how many nodes an edit ran again.
         [[nodiscard]] uint64_t RunsStarted() const noexcept;
+
+        // Transient results that nothing wants stay cached up to this many bytes. Above it, the ones that nothing
+        // has wanted for the longest time are freed, and a freed recipe runs again when it is wanted. Committed
+        // results are never freed. Frees at once when the new budget is smaller than what is kept.
+        void SetTransientBudget(uint64_t bytes);
+        // The bytes of the transient results that nothing wants now.
+        [[nodiscard]] uint64_t UnusedTransientBytes() const noexcept;
 
         [[nodiscard]] const ArtifactTable& Artifacts() const noexcept;
         [[nodiscard]] std::span<const Diagnostic> FailureDiagnostics(FailureId failure) const;
@@ -100,6 +118,12 @@ namespace cc
         // goes on finished.
         void failDependents(RecipeId failed, RecipeList& unwants, RecipeList& finished);
 
+        // The unused list: Succeeded transient rows with Wanted 0, linked through the rows, oldest first.
+        void addUnused(RecipeId recipe, NodeRow& row);
+        void removeUnused(NodeRow& row);
+        // Frees rows from the oldest end until the list is within the budget. A freed row is Idle again.
+        void freeUnusedOverBudget();
+
         [[nodiscard]] NodeRow& rowOf(RecipeId recipe);
         void spawnRun(RecipeId recipe);
         foundation::Task<void> runNode(RecipeId recipe);
@@ -109,12 +133,18 @@ namespace cc
         const KindRegistry* registry{ nullptr };
         const RecipeTable* recipes{ nullptr };
         GpuSeam gpu;
+        const SourceTable* sources{ nullptr };
+        foundation::WorkerThreads* workers{ nullptr };
         ArtifactTable artifacts;
         // indexed by RecipeId; index 0 is unused, because id 0 is invalid
         std::vector<NodeRow> rows;
         std::vector<Root*> roots;
         // the diagnostics of each failure, indexed by FailureId; index 0 is unused
         std::vector<std::vector<Diagnostic>> failures;
+        RecipeId oldestUnused;
+        RecipeId newestUnused;
+        uint64_t unusedBytes{ 0 };
+        uint64_t transientBudget{ k_DefaultTransientBudgetBytes };
         int32_t readyCount{ 0 };
         int32_t runningCount{ 0 };
         uint64_t runsStarted{ 0 };

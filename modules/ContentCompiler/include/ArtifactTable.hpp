@@ -3,6 +3,7 @@
 #define DIAMOND_DOGS_CC_ARTIFACT_TABLE_HPP
 #include "ExecutorTypes.hpp"
 #include <cstdint>
+#include <deque>
 #include <vector>
 
 namespace cc
@@ -43,7 +44,8 @@ namespace cc
             int32_t Holders{ 0 };
         };
 
-        std::vector<Entry> entries;
+        // a deque, so that a reference from Get survives an Add while a run is suspended
+        std::deque<Entry> entries;
         std::vector<uint32_t> freeSlots;
         int32_t liveCount{ 0 };
         GpuArtifactOwner* gpuOwner{ nullptr };

@@ -2,12 +2,15 @@
 #include "ContentDiagnostic.hpp"
 #include "Ingest.hpp"
 #include "KindRegistry.hpp"
+#include "SourceKind.hpp"
+#include "SourceTable.hpp"
 #include "content/JsonDecode.hpp"
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <filesystem>
 #include <format>
 #include <optional>
 #include <span>
@@ -24,6 +27,17 @@ namespace
     // a node name to its authored index
     using NodeIndexMap = std::unordered_map<std::string, uint32_t>;
 
+    // Where the files of cc.Source nodes go. Table is null when the caller gave none.
+    struct SourceFiles
+    {
+        std::filesystem::path BaseDirectory;
+        cc::SourceTable* Table{ nullptr };
+    };
+
+    [[nodiscard]] std::expected<cc::GraphFile, std::vector<cc::Diagnostic>> ReadGraph(std::string_view json_text,
+                                                                                    const cc::KindRegistry& registry,
+                                                                                    const SourceFiles& sources);
+
     [[nodiscard]] cc::Diagnostic MakeFileError(cc::DiagnosticCode code, std::string message);
     [[nodiscard]] cc::Diagnostic MakeNodeError(cc::DiagnosticCode code, uint32_t node, std::string message);
 
@@ -39,10 +53,13 @@ namespace
     // Checks the schema and the version, and returns the data object, or null after an error.
     [[nodiscard]] const json* ReadEnvelope(const json& root, std::vector<cc::Diagnostic>& diagnostics);
 
-    void ReadNodes(const json& nodes, const cc::KindRegistry& registry, cc::GraphFile& file,
-                   NodeIndexMap& node_indices, std::vector<cc::Diagnostic>& diagnostics);
-    void ReadNode(const json& node, uint32_t index, const cc::KindRegistry& registry, cc::GraphFile& file,
-                  NodeIndexMap& node_indices, std::vector<cc::Diagnostic>& diagnostics);
+    void ReadNodes(const json& nodes, const cc::KindRegistry& registry, const SourceFiles& sources,
+                   cc::GraphFile& file, NodeIndexMap& node_indices, std::vector<cc::Diagnostic>& diagnostics);
+    void ReadNode(const json& node, uint32_t index, const cc::KindRegistry& registry, const SourceFiles& sources,
+                  cc::GraphFile& file, NodeIndexMap& node_indices, std::vector<cc::Diagnostic>& diagnostics);
+    // A cc.Source node has a "file" in place of "params".
+    void ReadSourceNode(const json& node, uint32_t index, const SourceFiles& sources, cc::AuthoredNode& authored,
+                        std::vector<cc::Diagnostic>& diagnostics);
     void ReadParams(const json* params, uint32_t index, const cc::KindOps& kind, cc::AuthoredNode& node,
                     std::vector<cc::Diagnostic>& diagnostics);
 
@@ -56,6 +73,7 @@ namespace
     constexpr std::string_view k_EnvelopeMembers[]{ "schema", "version", "data" };
     constexpr std::string_view k_DataMembers[]{ "nodes", "edges" };
     constexpr std::string_view k_NodeMembers[]{ "name", "kind", "params" };
+    constexpr std::string_view k_SourceNodeMembers[]{ "name", "kind", "file" };
     constexpr std::string_view k_EdgeMembers[]{ "from", "output", "to", "slot" };
 }
 
@@ -64,14 +82,32 @@ namespace cc
     std::expected<GraphFile, std::vector<Diagnostic>> ReadGraphJson(std::string_view json_text,
                                                                     const KindRegistry& registry)
     {
-        std::vector<Diagnostic> diagnostics;
+        return ReadGraph(json_text, registry, SourceFiles{});
+    }
+
+    std::expected<GraphFile, std::vector<Diagnostic>> ReadGraphJson(std::string_view json_text,
+                                                                    const KindRegistry& registry,
+                                                                    const std::filesystem::path& base_directory,
+                                                                    SourceTable& sources)
+    {
+        return ReadGraph(json_text, registry, SourceFiles{ .BaseDirectory = base_directory, .Table = &sources });
+    }
+}
+
+namespace
+{
+    std::expected<cc::GraphFile, std::vector<cc::Diagnostic>> ReadGraph(std::string_view json_text,
+                                                                        const cc::KindRegistry& registry,
+                                                                        const SourceFiles& sources)
+    {
+        std::vector<cc::Diagnostic> diagnostics;
 
         // no exceptions: a parse error gives a discarded value
         const json root = json::parse(json_text, nullptr, false);
 
         if (root.is_discarded() || !root.is_object())
         {
-            diagnostics.push_back(MakeFileError(DiagnosticCode::MalformedGraphFile,
+            diagnostics.push_back(MakeFileError(cc::DiagnosticCode::MalformedGraphFile,
                                                 "the file is not a JSON object"));
 
             return std::unexpected(std::move(diagnostics));
@@ -93,16 +129,16 @@ namespace cc
 
         if (!hasNodes || !hasEdges)
         {
-            diagnostics.push_back(MakeFileError(DiagnosticCode::MalformedGraphFile,
+            diagnostics.push_back(MakeFileError(cc::DiagnosticCode::MalformedGraphFile,
                                                 "data needs a \"nodes\" array and an \"edges\" array"));
 
             return std::unexpected(std::move(diagnostics));
         }
 
-        GraphFile file;
+        cc::GraphFile file;
         NodeIndexMap nodeIndices;
 
-        ReadNodes(*nodes, registry, file, nodeIndices, diagnostics);
+        ReadNodes(*nodes, registry, sources, file, nodeIndices, diagnostics);
         ReadEdges(*edges, nodeIndices, file, diagnostics);
 
         if (!diagnostics.empty())
@@ -112,10 +148,7 @@ namespace cc
 
         return file;
     }
-}
 
-namespace
-{
     cc::Diagnostic MakeFileError(cc::DiagnosticCode code, std::string message)
     {
         return cc::Diagnostic
@@ -222,20 +255,20 @@ namespace
         return &*data;
     }
 
-    void ReadNodes(const json& nodes, const cc::KindRegistry& registry, cc::GraphFile& file,
-                   NodeIndexMap& node_indices, std::vector<cc::Diagnostic>& diagnostics)
+    void ReadNodes(const json& nodes, const cc::KindRegistry& registry, const SourceFiles& sources,
+                   cc::GraphFile& file, NodeIndexMap& node_indices, std::vector<cc::Diagnostic>& diagnostics)
     {
         file.Graph.Nodes.resize(nodes.size());
         file.NodeNames.resize(nodes.size());
 
         for (size_t index = 0; index < nodes.size(); ++index)
         {
-            ReadNode(nodes[index], static_cast<uint32_t>(index), registry, file, node_indices, diagnostics);
+            ReadNode(nodes[index], static_cast<uint32_t>(index), registry, sources, file, node_indices, diagnostics);
         }
     }
 
-    void ReadNode(const json& node, uint32_t index, const cc::KindRegistry& registry, cc::GraphFile& file,
-                  NodeIndexMap& node_indices, std::vector<cc::Diagnostic>& diagnostics)
+    void ReadNode(const json& node, uint32_t index, const cc::KindRegistry& registry, const SourceFiles& sources,
+                  cc::GraphFile& file, NodeIndexMap& node_indices, std::vector<cc::Diagnostic>& diagnostics)
     {
         const std::string where = std::format("node {}", index);
 
@@ -247,7 +280,12 @@ namespace
             return;
         }
 
-        CheckMembers(node, k_NodeMembers, where, diagnostics);
+        const auto kindMember = node.find("kind");
+        const bool isSource = kindMember != node.end() && kindMember->is_string() &&
+                              kindMember->get_ref<const std::string&>() == cc::SourceKind::Name;
+        const std::span<const std::string_view> members = isSource ? std::span{ k_SourceNodeMembers }
+                                                                   : std::span{ k_NodeMembers };
+        CheckMembers(node, members, where, diagnostics);
 
         const std::optional<std::string> name = ReadString(node, "name", where, diagnostics);
 
@@ -289,10 +327,53 @@ namespace
             return;
         }
 
+        if (isSource)
+        {
+            ReadSourceNode(node, index, sources, file.Graph.Nodes[index], diagnostics);
+
+            return;
+        }
+
         const auto params = node.find("params");
         const json* paramsValue = params == node.end() ? nullptr : &*params;
 
         ReadParams(paramsValue, index, registry.Ops(*kindId), file.Graph.Nodes[index], diagnostics);
+    }
+
+    void ReadSourceNode(const json& node, uint32_t index, const SourceFiles& sources, cc::AuthoredNode& authored,
+                        std::vector<cc::Diagnostic>& diagnostics)
+    {
+        const std::optional<std::string> path = ReadString(node, "file", std::format("node {}", index), diagnostics);
+
+        if (!path.has_value())
+        {
+            return;
+        }
+
+        if (sources.Table == nullptr)
+        {
+            diagnostics.push_back(MakeNodeError(cc::DiagnosticCode::SourceFileNotReadable, index,
+                                                std::format("node {} reads the file \"{}\", and the caller gave no "
+                                                            "source table", index, *path)));
+
+            return;
+        }
+
+        // JSON text is UTF-8
+        const std::filesystem::path relative{ std::u8string{ path->begin(), path->end() } };
+        const std::expected<foundation::content::BlobKey, cc::Diagnostic> contents =
+            sources.Table->Add(sources.BaseDirectory / relative);
+
+        if (!contents.has_value())
+        {
+            cc::Diagnostic unreadable = contents.error();
+            unreadable.Nodes = { index };
+            diagnostics.push_back(std::move(unreadable));
+
+            return;
+        }
+
+        authored = cc::MakeSourceNode(*contents);
     }
 
     void ReadParams(const json* params, uint32_t index, const cc::KindOps& kind, cc::AuthoredNode& node,

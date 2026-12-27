@@ -1,6 +1,7 @@
 #include "GpuBatch.hpp"
 #include "Compile.hpp"
 #include "CompiledGraph.hpp"
+#include "Device.hpp"
 #include "ContentDiagnostic.hpp"
 #include "ContentTypes.hpp"
 #include "Declarations.hpp"
@@ -22,6 +23,7 @@
 #include "ResourceFuture.hpp"
 #include "ResourceTypes.hpp"
 #include "RhiResourceFlags.hpp"
+#include <vulkan/vulkan_core.h>
 #include <algorithm>
 #include <cassert>
 #include <chrono>
@@ -87,8 +89,17 @@ namespace
         uint32_t Program{ 0 };
         int32_t Node{ -1 };
         int32_t Output{ -1 };
-        // the core released it; its image is destroyed once the batch knows the image
+        // the core released it; its image is destroyed once the batch knows the image and no pass still needs it
         bool Released{ false };
+        bool Destroyed{ false };
+    };
+
+    // An image that nobody needs, held until the last submit of its program's graph has finished.
+    struct HeldImage
+    {
+        GraphicsResource Image;
+        uint32_t Program{ 0 };
+        uint64_t LastUse{ 0 };
     };
 
     struct NodeLocation
@@ -138,6 +149,7 @@ namespace cc
         // index = id; index 0 is unused, because id 0 is invalid. Ids are not reused in v0
         std::vector<ArtifactEntry> Artifacts{ 1 };
         std::vector<Diagnostic> LateFailures;
+        std::vector<HeldImage> HeldImages;
         std::vector<rhi::OperationFuture> PendingDestroys;
 
         [[nodiscard]] GpuProgram& ProgramOf(uint32_t id)
@@ -155,12 +167,24 @@ namespace cc
             }
         }
 
+        // Destroys the image of a released artifact, unless its pass has not run or a recorded pass still reads it.
+        // FinishRun calls it again when those claims end.
+        void DestroyIfUnneeded(GpuArtifactId artifact);
+        // Destroys each held image whose last use has finished on the GPU. ResourceContext cannot be asked to wait for
+        // it: it knows only k_MaxConsumerTimelines timelines, and a batch can have more programs than that.
+        void DestroyFinishedImages();
+
         // The pass of the node ran (or failed for good): its artifacts get their final state, and its claims end.
         void FinishRun(GpuProgram& program, ProgramNode& node, bool ran);
         // Supplies the image of a Ready artifact to an unclaimed row again, as a reference, when the row holds
         // another artifact. A cached producer whose row a later run of it replaced uses this.
         void SupplyAgain(GpuProgram& program, ImportRow& row, GpuArtifactId artifact);
     };
+
+    uint64_t ByteSizeOf(GpuImageShape shape) noexcept
+    {
+        return static_cast<uint64_t>(shape.Width) * shape.Height * sizeof(float);
+    }
 
     namespace detail
     {
@@ -184,21 +208,39 @@ namespace cc
 
     GpuBatch::~GpuBatch()
     {
+        std::vector<GraphicsResource> leftOver;
+
+        for (const HeldImage& held : state->HeldImages)
+        {
+            leftOver.push_back(held.Image);
+        }
+
         // a released artifact whose pass never ran: the graph still knows its image, if the create finished
         for (ArtifactEntry& entry : state->Artifacts)
         {
-            if (!entry.Released || entry.Facts.State != GpuArtifactState::Recorded)
+            if (!entry.Released || entry.Destroyed)
             {
                 continue;
             }
 
-            GpuProgram& program = state->ProgramOf(entry.Program);
-            const ImportRow& row = program.Nodes[entry.Node].Rows[entry.Output];
-            state->DestroyImage(program.Graph->ImageOf(row.Key));
+            GraphicsResource image = entry.Facts.Image;
+
+            if (entry.Facts.State == GpuArtifactState::Recorded)
+            {
+                GpuProgram& program = state->ProgramOf(entry.Program);
+                image = program.Graph->ImageOf(program.Nodes[entry.Node].Rows[entry.Output].Key);
+            }
+
+            leftOver.push_back(image);
         }
 
-        // each graph waits for its last submit; the destroys above wait on the graphs' timelines
+        // each graph waits for its last submit, so no image is in use after this
         state->Programs.clear();
+
+        for (const GraphicsResource image : leftOver)
+        {
+            state->DestroyImage(image);
+        }
     }
 
     void GpuBatch::AddKindOps(KindId kind, const GpuKindOps& ops)
@@ -478,6 +520,8 @@ namespace cc
             }
         }
 
+        state->DestroyFinishedImages();
+
         const auto done = [](const rhi::OperationFuture& future)
         {
             return future.IsDone();
@@ -502,7 +546,9 @@ namespace cc
     {
         for (const std::unique_ptr<GpuProgram>& program : state->Programs)
         {
-            values.push_back(ConsumerTimelineValue{ program->Graph->Timeline(), program->Graph->PendingValue() });
+            // not PendingValue: a program that is not triggered again never signals that, and every destroy in the
+            // context would wait for it
+            values.push_back(ConsumerTimelineValue{ program->Graph->Timeline(), program->Graph->LastSubmit().Value });
         }
     }
 
@@ -655,12 +701,66 @@ namespace cc
         assert(!entry.Released && "an artifact is released once");
 
         entry.Released = true;
+        state->DestroyIfUnneeded(artifact);
+    }
 
-        // a Recorded artifact has no image to name yet: FinishRun or the destructor destroys it
-        if (entry.Facts.State != GpuArtifactState::Recorded)
+    void GpuBatchState::DestroyIfUnneeded(GpuArtifactId artifact)
+    {
+        ArtifactEntry& entry = Artifacts[artifact.Value];
+
+        // a Recorded artifact has no image to name yet
+        if (!entry.Released || entry.Destroyed || entry.Facts.State == GpuArtifactState::Recorded)
         {
-            state->DestroyImage(entry.Facts.Image);
+            return;
         }
+
+        const ImportRow& row = ProgramOf(entry.Program).Nodes[entry.Node].Rows[entry.Output];
+
+        if (row.Holding == artifact && row.Claims > 0)
+        {
+            return;
+        }
+
+        // no pass claims it, so no later submit of the program uses it
+        const uint64_t lastUse = ProgramOf(entry.Program).Graph->LastSubmit().Value;
+        HeldImages.push_back(HeldImage{ .Image = entry.Facts.Image, .Program = entry.Program, .LastUse = lastUse });
+        entry.Destroyed = true;
+    }
+
+    void GpuBatchState::DestroyFinishedImages()
+    {
+        if (HeldImages.empty())
+        {
+            return;
+        }
+
+        // one counter read for each program, not for each image
+        std::vector<uint64_t> finished(Programs.size(), 0);
+
+        for (size_t index = 0; index < Programs.size(); ++index)
+        {
+            const VkSemaphore timeline = Programs[index]->Graph->Timeline().As<VkSemaphore>();
+
+            // a lost device reads nothing, and the images then stay until the batch goes
+            if (vkGetSemaphoreCounterValue(Device->Handle().As<VkDevice>(), timeline, &finished[index]) != VK_SUCCESS)
+            {
+                finished[index] = 0;
+            }
+        }
+
+        const auto destroyFinished = [this, &finished](const HeldImage& held)
+        {
+            if (finished[held.Program - 1] < held.LastUse)
+            {
+                return false;
+            }
+
+            DestroyImage(held.Image);
+
+            return true;
+        };
+
+        std::erase_if(HeldImages, destroyFinished);
     }
 
     void GpuBatchState::SupplyAgain(GpuProgram& program, ImportRow& row, GpuArtifactId artifact)
@@ -699,17 +799,15 @@ namespace cc
                 entry.Facts.Ready = submitted;
             }
 
-            if (entry.Released)
-            {
-                DestroyImage(entry.Facts.Image);
-            }
-
             --row.Claims;
+            DestroyIfUnneeded(id);
         }
 
         for (const InputLink link : node.ClaimedInputs)
         {
-            --program.Nodes[link.Node].Rows[link.Output].Claims;
+            ImportRow& row = program.Nodes[link.Node].Rows[link.Output];
+            --row.Claims;
+            DestroyIfUnneeded(row.Holding);
         }
 
         node.PendingOutputs.clear();

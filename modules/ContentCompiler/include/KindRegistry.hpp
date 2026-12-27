@@ -78,6 +78,20 @@ namespace cc
 
             return true;
         }
+
+        // InKey for a kind that states no QualityUsage
+        template<typename K>
+        constexpr QualityUse QualityUseOf() noexcept
+        {
+            if constexpr (requires { K::QualityUsage; })
+            {
+                return K::QualityUsage;
+            }
+            else
+            {
+                return QualityUse::InKey;
+            }
+        }
     }
 
     // A kind is a struct with a name, a version, a params type, its slots, its outputs and a Run function.
@@ -93,6 +107,7 @@ namespace cc
         requires std::default_initializable<typename K::Params>;
         requires detail::SlotsAreWellFormed(std::span<const Slot>{ K::Slots });
         requires detail::OutputsAreWellFormed(std::span<const Output>{ K::Outputs });
+        requires (detail::QualityUseOf<K>() != QualityUse::Invalid);
         {
             K::Run(std::declval<const typename K::Params&>(), std::declval<Inputs>(),
                    std::declval<Context&>())
@@ -116,6 +131,7 @@ namespace cc
     {
         std::string_view Name;
         uint32_t Version{ 0 };
+        QualityUse QualityUsage{ QualityUse::Invalid };
         // points into the kind's static array
         std::span<const Slot> Slots;
         // points into the kind's static array
@@ -125,6 +141,9 @@ namespace cc
         KindRunFunction Run{ nullptr };
         KindParamsDecodeFunction DecodeParams{ nullptr };
     };
+
+    // The level that a recipe of this kind has when a caller asks for the given one: Any when the kind ignores it.
+    [[nodiscard]] Quality RecipeLevel(const KindOps& kind, Quality requested) noexcept;
 
     namespace detail
     {
@@ -162,6 +181,7 @@ namespace cc
             {
                 .Name = K::Name,
                 .Version = K::Version,
+                .QualityUsage = QualityUseOf<K>(),
                 .Slots = std::span<const Slot>{ K::Slots },
                 .Outputs = std::span<const Output>{ K::Outputs },
                 .ParamsType = ParamsTypeIdentity<typename K::Params>(),

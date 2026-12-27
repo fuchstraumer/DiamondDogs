@@ -617,6 +617,121 @@ TEST(ExecutorTest, ARetargetWorksWithCommittedAndWithTransient)
     EXPECT_TRUE(fixture.GetExecutor().Idle());
 }
 
+TEST(ExecutorTest, ATransientResultThatNobodyWantsIsFreedAboveTheBudgetAndRunsAgain)
+{
+    cctest::ResetRuns();
+    ExecutorFixture fixture;
+    cc::AuthoredGraph graph;
+    const DiamondNodes nodes = AddDiamond(graph);
+    const std::vector<cc::RecipeId> ids = fixture.IngestOrFail(graph);
+    cc::Executor& executor = fixture.GetExecutor();
+    executor.SetTransientBudget(0);
+
+    {
+        cc::Root root{ executor };
+        root.Retarget(ids[nodes.Join], cc::Transience::Transient);
+        fixture.Tick();
+
+        // the root wants the join; nobody wants the three rows above it any more
+        EXPECT_EQ(executor.Artifacts().LiveCount(), 1);
+        EXPECT_EQ(ValueOf(executor, root.View(), 0), k_DiamondValue);
+    }
+
+    EXPECT_EQ(executor.Artifacts().LiveCount(), 0);
+    EXPECT_EQ(executor.UnusedTransientBytes(), 0u);
+
+    cc::Root again{ executor };
+    again.Retarget(ids[nodes.Join], cc::Transience::Transient);
+    fixture.Tick();
+
+    EXPECT_EQ(cctest::Counts().Sum, 2);
+    ASSERT_EQ(again.View().Outputs.size(), 1u);
+    EXPECT_EQ(ValueOf(executor, again.View(), 0), k_DiamondValue);
+}
+
+TEST(ExecutorTest, TheTransientResultThatWasUnusedForTheLongestTimeIsFreedFirst)
+{
+    cctest::ResetRuns();
+    ExecutorFixture fixture;
+    cc::AuthoredGraph graph;
+    const uint32_t first = AddNumber(graph, 1.0f);
+    const uint32_t second = AddNumber(graph, 2.0f);
+    const uint32_t third = AddNumber(graph, 3.0f);
+    const std::vector<cc::RecipeId> ids = fixture.IngestOrFail(graph);
+    cc::Executor& executor = fixture.GetExecutor();
+    executor.SetTransientBudget(2 * sizeof(float));
+    cc::Root root{ executor };
+
+    const auto show = [&](uint32_t node)
+    {
+        root.Retarget(ids[node], cc::Transience::Transient);
+        fixture.Tick();
+    };
+
+    show(first);
+    show(second);
+    // wanted again, so second is the oldest once this is released
+    show(first);
+    show(third);
+    root.Clear();
+
+    // first and third are kept, and second is not
+    EXPECT_EQ(executor.UnusedTransientBytes(), 2 * sizeof(float));
+    EXPECT_EQ(cctest::Counts().Number, 3);
+
+    show(first);
+    show(third);
+    EXPECT_EQ(cctest::Counts().Number, 3);
+
+    show(second);
+    EXPECT_EQ(cctest::Counts().Number, 4);
+}
+
+TEST(ExecutorTest, ACommittedResultStaysWhenNobodyWantsIt)
+{
+    cctest::ResetRuns();
+    ExecutorFixture fixture;
+    cc::AuthoredGraph graph;
+    const DiamondNodes nodes = AddDiamond(graph);
+    const std::vector<cc::RecipeId> ids = fixture.IngestOrFail(graph);
+    cc::Executor& executor = fixture.GetExecutor();
+    executor.SetTransientBudget(0);
+
+    {
+        cc::Root root{ executor };
+        root.Retarget(ids[nodes.Join], cc::Transience::Committed);
+        fixture.Tick();
+        root.Retarget(ids[nodes.Left], cc::Transience::Transient);
+    }
+
+    EXPECT_EQ(executor.Artifacts().LiveCount(), 4);
+    EXPECT_EQ(executor.UnusedTransientBytes(), 0u);
+}
+
+TEST(ExecutorTest, ARootKeepsTheOutputsItShowsAfterTheirRowIsFreed)
+{
+    cctest::ResetRuns();
+    ExecutorFixture fixture;
+    cc::AuthoredGraph graph;
+    const uint32_t shown = AddNumber(graph, 6.0f);
+    const uint32_t failing = AddFail(graph, 1);
+    const std::vector<cc::RecipeId> ids = fixture.IngestOrFail(graph);
+    cc::Executor& executor = fixture.GetExecutor();
+    executor.SetTransientBudget(0);
+    cc::Root root{ executor };
+
+    root.Retarget(ids[shown], cc::Transience::Transient);
+    fixture.Tick();
+    root.Retarget(ids[failing], cc::Transience::Transient);
+    fixture.Tick();
+
+    const cc::RootView view = root.View();
+
+    EXPECT_TRUE(view.Stale);
+    ASSERT_EQ(view.Outputs.size(), 1u);
+    EXPECT_EQ(ValueOf(executor, view, 0), 6.0f);
+}
+
 namespace
 {
     ExecutorFixture::ExecutorFixture() :

@@ -40,6 +40,8 @@ namespace cc
         UnknownNodeName,
         // the params of a node do not decode as the params type of its kind
         InvalidParams,
+        // a source file does not exist, is empty, or cannot be opened, or no source table was given to read it
+        SourceFileNotReadable,
         // GPU programs (content_compiler_gpu)
         // Loom refused the program, or a node that is not a GPU kind feeds a GPU node
         GpuProgramRefused,
