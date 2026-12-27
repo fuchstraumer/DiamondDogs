@@ -20,31 +20,27 @@ namespace cc::detail
     inline constexpr int32_t k_NoNode = -1;
     inline constexpr int32_t k_NoOutput = -1;
 
-    // What phase 2 of Ingest reads. It is complete only when ValidateGraph returned no diagnostic.
+    // Phase-1 output consumed by Phase-2 Ingest; complete only when ValidateGraph returns empty.
     struct ValidatedGraph
     {
-        // the kind of each node, in authored order
         std::vector<KindId> NodeKinds;
-        // For each node and each slot of its kind, the authored index of the producer, or k_NoNode.
+        // [node][slot] -> producer node index, or k_NoNode if unconnected.
         std::vector<std::vector<int32_t>> SlotProducers;
-        // For each node and each slot, the index into the producer's Outputs, or k_NoOutput where SlotProducers
-        // is k_NoNode.
+        // [node][slot] -> producer output index, or k_NoOutput if unconnected.
         std::vector<std::vector<int32_t>> SlotOutputs;
-        // Kahn's algorithm, ties broken by the lowest authored index
+        // Kahn topological order with lowest authored index first.
         std::vector<int32_t> TopologicalOrder;
     };
 
-    // A node whose key equals the key of an earlier node while the canonical bytes differ.
     struct BatchCollision
     {
         size_t Node{ 0 };
         size_t Earlier{ 0 };
     };
 
-    // Compares the recipes of one graph with each other. Equal key and equal bytes are one recipe and are fine.
+    // Detects intra-graph hash collisions where keys match but canonical bytes differ.
     std::vector<BatchCollision> FindBatchCollisions(std::span<const PreparedRecipe> prepared);
 
-    // Phase 1 of Ingest: finds every refusal in the graph and changes nothing else.
     std::vector<Diagnostic> ValidateGraph(const AuthoredGraph& graph,
                                           const KindRegistry& registry,
                                           ValidatedGraph& validated);

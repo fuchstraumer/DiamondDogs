@@ -19,7 +19,6 @@ namespace
 {
     constexpr size_t k_HeaderBytes{ 2 * sizeof(uint32_t) };
 
-    // Reports one error to the run and returns the result that fails it.
     [[nodiscard]] cc::KindResult FailRun(cc::Context& context, std::string message);
 
     [[nodiscard]] cc::KindResult SucceedRun() noexcept;
@@ -62,7 +61,7 @@ namespace cc::field
         std::memcpy(&field.Width, bytes, sizeof(uint32_t));
         std::memcpy(&field.Height, bytes + sizeof(uint32_t), sizeof(uint32_t));
 
-        // 64 bits, so that two large sizes cannot wrap to a small count
+        // 64-bit multiply avoids uint32 overflow on untrusted header dimensions.
         const uint64_t sampleCount = static_cast<uint64_t>(field.Width) * field.Height;
 
         if (sampleCount > k_MaxSampleCount)

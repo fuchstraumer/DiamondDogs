@@ -13,19 +13,18 @@ namespace cc
 {
     namespace detail
     {
-        // not const, so that the linker cannot fold the tokens of two types into one address
+        // Intentionally non-const so linker ICF cannot fold tokens of distinct types to one address.
         template<typename P>
         inline char ParamsToken{ 0 };
     }
 
-    // The address of this token is the identity of a params type. It needs no RTTI.
+    // RTTI-free per-type identity token.
     template<typename P>
     const void* ParamsTypeIdentity() noexcept
     {
         return &detail::ParamsToken<P>;
     }
 
-    // One table per params type. The box points to it, so the box has no virtual functions of its own.
     struct ParamsOps
     {
         const void* Identity{ nullptr };
@@ -74,8 +73,7 @@ namespace cc
         };
     }
 
-    // An owning, copyable box for the params of one kind. The value lives on the heap (v0): a params struct
-    // is small, and a box is copied only when a recipe is created.
+    // Type-erased, heap-allocated value container for kind parameters.
     class ParamsBox
     {
     public:
@@ -91,14 +89,11 @@ namespace cc
 
         [[nodiscard]] bool IsEmpty() const noexcept;
 
-        // null when the box is empty
         [[nodiscard]] const void* TypeIdentity() const noexcept;
         [[nodiscard]] std::string_view TypeName() const noexcept;
 
-        // null when the box is empty
         [[nodiscard]] const void* Data() const noexcept;
 
-        // Returns the value as P, or null when the box is empty or holds another type.
         template<typename P>
         [[nodiscard]] const P* As() const noexcept;
 

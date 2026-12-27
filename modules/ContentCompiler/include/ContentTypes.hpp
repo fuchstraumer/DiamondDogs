@@ -17,39 +17,32 @@ namespace cc
         Invalid = 0,
         Preview,
         Final,
-        // the level of a recipe whose kind ignores quality; never a level that a caller asks for
+        // Assigned to recipes whose kind declares QualityUse::Ignored; never requested by callers.
         Any,
     };
 
-    // Whether the quality of a request changes what a kind makes. A kind states it as QualityUsage. A kind that
-    // states nothing is InKey: a needless second run costs time, and a wrongly shared result is wrong content.
+    // Defaults to InKey so kinds never accidentally share quality-dependent results across Preview and Final.
     enum class QualityUse : uint8_t
     {
         Invalid = 0,
-        // Preview and Final are two recipes
         InKey,
-        // one recipe serves both, and Run must not read Context::Level
+        // Shares one recipe across qualities; calling Context::Level() asserts.
         Ignored,
     };
 
-    // What a run does when nobody wants its result any more. A kind states it as StopUsage. A kind that states nothing
-    // is RunsToEnd.
+    // Defaults to RunsToEnd; opt in to StopsEarly to poll Context::StopRequested() and return KindStatus::Stopped.
     enum class StopUse : uint8_t
     {
         Invalid = 0,
-        // the run is never asked to stop, and its result is cached
         RunsToEnd,
-        // Run looks at Context::StopRequested, and returns KindStatus::Stopped when it is true
         StopsEarly,
     };
 
-    // Whether the results of a kind go to the store on disk. A kind states it as StoreUsage. A kind that states nothing
-    // is MemoryOnly: a result on disk outlives the program, so a forgotten Version gives wrong content for months.
+    // Defaults to MemoryOnly; Disk requires all outputs to be CpuBytes and demands bumping Kind::Version on changes.
     enum class StoreUse : uint8_t
     {
         Invalid = 0,
         MemoryOnly,
-        // Every output must be CpuBytes. Everything that changes the result must be in the key.
         Disk,
     };
 

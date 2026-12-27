@@ -10,8 +10,7 @@ namespace cc
 {
     inline constexpr std::string_view k_RecipeParamsName = "cc.RecipeParams";
 
-    // What a recipe key encodes as its parameters: the quality, then the kind's own parameters. The recipe
-    // table writes this same stream through a type-erased path, and the tests compare the two.
+    // Typed mirror of the (Quality, Params) record that RecipeTable encodes via ParamsBox.
     template<typename P>
     struct RecipeParams
     {

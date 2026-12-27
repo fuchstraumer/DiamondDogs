@@ -15,7 +15,7 @@ bool WriteWholeFile(const std::filesystem::path& path, uint64_t byte_size, std::
     using foundation::io::MappedFile;
     using foundation::io::MappedFileResult;
 
-    // Create takes the whole size from the disk now, so a full disk fails here and not at a write into the mapping
+    // Pre-allocate full byte_size up front so ENOSPC fails cleanly here rather than faulting on a mapped write.
     std::expected<MappedFile, MappedFileResult> created = MappedFile::Create(path,
                                                                              byte_size,
                                                                              MappedFile::AccessOrdering::Sequential,

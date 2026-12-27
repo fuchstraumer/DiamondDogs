@@ -24,10 +24,8 @@ namespace
 {
     using nlohmann::json;
 
-    // a node name to its authored index
     using NodeIndexMap = std::unordered_map<std::string, uint32_t>;
 
-    // Where the files of cc.Source nodes go. Table is null when the caller gave none.
     struct SourceFiles
     {
         std::filesystem::path BaseDirectory;
@@ -41,23 +39,17 @@ namespace
     [[nodiscard]] cc::Diagnostic MakeFileError(cc::DiagnosticCode code, std::string message);
     [[nodiscard]] cc::Diagnostic MakeNodeError(cc::DiagnosticCode code, uint32_t node, std::string message);
 
-    // Adds a MalformedGraphFile error for each member of the object that is not on the list.
     void CheckMembers(const json& object, std::span<const std::string_view> known, std::string_view where,
                       std::vector<cc::Diagnostic>& diagnostics);
-
-    // Returns the string member, or adds a MalformedGraphFile error and returns nullopt.
     [[nodiscard]] std::optional<std::string> ReadString(const json& object, std::string_view member,
                                                         std::string_view where,
                                                         std::vector<cc::Diagnostic>& diagnostics);
-
-    // Checks the schema and the version, and returns the data object, or null after an error.
     [[nodiscard]] const json* ReadEnvelope(const json& root, std::vector<cc::Diagnostic>& diagnostics);
 
     void ReadNodes(const json& nodes, const cc::KindRegistry& registry, const SourceFiles& sources,
                    cc::GraphFile& file, NodeIndexMap& node_indices, std::vector<cc::Diagnostic>& diagnostics);
     void ReadNode(const json& node, uint32_t index, const cc::KindRegistry& registry, const SourceFiles& sources,
                   cc::GraphFile& file, NodeIndexMap& node_indices, std::vector<cc::Diagnostic>& diagnostics);
-    // A cc.Source node has a "file" in place of "params".
     void ReadSourceNode(const json& node, uint32_t index, const SourceFiles& sources, cc::AuthoredNode& authored,
                         std::vector<cc::Diagnostic>& diagnostics);
     void ReadParams(const json* params, uint32_t index, const cc::KindOps& kind, cc::AuthoredNode& node,
@@ -65,7 +57,6 @@ namespace
 
     void ReadEdges(const json& edges, const NodeIndexMap& node_indices, cc::GraphFile& file,
                    std::vector<cc::Diagnostic>& diagnostics);
-    // Returns the index of the named node, or adds an UnknownNodeName error and returns nullopt.
     [[nodiscard]] std::optional<uint32_t> FindNode(const NodeIndexMap& node_indices, const std::string& name,
                                                    std::string_view where,
                                                    std::vector<cc::Diagnostic>& diagnostics);
@@ -102,7 +93,7 @@ namespace
     {
         std::vector<cc::Diagnostic> diagnostics;
 
-        // no exceptions: a parse error gives a discarded value
+        // Non-throwing parse: invalid JSON yields a discarded value.
         const json root = json::parse(json_text, nullptr, false);
 
         if (root.is_discarded() || !root.is_object())
@@ -379,7 +370,7 @@ namespace
     void ReadParams(const json* params, uint32_t index, const cc::KindOps& kind, cc::AuthoredNode& node,
                     std::vector<cc::Diagnostic>& diagnostics)
     {
-        // A node with no params member gets the default value of its params type, through the same decode.
+        // Omitted params still route through DecodeParams("{}") to produce default-initialized ParamsBox.
         std::string paramsText{ "{}" };
 
         if (params != nullptr)
@@ -395,10 +386,10 @@ namespace
             paramsText = params->dump(-1, ' ', false, json::error_handler_t::replace);
         }
 
-        // strict: a misspelled field is an error, not a field that silently keeps its default
+        // Strict decoding catches misspelled fields instead of silently falling back to defaults.
         cc::ParamsDecode decoded = kind.DecodeParams(paramsText, foundation::content::k_StrictDecodeOptions);
 
-        // a warning is an error here too: the params must decode exactly
+        // Treat decode warnings as errors so authored graph files must match schema exactly.
         const std::vector<foundation::content::DecodeIssue>* issueLists[]{ &decoded.Issues.Errors,
                                                                           &decoded.Issues.Warnings };
 

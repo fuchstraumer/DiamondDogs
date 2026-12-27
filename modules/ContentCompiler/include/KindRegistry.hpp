@@ -23,7 +23,6 @@ namespace cc
 {
     namespace detail
     {
-        // constexpr, so that the Kind concept can check the slots of a kind at compile time
         constexpr bool SlotsAreWellFormed(std::span<const Slot> slots) noexcept
         {
             for (size_t index = 0; index < slots.size(); ++index)
@@ -50,7 +49,6 @@ namespace cc
             return true;
         }
 
-        // constexpr for the same reason: at least one output, a name each, no repeated name, a real artifact kind
         constexpr bool OutputsAreWellFormed(std::span<const Output> outputs) noexcept
         {
             if (outputs.empty())
@@ -79,7 +77,6 @@ namespace cc
             return true;
         }
 
-        // InKey for a kind that states no QualityUsage
         template<typename K>
         constexpr QualityUse QualityUseOf() noexcept
         {
@@ -93,7 +90,6 @@ namespace cc
             }
         }
 
-        // RunsToEnd for a kind that states no StopUsage
         template<typename K>
         constexpr StopUse StopUseOf() noexcept
         {
@@ -107,7 +103,6 @@ namespace cc
             }
         }
 
-        // MemoryOnly for a kind that states no StoreUsage
         template<typename K>
         constexpr StoreUse StoreUseOf() noexcept
         {
@@ -140,7 +135,6 @@ namespace cc
         }
     }
 
-    // A kind is a struct with a name, a version, a params type, its slots, its outputs and a Run function.
     template<typename K>
     concept Kind = requires
     {
@@ -149,7 +143,7 @@ namespace cc
         { K::Version } -> std::convertible_to<uint32_t>;
         typename K::Params;
         requires foundation::reflect::DescribedStruct<typename K::Params>;
-        // a graph file decodes params over the default value
+        // Required so JSON decoding can overlay parsed fields onto a default instance.
         requires std::default_initializable<typename K::Params>;
         requires detail::SlotsAreWellFormed(std::span<const Slot>{ K::Slots });
         requires detail::OutputsAreWellFormed(std::span<const Output>{ K::Outputs });
@@ -162,10 +156,8 @@ namespace cc
         } -> std::same_as<foundation::Task<KindResult>>;
     };
 
-    // Run takes the params as a pointer to the kind's Params type, which the thunk of Register<K> casts back.
     using KindRunFunction = foundation::Task<KindResult>(*)(const void* params, Inputs inputs, Context& context);
 
-    // The params of one authored node, decoded from JSON. Params is empty when Issues has an error.
     struct ParamsDecode
     {
         ParamsBox Params;
@@ -182,9 +174,7 @@ namespace cc
         QualityUse QualityUsage{ QualityUse::Invalid };
         StopUse StopUsage{ StopUse::Invalid };
         StoreUse StoreUsage{ StoreUse::Invalid };
-        // points into the kind's static array
         std::span<const Slot> Slots;
-        // points into the kind's static array
         std::span<const Output> Outputs;
         const void* ParamsType{ nullptr };
         std::string_view ParamsTypeName;
@@ -192,7 +182,7 @@ namespace cc
         KindParamsDecodeFunction DecodeParams{ nullptr };
     };
 
-    // The level that a recipe of this kind has when a caller asks for the given one: Any when the kind ignores it.
+    // Returns Quality::Any if kind ignores quality, otherwise requested.
     [[nodiscard]] Quality RecipeLevel(const KindOps& kind, Quality requested) noexcept;
 
     namespace detail
@@ -205,7 +195,6 @@ namespace cc
             return K::Run(typedParams, std::move(inputs), context);
         }
 
-        // Starts from the default value of the params type, so a field that the JSON leaves out keeps its default.
         template<typename K>
         ParamsDecode DecodeKindParams(std::string_view json_text, const foundation::content::DecodeOptions& options)
         {
@@ -247,7 +236,7 @@ namespace cc
     class KindRegistry
     {
     public:
-        // Returns DuplicateKindName for a name that is registered already. Asserts after Freeze.
+        // Returns DuplicateKindName on name collision; asserts if called after Freeze().
         template<Kind K>
         std::expected<KindId, Diagnostic> Register();
 
@@ -256,7 +245,7 @@ namespace cc
 
         [[nodiscard]] std::optional<KindId> Find(std::string_view name) const;
 
-        // The reference stays valid until the next Register.
+        // Valid until the next Register() call.
         [[nodiscard]] const KindOps& Ops(KindId id) const;
 
         [[nodiscard]] size_t Count() const noexcept;

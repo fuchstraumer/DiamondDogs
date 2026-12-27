@@ -23,11 +23,9 @@ namespace cc
 
     struct AuthoredEdge
     {
-        // producer, authored index
         uint32_t FromNode{ 0 };
-        // the name of the output of the producer's kind; every edge names one, also for a kind with one output
+        // Explicit producer output name; required even for single-output kinds.
         std::string FromOutput;
-        // consumer
         uint32_t ToNode{ 0 };
         std::string ToSlot;
     };
@@ -40,12 +38,11 @@ namespace cc
 
     struct IngestResult
     {
-        // in authored node order
+        // Parallel to AuthoredGraph::Nodes.
         std::vector<RecipeId> NodeRecipes;
     };
 
-    // Validates the whole graph and collects every diagnostic. A graph with an error adds nothing to the
-    // table. The registry must be frozen.
+    // Validates the entire graph before interning; rejected graphs never mutate recipes. Requires a frozen registry.
     std::expected<IngestResult, std::vector<Diagnostic>> Ingest(const AuthoredGraph& graph,
                                                                 Quality quality,
                                                                 const KindRegistry& registry,

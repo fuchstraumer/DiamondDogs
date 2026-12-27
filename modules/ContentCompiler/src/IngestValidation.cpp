@@ -21,7 +21,6 @@
 
 namespace
 {
-    // an edge whose two ends are nodes of the graph
     struct EdgeEnds
     {
         int32_t From{ 0 };
@@ -203,7 +202,7 @@ namespace
 
         if (!fromExists || !toExists)
         {
-            // the node list holds the end that exists, so that the diagnostic still points at a real node
+            // Attach whichever endpoint exists so the diagnostic still references a valid node.
             std::vector<uint32_t> existingNodes;
 
             if (fromExists)
@@ -275,7 +274,7 @@ namespace
         const cc::KindOps& producerKind = registry.Ops(producerKindId);
         const std::optional<size_t> outputIndex = FindOutput(producerKind.Outputs, edge.FromOutput);
 
-        // an edge with an unknown output fills no slot, as a dangling edge does
+        // Leave slot unconnected on unknown output (mirrors DanglingEdge) so MissingRequiredSlot still reports.
         if (!outputIndex.has_value())
         {
             const std::string outputNames = ListOutputNames(producerKind.Outputs);
@@ -389,7 +388,7 @@ namespace
             successors[edge.From].push_back(edge.To);
         }
 
-        // a min-heap, so that of the nodes that are ready the lowest authored index goes first
+        // Min-heap breaks ties by lowest authored node index for deterministic order.
         std::priority_queue<int32_t, std::vector<int32_t>, std::greater<>> ready;
 
         for (int32_t node = 0; node < node_count; ++node)
@@ -436,9 +435,8 @@ namespace
         const auto firstUnsorted = std::ranges::find(isSorted, false);
         int32_t node = static_cast<int32_t>(firstUnsorted - isSorted.begin());
 
-        // Every node that Kahn's algorithm left has an unsorted predecessor. Walking back along them must
-        // repeat a node, and the walk between the two visits is a cycle. Nodes only downstream of a cycle are
-        // not on it.
+        // Every unsorted node has an unsorted predecessor; walking backward must revisit a node,
+        // isolating a pure cycle without downstream non-cycle nodes.
         std::vector<int32_t> walk;
         std::vector<int32_t> positionInWalk(node_count, -1);
 
@@ -451,7 +449,7 @@ namespace
 
         std::vector<int32_t> cycle(walk.begin() + positionInWalk[node], walk.end());
 
-        // the walk runs against the edges, so reverse it, then start at the lowest index
+        // Reverse backward walk into edge direction and rotate so the lowest node index comes first.
         std::ranges::reverse(cycle);
         std::ranges::rotate(cycle, std::ranges::min_element(cycle));
 

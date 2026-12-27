@@ -7,8 +7,7 @@
 
 namespace cc::detail
 {
-    // Returns the bytes of a whole file, or nothing when the file is missing, empty or cannot be opened. One source
-    // file per platform defines it: OpenSourceFileMapped.cpp maps the file, OpenSourceFileRead.cpp reads a copy.
+    // Maps (OpenSourceFileMapped.cpp) or copies (OpenSourceFileRead.cpp) the whole file; nullopt if missing/empty.
     [[nodiscard]] std::optional<SourceBytes> OpenSourceFile(const std::filesystem::path& path);
 }
 

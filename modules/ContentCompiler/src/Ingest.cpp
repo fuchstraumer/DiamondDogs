@@ -43,7 +43,7 @@ namespace cc
             return std::unexpected(std::move(diagnostics));
         }
 
-        // Keys depend on the keys of the inputs and not on ids, so every key exists before the table changes.
+        // Prepare and collision-check all keys before mutating recipes so rejected graphs leave it untouched.
         std::vector<PreparedRecipe> prepared = PrepareNodes(graph, quality, registry, validated);
         std::vector<Diagnostic> collisions = FindCollisions(prepared, recipes);
 
@@ -55,7 +55,6 @@ namespace cc
         IngestResult result;
         result.NodeRecipes.assign(graph.Nodes.size(), RecipeId{});
 
-        // topological order, so that the id of each input exists before its consumer is added
         for (const int32_t node : validated.TopologicalOrder)
         {
             const KindId kindId = validated.NodeKinds[node];

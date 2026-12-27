@@ -15,8 +15,7 @@ struct FilePart
     std::span<const std::byte> Bytes;
 };
 
-// Creates the file and writes the parts, in ascending order and with no overlap. Gaps are zero. Returns true after all of
-// it is on the disk. One source file per platform defines it, like OpenSourceFile.
+// Writes sorted, non-overlapping parts (zero-filling gaps) and flushes to disk where supported.
 [[nodiscard]] bool WriteWholeFile(const std::filesystem::path& path, uint64_t byte_size, std::span<const FilePart> parts);
 
 }

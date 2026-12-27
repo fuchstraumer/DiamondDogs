@@ -13,9 +13,9 @@
 
 namespace
 {
-    // One path for each file, so that "a/../b" and "b" are not opened and hashed twice.
+    // Canonicalize so equivalent paths like "a/../b" and "b" are not opened and hashed twice.
     [[nodiscard]] std::filesystem::path OnePathOf(const std::filesystem::path& path);
-    // UTF-8, because path::string throws for a name that the system code page does not have
+    // Use generic_u8string() because path::string() throws on non-ANSI characters under Windows code pages.
     [[nodiscard]] std::string TextOf(const std::filesystem::path& path);
 }
 
@@ -46,7 +46,7 @@ namespace cc
 
         const foundation::content::BlobKey contents = foundation::content::HashBlob(opened->Bytes);
         filesByPath.emplace(onePath, OpenFile{ .Contents = contents, .Owner = opened->Owner });
-        // files with equal contents are one source, and the first one stays
+        // Deduplicate by content hash, keeping the first opened mapping.
         sources.try_emplace(contents, std::move(*opened));
 
         return contents;

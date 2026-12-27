@@ -87,7 +87,7 @@ namespace cc
 
     void Executor::Shutdown()
     {
-        // Clear unregisters nothing, but a copy keeps the loop independent of what the roots do
+        // Snapshot roots so Clear() cannot invalidate iteration.
         const std::vector<Root*> current = roots;
 
         for (Root* root : current)
@@ -142,10 +142,9 @@ namespace cc
         roots.erase(removed.begin(), removed.end());
     }
 
-    // The module README, "How want walks", traces this function on the diamond.
     void Executor::want(RecipeId recipe, Transience transience)
     {
-        // the first rowOf grows the rows to cover every recipe, so no row moves during the walk
+        // Grow rows up front so pointers/references stay stable during the walk.
         NodeRow& target = rowOf(recipe);
 
         RecipeList starting;
@@ -162,7 +161,7 @@ namespace cc
             startRow(current, transience, starting, unwants, finished);
         }
 
-        // only now: an earlier unwant could cancel a row that is still on the starting list
+        // Defer unwants until the walk finishes so a failing sibling cannot cancel a row still on starting.
         drainUnwants(unwants);
 
         for (const RecipeId done : finished)
@@ -181,7 +180,7 @@ namespace cc
             removeUnused(row);
         }
 
-        // Waiting at once, not when it is popped: a row that fails during the walk must find it in releaseInputs
+        // Enter Waiting immediately (before pop) so releaseInputs() finds it if a sibling fails mid-walk.
         if (row.Wanted == 1 && row.State == NodeState::Idle)
         {
             row.State = NodeState::Waiting;
@@ -189,12 +188,12 @@ namespace cc
         }
         else if (row.Wanted == 1 && row.State == NodeState::Running)
         {
-            // too late if the run has seen the request; completeStopped then starts the row again
+            // No-op if the run already observed the stop; completeStopped() restarts it in that case.
             row.Run->WithdrawStop();
         }
         else if (row.State == NodeState::Succeeded)
         {
-            // a scrub made it, and an edit commits it now
+            // Persist a previously transient cached result when promoted to Committed.
             storeCommitted(recipe, row);
         }
     }
@@ -205,7 +204,7 @@ namespace cc
         NodeRow& row = rowOf(recipe_id);
         assert(row.State == NodeState::Waiting && row.Unresolved == 0 && "only a row that addWant started is set up");
 
-        // before the inputs: a stored result needs none of them, not even one that failed
+        // Check disk cache before inputs; a hit skips all upstream execution.
         if (loadStored(recipe_id, row))
         {
             finished.push_back(recipe_id);
@@ -215,7 +214,6 @@ namespace cc
         const Recipe& recipe = recipes->Get(recipe_id);
         const NodeRow* failedInput = nullptr;
 
-        // a Failed input never finishes again, so the row fails now and wants none of its inputs
         for (const RecipeInputRef& input : recipe.Inputs)
         {
             const NodeRow& source = rowOf(input.Source);
@@ -237,12 +235,11 @@ namespace cc
                 .Failure = failedInput->Error.Failure,
             };
 
-            // the row that wanted this one may already wait on it
             failDependents(recipe_id, unwants, finished);
             return;
         }
 
-        // one count for each edge, so a source that feeds two slots counts twice
+        // Count per edge so multi-slot links to the same source balance releaseInputs().
         for (const RecipeInputRef& input : recipe.Inputs)
         {
             NodeRow& source = rowOf(input.Source);
@@ -294,7 +291,7 @@ namespace cc
         const KindOps& kind = registry->Ops(recipe.Kind);
         ContentErrorCode code = ContentErrorCode::Invalid;
 
-        // a status that is not Succeeded, Invalid included, is a failure: bad content degrades and never crashes
+        // Any non-Succeeded status (including Invalid) is treated as a failure.
         if (!result.Succeeded())
         {
             code = ContentErrorCode::KindFailed;
@@ -313,7 +310,6 @@ namespace cc
         {
             succeed(recipe_id, row, context.Outputs());
 
-            // nobody wants it any more, but the result is correct, so it is cached like any other
             if (row.Wanted == 0 && row.Strongest == Transience::Transient)
             {
                 addUnused(recipe_id, row);
@@ -350,7 +346,6 @@ namespace cc
         for (Artifact& output : outputs)
         {
             row.OutputBytes += MemoryOf(output);
-            // the table's first holder is the row; the destructor releases it
             row.Outputs.push_back(artifacts.Add(std::move(output)));
         }
 
@@ -366,7 +361,6 @@ namespace cc
 
             --dependentRow.Unresolved;
 
-            // a Waiting row is still wanted: cancel takes it out of every Dependents list
             if (dependentRow.Unresolved == 0)
             {
                 spawnRun(dependent);
@@ -388,7 +382,6 @@ namespace cc
                                                                  recipes->CanonicalBytes(recipe_id),
                                                                  static_cast<int32_t>(kind.Outputs.size()));
 
-        // the store counts why. The recipe runs, and its result takes the place of a file that was refused
         if (!outputs.has_value())
         {
             return false;
@@ -418,7 +411,7 @@ namespace cc
 
     foundation::Task<void> Executor::writeStored(RecipeId recipe_id)
     {
-        // a Committed row is never freed, and the executor waits for this write, so the artifacts stay
+        // Committed rows are never evicted and Shutdown() waits for writingCount == 0, so these pointers stay valid.
         const std::vector<ArtifactRef> refs = rowOf(recipe_id).Outputs;
         std::vector<const Artifact*> outputs;
 
@@ -458,7 +451,7 @@ namespace cc
         NodeRow& row = rowOf(recipe);
         assert(row.State == NodeState::Running && "only a Running row stops");
 
-        // Wanted again while it stopped. Its inputs never left, and the rows that wait on it stay in Dependents
+        // Re-wanted while stopping; inputs and dependents were kept intact, so restart immediately.
         if (row.Wanted > 0)
         {
             row.State = NodeState::Waiting;
@@ -500,8 +493,7 @@ namespace cc
 
             --row.Wanted;
 
-            // a Ready row is cancelled by its run when it starts; Running, Succeeded and Failed rows keep their state,
-            // and a Running row may be asked to stop
+            // Ready rows self-cancel on coroutine entry; Running rows are signalled only if StopsEarly.
             if (row.Wanted == 0 && row.State == NodeState::Waiting)
             {
                 cancel(current, unwants);
@@ -532,7 +524,7 @@ namespace cc
         {
             NodeRow& source = rowOf(input.Source);
 
-            // one entry for each edge, so a source that feeds two slots loses one entry here for each
+            // Erase one Dependents entry per edge to match multi-slot links.
             if (IsUnfinished(source))
             {
                 const auto found = std::ranges::find(source.Dependents, recipe_id);
@@ -571,7 +563,7 @@ namespace cc
             {
                 NodeRow& dependentRow = rowOf(dependent);
 
-                // a row that reads two outputs of this row is listed twice, and fails on the first entry
+                // Multi-slot dependents appear multiple times and are already Failed on subsequent entries.
                 if (dependentRow.State == NodeState::Failed)
                 {
                     continue;
@@ -645,7 +637,7 @@ namespace cc
             NodeRow& row = rowOf(oldestUnused);
             removeUnused(row);
 
-            // a root that still shows these outputs has its own hold on them
+            // Roots displaying these outputs hold their own ArtifactTable refs.
             for (const ArtifactRef output : row.Outputs)
             {
                 artifacts.Release(output);
@@ -663,7 +655,6 @@ namespace cc
     {
         assert(recipe.Value >= 1 && recipe.Value <= recipes->Count() && "the recipe is not in the table");
 
-        // the recipe table only grows, so the rows follow it
         if (recipe.Value >= rows.size())
         {
             rows.resize(recipes->Count() + 1);
@@ -687,7 +678,6 @@ namespace cc
         --readyCount;
         NodeRow& readyRow = rowOf(recipe_id);
 
-        // cooperative cancellation: the last check before any work
         if (readyRow.Wanted == 0)
         {
             RecipeList unwants;
@@ -704,7 +694,6 @@ namespace cc
         const Recipe& recipe = recipes->Get(recipe_id);
         const KindOps& kind = registry->Ops(recipe.Kind);
 
-        // each slot's artifact, through the output index of its edge; an optional slot with no edge stays invalid
         std::vector<ArtifactRef> inputRefs(kind.Slots.size());
 
         for (const RecipeInputRef& input : recipe.Inputs)
@@ -722,8 +711,7 @@ namespace cc
         rowOf(recipe_id).Run = &context;
         const KindResult result = co_await kind.Run(recipe.Params.Data(), inputs, context);
 
-        // the inputs stay alive until here: this row still counts in their Wanted. complete looks the row up again,
-        // because rows can grow while Run is suspended
+        // Re-index rows[recipe_id] because rows may have reallocated while Run() was suspended.
         rowOf(recipe_id).Run = nullptr;
         --runningCount;
         complete(recipe_id, result, context);
@@ -758,7 +746,7 @@ namespace cc
     {
         const RecipeId previous = target;
 
-        // want first: rows that the old and the new target share keep a count all through
+        // Want the new target before unwanting the old one so shared upstream rows are not cancelled.
         executor->want(recipe, transience);
         target = recipe;
         error = ContentError{};
@@ -771,7 +759,6 @@ namespace cc
         const NodeRow& row = executor->rowOf(recipe);
         const bool finished = row.State == NodeState::Succeeded || row.State == NodeState::Failed;
 
-        // a cached row does not finish again, so the root reads it now
         if (finished)
         {
             onFinished(row);
@@ -853,7 +840,7 @@ namespace cc
 
         assert(row.State == NodeState::Succeeded);
 
-        // hold the new outputs before the old ones go, in case they are the same artifacts
+        // Hold new outputs before releasing old ones in case both reference the same artifacts.
         for (const ArtifactRef output : row.Outputs)
         {
             executor->artifacts.Hold(output);
@@ -887,7 +874,6 @@ namespace
         return static_cast<int32_t>(found - slots.begin());
     }
 
-    // An output that Run did not set keeps the kind Invalid, so it fails the comparison too.
     bool OutputsMatch(std::span<const cc::Output> declared, std::span<const cc::Artifact> made)
     {
         assert(declared.size() == made.size() && "the context has one artifact for each output of the kind");
@@ -903,7 +889,6 @@ namespace
         return true;
     }
 
-    // E6: Committed wins over Transient, and either wins over Invalid
     cc::Transience Stronger(cc::Transience current, cc::Transience offered)
     {
         assert(offered != cc::Transience::Invalid && "a request needs a transience");

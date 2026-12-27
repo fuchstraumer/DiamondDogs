@@ -15,14 +15,14 @@ namespace cc
 {
     struct AuthoredNode;
 
-    // The hash of the contents, never the path: a moved file keeps its key, and a changed file gets a new one.
+    // Keyed by content hash rather than path so moving a file preserves recipes.
     struct SourceParams
     {
         uint64_t ContentsHigh{ 0 };
         uint64_t ContentsLow{ 0 };
     };
 
-    // The bytes of one source file. The executor needs the SourceTable that has the file (Executor::UseSources).
+    // Exposes a SourceTable entry as a zero-copy CpuBytes artifact; requires Executor::UseSources().
     struct SourceKind
     {
         static constexpr std::string_view Name{ "cc.Source" };
@@ -38,7 +38,6 @@ namespace cc
         static foundation::Task<KindResult> Run(const Params& params, Inputs inputs, Context& context);
     };
 
-    // The node of a file that SourceTable::Add returned the key of.
     [[nodiscard]] AuthoredNode MakeSourceNode(const foundation::content::BlobKey& contents);
 }
 

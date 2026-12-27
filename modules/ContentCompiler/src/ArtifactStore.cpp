@@ -41,12 +41,11 @@ namespace
     constexpr size_t k_MaxNameSize = 64;
     constexpr std::string_view k_EntryExtension = ".ccresult";
     constexpr std::string_view k_UnfinishedExtension = ".part";
-    // the prefix also keeps a name such as "con" from being a device on Windows
+    // Prefix also avoids reserved Windows device names such as "CON" or "NUL".
     constexpr std::string_view k_NamePrefix = "name-";
     constexpr std::string_view k_NameExtension = ".txt";
 
-    // The file: this, one StoredOutput for each output, the recipe, the origin, then each output on a multiple of 64.
-    // Everything before the first output is the head.
+    // Layout: [StoredHeader, StoredOutput[], recipe bytes, origin bytes] (the "head"), then 64-byte-aligned payloads.
     struct StoredHeader
     {
         std::array<char, 8> Magic{};
@@ -57,7 +56,7 @@ namespace
         uint64_t RecipeSize{ 0 };
         uint64_t OriginSize{ 0 };
         uint64_t FileSize{ 0 };
-        // of the head, with these two fields at zero
+        // Hash of the entire head computed with HeadHashLow/HeadHashHigh zeroed.
         uint64_t HeadHashLow{ 0 };
         uint64_t HeadHashHigh{ 0 };
     };
@@ -91,16 +90,15 @@ namespace
     template<typename T>
     void AppendObject(std::vector<std::byte>& bytes, const T& value);
     [[nodiscard]] foundation::content::Hash128 HashHead(StoredHeader header, std::span<const std::byte> rest);
-    // Checks the head of a file against its own hash, and each offset and size against the file.
     [[nodiscard]] cc::StoreResult<StoredHead> ReadHead(std::span<const std::byte> file, const RecipeKey& key);
     [[nodiscard]] std::optional<RecipeKey> ParseKey(std::string_view text);
     [[nodiscard]] bool IsValidName(std::string_view name);
-    // UTF-8, because path::string throws for a name that the system code page does not have
+    // Use generic_u8string() because path::string() throws on non-ANSI characters under Windows code pages.
     [[nodiscard]] std::string TextOf(const std::filesystem::path& path);
-    // Moves the finished file to its real name in one step. On failure it removes the unfinished one.
+    // Atomically renames unfinished to target; deletes unfinished on failure.
     [[nodiscard]] bool MoveIntoPlace(const std::filesystem::path& unfinished, const std::filesystem::path& target);
     [[nodiscard]] std::filesystem::path UnfinishedPathOf(const std::filesystem::path& target);
-    // Only files with the exact name of a result, so nothing else in the folder is ever deleted.
+    // Matches strictly 32-hex-char .ccresult filenames so unrelated files in Folder are never evicted.
     [[nodiscard]] std::vector<StoredFile> ListResults(const std::filesystem::path& folder);
 }
 
@@ -181,7 +179,7 @@ StoreResult<std::vector<Artifact>> ArtifactStore::Load(const RecipeKey& key, std
         return std::unexpected(head.error());
     }
 
-    // the key is a hash, so equal bytes decide, as in RecipeTable
+    // Verify canonical recipe bytes (not just key hash) to detect collisions, matching RecipeTable.
     if (!std::ranges::equal(head->Recipe, recipe))
     {
         ++counts.Rejected;
@@ -206,7 +204,7 @@ StoreResult<std::vector<Artifact>> ArtifactStore::Load(const RecipeKey& key, std
         outputs.push_back(std::move(artifact));
     }
 
-    // the time of the last write is the time of the last use: deleteOverLimit reads it. A failure costs only the order
+    // Touch mtime for LRU eviction order in deleteOverLimit().
     std::error_code ignored;
     std::filesystem::last_write_time(path, std::filesystem::file_time_type::clock::now(), ignored);
     ++counts.Hits;
@@ -283,7 +281,7 @@ StoreError ArtifactStore::Write(const StoreEntry& entry) const
         return StoreError::Success;
     }
 
-    // Windows does not replace a file that is open. Another program can have stored the same result and show it now
+    // On Windows rename fails if another process has target mapped; succeed if a valid result is already present.
     const std::optional<SourceBytes> existing = detail::OpenSourceFile(target);
     const bool isStored = existing.has_value() && ReadHead(existing->Bytes, entry.Key).has_value();
 
@@ -351,7 +349,7 @@ StoreError ArtifactStore::AddName(std::string_view name, const RecipeKey& key)
 
     const std::filesystem::path path = namePath(name);
 
-    // never silently: the result that has the name now would lose its protection
+    // Refuse overwriting an existing pin so the previously named result cannot silently lose protection.
     if (std::filesystem::exists(path, error))
     {
         const StoreResult<std::vector<StoredName>> names = Names();
@@ -361,7 +359,7 @@ StoreError ArtifactStore::AddName(std::string_view name, const RecipeKey& key)
             return names.error();
         }
 
-        // through the file system, because it decides whether "Pangaea" and "pangaea" are one name
+        // Delegate case-sensitivity comparison to the filesystem via equivalent().
         const auto isThisName = [&](const StoredName& stored)
         {
             std::error_code ignored;
@@ -487,7 +485,7 @@ void ArtifactStore::removeUnfinishedFiles() const
 
     for (const std::filesystem::path& path : unfinished)
     {
-        // fails for a file that another program still writes, because that one is open
+        // Fails harmlessly if another process currently holds the .part file open.
         std::error_code ignored;
         std::filesystem::remove(path, ignored);
     }
@@ -497,7 +495,7 @@ void ArtifactStore::deleteOverLimit(const RecipeKey& newest)
 {
     const StoreResult<std::vector<StoredName>> names = Names();
 
-    // a name that cannot be read could protect any result, so nothing is deleted
+    // Abort eviction if any pin file is unreadable so a protected result cannot be deleted.
     if (!names.has_value())
     {
         reportProblem(std::format("a name file in \"{}\" cannot be read, so no old result is deleted",
@@ -526,7 +524,7 @@ void ArtifactStore::deleteOverLimit(const RecipeKey& newest)
             return;
         }
 
-        // a result larger than the limit would otherwise be deleted as soon as it is made
+        // Never evict the entry that was just written even if it alone exceeds MaxUnnamedBytes.
         if (file.Key == newest)
         {
             continue;
@@ -534,7 +532,7 @@ void ArtifactStore::deleteOverLimit(const RecipeKey& newest)
 
         std::error_code error;
 
-        // on Windows this fails while somebody shows the result, and then it goes another time
+        // On Windows remove() fails while mapped in a viewer; skip and retry on a later sweep.
         if (std::filesystem::remove(file.Path, error))
         {
             total -= file.Size;
@@ -604,7 +602,7 @@ namespace
         const std::span<const std::byte> afterHeader = file.subspan(sizeof(header));
         const uint64_t tableSize = uint64_t{ header.OutputCount } * sizeof(StoredOutput);
         const uint64_t available = afterHeader.size();
-        // one comparison at a time, so that no sum of file values can wrap
+        // Subtract incrementally to prevent uint64 overflow on untrusted file sizes.
         const bool headFits = header.FileSize == file.size() && tableSize <= available &&
                               header.RecipeSize <= available - tableSize &&
                               header.OriginSize <= available - tableSize - header.RecipeSize;
@@ -624,12 +622,12 @@ namespace
             return std::unexpected(cc::StoreError::Damaged);
         }
 
-        // the hash proves that Write made the table, so its offsets are inside FileSize
+        // Head hash validates that Write() generated the offset table within FileSize.
         StoredHead head;
         head.Outputs.resize(header.OutputCount);
         head.Recipe = afterHeader.subspan(static_cast<size_t>(tableSize), static_cast<size_t>(header.RecipeSize));
 
-        // an empty table has a null data()
+        // Guard memcpy against null data() when OutputCount == 0.
         if (tableSize > 0)
         {
             std::memcpy(head.Outputs.data(), afterHeader.data(), static_cast<size_t>(tableSize));
@@ -691,7 +689,7 @@ namespace
         return !error;
     }
 
-    // Two writers never share a name, also in two programs.
+    // Random suffix prevents temp-file collisions across concurrent writers and processes.
     std::filesystem::path UnfinishedPathOf(const std::filesystem::path& target)
     {
         std::random_device random;

@@ -10,7 +10,7 @@
 namespace cc::detail
 {
 
-// The standard library cannot wait for the disk, so a power loss here can leave a file with a hole. Verify finds it.
+// std::ofstream cannot fsync; a power loss can leave a torn file, which ArtifactStore::Verify() detects.
 bool WriteWholeFile(const std::filesystem::path& path, uint64_t byte_size, std::span<const FilePart> parts)
 {
     std::ofstream file{ path, std::ios::binary | std::ios::trunc };
