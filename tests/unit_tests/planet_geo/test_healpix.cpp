@@ -192,6 +192,14 @@ TEST(Healpix, FaceToDirection4MatchesScalar)
         const math::DoubleVector3x4 lanes = geo::HealpixFaceToDirection4(faces,
                                                                           math::DoubleVector{ xs[0], xs[1], xs[2], xs[3] },
                                                                           math::DoubleVector{ ys[0], ys[1], ys[2], ys[3] });
+        const geo::HealpixDirections batches = geo::HealpixFaceToDirection(
+            math::Batch<int32_t, 4>{ static_cast<int32_t>(faces[0]), static_cast<int32_t>(faces[1]),
+                                     static_cast<int32_t>(faces[2]), static_cast<int32_t>(faces[3]) },
+            math::Batch<double, 4>{ xs[0], xs[1], xs[2], xs[3] },
+            math::Batch<double, 4>{ ys[0], ys[1], ys[2], ys[3] });
+        EXPECT_TRUE(batches.X.CompareEqual(math::Batch<double, 4>{ lanes.x }).AllTrue());
+        EXPECT_TRUE(batches.Y.CompareEqual(math::Batch<double, 4>{ lanes.y }).AllTrue());
+        EXPECT_TRUE(batches.Z.CompareEqual(math::Batch<double, 4>{ lanes.z }).AllTrue());
         const std::array<double, 4> lx{ lanes.x.x(), lanes.x.y(), lanes.x.z(), lanes.x.w() };
         const std::array<double, 4> ly{ lanes.y.x(), lanes.y.y(), lanes.y.z(), lanes.y.w() };
         const std::array<double, 4> lz{ lanes.z.x(), lanes.z.y(), lanes.z.z(), lanes.z.w() };

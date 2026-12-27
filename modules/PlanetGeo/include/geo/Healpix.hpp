@@ -1,6 +1,7 @@
 #pragma once
 #ifndef DIAMOND_DOGS_GEO_HEALPIX_HPP
 #define DIAMOND_DOGS_GEO_HEALPIX_HPP
+#include "math/BatchDouble.hpp"
 #include "math/MathDouble.hpp"
 #include <array>
 #include <cstdint>
@@ -20,6 +21,14 @@ namespace geo
         uint32_t Face;
         double X;
         double Y;
+    };
+
+    // Four directions, one per lane
+    struct HealpixDirections
+    {
+        math::Batch<double, 4> X;
+        math::Batch<double, 4> Y;
+        math::Batch<double, 4> Z;
     };
 
     // The integer address of one pixel inside its base face
@@ -55,6 +64,11 @@ namespace geo
 
     // Four face points at once, one per lane: the same map as HealpixFaceToDirection, branch-free, within a few ulp
     // (math::SinCos is within 2 ulp)
+    [[nodiscard]] HealpixDirections HealpixFaceToDirection(math::Batch<int32_t, 4> faces,
+                                                           math::Batch<double, 4> x,
+                                                           math::Batch<double, 4> y) noexcept;
+
+    // The older form. New code uses Batch.
     [[nodiscard]] math::DoubleVector3x4 HealpixFaceToDirection4(const std::array<uint32_t, 4>& faces,
                                                                 math::DoubleVector x,
                                                                 math::DoubleVector y) noexcept;

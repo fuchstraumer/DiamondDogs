@@ -19,8 +19,7 @@ where 1 - |z| loses digits:
 - Face to direction: in a polar cap, sin(theta) comes from the ring distance from the pole, not from sqrt(1 - z^2).
 - Direction to face: the distance from the pole is sqrt(3 sin^2(theta) / (1 + |z|)), not sqrt(3 (1 - |z|)).
 
-`HealpixFaceToDirection4` is the same map for 4 face points at once (`math::DoubleVector`, AVX2 where the build has
-it). Both branches run and a select keeps one per lane; sin and cos come from `math::SinCos`. It stays within 4e-15
+`HealpixFaceToDirection` also takes 4 face points at once (`math::Batch<double, 4>`). Both branches run and a select keeps one per lane; sin and cos come from `math::SinCos`. It stays within 4e-15
 of the scalar map (worst seen 1.3e-15, under 0.01 mm at Earth radius): `SinCos` is within 2 ulp, and phi reaches 2 pi.
 
 **The map is not smooth everywhere.** Inside the 8 polar faces, along |z| = 2/3, its derivative jumps. Positions are
@@ -153,9 +152,9 @@ family and a colour. Thin beds inside a layer (`BedThickness_m`, `BedContrast`) 
 **Bent edges.** `BendStrataEdge` moves a point by noise from 60 km down, in octaves. Use it to read a map with coarse cells, so that its straight edges become natural lines.
 `StrataBend` in ddStrata returns the same shift (not the moved point) on the GPU.
 
-**Four points at once.** `StrataHash(IntVector4)`, `StrataNoise4` and `BendStrataEdge4` give the same bits as the
-scalar functions. The coordinates of the noise must be in [-2^31, 2^31). For `BendStrataEdge4`, this applies to each
-coordinate divided by the finest wavelength. cl does not fuse `a * b + c` and clang-cl does, so the lane code uses
+**Four points at once.** `StrataHash`, `StrataNoise` and `BendStrataEdge` also take a `math::Batch` of four, with the same bits
+as for one point. The functions with a 4 in the name are the older `DoubleVector` forms of the same code.
+The coordinates of the noise must be in [-2^31, 2^31). For `BendStrataEdge`, this applies to each coordinate divided by the finest wavelength. cl does not fuse `a * b + c` and clang-cl does, so the lane code uses
 a fused multiply-add only with clang.
 
 **The bedding normal** (the Megascans selector's request, 2026-12-14): the unit normal of the layer plane, up,
