@@ -20,6 +20,9 @@ struct GraphImpl;
 // graph's timeline.
 [[nodiscard]] bool SubmitSegments(GraphImpl& graph, int32_t frame_slot, uint64_t signal_value);
 
+// After a submit that succeeded: each supplier wait that it had is done for its lane.
+void DropSubmittedWaits(GraphImpl& graph);
+
 // Collects the timer blocks of the frames before `completed` + 1. With async compute, also merges the scopes of
 // the latest frame's segments (both lanes) into MergedTimings.
 void CollectTimings(GraphImpl& graph, uint64_t completed);

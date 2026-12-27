@@ -1447,6 +1447,7 @@ namespace
 
         // the most a Tick writes: every barrier of a plan, one wait per row and per target, every slot of every pass
         graph.WaitScratch.reserve(static_cast<size_t>(data.RowCount));
+        graph.SubmittedWaits.reserve(data.Uses.size());
         graph.NextImages.reserve(data.CopyRows.size());
         graph.Retired.reserve(data.CopyRows.size());
         graph.Destroys.reserve(data.CopyRows.size());

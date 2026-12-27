@@ -71,12 +71,16 @@ namespace
             --graph.SupplierWaitRows;
         }
 
-        if (supplier_wait.Value != 0u)
+        const bool waits = supplier_wait.Value != 0u && supplier_wait.Submitted;
+
+        if (waits)
         {
             ++graph.SupplierWaitRows;
         }
 
-        graph.Rows[row].SupplierWait = supplier_wait;
+        // only a graph with a compute queue has a second lane to wait on
+        graph.Rows[row].SupplierWait = waits ? supplier_wait : rhi::GpuWait{};
+        graph.Rows[row].SupplierWaitPending = { waits, waits && graph.ComputeQueue.IsValid() };
         graph.Rows[row].KindMismatch = false;
         graph.Rows[row].ImportChecked = false;
         graph.States[row].Readiness = ResourceReadiness::Pending;
@@ -406,6 +410,7 @@ namespace
             return TickResult{ .Status = TickStatus::Failed, .Ran = 0, .Skipped = counts.Skipped };
         }
 
+        DropSubmittedWaits(graph);
         slot.SignaledValue = signalValue;
         graph.LastSignaled = signalValue;
 
@@ -454,6 +459,19 @@ namespace
         }
 
         SupplyRow(*impl, row, std::move(future), rhi::ImageLayout::Undefined, rhi::GpuWait{});
+    }
+
+    void Graph::Supply(ResourceKey<Buffer> resource, rhi::ResourceFuture<GraphicsResource>&& future,
+                       const rhi::GpuWait& supplier_wait)
+    {
+        const int32_t row = impl->Compiled.ResourceIndexOf(resource.ToRef());
+
+        if (!IsImported(impl->Compiled.Data(), row, ResourceKind::Buffer))
+        {
+            return;
+        }
+
+        SupplyRow(*impl, row, std::move(future), rhi::ImageLayout::Undefined, supplier_wait);
     }
 
     void Graph::Supply(ResourceKey<Image> resource, rhi::ResourceFuture<GraphicsResource>&& future,

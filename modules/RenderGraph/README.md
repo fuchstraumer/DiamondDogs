@@ -162,6 +162,12 @@ Two graphs can Compile, Realize, poll `Ready` and be destroyed on two threads at
 - **A graph that pauses.** A plain `DestroyResource` waits for the last value that `ResourceContext::Tick` got for each registered timeline. A graph that reports `PendingValue()` and then does not submit holds back every later destroy. If a graph can pause, report `LastSubmit().Value` after each submit instead.
 - **Four timelines.** A `ResourceContext` registers `k_MaxConsumerTimelines` (4) at most. A graph past that limit works, and reports LM709 once. A plain `DestroyResource` does not wait for it, so use `DestroyResource(resource, graph.LastSubmit())`.
 
+### Sharing a resource between graphs
+Import the resource in both graphs, and give each `Supply` the other graph's `LastSubmit()`. The reader then waits for the write, and the writer waits for the read before it overwrites. A queue of another family can signal the timeline: `ResourceContext` shares its objects between the graphics, compute and transfer families, so there is no ownership transfer.
+- Keep the wait when the CPU already saw the value. It costs almost nothing, and it makes the other queue's writes visible.
+- Loom waits once per queue, in the first submit there that uses the object. The later submits on that queue are behind it. The supplier's semaphore can go once those first submits finished.
+- A wait on a value that the GPU has not reached holds the whole queue, not only the reader. To draw with the old contents until the new ones are done, call `Supply` only after the CPU sees the value.
+
 *Note on Vulkan sync validation:* The validation layer currently checks image layouts and draw attachments, but does not validate descriptor accesses inside shader-object compute dispatches. Barrier correctness for compute is covered by unit tests in `loom_tests`.
 
 ## WebGPU Backend (`loom_webgpu`)
@@ -228,7 +234,7 @@ Temporary workarounds waiting on Lodestone:
   - `LoomImageTest`: storage/sampled images, history rings, `WhenInputsChange`, `OnTrigger`, external `GpuWait`.
   - `LoomViewTest`: NV12 multi-planar image views.
   - `LoomMeshTest`: mesh shader draws (direct, indirect count, mixed with classic draws).
-  - `LoomAsyncTest`: async compute, compute -> graphics -> compute every frame with a new seed, against the CPU; one frame only; the single-queue fallback.
+  - `LoomAsyncTest`: async compute, compute -> graphics -> compute every frame with a new seed, against the CPU; one frame only; the single-queue fallback; two graphs that share a buffer across two compute queues.
   - `LoomThreadsTest`: two threads that Compile, Realize and destroy at the same time, each graph's words against the CPU; LM709.
   - `LoomDrawTest`: headless render pipeline (cull, depth prepass path list, GBuffer, lighting, fallback clear).
   - `LoomTriangleTest`: windowed swapchain presentation, resize/minimize, present modes, `FramePacer`.

@@ -181,13 +181,17 @@ namespace loom
         // keeps owning the buffer, and frees an old one only after LastSubmit() passes (CC-R4). A key that is not an
         // imported buffer of this graph is ignored.
         void Supply(ResourceKey<Buffer> resource, rhi::ResourceFuture<GraphicsResource>&& future);
+        // As above, and the graph's first submit on each queue that uses this object waits for `supplier_wait` on the GPU:
+        // work outside the graph (another graph's write, or a read of the old contents) that must end first. Later submits
+        // on that queue are behind that wait, so the graph drops it: the semaphore must live until the first such submit on
+        // each queue finishes. An empty wait (Value 0, or not Submitted) is the same as the form above. Vulkan only.
+        void Supply(ResourceKey<Buffer> resource, rhi::ResourceFuture<GraphicsResource>&& future,
+                    const rhi::GpuWait& supplier_wait);
         // An imported image's object, and the usage it is in when the graph gets it (its first barrier starts from
         // that usage's layout). The rules of the buffer form apply: a new epoch, and the supplier keeps owning it.
         void Supply(ResourceKey<Image> resource, rhi::ResourceFuture<GraphicsResource>&& future,
                     ImageUsageBits usage_at_handoff);
-        // As above, and every submit that uses this object first waits for `supplier_wait` on the GPU: outside work
-        // on another queue (a video encoder's read of the last frame's image) that must end before the graph writes it.
-        // An empty wait (Value 0, or not Submitted) is the same as the form above. Vulkan only.
+        // As above, with a wait: the rules of the buffer form with a wait apply.
         void Supply(ResourceKey<Image> resource, rhi::ResourceFuture<GraphicsResource>&& future,
                     ImageUsageBits usage_at_handoff, const rhi::GpuWait& supplier_wait);
         void Enable(PassKey pass, bool enabled);

@@ -47,7 +47,8 @@ a fact when you learn it, delete it when it stops being true, and let git keep t
   build/ninja-clang-cl --config Debug --target ..."` with VS 18 BuildTools, never VS 2022. Output to a scratchpad log. Never
   pipe a build into `Select-Object -First N`: it kills ninja.
 - **The usual set:** `loom_tests`, LoomCompute, Image, Draw, View, Mesh, Async, Threads, Iterate, `ContentGpuTest`, `GpuPyramidTest`,
-  `LoomTriangleTest --frames=120 --resize`: about 10 s in total. Then OceanFft and PlanetView (`--frames=400`; PlanetView
+  `LoomTriangleTest --frames=120 --resize`: about 10 s in total. `VideoEncodeTest` takes over a minute in Debug: run its scenarios in parallel (`--scenario=<name>`). Then OceanFft and
+  PlanetView (`--frames=400`; PlanetView
   needs `--capture=<dir> --time-my=<t>`), and PlanetContinuumSphere (`--order=6 --span-my=3 --validation=full`).
 - **Read-backs beside a live graph** use `tests/integration_tests/fixtures/DestroyAndWait`: a plain wait on a destroy runs its
   full timeout, because only `ResourceContext::Tick` reads the graph's timeline.
@@ -90,9 +91,10 @@ Order: CC-R8's fixes, then CC-R7, then CC-R6. The picks below are mine; she has 
   general queue. When CC-R6 lands, add overlapped Ticks there, and correct the README's "Queues" rule. Still open:
   - `SphereGpu.cpp:401` submits to the general queue itself. Uploads do too, with no transfer queue and one graphics queue.
   - The apps that call `vkDeviceWaitIdle`. GpuBatch makes one graph per shape, so it can pass the four-timeline limit.
-- **CC-R7, `Supply(ResourceKey<Buffer>, future, supplier_wait)`.** Rows and submits already handle it, and concurrent sharing
-  needs no ownership transfer. Trap: the wait repeats on each submit until the next Supply, so a dead supplier graph leaves a
-  dead semaphore. Pick: drop the wait once each queue submitted it and that submit finished (the image form changes too).
+- **CC-R7, `Supply(ResourceKey<Buffer>, future, supplier_wait)`: BUILT 2026-12-26, waits for her review.** A supplier wait is
+  pending per lane, and the first submit on that lane's queue that uses the row drops it (`DropSubmittedWaits`): a semaphore
+  wait also covers what is later in submission order. The image form does the same. Proof: `LoomAsyncTest` two-graphs.
+  Not tested: a row that each lane first uses in a different frame. The join on the general queue hides it until CC-R6.
 - **CC-R6, `RealizeInputs::SoleQueue`.** The whole graph uses `SubmitFrame` on that queue: no segments, no join. Barriers drop
   the graphics stages. Realize refuses draws, graphics uses, frame targets and the general queue; the affinity is ignored.
   Proof: a submit that waits on a host timeline blocks the general queue, and the graph must still finish with correct words.
