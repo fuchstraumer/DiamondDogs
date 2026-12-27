@@ -39,13 +39,15 @@ Do not copy those documents here. `docs/audit.md` gets one pointer line per sess
 - **Design scope can grow; build scope needs a consumer** (her words on 2026-11-06, in the plan section "Beyond
   content"). The first consumer is now PlanetGen's long runs. Noise mode A and B and FX come later.
 
-## 3. State (2026-12-27, on the laptop, branch `dev/gpu-solver` at `b4060cfc`)
+## 3. State (2026-12-27, on the laptop, branch `dev/gpu-solver` at `b33ea57a`)
 
 ### Resume here
 
-1. **RAM and disk limits (section 9), parts 1 to 4: built 2026-12-27.** Not committed. The module README has the rules, `HISTORY.md` the reasons (CC-EXEC-06, 07, CC-STORE-01, 02).
-2. **Next:** payload tags (section 7, item 2), then parts 5 and 6 of section 9, then the first long kind (tectonics, a child process, which states `RamBytes` and sets
-   `MaxMemoryBytes`), then the GPU items (the equal-node crash of section 8, items 3 and 1), then items 4 and 7, then 5.
+1. **Payload tags are built (2026-12-27), not committed.** The module README has the rule, `HISTORY.md` CC-INGEST-03 the reasons. No `planet.*` kind has a tag yet:
+   see "Tags to propose" below.
+2. **Next:** parts 5 and 6 of section 9 (pressure warning, save the authored graph), then the first long kind (tectonics, a child process, which states `RamBytes`, sets
+   `MaxMemoryBytes` and tags its checkpoint), then the GPU items (the equal-node crash of section 8, items 3 and 1, and the other half of item 2: `GpuImageShape` for
+   real formats, mips, layers, buffers and sampled reads), then items 4 and 7, then 5.
 3. **She said on 2026-12-26 that she barely understood the last round, and that she feels buried.** Explain each round in plain English before the next one:
    what was wrong, what it does now, and what she would notice. No type names first.
 
@@ -62,7 +64,7 @@ Do not copy those documents here. `docs/audit.md` gets one pointer line per sess
 
 - Committed: stop and progress (`d2072960`), the store on disk (`e6dbed42`), the GPU memory budget (`3098f216`), memory stated from the inputs, `Quality` removed and
   the commit gap fixed (`b4060cfc`). No real kind uses any of them yet.
-- Not committed: section 9, parts 1 to 4. She stages during the run.
+- Committed: section 9, parts 1 to 4 (`b33ea57a`). Not committed: the payload tags. She stages during the run.
 - `third_party/slang/` is untracked and not mine. Leave it out of a commit.
 
 ### Committed on 2026-12-26 (`20fbd933`, documents and scripts in `03d4cc91`)
@@ -78,7 +80,7 @@ bad `cc.Source` node in a graph file, the root that keeps its outputs after its 
 | Source files | `cc.Source`, `SourceTable`, `Artifact::ReadBytes`, `"file"` in graph files. The key is the hash of the contents. |
 | `WorkerThreads` | In `foundation/async`: `co_await workers.Run(work)`, no lock. `Executor::UseWorkers`, `Context::Workers`. |
 
-**Last results**, on the merged code (clang-cl Debug, `build/ninja-clang-cl`, zero validation messages): `content_compiler_tests` 201, `foundation_tests` 397,
+**Last results**, on the merged code (clang-cl Debug, `build/ninja-clang-cl`, zero validation messages): `content_compiler_tests` 209, `foundation_tests` 397,
 `planet_patch_tests` 26, `ContentGpuTest` eight scenarios, the climate kinds test. **MSVC was not run, and Release was not run.**
 
 ### Built before, committed
@@ -91,6 +93,15 @@ Keys (encoding version 2), recipes, ingestion, several outputs per kind, the exe
 - `planet.ExtractContinuumPatch` still has the path `RunDir` in its params, so a second run into one folder can return the old patch. It needs two `cc.Source`
   slots (the JSON and the archive) and a `ContinuumArchiveReader` over bytes: one parser with two sources, which that agent accepts.
 - `RefreshFrameCount` reads an archive that still grows. `cc` must never cache it.
+
+### Tags to propose (their owners decide; nothing was sent or changed)
+
+| Kind | Tag |
+|---|---|
+| `planet.ConnectedOceanPatch`, slot `Height` | `Field2D/HeightM` |
+| `planet.ExtractContinuumPatch`, output `StartM` | `Field2D/HeightM` |
+| `planet.ExtractContinuumPatch`, the other outputs; `planet.ClimateTile` | `Field2D/` and the quantity with its unit |
+| `planet.ClimateSphere` | A layout of its own, such as `Sphere/TempC`. It is stored as an N x 1 `Field2D` today, so a sphere fits every patch slot. |
 
 ### Gaps that remain
 
@@ -148,6 +159,8 @@ counts validation messages.
 
 ## 5. Log
 
+- **2026-12-27.** Built the payload tags. The open question of section 8 (layout or meaning) is answered with both, general part first. Trap: a shard variable that my own script
+  left set made a fault look like a race (`HISTORY.md`, CC-TEST-01).
 - **2026-12-27.** Built section 9, parts 1 to 4, after the compaction. 48 planted faults caught; four passed at first and got tests. A compile of single files with em++
   (`D:\emsdk\upstream\emscripten\em++`) found that `writeStored` was not a coroutine on the web. The fault script is `faults6.py` in the scratchpad.
 - **2026-12-27.** She read the budget code and asked for the same for RAM and disk, and for a warning and a safe exit in place of a crash. Section 9 is the result. She called this
@@ -340,7 +353,7 @@ All seven items are real. Additions and corrections:
 | Item | What the code says |
 |---|---|
 | 1 | Worse than written. **Two equal GPU nodes in one graph** are one recipe, and `Bind` keeps only the last node. A consumer linked to the other node finds a row that does not hold the image, and `SupplyAgain` asserts, because the image is still `Recorded`. Two programs that share a recipe reach the same assert. `ContentGpuTest` has no such graph. Also, a held image waits only for the timeline and the claims of the program that made it, not of another program that reads it. |
-| 2 | Agreed. All four `planet.*` kinds pass `CpuBytes` only, so a temperature fits a height slot. Open: does a tag name the layout or the meaning? `cc.Source` makes any bytes, so it needs a rule. |
+| 2 | **Tags done 2026-12-27; `GpuImageShape` is open.** Agreed. All four `planet.*` kinds pass `CpuBytes` only, so a temperature fits a height slot. Open: does a tag name the layout or the meaning? `cc.Source` makes any bytes, so it needs a rule. |
 | 3 | Agreed. It cannot reach `ArtifactStore`, because a stored kind has only `CpuBytes` outputs. Add: a failure is remembered for the session, so a failed allocation needs a way to be tried again. |
 | 4 | Agreed on reclaim. An arena frees all at once and recipes die one by one, so an arena fits scratch and not the recipes. `IngestResult` holds ids without a count, so reclaim needs a rule for who holds an id. |
 | 5 | Agreed. Rule to keep: if two ways to expand can give other bits, the choice is in the key. |

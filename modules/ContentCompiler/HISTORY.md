@@ -8,6 +8,7 @@ Topic-indexed log of design decisions, subtle invariant proofs, GPU retirement b
 |---|---|---|---|---|
 | CC-INGEST-01 | Ingestion | Decided | Added `SlotAlreadyConnected` beyond original plan; dual-path key parity (`ParamsBox` vs `MakeRecipeKey`) | `IngestValidation.*`, `RecipeTable.cpp` |
 | CC-INGEST-02 | Ingestion | Rejected | Built-in Preview/Final quality in every key; removed 2026-12-27 | `Quality`, `QualityUse`, `RecipeParams` |
+| CC-INGEST-03 | Ingestion | Decided | Payload tags: layout and meaning in one tag, a tag that says less fits, not in the key (2026-12-27) | `PayloadsFit`, `SlotPayloadMismatch` |
 | CC-EXEC-01 | Executor | Verified | `want()` walk invariants: why rows enter `Waiting` before pop, why `drainUnwants` defers, and diamond trace | `Executor.cpp`, `NodeRow.hpp` |
 | CC-EXEC-02 | Executor | Fixed | Sticky 3-state stop atomic prevents partial-result caching; unrequested `Stopped` caused infinite restart hang | `Executor.cpp`, `test_stop_and_progress.cpp` |
 | CC-EXEC-03 | Executor | Tuned | `SmallVector<RecipeId, 16>` (`64 B` inline) for walk lists vs `std::vector` for `NodeRow::Dependents` (`80` vs `136 B`) | `NodeRow.hpp`, `Executor.cpp` |
@@ -37,6 +38,16 @@ Topic-indexed log of design decisions, subtle invariant proofs, GPU retirement b
 - **What it was:** every key had a two-value quality, and a kind could state that it ignored it.
 - **Why it went:** no kind ever read it. The climate kinds did not state that they ignored it, so Preview and Final would have solved the same climate twice. Real resolutions are numbers (a HEALPix order), and they belong in the parameters.
 - **Cost:** every recipe key changed. It was done before any real result was on disk. The encoding version did not change, because blob keys use it too.
+
+### [CC-INGEST-03] Payload Tags (`Decided` · 2026-12-27)
+- **Symbols / Files:** `ContentTypes.hpp` (`PayloadsFit`), `KindRegistry.hpp` (`PayloadIsWellFormed`), `IngestValidation.cpp` (`CheckEdge`), `test_payloads.cpp`
+- **Rejected, C++ payload types:** authored graphs are data, and a graph file cannot name a C++ type (the author's decision).
+- **Rejected, a tag for the layout only:** a temperature has the layout of a height, so the mistake that the tags are for would pass.
+- **Rejected, a tag for the meaning only:** `field.ScaleBias` works on every field, and would need a list of all meanings.
+- **Chosen:** both, general part first, and a tag that says less fits in both directions. Kinds without tags connect as before, so each owner can add tags one kind at a time.
+- **Not in the key:** a tag does not change the bytes. In the key, each new tag would discard every stored result of that kind.
+- **Known hole:** a general kind forgets the meaning. A rule such as "this output has the tag of that slot" would close it. No kind needs it yet.
+- **Planted faults:** 15, all caught; two unchanged copies passed. Nine of them were in headers and stop the test file from compiling.
 
 ---
 

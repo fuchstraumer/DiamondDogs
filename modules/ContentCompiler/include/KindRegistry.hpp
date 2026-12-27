@@ -23,6 +23,28 @@ namespace cc
 {
     namespace detail
     {
+        // Empty, or parts of letters, digits, '_', '-' and '.' with one '/' between them.
+        constexpr bool PayloadIsWellFormed(std::string_view payload) noexcept
+        {
+            bool isPartEmpty = true;
+
+            for (const char character : payload)
+            {
+                const bool isLetter = (character >= 'a' && character <= 'z') || (character >= 'A' && character <= 'Z');
+                const bool isDigit = character >= '0' && character <= '9';
+                const bool isMark = character == '_' || character == '-' || character == '.';
+
+                if (character == '/' ? isPartEmpty : !(isLetter || isDigit || isMark))
+                {
+                    return false;
+                }
+
+                isPartEmpty = character == '/';
+            }
+
+            return payload.empty() || !isPartEmpty;
+        }
+
         constexpr bool SlotsAreWellFormed(std::span<const Slot> slots) noexcept
         {
             for (size_t index = 0; index < slots.size(); ++index)
@@ -30,7 +52,7 @@ namespace cc
                 const Slot& slot = slots[index];
 
                 const bool isIncomplete = slot.Name.empty() || slot.Use == SlotUse::Invalid ||
-                                          slot.Accepts == ArtifactKind::Invalid;
+                                          slot.Accepts == ArtifactKind::Invalid || !PayloadIsWellFormed(slot.Payload);
 
                 if (isIncomplete)
                 {
@@ -60,7 +82,10 @@ namespace cc
             {
                 const Output& output = outputs[index];
 
-                if (output.Name.empty() || output.Produces == ArtifactKind::Invalid)
+                const bool isIncomplete = output.Name.empty() || output.Produces == ArtifactKind::Invalid ||
+                                          !PayloadIsWellFormed(output.Payload);
+
+                if (isIncomplete)
                 {
                     return false;
                 }

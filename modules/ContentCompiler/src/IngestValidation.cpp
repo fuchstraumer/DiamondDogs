@@ -299,6 +299,14 @@ namespace
                 edge_index, output.Name, producerKind.Name, edge.FromNode, slot.Name);
             diagnostics.push_back(MakeNodeError(cc::DiagnosticCode::SlotKindMismatch, edge.ToNode, message));
         }
+        else if (!cc::PayloadsFit(output.Payload, slot.Payload))
+        {
+            const std::string message = std::format(
+                R"(edge {}: output "{}" of kind "{}" of node {} is "{}", and slot "{}" of kind "{}" takes "{}")",
+                edge_index, output.Name, producerKind.Name, edge.FromNode, output.Payload, slot.Name,
+                consumerKind.Name, slot.Payload);
+            diagnostics.push_back(MakeNodeError(cc::DiagnosticCode::SlotPayloadMismatch, edge.ToNode, message));
+        }
     }
 
     void CheckRequiredSlots(const cc::KindRegistry& registry, const cc::detail::ValidatedGraph& validated,

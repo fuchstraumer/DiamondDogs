@@ -61,6 +61,23 @@ registry.Freeze();
 
 - **Compile-time rules:** Slot names must be unique per kind; at least one output is required; output names must be non-empty and unique with a valid `Produces` kind; `Params` must be default-constructible (for JSON decoding). Registering a duplicate name returns `DuplicateKindName`; registering after `Freeze()` asserts.
 - **Multiple outputs:** A single kind may declare multiple `Output` entries (e.g., `Height`, `Normal`, `Stats`) of mixed `CpuBytes` and `GpuImage` kinds.
+- **Payload tags:** a `Slot` and an `Output` may have a fourth value that tells what the bytes are, from general to exact: the layout, then the meaning.
+
+  ```cpp
+  cc::Slot{ "Height", cc::SlotUse::Required, cc::ArtifactKind::CpuBytes, "Field2D/HeightM" },
+  ```
+
+  Ingestion refuses an edge if the tags do not fit. Two tags fit if one is the start of the other, in whole parts:
+
+  | Output | Slot | Result |
+  |---|---|---|
+  | `Field2D/HeightM` | `Field2D/HeightM` or `Field2D` | fits |
+  | `Field2D/TempC` | `Field2D/HeightM` | refused: another meaning |
+  | `Checkpoint` | `Field2D` | refused: another layout |
+  | `Field2D` | `Field2D/HeightM` | fits: the meaning is not known |
+  | no tag | any | fits: nothing is checked |
+
+  Put the unit in the meaning. A tag has letters, digits, `_`, `-` and `.`, with one `/` between parts; another form does not compile. The tag is not in the recipe key, so a tag can be added to a kind without a new `Version`. If the bytes change, raise the `Version`.
 - **Optional opt-ins on the kind struct:**
   - `StopUsage`: defaults to `StopUse::RunsToEnd`. Set `StopUse::StopsEarly` to enable cooperative cancellation.
   - `StoreUsage`: set `StoreUse::Disk` to cache results in `ArtifactStore` (compile-time restricted to `CpuBytes` outputs only).
@@ -87,13 +104,13 @@ There is no built-in preview or final quality. A kind that can work at several r
 
 ### Two-Phase Ingestion (`Ingest`)
 
-- **Phase 1 (Validate all):** Collects every diagnostic in deterministic order without early exit: node kinds/params (`UnknownKind`, `ParamsTypeMismatch`, `NaNParameter` with relative `FieldPath` like `Nested.Weights[2]`) → edges (`DanglingEdge`, `UnknownSlot`, `SlotAlreadyConnected`, `UnknownOutput`, `SlotKindMismatch` checked per output) → `MissingRequiredSlot` (also fires when an edge failed) → `CycleDetected` (walks backward from the lowest Kahn-unsorted node to report one exact cycle, excluding downstream non-cycle nodes).
+- **Phase 1 (Validate all):** Collects every diagnostic in deterministic order without early exit: node kinds/params (`UnknownKind`, `ParamsTypeMismatch`, `NaNParameter` with relative `FieldPath` like `Nested.Weights[2]`) → edges (`DanglingEdge`, `UnknownSlot`, `SlotAlreadyConnected`, `UnknownOutput`, then `SlotKindMismatch` or `SlotPayloadMismatch`, checked per output) → `MissingRequiredSlot` (also fires when an edge failed) → `CycleDetected` (walks backward from the lowest Kahn-unsorted node to report one exact cycle, excluding downstream non-cycle nodes).
 
   | Code | `Diagnostic::Nodes` contains |
   |---|---|
   | `UnknownKind`, `ParamsTypeMismatch`, `NaNParameter`, `MissingRequiredSlot` | the node |
   | `DanglingEdge` | the end of the edge that exists (none if both are missing) |
-  | `UnknownSlot`, `SlotAlreadyConnected`, `SlotKindMismatch` | the consumer |
+  | `UnknownSlot`, `SlotAlreadyConnected`, `SlotKindMismatch`, `SlotPayloadMismatch` | the consumer |
   | `UnknownOutput` | the producer |
   | `CycleDetected` | the nodes of one cycle in edge order, starting at the lowest index |
   | `MalformedGraphFile`, `InvalidParams`, `SourceFileNotReadable` (graph files) | the node, if the problem is in one |
@@ -134,7 +151,7 @@ There is no built-in preview or final quality. A kind that can work at several r
 
 ### External Files (`cc.Source` and `SourceTable`)
 
-External files enter as `cc.Source` nodes (`"file": "relative/path"` in place of `"params"`), never as path parameters. `SourceTable::Add` opens the file and hashes its contents; the hash becomes the node's parameter, so moving a file or saving identical bytes preserves cache keys. Pass the table to `executor.UseSources(sources)`. Output `Contents` is a zero-copy mapped `CpuBytes` artifact—always read `CpuBytes` artifacts via `Artifact::ReadBytes()` (not `.Bytes`).
+External files enter as `cc.Source` nodes (`"file": "relative/path"` in place of `"params"`), never as path parameters. `SourceTable::Add` opens the file and hashes its contents; the hash becomes the node's parameter, so moving a file or saving identical bytes preserves cache keys. Pass the table to `executor.UseSources(sources)`. Output `Contents` is a zero-copy mapped `CpuBytes` artifact—always read `CpuBytes` artifacts via `Artifact::ReadBytes()` (not `.Bytes`). `Contents` has no payload tag, because a file can be anything: a kind that reads one must check the bytes itself.
 
 ---
 
@@ -223,7 +240,7 @@ executor.UseStore(**store);
 
 ### Built-In CPU Field Kinds (`FieldKinds.hpp`)
 
-`RegisterFieldKinds(registry)` registers three 2D float-grid kinds (`uint32_t Width, Height` + row-major `float` samples via `MakeFieldArtifact` / `ReadFieldArtifact`, max `4096 × 4096`): `field.Const` (default size `0 × 0` intentionally fails if omitted), `field.ScaleBias` (`Scale = 1, Bias = 0`), and `field.Add` (matching dimensions required).
+`RegisterFieldKinds(registry)` registers three 2D float-grid kinds with the payload tag `k_FieldPayload` (`Field2D`) (`uint32_t Width, Height` + row-major `float` samples via `MakeFieldArtifact` / `ReadFieldArtifact`, max `4096 × 4096`): `field.Const` (default size `0 × 0` intentionally fails if omitted), `field.ScaleBias` (`Scale = 1, Bias = 0`), and `field.Add` (matching dimensions required).
 
 ### Teardown Order
 
@@ -262,6 +279,7 @@ The CPU core never touches Vulkan types: `Artifact::Gpu` holds an opaque `GpuArt
 
 ## Key Shortcuts, Caveats, and Non-Obvious Behavior
 
+- **A general kind forgets the meaning:** `field.ScaleBias` takes `Field2D/TempC` and makes a plain `Field2D`, which then fits a height slot. Ingestion checks one edge at a time and does not carry a tag through a kind.
 - **Append-only v0 `RecipeTable`:** Recipes are never garbage-collected during a session (only their cached artifacts are evicted).
 - **Non-`const` type-identity token:** `ParamsTypeIdentity<P>()` intentionally uses a non-`const` static variable so MSVC/clang-cl ICF cannot fold identical `const` tokens from distinct parameter structs to the same address.
 - **Windows file locking (`SourceTable` and `ArtifactStore`):** Memory-mapped files stay open on Windows, preventing external processes from overwriting a live source file or deleting an actively displayed `.ccresult` file. Write new runs to a new folder or destroy `SourceTable` first.
@@ -275,5 +293,5 @@ The CPU core never touches Vulkan types: `Artifact::Gpu` holds an opaque `GpuArt
 
 ## Tests
 
-- **CPU unit suite (`content_compiler_tests`):** Covers `KindRegistry`, `ParamsBox`, `RecipeTable` (including `InternComputed` collision tests), `Ingest`, `GraphJson` (11 tests), `FieldKinds` (14 tests), `SourceTable` (7), `ArtifactTable` (4), `Executor` (16 + 4 budget + 3 commit tests), `StopUse`/progress (13 + 1 worker test), memory budgets (14 on the queue alone, 13 GPU and 5 RAM through the executor), `Root::Retry` (3), `ArtifactStore` (33, mapped and stream backends), and CPU-only `GpuSeam` (5). `test_main.cpp` redirects Debug asserts to stderr and exits with code `3` (never opens blocking dialogs).
+- **CPU unit suite (`content_compiler_tests`):** Covers `KindRegistry`, `ParamsBox`, `RecipeTable` (including `InternComputed` collision tests), `Ingest`, payload tags (8 tests), `GraphJson` (11 tests), `FieldKinds` (14 tests), `SourceTable` (7), `ArtifactTable` (4), `Executor` (16 + 4 budget + 3 commit tests), `StopUse`/progress (13 + 1 worker test), memory budgets (14 on the queue alone, 13 GPU and 5 RAM through the executor), `Root::Retry` (3), `ArtifactStore` (33, mapped and stream backends), and CPU-only `GpuSeam` (5). `test_main.cpp` redirects Debug asserts to stderr and exits with code `3` (never opens blocking dialogs).
 - **GPU integration (`ContentGpuTest`):** Headless Vulkan with synchronization validation verifying 3-node chains against CPU `field.*` reference across edits, undo, same-frame double edits, topology changes, cached-image re-supply, zero transient budget, and busy-GPU image retirement (`RetirementsPending == 0`).

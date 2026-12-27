@@ -66,13 +66,31 @@ namespace cc
         std::string_view Name;
         SlotUse Use{ SlotUse::Invalid };
         ArtifactKind Accepts{ ArtifactKind::Invalid };
+        // What the bytes are, from general to exact: "Field2D/HeightM". Empty means unchecked. See PayloadsFit().
+        std::string_view Payload{};
     };
 
     struct Output
     {
         std::string_view Name;
         ArtifactKind Produces{ ArtifactKind::Invalid };
+        std::string_view Payload{};
     };
+
+    // Returns true if the tags are equal, or if one is the start of the other in whole parts. So a tag that says less
+    // fits, in both directions: "Field2D" fits "Field2D/HeightM", and "Field2D/TempC" does not.
+    [[nodiscard]] constexpr bool PayloadsFit(std::string_view produced, std::string_view accepted) noexcept
+    {
+        const std::string_view shorter = produced.size() < accepted.size() ? produced : accepted;
+        const std::string_view longer = produced.size() < accepted.size() ? accepted : produced;
+
+        if (shorter.empty())
+        {
+            return true;
+        }
+
+        return longer.starts_with(shorter) && (longer.size() == shorter.size() || longer[shorter.size()] == '/');
+    }
 }
 
 #endif // !DIAMOND_DOGS_CC_CONTENT_TYPES_HPP

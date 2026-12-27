@@ -46,7 +46,7 @@ namespace cc::gpufield
         static constexpr std::array<Slot, 0> Slots{};
         static constexpr std::array Outputs
         {
-            Output{ field::k_FieldOutput, ArtifactKind::GpuImage },
+            Output{ field::k_FieldOutput, ArtifactKind::GpuImage, field::k_FieldPayload },
         };
 
         static constexpr std::string_view ShaderModule{ k_ShaderModule };
@@ -68,11 +68,11 @@ namespace cc::gpufield
         using Params = field::ScaleBiasParams;
         static constexpr std::array Slots
         {
-            Slot{ "Source", SlotUse::Required, ArtifactKind::GpuImage },
+            Slot{ "Source", SlotUse::Required, ArtifactKind::GpuImage, field::k_FieldPayload },
         };
         static constexpr std::array Outputs
         {
-            Output{ field::k_FieldOutput, ArtifactKind::GpuImage },
+            Output{ field::k_FieldOutput, ArtifactKind::GpuImage, field::k_FieldPayload },
         };
 
         static constexpr std::string_view ShaderModule{ k_ShaderModule };
@@ -94,12 +94,12 @@ namespace cc::gpufield
         using Params = field::AddParams;
         static constexpr std::array Slots
         {
-            Slot{ "Left", SlotUse::Required, ArtifactKind::GpuImage },
-            Slot{ "Right", SlotUse::Required, ArtifactKind::GpuImage },
+            Slot{ "Left", SlotUse::Required, ArtifactKind::GpuImage, field::k_FieldPayload },
+            Slot{ "Right", SlotUse::Required, ArtifactKind::GpuImage, field::k_FieldPayload },
         };
         static constexpr std::array Outputs
         {
-            Output{ field::k_FieldOutput, ArtifactKind::GpuImage },
+            Output{ field::k_FieldOutput, ArtifactKind::GpuImage, field::k_FieldPayload },
         };
 
         static constexpr std::string_view ShaderModule{ k_ShaderModule };

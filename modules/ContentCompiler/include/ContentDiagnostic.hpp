@@ -43,6 +43,7 @@ namespace cc
         StoreProblem,
         // The kind states more RAM than the machine has.
         NotEnoughRam,
+        SlotPayloadMismatch,
     };
 
     struct Diagnostic

@@ -17,6 +17,7 @@ set(CONTENT_COMPILER_TEST_SOURCES
     test_field_kinds.cpp
     test_gpu_memory.cpp
     test_gpu_seam.cpp
+    test_payloads.cpp
     test_source_files.cpp
     test_stop_and_progress.cpp
 )

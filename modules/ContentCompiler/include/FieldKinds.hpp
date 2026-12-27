@@ -31,6 +31,8 @@ namespace cc::field
 
     inline constexpr uint64_t k_MaxSampleCount{ 4096ull * 4096ull };
     inline constexpr std::string_view k_FieldOutput{ "Field" };
+    // FieldSamples as bytes, or one float for each texel of a GPU image. Add a part for the meaning: "Field2D/HeightM".
+    inline constexpr std::string_view k_FieldPayload{ "Field2D" };
 
     [[nodiscard]] Artifact MakeFieldArtifact(const FieldSamples& field);
     [[nodiscard]] std::expected<FieldSamples, std::string> ReadFieldArtifact(const Artifact& artifact);
@@ -61,7 +63,7 @@ namespace cc::field
         static constexpr std::array<Slot, 0> Slots{};
         static constexpr std::array Outputs
         {
-            Output{ k_FieldOutput, ArtifactKind::CpuBytes },
+            Output{ k_FieldOutput, ArtifactKind::CpuBytes, k_FieldPayload },
         };
 
         static foundation::Task<KindResult> Run(const Params& params, Inputs inputs, Context& context);
@@ -74,11 +76,11 @@ namespace cc::field
         using Params = ScaleBiasParams;
         static constexpr std::array Slots
         {
-            Slot{ "Source", SlotUse::Required, ArtifactKind::CpuBytes },
+            Slot{ "Source", SlotUse::Required, ArtifactKind::CpuBytes, k_FieldPayload },
         };
         static constexpr std::array Outputs
         {
-            Output{ k_FieldOutput, ArtifactKind::CpuBytes },
+            Output{ k_FieldOutput, ArtifactKind::CpuBytes, k_FieldPayload },
         };
 
         static foundation::Task<KindResult> Run(const Params& params, Inputs inputs, Context& context);
@@ -91,12 +93,12 @@ namespace cc::field
         using Params = AddParams;
         static constexpr std::array Slots
         {
-            Slot{ "Left", SlotUse::Required, ArtifactKind::CpuBytes },
-            Slot{ "Right", SlotUse::Required, ArtifactKind::CpuBytes },
+            Slot{ "Left", SlotUse::Required, ArtifactKind::CpuBytes, k_FieldPayload },
+            Slot{ "Right", SlotUse::Required, ArtifactKind::CpuBytes, k_FieldPayload },
         };
         static constexpr std::array Outputs
         {
-            Output{ k_FieldOutput, ArtifactKind::CpuBytes },
+            Output{ k_FieldOutput, ArtifactKind::CpuBytes, k_FieldPayload },
         };
 
         static foundation::Task<KindResult> Run(const Params& params, Inputs inputs, Context& context);
