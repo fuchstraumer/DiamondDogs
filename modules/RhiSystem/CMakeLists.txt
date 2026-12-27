@@ -2,12 +2,6 @@
 OPTION(RHI_SYSTEM_USE_DEBUG_INFO "Enable debug info for RHI system" ON)
 OPTION(RHI_SYSTEM_VALIDATION_ENABLED "Enable validation for RHI system" ON)
 OPTION(RHI_SYSTEM_DEBUG_INFO_THREAD_ID "Enable thread ID in debug info for RHI system" ON)
-OPTION(RHI_SYSTEM_DEBUG_INFO_TIMESTAMPS "Enable timestamps in debug info for RHI system" ON)
-OPTION(RHI_SYSTEM_DEBUG_INFO_CALLING_FN "Enable calling function name in debug info for RHI system" OFF)
-
-# Graphics API selection - Vulkan is default
-set(RHI_SYSTEM_GRAPHICS_API "Vulkan" CACHE STRING "Graphics API to use (Vulkan, DirectX12)")
-set_property(CACHE RHI_SYSTEM_GRAPHICS_API PROPERTY STRINGS "Vulkan" "DirectX12")
 
 # the plain types (RhiFlags.hpp, RhiDefines.hpp, RhiHandle.hpp, RhiTypes.hpp), with no RHI: code that must not reach the
 # device links this target alone. The two folders also hold headers that include Vulkan. An include path links nothing,
@@ -23,7 +17,6 @@ bootstrap_assert_no_rhi(rhi_types)
 if(NOT EMSCRIPTEN)
     set(RHI_CORE_HEADERS
     "include/core/DebugUtilFns.hpp"
-    "include/core/ExtensionPack.hpp"
     "include/core/ExtensionWrangler.hpp"
     "include/core/RhiAssert.hpp"
     "include/core/RhiDefines.hpp"
@@ -38,7 +31,6 @@ set(RHI_CORE_SOURCES
     "src/core/DevicePlanner.cpp"
     "src/core/ExtensionWrangler.cpp"
     "src/core/FeatureChain.cpp"
-    "src/core/ExtensionPack.cpp"
     "src/core/RhiAssert.cpp"
     "src/core/RhiSystem.cpp")
 
@@ -103,20 +95,12 @@ ADD_MODULE(rhi_system
 # because RelWithDebInfo defines it too. PUBLIC, so every target that sees the header agrees on which classes it has
 target_compile_definitions(rhi_system PUBLIC "RHI_GPU_TIMERS_ENABLED=$<IF:$<CONFIG:Release,MinSizeRel>,0,1>")
 
-if(RHI_SYSTEM_GRAPHICS_API STREQUAL "Vulkan")
-    target_link_libraries(rhi_system PUBLIC ${Vulkan_LIBRARY})
-    target_include_directories(rhi_system PUBLIC ${Vulkan_INCLUDE_DIR})
-    target_compile_definitions(rhi_system PUBLIC RHI_SYSTEM_USE_VULKAN_CONF)
-    message(STATUS "RHI System: Using Vulkan as graphics API")
-elseif(RHI_SYSTEM_GRAPHICS_API STREQUAL "DX12")
-    message(FATAL_ERROR "DirectX 12 support not yet implemented")
-else()
-    message(FATAL_ERROR "Unknown RHI_SYSTEM_GRAPHICS_API: ${RHI_SYSTEM_GRAPHICS_API}. Supported values are Vulkan and DirectX12.")
-endif()
+target_link_libraries(rhi_system PUBLIC ${Vulkan_LIBRARY})
+target_include_directories(rhi_system PUBLIC ${Vulkan_INCLUDE_DIR})
+target_compile_definitions(rhi_system PUBLIC RHI_SYSTEM_USE_VULKAN_CONF)
 
 TARGET_LINK_LIBRARIES(rhi_system PUBLIC rhi_types ${Vulkan_LIBRARY} shader_bundle lodestone::client_library lodestone::client_interface)
 TARGET_INCLUDE_DIRECTORIES(rhi_system PUBLIC
-    "../../third_party/json/include"
     ${Vulkan_INCLUDE_DIR}
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/core"
@@ -146,14 +130,6 @@ IF(RHI_SYSTEM_DEBUG_INFO_THREAD_ID)
     TARGET_COMPILE_DEFINITIONS(rhi_system PUBLIC RHI_SYSTEM_DEBUG_INFO_THREAD_ID_CONF)
 ENDIF()
 
-IF(RHI_SYSTEM_DEBUG_INFO_TIMESTAMPS)
-    TARGET_COMPILE_DEFINITIONS(rhi_system PUBLIC RHI_SYSTEM_DEBUG_INFO_TIMESTAMPS_CONF)
-ENDIF()
-
-IF(RHI_SYSTEM_DEBUG_INFO_CALLING_FN)
-    TARGET_COMPILE_DEFINITIONS(rhi_system PUBLIC RHI_SYSTEM_DEBUG_INFO_CALLING_FN_CONF)
-ENDIF()
-
 find_package(Python COMPONENTS Interpreter REQUIRED)
 
 # Define paths for dependency tracking
@@ -163,30 +139,28 @@ set(RHI_SYSTEM_OUTPUT_HEADER "${CMAKE_CURRENT_BINARY_DIR}/GeneratedExtensionHead
 # the (struct, member) to (sType, offset) table that device creation uses to set one feature member
 set(RHI_SYSTEM_FEATURE_TABLE_HEADER "${CMAKE_CURRENT_BINARY_DIR}/GeneratedFeatureTable.hpp")
 
-if (RHI_SYSTEM_GRAPHICS_API STREQUAL "Vulkan")
-    add_custom_command(
-        OUTPUT "${RHI_SYSTEM_OUTPUT_HEADER}" "${RHI_SYSTEM_FEATURE_TABLE_HEADER}"
-        COMMAND "${Python_EXECUTABLE}" "${RHI_SYSTEM_GENERATOR_SCRIPT}"
-                                    "-specDir=$ENV{VULKAN_SDK}" "-outputDir=${CMAKE_CURRENT_BINARY_DIR}"
-        DEPENDS "${RHI_SYSTEM_VK_XML_PATH}" "$ENV{VULKAN_SDK}/Include/vulkan/vulkan_core.h" "${RHI_SYSTEM_GENERATOR_SCRIPT}"
-        COMMENT "Generating extension lookup header (dependencies changed)"
-        VERBATIM
-    )
+add_custom_command(
+    OUTPUT "${RHI_SYSTEM_OUTPUT_HEADER}" "${RHI_SYSTEM_FEATURE_TABLE_HEADER}"
+    COMMAND "${Python_EXECUTABLE}" "${RHI_SYSTEM_GENERATOR_SCRIPT}"
+                                "-specDir=$ENV{VULKAN_SDK}" "-outputDir=${CMAKE_CURRENT_BINARY_DIR}"
+    DEPENDS "${RHI_SYSTEM_VK_XML_PATH}" "$ENV{VULKAN_SDK}/Include/vulkan/vulkan_core.h" "${RHI_SYSTEM_GENERATOR_SCRIPT}"
+    COMMENT "Generating extension lookup header (dependencies changed)"
+    VERBATIM
+)
 
-    set_source_files_properties("${RHI_SYSTEM_OUTPUT_HEADER}" "${RHI_SYSTEM_FEATURE_TABLE_HEADER}" PROPERTIES GENERATED TRUE)
+set_source_files_properties("${RHI_SYSTEM_OUTPUT_HEADER}" "${RHI_SYSTEM_FEATURE_TABLE_HEADER}" PROPERTIES GENERATED TRUE)
 
-    target_sources(rhi_system PRIVATE "${RHI_SYSTEM_OUTPUT_HEADER}" "${RHI_SYSTEM_FEATURE_TABLE_HEADER}")
+target_sources(rhi_system PRIVATE "${RHI_SYSTEM_OUTPUT_HEADER}" "${RHI_SYSTEM_FEATURE_TABLE_HEADER}")
 
-    # Custom target that depends on the output file
-    add_custom_target(rhi_system_generate_extension_headers
-        DEPENDS "${RHI_SYSTEM_OUTPUT_HEADER}" "${RHI_SYSTEM_FEATURE_TABLE_HEADER}"
-    )
+# Custom target that depends on the output file
+add_custom_target(rhi_system_generate_extension_headers
+    DEPENDS "${RHI_SYSTEM_OUTPUT_HEADER}" "${RHI_SYSTEM_FEATURE_TABLE_HEADER}"
+)
 
-    add_dependencies(rhi_system rhi_system_generate_extension_headers)
+add_dependencies(rhi_system rhi_system_generate_extension_headers)
 
-    # throw this in the modules subdir in the IDE, so it's at least not cluttering the root
-    set_target_properties(rhi_system_generate_extension_headers PROPERTIES FOLDER "Generators")
+# throw this in the modules subdir in the IDE, so it's at least not cluttering the root
+set_target_properties(rhi_system_generate_extension_headers PROPERTIES FOLDER "Generators")
 
-    target_include_directories(rhi_system PUBLIC "${CMAKE_CURRENT_BINARY_DIR}")
-endif()
+target_include_directories(rhi_system PUBLIC "${CMAKE_CURRENT_BINARY_DIR}")
 endif()

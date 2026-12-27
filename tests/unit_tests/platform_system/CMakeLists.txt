@@ -4,7 +4,6 @@ set(PLATFORM_SYSTEM_TEST_SOURCES
     TestMain.cpp
     TestPlatformSystem.cpp
     TestSwapchain.cpp
-    TestJsonConfig.cpp
     TestGlfwInput.cpp
     TestEdidRange.cpp)
 
@@ -17,5 +16,4 @@ target_include_directories(platform_system_tests PRIVATE
     "${CMAKE_SOURCE_DIR}/Modules/PlatformSystem/src"
     "${CMAKE_SOURCE_DIR}/foundation/include"
     "${CMAKE_SOURCE_DIR}/third_party"
-    "${CMAKE_SOURCE_DIR}/third_party/json/include"
     "${Vulkan_INCLUDE_DIR}")

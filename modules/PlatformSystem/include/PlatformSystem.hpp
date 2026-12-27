@@ -1,17 +1,11 @@
 #pragma once
 #ifndef PLATFORM_SYSTEM_HPP
 #define PLATFORM_SYSTEM_HPP
-#include "events/PlatformEvents.hpp"
-#include "utility/Delegate.hpp"
 #include "PlatformTypes.hpp"
 #include <cstdint>
 #include <memory>
 #include <span>
 #include <vector>
-
-
-using ShouldResizeEvent = Delegate<void(const Events::ShouldResizeEventData&, void* user_data)>;
-using ShouldCloseEvent = Delegate<void(void* user_data)>;
 
 // PlatformSystem uses PImpl mostly to avoid any GLFW includes leaking into the public API
 struct PlatformSystemImpl;
@@ -22,6 +16,12 @@ namespace input
     class FrameAssembler;
 }
 
+namespace rhi
+{
+    class Instance;
+    class Device;
+}
+
 /**
  * @brief System that owns the core GLFW window and handles input events
  */
@@ -30,9 +30,7 @@ class PlatformWindowSystem
 
 public:
     
-    /** @brief Reads configuration values for the platform window and swapchain from given JSON path, and creates a default surface + swapchain alongside the window. */
-    PlatformWindowSystem(const char* json_path, void* rhi_instance, void* rhi_device);
-    /** @brief Uses a create info struct, and does not create a default surface or swapchain. Used primarily for unit testing. */
+    /** @brief Creates a window from `create_info` without creating a default surface or swapchain. */
     PlatformWindowSystem(const PlatformWindowCreateInfo& create_info);
     PlatformWindowSystem(const PlatformWindowSystem&) = delete;
     PlatformWindowSystem& operator=(const PlatformWindowSystem&) = delete;
@@ -44,22 +42,21 @@ public:
      * glfwGetRequiredInstanceExtensions. The names stay valid while this system exists. */
     [[nodiscard]] std::span<const char* const> RequiredInstanceExtensions() const noexcept;
     /** @brief Creates the window surface, before the physical device is chosen, so that device selection can check
-     * present support. Returns false when the surface could not be created. Does nothing when a surface exists.
-     * `rhi_instance` is an rhi::Instance. */
-    [[nodiscard]] bool CreateSurface(void* rhi_instance);
+     * present support. Returns false when the surface could not be created. Does nothing when a surface exists. */
+    [[nodiscard]] bool CreateSurface(rhi::Instance* rhi_instance);
     /** @brief Destroys the swapchain, then the surface. Call it before the instance is destroyed. */
     void DestroySurface();
     /** @brief The VkSurfaceKHR handle as an integer, or 0 when no surface exists. */
     [[nodiscard]] uint64_t GetSurfaceHandle() const noexcept;
 
-    // Default swapchain just uses display info that we got from window creation as creation parameters. Also creates a surface using display parameters
-    void CreateDefaultSwapchain(void* rhi_instance, void* rhi_device);
+    // Default swapchain uses display info from window creation. Creates a surface if one does not exist yet.
+    void CreateDefaultSwapchain(rhi::Instance* rhi_instance, rhi::Device* rhi_device);
     /** @brief Returns the pairs that the window's surface offers, in driver order. Creates the surface when the window has none.
-     * The HDR pairs need `VK_EXT_swapchain_colorspace`. */
-    [[nodiscard]] std::vector<SurfaceFormatPair> QuerySurfaceFormats(void* rhi_instance, void* rhi_device);
+     * The HDR pairs need `VK_EXT_swapchain_colorspace`. Returns an empty vector if surface creation fails. */
+    [[nodiscard]] std::vector<SurfaceFormatPair> QuerySurfaceFormats(rhi::Instance* rhi_instance, rhi::Device* rhi_device);
     /** @brief Like CreateDefaultSwapchain, but with exactly `surface_format`, which must come from QuerySurfaceFormats.
-     * Throws when the surface does not offer it. Sets no HDR metadata. */
-    void CreateSwapchainWithSurfaceFormat(void* rhi_instance, void* rhi_device, const SurfaceFormatPair& surface_format);
+     * Sets no HDR metadata. */
+    void CreateSwapchainWithSurfaceFormat(rhi::Instance* rhi_instance, rhi::Device* rhi_device, const SurfaceFormatPair& surface_format);
     void CreateSwapchain(const SwapchainCreateInfo& create_info);
     void DestroySwapchain();
     /** @brief Recreates the active swapchain at the window's current size, with its last create info. Call it after
@@ -68,9 +65,6 @@ public:
     [[nodiscard]] const Swapchain* GetActiveSwapchain() const noexcept;
     /** @brief Returns the mutable swapchain, for Swapchain::SetHdrMetadata. */
     [[nodiscard]] Swapchain* GetActiveSwapchain() noexcept;
-
-    void AddShouldResizeEventListener(const ShouldResizeEvent& listener, void* user_data);
-    void AddShouldCloseEventListener(const ShouldCloseEvent& listener, void* user_data);
 
     /** @brief Sets the assembler that receives the input events of this window, or null to discard them. A non-null
      * assembler at once receives one focus event with the real focus state of the window. The caller keeps the
@@ -101,10 +95,6 @@ public:
     void SetWindowSize(int w, int h);
     void GetWindowPos(int& x, int& y) const;
     void GetFramebufferSize(int& w, int& h) const;
-    void GetCursorPosition(double& x, double& y) const;
-    void SetCursorPosition(double x, double y);
-    [[nodiscard]] int GetWindowAttribute(int attrib) const;
-    void SetWindowAttribute(int attrib, int value);
     void SetWindowShouldClose(bool should_close);
 
     static bool IsHDREnabledOnSystem() noexcept;

@@ -360,7 +360,7 @@ void SetWindowsMonitorMappings()
     LONG result = GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &pathCount, &modeCount);
     if (result != ERROR_SUCCESS)
     {
-        throw std::runtime_error("Failed to get display config buffer sizes.");
+        return;
     }
 
     const std::vector<DxgiOutputColorData> dxgiOutputs = QueryDxgiOutputColorData();
@@ -512,6 +512,11 @@ DisplayInfo RetrievePlatformPrimaryDisplayInfo() noexcept
     if (k_GWindowsMonitorInfoMap.empty())
     {
         SetWindowsMonitorMappings();
+    }
+
+    if (k_GWindowsMonitorInfoMap.empty())
+    {
+        return DisplayInfo{};
     }
 
     const auto& monitor = k_GWindowsMonitorInfoMap.begin();

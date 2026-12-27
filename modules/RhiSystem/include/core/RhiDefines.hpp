@@ -4,8 +4,6 @@
 
 #ifdef RHI_SYSTEM_USE_VULKAN_CONF
     #define RHI_SYSTEM_USE_VULKAN 1
-#else
-    #define RHI_SYSTEM_USE_DX12 1
 #endif
 
 #endif // !DIAMOND_DOGS_RHI_DEFINES_HPP

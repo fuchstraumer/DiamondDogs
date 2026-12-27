@@ -7,8 +7,7 @@
 #include <utility>
 #include <vector>
 
-// Acquire, present and release (presentation plan P1). The reuse rules for each semaphore and fence are in the
-// PlatformSystem README.
+// Acquire, present, and release for Swapchain.
 namespace
 {
 
@@ -41,7 +40,7 @@ void SwapchainImpl::InitPresentation()
         return;
     }
 
-    const rhi::Device* device = reinterpret_cast<const rhi::Device*>(CreateInfo.RhiDevice);
+    const rhi::Device* device = CreateInfo.RhiDevice;
     PresentQueue = device->GetGeneralQueue().As<VkQueue>();
     Maintenance1 = !CorePresentationOnly && device->IsFeatureEnabled(k_SwapchainMaintenance1Feature);
 
@@ -491,7 +490,7 @@ VkSwapchainCreateFlagsKHR SwapchainImpl::ChoosePresentWait()
         return 0u;
     }
 
-    const rhi::Device* device = reinterpret_cast<const rhi::Device*>(CreateInfo.RhiDevice);
+    const rhi::Device* device = CreateInfo.RhiDevice;
     const VkPhysicalDevice physicalDevice = device->GetPhysicalDevice().As<VkPhysicalDevice>();
 
     const VkPhysicalDeviceSurfaceInfo2KHR surfaceInfo
@@ -568,7 +567,7 @@ PresentWaitStatus SwapchainImpl::WaitForPresent(uint64_t present_id, uint64_t ti
 
 VkSurfacePresentScalingCapabilitiesKHR SwapchainImpl::queryPresentModeSupport(VkPresentModeKHR mode)
 {
-    const rhi::Device* device = reinterpret_cast<const rhi::Device*>(CreateInfo.RhiDevice);
+    const rhi::Device* device = CreateInfo.RhiDevice;
     const VkPhysicalDevice physicalDevice = device->GetPhysicalDevice().As<VkPhysicalDevice>();
     VkSurfacePresentModeKHR modeInfo{ VK_STRUCTURE_TYPE_SURFACE_PRESENT_MODE_KHR, nullptr, mode };
 
@@ -612,7 +611,7 @@ bool SwapchainImpl::PresentModeUsable(VkPresentModeKHR mode) const noexcept
         return true;
     }
 
-    const rhi::Device* device = reinterpret_cast<const rhi::Device*>(CreateInfo.RhiDevice);
+    const rhi::Device* device = CreateInfo.RhiDevice;
     return device->IsFeatureEnabled(k_FifoLatestReadyFeature);
 }
 

@@ -4,17 +4,16 @@
 #include "RhiFlags.hpp"
 #include "RhiHandle.hpp"
 #include <cstdint>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
-#include <vulkan/vulkan_core.h>
 
 struct VkApplicationInfo;
+struct VkDebugUtilsMessengerCreateInfoEXT;
 
 namespace rhi 
 {
-
-    class ExtensionPack;
 
     class Instance 
     {
@@ -23,8 +22,9 @@ namespace rhi
                 const std::string& engine_name,
                 uint32_t app_version,
                 uint32_t engine_version,
+                uint32_t api_version,
                 ValidationLayers validation_level,
-                const ExtensionPack& extensions,
+                std::span<const std::string> instance_extensions,
                 const VkDebugUtilsMessengerCreateInfoEXT* debug_messenger_info = nullptr);
         
         ~Instance();
@@ -46,7 +46,10 @@ namespace rhi
         [[nodiscard]] const std::vector<std::string>& GetEnabledExtensions() const noexcept;
 
     private:
-        void createInstance(const VkApplicationInfo& app_info, const ExtensionPack& extensions, const VkDebugUtilsMessengerCreateInfoEXT* debug_messenger_info);
+        void createInstance(
+            const VkApplicationInfo& app_info,
+            std::span<const std::string> instance_extensions,
+            const VkDebugUtilsMessengerCreateInfoEXT* debug_messenger_info);
         void setupValidation();
         [[nodiscard]] bool checkLayerSupport(const std::vector<const char*>& required_layers) const;
         bool validationLayerHasExtension(const char* extension_name) const;

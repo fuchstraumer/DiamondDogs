@@ -2,7 +2,6 @@
 #include "DebugUtilFns.hpp"
 #include "Device.hpp"
 #include "DevicePlanner.hpp"
-#include "ExtensionPack.hpp"
 #include "ExtensionWrangler.hpp"
 #include "Instance.hpp"
 #include "RhiHandle.hpp"
@@ -58,7 +57,16 @@ namespace
 
 namespace rhi
 {
-    RhiSystem::RhiSystem() noexcept = default;
+    struct RhiSystemImpl
+    {
+        VkDebugUtilsMessengerEXT DebugUtilsMessenger{ VK_NULL_HANDLE };
+        PFN_vkDestroyDebugUtilsMessengerEXT DestroyDebugUtilsMessenger{ nullptr };
+    };
+
+    RhiSystem::RhiSystem() noexcept :
+        impl{ std::make_unique<RhiSystemImpl>() }
+    {
+    }
 
     RhiSystem::~RhiSystem()
     {
@@ -72,10 +80,10 @@ namespace rhi
             return StartResult(RhiSystemResultCode::AlreadyStarted, "", "StartInstance ran twice without Destroy");
         }
 
-        extensionPack = std::make_unique<ExtensionPack>(start_info.VkVersion);
+        vulkanApiVersion = ExtensionWrangler::ToVulkanApiVersion(start_info.VkVersion);
 
         // a wrangler with no physical device answers for instance extensions
-        const ExtensionWrangler wrangler(extensionPack->GetVulkanApiVersion(), VK_NULL_HANDLE);
+        const ExtensionWrangler wrangler(vulkanApiVersion, VK_NULL_HANDLE);
         std::vector<std::string> required;
         std::vector<std::string> wanted;
 
@@ -89,7 +97,7 @@ namespace rhi
 
             if (!wrangler.IsExtensionSupported(need.Name))
             {
-                extensionPack.reset();
+                vulkanApiVersion = 0u;
                 return StartResult(RhiSystemResultCode::InstanceExtensionMissing,
                                     need.Name,
                                     "neither the loader nor an enabled layer offers it");
@@ -98,18 +106,16 @@ namespace rhi
             required.emplace_back(need.Name);
         }
 
-        extensionPack->AddRequiredInstanceExtensions(std::move(required));
-        extensionPack->AddOptionalInstanceExtensions(std::move(wanted));
-        extensionPack->ResolveInstanceDependencies();
-
+        const ResolvedExtensions resolved = wrangler.ResolveInstanceExtensions(required, wanted);
         const VkDebugUtilsMessengerCreateInfoEXT messengerInfo = MessengerCreateInfo();
 
         vulkanInstance = std::make_unique<Instance>(std::string{ start_info.ApplicationName },
                                                     std::string{ start_info.EngineName },
                                                     start_info.AppVersion,
                                                     start_info.EngineVersion,
+                                                    vulkanApiVersion,
                                                     start_info.ValidationLevel,
-                                                    *extensionPack,
+                                                    resolved.Enabled,
                                                     RHI_SYSTEM_VALIDATION_ENABLED ? &messengerInfo : nullptr);
 
         if (!vulkanInstance->Handle().IsValid())
@@ -153,7 +159,7 @@ namespace rhi
         plans.reserve(physicalDevices.size());
         for (const VkPhysicalDevice physicalDevice : physicalDevices)
         {
-            plans.push_back(PlanDevice(physicalDevice, extensionPack->GetVulkanApiVersion(), start_info));
+            plans.push_back(PlanDevice(physicalDevice, vulkanApiVersion, start_info));
         }
 
         const DevicePlan* chosen = BestPlan(plans, true);
@@ -167,17 +173,25 @@ namespace rhi
                                 std::format("{}: {}", closest->DeviceName, closest->UnmetReason));
         }
 
-        // the dependencies of the planned extensions, and the split into enabled-by-name and core
-        extensionPack->SetPhysicalDevice(chosen->PhysicalDevice);
-        extensionPack->AddRequiredDeviceExtensions(chosen->Extensions);
+        // Resolve dependencies of the planned extensions and split core extensions out of the enabled list.
+        const ExtensionWrangler deviceWrangler(vulkanApiVersion, chosen->PhysicalDevice);
+        ExtensionWrangler::Result<ResolvedExtensions> resolved =
+            deviceWrangler.ResolveDeviceExtensions(chosen->Extensions, {});
 
-        try
+        if (!resolved.has_value())
         {
-            extensionPack->ResolveDeviceDependencies();
+            return StartResult(
+                RhiSystemResultCode::DeviceCreateFailed,
+                "",
+                std::format("Failed to resolve device extension dependencies: {}", static_cast<int>(resolved.error())));
         }
-        catch (const std::exception& error)
+
+        std::vector<const char*> enabledPointers;
+        enabledPointers.reserve(resolved->Enabled.size());
+
+        for (const std::string& name : resolved->Enabled)
         {
-            return StartResult(RhiSystemResultCode::DeviceCreateFailed, "", error.what());
+            enabledPointers.push_back(name.c_str());
         }
 
         // the plan is not const: the device takes its feature chain by move
@@ -187,8 +201,8 @@ namespace rhi
         logicalDevice = std::make_unique<Device>(vulkanInstance.get(),
                                                  plan.ApiVersion,
                                                  physicalDevice,
-                                                 extensionPack->GetDeviceExtensions(),
-                                                 extensionPack->GetCoreDeviceExtensions(),
+                                                 enabledPointers,
+                                                 std::move(resolved->Core),
                                                  std::move(plan.Enabled));
 
         if (!logicalDevice->Handle().IsValid())
@@ -254,24 +268,24 @@ namespace rhi
         }
     }
 
-    void RhiSystem::Update()
-    {
-
-    }
-
     void RhiSystem::Destroy()
     {
         // safe to call twice: the destructor calls it after an explicit Destroy
         logicalDevice.reset();
         // after the device, so that device destruction messages still reach our callback
-        if (debugUtilsMessenger != VK_NULL_HANDLE && vulkanInstance && destroyDebugUtilsMessenger != nullptr)
+        if (impl && impl->DebugUtilsMessenger != VK_NULL_HANDLE && vulkanInstance && impl->DestroyDebugUtilsMessenger != nullptr)
         {
-            destroyDebugUtilsMessenger(vulkanInstance->Handle().As<VkInstance>(), debugUtilsMessenger, nullptr);
+            impl->DestroyDebugUtilsMessenger(vulkanInstance->Handle().As<VkInstance>(), impl->DebugUtilsMessenger, nullptr);
         }
-        debugUtilsMessenger = VK_NULL_HANDLE;
-        destroyDebugUtilsMessenger = nullptr;
+
+        if (impl)
+        {
+            impl->DebugUtilsMessenger = VK_NULL_HANDLE;
+            impl->DestroyDebugUtilsMessenger = nullptr;
+        }
+
         vulkanInstance.reset();
-        extensionPack.reset();
+        vulkanApiVersion = 0u;
         enabledCapabilities.clear();
         deviceLimits = lodestone::manifest::DeviceLimits{};
     }
@@ -288,7 +302,7 @@ namespace rhi
 
     uint32_t RhiSystem::GetVulkanApiVersion() const noexcept
     {
-        return extensionPack->GetVulkanApiVersion();
+        return vulkanApiVersion;
     }
 
     void RhiSystem::createDebugUtilsMessenger()
@@ -304,23 +318,23 @@ namespace rhi
             const VkInstance instance = vulkanInstance->Handle().As<VkInstance>();
             const auto createFn = reinterpret_cast<PFN_vkCreateDebugUtilsMessengerEXT>(
                 vkGetInstanceProcAddr(instance, "vkCreateDebugUtilsMessengerEXT"));
-            destroyDebugUtilsMessenger = reinterpret_cast<PFN_vkDestroyDebugUtilsMessengerEXT>(
+            impl->DestroyDebugUtilsMessenger = reinterpret_cast<PFN_vkDestroyDebugUtilsMessengerEXT>(
                 vkGetInstanceProcAddr(instance, "vkDestroyDebugUtilsMessengerEXT"));
 
-            if (createFn == nullptr || destroyDebugUtilsMessenger == nullptr)
+            if (createFn == nullptr || impl->DestroyDebugUtilsMessenger == nullptr)
             {
-                destroyDebugUtilsMessenger = nullptr;
-                debugUtilsMessenger = VK_NULL_HANDLE;
+                impl->DestroyDebugUtilsMessenger = nullptr;
+                impl->DebugUtilsMessenger = VK_NULL_HANDLE;
                 return;
             }
 
             const VkDebugUtilsMessengerCreateInfoEXT messengerInfo = MessengerCreateInfo();
-            const VkResult result = createFn(instance, &messengerInfo, nullptr, &debugUtilsMessenger);
+            const VkResult result = createFn(instance, &messengerInfo, nullptr, &impl->DebugUtilsMessenger);
 
             if (result != VK_SUCCESS)
             {
-                destroyDebugUtilsMessenger = nullptr;
-                debugUtilsMessenger = VK_NULL_HANDLE;
+                impl->DestroyDebugUtilsMessenger = nullptr;
+                impl->DebugUtilsMessenger = VK_NULL_HANDLE;
                 return;
             }
         }

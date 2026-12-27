@@ -4,49 +4,14 @@
 #include "RhiFlags.hpp"
 #include "RhiTypes.hpp"
 #include "RhiHandle.hpp"
-#include <vector>
 #include <string>
 #include <span>
 #include <string_view>
 
 
-/** Contains shared structures used across the shader system: program creation input and reflection */
+/** Contains shared structures used across the shader system. */
 namespace rhi
 {
-
-    /**
-     * @brief Reflection data for specialization constants
-     */
-    struct SpecializationConstantReflection
-    {
-        uint32_t ConstantId;
-        std::string Name;
-        uint32_t SizeBytes;
-        std::string TypeName; // e.g., "uint", "float", "bool"
-        SpecializationConstant::ValueType DefaultValue;
-    };
-
-    /**
-     * @brief Reflection data for push constants
-     */
-    struct PushConstantReflection
-    {
-        std::string Name;
-        uint32_t Offset;
-        uint32_t Size;
-        ShaderStageFlags StageFlags;
-        std::string TypeName; // Struct type name if applicable
-        
-        // Nested member information for structured push constants (optional)
-        struct Member
-        {
-            std::string Name;
-            uint32_t Offset;
-            uint32_t Size;
-            std::string TypeName;
-        };
-        std::vector<Member> Members;
-    };
 
     // One binding of a descriptor set layout, as plain numbers. A ShaderBinaryCache key needs the contents of each
     // layout, and a layout handle cannot give them back. Type, Stages and Flags hold the Vulkan values
@@ -78,7 +43,7 @@ namespace rhi
             DescriptorLayouts{ descriptorLayouts }
         {
         }
-        std::span<const uint32_t> Bytecode{}; // SPIR-V or DXIL bytecode
+        std::span<const uint32_t> Bytecode{}; // SPIR-V bytecode
         ShaderStageFlags Stage = ShaderStageFlags::None;
         std::string EntryPointName = "main";
         // Push constants need to be provided separately since we don't reflect on them

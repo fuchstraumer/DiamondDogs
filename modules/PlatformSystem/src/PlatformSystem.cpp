@@ -9,65 +9,18 @@
 // rhi
 #include "Instance.hpp"
 #include "Device.hpp"
-#include "nlohmann/json_fwd.hpp"
 
-#include <algorithm>
 #include <cstdint>
+#include <cstdio>
 #include <memory>
+#include <print>
 #include <span>
-#include <stdexcept>
-#include <unordered_map>
-#include <string>
-#include <fstream>
-#include <string_view>
-#include <utility>
 #include <utility>
 
-#include "nlohmann/json.hpp"
 #include <vulkan/vulkan_core.h>
 #define GLFW_INCLUDE_VULKAN
 #include "GLFW/glfw3.h"
 
-static const std::unordered_map<std::string, PlatformWindowMode> k_WindowModeFromStrMap
-{
-    { "Windowed", PlatformWindowMode::Windowed },
-    { "Fullscreen", PlatformWindowMode::Fullscreen },
-    { "FullScreenWindowed", PlatformWindowMode::FullScreenWindowed },
-    { "MaximizedWindowed", PlatformWindowMode::MaximizedWindowed }
-};
-
-static const std::unordered_map<std::string, ColorSpace> k_ColorSpaceFromStrMap
-{
-    { "sRGB_Nonlinear", ColorSpace::sRGB_Nonlinear },
-    { "Display_P3_Nonlinear", ColorSpace::Display_P3_Nonlinear },
-    { "Extended_sRGB_Linear", ColorSpace::Extended_sRGB_Linear },
-    { "Display_P3_Linear", ColorSpace::Display_P3_Linear },
-    { "DCI_P3_Nonlinear", ColorSpace::DCI_P3_Nonlinear },
-    { "BT709_Linear", ColorSpace::BT709_Linear },
-    { "BT709_Nonlinear", ColorSpace::BT709_Nonlinear },
-    { "BT2020_Linear", ColorSpace::BT2020_Linear },
-    { "HDR10_ST2084", ColorSpace::HDR10_ST2084 },
-    { "HDR10_HLG", ColorSpace::HDR10_HLG },
-    { "Extended_sRGB_Nonlinear", ColorSpace::Extended_sRGB_Nonlinear },
-    { "PassThrough", ColorSpace::PassThrough },
-    { "DisplayNativeAMD", ColorSpace::DisplayNativeAMD }
-};
-
-static const std::unordered_map<std::string, PresentMode> k_PresentModeFromStrMap
-{
-    { "Immediate", PresentMode::Immediate },
-    { "VerticalSync", PresentMode::VerticalSync },
-    { "VerticalSyncRelaxed", PresentMode::VerticalSyncRelaxed },
-    { "VerticalSyncMailbox", PresentMode::VerticalSyncMailbox },
-    { "SharedDemandRefresh", PresentMode::SharedDemandRefresh },
-    { "SharedContinuousRefresh", PresentMode::SharedContinuousRefresh },
-    { "VerticalSyncLatestReady", PresentMode::VerticalSyncLatestReady }
-};
-
-// Pile of defaults for various values, used as fallback when config doesn't contain them
-constexpr static uint32_t k_DefaultInitialWidth = 800;
-constexpr static uint32_t k_DefaultInitialHeight = 600;
-constexpr static PlatformWindowMode k_DefaultWindowMode = PlatformWindowMode::Windowed;
 constexpr static ColorSpace k_DefaultColorSpace = ColorSpace::sRGB_Nonlinear;
 constexpr static PresentMode k_DefaultPresentMode = PresentMode::VerticalSync;
 constexpr static uint32_t k_DefaultSwapchainImageCount = 2;
@@ -75,158 +28,7 @@ constexpr static ImageFormat k_DefaultSDRFormat = CommonFormats::RGBA8_SRGB;
 // for now, this format seems to be common in retrieved metadata from the system APIs
 constexpr static ImageFormat k_DefaultHDRFormat = CommonFormats::HDR_A2R10G10B10;
 
-static void EnsureSurface(PlatformSystemImpl& impl, void* rhi_instance, void* rhi_device);
-
-PlatformWindowSystem::PlatformWindowSystem(const char* json_path, void* rhi_instance, void* rhi_device)
-{
-
-    // First, let's query the platform system to get display info. We can use this as fallbacks, and to know if HDR is supported and toggled on the system
-    const bool hdrEnabledOnSystem = IsHDREnabledOnSystem();
-    const DisplayInfo systemDisplayInfo = RetrievePlatformPrimaryDisplayInfo();
-
-    // Open up the JSON file
-    std::ifstream jsonFile(json_path);
-    if (!jsonFile.is_open())
-    {
-        throw std::runtime_error("Failed to open PlatformWindowSystem configuration JSON file.");
-    }
-
-    // Parse the JSON file
-    nlohmann::json jsonConfig;
-    jsonFile >> jsonConfig;
-    nlohmann::json platformJson;
-
-    // First check: is this a composite categorized configuration file, or a direct one?
-    if (jsonConfig.contains("PlatformWindowConfig"))
-    {
-        // alias to the actual config section we want
-        platformJson = jsonConfig["PlatformWindowConfig"];
-    }
-    else
-    {
-        platformJson = jsonConfig;
-    }
-
-    uint32_t initialWidth = k_DefaultInitialWidth;
-    if (platformJson.contains("InitialWindowWidth"))
-    {
-        initialWidth = platformJson.at("InitialWindowWidth");
-    }
-
-    uint32_t initialHeight = k_DefaultInitialHeight;
-    if (platformJson.contains("InitialWindowHeight"))
-    {
-        initialHeight = platformJson.at("InitialWindowHeight");
-    }
-
-    PlatformWindowMode windowMode = k_DefaultWindowMode;
-    if (platformJson.contains("InitialWindowMode"))
-    {
-        const std::string windowModeStr = platformJson.at("InitialWindowMode");
-        auto iter = k_WindowModeFromStrMap.find(windowModeStr);
-        if (iter != k_WindowModeFromStrMap.end())
-        {
-            windowMode = iter->second;
-        }
-    }
-
-    PresentMode presentMode = k_DefaultPresentMode;
-    if (platformJson.contains("PresentationMode"))
-    {
-        const std::string presentModeStr = platformJson.at("PresentationMode");
-        auto iter = k_PresentModeFromStrMap.find(presentModeStr);
-        if (iter != k_PresentModeFromStrMap.end())
-        {
-            presentMode = iter->second;
-        }
-    }
-
-    uint32_t swapchainImageCount = k_DefaultSwapchainImageCount;
-    if (platformJson.contains("SwapchainImageCount"))
-    {
-        uint32_t configImageCount = platformJson.at("SwapchainImageCount");
-        swapchainImageCount = std::max(2u, configImageCount);
-    }
-
-    ColorSpace desiredColorSpace = k_DefaultColorSpace;
-    // ignore JSON configuration if system has a valid detected color space to use and HDR is enabled, since that is more likely to be correct
-    if (systemDisplayInfo.ColorCapabilities.DetectedColorSpace != ColorSpace::Invalid && hdrEnabledOnSystem)
-    {
-        desiredColorSpace = systemDisplayInfo.ColorCapabilities.DetectedColorSpace;
-    }
-    else if (platformJson.contains("ColorSpace"))
-    {
-        const std::string colorSpaceStr = platformJson.at("ColorSpace");
-        auto iter = k_ColorSpaceFromStrMap.find(colorSpaceStr);
-        if (iter != k_ColorSpaceFromStrMap.end())
-        {
-            desiredColorSpace = iter->second;
-        }
-    }
-
-    bool enableHDR = hdrEnabledOnSystem;
-    if (platformJson.contains("EnableHDR"))
-    {
-        enableHDR = platformJson.at("EnableHDR");
-    }
-
-    // now grab EngineConfig to get the application name we'll use for the window title
-    std::string applicationName = "DiamondDogs Application";
-    if (jsonConfig.contains("EngineConfig"))
-    {
-        const nlohmann::json& engineJson = jsonConfig["EngineConfig"];
-        if (engineJson.contains("ApplicationName"))
-        {
-            applicationName = engineJson.at("ApplicationName");
-        }
-    }
-    else if (platformJson.contains("ApplicationName"))
-    {
-        applicationName = platformJson.at("ApplicationName");
-    }
-
-    PlatformWindowCreateInfo createInfo{};
-    createInfo.WindowName = applicationName.c_str();
-    createInfo.InitialWidth = initialWidth;
-    createInfo.InitialHeight = initialHeight;
-    createInfo.DesiredWindowMode = windowMode;
-    createInfo.BehaviorFlags.Resizable = true;
-    createInfo.BehaviorFlags.Moveable = true;
-    createInfo.BehaviorFlags.Decorated = true;
-    createInfo.BehaviorFlags.FocusOnShow = false;
-    createInfo.BehaviorFlags.CenterMouse = false;
-    
-    // Create the platform window system
-    impl = std::make_unique<PlatformSystemImpl>(createInfo);
-
-    // Now continue to create default surface + swapchain, since we have all the info we need and I don't see a situation in which we wouldn't do this together (yet)
-    impl->ActiveDisplay = PlatformWindowSystem::GetPrimaryDisplayInfo(); // for now, just use primary display. In future could allow config of this
-    EnsureSurface(*impl, rhi_instance, rhi_device);
-
-    SwapchainCreateInfo swapchainInfo{};
-    swapchainInfo.RhiDevice = rhi_device;
-    swapchainInfo.PlatformWindowHandle = impl->Window;
-    swapchainInfo.VkSurfaceHandle = impl->ActiveSurface->GetVkSurface();
-    swapchainInfo.MinImageCount = swapchainImageCount;
-    swapchainInfo.SwapchainPresentMode = presentMode;
-    swapchainInfo.RefreshRate = impl->ActiveDisplay.RefreshRateCapabilities.RefreshRate;
-    swapchainInfo.TryEnableHDR = enableHDR;
-    if (enableHDR)
-    {
-        swapchainInfo.SwapchainFormat = k_DefaultHDRFormat;
-        swapchainInfo.DesiredColorSpace = desiredColorSpace;
-        swapchainInfo.HdrColorCapabilities = systemDisplayInfo.ColorCapabilities;
-    }
-    else
-    {
-        swapchainInfo.SwapchainFormat = k_DefaultSDRFormat;
-        swapchainInfo.DesiredColorSpace = desiredColorSpace;
-    }
-    swapchainInfo.PlatformSystemPtr = this;
-    swapchainInfo.DisplayIndex = 0;
-
-    impl->ActiveSwapchain = std::make_unique<Swapchain>(swapchainInfo);
-}
+static bool EnsureSurface(PlatformSystemImpl& impl, rhi::Instance* rhi_instance);
 
 // Factory function
 PlatformWindowSystem::PlatformWindowSystem(const PlatformWindowCreateInfo& create_info) : impl(std::make_unique<PlatformSystemImpl>(create_info))
@@ -251,9 +53,12 @@ void PlatformWindowSystem::Destroy()
     impl.reset();
 }
 
-void PlatformWindowSystem::CreateDefaultSwapchain(void* rhi_instance, void* rhi_device)
+void PlatformWindowSystem::CreateDefaultSwapchain(rhi::Instance* rhi_instance, rhi::Device* rhi_device)
 {
-    EnsureSurface(*impl, rhi_instance, rhi_device);
+    if (!EnsureSurface(*impl, rhi_instance))
+    {
+        return;
+    }
 
     if (impl->ActiveSwapchain)
     {
@@ -262,7 +67,7 @@ void PlatformWindowSystem::CreateDefaultSwapchain(void* rhi_instance, void* rhi_
 
     const DisplayInfo& displayInfo = impl->ActiveDisplay;
     // an HDR color space needs VK_EXT_swapchain_colorspace, which the boot asks for as Wanted. Without it, SDR
-    const bool hasColorSpaces = static_cast<const rhi::Instance*>(rhi_instance)->HasExtension(VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME);
+    const bool hasColorSpaces = rhi_instance->HasExtension(VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME);
     const bool enableHDR = displayInfo.ColorCapabilities.hdrEnabled && hasColorSpaces;
 
     SwapchainCreateInfo createInfo{};
@@ -281,9 +86,12 @@ void PlatformWindowSystem::CreateDefaultSwapchain(void* rhi_instance, void* rhi_
     impl->ActiveSwapchain = std::make_unique<Swapchain>(createInfo);
 }
 
-std::vector<SurfaceFormatPair> PlatformWindowSystem::QuerySurfaceFormats(void* rhi_instance, void* rhi_device)
+std::vector<SurfaceFormatPair> PlatformWindowSystem::QuerySurfaceFormats(rhi::Instance* rhi_instance, rhi::Device* rhi_device)
 {
-    EnsureSurface(*impl, rhi_instance, rhi_device);
+    if (!EnsureSurface(*impl, rhi_instance))
+    {
+        return {};
+    }
 
     SwapchainCreateInfo createInfo{};
     createInfo.RhiDevice = rhi_device;
@@ -292,9 +100,12 @@ std::vector<SurfaceFormatPair> PlatformWindowSystem::QuerySurfaceFormats(void* r
     return Swapchain::QuerySurfaceFormats(createInfo);
 }
 
-void PlatformWindowSystem::CreateSwapchainWithSurfaceFormat(void* rhi_instance, void* rhi_device, const SurfaceFormatPair& surface_format)
+void PlatformWindowSystem::CreateSwapchainWithSurfaceFormat(rhi::Instance* rhi_instance, rhi::Device* rhi_device, const SurfaceFormatPair& surface_format)
 {
-    EnsureSurface(*impl, rhi_instance, rhi_device);
+    if (!EnsureSurface(*impl, rhi_instance))
+    {
+        return;
+    }
 
     if (impl->ActiveSwapchain)
     {
@@ -347,17 +158,6 @@ Swapchain* PlatformWindowSystem::GetActiveSwapchain() noexcept
     return impl->ActiveSwapchain.get();
 }
 
-// Event listener registration methods
-void PlatformWindowSystem::AddShouldResizeEventListener(const ShouldResizeEvent& listener, void* user_data)
-{
-    impl->AddShouldResizeEventListener(std::move(listener), user_data);
-}
-
-void PlatformWindowSystem::AddShouldCloseEventListener(const ShouldCloseEvent& listener, void* user_data)
-{
-    impl->AddShouldCloseEventListener(std::move(listener), user_data);
-}
-
 // Accessors
 const DisplayInfo& PlatformWindowSystem::GetActiveDisplayInfo() const noexcept
 {
@@ -376,7 +176,7 @@ PresentMode PlatformWindowSystem::GetPresentMode() const noexcept
 
 PlatformWindowMode PlatformWindowSystem::GetWindowMode() const noexcept
 {
-    return PlatformWindowMode();
+    return impl->WindowMode;
 }
 
 // Lifecycle methods
@@ -428,26 +228,6 @@ void PlatformWindowSystem::GetFramebufferSize(int& w, int& h) const
     glfwGetFramebufferSize(impl->Window, &w, &h);
 }
 
-void PlatformWindowSystem::GetCursorPosition(double& x, double& y) const
-{
-    glfwGetCursorPos(impl->Window, &x, &y);
-}
-
-void PlatformWindowSystem::SetCursorPosition(double x, double y)
-{
-    glfwSetCursorPos(impl->Window, x, y);
-}
-
-int PlatformWindowSystem::GetWindowAttribute(int attrib) const
-{
-    return glfwGetWindowAttrib(impl->Window, attrib);
-}
-
-void PlatformWindowSystem::SetWindowAttribute(int attrib, int value)
-{
-    glfwSetWindowAttrib(impl->Window, attrib, value);
-}
-
 void PlatformWindowSystem::SetWindowShouldClose(bool should_close)
 {
     glfwSetWindowShouldClose(impl->Window, should_close ? GLFW_TRUE : GLFW_FALSE);
@@ -471,15 +251,14 @@ std::span<const char* const> PlatformWindowSystem::RequiredInstanceExtensions() 
     return std::span<const char* const>{ extensions, extensionCount };
 }
 
-bool PlatformWindowSystem::CreateSurface(void* rhi_instance)
+bool PlatformWindowSystem::CreateSurface(rhi::Instance* rhi_instance)
 {
     if (impl->ActiveSurface)
     {
         return impl->ActiveSurface->IsValid();
     }
 
-    const rhi::Instance* instance = static_cast<const rhi::Instance*>(rhi_instance);
-    std::unique_ptr<PlatformSurface> surface = std::make_unique<PlatformSurface>(instance->Handle().Get(), impl->Window);
+    std::unique_ptr<PlatformSurface> surface = std::make_unique<PlatformSurface>(rhi_instance->Handle().Get(), impl->Window);
 
     if (!surface->IsValid())
     {
@@ -507,21 +286,21 @@ uint64_t PlatformWindowSystem::GetSurfaceHandle() const noexcept
     return impl->ActiveSurface->GetVkSurface();
 }
 
-// the old path: the device exists already, and a failure throws, as it did before the start path
-static void EnsureSurface(PlatformSystemImpl& impl, void* rhi_instance, void* /*rhi_device*/)
+static bool EnsureSurface(PlatformSystemImpl& impl, rhi::Instance* rhi_instance)
 {
     if (impl.ActiveSurface)
     {
-        return;
+        return impl.ActiveSurface->IsValid();
     }
 
-    const rhi::Instance* instance = static_cast<const rhi::Instance*>(rhi_instance);
-    std::unique_ptr<PlatformSurface> surface = std::make_unique<PlatformSurface>(instance->Handle().Get(), impl.Window);
+    std::unique_ptr<PlatformSurface> surface = std::make_unique<PlatformSurface>(rhi_instance->Handle().Get(), impl.Window);
 
     if (!surface->IsValid())
     {
-        throw std::runtime_error("Failed to create window surface!");
+        std::println(stderr, "PlatformWindowSystem: failed to create window surface");
+        return false;
     }
 
     impl.ActiveSurface = std::move(surface);
+    return true;
 }

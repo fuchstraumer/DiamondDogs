@@ -7,35 +7,9 @@
 #include <string_view>
 #include <vector>
 
-/** GPU timestamp scopes, for every build below Release: rhi_system sets RHI_GPU_TIMERS_ENABLED to 1 in Debug and
- *  RelWithDebInfo, and to 0 in Release and MinSizeRel. With 0 the same classes exist with empty inline bodies, so
- *  call sites need no #if, and no query pool is created.
- *
- *  One GpuTimers per queue that submits: graphics, async compute, transfer. Timestamps are only comparable within
- *  one queue, and each queue family has its own valid bits. A GpuTimerBlock is one command buffer's worth of scopes,
- *  and a ScopedGpuTimer is one begin/end pair inside it, nested like scopes in code:
- *
- *      rhi::GpuTimerBlock block(timers, cmd, frameNumber);
- *      {
- *          rhi::ScopedGpuTimer tick(block, "Ocean tick");
- *          ...
- *      }
- *      // later, in the coalesce step, once every frame before oldestUnfinishedFrame has passed its fence:
- *      timers.Collect(oldestUnfinishedFrame);
- *
- *  Each block carries a submission value that rises in submission order on its queue: a frame number, or the
- *  timeline semaphore value the submission signals. Collect frees only the blocks below the caller's completed value.
- *  Availability alone is not enough: a block's last timestamp is written before its command buffer finishes, and the
- *  host may only reset queries whose submitted commands have completed. Collect reads with
- *  VK_QUERY_RESULT_WITH_AVAILABILITY_BIT and never waits. The query pool is reset on the host, which works for every
- *  queue type (the transfer queue cannot record vkCmdResetQueryPool).
- *
- *  Threading, with no locks:
- *  - Recording: any number of threads at once, each with its own blocks. A block is taken with an atomic
- *    compare-exchange and handed back with a release store, and everything between belongs to its thread.
- *  - The coalesce step: Collect, Latest, TakeCompleted, Find and Name run on one thread at a time, for example at the
- *    start of each frame. They may run while other threads record.
- *  - From any thread: TakeBusyNanoseconds, DroppedBlocks, LostBlocks, Active and InactiveReason. */
+/** GPU timestamp scopes for Debug and RelWithDebInfo (RHI_GPU_TIMERS_ENABLED=1). In Release and MinSizeRel,
+ *  the same classes compile to empty inline no-ops so call sites need no #if guards.
+ *  One GpuTimers per submitting queue; Collect() is non-blocking and lock-free. */
 #ifndef RHI_GPU_TIMERS_ENABLED
 #define RHI_GPU_TIMERS_ENABLED 0
 #endif
