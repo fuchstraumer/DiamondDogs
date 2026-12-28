@@ -49,6 +49,51 @@ namespace
 
         return event;
     }
+
+    input::InputEvent MakePointer(input::InputEventKind kind, int32_t pointer_id, input::DeviceKind device,
+        float x, float y, int64_t timestamp_ns)
+    {
+        input::InputEvent event{};
+        event.TimestampNs = timestamp_ns;
+        event.Kind = kind;
+        event.Device = device;
+        event.PointerId = pointer_id;
+        event.X = x;
+        event.Y = y;
+
+        return event;
+    }
+
+    void ExpectReleasedAt(const input::ControlState& state, int64_t timestamp_ns, input::ControlId control)
+    {
+        EXPECT_FALSE(state.Down) << input::ToString(control);
+        EXPECT_TRUE(state.ReleasedThisFrame) << input::ToString(control);
+        EXPECT_EQ(state.LastChangeNs, timestamp_ns) << input::ToString(control);
+    }
+
+    void ExpectSynthesizedRelease(const input::InputEvent& release, int64_t timestamp_ns)
+    {
+        EXPECT_EQ(release.Kind, input::InputEventKind::ButtonUp);
+        EXPECT_TRUE(input::Any(release.Flags & input::EventFlags::Synthesized));
+        EXPECT_EQ(release.TimestampNs, timestamp_ns);
+    }
+
+    void ExpectSynthesizedCancel(const input::InputEvent& cancel, int32_t pointer_id, input::DeviceKind device,
+        int64_t timestamp_ns)
+    {
+        EXPECT_EQ(cancel.Kind, input::InputEventKind::PointerCancel);
+        EXPECT_EQ(cancel.PointerId, pointer_id);
+        EXPECT_EQ(cancel.Device, device);
+        EXPECT_EQ(cancel.TimestampNs, timestamp_ns);
+        EXPECT_TRUE(input::Any(cancel.Flags & input::EventFlags::Synthesized));
+    }
+
+    void ExpectCanceledState(const input::PointerState& pointer)
+    {
+        EXPECT_FALSE(pointer.Active);
+        EXPECT_TRUE(pointer.CanceledThisFrame);
+        EXPECT_FALSE(pointer.ReleasedThisFrame);
+    }
 }
 
 TEST(FrameAssembler, PressSetsDownAndTheEdgeFlag)
@@ -180,34 +225,14 @@ TEST(FrameAssembler, FocusLossReleasesEveryHeldControlWithSynthesizedEvents)
     const input::InputFrame& frame = assembler.FinishFrame();
 
     EXPECT_FALSE(frame.HasFocus());
+    ExpectReleasedAt(frame.State(input::ControlId::KeyW), 500, input::ControlId::KeyW);
+    ExpectReleasedAt(frame.State(input::ControlId::MouseLeft), 500, input::ControlId::MouseLeft);
+    ExpectReleasedAt(frame.State(input::ControlId::GamepadSouth), 500, input::ControlId::GamepadSouth);
 
-    const std::array<input::ControlId, 3> heldControls
-    {
-        input::ControlId::KeyW,
-        input::ControlId::MouseLeft,
-        input::ControlId::GamepadSouth,
-    };
-
-    for (input::ControlId control : heldControls)
-    {
-        const input::ControlState& state = frame.State(control);
-
-        EXPECT_FALSE(state.Down) << input::ToString(control);
-        EXPECT_TRUE(state.ReleasedThisFrame) << input::ToString(control);
-        EXPECT_EQ(state.LastChangeNs, 500) << input::ToString(control);
-    }
-
-    // the focus event, then three releases
     ASSERT_EQ(frame.Events().size(), 4u);
-
-    for (size_t eventIndex = 1; eventIndex < frame.Events().size(); ++eventIndex)
-    {
-        const input::InputEvent& release = frame.Events()[eventIndex];
-
-        EXPECT_EQ(release.Kind, input::InputEventKind::ButtonUp);
-        EXPECT_TRUE(input::Any(release.Flags & input::EventFlags::Synthesized));
-        EXPECT_EQ(release.TimestampNs, 500);
-    }
+    ExpectSynthesizedRelease(frame.Events()[1], 500);
+    ExpectSynthesizedRelease(frame.Events()[2], 500);
+    ExpectSynthesizedRelease(frame.Events()[3], 500);
 }
 
 TEST(FrameAssembler, FocusGainedSetsFocus)
@@ -357,4 +382,192 @@ TEST(FrameAssembler, AControlOutsideTheSpaceIsDroppedAndCounted)
 
     EXPECT_TRUE(frame.Events().empty());
     EXPECT_EQ(frame.DroppedEventCount(), 1);
+}
+
+TEST(FrameAssembler, MultiPointerLifecycleTracksPositionsAndEdges)
+{
+    input::FrameAssembler assembler(k_EventCapacity, k_TextCapacity);
+    assembler.StartFrame();
+    assembler.Append(MakePointer(input::InputEventKind::PointerDown, 1, input::DeviceKind::Touch, 10.0f, 20.0f, 100));
+    assembler.Append(MakePointer(input::InputEventKind::PointerDown, 2, input::DeviceKind::Pen, 50.0f, 60.0f, 110));
+
+    {
+        const input::InputFrame& frame = assembler.FinishFrame();
+
+        ASSERT_EQ(frame.Pointers().size(), 2u);
+        EXPECT_EQ(frame.ActivePointerCount(), 2);
+
+        const input::PointerState& first = frame.Pointers()[0];
+        EXPECT_EQ(first.Id, 1);
+        EXPECT_EQ(first.Device, input::DeviceKind::Touch);
+        EXPECT_EQ(first.DownTimestampNs, 100);
+        EXPECT_FLOAT_EQ(first.StartX, 10.0f);
+        EXPECT_FLOAT_EQ(first.StartY, 20.0f);
+        EXPECT_FLOAT_EQ(first.X, 10.0f);
+        EXPECT_FLOAT_EQ(first.Y, 20.0f);
+        EXPECT_FLOAT_EQ(first.PreviousX, 10.0f);
+        EXPECT_FLOAT_EQ(first.PreviousY, 20.0f);
+        EXPECT_TRUE(first.Active);
+        EXPECT_TRUE(first.PressedThisFrame);
+        EXPECT_FALSE(first.ReleasedThisFrame);
+        EXPECT_FALSE(first.CanceledThisFrame);
+    }
+
+    assembler.StartFrame();
+    assembler.Append(MakePointer(input::InputEventKind::PointerMove, 1, input::DeviceKind::Touch, 15.0f, 25.0f, 200));
+    assembler.Append(MakePointer(input::InputEventKind::PointerMove, 1, input::DeviceKind::Touch, 22.0f, 34.0f, 210));
+    assembler.Append(MakePointer(input::InputEventKind::PointerUp, 2, input::DeviceKind::Pen, 80.0f, 90.0f, 220));
+
+    {
+        const input::InputFrame& frame = assembler.FinishFrame();
+
+        ASSERT_EQ(frame.Pointers().size(), 2u);
+        EXPECT_EQ(frame.ActivePointerCount(), 1);
+
+        const input::PointerState& first = frame.Pointers()[0];
+        EXPECT_TRUE(first.Active);
+        EXPECT_FALSE(first.PressedThisFrame);
+        EXPECT_FLOAT_EQ(first.StartX, 10.0f);
+        EXPECT_FLOAT_EQ(first.StartY, 20.0f);
+        EXPECT_FLOAT_EQ(first.PreviousX, 10.0f);
+        EXPECT_FLOAT_EQ(first.PreviousY, 20.0f);
+        EXPECT_FLOAT_EQ(first.X, 22.0f);
+        EXPECT_FLOAT_EQ(first.Y, 34.0f);
+
+        const input::PointerState& second = frame.Pointers()[1];
+        EXPECT_FALSE(second.Active);
+        EXPECT_TRUE(second.ReleasedThisFrame);
+        EXPECT_FALSE(second.CanceledThisFrame);
+        EXPECT_FLOAT_EQ(second.X, 80.0f);
+        EXPECT_FLOAT_EQ(second.Y, 90.0f);
+    }
+
+    assembler.StartFrame();
+
+    {
+        const input::InputFrame& frame = assembler.FinishFrame();
+
+        ASSERT_EQ(frame.Pointers().size(), 1u);
+        EXPECT_EQ(frame.ActivePointerCount(), 1);
+        EXPECT_EQ(frame.Pointers()[0].Id, 1);
+        EXPECT_FLOAT_EQ(frame.Pointers()[0].PreviousX, 22.0f);
+        EXPECT_FLOAT_EQ(frame.Pointers()[0].PreviousY, 34.0f);
+    }
+}
+
+TEST(FrameAssembler, DuplicatePointerDownUpdatesActiveSlotPosition)
+{
+    input::FrameAssembler assembler(k_EventCapacity, k_TextCapacity);
+    assembler.StartFrame();
+    assembler.Append(MakePointer(input::InputEventKind::PointerDown, 5, input::DeviceKind::Touch, 10.0f, 20.0f, 100));
+    assembler.StartFrame();
+    assembler.Append(MakePointer(input::InputEventKind::PointerDown, 5, input::DeviceKind::Touch, 40.0f, 50.0f, 200));
+
+    const input::InputFrame& frame = assembler.FinishFrame();
+
+    ASSERT_EQ(frame.Pointers().size(), 1u);
+    EXPECT_EQ(frame.ActivePointerCount(), 1);
+    EXPECT_FLOAT_EQ(frame.Pointers()[0].StartX, 10.0f);
+    EXPECT_FLOAT_EQ(frame.Pointers()[0].X, 40.0f);
+    EXPECT_FLOAT_EQ(frame.Pointers()[0].Y, 50.0f);
+    EXPECT_FALSE(frame.Pointers()[0].PressedThisFrame);
+}
+
+TEST(FrameAssembler, PointerDownBeyondMaxPointersIsDroppedAndNotStored)
+{
+    input::FrameAssembler assembler(k_EventCapacity, k_TextCapacity);
+    assembler.StartFrame();
+
+    for (int32_t pointerIndex = 0; pointerIndex < input::k_MaxPointers; ++pointerIndex)
+    {
+        assembler.Append(MakePointer(
+            input::InputEventKind::PointerDown,
+            pointerIndex + 1,
+            input::DeviceKind::Touch,
+            static_cast<float>(pointerIndex),
+            0.0f,
+            100 + pointerIndex));
+    }
+
+    assembler.Append(MakePointer(
+        input::InputEventKind::PointerDown,
+        input::k_MaxPointers + 1,
+        input::DeviceKind::Touch,
+        99.0f,
+        99.0f,
+        999));
+
+    const input::InputFrame& frame = assembler.FinishFrame();
+
+    EXPECT_EQ(frame.Pointers().size(), static_cast<size_t>(input::k_MaxPointers));
+    EXPECT_EQ(frame.ActivePointerCount(), input::k_MaxPointers);
+    EXPECT_EQ(frame.Events().size(), static_cast<size_t>(input::k_MaxPointers));
+    EXPECT_EQ(frame.DroppedEventCount(), 1);
+}
+
+TEST(FrameAssembler, PointerMoveFoldsWhenEventListIsFullAndMatchesPointerId)
+{
+    input::FrameAssembler assembler(1, k_TextCapacity);
+    assembler.StartFrame();
+    assembler.Append(MakePointer(input::InputEventKind::PointerMove, 3, input::DeviceKind::Touch, 1.0f, 2.0f, 10));
+    assembler.Append(MakePointer(input::InputEventKind::PointerMove, 3, input::DeviceKind::Touch, 8.0f, 9.0f, 25));
+    assembler.Append(MakePointer(input::InputEventKind::PointerMove, 4, input::DeviceKind::Touch, 5.0f, 6.0f, 30));
+
+    const input::InputFrame& frame = assembler.FinishFrame();
+
+    ASSERT_EQ(frame.Events().size(), 1u);
+    EXPECT_EQ(frame.Events()[0].PointerId, 3);
+    EXPECT_FLOAT_EQ(frame.Events()[0].X, 8.0f);
+    EXPECT_FLOAT_EQ(frame.Events()[0].Y, 9.0f);
+    EXPECT_EQ(frame.Events()[0].TimestampNs, 25);
+    EXPECT_EQ(frame.DroppedEventCount(), 1);
+}
+
+TEST(FrameAssembler, FocusLossCancelsEveryActivePointerWithSynthesizedEvents)
+{
+    input::FrameAssembler assembler(k_EventCapacity, k_TextCapacity);
+    assembler.StartFrame();
+    assembler.Append(MakePointer(input::InputEventKind::PointerDown, 10, input::DeviceKind::Touch, 1.0f, 2.0f, 10));
+    assembler.Append(MakePointer(input::InputEventKind::PointerDown, 20, input::DeviceKind::Pen, 3.0f, 4.0f, 20));
+    assembler.StartFrame();
+    assembler.Append(MakeKind(input::InputEventKind::FocusLost, 500));
+
+    const input::InputFrame& frame = assembler.FinishFrame();
+
+    EXPECT_FALSE(frame.HasFocus());
+    ASSERT_EQ(frame.Pointers().size(), 2u);
+    EXPECT_EQ(frame.ActivePointerCount(), 0);
+    ExpectCanceledState(frame.Pointers()[0]);
+    ExpectCanceledState(frame.Pointers()[1]);
+
+    ASSERT_EQ(frame.Events().size(), 3u);
+    EXPECT_EQ(frame.Events()[0].Kind, input::InputEventKind::FocusLost);
+    ExpectSynthesizedCancel(frame.Events()[1], 10, input::DeviceKind::Touch, 500);
+    ExpectSynthesizedCancel(frame.Events()[2], 20, input::DeviceKind::Pen, 500);
+}
+
+TEST(FrameAssembler, CanceledPointersCompactOutOnNextFrame)
+{
+    input::FrameAssembler assembler(k_EventCapacity, k_TextCapacity);
+    assembler.StartFrame();
+    assembler.Append(MakePointer(input::InputEventKind::PointerDown, 10, input::DeviceKind::Touch, 1.0f, 2.0f, 10));
+    assembler.StartFrame();
+    assembler.Append(MakeKind(input::InputEventKind::FocusLost, 500));
+    assembler.StartFrame();
+
+    EXPECT_TRUE(assembler.FinishFrame().Pointers().empty());
+}
+
+TEST(FrameAssembler, TouchCaptureFlagIsExposedThroughIsTouchCaptured)
+{
+    input::FrameAssembler assembler(k_EventCapacity, k_TextCapacity);
+    assembler.StartFrame();
+    EXPECT_FALSE(assembler.FinishFrame().IsTouchCaptured());
+
+    assembler.SetCapture(input::CaptureFlags::Touch | input::CaptureFlags::Mouse);
+    const input::InputFrame& frame = assembler.FinishFrame();
+
+    EXPECT_TRUE(frame.IsTouchCaptured());
+    EXPECT_TRUE(frame.IsCaptured(input::ControlId::MouseLeft));
+    EXPECT_FALSE(frame.IsCaptured(input::ControlId::KeyA));
 }

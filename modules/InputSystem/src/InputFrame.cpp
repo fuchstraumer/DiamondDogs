@@ -61,6 +61,21 @@ namespace input
         return Any(capture & controlFlag);
     }
 
+    std::span<const PointerState> InputFrame::Pointers() const noexcept
+    {
+        return pointers;
+    }
+
+    int32_t InputFrame::ActivePointerCount() const noexcept
+    {
+        return activePointerCount;
+    }
+
+    bool InputFrame::IsTouchCaptured() const noexcept
+    {
+        return Any(capture & CaptureFlags::Touch);
+    }
+
     int32_t InputFrame::DroppedEventCount() const noexcept
     {
         return droppedEventCount;
@@ -100,6 +115,29 @@ namespace input
             state.ReleasedThisFrame = false;
             state.Delta = 0.0f;
         }
+
+        int32_t writeIndex = 0;
+
+        for (int32_t readIndex = 0; readIndex < pointerCount; ++readIndex)
+        {
+            const PointerState& source = pointers[static_cast<size_t>(readIndex)];
+
+            if (!source.Active)
+            {
+                continue;
+            }
+
+            PointerState& destination = pointers[static_cast<size_t>(writeIndex)];
+            destination = source;
+            destination.PreviousX = destination.X;
+            destination.PreviousY = destination.Y;
+            destination.PressedThisFrame = false;
+            destination.ReleasedThisFrame = false;
+            destination.CanceledThisFrame = false;
+            ++writeIndex;
+        }
+
+        pointerCount = writeIndex;
     }
 
     void FrameAssembler::Append(const InputEvent& event) noexcept
@@ -110,12 +148,25 @@ namespace input
             return;
         }
 
+        if (event.Kind == InputEventKind::PointerDown)
+        {
+            if (!applyPointerDown(event))
+            {
+                ++droppedEventCount;
+                return;
+            }
+
+            storeEvent(event);
+            return;
+        }
+
         applyToState(event);
         storeEvent(event);
 
         if (event.Kind == InputEventKind::FocusLost)
         {
             releaseHeldControls(event.TimestampNs);
+            cancelActivePointers(event.TimestampNs);
         }
     }
 
@@ -126,9 +177,21 @@ namespace input
 
     const InputFrame& FrameAssembler::FinishFrame() noexcept
     {
+        int32_t activeCount = 0;
+
+        for (int32_t pointerIndex = 0; pointerIndex < pointerCount; ++pointerIndex)
+        {
+            if (pointers[static_cast<size_t>(pointerIndex)].Active)
+            {
+                ++activeCount;
+            }
+        }
+
         frame.events = events;
         frame.text = text;
         frame.states = states;
+        frame.pointers = std::span<const PointerState>{ pointers.data(), static_cast<size_t>(pointerCount) };
+        frame.activePointerCount = activeCount;
         frame.cursorX = cursorX;
         frame.cursorY = cursorY;
         frame.hasFocus = hasFocus;
@@ -166,6 +229,15 @@ namespace input
             break;
         case InputEventKind::CursorPosition:
             applyCursorPosition(event);
+            break;
+        case InputEventKind::PointerMove:
+            applyPointerMove(event);
+            break;
+        case InputEventKind::PointerUp:
+            applyPointerUp(event);
+            break;
+        case InputEventKind::PointerCancel:
+            applyPointerCancel(event);
             break;
         default:
             break;
@@ -207,6 +279,100 @@ namespace input
     {
         cursorX = event.X;
         cursorY = event.Y;
+    }
+
+    bool FrameAssembler::applyPointerDown(const InputEvent& event) noexcept
+    {
+        const int32_t existingIndex = findActivePointerIndex(event.PointerId);
+
+        if (existingIndex >= 0)
+        {
+            PointerState& existing = pointers[static_cast<size_t>(existingIndex)];
+            existing.X = event.X;
+            existing.Y = event.Y;
+            return true;
+        }
+
+        if (pointerCount >= k_MaxPointers)
+        {
+            return false;
+        }
+
+        PointerState& added = pointers[static_cast<size_t>(pointerCount)];
+        added.Id = event.PointerId;
+        added.Device = event.Device;
+        added.DownTimestampNs = event.TimestampNs;
+        added.StartX = event.X;
+        added.StartY = event.Y;
+        added.X = event.X;
+        added.Y = event.Y;
+        added.PreviousX = event.X;
+        added.PreviousY = event.Y;
+        added.Active = true;
+        added.PressedThisFrame = true;
+        added.ReleasedThisFrame = false;
+        added.CanceledThisFrame = false;
+        ++pointerCount;
+        return true;
+    }
+
+    void FrameAssembler::applyPointerMove(const InputEvent& event) noexcept
+    {
+        const int32_t index = findActivePointerIndex(event.PointerId);
+
+        if (index < 0)
+        {
+            return;
+        }
+
+        PointerState& pointer = pointers[static_cast<size_t>(index)];
+        pointer.X = event.X;
+        pointer.Y = event.Y;
+    }
+
+    void FrameAssembler::applyPointerUp(const InputEvent& event) noexcept
+    {
+        const int32_t index = findActivePointerIndex(event.PointerId);
+
+        if (index < 0)
+        {
+            return;
+        }
+
+        PointerState& pointer = pointers[static_cast<size_t>(index)];
+        pointer.X = event.X;
+        pointer.Y = event.Y;
+        pointer.Active = false;
+        pointer.ReleasedThisFrame = true;
+    }
+
+    void FrameAssembler::applyPointerCancel(const InputEvent& event) noexcept
+    {
+        const int32_t index = findActivePointerIndex(event.PointerId);
+
+        if (index < 0)
+        {
+            return;
+        }
+
+        PointerState& pointer = pointers[static_cast<size_t>(index)];
+        pointer.Active = false;
+        pointer.CanceledThisFrame = true;
+    }
+
+    int32_t FrameAssembler::findActivePointerIndex(int32_t pointer_id) const noexcept
+    {
+        for (int32_t pointerIndex = 0; pointerIndex < pointerCount; ++pointerIndex)
+        {
+            const PointerState& pointer = pointers[static_cast<size_t>(pointerIndex)];
+
+            if (pointer.Active && pointer.Id == pointer_id)
+            {
+                return pointerIndex;
+            }
+        }
+
+        return -1;
     }
 
     void FrameAssembler::appendText(uint32_t code_point) noexcept
@@ -259,6 +425,29 @@ namespace input
             storeEvent(release);
         }
     }
+
+    void FrameAssembler::cancelActivePointers(int64_t timestamp_ns) noexcept
+    {
+        for (int32_t pointerIndex = 0; pointerIndex < pointerCount; ++pointerIndex)
+        {
+            const PointerState& pointer = pointers[static_cast<size_t>(pointerIndex)];
+
+            if (!pointer.Active)
+            {
+                continue;
+            }
+
+            InputEvent cancel{};
+            cancel.TimestampNs = timestamp_ns;
+            cancel.PointerId = pointer.Id;
+            cancel.Kind = InputEventKind::PointerCancel;
+            cancel.Device = pointer.Device;
+            cancel.Flags = EventFlags::Synthesized;
+
+            applyPointerCancel(cancel);
+            storeEvent(cancel);
+        }
+    }
 }
 
 namespace
@@ -278,10 +467,20 @@ namespace
 
     bool CanFold(const input::InputEvent& last, const input::InputEvent& event) noexcept
     {
+        if (last.Kind != event.Kind)
+        {
+            return false;
+        }
+
+        if (event.Kind == input::InputEventKind::PointerMove)
+        {
+            return last.PointerId == event.PointerId;
+        }
+
         const bool foldableKind = event.Kind == input::InputEventKind::AxisDelta ||
             event.Kind == input::InputEventKind::CursorPosition;
 
-        return foldableKind && last.Kind == event.Kind && last.Control == event.Control;
+        return foldableKind && last.Control == event.Control;
     }
 
     void Fold(input::InputEvent& last, const input::InputEvent& event) noexcept
@@ -304,10 +503,16 @@ namespace
     {
         switch (device)
         {
-        case input::DeviceKind::Keyboard: return input::CaptureFlags::Keyboard;
-        case input::DeviceKind::Mouse: return input::CaptureFlags::Mouse;
-        case input::DeviceKind::Gamepad: return input::CaptureFlags::Gamepad;
-        default: return input::CaptureFlags::Invalid;
+        case input::DeviceKind::Keyboard:
+            return input::CaptureFlags::Keyboard;
+        case input::DeviceKind::Mouse:
+            return input::CaptureFlags::Mouse;
+        case input::DeviceKind::Gamepad:
+            return input::CaptureFlags::Gamepad;
+        case input::DeviceKind::Touch:
+            return input::CaptureFlags::Touch;
+        default:
+            return input::CaptureFlags::Invalid;
         }
     }
 }

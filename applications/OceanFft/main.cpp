@@ -2,6 +2,8 @@
 #include "OceanShell.hpp"
 #include "io/UserFolders.hpp"
 #include "ArcballController.hpp"
+#include "ArcballInputAdapter.hpp"
+#include "InputFrame.hpp"
 #include "CommandBuffer.hpp"
 #include "Compile.hpp"
 #include "CompiledGraph.hpp"
@@ -338,12 +340,10 @@ namespace
         UiPass(ImGuiModule& imgui_module,
                ocean_loom::OceanShell& ocean_shell,
                const ocean_loom::PanelContext& panel_context,
-               ArcballCamera& camera,
                UiBackend ui_backend) noexcept :
             imgui{ &imgui_module },
             shell{ &ocean_shell },
             context{ panel_context },
-            camera{ &camera },
             backend{ ui_backend }
         {
         }
@@ -363,13 +363,14 @@ namespace
 
         // Before the Tick. forced: a capture waits, so the UI must be current in this frame. measured_seconds: the
         // real time since the last frame, for the frame time readout
-        void BeginTick(loom::Graph& graph, double delta_seconds, double measured_seconds, bool forced)
+        void BeginTick(loom::Graph& graph, double measured_seconds, bool forced)
         {
             // about the last 60 frames, as ImGui's own Framerate averages
             constexpr float k_FrameTimeWeight = 1.0f / 60.0f;
             const float measured = static_cast<float>(measured_seconds);
-            context.FrameSeconds = context.FrameSeconds > 0.0f ? context.FrameSeconds + (measured - context.FrameSeconds) * k_FrameTimeWeight
-                                                                : measured;
+            context.FrameSeconds = context.FrameSeconds > 0.0f
+                                       ? context.FrameSeconds + ((measured - context.FrameSeconds) * k_FrameTimeWeight)
+                                       : measured;
 
             if (backend == UiBackend::Official)
             {
@@ -380,9 +381,6 @@ namespace
             {
                 tickLoom(graph, forced);
             }
-
-            // the camera eases every frame, also between UI ticks
-            controller.Update(*camera, static_cast<float>(delta_seconds));
         }
 
         // After the Tick
@@ -484,62 +482,10 @@ namespace
             renderer->BeforeTick(graph);
         }
 
-        // Begins an ImGui frame, moves the camera from the input, and draws the panel. True when the panel changed a value
+        // Begins an ImGui frame and draws the panel. True when the panel changed a value
         bool runImGui()
         {
             imgui->BeginFrame();
-            ImGuiIO& io = ImGui::GetIO();
-            const CameraViewport viewport{ io.DisplaySize.x, io.DisplaySize.y };
-
-            const bool anyDragButton = ImGui::IsMouseDown(ImGuiMouseButton_Left) ||
-                                       ImGui::IsMouseDown(ImGuiMouseButton_Right) ||
-                                       ImGui::IsMouseDown(ImGuiMouseButton_Middle);
-            const bool wantDrag = !io.WantCaptureMouse && anyDragButton;
-
-            if (wantDrag && !dragging)
-            {
-                controller.BeginManipulation(*camera);
-                dragging = true;
-            }
-            else if (!wantDrag && dragging)
-            {
-                controller.EndManipulation();
-                dragging = false;
-            }
-
-            if (!io.WantCaptureMouse)
-            {
-                const ImVec2 delta = io.MouseDelta;
-                const math::Float2 cursor{ io.MousePos.x, io.MousePos.y };
-                const math::Float2 previousCursor{ io.MousePos.x - delta.x, io.MousePos.y - delta.y };
-
-                if (ImGui::IsMouseDragging(ImGuiMouseButton_Left))
-                {
-                    controller.Orbit(*camera, -delta.x * 0.005f, delta.y * 0.005f, CameraMotionKind::Drag);
-                }
-                else if (ImGui::IsMouseDragging(ImGuiMouseButton_Right) ||
-                         ImGui::IsMouseDragging(ImGuiMouseButton_Middle))
-                {
-                    controller.PanScreen(*camera, previousCursor, cursor, viewport);
-                }
-
-                if (std::abs(io.MouseWheel) > 0.0f)
-                {
-                    controller.ZoomAt(*camera, io.MouseWheel * 0.15f, cursor, viewport, CameraMotionKind::Step);
-                }
-
-                if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
-                {
-                    controller.Focus(*camera, cursor, viewport, 0.35f);
-                }
-            }
-
-            // F focuses the camera on the ocean under the cursor, as Unreal's F focuses its selection
-            if (!io.WantCaptureKeyboard && !io.WantCaptureMouse && ImGui::IsKeyPressed(ImGuiKey_F, false))
-            {
-                const math::Float2 cursor{ io.MousePos.x, io.MousePos.y };
-                controller.Focus(*camera, cursor, viewport, 0.35f);
-            }
 
             // a hidden UI draws nothing, so the image is transparent for a capture without UI
             if (hideUi)
@@ -558,14 +504,11 @@ namespace
         ImGuiModule* imgui;
         ocean_loom::OceanShell* shell;
         ocean_loom::PanelContext context;
-        ArcballCamera* camera;
         UiBackend backend;
-        std::unique_ptr<imgui_loom::Renderer> renderer{};
+        std::unique_ptr<imgui_loom::Renderer> renderer;
         UiTickPolicy policy{ UiTickPolicy::k_DefaultIntervals };
-        ArcballController controller{};
         ocean_loom::PanelChanges changes{};
         int32_t dropped{ 0 };
-        bool dragging{ false };
         bool rendered{ false };
         bool hideUi{ false };
         bool hiddenDrawn{ false };
@@ -818,8 +761,8 @@ namespace
 
     std::unique_ptr<loom::Graph> BuildGraph(const BuildArguments& arguments)
     {
-        constexpr ocean::TemporalTaaMode taaMode = ocean::TemporalTaaMode::Enabled;
-        constexpr ocean::TemporalAutoExposureMode autoExposureMode = ocean::TemporalAutoExposureMode::Enabled;
+        constexpr ocean::TemporalTaaMode k_TaaMode = ocean::TemporalTaaMode::Enabled;
+        constexpr ocean::TemporalAutoExposureMode k_AutoExposureMode = ocean::TemporalAutoExposureMode::Enabled;
 
         loom::GraphBuilder builder{ "Ocean.Graph", "Ocean.Shaders" };
         ocean_loom::InitializeGraph(builder);
@@ -832,12 +775,12 @@ namespace
                                     ocean::SurfaceWireframeMode::Fill);
         ocean_loom::RegisterLighting(builder,
                                      ocean::DeferredSpecularAaMode::Enabled,
-                                     taaMode,
-                                     autoExposureMode);
+                                     k_TaaMode,
+                                     k_AutoExposureMode);
         ocean_loom::RegisterComposite(
             builder,
-            taaMode,
-            autoExposureMode,
+            k_TaaMode,
+            k_AutoExposureMode,
             Delegate<void(loom::RecordContext&)>::Create<ocean_loom::OceanLoomTools,
                                                          &ocean_loom::OceanLoomTools::RecordManualExposure>(&arguments.Tools),
             arguments.Tonemapper,
@@ -892,10 +835,107 @@ namespace
         return std::move(*realized);
     }
 
+    struct FrozenLodState
+    {
+        std::optional<ocean_loom::HostQuadtreeParams> QuadtreeParams;
+        std::optional<std::array<math::Float4, 6>> FrustumPlanes;
+    };
+
+    void ApplyFrozenLod(bool freeze,
+                        FrozenLodState& frozen,
+                        ocean_loom::HostQuadtreeParams& quadtree_params,
+                        ocean::HostViewParameters& view_params) noexcept
+    {
+        if (!freeze)
+        {
+            frozen.QuadtreeParams.reset();
+            frozen.FrustumPlanes.reset();
+            return;
+        }
+
+        if (!frozen.QuadtreeParams.has_value())
+        {
+            frozen.QuadtreeParams = quadtree_params;
+            std::array<math::Float4, 6> planes{};
+
+            for (size_t i = 0; i < 6u; ++i)
+            {
+                planes[i] = view_params.FrustumPlanes[i];
+            }
+
+            frozen.FrustumPlanes = planes;
+        }
+
+        quadtree_params = *frozen.QuadtreeParams;
+
+        for (size_t i = 0; i < 6u; ++i)
+        {
+            view_params.FrustumPlanes[i] = (*frozen.FrustumPlanes)[i];
+        }
+    }
+
+    // Returns false when the loop should abort due to timeout or tick failure
+    bool HandleOceanTickStatus(const loom::TickResult& result,
+                               loom::Graph& graph,
+                               ocean_loom::OceanLoomTools& tools,
+                               int32_t& submitted,
+                               uint64_t& frame_number,
+                               ocean::ViewHistory& view_history,
+                               const ocean::ViewFrame& view_frame)
+    {
+        switch (result.Status)
+        {
+        case loom::TickStatus::Submitted:
+            tools.OnFrameSubmitted(graph.LastSubmit().Value);
+            ++submitted;
+            ++frame_number;
+            view_history = view_frame.Next;
+            return true;
+        case loom::TickStatus::NoFrameSlot:
+            if (!graph.WaitForFrameSlot(std::chrono::nanoseconds(k_TimeoutNs)))
+            {
+                std::cerr << "timed out on a frame slot\n" << graph.ExplainLastTick();
+                return false;
+            }
+
+            return true;
+        case loom::TickStatus::NothingToRun:
+        case loom::TickStatus::TargetNotReady:
+            return true;
+        case loom::TickStatus::Invalid:
+        case loom::TickStatus::Failed:
+            std::cerr << "Tick failed\n" << graph.ExplainLastTick();
+            return false;
+        }
+
+        return true;
+    }
+
+    struct InputAssemblerGuard
+    {
+        PlatformWindowSystem& Platform;
+
+        InputAssemblerGuard(PlatformWindowSystem& platform, input::FrameAssembler& assembler) :
+            Platform{ platform }
+        {
+            Platform.SetInputAssembler(&assembler);
+        }
+
+        ~InputAssemblerGuard()
+        {
+            Platform.SetInputAssembler(nullptr);
+        }
+
+        InputAssemblerGuard(const InputAssemblerGuard&) = delete;
+        InputAssemblerGuard& operator=(const InputAssemblerGuard&) = delete;
+    };
+
     // Returns false when a Tick fails
     bool RunFrames(WindowedBoot& boot,
                    loom::Graph& graph,
                    const ocean_loom::GraphImports& imports,
+                   ImGuiModule& imgui,
+                   input::FrameAssembler& assembler,
                    UiPass& ui,
                    ocean_loom::OceanLoomTools& tools,
                    ocean::OceanClock& clock,
@@ -911,8 +951,9 @@ namespace
         const ocean::CascadeTerms cascades = MakeCascadeTerms();
         ocean::FoamStepper foamStepper{};
         ocean::ViewHistory viewHistory{};
-        std::optional<ocean_loom::HostQuadtreeParams> frozenQuadtreeParams{};
-        std::optional<std::array<math::Float4, 6>> frozenFrustumPlanes{};
+        ArcballController controller{};
+        ArcballInputAdapter cameraInput{};
+        FrozenLodState frozenLod{};
 
         foundation::SystemPacerClock pacerClock{ k_PacerSpinMargin };
         const foundation::FramePacerSettings pacerSettings = PacerSettingsFor(cli, platform);
@@ -945,6 +986,7 @@ namespace
         {
             // the pacer decides when the frame starts: before input, so the frame reads the newest input
             (void)pacer.WaitForFrameStart(platform.GetActiveSwapchain()->LastPresentId());
+            assembler.StartFrame();
             platform.Update();
             const ConsumerTimelineValue pending{ graph.Timeline(), graph.PendingValue() };
             resources.Tick(std::span{ &pending, 1u });
@@ -960,6 +1002,11 @@ namespace
                 height = static_cast<uint32_t>(targetExtents->Render.Height);
             }
 
+            const auto now = std::chrono::steady_clock::now();
+            const double rawDelta = std::chrono::duration<double>{ now - last }.count();
+            last = now;
+            const double clampedDelta = cli.FixedDeltaSeconds.value_or(std::clamp(rawDelta, 0.0, 0.1));
+
             tools.BeginFrame(frameNumber, static_cast<int32_t>(width), static_cast<int32_t>(height));
 
             if (tools.QuitRequested())
@@ -967,7 +1014,16 @@ namespace
                 break;
             }
 
-            // the panel's edits come from the last frame's Begin; the first frame uploads the starting sea state
+            const input::InputFrame& rawFrame = assembler.FinishFrame();
+            ui.SetHidden(tools.CaptureHidesUi());
+            imgui.FeedInput(rawFrame);
+            ui.BeginTick(graph, rawDelta, tools.HasQueuedCapture());
+            assembler.SetCapture(imgui.CaptureState());
+            const input::InputFrame& frame = assembler.FinishFrame();
+            const CameraViewport viewport{ static_cast<float>(width), static_cast<float>(height) };
+            cameraInput.Apply(frame, camera, controller, viewport);
+            controller.Update(camera, static_cast<float>(clampedDelta));
+
             const ocean_loom::PanelChanges panelChanges = ui.ConsumeChanges();
             const bool seaStateDirty = tools.ConsumeSeaStateDirty() || panelChanges.SeaState || (frameNumber == 0u);
 
@@ -987,11 +1043,6 @@ namespace
             {
                 foamStepper.Invalidate();
             }
-
-            const auto now = std::chrono::steady_clock::now();
-            const double rawDelta = std::chrono::duration<double>{ now - last }.count();
-            last = now;
-            const double clampedDelta = cli.FixedDeltaSeconds.value_or(std::clamp(rawDelta, 0.0, 0.1));
 
             const ocean::ClockTick clockTick = clock.Advance(clampedDelta, static_cast<double>(settings.Sea.TimeScale));
 
@@ -1041,34 +1092,7 @@ namespace
 
             ocean_loom::HostQuadtreeParams quadtreeParams =
                 ocean_loom::BuildQuadtreeParams(viewParams, cameraPosition, settings.Surface.Cdlod);
-
-            if (settings.Debug.FreezeLodAndCulling)
-            {
-                if (!frozenQuadtreeParams.has_value())
-                {
-                    frozenQuadtreeParams = quadtreeParams;
-                    std::array<math::Float4, 6> planes{};
-
-                    for (size_t i = 0; i < 6u; ++i)
-                    {
-                        planes[i] = viewParams.FrustumPlanes[i];
-                    }
-
-                    frozenFrustumPlanes = planes;
-                }
-
-                quadtreeParams = *frozenQuadtreeParams;
-
-                for (size_t i = 0; i < 6u; ++i)
-                {
-                    viewParams.FrustumPlanes[i] = (*frozenFrustumPlanes)[i];
-                }
-            }
-            else
-            {
-                frozenQuadtreeParams.reset();
-                frozenFrustumPlanes.reset();
-            }
+            ApplyFrozenLod(settings.Debug.FreezeLodAndCulling, frozenLod, quadtreeParams, viewParams);
 
             ocean_loom::UpdateFrameUniforms(graph, viewParams, frameConstants, quadtreeParams);
             ocean_loom::SetSimulationParams(graph, static_cast<float>(clockTick.Time), settings.Sea.Choppiness);
@@ -1089,34 +1113,13 @@ namespace
             graph.Enable(ocean::OceanTemporalGraph::ExposureReducePassKey(), exposure.Auto);
             graph.Enable(ocean::OceanTemporalGraph::AutoExposurePassKey(), exposure.Auto);
             graph.Enable(ocean_loom::ManualExposurePassKey(), true);
-            ui.SetHidden(tools.CaptureHidesUi());
             graph.Enable(ocean_loom::OceanLoomTools::CapturePassKey(), tools.HasQueuedCapture());
 
-            ui.BeginTick(graph, clampedDelta, rawDelta, tools.HasQueuedCapture());
             const loom::TickResult result = graph.Tick(std::chrono::duration<double>{ clampedDelta });
             ui.EndTick(graph);
 
-            switch (result.Status)
+            if (!HandleOceanTickStatus(result, graph, tools, submitted, frameNumber, viewHistory, viewFrame))
             {
-            case loom::TickStatus::Submitted:
-                tools.OnFrameSubmitted(graph.LastSubmit().Value);
-                ++submitted;
-                ++frameNumber;
-                viewHistory = viewFrame.Next;
-                break;
-            case loom::TickStatus::NoFrameSlot:
-                if (!graph.WaitForFrameSlot(std::chrono::nanoseconds(k_TimeoutNs)))
-                {
-                    std::cerr << "timed out on a frame slot\n" << graph.ExplainLastTick();
-                    return false;
-                }
-                break;
-            case loom::TickStatus::NothingToRun:
-            case loom::TickStatus::TargetNotReady:
-                break;
-            case loom::TickStatus::Invalid:
-            case loom::TickStatus::Failed:
-                std::cerr << "Tick failed\n" << graph.ExplainLastTick();
                 return false;
             }
         }
@@ -1142,12 +1145,14 @@ namespace
             .MinImageCount = swapchain.ImageCount(),
             .ImageCount = swapchain.ImageCount(),
             .ColorFormat = CommonFormats::RGBA8_UNorm,
-            .InstallInputCallbacks = true,
+            .InstallInputCallbacks = false,
             .FontDirectory = OCEAN_FFT_FONT_DIR,
             .IniFilePath = UiLayoutFile(),
             .Renderer = cli.Ui == UiBackend::Loom ? ImGuiRenderer::Loom : ImGuiRenderer::OfficialVulkan,
         };
         ImGuiModule imgui{ imguiInfo };
+        input::FrameAssembler assembler{ 1024, 256 };
+        InputAssemblerGuard assemblerGuard{ platform, assembler };
 
         ocean::OceanSettings settings{};
         ocean::OceanClock clock{};
@@ -1185,7 +1190,7 @@ namespace
 
         ocean_loom::OceanPanel panel{};
         ocean_loom::OceanShell shell{ imgui.Fonts(), panel, tools };
-        UiPass ui{ imgui, shell, panelContext, camera, cli.Ui };
+        UiPass ui{ imgui, shell, panelContext, cli.Ui };
 
 
         const std::filesystem::path& bundlePath = boot.Content.Bundles().front().Path;
@@ -1283,7 +1288,7 @@ namespace
             return 1;
         }
 
-        const bool ran = RunFrames(boot, *graph, imports, ui, tools, clock, camera, settings, exposure, displayTarget, cli);
+        const bool ran = RunFrames(boot, *graph, imports, imgui, assembler, ui, tools, clock, camera, settings, exposure, displayTarget, cli);
         ui.PrintCounts();
 
         // the renderer goes with the GPU idle and before the graph: its destroys wait on the graph's timeline

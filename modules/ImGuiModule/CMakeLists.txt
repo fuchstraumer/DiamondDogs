@@ -40,7 +40,7 @@ if(DIAMOND_DOGS_COMPILER_IS_CL)
 endif()
 
 target_link_libraries(imgui_module PUBLIC rhi_system glfw ${Vulkan_LIBRARY})
-target_link_libraries(imgui_module PRIVATE freetype)
+target_link_libraries(imgui_module PRIVATE freetype input_system)
 
 # users call ImGui:: directly, so the imgui folder is public
 target_include_directories(imgui_module PUBLIC

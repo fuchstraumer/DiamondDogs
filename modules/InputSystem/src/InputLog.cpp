@@ -1,6 +1,7 @@
 #include "InputLog.hpp"
 #include "InputTypes.hpp"
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <cctype>
 #include <cstddef>
@@ -114,18 +115,18 @@ namespace
 {
     void AppendInteger(std::string& out, int64_t value)
     {
-        char buffer[k_NumberBufferSize];
-        const std::to_chars_result result = std::to_chars(buffer, buffer + k_NumberBufferSize, value);
+        std::array<char, k_NumberBufferSize> buffer{};
+        const std::to_chars_result result = std::to_chars(buffer.data(), buffer.data() + buffer.size(), value);
 
-        out.append(buffer, result.ptr);
+        out.append(buffer.data(), result.ptr);
     }
 
     void AppendFloat(std::string& out, float value)
     {
-        char buffer[k_NumberBufferSize];
-        const std::to_chars_result result = std::to_chars(buffer, buffer + k_NumberBufferSize, value);
+        std::array<char, k_NumberBufferSize> buffer{};
+        const std::to_chars_result result = std::to_chars(buffer.data(), buffer.data() + buffer.size(), value);
 
-        out.append(buffer, result.ptr);
+        out.append(buffer.data(), result.ptr);
     }
 
     void AppendControl(std::string& out, input::ControlId control)
@@ -166,6 +167,8 @@ namespace
         AppendFloat(out, event.Y);
         out += ",\"cp\":";
         AppendInteger(out, event.CodePoint);
+        out += ",\"pid\":";
+        AppendInteger(out, event.PointerId);
         out += "}\n";
     }
 
@@ -298,7 +301,7 @@ namespace
 
         // an unquoted token must be a number, so a bare word is a malformed line and not a malformed number
         const unsigned char firstChar = token->empty() ? 0 : static_cast<unsigned char>(token->front());
-        const bool startsLikeNumber = std::isdigit(firstChar) || firstChar == '-';
+        const bool startsLikeNumber = std::isdigit(firstChar) != 0 || firstChar == '-';
 
         if (!startsLikeNumber)
         {
@@ -331,6 +334,7 @@ namespace
         int64_t modifiers = 0;
         int64_t flags = 0;
         int64_t codePoint = 0;
+        int64_t pointerId = 0;
         std::string_view kindName;
         input::ControlId control = input::ControlId::Invalid;
         std::string_view deviceName;
@@ -382,6 +386,17 @@ namespace
             error = ReadIntegerField(line, "cp", 0, k_MaxCodePoint, codePoint);
         }
 
+        if (error == input::InputLogError::Success)
+        {
+            const input::InputLogError pointerIdError = ReadIntegerField(line, "pid", INT32_MIN, INT32_MAX, pointerId);
+
+            // legacy logs omit "pid", so treat a missing key as pointer ID 0
+            if (pointerIdError != input::InputLogError::Success && pointerIdError != input::InputLogError::MissingKey)
+            {
+                error = pointerIdError;
+            }
+        }
+
         if (error != input::InputLogError::Success)
         {
             return std::unexpected(error);
@@ -403,6 +418,7 @@ namespace
 
         event.TimestampNs = timestamp;
         event.CodePoint = static_cast<uint32_t>(codePoint);
+        event.PointerId = static_cast<int32_t>(pointerId);
         event.Control = control;
         event.Kind = *kind;
         event.Device = *device;
@@ -415,15 +431,15 @@ namespace
 
     std::string_view TrimLine(std::string_view line)
     {
-        constexpr std::string_view whitespace = " \t\r";
-        const size_t first = line.find_first_not_of(whitespace);
+        constexpr std::string_view k_Whitespace = " \t\r";
+        const size_t first = line.find_first_not_of(k_Whitespace);
 
         if (first == std::string_view::npos)
         {
             return std::string_view{};
         }
 
-        const size_t last = line.find_last_not_of(whitespace);
+        const size_t last = line.find_last_not_of(k_Whitespace);
 
         return line.substr(first, last - first + 1);
     }
