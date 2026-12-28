@@ -9,6 +9,7 @@
 #include "ResourceFuture.hpp"
 #include "RhiResourceFlags.hpp"
 #include "TargetExtents.hpp"
+#include "GpuTiming.hpp"
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -35,7 +36,8 @@ namespace loom
     class DiagnosticSink;
     struct GraphImpl;
 
-    // Accepted for parity with loom_vulkan. WebGPU has no GPU timers here, so On and Off behave the same.
+    // Per-pass GPU timestamps. On needs the device feature "timestamp-query" (ask for it as Wanted); without it, On is Off.
+    // WebGPU times whole encoders, so On gives each dispatch a compute pass of its own.
     enum class PassTimestamps : uint8_t
     {
         Invalid = 0,
@@ -158,6 +160,10 @@ namespace loom
         [[nodiscard]] std::optional<TargetExtents> ExtentsOf(FrameTargetKey target) const noexcept;
         [[nodiscard]] const FramePlan& LastPlan() const noexcept;
         [[nodiscard]] const CompiledGraph& Compiled() const noexcept;
+        // The per-pass times of the latest frame that came back, when Realize had PassTimestamps::On and the device has
+        // timestamps. Submission is the frame's index. A browser can round the times, to 65.536 us in Chrome 156. Two
+        // passes with no hazard between them can overlap on the GPU, and then the later one reads short.
+        [[nodiscard]] std::optional<rhi::GpuTimingBlock> LatestTimings() const;
 
     private:
         explicit Graph(std::unique_ptr<GraphImpl> impl) noexcept;

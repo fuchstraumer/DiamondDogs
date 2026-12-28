@@ -72,14 +72,14 @@ a fact when you learn it, delete it when it stops being true, and let git keep t
 
 ## 4. State (2026-12-27)
 
-**Open work: WebGPU parity, step d** (item 3 below). When this was written, steps a to c and the Record part of
-step d (`a3107937`) were committed, `DrawIndirectCount` was staged, and the `AnyExtent` attachment fix was unstaged on top.
-Timestamps are next, and need her choice first (split the compute pass, my pick, or report the group). The CC requests are all committed.
+**WebGPU parity is complete through step d** (item 3 below), 2026-12-27. All of it is committed but the pass timers, which she had
+staged and was reviewing: check `git log`. Left on the web: the `RunIf` fork (hers), mesh draws (WebGPU has none), views and
+texture arrays. The CC requests are all committed. No next task is chosen: ask her, or see item 5.
 
 **Built:** all six Compile stages, paths, runtime keys, `BindByName` and tags, groups, `AddIterated`, rings, `RunIf`, mesh draws,
 memory aliasing, async compute, NV12 views, `BindArray`, mip chains (`gpu_pyramid_loom`), debug modes, the shader binary cache
 (off by default: no gain over NVIDIA's own cache), `Graph::Write` (host-written rows), device addresses, `SoleQueue`,
-buffer `Supply` with a wait. WebGPU: compute, `LoomFrame`, draws, Record passes, canvas and offscreen targets. The README covers each.
+buffer `Supply` with a wait. WebGPU: compute, `LoomFrame`, draws (indirect count too), Record passes, pass times, canvas and offscreen targets. The README covers each.
 
 **Device addresses (2026-12-24 and 25):**
 - A `Pointer` slot is an ordinary slot with a row, so edges and barriers never depend on the form (`loom_tests` suite `Addresses`).
@@ -104,7 +104,7 @@ simulation graph on its own thread and compute queue beside the editor's graph. 
 1. **Group data** (`Graph::Set` for the plain data of a group): lifts LM313. Lodestone's own example shaders need it.
 2. **Bindless:** waits for the descriptor heap in RhiResources. Then Loom writes the handles into the same blocks and binds the
    heap. Bind already accepts handles as stored values; Realize refuses them (`PlacementNotBound`).
-3. **WebGPU parity (her call, 2026-12-26): a to c done, d in progress.** Settled decisions: section 5. One review each:
+3. **WebGPU parity (her call, 2026-12-26): a to d done.** Settled decisions: section 5. One review each:
    - a. Baseline: committed 2026-12-27 (`c8ab4497`, and `e1303286` for Vulkan). The old tests passed as they were; `Graph::Write` works in the
      browser. Three faults fixed: `RunIf` was ignored (the pass always ran; Realize now refuses it), an indirect dispatch read
      its arguments from the first copy of a history ring, and `EmptyCopyCount` counted the wrong way (CPU cost only).
@@ -118,19 +118,22 @@ simulation graph on its own thread and compute queue beside the editor's graph. 
      (`FindUniformConstants`). A pass with params in both stages is LM302 on WGSL.
      Not tested: a depth image that Loom binds. Its layout says `Depth`, which needs `texture_depth_2d` in the WGSL.
      Open, for her: a blend over a target that the same pass clears is LM503 (`ColorTargetAccess` in `order/Accesses.cpp`).
-   - d. In progress. The order below is mine.
+   - d. DONE 2026-12-27, in three parts:
      1. **Record passes: DONE 2026-12-27 (`a3107937`).** README, "Record passes". `RecordScene` in `WebGpuLoomDrawTest`
         tests them. Also fixed: buffers and images never got the copy and vertex usages of a Record pass; nothing checked the count of
         a Record pass's color targets (now LM601 in the core, both backends). `CompiledData::FindUse` replaces three loops.
         An attachment that is an `AnyExtent` import rendered 1x1 on both backends: fixed 2026-12-27, the extent comes from the
         supplied object (`LoomImportPasses`, in both draw tests). On the web such an import must be the pass's only attachment.
         Not tested: a Record pass that reads a history ring, one that loads a frame target, and vertex buffers.
-     2. **`DrawIndirectCount`: DONE 2026-12-27, waits for her review.** `RecordIndirectCountDraw`, and Realize refuses it without the
+     2. **`DrawIndirectCount`: DONE 2026-12-27 (`21332bee`).** `RecordIndirectCountDraw`, and Realize refuses it without the
         feature (`DrawIndirectCountUnavailable`). `WebGpuLoomDrawTest` asks for it as Wanted: CountPath and `CountScene` run in her
         Chrome only; the built-in browser takes SinglePath and checks the refusal. Core and Vulkan did not change.
-     3. **Timestamps.** `RealizeInputs::Timestamps` does nothing today. `timestamp-query` gives a time per pass encoder, so
-        the shared compute pass has one time for all its dispatches; `timestamp-query-inside-passes` (her Chrome only) can
-        time each dispatch. Bring her that choice: split the compute pass when timestamps are on, or report the group.
+     3. **Timestamps: DONE 2026-12-27, staged by her.** Her choice: split the compute pass when timestamps are on. She would
+        use timing inside a pass only on mobile, where profiling is not set up at all. `webgpu/src/PassTimers`; README, "Pass
+        times". `GpuTiming.hpp` (RhiSystem) now has the result types of both backends.
+        Lessons: the Emscripten binding does not pass on an undefined timestamp index, so a pass must write both. Two draws with no
+        hazard overlap, and the second reads 0: a timer test needs a real dependency between its passes.
+        With this, step d is complete.
      Two browsers, both on the RTX 4080. The app's browser (Chrome 156) is the baseline: `timestamp-query`,
      `indirect-first-instance`, no multi-draw. Her Chrome (159, `enable-unsafe-webgpu`, through Claude in Chrome) also has
      `chromium-experimental-multi-draw-indirect`, `-timestamp-query-inside-passes` and `-sampling-resource-table`.
@@ -138,6 +141,20 @@ simulation graph on its own thread and compute queue beside the editor's graph. 
      indirect arguments).
 4. **AddIterated body form** (`build(SequenceBuilder&, const Iteration&)`; the ring steps once per iteration): removes the
    `% N` tricks for 2 and 3 pass bodies. After it, a ring that adopts existing keys. She has not answered yet.
+5. **OceanFft on a phone (her long-term goal, asked 2026-12-27; not started, not approved).** Pixel 10 Pro, in Chrome, through WebGPU.
+   The older plan and the phone pitfalls are in `docs/velox-integration-plan.md` (sections 4 and 5). I measured the shaders:
+   - Cooked each of the 15 modules of OceanFft's bundle with `--target=wgsl` (the emscripten tree's host cooker). As they are, 1 of 15
+     cooks (`ColorComposite`). WGSL has no read-write `rgba16float` storage texture, and every output is a `RWTexture`.
+   - In a scratch copy I changed 26 declarations to `WTexture*` and 42 writes to `.Store()`. Then `OceanEnvironment`, `ColorBloom`,
+     `HillaireAtmosphere` and `OceanDeferred` cook too: 5 of 15. NOT applied to the repository, and not checked on Vulkan.
+   - What stops the others, at the first error only: `OceanFft` a `bool` in its params; `SeaStateMask` an `rg16f` storage image;
+     `OceanAtmosphere` two `+=` on an output; `SceneTemporal` a `subgroupAdd` in non-uniform control flow; `SceneDeferred`
+     `InterlockedOr` on a plain uint; `Quadtree` wave operations with no other path; `OceanRender` the mesh stages are in the same module;
+     `NvproPyramid` an array of storage textures; `ImGuiDraw` `@interpolate` on a built-in; `Nv12Conversion` not needed.
+   - Limits: the FFT has 512 threads in a group, and baseline WebGPU allows 256. N = 256 without the fused kernels fits.
+   - C++: the Loom passes hardly touch Vulkan, but their modules link `loom_vulkan`, and `ocean_simulation` links `rhi_system`. ColorPipe's
+     composite, GpuPyramid, ImGui and the app shell are Vulkan only. There is no web input source.
+   - No test of ours has a record of a run on the phone, and `adb` is not on this machine's PATH. Do that first.
 
 **Closed. Do not raise again:** the CPU cost of Tick (measured 2026-12-22: 4.5 % of one core in the sphere simulation; she is not
 concerned about it), a cached barrier plan (she refused the risk), retiring `ResourceLifetime`.

@@ -234,7 +234,8 @@ The device must enable `VK_KHR_pipeline_executable_properties`. If it does not, 
 
 ## GPU timers
 
-`profiling/GpuTimers.hpp` has the rules (one `GpuTimers` per queue, blocks, scopes, the coalesce step). Two calls are
+`profiling/GpuTimers.hpp` has the rules (one `GpuTimers` per queue, blocks, scopes, the coalesce step). The results, `GpuTiming` and
+`GpuTimingBlock`, are in `GpuTiming.hpp` with no Vulkan type, because Loom's WebGPU backend returns them too. Two calls are
 for frame loops, so that a steady loop allocates nothing:
 
 - `ScopedGpuTimer(block, hash, name)`: `hash` must equal `HashGpuTimerName(name)`. Hash each name once, not each frame.

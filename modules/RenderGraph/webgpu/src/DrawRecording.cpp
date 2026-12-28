@@ -4,6 +4,7 @@
 #include "FrameTarget.hpp"
 #include "GraphImpl.hpp"
 #include "PassStatements.hpp"
+#include "PassTimers.hpp"
 #include "RecordContext.hpp"
 #include "Records.hpp"
 #include "ResourceContextWebGpu.hpp"
@@ -20,6 +21,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <optional>
 
 namespace loom
 {
@@ -100,7 +102,19 @@ namespace
         {
             const wgpu::RenderPassEncoder noRenderPass;
             RecordContext context{ graph, encoder, noRenderPass, pass_index, Extent2D{} };
+
+            if (graph.Timers)
+            {
+                graph.Timers->MarkBegin(encoder, pass_index);
+            }
+
             frozen.Recorder(context);
+
+            if (graph.Timers)
+            {
+                graph.Timers->MarkEnd(encoder, pass_index);
+            }
+
             return;
         }
 
@@ -259,6 +273,8 @@ namespace
             info.colorAttachmentCount = std::max(info.colorAttachmentCount, slot + 1u);
         }
 
+        const std::optional<wgpu::PassTimestampWrites> timestamps = graph.Timers ? graph.Timers->WritesOf(pass_index) : std::nullopt;
+        info.timestampWrites = timestamps.has_value() ? &*timestamps : nullptr;
         info.colorAttachments = colors.data();
         const wgpu::RenderPassEncoder renderPass = encoder.BeginRenderPass(&info);
 

@@ -8,6 +8,7 @@
 #include "LoomFormats.hpp"
 #include "LoomFrame.hpp"
 #include "LoomGraph.hpp"
+#include "PassTimers.hpp"
 #include "Records.hpp"
 #include "ResourceContextWebGpu.hpp"
 #include "ResourceFuture.hpp"
@@ -88,6 +89,8 @@ namespace
     void RecordBufferClears(const GraphImpl& graph, const wgpu::CommandEncoder& encoder);
     // Zeroes every mip and layer of each image copy in plan.Clears, with a queue write that precedes the submit.
     void ClearImages(GraphImpl& graph);
+    // Begins the compute pass that `pass_index` starts, with that pass's timestamps when the graph has timers
+    wgpu::ComputePassEncoder BeginComputePass(const GraphImpl& graph, const wgpu::CommandEncoder& encoder, int32_t pass_index);
     void RecordDispatch(GraphImpl& graph,
                         const wgpu::ComputePassEncoder& compute_pass,
                         int32_t pass_index,
@@ -349,34 +352,34 @@ bool SubmitFrame(GraphImpl& graph)
     RecordBufferClears(graph, encoder);
     RecordTargetClears(graph, encoder);
 
-    // Dispatches that follow each other share one compute pass, and a pass of another kind ends it. The runs are in level
-    // order, and Dawn orders the writes and reads between them.
+    // Dispatches that follow each other share one compute pass, and a pass of another kind ends it. With timers, each
+    // dispatch has a compute pass of its own, because WebGPU times whole encoders. The runs are in level order, and Dawn
+    // orders the writes and reads between them.
     wgpu::ComputePassEncoder computePass;
     int32_t boundPipeline = -1;
 
     for (const int32_t passIndex : graph.Plan.Runs)
     {
         const PassKind kind = data.Passes[passIndex].Kind;
+        const bool sharesPass = kind == PassKind::Dispatch && !graph.Timers;
 
-        if (kind == PassKind::Dispatch)
-        {
-            if (!computePass)
-            {
-                computePass = encoder.BeginComputePass();
-                boundPipeline = -1;
-            }
-
-            RecordDispatch(graph, computePass, passIndex, boundPipeline);
-            continue;
-        }
-
-        if (computePass)
+        if (computePass && !sharesPass)
         {
             computePass.End();
             computePass = nullptr;
         }
 
-        if (kind == PassKind::Draw)
+        if (kind == PassKind::Dispatch)
+        {
+            if (!computePass)
+            {
+                computePass = BeginComputePass(graph, encoder, passIndex);
+                boundPipeline = -1;
+            }
+
+            RecordDispatch(graph, computePass, passIndex, boundPipeline);
+        }
+        else if (kind == PassKind::Draw)
         {
             RecordDraw(graph, encoder, passIndex);
         }
@@ -391,6 +394,11 @@ bool SubmitFrame(GraphImpl& graph)
         computePass.End();
     }
 
+    if (graph.Timers)
+    {
+        graph.Timers->Resolve(encoder, graph.FrameIndex, graph.Plan.Runs);
+    }
+
     const wgpu::CommandBuffer commandBuffer = encoder.Finish();
 
     if (!commandBuffer)
@@ -399,6 +407,12 @@ bool SubmitFrame(GraphImpl& graph)
     }
 
     graph.Queue.Submit(1u, &commandBuffer);
+
+    if (graph.Timers)
+    {
+        graph.Timers->MapResults();
+    }
+
     return true;
 }
 
@@ -845,6 +859,14 @@ namespace
                 }
             }
         }
+    }
+
+    wgpu::ComputePassEncoder BeginComputePass(const GraphImpl& graph, const wgpu::CommandEncoder& encoder, int32_t pass_index)
+    {
+        const std::optional<wgpu::PassTimestampWrites> timestamps = graph.Timers ? graph.Timers->WritesOf(pass_index) : std::nullopt;
+        wgpu::ComputePassDescriptor info{};
+        info.timestampWrites = timestamps.has_value() ? &*timestamps : nullptr;
+        return encoder.BeginComputePass(&info);
     }
 
     void RecordDispatch(GraphImpl& graph,

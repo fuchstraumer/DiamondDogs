@@ -7,6 +7,7 @@
 #include "Realize.hpp"
 #include "TargetExtents.hpp"
 #include "Targets.hpp"
+#include "PassTimers.hpp"
 #include "Records.hpp"
 #include "ResourceBarriers.hpp"
 #include "ResourceFuture.hpp"
@@ -135,6 +136,11 @@ namespace
         CreateResources(*impl);
         PrepareCoreState(*impl);
 
+        if (inputs.Timestamps == PassTimestamps::On && impl->Device.HasFeature(wgpu::FeatureName::TimestampQuery))
+        {
+            impl->Timers = std::make_unique<PassTimers>(impl->Device, impl->Compiled.Data());
+        }
+
         return std::unique_ptr<Graph>(new Graph(std::move(impl)));
     }
 
@@ -151,6 +157,11 @@ namespace
         // LoomFrame's time counts every Tick, whether or not it submits
         graph.TimeSeconds += delta_time.count();
         graph.FrameConstants.DeltaTime = static_cast<float>(delta_time.count());
+
+        if (graph.Timers)
+        {
+            graph.Timers->Collect();
+        }
 
         UpdateTargets(graph, delta_time.count());
         PollRows(graph);
@@ -316,6 +327,11 @@ namespace
     const CompiledGraph& Graph::Compiled() const noexcept
     {
         return impl->Compiled;
+    }
+
+    std::optional<rhi::GpuTimingBlock> Graph::LatestTimings() const
+    {
+        return impl->Timers ? impl->Timers->Latest() : std::nullopt;
     }
 
     void Graph::setParams(KeyRef params, std::span<const std::byte> bytes, uint32_t alignment, std::source_location where)

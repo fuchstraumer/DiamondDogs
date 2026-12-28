@@ -8,6 +8,7 @@
 #include "LoomFrame.hpp"
 #include "LoomGraph.hpp"
 #include "ParamsStore.hpp"
+#include "PassTimers.hpp"
 #include "ResourceFuture.hpp"
 #include "ResourceTypes.hpp"
 #include "TargetExtents.hpp"
@@ -139,6 +140,7 @@ namespace loom
         ParamsStore Params;
         HostRows Host;          // CpuAccess::Upload buffers. One slot: the queue orders its writes with the submits
         FramePlan Plan;
+        std::unique_ptr<PassTimers> Timers;     // null with PassTimestamps::Off, or on a device without timestamps
 
         // Tick's scratch, sized at Realize
         std::vector<wgpu::BindGroupEntry> EntryScratch;

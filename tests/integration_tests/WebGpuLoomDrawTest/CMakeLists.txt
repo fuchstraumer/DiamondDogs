@@ -5,7 +5,7 @@ lodestone_add_shader_cook(webgpu_loom_draw_test_shaders
     HOST_TYPES "math/ShaderHostTypes.hpp"
     # LoomDraw imports LoomFrame
     INCLUDE_DIRS "${LOOM_SHADER_DIR}"
-    MODULES "${CMAKE_CURRENT_SOURCE_DIR}/../LoomDrawTest/LoomDraw.slang" LoomOverlay.slang)
+    MODULES "${CMAKE_CURRENT_SOURCE_DIR}/../LoomDrawTest/LoomDraw.slang" LoomOverlay.slang LoomTimer.slang)
 set_target_properties(webgpu_loom_draw_test_shaders PROPERTIES FOLDER "Tests/Integration Tests")
 
 add_executable(WebGpuLoomDrawTest
@@ -14,6 +14,8 @@ add_executable(WebGpuLoomDrawTest
     "CountScene.cpp"
     "RecordScene.hpp"
     "RecordScene.cpp"
+    "TimerScene.hpp"
+    "TimerScene.cpp"
     "../LoomDrawTest/LoomDrawPasses.hpp"
     "../LoomDrawTest/LoomDrawPasses.cpp"
     "../LoomDrawTest/LoomImportPasses.hpp"

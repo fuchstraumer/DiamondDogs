@@ -9,6 +9,7 @@
 #include "DeviceRequirements.hpp"
 #include "FramePlan.hpp"
 #include "FrameTarget.hpp"
+#include "GpuTiming.hpp"
 #include "GraphBuilder.hpp"
 #include "ImageDataFormats.hpp"
 #include "LoomDiagnostic.hpp"
@@ -32,6 +33,7 @@
 #include "ShaderBundle.hpp"
 #include "ShaderLibrary.host.hpp"
 #include "TargetExtents.hpp"
+#include "TimerScene.hpp"
 #include "WebGpuDeviceStage.hpp"
 
 #include <emscripten/emscripten.h>
@@ -61,6 +63,7 @@
 //    Realize refuses a Record pass with targets of two sizes, and one that reads a predicate.
 //  - Count: CountScene's two DrawIndirectCount passes, or Realize's refusal on a device without DrawIndirectCount.
 //  - Import: LoomImportPasses' graph into an imported image of unknown extent, and then into a larger one.
+//  - Timers: TimerScene's passes with PassTimestamps::On, each time on its own pass. Every other scene has them Off.
 //  - Canvas: the first graph, always on SinglePath, into the page's canvas, read back through a 2D canvas, so the check sees what the browser
 //    shows, and through a Record pass that copies the canvas's own texture. The canvas shrinks and grows: each time the
 //    images follow only after the settle time.
@@ -76,6 +79,8 @@ constexpr int32_t k_Size = 64;
 constexpr loom::Extent2D k_ScreenExtent{ .Width = k_Size, .Height = k_Size };
 constexpr int32_t k_LitTicks = 4;
 constexpr int32_t k_FallbackTicks = 2;
+constexpr int32_t k_TimedFrames = 6;
+constexpr int32_t k_MaxTimerTicks = 600;
 constexpr int32_t k_MaxWaitTicks = 6000;
 constexpr double k_DeltaSeconds = 1.0 / 60.0;
 constexpr double k_CanvasSettleSeconds = 0.1;
@@ -113,13 +118,15 @@ enum class TestPhase : uint8_t
     SupplyImport = 17,
     TickImport = 18,
     MapImport = 19,
-    StartCanvas = 20,
-    TickCanvas = 21,
-    MapCanvas = 22,
-    CanvasShrunk = 23,
-    CanvasSettles = 24,
-    CanvasGrown = 25,
-    Finished = 26,
+    StartTimers = 20,
+    TickTimers = 21,
+    StartCanvas = 22,
+    TickCanvas = 23,
+    MapCanvas = 24,
+    CanvasShrunk = 25,
+    CanvasSettles = 26,
+    CanvasGrown = 27,
+    Finished = 28,
 };
 
 struct ReadbackSlot
@@ -142,11 +149,14 @@ struct AppState
     std::unique_ptr<loom::CanvasFrameTarget> Canvas;
     // the graph's Record passes call into these
     loom_record::RecordScene Record;
+    loom_timer::TimerScene Timer;
     loom_record::TargetCapture Capture{ .Target = k_Screen };
     std::unique_ptr<loom::Graph> Graph;
     GraphicsResource Screen;
     ReadbackSlot Readback{};
     size_t ImportIndex{ 0u };       // into loom_import::k_Extents
+    uint64_t TimedSubmission{ 0u };     // the newest frame whose times were checked
+    int32_t TimedFrames{ 0 };
     int32_t SubmittedTicks{ 0 };
     int32_t WaitTicks{ 0 };
 };
@@ -156,7 +166,8 @@ void PrintDiagnostics(const loom::CollectingSink& sink);
 // Compiles and realizes. `error` gets Realize's refusal, or Invalid.
 [[nodiscard]] std::unique_ptr<loom::Graph> MakeGraph(AppState& state, loom::GraphBuilder& builder,
                                                      const loom::FrameTargetBinding& binding, double settle_seconds,
-                                                     std::span<const loom::ForcedPath> forced, loom::RealizeError& error);
+                                                     std::span<const loom::ForcedPath> forced,
+                                                     loom::PassTimestamps timestamps, loom::RealizeError& error);
 // Starts the lit graph. False when the graph did not take `path`: `forced`, or the device's own choice.
 [[nodiscard]] bool StartScene(AppState& state, loom::FrameTarget& target, double settle_seconds,
                               std::span<const loom::ForcedPath> forced, loom::PathKey path);
@@ -205,6 +216,8 @@ void StepStartImport(AppState& state);
 void StepSupplyImport(AppState& state);
 void StepTickImport(AppState& state);
 void StepMapImport(AppState& state);
+void StepStartTimers(AppState& state);
+void StepTickTimers(AppState& state);
 void StepStartCanvas(AppState& state);
 void StepTickCanvas(AppState& state);
 void StepMapCanvas(AppState& state);
@@ -235,6 +248,12 @@ int main()
     bootstrap::DeviceRequirements requirements{};
     requirements.NeutralCapabilities.push_back(bootstrap::NeutralNeed(bootstrap::DeviceCapability::DrawIndirectCount,
                                                                       bootstrap::NeedLevel::Wanted));
+    requirements.DeviceFeatures.push_back(bootstrap::Need
+    {
+        .Name = "timestamp-query",
+        .Kind = bootstrap::NeedKind::DeviceFeature,
+        .Level = bootstrap::NeedLevel::Wanted,
+    });
 
     state.DeviceStage.Start(requirements, deviceConfig, surfaceConfig);
     emscripten_set_main_loop_arg(&MainLoopTick, &state, 0, 1);
@@ -322,7 +341,7 @@ void PrintDiagnostics(const loom::CollectingSink& sink)
 
 std::unique_ptr<loom::Graph> MakeGraph(AppState& state, loom::GraphBuilder& builder, const loom::FrameTargetBinding& binding,
                                        double settle_seconds, std::span<const loom::ForcedPath> forced,
-                                       loom::RealizeError& error)
+                                       loom::PassTimestamps timestamps, loom::RealizeError& error)
 {
     const rhi::RhiContext& context = state.DeviceStage.Context();
     const bootstrap::DeviceFilter filter = state.DeviceStage.Filter();
@@ -354,7 +373,7 @@ std::unique_ptr<loom::Graph> MakeGraph(AppState& state, loom::GraphBuilder& buil
         .Resources = *state.Resources,
         .Context = context,
         .FrameSlots = 2,
-        .Timestamps = loom::PassTimestamps::Off,
+        .Timestamps = timestamps,
         .Sink = *state.Sink,
         .FrameTargets = std::span{ &binding, 1u },
         .TargetSettleSeconds = settle_seconds,
@@ -385,7 +404,7 @@ bool StartScene(AppState& state, loom::FrameTarget& target, double settle_second
 
     const loom::FrameTargetBinding binding{ .Key = k_Screen, .Target = target };
     loom::RealizeError error = loom::RealizeError::Invalid;
-    state.Graph = MakeGraph(state, builder, binding, settle_seconds, forced, error);
+    state.Graph = MakeGraph(state, builder, binding, settle_seconds, forced, loom::PassTimestamps::Off, error);
 
     if (!state.Graph)
     {
@@ -614,7 +633,7 @@ bool RealizeRefuses(AppState& state, void (*build)(loom::GraphBuilder&), loom::R
     build(builder);
     const loom::FrameTargetBinding binding{ .Key = k_Screen, .Target = *state.Offscreen };
     loom::RealizeError error = loom::RealizeError::Invalid;
-    const std::unique_ptr<loom::Graph> graph = MakeGraph(state, builder, binding, 0.0, {}, error);
+    const std::unique_ptr<loom::Graph> graph = MakeGraph(state, builder, binding, 0.0, {}, loom::PassTimestamps::Off, error);
     return graph == nullptr && error == expected;
 }
 
@@ -792,6 +811,12 @@ void StepMapFallback(AppState& state)
         return;
     }
 
+    if (state.Graph->LatestTimings().has_value())
+    {
+        FinishTest(state, false, "a graph with PassTimestamps::Off has times");
+        return;
+    }
+
     if (state.Offscreen->PresentCount() != static_cast<uint32_t>(k_LitTicks + k_FallbackTicks))
     {
         FinishTest(state, false, std::format("the target was handed back {} times", state.Offscreen->PresentCount()));
@@ -808,7 +833,7 @@ void StepStartOverlay(AppState& state)
     loom::RealizeError error = loom::RealizeError::Invalid;
     loom::GraphBuilder settles{ "LoomOverlay.Settles", "LoomDraw.Shaders" };
     BuildOverlayGraph(settles);
-    state.Graph = MakeGraph(state, settles, binding, k_CanvasSettleSeconds, {}, error);
+    state.Graph = MakeGraph(state, settles, binding, k_CanvasSettleSeconds, {}, loom::PassTimestamps::Off, error);
 
     if (state.Graph || error != loom::RealizeError::AttachmentSizesDiffer)
     {
@@ -818,7 +843,7 @@ void StepStartOverlay(AppState& state)
 
     loom::GraphBuilder builder{ "LoomOverlay.Graph", "LoomDraw.Shaders" };
     BuildOverlayGraph(builder);
-    state.Graph = MakeGraph(state, builder, binding, 0.0, {}, error);
+    state.Graph = MakeGraph(state, builder, binding, 0.0, {}, loom::PassTimestamps::Off, error);
 
     if (!state.Graph)
     {
@@ -874,7 +899,7 @@ void StepStartRecord(AppState& state)
     loom_record::BuildRecordGraph(builder, state.Record);
     const loom::FrameTargetBinding binding{ .Key = loom_record::k_RecordScreen, .Target = *state.Offscreen };
     loom::RealizeError error = loom::RealizeError::Invalid;
-    state.Graph = MakeGraph(state, builder, binding, 0.0, {}, error);
+    state.Graph = MakeGraph(state, builder, binding, 0.0, {}, loom::PassTimestamps::Off, error);
 
     if (!state.Graph || !state.Graph->SetRenderScale(loom_record::k_RecordScreen, 0.5f))
     {
@@ -924,7 +949,7 @@ void StepStartCount(AppState& state)
     loom_count::BuildCountGraph(builder);
     const loom::FrameTargetBinding binding{ .Key = loom_count::k_CountScreen, .Target = *state.Offscreen };
     loom::RealizeError error = loom::RealizeError::Invalid;
-    state.Graph = MakeGraph(state, builder, binding, 0.0, {}, error);
+    state.Graph = MakeGraph(state, builder, binding, 0.0, {}, loom::PassTimestamps::Off, error);
 
     if (!HasDrawIndirectCount(state) && error == loom::RealizeError::DrawIndirectCountUnavailable)
     {
@@ -976,7 +1001,7 @@ void StepStartImport(AppState& state)
     loom_import::BuildImportGraph(builder);
     const loom::FrameTargetBinding binding{ .Key = k_Screen, .Target = *state.Offscreen };
     loom::RealizeError error = loom::RealizeError::Invalid;
-    state.Graph = MakeGraph(state, builder, binding, 0.0, {}, error);
+    state.Graph = MakeGraph(state, builder, binding, 0.0, {}, loom::PassTimestamps::Off, error);
 
     if (!state.Graph)
     {
@@ -1030,10 +1055,86 @@ void StepMapImport(AppState& state)
     else
     {
         DropGraph(state);
-        state.Phase = TestPhase::StartCanvas;
+        state.Phase = TestPhase::StartTimers;
     }
 
     [[maybe_unused]] const rhi::OperationFuture destroyed = state.Resources->DestroyResource(image);
+}
+
+void StepStartTimers(AppState& state)
+{
+    loom_timer::CreatePipeline(state.Timer, state.View.Device);
+    loom::GraphBuilder builder{ "LoomTimer.Graph", "LoomDraw.Shaders" };
+    loom_timer::BuildTimerGraph(builder, state.Timer);
+    const loom::FrameTargetBinding binding{ .Key = loom_timer::k_TimerScreen, .Target = *state.Offscreen };
+    loom::RealizeError error = loom::RealizeError::Invalid;
+    state.Graph = MakeGraph(state, builder, binding, 0.0, {}, loom::PassTimestamps::On, error);
+
+    if (!state.Graph)
+    {
+        FinishTest(state, false, "the timer graph was refused");
+        return;
+    }
+
+    state.SubmittedTicks = 0;
+    state.WaitTicks = 0;
+    state.TimedSubmission = 0u;
+    state.TimedFrames = 0;
+    state.Phase = TestPhase::TickTimers;
+}
+
+// The times of a frame arrive some Ticks after it
+void StepTickTimers(AppState& state)
+{
+    if (!TickOnce(state, k_DeltaSeconds))
+    {
+        return;
+    }
+
+    const std::optional<rhi::GpuTimingBlock> timings = state.Graph->LatestTimings();
+    const bool hasTimestamps = state.View.Device.HasFeature(wgpu::FeatureName::TimestampQuery);
+
+    if (state.SubmittedTicks > k_MaxTimerTicks || (timings.has_value() && !hasTimestamps))
+    {
+        FinishTest(state, false, "the timers do not match the device");
+        return;
+    }
+
+    // On is Off on a device without timestamps
+    if (!hasTimestamps && state.SubmittedTicks > k_TimedFrames)
+    {
+        DropGraph(state);
+        state.Phase = TestPhase::StartCanvas;
+        return;
+    }
+
+    if (!timings.has_value() || (state.TimedFrames > 0 && timings->Submission == state.TimedSubmission))
+    {
+        return;
+    }
+
+    if (timings->Submission >= static_cast<uint64_t>(state.SubmittedTicks) || timings->Submission < state.TimedSubmission)
+    {
+        FinishTest(state, false, "the times are of a frame that was not submitted, or went back");
+        return;
+    }
+
+    const std::string failure = loom_timer::CheckTimings(*timings);
+
+    if (!failure.empty())
+    {
+        FinishTest(state, false, failure);
+        return;
+    }
+
+    state.TimedSubmission = timings->Submission;
+    ++state.TimedFrames;
+
+    if (state.TimedFrames == k_TimedFrames)
+    {
+        DropGraph(state);
+        state.Phase = TestPhase::StartCanvas;
+    }
 }
 
 void StepStartCanvas(AppState& state)
@@ -1251,6 +1352,12 @@ void MainLoopTick(void* user_data)
         break;
     case TestPhase::MapImport:
         StepMapImport(state);
+        break;
+    case TestPhase::StartTimers:
+        StepStartTimers(state);
+        break;
+    case TestPhase::TickTimers:
+        StepTickTimers(state);
         break;
     case TestPhase::StartCanvas:
         StepStartCanvas(state);

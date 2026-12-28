@@ -224,6 +224,8 @@ else()
         "${CMAKE_CURRENT_SOURCE_DIR}/webgpu/src/CanvasFrameTarget.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/webgpu/src/Targets.hpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/webgpu/src/Targets.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/webgpu/src/PassTimers.hpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/webgpu/src/PassTimers.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/webgpu/src/RenderPipelines.hpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/webgpu/src/RenderPipelines.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/webgpu/src/DrawRecording.hpp"
