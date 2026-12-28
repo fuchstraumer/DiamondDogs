@@ -4,10 +4,10 @@
 
 namespace foundation::process
 {
-    /** @brief Makes a crash print a report before the process ends: the exception code, the faulting address, and the
-     *  stack (module + offset, and the function and line when a PDB is found). An uncaught C++ exception prints its
-     *  type and message. The report goes to stderr, after a flush of stdout. Call it once, at the start of main. The
-     *  debugger and Windows Error Reporting still see the crash. process/README.md, "Crash report", has the details.
+    /** @brief Installs handlers that print a crash report to stderr before process exit: exception code,
+     *  faulting address, and stack trace (module + offset, plus function and line when a PDB is available).
+     *  Uncaught C++ exceptions print their type and message. Flushes stdout before writing to stderr and
+     *  chains back to debuggers and Windows Error Reporting. Call once at the start of main().
      */
     void InstallCrashReport() noexcept;
 }

@@ -36,9 +36,8 @@
     #include <limits>
 #endif
 
-// N items of T, one lane per item, for loops over long arrays. N is a count of items: the backend decides how
-// many registers they take. Vector stays the type for one 3D or 4D value. README.md ("Batches") has the
-// rules. As with Vector, do not store these types.
+// N items of T stored lane by lane for loops over contiguous arrays. The backend chooses the register
+// count. Use Vector for a single 3D or 4D value; do not store Batch values in structs or containers.
 namespace math
 {
 
@@ -47,7 +46,7 @@ struct Batch;
 template <int32_t N>
 struct BatchMask;
 
-// The counts for a loop that fits any count. A loop with doubles in it uses the second one for all its types.
+// Default lane counts per loop. Loops that use doubles use k_DoubleLanes for all types.
 #if DD_MATH_BATCH_BACKEND_WASM
 inline constexpr int32_t k_FloatLanes = 4;
 #else
@@ -58,7 +57,7 @@ inline constexpr int32_t k_DoubleLanes = 4;
 // WASM has no fused multiply-add with a fixed result, so MultiplyAdd rounds twice there.
 inline constexpr bool k_FusesMultiplyAdd = (DD_MATH_BATCH_BACKEND_WASM == 0);
 
-// The form of a Batch that is safe to store.
+// Storage form of a Batch that is safe to keep in memory.
 template <typename T, int32_t N>
 struct alignas(sizeof(T) * static_cast<size_t>(N)) StoredBatch
 {
@@ -147,7 +146,7 @@ namespace detail
         using Type = __m256;
     };
 
-    // 64 bits per lane, because four lanes mostly stand beside doubles
+    // 64 bits per lane because 4-lane masks typically pair with doubles.
     template <>
     struct BatchMaskRegister<4>
     {
@@ -330,8 +329,8 @@ public:
     [[nodiscard]] Batch Floor() const noexcept;
     // std::round: halfway cases go away from zero.
     [[nodiscard]] Batch RoundHalfAway() const noexcept;
-    // +-0 gives -inf, +inf gives +inf, and a negative value or NaN gives NaN. The AVX2 backend returns the
-    // bits of Vector::Log2 and Vector::Log10 in each lane. The scalar backend calls std::log2 and std::log10.
+    // +-0 returns -inf, +inf returns +inf, and negative values or NaN return NaN. AVX2 matches
+    // Vector::Log2 and Vector::Log10 bit-for-bit; scalar calls std::log2 and std::log10.
     [[nodiscard]] Batch Log2() const noexcept;
     [[nodiscard]] Batch Log10() const noexcept;
 

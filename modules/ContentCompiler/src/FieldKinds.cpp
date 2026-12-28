@@ -10,6 +10,7 @@
 #include <cstring>
 #include <expected>
 #include <format>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -18,7 +19,6 @@ namespace
 {
     constexpr size_t k_HeaderBytes{ 2 * sizeof(uint32_t) };
 
-    // Reports one error to the run and returns the result that fails it.
     [[nodiscard]] cc::KindResult FailRun(cc::Context& context, std::string message);
 
     [[nodiscard]] cc::KindResult SucceedRun() noexcept;
@@ -49,17 +49,19 @@ namespace cc::field
 
     std::expected<FieldSamples, std::string> ReadFieldArtifact(const Artifact& artifact)
     {
-        if (artifact.Kind != ArtifactKind::CpuBytes || artifact.Bytes.size() < k_HeaderBytes)
+        const std::span<const std::byte> stored = artifact.ReadBytes();
+
+        if (artifact.Kind != ArtifactKind::CpuBytes || stored.size() < k_HeaderBytes)
         {
             return std::unexpected(std::string{ "the artifact is not a field: it has no field header" });
         }
 
         FieldSamples field;
-        const std::byte* bytes = artifact.Bytes.data();
+        const std::byte* bytes = stored.data();
         std::memcpy(&field.Width, bytes, sizeof(uint32_t));
         std::memcpy(&field.Height, bytes + sizeof(uint32_t), sizeof(uint32_t));
 
-        // 64 bits, so that two large sizes cannot wrap to a small count
+        // 64-bit multiply avoids uint32 overflow on untrusted header dimensions.
         const uint64_t sampleCount = static_cast<uint64_t>(field.Width) * field.Height;
 
         if (sampleCount > k_MaxSampleCount)
@@ -70,11 +72,11 @@ namespace cc::field
 
         const uint64_t expectedBytes = k_HeaderBytes + sampleCount * sizeof(float);
 
-        if (artifact.Bytes.size() != expectedBytes)
+        if (stored.size() != expectedBytes)
         {
             return std::unexpected(std::format("the artifact is not a field: a {} x {} field needs {} bytes, and it "
                                                "has {}", field.Width, field.Height, expectedBytes,
-                                               artifact.Bytes.size()));
+                                               stored.size()));
         }
 
         field.Samples.resize(static_cast<size_t>(sampleCount));

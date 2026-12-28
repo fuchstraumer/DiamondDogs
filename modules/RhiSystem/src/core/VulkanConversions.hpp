@@ -5,7 +5,6 @@
 #include "RhiFlags.hpp"
 #include "RhiTypes.hpp"
 #include <cstdint>
-#include <stdexcept>
 #include <utility>
 #include <vulkan/vulkan_core.h>
 
@@ -178,7 +177,7 @@ namespace rhi::vk
         return VkImageSubresourceRange{ ToVulkan(range.Aspects), range.BaseMipLevel, range.LevelCount, range.BaseArrayLayer, range.LayerCount };
     }
 
-    [[nodiscard]] inline VkShaderStageFlags ToVulkanStage(ShaderStageFlags stage)
+    [[nodiscard]] constexpr VkShaderStageFlags ToVulkanStage(ShaderStageFlags stage) noexcept
     {
         switch (stage)
         {
@@ -197,25 +196,29 @@ namespace rhi::vk
             case ShaderStageFlags::Task: return VK_SHADER_STAGE_TASK_BIT_EXT;
             case ShaderStageFlags::Mesh: return VK_SHADER_STAGE_MESH_BIT_EXT;
             default:
-                throw std::invalid_argument("Unsupported shader stage for Vulkan conversion");
+                return 0u;
         }
     }
 
-    /** @brief Converts every stage in the mask (a push constant range shared by vertex and fragment, say). Throws on an empty or unknown mask */
-    [[nodiscard]] inline VkShaderStageFlags ToVulkanStages(ShaderStageFlags stages)
+    /** @brief Converts every stage in the mask (for example, a push constant range shared by vertex and fragment). Returns 0 on an empty mask. */
+    [[nodiscard]] constexpr VkShaderStageFlags ToVulkanStages(ShaderStageFlags stages) noexcept
     {
         uint32_t remaining = static_cast<uint32_t>(stages);
-        if (remaining == 0)
+
+        if (remaining == 0u)
         {
-            throw std::invalid_argument("Unsupported shader stage for Vulkan conversion");
+            return 0u;
         }
-        VkShaderStageFlags result = 0;
-        while (remaining != 0)
+
+        VkShaderStageFlags result = 0u;
+
+        while (remaining != 0u)
         {
             const uint32_t lowestBit = remaining & (~remaining + 1u);
             result |= ToVulkanStage(static_cast<ShaderStageFlags>(lowestBit));
             remaining &= ~lowestBit;
         }
+
         return result;
     }
 }

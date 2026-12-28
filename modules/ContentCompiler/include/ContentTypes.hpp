@@ -2,9 +2,6 @@
 #ifndef DIAMOND_DOGS_CC_CONTENT_TYPES_HPP
 #define DIAMOND_DOGS_CC_CONTENT_TYPES_HPP
 
-#include "reflect/Describe.hpp"
-
-#include <array>
 #include <compare>
 #include <cstddef>
 #include <cstdint>
@@ -12,11 +9,20 @@
 
 namespace cc
 {
-    enum class Quality : uint8_t
+    // Defaults to RunsToEnd; opt in to StopsEarly to poll Context::StopRequested() and return KindStatus::Stopped.
+    enum class StopUse : uint8_t
     {
         Invalid = 0,
-        Preview,
-        Final,
+        RunsToEnd,
+        StopsEarly,
+    };
+
+    // Defaults to MemoryOnly; Disk requires all outputs to be CpuBytes and demands bumping Kind::Version on changes.
+    enum class StoreUse : uint8_t
+    {
+        Invalid = 0,
+        MemoryOnly,
+        Disk,
     };
 
     enum class ArtifactKind : uint8_t
@@ -60,28 +66,31 @@ namespace cc
         std::string_view Name;
         SlotUse Use{ SlotUse::Invalid };
         ArtifactKind Accepts{ ArtifactKind::Invalid };
+        // What the bytes are, from general to exact: "Field2D/HeightM". Empty means unchecked. See PayloadsFit().
+        std::string_view Payload{};
     };
 
     struct Output
     {
         std::string_view Name;
         ArtifactKind Produces{ ArtifactKind::Invalid };
+        std::string_view Payload{};
     };
-}
 
-namespace foundation::reflect
-{
-    template<>
-    struct Describe<cc::Quality>
+    // Returns true if the tags are equal, or if one is the start of the other in whole parts. So a tag that says less
+    // fits, in both directions: "Field2D" fits "Field2D/HeightM", and "Field2D/TempC" does not.
+    [[nodiscard]] constexpr bool PayloadsFit(std::string_view produced, std::string_view accepted) noexcept
     {
-        static constexpr std::string_view Name = "cc.Quality";
-        static constexpr std::array<EnumCase<cc::Quality>, 3> Cases
+        const std::string_view shorter = produced.size() < accepted.size() ? produced : accepted;
+        const std::string_view longer = produced.size() < accepted.size() ? accepted : produced;
+
+        if (shorter.empty())
         {
-            EnumCase<cc::Quality>{ "Invalid", cc::Quality::Invalid },
-            EnumCase<cc::Quality>{ "Preview", cc::Quality::Preview },
-            EnumCase<cc::Quality>{ "Final", cc::Quality::Final },
-        };
-    };
+            return true;
+        }
+
+        return longer.starts_with(shorter) && (longer.size() == shorter.size() || longer[shorter.size()] == '/');
+    }
 }
 
 #endif // !DIAMOND_DOGS_CC_CONTENT_TYPES_HPP

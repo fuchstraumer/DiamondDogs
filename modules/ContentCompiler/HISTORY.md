@@ -1,0 +1,193 @@
+# ContentCompiler — Engineering History, Invariants, and Traps
+
+Topic-indexed log of design decisions, subtle invariant proofs, GPU retirement bugs, and test-verification audits for `ContentCompiler`. Read the **Quick Index** first, then jump to specific `[CC-...]` entries.
+
+## Quick Index
+
+| ID | Subsystem | Outcome | Summary | Symbols / Flags |
+|---|---|---|---|---|
+| CC-INGEST-01 | Ingestion | Decided | Added `SlotAlreadyConnected` beyond original plan; dual-path key parity (`ParamsBox` vs `MakeRecipeKey`) | `IngestValidation.*`, `RecipeTable.cpp` |
+| CC-INGEST-02 | Ingestion | Rejected | Built-in Preview/Final quality in every key; removed 2026-12-27 | `Quality`, `QualityUse`, `RecipeParams` |
+| CC-INGEST-03 | Ingestion | Decided | Payload tags: layout and meaning in one tag, a tag that says less fits, not in the key (2026-12-27) | `PayloadsFit`, `SlotPayloadMismatch` |
+| CC-INGEST-04 | Graph files | Fixed | What a saved graph lost on the way back: `-0.0`, NaN and infinity, source paths (2026-12-27) | `WriteGraphJson`, `AcceptNonFinite`, `NodeFiles` |
+| CC-INGEST-05 | Graph files | Decided | Autosave on the calling thread, once a second, with a flush (2026-12-27) | `GraphAutosave`, `SaveGraphFile` |
+| CC-EXEC-01 | Executor | Verified | `want()` walk invariants: why rows enter `Waiting` before pop, why `drainUnwants` defers, and diamond trace | `Executor.cpp`, `NodeRow.hpp` |
+| CC-EXEC-02 | Executor | Fixed | Sticky 3-state stop atomic prevents partial-result caching; unrequested `Stopped` caused infinite restart hang | `Executor.cpp`, `test_stop_and_progress.cpp` |
+| CC-EXEC-03 | Executor | Tuned | `SmallVector<RecipeId, 16>` (`64 B` inline) for walk lists vs `std::vector` for `NodeRow::Dependents` (`80` vs `136 B`) | `NodeRow.hpp`, `Executor.cpp` |
+| CC-EXEC-04 | Executor | Decided | GPU memory budget: who may pass a waiting large run, and why the order is the queue order (2026-12-27) | `MemoryQueue`, `SetGpuMemoryBudget` |
+| CC-EXEC-05 | Executor | Fixed | A commit did not reach inputs that a scrub had made (2026-12-27) | `commitUpstream` |
+| CC-EXEC-06 | Executor | Decided | RAM budget in the same queue: one line per memory, the default from the machine, refusal above the machine's RAM (2026-12-27) | `MemoryQueue`, `SetRamBudget`, `NotEnoughRam` |
+| CC-EXEC-07 | Executor | Decided | Results leave RAM once on disk; the limit on results that wait for the disk; a write that failed (2026-12-27) | `StoreState`, `freeUnusedOverBudget`, `PinnedBytes` |
+| CC-EXEC-08 | Executor | Decided | Memory pressure: two causes, hysteresis, every run waits, the app decides to exit (2026-12-27) | `CheckMemory`, `PressureOf` |
+| CC-STORE-01 | Store | Decided | Free space is checked before a write, and nothing is deleted in vain (2026-12-27) | `MakeRoomFor`, `MinFreeDiskBytes` |
+| CC-STORE-02 | Store | Fixed | On the web, `writeStored` was not a coroutine (2026-12-27) | `writeStored` |
+| CC-GPU-01 | GPU | Decided | One Loom `GpuProgram` per authored graph shape (2026-11-27); `R32Float` `General` layout convention | `GpuBatch.*`, `GpuKind.hpp` |
+| CC-GPU-02 | GPU | Fixed | Direct per-program timeline retirement fixed 38 leaked freed images (2026-12-26) and avoided `k_MaxConsumerTimelines=4` / `PendingValue` traps | `DestroyIfUnneeded`, `DestroyFinishedImages`, `ContentGpuTest` |
+| CC-GPU-03 | GPU | Verified | Cached-image re-supply via `ResourceContext::ReferenceResource` with pre-commit checks | `GpuBatch::Record` |
+| CC-TEST-01 | Tests | Audited | Planted-fault verification record across CPU/GPU suites and two known weaker test assertions | `content_compiler_tests`, `ContentGpuTest` |
+
+---
+
+## Ingestion and Keys
+
+### [CC-INGEST-01] `SlotAlreadyConnected` & Dual-Path Key Parity (`Decided`)
+- **Symbols / Files:** `src/IngestValidation.cpp`, `src/RecipeTable.cpp`, `test_recipe_table.cpp`
+- **Notes:**
+  - `SlotAlreadyConnected` was added beyond the original T3 code list because two edges targeting one input slot required a dedicated diagnostic.
+  - `RecipeTable` encodes recipe keys through the type-erased `ParamsBox` → `BytesSink` path, while unit tests independently construct keys through the typed `foundation::content::MakeRecipeKey` path. The two paths share no encoding code and must produce identical bytes and keys.
+
+### [CC-INGEST-02] Built-in Preview/Final Quality (`Rejected` · 2026-12-27)
+- **Symbols / Files:** removed `Quality`, `QualityUse`, `Context::Level`, `RecipeParams.hpp`, `test_quality_use.cpp`
+- **What it was:** every key had a two-value quality, and a kind could state that it ignored it.
+- **Why it went:** no kind ever read it. The climate kinds did not state that they ignored it, so Preview and Final would have solved the same climate twice. Real resolutions are numbers (a HEALPix order), and they belong in the parameters.
+- **Cost:** every recipe key changed. It was done before any real result was on disk. The encoding version did not change, because blob keys use it too.
+
+### [CC-INGEST-03] Payload Tags (`Decided` · 2026-12-27)
+- **Symbols / Files:** `ContentTypes.hpp` (`PayloadsFit`), `KindRegistry.hpp` (`PayloadIsWellFormed`), `IngestValidation.cpp` (`CheckEdge`), `test_payloads.cpp`
+- **Rejected, C++ payload types:** authored graphs are data, and a graph file cannot name a C++ type (the author's decision).
+- **Rejected, a tag for the layout only:** a temperature has the layout of a height, so the mistake that the tags are for would pass.
+- **Rejected, a tag for the meaning only:** `field.ScaleBias` works on every field, and would need a list of all meanings.
+- **Chosen:** both, general part first, and a tag that says less fits in both directions. Kinds without tags connect as before, so each owner can add tags one kind at a time.
+- **Not in the key:** a tag does not change the bytes. In the key, each new tag would discard every stored result of that kind.
+- **Known hole:** a general kind forgets the meaning. A rule such as "this output has the tag of that slot" would close it. No kind needs it yet.
+- **Planted faults:** 15, all caught; two unchanged copies passed. Nine of them were in headers and stop the test file from compiling.
+
+### [CC-INGEST-04] What a Saved Graph Lost (`Fixed` · 2026-12-27)
+- **Symbols / Files:** `src/GraphJson.cpp`, `foundation/content/JsonWriter.cpp`, `JsonDecode.*` (`AcceptNonFinite`), `test_graph_save.cpp`
+- **`-0.0` lost its sign:** `std::to_chars` writes `-0`, and a parser reads the integer 0. The key changed, so a reload would have made the node again. The writer writes `-0.0` now.
+- **One NaN or infinity kept the whole file from opening:** the sink writes them as strings, and the decoder refuses those (right for tools). The graph loader accepts them now, and `Ingest` names a NaN field.
+- **The path of a `cc.Source` node was not kept:** the node has only the hash of the contents. `GraphFile::NodeFiles` keeps the authored path.
+- **A value outside its `Describe` range is saved, and a reload refuses it with its field path.** A file that needs one correction by hand is better than no file.
+- **Proof:** 2,000 floats with random bits come back bit for bit, and a saved graph has the same recipe keys.
+
+### [CC-INGEST-05] Autosave (`Decided` · 2026-12-27)
+- **Symbols / Files:** `src/GraphAutosave.cpp`, `src/MoveIntoPlace.*`
+- **No thread:** a flushed save of 60 KB took 3.6 ms (median of 60, a Python copy of the steps, on the author's laptop), and 2.4 ms without the flush. Once a second, that does not need a worker.
+- **Rejected, a write for each edit:** a slider edits on every frame.
+- **The unfinished file always has the same name**, so a file that a crash left is replaced and never collects.
+
+---
+
+## Executor Invariants and Traps
+
+### [CC-EXEC-01] `want()` Iterative DFS Invariants & Diamond Walkthrough (`Verified`)
+- **Symbols / Files:** `src/Executor.cpp` (`want`, `addWant`, `startRow`, `drainUnwants`, `releaseInputs`, `failDependents`), `src/NodeRow.hpp`
+- **Invariant 1 — Transition to `Waiting` *before* popping:** Suppose `P` reads `S` then `R`. `startRow(P)` pushes `S`, then `R`, so `R` pops first. If `R` fails immediately (cached failed input), `failDependents` fails `P`, and `releaseInputs(P)` removes `P` from every input that is `Waiting`/`Ready`/`Running`. Because `S` has not popped yet, leaving `S` as `Idle` would leave a stale `P` entry in `S`'s `Dependents`, crashing `complete()` later.
+- **Invariant 2 — Defer `drainUnwants` until the loop ends:** In the same failure of `P`, `P` unwants `S` (bringing `S.Wanted` back to `0`). Cancelling `S` immediately while `S` is still on `starting`—before `S` has wanted its own inputs—would cause `releaseInputs(S)` to decrement input counts `S` never incremented (underflow below `0`). Deferring `drainUnwants` lets `S` finish wanting its inputs so the subsequent cancel unwinds them cleanly.
+- **Diamond trace (`A → B, C → D`, uncached, `want(D)`):**
+
+  | Step | Action | `starting` stack | A | B | C | D |
+  |---|---|---|---|---|---|---|
+  | 1 | `addWant(D)` (`0→1`, `Idle→Waiting`) | `D` | | | | `W1 Waiting` |
+  | 2 | Pop `D`; subscribe to `B, C` (`D.U=2`), start `B, C` | `B, C` | | `W1 Waiting` | `W1 Waiting` | `U2` |
+  | 3 | Pop `C`; subscribe to `A` (`C.U=1`), start `A` | `B, A` | `W1 Waiting` | | `U1` | |
+  | 4 | Pop `A`; `A.U=0` → spawn (`Ready`) | `B` | `Ready` | | | |
+  | 5 | Pop `B`; subscribe to `A` (`B.U=1`), `addWant(A)` (`W2`, already non-`Idle`) | *(empty)* | `W2` | `U1` | | |
+
+  Single-flight deduplication falls out naturally because only the `0→1` transition on `Idle` pushes onto `starting`.
+
+### [CC-EXEC-02] Sticky 3-State Stop Atomic & Phantom-`Stopped` Hang (`Fixed`)
+- **Symbols / Files:** `src/Executor.cpp`, `test_stop_and_progress.cpp`
+- **Trap 1 (Partial-result corruption):** If a new `want()` could clear a stop request *after* a worker thread already observed it, the worker could exit early with a partial result, and the coroutine could re-check `StopRequested()`, see `false`, and cache the corrupted partial output as `Succeeded`. Making `Seen` irreversible prevents this.
+- **Trap 2 (Infinite restart hang):** Caught via planted fault: without verifying that a stop request was actually seen, a buggy kind returning `Stopped` spontaneously caused the executor to restart it in an infinite loop. Unrequested `Stopped` now fails the row.
+
+### [CC-EXEC-03] Walk List vs. `NodeRow::Dependents` Container Sizing (`Tuned`)
+- **Symbols / Files:** `src/NodeRow.hpp`, `src/Executor.cpp`
+- **Trade-off:** Temporary walk lists (`starting`, unwant queue, finished list, `failDependents` queue) use `foundation::SmallVector<RecipeId, 16>` (`64` inline bytes, zero heap allocs on short walks; tested past 16 with a 24-consumer fanout). `NodeRow::Dependents` stays `std::vector` because 16 inline IDs would bloat every persistent row by 56 B before real graph fanout profiles are measured. The row was ~80 B when this was decided (2026-11-27), and is 120 B now (2026-12-27, clang-cl, release library).
+
+### [CC-EXEC-04] GPU Memory Budget: Passing Without Starvation (`Decided` · 2026-12-27)
+- **Symbols / Files:** `src/MemoryQueue.*` (`GpuMemoryQueue` at that time), `src/Executor.cpp` (`spawnRun`, `startQueuedRuns`), `test_gpu_memory.cpp`
+- **Rejected, strict order:** one waiting order 9 run would block every small GPU step behind it for the minutes that the run before it takes.
+- **Rejected, first that fits:** a steady stream of small runs could keep a large one waiting forever.
+- **Rejected, a limit on the count of passes:** a scrub uses up the count in a second, and then waits as with strict order.
+- **Chosen:** a run may pass the oldest one only while the runs older than it are enough to hold it back. When they end, nothing else may pass, and the runs that passed are the last ones it waits for.
+- **Trap:** "older" is the order of joining the queue, not of starting. With A running and B, C waiting (all large), B starts after C joined. By start order B would look like a run that passed C, and small runs would freeze for all of B.
+- **Memory is released before `complete()`**, so that a dependent can use what its input held.
+- **Planted faults:** 18, all caught. Two unchanged copies passed.
+
+### [CC-EXEC-05] A Commit Did Not Reach Finished Inputs (`Fixed` · 2026-12-27)
+- **Symbols / Files:** `src/Executor.cpp` (`commitUpstream`), `test_executor.cpp`, `test_artifact_store.cpp`
+- **Bug:** `want()` raised transience on the target and on rows that the call started. After a scrub, a commit kept and stored the target only, and its slow inputs could be evicted.
+- **The walk goes through evicted rows.** A cheap middle step can be gone while the slow result above it is still in memory.
+- **The walk visits every upstream row on each commit**, with no early exit at a `Committed` row. That row's inputs can have been evicted and made again by a later scrub, so its state proves nothing about them.
+- **Planted faults:** 8 on the walk, all caught.
+
+### [CC-EXEC-06] One Queue for GPU Memory and RAM (`Decided` · 2026-12-27)
+- **Symbols / Files:** `src/MemoryQueue.*`, `src/Executor.cpp` (`memoryNeedOf`, `startQueuedRuns`, `runNode`), `test_gpu_memory.cpp`
+- **Rejected, two queues:** a run could hold one memory and wait for the other, and two such runs wait forever.
+- **Each rule holds per memory.** The first waiting run that needs a memory protects that memory only. A run that needs just RAM continues while the oldest waits for the GPU.
+- **Trap:** only the first in line decides. A later waiting run that older runs hold back must not open the memory again, or small runs starve the first one. The first test set missed this fault.
+- **Default RAM budget:** available RAM less an eighth of the total, read while no run holds RAM. A fixed part of the total would ignore what other programs use. If RAM runs overlap without a gap, the number stays old until a gap comes. No test covers the condition "no run holds RAM".
+- **Budget against RAM and not the commit limit:** the author's laptop has 31.8 GB of RAM and a commit limit of 104.5 GB.
+- **A run that states more than the machine's RAM fails and does not run alone.** It cannot work, and it would make the machine crawl. For the GPU the core does not know the size of the card.
+
+### [CC-EXEC-07] Results Leave RAM When They Are on Disk (`Decided` · 2026-12-27)
+- **Symbols / Files:** `src/NodeRow.hpp` (`StoreState`), `src/Executor.cpp` (`finishWrite`, `freeUnusedOverBudget`, `hasNewerUnsaved`), `test_artifact_store.cpp`
+- **Before:** a `Committed` result stayed in RAM for the session, also when it was on disk. A scrub result above the budget was lost before the commit.
+- **A row that is `Writing` is never on the unused list.** So it cannot be freed under the writer, and the loop cannot spin on it.
+- **Writing every scrub result needs a limit of its own.** A slider can make 450 MB results faster than a disk takes them, and the waiting ones would fill the RAM. Hence the limit of four times the budget, and the rule for the newest unsaved result.
+- **A failed write keeps the newest result only.** Keeping all of them would fill the RAM on a full disk.
+- **A kept result does not count against the budget**, or it would push out every small result on each step.
+- **What stays:** `Committed` results that are not on disk.
+- **A stored result can be lost to the store's size limit** after it left RAM. It is then made again.
+
+### [CC-EXEC-08] Memory Pressure (`Decided` · 2026-12-27)
+- **Symbols / Files:** `src/MemoryPressure.cpp`, `src/Executor.cpp` (`CheckMemory`, `unusedBudget`), `test_gpu_memory.cpp`
+- **Two causes, because the advice differs:** close other programs, or save and restart this one.
+- **Rejected, a baseline of the process at start:** an app that loads its textures later would look like a leak. The limit is a plain amount that the executor cannot explain.
+- **Commit and not resident memory for the process:** a leak that was paged out has left the resident number.
+- **Every run waits, also one that states nothing.** All kinds state nothing today, so the check would otherwise stop no work.
+- **The end is at a safer number than the start**, or the freed memory would end the pressure, start a run, and bring it back.
+- **Planted faults** for this card, CC-INGEST-04 and CC-INGEST-05: 37, all caught; four unchanged copies passed.
+
+---
+
+## Store on Disk
+
+### [CC-STORE-01] Free Space Before a Write (`Decided` · 2026-12-27)
+- **Symbols / Files:** `src/ArtifactStore.cpp` (`MakeRoomFor`, `deleteOldest`), `test_artifact_store.cpp`
+- **Rejected, delete and then look:** on a disk that other programs filled, that deletes every unnamed result and still refuses. The sum of the deletable files is compared first.
+- **Limit:** a file that this session has mapped cannot be deleted on Windows, but it is in that sum. Then some results are deleted and the write is still refused.
+- **Test trap:** the first tests made 1 GiB files and read the real free space. They failed when eight copies ran at once. `MakeRoomFor` now also takes the free space as an argument.
+
+### [CC-STORE-02] `writeStored` Was Not a Coroutine on the Web (`Fixed` · 2026-12-27)
+- The web build has no `WorkerThreads`, so the only `co_await` in the function was compiled out. Without a `co_` keyword it is a plain function that returns no `Task`. The final `co_return` makes it a coroutine in every build.
+- Found by a compile of single files with em++. Nothing builds the module for the web regularly.
+
+---
+
+## GPU Batch Design and Retirement Bugs
+
+### [CC-GPU-01] One Loom Graph per Authored Shape (`Decided` · 2026-11-27 / 2026-11-28)
+- **Symbols / Files:** `gpu/include/GpuBatch.hpp`, `gpu/src/GpuBatch.cpp`, `assets/shaders/compute/ContentCompiler/ContentFields.slang`
+- **Decision:** Chose one `GpuProgram` (Loom graph) per authored graph shape (2026-11-27). Parameter edits reuse the compiled graph with zero re-realization; topology edits compile/realize a fresh program (skipping `PipelinePending` for 1–2 ticks as latency, not a hitch). Initial phase-3 core seam, `gpu/` target, shaders, and `ContentGpuTest` verified on clang-cl Debug on 2026-11-28.
+- **Layout constraint:** All GPU field images use `R32Float` storage bindings (`General` / `ComputeShaderUAV`) because Loom does not yet report or pin an import's exit layout after sampled (`ShaderReadOnly`) reads.
+
+### [CC-GPU-02] Direct Per-Program Timeline Retirement & 38-Image Leak (`Fixed` · 2026-12-26)
+- **Symbols / Files:** `gpu/src/GpuBatch.cpp` (`DestroyIfUnneeded`, `DestroyFinishedImages`), `ContentGpuTest`
+- **Bug:** Before 2026-12-26, freed GPU images were retained indefinitely (`38` leaked images in `ContentGpuTest` step 8).
+- **Why `GpuBatch` does not register timelines with `ResourceContext`:**
+  1. `ResourceContext` enforces `k_MaxConsumerTimelines = 4` (and Loom silently ignores failed registrations), so a 5th `GpuProgram` would have no destruction synchronization.
+  2. `AppendPendingValues` uses `LastSubmit()`, not `PendingValue()`; an idle program that is never triggered again would never signal a pending value, blocking all `ResourceContext` destructions until program teardown.
+- **Planted faults verified in `ContentGpuTest` step 8 (busy GPU):** Removing completion hold triggered `VUID-vkDestroyImage-image-01000`; removing claim check in `DestroyIfUnneeded` triggered `VUID-vkCmdDispatch-None-08114`; pre-2026-12-26 code failed `RetirementsPending == 0`.
+
+### [CC-GPU-03] Cached-Image Re-Supply Commit Discipline (`Verified` · 2026-11-28)
+- **Symbols / Files:** `gpu/src/GpuBatch.cpp` (`GpuBatch::Record`)
+- **Rule:** All claim and shape checks run before committing any `ReferenceResource` supply or row-holding update, so a `Blocked` or `Failed` record never mutates row state. The pending reference future may skip `NotCreated` for one Tick while the worker thread resolves it; the pass retains its trigger and executes on a subsequent Tick.
+
+---
+
+## Test Verification Notes
+
+### [CC-TEST-01] Planted-Fault Audit & Known Weak Proofs (`Audited`)
+- **Symbols / Files:** `tests/unit_tests/content_compiler/*`, `ContentGpuTest`
+- **Planted-fault coverage verified across suites:**
+  - `test_artifact_store.cpp` (19 tests): 22 planted faults caught (mapped and stream backends).
+  - `test_stop_and_progress.cpp` (13 tests + 1 worker test): 13 planted faults caught (including the infinite-restart hang).
+  - `test_source_files.cpp`, `test_executor.cpp` budget tests: caught newest-first eviction, evicting committed rows, and duplicate-content source path left unlocked.
+  - `test_graph_json.cpp` (11), `test_field_kinds.cpp` (14), `test_gpu_seam.cpp` (5), `test_executor.cpp` (16), `test_artifact_table.cpp` (4): every test verified failing against planted faults (except the node-rename invariance test, where names never enter `AuthoredNode`).
+  - RAM budget, disk reserve, results that leave RAM, `Root::Retry`, `ChildProcess` memory limit and `MemoryInfo` (2026-12-27): 48 planted faults caught, four unchanged copies passed. Four of the faults passed at first, and each got a test.
+- **Trap:** `GTEST_TOTAL_SHARDS` that stays set in a shell makes the next run skip most tests and still exit 0. Check the count of tests.
+- **Two weaker proofs to keep in mind:**
+  1. *"A retarget keeps the rows that the old and the new target share"* detects cancel+restart only via execution ordering, relying on the scheduler running spawned roots FIFO.
+  2. Generation-counter bumps in `ArtifactTable::Add` and `ArtifactTable::Release` mask each other; the stale-handle test only fails when *both* bumps are removed.

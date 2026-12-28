@@ -8,22 +8,26 @@ gaps and the log. Keep it current: add a fact when you learn it, and delete a fa
 |---|---|
 | The design, the rules, the decisions and their dates, T4 rows and counters | `docs/content-compiler-plan.md` |
 | Kinds, recipes, keys, ingestion, the executor event table | `modules/ContentCompiler/README.md` |
-| Scheduler, `Post`/`Yield`, same-`Tick` `Spawn`, the `Task` destroy assert, `Shared<T>` (not built) | `foundation/include/async/README.md` |
+| Why the code is as it is: rejected designs, proofs, bugs, fault audits | `modules/ContentCompiler/HISTORY.md` (read its Quick Index, then one card) |
+| Scheduler, `Post`/`Yield`, `WorkerThreads`, the `Task` destroy assert, `Shared<T>` (not built) | `foundation/include/async/README.md` |
 | Key encoding (version 2), known answers | `foundation/include/content/README.md` |
 | `Describe`, `TypeInfo`, paths | `foundation/include/reflect/README.md` |
 | What `cc` asks of Loom (CC-R1 to CC-R5) | `docs/rendergraph-api-spec.md`, "Requests from the content compiler" |
+| **The current plan:** runs of minutes, segments, keys, stop, the disk store, coroutines, Loom requests CC-R6 to R8 | `docs/content-compiler-long-runs.md` |
+| **The first long kind** (tectonics as a child process): for review | `docs/content-compiler-tectonics-plan.md` |
 | Briefs given to Sonnet | `docs/agent-briefs/t2-*.md`, `t3-*.md`, `t4a-recipe-outputs.md` |
 
 Do not copy those documents here. `docs/audit.md` gets one pointer line per session, not details.
 
 ## 1. Read at the start of every session (and after a compaction)
 
-1. Run `Get-Date` in PowerShell. Compare with the log in section 7.
+1. Run `Get-Date` in PowerShell. Compare with the log in section 5.
 2. `CLAUDE.md` and `.github/copilot-instructions.md` (rules), `docs/working-relationship.md` (the author and the tone).
-3. This file.
-4. `docs/content-compiler-plan.md`, sections "Decisions (the author, 2026-11-07)", "Batch 1 results" and "T4 design:
-   rows and counters". The older sections are history; read them only when a question needs them.
-5. `git status`. She stages and commits during a run. Never touch the index.
+3. This file. Section 3, "Resume here", says what to do next.
+4. `docs/content-compiler-long-runs.md`, all of it. It is the plan that we build now.
+5. `modules/ContentCompiler/README.md`, and `foundation/include/async/README.md` before you change the executor.
+6. `docs/content-compiler-plan.md` only for a question of design: "Rules to keep", "T4 design: rows and counters". The rest is history.
+7. `git status`. She stages and commits during a run. Never touch the index, and commit only when she asks.
 
 ## 2. How we work on this stage
 
@@ -31,86 +35,100 @@ Do not copy those documents here. `docs/audit.md` gets one pointer line per sess
   decide correctness. She answers, then writes those parts or delegates them. She may delegate more, because Loom fills
   her plate, and she still wants to understand each part as it lands. Teach first: concrete numbers, a small worked
   graph (the diamond in the plan), and the link to work she has done (Kahn's in-degree from Loom Order).
-- **Opus plans, reviews, and writes small or subtle core code. Sonnet ports and tests from a brief. Haiku does narrow
-  checked jobs.** One building agent at a time. Read every diff before calling work done; a report is a claim.
-- **Briefs that worked:** `t4a-recipe-outputs.md`. It lists the files the agent may edit, each proof with the exact
-  fault to plant, and "stop and report" points. Sonnet followed it well and reported its own deviations.
+- **The agent writes its own code, with no builder subagent** (`working-relationship.md`, 2026-12-15). Build with one compiler per turn, clang-cl.
+- **She takes messages to other agents herself when she says so.** Ask a peer only on her word, and treat its answer as input, not as her decision.
 - **Design scope can grow; build scope needs a consumer** (her words on 2026-11-06, in the plan section "Beyond
-  content"). The first consumers are noise mode A, then mode B and planet tiles. FX is a later second consumer.
+  content"). The first consumer is now PlanetGen's long runs. Noise mode A and B and FX come later.
 
-## 3. State (2026-11-28)
+## 3. State (2026-12-27, on the laptop, branch `dev/gpu-solver` at `7730f310`)
 
-Phase 3 is done and staged for her one commit (2026-11-28, at her request): the review bundle lists the files. The
-GPU module is in the build again, and re-supply works on CC-RR1 (`ed78f92d`).
+### Resume here
 
-`ChildProcess` is done and staged (2026-11-28): `foundation/include/process/`, README beside the header. Next, on her
-word: MSVC builds of `ChildProcess`, of `content_compiler_gpu` and `ContentGpuTest`
-(only clang-cl was run). The planted fault patterns are in the scratchpad `gpufaults.ps1` (seven faults, a 120 s run
-timeout, restore by hash); write them again if the scratchpad is cleared.
+1. **First talk, then build.** After the compaction she reviews two things with me and brings feedback on the code that she has not pushed yet. Build nothing before that.
+   - `docs/content-compiler-tectonics-plan.md`: the plan for the first long kind, with four questions for her. Not reviewed.
+   - Section 10: what is left of section 7, in the order that I propose. She leans to do section 7 before PlanetGen (2026-12-27: "maybe we want to do section 7 before the
+     PlanetGen stuff").
+2. **Section 9 is complete, and the payload tags are built (2026-12-27).** Parts 5 and 6 (`CheckMemory`, `GraphAutosave`) are not committed. No `planet.*` kind has a tag yet:
+   see "Tags to propose" below. No app calls `CheckMemory` or `GraphAutosave`: the first editor for `cc` graphs has to.
+3. **She said on 2026-12-26 that she barely understood the last round, and that she feels buried.** Explain each round in plain English before the next one:
+   what was wrong, what it does now, and what she would notice. No type names first.
 
-| Piece | State |
+### Who does what
+
+- **This session** works on the laptop, behind the scenes, so that PlanetGen can later cross over into a core module that uses the `cc` graph.
+- **`PlanetGen Impl`** (Opus, BARKBOX) owns `applications/PlanetGen/continuum`, `erosion`, `patch`, `descriptor`. **Neon** owns `climate`.
+  Stay out of `continuum`, its tests and `test_tectonics.py`: she has staged work there on BARKBOX.
+- **The Loom agent** built CC-R6 to R8 (`RealizeInputs::SoleQueue`, a buffer `Supply` with a wait, the "Threads" section of the RenderGraph README), and
+  she merged it on 2026-12-26. `cc` does not use it yet. She talks to that agent herself: send it nothing without her word.
+- BARKBOX is reachable over SSH (`docs/lan-ssh.md`). Read there, and write nothing.
+
+### In the tree
+
+- Committed: stop and progress (`d2072960`), the store on disk (`e6dbed42`), the GPU memory budget (`3098f216`), memory stated from the inputs, `Quality` removed and
+  the commit gap fixed (`b4060cfc`). No real kind uses any of them yet.
+- Committed: section 9, parts 1 to 4 (`b33ea57a`). The payload tags (`7730f310`). Not committed: section 9, parts 5 and 6 (she staged the pressure half).
+- `third_party/slang/` is untracked and not mine. Leave it out of a commit.
+
+### Committed on 2026-12-26 (`20fbd933`, documents and scripts in `03d4cc91`)
+
+Module READMEs have the rules. The main test of each row was seen to fail with a planted fault, or against the old code. Not tried with a fault: the refusals of a
+bad `cc.Source` node in a graph file, the root that keeps its outputs after its row is freed, and the worker kind test in `cc`.
+
+| Change | What |
 |---|---|
-| T2 keys, T3 recipes and ingestion | Built, committed earlier. |
-| T4a several outputs per kind (key encoding version 2) | Committed. |
-| `Task` destroy assert (`Scheduler::HoldsFrame`), same-`Tick` `Spawn` | Committed. |
-| CC-R1: Loom's stub `ResourceFuture.hpp` deleted | Done. `rhi::GpuWait` is the one type. |
-| T4 executor | Committed (`822a4de4`): all four parts written by Opus (`want` 2026-11-27), with 19 tests plus the fan-out test. |
-| T5a (phase 2): graph files, field kinds | Committed (`c910f47e`): `ReadGraphJson` (`GraphJson.hpp/.cpp`, nlohmann private to `cc`), `KindOps::DecodeParams` (`Kind` now needs a default-constructible `Params`), `field.Const`/`ScaleBias`/`Add` (`FieldKinds.hpp/.cpp`), `Executor::RunsStarted()`, 5 new `DiagnosticCode`s. Tests by Sonnet, brief `docs/agent-briefs/t5a-graph-file-and-field-kinds.md`. Her five design choices approved as they are (2026-11-27). |
-| Phase 3 core seam | Committed (`10cbee6e`): `GpuArtifactId`, `GpuArtifactOwner`, `GpuSeam`, `Artifact::Gpu`, `Context::Recipe()/Gpu()`, the executor overload, the owner in `ArtifactTable`, failed runs release GPU outputs, README section "GPU kinds (phase 3)". |
-| Phase 3 seam tests, diagnostic codes | Staged 2026-11-28: `test_gpu_seam.cpp` (5 tests), `GpuProgramRefused`, `GpuGraphShapeChanged`, `GpuPassFailed`. |
-| Phase 3 GPU module | Built and tested 2026-11-28 (clang-cl Debug), staged: `modules/ContentCompiler/gpu/`, `ContentFields.slang` (not in the shared cook, on purpose), `ContentGpuTest` (six scenarios, all pass, zero validation messages). Re-supply gives a Ready image back to its row as a `ReferenceResource`, stating `ComputeShaderUAV`, with the artifact's Ready wait. |
-| CC-RR1 `ReferenceResource` | Committed by her in `ed78f92d`. `cc` uses it in `GpuBatchState::SupplyAgain`. |
-| CC-R5 runtime Loom keys | Built 2026-11-27, in the tree, not committed: she reviews it first. `ResourceKey<Buffer\|Image\|Sampler>::FromName(GraphBuilder&, std::string_view)`, `BaseKey::FromName` (PassKey, SequenceKey and the rest), `ParamsKey<T>::FromName`; each returns `std::optional`, empty when the name is not `Module.Name` (empty, no dot, a dot at either end). `cc` reports that refusal where it ingests the kind. `HashArxSv` is constexpr: a runtime key equals the literal key of the same name. The builder keeps one copy of each name, shared with every `CompiledGraph` and `Graph` made from it, so source strings and the builder can die after Compile. Typed runtime keys work in `Supply`, `Set`, `Enable`, `Trigger`. Tests: `RuntimeKeys.*` in `test_runtime.cpp`; Loom README section "Keys". |
+| `Inputs::Get` | `ArtifactTable::entries` is a deque, so a reference survives an `Add` while a run is suspended. |
+| Transient budget | `Executor::SetTransientBudget` (256 MiB), the longest unused freed first. Committed rows are never freed. |
+| GPU image lifetime | `GpuBatch` holds a released image until the last submit of its program has finished. Before, no freed image gave its memory back (38 in the test), and a fifth program had no protection. |
+| Source files | `cc.Source`, `SourceTable`, `Artifact::ReadBytes`, `"file"` in graph files. The key is the hash of the contents. |
+| `WorkerThreads` | In `foundation/async`: `co_await workers.Run(work)`, no lock. `Executor::UseWorkers`, `Context::Workers`. |
 
-Last result (2026-11-27): `content_compiler_tests` 105 pass, exit 0, clang-cl Debug, `build/content-compiler-agent`.
-MSVC was not run that day (down on her side). The last result on both presets (2026-11-07): `foundation_tests` 240,
-`content_compiler_tests` 55, `rhi_system_tests` 44, `loom_tests` 76, zero validation messages.
+**Last results**, on the merged code (clang-cl Debug, `build/ninja-clang-cl`, zero validation messages): `content_compiler_tests` 229, `foundation_tests` 398, `agent_tools_tests` 68, `loom_tests` 380,
+`planet_patch_tests` 26, `ContentGpuTest` eight scenarios, the climate kinds test. **MSVC was not run, and Release was not run.**
 
-## 4. Questions T4-Q1 to Q6 (asked 2026-11-07, answered 2026-11-08)
+### Built before, committed
 
-**Answered 2026-11-08: she approved every recommendation below.** She writes `want` herself, to learn the system;
-Opus writes `unwant`, `cancel` and `complete`. She asked for an explainer of the core elements first (given in chat
-2026-11-08). Found while writing it: `want` must handle an input that is already `Failed` (a memo), or the row waits
-forever. The contract comment in `src/Executor.cpp` now says so, and the failure cascade is shared with `complete`.
+Keys (encoding version 2), recipes, ingestion, several outputs per kind, the executor (rows and counters), graph files, three CPU field kinds, the GPU seam,
+`GpuBatch` on Loom with three GPU field kinds, `foundation::ChildProcess`. `ContentCooker` is a stub.
 
-The recommendation comes first in each. The plan section "T4 design: rows and counters" has the walkthrough.
+### Open since the merge of `dev/lodestone` (2026-12-26). PlanetGen's code: ask her first
 
-1. **One counter, `Wanted`, for interest and pins.** `Wanted` = roots that target the row + dependents that are
-   Waiting, Ready or Running. Two counters always move together, except that a root adds interest with no pin, and the
-   root's hold in the artifact table covers that case. Teaching point: reference counting leaks only on cycles, and rule
-   10 makes the graph a DAG, so the count is exact.
-2. **A `Ready` row is cancelled when its run starts, not in `unwant`.** Otherwise a row cancelled and wanted again
-   before its run starts gets a second spawn. The alternative is a run ticket on the row.
-3. **Outputs through `context.SetOutput(index, artifact)`; `KindResult` holds a status only** (trivially copyable).
-   Diagnostics through `context.Report`, kept under a `FailureId`.
-4. **Memoize `InputFailed`** like any failure: the input's failure is permanent.
-5. **Rows dense by `RecipeId`.** About 80 bytes a row, so 100,000 recipes is about 8 MB. The recipe table never shrinks
-   in v0.
-6. **Who writes the four parts.** Recommendation: she writes `want` (an iterative walk with Kahn counting, closest to
-   her Loom Order work). Opus writes `unwant`, `cancel` and `complete`, and she reviews.
+- `planet.ExtractContinuumPatch` still has the path `RunDir` in its params, so a second run into one folder can return the old patch. It needs two `cc.Source`
+  slots (the JSON and the archive) and a `ContinuumArchiveReader` over bytes: one parser with two sources, which that agent accepts.
+- `RefreshFrameCount` reads an archive that still grows. `cc` must never cache it.
 
-## 5. Next, after her answers
+### Tags to propose (their owners decide; nothing was sent or changed)
 
-1. The four parts, per her answer to Q6.
-2. Executor tests (Sonnet brief, each with a planted fault): a diamond runs its shared node once; a failed node is not
-   retried and its dependents get `InputFailed` with the right `Origin`; a retarget that shares a node with the old
-   target does not cancel it (the old E5 case); a cancelled `Waiting` row starts no work; a `Ready` row whose `Wanted`
-   fell to 0 does no work and is not spawned twice; a root keeps its last good outputs while a new target fails; a
-   chain of 10,000 rows does not overflow the stack in Debug on both compilers; teardown (`Shutdown`, tick until
-   `Idle`) leaves `ArtifactTable::LiveCount()` at 0; `MissingOutput` when `Run` leaves an output unset. Also unit tests
-   for `ArtifactTable` (stale generation, slot reuse, holder counts).
-3. T5: a CPU kind first, then GpuPyramid as the first GPU kind. The GPU seam (`cc::GpuBatch`, Q5 in the plan) is still
-   open, and `cc` depends on foundation only today: a GPU artifact needs `rhi::GpuWait`, so decide where that dependency
-   lives before T5's GPU half.
+| Kind | Tag |
+|---|---|
+| `planet.ConnectedOceanPatch`, slot `Height` | `Field2D/HeightM` |
+| `planet.ExtractContinuumPatch`, output `StartM` | `Field2D/HeightM` |
+| `planet.ExtractContinuumPatch`, the other outputs; `planet.ClimateTile` | `Field2D/` and the quantity with its unit |
+| `planet.ClimateSphere` | A layout of its own, such as `Sphere/TempC`. It is stored as an N x 1 `Field2D` today, so a sphere fits every patch slot. |
 
-## 6. Open items and traps
+### Gaps that remain
 
-- **Not designed in code yet:** eviction of the transient tier (bounded, LRU, rows with `Wanted` 0); the cache policy
-  per kind; GPU artifacts; `Inputs::Find(name)` (dropped from the draft: kinds use slot indices).
-- **Started runs always finish** (no stop token in `Context`). A kind that wants to stop early needs a decision first.
+- **Small:** kind versions are by hand and drift (14 commits touched the climate after its kinds went to version 2). A planet's key must come from
+  `PlanetConstants`, not from the descriptor (`planetgen-descriptor-plan.md`, item 4). `planet.ClimateTile` boots a device and solves a whole climate for each tile.
+- **The store:** a kind that starts a program which writes its own file pays for a second copy (1.8 GB at order 9), and nothing was timed. The names have no
+  user interface. Nothing marks a result of an older program yet.
+- **The memory budget:** no kind states memory yet, and no app sets the budget. `ResourceContext::MemoryBudgets()` has the live numbers (the README says how to use
+  them), so no request to RhiResources is needed.
+- **RAM and disk:** committed results that are not on disk stay in RAM: about 19 MB for each committed erosion patch and 12.6 MB for a climate
+  sphere of order 8 (computed from the sizes, not measured). All `planet.*` kinds are `MemoryOnly`. `StoreUse::Disk` on them would end that; it is Neon's and PlanetGen's code.
+- **Large:** no CPU to GPU edge. Artifacts have no domain (a sphere field is stored as N x 1). No variable count of
+  inputs. No early cutoff, no verify mode, no store of authored graphs. Noise mode A and B are not kinds yet.
+
+## 4. Traps and open items
+
+- **Artifacts and threads.** Work on a worker may read the params and an `Artifact&` that the run got before. It must not call `Inputs` or `Context`.
+- **`ResourceContext` knows 4 consumer timelines** (`k_MaxConsumerTimelines`), and Loom ignores a registration that fails. A graph that reports
+  `PendingValue()` and then stops blocks every destroy in the context. Report `LastSubmit().Value`.
+- **A GPU test that passes can pass by luck.** Block the queue with a submit that waits on a timeline of the CPU (scenario 8 of `ContentGpuTest`). I explained one
+  uncaught fault wrongly before I did that.
+- **Started runs finish**, except for a kind that is `StopUse::StopsEarly`.
 - **`HoldsFrame` can miss** a bad destroy in the batch that the running `Tick` resumes now. It never reports a good one.
   The assert itself has no test, because a Debug assert opens a dialog.
-- **Key encoding version 2 changed every blob key too** (`HashBlob` hashes the version). Nothing stores keys yet.
+- **Key encoding version 2 changed every blob key too** (`HashBlob` hashes the version). The next change of it makes every stored result a miss.
 - **Regions and tiles** are the first v1 design question (planet tiles). Binding time (compile, instance, frame) comes
   with them; see the plan section "Beyond content".
 - **`third_party/basis_universal` is dirty on purpose** (her note, 2026-11-27, through PlanetGen). The Megascans asset
@@ -122,10 +140,14 @@ The recommendation comes first in each. The plan section "T4 design: rows and co
   that drops them (or a layout check in Loom) can catch it. Loom's README says the same of image layouts.
 - **Another agent's CMake edits make my tree configure again** and rebuild Lodestone's Slang (390 steps, about 10
   minutes per build). Check `git status` for root or `third_party` CMake edits before a fault loop.
-- **A stray empty `test_ingest.cpp` at the repository root**, created 2026-11-07 12:33, not by an agent of this stage.
-  Told her; left alone.
 
-Build and test traps learned this session:
+**Build and test.** `docs/agent-scripts/cc-build.cmd <targets>` builds Debug in `build/ninja-clang-cl`, and `cc-run.ps1` runs several test programs at once and
+counts validation messages.
+
+- **`python` on the laptop is LLVM's embedded one.** It ignores the folder of the script, so `import` of a file beside it fails. `py -3.13` is the normal one (from Neon's handbook, not tried here).
+- **`cmd` on the laptop does not run a program from the current folder** without a path.
+- **Small variants beside the tree** are the fast way for faults in one source file: compile that file and its test alone against `foundation.lib`, all
+  variants at once. Faults in the tree build one after another.
 
 - **`%errorlevel%` inside a `cmd` `for` block is read when the block is parsed**, so it reports a stale exit code. Read
   exit codes in PowerShell with `$LASTEXITCODE`.
@@ -134,11 +156,40 @@ Build and test traps learned this session:
 - **She edits Loom while agents build.** A Loom failure in a build that ran during her edit may be her work in progress
   (it was, on 2026-11-07). Check `git diff` and the file's write time before blaming a change.
 - **Check what exists before planning a move.** CC-R1 planned to move `GpuWait`; `rhi::GpuWait` already existed.
-- **Parameters:** multi-word parameters are snake_case with no prefix; single-word ones take `_`.
 - **The known-answer keys come from `tests/unit_tests/foundation/content/known_answer_keys.py`.** Run it with `--old`
   to prove it still reproduces the version-1 keys before you trust its new output.
 
-## 7. Log
+## 5. Log
+
+- **2026-12-27.** Wrote the tectonics plan and section 10. She asked whether section 7 should come first, and whether we both got distracted: the order "tectonics, then the GPU items"
+  was mine in "Resume here", and I followed it without asking again. Compacted at her request.
+- **2026-12-27.** Built parts 5 and 6 of section 9. The save tests found two faults in the JSON code of `foundation` that would have damaged saved graphs (`HISTORY.md`,
+  CC-INGEST-04).
+- **2026-12-27.** Built the payload tags. The open question of section 8 (layout or meaning) is answered with both, general part first. Trap: a shard variable that my own script
+  left set made a fault look like a race (`HISTORY.md`, CC-TEST-01).
+- **2026-12-27.** Built section 9, parts 1 to 4, after the compaction. 48 planted faults caught; four passed at first and got tests. A compile of single files with em++
+  (`D:\emsdk\upstream\emscripten\em++`) found that `writeStored` was not a coroutine on the web. The fault script is `faults6.py` in the scratchpad.
+- **2026-12-27.** She read the budget code and asked for the same for RAM and disk, and for a warning and a safe exit in place of a crash. Section 9 is the result. She called this
+  kind of "boring" core work what pays off in reliability months later. Compacted at her request before the build.
+- **2026-12-27.** She asked whether kinds should state their memory now. Checked: the climate kinds hold the thread for a whole run, so two never overlap; the GPU field
+  kinds end when they record (item 3). She agreed: tectonics states it from birth, GPU field kinds with item 3 (required there), climate when it stops blocking (Neon's).
+  Removed `Quality`, and fixed the commit gap.
+- **2026-12-27.** Read the review of the docs agent (section 7) and checked it (section 8). Built the GPU memory budget and corrected the README. She asked whether
+  `VK_EXT_memory_budget` helps: it does, and `ResourceContext` has it since 2026-11-04.
+- **2026-12-26.** Built the store on disk. Three choices of mine beyond the plan, told to her: a kind opts in; a stored result is looked up before its inputs are
+  wanted; the size limit counts only results with no name.
+- **2026-12-26.** Built stop and progress. She asked for a plain English review after each round: she knows what `cc` is for, and the source details are what
+  she loses. **She understands coroutines, and why we use them.** I read her wrong and explained what one is. What is hard is the C++ API (the promise type,
+  `get_return_object`, `suspend_never` and `suspend_always`) and applying it correctly in code, and that needs constant practice. So show the API at work in
+  our own code.
+
+- **2026-12-26.** New instance on the laptop; the context of the last one was lost. Read all `cc` documents and code, and surveyed PlanetGen. Four fixes, then
+  `WorkerThreads`. BARKBOX's copies of this file and of the plan equalled the laptop's; 76 documents that the laptop did not have are now in `docs/`.
+  The roadmap with phases 1 to 4 and the questions G2 and G5 are on neither machine, so they were probably only in the chat. Asked
+  `PlanetGen Impl` ten questions on her word; its answers shaped `content-compiler-long-runs.md`. She agreed to all three forks there. Two of my statements were wrong
+  and she or a peer found it: I blamed Loom for a block that is PlanetGen's own loop (`Tick` never blocks), and I said that `ResourceContext`
+  protected a freed image. The Loom agent planned CC-R6 to R8, and its warning about timelines led to the leak in `GpuBatch`. She agreed to
+  its picks. Compacted at her request at the end of the day.
 
 - **2026-11-28 (ChildProcess).** She approved the four forks as recommended: the destructor closes stdin and waits
   (never kills), a kill-on-close job, an argument list with no shell, a 4 MiB cap per captured stream. Built
@@ -259,6 +310,138 @@ Build and test traps learned this session:
   - complexplanet (libnoise) uses Cache 26, ScaleBias 25, Turbulence 12, RidgedMulti 11, Add 9, Select 7, Perlin 6,
     Curve 5, Exponent 4, Multiply 4, Terrace 3, Max 3, Clamp 3, Billow 3, Const 2, Blend 2, Min 2, Voronoi 1. `Cache`
     is free in `cc` (shared recipes). Turbulence is the main shader gap.
-  - PlanetGen (crust sim on Loom, HEALPix) is a separate track and not a `cc` consumer yet.
+  - PlanetGen (crust sim on Loom, HEALPix) is a separate track (since 2026-12-22 it has four `cc` kinds: section 3a).
 - **2026-11-09.** The noise shaders work is its own agent now (handbook `docs/noise-shaders-agent.md`), detached from
   this session at her request. She directs it; this role does not.
+
+---
+
+## 6. Quick Update (2026-12-27 — Docs Reorganization, No Code Changes)
+
+- Rewrote `modules/ContentCompiler/README.md` into a concise, present-tense technical spec in **ASD-STE100 lite** (architecture, file layout, kinds, keys/ingestion, graph JSON/sources, executor/cancellation/budget/disk cache, GPU kinds, key caveats, and tests).
+- Moved design rationale, executor `want()` invariant proofs and diamond trace, GPU timeline-retirement traps, and planted-fault test-verification notes into a sibling, git-tracked `modules/ContentCompiler/HISTORY.md` with a top-of-file **Quick Index** (`ID | Subsystem | Outcome | Summary | Symbols / Flags`) for low-context lookup.
+- Updated `CLAUDE.md` with the `README.md` vs. `HISTORY.md` split and ASD-STE100 lite prose rule. Going forward, keep `README.md` strictly current-state and append new design decisions, sweeps, or bug post-mortems as indexed cards in `HISTORY.md`.
+
+---
+
+## 7. Architectural Review & Refactoring Priorities (2026-12-27 — Author-Approved Direction)
+
+Follow-up architecture review against the scaling roadmap (RenderGraphs, PlanetGen multi-stage pipelines, and UE PCG-style wide procgen noise graphs). Author reviewed and confirmed all seven items below; incorporate into the refactoring plan before expanding kind count:
+
+1. **Decouple `GpuBatch` from whole-`AuthoredGraph` 1:1 Loom graphs:**
+   - Current single-`GpuProgram`-per-graph-shape design breaks on frequent topology edits, clobbers `RecipeId → (Program, Node)` mappings when two graphs share a recipe, forbids CPU ↔ GPU interleaving, and creates a VRAM bandwidth cliff on 100-node PCG graphs.
+   - **Direction:** Move toward compiling connected GPU islands with explicit/automatic CPU↔GPU boundaries, and reusable per-kind compute pipelines or fused subgraph lowering for wide noise/PCG chains. Fix multi-graph recipe mapping clobbering in `Bind`.
+2. **Semantic payload typing + generalized GPU resource descriptors (do before adding more kinds):**
+   - `ArtifactKind` (`CpuBytes`, `GpuImage`, `GpuBuffer`) cannot catch mismatched payloads at Phase-1 `IngestValidation`; `GpuImageShape` hardcodes 2D `R32Float` in `General`/`ComputeShaderUAV`.
+   - **Author's direction:** Do **not** add compile-time C++ declared payload types (breaks runtime authored graphs). Add a **string-based key/tag** on `Slot`/`Output` for semantic payload type checked in Phase-1 `IngestValidation` as a stepping stone toward a fuller payload-descriptor system, and expand `GpuImageShape` to cover real image formats/dimensions/mips/layers/buffers and sampled vs. storage usage.
+3. **Distinct `Recorded` state on `NodeRow` for async GPU passes (high priority):**
+   - Returning `KindStatus::Succeeded` at record time poisons the cache if `GpuBatch::Tick` later hits `PipelineFailed` or allocation failure, and breaks downstream CPU consumers / `ArtifactStore` / `RootView` error reporting.
+   - **Author's direction:** Add a distinct `Recorded` state on `NodeRow` so same-batch GPU dependents can still chain into the same Loom `Tick`, while CPU dependents, `RootView`, and `ArtifactStore` wait for `Ready`, and late GPU failures cleanly transition the row to `Failed` + `failDependents`.
+4. **Reclaimable transient recipes & mimalloc arenas for scrubbing/heavy recipes:**
+   - `SetTransientBudget` evicts `Artifact` bytes, not `RecipeTable` entries, `Executor::rows`, or `GpuBatch` mappings—60 Hz interactive slider scrubbing leaks hundreds of MB of permanent transient recipe metadata.
+   - **Author's direction:** Combine both approaches—support reclaiming `Idle` transient recipes (slot reuse + generation counters like `ArtifactTable`) as a baseline refinement, and use dedicated **mimalloc arenas** for transient scrub scratch / realized recipes with significant RAM footprints.
+5. **Prepare for dynamic / hardware-adaptive graph expansion (`AuthoredGraph`):**
+   - `Executor` currently holds `const RecipeTable*` (strictly static/applicative DAG), which blocks data-dependent fanout (PlanetGen tile trees, PCG spatial partitioning/loops).
+   - **Author's direction:** Keep `RecipeTable` / `Executor` open to dynamic subgraph expansion (`AuthoredGraph` subgraphs expanded optimally for the current platform and hardware, e.g., choosing how to evaluate complex compute chains).
+6. **Re-evaluate hardcoded 2-value `Quality` (`Preview` / `Final`) in core recipe keys:**
+   - Real domains (PlanetGen HEALPix orders, tile resolutions, solver fidelity) are multi-axis/numeric rather than binary, so most kinds will set `QualityUse::Ignored` and carry resolution/LOD in `Params`.
+   - **Direction:** Revisit whether `Quality` belongs baked into `cc.RecipeParams` or should become an editor/graph-level parameter override.
+7. **`ArtifactStore` in-memory LRU index & cross-machine `Origin` safety:**
+   - Rescanning the store directory on every `FinishWrite` (`deleteOverLimit`) will hit an NTFS cliff if disk caching is used on fine-grained tiles/PCG outputs; also `Origin` is unchecked across machines (laptop vs. BARKBOX).
+   - **Author's direction:** Add a reusable **LRU container to `foundation` containers** (`todo` for `foundation`) and use it to index `ArtifactStore` in memory at `Open` instead of rescanning on every write; add optional backend/determinism fingerprint checking for non-deterministic GPU results.
+
+---
+
+## 8. Check of section 7 against the code (2026-12-27, by the `cc` agent; read, not run)
+
+All seven items are real. Additions and corrections:
+
+| Item | What the code says |
+|---|---|
+| 1 | Worse than written. **Two equal GPU nodes in one graph** are one recipe, and `Bind` keeps only the last node. A consumer linked to the other node finds a row that does not hold the image, and `SupplyAgain` asserts, because the image is still `Recorded`. Two programs that share a recipe reach the same assert. `ContentGpuTest` has no such graph. Also, a held image waits only for the timeline and the claims of the program that made it, not of another program that reads it. |
+| 2 | **Tags done 2026-12-27; `GpuImageShape` is open.** Agreed. All four `planet.*` kinds pass `CpuBytes` only, so a temperature fits a height slot. Open: does a tag name the layout or the meaning? `cc.Source` makes any bytes, so it needs a rule. |
+| 3 | Agreed. It cannot reach `ArtifactStore`, because a stored kind has only `CpuBytes` outputs. Add: a failure is remembered for the session, so a failed allocation needs a way to be tried again. |
+| 4 | Agreed on reclaim. An arena frees all at once and recipes die one by one, so an arena fits scratch and not the recipes. `IngestResult` holds ids without a count, so reclaim needs a rule for who holds an id. |
+| 5 | Agreed. Rule to keep: if two ways to expand can give other bits, the choice is in the key. |
+| 6 | **Done 2026-12-27.** Agreed, and it had a deadline. No kind calls `Context::Level`, and the climate kinds do not state `Ignored`, so Preview and Final solve twice. Removing `Quality` changes every key, so do it before the first long kind stores a planet. |
+| 7 | `containers/LruCache.hpp` exists since 2026-11-08 and nothing uses it. Its limit is a count of entries; the store needs a limit in bytes, and pins. An index in memory does not see the writes of a second process. |
+
+**Found on the way: a commit does not reach the inputs.** `addWant` raises `Strongest` only on rows that this call starts, and on the target. If a scrub made the slow
+inputs, a later commit keeps and stores only the target. The inputs stay transient: they can be freed, and they are never written to disk.
+The old README stated the rule for transience; the store made it matter. **Fixed 2026-12-27** (`HISTORY.md`, CC-EXEC-05). What remains: a scrub result larger than the
+transient budget (256 MiB; a checkpoint of order 8 is 450 MB) is evicted when its last consumer ends, so a later commit cannot save it. A rule for that is her decision.
+
+The README and `HISTORY.md` corrections from this check are made (2026-12-27).
+
+---
+
+## 9. RAM and disk limits: the plan (approved by the author, 2026-12-27)
+
+**All six parts are built (2026-12-27).** Beyond the plan, told to her: the default RAM budget (available RAM less an eighth of the total); a run that states more than the machine's
+RAM fails; the default disk reserve (10 GiB); a limit on results that wait for the disk; after a failed write only the newest result stays, not all; `Root::Retry`.
+
+**Why.** Her words: Unreal "kept freaking crashing" while it converted assets, because it took all system RAM, and once asked for 200 GB. `cc` must only use RAM for work
+that runs now, clean up after itself, and never take the machine or somebody's work down with it. An estimate may be inexact; some guard is better than none.
+
+**Facts, checked in the code on 2026-12-27**
+
+- `foundation` has no query for system memory, free disk space or CPU caches.
+- **A committed result never leaves RAM, also when it is on disk.** This is our own small copy of the Unreal failure.
+- Her laptop: 31.8 GB of RAM, a commit limit of 104.5 GB. "Available virtual memory" says that all is well long after the machine crawls. Budget against RAM.
+- `WriteWholeFileMapped` makes the file at its full size first, so a full disk fails cleanly today. The store's 64 GiB limit does not look at the free space.
+- `ChildProcess` puts each child in a job object (`CreateKillOnCloseJob`), and the job has no memory limit.
+- A `Queued` row has no coroutine, but it pins its inputs in RAM.
+
+**Build now, in this order. Tests first, planted faults after, as always.**
+
+1. **A RAM budget.**
+   - `foundation` gets a small query: total and available RAM, the commit limit and what is left of it, and the memory of this process. No elevation is needed
+     (`GlobalMemoryStatusEx`, `GetProcessMemoryInfo`). One source file per platform, as with `ChildProcess`. `content_compiler` also builds for the web, so it needs a version there.
+   - A kind states `RamBytes(const Params&, const Inputs&)`, the same form as `GpuMemoryBytes`. A kind that starts a program states the RAM of that program.
+   - One queue for both, not two. A run gets all that it needs at once or nothing, so two runs can never wait for each other. `GpuMemoryQueue` becomes a queue over two amounts.
+   - Trap: each rule must hold per resource. A run that is too large for the GPU budget must be alone among runs that hold GPU memory, and not among all. A run may pass the oldest
+     one only if it does not take from what the oldest one waits for, or if older runs alone hold that one back.
+   - Open, pick a default and tell her: the default budget. For the GPU it is 0 (take turns), because the core cannot know the card. For RAM the core can ask the system.
+2. **A disk reserve.** Before a write, compare the exact file size with the free space (`std::filesystem::space`, `available`) less a reserve. Delete old unnamed results to make
+   room, then refuse with an error of its own. Another program can take the space in between, so the create at full size stays the real guard.
+3. **Results leave RAM when they are on disk.**
+   - A row that is stored and that nobody wants can be freed, `Committed` or not. A want loads it again from the file, mapped, which costs no private RAM.
+   - A result of a `StoreUse::Disk` kind that is not stored yet is written before it is freed. This bends "a scrub writes nothing", for these kinds only. It closes the hole that a
+     450 MB scrub result is lost before the commit (`HISTORY.md`, CC-EXEC-05).
+   - Traps: `NodeRow::IsStored` is set when the write is queued, not when it has ended, so this needs a state of its own, and a failed write must keep the result. `writeStored`
+     relies on "a Committed row is never freed", so the write must hold its artifacts. A row can be wanted again during its write. `freeUnusedOverBudget` loops until it is under the
+     budget, and must not spin on a row that waits for its write.
+   - What stays: committed results of `MemoryOnly` kinds are still never freed. Count them, and tell her the number that a session can reach.
+4. **A hard limit for programs that we start.**
+   - `ChildProcessDescription` gets a limit in bytes, and 0 means none. In the job: `JOB_OBJECT_LIMIT_JOB_MEMORY` with `JobMemoryLimit`. It covers the child and everything that it starts,
+     and it counts committed memory. An allocation above it fails inside the child.
+   - `ChildExit` reports the peak (`PeakJobMemoryUsed`), so a kind can compare what it stated with what was used. That is how wrong estimates get found.
+   - Test it with a mode of `child_process_helper` that allocates. A child may crash when an allocation fails: that is a failed run with a clear message. `cc` remembers
+     failures for the whole session (section 8, item 3), so this one needs a way to be tried again.
+
+**Later, after the payload tags**
+
+5. **A pressure warning.** `cc` cannot prove a leak. It knows what its results and running kinds should use, so it can see that the process grows well past that. Then: start no new work,
+   free and store what it can, report it. **The app decides whether to exit**, not `cc`.
+6. **Save the authored graph.** Results can be made again; three hours of edits cannot, and nothing saves a graph today. The file is tiny, so save it after each edit, not only in an
+   emergency: one request of 200 GB is faster than any warning.
+
+CPU cache sizes (her idea, for non-temporal stores in SIMD kernels) are easy to add to the same query when a kernel needs them. She said that it is not important now.
+
+---
+
+## 10. What is left of section 7: the order that I propose (2026-12-27, not reviewed)
+
+Done: item 6 (`Quality`) and the tags of item 2. The rest, with the ones that give wrong results first:
+
+| Step | What | Why here |
+|---|---|---|
+| A | **The crash with two equal GPU nodes** (section 8, item 1), and the same recipe in two programs. First a test that crashes: it was found by reading and never seen. | The only known crash |
+| B | **Item 3, a `Recorded` state.** A GPU run counts as done when it is recorded. If the GPU fails later, `cc` still says "succeeded". With it: GPU field kinds must state their memory, and the memory stays held until the GPU has finished. | Wrong results that look right. Do it with A: both change how `GpuBatch` maps recipes to nodes |
+| C | **Item 4, recipes of a scrub are never freed.** Slot reuse with generations. The open rule: who holds a `RecipeId` (`IngestResult` has ids and no count). | A slow leak, and we just built the alarm for leaks. Touches every table that uses the id as an index |
+| D | **Item 7, the store.** An index in memory in place of a scan of the folder after each write. `LruCache` limits a count of entries, and the store needs bytes and pins. Also compare the card and driver (`Origin`) for GPU results. | The tectonics store needs the second half |
+| E | **Item 1, GPU islands,** CPU to GPU edges, and `GpuImageShape` for real formats, mips, layers, buffers and sampled reads. | A large design. It needs a talk with her first, and noise graphs as the consumer |
+| F | **Item 5, graphs that grow while they run.** | Design only, until planet tiles need it. Rule: if two ways to expand can give other bits, the choice is in the key |
+
+**My pick: A to D, then tectonics, then E and F.** Tectonics is a CPU kind that starts a program, so it needs nothing from E and F, and a real user will teach us more about them
+than a design without one. If she wants all of section 7 first, the order stays the same.

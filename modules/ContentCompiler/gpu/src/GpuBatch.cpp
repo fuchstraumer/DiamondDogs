@@ -1,6 +1,7 @@
 #include "GpuBatch.hpp"
 #include "Compile.hpp"
 #include "CompiledGraph.hpp"
+#include "Device.hpp"
 #include "ContentDiagnostic.hpp"
 #include "ContentTypes.hpp"
 #include "Declarations.hpp"
@@ -22,6 +23,7 @@
 #include "ResourceFuture.hpp"
 #include "ResourceTypes.hpp"
 #include "RhiResourceFlags.hpp"
+#include <vulkan/vulkan_core.h>
 #include <algorithm>
 #include <cassert>
 #include <chrono>
@@ -40,23 +42,19 @@
 
 namespace
 {
-    // Frames in flight of each program's graph. Two, so that the CPU records the next Tick while the GPU runs one.
     constexpr int32_t k_ProgramFrameSlots = 2;
 
-    // A slot's producer: a node of the same program and one of its outputs. Node -1 is a slot with no edge.
     struct InputLink
     {
         int32_t Node{ -1 };
         int32_t Output{ -1 };
     };
 
-    // One import row of a program: one output of one GPU node.
     struct ImportRow
     {
         loom::ResourceKey<loom::Image> Key;
-        // the artifact that the row holds now; invalid before the first run
         cc::GpuArtifactId Holding;
-        // the runs whose pass reads or writes the row and has not run yet
+        // Count of triggered, unsubmitted passes reading or writing this row.
         int32_t Claims{ 0 };
     };
 
@@ -68,17 +66,14 @@ namespace
         std::optional<loom::PassKey> Pass;
         int32_t PassIndex{ -1 };
         std::string ParamsName;
-        // one per slot of the kind
         std::vector<InputLink> Inputs;
-        // one per output of the kind
         std::vector<ImportRow> Rows;
-        // the run in flight: its pass is triggered and has not run yet
         bool Busy{ false };
         std::vector<cc::GpuArtifactId> PendingOutputs;
         std::vector<InputLink> ClaimedInputs;
     };
 
-    // An edge in a form that sorts, so that two files with the same edges in another order have one shape.
+    // Canonical edge tuple for order-independent topology comparison.
     using EdgeShape = std::tuple<uint32_t, std::string, uint32_t, std::string>;
 
     struct ArtifactEntry
@@ -87,8 +82,16 @@ namespace
         uint32_t Program{ 0 };
         int32_t Node{ -1 };
         int32_t Output{ -1 };
-        // the core released it; its image is destroyed once the batch knows the image
         bool Released{ false };
+        bool Destroyed{ false };
+    };
+
+    // Released image awaiting GPU completion of LastUse on Program's timeline.
+    struct HeldImage
+    {
+        GraphicsResource Image;
+        uint32_t Program{ 0 };
+        uint64_t LastUse{ 0 };
     };
 
     struct NodeLocation
@@ -110,7 +113,9 @@ namespace cc
     struct GpuProgram
     {
         uint32_t Id{ 0 };
-        // the builder stays: it keeps the runtime key names, and it gives each run its typed ParamsKey again
+        // Keep Builder alive so runtime key names remain resolvable for per-run ParamsKey lookups.
+        // todo-ship: Maybe worth a Loom request row, to ask for a move-only bundle of string data
+        // and other such data that needs to persist beyond the scope of the graph *builder* itself.
         std::string GraphName;
         std::string LibraryName;
         std::unique_ptr<loom::GraphBuilder> Builder;
@@ -132,12 +137,13 @@ namespace cc
         loom::CompileInputs CompileInputs;
         loom::DiagnosticSink* LoomSink{ nullptr };
         std::unordered_map<uint32_t, GpuKindOps> KindOps;
-        // index = id - 1
+        // Indexed by (program_id - 1).
         std::vector<std::unique_ptr<GpuProgram>> Programs;
         std::unordered_map<RecipeId, NodeLocation, RecipeIdHasher> RecipeNodes;
-        // index = id; index 0 is unused, because id 0 is invalid. Ids are not reused in v0
+        // Indexed by GpuArtifactId; index 0 is unused (IDs are not reused in v0).
         std::vector<ArtifactEntry> Artifacts{ 1 };
         std::vector<Diagnostic> LateFailures;
+        std::vector<HeldImage> HeldImages;
         std::vector<rhi::OperationFuture> PendingDestroys;
 
         [[nodiscard]] GpuProgram& ProgramOf(uint32_t id)
@@ -155,12 +161,17 @@ namespace cc
             }
         }
 
-        // The pass of the node ran (or failed for good): its artifacts get their final state, and its claims end.
+        void DestroyIfUnneeded(GpuArtifactId artifact);
+        // Polls each program's timeline directly; ResourceContext caps registered timelines at k_MaxConsumerTimelines.
+        void DestroyFinishedImages();
         void FinishRun(GpuProgram& program, ProgramNode& node, bool ran);
-        // Supplies the image of a Ready artifact to an unclaimed row again, as a reference, when the row holds
-        // another artifact. A cached producer whose row a later run of it replaced uses this.
         void SupplyAgain(GpuProgram& program, ImportRow& row, GpuArtifactId artifact);
     };
+
+    uint64_t ByteSizeOf(GpuImageShape shape) noexcept
+    {
+        return static_cast<uint64_t>(shape.Width) * shape.Height * sizeof(float);
+    }
 
     namespace detail
     {
@@ -184,21 +195,39 @@ namespace cc
 
     GpuBatch::~GpuBatch()
     {
-        // a released artifact whose pass never ran: the graph still knows its image, if the create finished
+        std::vector<GraphicsResource> leftOver;
+
+        for (const HeldImage& held : state->HeldImages)
+        {
+            leftOver.push_back(held.Image);
+        }
+
+        // Recover images for released Recorded artifacts whose pass never ran.
         for (ArtifactEntry& entry : state->Artifacts)
         {
-            if (!entry.Released || entry.Facts.State != GpuArtifactState::Recorded)
+            if (!entry.Released || entry.Destroyed)
             {
                 continue;
             }
 
-            GpuProgram& program = state->ProgramOf(entry.Program);
-            const ImportRow& row = program.Nodes[entry.Node].Rows[entry.Output];
-            state->DestroyImage(program.Graph->ImageOf(row.Key));
+            GraphicsResource image = entry.Facts.Image;
+
+            if (entry.Facts.State == GpuArtifactState::Recorded)
+            {
+                GpuProgram& program = state->ProgramOf(entry.Program);
+                image = program.Graph->ImageOf(program.Nodes[entry.Node].Rows[entry.Output].Key);
+            }
+
+            leftOver.push_back(image);
         }
 
-        // each graph waits for its last submit; the destroys above wait on the graphs' timelines
+        // Clearing programs waits on each graph's last submit before destroying recovered images.
         state->Programs.clear();
+
+        for (const GraphicsResource image : leftOver)
+        {
+            state->DestroyImage(image);
+        }
     }
 
     void GpuBatch::AddKindOps(KindId kind, const GpuKindOps& ops)
@@ -225,7 +254,6 @@ namespace cc
         loom::GraphBuilder& builder = *program->Builder;
         int32_t gpuNodeCount = 0;
 
-        // the nodes, the keys of each GPU node, and its imports
         for (size_t index = 0; index < graph.Nodes.size(); ++index)
         {
             ProgramNode& node = program->Nodes[index];
@@ -268,7 +296,6 @@ namespace cc
             return std::unexpected(std::move(diagnostics));
         }
 
-        // the edges into GPU nodes; Ingest has checked every name already
         for (const AuthoredEdge& edge : graph.Edges)
         {
             ProgramNode& consumer = program->Nodes[edge.ToNode];
@@ -303,7 +330,6 @@ namespace cc
             return std::unexpected(std::move(diagnostics));
         }
 
-        // the passes: one dispatch per GPU node, over its first output
         bool paramsDeclared = true;
 
         for (size_t index = 0; index < program->Nodes.size(); ++index)
@@ -348,7 +374,7 @@ namespace cc
 
         assert(paramsDeclared && "each params name is Module.Name");
 
-        // Compile's diagnostics view into its stage data, so a local sink copies them out before it returns
+        // Compile diagnostics view into stage-local buffers, so collect them before Compile returns.
         loom::CollectingSink compileSink;
         std::optional<loom::CompiledGraph> compiled = loom::Compile(builder, state->CompileInputs, compileSink);
 
@@ -380,7 +406,7 @@ namespace cc
             .Device = *state->Device,
             .FrameSlots = k_ProgramFrameSlots,
             .Timestamps = loom::PassTimestamps::Off,
-            // imports never alias, and a program declares nothing else
+            // Program graphs declare only imported images, which never alias.
             .Aliasing = loom::MemoryAliasing::Off,
             .Sink = *state->LoomSink,
             .FrameTargets = {},
@@ -443,7 +469,7 @@ namespace cc
         {
             const loom::TickResult result = program->Graph->Tick(delta_time);
 
-            // the graph decided nothing: the plan is the one of an earlier Tick
+            // NoFrameSlot leaves LastPlan() pointing to the previous Tick's plan.
             if (result.Status == loom::TickStatus::NoFrameSlot)
             {
                 continue;
@@ -478,6 +504,8 @@ namespace cc
             }
         }
 
+        state->DestroyFinishedImages();
+
         const auto done = [](const rhi::OperationFuture& future)
         {
             return future.IsDone();
@@ -502,7 +530,8 @@ namespace cc
     {
         for (const std::unique_ptr<GpuProgram>& program : state->Programs)
         {
-            values.push_back(ConsumerTimelineValue{ program->Graph->Timeline(), program->Graph->PendingValue() });
+            // Use LastSubmit, not PendingValue: an idle program never signals PendingValue and would stall destroys.
+            values.push_back(ConsumerTimelineValue{ program->Graph->Timeline(), program->Graph->LastSubmit().Value });
         }
     }
 
@@ -537,7 +566,6 @@ namespace cc
         ProgramNode& node = program.Nodes[location->second.Node];
         assert(request.Inputs.size() == node.Inputs.size() && request.Outputs.size() == node.Rows.size());
 
-        // one run per node at a time: the trigger of the last one has not run yet
         if (node.Busy)
         {
             result.Status = GpuRecordStatus::Blocked;
@@ -545,8 +573,7 @@ namespace cc
             return result;
         }
 
-        // each input row must hold the artifact the run reads. a row that holds another one waits while it is
-        // claimed, and takes the artifact's image again in the commit below when it is not
+        // Validate all input/output row claims before mutating any state below.
         for (size_t slot = 0; slot < node.Inputs.size(); ++slot)
         {
             const InputLink link = node.Inputs[slot];
@@ -581,7 +608,6 @@ namespace cc
             }
         }
 
-        // an output row that a pass still reads or writes cannot take a new image yet
         for (const ImportRow& row : node.Rows)
         {
             if (row.Claims > 0)
@@ -592,7 +618,6 @@ namespace cc
             }
         }
 
-        // commit: nothing below can refuse
         for (size_t slot = 0; slot < node.Inputs.size(); ++slot)
         {
             const InputLink link = node.Inputs[slot];
@@ -618,7 +643,7 @@ namespace cc
             entry.Output = static_cast<int32_t>(output);
             state->Artifacts.push_back(entry);
 
-            // the image has no contents yet, so the graph starts it from UNDEFINED
+            // Newly created image has undefined contents.
             program.Graph->Supply(row.Key, state->Resources->CreateImage(FieldImageInfo(shape)), ImageUsageBits::Discard);
             row.Holding = id;
             ++row.Claims;
@@ -655,12 +680,64 @@ namespace cc
         assert(!entry.Released && "an artifact is released once");
 
         entry.Released = true;
+        state->DestroyIfUnneeded(artifact);
+    }
 
-        // a Recorded artifact has no image to name yet: FinishRun or the destructor destroys it
-        if (entry.Facts.State != GpuArtifactState::Recorded)
+    void GpuBatchState::DestroyIfUnneeded(GpuArtifactId artifact)
+    {
+        ArtifactEntry& entry = Artifacts[artifact.Value];
+
+        if (!entry.Released || entry.Destroyed || entry.Facts.State == GpuArtifactState::Recorded)
         {
-            state->DestroyImage(entry.Facts.Image);
+            return;
         }
+
+        const ImportRow& row = ProgramOf(entry.Program).Nodes[entry.Node].Rows[entry.Output];
+
+        if (row.Holding == artifact && row.Claims > 0)
+        {
+            return;
+        }
+
+        const uint64_t lastUse = ProgramOf(entry.Program).Graph->LastSubmit().Value;
+        HeldImages.push_back(HeldImage{ .Image = entry.Facts.Image, .Program = entry.Program, .LastUse = lastUse });
+        entry.Destroyed = true;
+    }
+
+    void GpuBatchState::DestroyFinishedImages()
+    {
+        if (HeldImages.empty())
+        {
+            return;
+        }
+
+        // Query each timeline semaphore once per program rather than once per held image.
+        std::vector<uint64_t> finished(Programs.size(), 0);
+
+        for (size_t index = 0; index < Programs.size(); ++index)
+        {
+            const VkSemaphore timeline = Programs[index]->Graph->Timeline().As<VkSemaphore>();
+
+            // On device lost, retain images until batch destruction.
+            if (vkGetSemaphoreCounterValue(Device->Handle().As<VkDevice>(), timeline, &finished[index]) != VK_SUCCESS)
+            {
+                finished[index] = 0;
+            }
+        }
+
+        const auto destroyFinished = [this, &finished](const HeldImage& held)
+        {
+            if (finished[held.Program - 1] < held.LastUse)
+            {
+                return false;
+            }
+
+            DestroyImage(held.Image);
+
+            return true;
+        };
+
+        std::erase_if(HeldImages, destroyFinished);
     }
 
     void GpuBatchState::SupplyAgain(GpuProgram& program, ImportRow& row, GpuArtifactId artifact)
@@ -670,12 +747,10 @@ namespace cc
             return;
         }
 
-        // a Recorded artifact keeps its row claimed, so a row that holds another one here holds a Ready artifact
         const ArtifactEntry& entry = Artifacts[artifact.Value];
         assert(entry.Facts.State == GpuArtifactState::Ready && row.Claims == 0);
 
-        // the batch keeps owning the image: the reference only gives the graph a new future for it. the last pass
-        // that wrote it left it in GENERAL, and every submit that reads it waits for that pass's submit
+        // Batch retains ownership; v0 field images always rest in GENERAL (ComputeShaderUAV) between submits.
         program.Graph->Supply(row.Key, Resources->ReferenceResource(entry.Facts.Image), ImageUsageBits::ComputeShaderUAV,
                                entry.Facts.Ready);
         row.Holding = artifact;
@@ -690,7 +765,6 @@ namespace cc
             ArtifactEntry& entry = Artifacts[id.Value];
             ImportRow& row = node.Rows[entry.Output];
 
-            // the claims kept every other supply off this row, so the graph's image is this artifact's
             entry.Facts.State = ran ? GpuArtifactState::Ready : GpuArtifactState::Failed;
             entry.Facts.Image = program.Graph->ImageOf(row.Key);
 
@@ -699,17 +773,15 @@ namespace cc
                 entry.Facts.Ready = submitted;
             }
 
-            if (entry.Released)
-            {
-                DestroyImage(entry.Facts.Image);
-            }
-
             --row.Claims;
+            DestroyIfUnneeded(id);
         }
 
         for (const InputLink link : node.ClaimedInputs)
         {
-            --program.Nodes[link.Node].Rows[link.Output].Claims;
+            ImportRow& row = program.Nodes[link.Node].Rows[link.Output];
+            --row.Claims;
+            DestroyIfUnneeded(row.Holding);
         }
 
         node.PendingOutputs.clear();
@@ -776,7 +848,7 @@ namespace
     {
         ImageCreateInfo info{};
         info.Domain = ResourceDomain::GPUOnly;
-        // storage for every field kind (the README's v0 conventions), and a transfer source for a viewer or a test
+        // Storage for compute field kinds; TransferSource for viewer/test readback.
         info.Usage = ImageUsageBits::ComputeShaderUAV | ImageUsageBits::TransferSource;
         info.Type = ImageType::Type2D;
         info.Format = ImageFormat{ ImageComponentFormats::R32, ImageDataType::Float };

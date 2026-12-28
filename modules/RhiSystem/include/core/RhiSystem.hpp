@@ -9,7 +9,6 @@
 #include <string>
 #include <string_view>
 #include <vector>
-#include <vulkan/vulkan_core.h>
 
 #ifdef RHI_SYSTEM_USE_DEBUG_INFO_CONF
 constexpr static bool RHI_SYSTEM_USE_DEBUG_INFO = true;
@@ -29,32 +28,11 @@ constexpr static bool RHI_SYSTEM_DEBUG_INFO_THREAD_ID = true;
 constexpr static bool RHI_SYSTEM_DEBUG_INFO_THREAD_ID = false;
 #endif
 
-#ifdef RHI_SYSTEM_DEBUG_INFO_TIMESTAMPS_CONF
-constexpr static bool RHI_SYSTEM_DEBUG_INFO_TIMESTAMPS = true;
-#else
-constexpr static bool RHI_SYSTEM_DEBUG_INFO_TIMESTAMPS = false;
-#endif
-
-#ifdef RHI_SYSTEM_DEBUG_INFO_CALLING_FN_CONF
-#include <source_location>
-#include <format>
-// In current configuration, this macro adds the calling function name and line to the objects name
-#define RHI_SYSTEM_DEBUG_OBJECT_NAME(name) std::format("{}_{}_{}", name, std::source_location::current().function_name(), std::source_location::current().line())
-#else
-// In current configuration, this macro just returns the name without modification
-#define RHI_SYSTEM_DEBUG_OBJECT_NAME(name) name
-#endif
-
-class ExtensionWrangler;
-class PlatformWindow;
-
 namespace rhi
 {
 
 class Instance;
-class PhysicalDevice;
 class Device;
-class ExtensionPack;
 struct RhiSystemImpl;
 struct InstanceStartInfo;
 struct DeviceStartInfo;
@@ -83,12 +61,11 @@ public:
     [[nodiscard]] bool SupportsCapability(std::string_view capability_name) const noexcept;
     /** @brief The shape of lodestone::manifest::CapabilitySupportFn. `user` is the RhiSystem. */
     [[nodiscard]] static bool SupportsCapabilityFn(void* user, std::string_view capability_name) noexcept;
-    /** @brief The primary names of the enabled capabilities, sorted. Empty on the old path. */
+    /** @brief Returns the sorted primary names of the enabled capabilities. */
     [[nodiscard]] std::span<const std::string> EnabledCapabilities() const noexcept;
     /** @brief The compute and push constant limits of the device, for the variant filter. */
     [[nodiscard]] const lodestone::manifest::DeviceLimits& Limits() const noexcept;
 
-    void Update();
     void Destroy();
 
     [[nodiscard]] Instance* GetInstance() noexcept;
@@ -99,11 +76,10 @@ private:
 
     void createDebugUtilsMessenger();
 
+    std::unique_ptr<RhiSystemImpl> impl;
     std::unique_ptr<Instance> vulkanInstance;
     std::unique_ptr<Device> logicalDevice;
-    std::unique_ptr<ExtensionPack> extensionPack;
-    VkDebugUtilsMessengerEXT debugUtilsMessenger{ VK_NULL_HANDLE };
-    PFN_vkDestroyDebugUtilsMessengerEXT destroyDebugUtilsMessenger{ nullptr };
+    uint32_t vulkanApiVersion{ 0u };
     std::vector<std::string> enabledCapabilities;
     lodestone::manifest::DeviceLimits deviceLimits;
 

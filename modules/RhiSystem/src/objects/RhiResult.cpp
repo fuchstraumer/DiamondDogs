@@ -2,9 +2,6 @@
 
 #ifdef RHI_SYSTEM_USE_VULKAN
     #include <vulkan/vulkan_core.h>
-#elif defined(RHI_SYSTEM_USE_DX12)
-    #include <winerror.h>
-    #include <comdef.h>
 #endif
 
 namespace rhi
@@ -18,8 +15,6 @@ namespace rhi
         // about these other conditions and handle them explicitly if needed, rather than accidentally treating them
         // as success.
         return nativeResult == VK_SUCCESS;
-#elif defined(RHI_SYSTEM_USE_DX12)
-        return SUCCEEDED(static_cast<HRESULT>(nativeResult));  // HRESULT: use Windows macro
 #else
         return nativeResult >= 0;
 #endif
@@ -39,9 +34,6 @@ namespace rhi
     {
 #ifdef RHI_SYSTEM_USE_VULKAN
         return static_cast<VkResult>(nativeResult) == VK_ERROR_DEVICE_LOST;
-#elif defined(RHI_SYSTEM_USE_DX12)
-        return static_cast<HRESULT>(nativeResult) == DXGI_ERROR_DEVICE_REMOVED ||
-               static_cast<HRESULT>(nativeResult) == DXGI_ERROR_DEVICE_RESET;
 #else
         return static_cast<Code>(nativeResult) == Code::Timeout;
 #endif
@@ -52,8 +44,6 @@ namespace rhi
 #ifdef RHI_SYSTEM_USE_VULKAN
         // Direct mapping for most Vulkan results
         return static_cast<Code>(nativeResult);
-#elif defined(RHI_SYSTEM_USE_DX12)
-        return MapHResultToCode(static_cast<HRESULT>(nativeResult));
 #else
         return Code::UnknownError;
 #endif
@@ -94,24 +84,6 @@ namespace rhi
             case VK_ERROR_INVALID_SHADER_NV: return "Invalid shader";
             default: return "Unknown Vulkan error";
         }
-#elif defined(RHI_SYSTEM_USE_DX12)
-        switch (static_cast<HRESULT>(nativeResult))
-        {
-            case S_OK: return "Success";
-            case S_FALSE: return "False/Not ready";
-            case E_OUTOFMEMORY: return "Out of memory";
-            case E_INVALIDARG: return "Invalid argument";
-            case E_FAIL: return "General failure";
-            case E_NOTIMPL: return "Not implemented";
-            case E_NOINTERFACE: return "Interface not supported";
-            case DXGI_ERROR_DEVICE_REMOVED: return "Device removed";
-            case DXGI_ERROR_DEVICE_RESET: return "Device reset";
-            case DXGI_ERROR_DRIVER_INTERNAL_ERROR: return "Driver internal error";
-            case DXGI_ERROR_INVALID_CALL: return "Invalid call";
-            case DXGI_ERROR_WAS_STILL_DRAWING: return "Still drawing";
-            case DXGI_ERROR_UNSUPPORTED: return "Unsupported";
-            default: return "Unknown DirectX error";
-        }
 #else
         return "Unknown error (no graphics API selected)";
 #endif
@@ -121,31 +93,5 @@ namespace rhi
     {
         return Result(vk_result);
     }
-
-    Result FromDirectX(int32_t hresult) noexcept
-    {
-        return Result(hresult);
-    }
-
-#ifdef RHI_SYSTEM_USE_DX12
-    Result::Code Result::MapHResultToCode(HRESULT hr) const noexcept
-    {
-        switch (hr)
-        {
-            case S_OK: return Code::Success;
-            case S_FALSE: return Code::NotReady;
-            case E_OUTOFMEMORY: return Code::OutOfHostMemory;
-            case E_INVALIDARG: return Code::ValidationFailedEXT;
-            case E_FAIL: return Code::InitializationFailed;
-            case DXGI_ERROR_DEVICE_REMOVED: return Code::DeviceLost;
-            case DXGI_ERROR_DEVICE_RESET: return Code::DeviceLost;
-            case DXGI_ERROR_DRIVER_INTERNAL_ERROR: return Code::IncompatibleDriver;
-            case DXGI_ERROR_INVALID_CALL: return Code::ValidationFailedEXT;
-            case DXGI_ERROR_WAS_STILL_DRAWING: return Code::NotReady;
-            case DXGI_ERROR_UNSUPPORTED: return Code::FeatureNotPresent;
-            default: return Code::UnknownError;
-        }
-    }
-#endif
 
 }

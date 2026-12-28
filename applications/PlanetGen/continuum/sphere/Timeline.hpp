@@ -11,30 +11,29 @@
 namespace continuum::sphere
 {
 
-// The order of the values is the order of work when several are due at one moment.
+// Enum order defines execution priority when multiple listeners trigger on the same step.
 enum class TimelineListener : uint8_t
 {
     Invalid = 0,
-    Checkpoint,    // writes the state before anything else that is due
-    SlowProcesses, // sea level, basins, plate bending and rifts: the only listener that changes the planet
-    SavedFrame,    // only watches
+    Checkpoint,    // Captures state before any other listener due on this step executes.
+    SlowProcesses, // Sea level, depressions, flexure, rifts, desert clock (only listener that mutates physics).
+    SavedFrame,    // Read-only capture.
     Count,
 };
 
-/** Owns the time of a run: the step length, the time now, and the steps at which each listener is due. README, "The
- * timeline". */
+/** Manages fixed step sizing, simulation time, and listener schedules for a run. */
 class Timeline final
 {
 public:
     Timeline() noexcept;
     Timeline(double span_my, double longest_step_my);
 
-    /** Makes a listener due at the start, at the step nearest to each multiple of every_my, and at the end. */
+    /** Schedules listener at step 0, nearest step to each multiple of every_my, and the final step. */
     void Listen(TimelineListener listener, double every_my);
     void Advance() noexcept;
-    /** Starts at a later step, for a run that goes on from a checkpoint. */
+    /** Advances the starting step when resuming from a checkpoint. */
     void StartAt(int32_t first_step) noexcept;
-    /** Ends the run at the step nearest to stop_my. The length of the step and all due times stay as they are. */
+    /** Truncates the run at the step nearest stop_my without altering step size or scheduled due steps. */
     void StopAt(double stop_my) noexcept;
 
     [[nodiscard]] bool IsDue(TimelineListener listener) const noexcept;

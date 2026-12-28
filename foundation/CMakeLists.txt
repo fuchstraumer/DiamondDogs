@@ -2,7 +2,6 @@
 set(foundation_source_files
     "include/ImageDataFormats.hpp"
     "include/Unit.hpp"
-    "include/Handle.hpp"
     "src/ImageDataFormats.cpp")
 
 if(NOT EMSCRIPTEN)
@@ -32,7 +31,11 @@ set(foundation_async_source_files
 if(EMSCRIPTEN)
     list(APPEND foundation_async_source_files "src/async/FrameHeapWeb.cpp")
 else()
-    list(APPEND foundation_async_source_files "src/async/FrameHeap.cpp")
+    # the web build has no threads by default
+    list(APPEND foundation_async_source_files
+        "include/async/WorkerThreads.hpp"
+        "src/async/FrameHeap.cpp"
+        "src/async/WorkerThreads.cpp")
 endif()
 
 set(foundation_cli_source_files
@@ -90,6 +93,15 @@ else()
     set(foundation_process_source_files)
 endif()
 
+# another platform adds one source file beside these
+set(foundation_system_source_files "include/system/MemoryInfo.hpp")
+
+if(WIN32)
+    list(APPEND foundation_system_source_files "src/system/MemoryInfoWin32.cpp")
+elseif(EMSCRIPTEN)
+    list(APPEND foundation_system_source_files "src/system/MemoryInfoEmscripten.cpp")
+endif()
+
 set(foundation_reflect_source_files
     "include/reflect/Describe.hpp"
     "include/reflect/TypeInfo.hpp"
@@ -99,17 +111,15 @@ set(foundation_reflect_source_files
     "src/reflect/ValueAccess.cpp")
 
 set(foundation_containers_source_files
-    "include/containers/CircularBuffer.hpp"
-    "include/containers/ConcurrentDeque.hpp"
     "include/containers/DenseHashMap.hpp"
     "include/containers/LruCache.hpp"
     "include/containers/mwsrQueue.hpp"
+    "include/containers/RingAllocator.hpp"
     "include/containers/SmallVector.hpp")
 
 if(NOT EMSCRIPTEN)
     set(threading_source_files
         "include/threading/atomic128.hpp"
-        "include/threading/concurrent_vector.hpp"
         "include/threading/CpuTopology.hpp"
         "include/threading/CriticalSection.hpp"
         "include/threading/ExponentialBackoffSleeper.hpp"
@@ -129,11 +139,6 @@ set(timing_source_files
     "src/timing/FrameLimiter.cpp"
     "src/timing/FramePacer.cpp")
 
-set(event_source_files
-    "include/events/DisplayEvents.hpp"
-    "include/events/PlatformEvents.hpp"
-    "include/events/RhiEvents.hpp")
-
 if(WIN32)
     set(threading_platform_source_files
         "src/threading/win32/CpuTopologyWin32.cpp"
@@ -148,6 +153,7 @@ elseif(EMSCRIPTEN)
 elseif(UNIX)
     set(threading_platform_source_files
         "src/threading/unix/CpuTopologyUnix.cpp"
+        # Linux stubs — not yet implemented for POSIX
         "src/threading/unix/CriticalSectionUnix.cpp"
         "src/threading/unix/SrwLockUnix.cpp")
     set(timing_platform_source_files
@@ -158,16 +164,12 @@ set(utility_source_files
     "include/utility/Delegate.hpp"
     "include/utility/EnumFlagUtils.hpp"
     "include/utility/MulticastDelegate.hpp"
-    "include/utility/MurmurHash.hpp"
     "include/utility/NearestNames.hpp"
     "include/utility/TaggedBool.hpp"
-    "src/utility/MurmurHash.cpp"
     "src/utility/NearestNames.cpp")
 
 set(reactors_source_files
-    "include/reactors/casReactor.hpp"
-    "include/reactors/AllocationReactor.hpp"
-    "src/reactors/AllocationReactor.cpp")
+    "include/reactors/casReactor.hpp")
 
 
 if(NOT EMSCRIPTEN)
@@ -192,12 +194,17 @@ endif()
 set(maths_source_files
     "include/math/Math.hpp"
     "include/math/Math.inl"
+    "include/math/MathStorage.hpp"
+    "include/math/MathStorage.inl"
+    "include/math/ShaderHostTypes.hpp"
     "include/math/MathHashes.hpp"
     "include/math/MathPolynomials.hpp"
     "include/math/MathDouble.hpp"
+    "include/math/MathDoubleBackendScalar.inl"
     "include/math/MathWide.hpp"
     "include/math/Batch.hpp"
     "include/math/Batch.inl"
+    "include/math/BatchBackendScalar.inl"
     "include/math/BatchHalves.inl"
     "include/math/BatchDouble.hpp"
     "include/math/BatchDouble.inl"
@@ -213,13 +220,13 @@ source_group("io" FILES ${foundation_io_source_files})
 source_group("net" FILES ${foundation_net_source_files})
 source_group("process" FILES ${foundation_process_source_files})
 source_group("reflect" FILES ${foundation_reflect_source_files})
+source_group("system" FILES ${foundation_system_source_files})
 source_group("containers" FILES ${foundation_containers_source_files})
 source_group("threading" FILES ${threading_source_files} ${threading_platform_source_files})
 source_group("timing" FILES ${timing_source_files} ${timing_platform_source_files})
 source_group("utility" FILES ${utility_source_files})
 source_group("reactors" FILES ${reactors_source_files})
 source_group("maths" FILES ${maths_source_files})
-source_group("events" FILES ${event_source_files})
 
 add_library(foundation STATIC
     ${foundation_async_source_files}
@@ -229,10 +236,10 @@ add_library(foundation STATIC
     ${foundation_net_source_files}
     ${foundation_process_source_files}
     ${foundation_reflect_source_files}
+    ${foundation_system_source_files}
     ${foundation_source_files}
     ${foundation_containers_source_files}
     ${threading_source_files}
-    ${event_source_files}
     ${threading_platform_source_files}
     ${timing_source_files}
     ${timing_platform_source_files}
@@ -283,11 +290,11 @@ if(MSVC)
     # Enable intrinsics in both release and relwithdebinfo, since those shouldn't have much debug info anyways
     # (And can largely affect perf)
     target_compile_options(foundation PRIVATE $<$<CONFIG:RELEASE>:/Oi> $<$<CONFIG:RELWITHDEBINFO>:/Oi>)
-    # Set standard to latest, enable coroutines, and ensure AVX2 is 
+    # Set standard to C++23 and enable AVX2
     set_target_properties(foundation PROPERTIES CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES)
     target_compile_options(foundation PUBLIC "/arch:AVX2" "/volatile:iso")
 else()
-    # Set standard to C++20
+    # Set standard to C++23
     set_target_properties(foundation PROPERTIES CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES)
 endif()
 

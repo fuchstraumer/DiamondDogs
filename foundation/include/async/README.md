@@ -1,166 +1,107 @@
 # foundation/async
 
-## FrameHeap: where coroutine frames live
+Single-threaded cooperative coroutine scheduler, per-scheduler mimalloc frame heap, monotonic timelines, and lock-free worker offload. For benchmarks, past behavior changes, and the deferred `Shared<T>` design, see [HISTORY.md](HISTORY.md).
 
-Each `Scheduler` owns a `FrameHeap`. A `FrameHeap` is one mimalloc heap (`mi_heap_new`) plus the counters of its frames.
+## FrameHeap
 
-How a frame is allocated:
+Each `Scheduler` owns a `FrameHeap`, which wraps one mimalloc heap (`mi_heap_new`) and frame counters.
 
-- `BasePromise::operator new` calls `FrameHeap::AllocateFrame`. This function reads a thread-local pointer, the
-  "current frame heap".
-- If the pointer is set, the frame comes from that heap, through the owner thread's `mi_theap_t` (a cached handle, so
-  there is no thread-local lookup in mimalloc). If the pointer is null, the frame comes from `mi_malloc`.
-- Every frame has a 16-byte header before it. The header stores the `FrameHeap*` that counted the frame (null for the
-  fallback). `operator delete` reads the header to update the right counters, then calls `mi_free_size` on the block.
-- Every frame is 32-byte aligned, so a coroutine can keep a `math::FloatVector8` in its frame. The allocators guarantee 16
-  bytes, so the block has 32 extra bytes: the header, and 16 bytes of padding, before or after the frame. The header stores
-  the offset from the block to the frame. The web build aligns to 16 bytes, because it has no 32-byte vector type.
-- The header and the padding cost 32 bytes for each frame. `mi_heap_of` can map a pointer to a `mi_heap_t*`, but not to our
-  `FrameHeap*`, and a table for that mapping needs a lock. The header needs no lock.
-- Global `::operator new` and `::operator delete` are mimalloc too (`foundation/src/miMallocOverride.cpp`, linked into
-  every executable that uses foundation). `malloc` and `free` are still the C runtime's.
+### Allocation path
 
-When the pointer is set:
+- `BasePromise::operator new` calls `FrameHeap::AllocateFrame`, which reads the thread-local current-heap pointer.
+- When the pointer is set, allocation uses the owner thread's cached `mi_theap_t` (avoiding mimalloc's TLS lookup). When null, it falls back to `mi_malloc`.
+- Each frame reserves a 16-byte header immediately before the frame storing the owning `FrameHeap*` (null for fallback) and the offset from the raw allocation block. `operator delete` reads the header to update counters and calls `mi_free_size`.
+- Frames are 32-byte aligned on desktop so coroutines can store `math::FloatVector8`. Because allocators guarantee 16 bytes, each block adds 32 extra bytes (header plus 16 bytes of padding). Web builds align to 16 bytes.
+- The inline header avoids a lock-protected lookup table (`mi_heap_of` returns `mi_heap_t*`, not `FrameHeap*`).
+- Global `::operator new` and `::operator delete` use mimalloc (`foundation/src/miMallocOverride.cpp`). C `malloc`/`free` remain the CRT's.
 
-- The `Scheduler` constructor binds its heap to the constructing thread. That thread is the owner thread. The
-  constructor binds, and not the first call, because the first root's frame is created before `Spawn`.
-- Binding remembers the previously current heap. The destructor restores it.
-- Two schedulers on one thread nest. The one constructed last owns the routing, and schedulers must be destroyed in
-  reverse order. Destroying them out of order asserts.
-- `Tick` rebinds. It makes its own heap the current heap for its duration and restores the previous heap at the end
-  (two thread-local writes). Ticking an older scheduler while a newer one lives on the same thread allocates the
-  children of the older scheduler in the older heap. The root frame is different: `Spawn` runs outside `Tick`, so the
-  heap that is current at that time serves the root.
+### Routing and nesting
 
-Counters:
+- The `Scheduler` constructor binds its heap to the constructing thread (the owner thread) so that the first root frame allocates inside it before `Spawn`. The destructor restores the previous heap pointer.
+- Multiple schedulers on one thread nest in LIFO order. Destroying them out of order asserts.
+- `Tick` temporarily binds its own heap for the duration of the call and restores the previous heap on exit. Ticking an older scheduler while a newer one lives on the same thread routes child allocations into the older heap.
 
-- `FrameHeap::Snapshot()` and `Scheduler::FrameStatistics()` return the live frames, live bytes, peak live bytes and
-  total frames of one heap.
-- `foundation::FrameStatistics()` returns the same counters for every frame in the process, routed or not.
-- The counters are relaxed atomics, because another thread can free a frame.
-- The counters exist only when `FOUNDATION_ASYNC_FRAME_STATISTICS` is 1. CMake sets it to 0 in Release and MinSizeRel,
-  and to 1 in the other configurations (`NDEBUG` cannot decide this, because RelWithDebInfo defines it and keeps the
-  counters). When it is 0, the allocation path has no atomics, and both snapshot functions return zeros.
+### Counters
 
-Limits:
+- `FrameHeap::Snapshot()` and `Scheduler::FrameStatistics()` report live frames, live bytes, peak live bytes, and total frames for one heap. `foundation::FrameStatistics()` reports process-wide totals.
+- Counters use relaxed atomics because another thread may free a frame.
+- Counters are compiled only when `FOUNDATION_ASYNC_FRAME_STATISTICS == 1` (Debug, RelWithDebInfo, Profile). Release and MinSizeRel set it to `0`, removing all atomics from the allocation path and returning zeroed snapshots.
 
-- A frame must not outlive its `FrameHeap`. The header of the frame points to the heap. The destructor uses
-  `mi_heap_delete`, so the memory stays valid, but a later free would update dead counters. In Debug, the destructor
-  prints a line to `stderr` when frames are still alive.
-- A frame is never over-aligned. There is no `align_val_t` overload. A static assert checks this.
-- Cost: each frame updates two sets of atomic counters (process and heap). In a Release build, three runs of one
-  million small tasks each, this made the scheduler heap about 8 ns slower for each frame (27 ns against 19 ns). With
-  the heap counters removed, both measured the same. Release builds now compile the counters out.
+### Lifetime constraints
 
-## Timeline failure
+- No frame may outlive its `FrameHeap`. The destructor calls `mi_heap_delete`, so memory remains valid, but a later free would update destroyed counters. Debug builds print a warning to `stderr` if live frames remain.
+- Coroutine frames must not be over-aligned (no `align_val_t` overload; enforced by `static_assert`).
 
-A `Timeline` has a terminal failed state, for a signaler that can never signal again (a lost GPU device).
+## Timeline Failure
 
-- `Fail()` is called by the signaler only, like `Signal`. `Failed()` reads the flag with acquire semantics. The flag
-  and the value share one atomic word (the top bit is the flag), so that one `notify_all` wakes a blocked `Wait`.
-  A timeline value therefore has 63 bits.
-- A parked frame resumes on the first `Tick` that sees its target reached or its timeline failed. `co_await
-  timeline.Until(n)` returns `TimelineWait::Reached` or `TimelineWait::Failed`, and the result is `[[nodiscard]]`.
-  Check it: after `Failed`, the value that the frame waited for was never reached.
-- `Wait` returns the same enum, and returns `Failed` instead of blocking forever.
-- `Fail` never changes what `Reached(n)` says. A target that was reached before the failure still gives `Reached`.
-- `rhi::GpuTimeline::Poll` calls `Fail` once when `vkGetSemaphoreCounterValue` fails, and prints one line. Later polls
-  do nothing.
+`Timeline` supports a terminal failed state for signalers that cannot recover (for example, a lost GPU device).
 
-## Post and Yield: the ready list
+- Only the signaler calls `Fail()`, matching `Signal()`. `Failed()` reads the flag with acquire semantics.
+- The failure flag occupies the top bit of the value's atomic word (leaving 63 value bits), so one `notify_all` wakes any blocked `Wait`.
+- Parked frames resume on the first `Tick` that observes either the target value or failure. Both `co_await timeline.Until(n)` and `Wait` return `[[nodiscard]] TimelineWait::Reached` or `TimelineWait::Failed`.
+- `Fail()` does not alter `Reached(n)` for targets already reached before failure.
+- `rhi::GpuTimeline::Poll` calls `Fail()` once if `vkGetSemaphoreCounterValue` fails, logs one line, and ignores subsequent polls.
 
-`Scheduler::Post(handle)` puts a suspended frame on the ready list. `co_await foundation::Yield()` (in `Yield.hpp`)
-gives the frame back until the next `Tick`.
+## Post, Yield, and Tick Order
 
-Order of one `Tick`:
+`Scheduler::Post(handle)` queues a suspended frame onto the ready list. `co_await foundation::Yield()` (`Yield.hpp`) suspends the frame until the next `Tick`.
 
-1. Poll the sources.
-2. Resume the parked frames whose target is reached.
-3. Start the roots that were spawned outside a `Tick`.
-4. Run the ready list. Frames that yielded in the previous `Tick` go first, in the order they yielded. Then the posted
-   frames go, in the order they were posted. A resumed frame can post again, so the list is drained until it is empty.
-5. Destroy the finished roots.
+Each `Tick` executes in this order:
+
+1. Poll registered sources.
+2. Resume parked frames whose target value is reached or whose timeline failed.
+3. Start roots spawned outside a `Tick`.
+4. Drain the ready list: frames that yielded in the previous `Tick` run first (FIFO), followed by posted frames (FIFO). Because resumed frames may post again, this step repeats until the list is empty.
+5. Destroy finished roots.
 
 Rules:
 
-- **A root spawned during a `Tick` starts in that `Tick`** (changed 2026-11-07). `Spawn` from a running frame puts the
-  root on the ready list, like `Post`, so it starts after the running frame suspends or ends. Before this change it
-  waited for the next `Tick`, so a chain where each root spawns the next took one `Tick` for each link: 300 links were
-  5 s at 60 Hz. A root spawned outside a `Tick` still starts in step 3 of the next one. `Tick` asserts that it is not
-  reentrant.
-- `Post` is for the owner thread only. The posted frame resumes later in the same `Tick`, after the running frame
-  suspends or ends. `Post` never resumes a frame inline.
-- A handle posted outside a `Tick` resumes in the next `Tick`.
-- A frame that posts itself each time it resumes never ends the `Tick`. A long computation must call `Yield` to give
-  the frame back.
-- `Yield` binds its scheduler through `BindOwner`, like `Timeline::Until`. The call site names no scheduler. Awaiting
-  it in a coroutine that no scheduler runs asserts.
-- A frame that yields in a `Tick` always resumes in a later `Tick`, even when it yields before the ready list runs.
-- `Post(handle, waiter)` does the same as `Post(handle)`. `DumpState` uses `waiter` to print the full backtrace of the
-  posted frame. Without it, `DumpState` prints one line for the frame.
-- `DumpState` lists ready and yielded frames with `ready: N ticks` and `yielded: N ticks`, followed by the frame lines,
-  like parked frames.
+- A root spawned during a `Tick` is appended to the ready list and starts after the running frame suspends or finishes. `Tick` asserts non-reentrancy.
+- `Post` is owner-thread only and never resumes inline. Calling `Post` outside a `Tick` runs the frame in the next `Tick`.
+- A frame that re-posts itself every resume will hang the current `Tick`; use `Yield()` to return control until the next `Tick`.
+- `Yield()` binds its scheduler via `BindOwner`, like `Timeline::Until`. Awaiting it outside a scheduler-owned coroutine asserts.
+- A frame that calls `Yield()` always resumes in a later `Tick`.
+- `Post(handle, waiter)` behaves identically to `Post(handle)` but lets `DumpState` print a full backtrace for the frame. `DumpState` lists ready and yielded counts as `ready: N ticks` and `yielded: N ticks`.
+
+## WorkerThreads
+
+`WorkerThreads` offloads blocking work off the owner thread so coroutines stay responsive (unavailable on web builds):
+
+```cpp
+WorkerThreads workers{ scheduler, 2 };
+
+const auto bend = [&plate]
+{
+    return SolveBending(plate);
+};
+
+const Bending bending = co_await workers.Run(bend);
+```
+
+- `Run` copies the callable into its coroutine frame and returns the result (move-only types supported). Captured references must remain valid until `Run` returns.
+- The callable must not touch `Scheduler` or create/await coroutines.
+- Jobs start in submission order but may finish in any order with multiple worker threads. Do not let completion timing affect deterministic simulation state.
+- Completed jobs are noticed during `Poll` at the start of a `Tick` and resumed in that `Tick`.
+- Started jobs cannot be cancelled externally; long-running jobs should poll their own stop flag (such as `Context::StopRequested` in ContentCompiler).
+
+### Lock-free handoff
+
+1. The owner thread writes a job pointer into a queue slot; one worker exchanges it out and takes ownership.
+2. The worker writes the result and stores `Finished` as its final touch. `Poll` on the owner thread observes `Finished` and signals the job's timeline.
+
+Workers deliberately do not signal the timeline directly: the timeline lives inside the coroutine frame, and the owner thread could resume and destroy the frame between the atomic store and `notify_all`.
+
+The queue holds 256 slots. Idle workers sleep on their slot. When full, `Run` yields and retries on the next `Tick` so the owner thread never blocks.
+
+### Teardown
+
+Tick until every coroutine awaiting `Run` finishes, then destroy `WorkerThreads` before `Scheduler`. The destructor asserts that no work remains.
 
 ## Destroying a Task
 
-Cancellation is cooperative. Code stops starting new work, and a frame that already started runs to its end. So a
-`Task` must never destroy a frame that its `Scheduler` will resume later: `Tick` would resume freed memory.
+Cancellation is cooperative: stop starting new work and let active frames finish. A `Task` must never destroy a frame that its `Scheduler` will later resume.
 
-- `Task`'s destructor and move assignment assert `!scheduler.HoldsFrame(frame)` before they destroy a frame (Debug only).
-- `HoldsFrame` searches the queues of frames that wait: `parked`, `ready` and `yielded`. It does not search the batch
-  that the running `Tick` resumes now (`draining`, `resuming`, `yieldedPreviously`), because those lists keep entries
-  that already ran until their loop ends, and a search there would report frames that are free. So the assert can miss
-  a bad destroy. It never reports a good one.
-- The `Scheduler` destructor clears its queues before it destroys the live roots, so teardown with live work does not
-  assert. Only a destroy during normal running does.
-- `Task.hpp` only forward-declares `Scheduler`, so the assert calls `detail::SchedulerHoldsFrame`, which
-  `Scheduler.cpp` defines.
-- `HoldsFrameTest` in `test_post_and_yield.cpp` checks each queue (posted, yielded, parked) and the release after the
-  resume. The assert itself has no test: a Debug assert opens a dialog and blocks an unattended run.
-
-## Shared<T>: one result, many awaiters (designed 2026-11-06, not built)
-
-Not built, and no consumer. The content compiler's executor uses rows and counters instead (decided 2026-11-07): a
-node that many nodes read stores its result once, and each reader receives it when it starts. This design stays here
-for a future consumer that needs many awaiters on one coroutine.
-
-`Task<T>` has one awaiter. `Shared<T>` wraps a `Task<T>`, so that many coroutines can await one run of it. It is for the
-owner thread only: plain fields, no atomics, no locks.
-
-Decisions:
-
-- **Lazy.** The first awaiter starts it. A `Shared` that nobody awaits never runs.
-- **It runs to the end.** Cancellation is cooperative, so nothing stops a started `Shared` from outside.
-- **Awaiters borrow it.** One owner holds the `Shared` (the executor's in-flight table). There is no reference count.
-- **`co_await shared` returns `const T&`.** Every awaiter reads the one stored result. `T` is not void.
-- **No allocation for each waiter.** The awaiter object lives in the awaiting frame, and it is the node of the waiter list.
-- **An awaiter of a finished `Shared` does not suspend.** `await_ready` is true, and the result returns at once.
-
-### Ordering rules and traps
-
-Each rule says what breaks if the code ignores it.
-
-1. **The result reference is valid only until the awaiter's next suspension.** The owner can destroy the `Shared` at any
-   safe point after that. `const T& r = co_await shared; co_await Yield(); Use(r);` reads freed memory, and no compiler
-   reports it. To keep a result across a suspension, copy it.
-2. **Code that runs inside the `Shared` must never destroy the `Shared`.** The running frame belongs to the `Shared`, so
-   this frees the frame while it runs. A task must not erase its own table entry when it finishes.
-3. **The owner destroys a `Shared` only at a safe point: `Started() == false`, or `Done()` and `PendingWaiters() == 0`.**
-   A waiter counts as pending until its `await_resume` runs. A woken waiter can sit on the ready list after `Done()` is
-   true, so `Done()` alone is not enough. The destructor asserts this condition.
-4. **Wake order: detach the list, post every waiter but the first, then transfer to the first.** The first waiter runs
-   at once, and it can finish and destroy its own frame, which holds a list node. After that transfer, the waking code
-   must not touch the list. The other waiters run later in the same `Tick`, in the order they arrived.
-5. **A suspended waiter must not be destroyed.** Its frame holds a list node, and the wake would write through a dangling
-   pointer. Cooperative cancellation keeps a waiter suspended until the result arrives, so normal work never does this.
-   Only teardown can (rule 6).
-6. **Teardown: drain first.** Neither destruction order is safe while work is in flight. If the owner of a `Shared` goes
-   first, a frame that the scheduler has parked is freed, and `Tick` resumes freed memory. If the scheduler goes first,
-   the frames outlive their `FrameHeap`, and the awaiting roots are destroyed while they are on a waiter list. So the
-   owner stops new work and ticks the scheduler until every `Shared` is at a safe point. It is then destroyed, before
-   the scheduler. A lost device cannot hang this drain, because the timeline fails (see "Timeline failure").
-7. **All awaiters share one scheduler.** Awaiting from another scheduler asserts. A wake would post a frame to the wrong
-   owner.
-8. **The backtrace goes through the first awaiter only.** The frames of the wrapped task name the first awaiter as
-   `Awaiting`. `DumpState` shows the other waiters on their own, and it does not show them from the shared work. A frame
-   cleared at completion leaves no dangling `Awaiting` pointer.
+- In Debug builds, `Task`'s destructor and move assignment assert `!scheduler.HoldsFrame(frame)` via `detail::SchedulerHoldsFrame` (defined in `Scheduler.cpp` so `Task.hpp` only forward-declares `Scheduler`).
+- `HoldsFrame` scans `parked`, `ready`, and `yielded`. It skips the currently draining batches (`draining`, `resuming`, `yieldedPreviously`) to avoid false positives on frames that already ran and were freed.
+- The `Scheduler` destructor clears its queues before destroying live roots, so shutdown with active work does not assert.
+- `HoldsFrameTest` (`test_post_and_yield.cpp`) verifies queue membership and release after resume.

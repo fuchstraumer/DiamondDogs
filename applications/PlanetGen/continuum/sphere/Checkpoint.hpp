@@ -64,7 +64,6 @@ struct CheckpointBlockSpec
     uint64_t ByteSize;
 };
 
-// What the caller knows about the moment. Create fills in the rest of the header.
 struct CheckpointMoment
 {
     uint32_t Order;
@@ -75,8 +74,7 @@ struct CheckpointMoment
     foundation::content::Hash128 StartHash;
 };
 
-/** Writes the state of a run as named blocks. The file has a temporary name until Finish, so that a run that
- * dies leaves no checkpoint that looks whole. */
+/** Writes named checkpoint blocks to a temporary .part file and renames atomically in Finish(). */
 class CheckpointWriter final
 {
 public:
@@ -90,7 +88,7 @@ public:
                                                                    const CheckpointMoment& moment,
                                                                    std::span<const CheckpointBlockSpec> blocks);
 
-    /** Returns the bytes of a block to fill, or an empty span when no block has that name. */
+    /** Returns a writable span for the named block, or an empty span if absent. */
     [[nodiscard]] std::span<std::byte> Block(std::string_view name) noexcept;
     [[nodiscard]] CheckpointError Finish();
 

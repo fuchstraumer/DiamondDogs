@@ -35,7 +35,7 @@ public:
 
     /**
      * Gets the underlying Vulkan surface handle.
-     * eturn The VkSurfaceKHR handle as a uint64_t, or 0 when creation failed
+     * @return The VkSurfaceKHR handle as a uint64_t, or 0 when creation failed.
      */
     [[nodiscard]] uint64_t GetVkSurface() const noexcept;
 

@@ -33,7 +33,7 @@ set(FOUNDATION_TEST_SOURCES
 
     # Container tests
     containers/LifetimeTracked.cpp
-    containers/test_circular_buffer.cpp
+    containers/test_dense_hash_map.cpp
     containers/test_lru_cache.cpp
     containers/test_ring_allocator.cpp
     containers/test_small_vector.cpp
@@ -41,7 +41,6 @@ set(FOUNDATION_TEST_SOURCES
     # Utility tests
     utility/test_delegate.cpp
     utility/test_multicast_delegate.cpp
-    utility/test_murmur_hash.cpp
     utility/test_tagged_bool.cpp
     utility/test_xxhash.cpp
     
@@ -57,10 +56,12 @@ set(FOUNDATION_TEST_SOURCES
 if(NOT EMSCRIPTEN)
     list(APPEND FOUNDATION_TEST_SOURCES
         async/test_frame_heap.cpp
+        async/test_worker_threads.cpp
         containers/test_mwsr_queue.cpp
         io/test_mapped_file.cpp
         net/test_socket.cpp
         process/test_child_process.cpp
+        system/test_memory_info.cpp
         threading/test_atomic128.cpp
         threading/test_cpu_topology.cpp
         threading/test_critical_section.cpp

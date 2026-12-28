@@ -10,12 +10,22 @@ set(CONTENT_COMPILER_TEST_SOURCES
     test_ingest.cpp
     test_executor_kinds.hpp
     test_executor_kinds.cpp
+    test_artifact_store.cpp
     test_artifact_table.cpp
     test_executor.cpp
     test_graph_json.cpp
+    test_graph_save.cpp
     test_field_kinds.cpp
+    test_gpu_memory.cpp
     test_gpu_seam.cpp
+    test_payloads.cpp
+    test_source_files.cpp
+    test_stop_and_progress.cpp
 )
+
+if(NOT EMSCRIPTEN)
+    list(APPEND CONTENT_COMPILER_TEST_SOURCES test_worker_kinds.cpp)
+endif()
 
 add_unit_test_target(content_compiler_tests
     "${CONTENT_COMPILER_TEST_SOURCES}"

@@ -1,5 +1,4 @@
 #include "Instance.hpp"
-#include "ExtensionPack.hpp"
 #include "RhiAssert.hpp"
 #include "RhiFlags.hpp"
 #include "RhiHandle.hpp"
@@ -33,8 +32,9 @@ namespace rhi
                     const std::string& engine_name,
                     uint32_t app_version,
                     uint32_t engine_version,
+                    uint32_t api_version,
                     ValidationLayers validation_level,
-                    const ExtensionPack& extensions,
+                    std::span<const std::string> instance_extensions,
                     const VkDebugUtilsMessengerCreateInfoEXT* debug_messenger_info) :
         handle{ 0u },
         validationLevel{ validation_level }
@@ -47,11 +47,11 @@ namespace rhi
             app_version,
             engine_name.c_str(),
             engine_version,
-            extensions.GetVulkanApiVersion()
+            api_version
         };
         
         setupValidation();
-        createInstance(appInfo, extensions, debug_messenger_info);
+        createInstance(appInfo, instance_extensions, debug_messenger_info);
     }
 
     Instance::~Instance()
@@ -67,9 +67,18 @@ namespace rhi
         return std::ranges::contains(enabledExtensions, extension_name);
     }
 
-    void Instance::createInstance(const VkApplicationInfo& app_info, const ExtensionPack& extensions, const VkDebugUtilsMessengerCreateInfoEXT* debug_messenger_info)
+    void Instance::createInstance(
+        const VkApplicationInfo& app_info,
+        std::span<const std::string> instance_extensions,
+        const VkDebugUtilsMessengerCreateInfoEXT* debug_messenger_info)
     {
-        std::vector<const char*> enabledInstanceExtensions = extensions.GetInstanceExtensions();
+        std::vector<const char*> enabledInstanceExtensions;
+        enabledInstanceExtensions.reserve(instance_extensions.size());
+
+        for (const std::string& ext : instance_extensions)
+        {
+            enabledInstanceExtensions.push_back(ext.c_str());
+        }
 
         const VkBool32 settingEnabled = VK_TRUE;
         const VkLayerSettingEXT syncValidationSetting

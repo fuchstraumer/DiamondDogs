@@ -1,33 +1,59 @@
 set(CONTENT_COMPILER_HEADERS
+    "${CMAKE_CURRENT_SOURCE_DIR}/include/ArtifactStore.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/ArtifactTable.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/ContentDiagnostic.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/ContentTypes.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/Executor.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/ExecutorTypes.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/FieldKinds.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/include/GraphAutosave.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/GraphJson.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/Ingest.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/KindRegistry.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/include/MemoryPressure.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/ParamsBox.hpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/include/RecipeParams.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/RecipeTable.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/include/SourceKind.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/include/SourceTable.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/MemoryQueue.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/IngestValidation.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/MoveIntoPlace.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/NodeRow.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/OpenSourceFile.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/WriteWholeFile.hpp"
 )
 
 set(CONTENT_COMPILER_SOURCES
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/ArtifactStore.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ArtifactTable.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ContentTypes.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/Executor.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ExecutorTypes.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/FieldKinds.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/MemoryPressure.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/MemoryQueue.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/GraphAutosave.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/GraphJson.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/Ingest.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/IngestValidation.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/KindRegistry.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/MoveIntoPlace.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ParamsBox.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/RecipeTable.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/SourceKind.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/SourceTable.cpp"
 )
+
+# foundation maps files on Windows only
+if(WIN32)
+    list(APPEND CONTENT_COMPILER_SOURCES
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/OpenSourceFileMapped.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/WriteWholeFileMapped.cpp")
+else()
+    list(APPEND CONTENT_COMPILER_SOURCES
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/OpenSourceFileRead.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/WriteWholeFileStream.cpp")
+endif()
 
 add_module(content_compiler
     ${CONTENT_COMPILER_HEADERS}

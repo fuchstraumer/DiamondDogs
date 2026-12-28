@@ -44,9 +44,9 @@ come from the shader bundles, through bootstrap's `GatherDeviceRequirements`.
    Each limit must be at least `RequiredLimits`. A failure names the limit by its Vulkan name, or `present`.
 3. A Wanted need in `Declined` is skipped. A Required need ignores `Declined`. A declined extension also declines
    every extension that depends on it, directly or through another extension, and every feature member of their
-   structs. `StartDevice` adds the dependencies of the planned extensions after the plan, so without this rule a
-   wanted dependent would bring the declined extension back. A declined extension that is core in the active version
-   declines nothing, because it is never enabled by name.
+   structs. `StartDevice` resolves dependencies of the planned extensions through `ExtensionWrangler::ResolveDeviceExtensions`
+   after the plan, so without this rule a wanted dependent would bring the declined extension back. A declined extension
+   that is core in the active version declines nothing, because it is never enabled by name.
 4. Each extension must be supported, or the device fails a Required need.
 5. Each feature: the struct must be available (a version the device has, or a supported extension), and the member
    must be supported. A member of an extension struct also enables its extension.
@@ -234,9 +234,27 @@ The device must enable `VK_KHR_pipeline_executable_properties`. If it does not, 
 
 ## GPU timers
 
-`profiling/GpuTimers.hpp` has the rules (one `GpuTimers` per queue, blocks, scopes, the coalesce step). The results, `GpuTiming` and
-`GpuTimingBlock`, are in `GpuTiming.hpp` with no Vulkan type, because Loom's WebGPU backend returns them too. Two calls are
-for frame loops, so that a steady loop allocates nothing:
+`GpuTimers` (`profiling/GpuTimers.hpp`) records GPU timestamp scopes in Debug and RelWithDebInfo
+(`RHI_GPU_TIMERS_ENABLED=1`). In Release and MinSizeRel, the same classes compile to empty inline no-ops so call sites
+need no `#if` guards.
+
+- **Queues and blocks:** create one `GpuTimers` per submitting queue (graphics, async compute, transfer). Timestamps
+  are comparable only within one queue. A `GpuTimerBlock` covers one command buffer and takes a submission value that
+  rises in submission order (a frame number or timeline semaphore value). A `ScopedGpuTimer` records one nested
+  begin/end pair inside it.
+- **Collection:** call `Collect(completed_before)` once every submission below `completed_before` has passed its fence
+  or timeline value. `Collect` reads with `VK_QUERY_RESULT_WITH_AVAILABILITY_BIT` and never waits. Query pools reset on
+  the host so transfer queues can use them too.
+- **Threading (lock-free):**
+  - Any number of threads can record concurrently, each with its own `GpuTimerBlock`. Blocks are claimed with an atomic
+    compare-exchange and released with a release store.
+  - `Collect`, `Latest`, `TakeCompleted`, `Find`, and `Name` run on one thread at a time (coalesce step), and may run
+    while other threads record.
+  - `TakeBusyNanoseconds`, `DroppedBlocks`, `LostBlocks`, `Active`, and `InactiveReason` are safe from any thread.
+- **Results:** `GpuTiming` and `GpuTimingBlock` are in `profiling/GpuTiming.hpp` with no Vulkan type, because Loom's
+  WebGPU backend returns them too.
+
+Two calls avoid allocations in steady frame loops:
 
 - `ScopedGpuTimer(block, hash, name)`: `hash` must equal `HashGpuTimerName(name)`. Hash each name once, not each frame.
   Loom hashes its pass names at Realize.

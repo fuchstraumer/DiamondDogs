@@ -3,19 +3,25 @@
 #define DIAMOND_DOGS_CC_EXECUTOR_TYPES_HPP
 #include "ContentDiagnostic.hpp"
 #include "ContentTypes.hpp"
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <span>
 #include <vector>
 
-// What a kind's Run sees: its inputs, its context, and the result it returns.
+namespace foundation
+{
+    class WorkerThreads;
+}
+
 namespace cc
 {
     class ArtifactTable;
-    // content_compiler_gpu defines it; the core only passes the pointer on
+    class SourceTable;
+    // Defined in content_compiler_gpu; the CPU core passes this pointer through opaquely.
     class GpuBatch;
 
-    // An index into the GPU artifact table of a GpuBatch. 0 is invalid.
     struct GpuArtifactId
     {
         uint32_t Value{ 0 };
@@ -28,8 +34,7 @@ namespace cc
         friend constexpr bool operator==(const GpuArtifactId&, const GpuArtifactId&) noexcept = default;
     };
 
-    // The owner of the GPU objects behind GPU artifacts. The artifact table calls it when the last holder of a GPU
-    // artifact releases it, so the core frees GPU objects without knowing what they are.
+    // Callback interface used by ArtifactTable to release GPU resources without coupling the core to RHI/Loom.
     class GpuArtifactOwner
     {
     public:
@@ -44,15 +49,13 @@ namespace cc
         GpuArtifactOwner& operator=(GpuArtifactOwner&&) = default;
     };
 
-    // The GPU half of an executor: the batch that GPU kinds record into, and the owner of their artifacts. In
-    // content_compiler_gpu one GpuBatch is both.
     struct GpuSeam
     {
         GpuBatch* Batch{ nullptr };
         GpuArtifactOwner* Owner{ nullptr };
     };
 
-    // A handle into the executor's artifact table. Generation 0 is never used, so a default handle is invalid.
+    // Generational handle into ArtifactTable; Generation 0 is invalid.
     struct ArtifactRef
     {
         uint32_t Slot{ 0 };
@@ -66,22 +69,25 @@ namespace cc
         friend constexpr bool operator==(const ArtifactRef&, const ArtifactRef&) noexcept = default;
     };
 
-    // CpuBytes holds Bytes. GpuImage and GpuBuffer hold Gpu: the batch's table has the object and its readiness.
+    // CpuBytes uses either Bytes or Mapped; always read via ReadBytes(). GpuImage/GpuBuffer use Gpu.
     struct Artifact
     {
         ArtifactKind Kind{ ArtifactKind::Invalid };
         std::vector<std::byte> Bytes;
         GpuArtifactId Gpu;
+        // Declared GPU byte footprint for Executor::SetTransientBudget accounting.
+        uint64_t GpuByteSize{ 0 };
+        std::span<const std::byte> Mapped;
+        std::shared_ptr<const void> MappedOwner;
+
+        [[nodiscard]] std::span<const std::byte> ReadBytes() const noexcept;
     };
 
     enum class ContentErrorCode : uint8_t
     {
         Invalid = 0,
-        // Run returned Failed
         KindFailed,
-        // an input failed, so this node did not run
         InputFailed,
-        // Run returned Succeeded and left an output unset
         MissingOutput,
     };
 
@@ -92,11 +98,11 @@ namespace cc
         friend constexpr bool operator==(const FailureId&, const FailureId&) noexcept = default;
     };
 
-    // Trivially copyable. The diagnostics stay in the executor's failure memo under Failure.
+    // Diagnostics live in the executor's failure memo under Failure.
     struct ContentError
     {
         ContentErrorCode Code{ ContentErrorCode::Invalid };
-        // the node that failed first
+        // First upstream recipe that failed.
         RecipeId Origin;
         FailureId Failure;
     };
@@ -106,9 +112,10 @@ namespace cc
         Invalid = 0,
         Succeeded,
         Failed,
+        // Cooperative cancel after seeing StopRequested(); unrequested Stopped is treated as Failed.
+        Stopped,
     };
 
-    // What Run returns. The artifacts go through Context::SetOutput and the diagnostics through Context::Report.
     struct KindResult
     {
         KindStatus Status{ KindStatus::Invalid };
@@ -119,7 +126,7 @@ namespace cc
         }
     };
 
-    // The inputs of one run, in slot order. An optional slot with no edge has no artifact.
+    // Slot-ordered inputs for one run; unconnected optional slots have Has(slot) == false.
     class Inputs
     {
     public:
@@ -127,7 +134,7 @@ namespace cc
 
         [[nodiscard]] int32_t Count() const noexcept;
         [[nodiscard]] bool Has(int32_t slot) const noexcept;
-        // The slot must have an artifact. The reference is valid until Run returns.
+        // Returned reference stays valid until Run() completes.
         [[nodiscard]] const Artifact& Get(int32_t slot) const;
 
     private:
@@ -135,34 +142,59 @@ namespace cc
         std::span<const ArtifactRef> refs;
     };
 
-    // One per run. It lives in the executor's run frame, so it outlives the kind's Run.
+    struct RunServices
+    {
+        GpuBatch* Gpu{ nullptr };
+        const SourceTable* Sources{ nullptr };
+        foundation::WorkerThreads* Workers{ nullptr };
+    };
+
     class Context
     {
     public:
-        // gpu is null when the executor has no GPU seam
-        Context(Quality level, int32_t output_count, RecipeId recipe, GpuBatch* gpu);
+        Context(int32_t output_count, RecipeId recipe, const RunServices& services);
 
-        [[nodiscard]] Quality Level() const noexcept;
-        // the recipe that this run makes
         [[nodiscard]] RecipeId Recipe() const noexcept;
-        // the batch that a GPU kind records into, or null when the executor has none
         [[nodiscard]] GpuBatch* Gpu() const noexcept;
+        [[nodiscard]] const SourceTable* Sources() const noexcept;
+        // Worker lambdas may read captured params/artifacts and call StopRequested()/SetProgress() only;
+        // all other Context and Inputs methods belong to the executor thread.
+        [[nodiscard]] foundation::WorkerThreads* Workers() const noexcept;
 
-        // Each output of the kind needs exactly one artifact of the kind that the output declares.
         void SetOutput(int32_t output, Artifact artifact);
         void Report(Diagnostic diagnostic);
 
-        // for the executor, after Run returns
+        // Thread-safe. Sticky once true so a worker cannot exit partially and still cache Succeeded.
+        [[nodiscard]] bool StopRequested() noexcept;
+        // Thread-safe. Clamps to [0, 1]; NaN maps to 0.
+        void SetProgress(float value) noexcept;
+
+        void RequestStop() noexcept;
+        // Retracts a pending stop request only if the run has not yet observed it.
+        void WithdrawStop() noexcept;
+        [[nodiscard]] float Progress() const noexcept;
+
+        [[nodiscard]] bool SawStopRequest() const noexcept;
         [[nodiscard]] std::span<Artifact> Outputs() noexcept;
         [[nodiscard]] std::span<const Diagnostic> Diagnostics() const noexcept;
 
     private:
-        Quality level{ Quality::Invalid };
+        enum class StopState : uint8_t
+        {
+            Invalid = 0,
+            NotRequested,
+            Requested,
+            // Observed by the run; cannot be withdrawn.
+            Seen,
+        };
+
         RecipeId recipe;
-        GpuBatch* gpu{ nullptr };
-        // an artifact with Kind Invalid is an output that Run did not set
+        RunServices services;
+        // Unset outputs retain Kind == ArtifactKind::Invalid.
         std::vector<Artifact> outputs;
         std::vector<Diagnostic> diagnostics;
+        std::atomic<StopState> stop{ StopState::NotRequested };
+        std::atomic<float> progress{ 0.0f };
     };
 }
 

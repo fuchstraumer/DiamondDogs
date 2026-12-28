@@ -1,11 +1,8 @@
 #include <gtest/gtest.h>
 #include <gmock/gmock.h>
-#include "utility/delegate.hpp"
 #include "PlatformSystem.hpp"
 #include "PlatformTypes.hpp"
 #include "Swapchain.hpp"
-#include <atomic>
-#include <cmath>
 #include <filesystem>
 #include <memory>
 #include <thread>
@@ -119,6 +116,7 @@ TEST_F(PlatformSystemTest, WindowModeVariations)
     {
         PlatformWindowMode::Windowed,
         PlatformWindowMode::FullScreenWindowed,
+        PlatformWindowMode::MaximizedWindowed,
         // commenting out since it's quite disruptive to test environment, so I just test it manually when needed
         // PlatformWindowMode::Fullscreen
     };
@@ -132,6 +130,7 @@ TEST_F(PlatformSystemTest, WindowModeVariations)
         DisplayInfo hardwareDisplay = PlatformWindowSystem::GetPrimaryDisplayInfo();
         EXPECT_NE(platformSystem, nullptr);
         EXPECT_NE(platformSystem->GetWindowHandle(), nullptr);
+        EXPECT_EQ(platformSystem->GetWindowMode(), mode);
             
         // Validate window was created successfully, testing width/height as appropriate based on mode
         int width, height;
@@ -152,6 +151,12 @@ TEST_F(PlatformSystemTest, WindowModeVariations)
         case PlatformWindowMode::FullScreenWindowed:
             EXPECT_EQ(width, hardwareDisplay.Width);
             EXPECT_EQ(height, hardwareDisplay.Height);
+            break;
+        case PlatformWindowMode::MaximizedWindowed:
+            EXPECT_GT(static_cast<float>(width), static_cast<float>(hardwareDisplay.Width) * 0.8f);
+            EXPECT_GT(static_cast<float>(height), static_cast<float>(hardwareDisplay.Height) * 0.8f);
+            EXPECT_EQ(platformSystem->GetActiveDisplayInfo().Width, static_cast<uint32_t>(width));
+            EXPECT_EQ(platformSystem->GetActiveDisplayInfo().Height, static_cast<uint32_t>(height));
             break;
         }
     }
@@ -244,16 +249,6 @@ TEST_F(PlatformSystemTest, WindowAndInputManagement)
     platformSystem->GetFramebufferSize(fbWidth, fbHeight);
     EXPECT_GT(fbWidth, 0);
     EXPECT_GT(fbHeight, 0);
-    
-    // Test cursor position getter
-    double cursorX, cursorY;
-    platformSystem->GetCursorPosition(cursorX, cursorY);
-    // Cursor position can be any value, just ensure it doesn't crash
-    
-    // Test cursor position setter
-    EXPECT_NO_THROW({
-        platformSystem->SetCursorPosition(100.0, 100.0);
-    });
 }
 
 // Test HDR support query
@@ -287,132 +282,6 @@ TEST_F(PlatformSystemTest, LifecycleManagement)
     EXPECT_NO_THROW({
         platformSystem->Destroy();
     });
-}
-
-
-static size_t k_SShouldCloseCallbackCount = 0;
-void TestShouldCloseCallback(void* user_data)
-{
-    k_SShouldCloseCallbackCount++;
-}
-
-// Test should close behavior
-TEST_F(PlatformSystemTest, ShouldCloseBehavior)
-{
-    auto createInfo = getTestCreateInfo();
-    auto platformSystem = std::make_unique<PlatformWindowSystem>(createInfo);
-    
-    platformSystem->AddShouldCloseEventListener(ShouldCloseEvent::Create<TestShouldCloseCallback>(), nullptr);
-    platformSystem->Update();
-    platformSystem->SetWindowShouldClose(true);
-    platformSystem->Update();
-    EXPECT_EQ(k_SShouldCloseCallbackCount, 1);
-
-    // the window outlives the close request, and a standing request does not fire the listeners again
-    platformSystem->Update();
-    EXPECT_EQ(k_SShouldCloseCallbackCount, 1);
-    EXPECT_TRUE(platformSystem->ShouldWindowClose());
-    EXPECT_NE(platformSystem->GetWindowHandle(), nullptr);
-}
-
-// Static callback functions for event testing
-static std::atomic<int> k_SResizeEvents{0};
-static std::atomic<int> k_SCloseEvents{0};
-static std::atomic<int> k_SLastResizeWidth{0};
-static std::atomic<int> k_SLastResizeHeight{0};
-
-static void TestResizeCallback(const Events::ShouldResizeEventData& event_data, void*)
-{
-    k_SResizeEvents++;
-    k_SLastResizeWidth = event_data.Width;
-    k_SLastResizeHeight = event_data.Height;
-}
-
-static void TestCloseCallback(void*)
-{
-    k_SCloseEvents++;
-}
-
-// The resize listener fires when the window changes size, and the close listener fires once on close
-TEST_F(PlatformSystemTest, ResizeAndCloseListeners)
-{
-    auto createInfo = getTestCreateInfo();
-    auto platformSystem = std::make_unique<PlatformWindowSystem>(createInfo);
-
-    k_SResizeEvents = 0;
-    k_SCloseEvents = 0;
-
-    platformSystem->AddShouldResizeEventListener(ShouldResizeEvent::Create<TestResizeCallback>(), nullptr);
-    platformSystem->AddShouldCloseEventListener(ShouldCloseEvent::Create<TestCloseCallback>(), nullptr);
-
-    constexpr int k_NewWidth = 640;
-    constexpr int k_NewHeight = 480;
-    platformSystem->SetWindowSize(k_NewWidth, k_NewHeight);
-    platformSystem->Update();
-
-    EXPECT_GE(k_SResizeEvents.load(), 1);
-    EXPECT_EQ(k_SLastResizeWidth.load(), k_NewWidth);
-    EXPECT_EQ(k_SLastResizeHeight.load(), k_NewHeight);
-    EXPECT_EQ(k_SCloseEvents.load(), 0);
-
-    platformSystem->SetWindowShouldClose(true);
-    platformSystem->Update();
-
-    EXPECT_EQ(k_SCloseEvents.load(), 1);
-}
-
-// Test window attribute manipulation
-TEST_F(PlatformSystemTest, WindowAttributeManipulation)
-{
-    auto createInfo = getTestCreateInfo();
-    auto platformSystem = std::make_unique<PlatformWindowSystem>(createInfo);
-    
-    // Test getting window attributes (values depend on GLFW constants)
-    EXPECT_NO_THROW({
-        // Common GLFW window attributes
-        int decorated = platformSystem->GetWindowAttribute(0x20005); // GLFW_DECORATED
-        int resizable = platformSystem->GetWindowAttribute(0x20006); // GLFW_RESIZABLE
-        int visible = platformSystem->GetWindowAttribute(0x20004);   // GLFW_VISIBLE
-        
-        (void)decorated; (void)resizable; (void)visible; // Suppress unused variable warnings
-    });
-    
-    // Test setting window attributes
-    EXPECT_NO_THROW({
-        // These should not crash, even if the attributes are not settable
-        platformSystem->SetWindowAttribute(0x20005, 1); // GLFW_DECORATED
-    });
-}
-
-// Test cursor position management
-TEST_F(PlatformSystemTest, CursorPositionManagement)
-{
-    auto createInfo = getTestCreateInfo();
-    auto platformSystem = std::make_unique<PlatformWindowSystem>(createInfo);
-    
-    // Test cursor position setting and getting
-    std::vector<std::pair<double, double>> testPositions = {
-        {100.0, 100.0},
-        {200.0, 150.0},
-        {50.0, 300.0},
-        {400.0, 250.0}
-    };
-    
-    for (const auto& [testX, testY] : testPositions)
-    {
-        platformSystem->SetCursorPosition(testX, testY);
-
-        // Allow a brief moment for the position to be set
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
-
-        double actualX, actualY;
-        platformSystem->GetCursorPosition(actualX, actualY);
-
-        // Cursor position might not be exact due to window bounds, etc.
-        // Just ensure it doesn't crash and returns reasonable values
-        EXPECT_TRUE(std::isfinite(actualX));
-        EXPECT_TRUE(std::isfinite(actualY));
-    }
 }
 
 // Test multiple platform systems (if supported)

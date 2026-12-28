@@ -30,32 +30,30 @@ namespace cc
         KeyCollision,
         SlotAlreadyConnected,
         UnknownOutput,
-        // graph files (ReadGraphJson)
-        // not JSON, or a member is missing or has the wrong JSON type
         MalformedGraphFile,
-        // the schema is not cc.AuthoredGraph, or the version is not one that the reader knows
         UnsupportedGraphFile,
         DuplicateNodeName,
-        // an edge names a node that the file does not have
         UnknownNodeName,
-        // the params of a node do not decode as the params type of its kind
         InvalidParams,
-        // GPU programs (content_compiler_gpu)
-        // Loom refused the program, or a node that is not a GPU kind feeds a GPU node
+        SourceFileNotReadable,
         GpuProgramRefused,
-        // an ingest bound to a program whose graph has other nodes or edges
         GpuGraphShapeChanged,
-        // a GPU node's pass skipped for good after its run recorded (a failed create or pipeline)
+        // GPU pass skipped permanently during GpuBatch::Tick after GpuRun already recorded it.
         GpuPassFailed,
+        StoreProblem,
+        // The kind states more RAM than the machine has.
+        NotEnoughRam,
+        SlotPayloadMismatch,
+        GraphNotSaved,
     };
 
     struct Diagnostic
     {
         Severity Level{ Severity::Invalid };
         DiagnosticCode Code{ DiagnosticCode::Invalid };
-        // authored node indices: one node, or every node on a cycle
+        // Authored node indices (one node, or every node on a cycle).
         std::vector<uint32_t> Nodes;
-        // for NaNParameter and InvalidParams; else empty
+        // Populated for NaNParameter and InvalidParams only.
         std::string FieldPath;
         std::string Message;
     };

@@ -4,7 +4,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <span>
-#include <stdexcept>
 #include <utility>
 #include <vulkan/vulkan_core.h>
 
@@ -44,7 +43,7 @@ namespace rhi
 
         if (vkCreateQueryPool(this->device.As<VkDevice>(), &createInfo, nullptr, &vkPool) != VK_SUCCESS)
         {
-            throw std::runtime_error("Failed to create a query pool!");
+            return;
         }
 
         handle.Set<VkQueryPool>(vkPool);
@@ -126,7 +125,7 @@ namespace rhi
 
         if (result != VK_SUCCESS && result != VK_NOT_READY)
         {
-            throw std::runtime_error("Failed to read query pool results!");
+            return false;
         }
 
         for (uint32_t i = 0; i < result_count; ++i)

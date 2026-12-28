@@ -27,7 +27,7 @@ namespace
     constexpr float k_NaN = std::numeric_limits<float>::quiet_NaN();
 
     // Ingests a graph that must be accepted. A refusal fails the test and returns ids that are all zero.
-    cc::IngestResult IngestOrFail(const cc::AuthoredGraph& graph, cc::Quality quality, const cc::KindRegistry& registry,
+    cc::IngestResult IngestOrFail(const cc::AuthoredGraph& graph, const cc::KindRegistry& registry,
                                   cc::RecipeTable& table);
 
     // Ingests a graph that must be refused. An acceptance fails the test and returns no diagnostic.
@@ -54,7 +54,7 @@ TEST(IngestTest, ADiamondInternsItsSharedNodeOnce)
     const cc::KindRegistry registry = cctest::MakeFrozenRegistry();
     cc::RecipeTable table;
 
-    const cc::IngestResult result = IngestOrFail(MakeDiamond(), cc::Quality::Final, registry, table);
+    const cc::IngestResult result = IngestOrFail(MakeDiamond(), registry, table);
 
     ASSERT_EQ(result.NodeRecipes.size(), 4u);
     EXPECT_EQ(table.Count(), 4u);
@@ -75,7 +75,7 @@ TEST(IngestTest, TwoEqualAuthoredSourcesInternAsOneRecipe)
     const cc::KindRegistry registry = cctest::MakeFrozenRegistry();
     cc::RecipeTable table;
 
-    const cc::IngestResult result = IngestOrFail(MakeDiamondWithRepeatedSource(), cc::Quality::Final, registry, table);
+    const cc::IngestResult result = IngestOrFail(MakeDiamondWithRepeatedSource(), registry, table);
 
     ASSERT_EQ(result.NodeRecipes.size(), 5u);
     EXPECT_EQ(result.NodeRecipes[0], result.NodeRecipes[1]);
@@ -88,9 +88,9 @@ TEST(IngestTest, TheSameGraphTwiceGivesTheSameIdsAndDoesNotGrowTheTable)
     cc::RecipeTable table;
     const cc::AuthoredGraph graph = MakeChain(2.0f);
 
-    const cc::IngestResult first = IngestOrFail(graph, cc::Quality::Preview, registry, table);
+    const cc::IngestResult first = IngestOrFail(graph, registry, table);
     const size_t countAfterFirst = table.Count();
-    const cc::IngestResult second = IngestOrFail(graph, cc::Quality::Preview, registry, table);
+    const cc::IngestResult second = IngestOrFail(graph, registry, table);
 
     EXPECT_EQ(first.NodeRecipes, second.NodeRecipes);
     EXPECT_EQ(table.Count(), countAfterFirst);
@@ -102,8 +102,8 @@ TEST(IngestTest, ChangingAMiddleParamChangesThatNodeAndEveryNodeDownstreamOnly)
     const cc::KindRegistry registry = cctest::MakeFrozenRegistry();
     cc::RecipeTable table;
 
-    const cc::IngestResult before = IngestOrFail(MakeChain(2.0f), cc::Quality::Preview, registry, table);
-    const cc::IngestResult after = IngestOrFail(MakeChain(2.5f), cc::Quality::Preview, registry, table);
+    const cc::IngestResult before = IngestOrFail(MakeChain(2.0f), registry, table);
+    const cc::IngestResult after = IngestOrFail(MakeChain(2.5f), registry, table);
 
     // upstream (0, 1) and the side branch (4) keep their ids
     EXPECT_EQ(before.NodeRecipes[0], after.NodeRecipes[0]);
@@ -116,26 +116,6 @@ TEST(IngestTest, ChangingAMiddleParamChangesThatNodeAndEveryNodeDownstreamOnly)
 
     // five recipes, plus the two new ones
     EXPECT_EQ(table.Count(), 7u);
-}
-
-TEST(IngestTest, PreviewAndFinalGiveDisjointIds)
-{
-    const cc::KindRegistry registry = cctest::MakeFrozenRegistry();
-    cc::RecipeTable table;
-    const cc::AuthoredGraph graph = MakeChain(2.0f);
-
-    const cc::IngestResult preview = IngestOrFail(graph, cc::Quality::Preview, registry, table);
-    const cc::IngestResult finalResult = IngestOrFail(graph, cc::Quality::Final, registry, table);
-
-    std::set<uint32_t> shared;
-    const std::set<uint32_t> previewIds = ValuesOf(preview.NodeRecipes);
-    const std::set<uint32_t> finalIds = ValuesOf(finalResult.NodeRecipes);
-    std::ranges::set_intersection(previewIds, finalIds, std::inserter(shared, shared.begin()));
-
-    EXPECT_TRUE(shared.empty());
-    EXPECT_EQ(table.Count(), 10u);
-    EXPECT_EQ(table.Get(preview.NodeRecipes[2]).Level, cc::Quality::Preview);
-    EXPECT_EQ(table.Get(finalResult.NodeRecipes[2]).Level, cc::Quality::Final);
 }
 
 TEST(IngestTest, ConnectingAnOptionalSlotChangesTheRecipe)
@@ -154,8 +134,8 @@ TEST(IngestTest, ConnectingAnOptionalSlotChangesTheRecipe)
     cc::AuthoredGraph with = without;
     cctest::Connect(with, a, "Value", blend, "Mask");
 
-    const cc::IngestResult plain = IngestOrFail(without, cc::Quality::Final, registry, table);
-    const cc::IngestResult masked = IngestOrFail(with, cc::Quality::Final, registry, table);
+    const cc::IngestResult plain = IngestOrFail(without, registry, table);
+    const cc::IngestResult masked = IngestOrFail(with, registry, table);
 
     const cc::Recipe& plainBlend = table.Get(plain.NodeRecipes[blend]);
     const cc::Recipe& maskedBlend = table.Get(masked.NodeRecipes[blend]);
@@ -182,8 +162,8 @@ TEST(IngestTest, TheOrderOfTheAuthoredNodesDoesNotChangeTheRecipes)
     cctest::Connect(backwards, b, "Value", d, "A");
     cctest::Connect(backwards, c, "Value", d, "B");
 
-    const cc::IngestResult forward = IngestOrFail(MakeDiamond(), cc::Quality::Final, registry, table);
-    const cc::IngestResult reversed = IngestOrFail(backwards, cc::Quality::Final, registry, table);
+    const cc::IngestResult forward = IngestOrFail(MakeDiamond(), registry, table);
+    const cc::IngestResult reversed = IngestOrFail(backwards, registry, table);
 
     EXPECT_EQ(table.Count(), 4u);
     EXPECT_EQ(forward.NodeRecipes[0], reversed.NodeRecipes[a]);
@@ -206,7 +186,7 @@ TEST(IngestTest, NodesAreInternedInTopologicalOrderWithTheLowestIndexFirst)
     const uint32_t producer = cctest::AddNode(graph, "test.Const", cc::ParamsBox::Make(other));
     cctest::Connect(graph, producer, "Value", consumer, "Source");
 
-    const cc::IngestResult result = IngestOrFail(graph, cc::Quality::Final, registry, table);
+    const cc::IngestResult result = IngestOrFail(graph, registry, table);
 
     EXPECT_EQ(result.NodeRecipes[1].Value, 1u);
     EXPECT_EQ(result.NodeRecipes[2].Value, 2u);
@@ -219,7 +199,7 @@ TEST(IngestTest, AThreeNodeCycleIsRefusedWithExactlyThoseNodes)
     cc::RecipeTable table;
 
     // a graph that is good, so the table is not empty when the bad one comes
-    IngestOrFail(MakeChain(2.0f), cc::Quality::Final, registry, table);
+    IngestOrFail(MakeChain(2.0f), registry, table);
     const size_t countBefore = table.Count();
 
     // 0 is a source; 1 -> 2 -> 3 -> 1 is the cycle; 4 sits downstream of the cycle and is not on it
@@ -265,7 +245,7 @@ TEST(IngestTest, ANaNInANestedFieldIsRefusedWithItsPath)
     const cc::KindRegistry registry = cctest::MakeFrozenRegistry();
     cc::RecipeTable table;
 
-    IngestOrFail(MakeChain(2.0f), cc::Quality::Final, registry, table);
+    IngestOrFail(MakeChain(2.0f), registry, table);
     const size_t countBefore = table.Count();
 
     cctest::ConstParams params;
@@ -463,7 +443,7 @@ TEST(IngestTest, AMatchingGpuProducerIsAccepted)
     const uint32_t sharpen = cctest::AddNode(graph, "test.Sharpen", ScaleBox(1.0f));
     cctest::Connect(graph, image, "Image", sharpen, "Source");
 
-    const cc::IngestResult result = IngestOrFail(graph, cc::Quality::Final, registry, table);
+    const cc::IngestResult result = IngestOrFail(graph, registry, table);
 
     EXPECT_EQ(result.NodeRecipes.size(), 2u);
 }
@@ -481,7 +461,7 @@ TEST(IngestTest, TwoConsumersThatReadDifferentOutputsOfOneProducerGetDifferentKe
     cctest::Connect(graph, multi, "Height", readsHeight, "Source");
     cctest::Connect(graph, multi, "Normal", readsNormal, "Source");
 
-    const cc::IngestResult result = IngestOrFail(graph, cc::Quality::Final, registry, table);
+    const cc::IngestResult result = IngestOrFail(graph, registry, table);
 
     // a refused graph returns ids of zero, which Get must not see
     ASSERT_EQ(table.Count(), 3u);
@@ -536,7 +516,7 @@ TEST(IngestTest, TheSlotIsCheckedAgainstTheNamedOutputAndNotAgainstTheFirstOutpu
     EXPECT_THAT(diagnostics[0].Nodes, ElementsAre(imageConsumer));
 
     cc::RecipeTable acceptedTable;
-    const cc::IngestResult result = IngestOrFail(accepted, cc::Quality::Final, registry, acceptedTable);
+    const cc::IngestResult result = IngestOrFail(accepted, registry, acceptedTable);
 
     EXPECT_EQ(result.NodeRecipes.size(), 2u);
 }
@@ -554,8 +534,8 @@ TEST(IngestTest, ReorderingTheOutputsOfAKindDoesNotChangeTheKeyOfAnEdgeByName)
 
     cc::RecipeTable originalTable;
     cc::RecipeTable reorderedTable;
-    const cc::IngestResult originalResult = IngestOrFail(graph, cc::Quality::Final, original, originalTable);
-    const cc::IngestResult reorderedResult = IngestOrFail(graph, cc::Quality::Final, reordered, reorderedTable);
+    const cc::IngestResult originalResult = IngestOrFail(graph, original, originalTable);
+    const cc::IngestResult reorderedResult = IngestOrFail(graph, reordered, reorderedTable);
 
     // a refused graph returns ids of zero, which Get must not see
     ASSERT_EQ(originalTable.Count(), 2u);
@@ -580,7 +560,7 @@ TEST(IngestTest, TheRecipeInputStoresTheIndexOfANonFirstOutput)
     cctest::Connect(graph, multi, "Normal", readsNormal, "Source");
     cctest::Connect(graph, multi, "Stats", readsStats, "Source");
 
-    const cc::IngestResult result = IngestOrFail(graph, cc::Quality::Final, registry, table);
+    const cc::IngestResult result = IngestOrFail(graph, registry, table);
 
     // a refused graph returns ids of zero, which Get must not see
     ASSERT_EQ(table.Count(), 3u);
@@ -634,7 +614,7 @@ TEST(IngestTest, AKeyCollisionOnALaterNodeRefusesTheGraphAndAddsNothing)
 
     // a scratch table tells what the keys of the two nodes are
     cc::RecipeTable scratch;
-    const cc::IngestResult scratchResult = IngestOrFail(graph, cc::Quality::Final, registry, scratch);
+    const cc::IngestResult scratchResult = IngestOrFail(graph, registry, scratch);
     const foundation::content::RecipeKey sourceKey = scratch.Get(scratchResult.NodeRecipes[source]).Key;
     const foundation::content::RecipeKey consumerKey = scratch.Get(scratchResult.NodeRecipes[consumer]).Key;
 
@@ -643,7 +623,6 @@ TEST(IngestTest, AKeyCollisionOnALaterNodeRefusesTheGraphAndAddsNothing)
     {
         .Key = consumerKey,
         .Kind = *registry.Find("test.Scale"),
-        .Level = cc::Quality::Final,
         .Params = ScaleBox(1.0f),
         .Inputs = {},
     };
@@ -688,7 +667,7 @@ TEST(IngestTest, AnEmptyGraphIsAccepted)
     const cc::KindRegistry registry = cctest::MakeFrozenRegistry();
     cc::RecipeTable table;
 
-    const cc::IngestResult result = IngestOrFail(cc::AuthoredGraph{}, cc::Quality::Final, registry, table);
+    const cc::IngestResult result = IngestOrFail(cc::AuthoredGraph{}, registry, table);
 
     EXPECT_TRUE(result.NodeRecipes.empty());
     EXPECT_EQ(table.Count(), 0u);
@@ -696,10 +675,10 @@ TEST(IngestTest, AnEmptyGraphIsAccepted)
 
 namespace
 {
-    cc::IngestResult IngestOrFail(const cc::AuthoredGraph& graph, cc::Quality quality, const cc::KindRegistry& registry,
+    cc::IngestResult IngestOrFail(const cc::AuthoredGraph& graph, const cc::KindRegistry& registry,
                                   cc::RecipeTable& table)
     {
-        std::expected<cc::IngestResult, std::vector<cc::Diagnostic>> result = cc::Ingest(graph, quality, registry, table);
+        std::expected<cc::IngestResult, std::vector<cc::Diagnostic>> result = cc::Ingest(graph, registry, table);
 
         EXPECT_TRUE(result.has_value());
 
@@ -719,7 +698,7 @@ namespace
                                           cc::RecipeTable& table)
     {
         std::expected<cc::IngestResult, std::vector<cc::Diagnostic>> result =
-            cc::Ingest(graph, cc::Quality::Final, registry, table);
+            cc::Ingest(graph, registry, table);
 
         EXPECT_FALSE(result.has_value());
 

@@ -10,41 +10,37 @@ namespace continuum::sphere
 
 struct SphereMeshData;
 
-// A mesh and the mesh of the next order: cell p has the children 4p to 4p + 3. README, "A new order during a
-// run".
+// Nested HEALPix parent/child mesh pair (parent cell p maps to children 4p..4p+3).
 struct SplitMeshes
 {
     const SphereMeshData& Coarse;
     const SphereMeshData& Fine;
 };
 
-/** Gives each child a value on a sloped plane through its parent. The mean of the children is the parent, and
- * no child leaves the range of the parent and its neighbours. Each cell has component_count floats. */
+/** Splits per-cell fields via slope-limited least-squares plane fit, preserving parent mean and neighbor bounds. */
 void SplitValues(const SplitMeshes& meshes,
                  int32_t component_count,
                  std::span<const float> parents,
                  std::span<float> out_children) noexcept;
 
-/** Splits an amount that is a part of the crust (volcanic crust, thickness x stiffness). The slope belongs to
- * amount / thickness, so that this share stays in the range of the neighbours. The sum stays the same. */
+/** Splits thickness-weighted crustal tracers (volc, T*trait, T*damage) by fitting amount/thickness to conserve mass. */
 void SplitShares(const SplitMeshes& meshes,
                  std::span<const float> parent_thickness,
                  std::span<const float> child_thickness,
                  std::span<const float> parents,
                  std::span<float> out_children) noexcept;
 
-/** Splits the state of the ocean pass: (age, trench depth) on sea floor, (subduction speed, forearc flag) on
- * continents. A child can be sea floor when its parent is not. */
+/** Splits OceanState ((age, trench) on seafloor; (subduction, forearc) on continents), inheriting neighbor age for newly thin children. */
 void SplitOceanState(const SplitMeshes& meshes,
                      std::span<const float> parent_thickness,
                      std::span<const float> child_thickness,
                      std::span<const float> parents,
                      std::span<float> out_children) noexcept;
 
-/** Removes the part of each velocity that points out of the ground. Four floats per cell. */
+/** Projects 4-float cell velocities onto each cell's tangent plane. */
 void ProjectVelocitiesToGround(const SphereMeshData& mesh, std::span<float> velocities) noexcept;
 
-/** Writes the height of the sea floor from its age, 0 on continents. ArcDepositCS has the same law. */
+/** Computes seafloor elevation from crustal age (0 on continents), matching ArcDepositCS. */
 void SeaFloorHeights(std::span<const float> thickness,
                      std::span<const float> ocean_state,
                      std::span<float> out_heights) noexcept;

@@ -1,6 +1,8 @@
 #include "ExecutorTypes.hpp"
 #include "ArtifactTable.hpp"
 #include "ContentDiagnostic.hpp"
+#include <algorithm>
+#include <atomic>
 #include <cassert>
 #include <cstdint>
 #include <span>
@@ -8,6 +10,11 @@
 
 namespace cc
 {
+    std::span<const std::byte> Artifact::ReadBytes() const noexcept
+    {
+        return MappedOwner != nullptr ? Mapped : std::span<const std::byte>{ Bytes };
+    }
+
     Inputs::Inputs(const ArtifactTable& table, std::span<const ArtifactRef> refs) noexcept
         : table{ &table }, refs{ refs }
     {
@@ -32,14 +39,9 @@ namespace cc
         return table->Get(refs[slot]);
     }
 
-    Context::Context(Quality level, int32_t output_count, RecipeId recipe, GpuBatch* gpu)
-        : level{ level }, recipe{ recipe }, gpu{ gpu }, outputs(output_count)
+    Context::Context(int32_t output_count, RecipeId recipe, const RunServices& services)
+        : recipe{ recipe }, services{ services }, outputs(output_count)
     {
-    }
-
-    Quality Context::Level() const noexcept
-    {
-        return level;
     }
 
     RecipeId Context::Recipe() const noexcept
@@ -49,7 +51,17 @@ namespace cc
 
     GpuBatch* Context::Gpu() const noexcept
     {
-        return gpu;
+        return services.Gpu;
+    }
+
+    const SourceTable* Context::Sources() const noexcept
+    {
+        return services.Sources;
+    }
+
+    foundation::WorkerThreads* Context::Workers() const noexcept
+    {
+        return services.Workers;
     }
 
     void Context::SetOutput(int32_t output, Artifact artifact)
@@ -64,6 +76,45 @@ namespace cc
     void Context::Report(Diagnostic diagnostic)
     {
         diagnostics.push_back(std::move(diagnostic));
+    }
+
+    // relaxed in all of these: neither value publishes other memory
+    bool Context::StopRequested() noexcept
+    {
+        StopState expected = StopState::Requested;
+        const bool sawNow = stop.compare_exchange_strong(expected, StopState::Seen, std::memory_order_relaxed);
+
+        // a failed exchange loads the current state into expected
+        return sawNow || expected == StopState::Seen;
+    }
+
+    void Context::SetProgress(float value) noexcept
+    {
+        // NaN fails the comparison
+        const float clamped = value > 0.0f ? std::min(value, 1.0f) : 0.0f;
+        progress.store(clamped, std::memory_order_relaxed);
+    }
+
+    void Context::RequestStop() noexcept
+    {
+        StopState expected = StopState::NotRequested;
+        stop.compare_exchange_strong(expected, StopState::Requested, std::memory_order_relaxed);
+    }
+
+    void Context::WithdrawStop() noexcept
+    {
+        StopState expected = StopState::Requested;
+        stop.compare_exchange_strong(expected, StopState::NotRequested, std::memory_order_relaxed);
+    }
+
+    float Context::Progress() const noexcept
+    {
+        return progress.load(std::memory_order_relaxed);
+    }
+
+    bool Context::SawStopRequest() const noexcept
+    {
+        return stop.load(std::memory_order_relaxed) == StopState::Seen;
     }
 
     std::span<Artifact> Context::Outputs() noexcept

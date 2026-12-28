@@ -9,9 +9,6 @@
 #ifdef RHI_SYSTEM_USE_VULKAN
     #include <vulkan/vulkan_core.h>
     #include <vector>
-#elif defined(RHI_SYSTEM_USE_DX12)
-    #include <d3d12.h>
-    #include <wrl/client.h>
 #endif
 
 namespace rhi
@@ -27,11 +24,6 @@ namespace rhi
         uint32_t QueueFamilyIndex;
         std::vector<VkCommandBuffer> AllocatedBuffers; 
         PFN_vkTrimCommandPoolKHR VkTrimCommandPool = nullptr;
-#elifdef RHI_SYSTEM_USE_DX12
-        D3D12_COMMAND_LIST_TYPE commandListType;
-        std::vector<Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList>> commandLists;
-        std::vector<bool> commandListInUse;
-        uint32_t nextAvailableIndex = 0;
 #endif
         void GetTrimFunction()
         {
@@ -64,37 +56,6 @@ namespace rhi
             }
             
             return Result(result);
-#elifdef RHI_SYSTEM_USE_DX12
-            // Create the requested number of command lists
-            for (uint32_t i = 0; i < count; ++i)
-            {
-                Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList> commandList;
-                HRESULT hr = device.As<ID3D12Device>()->CreateCommandList(
-                    0,                              // Node mask
-                    impl->commandListType,          // Type
-                    handle.As<ID3D12CommandAllocator>(), // Allocator
-                    nullptr,                        // Initial pipeline state
-                    IID_PPV_ARGS(&commandList)
-                );
-                
-                if (FAILED(hr))
-                {
-                    return Result(hr);
-                }
-                
-                // Close the command list since DX12 creates them in recording state
-                // We want them to start closed like Vulkan command buffers
-                hr = commandList->Close();
-                if (FAILED(hr))
-                {
-                    return Result(hr);
-                }
-                
-                impl->commandLists.push_back(commandList);
-                impl->commandListInUse.push_back(false);  // Start as available
-            }
-            
-            return Result::Success();
 #endif
         }
 
@@ -116,25 +77,6 @@ namespace rhi
         {
             handle = CommandPoolHandle{ reinterpret_cast<uint64_t>(vkPool) };
         }
-        
-#elif defined(RHI_SYSTEM_USE_DX12)
-        switch (poolType)
-        {
-            case Type::Graphics: impl->commandListType = D3D12_COMMAND_LIST_TYPE_DIRECT; break;
-            case Type::Compute:  impl->commandListType = D3D12_COMMAND_LIST_TYPE_COMPUTE; break;
-            case Type::Transfer: impl->commandListType = D3D12_COMMAND_LIST_TYPE_COPY; break;
-            case Type::Bundle:   impl->commandListType = D3D12_COMMAND_LIST_TYPE_BUNDLE; break;
-        }
-        
-        Microsoft::WRL::ComPtr<ID3D12CommandAllocator> allocator;
-        HRESULT hr = device.As<ID3D12Device>()->CreateCommandAllocator(
-            impl->commandListType, IID_PPV_ARGS(&allocator)
-        );
-        
-        if (SUCCEEDED(hr))
-        {
-            handle = CommandPoolHandle{ reinterpret_cast<uint64_t>(allocator.Get()) };
-        }
 #endif
     }
 
@@ -151,19 +93,6 @@ namespace rhi
             }
             vkDestroyCommandPool(device.As<VkDevice>(), handle.As<VkCommandPool>(), nullptr);
         }
-#elif defined(RHI_SYSTEM_USE_DX12)
-        // Close any open command lists before destruction
-        if (impl)
-        {
-            for (size_t i = 0; i < impl->commandLists.size(); ++i)
-            {
-                if (impl->commandListInUse[i] && impl->commandLists[i])
-                {
-                    impl->commandLists[i]->Close();  // Ensure command list is closed
-                }
-            }
-        }
-        // COM objects handle their own cleanup
 #endif
     }
 
@@ -208,25 +137,6 @@ namespace rhi
             return CommandBufferHandle{ reinterpret_cast<uint64_t>(impl->AllocatedBuffers[idx]) };
         }
         return CommandBufferHandle{};
-        
-#elifdef RHI_SYSTEM_USE_DX12
-        // For DX12, return the next available command list
-        // Find first unused command list starting from nextAvailableIndex
-        for (uint32_t i = 0; i < impl->commandLists.size(); ++i)
-        {
-            uint32_t checkIndex = (impl->nextAvailableIndex + i) % impl->commandLists.size();
-            if (!impl->commandListInUse[checkIndex])
-            {
-                // Mark as in use and advance next available index
-                impl->commandListInUse[checkIndex] = true;
-                impl->nextAvailableIndex = (checkIndex + 1) % impl->commandLists.size();
-                // under DX12, this handle is actually storing the pointer to the command list
-                return CommandBufferHandle{ reinterpret_cast<uint64_t>(impl->commandLists[checkIndex].Get()) };
-            }
-        }
-        
-        // No available command lists - could expand pool or return invalid handle
-        return CommandBufferHandle{};
 #endif
     }
 
@@ -238,29 +148,6 @@ namespace rhi
         VkCommandPoolResetFlags resetFlags = VK_COMMAND_POOL_RESET_RELEASE_RESOURCES_BIT;
         VkResult result = vkResetCommandPool(device.As<VkDevice>(), handle.As<VkCommandPool>(), resetFlags);
         return Result(result);
-#elifdef RHI_SYSTEM_USE_DX12
-
-        HRESULT hr = handle.As<ID3D12CommandAllocator>()->Reset();
-        
-        if (SUCCEEDED(hr))
-        {
-            // Reset all command lists and mark as available
-            for (size_t i = 0; i < impl->commandLists.size(); ++i)
-            {
-                if (impl->commandLists[i])
-                {
-                    HRESULT resetHr = impl->commandLists[i]->Reset(handle.As<ID3D12CommandAllocator>(), nullptr);
-                    if (FAILED(resetHr))
-                    {
-                        hr = resetHr;  // Propagate any reset failures
-                    }
-                }
-                impl->commandListInUse[i] = false;  // Mark as available
-            }
-            impl->nextAvailableIndex = 0;  // Reset allocation index
-        }
-        
-        return Result(hr);
 #endif
     }
 

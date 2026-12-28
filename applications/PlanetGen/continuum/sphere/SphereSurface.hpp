@@ -24,17 +24,13 @@ void ComputeElevationField(std::span<const float> thickness,
                                       double sea_level_km,
                                       double time_my,
                                       double max_cfl);
-// The level at which the sea holds target_water_vol (km^3). Without water: the lowest point of the surface.
+// Returns sea level holding target_water_vol (km^3), or the global elevation minimum when water is zero.
 [[nodiscard]] double SolveSeaLevelForWaterVolume(std::span<const float> elev_km,
                                                  double cell_area_km2,
                                                  double target_water_vol) noexcept;
-// Closed depressions at capture time (continuum README, "Depressions"). A priority-flood from the true ocean
-// (oceanic crust below the sea): every cell gets the lowest level at which water from it can reach the ocean (its
-// spill height). A cell whose spill height is above the sea, by more than min_depth_km above its surface, is in a
-// closed depression; below-sea basins with no path to the ocean count too. L0 does not decide what holds water
-// (no rivers, no climate); L1 erosion does. out_depth_km: depth below the spill height, 0 elsewhere.
-// out_basin_target: per depression cell, the partial-infill target (a flat floor fill_fraction of the basin's
-// depth up from its deepest point) in the unified height measure above sea; k_NoBasinTargetKm elsewhere.
+
+// Priority-flood from connected oceanic crust below sea level: outputs depth below spill height (0 outside
+// depressions) and partial-infill floor targets (k_NoBasinTargetKm outside depressions).
 [[nodiscard]] DepressionStats SolveDepressions(const SphereMeshData& mesh,
                                    std::span<const float> thickness,
                                    std::span<const float> elev_km,

@@ -25,6 +25,8 @@
 #include "RhiFlags.hpp"
 #include "RhiResourceFlags.hpp"
 #include "RhiSystem.hpp"
+#include "Queue.hpp"
+#include "Semaphore.hpp"
 #include "ShaderBundle.hpp"
 #include "SpineNeeds.hpp"
 #include "async/Scheduler.hpp"
@@ -53,12 +55,18 @@
 //     fails the run and names both sizes.
 //  6. A re-supply: a cached producer whose row holds a newer image. The batch supplies the cached image to the row
 //     again (ResourceContext::ReferenceResource), only the consumer runs, and it matches the CPU.
+//  7. No transient budget: an image is freed as soon as nobody wants it, also between the record and the submit of a
+//     pass that reads it. A step back runs every node again. Each result matches the CPU.
+//  8. A busy GPU: the queue waits for the CPU while an image that the waiting work reads is freed. The batch has more
+//     programs by now than ResourceContext has timeline slots, so the batch must hold the image itself. The validation
+//     layer reports an image that is destroyed in use. Then every freed image must give its memory back.
 // Synchronization validation is on, so a missing barrier prints a message, and the run fails.
 
 namespace
 {
     constexpr uint64_t k_TimeoutNs = 10'000'000'000ull;
     constexpr int32_t k_MaxSchedulerTicks = 100;
+    constexpr std::chrono::seconds k_FreeTimeout{ 2 };
     constexpr std::chrono::duration<double> k_DeltaTime{ 1.0 / 60.0 };
 
     constexpr bootstrap::BundleRequest k_Bundles[]
@@ -220,7 +228,7 @@ namespace
         std::optional<cc::IngestResult> Ingest(const cc::AuthoredGraph& graph)
         {
             std::expected<cc::IngestResult, std::vector<cc::Diagnostic>> ingest =
-                cc::Ingest(graph, cc::Quality::Preview, *registry, recipes);
+                cc::Ingest(graph, *registry, recipes);
 
             if (!ingest.has_value())
             {
@@ -392,7 +400,7 @@ namespace
         }
 
         std::expected<cc::IngestResult, std::vector<cc::Diagnostic>> ingest =
-            cc::Ingest(file->Graph, cc::Quality::Preview, registry, recipes);
+            cc::Ingest(file->Graph, registry, recipes);
 
         if (!ingest.has_value())
         {
@@ -759,6 +767,187 @@ namespace
         return failures;
     }
 
+    // Scenario 7: images are freed while passes that read them wait for their submit.
+    int32_t CheckFreedImages(ContentLoop& loop, cc::GpuBatch& batch, const cc::KindRegistry& registry)
+    {
+        struct Step
+        {
+            std::string_view First;
+            std::string_view Second;
+            float Expected;
+            int64_t Runs;
+        };
+
+        constexpr Step k_Steps[]
+        {
+            Step{ "6.0", "1.0", 6.5f, 3 },
+            // raised is cached and Ready. the budget goes to 0 once final wants it, so it is freed when final has
+            // recorded, before the batch submits final
+            Step{ "6.0", "2.0", 13.0f, 1 },
+            Step{ "7.0", "1.0", 7.5f, 3 },
+            Step{ "6.0", "1.0", 6.5f, 3 },
+        };
+
+        const std::optional<cc::GraphFile> shape = loop.Read(TwoStepFile("gpufield.", "6.0", "1.0"));
+
+        if (!shape.has_value())
+        {
+            return Fail("freed images: the file did not read");
+        }
+
+        std::expected<cc::GpuProgramId, std::vector<cc::Diagnostic>> program = batch.AddProgram(shape->Graph, registry);
+
+        if (!program.has_value())
+        {
+            return Fail("freed images: AddProgram refused the file");
+        }
+
+        // start with nothing cached from the scenarios before
+        cc::Executor& executor = loop.GetExecutor();
+        executor.SetTransientBudget(0);
+        executor.SetTransientBudget(cc::k_DefaultTransientBudgetBytes);
+
+        cc::Root root{ executor };
+        constexpr uint32_t k_Final = 2;
+        int32_t failures = 0;
+
+        for (size_t index = 0; index < std::size(k_Steps); ++index)
+        {
+            const Step& step = k_Steps[index];
+            const std::optional<cc::GraphFile> file = loop.Read(TwoStepFile("gpufield.", step.First, step.Second));
+            const std::optional<cc::IngestResult> ingest = file.has_value() ? loop.Ingest(file->Graph) : std::nullopt;
+
+            if (!ingest.has_value() || !batch.Bind(*program, file->Graph, *ingest).empty())
+            {
+                return failures + Fail("freed images: a step did not ingest or bind");
+            }
+
+            const int64_t runsBefore = static_cast<int64_t>(executor.RunsStarted());
+            root.Retarget(ingest->NodeRecipes[k_Final], cc::Transience::Transient);
+
+            if (index > 0)
+            {
+                executor.SetTransientBudget(0);
+            }
+
+            if (!loop.TickUntilShown(root, ingest->NodeRecipes[k_Final]))
+            {
+                return failures + Fail("freed images: a step did not show");
+            }
+
+            const int64_t runs = static_cast<int64_t>(executor.RunsStarted()) - runsBefore;
+
+            if (runs != step.Runs)
+            {
+                failures += Fail(std::format("freed images: {} runs started, not {}", runs, step.Runs));
+            }
+
+            failures += CheckSamples(std::format("freed images ({} then {})", step.First, step.Second),
+                                     loop.ReadShown(root),
+                                     CpuReference(registry, TwoStepFile("field.", step.First, step.Second), k_Final),
+                                     step.Expected);
+        }
+
+        return failures;
+    }
+
+    // Scenario 8: an image is freed while the GPU has not yet run the pass that reads it.
+    int32_t CheckBusyGpu(ContentLoop& loop, cc::GpuBatch& batch, const cc::KindRegistry& registry,
+                         const rhi::Device& device, ResourceContext& resources)
+    {
+        constexpr uint32_t k_Final = 2;
+        const std::optional<cc::GraphFile> before = loop.Read(TwoStepFile("gpufield.", "8.0", "1.0"));
+        const std::optional<cc::GraphFile> after = loop.Read(TwoStepFile("gpufield.", "8.0", "2.0"));
+
+        if (!before.has_value() || !after.has_value())
+        {
+            return Fail("busy GPU: a file did not read");
+        }
+
+        std::expected<cc::GpuProgramId, std::vector<cc::Diagnostic>> program = batch.AddProgram(before->Graph, registry);
+        const std::optional<cc::IngestResult> beforeIngest = loop.Ingest(before->Graph);
+        const std::optional<cc::IngestResult> afterIngest = loop.Ingest(after->Graph);
+
+        if (!program.has_value() || !beforeIngest.has_value() || !afterIngest.has_value() ||
+            !batch.Bind(*program, before->Graph, *beforeIngest).empty())
+        {
+            return Fail("busy GPU: the first step did not ingest or bind");
+        }
+
+        cc::Executor& executor = loop.GetExecutor();
+        executor.SetTransientBudget(cc::k_DefaultTransientBudgetBytes);
+        cc::Root root{ executor };
+        root.Retarget(beforeIngest->NodeRecipes[k_Final], cc::Transience::Transient);
+
+        if (!loop.TickUntilShown(root, beforeIngest->NodeRecipes[k_Final]) ||
+            !batch.Bind(*program, after->Graph, *afterIngest).empty())
+        {
+            return Fail("busy GPU: the first step did not show");
+        }
+
+        // everything submitted after this waits for SetValue below
+        rhi::TimelineSemaphore gate{ device.Handle() };
+        const rhi::SemaphoreSubmitInfo gateWait{ gate.Handle(), 1u, rhi::PipelineStage::AllCommands };
+        const rhi::SubmitInfo blocked{ std::span{ &gateWait, 1u }, {}, {} };
+
+        if (rhi::QueueSubmit(device.GetGeneralQueue(), blocked).IsFailure())
+        {
+            return Fail("busy GPU: the blocking submit failed");
+        }
+
+        // final reads the cached raised, and raised is freed once final has recorded
+        root.Retarget(afterIngest->NodeRecipes[k_Final], cc::Transience::Transient);
+        executor.SetTransientBudget(0);
+
+        for (int32_t tick = 0; tick < 10; ++tick)
+        {
+            loop.Tick();
+        }
+
+        // the worker takes messages in order, so this future proves that it has seen each destroy before it
+        BufferCreateInfo markerInfo{};
+        markerInfo.Domain = ResourceDomain::GPUToCPU;
+        markerInfo.Usage = BufferUsageBits::TransferDestination;
+        markerInfo.Size = sizeof(float);
+        rhi::ResourceFuture<GraphicsResource> marker = resources.CreateBuffer(markerInfo, {});
+        const bool workerCaughtUp = resources.Wait(marker, k_TimeoutNs) == rhi::FutureState::Complete;
+        const bool opened = gate.SetValue(1u).IsSuccess();
+        int32_t failures = 0;
+
+        if (!workerCaughtUp || !opened)
+        {
+            failures += Fail("busy GPU: the worker or the gate failed");
+        }
+
+        if (!loop.TickUntilShown(root, afterIngest->NodeRecipes[k_Final]))
+        {
+            return failures + Fail("busy GPU: the second step did not show");
+        }
+
+        failures += CheckSamples("busy GPU (8 then 2)", loop.ReadShown(root),
+                                 CpuReference(registry, TwoStepFile("field.", "8.0", "2.0"), k_Final), 17.0f);
+        [[maybe_unused]] const rhi::OperationFuture destroyed = resources.DestroyResource(marker.Get());
+
+        // with every submit finished, the memory of the freed images must come back while the programs still live
+        const auto deadline = std::chrono::steady_clock::now() + k_FreeTimeout;
+
+        while (resources.Counters().RetirementsPending > 0 && std::chrono::steady_clock::now() < deadline)
+        {
+            loop.Tick();
+            std::this_thread::yield();
+        }
+
+        const int64_t pending = resources.Counters().RetirementsPending;
+
+        if (pending > 0)
+        {
+            failures += Fail(std::format("busy GPU: {} destroyed resources still wait for a timeline", pending));
+        }
+
+        // the gate's submit must finish before the semaphore goes, and the shown result was submitted after it
+        return failures;
+    }
+
     int32_t RunTest(HeadlessBoot& boot)
     {
         ResourceContext& resources = boot.Gpu.Resources();
@@ -795,6 +984,8 @@ namespace
                 failures += CheckChain(loop, batch, registry);
                 failures += CheckStructure(loop, batch, registry);
                 failures += CheckResupply(loop, batch, registry);
+                failures += CheckFreedImages(loop, batch, registry);
+                failures += CheckBusyGpu(loop, batch, registry, device, resources);
             }
 
             if (!batch.LateFailures().empty())

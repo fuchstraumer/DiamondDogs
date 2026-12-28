@@ -12,10 +12,11 @@
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <functional>
 #include <limits>
 #include <memory>
-#include <stdexcept>
+#include <print>
 #include <unordered_map>
 #include <map>
 #include <vector>
@@ -279,7 +280,7 @@ SwapchainInfo::SwapchainInfo(const VkPhysicalDevice& dvc, const VkSurfaceKHR& sf
 
 std::vector<SurfaceFormatPair> QuerySurfaceFormatPairs(const SwapchainCreateInfo& create_info)
 {
-    const rhi::Device* device = reinterpret_cast<const rhi::Device*>(create_info.RhiDevice);
+    const rhi::Device* device = create_info.RhiDevice;
     const VkPhysicalDevice physicalDevice = device->GetPhysicalDevice().As<VkPhysicalDevice>();
     const VkSurfaceKHR surface = reinterpret_cast<VkSurfaceKHR>(create_info.VkSurfaceHandle);
 
@@ -410,7 +411,7 @@ SwapchainImpl::SwapchainImpl(const SwapchainCreateInfo& create_info) :
     PresentMode{ VK_PRESENT_MODE_FIFO_KHR },
     AppFormat{}
 {
-    rhi::Device* device = reinterpret_cast<rhi::Device*>(create_info.RhiDevice);
+    rhi::Device* device = create_info.RhiDevice;
     ParentDevice = device->Handle().As<VkDevice>();
     Create(create_info);
 }
@@ -476,14 +477,24 @@ void SwapchainImpl::Create(const SwapchainCreateInfo& create_info)
 
     InitPresentation();
     querySurface(create_info);
-    chooseSurfaceFormat(create_info);
+    if (!chooseSurfaceFormat(create_info))
+    {
+        return;
+    }
+
     Extent = chooseExtent(create_info);
     if (Extent.width == 0u || Extent.height == 0u)
     {
-        throw std::runtime_error("Cannot create a swapchain for a surface with no area: is the window minimized?");
+        std::println(stderr, "Swapchain: cannot create a swapchain for a surface with zero area");
+        return;
     }
+
     MinImageCount = chooseMinImageCount(create_info);
-    createSwapchainHandle(create_info, VK_NULL_HANDLE);
+    if (!createSwapchainHandle(create_info, VK_NULL_HANDLE))
+    {
+        return;
+    }
+
     setHdrMetadata(create_info);
     createSwapchainImages();
     createSwapchainImageViews();
@@ -516,17 +527,30 @@ SwapchainRecreateResult SwapchainImpl::Recreate(const SwapchainCreateInfo& creat
         return SwapchainRecreateResult::SurfaceHasZeroArea;
     }
 
+    if (!chooseSurfaceFormat(create_info))
+    {
+        return SwapchainRecreateResult::Invalid;
+    }
+
     // oldSwapchain must belong to the same surface
     const bool sameSurface = create_info.VkSurfaceHandle == CreateInfo.VkSurfaceHandle;
-    CreateInfo = create_info;
-    chooseSurfaceFormat(create_info);
+    const VkSwapchainKHR oldSwapchain = Swapchain;
+    const VkExtent2D oldExtent = Extent;
+    const uint32_t oldMinImageCount = MinImageCount;
     Extent = newExtent;
     MinImageCount = chooseMinImageCount(create_info);
 
     // the old swapchain lives until the new one exists, so that the presentation engine can hand its resources over
+    if (!createSwapchainHandle(create_info, sameSurface ? oldSwapchain : VK_NULL_HANDLE))
+    {
+        Swapchain = oldSwapchain;
+        Extent = oldExtent;
+        MinImageCount = oldMinImageCount;
+        return SwapchainRecreateResult::Invalid;
+    }
+
+    CreateInfo = create_info;
     destroySwapchainImageViews();
-    const VkSwapchainKHR oldSwapchain = Swapchain;
-    createSwapchainHandle(create_info, sameSurface ? oldSwapchain : VK_NULL_HANDLE);
     // with present fences the old swapchain waits for its presents; without them the caller idled the device
     RetirePresentation(oldSwapchain);
 
@@ -545,13 +569,13 @@ SwapchainRecreateResult SwapchainImpl::Recreate(const SwapchainCreateInfo& creat
 
 void SwapchainImpl::querySurface(const SwapchainCreateInfo& create_info)
 {
-    const rhi::Device* device = reinterpret_cast<const rhi::Device*>(create_info.RhiDevice);
+    const rhi::Device* device = create_info.RhiDevice;
     const VkPhysicalDevice physicalDevice = device->GetPhysicalDevice().As<VkPhysicalDevice>();
     const VkSurfaceKHR surface = reinterpret_cast<VkSurfaceKHR>(create_info.VkSurfaceHandle);
     Info = std::make_unique<SwapchainInfo>(physicalDevice, surface);
 }
 
-void SwapchainImpl::chooseSurfaceFormat(const SwapchainCreateInfo& create_info)
+bool SwapchainImpl::chooseSurfaceFormat(const SwapchainCreateInfo& create_info)
 {
     // recall that VkSurfaceFormatKHR has two members: VkFormat format and VkColorSpaceKHR colorSpace, so that we're aware of both.
     // We'll need the former to set the swapchain image format, and the latter to inform the rendering pipeline and tonemapper about the color space in use.
@@ -572,7 +596,8 @@ void SwapchainImpl::chooseSurfaceFormat(const SwapchainCreateInfo& create_info)
 
         if (offered == Info->formats.end())
         {
-            throw std::runtime_error("The surface does not offer the explicitly requested format and color space pair");
+            std::println(stderr, "Swapchain: surface does not offer the explicitly requested format and color space pair");
+            return false;
         }
 
         VulkanFormat = *offered;
@@ -596,6 +621,8 @@ void SwapchainImpl::chooseSurfaceFormat(const SwapchainCreateInfo& create_info)
         // No specific format requested, use our scoring heuristic to find the best one
         VulkanFormat = Info->FindBestFormat();
     }
+
+    return true;
 }
 
 VkExtent2D SwapchainImpl::chooseExtent(const SwapchainCreateInfo& create_info) const noexcept
@@ -629,7 +656,7 @@ uint32_t SwapchainImpl::chooseMinImageCount(const SwapchainCreateInfo& create_in
     return std::min(atLeastSurfaceMinimum, capabilities.maxImageCount);
 }
 
-void SwapchainImpl::createSwapchainHandle(const SwapchainCreateInfo& create_info, VkSwapchainKHR old_swapchain)
+bool SwapchainImpl::createSwapchainHandle(const SwapchainCreateInfo& create_info, VkSwapchainKHR old_swapchain)
 {
     VkSwapchainCreateInfoKHR swapchainCreateInfo = getCreateInfo(create_info, old_swapchain);
     VkSwapchainPresentModesCreateInfoKHR modesInfo{ VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_MODES_CREATE_INFO_KHR };
@@ -673,19 +700,24 @@ void SwapchainImpl::createSwapchainHandle(const SwapchainCreateInfo& create_info
     // present ids and waits need no maintenance1; the 2 versions need create flags
     swapchainCreateInfo.flags |= ChoosePresentWait();
 
-    const VkResult result = vkCreateSwapchainKHR(ParentDevice, &swapchainCreateInfo, nullptr, &Swapchain);
+    VkSwapchainKHR newSwapchain = VK_NULL_HANDLE;
+    const VkResult result = vkCreateSwapchainKHR(ParentDevice, &swapchainCreateInfo, nullptr, &newSwapchain);
     if (result != VK_SUCCESS)
     {
-        throw std::runtime_error("Failed to create swapchain!");
+        std::println(stderr, "Swapchain: vkCreateSwapchainKHR failed with VkResult {}", static_cast<int>(result));
+        return false;
     }
+
+    Swapchain = newSwapchain;
     PresentMode = swapchainCreateInfo.presentMode;
     // the ids of earlier presents belong to the old swapchain
     FirstPresentId = NextPresentId + 1u;
+    return true;
 }
 
 void SwapchainImpl::ApplyHdrMetadata(const SwapchainHdrMetadata& metadata)
 {
-    const rhi::Device* device = reinterpret_cast<const rhi::Device*>(CreateInfo.RhiDevice);
+    const rhi::Device* device = CreateInfo.RhiDevice;
 
     if (!device->HasExtension(VK_EXT_HDR_METADATA_EXTENSION_NAME))
     {
@@ -712,7 +744,8 @@ void SwapchainImpl::ApplyHdrMetadata(const SwapchainHdrMetadata& metadata)
 
     if (vkSetHdrMetadataEXT == nullptr)
     {
-        throw std::runtime_error("Failed to get function pointer for vkSetHdrMetadataEXT, even with extension enabled and HDR on.");
+        std::println(stderr, "Swapchain: vkSetHdrMetadataEXT proc address is null despite extension being enabled");
+        return;
     }
 
     vkSetHdrMetadataEXT(ParentDevice, 1, &Swapchain, &hdrMetadata);
@@ -726,7 +759,7 @@ void SwapchainImpl::setHdrMetadata(const SwapchainCreateInfo& create_info)
         return;
     }
 
-    const rhi::Device* device = reinterpret_cast<const rhi::Device*>(create_info.RhiDevice);
+    const rhi::Device* device = create_info.RhiDevice;
     assert(create_info.PlatformSystemPtr != nullptr && "PlatformSystemPtr must be set in SwapchainCreateInfo");
     const PlatformWindowSystem* platformSystem = reinterpret_cast<const PlatformWindowSystem*>(create_info.PlatformSystemPtr);
     const DisplayInfo& displayInfo = platformSystem->GetActiveDisplayInfo();
@@ -845,8 +878,10 @@ void SwapchainImpl::CreateImageView(size_t i)
     viewCreateInfo.subresourceRange.baseArrayLayer = 0;
     viewCreateInfo.subresourceRange.layerCount = 1;
 
-    if (vkCreateImageView(ParentDevice, &viewCreateInfo, nullptr, &ImageViews[i]) != VK_SUCCESS)
+    const VkResult result = vkCreateImageView(ParentDevice, &viewCreateInfo, nullptr, &ImageViews[i]);
+    if (result != VK_SUCCESS)
     {
-        throw std::runtime_error("Failed to create image views for swapchain images!");
+        std::println(stderr, "Swapchain: vkCreateImageView failed for image {} with VkResult {}", i, static_cast<int>(result));
+        ImageViews[i] = VK_NULL_HANDLE;
     }
 }

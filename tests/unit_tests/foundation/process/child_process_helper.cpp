@@ -7,6 +7,9 @@
 //   sleep <seconds>         sleeps, then exits 0
 //   parent <pid file>       starts "sleep 60" as its own child, writes that child's process id to <pid file>, then
 //                           sleeps 60 seconds
+//   allocate <megabytes>    allocates that much memory in small blocks, then exits 0, or 102 if a block was refused
+//   allocate-both <megabytes>  runs allocate, then starts "allocate <megabytes>" as its own child while it keeps its
+//                           memory, and exits with that child's exit code
 //   crash                   installs the crash report, writes a line to stdout through the C runtime (no flush), then
 //                           writes through a null pointer
 //   throw                   installs the crash report, then throws a std::runtime_error that nothing catches
@@ -34,6 +37,8 @@ namespace
 {
     constexpr int32_t k_UsageExitCode = 100;
     constexpr int32_t k_StartFailedExitCode = 101;
+    constexpr int32_t k_AllocationRefusedExitCode = 102;
+    constexpr size_t k_BlockBytes = size_t{ 1 } << 20;
     constexpr DWORD k_ChunkBytes = 64u * 1024u;
     constexpr int32_t k_ParentSleepSeconds = 60;
     constexpr const char* k_BeforeCrashText = "written before the crash";
@@ -53,6 +58,8 @@ namespace
     [[nodiscard]] int32_t WriteArguments(std::span<char*> arguments) noexcept;
     [[nodiscard]] int32_t WriteWorkingDirectory() noexcept;
     [[nodiscard]] int32_t StartGrandchildAndSleep(const char* pid_file, const char* own_path);
+    [[nodiscard]] int32_t Allocate(int32_t megabytes) noexcept;
+    [[nodiscard]] int32_t AllocateHereAndInAGrandchild(const char* megabytes, const char* own_path);
 }
 
 int main(int argc, char** argv)
@@ -99,6 +106,16 @@ int main(int argc, char** argv)
     if (mode == "parent" && argc == 3)
     {
         return StartGrandchildAndSleep(argv[2], argv[0]);
+    }
+
+    if (mode == "allocate" && argc == 3)
+    {
+        return Allocate(ParseCount(argv[2]));
+    }
+
+    if (mode == "allocate-both" && argc == 3)
+    {
+        return AllocateHereAndInAGrandchild(argv[2], argv[0]);
     }
 
     if (mode == "crash")
@@ -243,5 +260,56 @@ namespace
 
         // the test kills this process before here; if it does not, the destructor waits for the grandchild
         return 0;
+    }
+
+    int32_t Allocate(int32_t megabytes) noexcept
+    {
+        // the process exits with the blocks, so nothing frees them
+        for (int32_t block = 0; block < megabytes; ++block)
+        {
+            if (VirtualAlloc(nullptr, k_BlockBytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) == nullptr)
+            {
+                return k_AllocationRefusedExitCode;
+            }
+        }
+
+        return 0;
+    }
+
+    int32_t AllocateHereAndInAGrandchild(const char* megabytes, const char* own_path)
+    {
+        using foundation::process::ChildExit;
+        using foundation::process::ChildProcess;
+        using foundation::process::ChildProcessDescription;
+        using foundation::process::OutputMode;
+        using foundation::process::ProcessResult;
+        using foundation::process::StdinMode;
+
+        const int32_t own = Allocate(ParseCount(megabytes));
+
+        if (own != 0)
+        {
+            return own;
+        }
+
+        const ChildProcessDescription description
+        {
+            .Program = std::filesystem::path{ own_path },
+            .Arguments = { "allocate", megabytes },
+            .WorkingDirectory = {},
+            .Stdin = StdinMode::Empty,
+            .Stdout = OutputMode::Discard,
+            .Stderr = OutputMode::Discard,
+        };
+        std::expected<ChildProcess, ProcessResult> grandchild = ChildProcess::Start(description);
+
+        if (!grandchild)
+        {
+            return k_StartFailedExitCode;
+        }
+
+        const std::expected<ChildExit, ProcessResult> exit = grandchild->Wait();
+
+        return exit ? exit->ExitCode : k_StartFailedExitCode;
     }
 }

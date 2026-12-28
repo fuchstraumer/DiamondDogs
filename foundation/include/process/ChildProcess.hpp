@@ -60,6 +60,9 @@ namespace foundation::process
         StdinMode Stdin{ StdinMode::Invalid };
         OutputMode Stdout{ OutputMode::Invalid };
         OutputMode Stderr{ OutputMode::Invalid };
+        /** The most memory that the child and every process that it starts may allocate together. An allocation above it
+         *  fails inside the child. 0 means no limit. */
+        uint64_t MaxMemoryBytes{ 0 };
     };
 
     struct CapturedOutput
@@ -73,6 +76,9 @@ namespace foundation::process
     {
         int32_t ExitCode{ 0 };
         bool Terminated{ false };
+        /** The most memory that the child and every process that it started had allocated at one time. After a refused
+         *  allocation, it can be a little above MaxMemoryBytes. */
+        uint64_t PeakMemoryBytes{ 0 };
         CapturedOutput Stdout;
         CapturedOutput Stderr;
     };

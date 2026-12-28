@@ -12,7 +12,7 @@ namespace planet::erosion
     struct PatchData;
     struct GraphConfig;
 
-    // The passes that the --audit ledger measures. Keep in step with k_AuditSlots in Erosion/Audit.slang.
+    // Must match k_AuditSlots in Erosion/Audit.slang.
     enum class AuditSlot : uint32_t
     {
         Amplify = 0,
@@ -28,7 +28,7 @@ namespace planet::erosion
 
     constexpr uint32_t k_AuditSlotCount = 9u;
 
-    // The fields of one (row, slot) record. Keep in step with the k_Aud constants in Erosion/Audit.slang.
+    // Must match k_Aud constants in Erosion/Audit.slang.
     enum class AuditField : uint32_t
     {
         DBedLand = 0,
@@ -68,13 +68,10 @@ namespace planet::erosion
 
     [[nodiscard]] std::string_view AuditSlotName(AuditSlot slot);
 
-    // Bit per slot that the graph measures, from the graph configuration.
     [[nodiscard]] uint32_t AuditActiveMask(const GraphConfig& cfg);
 
-    // Checks every (step, slot) record of the ledger against the contract of its pass, prints the totals and the first
-    // break of each pass, and writes audit.json. ledger holds (steps + 1) x k_AuditSlotCount x k_AuditFieldCount floats;
-    // row 0 is the amplify pre-pass, row s is step s. max_abs_height_m sets the float rounding floor. Returns the number of
-    // contract breaks.
+    // Validates (steps + 1) x k_AuditSlotCount x k_AuditFieldCount ledger (row 0 = amplify), writes audit.json,
+    // and returns the total contract-violation count.
     int64_t CheckAuditLedger(std::span<const float> ledger,
                              const GraphConfig& cfg,
                              const RunOptions& options,

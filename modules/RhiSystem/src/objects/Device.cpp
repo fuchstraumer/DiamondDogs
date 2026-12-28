@@ -11,7 +11,6 @@
 #include <limits>
 #include <memory>
 #include <span>
-#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -19,7 +18,7 @@
 #include <algorithm>
 #include <format>
 #include <functional>
-#include <iostream>
+#include <print>
 #include <thread>
 #include <vulkan/vulkan_core.h>
 
@@ -167,86 +166,35 @@ namespace rhi
             }
         }
 
+        void FetchQueues(
+            VkDevice handle,
+            uint32_t family_index,
+            uint32_t& out_count,
+            std::vector<QueueHandle>& out_queues)
+        {
+            if (family_index == VK_QUEUE_FAMILY_IGNORED)
+            {
+                return;
+            }
+
+            out_count = std::min(QueueFamilyProperties[family_index].queueCount, k_MaxQueuesPerFamily);
+            out_queues.resize(out_count);
+
+            for (uint32_t i = 0; i < out_count; ++i)
+            {
+                VkQueue queue = VK_NULL_HANDLE;
+                vkGetDeviceQueue(handle, family_index, i, &queue);
+                out_queues[i] = QueueHandle{ reinterpret_cast<uint64_t>(queue) };
+            }
+        }
+
         void SetupQueues(VkDevice handle)
         {
-            
-            // Setup graphics queues
-            if (QueueFamilyIndices.Graphics != VK_QUEUE_FAMILY_IGNORED)
-            {
-                NumGraphicsQueues = std::min(QueueFamilyProperties[QueueFamilyIndices.Graphics].queueCount, k_MaxQueuesPerFamily);
-                GraphicsQueues.resize(NumGraphicsQueues);
-                
-                for (uint32_t i = 0; i < NumGraphicsQueues; ++i)
-                {
-                    VkQueue queue;
-                    vkGetDeviceQueue(handle, QueueFamilyIndices.Graphics, i, &queue);
-                    GraphicsQueues[i] = QueueHandle{ reinterpret_cast<uint64_t>(queue) };
-                }
-            }
-            
-            // Setup compute queues
-            if (QueueFamilyIndices.Compute != VK_QUEUE_FAMILY_IGNORED)
-            {
-                NumComputeQueues = std::min(QueueFamilyProperties[QueueFamilyIndices.Compute].queueCount, k_MaxQueuesPerFamily);
-                ComputeQueues.resize(NumComputeQueues);
-                
-                for (uint32_t i = 0; i < NumComputeQueues; ++i)
-                {
-                    VkQueue queue;
-                    vkGetDeviceQueue(handle, QueueFamilyIndices.Compute, i, &queue);
-                    ComputeQueues[i] = QueueHandle{ reinterpret_cast<uint64_t>(queue) };
-                }
-            }
-            
-            // Setup transfer queues  
-            if (QueueFamilyIndices.Transfer != VK_QUEUE_FAMILY_IGNORED)
-            {
-                NumTransferQueues = std::min(QueueFamilyProperties[QueueFamilyIndices.Transfer].queueCount, k_MaxQueuesPerFamily);
-                TransferQueues.resize(NumTransferQueues);
-                
-                for (uint32_t i = 0; i < NumTransferQueues; ++i)
-                {
-                    VkQueue queue;
-                    vkGetDeviceQueue(handle, QueueFamilyIndices.Transfer, i, &queue);
-                    TransferQueues[i] = QueueHandle{ reinterpret_cast<uint64_t>(queue) };
-                }
-            }
-            
-            // Setup sparse binding queues
-            if (QueueFamilyIndices.SparseBinding != VK_QUEUE_FAMILY_IGNORED)
-            {
-                NumSparseBindingQueues = std::min(QueueFamilyProperties[QueueFamilyIndices.SparseBinding].queueCount, k_MaxQueuesPerFamily);
-                SparseBindingQueues.resize(NumSparseBindingQueues);
-                
-                for (uint32_t i = 0; i < NumSparseBindingQueues; ++i)
-                {
-                    VkQueue queue;
-                    vkGetDeviceQueue(handle, QueueFamilyIndices.SparseBinding, i, &queue);
-                    SparseBindingQueues[i] = QueueHandle{ reinterpret_cast<uint64_t>(queue) };
-                }
-            }
-
-            if (QueueFamilyIndices.VideoEncode != VK_QUEUE_FAMILY_IGNORED)
-            {
-                NumVideoEncodeQueues = std::min(QueueFamilyProperties[QueueFamilyIndices.VideoEncode].queueCount, k_MaxQueuesPerFamily);
-                VideoEncodeQueues.resize(NumVideoEncodeQueues);
-
-                for (uint32_t i = 0; i < NumVideoEncodeQueues; ++i)
-                {
-                    VkQueue queue;
-                    vkGetDeviceQueue(handle, QueueFamilyIndices.VideoEncode, i, &queue);
-                    VideoEncodeQueues[i] = QueueHandle{ reinterpret_cast<uint64_t>(queue) };
-                }
-            }
-
-            std::string queueInfo = std::format("Device queues setup - Graphics: {}, Compute: {}, Transfer: {}, Sparse: {}, VideoEncode: {}",
-                                                NumGraphicsQueues, 
-                                                NumComputeQueues, 
-                                                NumTransferQueues, 
-                                                NumSparseBindingQueues,
-                                                NumVideoEncodeQueues);
-
-            std::cout << queueInfo << "\n";
+            FetchQueues(handle, QueueFamilyIndices.Graphics, NumGraphicsQueues, GraphicsQueues);
+            FetchQueues(handle, QueueFamilyIndices.Compute, NumComputeQueues, ComputeQueues);
+            FetchQueues(handle, QueueFamilyIndices.Transfer, NumTransferQueues, TransferQueues);
+            FetchQueues(handle, QueueFamilyIndices.SparseBinding, NumSparseBindingQueues, SparseBindingQueues);
+            FetchQueues(handle, QueueFamilyIndices.VideoEncode, NumVideoEncodeQueues, VideoEncodeQueues);
         }
 
         void SetupDebugUtils(VkDevice handle)
@@ -262,7 +210,7 @@ namespace rhi
             {
                 if (ptr == nullptr)
                 {
-                    std::cerr << std::format("Warning: Debug Utils function {} not loaded.\n", function_name);
+                    std::println(stderr, "Warning: Debug Utils function {} not loaded.", function_name);
                 }
             };
 
@@ -380,11 +328,6 @@ namespace rhi
     QueueHandle Device::GetTransferQueue(uint32_t index) const noexcept
     {
         return impl->TransferQueues[index];
-    }
-
-    QueueHandle Device::GetSparseBindingQueue(uint32_t index) const noexcept
-    {
-        return impl->SparseBindingQueues[index];
     }
 
     QueueHandle Device::GetVideoEncodeQueue(uint32_t index) const noexcept
@@ -515,11 +458,6 @@ namespace rhi
     uint32_t Device::GetTransferQueueCount() const noexcept
     {
         return impl->NumTransferQueues;
-    }
-
-    uint32_t Device::GetSparseBindingQueueCount() const noexcept
-    {
-        return impl->NumSparseBindingQueues;
     }
 
     uint32_t Device::GetVideoEncodeQueueCount() const noexcept

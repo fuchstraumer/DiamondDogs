@@ -306,7 +306,7 @@ namespace
         cctest::AddNode(graph, kind_name, std::move(params));
 
         std::expected<cc::IngestResult, std::vector<cc::Diagnostic>> result =
-            cc::Ingest(graph, cc::Quality::Final, registry, recipes);
+            cc::Ingest(graph, registry, recipes);
 
         if (!result.has_value() || result->NodeRecipes.size() != 1u)
         {

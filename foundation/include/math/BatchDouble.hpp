@@ -4,8 +4,8 @@
 #include "math/Batch.hpp"
 #include "math/MathDouble.hpp"
 
-// Four doubles as four items side by side, with the interface of the other batches. It has the lanes of a
-// DoubleVector, and that conversion is explicit in both directions.
+// Four doubles stored lane by lane with the standard Batch interface. Conversions to and from DoubleVector
+// are explicit.
 namespace math
 {
 
@@ -44,7 +44,7 @@ public:
     [[nodiscard]] static Batch FromInt(Index value) noexcept;
     // Each lane is read as a uint32_t. The conversion is exact.
     [[nodiscard]] static Batch FromUInt(Index value) noexcept;
-    // Truncates toward zero. A NaN, or a value outside the int32_t range, gives INT32_MIN.
+    // Truncates toward zero. NaN or out-of-range values return INT32_MIN.
     [[nodiscard]] Index ToInt() const noexcept;
 
     [[nodiscard]] Batch operator+(Batch rhs) const noexcept;
