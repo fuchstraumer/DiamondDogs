@@ -12,7 +12,7 @@ Write prose in **ASD-STE100 lite**: keep short active-voice sentences, concrete 
 DiamondDogs is a Vulkan engine that the author uses for research. Its current job is to host the noise graph and
 planet generator (the plan is in `C:\SoftwareDev\CUDA_Noise\noise-audit-and-slang-plan.md`). The live modules are
 `foundation`, `ShaderBundle`, `Bootstrap`, `BootstrapVulkan`, `RhiSystem`, `PlatformSystem`, `RhiResources`, `RenderGraph` (Loom), `FrameCapture`, `GpuPyramid`,
-`ColorPipe`, `PlanetGeo`, `NoiseGraph`, `ImGuiModule`, `InputSystem`, `ContentCompiler`, `AgentTools` and `VideoEncode`. `TerrainModule`,
+`ColorPipe`, `PlanetGeo`, `NoiseGraph`, `ImGuiModule`, `InputSystem`, `ContentCompiler`, `AgentTools`, `VideoEncode` and `Audio`. `TerrainModule`,
 `VtfModule` and `modules/old` are out of the build; `docs/audit.md` section 6 says which to keep. OceanFft
 (`applications/OceanFft`) is the main application, and the test bed for the agent tools.
 
@@ -33,7 +33,7 @@ cmake --preset ninja-msvc
 ```
 
 ```bat
-cmake --build build/ninja-msvc --config Debug --target foundation_tests rhi_system_tests platform_system_tests resource_context_tests loom_tests color_pipe_tests frame_capture_tests input_system_tests ocean_camera_tests sea_state_tests editor_ui_tests imgui_module_tests content_compiler_tests agent_tools_tests bootstrap_tests bootstrap_vulkan_tests ContentCooker TriangleTest ComputeManifestTest ContentGpuTest ImGuiTest OceanFft loom_tests LoomComputeTest LoomImageTest LoomDrawTest LoomTriangleTest LoomViewTest LoomMeshTest LoomAsyncTest LoomThreadsTest video_encode_tests VideoEncodeTest
+cmake --build build/ninja-msvc --config Debug --target foundation_tests rhi_system_tests platform_system_tests resource_context_tests loom_tests color_pipe_tests frame_capture_tests input_system_tests ocean_camera_tests sea_state_tests editor_ui_tests imgui_module_tests content_compiler_tests agent_tools_tests audio_tests bootstrap_tests bootstrap_vulkan_tests ContentCooker TriangleTest ComputeManifestTest ContentGpuTest ImGuiTest OceanFft loom_tests LoomComputeTest LoomImageTest LoomDrawTest LoomTriangleTest LoomViewTest LoomMeshTest LoomAsyncTest LoomThreadsTest video_encode_tests VideoEncodeTest
 ```
 
 The configurations are Debug, Release, RelWithDebInfo and Profile. Profile is Release code with a PDB and no `/JMC`,
@@ -125,6 +125,7 @@ VMA asserts this way when a mapped allocation is destroyed.
 | `bootstrap_tests` | The boot stages with no GPU: arguments, the config file, profiles, module selection and its refusals, module start and stop order, `Require`, the content stage against cooked test bundles, the device requirements (Required and Wanted capabilities, limits), and the boot timings. Its CMake file checks that it links no RHI. |
 | `bootstrap_vulkan_tests` | The window, device and GPU stages on a real device: headless and windowed boot, the spine needs at work (a device-local upload), `Declined`, a limit and a module need that no device meets, a GPU module that requires a core module, stop and start again, and `ReadDeviceConfig`. One test opens a small window. |
 | `agent_tools_tests` | AgentTools with no GPU: the registry, its schemas and text form, and the transport (`ToolServer`, `ToolRpc`) over real loopback sockets. |
+| `audio_tests` | Audio with no device: miniaudio alone (a sine), a sample-exact loop at three block sizes, volume fades, no allocation while rendering, a 96 kHz file to 48 kHz, bad files, restart. |
 | `frame_capture_tests` | FrameCapture's conversions with no GPU (the decode of every captured format and encoding, the sRGB encode, the downsample), against the double reference in `color_math`. Also `CaptureSchedule`. |
 | `LoomComputeTest` | Loom on a real device: two compute levels through Compile, Realize and Tick, both `HASH_TWICE` variants against the CPU, LM701 on a short import, and two scratch buffers that share one heap (aliasing on and off) against the CPU. A `ParameterBlock` pass bound with `BindByName` (the block's data and its nested buffers, with their tags). |
 | `LoomImageTest` | Loom step 6 on a real device: a storage image then sampled, an imported image with a sampler that sizes a dispatch, history rings (a buffer and an image, `OnNoHistory::Clear`), `WhenInputsChange` and `OnTrigger`, against the CPU. It cannot prove image layouts on NVIDIA (the Loom README says why). |
@@ -171,6 +172,7 @@ VMA asserts this way when a mapped allocation is destroyed.
 | `modules/FrameCapture/` | Copies images and buffers out to PNG and raw files, for screenshots and the agent tools. `src/CaptureConversion` holds the CPU conversions. |
 | `modules/NoiseGraph/` | The cook of the noise field library. The Slang is in `assets/shaders/compute/Noise`, and its README credits the sources. |
 | `modules/InputSystem/` | Platform-free input: the control space, frame assembly, record and replay, and the GLFW source. |
+| `modules/Audio/` | Sound output on miniaudio (namespace `audio`): one looping file, its volume and its device. `README.md` has the thread rules and the list of locks inside miniaudio. |
 | `modules/VideoEncode/` | GPU video encode (namespace `video`): `video_encode` (the HEVC encoder on the Vulkan video encode queue, the sinks) and `video_encode_loom` (the RGB to NV12 conversion as Loom passes). The shader is `assets/shaders/compute/VideoEncode/Nv12Conversion.slang`. `README.md` explains it. |
 | `modules/ContentCompiler/` | The content compiler (namespace `cc`): kinds, recipes and ingestion. It depends on `foundation` only. |
 | `modules/AgentTools/` | The tool surface for agents (namespace `agent`): the registry and the JSON-RPC transport, `ToolServer`. |

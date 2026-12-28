@@ -1,5 +1,7 @@
 #include "OceanLoomTools.hpp"
 #include "ArcballCamera.hpp"
+#include "AudioSettings.hpp"
+#include "AudioSettings.reflect.hpp"
 #include "CommandBuffer.hpp"
 #include "CompiledGraph.hpp"
 #include "Declarations.hpp"
@@ -80,6 +82,7 @@ namespace ocean_loom
         constexpr std::string_view k_SettingsObject{ "ocean.settings" };
         constexpr std::string_view k_SeaObject{ "ocean.sea" };
         constexpr std::string_view k_ExposureObject{ "ocean.exposure" };
+        constexpr std::string_view k_AudioObject{ "audio.settings" };
 
 #ifdef NDEBUG
         constexpr bool k_OptimizedBuild = true;
@@ -1441,6 +1444,8 @@ namespace ocean_loom
                 Registry.AddObject(k_SettingsObject, Settings, settingsChanged),
                 Registry.AddObject(k_SeaObject, Settings.Sea.State, seaChanged),
                 Registry.AddObject(k_ExposureObject, Exposure, exposureChanged),
+                // the frame loop applies the audio settings every frame, so a write needs no callback
+                Registry.AddObject(k_AudioObject, context.Audio),
                 Registry.AddCommand(CameraGet),
                 Registry.AddCommand(CameraSet),
                 Registry.AddCommand(CameraLookAt),

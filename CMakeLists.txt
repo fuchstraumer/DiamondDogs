@@ -163,6 +163,19 @@ if(MSVC AND NOT DIAMOND_DOGS_COMPILER_IS_CL)
 endif()
 set_target_properties(fpng PROPERTIES FOLDER "third_party")
 
+# miniaudio 0.11.26 (David Reid, public domain or MIT-0): the sound device and the mixer of modules/Audio. Its
+# definitions change its struct layouts, so they are PUBLIC. No C_STANDARD here: miniaudio warns against -std=c* on
+# Emscripten. Only WASAPI is on, because the other Windows backends include a silent null device that hides a failure.
+if(NOT EMSCRIPTEN)
+    add_library(miniaudio STATIC third_party/miniaudio/miniaudio.c)
+    target_include_directories(miniaudio SYSTEM INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/third_party/miniaudio")
+    target_compile_definitions(miniaudio PUBLIC MA_NO_RESOURCE_MANAGER MA_NO_ENCODING)
+    if(WIN32)
+        target_compile_definitions(miniaudio PUBLIC MA_ENABLE_ONLY_SPECIFIC_BACKENDS MA_ENABLE_WASAPI)
+    endif()
+    set_target_properties(miniaudio PROPERTIES FOLDER "third_party")
+endif()
+
 # Foundation is core functionality that wouldn't make sense to put into modules:
 # Threading primitives, utilities, exception helpers, containers, etc
 # Also our building block reactor objects, used to build higher-level systems

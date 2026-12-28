@@ -23,6 +23,11 @@ namespace agent
     class ReplySink;
 }
 
+namespace audio
+{
+    struct AudioSettings;
+}
+
 namespace loom
 {
     class Graph;
@@ -61,6 +66,7 @@ namespace ocean_loom
         ocean::OceanClock& Clock;
         ArcballCamera& Camera;
         ExposureToolSettings& Exposure;
+        audio::AudioSettings& Audio;
         std::filesystem::path CaptureDirectory;
         std::optional<int32_t> ToolPort;
         ValidationMode Validation{ ValidationMode::Enabled };

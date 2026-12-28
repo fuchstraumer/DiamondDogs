@@ -3,6 +3,9 @@
 #include "io/UserFolders.hpp"
 #include "ArcballController.hpp"
 #include "ArcballInputAdapter.hpp"
+#include "AudioPanel.hpp"
+#include "AudioSettings.hpp"
+#include "AudioSystem.hpp"
 #include "InputFrame.hpp"
 #include "CommandBuffer.hpp"
 #include "Compile.hpp"
@@ -125,6 +128,8 @@ namespace
         PlatformWindowMode WindowMode{ PlatformWindowMode::Windowed };
         ocean_loom::ValidationMode Validation{ ocean_loom::ValidationMode::Enabled };
         std::filesystem::path CaptureDirectory{ "captures" };
+        // empty: no sound
+        std::filesystem::path AmbianceFile;
         std::optional<int32_t> ToolPort;
         std::optional<double> FixedDeltaSeconds;
         // no --pacing: VRR ceiling on an adaptive-sync display, else vsync alone (see PacerSettingsFor)
@@ -261,6 +266,7 @@ namespace
             .Switch("borderless", borderless, "Full-screen borderless window.")
             .Custom("window", window, &ConvertWindowSize, "WxH", "Window size in pixels (default 1600x900).")
             .Value("capture", cli.CaptureDirectory, "dir", "Folder for captures (default captures).")
+            .Value("ambiance", cli.AmbianceFile, "file", "A sound file (WAV, FLAC or MP3) to loop. No sound without it.")
             .Custom("pacing", pacing, &ConvertPacing, "uncapped|vrr|cadence:<hz>",
                     "Frame pacing. Default: the VRR ceiling on an adaptive-sync display, else vsync.")
             .Choice("tonemapper", cli.Tonemapper, std::span<const foundation::cli::NamedValue<color::TonemapperKind>>{ k_TonemapperChoices }, "Tonemapper (default punchy).")
@@ -931,6 +937,42 @@ namespace
     };
 
     // Returns false when a Tick fails
+    // A failure is a log line: the ocean runs without sound
+    void StartAmbiance(audio::AudioSystem& audio_system,
+                       const audio::AudioSettings& audio_settings,
+                       const std::filesystem::path& loop_file,
+                       ocean_loom::OceanShell& shell)
+    {
+        if (loop_file.empty())
+        {
+            return;
+        }
+
+        const auto begin = std::chrono::steady_clock::now();
+        const audio::AudioResult result = audio_system.Start(audio::AudioConfig{ .LoopFile = loop_file }, audio_settings);
+        const std::chrono::duration<double, std::milli> elapsed = std::chrono::steady_clock::now() - begin;
+
+        if (result != audio::AudioResult::Success)
+        {
+            const std::string failure = std::format("audio: {} for \"{}\" {}",
+                                                    audio::ToString(result),
+                                                    loop_file.string(),
+                                                    audio_system.FailureDetail());
+            std::cerr << failure << "\n";
+            shell.Log(dd::ui::LogLevel::Error, failure);
+            return;
+        }
+
+        const audio::AudioStatus status = audio_system.Status();
+        const std::string started = std::format("audio: looping \"{}\", {} frames at {} Hz, started in {:.0f} ms",
+                                                loop_file.filename().string(),
+                                                status.LoopFrameCount,
+                                                status.SampleRate,
+                                                elapsed.count());
+        std::cout << started << "\n";
+        shell.Log(dd::ui::LogLevel::Info, started);
+    }
+
     bool RunFrames(WindowedBoot& boot,
                    loom::Graph& graph,
                    const ocean_loom::GraphImports& imports,
@@ -942,6 +984,8 @@ namespace
                    ArcballCamera& camera,
                    const ocean::OceanSettings& settings,
                    const ocean_loom::ExposureToolSettings& exposure,
+                   audio::AudioSystem& audio_system,
+                   const audio::AudioSettings& audio_settings,
                    const color::DisplayTarget& display_target,
                    const AppCommandLine& cli)
     {
@@ -1023,6 +1067,8 @@ namespace
             const CameraViewport viewport{ static_cast<float>(width), static_cast<float>(height) };
             cameraInput.Apply(frame, camera, controller, viewport);
             controller.Update(camera, static_cast<float>(clampedDelta));
+
+            audio_system.Apply(audio_settings);
 
             const ocean_loom::PanelChanges panelChanges = ui.ConsumeChanges();
             const bool seaStateDirty = tools.ConsumeSeaStateDirty() || panelChanges.SeaState || (frameNumber == 0u);
@@ -1158,6 +1204,8 @@ namespace
         ocean::OceanClock clock{};
         ArcballCamera camera{};
         ocean_loom::ExposureToolSettings exposure{};
+        audio::AudioSettings audioSettings{};
+        audio::AudioSystem audioSystem{};
 
         ocean::OceanSimulationSettings simulationLabels{};
         simulationLabels.Size = static_cast<uint32_t>(k_IfftSize);
@@ -1182,6 +1230,7 @@ namespace
             .Clock = clock,
             .Camera = camera,
             .Exposure = exposure,
+            .Audio = audioSettings,
             .CaptureDirectory = cli.CaptureDirectory,
             .ToolPort = cli.ToolPort,
             .Validation = cli.Validation,
@@ -1189,7 +1238,8 @@ namespace
         ocean_loom::OceanLoomTools tools{ toolContext };
 
         ocean_loom::OceanPanel panel{};
-        ocean_loom::OceanShell shell{ imgui.Fonts(), panel, tools };
+        ocean_loom::AudioPanel audioPanel{ audioSettings, audioSystem, cli.AmbianceFile.filename().string() };
+        ocean_loom::OceanShell shell{ imgui.Fonts(), panel, audioPanel, tools };
         UiPass ui{ imgui, shell, panelContext, cli.Ui };
 
 
@@ -1288,7 +1338,24 @@ namespace
             return 1;
         }
 
-        const bool ran = RunFrames(boot, *graph, imports, imgui, assembler, ui, tools, clock, camera, settings, exposure, displayTarget, cli);
+        StartAmbiance(audioSystem, audioSettings, cli.AmbianceFile, shell);
+
+        const bool ran = RunFrames(boot,
+                                   *graph,
+                                   imports,
+                                   imgui,
+                                   assembler,
+                                   ui,
+                                   tools,
+                                   clock,
+                                   camera,
+                                   settings,
+                                   exposure,
+                                   audioSystem,
+                                   audioSettings,
+                                   displayTarget,
+                                   cli);
+        audioSystem.Stop();
         ui.PrintCounts();
 
         // the renderer goes with the GPU idle and before the graph: its destroys wait on the graph's timeline
