@@ -12,12 +12,6 @@ set_target_properties(ocean_fft_shaders PROPERTIES FOLDER "Applications/OceanFft
 
 set(DIAMOND_DOGS_TEST_FIXTURES "${PROJECT_SOURCE_DIR}/tests/integration_tests/fixtures")
 
-# OceanFftBenchmark: GPU time per compute pass, for every IFFT size, radix and wave-op setting.
-add_executable(OceanFftBenchmark "benchmark/main.cpp")
-target_link_libraries(OceanFftBenchmark PRIVATE ocean_simulation bootstrap_vulkan)
-set_target_properties(OceanFftBenchmark PROPERTIES FOLDER "Applications/OceanFft" CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES)
-diamond_dogs_add_pch(OceanFftBenchmark LIBRARY)
-
 # SeaStateMaskDump: headless Loom compute runner that dumps SeaStateMaskCS output as raw interleaved RG16F for offline tuning.
 add_executable(SeaStateMaskDump
     "tools/SeaStateMaskDump.cpp"

@@ -28,7 +28,7 @@ of this file are in the history. Last compacted 2026-12-14.
 
 ### Layout
 - `applications/OceanFft/`: the demo shell, target `OceanFft` (`main.cpp`, `OceanGraph`, `OceanLoomUi` + `OceanUi`,
-  `OceanLoomTools`, `benchmark/` = `OceanFftBenchmark`, `tools/SeaStateMaskDump`). Package: `OceanFft_package`.
+  `OceanLoomTools`, `tools/SeaStateMaskDump`). Package: `OceanFft_package`.
 - Engine modules (Neon extracted them 12-10; notes in `docs/ocean-module-extraction.md`):
   - `modules/Ocean/`: `ocean_simulation` (`simulation/`: `OceanSimulation`, `SeaState`), `ocean_foam`,
     `ocean_loom_frame` (`OceanSettings.hpp` + `.reflect.hpp`, `OceanFrameData`, `OceanClock`, `FoamStepper`),
@@ -37,7 +37,8 @@ of this file are in the history. Last compacted 2026-12-14.
     `modules/Camera/` (`ocean_camera`).
 - Shaders: `assets/shaders/compute/Ocean/` (simulation), `assets/shaders/shading/ocean/` (surface, G-buffer, mask,
   `deferred/` lighting). Use the cook's generated host structs (`OceanFft.host.inl`), never hand mirrors.
-- The pre-Loom app is gone (tag `ocean-pre-loom`). A few old files stay for `sea_state_tests` and `OceanFftTest`.
+- The pre-Loom app is gone (tag `ocean-pre-loom`). `OceanFftTest`, `OceanFftBenchmark` and the `OceanSimulation`
+  class were deleted on 2026-12-28 (her call): `OceanSimulation.hpp` keeps the parameter types only. Time with Nsight.
 - Panel: `OceanPanel` on `OceanSettings`. Fixed at graph build, not in the panel: wireframe, tonemapper, bloom, sky
   presets/HDRI, async compute, CDLOD on/off. The engine editor UI replaces this panel later.
 - Flags: `--tonemapper=agx|punchy|neutral` (default Punchy), `--pacing=uncapped|vrr|cadence:<hz>`, `--latency=k`,
@@ -48,7 +49,8 @@ of this file are in the history. Last compacted 2026-12-14.
 - 5 cascades at N = 512, log-band table (`OceanFftCascades.hpp`, `ocean_fft_support.py`, `OceanFftConfig.yaml`).
   Bands 600-105, 105-18.5, 18.5-3.2, 3.2-0.57, 0.57-0.10 m; tiles 900, 675, 175, 28.5, 4.68 m. Ripples under 10 cm
   are roughness only (`FrameConstants.UnresolvedSlopeVariance`). `OCEAN_CASCADE_COUNT` = `IFFT_NUM_WAVE_CASCADES`.
-- Fused path default (`OceanTickRowsCS`, `OceanColumnsResolveCS`); OceanFftTest requires fused = unfused bit for bit.
+- Fused path default (`OceanTickRowsCS`, `OceanColumnsResolveCS`); fused = unfused bit for bit when
+  `OceanFftTest` last checked it (deleted 2026-12-28; no test checks it now).
 - Spectrum Bringer. Spreading: she uses Ewans.
 - `Displacement` xyz + w = det of the horizontal Jacobian. `Whitecaps` = (k_i^2, dDx/dz, (dh/dx)^2, (dh/dz)^2), LEAN
   in zw. One distance fade per cascade; do not add more (the 11-25 "jello" lesson).

@@ -84,8 +84,10 @@ When it is committed, `GpuBatch` can cancel in place of its own wait (the other 
 - A cooker in our native tree has no Tint (`TargetValidatorUnavailable`). Use Lodestone's own:
   `../Lodestone/build/ninja-clang-cl/tools/cooker_console/RelWithDebInfo`, which the emscripten tree uses too.
 - No WGSL output has run in a browser. The build has no `wgsl` target for these modules yet: that is the next step, not approved.
-- **`OceanFftTest` fails 25 checks, and did on 2026-12-14 too** (the msvc tree): `NvproPyramid` is not in the Ocean bundle (22), two Quadtree queries,
-  one CPU cutoff. So no test checks the FFT numbers now.
+- **`OceanFftTest`, `OceanFftBenchmark` and the `OceanSimulation` class are deleted (2026-12-28, her call).** The test had been broken since at
+  least 2026-12-14 and drove pre-Loom code. No test checks the FFT numbers now. With the phone work, write a small Loom test of the ocean's own
+  passes against the CPU (256 and 512, with and without waves, fused = unfused), on Vulkan and in the browser. The CPU reference is in git:
+  `git show 0117ab07:tests/integration_tests/OceanFftTest/main.cpp`.
 
 **WebGPU parity (item 3) is complete and committed**, with two later changes: `14e46f99` (one time for the whole frame on PowerVR) and `7ec2f71a`
 (the web `Tick` honours `FrameSlots`). All three web tests pass on her phone (item 5 says how to run them). Left on the web: the `RunIf` fork
