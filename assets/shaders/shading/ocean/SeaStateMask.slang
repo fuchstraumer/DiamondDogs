@@ -40,7 +40,7 @@ public struct SeaStateMaskPushConstants
 };
 
 [format("rg16f")]
-public RWTexture2D<float2> SeaStateMaskOut;
+public WTexture2D<float2> SeaStateMaskOut;
 
 float2 WindStretchedPosition(float2 position_meters, SeaStateMaskPushConstants push)
 {
@@ -158,5 +158,5 @@ void SeaStateMaskCS(uint3 id : SV_DispatchThreadID, uniform SeaStateMaskPushCons
     }
 
     const float2 uv = (float2(id.xy) + 0.5f) / float(SEA_STATE_MASK_SIZE);
-    SeaStateMaskOut[id.xy] = EvaluateSeaStateCoverage(uv, Push);
+    SeaStateMaskOut.Store(id.xy, EvaluateSeaStateCoverage(uv, Push));
 }

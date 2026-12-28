@@ -110,23 +110,23 @@ void OceanDeferredLightingCS(
     {
         if (GetSurfaceDebugMode() != SURF_DEBUG_OFF)
         {
-            HdrLightingOutput[coord] = float4(0.05f, 0.05f, 0.08f, 1.0f);
+            HdrLightingOutput.Store(coord, float4(0.05f, 0.05f, 0.08f, 1.0f));
             return;
         }
 
         if (GetSsrDebugMode() != SSR_DEBUG_OFF)
         {
-            HdrLightingOutput[coord] = float4(1.0f, 0.0f, 1.0f, 1.0f);
+            HdrLightingOutput.Store(coord, float4(1.0f, 0.0f, 1.0f, 1.0f));
             return;
         }
 
         if ((Frame.UseBrunetonAtmosphere != 0u) && (GetAtmosphereDebugMode() != ATMOS_DEBUG_OFF))
         {
-            HdrLightingOutput[coord] = float4(1.0f, 0.0f, 1.0f, 1.0f);
+            HdrLightingOutput.Store(coord, float4(1.0f, 0.0f, 1.0f, 1.0f));
             return;
         }
 
-        HdrLightingOutput[coord] = OpaqueColorTexture.Load(int3(coord, 0));
+        HdrLightingOutput.Store(coord, OpaqueColorTexture.Load(int3(coord, 0)));
         return;
     }
 
@@ -351,7 +351,7 @@ void OceanDeferredLightingCS(
     if (ssrDebugMode != SSR_DEBUG_OFF)
     {
         const float ssrScalar = EncodeSsrDebugScalar(ssrDebugMode, ssrDebugHit, ssrDebugWeight, ssrDebugStep, ssrDebugThickness, ssrDebugDistance);
-        HdrLightingOutput[coord] = float4(ssrScalar, ssrScalar, ssrScalar, 1.0f);
+        HdrLightingOutput.Store(coord, float4(ssrScalar, ssrScalar, ssrScalar, 1.0f));
         return;
     }
 
@@ -505,7 +505,7 @@ void OceanDeferredLightingCS(
             debugColor = float3(saturate(reflLum * 0.5f), saturate(specLum * 0.5f), saturate(sssLum * 4.0f));
         }
 
-        HdrLightingOutput[coord] = float4(debugColor, 1.0f);
+        HdrLightingOutput.Store(coord, float4(debugColor, 1.0f));
         return;
     }
 
@@ -543,7 +543,7 @@ void OceanDeferredLightingCS(
             {
                 debugScalar = ap.a;
             }
-            HdrLightingOutput[coord] = float4(debugScalar, debugScalar, debugScalar, 1.0f);
+            HdrLightingOutput.Store(coord, float4(debugScalar, debugScalar, debugScalar, 1.0f));
             return;
         }
     }
@@ -553,5 +553,5 @@ void OceanDeferredLightingCS(
         finalColor = lerp(finalColor, skyRadiance, haze * 0.8f);
     }
 
-    HdrLightingOutput[coord] = float4(finalColor, 1.0f);
+    HdrLightingOutput.Store(coord, float4(finalColor, 1.0f));
 }

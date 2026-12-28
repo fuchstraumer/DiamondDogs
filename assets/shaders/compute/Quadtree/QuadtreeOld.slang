@@ -10,7 +10,7 @@ void QuadtreeUpdateCS(
 {
     const uint level = PushParams.CurrentLevel;
     const uint threadIdx = dispatchThreadId.x;
-    const uint nodeCount = NodeCounts[1u + level];
+    const uint nodeCount = NodeCounts.Load(1u + level);
     if (threadIdx >= nodeCount)
     {
         return;
@@ -41,19 +41,19 @@ void QuadtreeUpdateCS(
         uint writeIdx;
         if (QUADTREE_USE_WAVE_OPS && QUADTREE_WAVE_SIZE > 0u)
         {
-            const uint waveCount = WaveActiveCountBits(true);
-            const uint laneOffset = WavePrefixCountBits(true);
+            const uint waveCount = WaveActiveSum(1u);
+            const uint laneOffset = WavePrefixSum(1u);
             uint waveBase = 0u;
             if (WaveIsFirstLane())
             {
-                InterlockedAdd(NodeCounts[2u + level], waveCount * 4u, waveBase);
+                waveBase = NodeCounts.Add(2u + level, waveCount * 4u);
             }
             waveBase = WaveReadLaneFirst(waveBase);
             writeIdx = waveBase + laneOffset * 4u;
         }
         else
         {
-            InterlockedAdd(NodeCounts[2u + level], 4u, writeIdx);
+            writeIdx = NodeCounts.Add(2u + level, 4u);
         }
 
         if (writeIdx + 3u < QuadtreeParams.MaxNodes)
@@ -79,7 +79,7 @@ void QuadtreeBuildIndirectArgsCS(uint3 dispatchThreadId : SV_DispatchThreadID)
         return;
     }
 
-    const uint patchCount = min(NodeCounts[0], QuadtreeParams.MaxSelectedPatches);
+    const uint patchCount = min(NodeCounts.Load(0u), QuadtreeParams.MaxSelectedPatches);
 
     
     if (!QUADTREE_USE_MESH_SHADERS)
@@ -109,12 +109,12 @@ void QuadtreeBuildIndirectArgsCS(uint3 dispatchThreadId : SV_DispatchThreadID)
     // patchCount = 0
     // nodeCount = 1 (seed root node)
     // child counts for level 1..31 = 0
-    NodeCounts[0] = 0u;
-    NodeCounts[1] = 1u;
+    NodeCounts.Store(0u, 0u);
+    NodeCounts.Store(1u, 1u);
     [unroll]
     for (uint i = 2u; i < 32u; ++i)
     {
-        NodeCounts[i] = 0u;
+        NodeCounts.Store(i, 0u);
     }
 
     // Reset root node (level 0, x=0, y=0 -> key = 0) in CurrNodes

@@ -81,6 +81,7 @@ set_target_properties(ocean_fft_foam_textures PROPERTIES FOLDER "Modules")
 set(OCEAN_SHADER_MODULES
     "${OCEAN_FFT_SHADER_DIR}/OceanFft.slang"
     "${PROJECT_SOURCE_DIR}/assets/shaders/shading/ocean/OceanRender.slang"
+    "${PROJECT_SOURCE_DIR}/assets/shaders/shading/ocean/OceanSurfaceMesh.slang"
     "${PROJECT_SOURCE_DIR}/assets/shaders/compute/Quadtree/Quadtree.slang"
     "${PROJECT_SOURCE_DIR}/assets/shaders/shading/ocean/SeaStateMask.slang")
 

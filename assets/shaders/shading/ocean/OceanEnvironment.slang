@@ -66,7 +66,7 @@ internal float EvaluatePerez(PerezCoefficients c, float cosTheta, float gamma, f
 
 [format("rgba16f")]
 [ls_extent_2d("8192", "4096")]
-RWTexture2D<float4> OutPreethamMip0;
+WTexture2D<float4> OutPreethamMip0;
 
 [shader("compute")]
 [numthreads(8, 8, 1)]
@@ -184,14 +184,14 @@ void OceanEnvPreethamCS(uint3 id : SV_DispatchThreadID, uniform PreethamPushCons
     }
 
     const float exposure = max(1e-4f, params.Exposure);
-    OutPreethamMip0[id.xy] = float4(ap1 * exposure, 1.0f);
+    OutPreethamMip0.Store(id.xy, float4(ap1 * exposure, 1.0f));
 }
 
 [ls_extent_2d("8192", "4096")]
 Texture2D<float4> SrcMip;
 [format("rgba16f")]
 [ls_extent_2d("4096", "2048")]
-RWTexture2D<float4> DstMip;
+WTexture2D<float4> DstMip;
 
 [shader("compute")]
 [numthreads(8, 8, 1)]
@@ -212,7 +212,7 @@ void OceanEnvDownsampleMipCS(uint3 id : SV_DispatchThreadID, uniform DownsampleP
     const float4 c01 = SrcMip.Load(int3(src01, 0));
     const float4 c11 = SrcMip.Load(int3(src11, 0));
 
-    DstMip[id.xy] = 0.25f * (c00 + c10 + c01 + c11);
+    DstMip.Store(id.xy, 0.25f * (c00 + c10 + c01 + c11));
 }
 
 public struct OceanSkyVaryings

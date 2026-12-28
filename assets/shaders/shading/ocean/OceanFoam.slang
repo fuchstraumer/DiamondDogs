@@ -134,7 +134,7 @@ void OceanFoamStepCS(uniform OceanFoamStepParameters StepParams, uint3 id : SV_D
     const float subsurfaceX = prevSubsurface * StepParams.SubsurfaceParameters.x;
     const float subsurfaceY = StepParams.SubsurfaceParameters.y * coverage;
     const float nextSubsurface = saturate(subsurfaceX + subsurfaceY);
-    FoamClipmapStorage[id] = float2(nextSurface, nextSubsurface);
+    FoamClipmapStorage.Store(id, float2(nextSurface, nextSubsurface));
 }
 
 // a cubic B-spline of one level from four bilinear taps (Sigg and Hadwiger, GPU Gems 2 ch. 20). The residual cuts

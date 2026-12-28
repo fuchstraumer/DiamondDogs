@@ -31,7 +31,7 @@ void IfftRadix4CS(
     in uint3 dispatchThreadID : SV_DispatchThreadID,
     in uint3 groupID : SV_GroupID)
 {
-    const bool transpose = IfftParams.Transpose;
+    const bool transpose = IfftParams.Transpose != 0u;
     const uint sliceBase = IFFT_SIZE * IFFT_SIZE * groupID.z;
     const uint laneStride = transpose ? IFFT_UNFUSED_SLOTS : 1u;
     const Radix4LineThread line = Radix4MapThread(transpose, IFFT_UNFUSED_SLOTS, dispatchThreadID.x, groupID.y);

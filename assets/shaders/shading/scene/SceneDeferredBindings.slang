@@ -46,8 +46,10 @@ public Texture2D<float4> SceneEmissiveTexture;
 [ls_extent_2d("1920", "1080")]
 public Texture2D<float> SceneDepthTexture;
 
+public extern struct TileArgsBuffer : IAtomicBuffer<uint>;
+
 [ls_element_count("8")]
-public RWStructuredBuffer<uint> TileArgs;
+public TileArgsBuffer TileArgs;
 
 [ls_element_count("1048576")]
 public RWStructuredBuffer<uint> TileLists;
@@ -75,11 +77,11 @@ public SamplerState SceneLinearSampler;
 
 [format("rgba16f")]
 [ls_extent_2d("1920", "1080")]
-public RWTexture2D<float4> SceneColorOutput;
+public WTexture2D<float4> SceneColorOutput;
 
 [format("r32f")]
 [ls_extent_2d("1920", "1080")]
-public RWTexture2D<float> OpaqueDepthOutput;
+public WTexture2D<float> OpaqueDepthOutput;
 
 internal float3 SceneClipToWorld(float4 clip, float4 invVp[4])
 {

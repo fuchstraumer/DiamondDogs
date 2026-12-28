@@ -73,7 +73,7 @@ internal float WaveSpacing(uint cascade)
 
 public struct IfftParameters
 {
-    bool Transpose;
+    uint Transpose;
     uint WaveSize;
     uint Log4WaveSize;
     uint Pad0;

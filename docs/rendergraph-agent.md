@@ -72,9 +72,21 @@ a fact when you learn it, delete it when it stops being true, and let git keep t
 
 ## 4. State (2026-12-27)
 
-**WebGPU parity is complete through step d** (item 3 below), 2026-12-27. All of it is committed but the pass timers, which she had
-staged and was reviewing: check `git log`. Left on the web: the `RunIf` fork (hers), mesh draws (WebGPU has none), views and
-texture arrays. The CC requests are all committed. No next task is chosen: ask her, or see item 5.
+**In flight: OceanFft's shaders for `wgsl` (item 5). Do this first.** The shader edits are in the working tree: 24 shader files, the new
+`OceanSurfaceMesh.slang`, `modules/Ocean/CMakeLists.txt` and `SurfaceLoom.cpp`. Not staged when this was written, and NOT run in OceanFft. Next:
+1. `git -C ../Lodestone status` and `log`. The Lodestone agent finished L1, L2, L4 and L5 on 2026-12-27, uncommitted then, with a second Slang
+   patch (`rg16f`, her decision). Our build compiles that checkout, so the first build here also builds Slang: allow for a long one. If another
+   edit is in progress there, wait.
+2. Build `OceanFft OceanFftTest PlanetView` and the usual set (section 3). Fix what the moved mesh stages break.
+3. `python docs/picture-check/shots.py after1`, then `shotcmp.py before1 after1`, with the OBS variable set. The baseline `before1` was made before the
+   edits AND before the new Slang. If a picture differs, split the two causes before you blame a shader (cook the old shaders with the new
+   tools). Expect the same bytes, or a small rounding change.
+4. Cook the 11 web modules for `wgsl` with the new cooker. Expect all of them, with the wave axis off for `wgsl` in SceneTemporal and Quadtree.
+5. Give her the review guide and the commit message. Tell her that the build needs the new Lodestone if she adds the `wgsl` target.
+
+**WebGPU parity (item 3) is complete and committed**, with two later changes: `14e46f99` (one time for the whole frame on PowerVR) and `7ec2f71a`
+(the web `Tick` honours `FrameSlots`). All three web tests pass on her phone (item 5 says how to run them). Left on the web: the `RunIf` fork
+(hers), views and texture arrays; WebGPU has no mesh draws. The branch on this machine is `workstream0`. The CC requests are all committed.
 
 **Built:** all six Compile stages, paths, runtime keys, `BindByName` and tags, groups, `AddIterated`, rings, `RunIf`, mesh draws,
 memory aliasing, async compute, NV12 views, `BindArray`, mip chains (`gpu_pyramid_loom`), debug modes, the shader binary cache
@@ -128,7 +140,7 @@ simulation graph on its own thread and compute queue beside the editor's graph. 
      2. **`DrawIndirectCount`: DONE 2026-12-27 (`21332bee`).** `RecordIndirectCountDraw`, and Realize refuses it without the
         feature (`DrawIndirectCountUnavailable`). `WebGpuLoomDrawTest` asks for it as Wanted: CountPath and `CountScene` run in her
         Chrome only; the built-in browser takes SinglePath and checks the refusal. Core and Vulkan did not change.
-     3. **Timestamps: DONE 2026-12-27, staged by her.** Her choice: split the compute pass when timestamps are on. She would
+     3. **Timestamps: DONE 2026-12-27 (`be86b725`).** Her choice: split the compute pass when timestamps are on. She would
         use timing inside a pass only on mobile, where profiling is not set up at all. `webgpu/src/PassTimers`; README, "Pass
         times". `GpuTiming.hpp` (RhiSystem) now has the result types of both backends.
         Lessons: the Emscripten binding does not pass on an undefined timestamp index, so a pass must write both. Two draws with no
@@ -141,7 +153,7 @@ simulation graph on its own thread and compute queue beside the editor's graph. 
      indirect arguments).
 4. **AddIterated body form** (`build(SequenceBuilder&, const Iteration&)`; the ring steps once per iteration): removes the
    `% N` tricks for 2 and 3 pass bodies. After it, a ring that adopts existing keys. She has not answered yet.
-5. **OceanFft on a phone (her long-term goal, asked 2026-12-27; not started, not approved).** Pixel 10 Pro XL, in Chrome, through WebGPU.
+5. **OceanFft on a phone (her long-term goal, asked 2026-12-27). The shader step is approved and in flight; the other steps are not approved.** Pixel 10 Pro XL, in Chrome, through WebGPU.
    The older plan and the phone pitfalls are in `docs/velox-integration-plan.md` (sections 4 and 5). I measured the shaders:
    - Cooked each of the 15 modules of OceanFft's bundle with `--target=wgsl` (the emscripten tree's host cooker). As they are, 1 of 15
      cooks (`ColorComposite`). WGSL has no read-write `rgba16float` storage texture, and every output is a `RWTexture`.
@@ -151,8 +163,26 @@ simulation graph on its own thread and compute queue beside the editor's graph. 
      `OceanAtmosphere` two `+=` on an output; `SceneTemporal` a `subgroupAdd` in non-uniform control flow; `SceneDeferred`
      `InterlockedOr` on a plain uint; `Quadtree` wave operations with no other path; `OceanRender` the mesh stages are in the same module;
      `NvproPyramid` an array of storage textures; `ImGuiDraw` `@interpolate` on a built-in; `Nv12Conversion` not needed.
-   - Limits: the FFT has 512 threads in a group. Baseline WebGPU allows 256, but her phone allows 1,024, and `WebGpuDeviceStage` gives the
-     device the limits of the adapter. So N = 512 can run there. The frame rate is not measured.
+   - Limits: `WebGpuDeviceStage` gives the device the limits of the adapter: 1,024 threads and 32 KB of group memory on her phone. The FFT at
+     N = 512 needs 48 KB, so it cannot run there. N = 256 needs 24 KB at most and fits, the fused kernels included.
+   - **Shaders: her direction (2026-12-27).** Lodestone's own features do the remapping: `IWriteStorageTexture2D`, `IAtomicBuffer<T>`, the
+     Capability axes, the policy file. Read `../Lodestone/USAGE.md` in full first. The Lodestone agent owns Lodestone and its Slang
+     submodule: never edit them. `docs/lodestone-wgsl-proposal.md` is superseded: use its measurements only.
+   - **Shader changes made 2026-12-27 (her yes), in the working tree. NOT run yet.** Write-only outputs are `WTexture*` with `.Store()`; `Transpose` is
+     a `uint`; `NodeCounts` and `TileArgs` are `IAtomicBuffer<uint>`; `s_NextCount` and `s_ClassMask` are `Atomic<uint>`; the quadtree counts with
+     `WaveActiveSum(1u)` and `WavePrefixSum(1u)`; the task and mesh stages are in the new module `OceanSurfaceMesh`, which imports `OceanRender`.
+     All cook for `spirv`: only Quadtree and 3 SceneDeferred shaders have other instructions (the moved mesh stages were not compared). For
+     `wgsl`, with the old tools, 8 of 11 cooked; OceanRender and SeaStateMask needed `rg16f`, and Quadtree the inert axis fix. Both exist now.
+     Lodestone now records `texture-formats-tier1` as a capability of a `wgsl` variant that writes `rg16f`. `BootstrapWebGpu` knows the name; check
+     that Loom's web capability callback passes it, and that the device stage asks for it (Wanted).
+     Other news from Lodestone: `IWriteStorageTexture2D` has `GetDimensions()`; `USAGE.md` 1.8 has the `wgsl` limits.
+     The wave axis must be off for `wgsl` in SceneTemporal and Quadtree (their wave paths diverge): add it to the policy files with the `wgsl` target.
+     **Before a build here, look at `git -C ../Lodestone status`:** our build compiles that checkout, unfinished edits included.
+     Picture check: `docs/picture-check` (not tracked): `shots.py <folder>` captures three seas as raw targets in about 10 s, `shotcmp.py <a> <b>`
+     compares, and `before1` is the baseline. Two launches give the same bytes. Foam needs the GaleFoam sea with
+     `ocean.settings.Sea.Choppiness` at 1.8 (from her; the default sea has none). `cookr.py` and `cookpin.py` cook modules alone, with a cooker
+     in the scratchpad that has the OLD Lodestone and Slang (`COOKER=cooker0`): good for a before and after.
+     Left: the pyramid, `ImGuiDraw`, and `BindingGroup` (3 groups at most on `wgsl`).
    - C++: the Loom passes hardly touch Vulkan, but their modules link `loom_vulkan`, and `ocean_simulation` links `rhi_system`. ColorPipe's
      composite, GpuPyramid, ImGui and the app shell are Vulkan only. `WebInputSource` (`modules/WebPlatform`, 2026-12-27) is the web input source.
    - **Phone check: DONE 2026-12-27** (PowerVR DXT-48-1536, driver 6967606, Android 17, Chrome 159, no flags). All three web tests

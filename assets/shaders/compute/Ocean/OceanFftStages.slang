@@ -104,9 +104,9 @@ internal ResolvedTexel ResolveTexel(half4 slice0Input, half4 slice1Input, uint2 
 
 internal void WriteResolvedTexel(uint3 id, ResolvedTexel texel)
 {
-    Displacement[id] = texel.Displacement;
-    Derivatives[id] = texel.Derivatives;
-    Whitecaps[id] = texel.Whitecaps;
+    Displacement.Store(id, texel.Displacement);
+    Derivatives.Store(id, texel.Derivatives);
+    Whitecaps.Store(id, texel.Whitecaps);
 }
 
 internal struct Radix4LineThread
