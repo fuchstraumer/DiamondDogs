@@ -982,6 +982,43 @@ TEST(Runtime, OnTriggerRunsOncePerTriggeredSubmit)
     EXPECT_EQ(DecideAndCommit(*compiled, ready, controls, plan), (std::vector<int32_t>{ k_FillPass }));
 }
 
+// The content compiler's case: a triggered pass meets a failed row, and a good object is supplied to that row later for
+// a reader. The trigger waits behind the failure, so without a cancel the pass writes over the good object.
+TEST(Runtime, CancelTriggerStopsAPassThatWaitsBehindAFailedRow)
+{
+    loom::CollectingSink sink;
+    const std::optional<loom::CompiledGraph> compiled = CompileHashGraphWith(loom::RunPolicy::OnTrigger, k_EveryFrame,
+                                                                             sink);
+    ASSERT_TRUE(compiled.has_value());
+
+    loom::FramePlan plan;
+    loom::PrepareFramePlan(*compiled, plan);
+    const std::vector<loom::ResourceState> supplied = AllComplete(*compiled);
+    std::vector<loom::ResourceState> failed = AllComplete(*compiled);
+    failed[compiled->ResourceIndexOf(k_Output.ToRef())].Readiness = loom::ResourceReadiness::Failed;
+
+    std::vector<uint64_t> reported;
+    std::vector<loom::PassControl> controls(compiled->PassCount());
+    const std::source_location here = std::source_location::current();
+    ASSERT_TRUE(loom::TriggerKey(*compiled, k_Fill.ToRef(), controls, here, sink, reported));
+
+    EXPECT_TRUE(DecideAndCommit(*compiled, failed, controls, plan).empty());
+    EXPECT_EQ(plan.Decisions[k_FillPass].Reason, loom::SkipReason::Failed);
+
+    std::vector<loom::PassControl> notCancelled = controls;
+    EXPECT_EQ(DecideAndCommit(*compiled, supplied, notCancelled, plan),
+              (std::vector<int32_t>{ k_FillPass, k_AgainPass }));
+
+    EXPECT_TRUE(loom::CancelTriggerKey(*compiled, k_Fill.ToRef(), controls, here, sink, reported));
+    EXPECT_EQ(DecideAndCommit(*compiled, supplied, controls, plan), (std::vector<int32_t>{ k_AgainPass }));
+    EXPECT_EQ(plan.Decisions[k_FillPass].Reason, loom::SkipReason::Policy);
+
+    // a cancel does not stop later triggers, and a pass that ran has nothing left to cancel
+    ASSERT_TRUE(loom::TriggerKey(*compiled, k_Fill.ToRef(), controls, here, sink, reported));
+    EXPECT_EQ(DecideAndCommit(*compiled, supplied, controls, plan), (std::vector<int32_t>{ k_FillPass, k_AgainPass }));
+    EXPECT_FALSE(loom::CancelTriggerKey(*compiled, k_Fill.ToRef(), controls, here, sink, reported));
+}
+
 // Set reports a change only for new bytes; the first Set always counts.
 TEST(Runtime, ParamsSetReportsOnlyNewBytes)
 {

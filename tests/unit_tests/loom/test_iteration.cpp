@@ -405,6 +405,62 @@ TEST(LoomIteration, TriggerKeyFiresSetsAndReportsUnknownKeysOnce)
     EXPECT_EQ(diag.Where.line(), here.line());
 }
 
+// CancelTrigger by family, group, sequence and pass clears the flags of those passes only. It returns true only when it
+// cleared one, and it shares the once-per-key report of Trigger.
+TEST(LoomIteration, CancelTriggerKeyClearsOnlyTheNamedPasses)
+{
+    loom::GraphBuilder graph{ "Test", "TestShaders" };
+
+    const auto buildJump = [](loom::DispatchBuilder& pass, const loom::Iteration&)
+    {
+        PlainDispatch(pass);
+    };
+
+    const auto buildStep = [&](loom::SequenceBuilder& step)
+    {
+        step.AddDispatch(k_Seed, k_OnTrigger, k_Graphics, PlainDispatch);
+        step.AddIterated(k_Jump, 2u, k_OnTrigger, k_Graphics, buildJump);
+        const loom::PassGroupScope telemetry = step.OpenGroup(k_Telemetry);
+        step.AddDispatch(k_Count, k_OnTrigger, k_Graphics, PlainDispatch);
+    };
+
+    graph.AddSequence(k_Step, buildStep);
+
+    loom::CollectingSink freezeSink;
+    std::optional<loom::FrozenGraph> frozen = loom::Freeze(graph.Record(), freezeSink);
+    ASSERT_TRUE(frozen.has_value());
+    const loom::CompiledGraph compiled = CompiledFrom(std::move(*frozen));
+
+    loom::CollectingSink sink;
+    std::vector<uint64_t> reported;
+    std::vector<loom::PassControl> controls(static_cast<size_t>(compiled.PassCount()));
+    const std::source_location here = std::source_location::current();
+
+    EXPECT_FALSE(loom::CancelTriggerKey(compiled, k_Step.ToRef(), controls, here, sink, reported));
+    EXPECT_TRUE(loom::TriggerKey(compiled, k_Step.ToRef(), controls, here, sink, reported));
+
+    EXPECT_TRUE(loom::CancelTriggerKey(compiled, k_Jump.ToRef(), controls, here, sink, reported));
+    EXPECT_EQ(TriggeredNames(compiled, controls), (std::vector<std::string_view>{ "Iterate.Seed", "Iterate.Count" }));
+    EXPECT_FALSE(loom::CancelTriggerKey(compiled, k_Jump.ToRef(), controls, here, sink, reported));
+
+    EXPECT_TRUE(loom::CancelTriggerKey(compiled, k_Telemetry.ToRef(), controls, here, sink, reported));
+    EXPECT_EQ(TriggeredNames(compiled, controls), (std::vector<std::string_view>{ "Iterate.Seed" }));
+
+    // one triggered pass of four is enough for true
+    EXPECT_TRUE(loom::CancelTriggerKey(compiled, k_Step.ToRef(), controls, here, sink, reported));
+    EXPECT_TRUE(TriggeredNames(compiled, controls).empty());
+
+    EXPECT_TRUE(loom::TriggerKey(compiled, k_Seed.ToRef(), controls, here, sink, reported));
+    EXPECT_TRUE(loom::CancelTriggerKey(compiled, k_Seed.ToRef(), controls, here, sink, reported));
+    EXPECT_FALSE(loom::CancelTriggerKey(compiled, k_Seed.ToRef(), controls, here, sink, reported));
+    EXPECT_TRUE(TriggeredNames(compiled, controls).empty());
+    EXPECT_EQ(sink.Diagnostics().size(), 0u);
+
+    EXPECT_FALSE(loom::CancelTriggerKey(compiled, k_Tail.ToRef(), controls, here, sink, reported));
+    EXPECT_FALSE(loom::TriggerKey(compiled, k_Tail.ToRef(), controls, here, sink, reported));
+    EXPECT_EQ(OnlyDiagnostic(sink).Code, loom::DiagnosticCode::LM706);
+}
+
 // A group with no OnTrigger pass is legal (a batch graph runs the same passes EveryFrame). Only a Trigger of it, which
 // fires nothing, reports LM707, once.
 TEST(LoomIteration, TriggerOfGroupWithNoOnTriggerPassWarnsOnce)

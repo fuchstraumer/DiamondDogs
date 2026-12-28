@@ -207,6 +207,7 @@ Public API: `webgpu/include/LoomGraph.hpp`. Built only in the Emscripten preset 
   - `BindByName` with a generated `Bindings` list needs a cook with both `spirv` and `spirv-modern-mutable`: a cook of the address profile alone does not list the buffers. Loom skips the names of blocks.
 - **Triggers, pass groups, iterated passes, rings, static params:** (See `tests/integration_tests/LoomIterateTest` for a worked example.)
   - `Graph::Trigger(key)` fires `OnTrigger` passes by `PassKey`, `SequenceKey`, `PassGroupKey`, or iterated family key.
+  - A trigger waits until its pass runs. It also waits behind a `Failed` row, and fires when that row is supplied again. `Graph::CancelTrigger(key)` withdraws it, and returns true when a pass was still triggered. Cancel before you supply the row again. The cancelled pass then skips by run policy, so its readers run on the old contents: cancel the triggered readers too if they must not. `Enable(pass, false)` is not a cancel: it keeps the trigger and stops the readers.
   - `sequence.OpenGroup(key)` / `PauseGroups()` group passes for triggering or predication.
   - `sequence.AddIterated(key, count, ...)` expands a fixed-count sequence of dispatches (`<key>.0` .. `<key>.N-1`).
   - `graph.DeclarePingPong(decl)` / `DeclareRing(decl, n)` create multi-buffered resources with `Initial()`, `Read(it)`, `Write(it)`, and `Last()` helpers.

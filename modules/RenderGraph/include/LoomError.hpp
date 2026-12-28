@@ -113,8 +113,8 @@ namespace loom
         LM703 = 703, // A params key was never set before the tick
         LM704 = 704, // Set with a type other than the key's
         LM705 = 705, // A pipeline failed to compile
-        LM706 = 706, // Warning: Trigger names no compiled pass, family, sequence or group
-        LM707 = 707, // Warning: Trigger names a family, sequence or group with no OnTrigger pass
+        LM706 = 706, // Warning: Trigger or CancelTrigger names no compiled pass, family, sequence or group
+        LM707 = 707, // Warning: Trigger or CancelTrigger names a family, sequence or group with no OnTrigger pass
         LM708 = 708, // Write names no CpuAccess::Upload buffer, or gives more bytes than the buffer has
         LM709 = 709, // Warning: the ResourceContext did not register the graph's timeline
         LM710 = 710, // RealizeInputs::SoleQueue is set, and the graph needs a graphics queue

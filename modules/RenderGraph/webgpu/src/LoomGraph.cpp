@@ -367,6 +367,21 @@ namespace
         return TriggerKey(impl->Compiled, group.ToRef(), impl->Controls, where, impl->Sink, impl->UnknownTriggers);
     }
 
+    bool Graph::CancelTrigger(PassKey pass, std::source_location where)
+    {
+        return CancelTriggerKey(impl->Compiled, pass.ToRef(), impl->Controls, where, impl->Sink, impl->UnknownTriggers);
+    }
+
+    bool Graph::CancelTrigger(SequenceKey sequence, std::source_location where)
+    {
+        return CancelTriggerKey(impl->Compiled, sequence.ToRef(), impl->Controls, where, impl->Sink, impl->UnknownTriggers);
+    }
+
+    bool Graph::CancelTrigger(PassGroupKey group, std::source_location where)
+    {
+        return CancelTriggerKey(impl->Compiled, group.ToRef(), impl->Controls, where, impl->Sink, impl->UnknownTriggers);
+    }
+
     std::string Graph::ExplainLastTick() const
     {
         return loom::ExplainLastTick(impl->Compiled, impl->Plan);

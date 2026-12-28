@@ -149,6 +149,12 @@ namespace loom
         // Each OnTrigger pass of the sequence, or of the pass group (SequenceBuilder::OpenGroup)
         bool Trigger(SequenceKey sequence, std::source_location where = std::source_location::current());
         bool Trigger(PassGroupKey group, std::source_location where = std::source_location::current());
+        // Withdraws a Trigger whose passes did not run yet, for the same keys. Returns true when at least one pass was
+        // still triggered. A pass that was submitted is no longer triggered. Passes that read what a cancelled pass
+        // writes run on the old contents, unless you cancel them too.
+        bool CancelTrigger(PassKey pass, std::source_location where = std::source_location::current());
+        bool CancelTrigger(SequenceKey sequence, std::source_location where = std::source_location::current());
+        bool CancelTrigger(PassGroupKey group, std::source_location where = std::source_location::current());
         // The last Tick's decisions as text: each pass, "ran" or why it skipped.
         [[nodiscard]] std::string ExplainLastTick() const;
 

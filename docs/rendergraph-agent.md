@@ -70,19 +70,22 @@ a fact when you learn it, delete it when it stops being true, and let git keep t
 - `lldb` with commands on stdin gives stacks; `cdb.exe` does not start on this machine. Bash heredocs with quotes fail: write
   Python to the scratchpad.
 
-## 4. State (2026-12-27)
+## 4. State (2026-12-28)
 
-**In flight: OceanFft's shaders for `wgsl` (item 5). Do this first.** The shader edits are in the working tree: 24 shader files, the new
-`OceanSurfaceMesh.slang`, `modules/Ocean/CMakeLists.txt` and `SurfaceLoom.cpp`. Not staged when this was written, and NOT run in OceanFft. Next:
-1. `git -C ../Lodestone status` and `log`. The Lodestone agent finished L1, L2, L4 and L5 on 2026-12-27, uncommitted then, with a second Slang
-   patch (`rg16f`, her decision). Our build compiles that checkout, so the first build here also builds Slang: allow for a long one. If another
-   edit is in progress there, wait.
-2. Build `OceanFft OceanFftTest PlanetView` and the usual set (section 3). Fix what the moved mesh stages break.
-3. `python docs/picture-check/shots.py after1`, then `shotcmp.py before1 after1`, with the OBS variable set. The baseline `before1` was made before the
-   edits AND before the new Slang. If a picture differs, split the two causes before you blame a shader (cook the old shaders with the new
-   tools). Expect the same bytes, or a small rounding change.
-4. Cook the 11 web modules for `wgsl` with the new cooker. Expect all of them, with the wave axis off for `wgsl` in SceneTemporal and Quadtree.
-5. Give her the review guide and the commit message. Tell her that the build needs the new Lodestone if she adds the `wgsl` target.
+**In flight: `Graph::CancelTrigger` (2026-12-28), in the working tree, for her review.** The content compiler agent asked for it: a trigger
+waits behind a `Failed` row and fires when the row is supplied again. Pass, family, sequence and group keys, both backends
+(`SetTriggered` in `DecideRuns.cpp`). Tests: `loom_tests`, `LoomImageTest`, `LoomIterateTest`, `WebGpuLoomImageTest`; 7 of 7 plants caught.
+When it is committed, `GpuBatch` can cancel in place of its own wait (the other agent's work).
+
+**OceanFft's shaders for `wgsl` (item 5): DONE, committed in `0117ab07`, checked 2026-12-28** with the new Lodestone and Slang.
+- Picture: 36 of 36 captures have the same bytes as `before1`. A plant in `OceanSurfaceMeshGBufferFS` changed 15 of them, so the mesh path is covered.
+- All 11 web modules cook for `wgsl` and pass Tint. Quadtree needs `spirv` and `wgsl` in ONE cook, because no axis varies on `wgsl` and its
+  inert claim needs a target that measures it. The wave axis is off for `wgsl` (`docs/picture-check/pin.toml`).
+- A cooker in our native tree has no Tint (`TargetValidatorUnavailable`). Use Lodestone's own:
+  `../Lodestone/build/ninja-clang-cl/tools/cooker_console/RelWithDebInfo`, which the emscripten tree uses too.
+- No WGSL output has run in a browser. The build has no `wgsl` target for these modules yet: that is the next step, not approved.
+- **`OceanFftTest` fails 25 checks, and did on 2026-12-14 too** (the msvc tree): `NvproPyramid` is not in the Ocean bundle (22), two Quadtree queries,
+  one CPU cutoff. So no test checks the FFT numbers now.
 
 **WebGPU parity (item 3) is complete and committed**, with two later changes: `14e46f99` (one time for the whole frame on PowerVR) and `7ec2f71a`
 (the web `Tick` honours `FrameSlots`). All three web tests pass on her phone (item 5 says how to run them). Left on the web: the `RunIf` fork
@@ -153,7 +156,7 @@ simulation graph on its own thread and compute queue beside the editor's graph. 
      indirect arguments).
 4. **AddIterated body form** (`build(SequenceBuilder&, const Iteration&)`; the ring steps once per iteration): removes the
    `% N` tricks for 2 and 3 pass bodies. After it, a ring that adopts existing keys. She has not answered yet.
-5. **OceanFft on a phone (her long-term goal, asked 2026-12-27). The shader step is approved and in flight; the other steps are not approved.** Pixel 10 Pro XL, in Chrome, through WebGPU.
+5. **OceanFft on a phone (her long-term goal, asked 2026-12-27). The shader step is done; the other steps are not approved.** Pixel 10 Pro XL, in Chrome, through WebGPU.
    The older plan and the phone pitfalls are in `docs/velox-integration-plan.md` (sections 4 and 5). I measured the shaders:
    - Cooked each of the 15 modules of OceanFft's bundle with `--target=wgsl` (the emscripten tree's host cooker). As they are, 1 of 15
      cooks (`ColorComposite`). WGSL has no read-write `rgba16float` storage texture, and every output is a `RWTexture`.
@@ -168,7 +171,7 @@ simulation graph on its own thread and compute queue beside the editor's graph. 
    - **Shaders: her direction (2026-12-27).** Lodestone's own features do the remapping: `IWriteStorageTexture2D`, `IAtomicBuffer<T>`, the
      Capability axes, the policy file. Read `../Lodestone/USAGE.md` in full first. The Lodestone agent owns Lodestone and its Slang
      submodule: never edit them. `docs/lodestone-wgsl-proposal.md` is superseded: use its measurements only.
-   - **Shader changes made 2026-12-27 (her yes), in the working tree. NOT run yet.** Write-only outputs are `WTexture*` with `.Store()`; `Transpose` is
+   - **Shader changes made 2026-12-27 (her yes), committed in `0117ab07`.** Write-only outputs are `WTexture*` with `.Store()`; `Transpose` is
      a `uint`; `NodeCounts` and `TileArgs` are `IAtomicBuffer<uint>`; `s_NextCount` and `s_ClassMask` are `Atomic<uint>`; the quadtree counts with
      `WaveActiveSum(1u)` and `WavePrefixSum(1u)`; the task and mesh stages are in the new module `OceanSurfaceMesh`, which imports `OceanRender`.
      All cook for `spirv`: only Quadtree and 3 SceneDeferred shaders have other instructions (the moved mesh stages were not compared). For

@@ -409,6 +409,7 @@ namespace
     }
 
     // Trigger of a key that names nothing returns false and reports LM706 once; Trigger of a family key finds it.
+    // CancelTrigger of the sequence or the group withdraws it, and finds nothing the second time.
     int32_t CheckTriggerKeys(loom::Graph& graph, const loom::CollectingSink& sink)
     {
         int32_t failures = 0;
@@ -432,6 +433,20 @@ namespace
         if (!graph.Trigger(k_ScanStep))
         {
             std::cerr << "Trigger of the family key found no family\n";
+            ++failures;
+        }
+
+        const bool sequenceCancelled = graph.CancelTrigger(k_Steps);
+        const bool familyAgain = graph.CancelTrigger(k_ScanStep);
+        graph.Trigger(k_Work);
+        const bool groupCancelled = graph.CancelTrigger(k_Work);
+        const bool sequenceAgain = graph.CancelTrigger(k_Steps);
+
+        if (!sequenceCancelled || familyAgain || !groupCancelled || sequenceAgain)
+        {
+            std::cerr << std::format("CancelTrigger returned {} (sequence), {} (family again), {} (group) and {} "
+                                     "(sequence again), expected true, false, true and false\n",
+                                     sequenceCancelled, familyAgain, groupCancelled, sequenceAgain);
             ++failures;
         }
 
