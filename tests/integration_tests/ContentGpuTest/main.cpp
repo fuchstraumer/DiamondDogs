@@ -29,9 +29,11 @@
 #include "Queue.hpp"
 #include "Semaphore.hpp"
 #include "ShaderBundle.hpp"
+#include "ShaderRefusal.hpp"
 #include "SpineNeeds.hpp"
 #include "async/Scheduler.hpp"
 #include "async/Task.hpp"
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstddef>
@@ -72,14 +74,18 @@
 // 10. Two programs with a shared recipe: one of them runs it. A pass of the other reads the image while the GPU is
 //     blocked and the image is freed.
 // 11. An image that the context refuses: the run fails after it was recorded, and so does the run that reads it. The
-//     program works again afterwards.
+//     program works again afterwards. Then the same failure in a program whose rows still hold images that are freed.
 // 12. The stated GPU memory of a run stays held until the GPU has finished, also when the result is shown already.
+// 13. A shader that the driver refuses: the run and its reader fail. A good image from another program can still be read
+//     in the program with the bad shader.
 // Synchronization validation is on, so a missing barrier prints a message, and the run fails.
 
 namespace
 {
     constexpr uint64_t k_TimeoutNs = 10'000'000'000ull;
     constexpr int32_t k_MaxSchedulerTicks = 100;
+    // LM705 of scenario 13
+    constexpr int32_t k_ExpectedLoomErrors = 1;
     constexpr std::chrono::seconds k_FreeTimeout{ 2 };
     constexpr std::chrono::duration<double> k_DeltaTime{ 1.0 / 60.0 };
 
@@ -1255,6 +1261,25 @@ namespace
         return failures;
     }
 
+    // Ticks until the worker has seen each destroy and has freed the images. False after a timeout.
+    bool TickUntilFreed(ContentLoop& loop, const ResourceContext& resources)
+    {
+        const auto deadline = std::chrono::steady_clock::now() + k_FreeTimeout;
+
+        for (int32_t tick = 0; tick < 10 || resources.Counters().RetirementsPending > 0; ++tick)
+        {
+            if (std::chrono::steady_clock::now() > deadline)
+            {
+                return false;
+            }
+
+            loop.Tick();
+            std::this_thread::sleep_for(std::chrono::milliseconds{ 2 });
+        }
+
+        return true;
+    }
+
     // Scenario 11: the context refuses an image that a recorded run needs.
     int32_t CheckRefusedImage(ContentLoop& loop, cc::GpuBatch& batch, const cc::KindRegistry& registry,
                               const ResourceContext& resources)
@@ -1304,18 +1329,9 @@ namespace
             return failures + Fail("refused image: the good file was refused");
         }
 
-        const auto deadline = std::chrono::steady_clock::now() + k_FreeTimeout;
-
-        // The worker must have seen the destroy of the failed run's image, and must have freed the image.
-        for (int32_t tick = 0; tick < 10 || resources.Counters().RetirementsPending > 0; ++tick)
+        if (!TickUntilFreed(loop, resources))
         {
-            if (std::chrono::steady_clock::now() > deadline)
-            {
-                return failures + Fail("refused image: the image of the failed run was not freed");
-            }
-
-            loop.Tick();
-            std::this_thread::sleep_for(std::chrono::milliseconds{ 2 });
+            return failures + Fail("refused image: the image of the failed run was not freed");
         }
 
         // The first node alone. A trigger that the failed second node had left would run its pass now, and write to an
@@ -1338,6 +1354,54 @@ namespace
         const std::vector<float> expected(16, 6.0f);
 
         return failures + CheckSamples("refused image, then a good one", samples, expected, 6.0f);
+    }
+
+    // Scenario 11, second part: Loom's rows still hold the freed images of a run that worked. The reader of the refused
+    // image must not run on them.
+    int32_t CheckRefusedImageAfterGoodOne(ContentLoop& loop, cc::GpuBatch& batch, const cc::KindRegistry& registry,
+                                          const ResourceContext& resources)
+    {
+        const std::string fiveRows = ReplaceAll(std::string{ k_RefusedImageFile }, "\"Height\": 4", "\"Height\": 5");
+        const std::string goodFile = ReplaceAll(fiveRows, "@W@", "4");
+        const std::string refusedFile = ReplaceAll(fiveRows, "@W@", "0");
+        const std::optional<cc::GpuProgramId> program = AddProgramOf(loop, batch, registry, goodFile);
+        const std::optional<cc::IngestResult> good =
+            program.has_value() ? BindFile(loop, batch, *program, goodFile) : std::nullopt;
+        const std::optional<cc::IngestResult> refused =
+            program.has_value() ? BindFile(loop, batch, *program, refusedFile) : std::nullopt;
+
+        if (!good.has_value() || !refused.has_value())
+        {
+            return Fail("refused image after a good one: a file was refused");
+        }
+
+        cc::Executor& executor = loop.GetExecutor();
+        executor.SetTransientBudget(0);
+
+        {
+            cc::Root root{ executor };
+            root.Retarget(good->NodeRecipes[1], cc::Transience::Transient);
+
+            if (!loop.TickUntilShown(root, good->NodeRecipes[1]))
+            {
+                return Fail("refused image after a good one: the good run did not show");
+            }
+        }
+
+        if (!TickUntilFreed(loop, resources))
+        {
+            return Fail("refused image after a good one: the good images were not freed");
+        }
+
+        cc::Root root{ executor };
+        root.Retarget(refused->NodeRecipes[1], cc::Transience::Transient);
+
+        if (loop.TickUntilShown(root, refused->NodeRecipes[1]))
+        {
+            return Fail("refused image after a good one: the run succeeded");
+        }
+
+        return 0;
     }
 
     // Scenario 12: the memory of a run belongs to it until the GPU has finished.
@@ -1399,6 +1463,102 @@ namespace
         return failures;
     }
 
+    // Scenario 13: a pass that Loom was asked to run can never run, because its shader was refused.
+    int32_t CheckRefusedShader(ContentLoop& loop, cc::GpuBatch& batch, const cc::KindRegistry& registry,
+                               const ResourceContext& resources, loom::CollectingSink& loom_sink)
+    {
+        if (loom_sink.ErrorCount() != 0)
+        {
+            return Fail("refused shader: Loom reported an error before this scenario");
+        }
+
+        const std::string failedFile = ChainFile("gpufield.", "20.0");
+        const std::string goodFile = ChainFile("gpufield.", "21.0");
+        cc::Executor& executor = loop.GetExecutor();
+        executor.SetTransientBudget(cc::k_DefaultTransientBudgetBytes);
+        std::optional<cc::GpuProgramId> badProgram;
+
+        {
+            const ShaderRefusal refusal;
+            cc::Root root{ executor };
+            badProgram = AddProgramOf(loop, batch, registry, failedFile);
+            const std::optional<cc::IngestResult> failed =
+                badProgram.has_value() ? BindFile(loop, batch, *badProgram, failedFile) : std::nullopt;
+
+            if (!failed.has_value())
+            {
+                return Fail("refused shader: the file was refused");
+            }
+
+            root.Retarget(failed->NodeRecipes[k_Total], cc::Transience::Transient);
+
+            if (loop.TickUntilShown(root, failed->NodeRecipes[k_Total]))
+            {
+                return Fail("refused shader: the run succeeded");
+            }
+
+            const cc::ContentError error = root.View().Error;
+
+            if (error.Code != cc::ContentErrorCode::InputFailed || error.Origin != failed->NodeRecipes[k_Raised])
+            {
+                return Fail("refused shader: the target does not say that its input failed");
+            }
+        }
+
+        int32_t failures = 0;
+        const auto isRefusedShader = [](const loom::Diagnostic& diagnostic)
+        {
+            return diagnostic.Code == loom::DiagnosticCode::LM705;
+        };
+
+        if (loom_sink.ErrorCount() != k_ExpectedLoomErrors || std::ranges::none_of(loom_sink.Diagnostics(), isRefusedShader))
+        {
+            PrintLoomDiagnostics(loom_sink);
+            failures += Fail("refused shader: Loom did not report one shader");
+        }
+
+        if (!TickUntilFreed(loop, resources))
+        {
+            return failures + Fail("refused shader: the images of the failed runs were not freed");
+        }
+
+        // a program with a good shader makes raised
+        const std::optional<cc::GpuProgramId> goodProgram = AddProgramOf(loop, batch, registry, goodFile);
+        const std::optional<cc::IngestResult> good =
+            goodProgram.has_value() ? BindFile(loop, batch, *goodProgram, goodFile) : std::nullopt;
+
+        if (!good.has_value())
+        {
+            return failures + Fail("refused shader: the good file was refused");
+        }
+
+        cc::Root raisedRoot{ executor };
+        raisedRoot.Retarget(good->NodeRecipes[k_Raised], cc::Transience::Transient);
+
+        if (!loop.TickUntilShown(raisedRoot, good->NodeRecipes[k_Raised]))
+        {
+            return failures + Fail("refused shader: the good program did not work");
+        }
+
+        // total runs in the program with the bad shader, and reads the good image. If Loom still had the trigger of the
+        // failed pass, it would skip total forever.
+        if (!BindFile(loop, batch, *badProgram, goodFile).has_value())
+        {
+            return failures + Fail("refused shader: the program refused the good file");
+        }
+
+        cc::Root totalRoot{ executor };
+        totalRoot.Retarget(good->NodeRecipes[k_Total], cc::Transience::Transient);
+
+        if (!loop.TickUntilShown(totalRoot, good->NodeRecipes[k_Total]))
+        {
+            return failures + Fail("refused shader: the reader of the good image did not run");
+        }
+
+        return failures + CheckSamples("refused shader, then a good image", loop.ReadShown(totalRoot),
+                                       CpuReference(registry, ChainFile("field.", "21.0"), k_Total), 22.5f);
+    }
+
     int32_t RunTest(HeadlessBoot& boot)
     {
         ResourceContext& resources = boot.Gpu.Resources();
@@ -1446,12 +1606,14 @@ namespace
                 failures += CheckEqualNodes(loop, batch, registry);
                 failures += CheckSharedRecipe(loop, batch, registry, device);
                 failures += CheckRefusedImage(loop, batch, registry, resources);
+                failures += CheckRefusedImageAfterGoodOne(loop, batch, registry, resources);
                 failures += CheckHeldMemory(loop, batch, registry, device);
+                failures += CheckRefusedShader(loop, batch, registry, resources, loomSink);
             }
 
         }
 
-        if (loomSink.ErrorCount() != 0)
+        if (loomSink.ErrorCount() != k_ExpectedLoomErrors)
         {
             PrintLoomDiagnostics(loomSink);
             ++failures;

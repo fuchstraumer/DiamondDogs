@@ -1078,6 +1078,13 @@ namespace cc
 
         Ended.push_back(std::move(ended));
 
+        // Loom would keep the trigger. It would then skip every reader of this node's rows, and could run the pass later on
+        // an image that is destroyed by then.
+        if (!ran && node.IsTriggered)
+        {
+            program.Graph->CancelTrigger(*node.Pass);
+        }
+
         const int32_t index = static_cast<int32_t>(&node - program.Nodes.data());
         std::erase(program.InFlight, index);
         node.PendingOutputs.clear();

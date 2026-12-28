@@ -85,6 +85,9 @@ A mesh program with no task stage creates its mesh shader with `VK_SHADER_CREATE
 stage is then bound to null, and a draw with a null task stage is valid only when the mesh shader has that flag
 (08694). LoomMeshTest always has a task stage, so PlanetView's T0 terrain draw (mesh stage only) found this.
 
+`ShaderProgram::CreateFromBinary` returns the error of a shader that the driver refuses, in Debug too. It does not assert,
+because Loom calls it on its compile thread and reports the error as LM705 (`ContentGpuTest`, scenario 13).
+
 ### Shader binary cache
 
 `ShaderBinaryCache` (`shaders/ShaderBinaryCache.hpp`) keeps shader object binaries (`vkGetShaderBinaryDataEXT`) on

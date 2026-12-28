@@ -26,7 +26,7 @@ Topic-indexed log of design decisions, subtle invariant proofs, GPU retirement b
 | CC-GPU-02 | GPU | Fixed | Direct per-program timeline retirement fixed 38 leaked freed images (2026-12-26) and avoided `k_MaxConsumerTimelines=4` / `PendingValue` traps | `DestroyIfUnneeded`, `DestroyFinishedImages`, `ContentGpuTest` |
 | CC-GPU-03 | GPU | Verified | Cached-image re-supply via `ResourceContext::ReferenceResource` with pre-commit checks | `GpuBatch::Record` |
 | CC-GPU-04 | GPU | Fixed | Two equal nodes crashed; an image that two programs read was freed too early (2026-12-28) | `GpuBatch::Record`, `UsedBy` |
-| CC-GPU-05 | GPU | Fixed | A pass that failed stayed triggered in Loom and could run later on a destroyed image (2026-12-28) | `TriggerRecorded` |
+| CC-GPU-05 | GPU | Fixed | A pass that failed stayed triggered in Loom: it could run later on a destroyed image, or block its readers forever (2026-12-28) | `TriggerRecorded`, `CancelTrigger`, `ShaderRefusal` |
 | CC-TEST-01 | Tests | Audited | Planted-fault verification record across CPU/GPU suites and two known weaker test assertions | `content_compiler_tests`, `ContentGpuTest` |
 
 ---
@@ -185,8 +185,10 @@ Topic-indexed log of design decisions, subtle invariant proofs, GPU retirement b
 - **Trap:** Loom clears a trigger only when the pass runs. A pass with a failed input stays triggered, and runs as soon as the input row gets a good image, on an output image that is destroyed by then. A planted fault crashed the test program.
 - **Rejected, `Enable(pass, false)`:** a disabled pass counts as a skipped writer, so readers of a good image in its row are skipped forever (`Propagated`).
 - **Chosen:** the batch waits for its images itself, and triggers a pass only when no image and no input of it has failed. Loom then sees no failed row of ours.
-- **What remains:** a pass with `PipelineFailed` stays triggered. It never runs, because that is permanent.
-- **Not covered by a test:** the check that a node waits until its inputs are triggered (the images have always arrived in order), `PipelineFailed`, and a lost program.
+- **A failure after the trigger** (a shader that the driver refuses) needs `Graph::CancelTrigger`, for the failed pass and for each triggered reader. The first version left them triggered, because the failed pass can never run. But Loom also skips every reader of a row whose pass is stuck. A run that read a good image from another program in that row never ended (scenario 13, seen to fail first).
+- **Rejected, `CancelTrigger` in place of the wait:** a run can fail while one of its images is still on its way, and the batch must receive that image to destroy it.
+- **How scenario 13 works:** `ShaderRefusal.cpp` defines `vkGetDeviceProcAddr` in the test program, so that one shader create fails with no validation message. It found that `RhiAssert` ended the program in Debug before Loom could report LM705.
+- **Not covered by a test:** the check that a node waits until its inputs are triggered (the images have always arrived in order), and a lost program.
 
 ### [CC-GPU-01] One Loom Graph per Authored Shape (`Decided` · 2026-11-27 / 2026-11-28)
 - **Symbols / Files:** `gpu/include/GpuBatch.hpp`, `gpu/src/GpuBatch.cpp`, `assets/shaders/compute/ContentCompiler/ContentFields.slang`

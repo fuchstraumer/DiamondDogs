@@ -6,7 +6,6 @@
 #include "RhiFlags.hpp"
 #include "RhiHandle.hpp"
 #include "RhiResult.hpp"
-#include "RhiAssert.hpp"
 #include "RhiDefines.hpp"
 #include "RhiTypes.hpp"
 #include "ShaderTypes.hpp"
@@ -445,7 +444,6 @@ namespace rhi
                                               stages_to_create,
                                               cache,
                                               std::span{ &createdShader, 1u });
-                RhiAssert(result);
 
                 Shaders.emplace_back(createdShader);
                 UsedStages.emplace_back(createInfo.stage);
@@ -532,9 +530,8 @@ namespace rhi
                                               stages_to_create,
                                               cache,
                                               createdShaders);
-                RhiAssert(result);
 
-                
+                // also after a failure, so that the destructor destroys the stages that were created
                 Shaders.append_range(createdShaders);
                 UsedStages.append_range(createInfos | std::views::transform(&VkShaderCreateInfoEXT::stage));
 

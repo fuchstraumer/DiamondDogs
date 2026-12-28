@@ -9,6 +9,8 @@ set_target_properties(content_gpu_test_shaders PROPERTIES FOLDER "Tests/Integrat
 
 ADD_INTEGRATION_TEST(ContentGpuTest
     "main.cpp"
+    "ShaderRefusal.hpp"
+    "ShaderRefusal.cpp"
     "../fixtures/HeadlessBoot.hpp"
     "../fixtures/HeadlessBoot.cpp")
 add_dependencies(ContentGpuTest content_gpu_test_shaders)

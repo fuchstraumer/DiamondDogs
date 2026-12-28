@@ -40,16 +40,16 @@ Do not copy those documents here. `docs/audit.md` gets one pointer line per sess
 - **Design scope can grow; build scope needs a consumer** (her words on 2026-11-06, in the plan section "Beyond
   content"). The first consumer is now PlanetGen's long runs. Noise mode A and B and FX come later.
 
-## 3. State (2026-12-28, on the laptop, branch `workstream1` at `dedd15d5`)
+## 3. State (2026-12-28, on the laptop, branch `workstream1` at the merge `07288a94`)
 
 ### Resume here
 
 1. **Section 7 comes first, then tectonics (her decision, 2026-12-28).** Section 10 has the order. **Steps A and B are built (2026-12-28), and wait for her review.** Next is C, on her
    word. C needs a rule from her: who holds a recipe id. My pick, told to her and not answered: a graph keeps its recipes alive while it is open, and `cc` frees the rest once nothing uses them.
-   - **She merges `workstream0` when the Loom agent has built `CancelTrigger`.** After the merge: build, run every suite that links `cc` and `loom_tests`, then look at
-     `TriggerRecorded` in `GpuBatch.cpp`. With `CancelTrigger`, a failed pass can be cancelled. Decide with her whether that replaces our workaround (`HISTORY.md`, CC-GPU-05)
-     or only covers `PipelineFailed`. Scenario 11 of `ContentGpuTest` must still pass. Her reason: the PlanetGen agent changes a lot of code on BARKBOX now. After section 7
-   she merges `workstream0`, and tectonics is built on the newest PlanetGen (which also compresses its files through the OS).
+   - **`workstream0` is merged (2026-12-28, `07288a94`), with Loom's `CancelTrigger`.** I did it on her word, with steps A and B in a stash. They are back in the working
+     tree on top of the merge, and she reviews them there.
+   - **`CancelTrigger` is in use (2026-12-28, her yes), not committed.** `EndRun` cancels for each failed run that was triggered. Our wait stays (`HISTORY.md`, CC-GPU-05). Scenario 13 of
+     `ContentGpuTest` was seen to hang without it. On the way: `RhiAssert` in `ShaderProgram.cpp` ended the program in Debug when the driver refused a shader. I removed it; the error is returned.
    - `docs/content-compiler-tectonics-plan.md`: the plan for the first long kind, with four questions for her. Not reviewed.
      Check it against the new PlanetGen code before the build. Two faults and two gaps found on a fresh read (2026-12-28) are at its end, under "Corrections".
    - Section 10: what is left of section 7, in the order to build.
@@ -73,10 +73,9 @@ Do not copy those documents here. `docs/audit.md` gets one pointer line per sess
   the commit gap fixed (`b4060cfc`). No real kind uses any of them yet.
 - Committed: section 9, parts 1 to 4 (`b33ea57a`). The payload tags (`7730f310`). Section 9, part 5 (`f8393bdb`) and part 6 (`5ae8bfbb`).
 - Everything above is in `master` (`0c4b6f30`). No `cc` code changed after `5ae8bfbb`. 
-- **Not committed (2026-12-28):** steps A and B of section 10 (`gpu/`, the executor, the memory queue, `test_recorded_runs.cpp`, `ContentGpuTest`), and a fix of a `foundation` test
+- **Not committed (2026-12-28), on top of the merge:** steps A and B of section 10 (`gpu/`, the executor, the memory queue, `test_recorded_runs.cpp`, `ContentGpuTest`), and a fix of a `foundation` test
   (`test_mwsr_queue.cpp` compared before it joined its reader).
-- **Loom:** I sent the request for `Graph::CancelTrigger(PassKey)` on 2026-12-28, on her word, and the Loom agent builds it on `workstream0`. `cc` works without it. Another message to
-  that agent needs her word again.
+- **Loom:** `Graph::CancelTrigger` is built and merged (`037df3b8`). `cc` calls it. Another message to the Loom agent needs her word again.
 - **Branches (2026-12-28):** each machine has one. All agents on this laptop use `workstream1`; BARKBOX uses `workstream0`. She merges both into `master`. The laptop sessions share this
   checkout, so one build runs in a tree at a time.
 - `docs/` is ignored by git. Plans that live for a short time, such as `content-compiler-tectonics-plan.md`, stay out of git on purpose. Do not ask her to add them.
@@ -95,9 +94,9 @@ bad `cc.Source` node in a graph file, the root that keeps its outputs after its 
 | Source files | `cc.Source`, `SourceTable`, `Artifact::ReadBytes`, `"file"` in graph files. The key is the hash of the contents. |
 | `WorkerThreads` | In `foundation/async`: `co_await workers.Run(work)`, no lock. `Executor::UseWorkers`, `Context::Workers`. |
 
-**Last results**, of 2026-12-28 on the merged code (`workstream1` at `dedd15d5`, clang-cl Debug, `build/ninja-clang-cl`, zero validation messages): `content_compiler_tests` 229,
-`foundation_tests` 411, `agent_tools_tests` 68, `loom_tests` 381, `planet_patch_tests` 29, `ContentGpuTest`, the climate kinds test. After steps A and B: `content_compiler_tests` 246,
-`ContentGpuTest` twelve scenarios, the others that link `cc` the same; `agent_tools_tests` and `loom_tests` were not run again. **MSVC was not run, and Release was not run.**
+**Last results**, of 2026-12-28 on the merge `07288a94` with steps A and B (clang-cl Debug, `build/ninja-clang-cl`, zero validation messages): `content_compiler_tests` 246,
+`foundation_tests` 413, `loom_tests` 383, `planet_patch_tests` 29, `ContentGpuTest` thirteen scenarios, `rhi_system_tests` 69, the climate kinds test, `LoomImageTest`, `LoomIterateTest`, `LoomComputeTest`,
+`LoomDrawTest`, `LoomMeshTest`. Before the cancel: `LoomAsyncTest`, `LoomThreadsTest`. The PlanetGen programs and `ContentCooker` build. `agent_tools_tests` was last run before the merge (68). **MSVC was not run, and Release was not run.**
 
 ### Built before, committed
 
@@ -128,7 +127,7 @@ Keys (encoding version 2), recipes, ingestion, several outputs per kind, the exe
 - **The memory budget:** only the GPU field kinds state it. Both default budgets come from the machine, so an app need not set one.
 - **RAM and disk:** committed results that are not on disk stay in RAM: about 19 MB for each committed erosion patch and 12.6 MB for a climate
   sphere of order 8 (computed from the sizes, not measured). All `planet.*` kinds are `MemoryOnly`. `StoreUse::Disk` on them would end that; it is Neon's and PlanetGen's code.
-- **GPU:** no test for a pipeline that fails, for a lost device, or for the teardown of two programs that wait for each other.
+- **GPU:** no test for a lost device, or for the teardown of two programs that wait for each other.
 - **Large:** no CPU to GPU edge. Artifacts have no domain (a sphere field is stored as N x 1). No variable count of
   inputs. No early cutoff, no verify mode, no store of authored graphs. Noise mode A and B are not kinds yet.
 
@@ -175,6 +174,8 @@ counts validation messages.
 
 ## 5. Log
 
+- **2026-12-28 (merge).** Merged `workstream0` on her word while she reviews steps A and B. All suites pass, and the merge changed one line of `cc`: the store asks for plain files. `git stash push`
+  with paths fails halfway here, because `docs` is ignored: the stash is complete, but the files stay and are staged. Compare them with the stash, then restore those paths from HEAD.
 - **2026-12-28.** Built steps A and B of section 10. The crash was seen in a test before the fix. Found on the way: an image that two programs share was freed too early, and a failed
   pass stayed triggered in Loom. She asked for Loom errors in one package at the end of the turn; there was one, a missing call and not an error. Sent on her word. Compacted while she waits for that work and the merge.
 - **2026-12-28.** Read everything again after the compaction. All work of the last round is committed and merged. Built nothing. She chose section 7 before tectonics, and the default for driver changes. Found by reading: the tectonics plan would get no
@@ -457,7 +458,7 @@ Done: item 6 (`Quality`), the tags of item 2, and steps A and B below (2026-12-2
 | A | **The crash with two equal GPU nodes** (section 8, item 1), and the same recipe in two programs. First a test that crashes: it was found by reading and never seen. | The only known crash |
 | B | **Item 3, a `Recorded` state.** A GPU run counts as done when it is recorded. If the GPU fails later, `cc` still says "succeeded". With it: GPU field kinds must state their memory, and the memory stays held until the GPU has finished. | Wrong results that look right. Do it with A: both change how `GpuBatch` maps recipes to nodes |
 | C | **Item 4, recipes of a scrub are never freed.** Slot reuse with generations. The open rule: who holds a `RecipeId` (`IngestResult` has ids and no count). | A slow leak, and we just built the alarm for leaks. Touches every table that uses the id as an index |
-| D | **Item 7, the store.** An index in memory in place of a scan of the folder after each write. `LruCache` limits a count of entries, and the store needs bytes and pins. Also compare the card and driver (`Origin`) for GPU results. | The tectonics store needs the second half |
+| D | **Item 7, the store.** An index in memory in place of a scan of the folder after each write. `LruCache` limits a count of entries, and the store needs bytes and pins. Files compressed by the OS (`StorageIntent::Compressed`, new in `foundation`): the store writes plain files today, so a compressed checkpoint grows to full size when it is copied in. Also compare the card and driver (`Origin`) for GPU results. | The tectonics store needs the second half |
 | E | **Item 1, GPU islands,** CPU to GPU edges, and `GpuImageShape` for real formats, mips, layers, buffers and sampled reads. | A large design. It needs a talk with her first, and noise graphs as the consumer |
 | F | **Item 5, graphs that grow while they run.** | Design only, until planet tiles need it. Rule: if two ways to expand can give other bits, the choice is in the key |
 

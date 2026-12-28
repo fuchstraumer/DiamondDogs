@@ -667,7 +667,8 @@ namespace cc
         addOutputs(row, outputs);
         row.State = NodeState::Recorded;
         ++recordedCount;
-
+        // Check: Partition the dependents into those that require waiting for a submit versus those that can proceed immediately.
+        // allows us to kick off some early work potentially, instead of all piling up behind a single blocking dependency.
         const auto waitsForSubmit = [this](RecipeId dependent)
         {
             return !startsOnRecorded(dependent);
