@@ -22,6 +22,7 @@ Topic-indexed log of design decisions, subtle invariant proofs, GPU retirement b
 | CC-EXEC-09 | Executor | Decided | `Recorded`: a GPU run is a result when it is submitted, and holds its memory until the GPU has finished (2026-12-28) | `NodeState::Recorded`, `GpuInputUse`, `GpuRunListener` |
 | CC-EXEC-10 | Executor | Decided | The states of a row are structs in a variant, and only legal moves compile (2026-12-28) | `RowState`, `k_IsLegalMove` |
 | CC-EXEC-11 | Executor | Decided | Open graphs keep recipes, and a sweep frees the rest (2026-12-28) | `RecipeHold`, `FreeUnusedRecipes` |
+| CC-EXEC-12 | Executor | Decided | A commit ends with its graph, and `Take` moves a result out (2026-12-28) | `endCommitsOfClosedGraphs`, `Root::Take`, `CopiedBytes` |
 | CC-STORE-01 | Store | Decided | Free space is checked before a write, and nothing is deleted in vain (2026-12-27) | `MakeRoomFor`, `MinFreeDiskBytes` |
 | CC-STORE-02 | Store | Fixed | On the web, `writeStored` was not a coroutine (2026-12-27) | `writeStored` |
 | CC-STORE-03 | Store | Decided | An index in memory in place of a scan per write; names in a folder of their own; `LruCache` does not fit (2026-12-28) | `ResultIndex`, `FolderScans` |
@@ -179,6 +180,16 @@ Topic-indexed log of design decisions, subtle invariant proofs, GPU retirement b
 - **Trap:** a scrub of tiny results never reaches the byte budget, so its results would keep every recipe. Hence the limit on their count.
 - **Trap:** a row of a Loom program keeps the id of an image that is gone. Without a generation in `GpuArtifactId`, a new image in that slot looked like the old one, and the pass read a destroyed image (seen with a planted fault).
 - **Planted faults:** 22, all caught. Three of them needed new tests first. At the end of `ContentGpuTest` the batch has 17 image slots and 0 recipes. Without the reuse of slots it has 533, and without `ForgetRecipe` 446 recipes. A scrub of 30,000 steps takes 6.7 s in Debug, sweeps included.
+
+### [CC-EXEC-12] The End of a Commit, and `Take` (`Decided` · 2026-12-28)
+- **Symbols / Files:** `RecipeTable::takeReleased`, `Executor::endCommitsOfClosedGraphs`, `Executor::letGo`, `Root::Take`, `ArtifactTable::Take`
+- **Problem:** a committed result that is not on disk stayed in RAM for the whole session, also after its graph was closed.
+- **The rule (the author agreed):** a commit lasts as long as its graph is open. **Rejected as the only way, a "consume" call:** it frees memory only if each client remembers it. `Take` exists beside the rule, to save a copy.
+- **Take reports what it copied**, because the author expects to look for this in a profiler later.
+- **Trap:** a result must be written to disk before the check that it can be freed. In the other order, a commit whose graph was closed during the run was never saved.
+- **Trap:** `Take` must not move a result that is not saved yet, or a run of hours is lost to the store. It copies then.
+- **Trap:** a root can show an old result of a recipe that has run again since. Only the row that still has the same artifacts lets go of them.
+- **Planted faults:** 21, all caught. Three of them needed new tests first.
 
 ---
 

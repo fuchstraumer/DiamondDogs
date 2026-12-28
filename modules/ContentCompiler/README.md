@@ -316,13 +316,33 @@ A result that a root shows, or that an unfinished run reads, always stays. The o
 | `Transient` | Stays within the budget (default `256 MiB`, the longest unused freed first). |
 | `Transient`, `StoreUse::Disk` | The same, but it is written to disk before it is freed. |
 | On disk | Freed when its write ends. After it was loaded from disk or shown, it stays within the budget like a `Transient` one. The next want maps the file, with no run. |
-| `Committed`, not on disk | Never freed. `PinnedBytes()` counts these. |
+| `Committed`, not on disk | Stays while its graph is open. `PinnedBytes()` counts these. After that it is like a `Transient` one. |
 
 The budget counts `Bytes` and `GpuByteSize`. Mapped files count `0`.
 
 **A disk that is slow or full does not fill the RAM.** Results that wait for their write may use four times the budget (one larger result may always wait). Above that, or after a write failed, only the newest unsaved result stays, and older ones are freed unsaved. A commit tries a failed write again, and a scrub does not.
 
+**A commit ends with its graph.** The executor notices a closed graph at its next call, for example the next `Retarget` or `CheckMemory`. A graph that is opened again needs a new commit. A commit that was made before the graph was closed is still written to disk.
+
 **A commit covers everything above its target.** Each upstream row that has a result, or is getting one, becomes `Committed` too, and is written to disk if its kind asks for it. A commit starts no run for an input that was already evicted.
+
+### Taking a Result (`Root::Take`)
+
+An app that wants to own a finished result takes it. Do not copy the bytes out of a view: `cc` would keep its own copy too.
+
+```cpp
+if (!root.View().Stale)
+{
+    std::expected<cc::TakenResult, cc::TakeError> taken = root.Take();
+}
+```
+
+- **The memory is moved if nobody else needs it.** `TakenResult::CopiedBytes` is 0 then. It is copied if another root shows it, if a run reads it, or if it still has to be written to disk.
+- **If `CopiedBytes` is not 0 again and again,** something else still uses the result. Look for a second root first.
+- **A mapped file is shared and never copied.** The app must not write to it.
+- **The root lets go:** it shows nothing, and has no target if that was the shown result. A later want runs the recipe again, or loads it from disk.
+- **All outputs of the kind are taken together.** The inputs stay as they are.
+- **A result on the GPU cannot be taken** (`TakeError::GpuResult`), because `GpuBatch` owns the image.
 
 ### Failures and `Root::Retry`
 
@@ -402,7 +422,7 @@ The CPU core never touches Vulkan types: `Artifact::Gpu` holds an opaque `GpuArt
 ## Key Shortcuts, Caveats, and Non-Obvious Behavior
 
 - **A general kind forgets the meaning:** `field.ScaleBias` takes `Field2D/TempC` and makes a plain `Field2D`, which then fits a height slot. Ingestion checks one edge at a time and does not carry a tag through a kind.
-- **What still grows in a long session:** `Committed` results that are not on disk, with their recipes, and one `GpuProgram` for each change of the structure of a graph.
+- **What still grows in a long session:** one `GpuProgram` for each change of the structure of a graph.
 - **Non-`const` type-identity token:** `ParamsTypeIdentity<P>()` intentionally uses a non-`const` static variable so MSVC/clang-cl ICF cannot fold identical `const` tokens from distinct parameter structs to the same address.
 - **Windows file locking (`SourceTable` and `ArtifactStore`):** Memory-mapped files stay open on Windows, preventing external processes from overwriting a live source file or deleting an actively displayed `.ccresult` file. Write new runs to a new folder or destroy `SourceTable` first.
 - **Disk cache and `Version`:** `ArtifactStore` outlives the process. Always bump `Kind::Version` (or hash external binaries into the key) when output semantics change. `Origin` is only a text for people: nothing compares it.
@@ -415,5 +435,5 @@ The CPU core never touches Vulkan types: `Artifact::Gpu` holds an opaque `GpuArt
 
 ## Tests
 
-- **CPU unit suite (`content_compiler_tests`):** Covers `KindRegistry`, `ParamsBox`, `RecipeTable` (including `InternComputed` collision tests), `Ingest`, payload tags (8 tests), graph saves (11 tests), `GraphJson` (11 tests), `FieldKinds` (14 tests), `SourceTable` (7), `ArtifactTable` (4), `Executor` (16 + 4 budget + 3 commit tests), `StopUse`/progress (13 + 1 worker test), memory budgets (14 on the queue alone, 13 GPU and 5 RAM through the executor), `Root::Retry` (3), memory pressure (8), recorded runs with a fake GPU side (19), the life of a recipe (10), `ArtifactStore` (34, mapped and stream backends), and CPU-only `GpuSeam` (5). `test_main.cpp` redirects Debug asserts to stderr and exits with code `3` (never opens blocking dialogs).
+- **CPU unit suite (`content_compiler_tests`):** Covers `KindRegistry`, `ParamsBox`, `RecipeTable` (including `InternComputed` collision tests), `Ingest`, payload tags (8 tests), graph saves (11 tests), `GraphJson` (11 tests), `FieldKinds` (14 tests), `SourceTable` (7), `ArtifactTable` (4), `Executor` (16 + 4 budget + 3 commit tests), `StopUse`/progress (13 + 1 worker test), memory budgets (14 on the queue alone, 13 GPU and 5 RAM through the executor), `Root::Retry` (3), memory pressure (8), recorded runs with a fake GPU side (19), the life of a recipe, a commit and a taken result (22), `ArtifactStore` (34, mapped and stream backends), and CPU-only `GpuSeam` (5). `test_main.cpp` redirects Debug asserts to stderr and exits with code `3` (never opens blocking dialogs).
 - **GPU integration (`ContentGpuTest`):** Headless Vulkan with synchronization validation verifying 3-node chains against CPU `field.*` reference across edits, undo, same-frame double edits, topology changes, cached-image re-supply, zero transient budget, busy-GPU image retirement (`RetirementsPending == 0`), equal nodes, a recipe that two programs share, a refused image, a refused shader, a long scrub over two programs that leaves no bookkeeping behind, and memory that is held until the GPU has finished.

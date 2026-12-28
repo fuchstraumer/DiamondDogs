@@ -13,6 +13,7 @@
 #include "RecipeTable.hpp"
 #include "async/Scheduler.hpp"
 #include "async/Task.hpp"
+#include "async/Yield.hpp"
 #include "content/Key.hpp"
 #ifdef _WIN32
 #include "io/FileStorage.hpp"
@@ -29,6 +30,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <expected>
 #include <filesystem>
 #include <fstream>
 #include <ios>
@@ -56,6 +58,8 @@ namespace
     constexpr uint64_t k_MoreThanAnyDisk = 1ull << 62;
 
     int32_t g_StoredRuns{ 0 };
+    // One Tick between the start and the end of a stored run. Each session resets it.
+    bool g_StoredRunYields{ false };
 
     // exec.Offset that is stored on disk. A negative delta fails.
     struct StoredOffsetKind
@@ -677,6 +681,64 @@ TEST_F(ArtifactStoreTest, ACommittedResultOnDiskLeavesRamAndComesBackWithoutARun
     EXPECT_EQ(session.Store->Counts().Writes, 1);
 }
 
+TEST_F(ArtifactStoreTest, ACommitIsSavedAlsoIfItsGraphIsClosedDuringTheRun)
+{
+    Session session{ OpenStore(k_NoLimit) };
+    g_StoredRunYields = true;
+
+    {
+        cc::Root root{ *session.Executor };
+        root.Retarget(session.Stored, cc::Transience::Committed);
+        session.Scheduler.Tick();
+        ASSERT_EQ(g_StoredRuns, 1);
+        ASSERT_FALSE(session.Executor->Idle());
+    }
+
+    session.OpenGraph = cc::IngestResult{};
+    session.TickUntilIdle();
+
+    EXPECT_EQ(session.Store->Counts().Writes, 1);
+}
+
+TEST_F(ArtifactStoreTest, ATakenResultThatIsOnDiskIsLoadedAgainWithoutARun)
+{
+    Session session{ OpenStore(k_NoLimit) };
+    cc::Root root{ *session.Executor };
+    root.Retarget(session.Stored, cc::Transience::Committed);
+    session.TickUntilIdle();
+    ASSERT_EQ(session.Store->Counts().Writes, 1);
+
+    std::expected<cc::TakenResult, cc::TakeError> taken = root.Take();
+    ASSERT_TRUE(taken.has_value());
+    EXPECT_EQ(taken->CopiedBytes, 0u);
+
+    // the second time it is a mapped file, which is shared and never copied
+    root.Retarget(session.Stored, cc::Transience::Transient);
+    taken = root.Take();
+    ASSERT_TRUE(taken.has_value());
+    EXPECT_FALSE(taken->Outputs[0].Mapped.empty());
+    EXPECT_EQ(taken->CopiedBytes, 0u);
+    EXPECT_EQ(cctest::FloatOf(taken->Outputs[0]), 11.0f);
+    EXPECT_EQ(g_StoredRuns, 1);
+}
+
+// Moving it out would lose a run that can take hours: the disk does not have it yet.
+TEST_F(ArtifactStoreTest, AResultThatIsNotSavedYetIsCopiedAndTheNextCommitSavesIt)
+{
+    Session session{ OpenStore(k_NoLimit) };
+    cc::Root root{ *session.Executor };
+    root.Retarget(session.Stored, cc::Transience::Transient);
+    session.TickUntilIdle();
+
+    const std::expected<cc::TakenResult, cc::TakeError> taken = root.Take();
+
+    ASSERT_TRUE(taken.has_value());
+    EXPECT_EQ(taken->CopiedBytes, sizeof(float));
+    EXPECT_EQ(session.Show(session.Stored, cc::Transience::Committed), 11.0f);
+    EXPECT_EQ(g_StoredRuns, 1);
+    EXPECT_EQ(session.Store->Counts().Writes, 1);
+}
+
 TEST_F(ArtifactStoreTest, AResultThatNobodyWantsLeavesRamWhenItsWriteEnds)
 {
     Session session{ OpenStore(k_NoLimit) };
@@ -797,6 +859,30 @@ TEST_F(ArtifactStoreTest, AResultThatCannotBeWrittenDoesNotPushOutTheOthers)
 }
 
 #ifndef __EMSCRIPTEN__
+TEST_F(ArtifactStoreTest, AResultThatIsTakenDuringItsWriteIsCopied)
+{
+    Session session{ OpenStore(k_NoLimit) };
+    foundation::WorkerThreads workers{ session.Scheduler, 1 };
+    session.Executor->UseWorkers(workers);
+    cc::Root root{ *session.Executor };
+    root.Retarget(session.Stored, cc::Transience::Committed);
+
+    while (root.View().Stale)
+    {
+        session.Scheduler.Tick();
+    }
+
+    ASSERT_FALSE(session.Executor->Idle());
+    const std::expected<cc::TakenResult, cc::TakeError> taken = root.Take();
+
+    ASSERT_TRUE(taken.has_value());
+    EXPECT_EQ(taken->CopiedBytes, sizeof(float));
+    session.TickUntilIdle();
+    EXPECT_EQ(session.Store->Counts().Writes, 1);
+    EXPECT_EQ(session.Store->Verify(session.Recipes.Get(session.Stored).Key), cc::StoreError::Success);
+    session.Scheduler.Tick();
+}
+
 TEST_F(ArtifactStoreTest, AResultThatIsWantedDuringItsWriteStays)
 {
     Session session{ OpenStore(k_NoLimit) };
@@ -942,6 +1028,11 @@ namespace
     {
         ++g_StoredRuns;
 
+        if (g_StoredRunYields)
+        {
+            co_await foundation::Yield();
+        }
+
         if (params.Delta < 0.0f)
         {
             co_return cc::KindResult{ .Status = cc::KindStatus::Failed };
@@ -1039,6 +1130,7 @@ namespace
     Session::Session(std::unique_ptr<cc::ArtifactStore> artifact_store) : Store{ std::move(artifact_store) }
     {
         g_StoredRuns = 0;
+        g_StoredRunYields = false;
         cctest::ResetRuns();
         const bool allRegistered = registry.Register<cctest::NumberKind>().has_value() &&
                                    registry.Register<cctest::OffsetKind>().has_value() &&

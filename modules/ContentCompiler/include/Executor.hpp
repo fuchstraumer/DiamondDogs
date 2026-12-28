@@ -8,8 +8,10 @@
 #include "async/Task.hpp"
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <memory>
 #include <span>
+#include <string_view>
 #include <vector>
 
 namespace foundation
@@ -37,7 +39,8 @@ namespace cc
     // 16 ids fit inline in SmallVector (64 B); deeper walks spill to the heap.
     using RecipeList = foundation::SmallVector<RecipeId, 16>;
 
-    // Committed takes precedence over Transient when both target the same row.
+    // Committed takes precedence over Transient when both target the same row. A commit lasts as long as the graph of the
+    // recipe is open (IngestResult). After that, its result is like a Transient one.
     enum class Transience : uint8_t
     {
         Invalid = 0,
@@ -83,7 +86,7 @@ namespace cc
         // are the Transient results and the ones that are on disk. A StoreUse::Disk result is written before it is freed.
         void SetTransientBudget(uint64_t bytes);
         [[nodiscard]] uint64_t UnusedTransientBytes() const noexcept;
-        // The memory of the Committed results that are not on disk. The executor never frees them. Visits every row.
+        // The memory of the Committed results that are not on disk. They stay while their graph is open. Visits every row.
         [[nodiscard]] uint64_t PinnedBytes() const noexcept;
 
         // Frees each recipe that no open graph (IngestResult), no root, no run and no cached result needs, and forgets
@@ -165,6 +168,10 @@ namespace cc
         void releaseInputs(RecipeId recipe, RecipeList& unwants);
         void failDependents(RecipeId failed, RecipeList& unwants, RecipeList& finished);
 
+        // Gives up the result of a row if only the caller, which holds refs, still needs it. An unsaved result of a
+        // StoreUse::Disk kind stays, or it would never reach the disk.
+        void letGo(RecipeId recipe, std::span<const ArtifactRef> refs);
+
         // Intrusive LRU list (oldest first) of the Succeeded rows with Wanted == 0 that may be freed.
         void addUnusedIfFreeable(RecipeId recipe, NodeRow& row);
         void addUnused(RecipeId recipe, NodeRow& row);
@@ -175,6 +182,8 @@ namespace cc
         [[nodiscard]] bool hasNewerUnsaved(const RowSucceeded& result);
         void freeOutputs(NodeRow& row);
 
+        // Ends the commits of the graphs that were closed since the last call.
+        void endCommitsOfClosedGraphs();
         void freeOldResultsOfClosedGraphs();
         void forgetUnusedFailures();
         void freeRecipesIfMany();
@@ -252,6 +261,24 @@ namespace cc
         float Progress{ 0.0f };
     };
 
+    enum class TakeError : uint8_t
+    {
+        Invalid = 0,
+        NothingShown,
+        // The GPU side owns the image. Read it through GpuBatch::FactsOf() while a root shows it.
+        GpuResult,
+    };
+
+    [[nodiscard]] std::string_view ToString(TakeError error) noexcept;
+
+    struct TakenResult
+    {
+        // One for each output of the kind.
+        std::vector<Artifact> Outputs;
+        // 0 if every output was moved. If this is not 0 again and again, somebody else still uses the result.
+        uint64_t CopiedBytes{ 0 };
+    };
+
     // Viewer handle that pins a target recipe and retains last-known-good outputs across retargets.
     class Root
     {
@@ -269,6 +296,11 @@ namespace cc
         // Runs a failed target again, and every input that failed with it. A failure is remembered until then, also one
         // that had a passing cause, such as too little memory. Does nothing if the target has not failed.
         void Retry();
+        // Gives the shown result to the caller, who owns it from then on. The memory is moved if nobody else needs it: no
+        // other root, no run, and no write to disk that is still to come. Otherwise it is copied. The root then shows
+        // nothing, and lets go of its target if that was the shown one. A later want runs the recipe again, or loads it
+        // from disk. An error changes nothing.
+        [[nodiscard]] std::expected<TakenResult, TakeError> Take();
         // Releases the target while keeping last-known-good outputs until the next success or destruction.
         void Clear();
 

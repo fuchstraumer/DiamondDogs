@@ -52,6 +52,8 @@ namespace
         cc::IngestResult Open(const cc::AuthoredGraph& graph);
         // Shows the recipe, and returns its value.
         float Show(cc::Root& root, cc::RecipeId recipe);
+        // Commits the recipe in a root of its own, which is gone at the end.
+        void Commit(cc::RecipeId recipe);
 
         cc::RecipeTable Recipes;
         foundation::Scheduler Scheduler;
@@ -285,6 +287,254 @@ TEST(RecipeLifetimeTest, AFailureIsForgottenWithItsRecipe)
     EXPECT_EQ(cctest::Counts().Fail, 1);
 }
 
+TEST(CommitLifetimeTest, ACommitLastsAsLongAsItsGraphIsOpen)
+{
+    cctest::ResetRuns();
+    Session session;
+    session.Executor->SetTransientBudget(0);
+    cc::IngestResult open = session.Open(ChainOf(1.0f, cctest::OffsetKind::Name, 1.0f));
+    session.Commit(open.NodeRecipes[1]);
+    EXPECT_EQ(session.Executor->PinnedBytes(), 2 * sizeof(float));
+
+    // an edit of the last node: the new graph has the same Number, and the old Offset is in no graph now
+    cc::IngestResult edited = session.Open(ChainOf(1.0f, cctest::OffsetKind::Name, 2.0f));
+    session.Commit(edited.NodeRecipes[1]);
+    open = std::move(edited);
+    session.Executor->SetTransientBudget(0);
+    EXPECT_EQ(cctest::Counts().Number, 1);
+    EXPECT_EQ(session.Executor->PinnedBytes(), 2 * sizeof(float));
+    EXPECT_EQ(session.Executor->Artifacts().LiveCount(), 2);
+
+    open = cc::IngestResult{};
+    session.Executor->SetTransientBudget(0);
+    EXPECT_EQ(session.Executor->PinnedBytes(), 0u);
+    EXPECT_EQ(session.Executor->Artifacts().LiveCount(), 0);
+}
+
+TEST(CommitLifetimeTest, AResultOfAClosedGraphStaysWithinTheBudget)
+{
+    cctest::ResetRuns();
+    Session session;
+    const cc::AuthoredGraph graph = ChainOf(1.0f, cctest::OffsetKind::Name, 1.0f);
+    session.Commit(session.Open(graph).NodeRecipes[1]);
+    session.Executor->SetTransientBudget(cc::k_DefaultTransientBudgetBytes);
+    EXPECT_EQ(session.Executor->PinnedBytes(), 0u);
+    EXPECT_EQ(session.Executor->UnusedTransientBytes(), 2 * sizeof(float));
+
+    // there was room, so opening the graph again runs nothing. The old commit is over, and a new one pins again
+    const cc::IngestResult again = session.Open(graph);
+    session.Commit(again.NodeRecipes[1]);
+    EXPECT_EQ(cctest::Counts().Number, 1);
+    EXPECT_EQ(session.Executor->UnusedTransientBytes(), 0u);
+    EXPECT_EQ(session.Executor->PinnedBytes(), 2 * sizeof(float));
+}
+
+TEST(CommitLifetimeTest, ARootOrARunOutlivesTheGraphAndTheCommitEndsAfterIt)
+{
+    cctest::ResetRuns();
+    Session session;
+    session.Executor->SetTransientBudget(0);
+
+    {
+        cc::Root root{ *session.Executor };
+        root.Retarget(session.Open(ChainOf(1.0f, cctest::SlowKind::Name, 1.0f)).NodeRecipes[1],
+                      cc::Transience::Committed);
+        session.Scheduler.Tick();
+        // the graph is closed, and the run is not at its end
+        ASSERT_FALSE(session.Executor->Idle());
+        session.Scheduler.Tick();
+        ASSERT_FALSE(root.View().Stale);
+        session.Executor->SetTransientBudget(0);
+        EXPECT_EQ(cctest::FloatOf(session.Executor->Artifacts().Get(root.View().Outputs[0])), 2.0f);
+    }
+
+    EXPECT_EQ(session.Executor->PinnedBytes(), 0u);
+    EXPECT_EQ(session.Executor->Artifacts().LiveCount(), 0);
+}
+
+TEST(CommitLifetimeTest, ACommitOfAClosedGraphDoesNotPinTheInputsThatAScrubMade)
+{
+    cctest::ResetRuns();
+    Session session;
+    cc::RecipeId target;
+
+    {
+        const cc::IngestResult open = session.Open(ChainOf(1.0f, cctest::OffsetKind::Name, 1.0f));
+        target = open.NodeRecipes[1];
+        cc::Root root{ *session.Executor };
+        session.Show(root, target);
+    }
+
+    // the executor sees here that the graph is closed, so the commit is the last chance to notice
+    session.Executor->SetTransientBudget(cc::k_DefaultTransientBudgetBytes);
+    session.Commit(target);
+    EXPECT_EQ(session.Executor->PinnedBytes(), 0u);
+    session.Executor->SetTransientBudget(0);
+    EXPECT_EQ(session.Executor->Artifacts().LiveCount(), 0);
+}
+
+TEST(TakeTest, TheMemoryIsMovedOutAndTheRowForgetsIt)
+{
+    cctest::ResetRuns();
+    Session session;
+    const cc::IngestResult open = session.Open(ChainOf(1.0f, cctest::OffsetKind::Name, 1.0f));
+    cc::Root root{ *session.Executor };
+    root.Retarget(open.NodeRecipes[1], cc::Transience::Committed);
+    session.Scheduler.Tick();
+    const std::byte* const memory = session.Executor->Artifacts().Get(root.View().Outputs[0]).Bytes.data();
+    const uint64_t heapBefore = session.Executor->Artifacts().HeapBytes();
+
+    const std::expected<cc::TakenResult, cc::TakeError> taken = root.Take();
+
+    ASSERT_TRUE(taken.has_value());
+    ASSERT_EQ(taken->Outputs.size(), 1u);
+    EXPECT_EQ(taken->Outputs[0].Bytes.data(), memory);
+    EXPECT_EQ(cctest::FloatOf(taken->Outputs[0]), 2.0f);
+    EXPECT_EQ(taken->CopiedBytes, 0u);
+    // the Number stays, because its graph is open
+    EXPECT_EQ(session.Executor->Artifacts().LiveCount(), 1);
+    EXPECT_EQ(session.Executor->Artifacts().HeapBytes(), heapBefore - sizeof(float));
+    EXPECT_EQ(session.Executor->PinnedBytes(), sizeof(float));
+    EXPECT_TRUE(root.View().Outputs.empty());
+    EXPECT_EQ(root.View().Target, cc::RecipeId{});
+    EXPECT_EQ(root.Take().error(), cc::TakeError::NothingShown);
+
+    // a later want makes it again
+    EXPECT_EQ(session.Show(root, open.NodeRecipes[1]), 2.0f);
+    EXPECT_EQ(cctest::Counts().Number, 1);
+    EXPECT_EQ(cctest::Counts().Offset, 2);
+}
+
+TEST(TakeTest, AResultOnTheUnusedListIsMovedToo)
+{
+    cctest::ResetRuns();
+    Session session;
+    const cc::IngestResult open = session.Open(ChainOf(1.0f, cctest::OffsetKind::Name, 1.0f));
+    cc::Root root{ *session.Executor };
+    session.Show(root, open.NodeRecipes[1]);
+    // Clear() keeps what the root shows
+    root.Clear();
+    ASSERT_EQ(session.Executor->UnusedTransientBytes(), 2 * sizeof(float));
+
+    const std::expected<cc::TakenResult, cc::TakeError> taken = root.Take();
+
+    ASSERT_TRUE(taken.has_value());
+    EXPECT_EQ(taken->CopiedBytes, 0u);
+    EXPECT_EQ(session.Executor->UnusedTransientBytes(), sizeof(float));
+}
+
+TEST(TakeTest, AnotherRootKeepsTheResultAndTheCallerGetsACopy)
+{
+    cctest::ResetRuns();
+    Session session;
+    const cc::IngestResult open = session.Open(ChainOf(1.0f, cctest::OffsetKind::Name, 1.0f));
+    cc::Root taker{ *session.Executor };
+    cc::Root viewer{ *session.Executor };
+    session.Show(taker, open.NodeRecipes[1]);
+    session.Show(viewer, open.NodeRecipes[1]);
+
+    std::expected<cc::TakenResult, cc::TakeError> taken = taker.Take();
+
+    ASSERT_TRUE(taken.has_value());
+    EXPECT_EQ(taken->CopiedBytes, sizeof(float));
+    taken->Outputs[0].Bytes[0] = std::byte{ 0xFF };
+    EXPECT_EQ(cctest::FloatOf(session.Executor->Artifacts().Get(viewer.View().Outputs[0])), 2.0f);
+
+    // the viewer only shows it now, and has no target: it still keeps its memory
+    session.Show(taker, open.NodeRecipes[1]);
+    viewer.Clear();
+    taken = taker.Take();
+    EXPECT_EQ(taken->CopiedBytes, sizeof(float));
+    EXPECT_EQ(cctest::FloatOf(session.Executor->Artifacts().Get(viewer.View().Outputs[0])), 2.0f);
+}
+
+TEST(TakeTest, ANewerRunOfTheSameRecipeKeepsItsResult)
+{
+    cctest::ResetRuns();
+    Session session;
+    const cc::IngestResult open = session.Open(ChainOf(1.0f, cctest::OffsetKind::Name, 1.0f));
+    cc::Root old{ *session.Executor };
+    session.Show(old, open.NodeRecipes[1]);
+    old.Clear();
+    session.Executor->SetTransientBudget(0);
+    session.Executor->SetTransientBudget(cc::k_DefaultTransientBudgetBytes);
+
+    {
+        cc::Root root{ *session.Executor };
+        session.Show(root, open.NodeRecipes[1]);
+    }
+
+    ASSERT_EQ(cctest::Counts().Offset, 2);
+    const std::expected<cc::TakenResult, cc::TakeError> taken = old.Take();
+
+    ASSERT_TRUE(taken.has_value());
+    EXPECT_EQ(taken->CopiedBytes, 0u);
+    session.Show(old, open.NodeRecipes[1]);
+    EXPECT_EQ(cctest::Counts().Offset, 2);
+}
+
+TEST(TakeTest, ARunThatStillReadsTheResultKeepsIt)
+{
+    cctest::ResetRuns();
+    Session session;
+    const cc::IngestResult open = session.Open(ChainOf(1.0f, cctest::SlowKind::Name, 1.0f));
+    cc::Root source{ *session.Executor };
+    cc::Root reader{ *session.Executor };
+    session.Show(source, open.NodeRecipes[0]);
+    reader.Retarget(open.NodeRecipes[1], cc::Transience::Transient);
+    session.Scheduler.Tick();
+    ASSERT_FALSE(session.Executor->Idle());
+
+    const std::expected<cc::TakenResult, cc::TakeError> taken = source.Take();
+
+    ASSERT_TRUE(taken.has_value());
+    EXPECT_EQ(taken->CopiedBytes, sizeof(float));
+    session.Scheduler.Tick();
+    ASSERT_FALSE(reader.View().Stale);
+    EXPECT_EQ(cctest::FloatOf(session.Executor->Artifacts().Get(reader.View().Outputs[0])), 2.0f);
+}
+
+TEST(TakeTest, TheOldResultCanBeTakenWhileTheNewTargetRuns)
+{
+    cctest::ResetRuns();
+    Session session;
+    const cc::IngestResult first = session.Open(ChainOf(1.0f, cctest::OffsetKind::Name, 1.0f));
+    const cc::IngestResult second = session.Open(ChainOf(5.0f, cctest::SlowKind::Name, 1.0f));
+    cc::Root root{ *session.Executor };
+    session.Show(root, first.NodeRecipes[1]);
+    root.Retarget(second.NodeRecipes[1], cc::Transience::Transient);
+    session.Scheduler.Tick();
+    ASSERT_TRUE(root.View().Stale);
+
+    const std::expected<cc::TakenResult, cc::TakeError> taken = root.Take();
+
+    ASSERT_TRUE(taken.has_value());
+    EXPECT_EQ(cctest::FloatOf(taken->Outputs[0]), 2.0f);
+    EXPECT_EQ(root.View().Target, second.NodeRecipes[1]);
+    session.Scheduler.Tick();
+    ASSERT_FALSE(root.View().Stale);
+    EXPECT_EQ(cctest::FloatOf(session.Executor->Artifacts().Get(root.View().Outputs[0])), 6.0f);
+}
+
+TEST(TakeTest, EveryOutputOfAKindIsTaken)
+{
+    cctest::ResetRuns();
+    Session session;
+    cc::AuthoredGraph graph;
+    cctest::AddNode(graph, cctest::PairKind::Name, cc::ParamsBox::Make(cctest::TagParams{ 3 }));
+    const cc::IngestResult open = session.Open(graph);
+    cc::Root root{ *session.Executor };
+    session.Show(root, open.NodeRecipes[0]);
+
+    const std::expected<cc::TakenResult, cc::TakeError> taken = root.Take();
+
+    ASSERT_TRUE(taken.has_value());
+    ASSERT_EQ(taken->Outputs.size(), 2u);
+    EXPECT_EQ(cctest::FloatOf(taken->Outputs[0]), 3.0f);
+    EXPECT_EQ(cctest::FloatOf(taken->Outputs[1]), 3.5f);
+    EXPECT_EQ(session.Executor->Artifacts().LiveCount(), 0);
+}
+
 // A recipe can get a smaller id than its inputs, when it gets the slot of a freed one. The rows must cover its inputs
 // before the walk starts.
 TEST(RecipeLifetimeTest, ARecipeCanHaveASmallerIdThanItsInputs)
@@ -367,6 +617,14 @@ namespace
         }
 
         return std::move(*result);
+    }
+
+    void Session::Commit(cc::RecipeId recipe)
+    {
+        cc::Root root{ *Executor };
+        root.Retarget(recipe, cc::Transience::Committed);
+        Scheduler.Tick();
+        EXPECT_EQ(root.View().Shown, recipe);
     }
 
     float Session::Show(cc::Root& root, cc::RecipeId recipe)

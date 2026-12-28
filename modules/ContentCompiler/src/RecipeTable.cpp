@@ -176,7 +176,18 @@ namespace cc
     {
         assert(IsLive(id) && stored[id.Value - 1].Holds > 0 && "a release needs a matching hold");
 
-        --stored[id.Value - 1].Holds;
+        StoredRecipe& recipe = stored[id.Value - 1];
+        --recipe.Holds;
+
+        if (recipe.Holds == 0 && hasExecutor)
+        {
+            releasedSinceTake.push_back(id);
+        }
+    }
+
+    std::vector<RecipeId> RecipeTable::takeReleased() noexcept
+    {
+        return std::exchange(releasedSinceTake, {});
     }
 
     std::span<const std::byte> RecipeTable::CanonicalBytes(RecipeId id) const

@@ -44,10 +44,9 @@ Do not copy those documents here. `docs/audit.md` gets one pointer line per sess
 
 ### Resume here
 
-1. **Section 7 comes first, then tectonics (her decision, 2026-12-28).** Section 10 has the order. Steps A to D are built (2026-12-28); she reviews C and D. **Next: a talk with her about E (GPU islands) and F (graphs that grow).** She decides
+1. **Section 7 comes first, then tectonics (her decision, 2026-12-28).** Section 10 has the order. Steps A to C are committed (2026-12-28). D is staged by her, and the end of a commit with `Take` is not staged yet. **Next: a talk with her about E (GPU islands) and F (graphs that grow).** She decides
    how much of them comes before tectonics.
-   - **Open question to her (2026-12-28): committed results that are not on disk are never freed.** She asked for a "consume" step, a copy or a move. My pick: a commit lasts as long as its
-     graph is open, and after that the result is like any old step. `Root::Take` (move if nobody else holds it, or else copy) comes with the first app that needs it. Not built.
+   - **A commit ends with its graph, and `Root::Take` moves a result out** (built 2026-12-28, her yes; `HISTORY.md`, CC-EXEC-12). `Take` refuses GPU results: that belongs to the talk about E.
    - **For the owners of the `planet.*` kinds:** the climate kinds boot a device, but look like CPU kinds. They must state `GpuUsage` before one of them is stored on disk. Not sent.
    - **Later, not a priority (her note, 2026-12-28): split `src/Executor.cpp`** (about 1,700 lines). Seams that I see: the life of results and recipes (unused list, writes, sweep), the start of
      runs (memory queue, `runNode`), and `Root`.
@@ -101,7 +100,7 @@ bad `cc.Source` node in a graph file, the root that keeps its outputs after its 
 | Source files | `cc.Source`, `SourceTable`, `Artifact::ReadBytes`, `"file"` in graph files. The key is the hash of the contents. |
 | `WorkerThreads` | In `foundation/async`: `co_await workers.Run(work)`, no lock. `Executor::UseWorkers`, `Context::Workers`. |
 
-**Last results**, of 2026-12-28 on the merge `07288a94` with steps A and B (clang-cl Debug, `build/ninja-clang-cl`, zero validation messages): `content_compiler_tests` 270,
+**Last results**, of 2026-12-28 on the merge `07288a94` with steps A and B (clang-cl Debug, `build/ninja-clang-cl`, zero validation messages): `content_compiler_tests` 286,
 `foundation_tests` 414, `loom_tests` 383, `planet_patch_tests` 29, `ContentGpuTest` fourteen scenarios, `rhi_system_tests` 69, the climate kinds test, `LoomImageTest`, `LoomIterateTest`, `LoomComputeTest`,
 `LoomDrawTest`, `LoomMeshTest`. Before the cancel: `LoomAsyncTest`, `LoomThreadsTest`. The PlanetGen programs and `ContentCooker` build. `agent_tools_tests` was last run before the merge (68). **MSVC was not run, and Release was not run.**
 

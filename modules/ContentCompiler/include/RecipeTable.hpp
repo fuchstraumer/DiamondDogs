@@ -105,12 +105,16 @@ namespace cc
 
         void hold(RecipeId id);
         void release(RecipeId id) noexcept;
+        // Returns the recipes whose last hold went since the last call. A new hold can have come after that.
+        [[nodiscard]] std::vector<RecipeId> takeReleased() noexcept;
         RecipeId append(Recipe recipe, std::vector<std::byte> bytes);
 
         // Indexed by (RecipeId::Value - 1). Deque keeps references from Get() valid across table growth.
         std::deque<StoredRecipe> stored;
         // Values of RecipeId.
         std::vector<uint32_t> freeSlots;
+        // Empty without an executor, because nobody would take them.
+        std::vector<RecipeId> releasedSinceTake;
         bool hasExecutor{ false };
         std::unordered_map<foundation::content::RecipeKey, RecipeId,
                            foundation::content::KeyHasher<foundation::content::RecipeTag>> idsByKey;

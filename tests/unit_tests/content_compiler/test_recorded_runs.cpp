@@ -776,6 +776,21 @@ TEST_F(RecordedRunTest, AReportForAFreedRecipeDoesNotReachTheRecipeThatHasItsSlo
     EXPECT_EQ(root.View().State, cc::TargetState::Succeeded);
 }
 
+TEST_F(RecordedRunTest, AResultOnTheGpuCannotBeTakenAndTheRootStillShowsIt)
+{
+    AddStep(1, 0);
+    IngestGraph();
+    cc::Root root{ *Executor };
+    root.Retarget(Ids[0], cc::Transience::Transient);
+    Scheduler.Tick();
+    Submit(Ids[0]);
+
+    EXPECT_EQ(root.Take().error(), cc::TakeError::GpuResult);
+    EXPECT_EQ(root.View().Shown, Ids[0]);
+    EXPECT_EQ(root.View().Target, Ids[0]);
+    EXPECT_THAT(Gpu.Released, IsEmpty());
+}
+
 TEST(RecordedRunWithoutGpuTest, ARecordedRunFailsWhenNobodyCanReportIt)
 {
     g_Controls = Controls{};

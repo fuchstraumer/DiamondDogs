@@ -18,6 +18,7 @@
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <format>
 #include <limits>
 #include <memory>
@@ -255,6 +256,7 @@ namespace cc
 
     void Executor::FreeUnusedRecipes()
     {
+        endCommitsOfClosedGraphs();
         freeOldResultsOfClosedGraphs();
 
         std::vector<RecipeId> used;
@@ -525,6 +527,12 @@ namespace cc
                 }
 
                 storeCommitted(input.Source, row);
+
+                // Its graph can be closed already.
+                if (!result->IsUnused)
+                {
+                    addUnusedIfFreeable(input.Source, row);
+                }
             }
         }
     }
@@ -669,8 +677,9 @@ namespace cc
             row.State.Move<RowRunning>(RowSucceeded{ .Outputs = addOutputs(context.Outputs()) });
             resolveInputOf(std::exchange(row.Dependents, {}));
 
-            addUnusedIfFreeable(recipe_id, row);
+            // The write first: a commit is saved also if its graph was closed during the run.
             storeCommitted(recipe_id, row);
+            addUnusedIfFreeable(recipe_id, row);
             releaseInputs(recipe_id, unwants);
             finished.push_back(recipe_id);
         }
@@ -1109,11 +1118,21 @@ namespace cc
 
     void Executor::addUnusedIfFreeable(RecipeId recipe, NodeRow& row)
     {
+        if (row.Wanted > 0)
+        {
+            return;
+        }
+
+        if (row.Strongest == Transience::Committed && !recipes->IsHeld(recipe))
+        {
+            row.Strongest = Transience::Transient;
+        }
+
         const StoreState stored = row.State.Get<RowSucceeded>().Store;
         const bool isFreeable = stored == StoreState::Stored ||
                                 (row.Strongest == Transience::Transient && stored != StoreState::Writing);
 
-        if (row.Wanted == 0 && isFreeable)
+        if (isFreeable)
         {
             addUnused(recipe, row);
         }
@@ -1175,8 +1194,55 @@ namespace cc
         return pressure == MemoryPressure::Normal ? transientBudget : 0;
     }
 
+    void Executor::endCommitsOfClosedGraphs()
+    {
+        for (const RecipeId recipe : recipes->takeReleased())
+        {
+            // Another graph can have opened it again.
+            if (!recipes->IsLive(recipe) || recipes->IsHeld(recipe) || recipe.Value >= rows.size())
+            {
+                continue;
+            }
+
+            NodeRow& row = rowOf(recipe);
+            const RowSucceeded* const result = row.State.TryGet<RowSucceeded>();
+
+            // A row that is wanted or not finished comes here again when that ends.
+            if (result != nullptr && !result->IsUnused)
+            {
+                addUnusedIfFreeable(recipe, row);
+            }
+        }
+    }
+
+    void Executor::letGo(RecipeId recipe, std::span<const ArtifactRef> refs)
+    {
+        NodeRow& row = rowOf(recipe);
+        const RowSucceeded* const result = row.State.TryGet<RowSucceeded>();
+
+        // The row can have run again since the caller got its refs.
+        if (result == nullptr || row.Wanted > 0 || !std::ranges::equal(result->Outputs.Refs, refs))
+        {
+            return;
+        }
+
+        if (result->Store == StoreState::Writing || isUnsaved(recipe, *result))
+        {
+            return;
+        }
+
+        if (result->IsUnused)
+        {
+            removeUnused(row);
+        }
+
+        freeOutputs(row);
+    }
+
     void Executor::freeUnusedOverBudget()
     {
+        endCommitsOfClosedGraphs();
+
         const uint64_t budget = unusedBudget();
         RecipeId next = oldestUnused;
         uint64_t keptBytes = 0;
@@ -1499,6 +1565,57 @@ namespace cc
         {
             executor->retry(failed->Error.Failure);
         }
+    }
+
+    std::string_view ToString(TakeError error) noexcept
+    {
+        switch (error)
+        {
+        case TakeError::Invalid:
+            return "Invalid";
+        case TakeError::NothingShown:
+            return "the root shows no result";
+        case TakeError::GpuResult:
+            return "the result is on the GPU, and the GPU side owns it";
+        }
+
+        return "Unknown";
+    }
+
+    std::expected<TakenResult, TakeError> Root::Take()
+    {
+        if (shownOutputs.empty())
+        {
+            return std::unexpected(TakeError::NothingShown);
+        }
+
+        const auto isOnGpu = [this](ArtifactRef ref)
+        {
+            return executor->artifacts.Get(ref).Kind != ArtifactKind::CpuBytes;
+        };
+
+        if (std::ranges::any_of(shownOutputs, isOnGpu))
+        {
+            return std::unexpected(TakeError::GpuResult);
+        }
+
+        if (shown == target)
+        {
+            Clear();
+        }
+
+        const std::vector<ArtifactRef> refs = std::exchange(shownOutputs, {});
+        executor->letGo(std::exchange(shown, RecipeId{}), refs);
+        TakenResult taken;
+
+        for (const ArtifactRef ref : refs)
+        {
+            const bool isMoved = executor->artifacts.IsLastHolder(ref);
+            taken.Outputs.push_back(executor->artifacts.Take(ref));
+            taken.CopiedBytes += isMoved ? 0 : taken.Outputs.back().Bytes.size();
+        }
+
+        return taken;
     }
 
     void Root::Clear()
