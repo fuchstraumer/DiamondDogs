@@ -350,6 +350,14 @@ Let that rate vary by place: depth of a grade = its temperature / rate. For slat
 - **The planet scales it:** `HeatFlow` is in the descriptor (90 mW/m2 for Earth). A young hot world gets gneiss near the surface, a cold one hardly any.
 - The same field could serve hornfels rings round plutons, hot springs, and ores for the renderer.
 
+**Backlog, pack the planet data better (her word, 2026-12-27: "this is getting a little bit absurd"):** the captures filled 1.16 TiB; 316 GiB of raw data went that night (`tools/clean_captures.py`, group A).
+Measured on three frames of `runs/frozen/rifted_plateau/o8` (`tools/pack_probe.py`): one order 8 frame is 141 MiB, 36 channels, every one float32, also flags and ids. `rock_family` alone is 30 MiB and packs to 0.6.
+- **Step 1, nothing lost:** shuffle the bytes, then zstd per channel and frame: 39 MiB, 3.6 times smaller. A run of 12.7 GB becomes about 3.5 GB.
+- **Step 2, chosen precision:** 16 bits per value over the range of the channel: 17 MiB, 8.2 times smaller. The step is range / 65535 (0.3 m for a range of 20 km). Each channel names its own largest error; ids and flags stay exact. The difference from the frame before gives almost nothing more (16.7 MiB).
+- **Think first:** the readers map the file and read a channel in place (`ContinuumArchive`, `tools/pcon.py`, inspector, patch cut, climate). Packed frames need an index and a decode step. Bit-for-bit checks need step 1, not step 2.
+- **Checkpoints** are large too (433 MB each at order 8); not measured.
+- **Fewer files by habit:** keep the last frames and one frame per 25 My of a test run; delete test runs when their numbers and pictures are in HISTORY.
+
 **Backlog, planet descriptor (her idea, 2026-12-23):** numbers fitted to Earth (distance of an arc from the trench, eruption volumes and spacing, rock strengths) should follow from the kind of planet. Arc distance = plate depth / tan(dip), sent to Neon as #106, behind an option until the
 next planet run. That run makes a new planet, so both test places may go. Volcanoes on the shore are not her favourite; the look as a whole is.
 
