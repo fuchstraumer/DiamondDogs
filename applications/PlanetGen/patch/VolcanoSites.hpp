@@ -6,7 +6,7 @@
 #include <string_view>
 #include <vector>
 
-// Where volcanoes erupt during the erosion run, when, and how much. README, "Volcanoes".
+// Where volcanoes erupt during the erosion run, when, and how much. README, "Basement Cracks and Volcanoes".
 namespace planet::patch
 {
     struct ContinuumFrameData;

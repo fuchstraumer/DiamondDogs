@@ -142,7 +142,8 @@ namespace planet::erosion
         std::filesystem::path PatchDir;
         // The patch around PatchDir's patch, with larger cells. Empty = the first level has no parent.
         std::filesystem::path ParentDir;
-        // Tiles to run under the patch (README, "A tree of tiles"). Empty = one chain of levels.
+        // Tiles to run under the patch (README, "Cascade Levels, Borders, Anchoring, and Tile Trees"). Empty
+        // = one chain of levels.
         std::filesystem::path TileTreePath;
         // The start noise depends on the place in the world, so tiles beside each other start with the same noise.
         bool WorldNoise;
@@ -178,17 +179,20 @@ namespace planet::erosion
         // First cascade level that runs glaciers, counted from the patch of PatchDir (0). Late glaciation: the levels before it build river valleys, and the
         // glaciers carve into them. Glaciers over the whole run cut the peaks down to the snowline.
         int32_t GlacialFirstLevel;
-        // Tuning (README, "Tuning knobs"): ice gain per metre above the snow line, its two limits, the sliding share of the
-        // flow, and the bed slopes toward the outlet where the cut starts to fade and where it ends.
+        // Tuning (README, "Internal Model Constants"): ice gain per metre above the snow line, its two
+        // limits, the sliding share of the flow, and the bed slopes toward the outlet where the cut starts to
+        // fade and where it ends.
         double IceBalanceGradient;
         double IceMaxAccumulationMYr;
         double IceMaxAblationMYr;
         double IceSlidingFraction;
-        // The share of the parent's ice that crosses the border of a fine level: 1 = all, 0 = none (README, "Ice across the border").
+        // The share of the parent's ice that crosses the border of a fine level: 1 = all, 0 = none (README,
+        // "Lithology, Tectonics, Volcanoes, Rebound, Glaciers, and Rain").
         double IceInflow;
         double IceClimbFadeStart;
         double IceClimbMax;
-        // The length of slope above a stream's start (README, "Headwaters inside a cell"). 0 = off.
+        // The length of slope above a stream's start (README, "Fluvial Incision, S1 Sediment, Hillslopes, and
+        // Coasts"). 0 = off.
         double HeadwaterM;
         double FrostKBoost;
         double FrostDiffBoost;
@@ -202,36 +206,47 @@ namespace planet::erosion
         double OrographicHwM;
         double OrographicMinPrecip;
         double ShelfWidthKm;
-        // Isostatic rebound: 1 = physical, 0 = off, and the elastic thickness of the plate (README, "Isostatic rebound").
+        // Isostatic rebound: 1 = physical, 0 = off, and the elastic thickness of the plate (README,
+        // "Lithology, Tectonics, Volcanoes, Rebound, Glaciers, and Rain").
         double ReboundStrength;
         // k_PlateOfPlanet = the elastic thickness of the planet
         double PlateKm;
-        // Block-mean anchoring on fine levels: coarse cells per block side, 0 = off (ErosionLevel README section).
+        // Block-mean anchoring on fine levels: coarse cells per block side, 0 = off (README, "Cascade Levels,
+        // Borders, Anchoring, and Tile Trees").
         int32_t AnchorBlock;
-        // The share of the silt that the anchor leaves out: 0 = it holds the ground, 1 = it holds the rock (README, "The anchor follows the rock").
+        // The share of the silt that the anchor leaves out: 0 = it holds the ground, 1 = it holds the rock
+        // (README, "Cascade Levels, Borders, Anchoring, and Tile Trees").
         double AnchorRock;
         // The fastest correction of a block or a cell.
         double AnchorMaxMmYr;
-        // S2 lakes (erosion README, "Lakes S2"): evaporation at 20 C in m/yr, and a multiplier on the rock seepage table.
+        // S2 lakes (erosion README, "Ocean, Lakes (S2), and Inherited Lakes"): evaporation at 20 C in m/yr,
+        // and a multiplier on the rock seepage table.
         double LakeEvapM;
         double LakeSeepScale;
-        // A lake whose deepest point is at least this deep stays a lake on the level below (README, "Inherited lakes").
+        // A lake whose deepest point is at least this deep stays a lake on the level below (README, "Ocean,
+        // Lakes (S2), and Inherited Lakes").
         double LakeMinDepthM;
-        // How fast mud levels out under lakes: 1 = our choice, 0 = off (README, "Mud under lakes").
+        // How fast mud levels out under lakes: 1 = our choice, 0 = off (README, "Ocean, Lakes (S2), and
+        // Inherited Lakes").
         double LakeMud;
         // Exponent on the strength of every rock: 0 makes all rock alike, 1 = the measured contrast.
         double RockContrast;
         // The extra softness of rock at a fault: 1 = default, 0 = off.
         double FaultSoftness;
-        // How much deep basement hardens: 0.5 = default, 1 = our rock table, 0 = off (README, "Basement rock by depth").
+        // How much deep basement hardens: 0.5 = default, 1 = our rock table, 0 = off (README, "Lithology,
+        // Tectonics, Volcanoes, Rebound, Glaciers, and Rain").
         double BasementGrade;
-        // How much the cracks of the basement change its wear and its cliffs: 1 = our law, 0 = off (README, "Cracks").
+        // How much the cracks of the basement change its wear and its cliffs: 1 = our law, 0 = off (README,
+        // "Lithology, Tectonics, Volcanoes, Rebound, Glaciers, and Rain").
         double Cracks;
-        // The fastest that bare rock turns into soil, mm/yr, and creep moves only soil. 0 = creep moves rock like soil (README, "Only soil creeps").
+        // The fastest that bare rock turns into soil, mm/yr, and creep moves only soil. 0 = creep moves rock
+        // like soil (README, "Fluvial Incision, S1 Sediment, Hillslopes, and Coasts").
         double SoilRateMmYr;
-        // How steep hard rock may stand: 0 = the angles of the patch, 1 = our research table (README, "Only soil creeps").
+        // How steep hard rock may stand: 0 = the angles of the patch, 1 = our research table (README,
+        // "Fluvial Incision, S1 Sediment, Hillslopes, and Coasts").
         double CliffAngles;
-        // Scales the volume of every eruption: 1 = our choice, 0 = no volcanoes (README, "Volcanoes").
+        // Scales the volume of every eruption: 1 = our choice, 0 = no volcanoes (README, "Lithology,
+        // Tectonics, Volcanoes, Rebound, Glaciers, and Rain").
         double VolcanoStrength;
         // Keeps the ground, water, sediment and rain at every anchor window for the level below.
         bool RecordFrames;
@@ -242,7 +257,7 @@ namespace planet::erosion
         double RoiCenterY;
         double FinePerturbM;
         // Bends the ground sideways when a level is made from its parent: 1 = up to about half a parent cell, 0 = off
-        // (README, "Bent ground").
+        // (README, "Cascade Levels, Borders, Anchoring, and Tile Trees").
         double LevelBend;
         // Rms height of the relief that a level cut from the planet starts with, in waves of 20 km and shorter. 0 = off.
         double StartReliefM;
@@ -261,7 +276,7 @@ namespace planet::erosion
         double AmpPlainsURel;
         bool ValidationFull;
         // Runs the mass ledger: a GPU audit pass after each pass that changes the terrain, checked against the pass
-        // contracts on the host, into audit.json. See the erosion README, "Audit ledger".
+        // contracts on the host, into audit.json. See the erosion README, "Audit Ledger Contracts".
         bool Audit;
         // Bitmask of k_Layer* flags (--layers=uplift,fluvial,...), defaulting to k_LayerAll.
         uint32_t LayerMask;
@@ -358,7 +373,8 @@ namespace planet::erosion
         std::vector<uint32_t> StrataIndex;
         // 1 + the model that the basin fill of each cell takes its layers from, 0 = fill without layers
         std::vector<uint32_t> FillIndex;
-        // band noise, metres to an old fault, lift of the cover's layers in metres (patch README, "Fields along the folds")
+        // band noise, metres to an old fault, lift of the cover's layers in metres (patch README,
+        // "Fold-Aligned Fields and Growing Folds")
         std::vector<float> BandNoise;
         std::vector<float> FaultM;
         // the share of the softness of old faults that is left; empty = all of it
@@ -413,7 +429,8 @@ namespace planet::erosion
         double OriginXM;
         double OriginYM;
         double FineDxM;
-        // Moves the place that each fine cell reads by noise with wavelengths in this range (README, "Bent ground").
+        // Moves the place that each fine cell reads by noise with wavelengths in this range (README, "Cascade
+        // Levels, Borders, Anchoring, and Tile Trees").
         double CoarsestBendM;
         double FinestBendM;
         double BendStrength;

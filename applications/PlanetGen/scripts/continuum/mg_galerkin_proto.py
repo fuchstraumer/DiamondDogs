@@ -6,7 +6,7 @@ Each dir holds solve_dump/ from PlanetContinuumSphere --dump-solve-step=N; only 
 Probes the exact operator of mg_sphere_proto.py into a sparse matrix (distance-2 colouring), builds
 A_{k+1} = P^T A_k P with the bilinear prolongation, and runs BiCGStab preconditioned with a V(2,2) cycle: block
 Jacobi on every level, a direct solve on the coarsest. The GPU does the same with 2x2 blocks in tangent frames
-(continuum/README.md, "The V-cycle"); here the vectors are 3D, and a penalty on the normal direction makes the
+(continuum/README.md, "Velocity Solver"); here the vectors are 3D, and a penalty on the normal direction makes the
 blocks invertible without changing the tangent solution.
 """
 import os

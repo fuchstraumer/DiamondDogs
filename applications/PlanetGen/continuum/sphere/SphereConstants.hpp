@@ -36,7 +36,8 @@ namespace continuum::sphere
 
     // Sparse 8x8 tiled Marker-in-Cell constants (must match Sphere/Markers/Common.slang)
     constexpr int32_t k_MarkerTileShift = 6;
-    // A craton starts as several terranes of about this width (continuum README, "Terranes")
+    // A craton starts as several terranes of about this width (continuum README, "Passive Markers, Terranes,
+    // and Desert Clock")
     constexpr double k_TerraneWidthKm = 1600.0;
     // Terranes that are born during the run have this id or a higher one (Markers/Common.slang has the same number)
     constexpr uint32_t k_FirstEventTerrane = 8192u;
@@ -84,7 +85,8 @@ namespace continuum::sphere
     // M1 margin law: advected strain-weakening damage with lithospheric thermal healing memory.
     // tau_heal = 62.8 My from McKenzie (1978, EPSL 40): a^2 / (pi^2 * kappa) for a = 125 km, kappa = 8e-7 m^2/s.
     // 30x weakening over D in [D_w, 3 D_w] (fault-scale values: Huismans & Beaumont 2003, 2011; Brune et al. 2014).
-    // k_DamageSoftScale is the default D_w (--rift-onset), a tuning parameter: README, "Rift damage".
+    // k_DamageSoftScale is the default D_w (--rift-onset), a tuning parameter: README, "Thin-Viscous-Sheet
+    // Rheology and Basal Drag".
     constexpr double k_DamageHealTauMy = 62.8;
     constexpr double k_DamageSoftScale = 0.15;
     constexpr double k_DamageMaxSoftFactor = 30.0;
@@ -100,16 +102,17 @@ namespace continuum::sphere
     constexpr double k_ChannelOnsetKm = 35.0;
     constexpr double k_ChannelRecvLoKm = 28.0;
     constexpr double k_ChannelRecvHiKm = 30.0;
-    // How fast land wears (continuum README, "How fast land wears"), read from our own erosion with its default K, on land worn for 14 to 22 My: rock per My for
-    // each unit of height step to the neighbours, on cells of k_WearCellKm. Larger cells hide more of the relief.
+    // How fast land wears (continuum README, "Surface Processes, Denudation, and Sea Level"), read from our
+    // own erosion with the linear river law and K 1.4e-5, on land worn for 14 to 22 My: rock per My for each
+    // unit of height step to the neighbours, on cells of k_WearCellKm. Larger cells hide more of the relief.
     constexpr double k_WearPerMy = 0.85;
     constexpr double k_WearCellKm = 25.0;
     constexpr double k_WearCellPower = -0.5;
     // Rock breaks above 10 km and flows below 20 km on Earth, where it gets warmer with depth at the heat flow of the second number. The marker cold_strain uses the middle.
     constexpr double k_ColdRockKm = 15.0;
     constexpr double k_ColdRockHeatFlowWPerM2 = 0.09;
-    // Wear of the land (continuum README, "Denudation sink"): where the worn rock goes. The parts must make 1, or worn
-    // rock leaves the crust without a place to go.
+    // Wear of the land (continuum README, "Surface Processes, Denudation, and Sea Level"): where the worn
+    // rock goes. The parts must make 1, or worn rock leaves the crust without a place to go.
     constexpr double k_DenudeMarginShare = 0.5;
     constexpr double k_DenudeTrenchShare = 0.3;
     constexpr double k_DenudeBasinShare = 0.2;
@@ -145,8 +148,9 @@ namespace continuum::sphere
     constexpr double k_DriveSpeedKmPerMy = 50.0;
     constexpr double k_CourantNumber = 0.35;
 
-    // Mantle sources (continuum/README.md, "Mantle sources"). The GPU record is k_MantleSourceStride float4s. Arcs are
-    // sampled at most k_MantleArcSpacingPerRadius source radii apart, so that the line reads as continuous.
+    // Mantle sources (continuum/README.md, "Initial Continents, Trait Field, and Mantle Drive"). The GPU
+    // record is k_MantleSourceStride float4s. Arcs are sampled at most k_MantleArcSpacingPerRadius source
+    // radii apart, so that the line reads as continuous.
     constexpr uint32_t k_MantleSourceStride = 6u;
     constexpr double k_MantleArcSpacingPerRadius = 0.5;
     constexpr int32_t k_MantleProfileSamples = 4096;
@@ -169,15 +173,15 @@ namespace continuum::sphere
     constexpr double k_HotspotRadiusKm = 95.0;
     constexpr double k_HotspotKm3PerYr = 0.07;
 
-    // Multigrid-preconditioned BiCGStab (continuum/README.md, "Velocity solve"). The numbers are numerical, tested in
-    // scripts/continuum/mg_sphere_proto.py: the coarsest sweep count does not change the iteration count (4 to 60).
-    // The coarsest level is order 1 (48 cells), solved directly by GalDirectCS
+    // Multigrid-preconditioned BiCGStab (continuum/README.md, "Velocity Solver"). The numbers are numerical,
+    // tested in scripts/continuum/mg_sphere_proto.py: the coarsest sweep count does not change the iteration
+    // count (4 to 60). The coarsest level is order 1 (48 cells), solved directly by GalDirectCS
     constexpr uint32_t k_MgCoarsestOrder = 1u;
     constexpr int32_t k_GalDirectCells = 48;
     constexpr uint32_t k_MgPreSweeps = 2u;
     constexpr uint32_t k_MgPostSweeps = 2u;
     // Block Jacobi damping on the Galerkin levels: 0.85 diverges on noise_earth seed 6 at order 6; 0.5 and 0.7 converge
-    // alike (README "Galerkin multigrid")
+    // alike (continuum HISTORY.md, C-MG-03)
     constexpr float k_GalJacobiOmega = 1.0f;
     constexpr uint32_t k_GalMaxColours = 64u;
     constexpr int32_t k_GalDirectThreads = 256;

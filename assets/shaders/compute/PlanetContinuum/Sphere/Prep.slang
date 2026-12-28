@@ -30,7 +30,7 @@ void PrepCellsCS(uint3 tid : SV_DispatchThreadID)
         : 1.0f;
 
     // M1 rift damage D = ln(beta) with thermal healing; 30x weakening over [D_w, 3 D_w], D_w = --rift-onset
-    // (a tuning parameter; the README section "Rift damage" says why)
+    // (a tuning parameter; README, "Key Shortcuts, Caveats, and Non-Obvious Behavior")
     const float damageVal = (tVal > k_TracerFloor) ? max(DamageIn[idx] / tVal, 0.0f) : 0.0f;
     const float damageRamp = smoothstep(Uniforms.DamageW, 3.0f * Uniforms.DamageW, damageVal);
     const float damageSoft = pow(Uniforms.DamageMaxFactor, damageRamp);

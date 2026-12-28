@@ -560,8 +560,9 @@ def _t14_case(tag: str, sill_a_m: float, sill_b_m: float) -> tuple[float, float]
 
 
 def test_t14_single_outlet() -> TestResult:
-    # One outlet per lake (erosion README, "Lake outlets"): with two sills 1 mm apart, one takes >= 99 % of the
-    # outflow; 1 m apart, the lower one wins; an exact tie picks the same sill on every run.
+    # One outlet per lake (erosion README, "Ocean, Lakes (S2), and Inherited Lakes"): with two sills 1 mm
+    # apart, one takes >= 99 % of the outflow; 1 m apart, the lower one wins; an exact tie picks the same sill
+    # on every run.
     t0 = time.perf_counter()
     a1, b1 = _t14_case("1mm", 100.0, 100.001)
     a2, b2 = _t14_case("1m", 101.0, 100.0)

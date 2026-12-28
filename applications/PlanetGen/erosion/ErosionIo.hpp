@@ -11,7 +11,8 @@ namespace planet::erosion
     [[nodiscard]] bool LoadPatchDirectory(const std::filesystem::path& patch_dir,
                                           PatchData& out_patch);
 
-    // Scales the strength of every rock and the softness of the faults (README, "Rock of a terrane").
+    // Scales the strength of every rock and the softness of the faults (README, "Lithology, Tectonics,
+    // Volcanoes, Rebound, Glaciers, and Rain").
     void ApplyRockDials(const RunOptions& options, PatchData& io_patch);
 
     // The rock family at the surface of each cell, from its layer.

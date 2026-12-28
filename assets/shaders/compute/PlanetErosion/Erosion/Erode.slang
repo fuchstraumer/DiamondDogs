@@ -79,7 +79,8 @@ internal float ChannelHeadWeight(uint x, uint y, uint idx, float area)
 // The square root of the drainage area that a cut meets on its way through the cell. A cut moves up a stream at K sqrt(A),
 // so it needs the integral of ds / (K sqrt(A)) to cross the cell, and the cell gets the constant value with the same
 // crossing time. With the area at the outlet in its place, a large cell crossed its small headwaters at the speed of the
-// stream below them, and walls wore back faster on a coarse level (README, "Headwaters inside a cell").
+// stream below them, and walls wore back faster on a coarse level (README, "Fluvial Incision, S1 Sediment,
+// Hillslopes, and Coasts").
 //
 // Two cases, mixed by what the two cells beside the way of the water carry:
 // - A river: the cells beside it carry little. Its area grows with the distance s from the divide as areaIn + s^2.
@@ -275,7 +276,8 @@ void ErosionStreamPowerTileCS(uint3 group_id : SV_GroupID, uint3 local_tid : SV_
                 AccumStreamNbr(hSelf, c[k + 1],  (hi >> 16u) & 0xFFu, rt,     num, den);
                 AccumStreamNbr(hSelf, rg[k + 1], (hi >> 24u) & 0xFFu, rtDiag, num, den);
 
-                // Soil of thickness s takes the time of s / SedimentKFactor of rock (README, "Soil on a river bed").
+                // Soil of thickness s takes the time of s / SedimentKFactor of rock (README, "Fluvial
+                // Incision, S1 Sediment, Hillslopes, and Coasts").
                 const float soilFactor = Uniforms.SedimentKFactor;
 
                 if (Uniforms.StreamN > 1.0)

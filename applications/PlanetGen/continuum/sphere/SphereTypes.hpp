@@ -49,7 +49,7 @@ namespace continuum::sphere
     };
 
     // Initial trait (stiffness) field of noise_earth: convex cratons with weak belts between them (continuum README,
-    // "Trait field").
+    // "Initial Continents, Trait Field, and Mantle Drive").
     struct TraitFieldSpec
     {
         int32_t VoronoiCount;       // craton seeds on the whole sphere
@@ -60,7 +60,7 @@ namespace continuum::sphere
         double BeltTrait;           // trait value inside weak suture belts (-1 weak .. +1 stiff)
     };
 
-    // How the setup builds the level 0 Galerkin blocks (continuum README, "Direct assembly").
+    // How the setup builds the level 0 Galerkin blocks (continuum README, "Velocity Solver").
     enum class GalAssembleKind : uint8_t
     {
         Invalid = 0,
@@ -69,7 +69,7 @@ namespace continuum::sphere
     };
 
     // One mantle source: a point (Start == End) or the shorter great-circle arc from Start to End. continuum/README.md
-    // ("Mantle sources") has the law.
+    // ("Initial Continents, Trait Field, and Mantle Drive") has the law.
     // Shape of the supercontinent-cycle drive arcs. SegmentDeg > 0 cuts each drive arc into segments about that long,
     // bent off the great circle by Bend (a fraction of the arc length), each with its own strength and on/off times.
     // SegmentDeg = 0 keeps the straight arcs.

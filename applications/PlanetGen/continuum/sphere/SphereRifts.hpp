@@ -9,7 +9,8 @@
 
 namespace continuum::sphere
 {
-    // Mantle heat under the continents, on a coarse HEALPix grid. The README ("Heat-driven rifting") has the law.
+    // Mantle heat under the continents, on a coarse HEALPix grid. The README ("Initial Continents, Trait
+    // Field, and Mantle Drive") has the law.
     struct HeatRiftState
     {
         uint32_t CoarseOrder;

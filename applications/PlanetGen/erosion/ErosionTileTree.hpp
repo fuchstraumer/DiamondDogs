@@ -8,7 +8,7 @@
 #include <string_view>
 #include <vector>
 
-// Tiles under one patch, each with a parent. README, "A tree of tiles".
+// Tiles under one patch, each with a parent. README, "Cascade Levels, Borders, Anchoring, and Tile Trees".
 namespace planet::erosion
 {
     struct ErosionTile

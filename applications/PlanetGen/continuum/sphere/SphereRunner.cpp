@@ -771,7 +771,7 @@ namespace
             .OnIterationComplete = runCtx.DumpGroups ? &OnContinuumBicgIteration : nullptr,
         };
 
-        // every step: a preconditioner that is one step old diverges at once (README, "Velocity solve")
+        // every step: a preconditioner that is one step old diverges at once (README, "Velocity Solver")
         constexpr bool k_RunSetup = true;
         planet::solver::GpuSolverStats solverStats{};
 

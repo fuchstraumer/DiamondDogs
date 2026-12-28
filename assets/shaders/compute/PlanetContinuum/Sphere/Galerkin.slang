@@ -200,8 +200,8 @@ internal void GalAddGradTerms(uint begin, uint end, uint c, GalEdgeMap m, float 
 }
 
 // The level 0 blocks assembled directly, one thread per row: the same operator as PtCellGradCS, PtEdgeTractionCS and
-// ApplyOpCS, differentiated by hand (applications/PlanetGen/continuum/README.md, "Direct assembly"). It replaces the
-// probes.
+// ApplyOpCS, differentiated by hand (applications/PlanetGen/continuum/README.md, "Velocity Solver"). It
+// replaces the probes.
 [shader("compute")]
 [numthreads(256, 1, 1)]
 void GalAssembleL0CS(uint3 tid : SV_DispatchThreadID)
@@ -426,7 +426,8 @@ void GalRapCS(uint3 tid : SV_DispatchThreadID)
 }
 
 // The l1 smoother block of each row, once per setup: the inverse of D + diag(sum over the off-diagonal blocks of the
-// row of |a_ij|, per scalar row), D the diagonal block (Baker, Falgout, Kolev and Yang 2011). README, "Smoother".
+// row of |a_ij|, per scalar row), D the diagonal block (Baker, Falgout, Kolev and Yang 2011). README,
+// "Velocity Solver".
 [shader("compute")]
 [numthreads(256, 1, 1)]
 void GalSmoothInvCS(uint3 tid : SV_DispatchThreadID)

@@ -17,7 +17,7 @@ namespace planet::patch
     [[nodiscard]] int32_t MinTerraneCells(double cell_area_km2) noexcept;
 
     // Gives every piece of continental crust with fewer than min_cells cells the terrane id of the neighbour piece that it
-    // shares the longest border with. Islands keep their id. README, "Small terranes".
+    // shares the longest border with. Islands keep their id. README, "Terrane Welding and Lithology Stacks".
     [[nodiscard]] TerraneWeldStats WeldSmallTerranes(uint32_t healpix_order,
                                                      std::span<const float> thickness_km,
                                                      float continental_thick_km,

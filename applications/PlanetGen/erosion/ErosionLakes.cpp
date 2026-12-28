@@ -20,8 +20,9 @@
 
 //NOLINTBEGIN(readability-identifier-length)
 // Fill-spill-merge after Barnes, Callaghan and Wickert (2021), with the depression hierarchy of Barnes et al. (2020)
-// built as pools that merge only when both are full at their shared saddle (erosion README, "Lakes S2" and "How the lake
-// solver stays fast"). tests/unit_tests/planet_erosion has the same rules as plain loops, and both must agree bit for bit.
+// built as pools that merge only when both are full at their shared saddle (erosion README, "Ocean, Lakes
+// (S2), and Inherited Lakes", and HISTORY.md, E-LAKE-06). tests/unit_tests/planet_erosion has the same rules
+// as plain loops, and both must agree bit for bit.
 namespace
 {
     using math::DoubleVector;
@@ -75,7 +76,8 @@ namespace
     // Inflow sums are whole numbers of this many m3/yr, for the same reason.
     constexpr float k_SourceUnitM3Yr = 1.0f / 256.0f;
 
-    // Outlet tie-break (erosion README, "Lake outlets"): saddles in one height bin of this size count as equal.
+    // Outlet tie-break (erosion README, "Ocean, Lakes (S2), and Inherited Lakes"): saddles in one height bin
+    // of this size count as equal.
     constexpr double k_SaddleTolM = 1.0e-3;
     constexpr double k_SaddleBinsPerM = 1000.0;
     // The spillway past an outlet routes D8 for this many cells, so the eps flat past the rim does not split it again.
