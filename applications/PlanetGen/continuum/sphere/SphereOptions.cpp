@@ -32,6 +32,7 @@ namespace continuum::sphere
             .OutDir = {},
             .Validation = rhi::ValidationLayers::Full,
             .DumpRawFrames = true,
+            .CompressFiles = true,
             .DumpRawFromMy = 0.0,
             .DumpRawToMy = std::numeric_limits<double>::max(),
             .DumpSolveStep = -1,
@@ -121,6 +122,12 @@ namespace continuum::sphere
         };
     }
 
+    foundation::io::MappedFile::StorageIntent StorageOfFiles(const RunOptions& options) noexcept
+    {
+        using StorageIntent = foundation::io::MappedFile::StorageIntent;
+        return options.CompressFiles ? StorageIntent::Compressed : StorageIntent::Plain;
+    }
+
     ParseOptionsResult ParseOptions(std::span<char* const> arguments, RunOptions& out_options)
     {
         using foundation::cli::CliCode;
@@ -169,6 +176,7 @@ namespace continuum::sphere
             .Value("stop-my", out_options.StopMy, ValueRange<double>{ 0.0, 10000.0 }, "My", "Write a checkpoint at this time and stop. 0: run the whole span.")
             .Value("resume", out_options.ResumeFile, "file", "Go on from this checkpoint. Give the options of its run again; those that do not set the start may change. A checkpoint one order below --order is split.")
             .Toggle("dump-raw", out_options.DumpRawFrames, "Write the raw frames that the patch tool and the climate read.")
+            .Toggle("compress-files", out_options.CompressFiles, "Let the file system compress the planet archive and the checkpoints.")
             .List("dump-raw-window", dumpRawWindow, "from,to", "Write raw frames only in [from, to] My.")
             .Choice("validation", out_options.Validation, std::span<const NamedValue<rhi::ValidationLayers>>{ k_ValidationChoices }, "Vulkan validation layer level.");
 

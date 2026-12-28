@@ -55,6 +55,13 @@ public:
         Unrestricted, // No sharing restrictions (matches POSIX default)
     };
 
+    enum class StorageIntent : uint8_t
+    {
+        Invalid = 0,
+        Plain,
+        Compressed, // the file system compresses the file; a volume that cannot do this stores it plain
+    };
+
     /** Offset and Size choose the bytes of the file to map. Offset can be any byte, and a Size of 0 maps to the
      * end of the file. Windows reserves memory for each mapped byte of a CopyOnWrite view when it opens, so map
      * only the range that you change. */
@@ -82,12 +89,15 @@ public:
         const std::filesystem::path& path,
         uint64_t byte_size,
         AccessOrdering ordering,
-        ShareIntent share_intent);
+        ShareIntent share_intent,
+        StorageIntent storage);
 
     [[nodiscard]] bool IsOpen() const noexcept;
     [[nodiscard]] AccessQualifier Qualifier() const noexcept;
     [[nodiscard]] AccessOrdering Ordering() const noexcept;
     [[nodiscard]] ShareIntent Sharing() const noexcept;
+    /** Returns how the file system stores the file, which can differ from what Create asked for. */
+    [[nodiscard]] StorageIntent Storage() const noexcept;
     /** Returns the position in the file of the first mapped byte. */
     [[nodiscard]] uint64_t ByteOffset() const noexcept;
     /** Returns the count of mapped bytes, which is the size of the file only when the whole file is mapped. */
@@ -114,6 +124,7 @@ private:
     AccessQualifier qualifier{ AccessQualifier::Invalid };
     AccessOrdering ordering{ AccessOrdering::Invalid };
     ShareIntent shareIntent{ ShareIntent::Invalid };
+    StorageIntent storageIntent{ StorageIntent::Invalid };
 };
 
 }

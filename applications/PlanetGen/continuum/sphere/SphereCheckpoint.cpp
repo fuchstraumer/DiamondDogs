@@ -190,7 +190,8 @@ bool SaveCheckpoint(ResourceContext& resources,
                     const Timeline& time,
                     const foundation::content::Hash128& start_hash,
                     const HostRunState& host,
-                    const std::filesystem::path& out_dir)
+                    const std::filesystem::path& out_dir,
+                    foundation::io::MappedFile::StorageIntent storage)
 {
     using HostBlock = std::pair<std::string_view, std::span<const std::byte>>;
     const std::array<double, 2> riftTimes{ host.HeatRifts.LastTimeMy, host.HeatRifts.LastRiftMy };
@@ -229,7 +230,7 @@ bool SaveCheckpoint(ResourceContext& resources,
         .StartHash = start_hash,
     };
     const std::filesystem::path path = out_dir / std::format("checkpoint_{:06.1f}my.ckpt", time.NowMy());
-    CheckpointResult<CheckpointWriter> created = CheckpointWriter::Create(path, moment, specs);
+    CheckpointResult<CheckpointWriter> created = CheckpointWriter::Create(path, moment, specs, storage);
 
     if (!created.has_value())
     {

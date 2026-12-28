@@ -12,6 +12,7 @@
 #include "ResourceFuture.hpp"
 #include "ResourceTypes.hpp"
 #include "Checkpoint.hpp"
+#include "SphereOptions.hpp"
 #include "SphereCheckpoint.hpp"
 #include "SphereConstants.hpp"
 #include "SphereGpu.hpp"
@@ -638,7 +639,8 @@ namespace
                     mesh.Order,
                     static_cast<uint32_t>(mesh.CellCount),
                     maxRawFrames,
-                    channels);
+                    channels,
+                    StorageOfFiles(options));
 
             if (!created.has_value())
             {
@@ -708,7 +710,7 @@ namespace
         {
             host.DesertMy.assign_range(desertClock.MyByTerrane());
 
-            if (!SaveCheckpoint(resources, *graph, sim, mesh, time, startHash, host, options.OutDir))
+            if (!SaveCheckpoint(resources, *graph, sim, mesh, time, startHash, host, options.OutDir, StorageOfFiles(options)))
             {
                 return false;
             }

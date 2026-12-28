@@ -452,7 +452,7 @@ void ForearcSinkCS(uint3 tid : SV_DispatchThreadID, uint3 groupId : SV_GroupID, 
             const float left = (tNow - fallen) / tNow;
             localRemoved += fallen;
             ThicknessRW[idx] = tNow - fallen;
-            MaficRW[idx] = MaficRW[idx] - fallen;
+            MaficRW[idx] = min(MaficRW[idx], tNow) - fallen;
             const float lavaLost = min(VolcRW[idx], fallen);
             localLavaLost = lavaLost;
             VolcRW[idx] = VolcRW[idx] - lavaLost;
@@ -786,7 +786,8 @@ void DenudeDepositCS(uint3 tid : SV_DispatchThreadID)
         const float tNew = tSelf + addT;
         ThicknessRW[idx] = tNew;
         TraitRW[idx] = TraitRW[idx] * (tNew / tSelf);
-        MaficRW[idx] = MaficRW[idx] * (tNew / tSelf);
+        // Sediment comes from the land around, so it is like the rock under it, but never more basaltic than average.
+        MaficRW[idx] = min(MaficRW[idx] + (addT * min(MaficRW[idx] / tSelf, Uniforms.MeanMaficShare)), tNew);
 
         if (basinCell)
         {

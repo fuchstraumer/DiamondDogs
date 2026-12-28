@@ -22,6 +22,7 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
 | C-MANTLE-09 | Rock | Added | One density and one flow viscosity for all crust → basaltic share per craton from the seed sets height, spreading and flow | `Sphere.Mafic`, `--province-spread`, `--rock-density-contrast`, `--rock-flow-contrast`, C18 |
 | C-ROCK-01 | Rock | Trial, off | Granite makes its own heat → thick granitic crust stays warm and its highlands get smoother | `--rock-heat-contrast`, `UpdateEdotCS`, C15 |
 | C-ROCK-02 | Rock | Trial, off | Deep basalt turns heavy: weight alone gave 426 km of crust, so the root breaks off and sinks; lava mountains shrink | `--deep-basalt-contrast`, `ForearcSinkCS`, C18, C19 |
+| C-ROCK-03 | Rock | Fixed | Sediment took the rock under it, so basins on basalt turned into heavy plugs 360 to 2,300 km thick at orders 8 and 9 → sediment is like the rock under it, at most average | `DenudeDepositCS`, `ForearcSinkCS`, C20 |
 | C-SURF-01 | Denudation | Replaced | Flat height-based `--denude-tau-my` wear and deep-sea fill (+0.65 km sea rise) → relief wear + 50/20/30 split | `WearStepCS`, `DenudeSinkCS`, `--wear`, `--argand` |
 | C-SURF-02 | Denudation | Fixed | Margin deposit locked 12.3% of crust to sea level (speckle) → room-weighted shelf target | `DenudeDepositCS`, `--denude-shelf-km` |
 | C-SURF-03 | Denudation | Fixed | Deposit filled inland foreland basins into flat lakes (11.4% → 4.5%) → ocean-neighbor gate + live sea + floor | `DenudeDepositCS`, `Sphere.SeaState`, `--denude-floor-km` |
@@ -177,8 +178,20 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
   | Lava land, Volcanic chains | 7.6 M km² | 3.1 M km² |
 
   Granitic ranges keep their height. Half the contrast gives about the same, because the root sinks as fast.
+- **Order 8 (2026-12-28, 4 planets, on and off, each also with Argand + 2e-6 for chance; first sediment fix):** Sinking roots do NOT make mountain belts narrower. Ground over 2 km gets 14 % wider on Rifted plateau and 46 % on Volcanic chains; the other two stay within chance. Relief within 55 km on that ground: -15 % Restless, -21 % Rifted plateau, -55 % Volcanic chains, Broken Shield within chance. Volcanic chains keeps 0.4 of 1.2 M km² over 3 km. The order 6 hint of narrower ranges (one run each) was wrong.
 - **Undo:** `--deep-basalt-contrast=0` switches off all four places. To remove it: drop `EclogiteKm`, `EclogiteDepthKm`, `EclogiteDensitySpan`, `RootFallShare` and their lines in the files above, the `localLavaLost` sum of `ForearcSinkCS` and `ForearcSinkFinishCS`, C19 and the eclogite term of C18. No saved state depends on it.
 - **Volcanic chains and land:** Water brings land back, lava does not (the piles stand at their limit). Provinces alone: 6.9 % land at 1.15 oceans, 9.0 at 1.0, 10.1 at 0.9. More frequent eruptions 7.0, more lava per eruption 6.9.
+
+### [C-ROCK-03] The Rock of Sediment (`Fixed` · 2026-12-28)
+- **Symbols / Files:** `DenudeDepositCS`, `ForearcSinkCS` (`Ocean.slang`), C20
+- **Symptom:** Night runs with `--deep-basalt-contrast=1`: single cells of 146 to 487 km of crust at the end, once 2,319 km (Volcanic chains, o8, 165 My), under pits up to 18 km deep. Under 0.02 % of the crust, so land share and range widths hide it. Order 6 hides it too (thickest 61 to 85 km).
+- **Cause:** Basin fill and margin sediment took the basaltic share of the host cell. On basalt, the fill became basalt, turned heavy under 51 km and pulled the floor down, so the basin asked for more fill. One cell got 336 km of it. The provinces alone (C-MANTLE-09) had the same wrong rock, without the runaway.
+- **Not the cause:** the lower-crust flow (it runs from thick to thin) and the push of plates (no convergence in those cells).
+- **Second fault:** `MaficRW - fallen` kept a rounding error that grew, so a cell could hold more basalt than crust (2,396 of 364 km). It is limited to the crust thickness now. Thin sea-floor lava can still show it by 1 to 2 km; every reader caps the share at 1.
+- **First fix, replaced:** Sediment brought `k_MeanMaficShare` everywhere. No plugs, but round dents of about 0.8 km on the granite highlands of Restless (o8, end of the run): 135 and 51 thousand km², under them up to 16 km of fill. On granite, average rock is heavy. The guess: the hot lower crust flows out while the fill comes in, so light rock is swapped for denser rock.
+- **Fix:** Sediment takes the basaltic share under it, at most the mean. Dents 3 and 10 thousand km² (19 and 20 without sinking roots), no plugs on Restless, Rifted plateau and Volcanic chains (o8, thickest crust 80 km). Not exact: the true mix is that of the land that wears.
+- **Proof:** C20: the most basaltic basin lies 23.5 km over the bound with the old shaders and 0.2 km under it with the new ones.
+- **Undo:** In `DenudeDepositCS` put back `MaficRW[idx] * (tNew / tSelf)`, and in `ForearcSinkCS` drop the `min`; drop C20.
 
 ---
 

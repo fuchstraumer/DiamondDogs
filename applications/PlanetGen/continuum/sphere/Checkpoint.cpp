@@ -70,7 +70,8 @@ CheckpointWriter::~CheckpointWriter() noexcept
 
 CheckpointResult<CheckpointWriter> CheckpointWriter::Create(const std::filesystem::path& path,
                                                             const CheckpointMoment& moment,
-                                                            std::span<const CheckpointBlockSpec> blocks)
+                                                            std::span<const CheckpointBlockSpec> blocks,
+                                                            foundation::io::MappedFile::StorageIntent storage)
 {
     CheckpointWriter writer{};
     writer.finalPath = path;
@@ -101,7 +102,8 @@ CheckpointResult<CheckpointWriter> CheckpointWriter::Create(const std::filesyste
         MappedFile::Create(writer.partPath,
                            cursor,
                            MappedFile::AccessOrdering::Sequential,
-                           MappedFile::ShareIntent::Exclusive);
+                           MappedFile::ShareIntent::Exclusive,
+                           storage);
 
     if (!created.has_value())
     {

@@ -5,6 +5,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <winioctl.h>
 
 #include "io/MappedFile.hpp"
 #include <algorithm>
@@ -57,6 +58,9 @@ namespace
     [[nodiscard]] foundation::io::MappedFileResult ResizeFileHandle(
         HANDLE file_handle,
         uint64_t byte_size) noexcept;
+    // CreateFileW ignores FILE_ATTRIBUTE_COMPRESSED, so the new file gets its compression state from a control code.
+    void AskForCompression(HANDLE file_handle) noexcept;
+    [[nodiscard]] foundation::io::MappedFile::StorageIntent QueryStorage(HANDLE file_handle) noexcept;
     [[nodiscard]] std::expected<HANDLE, foundation::io::MappedFileResult> CreateMappingHandle(
         HANDLE file_handle,
         DWORD protect,
@@ -116,7 +120,8 @@ MappedFile::MappedFile(MappedFile&& other) noexcept :
     byteSize{ std::exchange(other.byteSize, 0u) },
     qualifier{ std::exchange(other.qualifier, AccessQualifier::Invalid) },
     ordering{ std::exchange(other.ordering, AccessOrdering::Invalid) },
-    shareIntent{ std::exchange(other.shareIntent, ShareIntent::Invalid) }
+    shareIntent{ std::exchange(other.shareIntent, ShareIntent::Invalid) },
+    storageIntent{ std::exchange(other.storageIntent, StorageIntent::Invalid) }
 {
 }
 
@@ -134,6 +139,7 @@ MappedFile& MappedFile::operator=(MappedFile&& other) noexcept
         qualifier = std::exchange(other.qualifier, AccessQualifier::Invalid);
         ordering = std::exchange(other.ordering, AccessOrdering::Invalid);
         shareIntent = std::exchange(other.shareIntent, ShareIntent::Invalid);
+        storageIntent = std::exchange(other.storageIntent, StorageIntent::Invalid);
     }
 
     return *this;
@@ -204,6 +210,7 @@ std::expected<MappedFile, MappedFileResult> MappedFile::Open(
     result.qualifier = options.Qualifier;
     result.ordering = options.Ordering;
     result.shareIntent = options.Sharing;
+    result.storageIntent = QueryStorage(openedFile);
     return result;
 }
 
@@ -211,12 +218,14 @@ std::expected<MappedFile, MappedFileResult> MappedFile::Create(
     const std::filesystem::path& path,
     uint64_t byte_size,
     AccessOrdering ordering,
-    ShareIntent share_intent)
+    ShareIntent share_intent,
+    StorageIntent storage)
 {
     if (path.empty() ||
         byte_size == 0u ||
         ordering == AccessOrdering::Invalid ||
-        share_intent == ShareIntent::Invalid)
+        share_intent == ShareIntent::Invalid ||
+        storage == StorageIntent::Invalid)
     {
         return std::unexpected(MappedFileResult::InvalidArguments);
     }
@@ -243,6 +252,12 @@ std::expected<MappedFile, MappedFileResult> MappedFile::Create(
     }
 
     HANDLE openedFile = *fileRes;
+
+    if (storage == StorageIntent::Compressed)
+    {
+        AskForCompression(openedFile);
+    }
+
     const MappedFileResult resizeRes = ResizeFileHandle(openedFile, byte_size);
 
     if (resizeRes != MappedFileResult::Success)
@@ -270,6 +285,7 @@ std::expected<MappedFile, MappedFileResult> MappedFile::Create(
     result.qualifier = AccessQualifier::ReadWrite;
     result.ordering = ordering;
     result.shareIntent = share_intent;
+    result.storageIntent = QueryStorage(openedFile);
     return result;
 }
 
@@ -291,6 +307,11 @@ MappedFile::AccessOrdering MappedFile::Ordering() const noexcept
 MappedFile::ShareIntent MappedFile::Sharing() const noexcept
 {
     return shareIntent;
+}
+
+MappedFile::StorageIntent MappedFile::Storage() const noexcept
+{
+    return storageIntent;
 }
 
 uint64_t MappedFile::ByteOffset() const noexcept
@@ -581,6 +602,32 @@ namespace
         }
 
         return foundation::io::MappedFileResult::Success;
+    }
+
+    void AskForCompression(HANDLE file_handle) noexcept
+    {
+        USHORT format = COMPRESSION_FORMAT_DEFAULT;
+        DWORD returnedBytes = 0u;
+        // A volume without compression refuses, and the file stays plain: MappedFile::Storage tells.
+        [[maybe_unused]] const BOOL compressed = DeviceIoControl(
+            file_handle,
+            FSCTL_SET_COMPRESSION,
+            &format,
+            sizeof(format),
+            nullptr,
+            0u,
+            &returnedBytes,
+            nullptr);
+    }
+
+    foundation::io::MappedFile::StorageIntent QueryStorage(HANDLE file_handle) noexcept
+    {
+        using StorageIntent = foundation::io::MappedFile::StorageIntent;
+
+        BY_HANDLE_FILE_INFORMATION info{};
+        const bool known = GetFileInformationByHandle(file_handle, &info) != FALSE;
+        const bool compressed = known && (info.dwFileAttributes & FILE_ATTRIBUTE_COMPRESSED) != 0u;
+        return compressed ? StorageIntent::Compressed : StorageIntent::Plain;
     }
 
     std::expected<HANDLE, foundation::io::MappedFileResult> CreateMappingHandle(

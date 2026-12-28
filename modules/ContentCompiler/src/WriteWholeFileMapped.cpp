@@ -19,7 +19,8 @@ bool WriteWholeFile(const std::filesystem::path& path, uint64_t byte_size, std::
     std::expected<MappedFile, MappedFileResult> created = MappedFile::Create(path,
                                                                              byte_size,
                                                                              MappedFile::AccessOrdering::Sequential,
-                                                                             MappedFile::ShareIntent::Exclusive);
+                                                                             MappedFile::ShareIntent::Exclusive,
+                                                                             MappedFile::StorageIntent::Plain);
 
     if (!created.has_value())
     {

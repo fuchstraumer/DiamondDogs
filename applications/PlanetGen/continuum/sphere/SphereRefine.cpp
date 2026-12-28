@@ -5,6 +5,7 @@
 #include "SphereCheckpoint.hpp"
 #include "SphereConstants.hpp"
 #include "SphereMesh.hpp"
+#include "SphereOptions.hpp"
 #include "SphereScene.hpp"
 #include "SphereTypes.hpp"
 #include "Timeline.hpp"
@@ -197,7 +198,8 @@ std::optional<std::filesystem::path> CheckpointOfThisOrder(const RunOptions& opt
         options.OutDir / std::format("checkpoint_{:06.1f}my_order{}.ckpt", timeMy, mesh.Order);
     std::error_code ignored{};
     std::filesystem::create_directories(options.OutDir, ignored);
-    CheckpointResult<CheckpointWriter> fine = CheckpointWriter::Create(finePath, moment, fineBlocks);
+    CheckpointResult<CheckpointWriter> fine = 
+        CheckpointWriter::Create(finePath, moment, fineBlocks, StorageOfFiles(options));
 
     if (!fine.has_value())
     {

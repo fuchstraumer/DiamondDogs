@@ -29,7 +29,14 @@ one of 2026-12-22 noon: `build/planetgen_captures/premerge_backup/`). Shared thr
 
 ## 3. State on 2026-12-25, checkpoint before compaction (start here)
 
-### Newest checkpoint: 2026-12-27, 23:46: rock provinces, two trials, night runs (read this first)
+### Newest checkpoint: 2026-12-28, 07:40: the night (read this first)
+**Fault found and fixed, unstaged:** sediment took the rock under it, so basins on basalt grew into plugs of 146 to 2,319 km (HISTORY C-ROCK-03, test C20, tectonics 20/20 with the first fix). All 14 runs in `runs/night` have this fault (under 0.02 % of the crust). Their raw data is deleted on her word (2026-12-28); pictures, settings and logs stay.
+- First fix (average rock, `bin/night_fix`, `runs/night_fix`: four planets x roots on and off x nudge, and `o9_15`): no plugs, but round dents of 0.8 km on the granite highlands of Restless. Second fix (rock under it, at most the mean, `bin/night_fix2`, `runs/night_fix2`): DONE 08:11, no plugs, dents gone (`tools/dents.py`), tectonics 20/20. The source tree has it. Belts on and off were compared with the first fix only.
+**Answers:** (1) sinking roots do NOT make belts narrower (`tools/night_belts.py`, `night_belts2.py`): they remove tall lava mountains and make high ground gentler. My hint from order 6 was wrong. (2) Long order 9: no finer detail than the last 15 My (`tools/night_detail.py`), but another history; 230 My shares 64 to 79 % of the land. (3) Volcanoes: lower and gentler with roots.
+**Her decision (2026-12-28):** Restless is only a stress test now, not a planet to carry forward: too much plateau (granite, low sea, fast mantle).
+**Pictures:** `runs/night_fix/{world_o9,roots_world,volcanoes,restless_dents}.png`, `runs/night/world_long.png`.
+
+### Before that: 2026-12-27, 23:46: rock provinces, two trials, night runs
 **Her orders for the night (2026-12-27, 23:44):** run Broken Shield, Restless, Volcanic chains and Rifted plateau at order 8 with both trials on; save checkpoints; then an order 9 series, also from earlier than 430 My, "to see if running O9 long eventually gives us any extra benefits". She stages today's work herself and reviews tomorrow. "You can make some more tweaks overnight if needed and I'll be able to review them independently": keep tweaks small, unstaged, each with a HISTORY card and an undo step.
 **Start:** in `build/planetgen_captures`, in the background: `py -3.13 tools/night_runs.py o8 o9_15 o9_100 o9_230`. Tried at order 5 and 6, all 14 runs good. It writes `runs/night/<planet>/{o8,o9_15,o9_100,o9_230}`, skips finished runs, and stops under 60 GB free (297 GB free at 23:44; the set needs about 210 GB).
 - o8: from 0, checkpoints every 43 My. o9_15 / o9_100 / o9_230: from 430 / 344 / 215 My; the long one only for Rifted plateau and Broken Shield. Estimate 3 to 4 hours. One order 9 at a time (8 GB).

@@ -1,4 +1,4 @@
-"""Physics tests (C1 to C19) for PlanetContinuumSphere: mass, water, a rigid turn, the assembly of the solver's matrix, wear, strain, shelf rock, uplift, the ages of land, saved frames, terranes, checkpoints, a new order, desert time, the flow of the lower crust, the shape of lava piles, and the weight and strength of rock.
+"""Physics tests (C1 to C20) for PlanetContinuumSphere: mass, water, a rigid turn, the assembly of the solver's matrix, wear, strain, shelf rock, uplift, the ages of land, saved frames, terranes, checkpoints, a new order, desert time, the flow of the lower crust, the shape of lava piles, the weight and strength of rock, sinking roots, and the rock of sediment.
 
 Each test makes its own small runs and compares them with an exact answer or a second derivation. Prints a table, and exits 0 if every
 test passes or 1 otherwise. Names on the command line select tests: test_tectonics.py c1 c3
@@ -675,6 +675,25 @@ def test_c19_heavy_roots_sink() -> TestResult:
     )
 
 
+def test_c20_sediment_is_no_basalt() -> TestResult:
+    # Even on pure basalt, a basin with f km of sediment holds at most T - 2/3 f km of basaltic rock. Sediment that takes the rock under it breaks this.
+    t0 = time.perf_counter()
+    out_dir = run_planet("c20", [f"--planet={OUR_PLANET.as_posix()}", "--order=7", "--span-my=80", "--capture-every-my=20", "--drive-hotspots=24", "--hotspot-scale=5", "--drive-speed=2",
+                                 "--deep-basalt-contrast=1"])
+    channels = load_channels(out_dir)
+    thick, mafic, fill = (channels[name][-1] for name in ("T", "mafic", "basin_fill"))
+    basins = (thick > 24.0) & (fill > 2.0)
+    over = float((mafic - (thick - (2.0 / 3.0 * fill)))[basins].max())
+
+    return TestResult(
+        name="C20 Sediment is no basalt",
+        passed=int(basins.sum()) >= 100 and float(fill.max()) >= 5.0 and over <= 0.2,
+        measured=f"{int(basins.sum())} filled cells, up to {fill.max():.1f} km; the most basaltic is {over:.2f} km over the bound",
+        target=">= 100, >= 5 km, <= 0.2 km",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
 def nested_places(order: int) -> tuple[np.ndarray, np.ndarray]:
     # column and row in its face of each cell, from the bits of the nested number
     cell = np.arange(1 << (2 * order))
@@ -709,7 +728,7 @@ def main() -> int:
              test_c8_squeezed_crust_rises, test_c9_ages_of_land_and_heat, test_c10_saving_changes_nothing, test_c11_terranes_are_pieces_of_crust,
              test_c12_a_checkpoint_goes_on, test_c13_a_new_order_keeps_the_planet,
              test_c14_desert_time_matches_the_frames, test_c15_the_lower_crust_heats_and_cools, test_c16_cold_crust_does_not_flow, test_c17_lava_makes_cones,
-             test_c18_rock_has_weight_and_strength, test_c19_heavy_roots_sink]
+             test_c18_rock_has_weight_and_strength, test_c19_heavy_roots_sink, test_c20_sediment_is_no_basalt]
     wanted = sys.argv[1:]
 
     if wanted:

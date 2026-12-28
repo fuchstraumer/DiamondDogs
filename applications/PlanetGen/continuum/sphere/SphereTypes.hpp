@@ -140,6 +140,7 @@ namespace continuum::sphere
         std::filesystem::path OutDir;
         rhi::ValidationLayers Validation;
         bool DumpRawFrames;
+        bool CompressFiles; // planet archive and checkpoints
         double DumpRawFromMy;
         double DumpRawToMy;
         int32_t DumpSolveStep;

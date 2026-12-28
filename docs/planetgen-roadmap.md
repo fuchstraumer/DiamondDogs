@@ -352,11 +352,17 @@ Let that rate vary by place: depth of a grade = its temperature / rate. For slat
 
 **Backlog, pack the planet data better (her word, 2026-12-27: "this is getting a little bit absurd"):** the captures filled 1.16 TiB; 316 GiB of raw data went that night (`tools/clean_captures.py`, group A).
 Measured on three frames of `runs/frozen/rifted_plateau/o8` (`tools/pack_probe.py`): one order 8 frame is 141 MiB, 36 channels, every one float32, also flags and ids. `rock_family` alone is 30 MiB and packs to 0.6.
+- **Step 0, no code at all (measured 2026-12-28):** Windows file compression, `compact /c /exe:XPRESS16K <file>`. Every program reads the file as before, memory maps too. Planet archives 3.2 times smaller (LZX 3.6, but 15 times slower to pack), checkpoints 3.5 (LZX), `.pghp` 3.2, `.npy` 2.4, `.f32` 2.3. A file that a program writes to again loses it. Reads from the file cache are as fast; reads from a cold disk not measured.
 - **Step 1, nothing lost:** shuffle the bytes, then zstd per channel and frame: 39 MiB, 3.6 times smaller. A run of 12.7 GB becomes about 3.5 GB.
 - **Step 2, chosen precision:** 16 bits per value over the range of the channel: 17 MiB, 8.2 times smaller. The step is range / 65535 (0.3 m for a range of 20 km). Each channel names its own largest error; ids and flags stay exact. The difference from the frame before gives almost nothing more (16.7 MiB).
 - **Think first:** the readers map the file and read a channel in place (`ContinuumArchive`, `tools/pcon.py`, inspector, patch cut, climate). Packed frames need an index and a decode step. Bit-for-bit checks need step 1, not step 2.
 - **Checkpoints** are large too (433 MB each at order 8); not measured.
 - **Fewer files by habit:** keep the last frames and one frame per 25 My of a test run; delete test runs when their numbers and pictures are in HISTORY.
+
+**Backlog, round basins inside old continents (Opus's idea, her yes, 2026-12-28):** the pockmarks of the first sediment fix on Restless (HISTORY C-ROCK-03) were a fault, but she found them interesting. Make a few on purpose: a rare dense intrusion deep under a craton, placed from the seed, so that one or two broad round basins per continent sink slowly and fill.
+- Model on Earth: the Michigan Basin; a dense body in the crust is one proposed cause. From memory: check it first.
+- What fits already: `Sphere.Mafic` sets the weight of a column, basins fill, the patch cut reads `basin_fill`. Size and depth should follow from the mass of the intrusion and the bending of the plate, not from kilometres.
+- Test: the basin stops sinking when its load is balanced. The pockmarks did not.
 
 **Backlog, planet descriptor (her idea, 2026-12-23):** numbers fitted to Earth (distance of an arc from the trench, eruption volumes and spacing, rock strengths) should follow from the kind of planet. Arc distance = plate depth / tan(dip), sent to Neon as #106, behind an option until the
 next planet run. That run makes a new planet, so both test places may go. Volcanoes on the shore are not her favourite; the look as a whole is.

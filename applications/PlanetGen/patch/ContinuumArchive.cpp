@@ -70,7 +70,8 @@ std::expected<ContinuumArchiveWriter, PconError> ContinuumArchiveWriter::Create(
     uint32_t order,
     uint32_t cell_count,
     uint32_t max_frames,
-    std::span<const PconChannelSpec> channels)
+    std::span<const PconChannelSpec> channels,
+    foundation::io::MappedFile::StorageIntent storage)
 {
     if (path.empty() || cell_count == 0u || max_frames == 0u || channels.empty())
     {
@@ -129,7 +130,8 @@ std::expected<ContinuumArchiveWriter, PconError> ContinuumArchiveWriter::Create(
         foundation::io::MappedFile::Create(path,
                                            totalFileBytes,
                                            foundation::io::MappedFile::AccessOrdering::Sequential,
-                                           foundation::io::MappedFile::ShareIntent::SingleWriter);
+                                           foundation::io::MappedFile::ShareIntent::SingleWriter,
+                                           storage);
 
     if (!mappedRes.has_value())
     {

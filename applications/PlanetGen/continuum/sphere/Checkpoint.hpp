@@ -86,7 +86,8 @@ public:
 
     [[nodiscard]] static CheckpointResult<CheckpointWriter> Create(const std::filesystem::path& path,
                                                                    const CheckpointMoment& moment,
-                                                                   std::span<const CheckpointBlockSpec> blocks);
+                                                                   std::span<const CheckpointBlockSpec> blocks,
+                                                                   foundation::io::MappedFile::StorageIntent storage);
 
     /** Returns a writable span for the named block, or an empty span if absent. */
     [[nodiscard]] std::span<std::byte> Block(std::string_view name) noexcept;
