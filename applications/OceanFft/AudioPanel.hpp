@@ -3,23 +3,18 @@
 #define OCEAN_FFT_LOOM_AUDIO_PANEL_HPP
 #include "EditProposal.hpp"
 #include "Inspector.hpp"
-#include <string>
-
-namespace audio
-{
-    class AudioSystem;
-    struct AudioSettings;
-}
 
 namespace ocean_loom
 {
 
-/** @brief The audio controls: the ambiance loop's switch and volume, and what the output does. Frame thread only. */
+class OceanAmbiance;
+struct AmbianceSettings;
+
+/** @brief The audio controls: the switch, the volumes, and what each layer plays. Frame thread only. */
 class AudioPanel
 {
 public:
-    /** @brief An empty `loop_name` means that no loop was asked for. */
-    AudioPanel(audio::AudioSettings& audio_settings, const audio::AudioSystem& audio_system, std::string loop_name);
+    AudioPanel(AmbianceSettings& ambiance_settings, const OceanAmbiance& ocean_ambiance);
 
     // the Inspector keeps a reference to the widget registry member
     AudioPanel(const AudioPanel&) = delete;
@@ -31,9 +26,8 @@ public:
 private:
     void drawStatus() const;
 
-    audio::AudioSettings* settings;
-    const audio::AudioSystem* system;
-    std::string loopName;
+    AmbianceSettings* settings;
+    const OceanAmbiance* ambiance;
     dd::ui::WidgetRegistry widgets;
     dd::ui::Inspector inspector{ widgets };
     dd::ui::ProposalBuffer proposals;

@@ -4,8 +4,6 @@
 #include "ArcballController.hpp"
 #include "ArcballInputAdapter.hpp"
 #include "AudioPanel.hpp"
-#include "AudioSettings.hpp"
-#include "AudioSystem.hpp"
 #include "InputFrame.hpp"
 #include "CommandBuffer.hpp"
 #include "Compile.hpp"
@@ -33,6 +31,7 @@
 #include "LoomError.hpp"
 #include "LoomGraph.hpp"
 #include "LoomKeys.hpp"
+#include "OceanAmbiance.hpp"
 #include "OceanClock.hpp"
 #include "OceanFrameData.hpp"
 #include "OceanGraph.hpp"
@@ -128,8 +127,9 @@ namespace
         PlatformWindowMode WindowMode{ PlatformWindowMode::Windowed };
         ocean_loom::ValidationMode Validation{ ocean_loom::ValidationMode::Enabled };
         std::filesystem::path CaptureDirectory{ "captures" };
-        // empty: no sound
+        // empty: the layer is silent
         std::filesystem::path AmbianceFile;
+        std::filesystem::path AmbianceWindFile;
         std::optional<int32_t> ToolPort;
         std::optional<double> FixedDeltaSeconds;
         // no --pacing: VRR ceiling on an adaptive-sync display, else vsync alone (see PacerSettingsFor)
@@ -266,7 +266,8 @@ namespace
             .Switch("borderless", borderless, "Full-screen borderless window.")
             .Custom("window", window, &ConvertWindowSize, "WxH", "Window size in pixels (default 1600x900).")
             .Value("capture", cli.CaptureDirectory, "dir", "Folder for captures (default captures).")
-            .Value("ambiance", cli.AmbianceFile, "file", "A sound file (WAV, FLAC or MP3) to loop. No sound without it.")
+            .Value("ambiance", cli.AmbianceFile, "file", "A sound file (WAV, FLAC or MP3) to loop as the water layer.")
+            .Value("ambiance-wind", cli.AmbianceWindFile, "file", "A sound file to loop as the wind layer.")
             .Custom("pacing", pacing, &ConvertPacing, "uncapped|vrr|cadence:<hz>",
                     "Frame pacing. Default: the VRR ceiling on an adaptive-sync display, else vsync.")
             .Choice("tonemapper", cli.Tonemapper, std::span<const foundation::cli::NamedValue<color::TonemapperKind>>{ k_TonemapperChoices }, "Tonemapper (default punchy).")
@@ -936,43 +937,28 @@ namespace
         InputAssemblerGuard& operator=(const InputAssemblerGuard&) = delete;
     };
 
-    // Returns false when a Tick fails
     // A failure is a log line: the ocean runs without sound
-    void StartAmbiance(audio::AudioSystem& audio_system,
-                       const audio::AudioSettings& audio_settings,
-                       const std::filesystem::path& loop_file,
+    void StartAmbiance(ocean_loom::OceanAmbiance& ambiance,
+                       const ocean_loom::AmbianceSettings& ambiance_settings,
+                       const AppCommandLine& cli,
                        ocean_loom::OceanShell& shell)
     {
-        if (loop_file.empty())
+        ambiance.Start(cli.AmbianceFile, cli.AmbianceWindFile, ambiance_settings);
+
+        for (const ocean_loom::AmbianceLayerState& layer : ambiance.Layers())
         {
-            return;
+            if (layer.Report.empty())
+            {
+                continue;
+            }
+
+            const bool plays = layer.Result == audio::AudioResult::Success;
+            (plays ? std::cout : std::cerr) << layer.Report << "\n";
+            shell.Log(plays ? dd::ui::LogLevel::Info : dd::ui::LogLevel::Error, layer.Report);
         }
-
-        const auto begin = std::chrono::steady_clock::now();
-        const audio::AudioResult result = audio_system.Start(audio::AudioConfig{ .LoopFile = loop_file }, audio_settings);
-        const std::chrono::duration<double, std::milli> elapsed = std::chrono::steady_clock::now() - begin;
-
-        if (result != audio::AudioResult::Success)
-        {
-            const std::string failure = std::format("audio: {} for \"{}\" {}",
-                                                    audio::ToString(result),
-                                                    loop_file.string(),
-                                                    audio_system.FailureDetail());
-            std::cerr << failure << "\n";
-            shell.Log(dd::ui::LogLevel::Error, failure);
-            return;
-        }
-
-        const audio::AudioStatus status = audio_system.Status();
-        const std::string started = std::format("audio: looping \"{}\", {} frames at {} Hz, started in {:.0f} ms",
-                                                loop_file.filename().string(),
-                                                status.LoopFrameCount,
-                                                status.SampleRate,
-                                                elapsed.count());
-        std::cout << started << "\n";
-        shell.Log(dd::ui::LogLevel::Info, started);
     }
 
+    // Returns false when a Tick fails
     bool RunFrames(WindowedBoot& boot,
                    loom::Graph& graph,
                    const ocean_loom::GraphImports& imports,
@@ -984,8 +970,8 @@ namespace
                    ArcballCamera& camera,
                    const ocean::OceanSettings& settings,
                    const ocean_loom::ExposureToolSettings& exposure,
-                   audio::AudioSystem& audio_system,
-                   const audio::AudioSettings& audio_settings,
+                   ocean_loom::OceanAmbiance& ambiance,
+                   const ocean_loom::AmbianceSettings& ambiance_settings,
                    const color::DisplayTarget& display_target,
                    const AppCommandLine& cli)
     {
@@ -1068,7 +1054,7 @@ namespace
             cameraInput.Apply(frame, camera, controller, viewport);
             controller.Update(camera, static_cast<float>(clampedDelta));
 
-            audio_system.Apply(audio_settings);
+            ambiance.Apply(ambiance_settings);
 
             const ocean_loom::PanelChanges panelChanges = ui.ConsumeChanges();
             const bool seaStateDirty = tools.ConsumeSeaStateDirty() || panelChanges.SeaState || (frameNumber == 0u);
@@ -1204,8 +1190,8 @@ namespace
         ocean::OceanClock clock{};
         ArcballCamera camera{};
         ocean_loom::ExposureToolSettings exposure{};
-        audio::AudioSettings audioSettings{};
-        audio::AudioSystem audioSystem{};
+        ocean_loom::AmbianceSettings ambianceSettings{};
+        ocean_loom::OceanAmbiance ambiance{};
 
         ocean::OceanSimulationSettings simulationLabels{};
         simulationLabels.Size = static_cast<uint32_t>(k_IfftSize);
@@ -1230,7 +1216,8 @@ namespace
             .Clock = clock,
             .Camera = camera,
             .Exposure = exposure,
-            .Audio = audioSettings,
+            .Ambiance = ambianceSettings,
+            .AmbianceOutput = ambiance,
             .CaptureDirectory = cli.CaptureDirectory,
             .ToolPort = cli.ToolPort,
             .Validation = cli.Validation,
@@ -1238,7 +1225,7 @@ namespace
         ocean_loom::OceanLoomTools tools{ toolContext };
 
         ocean_loom::OceanPanel panel{};
-        ocean_loom::AudioPanel audioPanel{ audioSettings, audioSystem, cli.AmbianceFile.filename().string() };
+        ocean_loom::AudioPanel audioPanel{ ambianceSettings, ambiance };
         ocean_loom::OceanShell shell{ imgui.Fonts(), panel, audioPanel, tools };
         UiPass ui{ imgui, shell, panelContext, cli.Ui };
 
@@ -1338,7 +1325,7 @@ namespace
             return 1;
         }
 
-        StartAmbiance(audioSystem, audioSettings, cli.AmbianceFile, shell);
+        StartAmbiance(ambiance, ambianceSettings, cli, shell);
 
         const bool ran = RunFrames(boot,
                                    *graph,
@@ -1351,11 +1338,11 @@ namespace
                                    camera,
                                    settings,
                                    exposure,
-                                   audioSystem,
-                                   audioSettings,
+                                   ambiance,
+                                   ambianceSettings,
                                    displayTarget,
                                    cli);
-        audioSystem.Stop();
+        ambiance.Stop();
         ui.PrintCounts();
 
         // the renderer goes with the GPU idle and before the graph: its destroys wait on the graph's timeline

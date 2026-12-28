@@ -1,24 +1,36 @@
-#include "AudioSettings.hpp"
 #include "AudioSystem.hpp"
 #include <gtest/gtest.h>
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <expected>
 #include <filesystem>
 #include <fstream>
 #include <numbers>
 #include <span>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 namespace
 {
+    using audio::AudioResult;
+    using audio::AudioSystem;
+    using audio::PlayRequest;
+    using audio::SoundId;
+    using audio::VoiceId;
+
     constexpr int32_t k_EngineRate = 48000;
     constexpr size_t k_Channels = 2u;
     // 20 ms at 48 kHz
     constexpr int64_t k_FadeFrames = 960;
+    constexpr int32_t k_PoolSize = 64;
+
+    constexpr audio::AudioConfig k_Headless{ .Output = audio::AudioOutput::Headless };
 
     enum class WavSample : uint8_t
     {
@@ -48,9 +60,12 @@ namespace
     }
 
     [[nodiscard]] std::string MakeWav(std::span<const float> samples, int32_t sample_rate, WavSample kind);
-    [[nodiscard]] audio::AudioConfig HeadlessConfig(const std::filesystem::path& path);
-    [[nodiscard]] std::vector<float> RenderFrames(audio::AudioSystem& system, int64_t frame_count, int64_t block_frames);
+    [[nodiscard]] SoundId LoadSamples(AudioSystem& system, std::span<const float> samples);
+    [[nodiscard]] SoundId LoadConstant(AudioSystem& system, float level, size_t frame_count);
+    [[nodiscard]] VoiceId MustPlay(AudioSystem& system, const PlayRequest& request);
+    [[nodiscard]] std::vector<float> RenderFrames(AudioSystem& system, int64_t frame_count, int64_t block_frames);
     [[nodiscard]] float LargestStep(std::span<const float> samples);
+    [[nodiscard]] float LargestLevel(std::span<const float> samples);
     // no two neighbours are equal, so a loop that wraps one frame early or late does not match
     [[nodiscard]] std::vector<float> MakePattern(size_t frame_count);
 }
@@ -59,82 +74,342 @@ TEST(AudioSystem, LoopsTheFileSampleExact)
 {
     constexpr size_t k_LoopFrames = 1009u;
     const std::vector<float> pattern = MakePattern(k_LoopFrames);
-    const TemporaryFile file{ "dd_audio_loop.wav" };
-    file.Write(MakeWav(pattern, k_EngineRate, WavSample::Float32));
 
     for (const int64_t blockFrames : { int64_t{ 128 }, int64_t{ 480 }, int64_t{ 1024 } })
     {
-        audio::AudioSystem system;
-        ASSERT_EQ(system.Start(HeadlessConfig(file.Path), audio::AudioSettings{}), audio::AudioResult::Success);
-        EXPECT_EQ(system.Status().LoopFrameCount, static_cast<int64_t>(k_LoopFrames));
+        AudioSystem system;
+        ASSERT_EQ(system.Start(k_Headless), AudioResult::Success);
+        const SoundId sound = LoadSamples(system, pattern);
+        EXPECT_EQ(system.SoundFrameCount(sound), static_cast<int64_t>(k_LoopFrames));
+        (void)MustPlay(system, PlayRequest{ .Sound = sound, .Looping = true });
 
         const std::vector<float> rendered = RenderFrames(system, 8192, blockFrames);
         int64_t mismatches = 0;
 
-        // the first fade ends within the block that follows it
-        for (size_t frame = static_cast<size_t>(k_FadeFrames); frame < rendered.size() / k_Channels; ++frame)
+        for (size_t i = 0u; i < rendered.size(); ++i)
         {
-            for (size_t channel = 0u; channel < k_Channels; ++channel)
-            {
-                const float expected = pattern[((frame % k_LoopFrames) * k_Channels) + channel];
-                mismatches += rendered[(frame * k_Channels) + channel] != expected ? 1 : 0;
-            }
+            mismatches += rendered[i] != pattern[i % pattern.size()] ? 1 : 0;
         }
 
         EXPECT_EQ(mismatches, 0) << "block of " << blockFrames;
+        EXPECT_TRUE(system.CollectEndedVoices().empty());
     }
 }
 
-TEST(AudioSystem, VolumeChangesFade)
+TEST(AudioSystem, OneShotPlaysOnceAndReportsItsEnd)
+{
+    const std::vector<float> pattern = MakePattern(1009u);
+    AudioSystem system;
+    ASSERT_EQ(system.Start(k_Headless), AudioResult::Success);
+    const VoiceId voice = MustPlay(system, PlayRequest{ .Sound = LoadSamples(system, pattern) });
+
+    const std::vector<float> rendered = RenderFrames(system, 4800, 480);
+    EXPECT_TRUE(std::ranges::equal(std::span{ rendered }.first(pattern.size()), pattern));
+    EXPECT_EQ(LargestLevel(std::span{ rendered }.subspan(pattern.size())), 0.0f);
+
+    const std::span<const VoiceId> ended = system.CollectEndedVoices();
+    ASSERT_EQ(ended.size(), 1u);
+    EXPECT_EQ(ended.front(), voice);
+    EXPECT_TRUE(system.CollectEndedVoices().empty());
+    EXPECT_EQ(system.Status().ActiveVoiceCount, 0);
+}
+
+TEST(AudioSystem, StopFadesToSilenceAndReportsTheEnd)
 {
     constexpr float k_Level = 0.5f;
-    const std::vector<float> constant(4800u * k_Channels, k_Level);
-    const TemporaryFile file{ "dd_audio_constant.wav" };
-    file.Write(MakeWav(constant, k_EngineRate, WavSample::Float32));
+    AudioSystem system;
+    ASSERT_EQ(system.Start(k_Headless), AudioResult::Success);
+    const SoundId sound = LoadConstant(system, k_Level, 4800u);
+    const VoiceId voice = MustPlay(system, PlayRequest{ .Sound = sound, .Looping = true });
 
-    audio::AudioSystem system;
-    audio::AudioSettings settings{};
-    ASSERT_EQ(system.Start(HeadlessConfig(file.Path), settings), audio::AudioResult::Success);
+    std::vector<float> rendered = RenderFrames(system, k_EngineRate / 2, 480);
+    EXPECT_EQ(rendered.back(), k_Level);
+    EXPECT_TRUE(system.CollectEndedVoices().empty());
 
-    std::vector<float> rendered = RenderFrames(system, 4800, 480);
-    EXPECT_FLOAT_EQ(rendered.back(), k_Level);
+    ASSERT_EQ(system.StopVoice(voice, 10), AudioResult::Success);
+    rendered = RenderFrames(system, k_EngineRate / 10, 480);
+    // 480 frames of fade
+    EXPECT_LT(LargestStep(rendered), (k_Level / 480.0f) * 1.5f);
+    EXPECT_GT(rendered[200u * k_Channels], 0.0f);
+    EXPECT_EQ(LargestLevel(std::span{ rendered }.subspan(480u * k_Channels)), 0.0f);
 
-    settings.Enabled = false;
-    system.Apply(settings);
+    const std::span<const VoiceId> ended = system.CollectEndedVoices();
+    ASSERT_EQ(ended.size(), 1u);
+    EXPECT_EQ(ended.front(), voice);
+    EXPECT_EQ(system.StopVoice(voice, 10), AudioResult::StaleVoice);
+    EXPECT_EQ(system.SetVoiceGain(voice, 1.0f), AudioResult::StaleVoice);
+}
+
+TEST(AudioSystem, ReusedVoiceKeepsNothingOfItsLastSound)
+{
+    const std::vector<float> pattern = MakePattern(1009u);
+    AudioSystem system;
+    ASSERT_EQ(system.Start(k_Headless), AudioResult::Success);
+    const SoundId constant = LoadConstant(system, 0.5f, 4800u);
+    const SoundId patternSound = LoadSamples(system, pattern);
+
+    // a 5 ms fade ends in the middle of a block, so half a block of the old sound stays in the voice's cache
+    const VoiceId first = MustPlay(system, PlayRequest{ .Sound = constant, .Gain = 0.25f, .Looping = true });
+    (void)RenderFrames(system, 960, 480);
+    ASSERT_EQ(system.StopVoice(first, 5), AudioResult::Success);
+    (void)RenderFrames(system, 960, 480);
+    ASSERT_EQ(system.CollectEndedVoices().size(), 1u);
+
+    const VoiceId second = MustPlay(system, PlayRequest{ .Sound = patternSound });
+    ASSERT_EQ(second.Index, first.Index);
+    EXPECT_NE(second.Generation, first.Generation);
+    EXPECT_EQ(system.StopVoice(first, 0), AudioResult::StaleVoice);
+
+    const std::vector<float> rendered = RenderFrames(system, 4800, 480);
+    EXPECT_TRUE(std::ranges::equal(std::span{ rendered }.first(pattern.size()), pattern));
+    ASSERT_EQ(system.CollectEndedVoices().size(), 1u);
+
+    // a play and a stop that arrive in one block: the voice was at full level, and must not sound at it again
+    const VoiceId third = MustPlay(system, PlayRequest{ .Sound = constant, .FadeInMilliseconds = 100, .Looping = true });
+    ASSERT_EQ(third.Index, first.Index);
+    ASSERT_EQ(system.StopVoice(third, 20), AudioResult::Success);
+    EXPECT_EQ(LargestLevel(RenderFrames(system, 4800, 480)), 0.0f);
+    EXPECT_EQ(system.CollectEndedVoices().size(), 1u);
+}
+
+TEST(AudioSystem, VoicesMixAndFadeIndependently)
+{
+    AudioSystem system;
+    ASSERT_EQ(system.Start(k_Headless), AudioResult::Success);
+    const VoiceId water = MustPlay(system, PlayRequest{ .Sound = LoadConstant(system, 0.25f, 4800u), .Looping = true });
+    (void)MustPlay(system, PlayRequest{ .Sound = LoadConstant(system, 0.125f, 4800u), .Gain = 2.0f, .Looping = true });
+
+    std::vector<float> rendered = RenderFrames(system, 960, 480);
+    EXPECT_EQ(rendered.back(), 0.5f);
+
+    ASSERT_EQ(system.SetVoiceGain(water, 0.0f), AudioResult::Success);
     rendered.append_range(RenderFrames(system, 4800, 480));
-    EXPECT_EQ(rendered.back(), 0.0f);
+    EXPECT_EQ(rendered.back(), 0.25f);
+    EXPECT_LT(LargestStep(rendered), (0.25f / static_cast<float>(k_FadeFrames)) * 1.5f);
+}
 
-    settings.Enabled = true;
-    settings.VolumeDb = -6.0f;
-    system.Apply(settings);
-    rendered.append_range(RenderFrames(system, 4800, 480));
-    EXPECT_NEAR(rendered.back(), k_Level * 0.501187f, 1.0e-5f);
+TEST(AudioSystem, FadesIn)
+{
+    AudioSystem system;
+    ASSERT_EQ(system.Start(k_Headless), AudioResult::Success);
+    const SoundId sound = LoadConstant(system, 0.5f, 4800u);
+    (void)MustPlay(system, PlayRequest{ .Sound = sound, .FadeInMilliseconds = 100, .Looping = true });
 
-    // a full fade spreads the level over 960 frames
+    const std::vector<float> rendered = RenderFrames(system, 9600, 480);
     EXPECT_EQ(rendered.front(), 0.0f);
-    EXPECT_LT(LargestStep(rendered), (k_Level / static_cast<float>(k_FadeFrames)) * 1.5f);
+    EXPECT_NEAR(rendered[2400u * k_Channels], 0.25f, 0.001f);
+    EXPECT_EQ(rendered.back(), 0.5f);
+    EXPECT_LT(LargestStep(rendered), (0.5f / 4800.0f) * 1.5f);
+}
+
+TEST(AudioSystem, MasterGainFadesTheMix)
+{
+    constexpr float k_Level = 0.5f;
+    audio::AudioConfig config = k_Headless;
+    config.MasterGain = 0.5f;
+    AudioSystem system;
+    ASSERT_EQ(system.Start(config), AudioResult::Success);
+    const SoundId sound = LoadConstant(system, k_Level, 4800u);
+    (void)MustPlay(system, PlayRequest{ .Sound = sound, .Looping = true });
+
+    // the configured gain applies from the first frame
+    std::vector<float> rendered = RenderFrames(system, 960, 480);
+    EXPECT_EQ(rendered.front(), k_Level * 0.5f);
+
+    ASSERT_EQ(system.SetMasterGain(audio::DecibelsToGain(-20.0f)), AudioResult::Success);
+    rendered.append_range(RenderFrames(system, 4800, 480));
+    EXPECT_NEAR(rendered.back(), k_Level * 0.1f, 1.0e-6f);
+    EXPECT_LT(LargestStep(rendered), (0.2f / static_cast<float>(k_FadeFrames)) * 1.5f);
+}
+
+TEST(AudioSystem, MasterGainAppliesWhileNothingPlays)
+{
+    AudioSystem system;
+    ASSERT_EQ(system.Start(k_Headless), AudioResult::Success);
+    const SoundId sound = LoadConstant(system, 0.5f, 4800u);
+    (void)RenderFrames(system, 960, 480);
+    ASSERT_EQ(system.SetMasterGain(0.0f), AudioResult::Success);
+    (void)RenderFrames(system, 4800, 480);
+
+    (void)MustPlay(system, PlayRequest{ .Sound = sound, .Looping = true });
+    EXPECT_EQ(LargestLevel(RenderFrames(system, 4800, 480)), 0.0f);
+}
+
+TEST(AudioSystem, RefusesWhenThePoolOrTheRingIsFull)
+{
+    AudioSystem system;
+    ASSERT_EQ(system.Start(k_Headless), AudioResult::Success);
+    const SoundId sound = LoadConstant(system, 0.001f, 100u);
+
+    for (int32_t round = 0; round < 3; ++round)
+    {
+        for (int32_t i = 0; i < k_PoolSize; ++i)
+        {
+            (void)MustPlay(system, PlayRequest{ .Sound = sound });
+        }
+
+        EXPECT_EQ(system.Play(PlayRequest{ .Sound = sound }).error(), AudioResult::NoFreeVoice);
+        (void)RenderFrames(system, 960, 480);
+        EXPECT_EQ(system.CollectEndedVoices().size(), static_cast<size_t>(k_PoolSize));
+    }
+
+    int32_t accepted = 0;
+
+    while (accepted < 100000 && system.SetMasterGain(1.0f) == AudioResult::Success)
+    {
+        ++accepted;
+    }
+
+    EXPECT_EQ(accepted, 256);
+    EXPECT_EQ(system.Play(PlayRequest{ .Sound = sound }).error(), AudioResult::CommandRingFull);
+    EXPECT_EQ(system.Status().RefusedCommandCount, 2);
+    // a refused play keeps no voice
+    EXPECT_EQ(system.Status().ActiveVoiceCount, 0);
+
+    (void)RenderFrames(system, 480, 480);
+    (void)MustPlay(system, PlayRequest{ .Sound = sound });
 }
 
 TEST(AudioSystem, RenderingDoesNotAllocate)
 {
-    const TemporaryFile file{ "dd_audio_allocation.wav" };
-    file.Write(MakeWav(MakePattern(1009u), k_EngineRate, WavSample::Float32));
-
-    audio::AudioSystem system;
-    audio::AudioSettings settings{};
-    ASSERT_EQ(system.Start(HeadlessConfig(file.Path), settings), audio::AudioResult::Success);
-
+    AudioSystem system;
+    ASSERT_EQ(system.Start(k_Headless), AudioResult::Success);
+    const SoundId sound = LoadSamples(system, MakePattern(1009u));
     const int64_t before = system.Status().BackendAllocationCount;
     EXPECT_GT(before, 0);
-    settings.VolumeDb = -12.0f;
-    system.Apply(settings);
-    (void)RenderFrames(system, k_EngineRate, 480);
+
+    for (int32_t round = 0; round < 50; ++round)
+    {
+        const VoiceId voice = MustPlay(system, PlayRequest{ .Sound = sound, .Gain = 0.1f, .Looping = true });
+        (void)RenderFrames(system, 960, 480);
+        ASSERT_EQ(system.SetVoiceGain(voice, 0.2f), AudioResult::Success);
+        ASSERT_EQ(system.StopVoice(voice, 5), AudioResult::Success);
+        (void)RenderFrames(system, 960, 480);
+        ASSERT_EQ(system.CollectEndedVoices().size(), 1u);
+    }
+
     EXPECT_EQ(system.Status().BackendAllocationCount, before);
 }
 
+// a second thread renders as fast as it can, in the place of the device thread
+TEST(AudioSystem, EveryVoiceEndsOnceWhileAnotherThreadRenders)
+{
+    constexpr int32_t k_PlayCount = 20000;
+    AudioSystem system;
+    ASSERT_EQ(system.Start(k_Headless), AudioResult::Success);
+    const SoundId shortSound = LoadConstant(system, 0.01f, 700u);
+    const SoundId loopedSound = LoadConstant(system, 0.01f, 333u);
+
+    std::atomic<bool> finished{ false };
+    float loudest = 0.0f;
+
+    const auto render = [&system, &finished, &loudest]()
+    {
+        std::vector<float> block(480u * k_Channels);
+
+        while (!finished.load(std::memory_order_acquire))
+        {
+            (void)system.Render(block);
+            loudest = std::max(loudest, LargestLevel(block));
+        }
+    };
+
+    std::thread audioThread{ render };
+    std::vector<VoiceId> playing;
+    int32_t started = 0;
+    int32_t ended = 0;
+    int32_t unknownEnds = 0;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{ 30 };
+
+    while ((started < k_PlayCount || !playing.empty()) && std::chrono::steady_clock::now() < deadline)
+    {
+        const bool loops = started % 3 == 0;
+        const PlayRequest request{ .Sound = loops ? loopedSound : shortSound, .Looping = loops };
+
+        if (started < k_PlayCount)
+        {
+            if (const std::expected<VoiceId, AudioResult> voice = system.Play(request); voice.has_value())
+            {
+                playing.push_back(*voice);
+                ++started;
+            }
+        }
+
+        // a refused stop is tried again, because every voice in the list gets another stop later
+        if (!playing.empty())
+        {
+            const VoiceId oldest = playing[static_cast<size_t>(started) % playing.size()];
+            (void)system.SetVoiceGain(oldest, 0.5f);
+            (void)system.StopVoice(oldest, started % 4);
+        }
+
+        for (const VoiceId voice : system.CollectEndedVoices())
+        {
+            ++ended;
+            unknownEnds += std::erase(playing, voice) == 1u ? 0 : 1;
+        }
+
+        // the last voices: `started` no longer moves, so stop each of them
+        if (started == k_PlayCount)
+        {
+            for (const VoiceId voice : playing)
+            {
+                (void)system.StopVoice(voice, 0);
+            }
+
+            std::this_thread::yield();
+        }
+    }
+
+    finished.store(true, std::memory_order_release);
+    audioThread.join();
+    EXPECT_EQ(started, k_PlayCount);
+    EXPECT_EQ(ended, k_PlayCount);
+    EXPECT_EQ(unknownEnds, 0);
+    EXPECT_EQ(system.Status().ActiveVoiceCount, 0);
+    EXPECT_GT(loudest, 0.0f);
+    // 64 voices at 0.01, with room for rounding
+    EXPECT_LE(loudest, 0.641f);
+}
+
+// needs an output device, so it runs only when asked for (--gtest_also_run_disabled_tests). It is silent: the master
+// gain is 0, and the ends still have to come back from the real device thread
+TEST(AudioSystem, DISABLED_VoicesEndOnTheRealDeviceSilently)
+{
+    AudioSystem system;
+
+    for (int32_t round = 0; round < 3; ++round)
+    {
+        ASSERT_EQ(system.Start(audio::AudioConfig{ .MasterGain = 0.0f }), AudioResult::Success) << system.FailureDetail();
+        EXPECT_TRUE(system.Status().Playing);
+        const SoundId sound = LoadConstant(system, 0.1f, 4800u);
+        const VoiceId oneShot = MustPlay(system, PlayRequest{ .Sound = sound });
+        const VoiceId looped = MustPlay(system, PlayRequest{ .Sound = sound, .Looping = true });
+        const int64_t allocations = system.Status().BackendAllocationCount;
+        ASSERT_EQ(system.StopVoice(looped, 50), AudioResult::Success);
+
+        std::vector<VoiceId> ended;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{ 5 };
+
+        while (ended.size() < 2u && std::chrono::steady_clock::now() < deadline)
+        {
+            ended.append_range(system.CollectEndedVoices());
+            std::this_thread::sleep_for(std::chrono::milliseconds{ 5 });
+        }
+
+        EXPECT_EQ(ended.size(), 2u);
+        EXPECT_EQ(std::ranges::count(ended, oneShot), 1);
+        EXPECT_EQ(std::ranges::count(ended, looped), 1);
+        EXPECT_EQ(system.Status().BackendAllocationCount, allocations);
+
+        // stop the output while a voice plays
+        (void)MustPlay(system, PlayRequest{ .Sound = sound, .Looping = true });
+        system.Stop();
+    }
+}
 TEST(AudioSystem, ResamplesTo48Kilohertz)
 {
-    // the format of the ocean loop: 24-bit at 96 kHz
+    // the format of the first ocean loop: 24-bit at 96 kHz
     constexpr int32_t k_FileRate = 96000;
     constexpr double k_Amplitude = 0.5;
     std::vector<float> sine;
@@ -151,9 +426,12 @@ TEST(AudioSystem, ResamplesTo48Kilohertz)
     const TemporaryFile file{ "dd_audio_resample.wav" };
     file.Write(MakeWav(sine, k_FileRate, WavSample::Int24));
 
-    audio::AudioSystem system;
-    ASSERT_EQ(system.Start(HeadlessConfig(file.Path), audio::AudioSettings{}), audio::AudioResult::Success);
-    EXPECT_NEAR(static_cast<double>(system.Status().LoopFrameCount), k_EngineRate, 1.0);
+    AudioSystem system;
+    ASSERT_EQ(system.Start(k_Headless), AudioResult::Success);
+    const std::expected<SoundId, AudioResult> sound = system.LoadSound(file.Path);
+    ASSERT_TRUE(sound.has_value());
+    EXPECT_NEAR(static_cast<double>(system.SoundFrameCount(*sound)), k_EngineRate, 1.0);
+    (void)MustPlay(system, PlayRequest{ .Sound = *sound });
 
     const std::vector<float> rendered = RenderFrames(system, 24000, 480);
     double sumOfSquares = 0.0;
@@ -168,34 +446,48 @@ TEST(AudioSystem, ResamplesTo48Kilohertz)
     EXPECT_NEAR(std::sqrt(sumOfSquares / static_cast<double>(count)), k_Amplitude / std::numbers::sqrt2, 0.002);
 }
 
-TEST(AudioSystem, ReportsBadFiles)
+TEST(AudioSystem, ReportsBadFilesAndBadRequests)
 {
-    audio::AudioSystem system;
+    AudioSystem system;
+    std::vector<float> samples(960u);
+
+    // calls on a system that did not start do nothing
+    EXPECT_EQ(system.Render(samples), 0);
+    EXPECT_EQ(system.SetMasterGain(1.0f), AudioResult::NotStarted);
+    EXPECT_EQ(system.Play(PlayRequest{}).error(), AudioResult::NotStarted);
+    EXPECT_EQ(system.LoadSound("none.wav").error(), AudioResult::NotStarted);
+    EXPECT_TRUE(system.CollectEndedVoices().empty());
+    EXPECT_FALSE(system.Status().Playing);
+
+    ASSERT_EQ(system.Start(k_Headless), AudioResult::Success);
     const std::filesystem::path missing = std::filesystem::temp_directory_path() / "dd_audio_no_such_file.wav";
-    EXPECT_EQ(system.Start(HeadlessConfig(missing), audio::AudioSettings{}), audio::AudioResult::FileUnreadable);
+    EXPECT_EQ(system.LoadSound(missing).error(), AudioResult::FileUnreadable);
 
     const TemporaryFile text{ "dd_audio_text.wav" };
     text.Write("this is not a sound file, it only has the name of one");
-    EXPECT_EQ(system.Start(HeadlessConfig(text.Path), audio::AudioSettings{}), audio::AudioResult::DecodeFailed);
+    EXPECT_EQ(system.LoadSound(text.Path).error(), AudioResult::DecodeFailed);
     EXPECT_FALSE(system.FailureDetail().empty());
-    EXPECT_FALSE(system.Status().Playing);
 
-    // calls on a system that did not start do nothing
-    system.Apply(audio::AudioSettings{});
-    std::vector<float> samples(960u);
-    EXPECT_EQ(system.Render(samples), 0);
+    // the bad files leave the system usable
+    const SoundId sound = LoadConstant(system, 0.5f, 480u);
+    EXPECT_EQ(system.Play(PlayRequest{ .Sound = SoundId{ .Index = 1 } }).error(), AudioResult::UnknownSound);
+    EXPECT_EQ(system.Play(PlayRequest{ .Sound = sound, .Gain = -1.0f }).error(), AudioResult::InvalidRequest);
+    EXPECT_EQ(system.Play(PlayRequest{ .Sound = sound, .Gain = std::nanf("") }).error(), AudioResult::InvalidRequest);
+    EXPECT_EQ(system.StopVoice(VoiceId{}, 0), AudioResult::StaleVoice);
+    EXPECT_EQ(system.StopVoice(VoiceId{ .Index = 0 }, 0), AudioResult::StaleVoice);
+    (void)MustPlay(system, PlayRequest{ .Sound = sound });
 }
 
 TEST(AudioSystem, StartsAgainAfterStop)
 {
-    const TemporaryFile file{ "dd_audio_restart.wav" };
-    file.Write(MakeWav(MakePattern(1009u), k_EngineRate, WavSample::Float32));
-    audio::AudioSystem system;
+    AudioSystem system;
 
     for (int32_t round = 0; round < 2; ++round)
     {
-        ASSERT_EQ(system.Start(HeadlessConfig(file.Path), audio::AudioSettings{}), audio::AudioResult::Success);
-        EXPECT_EQ(system.Start(HeadlessConfig(file.Path), audio::AudioSettings{}), audio::AudioResult::AlreadyStarted);
+        ASSERT_EQ(system.Start(k_Headless), AudioResult::Success);
+        EXPECT_EQ(system.Start(k_Headless), AudioResult::AlreadyStarted);
+        const SoundId sound = LoadSamples(system, MakePattern(1009u));
+        (void)MustPlay(system, PlayRequest{ .Sound = sound, .Looping = true });
         EXPECT_NE(LargestStep(RenderFrames(system, 4800, 480)), 0.0f);
         system.Stop();
         EXPECT_FALSE(system.Status().Playing);
@@ -259,12 +551,28 @@ namespace
         return bytes;
     }
 
-    audio::AudioConfig HeadlessConfig(const std::filesystem::path& path)
+    SoundId LoadSamples(AudioSystem& system, std::span<const float> samples)
     {
-        return audio::AudioConfig{ .LoopFile = path, .Output = audio::AudioOutput::Headless };
+        const TemporaryFile file{ "dd_audio_samples.wav" };
+        file.Write(MakeWav(samples, k_EngineRate, WavSample::Float32));
+        const std::expected<SoundId, AudioResult> sound = system.LoadSound(file.Path);
+        EXPECT_TRUE(sound.has_value());
+        return sound.value_or(SoundId{});
     }
 
-    std::vector<float> RenderFrames(audio::AudioSystem& system, int64_t frame_count, int64_t block_frames)
+    SoundId LoadConstant(AudioSystem& system, float level, size_t frame_count)
+    {
+        return LoadSamples(system, std::vector<float>(frame_count * k_Channels, level));
+    }
+
+    VoiceId MustPlay(AudioSystem& system, const PlayRequest& request)
+    {
+        const std::expected<VoiceId, AudioResult> voice = system.Play(request);
+        EXPECT_TRUE(voice.has_value());
+        return voice.value_or(VoiceId{});
+    }
+
+    std::vector<float> RenderFrames(AudioSystem& system, int64_t frame_count, int64_t block_frames)
     {
         std::vector<float> samples(static_cast<size_t>(frame_count) * k_Channels);
         int64_t done = 0;
@@ -288,6 +596,18 @@ namespace
         for (size_t i = k_Channels; i < samples.size(); ++i)
         {
             largest = std::max(largest, std::abs(samples[i] - samples[i - k_Channels]));
+        }
+
+        return largest;
+    }
+
+    float LargestLevel(std::span<const float> samples)
+    {
+        float largest = 0.0f;
+
+        for (const float sample : samples)
+        {
+            largest = std::max(largest, std::abs(sample));
         }
 
         return largest;
