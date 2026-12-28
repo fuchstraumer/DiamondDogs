@@ -17,9 +17,9 @@ LifetimeTracked::LifetimeTracked() noexcept :
 {
 }
 
-LifetimeTracked::LifetimeTracked(int32_t _value) noexcept :
+LifetimeTracked::LifetimeTracked(int32_t value) noexcept :
     state{ State::Alive },
-    value{ _value }
+    value{ value }
 {
     ++Live;
 }

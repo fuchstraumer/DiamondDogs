@@ -4,31 +4,37 @@
 #include "ArtifactTable.hpp"
 #include "ContentTypes.hpp"
 #include "ExecutorTypes.hpp"
+#include "MemoryPressure.hpp"
 #include "async/Task.hpp"
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <span>
 #include <vector>
 
 namespace foundation
 {
     class Scheduler;
+    class WorkerThreads;
     template<typename T, std::size_t N>
     class SmallVector;
 }
 
 namespace cc
 {
+    class ArtifactStore;
     class KindRegistry;
+    class MemoryQueue;
     class RecipeTable;
     class Root;
+    class SourceTable;
+    struct MemoryAmounts;
     struct NodeRow;
 
-    // The executor's walk lists. 16 ids are 64 bytes, SmallVector's limit for its fast inline copy; a longer list
-    // moves to the heap.
+    // 16 ids fit inline in SmallVector (64 B); deeper walks spill to the heap.
     using RecipeList = foundation::SmallVector<RecipeId, 16>;
 
-    // Committed is stronger than Transient: a row that both want keeps Committed (E6).
+    // Committed takes precedence over Transient when both target the same row.
     enum class Transience : uint8_t
     {
         Invalid = 0,
@@ -36,127 +42,203 @@ namespace cc
         Committed,
     };
 
-    // Runs recipes on one scheduler, on its owner thread. One row per recipe: the row is the in-flight entry, the
-    // memory cache and the failure memo. The module README, section "Executor", explains the counters.
+    inline constexpr uint64_t k_DefaultTransientBudgetBytes{ 256ull * 1024ull * 1024ull };
+
+    // Single-threaded demand-driven DAG executor; see ContentCompiler/README.md for state transitions.
     class Executor
     {
     public:
-        // CPU kinds only: a run gets no GPU batch, and a GPU artifact asserts.
-        Executor(foundation::Scheduler& _scheduler, const KindRegistry& _registry, const RecipeTable& _recipes);
-        // GPU kinds too. Both members of _gpu must be set and must outlive the executor (the module README, section
-        // "GPU kinds").
-        Executor(foundation::Scheduler& _scheduler, const KindRegistry& _registry, const RecipeTable& _recipes,
-                 GpuSeam _gpu);
-        // Asserts Idle(): call Shutdown and tick the scheduler until Idle() first.
+        Executor(foundation::Scheduler& scheduler, const KindRegistry& registry, const RecipeTable& recipes);
+        // Both members of gpu must be non-null and outlive the executor.
+        Executor(foundation::Scheduler& scheduler, const KindRegistry& registry, const RecipeTable& recipes,
+                 GpuSeam gpu);
+        // Asserts Idle(); call Shutdown() and tick the scheduler until Idle() first.
         ~Executor();
-        // rows and roots hold the address of the executor
+        // NodeRows and Roots hold non-owning pointers to this executor.
         Executor(const Executor&) = delete;
         Executor& operator=(const Executor&) = delete;
         Executor(Executor&&) = delete;
         Executor& operator=(Executor&&) = delete;
 
-        // Releases the request of every root. Running nodes finish; tick the scheduler until Idle().
+        // Caller-owned services; each must outlive the executor. Call UseSources before the first run.
+        void UseSources(const SourceTable& table);
+        void UseWorkers(foundation::WorkerThreads& threads);
+        void UseStore(ArtifactStore& artifact_store);
+
+        // Releases all root targets; tick the scheduler until Idle() to drain running tasks and disk writes.
         void Shutdown();
-        // True when no node is Ready or Running.
         [[nodiscard]] bool Idle() const noexcept;
-        // The runs that started since the executor was made. A Ready row that is cancelled before its run starts
-        // does not count. A test or a tool reads how many nodes an edit ran again.
+        // Excludes Ready rows cancelled before their coroutine started.
         [[nodiscard]] uint64_t RunsStarted() const noexcept;
 
+        // Limits the memory of the results that nobody wants, and frees the oldest at once if they exceed it. These
+        // are the Transient results and the ones that are on disk. A StoreUse::Disk result is written before it is freed.
+        void SetTransientBudget(uint64_t bytes);
+        [[nodiscard]] uint64_t UnusedTransientBytes() const noexcept;
+        // The memory of the Committed results that are not on disk. The executor never frees them. Visits every row.
+        [[nodiscard]] uint64_t PinnedBytes() const noexcept;
+
+        // Limits the sum of GpuMemoryBytes() over the runs in progress; other runs wait. The default of 0 lets the
+        // runs that state memory take turns. Runs that already started keep their memory when bytes is smaller.
+        void SetGpuMemoryBudget(uint64_t bytes);
+        [[nodiscard]] uint64_t GpuMemoryInUse() const noexcept;
+
+        // Limits the sum of RamBytes() over the runs in progress. Without a call, the executor takes the RAM that is
+        // available, less an eighth of the machine's RAM, each time that a run waits and none holds RAM.
+        void SetRamBudget(uint64_t bytes);
+        [[nodiscard]] uint64_t RamInUse() const noexcept;
+
+        // Compares the memory of the machine and of this process with what the executor can explain. Call it about once
+        // a second. While the pressure is not Normal, no new run starts and every result that nobody wants is freed.
+        // The app decides what else to do: tell the user, save, exit.
+        MemoryReport CheckMemory();
+        MemoryReport CheckMemory(const foundation::system::SystemMemory& machine,
+                                 const foundation::system::ProcessMemory& process);
+        // ProcessIsLarge starts above this many unexplained bytes. The default is a quarter of the machine's RAM.
+        void SetUnexplainedMemoryLimit(uint64_t bytes) noexcept;
+
         [[nodiscard]] const ArtifactTable& Artifacts() const noexcept;
-        [[nodiscard]] std::span<const Diagnostic> FailureDiagnostics(FailureId _failure) const;
+        [[nodiscard]] std::span<const Diagnostic> FailureDiagnostics(FailureId failure) const;
 
     private:
         friend class Root;
 
-        void addRoot(Root& _root);
-        void removeRoot(Root& _root);
+        void retry(FailureId failure);
 
-        // The four parts that decide correctness. Each walk is iterative, never recursive.
-        // Adds one to the row's Wanted; on 0 to 1 it starts an Idle row and its unfinished inputs.
-        void want(RecipeId _recipe, Transience _transience);
-        // Takes one from the row's Wanted; at 0 it cancels a Waiting row and releases its inputs.
-        void unwant(RecipeId _recipe);
-        // Returns a Waiting or Ready row with Wanted 0 to Idle. Its inputs go on _unwants for the caller to drain.
-        void cancel(RecipeId _recipe, RecipeList& _unwants);
-        // Stores the result of a run, tells the dependents, releases the inputs, and tells the roots.
-        void complete(RecipeId _recipe, KindResult _result, Context& _context);
+        void addRoot(Root& root);
+        void removeRoot(Root& root);
 
-        // The steps of want. addWant adds one to the row's Wanted, and on 0 to 1 it makes an Idle row Waiting and
-        // puts it on _starting. startRow wants each input of a row from _starting, or fails it on a Failed input.
-        void addWant(RecipeId _recipe, NodeRow& _row, Transience _transience, RecipeList& _starting);
-        void startRow(RecipeId _recipe, Transience _transience, RecipeList& _starting,
-                      RecipeList& _unwants, RecipeList& _finished);
+        // Iterative (non-recursive) state-machine transitions.
+        void want(RecipeId recipe, Transience transience);
+        void unwant(RecipeId recipe);
+        void cancel(RecipeId recipe, RecipeList& unwants);
+        void complete(RecipeId recipe, KindResult result, Context& context);
+        void completeStopped(RecipeId recipe, Context& context);
+        void returnGpuOutputs(Context& context);
 
-        // Shared by the four parts.
-        // Takes one from the Wanted of each row on the list, and cancels each Waiting row that reaches 0. Iterative:
-        // a cancel adds its inputs to the list. The list is empty when it returns.
-        void drainUnwants(RecipeList& _unwants);
-        // The row no longer needs its inputs: it leaves the Dependents of each input that has not finished, and each
-        // input goes on _unwants. Call it once for each row that leaves Waiting, Ready or Running.
-        void releaseInputs(RecipeId _recipe, RecipeList& _unwants);
-        // The row is Failed already, with its Error set. Every row that waits on it, through Dependents, fails with
-        // InputFailed and the same Origin and Failure, and releases its inputs. Each failed row, this one included,
-        // goes on _finished.
-        void failDependents(RecipeId _failed, RecipeList& _unwants, RecipeList& _finished);
+        void succeed(RecipeId recipe, NodeRow& row, std::span<Artifact> outputs);
+        [[nodiscard]] bool loadStored(RecipeId recipe, NodeRow& row);
+        // True for a result that belongs in the store and is not there yet.
+        [[nodiscard]] bool isUnsaved(RecipeId recipe, const NodeRow& row) const;
+        void storeCommitted(RecipeId recipe, NodeRow& row);
+        void startWrite(RecipeId recipe, NodeRow& row);
+        foundation::Task<void> writeStored(RecipeId recipe);
+        void finishWrite(RecipeId recipe, bool succeeded);
 
-        [[nodiscard]] NodeRow& rowOf(RecipeId _recipe);
-        void spawnRun(RecipeId _recipe);
-        foundation::Task<void> runNode(RecipeId _recipe);
-        void notifyRoots(RecipeId _recipe);
+        // Raises every upstream row that has or will have a result to Committed, and starts no run.
+        void commitUpstream(RecipeId recipe);
+        void addWant(RecipeId recipe, NodeRow& row, Transience transience, RecipeList& starting);
+        void startRow(RecipeId recipe, Transience transience, RecipeList& starting,
+                      RecipeList& unwants, RecipeList& finished);
+
+        void drainUnwants(RecipeList& unwants);
+        void releaseInputs(RecipeId recipe, RecipeList& unwants);
+        void failDependents(RecipeId failed, RecipeList& unwants, RecipeList& finished);
+
+        // Intrusive LRU list (oldest first) of the Succeeded rows with Wanted == 0 that may be freed.
+        void addUnusedIfFreeable(RecipeId recipe, NodeRow& row);
+        void addUnused(RecipeId recipe, NodeRow& row);
+        void removeUnused(NodeRow& row);
+        // The transient budget, or 0 under memory pressure.
+        [[nodiscard]] uint64_t unusedBudget() const noexcept;
+        void freeUnusedOverBudget();
+        [[nodiscard]] bool hasNewerUnsaved(const NodeRow& row);
+        void freeOutputs(NodeRow& row);
+
+        [[nodiscard]] NodeRow& rowOf(RecipeId recipe);
+        // Indexed by slot. Every input of recipe must have succeeded.
+        [[nodiscard]] std::vector<ArtifactRef> inputRefsOf(RecipeId recipe);
+        // What the kind states for this run. Every input of recipe must have succeeded.
+        [[nodiscard]] MemoryAmounts memoryNeedOf(RecipeId recipe);
+        // Starts the run of a row with no input left, or queues it until its memory fits.
+        void spawnRun(RecipeId recipe);
+        void startRun(RecipeId recipe);
+        void startQueuedRuns();
+        foundation::Task<void> runNode(RecipeId recipe);
+        void notifyRoots(RecipeId recipe);
 
         foundation::Scheduler* scheduler{ nullptr };
         const KindRegistry* registry{ nullptr };
         const RecipeTable* recipes{ nullptr };
         GpuSeam gpu;
+        const SourceTable* sources{ nullptr };
+        foundation::WorkerThreads* workers{ nullptr };
+        ArtifactStore* store{ nullptr };
+        std::unique_ptr<MemoryQueue> memoryQueue;
+        bool usesDefaultRamBudget{ true };
+        // A run that states more can never work on this machine.
+        uint64_t machineRamBytes{ 0 };
+        uint64_t unexplainedLimit{ 0 };
+        MemoryPressure pressure{ MemoryPressure::Normal };
         ArtifactTable artifacts;
-        // indexed by RecipeId; index 0 is unused, because id 0 is invalid
+        // Indexed by RecipeId; index 0 is unused because RecipeId 0 is invalid.
         std::vector<NodeRow> rows;
         std::vector<Root*> roots;
-        // the diagnostics of each failure, indexed by FailureId; index 0 is unused
+        // Indexed by FailureId; index 0 is unused.
         std::vector<std::vector<Diagnostic>> failures;
+        RecipeId oldestUnused;
+        RecipeId newestUnused;
+        uint64_t unusedBytes{ 0 };
+        uint64_t transientBudget{ k_DefaultTransientBudgetBytes };
         int32_t readyCount{ 0 };
         int32_t runningCount{ 0 };
+        int32_t writingCount{ 0 };
+        uint64_t writingBytes{ 0 };
         uint64_t runsStarted{ 0 };
     };
 
-    // What a root shows. Outputs are the last good outputs, which can be older than Error.
+    enum class TargetState : uint8_t
+    {
+        Invalid = 0,
+        Waiting,
+        // Every input is ready, and the run waits until its memory fits the budgets, or until a memory pressure ends.
+        WaitingForMemory,
+        Running,
+        Succeeded,
+        Failed,
+    };
+
+    // Snapshot of a Root's current target and last-known-good outputs (which may be stale).
     struct RootView
     {
         RecipeId Target;
-        // the recipe that Outputs came from, or 0 before the first success
         RecipeId Shown;
         std::span<const ArtifactRef> Outputs;
-        // true when Shown is not Target: the target is still running or it failed
         bool Stale{ false };
-        // Code is Invalid when the target has not failed
         ContentError Error;
+        TargetState State{ TargetState::Invalid };
+        // [0, 1] progress reported by Target itself (not its inputs); resets to 0 on restart.
+        float Progress{ 0.0f };
     };
 
-    // One viewer slot: the viewport, or a pinned or inspected node (rule 8). It holds its last good outputs, so a
-    // retarget keeps showing them until the new target succeeds.
+    // Viewer handle that pins a target recipe and retains last-known-good outputs across retargets.
     class Root
     {
     public:
-        explicit Root(Executor& _executor);
+        explicit Root(Executor& executor);
         ~Root();
-        // the executor holds the address of each root
+        // Executor tracks registered Roots by address.
         Root(const Root&) = delete;
         Root& operator=(const Root&) = delete;
         Root(Root&&) = delete;
         Root& operator=(Root&&) = delete;
 
-        // Wants the new target, then releases the old one, so rows that both share are not cancelled in between.
-        void Retarget(RecipeId _recipe, Transience _transience);
-        // Releases the target. The last good outputs stay until the next success or the destructor.
+        // Wants the new target before releasing the old one so shared upstream rows are not cancelled.
+        void Retarget(RecipeId recipe, Transience transience);
+        // Runs a failed target again, and every input that failed with it. A failure is remembered until then, also one
+        // that had a passing cause, such as too little memory. Does nothing if the target has not failed.
+        void Retry();
+        // Releases the target while keeping last-known-good outputs until the next success or destruction.
         void Clear();
 
         [[nodiscard]] RootView View() const noexcept;
+        // Walks unfinished upstream rows and allocates; intended for UI display, not hot loops.
+        [[nodiscard]] int32_t CountUnfinished() const;
 
     private:
         friend class Executor;
 
-        void onFinished(const NodeRow& _row);
+        void onFinished(const NodeRow& row);
         void releaseShown();
 
         Executor* executor{ nullptr };

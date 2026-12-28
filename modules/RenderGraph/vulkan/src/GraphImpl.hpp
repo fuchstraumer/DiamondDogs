@@ -7,8 +7,8 @@
 #include "containers/SmallVector.hpp"
 #include "FramePlan.hpp"
 #include "FrameTarget.hpp"
+#include "HostRows.hpp"
 #include "LoomFrame.hpp"
-#include "RasterRecording.hpp"
 #include "TargetExtents.hpp"
 #include "GpuTimers.hpp"
 #include "LoomGraph.hpp"
@@ -18,7 +18,10 @@
 #include "RhiTypes.hpp"
 #include "Semaphore.hpp"
 #include "ShaderProgram.hpp"
+#include "record/RasterRecording.hpp"
+#include "runtime/AddressSlices.hpp"
 #include <vulkan/vulkan_core.h>
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <memory>
@@ -29,8 +32,8 @@
 
 class ResourceContext;
 
-// The Vulkan backend's state. Realize.cpp builds it, Tick.cpp runs it, GraphImpl.cpp tears it down. Every array is sized
-// at Realize, so a Tick allocates nothing.
+// The Vulkan backend's state. Realize.cpp builds it, tick/ and record/ run it, GraphImpl.cpp tears it down. Every
+// array is sized at Realize, so a Tick allocates nothing.
 namespace loom
 {
     class DiagnosticSink;
@@ -45,8 +48,17 @@ namespace loom
         bool ImportChecked{ false };    // Avoids repeated CheckImport calls on each tick
         uint32_t Reported{ 0u };
         // The outside work that must finish before the graph uses this epoch's object (Supply with a GpuWait): an
-        // encoder's read on another queue, for example. Value 0 when there is none.
+        // encoder's read on another queue, for example. Value 0 when there is none, and once no lane needs it.
         rhi::GpuWait SupplierWait;
+        // [lane]: no submit on the lane's queue has waited yet. One wait also covers every later submit on that queue.
+        std::array<bool, k_QueueLaneCount> SupplierWaitPending{};
+    };
+
+    // A supplier wait that the current submit has on one lane
+    struct SubmittedWait
+    {
+        int32_t Row{ -1 };
+        QueueLane Lane{ QueueLane::Graphics };
     };
 
     // One view (FrozenGraph::Views): its object for the parent row's current epoch. An empty future: none made yet.
@@ -125,10 +137,22 @@ namespace loom
         rhi::ResourceFuture<GraphicsResource> Future;
     };
 
+    // The object of one host-written row for one frame slot, and its mapped memory (an empty future until the object
+    // exists). The memory is coherent, so a write needs no flush.
+    struct HostCopy
+    {
+        rhi::ResourceFuture<GraphicsResource> Future;
+        rhi::ResourceFuture<void*> Mapped;
+    };
+
     struct GraphImpl;
 
+    // The object of a host-written row that frame `frame_index` reads
+    [[nodiscard]] const HostCopy& HostCopyOf(const GraphImpl& graph, int32_t host_row, int64_t frame_index) noexcept;
+
     // The object of one copy (CompiledData::CopyRows) of a resource row: a row's first copy is the row's own future,
-    // and a ring's other copies follow every row (CompiledData::RowCount). Not for a frame-target row.
+    // and a ring's other copies follow every row (CompiledData::RowCount). A host-written row gives the object of this
+    // frame's slot. Not for a frame-target row.
     [[nodiscard]] const rhi::ResourceFuture<GraphicsResource>& FutureOfCopy(const GraphImpl& graph, int32_t copy) noexcept;
     [[nodiscard]] rhi::ResourceFuture<GraphicsResource>& FutureOfCopy(GraphImpl& graph, int32_t copy) noexcept;
 
@@ -141,7 +165,7 @@ namespace loom
 
     struct GraphImpl
     {
-        GraphImpl(CompiledGraph&& _compiled, const RealizeInputs& inputs);
+        GraphImpl(CompiledGraph&& compiled, const RealizeInputs& inputs);
         ~GraphImpl();
 
         CompiledGraph Compiled;
@@ -149,11 +173,16 @@ namespace loom
         const rhi::Device& Device;
         DiagnosticSink& Sink;
         VkDevice VulkanDevice{ VK_NULL_HANDLE };
+        // The general queue, or RealizeInputs::SoleQueue. ComputeOnly: it is a SoleQueue, so barriers keep only what a
+        // compute queue has.
         rhi::QueueHandle Queue;
+        uint32_t QueueFamily{ 0u };
+        bool ComputeOnly{ false };
 
         rhi::TimelineSemaphore Timeline;
         uint64_t LastSignaled{ 0u };
         rhi::OperationFuture TimelineRegistration;
+        bool RegistrationReported{ false };             // LM709 went to the sink
 
         std::vector<RowRuntime> Rows;                   // [resource row]; frame-target rows have none
         std::vector<ViewRuntime> Views;                 // [view]: made by PollRows for each epoch of the parent
@@ -191,10 +220,21 @@ namespace loom
         std::vector<PassControl> Controls;
         std::vector<uint64_t> UnknownTriggers;          // keys Trigger reported as LM706, each once
         ParamsStore Params;
+        // CpuAccess::Upload buffers: the contents, and HostCopies[host row * FrameSlots.size() + frame slot]. Their Rows
+        // entries have no future.
+        HostRows Host;
+        std::vector<HostCopy> HostCopies;
+        // Device addresses (AddressBlocks.cpp): one mapped uniform buffer with every block. AddressedRows[row] is 1 for a
+        // buffer that some pass reads through its address: it must have one before the pass can run.
+        HostCopy AddressBlocks;
+        ResourceReadiness AddressBlocksReadiness{ ResourceReadiness::Pending };
+        AddressSliceLayout AddressSlices;
+        std::vector<uint8_t> AddressedRows;             // [row]
         FramePlan Plan;
 
         // Tick's scratch, sized at Realize
         std::vector<rhi::SemaphoreSubmitInfo> WaitScratch;
+        std::vector<SubmittedWait> SubmittedWaits;              // one per use, so a row can be here more than once
         std::vector<VkWriteDescriptorSet> WriteScratch;
         std::vector<VkDescriptorBufferInfo> BufferInfoScratch;
         std::vector<VkDescriptorImageInfo> ImageInfoScratch;

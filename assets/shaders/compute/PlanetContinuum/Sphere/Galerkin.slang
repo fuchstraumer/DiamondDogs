@@ -325,14 +325,51 @@ void GalFrameWeightsCS(uint3 tid : SV_DispatchThreadID)
     for (uint q = 0u; q < 4u; ++q)
     {
         const uint col = src[q];
-        const float w = (CoarseCoeffIn[col].x > 0.0f) ? ProlongWeight(idx, q) : 0.0f;
+        const float w = (CoarseCellCoeffIn[col].x > 0.0f) ? ProlongWeight(idx, q) : 0.0f;
         GalFrameWOut[idx * 4u + q] = (w > 0.0f) ? FrameChange(ra, CoarseCellPosIn[col].xyz) * w : float4(0.0f, 0.0f, 0.0f, 0.0f);
     }
 }
 
-// One block of the coarse operator per thread: A_c[I, J] = sum over the restriction entries (a, q) of row I, the fine
-// blocks (a, b) and the prolongation slots q' of b whose target is J, of W[a, q]^T A[a, b] W[b, q']. Bound on the coarse
-// level; the Fine* slots are the level below. Each thread owns its block, so the sum order is fixed.
+// One block of A P per thread, bound on the fine level: (A P)[a, J] = sum over the blocks (a, b) of row a and the
+// prolongation slots q of b whose target is J, of A[a, b] W[b, q]. The thread owns its block, so the sum order is fixed.
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void GalApCS(uint3 tid : SV_DispatchThreadID)
+{
+    const uint s = tid.x;
+
+    if (s >= ApRowStartIn[Uniforms.CellCount])
+    {
+        return;
+    }
+
+    const uint a = ApRowOfIn[s];
+    const uint col = ApColsIn[s];
+    const uint begin = GalRowStartIn[a];
+    const uint end = GalRowStartIn[a + 1u];
+    float4 acc = float4(0.0f, 0.0f, 0.0f, 0.0f);
+
+    for (uint fs = begin; fs < end; ++fs)
+    {
+        const uint b = GalColsIn[fs];
+        const uint4 src = ProlongIdxIn[b];
+
+        [unroll]
+        for (uint q = 0u; q < 4u; ++q)
+        {
+            if (src[q] == col)
+            {
+                acc += BlockMul(GalBlocksIn[fs], GalFrameWIn[b * 4u + q]);
+            }
+        }
+    }
+
+    ApBlocksOut[s] = acc;
+}
+
+// One block of the coarse operator per thread: A_c[I, J] = sum over the restriction entries (a, q) of row I of
+// W[a, q]^T (A P)[a, J]. Bound on the coarse level; the Fine* slots are the level below. Each thread owns its block,
+// so the sum order is fixed.
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void GalRapCS(uint3 tid : SV_DispatchThreadID)
@@ -364,21 +401,22 @@ void GalRapCS(uint3 tid : SV_DispatchThreadID)
                 continue;
             }
 
-            const uint aBegin = FineGalRowStartIn[a];
-            const uint aEnd = FineGalRowStartIn[a + 1u];
+            // The columns of a row of A P ascend; stop at the first one past col
+            const uint aBegin = FineApRowStartIn[a];
+            const uint aEnd = FineApRowStartIn[a + 1u];
 
-            for (uint fs = aBegin; fs < aEnd; ++fs)
+            for (uint t = aBegin; t < aEnd; ++t)
             {
-                const uint b = FineGalColsIn[fs];
-                const uint4 src = FineProlongIdxIn[b];
+                const uint apCol = FineApColsIn[t];
 
-                [unroll]
-                for (uint q = 0u; q < 4u; ++q)
+                if (apCol >= col)
                 {
-                    if (src[q] == col)
+                    if (apCol == col)
                     {
-                        acc += BlockMul(BlockMul(left, FineGalBlocksIn[fs]), FineGalFrameWIn[b * 4u + q]);
+                        acc += BlockMul(left, FineApBlocksIn[t]);
                     }
+
+                    break;
                 }
             }
         }
@@ -419,35 +457,6 @@ void GalSmoothInvCS(uint3 tid : SV_DispatchThreadID)
 
     const float4 d = GalBlocksIn[begin];
     GalSmoothInvOut[idx] = BlockInverse(float4(d.x + rowAbs.x, d.y, d.z, d.w + rowAbs.y));
-}
-
-// Level 0 smoother: x += omega B S^-1 B^T (b - A x), S the l1 smoother block (GalSmoothInvCS). The edge tractions of x
-// come from the two passes before this one.
-[shader("compute")]
-[numthreads(256, 1, 1)]
-void GalJacobiFineCS(uint3 tid : SV_DispatchThreadID, uniform float omega)
-{
-    const uint idx = tid.x;
-
-    if (idx >= Uniforms.CellCount)
-    {
-        return;
-    }
-
-    const float4 coeff = CellCoeffIn[idx];
-
-    if (coeff.x <= 0.0f)
-    {
-        MgX[idx] = float4(0.0f, 0.0f, 0.0f, 0.0f);
-        return;
-    }
-
-    const float4 cellPos = CellPosIn[idx];
-    const float3 x = MgX[idx].xyz;
-    const float3 ax = coeff.y * x - CellDivTau(idx, cellPos.xyz, cellPos.w);
-    const float2 r = ToFrame(cellPos.xyz, MgBIn[idx].xyz - ax);
-    const float2 dx = BlockMulVec(GalSmoothInvIn[idx], r);
-    MgX[idx] = float4(ProjectTangent(x + omega * FromFrame(cellPos.xyz, dx), cellPos.xyz), 0.0f);
 }
 
 // Lanes per row in GalResidualCS (SphereConstants.hpp k_GalRowLanes); a power of two that divides the subgroup size
@@ -587,37 +596,22 @@ void GalPackHalfCS(uint3 tid : SV_DispatchThreadID)
 
 // Coarsest level (order 1, 48 cells, 96 unknowns). The setup inverts the matrix once (GalInvertCS); each V-cycle then
 // applies the inverse (GalDirectCS). Rows of ocean cells are the identity.
-static const uint k_GalDirectCells = 48u;
-static const uint k_GalDirectN = 2u * k_GalDirectCells;
-static const uint k_GalDirectThreads = 256u;
-groupshared float g_Dense[k_GalDirectN * k_GalDirectN];
-groupshared uint g_PivotRow[k_GalDirectN];
-groupshared float g_DirectB[k_GalDirectN];
-
-// Gauss-Jordan inversion in place with partial pivoting (one workgroup); the row swaps are undone as column swaps at
-// the end, in reverse order
+// Gauss-Jordan inversion in place with partial pivoting (one workgroup) via shared SolverDirectInvert.
 [shader("compute")]
 [numthreads(256, 1, 1)]
 void GalInvertCS(uint3 gtid : SV_GroupThreadID)
 {
     const uint lane = gtid.x;
-    const uint n = k_GalDirectN;
+    SolverDirectZero96(lane);
 
-    for (uint e = lane; e < n * n; e += k_GalDirectThreads)
-    {
-        g_Dense[e] = 0.0f;
-    }
-
-    GroupMemoryBarrierWithGroupSync();
-
-    for (uint cell = lane; cell < k_GalDirectCells; cell += k_GalDirectThreads)
+    for (uint cell = lane; cell < k_SolverDirectCells; cell += k_SolverDirectThreads)
     {
         const uint r0 = 2u * cell;
 
         if (CellCoeffIn[cell].x <= 0.0f)
         {
-            g_Dense[r0 * n + r0] = 1.0f;
-            g_Dense[(r0 + 1u) * n + r0 + 1u] = 1.0f;
+            SolverDirectSet96(r0, r0, 1.0f);
+            SolverDirectSet96(r0 + 1u, r0 + 1u, 1.0f);
             continue;
         }
 
@@ -625,110 +619,14 @@ void GalInvertCS(uint3 gtid : SV_GroupThreadID)
         {
             const uint c0 = 2u * GalColsIn[s];
             const float4 m = GalBlocksIn[s];
-            g_Dense[r0 * n + c0] += m.x;
-            g_Dense[r0 * n + c0 + 1u] += m.y;
-            g_Dense[(r0 + 1u) * n + c0] += m.z;
-            g_Dense[(r0 + 1u) * n + c0 + 1u] += m.w;
+            SolverDirectAdd96(r0, c0, m.x);
+            SolverDirectAdd96(r0, c0 + 1u, m.y);
+            SolverDirectAdd96(r0 + 1u, c0, m.z);
+            SolverDirectAdd96(r0 + 1u, c0 + 1u, m.w);
         }
     }
 
-    GroupMemoryBarrierWithGroupSync();
-
-    for (uint k = 0u; k < n; ++k)
-    {
-        if (lane == 0u)
-        {
-            uint best = k;
-            float bestAbs = abs(g_Dense[k * n + k]);
-
-            for (uint i = k + 1u; i < n; ++i)
-            {
-                const float v = abs(g_Dense[i * n + k]);
-
-                if (v > bestAbs)
-                {
-                    bestAbs = v;
-                    best = i;
-                }
-            }
-
-            g_PivotRow[k] = best;
-        }
-
-        GroupMemoryBarrierWithGroupSync();
-        const uint pivot = g_PivotRow[k];
-
-        if (pivot != k)
-        {
-            for (uint j = lane; j < n; j += k_GalDirectThreads)
-            {
-                const float t = g_Dense[k * n + j];
-                g_Dense[k * n + j] = g_Dense[pivot * n + j];
-                g_Dense[pivot * n + j] = t;
-            }
-        }
-
-        GroupMemoryBarrierWithGroupSync();
-        const float diag = g_Dense[k * n + k];
-        const float invDiag = (abs(diag) > k_TinyEps) ? 1.0f / diag : 0.0f;
-        GroupMemoryBarrierWithGroupSync();
-
-        // the pivot row: scaled, with the pivot replaced by its inverse
-        for (uint j = lane; j < n; j += k_GalDirectThreads)
-        {
-            g_Dense[k * n + j] = (j == k) ? invDiag : g_Dense[k * n + j] * invDiag;
-        }
-
-        GroupMemoryBarrierWithGroupSync();
-
-        // the other rows, outside column k: a[i][j] -= a[i][k] a[k][j]
-        for (uint e = lane; e < n * n; e += k_GalDirectThreads)
-        {
-            const uint i = e / n;
-            const uint j = e % n;
-
-            if (i != k && j != k)
-            {
-                g_Dense[e] -= g_Dense[i * n + k] * g_Dense[k * n + j];
-            }
-        }
-
-        GroupMemoryBarrierWithGroupSync();
-
-        // column k of the other rows: -a[i][k] / pivot
-        for (uint i = lane; i < n; i += k_GalDirectThreads)
-        {
-            if (i != k)
-            {
-                g_Dense[i * n + k] = -g_Dense[i * n + k] * invDiag;
-            }
-        }
-
-        GroupMemoryBarrierWithGroupSync();
-    }
-
-    for (uint step = 0u; step < n; ++step)
-    {
-        const uint l = n - 1u - step;
-        const uint p = g_PivotRow[l];
-
-        if (p != l)
-        {
-            for (uint i = lane; i < n; i += k_GalDirectThreads)
-            {
-                const float t = g_Dense[i * n + l];
-                g_Dense[i * n + l] = g_Dense[i * n + p];
-                g_Dense[i * n + p] = t;
-            }
-        }
-
-        GroupMemoryBarrierWithGroupSync();
-    }
-
-    for (uint e = lane; e < n * n; e += k_GalDirectThreads)
-    {
-        GalInverseOut[e] = g_Dense[e];
-    }
+    SolverDirectInvertAndStore96(GalInverseOut, lane);
 }
 
 // x = A^-1 b on the coarsest level, in the cells' tangent frames
@@ -737,27 +635,20 @@ void GalInvertCS(uint3 gtid : SV_GroupThreadID)
 void GalDirectCS(uint3 gtid : SV_GroupThreadID)
 {
     const uint lane = gtid.x;
-    const uint n = k_GalDirectN;
 
-    if (lane < k_GalDirectCells)
+    if (lane < k_SolverDirectCells)
     {
         const float2 b = (CellCoeffIn[lane].x > 0.0f) ? ToFrame(CellPosIn[lane].xyz, MgBIn[lane].xyz) : float2(0.0f, 0.0f);
-        g_DirectB[2u * lane] = b.x;
-        g_DirectB[2u * lane + 1u] = b.y;
+        SolverDirectSetRhs96(2u * lane, b.x);
+        SolverDirectSetRhs96(2u * lane + 1u, b.y);
     }
 
     GroupMemoryBarrierWithGroupSync();
 
-    if (lane < k_GalDirectCells)
+    if (lane < k_SolverDirectCells)
     {
-        float2 x = float2(0.0f, 0.0f);
-
-        for (uint j = 0u; j < n; ++j)
-        {
-            x.x += GalInverseIn[(2u * lane) * n + j] * g_DirectB[j];
-            x.y += GalInverseIn[(2u * lane + 1u) * n + j] * g_DirectB[j];
-        }
-
+        const float2 x = float2(SolverDirectApplyRow96(GalInverseIn, 2u * lane),
+                                SolverDirectApplyRow96(GalInverseIn, 2u * lane + 1u));
         const float3 v = (CellCoeffIn[lane].x > 0.0f) ? FromFrame(CellPosIn[lane].xyz, x) : float3(0.0f, 0.0f, 0.0f);
         MgX[lane] = float4(v, 0.0f);
     }

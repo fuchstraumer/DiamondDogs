@@ -13,11 +13,11 @@ GlfwInputSource::GlfwInputSource() noexcept :
   hasCursorBaseline{ false }
 {}
 
-void GlfwInputSource::SetAssembler(input::FrameAssembler* _assembler, int64_t timestamp_ns, bool focused) noexcept
+void GlfwInputSource::SetAssembler(input::FrameAssembler* assembler, int64_t timestamp_ns, bool focused) noexcept
 {
-    assembler = _assembler;
+    this->assembler = assembler;
 
-    if (assembler == nullptr)
+    if (this->assembler == nullptr)
     {
         return;
     }

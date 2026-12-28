@@ -29,11 +29,11 @@ namespace agent
     class PendingReply
     {
     public:
-        PendingReply(ReplySink& _sink, int64_t request_id) noexcept;
+        PendingReply(ReplySink& sink, int64_t request_id) noexcept;
         PendingReply(const PendingReply&) = delete;
         PendingReply& operator=(const PendingReply&) = delete;
-        PendingReply(PendingReply&& _other) noexcept;
-        PendingReply& operator=(PendingReply&& _other) noexcept;
+        PendingReply(PendingReply&& other) noexcept;
+        PendingReply& operator=(PendingReply&& other) noexcept;
         ~PendingReply();
 
         /** @brief Answers with a value, encoded as JSON now, so that the value can go out of scope. */
@@ -51,8 +51,8 @@ namespace agent
     class ReplyToken
     {
     public:
-        explicit ReplyToken(PendingReply _pending) noexcept :
-            pending{ std::move(_pending) }
+        explicit ReplyToken(PendingReply pending) noexcept :
+            pending{ std::move(pending) }
         {}
 
         void Complete(const Reply& reply)

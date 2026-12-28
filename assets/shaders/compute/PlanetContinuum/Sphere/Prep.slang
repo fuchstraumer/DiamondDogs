@@ -21,7 +21,6 @@ void PrepCellsCS(uint3 tid : SV_DispatchThreadID)
     const float tVal = ThicknessIn[idx];
     const float landMask = (tVal > Uniforms.EpsKm) ? 1.0f : 0.0f;
     const float th = clamp(tVal / Uniforms.T0Km, 0.0f, 1.0f);
-    const float ex = max(tVal - Uniforms.T0Km, 0.0f);
 
     const float a = DriveCoupling(th, landMask, Uniforms.AFloor);
 
@@ -41,7 +40,6 @@ void PrepCellsCS(uint3 tid : SV_DispatchThreadID)
     // Membrane stiffness: depth-integrated viscosity is linear in layer thickness. Crust below the rupture
     // thickness is brittle through its whole depth: no ductile stiffness, only the LMIN floor.
     const float ductile = (tVal > Uniforms.RuptureKm) ? th : 0.0f;
-    const float exSoft = (Uniforms.ExWKm > 0.0f) ? (1.0f + ex / Uniforms.ExWKm) : 1.0f;
 
     // England & McKenzie (1982) power-law rheology (Picard-lagged 1 step via smoothed EdotIn).
     // Centered at edotRef = 0.003 /My (active/quiet boundary) and clamped to [0.02, 5.0] (250x dynamic range).
@@ -68,7 +66,6 @@ void PrepCellsCS(uint3 tid : SV_DispatchThreadID)
     }
 
     const float rawC = lc2 * ductile * traitScale * rheologyScale
-        / exSoft
         / damageSoft;
     const float cVal = max(rawC, lmin2) * landMask;
 
@@ -126,7 +123,6 @@ void PrepForceCS(uint3 tid : SV_DispatchThreadID)
     }
 
     const float a = coeff.y;
-    const float cSelf = coeff.z;
     const float gpeSelf = coeff.w;
 
     const float4 cellPos = CellPosIn[idx];
@@ -137,7 +133,6 @@ void PrepForceCS(uint3 tid : SV_DispatchThreadID)
     const float3 drive = DriveIn[idx].xyz;
 
     float3 gradGpe = float3(0.0f, 0.0f, 0.0f);
-    float viscDiag = 0.0f;
 
     [unroll]
     for (uint k = 0u; k < 4u; ++k)
@@ -148,33 +143,20 @@ void PrepForceCS(uint3 tid : SV_DispatchThreadID)
         const uint nb = OtherCell(EdgeCellsIn[eIdx], idx);
         const float4 nbCoeff = CellCoeffIn[nb];
         const float mNb = nbCoeff.x;
-        const float cNb = nbCoeff.z;
         const float gpeNb = nbCoeff.w;
 
         const float4 nLen = EdgeNormalLenIn[eIdx];
         const float3 nOut = nLen.xyz * sgn;
         const float edgeLen = nLen.w;
-        const float dist = EdgeMidDistIn[eIdx].w;
 
         // GPE gradient using (gpeNb - gpeSelf)/2 so constant GPE gives exact zero force
         const float gpeJump = 0.5f * (gpeNb - gpeSelf) * (0.5f * (m + mNb));
         gradGpe += (edgeLen * gpeJump) * nOut;
-
-        if (mNb > 0.0f)
-        {
-            const float cEdge = HarmonicEdgeCoeff(cSelf, cNb);
-            viscDiag += 4.0f * cEdge * edgeLen / max(dist, k_SmallEps);
-        }
     }
 
     gradGpe *= invArea;
-    viscDiag *= invArea;
 
     const float3 fRhs = ProjectTangent(a * drive - gradGpe, r);
-    // Gershgorin bound: 2x compact normal diagonal covers checkerboard + tangential shear modes
-    const float diag = a + 2.0f * viscDiag;
-    const float dtau = Uniforms.PtCfl / max(diag, 1e-6f);
-
-    CellForceOut[idx] = float4(fRhs, dtau);
+    CellForceOut[idx] = float4(fRhs, 0.0f);
 }
 

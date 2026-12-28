@@ -319,7 +319,7 @@ namespace detail
     public:
         ExitReactorHandle(atomic128& atomic) noexcept : CasReactorHandle<ExitReactorData>(atomic) {}
 
-        bool writeCompleted(uint64_t _id) noexcept
+        bool writeCompleted(uint64_t write_id) noexcept
         {
             auto reactFunction = [](ExitReactorData& data, uint64_t id, bool& earlyExit)->bool
             {
@@ -347,7 +347,7 @@ namespace detail
 
             bool result = false;
             /// result is true if we've unlocked the reader (from locked), false if it wasn't even locked in the first place
-            ReactSingleUint(result, reactFunction, _id);
+            ReactSingleUint(result, reactFunction, write_id);
             return result;
         }
 
@@ -408,7 +408,7 @@ namespace detail
             return result;
         }
 
-        uint64_t readCompleted(size_t _size, uint64_t _id) noexcept
+        uint64_t readCompleted(size_t read_size, uint64_t read_id) noexcept
         {
             auto reactFunction = [](ExitReactorData& data, uint64_t size, uint64_t id, bool& earlyExit)->uint64_t
             {
@@ -433,7 +433,7 @@ namespace detail
             };
 
             uint64_t result{ 0u };
-            ReactDoubleUint(result, reactFunction, _size, _id);
+            ReactDoubleUint(result, reactFunction, read_size, read_id);
             return result;
         }
 

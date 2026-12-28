@@ -726,4 +726,4 @@ TEST_F(MWSRQueueTest, BlockingWritersAndReaderAcrossIDBoundaries)
     }
 }
 
-} // namespace containers
+}

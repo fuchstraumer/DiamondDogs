@@ -17,6 +17,7 @@ choice is in doubt, the encoding chooses the miss.
 | `TextSink.hpp` | The sink that prints the same walk as indented text. |
 | `JsonSink.hpp` | The sink that writes the same walk as one JSON document, for tools. It never feeds a key. |
 | `JsonWriter.hpp` | The low-level JSON writer. A copy of Lodestone's writer, which Loom's diagnostics also use. |
+| `JsonDecode.hpp` | Reads JSON into a described struct. `DecodeOptions::AcceptNonFinite` reads the NaN and infinity strings of `JsonSink`: for saved files, not for tool input. |
 | `Encode.hpp` | `Encode` (the one template that walks a value) and `FindNaN`. |
 | `RecipeKey.hpp` | `MakeRecipeKey`, `HashBlob`, `RecipeInput` (slot, source key, output name), `KeyError`. |
 

@@ -26,6 +26,12 @@ namespace
         VulkanEnable{ .Kind = NeedKind::DeviceFeature, .Name = "VkPhysicalDeviceMeshShaderFeaturesEXT.meshShader" },
         VulkanEnable{ .Kind = NeedKind::DeviceFeature, .Name = "VkPhysicalDeviceMeshShaderFeaturesEXT.taskShader" },
     };
+
+    constexpr VulkanEnable k_SamplerFilterMinmax[]
+    {
+        VulkanEnable{ .Kind = NeedKind::DeviceFeature, .Name = "VkPhysicalDeviceVulkan12Features.samplerFilterMinmax" },
+    };
+
 }
 
 namespace bootstrap
@@ -40,6 +46,8 @@ namespace bootstrap
             return k_ConditionalRendering;
         case DeviceCapability::MeshShader:
             return k_MeshShader;
+        case DeviceCapability::SamplerFilterMinmax:
+            return k_SamplerFilterMinmax;
         default:
             return {};
         }

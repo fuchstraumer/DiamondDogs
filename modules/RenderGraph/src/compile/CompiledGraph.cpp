@@ -24,7 +24,7 @@ namespace
 
 }
 
-    CompiledGraph::CompiledGraph(std::unique_ptr<CompiledData> _data) noexcept : data{ std::move(_data) }
+    CompiledGraph::CompiledGraph(std::unique_ptr<CompiledData> data) noexcept : data{ std::move(data) }
     {
     }
 

@@ -28,18 +28,23 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 
+import strata  # noqa: E402
+
 
 def load(result_dir):
     run = json.load(open(os.path.join(result_dir, "run.json")))
     patch = np.load(run["patch"])
     margin = int(patch["margin_px"]) if "margin_px" in patch else 0
     ocean = patch["ocean"][margin:patch["ocean"].shape[0] - margin, margin:patch["ocean"].shape[1] - margin]
+    strata_path = run.get("strata", "none")
+    theta_eff = strata.effective_talus_deg(strata.load_model(strata_path)) if strata_path and strata_path != "none" else float("nan")
     return {
         "name": os.path.basename(os.path.normpath(result_dir)),
         "h": np.load(os.path.join(result_dir, "height_m.npy")).astype(np.float64),
         "area": np.load(os.path.join(result_dir, "area_m2.npy")).astype(np.float64),
         "land": ocean == 0,
         "dx": float(patch["dx_m"]),
+        "theta_eff_deg": theta_eff,
     }
 
 
@@ -61,10 +66,12 @@ def measure(result, channel_m2):
     tau = -np.polyfit(np.log10(a_sorted[fit_range]), np.log10(exceed[fit_range]), 1)[0] if fit_range.sum() > 10 else float("nan")
 
     density = channel.sum() * dx / 1000.0 / (land.sum() * dx * dx / 1e6)
+    slope_p99_deg = float(np.degrees(np.arctan(np.percentile(slope[land], 99.0)))) if land.any() else float("nan")
     return {
         "relative": relative, "hyps_frac": hyps_frac, "log_a": log_a, "log_s": log_s, "theta": theta,
         "a_sorted": a_sorted, "exceed": exceed, "tau": tau, "density_km": density,
         "relief_m": heights[-1] - heights[0], "mean_m": heights.mean(), "hi": relative.mean(),
+        "slope_p99_deg": slope_p99_deg,
     }
 
 
@@ -80,9 +87,13 @@ def main() -> int:
     for result_dir in args.results:
         result = load(result_dir)
         m = measure(result, args.channel_km2 * 1e6)
+        cliff_str = f", p99 slope {m['slope_p99_deg']:.1f} deg"
+        if np.isfinite(result["theta_eff_deg"]):
+            cliff_str += f" (theta_eff {result['theta_eff_deg']:.1f} deg)"
+
         print(f"{result['name']}: relief {m['relief_m']:.0f} m, mean {m['mean_m']:.0f} m, hypsometric integral "
               f"{m['hi']:.3f}, concavity theta {m['theta']:.3f}, P(A>a) exponent {m['tau']:.3f}, drainage density "
-              f"{m['density_km']:.3f} km/km^2")
+              f"{m['density_km']:.3f} km/km^2{cliff_str}")
         axes[0].plot(m["hyps_frac"], m["relative"], label=result["name"])
         step = max(1, m["log_a"].size // 4000)
         axes[1].scatter(m["log_a"][::step], m["log_s"][::step], s=2, alpha=0.4, label=f"{result['name']} (theta {m['theta']:.2f})")

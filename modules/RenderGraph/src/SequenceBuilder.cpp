@@ -18,8 +18,8 @@
 namespace loom
 {
 
-    PassGroupScope::PassGroupScope(SequenceBuilder& _sequence, KeyRef _group, int32_t _scope) noexcept
-        : sequence{ &_sequence }, group{ _group }, scope{ _scope }
+    PassGroupScope::PassGroupScope(SequenceBuilder& sequence, KeyRef group, int32_t scope) noexcept
+        : sequence{ &sequence }, group{ group }, scope{ scope }
     {
     }
 
@@ -51,7 +51,7 @@ namespace loom
         sequence->setGroupPredicate(scope, predicate.ToRef(), byte_offset, sense, where);
     }
 
-    GroupPause::GroupPause(SequenceBuilder& _sequence) noexcept : sequence{ &_sequence }
+    GroupPause::GroupPause(SequenceBuilder& sequence) noexcept : sequence{ &sequence }
     {
     }
 
@@ -71,8 +71,8 @@ namespace loom
         sequence = nullptr;
     }
 
-    SequenceBuilder::SequenceBuilder(GraphBuilder& _graph, SequenceKey sequence, std::source_location where)
-        : graph{ &_graph }, record{ std::make_unique<SequenceRecord>() }
+    SequenceBuilder::SequenceBuilder(GraphBuilder& graph, SequenceKey sequence, std::source_location where)
+        : graph{ &graph }, record{ std::make_unique<SequenceRecord>() }
     {
         record->Key = sequence.ToRef();
         record->Where = where;
@@ -189,15 +189,8 @@ namespace loom
     PassKey SequenceBuilder::iterationKey(PassKey family, uint32_t index)
     {
         const std::string name = std::format("{}.{}", family.Name, index);
-        const std::optional<PassKey> key = PassKey::FromName(*graph, name);
-
         // The family's own key is Module.Name, so the iteration key is too
-        if (!key.has_value())
-        {
-            return family;
-        }
-
-        return *key;
+        return PassKey::FromName(*graph, name);
     }
 
     std::unique_ptr<SequenceRecord> SequenceBuilder::takeRecord() noexcept

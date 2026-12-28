@@ -42,7 +42,7 @@ namespace
     class TimelineReleaseGuard
     {
     public:
-        TimelineReleaseGuard(ResourceContext& _context, rhi::TimelineSemaphore& first_timeline, rhi::TimelineSemaphore& second_timeline);
+        TimelineReleaseGuard(ResourceContext& context, rhi::TimelineSemaphore& first_timeline, rhi::TimelineSemaphore& second_timeline);
         ~TimelineReleaseGuard();
         TimelineReleaseGuard(const TimelineReleaseGuard&) = delete;
         TimelineReleaseGuard& operator=(const TimelineReleaseGuard&) = delete;
@@ -325,8 +325,8 @@ int32_t StagingRingTest::CountMismatches(const std::vector<StagedItem>& items)
 
 namespace
 {
-    TimelineReleaseGuard::TimelineReleaseGuard(ResourceContext& _context, rhi::TimelineSemaphore& first_timeline, rhi::TimelineSemaphore& second_timeline) :
-      context{ _context },
+    TimelineReleaseGuard::TimelineReleaseGuard(ResourceContext& context, rhi::TimelineSemaphore& first_timeline, rhi::TimelineSemaphore& second_timeline) :
+      context{ context },
       firstTimeline{ first_timeline },
       secondTimeline{ second_timeline }
     {}

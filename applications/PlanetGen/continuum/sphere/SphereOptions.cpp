@@ -1,79 +1,111 @@
 #include "SphereOptions.hpp"
+#include "DescriptorFile.hpp"
+#include "PlanetConstants.hpp"
 #include "RhiFlags.hpp"
 #include "SphereConstants.hpp"
 #include "SphereTypes.hpp"
-#include <algorithm>
-#include <charconv>
-#include <cstddef>
+#include "cli/CommandLine.hpp"
+#include <array>
 #include <cstdint>
-#include <filesystem>
 #include <format>
 #include <iostream>
 #include <limits>
+#include <optional>
 #include <span>
 #include <string>
-#include <string_view>
-#include <system_error>
 
 namespace continuum::sphere
 {
+    namespace
+    {
+        void PrintCliError(const foundation::cli::CliResult& result);
+        // Reads --planet before the other options, so that an option on the command line wins over the file.
+        [[nodiscard]] bool ApplyPlanetFile(std::span<char* const> arguments, RunOptions& out_options);
+    }
+
     RunOptions DefaultRunOptions()
     {
         return RunOptions
         {
-            .Scene = SphereSceneKind::SpinPole,
-            .Order = 6u,
+            .Scene = SphereSceneKind::NoiseEarth,
+            .Order = 8u,
             .OutDir = {},
-            .PtTol = 1e-3f,
-            .PtDamp = 0.90f,
-            .PtCfl = 0.35f,
-            .PtMaxIters = 2048,
-            .Solver = SolverKind::Multigrid,
-            .MgMaxIters = 80,
-            .MgSetupEvery = k_MgSetupEverySteps,
             .Validation = rhi::ValidationLayers::Full,
-            .TraitsEnabled = true,
-            .ThincEnabled = true,
-            .MarkersEnabled = true,
-            .DumpRawFrames = false,
+            .DumpRawFrames = true,
             .DumpRawFromMy = 0.0,
             .DumpRawToMy = std::numeric_limits<double>::max(),
             .DumpSolveStep = -1,
-            .SpanMyOverride = 0.0,
-            .CaptureEveryMy = 0.0,
-            .BasalDragPaSPerM = k_EffectiveBasalDragPaSPerM,
-            .Argand = k_Argand,
-            .ExWKm = k_ExWKm,
+            .SpanMy = 600.0,
+            .CaptureEveryMy = 5.0,
+            .CheckpointEveryMy = 0.0,
+            .StopMy = 0.0,
+            .ResumeFile = {},
+            .Argand = 0.45,
             .ChannelScale = 1.0,
-            .TraitLog2Span = 2.0,
-            .RheologyN = 1.0,
-            .CollisionStallKm = 0.0,
-            .ArcDepositRate = 0.0,
-            .FlexureTeKm = 0.0,
-            .FlexureGain = 1.0,
+            .TraitLog2Span = 2.5,
+            .ArcDepositRate = 0.85,
+            .SlabDepthKm = 105.0,
+            .SlabDipDeg = 35.0,
+            .ArcBandWidthKm = 45.0,
+            .TerraneCount = 6,
+            .FlexureGain = 1.25,
             .LipScale = 1.0,
             .DynamicTopoScale = 1.0,
             .HotspotScale = 1.0,
-            .ErosionDKm2PerMy = 0.0,
-            .EdotTauMy = k_TauEMy,
-            .BicgRestartIters = k_BicgRestartIters,
-            .CratonInteriorKm = 36.0,
-            .CycleStyle = CycleStyleKind::Legacy,
-            .SeaLevel = SeaLevelKind::Basin,
+            .EruptionOceanShare = 0.6,
+            .EruptionLandScale = 1.0,
+            .Wear = 0.5,
+            .ContinentShape = ContinentShapeSpec
+            {
+                .MacroFreq = k_NoiseMacroFreq,
+                .WarpAmp = k_NoiseWarpAmp,
+                .WarpFreq = k_NoiseWarpFreq,
+                .MacroWeight = k_NoiseMacroWeight,
+                .DetailFreq = k_NoiseDetailFreq,
+                .NoiseGain = k_NoiseGain,
+                .CoastRampKm = k_NoiseCoastRampKm,
+                .CratonThickSpreadKm = 0.0,
+                .CratonOutlineMix = 0.0,
+                .CratonIsolation = 0.0,
+            },
+            .TraitField = TraitFieldSpec
+            {
+                .VoronoiCount = 28,
+                .VoronoiBeltKm = 700.0,
+                .VoronoiBeltShare = 0.7,
+                .VoronoiBeltSpread = 1.0,
+                .VoronoiMobileShare = 0.15,
+                .BeltTrait = -0.95,
+            },
+            .DriveShape = DriveShapeSpec
+            {
+                .SegmentDeg = 15.0,
+                .Bend = 0.15,
+                .StrengthJitter = 0.45,
+                .TimeJitter = 0.35,
+                .CellCount = 6,
+                .WaveMy = 210.0,
+                .WaveBlend = 45.0 / 210.0,
+                .SpeedScale = 1.0,
+                .HotspotCount = k_HotspotCount,
+                .LipPerWave = 2,
+            },
+            .HeatRift = HeatRiftSpec{ .Threshold = 0.62, .SpeedKmPerMy = 35.0, .RadiusKm = 260.0, .RampMy = 40.0, .CooldownMy = 55.0 },
             .GalAssemble = GalAssembleKind::Direct,
-            .FineSmoother = FineSmootherKind::Assembled,
             .RiftOnsetStrain = k_DamageSoftScale,
-            .SheetScale = 1u,
-            .Palette = AtlasPaletteKind::Earth,
             .Seed = 1u,
-            .LandFraction = k_NoiseLandFraction,
+            .LandFraction = 0.55,
             .CommandLine = {},
+            .PlanetFile = {},
+            .Planet = {},
+            .World = planet::MakePlanetConstants(planet::PlanetDescriptor{}),
             .LoomFullBarriers = false,
             .LoomHostFence = false,
             .LoomPoison = false,
             .LoomBarrierFirst = -1,
             .LoomBarrierLast = -1,
             .LoomListPasses = false,
+            .LoomDiagnostics = false,
             .LoomAliasingOff = false,
             .LoomTimestampsOff = false,
             .LoomOneFrameSlot = false,
@@ -83,425 +115,286 @@ namespace continuum::sphere
         };
     }
 
-    bool ParseOptions(std::span<char* const> arguments, RunOptions& out_options)
+    ParseOptionsResult ParseOptions(std::span<char* const> arguments, RunOptions& out_options)
     {
-        out_options.CommandLine.clear();
+        using foundation::cli::CliCode;
+        using foundation::cli::CliResult;
+        using foundation::cli::CommandLine;
+        using foundation::cli::FlagSet;
+        using foundation::cli::NamedValue;
+        using foundation::cli::ValueRange;
 
-        for (size_t idx = 0u; idx < arguments.size(); ++idx)
+        CommandLine cmd(arguments);
+        out_options.CommandLine = cmd.Echo();
+
+        if (!ApplyPlanetFile(arguments, out_options))
         {
-            if (idx > 0u)
-            {
-                out_options.CommandLine.push_back(' ');
-            }
+            return ParseOptionsResult::Error;
+        }
 
-            const std::string_view token{ arguments[idx] };
+        constexpr std::array<NamedValue<SphereSceneKind>, 2> k_SceneChoices
+        {
+            NamedValue<SphereSceneKind>{ "spin_pole", SphereSceneKind::SpinPole },
+            NamedValue<SphereSceneKind>{ "noise_earth", SphereSceneKind::NoiseEarth },
+        };
+        constexpr std::array<NamedValue<GalAssembleKind>, 2> k_GalAssembleChoices
+        {
+            NamedValue<GalAssembleKind>{ "direct", GalAssembleKind::Direct },
+            NamedValue<GalAssembleKind>{ "probe", GalAssembleKind::Probe },
+        };
+        constexpr std::array<NamedValue<rhi::ValidationLayers>, 2> k_ValidationChoices
+        {
+            NamedValue<rhi::ValidationLayers>{ "none", rhi::ValidationLayers::None },
+            NamedValue<rhi::ValidationLayers>{ "full", rhi::ValidationLayers::Full },
+        };
 
-            if (token.find(' ') != std::string_view::npos)
+        std::optional<std::array<double, 2>> dumpRawWindow;
+        std::optional<std::array<int32_t, 2>> loomBarrierRange;
+        std::optional<double> waterOceans;
+
+        FlagSet runFlags("Files & Run");
+        runFlags
+            .Value("planet", out_options.PlanetFile, "file", "Planet descriptor (JSON). Without it: Earth. Other options win over it.")
+            .Value("out-dir", out_options.OutDir, "dir", "Output capture directory.")
+            .Value("order", out_options.Order, ValueRange<uint32_t>{ 3u, 9u }, "N", "HEALPix grid order. A tile of markers needs order 3.")
+            .Value("span-my", out_options.SpanMy, ValueRange<double>{ 0.01, 10000.0 }, "My", "Length of the run in My.")
+            .Value("capture-every-my", out_options.CaptureEveryMy, ValueRange<double>{ 0.01, 10000.0 }, "My", "Time between two frames in My.")
+            .Value("checkpoint-every-my", out_options.CheckpointEveryMy, ValueRange<double>{ 0.0, 10000.0 }, "My", "Time between two checkpoints in My, and one at the end. 0: none.")
+            .Value("stop-my", out_options.StopMy, ValueRange<double>{ 0.0, 10000.0 }, "My", "Write a checkpoint at this time and stop. 0: run the whole span.")
+            .Value("resume", out_options.ResumeFile, "file", "Go on from this checkpoint. Give the options of its run again; those that do not set the start may change. A checkpoint one order below --order is split.")
+            .Toggle("dump-raw", out_options.DumpRawFrames, "Write the raw frames that the patch tool and the climate read.")
+            .List("dump-raw-window", dumpRawWindow, "from,to", "Write raw frames only in [from, to] My.")
+            .Choice("validation", out_options.Validation, std::span<const NamedValue<rhi::ValidationLayers>>{ k_ValidationChoices }, "Vulkan validation layer level.");
+
+        FlagSet worldFlags("Dials of the planet file");
+        worldFlags
+            .Value("seed", out_options.Seed, "N", "Seed of the continents and the mantle.")
+            .Value("land-fraction", out_options.LandFraction, "F", "Share of continental crust at the start.")
+            .Value("water-oceans", waterOceans, ValueRange<double>{ 0.0, 5.0 }, "O", "Ocean water inventory in Earth oceans (overrides descriptor Water).")
+            .Value("channel-scale", out_options.ChannelScale, ValueRange<double>{ 0.0, 10.0 }, "S", "Flow of the lower crust.")
+            .Value("lip-scale", out_options.LipScale, ValueRange<double>{ 0.0, 5.0 }, "S", "Flood basalt volume.")
+            .Value("hotspot-scale", out_options.HotspotScale, ValueRange<double>{ 0.0, 5.0 }, "S", "Hotspot volcano volume.");
+
+        FlagSet rockFlags("Dials: rock and mountains");
+        rockFlags
+            .Value("argand", out_options.Argand, ValueRange<double>{ k_MinArgand, 20.0 }, "Ar",
+                   "Sheet Argand number at Earth's gravity. The planet scales it, so the rock stays the same.")
+            .Value("wear", out_options.Wear, ValueRange<double>{ 0.0, 10.0 }, "S", "How fast steep land wears; 0.5 = default, 1 = as in our erosion, 0 = none.")
+            .Value("trait-span", out_options.TraitLog2Span, ValueRange<double>{ 0.0, 4.0 }, "log2", "How much stiffer cratons are than belts.")
+            .Value("flexure-gain", out_options.FlexureGain, ValueRange<double>{ 0.0, 5.0 }, "G", "How far the plate bends under mountains.")
+            .Value("dynamic-topo-scale", out_options.DynamicTopoScale, ValueRange<double>{ 0.0, 5.0 }, "S", "Swells and troughs of the mantle.")
+            .Value("terrane-count", out_options.TerraneCount, ValueRange<int32_t>{ 0, 32 }, "N", "Small plateaus in the ocean at the start.")
+            .Value("voronoi-cratons", out_options.TraitField.VoronoiCount, ValueRange<int32_t>{ 4, 400 }, "N", "Number of cratons.")
+            .Value("voronoi-belt-km", out_options.TraitField.VoronoiBeltKm, ValueRange<double>{ 25.0, 1000.0 }, "km", "Half-width of the weak belts between cratons.")
+            .Value("voronoi-belt-share", out_options.TraitField.VoronoiBeltShare, ValueRange<double>{ 0.0, 1.0 }, "F", "Share of craton edges with a belt.")
+            .Value("voronoi-belt-spread", out_options.TraitField.VoronoiBeltSpread, ValueRange<double>{ 0.0, 3.0 }, "S", "Log2 spread of the belt widths.")
+            .Value("voronoi-mobile-share", out_options.TraitField.VoronoiMobileShare, ValueRange<double>{ 0.0, 0.8 }, "F", "Share of cratons that start as weak mobile blocks.")
+            .Value("voronoi-belt-trait", out_options.TraitField.BeltTrait, ValueRange<double>{ -1.0, 0.5 }, "T", "Stiffness trait inside weak suture belts.");
+
+        FlagSet startFlags("Dials: starting continent outline");
+        startFlags
+            .Value("start-macro-freq", out_options.ContinentShape.MacroFreq, ValueRange<double>{ 0.4, 6.0 }, "F", "Outline macro noise frequency (few large vs many small continents).")
+            .Value("start-warp-amp", out_options.ContinentShape.WarpAmp, ValueRange<double>{ 0.0, 1.5 }, "A", "Domain warp amplitude for outlines and cratons.")
+            .Value("start-warp-freq", out_options.ContinentShape.WarpFreq, ValueRange<double>{ 0.4, 6.0 }, "F", "Domain warp frequency.")
+            .Value("start-macro-weight", out_options.ContinentShape.MacroWeight, ValueRange<double>{ 0.0, 1.0 }, "W", "Share of macro vs detail noise in the outline.")
+            .Value("start-detail-freq", out_options.ContinentShape.DetailFreq, ValueRange<double>{ 1.0, 14.0 }, "F", "Unwarped detail noise frequency for the outline.")
+            .Value("start-noise-gain", out_options.ContinentShape.NoiseGain, ValueRange<double>{ 0.15, 0.85 }, "G", "Per-octave amplitude gain of outline fBm.")
+            .Value("start-coast-ramp-km", out_options.ContinentShape.CoastRampKm, ValueRange<double>{ 20.0, 600.0 }, "km", "Distance over which coastal crust ramps to interior thickness.")
+            .Value("start-thick-spread-km", out_options.ContinentShape.CratonThickSpreadKm, ValueRange<double>{ 0.0, 15.0 }, "km", "Per-craton interior crust thickness spread (+/- km).")
+            .Value("start-craton-outline", out_options.ContinentShape.CratonOutlineMix, ValueRange<double>{ 0.0, 1.0 }, "M", "Blend from noise outline (0) to craton-block outline (1).")
+            .Value("start-craton-isolation", out_options.ContinentShape.CratonIsolation, ValueRange<double>{ 0.0, 1.0 }, "I", "Carve ocean channels along craton sutures to isolate starting continents.");
+
+        FlagSet arcFlags("Dials: volcanic arcs");
+        arcFlags
+            .Value("arc-rate", out_options.ArcDepositRate, ValueRange<double>{ 0.0, 5.0 }, "R", "How much crust the arcs build.")
+            .Value("slab-depth-km", out_options.SlabDepthKm, ValueRange<double>{ 30.0, 300.0 }, "km", "Depth of the sinking plate under the arc.")
+            .Value("slab-dip-deg", out_options.SlabDipDeg, ValueRange<double>{ 10.0, 75.0 }, "deg", "Dip of the sinking plate. Flat: arcs far inland.")
+            .Value("arc-band-width-km", out_options.ArcBandWidthKm, ValueRange<double>{ 10.0, 150.0 }, "km", "Half-width of the arc.")
+            .Value("eruption-ocean-share", out_options.EruptionOceanShare, ValueRange<double>{ 0.0, 1.0 }, "F", "Share of large hotspot pulses on thin crust.")
+            .Value("eruption-land-scale", out_options.EruptionLandScale, ValueRange<double>{ 0.0, 2.0 }, "S", "Size of large hotspot pulses on land.");
+
+        FlagSet driveFlags("Dials: mantle drive and rifts");
+        driveFlags
+            .Value("drive-segment-deg", out_options.DriveShape.SegmentDeg, ValueRange<double>{ 0.0, 90.0 }, "deg", "Drive arc segment length (0 = straight).")
+            .Value("drive-bend", out_options.DriveShape.Bend, ValueRange<double>{ 0.0, 0.5 }, "F", "Drive arc bend fraction.")
+            .Value("drive-strength-jitter", out_options.DriveShape.StrengthJitter, ValueRange<double>{ 0.0, 0.9 }, "F", "Per-segment drive strength jitter.")
+            .Value("drive-time-jitter", out_options.DriveShape.TimeJitter, ValueRange<double>{ 0.0, 1.0 }, "F", "Per-segment drive timing jitter.")
+            .Value("drive-cells", out_options.DriveShape.CellCount, ValueRange<int32_t>{ 4, 16 }, "N", "Mantle convection cells per wave (default 6).")
+            .Value("drive-wave-my", out_options.DriveShape.WaveMy, ValueRange<double>{ 60.0, 450.0 }, "My", "Duration of one mantle convection wave in My (default 210).")
+            .Value("drive-wave-blend", out_options.DriveShape.WaveBlend, ValueRange<double>{ 0.0, 1.0 }, "B", "Crossfade blend strength between mantle waves (0 sharp, 1 continuous).")
+            .Value("drive-speed", out_options.DriveShape.SpeedScale, ValueRange<double>{ 0.1, 2.0 }, "S", "Scale mantle convection drive speed (default 1.0).")
+            .Value("drive-hotspots", out_options.DriveShape.HotspotCount, ValueRange<int32_t>{ 0, 24 }, "N", "Number of drifting mantle hotspot plumes (default 7).")
+            .Value("drive-lips", out_options.DriveShape.LipPerWave, ValueRange<int32_t>{ 0, 8 }, "N", "Number of flood basalt traps per convection wave (default 2).")
+            .Value("heat-threshold", out_options.HeatRift.Threshold, ValueRange<double>{ 0.1, 1.0 }, "H", "Heat under a continent at which it rifts.")
+            .Value("rift-cooldown-my", out_options.HeatRift.CooldownMy, ValueRange<double>{ 0.0, 1000.0 }, "My", "Minimum time between two rifts.")
+            .Value("rift-speed", out_options.HeatRift.SpeedKmPerMy, ValueRange<double>{ 1.0, 80.0 }, "km/My", "Peak speed of a rift.")
+            .Value("rift-radius-km", out_options.HeatRift.RadiusKm, ValueRange<double>{ 80.0, 800.0 }, "km", "Width of the mantle flow under a rift.")
+            .Value("rift-ramp-my", out_options.HeatRift.RampMy, ValueRange<double>{ 1.0, 200.0 }, "My", "Time until a rift has its full speed.")
+            .Value("rift-onset", out_options.RiftOnsetStrain, "D", "Strain at which a rift gets weak.");
+
+        FlagSet testFlags("For tests");
+        testFlags
+            .Choice("scene", out_options.Scene, std::span<const NamedValue<SphereSceneKind>>{ k_SceneChoices }, "spin_pole: a stiff continent that turns over the pole.")
+            .Choice("gal-assemble", out_options.GalAssemble, std::span<const NamedValue<GalAssembleKind>>{ k_GalAssembleChoices }, "probe: the slow assembly that checks the direct one.")
+            .Value("dump-solve-step", out_options.DumpSolveStep, "N", "Write the inputs and the result of the velocity solve at step N.")
+            .Value("dump-groups", out_options.DumpGroupsDir, "dir", "Write the buffers after each group of passes.")
+            .Value("dump-groups-step", out_options.DumpGroupsStep, "N", "Step of --dump-groups.");
+
+        FlagSet debugFlags("Loom & Debug");
+        debugFlags
+            .Switch("loom-full-barriers", out_options.LoomFullBarriers, "Insert full pipeline barriers between passes.")
+            .Switch("loom-host-fence", out_options.LoomHostFence, "Wait on host fence after each submit.")
+            .List("loom-barrier-range", loomBarrierRange, "first,last", "Restrict full barriers to pass range.")
+            .Switch("loom-list-passes", out_options.LoomListPasses, "Print compiled Loom pass list.")
+            .Switch("loom-diagnostics", out_options.LoomDiagnostics, "Print Loom graph diagnostics.")
+            .Switch("loom-aliasing-off", out_options.LoomAliasingOff, "Disable Loom transient memory aliasing.")
+            .Switch("loom-timestamps-off", out_options.LoomTimestampsOff, "Disable Loom GPU timestamp queries.")
+            .Switch("loom-one-frame-slot", out_options.LoomOneFrameSlot, "Use a single in-flight frame slot.")
+            .Switch("loom-poison", out_options.LoomPoison, "Poison transient buffers before each pass.")
+            .Switch("robust-buffers", out_options.RobustBuffers, "Enable Vulkan robustBufferAccess.");
+
+        const std::array<const FlagSet*, 8> layers
+        {
+            &runFlags,
+            &worldFlags,
+            &rockFlags,
+            &startFlags,
+            &arcFlags,
+            &driveFlags,
+            &testFlags,
+            &debugFlags,
+        };
+
+        for (const FlagSet* layer : layers)
+        {
+            const CliResult res = cmd.Claim(*layer);
+
+            if (!res.Succeeded())
             {
-                out_options.CommandLine.push_back('"');
-                out_options.CommandLine.append(token);
-                out_options.CommandLine.push_back('"');
-            }
-            else
-            {
-                out_options.CommandLine.append(token);
+                PrintCliError(res);
+                return ParseOptionsResult::Error;
             }
         }
 
-        for (size_t idx = 1u; idx < arguments.size(); ++idx)
+        const CliResult finishRes = cmd.Finish();
+
+        if (finishRes.Code == CliCode::HelpRequested)
         {
-            const std::string_view arg{ arguments[idx] };
-
-            if (arg.starts_with("--scene="))
-            {
-                const std::string_view val = arg.substr(8u);
-
-                if (val == "spin_pole")
-                {
-                    out_options.Scene = SphereSceneKind::SpinPole;
-                }
-                else if (val == "g2_earth")
-                {
-                    out_options.Scene = SphereSceneKind::G2Earth;
-                }
-                else if (val == "noise_earth")
-                {
-                    out_options.Scene = SphereSceneKind::NoiseEarth;
-                }
-                else
-                {
-                    std::cerr << std::format("Unknown --scene={}\n", val);
-                    return false;
-                }
-            }
-            else if (arg.starts_with("--order="))
-            {
-                uint32_t parsed = 0u;
-                const std::string_view val = arg.substr(8u);
-                const auto [ptr, ec] = std::from_chars(val.data(), val.data() + val.size(), parsed);
-
-                if (ec != std::errc{} || ptr != val.data() + val.size() || parsed < 1u || parsed > 9u)
-                {
-                    std::cerr << std::format("Invalid --order={} (expected 1..9)\n", val);
-                    return false;
-                }
-
-                out_options.Order = parsed;
-            }
-            else if (arg.starts_with("--out-dir="))
-            {
-                out_options.OutDir = std::filesystem::path(arg.substr(10u));
-            }
-            else if (arg.starts_with("--pt-tol="))
-            {
-                out_options.PtTol = std::stof(std::string(arg.substr(9u)));
-            }
-            else if (arg.starts_with("--pt-damp="))
-            {
-                out_options.PtDamp = std::stof(std::string(arg.substr(10u)));
-            }
-            else if (arg.starts_with("--pt-cfl="))
-            {
-                out_options.PtCfl = std::stof(std::string(arg.substr(9u)));
-            }
-            else if (arg == "--solver=pt")
-            {
-                out_options.Solver = SolverKind::PseudoTransient;
-            }
-            else if (arg == "--solver=mg")
-            {
-                out_options.Solver = SolverKind::Multigrid;
-            }
-            else if (arg.starts_with("--mg-max-iters="))
-            {
-                out_options.MgMaxIters = std::stoi(std::string(arg.substr(15u)));
-            }
-            else if (arg.starts_with("--mg-setup-every="))
-            {
-                out_options.MgSetupEvery = std::max(1, std::stoi(std::string(arg.substr(17u))));
-            }
-            else if (arg.starts_with("--pt-max-iters="))
-            {
-                out_options.PtMaxIters = std::stoi(std::string(arg.substr(15u)));
-            }
-            else if (arg.starts_with("--span-my="))
-            {
-                out_options.SpanMyOverride = std::stod(std::string(arg.substr(10u)));
-            }
-            else if (arg.starts_with("--capture-every-my="))
-            {
-                out_options.CaptureEveryMy = std::stod(std::string(arg.substr(19u)));
-            }
-            else if (arg.starts_with("--basal-drag="))
-            {
-                out_options.BasalDragPaSPerM = std::stod(std::string(arg.substr(13u)));
-            }
-            else if (arg.starts_with("--argand="))
-            {
-                out_options.Argand = std::clamp(std::stod(std::string(arg.substr(9u))), 0.2, 20.0);
-            }
-            else if (arg.starts_with("--ex-w="))
-            {
-                out_options.ExWKm = std::max(std::stod(std::string(arg.substr(7u))), 0.0);
-            }
-            else if (arg.starts_with("--channel-scale="))
-            {
-                out_options.ChannelScale = std::clamp(std::stod(std::string(arg.substr(16u))), 0.0, 10.0);
-            }
-            else if (arg.starts_with("--trait-span="))
-            {
-                out_options.TraitLog2Span = std::clamp(std::stod(std::string(arg.substr(13u))), 0.0, 4.0);
-            }
-            else if (arg.starts_with("--rheology-n="))
-            {
-                out_options.RheologyN = std::clamp(std::stod(std::string(arg.substr(13u))), 1.0, 10.0);
-            }
-            else if (arg.starts_with("--collision-stall-km="))
-            {
-                out_options.CollisionStallKm = std::max(std::stod(std::string(arg.substr(21u))), 0.0);
-            }
-            else if (arg.starts_with("--arc-rate="))
-            {
-                out_options.ArcDepositRate = std::clamp(std::stod(std::string(arg.substr(11u))), 0.0, 5.0);
-            }
-            else if (arg.starts_with("--flexure-te="))
-            {
-                out_options.FlexureTeKm = std::clamp(std::stod(std::string(arg.substr(13u))), 0.0, 120.0);
-            }
-            else if (arg.starts_with("--flexure-gain="))
-            {
-                out_options.FlexureGain = std::clamp(std::stod(std::string(arg.substr(15u))), 0.0, 5.0);
-            }
-            else if (arg.starts_with("--lip-scale="))
-            {
-                out_options.LipScale = std::clamp(std::stod(std::string(arg.substr(12u))), 0.0, 5.0);
-            }
-            else if (arg.starts_with("--dynamic-topo-scale="))
-            {
-                out_options.DynamicTopoScale = std::clamp(std::stod(std::string(arg.substr(21u))), 0.0, 5.0);
-            }
-            else if (arg.starts_with("--hotspot-scale="))
-            {
-                out_options.HotspotScale = std::clamp(std::stod(std::string(arg.substr(16u))), 0.0, 5.0);
-            }
-            else if (arg.starts_with("--edot-tau-my="))
-            {
-                out_options.EdotTauMy = std::clamp(std::stod(std::string(arg.substr(14u))), 0.05, 50.0);
-            }
-            else if (arg.starts_with("--bicg-restart="))
-            {
-                out_options.BicgRestartIters = std::clamp(std::stoi(std::string(arg.substr(15u))), 1, 1000);
-            }
-            else if (arg.starts_with("--erosion-d="))
-            {
-                out_options.ErosionDKm2PerMy = std::clamp(std::stod(std::string(arg.substr(12u))), 0.0, 5000.0);
-            }
-            else if (arg.starts_with("--craton-interior-km="))
-            {
-                out_options.CratonInteriorKm = std::clamp(std::stod(std::string(arg.substr(21u))), 20.0, 50.0);
-            }
-            else if (arg == "--tectonic-v2")
-            {
-                out_options.CycleStyle = CycleStyleKind::Dispersed;
-            }
-            else if (arg.starts_with("--cycle-style="))
-            {
-                const std::string_view val = arg.substr(14u);
-
-                if (val == "legacy")
-                {
-                    out_options.CycleStyle = CycleStyleKind::Legacy;
-                }
-                else if (val == "dispersed")
-                {
-                    out_options.CycleStyle = CycleStyleKind::Dispersed;
-                }
-                else if (val == "ribbon")
-                {
-                    out_options.CycleStyle = CycleStyleKind::Ribbon;
-                }
-                else
-                {
-                    std::cerr << std::format("Unknown --cycle-style={} (expected legacy, dispersed, or ribbon)\n", val);
-                    return false;
-                }
-            }
-            else if (arg.starts_with("--sea-level="))
-            {
-                const std::string_view val = arg.substr(12u);
-
-                if (val == "basin")
-                {
-                    out_options.SeaLevel = SeaLevelKind::Basin;
-                }
-                else if (val == "volume")
-                {
-                    out_options.SeaLevel = SeaLevelKind::Volume;
-                }
-                else if (val == "fixed")
-                {
-                    out_options.SeaLevel = SeaLevelKind::Fixed;
-                }
-                else
-                {
-                    std::cerr << std::format("Unknown --sea-level={} (expected basin, volume, or fixed)\n", val);
-                    return false;
-                }
-            }
-            else if (arg.starts_with("--l0-smoother="))
-            {
-                const std::string_view val = arg.substr(14u);
-
-                if (val == "assembled")
-                {
-                    out_options.FineSmoother = FineSmootherKind::Assembled;
-                }
-                else if (val == "matrix-free")
-                {
-                    out_options.FineSmoother = FineSmootherKind::MatrixFree;
-                }
-                else
-                {
-                    std::cerr << std::format("Unknown --l0-smoother={} (expected assembled or matrix-free)\n", val);
-                    return false;
-                }
-            }
-            else if (arg.starts_with("--gal-assemble="))
-            {
-                const std::string_view val = arg.substr(15u);
-
-                if (val == "direct")
-                {
-                    out_options.GalAssemble = GalAssembleKind::Direct;
-                }
-                else if (val == "probe")
-                {
-                    out_options.GalAssemble = GalAssembleKind::Probe;
-                }
-                else
-                {
-                    std::cerr << std::format("Unknown --gal-assemble={} (expected direct or probe)\n", val);
-                    return false;
-                }
-            }
-            else if (arg.starts_with("--rift-onset="))
-            {
-                out_options.RiftOnsetStrain = std::stod(std::string(arg.substr(13u)));
-            }
-            else if (arg.starts_with("--sheet-scale="))
-            {
-                out_options.SheetScale = static_cast<uint32_t>(std::clamp(std::stoi(std::string(arg.substr(14u))), 1, 4));
-            }
-            else if (arg.starts_with("--palette="))
-            {
-                const std::string_view val = arg.substr(10u);
-
-                if (val == "earth")
-                {
-                    out_options.Palette = AtlasPaletteKind::Earth;
-                }
-                else if (val == "steppes")
-                {
-                    out_options.Palette = AtlasPaletteKind::Steppes;
-                }
-                else
-                {
-                    std::cerr << std::format("Unknown --palette={} (expected earth or steppes)\n", val);
-                    return false;
-                }
-            }
-            else if (arg.starts_with("--seed="))
-            {
-                out_options.Seed = static_cast<uint32_t>(std::stoul(std::string(arg.substr(7u))));
-            }
-            else if (arg.starts_with("--land-fraction="))
-            {
-                out_options.LandFraction = std::stod(std::string(arg.substr(16u)));
-            }
-            else if (arg == "--no-traits")
-            {
-                out_options.TraitsEnabled = false;
-            }
-            else if (arg == "--traits")
-            {
-                out_options.TraitsEnabled = true;
-            }
-            else if (arg == "--no-thinc")
-            {
-                out_options.ThincEnabled = false;
-            }
-            else if (arg.starts_with("--dump-solve-step="))
-            {
-                out_options.DumpSolveStep = std::stoi(std::string(arg.substr(18u)));
-            }
-            else if (arg.starts_with("--dump-raw-window="))
-            {
-                const std::string window(arg.substr(18u));
-                const size_t comma = window.find(',');
-
-                if (comma == std::string::npos)
-                {
-                    std::cerr << "--dump-raw-window needs <from My>,<to My>\n";
-                    return false;
-                }
-
-                out_options.DumpRawFrames = true;
-                out_options.DumpRawFromMy = std::stod(window.substr(0u, comma));
-                out_options.DumpRawToMy = std::stod(window.substr(comma + 1u));
-            }
-            else if (arg == "--dump-raw")
-            {
-                out_options.DumpRawFrames = true;
-            }
-            else if (arg == "--no-markers")
-            {
-                out_options.MarkersEnabled = false;
-            }
-            else if (arg == "--markers")
-            {
-                out_options.MarkersEnabled = true;
-            }
-            else if (arg == "--loom-full-barriers")
-            {
-                out_options.LoomFullBarriers = true;
-            }
-            else if (arg == "--loom-host-fence")
-            {
-                out_options.LoomHostFence = true;
-            }
-            else if (arg.starts_with("--loom-barrier-range="))
-            {
-                const std::string range(arg.substr(21u));
-                const size_t comma = range.find(',');
-
-                if (comma == std::string::npos)
-                {
-                    std::cerr << "--loom-barrier-range needs <first>,<last>\n";
-                    return false;
-                }
-
-                out_options.LoomFullBarriers = true;
-                out_options.LoomBarrierFirst = std::stoi(range.substr(0u, comma));
-                out_options.LoomBarrierLast = std::stoi(range.substr(comma + 1u));
-            }
-            else if (arg.starts_with("--dump-groups-step="))
-            {
-                out_options.DumpGroupsStep = std::stoi(std::string(arg.substr(19u)));
-            }
-            else if (arg.starts_with("--dump-groups="))
-            {
-                out_options.DumpGroupsDir = std::filesystem::path(std::string(arg.substr(14u)));
-            }
-            else if (arg == "--robust-buffers")
-            {
-                out_options.RobustBuffers = true;
-            }
-            else if (arg == "--loom-one-frame-slot")
-            {
-                out_options.LoomOneFrameSlot = true;
-            }
-            else if (arg == "--loom-timestamps-off")
-            {
-                out_options.LoomTimestampsOff = true;
-            }
-            else if (arg == "--loom-aliasing-off")
-            {
-                out_options.LoomAliasingOff = true;
-            }
-            else if (arg == "--loom-list-passes")
-            {
-                out_options.LoomListPasses = true;
-            }
-            else if (arg == "--loom-poison")
-            {
-                out_options.LoomPoison = true;
-            }
-            else if (arg.starts_with("--validation="))
-            {
-                const std::string_view val = arg.substr(13u);
-
-                if (val == "none")
-                {
-                    out_options.Validation = rhi::ValidationLayers::None;
-                }
-                else if (val == "full")
-                {
-                    out_options.Validation = rhi::ValidationLayers::Full;
-                }
-                else
-                {
-                    std::cerr << std::format("Unknown --validation={}\n", val);
-                    return false;
-                }
-            }
-            else
-            {
-                std::cerr << std::format("Unknown option {}\n", arg);
-                return false;
-            }
+            std::cout << cmd.Usage();
+            return ParseOptionsResult::HelpRequested;
         }
 
-        return true;
+        if (!finishRes.Succeeded())
+        {
+            PrintCliError(finishRes);
+            return ParseOptionsResult::Error;
+        }
+
+        const bool writesCheckpoints = out_options.CheckpointEveryMy > 0.0 || out_options.StopMy > 0.0;
+
+        if (writesCheckpoints && out_options.OutDir.empty())
+        {
+            std::cerr << "PlanetContinuumSphere: a checkpoint needs --out-dir\n";
+            return ParseOptionsResult::Error;
+        }
+
+        if (waterOceans.has_value())
+        {
+            out_options.Planet.Water.Water = planet::Quantity<planet::MassUnit>{ *waterOceans, planet::MassUnit::EarthOcean };
+            out_options.World = planet::MakePlanetConstants(out_options.Planet);
+        }
+
+        if (dumpRawWindow.has_value())
+        {
+            out_options.DumpRawFrames = true;
+            out_options.DumpRawFromMy = (*dumpRawWindow)[0];
+            out_options.DumpRawToMy = (*dumpRawWindow)[1];
+        }
+
+        if (loomBarrierRange.has_value())
+        {
+            out_options.LoomFullBarriers = true;
+            out_options.LoomBarrierFirst = (*loomBarrierRange)[0];
+            out_options.LoomBarrierLast = (*loomBarrierRange)[1];
+        }
+
+        return ParseOptionsResult::Success;
     }
 
+    namespace
+    {
+        bool ApplyPlanetFile(std::span<char* const> arguments, RunOptions& out_options)
+        {
+            foundation::cli::CommandLine cmd(arguments);
+            foundation::cli::FlagSet planetFlag("Planet");
+            planetFlag.Value("planet", out_options.PlanetFile, "file", "Planet descriptor (JSON).");
+            const foundation::cli::CliResult claimed = cmd.Claim(planetFlag);
+
+            if (!claimed.Succeeded())
+            {
+                PrintCliError(claimed);
+                return false;
+            }
+
+            if (out_options.PlanetFile.empty())
+            {
+                return true;
+            }
+
+            const planet::DescriptorResult loaded = planet::LoadPlanetDescriptor(out_options.PlanetFile);
+            const std::string fileName = out_options.PlanetFile.string();
+
+            for (const planet::DescriptorIssue& issue : loaded.Issues)
+            {
+                std::cerr << std::format("PlanetContinuumSphere: {}: {}: {}\n",
+                                         fileName,
+                                         issue.Field,
+                                         issue.Message);
+            }
+
+            if (!loaded.Succeeded())
+            {
+                return false;
+            }
+
+            std::string earthFields;
+
+            for (const std::string& field : loaded.EarthFields)
+            {
+                earthFields += std::format(" {}", field);
+            }
+
+            std::cout << std::format("[planet] {} from {}. As on Earth:{}\n",
+                                     loaded.Descriptor.Name,
+                                     fileName,
+                                     earthFields.empty() ? " nothing" : earthFields);
+
+            out_options.Planet = loaded.Descriptor;
+            out_options.World = planet::MakePlanetConstants(loaded.Descriptor);
+            out_options.Seed = loaded.Descriptor.Seed;
+            out_options.LandFraction = loaded.Descriptor.Crust.ContinentShare;
+            out_options.ChannelScale = loaded.Descriptor.Crust.LowerCrustFlow;
+            out_options.HotspotScale = loaded.Descriptor.Art.HotspotScale;
+            out_options.LipScale = loaded.Descriptor.Art.FloodBasaltScale;
+
+            return true;
+        }
+
+        void PrintCliError(const foundation::cli::CliResult& result)
+        {
+            if (result.Flag.empty())
+            {
+                std::cerr << std::format("PlanetContinuumSphere: {} ({})\n",
+                                         result.Detail,
+                                         foundation::cli::ToString(result.Code));
+            }
+            else
+            {
+                std::cerr << std::format("PlanetContinuumSphere: {}: {} ({})\n",
+                                         result.Flag,
+                                         result.Detail,
+                                         foundation::cli::ToString(result.Code));
+            }
+        }
+    }
 }

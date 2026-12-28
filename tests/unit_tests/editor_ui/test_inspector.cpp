@@ -1,6 +1,7 @@
 #include "EditProposal.hpp"
 #include "ImGuiModule.hpp"
 #include "Inspector.hpp"
+#include "Remap.hpp"
 #include "UiTheme.hpp"
 #include "imgui.h"
 #include "imgui_internal.h"
@@ -611,13 +612,12 @@ TEST(EditProposalTests, ApplyEditProposalSequenceOptionalAndVariantOps)
 TEST(InspectorTests, HeadlessDrawAllKindsDecoratorPathsAndStackBalance)
 {
     HeadlessImGuiFrame frame;
-    const dd::ui::UiTheme theme = dd::ui::MakeTelemetryTheme();
+    const dd::ui::UiTheme theme = dd::ui::MakeEditorTheme();
     dd::ui::ApplyImGuiTheme(theme);
 
     dd::ui::WidgetRegistry registry;
     registry.RegisterBuiltins();
-    const ImGuiFontSet emptyFonts{};
-    const dd::ui::Inspector inspector(registry, theme, emptyFonts);
+    const dd::ui::Inspector inspector(registry);
 
     InspectorScene scene{};
     scene.MaybeNested = NestedParams{ .Value = 33, .Ratio = 0.25f };
@@ -663,7 +663,7 @@ TEST(InspectorTests, HeadlessDrawAllKindsDecoratorPathsAndStackBalance)
 TEST(InspectorTests, CustomStructDrawerDelegatesToDrawDefaultFields)
 {
     HeadlessImGuiFrame frame;
-    const dd::ui::UiTheme theme = dd::ui::MakeTelemetryTheme();
+    const dd::ui::UiTheme theme = dd::ui::MakeEditorTheme();
     dd::ui::ApplyImGuiTheme(theme);
 
     CustomDrawerState state{};
@@ -673,8 +673,7 @@ TEST(InspectorTests, CustomStructDrawerDelegatesToDrawDefaultFields)
     registry.RegisterBuiltins();
     registry.RegisterTypeName("CustomDelegatedStruct", &DelegatingCustomStructDrawer);
 
-    const ImGuiFontSet emptyFonts{};
-    const dd::ui::Inspector inspector(registry, theme, emptyFonts);
+    const dd::ui::Inspector inspector(registry);
     const CustomDelegatedStruct target{};
     dd::ui::ProposalBuffer proposals;
 
@@ -747,4 +746,135 @@ namespace
         const dd::ui::FieldDecorator innerDecorator{ &DelegatedDecoratorCallback, g_customDrawerState };
         context.DrawDefaultFields(type, value, innerDecorator);
     }
+}
+
+namespace
+{
+    struct GroupedTarget
+    {
+        float Deep{ 1.0f };
+        float First{ 2.0f };
+        float Skipped{ 3.0f };
+        float Second{ 4.0f };
+        float Loose{ 5.0f };
+    };
+
+    // a control that shows First doubled
+    class DoubleFirstRemap final : public dd::ui::Remap
+    {
+    public:
+        [[nodiscard]] std::string_view Name() const noexcept final
+        {
+            return "test.DoubleFirst";
+        }
+
+        [[nodiscard]] dd::ui::RemapControl Control() const noexcept final
+        {
+            return dd::ui::RemapControl{ .Label = "Double first", .Doc = {}, .Unit = {}, .Format = "%.2f", .Tint = {},
+                                         .Min = 0.0, .Max = 10.0 };
+        }
+
+        [[nodiscard]] double Read(const void* object) const noexcept final
+        {
+            return 2.0 * static_cast<double>(static_cast<const GroupedTarget*>(object)->First);
+        }
+
+        [[nodiscard]] int32_t Write(double control_value,
+                                    const void* /*object*/,
+                                    std::span<dd::ui::RemapWrite> writes) const noexcept final
+        {
+            writes[0] = dd::ui::RemapWrite{ "First", 0.5 * control_value };
+            return 1;
+        }
+    };
+}
+
+template<>
+struct foundation::reflect::Describe<GroupedTarget>
+{
+    static constexpr std::string_view Name = "GroupedTarget";
+    static constexpr std::tuple Fields
+    {
+        Field<GroupedTarget, float>{ "Deep", &GroupedTarget::Deep,
+                                     FieldMetadata{ .Ui = FieldUiMetadata{ .Group = "Deep", .Folded = true } } },
+        Field<GroupedTarget, float>{ "First", &GroupedTarget::First,
+                                     FieldMetadata{ .Ui = FieldUiMetadata{ .Group = "Top" } } },
+        Field<GroupedTarget, float>{ "Skipped", &GroupedTarget::Skipped,
+                                     FieldMetadata{ .Ui = FieldUiMetadata{ .Group = "Top", .NotInInspector = true } } },
+        Field<GroupedTarget, float>{ "Second", &GroupedTarget::Second,
+                                     FieldMetadata{ .Ui = FieldUiMetadata{ .Group = "Top" } } },
+        Field<GroupedTarget, float>{ "Loose", &GroupedTarget::Loose, FieldMetadata{} },
+    };
+};
+
+TEST(InspectorTests, GroupsFoldsRemapsAndSkippedFields)
+{
+    const DoubleFirstRemap remap{};
+    dd::ui::WidgetRegistry registry;
+    registry.RegisterBuiltins();
+    registry.Remaps().Register("GroupedTarget", "First", remap);
+    const dd::ui::Inspector inspector(registry);
+    const GroupedTarget target{};
+    constexpr uint64_t k_TargetId = 9u;
+
+    const auto drawOnce = [&](bool open_the_fold)
+    {
+        HeadlessImGuiFrame frame;
+        const dd::ui::UiTheme theme = dd::ui::MakeEditorTheme();
+        dd::ui::ApplyImGuiTheme(theme);
+        frame.BeginWindow("GroupedTest", 640.0f, 640.0f);
+
+        if (open_the_fold)
+        {
+            // the fold keeps its state under the root id, the group name and its caps label
+            ImGui::PushID(static_cast<int>(k_TargetId ^ (k_TargetId >> 32)));
+            ImGui::PushID("Deep");
+            ImGui::PushID("DEEP");
+            const ImGuiID stateId = ImGui::GetID("##fold_state");
+            ImGui::PopID();
+            ImGui::PopID();
+            ImGui::PopID();
+            ImGui::GetStateStorage()->SetBool(stateId, true);
+        }
+
+        DecoratorCapture capture;
+        dd::ui::ProposalBuffer proposals;
+        inspector.Draw(k_TargetId, "", target, proposals, dd::ui::FieldDecorator{ &CaptureDecoratorCallback, &capture });
+        EXPECT_TRUE(proposals.Empty());
+        frame.EndFrameAndRender();
+        return capture.VisitedPaths;
+    };
+
+    // the fold starts closed; the open group draws first, the remap right after its field, the skipped field never
+    const std::vector<std::string> closed = drawOnce(false);
+    const std::vector<std::string> expectedClosed{ "First", "test.DoubleFirst", "Second", "Loose" };
+    EXPECT_EQ(closed, expectedClosed);
+
+    // open, the fold draws after the open groups although its field comes first in the descriptor
+    const std::vector<std::string> opened = drawOnce(true);
+    const std::vector<std::string> expectedOpen{ "First", "test.DoubleFirst", "Second", "Loose", "Deep" };
+    EXPECT_EQ(opened, expectedOpen);
+}
+
+TEST(RemapTests, ProposeRemapPrefixesThePathAndKeepsTheCommit)
+{
+    const DoubleFirstRemap remap{};
+    dd::ui::RemapRegistry remaps;
+    remaps.Register("GroupedTarget", "First", remap);
+    // a second registration of the same remap replaces the first
+    remaps.Register("GroupedTarget", "Second", remap);
+    ASSERT_EQ(remaps.Count(), 1);
+    EXPECT_EQ(remaps.Entries()[0].AfterField, "Second");
+    EXPECT_EQ(remaps.Find("test.DoubleFirst"), &remap);
+    EXPECT_EQ(remaps.Find("test.Missing"), nullptr);
+
+    const GroupedTarget target{};
+    dd::ui::ProposalBuffer proposals;
+    EXPECT_EQ(dd::ui::ProposeRemap(remap, 6.0, &target, "Inner", 4u, dd::ui::CommitKind::Commit, proposals), 1);
+    ASSERT_EQ(proposals.Proposals().size(), 1u);
+    const dd::ui::EditProposal& proposal = proposals.Proposals()[0];
+    EXPECT_EQ(proposal.Path, "Inner.First");
+    EXPECT_EQ(proposal.TargetId, 4u);
+    EXPECT_EQ(proposal.Commit, dd::ui::CommitKind::Commit);
+    EXPECT_DOUBLE_EQ(std::get<double>(proposal.Value), 3.0);
 }

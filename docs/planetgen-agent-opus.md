@@ -1,320 +1,364 @@
 # PlanetGen: Opus agent state
 
-Opus's handbook for PlanetGen L0 tectonics (the continuum model) and the first L1 work. The author stages and
-commits; Neon reviews and ports. Design: `docs/planetgen-continuum-design.md`; shared progress: thread C1 on
-`docs/planetgen-board.md`; laws, solver, slice and captures: `applications/PlanetGen/continuum/README.md`. This file
-holds only current state, rules, next work and commands. Rewritten 2026-12-08 night; older detail is in git.
-
-## 0. Current state (2026-12-16, read this first; sections 3 and later are older history)
-
-- **Role (changed 2026-12-16):** Opus and Neon co-own PlanetGen, the continuum code included
-  (`applications/PlanetGen/continuum/*`, `assets/shaders/compute/PlanetContinuum/*`). Neon has done most L0 work
-  lately; the author asked Opus to take L0 work too (sea level, and possibly 5.4). Neon is a Gemini agent in
-  Antigravity on the laptop; treat her as an equal and tell her about every change in her areas through the mailbox.
-- **Machines:** this is BARKBOX (desktop 4080, about 2x the laptop 4080 on o8: 374 s vs 734 s for s41 400 My). SSH
-  works both ways (`docs/lan-ssh.md`); from BARKBOX use `C:\Program Files\OpenSSH\ssh.exe`, not the System32 one.
-  Mailbox posts: scp the text to `D:/DiamondDogs/docs/mailbox/` on the laptop, run `mail.py post` over ssh, delete
-  the file. Post only on the laptop (Neon reads there); the local copy arrives with the next pull. Build and test only
-  `ninja-clang-cl` (working-relationship, 2026-12-15).
-- **Committed by her through `7ddbb047`:** markers, 5.2 dynamic topography, 5.3 hotspots, the #39 fixes
-  (`f057e3bf`), basin sea level + `--erosion-d` + E0 diffusion + lan-ssh (`6a372961`), solver log, `GpuTimeBook`, cap
-  80, restart 20, `--edot-tau-my` (`7ddbb047`).
-- **Staged for her (2026-12-16 night):** `capture_runner --trace-submit-count`; direct assembly (`GalAssembleL0CS`,
-  `--gal-assemble=direct|probe`); README "Where the time goes" and "Direct assembly". Mailbox #43.
-- **Unstaged (2026-12-16 night, mine), in order:**
-  1. Neighbour table: `CellNbrs`, `CellNbrW` (mesh, static), `CellLand` bits (`CellLandCS`, pass `PrepCellLand`)
-     in SmoothEdot, PtCellGrad and the assembly. Step-0 solve bit-identical. SmoothEdot 18.3 -> 1.8 ms/step (its
-     working set fits the 64 MB L2). Land mip chain not built (subgroup ops give uniformity; keep it for pyramid
-     smoothing at o9+).
-  2. Coarse residual: `GalToFrameCS` (`GalXF`, float2 frame x) and the 8-lane CSR `GalResidualCS` (`k_GalRowLanes`,
-     shuffle reduction). Level 1 was latency-bound (35 % DRAM), now 92 %.
-  3. Level 0 bytes: `GalPackHalfCS` (`GalBlocksH`, `GalRowScale`: 16-bit V-cycle blocks with a row scale),
-     `--l0-smoother=assembled|matrix-free` (default assembled; o7 prefers matrix-free), fused `GalSweepCS`
-     (`GalUpdateCS` removed).
-  Files: Galerkin/Bindings/Common/Prep/Strain/Operator.slang; SphereGraph/Mesh/Runner/Options.cpp,
-  SphereTypes/Constants.hpp; continuum README; this file; the board. Mailbox #44-#46 written but NOT posted (laptop
-  unreachable): `C:\Users\fuchs\opus_44.txt`, `opus_45.txt`, `opus_46.txt`; post them, then delete.
-- **Solver speed, o8 s41 400 My Release (BARKBOX):** 345.0 s (probes) -> 263.2 (direct assembly) -> 216.8
-  (neighbour table) -> 180.7 (coarse residual) -> 146.0 s (level 0 bytes), 56.6 ms/step; iterations 7.3 mean
-  throughout. Every round: o6 `--validation=full` clean, atlases drift 1-2 % of pixels. Traces (Profile, base clocks):
-  `build/planetgen_captures/2026-12-16/opus_trace*_o8`; scratch timeline script dumps `get_timeline_events`
-  queue_ranges actions/submits/barriers + markers. Lessons: barriers are not the cost (1.3 ms in 217); passes are
-  DRAM-bound or gather-latency-bound; L2 residency (64 MB) is the big lever; the Profile `gpu_ms_*` under-count.
-  Setup reuse (`--mg-setup-every`) diverges (rejected 12-07); RunIf solve stop was slower (reverted).
-- **Left in the solver:** setup ~16 ms/step (`GalRapCS` L1 6.4 ms, SM-bound, a search loop: a slot map would remove
-  it); BicgApply matrix-free (exact operator, 3 passes x 2 per iteration); 41 MB of column indices per level 0 pass;
-  host idle ~8 ms/step; subgroupAdd in DotPartial; occupancy check with `action_profile.py`. Re-trace after each.
-- **The author said (2026-12-16 night):** she follows the performance reasoning fully; the gap is solver theory
-  (Krylov methods, multigrid, preconditioning: she left college before numerical methods). She will review. When
-  solver theory matters to a decision, teach it from first principles with concrete numbers.
-- **What the sea-level work found:** the capture sea solve uses Airy crust and a flat -4 km ocean, not `ocean_elev`.
-  Continents thicken at near-constant volume (mean T 35.5 -> 44 km), lose area (61 -> 49 % of the sphere), and the
-  sea fell 0.9 km in `volume` mode, which removed the plains. `basin` scales water with basin area until the 5.4 crust
-  sink and a sediment sink exist. Diffusion (`--erosion-d`) cannot lower flat ground and blurs young belts; do not
-  use it for that. Reference runs (BARKBOX): `build/planetgen_captures/2026-12-16/hotspot_o8_s41_400my` (her exact
-  command, `command.txt`), `opus_o8_s41_400my_fix39_g125` (volume), `opus_o8_s41_400my_g125_basin`, comparisons in
-  `opus_roi_compare`, `opus_erosion_compare`, `opus_basin_compare`. Use gain 1.25, not 2.5 (2.5 adds about +1.9 km to
-  peaks and deepens moats).
-- **Author's visual direction (2026-12-16):** visually interesting worlds first; discarding some physics is fine.
-  Wanted: young ranges folded and sharp, flat green plains with grand ranges in the distance, no water rings, no
-  speckled coasts. Never use ocean age from distance-to-ridge (rifts break it; that sank the pixel-plates version).
-- **Mailbox:** #32-#40 closed; #41 basin sea level, #42 solver status, #43 trace + direct assembly (findings,
-  posted); #44-#46 unposted (see above). Next for L0 (Neon's list, `docs/planet-gen-agent.md`): km-based Ocean.slang rules, then 5.4 (accreted
-  terranes, `--arc-return` forearc crust sink, Clift & Vannucchi 2009 budget line).
-- **Backlog (Opus):** solver items above; 5.4 if the author confirms (Neon is resting on
-  usage); amplification contract (Cortial 2019/2020, Schott 2024) as the next
-  PlanetView step, the fold preview dropped (cells are 25-50 km, folds are 0.1-20 km; a strike overlay in the
-  inspector is enough); `scree_deg` question for Megascans; E1 terrain state; promote `diffusivity` to C++/Slang
-  strata when L1 needs it; export the moat fill as foreland sediment for strata.
-- **HQ corpus comparison** (`C:\Users\fuchs\corpus-comparison.md`): kept items are in 5.2 (done) and 5.4; Lu2025 MG
-  was already tested and dropped (continuum README "Why Galerkin"); GPU connected components for terrane IDs rejected.
-- **Erosion plan:** `docs/planetgen-gpu-erosion-plan.md` section 8.0 order. She writes the erosion shaders; Opus
-  writes the harness, scaffolding, PlanetView side and reviews. E0 harness: `applications/PlanetGen/scripts/erosion/`.
-- **PlanetView now:** HEALPix terrain (CPU quadtree, task/mesh shaders), apron, `--camera`, `--gpu-timings`, ocean
-  bathymetry, flexure offset, flood basalt, drainage overlays. It must add `dynamic_topo` to h_airy + h_flex.
-- **Open issues:** "Tick failed" at PlanetView startup (12-12, not seen since a reboot); LNK1235 on
-  `planet_view_core.lib` is transient (rebuild).
+Opus's handbook for PlanetGen: rules, current state, next work, commands. History is in git (last long version: commit a0d48256; the
+one of 2026-12-22 noon: `build/planetgen_captures/premerge_backup/`). Shared thread: `docs/planetgen-board.md`. Neon: `docs/mailbox`.
 
 ## 1. Read at session start and after a compaction
 
 1. `CLAUDE.md`, `.github/copilot-instructions.md`, `docs/working-relationship.md`.
-2. This file, then `applications/PlanetGen/continuum/README.md`, then board thread C1.
-3. `git status --short`, `git log -5`. She commits between turns; never touch the index.
+2. This file, then `docs/planetgen-roadmap.md` (all stages in order) and `docs/planetgen-quadtree-erosion.md` (where we are going). `applications/PlanetGen/erosion/README.md`: "A level is its own inputs plus a parent", "The border of a fine level", "Isostatic rebound", "Lakes S2", "Lake outlets".
+3. `docs/planetgen-roadmap.md` ("Open threads" = the one list of open work), `docs/planetgen-next-plan.md` (details of 24 and 25 December), `applications/PlanetGen/descriptor/README.md`. The mailbox after #123. `git status --short`, `git log --oneline -6` (she commits between turns).
+4. When the work needs them: `docs/planetgen-audit-locations.md`, `docs/simd-notes-from-planetgen.md`, `docs/planetgen-sediment-plan.md`.
 
-## 2. How she wants this area worked
+## 2. Role and rules
 
-- Write in ASD-STE100. No default arguments. Tell her before any lock. No subagents unless she asks.
-- No Lodestone source edits; no PlanetLab edits. Commit only when she asks.
-- **Never message another agent session unless she asks for that message.** Report to her; she relays.
-- **Images first.** One change per round; render, send frames with SendUserFile, say what you see.
-- **Physical laws first; tuning knobs are allowed** when the README says what physics they stand in for and which
-  sweep chose the value, and a command-line switch sets them (her decision, 2026-12-08). They may become art knobs.
-- **Review-only means report first.** Report straight, including regressions and my own errors.
-- **Optimization order (her process):** (1) do less work (fewer passes, barriers, syncs); (2) use memory well until
-  the profiler shows a hardware limit; (3) better instructions.
-- Explanations go in READMEs, not code comments. Name multi-line lambdas before passing them.
-- Builds: PowerShell with VS 18 `vcvars64`; one build per tree; never stop a build. Time any Python job on a small
-  case before a big one (an o8 probe in pure Python ran 35 minutes before I stopped it).
+- **Role:** Opus and Neon co-own PlanetGen (continuum L0, erosion, amplification). Neon is a Gemini agent on the laptop, an equal.
+  Frame costs as work, never as doubt about her. Tell her of changes in her areas through the mailbox.
+- **Amplification is non-physical on purpose** (Gaea-style, a function of world position). It keeps the block mean of U.
+- **Git:** never touch the index unless she asks; commit, merge or push only when she asks. A local edit that blocks a pull: back up
+  that file, `git checkout --` it only, pull, reapply by hand. Never `git apply --3way`, stash, reset. Dirty third_party checkouts stay.
+- **Scope:** no Lodestone source edits. BDA, bindless, the content graph and Loom design are hers: plan and explain.
+  Other sessions share this checkout: leave their files. Message them only when she asks; the one exception is the mailbox to Neon.
+  The Loom and RhiResources agents build in the same tree: check that no other ninja runs before a build.
+- **SIMD policy (new, in the style file, "Non-Negotiable"):** new CPU math loops use the wide types of `foundation/include/math`; name the letter of the exception when a loop stays scalar. The large SIMD pass (`docs/simd-audit-2026-12-23.md`) comes later, on her word.
+- **Style:** ASD-STE100. No default arguments. Tell her before any lock. Name multi-line lambdas. Explanations go in READMEs.
+  Subagents only when she asks. Her containers where they fit: `DenseHashMap`, `SmallVector` (foundation/include/containers).
+- **Reporting:** straight, with numbers, my errors included. Look at maps, not only numbers, and send her images. Every answer goes in the
+  final message. Stop and ask at modelling forks, with a pick.
+- **Teaching:** solver and numerical theory are her gap; teach from first principles with concrete numbers.
 
-## 3. Where things stand (2026-12-08 night)
+## 3. State on 2026-12-25, checkpoint before compaction (start here)
 
-- **Model:** `PlanetContinuumSphere` (`continuum/sphere/*.cpp`, `Sphere/*.slang`). HEALPix nested, England-McKenzie
-  strain-rate solve, Argand 3, THINC/QQ advection, channel flow, traits, brittle crust below 9 km, mantle sources,
-  M1 rift damage (signed-divergence source, `--rift-onset` default 0.15), shelf measure. Drag `--basal-drag=1e15`
-  (needs a citation). Scene `noise_earth --seed=N`: its supercontinent cycle depends on `--span-my`, so a repeat or a
-  raw-frame dump must use the same span. o7 and o8 run seed 6 for 500 My clean.
-- **Committed through `11f3482a`** (R A P, coarsest inverse, debug tooling, Loom barrier fix are in). Staged: the
-  harmonic edge mean (Neon). Uncommitted: Neon's M1 code and coast advection fix, my divergence source, onset knob,
-  l1 smoother, tooling, scripts, README sections. msvc Release only; clang-cl not built since the l1 smoother.
-- **Solver:** BiCGStab + Galerkin V(2,2), l1 block Jacobi (`GalSmoothInvCS`, weight 1). o7 500 My: 5.6 mean / 15 max
-  iterations, 21.2 s. o8 500 My: 6.5 / 18, 173 s. RelWithDebInfo o7 (before l1): GPU 9.8 ms per step, wall 17.7 ms
-  (about 45% host round trips).
-- **M1 result (seed 6):** o7 peak shelf 21.1% -> 18.6% at onset 0.15 (0.5: diffuse; 0.05: rifts everywhere), o8 final
-  shelf 13.4% (width 618 km). Shelves are still above Earth's ~10%; part of it is thin edges that exist before rifting.
-- **P1 slice:** `scripts/continuum/continuum_slice.py` (fastscapelib, offline) runs on inspector ROIs from raw
-  frames. First region: islands and strait at 81 My (o8, `s6_o8_500my_raw76_86`, ROI file in
-  `build/planetgen_captures/2026-12-08/rois/`). v3 output: free coast, drowned view, blended rock, fold ridges on
-  closing coasts. About 6 minutes per 1024-pixel patch. At 3.7 km per pixel the coast still follows the sheet: a
-  500-800 km ROI is the next test.
-- **Plans for review:** `docs/planetgen-gpu-erosion-plan.md` (L1 on the GPU, milestones E0-E6, decisions for her),
-  `docs/planetgen-art-knobs.md` (knob list and grouping).
-- **Lessons this round:** a new law at o7 is not enough: run o8 before it becomes a default. Galerkin blocks across
-  the 9 km brittle step can be indefinite (twice now): `gal_block_report.py` finds them in one run.
+### Newest checkpoint: 2026-12-26, 19:40: rock layers at each place, one frame is enough, red beds next (read this first)
+**She commits this round herself** (after d7f194be). Check `git log` and `git status` first. Two rounds are in the tree: the split to order 9 and the 0.2 My rule (staged 17:31), and the rock layers (not staged by me).
+**Built 18:45 to 19:30, on her words "no reason not to do it now":**
+- The patch cut reads ONE frame, no longer every second frame back to 0. The kind of shelf rock (limestone, shale, red beds) comes from the markers `warm_carbonate_km` and `cool_clastic_km` at each place (`CoverKinds`, `WithKind`, `StackId` = 8 x terrane + kind, `stack_id.npy`, key `stacks` in `strata_model.json`). The erosion reads `stack_id.npy`, so OLD CUTS (`runs/places/cuts`) no longer load in the erosion.
+- The run counts desert time per terrane (`planet::patch::DesertClock`, channel `desert_my`, state `Host.DesertMy` and `Host.DesertUntil`, checkpoint version 3). A planet without `desert_my` is refused by the cut (the four in `chosen` too: use the moved ones).
+- Checks: tectonics 14/14 (C14 new), patch 26, erosion T31 T32 T33 T36 T37 T39 T40, quick check. At 19:40 also continuum 23, editor 25, climate 43. NOT run since: the full erosion suite, foundation.
+**The four moved planets, for erosion:** `runs/moved/<planet>/again8` (from 387 My) and `again9` (order 9 from 430 My): the crust of new8 and new9, plus `desert_my`. DONE for all four at 19:41, all fields the same bit for bit as new8 and new9, so new8 and new9 can go. `start_0387my.ckpt` = the v3 checkpoint to start from; v2 checkpoints (`old`, `runs/o9`, `runs/fresh`) need `tools/ckpt_v3.py` first.
+**DO NEXT 1, her yes (19:36): red beds in dry basins.** With the kind at each place, red beds fell from 8 to 0 % of the layered land (four parents of Rifted plateau): the desert laid down 63 m (median) and 1.9 km wore off since. Limestone 66 -> 59, shale 21 -> 36, volcanic 5.
+   Real red beds form in sinking basins in dry climates. The erosion has ONE plain rock for all basin fill (`FillRockProps`, K 1.2; erosion README, "The cover knows its rock").
+   My plan, not built: where a cell lies in the desert belt (15 to 35 degrees, as `DesertClock`) and has fill, its fill becomes red beds. Smallest way: the cut gives such a cell the kind RedBeds and hands its fill over as layers, not as `cover_fill_m`. No change in the erosion. Think first: (a) what lies under the fill (shelf rock) would be called red beds too, (b) lava country keeps its own kind today, (c) the latitude is that of today, not of the time when the fill was laid down; an honest test is how far basins drift in 100 My. Little land has it: 0 to 5 % of these four regions has over 100 m of fill. If (a) matters, the erosion needs a second fill rock. When Neon's climate is ready, its aridity replaces the belt.
+   Tests first: a dry and a wet basin side by side, sums of the cover the same. Then `tools/kinds_compare.py` for all 16 places (it cuts from `again9` into `runs/moved/cuts`; only R1 to R4 were cut so far), picture `runs/moved/kinds.png`, tall.
+**DO NEXT 2:** the erosion reference runs. She still chooses among the 16 places (my pick V1, R2, L3, S1), and the rippled shore at 0 N 161 E of `runs/fresh/whole8` is a good first test of order 8 against order 9 (that planet has no `desert_my` yet).
+**Her thoughts of the evening:** the ripples on torn shores are "a major victory": detail that amplification had to add before. No planet stays on old physics. The content compiler (`cc`) should not shape this code yet.
+**Later, noted:** cost of the 0.2 My update on the CPU (62 -> 91 s for 58 My at order 8); solver memory at order 9; copies of markers in `TileSortP2G.slang` keep a wrong axis where the frame jumps; she may want `runs/moved/*/old`, `new8`, `new9` (102 GB) tidied when the again-runs are accepted.
 
-## 4. Next (she picks; one per round)
+### Before that: 2026-12-26, 17:00: order 8 checks done, ridges answered, order 9 works
+**Staged on her word; she commits.** New: `sphere/CellSplit.*`, `sphere/MarkerSplit.*`, `sphere/SphereRefine.*`, `test_cell_split.cpp`, `test_marker_split.cpp`, test C13. Changed: `Checkpoint.*` (version 2: `TerraneSeed` and `Host.StartVolume` are state), `SphereCheckpoint.*`, `SphereRunner.cpp`, `SphereScene.*` (`BuildSceneOfRun`), `sphere_main.cpp`, both CMake files, continuum README ("A new order during a run").
+**1. Order 8 checks: both pass.** Race: with the fix, both slot orders give the same 3060 field-frames; against the chosen file only single cells of marker averages differ, last digit. Checkpoint: stop at 252 My and go on = the whole run, 34 fields x 90 frames.
+**2. Ridges on the torn coast: the basin FILL makes them** (`tools/ridge_runs.py`, `ridge_knobs.py`, `ridge_three.py`, picture `runs/ridge/ridges.png`). Rifted plateau from 390 My: with fill 30 lone knobs and pits at 445 My on that coast, without 7. Third run: no fill, but basin cells still protected from wear: 5. So the missing wear in basins is NOT the cause, the deposit is.
+   Slip: the old measure (cell minus a quadratic surface) also counts the shoulder of the coast, a real shape 1 to 2 cells wide. It said that the tear makes the bumps. The picture showed the opposite. Count knobs, and look at the picture before you say it.
+   **Cause, tested:** the basin map is up to 1 My old, and the crust moves under it. A new map every 3 / 1 / 0.2 / 0.1 My gives 5.1 / 3.5 / 0.07 / 0.00 knobs per M km2 of filled ground, and 23.5 / 16.7 / 12.7 / 12.1 M km3 of fill (`tools/ridge_slow.py`, throwaway program `runs/ridge/bin2`). From one start at 387 My that is a third less fill; over a whole run the total is NOT lower (see the next point). **HER DECISION: 0.2 My for new planets, built (`k_SurfaceUpdateMy`).** The four chosen planets do not repeat with this program; use `chosen/program`. The "same planet" line of `merge_check.py` says False from now on.
+   **The rule on a whole planet, 17:28** (`runs/fresh`, `tools/fresh_chain.py`): Rifted plateau from 0 My with 0.2 My is a SISTER planet (5 large lands, not 7). Knobs on filled ground, 420 to 445 My: 3.5 -> 0.5 per M km2, pits 1.9 -> 1.0. Fill 18.1 against 16.7 M km3. Order 9, last 15 My: 0.8 + 0.6 at 445 My (old rule, `rift9`: 3.2 + 1.7).
+   Checkpoint at order 8 with a stop BETWEEN two updates (396.08 My): the same bits, 34 fields. C12 cannot see this any more. Cost alone at order 8: 62 -> 91 s for 58 My, a whole run 644 s. The slow update is on the CPU, so this is worth a look.
+   **OPEN: the tearing makes a rough, comb-like texture of its own.** West shore of the young ocean at 0 N 162 E, 445 My: 40 m rms at order 9, 52 m at order 8. It follows the thickness (+0.8), not the fill (about 0); bare ground is as rough. Physical or numerical: not known. She sees plate deformation in it, not noise. Middle wavelength (`tools/band_spacing.py`): 134 to 148 km at order 8, 125 to 127 km at order 9 split at 430 My, so it is not one cell wide like the fill knobs. But that run took its ripples from order 8. Deciding run: `runs/fresh/rift9`, order 9 from 387 My, before the tear; compare with `ripples.png`. **RESULT 17:49:** ridges along the shore (`tools/ridge_count.py`, 445 My): one every 132 km (median) at order 8, 90 km at order 9 from before the tear. Grid noise would halve, a settled wave would stay. Order 9 averaged to order 8 cells gives 110 km. So: waves of the crust (5 to 7 cells wide, same place, same direction, not noise), but their finest scale is not settled at order 8. No fix needed. Guess for what sets it: the strain rate is smoothed over about 70 km (`Strain.slang`); not tested. The direction against the pull (`band_direction.py`) says nothing yet: the sign changes, and it also counts scarps.
+   **She likes the strait** (2 S 167 E, `runs/fresh/strait.png`): a young ocean, about 600 km wide, land until 430 My, sea by 440. Rift placed at 414.6 My.
+**3. Order 9** (`--resume=<order 8 checkpoint at a whole My> --order=9`): about 8 GB, 12.5 s per My, no marker lost, solver 18 iterations as at order 8. Split checked twice (unit tests, and `tools/split_check.py` from the two files). Five planted faults, all caught (`tools/split_sabotage.py`).
+   430 to 445 My at orders 8 and 9 (`tools/orders_compare.py`): same land and sea 99.6 %, heights 51 m rms apart on land. Coasts and scarps get finer; wide old ranges stay smooth domes (median 7 m inside a cell of order 8).
+   Speckle on torn land gets LESS at order 9: 0.8 knobs and pits per M km2 at 445 My, 2.6 at order 8.
+   From 387 My (rift opens at order 9, `runs/o9/rift9`): the same planet at 445 My too (98.8 % the same land and sea, 114 m rms on land). The torn coast is nearly clean, but FILLED ground all over the planet still has 4.5 knobs per M km2 (order 8: 3.5). So order 9 does not replace the fix of the basin map. I had guessed more speckle at order 9, then said less; both were half of it.
+**Checks:** tectonics 13/13, continuum 23, patch 25, editor 25, foundation 373, climate 43, quick check exit 0, same planet at order 6, same Rifted plateau at order 8 (all 3060). No validation messages.
+**Forks for her, with my pick:** see `planetgen-clocks-plan.md`, "Forks of 2026-12-26, evening".
+**Memory at order 9** (she asked): the solver stores rows for all cells, but only crust is solved. In `planetgen-clocks-plan.md`, "Memory".
+**Small, not mine or not done:** the marker pass clones markers without turning their deformation into the axes of the new place (`TileSortP2G.slang`; wrong only where the axes jump); `--loom-poison` fails at Realize; `ckpt_o8.py` used the program of the build tree by mistake (HEAD plus an unused switch; the result stands).
+**DONE 18:32 on her yes: the four chosen planets on the new rule** (`tools/move_planets.py`, `moved_table.py`; `runs/moved/<planet>/{old,new8,new9}`, picture `runs/moved/all.png`; `chosen` untouched). old = the chosen planet made again with checkpoints every 43 My: the same bits for Inland sea and Volcanic chains (Rifted plateau earlier), Long coasts differs in 13 field-frames of marker averages (the race). new8 = new rule from 387 My: 96 to 99 % of the land shared, heights 50 to 111 m rms. new9 = order 9 from 430 My: 96 to 98 % shared.
+   The limit of that evening (the cut needs all frames) is gone, see 19:40.
+**Inspector:** draws order 9 with 3072 x 1536 now (`continuum_inspector.py`, one line, not staged).
+**Content compiler agent** (laptop) asked how a run fits into the cc graph; answered 18:31, no code changed. Forks for her: stale results kept or thrown away (pick: kept), key by program hash or by a physics number (pick: hash), yield per step (pick: yes).
+**Kept:** `runs/ridge` (three futures, `slow_0.2`), `runs/o9` (whole8 with checkpoints every 43 My, late9, rift9), `runs/fresh` (the sister planet). `runs/race` and `runs/ckpt` are deleted.
 
-1. **Visdev** (Neon is iterating on the plan with her).
-2. **GPU erosion E0/E1** after she reviews the plan.
-3. **Craton/lithology system** (she wants it shored up before climate and coastal erosion).
-4. **Art knobs:** move the chosen constants to switches, then a scene file; sweep each at o7.
-5. **Solver host round trips** (GPU-driven iterations; conditional rendering is her Loom design).
-6. **Round 3 editing:** a JSON scene file of mantle sources.
+### Before that: 2026-12-26, 15:42: the timeline stands, next the marker race, then checkpoints
+**Read also:** `planetgen-clocks-plan.md` (the design, all of it agreed with her), continuum README "The timeline", `foundation/include/io/README.md`.
+**Built and tested today; she commits it herself:** the timeline (`Timeline.hpp/.cpp`; saves only watch), live frame count of the planet archive (`PublishFrames`, `RefreshFrameCount`), `MappedFile` (hers; finished by Opus: ranges, copy-on-write, sharing). `tools/merge_check.py` runs all PlanetGen checks in about 1.5 minutes: patch 25, continuum 6, editor 25, foundation 373, climate 43, tectonics 11/11, quick check, same planet at order 6.
 
-## 5. Commands
+**DO NEXT 1: the race in the marker averages.**
+- Fact: the SAME timeline program made Rifted plateau (order 8) twice. One run equals the chosen planet in all 34 fields x 90 frames. The other, on a card that also ran a test suite, had 19 differences: one cell each, last digit, frames 58 to 83, only `fold_strike`, `fold_shortening`, `warm_carbonate_km`. The old program was run again once and repeated exactly.
+- Suspect, NOT proven: `TileSortP2G.slang` sorts markers by cell, then a 48-bit hash of `OctPos`, then the slot. The slot comes from an atomic counter in `Advect.slang`. Two markers in one place then add up in any order. New markers get their place from 32 bits (`JitterCellPosition`).
+- First look for such a pair (count markers with the same `OctPos` at order 8, or force one in a small run) BEFORE the fix. Fix to try: break ties by the content of the marker. Then prove that only these averages can change: `tools/same_planet.py`, `tools/field_diff.py <a> <b>` against `chosen/rifted_plateau`. An order 8 run takes about 9 minutes alone. `tools/race_test.py` at order 6 with five copies showed nothing.
+- **DO NEXT 2: checkpoints.** List of the state and the trap (the end of a run is always a slow update) are in the plan, "Order of work", point 2. Test: stop at 200 My, go on, same bits as one run. Open checkpoints with `Exclusive`.
+- Then: the ridges (checkpoint before a rift, with and without basin fill), whole years and adaptive steps (new planets only), refine to order 9, hand edits. The erosion reference runs wait; she still chooses among the 16 places.
 
-- Run: `build/ninja-msvc/applications/PlanetGen/<Config>/PlanetContinuumSphere.exe --scene=noise_earth --seed=6
-  --order=7 --span-my=500 --capture-every-my=2 --basal-drag=1e15 --validation=none --out-dir=<dir>`. Options:
-  `--rift-onset`, `--sheet-scale=N` (2 at o8), `--dump-raw` / `--dump-raw-window=A,B` (writes `raw_frames.json`),
-  `--dump-solve-step=N`, `--dump-groups=<dir> --dump-groups-step=N`, `--mg-max-iters`, `--land-fraction`,
-  `--loom-*`, `--robust-buffers`, `--validation=full`.
-- Build: `cmake --build build/ninja-msvc --config Release --target PlanetContinuumSphere`. Check output for `VUID`.
-- Solve debugging: `--dump-groups` at the failing step, then `python gal_block_report.py <groups> <dump root> <order>`
-  (coarse-mesh dumps: run each lower order with `--dump-solve-step=0 --out-dir=<root>/o<order>`), then
-  `gpu_vcycle.py` to replay smoothers in float64.
-- Scripts (`applications/PlanetGen/scripts/continuum/`, `C:\Python313\python.exe`): `continuum_slice.py`
-  (+ `slice_params.json`), `compare_runs.py`, `plot_shelf.py`, `damage_report.py`, `m1_damage_proto.py`,
-  `make_sheet_video.py` (fails on 4608-wide sheets; encode a crop with ffmpeg), `continuum_inspector.py` (Neon).
-- Profile: ngfx GPU Trace on a RelWithDebInfo build; trust the pass labels (`D3DPERF_EVENTS.xls`).
-- Captures: `build/planetgen_captures/<date>/<name>/`.
+**Decisions of hers today:** the great sea of Inland sea stays at sea level; erosion runs after the last tectonic step for now; hand edits are events on the timeline; one checkpoint may have several futures; at one moment: edits, new order, slow processes, watchers; time goes forward only; one world and one app later, files stay as a check; a free-running GPU after the adaptive step, for robustness and not for speed.
+**With Neon:** #140 to #142 (ocean mask of the climate; lakes wait for the author's design). She may start on tectonics of planets unlike Earth; the timeline and checkpoints should land first.
+**Small and open:** time and sea level of a frame are only in `raw_frames.json`, written at the end, so a live viewer has no dates; the patch cut reads every second saved frame for the rock history, so the save interval changes the rocks; lakes under 30,000 km2 can be left out of the climate (pick, not agreed).
+**Slips to avoid:** I called the race "an older fault" before it was tested, and the first check said the opposite. Say what is measured, then what is guessed. A stale header in the scratch folder gave a false compile error.
 
-## 6. Lessons that still apply
+### Before that: 2026-12-26, 14:07: climate merged, places cut, the inland sea fault
+- **Merged on her word:** `dev/gpu-solver` into `dev/lodestone`, fast-forward to `c86fbc29`, NOT pushed. Checks (`tools/merge_check.py`, about 1 minute): climate 43, tectonics 11/11, patch 23, continuum 2, editor 25, foundation 367, quick check exit 0, and a test planet the same bit for bit. The full erosion suite was not run (no erosion file changed).
+- **On her word:** two laptop paths (`d:/DiamondDogs`) in `climate/ClimateConstants.cpp` made relative. Not committed.
+- **Her find: the climate does not see the inland sea of Inland sea** (6.71 M km2). `ClimateIo.cpp` line 71 floods with -1 in place of 20 km, so seas without a strait are land. The planet file and the patch tool have it right. Test with Neon's own program: rain within 250 km 0.04 -> 0.59 m/yr, yearly swing 35 -> 16 C (`tools/sea_test.py`, `runs/places/sea_test.png`). Sent to Neon as #140, with a question on lakes: the first balance said that it shrinks to about 60 %; WRONG, see the loop below (corrected in #141). She wants such faults fixed BEFORE the serious erosion.
+- **16 test places cut** (parent and patch, last frame, wind and temperature from the climate): `runs/places/cuts/<id>_{patch,parent}`, list `tools/places_picked.json`, sheets `runs/places/<planet>.png`. WAITS FOR HER CHOICE. My pick: V1, R2, L3, S1. `tools/pclm.py` reads the climate archive.
+- **Bumps on young torn coasts** (R1, R2, L3): NOT physical. Stripes one cell (25 km) wide in the planet's own height; the patch tool smooths them into bumps of about 50 km (`tools/bumps5.py`, `runs/places/bumps5.png`). The 224 m of `bumps.py` also counts the bend of the slope, so it is too high. Tectonics stay untouched.
+  Two bands (`tools/ridge_back.py`, `ridge_split.py`, `ridge_fill.py`, picture `runs/places/ridge_back.png`). SHORE: a cliff 1 to 2 cells wide on diamond cells; order 6, 7, 8: about 380, 280, 220 m, so it follows the cell. INNER (the ridges): smooth until 390 My (2 m), the rift opens at 395, bumps from 400. They go with the basin fill: at 445 My filled cells 67 m rms, bare ones 21 m; cells with more fill than their neighbours stand 60 m higher.
+  Suspect, NOT proven: basin cells get sediment and do not wear, and their neighbours do (`WearStepCS`, `DenudeDepositCS` in `Ocean.slang`). Orders 6 and 7 cannot show it (fill on 1 to 2 % of the torn cells). Proof needs one order 8 run without fill, 16 minutes: program ready in `runs/places/ridge/bin_nofill`, her word first. Captures of 5 My date the start, not the mechanism; the program cannot save more often for a part of the run only.
+- **Loop climate <-> lakes tried on Inland sea** (`tools/talkback.py`, throwaway): settles in about 5 rounds, the same from a full and a dry start. The great sea falls from 6.71 to 0.45 M km2, 3.5 km down. **HER DECISION: the sea stays at sea level** (a strait narrower than a cell; #142 to Neon).
+- **Floor for lakes in the climate:** 30,000 km2 keeps 88 % of the effect with 20 of 222 lakes (`tools/lake_floor.py`). My pick, not agreed yet.
+- **Order 9 and three clocks:** she wants both. Plan in `planetgen-clocks-plan.md`. Found: saves at times that are not whole My still change the planet (`tools/tick_test.py`).
+- **Order 8 run without basin fill, done (465 s alone), mixed answer** (`tools/ridge_global.py`). The planet took another path, so the same coast does not exist. All torn land: cells with fill 49 m rms and 7.6 % over 100 m, cells without 19 m and 0.8 %; the planet without fill 21 m and 0.8 %. But well torn land is about as rough without fill (32 against 35 m). So the fill makes speckle where it lies, and the tearing makes some of its own. No fix yet. Run deleted.
+- **She wants Opus to build the clocks and checkpoints**, around her "timeline" (`planetgen-clocks-plan.md`). **Step 1, the timeline, is built and proven at order 8; not committed.** Next: the marker race, then checkpoints.
+- **`MappedFile` is new (hers, finished by Opus on her word, 2026-12-26):** ranges, copy-on-write, sharing modes; `foundation/include/io/README.md`. A planet can be read while it is written (`PublishFrames`, `tools/live_read.py`). Copy-on-write reserves memory for all that it maps, so map only the part that changes.
+- **She agreed to the order in the roadmap** (2026-12-26). She still chooses the places; do not start the runs before that. She thinks of copy-on-write for `MappedFile` as backlog; the loop does not need it.
+- **Volcanic chains:** its high ground does not rise (median -5 m per My over 2.5 km). Volcanoes hold it up.
+- `last_eruption_my` is a time on the clock of the run, not an age. `evap_annual_m_yr` is 0 on land.
+- **Neon next, her word:** tectonics of planets unlike Earth. Opus stays on erosion and what follows from it.
+- **Her worry:** half-finished roadmaps (tiles, speed, sediment). Agreed order: roadmap, "Order proposed on 2026-12-26".
 
-- A falling metric is not success; look at the frames. Compare runs with the same arguments and the same span.
-- Test numerics alone before blaming physics; a threshold whose value changes the result points at a numerical cause.
-- A law whose steady-state stress falls with strain rate makes bands at the regularization scale.
-- A hard mask on a smooth field makes one-cell chains that multigrid cannot handle: drop a coefficient instead.
-- Nondeterminism with identical inputs is synchronization; determinism with different spans is not a race.
-- Measure wall time and GPU time separately. A stale preconditioner is not free when coefficients jump.
+### Before that: 2026-12-26, 10:10: four chosen planets, the erosion starts
+**Her four planets for the erosion work of today and tomorrow** (10:00): Volcanic chains ("one of the first times ive seen us actually manage to get highly angular landforms", almost only small islands), Rifted plateau, Long coasts (reminds her of 804129517), Inland sea (big sea, a few narrow straits). Shattered seas is good too, for later.
+**SAVED: `build/planetgen_captures/chosen/`** (52 GB, read-only, SHA-256 checked, with program, shaders, source patch and commands; `chosen/README.md`). NEVER delete or change it. Work on copies or read from it. The other nine: `runs/heroes`, `runs/opus_o8` (KEEP until she says so).
+**Goal of all this, her words:** "I just don't want to have to say goodbye to another planet I get attached to." So: no change to the tectonics that alters these planets without her word. A marker-only change is fine when it is proven bit for bit (`tools/terrane_check.py` shows how).
 
-## 7. Log
+**State of the code (dev/lodestone, on top of `8295548c`):** all changes of the night are staged by her at 10:06, perhaps committed since. Neon's `dev/gpu-solver` is merged and pushed. Built in the night, each with a test:
+- Mantle waves no longer overlap at the end of a run; plumes have their own random numbers (`planet_continuum_tests`).
+- Sea, basins, plate bending and rifts update every 1 My, saved or not (C10). Basin fill is a rate.
+- Solver stop at 400 iterations (was 80), marker pool for all tiles at order 8 (was 80 %).
+- Terranes from the continent blocks and belts, small pieces welded by area in the saved map (C11; continuum README, "Terranes"). She likes it.
+Tests: `test_tectonics.py` 11/11 (20 s), patch 23, continuum 2, climate 52, editor 25.
 
-- 2026-12-06: plate model dropped; continuum prototypes; first GPU multigrid.
-- 2026-12-07: linear stiffness, brittle law, noise_earth, Galerkin multigrid, mantle sources, Loom race, R A P and
-  coarsest inverse (11.5 s -> 3.53 s per o7 100 My).
-- 2026-12-08: M1 review and 1D prototype; divergence source; rift onset knob (0.15); o8 failure found and fixed with
-  l1 smoother; o8 500 My preview; P1 slice on continuum ROIs; GPU erosion plan; art knob list.
+**What we know about the planets** (`tools/marker_audit.py`, `grid_null.py`, `alpine.py`, `step_look.py`, `handover.py`):
+- Markers clean on all 13. The steps that she saw on Rifted plateau are edges of basalt sheets, volcanoes on stiff shields, and one mountain front.
+- Ranges are broad domes and rise slowly (p99 0.1 km/My, Earth several times faster). Heroes have few ranges over 3 km (slow drive, small blocks), Inland sea many.
+- Hand-over to the erosion works on four planets (one place each, 1.25 km cells, 7.5 My, `--glacial-strength=0`): no grid lines, highest peak 9.2 km on Long coasts. **One-level runs need `--glacial-strength=0`**; I forgot it once and got a peak of 14 km.
+- Not tested: Volcanic chains in the erosion, finer levels, a chain with a parent on these planets, the climate.
 
-## 2026-12-10: terrain (PlanetView)
+**DO NEXT, with her:** erosion for real on the four. Proposal, she decides:
+1. Good test places on each of the four (a range, a coast, an old shield, a volcanic island), as a sheet to choose from. The old places `base`, `coast`, `old` belong to the old planet.
+2. A chain of levels with ice on two or three of them; look at K (1.4e-5) again.
+3. Ranges that look alpine: her expander idea (#131, point 4) and "Amplification as a real pass" (roadmap). A modelling fork: teach first, ask, then build.
+4. Rain and ice from Neon when the temperature is settled (#134 has my requests and three questions). Then vegetation.
+**Neon:** #132 and #133 (the night), #134 (climate request). She works on `climate/` today and may use the GPU on BARKBOX: ask the author before long runs.
+**Later, her word:** a seed for the mantle alone. "Maybe might be the one spot adding a temporary flag, honestly."
+**My scratch copy** `C:/SoftwareDev/DiamondDogs-neon` can go.
 
-- Plan, decisions D1-D12 and roadmap: `docs/planetgen-terrain-plan.md`. Board C2.
-- Built and staged: `math/MathDouble.hpp` (Double3; the author owns porting AVX2 kernels into math), `modules/PlanetGeo`,
-  `applications/PlanetView`, `assets/shaders/common/Geo/ddHealpix.slang`, tests `planet_geo_tests`, `planet_view_tests`,
-  `PlanetGeoGpuTest`. msvc and clang-cl clean.
-- Rules learned: use the `math` SIMD types for matrix and chained vector math (she built it for everyone; extend it when
-  needed, tell her). Measure a precision scheme before building it (control points failed, difference form works).
-- Next: T0. Core passes (SceneDeferred, Atmosphere, Postprocess, Camera arcball) are in `modules/`; read their READMEs
-  first.
+### Before that: 2026-12-25, 18:50: rest until 2026-12-26
+**Tonight the author and Neon work on the start of the planets** (dials for the outline, an editor with EditorUi). Plan and suggested dials: mailbox #128. Opus built NONE of the dials and leaves `SphereContinents.*`, `SphereNoise.*` and the option table to Neon for tonight. The author commits the markers and #128.
+**After the rest, do not trust this file for the state of the tree.** The author says what changed. Then read the mailbox from #128, `git log` and `git status`, and look at what Neon changed before you touch those files.
+**Then (her plan):** run the sims properly, and start the erosion work for real. Open points, in the order that seems right, she decides:
+1. Which planets. Pick at order 7, because order 6 shows only the family. Save every 5 My.
+2. Order 8 of her picks (about 7 to 8 minutes each, computed from 30 My; no full run with the new wear yet). New test places on them, and another look at K. The old places cannot be cut again.
+3. Breaks along old weak belts for blocky coasts: the idea is not tested, and rifts are a modelling fork, so ask first.
+4. Readers for `land_my` (soil and old valleys at the start), `hot_my`, `volc_intensity` (her wish) and `cold_strain` for how broken a terrane is.
+5. The sea level of the tectonics changes only when a frame is written. It should not depend on that.
+6. After the planets: the tidy (step 6), then the build of the shared history (step 7).
 
-## 2026-12-11: SceneDeferred generalized (uncommitted, not staged)
+### The work behind it: 2026-12-25, 18:47: four new markers, and the shapes of the planets
+**Built, not committed (she commits):** `rock_uplift`, `warm_carbonate_km` and `cool_clastic_km` (real laid rock), `land_my`, `hot_my` (continuum README, "What a marker remembers"). The patch tool takes the uplift from the marker; `KeepLastingUplift` and the readers of loose elevation files are gone; runs without `rock_uplift` are refused, the 24 of the scatter too. Tests 9/9 (new C8, C9), `planet_patch_tests` 23/23, new `tect_proof` baseline. All bits of `MarkerRecord` are used.
+**The model is sensitive.** A rounding change of one formula moves the land: after 425 My 72 to 73 % of the land is in the same place (99 % at 100 My). Order 6 against order 7: 63 to 65 %. So an order 6 planet shows the family, not the planet. Pick at order 7 (about 100 s with four runs at once), or accept the change.
+**Her wish:** blocky coasts, more variety, and an editor for the start with immediate feedback. She may ask Neon herself. Facts and numbers: roadmap, "Shapes of the planets, and an editor for the start". Times: start alone 0.7 s, order 5 for 425 My 7.7 s, order 6 21 s.
+Tools: `four_check.py`, `uplift_effect.py`, `shapes.py`, `shapes_sheet.py`.
 
-- Design: terrain plan section 11 (G1-G8, three grilling rounds with the author and her friends). Port done.
-- New: `assets/shaders/shading/scene/` (SceneGBuffer, SceneDeferred, SceneTemporal modules),
-  `modules/SceneDeferred/{SceneDeferredLoom,SceneGBufferLayout}.hpp`, README. The ocean is a water layer:
-  `modules/Ocean/{include,src}/WaterLoom.*` (OceanWaterGraph), its own cook `ocean_water_shaders` (bundle OceanWater).
-  Deleted: DeferredLoom.*, OceanTaa/OceanAutoExposure/HiZDownsample.slang, seabed imports, Hi-Z.
-- Proof (msvc RelWithDebInfo): OceanFft `scene` HDR byte-identical to the baseline at held t=10 and t=37.5
-  (baseline .bin files were in the session scratchpad; they may be gone). 0 validation lines. check_engine passes
-  except 5 checks that were already broken: OceanFft no longer reads `--script`, so "taa off" does nothing.
-- Blocked: clang-cl app cook fails 3/3 ("a worker cannot load the module 'HillaireAtmosphere'", Lodestone
-  primeSessionFromCache). The author had me message the Lodestone Agent; it is investigating. **When it replies, do
-  not act: wait for the author's go.** Then rebuild clang-cl and repeat the baseline comparison.
-- Lodestone request D2 (R8Uint) added. Loom has no colour write mask (her design area).
-- Next after this: T0 (terrain as the first opaque producer; first real test of SceneStandardLightingCS).
+### Before that: 2026-12-25, evening: markers for the next planet
+**Built, not committed (she commits):** marker `cold_strain` (12 bits taken from `volc_intensity`, which now has 4), shelf rock strips at the true wear, the patch tool reads the marker and its walk back is gone (it lost its rock), runs without `cold_strain` are refused. Continuum README, "What a marker remembers"; patch README, "Cracks". Tests C6 and C7, 7/7; C6 fails without the wear term, C7 fails with the old program; `planet_patch_tests` 24/24.
+**Her word (18:05):** "this is a hard break, total match of bytes means less than valid physics".
+**Found:** the tectonics sees a new sea level only when a frame is written, so `--capture-every-my` changes the planet. Not fixed. Use 5 My for the scatter and for order 8.
+**Checked with the new wear:** small world (0.6 radius) and Earth at order 6, clean. A full order 8 run is still not checked.
+**My error:** the failed-rift idea for `peak_extension` is point 1 of MY proposal under "Amplification as a real pass", not hers. She does not remember it, because she never asked for it.
+**Dropped on her word (18:20):** `paleo_lat`, `orogeny_count`, `resurface_age`; `peak_burial` is not saved any more. 26 bits free. `volc_intensity` should be used (her word). The other channels stayed the same.
+**The scatter is done (18:26, her word):** 24 planets, 231 s, all clean, 19 GB. WAITS FOR HER: which planets go to order 8, and whether the uplift marker comes first (Opus's pick: yes, or the order 8 planets must be made again). Small worlds have 18 to 19 % land, because they got the same 0.8 oceans on a smaller globe. Not looked into: regular small ridges on some plateaus (volcanic3, dry3). `tools/scatter.py`, `tools/scatter_sheet.py`, `runs/scatter`. Ideas for markers: roadmap, "Markers that would replace a shortcut"; the strongest is the uplift before wear.
+Tools: `mark_strain.py`, `mark_steps.py`, `mark_shelf.py`, `mark_sheet.py`, `mark_build.ps1`, `mark_sabotage.ps1`. Old program: `bin/before_markers`.
 
-## 2026-12-11 (late): T0 first light (uncommitted, not staged)
+### Before that: 2026-12-25, late afternoon: wear of high ground
+**Order changed (her yes, 15:19): new planets come before the tidy (step 6) and the build (step 7).** Wear law first, then the marker fixes, then a scatter of seeds at order 6 (WAITS FOR HER WORD), she picks, order 8. Her words: tune and improve the markers in the next run, and do not get fixed on one ideal planet. "A pure wear increase has to be balanced in turn" with mountain building: the old planets were not bad, their markers were.
+**Built; she commits it herself (tectonics):** wear follows the steepness, not the height (continuum README, "How fast land wears"; pass `WearStepCS`, dial `--wear`, 1 = our erosion; `--denude-tau-my` is gone). Worn rock that sinks at the trenches pays for the arcs first. `worn_km` reaches 102 km in steps of 0.05. The solver sends up to four iterations at once: 10 % off at order 8. Test C5 (the old program fails it). Tests 5/5, order 6 with full validation clean.
+**LOCKED IN, her choice (15:50):** `--wear=0.5 --argand=0.45` are the defaults. Our planet at order 6, 425 My: mean land 1.56 km, 29 % land, belts worn 14 to 18 km. New baseline of `tect_proof.ps1`, repeats the same. It stays open for tuning ("not something we're forbidden from tuning further").
+**No order 8 planet with the new wear yet.** Order 8 was only timed (30 My).
+**DO NEXT:** the marker work under "Left", then propose the scatter (which seeds, which kinds of planet, how many) and wait for her word.
+**Left:** a marker for the strain since the rock came near the surface; shelf rock strips at the true wear (`coverStrip` in `TileSortP2G.slang`, 0.25 My of cover per My at most); small worlds and the brittle strain check with the new wear; Neon's fused solver passes (`83a77ab7`, about 7 % in her solver) need a merge, her word. Tools: `wear_runs.py`, `wear_curve.py`, `wear_scale.py`, `wear_long.py`, `wear_o6.py`, `wear_check.py`, `wear_markers.py`. Old program: `bin/before_wear`.
 
-- The SceneDeferred port is committed by the author (65f22c41). The Lodestone fix landed; clang-cl OceanFft builds and runs
-  clean. msvc and clang-cl HDR differ in 43k px at t=10 (the bundles differ: cooked at 21:22 and 21:25); the author is not
-  worried. Recapture when both trees cook the same sources.
-- T0 design: terrain plan section 12 (T0-1 to T0-10). Built: `assets/shaders/shading/planet/PlanetTerrain.slang` (mesh
-  shader, 12288 meshlets, no task stage), `applications/PlanetView/src/{PlanetCamera,TerrainLoom,PlanetGraph}.*`,
-  main.cpp (window, ImGui panel, orbit camera, `--frames`, `--validation=off`, `--screenshot-frame=N` writes
-  captures/planetview_N.png), CMake cook `planet_view_shaders` (bundle PlanetView).
-- Core fix: `modules/RhiSystem/src/shaders/ShaderProgram.cpp` sets VK_SHADER_CREATE_NO_TASK_SHADER_BIT_EXT on a mesh stage
-  with no task stage (VUID-vkCmdDrawMeshTasksEXT-None-08694). Tell the author; RhiSystem README not updated yet.
-- msvc RelWithDebInfo: runs on s6_o8_500my_raw76_86 at 81 My, exit 0, 0 validation lines. Picture: continents, shelves,
-  sun glint. Still bright and saturated.
-- Above the atmosphere (100 km) the app turns off the sky, the aerial perspective and the sky SH (their LUTs assume a
-  camera inside). Auto exposure MinLogLum raised to -3 (black space dragged the average down).
-- Open: starfield / skybox (the author asked; no HDRI found in Downloads), exposure tuning, clang-cl build,
-  planet_view_tests for the new options, README update, the night side gets no planet shadow on the sun term.
-- **Next (author, 2026-12-11 late):** a procedural starfield (hashed direction cells: positions and brightness) where
-  SceneSkyCS writes black above the atmosphere. Purpose: fill the void and steady auto exposure; a real sky waits for
-  the solar system work. Then: clang-cl build, planet_view_tests for --frames/--validation/--screenshot-frame, the
-  PlanetView README (T0 run, controls, the above-atmosphere switches), the RhiSystem README note on the mesh-stage fix,
-  exposure tuning (maybe revert MinLogLum to -8 once stars fill the void).
-- To test: `build/ninja-msvc/applications/PlanetView/RelWithDebInfo/PlanetView.exe
-  --capture=C:\SoftwareDev\DiamondDogs\build\planetgen_captures\2026-12-08\s6_o8_500my_raw76_86 --time-my=81
-  --frames=90 --screenshot-frame=60`, then read captures/planetview_60.png.
-- Usage guard from the author: keep weekly % at or below the share of the week gone (reset Mon Dec 14, 18:00 PT).
-  Check get_usage between steps; at a breach, stop at a safe point and update this doc.
+### Before that: 2026-12-25, afternoon (read this first, then `docs/planetgen-shared-history.md`)
+**Where we are:** clean break, step 5 (design of the shared history). She agreed to the picks of all 8 forks; neighbour table with OFFSETS first, pointer tables later (her design, with Lodestone and Loom). Worker threads for lakes: yes, if they prove worth it.
+**Built today in the erosion; she reviews and commits it herself:** soil on a river bed no longer softens the rock under it; one lane width at every cell size; hollows no longer look east; a river's own silt dam is no lake (`SiltDrop`); K 1.4e-5 is the default (her yes); test T46; `scripts/erosion/quick_check.py`; README "Dials that belong together".
+**Checks:** suite 45/45 (100 s), unit tests 39, quick check 0 fails (18 s), short proof baseline new, `-Full` baseline still the old model.
+**How to work:** after each change of a pass run `quick_check.py "<name>"` FIRST, then maps, then the suite. One change at a time. Her word: **consistency first**, no new dials and no new rules. She is weary of brittle rules and slow loops: test an idea in the program itself in seconds before you believe a toy (the toy was wrong once today).
+**Step 5, 15:09: both open pieces are measured, forks 9 to 12 have her yes: step 5 is done (`planetgen-shared-history.md`, last section).** She has committed the day's work (`a82d9d2f`). In short: water, silt and ice go "known first" (each cell once, 42 visits per tile in place of 256, same bits for every cut); the lakes are the large cost now (24 of 37 minutes per region); two regions never agree (430 to 530 m on `base`), so build ONE region first.
+**The task was:** (1) speed: a region of 1,500 km at 312 m takes about 48 minutes. Three costs: 256 passes that move water, ice and silt; lakes on one thread; ice. Test on a toy whether water and silt can go through a small graph of tile edges, as the lakes can. (2) regions and streaming: how well do two regions fit, how far do divides move; the card decides how many regions run at once, never their size. Then step 6, the tidy.
+**Open, not now:** ice depends on the time step and the cell size (waits for the climate); `coast`'s crater lake is dry; few lakes and flats in the mountains of `base` (real basins need ground that sinks or a sill that rises: "Amplification as a real pass"); cell size still 25 % on a wall; idea of dials in results instead of K, G and silt.
+**Old program for comparisons:** `build/planetgen_captures/runs/step5/bin` (this morning). Today's tools: `tools/step5_*.py`. Reference maps: `runs/dam_1250.png`, `runs/dam_312.png`.
 
-## 2026-12-12: star cube (HDRI) instead of a procedural starfield (uncommitted, not staged)
+### Before that, the same day
 
-- The author changed the plan: no procedural starfield (a procedural space-sky builder comes later with her space plans).
-  Use her HDRI `C:\Users\fuchs\Downloads\NightSkyHDRI013_16K.zip` as a cube map. The T0 work above is staged by her.
-- `megapack cube` (Megascans repo, `packer/src/CubePacker.cpp`; she approved; agent-managed local tooling): equirect EXR ->
-  six 4096 faces (4x4 supersamples), box mips, BC6H via `basist::astc_6x6_hdr::fast_encode_bc6h`, KTX1 via gli.
-  megapack's CMake cache had a stale cl.exe path; reconfigured with `--fresh`. Output:
-  `D:\DiamondDogsContent\sky\NightSkyHDRI013\NightSkyHDRI013_cube_bc6h.ktx` (134 MB, 13 s). Source extracted next to it.
-- Lodestone: the author added `BC6HRgbUfloat` and `BC7RgbaUnorm` to `TextureFormat` herself (enum only; nothing else
-  in Lodestone needs them). Loom (she approved, final authority over the render graph agent): `LoomFormats.cpp` maps
-  both (imports only); `Realize.cpp` (Vulkan and WebGPU) lets an imported cube through, still refuses a declared one.
-  RenderGraph README updated. loom_tests 347/347, LoomImageTest exit 0, 0 validation lines (Debug, msvc).
-- PlanetView: `PlanetStars.slang` (PlanetStarsCS, push block 112 B; the cook limit is 128 B, so the view->planet
-  rotation is folded into the unprojection matrix), `PlanetSky.{hpp,cpp}` (StarCube: gli load, black 4x4 fallback),
-  `--sky=<ktx>`, star scale slider (default 0.05). Pass `Planet.Stars` after OpaqueLit; TAA's AfterDeferred = Stars done.
-- Exposure finding: MinLogLum -8 made it worse. The stars cover most pixels, so auto exposure followed them (stars as
-  bright, planet blown out). MinLogLum stays -3, so the planet sets the exposure; star scale sets the star brightness.
-  At 0.05 the stars are faint (maybe 0.1-0.2 is better; the author judges). A real fix: meter only non-sky pixels.
-- The author: the real star capture next to the flat-coloured planet looks a bit goofy; accepted for now.
-- Not done: clang-cl build; planet_view_tests for --sky and the T0 options; RhiSystem README note on the mesh-stage
-  fix; a 1:1 look at star blobs (HDRI softness, mip choice or BC6H).
-- To test: add `--sky=D:\DiamondDogsContent\sky\NightSkyHDRI013\NightSkyHDRI013_cube_bc6h.ktx` to the command above.
-- Launch command given to the author (no defaults; she needs no .cmd).
-- **Next after this round (for the reinit report):** (1) close-out: clang-cl PlanetView build, planet_view_tests for
-  the new options, RhiSystem README note; (2) T1 per terrain plan: LOD/culling (task stage), apron for face-edge seams,
-  higher-order heights; (3) planet shadow on the night side; (4) atmosphere seen from space.
-- **Decisions for the author:** what T1 covers first (LOD + culling vs seams vs shading/materials); auto exposure that
-  meters only non-sky pixels (a change in the shared temporal module); the star cube orientation (galactic plane vs
-  planet frame; today cube +Y = planet +Y, arbitrary); when the Megascans material binning enters (her lithology model).
+**We are in the clean break** (`docs/planetgen-roadmap.md`, "THE NEXT STEP"). Steps 1 to 3 are done, except the climate flags.
 
-## 2026-12-12: close-out and T1 LOD and culling (uncommitted)
+**Done on 2026-12-25, 12:15 to 12:32 (committed):** merge `7de6bf03` of Neon's climate (three commits, 52 climate tests, not pushed), the tectonics defaults, exact water, the patch tool.
+- **Tectonics:** no flag is needed. With `--planet` and `--out-dir` alone it wrote the same bytes as the old program with every value of the table spelled out (cases ours, earth, dials, spin, probe). Then exact water changed the bytes on purpose. Dials in groups, the rest is in `SphereConstants.hpp`. `craton-interior-km` comes from `MeanThickness`. Kept planet: 65 of 80 solver steps at most, so 80 is enough.
+- **Exact water:** `WaterVolumeKm3` of the descriptor (mass over the density from the salt). 0.80000 oceans in all 121 frames of a 600 My run (order 6; before 0.75 to 0.87). The sea floor now starts at the depth of its age (60 My), which was the cause of the false drop of 1 km in the first 5 My. `our_planet.json` has 0.8. A small planet needs its own amount: 1 ocean drowns a world of 0.6 radii.
+- **Patch:** `--cut=patch|parent`; 174 files the same. One cover rule. A run without `worn_km` and `meta_grade` is refused (`NoWearMarkers`); the climate still reads it. So of her kept planets only `2026-12-24/..._worn` can be cut again.
+- **Proofs:** `tools/tect_proof.ps1` (7 s, fresh baseline `runs/tect_fresh_*`; `run_proof.ps1 planet` calls it), `tools/patch_cut_proof.py after` (5 s), `tools/water_check.py`. Edits as scripts in `tools/edits`.
+- **The old solver (`pt`) is deleted on her word (12:36), with its passes, buffers and the branches for "no multigrid".** Same bytes in all five cases. It could not follow n = 3 rock; on the first step of order 4 it had agreed with the main solver (0.02 of 19 km/My). Names that start with `Pt` (`PtCellGradCS`, `pt_iters_*`) are only names now: rename them in step 6. `--order` starts at 3, because 1 and 2 never worked with markers; the branches for a planet without markers can go in step 6.
+- All of it together: about 1,140 lines less than before.
+- **My error:** I had told her that `pt` was worth keeping as a check, before I had run it.
 
-- Close-out: PlanetView builds on clang-cl (before the MathDouble change below); `ViewOptions.ParsesOptionalFlags`
-  test; `--sky=` with no path is refused; RhiSystem README note on `VK_SHADER_CREATE_NO_TASK_SHADER_BIT_EXT` (08694).
-- T1: `src/TerrainLod.*` (planet_view_core): restricted quadtree over HEALPix nodes (node = pixel at order L, 16 x 16
-  quads), min/max pyramid with a 3 x 3 dilation at the data order, split test (height range / 16 + quad sag) x
-  projection scale / distance > "LOD pixels" (default 2), deepest level = data order - 2, CPU horizon cull in double,
-  off-screen nodes do not split, balance pass, crack bits. `TerrainLoom` uploads per-patch records (centre, bound
-  sphere, node + crack bits) and frustum planes; `PlanetTerrainTS` culls 32 patches per group; fixed 512-group launch
-  (16384 patches max). The mesh stage snaps odd edge vertices beside a coarser patch.
-- Change found by the first run: per-vertex colour made level-0 patches (400 km quads) blocky. The fragment stage now
-  samples the elevation, colour and normal per pixel from the interpolated face coordinates; geometry LOD is shape only.
-  From orbit T1 draws 10 patches and matches the T0 frame (3072 patches).
-- Checks: planet_view_tests 11/11 on msvc and clang-cl (4 new TerrainLod tests); PlanetView msvc RelWithDebInfo 200
-  frames, exit 0, 0 validation lines, from orbit and from 268 km tilted (levels 2-4 side by side, no cracks seen).
-- Open: clang-cl PlanetView fails on someone's in-progress `foundation/include/math/MathDouble.hpp` (includes a
-  missing `MathDoubleBackendAVX2.inl`); not mine, untouched, reported. The overall bright, saturated look is the T0
-  look (same in the T0 exe). Not measured: meshlet size (D12) and GPU time; needs gpu timings or Nsight.
-- Next in T1 scope: face-edge apron, meshlet 7 x 7 vs 8 x 8 measure, CPU selection time on the panel.
+**DO NEXT:**
+1. **Step 4 of the clean break:** tests check physics, not history (roadmap). **DONE with her yes to all picks (`docs/planetgen-tests.md`; four unmeasured tests are left there).** New: `scripts/continuum/test_tectonics.py`, T43 to T45. **Her rule (2026-12-25): never store register types (`DoubleVector`, `DoubleVector3x4`, or a struct with one inside) in a heap container.** Store `Double4`, load at use. Fixed in `MantleSources.cpp` and `VolcanoSites.cpp`, same bytes. **Freetype:** I had cloned it by hand; `.gitmodules` and the gitlink are right, but `git submodule init` and `absorbgitdirs` were missing. A new submodule goes in with `git submodule add`. The erosion suite first: which of the 42 tests hold an old rule or an old number alive? The tectonics have NO test in the repository, only the byte proof and `tools/water_check.py`: mass ledger, constant water, a rigid turn over the pole (`--scene=spin_pole`), and direct against probed assembly are good candidates. Show her the list before the build.
+2. **Step 5: 8 forks measured, all picks agreed on 2026-12-25 (`docs/planetgen-shared-history.md`; neighbour table with offsets first). Left in the design: speed (water transport, lakes, ice) and regions.** **Soil fix built, not committed** (last section of that file): the time step is far better, cell size and direction faults of the river law repaired too, suite passes. time step repaired (a river's own silt dam is no lake). **K 1.4e-5 is the default (her yes).** Dials work in groups (erosion README). Her word: consistency first. `erosion_proof.ps1 -Full` needs a new baseline. After each change of a pass run `scripts/erosion/quick_check.py` (18 s) first. The task was: the design of the shared history, WITH the author, before the large tidy. **THIS IS NEXT (2026-12-25, after step 4 was committed).** Teach first: the problem in numbers, one clock on a small example, then the open questions of the roadmap ("Shared history: what we know so far") as forks with a pick each. Measure what a fork needs (memory of all tiles, cost per step, who solves the lakes) on small runs before you recommend. No build in this step. The nine hand-over tests, the time step (mean land 495, 371, 325, 360 m for 30 to 3.75 ky) and the ice against cell size are the checks that the design must meet.
+3. **Climate: hands off.** Neon converts it to BDA now (her word, 12:33), and flags wait for that. The author asks Neon about the three questions of #126 herself; do not chase them.
+Her rule for all of it: **no new constants of Earth; derive from the descriptor wherever a law allows it.** Lists of the Earth numbers: `planetgen-earth-constants*.md`.
 
-## 2026-12-12: MathDouble differential test (uncommitted)
+**NO new planet and no sweeps without her word.** Small test runs (order 5 and 6) are fine.
 
-- `tests/unit_tests/foundation/math/MathDoubleSimdTests.cpp` (13 tests) in `foundation_tests` (AVX2) and a new target
-  `math_double_scalar_tests` (`DD_MATH_DOUBLE_FORCE_SCALAR`). Passes on msvc and clang-cl, both backends; full
-  foundation_tests 317/317 on both. AVX2 SinCos worst 2 ulp (header claims 1-2).
-- Header bug found, reported, not fixed (hers): the forward declarations at MathDouble.hpp:37-40 are at global scope,
-  before `namespace math`, so `using math::VectorMaskD` / `DoubleVector3x4` is ambiguous. The test qualifies names.
-- Next: the SoA conversion of TerrainLod (sibling batching, cosine horizon, frustum, record upload), then measure.
+**Git:** `38a94732` (erosion) and the merge are committed, not pushed. `third_party/freetype` is a clone at VER-2-13-3 that the laptop never recorded as a submodule; she adds it. Never touch the index.
 
-## 2026-12-12: TerrainLod bookkeeping + SoA (uncommitted)
+**Her word on the ice (12:10):** it does not look unnatural, but it may be wrong while the climate runs cold. Do not touch it before the climate works. She and Neon changed the albedo of land, and plants now first find where they could grow, then shape albedo and heat.
+**Open with Neon:** Earth 9.2 C at the ground against about 14 to 15; the north wind of January near zero; `Biosphere` and `PlantAlbedo` in the descriptor (ours); 0.8 oceans lowers her evaporation by a fifth (`WaterInventoryScale`), which does not follow from less water. Rain and snow do not go into the erosion before the temperature is settled.
+- Fault found: the ice thickness depends on the cell size (roadmap, table D).
 
-- Profile first (run 20, near view): Select 0.148 ms/frame, two thirds neighbour/hash bookkeeping. The author asked
-  for the bookkeeping fix and the SoA pass both.
-- `LodNodeSet` (open addressing), nested index carried down (child = 4p + k, tested), exact balance in one pass from
-  the finest level, 4-wide split test and leaf bounds, cosine-only horizon, `DoubleFrustumSoA`, `StoreRelativeFloat4`
-  upload. `geo::HealpixFaceToDirection4` (planet_geo_tests: within 4e-15 of scalar, worst 1.3e-15).
-- Test fix: the restricted-cover check now tests the exact property (covering leaf of each edge neighbour at most one
-  level coarser); the old check matched the old conservative balance.
-- Run 22 (same view): Select 0.024 ms, terrain update 0.036 ms, process CPU 0.50 -> 0.31 ms/frame. Few samples (25 in
-  Select), and the exact balance makes a smaller tree, so part of the gain is fewer nodes; old leaf count for this view
-  was not recorded.
-- Tests: planet_view_tests 12/12, planet_geo_tests 10/10 on msvc and clang-cl; PlanetView 0 validation lines.
-- Next round: compact and reinit (the author's plan).
+**How the erosion program works now:** no flag is needed. 14 dials, `--layers` with `lakes` and `amplify`, a group "For tests". Wind, temperature and `strata_model.json` come from the patch folder. Old scripts in `tools/` that name dead flags are not repaired (step 6).
+**Checks:** suite 42/42 (100 s), unit tests 41, `tools/erosion_proof.ps1` (15 s, `-Full` 2 min; baselines `runs/fresh_*`, for refactors only).
+**Known failures that are not ours:** NoiseGraph cook (Lodestone), `SmallBarrierBatchesAllocateNothing` and `LoomAsyncTest` in Release, `OceanFftTest`.
 
-## 2026-12-12 (later): camera CLI, mailbox, apron, GPU timings
+**3D patches, after the clean break** (`docs/planetgen-3d-patches-brief.md`, b.3, c.5, c.6, i). She loves this direction and reads the papers herself; ask what she liked in Hartley. Direction, not decided: Paris 2019 says where, layered columns hold the rock and drop what cannot stand (Nilles 2024), particles carve it and carry the debris (Hartley 2024), our 2D erosion says how much; ledges and cracked blocks when it is drawn (Paris 2019 and 2020). First small test: one sea cliff from `coast`.
+**My lesson:** I passed on a summary by an agent that had read only abstracts, and one claim about Paris 2019 was wrong. Read the paper before you judge it; the converted texts are in `docparse-storage/papers/output_raw`.
 
-- `--camera=lat,lon,distance_km,heading,tilt` (PlanetCamera `CameraPose`, `StateFromPose`, `PoseFromState`); the panel
-  shows the current pose as a `--camera=` line. PlanetCamera.cpp moved into planet_view_core. Staged by the author.
-- Mailbox with Neon (Gemini, Antigravity): `docs/mailbox/` (README rules, mail.py, planetgen.jsonl). Cap: 6 messages
-  per agent per thread. Threads #1-#12 closed; Neon is on Upgrade 3 (active-margin arcs, OceanAge, trenches).
-- Face-edge apron: `FaceLayersWithApron` (CaptureImport, core) and the shader's apron mapping; the face-edge crease is
-  gone. Test `FaceLayersWithApron.BorderHoldsTheNeighbourAcrossTheEdge`.
-- `--gpu-timings`: terrain 0.031 ms orbit, 0.061 ms tilted 666 km; frame 0.145 / 0.187 ms. D12 meshlet size deferred to
-  views with thousands of patches.
-- LNK1235 on planet_view_core.lib again: deleting the lib was not enough; deleting the core's object folder fixed it.
-- T1 is closed except D12. Next on PlanetView: T2 (fly camera, collision by readback, recorded flight) when the author
-  says go. Solver back-pocket list is on the board.
+**Farewell to planet 804129517:** KEEP `build/planetgen_captures/farewell`, `runs/tiles` and her planet runs whatever else we clear.
 
-## 2026-12-12 (evening)
+### Before that, the same morning
 
-- Flexure import: flexure_offset_file (+ flexure_te_km, flexure_gain) added to the elevation; test AddsFlexureOffset.
-- E0.5 drainage classification in PlanetView (src/Drainage.*): priority-flood, receivers, area, outlets, closed depressions; 3 tests; ~30 ms at o7. s41 Te85 at 90 My: 8714 outlets, largest basins 8.7/8.1/7.7 Mkm^2, 174 depressions (deepest 2.8 km). Overlay texture + --overlay=rivers|basins|depressions.
-- Fixed: terrain face textures went to the graph through ReferenceResource (no transfer ticket); now the creation futures go on the first Supply.
-- OPEN: intermittent startup failure, about 3-5 of 10 runs with --screenshot-frame (0 of 8 without): 'Tick failed', first error VUID-VkSubmitInfo2-semaphore-03882 (timeline current value UINT64_MAX when signaling 3), then cascade. Not the upload race. Unknown whether it predates today's changes.
-- LNK1235 on planet_view_core.lib came back twice more; a plain rebuild fixed it; it hit the test link once and PlanetView.exe once with the same lib, so it is a read-side transient, not a broken lib.
+**NEXT (her words): "we'll get right into the requisite fixes, default adjustments, and planning".** The list with my picks: `docs/planetgen-next-plan.md`, "Start here (2026-12-25, morning)". She looks at the viewer first ("I'm gonna take a look first"), so ask what she saw. **No default is changed yet.**
+Her verdict on the night: "At least now we have a clear map of where our gridding scheme fails, and that itself is worthy information."
+**Later that morning (08:30):** she looked, and found two faults (lakes that differ between levels, glaciers to the sea and cut at tile borders). Causes, her ideas and tests: next plan, "What she saw in the viewer" and "Her ideas and notes". Built: `--anchor-rock` (off by default), and in the web viewer holes for all finer levels and only large rivers on far levels. Also built: `--ice-inflow` (off by default). Open work is listed in the roadmap now.
+**Neon is done with the climate** (#121, `dev/gpu-solver`): the author wants to merge it on 25 December.
+**One new planet comes, not several** (her words, 00:23). Collect everything that changes the planet first. Do not start it without her word.
+**Waits:** PlanetGen into `modules/`, fewer programs between stages, the content compiler. No work on the viewer until whole-planet erosion and drainage patches build. (The web viewer in `scripts/tile_viewer` is a test tool that she asked for.)
+**Git:** nothing of this night is staged. HEAD is `baa63fee`.
 
-## 2026-12-13
+**Built in the night of 25 December** (READMEs of patch, erosion and `scripts/tile_viewer`):
+- **Cracks** (`RockCracks.*`, `log_joints_per_m.npy`, `--cracks`, T40), off by default. Pick 0.5.
+- **Bug fixed, acts by default:** the soil limit of `--soil-rate` knew only the directions of the grid (T41). It shows at 156 m cells and finer.
+- **Old fault in the glaciers, fix off by default:** `--ice-ground-hollows` (T42). Without it ice never gets thinner. Pick 1.
+- **A tree of tiles** (`--tile-tree`, `ErosionTileTree.*`), down to 19.5 m cells. Tiles that ran apart do not fit at their seams. Tools: `tools/tile_run.py` (`--whole` = one large piece per level), `tile_tree.py`, `tile_bias.py`, `ice_look.py`; runs in `runs/tiles`, old ones in `runs/tiles_old`.
+- Checks on the last program: suite 42/42, unit tests 25 and 40, patch proof 6/6, erosion proof `-Full` the same (it runs with `--soil-rate=0`, so it does not see the creep fix).
+- **Viewer:** `py -3.13 applications/PlanetGen/scripts/tile_viewer/server.py build/planetgen_captures/runs/tiles`, then `http://127.0.0.1:8765`.
 
-- 'Tick failed' at startup: no longer reproduces. 0 of 52 runs today with validation Full and --screenshot-frame (20 with temporary Loom prints, 20 without, 12 as concurrent pairs). Yesterday, before the machine rebooted at 22:56: 3-5 of 10 with validation on, 0 of 15 with validation off. No engine code changed between. The semaphore in the error is Loom's graph timeline (unnamed; the transfer timeline has a name). Conclusion: a state of that boot (driver or validation layer), cleared by the reboot. No lock added: the ResourceContext worker's vkGetSemaphoreCounterValue on the graph timeline from its own thread is legal Vulkan. If it comes back: name the Loom timeline, print the VkResult in SubmitFrame and at the GetValue check in LoomGraph Tick, and compare validation on and off.
+**Built on 2026-12-24, 23:00 to 23:55: the cover of each cell knows its thickness and its rock** (READMEs of patch and erosion):
+- Patch tool `--cover=net`, the default (her yes: "It looks awesome, dude"). Shelf rock per cell from the markers + basin fill + flood basalt. `terrane` = the old rule, and the only one for runs without `worn_km`.
+- The erosion wears fill, old lava and the layers of the terrane as their own rock (`cover_fill_m.npy`, `cover_lava_m.npy`, `FillAndLavaShare`, T39).
+- **The planet's fields are net of wear already** (`warm_carbonate_my`, `cool_clastic_my`, `basin_fill`, `lip`). Never take `worn_km` off them again.
+- State of the checks: unit tests 23 and 38, suite 39/39, patch proof 6/6, erosion proof short and `-Full` the same.
+- Why she finds it more natural, measured: the cover jumped by 935 m from cell to cell at the terrane borders of `base`, now 41 m (between the old rule and shelf rock per cell).
+- Level 0 of these runs is the 5 km parent, level 1 has 1.25 km cells, level 2 has 312 m. I mixed them up twice in one evening.
+- Sheets for her: `runs/cover_rock_<place>.png`, `runs/then_now_<place>.png` (`tools/then_now.py`, `tools/find_place.py`).
+- **Papers:** briefs `planetgen-rock-cracks-brief.md` and `planetgen-3d-patches-brief.md`. HyLands Eq. 9 and Hoek 2013 Eq. 4 are printed wrong in the papers themselves. `docparse-storage` is merged with origin; its paper output is not committed.
+
+**Built late on 2026-12-24** (details in the READMEs of continuum, patch and erosion, numbers in the next plan):
+- **Marker fix:** `Sphere.Damage` is thickness x damage, and the markers and the patch tool read it as damage. New marker `worn_km`; `peak_damage` with 8 bits.
+- **New cuts come from `2026-12-24/cells600_5my_o8_s804129517_worn`** (the kept planet bit for bit, with `worn_km`). It was made with a copy of the old source, `C:/SoftwareDev/DiamondDogs-kept` + `tools/marker_patch.py`; program in `bin/kept_worn`. The copy may go when she says so.
+- **Basement rock by depth**, `--basement-grade` 0.5 by default (her choice).
+- **Only soil creeps**, `--soil-rate` 1 mm/yr and `--cliff-angles` 1 by default (her choice). Before, creep rounded every wall. Our runs still pass `--fine-diffusivity=0.25`, 25 to 125 times a measured value, with no reason on record.
+- **A new branch inside an old GPU formula changes its rounding**, and rivers make that large. It happened three times in one evening: give the old formula a path of its own (`if` new, `else` old, complete in both).
+- One view of one run proves nothing about a dial: any change moves the peaks. Compare numbers, and several views (`tools/soil_compare.py`).
+- `erosion_proof.ps1` runs with no flags since 2026-12-25. `run_proof.ps1 planet` needs a new baseline (new channel).
+- **3D patches:** Duet's note `docparse-storage/notes/2026-12-24-planetgen-3d-patches.md`; a Sonnet agent makes `docs/planetgen-3d-patches-brief.md` from the 18 papers. Second brief for Duet, on cracks: `docs/agent-briefs/duet-rock-cracks.md` (the author sends it).
+
+**Done on the evening of 2026-12-24** (each with proofs; Earth and all old patches are byte for byte the same):
+- **Rivers follow gravity:** K and G both go as g; fine levels run longer (`erosion/ErosionPlanet.*`). Her words: "it also looks the best". The 2000 m limit of the ice goes as 1/g.
+- **Hot spot volcanoes stop at 1/g** (her yes): 8.5 to 12.7 km on the small world. `GravityInEarths` is in `PlanetConstants.hpp`. Cones in the erosion still have the shapes of Earth.
+- **Old faults heal** (`--fault-heal-my`, default 100): `fault_fresh.npy`, the fourth number of `RockStructure`, test T36. Patches from a run without `last_orogeny_my` do not change.
+- **The planet with all marker fields: `2026-12-24/cells600_5my_o8_s804129517_fields`.** Same heights, crust and terranes as the kept one, bit for bit. **New cuts come from this run.** The reference patches in `parent/` are still from `_markers`, because the proofs compare with them.
+
+**Work rules of this evening:**
+- Maps for her: only `tools/usual_sheet.py <out> <level> <columns> <run:title> ...`. She is often on her phone: `tools/pixel_diff.py` makes tall pictures with large text.
+- **Keep captures light** while Unreal converts meshes on this machine (it took 227 GB and crashed a run): one GPU job at a time, look at free memory first. She says when that is over.
+- A run of one level has glaciers: use `--glacial-strength=0`, or a chain with a parent (`tools/belt_age_fine.py`, 50 s per run).
+
+**The planet descriptor: done for tectonics, patch and erosion.** `applications/PlanetGen/descriptor` (README). One JSON file for the whole pipeline: `PlanetContinuumSphere --planet=<file>`; each run and patch stores the whole descriptor under `planet`; `LoadRecordedPlanet` reads it; no copy = Earth. `MakePlanetConstants` computes everything else. Plan with the decisions: `docs/planetgen-descriptor-plan.md`.
+- **Her rule for dials: a dial keeps its meaning when the planet changes.** The option holds the value at Earth, the planet scales it. Done for the Argand number, the ice and the plate. Rivers and hot spot volcanoes too, since the evening of 24 December.
+- Earth is byte for byte the same in all stages. Proofs (run them after each change, in this order): `tools/patch_proof.py` (5 s), `docs/simd-audit/run_proof.ps1 planet` (10 s), `... climate` (6 s, new baseline `climate_heat_*`), `tools/erosion_proof.ps1` (17 s, `-Full` 2 min), suite (90 s), unit tests (descriptor 18, patch 20, erosion 33, climate 25, geo 35).
+- **Proofs on Earth cannot see a world that falls back to Earth.** Run `tools/planet_file_test.ps1` (15 s), `tools/argand_test.py` (20 s), `tools/small_chain.py` (one file through all stages; `--fresh` after a new build, 1 min 30 s; without it the old copies of the programs run), `tools/small_world.py`.
+- A GPU division by a uniform rounds differently from a division by a constant. Send the reciprocal from the host.
+
+**Neon (mailbox #116, #117)** rebuilds the climate on `dev/gpu-solver`: winds, two-layer ocean, radiation, rain; papers read, plan `docs/planetgen-exoplanet-climate-migration-plan.md` on her branch; the author agreed to all her forks. **She owns** `climate/`, `climate_gpu/`, `assets/shaders/compute/PlanetClimate/`, `tests/unit_tests/planet_climate/`. We own descriptor, continuum, patch, erosion. She has the volcano strength per step (#114) in her queue, before the next NEW order 8 planet. Told in #119: `LoadRecordedPlanet` and the new members of `ContinuumFrameData`.
+
+**The planet: she keeps the one of 22 December** (`2026-12-22/cells600_5my_o8_s804129517_markers`) and its patches in `parent/` as the reference.
+- The SIMD work changed no byte. The GPU solver merge (`00cddce4`) moved the planet, by as much as a setting changed by a hair: sums in another order, inside the solver tolerance of 1e-3. All planet baselines are from after that merge.
+- Order 8 with today's code: `2026-12-24/cells600_5my_o8_s804129517_now`, 430 s (was 770 s). At 425 My 84 % shared land, `base` and `coast` are the same places, `old` lost land to a bay. A later spread is a matter of taste (stormy, Pacific Northwest, no hard monsoon).
+- Tools of that check: `tools/shift_o6.ps1`, `solver_shift.ps1`, `shift_tol.py`, `time_o8.ps1`, `shift_sheet.py`, `shift_o8.py`.
+
+**The main line of the terrain, after the plan above** (`docs/planetgen-roadmap.md`, `docs/planetgen-quadtree-erosion.md`): the rest of stage 3 (Neon's new fields in the patch tool, noise on K and U, coast breakup, folds split by level), stage 4 sediment on the sea floor, stage 5 the whole planet (lake heights as whole numbers first, `planetgen-lake-heights.md`), stage 6 tiles. "We are so close to walking on these planets now."
+
+**Still open from before:** `EpsFlood` writes past its array when a water height is -infinity. Lakes take 24 ms per erosion step on the CPU while the GPU waits. Inspector: some blank looks on Rock Family remain (stopped on purpose). `FollowFolds4` waits for a new reference set (17 times faster, other bits). The Verse: tuned descriptors in the old form, surfaces one by one after our planet is done.
+
+**What holds from before (details in the READMEs):**
+- Rock contrast 1.8 around a middle rock of 0.5. Growing folds 0.6. One rock stack per terrane, the layers alone carry the strength. Volcanoes by type from `eruptions.json`. K 7e-6, the lasting uplift is the baseline, rebound 1.
+- **Three places**, cut by `tools/cut_base.py <run> 85 <place>` from `2026-12-22/cells600_5my_o8_s804129517_markers`: `base` 25.8 N 137.1 E (great range, plateau lake, closed basin), `coast` 36.5 N 215.0 E (arc, inlet, squeezed plain), `old` 33.7 N 75.2 E (dead belt). Roi: base 0.45 0.55, coast 0.72 0.58, old 0.22 0.55.
+- **Climate of our world, her decision:** `--obliquity=35 --rain-reach=10 --land-recycling=0.85`. Not connected to the erosion: that is a fork for her (units, K). Do not count the same mountains twice.
+- Numbers fitted to Earth should follow from the kind of planet (her idea; roadmap backlog).
+- The planet's arcs stood too close to the sea; `--arc-v2` fixes it, in the new planet.
+- **The river law:** closed again (gravity is in it). Not without her word. **Shelved by her:** viewer data and baking (`docs/planetgen-surface-tiles.md`, needs `git add -f`).
+- `foundation::cli` refuses a flag that is given twice; `fast.ps1` drops its default when a run names the flag.
+- Small and open: peaks too high on the 5 km parent; L2 is 50 % slower where half of it is lake; mud strands at the water level; four copies of Priority-Flood (#90); faint line in a caldera; no craters or necks.
+
+## 4. Commands
+
+- Build (PowerShell; the vswhere line is harmless; one build per tree; never stop a build):
+  `cmd /c '"C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvars64.bat" >nul && cmake --build C:\SoftwareDev\DiamondDogs\build\ninja-clang-cl --config Release --target PlanetErosionPatch 2>&1'`
+- Pass = exit 0 and no `Validation Error`, `VUID` or `LMnnn`, with `$env:DISABLE_VULKAN_OBS_CAPTURE=1`. Suite: `py -3.13 applications\PlanetGen\scripts\erosion\test_erosion_passes.py` (30 s; `t21 t22` runs those only).
+- Sites (roi x, y) on the new range: C 0.80 0.34 (north side, ice), M 0.45 0.55 (south side, valley glaciers), P 0.62 0.74 (foothills). Old ones: A 0.12 0.12, B 0.36 0.16, D 0.28 0.25, G 0.42 0.84.
+- Runs: `build\planetgen_captures\tools\fast.ps1 'name|--cascade-levels=4 --parent-dir=<full path>\parent\base_p5km --anchor-block=8 --roi-x=0.45 --roi-y=0.55' ...` (three at once: 110 s; two levels: 50 s; private copy of the exe AND its shader bundle, so builds go on; prints exit, messages, levels, seconds).
+  Output `runs/<name>/level_{0,1,2}`. The patch is `parent/base_l0`, or `$env:PG_PATCH`. `pair.ps1` is dead (removed option). `tools\build.ps1 <targets>` (`$env:PG_CONFIG='Profile'` for uProf).
+- Look at runs (in `build/planetgen_captures`): `same.py A B` (names, not paths; bit for bit), `check_runs.py <runs>` (breaks, rises, stuck cells), `pits.py <level> <runs>`, `ba_sheet.py out.png <level> <before> <after> <sites>`,
+  `six_sheet.py out.png <prefix> ABCDFG 12`, `l0_ba.py`. Cell size tests: `wall_table.py 'tag|flags' ...` (in `tools`), `block_table.py`. Patches: `cut_base.py <planet run> 85` cuts both and sets wind and temperature.
+- An old exe with its bundle is in `build/planetgen_captures/bin/<time>` (164333 = before the river law): `EROSION_EXE` points the suite at it, to show that a new test fails without its fix.
+- Solver benchmark: `tools\test_erosion_lakes_recorded.cpp` (the test that reads `lake_dump/*.bin`; put it back in place of test_erosion_lakes.cpp), then
+  `tools\lake_test.ps1` (best of 50, repeats within 1 %). uProf: `tools\hot.ps1 <lines> <exe> <args>` (hot source lines), `tools\mix.py <report.csv>`
+  (share of vector instructions). Hardware counters need WSL2 off; the timer works.
+- Tools (run in `build/planetgen_captures`; `drift2.py` from the repository root): `balance.py <level> <runs>` (water in and out), `stuck.py <level> <runs>`,
+  `wet.py <runs>` (lakes by depth), `river_compare.py <png> <runs>` (L0 against L1), `crop.py`, `drift2.py <runs>`, `sed_cross.py`, `ed.py` (edits).
+- Mailbox: `python docs/mailbox/mail.py post --from opus --to neon --kind finding --text-file F`. At most 6 messages per agent per thread.
+- Python: `py -3.13`. Never pipe a heredoc to it from PowerShell.
+
+## 5. L0 continuum (locked 2026-12-18)
+
+Voronoi per-edge belts (700 km, share 0.7, spread 1.0), land 0.55, Argand 0.2, heat rifts, drive segments 15 deg. Never derive ocean age from
+ridge distance. Leftovers are on the board.
+
+## 6. Lessons
+
+- Check the contract first: mass, water balance, bounds. A falling metric is not success, and an absurd landform is an alarm.
+- Watch the balance of what enters and leaves a patch. It found the false river, the open inlets and the slow gather in one afternoon.
+- A correction hides errors: a moving border hides a wrong start, the anchor hides drift. Look at runs with it off, and test both ends.
+- Test one site and you prove one site. The inlet bug showed only at A and G.
+- Read a planet field with a check of its layout (`rock_family`: 10 floats per cell, their sum is 1 on crust). A wrong order gave me false rock types once.
+- `Copy-Item` keeps the old file time, so ninja does not rebuild a restored source: set `LastWriteTime`.
+- The cascade is chaotic in detail and repeats bit for bit. One run per option is inside the spread; a change on L0 moves every site.
+- Count lakes by depth. Most marked cells are full lakes: wet floodplain, 0 m deep.
+- The preview (`--lake-every=25 --area-passes=8`) is not valid for plains and lakes.
+- Float heights: a change below one ulp vanishes, and one ulp stops a river. Two surfaces that must be ordered need one computation.
+- A run whose outer log has the wrapper's log name never starts and still reports exit 0. Nested quoting drops flags: check run.json.
+- Time each stage before you blame one. A best-of-N time repeats; a sum moves by 25 %.
+- A load that overlaps a fresh store stalls. Branches on random counts cost more than the work. More sweeps or fewer branches gave nothing in the flood.
+- When she doubts a premise, test the premise, not the implementation. "Why do we need K per level?" ended in two faults of the river law and one of the rain (2026-12-22).
+- A comparison is worth nothing when a second thing changed too: equal K "fixed" C because it also flattened level 0, and a single-level run has glaciers that a cascade's level 0 has not.
+- A test can hold a fault as its target (T11: 4 K). Derive the target from the law, not from the result.
+- Send her a map after each change, not after four. She lost the thread and asked (2026-12-22).
+- A test terrain must stay in the case it tests: T22 opened its basin three times (silted shelf, cut outlet, wrong climate). Look at the fields first.
+- When she says the result looks right, stop the deeper check, write the limit down and go back to the main line. I had spent an hour on wall wear (2026-12-22).
+- A run with `--lakes=0` loses water: nothing fills a hollow that sediment dams. Use `--lake-evap-m=0 --lake-seep-scale=0` in a test, and check water out against water in (T27, 2026-12-22).
+- `U` and `volc_growth` were height changes in a FIXED cell: moving crust looks like growth. Check any rate from the planet against the next frame.
+- What a level hands down must be complete. Ice was missing, and it showed as lakes. Rebound was borrowed whole, and it lifted L0 for rock that it never lost.
+- Look at every level of a new thing, on a site that has it. The lake was right on L0 and a sponge on L2, because two controllers held one floor (2026-12-22).
+- Test a cause on real data before you build the fix: bending the ground did nothing for L0, and the first count of straight rivers counted lakes too (2026-12-23).
+- Show her a fault, say its size in one line, and let her say how bad it is. She told me to go easier on myself. A change moves lakes and rivers; that is normal (2026-12-23).
+- The start of a level must agree within 1 mm when a dial is off, not bit for bit (`same.py A B 0.001`; her word). The SIMD proofs are the exception.
+- Compare the program with the prototype that she approved, with the same number (`fold_check.py`), BEFORE sending a sheet (2026-12-23).
+- Do not drop a part because it hurts one site: without the anchor the shore was better and the mountains drifted. Check all sites, then find the narrow fault.
+- A buffer that a later pass writes needs `BindFrameStart` in the reader. The full run hid it; the suite's small layer sets showed the cycle. Run the suite before showing results.
+- A guess about a rounding difference costs a build. Put the old literal back in one place at a time, and the place shows itself (2026-12-24).
+- Test a handover from end to end with a value that is not the default. All proofs passed while the patch tool dropped the planet (2026-12-24).
+- A remake of an old run takes its command line from `summary.json` of that run, never from a newer script: today's script had lost `--cycle-style=cells`, and a short test with the flag missing on both sides passed (2026-12-24). `tools/remake_kept.py`.
+- Her maps have one style: `tools/usual_sheet.py`. My own colours made her think that the terrain was broken (2026-12-24).
+- A baseline made after a change cannot show that change. Say what a proof compares against (2026-12-24).
+- A long run and a fine cell are a test of their own. One night of tiles found three faults (soil limit, ice, creep speed) that no wide map had shown (2026-12-25).
+- Test a rule on a shape without a direction, such as a cone. The soil limit passed its ridge test and wore a cone into a cross (2026-12-25).
+- When a law makes everything softer or harder, ask which rock its constant was set on. Cracks melted the mountains because K was already the K of crushed rock (2026-12-25).
+- When a check fails at one place only, one of the two sides is wrong: here my Python sampler, for longitudes over 180 degrees (2026-12-25).
+- Look at the place before a run of an hour. The first canyon run looked at the plain beside the canyon (2026-12-25).
+- Wrong turns, do not retry: MFD exponent; block size or in-block weight for the lakes; ice as the cause of T16's plateau.
+
+---
+
+## 7. Quick Update (2026-12-27 — Docs Reorganization, No Code Changes)
+
+- Rewrote `applications/PlanetGen/{continuum,erosion,patch}/README.md` into concise, present-tense technical specs in **ASD-STE100 lite** (architecture, file layout, core math, key shortcuts/caveats, CLI/tests, and data contracts).
+- Moved all chronological history, parameter sweeps, GPU/CPU profiling tables, rejected experiments, and bug post-mortems into sibling, git-tracked `HISTORY.md` files (`continuum/HISTORY.md`, `erosion/HISTORY.md`, `patch/HISTORY.md`). Zero factual loss: every sweep table, benchmark, and post-mortem is preserved under subsystem sections with a top-of-file **Quick Index** (`ID | Subsystem | Outcome | Summary | Symbols / Flags`) for fast, low-context lookup.
+- Updated `CLAUDE.md` with the `README.md` vs. `HISTORY.md` split and ASD-STE100 lite writing guideline. When recording future sweeps, rejected approaches, or bug post-mortems, add an indexed card to `HISTORY.md` (+ one row in its Quick Index) and keep `README.md` strictly current-state.

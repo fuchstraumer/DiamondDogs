@@ -131,4 +131,40 @@ internal float HarmonicEdgeCoeff(float cA, float cB)
     return (sum > k_TinyEps) ? (2.0f * cA * cB / sum) : 0.0f;
 }
 
+static const float k_OceanBlendKm = 20.0f;
+static const float k_ArcNoDistKm = 1.0e9f;
+
+// Evaluates effective volcanic arc strength from propagated (seedStrength, marginDistKm, localPeakKm, 0).
+// The slab geometry shapes the propagated subduction signal into a Gaussian band centered at the
+// ocean-age-driven localPeakKm = slabDepthKm / tan(localDipRad) with half-width ArcBandWidthKm.
+internal float EvaluateArcStrength(float4 arcState)
+{
+    if (arcState.y >= k_ArcNoDistKm * 0.5f || arcState.x <= 0.0f || arcState.z <= 0.0f)
+    {
+        return 0.0f;
+    }
+
+    const float delta = (arcState.y - arcState.z) / Uniforms.ArcBandWidthKm;
+    const float band = exp(-0.5f * delta * delta);
+    // 0.5x amplitude calibration keeps the scale of --arc-rate and of the marker thresholds.
+    return 0.5f * arcState.x * band;
+}
+
+// Crust that an arc adds, at most 0.35 km/My. It tapers to zero at 78 km of thickness.
+internal float ArcGrowthKmPerMy(float arcStrength, float thickKm)
+{
+    return min(Uniforms.ArcDepositRate * arcStrength * saturate((78.0f - thickKm) / 42.0f), 0.35f);
+}
+
+// Unified elevation law (km) shared by Atlas, coastline mask, denudation sink, volcanic height limit, and C++ export.
+// Trenches (oceanStateY on T <= 20 km) are subtracted after the 20 km Airy blend so coast-ramp trenches stay visible.
+internal float UnifiedElevationKm(float tVal, float oceanElevKm, float oceanStateY, float flexOffsetKm, float dynTopoKm)
+{
+    const float elevPerT = Uniforms.CrustBuoyancy;
+    const float airyElev = (tVal - Uniforms.T0Km) * elevPerT;
+    const float seamountElev = oceanElevKm + tVal * elevPerT;
+    const float trenchKm = (tVal <= k_OceanBlendKm) ? oceanStateY : 0.0f;
+    return lerp(seamountElev, airyElev, smoothstep(0.0f, k_OceanBlendKm, tVal)) - trenchKm + flexOffsetKm + dynTopoKm;
+}
+
 

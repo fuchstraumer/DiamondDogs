@@ -9,7 +9,7 @@ Atlas panel so you can pick a favorite world at a glance.
 
 Example:
     C:\\Python313\\python.exe applications\\PlanetGen\\scripts\\continuum\\seed_sweep.py ^
-        --seeds 1-8 --land-fraction 0.55 --palette steppes --order 7 --span-my 350
+        --seeds 1-8 --land-fraction 0.55 --order 7 --span-my 350
 """
 
 from __future__ import annotations
@@ -133,14 +133,11 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Run a PlanetContinuumSphere seed sweep and stitch an Atlas contact sheet.")
     parser.add_argument("--seeds", default="1-6", help="Seed range or comma list, e.g. '1-8' or '2,5,9,14'")
     parser.add_argument("--land-fraction", type=float, default=0.55, help="Initial land fraction (default: 0.55)")
-    parser.add_argument("--palette", choices=["earth", "steppes"], default="steppes", help="Atlas palette (default: steppes)")
     parser.add_argument("--order", type=int, default=7, help="HEALPix order (default: 7)")
     parser.add_argument("--span-my", type=float, default=350.0, help="Simulation span in My (default: 350)")
     parser.add_argument("--capture-every-my", type=float, default=50.0, help="Capture cadence in My (default: 50 for fast sweeps)")
-    parser.add_argument("--basal-drag", type=float, default=1e15, help="Basal drag in Pa s/m (default: 1e15)")
-    parser.add_argument("--argand", type=float, default=3.0, help="Argand number Ar (lower = taller/narrower mountains, higher = flatter plateaus; default: 3.0)")
+    parser.add_argument("--argand", type=float, default=0.32, help="Argand number Ar (lower = taller/narrower mountains, higher = flatter plateaus; default: 0.32)")
     parser.add_argument("--rift-onset", type=float, default=0.15, help="M1 rift onset strain (default: 0.15)")
-    parser.add_argument("--sheet-scale", type=int, default=1, help="Sheet scale 1..4 (default: 1)")
     parser.add_argument("--dump-raw-final", action="store_true", default=True, help="Dump raw frames for the final 25 My (default: on)")
     parser.add_argument("--no-dump-raw", dest="dump_raw_final", action="store_false", help="Disable raw frame dumps")
     parser.add_argument("--validation", choices=["none", "full"], default="none", help="Vulkan validation (default: none for fast sweeps)")
@@ -158,7 +155,7 @@ def main() -> int:
     today = dt.date.today().isoformat()
     lf_tag = f"lf{int(round(args.land_fraction * 100)):02d}"
     out_root = (args.out_dir or (
-        REPO_ROOT / "build" / "planetgen_captures" / today / f"sweep_{args.palette}_o{args.order}_{lf_tag}"
+        REPO_ROOT / "build" / "planetgen_captures" / today / f"sweep_o{args.order}_{lf_tag}"
     )).resolve()
     out_root.mkdir(parents=True, exist_ok=True)
 
@@ -175,21 +172,19 @@ def main() -> int:
         else:
             cmd = [
                 str(args.exe),
-                "--scene=noise_earth",
                 f"--order={args.order}",
                 f"--seed={seed}",
                 f"--land-fraction={args.land_fraction:.3f}",
-                f"--palette={args.palette}",
                 f"--span-my={args.span_my:.1f}",
                 f"--capture-every-my={args.capture_every_my:.1f}",
-                f"--basal-drag={args.basal_drag:.6g}",
                 f"--argand={args.argand:.4g}",
                 f"--rift-onset={args.rift_onset:.4g}",
-                f"--sheet-scale={args.sheet_scale}",
                 f"--validation={args.validation}",
                 f"--out-dir={seed_dir}",
             ]
-            if args.dump_raw_final:
+            if not args.dump_raw_final:
+                cmd.append("--no-dump-raw")
+            else:
                 raw_lo = max(0.0, args.span_my - max(args.capture_every_my, 10.0))
                 cmd.append(f"--dump-raw-window={raw_lo:.1f},{args.span_my + 1.0:.1f}")
 
@@ -207,7 +202,7 @@ def main() -> int:
 
     grid_path = out_root / "sweep_atlas_grid.png"
     title = (
-        f"Seed Sweep | palette={args.palette} | order={args.order} | "
+        f"Seed Sweep | order={args.order} | "
         f"land_fraction={args.land_fraction:.2f} | span={args.span_my:.0f} My | seeds={args.seeds}"
     )
     build_contact_sheet(entries, grid_path, args.cols, title)

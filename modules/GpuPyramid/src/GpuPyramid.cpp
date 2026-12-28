@@ -249,7 +249,7 @@ namespace pyramid
         }
     }
 
-    MipTarget::MipTarget(std::unique_ptr<MipTargetImpl>&& _impl) noexcept : impl{ std::move(_impl) } {}
+    MipTarget::MipTarget(std::unique_ptr<MipTargetImpl>&& impl) noexcept : impl{ std::move(impl) } {}
     MipTarget::~MipTarget() = default;
 
     uint32_t MipTarget::DispatchCount() const noexcept
@@ -343,7 +343,7 @@ namespace pyramid
         return std::make_unique<MipGenerator>(std::move(impl));
     }
 
-    MipGenerator::MipGenerator(std::unique_ptr<MipGeneratorImpl>&& _impl) noexcept : impl{ std::move(_impl) } {}
+    MipGenerator::MipGenerator(std::unique_ptr<MipGeneratorImpl>&& impl) noexcept : impl{ std::move(impl) } {}
     MipGenerator::~MipGenerator() = default;
 
     bool MipGenerator::HasFastPipeline() const noexcept

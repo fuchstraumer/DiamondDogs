@@ -93,6 +93,8 @@ CLAUDE.md ("Working with this author") has the rules. This file has the reasons 
   every agent, as an engine does to a team of engineers: when you find a bug there, fix it, test it, and update the
   module README. Do not leave it for an "owner". Lodestone source and her reserved design areas still need her yes.
   The exception is RhiResources: its atomic, async design has a subject-matter agent, so report bugs there to her.
+  Since 2026-12-23 that agent owns the module in full, the transfer system included ("that really only applied when the
+  engine was tiny"). It fixes problems there without asking first, and reports them.
 
 ## Tone
 
@@ -201,11 +203,19 @@ CLAUDE.md ("Working with this author") has the rules. This file has the reasons 
   counts as the verification, a one-off that does not repeat is closed, and small leftovers go to the handbook, not to
   another round. She values the side work ("I appreciate you taking this digression"), and she also wants the main
   line (Loom) to move. Offer to close, with what is left, rather than proposing more checks.
+  Again on 2026-12-17: after the solver went 345 -> 137 s and the last lever measured at a few percent, she closed
+  performance ("we got huge returns already"). When the remaining wins are small and need riskier changes, say so and
+  offer to stop.
 
 - **She wants her hands back on the shaders** (2026-11-26). After a week where agents wrote the Loom port, the atoll
   work, the live map, the tooling, rifting and the erosion budget, she said she is "losing touch with these shaders".
   For new GPU passes in an area she owns (PlanetGen erosion next), give her walkthrough blocks to type, even if she
   only transcribes them, and review what she writes. Tested blocks, with the why, are the right shape.
+
+- **Show the work as it goes** (2026-12-22). After a long quiet stretch with four changes and no image she wrote "I feel like I've lost the thread
+  of your work", and she called the missing output worrying. Send a map or a picture after each visible change, with two or three plain lines. On a day of
+  split attention, give her a review list that says what to look at in each file and why. When a side track (performance, that day) grows, name it and go back to
+  the main line before she has to ask.
 
 - **Exploration is part of the work** (2026-11-29). On a Sunday off she stewed on direction, then spent hours on
   geology tangents (New Zealand, Washington, rias) and loved it: "learning and exploration and fascination with this
@@ -213,3 +223,15 @@ CLAUDE.md ("Working with this author") has the rules. This file has the reasons 
   could grow. A quick demo on data we already have (the slice, the ocean-order layers, rias from a sea-level knob)
   lands better than a plan. She wants her "aha" moments written down verbatim in the planning docs, so ideas survive
   compaction. When she says "don't look" at her WIP code, don't read it; wait for her ping.
+
+- **Ask whether a fault matters before you chase it** (2026-12-22). I chased a cell size error in the river law for an hour while the map already looked right to her: "You might be overthinking this a bit". Show the map, say
+  the size of the fault in one line, and ask. Report idle ideas only after they are tested: she liked one that turned out wrong.
+
+- **Physics needs an art dial** (2026-12-22). She asked for one number for the strength of the isostatic rebound, for "planetary art direction of orogeny". Give each new physical process such a number, with 1 = physical, and
+  show her a sheet of three or four values side by side. When she cannot choose between two, take the one she leans to, say so, and keep the other one switch away.
+
+- **Her doubt about a premise is data** (2026-12-22). She asked why rock strength needs a value per level and called it "brittle and prone to failure". She was right: the
+  factors hid two faults. Do not defend the premise. Test it the same turn, show the numbers, and say plainly when she was right and when an earlier answer was wrong.
+
+- **Coming off the throttle is work too** (2026-12-25). After weeks of new passes, each one "off by default, old bytes the same", she named the cost: tests against a dated model, flags that only scripts know, numbers that nobody chose, and too much to keep in the head. "Clean the code, maintain it, tend to it, make it pretty".
+  The agent should say this before she has to: when switches, old paths and parity rules pile up, stop, count them, and offer a clean-up round. She may call her own long thought "rambling"; it was the clearest plan of the week. She was also sad to let the old planet go. Give such a moment its room.

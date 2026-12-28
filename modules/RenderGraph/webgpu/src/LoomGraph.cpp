@@ -121,7 +121,7 @@ namespace
         return std::unique_ptr<Graph>(new Graph(std::move(impl)));
     }
 
-    Graph::Graph(std::unique_ptr<GraphImpl> _impl) noexcept : impl{ std::move(_impl) }
+    Graph::Graph(std::unique_ptr<GraphImpl> impl) noexcept : impl{ std::move(impl) }
     {
     }
 
@@ -150,6 +150,7 @@ namespace
             return TickResult{ .Status = TickStatus::Failed, .Ran = 0, .Skipped = counts.Skipped };
         }
 
+        FlushHostRows(graph);
         UploadParams(graph);
         UpdateBindGroups(graph);
 
@@ -182,6 +183,16 @@ namespace
         };
 
         return std::ranges::all_of(graph.Results->States, isReady) && std::ranges::all_of(graph.States, exists);
+    }
+
+    void Graph::Write(ResourceKey<Buffer> resource, std::span<const std::byte> bytes, std::source_location where)
+    {
+        const int32_t changed = impl->Host.Write(resource.ToRef(), bytes, where, impl->Sink);
+
+        if (changed >= 0)
+        {
+            MarkRowChanged(impl->Compiled, changed, impl->Controls);
+        }
     }
 
     void Graph::Supply(ResourceKey<Buffer> resource, rhi::ResourceFuture<GraphicsResource>&& future)

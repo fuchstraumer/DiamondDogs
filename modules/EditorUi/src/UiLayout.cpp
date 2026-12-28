@@ -1,4 +1,5 @@
 #include "UiLayout.hpp"
+#include "UiFrame.hpp"
 #include "ImGuiModule.hpp"
 #include "imgui.h"
 #include "imgui_internal.h"
@@ -212,16 +213,16 @@ namespace dd::ui
         return Rect{ minX, minY, minX + cellWidth, minY + clampedRowHeight };
     }
 
-    VBox::VBox(const BoxStyle& _style) :
+    VBox::VBox(const BoxStyle& style) :
         hasExplicitBounds{ false }
     {
-        initFromBounds(CurrentAvailableRect(), _style);
+        initFromBounds(CurrentAvailableRect(), style);
     }
 
-    VBox::VBox(const Rect& _bounds, const BoxStyle& _style) :
+    VBox::VBox(const Rect& bounds, const BoxStyle& style) :
         hasExplicitBounds{ true }
     {
-        initFromBounds(_bounds, _style);
+        initFromBounds(bounds, style);
     }
 
     VBox::~VBox()
@@ -332,11 +333,11 @@ namespace dd::ui
         return cursorY;
     }
 
-    void VBox::initFromBounds(const Rect& _bounds, const BoxStyle& _style)
+    void VBox::initFromBounds(const Rect& bounds, const BoxStyle& style)
     {
-        bounds = _bounds;
-        style = _style;
-        const Rect inner = bounds.Inset(style.PaddingX, style.PaddingY);
+        this->bounds = bounds;
+        this->style = style;
+        const Rect inner = this->bounds.Inset(this->style.PaddingX, this->style.PaddingY);
         cursorY = inner.MinY;
         maxReachedY = inner.MinY;
         slotCount = 0;
@@ -345,7 +346,7 @@ namespace dd::ui
 
         if (hasExplicitBounds)
         {
-            DrawBoxDecoration(bounds, style);
+            DrawBoxDecoration(this->bounds, this->style);
         }
     }
 
@@ -368,21 +369,21 @@ namespace dd::ui
         }
     }
 
-    HBox::HBox(float _height, std::span<const SizeSpec> _columns, const BoxStyle& _style)
+    HBox::HBox(float height, std::span<const SizeSpec> columns, const BoxStyle& style)
     {
         Rect available = CurrentAvailableRect();
 
-        if (_height > 0.0f)
+        if (height > 0.0f)
         {
-            available.MaxY = available.MinY + _height;
+            available.MaxY = available.MinY + height;
         }
 
-        initFromBounds(available, _columns, _style);
+        initFromBounds(available, columns, style);
     }
 
-    HBox::HBox(const Rect& _bounds, std::span<const SizeSpec> _columns, const BoxStyle& _style)
+    HBox::HBox(const Rect& bounds, std::span<const SizeSpec> columns, const BoxStyle& style)
     {
-        initFromBounds(_bounds, _columns, _style);
+        initFromBounds(bounds, columns, style);
     }
 
     HBox::~HBox()
@@ -426,19 +427,19 @@ namespace dd::ui
         return static_cast<int32_t>(std::ssize(columnRects));
     }
 
-    void HBox::initFromBounds(const Rect& _bounds,
-                              std::span<const SizeSpec> _columns,
-                              const BoxStyle& _style)
+    void HBox::initFromBounds(const Rect& bounds,
+                              std::span<const SizeSpec> columns,
+                              const BoxStyle& style)
     {
         static_assert(decltype(columnRects)::k_UseFixedInlineCopy);
 
-        bounds = _bounds;
+        this->bounds = bounds;
         nextIndex = 0;
         hasPushedItemWidth = false;
         hasPushedSlotScope = false;
-        columnRects.resize(_columns.size());
-        SolveHorizontalRects(bounds, _columns, _style, columnRects);
-        DrawBoxDecoration(bounds, _style);
+        columnRects.resize(columns.size());
+        SolveHorizontalRects(this->bounds, columns, style, columnRects);
+        DrawBoxDecoration(this->bounds, style);
     }
 
     void HBox::releasePushedColumn() noexcept
@@ -460,8 +461,8 @@ namespace dd::ui
         }
     }
 
-    Grid::Grid(int32_t _columns, float _row_height, float _gap_x, float _gap_y) :
-        columns{ std::max(_columns, 1) },
+    Grid::Grid(int32_t columns, float _row_height, float _gap_x, float _gap_y) :
+        columns{ std::max(columns, 1) },
         rowHeight{ std::max(_row_height, 0.0f) },
         gapX{ std::max(_gap_x, 0.0f) },
         gapY{ std::max(_gap_y, 0.0f) }
@@ -469,13 +470,13 @@ namespace dd::ui
         initFromBounds(CurrentAvailableRect());
     }
 
-    Grid::Grid(const Rect& _bounds, int32_t _columns, float _row_height, float _gap_x, float _gap_y) :
-        columns{ std::max(_columns, 1) },
+    Grid::Grid(const Rect& bounds, int32_t columns, float _row_height, float _gap_x, float _gap_y) :
+        columns{ std::max(columns, 1) },
         rowHeight{ std::max(_row_height, 0.0f) },
         gapX{ std::max(_gap_x, 0.0f) },
         gapY{ std::max(_gap_y, 0.0f) }
     {
-        initFromBounds(_bounds);
+        initFromBounds(bounds);
     }
 
     Grid::~Grid()
@@ -512,9 +513,9 @@ namespace dd::ui
         return cellRect;
     }
 
-    void Grid::initFromBounds(const Rect& _bounds)
+    void Grid::initFromBounds(const Rect& bounds)
     {
-        bounds = _bounds;
+        this->bounds = bounds;
         cellCount = 0;
         hasPushedItemWidth = false;
         hasPushedSlotScope = false;
@@ -539,14 +540,15 @@ namespace dd::ui
         }
     }
 
-    Card::Card(std::string_view _title, const UiTheme& _theme, AccentTone _tone) :
+    Card::Card(std::string_view title) :
         outerBounds{ CurrentAvailableRect() },
-        borderColor{ _theme.ToneColor(_tone) },
-        backgroundColor{ _theme.Colors.SurfaceTop },
-        rounding{ _theme.Spacing.CardRounding },
-        paddingY{ _theme.Spacing.Space3 }
+        borderColor{ CurrentTheme().Colors.LineWeak },
+        backgroundColor{ CurrentTheme().Colors.Surface },
+        rounding{ CurrentTheme().Spacing.Radius },
+        paddingY{ CurrentTheme().Spacing.Space3 }
     {
-        const float paddingX = _theme.Spacing.Space3;
+        const UiTheme& theme = CurrentTheme();
+        const float paddingX = theme.Spacing.Space3;
         float headerHeight = 0.0f;
 
         if (HasActiveImGuiWindow())
@@ -554,20 +556,18 @@ namespace dd::ui
             ImDrawList* drawList = ImGui::GetWindowDrawList();
             BeginCardSplitter(drawList);
 
-            if (!_title.empty())
+            if (!title.empty())
             {
                 const float lineHeight = ImGui::GetTextLineHeight();
-                const uint32_t titleColor =
-                    _tone == AccentTone::Neutral ? _theme.Colors.TextLabel : borderColor;
                 const ImVec2 titlePos{ outerBounds.MinX + paddingX, outerBounds.MinY + paddingY };
                 drawList->AddText(
                     ImGui::GetFont(),
                     ImGui::GetFontSize(),
                     titlePos,
-                    titleColor,
-                    _title.data(),
-                    _title.data() + _title.size());
-                headerHeight = lineHeight + _theme.Spacing.Space2;
+                    theme.Colors.TextLabel,
+                    title.data(),
+                    title.data() + title.size());
+                headerHeight = lineHeight + theme.Spacing.Space2;
             }
         }
 
@@ -609,17 +609,21 @@ namespace dd::ui
         }
     }
 
-    PropertyRow::PropertyRow(std::string_view _label, const UiTheme& _theme, float _height)
+    float LabelColumnWidth(float row_width) noexcept
     {
-        initRow(_label, _theme, nullptr, _height);
+        const UiSpacing& spacing = CurrentTheme().Spacing;
+        const float wanted = std::max(row_width, 0.0f) * spacing.LabelColumnFraction;
+        return std::clamp(wanted, Px(spacing.LabelColumnMin), Px(spacing.LabelColumnMax));
     }
 
-    PropertyRow::PropertyRow(std::string_view _label,
-                             const UiTheme& _theme,
-                             const ImGuiFontSet& _fonts,
-                             float _height)
+    PropertyRow::PropertyRow(std::string_view label, float height)
     {
-        initRow(_label, _theme, &_fonts, _height);
+        initRow(RowSpec{ .Label = label, .Doc = {}, .Badge = {}, .Height = height, .NonDefault = false });
+    }
+
+    PropertyRow::PropertyRow(const RowSpec& spec)
+    {
+        initRow(spec);
     }
 
     PropertyRow::~PropertyRow()
@@ -651,57 +655,115 @@ namespace dd::ui
         return valueRect;
     }
 
-    void PropertyRow::initRow(std::string_view _label,
-                              const UiTheme& _theme,
-                              const ImGuiFontSet* _fonts,
-                              float _height)
+    bool PropertyRow::LabelRightClicked() const noexcept
     {
+        return labelRightClicked;
+    }
+
+    void PropertyRow::initRow(const RowSpec& spec)
+    {
+        const UiTheme& theme = CurrentTheme();
         rowBounds = CurrentAvailableRect();
         const float defaultHeight =
-            HasActiveImGuiWindow() ? ImGui::GetFrameHeight() : _theme.Spacing.OptionHeight;
-        const float resolvedHeight = _height > 0.0f ? _height : defaultHeight;
+            HasActiveImGuiWindow() ? ImGui::GetFrameHeight() : theme.Spacing.OptionHeight;
+        const float resolvedHeight = spec.Height > 0.0f ? spec.Height : defaultHeight;
         rowBounds.MaxY = rowBounds.MinY + resolvedHeight;
 
-        foundation::SmallVector<SizeSpec, 2> columns;
-        static_assert(decltype(columns)::k_UseFixedInlineCopy);
-        columns.push_back(SizeSpec::Fixed(_theme.Spacing.LabelColumnWidth));
-        columns.push_back(SizeSpec::FillEqual());
+        const float labelWidth = std::min(LabelColumnWidth(rowBounds.Width()), rowBounds.Width());
+        const float gap = Px(theme.Spacing.Space2);
+        const Rect labelRect{ rowBounds.MinX, rowBounds.MinY, rowBounds.MinX + labelWidth, rowBounds.MaxY };
+        valueRect = Rect{ std::min(labelRect.MaxX + gap, rowBounds.MaxX), rowBounds.MinY, rowBounds.MaxX, rowBounds.MaxY };
 
-        foundation::SmallVector<Rect, 2> rects;
-        static_assert(decltype(rects)::k_UseFixedInlineCopy);
-        rects.resize(2);
-
-        BoxStyle rowStyle{};
-        rowStyle.Gap = _theme.Spacing.Space2;
-        SolveHorizontalRects(rowBounds, columns, rowStyle, rects);
-
-        const Rect labelRect = rects[0];
-        valueRect = rects[1];
-
-        if (HasActiveImGuiWindow() && !_label.empty())
+        if (HasActiveImGuiWindow() && labelRect.Width() > 0.0f)
         {
-            bool pushedFont = false;
+            ImDrawList* drawList = ImGui::GetWindowDrawList();
+            // the mark sits in a gutter that every row keeps, so that the labels line up
+            const float gutter = Px(theme.Spacing.Space2);
+            const float centerY = 0.5f * (labelRect.MinY + labelRect.MaxY);
 
-            if (_fonts != nullptr)
+            if (spec.NonDefault)
             {
-                const ResolvedFont resolved = ResolveFont(*_fonts, _theme, TextRole::Body);
-                ImGui::PushFont(resolved.Font, resolved.Size);
-                pushedFont = true;
+                drawList->AddCircleFilled(ImVec2{ labelRect.MinX + 0.5f * gutter - Px(1.0f), centerY },
+                                          Px(2.0f),
+                                          theme.Colors.Accent,
+                                          12);
             }
 
-            const float textHeight = ImGui::GetTextLineHeight();
-            const float textY = labelRect.MinY + 0.5f * (labelRect.Height() - textHeight);
-            ImGui::GetWindowDrawList()->AddText(
-                ImGui::GetFont(),
-                ImGui::GetFontSize(),
-                ImVec2{ labelRect.MinX, textY },
-                _theme.Colors.TextLabel,
-                _label.data(),
-                _label.data() + _label.size());
+            float textEnd = labelRect.MaxX;
 
-            if (pushedFont)
+            if (!spec.Badge.empty())
             {
+                const ResolvedFont badgeFont = ResolveFont(TextRole::Caption);
+                ImGui::PushFont(badgeFont.Font, badgeFont.Size);
+                const float badgeTextWidth =
+                    ImGui::CalcTextSize(spec.Badge.data(), spec.Badge.data() + spec.Badge.size()).x;
+                const float badgeHeight = ImGui::GetTextLineHeight() + Px(2.0f);
+                const float badgeWidth = badgeTextWidth + Px(theme.Spacing.Space2);
+                const ImVec2 badgeMin{ labelRect.MaxX - badgeWidth, centerY - 0.5f * badgeHeight };
+                const ImVec2 badgeMax{ labelRect.MaxX, centerY + 0.5f * badgeHeight };
+                drawList->AddRect(badgeMin, badgeMax, theme.Colors.LineStrong, Px(theme.Spacing.Radius), Px(1.0f), 0);
+                drawList->AddText(ImGui::GetFont(),
+                                  ImGui::GetFontSize(),
+                                  ImVec2{ badgeMin.x + 0.5f * Px(theme.Spacing.Space2), badgeMin.y + Px(1.0f) },
+                                  theme.Colors.TextHint,
+                                  spec.Badge.data(),
+                                  spec.Badge.data() + spec.Badge.size());
                 ImGui::PopFont();
+                textEnd = badgeMin.x - Px(theme.Spacing.Space1);
+            }
+
+            const float textStart = labelRect.MinX + gutter;
+
+            if (!spec.Label.empty() && textEnd > textStart)
+            {
+                const ResolvedFont resolved = ResolveFont(TextRole::Row);
+                ImGui::PushFont(resolved.Font, resolved.Size);
+
+                const char* text = spec.Label.data();
+                const char* textStop = spec.Label.data() + spec.Label.size();
+                const ImVec2 textSize = ImGui::CalcTextSize(text, textStop);
+                const float textY = centerY - 0.5f * ImGui::GetTextLineHeight();
+                const bool clipped = textSize.x > textEnd - textStart;
+
+                ImGui::PushStyleColor(ImGuiCol_Text, theme.Colors.TextLabel);
+                ImGui::RenderTextEllipsis(drawList,
+                                          ImVec2{ textStart, textY },
+                                          ImVec2{ textEnd, labelRect.MaxY },
+                                          textEnd,
+                                          text,
+                                          textStop,
+                                          &textSize);
+                ImGui::PopStyleColor();
+                ImGui::PopFont();
+
+                // the label is an item for the tooltip and the row menu only: a click sets nothing
+                ImGui::PushID(text, textStop);
+                ImGui::SetCursorScreenPos(ImVec2{ labelRect.MinX, labelRect.MinY });
+                ImGui::InvisibleButton("##row_label",
+                                       ImVec2{ std::max(labelRect.Width(), 1.0f), std::max(labelRect.Height(), 1.0f) },
+                                       ImGuiButtonFlags_MouseButtonRight);
+                labelRightClicked = ImGui::IsItemClicked(ImGuiMouseButton_Right);
+
+                if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal) && (clipped || !spec.Doc.empty()))
+                {
+                    ImGui::BeginTooltip();
+                    ImGui::PushTextWrapPos(Px(320.0f));
+
+                    if (clipped)
+                    {
+                        ImGui::TextUnformatted(text, textStop);
+                    }
+
+                    if (!spec.Doc.empty())
+                    {
+                        ImGui::TextUnformatted(spec.Doc.data(), spec.Doc.data() + spec.Doc.size());
+                    }
+
+                    ImGui::PopTextWrapPos();
+                    ImGui::EndTooltip();
+                }
+
+                ImGui::PopID();
             }
         }
 
@@ -713,6 +775,52 @@ namespace dd::ui
             ImGui::SetCursorScreenPos(ImVec2{ valueRect.MinX, valueRect.MinY });
             ImGui::PushItemWidth(std::max(valueRect.Width(), 1.0f));
             pushedItemWidth = true;
+        }
+    }
+
+    PanelBody::PanelBody(const char* id, float footer_height)
+    {
+        if (!HasActiveImGuiWindow())
+        {
+            return;
+        }
+
+        const float availY = ImGui::GetContentRegionAvail().y;
+        const float bodyHeight = std::max(availY - footer_height, Px(40.0f));
+        const char* safeId = (id != nullptr && id[0] != '\0') ? id : "##panel_body";
+        begun = ImGui::BeginChild(safeId, ImVec2{ 0.0f, bodyHeight }, ImGuiChildFlags_None, ImGuiWindowFlags_None);
+    }
+
+    PanelBody::~PanelBody()
+    {
+        if (HasActiveImGuiWindow())
+        {
+            ImGui::EndChild();
+        }
+    }
+
+    PanelFooter::PanelFooter(const char* id)
+    {
+        if (!HasActiveImGuiWindow())
+        {
+            return;
+        }
+
+        const UiTheme& theme = CurrentTheme();
+        ImGuiWindow* window = ImGui::GetCurrentWindow();
+        ImDrawList* drawList = ImGui::GetWindowDrawList();
+        const float y = ImGui::GetCursorScreenPos().y;
+        drawList->AddLineH(window->Pos.x, window->Pos.x + window->Size.x, y, theme.Colors.LineWeak, 1.0f);
+        ImGui::Dummy(ImVec2{ 0.0f, Px(theme.Spacing.Space2) });
+        ImGui::PushID((id != nullptr && id[0] != '\0') ? id : "##panel_footer");
+        pushed = true;
+    }
+
+    PanelFooter::~PanelFooter()
+    {
+        if (pushed && HasActiveImGuiWindow())
+        {
+            ImGui::PopID();
         }
     }
 }

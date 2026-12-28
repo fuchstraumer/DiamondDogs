@@ -88,56 +88,22 @@ internal uint HealpixVecToPix(float3 dir, uint order)
     return (baseFace << (2u * order)) | SpreadBits16(faceX) | (SpreadBits16(faceY) << 1u);
 }
 
-internal float3 AtlasColor(float tVal, float volcVal, float lipVal, float oceanElevKm, float flexOffsetKm, float dynTopoKm, float seaLevelKm)
+internal float3 AtlasColor(float tVal, float volcVal, float lipVal, float oceanElevKm, float oceanStateY, float flexOffsetKm, float dynTopoKm, float seaLevelKm, bool isConnectedOcean)
 {
-    // Smooth blend from Parsons-Sclater seafloor + buoyant seamount relief (T = 0) to continental Airy isostasy (T >= 20 km)
-    const float elevPerT = 1.0f - 2800.0f / 3300.0f;
-    const float airyElev = (tVal - Uniforms.T0Km) * elevPerT;
-    const float seamountElev = oceanElevKm + tVal * elevPerT;
-    const float elev = lerp(seamountElev, airyElev, smoothstep(0.0f, 20.0f, tVal)) + flexOffsetKm + dynTopoKm;
+    const float elev = UnifiedElevationKm(tVal, oceanElevKm, oceanStateY, flexOffsetKm, dynTopoKm);
     const float h = elev - seaLevelKm;
-    const uint palette = Uniforms.Flags & 0xFFu;
-
-    if (palette == 1u)
-    {
-        // Steppes key-art palette: steel-blue inland seas, warm ochre/golden straw plains, cool slate-grey inselbergs
-        if (h < 0.0f)
-        {
-            const float bathy = saturate((elev + 8.5f) / 8.0f);
-            return lerp(float3(0.03f, 0.06f, 0.14f), float3(0.32f, 0.48f, 0.60f), bathy);
-        }
-
-        const float s = saturate(h / 4.5f);
-        float3 col;
-
-        if (s < 0.18f)
-        {
-            col = lerp(float3(0.64f, 0.44f, 0.18f), float3(0.76f, 0.62f, 0.30f), s / 0.18f);
-        }
-        else if (s < 0.42f)
-        {
-            col = lerp(float3(0.76f, 0.62f, 0.30f), float3(0.56f, 0.50f, 0.36f), (s - 0.18f) / 0.24f);
-        }
-        else if (s < 0.72f)
-        {
-            col = lerp(float3(0.56f, 0.50f, 0.36f), float3(0.33f, 0.36f, 0.42f), (s - 0.42f) / 0.30f);
-        }
-        else
-        {
-            col = lerp(float3(0.33f, 0.36f, 0.42f), float3(0.72f, 0.75f, 0.80f), (s - 0.72f) / 0.28f);
-        }
-
-        const float nonLipVolc = max(volcVal - lipVal, 0.0f);
-        const float volcFrac = (tVal > 1.0f) ? saturate(nonLipVolc / tVal * 2.5f) : 0.0f;
-        col = lerp(col, float3(0.36f, 0.22f, 0.16f), volcFrac * 0.45f);
-        const float lipFrac = saturate(lipVal / 6.0f);
-        return lerp(col, float3(0.24f, 0.22f, 0.21f), lipFrac * 0.55f);
-    }
 
     if (h < 0.0f)
     {
-        const float bathy = saturate((elev + 8.5f) / 8.0f);
-        return lerp(float3(0.02f, 0.06f, 0.16f), float3(0.28f, 0.56f, 0.72f), bathy);
+        if (isConnectedOcean)
+        {
+            const float bathy = saturate((elev + 8.5f) / 8.0f);
+            return lerp(float3(0.02f, 0.06f, 0.16f), float3(0.28f, 0.56f, 0.72f), bathy);
+        }
+
+        // Enclosed below-sea continental rift or foreland basin (evaporite / dry inland basin)
+        const float basinDepth = saturate(-h / 2.0f);
+        return lerp(float3(0.76f, 0.70f, 0.54f), float3(0.56f, 0.48f, 0.34f), basinDepth);
     }
 
     // Hypsometric land ramp (0..5 km)
@@ -305,13 +271,9 @@ internal PanelPoint PanelPointAt(float2 local, float2 panelSize, bool polarMode,
     return here;
 }
 
-internal bool IsAboveSea(float tVal, float oceanElevKm, float dynTopoKm, float seaLevelKm)
+internal bool IsLandCell(uint pix)
 {
-    const float elevPerT = 1.0f - 2800.0f / 3300.0f;
-    const float airyElev = (tVal - Uniforms.T0Km) * elevPerT;
-    const float seamountElev = oceanElevKm + tVal * elevPerT;
-    const float elev = lerp(seamountElev, airyElev, smoothstep(0.0f, 20.0f, tVal)) + dynTopoKm;
-    return elev >= seaLevelKm;
+    return ConnectedOceanIn[pix] <= 0.5f;
 }
 
 internal float DistanceToSegment(float2 p, float2 a, float2 b)
@@ -357,14 +319,14 @@ internal float ArrowCoverage(float2 local, float2 panelSize, bool polarMode, flo
     return saturate(1.5f - dist);
 }
 
-internal bool IsCoast(float2 local, float2 panelSize, bool polarMode, float hemi, bool land, float seaLevelKm, float dynTopoMean)
+internal bool IsCoast(float2 local, float2 panelSize, bool polarMode, float hemi, bool land)
 {
     const PanelPoint right = PanelPointAt(local + float2(1.0f, 0.0f), panelSize, polarMode, hemi);
     const PanelPoint below = PanelPointAt(local + float2(0.0f, 1.0f), panelSize, polarMode, hemi);
     const uint rightPix = right.Valid ? HealpixVecToPix(right.Dir, Uniforms.Order) : 0u;
     const uint belowPix = below.Valid ? HealpixVecToPix(below.Dir, Uniforms.Order) : 0u;
-    const bool rightLand = right.Valid && IsAboveSea(ThicknessIn[rightPix], OceanElevIn[rightPix], DynamicTopoIn[rightPix] - dynTopoMean, seaLevelKm);
-    const bool belowLand = below.Valid && IsAboveSea(ThicknessIn[belowPix], OceanElevIn[belowPix], DynamicTopoIn[belowPix] - dynTopoMean, seaLevelKm);
+    const bool rightLand = right.Valid && IsLandCell(rightPix);
+    const bool belowLand = below.Valid && IsLandCell(belowPix);
     return (right.Valid && rightLand != land) || (below.Valid && belowLand != land);
 }
 
@@ -431,16 +393,18 @@ void RenderSheetCS(uint3 tid : SV_DispatchThreadID, uniform float4 sheetParams, 
     const float volcVal = VolcIn[pix];
     const float lipVal = LipIn[pix];
     const float oceanElevKm = OceanElevIn[pix];
+    const float oceanStateY = OceanStateIn[pix].y;
     const float flexOffsetKm = FlexureOffsetIn[pix];
     const float dynTopoKm = DynamicTopoIn[pix] - dynTopoMean;
-    const bool land = IsAboveSea(tVal, oceanElevKm, dynTopoKm, seaLevelKm);
+    const bool isConnectedOcean = ConnectedOceanIn[pix] > 0.5f;
+    const bool land = !isConnectedOcean;
 
     float3 rgb = float3(0.0f, 0.0f, 0.0f);
 
     switch (panel)
     {
     case k_PanelAtlas:
-        rgb = AtlasColor(tVal, volcVal, lipVal, oceanElevKm, flexOffsetKm, dynTopoKm, seaLevelKm);
+        rgb = AtlasColor(tVal, volcVal, lipVal, oceanElevKm, oceanStateY, flexOffsetKm, dynTopoKm, seaLevelKm, isConnectedOcean);
         break;
     case k_PanelThickness:
         rgb = ThicknessColor(tVal);
@@ -455,7 +419,7 @@ void RenderSheetCS(uint3 tid : SV_DispatchThreadID, uniform float4 sheetParams, 
         rgb = EdotColor(tVal, EdotIn[pix]);
         break;
     default:
-        rgb = 0.6f * AtlasColor(tVal, volcVal, lipVal, oceanElevKm, flexOffsetKm, dynTopoKm, seaLevelKm);
+        rgb = 0.6f * AtlasColor(tVal, volcVal, lipVal, oceanElevKm, oceanStateY, flexOffsetKm, dynTopoKm, seaLevelKm, isConnectedOcean);
         break;
     }
 
@@ -473,7 +437,7 @@ void RenderSheetCS(uint3 tid : SV_DispatchThreadID, uniform float4 sheetParams, 
     // Mantle and motion panels: coastlines and flow arrows (the mantle drive, or the crust velocity)
     if (panel == k_PanelMantle || panel == k_PanelMotion)
     {
-        if (IsCoast(local, panelSize, polarMode, hemi, land, seaLevelKm, dynTopoMean))
+        if (IsCoast(local, panelSize, polarMode, hemi, land))
         {
             rgb = lerp(rgb, float3(0.95f, 0.93f, 0.85f), 0.85f);
         }

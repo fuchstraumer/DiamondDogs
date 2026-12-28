@@ -1,17 +1,21 @@
 # DiamondDogs Math Library: Architecture & Rules
 
-This library enforces a strict separation between **Storage Types** and **SIMD Execution Types**. To avoid performance footguns and compiler errors, strictly adhere to the following rules when interacting with this API.
+This library separates **Storage Types** from **SIMD Execution Types**. Follow these rules to avoid performance stalls and compiler errors.
 
-## 1. Storage vs. SIMD Types (The Golden Rule)
-`MathStorage.hpp` has the storage types with no SIMD backend. Include it in code, such as generated shader host headers, that only stores and sends data.
+## 1. Storage vs. SIMD Types
 
-*   **Storage Types:** `Float2`, `Float3`, `Float4`, `Float3x3`, `Float4x3`, `Float4x4`.
-*   **SIMD Types:** `Vector`, `Matrix`, `Quaternion`, `VectorMask`.
+`MathStorage.hpp` defines the storage types without any SIMD backend. Include it in headers (such as generated shader host headers) that only store or transmit data.
 
-**INVARIANT:** **NEVER** store `Vector`, `Matrix`, or `Quaternion` inside classes, structs, or standard containers. They are 16-byte aligned hardware registers meant exclusively for transient, hot-loop math. Always persist data using Storage Types.
+- **Storage types:** `Float2`, `Float3`, `Float4`, `Float3x3`, `Float4x3`, `Float4x4`.
+- **SIMD types:** `Vector`, `Matrix`, `Quaternion`, `VectorMask`.
+
+**Invariant:** Never store `Vector`, `Matrix`, or `Quaternion` in classes, structs, or standard containers. They are 16-byte aligned register types for transient hot-loop math. Persist data with storage types.
+
+All matrix types default-initialize to the identity matrix.
 
 ## 2. Row and Column Accessors
-`Row()` and `Column()` on the storage matrices return a storage type by value. No proxy objects exist, so `auto` is safe there.
+
+`Row()` and `Column()` on storage matrices return a storage type by value (`auto` is safe):
 
 | Matrix | `Row(i)` | `Column(i)` |
 |---|---|---|
@@ -19,43 +23,46 @@ This library enforces a strict separation between **Storage Types** and **SIMD E
 | `Float4x3` | `Float3` | `Float4` |
 | `Float4x4` | `Float4` | `Float4` |
 
-To get a `Vector`, convert the result with `ToVector(m.Row(0))`, or call `RowVector(m, 0)` and `ColumnVector(m, 0)`. A `Float3` row or column becomes a `Vector` with `w = 0`.
+Convert to `Vector` with `ToVector(m.Row(0))`, or call `RowVector(m, 0)` and `ColumnVector(m, 0)`. A `Float3` row or column becomes a `Vector` with `w = 0`.
 
-**INVARIANT:** `FromVector()` still returns a proxy (`detail::FromVectorProxy`). **NEVER** use `auto` with it. Name the target type.
+**Invariant:** `FromVector()` returns a proxy (`detail::FromVectorProxy`). Never use `auto` with it; declare the target type explicitly:
 
 ```cpp
-// WRONG: Captures a FromVectorProxy
+// WRONG: captures FromVectorProxy
 auto myPos = FromVector(simdVec);
 
-// RIGHT: Name the target type
+// RIGHT: explicit target type
 Float3 myPos = FromVector(simdVec);
 Float4 myRow = mat.Row(0);
 Vector myRowVec = RowVector(mat, 0);
 ```
 
-## 3. When to use SIMD (The Rule of Three)
-Do not eagerly convert to `Vector`/`Matrix` for everything. Moving data between standard memory (GPRs) and SIMD registers has a cost.
+## 3. When to Use SIMD
 
-*   **Stay in Storage Types (`Float3`) if:** You are doing 1-2 simple operations (e.g., a single addition `pos += vel * dt`, or a single `Dot()` for a branch).
-*   **Move to SIMD (`Vector`) if:** You are doing **3 or more** chained operations (e.g., Normalize, Cross, and Dot).
-*   **ALWAYS use SIMD for:** 
-    *   Matrix math. Matrix multiplication throughput is vastly superior in SIMD.
-    *   Transcendental math. `Vector::SinCos()`, `Exp2()`, and `Log2()` process 4 lanes simultaneously using optimized polynomials.
+Moving values between scalar registers and SIMD registers has a cost.
 
-## 4. Platform-Specific Heuristics: WASM vs. x86_64
-*   **x86_64 (Desktop):** The CPU hides transition latencies well. The Rule of Three is forgiving.
-*   **WASM (Web):** Memory-to-SIMD transitions are expensive. **Batch data, not operations.** Load a `Matrix` into SIMD *once*, then loop over contiguous arrays of `Float3` to transform them in-place. Minimize crossing the boundary.
+- **Stay in storage types (`Float3`)** for 1–2 simple operations (for example, `pos += vel * dt` or a single `Dot()` for a branch).
+- **Move to SIMD (`Vector`)** for **3 or more** chained operations (for example, normalize, cross, and dot).
+- **Always use SIMD** for matrix math and transcendentals (`Vector::SinCos()`, `Exp2()`, `Log2()` compute 4 lanes at once).
 
-## 5. Homogeneous/Affine Math Assumptions
-The free `operator*` overloads for Storage Types make specific affine assumptions to save cycles:
-*   `Float4x3 * Float4`: Assumes an implicit `(0,0,0,1)` 4th column. Passes `w` through unchanged.
-*   `Float4x4 * Float3`: Drops the `w` component from the output. **No perspective divide is performed.**
+## 4. Platform Notes: x86_64 vs. WASM
 
-If you need true perspective-correct homogeneous math (like `TransformCoord`), move to SIMD and use `Transform<3>()`.
+- **x86_64:** Out-of-order execution hides transition latency well.
+- **WASM:** Memory-to-SIMD transitions are expensive. Load a `Matrix` into SIMD once, then loop over contiguous arrays of `Float3` in place.
+
+## 5. Affine Assumptions on Storage Operators
+
+Free `operator*` overloads for storage types assume affine transforms:
+
+- `Float4x3 * Float4` assumes an implicit `(0, 0, 0, 1)` fourth column and passes `w` through unchanged.
+- `Float4x4 * Float3` drops `w` and performs no perspective divide.
+
+For perspective-correct homogeneous transforms (such as `TransformCoord`), convert to SIMD and call `Transform<3>()`.
 
 ## 6. Conversion Cheat Sheet
 
-**To SIMD (Start of Math):**
+To SIMD:
+
 ```cpp
 Vector v = ToVector(f3);
 Matrix m = ToMatrix(f4x4);
@@ -63,29 +70,54 @@ Vector row = RowVector(f4x4, 0);       // same as ToVector(f4x4.Row(0))
 Vector column = ColumnVector(f4x4, 0); // same as ToVector(f4x4.Column(0))
 ```
 
-**To Storage (End of Math):**
+To storage:
+
 ```cpp
 Float3 f3 = FromVector(v);
-Float4x4 f4x4 = FromMatrix<Float4x4>(m); // Explicit template required for Matrix return
+Float4x4 f4x4 = FromMatrix<Float4x4>(m); // explicit template argument required
 ```
 
-**Constants:**
-*   Storage: `Float3x3::Identity()`, `Float4x4::Zero()`
-*   SIMD: `Vector::Identity()` `(1,1,1,1)`, `Vector::Zero()`, `Matrix::Identity()`
-*   SIMD directions: `Vector::Up()`, `Vector::Forward()`, etc
-    * World Space is strictly Right-Handed (+X Right, +Y Up, -Z Forward). Do not invert Z when adapting academic equations.
-    * Exercise caution when referencing D3D or LH-coordinate-system maths, as conversion will be needed there.
+Constants and coordinates:
 
-## 7. Double precision
+- Storage: `Float3x3::Identity()`, `Float4x4::Zero()`.
+- SIMD: `Vector::Identity()` `(1, 1, 1, 1)`, `Vector::Zero()`, `Matrix::Identity()`.
+- Directions: `Vector::Up()`, `Vector::Forward()`, and siblings.
+- World space is right-handed (`+X` right, `+Y` up, `-Z` forward). Do not invert Z when adapting academic equations; convert carefully when referencing D3D or left-handed sources.
 
-`MathDouble.hpp` has `Double3`, a storage type with scalar operations (`+`, `-`, scale, `Dot`, `Cross`,
-`Length`, `Normalized`, `ToFloat3`). It has no SIMD backend.
+## 7. Double Precision
 
-*   **Use it for** positions at planet or solar-system scale. float has a 24-bit mantissa: one float step at Earth
-    radius (6.4e6 m) is about 0.5 m, and at 1 AU it is about 10 km.
-*   **Leave double early.** Subtract two `Double3` positions (for example a point minus the camera), then convert the
-    small result with `ToFloat3()` and continue with `Vector` and `Matrix`.
-*   **Hot loops:** if a loop over many `Double3` values is hot, write a file-local AVX2 (`__m256d`) kernel in the
-    `.cpp`. The maintainer moves proven kernels into this library, with a scalar WASM fallback.
+`MathDouble.hpp` provides `Double2`, `Double3`, `Double4`, `Double3x3`, `Double4x4`, and SIMD types (`DoubleVector`, `DoubleMatrix`, `DoubleVector3x4`, `DoubleFrustumSoA`).
 
-Note that all matrix types are default-initialized (when not given constructor arguments) as identity matrices.
+- Use double precision for planet-scale or solar-system-scale positions. A `float` step at Earth radius (6.4e6 m) is about 0.5 m; at 1 AU it is about 10 km.
+- Leave double early: subtract two `Double3` positions (such as a point minus the camera), convert the small delta with `ToFloat3()`, and continue in float SIMD.
+- Use `DoubleVector`, `DoubleMatrix`, and `DoubleVector3x4` for hot double-precision loops rather than writing raw intrinsics outside `foundation/include/math/`.
+
+## 8. Batches
+
+`Batch.hpp` defines `Batch<T, N>` (for `float` and `int32_t`) and `BatchDouble.hpp` adds `Batch<double, 4>`. A batch stores `N` independent items side by side for array loops. Use `Vector` or `DoubleVector` for a single 3D/4D value.
+
+`N` is a lane count, not a register width:
+
+| Type | AVX2 | WASM SIMD128 |
+|---|---|---|
+| `Batch<float, 8>`, `Batch<int32_t, 8>` | 1 register | 2 registers |
+| `Batch<float, 4>`, `Batch<int32_t, 4>` | 1 × 128-bit register | 1 register |
+| `Batch<double, 4>` | 1 register | 2 registers |
+| 16+ lanes | 2+ registers | 4+ registers |
+
+Rules:
+
+- Declare the lane count once per loop (`constexpr int32_t k_Lanes = math::k_FloatLanes;`). Use `k_DoubleLanes` for all types in a loop that mixes doubles.
+- Keep a fixed lane count (such as `Batch<float, 8>`) for float reductions whose bits must match across machines.
+- One `BatchMask<N>` works across all types with the same `N`.
+- `MultiplyAdd` fuses to one rounding on desktop and two on WASM (`k_FusesMultiplyAdd`).
+- `Batch::Min` and `Batch::Max` match `std::min` / `std::max` on ties (including signed zeros); `DoubleVector::Min` / `Max` return the other operand.
+- `Batch::Ramp(first)` produces `first, first + 1, ...`.
+- Avoid loading data that partially overlaps a recent store (store-to-load forwarding stall). In in-place row sweeps, delay the store by one batch.
+- The final batch of a row may overlap the previous batch when idempotent writes are safe.
+- Gathers help when scalar branches mispredict, not when the loop is memory-bound. WASM lowers gather to scalar lane loads.
+- Use `StoredBatch<T, N>` to store batch values in memory.
+
+Older aliases (`FloatVector8`, `IntVector8`, `VectorMask8` in `MathWide.hpp`, and `IntVector4`, `VectorMaskD` in `MathDouble.hpp`) remain for compatibility. New code uses `Batch`.
+
+Backends are AVX2, WASM SIMD128, and scalar (`DD_MATH_BATCH_FORCE_SCALAR`). `BatchHalves.inl` composes wider counts from two halves. `BatchTests.cpp` tests every count on every backend.

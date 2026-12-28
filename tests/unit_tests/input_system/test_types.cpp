@@ -82,7 +82,7 @@ TEST(InputTypes, SmallEnumsRoundTripThroughNames)
         EXPECT_EQ(input::ParseDeviceKind(input::ToString(device)), device);
     }
 
-    for (int32_t value = 1; value <= static_cast<int32_t>(input::InputEventKind::FocusLost); ++value)
+    for (int32_t value = 1; value <= static_cast<int32_t>(input::InputEventKind::PointerCancel); ++value)
     {
         const input::InputEventKind kind = static_cast<input::InputEventKind>(value);
 

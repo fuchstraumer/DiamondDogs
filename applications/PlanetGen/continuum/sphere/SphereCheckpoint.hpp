@@ -1,0 +1,60 @@
+#pragma once
+#ifndef DIAMOND_DOGS_PLANETGEN_SPHERE_CHECKPOINT_HPP
+#define DIAMOND_DOGS_PLANETGEN_SPHERE_CHECKPOINT_HPP
+
+#include "SphereRifts.hpp"
+#include "SphereTypes.hpp"
+#include "content/HashSink.hpp"
+#include <cstdint>
+#include <filesystem>
+#include <optional>
+#include <vector>
+
+class ResourceContext;
+
+namespace loom
+{
+    class Graph;
+}
+
+namespace continuum::sphere
+{
+
+class CheckpointReader;
+
+// Serializable CPU-side simulation state.
+struct HostRunState
+{
+    std::vector<MantleSourceSpec> LiveSources; // Scheduled sources plus spawned heat-driven rifts.
+    HeatRiftState HeatRifts;
+    int32_t ActiveLipSource; // Source index currently populating LipDeposit, or -1.
+    double StartVolumeKm3;   // Preserved across order refinement where start noise would differ.
+    std::vector<double> DesertMy;
+    double DesertUntilMy;
+};
+
+/** Hashes start-defining scene inputs so checkpoints reject mismatched start configurations. */
+[[nodiscard]] foundation::content::Hash128 HashOfStart(const SphereMeshData& mesh,
+                                                       const SphereSceneData& scene) noexcept;
+
+/** Opens a checkpoint, validates its start hash, and advances scene's Timeline; returns nullopt on mismatch. */
+[[nodiscard]] std::optional<CheckpointReader> OpenCheckpointForRun(const std::filesystem::path& path,
+                                                                   const SphereMeshData& mesh,
+                                                                   SphereSceneData& scene);
+
+[[nodiscard]] HostRunState StartHostState(const SphereMeshData& mesh, const SphereSceneData& scene);
+[[nodiscard]] std::optional<HostRunState> LoadHostState(const CheckpointReader& checkpoint);
+
+/** Serializes current simulation state before any listeners due at this step execute. */
+[[nodiscard]] bool SaveCheckpoint(ResourceContext& resources,
+                                  const loom::Graph& graph,
+                                  const SimResources& sim,
+                                  const SphereMeshData& mesh,
+                                  const Timeline& time,
+                                  const foundation::content::Hash128& start_hash,
+                                  const HostRunState& host,
+                                  const std::filesystem::path& out_dir);
+
+}
+
+#endif // !DIAMOND_DOGS_PLANETGEN_SPHERE_CHECKPOINT_HPP

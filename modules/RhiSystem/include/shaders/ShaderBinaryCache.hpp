@@ -28,9 +28,8 @@ namespace rhi
         uint64_t WriteFailures{ 0u };
     };
 
-    // Shader object binaries on disk, one file per program (the RhiSystem README, "Shader binary cache", has the
-    // rules). ShaderProgram::CreateFromBinary is the user. One thread at a time uses an object: it has no lock.
-    // Two objects may share one folder.
+    // Shader object binaries on disk, one file per program. ShaderProgram::CreateFromBinary is the caller.
+    // Single-threaded per object (no lock). Two objects may share one folder.
     class ShaderBinaryCache
     {
     public:
@@ -44,11 +43,11 @@ namespace rhi
 
         ~ShaderBinaryCache();
 
-        // True when the entry exists and passes every check: then out_stages holds stage_count blobs
+        // Returns true when the entry exists and passes every check; writes stage_count blobs into out_stages.
         [[nodiscard]] bool Load(const ShaderBinaryKey& key, size_t stage_count,
                                 std::vector<std::vector<std::byte>>& out_stages);
 
-        // Writes a temporary file, then renames it over the entry. A failure only counts.
+        // Writes a temporary file, then renames it over the entry. Failures increment WriteFailures.
         void Store(const ShaderBinaryKey& key, std::span<const std::vector<std::byte>> stages);
 
         void CountHit() noexcept;
@@ -69,6 +68,6 @@ namespace rhi
         ShaderBinaryCacheCounts counts{};
     };
 
-} // namespace rhi
+}
 
 #endif // !RHI_SYSTEM_SHADER_BINARY_CACHE_HPP

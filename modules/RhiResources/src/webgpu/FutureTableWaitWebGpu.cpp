@@ -19,4 +19,4 @@ bool WaitCanBlock() noexcept
     return false;
 }
 
-} // namespace rhi
+}

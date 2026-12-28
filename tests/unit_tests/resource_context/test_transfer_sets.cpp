@@ -50,7 +50,7 @@ namespace
     class TimelineReleaseGuard
     {
     public:
-        TimelineReleaseGuard(ResourceContext& _context, rhi::TimelineSemaphore& _timeline, const rhi::OperationFuture& _future);
+        TimelineReleaseGuard(ResourceContext& context, rhi::TimelineSemaphore& timeline, const rhi::OperationFuture& future);
         ~TimelineReleaseGuard();
         TimelineReleaseGuard(const TimelineReleaseGuard&) = delete;
         TimelineReleaseGuard& operator=(const TimelineReleaseGuard&) = delete;
@@ -677,10 +677,10 @@ rhi::OperationFuture TransferSetTest::SubmitAndWait(const TransferSetDesc& set)
 
 namespace
 {
-    TimelineReleaseGuard::TimelineReleaseGuard(ResourceContext& _context, rhi::TimelineSemaphore& _timeline, const rhi::OperationFuture& _future) :
-        context{ _context },
-        timeline{ _timeline },
-        future{ _future }
+    TimelineReleaseGuard::TimelineReleaseGuard(ResourceContext& context, rhi::TimelineSemaphore& timeline, const rhi::OperationFuture& future) :
+        context{ context },
+        timeline{ timeline },
+        future{ future }
     {}
 
     TimelineReleaseGuard::~TimelineReleaseGuard()

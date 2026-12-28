@@ -16,6 +16,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace
@@ -35,6 +36,8 @@ namespace
     constexpr size_t k_RoundTripBytes = size_t{ 1u } << 20u;
     constexpr size_t k_FloodBytes = size_t{ 16u } << 20u;
     constexpr int32_t k_ParentKilledExitCode = 3;
+    constexpr int32_t k_AllocationRefusedExitCode = 102;
+    constexpr uint64_t k_Megabyte = uint64_t{ 1 } << 20u;
 
     /** The result of a write and a wait that ran on a worker thread, while the test thread watched the clock. */
     struct WatchedRun
@@ -47,6 +50,7 @@ namespace
     [[nodiscard]] ChildProcessDescription HelperDescription(std::vector<std::string> arguments, StdinMode stdin_mode,
                                                             OutputMode output_mode);
     [[nodiscard]] std::vector<std::byte> PatternBytes(size_t byte_count);
+    [[nodiscard]] ChildExit RunWithMemoryLimit(std::vector<std::string> arguments, uint64_t max_memory_bytes);
     /** @brief Writes the bytes (when there are any) and waits, on a worker thread. Terminates the child when the work
      *  takes longer than k_Deadline, so that a deadlock fails the test instead of hanging the run. */
     [[nodiscard]] WatchedRun RunWithWatchdog(ChildProcess& child, std::span<const std::byte> stdin_bytes);
@@ -115,6 +119,37 @@ TEST(ChildProcessTest, TheExitCodeComesBack)
     EXPECT_FALSE(exit->Terminated);
 }
 
+TEST(ChildProcessTest, AnAllocationAboveTheMemoryLimitFailsInTheChild)
+{
+    const ChildExit refused = RunWithMemoryLimit({ "allocate", "400" }, 200 * k_Megabyte);
+    EXPECT_EQ(refused.ExitCode, k_AllocationRefusedExitCode);
+    // Windows counts a part of the refused allocation in the peak
+    EXPECT_LE(refused.PeakMemoryBytes, 201 * k_Megabyte);
+    EXPECT_GE(refused.PeakMemoryBytes, 150 * k_Megabyte);
+
+    const ChildExit fits = RunWithMemoryLimit({ "allocate", "100" }, 200 * k_Megabyte);
+    EXPECT_EQ(fits.ExitCode, 0);
+}
+
+TEST(ChildProcessTest, TheMemoryLimitCoversWhatTheChildStarts)
+{
+    // each of the two processes would fit alone
+    const ChildExit refused = RunWithMemoryLimit({ "allocate-both", "120" }, 200 * k_Megabyte);
+    EXPECT_EQ(refused.ExitCode, k_AllocationRefusedExitCode);
+
+    const ChildExit fits = RunWithMemoryLimit({ "allocate-both", "120" }, 400 * k_Megabyte);
+    EXPECT_EQ(fits.ExitCode, 0);
+    EXPECT_GE(fits.PeakMemoryBytes, 240 * k_Megabyte);
+}
+
+TEST(ChildProcessTest, ThePeakMemoryComesBackWithNoLimit)
+{
+    const ChildExit exit = RunWithMemoryLimit({ "allocate", "300" }, 0);
+    EXPECT_EQ(exit.ExitCode, 0);
+    EXPECT_GE(exit.PeakMemoryBytes, 300 * k_Megabyte);
+    EXPECT_LT(exit.PeakMemoryBytes, 400 * k_Megabyte);
+}
+
 TEST(ChildProcessTest, ArgumentsWithSpacesQuotesAndBackslashesArriveUnchanged)
 {
     const std::vector<std::string> arguments
@@ -150,6 +185,47 @@ TEST(ChildProcessTest, ArgumentsWithSpacesQuotesAndBackslashesArriveUnchanged)
 
     EXPECT_EQ(exit->ExitCode, 0);
     EXPECT_EQ(exit->Stdout.Bytes, expected);
+}
+
+TEST(CrashReportTest, AFaultPrintsTheReportAndKeepsTheOutputBeforeIt)
+{
+    std::expected<ChildProcess, ProcessResult> child = ChildProcess::Start(HelperDescription({ "crash" }, StdinMode::Empty, OutputMode::Capture));
+    ASSERT_TRUE(child.has_value()) << ToString(child.error());
+
+    const std::expected<ChildExit, ProcessResult> exit = child->Wait();
+    ASSERT_TRUE(exit.has_value());
+
+    const std::string& report = exit->Stderr.Bytes;
+
+    EXPECT_EQ(static_cast<uint32_t>(exit->ExitCode), static_cast<uint32_t>(EXCEPTION_ACCESS_VIOLATION));
+    EXPECT_NE(exit->Stdout.Bytes.find("written before the crash"), std::string::npos) << "stdout was lost";
+    EXPECT_NE(report.find("=== crash: access violation (0xC0000005)"), std::string::npos) << report;
+    EXPECT_NE(report.find("write of address 0x0"), std::string::npos) << report;
+    EXPECT_NE(report.find("child_process_helper.exe+0x"), std::string::npos) << report;
+
+    // Function names need the PDB; a Release build has none, and the report then gives module + offset only
+    const std::filesystem::path pdb = std::filesystem::path{ CHILD_PROCESS_HELPER_PATH }.replace_extension(".pdb");
+
+    if (std::filesystem::exists(pdb))
+    {
+        EXPECT_NE(report.find("WriteThroughNull"), std::string::npos) << report;
+    }
+}
+
+TEST(CrashReportTest, AnUncaughtExceptionPrintsItsMessage)
+{
+    std::expected<ChildProcess, ProcessResult> child = ChildProcess::Start(HelperDescription({ "throw" }, StdinMode::Empty, OutputMode::Capture));
+    ASSERT_TRUE(child.has_value()) << ToString(child.error());
+
+    const std::expected<ChildExit, ProcessResult> exit = child->Wait();
+    ASSERT_TRUE(exit.has_value());
+
+    const std::string& report = exit->Stderr.Bytes;
+
+    EXPECT_NE(exit->ExitCode, 0);
+    EXPECT_NE(report.find("=== uncaught exception"), std::string::npos) << report;
+    EXPECT_NE(report.find("runtime_error"), std::string::npos) << report;
+    EXPECT_NE(report.find("thrown and never caught"), std::string::npos) << report;
 }
 
 TEST(ChildProcessTest, TheChildRunsInTheWorkingDirectoryThatWeChose)
@@ -318,6 +394,21 @@ namespace
             .Stdout = output_mode,
             .Stderr = output_mode,
         };
+    }
+
+    ChildExit RunWithMemoryLimit(std::vector<std::string> arguments, uint64_t max_memory_bytes)
+    {
+        ChildProcessDescription description = HelperDescription(std::move(arguments), StdinMode::Empty, OutputMode::Discard);
+        description.MaxMemoryBytes = max_memory_bytes;
+        std::expected<ChildProcess, ProcessResult> child = ChildProcess::Start(description);
+
+        if (!child)
+        {
+            ADD_FAILURE() << ToString(child.error());
+            return ChildExit{};
+        }
+
+        return child->Wait().value_or(ChildExit{});
     }
 
     std::vector<std::byte> PatternBytes(size_t byte_count)

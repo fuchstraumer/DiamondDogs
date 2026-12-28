@@ -17,13 +17,10 @@
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
-#include <exception>
-#include <iostream>
 #include <iterator>
 #include <memory>
 #include <ranges>
 #include <span>
-#include <stdexcept>
 #include <string>
 #include <cstring>
 #include <type_traits>
@@ -32,21 +29,40 @@
 
 #ifdef RHI_SYSTEM_USE_VULKAN
     #include <vulkan/vulkan.h>
-#elif defined(RHI_SYSTEM_USE_DX12)
-    #include <d3d12.h>
-    #include <dxgi1_6.h>
 #endif
 
 namespace rhi
 {
 // very little shared code between impls per API, so doing top-level macro blocks
 #ifdef RHI_SYSTEM_USE_VULKAN
-    static PFN_vkCreateShadersEXT pfn_vkCreateShadersEXT = nullptr;
-    static PFN_vkDestroyShaderEXT pfn_vkDestroyShaderEXT = nullptr;
-    static PFN_vkCmdBindShadersEXT pfn_vkCmdBindShadersEXT = nullptr;
-    static PFN_vkGetShaderBinaryDataEXT pfn_vkGetShaderBinaryDataEXT = nullptr;
+    // Each program loads its own copy: programs are made on several threads at once, so nothing here is shared
+    struct ShaderObjectFunctions
+    {
+        PFN_vkCreateShadersEXT CreateShaders{ nullptr };
+        PFN_vkDestroyShaderEXT DestroyShader{ nullptr };
+        PFN_vkCmdBindShadersEXT CmdBindShaders{ nullptr };
+        PFN_vkGetShaderBinaryDataEXT GetShaderBinaryData{ nullptr };
 
-    constexpr size_t FlattenStageFlagsToIndex(const ShaderStageFlags stage)
+        [[nodiscard]] bool Complete() const noexcept
+        {
+            return CreateShaders != nullptr && DestroyShader != nullptr &&
+                   CmdBindShaders != nullptr && GetShaderBinaryData != nullptr;
+        }
+    };
+
+    [[nodiscard]] static ShaderObjectFunctions LoadShaderObjectFunctions(VkDevice device) noexcept
+    {
+        return ShaderObjectFunctions
+        {
+            .CreateShaders = reinterpret_cast<PFN_vkCreateShadersEXT>(vkGetDeviceProcAddr(device, "vkCreateShadersEXT")),
+            .DestroyShader = reinterpret_cast<PFN_vkDestroyShaderEXT>(vkGetDeviceProcAddr(device, "vkDestroyShaderEXT")),
+            .CmdBindShaders = reinterpret_cast<PFN_vkCmdBindShadersEXT>(vkGetDeviceProcAddr(device, "vkCmdBindShadersEXT")),
+            .GetShaderBinaryData = reinterpret_cast<PFN_vkGetShaderBinaryDataEXT>(
+                vkGetDeviceProcAddr(device, "vkGetShaderBinaryDataEXT")),
+        };
+    }
+
+    constexpr size_t FlattenStageFlagsToIndex(const ShaderStageFlags stage) noexcept
     {
         // we set each bit in the ShaderStageFlags to a unique index, assuming the flags are powers of two,
         // so we can simply use this switch table to ideally have constant-time lookups into tables
@@ -66,7 +82,7 @@ namespace rhi
         case ShaderStageFlags::Callable: return 11;
         case ShaderStageFlags::Task: return 12;
         case ShaderStageFlags::Mesh: return 13;
-        default: throw std::runtime_error("Invalid ShaderStageFlags value");
+        default: std::unreachable();
         }
     }
 
@@ -197,20 +213,21 @@ namespace rhi
         return ShaderBinaryKey{ hash.Low, hash.High };
     }
 
-    void DestroyShaders(VkDevice device, std::span<VkShaderEXT> shaders) noexcept
+    void DestroyShaders(const ShaderObjectFunctions& functions, VkDevice device, std::span<VkShaderEXT> shaders) noexcept
     {
         for (VkShaderEXT& shader : shaders)
         {
             if (shader != VK_NULL_HANDLE)
             {
-                pfn_vkDestroyShaderEXT(device, shader, nullptr);
+                functions.DestroyShader(device, shader, nullptr);
                 shader = VK_NULL_HANDLE;
             }
         }
     }
 
     // Any result but VK_SUCCESS (VK_INCOMPATIBLE_SHADER_BINARY_EXT among them) is a miss, and leaves no shader behind
-    [[nodiscard]] bool CreateFromCachedBinaries(VkDevice device, std::span<const VkShaderCreateInfoEXT> infos,
+    [[nodiscard]] bool CreateFromCachedBinaries(const ShaderObjectFunctions& functions, VkDevice device,
+                                                std::span<const VkShaderCreateInfoEXT> infos,
                                                 std::span<const std::vector<std::byte>> binaries,
                                                 std::span<VkShaderEXT> out_shaders)
     {
@@ -229,22 +246,23 @@ namespace rhi
             info.pCode = binary.data();
         }
 
-        const VkResult created = pfn_vkCreateShadersEXT(device,
-                                                        static_cast<uint32_t>(binaryInfos.size()),
-                                                        binaryInfos.data(),
-                                                        nullptr,
-                                                        out_shaders.data());
+        const VkResult created = functions.CreateShaders(device,
+                                                         static_cast<uint32_t>(binaryInfos.size()),
+                                                         binaryInfos.data(),
+                                                         nullptr,
+                                                         out_shaders.data());
 
         if (created != VK_SUCCESS)
         {
-            DestroyShaders(device, out_shaders);
+            DestroyShaders(functions, device, out_shaders);
             return false;
         }
 
         return true;
     }
 
-    [[nodiscard]] bool ReadBinaries(VkDevice device, std::span<const VkShaderEXT> shaders,
+    [[nodiscard]] bool ReadBinaries(const ShaderObjectFunctions& functions, VkDevice device,
+                                    std::span<const VkShaderEXT> shaders,
                                     std::vector<std::vector<std::byte>>& out_binaries)
     {
         out_binaries.clear();
@@ -254,14 +272,14 @@ namespace rhi
         {
             size_t size = 0u;
 
-            if (pfn_vkGetShaderBinaryDataEXT(device, shader, &size, nullptr) != VK_SUCCESS || size == 0u)
+            if (functions.GetShaderBinaryData(device, shader, &size, nullptr) != VK_SUCCESS || size == 0u)
             {
                 return false;
             }
 
             binary.resize(size);
 
-            if (pfn_vkGetShaderBinaryDataEXT(device, shader, &size, binary.data()) != VK_SUCCESS)
+            if (functions.GetShaderBinaryData(device, shader, &size, binary.data()) != VK_SUCCESS)
             {
                 return false;
             }
@@ -274,30 +292,31 @@ namespace rhi
 
     // One program's create call. With a cache: a valid entry makes the shaders from binaries; anything else is a miss,
     // which makes them from SPIR-V and writes a new entry
-    [[nodiscard]] Result CreateShaders(VkDevice device, std::span<const VkShaderCreateInfoEXT> infos,
+    [[nodiscard]] Result CreateShaders(const ShaderObjectFunctions& functions, VkDevice device,
+                                       std::span<const VkShaderCreateInfoEXT> infos,
                                        std::span<const ShaderBinaryOptions> options, ShaderBinaryCache* cache,
                                        std::span<VkShaderEXT> out_shaders)
     {
         if (cache == nullptr)
         {
-            return pfn_vkCreateShadersEXT(device, static_cast<uint32_t>(infos.size()), infos.data(), nullptr,
-                                          out_shaders.data());
+            return functions.CreateShaders(device, static_cast<uint32_t>(infos.size()), infos.data(), nullptr,
+                                           out_shaders.data());
         }
 
         const ShaderBinaryKey key = KeyOf(infos, options);
         std::vector<std::vector<std::byte>> binaries;
 
-        if (cache->Load(key, infos.size(), binaries) && CreateFromCachedBinaries(device, infos, binaries, out_shaders))
+        if (cache->Load(key, infos.size(), binaries) && CreateFromCachedBinaries(functions, device, infos, binaries, out_shaders))
         {
             cache->CountHit();
             return Result::Success();
         }
 
         cache->CountMiss();
-        const VkResult created = pfn_vkCreateShadersEXT(device, static_cast<uint32_t>(infos.size()), infos.data(),
-                                                        nullptr, out_shaders.data());
+        const VkResult created = functions.CreateShaders(device, static_cast<uint32_t>(infos.size()), infos.data(),
+                                                         nullptr, out_shaders.data());
 
-        if (created == VK_SUCCESS && ReadBinaries(device, out_shaders, binaries))
+        if (created == VK_SUCCESS && ReadBinaries(functions, device, out_shaders, binaries))
         {
             cache->Store(key, binaries);
         }
@@ -326,24 +345,13 @@ namespace rhi
         foundation::SmallVector<VkShaderStageFlagBits, 8> BindStages;
         foundation::SmallVector<VkShaderEXT, 8> BindHandles;
         DeviceHandle ParentDevice;
+        ShaderObjectFunctions Functions;
         ProgramType Type{ ProgramType::Invalid };
 
         ShaderProgramImpl(const DeviceHandle& device) :
-            ParentDevice{ device }
+            ParentDevice{ device },
+            Functions{ LoadShaderObjectFunctions(device.As<VkDevice>()) }
         {
-            if ((pfn_vkCreateShadersEXT == nullptr) || (pfn_vkDestroyShaderEXT == nullptr) || (pfn_vkCmdBindShadersEXT == nullptr) ||
-                (pfn_vkGetShaderBinaryDataEXT == nullptr))
-            {
-                pfn_vkGetShaderBinaryDataEXT = reinterpret_cast<PFN_vkGetShaderBinaryDataEXT>(vkGetDeviceProcAddr(device.As<VkDevice>(), "vkGetShaderBinaryDataEXT"));
-                pfn_vkCreateShadersEXT = reinterpret_cast<PFN_vkCreateShadersEXT>(vkGetDeviceProcAddr(device.As<VkDevice>(), "vkCreateShadersEXT"));
-                pfn_vkDestroyShaderEXT = reinterpret_cast<PFN_vkDestroyShaderEXT>(vkGetDeviceProcAddr(device.As<VkDevice>(), "vkDestroyShaderEXT"));
-                pfn_vkCmdBindShadersEXT = reinterpret_cast<PFN_vkCmdBindShadersEXT>(vkGetDeviceProcAddr(device.As<VkDevice>(), "vkCmdBindShadersEXT"));
-                if ((pfn_vkCreateShadersEXT == nullptr) || (pfn_vkDestroyShaderEXT == nullptr) || (pfn_vkCmdBindShadersEXT == nullptr) ||
-                    (pfn_vkGetShaderBinaryDataEXT == nullptr))
-                {
-                    throw std::runtime_error("Failed to load Vulkan shader object extension functions");
-                }
-            }
         }
 
         ~ShaderProgramImpl()
@@ -352,7 +360,7 @@ namespace rhi
             {
                 if (shader != VK_NULL_HANDLE)
                 {
-                    pfn_vkDestroyShaderEXT(ParentDevice.As<VkDevice>(), shader, nullptr);
+                    Functions.DestroyShader(ParentDevice.As<VkDevice>(), shader, nullptr);
                 }
             }
         }
@@ -364,6 +372,11 @@ namespace rhi
 
         Result CreateShaderObjects(std::span<ShaderBinaryOptions> stages_to_create, ShaderBinaryCache* cache)
         {
+            if (!Functions.Complete())
+            {
+                return Result::Failure(Result::Code::FeatureNotPresent);
+            }
+
             if (stages_to_create.front().Stage == ShaderStageFlags::Compute)
             {
                 constexpr static VkShaderCreateInfoEXT k_ComputeCreateInfo
@@ -426,7 +439,8 @@ namespace rhi
 
                 VkShaderEXT createdShader = VK_NULL_HANDLE;
 
-                Result result = CreateShaders(ParentDevice.As<VkDevice>(),
+                Result result = CreateShaders(Functions,
+                                              ParentDevice.As<VkDevice>(),
                                               std::span{ &createInfo, 1u },
                                               stages_to_create,
                                               cache,
@@ -512,8 +526,8 @@ namespace rhi
                     }
                 }
 
-                assert(pfn_vkCreateShadersEXT);
-                Result result = CreateShaders(ParentDevice.As<VkDevice>(),
+                Result result = CreateShaders(Functions,
+                                              ParentDevice.As<VkDevice>(),
                                               createInfos,
                                               stages_to_create,
                                               cache,
@@ -581,10 +595,10 @@ namespace rhi
             // which we then invert to find the unused stages, and bind null shaders for those stages (also collect handles into a local vector)
             // Shaders and UsedStages are appended together, so they already line up one to one
             // VK_EXT_shader_object allows VK_NULL_HANDLE in pShaders: it unbinds that stage
-            pfn_vkCmdBindShadersEXT(cmd_buffer.As<VkCommandBuffer>(),
-                                    static_cast<uint32_t>(BindStages.size()),
-                                    BindStages.data(),
-                                    BindHandles.data());
+            Functions.CmdBindShaders(cmd_buffer.As<VkCommandBuffer>(),
+                                     static_cast<uint32_t>(BindStages.size()),
+                                     BindStages.data(),
+                                     BindHandles.data());
 
             return Result::Success();
         }
@@ -650,28 +664,6 @@ namespace rhi
 
 #endif // RHI_SYSTEM_USE_VULKAN
 
-#if defined(RHI_SYSTEM_USE_DX12)
-    // DX12 implementation would go here
-    struct ShaderProgramImpl
-    {
-        ShaderProgramImpl(const DeviceHandle& device) :
-            ParentDevice{ device }
-        {
-            // DX12 shader object implementation
-            throw std::runtime_error("DX12 ShaderObject implementation not yet available");
-        }
-
-        bool CreateShaderObjects(std::span<ShaderBinaryOptions> stagesToCreate)
-        {
-            // DX12 shader object creation logic would go here
-            static_assert(false, "DX12 ShaderObject creation not yet implemented");
-        }
-
-        DeviceHandle ParentDevice;
-        // DX12 shader object members would go here
-    };
-#endif
-
     // ShaderObject implementation
     ShaderProgram::ShaderProgram(std::unique_ptr<ShaderProgramImpl>&& impl) noexcept :
         impl{ std::move(impl) }
@@ -728,37 +720,22 @@ namespace rhi
         return std::span<std::string>{};
     }
 
-    const std::vector<SpecializationConstantReflection>& ShaderProgram::GetSpecializationConstants() const noexcept
-    {
-        static const std::vector<SpecializationConstantReflection> empty;
-        return empty;
-    }
-
     Result ShaderProgram::CreateFromBinary(
         const DeviceHandle& device,
         std::span<ShaderBinaryOptions> binary_options,
         ShaderBinaryCache* cache,
         std::unique_ptr<ShaderProgram>& out_program)
     {
-        try
+        auto impl = std::make_unique<ShaderProgramImpl>(device);
+        const Result result = impl->CreateShaderObjects(binary_options, cache);
+
+        if (result.IsFailure())
         {
-            auto impl = std::make_unique<ShaderProgramImpl>(device);
-            Result result = impl->CreateShaderObjects(binary_options, cache);
-            if (result.IsFailure())
-            {
-                return result;
-            }
-            else
-            {
-                out_program = std::make_unique<ShaderProgram>(std::move(impl));
-                return Result::Success();
-            }
+            return result;
         }
-        catch (const std::exception& e)
-        {
-            std::cerr << "Error creating ShaderProgram from binary options: " << e.what() << std::endl;
-            return Result::Failure();
-        }
+
+        out_program = std::make_unique<ShaderProgram>(std::move(impl));
+        return Result::Success();
     }
 
 }

@@ -22,7 +22,7 @@ namespace
     class RingModel
     {
     public:
-        RingModel(uint64_t _capacity, int32_t max_live_ranges);
+        RingModel(uint64_t capacity, int32_t max_live_ranges);
         [[nodiscard]] std::optional<RingRange> Allocate(uint64_t size, uint64_t alignment, uint64_t tag);
         void ReleaseThrough(uint64_t tag);
         [[nodiscard]] uint64_t UsedBytes() const;
@@ -264,8 +264,8 @@ TEST_F(RingAllocatorTest, AReleaseFreesEveryRangeWithAnEqualOrLowerTag)
 
 namespace
 {
-    RingModel::RingModel(uint64_t _capacity, int32_t max_live_ranges) :
-      capacity{ _capacity },
+    RingModel::RingModel(uint64_t capacity, int32_t max_live_ranges) :
+      capacity{ capacity },
       maxRanges{ max_live_ranges }
     {}
 
@@ -365,4 +365,4 @@ namespace
     }
 }
 
-} // namespace containers
+}

@@ -20,7 +20,7 @@ __include Sphere.Common;
 
 internal float BaseElevationKm(float tVal, float oceanElevKm)
 {
-    const float elevPerT = 1.0f - 2800.0f / 3300.0f;
+    const float elevPerT = Uniforms.CrustBuoyancy;
     const float airyElev = (tVal - Uniforms.T0Km) * elevPerT;
     const float seamountElev = oceanElevKm + tVal * elevPerT;
     return lerp(seamountElev, airyElev, smoothstep(0.0f, 20.0f, tVal));

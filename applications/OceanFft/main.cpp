@@ -1,5 +1,9 @@
 #include "ArcballCamera.hpp"
+#include "OceanShell.hpp"
+#include "io/UserFolders.hpp"
 #include "ArcballController.hpp"
+#include "ArcballInputAdapter.hpp"
+#include "InputFrame.hpp"
 #include "CommandBuffer.hpp"
 #include "Compile.hpp"
 #include "CompiledGraph.hpp"
@@ -15,11 +19,11 @@
 #include "DisplayTarget.hpp"
 #include "AtmosphereLoom.hpp"
 #include "FoamStepper.hpp"
-#include "FrameLimit.hpp"
 #include "FramePlan.hpp"
 #include "FrameTarget.hpp"
 #include "GpuPyramid.hpp"
 #include "GraphBuilder.hpp"
+#include "ImGuiLoomRenderer.hpp"
 #include "ImGuiModule.hpp"
 #include "LoadedBundle.hpp"
 #include "LoomDiagnostic.hpp"
@@ -38,6 +42,7 @@
 #include "PassStatements.hpp"
 #include "PlatformSystem.hpp"
 #include "PlatformTypes.hpp"
+#include "process/CrashReport.hpp"
 #include "RecordContext.hpp"
 #include "ResourceContext.hpp"
 #include "RhiFlags.hpp"
@@ -53,11 +58,14 @@
 #include "SwapchainFrameTarget.hpp"
 #include "TargetExtents.hpp"
 #include "TemporalLoom.hpp"
+#include "UiTickPolicy.hpp"
 #include "WindowedBoot.hpp"
 #include "math/MathStorage.hpp"
 #include "timing/FramePacer.hpp"
 #include "utility/Delegate.hpp"
+#include "cli/CommandLine.hpp"
 #include <imgui.h>
+#include <vulkan/vulkan_core.h>
 #include <algorithm>
 #include <charconv>
 #include <chrono>
@@ -92,16 +100,22 @@ namespace
     constexpr float k_MinLogLum = -8.0f;
     constexpr float k_MaxLogLum = 4.0f;
     constexpr float k_RepeatableExposureSpeed = 1000.0f;
-    constexpr int32_t k_RefusedToolPort = -1;
     // At most one presented frame on its way to the display when a frame starts: the lowest latency
     constexpr uint32_t k_DefaultFramesToDisplay = 1u;
     // The pacer sleeps to within this of a deadline, then spins
     constexpr std::chrono::microseconds k_PacerSpinMargin{ 300 };
     // One present reaches the display within a few refreshes; a second means the wait is broken
     constexpr std::chrono::nanoseconds k_PresentWaitTimeout{ 1'000'000'000 };
-    constexpr loom::SequenceKey k_UiSequence{ "Ocean.Ui.Sequence" };
     constexpr loom::PassKey k_UiPass{ "Ocean.Ui" };
-    constexpr loom::AnchorKey k_UiDoneAnchor{ "Ocean.Ui.Done" };
+    constexpr loom::PassKey k_UiDrawPass{ "Ocean.UiDraw" };
+
+    // --ui-backend=official|loom. Official is the comparison path for imgui_loom; both draw into the UI image
+    enum class UiBackend : uint8_t
+    {
+        Invalid,
+        Official,
+        Loom,
+    };
 
     struct AppCommandLine
     {
@@ -118,188 +132,190 @@ namespace
         double CadenceHz{ 0.0 };
         uint32_t MaxFramesToDisplay{ k_DefaultFramesToDisplay };
         color::TonemapperKind Tonemapper{ color::TonemapperKind::AgXPunchy };
+        UiBackend Ui{ UiBackend::Loom };
+        // replaces the display's SDR white level. 80 makes a capture show the UI at its sRGB values
+        std::optional<double> PaperWhiteNits;
     };
 
-    // --tonemapper=agx|punchy|neutral. False for anything else
-    [[nodiscard]] bool ParseTonemapper(std::string_view value, color::TonemapperKind& kind) noexcept
+    struct WindowSize
     {
-        if (value == "agx")
+        int32_t Width{ 0 };
+        int32_t Height{ 0 };
+    };
+
+    struct PacingFlag
+    {
+        foundation::PacingMode Mode{ foundation::PacingMode::Invalid };
+        double CadenceHz{ 0.0 };
+    };
+
+    // --window=<w>x<h>, both positive
+    std::expected<WindowSize, std::string> ConvertWindowSize(std::string_view text)
+    {
+        const size_t cross = text.find('x');
+
+        if (cross == std::string_view::npos)
         {
-            kind = color::TonemapperKind::AgX;
-            return true;
+            return std::unexpected{ std::string{ "expected <width>x<height>" } };
         }
 
-        if (value == "punchy")
+        const std::expected<int32_t, std::string> width = foundation::cli::ConvertStrict<int32_t>(text.substr(0u, cross));
+        const std::expected<int32_t, std::string> height = foundation::cli::ConvertStrict<int32_t>(text.substr(cross + 1u));
+
+        if (!width.has_value() || !height.has_value() || *width <= 0 || *height <= 0)
         {
-            kind = color::TonemapperKind::AgXPunchy;
-            return true;
+            return std::unexpected{ std::string{ "width and height must be positive integers" } };
         }
 
-        if (value == "neutral")
-        {
-            kind = color::TonemapperKind::KhronosNeutral;
-            return true;
-        }
-
-        return false;
+        return WindowSize{ .Width = *width, .Height = *height };
     }
 
-    // --pacing=uncapped|vrr|cadence:<hz>. False for anything else
-    [[nodiscard]] bool ParsePacing(std::string_view value, foundation::PacingMode& mode, double& cadence_hz) noexcept
+    // --pacing=uncapped|vrr|cadence:<hz>
+    std::expected<PacingFlag, std::string> ConvertPacing(std::string_view text)
     {
-        if (value == "uncapped")
+        if (text == "uncapped")
         {
-            mode = foundation::PacingMode::Uncapped;
-            return true;
+            return PacingFlag{ .Mode = foundation::PacingMode::Uncapped, .CadenceHz = 0.0 };
         }
 
-        if (value == "vrr")
+        if (text == "vrr")
         {
-            mode = foundation::PacingMode::VrrCeiling;
-            return true;
+            return PacingFlag{ .Mode = foundation::PacingMode::VrrCeiling, .CadenceHz = 0.0 };
         }
 
         constexpr std::string_view k_CadencePrefix{ "cadence:" };
 
-        if (!value.starts_with(k_CadencePrefix))
+        if (!text.starts_with(k_CadencePrefix))
         {
-            return false;
+            return std::unexpected{ std::string{ "expected uncapped, vrr or cadence:<hz>" } };
         }
 
-        const std::string_view hzText = value.substr(k_CadencePrefix.size());
-        double hz = 0.0;
-        const std::from_chars_result result = std::from_chars(hzText.data(), hzText.data() + hzText.size(), hz);
+        const std::expected<double, std::string> hz = foundation::cli::ConvertStrict<double>(text.substr(k_CadencePrefix.size()));
 
-        if (result.ec != std::errc{} || result.ptr != hzText.data() + hzText.size() || hz <= 0.0)
+        if (!hz.has_value() || *hz <= 0.0)
         {
-            return false;
+            return std::unexpected{ std::string{ "the cadence must be a positive number of hertz" } };
         }
 
-        mode = foundation::PacingMode::FixedCadence;
-        cadence_hz = hz;
-        return true;
+        return PacingFlag{ .Mode = foundation::PacingMode::FixedCadence, .CadenceHz = *hz };
     }
 
-    [[nodiscard]] bool ParseInt32(std::string_view text, int32_t& out) noexcept
+    constexpr std::array k_TonemapperChoices
     {
-        const char* begin = text.data();
-        const char* end = text.data() + text.size();
-        const std::from_chars_result result = std::from_chars(begin, end, out);
-        return result.ec == std::errc{} && result.ptr == end;
+        foundation::cli::NamedValue<color::TonemapperKind>{ "agx", color::TonemapperKind::AgX },
+        foundation::cli::NamedValue<color::TonemapperKind>{ "punchy", color::TonemapperKind::AgXPunchy },
+        foundation::cli::NamedValue<color::TonemapperKind>{ "neutral", color::TonemapperKind::KhronosNeutral },
+    };
+
+    constexpr std::array k_ValidationChoices
+    {
+        foundation::cli::NamedValue<ocean_loom::ValidationMode>{ "on", ocean_loom::ValidationMode::Enabled },
+        foundation::cli::NamedValue<ocean_loom::ValidationMode>{ "off", ocean_loom::ValidationMode::Disabled },
+    };
+
+    constexpr std::array k_UiBackendChoices
+    {
+        foundation::cli::NamedValue<UiBackend>{ "official", UiBackend::Official },
+        foundation::cli::NamedValue<UiBackend>{ "loom", UiBackend::Loom },
+    };
+
+    void PrintCliError(const foundation::cli::CliResult& result, const foundation::cli::CommandLine& command_line)
+    {
+        if (result.Flag.empty())
+        {
+            std::cerr << std::format("OceanFft: {} ({})\n\n", result.Detail, foundation::cli::ToString(result.Code));
+        }
+        else
+        {
+            std::cerr << std::format("OceanFft: {}: {} ({})\n\n", result.Flag, result.Detail,
+                                     foundation::cli::ToString(result.Code));
+        }
+
+        std::cerr << command_line.Usage();
     }
 
-    [[nodiscard]] bool ParseDouble(std::string_view text, double& out) noexcept
+    // The dock layout lives in the user's config folder, not beside the executable. Empty keeps no file
+    [[nodiscard]] std::filesystem::path UiLayoutFile()
     {
-        const char* begin = text.data();
-        const char* end = text.data() + text.size();
-        const std::from_chars_result result = std::from_chars(begin, end, out);
-        return result.ec == std::errc{} && result.ptr == end;
+        const std::filesystem::path folder = foundation::io::UserConfigDirectory("OceanFft");
+        return folder.empty() ? std::filesystem::path{} : folder / "imgui.ini";
     }
 
-    [[nodiscard]] AppCommandLine ParseCommandLine(int argc, char* argv[])
+    // The parsed command line, or the exit code: 0 after --help, 2 after an error
+    [[nodiscard]] std::expected<AppCommandLine, int32_t> ParseCommandLine(int argc, char* argv[])
     {
+        using foundation::cli::ValueRange;
         AppCommandLine cli{};
-        cli.FrameLimit = ParseFrameLimit(argc, argv);
+        WindowSize window{ .Width = cli.WindowWidth, .Height = cli.WindowHeight };
+        std::optional<PacingFlag> pacing{};
+        bool borderless = false;
+        int32_t maxFramesToDisplay = static_cast<int32_t>(cli.MaxFramesToDisplay);
 
-        for (int index = 1; index < argc; ++index)
+        foundation::cli::CommandLine commandLine{ std::span<char* const>{ argv, static_cast<size_t>(argc) } };
+        foundation::cli::FlagSet flags{ "OceanFft" };
+        flags.Value("frames", cli.FrameLimit, ValueRange<int32_t>{ 0, 1'000'000'000 }, "N",
+                    "Exit after N submitted frames. 0 runs until the window closes.")
+            .Value("tool-port", cli.ToolPort, ValueRange<int32_t>{ 0, 65535 }, "port",
+                   "Start the tool server on 127.0.0.1. 0 lets the system choose, and prints the port.")
+            .Choice("validation", cli.Validation, std::span<const foundation::cli::NamedValue<ocean_loom::ValidationMode>>{ k_ValidationChoices }, "Vulkan validation layers (default on).")
+            .Switch("borderless", borderless, "Full-screen borderless window.")
+            .Custom("window", window, &ConvertWindowSize, "WxH", "Window size in pixels (default 1600x900).")
+            .Value("capture", cli.CaptureDirectory, "dir", "Folder for captures (default captures).")
+            .Custom("pacing", pacing, &ConvertPacing, "uncapped|vrr|cadence:<hz>",
+                    "Frame pacing. Default: the VRR ceiling on an adaptive-sync display, else vsync.")
+            .Choice("tonemapper", cli.Tonemapper, std::span<const foundation::cli::NamedValue<color::TonemapperKind>>{ k_TonemapperChoices }, "Tonemapper (default punchy).")
+            .Value("latency", maxFramesToDisplay, ValueRange<int32_t>{ 0, 8 }, "frames",
+                   "Frames that may be on their way to the display when a frame starts (default 1).")
+            .Value("paper-white", cli.PaperWhiteNits, ValueRange<double>{ 1.0, 10000.0 }, "nits",
+                   "Paper white in nits, in place of the display's SDR white level.")
+            .Value("dt", cli.FixedDeltaSeconds, ValueRange<double>{ 1.0e-6, 1.0 }, "seconds",
+                   "A fixed frame time instead of the measured one.")
+            .Choice("ui-backend", cli.Ui, std::span<const foundation::cli::NamedValue<UiBackend>>{ k_UiBackendChoices },
+                    "The ImGui renderer: loom (default) or official, the comparison path.");
+
+        // the boot stages read these from argv themselves; they are declared so that Finish accepts them
+        std::filesystem::path bootConfig{};
+        std::string bootProfile{};
+        bool bootTimings = false;
+        foundation::cli::FlagSet bootFlags{ "Boot" };
+        bootFlags.Value("config", bootConfig, "file", "The boot config file.")
+            .Value("profile", bootProfile, "name", "The boot profile.")
+            .Switch("boot-timings", bootTimings, "Print the boot timings.");
+
+        for (const foundation::cli::FlagSet* layer : { &flags, &bootFlags })
         {
-            const std::string_view argument{ argv[index] };
+            const foundation::cli::CliResult claimed = commandLine.Claim(*layer);
 
-            if (argument.starts_with("--tool-port="))
+            if (!claimed.Succeeded())
             {
-                int32_t parsedPort = k_RefusedToolPort;
+                PrintCliError(claimed, commandLine);
+                return std::unexpected{ 2 };
+            }
+        }
 
-                if (ParseInt32(argument.substr(12u), parsedPort))
-                {
-                    cli.ToolPort = parsedPort;
-                }
-                else
-                {
-                    cli.ToolPort = k_RefusedToolPort;
-                }
-            }
-            else if (argument == "--validation=off")
-            {
-                cli.Validation = ocean_loom::ValidationMode::Disabled;
-            }
-            else if (argument == "--borderless")
-            {
-                cli.WindowMode = PlatformWindowMode::FullScreenWindowed;
-            }
-            else if (argument.starts_with("--window="))
-            {
-                const std::string_view spec = argument.substr(9u);
-                const size_t cross = spec.find('x');
+        const foundation::cli::CliResult finished = commandLine.Finish();
 
-                if (cross != std::string_view::npos)
-                {
-                    int32_t width = 0;
-                    int32_t height = 0;
+        if (finished.Code == foundation::cli::CliCode::HelpRequested)
+        {
+            std::cout << commandLine.Usage();
+            return std::unexpected{ 0 };
+        }
 
-                    if (ParseInt32(spec.substr(0u, cross), width) &&
-                        ParseInt32(spec.substr(cross + 1u), height) &&
-                        width > 0 && height > 0)
-                    {
-                        cli.WindowWidth = width;
-                        cli.WindowHeight = height;
-                    }
-                }
-            }
-            else if (argument.starts_with("--capture="))
-            {
-                const std::string_view dir = argument.substr(10u);
+        if (!finished.Succeeded())
+        {
+            PrintCliError(finished, commandLine);
+            return std::unexpected{ 2 };
+        }
 
-                if (!dir.empty())
-                {
-                    cli.CaptureDirectory = std::filesystem::path{ dir };
-                }
-            }
-            else if (argument.starts_with("--pacing="))
-            {
-                foundation::PacingMode mode = foundation::PacingMode::Invalid;
-                double cadenceHz = 0.0;
+        cli.WindowWidth = window.Width;
+        cli.WindowHeight = window.Height;
+        cli.WindowMode = borderless ? PlatformWindowMode::FullScreenWindowed : PlatformWindowMode::Windowed;
+        cli.MaxFramesToDisplay = static_cast<uint32_t>(maxFramesToDisplay);
 
-                if (ParsePacing(argument.substr(9u), mode, cadenceHz))
-                {
-                    cli.Pacing = mode;
-                    cli.CadenceHz = cadenceHz;
-                }
-                else
-                {
-                    std::cerr << std::format("unknown {} (uncapped, vrr, cadence:<hz>); using the default\n", argument);
-                }
-            }
-            else if (argument.starts_with("--tonemapper="))
-            {
-                color::TonemapperKind kind = color::TonemapperKind::AgXPunchy;
-
-                if (ParseTonemapper(argument.substr(13u), kind))
-                {
-                    cli.Tonemapper = kind;
-                }
-                else
-                {
-                    std::cerr << std::format("unknown {} (agx, punchy, neutral); using punchy\n", argument);
-                }
-            }
-            else if (argument.starts_with("--latency="))
-            {
-                int32_t frames = 0;
-
-                if (ParseInt32(argument.substr(10u), frames) && frames >= 0)
-                {
-                    cli.MaxFramesToDisplay = static_cast<uint32_t>(frames);
-                }
-            }
-            else if (argument.starts_with("--dt="))
-            {
-                double dt = 0.0;
-
-                if (ParseDouble(argument.substr(5u), dt) && dt > 0.0)
-                {
-                    cli.FixedDeltaSeconds = dt;
-                }
-            }
+        if (pacing.has_value())
+        {
+            cli.Pacing = pacing->Mode;
+            cli.CadenceHz = pacing->CadenceHz;
         }
 
         return cli;
@@ -315,87 +331,72 @@ namespace
         },
     };
 
-    // The ImGui pass. It owns the ImGui frame: Begin before the Tick, and the Record callback renders it over the
-    // composited screen target. When Tick records nothing, End closes the frame so that the next Begin is valid.
+    // The UI. With imgui_loom, a UI tick (an ImGui frame and the OnTrigger UI draw) runs only when UiTickPolicy says so:
+    // the frames between ticks run no ImGui and no UI draw, and the UI image keeps the last draw. With the official
+    // backend, every frame runs ImGui, and a Record pass draws into the UI image. The composite reads the image.
     class UiPass
     {
     public:
         UiPass(ImGuiModule& imgui_module,
-               ocean_loom::OceanPanel& ocean_panel,
+               ocean_loom::OceanShell& ocean_shell,
                const ocean_loom::PanelContext& panel_context,
-               ArcballCamera& _camera) noexcept :
+               UiBackend ui_backend) noexcept :
             imgui{ &imgui_module },
-            panel{ &ocean_panel },
+            shell{ &ocean_shell },
             context{ panel_context },
-            camera{ &_camera }
+            backend{ ui_backend }
         {
         }
 
-        void Begin()
+        // imgui_loom only, after Realize
+        void Attach(loom::Graph& graph, std::unique_ptr<imgui_loom::Renderer> loom_renderer)
         {
-            imgui->BeginFrame();
-            ImGuiIO& io = ImGui::GetIO();
-            const CameraViewport viewport{ io.DisplaySize.x, io.DisplaySize.y };
-
-            const bool anyDragButton = ImGui::IsMouseDown(ImGuiMouseButton_Left) ||
-                                       ImGui::IsMouseDown(ImGuiMouseButton_Right) ||
-                                       ImGui::IsMouseDown(ImGuiMouseButton_Middle);
-            const bool wantDrag = !io.WantCaptureMouse && anyDragButton;
-
-            if (wantDrag && !dragging)
-            {
-                controller.BeginManipulation(*camera);
-                dragging = true;
-            }
-            else if (!wantDrag && dragging)
-            {
-                controller.EndManipulation();
-                dragging = false;
-            }
-
-            if (!io.WantCaptureMouse)
-            {
-                const ImVec2 delta = io.MouseDelta;
-                const math::Float2 cursor{ io.MousePos.x, io.MousePos.y };
-                const math::Float2 previousCursor{ io.MousePos.x - delta.x, io.MousePos.y - delta.y };
-
-                if (ImGui::IsMouseDragging(ImGuiMouseButton_Left))
-                {
-                    controller.Orbit(*camera, -delta.x * 0.005f, delta.y * 0.005f, CameraMotionKind::Drag);
-                }
-                else if (ImGui::IsMouseDragging(ImGuiMouseButton_Right) ||
-                         ImGui::IsMouseDragging(ImGuiMouseButton_Middle))
-                {
-                    controller.PanScreen(*camera, previousCursor, cursor, viewport);
-                }
-
-                if (std::abs(io.MouseWheel) > 0.0f)
-                {
-                    controller.ZoomAt(*camera, io.MouseWheel * 0.15f, cursor, viewport, CameraMotionKind::Step);
-                }
-
-                if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
-                {
-                    controller.Focus(*camera, cursor, viewport, 0.35f);
-                }
-            }
-
-            controller.Update(*camera, io.DeltaTime);
-
-            // the changes of every Begin since the last Consume add up, so a frame that is not submitted loses none
-            const ocean_loom::PanelChanges drawn = panel->Draw(context);
-            changes.SeaState |= drawn.SeaState;
-            changes.Atmosphere |= drawn.Atmosphere;
-            changes.FoamRebuild |= drawn.FoamRebuild;
-            rendered = false;
+            renderer = std::move(loom_renderer);
+            renderer->Attach(graph);
         }
 
-        void End()
+        // After the device is idle, and before the graph goes
+        void Detach() noexcept
         {
-            if (!rendered)
+            renderer.reset();
+        }
+
+        // Before the Tick. forced: a capture waits, so the UI must be current in this frame. measured_seconds: the
+        // real time since the last frame, for the frame time readout
+        void BeginTick(loom::Graph& graph, double measured_seconds, bool forced)
+        {
+            // about the last 60 frames, as ImGui's own Framerate averages
+            constexpr float k_FrameTimeWeight = 1.0f / 60.0f;
+            const float measured = static_cast<float>(measured_seconds);
+            context.FrameSeconds = context.FrameSeconds > 0.0f
+                                       ? context.FrameSeconds + ((measured - context.FrameSeconds) * k_FrameTimeWeight)
+                                       : measured;
+
+            if (backend == UiBackend::Official)
             {
-                ImGui::EndFrame();
+                (void)runImGui();
+                rendered = false;
             }
+            else
+            {
+                tickLoom(graph, forced);
+            }
+        }
+
+        // After the Tick
+        void EndTick(const loom::Graph& graph)
+        {
+            if (backend == UiBackend::Official)
+            {
+                if (!rendered)
+                {
+                    ImGui::EndFrame();
+                }
+
+                return;
+            }
+
+            renderer->AfterTick(graph);
         }
 
         void SetHidden(bool hidden) noexcept
@@ -410,27 +411,109 @@ namespace
             return consumed;
         }
 
-        void Record(loom::RecordContext& context)
+        // The official backend's pass. Loom loads the image DontCare (a Write use), so clear it first
+        void Record(loom::RecordContext& record)
         {
+            const loom::Extent2D extent = record.RenderExtent();
+            const VkClearAttachment clear{ .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT, .colorAttachment = 0u, .clearValue = {} };
+            const VkClearRect rect
+            {
+                .rect = VkRect2D{ .offset = { 0, 0 }, .extent = { static_cast<uint32_t>(extent.Width), static_cast<uint32_t>(extent.Height) } },
+                .baseArrayLayer = 0u,
+                .layerCount = 1u,
+            };
+            vkCmdClearAttachments(record.CommandBuffer().Handle().As<VkCommandBuffer>(), 1u, &clear, 1u, &rect);
+
             if (hideUi)
             {
                 return;
             }
 
-            imgui->Render(context.CommandBuffer().Handle());
+            imgui->Render(record.CommandBuffer().Handle());
             rendered = true;
         }
 
+        void PrintCounts() const
+        {
+            const UiTickCounts& ticks = policy.Counts();
+            const int32_t total = ticks.Forced + ticks.Input + ticks.Animating + ticks.Idle;
+            std::cout << std::format("ui: {} frames, {} UI ticks (forced {}, input {}, animating {}, idle {}), {} dropped\n",
+                                     ticks.Frames, total, ticks.Forced, ticks.Input, ticks.Animating, ticks.Idle, dropped);
+
+            if (renderer)
+            {
+                const imgui_loom::TextureCounts& textures = renderer->Counts();
+                std::cout << std::format("ui textures: {} created, {} updates of {} rects, {} destroyed, {} set growths\n",
+                                         textures.Creates, textures.Updates, textures.UpdateRects, textures.Destroys,
+                                         textures.SetGrowths);
+            }
+        }
+
     private:
+        void tickLoom(loom::Graph& graph, bool forced)
+        {
+            const int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now().time_since_epoch()).count();
+            UiTickReason reason = UiTickReason::None;
+
+            // a busy renderer (its set or its last draw in flight) holds the signals: they stay until a tick runs
+            if (renderer->ReadyForFrame(graph))
+            {
+                const UiTickSignals signals
+                {
+                    .Forced = forced || retry || hideUi != hiddenDrawn,
+                    .Input = imgui->HasPendingInput(),
+                    .Animating = animating,
+                };
+                reason = policy.Decide(signals, now);
+            }
+
+            if (reason != UiTickReason::None)
+            {
+                const bool changed = runImGui();
+                animating = changed || imgui->IsInteracting();
+                hiddenDrawn = hideUi;
+                // a set that grew drops this draw: the next frame ticks again
+                retry = !renderer->Update(graph, imgui->EndFrame());
+                dropped += retry ? 1 : 0;
+            }
+
+            policy.MarkFrame(reason, now);
+            renderer->BeforeTick(graph);
+        }
+
+        // Begins an ImGui frame and draws the panel. True when the panel changed a value
+        bool runImGui()
+        {
+            imgui->BeginFrame();
+
+            // a hidden UI draws nothing, so the image is transparent for a capture without UI
+            if (hideUi)
+            {
+                return false;
+            }
+
+            // the changes of every frame since the last Consume add up, so a frame that is not submitted loses none
+            const ocean_loom::PanelChanges drawn = shell->Draw(context);
+            changes.SeaState |= drawn.SeaState;
+            changes.Atmosphere |= drawn.Atmosphere;
+            changes.FoamRebuild |= drawn.FoamRebuild;
+            return drawn.SeaState || drawn.Atmosphere || drawn.FoamRebuild;
+        }
+
         ImGuiModule* imgui;
-        ocean_loom::OceanPanel* panel;
+        ocean_loom::OceanShell* shell;
         ocean_loom::PanelContext context;
-        ArcballCamera* camera;
-        ArcballController controller{};
+        UiBackend backend;
+        std::unique_ptr<imgui_loom::Renderer> renderer;
+        UiTickPolicy policy{ UiTickPolicy::k_DefaultIntervals };
         ocean_loom::PanelChanges changes{};
-        bool dragging{ false };
+        int32_t dropped{ 0 };
         bool rendered{ false };
         bool hideUi{ false };
+        bool hiddenDrawn{ false };
+        bool animating{ false };
+        bool retry{ false };
     };
 
     void PrintDiagnostics(const loom::CollectingSink& sink)
@@ -443,23 +526,27 @@ namespace
         }
     }
 
-    void RegisterUi(loom::GraphBuilder& graph, UiPass& ui)
+    // The pass that writes the UI image: imgui_loom's draw (OnTrigger), or a Record pass for the official backend
+    void RegisterUi(loom::GraphBuilder& graph, UiPass& ui, UiBackend backend)
     {
-        const auto uiSequence = [&ui](loom::SequenceBuilder& sequence)
+        if (backend == UiBackend::Loom)
         {
-            sequence.After(ocean_loom::CompositeDoneAnchor());
-
-            const auto build = [&ui](loom::RecordBuilder& pass)
+            imgui_loom::AddDrawPass(graph, imgui_loom::DrawPassInfo
             {
-                pass.Uses(ocean_loom::k_Screen, loom::ResourceAccess::ReadWrite, loom::ImageUse::ColorTarget);
-                pass.Record(Delegate<void(loom::RecordContext&)>::Create<UiPass, &UiPass::Record>(&ui));
-            };
+                .Pass = k_UiDrawPass,
+                .Target = ocean_loom::k_UiImage,
+                .Policy = loom::RunPolicy::OnTrigger,
+            });
+            return;
+        }
 
-            sequence.AddRecord(k_UiPass, loom::RunPolicy::EveryFrame, loom::QueueAffinity::Graphics, build);
-            sequence.ExposeAnchor(k_UiDoneAnchor);
+        const auto build = [&ui](loom::RecordBuilder& pass)
+        {
+            pass.Uses(ocean_loom::k_UiImage, loom::ResourceAccess::Write, loom::ImageUse::ColorTarget);
+            pass.Record(Delegate<void(loom::RecordContext&)>::Create<UiPass, &UiPass::Record>(&ui));
         };
 
-        graph.AddSequence(k_UiSequence, uiSequence);
+        graph.AddRecord(k_UiPass, loom::RunPolicy::EveryFrame, loom::QueueAffinity::Graphics, build);
     }
 
     ocean::CascadeTerms MakeCascadeTerms() noexcept
@@ -669,12 +756,13 @@ namespace
         pyramid::LoomMipChain* SeaStateMaskMips;
         color::DisplayEncoding DisplayEncoding;
         color::TonemapperKind Tonemapper;
+        UiBackend Backend;
     };
 
     std::unique_ptr<loom::Graph> BuildGraph(const BuildArguments& arguments)
     {
-        constexpr ocean::TemporalTaaMode taaMode = ocean::TemporalTaaMode::Enabled;
-        constexpr ocean::TemporalAutoExposureMode autoExposureMode = ocean::TemporalAutoExposureMode::Enabled;
+        constexpr ocean::TemporalTaaMode k_TaaMode = ocean::TemporalTaaMode::Enabled;
+        constexpr ocean::TemporalAutoExposureMode k_AutoExposureMode = ocean::TemporalAutoExposureMode::Enabled;
 
         loom::GraphBuilder builder{ "Ocean.Graph", "Ocean.Shaders" };
         ocean_loom::InitializeGraph(builder);
@@ -687,18 +775,18 @@ namespace
                                     ocean::SurfaceWireframeMode::Fill);
         ocean_loom::RegisterLighting(builder,
                                      ocean::DeferredSpecularAaMode::Enabled,
-                                     taaMode,
-                                     autoExposureMode);
+                                     k_TaaMode,
+                                     k_AutoExposureMode);
         ocean_loom::RegisterComposite(
             builder,
-            taaMode,
-            autoExposureMode,
+            k_TaaMode,
+            k_AutoExposureMode,
             Delegate<void(loom::RecordContext&)>::Create<ocean_loom::OceanLoomTools,
                                                          &ocean_loom::OceanLoomTools::RecordManualExposure>(&arguments.Tools),
             arguments.Tonemapper,
             arguments.DisplayEncoding);
-        RegisterUi(builder, arguments.Ui);
-        arguments.Tools.RegisterCapturePass(builder, k_UiDoneAnchor);
+        RegisterUi(builder, arguments.Ui, arguments.Backend);
+        arguments.Tools.RegisterCapturePass(builder, ocean_loom::CompositeDoneAnchor());
 
         // One bundle: the ocean shaders, ColorPipe and GpuPyramid, cooked together
         const rhi::Device& device = *arguments.Boot.Device.Rhi().GetDevice();
@@ -747,10 +835,107 @@ namespace
         return std::move(*realized);
     }
 
+    struct FrozenLodState
+    {
+        std::optional<ocean_loom::HostQuadtreeParams> QuadtreeParams;
+        std::optional<std::array<math::Float4, 6>> FrustumPlanes;
+    };
+
+    void ApplyFrozenLod(bool freeze,
+                        FrozenLodState& frozen,
+                        ocean_loom::HostQuadtreeParams& quadtree_params,
+                        ocean::HostViewParameters& view_params) noexcept
+    {
+        if (!freeze)
+        {
+            frozen.QuadtreeParams.reset();
+            frozen.FrustumPlanes.reset();
+            return;
+        }
+
+        if (!frozen.QuadtreeParams.has_value())
+        {
+            frozen.QuadtreeParams = quadtree_params;
+            std::array<math::Float4, 6> planes{};
+
+            for (size_t i = 0; i < 6u; ++i)
+            {
+                planes[i] = view_params.FrustumPlanes[i];
+            }
+
+            frozen.FrustumPlanes = planes;
+        }
+
+        quadtree_params = *frozen.QuadtreeParams;
+
+        for (size_t i = 0; i < 6u; ++i)
+        {
+            view_params.FrustumPlanes[i] = (*frozen.FrustumPlanes)[i];
+        }
+    }
+
+    // Returns false when the loop should abort due to timeout or tick failure
+    bool HandleOceanTickStatus(const loom::TickResult& result,
+                               loom::Graph& graph,
+                               ocean_loom::OceanLoomTools& tools,
+                               int32_t& submitted,
+                               uint64_t& frame_number,
+                               ocean::ViewHistory& view_history,
+                               const ocean::ViewFrame& view_frame)
+    {
+        switch (result.Status)
+        {
+        case loom::TickStatus::Submitted:
+            tools.OnFrameSubmitted(graph.LastSubmit().Value);
+            ++submitted;
+            ++frame_number;
+            view_history = view_frame.Next;
+            return true;
+        case loom::TickStatus::NoFrameSlot:
+            if (!graph.WaitForFrameSlot(std::chrono::nanoseconds(k_TimeoutNs)))
+            {
+                std::cerr << "timed out on a frame slot\n" << graph.ExplainLastTick();
+                return false;
+            }
+
+            return true;
+        case loom::TickStatus::NothingToRun:
+        case loom::TickStatus::TargetNotReady:
+            return true;
+        case loom::TickStatus::Invalid:
+        case loom::TickStatus::Failed:
+            std::cerr << "Tick failed\n" << graph.ExplainLastTick();
+            return false;
+        }
+
+        return true;
+    }
+
+    struct InputAssemblerGuard
+    {
+        PlatformWindowSystem& Platform;
+
+        InputAssemblerGuard(PlatformWindowSystem& platform, input::FrameAssembler& assembler) :
+            Platform{ platform }
+        {
+            Platform.SetInputAssembler(&assembler);
+        }
+
+        ~InputAssemblerGuard()
+        {
+            Platform.SetInputAssembler(nullptr);
+        }
+
+        InputAssemblerGuard(const InputAssemblerGuard&) = delete;
+        InputAssemblerGuard& operator=(const InputAssemblerGuard&) = delete;
+    };
+
     // Returns false when a Tick fails
     bool RunFrames(WindowedBoot& boot,
                    loom::Graph& graph,
                    const ocean_loom::GraphImports& imports,
+                   ImGuiModule& imgui,
+                   input::FrameAssembler& assembler,
                    UiPass& ui,
                    ocean_loom::OceanLoomTools& tools,
                    ocean::OceanClock& clock,
@@ -766,8 +951,9 @@ namespace
         const ocean::CascadeTerms cascades = MakeCascadeTerms();
         ocean::FoamStepper foamStepper{};
         ocean::ViewHistory viewHistory{};
-        std::optional<ocean_loom::HostQuadtreeParams> frozenQuadtreeParams{};
-        std::optional<std::array<math::Float4, 6>> frozenFrustumPlanes{};
+        ArcballController controller{};
+        ArcballInputAdapter cameraInput{};
+        FrozenLodState frozenLod{};
 
         foundation::SystemPacerClock pacerClock{ k_PacerSpinMargin };
         const foundation::FramePacerSettings pacerSettings = PacerSettingsFor(cli, platform);
@@ -793,7 +979,6 @@ namespace
         auto last = std::chrono::steady_clock::now();
         int32_t submitted = 0;
         uint64_t frameNumber = 0u;
-        int32_t uploadSlot = 0;
 
         while (!platform.ShouldWindowClose() &&
                !tools.QuitRequested() &&
@@ -801,6 +986,7 @@ namespace
         {
             // the pacer decides when the frame starts: before input, so the frame reads the newest input
             (void)pacer.WaitForFrameStart(platform.GetActiveSwapchain()->LastPresentId());
+            assembler.StartFrame();
             platform.Update();
             const ConsumerTimelineValue pending{ graph.Timeline(), graph.PendingValue() };
             resources.Tick(std::span{ &pending, 1u });
@@ -816,6 +1002,11 @@ namespace
                 height = static_cast<uint32_t>(targetExtents->Render.Height);
             }
 
+            const auto now = std::chrono::steady_clock::now();
+            const double rawDelta = std::chrono::duration<double>{ now - last }.count();
+            last = now;
+            const double clampedDelta = cli.FixedDeltaSeconds.value_or(std::clamp(rawDelta, 0.0, 0.1));
+
             tools.BeginFrame(frameNumber, static_cast<int32_t>(width), static_cast<int32_t>(height));
 
             if (tools.QuitRequested())
@@ -823,31 +1014,35 @@ namespace
                 break;
             }
 
-            // the panel's edits come from the last frame's Begin; the first frame uploads the starting sea state
+            const input::InputFrame& rawFrame = assembler.FinishFrame();
+            ui.SetHidden(tools.CaptureHidesUi());
+            imgui.FeedInput(rawFrame);
+            ui.BeginTick(graph, rawDelta, tools.HasQueuedCapture());
+            assembler.SetCapture(imgui.CaptureState());
+            const input::InputFrame& frame = assembler.FinishFrame();
+            const CameraViewport viewport{ static_cast<float>(width), static_cast<float>(height) };
+            cameraInput.Apply(frame, camera, controller, viewport);
+            controller.Update(camera, static_cast<float>(clampedDelta));
+
             const ocean_loom::PanelChanges panelChanges = ui.ConsumeChanges();
             const bool seaStateDirty = tools.ConsumeSeaStateDirty() || panelChanges.SeaState || (frameNumber == 0u);
 
             if (seaStateDirty)
             {
-                ocean_loom::UpdateSpectrumParams(graph, resources, imports, uploadSlot, settings.Sea);
+                ocean_loom::UpdateSpectrumParams(graph, settings.Sea);
                 const ocean::SeaStateResult resolved = ocean::ApplySeaState(settings.Sea.State, settings.Sea.SpectrumBase);
                 unresolvedSlopeVariance = ocean::UnresolvedSlopeVariance(resolved.Spectrum, rippleCutoff);
             }
 
             if (tools.ConsumeAtmosphereDirty() || panelChanges.Atmosphere)
             {
-                ocean_loom::UpdateAtmosphereParams(graph, resources, imports, uploadSlot, settings.Atmosphere);
+                ocean_loom::UpdateAtmosphereParams(graph, settings.Atmosphere);
             }
 
             if (panelChanges.FoamRebuild)
             {
                 foamStepper.Invalidate();
             }
-
-            const auto now = std::chrono::steady_clock::now();
-            const double rawDelta = std::chrono::duration<double>{ now - last }.count();
-            last = now;
-            const double clampedDelta = cli.FixedDeltaSeconds.value_or(std::clamp(rawDelta, 0.0, 0.1));
 
             const ocean::ClockTick clockTick = clock.Advance(clampedDelta, static_cast<double>(settings.Sea.TimeScale));
 
@@ -897,42 +1092,9 @@ namespace
 
             ocean_loom::HostQuadtreeParams quadtreeParams =
                 ocean_loom::BuildQuadtreeParams(viewParams, cameraPosition, settings.Surface.Cdlod);
+            ApplyFrozenLod(settings.Debug.FreezeLodAndCulling, frozenLod, quadtreeParams, viewParams);
 
-            if (settings.Debug.FreezeLodAndCulling)
-            {
-                if (!frozenQuadtreeParams.has_value())
-                {
-                    frozenQuadtreeParams = quadtreeParams;
-                    std::array<math::Float4, 6> planes{};
-
-                    for (size_t i = 0; i < 6u; ++i)
-                    {
-                        planes[i] = viewParams.FrustumPlanes[i];
-                    }
-
-                    frozenFrustumPlanes = planes;
-                }
-
-                quadtreeParams = *frozenQuadtreeParams;
-
-                for (size_t i = 0; i < 6u; ++i)
-                {
-                    viewParams.FrustumPlanes[i] = (*frozenFrustumPlanes)[i];
-                }
-            }
-            else
-            {
-                frozenQuadtreeParams.reset();
-                frozenFrustumPlanes.reset();
-            }
-
-            ocean_loom::UpdateFrameUniforms(graph,
-                                            resources,
-                                            imports,
-                                            uploadSlot,
-                                            viewParams,
-                                            frameConstants,
-                                            quadtreeParams);
+            ocean_loom::UpdateFrameUniforms(graph, viewParams, frameConstants, quadtreeParams);
             ocean_loom::SetSimulationParams(graph, static_cast<float>(clockTick.Time), settings.Sea.Choppiness);
             ocean_loom::ApplyFoamStep(graph, foamStep);
             ocean::OceanAtmosphereGraph::SetFrameParams(graph,
@@ -951,35 +1113,13 @@ namespace
             graph.Enable(ocean::OceanTemporalGraph::ExposureReducePassKey(), exposure.Auto);
             graph.Enable(ocean::OceanTemporalGraph::AutoExposurePassKey(), exposure.Auto);
             graph.Enable(ocean_loom::ManualExposurePassKey(), true);
-            ui.SetHidden(tools.CaptureHidesUi());
             graph.Enable(ocean_loom::OceanLoomTools::CapturePassKey(), tools.HasQueuedCapture());
 
-            ui.Begin();
             const loom::TickResult result = graph.Tick(std::chrono::duration<double>{ clampedDelta });
-            ui.End();
+            ui.EndTick(graph);
 
-            switch (result.Status)
+            if (!HandleOceanTickStatus(result, graph, tools, submitted, frameNumber, viewHistory, viewFrame))
             {
-            case loom::TickStatus::Submitted:
-                tools.OnFrameSubmitted(graph.LastSubmit().Value);
-                ++submitted;
-                ++frameNumber;
-                uploadSlot = (uploadSlot + 1) % ocean_loom::k_FrameUploadSlots;
-                viewHistory = viewFrame.Next;
-                break;
-            case loom::TickStatus::NoFrameSlot:
-                if (!graph.WaitForFrameSlot(std::chrono::nanoseconds(k_TimeoutNs)))
-                {
-                    std::cerr << "timed out on a frame slot\n" << graph.ExplainLastTick();
-                    return false;
-                }
-                break;
-            case loom::TickStatus::NothingToRun:
-            case loom::TickStatus::TargetNotReady:
-                break;
-            case loom::TickStatus::Invalid:
-            case loom::TickStatus::Failed:
-                std::cerr << "Tick failed\n" << graph.ExplainLastTick();
                 return false;
             }
         }
@@ -995,6 +1135,7 @@ namespace
         Swapchain& swapchain = *platform.GetActiveSwapchain();
         ResourceContext& resources = boot.Gpu.Resources();
 
+        // the official backend draws into the UI image, as imgui_loom does
         const ImGuiModuleCreateInfo imguiInfo
         {
             .PlatformWindowHandle = platform.GetWindowHandle(),
@@ -1003,11 +1144,15 @@ namespace
             .VulkanApiVersion = rhiSystem.GetVulkanApiVersion(),
             .MinImageCount = swapchain.ImageCount(),
             .ImageCount = swapchain.ImageCount(),
-            .ColorFormat = swapchain.ImageFormat(),
-            .InstallInputCallbacks = true,
+            .ColorFormat = CommonFormats::RGBA8_UNorm,
+            .InstallInputCallbacks = false,
             .FontDirectory = OCEAN_FFT_FONT_DIR,
+            .IniFilePath = UiLayoutFile(),
+            .Renderer = cli.Ui == UiBackend::Loom ? ImGuiRenderer::Loom : ImGuiRenderer::OfficialVulkan,
         };
         ImGuiModule imgui{ imguiInfo };
+        input::FrameAssembler assembler{ 1024, 256 };
+        InputAssemblerGuard assemblerGuard{ platform, assembler };
 
         ocean::OceanSettings settings{};
         ocean::OceanClock clock{};
@@ -1026,10 +1171,8 @@ namespace
             .Clock = clock,
             .Exposure = exposure,
             .Simulation = simulationLabels,
+            .FrameSeconds = 0.0f,
         };
-        ocean_loom::OceanPanel panel{ imgui.Fonts() };
-        UiPass ui{ imgui, panel, panelContext, camera };
-
         const ocean_loom::ToolHostContext toolContext
         {
             .Device = device,
@@ -1044,6 +1187,11 @@ namespace
             .Validation = cli.Validation,
         };
         ocean_loom::OceanLoomTools tools{ toolContext };
+
+        ocean_loom::OceanPanel panel{};
+        ocean_loom::OceanShell shell{ imgui.Fonts(), panel, tools };
+        UiPass ui{ imgui, shell, panelContext, cli.Ui };
+
 
         const std::filesystem::path& bundlePath = boot.Content.Bundles().front().Path;
         rhi::ShaderLibraryResult<std::unique_ptr<rhi::ShaderLibrary>> library =
@@ -1076,7 +1224,14 @@ namespace
         const color::DisplayTarget displayTarget =
             color::ResolveDisplayTarget(platform.GetActiveDisplayInfo().ColorCapabilities,
                                         surfaceChoice,
-                                        color::DisplayOverrides{});
+                                        color::DisplayOverrides
+                                        {
+                                            .PeakNits = std::nullopt,
+                                            .BlackNits = std::nullopt,
+                                            .PaperWhiteNits = cli.PaperWhiteNits.has_value() ?
+                                                std::optional<float>{ static_cast<float>(*cli.PaperWhiteNits) } :
+                                                std::nullopt,
+                                        });
 
         loom::SwapchainFrameTarget target{ device, swapchain };
 
@@ -1104,6 +1259,7 @@ namespace
             .SeaStateMaskMips = &seaStateMaskMips,
             .DisplayEncoding = displayTarget.Encoding,
             .Tonemapper = cli.Tonemapper,
+            .Backend = cli.Ui,
         };
 
         std::unique_ptr<loom::Graph> graph = BuildGraph(arguments);
@@ -1113,20 +1269,34 @@ namespace
             return 1;
         }
 
+        if (cli.Ui == UiBackend::Loom)
+        {
+            ui.Attach(*graph, std::make_unique<imgui_loom::Renderer>(resources, device, k_UiDrawPass));
+        }
+
         ocean_loom::GraphImports imports = ocean_loom::SupplyGraphImports(*graph, resources, asset_folder);
         tools.AttachGraph(*graph);
         panel.AttachGraph(*graph);
 
         if (!tools.StartServer())
         {
+            device.WaitDeviceIdle();
+            ui.Detach();
+            ocean_loom::ReclaimGraphImports(*graph, imports);
             graph.reset();
             ocean_loom::DestroyGraphImports(resources, imports);
             return 1;
         }
 
-        const bool ran = RunFrames(boot, *graph, imports, ui, tools, clock, camera, settings, exposure, displayTarget, cli);
+        const bool ran = RunFrames(boot, *graph, imports, imgui, assembler, ui, tools, clock, camera, settings, exposure, displayTarget, cli);
+        ui.PrintCounts();
+
+        // the renderer goes with the GPU idle and before the graph: its destroys wait on the graph's timeline
+        device.WaitDeviceIdle();
+        ui.Detach();
 
         // the graph waits for its own work before captures flush and imports, ImGui, mipChains and the target go
+        ocean_loom::ReclaimGraphImports(*graph, imports);
         graph.reset();
         tools.FlushCaptures();
         tools.StopServer();
@@ -1141,19 +1311,40 @@ namespace
         return ran ? 0 : 1;
     }
 
-    std::vector<bootstrap::Need> AppNeeds()
+    std::vector<bootstrap::Need> AppNeeds(UiBackend ui_backend)
     {
         std::vector<bootstrap::Need> needs;
         needs.append_range(bootstrap::ShaderObjectNeeds());
         needs.append_range(bootstrap::QueryPoolNeeds());
         needs.push_back(bootstrap::NeutralNeed(bootstrap::DeviceCapability::MeshShader, bootstrap::NeedLevel::Wanted));
+
+        // imgui_loom: one DrawIndirectCount per UI draw, and firstInstance picks each command's clip and texture
+        if (ui_backend == UiBackend::Loom)
+        {
+            needs.push_back(bootstrap::NeutralNeed(bootstrap::DeviceCapability::DrawIndirectCount, bootstrap::NeedLevel::Required));
+            needs.push_back(bootstrap::Need
+            {
+                .Name = imgui_loom::k_DrawIndirectFirstInstanceFeature,
+                .Kind = bootstrap::NeedKind::DeviceFeature,
+                .Level = bootstrap::NeedLevel::Required,
+            });
+        }
+
         return needs;
     }
 }
 
 int main(int argc, char* argv[])
 {
-    const AppCommandLine cli = ParseCommandLine(argc, argv);
+    foundation::process::InstallCrashReport();
+    const std::expected<AppCommandLine, int32_t> parsed = ParseCommandLine(argc, argv);
+
+    if (!parsed.has_value())
+    {
+        return parsed.error();
+    }
+
+    const AppCommandLine& cli = *parsed;
 
     const PlatformWindowCreateInfo windowInfo
     {
@@ -1180,7 +1371,7 @@ int main(int argc, char* argv[])
     const std::filesystem::path assetFolder =
         (argc > 0 && argv[0] != nullptr) ? std::filesystem::path{ argv[0] }.parent_path() : std::filesystem::current_path();
 
-    const std::vector<bootstrap::Need> needs = AppNeeds();
+    const std::vector<bootstrap::Need> needs = AppNeeds(cli.Ui);
     WindowedBoot boot;
 
     if (!StartWindowedBoot(boot, std::span{ argv, static_cast<size_t>(argc) }, k_Bundles, needs, config, windowInfo))

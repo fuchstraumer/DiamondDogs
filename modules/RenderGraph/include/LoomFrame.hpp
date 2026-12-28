@@ -40,6 +40,6 @@ static_assert(offsetof(LoomTargetInfo, RenderToAllocation) == 24u);
 static_assert(offsetof(LoomFrameConstants, Targets) == 16u);
 static_assert(sizeof(LoomFrameConstants) == 16u + (32u * k_LoomMaxFrameTargets));
 
-} // namespace loom
+}
 
 #endif // !DIAMOND_DOGS_LOOM_FRAME_HPP

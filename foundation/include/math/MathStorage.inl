@@ -1451,7 +1451,7 @@ namespace detail
         return (polynomial * squared) + 1.0f;
     }
 
-} // namespace detail
+}
 
 DD_MATH_FORCEINLINE ScalarSinCos SinCos(float radians) noexcept
 {
@@ -1471,4 +1471,4 @@ inline Float3 Float3::RotateAroundY(const Float3& value, float radians) noexcept
         (-value.x * sinCos.sin) + (value.z * sinCos.cos),
     };
 }
-} // namespace math
+}

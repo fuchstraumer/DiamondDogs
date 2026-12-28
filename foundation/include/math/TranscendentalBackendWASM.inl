@@ -192,7 +192,7 @@ namespace detail
         }
         return MulAdd(polynomial, angleSquared, wasm_f32x4_const_splat(1.0f));
     }
-} // namespace detail
+}
 
 DD_MATH_FORCEINLINE Vector Vector::Exp2() const noexcept
 {
@@ -345,7 +345,7 @@ namespace detail
 
         return Select(inside, Vector{ reduced }, Vector{ inner }).Data();
     }
-} // namespace detail
+}
 
 DD_MATH_FORCEINLINE Vector Vector::ATan() const noexcept
 {
@@ -456,4 +456,4 @@ DD_MATH_FORCEINLINE float Vector::ReciprocalLengthEst() const noexcept
     return wasm_f32x4_extract_lane(DotVec<N>(*this).ReciprocalSqrtEst().Data(), 0);
 }
 
-} // namespace velox::math
+}

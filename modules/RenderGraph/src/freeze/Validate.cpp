@@ -54,6 +54,13 @@ namespace loom::freeze
         {
             ReportMissing(context, "NoHistoryAction", decl.Where);
         }
+
+        if (buffer.Cpu == CpuAccess::Upload && (buffer.HistoryDepth > 0 || buffer.NoHistoryAction != OnNoHistory::Invalid))
+        {
+            Diagnostic diag = MakeDiagnostic(DiagnosticCode::LM126, decl.Where);
+            diag.Resource = buffer.Key.ToRef();
+            context.Sink.Report(diag);
+        }
     }
 
     void CheckImage(FreezeContext& context, const DeclarationRecord<ImageDeclaration>& decl)
@@ -385,6 +392,26 @@ namespace loom::freeze
             }
 
             context.Graph.Pins.push_back(pin);
+        }
+    }
+
+    void CheckRuntimeNames(FreezeContext& context)
+    {
+        if (context.Record.RuntimeNames == nullptr)
+        {
+            return;
+        }
+
+        for (const std::string& name : context.Record.RuntimeNames->Names)
+        {
+            if (detail::IsModuleDotName(name))
+            {
+                continue;
+            }
+
+            Diagnostic diag = MakeDiagnostic(DiagnosticCode::LM125, std::source_location{});
+            diag.Resource = KeyRef{ name, detail::HashArxSv(name) };
+            context.Sink.Report(diag);
         }
     }
 

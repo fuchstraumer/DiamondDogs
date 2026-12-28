@@ -138,6 +138,6 @@ namespace loom
 
     }
 
-} // namespace loom
+}
 
 #endif // !DIAMOND_DOGS_LOOM_ORDER_CONTEXT_HPP

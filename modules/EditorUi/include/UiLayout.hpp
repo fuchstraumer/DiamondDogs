@@ -108,8 +108,8 @@ namespace dd::ui
     class VBox
     {
     public:
-        explicit VBox(const BoxStyle& _style);
-        VBox(const Rect& _bounds, const BoxStyle& _style);
+        explicit VBox(const BoxStyle& style);
+        VBox(const Rect& bounds, const BoxStyle& style);
         ~VBox();
 
         VBox(const VBox&) = delete;
@@ -124,7 +124,7 @@ namespace dd::ui
         [[nodiscard]] float CursorY() const noexcept;
 
     private:
-        void initFromBounds(const Rect& _bounds, const BoxStyle& _style);
+        void initFromBounds(const Rect& bounds, const BoxStyle& style);
         void releasePushedSlot() noexcept;
 
         Rect bounds{};
@@ -141,8 +141,8 @@ namespace dd::ui
     class HBox
     {
     public:
-        HBox(float _height, std::span<const SizeSpec> _columns, const BoxStyle& _style);
-        HBox(const Rect& _bounds, std::span<const SizeSpec> _columns, const BoxStyle& _style);
+        HBox(float height, std::span<const SizeSpec> columns, const BoxStyle& style);
+        HBox(const Rect& bounds, std::span<const SizeSpec> columns, const BoxStyle& style);
         ~HBox();
 
         HBox(const HBox&) = delete;
@@ -153,9 +153,9 @@ namespace dd::ui
         [[nodiscard]] int32_t ColumnCount() const noexcept;
 
     private:
-        void initFromBounds(const Rect& _bounds,
-                            std::span<const SizeSpec> _columns,
-                            const BoxStyle& _style);
+        void initFromBounds(const Rect& bounds,
+                            std::span<const SizeSpec> columns,
+                            const BoxStyle& style);
         void releasePushedColumn() noexcept;
 
         Rect bounds{};
@@ -169,8 +169,8 @@ namespace dd::ui
     class Grid
     {
     public:
-        Grid(int32_t _columns, float _row_height, float _gap_x, float _gap_y);
-        Grid(const Rect& _bounds, int32_t _columns, float _row_height, float _gap_x, float _gap_y);
+        Grid(int32_t columns, float _row_height, float _gap_x, float _gap_y);
+        Grid(const Rect& bounds, int32_t columns, float _row_height, float _gap_x, float _gap_y);
         ~Grid();
 
         Grid(const Grid&) = delete;
@@ -180,7 +180,7 @@ namespace dd::ui
         [[nodiscard]] Rect NextCell();
 
     private:
-        void initFromBounds(const Rect& _bounds);
+        void initFromBounds(const Rect& bounds);
         void releasePushedCell() noexcept;
 
         Rect bounds{};
@@ -197,7 +197,7 @@ namespace dd::ui
     class Card
     {
     public:
-        Card(std::string_view _title, const UiTheme& _theme, AccentTone _tone);
+        explicit Card(std::string_view title);
         ~Card();
 
         Card(const Card&) = delete;
@@ -213,29 +213,77 @@ namespace dd::ui
         bool pushedScope{ false };
     };
 
-    /** @brief Two-column RAII inspector row: renders label on the left and prepares the value column on the right. */
+    /** @brief What one property row shows in its label column. */
+    struct RowSpec
+    {
+        std::string_view Label;
+        // the label's tooltip
+        std::string_view Doc;
+        // a small tag at the right end of the label column. Empty means none
+        std::string_view Badge;
+        // 0 means the frame height
+        float Height{ 0.0f };
+        // draws the mark of a value that is not its default
+        bool NonDefault{ false };
+    };
+
+    /** @brief The label column width for a row of this width, in pixels: a fraction of the row, clamped to the
+     *  theme's minimum and maximum (scaled by the frame DPI). */
+    [[nodiscard]] float LabelColumnWidth(float row_width) noexcept;
+
+    /** @brief Two-column RAII inspector row, the one row layout for every scalar kind. The label column holds the
+     *  non-default mark, the label (with an ellipsis and a tooltip when it does not fit) and the badge. A click on
+     *  the label does nothing to the value. */
     class PropertyRow
     {
     public:
-        PropertyRow(std::string_view _label, const UiTheme& _theme, float _height);
-        PropertyRow(std::string_view _label, const UiTheme& _theme, const ImGuiFontSet& _fonts, float _height);
+        PropertyRow(std::string_view label, float height);
+        explicit PropertyRow(const RowSpec& spec);
         ~PropertyRow();
 
         PropertyRow(const PropertyRow&) = delete;
         PropertyRow& operator=(const PropertyRow&) = delete;
 
         [[nodiscard]] const Rect& ValueRect() const noexcept;
+        // true in the frame of a right click on the label, so that the caller can open the row's menu
+        [[nodiscard]] bool LabelRightClicked() const noexcept;
 
     private:
-        void initRow(std::string_view _label,
-                     const UiTheme& _theme,
-                     const ImGuiFontSet* _fonts,
-                     float _height);
+        void initRow(const RowSpec& spec);
 
         Rect rowBounds{};
         Rect valueRect{};
         bool pushedItemWidth{ false };
         bool pushedScope{ false };
+        bool labelRightClicked{ false };
+    };
+
+    /** @brief Scrollable upper region of a panel that leaves space at the bottom for a pinned PanelFooter. */
+    class PanelBody
+    {
+    public:
+        PanelBody(const char* id, float footer_height);
+        ~PanelBody();
+
+        PanelBody(const PanelBody&) = delete;
+        PanelBody& operator=(const PanelBody&) = delete;
+
+    private:
+        bool begun{ false };
+    };
+
+    /** @brief Pinned bottom bar of a panel with a full-width top divider. Place right after PanelBody closes. */
+    class PanelFooter
+    {
+    public:
+        explicit PanelFooter(const char* id);
+        ~PanelFooter();
+
+        PanelFooter(const PanelFooter&) = delete;
+        PanelFooter& operator=(const PanelFooter&) = delete;
+
+    private:
+        bool pushed{ false };
     };
 }
 

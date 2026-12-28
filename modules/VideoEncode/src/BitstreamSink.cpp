@@ -62,8 +62,8 @@ namespace video
         return framesWritten;
     }
 
-    AnnexBFileSink::AnnexBFileSink(std::FILE* _file) noexcept :
-        file{ _file }
+    AnnexBFileSink::AnnexBFileSink(std::FILE* file) noexcept :
+        file{ file }
     {}
 
     EncodeError AnnexBFileSink::writeBytes(std::span<const std::byte> bytes)

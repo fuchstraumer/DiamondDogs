@@ -64,7 +64,7 @@ namespace pyramid
     class MipTarget
     {
     public:
-        explicit MipTarget(std::unique_ptr<MipTargetImpl>&& _impl) noexcept;
+        explicit MipTarget(std::unique_ptr<MipTargetImpl>&& impl) noexcept;
         ~MipTarget();
         MipTarget(const MipTarget&) = delete;
         MipTarget& operator=(const MipTarget&) = delete;
@@ -94,7 +94,7 @@ namespace pyramid
             const rhi::ShaderLibrary& library,
             const MipGeneratorCreateInfo& create_info);
 
-        explicit MipGenerator(std::unique_ptr<MipGeneratorImpl>&& _impl) noexcept;
+        explicit MipGenerator(std::unique_ptr<MipGeneratorImpl>&& impl) noexcept;
         ~MipGenerator();
         MipGenerator(const MipGenerator&) = delete;
         MipGenerator& operator=(const MipGenerator&) = delete;

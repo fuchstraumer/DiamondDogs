@@ -45,7 +45,7 @@ namespace loom
     private:
         friend class SequenceBuilder;
 
-        PassGroupScope(SequenceBuilder& _sequence, KeyRef _group, int32_t _scope) noexcept;
+        PassGroupScope(SequenceBuilder& sequence, KeyRef group, int32_t scope) noexcept;
 
         SequenceBuilder* sequence{ nullptr };
         KeyRef group;
@@ -70,7 +70,7 @@ namespace loom
     private:
         friend class SequenceBuilder;
 
-        explicit GroupPause(SequenceBuilder& _sequence) noexcept;
+        explicit GroupPause(SequenceBuilder& sequence) noexcept;
 
         SequenceBuilder* sequence{ nullptr };
     };
@@ -155,7 +155,7 @@ namespace loom
         friend class PassGroupScope;
         friend class GroupPause;
 
-        SequenceBuilder(GraphBuilder& _graph, SequenceKey sequence, std::source_location where);
+        SequenceBuilder(GraphBuilder& graph, SequenceKey sequence, std::source_location where);
 
         // Takes the builder, not its record: PassRecord is incomplete here, so its unique_ptr must not be destroyed in
         // this header.

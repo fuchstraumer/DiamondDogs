@@ -104,8 +104,8 @@ namespace rhi
         return "Unknown ShaderLibraryError";
     }
 
-    ManifestProgram::ManifestProgram(std::unique_ptr<ManifestProgramImpl>&& _impl) noexcept :
-        impl{ std::move(_impl) }
+    ManifestProgram::ManifestProgram(std::unique_ptr<ManifestProgramImpl>&& impl) noexcept :
+        impl{ std::move(impl) }
     {
     }
 
@@ -138,8 +138,8 @@ namespace rhi
         return impl->PushConstants;
     }
 
-    ShaderLibrary::ShaderLibrary(std::unique_ptr<ShaderLibraryImpl>&& _impl) noexcept :
-        impl{ std::move(_impl) }
+    ShaderLibrary::ShaderLibrary(std::unique_ptr<ShaderLibraryImpl>&& impl) noexcept :
+        impl{ std::move(impl) }
     {
     }
 
@@ -335,7 +335,7 @@ namespace rhi
         return std::make_unique<ManifestProgram>(std::move(programImpl));
     }
 
-} // namespace rhi
+}
 
 namespace
 {

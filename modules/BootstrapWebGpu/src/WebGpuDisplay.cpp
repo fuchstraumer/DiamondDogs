@@ -21,7 +21,7 @@ constexpr float k_FallbackBlackNits = 0.0f;
 void RegisterDisplayMediaListeners(uintptr_t observer_id, uint8_t* dirty_flag_ptr) noexcept;
 void UnregisterDisplayMediaListeners(uintptr_t observer_id) noexcept;
 
-} // namespace
+}
 
 namespace bootstrap
 {
@@ -109,7 +109,7 @@ std::vector<SurfaceFormatPair> WebGpuDisplayObserver::AvailableSurfacePairs(Imag
     return pairs;
 }
 
-} // namespace bootstrap
+}
 
 namespace
 {
@@ -203,4 +203,4 @@ void UnregisterDisplayMediaListeners(uintptr_t observer_id) noexcept
     UnregisterDisplayMediaListenersJs(observer_id);
 }
 
-} // namespace
+}

@@ -3,7 +3,10 @@
 #define OCEAN_FFT_LOOM_OCEAN_LOOM_UI_HPP
 // the old app's widget library, one folder up
 #include "OceanUi.hpp"
+#include "EditProposal.hpp"
+#include "Inspector.hpp"
 #include "SeaState.hpp"
+#include "SeaStateEditor.hpp"
 #include <cstdint>
 #include <string>
 #include <unordered_map>
@@ -33,6 +36,8 @@ namespace ocean_loom
         ExposureToolSettings& Exposure;
         // the IFFT size, the wave size and the length scales, for the banner and the cascade labels
         const ocean::OceanSimulationSettings& Simulation;
+        // the smoothed time of one frame, for the banner. The frame loop sets it
+        float FrameSeconds{ 0.0f };
     };
 
     // What the panel changed this frame that needs work outside the per-frame constants
@@ -47,12 +52,16 @@ namespace ocean_loom
     class OceanPanel
     {
     public:
-        explicit OceanPanel(const ImGuiFontSet& fonts) noexcept;
+        OceanPanel() noexcept;
+
+        // the Inspector keeps a reference to the widget registry member
+        OceanPanel(const OceanPanel&) = delete;
+        OceanPanel& operator=(const OceanPanel&) = delete;
 
         // Reads the pass names for the timings tab. Call again after the graph is built again
         void AttachGraph(const loom::Graph& graph);
 
-        // Draws the panel, or the button that restores it, between ImGuiModule's BeginFrame and the render
+        // Draws the panel's content into the current window. A dd::ui::FrameScope must be open
         [[nodiscard]] PanelChanges Draw(const PanelContext& context);
 
     private:
@@ -60,6 +69,7 @@ namespace ocean_loom
         void collectTimings();
 
         void drawSeaStateTab(ocean::OceanSettings& settings, PanelChanges& changes);
+        void drawOldSeaStateTab(ocean::OceanSettings& settings, PanelChanges& changes);
         void drawSurfaceTab(const PanelContext& context);
         void drawFoamTab(const PanelContext& context, PanelChanges& changes);
         void drawPhysicsTab(ocean::OceanSettings& settings, PanelChanges& changes);
@@ -67,11 +77,16 @@ namespace ocean_loom
         void drawSceneTab(const PanelContext& context, PanelChanges& changes);
         void drawDebugTab(const PanelContext& context);
 
-        const ImGuiFontSet* fonts;
         const loom::Graph* graph{ nullptr };
         ocean::TelemetryTab currentTab{ ocean::TelemetryTab::SeaState };
-        ocean::HeaderFontMode headerFontMode{ ocean::HeaderFontMode::Blinker };
-        bool showUi{ true };
+
+        // the Sea State tab on EditorUi's Inspector. The old tab stays behind this toggle until she accepts the
+        // new one
+        bool useInspectorSeaState{ true };
+        dd::ui::WidgetRegistry widgets;
+        dd::ui::Inspector inspector{ widgets };
+        dd::ui::ProposalBuffer proposals;
+        SeaStateDecorationData decorationData{};
 
         // the readout is measured again only when the sea state or the spectrum base changed
         ocean::SeaState readoutState{};

@@ -931,6 +931,12 @@ namespace
             return true;
         }
 
+        // turns a fault that the driver recovers from into a device loss
+        if (member_name == "deviceFaultDeviceLostOnMasked")
+        {
+            return true;
+        }
+
         if (member_name == "robustBufferAccess" ||
             member_name == "robustImageAccess" ||
             member_name == "pipelineRobustness" ||

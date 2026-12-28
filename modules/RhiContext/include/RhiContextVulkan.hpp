@@ -25,6 +25,6 @@ struct VulkanRhiContextView
                                               const lodestone::manifest::DeviceLimits& limits);
 [[nodiscard]] VulkanRhiContextView UnwrapVulkanRhiContext(const RhiContext& context) noexcept;
 
-} // namespace rhi
+}
 
 #endif // !DIAMOND_DOGS_RHI_CONTEXT_VULKAN_HPP

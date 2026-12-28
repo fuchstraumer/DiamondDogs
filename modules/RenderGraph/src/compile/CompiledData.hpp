@@ -168,6 +168,9 @@ namespace loom
         std::vector<CompiledAttachment> Attachments;
         std::vector<CompiledParams> Params;
         std::vector<ResourceSpan> Spans;            // [resource]
+        // [resource]: 1 for a declared buffer or image that no pass uses and that has no CpuAccess. Realize makes no
+        // object for it: an object with no usage is invalid on Vulkan and WebGPU.
+        std::vector<uint8_t> UnusedRows;
         std::vector<AliasCandidate> AliasCandidates;    // the rows that may share memory (alias/Lifetimes.cpp)
         std::vector<rhi::ImageLayout> SlotLayouts;  // [slot]: the layout a descriptor names, the use's layout
 
@@ -204,6 +207,19 @@ namespace loom
     [[nodiscard]] inline int32_t RowOfFrameTarget(const CompiledData& data, FrameTargetIndex target) noexcept
     {
         return static_cast<int32_t>(data.Frozen.Resources.size()) + target.Value;
+    }
+
+    // A declared buffer with CpuAccess::Upload: Graph::Write fills it (HostRows.hpp)
+    [[nodiscard]] inline bool IsHostWrittenRow(const CompiledData& data, int32_t row) noexcept
+    {
+        if (row >= static_cast<int32_t>(data.Frozen.Resources.size()))
+        {
+            return false;
+        }
+
+        const FrozenResource& resource = data.Frozen.Resources[row];
+        const bool declaredBuffer = resource.Kind == ResourceKind::Buffer && resource.Origin == ResourceOrigin::Declared;
+        return declaredBuffer && data.Frozen.Buffers[resource.DeclarationIndex].Cpu == CpuAccess::Upload;
     }
 
     // A frame target is an image row too

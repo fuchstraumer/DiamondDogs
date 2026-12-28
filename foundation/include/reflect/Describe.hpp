@@ -45,6 +45,16 @@ namespace foundation::reflect
         double Step{ 0.0 };
         UiScale Scale{ UiScale::Linear };
         std::string_view Format;
+        // a data color name from the application's registry, for the row's fill. Empty means neutral
+        std::string_view Tint;
+        // a short tag on the row, for example the system that will own the field later
+        std::string_view Badge;
+        // the field's group starts closed, and the Inspector draws it after the open groups
+        bool Folded{ false };
+        // the owner system holds the value, so the Inspector draws it read-only
+        bool Locked{ false };
+        // the Inspector does not draw the field (a remap or another panel does). Tools still see it
+        bool NotInInspector{ false };
     };
 
     /** @brief Optional facts about a field. Recipe keys ignore all of this, so that editing it never

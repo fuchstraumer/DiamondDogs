@@ -18,7 +18,7 @@ public:
 
     LifetimeTracked() noexcept;
     // implicit on purpose, so that a range of int32_t converts into a container of LifetimeTracked
-    LifetimeTracked(int32_t _value) noexcept;
+    LifetimeTracked(int32_t value) noexcept;
     LifetimeTracked(const LifetimeTracked& other) noexcept;
     LifetimeTracked(LifetimeTracked&& other) noexcept;
     LifetimeTracked& operator=(const LifetimeTracked& other) noexcept;

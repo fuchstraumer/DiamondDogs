@@ -62,6 +62,6 @@ namespace loom
                                       const BindAccessTable& binds,
                                       DiagnosticSink& sink);
 
-} // namespace loom
+}
 
 #endif // !DIAMOND_DOGS_LOOM_ORDERED_GRAPH_HPP

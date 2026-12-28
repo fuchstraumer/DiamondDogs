@@ -1,6 +1,7 @@
 #include "PassStatements.hpp"
 #include "ShaderLibraryTypes.hpp"
 #include "ShaderManifestIndex.hpp"
+#include "bind/AddressBlocks.hpp"
 #include "bind/BindContext.hpp"
 #include "bind/Slots.hpp"
 #include "bind/Helpers.hpp"
@@ -26,7 +27,7 @@
 
 // LM301: a Bind name is in no variant of the entry points. LM302: a binding of the selected variant has no Bind.
 // LM303: a narrowing adds access. LM304: the key's kind does not fit the binding. LM307: a same-as binding and its root, bound
-// to different keys in one pass.
+// to different keys in one pass. LM315: a Bind names a block of addresses.
 namespace loom::bind
 {
 
@@ -78,7 +79,7 @@ namespace
     {
         const auto hasName = [binding_name](const lodestone::manifest::MergedResource& merged)
         {
-            return BindingNameOf(merged.Resource) == binding_name;
+            return merged.Resource.MatchesQualifiedName(binding_name);
         };
 
         const auto found = std::ranges::find_if(layout.Resources, hasName);
@@ -92,12 +93,12 @@ namespace
 
     // The binding names of the pass's entry points in every variant of the environment. This runs only on the miss
     // path, so a name that some other variant has is told apart from a typo.
-    std::vector<std::string_view> NamesInAnyVariant(const ResolvedPass& resolved)
+    std::vector<std::string> NamesInAnyVariant(const ResolvedPass& resolved)
     {
         namespace lsm = lodestone::manifest;
         const lsm::EnvironmentView& environment = *resolved.Environment;
         const uint32_t variantCount = static_cast<uint32_t>(environment.Variants().size());
-        std::vector<std::string_view> names;
+        std::vector<std::string> names;
 
         for (uint32_t variantIndex = 0u; variantIndex < variantCount; ++variantIndex)
         {
@@ -123,12 +124,19 @@ namespace
         return names;
     }
 
+    // The name in `names` that a mistyped name probably means, as a view into `names`, or an empty view
+    std::string_view NearestOf(std::string_view input, const std::vector<std::string>& names)
+    {
+        const std::vector<std::string_view> candidates(names.begin(), names.end());
+        return lodestone::NearestName(input, candidates);
+    }
+
     void ReportUnknownName(BindContext& context, const FrozenPass& pass, const FrozenBind& bind,
-                           const std::vector<std::string_view>& names)
+                           const std::vector<std::string>& names)
     {
         Diagnostic diag = MakeBindDiagnostic(DiagnosticCode::LM301, pass, bind.Where, bind.BindingName);
         diag.Resource = context.Frozen.Resources[bind.Resource.Value].Key;
-        diag.Suggestion = lodestone::NearestName(bind.BindingName, names);
+        diag.Suggestion = NearestOf(bind.BindingName, names);
         context.Sink.Report(diag);
     }
 
@@ -136,7 +144,7 @@ namespace
     void CheckBindFits(BindContext& context, const FrozenPass& pass, const FrozenBind& bind,
                        const lodestone::manifest::ResolvedResource& resource)
     {
-        const std::string_view name = BindingNameOf(resource);
+        const std::string name = BindingNameOf(resource);
 
         if (!KeyFitsBinding(bind.Kind, resource.Kind()))
         {
@@ -227,18 +235,24 @@ bool ResolveDeferredBinds(BindContext& context,
     std::vector<FrozenBind> kept;
     kept.reserve(pass.Binds.size());
     // filled on the first miss only
-    std::vector<std::string_view> otherNames;
+    std::vector<std::string> otherNames;
     bool valid = true;
 
     for (const FrozenBind& bind : pass.Binds)
     {
+        const int32_t position = FindResource(layout, bind.BindingName);
+
+        // the generated Bindings list names the blocks of addresses too, and Loom fills those
+        if (bind.Source == BindSource::ByName && position != k_NotInVariant && StoresAddresses(layout, position))
+        {
+            continue;
+        }
+
         if (!bind.Deferred)
         {
             kept.push_back(bind);
             continue;
         }
-
-        const int32_t position = FindResource(layout, bind.BindingName);
 
         if (position == k_NotInVariant)
         {
@@ -248,10 +262,12 @@ bool ResolveDeferredBinds(BindContext& context,
             }
 
             // only in another variant (ep::SomeVariantsBindings): this variant does not read it
-            if (!std::ranges::binary_search(otherNames, std::string_view{ bind.BindingName }))
+            const bool known = std::ranges::binary_search(otherNames, std::string_view{ bind.BindingName });
+
+            if (!known && !IsBlockOfOtherProfile(resolved, bind.BindingName))
             {
                 Diagnostic diag = MakeBindDiagnostic(DiagnosticCode::LM301, pass, bind.Where, bind.BindingName);
-                diag.Suggestion = lodestone::NearestName(bind.BindingName, otherNames);
+                diag.Suggestion = NearestOf(bind.BindingName, otherNames);
                 context.Sink.Report(diag);
                 valid = false;
             }
@@ -314,7 +330,7 @@ void CheckBindingTags(BindContext& context, const FrozenPass& pass, const PassLa
     for (const lodestone::manifest::MergedResource& merged : layout.Resources)
     {
         const BindingTags tags = ParseBindingTags(merged.Resource);
-        const std::string_view name = BindingNameOf(merged.Resource);
+        const std::string name = BindingNameOf(merged.Resource);
 
         if (!tags.Unknown.empty())
         {
@@ -353,7 +369,7 @@ std::vector<int32_t> MatchBinds(BindContext& context,
 {
     std::vector<int32_t> matches(pass.Binds.size(), k_NotInVariant);
     // filled on the first miss only: most passes never need it
-    std::vector<std::string_view> otherNames;
+    std::vector<std::string> otherNames;
 
     for (size_t bindIndex = 0u; bindIndex < pass.Binds.size(); ++bindIndex)
     {
@@ -362,6 +378,16 @@ std::vector<int32_t> MatchBinds(BindContext& context,
         if (position != k_NotInVariant)
         {
             matches[bindIndex] = position;
+
+            // LM313 already covers a mixed block
+            if (layout.Blocks[position] == BlockKind::Address)
+            {
+                Diagnostic diag = MakeBindDiagnostic(DiagnosticCode::LM315, pass, bind.Where, bind.BindingName);
+                diag.Resource = context.Frozen.Resources[bind.Resource.Value].Key;
+                context.Sink.Report(diag);
+                continue;
+            }
+
             CheckBindFits(context, pass, bind, layout.Resources[position].Resource);
             continue;
         }
@@ -438,14 +464,14 @@ void CheckUnboundResources(BindContext& context,
     for (size_t position = 0u; position < layout.Resources.size(); ++position)
     {
         const bool bound = std::ranges::contains(matches, static_cast<int32_t>(position));
-        const bool builtIn = IsLoomFrameBinding(layout.Resources[position].Resource);
+        const bool builtIn = IsLoomFrameBinding(layout.Resources[position].Resource) || StoresAddresses(layout, position);
 
         if (bound || builtIn || std::cmp_equal(position, constantsPosition))
         {
             continue;
         }
 
-        const std::string_view name = BindingNameOf(layout.Resources[position].Resource);
+        const std::string name = BindingNameOf(layout.Resources[position].Resource);
         context.Sink.Report(MakeBindDiagnostic(DiagnosticCode::LM302, pass, pass.Shader.Where, name));
     }
 }

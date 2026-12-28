@@ -6,48 +6,58 @@
 #include "LoomKeys.hpp"
 #include "ResourceTypes.hpp"
 #include "RhiFlags.hpp"
+#include "PlanetConstants.hpp"
+#include "Timeline.hpp"
+#include "math/MathDouble.hpp"
 #include <cstdint>
 #include <filesystem>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace continuum::sphere
 {
-    enum class SolverKind : uint8_t
-    {
-        PseudoTransient = 0,
-        Multigrid = 1,
-    };
-
     enum class SphereSceneKind : uint8_t
     {
         Invalid = 0,
         SpinPole = 1,
-        G2Earth = 2,
-        NoiseEarth = 3,
+        NoiseEarth = 2,
     };
 
-    enum class AtlasPaletteKind : uint8_t
+    struct DepressionStats
     {
-        Earth = 0,
-        Steppes = 1,
+        int32_t Count;
+        double CellFrac;
+        double MaxDepthKm;
+        double HighestSurfaceKm;
+        double LowestSurfaceKm;
     };
 
-    enum class CycleStyleKind : uint8_t
+    // Initial continent outline and crust-thickness shape dials for noise_earth.
+    struct ContinentShapeSpec
     {
-        Invalid = 0,
-        Legacy = 1,
-        Dispersed = 2,
-        Ribbon = 3,
+        double MacroFreq;           // macro continent noise frequency (per unit sphere radius)
+        double WarpAmp;             // domain warp amplitude for outline and cratons
+        double WarpFreq;            // domain warp frequency (per unit sphere radius)
+        double MacroWeight;         // blend share of macro vs detail noise [0..1]
+        double DetailFreq;          // unwarped detail noise frequency (per unit sphere radius)
+        double NoiseGain;           // per-octave amplitude gain for outline macro & detail fBm
+        double CoastRampKm;         // distance over which coastal crust ramps to craton interior thickness
+        double CratonThickSpreadKm; // per-craton interior crust thickness offset +/-spread in km (0 = uniform)
+        double CratonOutlineMix;    // blend [0..1] from continuous noise to per-craton block land/sea outline
+        double CratonIsolation;     // blend [0..1] carving ocean channels along craton sutures to separate starting blocks
     };
 
-    // How the capture-time sea level is found (continuum README, "Sea level").
-    enum class SeaLevelKind : uint8_t
+    // Initial trait (stiffness) field of noise_earth: convex cratons with weak belts between them (continuum README,
+    // "Trait field").
+    struct TraitFieldSpec
     {
-        Invalid = 0,
-        Basin = 1,
-        Volume = 2,
-        Fixed = 3,
+        int32_t VoronoiCount;       // craton seeds on the whole sphere
+        double VoronoiBeltKm;       // half-width of the weak belt along each cell edge
+        double VoronoiBeltShare;    // share of cell edges that have a belt (the rest: craton meets craton)
+        double VoronoiBeltSpread;   // per-edge width factor 2^(spread * u), u uniform in -1..1
+        double VoronoiMobileShare;  // share of cratons that start as weak mobile blocks
+        double BeltTrait;           // trait value inside weak suture belts (-1 weak .. +1 stiff)
     };
 
     // How the setup builds the level 0 Galerkin blocks (continuum README, "Direct assembly").
@@ -58,27 +68,52 @@ namespace continuum::sphere
         Probe = 2,
     };
 
-    // How the V-cycle smooths and takes the residual on level 0 (continuum README, "Assembled level 0 smoother").
-    enum class FineSmootherKind : uint8_t
-    {
-        Invalid = 0,
-        Assembled = 1,
-        MatrixFree = 2,
-    };
-
-    struct Vec3d
-    {
-        double X;
-        double Y;
-        double Z;
-    };
-
     // One mantle source: a point (Start == End) or the shorter great-circle arc from Start to End. continuum/README.md
     // ("Mantle sources") has the law.
+    // Shape of the supercontinent-cycle drive arcs. SegmentDeg > 0 cuts each drive arc into segments about that long,
+    // bent off the great circle by Bend (a fraction of the arc length), each with its own strength and on/off times.
+    // SegmentDeg = 0 keeps the straight arcs.
+    struct DriveShapeSpec
+    {
+        double SegmentDeg;
+        double Bend;
+        double StrengthJitter;
+        double TimeJitter;
+        int32_t CellCount;    // convection cells per wave (default 6)
+        double WaveMy;        // wave duration in My (default 210)
+        double WaveBlend;     // crossfade strength between waves [0..1] (default 45/210)
+        double SpeedScale;    // multiplier on ridge/belt upwelling and swirl speeds (default 1.0)
+        int32_t HotspotCount; // drifting mantle plumes (default 7)
+        int32_t LipPerWave;   // flood basalt traps per wave (default 2)
+    };
+
+    // Heat-driven rifting. Continents insulate the mantle: a heat field relaxes toward the smoothed continental
+    // fraction with time constant k_MantleHeatTauMy. Where it passes Threshold, a rift source is placed along the weakest line
+    // through the hot continent, and it starts slowly (RampMy).
+    struct HeatRiftSpec
+    {
+        double Threshold;
+        double SpeedKmPerMy;
+        double RadiusKm;
+        double RampMy;
+        double CooldownMy;
+    };
+
+    // A heat-driven rift placed during the run (SphereRifts).
+    struct RiftEvent
+    {
+        double TimeMy;
+        math::Double3 Center;
+        double HeatPeak;
+        double LengthKm;
+        int32_t Segments;
+        double MeanStiffness;
+    };
+
     struct MantleSourceSpec
     {
-        Vec3d Start;
-        Vec3d End;
+        math::Double3 Start;
+        math::Double3 End;
         double RadiusKm;
         double UpwellingKmPerMy;   // peak speed away from the source; negative for a downwelling
         double SwirlKmPerMy;       // peak speed around the source, counter-clockwise seen from above
@@ -86,7 +121,7 @@ namespace continuum::sphere
         double DepositTrait;       // trait of the added crust, -1 (weak) to +1 (strong)
         double LipFactor;          // > 0: flat-top flood-basalt trap written to LipRW (0: Gaussian plume)
         double SwellKm;            // signed dynamic topography amplitude in km (> 0 plume swell, < 0 downwelling trough)
-        Vec3d DriftAxis;           // great-circle rotation axis for point-source drift (sampleCount == 1)
+        math::Double3 DriftAxis;           // great-circle rotation axis for point-source drift (sampleCount == 1)
         double DriftRadPerMy;      // angular drift rate in rad/My (0: stationary)
         double PulsePeriodMy;      // > 0: LFO pulse period in My (0: steady emission)
         double PulsePhaseMy;       // LFO phase offset in My
@@ -101,56 +136,52 @@ namespace continuum::sphere
         SphereSceneKind Scene;
         uint32_t Order;
         std::filesystem::path OutDir;
-        float PtTol;
-        float PtDamp;
-        float PtCfl;
-        int32_t PtMaxIters;
-        SolverKind Solver;
-        int32_t MgMaxIters;
-        int32_t MgSetupEvery;
         rhi::ValidationLayers Validation;
-        bool TraitsEnabled;
-        bool ThincEnabled;
-        bool MarkersEnabled;
         bool DumpRawFrames;
         double DumpRawFromMy;
         double DumpRawToMy;
         int32_t DumpSolveStep;
-        double SpanMyOverride;
+        double SpanMy;
         double CaptureEveryMy;
-        double BasalDragPaSPerM;
+        double CheckpointEveryMy; // 0 = none
+        double StopMy;            // 0 = at the end of the span
+        std::filesystem::path ResumeFile;
         double Argand;
-        double ExWKm;
         double ChannelScale;
         double TraitLog2Span;
-        double RheologyN;
-        double CollisionStallKm;
         double ArcDepositRate;
-        double FlexureTeKm;
+        double SlabDepthKm;
+        double SlabDipDeg;
+        double ArcBandWidthKm;
+        int32_t TerraneCount;
         double FlexureGain;
         double LipScale;
         double DynamicTopoScale;
         double HotspotScale;
-        double ErosionDKm2PerMy;
-        double EdotTauMy;
-        int32_t BicgRestartIters;
-        double CratonInteriorKm;
-        CycleStyleKind CycleStyle;
-        SeaLevelKind SeaLevel;
+        double EruptionOceanShare;              // share of large hotspot pulses on crust <= 34 km
+        double EruptionLandScale;               // size of large pulses on continent, relative to ocean ones
+        double Wear;                            // strength of the wear of land, 1 = our erosion program
+        ContinentShapeSpec ContinentShape;
+        TraitFieldSpec TraitField;
+        DriveShapeSpec DriveShape;
+        HeatRiftSpec HeatRift;
         GalAssembleKind GalAssemble;
-        FineSmootherKind FineSmoother;
         double RiftOnsetStrain;
-        uint32_t SheetScale;
-        AtlasPaletteKind Palette;
         uint32_t Seed;
         double LandFraction;
         std::string CommandLine;
+        // --planet: the world of the run. Earth without a file
+        std::filesystem::path PlanetFile;
+        planet::PlanetDescriptor Planet;
+        // computed from Planet
+        planet::PlanetConstants World;
         bool LoomFullBarriers;
         bool LoomHostFence;
         bool LoomPoison;
         int32_t LoomBarrierFirst; // compiled pass index; -1 = every pass
         int32_t LoomBarrierLast;
         bool LoomListPasses;
+        bool LoomDiagnostics;
         bool LoomAliasingOff;
         bool LoomTimestampsOff;
         bool LoomOneFrameSlot;
@@ -164,10 +195,11 @@ namespace continuum::sphere
         uint32_t Order;
         int32_t CellCount;
         int32_t EdgeCount;
+        double RadiusKm;
         double CellAreaKm2;
         double DxKm;
         double MaxClosureErr;
-        std::vector<Vec3d> CellDirs;
+        std::vector<math::Double3> CellDirs;
         std::vector<float> CellPos;       // 4 floats/cell
         std::vector<uint32_t> CellEdges;  // 4 uint32s/cell
         std::vector<uint32_t> EdgeCells;  // 2 uint32s/edge
@@ -180,17 +212,18 @@ namespace continuum::sphere
     struct SphereSceneData
     {
         std::string Name;
-        double DtMy;
-        int32_t Steps;
+        Timeline Time;
         double DriveBlendStartMy;
         double DriveBlendEndMy;
-        std::vector<int32_t> CaptureSteps;
         std::vector<float> T0;
         std::vector<float> Trait0;
+        std::vector<float> Lip0;
+        std::vector<uint32_t> TerraneSeed; // per cell: low 16 bits the terrane at the start, high 16 bits the province
         std::vector<float> DriveA; // 4 floats/cell
         std::vector<float> DriveB; // 4 floats/cell
         std::vector<MantleSourceSpec> MantleSources;
         std::vector<float> MantleSourceRecords; // k_MantleSourceStride float4s per source (Mantle.slang layout)
+        int32_t MantleSourceReserve;            // empty slots after the sources, for rifts placed during the run
         double PeakDriveKmPerMy;
     };
 
@@ -206,6 +239,8 @@ namespace continuum::sphere
         std::vector<std::vector<uint32_t>> RestrictList;       // per level as the coarse side: (fine cell, slot) pairs
         std::vector<std::vector<uint32_t>> GalRowStart;        // per level: block CSR row offsets (cells + 1)
         std::vector<std::vector<uint32_t>> GalCols;            // per level: block CSR columns, the diagonal first
+        std::vector<std::vector<uint32_t>> ApRowStart;         // per level as the fine side: A P row offsets (cells + 1)
+        std::vector<std::vector<uint32_t>> ApCols;             // per level as the fine side: A P coarse columns, ascending
         std::vector<uint32_t> Colour;                          // level 0: probe colour of each cell
         uint32_t ColourCount;
     };
@@ -216,6 +251,9 @@ namespace continuum::sphere
         int32_t EdgeCount;
         int32_t SmoothSweeps;
         int32_t ChannelSubsteps;
+        int32_t ForearcDilatePasses;
+        int32_t ArcPropPasses;
+        bool Denude;
         int32_t FlexureSweeps;
         int32_t PartialCount;
         int32_t MarkerTileCount;
@@ -228,13 +266,14 @@ namespace continuum::sphere
         std::vector<int32_t> LevelEdges;
         std::vector<int32_t> LevelRestrictEntries;
         std::vector<int32_t> LevelGalEntries;
+        std::vector<int32_t> LevelApEntries;
         uint32_t ProbeColours;
         GalAssembleKind GalAssemble;
-        FineSmootherKind FineSmoother;
         // Readback only for --dump-groups, so that a normal run keeps the same usage
         loom::CpuAccess PersistentCpuAccess;
         // --dump-groups: copy passes in V-cycle B at k_DebugCopyLevel
         bool DebugLevelCopies;
+        int32_t LevelCount;
     };
 
     // The keys of one multigrid level, "<prefix><root>" with the roots of the shader's SameAs tags.
@@ -261,6 +300,10 @@ namespace continuum::sphere
         loom::ResourceKey<loom::Buffer> GalBlocks;
         loom::ResourceKey<loom::Buffer> GalRowOf;
         loom::ResourceKey<loom::Buffer> GalFrameW;
+        loom::ResourceKey<loom::Buffer> ApRowStart;
+        loom::ResourceKey<loom::Buffer> ApCols;
+        loom::ResourceKey<loom::Buffer> ApRowOf;
+        loom::ResourceKey<loom::Buffer> ApBlocks;
         loom::ResourceKey<loom::Buffer> GalInverse;
         loom::ResourceKey<loom::Buffer> GalSmoothInv;
         loom::ResourceKey<loom::Buffer> ProlongIdx;
@@ -286,9 +329,16 @@ namespace continuum::sphere
         GraphicsResource Damage;
         GraphicsResource Lip;
         GraphicsResource LipDeposit;
+        GraphicsResource BasinFill;
+        GraphicsResource SeaState;
+        GraphicsResource BasinTarget;
+        GraphicsResource TerraneSeed;
+        GraphicsResource ConnectedOcean;
         GraphicsResource Edot;
         GraphicsResource OceanState;
         GraphicsResource OceanElev;
+        GraphicsResource ArcBudget;
+        GraphicsResource ArcBudgetReadback;
         GraphicsResource FlexureOffset;
         GraphicsResource DynamicTopo;
         GraphicsResource DriveA;
@@ -296,15 +346,20 @@ namespace continuum::sphere
         GraphicsResource Drive;
         GraphicsResource MantleSources;
         GraphicsResource Vel;
-        GraphicsResource PtDv;
-        GraphicsResource NormResult;
-        GraphicsResource NormReadback;
         GraphicsResource CellReadback;
+        GraphicsResource MarkerPool;
+        GraphicsResource MarkerPageTable;
+        GraphicsResource MarkerTileCount;
         GraphicsResource MarkerAllocator;
         GraphicsResource RockFamily;
-        GraphicsResource ResurfaceAge;
         GraphicsResource FoldField;
         GraphicsResource MarkerHistory;
+        GraphicsResource VolcHistory;
+        GraphicsResource VolcHistoryReadback;
+        GraphicsResource TectHistory;
+        GraphicsResource TectHistoryReadback;
+        GraphicsResource RockTimes;
+        GraphicsResource RockTimesReadback;
         GraphicsResource MarkerAllocReadback;
         GraphicsResource RockFamilyReadback;
         GraphicsResource FoldFieldReadback;
@@ -323,6 +378,7 @@ namespace continuum::sphere
         double MeanLandThickKm;
         double FilmFrac;
         double MaxCfl;
+        int32_t EnclosedBasinCells;
     };
 
     struct StepTimings
@@ -343,9 +399,18 @@ namespace continuum::sphere
         int64_t Bytes;
     };
 
+    // A buffer that the next step or the next frame needs, so a checkpoint has it
+    struct StateBuffer
+    {
+        std::string_view Name;
+        GraphicsResource Buffer;
+        uint64_t ByteSize;
+    };
+
     struct SimResources
     {
         SimBuffers Buffers;
+        std::vector<StateBuffer> State;
         std::vector<GraphicsResource> MgImports;
         GraphicsResource BicgScalars;
         GraphicsResource BicgScalarsReadback;
@@ -355,9 +420,13 @@ namespace continuum::sphere
 
     struct RunResult
     {
+        int32_t FirstStep; // above 0 for a run from a checkpoint
         double V0Km3;
         double FinalVolKm3;
         double FinalPlumeVolKm3;
+        double FinalSubductedVolKm3;
+        double FinalDenudedVolKm3;
+        double FinalBasinInfillVolKm3;
         double FinalTMaxKm;
         double FinalTMinKm;
         double FinalLandFrac;
@@ -377,25 +446,14 @@ namespace continuum::sphere
         std::vector<double> CapturedTimes;
         std::vector<double> CapturedSeaLevels;
         std::vector<ShelfStats> CapturedShelf;
-        std::vector<float> CapturedT;
-        std::vector<float> CapturedVolc;
-        std::vector<float> CapturedTrait;
-        std::vector<float> CapturedDamage;
-        std::vector<float> CapturedLip;
+        DepressionStats FinalDepressions;
+        std::vector<RiftEvent> HeatRiftEvents;
         std::vector<double> RawTimes;
         std::vector<double> RawSeaLevels;
-        std::vector<float> CapturedEdot;
-        std::vector<float> CapturedOceanElev;
-        std::vector<float> CapturedFlexureOffset;
-        std::vector<float> CapturedDynamicTopo;
-        std::vector<float> CapturedRockFamily;
-        std::vector<float> CapturedResurfaceAge;
-        std::vector<float> CapturedFoldStrike;
-        std::vector<float> CapturedFoldShortening;
-        std::vector<float> CapturedTerraneId;
-        std::vector<float> CapturedPeakBurial;
-        std::vector<float> CapturedPaleoLat;
-        std::vector<float> CapturedPeakDamage;
+        bool RawArchiveWritten;
+        bool RawMarkersWritten;
+        int32_t FinalEnclosedBasinCells;
+        int32_t PeakEnclosedBasinCells;
         int32_t MarkerActiveTilesFinal;
         int32_t MarkerOverflowCount;
         int32_t MarkerLostCount;

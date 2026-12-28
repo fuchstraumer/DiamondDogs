@@ -29,11 +29,11 @@ class RingAllocator
 {
 public:
 
-    RingAllocator(uint64_t _capacity, int32_t max_live_ranges) :
-      capacityBytes{ _capacity },
+    RingAllocator(uint64_t capacity, int32_t max_live_ranges) :
+      capacityBytes{ capacity },
       records(static_cast<size_t>(max_live_ranges))
     {
-        assert(_capacity > 0u && max_live_ranges > 0);
+        assert(capacity > 0u && max_live_ranges > 0);
     }
 
     /** @brief Returns the next range, or nullopt when the bytes are not free or the record array is full. The size

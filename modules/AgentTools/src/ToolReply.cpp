@@ -7,27 +7,27 @@
 
 namespace agent
 {
-    PendingReply::PendingReply(ReplySink& _sink, int64_t request_id) noexcept :
-        sink{ &_sink },
+    PendingReply::PendingReply(ReplySink& sink, int64_t request_id) noexcept :
+        sink{ &sink },
         requestId{ request_id }
     {}
 
-    PendingReply::PendingReply(PendingReply&& _other) noexcept :
-        sink{ std::exchange(_other.sink, nullptr) },
-        requestId{ _other.requestId }
+    PendingReply::PendingReply(PendingReply&& other) noexcept :
+        sink{ std::exchange(other.sink, nullptr) },
+        requestId{ other.requestId }
     {}
 
-    PendingReply& PendingReply::operator=(PendingReply&& _other) noexcept
+    PendingReply& PendingReply::operator=(PendingReply&& other) noexcept
     {
-        if (this != &_other)
+        if (this != &other)
         {
             if (sink != nullptr)
             {
                 Fail(ToolResult{ .Code = ToolResultCode::NoReply, .Message = "the command gave no reply" });
             }
 
-            sink = std::exchange(_other.sink, nullptr);
-            requestId = _other.requestId;
+            sink = std::exchange(other.sink, nullptr);
+            requestId = other.requestId;
         }
 
         return *this;

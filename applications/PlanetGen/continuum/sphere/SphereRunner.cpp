@@ -1,13 +1,26 @@
 #include "SphereRunner.hpp"
+#include "DescriptorFile.hpp"
+#include "ContinuumArchive.hpp"
+#include "GpuBicgStabRunner.hpp"
+#include "GpuSolverTypes.hpp"
+#include "PatchTransforms.hpp"
+#include "TerraneStrata.hpp"
+#include "TerraneWeld.hpp"
 #include "geo/Drainage.hpp"
 #include "geo/Healpix.hpp"
 #include "LoomKeys.hpp"
 #include "ResourceFuture.hpp"
 #include "ResourceTypes.hpp"
+#include "Checkpoint.hpp"
+#include "SphereCheckpoint.hpp"
 #include "SphereConstants.hpp"
 #include "SphereGpu.hpp"
+#include "SphereGraphCommon.hpp"
 #include "SphereMesh.hpp"
+#include "MantleSources.hpp"
 #include "SphereScene.hpp"
+#include "SphereSurface.hpp"
+#include "SphereRifts.hpp"
 #include "Device.hpp"
 #include "FrameCapture.hpp"
 #include "LoomGraph.hpp"
@@ -27,6 +40,8 @@
 #include <iostream>
 #include <limits>
 #include <memory>
+#include <numbers>
+#include <optional>
 #include <queue>
 #include <span>
 #include <string>
@@ -37,15 +52,32 @@
 
 namespace continuum::sphere
 {
-    namespace
+    using math::Double3;
+
+namespace
+{
+    struct ContinuumBicgRunContext
     {
-        double MantleEnvelopeHost(const MantleSourceSpec& spec, double time_my) noexcept;
-        void BuildLobateLipFootprint(const SphereMeshData& mesh,
-                                     std::span<const float> thickness_km,
-                                     const MantleSourceSpec& spec,
-                                     double total_vol_km3,
-                                     std::vector<float>& out_lip_km);
-    }
+        loom::Graph* Graph;
+        ResourceContext* Resources;
+        GpuTimeBook* GpuBook;
+        const SimResources* Sim;
+        const RunOptions* Options;
+        bool DumpGroups;
+    };
+
+    bool TickContinuumBicgGroup(void* user_data, loom::PassGroupKey group);
+    bool ReadContinuumBicgScalars(void* user_data, std::span<float> dst);
+    bool OnContinuumBicgIteration(void* user_data, int32_t iteration, double rel_residual);
+
+    double MantleEnvelopeHost(const MantleSourceSpec& spec, double time_my) noexcept;
+    void BuildLobateLipFootprint(const SphereMeshData& mesh,
+                                 std::span<const float> thickness_km,
+                                 const MantleSourceSpec& spec,
+                                 double total_vol_km3,
+                                 double crust_buoyancy,
+                                 std::vector<float>& out_lip_km);
+}
     bool CreateSimResources(ResourceContext& resources,
                             loom::Graph& graph,
                             const SphereMeshData& mesh,
@@ -54,12 +86,18 @@ namespace continuum::sphere
                             const GraphConfig& cfg,
                             const RunOptions& options,
                             std::span<const MgLevelKeys> level_keys,
+                            const CheckpointReader* checkpoint,
                             UniformsHost& out_uniforms,
                             SimResources& out_sim)
     {
         const std::vector<float> zeroCells(static_cast<size_t>(mesh.CellCount), 0.0f);
         const std::vector<float> zeroCellVec4(static_cast<size_t>(mesh.CellCount) * 4u, 0.0f);
-        const std::vector<float> zeroNorm(1u, 0.0f);
+        const std::vector<float> zeroArcBudget(16u, 0.0f);
+        const std::vector<float> noBasinTargets(static_cast<size_t>(mesh.CellCount), k_NoBasinTargetKm);
+        // the capture at step 0 writes the real one before a pass reads it
+        const std::array<float, 4> initialSeaState{};
+        // a floor with the depth of its age, or the sea falls by about 1 km in the first steps
+        const double initialFloorKm = k_RidgeElevationKm - (k_SeaFloorSinkKmPerRootMy * std::sqrt(k_InitialSeaFloorAgeMy));
         std::vector<float> initOceanState(static_cast<size_t>(mesh.CellCount) * 2u, 0.0f);
         std::vector<float> initOceanElev(static_cast<size_t>(mesh.CellCount), 0.0f);
 
@@ -67,15 +105,75 @@ namespace continuum::sphere
         {
             if (scene.T0[i] <= 20.0f)
             {
-                initOceanState[i * 2u + 0u] = 60.0f;
+                initOceanState[i * 2u + 0u] = static_cast<float>(k_InitialSeaFloorAgeMy);
                 initOceanState[i * 2u + 1u] = 0.0f;
-                initOceanElev[i] = static_cast<float>(k_OceanFloorKm);
+                initOceanElev[i] = static_cast<float>(initialFloorKm);
             }
         }
 
         out_uniforms = MakeUniforms(mesh, scene, options, cfg.SmoothSweeps, cfg.ChannelSubsteps);
 
         SimBuffers& bufs = out_sim.Buffers;
+        // All state goes through createState, createHostState or createEmptyState, so that a checkpoint has it and a
+        // run can go on from it.
+        using BufferKey = loom::ResourceKey<loom::Buffer>;
+        using StartBytes = std::optional<std::span<const std::byte>>;
+        const auto saved = [&](BufferKey key, uint64_t byte_size) -> StartBytes
+        {
+            const StartBytes block = checkpoint->Block(key.Name);
+
+            if (!block.has_value() || block->size() != byte_size)
+            {
+                std::cerr << std::format("PlanetContinuumSphere: the checkpoint has no valid block {}\n", key.Name);
+                return std::nullopt;
+            }
+
+            return block;
+        };
+        const auto savedOr = [&](BufferKey key, std::span<const std::byte> at_start) -> StartBytes
+        {
+            return (checkpoint != nullptr) ? saved(key, at_start.size()) : StartBytes{ at_start };
+        };
+        const auto listAsState = [&](BufferKey key, uint64_t byte_size, GraphicsResource handle)
+        {
+            out_sim.State.push_back(StateBuffer{ .Name = key.Name, .Buffer = handle, .ByteSize = byte_size });
+        };
+        const auto createState = [&](BufferKey key, std::span<const std::byte> at_start, GraphicsResource& out_handle)
+        {
+            const StartBytes bytes = savedOr(key, at_start);
+            const bool made = bytes.has_value()
+                && CreateAndSupplyBufferBytes(resources, graph, key, *bytes, key.Name, out_handle);
+            listAsState(key, at_start.size(), out_handle);
+            return made;
+        };
+        const auto createHostState = [&](BufferKey key, std::span<const std::byte> at_start, GraphicsResource& out_handle)
+        {
+            const StartBytes bytes = savedOr(key, at_start);
+            const bool made = bytes.has_value()
+                && CreateAndSupplyHostWriteBufferBytes(resources, graph, key, *bytes, key.Name, out_handle);
+            listAsState(key, at_start.size(), out_handle);
+            return made;
+        };
+        // MarkerInitGroup writes these at the start of a run
+        const auto createEmptyState = [&](BufferKey key, int64_t byte_size, GraphicsResource& out_handle)
+        {
+            const uint64_t size = static_cast<uint64_t>(byte_size);
+            const StartBytes bytes = (checkpoint != nullptr) ? saved(key, size) : std::nullopt;
+            bool made = false;
+
+            if (bytes.has_value())
+            {
+                made = CreateAndSupplyBufferBytes(resources, graph, key, *bytes, key.Name, out_handle);
+            }
+            else if (checkpoint == nullptr)
+            {
+                made = CreateAndSupplyEmptyBuffer(resources, graph, key, size, key.Name, out_handle);
+            }
+
+            listAsState(key, size, out_handle);
+            return made;
+        };
+
         const bool created =
             CreateAndSupplyUniformBuffer(resources, graph, ParamsKey, out_uniforms, bufs.Params) &&
             CreateAndSupplyBufferBytes(resources, graph, CellPosKey, std::as_bytes(std::span{ mesh.CellPos }), "Sphere.CellPos", bufs.CellPos) &&
@@ -85,25 +183,29 @@ namespace continuum::sphere
             CreateAndSupplyBufferBytes(resources, graph, EdgeMidDistKey, std::as_bytes(std::span{ mesh.EdgeMidDist }), "Sphere.EdgeMidDist", bufs.EdgeMidDist) &&
             CreateAndSupplyBufferBytes(resources, graph, CellNbrsKey, std::as_bytes(std::span{ mesh.CellNbrs }), "Sphere.CellNbrs", bufs.CellNbrs) &&
             CreateAndSupplyBufferBytes(resources, graph, CellNbrWKey, std::as_bytes(std::span{ mesh.CellNbrW }), "Sphere.CellNbrW", bufs.CellNbrW) &&
-            CreateAndSupplyBufferBytes(resources, graph, ThicknessKey, std::as_bytes(std::span{ scene.T0 }), "Sphere.Thickness", bufs.Thickness) &&
-            CreateAndSupplyBufferBytes(resources, graph, VolcKey, std::as_bytes(std::span{ zeroCells }), "Sphere.Volc", bufs.Volc) &&
-            CreateAndSupplyBufferBytes(resources, graph, TraitKey, std::as_bytes(std::span{ scene.Trait0 }), "Sphere.Trait", bufs.Trait) &&
-            CreateAndSupplyBufferBytes(resources, graph, DamageKey, std::as_bytes(std::span{ zeroCells }), "Sphere.Damage", bufs.Damage) &&
-            CreateAndSupplyBufferBytes(resources, graph, LipKey, std::as_bytes(std::span{ zeroCells }), "Sphere.Lip", bufs.Lip) &&
-            CreateAndSupplyHostWriteBufferBytes(resources, graph, LipDepositKey, std::as_bytes(std::span{ zeroCells }), "Sphere.LipDeposit", bufs.LipDeposit) &&
-            CreateAndSupplyBufferBytes(resources, graph, EdotKey, std::as_bytes(std::span{ zeroCells }), "Sphere.Edot", bufs.Edot) &&
-            CreateAndSupplyBufferBytes(resources, graph, OceanStateKey, std::as_bytes(std::span{ initOceanState }), "Sphere.OceanState", bufs.OceanState) &&
-            CreateAndSupplyBufferBytes(resources, graph, OceanElevKey, std::as_bytes(std::span{ initOceanElev }), "Sphere.OceanElev", bufs.OceanElev) &&
-            CreateAndSupplyBufferBytes(resources, graph, FlexureOffsetKey, std::as_bytes(std::span{ zeroCells }), "Sphere.FlexureOffset", bufs.FlexureOffset) &&
+            createState(ThicknessKey, std::as_bytes(std::span{ scene.T0 }), bufs.Thickness) &&
+            createState(VolcKey, std::as_bytes(std::span{ zeroCells }), bufs.Volc) &&
+            createState(TraitKey, std::as_bytes(std::span{ scene.Trait0 }), bufs.Trait) &&
+            createState(DamageKey, std::as_bytes(std::span{ zeroCells }), bufs.Damage) &&
+            createState(LipKey, std::as_bytes(std::span{ scene.Lip0 }), bufs.Lip) &&
+            createState(TerraneSeedKey, std::as_bytes(std::span{ scene.TerraneSeed }), bufs.TerraneSeed) &&
+            createState(BasinFillKey, std::as_bytes(std::span{ zeroCells }), bufs.BasinFill) &&
+            createHostState(LipDepositKey, std::as_bytes(std::span{ zeroCells }), bufs.LipDeposit) &&
+            createHostState(BasinTargetKey, std::as_bytes(std::span{ noBasinTargets }), bufs.BasinTarget) &&
+            CreateAndSupplyHostWriteBufferBytes(resources, graph, ConnectedOceanKey, std::as_bytes(std::span{ zeroCells }), "Sphere.ConnectedOcean", bufs.ConnectedOcean) &&
+            createHostState(SeaStateKey, std::as_bytes(std::span{ initialSeaState }), bufs.SeaState) &&
+            createState(EdotKey, std::as_bytes(std::span{ zeroCells }), bufs.Edot) &&
+            createState(OceanStateKey, std::as_bytes(std::span{ initOceanState }), bufs.OceanState) &&
+            createState(OceanElevKey, std::as_bytes(std::span{ initOceanElev }), bufs.OceanElev) &&
+            createState(ArcBudgetKey, std::as_bytes(std::span{ zeroArcBudget }), bufs.ArcBudget) &&
+            CreateReadbackBuffer(resources, sizeof(float) * 16u, "Sphere.ArcBudgetReadback", bufs.ArcBudgetReadback) &&
+            createState(FlexureOffsetKey, std::as_bytes(std::span{ zeroCells }), bufs.FlexureOffset) &&
             CreateAndSupplyBufferBytes(resources, graph, DynamicTopoKey, std::as_bytes(std::span{ zeroCells }), "Sphere.DynamicTopo", bufs.DynamicTopo) &&
             CreateAndSupplyBufferBytes(resources, graph, DriveAKey, std::as_bytes(std::span{ scene.DriveA }), "Sphere.DriveA", bufs.DriveA) &&
             CreateAndSupplyBufferBytes(resources, graph, DriveBKey, std::as_bytes(std::span{ scene.DriveB }), "Sphere.DriveB", bufs.DriveB) &&
             CreateAndSupplyBufferBytes(resources, graph, DriveKey, std::as_bytes(std::span{ zeroCellVec4 }), "Sphere.Drive", bufs.Drive) &&
-            CreateAndSupplyBufferBytes(resources, graph, MantleSourcesKey, std::as_bytes(std::span{ scene.MantleSourceRecords }), "Sphere.MantleSources", bufs.MantleSources) &&
-            CreateAndSupplyBufferBytes(resources, graph, VelKey, std::as_bytes(std::span{ zeroCellVec4 }), "Sphere.Vel", bufs.Vel) &&
-            CreateAndSupplyBufferBytes(resources, graph, PtDvKey, std::as_bytes(std::span{ zeroCellVec4 }), "Sphere.PtDv", bufs.PtDv) &&
-            CreateAndSupplyBufferBytes(resources, graph, NormResultKey, std::as_bytes(std::span{ zeroNorm }), "Sphere.NormResult", bufs.NormResult) &&
-            CreateReadbackBuffer(resources, sizeof(float), "Sphere.NormReadback", bufs.NormReadback) &&
+            createHostState(MantleSourcesKey, std::as_bytes(std::span{ scene.MantleSourceRecords }), bufs.MantleSources) &&
+            createState(VelKey, std::as_bytes(std::span{ zeroCellVec4 }), bufs.Vel) &&
             CreateReadbackBuffer(resources, sizeof(float) * static_cast<uint64_t>(mesh.CellCount), "Sphere.CellReadback", bufs.CellReadback) &&
             CreateReadbackBuffer(resources, sizeof(float) * 4u * static_cast<uint64_t>(mesh.CellCount), "Sphere.FoldFieldReadback", bufs.FoldFieldReadback);
 
@@ -113,12 +215,22 @@ namespace continuum::sphere
         {
             const std::vector<int32_t> zeroAlloc(static_cast<size_t>(k_MarkerAllocHeaderInts + cfg.MarkerPoolTiles), 0);
             const std::vector<float> zeroRockFamily(static_cast<size_t>(mesh.CellCount) * static_cast<size_t>(k_MarkerFamilyCount), 0.0f);
+            const std::vector<float> zeroVolcHistory(static_cast<size_t>(mesh.CellCount) * 4u, 0.0f);
+            const detail::GraphBufferSizes sizes = detail::GetGraphBufferSizes(cfg);
             markerCreated =
-                CreateAndSupplyBufferBytes(resources, graph, MarkerAllocatorKey, std::as_bytes(std::span{ zeroAlloc }), "Sphere.MarkerAllocator", bufs.MarkerAllocator) &&
-                CreateAndSupplyBufferBytes(resources, graph, RockFamilyKey, std::as_bytes(std::span{ zeroRockFamily }), "Sphere.RockFamily", bufs.RockFamily) &&
-                CreateAndSupplyBufferBytes(resources, graph, ResurfaceAgeKey, std::as_bytes(std::span{ zeroCells }), "Sphere.ResurfaceAge", bufs.ResurfaceAge) &&
-                CreateAndSupplyBufferBytes(resources, graph, FoldFieldKey, std::as_bytes(std::span{ zeroCellVec4 }), "Sphere.FoldField", bufs.FoldField) &&
-                CreateAndSupplyBufferBytes(resources, graph, MarkerHistoryKey, std::as_bytes(std::span{ zeroCellVec4 }), "Sphere.MarkerHistory", bufs.MarkerHistory) &&
+                createEmptyState(MarkerPoolKey, sizes.MarkerPool, bufs.MarkerPool) &&
+                createEmptyState(MarkerPageTableKey, sizes.MarkerTileU1, bufs.MarkerPageTable) &&
+                createEmptyState(MarkerTileCountKey, sizes.MarkerTileU1, bufs.MarkerTileCount) &&
+                createState(MarkerAllocatorKey, std::as_bytes(std::span{ zeroAlloc }), bufs.MarkerAllocator) &&
+                createState(RockFamilyKey, std::as_bytes(std::span{ zeroRockFamily }), bufs.RockFamily) &&
+                createState(FoldFieldKey, std::as_bytes(std::span{ zeroCellVec4 }), bufs.FoldField) &&
+                createState(MarkerHistoryKey, std::as_bytes(std::span{ zeroCellVec4 }), bufs.MarkerHistory) &&
+                createState(VolcHistoryKey, std::as_bytes(std::span{ zeroVolcHistory }), bufs.VolcHistory) &&
+                CreateReadbackBuffer(resources, sizeof(float) * 4u * static_cast<uint64_t>(mesh.CellCount), "Sphere.VolcHistoryReadback", bufs.VolcHistoryReadback) &&
+                createState(TectHistoryKey, std::as_bytes(std::span{ zeroVolcHistory }), bufs.TectHistory) &&
+                createState(RockTimesKey, std::as_bytes(std::span{ zeroVolcHistory }), bufs.RockTimes) &&
+                CreateReadbackBuffer(resources, sizeof(float) * 4u * static_cast<uint64_t>(mesh.CellCount), "Sphere.TectHistoryReadback", bufs.TectHistoryReadback) &&
+                CreateReadbackBuffer(resources, sizeof(float) * 4u * static_cast<uint64_t>(mesh.CellCount), "Sphere.RockTimesReadback", bufs.RockTimesReadback) &&
                 CreateReadbackBuffer(resources, sizeof(int32_t) * static_cast<uint64_t>(k_MarkerAllocHeaderInts + cfg.MarkerPoolTiles), "Sphere.MarkerAllocReadback", bufs.MarkerAllocReadback) &&
                 CreateReadbackBuffer(resources, sizeof(float) * static_cast<uint64_t>(mesh.CellCount) * static_cast<uint64_t>(k_MarkerFamilyCount), "Sphere.RockFamilyReadback", bufs.RockFamilyReadback);
         }
@@ -174,6 +286,20 @@ namespace continuum::sphere
             {
                 supplyBytes(keys.ProlongIdx, std::as_bytes(std::span{ mg.ProlongIdx[level] }), keys.Prefix + "ProlongIdx");
                 supplyBytes(keys.ProlongW, std::as_bytes(std::span{ mg.ProlongW[level] }), keys.Prefix + "ProlongW");
+                supplyBytes(keys.ApRowStart, std::as_bytes(std::span{ mg.ApRowStart[level] }), keys.Prefix + "ApRowStart");
+                supplyBytes(keys.ApCols, std::as_bytes(std::span{ mg.ApCols[level] }), keys.Prefix + "ApCols");
+                const std::vector<uint32_t>& apStart = mg.ApRowStart[level];
+                std::vector<uint32_t> apRowOf(mg.ApCols[level].size(), 0u);
+
+                for (size_t row = 0; row + 1u < apStart.size(); ++row)
+                {
+                    for (uint32_t s = apStart[row]; s < apStart[row + 1u]; ++s)
+                    {
+                        apRowOf[s] = static_cast<uint32_t>(row);
+                    }
+                }
+
+                supplyBytes(keys.ApRowOf, std::as_bytes(std::span{ apRowOf }), keys.Prefix + "ApRowOf");
             }
         }
 
@@ -196,17 +322,14 @@ namespace continuum::sphere
             }
         }
 
-        if (!level_keys.empty())
-        {
-            const int64_t cellVecBytes = static_cast<int64_t>(mesh.CellCount) * 16;
-            out_sim.DumpBuffers.push_back(DumpBuffer{ "BiR", BiRKey, cellVecBytes });
-            out_sim.DumpBuffers.push_back(DumpBuffer{ "BiP", BiPKey, cellVecBytes });
-            out_sim.DumpBuffers.push_back(DumpBuffer{ "BiV", BiVKey, cellVecBytes });
-            out_sim.DumpBuffers.push_back(DumpBuffer{ "BiS", BiSKey, cellVecBytes });
-            out_sim.DumpBuffers.push_back(DumpBuffer{ "BiT", BiTKey, cellVecBytes });
-            out_sim.DumpBuffers.push_back(DumpBuffer{ "BiPh", BiPhKey, cellVecBytes });
-            out_sim.DumpBuffers.push_back(DumpBuffer{ "BiSh", BiShKey, cellVecBytes });
-        }
+        const int64_t cellVecBytes = static_cast<int64_t>(mesh.CellCount) * 16;
+        out_sim.DumpBuffers.push_back(DumpBuffer{ "BiR", BiRKey, cellVecBytes });
+        out_sim.DumpBuffers.push_back(DumpBuffer{ "BiP", BiPKey, cellVecBytes });
+        out_sim.DumpBuffers.push_back(DumpBuffer{ "BiV", BiVKey, cellVecBytes });
+        out_sim.DumpBuffers.push_back(DumpBuffer{ "BiS", BiSKey, cellVecBytes });
+        out_sim.DumpBuffers.push_back(DumpBuffer{ "BiT", BiTKey, cellVecBytes });
+        out_sim.DumpBuffers.push_back(DumpBuffer{ "BiPh", BiPhKey, cellVecBytes });
+        out_sim.DumpBuffers.push_back(DumpBuffer{ "BiSh", BiShKey, cellVecBytes });
 
         if (!options.DumpGroupsDir.empty())
         {
@@ -245,12 +368,9 @@ namespace continuum::sphere
             }
         }
 
-        if (!level_keys.empty())
-        {
-            mgCreated = mgCreated
-                && CreateAndSupplyBufferBytes(resources, graph, BicgScalarsKey, std::as_bytes(std::span{ zeroScalars }), "Sphere.BicgScalars", out_sim.BicgScalars)
-                && CreateReadbackBuffer(resources, sizeof(float) * static_cast<uint64_t>(k_BicgScalarCount), "Sphere.BicgScalarsReadback", out_sim.BicgScalarsReadback);
-        }
+        mgCreated = mgCreated
+            && CreateAndSupplyBufferBytes(resources, graph, BicgScalarsKey, std::as_bytes(std::span{ zeroScalars }), "Sphere.BicgScalars", out_sim.BicgScalars)
+            && CreateReadbackBuffer(resources, sizeof(float) * static_cast<uint64_t>(k_BicgScalarCount), "Sphere.BicgScalarsReadback", out_sim.BicgScalarsReadback);
 
         if (!created || !markerCreated || !mgCreated)
         {
@@ -275,7 +395,7 @@ namespace continuum::sphere
     }
 
     // --dump-groups: every DumpBuffers entry as <dir>/<stage>/<name>.f32
-    bool DumpGraphBuffers(ResourceContext& resources,
+    static bool DumpGraphBuffers(ResourceContext& resources,
                           const loom::Graph& graph,
                           std::span<const DumpBuffer> buffers,
                           GraphicsResource staging,
@@ -314,12 +434,11 @@ namespace continuum::sphere
                            const RunOptions& options,
                            const UniformsHost& initialUniforms,
                            const SimResources& sim,
+                           const CheckpointReader* checkpoint,
                            RunResult& out_result)
     {
         loom::Graph* const graph = &graph_ref;
         const SimBuffers& bufs = sim.Buffers;
-        const GraphicsResource bicgScalars = sim.BicgScalars;
-        const GraphicsResource bicgScalarsReadback = sim.BicgScalarsReadback;
 
     std::unique_ptr<capture::FrameCapture> frameCapture;
 
@@ -337,87 +456,206 @@ namespace continuum::sphere
         frameCapture = std::make_unique<capture::FrameCapture>(resources, 1u, options.OutDir, 4u);
     }
 
-    // Initial volume and D9 fixed water volume (~30% land at start for Earth scene; sea level 0 for SpinPole)
-    double v0 = 0.0;
+    std::vector<float> scratchCell(static_cast<size_t>(mesh.CellCount), 0.0f);
+    std::vector<float> scratchTrait(static_cast<size_t>(mesh.CellCount), 0.0f);
+    // Live mantle sources: heat-driven rifts are added at captures into the reserved slots
+    std::optional<HostRunState> hostStart = (checkpoint != nullptr) ? LoadHostState(*checkpoint) : StartHostState(mesh, scene);
 
-    for (const float tVal : scene.T0)
+    if (!hostStart.has_value())
     {
-        v0 += static_cast<double>(tVal);
+        return false;
     }
 
-    v0 *= mesh.CellAreaKm2;
-
-    const double initialSeaLevel = (options.Scene == SphereSceneKind::G2Earth)
-        ? SolveInitialSeaLevelForLandFraction(scene.T0, 0.30)
-        : -0.5;
-    const double targetWaterVolume = ComputeWaterVolumeForSeaLevel(scene.T0, std::span<const float>{}, mesh.CellAreaKm2, initialSeaLevel);
-    const double initialBasinCells = std::max(1.0, static_cast<double>(CountBasinCells(scene.T0)));
-
-    std::vector<float> scratchCell(static_cast<size_t>(mesh.CellCount), 0.0f);
+    HostRunState host = std::move(*hostStart);
+    const double v0 = host.StartVolumeKm3;
+    planet::patch::DesertClock desertClock{ mesh.Order, host.DesertMy };
+    std::vector<MantleSourceSpec>& liveSources = host.LiveSources;
+    std::vector<float> liveRecords = scene.MantleSourceRecords;
+    const size_t sourceSlots = scene.MantleSourceRecords.size() / (k_MantleSourceStride * 4u);
+    HeatRiftState& heatRifts = host.HeatRifts;
+    const foundation::content::Hash128 startHash = HashOfStart(mesh, scene);
+    const int32_t firstStep = scene.Time.Step();
     std::vector<float> scratchDynTopo(static_cast<size_t>(mesh.CellCount), 0.0f);
+    std::vector<float> scratchOceanElev(static_cast<size_t>(mesh.CellCount), 0.0f);
+    std::vector<float> scratchOceanState(static_cast<size_t>(mesh.CellCount) * 2u, 0.0f);
+    std::vector<float> scratchFlexure(static_cast<size_t>(mesh.CellCount), 0.0f);
+    std::vector<float> scratchDesertIds(static_cast<size_t>(mesh.CellCount), 0.0f);
+    std::vector<float> scratchElevation(static_cast<size_t>(mesh.CellCount), 0.0f);
+    std::vector<float> scratchElevAboveSea(static_cast<size_t>(mesh.CellCount), 0.0f);
+    std::vector<uint8_t> scratchConnectedOceanU8(static_cast<size_t>(mesh.CellCount), 0u);
+    std::vector<float> scratchConnectedOceanF32(static_cast<size_t>(mesh.CellCount), 0.0f);
+    std::vector<float> scratchDepressionDepth(static_cast<size_t>(mesh.CellCount), 0.0f);
+    std::vector<float> scratchBasinTarget(static_cast<size_t>(mesh.CellCount), k_NoBasinTargetKm);
     std::vector<float> scratchRockFamily(static_cast<size_t>(mesh.CellCount) * static_cast<size_t>(k_MarkerFamilyCount), 0.0f);
     std::vector<float> scratchFoldField(static_cast<size_t>(mesh.CellCount) * 4u, 0.0f);
     std::vector<float> lipFootprintKm(static_cast<size_t>(mesh.CellCount), 0.0f);
-    int32_t activeLipSourceIdx = -1;
-    const bool markersActive = options.MarkersEnabled && mesh.Order >= 3u;
-    std::vector<float> capturedT;
-    std::vector<float> capturedVolc;
-    std::vector<float> capturedTrait;
-    std::vector<float> capturedDamage;
-    std::vector<float> capturedLip;
-    std::vector<float> capturedEdot;
-    std::vector<float> capturedOceanElev;
-    std::vector<float> capturedFlexureOffset;
-    std::vector<float> capturedDynamicTopo;
-    std::vector<float> capturedRockFamily;
-    std::vector<float> capturedResurfaceAge;
-    std::vector<float> capturedFoldStrike;
-    std::vector<float> capturedFoldShortening;
-    std::vector<float> capturedTerraneId;
-    std::vector<float> capturedPeakBurial;
-    std::vector<float> capturedPaleoLat;
-    std::vector<float> capturedPeakDamage;
+    const bool markersActive = mesh.Order >= 3u;
+    std::optional<planet::patch::ContinuumArchiveWriter> rawArchive;
+    int32_t rawFrameIdx = 0;
+    bool rawArchiveWritten = false;
+    bool rawMarkersWritten = false;
+    std::vector<float> scratchFoldStrike;
+    std::vector<float> scratchFoldShortening;
+    std::vector<float> scratchTerraneId;
+    std::vector<float> scratchDesertMy;
+    std::vector<float> scratchPeakDamage;
+    std::vector<float> scratchVelEast;
+    std::vector<float> scratchVelNorth;
+    std::vector<float> scratchVelDiv;
+    std::vector<float> scratchVolcHistory;
+    std::vector<float> scratchVolcSource;
+    std::vector<float> scratchLastEruptionMy;
+    std::vector<float> scratchVolcIntensity;
+    std::vector<float> scratchColdStrain;
+    std::vector<float> scratchMetaGrade;
+    std::vector<float> scratchWornKm;
+    std::vector<float> scratchTectHistory;
+    std::vector<float> scratchRockTimes;
+    std::vector<float> scratchRockUplift;
+    std::vector<float> scratchLandMy;
+    std::vector<float> scratchHotMy;
+    std::vector<float> scratchWarmCarbonateKm;
+    std::vector<float> scratchCoolClasticKm;
+    std::vector<float> scratchPeakExtension;
+    std::vector<float> scratchLastOrogenyMy;
+    std::vector<float> savedThickness;
+    DepressionStats finalDepressions{};
+    int32_t finalEnclosedBasinCells = 0;
+    int32_t peakEnclosedBasinCells = 0;
     std::vector<double> capturedTimes;
     std::vector<double> capturedSeaLevels;
     std::vector<double> rawTimes;
     std::vector<double> rawSeaLevels;
     std::vector<ShelfStats> capturedShelf;
     std::vector<int32_t> ptItersPerStep;
-    ptItersPerStep.reserve(static_cast<size_t>(scene.Steps) + 1u);
+    ptItersPerStep.reserve(static_cast<size_t>(scene.Time.StepCount()) + 1u);
     std::vector<float> stepTimeMy;
     std::vector<float> ptInitResidPerStep;
     std::vector<float> ptFinalResidPerStep;
-    stepTimeMy.reserve(static_cast<size_t>(scene.Steps) + 1u);
-    ptInitResidPerStep.reserve(static_cast<size_t>(scene.Steps) + 1u);
-    ptFinalResidPerStep.reserve(static_cast<size_t>(scene.Steps) + 1u);
+    stepTimeMy.reserve(static_cast<size_t>(scene.Time.StepCount()) + 1u);
+    ptInitResidPerStep.reserve(static_cast<size_t>(scene.Time.StepCount()) + 1u);
+    ptFinalResidPerStep.reserve(static_cast<size_t>(scene.Time.StepCount()) + 1u);
 
-    if (options.DumpRawFrames)
+    if (options.DumpRawFrames && !options.OutDir.empty())
     {
-        size_t rawFrameCount = 0u;
+        uint32_t maxRawFrames = 0u;
 
-        for (const int32_t captureStep : scene.CaptureSteps)
+        for (const int32_t captureStep : scene.Time.DueSteps(TimelineListener::SavedFrame))
         {
-            const double captureMy = static_cast<double>(captureStep) * scene.DtMy;
-            rawFrameCount += (captureMy >= options.DumpRawFromMy && captureMy <= options.DumpRawToMy) ? 1u : 0u;
+            const double captureMy = static_cast<double>(captureStep) * scene.Time.StepMy();
+            const bool inRun = captureStep >= firstStep && captureStep <= scene.Time.LastStep();
+
+            if (inRun && captureMy >= options.DumpRawFromMy && captureMy <= options.DumpRawToMy)
+            {
+                ++maxRawFrames;
+            }
         }
 
-        const size_t totalFloats = rawFrameCount * static_cast<size_t>(mesh.CellCount);
-        capturedT.reserve(totalFloats);
-        capturedVolc.reserve(totalFloats);
-        capturedTrait.reserve(totalFloats);
-        capturedDamage.reserve(totalFloats);
-        capturedEdot.reserve(totalFloats);
-        capturedOceanElev.reserve(totalFloats);
+        if (maxRawFrames > 0u)
+        {
+            std::vector<planet::patch::PconChannelSpec> channels
+            {
+                planet::patch::PconChannelSpec{ "T", 1u, planet::patch::PconElementType::Float32 },
+                planet::patch::PconChannelSpec{ "elevation", 1u, planet::patch::PconElementType::Float32 },
+                planet::patch::PconChannelSpec{ "volc", 1u, planet::patch::PconElementType::Float32 },
+                planet::patch::PconChannelSpec{ "trait", 1u, planet::patch::PconElementType::Float32 },
+                planet::patch::PconChannelSpec{ "damage", 1u, planet::patch::PconElementType::Float32 },
+                planet::patch::PconChannelSpec{ "edot", 1u, planet::patch::PconElementType::Float32 },
+                planet::patch::PconChannelSpec{ "ocean_elev", 1u, planet::patch::PconElementType::Float32 },
+                planet::patch::PconChannelSpec{ "flexure_offset", 1u, planet::patch::PconElementType::Float32 },
+                planet::patch::PconChannelSpec{ "dynamic_topo", 1u, planet::patch::PconElementType::Float32 },
+                planet::patch::PconChannelSpec{ "lip", 1u, planet::patch::PconElementType::Float32 },
+                planet::patch::PconChannelSpec{ "depression_depth", 1u, planet::patch::PconElementType::Float32 },
+                planet::patch::PconChannelSpec{ "basin_fill", 1u, planet::patch::PconElementType::Float32 },
+                planet::patch::PconChannelSpec{ "connected_ocean", 1u, planet::patch::PconElementType::Float32 },
+                planet::patch::PconChannelSpec{ "vel_east", 1u, planet::patch::PconElementType::Float32 },
+                planet::patch::PconChannelSpec{ "vel_north", 1u, planet::patch::PconElementType::Float32 },
+                planet::patch::PconChannelSpec{ "vel_div", 1u, planet::patch::PconElementType::Float32 },
+            };
+
+            const size_t baseCells = static_cast<size_t>(mesh.CellCount);
+            scratchVelEast.resize(baseCells, 0.0f);
+            scratchVelNorth.resize(baseCells, 0.0f);
+            scratchVelDiv.resize(baseCells, 0.0f);
+
+            if (markersActive)
+            {
+                channels.push_back(planet::patch::PconChannelSpec{
+                    "rock_family",
+                    static_cast<uint32_t>(k_MarkerFamilyCount),
+                    planet::patch::PconElementType::Float32,
+                });
+                channels.push_back(planet::patch::PconChannelSpec{ "fold_strike", 3u, planet::patch::PconElementType::Float32 });
+                channels.push_back(planet::patch::PconChannelSpec{ "fold_shortening", 1u, planet::patch::PconElementType::Float32 });
+                channels.push_back(planet::patch::PconChannelSpec{ "terrane_id", 1u, planet::patch::PconElementType::Float32 });
+                channels.push_back(planet::patch::PconChannelSpec{ "desert_my", 1u, planet::patch::PconElementType::Float32 });
+                channels.push_back(planet::patch::PconChannelSpec{ "peak_damage", 1u, planet::patch::PconElementType::Float32 });
+                channels.push_back(planet::patch::PconChannelSpec{ "volc_source", 1u, planet::patch::PconElementType::Float32 });
+                channels.push_back(planet::patch::PconChannelSpec{ "last_eruption_my", 1u, planet::patch::PconElementType::Float32 });
+                channels.push_back(planet::patch::PconChannelSpec{ "volc_intensity", 1u, planet::patch::PconElementType::Float32 });
+                channels.push_back(planet::patch::PconChannelSpec{ "meta_grade", 1u, planet::patch::PconElementType::Float32 });
+                channels.push_back(planet::patch::PconChannelSpec{ "cold_strain", 1u, planet::patch::PconElementType::Float32 });
+                channels.push_back(planet::patch::PconChannelSpec{ "worn_km", 1u, planet::patch::PconElementType::Float32 });
+                channels.push_back(planet::patch::PconChannelSpec{ "last_orogeny_my", 1u, planet::patch::PconElementType::Float32 });
+                channels.push_back(planet::patch::PconChannelSpec{ "warm_carbonate_km", 1u, planet::patch::PconElementType::Float32 });
+                channels.push_back(planet::patch::PconChannelSpec{ "cool_clastic_km", 1u, planet::patch::PconElementType::Float32 });
+                channels.push_back(planet::patch::PconChannelSpec{ "rock_uplift", 1u, planet::patch::PconElementType::Float32 });
+                channels.push_back(planet::patch::PconChannelSpec{ "land_my", 1u, planet::patch::PconElementType::Float32 });
+                channels.push_back(planet::patch::PconChannelSpec{ "hot_my", 1u, planet::patch::PconElementType::Float32 });
+                channels.push_back(planet::patch::PconChannelSpec{ "peak_extension", 1u, planet::patch::PconElementType::Float32 });
+
+                const size_t nCells = static_cast<size_t>(mesh.CellCount);
+                scratchFoldStrike.resize(nCells * 3u, 0.0f);
+                scratchFoldShortening.resize(nCells, 0.0f);
+                scratchTerraneId.resize(nCells, 0.0f);
+                scratchDesertMy.resize(nCells, 0.0f);
+                scratchPeakDamage.resize(nCells, 0.0f);
+                scratchVolcHistory.resize(nCells * 4u, 0.0f);
+                scratchVolcSource.resize(nCells, 0.0f);
+                scratchLastEruptionMy.resize(nCells, -1.0f);
+                scratchVolcIntensity.resize(nCells, 0.0f);
+                scratchColdStrain.resize(nCells, 0.0f);
+                scratchMetaGrade.resize(nCells, 0.0f);
+                scratchWornKm.resize(nCells, 0.0f);
+                scratchTectHistory.resize(nCells * 4u, 0.0f);
+                scratchRockTimes.resize(nCells * 4u, 0.0f);
+                scratchRockUplift.resize(nCells, 0.0f);
+                scratchLandMy.resize(nCells, 0.0f);
+                scratchHotMy.resize(nCells, 0.0f);
+                scratchWarmCarbonateKm.resize(nCells, 0.0f);
+                scratchCoolClasticKm.resize(nCells, 0.0f);
+                scratchPeakExtension.resize(nCells, 0.0f);
+                scratchLastOrogenyMy.resize(nCells, -1.0f);
+            }
+
+            std::expected<planet::patch::ContinuumArchiveWriter, planet::patch::PconError> created =
+                planet::patch::ContinuumArchiveWriter::Create(
+                    options.OutDir / "continuum.pcon",
+                    mesh.Order,
+                    static_cast<uint32_t>(mesh.CellCount),
+                    maxRawFrames,
+                    channels);
+
+            if (!created.has_value())
+            {
+                std::cerr << std::format("PlanetContinuumSphere: failed to create continuum.pcon: {}\n",
+                                         planet::patch::ToString(created.error()));
+                return false;
+            }
+
+            rawArchive = std::move(*created);
+            rawArchiveWritten = true;
+            rawMarkersWritten = markersActive;
+        }
     }
 
-    const std::array<GpuTimeGroup, 12> timeGroups
+    const std::array<GpuTimeGroup, 11> timeGroups
     {
         GpuTimeGroup{ PrepGroup, GpuTimeSlot::Prep },
         GpuTimeGroup{ MgSetupGroup, GpuTimeSlot::Solve },
         GpuTimeGroup{ BicgInitGroup, GpuTimeSlot::Solve },
         GpuTimeGroup{ BicgIterGroup, GpuTimeSlot::Solve },
         GpuTimeGroup{ SolveFinalGroup, GpuTimeSlot::Solve },
-        GpuTimeGroup{ PtBatchGroup, GpuTimeSlot::Solve },
         GpuTimeGroup{ VelAndEdotGroup, GpuTimeSlot::Vel },
         GpuTimeGroup{ TransportGroup, GpuTimeSlot::Transport },
         GpuTimeGroup{ MarkerInitGroup, GpuTimeSlot::Markers },
@@ -440,12 +678,15 @@ namespace continuum::sphere
     float finalTMin = 0.0f;
     double finalVol = v0;
     double finalPlumeVol = 0.0;
+    double finalSubductedVol = 0.0;
+    double finalDenudedVol = 0.0;
+    double finalBasinInfillVol = 0.0;
     double finalLandFrac = 0.0;
     size_t nextCaptureIdx = 0u;
 
     const auto wallStart = std::chrono::steady_clock::now();
 
-    if (markersActive)
+    if (markersActive && checkpoint == nullptr)
     {
         if (!TickGroup(*graph, resources, MarkerInitGroup, gpuBook))
         {
@@ -453,9 +694,22 @@ namespace continuum::sphere
         }
     }
 
-    for (int32_t step = 0; step <= scene.Steps; ++step)
+    for (Timeline time = scene.Time;; time.Advance())
     {
-        const double tMy = static_cast<double>(step) * scene.DtMy;
+        const int32_t step = time.Step();
+        const double tMy = time.NowMy();
+        const bool checkpointDue = time.IsDue(TimelineListener::Checkpoint) || (time.AtEnd() && time.StopsEarly());
+
+        if (checkpointDue && step != firstStep)
+        {
+            host.DesertMy.assign_range(desertClock.MyByTerrane());
+
+            if (!SaveCheckpoint(resources, *graph, sim, mesh, time, startHash, host, options.OutDir))
+            {
+                return false;
+            }
+        }
+
         float driveAlpha = 0.0f;
 
         if (scene.DriveBlendEndMy > scene.DriveBlendStartMy)
@@ -472,109 +726,70 @@ namespace continuum::sphere
             return false;
         }
 
-        int32_t iters = 0;
-        double relResid = 1.0;
-        double initResid = -1.0;
-        const float solveTol = options.PtTol;
+        const float solveTol = k_SolveTolerance;
 
-        if (options.Solver == SolverKind::Multigrid)
+        const bool dumpGroups = (step == options.DumpGroupsStep) && !options.DumpGroupsDir.empty();
+        ContinuumBicgRunContext runCtx
         {
-            const bool runSetup = (step % options.MgSetupEvery) == 0;
+            .Graph = graph,
+            .Resources = &resources,
+            .GpuBook = &gpuBook,
+            .Sim = &sim,
+            .Options = &options,
+            .DumpGroups = dumpGroups,
+        };
+        const planet::solver::GpuSolverConfig solverConfig
+        {
+            .LevelCount = 0,
+            .LevelCells = {},
+            .PreSweeps = static_cast<int32_t>(k_MgPreSweeps),
+            .PostSweeps = static_cast<int32_t>(k_MgPostSweeps),
+            .CycleKind = planet::solver::GpuCycleKind::VCycle,
+            .WCycleStartLevel = 0,
+            .BicgRestartIters = k_BicgRestartIters,
+            .MaxIterations = k_BicgMaxIters,
+            .RelativeTolerance = static_cast<double>(solveTol),
+            .MaxRefinementPasses = 1,
+            .VerboseStats = false,
+        };
+        const planet::solver::GpuBicgGroupKeys solverGroups
+        {
+            .KeyPrefix = "Sphere.",
+            .InitGroup = BicgInitGroup,
+            .IterGroup = BicgIterGroup,
+            .RefineInitGroup = std::nullopt,
+            .RefineAccumGroup = std::nullopt,
+        };
+        const planet::solver::GpuSolverRunnerCallbacks runnerCallbacks
+        {
+            .UserData = &runCtx,
+            .TickGroup = &TickContinuumBicgGroup,
+            .ReadBicgScalars = &ReadContinuumBicgScalars,
+            // any callback makes the solver wait for each iteration, so only the dump has one
+            .OnIterationComplete = runCtx.DumpGroups ? &OnContinuumBicgIteration : nullptr,
+        };
 
-            if ((runSetup && !TickGroup(*graph, resources, MgSetupGroup, gpuBook)) || !TickGroup(*graph, resources, BicgInitGroup, gpuBook))
-            {
-                return false;
-            }
+        // every step: a preconditioner that is one step old diverges at once (README, "Velocity solve")
+        constexpr bool k_RunSetup = true;
+        planet::solver::GpuSolverStats solverStats{};
 
-            const bool dumpGroups = (step == options.DumpGroupsStep) && !options.DumpGroupsDir.empty();
-
-            if (dumpGroups && !DumpGraphBuffers(resources, *graph, sim.DumpBuffers, sim.DumpReadback, options.DumpGroupsDir / "after_init"))
-            {
-                return false;
-            }
-
-            std::array<float, k_BicgScalarCount> scalars{};
-
-            if (!ReadbackFloats(resources, *graph, bicgScalars, bicgScalarsReadback, scalars))
-            {
-                return false;
-            }
-
-            const double fNorm = std::sqrt(std::max(static_cast<double>(scalars[k_SlotFF]), 1e-30));
-            relResid = std::sqrt(std::max(static_cast<double>(scalars[k_SlotRR]), 0.0)) / fNorm;
-            initResid = relResid;
-
-            while (!(relResid <= static_cast<double>(solveTol)) && iters < options.MgMaxIters)
-            {
-                // Restart from the true residual: in float32 the updated residual drifts from b - A x, and the
-                // iteration stalls just above the tolerance (order 8, Earth scene, 150 My)
-                if (iters > 0 && iters % options.BicgRestartIters == 0)
-                {
-                    if (!TickGroup(*graph, resources, BicgInitGroup, gpuBook))
-                    {
-                        return false;
-                    }
-                }
-
-                if (!TickGroup(*graph, resources, BicgIterGroup, gpuBook))
-                {
-                    return false;
-                }
-
-                ++iters;
-
-                if (dumpGroups && iters <= k_DumpGroupIters
-                    && !DumpGraphBuffers(resources, *graph, sim.DumpBuffers, sim.DumpReadback, options.DumpGroupsDir / std::format("after_iter{}", iters)))
-                {
-                    return false;
-                }
-
-                if (!ReadbackFloats(resources, *graph, bicgScalars, bicgScalarsReadback, scalars))
-                {
-                    return false;
-                }
-
-                relResid = std::sqrt(std::max(static_cast<double>(scalars[k_SlotRR]), 0.0)) / fNorm;
-            }
-
-            if (!TickGroup(*graph, resources, SolveFinalGroup, gpuBook))
-            {
-                return false;
-            }
+        if (!planet::solver::RunGpuBicgStab(solverConfig,
+                                            solverGroups,
+                                            MgSetupGroup,
+                                            k_RunSetup,
+                                            runnerCallbacks,
+                                            solverStats))
+        {
+            return false;
         }
-        else
+
+        const int32_t iters = solverStats.Iterations;
+        const double initResid = solverStats.InitRelResidual;
+        const double relResid = solverStats.TrueRelResidual;
+
+        if (!TickGroup(*graph, resources, SolveFinalGroup, gpuBook))
         {
-            float bNormSq = 0.0f;
-
-            if (!ReadbackFloats(resources, *graph, bufs.NormResult, bufs.NormReadback, std::span{ &bNormSq, 1u }))
-            {
-                return false;
-            }
-
-            const double bNorm = std::sqrt(std::max(static_cast<double>(bNormSq), 1e-30));
-
-            while (iters < options.PtMaxIters)
-            {
-                if (!TickGroup(*graph, resources, PtBatchGroup, gpuBook))
-                {
-                    return false;
-                }
-                iters += k_PtBatchSize;
-
-                float rNormSq = 0.0f;
-
-                if (!ReadbackFloats(resources, *graph, bufs.NormResult, bufs.NormReadback, std::span{ &rNormSq, 1u }))
-                {
-                    return false;
-                }
-
-                relResid = std::sqrt(std::max(static_cast<double>(rNormSq), 0.0)) / bNorm;
-
-                if (relResid <= static_cast<double>(options.PtTol))
-                {
-                    break;
-                }
-            }
+            return false;
         }
 
         ptItersPerStep.push_back(iters);
@@ -583,7 +798,7 @@ namespace continuum::sphere
         ptFinalResidPerStep.push_back(static_cast<float>(relResid));
         maxRelResid = std::max(maxRelResid, relResid);
 
-        // Solver prototype input (multigrid work): the mesh, the solve inputs and the PT velocity of one step.
+        // Input of the solver prototype: the mesh, the inputs of the solve and the velocity of one step.
         if (step == options.DumpSolveStep && !options.OutDir.empty())
         {
             if (!DumpSolveState(resources, *graph, bufs, mesh, initialUniforms, options.OutDir, driveAlpha, iters, relResid))
@@ -607,14 +822,20 @@ namespace continuum::sphere
             return false;
         }
 
-        const bool shouldCapture = (nextCaptureIdx < scene.CaptureSteps.size() && scene.CaptureSteps[nextCaptureIdx] == step);
+        const bool slowProcessesDue = time.IsDue(TimelineListener::SlowProcesses);
+        const bool shouldCapture = time.IsDue(TimelineListener::SavedFrame);
         const bool rawFrame = options.DumpRawFrames && shouldCapture
             && tMy >= options.DumpRawFromMy && tMy <= options.DumpRawToMy;
-        const bool isFinal = (step == scene.Steps);
+        const bool isFinal = time.AtEnd();
+        double seaLevelKm = 0.0;
+        float dynTopoMean = 0.0f;
+        DepressionStats depressions{};
+        std::array<float, 16> arcBudgetVals{};
 
-        if (shouldCapture || isFinal)
+        // A frame measures the surface as it is now. Only the slow processes write what the physics reads.
+        if (slowProcessesDue || shouldCapture || isFinal)
         {
-            if (options.FlexureTeKm > 0.0)
+            if (slowProcessesDue && options.World.ElasticThicknessKm > 0.0)
             {
                 if (!TickGroup(*graph, resources, FlexureGroup, gpuBook))
                 {
@@ -640,7 +861,7 @@ namespace continuum::sphere
                 dynTopoSum += static_cast<double>(dVal);
             }
 
-            const float dynTopoMean = (!scratchDynTopo.empty())
+            dynTopoMean = (!scratchDynTopo.empty())
                 ? static_cast<float>(dynTopoSum / static_cast<double>(scratchDynTopo.size()))
                 : 0.0f;
 
@@ -672,21 +893,151 @@ namespace continuum::sphere
                     maxSpeedSq = std::max(maxSpeedSq, vx * vx + vy * vy + vz * vz);
                 }
 
-                captureCfl = std::sqrt(maxSpeedSq) * scene.DtMy / mesh.DxKm;
+                captureCfl = std::sqrt(maxSpeedSq) * scene.Time.StepMy() / mesh.DxKm;
                 maxCflSeen = std::max(maxCflSeen, captureCfl);
             }
 
-            const bool useWaterVolumeSeaLevel = ((options.Scene == SphereSceneKind::G2Earth)
-                || (options.Scene == SphereSceneKind::NoiseEarth))
-                && (options.SeaLevel != SeaLevelKind::Fixed);
-            // Basin mode scales the water with the basin area, so thickening continents do not drain the sea.
-            const double waterVolumeNow = (options.SeaLevel == SeaLevelKind::Basin)
-                ? targetWaterVolume * (static_cast<double>(CountBasinCells(scratchCell)) / initialBasinCells)
-                : targetWaterVolume;
-            const double seaLevelKm = useWaterVolumeSeaLevel
-                ? SolveSeaLevelForWaterVolume(scratchCell, scratchDynTopo, mesh.CellAreaKm2, waterVolumeNow)
-                : initialSeaLevel;
-            capturedShelf.push_back(MeasureShelf(scratchCell, scratchDynTopo, mesh, seaLevelKm, tMy, captureCfl));
+            if (!ReadbackFloats(resources, *graph, bufs.ArcBudget, bufs.ArcBudgetReadback, arcBudgetVals))
+            {
+                return false;
+            }
+
+            // Read back ocean bathymetry, trench state, and flexure before solving sea level so every consumer
+            // (sea level, shelf, depressions, Atlas, and raw elevation_frames.f32) uses the exact same surface.
+            if (!ReadbackFloats(resources, *graph, bufs.OceanElev, bufs.CellReadback, scratchOceanElev) ||
+                !ReadbackFloats(resources, *graph, bufs.OceanState, bufs.FoldFieldReadback, scratchOceanState) ||
+                !ReadbackFloats(resources, *graph, bufs.FlexureOffset, bufs.CellReadback, scratchFlexure))
+            {
+                return false;
+            }
+
+            ComputeElevationField(scratchCell, scratchOceanElev, scratchOceanState, scratchFlexure, scratchDynTopo,
+                                  options.World.CrustBuoyancy,
+                                  scratchElevation);
+
+            seaLevelKm = SolveSeaLevelForWaterVolume(scratchElevation, mesh.CellAreaKm2, options.World.WaterVolumeKm3);
+            const float seaLevelF = static_cast<float>(seaLevelKm);
+
+            for (size_t i = 0u; i < scratchElevation.size(); ++i)
+            {
+                scratchElevAboveSea[i] = scratchElevation[i] - seaLevelF;
+            }
+
+            const planet::patch::ConnectedOceanStats connectedStats = planet::patch::FloodConnectedOceanSphere(
+                mesh.Order,
+                scratchCell,
+                scratchElevAboveSea,
+                static_cast<float>(k_SeaBasinThickKm),
+                scratchConnectedOceanU8);
+
+            for (size_t i = 0u; i < scratchConnectedOceanU8.size(); ++i)
+            {
+                scratchConnectedOceanF32[i] = (scratchConnectedOceanU8[i] != 0u) ? 1.0f : 0.0f;
+            }
+
+            if (!UploadHostFloats(resources, bufs.ConnectedOcean, scratchConnectedOceanF32))
+            {
+                return false;
+            }
+
+            peakEnclosedBasinCells = std::max(peakEnclosedBasinCells, connectedStats.EnclosedBasinCells);
+
+            if (isFinal)
+            {
+                finalEnclosedBasinCells = connectedStats.EnclosedBasinCells;
+            }
+
+            if (shouldCapture || isFinal)
+            {
+                capturedShelf.push_back(MeasureShelf(scratchCell, scratchElevation, scratchConnectedOceanU8, mesh, seaLevelKm, tMy, captureCfl));
+            }
+
+            // Only counts, for the rock of the erosion. The terrane is the one of the last marker pass.
+            if (slowProcessesDue && markersActive)
+            {
+                if (!ReadbackFloats(resources, *graph, bufs.MarkerHistory, bufs.FoldFieldReadback, scratchFoldField))
+                {
+                    return false;
+                }
+
+                for (size_t i = 0u; i < scratchDesertIds.size(); ++i)
+                {
+                    scratchDesertIds[i] = scratchFoldField[i * 4u];
+                }
+
+                desertClock.Add(scratchDesertIds, scratchCell, scratchElevation, seaLevelKm, tMy - host.DesertUntilMy);
+                host.DesertUntilMy = tMy;
+            }
+
+            // The sink measures land height against this sea until the next update.
+            const std::array<float, 4> seaState{ static_cast<float>(seaLevelKm), dynTopoMean, 0.0f, 0.0f };
+
+            if (slowProcessesDue && !UploadHostFloats(resources, bufs.SeaState, seaState))
+            {
+                return false;
+            }
+
+            // Closed depressions of the unified surface (depth below their spill height), a raw layer for L1
+            // small orders have steps longer than the interval
+            const double sinceUpdateMy = std::max(k_SurfaceUpdateMy, scene.Time.StepMy());
+            const double basinFillFraction = 1.0 - std::exp2(-sinceUpdateMy / k_BasinHalfFillMy);
+            depressions = SolveDepressions(mesh, scratchCell, scratchElevation,
+                                                           seaLevelKm, k_DepressionMinDepthKm,
+                                                           basinFillFraction, scratchDepressionDepth, scratchBasinTarget);
+
+            if (slowProcessesDue && !UploadHostFloats(resources, bufs.BasinTarget, scratchBasinTarget))
+            {
+                return false;
+            }
+
+            if (slowProcessesDue && options.Scene == SphereSceneKind::NoiseEarth && !isFinal)
+            {
+                if (!ReadbackFloats(resources, *graph, bufs.Trait, bufs.CellReadback, scratchTrait))
+                {
+                    return false;
+                }
+
+                std::vector<MantleSourceSpec> riftSources;
+                const int32_t added = UpdateHeatRifts(mesh, scratchCell, scratchTrait, options.HeatRift, tMy, heatRifts, riftSources);
+
+                if (added > 0 && liveSources.size() + riftSources.size() <= sourceSlots)
+                {
+                    liveSources.insert(liveSources.end(), riftSources.begin(), riftSources.end());
+                    const int32_t freeSlots = static_cast<int32_t>(sourceSlots - liveSources.size());
+                    PackMantleSourceRecords(liveSources, freeSlots, mesh.RadiusKm, liveRecords);
+
+                    if (!UploadHostFloats(resources, bufs.MantleSources, liveRecords))
+                    {
+                        return false;
+                    }
+
+                    const RiftEvent& ev = heatRifts.Events.back();
+                    std::cout << std::format("[heat rift] t={:.1f} My heat={:.2f} lat={:.1f} lon={:.1f} length={:.0f} km segments={} stiffness={:.2f}\n",
+                        ev.TimeMy, ev.HeatPeak, std::asin(ev.Center.z) * 180.0 / std::numbers::pi,
+                        std::atan2(ev.Center.y, ev.Center.x) * 180.0 / std::numbers::pi, ev.LengthKm, ev.Segments, ev.MeanStiffness);
+                }
+                else if (added > 0)
+                {
+                    heatRifts.Events.pop_back();
+                    std::cout << std::format("[heat rift] t={:.1f} My: no free source slots, rift dropped\n", tMy);
+                }
+            }
+        }
+
+        if (shouldCapture || isFinal)
+        {
+            if (isFinal)
+            {
+                finalDepressions = depressions;
+            }
+
+            if (rawFrame && rawArchive.has_value())
+            {
+                if (rawArchive->WriteFloatFrame("depression_depth", rawFrameIdx, scratchDepressionDepth) != planet::patch::PconError::Success)
+                {
+                    return false;
+                }
+            }
 
             if (isFinal)
             {
@@ -703,7 +1054,7 @@ namespace continuum::sphere
                     finalTMin = std::min(finalTMin, tVal);
 
                     const double elev = ((tVal > static_cast<float>(k_EpsKm))
-                        ? (static_cast<double>(tVal) - k_T0Km) * k_ElevPerT
+                        ? (static_cast<double>(tVal) - k_T0Km) * options.World.CrustBuoyancy
                         : k_OceanFloorKm) + static_cast<double>(scratchDynTopo[i]);
 
                     if (elev >= seaLevelKm)
@@ -716,10 +1067,17 @@ namespace continuum::sphere
                 finalLandFrac = static_cast<double>(landCells) / static_cast<double>(mesh.CellCount);
             }
 
-            if (rawFrame)
+            if (rawFrame && rawArchive.has_value())
             {
-                capturedT.insert(capturedT.end(), scratchCell.begin(), scratchCell.end());
-                capturedDynamicTopo.insert(capturedDynamicTopo.end(), scratchDynTopo.begin(), scratchDynTopo.end());
+                savedThickness = scratchCell;
+
+                if (rawArchive->WriteFloatFrame("T", rawFrameIdx, scratchCell) != planet::patch::PconError::Success ||
+                    rawArchive->WriteFloatFrame("dynamic_topo", rawFrameIdx, scratchDynTopo) != planet::patch::PconError::Success ||
+                    rawArchive->WriteFloatFrame("elevation", rawFrameIdx, scratchElevation) != planet::patch::PconError::Success ||
+                    rawArchive->WriteFloatFrame("connected_ocean", rawFrameIdx, scratchConnectedOceanF32) != planet::patch::PconError::Success)
+                {
+                    return false;
+                }
             }
 
             if (!ReadbackFloats(resources, *graph, bufs.Volc, bufs.CellReadback, scratchCell))
@@ -736,12 +1094,24 @@ namespace continuum::sphere
                     finalPlumeVol += static_cast<double>(vVal);
                 }
 
-                finalPlumeVol *= mesh.CellAreaKm2;
+                finalPlumeVol = (finalPlumeVol
+                    + static_cast<double>(arcBudgetVals[14]) + static_cast<double>(arcBudgetVals[15]))
+                    * mesh.CellAreaKm2;
+
+                finalSubductedVol = (static_cast<double>(arcBudgetVals[2]) + static_cast<double>(arcBudgetVals[3]))
+                    * mesh.CellAreaKm2;
+                finalBasinInfillVol = (static_cast<double>(arcBudgetVals[10]) + static_cast<double>(arcBudgetVals[11]))
+                    * mesh.CellAreaKm2;
+                finalDenudedVol = (static_cast<double>(arcBudgetVals[6]) + static_cast<double>(arcBudgetVals[7]))
+                    * mesh.CellAreaKm2;
             }
 
-            if (rawFrame)
+            if (rawFrame && rawArchive.has_value())
             {
-                capturedVolc.insert(capturedVolc.end(), scratchCell.begin(), scratchCell.end());
+                if (rawArchive->WriteFloatFrame("volc", rawFrameIdx, scratchCell) != planet::patch::PconError::Success)
+                {
+                    return false;
+                }
             }
 
             if (!ReadbackFloats(resources, *graph, bufs.Edot, bufs.CellReadback, scratchCell))
@@ -754,60 +1124,119 @@ namespace continuum::sphere
                 maxEdotSeen = std::max(maxEdotSeen, eVal);
             }
 
-            if (rawFrame)
+            if (rawFrame && rawArchive.has_value())
             {
-                capturedEdot.insert(capturedEdot.end(), scratchCell.begin(), scratchCell.end());
-
-                if (!ReadbackFloats(resources, *graph, bufs.Trait, bufs.CellReadback, scratchCell))
+                if (rawArchive->WriteFloatFrame("edot", rawFrameIdx, scratchCell) != planet::patch::PconError::Success)
                 {
                     return false;
                 }
 
-                capturedTrait.insert(capturedTrait.end(), scratchCell.begin(), scratchCell.end());
-
-                if (!ReadbackFloats(resources, *graph, bufs.Damage, bufs.CellReadback, scratchCell))
+                if (!ReadbackFloats(resources, *graph, bufs.Trait, bufs.CellReadback, scratchCell) ||
+                    rawArchive->WriteFloatFrame("trait", rawFrameIdx, scratchCell) != planet::patch::PconError::Success)
                 {
                     return false;
                 }
 
-                capturedDamage.insert(capturedDamage.end(), scratchCell.begin(), scratchCell.end());
-
-                if (!ReadbackFloats(resources, *graph, bufs.Lip, bufs.CellReadback, scratchCell))
+                if (!ReadbackFloats(resources, *graph, bufs.Damage, bufs.CellReadback, scratchCell) ||
+                    rawArchive->WriteFloatFrame("damage", rawFrameIdx, scratchCell) != planet::patch::PconError::Success)
                 {
                     return false;
                 }
 
-                capturedLip.insert(capturedLip.end(), scratchCell.begin(), scratchCell.end());
-
-                if (!ReadbackFloats(resources, *graph, bufs.OceanElev, bufs.CellReadback, scratchCell))
+                if (!ReadbackFloats(resources, *graph, bufs.Lip, bufs.CellReadback, scratchCell) ||
+                    rawArchive->WriteFloatFrame("lip", rawFrameIdx, scratchCell) != planet::patch::PconError::Success)
                 {
                     return false;
                 }
 
-                capturedOceanElev.insert(capturedOceanElev.end(), scratchCell.begin(), scratchCell.end());
-
-                if (!ReadbackFloats(resources, *graph, bufs.FlexureOffset, bufs.CellReadback, scratchCell))
+                if (!ReadbackFloats(resources, *graph, bufs.BasinFill, bufs.CellReadback, scratchCell) ||
+                    rawArchive->WriteFloatFrame("basin_fill", rawFrameIdx, scratchCell) != planet::patch::PconError::Success)
                 {
                     return false;
                 }
 
-                capturedFlexureOffset.insert(capturedFlexureOffset.end(), scratchCell.begin(), scratchCell.end());
+                if (!ReadbackFloats(resources, *graph, bufs.OceanElev, bufs.CellReadback, scratchCell) ||
+                    rawArchive->WriteFloatFrame("ocean_elev", rawFrameIdx, scratchCell) != planet::patch::PconError::Success)
+                {
+                    return false;
+                }
+
+                if (!ReadbackFloats(resources, *graph, bufs.FlexureOffset, bufs.CellReadback, scratchCell) ||
+                    rawArchive->WriteFloatFrame("flexure_offset", rawFrameIdx, scratchCell) != planet::patch::PconError::Success)
+                {
+                    return false;
+                }
+
+                if (bufs.FoldFieldReadback)
+                {
+                    if (!ReadbackFloats(resources, *graph, bufs.Vel, bufs.FoldFieldReadback, scratchFoldField))
+                    {
+                        return false;
+                    }
+
+                    const size_t nCells = static_cast<size_t>(mesh.CellCount);
+
+                    for (size_t c = 0u; c < nCells; ++c)
+                    {
+                        const double rx = static_cast<double>(mesh.CellPos[c * 4u + 0u]);
+                        const double ry = static_cast<double>(mesh.CellPos[c * 4u + 1u]);
+                        const double rz = static_cast<double>(mesh.CellPos[c * 4u + 2u]);
+                        const double rawEx = -ry;
+                        const double rawEy = rx;
+                        const double eastLen = std::sqrt(rawEx * rawEx + rawEy * rawEy);
+                        const double ex = (eastLen > 1e-12) ? (rawEx / eastLen) : 0.0;
+                        const double ey = (eastLen > 1e-12) ? (rawEy / eastLen) : 1.0;
+                        const double nx = -rz * ey;
+                        const double ny = rz * ex;
+                        const double nz = rx * ey - ry * ex;
+
+                        const double vx = static_cast<double>(scratchFoldField[c * 4u + 0u]);
+                        const double vy = static_cast<double>(scratchFoldField[c * 4u + 1u]);
+                        const double vz = static_cast<double>(scratchFoldField[c * 4u + 2u]);
+                        scratchVelEast[c] = static_cast<float>(vx * ex + vy * ey);
+                        scratchVelNorth[c] = static_cast<float>(vx * nx + vy * ny + vz * nz);
+
+                        double divSum = 0.0;
+
+                        for (size_t k = 0u; k < 4u; ++k)
+                        {
+                            const uint32_t packedEdge = mesh.CellEdges[c * 4u + k];
+                            const uint32_t edgeIdx = packedEdge & ~k_EdgeSignMask;
+                            const double sign = ((packedEdge & k_EdgeSignMask) != 0u) ? -1.0 : 1.0;
+                            const size_t cellA = static_cast<size_t>(mesh.EdgeCells[edgeIdx * 2u + 0u]);
+                            const size_t cellB = static_cast<size_t>(mesh.EdgeCells[edgeIdx * 2u + 1u]);
+                            const double vMx = 0.5 * (static_cast<double>(scratchFoldField[cellA * 4u + 0u])
+                                                    + static_cast<double>(scratchFoldField[cellB * 4u + 0u]));
+                            const double vMy = 0.5 * (static_cast<double>(scratchFoldField[cellA * 4u + 1u])
+                                                    + static_cast<double>(scratchFoldField[cellB * 4u + 1u]));
+                            const double vMz = 0.5 * (static_cast<double>(scratchFoldField[cellA * 4u + 2u])
+                                                    + static_cast<double>(scratchFoldField[cellB * 4u + 2u]));
+                            const double enX = static_cast<double>(mesh.EdgeNormalLen[edgeIdx * 4u + 0u]);
+                            const double enY = static_cast<double>(mesh.EdgeNormalLen[edgeIdx * 4u + 1u]);
+                            const double enZ = static_cast<double>(mesh.EdgeNormalLen[edgeIdx * 4u + 2u]);
+                            const double enLen = static_cast<double>(mesh.EdgeNormalLen[edgeIdx * 4u + 3u]);
+                            divSum += sign * enLen * (vMx * enX + vMy * enY + vMz * enZ);
+                        }
+
+                        const double invArea = static_cast<double>(mesh.CellPos[c * 4u + 3u]);
+                        scratchVelDiv[c] = static_cast<float>(divSum * invArea);
+                    }
+
+                    if (rawArchive->WriteFloatFrame("vel_east", rawFrameIdx, scratchVelEast) != planet::patch::PconError::Success ||
+                        rawArchive->WriteFloatFrame("vel_north", rawFrameIdx, scratchVelNorth) != planet::patch::PconError::Success ||
+                        rawArchive->WriteFloatFrame("vel_div", rawFrameIdx, scratchVelDiv) != planet::patch::PconError::Success)
+                    {
+                        return false;
+                    }
+                }
 
                 if (markersActive)
                 {
-                    if (!ReadbackFloats(resources, *graph, bufs.RockFamily, bufs.RockFamilyReadback, scratchRockFamily))
+                    if (!ReadbackFloats(resources, *graph, bufs.RockFamily, bufs.RockFamilyReadback, scratchRockFamily) ||
+                        rawArchive->WriteFloatFrame("rock_family", rawFrameIdx, scratchRockFamily) != planet::patch::PconError::Success)
                     {
                         return false;
                     }
-
-                    capturedRockFamily.insert(capturedRockFamily.end(), scratchRockFamily.begin(), scratchRockFamily.end());
-
-                    if (!ReadbackFloats(resources, *graph, bufs.ResurfaceAge, bufs.CellReadback, scratchCell))
-                    {
-                        return false;
-                    }
-
-                    capturedResurfaceAge.insert(capturedResurfaceAge.end(), scratchCell.begin(), scratchCell.end());
 
                     if (!ReadbackFloats(resources, *graph, bufs.FoldField, bufs.FoldFieldReadback, scratchFoldField))
                     {
@@ -815,15 +1244,19 @@ namespace continuum::sphere
                     }
 
                     const size_t nCells = static_cast<size_t>(mesh.CellCount);
-                    capturedFoldStrike.reserve(capturedFoldStrike.size() + nCells * 3u);
-                    capturedFoldShortening.reserve(capturedFoldShortening.size() + nCells);
 
                     for (size_t c = 0u; c < nCells; ++c)
                     {
-                        capturedFoldStrike.push_back(scratchFoldField[c * 4u + 0u]);
-                        capturedFoldStrike.push_back(scratchFoldField[c * 4u + 1u]);
-                        capturedFoldStrike.push_back(scratchFoldField[c * 4u + 2u]);
-                        capturedFoldShortening.push_back(scratchFoldField[c * 4u + 3u]);
+                        scratchFoldStrike[c * 3u + 0u] = scratchFoldField[c * 4u + 0u];
+                        scratchFoldStrike[c * 3u + 1u] = scratchFoldField[c * 4u + 1u];
+                        scratchFoldStrike[c * 3u + 2u] = scratchFoldField[c * 4u + 2u];
+                        scratchFoldShortening[c] = scratchFoldField[c * 4u + 3u];
+                    }
+
+                    if (rawArchive->WriteFloatFrame("fold_strike", rawFrameIdx, scratchFoldStrike) != planet::patch::PconError::Success ||
+                        rawArchive->WriteFloatFrame("fold_shortening", rawFrameIdx, scratchFoldShortening) != planet::patch::PconError::Success)
+                    {
+                        return false;
                     }
 
                     if (!ReadbackFloats(resources, *graph, bufs.MarkerHistory, bufs.FoldFieldReadback, scratchFoldField))
@@ -831,17 +1264,83 @@ namespace continuum::sphere
                         return false;
                     }
 
-                    capturedTerraneId.reserve(capturedTerraneId.size() + nCells);
-                    capturedPeakBurial.reserve(capturedPeakBurial.size() + nCells);
-                    capturedPaleoLat.reserve(capturedPaleoLat.size() + nCells);
-                    capturedPeakDamage.reserve(capturedPeakDamage.size() + nCells);
+                    for (size_t c = 0u; c < nCells; ++c)
+                    {
+                        scratchTerraneId[c] = scratchFoldField[c * 4u + 0u];
+                        scratchPeakDamage[c] = scratchFoldField[c * 4u + 1u];
+                        scratchColdStrain[c] = scratchFoldField[c * 4u + 2u];
+                        scratchMetaGrade[c] = scratchFoldField[c * 4u + 3u];
+                    }
+
+                    // Only the saved map: the markers keep the origin of every small piece
+                    (void)planet::patch::WeldSmallTerranes(mesh.Order,
+                                                           savedThickness,
+                                                           static_cast<float>(k_SeaBasinThickKm),
+                                                           planet::patch::MinTerraneCells(mesh.CellAreaKm2),
+                                                           scratchTerraneId);
+
+                    desertClock.WriteCells(scratchTerraneId, savedThickness, scratchDesertMy);
+
+                    if (rawArchive->WriteFloatFrame("terrane_id", rawFrameIdx, scratchTerraneId) != planet::patch::PconError::Success ||
+                        rawArchive->WriteFloatFrame("desert_my", rawFrameIdx, scratchDesertMy) != planet::patch::PconError::Success ||
+                        rawArchive->WriteFloatFrame("peak_damage", rawFrameIdx, scratchPeakDamage) != planet::patch::PconError::Success)
+                    {
+                        return false;
+                    }
+
+                    if (!ReadbackFloats(resources, *graph, bufs.VolcHistory, bufs.VolcHistoryReadback, scratchVolcHistory))
+                    {
+                        return false;
+                    }
 
                     for (size_t c = 0u; c < nCells; ++c)
                     {
-                        capturedTerraneId.push_back(scratchFoldField[c * 4u + 0u]);
-                        capturedPeakBurial.push_back(scratchFoldField[c * 4u + 1u]);
-                        capturedPaleoLat.push_back(scratchFoldField[c * 4u + 2u]);
-                        capturedPeakDamage.push_back(scratchFoldField[c * 4u + 3u]);
+                        scratchVolcSource[c] = scratchVolcHistory[c * 4u + 0u];
+                        scratchLastEruptionMy[c] = scratchVolcHistory[c * 4u + 1u];
+                        scratchVolcIntensity[c] = scratchVolcHistory[c * 4u + 2u];
+                        scratchWornKm[c] = scratchVolcHistory[c * 4u + 3u];
+                    }
+
+                    if (!ReadbackFloats(resources, *graph, bufs.RockTimes, bufs.RockTimesReadback, scratchRockTimes))
+                    {
+                        return false;
+                    }
+
+                    for (size_t c = 0u; c < nCells; ++c)
+                    {
+                        scratchRockUplift[c] = scratchRockTimes[c * 4u + 0u];
+                        scratchLandMy[c] = scratchRockTimes[c * 4u + 1u];
+                        scratchHotMy[c] = scratchRockTimes[c * 4u + 2u];
+                    }
+
+                    if (!ReadbackFloats(resources, *graph, bufs.TectHistory, bufs.TectHistoryReadback, scratchTectHistory))
+                    {
+                        return false;
+                    }
+
+                    for (size_t c = 0u; c < nCells; ++c)
+                    {
+                        scratchWarmCarbonateKm[c] = scratchTectHistory[c * 4u + 0u];
+                        scratchCoolClasticKm[c] = scratchTectHistory[c * 4u + 1u];
+                        scratchPeakExtension[c] = scratchTectHistory[c * 4u + 2u];
+                        scratchLastOrogenyMy[c] = scratchTectHistory[c * 4u + 3u];
+                    }
+
+                    if (rawArchive->WriteFloatFrame("volc_source", rawFrameIdx, scratchVolcSource) != planet::patch::PconError::Success ||
+                        rawArchive->WriteFloatFrame("last_eruption_my", rawFrameIdx, scratchLastEruptionMy) != planet::patch::PconError::Success ||
+                        rawArchive->WriteFloatFrame("volc_intensity", rawFrameIdx, scratchVolcIntensity) != planet::patch::PconError::Success ||
+                        rawArchive->WriteFloatFrame("meta_grade", rawFrameIdx, scratchMetaGrade) != planet::patch::PconError::Success ||
+                        rawArchive->WriteFloatFrame("cold_strain", rawFrameIdx, scratchColdStrain) != planet::patch::PconError::Success ||
+                        rawArchive->WriteFloatFrame("worn_km", rawFrameIdx, scratchWornKm) != planet::patch::PconError::Success ||
+                        rawArchive->WriteFloatFrame("last_orogeny_my", rawFrameIdx, scratchLastOrogenyMy) != planet::patch::PconError::Success ||
+                        rawArchive->WriteFloatFrame("warm_carbonate_km", rawFrameIdx, scratchWarmCarbonateKm) != planet::patch::PconError::Success ||
+                        rawArchive->WriteFloatFrame("cool_clastic_km", rawFrameIdx, scratchCoolClasticKm) != planet::patch::PconError::Success ||
+                        rawArchive->WriteFloatFrame("rock_uplift", rawFrameIdx, scratchRockUplift) != planet::patch::PconError::Success ||
+                        rawArchive->WriteFloatFrame("land_my", rawFrameIdx, scratchLandMy) != planet::patch::PconError::Success ||
+                        rawArchive->WriteFloatFrame("hot_my", rawFrameIdx, scratchHotMy) != planet::patch::PconError::Success ||
+                        rawArchive->WriteFloatFrame("peak_extension", rawFrameIdx, scratchPeakExtension) != planet::patch::PconError::Success)
+                    {
+                        return false;
                     }
                 }
             }
@@ -851,10 +1350,16 @@ namespace continuum::sphere
                 capturedTimes.push_back(tMy);
                 capturedSeaLevels.push_back(seaLevelKm);
 
-                if (rawFrame)
+                if (rawFrame && rawArchive.has_value())
                 {
                     rawTimes.push_back(tMy);
                     rawSeaLevels.push_back(seaLevelKm);
+                    ++rawFrameIdx;
+
+                    if (rawArchive->PublishFrames(static_cast<uint32_t>(rawFrameIdx)) != planet::patch::PconError::Success)
+                    {
+                        return false;
+                    }
                 }
 
                 if (frameCapture)
@@ -863,8 +1368,8 @@ namespace continuum::sphere
                     {
                         .sheetParams =
                         {
-                            static_cast<float>(k_SheetWidth * options.SheetScale),
-                            static_cast<float>(k_SheetHeight * options.SheetScale),
+                            static_cast<float>(k_SheetWidth),
+                            static_cast<float>(k_SheetHeight),
                             static_cast<float>(seaLevelKm),
                             0.0f,
                         },
@@ -882,7 +1387,7 @@ namespace continuum::sphere
                                                             nextCaptureIdx,
                                                             static_cast<int32_t>(std::round(tMy)));
 
-                    if (!CaptureSheetPng(device, *frameCapture, sheetImage, k_SheetWidth * options.SheetScale, k_SheetHeight * options.SheetScale, capName))
+                    if (!CaptureSheetPng(device, *frameCapture, sheetImage, k_SheetWidth, k_SheetHeight, capName))
                     {
                         std::cerr << "PlanetContinuumSphere: FrameCapture failed\n";
                         return false;
@@ -894,8 +1399,8 @@ namespace continuum::sphere
                         {
                             .sheetParams =
                             {
-                                static_cast<float>(k_SheetWidth * options.SheetScale),
-                                static_cast<float>(k_SheetHeight * options.SheetScale),
+                                static_cast<float>(k_SheetWidth),
+                                static_cast<float>(k_SheetHeight),
                                 static_cast<float>(seaLevelKm),
                                 1.0f,
                             },
@@ -908,7 +1413,7 @@ namespace continuum::sphere
                             return false;
                         }
 
-                        if (!CaptureSheetPng(device, *frameCapture, sheetImage, k_SheetWidth * options.SheetScale, k_SheetHeight * options.SheetScale, "sheet_polar_final"))
+                        if (!CaptureSheetPng(device, *frameCapture, sheetImage, k_SheetWidth, k_SheetHeight, "sheet_polar_final"))
                         {
                             std::cerr << "PlanetContinuumSphere: polar FrameCapture failed\n";
                             return false;
@@ -925,15 +1430,15 @@ namespace continuum::sphere
             break;
         }
 
-        const double timeMidMy = tMy + 0.5 * scene.DtMy;
+        const double timeMidMy = tMy + 0.5 * scene.Time.StepMy();
         float lipStepFrac = 0.0f;
         float lipTrait = 0.0f;
 
         if (options.LipScale > 0.0)
         {
-            for (int32_t s = 0; s < static_cast<int32_t>(scene.MantleSources.size()); ++s)
+            for (int32_t s = 0; s < static_cast<int32_t>(liveSources.size()); ++s)
             {
-                const MantleSourceSpec& spec = scene.MantleSources[static_cast<size_t>(s)];
+                const MantleSourceSpec& spec = liveSources[static_cast<size_t>(s)];
 
                 if (spec.LipFactor <= 0.0 || spec.DepositKm3PerYr <= 0.0)
                 {
@@ -951,7 +1456,7 @@ namespace continuum::sphere
                     (spec.EndMy - spec.StartMy) - 0.5 * (spec.RampInMy + spec.RampOutMy),
                     1e-6);
 
-                if (s != activeLipSourceIdx)
+                if (s != host.ActiveLipSource)
                 {
                     if (!ReadbackFloats(resources, *graph, bufs.Thickness, bufs.CellReadback, scratchCell))
                     {
@@ -960,17 +1465,22 @@ namespace continuum::sphere
 
                     const double totalVolKm3 = spec.DepositKm3PerYr * k_YearsPerMy * effDurationMy
                         * spec.LipFactor * options.LipScale;
-                    BuildLobateLipFootprint(mesh, scratchCell, spec, totalVolKm3, lipFootprintKm);
+                    BuildLobateLipFootprint(mesh,
+                                            scratchCell,
+                                            spec,
+                                            totalVolKm3,
+                                            options.World.CrustBuoyancy,
+                                            lipFootprintKm);
 
                     if (!UploadHostFloats(resources, bufs.LipDeposit, lipFootprintKm))
                     {
                         return false;
                     }
 
-                    activeLipSourceIdx = s;
+                    host.ActiveLipSource = s;
                 }
 
-                lipStepFrac = static_cast<float>((env * scene.DtMy) / effDurationMy);
+                lipStepFrac = static_cast<float>((env * scene.Time.StepMy()) / effDurationMy);
                 lipTrait = static_cast<float>(spec.DepositTrait);
                 break;
             }
@@ -979,7 +1489,7 @@ namespace continuum::sphere
         const MantleDepositPushParams depositPush
         {
             .timeMidMy = static_cast<float>(timeMidMy),
-            .dtMy = static_cast<float>(scene.DtMy),
+            .dtMy = static_cast<float>(scene.Time.StepMy()),
             .lipStepFrac = lipStepFrac,
             .lipTrait = lipTrait,
         };
@@ -1031,14 +1541,32 @@ namespace continuum::sphere
     const auto wallEnd = std::chrono::steady_clock::now();
     const double wallSeconds = std::chrono::duration<double>(wallEnd - wallStart).count();
 
+    if (rawArchive.has_value())
+    {
+        const planet::patch::PconError finRes = rawArchive->Finalize(static_cast<uint32_t>(rawFrameIdx));
+
+        if (finRes != planet::patch::PconError::Success)
+        {
+            std::cerr << std::format("PlanetContinuumSphere: failed to finalize continuum.pcon: {}\n",
+                                     planet::patch::ToString(finRes));
+            return false;
+        }
+
+        rawArchive->Close();
+    }
+
     if (frameCapture)
     {
         frameCapture->Flush();
     }
 
+        out_result.FirstStep = firstStep;
         out_result.V0Km3 = v0;
         out_result.FinalVolKm3 = finalVol;
         out_result.FinalPlumeVolKm3 = finalPlumeVol;
+        out_result.FinalSubductedVolKm3 = finalSubductedVol;
+        out_result.FinalDenudedVolKm3 = finalDenudedVol;
+        out_result.FinalBasinInfillVolKm3 = finalBasinInfillVol;
         out_result.FinalTMaxKm = finalTMax;
         out_result.FinalTMinKm = finalTMin;
         out_result.FinalLandFrac = finalLandFrac;
@@ -1063,24 +1591,13 @@ namespace continuum::sphere
         out_result.CapturedSeaLevels = std::move(capturedSeaLevels);
         out_result.RawTimes = std::move(rawTimes);
         out_result.RawSeaLevels = std::move(rawSeaLevels);
+        out_result.RawArchiveWritten = rawArchiveWritten;
+        out_result.RawMarkersWritten = rawMarkersWritten;
         out_result.CapturedShelf = std::move(capturedShelf);
-        out_result.CapturedT = std::move(capturedT);
-        out_result.CapturedVolc = std::move(capturedVolc);
-        out_result.CapturedTrait = std::move(capturedTrait);
-        out_result.CapturedDamage = std::move(capturedDamage);
-        out_result.CapturedLip = std::move(capturedLip);
-        out_result.CapturedEdot = std::move(capturedEdot);
-        out_result.CapturedOceanElev = std::move(capturedOceanElev);
-        out_result.CapturedFlexureOffset = std::move(capturedFlexureOffset);
-        out_result.CapturedDynamicTopo = std::move(capturedDynamicTopo);
-        out_result.CapturedRockFamily = std::move(capturedRockFamily);
-        out_result.CapturedResurfaceAge = std::move(capturedResurfaceAge);
-        out_result.CapturedFoldStrike = std::move(capturedFoldStrike);
-        out_result.CapturedFoldShortening = std::move(capturedFoldShortening);
-        out_result.CapturedTerraneId = std::move(capturedTerraneId);
-        out_result.CapturedPeakBurial = std::move(capturedPeakBurial);
-        out_result.CapturedPaleoLat = std::move(capturedPaleoLat);
-        out_result.CapturedPeakDamage = std::move(capturedPeakDamage);
+        out_result.FinalDepressions = finalDepressions;
+        out_result.HeatRiftEvents = heatRifts.Events;
+        out_result.FinalEnclosedBasinCells = finalEnclosedBasinCells;
+        out_result.PeakEnclosedBasinCells = peakEnclosedBasinCells;
         out_result.MarkerActiveTilesFinal = markerActiveTilesFinal;
         out_result.MarkerOverflowCount = markerOverflowCount;
         out_result.MarkerLostCount = markerLostCount;
@@ -1095,7 +1612,7 @@ namespace continuum::sphere
                               const RunOptions& options,
                               const RunResult& result)
     {
-        const double ledgerRelErr = std::abs(result.FinalVolKm3 - result.V0Km3 - result.FinalPlumeVolKm3)
+        const double ledgerRelErr = std::abs(result.FinalVolKm3 - result.V0Km3 - result.FinalPlumeVolKm3 + result.FinalSubductedVolKm3 + result.FinalDenudedVolKm3)
             / std::max(result.V0Km3, 1e-12);
         int64_t totalPtIters = 0;
         int32_t maxPtIters = 0;
@@ -1106,7 +1623,8 @@ namespace continuum::sphere
             maxPtIters = std::max(maxPtIters, it);
         }
 
-        const double stepCountD = static_cast<double>(scene.Steps + 1);
+        // a run from a checkpoint, or one that stops early, has only a part of the steps
+        const double stepCountD = static_cast<double>(std::max(result.PtItersPerStep.size(), size_t{ 1u }));
         const double meanPtIters = static_cast<double>(totalPtIters) / stepCountD;
 
         // Solver histogram: percentiles, steps that hit the iteration cap, and the count for each iteration number
@@ -1122,9 +1640,8 @@ namespace continuum::sphere
             const size_t at = static_cast<size_t>(q * static_cast<double>(sortedIters.size() - 1u));
             return sortedIters[at];
         };
-        const int32_t iterCap = (options.Solver == SolverKind::Multigrid) ? options.MgMaxIters : options.PtMaxIters;
         const int64_t stepsAtCap = std::count_if(result.PtItersPerStep.begin(), result.PtItersPerStep.end(),
-                                                 [iterCap](int32_t it) { return it >= iterCap; });
+                                                 [](int32_t it) { return it >= k_BicgMaxIters; });
         std::map<int32_t, int64_t> iterHistogram;
 
         for (const int32_t it : result.PtItersPerStep)
@@ -1137,72 +1654,40 @@ namespace continuum::sphere
 
         if (!options.OutDir.empty())
         {
-            if (options.DumpRawFrames)
+            if (options.DumpRawFrames && result.RawArchiveWritten)
             {
-                bool wrote =
-                    WriteBinaryFloats(options.OutDir / "T_frames.f32", result.CapturedT) &&
-                    WriteBinaryFloats(options.OutDir / "volc_frames.f32", result.CapturedVolc) &&
-                    WriteBinaryFloats(options.OutDir / "trait_frames.f32", result.CapturedTrait) &&
-                    WriteBinaryFloats(options.OutDir / "damage_frames.f32", result.CapturedDamage) &&
-                    WriteBinaryFloats(options.OutDir / "lip_frames.f32", result.CapturedLip) &&
-                    WriteBinaryFloats(options.OutDir / "edot_frames.f32", result.CapturedEdot) &&
-                    WriteBinaryFloats(options.OutDir / "ocean_elev_frames.f32", result.CapturedOceanElev) &&
-                    WriteBinaryFloats(options.OutDir / "flexure_offset_frames.f32", result.CapturedFlexureOffset) &&
-                    WriteBinaryFloats(options.OutDir / "dynamic_topo_frames.f32", result.CapturedDynamicTopo);
-
-                if (!result.CapturedRockFamily.empty())
-                {
-                    wrote = wrote &&
-                        WriteBinaryFloats(options.OutDir / "rock_family_frames.f32", result.CapturedRockFamily) &&
-                        WriteBinaryFloats(options.OutDir / "resurface_age_frames.f32", result.CapturedResurfaceAge) &&
-                        WriteBinaryFloats(options.OutDir / "fold_strike_frames.f32", result.CapturedFoldStrike) &&
-                        WriteBinaryFloats(options.OutDir / "fold_shortening_frames.f32", result.CapturedFoldShortening) &&
-                        WriteBinaryFloats(options.OutDir / "terrane_id_frames.f32", result.CapturedTerraneId) &&
-                        WriteBinaryFloats(options.OutDir / "peak_burial_frames.f32", result.CapturedPeakBurial) &&
-                        WriteBinaryFloats(options.OutDir / "paleo_lat_frames.f32", result.CapturedPaleoLat) &&
-                        WriteBinaryFloats(options.OutDir / "peak_damage_frames.f32", result.CapturedPeakDamage);
-                }
-
-                if (!wrote)
-                {
-                    std::cerr << "PlanetContinuumSphere: failed to write raw frame binaries\n";
-                    return false;
-                }
-
-                // One entry per raw frame: its time and sea level, in the order of the frame binaries
+                // One entry per raw frame: its time and sea level, in the order of continuum.pcon
                 std::ofstream rawIndex(options.OutDir / "raw_frames.json");
                 rawIndex << "{\n  \"order\": " << mesh.Order << ",\n  \"cells\": " << mesh.CellCount << ",\n";
+                rawIndex << "  \"archive_file\": \"continuum.pcon\",\n";
+                // the patch tool and the erosion must use the planet of the run, not Earth
+                rawIndex << "  \"" << planet::k_PlanetRecordMember << "\": "
+                         << planet::WritePlanetDescriptor(options.Planet) << ",\n";
 
-                // The elevation law, so that readers (PlanetView, the slice) need no copy of these constants: land
-                // (T > land_eps_km) stands at (T - t0_km) * elev_per_t, the rest at ocean_floor_km, minus the sea level
+                // Unified elevation law (blend of Parsons-Sclater seafloor and Airy isostasy over 0..ocean_blend_km,
+                // minus post-blend trench depth, plus flexure and zero-mean dynamic topography); baked into elevation.
                 rawIndex << std::format("  \"elevation\": {{ \"t0_km\": {:.6f}, \"elev_per_t\": {:.9f}, "
                                         "\"ocean_floor_km\": {:.6f}, \"land_eps_km\": {:.6f} }},\n",
-                                        k_T0Km, k_ElevPerT, k_OceanFloorKm, k_EpsKm);
-                rawIndex << "  \"ocean_elev_file\": \"ocean_elev_frames.f32\",\n";
+                                        k_T0Km, options.World.CrustBuoyancy, k_OceanFloorKm, k_EpsKm);
                 rawIndex << "  \"ocean_blend_km\": 20.0,\n";
-                rawIndex << "  \"flexure_offset_file\": \"flexure_offset_frames.f32\",\n";
                 rawIndex << std::format("  \"flexure_te_km\": {:.2f},\n  \"flexure_gain\": {:.3f},\n",
-                                        options.FlexureTeKm, options.FlexureGain);
-                rawIndex << "  \"dynamic_topo_file\": \"dynamic_topo_frames.f32\",\n";
+                                        options.World.ElasticThicknessKm, options.FlexureGain);
                 rawIndex << std::format("  \"dynamic_topo_scale\": {:.3f},\n", options.DynamicTopoScale);
-                rawIndex << std::format("  \"erosion_d_km2_per_my\": {:.1f},\n", options.ErosionDKm2PerMy);
-                rawIndex << std::format("  \"sea_level_mode\": {},\n", static_cast<int32_t>(options.SeaLevel));
                 rawIndex << std::format("  \"hotspot_scale\": {:.3f},\n", options.HotspotScale);
-                rawIndex << "  \"lip_file\": \"lip_frames.f32\",\n";
                 rawIndex << std::format("  \"lip_scale\": {:.3f},\n", options.LipScale);
 
-                if (!result.CapturedRockFamily.empty())
+                if (result.RawMarkersWritten)
                 {
-                    rawIndex << "  \"rock_family_file\": \"rock_family_frames.f32\",\n";
                     rawIndex << "  \"rock_families\": [\"mafic_volcanic\", \"felsic_volcanic\", \"granitic\", \"sandstone\", \"shale_slate\", \"limestone\", \"metamorphic\", \"impact_breccia\", \"regolith\", \"ice_rich\"],\n";
-                    rawIndex << "  \"resurface_age_file\": \"resurface_age_frames.f32\",\n";
-                    rawIndex << "  \"fold_strike_file\": \"fold_strike_frames.f32\",\n";
-                    rawIndex << "  \"fold_shortening_file\": \"fold_shortening_frames.f32\",\n";
-                    rawIndex << "  \"terrane_id_file\": \"terrane_id_frames.f32\",\n";
-                    rawIndex << "  \"peak_burial_file\": \"peak_burial_frames.f32\",\n";
-                    rawIndex << "  \"peak_burial_note\": \"peak crustal thickness in km (exhumation depth is max(peak_burial - T, 0))\",\n";
-                    rawIndex << "  \"paleo_lat_file\": \"paleo_lat_frames.f32\",\n";
-                    rawIndex << "  \"peak_damage_file\": \"peak_damage_frames.f32\",\n";
+                    rawIndex << "  \"volc_source_note\": \"0=none, 1=arc, 2=hotspot, 3=rift, 4=LIP\",\n";
+                    rawIndex << "  \"volc_intensity_note\": \"0..1 normalized eruption intensity of the most recent volcanic source\",\n";
+                    rawIndex << "  \"meta_grade_note\": \"0=none, 1=greenschist, 2=amphibolite, 3=granulite, at the bottom of the crust at its thickest\",\n";
+                    rawIndex << "  \"cold_strain_note\": \"strain of the rock now at the surface since it was cold enough to break, 0 to 4.095\",\n";
+                    rawIndex << "  \"worn_km_note\": \"rock that denudation took off the top of the crust, in km\",\n";
+                    rawIndex << "  \"damage_note\": \"damage is thickness x damage (km); peak_damage is damage, 0 to 1.5\",\n";
+                    rawIndex << "  \"tect_history_note\": \"last_orogeny_my (-1 if none), warm_carbonate_km and cool_clastic_km (shelf rock that is left), peak_extension (cumulative ln(beta), damped on basin inversion)\",\n";
+                    rawIndex << "  \"desert_my_note\": \"My that the terrane of the cell was dry lowland in the desert belt, mean over the terrane\",\n";
+                    rawIndex << "  \"rock_times_note\": \"rock_uplift: km per My from thicker or thinner crust, before the wear, mean over 7.5 My; land_my: My above the sea, -1 under it; hot_my: My since the crust was stretched or magma came in\",\n";
                 }
 
                 rawIndex << "  \"frames\": [\n";
@@ -1239,17 +1724,18 @@ namespace continuum::sphere
             json += std::format("  \"cell_count\": {},\n", mesh.CellCount);
             json += std::format("  \"edge_count\": {},\n", mesh.EdgeCount);
             json += std::format("  \"dx_km\": {:.4f},\n", mesh.DxKm);
-            json += std::format("  \"dt_my\": {:.6f},\n", scene.DtMy);
+            json += std::format("  \"dt_my\": {:.6f},\n", scene.Time.StepMy());
             json += std::format("  \"mantle_sources\": {},\n", scene.MantleSources.size());
             json += std::format("  \"peak_drive_km_per_my\": {:.3f},\n", scene.PeakDriveKmPerMy);
-            json += std::format("  \"n_steps\": {},\n", scene.Steps);
+            json += std::format("  \"n_steps\": {},\n", scene.Time.StepCount());
+            json += std::format("  \"first_step\": {},\n", result.FirstStep);
             json += std::format("  \"n_frames\": {},\n", result.CapturedTimes.size());
             json += std::format("  \"mesh_max_closure_err\": {:.6e},\n", mesh.MaxClosureErr);
             json += std::format("  \"pt_iters_mean\": {:.2f},\n", meanPtIters);
             json += std::format("  \"pt_iters_max\": {},\n", maxPtIters);
             json += std::format("  \"pt_iters_p50_p90_p99\": [{}, {}, {}],\n",
                                 iterPercentile(0.50), iterPercentile(0.90), iterPercentile(0.99));
-            json += std::format("  \"pt_iters_cap\": {},\n  \"pt_steps_at_cap\": {},\n", iterCap, stepsAtCap);
+            json += std::format("  \"pt_iters_cap\": {},\n  \"pt_steps_at_cap\": {},\n", k_BicgMaxIters, stepsAtCap);
             json += "  \"pt_iters_histogram\": {";
 
             bool firstBin = true;
@@ -1280,6 +1766,30 @@ namespace continuum::sphere
             json += std::format("  \"final_tmax\": {:.4f},\n", result.FinalTMaxKm);
             json += std::format("  \"final_tmin\": {:.6f},\n", result.FinalTMinKm);
             json += std::format("  \"final_land_frac\": {:.4f},\n", result.FinalLandFrac);
+            json += std::format("  \"slab_depth_km\": {:.1f},\n", options.SlabDepthKm);
+            json += std::format("  \"slab_dip_deg\": {:.1f},\n", options.SlabDipDeg);
+            json += std::format("  \"arc_band_width_km\": {:.1f},\n", options.ArcBandWidthKm);
+            json += std::format("  \"terrane_count\": {},\n", options.TerraneCount);
+            json += std::format("  \"subducted_vol_km3\": {:.3e},\n", result.FinalSubductedVolKm3);
+            json += std::format("  \"wear\": {:.3f},\n", options.Wear);
+            json += "  \"heat_rifts\": [";
+
+            for (size_t e = 0u; e < result.HeatRiftEvents.size(); ++e)
+            {
+                const RiftEvent& ev = result.HeatRiftEvents[e];
+                json += std::format("{}{{\"t_my\": {:.2f}, \"heat\": {:.3f}, \"lat\": {:.2f}, \"lon\": {:.2f}, \"length_km\": {:.0f}, \"segments\": {}, \"stiffness\": {:.3f}}}",
+                    (e == 0u) ? "" : ", ", ev.TimeMy, ev.HeatPeak, std::asin(ev.Center.z) * 180.0 / std::numbers::pi,
+                    std::atan2(ev.Center.y, ev.Center.x) * 180.0 / std::numbers::pi, ev.LengthKm, ev.Segments, ev.MeanStiffness);
+            }
+
+            json += "],\n";
+            json += std::format("  \"depressions\": {{ \"count\": {}, \"cell_frac\": {:.5f}, \"max_depth_km\": {:.3f}, \"highest_surface_km\": {:.3f}, \"lowest_surface_km\": {:.3f} }},\n",
+                                result.FinalDepressions.Count, result.FinalDepressions.CellFrac, result.FinalDepressions.MaxDepthKm,
+                                result.FinalDepressions.HighestSurfaceKm, result.FinalDepressions.LowestSurfaceKm);
+            json += std::format("  \"enclosed_basin_cells_final\": {},\n  \"enclosed_basin_cells_peak\": {},\n",
+                                result.FinalEnclosedBasinCells, result.PeakEnclosedBasinCells);
+            json += std::format("  \"denuded_lost_vol_km3\": {:.3e},\n", result.FinalDenudedVolKm3);
+            json += std::format("  \"basin_infill_vol_km3\": {:.3e},\n", result.FinalBasinInfillVolKm3);
             json += std::format("  \"ledger_rel_err\": {:.6e},\n", ledgerRelErr);
             json += std::format("  \"png_written\": {},\n", result.PngWritten);
             json += std::format("  \"png_failed\": {},\n", result.PngFailed);
@@ -1292,10 +1802,10 @@ namespace continuum::sphere
                 json += std::format("    {{\"t_my\": {:.3f}, \"land_frac\": {:.5f}, \"crust_frac\": {:.5f}, "
                                     "\"shelf_frac\": {:.5f}, \"shelf_of_crust_frac\": {:.5f}, \"coast_km\": {:.1f}, "
                                     "\"mean_shelf_width_km\": {:.1f}, \"mean_land_thick_km\": {:.2f}, "
-                                    "\"film_frac\": {:.5f}, \"max_cfl\": {:.4f}}}{}\n",
+                                    "\"film_frac\": {:.5f}, \"max_cfl\": {:.4f}, \"enclosed_basin_cells\": {}}}{}\n",
                                     shelf.TimeMy, shelf.LandFrac, shelf.CrustFrac, shelf.ShelfFrac,
                                     shelf.ShelfOfCrustFrac, shelf.CoastKm, shelf.MeanShelfWidthKm,
-                                    shelf.MeanLandThickKm, shelf.FilmFrac, shelf.MaxCfl, last ? "" : ",");
+                                    shelf.MeanLandThickKm, shelf.FilmFrac, shelf.MaxCfl, shelf.EnclosedBasinCells, last ? "" : ",");
             }
 
             json += "  ]\n";
@@ -1308,7 +1818,7 @@ namespace continuum::sphere
 
             for (size_t i = 0u; i < result.PtItersPerStep.size(); ++i)
             {
-                csv += std::format("{},{:.4f},{},{:.4e},{:.4e}\n", i, result.StepTimeMy[i], result.PtItersPerStep[i],
+                csv += std::format("{},{:.4f},{},{:.4e},{:.4e}\n", static_cast<size_t>(result.FirstStep) + i, result.StepTimeMy[i], result.PtItersPerStep[i],
                                    result.PtInitResidPerStep[i], result.PtFinalResidPerStep[i]);
             }
 
@@ -1323,7 +1833,7 @@ namespace continuum::sphere
             "meanT_land={:.1f}km film={:.2f}% cfl={:.3f} "
             "land={:.1f}% shelf={:.1f}% shelf_width={:.0f}km edotMax={:.4f} ledger={:.2e} pt_mean={:.1f} pt_max={} resid={:.2e} "
             "gpu_ms/step={:.3f} (prep={:.3f} pt={:.3f} vel={:.3f} tr={:.3f} mk={:.3f} tiles={} ovf={} lost={}) wall={:.2f}s pngs={}\n",
-            scene.Name, mesh.Order, mesh.CellCount, mesh.DxKm, scene.DtMy, scene.Steps, result.CapturedTimes.size(),
+            scene.Name, mesh.Order, mesh.CellCount, mesh.DxKm, scene.Time.StepMy(), scene.Time.StepCount(), result.CapturedTimes.size(),
             result.FinalTMaxKm, result.FinalTMinKm, finalShelf.MeanLandThickKm, finalShelf.FilmFrac * 100.0,
             result.MaxCfl, result.FinalLandFrac * 100.0,
             finalShelf.ShelfFrac * 100.0, finalShelf.MeanShelfWidthKm, result.MaxEdot, ledgerRelErr,
@@ -1337,8 +1847,7 @@ namespace continuum::sphere
 
     void DestroySimResources(ResourceContext& resources,
                              std::unique_ptr<loom::Graph>& graph,
-                             SimResources& sim,
-                             bool has_mg_levels)
+                             SimResources& sim)
     {
         if (graph)
         {
@@ -1359,26 +1868,28 @@ namespace continuum::sphere
             WaitAndDestroy(resources, handle);
         }
 
-        if (has_mg_levels)
-        {
-            WaitAndDestroy(resources, sim.BicgScalarsReadback);
-            WaitAndDestroy(resources, sim.DumpReadback);
-            WaitAndDestroy(resources, sim.BicgScalars);
-        }
+        WaitAndDestroy(resources, sim.BicgScalarsReadback);
+        WaitAndDestroy(resources, sim.DumpReadback);
+        WaitAndDestroy(resources, sim.BicgScalars);
 
         SimBuffers& bufs = sim.Buffers;
         WaitAndDestroy(resources, bufs.FoldFieldReadback);
         WaitAndDestroy(resources, bufs.RockFamilyReadback);
         WaitAndDestroy(resources, bufs.MarkerAllocReadback);
+        WaitAndDestroy(resources, bufs.TectHistoryReadback);
+        WaitAndDestroy(resources, bufs.RockTimesReadback);
+        WaitAndDestroy(resources, bufs.TectHistory);
+        WaitAndDestroy(resources, bufs.RockTimes);
+        WaitAndDestroy(resources, bufs.VolcHistoryReadback);
+        WaitAndDestroy(resources, bufs.VolcHistory);
         WaitAndDestroy(resources, bufs.MarkerHistory);
         WaitAndDestroy(resources, bufs.FoldField);
-        WaitAndDestroy(resources, bufs.ResurfaceAge);
         WaitAndDestroy(resources, bufs.RockFamily);
         WaitAndDestroy(resources, bufs.MarkerAllocator);
+        WaitAndDestroy(resources, bufs.MarkerTileCount);
+        WaitAndDestroy(resources, bufs.MarkerPageTable);
+        WaitAndDestroy(resources, bufs.MarkerPool);
         WaitAndDestroy(resources, bufs.CellReadback);
-        WaitAndDestroy(resources, bufs.NormReadback);
-        WaitAndDestroy(resources, bufs.NormResult);
-        WaitAndDestroy(resources, bufs.PtDv);
         WaitAndDestroy(resources, bufs.Vel);
         WaitAndDestroy(resources, bufs.MantleSources);
         WaitAndDestroy(resources, bufs.Drive);
@@ -1386,10 +1897,17 @@ namespace continuum::sphere
         WaitAndDestroy(resources, bufs.DriveA);
         WaitAndDestroy(resources, bufs.DynamicTopo);
         WaitAndDestroy(resources, bufs.FlexureOffset);
+        WaitAndDestroy(resources, bufs.ArcBudgetReadback);
+        WaitAndDestroy(resources, bufs.ArcBudget);
         WaitAndDestroy(resources, bufs.OceanElev);
         WaitAndDestroy(resources, bufs.OceanState);
         WaitAndDestroy(resources, bufs.Edot);
         WaitAndDestroy(resources, bufs.LipDeposit);
+        WaitAndDestroy(resources, bufs.BasinFill);
+        WaitAndDestroy(resources, bufs.SeaState);
+        WaitAndDestroy(resources, bufs.BasinTarget);
+        WaitAndDestroy(resources, bufs.TerraneSeed);
+        WaitAndDestroy(resources, bufs.ConnectedOcean);
         WaitAndDestroy(resources, bufs.Lip);
         WaitAndDestroy(resources, bufs.Damage);
         WaitAndDestroy(resources, bufs.Trait);
@@ -1405,172 +1923,242 @@ namespace continuum::sphere
         WaitAndDestroy(resources, bufs.Params);
     }
 
-    namespace
+namespace
+{
+    double MantleEnvelopeHost(const MantleSourceSpec& spec, double time_my) noexcept
     {
-        double MantleEnvelopeHost(const MantleSourceSpec& spec, double time_my) noexcept
+        const double uIn = std::clamp((time_my - spec.StartMy) / std::max(spec.RampInMy, 1e-6), 0.0, 1.0);
+        const double uOut = std::clamp((spec.EndMy - time_my) / std::max(spec.RampOutMy, 1e-6), 0.0, 1.0);
+        return (uIn * uIn * (3.0 - 2.0 * uIn)) * (uOut * uOut * (3.0 - 2.0 * uOut));
+    }
+
+    // Lobate flood-basalt ponding using geo::ClassifyDrainage + priority-flood reachability from the vent.
+    // Lava flows downhill, fills depressions first, spills over saddles, and stops at mountain divides.
+    void BuildLobateLipFootprint(const SphereMeshData& mesh,
+                                 std::span<const float> thickness_km,
+                                 const MantleSourceSpec& spec,
+                                 double total_vol_km3,
+                                 double crust_buoyancy,
+                                 std::vector<float>& out_lip_km)
+    {
+        const size_t nCells = static_cast<size_t>(mesh.CellCount);
+        out_lip_km.assign(nCells, 0.0f);
+
+        if (total_vol_km3 <= 0.0 || nCells == 0u)
         {
-            const double uIn = std::clamp((time_my - spec.StartMy) / std::max(spec.RampInMy, 1e-6), 0.0, 1.0);
-            const double uOut = std::clamp((spec.EndMy - time_my) / std::max(spec.RampOutMy, 1e-6), 0.0, 1.0);
-            return (uIn * uIn * (3.0 - 2.0 * uIn)) * (uOut * uOut * (3.0 - 2.0 * uOut));
+            return;
         }
 
-        // Lobate flood-basalt ponding using geo::ClassifyDrainage + priority-flood reachability from the vent.
-        // Lava flows downhill, fills depressions first, spills over saddles, and stops at mountain divides.
-        void BuildLobateLipFootprint(const SphereMeshData& mesh,
-                                     std::span<const float> thickness_km,
-                                     const MantleSourceSpec& spec,
-                                     double total_vol_km3,
-                                     std::vector<float>& out_lip_km)
+        std::vector<float> elevM(nCells, 0.0f);
+
+        for (size_t i = 0u; i < nCells; ++i)
         {
-            const size_t nCells = static_cast<size_t>(mesh.CellCount);
-            out_lip_km.assign(nCells, 0.0f);
+            const double tVal = static_cast<double>(thickness_km[i]);
+            const double elevKm = (tVal > k_EpsKm)
+                ? (tVal - k_T0Km) * crust_buoyancy
+                : k_OceanFloorKm;
+            elevM[i] = static_cast<float>(elevKm * 1000.0);
+        }
 
-            if (total_vol_km3 <= 0.0 || nCells == 0u)
+        const geo::DrainageField drainage = geo::ClassifyDrainage(mesh.Order, elevM, mesh.RadiusKm * 1000.0);
+        const Double3 ventDir = NormalizedOrPole(spec.Start);
+        const uint64_t ventCell = geo::HealpixNestedIndex(ventDir, mesh.Order);
+        const double maxReachKm = 1.85 * spec.RadiusKm;
+        constexpr double k_LavaSlopeMPerKm = 1.5;
+        // Lobes: the lava's slope cost changes with direction around the vent (seeded by the vent), so flows on
+        // flat crust run out as tongues instead of a disc
+        const Double3 lobeRef = (std::abs(ventDir.z) < 0.9) ? Double3{ 0.0, 0.0, 1.0 } : Double3{ 1.0, 0.0, 0.0 };
+        const Double3 lobeE1 = NormalizedOrPole(lobeRef.Cross(ventDir));
+        const Double3 lobeE2 = ventDir.Cross(lobeE1);
+        std::array<double, 3> lobePhase{};
+        uint64_t lobeState = static_cast<uint64_t>(ventCell) * 0x9e3779b97f4a7c15ull + 0x6c6f6265ull;
+
+        for (double& phase : lobePhase)
+        {
+            // splitmix64 step
+            lobeState += 0x9e3779b97f4a7c15ull;
+            uint64_t z = lobeState;
+            z = (z ^ (z >> 30u)) * 0xbf58476d1ce4e5b9ull;
+            z = (z ^ (z >> 27u)) * 0x94d049bb133111ebull;
+            z ^= z >> 31u;
+            phase = 2.0 * std::numbers::pi * static_cast<double>(z >> 11u) * 0x1.0p-53;
+        }
+
+        const auto lobeFactor = [&](Double3 dir) -> double
+        {
+            const double theta = std::atan2(dir.Dot(lobeE2), dir.Dot(lobeE1));
+            const double lobes = 0.45 * std::sin(2.0 * theta + lobePhase[0])
+                + 0.30 * std::sin(3.0 * theta + lobePhase[1])
+                + 0.20 * std::sin(5.0 * theta + lobePhase[2]);
+            return std::exp(lobes);
+        };
+
+        // Priority-flood from the vent: reachElevM[i] is the lowest peak elevation along any path from vent to i.
+        struct QueueNode
+        {
+            double ElevM;
+            uint32_t Cell;
+
+            bool operator>(const QueueNode& rhs) const noexcept
             {
-                return;
+                return ElevM > rhs.ElevM;
             }
+        };
 
-            std::vector<float> elevM(nCells, 0.0f);
+        struct Candidate
+        {
+            uint32_t Cell;
+            double BarrierM;
+            double BaseM;
+        };
 
-            for (size_t i = 0u; i < nCells; ++i)
+        std::vector<uint8_t> visited(nCells, 0u);
+        std::priority_queue<QueueNode, std::vector<QueueNode>, std::greater<QueueNode>> pq;
+        std::vector<Candidate> candidates;
+        candidates.reserve(2048u);
+
+        const double ventElevM = static_cast<double>(elevM[static_cast<size_t>(ventCell)]);
+        visited[static_cast<size_t>(ventCell)] = 1u;
+        pq.push(QueueNode{ .ElevM = ventElevM, .Cell = static_cast<uint32_t>(ventCell) });
+
+        while (!pq.empty())
+        {
+            const QueueNode cur = pq.top();
+            pq.pop();
+
+            const double distKm = GeodesicKm(mesh.CellDirs[cur.Cell], ventDir, mesh.RadiusKm);
+            const double slopeM = k_LavaSlopeMPerKm * distKm * lobeFactor(mesh.CellDirs[cur.Cell]);
+            // Depressions (PondDepth_m > 0) share their spill rim once reached and pool from true elevM.
+            const double cellElevM = static_cast<double>(elevM[cur.Cell]);
+            const double pondM = static_cast<double>(drainage.PondDepth_m[cur.Cell]);
+            const double barrierM = std::max(cur.ElevM, cellElevM + pondM) + slopeM;
+            const double baseM = cellElevM + slopeM;
+            candidates.push_back(Candidate{ .Cell = cur.Cell, .BarrierM = barrierM, .BaseM = baseM });
+
+            const std::array<int64_t, 8> n8 = geo::HealpixNeighbors8(static_cast<uint64_t>(cur.Cell), mesh.Order);
+
+            for (const int64_t nb64 : n8)
             {
-                const double tVal = static_cast<double>(thickness_km[i]);
-                const double elevKm = (tVal > k_EpsKm)
-                    ? (tVal - k_T0Km) * k_ElevPerT
-                    : k_OceanFloorKm;
-                elevM[i] = static_cast<float>(elevKm * 1000.0);
-            }
-
-            const geo::DrainageField drainage = geo::ClassifyDrainage(mesh.Order, elevM, k_PlanetRadiusKm * 1000.0);
-            const Vec3d ventDir = Norm3(spec.Start);
-            const uint64_t ventCell = geo::HealpixNestedIndex(math::Double3{ ventDir.X, ventDir.Y, ventDir.Z }, mesh.Order);
-            const double maxReachKm = 1.85 * spec.RadiusKm;
-            constexpr double k_LavaSlopeMPerKm = 1.5;
-
-            // Priority-flood from the vent: reachElevM[i] is the lowest peak elevation along any path from vent to i.
-            struct QueueNode
-            {
-                double ElevM;
-                uint32_t Cell;
-
-                bool operator>(const QueueNode& rhs) const noexcept
+                if (nb64 < 0)
                 {
-                    return ElevM > rhs.ElevM;
+                    continue;
                 }
-            };
 
-            struct Candidate
-            {
-                uint32_t Cell;
-                double BarrierM;
-                double BaseM;
-            };
+                const uint32_t nb = static_cast<uint32_t>(nb64);
 
-            std::vector<uint8_t> visited(nCells, 0u);
-            std::priority_queue<QueueNode, std::vector<QueueNode>, std::greater<QueueNode>> pq;
-            std::vector<Candidate> candidates;
-            candidates.reserve(2048u);
-
-            const double ventElevM = static_cast<double>(elevM[static_cast<size_t>(ventCell)]);
-            visited[static_cast<size_t>(ventCell)] = 1u;
-            pq.push(QueueNode{ .ElevM = ventElevM, .Cell = static_cast<uint32_t>(ventCell) });
-
-            while (!pq.empty())
-            {
-                const QueueNode cur = pq.top();
-                pq.pop();
-
-                const double distKm = GeodesicKm(mesh.CellDirs[cur.Cell], ventDir);
-                const double slopeM = k_LavaSlopeMPerKm * distKm;
-                // Depressions (PondDepth_m > 0) share their spill rim once reached and pool from true elevM.
-                const double cellElevM = static_cast<double>(elevM[cur.Cell]);
-                const double pondM = static_cast<double>(drainage.PondDepth_m[cur.Cell]);
-                const double barrierM = std::max(cur.ElevM, cellElevM + pondM) + slopeM;
-                const double baseM = cellElevM + slopeM;
-                candidates.push_back(Candidate{ .Cell = cur.Cell, .BarrierM = barrierM, .BaseM = baseM });
-
-                const std::array<int64_t, 8> n8 = geo::HealpixNeighbors8(static_cast<uint64_t>(cur.Cell), mesh.Order);
-
-                for (const int64_t nb64 : n8)
+                if (visited[nb] != 0u)
                 {
-                    if (nb64 < 0)
-                    {
-                        continue;
-                    }
-
-                    const uint32_t nb = static_cast<uint32_t>(nb64);
-
-                    if (visited[nb] != 0u)
-                    {
-                        continue;
-                    }
-
-                    if (GeodesicKm(mesh.CellDirs[nb], ventDir) > maxReachKm)
-                    {
-                        continue;
-                    }
-
-                    visited[nb] = 1u;
-                    const double nbReachM = std::max(cur.ElevM, static_cast<double>(elevM[nb]));
-                    pq.push(QueueNode{ .ElevM = nbReachM, .Cell = nb });
+                    continue;
                 }
-            }
 
-            if (candidates.empty())
-            {
-                return;
-            }
+                if (GeodesicKm(mesh.CellDirs[nb], ventDir, mesh.RadiusKm) * lobeFactor(mesh.CellDirs[nb]) > maxReachKm)
+                {
+                    continue;
+                }
 
-            double loM = std::numeric_limits<double>::max();
-            double hiM = std::numeric_limits<double>::lowest();
+                visited[nb] = 1u;
+                const double nbReachM = std::max(cur.ElevM, static_cast<double>(elevM[nb]));
+                pq.push(QueueNode{ .ElevM = nbReachM, .Cell = nb });
+            }
+        }
+
+        if (candidates.empty())
+        {
+            return;
+        }
+
+        double loM = std::numeric_limits<double>::max();
+        double hiM = std::numeric_limits<double>::lowest();
+
+        for (const Candidate& c : candidates)
+        {
+            loM = std::min(loM, c.BaseM);
+            hiM = std::max(hiM, c.BarrierM);
+        }
+
+        hiM += 25000.0;
+
+        const auto evalVolKm3 = [&](double level_m) -> double
+        {
+            double sumM = 0.0;
 
             for (const Candidate& c : candidates)
             {
-                loM = std::min(loM, c.BaseM);
-                hiM = std::max(hiM, c.BarrierM);
-            }
-
-            hiM += 25000.0;
-
-            const auto evalVolKm3 = [&](double level_m) -> double
-            {
-                double sumM = 0.0;
-
-                for (const Candidate& c : candidates)
+                if (level_m > c.BarrierM)
                 {
-                    if (level_m > c.BarrierM)
-                    {
-                        sumM += std::max(0.0, level_m - c.BaseM);
-                    }
-                }
-
-                return (sumM * 1.0e-3) * mesh.CellAreaKm2;
-            };
-
-            for (int32_t iter = 0; iter < 56; ++iter)
-            {
-                const double midM = 0.5 * (loM + hiM);
-
-                if (evalVolKm3(midM) < total_vol_km3)
-                {
-                    loM = midM;
-                }
-                else
-                {
-                    hiM = midM;
+                    sumM += std::max(0.0, level_m - c.BaseM);
                 }
             }
 
-            const double fillLevelM = 0.5 * (loM + hiM);
+            return (sumM * 1.0e-3) * mesh.CellAreaKm2;
+        };
 
-            for (const Candidate& c : candidates)
+        for (int32_t iter = 0; iter < 56; ++iter)
+        {
+            const double midM = 0.5 * (loM + hiM);
+
+            if (evalVolKm3(midM) < total_vol_km3)
             {
-                if (fillLevelM > c.BarrierM)
-                {
-                    const double thickKm = std::max(0.0, fillLevelM - c.BaseM) * 1.0e-3;
-                    out_lip_km[c.Cell] = static_cast<float>(thickKm);
-                }
+                loM = midM;
+            }
+            else
+            {
+                hiM = midM;
+            }
+        }
+
+        const double fillLevelM = 0.5 * (loM + hiM);
+
+        for (const Candidate& c : candidates)
+        {
+            if (fillLevelM > c.BarrierM)
+            {
+                const double thickKm = std::max(0.0, fillLevelM - c.BaseM) * 1.0e-3;
+                out_lip_km[c.Cell] = static_cast<float>(thickKm);
             }
         }
     }
+
+    bool TickContinuumBicgGroup(void* user_data, loom::PassGroupKey group)
+    {
+        ContinuumBicgRunContext* ctx = static_cast<ContinuumBicgRunContext*>(user_data);
+        return TickGroup(*ctx->Graph, *ctx->Resources, group, *ctx->GpuBook);
+    }
+
+    bool ReadContinuumBicgScalars(void* user_data, std::span<float> dst)
+    {
+        ContinuumBicgRunContext* ctx = static_cast<ContinuumBicgRunContext*>(user_data);
+        return ReadbackFloats(*ctx->Resources,
+                              *ctx->Graph,
+                              ctx->Sim->BicgScalars,
+                              ctx->Sim->BicgScalarsReadback,
+                              dst);
+    }
+
+    bool OnContinuumBicgIteration(void* user_data, int32_t iteration, double rel_residual)
+    {
+        ContinuumBicgRunContext* ctx = static_cast<ContinuumBicgRunContext*>(user_data);
+        (void)rel_residual;
+
+        if (iteration == 0)
+        {
+            return DumpGraphBuffers(*ctx->Resources,
+                                    *ctx->Graph,
+                                    ctx->Sim->DumpBuffers,
+                                    ctx->Sim->DumpReadback,
+                                    ctx->Options->DumpGroupsDir / "after_init");
+        }
+
+        if (iteration <= k_DumpGroupIters)
+        {
+            return DumpGraphBuffers(*ctx->Resources,
+                                    *ctx->Graph,
+                                    ctx->Sim->DumpBuffers,
+                                    ctx->Sim->DumpReadback,
+                                    ctx->Options->DumpGroupsDir / std::format("after_iter{}", iteration));
+        }
+
+        return true;
+    }
+}
 }

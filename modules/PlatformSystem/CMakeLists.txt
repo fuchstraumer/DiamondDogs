@@ -21,6 +21,7 @@ if(NOT EMSCRIPTEN)
         "src/PlatformSystem.cpp"
         "src/PlatformSystemImpl.hpp"
         "src/PlatformSystemImpl.cpp"
+        "src/PlatformTypes.cpp"
         "src/Swapchain.cpp"
         "src/SwapchainImpl.cpp"
         "src/SwapchainImpl.hpp"
@@ -28,7 +29,7 @@ if(NOT EMSCRIPTEN)
 
     target_link_libraries(platform_system PUBLIC foundation glfw ${Vulkan_LIBRARY} rhi_system platform_types)
     target_link_libraries(platform_system PRIVATE input_system)
-    target_include_directories(platform_system PRIVATE ${Vulkan_INCLUDE_DIR} "../../third_party/json/include" "../RhiSystem/include")
+    target_include_directories(platform_system PRIVATE ${Vulkan_INCLUDE_DIR} "../RhiSystem/include")
 
     if (WIN32)
         target_sources(platform_system PRIVATE "src/Win32/PlatformDisplayInfo.hpp" "src/Win32/PlatformDisplayInfo.cpp")
@@ -37,7 +38,7 @@ if(NOT EMSCRIPTEN)
         # DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO_2 needs the Windows 11 SDK declarations
         target_compile_definitions(platform_system PRIVATE NTDDI_VERSION=0x0A00000F)
     elseif(UNIX)
-        target_sources(platform_system PRIVATE "src/Unix/PlatformDisplayInfo.hpp" "src/Unix/PlatformDisplayInfo.cpp")
-        target_include_directories(platform_system PRIVATE "src/Unix")
+        target_sources(platform_system PRIVATE "src/Linux/PlatformDisplayInfo.hpp" "src/Linux/PlatformDisplayInfo.cpp")
+        target_include_directories(platform_system PRIVATE "src/Linux")
     endif()
 endif()

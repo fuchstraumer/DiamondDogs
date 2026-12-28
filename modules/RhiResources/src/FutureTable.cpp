@@ -25,6 +25,11 @@ namespace
     constexpr uint64_t k_ErrorMask = 0xFFu << k_ErrorShift;
     constexpr uint64_t k_SubmittedBit = 1u << 16;
     constexpr uint64_t k_ReleasedBit = 1u << 17;
+    constexpr uint64_t k_RetiringBit = 1u << 18;
+
+    // how often a waiting thread asks the worker to check a retiring destroy. one check is a message and a few counter reads
+    constexpr uint64_t k_RetirementCheckIntervalNs = 100'000u;
+    constexpr int32_t k_NoTimedOutSlot = -1;
 
     [[nodiscard]] uint64_t PackStateAndError(rhi::FutureState state, rhi::ResourceError error) noexcept;
     [[nodiscard]] rhi::FutureState StateOf(uint64_t word) noexcept;
@@ -110,6 +115,8 @@ namespace rhi
             return "InvalidTransferSet";
         case ResourceError::RangeHazard:
             return "RangeHazard";
+        case ResourceError::MisalignedDeviceAddress:
+            return "MisalignedDeviceAddress";
         }
 
         return "Unknown ResourceError";
@@ -117,8 +124,8 @@ namespace rhi
 
     OperationFuture::OperationFuture() noexcept = default;
 
-    OperationFuture::OperationFuture(FutureTable* _table, int32_t slot_index) noexcept :
-        table{ _table },
+    OperationFuture::OperationFuture(FutureTable* table, int32_t slot_index) noexcept :
+        table{ table },
         slotIndex{ slot_index }
     {}
 
@@ -191,8 +198,8 @@ namespace rhi
     ResourceFuture<T>::ResourceFuture() noexcept = default;
 
     template<typename T>
-    ResourceFuture<T>::ResourceFuture(FutureTable* _table, int32_t slot_index) noexcept :
-        OperationFuture(_table, slot_index)
+    ResourceFuture<T>::ResourceFuture(FutureTable* table, int32_t slot_index) noexcept :
+        OperationFuture(table, slot_index)
     {}
 
     template<>
@@ -220,21 +227,27 @@ namespace rhi
 
     FutureTable::~FutureTable() = default;
 
-    void FutureTable::Initialize(int32_t _capacity, TimelineSemaphoreHandle transfer_timeline, void* wait_device)
+    void FutureTable::Initialize(int32_t capacity, TimelineSemaphoreHandle transfer_timeline, void* wait_device)
     {
-        capacity = _capacity;
+        this->capacity = capacity;
         waitDevice = wait_device;
         transferTimeline = transfer_timeline;
-        slots = std::make_unique<FutureSlot[]>(static_cast<size_t>(capacity));
-        descriptions = std::make_unique<ResourceDescription[]>(static_cast<size_t>(capacity));
+        slots = std::make_unique<FutureSlot[]>(static_cast<size_t>(this->capacity));
+        descriptions = std::make_unique<ResourceDescription[]>(static_cast<size_t>(this->capacity));
         slots[k_FullTableSlot].Word.store(PackStateAndError(FutureState::Failed, ResourceError::FutureTableFull), std::memory_order_relaxed);
         freeHead.store(PackFreeHead(0u, k_NoFreeSlot), std::memory_order_relaxed);
 
         // pushed from the top down, so that the first allocations take the lowest slots
-        for (int32_t index = capacity - 1; index > k_FullTableSlot; --index)
+        for (int32_t index = this->capacity - 1; index > k_FullTableSlot; --index)
         {
             pushFreeSlot(index);
         }
+    }
+
+    void FutureTable::SetRetirementCheckRequest(RetirementCheckRequest request, void* worker) noexcept
+    {
+        requestRetirementCheck = request;
+        retirementWorker = worker;
     }
 
     OperationFuture FutureTable::AllocateOperation() noexcept
@@ -283,6 +296,11 @@ namespace rhi
     void FutureTable::SetSubmitted(int32_t slot_index) noexcept
     {
         slots[slot_index].Word.fetch_or(k_SubmittedBit, std::memory_order_release);
+    }
+
+    void FutureTable::SetRetiring(int32_t slot_index) noexcept
+    {
+        slots[slot_index].Word.fetch_or(k_RetiringBit, std::memory_order_release);
     }
 
     void FutureTable::Complete(int32_t slot_index) noexcept
@@ -369,7 +387,7 @@ namespace rhi
                 if (!loggedNonBlockingWait.exchange(true, std::memory_order_relaxed))
                 {
                     std::println(stderr,
-                                 "[ResourceContext] Wait called on WebGPU with non-zero timeout on non-final future (slot {}, state {})",
+                                 "[ResourceContext] Cannot block in Wait() on WebGPU. Returning current state instead (slot {}, state {}).",
                                  slot_index,
                                  static_cast<uint32_t>(current));
                 }
@@ -394,11 +412,29 @@ namespace rhi
 
         // most calls never reach the transfer system, so the CPU-side state comes first
         FutureState current = State(slot_index);
+        Clock::time_point nextRetirementCheck = startTime;
         while (current == FutureState::Pending)
         {
+            const bool retiring = isRetiring(slot_index);
+
             if (remainingNs() == 0u)
             {
+#ifndef NDEBUG
+                // a timeout of 0 is a poll, not a wait that failed
+                if (retiring && timeout_ns != 0u)
+                {
+                    requestRetirementCheck(retirementWorker, slot_index);
+                }
+#endif
                 return current;
+            }
+
+            // the worker sleeps on its queue, so it does not see the GPU pass a consumer timeline. this thread is often the
+            // one that calls Tick, and then no other message comes while it waits here
+            if (retiring && Clock::now() >= nextRetirementCheck)
+            {
+                requestRetirementCheck(retirementWorker, k_NoTimedOutSlot);
+                nextRetirementCheck = Clock::now() + std::chrono::nanoseconds(k_RetirementCheckIntervalNs);
             }
 
             std::this_thread::yield();
@@ -530,6 +566,11 @@ namespace rhi
         slots[slot_index].Word.store(0u, std::memory_order_relaxed);
         liveCount.fetch_sub(1, std::memory_order_relaxed);
         pushFreeSlot(slot_index);
+    }
+
+    bool FutureTable::isRetiring(int32_t slot_index) const noexcept
+    {
+        return (slots[slot_index].Word.load(std::memory_order_acquire) & k_RetiringBit) != 0u;
     }
 
 }

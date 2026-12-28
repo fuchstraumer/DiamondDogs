@@ -25,17 +25,12 @@
 #include <type_traits>
 #include <utility>
 
-// What a GPU kind adds to a cc::Kind, and the run that every GPU kind shares. The module README, section "GPU kinds",
-// explains the record path.
 namespace cc
 {
-    // The ShaderParams of a kind whose entry point has no uniform params.
     struct NoShaderParams
     {
     };
 
-    // A Kind whose Run records a dispatch into a GpuBatch. Every slot and output is a GpuImage, and Run is
-    // `return GpuRun<K>(params, inputs, context);`.
     template<typename K>
     concept GpuKind = Kind<K> && requires(const typename K::Params& params, std::span<const GpuImageShape> inputs)
     {
@@ -45,30 +40,19 @@ namespace cc
         requires K::OutputBindings.size() == K::Outputs.size();
         typename K::ShaderParams;
         { K::ToShaderParams(params) } -> std::same_as<typename K::ShaderParams>;
-        // a message when the params or the inputs give no valid output
         { K::OutputShapes(params, inputs) }
             -> std::same_as<std::expected<std::array<GpuImageShape, K::Outputs.size()>, std::string>>;
     };
 
     namespace detail
     {
-        // Reports one error to the run, with the kind's name first, and returns the result that fails it.
-        [[nodiscard]] KindResult FailGpuRun(Context& _context, std::string_view kind_name, std::string_view _message);
+        [[nodiscard]] KindResult FailGpuRun(Context& context, std::string_view kind_name, std::string_view message);
 
         template<typename K>
         bool DeclareKindParams(loom::DispatchBuilder& pass, loom::GraphBuilder& graph, std::string_view key_name)
         {
             using ShaderParams = typename K::ShaderParams;
-            const std::optional<loom::ParamsKey<ShaderParams>> key = loom::ParamsKey<ShaderParams>::FromName(graph,
-                                                                                                           key_name);
-
-            if (!key.has_value())
-            {
-                return false;
-            }
-
-            pass.Params(*key);
-
+            pass.Params(loom::ParamsKey<ShaderParams>::FromName(graph, key_name));
             return true;
         }
 
@@ -77,12 +61,8 @@ namespace cc
                            const void* shader_params)
         {
             using ShaderParams = typename K::ShaderParams;
-            // the program declared this name, so the builder finds it again
-            const std::optional<loom::ParamsKey<ShaderParams>> key = loom::ParamsKey<ShaderParams>::FromName(builder,
-                                                                                                           key_name);
-            assert(key.has_value() && "the program declared the params key of each node");
-
-            graph.Set(*key, *static_cast<const ShaderParams*>(shader_params));
+            const loom::ParamsKey<ShaderParams> key = loom::ParamsKey<ShaderParams>::FromName(builder, key_name);
+            graph.Set(key, *static_cast<const ShaderParams*>(shader_params));
         }
 
         template<typename K>
@@ -109,22 +89,21 @@ namespace cc
         return ops;
     }
 
-    // Registers the kind with the registry, and its GPU ops with the batch. Call it before the registry freezes.
+    // Registers K in both registry and batch; call before registry.Freeze().
     template<GpuKind K>
-    [[nodiscard]] std::expected<KindId, Diagnostic> RegisterGpuKind(GpuBatch& _batch, KindRegistry& _registry)
+    [[nodiscard]] std::expected<KindId, Diagnostic> RegisterGpuKind(GpuBatch& batch, KindRegistry& registry)
     {
-        std::expected<KindId, Diagnostic> registered = _registry.Register<K>();
+        std::expected<KindId, Diagnostic> registered = registry.Register<K>();
 
         if (registered.has_value())
         {
-            _batch.AddKindOps(*registered, MakeGpuKindOps<K>());
+            batch.AddKindOps(*registered, MakeGpuKindOps<K>());
         }
 
         return registered;
     }
 
-    // The Run of every GPU kind. It computes the output shapes, then asks the batch to record; while a row it needs
-    // is claimed, it yields one Tick and asks again. It never waits for the GPU.
+    // Shared Run() body for GPU kinds: records into GpuBatch (yielding on import-row claims) without waiting for GPU.
     template<GpuKind K>
     foundation::Task<KindResult> GpuRun(const typename K::Params& params, Inputs inputs, Context& context)
     {
@@ -180,6 +159,7 @@ namespace cc
                     Artifact artifact;
                     artifact.Kind = ArtifactKind::GpuImage;
                     artifact.Gpu = result.Outputs[output];
+                    artifact.GpuByteSize = ByteSizeOf((*outputShapes)[output]);
                     context.SetOutput(static_cast<int32_t>(output), std::move(artifact));
                 }
 

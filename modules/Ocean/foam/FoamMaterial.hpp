@@ -27,7 +27,7 @@ namespace ocean
             const std::filesystem::path& folder,
             std::string_view name);
 
-        FoamMaterial(ResourceContext& _resources, const GraphicsResource& _surface, const GraphicsResource& _normal, const std::array<float, 3>& _tint) noexcept;
+        FoamMaterial(ResourceContext& resources, const GraphicsResource& surface, const GraphicsResource& normal, const std::array<float, 3>& tint) noexcept;
         ~FoamMaterial();
         FoamMaterial(const FoamMaterial&) = delete;
         FoamMaterial& operator=(const FoamMaterial&) = delete;

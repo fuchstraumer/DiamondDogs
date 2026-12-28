@@ -21,7 +21,8 @@ namespace loom
     enum class BuiltInBinding : uint8_t
     {
         None = 0,
-        LoomFrame = 1           // a uniform block named k_LoomFrameBindingName (LoomFrame.hpp)
+        LoomFrame = 1,          // a uniform block named k_LoomFrameBindingName (LoomFrame.hpp)
+        AddressBlock = 2        // a uniform block of buffer device addresses: BlockBytes is its size
     };
 
     // One resource of one pass's pipeline, in placement order (guide section 3). A Bound resource is a descriptor at
@@ -42,7 +43,8 @@ namespace loom
         int32_t View{ -1 };                                     // a view of Resource: FrozenGraph::Views
         bool Previous{ false };                                 // BindPrevious: the history ring's last-frame copy
         bool FrameStart{ false };                               // BindFrameStart: the contents before this frame's writers
-        BuiltInBinding BuiltIn{ BuiltInBinding::None };         // LoomFrame: Resource is invalid
+        BuiltInBinding BuiltIn{ BuiltInBinding::None };         // not None: Resource is invalid
+        uint32_t BlockBytes{ 0u };                              // AddressBlock only
         // BindArray: Resource is the filler, and the elements are ArrayElements[FirstElement, FirstElement + ArrayCount)
         int32_t FirstElement{ -1 };
     };

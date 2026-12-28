@@ -8,6 +8,9 @@ set(FOUNDATION_TEST_SOURCES
     async/test_post_and_yield.cpp
     async/test_task_scheduler.cpp
 
+    # CLI tests
+    cli/test_command_line.cpp
+
     # Content key tests
     content/test_bytes_sink.cpp
     content/test_encode.cpp
@@ -30,7 +33,7 @@ set(FOUNDATION_TEST_SOURCES
 
     # Container tests
     containers/LifetimeTracked.cpp
-    containers/test_circular_buffer.cpp
+    containers/test_dense_hash_map.cpp
     containers/test_lru_cache.cpp
     containers/test_ring_allocator.cpp
     containers/test_small_vector.cpp
@@ -38,7 +41,6 @@ set(FOUNDATION_TEST_SOURCES
     # Utility tests
     utility/test_delegate.cpp
     utility/test_multicast_delegate.cpp
-    utility/test_murmur_hash.cpp
     utility/test_tagged_bool.cpp
     utility/test_xxhash.cpp
     
@@ -46,15 +48,22 @@ set(FOUNDATION_TEST_SOURCES
     math/MathTests.cpp
     math/MathStorageTests.cpp
     math/MathDoubleSimdTests.cpp
+    math/MathWideTests.cpp
+    math/BatchTests.cpp
+    math/MathBitsTests.cpp
 )
 
 if(NOT EMSCRIPTEN)
     list(APPEND FOUNDATION_TEST_SOURCES
         async/test_frame_heap.cpp
+        async/test_worker_threads.cpp
         containers/test_mwsr_queue.cpp
+        io/test_mapped_file.cpp
         net/test_socket.cpp
         process/test_child_process.cpp
+        system/test_memory_info.cpp
         threading/test_atomic128.cpp
+        threading/test_cpu_topology.cpp
         threading/test_critical_section.cpp
         threading/test_srw_lock.cpp
         threading/test_exponential_backoff_sleeper.cpp
@@ -72,13 +81,13 @@ add_unit_test_target(foundation_tests
     "${FOUNDATION_TEST_SOURCES}"
     "foundation")
 
-# The same differential test with the scalar backend of MathDouble forced, so both backends meet one reference. No
-# foundation source uses MathDouble (it is header-only), so linking foundation here breaks no ODR rule.
+# The same differential tests with the scalar backends forced, so every backend meets one reference. No foundation
+# source uses Batch or MathDouble (they are header-only), so linking foundation here breaks no ODR rule.
 add_unit_test_target(math_double_scalar_tests
-    "test_main.cpp;math/MathDoubleSimdTests.cpp"
+    "test_main.cpp;math/MathDoubleSimdTests.cpp;math/MathWideTests.cpp;math/BatchTests.cpp;math/MathBitsTests.cpp"
     "foundation")
 target_include_directories(math_double_scalar_tests PRIVATE "${CMAKE_SOURCE_DIR}/foundation/include")
-target_compile_definitions(math_double_scalar_tests PRIVATE "DD_MATH_DOUBLE_FORCE_SCALAR")
+target_compile_definitions(math_double_scalar_tests PRIVATE "DD_MATH_BATCH_FORCE_SCALAR" "DD_MATH_BITS_FORCE_SCALAR")
 
 # Set include directories for foundation tests
 target_include_directories(foundation_tests PRIVATE

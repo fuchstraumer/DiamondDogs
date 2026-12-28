@@ -10,6 +10,7 @@
 #include "PassStatements.hpp"
 #include "PlanetCamera.hpp"
 #include "PlanetSky.hpp"
+#include "PlanetView.host.hpp"
 #include "ResourceContext.hpp"
 #include "ResourceFlags.hpp"
 #include "ResourceFuture.hpp"
@@ -28,6 +29,7 @@
 #include <optional>
 #include <span>
 #include <string_view>
+#include <utility>
 
 namespace planet_view
 {
@@ -45,7 +47,6 @@ namespace planet_view
         constexpr loom::AnchorKey k_CompositeDone{ "Planet.Composite.Done" };
         constexpr loom::ParamsKey<HostCompositeParams> k_CompositeParams{ "Planet.Composite.Params" };
 
-        constexpr int64_t k_ResourceTimeoutNs = 5'000'000'000;
         // space (black, or the dim star cube) is clamped to this, so the planet sets the exposure. At -8 the average
         // follows the star field, which covers most pixels: the stars stay as bright and the planet overexposes
         constexpr float k_MinLogLum = -3.0f;
@@ -84,17 +85,6 @@ namespace planet_view
             default:
                 return "";
             }
-        }
-
-        [[nodiscard]] GraphicsResource WaitFor(ResourceContext& resource_context,
-                                               const rhi::ResourceFuture<GraphicsResource>& future)
-        {
-            if (resource_context.Wait(future, k_ResourceTimeoutNs) != rhi::FutureState::Complete)
-            {
-                return GraphicsResource::Null();
-            }
-
-            return future.Get();
         }
 
         [[nodiscard]] rhi::ResourceFuture<GraphicsResource> CreateBuffer(ResourceContext& resource_context,
@@ -290,10 +280,8 @@ namespace planet_view
         DeclareComposite(graph, tonemapper, encoding);
     }
 
-    GraphImports SupplyGraphImports(loom::Graph& graph, ResourceContext& resource_context)
+    void SupplyGraphImports(loom::Graph& graph, ResourceContext& resource_context)
     {
-        GraphImports imports{};
-
         const ocean::HostHillaireAtmosphereParams atmosphere = ocean::BuildHillaireAtmosphereParams(ocean::AtmosphereSettings{});
         rhi::ResourceFuture<GraphicsResource> atmosphereFuture =
             CreateBuffer(resource_context,
@@ -317,16 +305,21 @@ namespace planet_view
         rhi::ResourceFuture<GraphicsResource> bloomFuture =
             CreateSolidImage(resource_context, CommonFormats::RGBA16_Float, std::as_bytes(std::span{ blackBloom }), "Planet.BloomPlaceholder");
 
-        imports.AtmosphereParams = WaitFor(resource_context, atmosphereFuture);
-        imports.ExposureState = WaitFor(resource_context, stateFuture);
-        imports.UiPlaceholder = WaitFor(resource_context, uiFuture);
-        imports.BloomPlaceholder = WaitFor(resource_context, bloomFuture);
-
         graph.Supply(k_AtmosphereParams, std::move(atmosphereFuture));
         graph.Supply(ocean::OceanTemporalGraph::ExposureStateKey(), std::move(stateFuture));
         graph.Supply(k_UiPlaceholder, std::move(uiFuture), ImageUsageBits::FragmentShaderSRV);
         graph.Supply(k_BloomPlaceholder, std::move(bloomFuture), ImageUsageBits::FragmentShaderSRV);
-        return imports;
+    }
+
+    GraphImports GraphImportsOf(const loom::Graph& graph) noexcept
+    {
+        return GraphImports
+        {
+            .AtmosphereParams = graph.BufferOf(k_AtmosphereParams),
+            .ExposureState = graph.BufferOf(ocean::OceanTemporalGraph::ExposureStateKey()),
+            .UiPlaceholder = graph.ImageOf(k_UiPlaceholder),
+            .BloomPlaceholder = graph.ImageOf(k_BloomPlaceholder),
+        };
     }
 
     void DestroyGraphImports(ResourceContext& resource_context, GraphImports& imports)

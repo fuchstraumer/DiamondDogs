@@ -78,7 +78,7 @@ struct AppState
 void RenderTriangleFrame(AppState& state);
 void MainLoopTick(void* user_data);
 
-} // namespace
+}
 
 int main()
 {
@@ -350,4 +350,4 @@ void MainLoopTick(void* user_data)
     RenderTriangleFrame(state);
 }
 
-} // namespace
+}

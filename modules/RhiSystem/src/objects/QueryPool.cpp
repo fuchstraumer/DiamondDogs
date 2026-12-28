@@ -4,7 +4,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <span>
-#include <stdexcept>
 #include <utility>
 #include <vulkan/vulkan_core.h>
 
@@ -25,31 +24,31 @@ namespace rhi
         }
     }
 
-    QueryPool::QueryPool(const DeviceHandle& _device, QueryType _type, uint32_t _count)
-        : device{ _device },
+    QueryPool::QueryPool(const DeviceHandle& device, QueryType type, uint32_t count)
+        : device{ device },
           handle{ QueryPoolHandle{ 0 } },
-          type{ _type },
-          count{ _count }
+          type{ type },
+          count{ count }
     {
         const VkQueryPoolCreateInfo createInfo
         {
             VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,
             nullptr,
             0u,
-            ToVkQueryType(type),
-            count,
+            ToVkQueryType(this->type),
+            this->count,
             0u
         };
         VkQueryPool vkPool = VK_NULL_HANDLE;
 
-        if (vkCreateQueryPool(device.As<VkDevice>(), &createInfo, nullptr, &vkPool) != VK_SUCCESS)
+        if (vkCreateQueryPool(this->device.As<VkDevice>(), &createInfo, nullptr, &vkPool) != VK_SUCCESS)
         {
-            throw std::runtime_error("Failed to create a query pool!");
+            return;
         }
 
         handle.Set<VkQueryPool>(vkPool);
         // a new query is undefined until it is reset
-        Reset(0u, count);
+        Reset(0u, this->count);
     }
 
     QueryPool::QueryPool(QueryPool&& other) noexcept
@@ -126,7 +125,7 @@ namespace rhi
 
         if (result != VK_SUCCESS && result != VK_NOT_READY)
         {
-            throw std::runtime_error("Failed to read query pool results!");
+            return false;
         }
 
         for (uint32_t i = 0; i < result_count; ++i)

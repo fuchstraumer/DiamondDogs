@@ -78,12 +78,12 @@ namespace bootstrap
         return droppedSpans;
     }
 
-    ScopedBootSpan::ScopedBootSpan(BootTimings& _timings,
+    ScopedBootSpan::ScopedBootSpan(BootTimings& timings,
                                    Stage stage,
                                    BootSpanKind kind,
                                    std::string_view name) noexcept :
-        timings{ _timings },
-        spanIndex{ _timings.Begin(stage, kind, name) }
+        timings{ timings },
+        spanIndex{ timings.Begin(stage, kind, name) }
     {
     }
 

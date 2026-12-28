@@ -51,6 +51,66 @@ layer (bare hard rock makes little soil and creeps slowly; clay-rich beds creep 
 29 degrees (55 with uniform kd 0.05), flows p99 51, bole exposure 4 % to 13 %. The bole widens into ledges between
 the flow cliffs: the stair steps of a trap landscape. The C++ and Slang strata copies do not carry `diffusivity` yet.
 
+## Running and looking at runs (2026-12-20)
+
+All commands run in PowerShell from `applications\PlanetGen\scripts\erosion`. `$R` is the run folder.
+
+Build (one build per tree; never stop one):
+
+```powershell
+cmd /c '"C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvars64.bat" >nul && cmake --build C:\SoftwareDev\DiamondDogs\build\ninja-clang-cl --config Release --target PlanetErosionPatch'
+```
+
+Run cand1 through the cascade (about 3 minutes). The defaults of the program are the model; the second argument adds
+flags:
+
+```powershell
+.\run_cand1.ps1 mytry '--audit'
+```
+
+The dials are in [`erosion/README.md`](../../erosion/README.md#active-dials-earth-reference-values). `--lake-evap-m=F` is for tests: 0 = every hollow full, 3 and more = a dry
+world. The log
+`<name>.log` has the ledger table (`--audit`; every row must end in `breaks 0`), and the `lakes (last update)` and
+`anchor` lines per level.
+
+Check it:
+
+```powershell
+$R = "..\..\..\..\build\planetgen_captures\runs\mytry"
+py -3.13 drift_check.py $R
+py -3.13 test_erosion_passes.py
+```
+
+**After every change of a pass, first run `quick_check.py "<name of the change>"` (18 s).** It prints what must not matter: the time step, the cell size, the direction of the land
+and thin soil, beside the values of the last run. Then the maps, then the suite (100 s).
+
+What `test_erosion_passes.py` may contain: mass balance, exact solutions, symmetry and limits. A test may turn a process off to see another
+one alone. It may not keep an old rule or old bytes alive, and a new test must fail when its process is off. T43 runs the program with its
+defaults, T44 checks that no direction is special. Names select tests: `test_erosion_passes.py t7 t43`. The tests of the tectonics are in
+`../continuum/test_tectonics.py`.
+
+DEM comparison sheet and metrics (levels go last; the tools assume 3 levels):
+
+```powershell
+$B = "..\..\..\..\build\planetgen_captures\2026-12-19\dem_baselines"
+py -3.13 ..\dem_baseline\tint_dem.py sheet --out "$R\sheet.png" --tile-size 384 "$B\nz_southern_alps" "$B\sierra_nevada" $R --levels 0 1 2
+py -3.13 ..\dem_baseline\measure_dem.py "$B\nz_southern_alps" "$B\sierra_nevada" $R --md-out "$R\metrics.md" --levels 1 2
+```
+
+Native tint images (one per level; dx 1250, 312.5, 156.25 m):
+
+```powershell
+py -3.13 ..\dem_baseline\tint_dem.py tile --input "$R\level_1\height_m.npy" --dx 312.5 --size 512 --out "$R\L1.png"
+```
+
+Lake maps (topographic, lakes by depth; `--scale 2` doubles the size):
+
+```powershell
+py -3.13 lake_map.py "$R\level_0" --out "$R\L0_lakes.png" --contour-m 200
+py -3.13 lake_map.py "$R\level_1" --out "$R\L1_lakes.png" --contour-m 100
+py -3.13 lake_map.py "$R\level_2" --out "$R\L2_lakes.png" --contour-m 50
+```
+
 ## Known limits
 
 - **Margin:** `--margin` cuts the patch larger and crops the results, so the fixed patch edges (and the rim they

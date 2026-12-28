@@ -44,9 +44,9 @@ come from the shader bundles, through bootstrap's `GatherDeviceRequirements`.
    Each limit must be at least `RequiredLimits`. A failure names the limit by its Vulkan name, or `present`.
 3. A Wanted need in `Declined` is skipped. A Required need ignores `Declined`. A declined extension also declines
    every extension that depends on it, directly or through another extension, and every feature member of their
-   structs. `StartDevice` adds the dependencies of the planned extensions after the plan, so without this rule a
-   wanted dependent would bring the declined extension back. A declined extension that is core in the active version
-   declines nothing, because it is never enabled by name.
+   structs. `StartDevice` resolves dependencies of the planned extensions through `ExtensionWrangler::ResolveDeviceExtensions`
+   after the plan, so without this rule a wanted dependent would bring the declined extension back. A declined extension
+   that is core in the active version declines nothing, because it is never enabled by name.
 4. Each extension must be supported, or the device fails a Required need.
 5. Each feature: the struct must be available (a version the device has, or a supported extension), and the member
    must be supported. A member of an extension struct also enables its extension.
@@ -66,7 +66,7 @@ move keeps the pNext pointers valid. It sets and reads one member by its row in 
 
 **Every supported feature of an enabled extension is on**, after the needs (`EnableSupportedFeatures`), except the
 members that `IsExcludedFeature` lists: the robustness and protected-memory members (they cost performance),
-`...CaptureReplay`, and members that need a feature of another struct that this pass does not turn on.
+`...CaptureReplay`, `deviceFaultDeviceLostOnMasked` (it turns a fault that the driver recovers from into a device loss), and members that need a feature of another struct that this pass does not turn on.
 `primitiveFragmentShadingRateMeshShader` is one: it is valid only with `primitiveFragmentShadingRate`
 (`VK_KHR_fragment_shading_rate`), so `VK_EXT_mesh_shader` alone made device creation fail validation (07033). A need
 that names an excluded member still enables it. Add a member to the list when an extension's "all supported" set
@@ -155,6 +155,40 @@ the full validation layout, and agents took them for validation errors.
 
 A check for validation messages searches for `Validation Error` and `VUID_NAME`; `[vulkan loader]` lines never match.
 
+## Device fault reports
+
+After a device loss, `ReportDeviceLoss(result, where)` (`RhiAssert.hpp`) prints what the driver knows: the kind of fault, the GPU
+address, and the resources at that address.
+
+```text
+[device fault] Device lost: vkWaitForFences in Fence::Wait
+  Fault (group 0): MemoryAddress | InstructionAddress
+  Instruction address: 0x20000b970 to 0x20000b97f (instruction pointer at the fault)
+  Instruction address: 0x20000b970 to 0x20000b970 (instruction pointer at the fault)
+  Fault (group 0): DeviceLost | MemoryAddress
+  Fault address: 0xc200000 to 0xc200fff (invalid write)
+    VK_OBJECT_TYPE_BUFFER 'FreedOnPurpose_ThreadID:19460' (handle 0x2423b9700d0), 0xc200000 to 0x101fffff, 67108864 bytes, FREED
+    VK_OBJECT_TYPE_DEVICE_MEMORY 'unnamed' (handle 0x2423b980250), 0xc200000 to 0x101fffff, 67108864 bytes, FREED
+```
+
+This is a real fault on the RTX 4080: a compute shader wrote through the address of a freed buffer. To make one again, run
+`resource_context_tests` with `--gtest_also_run_disabled_tests --gtest_filter=*ARealFault*`. It can disturb other programs on the GPU.
+
+- **Call it on the result of each submit and wait.** It does nothing for any other result, and it works in every configuration.
+  `QueueSubmit`, `QueueWaitIdle`, `Fence::Wait`, `TimelineSemaphore::GetValue`, RhiResources and Loom's timeline wait call it.
+  `RhiAssert` calls it too, in debug builds.
+- **It prints once per device.** The transfer thread is often the first to see the loss. A second thread waits until the text is
+  out, so that it does not end the process halfway through. With two live devices, only the newer one reports.
+- **The extensions are Wanted needs:** `VK_KHR_device_fault`, or `VK_EXT_device_fault` when a driver has only the older one. A device
+  with neither prints nothing.
+- **The resource lines need a validation run.** `DeviceStage` asks for `VK_EXT_device_address_binding_report` only with validation,
+  because the driver then calls back for each bind. `DeviceAddressLog` keeps the last 32768 events (about 3.5 MB) with no lock.
+  It says so when it dropped older ones.
+- **Name an object before its memory bind.** The validation layer wraps handles, so the driver's handle is not the one that our
+  code has, and only the driver can give the name. It attaches the name that the object has at the bind, and again at the
+  unbind. `ResourceContext` names buffers and images in time. A live memory heap shows as `unnamed`.
+- `Device::DescribeDeviceAddress(address)` answers the same question with no fault, for a debugger or a tool.
+
 ## Shader executable statistics
 
 `rhi::CaptureComputeStatistics` asks the driver for compile statistics of a compute shader. The declaration is in `shaders/ExecutableStatistics.hpp`.
@@ -200,8 +234,25 @@ The device must enable `VK_KHR_pipeline_executable_properties`. If it does not, 
 
 ## GPU timers
 
-`profiling/GpuTimers.hpp` has the rules (one `GpuTimers` per queue, blocks, scopes, the coalesce step). Two calls are
-for frame loops, so that a steady loop allocates nothing:
+`GpuTimers` (`profiling/GpuTimers.hpp`) records GPU timestamp scopes in Debug and RelWithDebInfo
+(`RHI_GPU_TIMERS_ENABLED=1`). In Release and MinSizeRel, the same classes compile to empty inline no-ops so call sites
+need no `#if` guards.
+
+- **Queues and blocks:** create one `GpuTimers` per submitting queue (graphics, async compute, transfer). Timestamps
+  are comparable only within one queue. A `GpuTimerBlock` covers one command buffer and takes a submission value that
+  rises in submission order (a frame number or timeline semaphore value). A `ScopedGpuTimer` records one nested
+  begin/end pair inside it.
+- **Collection:** call `Collect(completed_before)` once every submission below `completed_before` has passed its fence
+  or timeline value. `Collect` reads with `VK_QUERY_RESULT_WITH_AVAILABILITY_BIT` and never waits. Query pools reset on
+  the host so transfer queues can use them too.
+- **Threading (lock-free):**
+  - Any number of threads can record concurrently, each with its own `GpuTimerBlock`. Blocks are claimed with an atomic
+    compare-exchange and released with a release store.
+  - `Collect`, `Latest`, `TakeCompleted`, `Find`, and `Name` run on one thread at a time (coalesce step), and may run
+    while other threads record.
+  - `TakeBusyNanoseconds`, `DroppedBlocks`, `LostBlocks`, `Active`, and `InactiveReason` are safe from any thread.
+
+Two calls avoid allocations in steady frame loops:
 
 - `ScopedGpuTimer(block, hash, name)`: `hash` must equal `HashGpuTimerName(name)`. Hash each name once, not each frame.
   Loom hashes its pass names at Realize.

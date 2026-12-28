@@ -1,4 +1,5 @@
 #include "bind/BoundGraph.hpp"
+#include "bind/AddressBlocks.hpp"
 #include "bind/BindContext.hpp"
 #include "PassStatements.hpp"
 #include "bind/Helpers.hpp"
@@ -85,6 +86,13 @@ namespace
                 slot.BuiltIn = BuiltInBinding::LoomFrame;
                 slot.Access = ResourceAccess::Read;
             }
+            else if (layout.Blocks[position] == bind::BlockKind::Address)
+            {
+                // Loom's own buffer too: the addresses in it are slots of their own, with rows
+                slot.BuiltIn = BuiltInBinding::AddressBlock;
+                slot.Access = ResourceAccess::Read;
+                slot.BlockBytes = static_cast<uint32_t>(resource.ByteSize());
+            }
 
             result.Slots.push_back(slot);
             result.Sources.push_back(SlotSource{ .Reflection = resource,
@@ -136,6 +144,7 @@ std::optional<BoundGraph> Bind(FrozenGraph& frozen, const ResolvedGraph& resolve
         }
 
         CheckBindingTags(context, pass, *layout);
+        CheckAddresses(context, pass, *layout);
         result.Accesses.Accesses[passIndex].assign(pass.Binds.size(), ResourceAccess::Invalid);
 
         const std::vector<int32_t> matches = MatchBinds(context, pass, resolvedPass, *layout);

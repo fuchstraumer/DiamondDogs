@@ -66,7 +66,7 @@ namespace video
         [[nodiscard]] int64_t FramesWritten() const noexcept;
 
     private:
-        explicit AnnexBFileSink(std::FILE* _file) noexcept;
+        explicit AnnexBFileSink(std::FILE* file) noexcept;
 
         [[nodiscard]] EncodeError writeBytes(std::span<const std::byte> bytes);
 
@@ -99,7 +99,7 @@ namespace video
         [[nodiscard]] const std::string& FfmpegErrors() const noexcept;
 
     private:
-        explicit FfmpegMuxSink(std::unique_ptr<foundation::process::ChildProcess>&& _process) noexcept;
+        explicit FfmpegMuxSink(std::unique_ptr<foundation::process::ChildProcess>&& process) noexcept;
 
         [[nodiscard]] EncodeError writeBytes(std::span<const std::byte> bytes);
 

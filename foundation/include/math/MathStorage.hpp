@@ -905,7 +905,7 @@ constexpr Float3 operator*(const Float4x4& mat, const Float3& vec) noexcept;
 #undef SWIZZLE_3_T
 #undef SWIZZLE_4_T
 
-} // namespace math
+}
 
 #include "math/MathStorage.inl"
 

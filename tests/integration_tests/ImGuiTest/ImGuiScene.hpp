@@ -24,7 +24,8 @@ class ImGuiScene : public VulkanScene
 {
 public:
     // capture_frame: the frame to write to imgui_official.png, or -1 for no capture
-    ImGuiScene(rhi::RhiSystem* rhiSystem, PlatformWindowSystem* platformSystem, ResourceContext& resources, int32_t capture_frame);
+    ImGuiScene(rhi::RhiSystem* rhiSystem, PlatformWindowSystem* platformSystem, ResourceContext& resources, int32_t capture_frame,
+               bool stress);
     ~ImGuiScene();
 
     void Initialize(void* user_data) final;
@@ -42,6 +43,7 @@ protected:
     ResourceContext& resources;
     std::unique_ptr<capture::FrameCapture> frameCapture;
     int32_t captureFrame{ -1 };
+    bool stressUi{ false };
     int32_t recordedFrames{ 0 };
     bool captureWritten{ false };
     bool setup{ false };

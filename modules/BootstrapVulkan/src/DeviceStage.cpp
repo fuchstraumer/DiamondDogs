@@ -30,6 +30,7 @@
 namespace
 {
     constexpr std::string_view k_DebugUtilsExtension{ "VK_EXT_debug_utils" };
+    constexpr std::string_view k_AddressBindingExtension{ "VK_EXT_device_address_binding_report" };
 
     // the requirements in the RHI's vocabulary. The names view into the requirements
     struct RhiNeeds
@@ -75,19 +76,19 @@ namespace bootstrap
         Stop();
     }
 
-    BootResult DeviceStage::Start(const ContentStage& _content,
+    BootResult DeviceStage::Start(const ContentStage& content,
                                   const DeviceRequirements& requirements,
                                   const DeviceConfig& config,
-                                  WindowStage& _window)
+                                  WindowStage& window)
     {
-        return start(_content, requirements, config, &_window);
+        return start(content, requirements, config, &window);
     }
 
-    BootResult DeviceStage::StartHeadless(const ContentStage& _content,
+    BootResult DeviceStage::StartHeadless(const ContentStage& content,
                                           const DeviceRequirements& requirements,
                                           const DeviceConfig& config)
     {
-        return start(_content, requirements, config, nullptr);
+        return start(content, requirements, config, nullptr);
     }
 
     void DeviceStage::Stop() noexcept
@@ -142,18 +143,18 @@ namespace bootstrap
         };
     }
 
-    BootResult DeviceStage::start(const ContentStage& _content,
+    BootResult DeviceStage::start(const ContentStage& content,
                                   const DeviceRequirements& requirements,
                                   const DeviceConfig& config,
                                   WindowStage* window_stage)
     {
         Stop();
 
-        BootTimings& timings = _content.Core().Launch().Timings();
+        BootTimings& timings = content.Core().Launch().Timings();
         const ScopedBootSpan stageSpan(timings, Stage::Device, BootSpanKind::Stage, ToString(Stage::Device));
         const RhiNeeds needs = ToRhiNeeds(requirements, config);
 
-        content = &_content;
+        this->content = &content;
         window = window_stage;
         validation = config.Validation;
         rhi = std::make_unique<rhi::RhiSystem>();
@@ -264,6 +265,12 @@ namespace
         {
             needs.InstanceExtensions.push_back(
                 rhi::DeviceNeed{ .Name = k_DebugUtilsExtension, .Level = rhi::DeviceNeedLevel::Wanted });
+        }
+
+        // the driver then calls back for every bind, which only a validation run should pay for. It needs debug utils
+        if (config.Validation != rhi::ValidationLayers::None && !declinesDebugUtils)
+        {
+            MergeRhiNeed(needs.DeviceExtensions, k_AddressBindingExtension, rhi::DeviceNeedLevel::Wanted);
         }
 
         for (const std::string& name : config.Declined)

@@ -34,6 +34,6 @@ private:
 
 };
 
-} // namespace foundation
+}
 
 #endif // !FOUNDATION_TIMING_HIGH_RESOLUTION_WAIT_HPP

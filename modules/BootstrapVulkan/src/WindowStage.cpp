@@ -36,11 +36,11 @@ namespace bootstrap
         Stop();
     }
 
-    BootResult WindowStage::Start(const ContentStage& _content, const PlatformWindowCreateInfo& create_info)
+    BootResult WindowStage::Start(const ContentStage& content, const PlatformWindowCreateInfo& create_info)
     {
         Stop();
 
-        const LaunchStage& launch = _content.Core().Launch();
+        const LaunchStage& launch = content.Core().Launch();
         const ScopedBootSpan stageSpan(launch.Timings(), Stage::Window, BootSpanKind::Stage, ToString(Stage::Window));
 
         try
@@ -57,7 +57,7 @@ namespace bootstrap
             };
         }
 
-        content = &_content;
+        this->content = &content;
 
         for (const char* extension : platform->RequiredInstanceExtensions())
         {

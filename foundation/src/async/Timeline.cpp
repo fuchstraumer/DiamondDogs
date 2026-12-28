@@ -17,14 +17,14 @@ Timeline::Timeline() noexcept : state{ 0u }
 {
 }
 
-void Timeline::Signal(uint64_t _value) noexcept
+void Timeline::Signal(uint64_t value) noexcept
 {
     const uint64_t current = state.load(std::memory_order_relaxed);
-    assert((_value & k_FailedBit) == 0u && "a timeline value has 63 bits");
-    assert(_value >= (current & ~k_FailedBit));
+    assert((value & k_FailedBit) == 0u && "a timeline value has 63 bits");
+    assert(value >= (current & ~k_FailedBit));
 
     // the signaler is the only writer, so keeping the flag of `current` cannot lose a Fail
-    state.store(_value | (current & k_FailedBit), std::memory_order_release);
+    state.store(value | (current & k_FailedBit), std::memory_order_release);
     state.notify_all();
 }
 
@@ -44,27 +44,27 @@ bool Timeline::Failed() const noexcept
     return (state.load(std::memory_order_acquire) & k_FailedBit) != 0u;
 }
 
-bool Timeline::Reached(uint64_t _value) const noexcept
+bool Timeline::Reached(uint64_t value) const noexcept
 {
-    return Value() >= _value;
+    return Value() >= value;
 }
 
-TimelineWait Timeline::Wait(uint64_t _value) const noexcept
+TimelineWait Timeline::Wait(uint64_t value) const noexcept
 {
     uint64_t observed = state.load(std::memory_order_acquire);
 
-    while ((observed & ~k_FailedBit) < _value && (observed & k_FailedBit) == 0u)
+    while ((observed & ~k_FailedBit) < value && (observed & k_FailedBit) == 0u)
     {
         state.wait(observed, std::memory_order_acquire);
         observed = state.load(std::memory_order_acquire);
     }
 
-    return (observed & ~k_FailedBit) >= _value ? TimelineWait::Reached : TimelineWait::Failed;
+    return (observed & ~k_FailedBit) >= value ? TimelineWait::Reached : TimelineWait::Failed;
 }
 
-TimelineAwaiter Timeline::Until(uint64_t _value) const noexcept
+TimelineAwaiter Timeline::Until(uint64_t value) const noexcept
 {
-    return TimelineAwaiter{ this, _value, nullptr, nullptr };
+    return TimelineAwaiter{ this, value, nullptr, nullptr };
 }
 
 bool TimelineAwaiter::await_ready() const noexcept

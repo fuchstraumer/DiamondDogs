@@ -5,6 +5,9 @@
 #include "utility/Delegate.hpp"
 #include <chrono>
 #include <cstdint>
+#include <expected>
+#include <string>
+#include <string_view>
 
 namespace foundation
 {
@@ -44,6 +47,15 @@ enum class PacingMode : uint8_t
     VrrCeiling = 3      // a frame starts no sooner than 1 / (VrrMaxHz - VrrGuardHz) after the one before it
 };
 
+struct PacingChoice
+{
+    PacingMode Mode{ PacingMode::Uncapped };
+    double CadenceHz{ 0.0 };
+};
+
+/** @brief Reads "uncapped", "vrr", or "cadence:<hz>" (strict finite positive Hz). */
+[[nodiscard]] std::expected<PacingChoice, std::string> ConvertPacing(std::string_view text);
+
 /** Every field is read for the modes that use it; the others are ignored. */
 struct FramePacerSettings
 {
@@ -58,8 +70,8 @@ struct FramePacerSettings
     std::chrono::nanoseconds PresentWaitTimeout{ 0 };
 };
 
-/** The guard below a VRR display's top rate: 2 Hz, or 2 % of the top rate where that is more. 144 Hz gives 2.88 Hz,
- *  240 Hz gives 4.8 Hz. Above the top rate the driver queues frames (FIFO) or tears (IMMEDIATE). */
+/** Margin below a VRR display's maximum rate: 2 Hz, or 2% of max_hz when greater (2.88 Hz at 144 Hz,
+ *  4.8 Hz at 240 Hz). Exceeding the maximum rate causes FIFO queuing or IMMEDIATE tearing. */
 [[nodiscard]] constexpr double RecommendedVrrGuardHz(double max_hz) noexcept
 {
     const double proportional = 0.02 * max_hz;
@@ -70,9 +82,8 @@ struct FramePacerSettings
  *  it did, or when there is nothing to wait for; false on a timeout or an error. The app binds the swapchain's wait. */
 using PresentWaitDelegate = Delegate<bool(uint64_t present_id, uint64_t timeout_ns)>;
 
-/** What one WaitForFrameStart spent, for statistics. Start is the time the schedule counts the frame from: the mode's
- *  promises (a ceiling's minimum gap, a cadence's mean) hold between these times, not between the caller's own reads
- *  of the clock, which a descheduled thread can delay. */
+/** Timing breakdown for one WaitForFrameStart call. Start is the scheduled reference timestamp; mode guarantees
+ *  (VRR minimum interval, cadence mean) apply between consecutive Start values rather than caller clock reads. */
 struct FramePacerWait
 {
     std::chrono::nanoseconds PresentWait{ 0 };
@@ -115,6 +126,6 @@ private:
     bool started{ false };
 };
 
-} // namespace foundation
+}
 
 #endif // !FOUNDATION_TIMING_FRAME_PACER_HPP

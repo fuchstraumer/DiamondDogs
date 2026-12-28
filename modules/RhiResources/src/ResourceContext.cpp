@@ -726,6 +726,11 @@ MemoryBudgetSnapshot ResourceContext::MemoryBudgets() const noexcept
     return impl->MemoryBudgets();
 }
 
+bool ResourceContext::DeviceAddressesEnabled() const noexcept
+{
+    return impl->DeviceAddressesEnabled();
+}
+
 namespace
 {
     rhi::OperationFuture PushCopyContents(

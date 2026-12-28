@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <memory>
 #include <span>
+#include <string_view>
 #include <vector>
 
 /** One headless RhiSystem for the whole suite (with full validation), and a fresh ResourceContext for every test.
@@ -20,6 +21,9 @@ public:
     static void TearDownTestSuite();
 
 protected:
+    /** Starts the suite's RhiSystem without the declined extensions, for a suite that tests a fallback. */
+    static void StartSuiteRhi(std::span<const std::string_view> declined);
+
     void SetUp() override;
     void TearDown() override;
 

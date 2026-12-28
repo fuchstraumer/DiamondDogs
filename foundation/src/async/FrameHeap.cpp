@@ -17,22 +17,32 @@
 
 namespace
 {
-    // stored before each frame. The size keeps the frame 16-byte aligned, which is what mimalloc guarantees
+    // an AVX vector that lives in a frame needs this. The language has no portable way for a coroutine to ask for its
+    // own alignment, so every frame gets it
+    constexpr std::size_t k_FrameAlignment = 32u;
+    // what every backend guarantees for a block
+    constexpr std::size_t k_BlockAlignment = 16u;
+
+    // stored directly before each frame
     struct alignas(16) FrameHeader
     {
         foundation::FrameHeap* Owner{ nullptr };
         foundation::FrameBackend Backend{ foundation::FrameBackend::Mimalloc };
+        uint8_t FrameOffset{ 0u }; // the bytes from the start of the block to the frame
     };
 
-    static_assert(sizeof(FrameHeader) == 16u);
-    // no align_val_t overload of operator new exists, so a frame is at most 16-byte aligned
-    static_assert(alignof(std::max_align_t) <= 16u);
+    static_assert(sizeof(FrameHeader) == k_BlockAlignment);
+    static_assert(alignof(std::max_align_t) <= k_BlockAlignment);
+
+    // the header, and the padding of a block that starts on a 32-byte boundary
+    constexpr std::size_t k_FrameOverhead = k_FrameAlignment;
 
     constinit foundation::FrameCounters processCounters;
     constinit thread_local foundation::FrameHeap* currentHeap{ nullptr };
     constinit thread_local foundation::FrameBackend fallbackBackend{ foundation::FrameBackend::Mimalloc };
 
     FrameHeader* HeaderOfFrame(void* frame) noexcept;
+    /** @brief Returns the first address in the block that is aligned for a frame and has space for the header before it. */
     void* FrameOfBlock(void* block) noexcept;
 #if FOUNDATION_ASYNC_FRAME_STATISTICS
     foundation::FrameHeap* OwnerOfFrame(void* frame) noexcept;
@@ -189,7 +199,7 @@ FrameBackend FrameHeap::SetFallbackBackend(FrameBackend backend) noexcept
 void* FrameHeap::AllocateFrame(std::size_t size)
 {
     FrameHeap* routedHeap = currentHeap;
-    const std::size_t blockSize = size + sizeof(FrameHeader);
+    const std::size_t blockSize = size + k_FrameOverhead;
     FrameBackend backend = FrameBackend::Mimalloc;
     void* block = nullptr;
 
@@ -208,7 +218,9 @@ void* FrameHeap::AllocateFrame(std::size_t size)
         throw std::bad_alloc{};
     }
 
-    ::new (block) FrameHeader{ routedHeap, backend };
+    std::byte* frame = static_cast<std::byte*>(FrameOfBlock(block));
+    const std::ptrdiff_t frameOffset = frame - static_cast<std::byte*>(block);
+    ::new (frame - sizeof(FrameHeader)) FrameHeader{ routedHeap, backend, static_cast<uint8_t>(frameOffset) };
 
 #if FOUNDATION_ASYNC_FRAME_STATISTICS
     processCounters.RecordAllocation(size);
@@ -219,7 +231,7 @@ void* FrameHeap::AllocateFrame(std::size_t size)
     }
 #endif
 
-    return FrameOfBlock(block);
+    return frame;
 }
 
 void FrameHeap::FreeFrame(void* frame, std::size_t size) noexcept
@@ -238,14 +250,15 @@ void FrameHeap::FreeFrame(void* frame, std::size_t size) noexcept
 #endif
 
     const FrameBackend backend = header->Backend;
+    void* block = static_cast<std::byte*>(frame) - header->FrameOffset;
 
     if (backend == FrameBackend::Mimalloc)
     {
-        mi_free_size(header, size + sizeof(FrameHeader));
+        mi_free_size(block, size + k_FrameOverhead);
     }
     else
     {
-        FreeToBackend(backend, header, size + sizeof(FrameHeader));
+        FreeToBackend(backend, block, size + k_FrameOverhead);
     }
 }
 
@@ -266,7 +279,9 @@ namespace
 
     void* FrameOfBlock(void* block) noexcept
     {
-        return static_cast<std::byte*>(block) + sizeof(FrameHeader);
+        const uintptr_t firstAddress = reinterpret_cast<uintptr_t>(block) + sizeof(FrameHeader);
+        const uintptr_t misalignment = firstAddress % k_FrameAlignment;
+        return static_cast<std::byte*>(block) + sizeof(FrameHeader) + misalignment;
     }
 
 #if FOUNDATION_ASYNC_FRAME_STATISTICS

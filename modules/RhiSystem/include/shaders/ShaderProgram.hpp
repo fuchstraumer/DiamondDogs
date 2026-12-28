@@ -46,8 +46,6 @@ namespace rhi
         [[nodiscard]] bool IsSingleStage() const noexcept;
         [[nodiscard]] ShaderStageFlags GetStages() const noexcept;
         [[nodiscard]] std::span<std::string> GetEntryPointNames() const noexcept;
-        [[nodiscard]] const std::vector<SpecializationConstantReflection>& GetSpecializationConstants() const noexcept;
-        [[nodiscard]] const std::vector<PushConstantReflection>& GetPushConstantRanges() const noexcept;
 
         // cache: nullptr makes the program from SPIR-V with no cache. With a cache, fill LayoutBindings in each option
         static Result CreateFromBinary(
@@ -60,6 +58,6 @@ namespace rhi
         std::unique_ptr<ShaderProgramImpl> impl;
     };
 
-} // namespace rhi
+}
 
 #endif // !RHI_SYSTEM_SHADER_PROGRAM_HPP

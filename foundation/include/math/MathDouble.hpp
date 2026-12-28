@@ -1,26 +1,20 @@
 #pragma once
 #ifndef DIAMONDDOGS_FOUNDATION_MATH_DOUBLE_HPP
 #define DIAMONDDOGS_FOUNDATION_MATH_DOUBLE_HPP
+#include "math/Batch.hpp"
 #include "math/MathStorage.hpp"
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
+#include <limits>
 
-// Autodetects AVX2; override with DD_MATH_DOUBLE_FORCE_AVX2 / DD_MATH_DOUBLE_FORCE_SCALAR
-#if defined(DD_MATH_DOUBLE_FORCE_AVX2) && defined(DD_MATH_DOUBLE_FORCE_SCALAR)
-    #error "Define at most one of DD_MATH_DOUBLE_FORCE_AVX2 / DD_MATH_DOUBLE_FORCE_SCALAR"
-#elif defined(DD_MATH_DOUBLE_FORCE_AVX2)
-    #define DD_MATH_DOUBLE_BACKEND_AVX2 1
-#elif defined(DD_MATH_DOUBLE_FORCE_SCALAR)
-    #define DD_MATH_DOUBLE_BACKEND_AVX2 0
-#elif defined(__AVX2__)
-    #define DD_MATH_DOUBLE_BACKEND_AVX2 1
-#else
-    #define DD_MATH_DOUBLE_BACKEND_AVX2 0
-#endif
+// The backend is the one of Batch.hpp, because the masks and the integer lanes are batches.
+#define DD_MATH_DOUBLE_BACKEND_AVX2 DD_MATH_BATCH_BACKEND_AVX2
+#define DD_MATH_DOUBLE_BACKEND_WASM DD_MATH_BATCH_BACKEND_WASM
 
 #if DD_MATH_DOUBLE_BACKEND_AVX2
-    #include <immintrin.h>
+    #include "math/MathPolynomials.hpp"
     #if defined(__FMA__) || (defined(_MSC_VER) && !defined(__clang__) && defined(__AVX2__))
         #define DD_MATH_DOUBLE_HAS_FMA 1
     #else
@@ -33,13 +27,11 @@
 // todo-ship: I left too many function definitions inline here, against style rules. Find time to clean them
 // up and move them into the actual `.inl` files soon.
 
-// Double-precision storage types, for positions at planet and solar-system scale. No SIMD backend: the math is per
-// point and scalar. README.md ("Double precision") says when to use them.
+// Double-precision storage and SIMD types for planet- and solar-system-scale positions.
 namespace math
 {
 
 // Forward declarations
-struct VectorMaskD;
 struct DoubleSinCosResult;
 struct DoubleVector3x4;
 struct DoubleFrustumSoA;
@@ -150,6 +142,7 @@ constexpr Double3 operator*(double scalar, const Double3& value) noexcept { retu
 struct Double4
 {
     constexpr Double4() noexcept : x{ 0.0 }, y{ 0.0 }, z{ 0.0 }, w{ 0.0 } {}
+    constexpr Double4(double broadcast_val) noexcept : x{ broadcast_val }, y{ broadcast_val }, z{ broadcast_val }, w{ broadcast_val } {}
     constexpr Double4(double x_val, double y_val, double z_val, double w_val) noexcept
         : x{ x_val }, y{ y_val }, z{ z_val }, w{ w_val }
     {
@@ -268,56 +261,27 @@ struct Double4x4
     }
 };
 
-// ============================================================================
-// Start SIMD types with VectorMaskD (4x 64-bit lane mask, matches VectorMask API in Math.hpp)
-// ============================================================================
-struct alignas(32) VectorMaskD
+// The older names of the batches of four that go with DoubleVector. Set lanes of a mask pick when_set in Select.
+using IntVector4 = Batch<int32_t, 4>;
+using VectorMaskD = BatchMask<4>;
+
+namespace detail
 {
-public:
-    VectorMaskD() noexcept;
-
 #if DD_MATH_DOUBLE_BACKEND_AVX2
-    explicit VectorMaskD(__m256d mask) noexcept : data{ mask } {}
-    [[nodiscard]] __m256d Data() const noexcept { return data; }
+    using DoubleRegister = __m256d;
+#elif DD_MATH_DOUBLE_BACKEND_WASM
+    struct DoubleRegister
+    {
+        v128_t Low;
+        v128_t High;
+    };
 #else
-    explicit VectorMaskD(const std::array<uint64_t, 4>& mask) noexcept : data{ mask } {}
-    [[nodiscard]] const std::array<uint64_t, 4>& Data() const noexcept { return data; }
+    using DoubleRegister = std::array<double, 4>;
 #endif
+}
 
-    VectorMaskD(const VectorMaskD&) noexcept = default;
-    VectorMaskD(VectorMaskD&&) noexcept = default;
-    VectorMaskD& operator=(const VectorMaskD&) noexcept = default;
-    VectorMaskD& operator=(VectorMaskD&&) noexcept = default;
-
-    [[nodiscard]] VectorMaskD operator&(VectorMaskD rhs) const noexcept;
-    [[nodiscard]] VectorMaskD operator|(VectorMaskD rhs) const noexcept;
-    [[nodiscard]] VectorMaskD operator^(VectorMaskD rhs) const noexcept;
-    [[nodiscard]] VectorMaskD operator~() const noexcept;
-
-    VectorMaskD& operator&=(VectorMaskD rhs) noexcept;
-    VectorMaskD& operator|=(VectorMaskD rhs) noexcept;
-    VectorMaskD& operator^=(VectorMaskD rhs) noexcept;
-
-    template <int N = 4>
-    [[nodiscard]] bool AllTrue() const noexcept;
-
-    template <int N = 4>
-    [[nodiscard]] bool AnyTrue() const noexcept;
-
-    // 4-bit mask: bit i corresponds to lane i
-    [[nodiscard]] uint32_t LaneBits() const noexcept;
-
-    [[nodiscard]] static VectorMaskD AllSet() noexcept;
-    [[nodiscard]] static VectorMaskD AllClear() noexcept;
-
-private:
-#if DD_MATH_DOUBLE_BACKEND_AVX2
-    __m256d data;
-#else
-    std::array<uint64_t, 4> data;
-#endif
-};
-
+// Four doubles as one value: a point, a direction, a row of a matrix. For four items side by side, use
+// Batch<double, 4> of BatchDouble.hpp.
 struct alignas(32) DoubleVector
 {
 public:
@@ -325,18 +289,27 @@ public:
     DoubleVector(double x, double y, double z, double w = 0.0) noexcept;
     explicit DoubleVector(double scalar) noexcept;
 
-#if DD_MATH_DOUBLE_BACKEND_AVX2
-    explicit DoubleVector(__m256d vec) noexcept : data{ vec } {}
-    [[nodiscard]] __m256d Data() const noexcept { return data; }
-#else
-    explicit DoubleVector(const std::array<double, 4>& vec) noexcept : data{ vec } {}
-    [[nodiscard]] const std::array<double, 4>& Data() const noexcept { return data; }
-#endif
+    explicit DoubleVector(detail::DoubleRegister vec) noexcept : data{ vec } {}
+    [[nodiscard]] detail::DoubleRegister Data() const noexcept { return data; }
 
     DoubleVector(const DoubleVector&) noexcept = default;
     DoubleVector(DoubleVector&&) noexcept = default;
     DoubleVector& operator=(const DoubleVector&) noexcept = default;
     DoubleVector& operator=(DoubleVector&&) noexcept = default;
+
+    // Four consecutive elements, with no alignment requirement. The float and int32 forms convert.
+    [[nodiscard]] static DoubleVector Load(const double* ptr) noexcept;
+    [[nodiscard]] static DoubleVector LoadFloat(const float* ptr) noexcept;
+    void Store(double* ptr) const noexcept;
+    void StoreFloat(float* ptr) const noexcept;
+    // Truncates toward zero, as static_cast does. Each lane must fit in an int32_t.
+    void StoreInt32(int32_t* ptr) const noexcept;
+    [[nodiscard]] static DoubleVector Load(const Double4& value) noexcept;
+    void Store(Double4& value) const noexcept;
+    // Lane i writes base[index lane i]. The stores run in lane order, so the highest lane wins when two lanes
+    // have one index. Not usable for +=. ScatterFloat converts as StoreFloat does.
+    void Scatter(double* base, IntVector4 index) const noexcept;
+    void ScatterFloat(float* base, IntVector4 index) const noexcept;
 
     [[nodiscard]] double x() const noexcept;
     [[nodiscard]] double y() const noexcept;
@@ -404,12 +377,28 @@ public:
     [[nodiscard]] VectorMaskD CompareGreaterOrEqual(DoubleVector other) const noexcept;
     [[nodiscard]] VectorMaskD IsNaN() const noexcept;
 
+    [[nodiscard]] static DoubleVector FromInt(IntVector4 value) noexcept;
+    // Each lane is read as a uint32_t. The conversion is exact.
+    [[nodiscard]] static DoubleVector FromUInt(IntVector4 value) noexcept;
+    // Truncates toward zero. NaN or out-of-range values return INT32_MIN.
+    [[nodiscard]] IntVector4 ToInt() const noexcept;
+    // Lane i reads base[index lane i]. GatherFloat converts to double.
+    [[nodiscard]] static DoubleVector Gather(const double* base, IntVector4 index) noexcept;
+    [[nodiscard]] static DoubleVector GatherFloat(const float* base, IntVector4 index) noexcept;
+
+    [[nodiscard]] DoubleVector Floor() const noexcept;
+    [[nodiscard]] DoubleVector Truncate() const noexcept;
+    // The same as std::round: a half goes away from zero.
+    [[nodiscard]] DoubleVector RoundHalfAway() const noexcept;
+
+    // (x + z) + (y + w) in every backend, the order of the AVX2 Dot<4>.
+    [[nodiscard]] double HorizontalSum() const noexcept;
+    // Min(Min(x, z), Min(y, w)) and the same for Max, so a NaN or a signed zero follows the lane order.
+    [[nodiscard]] double HorizontalMin() const noexcept;
+    [[nodiscard]] double HorizontalMax() const noexcept;
+
 private:
-#if DD_MATH_DOUBLE_BACKEND_AVX2
-    __m256d data;
-#else
-    std::array<double, 4> data;
-#endif
+    detail::DoubleRegister data;
 };
 
 [[nodiscard]] inline DoubleVector operator*(double scalar, DoubleVector vec) noexcept
@@ -428,6 +417,27 @@ struct DoubleSinCosResult
 
 // Full double-precision (~1-2 ULP) simultaneous sin/cos for |angle| < 1.6e6 rad
 [[nodiscard]] DoubleSinCosResult SinCos(DoubleVector radians) noexcept;
+
+// The AVX2 backend is FDLIBM in lanes. The other backends call std:: per lane. The ulp figures are the worst
+// difference from the std:: functions of the MSVC runtime in the unit tests.
+
+// Underflow returns a subnormal, matching std::exp. Accurate within 1 ulp.
+[[nodiscard]] DoubleVector Exp(DoubleVector value) noexcept;
+// Zero returns -inf and negative values return NaN. Accurate within 1 ulp.
+[[nodiscard]] DoubleVector Log(DoubleVector value) noexcept;
+// Requires base > 0. Error grows with |exponent * ln(base)|: up to 2 ulp below 1,
+// 34 ulp below 20, and 1128 ulp below 700.
+[[nodiscard]] DoubleVector Pow(DoubleVector base, DoubleVector exponent) noexcept;
+// |value| > 1 returns NaN. Accurate within 1 ulp.
+[[nodiscard]] DoubleVector ACos(DoubleVector value) noexcept;
+// |value| > 1 returns NaN. Accurate within 1 ulp.
+[[nodiscard]] DoubleVector ASin(DoubleVector value) noexcept;
+// Signed zeros and infinities follow std::atan2. Within 2 ulp.
+[[nodiscard]] DoubleVector ATan2(DoubleVector y, DoubleVector x) noexcept;
+
+// std::lerp of each lane, with the bits of the MSVC library, for finite values and t in [0, 1]. The scalar
+// Lerp in Math.hpp is another formula.
+[[nodiscard]] DoubleVector Lerp(DoubleVector from, DoubleVector to, DoubleVector t) noexcept;
 
 // ============================================================================
 // 4-Point SoA Vector (4x 3D double points in 3 YMM registers)
@@ -484,8 +494,10 @@ struct alignas(32) DoubleVector3x4
     [[nodiscard]] DoubleVector3x4 MultiplyAdd(const DoubleVector3x4& factor, const DoubleVector3x4& addend) const noexcept;
     [[nodiscard]] DoubleVector3x4 MultiplyAdd(DoubleVector lane_scale, const DoubleVector3x4& addend) const noexcept;
 
-    // 4 parallel 3D dot products -> lane i holds dot(this[i], other[i])
+    // 4 parallel 3D dot products; lane i stores dot(this[i], other[i]).
     [[nodiscard]] DoubleVector Dot(const DoubleVector3x4& other) const noexcept;
+    // 4 parallel cross products. Each component is a*b - c*d, fused as a*b - (rounded c*d).
+    [[nodiscard]] DoubleVector3x4 Cross(const DoubleVector3x4& other) const noexcept;
     [[nodiscard]] DoubleVector LengthSq() const noexcept;
     [[nodiscard]] DoubleVector Length() const noexcept;
 
@@ -665,12 +677,16 @@ void WriteRows(Rows& rows, const DoubleMatrix& matrix) noexcept;
 template <typename Rows>
 void WriteRows(Rows& rows, const Double4x4& matrix) noexcept;
 
-} // namespace math
+}
 
 #if DD_MATH_DOUBLE_BACKEND_AVX2
     #include "math/MathDoubleBackendAVX.inl"
+#elif DD_MATH_DOUBLE_BACKEND_WASM
+    #include "math/MathDoubleBackendWASM.inl"
+    #include "math/MathDoubleShared.inl"
 #else
     #include "math/MathDoubleBackendScalar.inl"
+    #include "math/MathDoubleShared.inl"
 #endif
 
 #endif // !DIAMONDDOGS_FOUNDATION_MATH_DOUBLE_HPP

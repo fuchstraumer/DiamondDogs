@@ -30,8 +30,8 @@ struct PerspectiveCamera
     glm::vec3 RightVector() const noexcept;
     glm::vec3 UpVector() const noexcept;
 
-    void SetOrientation(glm::quat _orientation);
-    void SetPosition(glm::vec3 _pos) noexcept;
+    void SetOrientation(glm::quat orientation);
+    void SetPosition(glm::vec3 pos) noexcept;
     void SetNearPlane(float near_plane) noexcept;
     void SetFarPlane(float far_plane) noexcept;
     void SetFOV(float fov) noexcept;

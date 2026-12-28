@@ -197,4 +197,4 @@ TEST_F(ExponentialBackoffSleeperTest, SpinWaitIntegration)
     EXPECT_LT(spinCount.load(), 10000) << "Should not spin excessively";
 }
 
-} // namespace threading
+}

@@ -12,32 +12,48 @@ namespace cc
     enum class NodeState : uint8_t
     {
         Invalid = 0,
-        // no request wants it, and it holds no result
         Idle,
-        // wanted; some input has not succeeded yet
         Waiting,
-        // wanted, every input succeeded, and its run is spawned but has not started
+        // In Executor::memoryQueue with no unresolved input and no coroutine yet.
+        Queued,
+        // Spawned on scheduler, awaiting coroutine start.
         Ready,
         Running,
         Succeeded,
         Failed,
     };
 
+    // Whether ArtifactStore has the outputs of a Succeeded row.
+    enum class StoreState : uint8_t
+    {
+        Invalid = 0,
+        NotStored,
+        // The row keeps its outputs until the write ends.
+        Writing,
+        Stored,
+        WriteFailed,
+    };
+
     struct NodeRow
     {
         NodeState State{ NodeState::Idle };
-        // roots that target this row, plus dependents that are Waiting, Ready or Running
+        // Active roots plus Waiting/Ready/Running dependent edges.
         int32_t Wanted{ 0 };
-        // inputs that have not succeeded yet: the in-degree counter of Kahn's algorithm
+        // Unfinished input edges (Kahn in-degree).
         int32_t Unresolved{ 0 };
-        // the rows to tell when this row finishes; empty once it has finished
         std::vector<RecipeId> Dependents;
-        // E6: Committed wins over Transient
         Transience Strongest{ Transience::Invalid };
-        // one for each output of the kind; Succeeded only. The row holds each one in the artifact table
+        // Populated when Succeeded; owned in Executor::artifacts.
         std::vector<ArtifactRef> Outputs;
-        // Failed only
+        StoreState Store{ StoreState::NotStored };
         ContentError Error;
+        // Valid only while Running (points into the active coroutine frame).
+        Context* Run{ nullptr };
+        uint64_t OutputBytes{ 0 };
+        // Intrusive LRU links for Executor's list of results that nobody wants.
+        RecipeId OlderUnused;
+        RecipeId NewerUnused;
+        bool IsUnused{ false };
     };
 }
 

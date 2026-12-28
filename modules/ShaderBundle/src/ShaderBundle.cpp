@@ -97,8 +97,8 @@ namespace rhi
         return "Unknown ShaderBundleError";
     }
 
-    ShaderBundle::ShaderBundle(std::unique_ptr<ShaderBundleImpl>&& _impl) noexcept :
-        impl{ std::move(_impl) }
+    ShaderBundle::ShaderBundle(std::unique_ptr<ShaderBundleImpl>&& impl) noexcept :
+        impl{ std::move(impl) }
     {
     }
 

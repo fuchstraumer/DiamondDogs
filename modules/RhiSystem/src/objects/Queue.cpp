@@ -1,4 +1,5 @@
 #include "Queue.hpp"
+#include "RhiAssert.hpp"
 #include "RhiHandle.hpp"
 #include "RhiResult.hpp"
 #include "RhiTypes.hpp"
@@ -98,7 +99,10 @@ namespace rhi
             });
         }
 
-        return Result{ vkQueueSubmit2(queue.As<VkQueue>(), static_cast<uint32_t>(vkSubmits.size()), vkSubmits.data(), fence.As<VkFence>()) };
+        const Result result{ vkQueueSubmit2(queue.As<VkQueue>(), static_cast<uint32_t>(vkSubmits.size()), vkSubmits.data(), fence.As<VkFence>()) };
+
+        ReportDeviceLoss(result, "vkQueueSubmit2 in QueueSubmit");
+        return result;
     }
 
     Result QueueSubmit(const QueueHandle& queue, const SubmitInfo& submit, const FenceHandle& fence) noexcept
@@ -108,7 +112,10 @@ namespace rhi
 
     Result QueueWaitIdle(const QueueHandle& queue) noexcept
     {
-        return Result{ vkQueueWaitIdle(queue.As<VkQueue>()) };
+        const Result result{ vkQueueWaitIdle(queue.As<VkQueue>()) };
+
+        ReportDeviceLoss(result, "vkQueueWaitIdle in QueueWaitIdle");
+        return result;
     }
 #endif // RHI_SYSTEM_USE_VULKAN
 }

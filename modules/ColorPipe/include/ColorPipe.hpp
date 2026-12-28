@@ -79,7 +79,7 @@ namespace color
          *  buffer to the general queue, and waits for it. */
         [[nodiscard]] static ColorPipeResult<std::unique_ptr<ColorPipe>> Create(const ColorPipeCreateInfo& create_info);
 
-        explicit ColorPipe(std::unique_ptr<ColorPipeImpl>&& _impl) noexcept;
+        explicit ColorPipe(std::unique_ptr<ColorPipeImpl>&& impl) noexcept;
         /** @brief Destroys the targets and the descriptor pool. The device must be idle, and the ResourceContext alive. */
         ~ColorPipe();
         ColorPipe(const ColorPipe&) = delete;

@@ -45,7 +45,6 @@ namespace rhi
         QueueHandle GetGraphicsQueue(uint32_t index) const noexcept;
         QueueHandle GetComputeQueue(uint32_t index) const noexcept;
         QueueHandle GetTransferQueue(uint32_t index) const noexcept;
-        QueueHandle GetSparseBindingQueue(uint32_t index) const noexcept;
         QueueHandle GetVideoEncodeQueue(uint32_t index) const noexcept;
 
         // Get a queue that supports graphics, compute, and transfer (if available)
@@ -55,7 +54,6 @@ namespace rhi
         uint32_t GetGraphicsQueueCount() const noexcept;
         uint32_t GetComputeQueueCount() const noexcept;
         uint32_t GetTransferQueueCount() const noexcept;
-        uint32_t GetSparseBindingQueueCount() const noexcept;
         /** @brief Returns 0 when the device has no HEVC encode queue: the needs did not enable the video encode
          *  extensions, or no queue family reports the HEVC encode operation. */
         uint32_t GetVideoEncodeQueueCount() const noexcept;
@@ -78,13 +76,18 @@ namespace rhi
          *  VK_SUCCESS without RHI_SYSTEM_VALIDATION_ENABLED and RHI_SYSTEM_USE_DEBUG_INFO. */
         VkResult SetObjectName(VkObjectType object_type, uint64_t object_handle, const char* name) const;
 
+        /** @brief Returns one line for each object that has or had this GPU address, with its name and whether it is freed.
+         *  A live object has its name here only when SetObjectName ran before its memory bind.
+         *  Returns an empty string when the device does not report address bindings (VK_EXT_device_address_binding_report,
+         *  which the boot stages ask for in validation runs only). Slow: use it for diagnostics. */
+        [[nodiscard]] std::string DescribeDeviceAddress(uint64_t address) const;
+
         uint32_t GetMemoryTypeIndex(const uint32_t type_bitfield, const uint32_t property_flags) const;
 
     private:
         [[nodiscard]] VkResult createLogicalDevice(std::span<const char* const> extension_names, const void* feature_chain);
         void setupQueues();
         void setupDebugUtils();
-        void setupDeviceFaultHandler();
 
         // has the bonus of letting us swap members and contents based on RHI backend
         std::unique_ptr<DeviceImpl> impl;
@@ -92,6 +95,6 @@ namespace rhi
         DeviceHandle handle;
     };
 
-} // namespace rhi
+}
 
 #endif // RHI_SYSTEM_DEVICE_HPP

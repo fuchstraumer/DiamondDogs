@@ -334,7 +334,7 @@ inline std::array<Float4, 6> ExtractFrustumPlanes(const Float4x4& view_proj, boo
     return planes;
 }
 
-} // namespace math
+}
 
 // ============================================================================
 // Backend dispatch - Vector/Matrix implementations

@@ -43,7 +43,7 @@ namespace bootstrap
          *  beside the executable and not at its build-tree path, and with BundleInvalid when the bundle does not
          *  open, or when a module in it has no code facts. On a failure, closes what it opened. `core` and
          *  `app_bundles` must outlive this stage, as a stage local and a constant array do. */
-        [[nodiscard]] BootResult Start(const CoreStage& _core, std::span<const BundleRequest> app_bundles);
+        [[nodiscard]] BootResult Start(const CoreStage& core, std::span<const BundleRequest> app_bundles);
         /** @brief Closes every bundle. */
         void Stop() noexcept;
 

@@ -113,8 +113,8 @@ and log10 of the whole basin's area. Basins smaller than the river threshold (mo
 coastal cell drains straight to the sea) are grey, so only real basins get a hue. Rivers sample it bilinearly above a threshold (`river threshold`, log10 km^2, default 5);
 basins and depressions read the cell's texel with no filter, so labels do not blend.
 
-Both face textures go to the graph with their creation futures on the first `Supply`, so the first submit that reads
-them waits for the upload's transfer ticket. `ReferenceResource` carries no ticket.
+Both face textures go to the graph with their creation futures on `Supply`, so the first submit that reads
+them waits for the upload's transfer ticket.
 
 ## Terrain LOD (`src/TerrainLod.*`, `src/TerrainLoom.*`, `PlanetTerrain.slang`)
 

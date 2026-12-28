@@ -20,7 +20,19 @@ from dataclasses import dataclass
 
 import numpy as np
 
-FAMILIES = ["mafic_volcanic", "felsic_volcanic", "granitic", "sandstone", "shale_slate", "limestone", "metamorphic"]
+FAMILIES = [
+    "mafic_volcanic",
+    "felsic_volcanic",
+    "granitic",
+    "sandstone",
+    "shale_slate",
+    "limestone",
+    "metamorphic",
+    "impact_breccia",
+    "regolith",
+    "ice_rich",
+]
+DEFAULT_SCREE_DEG = 35.0
 
 MIN_SHORTENING = 0.05
 FAULT_HASH_SCALE = 1.0 / 16777216.0
@@ -40,6 +52,7 @@ class Layer:
     erodibility: float
     diffusivity: float
     talus_deg: float
+    scree_deg: float
     family: str
     color: list
 
@@ -70,7 +83,9 @@ class Model:
 def _layer_from(record):
     return Layer(name=record["name"], thickness_m=float(record["thickness_m"]), erodibility=float(record["erodibility"]),
                  diffusivity=float(record["diffusivity"]),
-                 talus_deg=float(record["talus_deg"]), family=record["family"], color=list(record["color"]))
+                 talus_deg=float(record["talus_deg"]),
+                 scree_deg=float(record.get("scree_deg", DEFAULT_SCREE_DEG)),
+                 family=record["family"], color=list(record["color"]))
 
 
 def model_from_dict(record):
@@ -78,10 +93,11 @@ def model_from_dict(record):
     if "layers" in record:
         layers = [_layer_from(layer) for layer in record["layers"]]
     else:
-        layers = [Layer(f"layer{i}", float(t), 1.0, 1.0, 35.0, "sandstone", [0.5, 0.5, 0.5])
+        layers = [Layer(f"layer{i}", float(t), 1.0, 1.0, 35.0, DEFAULT_SCREE_DEG, "sandstone", [0.5, 0.5, 0.5])
                   for i, t in enumerate(record["thickness_m"])]
 
-    basement = _layer_from(record["basement"]) if "basement" in record else Layer("basement", 0.0, 1.0, 1.0, 35.0, "granitic", [0.5, 0.5, 0.5])
+    basement = (_layer_from(record["basement"]) if "basement" in record
+                else Layer("basement", 0.0, 1.0, 1.0, 35.0, DEFAULT_SCREE_DEG, "granitic", [0.5, 0.5, 0.5]))
     return Model(fold_axis=tuple(record["fold_axis"]), dip=tuple(record["dip"]), datum_m=float(record["datum_m"]),
                  shortening=float(record["shortening"]), wavelength_m=float(record["wavelength_m"]),
                  sharpness=float(record["sharpness"]), phase_rad=float(record["phase_rad"]),
@@ -280,3 +296,15 @@ def evaluate(model, ux, uy, z):
 def layer_table(model, key):
     """One value per layer index (the basement last), for a lookup such as table[result["layer"]]."""
     return np.array([getattr(layer, key) for layer in model.layers] + [getattr(model.basement, key)])
+
+
+def effective_talus_deg(model):
+    """Effective cliff angle (degrees) for a layered stack whose beds are thinner than a cell:
+    tan(theta_eff) = sum(t_i) / sum(t_i / tan(theta_i))."""
+    total_t = sum(layer.thickness_m for layer in model.layers)
+    total_run = sum(layer.thickness_m / max(math.tan(math.radians(layer.talus_deg)), 1e-6) for layer in model.layers)
+
+    if total_t <= 0.0 or total_run <= 0.0:
+        return 35.0
+
+    return math.degrees(math.atan(total_t / total_run))

@@ -42,6 +42,9 @@ namespace loom::freeze
     // LM108: a graph pin on an axis that an earlier graph pin already set. Where is the second pin, OtherWhere the
     // first. The first pin of each axis goes into the frozen graph.
     void CheckGraphPins(FreezeContext& context);
+    // LM125: a FromName key whose name is not Module.Name (FromName only asserts it). Resource names the key. A
+    // literal key cannot get here: its constructor refuses the name at compile time.
+    void CheckRuntimeNames(FreezeContext& context);
 
     // The ring depth of a resolved resource. Only a declared buffer or image keeps history: an import, a sampler and an
     // unresolved key (already an error) have none.

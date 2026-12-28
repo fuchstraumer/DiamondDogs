@@ -4,7 +4,6 @@
 #include "ContentDiagnostic.hpp"
 #include "ContentTypes.hpp"
 #include "KindRegistry.hpp"
-#include "RecipeParams.hpp"
 #include "RecipeTable.hpp"
 #include "content/HashSink.hpp"
 #include "content/Key.hpp"
@@ -22,12 +21,12 @@ namespace
 {
     // Makes the key through foundation's typed path, which shares no code with the type-erased path of the table.
     template<typename P>
-    foundation::content::RecipeKey ReferenceKey(std::string_view kind, uint32_t version, cc::Quality quality,
+    foundation::content::RecipeKey ReferenceKey(std::string_view kind, uint32_t version,
                                                 const P& params,
                                                 std::span<const foundation::content::RecipeInput> inputs);
 
     cc::RecipeId InternOrFail(cc::RecipeTable& table, const cc::KindRegistry& registry, std::string_view kind_name,
-                              cc::Quality quality, const cc::ParamsBox& params,
+                              const cc::ParamsBox& params,
                               std::span<const cc::RecipeInputRef> inputs);
 }
 
@@ -43,9 +42,9 @@ TEST(RecipeTableTest, KeyOfAKindWithNoInputsEqualsTheTypedKey)
     params.Nested.Weights = { 1.0f, 2.0f };
 
     const cc::RecipeId id =
-        InternOrFail(table, registry, "test.Const", cc::Quality::Preview, cc::ParamsBox::Make(params), {});
+        InternOrFail(table, registry, "test.Const", cc::ParamsBox::Make(params), {});
 
-    const foundation::content::RecipeKey expected = ReferenceKey("test.Const", 1, cc::Quality::Preview, params, {});
+    const foundation::content::RecipeKey expected = ReferenceKey("test.Const", 1, params, {});
 
     EXPECT_EQ(table.Get(id).Key, expected);
     EXPECT_EQ(table.Find(expected), id);
@@ -60,21 +59,21 @@ TEST(RecipeTableTest, KeyOfAKindWithOneInputEqualsTheTypedKey)
     const cctest::ScaleParams scaleParams{ 2.0f };
 
     const cc::RecipeId source =
-        InternOrFail(table, registry, "test.Const", cc::Quality::Final, cc::ParamsBox::Make(sourceParams), {});
+        InternOrFail(table, registry, "test.Const", cc::ParamsBox::Make(sourceParams), {});
 
     const std::array<cc::RecipeInputRef, 1> inputs{ cc::RecipeInputRef{ "Source", source, 0 } };
     const cc::RecipeId scale =
-        InternOrFail(table, registry, "test.Scale", cc::Quality::Final, cc::ParamsBox::Make(scaleParams), inputs);
+        InternOrFail(table, registry, "test.Scale", cc::ParamsBox::Make(scaleParams), inputs);
 
     const foundation::content::RecipeKey sourceKey =
-        ReferenceKey("test.Const", 1, cc::Quality::Final, sourceParams, {});
+        ReferenceKey("test.Const", 1, sourceParams, {});
 
     const std::array<foundation::content::RecipeInput, 1> referenceInputs
     {
         foundation::content::RecipeInput{ "Source", sourceKey, "Value" },
     };
 
-    EXPECT_EQ(table.Get(scale).Key, ReferenceKey("test.Scale", 3, cc::Quality::Final, scaleParams, referenceInputs));
+    EXPECT_EQ(table.Get(scale).Key, ReferenceKey("test.Scale", 3, scaleParams, referenceInputs));
 }
 
 TEST(RecipeTableTest, KeyOfAKindWithTwoInputsAndAnAbsentOptionalSlotEqualsTheTypedKey)
@@ -87,9 +86,9 @@ TEST(RecipeTableTest, KeyOfAKindWithTwoInputsAndAnAbsentOptionalSlotEqualsTheTyp
     const cctest::BlendParams blendParams{ 0.25f, true };
 
     const cc::RecipeId first =
-        InternOrFail(table, registry, "test.Const", cc::Quality::Preview, cc::ParamsBox::Make(firstParams), {});
+        InternOrFail(table, registry, "test.Const", cc::ParamsBox::Make(firstParams), {});
     const cc::RecipeId second =
-        InternOrFail(table, registry, "test.Const", cc::Quality::Preview, cc::ParamsBox::Make(secondParams), {});
+        InternOrFail(table, registry, "test.Const", cc::ParamsBox::Make(secondParams), {});
 
     // Mask is optional and has no edge, so it is not in the list
     const std::array<cc::RecipeInputRef, 2> inputs
@@ -99,12 +98,12 @@ TEST(RecipeTableTest, KeyOfAKindWithTwoInputsAndAnAbsentOptionalSlotEqualsTheTyp
     };
 
     const cc::RecipeId blend =
-        InternOrFail(table, registry, "test.Blend", cc::Quality::Preview, cc::ParamsBox::Make(blendParams), inputs);
+        InternOrFail(table, registry, "test.Blend", cc::ParamsBox::Make(blendParams), inputs);
 
     const foundation::content::RecipeKey firstKey =
-        ReferenceKey("test.Const", 1, cc::Quality::Preview, firstParams, {});
+        ReferenceKey("test.Const", 1, firstParams, {});
     const foundation::content::RecipeKey secondKey =
-        ReferenceKey("test.Const", 1, cc::Quality::Preview, secondParams, {});
+        ReferenceKey("test.Const", 1, secondParams, {});
 
     const std::array<foundation::content::RecipeInput, 2> referenceInputs
     {
@@ -113,7 +112,7 @@ TEST(RecipeTableTest, KeyOfAKindWithTwoInputsAndAnAbsentOptionalSlotEqualsTheTyp
     };
 
     EXPECT_EQ(table.Get(blend).Key,
-              ReferenceKey("test.Blend", 2, cc::Quality::Preview, blendParams, referenceInputs));
+              ReferenceKey("test.Blend", 2, blendParams, referenceInputs));
 }
 
 TEST(RecipeTableTest, KeyOfARecipeThatReadsANonFirstOutputEqualsTheTypedKey)
@@ -125,15 +124,15 @@ TEST(RecipeTableTest, KeyOfARecipeThatReadsANonFirstOutputEqualsTheTypedKey)
     const cctest::ScaleParams sharpenParams{ 1.5f };
 
     const cc::RecipeId multi =
-        InternOrFail(table, registry, "test.Multi", cc::Quality::Final, cc::ParamsBox::Make(multiParams), {});
+        InternOrFail(table, registry, "test.Multi", cc::ParamsBox::Make(multiParams), {});
 
     // Normal is the second output of test.Multi
     const std::array<cc::RecipeInputRef, 1> inputs{ cc::RecipeInputRef{ "Source", multi, 1 } };
     const cc::RecipeId sharpen =
-        InternOrFail(table, registry, "test.Sharpen", cc::Quality::Final, cc::ParamsBox::Make(sharpenParams), inputs);
+        InternOrFail(table, registry, "test.Sharpen", cc::ParamsBox::Make(sharpenParams), inputs);
 
     const foundation::content::RecipeKey multiKey =
-        ReferenceKey("test.Multi", 1, cc::Quality::Final, multiParams, {});
+        ReferenceKey("test.Multi", 1, multiParams, {});
 
     const std::array<foundation::content::RecipeInput, 1> referenceInputs
     {
@@ -141,7 +140,7 @@ TEST(RecipeTableTest, KeyOfARecipeThatReadsANonFirstOutputEqualsTheTypedKey)
     };
 
     EXPECT_EQ(table.Get(sharpen).Key,
-              ReferenceKey("test.Sharpen", 1, cc::Quality::Final, sharpenParams, referenceInputs));
+              ReferenceKey("test.Sharpen", 1, sharpenParams, referenceInputs));
     EXPECT_EQ(table.Get(sharpen).Inputs[0].Output, 1);
 }
 
@@ -151,32 +150,17 @@ TEST(RecipeTableTest, TwoRecipesThatReadDifferentOutputsOfOneProducerGetDifferen
     cc::RecipeTable table;
 
     const cc::RecipeId multi =
-        InternOrFail(table, registry, "test.Multi", cc::Quality::Final, cc::ParamsBox::Make(cctest::ImageParams{ 64 }), {});
+        InternOrFail(table, registry, "test.Multi", cc::ParamsBox::Make(cctest::ImageParams{ 64 }), {});
     const cc::ParamsBox sharpenBox = cc::ParamsBox::Make(cctest::ScaleParams{ 1.5f });
 
     const std::array<cc::RecipeInputRef, 1> readsHeight{ cc::RecipeInputRef{ "Source", multi, 0 } };
     const std::array<cc::RecipeInputRef, 1> readsNormal{ cc::RecipeInputRef{ "Source", multi, 1 } };
 
-    const cc::RecipeId height = InternOrFail(table, registry, "test.Sharpen", cc::Quality::Final, sharpenBox, readsHeight);
-    const cc::RecipeId normal = InternOrFail(table, registry, "test.Sharpen", cc::Quality::Final, sharpenBox, readsNormal);
+    const cc::RecipeId height = InternOrFail(table, registry, "test.Sharpen", sharpenBox, readsHeight);
+    const cc::RecipeId normal = InternOrFail(table, registry, "test.Sharpen", sharpenBox, readsNormal);
 
     EXPECT_NE(height, normal);
     EXPECT_NE(table.Get(height).Key, table.Get(normal).Key);
-}
-
-TEST(RecipeTableTest, QualityChangesTheKey)
-{
-    const cc::KindRegistry registry = cctest::MakeFrozenRegistry();
-    cc::RecipeTable table;
-
-    const cc::ParamsBox box = cc::ParamsBox::Make(cctest::ConstParams{});
-
-    const cc::RecipeId preview = InternOrFail(table, registry, "test.Const", cc::Quality::Preview, box, {});
-    const cc::RecipeId finalId = InternOrFail(table, registry, "test.Const", cc::Quality::Final, box, {});
-
-    EXPECT_NE(preview, finalId);
-    EXPECT_NE(table.Get(preview).Key, table.Get(finalId).Key);
-    EXPECT_EQ(table.Get(finalId).Key, ReferenceKey("test.Const", 1, cc::Quality::Final, cctest::ConstParams{}, {}));
 }
 
 TEST(RecipeTableTest, IdsStartAtOneAndAnEqualRecipeKeepsItsId)
@@ -185,31 +169,30 @@ TEST(RecipeTableTest, IdsStartAtOneAndAnEqualRecipeKeepsItsId)
     cc::RecipeTable table;
     const cc::ParamsBox box = cc::ParamsBox::Make(cctest::ConstParams{});
 
-    const cc::RecipeId first = InternOrFail(table, registry, "test.Const", cc::Quality::Final, box, {});
-    const cc::RecipeId again = InternOrFail(table, registry, "test.Const", cc::Quality::Final, box, {});
+    const cc::RecipeId first = InternOrFail(table, registry, "test.Const", box, {});
+    const cc::RecipeId again = InternOrFail(table, registry, "test.Const", box, {});
 
     EXPECT_EQ(first.Value, 1u);
     EXPECT_EQ(again, first);
     EXPECT_EQ(table.Count(), 1u);
 }
 
-TEST(RecipeTableTest, ARecipeStoresItsKindLevelParamsAndInputsInSlotOrder)
+TEST(RecipeTableTest, ARecipeStoresItsKindParamsAndInputsInSlotOrder)
 {
     const cc::KindRegistry registry = cctest::MakeFrozenRegistry();
     cc::RecipeTable table;
 
     const cc::RecipeId source =
-        InternOrFail(table, registry, "test.Const", cc::Quality::Final, cc::ParamsBox::Make(cctest::ConstParams{}), {});
+        InternOrFail(table, registry, "test.Const", cc::ParamsBox::Make(cctest::ConstParams{}), {});
 
     const std::array<cc::RecipeInputRef, 1> inputs{ cc::RecipeInputRef{ "Source", source, 0 } };
     const cc::RecipeId scale =
-        InternOrFail(table, registry, "test.Scale", cc::Quality::Final,
+        InternOrFail(table, registry, "test.Scale",
                      cc::ParamsBox::Make(cctest::ScaleParams{ 6.0f }), inputs);
 
     const cc::Recipe& recipe = table.Get(scale);
 
     EXPECT_EQ(recipe.Kind, *registry.Find("test.Scale"));
-    EXPECT_EQ(recipe.Level, cc::Quality::Final);
     ASSERT_NE(recipe.Params.As<cctest::ScaleParams>(), nullptr);
     EXPECT_EQ(recipe.Params.As<cctest::ScaleParams>()->Factor, 6.0f);
     ASSERT_EQ(recipe.Inputs.size(), 1u);
@@ -223,7 +206,7 @@ TEST(RecipeTableTest, ReferencesFromGetSurviveLaterGrowth)
     cc::RecipeTable table;
 
     const cc::RecipeId first =
-        InternOrFail(table, registry, "test.Const", cc::Quality::Final, cc::ParamsBox::Make(cctest::ConstParams{}), {});
+        InternOrFail(table, registry, "test.Const", cc::ParamsBox::Make(cctest::ConstParams{}), {});
     const cc::Recipe& firstRecipe = table.Get(first);
     const foundation::content::RecipeKey firstKey = firstRecipe.Key;
 
@@ -231,7 +214,7 @@ TEST(RecipeTableTest, ReferencesFromGetSurviveLaterGrowth)
     {
         cctest::ConstParams params;
         params.Seed = seed;
-        InternOrFail(table, registry, "test.Const", cc::Quality::Final, cc::ParamsBox::Make(params), {});
+        InternOrFail(table, registry, "test.Const", cc::ParamsBox::Make(params), {});
     }
 
     EXPECT_EQ(table.Count(), 201u);
@@ -244,12 +227,12 @@ TEST(RecipeTableTest, EqualBytesUnderOneKeyShareAnId)
     cc::RecipeTable table;
 
     const cc::ParamsBox box = cc::ParamsBox::Make(cctest::ConstParams{});
-    const cc::RecipeId id = InternOrFail(table, registry, "test.Const", cc::Quality::Final, box, {});
+    const cc::RecipeId id = InternOrFail(table, registry, "test.Const", box, {});
 
     const cc::Recipe& stored = table.Get(id);
     const std::span<const std::byte> storedBytes = table.CanonicalBytes(id);
 
-    cc::Recipe sameKey{ .Key = stored.Key, .Kind = stored.Kind, .Level = stored.Level, .Params = box, .Inputs = {} };
+    cc::Recipe sameKey{ .Key = stored.Key, .Kind = stored.Kind, .Params = box, .Inputs = {} };
     const std::vector<std::byte> sameBytes(storedBytes.begin(), storedBytes.end());
 
     const std::expected<cc::RecipeId, cc::Diagnostic> result = table.InternComputed(std::move(sameKey), sameBytes);
@@ -267,12 +250,12 @@ TEST(RecipeTableTest, OtherBytesUnderTheSameKeyReturnKeyCollisionAndAddNothing)
     cc::RecipeTable table;
 
     const cc::ParamsBox box = cc::ParamsBox::Make(cctest::ConstParams{});
-    const cc::RecipeId id = InternOrFail(table, registry, "test.Const", cc::Quality::Final, box, {});
+    const cc::RecipeId id = InternOrFail(table, registry, "test.Const", box, {});
 
     const cc::Recipe& stored = table.Get(id);
     const std::span<const std::byte> storedBytes = table.CanonicalBytes(id);
 
-    cc::Recipe forged{ .Key = stored.Key, .Kind = stored.Kind, .Level = stored.Level, .Params = box, .Inputs = {} };
+    cc::Recipe forged{ .Key = stored.Key, .Kind = stored.Kind, .Params = box, .Inputs = {} };
     std::vector<std::byte> otherBytes(storedBytes.begin(), storedBytes.end());
     otherBytes.back() = static_cast<std::byte>(~static_cast<uint8_t>(otherBytes.back()));
 
@@ -292,7 +275,7 @@ TEST(RecipeTableTest, CanonicalBytesAreWhatTheKeyHashes)
     cc::RecipeTable table;
 
     const cc::RecipeId id =
-        InternOrFail(table, registry, "test.Const", cc::Quality::Preview, cc::ParamsBox::Make(cctest::ConstParams{}), {});
+        InternOrFail(table, registry, "test.Const", cc::ParamsBox::Make(cctest::ConstParams{}), {});
 
     foundation::content::HashSink sink;
     sink.WriteRawBytes(table.CanonicalBytes(id));
@@ -304,13 +287,12 @@ TEST(RecipeTableTest, CanonicalBytesAreWhatTheKeyHashes)
 namespace
 {
     template<typename P>
-    foundation::content::RecipeKey ReferenceKey(std::string_view kind, uint32_t version, cc::Quality quality,
+    foundation::content::RecipeKey ReferenceKey(std::string_view kind, uint32_t version,
                                                 const P& params,
                                                 std::span<const foundation::content::RecipeInput> inputs)
     {
-        const cc::RecipeParams<P> wrapped{ quality, params };
         const std::expected<foundation::content::RecipeKey, foundation::content::KeyError> key =
-            foundation::content::MakeRecipeKey(kind, version, wrapped, inputs);
+            foundation::content::MakeRecipeKey(kind, version, params, inputs);
 
         EXPECT_TRUE(key.has_value());
 
@@ -323,7 +305,7 @@ namespace
     }
 
     cc::RecipeId InternOrFail(cc::RecipeTable& table, const cc::KindRegistry& registry, std::string_view kind_name,
-                              cc::Quality quality, const cc::ParamsBox& params,
+                              const cc::ParamsBox& params,
                               std::span<const cc::RecipeInputRef> inputs)
     {
         const std::optional<cc::KindId> kind = registry.Find(kind_name);
@@ -334,7 +316,7 @@ namespace
             return cc::RecipeId{};
         }
 
-        const std::expected<cc::RecipeId, cc::Diagnostic> id = table.Intern(registry, *kind, quality, params, inputs);
+        const std::expected<cc::RecipeId, cc::Diagnostic> id = table.Intern(registry, *kind, params, inputs);
         EXPECT_TRUE(id.has_value());
 
         if (!id.has_value())

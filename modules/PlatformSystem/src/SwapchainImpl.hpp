@@ -95,7 +95,7 @@ struct SwapchainImpl
     VkPresentModeKHR PresentMode;
     float RefreshRate{ 60.0f };
     VkSwapchainKHR Swapchain = VK_NULL_HANDLE;
-    // P2: the modes the current swapchain can switch to, and the create choices for the next Recreate
+    // Present mode switching and create choices for the next Recreate
     bool WantPresentScaling{ true };
     bool WantDeferredMemory{ false };
     bool PresentScalingActive{ false };
@@ -109,7 +109,7 @@ struct SwapchainImpl
     uint64_t PresentSerial{ 0u };
     VkQueue PresentQueue{ VK_NULL_HANDLE };
     PFN_vkReleaseSwapchainImagesKHR ReleaseImages{ nullptr };
-    // P3: present ids. Ids below FirstPresentId went to a swapchain that a Recreate replaced.
+    // Present ids: ids below FirstPresentId went to a swapchain that a Recreate replaced.
     PFN_vkWaitForPresentKHR WaitForPresent1{ nullptr };
     PFN_vkWaitForPresent2KHR WaitForPresent2{ nullptr };
     uint64_t NextPresentId{ 0u };
@@ -145,12 +145,12 @@ private:
     /** @brief Converts application-specific swapchain information to Vulkan-compatible structure */
     VkSwapchainCreateInfoKHR getCreateInfo(const SwapchainCreateInfo& create_info, VkSwapchainKHR old_swapchain) const noexcept;
     void querySurface(const SwapchainCreateInfo& create_info);
-    void chooseSurfaceFormat(const SwapchainCreateInfo& create_info);
+    [[nodiscard]] bool chooseSurfaceFormat(const SwapchainCreateInfo& create_info);
     /** @brief Returns the surface's current extent, or the framebuffer size clamped to the surface limits when the
      * surface lets the swapchain decide. Zero area means a minimized window. */
     [[nodiscard]] VkExtent2D chooseExtent(const SwapchainCreateInfo& create_info) const noexcept;
     [[nodiscard]] uint32_t chooseMinImageCount(const SwapchainCreateInfo& create_info) const noexcept;
-    void createSwapchainHandle(const SwapchainCreateInfo& create_info, VkSwapchainKHR old_swapchain);
+    [[nodiscard]] bool createSwapchainHandle(const SwapchainCreateInfo& create_info, VkSwapchainKHR old_swapchain);
     void setHdrMetadata(const SwapchainCreateInfo& create_info);
     void createSwapchainImages();
     void createSwapchainImageViews();

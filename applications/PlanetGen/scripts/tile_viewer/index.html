@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Erosion tiles</title>
+<link rel="stylesheet" href="viewer.css">
+</head>
+<body>
+<canvas id="view" tabindex="0"></canvas>
+<nav id="places" aria-label="Places"></nav>
+<aside id="panel">
+  <label>Layer <select id="layer"></select></label>
+  <label>Height x <output id="stretchOut">1</output><input id="stretch" type="range" min="1" max="4" step="0.5" value="1"></label>
+  <label class="row"><input id="fade" type="checkbox" checked> Fade the seams</label>
+  <label class="row"><input id="grid" type="checkbox"> Show tile borders</label>
+  <label class="row"><input id="tint" type="checkbox"> Tint each level</label>
+  <div id="legend"></div>
+</aside>
+<section id="probe" aria-live="polite"></section>
+<footer><span id="scale"></span><span id="status"></span></footer>
+<p id="help">Drag to move, wheel to zoom, right-drag to tilt and turn. Double-click to fly there.</p>
+<script type="module" src="viewer.js"></script>
+</body>
+</html>

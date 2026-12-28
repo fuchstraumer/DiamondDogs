@@ -842,4 +842,52 @@ namespace
         }
     }
 
+    void MarkUnusedRows(CompiledData& data)
+    {
+        const int32_t resourceCount = static_cast<int32_t>(data.Frozen.Resources.size());
+        data.UnusedRows.assign(static_cast<size_t>(resourceCount), 0u);
+
+        // a BindArray element is read through its slot's array, so it counts as used even with no use of its own
+        std::vector<uint8_t> arrayElement(static_cast<size_t>(resourceCount), 0u);
+
+        for (const ResourceIndex element : data.ArrayElements)
+        {
+            if (element.IsValid() && element.Value < resourceCount)
+            {
+                arrayElement[element.Value] = 1u;
+            }
+        }
+
+        for (int32_t row = 0; row < resourceCount; ++row)
+        {
+            const FrozenResource& resource = data.Frozen.Resources[row];
+
+            if (resource.Origin != ResourceOrigin::Declared || data.Spans[row].FirstLevel >= 0 || arrayElement[row] != 0u)
+            {
+                continue;
+            }
+
+            CpuAccess cpu = CpuAccess::Invalid;
+
+            switch (resource.Kind)
+            {
+            case ResourceKind::Buffer:
+                cpu = data.Frozen.Buffers[resource.DeclarationIndex].Cpu;
+                break;
+            case ResourceKind::Image:
+                cpu = data.Frozen.Images[resource.DeclarationIndex].Declaration.Cpu;
+                break;
+            case ResourceKind::Sampler:
+                [[fallthrough]];
+            case ResourceKind::Invalid:
+                continue;
+            }
+
+            if (cpu == CpuAccess::None)
+            {
+                data.UnusedRows[row] = 1u;
+            }
+        }
+    }
+
 }

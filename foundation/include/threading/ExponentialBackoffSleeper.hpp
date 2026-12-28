@@ -80,6 +80,6 @@ namespace foundation
         size_t backoffCount{ 1u };
     };
     
-} // namespace foundation
+}
 
 #endif // FOUNDATION_THREADING_EXPONENTIAL_BACKOFF_SLEEPER_HPP

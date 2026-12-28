@@ -116,7 +116,7 @@ namespace video
         [[nodiscard]] EncoderStatistics Statistics() const noexcept;
 
     private:
-        explicit Encoder(std::unique_ptr<EncoderImpl>&& _impl) noexcept;
+        explicit Encoder(std::unique_ptr<EncoderImpl>&& impl) noexcept;
         // good ol' PImpl because of how many implementation details would pollute the headers otherwise
         std::unique_ptr<EncoderImpl> impl;
     };

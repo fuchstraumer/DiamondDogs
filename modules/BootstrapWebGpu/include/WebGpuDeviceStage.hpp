@@ -133,6 +133,6 @@ private:
     WebGpuBootState state;
 };
 
-} // namespace bootstrap
+}
 
 #endif // !DIAMOND_DOGS_BOOTSTRAP_WEBGPU_DEVICE_STAGE_HPP

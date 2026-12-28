@@ -99,8 +99,10 @@ def main() -> int:
     start = upsample(height, 3)
     noise = ndimage.gaussian_filter(rng.standard_normal(start.shape), NOISE_PX)
     noise *= args.noise_m / max(noise.std(), 1e-12)
-    # the ocean comes from the coarse patch's mask, not from the height: a valley floor near 0 m stays land
-    ocean = upsample(coarse["ocean"], 1) > 0.5
+    # Smooth signed-distance upsample of the coarse ocean mask so coastlines stay C2 instead of stair-stepping
+    coarse_ocean = coarse["ocean"].astype(bool)
+    signed_dist = ndimage.distance_transform_edt(~coarse_ocean) - ndimage.distance_transform_edt(coarse_ocean)
+    ocean = upsample(signed_dist, 3) <= 0.0
     start = np.where(ocean, start, np.maximum(start + noise, 0.5))
     dx = float(coarse["dx_m"]) / args.factor
 

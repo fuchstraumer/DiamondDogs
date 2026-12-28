@@ -9,7 +9,7 @@ fact when it stops being true.
 ## 1. Read at the start of every session (and after a compaction)
 
 1. Run `Get-Date` in PowerShell. The agent has no clock. Compare the date with section 6 (the log). The last session
-   was 2026-11-24, and she expected a gap of a day or two at least.
+   was 2026-12-21.
 2. `CLAUDE.md` and `.github/copilot-instructions.md` (rules), `docs/working-relationship.md` (the author and the tone).
 3. This file, then `docs/scalability-plan.md` (the design draft).
 4. What changed since the last session. She planned to work on these, so read them before you talk about the design:
@@ -43,28 +43,32 @@ fact when it stops being true.
 - **She liked:** the binding time classification (she noted that it matches Lodestone's split of axes by when they
   become concrete) and the design as a whole ("you should add this as a design draft for sure").
 
-Facts checked in the code on 2026-11-24 (check again; the code moves fast):
+Facts checked in the code on 2026-12-21 (check again; the code moves fast):
 
-- Loom: `Graph::SetRenderScale(FrameTargetKey, float)` with `0 < scale <= 1`; `TargetExtents` holds target,
-  allocation, pending and render extents; render = `min(target x render scale, allocation)`; a render scale change
-  makes no image again. `g_LoomFrame` (`LoomFrameConstants`) gives shaders the time, dT, frame index and each target's
-  three extents (this frame only).
-- Loom: `RealizeInputs` takes `PassTimestamps` (no default); `Graph::LatestTimings()` returns an
-  `rhi::GpuTimingBlock` (compiled out of Release).
-- `foundation::FramePacer`: modes `Uncapped`, `FixedCadence`, `VrrCeiling`; `MaxFramesToDisplay` latency limit;
-  `MinFrameInterval()`; `WaitForFrameStart` returns `FramePacerWait` statistics. `docs/vrr-pacing-plan.md` is replaced
-  by `docs/presentation-plan.md` P4.
-- Lodestone: `ls_resource_tags` is on resources only. Axes have kinds (`Capability`, `Tuning`, `Technique`,
-  `ResourcePresence`). The policy file's `CookValues` sets the shipped notches per target.
+- **OceanFft runs on Loom.** It is the first real consumer. Nothing outside the unit tests calls `SetRenderScale`.
+- **Render scale below 1 does not give a correct picture today** (read from the code, not run):
+  - `ColorCompositeFS` loads the scene 1:1 into a full-size swapchain pass, so nothing upscales.
+  - Five screen samples use a UV over the render extent on an allocation-size image, with no `RenderToAllocation`:
+    `SceneTaa.slang:61` and `OceanLighting.slang:184, 186, 307, 327`.
+  - What works: draws use the render extent, and the app fills each pass's `Push.Dimensions` from it.
+- **G3 is answered:** `DispatchThreadsOver` an `OfTarget` image covers the allocation (`GroupsOverImage`,
+  vulkan `Tick.cpp`). The shaders exit early past `Push.Dimensions`, so the waste is empty groups.
+- **Loom cannot declare an image that ignores the render scale.** Every `OfTarget` attachment uses the render extent
+  (`ExtentOfAttachment`). An upscaler needs images at the full output size (proposed as G6, not decided).
+- **GPU timers compile out of Release** (`RHI_GPU_TIMERS_ENABLED`), so `LatestTimings()` is empty in a shipped build.
+- **No recompile path.** R10 (Realize keeps unchanged keys) is "built later" in the Loom spec. OceanFft builds its graph
+  once. `Graph::Ready()` polls a new graph with no block, and `RealizeInputs::ShaderCache` saves shader binaries.
+- **The C++ knob domain exists:** `foundation::reflect` descriptors with `FieldRange` (`OceanSettings.reflect.hpp`).
+  Look values and quality values share those structs, and snapshots write every field.
+- **Structural axes that exist:** `IFFT_SIZE` {128, 256, 512} and `SEA_STATE_MASK_SIZE` {256, 512, 1024}, both tuning.
+  Foam resolution (1024) is a C++ constant.
+- **Costs at 1600x900** (`docs/ocean-agent.md` section 4): about 1.2 ms on the desktop 4080, 2.5 ms on the laptop 4080.
+- `FramePacer` is in OceanFft's loop. WebGPU Loom is still compute-only.
 
 ## 4. Where to pick up
 
-1. Read what changed (section 1, step 4). Update the "facts checked" list in section 3, and the parts of the plan that
-   the new Loom features change (G3 dispatch group counts, G5 last frame's extents, G1 knob view, timings).
-2. Ask her for her answers to the forks in plan section 11 (policy location, the governor and structural knobs,
-   dynamic resolution in Loom, offline or online costs, the settings file format). Record them.
-3. If she wants code: plan the first slice (plan section 12) with her. Step 1 is a pure governor step that reads frame
-   intervals only and drives render scale, tested with recorded intervals and no GPU. Ask her who writes which part.
+1. Get her answers to the questions of 2026-12-21 (section 5), and record them here and in the plan.
+2. Then slice 1: the governor as a pure step, tested with recorded frames and no GPU.
 
 ## 5. Open items
 
@@ -72,8 +76,14 @@ Facts checked in the code on 2026-11-24 (check again; the code moves fast):
 - Requests L1 to L3 (Lodestone) and G1 to G5 (Loom): local to the plan, not sent.
 - WebGPU: per-pass timings are optional there, and profiling data over ADB is not designed. The governor's floor
   (frame intervals only, render scale only) must work without them.
-- Unknown: whether a `DispatchThreadsOver` an `OfTarget` image uses the allocation or the render extent today (G3).
-  Check the code before you claim it.
+- Questions put to her on 2026-12-21, with the recommendation. None is decided:
+  1. What sets the pressure: desktop at 4K and high refresh first, phones later.
+  2. The upscaler: TAA upscales to the output size. History then stays full size, so G5 mostly goes away.
+  3. G6: an image declares that it ignores the render scale. Loom API, so hers.
+  4. Release builds keep one GPU time per frame per queue. Per-pass scopes stay out.
+  5. The governor never writes authored settings. It writes a separate layer, and captures can lock it.
+  6. Quality never changes the content: `IFFT_SIZE` is a preset choice at most, never the governor's.
+  7. A structural change builds a second graph and swaps when `Ready()`; the old graph runs until then.
 
 ## 6. Log
 
@@ -91,3 +101,5 @@ Facts checked in the code on 2026-11-24 (check again; the code moves fast):
   were. Open from the side work: the trough modulation term (citation research by a Sonnet agent, its result to be
   saved as `docs/ocean-spectra-check/trough-modulation-research.md`), the cascade floor (she likes 5 cm). Her rule
   until the Loom conversion lands: no new render passes.
+- 2026-12-21: resumed after four weeks. Checked the plan against the Loom port and rewrote section 3. Brought her a
+  plan and seven questions (section 5). No code.

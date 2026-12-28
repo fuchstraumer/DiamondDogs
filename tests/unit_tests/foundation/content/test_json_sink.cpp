@@ -152,6 +152,19 @@ TEST(JsonSink, NonFiniteValuesBecomeStringsSoThatTheDocumentStaysValid)
     EXPECT_EQ(ToJson(JsonTestFloats{}), R"({"NotANumber":"NaN","Positive":"Infinity","Negative":"-Infinity"})");
 }
 
+TEST(JsonSink, NegativeZeroKeepsItsSignForAReader)
+{
+    foundation::content::JsonWriter writer{ foundation::content::JsonStyle::Compact };
+    writer.BeginArray();
+    writer.Float(-0.0f);
+    writer.Double(-0.0);
+    writer.Float(0.0f);
+    writer.Double(-2.0);
+    writer.EndArray();
+
+    EXPECT_EQ(writer.Finish().value_or(""), "[-0.0,-0.0,0,-2]");
+}
+
 TEST(JsonSink, ValuelessVariantBecomesNull)
 {
     foundation::content::JsonSink sink{ foundation::content::JsonStyle::Compact };

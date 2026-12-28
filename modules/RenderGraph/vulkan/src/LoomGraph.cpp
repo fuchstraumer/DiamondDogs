@@ -1,4 +1,5 @@
 #include "LoomGraph.hpp"
+#include "AddressBlocks.hpp"
 #include "alias/Packing.hpp"
 #include "GpuTimers.hpp"
 #include "FramePlan.hpp"
@@ -10,12 +11,12 @@
 #include "ResourceFuture.hpp"
 #include "ResourceTypes.hpp"
 #include "RhiHandle.hpp"
-#include "Tick.hpp"
 #include "DecideRuns.hpp"
 #include "PlanBarriers.hpp"
 #include "PlanQueues.hpp"
 #include "ParamsStore.hpp"
 #include "ResourceBarriers.hpp"
+#include "SoleQueue.hpp"
 #include "RhiResourceFlags.hpp"
 #include "RhiFlags.hpp"
 #include "CompiledGraph.hpp"
@@ -23,6 +24,11 @@
 #include "ResourceContext.hpp"
 #include "compile/CompiledData.hpp"
 #include "freeze/FrozenGraph.hpp"
+#include "record/Barriers.hpp"
+#include "tick/Polling.hpp"
+#include "tick/Submit.hpp"
+#include "tick/Targets.hpp"
+#include "tick/Uploads.hpp"
 #include <span>
 #include <cstddef>
 #include <source_location>
@@ -66,12 +72,16 @@ namespace
             --graph.SupplierWaitRows;
         }
 
-        if (supplier_wait.Value != 0u)
+        const bool waits = supplier_wait.Value != 0u && supplier_wait.Submitted;
+
+        if (waits)
         {
             ++graph.SupplierWaitRows;
         }
 
-        graph.Rows[row].SupplierWait = supplier_wait;
+        // only a graph with a compute queue has a second lane to wait on
+        graph.Rows[row].SupplierWait = waits ? supplier_wait : rhi::GpuWait{};
+        graph.Rows[row].SupplierWaitPending = { waits, waits && graph.ComputeQueue.IsValid() };
         graph.Rows[row].KindMismatch = false;
         graph.Rows[row].ImportChecked = false;
         graph.States[row].Readiness = ResourceReadiness::Pending;
@@ -105,7 +115,10 @@ namespace
         }
 
         const int32_t copy = CopyOf(graph.Compiled.Data(), row, graph.FrameIndex, true);
-        const rhi::ResourceFuture<GraphicsResource>& future = FutureOfCopy(graph, copy);
+        const int32_t hostRow = graph.Host.IndexOf(row);
+        const int64_t lastFrame = std::max(graph.FrameIndex - 1, int64_t{ 0 });
+        const rhi::ResourceFuture<GraphicsResource>& future = hostRow >= 0 ? HostCopyOf(graph, hostRow, lastFrame).Future :
+                                                                             FutureOfCopy(graph, copy);
         const rhi::FutureState state = future.State();
         const bool exists = state == rhi::FutureState::Created || state == rhi::FutureState::Complete;
         return exists ? future.Get() : GraphicsResource::Null();
@@ -157,6 +170,12 @@ namespace
             return "ConditionalRenderingUnavailable";
         case RealizeError::MeshShaderUnavailable:
             return "MeshShaderUnavailable";
+        case RealizeError::DeviceAddressesUnavailable:
+            return "DeviceAddressesUnavailable";
+        case RealizeError::SoleQueueUnusable:
+            return "SoleQueueUnusable";
+        case RealizeError::SoleQueueGraphicsWork:
+            return "SoleQueueGraphicsWork";
         }
 
         return "Invalid";
@@ -205,6 +224,7 @@ namespace
 
         if (error == RealizeError::Invalid)
         {
+            PrepareSoleQueue(*impl, inputs);
             PrepareAsyncCompute(*impl, inputs);
             error = CreateFrameSlots(*impl, inputs.FrameSlots);
         }
@@ -214,6 +234,7 @@ namespace
             return std::unexpected(error);
         }
 
+        CreateAddressBlocks(*impl, inputs.FrameSlots);
         CreateResources(*impl, inputs.Aliasing);
         error = PrepareTargets(*impl, inputs);
 
@@ -244,7 +265,7 @@ namespace
 
             const rhi::GpuTimersCreateInfo timersInfo
             {
-                .QueueFamily = inputs.Device.GetQueueFamilyIndices().Graphics,
+                .QueueFamily = impl->QueueFamily,
                 .BlockCount = (static_cast<uint32_t>(inputs.FrameSlots) + 1u) * blocksPerFrame,
                 .MaxScopesPerBlock = static_cast<uint32_t>(impl->Compiled.PassCount()),
             };
@@ -274,7 +295,7 @@ namespace
         return std::unique_ptr<Graph>(new Graph(std::move(impl)));
     }
 
-    Graph::Graph(std::unique_ptr<GraphImpl> _impl) noexcept : impl{ std::move(_impl) }
+    Graph::Graph(std::unique_ptr<GraphImpl> impl) noexcept : impl{ std::move(impl) }
     {
     }
 
@@ -310,6 +331,7 @@ namespace
         CreatePlacedRows(graph);
         PollRows(graph);
         PollPipelines(graph);
+        PollTimelineRegistration(graph);
 
         // the LoomFrame buffer must exist before a set names it; it is made at Realize, so this waits only at start
         const rhi::FutureState frameBuffer = graph.LoomFrameBuffer.State();
@@ -318,6 +340,16 @@ namespace
         if (graph.HasLoomFrame && frameBufferMissing)
         {
             return TickResult{ .Status = TickStatus::NothingToRun, .Ran = 0, .Skipped = graph.Compiled.PassCount() };
+        }
+
+        const ResourceReadiness addressBlocks = PollAddressBlocks(graph);
+
+        if (addressBlocks != ResourceReadiness::Complete)
+        {
+            const bool failed = addressBlocks == ResourceReadiness::Failed;
+            return TickResult{ .Status = failed ? TickStatus::Failed : TickStatus::NothingToRun,
+                               .Ran = 0,
+                               .Skipped = graph.Compiled.PassCount() };
         }
 
         const DecideHints hints{ .AllRecordable = graph.AllRowsRecordable, .AllPipelinesReady = graph.AllPipelinesReady };
@@ -372,6 +404,7 @@ namespace
             PlanQueues(graph.Compiled, queueInputs, graph.FrameIndex, graph.QueueSync, graph.Plan);
         }
 
+        FlushHostRows(graph, frameSlot);
         WriteDescriptors(graph, frameSlot);
 
         const uint64_t signalValue = graph.LastSignaled + 1u;
@@ -383,6 +416,7 @@ namespace
             return TickResult{ .Status = TickStatus::Failed, .Ran = 0, .Skipped = counts.Skipped };
         }
 
+        DropSubmittedWaits(graph);
         slot.SignaledValue = signalValue;
         graph.LastSignaled = signalValue;
 
@@ -411,6 +445,16 @@ namespace
         return WaitForTimeline(*impl, slot.SignaledValue, static_cast<uint64_t>(timeout.count()));
     }
 
+    void Graph::Write(ResourceKey<Buffer> resource, std::span<const std::byte> bytes, std::source_location where)
+    {
+        const int32_t changed = impl->Host.Write(resource.ToRef(), bytes, where, impl->Sink);
+
+        if (changed >= 0)
+        {
+            MarkRowChanged(impl->Compiled, changed, impl->Controls);
+        }
+    }
+
     void Graph::Supply(ResourceKey<Buffer> resource, rhi::ResourceFuture<GraphicsResource>&& future)
     {
         const int32_t row = impl->Compiled.ResourceIndexOf(resource.ToRef());
@@ -421,6 +465,19 @@ namespace
         }
 
         SupplyRow(*impl, row, std::move(future), rhi::ImageLayout::Undefined, rhi::GpuWait{});
+    }
+
+    void Graph::Supply(ResourceKey<Buffer> resource, rhi::ResourceFuture<GraphicsResource>&& future,
+                       const rhi::GpuWait& supplier_wait)
+    {
+        const int32_t row = impl->Compiled.ResourceIndexOf(resource.ToRef());
+
+        if (!IsImported(impl->Compiled.Data(), row, ResourceKind::Buffer))
+        {
+            return;
+        }
+
+        SupplyRow(*impl, row, std::move(future), rhi::ImageLayout::Undefined, supplier_wait);
     }
 
     void Graph::Supply(ResourceKey<Image> resource, rhi::ResourceFuture<GraphicsResource>&& future,
@@ -545,13 +602,14 @@ namespace
         CreatePlacedRows(graph);
         PollRows(graph);
         PollPipelines(graph);
+        PollTimelineRegistration(graph);
 
         const auto isReady = [](PipelineReadiness state)
         {
             return state == PipelineReadiness::Ready;
         };
 
-        if (!std::ranges::all_of(graph.PipelineStates, isReady))
+        if (!std::ranges::all_of(graph.PipelineStates, isReady) || PollAddressBlocks(graph) != ResourceReadiness::Complete)
         {
             return false;
         }
@@ -592,6 +650,12 @@ namespace
     {
         std::string text = loom::ExplainLastTick(impl->Compiled, impl->Plan);
         const FramePlan& plan = impl->Plan;
+
+        if (impl->ComputeOnly)
+        {
+            text += "every pass is on RealizeInputs::SoleQueue\n";
+            return text;
+        }
 
         const auto asyncPass = [](const FrozenPass& pass)
         {

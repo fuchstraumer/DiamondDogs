@@ -1,0 +1,771 @@
+#include "BiomeCohesion.hpp"
+#include "ClimateConstants.hpp"
+#include "ClimateGpuContext.hpp"
+#include "ClimateGpuRunner.hpp"
+#include "ClimateIo.hpp"
+#include "ClimateTypes.hpp"
+#include "DescriptorFile.hpp"
+#include "SphereMeshFV.hpp"
+#include "TileDownscale.hpp"
+#include "cli/CommandLine.hpp"
+#include <algorithm>
+#include <charconv>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <filesystem>
+#include <format>
+#include <iostream>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+
+namespace
+{
+    struct CliOptions
+    {
+        std::optional<std::filesystem::path> RunDir;
+        std::optional<int32_t> FrameIndex;
+        std::optional<std::filesystem::path> ElevBin;
+        std::optional<std::filesystem::path> OceanBin;
+        std::optional<std::filesystem::path> Descriptor;
+        std::optional<std::string> Scene;
+        std::filesystem::path OutDir;
+        int32_t Order{ 6 };
+        std::optional<double> S0;
+        std::optional<double> YearDays;
+        std::optional<double> ObliquityDeg;
+        std::optional<double> Eccentricity;
+        std::optional<double> RotMult;
+        std::optional<double> MassEarths;
+        std::optional<double> MolarMassGPerMol;
+        std::optional<double> Co2Bar;
+        std::optional<double> Ch4Bar;
+        std::optional<double> AerosolTau;
+        std::optional<double> MarineSulfateDelta;
+        std::optional<double> ExtraGreenhouse;
+        std::optional<double> WaterScale;
+        std::optional<double> RainReach;
+        std::optional<double> LandRecycling;
+        double RecycleElevKm{ 4.5 };
+        std::optional<double> StormTrackScale;
+        std::optional<double> HadleyWindScale;
+        std::optional<double> GreenhouseA;
+        std::optional<double> LandAlbedo;
+        std::optional<std::string> Biosphere;
+        std::optional<double> PlantAlbedo;
+        std::optional<double> StarTemperatureK;
+        std::optional<int32_t> BiomeK;
+        std::optional<double> BiomeGamma;
+        std::optional<std::string> TileCenter;
+        double TileSizeKm{ 768.0 };
+        int32_t TileGrid{ 256 };
+        std::optional<std::string> Spin;
+        std::string Fidelity{ "standard" };
+        bool TidalLock{ false };
+        bool IceCold{ false };
+        bool DryD{ false };
+        bool VerboseSolver{ false };
+        std::string Validation{ "none" };
+        std::string GpuCycle{ "v" };
+        std::string GpuProfile{ "bda" };
+    };
+
+    void PrintCliError(const foundation::cli::CliResult& result, const foundation::cli::CommandLine& cmd);
+    [[nodiscard]] bool TryLoadRecordedPlanetFromRunDir(const std::filesystem::path& run_dir,
+                                                       planet::PlanetDescriptor& out_descriptor,
+                                                       std::string& out_error);
+}
+
+int main(int argc, char** argv)
+{
+    CliOptions opts{};
+    foundation::cli::CommandLine cmd(std::span<char* const>{ argv, static_cast<size_t>(argc) });
+    foundation::cli::FlagSet flags("PlanetClimate");
+
+    flags
+        .Value("run", opts.RunDir, "dir", "Continuum sphere capture directory.")
+        .Value("frame", opts.FrameIndex, foundation::cli::ValueRange<int32_t>{ 0, 1'000'000 }, "N",
+               "Zero-based raw frame index.")
+        .Value("elev-bin", opts.ElevBin, "file", "Raw float32 elev_km file.")
+        .Value("ocean-bin", opts.OceanBin, "file", "Raw uint8 connected_ocean file.")
+        .Value("descriptor", opts.Descriptor, "file", "Planet descriptor JSON file.")
+        .Value("scene", opts.Scene, "name", "Synthetic scene: aquaplanet or two_island.")
+        .Value("out", opts.OutDir, "dir", "Output climate directory.")
+        .Require("out")
+        .Value("order", opts.Order, foundation::cli::ValueRange<int32_t>{ 2, 8 }, "O",
+               "HEALPix order (default 6).")
+        .Value("s0", opts.S0, foundation::cli::ValueRange<double>{ 100.0, 10000.0 }, "W/m2",
+               "Solar constant S0 (default 1360).")
+        .Value("year-days", opts.YearDays, foundation::cli::ValueRange<double>{ 0.1, 100000.0 }, "d",
+               "Orbital period in Earth days (default 365.25).")
+        .Value("obliquity", opts.ObliquityDeg, foundation::cli::ValueRange<double>{ 0.0, 90.0 }, "deg",
+               "Axial obliquity in degrees (default 23.45).")
+        .Value("ecc", opts.Eccentricity, foundation::cli::ValueRange<double>{ 0.0, 0.9 }, "e",
+               "Orbital eccentricity (default 0.0).")
+        .Value("rot-mult", opts.RotMult, foundation::cli::ValueRange<double>{ 0.002, 16.0 }, "m",
+               "Rotation rate multiplier relative to Earth (default 1.0).")
+        .Value("mass-earths", opts.MassEarths, foundation::cli::ValueRange<double>{ 0.001, 20.0 }, "M_E",
+               "Planet mass in Earth masses for derived gravity (default 1.0).")
+        .Value("molar-mass", opts.MolarMassGPerMol, foundation::cli::ValueRange<double>{ 2.0, 150.0 }, "g/mol",
+               "Mean atmospheric molar mass in g/mol (default 28.97).")
+        .Value("co2-bar", opts.Co2Bar, foundation::cli::ValueRange<double>{ 0.0, 100.0 }, "bar",
+               "CO2 partial pressure in bar (default 4e-4).")
+        .Value("ch4-bar", opts.Ch4Bar, foundation::cli::ValueRange<double>{ 0.0, 10.0 }, "bar",
+               "CH4 partial pressure in bar (default 0).")
+        .Value("aerosol-tau", opts.AerosolTau, foundation::cli::ValueRange<double>{ 0.0, 20.0 }, "tau",
+               "Stratospheric aerosol optical depth (default 0).")
+        .Value("marine-sulfate-delta", opts.MarineSulfateDelta, foundation::cli::ValueRange<double>{ -0.35, 0.45 }, "da",
+               "Ice-free ocean cloud albedo shift for marine cloud brightening (default 0).")
+        .Value("extra-greenhouse", opts.ExtraGreenhouse, foundation::cli::ValueRange<double>{ -100.0, 200.0 }, "W/m2",
+               "Additional longwave greenhouse forcing in W/m2 (default 0).")
+        .Value("spin", opts.Spin, "free|locked-star|locked-planet",
+               "Spin state (default free; locked-planet keeps sunrise).")
+        .Value("fidelity", opts.Fidelity, "fast|standard",
+               "Climate solver fidelity tier (default standard).")
+        .Value("water-scale", opts.WaterScale, foundation::cli::ValueRange<double>{ 0.05, 5.0 }, "s",
+               "Water inventory / evaporation scale (default 1.0).")
+        .Value("rain-reach", opts.RainReach, foundation::cli::ValueRange<double>{ 0.05, 20.0 }, "s",
+               "Linear multiplier on continental rain reach (default 1.0).")
+        .Value("land-recycling", opts.LandRecycling, foundation::cli::ValueRange<double>{ 0.0, 0.95 }, "r",
+               "Max land evapotranspiration recycling fraction (default 0.65).")
+        .Value("recycle-elev-km", opts.RecycleElevKm, foundation::cli::ValueRange<double>{ 0.25, 50.0 }, "km",
+               "Elevation e-folding scale height for land recycling in km (default 4.5).")
+        .Value("storm-track", opts.StormTrackScale, foundation::cli::ValueRange<double>{ 0.0, 5.0 }, "s",
+               "Baroclinic mid-latitude storm-track strength (1.0=physical, 0.0=off).")
+        .Value("hadley-wind-scale", opts.HadleyWindScale, foundation::cli::ValueRange<double>{ 0.1, 3.0 }, "s",
+               "Hadley surface trade-wind art-direction multiplier (1.0=physical).")
+        .Value("greenhouse-a", opts.GreenhouseA, foundation::cli::ValueRange<double>{ 40.0, 280.0 }, "W/m2",
+               "OLR intercept A in W/m2 (default 203.3). Low values are a thick greenhouse.")
+        .Value("land-albedo", opts.LandAlbedo, foundation::cli::ValueRange<double>{ 0.05, 0.6 }, "a",
+               "Override bare clear-sky land albedo (default: per-cell geology or 0.24 crust).")
+        .Value("biosphere", opts.Biosphere, "none|lichen|vascular",
+               "Dynamic surface biosphere feedback mode (default vascular).")
+        .Value("plant-albedo", opts.PlantAlbedo, foundation::cli::ValueRange<double>{ 0.04, 0.50 }, "a",
+               "Override vegetated canopy clear-sky albedo (default: star-adapted from --star-temp).")
+        .Value("star-temp", opts.StarTemperatureK, foundation::cli::ValueRange<double>{ 2000.0, 50000.0 }, "K",
+               "Star temperature (default 5770). Ice absorbs more of the light of a red star.")
+        .Value("biome-k", opts.BiomeK, foundation::cli::ValueRange<int32_t>{ 0, 5 }, "K",
+               "Biome cohesion cluster count (0=disabled, 1=ES2 single-identity, 2..5=hybrid).")
+        .Value("biome-gamma", opts.BiomeGamma, foundation::cli::ValueRange<double>{ 0.0, 1.0 }, "g",
+               "Biome cohesion compression factor (1.0=physical, 0.15..0.35=ES2).")
+        .Value("tile-center", opts.TileCenter, "lat,lon", "Fine-tile center coordinates in degrees.")
+        .Value("tile-size-km", opts.TileSizeKm, foundation::cli::ValueRange<double>{ 64.0, 4000.0 }, "km",
+               "Fine-tile interior width/height in km (default 768).")
+        .Value("tile-grid", opts.TileGrid, foundation::cli::ValueRange<int32_t>{ 16, 1024 }, "N",
+               "Fine-tile interior resolution (default 256).")
+        .Toggle("tidal-lock", opts.TidalLock, "Enable synchronous tidal-lock insolation.")
+        .Toggle("ice-cold", opts.IceCold, "Start Picard iteration from cold snowball albedo.")
+        .Toggle("dry-d", opts.DryD, "Use dry North diffusivity (0.649) instead of moist D.")
+        .Toggle("verbose-solver", opts.VerboseSolver, "Log per-solve iteration count, residual, and wall time.")
+        .Value("validation", opts.Validation, "full|none", "Vulkan validation mode (default none).")
+        .Value("gpu-cycle", opts.GpuCycle, "v|w", "GPU multigrid cycle kind (default v).")
+        .Value("gpu-profile", opts.GpuProfile, "bda|bound", "GPU shader binding profile (default bda).");
+
+    const foundation::cli::CliResult claimRes = cmd.Claim(flags);
+
+    if (!claimRes.Succeeded())
+    {
+        PrintCliError(claimRes, cmd);
+        return 1;
+    }
+
+    const foundation::cli::CliResult finishRes = cmd.Finish();
+
+    if (finishRes.Code == foundation::cli::CliCode::HelpRequested)
+    {
+        std::cout << cmd.Usage();
+        return 0;
+    }
+
+    if (!finishRes.Succeeded())
+    {
+        PrintCliError(finishRes, cmd);
+        return 1;
+    }
+
+    planet::climate::GenotypeParams params{};
+    int32_t biomeK = 0;
+    double biomeGamma = 1.0;
+
+    if (opts.Descriptor.has_value())
+    {
+        const planet::DescriptorResult descRes = planet::LoadPlanetDescriptor(*opts.Descriptor);
+
+        if (!descRes.Succeeded())
+        {
+            for (const planet::DescriptorIssue& issue : descRes.Issues)
+            {
+                std::cerr << std::format("PlanetClimate: descriptor [{}] {}: {}\n",
+                                         planet::ToString(issue.Kind),
+                                         issue.Field,
+                                         issue.Message);
+            }
+
+            return 1;
+        }
+
+        planet::climate::ApplyDescriptorToGenotypeParams(descRes.Descriptor, params);
+        biomeK = descRes.Descriptor.Art.BiomeCount;
+        biomeGamma = descRes.Descriptor.Art.BiomeSpread;
+    }
+    else if (opts.RunDir.has_value())
+    {
+        planet::PlanetDescriptor recordedDesc{};
+        std::string recordedErr;
+
+        if (TryLoadRecordedPlanetFromRunDir(*opts.RunDir, recordedDesc, recordedErr))
+        {
+            planet::climate::ApplyDescriptorToGenotypeParams(recordedDesc, params);
+            biomeK = recordedDesc.Art.BiomeCount;
+            biomeGamma = recordedDesc.Art.BiomeSpread;
+        }
+        else if (!recordedErr.empty())
+        {
+            std::cerr << std::format("PlanetClimate: recorded planet descriptor in '{}': {}\n",
+                                     opts.RunDir->string(),
+                                     recordedErr);
+            return 1;
+        }
+    }
+
+    if (opts.S0.has_value())
+    {
+        params.S0 = *opts.S0;
+    }
+
+    if (opts.YearDays.has_value())
+    {
+        params.YearDays = *opts.YearDays;
+    }
+
+    if (opts.ObliquityDeg.has_value())
+    {
+        params.ObliquityDeg = *opts.ObliquityDeg;
+    }
+
+    if (opts.Eccentricity.has_value())
+    {
+        params.Eccentricity = *opts.Eccentricity;
+    }
+
+    if (opts.RotMult.has_value())
+    {
+        params.RotationRateRadS *= *opts.RotMult;
+    }
+
+    if (opts.MassEarths.has_value())
+    {
+        params.MassEarths = *opts.MassEarths;
+    }
+
+    if (opts.MolarMassGPerMol.has_value())
+    {
+        params.MolarMassGPerMol = *opts.MolarMassGPerMol;
+    }
+
+    if (opts.Co2Bar.has_value())
+    {
+        params.CO2Bar = *opts.Co2Bar;
+    }
+
+    if (opts.Ch4Bar.has_value())
+    {
+        params.CH4Bar = *opts.Ch4Bar;
+    }
+
+    if (opts.AerosolTau.has_value())
+    {
+        params.StratosphericAerosolTau = *opts.AerosolTau;
+    }
+
+    if (opts.MarineSulfateDelta.has_value())
+    {
+        params.MarineSulfateAlbedoDelta = *opts.MarineSulfateDelta;
+    }
+
+    if (opts.ExtraGreenhouse.has_value())
+    {
+        params.GreenhouseA = 203.3 - *opts.ExtraGreenhouse;
+    }
+
+    if (opts.WaterScale.has_value())
+    {
+        params.WaterInventoryScale = *opts.WaterScale;
+    }
+
+    if (opts.RainReach.has_value())
+    {
+        params.RainReachScale = *opts.RainReach;
+    }
+
+    if (opts.LandRecycling.has_value())
+    {
+        params.LandRecyclingMax = *opts.LandRecycling;
+    }
+
+    if (opts.StormTrackScale.has_value())
+    {
+        params.StormTrackScale = *opts.StormTrackScale;
+    }
+
+    if (opts.HadleyWindScale.has_value())
+    {
+        params.HadleyWindScale = *opts.HadleyWindScale;
+    }
+
+    if (opts.GreenhouseA.has_value())
+    {
+        params.GreenhouseA = *opts.GreenhouseA;
+    }
+
+    if (opts.StarTemperatureK.has_value())
+    {
+        params.StarTemperatureK = *opts.StarTemperatureK;
+    }
+
+    if (opts.BiomeK.has_value())
+    {
+        biomeK = *opts.BiomeK;
+    }
+
+    if (opts.BiomeGamma.has_value())
+    {
+        biomeGamma = *opts.BiomeGamma;
+    }
+
+    params.RecycleScaleHeightKm = opts.RecycleElevKm;
+
+    if (opts.LandAlbedo.has_value())
+    {
+        params.LandAlbedo = *opts.LandAlbedo;
+        params.UseCustomLandAlbedo = true;
+    }
+
+    if (opts.Biosphere.has_value())
+    {
+        if (*opts.Biosphere == "none")
+        {
+            params.Biosphere = planet::climate::BiosphereMode::None;
+        }
+        else if (*opts.Biosphere == "lichen")
+        {
+            params.Biosphere = planet::climate::BiosphereMode::Lichen;
+        }
+        else if (*opts.Biosphere == "vascular")
+        {
+            params.Biosphere = planet::climate::BiosphereMode::Vascular;
+        }
+        else
+        {
+            std::cerr << std::format(
+                "PlanetClimate: invalid --biosphere '{}' (expected none, lichen, or vascular)\n",
+                *opts.Biosphere);
+            return 1;
+        }
+    }
+
+    if (opts.PlantAlbedo.has_value())
+    {
+        params.PlantAlbedo = *opts.PlantAlbedo;
+        params.UseCustomPlantAlbedo = true;
+    }
+
+    params.IceStartCold = opts.IceCold;
+    params.UseMoistD = !opts.DryD;
+
+    if (opts.Spin.has_value())
+    {
+        if (*opts.Spin == "free")
+        {
+            params.Spin = opts.TidalLock
+                ? planet::climate::SpinMode::LockedToStar
+                : planet::climate::SpinMode::Free;
+            params.TidalLock = opts.TidalLock;
+        }
+        else if (*opts.Spin == "locked-star")
+        {
+            params.Spin = planet::climate::SpinMode::LockedToStar;
+            params.TidalLock = true;
+        }
+        else if (*opts.Spin == "locked-planet")
+        {
+            params.Spin = planet::climate::SpinMode::LockedToPlanet;
+            params.TidalLock = false;
+        }
+        else
+        {
+            std::cerr << std::format(
+                "PlanetClimate: invalid --spin '{}' (expected free, locked-star, or locked-planet)\n",
+                *opts.Spin);
+            return 1;
+        }
+    }
+    else if (opts.TidalLock)
+    {
+        params.Spin = planet::climate::SpinMode::LockedToStar;
+        params.TidalLock = true;
+    }
+
+    if (opts.Fidelity == "fast")
+    {
+        params.Fidelity = planet::climate::FidelityTier::Fast;
+    }
+    else if (opts.Fidelity == "standard")
+    {
+        params.Fidelity = planet::climate::FidelityTier::Standard;
+    }
+    else if (opts.Fidelity == "deep")
+    {
+        std::cerr << "PlanetClimate: --fidelity=deep multi-year backend is not implemented yet\n";
+        return 1;
+    }
+    else
+    {
+        std::cerr << std::format("PlanetClimate: invalid --fidelity '{}' (expected fast or standard)\n",
+                                 opts.Fidelity);
+        return 1;
+    }
+
+    const uint32_t order = static_cast<uint32_t>(opts.Order);
+    const auto tStart = std::chrono::steady_clock::now();
+
+    planet::climate::ClimateResult<planet::climate::SphereMeshFV> meshRes =
+        planet::climate::BuildSphereMeshFV(order, params.RadiusKm);
+
+    if (!meshRes.has_value())
+    {
+        std::cerr << std::format("PlanetClimate: mesh build failed ({})\n",
+                                 planet::climate::ToString(meshRes.error()));
+        return 1;
+    }
+
+    const planet::climate::SphereMeshFV& mesh = *meshRes;
+    planet::climate::ClimateMask mask{};
+
+    if (opts.RunDir.has_value())
+    {
+        const int32_t frameIdx = opts.FrameIndex.value_or(0);
+        planet::climate::ClimateResult<planet::climate::ClimateMask> maskRes =
+            planet::climate::LoadMaskFromContinuumFrame(*opts.RunDir, frameIdx, order);
+
+        if (!maskRes.has_value())
+        {
+            std::cerr << std::format("PlanetClimate: failed to load continuum frame ({})\n",
+                                     planet::climate::ToString(maskRes.error()));
+            return 1;
+        }
+
+        mask = std::move(*maskRes);
+    }
+    else if (opts.ElevBin.has_value() && opts.OceanBin.has_value())
+    {
+        planet::climate::ClimateResult<planet::climate::ClimateMask> maskRes =
+            planet::climate::LoadMaskFromRawFiles(*opts.ElevBin, *opts.OceanBin, order);
+
+        if (!maskRes.has_value())
+        {
+            std::cerr << std::format("PlanetClimate: failed to load raw mask files ({})\n",
+                                     planet::climate::ToString(maskRes.error()));
+            return 1;
+        }
+
+        mask = std::move(*maskRes);
+    }
+    else if (opts.Scene.has_value() && *opts.Scene == "two_island")
+    {
+        mask = planet::climate::BuildTwoIslandMask(mesh);
+    }
+    else
+    {
+        mask = planet::climate::BuildAquaplanetMask(mesh);
+    }
+
+    planet::climate::SolverParams solverParams{};
+    solverParams.RelativeTolerance = 1e-6;
+    solverParams.MaxIterations = 120;
+    solverParams.VerboseStats = opts.VerboseSolver;
+
+    const bool valFull = (opts.Validation == "full");
+    const bool valNone = (opts.Validation == "none");
+
+    if (!valFull && !valNone)
+    {
+        std::cerr << std::format("PlanetClimate: invalid --validation '{}' (expected full or none)\n",
+                                 opts.Validation);
+        return 1;
+    }
+
+    const bool cycleW = (opts.GpuCycle == "w");
+    const bool cycleV = (opts.GpuCycle == "v");
+
+    if (!cycleW && !cycleV)
+    {
+        std::cerr << std::format("PlanetClimate: invalid --gpu-cycle '{}' (expected v or w)\n", opts.GpuCycle);
+        return 1;
+    }
+
+    const bool profileBda = (opts.GpuProfile == "bda");
+    const bool profileBound = (opts.GpuProfile == "bound");
+
+    if (!profileBda && !profileBound)
+    {
+        std::cerr << std::format("PlanetClimate: invalid --gpu-profile '{}' (expected bda or bound)\n",
+                                 opts.GpuProfile);
+        return 1;
+    }
+
+    planet::climate::gpu::ClimateGpuContext gpuCtx{};
+    const planet::climate::gpu::ClimateGpuContextConfig gpuCfg
+    {
+        .Order = order,
+        .PreSweeps = solverParams.PreSmoothSweeps,
+        .PostSweeps = solverParams.PostSmoothSweeps,
+        .CycleKind = cycleW ? planet::solver::GpuCycleKind::WCycle : planet::solver::GpuCycleKind::VCycle,
+        .WCycleStartLevel = 1,
+        .Validation = valFull ? planet::climate::gpu::ClimateGpuValidation::Full
+                              : planet::climate::gpu::ClimateGpuValidation::None,
+        .Profile = profileBda ? planet::climate::gpu::ClimateGpuProfile::DeviceAddress
+                              : planet::climate::gpu::ClimateGpuProfile::Bound,
+        .CommandLineArgs = std::span<char* const>{ argv, static_cast<size_t>(argc) },
+    };
+
+    if (!gpuCtx.Initialize(gpuCfg))
+    {
+        std::cerr << "PlanetClimate: GPU context initialization failed\n";
+        return 1;
+    }
+
+    planet::climate::gpu::ClimateGpuRunner gpuRunner(gpuCtx);
+    planet::climate::ClimateResult<planet::climate::ClimateStateM3> stateRes =
+        gpuRunner.SolveGlobalClimateM3OnGpu(mesh, mask, params, solverParams);
+
+    if (!stateRes.has_value())
+    {
+        std::cerr << std::format("PlanetClimate: GPU climate solve failed ({})\n",
+                                 planet::climate::ToString(stateRes.error()));
+        return 1;
+    }
+
+    const planet::climate::ClimateError writeErr =
+        planet::climate::WriteClimateStateM3(opts.OutDir, mesh, mask, params, *stateRes);
+
+    if (writeErr != planet::climate::ClimateError::Success)
+    {
+        std::cerr << std::format("PlanetClimate: write failed ({})\n",
+                                 planet::climate::ToString(writeErr));
+        return 1;
+    }
+
+    planet::climate::BiomeCohesionParams bcParams{};
+    bcParams.ClusterCount = biomeK;
+    bcParams.CohesionGamma = biomeGamma;
+    planet::climate::ClimateResult<planet::climate::BiomeCohesionState> bcRes =
+        planet::climate::ComputeBiomeCohesion(mesh, mask, *stateRes, bcParams);
+
+    if (!bcRes.has_value())
+    {
+        std::cerr << std::format("PlanetClimate: biome cohesion failed ({})\n",
+                                 planet::climate::ToString(bcRes.error()));
+        return 1;
+    }
+
+    const planet::climate::ClimateError bcWriteErr =
+        planet::climate::WriteBiomeCohesionState(opts.OutDir, bcParams, *bcRes);
+
+    if (bcWriteErr != planet::climate::ClimateError::Success)
+    {
+        std::cerr << std::format("PlanetClimate: biome write failed ({})\n",
+                                 planet::climate::ToString(bcWriteErr));
+        return 1;
+    }
+
+    if (opts.TileCenter.has_value())
+    {
+        double centerLat = 0.0;
+        double centerLon = 0.0;
+        const std::string& centerStr = *opts.TileCenter;
+        const size_t commaPos = centerStr.find(',');
+
+        if (commaPos == std::string::npos)
+        {
+            std::cerr << "PlanetClimate: --tile-center must be lat,lon\n";
+            return 1;
+        }
+
+        const char* p0 = centerStr.data();
+        const char* pComma = centerStr.data() + commaPos;
+        const char* pEnd = centerStr.data() + centerStr.size();
+        const std::from_chars_result rLat = std::from_chars(p0, pComma, centerLat);
+        const std::from_chars_result rLon = std::from_chars(pComma + 1, pEnd, centerLon);
+
+        if (rLat.ec != std::errc{} || rLon.ec != std::errc{})
+        {
+            std::cerr << "PlanetClimate: failed to parse --tile-center\n";
+            return 1;
+        }
+
+        const int32_t haloCells = std::max(16, opts.TileGrid / 8);
+
+        planet::climate::ClimateResult<planet::climate::TileGridInput> gridRes =
+            planet::climate::BuildGnomonicTileGrid(centerLat,
+                                                   centerLon,
+                                                   opts.TileSizeKm,
+                                                   opts.TileGrid,
+                                                   haloCells);
+
+        if (!gridRes.has_value())
+        {
+            std::cerr << std::format("PlanetClimate: tile grid failed ({})\n",
+                                     planet::climate::ToString(gridRes.error()));
+            return 1;
+        }
+
+        if (opts.RunDir.has_value())
+        {
+            const int32_t frameIdx = opts.FrameIndex.value_or(0);
+            const planet::climate::ClimateError elevErr =
+                planet::climate::SampleElevFromContinuumFrame(*opts.RunDir, frameIdx, *gridRes);
+
+            if (elevErr != planet::climate::ClimateError::Success)
+            {
+                std::cerr << std::format("PlanetClimate: tile elev sample failed ({})\n",
+                                         planet::climate::ToString(elevErr));
+                return 1;
+            }
+        }
+
+        planet::climate::ClimateResult<planet::climate::TileClimateOutput> tileRes =
+            planet::climate::DownscaleTileClimate(mesh, *stateRes, params, *gridRes);
+
+        if (!tileRes.has_value())
+        {
+            std::cerr << std::format("PlanetClimate: tile downscale failed ({})\n",
+                                     planet::climate::ToString(tileRes.error()));
+            return 1;
+        }
+
+        const planet::climate::ClimateError tileWriteErr =
+            planet::climate::WriteTileClimateOutput(opts.OutDir, *gridRes, *tileRes, centerLat, centerLon);
+
+        if (tileWriteErr != planet::climate::ClimateError::Success)
+        {
+            std::cerr << std::format("PlanetClimate: tile write failed ({})\n",
+                                     planet::climate::ToString(tileWriteErr));
+            return 1;
+        }
+
+        std::cout << std::format("PlanetClimate tile (geods): {}x{} (+{} halo), {:.1f} ms\n",
+                                 tileRes->Width,
+                                 tileRes->Height,
+                                 haloCells,
+                                 tileRes->SolveTimeMs);
+    }
+
+    const double totalMs = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - tStart).count();
+    const planet::climate::ClimateStateM2& st = stateRes->Base;
+    const planet::climate::MoistureState& ms = stateRes->Moisture;
+    const planet::climate::NonDimNumbers& nd = st.Ledger.NonDim;
+    std::cout << std::format(
+        "PlanetClimate: o{} ({} cells), picard={}, D_eff={:.3f}, oht_peak={:.3f} PW, moc={:.3f} PW, "
+        "Fo_mean={:.2e} W/m2, w_E_max={:.3f} m/day, P_mean={:.3f} m/yr, P_land={:.3f} m/yr, E_ocean={:.3f} m/yr, "
+        "wb_err={:.4f}%, wet_land={:.3f}, m2={:.1f} ms, m3={:.1f} ms, total={:.1f} ms -> {}\n",
+        st.Order,
+        st.CellCount,
+        st.PicardIterations,
+        st.EffectiveDiffusivityD,
+        st.Ocean.PeakMeridionalOhtPW,
+        st.Ocean.MocOhtPW,
+        st.Ocean.HeatFluxMeanWM2,
+        st.Ocean.UpwellingMaxMDay,
+        ms.PrecipMeanMYr,
+        ms.PrecipLandMeanMYr,
+        ms.EvapOceanMeanMYr,
+        ms.WaterBalanceRelErr * 100.0,
+        ms.WetShareLandMean,
+        st.SolveTimeMs,
+        ms.SolveTimeMs,
+        totalMs,
+        opts.OutDir.string());
+    std::cout << std::format(
+        "PlanetClimate ledger: fidelity={}, spin={}, torque={:.3e} N/m2, heat_imb={:.3f} W/m2, "
+        "wb_err={:.4f}%, Rt={:.3e}, Sc={:.2f}, G={:.3e}, Lambda={:.3f}, k={:.3f}, "
+        "twave/trad={:.3e}, trad/Porb={:.3e}\n",
+        planet::climate::ToString(params.Fidelity),
+        planet::climate::ToString(params.Spin),
+        st.Ledger.NetTorque,
+        st.Ledger.HeatImbalanceWM2,
+        st.Ledger.WaterBalanceRelErr * 100.0,
+        nd.ThermalRossbyRt,
+        nd.SupercriticalitySc,
+        nd.ShallowWaterG,
+        nd.WtgLambda,
+        nd.RossbyWavenumberK,
+        nd.WaveToRadRatio,
+        nd.RadToOrbRatio);
+    return 0;
+}
+
+namespace
+{
+    void PrintCliError(const foundation::cli::CliResult& result, const foundation::cli::CommandLine& cmd)
+    {
+        if (result.Flag.empty())
+        {
+            std::cerr << std::format("PlanetClimate: {} ({})\n\n",
+                                     result.Detail,
+                                     foundation::cli::ToString(result.Code));
+        }
+        else
+        {
+            std::cerr << std::format("PlanetClimate: {}: {} ({})\n\n",
+                                     result.Flag,
+                                     result.Detail,
+                                     foundation::cli::ToString(result.Code));
+        }
+
+        std::cerr << cmd.Usage();
+    }
+
+    bool TryLoadRecordedPlanetFromRunDir(const std::filesystem::path& run_dir,
+                                         planet::PlanetDescriptor& out_descriptor,
+                                         std::string& out_error)
+    {
+        const std::filesystem::path rawFramesPath = run_dir / "raw_frames.json";
+
+        if (!std::filesystem::exists(rawFramesPath))
+        {
+            return false;
+        }
+
+        const std::optional<planet::DescriptorResult> recorded = planet::LoadRecordedPlanet(rawFramesPath);
+
+        if (!recorded.has_value())
+        {
+            return false;
+        }
+
+        if (!recorded->Succeeded())
+        {
+            if (!recorded->Issues.empty())
+            {
+                const planet::DescriptorIssue& issue = recorded->Issues.front();
+                out_error = std::format("[{}] {}: {}",
+                                        planet::ToString(issue.Kind),
+                                        issue.Field,
+                                        issue.Message);
+            }
+            else
+            {
+                out_error = "failed to parse recorded planet descriptor";
+            }
+
+            return false;
+        }
+
+        out_descriptor = recorded->Descriptor;
+        return true;
+    }
+}

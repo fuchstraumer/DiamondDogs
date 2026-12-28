@@ -5,7 +5,7 @@ __include Sphere.Common;
 // =============================================================================
 // 9. Multigrid-preconditioned BiCGStab (Opus, 2026-12-06)
 // =============================================================================
-// The operator is the one the PT solve uses: PtCellGradCS and PtEdgeTractionCS give the edge tractions of the
+// The operator is in Operator.slang: PtCellGradCS and PtEdgeTractionCS give the edge tractions of the
 // operator input, and A x = a x - div(tau(x)) on land cells. Each multigrid level runs the same kernels on its own
 // buffers (the level prefix picks them). The design and its tests are in
 // applications/PlanetGen/scripts/continuum/mg_sphere_proto.py.
@@ -31,18 +31,12 @@ internal float ProlongWeight(uint fine_cell, uint slot)
 {
     const float norm = FineProlongNormIn[fine_cell];
 
-    if (FineCoeffIn[fine_cell].x <= 0.0f || norm <= 0.0f)
+    if (FineCellCoeffIn[fine_cell].x <= 0.0f || norm <= 0.0f)
     {
         return 0.0f;
     }
 
     return FineProlongWIn[fine_cell][slot] / norm;
-}
-
-internal float SafeDivide(float num, float den)
-{
-    const float mag = max(abs(den), k_TinyEps);
-    return num / ((den < 0.0f) ? -mag : mag);
 }
 
 // Coarse coefficients from the 4 children (nested HEALPix: children of J are 4J..4J+3). A coarse cell is land when any
@@ -66,7 +60,7 @@ void MgCoarsenCS(uint3 tid : SV_DispatchThreadID)
     [unroll]
     for (uint c = 0u; c < 4u; ++c)
     {
-        const float4 child = FineCoeffIn[idx * 4u + c];
+        const float4 child = FineCellCoeffIn[idx * 4u + c];
 
         if (child.x > 0.0f)
         {
@@ -99,7 +93,7 @@ void MgProlongNormCS(uint3 tid : SV_DispatchThreadID)
     [unroll]
     for (uint s = 0u; s < 4u; ++s)
     {
-        norm += (CoarseCoeffIn[src[s]].x > 0.0f) ? w[s] : 0.0f;
+        norm += (CoarseCellCoeffIn[src[s]].x > 0.0f) ? w[s] : 0.0f;
     }
 
     ProlongNormOut[idx] = norm;
@@ -131,7 +125,7 @@ void MgRestrictCS(uint3 tid : SV_DispatchThreadID)
     for (uint e = begin; e < end; ++e)
     {
         const uint2 entry = RestrictListIn[e];
-        acc += ProlongWeight(entry.x, entry.y) * FineRIn[entry.x].xyz;
+        acc += ProlongWeight(entry.x, entry.y) * FineMgRIn[entry.x].xyz;
     }
 
     MgBOut[idx] = float4(ProjectTangent(acc, CellPosIn[idx].xyz), 0.0f);
@@ -162,9 +156,9 @@ void MgProlongAddCS(uint3 tid : SV_DispatchThreadID)
     [unroll]
     for (uint s = 0u; s < 4u; ++s)
     {
-        if (CoarseCoeffIn[src[s]].x > 0.0f)
+        if (CoarseCellCoeffIn[src[s]].x > 0.0f)
         {
-            e += w[s] * CoarseXIn[src[s]].xyz;
+            e += w[s] * CoarseMgXIn[src[s]].xyz;
         }
     }
 
@@ -253,8 +247,8 @@ void BicgUpdatePCS(uint3 tid : SV_DispatchThreadID)
         return;
     }
 
-    const float beta = BicgScalarsIn[9];
-    const float omega = BicgScalarsIn[2];
+    const float beta = BicgScalarsIn[k_BicgSlotBeta];
+    const float omega = BicgScalarsIn[k_BicgSlotOmega];
     BiP[idx] = float4(BiRIn[idx].xyz + beta * (BiP[idx].xyz - omega * BiVIn[idx].xyz), 0.0f);
 }
 
@@ -267,7 +261,7 @@ void BicgUpdateSCS(uint3 tid : SV_DispatchThreadID)
 
     if (idx < Uniforms.CellCount)
     {
-        BiSOut[idx] = float4(BiRIn[idx].xyz - BicgScalarsIn[1] * BiVIn[idx].xyz, 0.0f);
+        BiSOut[idx] = float4(BiRIn[idx].xyz - BicgScalarsIn[k_BicgSlotAlpha] * BiVIn[idx].xyz, 0.0f);
     }
 }
 
@@ -283,8 +277,8 @@ void BicgUpdateXRCS(uint3 tid : SV_DispatchThreadID)
         return;
     }
 
-    const float alpha = BicgScalarsIn[1];
-    const float omega = BicgScalarsIn[2];
+    const float alpha = BicgScalarsIn[k_BicgSlotAlpha];
+    const float omega = BicgScalarsIn[k_BicgSlotOmega];
 
     if (CellCoeffIn[idx].x > 0.0f)
     {
@@ -303,26 +297,14 @@ void DotPartialCS(uint3 tid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID
 
     if (idx < Uniforms.CellCount && CellCoeffIn[idx].x > 0.0f)
     {
-        acc = dot(DotAIn[idx].xyz, DotBIn[idx].xyz);
+        acc = SolverDot3(DotAIn[idx].xyz, DotBIn[idx].xyz);
     }
 
-    gs_Norm[gtid.x] = acc;
-    GroupMemoryBarrierWithGroupSync();
-
-    [unroll]
-    for (uint stride = 128u; stride > 0u; stride >>= 1u)
-    {
-        if (gtid.x < stride)
-        {
-            gs_Norm[gtid.x] += gs_Norm[gtid.x + stride];
-        }
-
-        GroupMemoryBarrierWithGroupSync();
-    }
+    const float total = SolverWorkgroupSumFloat(acc, gtid.x);
 
     if (gtid.x == 0u)
     {
-        PartialNormOut[gid.x] = gs_Norm[0];
+        PartialNormOut[gid.x] = total;
     }
 }
 
@@ -330,30 +312,11 @@ void DotPartialCS(uint3 tid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID
 [numthreads(256, 1, 1)]
 void DotFinishCS(uint3 gtid : SV_GroupThreadID, uniform uint partialCount, uniform uint slot)
 {
-    float acc = 0.0f;
-
-    for (uint idx = gtid.x; idx < partialCount; idx += 256u)
-    {
-        acc += PartialNormIn[idx];
-    }
-
-    gs_Norm[gtid.x] = acc;
-    GroupMemoryBarrierWithGroupSync();
-
-    [unroll]
-    for (uint stride = 128u; stride > 0u; stride >>= 1u)
-    {
-        if (gtid.x < stride)
-        {
-            gs_Norm[gtid.x] += gs_Norm[gtid.x + stride];
-        }
-
-        GroupMemoryBarrierWithGroupSync();
-    }
+    const float total = SolverFinishSumFloat(PartialNormIn, partialCount, gtid.x);
 
     if (gtid.x == 0u)
     {
-        BicgScalars[slot] = gs_Norm[0];
+        BicgScalars[slot] = total;
     }
 }
 
@@ -363,24 +326,6 @@ void DotFinishCS(uint3 gtid : SV_GroupThreadID, uniform uint partialCount, unifo
 [numthreads(1, 1, 1)]
 void BicgScalarsCS(uniform uint mode)
 {
-    switch (mode)
-    {
-    case 0u:
-        BicgScalars[0] = 1.0f;
-        BicgScalars[1] = 1.0f;
-        BicgScalars[2] = 1.0f;
-        BicgScalars[9] = 0.0f;
-        break;
-    case 1u:
-        BicgScalars[9] = SafeDivide(BicgScalars[3], BicgScalars[0]) * SafeDivide(BicgScalars[1], BicgScalars[2]);
-        BicgScalars[0] = BicgScalars[3];
-        break;
-    case 2u:
-        BicgScalars[1] = SafeDivide(BicgScalars[0], BicgScalars[4]);
-        break;
-    default:
-        BicgScalars[2] = SafeDivide(BicgScalars[5], BicgScalars[6]);
-        break;
-    }
+    SolverUpdateBicgScalars(BicgScalars, mode);
 }
 

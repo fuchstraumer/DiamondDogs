@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <execution>
 
-PlanarMesh::PlanarMesh(const float side_length, const glm::ivec3& grid_pos, const glm::vec3& pos, const glm::vec3& _scale, const glm::vec3& angle) : position(pos), scale(_scale), rotation(angle), sideLength(side_length), gridPos(grid_pos), subdivisionLevel(grid_pos.z) {}
+PlanarMesh::PlanarMesh(const float side_length, const glm::ivec3& grid_pos, const glm::vec3& pos, const glm::vec3& scale, const glm::vec3& angle) : position(pos), scale(scale), rotation(angle), sideLength(side_length), gridPos(grid_pos), subdivisionLevel(grid_pos.z) {}
 
 PlanarMesh::~PlanarMesh() {}
 

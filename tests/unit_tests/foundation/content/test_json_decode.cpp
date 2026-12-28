@@ -6,6 +6,7 @@
 #include "reflect/TypeInfo.hpp"
 #include <gtest/gtest.h>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <limits>
 #include <optional>
@@ -504,6 +505,23 @@ TEST(JsonDecode, ReportsSpecificErrorsAndLeavesTargetsUntouched)
         EXPECT_EQ(result.Errors[1].Kind, DecodeIssueKind::OutOfRange);
         EXPECT_FLOAT_EQ(target.Single, 0.1f);
         EXPECT_DOUBLE_EQ(target.Precise, 0.1);
+    }
+
+    {
+        foundation::content::DecodeOptions options = foundation::content::k_StrictDecodeOptions;
+        options.AcceptNonFinite = true;
+        DecodeOuter target{};
+        const auto result = foundation::content::DecodeJsonErased(
+            outerType, &target, R"({"Single":"NaN","Precise":"-Infinity"})", options);
+
+        EXPECT_TRUE(result.Succeeded());
+        EXPECT_TRUE(std::isnan(target.Single));
+        EXPECT_EQ(target.Precise, -std::numeric_limits<double>::infinity());
+
+        // the option is for these three strings only
+        const auto text = foundation::content::DecodeJsonErased(outerType, &target, R"({"Single":"nan"})", options);
+        ASSERT_EQ(text.Errors.size(), 1u);
+        EXPECT_EQ(text.Errors[0].Kind, DecodeIssueKind::TypeMismatch);
     }
 
     {

@@ -65,6 +65,7 @@ target_link_libraries(PlanetView PRIVATE
     frame_capture
     gli
     imgui_module
+    input_system
     loom_vulkan
     loom_vulkan_platform
     platform_system

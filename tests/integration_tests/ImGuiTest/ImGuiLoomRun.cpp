@@ -217,8 +217,42 @@ namespace
 
 }
 
-void DrawTestUi(bool fixed_text)
+namespace
 {
+    void DrawStressUi()
+    {
+        ImGui::SetNextWindowPos(ImVec2{ 620.0f, 20.0f });
+        ImGui::SetNextWindowSize(ImVec2{ 640.0f, 680.0f });
+        ImGui::Begin("Stress", nullptr, ImGuiWindowFlags_NoSavedSettings);
+
+        for (int32_t size = 10; size < 106; ++size)
+        {
+            ImGui::PushFont(nullptr, static_cast<float>(size));
+            ImGui::TextUnformatted("Stress 0123456789 ABCDEFGHIJKLMNOPQRSTUVWXYZ abcdefghijklmnopqrstuvwxyz");
+            ImGui::PopFont();
+        }
+
+        ImDrawList& list = *ImGui::GetWindowDrawList();
+        const ImVec2 origin = ImGui::GetWindowPos();
+
+        for (int32_t index = 0; index < 20000; ++index)
+        {
+            const float x = origin.x + 10.0f + static_cast<float>(index % 200) * 3.0f;
+            const float y = origin.y + 40.0f + static_cast<float>(index / 200) * 3.0f;
+            list.AddRectFilled(ImVec2{ x, y }, ImVec2{ x + 2.0f, y + 2.0f }, IM_COL32(255, index % 255, 80, 255));
+        }
+
+        ImGui::End();
+    }
+}
+
+void DrawTestUi(bool fixed_text, bool stress)
+{
+    if (stress && ImGui::GetFrameCount() >= k_StressFrame)
+    {
+        DrawStressUi();
+    }
+
     ImGui::ShowDemoWindow();
     ImGui::Begin("DiamondDogs", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
 
@@ -319,7 +353,7 @@ int RunLoomBackend(WindowedBoot& boot, const ImGuiRunOptions& options)
             if (renderer->ReadyForFrame(*graph))
             {
                 imgui.BeginFrame();
-                DrawTestUi(capturing);
+                DrawTestUi(capturing, options.Stress);
                 uiFrames += renderer->Update(*graph, imgui.EndFrame()) ? 1 : 0;
             }
 
@@ -339,13 +373,23 @@ int RunLoomBackend(WindowedBoot& boot, const ImGuiRunOptions& options)
         }
 
         const imgui_loom::TextureCounts& counts = renderer->Counts();
-        std::cout << std::format("{} frames submitted, {} UI frames; textures: {} created, {} updates of {} rects, {} destroyed\n",
-                                 submitted, uiFrames, counts.Creates, counts.Updates, counts.UpdateRects, counts.Destroys);
+        std::cout << std::format("{} frames submitted, {} UI frames; textures: {} created, {} updates of {} rects, {} destroyed; "
+                                 "{} set growths\n",
+                                 submitted, uiFrames, counts.Creates, counts.Updates, counts.UpdateRects, counts.Destroys,
+                                 counts.SetGrowths);
 
         // the capture must cover the update path, or a fault in it cannot show
         if (capturing && counts.Updates == 0)
         {
             std::cerr << "no texture update ran before the capture\n";
+            exitCode = 1;
+        }
+
+        // the stress scene must reach the destroy and the growth paths, or it proves nothing about them
+        if (options.Stress && (counts.Destroys == 0 || counts.SetGrowths == 0))
+        {
+            std::cerr << std::format("--stress reached {} destroys and {} set growths; both must be above 0\n",
+                                     counts.Destroys, counts.SetGrowths);
             exitCode = 1;
         }
 

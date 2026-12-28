@@ -32,7 +32,8 @@ Checks: >
   -cppcoreguidelines-special-member-functions,
   -cppcoreguidelines-pro-bounds-constant-array-index,
   -cppcoreguidelines-rvalue-reference-param-not-moved,
-  -performance-no-int-to-ptr
+  -performance-no-int-to-ptr,
+  -readability-identifier-length
 
 WarningsAsErrors: ''
 HeaderFilterRegex: '.*(foundation|modules|tests|applications)/.*'
@@ -66,9 +67,6 @@ CheckOptions:
 
   # --- Parameters (lower_case) ---
   readability-identifier-naming.ParameterCase: lower_case
-  # A single-word parameter takes an underscore prefix, because snake_case and camelBack converge on
-  # one token and the parameter then hides a member of the same name. See copilot-instructions.md.
-  readability-identifier-naming.ParameterIgnoredRegexp: '^_[a-z][a-zA-Z0-9]*$'
   readability-identifier-naming.LocalVariableCase: camelBack
 
   # --- Constants (k_CamelCase) ---

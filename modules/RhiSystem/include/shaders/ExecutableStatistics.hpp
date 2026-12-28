@@ -58,6 +58,6 @@ namespace rhi
         const Device& device,
         const ShaderBinaryOptions& compute_options);
 
-} // namespace rhi
+}
 
 #endif // !RHI_SYSTEM_EXECUTABLE_STATISTICS_HPP

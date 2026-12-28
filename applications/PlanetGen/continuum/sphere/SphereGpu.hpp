@@ -45,6 +45,12 @@ namespace continuum::sphere
                                              std::span<const std::byte> initial_bytes,
                                              std::string_view name,
                                              GraphicsResource& out_handle);
+    bool CreateAndSupplyEmptyBuffer(ResourceContext& resources,
+                                    loom::Graph& graph,
+                                    loom::ResourceKey<loom::Buffer> key,
+                                    uint64_t byte_size,
+                                    std::string_view name,
+                                    GraphicsResource& out_handle);
     bool UploadHostFloats(ResourceContext& resources,
                           GraphicsResource dst,
                           std::span<const float> src);
@@ -85,14 +91,19 @@ namespace continuum::sphere
         GpuTimeSlot Slot;
     };
 
-    // Maps every pass of each group to its slot. False when a group names no trigger set.
+    // Maps every pass in groups to its GpuTimeSlot; returns false if any group has no trigger set.
     bool BuildGpuTimeBook(const loom::Graph& graph, std::span<const GpuTimeGroup> groups, GpuTimeBook& out_book);
 
-    // Fires `group`, ticks until it is submitted, and credits any newly collected timer block to `book`.
+    // Triggers group, ticks until submitted, and attributes newly collected GPU timings to book.
     bool TickGroup(loom::Graph& graph,
                    ResourceContext& resources,
                    loom::PassGroupKey group,
                    GpuTimeBook& book);
+    bool ReadbackBytes(ResourceContext& resources,
+                       const loom::Graph& graph,
+                       GraphicsResource src,
+                       GraphicsResource staging,
+                       std::span<std::byte> dst);
     bool ReadbackFloats(ResourceContext& resources,
                         const loom::Graph& graph,
                         GraphicsResource src,

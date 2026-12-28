@@ -39,6 +39,18 @@ enum class ResourceType : uint8_t
     Heap
 };
 
+/** @brief Which device memory the driver keeps on the GPU when the memory of all processes does not fit. It moves the lowest
+ *  priority out first. A hint: it does nothing on WebGPU, or on a device without VK_EXT_memory_priority. */
+enum class MemoryPriority : uint8_t
+{
+    Invalid = 0,
+    /** @brief Data that the GPU can read slowly for a while, or that is cheap to load again: distant streamed tiles, caches */
+    Low,
+    Normal,
+    /** @brief Data that the GPU reads or writes heavily in every frame: render targets, simulation state */
+    High,
+};
+
 /** @brief Combinations of flag bits that control resource creation behavior and specific usage hints */
 enum class ResourceCreationFlags : uint8_t
 {
@@ -48,7 +60,8 @@ enum class ResourceCreationFlags : uint8_t
     DedicatedMemory = 1 << 1,
     /** @brief Map the resource as part of creation process */
     CreateMapped = 1 << 2,
-    /** @brief Keep the resource persistently mapped for its entire lifetime */
+    /** @brief Keep the resource persistently mapped for its entire lifetime. The memory is host-coherent, so a write
+     *  through the pointer needs no flush. */
     PersistentlyMapped = 1 << 3,
     /** @brief Host will write to the resource in a consistent, linear fashion */
     HostWritesLinear = 1 << 4,

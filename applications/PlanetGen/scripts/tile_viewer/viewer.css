@@ -1,0 +1,27 @@
+:root { color-scheme: dark; --ink: #e8ecef; --soft: #9fb0bd; --pane: rgba(14, 22, 30, .82); --line: rgba(160, 185, 205, .25); }
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: #060a10; color: var(--ink); font: 15px/1.45 "Segoe UI", system-ui, sans-serif; overflow: hidden; }
+canvas { position: fixed; inset: 0; width: 100%; height: 100%; outline: none; touch-action: none; cursor: grab; }
+canvas.moving { cursor: grabbing; }
+#places { position: fixed; top: 14px; left: 14px; max-width: calc(100% - 258px); display: flex; gap: 6px; flex-wrap: wrap; }
+button { font: inherit; color: var(--ink); background: var(--pane); border: 1px solid var(--line); border-radius: 4px; padding: 7px 14px; cursor: pointer; }
+button:hover, button:focus-visible { border-color: #d9b36c; }
+button[aria-pressed="true"] { background: #d9b36c; color: #14202b; }
+#panel { position: fixed; top: 14px; right: 14px; width: 216px; padding: 12px 14px; background: var(--pane); border: 1px solid var(--line); border-radius: 4px; display: grid; gap: 9px; }
+#panel label { display: grid; gap: 3px; }
+#panel label.row { display: flex; gap: 8px; align-items: center; }
+select { font: inherit; color: var(--ink); background: #14202b; border: 1px solid var(--line); border-radius: 3px; padding: 5px; width: 100%; }
+input[type="range"] { width: 100%; accent-color: #d9b36c; }
+input[type="checkbox"] { accent-color: #d9b36c; }
+#legend { display: grid; gap: 3px; font-size: 13px; color: var(--soft); }
+#legend i { display: inline-block; width: 12px; height: 12px; margin-right: 7px; vertical-align: -1px; border-radius: 2px; }
+#probe { position: fixed; left: 14px; bottom: 40px; padding: 9px 13px; background: var(--pane); border: 1px solid var(--line); border-radius: 4px; font-variant-numeric: tabular-nums; min-width: 230px; }
+#probe:empty { display: none; }
+#probe dl { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 1px 14px; }
+#probe dt { color: var(--soft); }
+#probe dd { margin: 0; text-align: right; }
+footer { position: fixed; left: 14px; right: 14px; bottom: 9px; display: flex; justify-content: space-between; color: var(--soft); font-size: 13px; pointer-events: none; font-variant-numeric: tabular-nums; }
+footer span { background: var(--pane); padding: 2px 8px; border-radius: 3px; color: var(--ink); }
+#help { position: fixed; bottom: 40px; right: 14px; margin: 0; padding: 7px 12px; background: var(--pane); border-radius: 4px; font-size: 13px; pointer-events: none; }
+#help[hidden] { display: none; }
+@media (max-width: 640px) { #panel { width: 170px; font-size: 13px; } #help { display: none; } }

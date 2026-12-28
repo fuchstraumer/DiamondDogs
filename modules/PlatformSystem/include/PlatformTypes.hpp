@@ -6,6 +6,11 @@
 #include <limits>
 #include <optional>
 
+namespace rhi
+{
+    class Device;
+}
+
 enum class PlatformWindowMode
 {
     Invalid = 0,
@@ -92,7 +97,7 @@ enum class PresentMode : uint8_t
     VerticalSyncLatestReady = 7
 };
 
-/** @brief Tells a consumer which query produced a display value. */
+/** @brief Identifies which query produced a display value. */
 enum class DisplayValueSource : uint8_t
 {
     Invalid = 0,
@@ -100,7 +105,7 @@ enum class DisplayValueSource : uint8_t
     Dxgi,
     /** @brief Parsed from the monitor's EDID. */
     Edid,
-    /** @brief No query produced the value, so it holds a default. */
+    /** @brief No query produced the value, so it contains a default. */
     Fallback
 };
 
@@ -237,7 +242,7 @@ struct SwapchainHdrMetadata
 
 struct SwapchainCreateInfo
 {
-    void* RhiDevice{ nullptr };
+    rhi::Device* RhiDevice{ nullptr };
     void* PlatformWindowHandle{ nullptr }; // GLFWwindow*
     uint64_t VkSurfaceHandle{ 0u };
     /** @brief Min image count for swapchain */
@@ -246,8 +251,9 @@ struct SwapchainCreateInfo
     ColorSpace DesiredColorSpace{ ColorSpace::sRGB_Nonlinear };
     /** @brief Optional image format to use for swapchain. If left to invalid default values, will auto-choose format: does not enable HDR */
     ImageFormat SwapchainFormat{ ImageComponentFormats::Invalid, ImageDataType::UNorm };
-    /** @brief When set, the swapchain uses exactly this pair and ignores the other format fields. Creation throws when the
-     * surface does not offer it. The caller sets the HDR metadata with `Swapchain::SetHdrMetadata`. */
+    /** @brief When set, the swapchain uses exactly this pair and ignores the other format fields. Creation fails
+     * (leaving GetNativeHandle() null or returning SwapchainRecreateResult::Invalid) when the surface does not offer it.
+     * The caller sets the HDR metadata with `Swapchain::SetHdrMetadata`. */
     std::optional<SurfaceFormatPair> ExplicitSurfaceFormat{ std::nullopt };
     /** @brief Presentation mode/VSync mode to attempt to apply to this swapchain. Will choose "best" option if left to default. */
     PresentMode SwapchainPresentMode{ PresentMode::Invalid };

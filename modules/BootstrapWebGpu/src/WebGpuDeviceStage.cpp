@@ -58,7 +58,7 @@ void BeginDeviceRequest(bootstrap::WebGpuBootState& state,
 void FinalizeSurfaceAndContext(bootstrap::WebGpuBootState& state,
                                const bootstrap::WebGpuStageRequestingDevice& current);
 
-} // namespace
+}
 
 namespace bootstrap
 {
@@ -265,7 +265,7 @@ const BootResult& WebGpuDeviceStage::Failure() const noexcept
     return success;
 }
 
-} // namespace bootstrap
+}
 
 namespace
 {
@@ -701,4 +701,4 @@ void FinalizeSurfaceAndContext(bootstrap::WebGpuBootState& state,
     };
 }
 
-} // namespace
+}

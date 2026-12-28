@@ -39,11 +39,11 @@ namespace
     {
     public:
         OwnedHandle() noexcept = default;
-        explicit OwnedHandle(HANDLE _handle) noexcept;
+        explicit OwnedHandle(HANDLE handle) noexcept;
         OwnedHandle(const OwnedHandle&) = delete;
         OwnedHandle& operator=(const OwnedHandle&) = delete;
-        OwnedHandle(OwnedHandle&& _other) noexcept;
-        OwnedHandle& operator=(OwnedHandle&& _other) noexcept;
+        OwnedHandle(OwnedHandle&& other) noexcept;
+        OwnedHandle& operator=(OwnedHandle&& other) noexcept;
         ~OwnedHandle();
 
         [[nodiscard]] HANDLE Get() const noexcept;
@@ -72,7 +72,8 @@ namespace
     [[nodiscard]] OwnedHandle OpenInheritableNullDevice(DWORD access) noexcept;
     [[nodiscard]] ProcessResult MakeStdin(StdinMode mode, StandardHandles& handles) noexcept;
     [[nodiscard]] ProcessResult MakeOutput(OutputMode mode, DWORD standard_handle, OwnedHandle& child_end, OwnedHandle& parent_end) noexcept;
-    [[nodiscard]] OwnedHandle CreateKillOnCloseJob() noexcept;
+    [[nodiscard]] OwnedHandle CreateKillOnCloseJob(uint64_t max_memory_bytes) noexcept;
+    [[nodiscard]] uint64_t PeakMemoryOf(HANDLE job) noexcept;
     [[nodiscard]] bool UsesParentConsole(const ChildProcessDescription& description) noexcept;
     void ReadUntilEnd(HANDLE pipe, CapturedOutput* output) noexcept;
 }
@@ -151,7 +152,7 @@ namespace foundation::process
             return std::unexpected(ProcessResult::PipeFailed);
         }
 
-        OwnedHandle job = CreateKillOnCloseJob();
+        OwnedHandle job = CreateKillOnCloseJob(description.MaxMemoryBytes);
 
         if (!job.IsOpen())
         {
@@ -248,16 +249,16 @@ namespace foundation::process
         return ChildProcess{ std::move(state) };
     }
 
-    ChildProcess::ChildProcess(ChildProcess&& _other) noexcept :
-        state{ std::move(_other.state) }
+    ChildProcess::ChildProcess(ChildProcess&& other) noexcept :
+        state{ std::move(other.state) }
     {}
 
-    ChildProcess& ChildProcess::operator=(ChildProcess&& _other) noexcept
+    ChildProcess& ChildProcess::operator=(ChildProcess&& other) noexcept
     {
-        if (this != &_other)
+        if (this != &other)
         {
             waitAndDiscard();
-            state = std::move(_other.state);
+            state = std::move(other.state);
         }
 
         return *this;
@@ -343,6 +344,7 @@ namespace foundation::process
 
         ChildExit exit = std::move(state->Exit);
         exit.ExitCode = static_cast<int32_t>(exitCode);
+        exit.PeakMemoryBytes = PeakMemoryOf(state->Job.Get());
         exit.Terminated = state->TerminateCalled.load(std::memory_order_acquire) && exitCode == k_TerminatedExitCode;
 
         return exit;
@@ -357,8 +359,8 @@ namespace foundation::process
         }
     }
 
-    ChildProcess::ChildProcess(std::unique_ptr<State> _state) noexcept :
-        state{ std::move(_state) }
+    ChildProcess::ChildProcess(std::unique_ptr<State> state) noexcept :
+        state{ std::move(state) }
     {}
 
     void ChildProcess::waitAndDiscard() noexcept
@@ -419,20 +421,20 @@ namespace foundation::process
 
 namespace
 {
-    OwnedHandle::OwnedHandle(HANDLE _handle) noexcept :
-        handle{ _handle == INVALID_HANDLE_VALUE ? nullptr : _handle }
+    OwnedHandle::OwnedHandle(HANDLE handle) noexcept :
+        handle{ handle == INVALID_HANDLE_VALUE ? nullptr : handle }
     {}
 
-    OwnedHandle::OwnedHandle(OwnedHandle&& _other) noexcept :
-        handle{ std::exchange(_other.handle, nullptr) }
+    OwnedHandle::OwnedHandle(OwnedHandle&& other) noexcept :
+        handle{ std::exchange(other.handle, nullptr) }
     {}
 
-    OwnedHandle& OwnedHandle::operator=(OwnedHandle&& _other) noexcept
+    OwnedHandle& OwnedHandle::operator=(OwnedHandle&& other) noexcept
     {
-        if (this != &_other)
+        if (this != &other)
         {
             Close();
-            handle = std::exchange(_other.handle, nullptr);
+            handle = std::exchange(other.handle, nullptr);
         }
 
         return *this;
@@ -610,7 +612,7 @@ namespace
         return child_end.IsOpen() ? ProcessResult::Success : ProcessResult::PipeFailed;
     }
 
-    OwnedHandle CreateKillOnCloseJob() noexcept
+    OwnedHandle CreateKillOnCloseJob(uint64_t max_memory_bytes) noexcept
     {
         OwnedHandle job{ CreateJobObjectW(nullptr, nullptr) };
 
@@ -622,12 +624,26 @@ namespace
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
         limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
 
+        if (max_memory_bytes > 0)
+        {
+            limits.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_JOB_MEMORY;
+            limits.JobMemoryLimit = max_memory_bytes;
+        }
+
         if (!SetInformationJobObject(job.Get(), JobObjectExtendedLimitInformation, &limits, sizeof(limits)))
         {
             job.Close();
         }
 
         return job;
+    }
+
+    uint64_t PeakMemoryOf(HANDLE job) noexcept
+    {
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION usage{};
+        const BOOL answered = QueryInformationJobObject(job, JobObjectExtendedLimitInformation, &usage, sizeof(usage), nullptr);
+
+        return answered ? usage.PeakJobMemoryUsed : 0;
     }
 
     bool UsesParentConsole(const ChildProcessDescription& description) noexcept

@@ -77,8 +77,8 @@ namespace loom
             size_t Latest{ 0u };
         };
 
-        explicit ResourceRing(std::vector<ResourceKey<Kind>> _members)
-            : members{ std::move(_members) }, state{ std::make_shared<State>() }
+        explicit ResourceRing(std::vector<ResourceKey<Kind>> members)
+            : members{ std::move(members) }, state{ std::make_shared<State>() }
         {
         }
 

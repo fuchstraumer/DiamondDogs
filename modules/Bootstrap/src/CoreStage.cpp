@@ -24,16 +24,16 @@ namespace bootstrap
         Stop();
     }
 
-    BootResult CoreStage::Start(const LaunchStage& _launch)
+    BootResult CoreStage::Start(const LaunchStage& launch)
     {
         Stop();
 
-        const ScopedBootSpan stageSpan(_launch.Timings(), Stage::Core, BootSpanKind::Stage, ToString(Stage::Core));
+        const ScopedBootSpan stageSpan(launch.Timings(), Stage::Core, BootSpanKind::Stage, ToString(Stage::Core));
 
-        launch = &_launch;
+        this->launch = &launch;
         scheduler = std::make_unique<foundation::Scheduler>();
 
-        for (const ModuleDescriptor* descriptor : _launch.Selected())
+        for (const ModuleDescriptor* descriptor : launch.Selected())
         {
             if (descriptor->StartCore == nullptr)
             {
@@ -123,12 +123,12 @@ namespace bootstrap
         return started;
     }
 
-    CoreStartContext::CoreStartContext(const LaunchStage& _launch,
-                                       CoreStage& _core,
-                                       const ModuleDescriptor& _module) noexcept :
-        launch{ _launch },
-        core{ _core },
-        module{ _module }
+    CoreStartContext::CoreStartContext(const LaunchStage& launch,
+                                       CoreStage& core,
+                                       const ModuleDescriptor& module) noexcept :
+        launch{ launch },
+        core{ core },
+        module{ module }
     {
     }
 

@@ -8,6 +8,7 @@
 #include "GpuTimers.hpp"
 #include "GraphBuilder.hpp"
 #include "HeadlessBoot.hpp"
+#include "DestroyAndWait.hpp"
 #include "LoadedBundle.hpp"
 #include "LoomDiagnostic.hpp"
 #include "LoomError.hpp"
@@ -19,6 +20,7 @@
 #include "ResourceTypes.hpp"
 #include "RhiResourceFlags.hpp"
 #include "RhiSystem.hpp"
+#include "Semaphore.hpp"
 #include "ShaderBundle.hpp"
 #include "ShaderLibrary.host.hpp"
 #include "SpineNeeds.hpp"
@@ -34,6 +36,7 @@
 #include <thread>
 #include <utility>
 #include <vector>
+#include <vulkan/vulkan_core.h>
 
 // Loom's async compute on a real device, headless. Three passes, each a read after the write of the pass before it:
 //  - Fill (AsyncCompute) hashes each index with this frame's seed into A;
@@ -44,6 +47,11 @@
 // synchronization validation (ValidationLayers::Full) reports a missing wait as a hazard. The graph runs twice: with a
 // compute queue (two lanes), and with none (the fallback, one lane). A, B and C are then copied out behind the graph's
 // timeline, which the frame's last batch signals only after the compute lane's last segment.
+//
+// Two graphs then share one buffer across two compute queues, with a supplier wait on each side. The test holds the
+// producer back with a timeline that it signals by hand, after both graphs submitted, so a consumer that does not wait
+// reads the words of the frame before. At the end both suppliers' semaphores are gone and the graphs still tick, because
+// a wait is dropped once a submit had it.
 
 namespace
 {
@@ -62,10 +70,14 @@ namespace
     constexpr int32_t k_FirstFrameOnly = 1;
     constexpr int32_t k_PassCount = 3;
     constexpr uint64_t k_TimeoutNs = 5'000'000'000ull;
+    constexpr uint64_t k_GatedFrames = 4u;
+    // far longer than the one dispatch of a graph takes
+    constexpr std::chrono::milliseconds k_GateHold{ 25 };
 
     constexpr loom::ResourceKey<loom::Buffer> k_A{ "LoomAsync.A" };
     constexpr loom::ResourceKey<loom::Buffer> k_B{ "LoomAsync.B" };
     constexpr loom::ResourceKey<loom::Buffer> k_C{ "LoomAsync.C" };
+    constexpr loom::ResourceKey<loom::Buffer> k_Shared{ "LoomAsync.Shared" };
     constexpr loom::PassKey k_Fill{ "LoomAsync.Fill" };
     constexpr loom::PassKey k_Again{ "LoomAsync.Again" };
     constexpr loom::PassKey k_AgainAsync{ "LoomAsync.AgainAsync" };
@@ -154,6 +166,42 @@ namespace
         graph.AddDispatch(k_AgainAsync, loom::RunPolicy::EveryFrame, loom::QueueAffinity::AsyncCompute, againAsync);
     }
 
+    // The producer of the shared buffer: Fill alone, on the compute queue
+    void BuildProducer(loom::GraphBuilder& graph)
+    {
+        graph.Pin("HASH_TWICE", loom::AxisValue::Boolean(false));
+        graph.Import(loom::BufferImportDeclaration{ .Key = k_Shared, .ByteSize = static_cast<int64_t>(k_Bytes) });
+
+        const auto fill = [](loom::DispatchBuilder& pass)
+        {
+            pass.Shader("LoomHashFill", "HashFillCS");
+            pass.Bind("Output", k_Shared, loom::AccessModifier::WriteOnly);
+            pass.Params(k_FillParams);
+            pass.DispatchThreads(static_cast<int32_t>(k_ElementCount), 1, 1);
+        };
+
+        graph.AddDispatch(k_Fill, loom::RunPolicy::EveryFrame, loom::QueueAffinity::AsyncCompute, fill);
+    }
+
+    // The consumer: hashes the shared buffer into B, on the compute queue
+    void BuildConsumer(loom::GraphBuilder& graph)
+    {
+        graph.Pin("HASH_TWICE", loom::AxisValue::Boolean(false));
+        graph.Import(loom::BufferImportDeclaration{ .Key = k_Shared, .ByteSize = static_cast<int64_t>(k_Bytes) });
+        graph.Declare(ChainBuffer(k_B));
+
+        const auto again = [](loom::DispatchBuilder& pass)
+        {
+            pass.Shader("LoomHashFill", "HashAgainCS");
+            pass.Bind("Hashed", k_Shared);
+            pass.Bind("Output2", k_B, loom::AccessModifier::WriteOnly);
+            pass.Params(k_AgainParams);
+            pass.DispatchThreads(static_cast<int32_t>(k_ElementCount), 1, 1);
+        };
+
+        graph.AddDispatch(k_AgainAsync, loom::RunPolicy::EveryFrame, loom::QueueAffinity::AsyncCompute, again);
+    }
+
     void PrintDiagnostics(const loom::CollectingSink& sink, std::string_view name)
     {
         for (const loom::Diagnostic& diagnostic : sink.Diagnostics())
@@ -164,13 +212,15 @@ namespace
         }
     }
 
-    std::unique_ptr<loom::Graph> CompileAndRealize(HeadlessBoot& boot, loom::CollectingSink& sink, rhi::QueueHandle compute_queue,
-                                                   std::string_view name)
+    using BuildFn = void (*)(loom::GraphBuilder&);
+
+    std::unique_ptr<loom::Graph> CompileAndRealize(HeadlessBoot& boot, loom::CollectingSink& sink, BuildFn build,
+                                                   rhi::QueueHandle compute_queue, std::string_view name)
     {
         const rhi::Device& device = *boot.Device.Rhi().GetDevice();
         const bootstrap::DeviceFilter filter = boot.Device.Filter();
         loom::GraphBuilder builder{ "LoomAsync.Graph", "LoomAsync.Shaders" };
-        BuildGraph(builder);
+        build(builder);
 
         const loom::CompileInputs inputs
         {
@@ -321,8 +371,10 @@ namespace
             [[maybe_unused]] const rhi::FutureState unmapped = resources.Wait(unmapReply, k_TimeoutNs);
         }
 
-        rhi::OperationFuture destroyReply = resources.DestroyResource(readback);
-        [[maybe_unused]] const rhi::FutureState destroyed = resources.Wait(destroyReply, k_TimeoutNs);
+        if (!DestroyAndWait(resources, readback, k_TimeoutNs))
+        {
+            return 1;
+        }
 
         if (mismatches != 0)
         {
@@ -364,7 +416,7 @@ namespace
     {
         ResourceContext& resources = boot.Gpu.Resources();
         loom::CollectingSink sink;
-        std::unique_ptr<loom::Graph> graph = CompileAndRealize(boot, sink, compute_queue, name);
+        std::unique_ptr<loom::Graph> graph = CompileAndRealize(boot, sink, &BuildGraph, compute_queue, name);
 
         if (!graph)
         {
@@ -413,6 +465,148 @@ namespace
         return failures;
     }
 
+    // Ticks until the graph's one pass runs in a submitted frame
+    bool TickOnce(loom::Graph& graph, std::string_view name)
+    {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::nanoseconds(k_TimeoutNs);
+
+        while (std::chrono::steady_clock::now() < deadline)
+        {
+            const loom::TickResult result = graph.Tick(std::chrono::duration<double>{ 1.0 / 60.0 });
+
+            if (result.Status == loom::TickStatus::Submitted && result.Ran == 1)
+            {
+                return true;
+            }
+
+            if (result.Status == loom::TickStatus::Failed)
+            {
+                break;
+            }
+
+            std::this_thread::yield();
+        }
+
+        std::cerr << std::format("[{}] the pass did not run\n{}", name, graph.ExplainLastTick());
+        return false;
+    }
+
+    bool WaitForGpu(const rhi::Device& device, const rhi::GpuWait& wait, std::chrono::nanoseconds timeout)
+    {
+        const VkSemaphore semaphore = wait.Semaphore.As<VkSemaphore>();
+
+        const VkSemaphoreWaitInfo info
+        {
+            VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO,
+            nullptr,
+            0,
+            1u,
+            &semaphore,
+            &wait.Value
+        };
+
+        return vkWaitSemaphores(device.Handle().As<VkDevice>(), &info, static_cast<uint64_t>(timeout.count())) == VK_SUCCESS;
+    }
+
+    // One frame of both graphs behind `gate`, which the test signals only after both submitted
+    int32_t RunGatedFrame(HeadlessBoot& boot, loom::Graph& producer, loom::Graph& consumer, GraphicsResource shared,
+                          rhi::TimelineSemaphore& gate, uint64_t frame, std::string_view name)
+    {
+        ResourceContext& resources = boot.Gpu.Resources();
+        const rhi::Device& device = *boot.Device.Rhi().GetDevice();
+        const uint32_t seed = k_BaseSeed + static_cast<uint32_t>(frame);
+        const rhi::GpuWait gateWait{ .Semaphore = gate.Handle(), .Value = frame, .Submitted = true };
+
+        producer.Set(k_FillParams, FillParams{ .seed = seed, .count = k_ElementCount });
+        producer.Supply(k_Shared, resources.ReferenceResource(shared), gateWait);
+        bool ticked = TickOnce(producer, name);
+
+        consumer.Supply(k_Shared, resources.ReferenceResource(shared), producer.LastSubmit());
+        ticked = ticked && TickOnce(consumer, name);
+        int32_t failures = ticked ? 0 : 1;
+
+        // the hold also gives a consumer that does not wait the time to read the old words
+        if (ticked && WaitForGpu(device, producer.LastSubmit(), k_GateHold))
+        {
+            std::cerr << std::format("[{}] frame {}: the producer finished before its supplier\n", name, frame);
+            ++failures;
+        }
+
+        // always signal: each graph's destructor waits for its last submit
+        [[maybe_unused]] const rhi::Result opened = gate.SetValue(frame);
+
+        if (!ticked)
+        {
+            return failures;
+        }
+
+        if (!WaitForGpu(device, consumer.LastSubmit(), std::chrono::nanoseconds(k_TimeoutNs)))
+        {
+            std::cerr << std::format("[{}] frame {}: the consumer did not finish\n", name, frame);
+            return failures + 1;
+        }
+
+        return failures + CheckBuffer(resources, consumer, consumer.BufferOf(k_B), "B", name, seed, 2);
+    }
+
+    int32_t RunTwoGraphs(HeadlessBoot& boot, std::string_view name)
+    {
+        ResourceContext& resources = boot.Gpu.Resources();
+        const rhi::Device& device = *boot.Device.Rhi().GetDevice();
+        BufferCreateInfo info{};
+        info.Domain = ResourceDomain::GPUOnly;
+        info.Usage = BufferUsageBits::ComputeShaderUAV | BufferUsageBits::ComputeShaderSRV | BufferUsageBits::TransferSource;
+        info.Size = k_Bytes;
+        info.Name = "LoomAsync.Shared";
+        const rhi::ResourceFuture<GraphicsResource> created = resources.CreateBuffer(info, {});
+
+        if (resources.Wait(created, k_TimeoutNs) != rhi::FutureState::Complete)
+        {
+            std::cerr << std::format("[{}] the shared buffer was not created\n", name);
+            return 1;
+        }
+
+        const GraphicsResource shared = created.Get();
+        loom::CollectingSink sink;
+        std::optional<rhi::TimelineSemaphore> gate{ std::in_place, device.Handle() };
+        std::unique_ptr<loom::Graph> producer = CompileAndRealize(boot, sink, &BuildProducer, device.GetComputeQueue(0u), name);
+        std::unique_ptr<loom::Graph> consumer = CompileAndRealize(boot, sink, &BuildConsumer, device.GetComputeQueue(1u), name);
+
+        if (!producer || !consumer)
+        {
+            return 1;
+        }
+
+        consumer->Set(k_AgainParams, AgainParams{ .count = k_ElementCount });
+        int32_t failures = 0;
+
+        for (uint64_t frame = 1u; frame <= k_GatedFrames && failures == 0; ++frame)
+        {
+            failures += RunGatedFrame(boot, *producer, *consumer, shared, *gate, frame, name);
+        }
+
+        if (failures == 0)
+        {
+            // each graph ticks again with its supplier's semaphore gone
+            gate.reset();
+            failures += TickOnce(*producer, name) ? 0 : 1;
+            producer.reset();
+            failures += TickOnce(*consumer, name) ? 0 : 1;
+        }
+
+        producer.reset();
+        consumer.reset();
+        failures += DestroyAndWait(resources, shared, k_TimeoutNs) ? 0 : 1;
+
+        if (sink.ErrorCount() != 0)
+        {
+            PrintDiagnostics(sink, name);
+            ++failures;
+        }
+
+        return failures;
+    }
+
 }
 
 int main(int argc, char* argv[])
@@ -444,6 +638,15 @@ int main(int argc, char* argv[])
     failures += RunScenario(boot, device.GetComputeQueue(0u), true, k_LongRun, "async");
     failures += RunScenario(boot, device.GetComputeQueue(0u), true, k_FirstFrameOnly, "async-first-frame");
     failures += RunScenario(boot, rhi::QueueHandle{}, false, k_LongRun, "fallback");
+
+    if (device.GetComputeQueueCount() > 1u)
+    {
+        failures += RunTwoGraphs(boot, "two-graphs");
+    }
+    else
+    {
+        std::cout << "LoomAsyncTest: one compute queue, so two-graphs did not run\n";
+    }
 
     if (failures != 0)
     {

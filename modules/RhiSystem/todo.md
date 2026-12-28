@@ -1,1 +1,0 @@
-- Add support for VK_KHR_device_fault, so if that we do get device loss crashes (TDRs) we can extract more info about what exactly broke to cause it hopefully

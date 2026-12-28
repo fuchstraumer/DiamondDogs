@@ -7,6 +7,7 @@
 #include "FramePlan.hpp"
 #include "GraphBuilder.hpp"
 #include "HeadlessBoot.hpp"
+#include "DestroyAndWait.hpp"
 #include "ImageDataFormats.hpp"
 #include "LoadedBundle.hpp"
 #include "LoomDiagnostic.hpp"
@@ -25,6 +26,7 @@
 #include "ShaderBundle.hpp"
 #include "ShaderLibrary.host.hpp"
 #include "SpineNeeds.hpp"
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstddef>
@@ -58,6 +60,9 @@
 
 namespace
 {
+    // --sole-queue: every graph runs on the first compute queue (RealizeInputs::SoleQueue). Set once, in main.
+    rhi::QueueHandle g_SoleQueue{};
+
     namespace host = loom_image_test_shaders;
     using PaintParams = host::LoomImages::PaintCS::Params<host::CookProfile::Spirv>;
     using SampleParams = host::LoomImages::SampleCS::Params<host::CookProfile::Spirv>;
@@ -302,6 +307,7 @@ namespace
             .Sink = sink,
             .FrameTargets = {},
             .TargetSettleSeconds = 0.0,
+            .SoleQueue = g_SoleQueue,
         };
 
         loom::RealizeResult realized = loom::Graph::Realize(std::move(*compiled), realizeInputs);
@@ -411,9 +417,13 @@ namespace
         }
 
         rhi::OperationFuture unmapReply = resources.UnmapBuffer(readback, bytes, 0u);
-        rhi::OperationFuture destroyReply = resources.DestroyResource(readback);
         [[maybe_unused]] const rhi::FutureState unmapped = resources.Wait(unmapReply, k_TimeoutNs);
-        [[maybe_unused]] const rhi::FutureState destroyed = resources.Wait(destroyReply, k_TimeoutNs);
+
+        if (!DestroyAndWait(resources, readback, k_TimeoutNs))
+        {
+            return {};
+        }
+
         return result;
     }
 
@@ -769,6 +779,21 @@ int main(int argc, char* argv[])
     if (!StartHeadlessBoot(boot, std::span{ argv, static_cast<size_t>(argc) }, k_Bundles, bootstrap::ShaderObjectNeeds(), config))
     {
         return 1;
+    }
+
+    const rhi::Device& device = *boot.Device.Rhi().GetDevice();
+    const std::span<char* const> arguments{ argv, static_cast<size_t>(argc) };
+    const bool soleQueue = std::ranges::find(arguments, std::string_view{ "--sole-queue" }) != arguments.end();
+
+    if (soleQueue && device.GetComputeQueueCount() == 0u)
+    {
+        std::cerr << "LoomImageTest: --sole-queue needs a compute queue\n";
+        return 1;
+    }
+
+    if (soleQueue)
+    {
+        g_SoleQueue = device.GetComputeQueue(0u);
     }
 
     const int32_t failures = RunTest(boot);

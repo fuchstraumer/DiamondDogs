@@ -150,6 +150,14 @@ void PollRows(GraphImpl& graph)
         }
 
         state.Readiness = ReadinessOfRow(graph, row);
+        const int32_t hostRow = graph.Host.IndexOf(row);
+
+        // a host-written row has no contents until the first Write
+        if (hostRow >= 0 && state.Readiness != ResourceReadiness::Failed && !graph.Host.IsWritten(hostRow))
+        {
+            state.Readiness = ResourceReadiness::Pending;
+        }
+
         const bool exists = state.Readiness == ResourceReadiness::Created ||
                             state.Readiness == ResourceReadiness::Complete;
 
@@ -211,6 +219,25 @@ void RefreshSync(GraphImpl& graph)
 
             graph.Sync[copy] = ResourceSync{ .Layout = state.InitialLayout, .Epoch = state.Epoch };
         }
+    }
+}
+
+void FlushHostRows(GraphImpl& graph)
+{
+    for (int32_t hostRow = 0; hostRow < graph.Host.Count(); ++hostRow)
+    {
+        const std::span<const std::byte> bytes = graph.Host.PendingBytes(hostRow, 0);
+        const int32_t row = graph.Host.RowOf(hostRow);
+        const ResourceReadiness readiness = graph.States[row].Readiness;
+        const bool exists = readiness == ResourceReadiness::Created || readiness == ResourceReadiness::Complete;
+
+        if (bytes.empty() || !exists)
+        {
+            continue;
+        }
+
+        graph.Queue.WriteBuffer(rhi::UnwrapWebGpuBuffer(graph.Rows[row].Future.Get()), 0u, bytes.data(), bytes.size());
+        graph.Host.MarkFlushed(hostRow, 0);
     }
 }
 

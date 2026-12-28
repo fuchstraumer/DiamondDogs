@@ -20,6 +20,7 @@ namespace loom
         Persistent = 2
     };
 
+    // Upload, on a buffer: the CPU writes it with Graph::Write, passes only read it, and it keeps its last contents
     enum class CpuAccess : uint8_t
     {
         Invalid = 0,

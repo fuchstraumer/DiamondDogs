@@ -71,6 +71,7 @@ int main(int argc, char* argv[])
         .FrameLimit = ParseFrameLimit(argc, argv),
         .Resize = ParseResizeTest(argc, argv),
         .CaptureFrame = -1,
+        .Stress = FlagValue(argc, argv, "--stress").has_value(),
     };
 
     if (const std::optional<std::string_view> frame = FlagValue(argc, argv, "--capture="); frame.has_value())
@@ -118,7 +119,7 @@ int main(int argc, char* argv[])
     }
 
     PlatformWindowSystem& platformSystem = boot.Window.Platform();
-    ImGuiScene scene(&boot.Device.Rhi(), &platformSystem, boot.Gpu.Resources(), options.CaptureFrame);
+    ImGuiScene scene(&boot.Device.Rhi(), &platformSystem, boot.Gpu.Resources(), options.CaptureFrame, options.Stress);
 
     scene.Initialize(nullptr);
 

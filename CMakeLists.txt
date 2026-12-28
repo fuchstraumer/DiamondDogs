@@ -139,6 +139,18 @@ if(NOT EMSCRIPTEN)
     set(GLFW_LIBRARY_TYPE "STATIC" CACHE STRING "Library type override for GLFW (SHARED, STATIC, OBJECT, or empty to follow BUILD_SHARED_LIBS)")
     add_subdirectory(third_party/glfw)
     set_target_properties(glfw PROPERTIES FOLDER "third_party")
+
+    # FreeType 2.13.3 (FreeType License): imgui_freetype rasterizes the editor fonts with hinting. Only TTF and OTF
+    # faces are read, so every optional dependency is off. FT_DISABLE_* keeps find_package from picking up a system
+    # zlib or libpng that differs per machine
+    set(FT_DISABLE_ZLIB ON CACHE BOOL "FreeType without zlib")
+    set(FT_DISABLE_BZIP2 ON CACHE BOOL "FreeType without bzip2")
+    set(FT_DISABLE_PNG ON CACHE BOOL "FreeType without libpng")
+    set(FT_DISABLE_HARFBUZZ ON CACHE BOOL "FreeType without HarfBuzz")
+    set(FT_DISABLE_BROTLI ON CACHE BOOL "FreeType without Brotli")
+    set(SKIP_INSTALL_ALL ON CACHE BOOL "No FreeType install rules")
+    add_subdirectory(third_party/freetype)
+    set_target_properties(freetype PROPERTIES FOLDER "third_party")
 endif()
 
 # fpng (Rich Geldreich, public domain under the Unlicense): FrameCapture's PNG writer. We keep only fpng.cpp, fpng.h

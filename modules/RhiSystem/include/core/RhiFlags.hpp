@@ -72,30 +72,6 @@ namespace rhi
         None        // VK_ATTACHMENT_STORE_OP_NONE / no store, no write: for an attachment the pass only reads
     };
 
-    enum class DynamicState : uint32_t
-    {
-        // States supported by both Vulkan and DX12
-        Viewport = 0,
-        Scissor = 1,
-        BlendConstants = 2,
-        StencilReference = 3,
-        
-        // Vulkan-only states (will require PSO variants on DX12)
-        LineWidth = 4,
-        DepthBias = 5,
-        CullMode = 6,
-        FrontFace = 7,
-        PrimitiveTopology = 8,
-        DepthTestEnable = 9,
-        DepthWriteEnable = 10,
-        DepthCompareOp = 11,
-        StencilTestEnable = 12,
-        StencilOp = 13,
-        
-        // Count for array sizing
-        Count = 14
-    };
-
     enum class CullMode : uint32_t
     {
         None = 0,
@@ -120,28 +96,6 @@ namespace rhi
         NotEqual = 5,
         GreaterOrEqual = 6,
         Always = 7
-    };
-
-    // 1:1 match to Slang, will tweak later if needed but now this lets us publish clear reflection data w/o needing slang polluting top-level includes
-    enum class ShaderBindingType : uint8_t
-    {
-        Sampler,
-        Texture,
-        ConstantBuffer,
-        ParameterBlock,
-        TypedBuffer,
-        RawBuffer,
-        CombinedTextureSampler,
-        InputRenderTarget,
-        InlineUniformData,
-        RayTracingAccelerationStructure,
-        VaryingInput,
-        VaryingOutput,
-        ExistentialValue,
-        PushConstant,
-        MutableTexture,
-        MutableTypedBuffer,
-        MutableRawBuffer
     };
 
     // The values below match VK_PIPELINE_STAGE_2_*, VK_ACCESS_2_* and VkImageLayout (VulkanConversions.hpp checks them),

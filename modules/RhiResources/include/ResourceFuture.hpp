@@ -102,6 +102,9 @@ namespace rhi
         /** @brief Two ops of one range that write one resource, or that read and write one resource. Debug builds
          *  only: a release build does not look for it. */
         RangeHazard = 33,
+        /** @brief The driver returned a device address that is not a multiple of k_DeviceAddressAlignment. The buffer was
+         *  freed. */
+        MisalignedDeviceAddress = 34,
     };
 
     [[nodiscard]] std::string_view ToString(ResourceError error) noexcept;
@@ -158,7 +161,7 @@ namespace rhi
 
     protected:
         friend class FutureTable;
-        OperationFuture(FutureTable* _table, int32_t slot_index) noexcept;
+        OperationFuture(FutureTable* table, int32_t slot_index) noexcept;
 
         FutureTable* table{ nullptr };
         int32_t slotIndex{ -1 };
@@ -181,7 +184,7 @@ namespace rhi
 
     private:
         friend class FutureTable;
-        ResourceFuture(FutureTable* _table, int32_t slot_index) noexcept;
+        ResourceFuture(FutureTable* table, int32_t slot_index) noexcept;
     };
 
     template<>

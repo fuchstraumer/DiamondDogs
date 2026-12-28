@@ -90,6 +90,8 @@ namespace imgui_loom
         int32_t Updates{ 0 };
         int32_t UpdateRects{ 0 };
         int32_t Destroys{ 0 };
+        // buffer sets made again larger; each one drops that UI frame (Update returns false)
+        int32_t SetGrowths{ 0 };
     };
 
     // Owns ImGui's textures and the buffer ring. Make it after the ImGui context (ImGuiRenderer::Loom) and the graph.

@@ -60,14 +60,15 @@ public:
     /** @brief `context_queue` receives a TransferProgressMessage each time the completed ticket moves. The transfer
      *  thread writes the final state of each transfer's future into `future_table`. */
     [[nodiscard]] ResourceContextError Initialize(
-        const rhi::Device* _device,
+        const rhi::Device* device,
         VkInstance instance,
         uint32_t vulkan_api_version,
         mwsrQueue<ResourceMessagePayloadType>* context_queue,
         rhi::FutureTable* future_table,
         uint64_t staging_ring_size);
 
-    /** @brief Only the context worker calls this, so the tickets in the queue rise in queue order. */
+    /** @brief Only the context worker calls this, so the tickets in the queue rise in queue order. Wakes the transfer
+     *  thread when it sleeps on the GPU. */
     void EnqueueTransfer(TransferPayloadType&& payload);
 
     /** @brief The timeline semaphore that every batch signals, as a VkSemaphore cast to uint64_t. */
@@ -140,6 +141,12 @@ private:
     /** @brief One read of the timeline counter. Retires every batch at or below it, and publishes the value. */
     void pollCompletion();
     void waitForOldestBatch(uint64_t timeout_ns);
+    /** @brief Sleeps until the oldest batch in flight finishes or a message arrives. Dispatches a message that arrived
+     *  before the sleep began. */
+    void waitForBatchOrMessage();
+    /** @brief Pushes the message, and signals the wake timeline when the transfer thread sleeps on the GPU. One thread
+     *  at a time can call this: the context worker, or the thread that destroys the context after the worker exits. */
+    void pushAndWake(TransferPayloadType&& message);
     void processRemainingAndWait();
     void destroy();
 
@@ -185,6 +192,12 @@ private:
     // the one value other threads read. written by the transfer thread with release
     std::atomic<uint64_t> completedTicket{ 0u };
 
+    // the value of wakeTimeline that ends the sleep of the transfer thread, or 0 when it is awake. whichever side
+    // exchanges it back to 0 decides whether that value is signaled, so no value is signaled twice
+    std::atomic<uint64_t> requestedWakeValue{ 0u };
+    // transfer thread only: the last value of wakeTimeline that was signaled
+    uint64_t lastWakeValue{ 0u };
+
     std::atomic<int64_t> transfersRecorded{ 0 };
     std::atomic<int64_t> transfersFailed{ 0 };
     std::atomic<int64_t> batchesSubmitted{ 0 };
@@ -199,6 +212,8 @@ private:
     const rhi::Device* device{ nullptr };
     VmaAllocator allocatorHandle{ VK_NULL_HANDLE };
     VkSemaphore timeline{ VK_NULL_HANDLE };
+    // the host signals this one. a thread can sleep on two semaphores, and not on a semaphore and a queue
+    VkSemaphore wakeTimeline{ VK_NULL_HANDLE };
     std::thread workerThread;
     // since we may spawn multiple instances of this system, we need to know which queue to submit
     // since splitting up work across queues is part of the benefit of multiple instances! :)

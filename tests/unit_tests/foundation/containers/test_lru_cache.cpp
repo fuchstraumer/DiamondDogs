@@ -44,7 +44,7 @@ namespace
     class LruModelHarness
     {
     public:
-        LruModelHarness(int32_t _capacity, uint32_t seed);
+        LruModelHarness(int32_t capacity, uint32_t seed);
         [[nodiscard]] Operation Step();
         [[nodiscard]] ::testing::AssertionResult Matches() const;
 
@@ -141,12 +141,12 @@ namespace
     }
 
     template<typename Hasher>
-    LruModelHarness<Hasher>::LruModelHarness(int32_t _capacity, uint32_t seed) :
+    LruModelHarness<Hasher>::LruModelHarness(int32_t capacity, uint32_t seed) :
         random{ seed },
-        cache{ _capacity },
-        capacity{ _capacity },
+        cache{ capacity },
+        capacity{ capacity },
         // more keys than slots, so that Put evicts often and lookups miss often
-        keySpace{ _capacity * 2 + 3 }
+        keySpace{ capacity * 2 + 3 }
     {
     }
 

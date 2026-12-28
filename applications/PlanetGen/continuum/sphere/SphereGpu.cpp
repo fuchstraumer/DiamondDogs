@@ -24,12 +24,14 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <format>
 #include <fstream>
 #include <iostream>
 #include <optional>
+#include <print>
 #include <span>
 #include <string>
 #include <string_view>
@@ -87,11 +89,36 @@ namespace continuum::sphere
         const RhiBufferResourceData init{ initial_bytes, 0u };
         BufferCreateInfo info{};
         info.Domain = ResourceDomain::CPUToGPU;
-        info.Usage = BufferUsageBits::ComputeShaderUAV;
+        info.Usage = BufferUsageBits::ComputeShaderUAV | BufferUsageBits::TransferSource;
         info.Size = initial_bytes.size();
         info.Name = name;
 
         rhi::ResourceFuture<GraphicsResource> reply = resources.CreateBuffer(info, std::span{ &init, 1u });
+
+        if (resources.Wait(reply, k_TimeoutNs) != rhi::FutureState::Complete)
+        {
+            return false;
+        }
+
+        out_handle = reply.Get();
+        graph.Supply(key, std::move(reply));
+        return true;
+    }
+
+    bool CreateAndSupplyEmptyBuffer(ResourceContext& resources,
+                                    loom::Graph& graph,
+                                    loom::ResourceKey<loom::Buffer> key,
+                                    uint64_t byte_size,
+                                    std::string_view name,
+                                    GraphicsResource& out_handle)
+    {
+        BufferCreateInfo info{};
+        info.Domain = ResourceDomain::GPUOnly;
+        info.Usage = BufferUsageBits::ComputeShaderUAV | BufferUsageBits::TransferSource;
+        info.Size = byte_size;
+        info.Name = name;
+
+        rhi::ResourceFuture<GraphicsResource> reply = resources.CreateBuffer(info, {});
 
         if (resources.Wait(reply, k_TimeoutNs) != rhi::FutureState::Complete)
         {
@@ -111,7 +138,7 @@ namespace continuum::sphere
 
         if (resources.Wait(mapReply, k_TimeoutNs) != rhi::FutureState::Complete)
         {
-            std::cerr << "PlanetContinuumSphere: host buffer map failed\n";
+            std::println(stderr, "PlanetContinuumSphere: host buffer map failed");
             return false;
         }
 
@@ -185,7 +212,7 @@ namespace continuum::sphere
 
             if (!passes.has_value())
             {
-                std::cerr << std::format("PlanetContinuumSphere: no trigger set for '{}'\n", entry.Group.Name);
+                std::println(stderr, "PlanetContinuumSphere: no trigger set for '{}'", entry.Group.Name);
                 return false;
             }
 
@@ -209,7 +236,7 @@ namespace continuum::sphere
 
         if (!graph.Trigger(group))
         {
-            std::cerr << std::format("PlanetContinuumSphere: Trigger('{}') failed\n", group.Name);
+            std::println(stderr, "PlanetContinuumSphere: Trigger('{}') failed", group.Name);
             return false;
         }
 
@@ -228,8 +255,8 @@ namespace continuum::sphere
             {
                 if (result.Ran != expectedRan)
                 {
-                    std::cerr << std::format("PlanetContinuumSphere: '{}' ran {} of {} pass(es):\n{}",
-                                             group.Name, result.Ran, expectedRan, graph.ExplainLastTick());
+                    std::println(stderr, "PlanetContinuumSphere: '{}' ran {} of {} pass(es):\n{}",
+                                 group.Name, result.Ran, expectedRan, graph.ExplainLastTick());
                     return false;
                 }
 
@@ -258,7 +285,7 @@ namespace continuum::sphere
             case loom::TickStatus::NoFrameSlot:
                 if (!graph.WaitForFrameSlot(std::chrono::nanoseconds(k_TimeoutNs)))
                 {
-                    std::cerr << "PlanetContinuumSphere: frame slot timeout\n";
+                    std::println(stderr, "PlanetContinuumSphere: frame slot timeout");
                     return false;
                 }
 
@@ -271,12 +298,12 @@ namespace continuum::sphere
             case loom::TickStatus::TargetNotReady:
                 [[fallthrough]];
             case loom::TickStatus::Failed:
-                std::cerr << std::format("PlanetContinuumSphere: Tick('{}') failed\n", group.Name);
+                std::println(stderr, "PlanetContinuumSphere: Tick('{}') failed", group.Name);
                 return false;
             }
         }
 
-        std::cerr << std::format("PlanetContinuumSphere: Tick('{}') timed out\n", group.Name);
+        std::println(stderr, "PlanetContinuumSphere: Tick('{}') timed out", group.Name);
         return false;
     }
 
@@ -286,6 +313,15 @@ namespace continuum::sphere
                         GraphicsResource staging,
                         std::span<float> dst)
     {
+        return ReadbackBytes(resources, graph, src, staging, std::as_writable_bytes(dst));
+    }
+
+    bool ReadbackBytes(ResourceContext& resources,
+                       const loom::Graph& graph,
+                       GraphicsResource src,
+                       GraphicsResource staging,
+                       std::span<std::byte> dst)
+    {
         const rhi::GpuWait last = graph.LastSubmit();
         const rhi::TransferWait afterGraph{ last.Semaphore, last.Value };
         rhi::OperationFuture copyReply = resources.CopyBufferContents(src, staging, std::span{ &afterGraph, 1u });
@@ -294,7 +330,7 @@ namespace continuum::sphere
         if (resources.Wait(copyReply, k_TimeoutNs) != rhi::FutureState::Complete ||
             resources.Wait(mapReply, k_TimeoutNs) != rhi::FutureState::Complete)
         {
-            std::cerr << "PlanetContinuumSphere: readback copy or map failed\n";
+            std::println(stderr, "PlanetContinuumSphere: readback copy or map failed");
             return false;
         }
 
@@ -435,7 +471,7 @@ namespace continuum::sphere
 
         if (!WaitAndDestroy(resources, vecReadback))
         {
-            std::cerr << "PlanetContinuumSphere: dump readback buffer was not destroyed\n";
+            std::println(stderr, "PlanetContinuumSphere: dump readback buffer was not destroyed");
         }
 
         ok = ok
@@ -456,8 +492,8 @@ namespace continuum::sphere
                             mesh.Order, mesh.CellCount, mesh.EdgeCount, mesh.DxKm);
         meta << std::format("  \"lc_km\": {},\n  \"lmin_km\": {},\n  \"kg_over_a0\": {},\n  \"t0_km\": {},\n",
                             uniforms.LcKm, uniforms.LminKm, uniforms.KgOverA0, uniforms.T0Km);
-        meta << std::format("  \"eps_km\": {},\n  \"rupture_km\": {},\n  \"exw_km\": {},\n  \"edot_y\": {},\n  \"a_floor\": {},\n",
-                            uniforms.EpsKm, uniforms.RuptureKm, uniforms.ExWKm, uniforms.EdotYPerMy, uniforms.AFloor);
+        meta << std::format("  \"eps_km\": {},\n  \"rupture_km\": {},\n  \"edot_y\": {},\n  \"a_floor\": {},\n",
+                            uniforms.EpsKm, uniforms.RuptureKm, uniforms.EdotYPerMy, uniforms.AFloor);
         meta << std::format("  \"damage_w\": {},\n  \"damage_max\": {},\n",
                             uniforms.DamageW, uniforms.DamageMaxFactor);
         meta << std::format("  \"trait_log2_span\": {},\n  \"drive_alpha\": {},\n  \"pt_iters\": {},\n  \"pt_rel_resid\": {}\n",

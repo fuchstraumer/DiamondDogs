@@ -5,6 +5,7 @@ set(RENDERING_CONTEXT_TEST_SOURCES
     CountingAllocator.cpp
     CountingAllocator.hpp
     TestCommandBuffer.cpp
+    TestDeviceFault.cpp
     TestGpuTimeline.cpp
     TestGpuTimers.cpp
     TestExecutableStatistics.cpp

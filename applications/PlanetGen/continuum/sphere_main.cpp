@@ -1,4 +1,7 @@
 #include "DeviceFilter.hpp"
+#include "sphere/Checkpoint.hpp"
+#include "sphere/SphereCheckpoint.hpp"
+#include "sphere/SphereRefine.hpp"
 #include "sphere/SphereConstants.hpp"
 #include "sphere/SphereGpu.hpp"
 #include "sphere/SphereGraph.hpp"
@@ -21,7 +24,9 @@
 #include "RhiSystem.hpp"
 #include "ShaderBundle.hpp"
 #include "SpineNeeds.hpp"
+#include "process/CrashReport.hpp"
 #include <cstddef>
+#include <filesystem>
 #include <format>
 #include <iostream>
 #include <iterator>
@@ -34,16 +39,23 @@
 int main(int argc, char** argv)
 {
     using namespace continuum::sphere;
+    foundation::process::InstallCrashReport();
 
     const std::span<char* const> arguments{ argv, static_cast<size_t>(argc) };
     RunOptions options = DefaultRunOptions();
+    const ParseOptionsResult parseRes = ParseOptions(arguments, options);
 
-    if (!ParseOptions(arguments, options))
+    if (parseRes == ParseOptionsResult::HelpRequested)
+    {
+        return 0;
+    }
+
+    if (parseRes != ParseOptionsResult::Success)
     {
         return 1;
     }
 
-    const SphereMeshData mesh = BuildSphereMesh(options.Order);
+    const SphereMeshData mesh = BuildSphereMesh(options.Order, options.World.RadiusKm);
 
     if (mesh.EdgeCount != 2 * mesh.CellCount)
     {
@@ -52,24 +64,39 @@ int main(int argc, char** argv)
         return 1;
     }
 
-    const SphereSceneData scene = BuildSphereScene(options.Scene,
-                                                   mesh,
-                                                   options.TraitsEnabled,
-                                                   options.SpanMyOverride,
-                                                   options.CaptureEveryMy,
-                                                   options.Seed,
-                                                   options.LandFraction,
-                                                   options.CycleStyle,
-                                                   options.CratonInteriorKm);
+    SphereSceneData scene = BuildSceneOfRun(options, mesh);
 
-    if (mesh.Order < k_MgCoarsestOrder)
+    if (options.StopMy > 0.0)
     {
-        options.Solver = SolverKind::PseudoTransient;
+        scene.Time.StopAt(options.StopMy);
     }
 
-    const MultigridData mg = (options.Solver == SolverKind::Multigrid)
-        ? BuildMultigridData(mesh)
-        : MultigridData{ .LevelCount = 1, .ColourCount = 0u };
+    if (options.CheckpointEveryMy > 0.0)
+    {
+        scene.Time.Listen(TimelineListener::Checkpoint, options.CheckpointEveryMy);
+    }
+
+    std::optional<CheckpointReader> checkpoint;
+
+    if (!options.ResumeFile.empty())
+    {
+        const std::optional<std::filesystem::path> resumeFile = CheckpointOfThisOrder(options, mesh, scene);
+
+        if (!resumeFile.has_value())
+        {
+            return 1;
+        }
+
+        checkpoint = OpenCheckpointForRun(*resumeFile, mesh, scene);
+
+        if (!checkpoint.has_value())
+        {
+            return 1;
+        }
+    }
+
+    const CheckpointReader* const resumeFrom = checkpoint.has_value() ? &*checkpoint : nullptr;
+    const MultigridData mg = BuildMultigridData(mesh);
 
     GraphConfig graphCfg{};
 
@@ -147,6 +174,12 @@ int main(int argc, char** argv)
         return 1;
     }
 
+    // Notes and warnings of a compile that worked (LM119 lists explicit binds that BindByName makes redundant)
+    if (options.LoomDiagnostics)
+    {
+        PrintDiagnostics(sink);
+    }
+
     ResourceContext& resources = boot.Gpu.Resources();
     const loom::RealizeInputs realizeInputs
     {
@@ -196,19 +229,19 @@ int main(int argc, char** argv)
     UniformsHost uniforms{};
     SimResources sim{};
 
-    if (!CreateSimResources(resources, *graph, mesh, scene, mg, graphCfg, options, levelKeys, uniforms, sim))
+    if (!CreateSimResources(resources, *graph, mesh, scene, mg, graphCfg, options, levelKeys, resumeFrom, uniforms, sim))
     {
+        PrintDiagnostics(sink);
         return 1;
     }
 
     sim.DumpBuffers.insert(sim.DumpBuffers.end(), debugDumps.begin(), debugDumps.end());
 
     RunResult result{};
-    const bool ran = RunSimulationLoop(device, resources, *graph, mesh, scene, options, uniforms, sim, result);
+    const bool ran = RunSimulationLoop(device, resources, *graph, mesh, scene, options, uniforms, sim, resumeFrom, result);
     const bool wrote = ran && WriteAndPrintSummary(mesh, scene, options, result);
 
-    const bool hasMgLevels = !levelKeys.empty();
-    DestroySimResources(resources, graph, sim, hasMgLevels);
+    DestroySimResources(resources, graph, sim);
 
     return (ran && wrote) ? 0 : 1;
 }

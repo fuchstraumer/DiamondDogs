@@ -39,13 +39,13 @@ namespace bootstrap
          *  every Required need and presents to the surface, then creates the device with only the planned enables.
          *  Fails with InstanceCreateFailed, SurfaceCreateFailed, NoDeviceMeetsRequirements (naming the need, where
          *  it came from, and the closest device) or DeviceCreateFailed, and then stops what it started.
-         *  `_content`, `_window` and every name in `requirements` must outlive this stage. */
-        [[nodiscard]] BootResult Start(const ContentStage& _content,
+         *  `content`, `window` and every name in `requirements` must outlive this stage. */
+        [[nodiscard]] BootResult Start(const ContentStage& content,
                                        const DeviceRequirements& requirements,
                                        const DeviceConfig& config,
-                                       WindowStage& _window);
+                                       WindowStage& window);
         /** @brief The headless path: no surface, and no present check. */
-        [[nodiscard]] BootResult StartHeadless(const ContentStage& _content,
+        [[nodiscard]] BootResult StartHeadless(const ContentStage& content,
                                                const DeviceRequirements& requirements,
                                                const DeviceConfig& config);
         /** @brief Destroys the window surface (and with it any swapchain), then the device and the instance. Stop
@@ -61,7 +61,7 @@ namespace bootstrap
 
     private:
         // `window_stage` is null on the headless path
-        [[nodiscard]] BootResult start(const ContentStage& _content,
+        [[nodiscard]] BootResult start(const ContentStage& content,
                                        const DeviceRequirements& requirements,
                                        const DeviceConfig& config,
                                        WindowStage* window_stage);

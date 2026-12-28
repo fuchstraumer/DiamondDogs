@@ -10,9 +10,9 @@
 namespace loom
 {
 
-    SwapchainFrameTarget::SwapchainFrameTarget(const rhi::Device& _device, Swapchain& _swapchain) :
-        device{ _device },
-        swapchain{ _swapchain }
+    SwapchainFrameTarget::SwapchainFrameTarget(const rhi::Device& device, Swapchain& swapchain) :
+        device{ device },
+        swapchain{ swapchain }
     {
     }
 

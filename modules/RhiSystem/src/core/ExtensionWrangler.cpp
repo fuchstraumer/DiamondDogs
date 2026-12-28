@@ -9,8 +9,10 @@
 #include <utility>
 #include <vector>
 #include <cstring>
+#include <limits>
 #include <set>
 #include <span>
+#include <string>
 #include <string_view>
 #include <ranges>
 
@@ -96,6 +98,14 @@ namespace
     [[nodiscard]] const ExtensionDependencyRange* FindExtensionDependencyRange(
         const VersionDependencySlice& slice,
         size_t extension_index) noexcept;
+    [[nodiscard]] std::vector<std::string_view> CollectSupportedRequestedExtensions(
+        const ExtensionWrangler& wrangler,
+        std::span<const std::string> required,
+        std::span<const std::string> optional);
+    [[nodiscard]] std::vector<std::string> MergeExtensionsWithDependencies(
+        std::span<const std::string_view> requested,
+        uint32_t dependency_count,
+        const char* const* dependencies);
 }
 
 //NOLINTBEGIN(cppcoreguidelines-avoid-non-const-global-variables)
@@ -111,19 +121,19 @@ static_assert(std::ranges::is_sorted(k_BuiltInVkVersions));
 
 struct DependencyCache
 {
-    DependencyCache(VkPhysicalDevice _physicalDevice)
+    DependencyCache(VkPhysicalDevice physical_device)
     {
         uint32_t numInstanceExtensions = 0;
         vkEnumerateInstanceExtensionProperties(nullptr, &numInstanceExtensions, nullptr);
         InstanceExtensionDependencies.resize(numInstanceExtensions);
         vkEnumerateInstanceExtensionProperties(nullptr, &numInstanceExtensions, InstanceExtensionDependencies.data());
 
-        if (_physicalDevice != VK_NULL_HANDLE)
+        if (physical_device != VK_NULL_HANDLE)
         {
             uint32_t numDeviceExtensions = 0;
-            vkEnumerateDeviceExtensionProperties(_physicalDevice, nullptr, &numDeviceExtensions, nullptr);
+            vkEnumerateDeviceExtensionProperties(physical_device, nullptr, &numDeviceExtensions, nullptr);
             DeviceExtensionDependencies.resize(numDeviceExtensions);
-            vkEnumerateDeviceExtensionProperties(_physicalDevice, nullptr, &numDeviceExtensions, DeviceExtensionDependencies.data());
+            vkEnumerateDeviceExtensionProperties(physical_device, nullptr, &numDeviceExtensions, DeviceExtensionDependencies.data());
         }
     }
     std::vector<VkExtensionProperties> DeviceExtensionDependencies;
@@ -153,7 +163,7 @@ ExtensionWrangler::ExtensionWrangler(
     }
     else
     {
-        // Move back one position to get the last version <= _apiVersion
+        // Move back one position to get the last version <= apiVersion
         --upperBoundIt;
         apiVersion = *upperBoundIt;
     }
@@ -262,6 +272,111 @@ bool ExtensionWrangler::ExtensionCoreInActiveVersion(const std::string_view exte
     }
 
     return false;
+}
+
+uint32_t ExtensionWrangler::ToVulkanApiVersion(rhi::ApiVersion version) noexcept
+{
+    switch (version)
+    {
+    case rhi::ApiVersion::Vulkan10:
+        return VK_API_VERSION_1_0;
+    case rhi::ApiVersion::Vulkan11:
+        return VK_API_VERSION_1_1;
+    case rhi::ApiVersion::Vulkan12:
+        return VK_API_VERSION_1_2;
+    case rhi::ApiVersion::Vulkan13:
+        return VK_API_VERSION_1_3;
+    case rhi::ApiVersion::Vulkan14:
+        [[fallthrough]];
+    case rhi::ApiVersion::Latest:
+        return VK_API_VERSION_1_4;
+    case rhi::ApiVersion::None:
+        return std::numeric_limits<uint32_t>::max();
+    }
+
+    return std::numeric_limits<uint32_t>::max();
+}
+
+ResolvedExtensions ExtensionWrangler::ResolveInstanceExtensions(
+    std::span<const std::string> required,
+    std::span<const std::string> optional) const
+{
+    ResolvedExtensions resolved;
+    const std::vector<std::string_view> requested =
+        CollectSupportedRequestedExtensions(*this, required, optional);
+
+    if (requested.empty())
+    {
+        return resolved;
+    }
+
+    std::vector<std::string_view> mutableRequested{ requested.begin(), requested.end() };
+    const Result<ExtensionDependencies> deps =
+        GetExtensionDependencies(std::span<std::string_view>(mutableRequested));
+
+    // Instance dependency errors are ignored here so vkCreateInstance reports any missing required extension.
+    const uint32_t dependencyCount = deps.has_value() ? static_cast<uint32_t>(deps->InstanceExtensionDeps.size()) : 0u;
+    const char* const* dependencies = deps.has_value() ? deps->InstanceExtensionDeps.data() : nullptr;
+    resolved.Enabled = MergeExtensionsWithDependencies(requested, dependencyCount, dependencies);
+    return resolved;
+}
+
+ExtensionWrangler::Result<ResolvedExtensions> ExtensionWrangler::ResolveDeviceExtensions(
+    std::span<const std::string> required,
+    std::span<const std::string> optional) const
+{
+    ResolvedExtensions resolved;
+
+    // Unsupported optional extensions are dropped before dependency resolution because the wrangler rejects unknown names.
+    const std::vector<std::string_view> requested =
+        CollectSupportedRequestedExtensions(*this, required, optional);
+
+    if (requested.empty())
+    {
+        return resolved;
+    }
+
+    // The dependency table lists direct dependencies only, so resolve to a fixed point. The pass limit guards against cycles.
+    constexpr int32_t k_MaxDependencyPasses = 8;
+    std::vector<std::string> mergedNames = MergeExtensionsWithDependencies(requested, 0u, nullptr);
+
+    for (int32_t pass = 0; pass < k_MaxDependencyPasses; ++pass)
+    {
+        std::vector<std::string_view> currentNames(mergedNames.begin(), mergedNames.end());
+        const Result<ExtensionDependencies> deps =
+            GetExtensionDependencies(std::span<std::string_view>(currentNames));
+
+        if (!deps.has_value() && deps.error() != DependencyError::NoDependenciesForExtension)
+        {
+            return std::unexpected<DependencyError>(deps.error());
+        }
+
+        const uint32_t dependencyCount = deps.has_value() ? static_cast<uint32_t>(deps->DeviceExtensionDeps.size()) : 0u;
+        const char* const* dependencies = deps.has_value() ? deps->DeviceExtensionDeps.data() : nullptr;
+        std::vector<std::string> nextNames = MergeExtensionsWithDependencies(currentNames, dependencyCount, dependencies);
+        const bool reachedFixedPoint = nextNames.size() == mergedNames.size();
+        mergedNames = std::move(nextNames);
+
+        if (reachedFixedPoint)
+        {
+            break;
+        }
+    }
+
+    // Extensions core in the active version are not enabled by name so validation does not demand pre-promotion dependencies.
+    for (std::string& name : mergedNames)
+    {
+        if (ExtensionCoreInActiveVersion(name))
+        {
+            resolved.Core.push_back(std::move(name));
+        }
+        else
+        {
+            resolved.Enabled.push_back(std::move(name));
+        }
+    }
+
+    return resolved;
 }
 
 std::expected<ExtensionDependencies, ExtensionWrangler::DependencyError> ExtensionWrangler::GetExtensionDependencies(const std::string_view extension_name) const
@@ -501,6 +616,47 @@ namespace
         }
 
         return nullptr;
+    }
+
+    std::vector<std::string_view> CollectSupportedRequestedExtensions(
+        const ExtensionWrangler& wrangler,
+        std::span<const std::string> required,
+        std::span<const std::string> optional)
+    {
+        std::vector<std::string_view> requested;
+        requested.reserve(required.size() + optional.size());
+        // Keep required extensions even when unsupported so instance/device creation fails naming the missing extension.
+        requested.insert(requested.end(), required.begin(), required.end());
+
+        for (const std::string& ext : optional)
+        {
+            if (wrangler.IsExtensionSupported(ext))
+            {
+                requested.emplace_back(ext);
+            }
+        }
+
+        return requested;
+    }
+
+    std::vector<std::string> MergeExtensionsWithDependencies(
+        std::span<const std::string_view> requested,
+        uint32_t dependency_count,
+        const char* const* dependencies)
+    {
+        std::vector<std::string> merged;
+        merged.reserve(requested.size() + dependency_count);
+        merged.insert(merged.end(), requested.begin(), requested.end());
+
+        for (uint32_t i = 0; i < dependency_count; ++i)
+        {
+            merged.emplace_back(dependencies[i]);
+        }
+
+        std::ranges::sort(merged);
+        const auto [firstDuplicate, last] = std::ranges::unique(merged);
+        merged.erase(firstDuplicate, last);
+        return merged;
     }
 
 }

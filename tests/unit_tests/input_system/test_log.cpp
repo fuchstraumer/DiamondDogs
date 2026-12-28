@@ -12,6 +12,10 @@ namespace
 {
     constexpr std::string_view k_GoodLine =
         "{\"t\":5,\"kind\":\"ButtonDown\",\"control\":\"KeyW\",\"device\":\"Keyboard\",\"index\":0,\"mods\":0,"
+        "\"flags\":0,\"x\":0,\"y\":0,\"cp\":0,\"pid\":0}";
+
+    constexpr std::string_view k_LegacyGoodLine =
+        "{\"t\":5,\"kind\":\"ButtonDown\",\"control\":\"KeyW\",\"device\":\"Keyboard\",\"index\":0,\"mods\":0,"
         "\"flags\":0,\"x\":0,\"y\":0,\"cp\":0}";
 
     void ExpectSameEvent(const input::InputEvent& expected, const input::InputEvent& actual)
@@ -20,6 +24,7 @@ namespace
         EXPECT_EQ(std::bit_cast<uint32_t>(expected.X), std::bit_cast<uint32_t>(actual.X));
         EXPECT_EQ(std::bit_cast<uint32_t>(expected.Y), std::bit_cast<uint32_t>(actual.Y));
         EXPECT_EQ(expected.CodePoint, actual.CodePoint);
+        EXPECT_EQ(expected.PointerId, actual.PointerId);
         EXPECT_EQ(expected.Control, actual.Control);
         EXPECT_EQ(expected.Kind, actual.Kind);
         EXPECT_EQ(expected.Device, actual.Device);
@@ -222,4 +227,64 @@ TEST(InputLog, ControlIntegerOutsideTheSpaceIsRejected)
 TEST(InputLog, UnknownQuotedControlNameIsStillRejected)
 {
     EXPECT_EQ(ReadError(GoodLineWith("KeyW", "NoSuchKey")), input::InputLogError::UnknownControl);
+}
+
+TEST(InputLog, PointerEventsRoundTripWithPointerId)
+{
+    std::array<input::InputEvent, 4> events{};
+
+    events[0].TimestampNs = 1000;
+    events[0].Kind = input::InputEventKind::PointerDown;
+    events[0].Device = input::DeviceKind::Touch;
+    events[0].PointerId = 7;
+    events[0].X = 120.5f;
+    events[0].Y = 340.25f;
+
+    events[1].TimestampNs = 2000;
+    events[1].Kind = input::InputEventKind::PointerMove;
+    events[1].Device = input::DeviceKind::Touch;
+    events[1].PointerId = 7;
+    events[1].X = 135.0f;
+    events[1].Y = 355.0f;
+
+    events[2].TimestampNs = 3000;
+    events[2].Kind = input::InputEventKind::PointerUp;
+    events[2].Device = input::DeviceKind::Pen;
+    events[2].PointerId = -42;
+    events[2].X = 200.0f;
+    events[2].Y = 400.0f;
+
+    events[3].TimestampNs = 4000;
+    events[3].Kind = input::InputEventKind::PointerCancel;
+    events[3].Device = input::DeviceKind::Touch;
+    events[3].PointerId = INT32_MAX;
+    events[3].Flags = input::EventFlags::Synthesized;
+
+    const std::string text = input::WriteInputLog(events);
+    const input::InputLogResult<std::vector<input::InputEvent>> result = input::ReadInputLog(text);
+
+    ASSERT_TRUE(result.has_value()) << input::ToString(result.error());
+    ASSERT_EQ(result->size(), events.size());
+
+    for (size_t eventIndex = 0; eventIndex < events.size(); ++eventIndex)
+    {
+        ExpectSameEvent(events[eventIndex], (*result)[eventIndex]);
+    }
+}
+
+TEST(InputLog, LegacyLineWithoutPointerIdDefaultsToZero)
+{
+    const input::InputLogResult<std::vector<input::InputEvent>> result = input::ReadInputLog(k_LegacyGoodLine);
+
+    ASSERT_TRUE(result.has_value()) << input::ToString(result.error());
+    ASSERT_EQ(result->size(), 1u);
+    EXPECT_EQ((*result)[0].PointerId, 0);
+    EXPECT_EQ((*result)[0].Control, input::ControlId::KeyW);
+}
+
+TEST(InputLog, MalformedOrOutOfRangePointerIdIsRejected)
+{
+    EXPECT_EQ(ReadError(GoodLineWith("\"pid\":0", "\"pid\":abc")), input::InputLogError::MalformedNumber);
+    EXPECT_EQ(ReadError(GoodLineWith("\"pid\":0", "\"pid\":2147483648")), input::InputLogError::MalformedNumber);
+    EXPECT_EQ(ReadError(GoodLineWith("\"pid\":0", "\"pid\":-2147483649")), input::InputLogError::MalformedNumber);
 }

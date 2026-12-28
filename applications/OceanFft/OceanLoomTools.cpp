@@ -28,6 +28,7 @@
 #include "SurfaceLoom.hpp"
 #include "Swapchain.hpp"
 #include "TemporalLoom.hpp"
+#include "ToolLine.hpp"
 #include "ToolRegistry.hpp"
 #include "ToolReply.hpp"
 #include "ToolServer.hpp"
@@ -2253,6 +2254,11 @@ namespace ocean_loom
             state->Server.Stop();
             state->ServerRunning = false;
         }
+    }
+
+    void OceanLoomTools::RunLine(std::string_view line, agent::ReplySink& sink, int64_t request_id)
+    {
+        agent::RunToolLine(state->Registry, line, sink, request_id);
     }
 
     void OceanLoomTools::FlushCaptures()

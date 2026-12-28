@@ -112,6 +112,13 @@ namespace planet_view
             float Max;
         };
 
+        // the nodes of one face at one level, row by row
+        struct HeightLevel
+        {
+            std::vector<float> Min;
+            std::vector<float> Max;
+        };
+
         // the bounds of 4 nodes, one per lane
         struct NodeBounds4
         {
@@ -138,7 +145,7 @@ namespace planet_view
         uint32_t dataOrder;
         uint32_t maxLevel;
         // per face, per level 0..dataOrder: the min and max elevation (m) a bilinear sample can take in each node
-        std::vector<std::vector<std::vector<HeightRange>>> ranges;
+        std::vector<std::vector<HeightLevel>> ranges;
         // the split nodes of the current selection, key = (level << 48) | nested index, and the same nodes per level
         LodNodeSet splitNodes;
         std::vector<std::vector<uint64_t>> splitByLevel;

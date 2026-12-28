@@ -12,14 +12,14 @@
 
 struct SwapchainImpl;
 
-// The device feature that gives present fences and vkReleaseSwapchainImagesKHR (the EXT or the KHR extension). The
-// window stage asks for it as Wanted. Without it, a recreate and the destruction need an idle device.
+// The device feature that enables present fences and vkReleaseSwapchainImagesKHR (the EXT or the KHR extension). The
+// window stage asks for it as Wanted. Without it, a recreate and destruction need an idle device.
 inline constexpr std::string_view k_SwapchainMaintenance1Feature{ "VkPhysicalDeviceSwapchainMaintenance1FeaturesKHR.swapchainMaintenance1" };
 // The device feature that VK_PRESENT_MODE_FIFO_LATEST_READY needs (EXT or KHR); the window stage asks for it as Wanted.
 // Without it, the swapchain does not offer that mode, even where the surface does.
 inline constexpr std::string_view k_FifoLatestReadyFeature{ "VkPhysicalDevicePresentModeFifoLatestReadyFeaturesKHR.presentModeFifoLatestReady" };
 
-// Present ids and present waits (presentation plan P3). The window stage asks for all four as Wanted. The 2 versions
+// Present ids and present waits. The window stage asks for all four as Wanted. The 2 versions
 // also need the surface to support them; the first versions need only the device.
 inline constexpr std::string_view k_PresentId2Feature{ "VkPhysicalDevicePresentId2FeaturesKHR.presentId2" };
 inline constexpr std::string_view k_PresentWait2Feature{ "VkPhysicalDevicePresentWait2FeaturesKHR.presentWait2" };
@@ -81,7 +81,7 @@ enum class SwapchainReleaseStatus : uint8_t
 {
     Invalid = 0,
     Released = 1,
-    Unsupported = 2,    // no swapchain maintenance1: only a present gives an image back
+    Unsupported = 2,    // no swapchain maintenance1: only a present releases an image
     Failed = 3
 };
 
@@ -151,14 +151,14 @@ public:
      * again after a recreation. */
     void SetHdrMetadata(const SwapchainHdrMetadata& metadata);
 
-    // Presentation. The swapchain owns the acquire and render-done semaphores and the present fences; the README of
-    // PlatformSystem explains the reuse rules. All of these run on the thread that submits to the general queue.
+    // Presentation: the swapchain owns the acquire and render-done semaphores and the present fences.
+    // All of these run on the thread that submits to the general queue.
 
     /** @brief Acquires the next image. Never waits longer than timeout_ns (0: never waits). */
     [[nodiscard]] SwapchainAcquire TryAcquire(uint64_t timeout_ns);
     /** @brief Presents an acquired image on the device's general queue, after its render-done semaphore signals. */
     [[nodiscard]] SwapchainPresentStatus Present(uint32_t image_index);
-    /** @brief Gives back an acquired image that will not be presented (swapchain maintenance1). */
+    /** @brief Releases an acquired image that will not be presented (requires swapchain maintenance1). */
     [[nodiscard]] SwapchainReleaseStatus Release(uint32_t image_index);
     /** @brief Blocks until every present made through Present has finished, or until timeout_ns passes. False when it
      * timed out, or when the swapchain has no present fences: the caller must then wait for the device instead. */
@@ -171,7 +171,7 @@ public:
      * maintenance1 structures from the swapchain's create info. */
     void LimitToCorePresentation() noexcept;
 
-    // Swapchain maintenance1 extras (presentation plan P2). Each needs UsesMaintenance1.
+    // Swapchain maintenance1 extras. Each needs UsesMaintenance1.
 
     /** @brief True while the window has a framebuffer with area. A minimized window has none; with present scaling, the
      * swapchain does not report that as out of date, so a caller checks it before it acquires. */
@@ -188,15 +188,14 @@ public:
     void SetPresentScaling(bool enabled) noexcept;
     /** @brief When on, the images get their memory at their first acquire, so a Recreate returns sooner; image views
      * are then made at the first acquire too, and ImageViewHandle is null before it. Off by default, because a caller
-     * may read every view before it acquires. Takes effect at the next Recreate. Known problem (2026-11-23): on NVIDIA
-     * driver 32.0.16.1714, the second Recreate of a deferred swapchain crashes inside the driver; the PlatformSystem
-     * README has the details. */
+     * may read every view before it acquires. Takes effect at the next Recreate. Known driver bug (2026-11-23): on
+     * NVIDIA driver 32.0.16.1714, the second Recreate of a deferred swapchain crashes inside nvoglv64.dll. */
     void SetDeferredImageMemory(bool enabled) noexcept;
     [[nodiscard]] bool UsesPresentScaling() const noexcept;
     [[nodiscard]] bool UsesDeferredImageMemory() const noexcept;
     [[nodiscard]] SwapchainStatistics Statistics() const noexcept;
 
-    // Present ids and present waits (presentation plan P3). On the thread that presents, like the rest.
+    // Present ids and present waits. Call on the thread that presents.
     /** @brief The present wait the current swapchain uses. It can change at a Recreate. */
     [[nodiscard]] PresentWaitSupport PresentWaitTier() const noexcept;
     /** @brief The id of the last present that the swapchain accepted; 0 before the first one, and always 0 with

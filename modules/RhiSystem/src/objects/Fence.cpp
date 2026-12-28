@@ -1,22 +1,22 @@
 #include "Fence.hpp"
+#include "RhiAssert.hpp"
 #include "RhiHandle.hpp"
 #include <cstdint>
-#include <stdexcept>
 #include <utility>
 #include <vulkan/vulkan_core.h>
 
 namespace rhi
 {
 #ifdef RHI_SYSTEM_USE_VULKAN
-    Fence::Fence(const DeviceHandle& _device, CreateFenceSignaled signaled) 
-        : device{ _device },
+    Fence::Fence(const DeviceHandle& device, CreateFenceSignaled signaled) 
+        : device{ device },
           handle{ FenceHandle{0} }
     {
         VkFenceCreateInfo createInfo{};
         createInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
         createInfo.flags = signaled ? VK_FENCE_CREATE_SIGNALED_BIT : 0;
         VkFence vkFence = VK_NULL_HANDLE;
-        VkResult result = vkCreateFence(device.As<VkDevice>(), &createInfo, nullptr, &vkFence);
+        VkResult result = vkCreateFence(this->device.As<VkDevice>(), &createInfo, nullptr, &vkFence);
         if (result == VK_SUCCESS)
         {
             handle.Set<VkFence>(vkFence);
@@ -59,22 +59,11 @@ namespace rhi
     {
         if (!handle.IsValid() || !device)
         {
-            throw std::runtime_error("Attempted to check status of an invalid fence!");
-        }
-
-        VkResult result = vkGetFenceStatus(device.As<VkDevice>(), handle.As<VkFence>());
-        if (result == VK_SUCCESS)
-        {
-            return true;
-        }
-        else if (result == VK_NOT_READY)
-        {
             return false;
         }
-        else
-        {
-            throw std::runtime_error("Failed to get fence status!");
-        }
+
+        const VkResult result = vkGetFenceStatus(device.As<VkDevice>(), handle.As<VkFence>());
+        return result == VK_SUCCESS;
     }
 
     // Handle, Reset, and Wait were declared and never defined, so any caller failed to link
@@ -86,28 +75,16 @@ namespace rhi
     void Fence::Reset()
     {
         const VkFence vkFence = handle.As<VkFence>();
-        if (vkResetFences(device.As<VkDevice>(), 1, &vkFence) != VK_SUCCESS)
-        {
-            throw std::runtime_error("Failed to reset fence!");
-        }
+        (void)vkResetFences(device.As<VkDevice>(), 1, &vkFence);
     }
 
     bool Fence::Wait(uint64_t timeout_ns) const
     {
         const VkFence vkFence = handle.As<VkFence>();
         const VkResult result = vkWaitForFences(device.As<VkDevice>(), 1, &vkFence, VK_TRUE, timeout_ns);
-        if (result == VK_SUCCESS)
-        {
-            return true;
-        }
-        else if (result == VK_TIMEOUT)
-        {
-            return false;
-        }
-        else
-        {
-            throw std::runtime_error("Failed to wait on fence!");
-        }
+        ReportDeviceLoss(result, "vkWaitForFences in Fence::Wait");
+
+        return result == VK_SUCCESS;
     }
 #endif
 

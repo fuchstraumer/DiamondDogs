@@ -10,7 +10,9 @@ set_target_properties(loom_async_test_shaders PROPERTIES FOLDER "Tests/Integrati
 ADD_INTEGRATION_TEST(LoomAsyncTest
     "main.cpp"
     "../fixtures/HeadlessBoot.hpp"
-    "../fixtures/HeadlessBoot.cpp")
+    "../fixtures/HeadlessBoot.cpp"
+    "../fixtures/DestroyAndWait.hpp"
+    "../fixtures/DestroyAndWait.cpp")
 add_dependencies(LoomAsyncTest loom_async_test_shaders)
 target_link_libraries(LoomAsyncTest PRIVATE bootstrap_vulkan loom_vulkan)
 target_compile_definitions(LoomAsyncTest PRIVATE

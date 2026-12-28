@@ -20,7 +20,7 @@ __include Sphere.Common;
 // continuum/README.md ("Mantle sources") has the law.
 
 static const uint k_MantleSourceStride = 6u;
-// Minimum dynamic-topography 1/e radii on the unit sphere (Arnould & Coltice 2020):
+// Minimum dynamic-topography 1/e radii on the unit sphere of Earth (Arnould & Coltice 2020):
 // 1000 km for point hotspots/LIPs, 1800 km for degree-1/2 mantle upwellings and downwellings.
 static const float k_DynamicTopoHotspotMinEps = 0.01228f;
 static const float k_DynamicTopoFlowMinEps = 0.03978f;
@@ -42,6 +42,45 @@ internal float HotspotLfo(float periodMy, float phaseMy, float timeMy)
     // Gated pulse: strictly 0 for ~58% of each cycle so ocean islands separate cleanly instead of extruding a ribbon.
     const float wave = 0.5f + 0.5f * cos(k_TwoPi * (timeMy - phaseMy) / periodMy);
     return smoothstep(0.62f, 0.98f, wave) * 4.0f;
+}
+
+internal uint MantleHash(uint v)
+{
+    // PCG hash (Jarzynski and Olano 2020)
+    const uint state = v * 747796405u + 2891336453u;
+    const uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return (word >> 22u) ^ word;
+}
+
+internal float MantleHashUnit(uint v)
+{
+    return float(MantleHash(v)) * (1.0f / 4294967296.0f);
+}
+
+// Squared normalized distance of d (from the eruption point p) inside one island: each pulse gets its own long axis,
+// stretch, bend (crescent) and lobes, so a chain is a row of oblong and crescent islands, not round cones.
+internal float IslandShapeU(float3 d, float3 p, float invTwoSigmaSq, uint seed)
+{
+    const float3 reference = (abs(p.z) < 0.9f) ? float3(0.0f, 0.0f, 1.0f) : float3(1.0f, 0.0f, 0.0f);
+    const float3 b1 = normalize(cross(reference, p));
+    const float3 b2 = cross(p, b1);
+    const float angle = k_TwoPi * MantleHashUnit(seed);
+    float sinA;
+    float cosA;
+    sincos(angle, sinA, cosA);
+    const float scale = sqrt(invTwoSigmaSq);
+    const float x0 = dot(d, b1) * scale;
+    const float y0 = dot(d, b2) * scale;
+    const float x = cosA * x0 + sinA * y0;
+    const float y = -sinA * x0 + cosA * y0;
+    const float stretch = 1.2f + 1.3f * MantleHashUnit(seed + 1u);
+    const float bend = (MantleHashUnit(seed + 2u) - 0.5f) * 1.2f;
+    const float yb = y - bend * x * x;
+    const float theta = ((x * x + yb * yb) > 1e-12f) ? atan2(yb, x) : 0.0f;
+    const float lobes = 1.0f
+        + 0.22f * sin(3.0f * theta + k_TwoPi * MantleHashUnit(seed + 3u))
+        + 0.12f * sin(5.0f * theta + k_TwoPi * MantleHashUnit(seed + 4u));
+    return ((x * x) / stretch + (yb * yb) * stretch) / (lobes * lobes);
 }
 
 internal float3 MantleSample(float3 first, float3 axis, float angle)
@@ -74,16 +113,6 @@ void MantleDriveCS(uint3 tid : SV_DispatchThreadID, uniform float timeMy, unifor
     float sourceMap = 0.0f;
     float dynTopoKm = 0.0f;
 
-    // Self-limiting collision / slab breakoff: continents do not subduct, so downwelling pull stalls
-    // as local crust thickness approaches CollisionStallKm (0 = disabled). Upwellings/rifts stay untouched.
-    float downwellScale = 1.0f;
-
-    if (Uniforms.CollisionStallKm > Uniforms.T0Km)
-    {
-        const float tSelf = ThicknessIn[idx];
-        downwellScale = saturate((Uniforms.CollisionStallKm - tSelf) / (Uniforms.CollisionStallKm - Uniforms.T0Km));
-    }
-
     for (uint s = 0u; s < Uniforms.MantleSourceCount; ++s)
     {
         const uint base = s * k_MantleSourceStride;
@@ -99,7 +128,8 @@ void MantleDriveCS(uint3 tid : SV_DispatchThreadID, uniform float timeMy, unifor
         const float4 shape = MantleSourcesIn[base + 2u];
         const float mapSign = MantleSourcesIn[base + 3u].w;
         const float swellKm = MantleSourcesIn[base + 5u].y;
-        const float minSwellEps = (shape.y != 0.0f) ? k_DynamicTopoFlowMinEps : k_DynamicTopoHotspotMinEps;
+        const float minSwellEps = ((shape.y != 0.0f) ? k_DynamicTopoFlowMinEps : k_DynamicTopoHotspotMinEps)
+            * Uniforms.DynamicTopoEpsScale;
         const float invSwellEps = 1.0f / max(shape.x, minSwellEps);
         const uint sampleCount = uint(first.w);
 
@@ -125,8 +155,7 @@ void MantleDriveCS(uint3 tid : SV_DispatchThreadID, uniform float timeMy, unifor
             }
         }
 
-        const float pullScale = (shape.y < 0.0f) ? downwellScale : 1.0f;
-        drive += envelope * pullScale * (-shape.y * toward + shape.z * around);
+        drive += envelope * (-shape.y * toward + shape.z * around);
         sourceMap += envelope * mapSign * nearest;
         dynTopoKm += envelope * swellKm * swellNearest;
     }
@@ -197,11 +226,14 @@ void MantleDepositCS(uint3 tid : SV_DispatchThreadID, uniform float timeMidMy, u
         const float4 axis = MantleSourcesIn[base + 1u];
         const uint sampleCount = uint(first.w);
         float footprint = 0.0f;
+        const float pulseIndex = (extra.z > 0.0f) ? floor((timeMidMy - extra.w) / extra.z + 0.5f) : 0.0f;
+        const uint pulseSeed = MantleHash(s * 7919u + uint(int(pulseIndex) + 65536));
 
         for (uint k = 0u; k < sampleCount; ++k)
         {
-            const float3 d = r - MantlePointPos(first, axis, k, sampleCount, timeMidMy);
-            const float u = dot(d, d) * deposit.z;
+            const float3 p = MantlePointPos(first, axis, k, sampleCount, timeMidMy);
+            const float3 d = r - p;
+            const float u = IslandShapeU(d, p, deposit.z, pulseSeed + k * 16u);
 
             // Truncate Gaussian tail at u = 2.5 (~2.24 sigma) so thin ocean aprons do not bridge discrete islands.
             if (u < 2.5f)
@@ -211,7 +243,24 @@ void MantleDepositCS(uint3 tid : SV_DispatchThreadID, uniform float timeMidMy, u
             }
         }
 
-        const float added = envelope * lfo * Uniforms.HotspotScale * dtMy * deposit.x * footprint;
+        // On a continent the melt rises through weak crust (old sutures, rifts) more than through cratons
+        const float traitSelf = (tPrev > k_TracerFloor) ? clamp(TraitRW[idx] / tPrev, -1.0f, 1.0f) : 0.0f;
+        const float crustGate = (tPrev > 24.0f) ? clamp(1.0f - 0.7f * traitSelf, 0.3f, 1.7f) : 1.0f;
+        // Each pulse erupts its own volume: a large pulse is 2.5 to 5 times the base rate. On crust <= 34 km (ocean,
+        // growing islands; Airy puts 34 km at -0.3 km, above the sea) EruptionOceanShare of the pulses are large, so
+        // islands break the surface. On continent 30 % are, scaled by EruptionLandScale: hero stratovolcanoes.
+        const float eruptionRoll = MantleHashUnit(pulseSeed + 977u);
+        const float eruptionBig = 2.5f + 2.5f * MantleHashUnit(pulseSeed + 978u);
+        const bool thinCrust = tPrev <= 34.0f;
+        const float bigShare = thinCrust ? Uniforms.EruptionOceanShare : 0.3f;
+        const float bigSize = thinCrust ? eruptionBig : max(1.0f + (eruptionBig - 1.0f) * Uniforms.EruptionLandScale, 1.0f);
+        const float eruption = (eruptionRoll < bigShare) ? bigSize : 1.0f;
+        // Magma-head height limit: taper volcanic stacking above 4-6 km freeboard so piles spread rather than spire to 15+ km.
+        // The height at which a pile spreads under its own weight goes as 1 / gravity.
+        const float freeboardKm = UnifiedElevationKm(tPrev, OceanElevIn[idx], OceanStateIn[idx].y, FlexureOffsetIn[idx], DynamicTopoIn[idx] - SeaStateIn[0].y)
+            - SeaStateIn[0].x;
+        const float magmaHead = 1.0f - smoothstep(4.0f, 6.0f, freeboardKm * Uniforms.GravityInEarths);
+        const float added = envelope * lfo * Uniforms.HotspotScale * dtMy * deposit.x * footprint * crustGate * eruption * magmaHead;
 
         if (added > 0.0f)
         {

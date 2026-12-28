@@ -5,17 +5,23 @@
 #include <cstdint>
 #include <string_view>
 
+#ifdef __clang__
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wmicrosoft-enum-forward-reference"
+#endif
+
 #ifdef RHI_SYSTEM_USE_VULKAN
     typedef enum VkResult VkResult;
-#elif defined(RHI_SYSTEM_USE_DX12)
-    typedef long HRESULT;
+#endif
+
+#ifdef __clang__
+#pragma clang diagnostic pop
 #endif
 
 namespace rhi
 {
     /**
-     * @brief Cross-API result wrapper that abstracts Vulkan VkResult and DirectX 12 HRESULT
-     * Provides consistent success/failure checking and error message retrieval across graphics APIs
+     * @brief Result wrapper for Vulkan VkResult values.
      */
     class Result
     {
@@ -61,8 +67,6 @@ namespace rhi
         explicit constexpr Result(int32_t rawResult) noexcept : nativeResult{ rawResult } {}
 #ifdef RHI_SYSTEM_USE_VULKAN
         constexpr Result(VkResult vkResult) noexcept : nativeResult{ static_cast<int32_t>(vkResult) } {}
-#elif defined(RHI_SYSTEM_USE_DX12)
-        constexpr Result(HRESULT hresult) noexcept : nativeResult{ static_cast<int32_t>(hresult) } {}
 #endif
 
         bool IsSuccess() const noexcept;
@@ -73,7 +77,7 @@ namespace rhi
 
         Code GetCode() const noexcept;
 
-        /** @brief Returns the underlying `VkResult` or `HRESULT` value */
+        /** @brief Returns the underlying `VkResult` value */
         constexpr int32_t GetNativeResult() const noexcept
         {
             return nativeResult;
@@ -124,7 +128,6 @@ namespace rhi
     };
 
     Result FromVulkan(int32_t vkResult) noexcept;
-    Result FromDirectX(int32_t hresult) noexcept;
 
 } 
 

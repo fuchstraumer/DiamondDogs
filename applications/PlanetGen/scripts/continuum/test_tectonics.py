@@ -1,0 +1,588 @@
+"""Physics tests (C1 to C14) for PlanetContinuumSphere: mass, water, a rigid turn, the assembly of the solver's matrix, wear, strain, shelf rock, uplift, the ages of land, saved frames, terranes, checkpoints, a new order, and desert time.
+
+Each test makes its own small runs and compares them with an exact answer or a second derivation. Prints a table, and exits 0 if every
+test passes or 1 otherwise. Names on the command line select tests: test_tectonics.py c1 c3
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import re
+import subprocess
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+REPO_ROOT = SCRIPT_DIR.parents[3]
+BUILD_DIR = REPO_ROOT / "build" / "ninja-clang-cl" / "applications" / "PlanetGen"
+EXE_PATH = Path(os.environ.get("TECTONICS_EXE", BUILD_DIR / "Release" / "PlanetContinuumSphere.exe"))
+OUT_ROOT = REPO_ROOT / "build" / "planetgen_captures" / "tectonics_tests"
+OUR_PLANET = REPO_ROOT / "applications" / "PlanetGen" / "descriptor" / "worlds" / "our_planet.json"
+
+# A run with one of these in its output fails, also with exit code 0.
+VALIDATION_MESSAGE = re.compile(r"Validation Error|VUID|\bLM\d{3}\b")
+
+k_EarthOceanKg = 1.4e21
+k_RadiusKm = 6371.0
+
+
+@dataclass
+class TestResult:
+    name: str
+    passed: bool
+    measured: str
+    target: str
+    elapsed_s: float
+
+
+def run_planet(name: str, args: list[str]) -> Path:
+    out_dir = OUT_ROOT / name
+    out_dir.mkdir(parents=True, exist_ok=True)
+    env = {**os.environ, "DISABLE_VULKAN_OBS_CAPTURE": "1"}
+    command = [str(EXE_PATH), *args, "--validation=full", f"--out-dir={out_dir.as_posix()}"]
+    done = subprocess.run(command, cwd=str(EXE_PATH.parent), env=env, capture_output=True, text=True)
+    output = done.stdout + done.stderr
+
+    if done.returncode != 0:
+        raise RuntimeError(f"{name}: exit {done.returncode}\n{output[-1500:]}")
+
+    messages = [line for line in output.splitlines() if VALIDATION_MESSAGE.search(line)]
+
+    if messages:
+        raise RuntimeError(f"{name}: {len(messages)} validation messages, the first: {messages[0]}")
+
+    return out_dir
+
+
+def load_channels(out_dir: Path) -> dict[str, np.ndarray]:
+    from continuum_inspector import _PCON_ENTRY_STRUCT, _PCON_HEADER_STRUCT
+
+    path = out_dir / "continuum.pcon"
+    data = path.read_bytes()
+    header = _PCON_HEADER_STRUCT.unpack_from(data, 0)
+    cells, frames, count, table = header[4], header[5], header[7], header[9]
+    channels = {}
+
+    for i in range(count):
+        name, components, _, offset, _, _ = _PCON_ENTRY_STRUCT.unpack_from(data, table + (i * _PCON_ENTRY_STRUCT.size))
+
+        if components == 1:
+            values = np.frombuffer(data, np.float32, frames * cells, offset)
+            channels[name.split(b"\0")[0].decode()] = values.reshape(frames, cells).astype(np.float64)
+
+    return channels
+
+
+def load_frames(out_dir: Path) -> dict:
+    return json.loads((out_dir / "raw_frames.json").read_text(encoding="utf-8"))
+
+
+def load_solve(out_dir: Path, name: str) -> np.ndarray:
+    return np.fromfile(out_dir / "solve_dump" / f"{name}.f32", np.float32).reshape(-1, 4).astype(np.float64)[:, :3]
+
+
+def unit(vector: list[float] | np.ndarray) -> np.ndarray:
+    array = np.asarray(vector, np.float64)
+    return array / np.linalg.norm(array)
+
+
+def test_c1_crust_is_booked() -> TestResult:
+    # Our planet for 150 My. What the crust gains and loses must be what volcanoes, subduction and wear have booked. The volume at the end is
+    # summed again from the archive, so the ledger cannot agree with itself alone.
+    t0 = time.perf_counter()
+    out_dir = run_planet("c1_mass", [f"--planet={OUR_PLANET.as_posix()}", "--order=6", "--span-my=150", "--capture-every-my=10"])
+    summary = json.loads((out_dir / "summary.json").read_text(encoding="utf-8"))
+    error = float(summary["ledger_rel_err"])
+    moved = float(summary["subducted_vol_km3"]) + float(summary["denuded_lost_vol_km3"])
+    thickness = load_channels(out_dir)["T"]
+    volume = float(thickness[0].mean()) * 4.0 * math.pi * k_RadiusKm**2
+    capped = int(summary["pt_steps_at_cap"])
+    lost = int(summary["marker_lost"]) + int(summary["marker_overflow"])
+    return TestResult(
+        name="C1 Crust is booked",
+        passed=error <= 1.0e-6 and moved >= 0.01 * volume and thickness.min() >= 0.0 and capped == 0 and lost == 0,
+        measured=f"ledger {error:.1e}, {moved / volume:.1%} of the crust went, thinnest {thickness.min():.3f} km, solver at its limit {capped} times, markers lost {lost}",
+        target="<= 1e-6, >= 1 %, >= 0, 0, 0",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
+def test_c2_water_is_constant() -> TestResult:
+    # The water under the sea level of each frame must be the water of the planet file, whatever the land does.
+    t0 = time.perf_counter()
+    out_dir = run_planet("c2_water", [f"--planet={OUR_PLANET.as_posix()}", "--order=6", "--span-my=100", "--capture-every-my=10"])
+    oceans = float(json.loads(OUR_PLANET.read_text(encoding="utf-8"))["data"]["Water"]["Water"]["value"])
+    # sea water with the salt of Earth
+    want_km3 = oceans * k_EarthOceanKg / 1025.0 / 1.0e9
+    elevation = load_channels(out_dir)["elevation"]
+    levels = [frame["sea_level_km"] for frame in load_frames(out_dir)["frames"]]
+    area = 4.0 * math.pi * k_RadiusKm**2 / elevation.shape[1]
+    water = np.array([np.maximum(level - ground, 0.0).sum() * area for level, ground in zip(levels, elevation)])
+    error = float(np.abs((water / want_km3) - 1.0).max())
+    return TestResult(
+        name="C2 Water is constant",
+        passed=error <= 1.0e-4 and max(levels) - min(levels) > 0.01,
+        measured=f"{water.min() / want_km3 * oceans:.5f} to {water.max() / want_km3 * oceans:.5f} oceans in {len(levels)} frames, the sea moved by {max(levels) - min(levels):.2f} km",
+        target=f"{oceans} +- 0.01 %, sea moves",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
+def test_c3_a_continent_turns_as_one() -> TestResult:
+    # A stiff continent turns about an axis in the equator plane and covers the pole on its way. Its centre must be where the turn puts it,
+    # and its volume must stay. The coast smears over some cells, so the shape is not compared.
+    t0 = time.perf_counter()
+    out_dir = run_planet("c3_turn", ["--scene=spin_pole", "--order=5", "--span-my=200", "--capture-every-my=20", "--wear=0", "--dump-solve-step=0"])
+    thickness = load_channels(out_dir)["T"]
+    times = np.array([frame["t_my"] for frame in load_frames(out_dir)["frames"]])
+    place = load_solve(out_dir, "cell_pos")
+    place /= np.linalg.norm(place, axis=1, keepdims=True)
+    axis = unit([0.82, -0.57, 0.0])
+    centres = [unit((frame[:, None] * place).sum(axis=0)) for frame in thickness]
+    start = centres[0]
+    speed_km_per_my = 50.0
+    off_km = []
+
+    for time_my, centre in zip(times, centres):
+        angle = speed_km_per_my / k_RadiusKm * time_my
+        want = (start * math.cos(angle)) + (np.cross(axis, start) * math.sin(angle)) + (axis * (axis @ start) * (1.0 - math.cos(angle)))
+        off_km.append(k_RadiusKm * math.acos(min(float(centre @ want), 1.0)))
+
+    volume = float(np.abs((thickness.sum(axis=1) / thickness[0].sum()) - 1.0).max())
+    cell_km = math.sqrt(4.0 * math.pi * k_RadiusKm**2 / place.shape[0])
+    pole = max(math.degrees(math.asin(centre[2])) for centre in centres)
+    turned = math.degrees(speed_km_per_my / k_RadiusKm * times[-1])
+    return TestResult(
+        name="C3 A continent turns as one",
+        passed=max(off_km) <= 0.5 * cell_km and volume <= 1.0e-6 and pole >= 80.0 and turned >= 80.0,
+        measured=f"after {turned:.0f} degrees the centre is off by {max(off_km):.0f} km (cells of {cell_km:.0f} km), volume {volume:.1e}, highest latitude {pole:.0f}",
+        target=f"<= {0.5 * cell_km:.0f} km, <= 1e-6, >= 80",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
+def test_c4_direct_assembly_matches_probes() -> TestResult:
+    # The solver's coarse matrix is written straight from the formula. The slow way reads the same matrix out of the operator, one colour of
+    # cells at a time. The first solve must give the same velocity both ways. Later steps drift apart, because both stop at a tolerance.
+    t0 = time.perf_counter()
+    velocity = {}
+
+    for way in ("direct", "probe"):
+        out_dir = run_planet(f"c4_{way}", ["--order=5", "--span-my=5", f"--gal-assemble={way}", "--dump-solve-step=0"])
+        velocity[way] = load_solve(out_dir, "vel_pt")
+
+    size = float(np.sqrt((velocity["probe"] ** 2).mean()))
+    error = float(np.sqrt(((velocity["direct"] - velocity["probe"]) ** 2).mean())) / size
+    return TestResult(
+        name="C4 Direct assembly",
+        passed=error <= 0.003 and size >= 1.0,
+        measured=f"velocities differ by {error:.3%} of {size:.1f} km/My (rms)",
+        target="<= 0.3 %, >= 1 km/My",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
+def run_guarded(test) -> TestResult:
+    try:
+        return test()
+    except Exception as error:  # a crash is one failure, not the end of the suite
+        return TestResult(name=test.__name__, passed=False, measured=str(error)[:600], target="no crash", elapsed_s=0.0)
+
+
+def test_c5_steep_land_wears() -> TestResult:
+    # Flat high land must keep its rock, and steep land must lose it, whatever its height. A wear that follows the height fails here.
+    t0 = time.perf_counter()
+    out_dir = run_planet("c5_wear", [f"--planet={OUR_PLANET.as_posix()}", "--order=6", "--span-my=60", "--capture-every-my=5", "--dump-solve-step=0"])
+    channels = load_channels(out_dir)
+    levels = np.array([frame["sea_level_km"] for frame in load_frames(out_dir)["frames"]])[:, None]
+    height = np.maximum(channels["elevation"] - levels, 0.0)
+    place = load_solve(out_dir, "cell_pos")
+    place /= np.linalg.norm(place, axis=1, keepdims=True)
+    # the four nearest cells stand for the four neighbours
+    near = nearest_four(place)
+    step = np.sqrt(((height[:, near] - height[:, :, None]) ** 2).mean(axis=2)).max(axis=0)
+    worn = channels["worn_km"][-1]
+    high = (height.min(axis=0) > 0.8) & (channels["basin_fill"].max(axis=0) < 0.01)
+    flat = high & (step < 0.1)
+    steep = high & (step > 0.6)
+    ratio = float(np.median(worn[steep]) / max(np.median(worn[flat]), 1.0e-3))
+    return TestResult(
+        name="C5 Steep land wears",
+        passed=flat.sum() >= 50 and steep.sum() >= 50 and ratio >= 5.0,
+        measured=f"land that stays over 0.8 km: {int(flat.sum())} flat cells lost {np.median(worn[flat]):.2f} km, {int(steep.sum())} steep cells {np.median(worn[steep]):.2f} km, {ratio:.1f} times as much",
+        target=">= 50 cells each, >= 5 times",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
+def test_c6_wear_takes_old_cracks() -> TestResult:
+    # Strain cracks the rock at the surface, and wear brings up rock that has fewer cracks. The run is so short that rock stays in its cell,
+    # so the marker must be the sum of the strain rate, less a share wear / 15 km at each step. The wear is strong, so a marker without it fails.
+    t0 = time.perf_counter()
+    out_dir = run_planet("c6_strain", [f"--planet={OUR_PLANET.as_posix()}", "--order=5", "--span-my=8", "--capture-every-my=1", "--wear=10"])
+    channels = load_channels(out_dir)
+    times = np.array([frame["t_my"] for frame in load_frames(out_dir)["frames"]])
+    rate = np.where(channels["edot"] > 1.0e-3, channels["edot"], 0.0)
+    want = np.zeros(rate.shape[1])
+    without_wear = np.zeros(rate.shape[1])
+
+    for i, step_my in enumerate(np.diff(times)):
+        added = 0.5 * (rate[i] + rate[i + 1]) * step_my
+        kept = np.exp(-np.maximum(channels["worn_km"][i + 1] - channels["worn_km"][i], 0.0) / 15.0)
+        want = (want * kept) + (added * np.sqrt(kept))
+        without_wear += added
+
+    # cells with real strain, and where wear took much of it
+    worn = (want > 0.02) & (want < 0.8 * without_wear) & (channels["T"].min(axis=0) > 25.0)
+    marker = channels["cold_strain"][-1]
+    ratio = float(np.median(marker[worn] / want[worn]))
+    no_wear_ratio = float(np.median(without_wear[worn] / want[worn]))
+    agree = float(np.corrcoef(marker[worn], want[worn])[0, 1])
+    return TestResult(
+        name="C6 Wear takes old cracks",
+        passed=worn.sum() >= 50 and abs(ratio - 1.0) <= 0.1 and agree >= 0.9 and no_wear_ratio >= 1.25,
+        measured=f"{int(worn.sum())} cells, marker / rule {ratio:.3f}, correlation {agree:.3f}, the rule without wear gives {no_wear_ratio:.2f}",
+        target=">= 50, 1 +- 0.1, >= 0.9, >= 1.25",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
+def test_c7_wear_takes_shelf_rock() -> TestResult:
+    # Shelf rock lies on top of the crust, so wear takes it first. Land that lost many kilometres can only have what the sea laid down later.
+    t0 = time.perf_counter()
+    out_dir = run_planet("c7_shelf", [f"--planet={OUR_PLANET.as_posix()}", "--order=6", "--span-my=150", "--capture-every-my=25"])
+    channels = load_channels(out_dir)
+    height = channels["elevation"][-1] - load_frames(out_dir)["frames"][-1]["sea_level_km"]
+    shelf_km = channels["warm_carbonate_km"][-1] + channels["cool_clastic_km"][-1]
+    worn = channels["worn_km"][-1]
+    kept = (height > 0.0) & (worn < 1.0)
+    stripped = (height > 0.0) & (worn > 5.0)
+    share = float(shelf_km[stripped].mean() / shelf_km[kept].mean())
+    return TestResult(
+        name="C7 Wear takes shelf rock",
+        passed=kept.sum() >= 200 and stripped.sum() >= 200 and shelf_km[kept].mean() >= 0.05 and share <= 0.4,
+        measured=f"{int(kept.sum())} cells worn under 1 km have {shelf_km[kept].mean():.2f} km, {int(stripped.sum())} worn over 5 km have {shelf_km[stripped].mean():.2f} km, a share of {share:.2f}",
+        target=">= 200 cells each, >= 0.05 km, <= 0.4",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
+def test_c8_squeezed_crust_rises() -> TestResult:
+    # Crust that is squeezed gets thicker and floats higher, by 0.15 km for each km. The marker holds the mean of the last 7.5 My, before the
+    # wear, so strong wear must not lower it. Cells near an arc or a coast are left out: sea floor that arrives does not squeeze a continent.
+    # The run is short, so rock stays close to its cell.
+    t0 = time.perf_counter()
+    measured = []
+    passed = True
+
+    for wear in (0, 10):
+        out_dir = run_planet(f"c8_uplift_{wear}", [f"--planet={OUR_PLANET.as_posix()}", "--order=5", "--span-my=8", "--capture-every-my=1", f"--wear={wear}"])
+        channels = load_channels(out_dir)
+        times = np.array([frame["t_my"] for frame in load_frames(out_dir)["frames"]])
+        now = -(1.0 - (2800.0 / 3300.0)) * channels["T"] * channels["vel_div"]
+        want = np.zeros(now.shape[1])
+
+        for i, step_my in enumerate(np.diff(times)):
+            kept = math.exp(-step_my / 7.5)
+            want = (want * kept) + (0.5 * (now[i + 1] + (now[i] if i > 0 else now[1])) * (1.0 - kept))
+
+        near = nearest_four(cell_places(5))
+        inland = (channels["T"].min(axis=0)[near].min(axis=1) > 21.0) & (channels["volc"].max(axis=0)[near].max(axis=1) < 0.05)
+        cells = inland & (channels["T"].min(axis=0) > 25.0) & (np.abs(want) > 0.003)
+        marker = channels["rock_uplift"][-1]
+        slope = float((marker[cells] * want[cells]).sum() / (want[cells] ** 2).sum())
+        agree = float(np.corrcoef(marker[cells], want[cells])[0, 1])
+        passed = passed and cells.sum() >= 200 and abs(slope - 1.0) <= 0.1 and agree >= 0.95
+        measured.append(f"wear {wear}: {int(cells.sum())} cells, marker / rule {slope:.3f}, correlation {agree:.3f}")
+
+    return TestResult(
+        name="C8 Squeezed crust rises",
+        passed=passed,
+        measured="; ".join(measured),
+        target=">= 200 cells, 1 +- 0.1, >= 0.95",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
+def test_c9_ages_of_land_and_heat() -> TestResult:
+    # Sea floor and flooded crust have no land age. Land has one, and it cannot be older than the run. Crust that erupted is at least as young
+    # as its eruption.
+    t0 = time.perf_counter()
+    out_dir = run_planet("c9_ages", [f"--planet={OUR_PLANET.as_posix()}", "--order=6", "--span-my=100", "--capture-every-my=5"])
+    channels = load_channels(out_dir)
+    frames = load_frames(out_dir)["frames"]
+    levels = np.array([frame["sea_level_km"] for frame in frames])[:, None]
+    now = frames[-1]["t_my"]
+    height = channels["elevation"] - levels
+    land_my = channels["land_my"][-1]
+    # 50 m away from the sea level, which changes between the steps
+    sea = height[-1] < -0.05
+    land = height[-1] > 0.05
+    sea_right = float((land_my[sea] < 0.0).mean())
+    land_right = float(((land_my[land] >= 0.0) & (land_my[land] <= now + 1.0)).mean())
+    # land that rose from the sea, against land that was never under it. A coast that travels is not new land, so the neighbours were sea too.
+    near = nearest_four(cell_places(6))
+    young = float(np.median(land_my[land & (height[-3] < -0.05) & (height[-3][near].max(axis=1) < -0.05)]))
+    old = float(np.median(land_my[land & (height.min(axis=0) > 0.3)]))
+    erupted = channels["last_eruption_my"][-1]
+    crust = channels["T"][-1] > 25.0
+    hot = float(np.median(channels["hot_my"][-1][crust & (erupted > now - 5.0)]))
+    cold = float(np.median(channels["hot_my"][-1][crust & (erupted < 0.0) & (channels["peak_extension"][-1] < 0.01)]))
+    return TestResult(
+        name="C9 Ages of land and heat",
+        passed=sea_right >= 0.98 and land_right >= 0.98 and young <= 12.0 and old >= 90.0 and hot <= 10.0 and cold >= 90.0,
+        measured=f"no age under the sea {sea_right:.1%}, an age on land {land_right:.1%}, risen in the last 10 My: {young:.0f} My, always land: {old:.0f} My, hot crust: {hot:.0f} My, quiet crust: {cold:.0f} My",
+        target=">= 98 %, >= 98 %, <= 12, >= 90, <= 10, >= 90",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
+def test_c10_saving_changes_nothing() -> TestResult:
+    # The planet must not know how often its frames are saved. Every field of the frames that two runs share must be the same bit for bit.
+    # Saves every 2.5 and 0.7 My fall between the updates of the sea and the basins, which come every step at this order.
+    t0 = time.perf_counter()
+    runs = {}
+
+    for every in ("25", "2.5", "0.7"):
+        out_dir = run_planet(f"c10_every_{every}", [f"--planet={OUR_PLANET.as_posix()}", "--order=5", "--span-my=200", f"--capture-every-my={every}"])
+        frames = load_frames(out_dir)["frames"]
+        runs[every] = (load_channels(out_dir), [(frame["t_my"], frame["sea_level_km"]) for frame in frames])
+
+    seldom, seldom_frames = runs["25"]
+    shared, different, sea_mm = [], set(), 0.0
+
+    for every in ("2.5", "0.7"):
+        often, often_frames = runs[every]
+        often_at = {t_my: k for k, (t_my, _) in enumerate(often_frames)}
+        pairs = [(k, often_at[t_my]) for k, (t_my, _) in enumerate(seldom_frames) if t_my in often_at]
+        shared.append(len(pairs))
+        rows, picks = [a for a, _ in pairs], [b for _, b in pairs]
+        different |= {name for name in seldom if not np.array_equal(often[name][picks], seldom[name][rows], equal_nan=True)}
+        sea_mm = max([sea_mm] + [1.0e6 * abs(often_frames[b][1] - seldom_frames[a][1]) for a, b in pairs])
+
+    return TestResult(
+        name="C10 Saving changes nothing",
+        passed=shared[0] >= 8 and shared[1] >= 3 and not different and sea_mm == 0.0,
+        measured=f"{shared[0]} and {shared[1]} shared frames, {len(seldom)} fields, different: {', '.join(sorted(different)[:4]) or 'none'}, sea level off by {sea_mm:.0f} mm",
+        target=">= 8 and 3, none, 0",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
+def test_c11_terranes_are_pieces_of_crust() -> TestResult:
+    # A terrane is one piece of crust with one origin. At the start its rock has one stiffness, and its border does not know the grid: the
+    # borders must not lie on the edges of the coarse blocks of cells more often than anywhere else. Terranes made of grid blocks fail the second.
+    t0 = time.perf_counter()
+    order = 6
+    out_dir = run_planet("c11_terranes", [f"--planet={OUR_PLANET.as_posix()}", f"--order={order}", "--span-my=5", "--capture-every-my=5"])
+    channels = load_channels(out_dir)
+    terrane, crust = channels["terrane_id"][0], channels["T"][0] > 25.0
+    trait = channels["trait"][0] / np.maximum(channels["T"][0], 1.0)
+    ids, index = np.unique(terrane[crust], return_inverse=True)
+    middle = np.array([np.median(trait[crust][index == i]) for i in range(len(ids))])
+    alike = float((np.abs(trait[crust] - middle[index]) < 0.25).mean())
+    side, faces = 1 << order, 12
+    column, row = nested_places(order)
+    grid = np.zeros((2, faces, side, side))
+
+    for face in range(faces):
+        cells = slice(face * side * side, (face + 1) * side * side)
+        grid[0, face, row, column] = terrane[cells]
+        grid[1, face, row, column] = crust[cells]
+
+    share = np.zeros(side - 1)
+    count = np.zeros(side - 1)
+
+    for axis in (1, 2):
+        both = np.take(grid[1], range(side - 1), axis) * np.take(grid[1], range(1, side), axis)
+        share += ((np.diff(grid[0], axis=axis) != 0) * both).sum(axis=(0, 3 - axis))
+        count += both.sum(axis=(0, 3 - axis))
+
+    # the edges of blocks of a quarter of a face, against all other places
+    on_block = np.arange(1, side) % (side // 4) == 0
+    trace = float((share[on_block].sum() / count[on_block].sum()) / (share[~on_block].sum() / count[~on_block].sum()))
+    return TestResult(
+        name="C11 Terranes are crust",
+        passed=alike >= 0.85 and trace <= 2.0 and 20 <= len(ids) <= 400,
+        measured=f"{len(ids)} terranes, {alike:.0%} of the crust as stiff as its terrane, borders on block edges {trace:.2f} times as often",
+        target="20 to 400, >= 85 %, <= 2",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
+def test_c12_a_checkpoint_goes_on() -> TestResult:
+    # A run that stops, writes its state and goes on in a new process must be the run that never stopped, bit for bit. At this order each
+    # step is a slow update, which makes the sea, the basins and the plate bending again. So this test cannot see them: that needs order 8 and a stop between two updates.
+    t0 = time.perf_counter()
+    start = [f"--planet={OUR_PLANET.as_posix()}", "--order=5", "--span-my=200", "--capture-every-my=5"]
+    whole_dir = run_planet("c12_whole", start)
+    step_my = json.loads((whole_dir / "summary.json").read_text(encoding="utf-8"))["dt_my"]
+    stop_step = round(92.0 / step_my)  # between two frames
+
+    for old in (OUT_ROOT / "c12_stop").glob("*.ckpt"):
+        old.unlink()
+
+    stop_dir = run_planet("c12_stop", [*start, f"--stop-my={stop_step * step_my:.4f}"])
+    checkpoint = next(stop_dir.glob("*.ckpt"))
+    on_dir = run_planet("c12_on", [*start, f"--resume={checkpoint.as_posix()}"])
+    whole, whole_frames = load_channels(whole_dir), load_frames(whole_dir)["frames"]
+    different, counts = set(), []
+
+    for part_dir in (stop_dir, on_dir):
+        part, part_frames = load_channels(part_dir), load_frames(part_dir)["frames"]
+        whole_at = {frame["t_my"]: k for k, frame in enumerate(whole_frames)}
+        picks = [whole_at[frame["t_my"]] for frame in part_frames]
+        counts.append(len(picks))
+        different |= {name for name in whole if not np.array_equal(whole[name][picks], part[name], equal_nan=True)}
+        different |= {"sea level" for frame, k in zip(part_frames, picks) if frame["sea_level_km"] != whole_frames[k]["sea_level_km"]}
+
+    rifts = [json.loads((folder / "summary.json").read_text(encoding="utf-8"))["heat_rifts"] for folder in (whole_dir, on_dir)]
+
+    try:
+        run_planet("c12_other_start", [*start, "--seed=5", f"--resume={checkpoint.as_posix()}"])
+        refused = False
+    except RuntimeError as error:
+        refused = "another start" in str(error)
+
+    return TestResult(
+        name="C12 A checkpoint goes on",
+        passed=sum(counts) == len(whole_frames) and not different and rifts[0] == rifts[1] and refused,
+        measured=f"{counts[0]} + {counts[1]} of {len(whole_frames)} frames, {len(whole)} fields, different: {', '.join(sorted(different)[:4]) or 'none'}, rifts {'the same' if rifts[0] == rifts[1] else 'differ'}, other seed {'refused' if refused else 'accepted'}",
+        target="all, none, the same, refused",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
+def test_c13_a_new_order_keeps_the_planet() -> TestResult:
+    # A checkpoint of order 5 goes on at order 6. The first frame is before any crust moves, so the mean of four children must be the parent.
+    # After 5 My both orders must still be the same planet, and the volume must balance back to the start of the coarse run.
+    t0 = time.perf_counter()
+    start = [f"--planet={OUR_PLANET.as_posix()}", "--span-my=100", "--capture-every-my=5"]
+
+    for old in (OUT_ROOT / "c13_coarse").glob("*.ckpt"):
+        old.unlink()
+
+    coarse_dir = run_planet("c13_coarse", [*start, "--order=5", "--checkpoint-every-my=50"])
+    checkpoint = next(coarse_dir.glob("checkpoint_0050*.ckpt"))
+    fine_dir = run_planet("c13_fine", [*start, "--order=6", f"--resume={checkpoint.as_posix()}"])
+    coarse, fine = load_channels(coarse_dir), load_channels(fine_dir)
+    coarse_frames, fine_frames = load_frames(coarse_dir)["frames"], load_frames(fine_dir)["frames"]
+    split = min(range(len(coarse_frames)), key=lambda k: abs(coarse_frames[k]["t_my"] - fine_frames[0]["t_my"]))
+    # not the damage: the first solve changes it before the frame
+    amounts = ("T", "volc", "trait", "lip", "basin_fill")
+    worst = max(float(np.abs(fine[name][0].reshape(-1, 4).mean(axis=1) - coarse[name][split]).max()) for name in amounts)
+    sea_step_m = 1000.0 * abs(fine_frames[0]["sea_level_km"] - coarse_frames[split]["sea_level_km"])
+    later_coarse, later_fine = coarse["T"][split + 1], fine["T"][1].reshape(-1, 4).mean(axis=1)
+    alike = float(np.corrcoef(later_coarse, later_fine)[0, 1])
+    ledger = json.loads((fine_dir / "summary.json").read_text(encoding="utf-8"))["ledger_rel_err"]
+
+    try:
+        run_planet("c13_other_start", [*start, "--order=6", "--seed=5", f"--resume={checkpoint.as_posix()}"])
+        refused = False
+    except RuntimeError as error:
+        refused = "another start" in str(error)
+
+    return TestResult(
+        name="C13 A new order keeps the planet",
+        passed=worst <= 2.0e-5 and sea_step_m <= 30.0 and alike >= 0.98 and ledger <= 1.0e-5 and refused,
+        measured=f"children miss the parent by {worst:.1e} km, sea level steps {sea_step_m:.1f} m, thickness after 5 My alike {alike:.3f}, volume off by {ledger:.1e}, other seed {'refused' if refused else 'accepted'}",
+        target="<= 2e-5, <= 30, >= 0.98, <= 1e-5, refused",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
+def test_c14_desert_time_matches_the_frames() -> TestResult:
+    # The run counts how long each terrane was dry lowland between 15 and 35 degrees. Here the count is made again from saved frames, one per My.
+    # The run counts every step, so the two differ a little. The run must also give the same count with other frames.
+    t0 = time.perf_counter()
+    start = [f"--planet={OUR_PLANET.as_posix()}", "--order=5", "--span-my=150"]
+    run_dir, few_dir = run_planet("c14_every_my", [*start, "--capture-every-my=1"]), run_planet("c14_few", [*start, "--capture-every-my=50"])
+    fields, frames = load_channels(run_dir), load_frames(run_dir)["frames"]
+    latitude = np.degrees(np.abs(np.arcsin(cell_places(5)[:, 2])))
+    belt = (latitude > 15.0) & (latitude < 35.0)
+    counted = np.zeros(65536)
+
+    for k in range(1, len(frames)):
+        ids, crust = fields["terrane_id"][k].astype(int), fields["T"][k] > 20.0
+        height = fields["elevation"][k] - frames[k]["sea_level_km"]
+        desert = crust & belt & (height >= 0.05) & (height < 0.7)
+        cells = np.bincount(ids[crust], minlength=65536)
+        counted += (frames[k]["t_my"] - frames[k - 1]["t_my"]) * np.bincount(ids[desert], minlength=65536) / np.maximum(cells, 1)
+
+    crust = fields["T"][-1] > 20.0
+    ours, second = fields["desert_my"][-1][crust], counted[fields["terrane_id"][-1].astype(int)][crust]
+    alike, ratio = float(np.corrcoef(ours, second)[0, 1]), float(ours.sum() / second.sum())
+    same = np.array_equal(fields["desert_my"][-1], load_channels(few_dir)["desert_my"][-1])
+    return TestResult(
+        name="C14 Desert time is counted",
+        passed=alike >= 0.98 and abs(ratio - 1.0) <= 0.05 and float(second.mean()) >= 1.0 and same,
+        measured=f"mean {ours.mean():.1f} My, count from the frames {second.mean():.1f} My, correlation {alike:.3f}, ratio {ratio:.3f}, with other frames {'the same' if same else 'another count'}",
+        target=">= 1 My, >= 0.98, 1 +- 0.05, the same",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
+def nested_places(order: int) -> tuple[np.ndarray, np.ndarray]:
+    # column and row in its face of each cell, from the bits of the nested number
+    cell = np.arange(1 << (2 * order))
+    column, row = np.zeros_like(cell), np.zeros_like(cell)
+
+    for bit in range(order):
+        column |= ((cell >> (2 * bit)) & 1) << bit
+        row |= ((cell >> ((2 * bit) + 1)) & 1) << bit
+
+    return column, row
+
+
+def cell_places(order: int) -> np.ndarray:
+    from astropy_healpix import HEALPix
+
+    lon, lat = (angle.to_value("rad") for angle in HEALPix(1 << order, "nested").healpix_to_lonlat(np.arange(12 << (2 * order))))
+    return np.stack([np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)], axis=1)
+
+
+def nearest_four(place: np.ndarray) -> np.ndarray:
+    from scipy.spatial import cKDTree
+
+    return cKDTree(place).query(place, k=5)[1][:, 1:]
+
+def main() -> int:
+    if not EXE_PATH.exists():
+        print(f"ERROR: PlanetContinuumSphere.exe not found at {EXE_PATH}", file=sys.stderr)
+        return 1
+
+    tests = [test_c1_crust_is_booked, test_c2_water_is_constant, test_c3_a_continent_turns_as_one, test_c4_direct_assembly_matches_probes, test_c5_steep_land_wears,
+             test_c6_wear_takes_old_cracks, test_c7_wear_takes_shelf_rock,
+             test_c8_squeezed_crust_rises, test_c9_ages_of_land_and_heat, test_c10_saving_changes_nothing, test_c11_terranes_are_pieces_of_crust,
+             test_c12_a_checkpoint_goes_on, test_c13_a_new_order_keeps_the_planet,
+             test_c14_desert_time_matches_the_frames]
+    wanted = sys.argv[1:]
+
+    if wanted:
+        tests = [test for test in tests if test.__name__.split("_")[1] in wanted]
+
+    start = time.perf_counter()
+
+    with ThreadPoolExecutor(max_workers=len(tests) or 1) as pool:
+        results = list(pool.map(run_guarded, tests))
+
+    for result in results:
+        print(f"{result.name:<30} {'PASS' if result.passed else 'FAIL'} {result.elapsed_s:>5.1f}s  {result.measured}  [{result.target}]")
+
+    passed = sum(1 for result in results if result.passed)
+    print(f"Summary: {passed}/{len(results)} passed in {time.perf_counter() - start:.1f}s")
+    return 0 if results and passed == len(results) else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

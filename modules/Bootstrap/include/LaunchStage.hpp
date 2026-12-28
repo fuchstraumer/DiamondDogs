@@ -42,7 +42,7 @@ namespace bootstrap
          *  or both start functions, when a dependency is not selected or does not start earlier, and when a module
          *  starts after `last_stage`. The arguments and the linked list must outlive this stage, as `argv` and a
          *  constant array do. */
-        [[nodiscard]] BootResult Start(std::span<char* const> _arguments,
+        [[nodiscard]] BootResult Start(std::span<char* const> arguments,
                                        std::span<const ModuleDescriptor> linked_modules,
                                        Stage last_stage);
 

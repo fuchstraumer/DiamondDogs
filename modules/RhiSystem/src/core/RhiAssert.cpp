@@ -11,10 +11,9 @@
             if (result.IsFailure())
             {
                 // if tdr, try to use device fault extension to extract more about the fault
-                if (result.IsDeviceLost() && (g_DeviceLossHandler != nullptr))
+                if (result.IsDeviceLost())
                 {
-                    g_DeviceLossHandler(result, std::format("Device lost detected: {} [{}] at {}:{}",
-                        result.GetMessage(), expr, file, line).c_str());
+                    ReportDeviceLoss(result, std::format("[{}] at {}:{}", expr, file, line).c_str());
                 }
 
                 throw std::runtime_error(std::format("RHI failed: {} [{}] at {}:{}",

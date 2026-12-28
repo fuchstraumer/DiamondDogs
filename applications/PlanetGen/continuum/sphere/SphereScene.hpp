@@ -11,31 +11,18 @@ namespace continuum::sphere
 {
     [[nodiscard]] SphereSceneData BuildSphereScene(SphereSceneKind kind,
                                                    const SphereMeshData& mesh,
-                                                   bool traits_enabled,
-                                                   double span_my_override,
+                                                   double span_my,
                                                    double capture_every_my,
                                                    uint32_t seed,
                                                    double land_fraction,
-                                                   CycleStyleKind cycle_style,
-                                                   double craton_interior_km);
-    [[nodiscard]] double CellElevationKm(float thickness_km) noexcept;
-    [[nodiscard]] ShelfStats MeasureShelf(std::span<const float> thickness,
-                                          std::span<const float> dynamic_topo_km,
-                                          const SphereMeshData& mesh,
-                                          double sea_level_km,
-                                          double time_my,
-                                          double max_cfl);
-    [[nodiscard]] double ComputeWaterVolumeForSeaLevel(std::span<const float> thickness,
-                                                       std::span<const float> dynamic_topo_km,
-                                                       double cell_area_km2,
-                                                       double sea_level_km) noexcept;
-    [[nodiscard]] int64_t CountBasinCells(std::span<const float> thickness) noexcept;
-    [[nodiscard]] double SolveSeaLevelForWaterVolume(std::span<const float> thickness,
-                                                     std::span<const float> dynamic_topo_km,
-                                                     double cell_area_km2,
-                                                     double target_water_vol) noexcept;
-    [[nodiscard]] double SolveInitialSeaLevelForLandFraction(std::span<const float> thickness,
-                                                             double target_land_frac) noexcept;
+                                                   double craton_interior_km,
+                                                   int32_t terrane_count,
+                                                   const ContinentShapeSpec& continent_shape,
+                                                   const TraitFieldSpec& trait_field,
+                                                   const DriveShapeSpec& drive_shape,
+                                                   const HeatRiftSpec& heat_rift);
+    // The scene that the options describe, on this mesh
+    [[nodiscard]] SphereSceneData BuildSceneOfRun(const RunOptions& options, const SphereMeshData& mesh);
     [[nodiscard]] UniformsHost MakeUniforms(const SphereMeshData& mesh,
                                             const SphereSceneData& scene,
                                             const RunOptions& options,

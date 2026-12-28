@@ -18,6 +18,11 @@ namespace rhi
     class Device;
 }
 
+namespace agent
+{
+    class ReplySink;
+}
+
 namespace loom
 {
     class Graph;
@@ -79,6 +84,8 @@ namespace ocean_loom
         [[nodiscard]] bool StartServer();
         void StopServer();
         void FlushCaptures();
+        // Runs one tool line (describe, get, set, call) against the registry; the answer goes to sink. Frame thread
+        void RunLine(std::string_view line, agent::ReplySink& sink, int64_t request_id);
 
         void RegisterCapturePass(loom::GraphBuilder& graph, loom::AnchorKey after_ui);
         [[nodiscard]] static loom::PassKey CapturePassKey() noexcept;

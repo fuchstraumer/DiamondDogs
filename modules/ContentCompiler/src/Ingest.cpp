@@ -16,7 +16,7 @@
 
 namespace
 {
-    std::vector<cc::PreparedRecipe> PrepareNodes(const cc::AuthoredGraph& graph, cc::Quality quality,
+    std::vector<cc::PreparedRecipe> PrepareNodes(const cc::AuthoredGraph& graph,
                                                  const cc::KindRegistry& registry,
                                                  const cc::detail::ValidatedGraph& validated);
     std::vector<cc::Diagnostic> FindCollisions(std::span<const cc::PreparedRecipe> prepared,
@@ -28,7 +28,7 @@ namespace
 
 namespace cc
 {
-    std::expected<IngestResult, std::vector<Diagnostic>> Ingest(const AuthoredGraph& graph, Quality quality,
+    std::expected<IngestResult, std::vector<Diagnostic>> Ingest(const AuthoredGraph& graph,
                                                                 const KindRegistry& registry,
                                                                 RecipeTable& recipes)
     {
@@ -42,8 +42,8 @@ namespace cc
             return std::unexpected(std::move(diagnostics));
         }
 
-        // Keys depend on the keys of the inputs and not on ids, so every key exists before the table changes.
-        std::vector<PreparedRecipe> prepared = PrepareNodes(graph, quality, registry, validated);
+        // Prepare and collision-check all keys before mutating recipes so rejected graphs leave it untouched.
+        std::vector<PreparedRecipe> prepared = PrepareNodes(graph, registry, validated);
         std::vector<Diagnostic> collisions = FindCollisions(prepared, recipes);
 
         if (!collisions.empty())
@@ -54,19 +54,17 @@ namespace cc
         IngestResult result;
         result.NodeRecipes.assign(graph.Nodes.size(), RecipeId{});
 
-        // topological order, so that the id of each input exists before its consumer is added
         for (const int32_t node : validated.TopologicalOrder)
         {
             const KindId kindId = validated.NodeKinds[node];
-            const std::span<const Slot> slots = registry.Ops(kindId).Slots;
+            const KindOps& kind = registry.Ops(kindId);
 
             Recipe recipe
             {
                 .Key = prepared[node].Key,
                 .Kind = kindId,
-                .Level = quality,
                 .Params = graph.Nodes[node].Params,
-                .Inputs = GatherInputs(node, slots, validated, result.NodeRecipes),
+                .Inputs = GatherInputs(node, kind.Slots, validated, result.NodeRecipes),
             };
 
             // FindCollisions checked every key, so this cannot fail
@@ -83,7 +81,7 @@ namespace cc
 
 namespace
 {
-    std::vector<cc::PreparedRecipe> PrepareNodes(const cc::AuthoredGraph& graph, cc::Quality quality,
+    std::vector<cc::PreparedRecipe> PrepareNodes(const cc::AuthoredGraph& graph,
                                                  const cc::KindRegistry& registry,
                                                  const cc::detail::ValidatedGraph& validated)
     {
@@ -116,7 +114,7 @@ namespace
                     foundation::content::RecipeInput{ slots[slotIndex].Name, prepared[producer].Key, output.Name });
             }
 
-            prepared[node] = cc::RecipeTable::Prepare(registry, kindId, quality, graph.Nodes[node].Params, keyInputs);
+            prepared[node] = cc::RecipeTable::Prepare(registry, kindId, graph.Nodes[node].Params, keyInputs);
         }
 
         return prepared;

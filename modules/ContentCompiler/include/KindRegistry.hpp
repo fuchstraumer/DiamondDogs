@@ -23,7 +23,28 @@ namespace cc
 {
     namespace detail
     {
-        // constexpr, so that the Kind concept can check the slots of a kind at compile time
+        // Empty, or parts of letters, digits, '_', '-' and '.' with one '/' between them.
+        constexpr bool PayloadIsWellFormed(std::string_view payload) noexcept
+        {
+            bool isPartEmpty = true;
+
+            for (const char character : payload)
+            {
+                const bool isLetter = (character >= 'a' && character <= 'z') || (character >= 'A' && character <= 'Z');
+                const bool isDigit = character >= '0' && character <= '9';
+                const bool isMark = character == '_' || character == '-' || character == '.';
+
+                if (character == '/' ? isPartEmpty : !(isLetter || isDigit || isMark))
+                {
+                    return false;
+                }
+
+                isPartEmpty = character == '/';
+            }
+
+            return payload.empty() || !isPartEmpty;
+        }
+
         constexpr bool SlotsAreWellFormed(std::span<const Slot> slots) noexcept
         {
             for (size_t index = 0; index < slots.size(); ++index)
@@ -31,7 +52,7 @@ namespace cc
                 const Slot& slot = slots[index];
 
                 const bool isIncomplete = slot.Name.empty() || slot.Use == SlotUse::Invalid ||
-                                          slot.Accepts == ArtifactKind::Invalid;
+                                          slot.Accepts == ArtifactKind::Invalid || !PayloadIsWellFormed(slot.Payload);
 
                 if (isIncomplete)
                 {
@@ -50,7 +71,6 @@ namespace cc
             return true;
         }
 
-        // constexpr for the same reason: at least one output, a name each, no repeated name, a real artifact kind
         constexpr bool OutputsAreWellFormed(std::span<const Output> outputs) noexcept
         {
             if (outputs.empty())
@@ -62,7 +82,10 @@ namespace cc
             {
                 const Output& output = outputs[index];
 
-                if (output.Name.empty() || output.Produces == ArtifactKind::Invalid)
+                const bool isIncomplete = output.Name.empty() || output.Produces == ArtifactKind::Invalid ||
+                                          !PayloadIsWellFormed(output.Payload);
+
+                if (isIncomplete)
                 {
                     return false;
                 }
@@ -78,9 +101,72 @@ namespace cc
 
             return true;
         }
+
+        template<typename K>
+        constexpr StopUse StopUseOf() noexcept
+        {
+            if constexpr (requires { K::StopUsage; })
+            {
+                return K::StopUsage;
+            }
+            else
+            {
+                return StopUse::RunsToEnd;
+            }
+        }
+
+        template<typename K>
+        constexpr StoreUse StoreUseOf() noexcept
+        {
+            if constexpr (requires { K::StoreUsage; })
+            {
+                return K::StoreUsage;
+            }
+            else
+            {
+                return StoreUse::MemoryOnly;
+            }
+        }
+
+        template<typename K>
+        concept StatesGpuMemory = requires { &K::GpuMemoryBytes; };
+
+        template<typename K>
+        concept StatesRam = requires { &K::RamBytes; };
+
+        // A wrong signature must not compile: the kind would otherwise run outside the memory budgets.
+        template<typename K>
+        concept GpuMemoryIsWellFormed = !StatesGpuMemory<K> ||
+                                        requires(const typename K::Params& params, const Inputs& inputs)
+        {
+            { K::GpuMemoryBytes(params, inputs) } -> std::same_as<uint64_t>;
+        };
+
+        template<typename K>
+        concept RamIsWellFormed = !StatesRam<K> || requires(const typename K::Params& params, const Inputs& inputs)
+        {
+            { K::RamBytes(params, inputs) } -> std::same_as<uint64_t>;
+        };
+
+        constexpr bool OutputsFitStore(std::span<const Output> outputs, StoreUse use) noexcept
+        {
+            if (use == StoreUse::MemoryOnly)
+            {
+                return true;
+            }
+
+            for (const Output& output : outputs)
+            {
+                if (output.Produces != ArtifactKind::CpuBytes)
+                {
+                    return false;
+                }
+            }
+
+            return use == StoreUse::Disk;
+        }
     }
 
-    // A kind is a struct with a name, a version, a params type, its slots, its outputs and a Run function.
     template<typename K>
     concept Kind = requires
     {
@@ -89,20 +175,24 @@ namespace cc
         { K::Version } -> std::convertible_to<uint32_t>;
         typename K::Params;
         requires foundation::reflect::DescribedStruct<typename K::Params>;
-        // a graph file decodes params over the default value
+        // Required so JSON decoding can overlay parsed fields onto a default instance.
         requires std::default_initializable<typename K::Params>;
         requires detail::SlotsAreWellFormed(std::span<const Slot>{ K::Slots });
         requires detail::OutputsAreWellFormed(std::span<const Output>{ K::Outputs });
+        requires (detail::StopUseOf<K>() != StopUse::Invalid);
+        requires detail::OutputsFitStore(std::span<const Output>{ K::Outputs }, detail::StoreUseOf<K>());
+        requires detail::GpuMemoryIsWellFormed<K>;
+        requires detail::RamIsWellFormed<K>;
         {
             K::Run(std::declval<const typename K::Params&>(), std::declval<Inputs>(),
                    std::declval<Context&>())
         } -> std::same_as<foundation::Task<KindResult>>;
     };
 
-    // Run takes the params as a pointer to the kind's Params type, which the thunk of Register<K> casts back.
     using KindRunFunction = foundation::Task<KindResult>(*)(const void* params, Inputs inputs, Context& context);
 
-    // The params of one authored node, decoded from JSON. Params is empty when Issues has an error.
+    using KindMemoryFunction = uint64_t(*)(const void* params, const Inputs& inputs);
+
     struct ParamsDecode
     {
         ParamsBox Params;
@@ -116,13 +206,17 @@ namespace cc
     {
         std::string_view Name;
         uint32_t Version{ 0 };
-        // points into the kind's static array
+        StopUse StopUsage{ StopUse::Invalid };
+        StoreUse StoreUsage{ StoreUse::Invalid };
         std::span<const Slot> Slots;
-        // points into the kind's static array
         std::span<const Output> Outputs;
         const void* ParamsType{ nullptr };
         std::string_view ParamsTypeName;
         KindRunFunction Run{ nullptr };
+        // Null when the kind states no GpuMemoryBytes().
+        KindMemoryFunction GpuMemoryBytes{ nullptr };
+        // Null when the kind states no RamBytes().
+        KindMemoryFunction RamBytes{ nullptr };
         KindParamsDecodeFunction DecodeParams{ nullptr };
     };
 
@@ -136,7 +230,44 @@ namespace cc
             return K::Run(typedParams, std::move(inputs), context);
         }
 
-        // Starts from the default value of the params type, so a field that the JSON leaves out keeps its default.
+        template<typename K>
+        uint64_t KindGpuMemoryBytes(const void* params, const Inputs& inputs)
+        {
+            return K::GpuMemoryBytes(*static_cast<const typename K::Params*>(params), inputs);
+        }
+
+        template<typename K>
+        constexpr KindMemoryFunction GpuMemoryFunctionOf() noexcept
+        {
+            if constexpr (StatesGpuMemory<K>)
+            {
+                return &KindGpuMemoryBytes<K>;
+            }
+            else
+            {
+                return nullptr;
+            }
+        }
+
+        template<typename K>
+        uint64_t KindRamBytes(const void* params, const Inputs& inputs)
+        {
+            return K::RamBytes(*static_cast<const typename K::Params*>(params), inputs);
+        }
+
+        template<typename K>
+        constexpr KindMemoryFunction RamFunctionOf() noexcept
+        {
+            if constexpr (StatesRam<K>)
+            {
+                return &KindRamBytes<K>;
+            }
+            else
+            {
+                return nullptr;
+            }
+        }
+
         template<typename K>
         ParamsDecode DecodeKindParams(std::string_view json_text, const foundation::content::DecodeOptions& options)
         {
@@ -162,11 +293,15 @@ namespace cc
             {
                 .Name = K::Name,
                 .Version = K::Version,
+                .StopUsage = StopUseOf<K>(),
+                .StoreUsage = StoreUseOf<K>(),
                 .Slots = std::span<const Slot>{ K::Slots },
                 .Outputs = std::span<const Output>{ K::Outputs },
                 .ParamsType = ParamsTypeIdentity<typename K::Params>(),
                 .ParamsTypeName = foundation::reflect::Describe<typename K::Params>::Name,
                 .Run = &RunKind<K>,
+                .GpuMemoryBytes = GpuMemoryFunctionOf<K>(),
+                .RamBytes = RamFunctionOf<K>(),
                 .DecodeParams = &DecodeKindParams<K>,
             };
         }
@@ -175,22 +310,22 @@ namespace cc
     class KindRegistry
     {
     public:
-        // Returns DuplicateKindName for a name that is registered already. Asserts after Freeze.
+        // Returns DuplicateKindName on name collision; asserts if called after Freeze().
         template<Kind K>
         std::expected<KindId, Diagnostic> Register();
 
         void Freeze() noexcept;
         [[nodiscard]] bool IsFrozen() const noexcept;
 
-        [[nodiscard]] std::optional<KindId> Find(std::string_view _name) const;
+        [[nodiscard]] std::optional<KindId> Find(std::string_view name) const;
 
-        // The reference stays valid until the next Register.
-        [[nodiscard]] const KindOps& Ops(KindId _id) const;
+        // Valid until the next Register() call.
+        [[nodiscard]] const KindOps& Ops(KindId id) const;
 
         [[nodiscard]] size_t Count() const noexcept;
 
     private:
-        std::expected<KindId, Diagnostic> addKind(KindOps _ops);
+        std::expected<KindId, Diagnostic> addKind(KindOps ops);
 
         std::vector<KindOps> kinds;
         bool frozen{ false };

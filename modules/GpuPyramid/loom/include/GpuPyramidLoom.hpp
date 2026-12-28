@@ -30,7 +30,7 @@ namespace pyramid
     class LoomMipChain
     {
     public:
-        LoomMipChain(const MipGenerator& _generator, loom::ResourceKey<loom::Image> _image) noexcept;
+        LoomMipChain(const MipGenerator& generator, loom::ResourceKey<loom::Image> image) noexcept;
         ~LoomMipChain();
         LoomMipChain(const LoomMipChain&) = delete;
         LoomMipChain& operator=(const LoomMipChain&) = delete;

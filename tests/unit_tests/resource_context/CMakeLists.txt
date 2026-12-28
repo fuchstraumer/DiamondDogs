@@ -18,6 +18,7 @@ set(RESOURCE_CONTEXT_TEST_SOURCES
     test_waits.cpp
     test_staging_ring.cpp
     test_memory_budget.cpp
+    test_memory_priority.cpp
     test_description.cpp
     test_barriers.cpp
     test_reference_resource.cpp
@@ -30,10 +31,15 @@ set(RESOURCE_CONTEXT_TEST_SOURCES
 set(resource_context_test_link_targets
     foundation
     rhi_system
-    rhi_resources)
+    rhi_resources
+    # VulkanConversions.hpp includes the VMA header
+    VulkanMemoryAllocator)
 
 add_unit_test_target(resource_context_tests
     "${RESOURCE_CONTEXT_TEST_SOURCES}"
     "${resource_context_test_link_targets}")
 
-target_include_directories(resource_context_tests PRIVATE "${CMAKE_SOURCE_DIR}/tests/unit_tests/fixtures")
+target_include_directories(resource_context_tests PRIVATE
+    "${CMAKE_SOURCE_DIR}/tests/unit_tests/fixtures"
+    # test_device_address.cpp calls BufferMemoryAlignment, which is private to the module
+    "${CMAKE_SOURCE_DIR}/modules/RhiResources/src")

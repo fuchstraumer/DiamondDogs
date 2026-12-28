@@ -5,7 +5,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 The style rules live in `.github/copilot-instructions.md`. Read that file first, and obey it. This file adds code
 context only. It does not repeat the style rules.
 
-Write your text in ASD-STE100 (Simplified Technical English), as the style file says.
+Write prose in **ASD-STE100 lite**: keep short active-voice sentences, concrete verbs, one topic per paragraph, and tables/lists over dense walls of text, but use standard domain terminology directly (*exhumation*, *sediment*, *interpolates*, *bit-exact*, *deterministic*). Avoid forced circumlocutions or pseudo-archaic phrasing that hurts readability.
 
 ## What this repository is now
 
@@ -33,7 +33,7 @@ cmake --preset ninja-msvc
 ```
 
 ```bat
-cmake --build build/ninja-msvc --config Debug --target foundation_tests rhi_system_tests platform_system_tests resource_context_tests loom_tests color_pipe_tests frame_capture_tests input_system_tests ocean_camera_tests sea_state_tests content_compiler_tests agent_tools_tests bootstrap_tests bootstrap_vulkan_tests ContentCooker TriangleTest ComputeManifestTest ContentGpuTest ImGuiTest OceanFft loom_tests LoomComputeTest LoomImageTest LoomDrawTest LoomTriangleTest LoomViewTest LoomMeshTest LoomAsyncTest video_encode_tests VideoEncodeTest
+cmake --build build/ninja-msvc --config Debug --target foundation_tests rhi_system_tests platform_system_tests resource_context_tests loom_tests color_pipe_tests frame_capture_tests input_system_tests ocean_camera_tests sea_state_tests editor_ui_tests imgui_module_tests content_compiler_tests agent_tools_tests bootstrap_tests bootstrap_vulkan_tests ContentCooker TriangleTest ComputeManifestTest ContentGpuTest ImGuiTest OceanFft loom_tests LoomComputeTest LoomImageTest LoomDrawTest LoomTriangleTest LoomViewTest LoomMeshTest LoomAsyncTest LoomThreadsTest video_encode_tests VideoEncodeTest
 ```
 
 The configurations are Debug, Release, RelWithDebInfo and Profile. Profile is Release code with a PDB and no `/JMC`,
@@ -110,7 +110,7 @@ VMA asserts this way when a mapped allocation is destroyed.
 
 | Target | Proves |
 |---|---|
-| `foundation_tests` | Containers (the MWSR queue, including IDs that cross 2^31, 2^32 and 2^62), math, threading primitives, timing (the monotonic clock, `HighResolutionWait`, `FrameLimiter`, `FramePacer` on a fake clock), delegates, and `ChildProcess` (pipes, the stdin and stderr deadlock case, argument quoting, `Terminate`, the job that kills a grandchild when its parent dies) against `child_process_helper`. |
+| `foundation_tests` | Containers (the MWSR queue, including IDs that cross 2^31, 2^32 and 2^62), math, threading primitives, timing (the monotonic clock, `HighResolutionWait`, `FrameLimiter`, `FramePacer` on a fake clock), `WorkerThreads` (blocking work for coroutines), delegates, and `ChildProcess` (pipes, the stdin and stderr deadlock case, argument quoting, `Terminate`, the job that kills a grandchild when its parent dies) against `child_process_helper`. |
 | `math_double_scalar_tests` | The `MathDouble` SIMD types (`foundation_tests` suite `MathDoubleSimd`, AVX2 backend) built again with `DD_MATH_DOUBLE_FORCE_SCALAR`: both backends against one plain-double reference on random inputs (lanes, masks, `SinCos` within 2 ulp, the SoA points, the frustum, matrices, the planet helpers). |
 | `rhi_system_tests` | Instance and device creation per API version, extension resolution, shader objects. |
 | `platform_system_tests` | Displays, windows, swapchain creation, JSON configuration, the EDID refresh range and adaptive-sync signs (against the author's LG EDID, before and after VRR was turned on). |
@@ -118,27 +118,30 @@ VMA asserts this way when a mapped allocation is destroyed.
 | `loom_tests` | Loom with no GPU: the builder, the diagnostic catalog, the sinks (counts, text and JSON Lines output), the JSON writer, Freeze, Resolve, Bind, Size (buffers and images), Order and explain, Layout (group counts, attachments, feedback loops, device limits), against test shaders cooked with a generated host header. |
 | `content_compiler_tests` | The content compiler with no GPU: kinds, the kind registry, the parameter box, the recipe table and ingestion. |
 | `input_system_tests` | InputSystem with no window: the control space, frame assembly and the record-and-replay log. |
+| `imgui_module_tests` | The UI tick policy with no window: input and forced ticks at once, 60 Hz while animating, 4 Hz idle. |
 | `ocean_camera_tests` | The OceanFft camera and its controller: the view basis, picking, pan and smoothed zoom. |
-| `sea_state_tests` | The sea state descriptor and the sea command that reads it. |
+| `sea_state_tests` | The sea state descriptor and the sea command that reads it. OceanFft's Sea State editor pieces that need no window (`SeaStateEditor.cpp`): the Wave order and Swell length remaps, the decorator, and the apply step that raises `PanelChanges::SeaState`. |
+| `editor_ui_tests` | EditorUi with a headless ImGui context: layout solvers, the theme tokens and roles, `ui::Frame`, data colors, the output log and command history, the label column, edit proposals, and the Inspector (drawers, decorator paths, groups, folds, remap rows, skipped fields). |
 | `bootstrap_tests` | The boot stages with no GPU: arguments, the config file, profiles, module selection and its refusals, module start and stop order, `Require`, the content stage against cooked test bundles, the device requirements (Required and Wanted capabilities, limits), and the boot timings. Its CMake file checks that it links no RHI. |
 | `bootstrap_vulkan_tests` | The window, device and GPU stages on a real device: headless and windowed boot, the spine needs at work (a device-local upload), `Declined`, a limit and a module need that no device meets, a GPU module that requires a core module, stop and start again, and `ReadDeviceConfig`. One test opens a small window. |
 | `agent_tools_tests` | AgentTools with no GPU: the registry, its schemas and text form, and the transport (`ToolServer`, `ToolRpc`) over real loopback sockets. |
 | `frame_capture_tests` | FrameCapture's conversions with no GPU (the decode of every captured format and encoding, the sRGB encode, the downsample), against the double reference in `color_math`. Also `CaptureSchedule`. |
-| `LoomComputeTest` | Loom on a real device: two compute levels through Compile, Realize and Tick, both `HASH_TWICE` variants against the CPU, LM701 on a short import, and two scratch buffers that share one heap (aliasing on and off) against the CPU. |
+| `LoomComputeTest` | Loom on a real device: two compute levels through Compile, Realize and Tick, both `HASH_TWICE` variants against the CPU, LM701 on a short import, and two scratch buffers that share one heap (aliasing on and off) against the CPU. A `ParameterBlock` pass bound with `BindByName` (the block's data and its nested buffers, with their tags). |
 | `LoomImageTest` | Loom step 6 on a real device: a storage image then sampled, an imported image with a sampler that sizes a dispatch, history rings (a buffer and an image, `OnNoHistory::Clear`), `WhenInputsChange` and `OnTrigger`, against the CPU. It cannot prove image layouts on NVIDIA (the Loom README says why). |
 | `LoomViewTest` | Loom's graph-declared image views on a real device, headless: two plane views of an imported NV12 image, written with `DispatchThreadsOver` each view and read back through a sampling pass, every byte against the CPU. |
 | `LoomMeshTest` | Loom's mesh draws on a real device, headless: a task stage that culls one of two triangles and a mesh stage that makes them, with `DrawMeshTasks`, `DrawMeshTasksIndirectCount`, and a classic draw before the mesh draw (RhiSystem's null bind of the task and mesh stages), every pixel against the CPU. Needs `MeshShader` and `DrawIndirectCount`. |
-| `LoomAsyncTest` | Loom's async compute on a real device, headless: Fill (compute) -> Again (graphics) -> AgainAsync (compute), a new seed each frame, every word of the three buffers against the CPU. Runs with a compute queue for eight frames and for one frame, and with no queue (the fallback). Sync validation does not see cross-queue hazards, so the data check is the proof: a planted missing wait on either lane fails it. |
+| `LoomAsyncTest` | Loom's async compute on a real device, headless: Fill (compute) -> Again (graphics) -> AgainAsync (compute), a new seed each frame, every word of the three buffers against the CPU. Runs with a compute queue for eight frames and for one frame, and with no queue (the fallback). Then two graphs that share a buffer across two compute queues, with supplier waits that the test holds back. Sync validation does not see cross-queue hazards, so the data check is the proof: a planted missing wait on either lane fails it. |
+| `LoomThreadsTest` | Two Loom graphs on two threads, headless, with one device, bundle and `ResourceContext`: 24 rounds of Compile, Realize and destroy at the same time, each graph's words against the CPU. LM709 for the graph past `k_MaxConsumerTimelines`. `RealizeInputs::SoleQueue`: a graph on a compute queue finishes while a submit blocks the general queue, two graphs Tick at the same time (400 frames each), and the refusals. It cannot prove that no data race exists. `LoomComputeTest` and `LoomImageTest` also run with `--sole-queue`. |
 | `LoomDrawTest` | Loom step 7 on a real device, headless: a compute cull, a `DrawIndirectCount` depth prepass, a two-target GBuffer and a light pass into an `OffscreenFrameTarget`, every pixel against the CPU; then the Clear fallback with the light pass disabled. |
 | `LoomTriangleTest` | The same graph into `SwapchainFrameTarget`. Takes `--frames=N` and `--resize` like TriangleTest; with `--resize`, one recreation per resize, and the settled extents must equal the framebuffer. `--minimize` (no submit while minimized, frames resume), `--no-maintenance1` (the core presentation fallback), `--present-modes` (in-place mode switches), `--no-scaling`, `--deferred-memory` (crashes the NVIDIA driver; see the PlatformSystem README), `--present-wait` (every frame waits for the one before it to reach the display), `--present-wait-v1` and `--no-present-wait` (the fallbacks, with the features declined), `--no-fifo-latest-ready`. The loop runs through `FramePacer`: `--pacing=uncapped|vrr|cadence:<hz>` and `--latency=k`, with frame-gap statistics; a VRR run fails if two frames start closer than the ceiling. Also proves `Swapchain`'s acquire, present and release. |
 | `video_encode_tests` | VideoEncode with no GPU: the config checks against the encode capabilities, the level, CTB and transform choices, the coded extent and its conformance window, the VPS, SPS, PPS and VUI, the GOP plan, and the Annex-B file sink. |
 | `VideoEncodeTest` | GPU video encode end to end, headless: a Loom graph writes a synthetic RGB sequence and converts it to NV12 (`video_encode_loom`), `video::Encoder` encodes HEVC on the encode queue, ffmpeg muxes (`-c copy`, or `FfmpegMuxSink` while encoding) and decodes it, ffprobe checks the size, frame count and colour tags, and every decoded plane must reach 40 dB PSNR against `color_math`. Scenarios intra-1080p, stacked-4096 (three regions), stacked-4096-two-queues (two encoders, one per encode queue, from one graph) and ip-1080p; `--scenario=<name>`, `--keep-files`, `--no-encode` (the needs declined: Create must fail with NoEncodeQueue), and `--quality-level=N`, `--qp=N`, `--queue=N` for sweeps (`--queue` puts every stream on one queue). `vbr-1080p` runs only when named, and fails today (module README). Needs ffmpeg and ffprobe on PATH. |
-| `ContentGpuTest` | The content compiler's GPU field kinds on a real device, headless: a chain of three nodes through the executor and `cc::GpuBatch` (one Loom graph per graph shape), every sample against the CPU field kinds. An edit, an undo, two edits in one frame, a structure change, and a cached image supplied to its row again. |
+| `ContentGpuTest` | The content compiler's GPU field kinds on a real device, headless: a chain of three nodes through the executor and `cc::GpuBatch` (one Loom graph per graph shape), every sample against the CPU field kinds. An edit, an undo, two edits in one frame, a structure change, a cached image supplied to its row again, images freed with no transient budget, and an image freed while a blocked GPU still has to read it. |
 | `ComputeManifestTest` | The cook-to-dispatch path. Lodestone cooks `HashFill.slang`, `rhi::ShaderLibrary` selects each variant, `ResourceContext` creates every buffer, and every output word matches the CPU. |
 | `GpuPyramidTest` | `pyramid::MipGenerator` fills every level of rgba32f and rgba16f 2D arrays, on the fast and the general pipeline, for power-of-two, odd and non-square sizes. Each level matches the CPU reduction of the level above it: min and max bit for bit, averages within float rounding. Two Loom cases run the same chain as one Record pass (`pyramid::AddMipChain`) between a copy-in and a copy-out pass. |
 | `OceanFftTest` | The ocean compute chain (IFFT kernels, spectrum, tick, resolve, mips) against double precision on the CPU. |
 | `TriangleTest` | A windowed frame loop with shader objects and dynamic rendering. With `--resize`, swapchain recreation and depth images rebuilt at the new size. |
-| `ImGuiTest` | `ImGuiModule` on the official backends draws the demo window. With `--resize`, swapchain recreation. |
+| `ImGuiTest` | `ImGuiModule` draws the demo window, with `--backend=official|loom`. With `--resize`, swapchain recreation. With `--stress` (Loom), texture destroy and buffer-set growth. |
 | `planet_geo_tests` | PlanetGeo with no GPU: HEALPix (the continuous face map and its inverse, nested indices, neighbours) against astropy-healpix reference samples at orders 0 to 10, millimetre accuracy near the poles at Earth radius, and `SphereShape` (locate, altitude, up, patches as nested pixels). `HealpixFaceToDirection4` against the scalar map. |
 | `planet_view_tests` | PlanetView with no GPU: options, frame pick, and the capture import (the elevation law and its fallback) against a small fake capture. |
 | `StrataGpuTest` | ddStrata (`assets/shaders/common/Geo`, the stratigraphy function) on the GPU, headless: four models x 8192 points against `geo::EvaluateStrata` in double: the datum, the layer, the noise and the bedding normal. `--dump=<folder>` writes the samples for `strata_check.py` (the numpy copy). |
@@ -173,8 +176,9 @@ VMA asserts this way when a mapped allocation is destroyed.
 | `modules/AgentTools/` | The tool surface for agents (namespace `agent`): the registry and the JSON-RPC transport, `ToolServer`. |
 | `foundation/include/net/` | TCP sockets and `SocketWaker`, over `std::byte` spans. Only `src/net/SocketWin32.cpp` touches Winsock. |
 | `foundation/include/process/` | `ChildProcess`: starts a program with an argument list (no shell), pipes stdin, captures stdout and stderr on reader threads, in a kill-on-close job. Only `src/process/ChildProcessWin32.cpp` touches Win32. Its README has the rules. |
+| `foundation/include/system/` | `MemoryInfo.hpp`: the RAM and the commit limit of the machine, and the memory of this process. One source file per platform. |
 | `applications/ContentCooker/` | The offline cooker console. A stub today: it boots the launch and core stages, and its CMake file proves that it links no RHI. `--boot-timings` prints the table. |
-| `applications/OceanFft/` | The ocean demo. `--tool-port=N` starts the tool server on 127.0.0.1 (`0` prints the port that the system chose). `OceanSceneTools.cpp` holds the scene's tools. |
+| `applications/OceanFft/` | The ocean demo. `--tool-port=N` starts the tool server on 127.0.0.1 (`0` prints the port that the system chose). `--paper-white=<nits>` sets the display paper white; captures encode nits/80, so judge UI colors on a capture at 80. `OceanSceneTools.cpp` holds the scene's tools. `OceanShell` is the docked editor shell. |
 | `scripts/agent_sidecar/` | The MCP sidecar between an agent and the tool server, its tests, and `check_engine.py`. The README lists the tools. |
 | `scripts/profiler/` | GPU profiling into SQLite: benchmark times, Nsight GPU Trace scopes and counters, and the shader profiler (stall reasons per shader and per source line, through Nsight's `ngfx-mcp`). Use it to find a shader's bottleneck; the README has the loop and a stall reason guide. Also CPU profiling (`cpu_runner.py`, AMD uProf timer sampling): startup milestones, steady-state CPU per step, and watch groups, into `cpu_profiles.db`. |
 | `cmake/ConfigureLodestone.cmake` | Adds Lodestone, and works around its embedding issues (each one is listed in the Lodestone requests file). |
@@ -210,8 +214,9 @@ New since the ninth session (2026-10-22):
 
 Blunt and specific beats reassuring. If a plan is wrong, say which part and why. Check a claim rather than hedge it.
 
-She reserves the design work she enjoys. The transfer system rework, streaming, buffer device address, and bindless
-are hers: plan and explain, and do not write that code unless she asks. Conversion and port work is fine to do.
+She reserves some design work that she enjoys: ask before you take over a design. Since 2026-12-23 the RhiResources agent
+owns that module in full: the transfer system, streaming, buffer device address, and bindless. Other agents bring
+requests for these to it. Conversion and port work is fine to do.
 
 Commit only when she asks.
 
@@ -241,3 +246,11 @@ The code spacing rules, default arguments and every other style rule are in `.gi
 ## Documents
 
 `docs/` is not tracked. Code comments must not point into it; state the fact in the comment instead.
+
+### Module `README.md` vs. `HISTORY.md`
+
+Keep module documentation split by purpose so neither humans nor agents burn context scanning lab-diary bloat:
+
+- **`README.md` (current-state spec only):** Architecture, technical file/pass layout, core math and physics, key shortcuts or broken assumptions, CLI/tests, and cross-stage data contracts. Write in present tense. Never append dated change logs, dead flags, parameter sweeps, benchmark run IDs, or "Before this change..." narratives to `README.md`.
+- **`HISTORY.md` (topic-indexed trap, sweep, and decision log):** Preserve rejected designs, calibration sweeps, GPU/CPU profiling numbers, and bug post-mortems in a sibling `HISTORY.md` grouped by subsystem, with a compact **Quick Index** table at the top (`ID | Subsystem | Outcome | Summary | Symbols / Flags`).
+- **Agent lookup workflow:** Before modifying a subsystem, read its `README.md` for current behavior, then read only the **Quick Index** at the top of `HISTORY.md` (or grep a symbol/flag) and pull specific `[ID]` cards as needed. When adding a new experiment, sweep, or subtle bug post-mortem, append a compact card under the matching subsystem in `HISTORY.md` and add one row to its Quick Index.

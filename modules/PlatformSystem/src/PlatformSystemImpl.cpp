@@ -5,9 +5,9 @@
 #include "PlatformSurface.hpp"
 #include "timing/MonotonicClock.hpp"
 #include <cstdint>
+#include <cstdio>
+#include <print>
 #include <vector>
-#include <unordered_map>
-#include <stdexcept>
 
 #define GLFW_INCLUDE_VULKAN
 #include "GLFW/glfw3.h"
@@ -49,59 +49,16 @@ namespace
     void InputCursorEnterCallback(GLFWwindow* window, int entered);
 }
 
-struct CallbackStorage
-{
-    // we associate user data pointers with the hash of the delegate function
-    using UserDataStorageType = std::unordered_map<size_t, void*>;
-
-    std::vector<ShouldResizeEvent> ShouldResizeEvents;
-    UserDataStorageType ShouldResizeEventUserData;
-    std::vector<ShouldCloseEvent> ShouldCloseEvents;
-    UserDataStorageType ShouldCloseEventUserData;
-};
-
-void ResizeCallback(GLFWwindow* window, int width, int height)
-{
-    PlatformSystemImpl* userPtr = reinterpret_cast<PlatformSystemImpl*>(glfwGetWindowUserPointer(window));
-    const Events::ShouldResizeEventData eventData{ width, height };
-    for (auto& resizeFn : userPtr->Callbacks->ShouldResizeEvents)
-    {
-        if (userPtr->Callbacks->ShouldResizeEventUserData.contains(resizeFn.hash()))
-        {
-            resizeFn(eventData, userPtr->Callbacks->ShouldResizeEventUserData[resizeFn.hash()]);
-        }
-        else
-        {
-            resizeFn(eventData, nullptr);
-        }
-    }
-}
-
-void ShouldCloseCallback(GLFWwindow* window)
-{
-    PlatformSystemImpl* userPtr = reinterpret_cast<PlatformSystemImpl*>(glfwGetWindowUserPointer(window));
-    for (auto& closeFn : userPtr->Callbacks->ShouldCloseEvents)
-    {
-        if (userPtr->Callbacks->ShouldCloseEventUserData.contains(closeFn.hash()))
-        {
-            closeFn(userPtr->Callbacks->ShouldCloseEventUserData[closeFn.hash()]);
-        }
-        else
-        {
-            closeFn(nullptr);
-        }
-    }
-}
-
 PlatformSystemImpl::PlatformSystemImpl(const PlatformWindowCreateInfo& create_info) :
     Window(nullptr),
     ActiveDisplay{},
-    AllDisplays(),
-    Callbacks(std::make_unique<CallbackStorage>())
+    WindowMode(create_info.DesiredWindowMode),
+    AllDisplays()
 {
     if (!glfwInit())
     {
-        throw std::runtime_error("Failed to initialize GLFW");
+        std::println(stderr, "PlatformSystemImpl: failed to initialize GLFW");
+        return;
     }
 
     // for now, we just try to find the display with highest bit depth and use that as the primary display
@@ -134,20 +91,14 @@ PlatformSystemImpl::PlatformSystemImpl(const PlatformWindowCreateInfo& create_in
 
     // Create window with desired settings
     if (create_info.BehaviorFlags.Resizable && 
-        create_info.DesiredWindowMode == PlatformWindowMode::Windowed)
+        (create_info.DesiredWindowMode == PlatformWindowMode::Windowed ||
+         create_info.DesiredWindowMode == PlatformWindowMode::MaximizedWindowed))
     {
         glfwWindowHint(GLFW_RESIZABLE, GLFW_TRUE);
     }
     else
     {
         glfwWindowHint(GLFW_RESIZABLE, GLFW_FALSE);
-    }
-
-    if (create_info.BehaviorFlags.Moveable)
-    {
-    }
-    else
-    {
     }
 
     // decorate only if flag set 
@@ -200,27 +151,30 @@ PlatformSystemImpl::PlatformSystemImpl(const PlatformWindowCreateInfo& create_in
         Window = glfwCreateWindow(static_cast<int>(ActiveDisplay.Width), static_cast<int>(ActiveDisplay.Height), create_info.WindowName, nullptr, nullptr);
         break;
     case PlatformWindowMode::MaximizedWindowed:
-        throw std::domain_error("Oops, I was too lazy to implement this video mode!");
+        glfwWindowHint(GLFW_MAXIMIZED, GLFW_TRUE);
+        Window = glfwCreateWindow(static_cast<int>(create_info.InitialWidth), static_cast<int>(create_info.InitialHeight), create_info.WindowName, nullptr, nullptr);
+        break;
     default:
-        throw std::runtime_error("Invalid window mode, can't create GLFW window.");
+        std::println(stderr, "PlatformSystemImpl: invalid window mode {}", static_cast<int>(create_info.DesiredWindowMode));
+        glfwTerminate();
+        return;
     };
+
+    if (!Window)
+    {
+        std::println(stderr, "PlatformSystemImpl: failed to create GLFW window");
+        glfwTerminate();
+        return;
+    }
 
     if (create_info.DesiredWindowMode == PlatformWindowMode::MaximizedWindowed)
     {
-        int width, height;
+        int width = 0;
+        int height = 0;
         glfwGetWindowSize(Window, &width, &height);
         ActiveDisplay.Width = static_cast<uint32_t>(width);
         ActiveDisplay.Height = static_cast<uint32_t>(height);
     }
-
-    if (!Window)
-    {
-        glfwTerminate();
-        throw std::runtime_error("Failed to create GLFW window");
-    }
-
-    // Set resize callback, right now no listeners are connected to it but we'll connect them from other systems later
-    glfwSetWindowSizeCallback(Window, ResizeCallback);
 
     // Set this impl as the user pointer for callbacks
     glfwSetWindowUserPointer(Window, this);
@@ -252,16 +206,6 @@ void PlatformSystemImpl::Update()
     }
 
     glfwPollEvents();
-
-    // the owner destroys the window: its frame loop still reads the window after a close request
-    const bool closeRequested = glfwWindowShouldClose(Window) != GLFW_FALSE;
-
-    if (closeRequested && !CloseReported)
-    {
-        ShouldCloseCallback(Window);
-    }
-
-    CloseReported = closeRequested;
 }
 
 void PlatformSystemImpl::WaitForEvents()
@@ -274,24 +218,6 @@ void PlatformSystemImpl::SetInputAssembler(input::FrameAssembler* assembler)
     const bool focused = Window != nullptr && glfwGetWindowAttrib(Window, GLFW_FOCUSED) != GLFW_FALSE;
 
     InputSource.SetAssembler(assembler, foundation::MonotonicNanoseconds(), focused);
-}
-
-void PlatformSystemImpl::AddShouldResizeEventListener(const ShouldResizeEvent& listener, void* user_data)
-{
-    Callbacks->ShouldResizeEvents.push_back(listener);
-    if (user_data != nullptr)
-    {
-        Callbacks->ShouldResizeEventUserData[listener.hash()] = user_data;
-    }
-}
-
-void PlatformSystemImpl::AddShouldCloseEventListener(const ShouldCloseEvent& listener, void* user_data)
-{
-    Callbacks->ShouldCloseEvents.push_back(listener);
-    if (user_data != nullptr)
-    {
-        Callbacks->ShouldCloseEventUserData[listener.hash()] = user_data;
-    }
 }
 
 namespace

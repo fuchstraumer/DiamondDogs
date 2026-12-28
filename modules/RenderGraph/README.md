@@ -10,7 +10,10 @@ Everything in a graph is identified by a typed key (`include/LoomKeys.hpp`): `Re
 
 - Keys use the `Module.Name` format and are identified by hash; the string is kept for diagnostics.
 - Literal keys are `consteval`, so malformed names fail to compile.
-- Runtime keys (for data-driven graphs) are created with `FromName(graph, name)`, which returns empty on invalid names. The graph stores each runtime string once in a stable `KeyNames` deque (`src/Records.hpp`) shared across the builder, `CompiledGraph`, and `Graph`.
+- Runtime keys (for data-driven graphs) are created with `FromName(graph, name)`. A name that is not `Module.Name` fails Freeze with LM125, which names the key. The graph stores each runtime string once in a stable `KeyNames` deque (`src/Records.hpp`) shared across the builder, `CompiledGraph`, and `Graph`.
+- A declared buffer or image that no pass uses and that has no `CpuAccess` gets no object: Realize skips it
+  (`CompiledData::UnusedRows`), because an object with no usage is invalid on Vulkan and WebGPU. So a graph may declare
+  a resource that only some configurations use.
 
 ## Compile Pipeline
 
@@ -121,22 +124,51 @@ Public API: `vulkan/include/LoomGraph.hpp` (`Graph`, `RealizeInputs`, `ShaderLim
 
 `Realize` never blocks. Call `Graph::Ready()` to poll until all resources and pipelines are ready. The `Graph` destructor blocks until the last submit and any pending presents finish.
 
+**Supply a pending future. Do not wait for it first.** Move the creation future into `Graph::Supply`: the graph skips the passes that read the import until the object exists, and its submit waits for the upload on the GPU. A failed creation is LM702. The app still owns the object, and the future that names it is now in the graph. Before the graph goes, read the handles back with `BufferOf` and `ImageOf`; after it goes, destroy them. A row that does not exist yet gives a null handle, and `ResourceContext` frees that object at its shutdown.
+
+**Data that the CPU writes: `Graph::Write`.** Declare the buffer with `CpuAccess::Upload`, then call `graph.Write(key, bytes)` when the data changes. Do not use a ring of imports with `SetBufferData`, `Wait` and `Supply`: it blocks the CPU, makes Tick write descriptors again, and cannot work on WebGPU.
+- `Write` replaces the first `bytes.size()` bytes and keeps the rest (0 before any write). It copies the bytes and never blocks. The same bytes again are no change, so `WhenInputsChange` readers do not run.
+- The buffer keeps its last contents. Its readers skip until the first `Write`, so `Ready()` stays false until then. A write with no bytes counts.
+- Vulkan makes one mapped buffer per frame slot, and Tick copies in what the slot has not seen. WebGPU has one buffer and uses `Queue::WriteBuffer`. `HostRows` (`include/HostRows.hpp`) holds the contents.
+- Passes only read it (LM508), and it has no history (LM126). A wrong key or too many bytes is LM708, once per key.
+- For large data that the GPU reads many times and the CPU writes rarely, supply a device-local import instead.
+
 ### Tick
-`Graph::Tick` never blocks; early exits return `NoFrameSlot`, `NothingToRun`, `Failed`, or `TargetNotReady`. On a normal frame:
+`Graph::Tick` never blocks; early exits return `NoFrameSlot`, `NothingToRun`, `Failed`, or `TargetNotReady`. On a normal frame, `Graph::Tick` (`LoomGraph.cpp`) runs these steps. Each step names its file in `vulkan/src`:
 1. Check frame slot availability against the timeline semaphore.
-2. Retire old objects and update `TargetExtents`; if a resize settled, create new `OfTarget` images in the background and swap them in atomically once ready.
-3. Poll resource futures and pipeline compile states.
-4. Run `DecideRuns` and check `ParamsStore`.
-5. Acquire `Render`/`Clear` frame targets via `FrameTarget::TryAcquire`.
-6. Run `PlanBarriers` and update descriptor sets only for rows whose epoch changed.
-7. Record `g_LoomFrame`, clears, level barriers + passes (compute dispatches, dynamic-rendering draws with Y-up negative viewport, or Record callbacks), and frame-end barriers.
-8. Submit (waiting on upload timelines and acquire semaphores; signaling the graph timeline and render-done semaphores), present targets, and commit run state.
+2. `tick/Targets`: retire old objects and update `TargetExtents`; if a resize settled, create new `OfTarget` images in the background and swap them in atomically once ready.
+3. `tick/Polling`: poll resource futures and pipeline compile states.
+4. Core: run `DecideRuns` and check `ParamsStore`.
+5. `tick/Targets`: acquire `Render`/`Clear` frame targets via `FrameTarget::TryAcquire`.
+6. Core: run `PlanBarriers`. `tick/Uploads`: copy the pending host-written rows into this frame slot's buffers, and update descriptor sets and device addresses only for rows whose epoch changed.
+7. `record/Passes` and `record/Barriers`: record `g_LoomFrame`, clears, level barriers + passes (compute dispatches, dynamic-rendering draws with Y-up negative viewport, or Record callbacks), and frame-end barriers.
+8. `tick/Submit`: submit (waiting on upload timelines and acquire semaphores; signaling the graph timeline and render-done semaphores). `tick/Targets`: present the targets. Then commit the run state.
+
+Each source file has a header of the same name. `record/RecordContext.cpp` is the exception: its header is public (`vulkan/include`).
 
 ### Frame Targets & Loop
 `include/FrameTarget.hpp` abstracts presentation (`OffscreenFrameTarget` for headless/tests; `SwapchainFrameTarget` in `loom_vulkan_platform` wrapping PlatformSystem's `Swapchain` with optional `VK_EXT_swapchain_maintenance1` present fences).
 
 Because `Tick` never blocks, pacing and waiting live in the app loop:
 `FramePacer::WaitForFrameStart` -> `PlatformWindowSystem::Update` -> `ResourceContext::Tick` -> `Graph::Tick`.
+
+### Threads
+One thread at a time uses a graph: `Ready`, `Tick`, `Set`, `Supply`, `LastSubmit` and the destructor. A graph can move to another thread between calls. To give a submit to another thread, read `LastSubmit()` on the graph's thread, and pass the value through an atomic.
+
+Two graphs can Compile, Realize, Tick and be destroyed on two threads at the same time, with one `rhi::Device`, one `ShaderBundle` and one `ResourceContext`. Rules:
+- **Queues.** Only one thread at a time submits to a queue. A graph submits to the device's general queue, also with `AsyncComputeQueue`, and the swapchain presents on it. To Tick two graphs at the same time, give one of them a `SoleQueue`.
+- **`RealizeInputs::SoleQueue`** runs the whole graph on one compute queue, whatever affinity its passes have, and nothing reaches the general queue: LoomFrame, clears and timestamps included. Realize refuses a Draw pass, a render target, a vertex or index use, or a frame target (LM710, `SoleQueueGraphicsWork`). It refuses the general queue, and an `AsyncComputeQueue` beside it (`SoleQueueUnusable`). It never falls back. A device with no compute queue has no `SoleQueue`: the app then ticks both graphs on one thread.
+- **The upload queue.** `ResourceContext` submits on its own thread to a transfer queue. On a device with none, it uses the second graphics queue: do not give that queue to a graph. With one graphics queue only, it uses the general queue.
+- **One each.** Give each graph its own `DiagnosticSink`, `ShaderBinaryCache`, and `AsyncComputeQueue` or `SoleQueue`.
+- **No idle wait.** `vkDeviceWaitIdle` needs every queue of the device to be quiet. Loom calls it in two cases: a swapchain recreate without `VK_EXT_swapchain_maintenance1`, and a teardown whose presents do not finish. Do not call it while another graph submits.
+- **A graph that pauses.** A plain `DestroyResource` waits for the last value that `ResourceContext::Tick` got for each registered timeline. A graph that reports `PendingValue()` and then does not submit holds back every later destroy. If a graph can pause, report `LastSubmit().Value` after each submit instead.
+- **Four timelines.** A `ResourceContext` registers `k_MaxConsumerTimelines` (4) at most. A graph past that limit works, and reports LM709 once. A plain `DestroyResource` does not wait for it, so use `DestroyResource(resource, graph.LastSubmit())`.
+
+### Sharing a resource between graphs
+Import the resource in both graphs, and give each `Supply` the other graph's `LastSubmit()`. The reader then waits for the write, and the writer waits for the read before it overwrites. A queue of another family can signal the timeline: `ResourceContext` shares its objects between the graphics, compute and transfer families, so there is no ownership transfer.
+- Keep the wait when the CPU already saw the value. It costs almost nothing, and it makes the other queue's writes visible.
+- Loom waits once per queue, in the first submit there that uses the object. The later submits on that queue are behind it. The supplier's semaphore can go once those first submits finished.
+- A wait on a value that the GPU has not reached holds the whole queue, not only the reader. To draw with the old contents until the new ones are done, call `Supply` only after the CPU sees the value.
 
 *Note on Vulkan sync validation:* The validation layer currently checks image layouts and draw attachments, but does not validate descriptor accesses inside shader-object compute dispatches. Barrier correctness for compute is covered by unit tests in `loom_tests`.
 
@@ -151,7 +183,15 @@ Public API: `webgpu/include/LoomGraph.hpp`. Built only in the Emscripten preset 
 
 ## Key Features
 
-- **`BindByName` & shader tags:** `pass.BindByName(names)` binds each name to `<sequence_prefix><name>` (explicit `Bind` overrides it). Shaders can annotate bindings with `[ls_resource_tags("SameAs:<root> Access:ReadOnly|WriteOnly")]`.
+- **`BindByName` & shader tags:** `pass.BindByName(names)` binds each name to `<sequence_prefix><name>` (explicit `Bind` overrides it). Shaders can annotate bindings with `[ls_resource_tags("SameAs:<root> Access:ReadOnly|WriteOnly")]`. A tag with no `:` is a label for other tools, and Loom skips it.
+- **Binding names:** a binding has the name that the generated host header gives it. A field of a `ParameterBlock` or a `BindingGroup` is `block.field`, so its `BindByName` key is `<sequence_prefix>block.field`, and a `SameAs` tag states a field root the same way.
+- **Device addresses (Vulkan, profile `spirv-modern-mutable`):** a buffer that the shader declares as a `ReadBuffer<T>` or a `ReadWriteBuffer<T>` (Lodestone `USAGE.md`, 1.7 and 1.8) is a device address in a uniform block. The graph code does not change: bind each buffer by its name, and Loom writes the addresses.
+  - Bind finds the blocks (`src/bind/AddressBlocks.cpp`): a uniform buffer whose members are all stored values. Its slot is `BuiltInBinding::AddressBlock`. Each address is a slot of its own with a row, so its edges and barriers are those of a bound buffer. `loom_tests` suite `Addresses` compiles one graph on both profiles and compares every edge, use, barrier and queue segment.
+  - `loom_vulkan` has one mapped buffer per graph (`vulkan/src/AddressBlocks.cpp`). An address changes only when its row changes epoch, as a descriptor does.
+  - Passes share a slice of that buffer when no field needs two addresses (`src/runtime/AddressSlices.cpp`). A field that a pass does not read can have the address of another pass, or 0. An import or a host-written row has its own slice in each frame slot, so the CPU never replaces an address that the GPU can still read.
+  - Cost: each dispatch waits for its first addresses, 0.1 to 0.6 us on an RTX 4080. Large dispatches do not notice. A solver with 287,000 small dispatches took 5 % longer than with bound buffers, and 2 to 3 % longer with shared slices.
+  - Refused: plain data in a block with addresses (LM313), a buffer as an entry point parameter (LM314), a `Bind` of the block itself (LM315), a `ResourceContext` without device addresses (`DeviceAddressesUnavailable`), and descriptor heap handles (`PlacementNotBound`). An import with no address (no storage usage) is LM701, and its passes never run.
+  - `BindByName` with a generated `Bindings` list needs a cook with both `spirv` and `spirv-modern-mutable`: a cook of the address profile alone does not list the buffers. Loom skips the names of blocks.
 - **Triggers, pass groups, iterated passes, rings, static params:** (See `tests/integration_tests/LoomIterateTest` for a worked example.)
   - `Graph::Trigger(key)` fires `OnTrigger` passes by `PassKey`, `SequenceKey`, `PassGroupKey`, or iterated family key.
   - `sequence.OpenGroup(key)` / `PauseGroups()` group passes for triggering or predication.
@@ -185,7 +225,6 @@ Temporary workarounds waiting on Lodestone:
 | Stub | Location | Replaced by |
 |---|---|---|
 | Prefer `true` for unconstrained boolean capability axes | `PrefersCapableValue` (`src/resolve/Helpers.cpp`) | Lodestone C25 (`PreferCapable()`) |
-| Entry-point parameter shim reflects as `data` in `entryPointParams_<name>` | `BindingNameOf` (`src/bind/Helpers.cpp`) | Lodestone C26 |
 | Same-as root parsed from `SameAs:<root>` tag | `SameAsRootOf` (`src/bind/Helpers.cpp`) | Lodestone C27 |
 | Hardcoded NV12 `TextureFormat` value (`0xF0`) | `k_Nv12Format` (`include/LoomFormats.hpp`) | Lodestone C33 |
 
@@ -193,11 +232,13 @@ Temporary workarounds waiting on Lodestone:
 
 - **Unit tests (`loom_tests`, `tests/unit_tests/loom/`, no GPU):** Covers builders, all six compile stages, path lists, views, iteration/groups/rings, mesh draws, `RunIf`, async compute (`PlanQueues`, LM124), `DecideRuns`, `PlanBarriers`, `ParamsStore`, aliasing, and diagnostics.
 - **Vulkan integration tests (`tests/integration_tests/`):**
-  - `LoomComputeTest`: compute dispatches, variants, `LM701`, memory aliasing, debug modes, `RunIf`.
+  - `LoomComputeTest`: compute dispatches, variants, `LM701`, memory aliasing, debug modes, `RunIf`, parameter blocks, and one graph with bound buffers and with device addresses.
+  - `LoomComputeTest` and `LoomImageTest` take `--sole-queue`: the same checks with `SoleQueue`.
   - `LoomImageTest`: storage/sampled images, history rings, `WhenInputsChange`, `OnTrigger`, external `GpuWait`.
   - `LoomViewTest`: NV12 multi-planar image views.
   - `LoomMeshTest`: mesh shader draws (direct, indirect count, mixed with classic draws).
-  - `LoomAsyncTest`: async compute, compute -> graphics -> compute every frame with a new seed, against the CPU; one frame only; the single-queue fallback.
+  - `LoomAsyncTest`: async compute, compute -> graphics -> compute every frame with a new seed, against the CPU; one frame only; the single-queue fallback; two graphs that share a buffer across two compute queues.
+  - `LoomThreadsTest`: two threads that Compile, Realize and destroy at the same time, each graph's words against the CPU; LM709; `SoleQueue`: a graph that finishes while the general queue is blocked, two graphs that Tick at the same time, and the refusals.
   - `LoomDrawTest`: headless render pipeline (cull, depth prepass path list, GBuffer, lighting, fallback clear).
   - `LoomTriangleTest`: windowed swapchain presentation, resize/minimize, present modes, `FramePacer`.
   - `LoomIterateTest`: triggers, pass groups, `AddIterated`, ping-pong rings, `StaticParams`.
