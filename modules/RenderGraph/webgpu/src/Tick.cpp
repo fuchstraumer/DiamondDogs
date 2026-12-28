@@ -28,6 +28,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string_view>
@@ -413,6 +414,16 @@ bool SubmitFrame(GraphImpl& graph)
     }
 
     graph.Queue.Submit(1u, &commandBuffer);
+    const std::shared_ptr<int32_t> framesInFlight = graph.FramesInFlight;
+    ++*framesInFlight;
+
+    // also runs when the device is lost
+    const auto onWorkDone = [framesInFlight](wgpu::QueueWorkDoneStatus, wgpu::StringView)
+    {
+        --*framesInFlight;
+    };
+
+    graph.Queue.OnSubmittedWorkDone(wgpu::CallbackMode::AllowSpontaneous, onWorkDone);
 
     if (graph.Timers)
     {

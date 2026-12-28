@@ -129,7 +129,12 @@ namespace loom
         bool HasLoomFrame{ false };     // LoomFrame is the first slice
         LoomFrameConstants FrameConstants{};
         double TimeSeconds{ 0.0 };
+        double RefusedSeconds{ 0.0 };   // the time of the Ticks that found no frame slot since the last one that did
         int64_t FrameIndex{ 0 };
+        int32_t FrameSlots{ 0 };
+        // the submits that the GPU has not finished. The work-done callbacks have a share, so one that comes after the
+        // graph is gone writes to live memory.
+        std::shared_ptr<int32_t> FramesInFlight{ std::make_shared<int32_t>(0) };
 
         // the core's state. States[row] is what the last poll saw. Sync has one entry per copy: here it only tells
         // whether a copy has contents, since Dawn tracks hazards and layouts.

@@ -46,8 +46,8 @@ namespace loom
         On = 2
     };
 
-    // `Sink` receives the runtime diagnostics (LM701 to LM705) and must outlive the Graph. FrameSlots is accepted for
-    // parity with loom_vulkan: WebGPU needs no per-frame objects, so it must only be 1 or more.
+    // `Sink` receives the runtime diagnostics (LM701 to LM705) and must outlive the Graph. FrameSlots is the
+    // most frames that the GPU can have at once: past it, Tick returns NoFrameSlot. It must be 1 or more.
     // FrameTargets names the object of each imported FrameTargetKey; every one must outlive the Graph.
     // TargetSettleSeconds is how long a frame target's extent must keep one value before the OfTarget images follow it.
     // It must be set, to 0 or more, even with no frame targets.
@@ -114,6 +114,7 @@ namespace loom
         Graph& operator=(Graph&&) = delete;
 
         // Never blocks (T1). One frame at most.
+        // A Tick that returns NoFrameSlot does nothing, and its time goes to the next Tick that finds a slot.
         [[nodiscard]] TickResult Tick(std::chrono::duration<double> delta_time);
         // Never blocks, and records nothing: polls every row and every pipeline (CreateComputePipelineAsync), and
         // returns true when every resource row exists (Created or Complete) and every pipeline is Ready. Before then,

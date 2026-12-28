@@ -154,16 +154,24 @@ namespace
     {
         GraphImpl& graph = *impl;
 
+        graph.RefusedSeconds += delta_time.count();
+
+        if (*graph.FramesInFlight >= graph.FrameSlots)
+        {
+            return TickResult{ .Status = TickStatus::NoFrameSlot };
+        }
+
         // LoomFrame's time counts every Tick, whether or not it submits
-        graph.TimeSeconds += delta_time.count();
-        graph.FrameConstants.DeltaTime = static_cast<float>(delta_time.count());
+        const double deltaSeconds = std::exchange(graph.RefusedSeconds, 0.0);
+        graph.TimeSeconds += deltaSeconds;
+        graph.FrameConstants.DeltaTime = static_cast<float>(deltaSeconds);
 
         if (graph.Timers)
         {
             graph.Timers->Collect();
         }
 
-        UpdateTargets(graph, delta_time.count());
+        UpdateTargets(graph, deltaSeconds);
         PollRows(graph);
         PollPipelines(graph);
         RefreshSync(graph);

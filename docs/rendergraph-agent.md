@@ -165,8 +165,9 @@ simulation graph on its own thread and compute queue beside the editor's graph. 
      - **Roadmap, her yes, after OceanFft runs on the phone ("OceanFft: the slideshow: the movie"): a profiling mode** that waits for the GPU
        after each pass. In JavaScript it read 48 to 51 ms for a 45 ms pass, and 358 to 362 ms for a 358 ms pass. A Tick on the web cannot
        block, so one graph frame must spread over several Ticks. This would be her first mobile profiler.
-     - **The web `Tick` has no limit on frames in flight** (`FrameSlots` is accepted and not used). A slow frame without a canvas piles up work: my
-       timer test queued minutes of it and hung Chrome on the phone. The test now keeps two frames in flight. For Loom: ask her.
+     - **The web `Tick` now honours `FrameSlots`** (2026-12-27): it returns `NoFrameSlot` past the limit, and carries the refused time. Before
+       that, my timer test queued minutes of work and hung Chrome on the phone. Vulkan differs: a refused Tick there counts in `Time`, but
+       its `DeltaTime` is lost. Not changed.
      - WebGPU features: `shader-f16`, `subgroups` (32 to 128), `subgroup-size-control`, `timestamp-query`, `texture-formats-tier2`, ASTC.
        32 KB of group memory, 1,024 threads, 8 storage textures, 128 MB storage bindings. No multi-draw, no sampling resource table.
      - The canvas wants `rgba8unorm` there. Ours has another format, and Chrome warns of an extra copy.

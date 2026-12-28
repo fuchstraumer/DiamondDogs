@@ -81,8 +81,6 @@ constexpr loom::Extent2D k_ScreenExtent{ .Width = k_Size, .Height = k_Size };
 constexpr int32_t k_LitTicks = 4;
 constexpr int32_t k_FallbackTicks = 2;
 constexpr int32_t k_TimedFrames = 6;
-// a phone takes 0.4 s for a timed frame, and Tick does not wait: without a limit, minutes of work pile up on its GPU
-constexpr int32_t k_MaxTimedFramesInFlight = 2;
 constexpr int32_t k_MaxTimerTicks = 600;
 constexpr int32_t k_MaxWaitTicks = 6000;
 constexpr double k_DeltaSeconds = 1.0 / 60.0;
@@ -160,8 +158,6 @@ struct AppState
     size_t ImportIndex{ 0u };       // into loom_import::k_Extents
     uint64_t TimedSubmission{ 0u };     // the newest frame whose times were checked
     int32_t TimedFrames{ 0 };
-    // the work-done callbacks have a share
-    std::shared_ptr<int32_t> TimedFramesInFlight{ std::make_shared<int32_t>(0) };
     int32_t SubmittedTicks{ 0 };
     int32_t WaitTicks{ 0 };
 };
@@ -1091,20 +1087,10 @@ void StepStartTimers(AppState& state)
 // The times of a frame arrive some Ticks after it
 void StepTickTimers(AppState& state)
 {
-    if (*state.TimedFramesInFlight >= k_MaxTimedFramesInFlight || !TickOnce(state, k_DeltaSeconds))
+    if (!TickOnce(state, k_DeltaSeconds))
     {
         return;
     }
-
-    ++*state.TimedFramesInFlight;
-    const std::shared_ptr<int32_t> inFlight = state.TimedFramesInFlight;
-
-    const auto onWorkDone = [inFlight](wgpu::QueueWorkDoneStatus, wgpu::StringView)
-    {
-        --*inFlight;
-    };
-
-    state.View.Device.GetQueue().OnSubmittedWorkDone(wgpu::CallbackMode::AllowSpontaneous, onWorkDone);
 
     const std::optional<rhi::GpuTimingBlock> timings = state.Graph->LatestTimings();
     const bool hasTimestamps = state.View.Device.HasFeature(wgpu::FeatureName::TimestampQuery);
