@@ -115,7 +115,8 @@ set(foundation_containers_source_files
     "include/containers/LruCache.hpp"
     "include/containers/mwsrQueue.hpp"
     "include/containers/RingAllocator.hpp"
-    "include/containers/SmallVector.hpp")
+    "include/containers/SmallVector.hpp"
+    "include/containers/SpscRing.hpp")
 
 if(NOT EMSCRIPTEN)
     set(threading_source_files
