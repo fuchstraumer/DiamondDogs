@@ -59,6 +59,8 @@ namespace continuum::sphere
             .DeepBasaltContrast = 0.0,
             .EruptionOceanShare = 0.6,
             .EruptionLandScale = 1.0,
+            .RiverWear = 0.0,
+            .RiverClosedDepthKm = 0.0,
             .Wear = 0.5,
             .ContinentShape = ContinentShapeSpec
             {
@@ -195,6 +197,8 @@ namespace continuum::sphere
             .Value("argand", out_options.Argand, ValueRange<double>{ k_MinArgand, 20.0 }, "Ar",
                    "Sheet Argand number at Earth's gravity. The planet scales it, so the rock stays the same.")
             .Value("wear", out_options.Wear, ValueRange<double>{ 0.0, 10.0 }, "S", "How fast steep land wears; 0.5 = default, 1 = as in our erosion, 0 = none.")
+            .Value("river-wear", out_options.RiverWear, ValueRange<double>{ 0.0, 10.0 }, "S", "How fast rivers wear ground that stands above them, flat tops too; 1 = as in nature, 0 = off.")
+            .Value("river-closed-depth-km", out_options.RiverClosedDepthKm, ValueRange<double>{ 0.0, 100.0 }, "km", "Rivers end in a closed basin at least this deep; shallower ones overflow. 0 = all basins are closed.")
             .Value("trait-span", out_options.TraitLog2Span, ValueRange<double>{ 0.0, 4.0 }, "log2", "How much stiffer cratons are than belts.")
             .Value("flexure-gain", out_options.FlexureGain, ValueRange<double>{ 0.0, 5.0 }, "G", "How far the plate bends under mountains.")
             .Value("dynamic-topo-scale", out_options.DynamicTopoScale, ValueRange<double>{ 0.0, 5.0 }, "S", "Swells and troughs of the mantle.")

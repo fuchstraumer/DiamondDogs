@@ -22,6 +22,8 @@
 #include "SphereScene.hpp"
 #include "SphereSurface.hpp"
 #include "SphereRifts.hpp"
+#include "SphereFlood.hpp"
+#include "SphereRivers.hpp"
 #include "Device.hpp"
 #include "FrameCapture.hpp"
 #include "LoomGraph.hpp"
@@ -155,6 +157,14 @@ namespace
             listAsState(key, at_start.size(), out_handle);
             return made;
         };
+        // Without river wear it stays zero and is no state, so that checkpoints do not need it.
+        const auto createRiverWear = [&](GraphicsResource& out_handle)
+        {
+            const std::span<const std::byte> none = std::as_bytes(std::span{ zeroCells });
+            return (options.RiverWear > 0.0)
+                ? createHostState(RiverWearKey, none, out_handle)
+                : CreateAndSupplyHostWriteBufferBytes(resources, graph, RiverWearKey, none, RiverWearKey.Name, out_handle);
+        };
         // MarkerInitGroup writes these at the start of a run
         const auto createEmptyState = [&](BufferKey key, int64_t byte_size, GraphicsResource& out_handle)
         {
@@ -195,6 +205,7 @@ namespace
             createState(BasinFillKey, std::as_bytes(std::span{ zeroCells }), bufs.BasinFill) &&
             createHostState(LipDepositKey, std::as_bytes(std::span{ zeroCells }), bufs.LipDeposit) &&
             createHostState(BasinTargetKey, std::as_bytes(std::span{ noBasinTargets }), bufs.BasinTarget) &&
+            createRiverWear(bufs.RiverWear) &&
             CreateAndSupplyHostWriteBufferBytes(resources, graph, ConnectedOceanKey, std::as_bytes(std::span{ zeroCells }), "Sphere.ConnectedOcean", bufs.ConnectedOcean) &&
             createHostState(SeaStateKey, std::as_bytes(std::span{ initialSeaState }), bufs.SeaState) &&
             createState(EdotKey, std::as_bytes(std::span{ zeroCells }), bufs.Edot) &&
@@ -487,8 +498,9 @@ namespace
     std::vector<float> scratchElevAboveSea(static_cast<size_t>(mesh.CellCount), 0.0f);
     std::vector<uint8_t> scratchConnectedOceanU8(static_cast<size_t>(mesh.CellCount), 0u);
     std::vector<float> scratchConnectedOceanF32(static_cast<size_t>(mesh.CellCount), 0.0f);
-    std::vector<float> scratchDepressionDepth(static_cast<size_t>(mesh.CellCount), 0.0f);
-    std::vector<float> scratchBasinTarget(static_cast<size_t>(mesh.CellCount), k_NoBasinTargetKm);
+    LandFlood flood{};
+    BasinMap basins{};
+    RiverMap rivers{};
     std::vector<float> scratchRockFamily(static_cast<size_t>(mesh.CellCount) * static_cast<size_t>(k_MarkerFamilyCount), 0.0f);
     std::vector<float> scratchFoldField(static_cast<size_t>(mesh.CellCount) * 4u, 0.0f);
     std::vector<float> lipFootprintKm(static_cast<size_t>(mesh.CellCount), 0.0f);
@@ -987,13 +999,23 @@ namespace
             // small orders have steps longer than the interval
             const double sinceUpdateMy = std::max(k_SurfaceUpdateMy, scene.Time.StepMy());
             const double basinFillFraction = 1.0 - std::exp2(-sinceUpdateMy / k_BasinHalfFillMy);
-            depressions = SolveDepressions(mesh, scratchCell, scratchElevation,
-                                                           seaLevelKm, k_DepressionMinDepthKm,
-                                                           basinFillFraction, scratchDepressionDepth, scratchBasinTarget);
+            FloodLand(mesh, scratchCell, scratchElevation, seaLevelKm, flood);
+            depressions = SolveDepressions(mesh, scratchElevation, seaLevelKm, k_DepressionMinDepthKm, basinFillFraction, flood, basins);
 
-            if (slowProcessesDue && !UploadHostFloats(resources, bufs.BasinTarget, scratchBasinTarget))
+            if (slowProcessesDue && !UploadHostFloats(resources, bufs.BasinTarget, basins.FillTargetKm))
             {
                 return false;
+            }
+
+            if (slowProcessesDue && options.RiverWear > 0.0)
+            {
+                const RiverLaw law = MakeRiverLaw(options.RiverWear, options.RiverClosedDepthKm, planet::GravityInEarths(options.World));
+                SolveRivers(mesh, scratchElevation, seaLevelKm, flood, basins, law, rivers);
+
+                if (!UploadHostFloats(resources, bufs.RiverWear, rivers.WearKmPerMy))
+                {
+                    return false;
+                }
             }
 
             if (slowProcessesDue && options.Scene == SphereSceneKind::NoiseEarth && !isFinal)
@@ -1039,7 +1061,7 @@ namespace
 
             if (rawFrame && rawArchive.has_value())
             {
-                if (rawArchive->WriteFloatFrame("depression_depth", rawFrameIdx, scratchDepressionDepth) != planet::patch::PconError::Success)
+                if (rawArchive->WriteFloatFrame("depression_depth", rawFrameIdx, basins.DepthKm) != planet::patch::PconError::Success)
                 {
                     return false;
                 }
@@ -1791,6 +1813,8 @@ namespace
             json += std::format("  \"terrane_count\": {},\n", options.TerraneCount);
             json += std::format("  \"subducted_vol_km3\": {:.3e},\n", result.FinalSubductedVolKm3);
             json += std::format("  \"wear\": {:.3f},\n", options.Wear);
+            json += std::format("  \"river_wear\": {:.3f},\n", options.RiverWear);
+            json += std::format("  \"river_closed_depth_km\": {:.3f},\n", options.RiverClosedDepthKm);
             json += "  \"heat_rifts\": [";
 
             for (size_t e = 0u; e < result.HeatRiftEvents.size(); ++e)
@@ -1925,6 +1949,7 @@ namespace
         WaitAndDestroy(resources, bufs.BasinFill);
         WaitAndDestroy(resources, bufs.SeaState);
         WaitAndDestroy(resources, bufs.BasinTarget);
+        WaitAndDestroy(resources, bufs.RiverWear);
         WaitAndDestroy(resources, bufs.TerraneSeed);
         WaitAndDestroy(resources, bufs.ConnectedOcean);
         WaitAndDestroy(resources, bufs.Lip);

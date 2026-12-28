@@ -30,6 +30,9 @@ Running with no extra flags simulates the descriptor's planet at order 8 for 600
 | `--hotspot-scale=S`, `--hotspot-frequency=S` | `1`, `1` | Lava of one eruption pulse, and pulses per time (`1` = one in 22 to 32 My per hotspot). Total lava goes with the product. A lower frequency puts volcanoes farther apart. |
 | `--province-spread=F`, `--rock-density-contrast=S`, `--rock-flow-contrast=D` | `1`, `1`, `3` | Rock provinces: how much cratons differ, how much denser basalt is, how much stiffer hot basalt is (powers of ten). All `0`: all rock alike. |
 | `--capture-every-my=T` | `5` | Capture interval (read-only; rounds to steps). |
+| `--river-wear=S` | `0` | Trial: rivers wear ground that stands above them, flat tops too (1 = rate in quiet basins on Earth). |
+| `--river-closed-depth-km=D` | `0` | Rivers end in a closed basin at least this deep; shallower ones overflow (0 = all basins are closed). |
+| `--no-compress-files` | compressed | Planet archive and checkpoints without file system compression: faster to write, about 2.7 times larger. |
 | `--checkpoint-every-my=T`, `--stop-my=T`, `--resume=<ckpt>` | off | Bit-exact checkpointing and mid-run order refinement (`--resume=<oN> --order=N+1`). |
 
 ### Verification
@@ -52,6 +55,7 @@ Running with no extra flags simulates the descriptor's planet at order 8 for 600
 | `sphere/SphereMesh.*`, `sphere/SphereContinents.*`, `sphere/SphereScene.*`, `sphere/SphereNoise.*` | Nested HEALPix topology, precomputed neighbor tables, `noise_earth` continent and Voronoi craton/belt seeding. |
 | `sphere/MantleSchedule.*`, `sphere/MantleSources.*`, `sphere/SphereRifts.*` | Convection-cell schedules, arc segmentation, regularized spherical Green's-function drive, lobate LIP footprints, and heat-driven rifting. |
 | `sphere/SphereSurface.*` | CPU `SlowProcesses` updates: exact-volume sea level, priority-flood depressions, basin fill targets, flexure, and desert clock. |
+| `sphere/SphereFlood.*`, `SphereRivers.*` | CPU `SlowProcesses` updates: one flood of the land (water level, receiver, order) for basins and rivers; river wear |
 | `sphere/Checkpoint.*`, `sphere/SphereCheckpoint.*` | Bit-exact checkpoint serialization and start-configuration hash validation. |
 | `sphere/SphereRefine.*`, `sphere/CellSplit.*`, `sphere/MarkerSplit.*` | Mid-run nested HEALPix 1→4 refinement (`order N` → `order N+1`). |
 | `sphere/SphereConstants.hpp`, `sphere/SphereTypes.hpp` | Tuned physics constants and host/GPU data structures. |
@@ -139,8 +143,9 @@ Two trials build on the rock mix. Both are off by default (`0`), and `HISTORY.md
   $$\text{wear} = 0.85\text{ My}^{-1} \cdot h \cdot \left(\frac{\text{cell}}{25\text{ km}}\right)^{-0.5} \cdot \frac{g}{g_\oplus} \cdot \text{wear\_scale}$$
 
   where $h$ is the RMS elevation step to the 4 neighbors (ocean counted as 0). Nothing erodes below `--denude-floor-km` (0.2 km) above current sea level. Removing 1 km of crust lowers surface elevation by ~0.15 km after isostatic rebound.
+- **River wear (`--river-wear`, trial, 0 = off; `SphereRivers.cpp`, `WearStepCS`):** Every `0.2 My` the land is routed along the flood of the depressions below. Rivers end in the sea or on the floor of a closed basin (`--river-closed-depth-km`). Under each cell lies a river. Ground that stands $R$ above it wears at $0.15\text{ My}^{-1} \cdot R \cdot g / g_\oplus$, and the river is as steep as it must be to cut as fast: $S\sqrt{A} = 250\text{ m} \cdot \sqrt{\text{wear} / 1\text{ mm yr}^{-1}} \cdot g_\oplus / g$. A cell takes the larger of this and the relief-driven wear. So flat tops wear too. Basin cells themselves never wear, so a closed basin matters only for the slopes above it.
 - **Sediment routing (`k_Denude*Share`):** Removed volume splits 50% to submerged continental margins ($T > 20$ km adjacent to oceanic crust $T \le 20$ km, weighted by room below `--denude-shelf-km` 0.15 km under sea + dynamic topography; `DenudeDepositCS`), 20% to closed inland basins, and 30% lost at trenches (`ArcBudget[1].zw`). Trench volume pays for volcanic arc crust first; `ForearcSinkCS` deducts only the remainder from forearcs.
-- **Depressions and basin infill (`SphereSurface.cpp`):** Priority-flood (Barnes et al. 2014) seeded from connected ocean ($T \le 20$ km below sea) computes spill heights and closed depression depths (`depression_depth_frames.f32`). L0 does not flood depressions into lakes (L1 decides lake hydrology). Every `0.2 My`, `Sphere.BasinTarget` sets a partial-fill floor that fills half the remaining basin depth in `k_BasinHalfFillMy` (5 My) at most. Basin cells are never denuded. `BasinFill` advects as an upwind tracer (`basin_fill_frames.f32`) and strips before basement rock on wear.
+- **Depressions and basin infill (`SphereFlood.cpp`, `SphereSurface.cpp`):** Priority-flood (Barnes et al. 2014), in which land sorted once by height and one bit per cell replace the priority queue, seeded from connected ocean ($T \le 20$ km below sea) computes spill heights and closed depression depths (`depression_depth_frames.f32`). L0 does not flood depressions into lakes (L1 decides lake hydrology). Every `0.2 My`, `Sphere.BasinTarget` sets a partial-fill floor that fills half the remaining basin depth in `k_BasinHalfFillMy` (5 My) at most. Basin cells are never denuded. `BasinFill` advects as an upwind tracer (`basin_fill_frames.f32`) and strips before basement rock on wear.
 - **Exact-volume sea level (`SolveSeaLevelForWaterVolume`):** Solves sea level every `0.2 My` to conserve exact ocean water volume over seafloor age depth (initialized at 60 My), trenches, flexure, and dynamic swells. Dry worlds place sea level at the global elevation minimum.
 
 ### Velocity Solver (Galerkin Multigrid + BiCGStab)

@@ -257,6 +257,10 @@ StructuredBuffer<float4> SeaStateIn;
 [ls_resource_tags("SameAs:BasinTarget")]
 StructuredBuffer<float> BasinTargetIn;
 
+// Wear by rivers (km per My). The CPU writes it with the basin targets; 0 without --river-wear.
+[ls_resource_tags("SameAs:RiverWear")]
+StructuredBuffer<float> RiverWearIn;
+
 // Per cell: low 16 bits the terrane at the start, high 16 bits the province, a fixed place with bent borders
 [ls_resource_tags("SameAs:TerraneSeed")]
 StructuredBuffer<uint> TerraneSeedIn;

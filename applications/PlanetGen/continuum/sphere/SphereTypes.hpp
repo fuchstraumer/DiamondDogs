@@ -167,6 +167,8 @@ namespace continuum::sphere
         double DeepBasaltContrast;              // weight of eclogite over basalt: 1 = 500 kg/m^3, 0 = basalt never changes
         double EruptionOceanShare;              // share of large hotspot pulses on crust <= 34 km
         double EruptionLandScale;               // size of large pulses on continent, relative to ocean ones
+        double RiverWear;                       // wear by rivers of ground that stands above them, 0 = off
+        double RiverClosedDepthKm;              // rivers end in a closed basin at least this deep
         double Wear;                            // strength of the wear of land, 1 = our erosion program
         ContinentShapeSpec ContinentShape;
         TraitFieldSpec TraitField;
@@ -342,6 +344,7 @@ namespace continuum::sphere
         GraphicsResource BasinFill;
         GraphicsResource SeaState;
         GraphicsResource BasinTarget;
+        GraphicsResource RiverWear;
         GraphicsResource TerraneSeed;
         GraphicsResource ConnectedOcean;
         GraphicsResource Edot;

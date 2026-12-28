@@ -609,7 +609,9 @@ void WearStepCS(uint3 tid : SV_DispatchThreadID)
             sumSquares += step * step;
         }
 
-        wear = min(Uniforms.WearFrac * sqrt(0.25f * sumSquares), min(freeboard * Uniforms.InvCrustBuoyancy, 0.5f * tSelf));
+        // Rivers also wear flat ground that stands high above them. The two do not add: both are the relief of the cell.
+        const float rate = max(Uniforms.WearFrac * sqrt(0.25f * sumSquares), RiverWearIn[idx] * Uniforms.DtMy);
+        wear = min(rate, min(freeboard * Uniforms.InvCrustBuoyancy, 0.5f * tSelf));
     }
 
     WearStepOut[idx] = wear;

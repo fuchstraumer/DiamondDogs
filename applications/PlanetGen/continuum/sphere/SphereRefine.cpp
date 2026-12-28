@@ -68,8 +68,9 @@ namespace
         { VelKey.Name, SplitRule::Velocity },
         { OceanStateKey.Name, SplitRule::OceanState },
         { OceanElevKey.Name, SplitRule::OceanHeight },
-        // the slow update at the moment of the split makes these two again
+        // the slow update at the moment of the split makes these again
         { BasinTargetKey.Name, SplitRule::CopyToChildren },
+        { RiverWearKey.Name, SplitRule::CopyToChildren },
         { SeaStateKey.Name, SplitRule::Keep },
         { TerraneSeedKey.Name, SplitRule::CopyToChildren },
         // maps of the markers: only the frame at the moment of the split shows them

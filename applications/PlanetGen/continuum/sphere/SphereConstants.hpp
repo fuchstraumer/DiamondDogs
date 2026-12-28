@@ -119,6 +119,10 @@ namespace continuum::sphere
     constexpr double k_WearPerMy = 0.85;
     constexpr double k_WearCellKm = 25.0;
     constexpr double k_WearCellPower = -0.5;
+    // River wear: rock worn per My and per km of local relief in quiet river basins on Earth (Ahnert 1970; from
+    // memory), and the steepness at which a river cuts 1 km per My (the river law of our erosion, power 2).
+    constexpr double k_WearPerReliefMy = 0.15;
+    constexpr double k_RiverSteepnessKm = 0.25;
     // Rock breaks above 10 km and flows below 20 km on Earth, where it gets warmer with depth at the heat flow of the second number. The marker cold_strain uses the middle.
     constexpr double k_ColdRockKm = 15.0;
     constexpr double k_ColdRockHeatFlowWPerM2 = 0.09;
@@ -241,6 +245,7 @@ namespace continuum::sphere
     constexpr loom::ResourceKey<loom::Buffer> LipDepositKey{ "Sphere.LipDeposit" };
     constexpr loom::ResourceKey<loom::Buffer> SeaStateKey{ "Sphere.SeaState" };
     constexpr loom::ResourceKey<loom::Buffer> BasinTargetKey{ "Sphere.BasinTarget" };
+    constexpr loom::ResourceKey<loom::Buffer> RiverWearKey{ "Sphere.RiverWear" };
     constexpr loom::ResourceKey<loom::Buffer> TerraneSeedKey{ "Sphere.TerraneSeed" };
     constexpr loom::ResourceKey<loom::Buffer> ConnectedOceanKey{ "Sphere.ConnectedOcean" };
     constexpr loom::ResourceKey<loom::Buffer> EdotKey{ "Sphere.Edot" };

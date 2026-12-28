@@ -30,6 +30,8 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
 | C-SURF-05 | Sea Level | Replaced | Three superseded sea-level laws before exact constant water volume; 60 My seafloor init | `SolveSeaLevelForWaterVolume` |
 | C-SURF-06 | Timeline | Fixed | 1 My `SlowProcesses` cadence left fill knobs on moving crust (3.5 → 0.07/Mkm² at 0.2 My); decoupled `SavedFrame` | `Timeline.hpp`, `k_SurfaceUpdateMy`, C10 |
 | C-SURF-07 | Denudation | Measured | River law with steepness power 2 asks for about half of the `0.85/My` wear factor | `WearStepCS`, `--wear` |
+| C-SURF-08 | Denudation | Trial, off | Flat old plateaus never wore down → ground wears with its height above its river: old high ground falls by 73 to 94 % on four planets at 0.5, ranges get narrower, but land shrinks | `--river-wear`, `SolveRivers`, `WearStepCS` |
+| C-SURF-09 | Basins | Replaced | Two floods with `std::priority_queue` (about 100 ms at o8) → one flood with sorted land and a bit per cell, SIMD loops round it (13 ms), same bits | `FloodLand`, `LandFlood`, `SolveDepressions` |
 | C-MARK-01 | Markers | Fixed | `peak_damage` read `T*D` as `D` (35× too high); atomic slot order broke run-to-run determinism | `OrderTiedMarkersByContent`, `Sphere.Damage` |
 | C-MARK-02 | Markers | Verified | `worn_km`, `cold_strain`, `rock_uplift`, `land_my` accuracy checks; terrane curved borders & welding counts | `SeedTerraneIds`, `WeldSmallTerranes`, C11 |
 | C-CKPT-01 | Checkpoints | Verified | Zero-each-block sensitivity audit, o8 bit-exact resume (34 fields × 90 frames), o8→o9 refinement metrics | `SphereCheckpoint.hpp`, `SphereRefine.hpp`, C12, C13 |
@@ -260,6 +262,25 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
 - **History:** Three earlier laws were replaced: (1) basin-area-scaled water volume (a workaround when continents thickened without wear and drained oceans), (2) step-0 volume lock, and (3) fixed sea level. Initializing ocean floor flat at -4 km instead of 60 My age depth caused sea level to drop ~1 km in the first 5 My.
 - **Evidence:** Constant water volume with wear (o6, our planet, 600 My) keeps sea between `-1.4` and `-0.9 km` and land between `28%` and `39%`. Note: 1 Earth ocean on a $0.6\,R_\oplus$ planet is 2.8× deeper and drowns it.
 
+### [C-SURF-09] One Flood for Basins and Rivers (`Replaced` · 2026-12-28)
+- **Symbols / Files:** `SphereFlood.*` (`FloodLand`, `LandFlood`), `SolveDepressions`, `MeasureBasinDepths`, `ComputeElevationField`, `BasinMap`, `test_flood.cpp`, `tools/flood_bench/`
+- **Before:** `SolveDepressions` and `SolveRivers` each flooded the surface with a `std::priority_queue` of (double, cell).
+- **Options, one flood that gives level, receiver and order, median ms on six real order 8 surfaces (`flood_bench.cpp`; every level the same bits as before):**
+
+  | Before: basins + rivers | `std::priority_queue`, 64-bit key | 4-ary heap | 8-ary heap | Radix heap | Sorted land, one bit per cell (chosen) | Basin graph, levels only |
+  |---|---|---|---|---|---|---|
+  | 91 to 104 | 16 to 24 | 11 to 18 | 11 to 18 | 11 to 23 | 7 to 13 | 9 to 11 |
+
+  Most of the gain comes from one flood in place of two, and from a sea and flat water that never enter the queue. The basin graph (after Cordonnier, Bovy and Braun 2019) still needs receivers and order, so its real cost is higher.
+- **Why a bit per cell works:** a cell that starts to wait is always higher than the one that reached it. So the queue is a scan forward over the land in order of height.
+- **Result, whole code (`real_bench.cpp`), ms:** basins 21 to 34 and rivers 67 to 76 -> flood 8 to 11, basins 0.4 to 0.7, rivers 2.5 to 4.8. Height field (SIMD) 2.0 -> 1.0.
+- **Same bits:** height, depth, fill target and basin count on the six surfaces; and six whole planets at o6 with river wear off, 37 channels x 31 frames (`tools/basins_same.py`). `MaxDepthKm` in the summary is now a float (off by 1e-7 km). River wear with overflowing basins changes by up to 0.02 km per My, because water takes another way through a filled basin.
+- **Who waits (o8, 15 My of Rifted plateau from 430 My, temporary stopwatches, two runs):** 20.3 s: solver 11.9, slow update 6.8 (76 updates of 89 ms: 45 for readbacks, 43 for CPU work), rest 1.6. The GPU is idle for nearly all of the slow update. GPU timers count 9.0 s of work, from 75 % of the submissions. Each readback waits on its own; one shared copy for all is the next step, no threads needed.
+- **Left as they are:** sea level (11 ms) and the mean of the dynamic topography: another order of the sums would change bits of the planet.
+- **Undo:** take `SphereSurface.cpp`, `SphereRivers.*` and the calls in `SphereRunner.cpp` from before 2026-12-28, 11:09.
+
+---
+
 ### [C-SURF-06] `SlowProcesses` Cadence Sweep & `SavedFrame` Decoupling (`Fixed` · 2026-12-26)
 - **Symbols / Files:** `Timeline.hpp`, `k_SurfaceUpdateMy`, test C10
 - **Bug 1 (Coupled saves):** Until 2026-12-26, every saved frame triggered a slow update, so `--capture-every-my=0.7` moved 5% of land at o5 / 200 My. Fixed by making `SavedFrame` strictly read-only.
@@ -279,6 +300,31 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
 - **Symbols / Files:** `WearStepCS`, `--wear`, `PlanetErosionPatch --stream-n`
 - **Finding:** On eight regions of 5 km cells without ice, 2 to 5 My, the fitted factor fell from `1.37` to `0.72 /My` when the erosion went from the linear law (`K` 1.4e-5) to power 2 (`K` 4e-6). So the default `--wear=0.5` is now about "as in our erosion".
 - **Limit:** A first estimate. The original fit used 1.25 km cells and runs up to 22 My; that refit is still to do.
+
+### [C-SURF-08] River Wear on High Ground (`Trial, off by default` · 2026-12-28)
+- **Symbols / Files:** `SphereRivers.*` (`SolveRivers`, `MakeRiverLaw`), `WearStepCS`, `Sphere.RiverWear`, `k_WearPerReliefMy`, `k_RiverSteepnessKm`, `--river-wear`, `test_rivers.cpp`, `tools/rivers_o6.py`, `rivers_measure.py`
+- **Symptom:** Broad old plateaus. On eight planets at order 8, 54 to 98 % of the ground over 2 km had not been squeezed for 150 My. Wear follows the step to the next cell, so a flat top hardly wears.
+- **Idea:** Ground wears with its height above the river under it. The river is as steep as it must be to cut as fast as that ground wears (the river law of our erosion, power 2).
+- **Result (o6, 6 planets, provinces on, no sinking roots, last 90 My; "off" and "one" also with a nudge for chance):**
+
+  | | Off (2 runs) | 0.5 | 1 (2 runs) |
+  |---|---|---|---|
+  | Old high ground, M km²: Rifted plateau / Inland sea / Long coasts / Restless | 7.1 / 19.4 / 5.2 / 23.0 | 1.9 / 2.3 / 1.0 / 1.3 | 0.4 / 0.7 / 0.2 / 0.5 |
+  | Active high ground, M km², same planets | 0.7 / 11.6 / 7.0 / 6.3 | 0.9 / 8.3 / 5.0 / 4.1 | 1.0 / 7.7 / 4.5 / 2.0 |
+  | Width of ground over 2 km, km | 801 / 1,159 / 1,033 / 1,458 | 525 / 828 / 783 / 613 | 360 / 643 / 649 / 419 |
+  | Land, % | 24 / 34 / 21 / 26 | 20 / 29 / 20 / 23 | 18 / 27 / 17 / 19 |
+
+  Volcanic chains hardly changes; Broken Shield loses the most land (18 -> 10 %). High land (99th percentile) falls by 0.9 to 1.5 km at 0.5 where it was high; Volcanic chains keeps its height. The crust loses 0 to 7 % at 0.5.
+- **Quarter strength (0.25):** old high ground 2.8 / 6.1 / 2.8 / 5.5 M km², active 0.7 / 10.5 / 5.7 / 4.8, land 23 / 31 / 20 / 24 %. Most of the gain for a small part of the cost.
+- **The author, 2026-12-28:** Too strong; plateaus are an important part of the geometry. The one to keep is the exported range of planet 804129517 (26 N 137 E): two ranges of 8.2 km that are squeezed now, 250 km apart, and a floor of 7.3 km between them, last squeezed 73 My ago. The floor is a closed basin, 0.4 to 0.8 km deep. Full river wear would take 0.9 to 1.0 km of rock per My from the ground round it, because the routing lets every basin overflow.
+- **Closed basins, built 2026-12-28 (`--river-closed-depth-km`, 0 = all closed):** a basin without an outlet is the base level of the land that drains into it. Distance inland is no good test: this range stands beside the sea, the unloved plateaus of Restless reach 1,950 km inland. Those have 0 to 8 % closed basin (`tools/altiplano.py`).
+- **CORRECTION:** the 0.9 to 1.0 km per My above is wrong for the floor. `WearStepCS` never wears a basin cell, also when the basin overflows. Only the slopes round it wear.
+- **Closed basins on that range (0.25, its real order 8 surface, river wear alone: no squeeze, no fill; `tools/basins_range.py`):** the floor falls from 7.64 to 7.32 km in 25 My when basins overflow, to 7.55 when closed; in 50 My to 6.50 and 6.80. The ranges fall from 8.28 to 7.3 and 7.4 km. The shape differs more than the floor (`runs/basins/range.png`): after 25 My the overflow case is one flat slab, the closed case still has two ranges with a floor between them. The basin is lost when its rims have worn down to the floor.
+- **Closed basins at o6 (`runs/basins`, 6 planets, each with a nudge; `tools/basins_measure.py`):** old high ground, M km², off / overflow / closed: Rifted plateau 5.5 / 2.3, 3.6 / 3.2, 3.5; Inland sea 18.4 / 5.4, 10.6 / 10.0, 10.1; Long coasts 5.3 / 3.1, 2.9 / 3.3, 3.0; Volcanic chains 1.4 / 1.4, 1.5 / 1.3, 1.4; Broken Shield 3.3 / 0.1, 0.1 / 0.1, 0.1; Restless 20.9 / 6.4, 6.9 / 7.3, 7.8. The effect is inside or near the noise, and the big slabs still go. Closing only basins over 0.2 km deep gives the same (3.0, 11.9, 2.1, 1.3, 0.1, 6.3), so small pits do not protect slabs. ("Off" is one run here, the same bits as `runs/rivers/*/off`; the table above gives the mean of two runs.)
+- **No valley with either rule:** river wear lowers the land round a river, never the bed of the river in its own cell. On the same range the water leaves in the north-west; after 25 My the gap there is 0.4 km deep with closed basins, 0.1 km with overflow (`tools/basins_outlet.py`).
+- **Trial outside the program, not built (`tools/basins_notch.py`, `runs/basins/notch.png`):** basins overflow, and large rivers also cut their own cell with the river law, times the share of the cell that is valley. It cuts a deep valley into the range from that same corner. After 10 My the lowest ground there is 2.2 / 2.0 / 1.8 km for valleys of 1 / 3 / 10 km (at 100,000 km² of drained land), the mean 7.3 / 7.0 / 6.2 km from 7.8 (today's rule 7.5). 10 km is too strong. No squeeze and no fill; the widths are guesses.
+- **Open:** (a) land goes under the sea: worn rock leaves at the trenches, water stays the same; (b) every basin overflows, so a dry plateau like Tibet is not protected: needs the climate; (c) 0.15 per My is from memory (Ahnert 1970); (d) cost, before C-SURF-09: at order 8 the routing adds 64 ms of CPU to each update (a run of 15 My: 27.7 -> 34.0 s). The rest of the slow update takes about 65 ms: basins 33, sea level 11, copies of readbacks 8, ocean flood 6 (uProf, Profile build). (e) only order 6 so far.
+- **Undo:** `--river-wear=0` gives the same bits as before. To remove it: `SphereRivers.*`, `test_rivers.cpp`, `RiverWearKey` and its buffer, the two constants, the option, `RiverWearIn` in `Bindings.slang` and the `rate` line of `WearStepCS`.
 
 ---
 

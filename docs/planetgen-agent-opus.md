@@ -29,11 +29,51 @@ one of 2026-12-22 noon: `build/planetgen_captures/premerge_backup/`). Shared thr
 
 ## 3. State on 2026-12-25, checkpoint before compaction (start here)
 
-### Newest checkpoint: 2026-12-28, 07:40: the night (read this first)
+### Newest checkpoint: 2026-12-28, 11:25: one flood, closed basins, she decides on order 8 (read this first)
+**Built, not staged:** steps 1 to 3 of the plan below. HISTORY C-SURF-09 (flood) and C-SURF-08 (closed basins). Off = the same bits (six planets, o6). Tectonics 20/20, planet_continuum_tests 31. No threads added.
+- **Speed:** basins + rivers about 100 -> 13 ms per update at order 8, in a bench on real surfaces. Not timed yet in a whole order 8 run.
+- **Closed basins keep the altiplano's shape, and do little elsewhere.** After 25 My of wear alone the overflow case is one flat slab; the closed case has two ranges with a floor between. Basin cells never wore, also before (`WearStepCS`): my 0.9 to 1.0 km per My for the altiplano floor was wrong. Altiplano after 25 My of wear alone: 7.32 km open, 7.55 closed. At o6 the effect is inside or near the noise. Small pits do not protect slabs.
+- **She likes overflowing basins in concept (after 11:30): water should cut a way out, "broad river valleys heading into massive panoramic ranges", at orders 7 and 8.** Neither rule does that today. A trial outside the program does (HISTORY C-SURF-08, `runs/basins/notch.png`). My pick: build it as a trial, valleys 1 to 3 km, basins overflow. Waits for her yes.
+- **Her words, 11:40:** borrow the diagonal neighbours of `geo::ClassifyDrainage` ("let's definitely do that"); stop deferring Neon's climate; careful with scope, and with logic that the erosion already has. No builds until the Loom agent gives the tree back.
+- **My proposal, waits for her:** no new field for the depth of the river bed (I take that idea back). Order: shared readback; climate on the new planets, then into dry basins and the rain of the erosion, not into the tectonics loop; diagonal receivers (the flood keeps 4 neighbours, so basins keep their bits); then let the erosion run on the range at 26 N 137 E and see if it cuts the way out itself. Valleys in the planet only if it does not. One flood in PlanetGeo for planet run and PlanetView later.
+- **GPU idle about a third of an order 8 run** in the slow update (HISTORY C-SURF-09). Next: one shared readback.
+- **Before the valley idea, also waiting:** order 8 at 0.25, basins closed: Rifted plateau, Inland sea, Long coasts, roots off. Program `bin/basins`.
+- Pictures `runs/basins/range.png`, `wall_{1,2,3}.png`; table `runs/basins/table.txt`; tools `basins_measure.py`, `basins_range.py`, `basins_pic.py`, `basins_same.py`, `flood_bench/`.
+
+### Before that: 2026-12-28, 10:58: river wear, closed basins next
+**Where we are:** river wear (`--river-wear`, 0 = off, HISTORY C-SURF-08, README "River wear") is built and tested at order 6. It takes old plateaus away; she finds 0.5 and 1 too strong. My pick is 0.25. Off = the same bits as before. Tectonics 20/20, planet_continuum_tests 27. NOT seen at order 8.
+**Her words:** "I may dislike the plateaus everywhere, but they are an important part of our geometry." The one to keep: the exported range of the farewell planet (26 N 137 E), two ranges of 8.2 km with a floor at 7.3 km between them, a closed basin (`runs/rivers/range.png`). It looked like one band at order 8 until it was exported.
+
+**THE PLAN, she comes back to it at once after the reinit. Her go for the build is still open: ask, or take it from her restart message.**
+1. **One flood for basins and rivers.** `SolveDepressions` (`RaiseWaterLevels`, only rising cells go through the queue) and `SolveRivers` (`RouteToSea`, every cell goes through it) flood the same surface. One flood gives level, receiver and order. Basin results must stay the same bits with rivers off.
+2. **Closed basins are their own base level.** Land that drains into a basin without an outlet wears down to the floor of the basin, not to the sea. The outer flanks wear as now. Water does not pass on to the rim.
+   - Risk: small pits on a slab protect it too. Check the closed share of the unloved plateaus (Restless 0 to 8 % today, `tools/altiplano.py`) and the old high ground of all six planets.
+   - Test: two ranges with a basin between them keep their floor; the same shape with a gap in the rim wears down.
+3. **Measure at order 6** (`tools/rivers_o6.py`, `rivers_measure.py`, sheets `rivers_wall4.py`), 0.25 with and without closed basins, each with a nudge for chance. Then **order 8**: Rifted plateau, Inland sea, Long coasts. Sinking roots off.
+4. **Then:** the lost land (17 to 24 % -> 13 to 23 % at 0.25 on the drier planets; a little less water is the simplest answer).
+
+**FORKS, with my pick:**
+- Which basins stay closed: all of them now (pick), a least depth, or only dry ones when Neon's climate gives aridity.
+- Strength: 0.25 (pick). 0.15 per My per km is from memory (Ahnert 1970), so the number is not proof.
+- Speed of the slow update: (a) shared flood now (pick); (b) worker thread while the GPU solves, results one update late, needs her OK for threads; (c) GPU, no readbacks for it, a project of its own.
+
+**COST, measured at order 8 (uProf, Profile build, CPU per update of 0.2 My):** rivers 64 ms, basins 33, sea level 11, copies of readbacks 8, connected ocean 6, rifts 4, height 2. A run of 15 My: 27.7 s without rivers, 34.0 with. The profile does not show how long the CPU waits for the GPU at the readbacks: measure that first.
+**HER IDEA: make the instructions per core better, perhaps with our SIMD batch types (`foundation/include/math`).** To look into, nothing measured yet:
+- A priority queue takes one cell at a time, so SIMD does not help the flood itself. `std::priority_queue` of `pair<double, uint32_t>` is 16 bytes per entry; 5.8 of 16.4 s on the main thread were `_Pop_heap_hole_by_index`. Try: height as an integer and the cell in ONE 64-bit key, a 4-ary heap, or buckets of height (radix heap), so that most pushes and pops do not sort. Changing ties can change receivers: prove the levels are the same.
+- SIMD fits the loops round it: seeds, depth and target per cell, area and wear rates, the height field (`ComputeElevationField`, a scalar loop today), the mean of the dynamic topography, the largest speed. `SolveSeaLevelForWaterVolume` is SIMD already.
+- Memory: cells are in nested HEALPix order, so neighbours are mostly near. Levels as float instead of double halve the traffic.
+- A web search for faster priority floods is allowed (Barnes 2014 and later parallel versions); no paper downloads without her word.
+
+**Also done today (details in the entries below and in HISTORY):** sediment fault fixed (C-ROCK-03), sinking roots do not narrow belts (C-ROCK-02), long order 9 gives no finer detail; Restless is a stress test only; captures compressed in place (`tools/compress_captures.py`, 674 GiB freed, `chosen` checked by SHA-256); new archives and checkpoints compressed through `MappedFile::Create(..., StorageIntent)`, `--no-compress-files` turns it off.
+**Git:** the sediment fix and the storage work are committed (`41ecd2d8` and before). She has staged river wear with its tests and new files. Not staged at 10:58: the cost line in HISTORY and this checkpoint. She commits. Not checked by me: MSVC. `ClimateArchive.cpp` (Neon's) got one argument.
+**Programs:** `bin/rivers` = the tree of 10:30 (its shader file was added only at 10:59; the runs before that read the same one from the build tree). Runs: `runs/rivers` (order 6), `runs/night_fix` (order 8 with and without roots), `runs/night_fix2` (final sediment fix).
+
+### Before that: 2026-12-28, 07:40: the night
 **Fault found and fixed, unstaged:** sediment took the rock under it, so basins on basalt grew into plugs of 146 to 2,319 km (HISTORY C-ROCK-03, test C20, tectonics 20/20 with the first fix). All 14 runs in `runs/night` have this fault (under 0.02 % of the crust). Their raw data is deleted on her word (2026-12-28); pictures, settings and logs stay.
 - First fix (average rock, `bin/night_fix`, `runs/night_fix`: four planets x roots on and off x nudge, and `o9_15`): no plugs, but round dents of 0.8 km on the granite highlands of Restless. Second fix (rock under it, at most the mean, `bin/night_fix2`, `runs/night_fix2`): DONE 08:11, no plugs, dents gone (`tools/dents.py`), tectonics 20/20. The source tree has it. Belts on and off were compared with the first fix only.
 **Answers:** (1) sinking roots do NOT make belts narrower (`tools/night_belts.py`, `night_belts2.py`): they remove tall lava mountains and make high ground gentler. My hint from order 6 was wrong. (2) Long order 9: no finer detail than the last 15 My (`tools/night_detail.py`), but another history; 230 My shares 64 to 79 % of the land. (3) Volcanoes: lower and gentler with roots.
 **Her decision (2026-12-28):** Restless is only a stress test now, not a planet to carry forward: too much plateau (granite, low sea, fast mantle).
+**River wear, built 2026-12-28 on her yes (trial, `--river-wear`, 0 = off, HISTORY C-SURF-08):** old plateaus go away at order 6, land and peaks shrink too. Picture `runs/rivers/wall.png`, table `runs/rivers/table.txt`. She finds 1 and 0.5 too strong and wants some plateaus kept. The plateau she wants to keep is the exported range at 26 N 137 E of the farewell planet: a closed basin between two ranges (`runs/rivers/range.png`). My pick now 0.25 plus closed basins as their own base level, not built, waits for her; then order 8. Sheets `runs/rivers/strength_{1,2}.png`. Sinking roots stay off.
 **Pictures:** `runs/night_fix/{world_o9,roots_world,volcanoes,restless_dents}.png`, `runs/night/world_long.png`.
 
 ### Before that: 2026-12-27, 23:46: rock provinces, two trials, night runs

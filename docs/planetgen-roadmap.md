@@ -8,6 +8,13 @@ Design of the direction: `planetgen-quadtree-erosion.md`. State and commands: `p
 **This file is the one list again (2026-12-25, her question: "didn't we have another working plan we didn't complete too? Why did we split plans").** The split: on the evening of 24 December she put descriptor leftovers, rivers and constants, `modules/` and the content compiler
 in front, and I wrote them into a new file, `planetgen-next-plan.md`. The same evening `modules/` and the compiler were put off, so the work came back to stage 3 of this file, but the notes stayed in the other. From now on: open work is listed HERE. The next plan keeps the details, tests and pictures of the days it covers, and gets no work of its own.
 
+## VERY SOON: one shared readback in the slow update (her words, 2026-12-28: "an easy win at no risk of correctness")
+
+- **Today:** `SphereRunner.cpp` reads each buffer back on its own (`ReadbackFloats`), and each one waits for the GPU. At order 8 that is 45 ms of each 89 ms update, 3.5 s of a run of 20.3 s (15 My).
+- **Do:** copy all buffers of the update in one submit to one staging buffer, wait once, then read. No threads, no lock. Estimate: up to 3 s of the 20.
+- **Check:** the same bits with six planets at order 6 (`tools/basins_same.py`), and the time at order 8 before and after (`tools/who_waits.py`).
+- **After it:** the CPU work of the update (43 ms) can run while the GPU solves. That needs her yes, because results come later or threads are needed.
+
 ## Order of 2026-12-26 (her yes)
 
 0. Neon: seas without a strait are water in the climate (#140), then new climate runs.
@@ -352,9 +359,12 @@ Let that rate vary by place: depth of a grade = its temperature / rate. For slat
 
 **Backlog, pack the planet data better (her word, 2026-12-27: "this is getting a little bit absurd"):** the captures filled 1.16 TiB; 316 GiB of raw data went that night (`tools/clean_captures.py`, group A).
 Measured on three frames of `runs/frozen/rifted_plateau/o8` (`tools/pack_probe.py`): one order 8 frame is 141 MiB, 36 channels, every one float32, also flags and ids. `rock_family` alone is 30 MiB and packs to 0.6.
-- **Step 0, no code at all (measured 2026-12-28):** Windows file compression, `compact /c /exe:XPRESS16K <file>`. Every program reads the file as before, memory maps too. Planet archives 3.2 times smaller (LZX 3.6, but 15 times slower to pack), checkpoints 3.5 (LZX), `.pghp` 3.2, `.npy` 2.4, `.f32` 2.3. A file that a program writes to again loses it. Reads from the file cache are as fast; reads from a cold disk not measured.
+- **BUILT 2026-12-28 on her word:** `MappedFile::Create` takes a `StorageIntent`; new archives and checkpoints are compressed by the file system (2.7 times, a run of 22 s took 25 s), `--no-compress-files` turns it off for use at runtime. Old captures: `tools/compress_captures.py`.
+- **Step 0, for finished files (measured 2026-12-28):** Windows file compression, `compact /c /exe:XPRESS16K <file>`. Every program reads the file as before, memory maps too. Planet archives 3.2 times smaller (LZX 3.6, but 15 times slower to pack), checkpoints 3.5 (LZX), `.pghp` 3.2, `.npy` 2.4, `.f32` 2.3. A file that a program writes to again loses it. Reads from the file cache are as fast; reads from a cold disk not measured.
 - **Step 1, nothing lost:** shuffle the bytes, then zstd per channel and frame: 39 MiB, 3.6 times smaller. A run of 12.7 GB becomes about 3.5 GB.
 - **Step 2, chosen precision:** 16 bits per value over the range of the channel: 17 MiB, 8.2 times smaller. The step is range / 65535 (0.3 m for a range of 20 km). Each channel names its own largest error; ids and flags stay exact. The difference from the frame before gives almost nothing more (16.7 MiB).
+- **Longer term, her ideas (2026-12-28), for shipped code, as a background task of the content compiler:** (a) key frames plus residuals, each chunk of steps with its own normalized range so that 16 bits are enough; (b) chunks of 64 to 128 steps, delta encoded; (c) once the planets are settled, do not save the whole history, only the window that visuals and design need.
+  Notes: with frames 5 My apart the difference from the frame before saves almost nothing (17.2 -> 16.7 MiB), because the crust moves over the cells; differences pay only with close frames, or if they follow the moving crust. A 16-bit integer over the range of a chunk has even steps; `fp16` loses precision at the large end. (c) saves the most: the patch cut already reads one frame.
 - **Think first:** the readers map the file and read a channel in place (`ContinuumArchive`, `tools/pcon.py`, inspector, patch cut, climate). Packed frames need an index and a decode step. Bit-for-bit checks need step 1, not step 2.
 - **Checkpoints** are large too (433 MB each at order 8); not measured.
 - **Fewer files by habit:** keep the last frames and one frame per 25 My of a test run; delete test runs when their numbers and pictures are in HISTORY.
