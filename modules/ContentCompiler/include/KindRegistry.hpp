@@ -129,6 +129,19 @@ namespace cc
         }
 
         template<typename K>
+        constexpr GpuInputUse GpuInputUseOf() noexcept
+        {
+            if constexpr (requires { K::GpuInputUsage; })
+            {
+                return K::GpuInputUsage;
+            }
+            else
+            {
+                return GpuInputUse::Submitted;
+            }
+        }
+
+        template<typename K>
         concept StatesGpuMemory = requires { &K::GpuMemoryBytes; };
 
         template<typename K>
@@ -180,6 +193,7 @@ namespace cc
         requires detail::SlotsAreWellFormed(std::span<const Slot>{ K::Slots });
         requires detail::OutputsAreWellFormed(std::span<const Output>{ K::Outputs });
         requires (detail::StopUseOf<K>() != StopUse::Invalid);
+        requires (detail::GpuInputUseOf<K>() != GpuInputUse::Invalid);
         requires detail::OutputsFitStore(std::span<const Output>{ K::Outputs }, detail::StoreUseOf<K>());
         requires detail::GpuMemoryIsWellFormed<K>;
         requires detail::RamIsWellFormed<K>;
@@ -208,6 +222,7 @@ namespace cc
         uint32_t Version{ 0 };
         StopUse StopUsage{ StopUse::Invalid };
         StoreUse StoreUsage{ StoreUse::Invalid };
+        GpuInputUse GpuInputUsage{ GpuInputUse::Invalid };
         std::span<const Slot> Slots;
         std::span<const Output> Outputs;
         const void* ParamsType{ nullptr };
@@ -295,6 +310,7 @@ namespace cc
                 .Version = K::Version,
                 .StopUsage = StopUseOf<K>(),
                 .StoreUsage = StoreUseOf<K>(),
+                .GpuInputUsage = GpuInputUseOf<K>(),
                 .Slots = std::span<const Slot>{ K::Slots },
                 .Outputs = std::span<const Output>{ K::Outputs },
                 .ParamsType = ParamsTypeIdentity<typename K::Params>(),

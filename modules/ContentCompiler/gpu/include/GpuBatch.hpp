@@ -55,24 +55,26 @@ namespace cc
         [[nodiscard]] std::expected<GpuProgramId, std::vector<Diagnostic>> AddProgram(const AuthoredGraph& graph,
                                                                                       const KindRegistry& registry);
         // Maps ingested recipes to nodes in program; returns GpuGraphShapeChanged on topology mismatch.
-        // Note: rebinding a shared recipe overwrites its prior program/node mapping.
+        // A recipe that several nodes or programs share runs in the node that was bound last. The others read its image.
         [[nodiscard]] std::vector<Diagnostic> Bind(GpuProgramId program, const AuthoredGraph& graph,
                                                    const IngestResult& ingest);
 
-        // Non-blocking. Submits each program graph, promotes executed outputs to Ready, and releases claims.
-        // Call after scheduler.Tick().
+        // Non-blocking. Submits each program graph, and tells the executor which recorded runs the GPU has now, which
+        // failed, and which it has finished. Call after scheduler.Tick().
         void Tick(std::chrono::duration<double> delta_time);
         [[nodiscard]] bool Ready();
         // Appends each program's timeline and last-submit value for ResourceContext::Tick().
         void AppendPendingValues(std::vector<ConsumerTimelineValue>& values) const;
 
         [[nodiscard]] GpuArtifactFacts FactsOf(GpuArtifactId artifact) const;
-        // Diagnostics for passes that failed permanently during Tick() after GpuRun() had already recorded them.
-        [[nodiscard]] std::span<const Diagnostic> LateFailures() const noexcept;
 
         [[nodiscard]] GpuRecordResult Record(const GpuRecordRequest& request);
 
         void ReleaseGpuArtifact(GpuArtifactId artifact) override;
+        void ReportRunsTo(GpuRunListener* listener) override;
+        // What the driver has left in the device-local heap, less an eighth of its budget. 0 before the first Tick of the
+        // resource context.
+        [[nodiscard]] uint64_t AvailableGpuBytes() const override;
 
     private:
         std::unique_ptr<GpuBatchState> state;

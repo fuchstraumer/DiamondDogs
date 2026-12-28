@@ -55,7 +55,9 @@ namespace cc
     enum class GpuArtifactState : uint8_t
     {
         Invalid = 0,
+        // The GPU does not have the work yet.
         Recorded,
+        // The GPU has the work. A reader waits for GpuArtifactFacts::Ready.
         Ready,
         Failed,
     };
@@ -64,7 +66,7 @@ namespace cc
     {
         GpuArtifactState State{ GpuArtifactState::Invalid };
         GpuImageShape Shape;
-        // Populated once Ready (or Failed after creation); null while Recorded.
+        // Null until the resource context has made it. Its contents are valid when Ready.
         GraphicsResource Image;
         // Populated when Ready; downstream submits wait on this semaphore value.
         rhi::GpuWait Ready;
@@ -84,7 +86,7 @@ namespace cc
     {
         Invalid = 0,
         Recorded,
-        // Required import row is claimed by an unsubmitted pass; caller yields and retries next Tick.
+        // An unsubmitted pass still needs an import row or makes an input. The caller yields and retries next Tick.
         Blocked,
         Failed,
     };

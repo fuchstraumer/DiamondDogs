@@ -93,10 +93,12 @@ std::optional<RecipeId> MemoryQueue::TakeNext()
 
 void MemoryQueue::Release(RecipeId recipe)
 {
-    std::erase_if(holding, [recipe](const Entry& entry)
+    const auto found = std::ranges::find(holding, recipe, &Entry::Recipe);
+
+    if (found != holding.end())
     {
-        return entry.Recipe == recipe;
-    });
+        holding.erase(found);
+    }
 }
 
 bool MemoryQueue::HasWaiting() const noexcept

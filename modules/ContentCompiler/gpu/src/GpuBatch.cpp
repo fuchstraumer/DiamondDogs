@@ -30,6 +30,7 @@
 #include <cstdint>
 #include <expected>
 #include <format>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <span>
@@ -43,6 +44,7 @@
 namespace
 {
     constexpr int32_t k_ProgramFrameSlots = 2;
+    constexpr uint64_t k_ReservedPartOfGpuBudget = 8;
 
     struct InputLink
     {
@@ -58,6 +60,12 @@ namespace
         int32_t Claims{ 0 };
     };
 
+    struct ClaimedInput
+    {
+        InputLink Row;
+        cc::GpuArtifactId Artifact;
+    };
+
     struct ProgramNode
     {
         std::string KindName;
@@ -68,9 +76,15 @@ namespace
         std::string ParamsName;
         std::vector<InputLink> Inputs;
         std::vector<ImportRow> Rows;
+        // From Record() until the GPU has the pass, or the pass failed.
         bool Busy{ false };
+        // Its images exist and its pass is triggered.
+        bool IsTriggered{ false };
+        cc::RecipeId Recipe;
         std::vector<cc::GpuArtifactId> PendingOutputs;
-        std::vector<InputLink> ClaimedInputs;
+        // Parallel to PendingOutputs until IsTriggered.
+        std::vector<rhi::ResourceFuture<GraphicsResource>> PendingImages;
+        std::vector<ClaimedInput> ClaimedInputs;
     };
 
     // Canonical edge tuple for order-independent topology comparison.
@@ -82,16 +96,39 @@ namespace
         uint32_t Program{ 0 };
         int32_t Node{ -1 };
         int32_t Output{ -1 };
+        // Count of unsubmitted passes that read or write the image, in every program.
+        int32_t Claims{ 0 };
+        // Every program that used the image.
+        std::vector<uint32_t> UsedBy;
         bool Released{ false };
         bool Destroyed{ false };
     };
 
-    // Released image awaiting GPU completion of LastUse on Program's timeline.
+    struct GpuUse
+    {
+        uint32_t Program{ 0 };
+        uint64_t Value{ 0 };
+    };
+
+    // Released image awaiting GPU completion of each last use.
     struct HeldImage
     {
         GraphicsResource Image;
-        uint32_t Program{ 0 };
-        uint64_t LastUse{ 0 };
+        std::vector<GpuUse> LastUses;
+    };
+
+    // A submitted run that the GPU may not have finished.
+    struct SubmittedRun
+    {
+        cc::RecipeId Recipe;
+        GpuUse Work;
+    };
+
+    struct EndedRun
+    {
+        cc::RecipeId Recipe;
+        bool Submitted{ false };
+        std::vector<cc::Diagnostic> Problems;
     };
 
     struct NodeLocation
@@ -122,6 +159,10 @@ namespace cc
         std::unique_ptr<loom::Graph> Graph;
         std::vector<ProgramNode> Nodes;
         std::vector<EdgeShape> Edges;
+        // The Busy nodes in the order of their Record(), so a node comes after the nodes that it reads from.
+        std::vector<int32_t> InFlight;
+        // Loom could not submit. That is permanent (a lost device), and its passes must never run later.
+        bool IsLost{ false };
     };
 
     struct GpuBatchState
@@ -142,7 +183,9 @@ namespace cc
         std::unordered_map<RecipeId, NodeLocation, RecipeIdHasher> RecipeNodes;
         // Indexed by GpuArtifactId; index 0 is unused (IDs are not reused in v0).
         std::vector<ArtifactEntry> Artifacts{ 1 };
-        std::vector<Diagnostic> LateFailures;
+        GpuRunListener* Listener{ nullptr };
+        std::vector<EndedRun> Ended;
+        std::vector<SubmittedRun> Submitted;
         std::vector<HeldImage> HeldImages;
         std::vector<rhi::OperationFuture> PendingDestroys;
 
@@ -161,10 +204,21 @@ namespace cc
             }
         }
 
+        // Supplies and triggers each recorded node whose images exist and whose inputs are on their way.
+        void TriggerRecorded(GpuProgram& program);
+        // Handles the plan of the program's last Tick.
+        void EndRuns(GpuProgram& program, bool submitted);
+        void EndRun(GpuProgram& program, ProgramNode& node, bool ran, std::string_view problem);
+        [[nodiscard]] bool HasFailedInput(const ProgramNode& node) const;
+        // Tells the listener. Call it when no loop of the batch is active, because the executor calls back.
+        void ReportRuns(std::span<const uint64_t> finished);
+
         void DestroyIfUnneeded(GpuArtifactId artifact);
-        // Polls each program's timeline directly; ResourceContext caps registered timelines at k_MaxConsumerTimelines.
-        void DestroyFinishedImages();
-        void FinishRun(GpuProgram& program, ProgramNode& node, bool ran);
+        // The timeline value that each program has reached. Polls the timelines directly, because ResourceContext caps
+        // registered timelines at k_MaxConsumerTimelines.
+        [[nodiscard]] std::vector<uint64_t> FinishedValues();
+        void DestroyFinishedImages(std::span<const uint64_t> finished);
+        void WaitForPrograms();
         void SupplyAgain(GpuProgram& program, ImportRow& row, GpuArtifactId artifact);
     };
 
@@ -202,26 +256,32 @@ namespace cc
             leftOver.push_back(held.Image);
         }
 
-        // Recover images for released Recorded artifacts whose pass never ran.
-        for (ArtifactEntry& entry : state->Artifacts)
+        for (const ArtifactEntry& entry : state->Artifacts)
         {
-            if (!entry.Released || entry.Destroyed)
+            if (entry.Released && !entry.Destroyed)
             {
-                continue;
+                leftOver.push_back(entry.Facts.Image);
             }
-
-            GraphicsResource image = entry.Facts.Image;
-
-            if (entry.Facts.State == GpuArtifactState::Recorded)
-            {
-                GpuProgram& program = state->ProgramOf(entry.Program);
-                image = program.Graph->ImageOf(program.Nodes[entry.Node].Rows[entry.Output].Key);
-            }
-
-            leftOver.push_back(image);
         }
 
-        // Clearing programs waits on each graph's last submit before destroying recovered images.
+        for (const std::unique_ptr<GpuProgram>& program : state->Programs)
+        {
+            for (ProgramNode& node : program->Nodes)
+            {
+                for (const rhi::ResourceFuture<GraphicsResource>& image : node.PendingImages)
+                {
+                    if (state->Resources->Wait(image, rhi::k_WaitForever) != rhi::FutureState::Failed)
+                    {
+                        leftOver.push_back(image.Get());
+                    }
+                }
+
+                node.PendingImages.clear();
+            }
+        }
+
+        // A program can wait for the timeline of another one, so every program ends before the first one goes.
+        state->WaitForPrograms();
         state->Programs.clear();
 
         for (const GraphicsResource image : leftOver)
@@ -467,6 +527,13 @@ namespace cc
     {
         for (const std::unique_ptr<GpuProgram>& program : state->Programs)
         {
+            if (program->IsLost)
+            {
+                continue;
+            }
+
+            state->TriggerRecorded(*program);
+
             const loom::TickResult result = program->Graph->Tick(delta_time);
 
             // NoFrameSlot leaves LastPlan() pointing to the previous Tick's plan.
@@ -475,36 +542,13 @@ namespace cc
                 continue;
             }
 
-            const loom::FramePlan& plan = program->Graph->LastPlan();
-            const bool submitted = result.Status == loom::TickStatus::Submitted;
-
-            for (ProgramNode& node : program->Nodes)
-            {
-                if (!node.Busy)
-                {
-                    continue;
-                }
-
-                const loom::SkipReason reason = plan.Decisions[node.PassIndex].Reason;
-                const bool failedForGood = reason == loom::SkipReason::Failed || reason == loom::SkipReason::PipelineFailed;
-
-                if (submitted && reason == loom::SkipReason::Ran)
-                {
-                    state->FinishRun(*program, node, true);
-                }
-                else if (failedForGood)
-                {
-                    const uint32_t nodeIndex = static_cast<uint32_t>(&node - program->Nodes.data());
-                    state->LateFailures.push_back(MakeError(DiagnosticCode::GpuPassFailed, { nodeIndex },
-                                                            std::format("the pass of {} (node {}) skipped for good: {}; "
-                                                                        "Loom's sink has the cause", node.KindName,
-                                                                        nodeIndex, ReasonText(reason))));
-                    state->FinishRun(*program, node, false);
-                }
-            }
+            program->IsLost = result.Status == loom::TickStatus::Failed;
+            state->EndRuns(*program, result.Status == loom::TickStatus::Submitted);
         }
 
-        state->DestroyFinishedImages();
+        const std::vector<uint64_t> finished = state->FinishedValues();
+        state->ReportRuns(finished);
+        state->DestroyFinishedImages(finished);
 
         const auto done = [](const rhi::OperationFuture& future)
         {
@@ -543,11 +587,6 @@ namespace cc
         return state->Artifacts[artifact.Value].Facts;
     }
 
-    std::span<const Diagnostic> GpuBatch::LateFailures() const noexcept
-    {
-        return state->LateFailures;
-    }
-
     GpuRecordResult GpuBatch::Record(const GpuRecordRequest& request)
     {
         GpuRecordResult result;
@@ -565,6 +604,14 @@ namespace cc
         GpuProgram& program = state->ProgramOf(location->second.Program);
         ProgramNode& node = program.Nodes[location->second.Node];
         assert(request.Inputs.size() == node.Inputs.size() && request.Outputs.size() == node.Rows.size());
+
+        if (program.IsLost)
+        {
+            result.Status = GpuRecordStatus::Failed;
+            result.Message = "the GPU program could not submit its work, and does not run again";
+
+            return result;
+        }
 
         if (node.Busy)
         {
@@ -600,7 +647,9 @@ namespace cc
                 continue;
             }
 
-            if (row.Claims > 0)
+            // An equal node or another program makes the image. Loom orders passes by row, so it does not know of that
+            // write, and this pass must be in a later submit.
+            if (row.Claims > 0 || entry.Facts.State == GpuArtifactState::Recorded)
             {
                 result.Status = GpuRecordStatus::Blocked;
 
@@ -641,22 +690,26 @@ namespace cc
             entry.Program = program.Id;
             entry.Node = location->second.Node;
             entry.Output = static_cast<int32_t>(output);
-            state->Artifacts.push_back(entry);
+            entry.Claims = 1;
+            state->Artifacts.push_back(std::move(entry));
 
-            // Newly created image has undefined contents.
-            program.Graph->Supply(row.Key, state->Resources->CreateImage(FieldImageInfo(shape)), ImageUsageBits::Discard);
+            node.PendingImages.push_back(state->Resources->CreateImage(FieldImageInfo(shape)));
             row.Holding = id;
             ++row.Claims;
             node.PendingOutputs.push_back(id);
             result.Outputs.push_back(id);
         }
 
-        for (const InputLink link : node.Inputs)
+        for (size_t slot = 0; slot < node.Inputs.size(); ++slot)
         {
-            if (link.Node >= 0)
+            const InputLink link = node.Inputs[slot];
+            const GpuArtifactId input = request.Inputs[slot];
+
+            if (link.Node >= 0 && input.IsValid())
             {
                 ++program.Nodes[link.Node].Rows[link.Output].Claims;
-                node.ClaimedInputs.push_back(link);
+                ++state->Artifacts[input.Value].Claims;
+                node.ClaimedInputs.push_back(ClaimedInput{ .Row = link, .Artifact = input });
             }
         }
 
@@ -665,8 +718,10 @@ namespace cc
             request.SetParams(*program.Graph, *program.Builder, node.ParamsName, request.ShaderParams);
         }
 
-        program.Graph->Trigger(*node.Pass);
         node.Busy = true;
+        node.IsTriggered = false;
+        node.Recipe = request.Recipe;
+        program.InFlight.push_back(location->second.Node);
         result.Status = GpuRecordStatus::Recorded;
 
         return result;
@@ -683,6 +738,210 @@ namespace cc
         state->DestroyIfUnneeded(artifact);
     }
 
+    void GpuBatch::ReportRunsTo(GpuRunListener* listener)
+    {
+        assert((listener == nullptr || state->Listener == nullptr) && "a batch works for one executor");
+
+        state->Listener = listener;
+        state->Submitted.clear();
+    }
+
+    uint64_t GpuBatch::AvailableGpuBytes() const
+    {
+        const MemoryBudgetSnapshot budgets = state->Resources->MemoryBudgets();
+        MemoryHeapBudget largest;
+
+        for (const MemoryHeapBudget& heap : std::span{ budgets.Heaps }.first(static_cast<size_t>(budgets.HeapCount)))
+        {
+            if (heap.DeviceLocal && heap.BudgetBytes > largest.BudgetBytes)
+            {
+                largest = heap;
+            }
+        }
+
+        const uint64_t reserved = largest.UsageBytes + largest.BudgetBytes / k_ReservedPartOfGpuBudget;
+
+        return largest.BudgetBytes > reserved ? largest.BudgetBytes - reserved : 0;
+    }
+
+    void GpuBatchState::TriggerRecorded(GpuProgram& program)
+    {
+        // a copy, because EndRun() changes the list
+        const std::vector<int32_t> inFlight = program.InFlight;
+
+        for (const int32_t index : inFlight)
+        {
+            ProgramNode& node = program.Nodes[index];
+
+            if (node.IsTriggered)
+            {
+                continue;
+            }
+
+            const auto isPending = [](const rhi::ResourceFuture<GraphicsResource>& image)
+            {
+                return image.State() == rhi::FutureState::Pending;
+            };
+            const auto hasFailed = [](const rhi::ResourceFuture<GraphicsResource>& image)
+            {
+                return image.State() == rhi::FutureState::Failed;
+            };
+            // Every claimed input of this program that is not Ready is made by a node before this one.
+            const auto isNotTriggered = [this, &program](const ClaimedInput& input)
+            {
+                const ArtifactEntry& entry = Artifacts[input.Artifact.Value];
+
+                return entry.Facts.State == GpuArtifactState::Recorded && !program.Nodes[entry.Node].IsTriggered;
+            };
+
+            if (std::ranges::any_of(node.PendingImages, isPending))
+            {
+                continue;
+            }
+
+            const bool imageFailed = std::ranges::any_of(node.PendingImages, hasFailed);
+
+            // The images that exist belong to their artifacts from here, also if the run fails.
+            for (size_t output = 0; output < node.PendingImages.size(); ++output)
+            {
+                if (!hasFailed(node.PendingImages[output]))
+                {
+                    Artifacts[node.PendingOutputs[output].Value].Facts.Image = node.PendingImages[output].Get();
+                }
+            }
+
+            if (imageFailed)
+            {
+                EndRun(program, node, false, "the resource context could not create an image for it");
+                continue;
+            }
+
+            if (HasFailedInput(node))
+            {
+                EndRun(program, node, false, "an input failed");
+                continue;
+            }
+
+            if (std::ranges::any_of(node.ClaimedInputs, isNotTriggered))
+            {
+                continue;
+            }
+
+            // Loom keeps a trigger until the pass has run. So a pass is triggered only when nothing of ours can fail, or
+            // it could run later, on an image that is destroyed by then.
+            for (size_t output = 0; output < node.PendingImages.size(); ++output)
+            {
+                const ArtifactEntry& entry = Artifacts[node.PendingOutputs[output].Value];
+                // Newly created image has undefined contents.
+                program.Graph->Supply(node.Rows[entry.Output].Key, std::move(node.PendingImages[output]),
+                                      ImageUsageBits::Discard);
+            }
+
+            node.PendingImages.clear();
+            node.IsTriggered = true;
+            program.Graph->Trigger(*node.Pass);
+        }
+    }
+
+    bool GpuBatchState::HasFailedInput(const ProgramNode& node) const
+    {
+        const auto hasFailed = [this](const ClaimedInput& input)
+        {
+            return Artifacts[input.Artifact.Value].Facts.State == GpuArtifactState::Failed;
+        };
+
+        return std::ranges::any_of(node.ClaimedInputs, hasFailed);
+    }
+
+    void GpuBatchState::EndRuns(GpuProgram& program, bool submitted)
+    {
+        const loom::FramePlan& plan = program.Graph->LastPlan();
+        const std::vector<int32_t> inFlight = program.InFlight;
+
+        for (const int32_t index : inFlight)
+        {
+            ProgramNode& node = program.Nodes[index];
+
+            if (program.IsLost)
+            {
+                EndRun(program, node, false, "the GPU program could not submit its work; Loom's sink has the cause");
+                continue;
+            }
+
+            if (!node.IsTriggered)
+            {
+                continue;
+            }
+
+            const loom::SkipReason reason = plan.Decisions[node.PassIndex].Reason;
+
+            if (submitted && reason == loom::SkipReason::Ran)
+            {
+                EndRun(program, node, true, {});
+            }
+            else if (reason == loom::SkipReason::Failed || reason == loom::SkipReason::PipelineFailed)
+            {
+                EndRun(program, node, false, ReasonText(reason));
+            }
+            else if (HasFailedInput(node))
+            {
+                EndRun(program, node, false, "an input failed");
+            }
+        }
+    }
+
+    void GpuBatchState::ReportRuns(std::span<const uint64_t> finished)
+    {
+        const std::vector<EndedRun> ended = std::exchange(Ended, {});
+
+        // Null after the executor is gone.
+        if (Listener == nullptr)
+        {
+            return;
+        }
+
+        for (const EndedRun& run : ended)
+        {
+            Listener->OnRecordedRunEnded(run.Recipe, run.Submitted, run.Problems);
+        }
+
+        const auto isFinished = [this, finished](const SubmittedRun& run)
+        {
+            return finished[run.Work.Program - 1] >= run.Work.Value || ProgramOf(run.Work.Program).IsLost;
+        };
+        const auto isUnfinished = [&isFinished](const SubmittedRun& run)
+        {
+            return !isFinished(run);
+        };
+        const auto done = std::ranges::stable_partition(Submitted, isUnfinished);
+        const std::vector<SubmittedRun> finishedRuns(done.begin(), done.end());
+        Submitted.erase(done.begin(), done.end());
+
+        for (const SubmittedRun& run : finishedRuns)
+        {
+            Listener->OnGpuWorkFinished(run.Recipe);
+        }
+    }
+
+    void GpuBatchState::WaitForPrograms()
+    {
+        for (const std::unique_ptr<GpuProgram>& program : Programs)
+        {
+            const rhi::GpuWait last = program->Graph->LastSubmit();
+            const VkSemaphore timeline = program->Graph->Timeline().As<VkSemaphore>();
+            const VkSemaphoreWaitInfo wait
+            {
+                .sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO,
+                .semaphoreCount = 1,
+                .pSemaphores = &timeline,
+                .pValues = &last.Value,
+            };
+            // a lost device ends the wait with an error, and then nothing runs
+            [[maybe_unused]] const VkResult waited =
+                vkWaitSemaphores(Device->Handle().As<VkDevice>(), &wait, std::numeric_limits<uint64_t>::max());
+        }
+    }
+
     void GpuBatchState::DestroyIfUnneeded(GpuArtifactId artifact)
     {
         ArtifactEntry& entry = Artifacts[artifact.Value];
@@ -692,27 +951,30 @@ namespace cc
             return;
         }
 
-        const ImportRow& row = ProgramOf(entry.Program).Nodes[entry.Node].Rows[entry.Output];
-
-        if (row.Holding == artifact && row.Claims > 0)
+        if (entry.Claims > 0)
         {
             return;
         }
 
-        const uint64_t lastUse = ProgramOf(entry.Program).Graph->LastSubmit().Value;
-        HeldImages.push_back(HeldImage{ .Image = entry.Facts.Image, .Program = entry.Program, .LastUse = lastUse });
+        HeldImage held{ .Image = entry.Facts.Image, .LastUses = {} };
+
+        for (const uint32_t program : entry.UsedBy)
+        {
+            held.LastUses.push_back(GpuUse{ .Program = program, .Value = ProgramOf(program).Graph->LastSubmit().Value });
+        }
+
+        HeldImages.push_back(std::move(held));
         entry.Destroyed = true;
     }
 
-    void GpuBatchState::DestroyFinishedImages()
+    std::vector<uint64_t> GpuBatchState::FinishedValues()
     {
-        if (HeldImages.empty())
-        {
-            return;
-        }
-
-        // Query each timeline semaphore once per program rather than once per held image.
         std::vector<uint64_t> finished(Programs.size(), 0);
+
+        if (HeldImages.empty() && Submitted.empty())
+        {
+            return finished;
+        }
 
         for (size_t index = 0; index < Programs.size(); ++index)
         {
@@ -725,9 +987,19 @@ namespace cc
             }
         }
 
+        return finished;
+    }
+
+    void GpuBatchState::DestroyFinishedImages(std::span<const uint64_t> finished)
+    {
         const auto destroyFinished = [this, &finished](const HeldImage& held)
         {
-            if (finished[held.Program - 1] < held.LastUse)
+            const auto isInUse = [&finished](const GpuUse& use)
+            {
+                return finished[use.Program - 1] < use.Value;
+            };
+
+            if (std::ranges::any_of(held.LastUses, isInUse))
             {
                 return false;
             }
@@ -756,37 +1028,63 @@ namespace cc
         row.Holding = artifact;
     }
 
-    void GpuBatchState::FinishRun(GpuProgram& program, ProgramNode& node, bool ran)
+    void GpuBatchState::EndRun(GpuProgram& program, ProgramNode& node, bool ran, std::string_view problem)
     {
         const rhi::GpuWait submitted = program.Graph->LastSubmit();
+        const auto endUse = [this, &program, ran](GpuArtifactId id)
+        {
+            ArtifactEntry& entry = Artifacts[id.Value];
+            --entry.Claims;
+
+            if (ran && std::ranges::find(entry.UsedBy, program.Id) == entry.UsedBy.end())
+            {
+                entry.UsedBy.push_back(program.Id);
+            }
+
+            DestroyIfUnneeded(id);
+        };
 
         for (const GpuArtifactId id : node.PendingOutputs)
         {
             ArtifactEntry& entry = Artifacts[id.Value];
-            ImportRow& row = node.Rows[entry.Output];
-
             entry.Facts.State = ran ? GpuArtifactState::Ready : GpuArtifactState::Failed;
-            entry.Facts.Image = program.Graph->ImageOf(row.Key);
 
             if (ran)
             {
                 entry.Facts.Ready = submitted;
             }
 
-            --row.Claims;
-            DestroyIfUnneeded(id);
+            --node.Rows[entry.Output].Claims;
+            endUse(id);
         }
 
-        for (const InputLink link : node.ClaimedInputs)
+        for (const ClaimedInput& input : node.ClaimedInputs)
         {
-            ImportRow& row = program.Nodes[link.Node].Rows[link.Output];
-            --row.Claims;
-            DestroyIfUnneeded(row.Holding);
+            --program.Nodes[input.Row.Node].Rows[input.Row.Output].Claims;
+            endUse(input.Artifact);
         }
 
+        EndedRun ended{ .Recipe = node.Recipe, .Submitted = ran, .Problems = {} };
+
+        if (ran)
+        {
+            Submitted.push_back(SubmittedRun{ node.Recipe, GpuUse{ program.Id, submitted.Value } });
+        }
+        else
+        {
+            ended.Problems.push_back(MakeError(DiagnosticCode::GpuPassFailed, {},
+                                               std::format("{} failed on the GPU: {}", node.KindName, problem)));
+        }
+
+        Ended.push_back(std::move(ended));
+
+        const int32_t index = static_cast<int32_t>(&node - program.Nodes.data());
+        std::erase(program.InFlight, index);
         node.PendingOutputs.clear();
+        node.PendingImages.clear();
         node.ClaimedInputs.clear();
         node.Busy = false;
+        node.IsTriggered = false;
     }
 }
 

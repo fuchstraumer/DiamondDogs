@@ -32,7 +32,8 @@ namespace cc
     };
 
     template<typename K>
-    concept GpuKind = Kind<K> && requires(const typename K::Params& params, std::span<const GpuImageShape> inputs)
+    concept GpuKind = Kind<K> && detail::StatesGpuMemory<K> && detail::GpuInputUseOf<K>() == GpuInputUse::Recorded &&
+                      requires(const typename K::Params& params, std::span<const GpuImageShape> inputs)
     {
         { K::ShaderModule } -> std::convertible_to<std::string_view>;
         { K::EntryPoint } -> std::convertible_to<std::string_view>;
@@ -163,7 +164,7 @@ namespace cc
                     context.SetOutput(static_cast<int32_t>(output), std::move(artifact));
                 }
 
-                co_return KindResult{ .Status = KindStatus::Succeeded };
+                co_return KindResult{ .Status = KindStatus::Recorded };
             }
 
             if (result.Status != GpuRecordStatus::Blocked)

@@ -48,7 +48,8 @@ public:
     /** Returns the next run that may start, which then holds its memory until Release(). A run that needs more than a
      * whole budget starts when no other run holds that memory. */
     [[nodiscard]] std::optional<RecipeId> TakeNext();
-    /** Does nothing for a run that holds no memory. */
+    /** Frees the memory of the oldest run of this recipe, or does nothing if none holds memory. A recipe can run again
+     * while the GPU still works on its first run. */
     void Release(RecipeId recipe);
 
     [[nodiscard]] bool HasWaiting() const noexcept;

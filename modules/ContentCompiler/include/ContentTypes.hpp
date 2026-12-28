@@ -25,6 +25,15 @@ namespace cc
         Disk,
     };
 
+    // When a run may start whose input is still being made on the GPU. Submitted is the default: the GPU has the work,
+    // and a reader waits for it on the GPU. Recorded is for kinds that record into the GpuBatch of their inputs.
+    enum class GpuInputUse : uint8_t
+    {
+        Invalid = 0,
+        Submitted,
+        Recorded,
+    };
+
     enum class ArtifactKind : uint8_t
     {
         Invalid = 0,

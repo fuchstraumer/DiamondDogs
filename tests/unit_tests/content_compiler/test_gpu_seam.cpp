@@ -47,7 +47,19 @@ namespace
             Released.push_back(artifact.Value);
         }
 
+        void ReportRunsTo(cc::GpuRunListener* listener) override
+        {
+            Listener = listener;
+        }
+
+        uint64_t AvailableGpuBytes() const override
+        {
+            return AvailableBytes;
+        }
+
         std::vector<uint32_t> Released;
+        cc::GpuRunListener* Listener{ nullptr };
+        uint64_t AvailableBytes{ 0 };
     };
 
     // What one run of a test kind saw.

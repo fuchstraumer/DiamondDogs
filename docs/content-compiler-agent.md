@@ -40,15 +40,20 @@ Do not copy those documents here. `docs/audit.md` gets one pointer line per sess
 - **Design scope can grow; build scope needs a consumer** (her words on 2026-11-06, in the plan section "Beyond
   content"). The first consumer is now PlanetGen's long runs. Noise mode A and B and FX come later.
 
-## 3. State (2026-12-27, on the laptop, branch `dev/gpu-solver` at `7730f310`)
+## 3. State (2026-12-28, on the laptop, branch `workstream1` at `dedd15d5`)
 
 ### Resume here
 
-1. **First talk, then build.** After the compaction she reviews two things with me and brings feedback on the code that she has not pushed yet. Build nothing before that.
+1. **Section 7 comes first, then tectonics (her decision, 2026-12-28).** Section 10 has the order. **Steps A and B are built (2026-12-28), and wait for her review.** Next is C, on her
+   word. C needs a rule from her: who holds a recipe id. My pick, told to her and not answered: a graph keeps its recipes alive while it is open, and `cc` frees the rest once nothing uses them.
+   - **She merges `workstream0` when the Loom agent has built `CancelTrigger`.** After the merge: build, run every suite that links `cc` and `loom_tests`, then look at
+     `TriggerRecorded` in `GpuBatch.cpp`. With `CancelTrigger`, a failed pass can be cancelled. Decide with her whether that replaces our workaround (`HISTORY.md`, CC-GPU-05)
+     or only covers `PipelineFailed`. Scenario 11 of `ContentGpuTest` must still pass. Her reason: the PlanetGen agent changes a lot of code on BARKBOX now. After section 7
+   she merges `workstream0`, and tectonics is built on the newest PlanetGen (which also compresses its files through the OS).
    - `docs/content-compiler-tectonics-plan.md`: the plan for the first long kind, with four questions for her. Not reviewed.
-   - Section 10: what is left of section 7, in the order that I propose. She leans to do section 7 before PlanetGen (2026-12-27: "maybe we want to do section 7 before the
-     PlanetGen stuff").
-2. **Section 9 is complete, and the payload tags are built (2026-12-27).** Parts 5 and 6 (`CheckMemory`, `GraphAutosave`) are not committed. No `planet.*` kind has a tag yet:
+     Check it against the new PlanetGen code before the build. Two faults and two gaps found on a fresh read (2026-12-28) are at its end, under "Corrections".
+   - Section 10: what is left of section 7, in the order to build.
+2. **Section 9 is complete, and the payload tags are built (2026-12-27).** All of it is committed and in `master`. No `planet.*` kind has a tag yet:
    see "Tags to propose" below. No app calls `CheckMemory` or `GraphAutosave`: the first editor for `cc` graphs has to.
 3. **She said on 2026-12-26 that she barely understood the last round, and that she feels buried.** Explain each round in plain English before the next one:
    what was wrong, what it does now, and what she would notice. No type names first.
@@ -66,7 +71,15 @@ Do not copy those documents here. `docs/audit.md` gets one pointer line per sess
 
 - Committed: stop and progress (`d2072960`), the store on disk (`e6dbed42`), the GPU memory budget (`3098f216`), memory stated from the inputs, `Quality` removed and
   the commit gap fixed (`b4060cfc`). No real kind uses any of them yet.
-- Committed: section 9, parts 1 to 4 (`b33ea57a`). The payload tags (`7730f310`). Not committed: section 9, parts 5 and 6 (she staged the pressure half).
+- Committed: section 9, parts 1 to 4 (`b33ea57a`). The payload tags (`7730f310`). Section 9, part 5 (`f8393bdb`) and part 6 (`5ae8bfbb`).
+- Everything above is in `master` (`0c4b6f30`). No `cc` code changed after `5ae8bfbb`. 
+- **Not committed (2026-12-28):** steps A and B of section 10 (`gpu/`, the executor, the memory queue, `test_recorded_runs.cpp`, `ContentGpuTest`), and a fix of a `foundation` test
+  (`test_mwsr_queue.cpp` compared before it joined its reader).
+- **Loom:** I sent the request for `Graph::CancelTrigger(PassKey)` on 2026-12-28, on her word, and the Loom agent builds it on `workstream0`. `cc` works without it. Another message to
+  that agent needs her word again.
+- **Branches (2026-12-28):** each machine has one. All agents on this laptop use `workstream1`; BARKBOX uses `workstream0`. She merges both into `master`. The laptop sessions share this
+  checkout, so one build runs in a tree at a time.
+- `docs/` is ignored by git. Plans that live for a short time, such as `content-compiler-tectonics-plan.md`, stay out of git on purpose. Do not ask her to add them.
 - `third_party/slang/` is untracked and not mine. Leave it out of a commit.
 
 ### Committed on 2026-12-26 (`20fbd933`, documents and scripts in `03d4cc91`)
@@ -82,8 +95,9 @@ bad `cc.Source` node in a graph file, the root that keeps its outputs after its 
 | Source files | `cc.Source`, `SourceTable`, `Artifact::ReadBytes`, `"file"` in graph files. The key is the hash of the contents. |
 | `WorkerThreads` | In `foundation/async`: `co_await workers.Run(work)`, no lock. `Executor::UseWorkers`, `Context::Workers`. |
 
-**Last results**, on the merged code (clang-cl Debug, `build/ninja-clang-cl`, zero validation messages): `content_compiler_tests` 229, `foundation_tests` 398, `agent_tools_tests` 68, `loom_tests` 380,
-`planet_patch_tests` 26, `ContentGpuTest` eight scenarios, the climate kinds test. **MSVC was not run, and Release was not run.**
+**Last results**, of 2026-12-28 on the merged code (`workstream1` at `dedd15d5`, clang-cl Debug, `build/ninja-clang-cl`, zero validation messages): `content_compiler_tests` 229,
+`foundation_tests` 411, `agent_tools_tests` 68, `loom_tests` 381, `planet_patch_tests` 29, `ContentGpuTest`, the climate kinds test. After steps A and B: `content_compiler_tests` 246,
+`ContentGpuTest` twelve scenarios, the others that link `cc` the same; `agent_tools_tests` and `loom_tests` were not run again. **MSVC was not run, and Release was not run.**
 
 ### Built before, committed
 
@@ -111,10 +125,10 @@ Keys (encoding version 2), recipes, ingestion, several outputs per kind, the exe
   `PlanetConstants`, not from the descriptor (`planetgen-descriptor-plan.md`, item 4). `planet.ClimateTile` boots a device and solves a whole climate for each tile.
 - **The store:** a kind that starts a program which writes its own file pays for a second copy (1.8 GB at order 9), and nothing was timed. The names have no
   user interface. Nothing marks a result of an older program yet.
-- **The memory budget:** no kind states memory yet, and no app sets the budget. `ResourceContext::MemoryBudgets()` has the live numbers (the README says how to use
-  them), so no request to RhiResources is needed.
+- **The memory budget:** only the GPU field kinds state it. Both default budgets come from the machine, so an app need not set one.
 - **RAM and disk:** committed results that are not on disk stay in RAM: about 19 MB for each committed erosion patch and 12.6 MB for a climate
   sphere of order 8 (computed from the sizes, not measured). All `planet.*` kinds are `MemoryOnly`. `StoreUse::Disk` on them would end that; it is Neon's and PlanetGen's code.
+- **GPU:** no test for a pipeline that fails, for a lost device, or for the teardown of two programs that wait for each other.
 - **Large:** no CPU to GPU edge. Artifacts have no domain (a sphere field is stored as N x 1). No variable count of
   inputs. No early cutoff, no verify mode, no store of authored graphs. Noise mode A and B are not kinds yet.
 
@@ -161,6 +175,10 @@ counts validation messages.
 
 ## 5. Log
 
+- **2026-12-28.** Built steps A and B of section 10. The crash was seen in a test before the fix. Found on the way: an image that two programs share was freed too early, and a failed
+  pass stayed triggered in Loom. She asked for Loom errors in one package at the end of the turn; there was one, a missing call and not an error. Sent on her word. Compacted while she waits for that work and the merge.
+- **2026-12-28.** Read everything again after the compaction. All work of the last round is committed and merged. Built nothing. She chose section 7 before tectonics, and the default for driver changes. Found by reading: the tectonics plan would get no
+  checkpoint from the last segment, and its main promise needs options per segment (the plan, "Corrections"). No app runs an `Executor` or a `GpuBatch` today.
 - **2026-12-27.** Wrote the tectonics plan and section 10. She asked whether section 7 should come first, and whether we both got distracted: the order "tectonics, then the GPU items"
   was mine in "Resume here", and I followed it without asking again. Compacted at her request.
 - **2026-12-27.** Built parts 5 and 6 of section 9. The save tests found two faults in the JSON code of `foundation` that would have damaged saved graphs (`HISTORY.md`,
@@ -430,9 +448,9 @@ CPU cache sizes (her idea, for non-temporal stores in SIMD kernels) are easy to 
 
 ---
 
-## 10. What is left of section 7: the order that I propose (2026-12-27, not reviewed)
+## 10. What is left of section 7: the order (all of it before tectonics, her decision of 2026-12-28)
 
-Done: item 6 (`Quality`) and the tags of item 2. The rest, with the ones that give wrong results first:
+Done: item 6 (`Quality`), the tags of item 2, and steps A and B below (2026-12-28; `HISTORY.md`, CC-EXEC-09, CC-GPU-04, CC-GPU-05). The rest, with the ones that give wrong results first:
 
 | Step | What | Why here |
 |---|---|---|
@@ -443,5 +461,19 @@ Done: item 6 (`Quality`) and the tags of item 2. The rest, with the ones that gi
 | E | **Item 1, GPU islands,** CPU to GPU edges, and `GpuImageShape` for real formats, mips, layers, buffers and sampled reads. | A large design. It needs a talk with her first, and noise graphs as the consumer |
 | F | **Item 5, graphs that grow while they run.** | Design only, until planet tiles need it. Rule: if two ways to expand can give other bits, the choice is in the key |
 
-**My pick: A to D, then tectonics, then E and F.** Tectonics is a CPU kind that starts a program, so it needs nothing from E and F, and a real user will teach us more about them
-than a design without one. If she wants all of section 7 first, the order stays the same.
+**Order: C, D, then a talk about E and F.** E is a large design and F is design only, so she decides at that point how much of them comes before tectonics.
+No app runs an `Executor` or a `GpuBatch` today (checked 2026-12-28), so only tests reach this code.
+
+### Results of another card or driver (part of D)
+
+**Her decision (2026-12-28):** a flag on content that is built with the GPU, for engineers and not for users. The default is to make it again after a driver change. A kind can opt out.
+
+**The rule, decided 2026-12-28:** make a result again when the old data can be *wrong*. Keep it when it is only *not repeatable*. Planets opt out: a run on a new driver gives another
+planet and not a more correct one, and a kept checkpoint is still a valid start. Two different cards never share a result. She called it "the correct path", and was glad that planets
+showed this case before the opposite became an invariant.
+
+**How to build it (my proposal; she has not commented on this part):** put the driver in the recipe key of the kinds that keep the default, and compare nothing in the store.
+
+- Everything below such a result misses too, CPU kinds included. A comparison in the store would leave those old.
+- An old result keeps its own key. So a new run cannot overwrite a file that has a name, and a return to the old driver finds the old results.
+- The card is in the key of every GPU kind, with or without the flag (`content-compiler-long-runs.md`: never share a key between two cards).

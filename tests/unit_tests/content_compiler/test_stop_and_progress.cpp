@@ -142,6 +142,15 @@ namespace
             Released.push_back(artifact.Value);
         }
 
+        void ReportRunsTo(cc::GpuRunListener*) override
+        {
+        }
+
+        uint64_t AvailableGpuBytes() const override
+        {
+            return 0;
+        }
+
         std::vector<uint32_t> Released;
     };
 

@@ -19,6 +19,8 @@ namespace cc
         // Spawned on scheduler, awaiting coroutine start.
         Ready,
         Running,
+        // Run() has ended and the outputs exist, but the GPU does not have the work yet, so it can still fail.
+        Recorded,
         Succeeded,
         Failed,
     };
@@ -37,13 +39,16 @@ namespace cc
     struct NodeRow
     {
         NodeState State{ NodeState::Idle };
-        // Active roots plus Waiting/Ready/Running dependent edges.
+        // Active roots plus Waiting/Queued/Ready/Running dependent edges.
         int32_t Wanted{ 0 };
         // Unfinished input edges (Kahn in-degree).
         int32_t Unresolved{ 0 };
+        // One entry per edge of an unfinished row. EarlyDependents no longer wait for a Recorded row (GpuInputUse), and
+        // still fail with it. Each one stays on the list until it releases its inputs.
         std::vector<RecipeId> Dependents;
+        std::vector<RecipeId> EarlyDependents;
         Transience Strongest{ Transience::Invalid };
-        // Populated when Succeeded; owned in Executor::artifacts.
+        // Populated when Recorded or Succeeded; owned in Executor::artifacts.
         std::vector<ArtifactRef> Outputs;
         StoreState Store{ StoreState::NotStored };
         ContentError Error;

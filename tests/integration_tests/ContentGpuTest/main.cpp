@@ -9,6 +9,7 @@
 #include "FieldKinds.hpp"
 #include "GpuBatch.hpp"
 #include "GpuFieldKinds.hpp"
+#include "GpuKind.hpp"
 #include "GpuKindTypes.hpp"
 #include "GraphJson.hpp"
 #include "HeadlessBoot.hpp"
@@ -30,6 +31,8 @@
 #include "ShaderBundle.hpp"
 #include "SpineNeeds.hpp"
 #include "async/Scheduler.hpp"
+#include "async/Task.hpp"
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -43,6 +46,11 @@
 #include <string_view>
 #include <thread>
 #include <vector>
+
+#if defined(_MSC_VER)
+#include <crtdbg.h>
+#include <cstdlib>
+#endif
 
 // The content compiler's GPU kinds on a real device, headless (the ContentCompiler README, section "GPU kinds"). A
 // graph file runs through the executor and records into one Loom graph per program. Every sample is read back and
@@ -60,6 +68,12 @@
 //  8. A busy GPU: the queue waits for the CPU while an image that the waiting work reads is freed. The batch has more
 //     programs by now than ResourceContext has timeline slots, so the batch must hold the image itself. The validation
 //     layer reports an image that is destroyed in use. Then every freed image must give its memory back.
+//  9. Two equal nodes: they are one recipe, so one of them runs, and the readers of both get its image.
+// 10. Two programs with a shared recipe: one of them runs it. A pass of the other reads the image while the GPU is
+//     blocked and the image is freed.
+// 11. An image that the context refuses: the run fails after it was recorded, and so does the run that reads it. The
+//     program works again afterwards.
+// 12. The stated GPU memory of a run stays held until the GPU has finished, also when the result is shown already.
 // Synchronization validation is on, so a missing barrier prints a message, and the run fails.
 
 namespace
@@ -139,6 +153,67 @@ namespace
 }
 )json";
 
+    // left and right are equal, so they are one recipe. total reads both, and scaled reads left only
+    constexpr std::string_view k_TwinsFile = R"json(
+{
+  "schema": "cc.AuthoredGraph",
+  "version": 1,
+  "data": {
+    "nodes": [
+      { "name": "left", "kind": "@K@Const", "params": { "Width": 9, "Height": 5, "Value": 1.0 } },
+      { "name": "right", "kind": "@K@Const", "params": { "Width": 9, "Height": 5, "Value": 1.0 } },
+      { "name": "total", "kind": "@K@Add" },
+      { "name": "scaled", "kind": "@K@ScaleBias", "params": { "Scale": @S@, "Bias": 0.5 } },
+      { "name": "final", "kind": "@K@Add" }
+    ],
+    "edges": [
+      { "from": "left", "output": "Field", "to": "total", "slot": "Left" },
+      { "from": "right", "output": "Field", "to": "total", "slot": "Right" },
+      { "from": "left", "output": "Field", "to": "scaled", "slot": "Source" },
+      { "from": "total", "output": "Field", "to": "final", "slot": "Left" },
+      { "from": "scaled", "output": "Field", "to": "final", "slot": "Right" }
+    ]
+  }
+}
+)json";
+
+    // an image with a width of 0 is refused by the resource context, after the run was recorded
+    constexpr std::string_view k_RefusedImageFile = R"json(
+{
+  "schema": "cc.AuthoredGraph",
+  "version": 1,
+  "data": {
+    "nodes": [
+      { "name": "made", "kind": "gputest.Unchecked", "params": { "Width": @W@, "Height": 4, "Value": 3.0 } },
+      { "name": "below", "kind": "gputest.FixedSize", "params": { "Scale": 2.0, "Bias": 0.0 } }
+    ],
+    "edges": [
+      { "from": "made", "output": "Field", "to": "below", "slot": "Source" }
+    ]
+  }
+}
+)json";
+
+    // gpufield.Const without the check of its size
+    struct UncheckedKind : cc::gpufield::ConstKind
+    {
+        static constexpr std::string_view Name{ "gputest.Unchecked" };
+
+        static std::expected<std::array<cc::GpuImageShape, 1>, std::string> OutputShapes(
+            const Params& params, std::span<const cc::GpuImageShape> inputs);
+        static foundation::Task<cc::KindResult> Run(const Params& params, cc::Inputs inputs, cc::Context& context);
+    };
+
+    // gpufield.ScaleBias with an output of 4 x 4, so that its own image works when its input has failed
+    struct FixedSizeKind : cc::gpufield::ScaleBiasKind
+    {
+        static constexpr std::string_view Name{ "gputest.FixedSize" };
+
+        static std::expected<std::array<cc::GpuImageShape, 1>, std::string> OutputShapes(
+            const Params& params, std::span<const cc::GpuImageShape> inputs);
+        static foundation::Task<cc::KindResult> Run(const Params& params, cc::Inputs inputs, cc::Context& context);
+    };
+
     // The chain file's node indices
     constexpr uint32_t k_Ground = 0;
     constexpr uint32_t k_Raised = 1;
@@ -197,10 +272,12 @@ namespace
         ~ContentLoop()
         {
             executor.Shutdown();
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::nanoseconds(k_TimeoutNs);
 
-            for (int32_t tick = 0; tick < k_MaxSchedulerTicks && !executor.Idle(); ++tick)
+            while (!executor.Idle() && std::chrono::steady_clock::now() < deadline)
             {
                 Tick();
+                std::this_thread::yield();
             }
 
             // one more, so that the scheduler destroys the roots of the runs that finished
@@ -948,6 +1025,380 @@ namespace
         return failures;
     }
 
+    std::expected<std::array<cc::GpuImageShape, 1>, std::string> UncheckedKind::OutputShapes(
+        const Params& params, std::span<const cc::GpuImageShape>)
+    {
+        return std::array{ cc::GpuImageShape{ .Width = params.Width, .Height = params.Height } };
+    }
+
+    foundation::Task<cc::KindResult> UncheckedKind::Run(const Params& params, cc::Inputs inputs, cc::Context& context)
+    {
+        return cc::GpuRun<UncheckedKind>(params, inputs, context);
+    }
+
+    std::expected<std::array<cc::GpuImageShape, 1>, std::string> FixedSizeKind::OutputShapes(
+        const Params&, std::span<const cc::GpuImageShape>)
+    {
+        return std::array{ cc::GpuImageShape{ .Width = 4, .Height = 4 } };
+    }
+
+    foundation::Task<cc::KindResult> FixedSizeKind::Run(const Params& params, cc::Inputs inputs, cc::Context& context)
+    {
+        return cc::GpuRun<FixedSizeKind>(params, inputs, context);
+    }
+
+    // Reads, ingests and binds a file. A refusal prints its reason, and the result is empty.
+    std::optional<cc::IngestResult> BindFile(ContentLoop& loop, cc::GpuBatch& batch, cc::GpuProgramId program,
+                                             std::string_view text)
+    {
+        const std::optional<cc::GraphFile> file = loop.Read(text);
+        const std::optional<cc::IngestResult> ingest = file.has_value() ? loop.Ingest(file->Graph) : std::nullopt;
+
+        if (!ingest.has_value())
+        {
+            return std::nullopt;
+        }
+
+        const std::vector<cc::Diagnostic> refused = batch.Bind(program, file->Graph, *ingest);
+        PrintDiagnostics("Bind", refused);
+
+        return refused.empty() ? ingest : std::nullopt;
+    }
+
+    std::optional<cc::GpuProgramId> AddProgramOf(ContentLoop& loop, cc::GpuBatch& batch,
+                                                 const cc::KindRegistry& registry, std::string_view text)
+    {
+        const std::optional<cc::GraphFile> file = loop.Read(text);
+
+        if (!file.has_value())
+        {
+            return std::nullopt;
+        }
+
+        const std::expected<cc::GpuProgramId, std::vector<cc::Diagnostic>> program = batch.AddProgram(file->Graph,
+                                                                                                       registry);
+
+        if (!program.has_value())
+        {
+            PrintDiagnostics("AddProgram", program.error());
+
+            return std::nullopt;
+        }
+
+        return *program;
+    }
+
+    int32_t CheckRunCount(std::string_view name, const cc::Executor& executor, uint64_t runs_before, uint64_t expected)
+    {
+        const uint64_t runs = executor.RunsStarted() - runs_before;
+
+        return runs == expected ? 0 : Fail(std::format("{}: {} runs started, not {}", name, runs, expected));
+    }
+
+    // Scenario 9: two equal nodes, each with readers of its own.
+    int32_t CheckEqualNodes(ContentLoop& loop, cc::GpuBatch& batch, const cc::KindRegistry& registry)
+    {
+        constexpr uint32_t k_Final = 4;
+        const auto twinsFile = [](std::string_view prefix, std::string_view scale)
+        {
+            return ReplaceAll(ReplaceAll(std::string{ k_TwinsFile }, "@K@", prefix), "@S@", scale);
+        };
+
+        const std::optional<cc::GpuProgramId> program = AddProgramOf(loop, batch, registry, twinsFile("gpufield.", "2.0"));
+        const std::optional<cc::IngestResult> first =
+            program.has_value() ? BindFile(loop, batch, *program, twinsFile("gpufield.", "2.0")) : std::nullopt;
+
+        if (!first.has_value())
+        {
+            return Fail("equal nodes: the file was refused");
+        }
+
+        cc::Executor& executor = loop.GetExecutor();
+        executor.SetTransientBudget(cc::k_DefaultTransientBudgetBytes);
+        cc::Root root{ executor };
+        int32_t failures = 0;
+        uint64_t runsBefore = executor.RunsStarted();
+        root.Retarget(first->NodeRecipes[k_Final], cc::Transience::Transient);
+
+        if (!loop.TickUntilShown(root, first->NodeRecipes[k_Final]))
+        {
+            return Fail("equal nodes: the first run did not show");
+        }
+
+        failures += CheckRunCount("equal nodes", executor, runsBefore, 4);
+        failures += CheckSamples("equal nodes (Scale 2)", loop.ReadShown(root),
+                                 CpuReference(registry, twinsFile("field.", "2.0"), k_Final), 4.5f);
+
+        const std::optional<cc::IngestResult> second = BindFile(loop, batch, *program, twinsFile("gpufield.", "3.0"));
+
+        if (!second.has_value())
+        {
+            return failures + Fail("equal nodes: the edit was refused");
+        }
+
+        runsBefore = executor.RunsStarted();
+        root.Retarget(second->NodeRecipes[k_Final], cc::Transience::Transient);
+
+        if (!loop.TickUntilShown(root, second->NodeRecipes[k_Final]))
+        {
+            return failures + Fail("equal nodes: the edit did not show");
+        }
+
+        failures += CheckRunCount("equal nodes, edit", executor, runsBefore, 2);
+        failures += CheckSamples("equal nodes (Scale 3)", loop.ReadShown(root),
+                                 CpuReference(registry, twinsFile("field.", "3.0"), k_Final), 5.5f);
+
+        return failures;
+    }
+
+    // Blocks the general queue until Open().
+    class QueueGate
+    {
+    public:
+        explicit QueueGate(const rhi::Device& device) : gate{ device.Handle() }
+        {
+            const rhi::SemaphoreSubmitInfo wait{ gate.Handle(), 1u, rhi::PipelineStage::AllCommands };
+            const rhi::SubmitInfo blocked{ std::span{ &wait, 1u }, {}, {} };
+            isClosed = !rhi::QueueSubmit(device.GetGeneralQueue(), blocked).IsFailure();
+        }
+
+        bool IsClosed() const noexcept
+        {
+            return isClosed;
+        }
+
+        bool Open()
+        {
+            return gate.SetValue(1u).IsSuccess();
+        }
+
+    private:
+        rhi::TimelineSemaphore gate;
+        bool isClosed{ false };
+    };
+
+    // Scenario 10: two programs share ground and raised, and only the program that was bound last runs them.
+    int32_t CheckSharedRecipe(ContentLoop& loop, cc::GpuBatch& batch, const cc::KindRegistry& registry,
+                              const rhi::Device& device)
+    {
+        constexpr uint32_t k_Final = 2;
+        const std::string firstFile = TwoStepFile("gpufield.", "9.0", "1.0");
+        const std::string secondFile = TwoStepFile("gpufield.", "9.0", "2.0");
+        const std::optional<cc::GpuProgramId> firstProgram = AddProgramOf(loop, batch, registry, firstFile);
+        const std::optional<cc::GpuProgramId> secondProgram = AddProgramOf(loop, batch, registry, secondFile);
+
+        if (!firstProgram.has_value() || !secondProgram.has_value())
+        {
+            return Fail("shared recipe: a program was refused");
+        }
+
+        const std::optional<cc::IngestResult> first = BindFile(loop, batch, *firstProgram, firstFile);
+        const std::optional<cc::IngestResult> second = BindFile(loop, batch, *secondProgram, secondFile);
+
+        if (!first.has_value() || !second.has_value())
+        {
+            return Fail("shared recipe: a file was refused");
+        }
+
+        cc::Executor& executor = loop.GetExecutor();
+        executor.SetTransientBudget(cc::k_DefaultTransientBudgetBytes);
+        int32_t failures = 0;
+        const uint64_t runsBefore = executor.RunsStarted();
+        cc::Root firstRoot{ executor };
+
+        {
+            cc::Root secondRoot{ executor };
+            firstRoot.Retarget(first->NodeRecipes[k_Final], cc::Transience::Transient);
+            secondRoot.Retarget(second->NodeRecipes[k_Final], cc::Transience::Transient);
+
+            if (!loop.TickUntilShown(firstRoot, first->NodeRecipes[k_Final]) ||
+                !loop.TickUntilShown(secondRoot, second->NodeRecipes[k_Final]))
+            {
+                return Fail("shared recipe: the first step did not show");
+            }
+
+            failures += CheckRunCount("shared recipe", executor, runsBefore, 4);
+            failures += CheckSamples("shared recipe (program 1)", loop.ReadShown(firstRoot),
+                                     CpuReference(registry, TwoStepFile("field.", "9.0", "1.0"), k_Final), 9.5f);
+            failures += CheckSamples("shared recipe (program 2)", loop.ReadShown(secondRoot),
+                                     CpuReference(registry, TwoStepFile("field.", "9.0", "2.0"), k_Final), 19.0f);
+        }
+
+        // The first program reads raised, which the second one made. raised is freed while the GPU cannot run that read,
+        // and every submit of the second program has finished.
+        const std::string thirdFile = TwoStepFile("gpufield.", "9.0", "4.0");
+        const std::optional<cc::IngestResult> third = BindFile(loop, batch, *firstProgram, thirdFile);
+        QueueGate gate{ device };
+
+        if (!third.has_value() || !gate.IsClosed())
+        {
+            return failures + Fail("shared recipe: the third file or the gate failed");
+        }
+
+        firstRoot.Retarget(third->NodeRecipes[k_Final], cc::Transience::Transient);
+        executor.SetTransientBudget(0);
+
+        for (int32_t tick = 0; tick < 10; ++tick)
+        {
+            loop.Tick();
+            std::this_thread::sleep_for(std::chrono::milliseconds{ 5 });
+        }
+
+        if (!gate.Open() || !loop.TickUntilShown(firstRoot, third->NodeRecipes[k_Final]))
+        {
+            return failures + Fail("shared recipe: the third step did not show");
+        }
+
+        failures += CheckSamples("shared recipe (freed)", loop.ReadShown(firstRoot),
+                                 CpuReference(registry, TwoStepFile("field.", "9.0", "4.0"), k_Final), 38.0f);
+
+        return failures;
+    }
+
+    // Scenario 11: the context refuses an image that a recorded run needs.
+    int32_t CheckRefusedImage(ContentLoop& loop, cc::GpuBatch& batch, const cc::KindRegistry& registry,
+                              const ResourceContext& resources)
+    {
+        const std::string refusedFile = ReplaceAll(std::string{ k_RefusedImageFile }, "@W@", "0");
+        const std::string goodFile = ReplaceAll(std::string{ k_RefusedImageFile }, "@W@", "4");
+        const std::optional<cc::GpuProgramId> program = AddProgramOf(loop, batch, registry, refusedFile);
+        const std::optional<cc::IngestResult> refused =
+            program.has_value() ? BindFile(loop, batch, *program, refusedFile) : std::nullopt;
+
+        if (!refused.has_value())
+        {
+            return Fail("refused image: the file was refused");
+        }
+
+        cc::Executor& executor = loop.GetExecutor();
+        cc::Root root{ executor };
+        const cc::RecipeId below = refused->NodeRecipes[1];
+        root.Retarget(below, cc::Transience::Transient);
+
+        if (loop.TickUntilShown(root, below))
+        {
+            return Fail("refused image: the run succeeded");
+        }
+
+        int32_t failures = 0;
+        const cc::ContentError error = root.View().Error;
+
+        if (error.Code != cc::ContentErrorCode::InputFailed || error.Origin != refused->NodeRecipes[0])
+        {
+            return Fail("refused image: the target does not say that its input failed");
+        }
+
+        const std::span<const cc::Diagnostic> diagnostics = executor.FailureDiagnostics(error.Failure);
+
+        if (diagnostics.size() != 1 || diagnostics[0].Code != cc::DiagnosticCode::GpuPassFailed)
+        {
+            PrintDiagnostics("refused image", diagnostics);
+            failures += Fail("refused image: the failure has no GpuPassFailed");
+        }
+
+        // the same two nodes, with an image that works
+        const std::optional<cc::IngestResult> good = BindFile(loop, batch, *program, goodFile);
+
+        if (!good.has_value())
+        {
+            return failures + Fail("refused image: the good file was refused");
+        }
+
+        const auto deadline = std::chrono::steady_clock::now() + k_FreeTimeout;
+
+        // The worker must have seen the destroy of the failed run's image, and must have freed the image.
+        for (int32_t tick = 0; tick < 10 || resources.Counters().RetirementsPending > 0; ++tick)
+        {
+            if (std::chrono::steady_clock::now() > deadline)
+            {
+                return failures + Fail("refused image: the image of the failed run was not freed");
+            }
+
+            loop.Tick();
+            std::this_thread::sleep_for(std::chrono::milliseconds{ 2 });
+        }
+
+        // The first node alone. A trigger that the failed second node had left would run its pass now, and write to an
+        // image that is destroyed.
+        root.Retarget(good->NodeRecipes[0], cc::Transience::Transient);
+
+        if (!loop.TickUntilShown(root, good->NodeRecipes[0]))
+        {
+            return failures + Fail("refused image: the first node did not work again");
+        }
+
+        root.Retarget(good->NodeRecipes[1], cc::Transience::Transient);
+
+        if (!loop.TickUntilShown(root, good->NodeRecipes[1]))
+        {
+            return failures + Fail("refused image: the program did not work again");
+        }
+
+        const std::vector<float> samples = loop.ReadShown(root);
+        const std::vector<float> expected(16, 6.0f);
+
+        return failures + CheckSamples("refused image, then a good one", samples, expected, 6.0f);
+    }
+
+    // Scenario 12: the memory of a run belongs to it until the GPU has finished.
+    int32_t CheckHeldMemory(ContentLoop& loop, cc::GpuBatch& batch, const cc::KindRegistry& registry,
+                            const rhi::Device& device)
+    {
+        constexpr uint32_t k_Final = 2;
+        constexpr uint64_t k_FieldBytes = 8 * 8 * sizeof(float);
+        const std::string file = TwoStepFile("gpufield.", "12.0", "1.0");
+        const std::optional<cc::GpuProgramId> program = AddProgramOf(loop, batch, registry, file);
+        const std::optional<cc::IngestResult> ingest =
+            program.has_value() ? BindFile(loop, batch, *program, file) : std::nullopt;
+        QueueGate gate{ device };
+
+        if (!ingest.has_value() || !gate.IsClosed() || batch.AvailableGpuBytes() == 0)
+        {
+            return Fail("held memory: the file, the gate or the budget of the driver failed");
+        }
+
+        cc::Executor& executor = loop.GetExecutor();
+        // the other scenarios can cache ground
+        executor.SetTransientBudget(0);
+        cc::Root root{ executor };
+        root.Retarget(ingest->NodeRecipes[k_Final], cc::Transience::Transient);
+
+        if (!loop.TickUntilShown(root, ingest->NodeRecipes[k_Final]))
+        {
+            return Fail("held memory: the target did not show behind the gate");
+        }
+
+        int32_t failures = 0;
+        loop.Tick();
+
+        if (executor.GpuMemoryInUse() != 3 * k_FieldBytes)
+        {
+            failures += Fail(std::format("held memory: {} bytes held behind the gate, not {}", executor.GpuMemoryInUse(),
+                                         3 * k_FieldBytes));
+        }
+
+        const bool opened = gate.Open();
+        const auto deadline = std::chrono::steady_clock::now() + k_FreeTimeout;
+
+        while (executor.GpuMemoryInUse() != 0 && std::chrono::steady_clock::now() < deadline)
+        {
+            loop.Tick();
+            std::this_thread::yield();
+        }
+
+        if (!opened || executor.GpuMemoryInUse() != 0)
+        {
+            failures += Fail("held memory: the memory did not come back after the gate opened");
+        }
+
+        if (failures == 0)
+        {
+            std::cout << "held memory: three runs held their memory until the GPU had finished\n";
+        }
+
+        return failures;
+    }
+
     int32_t RunTest(HeadlessBoot& boot)
     {
         ResourceContext& resources = boot.Gpu.Resources();
@@ -977,6 +1428,12 @@ namespace
                 return Fail("the field kinds did not register");
             }
 
+            if (!cc::RegisterGpuKind<UncheckedKind>(batch, registry).has_value() ||
+                !cc::RegisterGpuKind<FixedSizeKind>(batch, registry).has_value())
+            {
+                return Fail("a test kind did not register");
+            }
+
             registry.Freeze();
 
             {
@@ -986,13 +1443,12 @@ namespace
                 failures += CheckResupply(loop, batch, registry);
                 failures += CheckFreedImages(loop, batch, registry);
                 failures += CheckBusyGpu(loop, batch, registry, device, resources);
+                failures += CheckEqualNodes(loop, batch, registry);
+                failures += CheckSharedRecipe(loop, batch, registry, device);
+                failures += CheckRefusedImage(loop, batch, registry, resources);
+                failures += CheckHeldMemory(loop, batch, registry, device);
             }
 
-            if (!batch.LateFailures().empty())
-            {
-                PrintDiagnostics("late GPU failure", batch.LateFailures());
-                ++failures;
-            }
         }
 
         if (loomSink.ErrorCount() != 0)
@@ -1007,6 +1463,13 @@ namespace
 
 int main(int argc, char* argv[])
 {
+#if defined(_MSC_VER)
+    // a Debug assert prints to stderr and aborts: a dialog would block an unattended run
+    _CrtSetReportMode(_CRT_ASSERT, _CRTDBG_MODE_FILE);
+    _CrtSetReportFile(_CRT_ASSERT, _CRTDBG_FILE_STDERR);
+    _set_error_mode(_OUT_TO_STDERR);
+#endif
+
     const bootstrap::DeviceConfig config
     {
         .ApiVersion = rhi::ApiVersion::Latest,

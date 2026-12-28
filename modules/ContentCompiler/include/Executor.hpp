@@ -45,7 +45,7 @@ namespace cc
     inline constexpr uint64_t k_DefaultTransientBudgetBytes{ 256ull * 1024ull * 1024ull };
 
     // Single-threaded demand-driven DAG executor; see ContentCompiler/README.md for state transitions.
-    class Executor
+    class Executor final : private GpuRunListener
     {
     public:
         Executor(foundation::Scheduler& scheduler, const KindRegistry& registry, const RecipeTable& recipes);
@@ -66,6 +66,7 @@ namespace cc
         void UseStore(ArtifactStore& artifact_store);
 
         // Releases all root targets; tick the scheduler until Idle() to drain running tasks and disk writes.
+        // GPU runs also need the Tick of their batch.
         void Shutdown();
         [[nodiscard]] bool Idle() const noexcept;
         // Excludes Ready rows cancelled before their coroutine started.
@@ -78,8 +79,10 @@ namespace cc
         // The memory of the Committed results that are not on disk. The executor never frees them. Visits every row.
         [[nodiscard]] uint64_t PinnedBytes() const noexcept;
 
-        // Limits the sum of GpuMemoryBytes() over the runs in progress; other runs wait. The default of 0 lets the
-        // runs that state memory take turns. Runs that already started keep their memory when bytes is smaller.
+        // Limits the sum of GpuMemoryBytes() over the runs in progress; other runs wait. A run on the GPU is in progress
+        // until the GPU has finished it. Without a call, the executor asks the GPU side for the memory that is available,
+        // each time that a run waits and none holds GPU memory. If nobody knows, the runs take turns. Runs that already
+        // started keep their memory when bytes is smaller.
         void SetGpuMemoryBudget(uint64_t bytes);
         [[nodiscard]] uint64_t GpuMemoryInUse() const noexcept;
 
@@ -103,7 +106,11 @@ namespace cc
     private:
         friend class Root;
 
+        void OnRecordedRunEnded(RecipeId recipe, bool submitted, std::span<const Diagnostic> problems) override;
+        void OnGpuWorkFinished(RecipeId recipe) override;
+
         void retry(FailureId failure);
+        void startPendingRetries();
 
         void addRoot(Root& root);
         void removeRoot(Root& root);
@@ -117,6 +124,15 @@ namespace cc
         void returnGpuOutputs(Context& context);
 
         void succeed(RecipeId recipe, NodeRow& row, std::span<Artifact> outputs);
+        void addOutputs(NodeRow& row, std::span<Artifact> outputs);
+        // Tells each of these rows that one input edge is resolved, and starts the ones with none left.
+        void resolveInputOf(std::span<const RecipeId> dependents);
+        // Enters Recorded, and starts the dependents that record into the same GPU work.
+        void record(NodeRow& row, std::span<Artifact> outputs);
+        // Enters Failed: with the failure of an input if one failed, or else with a new failure.
+        void fail(RecipeId recipe, NodeRow& row, ContentErrorCode code, std::span<const Diagnostic> problems);
+        [[nodiscard]] const NodeRow* failedInputOf(RecipeId recipe);
+        [[nodiscard]] bool startsOnRecorded(RecipeId recipe) const;
         [[nodiscard]] bool loadStored(RecipeId recipe, NodeRow& row);
         // True for a result that belongs in the store and is not there yet.
         [[nodiscard]] bool isUnsaved(RecipeId recipe, const NodeRow& row) const;
@@ -146,9 +162,9 @@ namespace cc
         void freeOutputs(NodeRow& row);
 
         [[nodiscard]] NodeRow& rowOf(RecipeId recipe);
-        // Indexed by slot. Every input of recipe must have succeeded.
+        // Indexed by slot. Every input of recipe must have its outputs.
         [[nodiscard]] std::vector<ArtifactRef> inputRefsOf(RecipeId recipe);
-        // What the kind states for this run. Every input of recipe must have succeeded.
+        // What the kind states for this run. Every input of recipe must have its outputs.
         [[nodiscard]] MemoryAmounts memoryNeedOf(RecipeId recipe);
         // Starts the run of a row with no input left, or queues it until its memory fits.
         void spawnRun(RecipeId recipe);
@@ -165,6 +181,7 @@ namespace cc
         foundation::WorkerThreads* workers{ nullptr };
         ArtifactStore* store{ nullptr };
         std::unique_ptr<MemoryQueue> memoryQueue;
+        bool usesDefaultGpuBudget{ true };
         bool usesDefaultRamBudget{ true };
         // A run that states more can never work on this machine.
         uint64_t machineRamBytes{ 0 };
@@ -176,12 +193,15 @@ namespace cc
         std::vector<Root*> roots;
         // Indexed by FailureId; index 0 is unused.
         std::vector<std::vector<Diagnostic>> failures;
+        // A retry waits here while a run that read a failed row has not ended.
+        std::vector<FailureId> pendingRetries;
         RecipeId oldestUnused;
         RecipeId newestUnused;
         uint64_t unusedBytes{ 0 };
         uint64_t transientBudget{ k_DefaultTransientBudgetBytes };
         int32_t readyCount{ 0 };
         int32_t runningCount{ 0 };
+        int32_t recordedCount{ 0 };
         int32_t writingCount{ 0 };
         uint64_t writingBytes{ 0 };
         uint64_t runsStarted{ 0 };

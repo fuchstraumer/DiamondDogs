@@ -19,11 +19,14 @@ Topic-indexed log of design decisions, subtle invariant proofs, GPU retirement b
 | CC-EXEC-06 | Executor | Decided | RAM budget in the same queue: one line per memory, the default from the machine, refusal above the machine's RAM (2026-12-27) | `MemoryQueue`, `SetRamBudget`, `NotEnoughRam` |
 | CC-EXEC-07 | Executor | Decided | Results leave RAM once on disk; the limit on results that wait for the disk; a write that failed (2026-12-27) | `StoreState`, `freeUnusedOverBudget`, `PinnedBytes` |
 | CC-EXEC-08 | Executor | Decided | Memory pressure: two causes, hysteresis, every run waits, the app decides to exit (2026-12-27) | `CheckMemory`, `PressureOf` |
+| CC-EXEC-09 | Executor | Decided | `Recorded`: a GPU run is a result when it is submitted, and holds its memory until the GPU has finished (2026-12-28) | `NodeState::Recorded`, `GpuInputUse`, `GpuRunListener` |
 | CC-STORE-01 | Store | Decided | Free space is checked before a write, and nothing is deleted in vain (2026-12-27) | `MakeRoomFor`, `MinFreeDiskBytes` |
 | CC-STORE-02 | Store | Fixed | On the web, `writeStored` was not a coroutine (2026-12-27) | `writeStored` |
 | CC-GPU-01 | GPU | Decided | One Loom `GpuProgram` per authored graph shape (2026-11-27); `R32Float` `General` layout convention | `GpuBatch.*`, `GpuKind.hpp` |
 | CC-GPU-02 | GPU | Fixed | Direct per-program timeline retirement fixed 38 leaked freed images (2026-12-26) and avoided `k_MaxConsumerTimelines=4` / `PendingValue` traps | `DestroyIfUnneeded`, `DestroyFinishedImages`, `ContentGpuTest` |
 | CC-GPU-03 | GPU | Verified | Cached-image re-supply via `ResourceContext::ReferenceResource` with pre-commit checks | `GpuBatch::Record` |
+| CC-GPU-04 | GPU | Fixed | Two equal nodes crashed; an image that two programs read was freed too early (2026-12-28) | `GpuBatch::Record`, `UsedBy` |
+| CC-GPU-05 | GPU | Fixed | A pass that failed stayed triggered in Loom and could run later on a destroyed image (2026-12-28) | `TriggerRecorded` |
 | CC-TEST-01 | Tests | Audited | Planted-fault verification record across CPU/GPU suites and two known weaker test assertions | `content_compiler_tests`, `ContentGpuTest` |
 
 ---
@@ -140,6 +143,17 @@ Topic-indexed log of design decisions, subtle invariant proofs, GPU retirement b
 - **The end is at a safer number than the start**, or the freed memory would end the pressure, start a run, and bring it back.
 - **Planted faults** for this card, CC-INGEST-04 and CC-INGEST-05: 37, all caught; four unchanged copies passed.
 
+### [CC-EXEC-09] The `Recorded` State (`Decided` · 2026-12-28)
+- **Symbols / Files:** `src/NodeRow.hpp`, `src/Executor.cpp` (`record`, `OnRecordedRunEnded`, `fail`), `ExecutorTypes.hpp`, `test_recorded_runs.cpp`
+- **Bug:** a GPU run counted as `Succeeded` when it was recorded. If the GPU side failed later, the row stayed `Succeeded`, with an image that never got contents.
+- **A run is a result when it is submitted, not when the GPU has finished.** In a scrub the target changes each frame. If a result needed a finished GPU, the root would change its target first each time, and would show nothing until the slider stops. The report must therefore come inside `GpuBatch::Tick`, and not from a coroutine that polls on the next `Tick`.
+- **The memory is another matter:** it is held until the GPU has finished.
+- **An early dependent stays on a list of its input until it releases it**, because it must fail with the input. If it has a coroutine, it fails when that ends, and takes the cause of its input. Its run holds the input artifacts, so they stay readable until then.
+- **Trap:** a retry while such a dependent still runs would count wants twice. The retry waits.
+- **Trap:** one recipe can hold memory twice (evicted and run again while the GPU works on the first run). `MemoryQueue::Release` frees one of them.
+- **Default GPU budget:** GPU kinds must state their memory now. With the old default of 0 they would have taken turns, one node per submit. So the default comes from the driver, as the RAM default comes from the machine.
+- **Planted faults:** 39 in the executor, the queue and the batch. 37 caught, two listed as not covered in CC-GPU-04 and CC-GPU-05. One more passed because its line did nothing, and the line is gone.
+
 ---
 
 ## Store on Disk
@@ -157,6 +171,22 @@ Topic-indexed log of design decisions, subtle invariant proofs, GPU retirement b
 ---
 
 ## GPU Batch Design and Retirement Bugs
+
+### [CC-GPU-04] Equal Nodes and Shared Recipes (`Fixed` · 2026-12-28)
+- **Symbols / Files:** `gpu/src/GpuBatch.cpp` (`Record`, `EndRun`, `DestroyIfUnneeded`), `ContentGpuTest` scenarios 9 and 10
+- **Bug:** equal nodes are one recipe, and `Bind` keeps one node for it. A reader linked to the other node found a row without the image, and `SupplyAgain` asserted because the image was only recorded. Two programs with a shared recipe reached the same assert. Found by reading on 2026-12-27, seen with a test on 2026-12-28.
+- **Fix:** such a reader is `Blocked` until the image is submitted, and then takes it as a cached image. Cost: one submit later.
+- **Rejected, supplying one image to both rows in one submit:** Loom orders passes by row, so it would put no barrier between the write and the read.
+- **Second bug:** a released image waited only for the program that had made it. It now waits for every program that used it. Without this the validation layer reports a destroy in use.
+- **Not covered by a test:** the wait for all programs in the destructor (a program can wait for the timeline of another one).
+
+### [CC-GPU-05] A Trigger Outlives Its Failure (`Fixed` · 2026-12-28)
+- **Symbols / Files:** `gpu/src/GpuBatch.cpp` (`TriggerRecorded`), `ContentGpuTest` scenario 11
+- **Trap:** Loom clears a trigger only when the pass runs. A pass with a failed input stays triggered, and runs as soon as the input row gets a good image, on an output image that is destroyed by then. A planted fault crashed the test program.
+- **Rejected, `Enable(pass, false)`:** a disabled pass counts as a skipped writer, so readers of a good image in its row are skipped forever (`Propagated`).
+- **Chosen:** the batch waits for its images itself, and triggers a pass only when no image and no input of it has failed. Loom then sees no failed row of ours.
+- **What remains:** a pass with `PipelineFailed` stays triggered. It never runs, because that is permanent.
+- **Not covered by a test:** the check that a node waits until its inputs are triggered (the images have always arrived in order), `PipelineFailed`, and a lost program.
 
 ### [CC-GPU-01] One Loom Graph per Authored Shape (`Decided` · 2026-11-27 / 2026-11-28)
 - **Symbols / Files:** `gpu/include/GpuBatch.hpp`, `gpu/src/GpuBatch.cpp`, `assets/shaders/compute/ContentCompiler/ContentFields.slang`
@@ -187,6 +217,7 @@ Topic-indexed log of design decisions, subtle invariant proofs, GPU retirement b
   - `test_source_files.cpp`, `test_executor.cpp` budget tests: caught newest-first eviction, evicting committed rows, and duplicate-content source path left unlocked.
   - `test_graph_json.cpp` (11), `test_field_kinds.cpp` (14), `test_gpu_seam.cpp` (5), `test_executor.cpp` (16), `test_artifact_table.cpp` (4): every test verified failing against planted faults (except the node-rename invariance test, where names never enter `AuthoredNode`).
   - RAM budget, disk reserve, results that leave RAM, `Root::Retry`, `ChildProcess` memory limit and `MemoryInfo` (2026-12-27): 48 planted faults caught, four unchanged copies passed. Four of the faults passed at first, and each got a test.
+- **`foundation_tests`, `MWSRQueueTest.StressTestBoundedHighContention` (2026-12-28):** failed once in a loaded run. The test compared the items before it joined the reader thread. The join comes first now. The failure did not come back in ten copies at once, with the old test or the new one, so the cause is known from reading only.
 - **Trap:** `GTEST_TOTAL_SHARDS` that stays set in a shell makes the next run skip most tests and still exit 0. Check the count of tests.
 - **Two weaker proofs to keep in mind:**
   1. *"A retarget keeps the rows that the old and the new target share"* detects cancel+restart only via execution ordering, relying on the scheduler running spawned roots FIFO.

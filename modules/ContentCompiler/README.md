@@ -82,6 +82,7 @@ registry.Freeze();
 - **Optional opt-ins on the kind struct:**
   - `StopUsage`: defaults to `StopUse::RunsToEnd`. Set `StopUse::StopsEarly` to enable cooperative cancellation.
   - `StoreUsage`: set `StoreUse::Disk` to cache results in `ArtifactStore` (compile-time restricted to `CpuBytes` outputs only).
+  - `GpuInputUsage`: defaults to `GpuInputUse::Submitted`: the run starts when the GPU has the work that makes its GPU inputs. `Recorded` is for kinds that record into the same `GpuBatch`, and every `GpuKind` must have it.
   - `static uint64_t GpuMemoryBytes(const Params&, const Inputs&)`: the GPU memory that one run needs, computed from its parameters and its finished inputs. The run waits until that fits the budget. A wrong signature does not compile.
   - `static uint64_t RamBytes(const Params&, const Inputs&)`: the same for RAM. A kind that starts a program states the RAM of that program.
 - **Type erasure (`KindOps` and `ParamsBox`):** `Register<K>` generates a static `KindOps` function table (`Run`, `DecodeParams`, slot/output spans, params type token). `ParamsBox::Make(value)` stores a heap copy plus a static vtable (copy, destroy, `CanonicalSink` encode, `FindNaN`). Type identity uses the address of a non-`const` per-type variable (`ParamsTypeIdentity<P>()`)—RTTI-free and safe from linker ICF folding.
@@ -189,6 +190,8 @@ Each `NodeRow` tracks two per-edge counters:
 | `Wanted` → 0 while `Waiting` or `Queued` | Cancels back to `Idle` and releases inputs. |
 | `Wanted` → 0 while `Ready` | Cancels itself upon coroutine start (avoids double-spawn if re-wanted before start). |
 | Coroutine begins | Enters `Running`. |
+| Returns `Recorded` | Enters `Recorded`: the outputs exist, and the GPU does not have the work yet. Dependents with `GpuInputUse::Recorded` start in the same `Tick`; the others, roots and `Idle()` wait. |
+| The batch reports a `Recorded` run | Submitted: `Succeeded`. Failed: `Failed`, with every dependent, also those that started. |
 | `Wanted` → 0 while `Running` | Requests stop if `StopsEarly`; otherwise runs to completion and caches result. |
 | Returns `Stopped` | Stores nothing; releases inputs to `Idle` (or restarts from scratch if re-wanted). |
 | Returns `Succeeded` / `Failed` | Notifies dependents (failures propagate `InputFailed` sharing one `FailureId`), then releases inputs. Unset or wrong-kind outputs fail with `MissingOutput`. |
@@ -208,17 +211,16 @@ Cancellation is cooperative (`StopsEarly` kinds only): `StopRequested()` reads a
 
 ### Memory Budgets (`SetGpuMemoryBudget`, `SetRamBudget`)
 
-Two budgets limit the sums of `GpuMemoryBytes()` and `RamBytes()` over the runs in progress. A run with every input ready waits as `Queued` (`TargetState::WaitingForMemory`) until its memory fits, and holds the memory until `Run` ends in any way. No coroutine exists while it waits, so a cancel is immediate.
+Two budgets limit the sums of `GpuMemoryBytes()` and `RamBytes()` over the runs in progress. A run with every input ready waits as `Queued` (`TargetState::WaitingForMemory`) until its memory fits, and holds the memory until `Run` ends in any way. A recorded run holds it until the GPU has finished the work. No coroutine exists while it waits, so a cancel is immediate.
 
 - **Both or nothing:** a run that needs both memories gets them at once, so two runs never wait for each other.
 - **A run larger than a whole budget** starts when no other run holds that memory. Runs that need only the other memory continue beside it.
 - **Order:** oldest first, for each memory. A run may pass the first one in line for a memory only while older runs alone keep that one from starting. So a slider stays usable during a long run, and small runs cannot starve a large one.
-- **GPU default `0`:** runs that state GPU memory take turns. An app that never sets a budget is slow, not out of memory.
-- **RAM default, from the machine:** the RAM that is available, less an eighth of the machine's RAM. The executor asks each time that a run waits and no run holds RAM. `SetRamBudget` replaces this with a fixed number.
+- **GPU default, from the driver:** `GpuArtifactOwner::AvailableGpuBytes()`. `GpuBatch` returns `ResourceContext::MemoryBudgets()` of the largest device-local heap: the budget less the usage, less an eighth of the budget for everything else. If nobody knows (an executor with no GPU side, or before the first `ResourceContext::Tick`), runs that state GPU memory take turns.
+- **RAM default, from the machine:** the RAM that is available, less an eighth of the machine's RAM. The executor asks for each default only when a run waits and no run holds that memory, because the machine's numbers already include what a run has taken. `SetRamBudget` and `SetGpuMemoryBudget` replace them with a fixed number.
 - **More RAM than the machine has:** the run fails at once with `NotEnoughRam`, and never starts.
-- **Not counted:** kinds that state nothing (all kinds today), and finished results. The transient budget counts those.
+- **Not counted:** kinds that state nothing (all CPU kinds today), and finished results. The transient budget counts those.
 - **The statement is trusted.** Nothing measures what a run in this process allocates. A kind that starts a program can compare its statement with `ChildExit::PeakMemoryBytes`, and can set `MaxMemoryBytes` as a hard limit.
-- **Where the GPU number comes from:** `ResourceContext::MemoryBudgets()` has it (`BudgetBytes - UsageBytes` of the device-local heap, less a reserve for rendering). Read it only while `GpuMemoryInUse()` is `0`. During a run the driver's numbers already include what that run allocated, and the queue would count the same memory twice. No app does this yet.
 
 ### Memory Pressure (`CheckMemory`)
 
@@ -264,7 +266,7 @@ The budget counts `Bytes` and `GpuByteSize`. Mapped files count `0`.
 
 ### Failures and `Root::Retry`
 
-A failure is remembered, so a failed run does not start again on each want. `Root::Retry()` forgets the failure of its target, and of every row that failed with it, and runs them again. Every root that shows one of those rows follows.
+A failure is remembered, so a failed run does not start again on each want. If a run that reads a failed row has not ended yet, the retry waits for it. `Root::Retry()` forgets the failure of its target, and of every row that failed with it, and runs them again. Every root that shows one of those rows follows.
 
 ### Persistent Disk Cache (`ArtifactStore`)
 
@@ -300,6 +302,7 @@ Destroy all `Root` objects (this can start writes) → call `Shutdown()` and tic
 
 `GpuBatch::AddProgram(graph, registry)` builds and realizes one Loom graph for all GPU nodes in an authored graph:
 - Each GPU node `n` becomes an `OnTrigger` dispatch pass (`Cc<p>.Node<n>`), its outputs become `AnyExtent` imported images (`Cc<p>.Node<n>Out<o>`), edges bind producer output images to consumer slots, and shader params use `Cc<p>.Node<n>Params`.
+- **Equal nodes** are one recipe, so one of them runs, and `Bind` picks the last one. The same holds for a recipe in two programs. A reader that is linked to the other node takes the image one submit later, because Loom orders passes by row and does not know that two rows hold one image.
 - **Param edits** keep the graph shape and reuse the existing program (zero re-realization). **Topology edits** require calling `AddProgram` again; `GpuBatch::Bind(program, graph, ingest)` maps recipes to nodes and rejects mismatched shapes.
 
 ### Core Seam & Async Record-Without-Wait
@@ -307,17 +310,21 @@ Destroy all `Root` objects (this can start writes) → call `Shutdown()` and tic
 The CPU core never touches Vulkan types: `Artifact::Gpu` holds an opaque `GpuArtifactId`, and `GpuSeam` passes a forward-declared `GpuBatch*` plus a `GpuArtifactOwner` (`ReleaseGpuArtifact`) callback so `ArtifactTable` frees GPU images on final release or failed runs.
 
 `GpuRun<K>` records into Loom without stalling for the GPU:
-1. Checks row **claims** (each import row holds one image and an active claim count). If an input or output row is claimed by an unsubmitted pass, yields one `Tick` and retries.
-2. Creates `R32Float` storage images via `ResourceContext` (`Discard` usage), supplies them to output imports, uploads params, triggers the pass, and returns `Recorded` `GpuImage` artifacts.
+1. Checks row **claims** (each import row holds one image and an active claim count). If an unsubmitted pass still needs an input or output row, or makes an input for another row, yields one `Tick` and retries.
+2. Asks `ResourceContext` for `R32Float` storage images, uploads params, and returns `KindStatus::Recorded` with `GpuImage` artifacts.
 3. Dependent GPU runs execute in the same `Tick` and record into the same Loom submission; Loom inserts barriers automatically.
-4. `GpuBatch::Tick(dt)` submits each program and inspects `LastPlan()`: executed passes mark outputs `Ready` with `{timeline, value, Submitted}`; transient skips (`NotCreated`, `PipelinePending`, `Propagated`) retain their triggers; permanent skips (`Failed`, `PipelineFailed`) mark outputs `Failed` with batch diagnostics.
-5. **Re-supplying cached images (e.g. undo):** When an input row holds a different image and has zero claims, `GpuBatch::Record` calls `ResourceContext::ReferenceResource` in `ComputeShaderUAV` usage with the artifact's `Ready` wait semaphore.
-6. **Image retirement:** `GpuBatch` tracks each program's submit timeline directly (`DestroyIfUnneeded` / `DestroyFinishedImages`), destroying images only after core release, zero active claims, and GPU completion.
+4. `GpuBatch::Tick(dt)` supplies and triggers a recorded node when its images exist and the nodes that it reads are triggered. A node whose image or input failed is never triggered, because Loom keeps a trigger until the pass has run.
+5. It then submits each program and reads `LastPlan()`: a pass that ran marks its outputs `Ready` with `{timeline, value, Submitted}`; a pass that skipped for a passing cause stays triggered; `Failed` and `PipelineFailed` mark the outputs `Failed`. If Loom cannot submit at all, the program is lost: its runs fail, and it never ticks again.
+6. At the end of the `Tick`, it tells the executor (`GpuRunListener`) which runs were submitted, which failed and why, and which the GPU has finished. A run is reported after the runs that it reads from.
+7. **Re-supplying cached images (e.g. undo):** When an input row holds a different image and has zero claims, `GpuBatch::Record` calls `ResourceContext::ReferenceResource` in `ComputeShaderUAV` usage with the artifact's `Ready` wait semaphore.
+8. **Image retirement:** `GpuBatch` tracks each program's submit timeline directly (`DestroyIfUnneeded` / `DestroyFinishedImages`), destroying images only after core release, zero active claims in any program, and GPU completion in every program that used the image.
+
+"Submitted" and not "finished" makes a result, because the GPU orders a reader behind the work. A viewer that scrubs would otherwise never see a result: its target changes before the GPU has finished the last one.
 
 ### Frame Loop & Teardown (GPU)
 
 - **Per frame:** `scheduler.Tick()` (records passes) → `batch.Tick(dt)` (submits Loom graphs) → `ResourceContext::Tick()` (with program timelines).
-- **Teardown:** `Shutdown()` and tick until `Idle()` → destroy `Root`s → destroy `Executor` (releases GPU artifacts to batch) → destroy `GpuBatch` (waits for last submits).
+- **Teardown:** `Shutdown()`, then tick the scheduler and the batch until `Idle()` → destroy `Root`s → destroy `Executor` (releases GPU artifacts to batch) → destroy `GpuBatch` (waits for last submits).
 
 ---
 
@@ -329,7 +336,7 @@ The CPU core never touches Vulkan types: `Artifact::Gpu` holds an opaque `GpuArt
 - **Windows file locking (`SourceTable` and `ArtifactStore`):** Memory-mapped files stay open on Windows, preventing external processes from overwriting a live source file or deleting an actively displayed `.ccresult` file. Write new runs to a new folder or destroy `SourceTable` first.
 - **Disk cache `Version` & `Origin` discipline:** `ArtifactStore` outlives the process and does **not** include `Origin` in the cache key. Always bump `Kind::Version` (or hash external binaries into the key) when output semantics change, and never copy a store across different GPUs/drivers (transfer results as `cc.Source` files instead).
 - **Double JSON parse of `params`:** `ReadGraphJson` parses with `nlohmann::json`, then re-serializes each node's `params` to text for `DecodeJsonErased` (acceptable for graphs of hundreds of nodes in v0).
-- **Async GPU failure gap (v0):** Because `GpuRun` succeeds upon recording, a later `PipelineFailed` or allocation failure during `GpuBatch::Tick` leaves the `cc` row `Succeeded`; viewers must inspect `GpuBatch::FactsOf` for GPU failure state.
+- **A CPU kind with a GPU input** starts when the GPU has the work, not when it has finished. It must wait for `GpuArtifactFacts::Ready` itself.
 - **GPU v0 layout and boundary conventions:** All GPU field images are `R32Float` bound as `RWTexture2D` (`ReadOnly` for inputs) so they always rest in `General` (`ComputeShaderUAV`) between submits. Sampled reads (`ShaderReadOnly`) are not yet supported. `AddProgram` rejects CPU nodes feeding GPU nodes directly.
 - **`GpuBatch` manages its own timelines:** `ResourceContext` caps registered consumer timelines at `k_MaxConsumerTimelines` (4) and `AppendPendingValues` can stall on un-triggered programs; `GpuBatch` tracks retirement per program to avoid both traps.
 
@@ -337,5 +344,5 @@ The CPU core never touches Vulkan types: `Artifact::Gpu` holds an opaque `GpuArt
 
 ## Tests
 
-- **CPU unit suite (`content_compiler_tests`):** Covers `KindRegistry`, `ParamsBox`, `RecipeTable` (including `InternComputed` collision tests), `Ingest`, payload tags (8 tests), graph saves (11 tests), `GraphJson` (11 tests), `FieldKinds` (14 tests), `SourceTable` (7), `ArtifactTable` (4), `Executor` (16 + 4 budget + 3 commit tests), `StopUse`/progress (13 + 1 worker test), memory budgets (14 on the queue alone, 13 GPU and 5 RAM through the executor), `Root::Retry` (3), memory pressure (8), `ArtifactStore` (34, mapped and stream backends), and CPU-only `GpuSeam` (5). `test_main.cpp` redirects Debug asserts to stderr and exits with code `3` (never opens blocking dialogs).
-- **GPU integration (`ContentGpuTest`):** Headless Vulkan with synchronization validation verifying 3-node chains against CPU `field.*` reference across edits, undo, same-frame double edits, topology changes, cached-image re-supply, zero transient budget, and busy-GPU image retirement (`RetirementsPending == 0`).
+- **CPU unit suite (`content_compiler_tests`):** Covers `KindRegistry`, `ParamsBox`, `RecipeTable` (including `InternComputed` collision tests), `Ingest`, payload tags (8 tests), graph saves (11 tests), `GraphJson` (11 tests), `FieldKinds` (14 tests), `SourceTable` (7), `ArtifactTable` (4), `Executor` (16 + 4 budget + 3 commit tests), `StopUse`/progress (13 + 1 worker test), memory budgets (14 on the queue alone, 13 GPU and 5 RAM through the executor), `Root::Retry` (3), memory pressure (8), recorded runs with a fake GPU side (17), `ArtifactStore` (34, mapped and stream backends), and CPU-only `GpuSeam` (5). `test_main.cpp` redirects Debug asserts to stderr and exits with code `3` (never opens blocking dialogs).
+- **GPU integration (`ContentGpuTest`):** Headless Vulkan with synchronization validation verifying 3-node chains against CPU `field.*` reference across edits, undo, same-frame double edits, topology changes, cached-image re-supply, zero transient budget, busy-GPU image retirement (`RetirementsPending == 0`), equal nodes, a recipe that two programs share, a refused image, and memory that is held until the GPU has finished.
