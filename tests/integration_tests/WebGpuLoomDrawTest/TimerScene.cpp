@@ -55,6 +55,8 @@ constexpr double k_LightNanoseconds = 70'000.0;
 constexpr double k_LightShare = 0.4;
 // a timestamp that nothing wrote is 0, so a time from it is years long
 constexpr double k_MaxNanoseconds = 10.0e9;
+// the least that the five passes take together
+constexpr double k_FrameNanoseconds = 4.0 * k_HeavyNanoseconds + k_LightNanoseconds;
 
 struct ExpectedPass
 {
@@ -99,6 +101,8 @@ fn PaintPS(@builtin(position) position : vec4f) -> @location(0) vec4f
 
 loom::BufferDeclaration BurnedBuffer(loom::ResourceKey<loom::Buffer> key);
 void AddBurn(loom::SequenceBuilder& sequence, loom::PassKey pass, uint32_t iterations);
+std::string CheckFrameTime(const rhi::GpuTimingBlock& block);
+std::string CheckPassTimes(const rhi::GpuTimingBlock& block);
 
 }
 
@@ -207,7 +211,63 @@ void BuildTimerGraph(loom::GraphBuilder& graph, TimerScene& scene)
     graph.AddSequence(k_Passes, passes);
 }
 
-std::string CheckTimings(const rhi::GpuTimingBlock& block)
+std::string CheckTimings(const rhi::GpuTimingBlock& block, const wgpu::Device& device)
+{
+    wgpu::AdapterInfo info{};
+
+    if (device.GetAdapterInfo(&info) != wgpu::Status::Success)
+    {
+        return "the device has no adapter info";
+    }
+
+    return std::string_view{ info.vendor } == "img-tec" ? CheckFrameTime(block) : CheckPassTimes(block);
+}
+
+}
+
+namespace
+{
+
+loom::BufferDeclaration BurnedBuffer(loom::ResourceKey<loom::Buffer> key)
+{
+    return loom::BufferDeclaration
+    {
+        .Key = key,
+        .Lifetime = loom::ResourceLifetime::Persistent,
+        .Size = loom::SizeSource::Bytes(static_cast<int64_t>(k_BurnedBytes)),
+        .Cpu = loom::CpuAccess::None,
+        .HistoryDepth = 0,
+        .NoHistoryAction = loom::OnNoHistory::Invalid,
+    };
+}
+
+void AddBurn(loom::SequenceBuilder& sequence, loom::PassKey pass, uint32_t iterations)
+{
+    const auto burn = [iterations](loom::DispatchBuilder& dispatch)
+    {
+        dispatch.Shader("LoomTimer", "BurnCS");
+        dispatch.StaticParams(BurnParams{ .iterations = iterations });
+        dispatch.Bind("Burned", k_Burned, loom::AccessModifier::WriteOnly);
+        dispatch.DispatchThreads(k_Threads, 1, 1);
+    };
+
+    sequence.AddDispatch(pass, k_EveryFrame, k_Graphics, burn);
+}
+
+std::string CheckFrameTime(const rhi::GpuTimingBlock& block)
+{
+    std::println("Timer of the whole frame: {:.0f} us", block.TopLevelNanoseconds * 1.0e-3);
+
+    if (!block.Timings.empty() || block.DroppedScopes != 0u)
+    {
+        return std::format("{} passes have times and {} were dropped, on a GPU that times whole frames", block.Timings.size(), block.DroppedScopes);
+    }
+
+    const bool isPlausible = block.TopLevelNanoseconds >= k_FrameNanoseconds && block.TopLevelNanoseconds <= k_MaxNanoseconds;
+    return isPlausible ? std::string{} : std::format("the frame took {:.0f} ns, which is too little or too much", block.TopLevelNanoseconds);
+}
+
+std::string CheckPassTimes(const rhi::GpuTimingBlock& block)
 {
     if (block.Timings.size() != k_Expected.size() || block.DroppedScopes != 0u)
     {
@@ -243,37 +303,6 @@ std::string CheckTimings(const rhi::GpuTimingBlock& block)
     }
 
     return std::abs(total - block.TopLevelNanoseconds) < 1.0 ? std::string{} : "the total is not the sum of the passes";
-}
-
-}
-
-namespace
-{
-
-loom::BufferDeclaration BurnedBuffer(loom::ResourceKey<loom::Buffer> key)
-{
-    return loom::BufferDeclaration
-    {
-        .Key = key,
-        .Lifetime = loom::ResourceLifetime::Persistent,
-        .Size = loom::SizeSource::Bytes(static_cast<int64_t>(k_BurnedBytes)),
-        .Cpu = loom::CpuAccess::None,
-        .HistoryDepth = 0,
-        .NoHistoryAction = loom::OnNoHistory::Invalid,
-    };
-}
-
-void AddBurn(loom::SequenceBuilder& sequence, loom::PassKey pass, uint32_t iterations)
-{
-    const auto burn = [iterations](loom::DispatchBuilder& dispatch)
-    {
-        dispatch.Shader("LoomTimer", "BurnCS");
-        dispatch.StaticParams(BurnParams{ .iterations = iterations });
-        dispatch.Bind("Burned", k_Burned, loom::AccessModifier::WriteOnly);
-        dispatch.DispatchThreads(k_Threads, 1, 1);
-    };
-
-    sequence.AddDispatch(pass, k_EveryFrame, k_Graphics, burn);
 }
 
 }

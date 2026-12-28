@@ -12,7 +12,8 @@
 #include <vector>
 
 // The GPU time of each pass, for PassTimestamps::On. WebGPU writes a timestamp only where a pass encoder begins or ends, so
-// each dispatch gets a compute pass of its own while the timers exist.
+// each dispatch gets a compute pass of its own while the timers exist. A GPU that cannot time its passes gets one time for
+// the whole frame instead, and its dispatches share their compute passes.
 namespace loom
 {
     struct CompiledData;
@@ -25,7 +26,12 @@ namespace loom
         PassTimers(const PassTimers&) = delete;
         PassTimers& operator=(const PassTimers&) = delete;
 
-        // The timestamps of a pass that has one encoder, or nothing for a pass past the query limit
+        // false on a GPU whose timestamps are right for a whole frame only. Timings is then empty, and TopLevelNanoseconds
+        // is the frame.
+        [[nodiscard]] bool TimesPasses() const noexcept;
+        // Before the first command of a frame
+        void BeginFrame(const wgpu::CommandEncoder& encoder) const;
+        // The timestamps of a pass that has one encoder, or nothing for a pass that gets no time
         [[nodiscard]] std::optional<wgpu::PassTimestampWrites> WritesOf(int32_t pass_index) const noexcept;
         // A Record pass that has no encoder of its own: an empty compute pass before the callback and one after it
         void MarkBegin(const wgpu::CommandEncoder& encoder, int32_t pass_index) const;
@@ -61,12 +67,14 @@ namespace loom
         constexpr static size_t k_ReadbackCount = 4u;
 
         void read(Readback& readback);
+        void readPasses(std::span<const uint64_t> stamps, std::span<const int32_t> runs, rhi::GpuTimingBlock& block) const;
         void writeEmptyPass(const wgpu::CommandEncoder& encoder, int32_t first_query) const;
 
         wgpu::QuerySet queries;
         wgpu::Buffer resolved;
         uint32_t queryCount{ 0u };
-        std::vector<int32_t> firstQueries;      // [pass]: -1 past the query limit
+        bool timesPasses{ true };
+        std::vector<int32_t> firstQueries;      // [pass]: -1 for a pass that gets no time
         std::vector<int32_t> lastQueries;       // [pass]
         std::vector<uint64_t> hashes;           // [pass]: the hash of the pass's key name
         std::array<Readback, k_ReadbackCount> readbacks;

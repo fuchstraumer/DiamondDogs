@@ -37,7 +37,8 @@ namespace loom
     struct GraphImpl;
 
     // Per-pass GPU timestamps. On needs the device feature "timestamp-query" (ask for it as Wanted); without it, On is Off.
-    // WebGPU times whole encoders, so On gives each dispatch a compute pass of its own.
+    // WebGPU times whole encoders, so On gives each dispatch a compute pass of its own. On a PowerVR GPU, whose pass times
+    // are wrong, On times the whole frame only.
     enum class PassTimestamps : uint8_t
     {
         Invalid = 0,
@@ -162,7 +163,8 @@ namespace loom
         [[nodiscard]] const CompiledGraph& Compiled() const noexcept;
         // The per-pass times of the latest frame that came back, when Realize had PassTimestamps::On and the device has
         // timestamps. Submission is the frame's index. A browser can round the times, to 65.536 us in Chrome 156. Two
-        // passes with no hazard between them can overlap on the GPU, and then the later one reads short.
+        // passes with no hazard between them can overlap on the GPU, and then the later one reads short. On a PowerVR GPU,
+        // Timings is empty and TopLevelNanoseconds is the time of the whole frame.
         [[nodiscard]] std::optional<rhi::GpuTimingBlock> LatestTimings() const;
 
     private:

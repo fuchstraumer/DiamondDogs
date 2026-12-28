@@ -141,7 +141,7 @@ simulation graph on its own thread and compute queue beside the editor's graph. 
      indirect arguments).
 4. **AddIterated body form** (`build(SequenceBuilder&, const Iteration&)`; the ring steps once per iteration): removes the
    `% N` tricks for 2 and 3 pass bodies. After it, a ring that adopts existing keys. She has not answered yet.
-5. **OceanFft on a phone (her long-term goal, asked 2026-12-27; not started, not approved).** Pixel 10 Pro, in Chrome, through WebGPU.
+5. **OceanFft on a phone (her long-term goal, asked 2026-12-27; not started, not approved).** Pixel 10 Pro XL, in Chrome, through WebGPU.
    The older plan and the phone pitfalls are in `docs/velox-integration-plan.md` (sections 4 and 5). I measured the shaders:
    - Cooked each of the 15 modules of OceanFft's bundle with `--target=wgsl` (the emscripten tree's host cooker). As they are, 1 of 15
      cooks (`ColorComposite`). WGSL has no read-write `rgba16float` storage texture, and every output is a `RWTexture`.
@@ -151,10 +151,29 @@ simulation graph on its own thread and compute queue beside the editor's graph. 
      `OceanAtmosphere` two `+=` on an output; `SceneTemporal` a `subgroupAdd` in non-uniform control flow; `SceneDeferred`
      `InterlockedOr` on a plain uint; `Quadtree` wave operations with no other path; `OceanRender` the mesh stages are in the same module;
      `NvproPyramid` an array of storage textures; `ImGuiDraw` `@interpolate` on a built-in; `Nv12Conversion` not needed.
-   - Limits: the FFT has 512 threads in a group, and baseline WebGPU allows 256. N = 256 without the fused kernels fits.
+   - Limits: the FFT has 512 threads in a group. Baseline WebGPU allows 256, but her phone allows 1,024, and `WebGpuDeviceStage` gives the
+     device the limits of the adapter. So N = 512 can run there. The frame rate is not measured.
    - C++: the Loom passes hardly touch Vulkan, but their modules link `loom_vulkan`, and `ocean_simulation` links `rhi_system`. ColorPipe's
-     composite, GpuPyramid, ImGui and the app shell are Vulkan only. There is no web input source.
-   - No test of ours has a record of a run on the phone, and `adb` is not on this machine's PATH. Do that first.
+     composite, GpuPyramid, ImGui and the app shell are Vulkan only. `WebInputSource` (`modules/WebPlatform`, 2026-12-27) is the web input source.
+   - **Phone check: DONE 2026-12-27** (PowerVR DXT-48-1536, driver 6967606, Android 17, Chrome 159, no flags). All three web tests
+     pass, with the whole-frame time. Before it, the timer scene failed (`LoomTimer.Light` read 0.066 ms).
+     - The cause is the phone, not Loom: plain JavaScript shows it. When work is queued behind a pass, later timestamps land after that work.
+       Two empty compute passes around a frame are right, also with frames queued behind it. The split between passes is not. Separate command
+       buffers or submits do not help. Only `onSubmittedWorkDone` between passes does.
+     - **Her decision (2026-12-27): whole-frame time on this GPU** (`PassTimers`, `CanTimePasses`: the vendor `img-tec`). To test it on a
+       desktop, make `GPUAdapterInfo.prototype.vendor` return `img-tec` in the page.
+     - **Roadmap, her yes, after OceanFft runs on the phone ("OceanFft: the slideshow: the movie"): a profiling mode** that waits for the GPU
+       after each pass. In JavaScript it read 48 to 51 ms for a 45 ms pass, and 358 to 362 ms for a 358 ms pass. A Tick on the web cannot
+       block, so one graph frame must spread over several Ticks. This would be her first mobile profiler.
+     - **The web `Tick` has no limit on frames in flight** (`FrameSlots` is accepted and not used). A slow frame without a canvas piles up work: my
+       timer test queued minutes of it and hung Chrome on the phone. The test now keeps two frames in flight. For Loom: ask her.
+     - WebGPU features: `shader-f16`, `subgroups` (32 to 128), `subgroup-size-control`, `timestamp-query`, `texture-formats-tier2`, ASTC.
+       32 KB of group memory, 1,024 threads, 8 storage textures, 128 MB storage bindings. No multi-draw, no sampling resource table.
+     - The canvas wants `rgba8unorm` there. Ours has another format, and Chrome warns of an extra copy.
+     - How: `adb` is `Google.PlatformTools` from winget (find it under `%LOCALAPPDATA%/Microsoft/WinGet/Packages` if PATH is old).
+       `adb reverse tcp:8791 tcp:8791`, `adb forward tcp:9333 localabstract:chrome_devtools_remote`, open the page with
+       `am start -a android.intent.action.VIEW -d <url> -p com.android.chrome`, then use the DevTools protocol (Python `websockets`,
+       `origin=None`) for the console and `__ddTest*`. List only our `localhost` tabs: the port shows all of hers.
 
 **Closed. Do not raise again:** the CPU cost of Tick (measured 2026-12-22: 4.5 % of one core in the sphere simulation; she is not
 concerned about it), a cached barrier plan (she refused the risk), retiring `ResourceLifetime`.

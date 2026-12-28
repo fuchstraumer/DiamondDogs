@@ -9,6 +9,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <string_view>
 #include <utility>
 
 namespace loom
@@ -23,22 +24,29 @@ namespace
     // two empty compute passes. Each writes both of its timestamps, because the Emscripten binding does not pass on
     // an index that is left undefined
     constexpr int32_t k_MarkedQueries = 4;
+    // a whole frame has the marks of a Record pass: one before its first command and one after its last
+    constexpr int32_t k_FrameBeginQuery = 0;
+    constexpr int32_t k_FrameEndQuery = 2;
+    constexpr int32_t k_FrameLastQuery = 3;
 
     // WebGPU gives nanoseconds
     double NanosecondsBetween(uint64_t begin, uint64_t end) noexcept;
+    // PowerVR (the Pixel 10) writes the timestamps of a pass after the work that is queued behind it
+    bool CanTimePasses(const wgpu::Device& device);
 
 }
 
-    PassTimers::PassTimers(const wgpu::Device& device, const CompiledData& data)
+    PassTimers::PassTimers(const wgpu::Device& device, const CompiledData& data) :
+        timesPasses{ CanTimePasses(device) }
     {
-        int32_t nextQuery = 0;
+        int32_t nextQuery = timesPasses ? 0 : k_MarkedQueries;
 
         for (size_t passIndex = 0u; passIndex < data.Passes.size(); ++passIndex)
         {
             const CompiledPass& pass = data.Passes[passIndex];
             const bool hasEncoder = pass.Kind != PassKind::Record || pass.AttachmentCount > 0;
             const int32_t count = hasEncoder ? k_EncoderQueries : k_MarkedQueries;
-            const bool fits = nextQuery + count <= k_MaxQueries;
+            const bool fits = timesPasses && nextQuery + count <= k_MaxQueries;
             firstQueries.push_back(fits ? nextQuery : -1);
             lastQueries.push_back(fits ? nextQuery + count - 1 : -1);
             hashes.push_back(rhi::HashGpuTimerName(data.Frozen.Passes[passIndex].Key.Name));
@@ -81,6 +89,19 @@ namespace
         queries.Destroy();
     }
 
+    bool PassTimers::TimesPasses() const noexcept
+    {
+        return timesPasses;
+    }
+
+    void PassTimers::BeginFrame(const wgpu::CommandEncoder& encoder) const
+    {
+        if (!timesPasses)
+        {
+            writeEmptyPass(encoder, k_FrameBeginQuery);
+        }
+    }
+
     std::optional<wgpu::PassTimestampWrites> PassTimers::WritesOf(int32_t pass_index) const noexcept
     {
         if (firstQueries[pass_index] < 0)
@@ -118,6 +139,11 @@ namespace
         if (recorded == nullptr)
         {
             return;
+        }
+
+        if (!timesPasses)
+        {
+            writeEmptyPass(encoder, k_FrameEndQuery);
         }
 
         recorded->Submission = static_cast<uint64_t>(frame_index);
@@ -186,7 +212,19 @@ namespace
         block.TopLevelNanoseconds = 0.0;
         block.DroppedScopes = 0u;
 
-        for (const int32_t passIndex : readback.Runs)
+        if (timesPasses)
+        {
+            readPasses(stamps, readback.Runs, block);
+        }
+        else
+        {
+            block.TopLevelNanoseconds = NanosecondsBetween(stamps[k_FrameBeginQuery], stamps[k_FrameLastQuery]);
+        }
+    }
+
+    void PassTimers::readPasses(std::span<const uint64_t> stamps, std::span<const int32_t> runs, rhi::GpuTimingBlock& block) const
+    {
+        for (const int32_t passIndex : runs)
         {
             if (firstQueries[passIndex] < 0)
             {
@@ -223,6 +261,13 @@ namespace
     {
         // WebGPU does not promise that timestamps rise
         return end > begin ? static_cast<double>(end - begin) : 0.0;
+    }
+
+    bool CanTimePasses(const wgpu::Device& device)
+    {
+        wgpu::AdapterInfo info{};
+        const bool hasInfo = device.GetAdapterInfo(&info) == wgpu::Status::Success;
+        return !hasInfo || std::string_view{ info.vendor } != "img-tec";
     }
 
 }

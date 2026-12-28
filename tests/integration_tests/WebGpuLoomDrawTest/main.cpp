@@ -63,7 +63,8 @@
 //    Realize refuses a Record pass with targets of two sizes, and one that reads a predicate.
 //  - Count: CountScene's two DrawIndirectCount passes, or Realize's refusal on a device without DrawIndirectCount.
 //  - Import: LoomImportPasses' graph into an imported image of unknown extent, and then into a larger one.
-//  - Timers: TimerScene's passes with PassTimestamps::On, each time on its own pass. Every other scene has them Off.
+//  - Timers: TimerScene's passes with PassTimestamps::On, each time on its own pass, or one for the frame on
+//    PowerVR. Every other scene has them Off.
 //  - Canvas: the first graph, always on SinglePath, into the page's canvas, read back through a 2D canvas, so the check sees what the browser
 //    shows, and through a Record pass that copies the canvas's own texture. The canvas shrinks and grows: each time the
 //    images follow only after the settle time.
@@ -80,6 +81,8 @@ constexpr loom::Extent2D k_ScreenExtent{ .Width = k_Size, .Height = k_Size };
 constexpr int32_t k_LitTicks = 4;
 constexpr int32_t k_FallbackTicks = 2;
 constexpr int32_t k_TimedFrames = 6;
+// a phone takes 0.4 s for a timed frame, and Tick does not wait: without a limit, minutes of work pile up on its GPU
+constexpr int32_t k_MaxTimedFramesInFlight = 2;
 constexpr int32_t k_MaxTimerTicks = 600;
 constexpr int32_t k_MaxWaitTicks = 6000;
 constexpr double k_DeltaSeconds = 1.0 / 60.0;
@@ -157,6 +160,8 @@ struct AppState
     size_t ImportIndex{ 0u };       // into loom_import::k_Extents
     uint64_t TimedSubmission{ 0u };     // the newest frame whose times were checked
     int32_t TimedFrames{ 0 };
+    // the work-done callbacks have a share
+    std::shared_ptr<int32_t> TimedFramesInFlight{ std::make_shared<int32_t>(0) };
     int32_t SubmittedTicks{ 0 };
     int32_t WaitTicks{ 0 };
 };
@@ -1086,10 +1091,20 @@ void StepStartTimers(AppState& state)
 // The times of a frame arrive some Ticks after it
 void StepTickTimers(AppState& state)
 {
-    if (!TickOnce(state, k_DeltaSeconds))
+    if (*state.TimedFramesInFlight >= k_MaxTimedFramesInFlight || !TickOnce(state, k_DeltaSeconds))
     {
         return;
     }
+
+    ++*state.TimedFramesInFlight;
+    const std::shared_ptr<int32_t> inFlight = state.TimedFramesInFlight;
+
+    const auto onWorkDone = [inFlight](wgpu::QueueWorkDoneStatus, wgpu::StringView)
+    {
+        --*inFlight;
+    };
+
+    state.View.Device.GetQueue().OnSubmittedWorkDone(wgpu::CallbackMode::AllowSpontaneous, onWorkDone);
 
     const std::optional<rhi::GpuTimingBlock> timings = state.Graph->LatestTimings();
     const bool hasTimestamps = state.View.Device.HasFeature(wgpu::FeatureName::TimestampQuery);
@@ -1119,7 +1134,7 @@ void StepTickTimers(AppState& state)
         return;
     }
 
-    const std::string failure = loom_timer::CheckTimings(*timings);
+    const std::string failure = loom_timer::CheckTimings(*timings, state.View.Device);
 
     if (!failure.empty())
     {
