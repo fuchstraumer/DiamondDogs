@@ -9,8 +9,28 @@
 
 namespace cc
 {
+    void KindRegistry::SetGpuIdentity(GpuIdentity identity)
+    {
+        assert(!frozen && "SetGpuIdentity after Freeze");
+        assert((gpu == GpuIdentity{} || gpu == identity) && "one registry is for one card and one driver");
+
+        gpu = std::move(identity);
+    }
+
+    const GpuIdentity& KindRegistry::Gpu() const noexcept
+    {
+        return gpu;
+    }
+
     void KindRegistry::Freeze() noexcept
     {
+        [[maybe_unused]] const auto storesGpuResults = [](const KindOps& kind)
+        {
+            return kind.StoreUsage == StoreUse::Disk && kind.GpuUsage != GpuUse::NoGpu;
+        };
+        assert((!gpu.Card.empty() || std::ranges::none_of(kinds, storesGpuResults)) &&
+               "without a GpuIdentity, another card or driver would load these results: call SetGpuIdentity");
+
         frozen = true;
     }
 

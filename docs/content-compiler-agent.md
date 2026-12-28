@@ -44,11 +44,13 @@ Do not copy those documents here. `docs/audit.md` gets one pointer line per sess
 
 ### Resume here
 
-1. **Section 7 comes first, then tectonics (her decision, 2026-12-28).** Section 10 has the order. Steps A, B and C are built (2026-12-28); she reviews C. **Next is D, on her word:** the
-   store's index in memory, compression by the OS, and the driver rule. Her answer is still open on one part of it: the driver in the recipe key (section 10, "How to build it").
+1. **Section 7 comes first, then tectonics (her decision, 2026-12-28).** Section 10 has the order. Steps A to D are built (2026-12-28); she reviews C and D. **Next: a talk with her about E (GPU islands) and F (graphs that grow).** She decides
+   how much of them comes before tectonics.
+   - **Open question to her (2026-12-28): committed results that are not on disk are never freed.** She asked for a "consume" step, a copy or a move. My pick: a commit lasts as long as its
+     graph is open, and after that the result is like any old step. `Root::Take` (move if nobody else holds it, or else copy) comes with the first app that needs it. Not built.
+   - **For the owners of the `planet.*` kinds:** the climate kinds boot a device, but look like CPU kinds. They must state `GpuUsage` before one of them is stored on disk. Not sent.
    - **Later, not a priority (her note, 2026-12-28): split `src/Executor.cpp`** (about 1,700 lines). Seams that I see: the life of results and recipes (unused list, writes, sweep), the start of
      runs (memory queue, `runNode`), and `Root`.
-   - **Left open by step C:** `Committed` results that are not on disk are never freed, also when their graph is closed. A rule for that is hers.
    - **`workstream0` is merged (2026-12-28, `07288a94`), with Loom's `CancelTrigger`.** I did it on her word, with steps A and B in a stash. They are back in the working
      tree on top of the merge, and she reviews them there.
    - **`CancelTrigger` is in use, and committed (`cf28d1e7`).** `EndRun` cancels for each failed run that was triggered. Our wait stays (`HISTORY.md`, CC-GPU-05). Scenario 13 of
@@ -99,8 +101,8 @@ bad `cc.Source` node in a graph file, the root that keeps its outputs after its 
 | Source files | `cc.Source`, `SourceTable`, `Artifact::ReadBytes`, `"file"` in graph files. The key is the hash of the contents. |
 | `WorkerThreads` | In `foundation/async`: `co_await workers.Run(work)`, no lock. `Executor::UseWorkers`, `Context::Workers`. |
 
-**Last results**, of 2026-12-28 on the merge `07288a94` with steps A and B (clang-cl Debug, `build/ninja-clang-cl`, zero validation messages): `content_compiler_tests` 259,
-`foundation_tests` 413, `loom_tests` 383, `planet_patch_tests` 29, `ContentGpuTest` fourteen scenarios, `rhi_system_tests` 69, the climate kinds test, `LoomImageTest`, `LoomIterateTest`, `LoomComputeTest`,
+**Last results**, of 2026-12-28 on the merge `07288a94` with steps A and B (clang-cl Debug, `build/ninja-clang-cl`, zero validation messages): `content_compiler_tests` 270,
+`foundation_tests` 414, `loom_tests` 383, `planet_patch_tests` 29, `ContentGpuTest` fourteen scenarios, `rhi_system_tests` 69, the climate kinds test, `LoomImageTest`, `LoomIterateTest`, `LoomComputeTest`,
 `LoomDrawTest`, `LoomMeshTest`. Before the cancel: `LoomAsyncTest`, `LoomThreadsTest`. The PlanetGen programs and `ContentCooker` build. `agent_tools_tests` was last run before the merge (68). **MSVC was not run, and Release was not run.**
 
 ### Built before, committed
@@ -463,11 +465,11 @@ Done: item 6 (`Quality`), the tags of item 2, and steps A and B below (2026-12-2
 | A | **The crash with two equal GPU nodes** (section 8, item 1), and the same recipe in two programs. First a test that crashes: it was found by reading and never seen. | The only known crash |
 | B | **Item 3, a `Recorded` state.** A GPU run counts as done when it is recorded. If the GPU fails later, `cc` still says "succeeded". With it: GPU field kinds must state their memory, and the memory stays held until the GPU has finished. | Wrong results that look right. Do it with A: both change how `GpuBatch` maps recipes to nodes |
 | C | **Done 2026-12-28** (`HISTORY.md`, CC-EXEC-11). Item 4, recipes of a scrub are freed. | |
-| D | **Item 7, the store.** An index in memory in place of a scan of the folder after each write. `LruCache` limits a count of entries, and the store needs bytes and pins. Files compressed by the OS (`StorageIntent::Compressed`, new in `foundation`): the store writes plain files today, so a compressed checkpoint grows to full size when it is copied in. Also compare the card and driver (`Origin`) for GPU results. | The tectonics store needs the second half |
+| D | **Done 2026-12-28** (`HISTORY.md`, CC-STORE-03 to 05). Item 7: the index of the store, compression, the card and driver in the key. | |
 | E | **Item 1, GPU islands,** CPU to GPU edges, and `GpuImageShape` for real formats, mips, layers, buffers and sampled reads. | A large design. It needs a talk with her first, and noise graphs as the consumer |
 | F | **Item 5, graphs that grow while they run.** | Design only, until planet tiles need it. Rule: if two ways to expand can give other bits, the choice is in the key |
 
-**Order: D, then a talk about E and F.** E is a large design and F is design only, so she decides at that point how much of them comes before tectonics.
+**Next: a talk about E and F.** E is a large design and F is design only, so she decides at that point how much of them comes before tectonics.
 No app runs an `Executor` or a `GpuBatch` today (checked 2026-12-28), so only tests reach this code.
 
 ### Results of another card or driver (part of D)
@@ -478,7 +480,7 @@ No app runs an `Executor` or a `GpuBatch` today (checked 2026-12-28), so only te
 planet and not a more correct one, and a kept checkpoint is still a valid start. Two different cards never share a result. She called it "the correct path", and was glad that planets
 showed this case before the opposite became an invariant.
 
-**How to build it (my proposal; she has not commented on this part):** put the driver in the recipe key of the kinds that keep the default, and compare nothing in the store.
+**How it is built (she agreed, 2026-12-28):** the driver is in the recipe key of the kinds that keep the default, and the store compares nothing.
 
 - Everything below such a result misses too, CPU kinds included. A comparison in the store would leave those old.
 - An old result keeps its own key. So a new run cannot overwrite a file that has a name, and a return to the old driver finds the old results.

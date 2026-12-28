@@ -79,6 +79,8 @@ endif()
 # only a Win32 source exists today; another platform adds one source file beside it
 if(WIN32)
     set(foundation_io_source_files
+        "include/io/FileStorage.hpp"
+        "src/io/FileStorageWin32.cpp"
         "include/io/MappedFile.hpp"
         "src/io/MappedFileWin32.cpp"
         "include/io/UserFolders.hpp"

@@ -34,6 +34,17 @@ namespace cc
         Recorded,
     };
 
+    // What a result owes to the GPU, and so which part of the GpuIdentity is in its recipe key. Another card never shares
+    // a result. The default for a kind that touches the GPU is CardAndDriver: a new driver makes the result again.
+    enum class GpuUse : uint8_t
+    {
+        Invalid = 0,
+        NoGpu,
+        CardAndDriver,
+        // For a result that a new driver would make different, but not more correct: a long simulation, for example.
+        CardOnly,
+    };
+
     enum class ArtifactKind : uint8_t
     {
         Invalid = 0,

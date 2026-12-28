@@ -31,6 +31,7 @@ For design rationale, subtle executor invariant proofs, GPU retirement traps, an
 | `src/NodeRow.hpp` | The states of a row as types, and every legal move between them (`k_IsLegalMove`). |
 | `src/MemoryQueue.*` | Decides which runs that need GPU memory or RAM may start, so that together they fit both budgets. |
 | `include/ArtifactTable.hpp`, `ArtifactStore.hpp`, `src/WriteWholeFile*.cpp` | Ref-counted in-memory artifact table and persistent disk cache (`.ccresult`, mapped/stream writers). |
+| `src/ResultIndex.*` | The results of the store on disk, in the order of their last use. |
 | `include/FieldKinds.hpp` | Built-in 2D float-grid CPU kinds (`field.Const`, `field.ScaleBias`, `field.Add`). |
 | `gpu/include/GpuKindTypes.hpp`, `GpuKind.hpp`, `GpuBatch.hpp`, `GpuFieldKinds.hpp` | `content_compiler_gpu`: Loom-backed `GpuProgram` per graph shape, async record/tick batch, and `gpufield.*` kinds. |
 
@@ -84,6 +85,7 @@ registry.Freeze();
 - **Optional opt-ins on the kind struct:**
   - `StopUsage`: defaults to `StopUse::RunsToEnd`. Set `StopUse::StopsEarly` to enable cooperative cancellation.
   - `StoreUsage`: set `StoreUse::Disk` to cache results in `ArtifactStore` (compile-time restricted to `CpuBytes` outputs only).
+  - `GpuUsage`: which part of the GPU identity is in the key (see "Another Card or Driver").
   - `GpuInputUsage`: defaults to `GpuInputUse::Submitted`: the run starts when the GPU has the work that makes its GPU inputs. `Recorded` is for kinds that record into the same `GpuBatch`, and every `GpuKind` must have it.
   - `static uint64_t GpuMemoryBytes(const Params&, const Inputs&)`: the GPU memory that one run needs, computed from its parameters and its finished inputs. The run waits until that fits the budget. A wrong signature does not compile.
   - `static uint64_t RamBytes(const Params&, const Inputs&)`: the same for RAM. A kind that starts a program states the RAM of that program.
@@ -99,12 +101,29 @@ Every recipe's canonical byte stream encodes, in order:
 1. Domain, encoding version, kind name, and kind version.
 2. The kind's `Params`.
 3. Connected input slots in declared slot order: `(slot name, input recipe key, producer output name)`. Disconnected optional slots are omitted.
+4. Only for a kind that uses the GPU: the card, and the driver unless the kind keeps its results over a driver change (see "Another Card or Driver").
 
 Keys hash the **output name** (not index), so reordering a kind's `Outputs` preserves cache keys while renaming an output invalidates them. Ingestion resolves names to indices (`RecipeInputRef::Output`) for fast execution.
 
 `RecipeTable` hashes canonical bytes with XXH3-128 and compares full canonical bytes on every lookup: matching bytes return the existing `RecipeId`; differing bytes with the same hash raise `KeyCollision` without merging. References from `Get()` are valid until the recipe is freed.
 
 There is no built-in preview or final quality. A kind that can work at several resolutions has the resolution in its `Params`, so each resolution is a recipe of its own.
+
+### Another Card or Driver (`GpuUse`)
+
+The rule: make a result again when the old one can be *wrong*, and keep it when it is only *not repeatable*. Two models of card never share a result.
+
+| `GpuUsage` of the kind | In the key | A new driver |
+|---|---|---|
+| `NoGpu` | nothing | changes nothing |
+| `CardAndDriver` | the card and the driver | makes the result again |
+| `CardOnly` | the card | changes nothing. For a long simulation, where another driver gives another result and not a better one |
+
+- **The default** is `CardAndDriver` for a kind with a GPU slot, a GPU output or `GpuMemoryBytes`, and `NoGpu` for the others. A kind that touches the GPU and states `NoGpu` does not compile.
+- **A kind that hides its GPU work must state it.** A kind that starts a program which uses the GPU, or that boots a device itself, looks like a CPU kind.
+- **What reads such a result has a new key too**, CPU kinds included, because the keys of the inputs are in its key.
+- **An old result keeps its own key.** A return to the old driver finds it, and a result with a name is never overwritten.
+- `RegisterGpuKind` gives the registry its `GpuIdentity`. Without a `GpuBatch`, call `KindRegistry::SetGpuIdentity` before `Freeze()`. `Freeze()` asserts if a kind stores GPU results on disk and there is no identity.
 
 ### How Long a Recipe Lives
 
@@ -322,8 +341,10 @@ executor.UseStore(**store);
 
 - **Format (`<key>.ccresult`):** Header, output table, canonical recipe bytes, human-readable `Origin`, and 64-byte-aligned output payloads. Written atomically via `.part` (`Open` cleans orphaned `.part` files).
 - **Load & write rules:** Rows of `StoreUse::Disk` kinds are written when they are `Committed`, or when the transient budget is about to free them (offloaded to workers if available, where a long run can delay the write; `Idle()` stays false until writes finish; write failures record `LastProblem` without failing the result). `Load` verifies header hash and recipe bytes byte-for-byte, maps outputs zero-copy, and touches mtime for LRU; `Verify()` additionally hashes output payloads.
-- **Free disk space:** a write must leave `MinFreeDiskBytes` free (default 10 GiB). If it does not fit, the oldest unnamed results are deleted, but only if that makes enough room. Otherwise the write fails with `NotEnoughDiskSpace` and deletes nothing. Another program, or a second write, can take the space after the check. The file is therefore created at its full size, and a full disk fails there.
-- **Eviction & pins:** Unnamed entries exceeding `MaxUnnamedBytes` evict oldest-first at `Open` and after each write (the just-written file is always kept). `AddName` permanently pins a key via a small name file (excluded from the budget; remove before reassigning). If any name file is unreadable, eviction aborts safely.
+- **Free disk space:** a write must leave `MinFreeDiskBytes` free (default 10 GiB). If it does not fit, the oldest unnamed results are deleted, but only if that makes enough room. Otherwise the write fails with `NotEnoughDiskSpace` and deletes nothing. Another program, or a second write, can take the space after the check. The file is therefore created at its full size, and a full disk fails there. For the same reason a file is compressed after it is written, and not while.
+- **Compression (`CompressFiles`, on by default):** the file system compresses each result of 64 KiB or more after it is written, on the worker thread (NTFS; other platforms store it plain). The limit counts the bytes on the disk.
+- **Eviction & pins:** Unnamed entries exceeding `MaxUnnamedBytes` evict oldest-first at `Open` and after each write (the just-written file is always kept). `AddName` permanently pins a key via a small file in the folder `names` (excluded from the budget; remove before reassigning). If any name file is unreadable, eviction aborts safely. The store lists its folder once, in `Open`, and then keeps an index in memory (`StoreCounts::FolderScans`).
+- **Two stores on one folder** are safe: the names are read again before a delete, and a file that is gone is a miss. Each store counts only the results that it knows, so together they can exceed the limit until the next `Open`.
 
 ### Built-In CPU Field Kinds (`FieldKinds.hpp`)
 
@@ -384,7 +405,7 @@ The CPU core never touches Vulkan types: `Artifact::Gpu` holds an opaque `GpuArt
 - **What still grows in a long session:** `Committed` results that are not on disk, with their recipes, and one `GpuProgram` for each change of the structure of a graph.
 - **Non-`const` type-identity token:** `ParamsTypeIdentity<P>()` intentionally uses a non-`const` static variable so MSVC/clang-cl ICF cannot fold identical `const` tokens from distinct parameter structs to the same address.
 - **Windows file locking (`SourceTable` and `ArtifactStore`):** Memory-mapped files stay open on Windows, preventing external processes from overwriting a live source file or deleting an actively displayed `.ccresult` file. Write new runs to a new folder or destroy `SourceTable` first.
-- **Disk cache `Version` & `Origin` discipline:** `ArtifactStore` outlives the process and does **not** include `Origin` in the cache key. Always bump `Kind::Version` (or hash external binaries into the key) when output semantics change, and never copy a store across different GPUs/drivers (transfer results as `cc.Source` files instead).
+- **Disk cache and `Version`:** `ArtifactStore` outlives the process. Always bump `Kind::Version` (or hash external binaries into the key) when output semantics change. `Origin` is only a text for people: nothing compares it.
 - **Double JSON parse of `params`:** `ReadGraphJson` parses with `nlohmann::json`, then re-serializes each node's `params` to text for `DecodeJsonErased` (acceptable for graphs of hundreds of nodes in v0).
 - **A CPU kind with a GPU input** starts when the GPU has the work, not when it has finished. It must wait for `GpuArtifactFacts::Ready` itself.
 - **GPU v0 layout and boundary conventions:** All GPU field images are `R32Float` bound as `RWTexture2D` (`ReadOnly` for inputs) so they always rest in `General` (`ComputeShaderUAV`) between submits. Sampled reads (`ShaderReadOnly`) are not yet supported. `AddProgram` rejects CPU nodes feeding GPU nodes directly.

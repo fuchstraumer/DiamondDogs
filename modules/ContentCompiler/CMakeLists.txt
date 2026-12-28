@@ -21,6 +21,7 @@ set(CONTENT_COMPILER_HEADERS
     "${CMAKE_CURRENT_SOURCE_DIR}/src/MoveIntoPlace.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/NodeRow.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/OpenSourceFile.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/ResultIndex.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/WriteWholeFile.hpp"
 )
 
@@ -42,6 +43,7 @@ set(CONTENT_COMPILER_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ParamsBox.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/RecipeHold.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/RecipeTable.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/ResultIndex.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/SourceKind.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/SourceTable.cpp"
 )

@@ -3,6 +3,7 @@
 #include "ExecutorTypes.hpp"
 #include "MoveIntoPlace.hpp"
 #include "OpenSourceFile.hpp"
+#include "ResultIndex.hpp"
 #include "SourceTable.hpp"
 #include "WriteWholeFile.hpp"
 #include "content/HashSink.hpp"
@@ -31,19 +32,6 @@
 #include <utility>
 #include <vector>
 
-namespace cc
-{
-
-struct StoredFile
-{
-    std::filesystem::path Path;
-    foundation::content::RecipeKey Key;
-    uint64_t Size{ 0 };
-    std::filesystem::file_time_type LastUsed;
-};
-
-}
-
 namespace
 {
     using foundation::content::RecipeKey;
@@ -58,6 +46,10 @@ namespace
     // Prefix also avoids reserved Windows device names such as "CON" or "NUL".
     constexpr std::string_view k_NamePrefix = "name-";
     constexpr std::string_view k_NameExtension = ".txt";
+    // A folder of their own, so that reading the names does not list every result.
+    constexpr std::string_view k_NamesFolder = "names";
+    // NTFS compresses units of 64 KiB, so a smaller file gains almost nothing.
+    constexpr uint64_t k_MinBytesToCompress = 64 * 1024;
 
     // Layout: [StoredHeader, StoredOutput[], recipe bytes, origin bytes] (the "head"), then 64-byte-aligned payloads.
     struct StoredHeader
@@ -86,6 +78,13 @@ namespace
     static_assert(std::has_unique_object_representations_v<StoredHeader> && sizeof(StoredHeader) == 72);
     static_assert(std::has_unique_object_representations_v<StoredOutput> && sizeof(StoredOutput) == 32);
 
+    struct StoredFile
+    {
+        RecipeKey Key;
+        uint64_t DiskBytes{ 0 };
+        std::filesystem::file_time_type LastUsed;
+    };
+
     struct StoredHead
     {
         std::vector<StoredOutput> Outputs;
@@ -102,7 +101,6 @@ namespace
 
     [[nodiscard]] uint64_t AlignUp(uint64_t value) noexcept;
     [[nodiscard]] StoredLayout LayoutOf(const cc::StoreEntry& entry, size_t origin_size);
-    [[nodiscard]] uint64_t TotalSize(std::span<const cc::StoredFile> files) noexcept;
     template<typename T>
     void AppendObject(std::vector<std::byte>& bytes, const T& value);
     [[nodiscard]] foundation::content::Hash128 HashHead(StoredHeader header, std::span<const std::byte> rest);
@@ -113,7 +111,8 @@ namespace
     [[nodiscard]] std::string TextOf(const std::filesystem::path& path);
     [[nodiscard]] std::filesystem::path UnfinishedPathOf(const std::filesystem::path& target);
     // Matches strictly 32-hex-char .ccresult filenames so unrelated files in Folder are never evicted.
-    [[nodiscard]] std::vector<cc::StoredFile> ListResults(const std::filesystem::path& folder);
+    [[nodiscard]] std::optional<RecipeKey> KeyOfFile(std::string_view file_name);
+    void RemoveFiles(std::span<const std::filesystem::path> paths);
 }
 
 namespace cc
@@ -169,7 +168,7 @@ std::expected<std::unique_ptr<ArtifactStore>, Diagnostic> ArtifactStore::Open(St
     }
 
     std::unique_ptr<ArtifactStore> store{ new ArtifactStore{ std::move(options) } };
-    store->removeUnfinishedFiles();
+    store->readFolder();
     store->deleteOverLimit(RecipeKey{});
 
     return store;
@@ -183,6 +182,14 @@ StoreResult<std::vector<Artifact>> ArtifactStore::Load(const RecipeKey& key, std
 
     if (!file.has_value())
     {
+        std::error_code error;
+
+        // another process can have deleted it
+        if (index->Contains(key) && !std::filesystem::exists(path, error))
+        {
+            index->Remove(key);
+        }
+
         ++counts.Misses;
         return std::unexpected(StoreError::Missing);
     }
@@ -220,7 +227,13 @@ StoreResult<std::vector<Artifact>> ArtifactStore::Load(const RecipeKey& key, std
         outputs.push_back(std::move(artifact));
     }
 
-    // Touch mtime for LRU eviction order in deleteOverLimit().
+    // A result of another process is not in the index yet.
+    if (!index->Touch(key))
+    {
+        index->Add(key, detail::DiskBytesOf(path));
+    }
+
+    // The next Open() takes the order of use from the file times.
     std::error_code ignored;
     std::filesystem::last_write_time(path, std::filesystem::file_time_type::clock::now(), ignored);
     ++counts.Hits;
@@ -250,14 +263,13 @@ StoreError ArtifactStore::MakeRoomFor(const StoreEntry& entry, uint64_t availabl
     // the reserve may already be broken, and the file and the reserve can both be any number
     const uint64_t brokenReserve = options.MinFreeDiskBytes > available_bytes ? options.MinFreeDiskBytes - available_bytes : 0;
     const uint64_t missing = brokenReserve + (fileSize - usable);
-    const std::optional<std::vector<StoredFile>> files = listUnnamed();
 
-    if (!files.has_value() || missing < brokenReserve || TotalSize(*files) < missing)
+    if (!readNames() || missing < brokenReserve || index->UnnamedBytes() < missing)
     {
         return StoreError::NotEnoughDiskSpace;
     }
 
-    return deleteOldest(*files, missing, RecipeKey{}) >= missing ? StoreError::Success : StoreError::NotEnoughDiskSpace;
+    return deleteOldest(missing, RecipeKey{}) >= missing ? StoreError::Success : StoreError::NotEnoughDiskSpace;
 }
 
 StoreError ArtifactStore::Write(const StoreEntry& entry) const
@@ -322,6 +334,11 @@ StoreError ArtifactStore::Write(const StoreEntry& entry) const
         return StoreError::CannotWrite;
     }
 
+    if (options.CompressFiles && layout.FileSize >= k_MinBytesToCompress)
+    {
+        detail::CompressIfPossible(unfinished);
+    }
+
     if (detail::MoveIntoPlace(unfinished, target))
     {
         return StoreError::Success;
@@ -345,6 +362,7 @@ void ArtifactStore::FinishWrite(const RecipeKey& key, StoreError result)
     }
 
     ++counts.Writes;
+    index->Add(key, detail::DiskBytesOf(entryPath(key)));
     deleteOverLimit(key);
 }
 
@@ -393,6 +411,7 @@ StoreError ArtifactStore::AddName(std::string_view name, const RecipeKey& key)
         return StoreError::Missing;
     }
 
+    std::filesystem::create_directories(namesFolder(), error);
     const std::filesystem::path path = namePath(name);
 
     // Refuse overwriting an existing pin so the previously named result cannot silently lose protection.
@@ -428,7 +447,15 @@ StoreError ArtifactStore::AddName(std::string_view name, const RecipeKey& key)
         return StoreError::CannotWrite;
     }
 
-    return detail::MoveIntoPlace(unfinished, path) ? StoreError::Success : StoreError::CannotWrite;
+    if (!detail::MoveIntoPlace(unfinished, path))
+    {
+        return StoreError::CannotWrite;
+    }
+
+    // If this fails, nothing is deleted until the names can be read again.
+    [[maybe_unused]] const bool isRead = readNames();
+
+    return StoreError::Success;
 }
 
 StoreError ArtifactStore::RemoveName(std::string_view name)
@@ -446,6 +473,8 @@ StoreError ArtifactStore::RemoveName(std::string_view name)
         return StoreError::CannotDelete;
     }
 
+    [[maybe_unused]] const bool isRead = readNames();
+
     return removed ? StoreError::Success : StoreError::Missing;
 }
 
@@ -453,7 +482,14 @@ StoreResult<std::vector<StoredName>> ArtifactStore::Names() const
 {
     std::vector<StoredName> names;
     std::error_code error;
-    std::filesystem::directory_iterator files{ options.Folder, error };
+
+    // AddName() makes the folder
+    if (!std::filesystem::exists(namesFolder(), error) && !error)
+    {
+        return names;
+    }
+
+    std::filesystem::directory_iterator files{ namesFolder(), error };
 
     for (; !error && files != std::filesystem::directory_iterator{}; files.increment(error))
     {
@@ -498,9 +534,12 @@ const std::optional<Diagnostic>& ArtifactStore::LastProblem() const noexcept
     return lastProblem;
 }
 
-ArtifactStore::ArtifactStore(StoreOptions options) : options{ std::move(options) }
+ArtifactStore::ArtifactStore(StoreOptions options)
+    : options{ std::move(options) }, index{ std::make_unique<ResultIndex>() }
 {
 }
+
+ArtifactStore::~ArtifactStore() = default;
 
 std::filesystem::path ArtifactStore::entryPath(const RecipeKey& key) const
 {
@@ -509,53 +548,71 @@ std::filesystem::path ArtifactStore::entryPath(const RecipeKey& key) const
 
 std::filesystem::path ArtifactStore::namePath(std::string_view name) const
 {
-    return options.Folder / std::format("{}{}{}", k_NamePrefix, name, k_NameExtension);
+    return namesFolder() / std::format("{}{}{}", k_NamePrefix, name, k_NameExtension);
 }
 
-void ArtifactStore::removeUnfinishedFiles() const
+std::filesystem::path ArtifactStore::namesFolder() const
 {
+    return options.Folder / k_NamesFolder;
+}
+
+void ArtifactStore::readFolder()
+{
+    ++counts.FolderScans;
+    std::vector<StoredFile> results;
     std::vector<std::filesystem::path> unfinished;
-    std::error_code error;
-    std::filesystem::directory_iterator files{ options.Folder, error };
 
-    for (; !error && files != std::filesystem::directory_iterator{}; files.increment(error))
+    for (const std::filesystem::path& folder : { options.Folder, namesFolder() })
     {
-        const std::string fileName = TextOf(files->path().filename());
-        const bool isOurs = fileName.contains(k_EntryExtension) || fileName.starts_with(k_NamePrefix);
+        std::error_code error;
+        std::filesystem::directory_iterator files{ folder, error };
 
-        if (isOurs && fileName.ends_with(k_UnfinishedExtension))
+        for (; !error && files != std::filesystem::directory_iterator{}; files.increment(error))
         {
-            unfinished.push_back(files->path());
+            const std::string fileName = TextOf(files->path().filename());
+            const bool isOurs = fileName.contains(k_EntryExtension) || fileName.starts_with(k_NamePrefix);
+
+            if (isOurs && fileName.ends_with(k_UnfinishedExtension))
+            {
+                unfinished.push_back(files->path());
+                continue;
+            }
+
+            const std::optional<RecipeKey> key = KeyOfFile(fileName);
+            std::error_code timeError;
+            const std::filesystem::file_time_type lastUsed = files->last_write_time(timeError);
+
+            if (key.has_value() && !timeError)
+            {
+                results.push_back(StoredFile{ *key, detail::DiskBytesOf(files->path()), lastUsed });
+            }
         }
     }
 
-    for (const std::filesystem::path& path : unfinished)
+    RemoveFiles(unfinished);
+    std::ranges::sort(results, {}, &StoredFile::LastUsed);
+
+    for (const StoredFile& result : results)
     {
-        // Fails harmlessly if another process currently holds the .part file open.
-        std::error_code ignored;
-        std::filesystem::remove(path, ignored);
+        index->Add(result.Key, result.DiskBytes);
     }
 }
 
 void ArtifactStore::deleteOverLimit(const RecipeKey& newest)
 {
-    const std::optional<std::vector<StoredFile>> files = listUnnamed();
-
-    if (!files.has_value())
+    if (index->UnnamedBytes() <= options.MaxUnnamedBytes || !readNames())
     {
         return;
     }
 
-    const uint64_t total = TotalSize(*files);
-
-    if (total > options.MaxUnnamedBytes)
+    if (index->UnnamedBytes() > options.MaxUnnamedBytes)
     {
         // The entry that was just written stays, even if it alone exceeds MaxUnnamedBytes.
-        deleteOldest(*files, total - options.MaxUnnamedBytes, newest);
+        deleteOldest(index->UnnamedBytes() - options.MaxUnnamedBytes, newest);
     }
 }
 
-std::optional<std::vector<StoredFile>> ArtifactStore::listUnnamed()
+bool ArtifactStore::readNames()
 {
     const StoreResult<std::vector<StoredName>> names = Names();
 
@@ -563,45 +620,52 @@ std::optional<std::vector<StoredFile>> ArtifactStore::listUnnamed()
     if (!names.has_value())
     {
         reportProblem(std::format("a name file in \"{}\" cannot be read, so no old result is deleted",
-                                  TextOf(options.Folder)));
-        return std::nullopt;
+                                  TextOf(namesFolder())));
+        return false;
     }
 
-    std::vector<StoredFile> files = ListResults(options.Folder);
-    const auto hasName = [&](const StoredFile& file)
-    {
-        return std::ranges::contains(*names, file.Key, &StoredName::Key);
-    };
-    std::erase_if(files, hasName);
-    std::ranges::sort(files, {}, &StoredFile::LastUsed);
+    std::vector<RecipeKey> keys;
+    keys.reserve(names->size());
 
-    return files;
+    for (const StoredName& name : *names)
+    {
+        keys.push_back(name.Key);
+    }
+
+    index->SetNamed(keys);
+
+    return true;
 }
 
-uint64_t ArtifactStore::deleteOldest(std::span<const StoredFile> files, uint64_t bytes_to_free, const RecipeKey& kept)
+uint64_t ArtifactStore::deleteOldest(uint64_t bytes_to_free, const RecipeKey& kept)
 {
     uint64_t freed = 0;
+    auto next = index->Results().begin();
 
-    for (const StoredFile& file : files)
+    while (next != index->Results().end() && freed < bytes_to_free)
     {
-        if (freed >= bytes_to_free)
-        {
-            break;
-        }
+        // Remove() ends the life of the element, so the iterator moves on first.
+        const IndexedResult result = *next;
+        ++next;
 
-        if (file.Key == kept)
+        if (result.Key == kept || index->IsNamed(result.Key))
         {
             continue;
         }
 
         std::error_code error;
+        const bool removed = std::filesystem::remove(entryPath(result.Key), error);
 
-        // On Windows remove() fails while mapped in a viewer; skip and retry on a later sweep.
-        if (std::filesystem::remove(file.Path, error))
+        // On Windows remove() fails while mapped in a viewer; it stays in the index for a later write.
+        if (error)
         {
-            freed += file.Size;
-            ++counts.Deleted;
+            continue;
         }
+
+        // Without an error, another process deleted it before, and its space is free too.
+        counts.Deleted += removed ? 1 : 0;
+        freed += result.Bytes;
+        index->Remove(result.Key);
     }
 
     return freed;
@@ -642,18 +706,6 @@ namespace
         }
 
         return layout;
-    }
-
-    uint64_t TotalSize(std::span<const cc::StoredFile> files) noexcept
-    {
-        uint64_t total = 0;
-
-        for (const cc::StoredFile& file : files)
-        {
-            total += file.Size;
-        }
-
-        return total;
     }
 
     template<typename T>
@@ -781,34 +833,23 @@ namespace
         return path;
     }
 
-    std::vector<cc::StoredFile> ListResults(const std::filesystem::path& folder)
+    std::optional<RecipeKey> KeyOfFile(std::string_view file_name)
     {
-        std::vector<cc::StoredFile> results;
-        std::error_code error;
-        std::filesystem::directory_iterator files{ folder, error };
-
-        for (; !error && files != std::filesystem::directory_iterator{}; files.increment(error))
+        if (!file_name.ends_with(k_EntryExtension))
         {
-            const std::string fileName = TextOf(files->path().filename());
-
-            if (!fileName.ends_with(k_EntryExtension))
-            {
-                continue;
-            }
-
-            const std::string_view stem = std::string_view{ fileName }.substr(0, fileName.size() - k_EntryExtension.size());
-            const std::optional<RecipeKey> key = ParseKey(stem);
-            std::error_code sizeError;
-            std::error_code timeError;
-            const uint64_t size = files->file_size(sizeError);
-            const std::filesystem::file_time_type lastUsed = files->last_write_time(timeError);
-
-            if (key.has_value() && !sizeError && !timeError)
-            {
-                results.push_back(cc::StoredFile{ files->path(), *key, size, lastUsed });
-            }
+            return std::nullopt;
         }
 
-        return results;
+        return ParseKey(file_name.substr(0, file_name.size() - k_EntryExtension.size()));
+    }
+
+    void RemoveFiles(std::span<const std::filesystem::path> paths)
+    {
+        for (const std::filesystem::path& path : paths)
+        {
+            // Fails harmlessly if another process currently holds the file open.
+            std::error_code ignored;
+            std::filesystem::remove(path, ignored);
+        }
     }
 }

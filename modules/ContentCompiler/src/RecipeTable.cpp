@@ -19,12 +19,17 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
 namespace
 {
+    // Follows the inputs in the canonical bytes of a kind that uses the GPU. The other kinds have nothing there.
+    constexpr std::string_view k_GpuMark = "dd.gpu";
+
     std::vector<std::byte> WriteCanonicalBytes(const cc::KindOps& kind,
+                                               const cc::GpuIdentity& gpu,
                                                const cc::ParamsBox& params,
                                                std::span<const foundation::content::RecipeInput> inputs);
     foundation::content::RecipeKey HashCanonicalBytes(std::span<const std::byte> bytes);
@@ -188,7 +193,7 @@ namespace cc
         const KindOps& kind = registry.Ops(kind_id);
         assert(params.TypeIdentity() == kind.ParamsType && "the params do not belong to this kind");
 
-        std::vector<std::byte> bytes = WriteCanonicalBytes(kind, params, inputs);
+        std::vector<std::byte> bytes = WriteCanonicalBytes(kind, registry.Gpu(), params, inputs);
         const foundation::content::RecipeKey key = HashCanonicalBytes(bytes);
 
         return PreparedRecipe{ key, std::move(bytes) };
@@ -308,6 +313,7 @@ namespace cc
 namespace
 {
     std::vector<std::byte> WriteCanonicalBytes(const cc::KindOps& kind,
+                                               const cc::GpuIdentity& gpu,
                                                const cc::ParamsBox& params,
                                                std::span<const foundation::content::RecipeInput> inputs)
     {
@@ -315,6 +321,17 @@ namespace
         foundation::content::detail::BeginRecipeKey(sink, kind.Name, kind.Version);
         params.Encode(sink);
         foundation::content::detail::AppendRecipeInputs(sink, inputs);
+
+        if (kind.GpuUsage != cc::GpuUse::NoGpu)
+        {
+            sink.WriteString(k_GpuMark);
+            sink.WriteString(gpu.Card);
+        }
+
+        if (kind.GpuUsage == cc::GpuUse::CardAndDriver)
+        {
+            sink.WriteString(gpu.Driver);
+        }
 
         return sink.TakeBytes();
     }

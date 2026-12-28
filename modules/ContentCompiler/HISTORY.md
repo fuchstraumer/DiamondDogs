@@ -24,6 +24,9 @@ Topic-indexed log of design decisions, subtle invariant proofs, GPU retirement b
 | CC-EXEC-11 | Executor | Decided | Open graphs keep recipes, and a sweep frees the rest (2026-12-28) | `RecipeHold`, `FreeUnusedRecipes` |
 | CC-STORE-01 | Store | Decided | Free space is checked before a write, and nothing is deleted in vain (2026-12-27) | `MakeRoomFor`, `MinFreeDiskBytes` |
 | CC-STORE-02 | Store | Fixed | On the web, `writeStored` was not a coroutine (2026-12-27) | `writeStored` |
+| CC-STORE-03 | Store | Decided | An index in memory in place of a scan per write; names in a folder of their own; `LruCache` does not fit (2026-12-28) | `ResultIndex`, `FolderScans` |
+| CC-STORE-04 | Store | Decided | Results are compressed after the write, not while (2026-12-28) | `CompressFiles`, `CompressFile` |
+| CC-STORE-05 | Store | Decided | The card and the driver are in the key of GPU kinds; the store compares nothing (2026-12-28) | `GpuUse`, `GpuIdentity` |
 | CC-GPU-01 | GPU | Decided | One Loom `GpuProgram` per authored graph shape (2026-11-27); `R32Float` `General` layout convention | `GpuBatch.*`, `GpuKind.hpp` |
 | CC-GPU-02 | GPU | Fixed | Direct per-program timeline retirement fixed 38 leaked freed images (2026-12-26) and avoided `k_MaxConsumerTimelines=4` / `PendingValue` traps | `DestroyIfUnneeded`, `DestroyFinishedImages`, `ContentGpuTest` |
 | CC-GPU-03 | GPU | Verified | Cached-image re-supply via `ResourceContext::ReferenceResource` with pre-commit checks | `GpuBatch::Record` |
@@ -190,6 +193,25 @@ Topic-indexed log of design decisions, subtle invariant proofs, GPU retirement b
 ### [CC-STORE-02] `writeStored` Was Not a Coroutine on the Web (`Fixed` · 2026-12-27)
 - The web build has no `WorkerThreads`, so the only `co_await` in the function was compiled out. Without a `co_` keyword it is a plain function that returns no `Task`. The final `co_return` makes it a coroutine in every build.
 - Found by a compile of single files with em++. Nothing builds the module for the web regularly.
+
+### [CC-STORE-03] The Index of the Store (`Decided` · 2026-12-28)
+- **Before:** each write listed the whole folder, read each name file, and sorted all results by time. With the limit reached, that is every write.
+- **Now:** `ResultIndex` has the results in the order of use, with their bytes on the disk. `Open` fills it, and nothing lists the folder again.
+- **Rejected, `foundation::containers::LruCache`:** it has a fixed count of entries and evicts by itself. The store has a limit in bytes, and results with a name must stay.
+- **Trap:** a second program can give a name after our `Open`. A name that we do not know would let us delete a result that somebody wants to keep. So the names are read again before each delete. They moved to a folder of their own, or that read would list every result again. No app used the store yet, so nothing reads the old place.
+- **Trap:** `std::filesystem::remove` returns false without an error for a file that is already gone. Its space is free too, so it leaves the index.
+
+### [CC-STORE-04] Compression After the Write (`Decided` · 2026-12-28)
+- **Rejected, `StorageIntent::Compressed`:** such a file does not take its full size when it is created. A disk that fills during the write would then fail in the middle of a mapped write, and not cleanly at the start.
+- **The cost of the second step, measured** (192 MB, laptop SSD, NTFS; while the write / after it): smooth floats 2.8 / 2.6 s, noisy floats 4.2 / 3.6 s, half zeros 2.1 / 2.0 s. Plain is 0.4 to 0.5 s. Noisy floats did not get smaller.
+- `Idle()` waits for the write, so an exit after a large commit takes longer: about 60 to 100 MB per second.
+
+### [CC-STORE-05] Another Card or Driver (`Decided` · 2026-12-28)
+- **The rule (the author's decision):** a new driver makes GPU results again. A kind can opt out, for results that would be different and not more correct. Two cards never share.
+- **Chosen, the identity in the recipe key.** Then everything below such a result misses too, an old result keeps its name, and a return to the old driver finds the old results.
+- **Rejected, a comparison of `Origin` in the store:** the CPU results below would stay old.
+- **The card is its model** (vendor and device id), and not the single card: equal models with equal drivers are taken to give equal results. Nobody has tested that on two cards.
+- The keys of CPU kinds did not change. The keys of all GPU kinds did.
 
 ---
 

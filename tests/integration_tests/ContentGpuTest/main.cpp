@@ -1686,6 +1686,13 @@ namespace
 
             registry.Freeze();
 
+            if (registry.Gpu().Card.empty() || registry.Gpu().Driver.empty())
+            {
+                return Fail("the registry does not know the card and the driver");
+            }
+
+            std::cout << std::format("card {}, driver {}\n", registry.Gpu().Card, registry.Gpu().Driver);
+
             {
                 ContentLoop loop{ resources, batch, registry };
                 failures += CheckChain(loop, batch, registry);

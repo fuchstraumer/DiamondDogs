@@ -31,6 +31,7 @@ namespace cc
     class KindRegistry;
     struct AuthoredGraph;
     struct GpuBatchState;
+    struct GpuIdentity;
     struct IngestResult;
 
     // For tests and tools: what the batch remembers. Neither number may grow with the count of edits.
@@ -54,6 +55,9 @@ namespace cc
         GpuBatch& operator=(const GpuBatch&) = delete;
         GpuBatch(GpuBatch&&) = delete;
         GpuBatch& operator=(GpuBatch&&) = delete;
+
+        // The model of the card, and its driver.
+        [[nodiscard]] const GpuIdentity& Identity() const noexcept;
 
         // Called by RegisterGpuKind() before the first AddProgram().
         void AddKindOps(KindId kind, const GpuKindOps& ops);

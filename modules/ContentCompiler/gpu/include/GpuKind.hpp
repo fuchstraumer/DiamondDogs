@@ -99,6 +99,7 @@ namespace cc
         if (registered.has_value())
         {
             batch.AddKindOps(*registered, MakeGpuKindOps<K>());
+            registry.SetGpuIdentity(batch.Identity());
         }
 
         return registered;

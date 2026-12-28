@@ -138,7 +138,7 @@ namespace
         uint32_t Generation{ 0 };
     };
 
-    struct GpuUse
+    struct ProgramUse
     {
         uint32_t Program{ 0 };
         uint64_t Value{ 0 };
@@ -148,14 +148,14 @@ namespace
     struct HeldImage
     {
         GraphicsResource Image;
-        std::vector<GpuUse> LastUses;
+        std::vector<ProgramUse> LastUses;
     };
 
     // A submitted run that the GPU may not have finished.
     struct SubmittedRun
     {
         cc::RecipeId Recipe;
-        GpuUse Work;
+        ProgramUse Work;
     };
 
     struct EndedRun
@@ -176,6 +176,7 @@ namespace
     [[nodiscard]] int32_t IndexOfName(std::span<const cc::Slot> slots, std::string_view name);
     [[nodiscard]] int32_t IndexOfName(std::span<const cc::Output> outputs, std::string_view name);
     [[nodiscard]] ImageCreateInfo FieldImageInfo(cc::GpuImageShape shape);
+    [[nodiscard]] cc::GpuIdentity ReadIdentity(const rhi::Device& device);
     [[nodiscard]] std::string_view ReasonText(loom::SkipReason reason) noexcept;
 }
 
@@ -203,12 +204,14 @@ namespace cc
     {
         GpuBatchState(ResourceContext& resources, const rhi::Device& device, const loom::CompileInputs& compile_inputs,
                       loom::DiagnosticSink& loom_sink)
-            : Resources{ &resources }, Device{ &device }, CompileInputs{ compile_inputs }, LoomSink{ &loom_sink }
+            : Resources{ &resources }, Device{ &device }, Identity{ ReadIdentity(device) },
+              CompileInputs{ compile_inputs }, LoomSink{ &loom_sink }
         {
         }
 
         ResourceContext* Resources{ nullptr };
         const rhi::Device* Device{ nullptr };
+        GpuIdentity Identity;
         loom::CompileInputs CompileInputs;
         loom::DiagnosticSink* LoomSink{ nullptr };
         std::unordered_map<uint32_t, GpuKindOps> KindOps;
@@ -353,6 +356,11 @@ namespace cc
         {
             state->DestroyImage(image);
         }
+    }
+
+    const GpuIdentity& GpuBatch::Identity() const noexcept
+    {
+        return state->Identity;
     }
 
     void GpuBatch::AddKindOps(KindId kind, const GpuKindOps& ops)
@@ -1073,7 +1081,7 @@ namespace cc
 
         for (const uint32_t program : entry.UsedBy)
         {
-            held.LastUses.push_back(GpuUse{ .Program = program, .Value = ProgramOf(program).Graph->LastSubmit().Value });
+            held.LastUses.push_back(ProgramUse{ .Program = program, .Value = ProgramOf(program).Graph->LastSubmit().Value });
         }
 
         HeldImages.push_back(std::move(held));
@@ -1110,7 +1118,7 @@ namespace cc
     {
         const auto destroyFinished = [this, &finished](const HeldImage& held)
         {
-            const auto isInUse = [&finished](const GpuUse& use)
+            const auto isInUse = [&finished](const ProgramUse& use)
             {
                 return finished[use.Program - 1] < use.Value;
             };
@@ -1148,7 +1156,7 @@ namespace cc
     {
         const InFlightRun& run = triggered.Run;
         ReleaseRun(program, node, run, true);
-        Submitted.push_back(SubmittedRun{ run.Recipe, GpuUse{ program.Id, program.Graph->LastSubmit().Value } });
+        Submitted.push_back(SubmittedRun{ run.Recipe, ProgramUse{ program.Id, program.Graph->LastSubmit().Value } });
         Ended.push_back(EndedRun{ .Recipe = run.Recipe, .Submitted = true, .Problems = {} });
     }
 
@@ -1291,6 +1299,21 @@ namespace
         info.ViewInfo = view;
 
         return info;
+    }
+
+    // The model and not the single card, because equal cards with equal drivers give equal results.
+    cc::GpuIdentity ReadIdentity(const rhi::Device& device)
+    {
+        VkPhysicalDeviceDriverProperties driver{ .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES };
+        VkPhysicalDeviceProperties2 properties{ .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &driver };
+        vkGetPhysicalDeviceProperties2(device.GetPhysicalDevice().As<VkPhysicalDevice>(), &properties);
+        const VkPhysicalDeviceProperties& card = properties.properties;
+
+        return cc::GpuIdentity
+        {
+            .Card = std::format("{:04x}:{:04x}", card.vendorID, card.deviceID),
+            .Driver = std::format("{}:{:08x}", static_cast<int32_t>(driver.driverID), card.driverVersion),
+        };
     }
 
     std::string_view ReasonText(loom::SkipReason reason) noexcept
