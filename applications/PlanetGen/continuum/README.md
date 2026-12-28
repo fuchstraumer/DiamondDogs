@@ -27,13 +27,15 @@ Running with no extra flags simulates the descriptor's planet at order 8 for 600
 | `--arc-rate`, `--slab-depth-km`, `--slab-dip-deg`, `--arc-band-width-km` | Earth defaults | Volcanic arc volume and geometry; arcs form at $\text{depth} / \tan(\text{dip})$ inland from the coast. |
 | `--drive-cells`, `--drive-wave-my`, `--drive-wave-blend`, `--drive-speed`, `--drive-segment-deg` | `6`, `210`, `45 My`, `1.0`, `15°` | Convection-cell mantle drive schedule and arc segmentation. |
 | `--heat-threshold`, `--rift-cooldown-my`, `--rift-speed`, `--rift-radius-km`, `--rift-ramp-my` | `0.62`, `55`, `35`, `260`, `40` | Continental-insulation heat-driven rifting. |
+| `--hotspot-scale=S`, `--hotspot-frequency=S` | `1`, `1` | Lava of one eruption pulse, and pulses per time (`1` = one in 22 to 32 My per hotspot). Total lava goes with the product. A lower frequency puts volcanoes farther apart. |
+| `--province-spread=F`, `--rock-density-contrast=S`, `--rock-flow-contrast=D` | `1`, `1`, `3` | Rock provinces: how much cratons differ, how much denser basalt is, how much stiffer hot basalt is (powers of ten). All `0`: all rock alike. |
 | `--capture-every-my=T` | `5` | Capture interval (read-only; rounds to steps). |
 | `--checkpoint-every-my=T`, `--stop-my=T`, `--resume=<ckpt>` | off | Bit-exact checkpointing and mid-run order refinement (`--resume=<oN> --order=N+1`). |
 
 ### Verification
 
-- **Integration tests** (Release, ~10 s): `py -3.13 applications/PlanetGen/scripts/continuum/test_tectonics.py` (pass test IDs such as `c1 c3` to filter). Checks crust volume conservation, constant ocean volume, 90° polar rotation transport, direct matrix assembly vs. probe reference, relief-driven wear, passive `SavedFrame` (C10), curved terrane borders (C11), bit-exact checkpoints (C12), order refinement (C13), desert clock (C14), the crust-heat field against its rule (C15), cold thick crust keeping its shape (C16), and `cold_strain` (C6).
-- **C++ unit tests:** `planet_continuum_tests` (`CellSplit`, `MarkerSplit`, span-independent mantle schedule).
+- **Integration tests** (Release, ~10 s): `py -3.13 applications/PlanetGen/scripts/continuum/test_tectonics.py` (pass test IDs such as `c1 c3` to filter). Checks crust volume conservation, constant ocean volume, 90° polar rotation transport, direct matrix assembly vs. probe reference, relief-driven wear, passive `SavedFrame` (C10), curved terrane borders (C11), bit-exact checkpoints (C12), order refinement (C13), desert clock (C14), the crust-heat field against its rule (C15), cold thick crust keeping its shape (C16), lava piles as cones that gravity lowers (C17), the weight and strength of rock (C18), the sinking of heavy roots (C19), and `cold_strain` (C6).
+- **C++ unit tests:** `planet_continuum_tests` (`CellSplit`, `MarkerSplit`, span-independent mantle schedule, hotspot frequency).
 - **Python reference & solver prototypes:** `applications/PlanetGen/scripts/continuum/` (`mg_galerkin_proto.py`, `gpu_vcycle.py`, `gal_block_report.py`, `make_sheet_video.py`, `plot_shelf.py`).
 
 ---
@@ -78,10 +80,10 @@ All graph passes bind resources by name (`BindByName`) using the `Sphere.` seque
 | `Water`, `Salinity` | Constant ocean water volume |
 | `MeanThickness` | Initial continental crust thickness |
 | `ElasticThickness` | Lithospheric flexure |
-| `Seed`, `ContinentShare`, `LowerCrustFlow`, `HotspotScale`, `FloodBasaltScale` | Defaults for `--seed`, `--land-fraction`, `--channel-scale`, `--hotspot-scale`, `--lip-scale` |
+| `Seed`, `ContinentShare`, `LowerCrustFlow`, `HotspotScale`, `HotspotFrequency`, `FloodBasaltScale` | Defaults for `--seed`, `--land-fraction`, `--channel-scale`, `--hotspot-scale`, `--hotspot-frequency`, `--lip-scale` |
 
 - **Argand scaling:** `--argand` specifies rock behavior at Earth gravity and densities. The program scales it by the planet's gravitational spreading force (gravity × crust density × buoyancy) relative to Earth, so one value represents the same rock rheology on any world.
-- **Hotspot elevation taper:** Volcanic deposition tapers off via $1 - \text{smoothstep}(4, 6, \text{freeboard}_\text{km})$ on Earth, scaled by $1 / g$ on other planets (modeling self-weight spreading, e.g., ~22 km Olympus Mons on Mars).
+- **Lava height limit:** A pile of hotspot lava stands until its weight passes the strength of the rock: $h = \sigma / (\rho_\text{crust}\, g)$ with $\sigma$ = 110 MPa (`k_LavaStrengthPa`; 4.0 km on Earth, about 10 km on Mars). Deposition tapers from $h$ to $1.5h$. $h$ is multiplied by the footprint (1 at the vent, 0 at the edge), so a full pile is a cone.
 
 ### Thin-Viscous-Sheet Rheology and Basal Drag
 
@@ -102,6 +104,20 @@ $$a (\mathbf{v} - \mathbf{U}) = \nabla \cdot \boldsymbol{\tau}(\mathbf{v}) - \na
   $$\tau_\text{cool} = \frac{T^2}{\pi^2 \kappa}, \quad \kappa = 8 \times 10^{-7}\text{ m}^2/\text{s} \quad (10\text{ My at 50 km}, 14\text{ My at 60 km})$$
 
   The hot-layer share is $\text{clamp}(H / \ln(50/35), 0, 1)$, so the layer is full where crust thickened from 35 to 50 km within its own cooling time. The flux scales with the cube of the hot-layer thickness. `--channel-scale` scales the whole flow; there is no separate cooling dial.
+
+### Rock Provinces (`Sphere.Mafic`)
+
+Each cell stores the km of basaltic rock in its column. The rest is granitic. The field moves with the crust (Superbee-limited, as `Lip`), and wear and deposits keep the mix of the cell. With $m$ = basaltic share and $\bar m = 1/3$ (average crust, the crust density of the planet file):
+
+- **Source:** Each craton draws $m = \bar m (1 + \text{spread} \cdot u)$ from the seed (`--province-spread`). Belts and arcs are average crust. Hotspot lava, flood basalts and the ocean plateaus of the start are basalt ($m = 1$). Provinces without a belt between them blend over 150 km.
+- **Height:** Dense rock floats lower by $T (m - \bar m)\, \Delta\rho / \rho_\text{mantle}$, $\Delta\rho$ = 300 kg/m³ (`--rock-density-contrast`; a 36 km basalt column floats 2.2 km below average crust). `FlexureCommitCS` puts this into `Sphere.FlexureOffset`, so every height law has it.
+- **Spreading force:** `PrepCellsCS` scales it with $\rho (1 - \rho / \rho_\text{mantle})$.
+- **Lower-crust flow:** `ChannelApplyCS` multiplies the flux by $10^{-D (m - \bar m)}$, $D$ = `--rock-flow-contrast` (3: hot basalt is 1000 times stiffer than hot granite).
+
+Two trials build on the rock mix. Both are off by default (`0`), and `HISTORY.md` says how to remove each one:
+
+- **Radioactive heat (`--rock-heat-contrast`, C-ROCK-01):** `CrustHeat` relaxes toward $\ln(1 + z / 35\text{ km})$ and not toward zero, with $z = \Delta A\, (\bar m - m)\, T^2 / (2 q_b)$. $\Delta A$ = 1.05 µW/m³ (granite over basalt), $q_b$ = a third of the heat flow of the planet. Average and basaltic crust get nothing.
+- **Heavy deep basalt (`--deep-basalt-contrast`, C-ROCK-02):** Basalt under more than 1.4 GPa (51 km on Earth) is eclogite, 500 kg/m³ heavier. It lowers the surface and the spreading force, hotspot lava stops adding crust there, and the root sinks into the mantle with a time constant of 10 My (`ForearcSinkCS`, booked as subducted).
 
 ### Initial Continents, Trait Field, and Mantle Drive
 
@@ -141,7 +157,7 @@ $$a (\mathbf{v} - \mathbf{U}) = \nabla \cdot \boldsymbol{\tau}(\mathbf{v}) - \na
 ## Key Shortcuts, Caveats, and Non-Obvious Behavior
 
 - **Fixed 36 km reference thickness:** `MeanThickness` changes initial continent thickness, but the zero-elevation reference (`k_T0Km = 36 km`) and shader thresholds remain calibrated to 36 km. Thicker continents simply sit higher. `Regime`, age, and heat flow are not yet hooked into planet scaling.
-- **No thermal softening or magma buoyancy limit:** Thermal weakening of thinned crust is approximated only via rift damage $D$. Hotspot height limits come from $1/g$ self-weight spreading, not magma neutral buoyancy.
+- **No thermal softening or magma buoyancy limit:** Thermal weakening of thinned crust is approximated only via rift damage $D$. Hotspot height limits come from rock strength against the weight of the pile, not magma neutral buoyancy.
 - **`Sphere.Damage` stores $T \cdot D$, not $D$:** Any pass reading damage directly must divide by crust thickness $T$. The same holds for `Sphere.CrustHeat` ($T \cdot H$).
 - **Lower-crust cooling omits radioactive heat:** Radioactive rock keeps a thick root warm for longer, so real plateaus may outlive ours.
 - **`--rift-onset` is a resolution-dependent art dial:** Fault strain localizes over a few km while cells are ~50 km wide, so cell-averaged `D_w` is tuned empirically (`0.15`) rather than physically.

@@ -20,7 +20,7 @@ namespace
 {
     constexpr std::array<char, 8> k_CheckpointMagic{ 'D', 'D', 'C', 'K', 'P', 'T', '0', '1' };
     // Raise it when the meaning of a block changes, for example the layout of a marker.
-    constexpr uint32_t k_CheckpointVersion = 4u;
+    constexpr uint32_t k_CheckpointVersion = 5u;
     constexpr uint64_t k_BlockAlignment = 64u;
 
     [[nodiscard]] uint64_t AlignUp(uint64_t value) noexcept;

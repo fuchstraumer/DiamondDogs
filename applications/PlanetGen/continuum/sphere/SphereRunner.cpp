@@ -188,6 +188,7 @@ namespace
             createState(TraitKey, std::as_bytes(std::span{ scene.Trait0 }), bufs.Trait) &&
             createState(DamageKey, std::as_bytes(std::span{ zeroCells }), bufs.Damage) &&
             createState(CrustHeatKey, std::as_bytes(std::span{ zeroCells }), bufs.CrustHeat) &&
+            createState(MaficKey, std::as_bytes(std::span{ scene.Mafic0 }), bufs.Mafic) &&
             createState(LipKey, std::as_bytes(std::span{ scene.Lip0 }), bufs.Lip) &&
             createState(TerraneSeedKey, std::as_bytes(std::span{ scene.TerraneSeed }), bufs.TerraneSeed) &&
             createState(BasinFillKey, std::as_bytes(std::span{ zeroCells }), bufs.BasinFill) &&
@@ -562,6 +563,7 @@ namespace
                 planet::patch::PconChannelSpec{ "trait", 1u, planet::patch::PconElementType::Float32 },
                 planet::patch::PconChannelSpec{ "damage", 1u, planet::patch::PconElementType::Float32 },
                 planet::patch::PconChannelSpec{ "crust_heat", 1u, planet::patch::PconElementType::Float32 },
+                planet::patch::PconChannelSpec{ "mafic", 1u, planet::patch::PconElementType::Float32 },
                 planet::patch::PconChannelSpec{ "edot", 1u, planet::patch::PconElementType::Float32 },
                 planet::patch::PconChannelSpec{ "ocean_elev", 1u, planet::patch::PconElementType::Float32 },
                 planet::patch::PconChannelSpec{ "flexure_offset", 1u, planet::patch::PconElementType::Float32 },
@@ -1151,6 +1153,12 @@ namespace
                     return false;
                 }
 
+                if (!ReadbackFloats(resources, *graph, bufs.Mafic, bufs.CellReadback, scratchCell) ||
+                    rawArchive->WriteFloatFrame("mafic", rawFrameIdx, scratchCell) != planet::patch::PconError::Success)
+                {
+                    return false;
+                }
+
                 if (!ReadbackFloats(resources, *graph, bufs.Lip, bufs.CellReadback, scratchCell) ||
                     rawArchive->WriteFloatFrame("lip", rawFrameIdx, scratchCell) != planet::patch::PconError::Success)
                 {
@@ -1682,6 +1690,7 @@ namespace
                                         options.World.ElasticThicknessKm, options.FlexureGain);
                 rawIndex << std::format("  \"dynamic_topo_scale\": {:.3f},\n", options.DynamicTopoScale);
                 rawIndex << std::format("  \"hotspot_scale\": {:.3f},\n", options.HotspotScale);
+                rawIndex << std::format("  \"hotspot_frequency\": {:.3f},\n", options.DriveShape.HotspotFrequency);
                 rawIndex << std::format("  \"lip_scale\": {:.3f},\n", options.LipScale);
 
                 if (result.RawMarkersWritten)
@@ -1919,6 +1928,7 @@ namespace
         WaitAndDestroy(resources, bufs.Lip);
         WaitAndDestroy(resources, bufs.Damage);
         WaitAndDestroy(resources, bufs.CrustHeat);
+        WaitAndDestroy(resources, bufs.Mafic);
         WaitAndDestroy(resources, bufs.Trait);
         WaitAndDestroy(resources, bufs.Volc);
         WaitAndDestroy(resources, bufs.Thickness);

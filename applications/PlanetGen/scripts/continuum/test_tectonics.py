@@ -1,4 +1,4 @@
-"""Physics tests (C1 to C16) for PlanetContinuumSphere: mass, water, a rigid turn, the assembly of the solver's matrix, wear, strain, shelf rock, uplift, the ages of land, saved frames, terranes, checkpoints, a new order, desert time, and the flow of the lower crust.
+"""Physics tests (C1 to C19) for PlanetContinuumSphere: mass, water, a rigid turn, the assembly of the solver's matrix, wear, strain, shelf rock, uplift, the ages of land, saved frames, terranes, checkpoints, a new order, desert time, the flow of the lower crust, the shape of lava piles, and the weight and strength of rock.
 
 Each test makes its own small runs and compares them with an exact answer or a second derivation. Prints a table, and exits 0 if every
 test passes or 1 otherwise. Names on the command line select tests: test_tectonics.py c1 c3
@@ -31,6 +31,9 @@ OUR_PLANET = REPO_ROOT / "applications" / "PlanetGen" / "descriptor" / "worlds" 
 
 # A run with one of these in its output fails, also with exit code 0.
 VALIDATION_MESSAGE = re.compile(r"Validation Error|VUID|\bLM\d{3}\b")
+
+# For tests of one other law: height then follows thickness alone.
+ALIKE_ROCK = ["--province-spread=0", "--rock-density-contrast=0"]
 
 k_EarthOceanKg = 1.4e21
 k_RadiusKm = 6371.0
@@ -202,7 +205,7 @@ def run_guarded(test) -> TestResult:
 def test_c5_steep_land_wears() -> TestResult:
     # Flat high land must keep its rock, and steep land must lose it, whatever its height. A wear that follows the height fails here.
     t0 = time.perf_counter()
-    out_dir = run_planet("c5_wear", [f"--planet={OUR_PLANET.as_posix()}", "--order=6", "--span-my=60", "--capture-every-my=5", "--dump-solve-step=0"])
+    out_dir = run_planet("c5_wear", [f"--planet={OUR_PLANET.as_posix()}", "--order=6", "--span-my=60", "--capture-every-my=5", "--dump-solve-step=0", *ALIKE_ROCK])
     channels = load_channels(out_dir)
     levels = np.array([frame["sea_level_km"] for frame in load_frames(out_dir)["frames"]])[:, None]
     height = np.maximum(channels["elevation"] - levels, 0.0)
@@ -533,10 +536,10 @@ def test_c14_desert_time_matches_the_frames() -> TestResult:
 
 
 def test_c15_the_lower_crust_heats_and_cools() -> TestResult:
-    # Crust that is squeezed gets a hot layer, and the layer fades in T^2 / (pi^2 kappa): 10 My under 50 km. The field is rebuilt from the
+    # Crust that is squeezed gets a hot layer, and the layer fades in T^2 / (pi^2 kappa): 10 My under 50 km. Granite also makes heat of its own. The field is rebuilt from the
     # frames, where no lava falls. The run is short, so rock stays close to its cell.
     t0 = time.perf_counter()
-    out_dir = run_planet("c15_heat", [f"--planet={OUR_PLANET.as_posix()}", "--order=5", "--span-my=8", "--capture-every-my=1", "--wear=0"])
+    out_dir = run_planet("c15_heat", [f"--planet={OUR_PLANET.as_posix()}", "--order=5", "--span-my=8", "--capture-every-my=1", "--wear=0", "--rock-heat-contrast=3"])
     channels = load_channels(out_dir)
     times = np.array([frame["t_my"] for frame in load_frames(out_dir)["frames"]])
     thick, squeeze = channels["T"], -channels["vel_div"]
@@ -546,7 +549,9 @@ def test_c15_the_lower_crust_heats_and_cools() -> TestResult:
         tau = np.maximum(thick[i + 1], 1.0) ** 2 / (math.pi**2 * 8.0e-7 * 1.0e-6 * 3.15576e13)
         kept = np.exp(-step_my / tau)
         rate = 0.5 * (squeeze[i + 1] + (squeeze[i] if i > 0 else squeeze[1]))
-        want = np.maximum((want * kept) + (rate * tau * (1.0 - kept)), 0.0)
+        mix = channels["mafic"][i + 1] / np.maximum(thick[i + 1], 1.0)
+        own_km = np.maximum(3.0 * 1.05e-6 / (2.0 * 0.03) * 1000.0 * ((1.0 / 3.0) - mix) * thick[i + 1] ** 2, 0.0)
+        want = np.maximum((want * kept) + ((np.log(1.0 + (own_km / 35.0)) + (rate * tau)) * (1.0 - kept)), 0.0)
 
     near = nearest_four(cell_places(5))
     inland = (thick.min(axis=0)[near].min(axis=1) > 21.0) & (channels["volc"].max(axis=0)[near].max(axis=1) < 0.05)
@@ -578,6 +583,94 @@ def test_c16_cold_crust_does_not_flow() -> TestResult:
         passed=min(moved["cold"][0], moved["hot"][0]) >= 100 and moved["cold"][1] <= 0.2 and moved["hot"][1] >= 0.5,
         measured=f"the flow changes thick crust by {moved['cold'][1]:.2f} km under a slow mantle ({moved['cold'][0]} cells), by {moved['hot'][1]:.2f} km under a fast one ({moved['hot'][0]})",
         target="<= 0.2 km, >= 0.5 km, >= 100 cells each",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
+def test_c17_lava_makes_cones() -> TestResult:
+    # A hotspot with more lava than fits must build a cone, and twice the gravity must halve its height. One limit for the whole footprint makes a
+    # table, and a limit in kilometres makes the same height on both planets.
+    t0 = time.perf_counter()
+    flags = ["--order=7", "--span-my=40", "--capture-every-my=10", "--wear=0", "--channel-scale=0", "--flexure-gain=0", "--dynamic-topo-scale=0", "--arc-rate=0",
+             "--drive-lips=0", "--drive-speed=0.1", "--drive-hotspots=24", "--hotspot-scale=5", *ALIKE_ROCK]
+    near = nearest_four(cell_places(7))
+    tops, level = [], []
+
+    for name, mass in (("one", 1.0), ("two", 2.0)):
+        world = json.loads(OUR_PLANET.read_text(encoding="utf-8"))
+        world["data"]["Body"] = {"Mass": {"value": mass, "units": "earth_mass"}}
+        path = OUT_ROOT / f"c17_{name}.json"
+        path.write_text(json.dumps(world), encoding="utf-8")
+        out_dir = run_planet(f"c17_{name}", [f"--planet={path.as_posix()}", *flags])
+        channels = load_channels(out_dir)
+        height = channels["elevation"][-1] - load_frames(out_dir)["frames"][-1]["sea_level_km"]
+        lava = channels["volc"][-1] > 5.0
+        limit = 1.1e8 / (2800.0 * 9.81 * mass) * 1.0e-3
+        high = lava & (height > 0.75 * limit)
+        tops.append(float(np.percentile(height[lava], 99)))
+        level.append(float((np.abs(height[near] - height[:, None]).max(axis=1) < 0.2 * limit)[high].mean()))
+
+    ratio = tops[0] / tops[1]
+    return TestResult(
+        name="C17 Lava makes cones",
+        passed=abs(ratio - 2.0) <= 0.3 and max(level) <= 0.15,
+        measured=f"tops {tops[0]:.2f} and {tops[1]:.2f} km at 1 and 2 g, ratio {ratio:.2f}; level share of the high lava {level[0]:.2f} and {level[1]:.2f}",
+        target="2 +- 0.3, <= 0.15",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
+def test_c18_rock_has_weight_and_strength() -> TestResult:
+    # Dense rock floats lower by thickness x density difference / mantle density, and basalt below 51 km is denser still. Hot basaltic crust flows far less than hot granitic crust: the flow is
+    # the difference between a run with it and one without.
+    t0 = time.perf_counter()
+    flags = [f"--planet={OUR_PLANET.as_posix()}", "--order=6", "--capture-every-my=20", "--wear=0", "--flexure-gain=0", "--drive-hotspots=0", "--drive-lips=0", "--arc-rate=0",
+             "--terrane-count=0", "--province-spread=1", "--start-thick-spread-km=12", "--deep-basalt-contrast=1"]
+    moved = {}
+
+    for contrast in (0, 3):
+        runs = [load_channels(run_planet(f"c18_{contrast}_{flow}", [*flags, "--span-my=20", "--drive-speed=2", f"--rock-flow-contrast={contrast}", f"--channel-scale={flow}"])) for flow in (1, 0)]
+        thick, still = runs[0]["T"][-1], runs[1]["T"][-1]
+        share = runs[1]["mafic"][-1] / np.maximum(still, 1.0)
+        high = np.maximum(thick, still) > 45.0
+        moved[contrast] = [float(np.abs(thick - still)[high & cells].mean()) for cells in (share < 0.2, share > 0.45)]
+
+        if contrast == 3:
+            crust = thick > 1.0
+            mix = np.clip(runs[0]["mafic"][-1] / np.maximum(thick, 1.0e-6), 0.0, 1.0)
+            deep_km = mix * np.maximum(thick - (1.4e6 / (2800.0 * 9.81)), 0.0)
+            miss = float(np.abs(runs[0]["flexure_offset"][-1] + (300.0 / 3300.0 * (mix - (1.0 / 3.0)) * thick) + (500.0 / 3300.0 * deep_km))[crust].max())
+            deepest = float(deep_km.max())
+            spread = float(mix[thick > 25.0].max() - mix[thick > 25.0].min())
+
+    ratio = {contrast: granite / max(basalt, 1.0e-3) for contrast, (granite, basalt) in moved.items()}
+    return TestResult(
+        name="C18 Rock has weight and strength",
+        passed=miss <= 1.0e-3 and deepest >= 1.0 and spread >= 0.5 and ratio[3] >= 2.0 * ratio[0],
+        measured=f"height misses the floating law by {1000 * miss:.2f} m, deepest eclogite {deepest:.1f} km, rock mix spans {spread:.2f}; the flow moves granitic crust {ratio[3]:.1f} times as far as basaltic, {ratio[0]:.1f} times when all rock is alike",
+        target="<= 1 m, >= 1 km, >= 0.5, >= 2 times more",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
+def test_c19_heavy_roots_sink() -> TestResult:
+    # Basalt below 51 km turns heavy, breaks off and sinks into the mantle. The crust budget and the lava budget must hold every km of it.
+    t0 = time.perf_counter()
+    flags = [f"--planet={OUR_PLANET.as_posix()}", "--order=5", "--span-my=100", "--capture-every-my=20", "--drive-hotspots=24", "--hotspot-scale=5", "--drive-speed=2"]
+    deep, ledger = [], []
+
+    for contrast in (0, 1):
+        out_dir = run_planet(f"c19_{contrast}", [*flags, f"--deep-basalt-contrast={contrast}"])
+        channels = load_channels(out_dir)
+        thick = channels["T"][-1]
+        deep.append(float((np.clip(channels["mafic"][-1] / np.maximum(thick, 1.0), 0.0, 1.0) * np.maximum(thick - 51.0, 0.0)).sum()))
+        ledger.append(json.loads((out_dir / "summary.json").read_text(encoding="utf-8"))["ledger_rel_err"])
+
+    return TestResult(
+        name="C19 Heavy roots sink",
+        passed=deep[0] >= 100.0 and deep[1] <= 0.5 * deep[0] and max(ledger) <= 1.0e-5,
+        measured=f"basalt below 51 km: {deep[1]:.0f} km in all cells with sinking roots, {deep[0]:.0f} km without; budget off by {max(ledger):.1e}",
+        target="<= half, >= 100 km without, <= 1e-5",
         elapsed_s=time.perf_counter() - t0,
     )
 
@@ -615,7 +708,8 @@ def main() -> int:
              test_c6_wear_takes_old_cracks, test_c7_wear_takes_shelf_rock,
              test_c8_squeezed_crust_rises, test_c9_ages_of_land_and_heat, test_c10_saving_changes_nothing, test_c11_terranes_are_pieces_of_crust,
              test_c12_a_checkpoint_goes_on, test_c13_a_new_order_keeps_the_planet,
-             test_c14_desert_time_matches_the_frames, test_c15_the_lower_crust_heats_and_cools, test_c16_cold_crust_does_not_flow]
+             test_c14_desert_time_matches_the_frames, test_c15_the_lower_crust_heats_and_cools, test_c16_cold_crust_does_not_flow, test_c17_lava_makes_cones,
+             test_c18_rock_has_weight_and_strength, test_c19_heavy_roots_sink]
     wanted = sys.argv[1:]
 
     if wanted:

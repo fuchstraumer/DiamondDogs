@@ -388,6 +388,7 @@ struct Describe<planet::ArtDials>
         Field<T, double>{ "RainReachScale", &T::RainReachScale, { .Range = FieldRange{ 0.05, 20.0 } } },
         Field<T, double>{ "StormTrackScale", &T::StormTrackScale, { .Range = FieldRange{ 0.0, 5.0 } } },
         Field<T, double>{ "HotspotScale", &T::HotspotScale, { .Range = FieldRange{ 0.0, 5.0 } } },
+        Field<T, double>{ "HotspotFrequency", &T::HotspotFrequency, { .Range = FieldRange{ 0.1, 5.0 } } },
         Field<T, double>{ "FloodBasaltScale", &T::FloodBasaltScale, { .Range = FieldRange{ 0.0, 5.0 } } },
         Field<T, int32_t>
         {

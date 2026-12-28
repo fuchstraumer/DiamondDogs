@@ -52,6 +52,7 @@ SphereSceneData BuildSphereScene(SphereSceneKind kind,
     scene.T0.assign(cellCount, 0.0f);
     scene.Trait0.assign(cellCount, 0.0f);
     scene.Lip0.assign(cellCount, 0.0f);
+    scene.Mafic0.assign(cellCount, 0.0f);
     scene.DriveA.assign(cellCount * 4u, 0.0f);
     scene.DriveB.assign(cellCount * 4u, 0.0f);
 
@@ -103,6 +104,21 @@ SphereSceneData BuildSceneOfRun(const RunOptions& options, const SphereMeshData&
                             options.TraitField,
                             options.DriveShape,
                             options.HeatRift);
+}
+
+double SoftestRockFlow(const SphereSceneData& scene, const RunOptions& options) noexcept
+{
+    float leastMafic = static_cast<float>(k_MeanMaficShare);
+
+    for (size_t i = 0; i < scene.T0.size(); ++i)
+    {
+        if (scene.T0[i] > static_cast<float>(k_EpsKm))
+        {
+            leastMafic = std::min(leastMafic, scene.Mafic0[i] / scene.T0[i]);
+        }
+    }
+
+    return std::pow(10.0, options.RockFlowContrast * (k_MeanMaficShare - static_cast<double>(leastMafic)));
 }
 
 UniformsHost MakeUniforms(const SphereMeshData& mesh,
@@ -209,10 +225,19 @@ UniformsHost MakeUniforms(const SphereMeshData& mesh,
         - (static_cast<float>(world.CrustDensityKgPerM3) / static_cast<float>(world.MantleDensityKgPerM3));
     u.InvCrustBuoyancy = static_cast<float>(1.0 / static_cast<double>(u.CrustBuoyancy));
     u.DynamicTopoEpsScale = static_cast<float>(DynamicTopoEpsScale(mesh.RadiusKm));
-    u.GravityInEarths = static_cast<float>(planet::GravityInEarths(world));
+    u.LavaStandKm = static_cast<float>(k_LavaStrengthPa / (world.CrustDensityKgPerM3 * world.GravityMPerS2) * 1.0e-3);
     // twice the heat flow reaches the same temperature at half the depth
     u.CrustCoolKm2PerMy = static_cast<float>(std::numbers::pi * std::numbers::pi * k_ThermalDiffusivityM2PerS * 1.0e-6 * k_SecondsPerMy);
     u.InvColdRockKm = static_cast<float>(world.HeatFlowWPerM2 / (k_ColdRockKm * k_ColdRockHeatFlowWPerM2));
+
+    u.MeanMaficShare = static_cast<float>(k_MeanMaficShare);
+    u.RockDensitySpan = static_cast<float>(options.RockDensityContrast * k_BasaltOverGraniteKgPerM3 / world.CrustDensityKgPerM3);
+    u.RockFlowLog2 = static_cast<float>(options.RockFlowContrast * std::log2(10.0));
+    u.RockHeatPerKm = static_cast<float>(options.RockHeatContrast * k_GraniteOverBasaltHeatWPerM3
+        / (2.0 * k_HeatShareFromBelow * world.HeatFlowWPerM2) * 1000.0);
+    u.EclogiteDepthKm = static_cast<float>(k_EclogitePressurePa / (world.CrustDensityKgPerM3 * world.GravityMPerS2) * 1.0e-3);
+    u.RootFallShare = static_cast<float>((options.DeepBasaltContrast > 0.0) ? 1.0 - std::exp(-scene.Time.StepMy() / k_RootFallMy) : 0.0);
+    u.EclogiteDensitySpan = static_cast<float>(options.DeepBasaltContrast * k_EclogiteOverBasaltKgPerM3 / world.CrustDensityKgPerM3);
 
     u.ArcReturnRatio = static_cast<float>(k_ArcReturnRatio);
 
@@ -260,6 +285,7 @@ namespace
                 k_T0Km * std::clamp((k_PeninsulaRadiusKm - peninsulaKm) / k_RampKm, 0.0, 1.0);
             const double thickness = std::max(discThickness, peninsulaThickness);
             scene.T0[i] = static_cast<float>(thickness);
+            scene.Mafic0[i] = static_cast<float>(thickness * k_MeanMaficShare);
 
             scene.Trait0[i] = static_cast<float>(thickness * ((discKm < 1400.0) ? 0.85 : -0.65));
 

@@ -150,6 +150,23 @@ internal float EvaluateArcStrength(float4 arcState)
     return 0.5f * arcState.x * band;
 }
 
+internal float MaficExcess(float maficKm, float tVal)
+{
+    return (tVal > k_TracerFloor) ? (saturate(maficKm / tVal) - Uniforms.MeanMaficShare) : 0.0f;
+}
+
+internal float EclogiteKm(float maficKm, float tVal)
+{
+    return saturate(maficKm / max(tVal, k_TracerFloor)) * max(tVal - Uniforms.EclogiteDepthKm, 0.0f);
+}
+
+// How much lower a column of dense rock floats than average crust (km); light rock floats higher.
+internal float RockSinkKm(float maficKm, float tVal)
+{
+    const float extra = (Uniforms.RockDensitySpan * MaficExcess(maficKm, tVal) * tVal) + (Uniforms.EclogiteDensitySpan * EclogiteKm(maficKm, tVal));
+    return (1.0f - Uniforms.CrustBuoyancy) * extra;
+}
+
 // Crust that an arc adds, at most 0.35 km/My. It tapers to zero at 78 km of thickness.
 internal float ArcGrowthKmPerMy(float arcStrength, float thickKm)
 {

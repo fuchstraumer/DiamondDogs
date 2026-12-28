@@ -37,7 +37,7 @@ void FlexureInitCS(uint3 tid : SV_DispatchThreadID)
         return;
     }
 
-    const float hBase = BaseElevationKm(ThicknessIn[i], OceanElevIn[i]);
+    const float hBase = BaseElevationKm(ThicknessIn[i], OceanElevIn[i]) - RockSinkKm(MaficIn[i], ThicknessIn[i]);
     // Pure subaerial topographic load above sea level (-0.5 km). Continuous and zero at the coastline
     // (ocean basins are already thermally equilibrated), preventing artificial raised rims around coasts
     // while giving full elastic support to mountain belts and depressing adjacent foreland basins.
@@ -118,5 +118,6 @@ void FlexureCommitCS(uint3 tid : SV_DispatchThreadID)
         dh = max(dh, min(0.0f, 0.05f - hLoad));
     }
 
-    FlexureOffsetOut[i] = dh;
+    // Every height law adds this offset, so the weight of the rock goes in with the bending.
+    FlexureOffsetOut[i] = dh - RockSinkKm(MaficIn[i], ThicknessIn[i]);
 }

@@ -58,6 +58,7 @@ namespace continuum::sphere
         double VoronoiBeltSpread;   // per-edge width factor 2^(spread * u), u uniform in -1..1
         double VoronoiMobileShare;  // share of cratons that start as weak mobile blocks
         double BeltTrait;           // trait value inside weak suture belts (-1 weak .. +1 stiff)
+        double ProvinceSpread;      // how much the rock of the cratons differs: 0 all alike, 1 from granite to two thirds basaltic
     };
 
     // How the setup builds the level 0 Galerkin blocks (continuum README, "Velocity Solver").
@@ -84,6 +85,7 @@ namespace continuum::sphere
         double WaveBlend;     // crossfade strength between waves [0..1] (default 45/210)
         double SpeedScale;    // multiplier on ridge/belt upwelling and swirl speeds (default 1.0)
         int32_t HotspotCount; // drifting mantle plumes (default 7)
+        double HotspotFrequency; // eruption pulses per time, 1 = one in 22 to 32 My
         int32_t LipPerWave;   // flood basalt traps per wave (default 2)
     };
 
@@ -157,7 +159,11 @@ namespace continuum::sphere
         double FlexureGain;
         double LipScale;
         double DynamicTopoScale;
-        double HotspotScale;
+        double HotspotScale;                    // lava of one hotspot pulse
+        double RockDensityContrast;             // 1 = basalt is 300 kg/m^3 denser than granite, 0 = all rock alike
+        double RockFlowContrast;                // hot basalt is 10^this times stiffer than hot granite
+        double RockHeatContrast;                // radioactive heat of granite over basalt: 1 = as in nature, 0 = all rock alike
+        double DeepBasaltContrast;              // weight of eclogite over basalt: 1 = 500 kg/m^3, 0 = basalt never changes
         double EruptionOceanShare;              // share of large hotspot pulses on crust <= 34 km
         double EruptionLandScale;               // size of large pulses on continent, relative to ocean ones
         double Wear;                            // strength of the wear of land, 1 = our erosion program
@@ -218,6 +224,7 @@ namespace continuum::sphere
         std::vector<float> T0;
         std::vector<float> Trait0;
         std::vector<float> Lip0;
+        std::vector<float> Mafic0;
         std::vector<uint32_t> TerraneSeed; // per cell: low 16 bits the terrane at the start, high 16 bits the province
         std::vector<float> DriveA; // 4 floats/cell
         std::vector<float> DriveB; // 4 floats/cell
@@ -328,6 +335,7 @@ namespace continuum::sphere
         GraphicsResource Trait;
         GraphicsResource Damage;
         GraphicsResource CrustHeat;
+        GraphicsResource Mafic;
         GraphicsResource Lip;
         GraphicsResource LipDeposit;
         GraphicsResource BasinFill;

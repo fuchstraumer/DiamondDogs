@@ -72,6 +72,7 @@ foundation::content::Hash128 HashOfStart(const SphereMeshData& mesh, const Spher
     sink.WriteRawBytes(std::as_bytes(std::span{ numbers }));
     sink.WriteRawBytes(std::as_bytes(std::span{ scene.T0 }));
     sink.WriteRawBytes(std::as_bytes(std::span{ scene.Trait0 }));
+    sink.WriteRawBytes(std::as_bytes(std::span{ scene.Mafic0 }));
     sink.WriteRawBytes(std::as_bytes(std::span{ scene.TerraneSeed }));
     sink.WriteRawBytes(std::as_bytes(std::span{ scene.DriveA }));
     sink.WriteRawBytes(std::as_bytes(std::span{ scene.DriveB }));

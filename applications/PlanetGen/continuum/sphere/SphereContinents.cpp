@@ -48,6 +48,7 @@ namespace
         std::vector<double> SeedZ;
         std::vector<double> Traits;
         std::vector<double> OutlineScores;
+        std::vector<double> MaficShares;
         std::vector<double> ThickOffsetNorm;
         uint64_t EdgeBaseState{ 0ull };
     };
@@ -184,6 +185,7 @@ StartPreviewMetrics SeedNoiseContinentsPreview(const SphereMeshData& mesh,
     scene.T0.assign(cellCount, 0.0f);
     scene.Trait0.assign(cellCount, 0.0f);
     scene.Lip0.assign(cellCount, 0.0f);
+    scene.Mafic0.assign(cellCount, 0.0f);
     SeedNoiseContinentsInternal(mesh,
                                 seed,
                                 land_fraction,
@@ -526,6 +528,7 @@ namespace
         cratons.SeedZ.resize(seedCount);
         cratons.Traits.resize(seedCount);
         cratons.OutlineScores.resize(seedCount);
+        cratons.MaficShares.resize(seedCount);
         cratons.ThickOffsetNorm.resize(seedCount);
 
         for (size_t s = 0; s < seedCount; ++s)
@@ -549,6 +552,11 @@ namespace
         {
             cratons.OutlineScores[s] = SeedUniform(extraState);
             cratons.ThickOffsetNorm[s] = (2.0 * SeedUniform(extraState)) - 1.0;
+        }
+
+        for (size_t s = 0; s < seedCount; ++s)
+        {
+            cratons.MaficShares[s] = k_MeanMaficShare * (1.0 + (spec.ProvinceSpread * ((2.0 * SeedUniform(extraState)) - 1.0)));
         }
 
         return cratons;
@@ -666,6 +674,12 @@ namespace
                 const double x =
                     std::clamp(1.0 - (edgeKm / (spec.VoronoiBeltKm * edgeWidth * widthJitter)), 0.0, 1.0);
                 const double belt = hasBelt ? Smoothstep01(x) : 0.0;
+
+                // Provinces meet in the middle at a border without a belt. A belt is arc rock, which is average crust.
+                const double own = 0.5 + (0.5 * std::clamp(edgeKm / k_ProvinceBlendKm, 0.0, 1.0));
+                const double craton = std::lerp(cratons.MaficShares[nearest.Second], cratons.MaficShares[nearest.First], own);
+                const double mafic = std::lerp(craton, k_MeanMaficShare, belt);
+                scene.Mafic0[cell] = static_cast<float>(static_cast<double>(scene.T0[cell]) * mafic);
                 SetTrait(scene, cell, WeakenByBelt(cratons.Traits[nearest.First], belt, spec.BeltTrait));
                 out_piece[cell] = (belt > 0.5)
                     ? (k_BeltPiece | static_cast<uint32_t>((pairLo * k_MaxCratons) + pairHi))
@@ -731,6 +745,7 @@ namespace
                 {
                     scene.T0[i] = static_cast<float>(thicknessKm);
                     scene.Trait0[i] = static_cast<float>(thicknessKm * 0.55);
+                    scene.Mafic0[i] = scene.T0[i];
                     scene.Lip0[i] = static_cast<float>(thicknessKm * 0.85);
                     out_piece[i] = k_PlateauPiece | static_cast<uint32_t>(k);
                 }

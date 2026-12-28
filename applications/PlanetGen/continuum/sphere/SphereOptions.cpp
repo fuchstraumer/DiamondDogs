@@ -52,6 +52,10 @@ namespace continuum::sphere
             .LipScale = 1.0,
             .DynamicTopoScale = 1.0,
             .HotspotScale = 1.0,
+            .RockDensityContrast = 1.0,
+            .RockFlowContrast = 3.0,
+            .RockHeatContrast = 0.0,
+            .DeepBasaltContrast = 0.0,
             .EruptionOceanShare = 0.6,
             .EruptionLandScale = 1.0,
             .Wear = 0.5,
@@ -76,6 +80,7 @@ namespace continuum::sphere
                 .VoronoiBeltSpread = 1.0,
                 .VoronoiMobileShare = 0.15,
                 .BeltTrait = -0.95,
+                .ProvinceSpread = 1.0,
             },
             .DriveShape = DriveShapeSpec
             {
@@ -88,6 +93,7 @@ namespace continuum::sphere
                 .WaveBlend = 45.0 / 210.0,
                 .SpeedScale = 1.0,
                 .HotspotCount = k_HotspotCount,
+                .HotspotFrequency = 1.0,
                 .LipPerWave = 2,
             },
             .HeatRift = HeatRiftSpec{ .Threshold = 0.62, .SpeedKmPerMy = 35.0, .RadiusKm = 260.0, .RampMy = 40.0, .CooldownMy = 55.0 },
@@ -173,7 +179,8 @@ namespace continuum::sphere
             .Value("water-oceans", waterOceans, ValueRange<double>{ 0.0, 5.0 }, "O", "Ocean water inventory in Earth oceans (overrides descriptor Water).")
             .Value("channel-scale", out_options.ChannelScale, ValueRange<double>{ 0.0, 10.0 }, "S", "Flow of the lower crust.")
             .Value("lip-scale", out_options.LipScale, ValueRange<double>{ 0.0, 5.0 }, "S", "Flood basalt volume.")
-            .Value("hotspot-scale", out_options.HotspotScale, ValueRange<double>{ 0.0, 5.0 }, "S", "Hotspot volcano volume.");
+            .Value("hotspot-scale", out_options.HotspotScale, ValueRange<double>{ 0.0, 5.0 }, "S", "Lava of one hotspot eruption pulse.")
+            .Value("hotspot-frequency", out_options.DriveShape.HotspotFrequency, ValueRange<double>{ 0.1, 5.0 }, "S", "How often hotspots erupt.");
 
         FlagSet rockFlags("Dials: rock and mountains");
         rockFlags
@@ -188,6 +195,11 @@ namespace continuum::sphere
             .Value("voronoi-belt-km", out_options.TraitField.VoronoiBeltKm, ValueRange<double>{ 25.0, 1000.0 }, "km", "Half-width of the weak belts between cratons.")
             .Value("voronoi-belt-share", out_options.TraitField.VoronoiBeltShare, ValueRange<double>{ 0.0, 1.0 }, "F", "Share of craton edges with a belt.")
             .Value("voronoi-belt-spread", out_options.TraitField.VoronoiBeltSpread, ValueRange<double>{ 0.0, 3.0 }, "S", "Log2 spread of the belt widths.")
+            .Value("province-spread", out_options.TraitField.ProvinceSpread, ValueRange<double>{ 0.0, 1.0 }, "F", "How much the rock of the cratons differs, granite-rich to basalt-rich.")
+            .Value("rock-density-contrast", out_options.RockDensityContrast, ValueRange<double>{ 0.0, 2.0 }, "S", "How much denser basalt is than granite; 1 = as in nature.")
+            .Value("rock-flow-contrast", out_options.RockFlowContrast, ValueRange<double>{ 0.0, 6.0 }, "D", "Hot basalt is 10^D times stiffer than hot granite.")
+            .Value("rock-heat-contrast", out_options.RockHeatContrast, ValueRange<double>{ 0.0, 3.0 }, "S", "How much more radioactive heat granite makes; 1 = as in nature, 0 = off.")
+            .Value("deep-basalt-contrast", out_options.DeepBasaltContrast, ValueRange<double>{ 0.0, 2.0 }, "S", "How much heavier deep basalt gets; 1 = as in nature, 0 = off.")
             .Value("voronoi-mobile-share", out_options.TraitField.VoronoiMobileShare, ValueRange<double>{ 0.0, 0.8 }, "F", "Share of cratons that start as weak mobile blocks.")
             .Value("voronoi-belt-trait", out_options.TraitField.BeltTrait, ValueRange<double>{ -1.0, 0.5 }, "T", "Stiffness trait inside weak suture belts.");
 
@@ -375,6 +387,7 @@ namespace continuum::sphere
             out_options.LandFraction = loaded.Descriptor.Crust.ContinentShare;
             out_options.ChannelScale = loaded.Descriptor.Crust.LowerCrustFlow;
             out_options.HotspotScale = loaded.Descriptor.Art.HotspotScale;
+            out_options.DriveShape.HotspotFrequency = loaded.Descriptor.Art.HotspotFrequency;
             out_options.LipScale = loaded.Descriptor.Art.FloodBasaltScale;
 
             return true;

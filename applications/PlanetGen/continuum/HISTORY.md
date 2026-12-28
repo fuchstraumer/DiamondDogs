@@ -18,6 +18,10 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
 | C-MANTLE-05 | Rifts | Fixed | Heat-driven rifts stacked 1800 km swell to +2.2 km raised floors → divide swell by segment count | `SphereRifts.cpp`, `Sphere.MantleSources` |
 | C-MANTLE-06 | Drive | Rejected | Flank-pull downwellings merged continents into one blob (CFL 87, no rift) | `MantleDriveCS`, basal drag |
 | C-MANTLE-07 | Trait | Tuned | Voronoi per-edge belts (70% share) vs. all-edge "cubes in a bowl" and removed seeds | `--voronoi-belt-share`, `SphereContinents.cpp` |
+| C-MANTLE-08 | Mantle | Replaced | One lava height limit made flat blocks with walls → limit from rock strength and gravity, falling to the footprint edge; frequency dial | `k_LavaStrengthPa`, `--hotspot-frequency`, C17 |
+| C-MANTLE-09 | Rock | Added | One density and one flow viscosity for all crust → basaltic share per craton from the seed sets height, spreading and flow | `Sphere.Mafic`, `--province-spread`, `--rock-density-contrast`, `--rock-flow-contrast`, C18 |
+| C-ROCK-01 | Rock | Trial, off | Granite makes its own heat → thick granitic crust stays warm and its highlands get smoother | `--rock-heat-contrast`, `UpdateEdotCS`, C15 |
+| C-ROCK-02 | Rock | Trial, off | Deep basalt turns heavy: weight alone gave 426 km of crust, so the root breaks off and sinks; lava mountains shrink | `--deep-basalt-contrast`, `ForearcSinkCS`, C18, C19 |
 | C-SURF-01 | Denudation | Replaced | Flat height-based `--denude-tau-my` wear and deep-sea fill (+0.65 km sea rise) → relief wear + 50/20/30 split | `WearStepCS`, `DenudeSinkCS`, `--wear`, `--argand` |
 | C-SURF-02 | Denudation | Fixed | Margin deposit locked 12.3% of crust to sea level (speckle) → room-weighted shelf target | `DenudeDepositCS`, `--denude-shelf-km` |
 | C-SURF-03 | Denudation | Fixed | Deposit filled inland foreland basins into flat lakes (11.4% → 4.5%) → ocean-neighbor gate + live sea + floor | `DenudeDepositCS`, `Sphere.SeaState`, `--denude-floor-km` |
@@ -126,6 +130,55 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
 - **Removed seeds:** Rank noise, round cratons, and Swiss crests (Swiss crests produced long, thin, folded ribbons).
 - **Finding:** Placing a weak belt on 100% of Voronoi edges concentrated all convergence in the belts so continents moved like rigid "cubes in a bowl." Per-edge selection (`share = 0.7`, `land = 0.55`, `argand = 0.2`, run `edge_s70_l55_o7`) introduced craton-craton collisions and varied relief.
 - **Hypsometry note (o8 `s41` 400 My):** Trait seed changes strain localization, not global hypsometry (median land: 1.75 km fBm vs. 1.70 km cratons without wear; 0.88 vs. 0.87 km with tau 300 wear).
+
+### [C-MANTLE-08] Lava Piles as Cones, Hotspot Volume and Frequency (`Replaced` · 2026-12-27)
+- **Symbols / Files:** `MantleDepositCS`, `k_LavaStrengthPa`, `LavaStandKm`, `MakeHotspot`, `--hotspot-scale`, `--hotspot-frequency`, C17
+- **Symptom:** Volcanic piles stood as flat blocks 5 km high and 250 km wide with walls of 4 km within 60 km.
+- **Cause:** At `--hotspot-scale=3.2` a hotspot would stack about 400 km of lava. One height limit (4 to 6 km) cut it flat over the whole footprint, and the footprint ends within 50 km. The freezing lower crust (C-RHEO-05) only stopped hiding it.
+- **Fix:** The limit is rock strength / (density x gravity), times the footprint. Frequency is its own dial, and a pulse keeps its lava.
+- **Evidence (o8, Volcanic chains from 387 to 445 My):**
+
+  | Case | Ground > 3 km (M km²) | Falls > 3 km in 55 km (M km²) | Level share of the high ground |
+  |---|---|---|---|
+  | One limit | 5.32 | 0.90 | 41 % |
+  | Cone (chosen) | 1.89 | 0.22 | 26 % |
+  | Cone, basalt 30x stiffer in the lower-crust flow (test only) | 1.86 | 0.23 | 9 % |
+  | Cone, basalt 1000x stiffer (test only) | 1.78 | 0.30 | 7 % |
+  | Cone, lava brings no heat (test only) | 1.72 | 0.31 | 7 % |
+
+- **Left:** The lower-crust flow has one viscosity for all rock, so hot lava piles still level themselves.
+- **Test C17:** the old program leaves 34 to 40 % of the high lava level, the new one 8 %.
+
+### [C-MANTLE-09] Rock Provinces That the Physics Reads (`Added` · 2026-12-27)
+- **Symbols / Files:** `Sphere.Mafic`, `RockSinkKm`, `SeedVoronoiTraits`, `SoftestRockFlow`, `--province-spread`, `--rock-density-contrast`, `--rock-flow-contrast`, C18; checkpoints version 5
+- **Why:** The solver had one density and one lower-crust viscosity. Rock families were a record for the erosion only.
+- **Shotgun (o6, 12 planets x 7 settings, 445 My):** Provinces stay sharp, also on the fast Restless planet. Granitic crust ends 0.6 to 2.1 km higher than basaltic crust, hotspot lava included. Density does nearly all of it; at o6 the flow contrast is inside the noise.
+- **Cost:** Basalt islands float lower. Volcanic chains 9.7 -> 6.9 % land (noise 8.8 to 9.7); half the density contrast gives 7.3.
+- **Noise floor:** A nudge of `--argand` by 2e-6 moves 1 % of the crust by over 1 km after 20 My, and land on Two Shores between 24.5 and 29.9 % after 445 My. With all three dials at 0 the program differs from the old one by the same amount, not bit for bit.
+- **Tests C5 and C17** run with all rock alike, because they test one other law each. With provinces C5 gave 4.6 times (target 5) and C17 0.15 (target below 0.15).
+
+### [C-ROCK-01] Radioactive Heat of Granite (`Trial, off by default` · 2026-12-27)
+- **Symbols / Files:** `UpdateEdotCS`, `RockHeatPerKm`, `k_GraniteOverBasaltHeatWPerM3`, `k_HeatShareFromBelow`, `--rock-heat-contrast`, C15
+- **Idea:** Granite makes more heat than basalt, so thick granitic crust stays warm and keeps flowing. Only the difference from average crust counts, so the freezing of C-RHEO-05 stays as it is for average rock.
+- **Result (o6, 8 planets, 445 My):** The hot share of granitic crust goes from 0-3 % to 11-28 % (contrast 1) and 30-65 % (contrast 3). High granitic ground (over 2 km) gets clearly smoother on 5 of 7 planets at contrast 3 and not on Old Quiet and Small Giant (relief to the next cell, for example Restless 0.47 -> 0.33 km, Rifted plateau 0.69 -> 0.45 km). At contrast 1 the change is small. Land and coasts stay the same within the noise.
+- **Undo:** `--rock-heat-contrast=0`. To remove it: drop `RockHeatPerKm` and its lines in `UpdateEdotCS`, `MakeUniforms`, `SphereOptions.cpp`, `SphereTypes.hpp`, `SphereConstants.hpp`, the `MaficIn` bind of `UpdateEdotPassKey`, and the own-heat term of C15. No saved state depends on it.
+
+### [C-ROCK-02] Heavy Deep Basalt and Sinking Roots (`Trial, off by default` · 2026-12-27)
+- **Symbols / Files:** `EclogiteKm`, `RockSinkKm`, `PrepCellsCS` (`rootPush`), `MantleDepositCS` (`rootLoss`), `ForearcSinkCS` (`RootFallShare`), `k_EclogitePressurePa`, `k_RootFallMy`, `--deep-basalt-contrast`, C18, C19
+- **Idea:** Basalt under more than 1.4 GPa turns into eclogite, which is denser than the mantle.
+- **Trap 1, runaway crust:** With the weight alone, roots pulled crust together without end: 426 km thick on Restless, 280 km on Old Quiet. Fix: the root sinks into the mantle within about 10 My. The time is a guess.
+- **Trap 2, budget:** The first version of the sinking root broke the crust budget by 2.8 %. The program counts erupted lava as lava in the crust plus lava worn off, so lava that sinks must be booked too (`ArcBudget[3]`).
+- **Result (o6, 8 planets, contrast 1, provinces on):**
+
+  | | Without | With sinking roots |
+  |---|---|---|
+  | Thickest crust | 73 to 98 km | 61 to 85 km |
+  | Basaltic ground over 2 km, Restless / Long coasts / Volcanic chains | 3.6 / 3.1 / 1.5 M km² | 0.9 / 0.3 / 0.4 M km² |
+  | Lava land, Volcanic chains | 7.6 M km² | 3.1 M km² |
+
+  Granitic ranges keep their height. Half the contrast gives about the same, because the root sinks as fast.
+- **Undo:** `--deep-basalt-contrast=0` switches off all four places. To remove it: drop `EclogiteKm`, `EclogiteDepthKm`, `EclogiteDensitySpan`, `RootFallShare` and their lines in the files above, the `localLavaLost` sum of `ForearcSinkCS` and `ForearcSinkFinishCS`, C19 and the eclogite term of C18. No saved state depends on it.
+- **Volcanic chains and land:** Water brings land back, lava does not (the piles stand at their limit). Provinces alone: 6.9 % land at 1.15 oceans, 9.0 at 1.0, 10.1 at 0.9. More frequent eruptions 7.0, more lava per eruption 6.9.
 
 ---
 

@@ -307,6 +307,7 @@ namespace
             std::format("--drive-speed={}", d.SpeedScale),
             std::format("--drive-hotspots={}", d.HotspotCount),
             std::format("--hotspot-scale={}", options.HotspotScale),
+            std::format("--hotspot-frequency={}", d.HotspotFrequency),
             std::format("--drive-lips={}", d.LipPerWave),
         };
     }

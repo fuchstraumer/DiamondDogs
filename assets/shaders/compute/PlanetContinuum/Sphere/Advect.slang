@@ -241,6 +241,7 @@ void AdvectApplyCS(uint3 tid : SV_DispatchThreadID, uniform uint isStage2)
     float dTrait = 0.0f;
     float dDamage = 0.0f;
     float dHeat = 0.0f;
+    float dMafic = 0.0f;
     float dLip = 0.0f;
     float dBasinFill = 0.0f;
 
@@ -276,9 +277,11 @@ void AdvectApplyCS(uint3 tid : SV_DispatchThreadID, uniform uint isStage2)
         dBasinFill += signedDelta * (BasinFillIn[up] * invTUp);
 
         const float qUp = LipIn[up] * invTUp;
+        const float maficUp = MaficIn[up] * invTUp;
         float qFace = qUp;
+        float maficFace = maficUp;
 
-        if (qUp > 0.0f)
+        if (qUp > 0.0f || maficUp > 0.0f)
         {
             const float tDn = ThicknessIn[dn];
             const float qDn = (tDn > k_TracerFloor) ? (LipIn[dn] / tDn) : qUp;
@@ -300,10 +303,16 @@ void AdvectApplyCS(uint3 tid : SV_DispatchThreadID, uniform uint isStage2)
             const float qPrev = (tPrev > k_TracerFloor) ? (LipIn[upPrev] / tPrev) : qUp;
             const float cAbs = clamp(abs(scaledFlux) * invArea * invTUp, 0.0f, 1.0f);
             const float slope = LimiterSuperbee(qUp - qPrev, qDn - qUp);
-            qFace = clamp(qUp + 0.5f * (1.0f - cAbs) * slope, 0.0f, 1.0f);
+            qFace = (qUp > 0.0f) ? clamp(qUp + 0.5f * (1.0f - cAbs) * slope, 0.0f, 1.0f) : qUp;
+
+            const float maficDn = (tDn > k_TracerFloor) ? (MaficIn[dn] / tDn) : maficUp;
+            const float maficPrev = (tPrev > k_TracerFloor) ? (MaficIn[upPrev] / tPrev) : maficUp;
+            const float maficSlope = LimiterSuperbee(maficUp - maficPrev, maficDn - maficUp);
+            maficFace = clamp(maficUp + 0.5f * (1.0f - cAbs) * maficSlope, 0.0f, 1.0f);
         }
 
         dLip += signedDelta * qFace;
+        dMafic += signedDelta * maficFace;
     }
 
     const float tEuler = max(ThicknessIn[idx] + dT * invArea, 0.0f);
@@ -311,6 +320,7 @@ void AdvectApplyCS(uint3 tid : SV_DispatchThreadID, uniform uint isStage2)
     const float trEuler = TraitIn[idx] + dTrait * invArea;
     const float dmgEuler = max(DamageIn[idx] + dDamage * invArea, 0.0f);
     const float heatEuler = max(CrustHeatIn[idx] + dHeat * invArea, 0.0f);
+    const float maficEuler = max(MaficIn[idx] + dMafic * invArea, 0.0f);
     const float lipEuler = max(LipIn[idx] + dLip * invArea, 0.0f);
     const float fillEuler = max(BasinFillIn[idx] + dBasinFill * invArea, 0.0f);
 
@@ -322,6 +332,7 @@ void AdvectApplyCS(uint3 tid : SV_DispatchThreadID, uniform uint isStage2)
         TraitOut[idx] = 0.5f * (TraitBaseIn[idx] + trEuler);
         DamageOut[idx] = 0.5f * (DamageBaseIn[idx] + dmgEuler);
         CrustHeatOut[idx] = 0.5f * (CrustHeatBaseIn[idx] + heatEuler);
+        MaficOut[idx] = 0.5f * (MaficBaseIn[idx] + maficEuler);
         LipOut[idx] = 0.5f * (LipBaseIn[idx] + lipEuler);
         BasinFillOut[idx] = 0.5f * (BasinFillBaseIn[idx] + fillEuler);
     }
@@ -332,6 +343,7 @@ void AdvectApplyCS(uint3 tid : SV_DispatchThreadID, uniform uint isStage2)
         TraitOut[idx] = trEuler;
         DamageOut[idx] = dmgEuler;
         CrustHeatOut[idx] = heatEuler;
+        MaficOut[idx] = maficEuler;
         LipOut[idx] = lipEuler;
         BasinFillOut[idx] = fillEuler;
     }
