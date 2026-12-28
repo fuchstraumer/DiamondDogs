@@ -110,6 +110,30 @@ TEST(ExecutorTest, ADiamondRunsEachNodeOnceInOneTick)
     EXPECT_EQ(ValueOf(fixture.GetExecutor(), view, 0), k_DiamondValue);
 }
 
+// Otherwise each result of the scrub would count as committed, and would never leave memory.
+TEST(ExecutorTest, ACancelledCommitDoesNotMakeALaterScrubCommitted)
+{
+    cctest::ResetRuns();
+    ExecutorFixture fixture;
+    cc::AuthoredGraph graph;
+    const DiamondNodes nodes = AddDiamond(graph);
+    const std::vector<cc::RecipeId> ids = fixture.IngestOrFail(graph);
+    cc::Root root{ fixture.GetExecutor() };
+
+    root.Retarget(ids[nodes.Join], cc::Transience::Committed);
+    root.Clear();
+    fixture.Tick();
+    ASSERT_EQ(cctest::Counts().Number, 0);
+
+    root.Retarget(ids[nodes.Join], cc::Transience::Transient);
+    fixture.Tick();
+    ASSERT_EQ(root.View().Shown, ids[nodes.Join]);
+    root.Clear();
+
+    EXPECT_EQ(fixture.GetExecutor().PinnedBytes(), 0u);
+    EXPECT_EQ(fixture.GetExecutor().UnusedTransientBytes(), 4 * sizeof(float));
+}
+
 TEST(ExecutorTest, ARetargetToAFinishedRecipeRunsNothingAndIsReadyAtOnce)
 {
     cctest::ResetRuns();

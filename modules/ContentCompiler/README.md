@@ -25,8 +25,9 @@ For design rationale, subtle executor invariant proofs, GPU retirement traps, an
 | `include/RecipeTable.hpp`, `Ingest.hpp`, `src/IngestValidation.*` | Recipe interner (XXH3-128 + canonical byte comparison), 2-phase graph validation, Kahn topological sort, and cycle extraction. |
 | `include/GraphJson.hpp`, `GraphAutosave.hpp` | JSON graph loader and writer (`ReadGraphJson`, `WriteGraphJson`, schema v1) using private `nlohmann::json`; `SaveGraphFile` and `GraphAutosave`. |
 | `include/SourceTable.hpp`, `SourceKind.hpp`, `src/OpenSourceFile*.cpp` | Content-hashed external file registry (`cc.Source`, zero-copy mmap on Windows, copy read elsewhere). |
-| `include/Executor.hpp`, `ExecutorTypes.hpp`, `src/NodeRow.hpp` | Demand-driven coroutine executor (`Executor`, `Root`, `RootView`, `Transience`, `Context`, `Inputs`). |
+| `include/Executor.hpp`, `ExecutorTypes.hpp` | Demand-driven coroutine executor (`Executor`, `Root`, `RootView`, `Transience`, `Context`, `Inputs`). |
 | `include/MemoryPressure.hpp` | `MemoryReport`, the rule for memory pressure, and its message for the user. |
+| `src/NodeRow.hpp` | The states of a row as types, and every legal move between them (`k_IsLegalMove`). |
 | `src/MemoryQueue.*` | Decides which runs that need GPU memory or RAM may start, so that together they fit both budgets. |
 | `include/ArtifactTable.hpp`, `ArtifactStore.hpp`, `src/WriteWholeFile*.cpp` | Ref-counted in-memory artifact table and persistent disk cache (`.ccresult`, mapped/stream writers). |
 | `include/FieldKinds.hpp` | Built-in 2D float-grid CPU kinds (`field.Const`, `field.ScaleBias`, `field.Add`). |
@@ -179,7 +180,22 @@ External files enter as `cc.Source` nodes (`"file": "relative/path"` in place of
 
 ### Execution State Machine (`Executor`)
 
-Each `NodeRow` tracks two per-edge counters:
+The state of a `NodeRow` is a `RowState`: exactly one of eight structs, each with only its own data.
+
+| State | Data |
+|---|---|
+| `RowIdle`, `RowQueued`, `RowReady` | none |
+| `RowWaiting` | the count of unfinished inputs |
+| `RowRunning` | the `Context` of the run |
+| `RowRecorded` | the outputs |
+| `RowSucceeded` | the outputs, whether they are on disk, and the links of the list of unused results |
+| `RowFailed` | the error |
+
+- **`RowState::Move<From...>(to)` is the only way to change the state.** A move that is not in `k_IsLegalMove` does not compile. In Debug, a move from another state than `From` asserts.
+- **A pointer into a state dangles after a move**, and after `rows` grows.
+- **`Wanted`, `Dependents`, `EarlyDependents` and `Strongest` are members of the row**, because they apply to several states. No type protects them.
+
+Two counters decide when a row starts and when it is cancelled:
 - **`Unresolved`:** Unfinished input edges (Kahn in-degree). Reaching `0` spawns the coroutine in the same `Tick`, allowing chains to complete within a single `Tick`.
 - **`Wanted`:** Active demand count (1 per `Root` targeting the row + 1 per `Waiting`/`Ready`/`Running` dependent edge). Automatically pins inputs while a consumer runs and prevents one requester from cancelling a shared node.
 

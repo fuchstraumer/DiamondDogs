@@ -38,7 +38,12 @@ namespace
     cc::Transience Stronger(cc::Transience current, cc::Transience offered);
     uint64_t MemoryOf(const cc::Artifact& artifact) noexcept;
     bool IsUnfinished(const cc::NodeRow& row) noexcept;
-    cc::TargetState TargetStateOf(cc::NodeState state) noexcept;
+    bool HasFailure(const cc::NodeRow& row, cc::FailureId failure) noexcept;
+    const cc::RowOutputs* OutputsOf(const cc::NodeRow& row) noexcept;
+    // Strongest is Invalid while a row is Idle.
+    template<typename... From>
+    void MoveToIdle(cc::NodeRow& row);
+    cc::TargetState TargetStateOf(const cc::NodeRow& row) noexcept;
     float ProgressOf(const cc::NodeRow& row) noexcept;
     uint64_t MachineRamBytes() noexcept;
     cc::Diagnostic TooMuchRam(std::string_view kind_name, uint64_t stated_bytes, uint64_t machine_bytes);
@@ -78,11 +83,11 @@ namespace cc
             gpu.Owner->ReportRunsTo(nullptr);
         }
 
-        for (NodeRow& row : rows)
+        for (const NodeRow& row : rows)
         {
-            for (const ArtifactRef output : row.Outputs)
+            if (const RowOutputs* const outputs = OutputsOf(row))
             {
-                artifacts.Release(output);
+                releaseOutputs(*outputs);
             }
         }
     }
@@ -147,11 +152,16 @@ namespace cc
 
         for (const NodeRow& row : rows)
         {
-            const bool isOnDisk = row.Store == StoreState::Stored || row.Store == StoreState::Writing;
+            const RowSucceeded* const result = row.State.TryGet<RowSucceeded>();
 
-            if (row.State == NodeState::Succeeded && row.Strongest == Transience::Committed && !isOnDisk)
+            if (result == nullptr || row.Strongest != Transience::Committed)
             {
-                pinned += row.OutputBytes;
+                continue;
+            }
+
+            if (result->Store != StoreState::Stored && result->Store != StoreState::Writing)
+            {
+                pinned += result->Outputs.Bytes;
             }
         }
 
@@ -247,7 +257,7 @@ namespace cc
 
         for (const NodeRow& row : rows)
         {
-            if (row.State == NodeState::Failed && row.Error.Failure == failure && !row.EarlyDependents.empty())
+            if (HasFailure(row, failure) && !row.EarlyDependents.empty())
             {
                 pendingRetries.push_back(failure);
                 return;
@@ -263,7 +273,7 @@ namespace cc
 
             const NodeRow& row = rowOf(root->target);
 
-            if (row.State == NodeState::Failed && row.Error.Failure == failure)
+            if (HasFailure(row, failure))
             {
                 targets.push_back(FailedTarget{ root, row.Strongest });
             }
@@ -273,11 +283,9 @@ namespace cc
         // want() counts each of them again.
         for (NodeRow& row : rows)
         {
-            if (row.State == NodeState::Failed && row.Error.Failure == failure)
+            if (HasFailure(row, failure))
             {
-                row.State = NodeState::Idle;
-                row.Error = ContentError{};
-                row.Strongest = Transience::Invalid;
+                MoveToIdle<RowFailed>(row);
                 row.Wanted = 0;
             }
         }
@@ -370,24 +378,27 @@ namespace cc
                 visited[input.Source.Value] = true;
                 pending.push_back(input.Source);
                 NodeRow& row = rowOf(input.Source);
+                const RowSucceeded* const result = row.State.TryGet<RowSucceeded>();
 
-                if (!IsUnfinished(row) && row.State != NodeState::Succeeded)
+                if (!IsUnfinished(row) && result == nullptr)
                 {
                     continue;
                 }
 
                 row.Strongest = Transience::Committed;
 
+                if (result == nullptr)
+                {
+                    continue;
+                }
+
                 // A stored result stays on the list: the disk keeps it, so RAM need not.
-                if (row.IsUnused && row.Store != StoreState::Stored)
+                if (result->IsUnused && result->Store != StoreState::Stored)
                 {
                     removeUnused(row);
                 }
 
-                if (row.State == NodeState::Succeeded)
-                {
-                    storeCommitted(input.Source, row);
-                }
+                storeCommitted(input.Source, row);
             }
         }
     }
@@ -396,24 +407,25 @@ namespace cc
     {
         ++row.Wanted;
         row.Strongest = Stronger(row.Strongest, transience);
+        const RowSucceeded* const result = row.State.TryGet<RowSucceeded>();
 
-        if (row.IsUnused)
+        if (result != nullptr && result->IsUnused)
         {
             removeUnused(row);
         }
 
         // Enter Waiting immediately (before pop) so releaseInputs() finds it if a sibling fails mid-walk.
-        if (row.Wanted == 1 && row.State == NodeState::Idle)
+        if (row.Wanted == 1 && row.State.Is<RowIdle>())
         {
-            row.State = NodeState::Waiting;
+            row.State.Move<RowIdle>(RowWaiting{});
             starting.push_back(recipe);
         }
-        else if (row.Wanted == 1 && row.State == NodeState::Running)
+        else if (row.Wanted == 1 && row.State.Is<RowRunning>())
         {
             // No-op if the run already observed the stop; completeStopped() restarts it in that case.
-            row.Run->WithdrawStop();
+            row.State.Get<RowRunning>().Run->WithdrawStop();
         }
-        else if (row.State == NodeState::Succeeded && transience == Transience::Committed)
+        else if (result != nullptr && transience == Transience::Committed)
         {
             // Also tries a failed write again. Only a commit does that, or each scrub step would.
             storeCommitted(recipe, row);
@@ -424,7 +436,7 @@ namespace cc
                             RecipeList& unwants, RecipeList& finished)
     {
         NodeRow& row = rowOf(recipe_id);
-        assert(row.State == NodeState::Waiting && row.Unresolved == 0 && "only a row that addWant started is set up");
+        assert(row.State.Get<RowWaiting>().Unresolved == 0 && "only a row that addWant started is set up");
 
         // Check disk cache before inputs; a hit skips all upstream execution.
         if (loadStored(recipe_id, row))
@@ -437,30 +449,32 @@ namespace cc
 
         if (failedInputOf(recipe_id) != nullptr)
         {
-            fail(recipe_id, row, ContentErrorCode::InputFailed, {});
+            row.State.Move<RowWaiting>(RowFailed{ failureOf(recipe_id, ContentErrorCode::InputFailed, {}) });
             failDependents(recipe_id, unwants, finished);
             return;
         }
+
+        RowWaiting& waiting = row.State.Get<RowWaiting>();
 
         // Count per edge so multi-slot links to the same source balance releaseInputs().
         for (const RecipeInputRef& input : recipe.Inputs)
         {
             NodeRow& source = rowOf(input.Source);
 
-            if (source.State == NodeState::Recorded && startsOnRecorded(recipe_id))
+            if (source.State.Is<RowRecorded>() && startsOnRecorded(recipe_id))
             {
                 source.EarlyDependents.push_back(recipe_id);
             }
-            else if (source.State != NodeState::Succeeded)
+            else if (!source.State.Is<RowSucceeded>())
             {
                 source.Dependents.push_back(recipe_id);
-                ++row.Unresolved;
+                ++waiting.Unresolved;
             }
 
             addWant(input.Source, source, transience, starting);
         }
 
-        if (row.Unresolved == 0)
+        if (waiting.Unresolved == 0)
         {
             spawnRun(recipe_id);
         }
@@ -475,20 +489,15 @@ namespace cc
     void Executor::cancel(RecipeId recipe, RecipeList& unwants)
     {
         NodeRow& row = rowOf(recipe);
-        [[maybe_unused]] const bool cancellable = row.State == NodeState::Waiting ||
-                                                  row.State == NodeState::Queued || row.State == NodeState::Ready;
-        assert(cancellable && row.Wanted == 0 && "only a row that nobody wants, and that does not run, is cancelled");
+        assert(row.Wanted == 0 && "only a row that nobody wants is cancelled");
         assert(row.Dependents.empty() && "each dependent counts in Wanted, so a row with Wanted 0 has none");
 
-        if (row.State == NodeState::Queued)
+        if (row.State.Is<RowQueued>())
         {
             memoryQueue->Remove(recipe);
         }
 
-        row.State = NodeState::Idle;
-        row.Unresolved = 0;
-        row.Strongest = Transience::Invalid;
-
+        MoveToIdle<RowWaiting, RowQueued, RowReady>(row);
         releaseInputs(recipe, unwants);
     }
 
@@ -523,7 +532,6 @@ namespace cc
         RecipeList unwants;
         RecipeList finished;
         NodeRow& row = rowOf(recipe_id);
-        assert(row.State == NodeState::Running && "only a Running row completes");
 
         if (code == ContentErrorCode::Invalid && isRecorded)
         {
@@ -532,7 +540,8 @@ namespace cc
         }
         else if (code == ContentErrorCode::Invalid)
         {
-            succeed(recipe_id, row, context.Outputs());
+            row.State.Move<RowRunning>(RowSucceeded{ .Outputs = addOutputs(context.Outputs()) });
+            resolveInputOf(std::exchange(row.Dependents, {}));
 
             addUnusedIfFreeable(recipe_id, row);
             storeCommitted(recipe_id, row);
@@ -541,7 +550,7 @@ namespace cc
         }
         else
         {
-            fail(recipe_id, row, code, context.Diagnostics());
+            row.State.Move<RowRunning>(RowFailed{ failureOf(recipe_id, code, context.Diagnostics()) });
             returnGpuOutputs(context);
 
             if (result.Status == KindStatus::Recorded)
@@ -566,34 +575,30 @@ namespace cc
         NodeRow& row = rowOf(recipe);
 
         // A run can fail after it recorded, for example because it left an output unset.
-        if (row.State != NodeState::Recorded)
+        RowRecorded* const recorded = row.State.TryGet<RowRecorded>();
+
+        if (recorded == nullptr)
         {
             return;
         }
 
         --recordedCount;
+        RowOutputs outputs = std::move(recorded->Outputs);
         RecipeList unwants;
         RecipeList finished;
 
         if (submitted)
         {
-            row.State = NodeState::Succeeded;
+            row.State.Move<RowRecorded>(RowSucceeded{ .Outputs = std::move(outputs) });
             addUnusedIfFreeable(recipe, row);
             resolveInputOf(std::exchange(row.Dependents, {}));
             finished.push_back(recipe);
         }
         else
         {
-            fail(recipe, row, ContentErrorCode::KindFailed, problems);
+            row.State.Move<RowRecorded>(RowFailed{ failureOf(recipe, ContentErrorCode::KindFailed, problems) });
             memoryQueue->Release(recipe);
-
-            for (const ArtifactRef output : row.Outputs)
-            {
-                artifacts.Release(output);
-            }
-
-            row.Outputs.clear();
-            row.OutputBytes = 0;
+            releaseOutputs(outputs);
             failDependents(recipe, unwants, finished);
         }
 
@@ -611,37 +616,35 @@ namespace cc
         startQueuedRuns();
     }
 
-    void Executor::fail(RecipeId recipe, NodeRow& row, ContentErrorCode code, std::span<const Diagnostic> problems)
+    ContentError Executor::failureOf(RecipeId recipe, ContentErrorCode code, std::span<const Diagnostic> problems)
     {
-        const NodeRow* const failedInput = failedInputOf(recipe);
-        row.State = NodeState::Failed;
+        const RowFailed* const failedInput = failedInputOf(recipe);
 
         if (failedInput != nullptr)
         {
-            row.Error = ContentError
+            return ContentError
             {
                 .Code = ContentErrorCode::InputFailed,
                 .Origin = failedInput->Error.Origin,
                 .Failure = failedInput->Error.Failure,
             };
-
-            return;
         }
 
         const FailureId failure{ static_cast<uint32_t>(failures.size()) };
         failures.emplace_back(problems.begin(), problems.end());
-        row.Error = ContentError{ .Code = code, .Origin = recipe, .Failure = failure };
+
+        return ContentError{ .Code = code, .Origin = recipe, .Failure = failure };
     }
 
-    const NodeRow* Executor::failedInputOf(RecipeId recipe)
+    const RowFailed* Executor::failedInputOf(RecipeId recipe)
     {
         for (const RecipeInputRef& input : recipes->Get(recipe).Inputs)
         {
-            const NodeRow& source = rowOf(input.Source);
+            const RowFailed* const failed = rowOf(input.Source).State.TryGet<RowFailed>();
 
-            if (source.State == NodeState::Failed)
+            if (failed != nullptr)
             {
-                return &source;
+                return failed;
             }
         }
 
@@ -653,19 +656,30 @@ namespace cc
         return registry->Ops(recipes->Get(recipe).Kind).GpuInputUsage == GpuInputUse::Recorded;
     }
 
-    void Executor::addOutputs(NodeRow& row, std::span<Artifact> outputs)
+    RowOutputs Executor::addOutputs(std::span<Artifact> outputs)
     {
+        RowOutputs added;
+
         for (Artifact& output : outputs)
         {
-            row.OutputBytes += MemoryOf(output);
-            row.Outputs.push_back(artifacts.Add(std::move(output)));
+            added.Bytes += MemoryOf(output);
+            added.Refs.push_back(artifacts.Add(std::move(output)));
+        }
+
+        return added;
+    }
+
+    void Executor::releaseOutputs(const RowOutputs& outputs)
+    {
+        for (const ArtifactRef output : outputs.Refs)
+        {
+            artifacts.Release(output);
         }
     }
 
     void Executor::record(NodeRow& row, std::span<Artifact> outputs)
     {
-        addOutputs(row, outputs);
-        row.State = NodeState::Recorded;
+        row.State.Move<RowRunning>(RowRecorded{ .Outputs = addOutputs(outputs) });
         ++recordedCount;
         // Check: Partition the dependents into those that require waiting for a submit versus those that can proceed immediately.
         // allows us to kick off some early work potentially, instead of all piling up behind a single blocking dependency.
@@ -681,23 +695,16 @@ namespace cc
         resolveInputOf(std::vector<RecipeId>{ row.EarlyDependents });
     }
 
-    void Executor::succeed(RecipeId recipe, NodeRow& row, std::span<Artifact> outputs)
-    {
-        addOutputs(row, outputs);
-        row.State = NodeState::Succeeded;
-        resolveInputOf(std::exchange(row.Dependents, {}));
-    }
-
     void Executor::resolveInputOf(std::span<const RecipeId> dependents)
     {
         for (const RecipeId dependent : dependents)
         {
-            NodeRow& dependentRow = rowOf(dependent);
-            assert(dependentRow.State == NodeState::Waiting && dependentRow.Unresolved > 0);
+            RowWaiting& waiting = rowOf(dependent).State.Get<RowWaiting>();
+            assert(waiting.Unresolved > 0 && "each entry in the list is one unresolved edge");
 
-            --dependentRow.Unresolved;
+            --waiting.Unresolved;
 
-            if (dependentRow.Unresolved == 0)
+            if (waiting.Unresolved == 0)
             {
                 spawnRun(dependent);
             }
@@ -723,23 +730,23 @@ namespace cc
             return false;
         }
 
-        row.Store = StoreState::Stored;
-        succeed(recipe_id, row, *outputs);
+        row.State.Move<RowWaiting>(RowSucceeded{ .Outputs = addOutputs(*outputs), .Store = StoreState::Stored });
+        resolveInputOf(std::exchange(row.Dependents, {}));
 
         return true;
     }
 
-    bool Executor::isUnsaved(RecipeId recipe_id, const NodeRow& row) const
+    bool Executor::isUnsaved(RecipeId recipe_id, const RowSucceeded& result) const
     {
         const Recipe& recipe = recipes->Get(recipe_id);
 
         return store != nullptr && registry->Ops(recipe.Kind).StoreUsage == StoreUse::Disk &&
-               (row.Store == StoreState::NotStored || row.Store == StoreState::WriteFailed);
+               (result.Store == StoreState::NotStored || result.Store == StoreState::WriteFailed);
     }
 
     void Executor::storeCommitted(RecipeId recipe, NodeRow& row)
     {
-        if (row.Strongest == Transience::Committed && isUnsaved(recipe, row))
+        if (row.Strongest == Transience::Committed && isUnsaved(recipe, row.State.Get<RowSucceeded>()))
         {
             startWrite(recipe, row);
         }
@@ -747,18 +754,19 @@ namespace cc
 
     void Executor::startWrite(RecipeId recipe, NodeRow& row)
     {
-        assert(!row.IsUnused && row.State == NodeState::Succeeded && "a result on the unused list could be freed during its write");
+        RowSucceeded& result = row.State.Get<RowSucceeded>();
+        assert(!result.IsUnused && "a result on the unused list could be freed during its write");
 
-        row.Store = StoreState::Writing;
+        result.Store = StoreState::Writing;
         ++writingCount;
-        writingBytes += row.OutputBytes;
+        writingBytes += result.Outputs.Bytes;
         scheduler->Spawn(writeStored(recipe));
     }
 
     foundation::Task<void> Executor::writeStored(RecipeId recipe_id)
     {
         // A row that is Writing is never freed, and Shutdown() waits for writingCount == 0, so these pointers stay valid.
-        const std::vector<ArtifactRef> refs = rowOf(recipe_id).Outputs;
+        const std::vector<ArtifactRef> refs = rowOf(recipe_id).State.Get<RowSucceeded>().Outputs.Refs;
         std::vector<const Artifact*> outputs;
 
         for (const ArtifactRef ref : refs)
@@ -799,9 +807,10 @@ namespace cc
     void Executor::finishWrite(RecipeId recipe, bool succeeded)
     {
         NodeRow& row = rowOf(recipe);
+        RowSucceeded& result = row.State.Get<RowSucceeded>();
         --writingCount;
-        writingBytes -= row.OutputBytes;
-        row.Store = succeeded ? StoreState::Stored : StoreState::WriteFailed;
+        writingBytes -= result.Outputs.Bytes;
+        result.Store = succeeded ? StoreState::Stored : StoreState::WriteFailed;
 
         if (succeeded && row.Wanted == 0)
         {
@@ -822,20 +831,18 @@ namespace cc
         returnGpuOutputs(context);
 
         NodeRow& row = rowOf(recipe);
-        assert(row.State == NodeState::Running && "only a Running row stops");
 
         // Re-wanted while stopping; inputs and dependents were kept intact, so restart immediately.
         if (row.Wanted > 0)
         {
-            row.State = NodeState::Waiting;
+            row.State.Move<RowRunning>(RowWaiting{});
             spawnRun(recipe);
             return;
         }
 
         assert(row.Dependents.empty() && "each dependent counts in Wanted, so a row with Wanted 0 has none");
 
-        row.State = NodeState::Idle;
-        row.Strongest = Transience::Invalid;
+        MoveToIdle<RowRunning>(row);
 
         RecipeList unwants;
         releaseInputs(recipe, unwants);
@@ -866,24 +873,24 @@ namespace cc
 
             --row.Wanted;
 
-            const bool hasNoCoroutine = row.State == NodeState::Waiting || row.State == NodeState::Queued;
+            const bool hasNoCoroutine = row.State.Is<RowWaiting>() || row.State.Is<RowQueued>();
 
             // Ready rows self-cancel on coroutine entry; Running rows are signalled only if StopsEarly.
             if (row.Wanted == 0 && hasNoCoroutine)
             {
                 cancel(current, unwants);
             }
-            else if (row.State == NodeState::Succeeded)
+            else if (row.State.Is<RowSucceeded>())
             {
                 addUnusedIfFreeable(current, row);
             }
-            else if (row.Wanted == 0 && row.State == NodeState::Running)
+            else if (row.Wanted == 0 && row.State.Is<RowRunning>())
             {
                 const Recipe& recipe = recipes->Get(current);
 
                 if (registry->Ops(recipe.Kind).StopUsage == StopUse::StopsEarly)
                 {
-                    row.Run->RequestStop();
+                    row.State.Get<RowRunning>().Run->RequestStop();
                 }
             }
         }
@@ -931,13 +938,12 @@ namespace cc
             finished.push_back(current);
 
             NodeRow& row = rowOf(current);
-            assert(row.State == NodeState::Failed && "failDependents starts from a Failed row");
-
+            const ContentError& error = row.State.Get<RowFailed>().Error;
             const ContentError inherited
             {
                 .Code = ContentErrorCode::InputFailed,
-                .Origin = row.Error.Origin,
-                .Failure = row.Error.Failure,
+                .Origin = error.Origin,
+                .Failure = error.Failure,
             };
             std::vector<RecipeId> dependents = std::exchange(row.Dependents, {});
             // releaseInputs() takes each of these off the list
@@ -948,26 +954,23 @@ namespace cc
                 NodeRow& dependentRow = rowOf(dependent);
 
                 // Multi-slot dependents appear multiple times and are already Failed on subsequent entries.
-                if (dependentRow.State == NodeState::Failed)
+                if (dependentRow.State.Is<RowFailed>())
                 {
                     continue;
                 }
 
                 // An early dependent that has a coroutine fails when that ends: see runNode() and fail().
-                if (dependentRow.State == NodeState::Ready || dependentRow.State == NodeState::Running)
+                if (dependentRow.State.Is<RowReady>() || dependentRow.State.Is<RowRunning>())
                 {
                     continue;
                 }
 
-                if (dependentRow.State == NodeState::Queued)
+                if (dependentRow.State.Is<RowQueued>())
                 {
                     memoryQueue->Remove(dependent);
                 }
 
-                dependentRow.State = NodeState::Failed;
-                dependentRow.Error = inherited;
-                dependentRow.Unresolved = 0;
-
+                dependentRow.State.Move<RowWaiting, RowQueued>(RowFailed{ inherited });
                 releaseInputs(dependent, unwants);
                 pending.push_back(dependent);
             }
@@ -976,8 +979,9 @@ namespace cc
 
     void Executor::addUnusedIfFreeable(RecipeId recipe, NodeRow& row)
     {
-        const bool isFreeable = row.Store == StoreState::Stored ||
-                                (row.Strongest == Transience::Transient && row.Store != StoreState::Writing);
+        const StoreState stored = row.State.Get<RowSucceeded>().Store;
+        const bool isFreeable = stored == StoreState::Stored ||
+                                (row.Strongest == Transience::Transient && stored != StoreState::Writing);
 
         if (row.Wanted == 0 && isFreeable)
         {
@@ -987,15 +991,16 @@ namespace cc
 
     void Executor::addUnused(RecipeId recipe, NodeRow& row)
     {
-        assert(!row.IsUnused && row.Wanted == 0 && row.State == NodeState::Succeeded);
+        RowSucceeded& result = row.State.Get<RowSucceeded>();
+        assert(!result.IsUnused && row.Wanted == 0);
 
-        row.IsUnused = true;
-        row.OlderUnused = newestUnused;
-        row.NewerUnused = RecipeId{};
+        result.IsUnused = true;
+        result.OlderUnused = newestUnused;
+        result.NewerUnused = RecipeId{};
 
         if (newestUnused.Value != 0)
         {
-            rowOf(newestUnused).NewerUnused = recipe;
+            rowOf(newestUnused).State.Get<RowSucceeded>().NewerUnused = recipe;
         }
         else
         {
@@ -1003,35 +1008,36 @@ namespace cc
         }
 
         newestUnused = recipe;
-        unusedBytes += row.OutputBytes;
+        unusedBytes += result.Outputs.Bytes;
     }
 
     void Executor::removeUnused(NodeRow& row)
     {
-        assert(row.IsUnused && "the row is not on the unused list");
+        RowSucceeded& result = row.State.Get<RowSucceeded>();
+        assert(result.IsUnused && "the row is not on the unused list");
 
-        if (row.OlderUnused.Value != 0)
+        if (result.OlderUnused.Value != 0)
         {
-            rowOf(row.OlderUnused).NewerUnused = row.NewerUnused;
+            rowOf(result.OlderUnused).State.Get<RowSucceeded>().NewerUnused = result.NewerUnused;
         }
         else
         {
-            oldestUnused = row.NewerUnused;
+            oldestUnused = result.NewerUnused;
         }
 
-        if (row.NewerUnused.Value != 0)
+        if (result.NewerUnused.Value != 0)
         {
-            rowOf(row.NewerUnused).OlderUnused = row.OlderUnused;
+            rowOf(result.NewerUnused).State.Get<RowSucceeded>().OlderUnused = result.OlderUnused;
         }
         else
         {
-            newestUnused = row.OlderUnused;
+            newestUnused = result.OlderUnused;
         }
 
-        row.IsUnused = false;
-        row.OlderUnused = RecipeId{};
-        row.NewerUnused = RecipeId{};
-        unusedBytes -= row.OutputBytes;
+        result.IsUnused = false;
+        result.OlderUnused = RecipeId{};
+        result.NewerUnused = RecipeId{};
+        unusedBytes -= result.Outputs.Bytes;
     }
 
     uint64_t Executor::unusedBudget() const noexcept
@@ -1049,13 +1055,14 @@ namespace cc
         {
             const RecipeId current = next;
             NodeRow& row = rowOf(current);
-            next = row.NewerUnused;
+            const RowSucceeded& result = row.State.Get<RowSucceeded>();
+            next = result.NewerUnused;
 
-            const bool unsaved = isUnsaved(current, row);
+            const bool unsaved = isUnsaved(current, result);
             const bool hasRoomToWrite = writingBytes == 0 ||
-                                        (writingBytes + row.OutputBytes) / k_WritingBudgetFactor <= budget;
+                                        (writingBytes + result.Outputs.Bytes) / k_WritingBudgetFactor <= budget;
 
-            if (unsaved && row.Store == StoreState::NotStored && hasRoomToWrite)
+            if (unsaved && result.Store == StoreState::NotStored && hasRoomToWrite)
             {
                 removeUnused(row);
                 startWrite(current, row);
@@ -1064,9 +1071,9 @@ namespace cc
 
             // The newest result that is not on disk stays, because a commit after a scrub needs it. It is the only one
             // over the budget: a disk that is slow or full must not fill the RAM.
-            if (unsaved && !hasNewerUnsaved(row))
+            if (unsaved && !hasNewerUnsaved(result))
             {
-                keptBytes += row.OutputBytes;
+                keptBytes += result.Outputs.Bytes;
                 continue;
             }
 
@@ -1075,20 +1082,20 @@ namespace cc
         }
     }
 
-    bool Executor::hasNewerUnsaved(const NodeRow& row)
+    bool Executor::hasNewerUnsaved(const RowSucceeded& result)
     {
-        RecipeId newer = row.NewerUnused;
+        RecipeId newer = result.NewerUnused;
 
         while (newer.Value != 0)
         {
-            const NodeRow& newerRow = rowOf(newer);
+            const RowSucceeded& newerResult = rowOf(newer).State.Get<RowSucceeded>();
 
-            if (isUnsaved(newer, newerRow))
+            if (isUnsaved(newer, newerResult))
             {
                 return true;
             }
 
-            newer = newerRow.NewerUnused;
+            newer = newerResult.NewerUnused;
         }
 
         return false;
@@ -1096,17 +1103,12 @@ namespace cc
 
     void Executor::freeOutputs(NodeRow& row)
     {
-        // Roots displaying these outputs hold their own ArtifactTable refs.
-        for (const ArtifactRef output : row.Outputs)
-        {
-            artifacts.Release(output);
-        }
+        const RowSucceeded& result = row.State.Get<RowSucceeded>();
+        assert(!result.IsUnused && "take the row off the unused list first, or its neighbors keep the links");
 
-        row.Outputs.clear();
-        row.OutputBytes = 0;
-        row.Store = StoreState::NotStored;
-        row.Strongest = Transience::Invalid;
-        row.State = NodeState::Idle;
+        // Roots displaying these outputs hold their own ArtifactTable refs.
+        releaseOutputs(result.Outputs);
+        MoveToIdle<RowSucceeded>(row);
     }
 
     NodeRow& Executor::rowOf(RecipeId recipe)
@@ -1130,10 +1132,10 @@ namespace cc
         for (const RecipeInputRef& input : recipe.Inputs)
         {
             const int32_t slot = SlotIndexOf(kind.Slots, input.Slot);
-            const NodeRow& source = rowOf(input.Source);
-            assert(!source.Outputs.empty() && "a node runs only after every input has its outputs");
+            const RowOutputs* const outputs = OutputsOf(rowOf(input.Source));
+            assert(outputs != nullptr && "a node runs only after every input has its outputs");
 
-            inputRefs[slot] = source.Outputs[input.Output];
+            inputRefs[slot] = outputs->Refs[input.Output];
         }
 
         return inputRefs;
@@ -1169,7 +1171,7 @@ namespace cc
     void Executor::spawnRun(RecipeId recipe)
     {
         NodeRow& row = rowOf(recipe);
-        assert(row.State == NodeState::Waiting && row.Unresolved == 0 && "only a Waiting row with no input left is spawned");
+        assert(row.State.Get<RowWaiting>().Unresolved == 0 && "only a Waiting row with no input left is spawned");
 
         const MemoryAmounts need = memoryNeedOf(recipe);
 
@@ -1182,14 +1184,14 @@ namespace cc
             return;
         }
 
-        row.State = NodeState::Queued;
+        row.State.Move<RowWaiting>(RowQueued{});
         memoryQueue->Add(recipe, need);
         startQueuedRuns();
     }
 
     void Executor::startRun(RecipeId recipe)
     {
-        rowOf(recipe).State = NodeState::Ready;
+        rowOf(recipe).State.Move<RowWaiting, RowQueued>(RowReady{});
         ++readyCount;
         scheduler->Spawn(runNode(recipe));
     }
@@ -1238,14 +1240,15 @@ namespace cc
 
         const Recipe& recipe = recipes->Get(recipe_id);
         const KindOps& kind = registry->Ops(recipe.Kind);
-        readyRow.State = NodeState::Running;
+        const RunServices services{ .Gpu = gpu.Batch, .Sources = sources, .Workers = workers };
+        Context context{ static_cast<int32_t>(kind.Outputs.size()), recipe_id, services };
+        readyRow.State.Move<RowReady>(RowRunning{ context });
 
         // A recorded input can fail between the start of this run and its first step.
         if (failedInputOf(recipe_id) != nullptr)
         {
-            Context refused{ static_cast<int32_t>(kind.Outputs.size()), recipe_id, RunServices{} };
             memoryQueue->Release(recipe_id);
-            complete(recipe_id, KindResult{ .Status = KindStatus::Failed }, refused);
+            complete(recipe_id, KindResult{ .Status = KindStatus::Failed }, context);
             startPendingRetries();
 
             co_return;
@@ -1255,9 +1258,8 @@ namespace cc
 
         if (statedRamBytes > machineRamBytes)
         {
-            Context refused{ static_cast<int32_t>(kind.Outputs.size()), recipe_id, RunServices{} };
-            refused.Report(TooMuchRam(kind.Name, statedRamBytes, machineRamBytes));
-            complete(recipe_id, KindResult{ .Status = KindStatus::Failed }, refused);
+            context.Report(TooMuchRam(kind.Name, statedRamBytes, machineRamBytes));
+            complete(recipe_id, KindResult{ .Status = KindStatus::Failed }, context);
 
             co_return;
         }
@@ -1266,8 +1268,6 @@ namespace cc
         ++runsStarted;
 
         const std::vector<ArtifactRef> inputRefs = inputRefsOf(recipe_id);
-        const RunServices services{ .Gpu = gpu.Batch, .Sources = sources, .Workers = workers };
-        Context context{ static_cast<int32_t>(kind.Outputs.size()), recipe_id, services };
         const Inputs inputs{ artifacts, inputRefs };
 
         // A recorded input that fails releases its outputs while this run can still read them.
@@ -1279,11 +1279,9 @@ namespace cc
             }
         }
 
-        rowOf(recipe_id).Run = &context;
         const KindResult result = co_await kind.Run(recipe.Params.Data(), inputs, context);
 
-        // Re-index rows[recipe_id] because rows may have reallocated while Run() was suspended.
-        rowOf(recipe_id).Run = nullptr;
+        // The rows may have reallocated while Run() was suspended, so readyRow is no longer valid.
         --runningCount;
 
         for (const ArtifactRef input : inputRefs)
@@ -1344,7 +1342,7 @@ namespace cc
         }
 
         const NodeRow& row = executor->rowOf(recipe);
-        const bool finished = row.State == NodeState::Succeeded || row.State == NodeState::Failed;
+        const bool finished = row.State.Is<RowSucceeded>() || row.State.Is<RowFailed>();
 
         if (finished)
         {
@@ -1359,11 +1357,11 @@ namespace cc
             return;
         }
 
-        const NodeRow& row = executor->rowOf(target);
+        const RowFailed* const failed = executor->rowOf(target).State.TryGet<RowFailed>();
 
-        if (row.State == NodeState::Failed)
+        if (failed != nullptr)
         {
-            executor->retry(row.Error.Failure);
+            executor->retry(failed->Error.Failure);
         }
     }
 
@@ -1392,7 +1390,7 @@ namespace cc
         if (target.Value != 0)
         {
             const NodeRow& row = executor->rowOf(target);
-            view.State = TargetStateOf(row.State);
+            view.State = TargetStateOf(row);
             view.Progress = ProgressOf(row);
         }
 
@@ -1434,23 +1432,25 @@ namespace cc
 
     void Root::onFinished(const NodeRow& row)
     {
-        if (row.State == NodeState::Failed)
+        const RowFailed* const failed = row.State.TryGet<RowFailed>();
+
+        if (failed != nullptr)
         {
-            error = row.Error;
+            error = failed->Error;
             return;
         }
 
-        assert(row.State == NodeState::Succeeded);
+        const RowOutputs& outputs = row.State.Get<RowSucceeded>().Outputs;
 
         // Hold new outputs before releasing old ones in case both reference the same artifacts.
-        for (const ArtifactRef output : row.Outputs)
+        for (const ArtifactRef output : outputs.Refs)
         {
             executor->artifacts.Hold(output);
         }
 
         releaseShown();
         shown = target;
-        shownOutputs = row.Outputs;
+        shownOutputs = outputs.Refs;
         error = ContentError{};
     }
 
@@ -1507,42 +1507,58 @@ namespace
 
     bool IsUnfinished(const cc::NodeRow& row) noexcept
     {
-        return row.State == cc::NodeState::Waiting || row.State == cc::NodeState::Queued ||
-               row.State == cc::NodeState::Ready || row.State == cc::NodeState::Running ||
-               row.State == cc::NodeState::Recorded;
+        const auto isUnfinished = [](const auto& state)
+        {
+            return state.IsUnfinished;
+        };
+
+        return row.State.Visit(isUnfinished);
     }
 
-    cc::TargetState TargetStateOf(cc::NodeState state) noexcept
+    bool HasFailure(const cc::NodeRow& row, cc::FailureId failure) noexcept
     {
-        switch (state)
+        const cc::RowFailed* const failed = row.State.TryGet<cc::RowFailed>();
+
+        return failed != nullptr && failed->Error.Failure == failure;
+    }
+
+    const cc::RowOutputs* OutputsOf(const cc::NodeRow& row) noexcept
+    {
+        if (const cc::RowRecorded* const recorded = row.State.TryGet<cc::RowRecorded>())
         {
-        case cc::NodeState::Waiting:
-        case cc::NodeState::Ready:
-            return cc::TargetState::Waiting;
-        case cc::NodeState::Queued:
-            return cc::TargetState::WaitingForMemory;
-        case cc::NodeState::Running:
-        case cc::NodeState::Recorded:
-            return cc::TargetState::Running;
-        case cc::NodeState::Succeeded:
-            return cc::TargetState::Succeeded;
-        case cc::NodeState::Failed:
-            return cc::TargetState::Failed;
-        default:
-            return cc::TargetState::Invalid;
+            return &recorded->Outputs;
         }
+
+        const cc::RowSucceeded* const result = row.State.TryGet<cc::RowSucceeded>();
+
+        return result != nullptr ? &result->Outputs : nullptr;
+    }
+
+    template<typename... From>
+    void MoveToIdle(cc::NodeRow& row)
+    {
+        row.State.Move<From...>(cc::RowIdle{});
+        row.Strongest = cc::Transience::Invalid;
+    }
+
+    cc::TargetState TargetStateOf(const cc::NodeRow& row) noexcept
+    {
+        const auto shown = [](const auto& state)
+        {
+            return state.Shown;
+        };
+
+        return row.State.Visit(shown);
     }
 
     float ProgressOf(const cc::NodeRow& row) noexcept
     {
-        if (row.State == cc::NodeState::Running)
+        if (const cc::RowRunning* const running = row.State.TryGet<cc::RowRunning>())
         {
-            return row.Run->Progress();
+            return running->Run->Progress();
         }
 
-        const bool hasOutputs = row.State == cc::NodeState::Recorded || row.State == cc::NodeState::Succeeded;
-
-        return hasOutputs ? 1.0f : 0.0f;
+        return OutputsOf(row) != nullptr ? 1.0f : 0.0f;
     }
 
     uint64_t MachineRamBytes() noexcept

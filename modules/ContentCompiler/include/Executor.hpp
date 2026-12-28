@@ -30,6 +30,9 @@ namespace cc
     class SourceTable;
     struct MemoryAmounts;
     struct NodeRow;
+    struct RowFailed;
+    struct RowOutputs;
+    struct RowSucceeded;
 
     // 16 ids fit inline in SmallVector (64 B); deeper walks spill to the heap.
     using RecipeList = foundation::SmallVector<RecipeId, 16>;
@@ -123,19 +126,20 @@ namespace cc
         void completeStopped(RecipeId recipe, Context& context);
         void returnGpuOutputs(Context& context);
 
-        void succeed(RecipeId recipe, NodeRow& row, std::span<Artifact> outputs);
-        void addOutputs(NodeRow& row, std::span<Artifact> outputs);
+        [[nodiscard]] RowOutputs addOutputs(std::span<Artifact> outputs);
+        void releaseOutputs(const RowOutputs& outputs);
         // Tells each of these rows that one input edge is resolved, and starts the ones with none left.
         void resolveInputOf(std::span<const RecipeId> dependents);
         // Enters Recorded, and starts the dependents that record into the same GPU work.
         void record(NodeRow& row, std::span<Artifact> outputs);
-        // Enters Failed: with the failure of an input if one failed, or else with a new failure.
-        void fail(RecipeId recipe, NodeRow& row, ContentErrorCode code, std::span<const Diagnostic> problems);
-        [[nodiscard]] const NodeRow* failedInputOf(RecipeId recipe);
+        // Returns the failure of an input if one failed, or else makes a new failure.
+        [[nodiscard]] ContentError failureOf(RecipeId recipe, ContentErrorCode code,
+                                             std::span<const Diagnostic> problems);
+        [[nodiscard]] const RowFailed* failedInputOf(RecipeId recipe);
         [[nodiscard]] bool startsOnRecorded(RecipeId recipe) const;
         [[nodiscard]] bool loadStored(RecipeId recipe, NodeRow& row);
         // True for a result that belongs in the store and is not there yet.
-        [[nodiscard]] bool isUnsaved(RecipeId recipe, const NodeRow& row) const;
+        [[nodiscard]] bool isUnsaved(RecipeId recipe, const RowSucceeded& result) const;
         void storeCommitted(RecipeId recipe, NodeRow& row);
         void startWrite(RecipeId recipe, NodeRow& row);
         foundation::Task<void> writeStored(RecipeId recipe);
@@ -158,7 +162,7 @@ namespace cc
         // The transient budget, or 0 under memory pressure.
         [[nodiscard]] uint64_t unusedBudget() const noexcept;
         void freeUnusedOverBudget();
-        [[nodiscard]] bool hasNewerUnsaved(const NodeRow& row);
+        [[nodiscard]] bool hasNewerUnsaved(const RowSucceeded& result);
         void freeOutputs(NodeRow& row);
 
         [[nodiscard]] NodeRow& rowOf(RecipeId recipe);

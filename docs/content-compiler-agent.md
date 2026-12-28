@@ -50,9 +50,8 @@ Do not copy those documents here. `docs/audit.md` gets one pointer line per sess
      tree on top of the merge, and she reviews them there.
    - **`CancelTrigger` is in use, and committed (`cf28d1e7`).** `EndRun` cancels for each failed run that was triggered. Our wait stays (`HISTORY.md`, CC-GPU-05). Scenario 13 of
      `ContentGpuTest` was seen to hang without it. On the way: `RhiAssert` in `ShaderProgram.cpp` ended the program in Debug when the driver refused a shader. I removed it; the error is returned.
-   - **States as types (her idea, 2026-12-28).** `ProgramNode` in `GpuBatch.cpp` is the trial (`HISTORY.md`, CC-GPU-06), built and not committed. If she likes it, `NodeRow` is next,
-     before step C, as a change of its own with no new behavior. Counts of wants and dependents apply to several states and stay outside the variant. `rows` is a vector that can
-     reallocate, so a pointer into a state dangles for two reasons there.
+   - **States as types (her idea, 2026-12-28).** Built in `GpuBatch.cpp` (the trial, CC-GPU-06) and, on her word, in `NodeRow` (CC-EXEC-10). No behavior changed. She reviews both. Step C is next.
+     A new state of a row: add the struct with `IsUnfinished` and `Shown`, add it to the variant in `RowState`, and add its moves to `k_IsLegalMove`.
    - `docs/content-compiler-tectonics-plan.md`: the plan for the first long kind, with four questions for her. Not reviewed.
      Check it against the new PlanetGen code before the build. Two faults and two gaps found on a fresh read (2026-12-28) are at its end, under "Corrections".
    - Section 10: what is left of section 7, in the order to build.
@@ -97,7 +96,7 @@ bad `cc.Source` node in a graph file, the root that keeps its outputs after its 
 | Source files | `cc.Source`, `SourceTable`, `Artifact::ReadBytes`, `"file"` in graph files. The key is the hash of the contents. |
 | `WorkerThreads` | In `foundation/async`: `co_await workers.Run(work)`, no lock. `Executor::UseWorkers`, `Context::Workers`. |
 
-**Last results**, of 2026-12-28 on the merge `07288a94` with steps A and B (clang-cl Debug, `build/ninja-clang-cl`, zero validation messages): `content_compiler_tests` 246,
+**Last results**, of 2026-12-28 on the merge `07288a94` with steps A and B (clang-cl Debug, `build/ninja-clang-cl`, zero validation messages): `content_compiler_tests` 247,
 `foundation_tests` 413, `loom_tests` 383, `planet_patch_tests` 29, `ContentGpuTest` thirteen scenarios, `rhi_system_tests` 69, the climate kinds test, `LoomImageTest`, `LoomIterateTest`, `LoomComputeTest`,
 `LoomDrawTest`, `LoomMeshTest`. Before the cancel: `LoomAsyncTest`, `LoomThreadsTest`. The PlanetGen programs and `ContentCooker` build. `agent_tools_tests` was last run before the merge (68). **MSVC was not run, and Release was not run.**
 

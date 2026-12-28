@@ -20,6 +20,7 @@ Topic-indexed log of design decisions, subtle invariant proofs, GPU retirement b
 | CC-EXEC-07 | Executor | Decided | Results leave RAM once on disk; the limit on results that wait for the disk; a write that failed (2026-12-27) | `StoreState`, `freeUnusedOverBudget`, `PinnedBytes` |
 | CC-EXEC-08 | Executor | Decided | Memory pressure: two causes, hysteresis, every run waits, the app decides to exit (2026-12-27) | `CheckMemory`, `PressureOf` |
 | CC-EXEC-09 | Executor | Decided | `Recorded`: a GPU run is a result when it is submitted, and holds its memory until the GPU has finished (2026-12-28) | `NodeState::Recorded`, `GpuInputUse`, `GpuRunListener` |
+| CC-EXEC-10 | Executor | Decided | The states of a row are structs in a variant, and only legal moves compile (2026-12-28) | `RowState`, `k_IsLegalMove` |
 | CC-STORE-01 | Store | Decided | Free space is checked before a write, and nothing is deleted in vain (2026-12-27) | `MakeRoomFor`, `MinFreeDiskBytes` |
 | CC-STORE-02 | Store | Fixed | On the web, `writeStored` was not a coroutine (2026-12-27) | `writeStored` |
 | CC-GPU-01 | GPU | Decided | One Loom `GpuProgram` per authored graph shape (2026-11-27); `R32Float` `General` layout convention | `GpuBatch.*`, `GpuKind.hpp` |
@@ -154,6 +155,15 @@ Topic-indexed log of design decisions, subtle invariant proofs, GPU retirement b
 - **Trap:** one recipe can hold memory twice (evicted and run again while the GPU works on the first run). `MemoryQueue::Release` frees one of them.
 - **Default GPU budget:** GPU kinds must state their memory now. With the old default of 0 they would have taken turns, one node per submit. So the default comes from the driver, as the RAM default comes from the machine.
 - **Planted faults:** 39 in the executor, the queue and the batch. 37 caught, two listed as not covered in CC-GPU-04 and CC-GPU-05. One more passed because its line did nothing, and the line is gone.
+
+### [CC-EXEC-10] Row States as Types (`Decided` · 2026-12-28)
+- **Symbols / Files:** `src/NodeRow.hpp`, `src/Executor.cpp`
+- **Before:** an enum, and every field in every state. Fourteen places set the enum, and each one had to reset the fields of the old state by hand.
+- **Now (the author's idea, after the trial in CC-GPU-06):** one struct per state. `RowFailed` needs an error and `RowRunning` needs a `Context` to exist. No behavior changed. A row is 120 bytes and was 144 (clang, Release).
+- **Stricter than the trial:** the variant is private, so nothing can go around `Move`.
+- **A side effect:** a run has its `Context` as soon as it is `Running`. Before, the pointer was null while the run was refused, and again between the end of `Run()` and the next state.
+- **Proof:** six illegal changes do not compile (two moves, a direct assignment, a failure without an error, a run without a context, the outputs of a failure). The faults of CC-EXEC-09 are caught as before.
+- **What it does not catch:** the counters and lists between rows. Tests cover these. One was missing and is new: a commit that is cancelled must not make a later scrub `Committed`.
 
 ---
 
