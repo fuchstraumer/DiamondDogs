@@ -3,17 +3,18 @@
 InputSystem is the platform-free core of engine input. It defines one control space, one raw event record, the
 `FrameAssembler` that turns events into an `InputFrame`, and a text log for record and replay.
 
-**Status.** `GlfwInputSource` is wired inside `PlatformSystem` (`PlatformWindowSystem::SetInputAssembler`), but no
-live application currently attaches a `FrameAssembler`—existing apps still read `ImGuiIO` directly. No Win32 source
-exists yet. The module depends on `foundation` through `ADD_MODULE` only, and includes no GLFW, Win32, or Vulkan
-header. The tests, `input_system_tests`, run with no window and no GPU.
+**Status.** The module depends on `foundation` through `ADD_MODULE` only, and includes no GLFW, Win32, Emscripten,
+or Vulkan header. `GlfwInputSource` lives in `modules/PlatformSystem/src`, and `WebInputSource` lives in
+`modules/WebPlatform`. Applications attach a `FrameAssembler` through those sources and read the assembled
+`InputFrame` each tick. No Win32 source exists yet. The unit tests, `input_system_tests`, run with no window and
+no GPU.
 
-**GLFW source.** `GlfwInputSource` in `modules/PlatformSystem/src` translates the GLFW callbacks into `InputEvent`
-records and appends them to a `FrameAssembler`. Call `PlatformWindowSystem::SetInputAssembler(&assembler)` once, and
-then each frame call `assembler.StartFrame()`, `PlatformWindowSystem::Update()` (the callbacks run inside it), and
-`assembler.FinishFrame()`. The caller keeps the assembler alive until it passes null or destroys the window system.
-To avoid losing events when a frame skips its update (such as a failed swapchain acquire), call `FinishFrame()` at the
-top of the update and `StartFrame()` at the end, and pass null before destroying the window system.
+**GLFW source.** Call `PlatformWindowSystem::SetInputAssembler(&assembler)` once, and then each frame call
+`assembler.StartFrame()`, `PlatformWindowSystem::Update()`, and `assembler.FinishFrame()`. The caller keeps the
+assembler alive until it passes null or destroys the window system.
+
+**Web source.** In `modules/WebPlatform`, `WebInputSource` stages DOM pointer, wheel, keyboard, and focus events.
+Call `source.SetAssembler(&assembler)` once, and call `source.Flush()` between `StartFrame()` and `FinishFrame()`.
 
 ## The control space
 
@@ -48,7 +49,8 @@ The enum is sparse and wide, so a reflection library does not fit. The tests che
 | `TimestampNs` | Nanoseconds on one steady clock. Each source converts once. |
 | `X`, `Y` | The payload. See the kinds below. |
 | `CodePoint` | A Unicode code point, for `Text`. |
-| `Control` | The `ControlId`. `Invalid` for cursor, text and focus events. |
+| `PointerId` | The pointer identifier for `PointerDown`, `PointerMove`, `PointerUp`, and `PointerCancel`. |
+| `Control` | The `ControlId`. `Invalid` for cursor, text, focus, and pointer events. |
 | `Kind` | The `InputEventKind`. |
 | `Device`, `DeviceIndex` | The device class, and the slot (keyboard 0, mouse 0, gamepad N). |
 | `Modifiers` | `ModifierFlags` that were held when the event happened. |
@@ -63,8 +65,23 @@ Kinds:
 - `CursorPosition`: `X` and `Y` in framebuffer pixels from the top left.
 - `Text`: a code point.
 - `FocusGained` and `FocusLost`.
+- `PointerDown`, `PointerMove`, `PointerUp`, and `PointerCancel`: touch or pen pointer lifecycle events with
+  `PointerId` and position in `X` and `Y`.
 
 Every enum reserves 0 for `Invalid`.
+
+## Pointer state
+
+`InputFrame::Pointers()` returns a span of `PointerState` records for all active pointers and pointers that ended
+in the current frame. `InputFrame::ActivePointerCount()` returns the count of active entries. `k_MaxPointers` is
+`10`.
+
+Each `PointerState` tracks:
+
+- `Id` and `Device`.
+- `DownTimestampNs`, `StartX`, and `StartY`.
+- `X`, `Y`, `PreviousX`, and `PreviousY` (start-of-frame position).
+- `Active`, `PressedThisFrame`, `ReleasedThisFrame`, and `CanceledThisFrame`.
 
 ## FrameAssembler
 
@@ -79,22 +96,30 @@ Rules:
 - **Edges.** `ButtonDown` on a control that is down (key repeat) changes nothing, so `PressedThisFrame` and
   `LastChangeNs` keep the values of the first press. A press and a release in one frame leave both flags true and
   `Down` false. `ButtonUp` on a control that is up changes nothing.
-- **Persistence.** `StartFrame` clears the events, the text, the edge flags, every `Delta`, both dropped counts and the
-  capture flags. `Down`, `Value`, `LastChangeNs`, the cursor and the focus state persist. Focus starts as gained.
+- **Persistence.** `StartFrame` clears the events, the text, the edge flags, every `Delta`, both dropped counts, and
+  the capture flags. It also compacts out inactive pointers and copies `X`/`Y` into `PreviousX`/`PreviousY` for
+  remaining active pointers. `Down`, `Value`, `LastChangeNs`, the cursor, and the focus state persist. Focus starts
+  as gained.
+- **Pointers.** `PointerDown` updates an existing active pointer with the same `Id`, or appends a new active slot.
+  When `k_MaxPointers` slots are occupied, `PointerDown` increments `DroppedEventCount` and is not stored.
+  `PointerMove` updates `X` and `Y` while keeping `PreviousX` and `PreviousY` at start-of-frame values.
+  `PointerUp` updates `X` and `Y`, clears `Active`, and sets `ReleasedThisFrame`. `PointerCancel` clears `Active`
+  and sets `CanceledThisFrame`.
 - **Axes.** `AxisValue` sets `Value`. `AxisDelta` adds `X` to `Delta`. `LastChangeNs` is for buttons only.
-- **Full event list.** If an `AxisDelta` or a `CursorPosition` arrives when the list is full, and the last stored
-  event has the same kind and control, the new event folds into it: deltas sum, a cursor overwrites, and the newer
-  timestamp wins. Any other event is dropped and counted in `DroppedEventCount`. The state is already correct in
-  both cases, so a dropped button edge is still seen as `Down` and `PressedThisFrame`.
+- **Full event list.** If an `AxisDelta`, `CursorPosition`, or `PointerMove` arrives when the list is full, and
+  the last stored event matches (same kind and control, or same `PointerId` for `PointerMove`), the new event folds
+  into it: deltas sum, cursor and pointer positions overwrite, and the newer timestamp wins. Any other event is
+  dropped and counted in `DroppedEventCount`.
 - **Full text list.** A code point that does not fit is dropped and counted in `DroppedTextCount`. The Text event
   itself still goes through the event list, so a full event list can also count it in `DroppedEventCount`.
 - **Focus loss.** `FocusLost` sets the focus state to lost. Then, for every control that is down, the assembler
-  appends a `ButtonUp` with the `Synthesized` flag and the same timestamp, through the same `Append` path. No key
-  sticks.
+  appends a `ButtonUp` with the `Synthesized` flag and the same timestamp. For every active pointer, it appends a
+  `PointerCancel` with the `Synthesized` flag and the same timestamp.
 - **Control outside the space.** A button or axis event whose control is `Invalid` or not below `k_ControlCount` is
   dropped and counted in `DroppedEventCount`.
 - **Capture.** `SetCapture` stores which device classes the UI took this frame. `IsCaptured` tests the device class
-  of a control. The raw state is not changed, and the consumer decides what to do.
+  of a control. `IsTouchCaptured` tests `CaptureFlags::Touch`. The raw state is not changed, and the consumer
+  decides what to do.
 
 Threading: the assembler is single-threaded and has no lock. A source that runs on another thread needs its own
 hand-off, which is not part of this module yet.
@@ -104,19 +129,16 @@ hand-off, which is not part of this module yet.
 `WriteInputLog` returns JSON Lines text, one record per event, in a fixed key order:
 
 ```
-{"t":123456,"kind":"ButtonDown","control":"KeyW","device":"Keyboard","index":0,"mods":0,"flags":0,"x":0,"y":0,"cp":0}
+{"t":123456,"kind":"ButtonDown","control":"KeyW","device":"Keyboard","index":0,"mods":0,"flags":0,"x":0,"y":0,"cp":0,"pid":0}
 ```
 
 `mods` and `flags` are the raw bit values. A control that has no name (a value inside the control space that the
 name table does not list) is written as a bare integer, for example `"control":50`. Control 0 is written as
-`"Invalid"`. Floats use `std::to_chars` in the shortest form, so they round trip
-exactly. The function builds the whole string, and the caller writes it in one operation.
+`"Invalid"`. Floats use `std::to_chars` in the shortest form, so they round trip exactly. The function builds the
+whole string, and the caller writes it in one operation.
 
-`ReadInputLog` parses the text with `std::string_view::find` and `std::from_chars`. It reserves the event vector once, from the count of newline characters. It skips blank lines. The `control` field
-can be a quoted name or an unquoted integer from 0 to `k_ControlCount - 1`. It checks
-each record where it enters and returns the first error as an `InputLogError`: `MalformedLine`, `MissingKey`,
-`UnknownControl`, `UnknownKind`, `UnknownDevice` or `MalformedNumber` (also a number that does not fit its field,
-such as `index` above 255 or `cp` above 0x10FFFF). The error does not carry a line number yet.
-
-The log is meant to let a test feed a recorded session through the assembler with no window, and to turn a bug
-report from another machine into a file.
+`ReadInputLog` parses the text with `std::string_view::find` and `std::from_chars`. It reserves the event vector
+once, from the count of newline characters. It skips blank lines. The `control` field can be a quoted name or an
+unquoted integer from 0 to `k_ControlCount - 1`. If `"pid"` is absent on a line, `PointerId` defaults to `0` so
+legacy logs still load. It checks each record where it enters and returns the first error as an `InputLogError`:
+`MalformedLine`, `MissingKey`, `UnknownControl`, `UnknownKind`, `UnknownDevice`, or `MalformedNumber`.

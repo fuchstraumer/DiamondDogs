@@ -112,6 +112,7 @@ target_link_libraries(OceanFft PRIVATE
     imgui_loom
     editor_ui
     imgui_module
+    input_system
     loom_vulkan
     loom_vulkan_platform
     ocean_camera

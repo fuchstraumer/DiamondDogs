@@ -114,13 +114,24 @@ The app decides when to start a UI frame; ImGuiTest starts one whenever it is re
 
 A UI tick is one ImGui frame and one UI draw. `UiTickPolicy` decides, once per app frame, whether one runs:
 
-- At once on input: `ImGuiModule::HasPendingInput` is true when the GLFW callbacks queued an event (mouse move,
-  button, key, wheel, focus) or the window size is not the last frame's size.
+- At once on input: `ImGuiModule::HasPendingInput` is true when input waits (`FeedInput` received events when
+  `InstallInputCallbacks` is false, or the GLFW callbacks queued an event when it is true) or the window size is not
+  the last frame's size.
 - At 60 Hz while something animates: the last tick had an active item or a moving window
   (`ImGuiModule::IsInteracting`), or the app says a value changed.
 - At 4 Hz otherwise (idle), counted from the last tick of any kind.
 - Forced when the app asks: a capture waits, a dropped UI frame (a buffer set grew, `Update` returned false), or the
   UI was hidden or shown.
+
+### Single-ingress input (`FeedInput` and `CaptureState`)
+
+Apps that assemble input through `InputSystem` set `ImGuiModuleCreateInfo::InstallInputCallbacks = false` and call
+`FeedInput(frame)` each frame before `BeginFrame`. `FeedInput` forwards `frame.Events()` in arrival order into
+`ImGuiIO`, scales framebuffer coordinates by `DisplayFramebufferScale`, negates `WheelX` to match ImGui's horizontal
+wheel sign, and tracks one active touch/pen pointer at a time (dropping hover state on touch release or cancel).
+
+After `BeginFrame`, call `CaptureState()` to read ImGui's capture flags (`Keyboard` when `WantCaptureKeyboard`,
+`Mouse | Touch` when `WantCaptureMouse`) and pass them to `input::FrameAssembler::SetCapture`.
 
 `Decide` changes nothing, and `MarkFrame` records the tick. A frame where `ReadyForFrame` is false decides nothing,
 so the signals wait (the input queue and the size stay as they are until a `BeginFrame`). The header has no ImGui, so

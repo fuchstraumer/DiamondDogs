@@ -12,6 +12,7 @@
 #include "GpuTimers.hpp"
 #include "GraphBuilder.hpp"
 #include "ImGuiModule.hpp"
+#include "InputFrame.hpp"
 #include "LoadedBundle.hpp"
 #include "LoomDiagnostic.hpp"
 #include "LoomError.hpp"
@@ -198,7 +199,7 @@ namespace
                      milliseconds, outletAreas.size(), largest, drainage.Sinks.size(), deepest);
     }
 
-    // ImGui: the panel and the mouse. Begin before the Tick; Record draws over the composited screen.
+    // ImGui: the panel. Begin before the Tick; Record draws over the composited screen.
     class UiPass
     {
     public:
@@ -220,24 +221,6 @@ namespace
         void Begin()
         {
             imgui->BeginFrame();
-            const ImGuiIO& io = ImGui::GetIO();
-
-            if (!io.WantCaptureMouse)
-            {
-                if (ImGui::IsMouseDragging(ImGuiMouseButton_Left))
-                {
-                    camera->Drag(io.MouseDelta.x, io.MouseDelta.y, io.DisplaySize.y);
-                }
-                else if (ImGui::IsMouseDragging(ImGuiMouseButton_Right))
-                {
-                    camera->Turn(-io.MouseDelta.x * 0.005, io.MouseDelta.y * 0.005);
-                }
-
-                if (std::abs(io.MouseWheel) > 0.0f)
-                {
-                    camera->Zoom(io.MouseWheel * 0.15);
-                }
-            }
 
             const double altitudeKm = (camera->EyePlanet().Length() - k_PlanetRadius) / 1000.0;
 
@@ -276,7 +259,7 @@ namespace
             rendered = false;
         }
 
-        void End()
+        void End() const
         {
             if (!rendered)
             {
@@ -540,6 +523,25 @@ namespace
         uint64_t counted{ 0u };
     };
 
+    struct InputAssemblerGuard
+    {
+        PlatformWindowSystem& Platform;
+
+        InputAssemblerGuard(PlatformWindowSystem& platform, input::FrameAssembler& assembler) :
+            Platform{ platform }
+        {
+            Platform.SetInputAssembler(&assembler);
+        }
+
+        ~InputAssemblerGuard()
+        {
+            Platform.SetInputAssembler(nullptr);
+        }
+
+        InputAssemblerGuard(const InputAssemblerGuard&) = delete;
+        InputAssemblerGuard& operator=(const InputAssemblerGuard&) = delete;
+    };
+
     struct LoopContext
     {
         WindowedBoot& Boot;
@@ -548,12 +550,89 @@ namespace
         planet_view::StarCube& Stars;
         planet_view::PlanetCamera& Camera;
         ViewSettings& Settings;
+        ImGuiModule& ImGui;
+        input::FrameAssembler& Assembler;
         UiPass& Ui;
         Screenshot& Shot;
         GpuTimingTable& Timings;
         const color::DisplayTarget& Display;
         const planet_view::ViewOptions& Options;
     };
+
+    void ApplyPlanetCameraInput(const input::InputFrame& frame,
+                                planet_view::PlanetCamera& camera,
+                                uint32_t height) noexcept
+    {
+        if (!frame.IsCaptured(input::ControlId::MouseLeft))
+        {
+            const float deltaX = frame.State(input::ControlId::MouseX).Delta;
+            const float deltaY = frame.State(input::ControlId::MouseY).Delta;
+
+            if (frame.State(input::ControlId::MouseLeft).Down)
+            {
+                camera.Drag(deltaX, deltaY, static_cast<double>(height));
+            }
+            else if (frame.State(input::ControlId::MouseRight).Down)
+            {
+                camera.Turn(-deltaX * 0.005, deltaY * 0.005);
+            }
+        }
+
+        const float wheelY = frame.State(input::ControlId::WheelY).Delta;
+
+        if (wheelY != 0.0f && !frame.IsCaptured(input::ControlId::WheelY))
+        {
+            camera.Zoom(wheelY * 0.15);
+        }
+    }
+
+    struct PlanetHistory
+    {
+        std::optional<planet_view::ViewFrame> Frame;
+        planet_view::Double4x4 ViewProjection{};
+        double JitterX{ 0.0 };
+        double JitterY{ 0.0 };
+    };
+
+    bool HandlePlanetTickStatus(const loom::TickResult& result,
+                                loom::Graph& graph,
+                                int32_t& submitted,
+                                uint32_t& frame_number,
+                                PlanetHistory& history,
+                                const planet_view::CameraFrame& camera,
+                                const planet_view::Double4x4& jittered,
+                                double jitter_x,
+                                double jitter_y)
+    {
+        switch (result.Status)
+        {
+        case loom::TickStatus::Submitted:
+            ++submitted;
+            ++frame_number;
+            history.Frame = camera.Frame;
+            history.ViewProjection = jittered;
+            history.JitterX = jitter_x;
+            history.JitterY = jitter_y;
+            return true;
+        case loom::TickStatus::NoFrameSlot:
+            if (!graph.WaitForFrameSlot(std::chrono::nanoseconds(k_TimeoutNs)))
+            {
+                std::cerr << "timed out on a frame slot\n" << graph.ExplainLastTick();
+                return false;
+            }
+
+            return true;
+        case loom::TickStatus::NothingToRun:
+        case loom::TickStatus::TargetNotReady:
+            return true;
+        case loom::TickStatus::Invalid:
+        case loom::TickStatus::Failed:
+            std::cerr << "Tick failed\n" << graph.ExplainLastTick();
+            return false;
+        }
+
+        return true;
+    }
 
     // Returns false when a Tick fails
     bool RunFrames(const LoopContext& loop)
@@ -565,13 +644,11 @@ namespace
         auto last = std::chrono::steady_clock::now();
         int32_t submitted = 0;
         uint32_t frameNumber = 0u;
-        std::optional<planet_view::ViewFrame> previousFrame;
-        planet_view::Double4x4 previousViewProjection{};
-        double previousJitterX = 0.0;
-        double previousJitterY = 0.0;
+        PlanetHistory history{};
 
         while (!platform.ShouldWindowClose() && (loop.Options.FrameLimit <= 0 || submitted < loop.Options.FrameLimit))
         {
+            loop.Assembler.StartFrame();
             platform.Update();
             const ConsumerTimelineValue pending{ loop.Graph.Timeline(), loop.Graph.PendingValue() };
             resources.Tick(std::span{ &pending, 1u });
@@ -591,7 +668,12 @@ namespace
             const double delta = std::clamp(std::chrono::duration<double>{ now - last }.count(), 0.0, 0.1);
             last = now;
 
+            const input::InputFrame& rawFrame = loop.Assembler.FinishFrame();
+            loop.ImGui.FeedInput(rawFrame);
             loop.Ui.Begin();
+            loop.Assembler.SetCapture(loop.ImGui.CaptureState());
+            const input::InputFrame& frame = loop.Assembler.FinishFrame();
+            ApplyPlanetCameraInput(frame, loop.Camera, height);
 
             const double aspect = static_cast<double>(width) / static_cast<double>(height);
             const planet_view::CameraFrame camera = loop.Camera.Frame(aspect);
@@ -609,8 +691,8 @@ namespace
                 jittered[1][column] += jittered[3][column] * jitterY;
             }
 
-            const planet_view::ViewFrame& before = previousFrame.has_value() ? *previousFrame : camera.Frame;
-            const planet_view::Double4x4& beforeViewProjection = previousFrame.has_value() ? previousViewProjection : jittered;
+            const planet_view::ViewFrame& before = history.Frame.has_value() ? *history.Frame : camera.Frame;
+            const planet_view::Double4x4& beforeViewProjection = history.Frame.has_value() ? history.ViewProjection : jittered;
 
             const planet_view::TerrainFrameInputs terrainInputs
             {
@@ -620,8 +702,8 @@ namespace
                 .PreviousFrame = before,
                 .JitterX = jitterX,
                 .JitterY = jitterY,
-                .PreviousJitterX = previousFrame.has_value() ? previousJitterX : jitterX,
-                .PreviousJitterY = previousFrame.has_value() ? previousJitterY : jitterY,
+                .PreviousJitterX = history.Frame.has_value() ? history.JitterX : jitterX,
+                .PreviousJitterY = history.Frame.has_value() ? history.JitterY : jitterY,
                 .HeightScale = loop.Settings.HeightScale,
                 .PixelThreshold = loop.Settings.LodPixels,
                 .ViewportHeight = height,
@@ -645,7 +727,7 @@ namespace
                 .UseAtmosphere = camera.EyeView.y < k_AtmosphereTop,
                 .ExposureCompensationEv = loop.Settings.ExposureEv,
                 .TaaBlendAlpha = loop.Settings.TaaBlendAlpha,
-                .UseTaa = loop.Settings.UseTaa && previousFrame.has_value(),
+                .UseTaa = loop.Settings.UseTaa && history.Frame.has_value(),
                 .Display = loop.Display,
             };
             planet_view::SetFramePassParams(loop.Graph, passInputs);
@@ -669,30 +751,8 @@ namespace
             loop.Ui.End();
             loop.Timings.Collect(loop.Graph);
 
-            switch (result.Status)
+            if (!HandlePlanetTickStatus(result, loop.Graph, submitted, frameNumber, history, camera, jittered, jitterX, jitterY))
             {
-            case loom::TickStatus::Submitted:
-                ++submitted;
-                ++frameNumber;
-                previousFrame = camera.Frame;
-                previousViewProjection = jittered;
-                previousJitterX = jitterX;
-                previousJitterY = jitterY;
-                break;
-            case loom::TickStatus::NoFrameSlot:
-                if (!loop.Graph.WaitForFrameSlot(std::chrono::nanoseconds(k_TimeoutNs)))
-                {
-                    std::cerr << "timed out on a frame slot\n" << loop.Graph.ExplainLastTick();
-                    return false;
-                }
-
-                break;
-            case loom::TickStatus::NothingToRun:
-            case loom::TickStatus::TargetNotReady:
-                break;
-            case loom::TickStatus::Invalid:
-            case loom::TickStatus::Failed:
-                std::cerr << "Tick failed\n" << loop.Graph.ExplainLastTick();
                 return false;
             }
         }
@@ -721,10 +781,12 @@ namespace
             .MinImageCount = swapchain.ImageCount(),
             .ImageCount = swapchain.ImageCount(),
             .ColorFormat = swapchain.ImageFormat(),
-            .InstallInputCallbacks = true,
+            .InstallInputCallbacks = false,
             .FontDirectory = PLANET_VIEW_FONT_DIR,
         };
         ImGuiModule imgui{ imguiInfo };
+        input::FrameAssembler assembler{ 1024, 256 };
+        InputAssemblerGuard assemblerGuard{ platform, assembler };
 
         ViewSettings settings{};
         settings.Overlay = static_cast<int32_t>(options.Overlay);
@@ -805,6 +867,8 @@ namespace
             .Stars = *stars,
             .Camera = camera,
             .Settings = settings,
+            .ImGui = imgui,
+            .Assembler = assembler,
             .Ui = ui,
             .Shot = screenshot,
             .Timings = timings,

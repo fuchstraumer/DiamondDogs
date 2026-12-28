@@ -5,10 +5,19 @@
 #include "RhiHandle.hpp"
 #include <cstdint>
 #include <filesystem>
+#include <optional>
 #include <string>
 
 struct ImDrawData;
 struct ImFont;
+struct ImGuiIO;
+
+namespace input
+{
+    struct InputEvent;
+    class InputFrame;
+    enum class CaptureFlags : uint8_t;
+}
 
 namespace rhi
 {
@@ -87,6 +96,10 @@ public:
     void SetMinImageCount(uint32_t min_image_count);
     /** @brief Returns the loaded font slots. Every slot is non-null: missing files fall back to ImGui's default font. */
     [[nodiscard]] const ImGuiFontSet& Fonts() const noexcept;
+    /** @brief Forwards one frame of InputSystem events into ImGuiIO. */
+    void FeedInput(const input::InputFrame& frame);
+    /** @brief Returns the capture flags corresponding to ImGui's current WantCapture state. */
+    [[nodiscard]] input::CaptureFlags CaptureState() const noexcept;
     /** @brief True when an input event waits for the next BeginFrame, or the window size is not the last frame's. Valid
      *  between frames: the UI tick policy reads it to decide whether to begin a frame. */
     [[nodiscard]] bool HasPendingInput() const;
@@ -94,11 +107,19 @@ public:
     [[nodiscard]] bool IsInteracting() const;
 
 private:
+    void feedPointerDown(ImGuiIO& io, const input::InputEvent& event);
+    void feedPointerMove(ImGuiIO& io, const input::InputEvent& event);
+    void feedPointerEnd(ImGuiIO& io, const input::InputEvent& event);
+
     ImGuiFontSet fonts{};
     // ImGui keeps a pointer to the path, so the module owns the string
     std::string iniFilePath{};
     void* window{ nullptr };
     ImGuiRenderer renderer{ ImGuiRenderer::Invalid };
+    bool installedInputCallbacks{ false };
+    bool pendingInput{ false };
+    std::optional<int32_t> activeTouchPointerId{};
+    bool activeTouchIsTouch{ false };
 };
 
 #endif // !DIAMOND_DOGS_IMGUI_MODULE_HPP

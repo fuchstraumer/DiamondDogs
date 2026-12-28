@@ -39,15 +39,32 @@ namespace input
     {
         switch (kind)
         {
-        case InputEventKind::ButtonDown: return "ButtonDown";
-        case InputEventKind::ButtonUp: return "ButtonUp";
-        case InputEventKind::AxisValue: return "AxisValue";
-        case InputEventKind::AxisDelta: return "AxisDelta";
-        case InputEventKind::CursorPosition: return "CursorPosition";
-        case InputEventKind::Text: return "Text";
-        case InputEventKind::FocusGained: return "FocusGained";
-        case InputEventKind::FocusLost: return "FocusLost";
-        default: return "Invalid";
+        case InputEventKind::ButtonDown:
+            return "ButtonDown";
+        case InputEventKind::ButtonUp:
+            return "ButtonUp";
+        case InputEventKind::AxisValue:
+            return "AxisValue";
+        case InputEventKind::AxisDelta:
+            return "AxisDelta";
+        case InputEventKind::CursorPosition:
+            return "CursorPosition";
+        case InputEventKind::Text:
+            return "Text";
+        case InputEventKind::FocusGained:
+            return "FocusGained";
+        case InputEventKind::FocusLost:
+            return "FocusLost";
+        case InputEventKind::PointerDown:
+            return "PointerDown";
+        case InputEventKind::PointerMove:
+            return "PointerMove";
+        case InputEventKind::PointerUp:
+            return "PointerUp";
+        case InputEventKind::PointerCancel:
+            return "PointerCancel";
+        default:
+            return "Invalid";
         }
     }
 
@@ -65,7 +82,7 @@ namespace input
 
     std::optional<DeviceKind> ParseDeviceKind(std::string_view name) noexcept
     {
-        constexpr std::array<DeviceKind, 6> devices
+        constexpr std::array<DeviceKind, 6> k_Devices
         {
             DeviceKind::Invalid,
             DeviceKind::Keyboard,
@@ -76,9 +93,9 @@ namespace input
         };
 
         const auto hasName = [name](DeviceKind device) { return ToString(device) == name; };
-        const auto match = std::ranges::find_if(devices, hasName);
+        const auto match = std::ranges::find_if(k_Devices, hasName);
 
-        if (match == devices.end())
+        if (match == k_Devices.end())
         {
             return std::nullopt;
         }
@@ -88,7 +105,7 @@ namespace input
 
     std::optional<InputEventKind> ParseInputEventKind(std::string_view name) noexcept
     {
-        constexpr std::array<InputEventKind, 9> kinds
+        constexpr std::array<InputEventKind, 13> k_Kinds
         {
             InputEventKind::Invalid,
             InputEventKind::ButtonDown,
@@ -99,12 +116,16 @@ namespace input
             InputEventKind::Text,
             InputEventKind::FocusGained,
             InputEventKind::FocusLost,
+            InputEventKind::PointerDown,
+            InputEventKind::PointerMove,
+            InputEventKind::PointerUp,
+            InputEventKind::PointerCancel,
         };
 
         const auto hasName = [name](InputEventKind kind) { return ToString(kind) == name; };
-        const auto match = std::ranges::find_if(kinds, hasName);
+        const auto match = std::ranges::find_if(k_Kinds, hasName);
 
-        if (match == kinds.end())
+        if (match == k_Kinds.end())
         {
             return std::nullopt;
         }

@@ -39,8 +39,12 @@ add_subdirectory(RhiSystem)
 add_subdirectory(RhiContext)
 add_subdirectory(RhiResources)
 add_subdirectory(RenderGraph)
-# input control space, frame assembly, and record and replay; no platform source yet
+# input control space, frame assembly, pointer state, and record and replay
 add_subdirectory(InputSystem)
+# DOM input translation on all platforms; WebInputSource on Emscripten
+add_subdirectory(WebPlatform)
+# arcball camera and controller
+add_subdirectory(Camera)
 # recipes, kinds and ingestion of the content compiler; depends on foundation only
 add_subdirectory(ContentCompiler)
 # exposes `platform_types` on both native and Emscripten; full `platform_system` is native only
@@ -68,8 +72,6 @@ else()
     add_subdirectory(VideoEncode)
     # the noise field library (Slang) and its cook; the C++ side comes with the content compiler kinds
     add_subdirectory(NoiseGraph)
-    # arcball camera and controller
-    add_subdirectory(Camera)
     # core ocean FFT simulation, SeaState, FoamMaterial, and Loom subgraphs
     add_subdirectory(Ocean)
     # This module provides imgui as a basic debugging UI

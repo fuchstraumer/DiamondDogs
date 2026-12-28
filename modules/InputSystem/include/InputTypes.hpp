@@ -192,23 +192,27 @@ namespace input
         Text,
         FocusGained,
         FocusLost,
+        PointerDown,
+        PointerMove,
+        PointerUp,
+        PointerCancel,
     };
 
     enum class ModifierFlags : uint8_t
     {
         Invalid = 0,
-        Shift = 1 << 0,
-        Control = 1 << 1,
-        Alt = 1 << 2,
-        Super = 1 << 3,
-        CapsLock = 1 << 4,
-        NumLock = 1 << 5,
+        Shift = static_cast<uint8_t>(1u << 0u),
+        Control = static_cast<uint8_t>(1u << 1u),
+        Alt = static_cast<uint8_t>(1u << 2u),
+        Super = static_cast<uint8_t>(1u << 3u),
+        CapsLock = static_cast<uint8_t>(1u << 4u),
+        NumLock = static_cast<uint8_t>(1u << 5u),
     };
 
     enum class EventFlags : uint8_t
     {
         Invalid = 0,
-        Synthesized = 1 << 0,
+        Synthesized = static_cast<uint8_t>(1u << 0u),
     };
 
     /** @brief A raw input record. The platform source fills it, and FrameAssembler consumes it. */
@@ -218,6 +222,7 @@ namespace input
         float X;
         float Y;
         uint32_t CodePoint;
+        int32_t PointerId;
         ControlId Control;
         InputEventKind Kind;
         DeviceKind Device;
