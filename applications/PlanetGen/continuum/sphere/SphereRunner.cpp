@@ -161,7 +161,7 @@ namespace
         const auto createRiverWear = [&](GraphicsResource& out_handle)
         {
             const std::span<const std::byte> none = std::as_bytes(std::span{ zeroCells });
-            return (options.RiverWear > 0.0)
+            return HasRivers(options)
                 ? createHostState(RiverWearKey, none, out_handle)
                 : CreateAndSupplyHostWriteBufferBytes(resources, graph, RiverWearKey, none, RiverWearKey.Name, out_handle);
         };
@@ -999,7 +999,8 @@ namespace
             // small orders have steps longer than the interval
             const double sinceUpdateMy = std::max(k_SurfaceUpdateMy, scene.Time.StepMy());
             const double basinFillFraction = 1.0 - std::exp2(-sinceUpdateMy / k_BasinHalfFillMy);
-            FloodLand(mesh, scratchCell, scratchElevation, seaLevelKm, flood);
+            const FlowWays ways = HasRivers(options) ? FlowWays::SidesAndCorners : FlowWays::Sides;
+            FloodLand(mesh, scratchCell, scratchElevation, seaLevelKm, ways, flood);
             depressions = SolveDepressions(mesh, scratchElevation, seaLevelKm, k_DepressionMinDepthKm, basinFillFraction, flood, basins);
 
             if (slowProcessesDue && !UploadHostFloats(resources, bufs.BasinTarget, basins.FillTargetKm))
@@ -1007,9 +1008,9 @@ namespace
                 return false;
             }
 
-            if (slowProcessesDue && options.RiverWear > 0.0)
+            if (slowProcessesDue && HasRivers(options))
             {
-                const RiverLaw law = MakeRiverLaw(options.RiverWear, options.RiverClosedDepthKm, planet::GravityInEarths(options.World));
+                const RiverLaw law = MakeRiverLaw(options, sinceUpdateMy);
                 SolveRivers(mesh, scratchElevation, seaLevelKm, flood, basins, law, rivers);
 
                 if (!UploadHostFloats(resources, bufs.RiverWear, rivers.WearKmPerMy))
@@ -1815,6 +1816,7 @@ namespace
             json += std::format("  \"wear\": {:.3f},\n", options.Wear);
             json += std::format("  \"river_wear\": {:.3f},\n", options.RiverWear);
             json += std::format("  \"river_closed_depth_km\": {:.3f},\n", options.RiverClosedDepthKm);
+            json += std::format("  \"river_valleys\": {:.3f},\n", options.RiverValleys);
             json += "  \"heat_rifts\": [";
 
             for (size_t e = 0u; e < result.HeatRiftEvents.size(); ++e)

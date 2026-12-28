@@ -168,7 +168,8 @@ namespace continuum::sphere
         double EruptionOceanShare;              // share of large hotspot pulses on crust <= 34 km
         double EruptionLandScale;               // size of large pulses on continent, relative to ocean ones
         double RiverWear;                       // wear by rivers of ground that stands above them, 0 = off
-        double RiverClosedDepthKm;              // rivers end in a closed basin at least this deep
+        double RiverClosedDepthKm;              // rivers end in a closed basin at least this deep, 0 = all overflow
+        double RiverValleys;                    // how fast rivers cut valleys into their own cells, 0 = off
         double Wear;                            // strength of the wear of land, 1 = our erosion program
         ContinentShapeSpec ContinentShape;
         TraitFieldSpec TraitField;
@@ -215,6 +216,7 @@ namespace continuum::sphere
         std::vector<float> EdgeNormalLen; // 4 floats/edge
         std::vector<float> EdgeMidDist;   // 4 floats/edge
         std::vector<uint32_t> CellNbrs;   // 4 uint32s/cell: the cell across edge slot k of CellEdges
+        std::vector<int32_t> CellRing;    // 8 int32s/cell: W, NW, N, NE, E, SE, S, SW; the cell itself where none is
         std::vector<float> CellNbrW;      // 4 floats/cell: invArea * L_k / d_k, the Laplacian weight of slot k
     };
 

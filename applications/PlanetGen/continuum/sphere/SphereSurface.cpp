@@ -239,6 +239,7 @@ DepressionStats SolveDepressions(const SphereMeshData& mesh,
         .LowestSurfaceKm = 0.0,
     };
     std::vector<uint32_t> members;
+    const size_t slotStep = static_cast<size_t>(flood.Ways);
 
     // Each connected group of cells is one basin, and it has one water level.
     for (const uint32_t first : basinCells)
@@ -258,9 +259,9 @@ DepressionStats SolveDepressions(const SphereMeshData& mesh,
             const uint32_t cell = members[m];
             deepest = std::max(deepest, out_basins.DepthKm[cell]);
 
-            for (size_t k = 0u; k < 4u; ++k)
+            for (size_t slot = 0u; slot < 8u; slot += slotStep)
             {
-                const uint32_t nb = mesh.CellNbrs[(size_t{ cell } * 4u) + k];
+                const uint32_t nb = static_cast<uint32_t>(mesh.CellRing[(size_t{ cell } * 8u) + slot]);
 
                 if (out_basins.DepthKm[nb] > 0.0f && out_basins.DeepestKm[nb] <= 0.0f)
                 {

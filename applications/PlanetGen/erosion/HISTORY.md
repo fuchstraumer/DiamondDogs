@@ -35,6 +35,7 @@ Topic-indexed log of bug post-mortems, rejected approaches, solver optimizations
 | E-REB-01 | Rebound | Fixed | Zero `T_e` made 34 km peaks; full parent rebound doubled L0 lift (2,080 → 864 m gap); subsiding basins dug -7 km dry holes | `PlateSolver`, `PatchData::SedSupply`, T28 |
 | E-PREC-01 | Precision | Fixed | Host/GPU flood eps diagonal mismatch, half-ulp lake rounding, SDF 1e20 noise, Catmull-Rom `inf` NaN, amplify cancellation | `ErosionFlood.hpp`, `ErosionEdt1DCS`, `StepState[1]` |
 | E-DIAL-01 | Calibration | Measured | Coupled-dial sensitivity sweeps (`K`, `G`, `g = 0.47`, `dt` scaling) | `--base-k`, `--deposition-g`, `ErosionPlanet.hpp` |
+| E-RANGE-01 | Rivers | Measured | A closed plateau at 7.7 km between two ranges gets a river valley out within 1 to 2 My, but 2 to 4 km of rock per My go, and coarse valleys from the planet survive it | `tools/wayout_runs.py`, `wayout_measure.py`, `wayout_pic.py` |
 
 ---
 
@@ -221,6 +222,28 @@ Topic-indexed log of bug post-mortems, rejected approaches, solver optimizations
 ### [E-PREC-01] Host and Shader Precision Audit (Batches A & B) (`Fixed` · 2026-12-20)
 - **Symbols / Files:** `ErosionFlood.hpp`, `ErosionEdt1DCS`, `StepState[1]`, `Amplify.slang`
 - **Fixes:** Unified CPU/GPU diagonal Priority-Flood step ($\varepsilon\sqrt{2}$ in `float` so host fill never starts below GPU Planchon-Darboux); computed `LakeWater` routing flood in `float` on GPU ground order (`bed+sed+ice`) with `DxM^2` in double; fixed double-precision SDF (`+inf` excluded from envelope instead of `1e20` noise, half-cell coast offset, GPU `1e6` cap to prevent Catmull-Rom `inf` NaN); unified sea level in `StepState[1]`; relative-to-center variance in Amplify roughness to avoid float cancellation; per-axis orographic spacing when resampled.
+
+### [E-RANGE-01] A Way Out of a Closed Plateau (`Measured` · 2026-12-28)
+- **Question (the author):** does the erosion cut a path out of the altiplano of planet 804129517 (25.8 N 137.1 E, 425 My), or must the planet do it?
+- **Setup:** 5 km parent alone, today's program and river law (`K` 4e-6, power 2), 24.8 °C at the sea; cuts of 2026-12-25, converted by `tools/cut_convert.py` (rock per terrane, no layered fill). Uplift there is about 0. Also the 1.25 km patch alone, 2 My.
+- **Start:** closed basin 612 m deep, floor 7.3 km, lowest pass 7.9 km in the north-west.
+
+  | Run | Floor of the basin, km | Mean of the ground that started over 6 km (7.72) | Rock worn, km per My |
+  |---|---|---|---|
+  | 1 My, no ice / ice | 3.9 / 2.1 | 6.9 / 6.8 | 2.2 / 3.8 |
+  | 2 My, no ice / ice | 3.8 / 1.9 | 6.3 / 6.0 | 2.9 / 3.7 |
+  | 2 My, 1.25 km cells, no ice / ice | 3.8 / 5.3 (pass 6.3) | 6.7 / 6.9 | - |
+  | 5 My, no ice / ice | 2.9 / 1.5 | 4.7 / 4.5 | 2.8 / 3.0 |
+  | 10 My, no ice | 1.7 | 3.8 | 2.0 |
+
+- **Answer:** yes, by the same north-west corner, at 5 km and at 1.25 km cells. The river there drains 22,000 to 76,000 km².
+- **Full chain (5 km, 1.25 km for 2 My each, 312 m) on three starts (`tools/chain_make.py`, `chain_runs.py`, `chain_measure.py`, picture `runs/chain/usual.png`):** plain slab; slab after 10 My of the planet's river wear (0.25); the same with coarse planet valleys (trial). Rock worn at the 1.25 km level 4.4 / 4.6 / 5.0 km, so a worn start does NOT make the erosion calmer. The planet's valley stays broader with side valleys, also at today's speed, and stands out more the slower the erosion is.
+- **Slower erosion (`tools/chain_sweep.py`):** `K` 1e-6 wears 1.5 to 1.9 km in 2 My, 4e-7 0.6 to 0.8. Channels that need 25 km² in place of 1: no change. In the river law, a tenth of `K` is a tenth of the time.
+- **Trap, my error:** the first pictures of these runs (`way.png`, `sweep.png` before 12:27) gave `ba_sheet.shade` the cell size in km, not m. Slopes were 1000 times too steep, and the land looked like fractal noise. The noise was the drawing. Use `tools/usual_sheet.py`.
+- **Do not just lower `K`:** ranges in balance with their uplift would stand about 3 times as steep (E-FLUV-05).
+- **Open:** the plateau is gone in 5 My. The planet hands over a smooth slab without valleys, and all of it is out of balance with the rivers at once. Fast wear of such ground was seen before (S4). River wear in the planet makes such slabs lower.
+
+---
 
 ### [E-DIAL-01] Coupled-Dial & Gravity Calibration Measurements (`Measured` · 2026-12-24 / 2026-12-25)
 - **Symbols / Files:** `--base-k`, `--deposition-g`, `ErosionPlanet.hpp`

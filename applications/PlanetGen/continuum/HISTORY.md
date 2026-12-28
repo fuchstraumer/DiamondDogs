@@ -32,6 +32,7 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
 | C-SURF-07 | Denudation | Measured | River law with steepness power 2 asks for about half of the `0.85/My` wear factor | `WearStepCS`, `--wear` |
 | C-SURF-08 | Denudation | Trial, off | Flat old plateaus never wore down → ground wears with its height above its river: old high ground falls by 73 to 94 % on four planets at 0.5, ranges get narrower, but land shrinks | `--river-wear`, `SolveRivers`, `WearStepCS` |
 | C-SURF-09 | Basins | Replaced | Two floods with `std::priority_queue` (about 100 ms at o8) → one flood with sorted land and a bit per cell, SIMD loops round it (13 ms), same bits | `FloodLand`, `LandFlood`, `SolveDepressions` |
+| C-SURF-10 | Rivers | Trial, off | No river cut its own bed, so high basins had no way out → large rivers cut valleys, eight ways to flow; basins drain, branching valleys at order 7 | `--river-valleys`, `ValleyCutKmPerMy`, `FlowWays`, `CellRing` |
 | C-MARK-01 | Markers | Fixed | `peak_damage` read `T*D` as `D` (35× too high); atomic slot order broke run-to-run determinism | `OrderTiedMarkersByContent`, `Sphere.Damage` |
 | C-MARK-02 | Markers | Verified | `worn_km`, `cold_strain`, `rock_uplift`, `land_my` accuracy checks; terrane curved borders & welding counts | `SeedTerraneIds`, `WeldSmallTerranes`, C11 |
 | C-CKPT-01 | Checkpoints | Verified | Zero-each-block sensitivity audit, o8 bit-exact resume (34 fields × 90 frames), o8→o9 refinement metrics | `SphereCheckpoint.hpp`, `SphereRefine.hpp`, C12, C13 |
@@ -275,9 +276,26 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
 - **Why a bit per cell works:** a cell that starts to wait is always higher than the one that reached it. So the queue is a scan forward over the land in order of height.
 - **Result, whole code (`real_bench.cpp`), ms:** basins 21 to 34 and rivers 67 to 76 -> flood 8 to 11, basins 0.4 to 0.7, rivers 2.5 to 4.8. Height field (SIMD) 2.0 -> 1.0.
 - **Same bits:** height, depth, fill target and basin count on the six surfaces; and six whole planets at o6 with river wear off, 37 channels x 31 frames (`tools/basins_same.py`). `MaxDepthKm` in the summary is now a float (off by 1e-7 km). River wear with overflowing basins changes by up to 0.02 km per My, because water takes another way through a filled basin.
-- **Who waits (o8, 15 My of Rifted plateau from 430 My, temporary stopwatches, two runs):** 20.3 s: solver 11.9, slow update 6.8 (76 updates of 89 ms: 45 for readbacks, 43 for CPU work), rest 1.6. The GPU is idle for nearly all of the slow update. GPU timers count 9.0 s of work, from 75 % of the submissions. Each readback waits on its own; one shared copy for all is the next step, no threads needed.
+- **Who waits (o8, 15 My of Rifted plateau from 430 My, temporary stopwatches, two runs):** 20.3 s: solver 11.9, slow update 6.8 (76 updates of 89 ms: 45 for readbacks, 43 for CPU work), rest 1.6. **CORRECTED:** the GPU works in the 45 ms. One shared readback for all fields was built, measured and taken out: 20.4 and 20.0 s against 20.5 and 20.1. The first copy ends after 41 ms and the other eight within 1.6 ms, so the wait is GPU work before the copies (likely the plate bending). The GPU is idle for the 43 ms of CPU work, about 3 s of 20.
 - **Left as they are:** sea level (11 ms) and the mean of the dynamic topography: another order of the sums would change bits of the planet.
 - **Undo:** take `SphereSurface.cpp`, `SphereRivers.*` and the calls in `SphereRunner.cpp` from before 2026-12-28, 11:09.
+
+---
+
+### [C-SURF-10] Rivers That Cut Valleys (`Trial, off by default` · 2026-12-28)
+- **Symbols / Files:** `--river-valleys`, `ValleyCutKmPerMy`, `FindReceivers`, `FlowWays`, `SphereMeshData::CellRing`, `test_rivers.cpp`, `test_flood.cpp`, `tools/valleys_measure.py`
+- **The author's wish:** water that overflows should wear a path out of a high basin, and small valleys should unite into broad ones.
+- **Law:** README, "Valleys". The width follows the drained land (her point); 1 km at 100,000 km² is a guess.
+- **Trap 1:** with a flood over 4 sides, a valley that runs over corners became a chain of closed basins, which the planet then protects and fills. With rivers on, flood and basins use 8 neighbours. Rivers off keeps 4 and the same bits (six planets at o6, 37 channels x 31 frames).
+- **Trap 2:** the root of the implicit cut lost its digits for small rivers (factor 2.4 wrong). Stable form now.
+- **Order 6, six planets (river wear 0.25 on; mean of two runs, valleys 0.25; one run, valleys 1):** old high ground, M km², off / wear / valleys 0.25 / 1: Rifted plateau 5.5 / 3.8 / 2.7 / 1.5; Inland sea 18.4 / 9.2 / 6.7 / 3.3; Long coasts 5.3 / 3.0 / 2.2 / 1.1; Volcanic chains 1.4 / 1.4 / 1.4 / 1.3; Broken Shield 3.3 / 0.1 / 0.1 / 0.1; Restless 20.9 / 6.7 / 4.1 / 2.5. Land goes down by 0 to 5 points of %, most of it from river wear. Pits over all eight neighbours: 0 to 8 per 10,000 land cells, as before.
+- **Order 7, Rifted plateau, whole run:** branching valleys on the high ground, clear at 1, weak at 0.25 (`runs/valleys7/maps.png`). 130 s off, 136 on (three at a time).
+- **Checks:** tectonics 20/20; with valleys on a checkpoint goes on bit for bit and the ledger closes to 2e-7 (`tools/valleys_resume.py`). Three tests fail when the cut, the width or the corners are taken out.
+- **Changed meaning:** `--river-closed-depth-km=0` now means that all basins overflow (before: all closed).
+- **Straight valleys (the author saw them, order 7):** with the steepest of eight ways, valleys on even ramps ran straight along the grid. `PickWay` now picks between the two ways beside the true slope, with odds from the real steps of the skewed cells and a fixed number per cell (idea of Fairfield and Leymarie 1991, from memory). Mean direction on an even slope: off by up to 22 degrees before, under 3 now (`WaterFollowsTheSlopeAndNotTheGrid`).
+- **That is half a cure:** share of valley cells whose next three steps go the same way, order 7 (`tools/straight.py`): 20 -> 14 % at 0.25, 19 -> 15 % at 1. The evener the ground, the straighter (before, at 0.25: 12 % on uneven, 28 % on even ground). On the ramp at 21.5 N 47.1 W, 90 My, rows of straight valleys remain (`runs/valleys7b/ways.png`). Guess: a valley grows from its lower end, and on an even ramp nothing turns its head aside. Next idea: rock that differs from cell to cell.
+- **Open:** order 8 with this change; what the erosion makes of it; valleys are one cell wide.
+- **Undo:** `--river-valleys=0`. River wear alone differs from C-SURF-08 by the eight ways.
 
 ---
 

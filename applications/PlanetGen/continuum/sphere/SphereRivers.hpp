@@ -16,20 +16,26 @@ struct RiverLaw
 {
     double WearPerReliefMy;    // km of rock per My and per km that the ground stands above its river
     double SteepnessKm;        // steepness of a river that cuts 1 km per My; the cut goes with its square
-    double LeastClosedDepthKm; // a basin at least this deep keeps its water
+    double LeastClosedDepthKm; // a basin at least this deep keeps its water, 0 = none does
+    double ValleyWidthKm;      // width of the valley of a river that drains k_ValleyAreaKm2
+    double KmLowerPerKmRock;   // the crust rises when rock goes
+    double StepMy;
 };
 
 struct RiverMap
 {
+    std::vector<uint32_t> Receiver; // the cell it drains to, one of eight; itself in the ocean basins
     std::vector<double> AreaKm2; // land that drains through the cell
     std::vector<double> RiverKm; // height of the river above the sea
+    std::vector<double> GroundKm; // height of the cell above the sea after StepMy, of the water in a basin
     std::vector<float> WearKmPerMy;
 };
 
-[[nodiscard]] RiverLaw MakeRiverLaw(double river_wear, double least_closed_depth_km, double gravity_in_earths) noexcept;
+[[nodiscard]] bool HasRivers(const RunOptions& options) noexcept;
+[[nodiscard]] RiverLaw MakeRiverLaw(const RunOptions& options, double step_my) noexcept;
 
-/** Finds the river under each cell: as steep as it must be to cut as fast as the ground above it wears. Rivers end in
- * the sea or on the floor of a closed basin. README, "River wear". */
+/** Finds the river under each cell: as steep as it must be to cut as fast as the ground above it wears. Large rivers
+ * also cut their own cell. Rivers end in the sea or on the floor of a closed basin. README, "River wear". */
 void SolveRivers(const SphereMeshData& mesh,
                  std::span<const float> elev_km,
                  double sea_level_km,

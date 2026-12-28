@@ -1,6 +1,7 @@
 #include "SphereConstants.hpp"
 #include "SphereFlood.hpp"
 #include "SphereMesh.hpp"
+#include "SphereOptions.hpp"
 #include "SphereRivers.hpp"
 #include "SphereSurface.hpp"
 #include "SphereTypes.hpp"
@@ -10,6 +11,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <numbers>
 #include <vector>
 
 namespace
@@ -23,10 +25,16 @@ namespace
 
     constexpr double k_PlateauKm = 3.0;
     constexpr double k_SeaLevelKm = -0.7;
-    constexpr double k_AllBasinsClosed = 0.0;
-    constexpr double k_NoBasinClosed = 100.0;
+    constexpr double k_AllBasinsClosed = 0.02;
+    constexpr double k_NoBasinClosed = 0.0;
+    constexpr double k_NoValleys = 0.0;
+    constexpr double k_TestStepMy = 0.2;
+    constexpr double k_TestBuoyancy = 0.15;
     constexpr double k_RimKm = 5.0;
     constexpr double k_BasinFloorKm = 4.2;
+    constexpr double k_FloorEdge = 0.95;
+    constexpr double k_RimCrest = 0.90;
+    constexpr double k_Shore = 0.80;
 
     // A round plateau with a flat top and a pit in its middle, in one ocean
     struct Plateau
@@ -52,7 +60,9 @@ namespace
         double OuterSlopeKmPerMy;
     };
 
+    [[nodiscard]] RiverLaw MakeLaw(double river_wear, double least_closed_depth_km, double valleys);
     [[nodiscard]] Plateau MakePlateau();
+    [[nodiscard]] Plateau MakeRing(bool has_gap);
     [[nodiscard]] Drainage Drain(const Plateau& plateau, const RiverLaw& law);
     [[nodiscard]] RingWear WearOfRing(bool has_gap, double least_closed_depth_km);
 }
@@ -64,7 +74,7 @@ TEST(SphereRiversTest, AllLandDrainsToTheSeaOrToABasin)
 
     for (const double leastClosedDepthKm : { k_AllBasinsClosed, k_NoBasinClosed })
     {
-        const Drainage drainage = Drain(plateau, MakeRiverLaw(1.0, leastClosedDepthKm, 1.0));
+        const Drainage drainage = Drain(plateau, MakeLaw(1.0, leastClosedDepthKm, k_NoValleys));
         double seaKm2 = 0.0;
         double basinKm2 = 0.0;
 
@@ -85,21 +95,24 @@ TEST(SphereRiversTest, AllLandDrainsToTheSeaOrToABasin)
 TEST(SphereRiversTest, ARiverCutsAsFastAsItsLandWears)
 {
     const Plateau plateau = MakePlateau();
-    const RiverLaw law = MakeRiverLaw(1.0, k_NoBasinClosed, 1.0);
+    const RiverLaw law = MakeLaw(1.0, k_NoBasinClosed, k_NoValleys);
     const Drainage drainage = Drain(plateau, law);
     const RiverMap& rivers = drainage.Rivers;
     size_t worn = 0u;
 
     for (const uint32_t cell : drainage.Flood.DownstreamFirst)
     {
-        const uint32_t next = drainage.Flood.Receiver[cell];
+        const uint32_t next = rivers.Receiver[cell];
 
         if (next == cell || rivers.WearKmPerMy[cell] <= 0.0f)
         {
             continue;
         }
 
-        const double slope = (rivers.RiverKm[cell] - rivers.RiverKm[next]) / plateau.Mesh.DxKm;
+        const uint32_t* sides = &plateau.Mesh.CellNbrs[size_t{ cell } * 4u];
+        const bool isDiagonal = std::find(sides, sides + 4, next) == sides + 4;
+        const double reachKm = (isDiagonal ? std::numbers::sqrt2 : 1.0) * plateau.Mesh.DxKm;
+        const double slope = (rivers.RiverKm[cell] - rivers.RiverKm[next]) / reachKm;
         const double steepness = slope * std::sqrt(rivers.AreaKm2[cell]) / law.SteepnessKm;
         EXPECT_NEAR(steepness * steepness, static_cast<double>(rivers.WearKmPerMy[cell]), 1.0e-5);
         const double heightKm = static_cast<double>(plateau.Elevation[cell]) - k_SeaLevelKm;
@@ -114,7 +127,7 @@ TEST(SphereRiversTest, ARiverCutsAsFastAsItsLandWears)
 TEST(SphereRiversTest, AFlatTopWearsFasterNearTheSea)
 {
     const Plateau plateau = MakePlateau();
-    const RiverMap rivers = Drain(plateau, MakeRiverLaw(1.0, k_NoBasinClosed, 1.0)).Rivers;
+    const RiverMap rivers = Drain(plateau, MakeLaw(1.0, k_NoBasinClosed, k_NoValleys)).Rivers;
     float shore = 0.0f;
     float inland = 1.0e9f;
 
@@ -145,8 +158,131 @@ TEST(SphereRiversTest, ABasinBetweenRangesKeepsItsFloor)
     EXPECT_NEAR(closed.OuterSlopeKmPerMy, overflowing.OuterSlopeKmPerMy, 0.2 * overflowing.OuterSlopeKmPerMy);
 }
 
+TEST(SphereRiversTest, WaterFollowsTheSlopeAndNotTheGrid)
+{
+    const SphereMeshData mesh = continuum::sphere::BuildSphereMesh(6u, 6371.0);
+
+    // an even slope round (1, 0, 0), turned in steps of 9 degrees
+    for (int32_t turn = 0; turn < 10; ++turn)
+    {
+        const double angle = static_cast<double>(turn) * std::numbers::pi / 20.0;
+        const math::Double3 downhill{ 0.0, std::cos(angle), std::sin(angle) };
+        Plateau slope{ .Mesh = mesh, .Thickness = {}, .Elevation = {}, .LandCells = 0u };
+
+        for (const math::Double3& dir : mesh.CellDirs)
+        {
+            const bool land = dir.x > 0.8;
+            slope.Thickness.push_back(land ? 50.0f : 0.0f);
+            slope.Elevation.push_back(land ? static_cast<float>(4.0 - (4.0 * dir.Dot(downhill))) : -4.0f);
+        }
+
+        const Drainage drainage = Drain(slope, MakeLaw(1.0, k_NoBasinClosed, k_NoValleys));
+        double along = 0.0;
+        double across = 0.0;
+
+        for (size_t cell = 0u; cell < mesh.CellDirs.size(); ++cell)
+        {
+            if (mesh.CellDirs[cell].x < 0.96)
+            {
+                continue;
+            }
+
+            const math::Double3 step = mesh.CellDirs[drainage.Rivers.Receiver[cell]] - mesh.CellDirs[cell];
+            along += (step.y * downhill.y) + (step.z * downhill.z);
+            across += (step.z * downhill.y) - (step.y * downhill.z);
+        }
+
+        EXPECT_GT(along, 0.0);
+        EXPECT_LT(std::abs(std::atan2(across, along)) * 180.0 / std::numbers::pi, 3.0) << "turn " << turn;
+    }
+}
+
+TEST(SphereRiversTest, OverflowingWaterCutsAWayOut)
+{
+    Plateau ring = MakeRing(false);
+    const Drainage before = Drain(ring, MakeLaw(0.0, k_NoBasinClosed, 1.0));
+    ASSERT_GT(*std::ranges::max_element(before.Basins.DepthKm), 0.5f);
+    std::vector<uint32_t> cutCells;
+
+    for (uint32_t cell = 0u; cell < ring.Elevation.size(); ++cell)
+    {
+        const double lowerKm = static_cast<double>(before.Rivers.WearKmPerMy[cell]) * k_TestStepMy * k_TestBuoyancy;
+        const uint32_t next = before.Rivers.Receiver[cell];
+
+        // no river cuts below the ground that it flows to
+        if (lowerKm > 0.0)
+        {
+            EXPECT_GE(before.Rivers.GroundKm[cell], before.Rivers.GroundKm[next] - 1.0e-9);
+        }
+    }
+
+    for (int32_t step = 0; step < 150; ++step)
+    {
+        const Drainage now = Drain(ring, MakeLaw(0.0, k_NoBasinClosed, 1.0));
+
+        for (size_t cell = 0u; cell < ring.Elevation.size(); ++cell)
+        {
+            ring.Elevation[cell] -= static_cast<float>(static_cast<double>(now.Rivers.WearKmPerMy[cell]) * k_TestStepMy * k_TestBuoyancy);
+        }
+    }
+
+    // the basin has lost its water, and the crest still stands beside the valley
+    const Drainage after = Drain(ring, MakeLaw(0.0, k_NoBasinClosed, 1.0));
+    float highest = -10.0f;
+
+    for (size_t cell = 0u; cell < ring.Elevation.size(); ++cell)
+    {
+        highest = std::max(highest, ring.Elevation[cell]);
+    }
+
+    EXPECT_LT(*std::ranges::max_element(after.Basins.DepthKm), 0.2f);
+    EXPECT_GT(static_cast<double>(highest) - k_SeaLevelKm, k_RimKm);
+}
+
+TEST(SphereRiversTest, ALargerRiverCutsAWiderValley)
+{
+    // one drop and one reach: ten times the land makes ten times the cut, in a valley sqrt(10) times as wide
+    Plateau plateau = MakePlateau();
+    const RiverLaw law = MakeLaw(0.0, k_NoBasinClosed, 1.0e-6);
+    const Drainage drainage = Drain(plateau, law);
+    size_t compared = 0u;
+
+    for (size_t i = drainage.Flood.FirstLand; i < drainage.Flood.DownstreamFirst.size(); ++i)
+    {
+        const uint32_t cell = drainage.Flood.DownstreamFirst[i];
+        const uint32_t next = drainage.Rivers.Receiver[cell];
+        const double dropKm = static_cast<double>(plateau.Elevation[cell]) - k_SeaLevelKm;
+        const uint32_t* sides = &plateau.Mesh.CellNbrs[size_t{ cell } * 4u];
+
+        if (drainage.Flood.LevelKm[next] != continuum::sphere::k_FloodAtSea || std::find(sides, sides + 4, next) == sides + 4)
+        {
+            continue;
+        }
+
+        const double areaKm2 = drainage.Rivers.AreaKm2[cell];
+        const double steepness = dropKm / plateau.Mesh.DxKm * std::sqrt(areaKm2) / law.SteepnessKm;
+        const double widthKm = 1.0e-6 * continuum::sphere::k_ValleyWidthKm * std::sqrt(areaKm2 / continuum::sphere::k_ValleyAreaKm2);
+        const double expected = steepness * steepness * widthKm / plateau.Mesh.DxKm;
+        EXPECT_NEAR(static_cast<double>(drainage.Rivers.WearKmPerMy[cell]) / expected, 1.0, 0.01);
+        ++compared;
+    }
+
+    EXPECT_GT(compared, 10u);
+}
+
 namespace
 {
+    RiverLaw MakeLaw(double river_wear, double least_closed_depth_km, double valleys)
+    {
+        continuum::sphere::RunOptions options = continuum::sphere::DefaultRunOptions();
+        options.RiverWear = river_wear;
+        options.RiverClosedDepthKm = least_closed_depth_km;
+        options.RiverValleys = valleys;
+        RiverLaw law = MakeRiverLaw(options, k_TestStepMy);
+        law.KmLowerPerKmRock = k_TestBuoyancy;
+        return law;
+    }
+
     Plateau MakePlateau()
     {
         Plateau plateau{ .Mesh = continuum::sphere::BuildSphereMesh(4u, 6371.0), .Thickness = {}, .Elevation = {}, .LandCells = 0u };
@@ -166,7 +302,7 @@ namespace
     Drainage Drain(const Plateau& plateau, const RiverLaw& law)
     {
         Drainage drainage{};
-        FloodLand(plateau.Mesh, plateau.Thickness, plateau.Elevation, k_SeaLevelKm, drainage.Flood);
+        FloodLand(plateau.Mesh, plateau.Thickness, plateau.Elevation, k_SeaLevelKm, continuum::sphere::FlowWays::SidesAndCorners, drainage.Flood);
         const continuum::sphere::DepressionStats stats = SolveDepressions(plateau.Mesh,
                                                                           plateau.Elevation,
                                                                           k_SeaLevelKm,
@@ -179,11 +315,8 @@ namespace
         return drainage;
     }
 
-    RingWear WearOfRing(bool has_gap, double least_closed_depth_km)
+    Plateau MakeRing(bool has_gap)
     {
-        constexpr double k_FloorEdge = 0.95;
-        constexpr double k_RimCrest = 0.90;
-        constexpr double k_Shore = 0.80;
         Plateau ring{ .Mesh = continuum::sphere::BuildSphereMesh(5u, 6371.0), .Thickness = {}, .Elevation = {}, .LandCells = 0u };
 
         for (const math::Double3& dir : ring.Mesh.CellDirs)
@@ -198,9 +331,16 @@ namespace
             const double heightKm = gap ? 0.2 : ringKm;
             ring.Thickness.push_back(land ? 60.0f : 0.0f);
             ring.Elevation.push_back(land ? static_cast<float>(k_SeaLevelKm + heightKm) : -4.0f);
+            ring.LandCells += land ? 1u : 0u;
         }
 
-        const Drainage drainage = Drain(ring, MakeRiverLaw(1.0, least_closed_depth_km, 1.0));
+        return ring;
+    }
+
+    RingWear WearOfRing(bool has_gap, double least_closed_depth_km)
+    {
+        const Plateau ring = MakeRing(has_gap);
+        const Drainage drainage = Drain(ring, MakeLaw(1.0, least_closed_depth_km, k_NoValleys));
         RingWear wear{ .FloorKmPerMy = 0.0, .InnerSlopeKmPerMy = 0.0, .OuterSlopeKmPerMy = 0.0 };
         std::array<double, 3> cells{};
 

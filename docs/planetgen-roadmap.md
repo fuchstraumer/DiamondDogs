@@ -8,12 +8,11 @@ Design of the direction: `planetgen-quadtree-erosion.md`. State and commands: `p
 **This file is the one list again (2026-12-25, her question: "didn't we have another working plan we didn't complete too? Why did we split plans").** The split: on the evening of 24 December she put descriptor leftovers, rivers and constants, `modules/` and the content compiler
 in front, and I wrote them into a new file, `planetgen-next-plan.md`. The same evening `modules/` and the compiler were put off, so the work came back to stage 3 of this file, but the notes stayed in the other. From now on: open work is listed HERE. The next plan keeps the details, tests and pictures of the days it covers, and gets no work of its own.
 
-## VERY SOON: one shared readback in the slow update (her words, 2026-12-28: "an easy win at no risk of correctness")
+## Slow update: what is left (2026-12-28)
 
-- **Today:** `SphereRunner.cpp` reads each buffer back on its own (`ReadbackFloats`), and each one waits for the GPU. At order 8 that is 45 ms of each 89 ms update, 3.5 s of a run of 20.3 s (15 My).
-- **Do:** copy all buffers of the update in one submit to one staging buffer, wait once, then read. No threads, no lock. Estimate: up to 3 s of the 20.
-- **Check:** the same bits with six planets at order 6 (`tools/basins_same.py`), and the time at order 8 before and after (`tools/who_waits.py`).
-- **After it:** the CPU work of the update (43 ms) can run while the GPU solves. That needs her yes, because results come later or threads are needed.
+- **A shared readback gives nothing** (built, measured, taken out: continuum HISTORY C-SURF-09). The wait is the GPU at work, not the copies.
+- **Left:** the CPU part of the update (43 ms of 89 at order 8), when the GPU has no work: about 3 s of 20. It can run while the GPU solves, but then results come later or threads are needed: her yes first.
+- **Look first at** the plate bending (`FlexureGroup`), the likely owner of the 41 ms before the first copy. Not measured alone.
 
 ## Order of 2026-12-26 (her yes)
 

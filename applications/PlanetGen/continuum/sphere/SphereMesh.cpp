@@ -173,6 +173,7 @@ namespace continuum::sphere
             const size_t cellCount = mesh.CellDirs.size();
             mesh.CellNbrs.resize(cellCount * 4u, 0u);
             mesh.CellEdges.resize(cellCount * 4u, 0u);
+            mesh.CellRing.resize(cellCount * 8u, 0);
             mesh.EdgeCells.reserve(cellCount * 4u);
             mesh.EdgeNormalLen.reserve(cellCount * 8u);
             mesh.EdgeMidDist.reserve(cellCount * 8u);
@@ -183,6 +184,12 @@ namespace continuum::sphere
                 // 1
                 const std::array<int64_t, 8> ring = geo::HealpixNeighbors8(cell, mesh.Order);
                 std::array<Double3, 4> corners;
+
+                for (size_t slot = 0u; slot < 8u; ++slot)
+                {
+                    const int64_t around = (ring[slot] >= 0) ? ring[slot] : int64_t{ cell };
+                    mesh.CellRing[(size_t{ cell } * 8u) + slot] = static_cast<int32_t>(around);
+                }
 
                 for (size_t k = 0; k < 4u; ++k)
                 {

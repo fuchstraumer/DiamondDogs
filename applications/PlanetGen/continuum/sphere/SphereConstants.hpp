@@ -123,6 +123,9 @@ namespace continuum::sphere
     // memory), and the steepness at which a river cuts 1 km per My (the river law of our erosion, power 2).
     constexpr double k_WearPerReliefMy = 0.15;
     constexpr double k_RiverSteepnessKm = 0.25;
+    // Valley of a river that drains k_ValleyAreaKm2; the width goes with the root of the area. A guess.
+    constexpr double k_ValleyWidthKm = 1.0;
+    constexpr double k_ValleyAreaKm2 = 1.0e5;
     // Rock breaks above 10 km and flows below 20 km on Earth, where it gets warmer with depth at the heat flow of the second number. The marker cold_strain uses the middle.
     constexpr double k_ColdRockKm = 15.0;
     constexpr double k_ColdRockHeatFlowWPerM2 = 0.09;

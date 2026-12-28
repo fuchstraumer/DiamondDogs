@@ -36,9 +36,12 @@ void FloodLand(const SphereMeshData& mesh,
                std::span<const float> thickness,
                std::span<const float> elev_km,
                double sea_level_km,
+               FlowWays ways,
                LandFlood& io_flood)
 {
     const size_t nCells = thickness.size();
+    const size_t slotStep = static_cast<size_t>(ways);
+    io_flood.Ways = ways;
     io_flood.LevelKm.assign(nCells, k_FloodNotReached);
     io_flood.Receiver.assign(nCells, k_NotReached);
     io_flood.HeightRank.resize(nCells);
@@ -65,9 +68,9 @@ void FloodLand(const SphereMeshData& mesh,
             const uint32_t cell = io_flood.DownstreamFirst[next];
             ++next;
 
-            for (size_t k = 0u; k < 4u; ++k)
+            for (size_t slot = 0u; slot < 8u; slot += slotStep)
             {
-                const uint32_t nb = mesh.CellNbrs[(size_t{ cell } * 4u) + k];
+                const uint32_t nb = static_cast<uint32_t>(mesh.CellRing[(size_t{ cell } * 8u) + slot]);
 
                 if (io_flood.Receiver[nb] != k_NotReached)
                 {
