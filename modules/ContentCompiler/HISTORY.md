@@ -27,6 +27,7 @@ Topic-indexed log of design decisions, subtle invariant proofs, GPU retirement b
 | CC-GPU-03 | GPU | Verified | Cached-image re-supply via `ResourceContext::ReferenceResource` with pre-commit checks | `GpuBatch::Record` |
 | CC-GPU-04 | GPU | Fixed | Two equal nodes crashed; an image that two programs read was freed too early (2026-12-28) | `GpuBatch::Record`, `UsedBy` |
 | CC-GPU-05 | GPU | Fixed | A pass that failed stayed triggered in Loom: it could run later on a destroyed image, or block its readers forever (2026-12-28) | `TriggerRecorded`, `CancelTrigger`, `ShaderRefusal` |
+| CC-GPU-06 | GPU | Decided | The states of a GPU node are structs in a variant, a trial for `NodeRow` (2026-12-28) | `ProgramNodeState`, `TakeState` |
 | CC-TEST-01 | Tests | Audited | Planted-fault verification record across CPU/GPU suites and two known weaker test assertions | `content_compiler_tests`, `ContentGpuTest` |
 
 ---
@@ -189,6 +190,14 @@ Topic-indexed log of design decisions, subtle invariant proofs, GPU retirement b
 - **Rejected, `CancelTrigger` in place of the wait:** a run can fail while one of its images is still on its way, and the batch must receive that image to destroy it.
 - **How scenario 13 works:** `ShaderRefusal.cpp` defines `vkGetDeviceProcAddr` in the test program, so that one shader create fails with no validation message. It found that `RhiAssert` ended the program in Debug before Loom could report LM705.
 - **Not covered by a test:** the check that a node waits until its inputs are triggered (the images have always arrived in order), and a lost program.
+
+### [CC-GPU-06] Node States as Types (`Decided` · 2026-12-28)
+- **Symbols / Files:** `gpu/src/GpuBatch.cpp` (`ProgramNodeState`, `TakeState`, `TriggerNode`, `CompleteRun`, `FailRun`)
+- **Before:** two bools (`Busy`, `IsTriggered`) and four fields that were valid only in some states. `EndRun` reset six of them by hand, and one `if` decided whether to cancel the trigger.
+- **Now (the author's idea):** one struct per state in a `std::variant`. `FailRun` has an overload for each state that can fail, and only the triggered one cancels. No behavior changed.
+- **Proof:** two planted faults (complete a run that still waits for images, read the images after the trigger) no longer compile. The other faults of the batch give the same results as before.
+- **What it does not catch:** facts that are stored twice. `GpuProgram::InFlight` lists the nodes that are not free, and a node that stayed on it passed every test. A Debug assert compares the two now.
+- **Trap:** a pointer from `std::get_if` dangles after `TakeState`.
 
 ### [CC-GPU-01] One Loom Graph per Authored Shape (`Decided` · 2026-11-27 / 2026-11-28)
 - **Symbols / Files:** `gpu/include/GpuBatch.hpp`, `gpu/src/GpuBatch.cpp`, `assets/shaders/compute/ContentCompiler/ContentFields.slang`

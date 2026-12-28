@@ -315,6 +315,15 @@ The CPU core never touches Vulkan types: `Artifact::Gpu` holds an opaque `GpuArt
 3. Dependent GPU runs execute in the same `Tick` and record into the same Loom submission; Loom inserts barriers automatically.
 4. `GpuBatch::Tick(dt)` supplies and triggers a recorded node when its images exist and the nodes that it reads are triggered. A node whose image or input failed is never triggered, because Loom keeps a trigger until the pass has run. If a node fails after its trigger, the batch cancels the trigger (`Graph::CancelTrigger`).
 5. It then submits each program and reads `LastPlan()`: a pass that ran marks its outputs `Ready` with `{timeline, value, Submitted}`; a pass that skipped for a passing cause stays triggered; `Failed` and `PipelineFailed` mark the outputs `Failed`. If Loom cannot submit at all, the program is lost: its runs fail, and it never ticks again.
+   A node of a program is in one of three states, and each state is a struct with only its own data (`ProgramNodeState`, a `std::variant`):
+
+   | State | Data | Ends with |
+   |---|---|---|
+   | `NodeFree` | none | `Record`: waiting |
+   | `NodeWaitingForImages` | the run and its image futures | `TriggerNode`: triggered. `FailRun`: free |
+   | `NodeTriggered` | the run | `CompleteRun`: free. `FailRun`: free, and Loom's trigger is cancelled |
+
+   Each function takes the state that it ends by value (`TakeState`), so a move from the wrong state does not compile. A pointer into the old state dangles after `TakeState`.
 6. At the end of the `Tick`, it tells the executor (`GpuRunListener`) which runs were submitted, which failed and why, and which the GPU has finished. A run is reported after the runs that it reads from.
 7. **Re-supplying cached images (e.g. undo):** When an input row holds a different image and has zero claims, `GpuBatch::Record` calls `ResourceContext::ReferenceResource` in `ComputeShaderUAV` usage with the artifact's `Ready` wait semaphore.
 8. **Image retirement:** `GpuBatch` tracks each program's submit timeline directly (`DestroyIfUnneeded` / `DestroyFinishedImages`), destroying images only after core release, zero active claims in any program, and GPU completion in every program that used the image.

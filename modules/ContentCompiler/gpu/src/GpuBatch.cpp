@@ -39,6 +39,7 @@
 #include <tuple>
 #include <unordered_map>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace
@@ -66,6 +67,34 @@ namespace
         cc::GpuArtifactId Artifact;
     };
 
+    // What a recorded run holds until it ends.
+    struct InFlightRun
+    {
+        cc::RecipeId Recipe;
+        std::vector<cc::GpuArtifactId> Outputs;
+        std::vector<ClaimedInput> ClaimedInputs;
+    };
+
+    // The three states of a GPU node. Each one contains only the data that is valid in it.
+    struct NodeFree
+    {
+    };
+
+    struct NodeWaitingForImages
+    {
+        InFlightRun Run;
+        // Parallel to Run.Outputs.
+        std::vector<rhi::ResourceFuture<GraphicsResource>> Images;
+    };
+
+    // Loom has the images and the trigger.
+    struct NodeTriggered
+    {
+        InFlightRun Run;
+    };
+
+    using ProgramNodeState = std::variant<NodeFree, NodeWaitingForImages, NodeTriggered>;
+
     struct ProgramNode
     {
         std::string KindName;
@@ -76,16 +105,20 @@ namespace
         std::string ParamsName;
         std::vector<InputLink> Inputs;
         std::vector<ImportRow> Rows;
-        // From Record() until the GPU has the pass, or the pass failed.
-        bool Busy{ false };
-        // Its images exist and its pass is triggered.
-        bool IsTriggered{ false };
-        cc::RecipeId Recipe;
-        std::vector<cc::GpuArtifactId> PendingOutputs;
-        // Parallel to PendingOutputs until IsTriggered.
-        std::vector<rhi::ResourceFuture<GraphicsResource>> PendingImages;
-        std::vector<ClaimedInput> ClaimedInputs;
+        ProgramNodeState State;
     };
+
+    // Moves the data of the node's state out, and leaves the node free. The node must be in state S.
+    template<typename S>
+    [[nodiscard]] S TakeState(ProgramNode& node)
+    {
+        assert(std::holds_alternative<S>(node.State) && "the node is in another state");
+
+        S taken = std::move(*std::get_if<S>(&node.State));
+        node.State = NodeFree{};
+
+        return taken;
+    }
 
     // Canonical edge tuple for order-independent topology comparison.
     using EdgeShape = std::tuple<uint32_t, std::string, uint32_t, std::string>;
@@ -159,7 +192,7 @@ namespace cc
         std::unique_ptr<loom::Graph> Graph;
         std::vector<ProgramNode> Nodes;
         std::vector<EdgeShape> Edges;
-        // The Busy nodes in the order of their Record(), so a node comes after the nodes that it reads from.
+        // The nodes that are not free, in the order of their Record(), so a node comes after the nodes that it reads from.
         std::vector<int32_t> InFlight;
         // Loom could not submit. That is permanent (a lost device), and its passes must never run later.
         bool IsLost{ false };
@@ -208,8 +241,20 @@ namespace cc
         void TriggerRecorded(GpuProgram& program);
         // Handles the plan of the program's last Tick.
         void EndRuns(GpuProgram& program, bool submitted);
-        void EndRun(GpuProgram& program, ProgramNode& node, bool ran, std::string_view problem);
-        [[nodiscard]] bool HasFailedInput(const ProgramNode& node) const;
+
+        // The moves between the states of a node, after GpuBatch::Record. Each one takes the state that it ends.
+        [[nodiscard]] NodeTriggered TriggerNode(GpuProgram& program, ProgramNode& node,
+                                                NodeWaitingForImages waiting);
+        void CompleteRun(GpuProgram& program, ProgramNode& node, NodeTriggered triggered);
+        void FailRun(GpuProgram& program, ProgramNode& node, NodeWaitingForImages waiting,
+                     std::string_view problem);
+        void FailRun(GpuProgram& program, ProgramNode& node, NodeTriggered triggered,
+                     std::string_view problem);
+
+        // Gives back what the run held.
+        void ReleaseRun(GpuProgram& program, ProgramNode& node, const InFlightRun& run, bool ran);
+        void ReportFailure(const ProgramNode& node, const InFlightRun& run, std::string_view problem);
+        [[nodiscard]] bool HasFailedInput(const InFlightRun& run) const;
         // Tells the listener. Call it when no loop of the batch is active, because the executor calls back.
         void ReportRuns(std::span<const uint64_t> finished);
 
@@ -268,7 +313,14 @@ namespace cc
         {
             for (ProgramNode& node : program->Nodes)
             {
-                for (const rhi::ResourceFuture<GraphicsResource>& image : node.PendingImages)
+                const NodeWaitingForImages* const waiting = std::get_if<NodeWaitingForImages>(&node.State);
+
+                if (waiting == nullptr)
+                {
+                    continue;
+                }
+
+                for (const rhi::ResourceFuture<GraphicsResource>& image : waiting->Images)
                 {
                     if (state->Resources->Wait(image, rhi::k_WaitForever) != rhi::FutureState::Failed)
                     {
@@ -276,7 +328,7 @@ namespace cc
                     }
                 }
 
-                node.PendingImages.clear();
+                node.State = NodeFree{};
             }
         }
 
@@ -613,7 +665,7 @@ namespace cc
             return result;
         }
 
-        if (node.Busy)
+        if (!std::holds_alternative<NodeFree>(node.State))
         {
             result.Status = GpuRecordStatus::Blocked;
 
@@ -678,6 +730,9 @@ namespace cc
             }
         }
 
+        NodeWaitingForImages waiting;
+        waiting.Run.Recipe = request.Recipe;
+
         for (size_t output = 0; output < node.Rows.size(); ++output)
         {
             ImportRow& row = node.Rows[output];
@@ -693,10 +748,10 @@ namespace cc
             entry.Claims = 1;
             state->Artifacts.push_back(std::move(entry));
 
-            node.PendingImages.push_back(state->Resources->CreateImage(FieldImageInfo(shape)));
+            waiting.Images.push_back(state->Resources->CreateImage(FieldImageInfo(shape)));
             row.Holding = id;
             ++row.Claims;
-            node.PendingOutputs.push_back(id);
+            waiting.Run.Outputs.push_back(id);
             result.Outputs.push_back(id);
         }
 
@@ -709,7 +764,7 @@ namespace cc
             {
                 ++program.Nodes[link.Node].Rows[link.Output].Claims;
                 ++state->Artifacts[input.Value].Claims;
-                node.ClaimedInputs.push_back(ClaimedInput{ .Row = link, .Artifact = input });
+                waiting.Run.ClaimedInputs.push_back(ClaimedInput{ .Row = link, .Artifact = input });
             }
         }
 
@@ -718,9 +773,7 @@ namespace cc
             request.SetParams(*program.Graph, *program.Builder, node.ParamsName, request.ShaderParams);
         }
 
-        node.Busy = true;
-        node.IsTriggered = false;
-        node.Recipe = request.Recipe;
+        node.State = std::move(waiting);
         program.InFlight.push_back(location->second.Node);
         result.Status = GpuRecordStatus::Recorded;
 
@@ -766,14 +819,17 @@ namespace cc
 
     void GpuBatchState::TriggerRecorded(GpuProgram& program)
     {
-        // a copy, because EndRun() changes the list
+        // a copy, because FailRun() changes the list
         const std::vector<int32_t> inFlight = program.InFlight;
 
         for (const int32_t index : inFlight)
         {
             ProgramNode& node = program.Nodes[index];
+            assert(!std::holds_alternative<NodeFree>(node.State) && "a free node is not in flight");
+            // Dangles after TakeState().
+            const NodeWaitingForImages* const waiting = std::get_if<NodeWaitingForImages>(&node.State);
 
-            if (node.IsTriggered)
+            if (waiting == nullptr)
             {
                 continue;
             }
@@ -791,101 +847,118 @@ namespace cc
             {
                 const ArtifactEntry& entry = Artifacts[input.Artifact.Value];
 
-                return entry.Facts.State == GpuArtifactState::Recorded && !program.Nodes[entry.Node].IsTriggered;
+                return entry.Facts.State == GpuArtifactState::Recorded &&
+                       !std::holds_alternative<NodeTriggered>(program.Nodes[entry.Node].State);
             };
 
-            if (std::ranges::any_of(node.PendingImages, isPending))
+            if (std::ranges::any_of(waiting->Images, isPending))
             {
                 continue;
             }
 
-            const bool imageFailed = std::ranges::any_of(node.PendingImages, hasFailed);
+            const bool imageFailed = std::ranges::any_of(waiting->Images, hasFailed);
 
             // The images that exist belong to their artifacts from here, also if the run fails.
-            for (size_t output = 0; output < node.PendingImages.size(); ++output)
+            for (size_t output = 0; output < waiting->Images.size(); ++output)
             {
-                if (!hasFailed(node.PendingImages[output]))
+                if (!hasFailed(waiting->Images[output]))
                 {
-                    Artifacts[node.PendingOutputs[output].Value].Facts.Image = node.PendingImages[output].Get();
+                    Artifacts[waiting->Run.Outputs[output].Value].Facts.Image = waiting->Images[output].Get();
                 }
             }
 
             if (imageFailed)
             {
-                EndRun(program, node, false, "the resource context could not create an image for it");
+                FailRun(program, node, TakeState<NodeWaitingForImages>(node),
+                        "the resource context could not create an image for it");
                 continue;
             }
 
-            if (HasFailedInput(node))
+            if (HasFailedInput(waiting->Run))
             {
-                EndRun(program, node, false, "an input failed");
+                FailRun(program, node, TakeState<NodeWaitingForImages>(node), "an input failed");
                 continue;
             }
 
-            if (std::ranges::any_of(node.ClaimedInputs, isNotTriggered))
+            if (std::ranges::any_of(waiting->Run.ClaimedInputs, isNotTriggered))
             {
                 continue;
             }
 
-            // Loom keeps a trigger until the pass has run. So a pass is triggered only when nothing of ours can fail, or
-            // it could run later, on an image that is destroyed by then.
-            for (size_t output = 0; output < node.PendingImages.size(); ++output)
-            {
-                const ArtifactEntry& entry = Artifacts[node.PendingOutputs[output].Value];
-                // Newly created image has undefined contents.
-                program.Graph->Supply(node.Rows[entry.Output].Key, std::move(node.PendingImages[output]),
-                                      ImageUsageBits::Discard);
-            }
-
-            node.PendingImages.clear();
-            node.IsTriggered = true;
-            program.Graph->Trigger(*node.Pass);
+            node.State = TriggerNode(program, node, TakeState<NodeWaitingForImages>(node));
         }
     }
 
-    bool GpuBatchState::HasFailedInput(const ProgramNode& node) const
+    // Loom keeps a trigger until the pass has run. So a pass is triggered only when nothing of ours can fail,
+    // or it could run later, on an image that is destroyed by then.
+    NodeTriggered GpuBatchState::TriggerNode(GpuProgram& program, ProgramNode& node,
+                                             NodeWaitingForImages waiting)
+    {
+        for (size_t output = 0; output < waiting.Images.size(); ++output)
+        {
+            const ArtifactEntry& entry = Artifacts[waiting.Run.Outputs[output].Value];
+            // Newly created image has undefined contents.
+            program.Graph->Supply(node.Rows[entry.Output].Key, std::move(waiting.Images[output]),
+                                  ImageUsageBits::Discard);
+        }
+
+        program.Graph->Trigger(*node.Pass);
+
+        return NodeTriggered{ .Run = std::move(waiting.Run) };
+    }
+
+    bool GpuBatchState::HasFailedInput(const InFlightRun& run) const
     {
         const auto hasFailed = [this](const ClaimedInput& input)
         {
             return Artifacts[input.Artifact.Value].Facts.State == GpuArtifactState::Failed;
         };
 
-        return std::ranges::any_of(node.ClaimedInputs, hasFailed);
+        return std::ranges::any_of(run.ClaimedInputs, hasFailed);
     }
 
     void GpuBatchState::EndRuns(GpuProgram& program, bool submitted)
     {
+        constexpr std::string_view k_LostProblem
+        {
+            "the GPU program could not submit its work; Loom's sink has the cause"
+        };
         const loom::FramePlan& plan = program.Graph->LastPlan();
         const std::vector<int32_t> inFlight = program.InFlight;
 
         for (const int32_t index : inFlight)
         {
             ProgramNode& node = program.Nodes[index];
+            // Dangles after TakeState().
+            const NodeTriggered* const triggered = std::get_if<NodeTriggered>(&node.State);
 
-            if (program.IsLost)
+            if (triggered == nullptr)
             {
-                EndRun(program, node, false, "the GPU program could not submit its work; Loom's sink has the cause");
-                continue;
-            }
+                if (program.IsLost)
+                {
+                    FailRun(program, node, TakeState<NodeWaitingForImages>(node), k_LostProblem);
+                }
 
-            if (!node.IsTriggered)
-            {
                 continue;
             }
 
             const loom::SkipReason reason = plan.Decisions[node.PassIndex].Reason;
 
-            if (submitted && reason == loom::SkipReason::Ran)
+            if (program.IsLost)
             {
-                EndRun(program, node, true, {});
+                FailRun(program, node, TakeState<NodeTriggered>(node), k_LostProblem);
+            }
+            else if (submitted && reason == loom::SkipReason::Ran)
+            {
+                CompleteRun(program, node, TakeState<NodeTriggered>(node));
             }
             else if (reason == loom::SkipReason::Failed || reason == loom::SkipReason::PipelineFailed)
             {
-                EndRun(program, node, false, ReasonText(reason));
+                FailRun(program, node, TakeState<NodeTriggered>(node), ReasonText(reason));
             }
-            else if (HasFailedInput(node))
+            else if (HasFailedInput(triggered->Run))
             {
-                EndRun(program, node, false, "an input failed");
+                FailRun(program, node, TakeState<NodeTriggered>(node), "an input failed");
             }
         }
     }
@@ -1028,7 +1101,32 @@ namespace cc
         row.Holding = artifact;
     }
 
-    void GpuBatchState::EndRun(GpuProgram& program, ProgramNode& node, bool ran, std::string_view problem)
+    void GpuBatchState::CompleteRun(GpuProgram& program, ProgramNode& node, NodeTriggered triggered)
+    {
+        const InFlightRun& run = triggered.Run;
+        ReleaseRun(program, node, run, true);
+        Submitted.push_back(SubmittedRun{ run.Recipe, GpuUse{ program.Id, program.Graph->LastSubmit().Value } });
+        Ended.push_back(EndedRun{ .Recipe = run.Recipe, .Submitted = true, .Problems = {} });
+    }
+
+    void GpuBatchState::FailRun(GpuProgram& program, ProgramNode& node, NodeWaitingForImages waiting,
+                                std::string_view problem)
+    {
+        ReleaseRun(program, node, waiting.Run, false);
+        ReportFailure(node, waiting.Run, problem);
+    }
+
+    void GpuBatchState::FailRun(GpuProgram& program, ProgramNode& node, NodeTriggered triggered,
+                                std::string_view problem)
+    {
+        // Loom would keep the trigger. It would then skip every reader of this node's rows, and could run the
+        // pass later on an image that is destroyed by then.
+        program.Graph->CancelTrigger(*node.Pass);
+        ReleaseRun(program, node, triggered.Run, false);
+        ReportFailure(node, triggered.Run, problem);
+    }
+
+    void GpuBatchState::ReleaseRun(GpuProgram& program, ProgramNode& node, const InFlightRun& run, bool ran)
     {
         const rhi::GpuWait submitted = program.Graph->LastSubmit();
         const auto endUse = [this, &program, ran](GpuArtifactId id)
@@ -1044,7 +1142,7 @@ namespace cc
             DestroyIfUnneeded(id);
         };
 
-        for (const GpuArtifactId id : node.PendingOutputs)
+        for (const GpuArtifactId id : run.Outputs)
         {
             ArtifactEntry& entry = Artifacts[id.Value];
             entry.Facts.State = ran ? GpuArtifactState::Ready : GpuArtifactState::Failed;
@@ -1058,40 +1156,22 @@ namespace cc
             endUse(id);
         }
 
-        for (const ClaimedInput& input : node.ClaimedInputs)
+        for (const ClaimedInput& input : run.ClaimedInputs)
         {
             --program.Nodes[input.Row.Node].Rows[input.Row.Output].Claims;
             endUse(input.Artifact);
         }
 
-        EndedRun ended{ .Recipe = node.Recipe, .Submitted = ran, .Problems = {} };
-
-        if (ran)
-        {
-            Submitted.push_back(SubmittedRun{ node.Recipe, GpuUse{ program.Id, submitted.Value } });
-        }
-        else
-        {
-            ended.Problems.push_back(MakeError(DiagnosticCode::GpuPassFailed, {},
-                                               std::format("{} failed on the GPU: {}", node.KindName, problem)));
-        }
-
-        Ended.push_back(std::move(ended));
-
-        // Loom would keep the trigger. It would then skip every reader of this node's rows, and could run the pass later on
-        // an image that is destroyed by then.
-        if (!ran && node.IsTriggered)
-        {
-            program.Graph->CancelTrigger(*node.Pass);
-        }
-
         const int32_t index = static_cast<int32_t>(&node - program.Nodes.data());
         std::erase(program.InFlight, index);
-        node.PendingOutputs.clear();
-        node.PendingImages.clear();
-        node.ClaimedInputs.clear();
-        node.Busy = false;
-        node.IsTriggered = false;
+    }
+
+    void GpuBatchState::ReportFailure(const ProgramNode& node, const InFlightRun& run, std::string_view problem)
+    {
+        EndedRun ended{ .Recipe = run.Recipe, .Submitted = false, .Problems = {} };
+        ended.Problems.push_back(MakeError(DiagnosticCode::GpuPassFailed, {},
+                                           std::format("{} failed on the GPU: {}", node.KindName, problem)));
+        Ended.push_back(std::move(ended));
     }
 }
 

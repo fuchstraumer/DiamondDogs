@@ -44,12 +44,15 @@ Do not copy those documents here. `docs/audit.md` gets one pointer line per sess
 
 ### Resume here
 
-1. **Section 7 comes first, then tectonics (her decision, 2026-12-28).** Section 10 has the order. **Steps A and B are built (2026-12-28), and wait for her review.** Next is C, on her
+1. **Section 7 comes first, then tectonics (her decision, 2026-12-28).** Section 10 has the order. **Steps A and B are committed (2026-12-28).** Next is C, on her
    word. C needs a rule from her: who holds a recipe id. My pick, told to her and not answered: a graph keeps its recipes alive while it is open, and `cc` frees the rest once nothing uses them.
    - **`workstream0` is merged (2026-12-28, `07288a94`), with Loom's `CancelTrigger`.** I did it on her word, with steps A and B in a stash. They are back in the working
      tree on top of the merge, and she reviews them there.
-   - **`CancelTrigger` is in use (2026-12-28, her yes), not committed.** `EndRun` cancels for each failed run that was triggered. Our wait stays (`HISTORY.md`, CC-GPU-05). Scenario 13 of
+   - **`CancelTrigger` is in use, and committed (`cf28d1e7`).** `EndRun` cancels for each failed run that was triggered. Our wait stays (`HISTORY.md`, CC-GPU-05). Scenario 13 of
      `ContentGpuTest` was seen to hang without it. On the way: `RhiAssert` in `ShaderProgram.cpp` ended the program in Debug when the driver refused a shader. I removed it; the error is returned.
+   - **States as types (her idea, 2026-12-28).** `ProgramNode` in `GpuBatch.cpp` is the trial (`HISTORY.md`, CC-GPU-06), built and not committed. If she likes it, `NodeRow` is next,
+     before step C, as a change of its own with no new behavior. Counts of wants and dependents apply to several states and stay outside the variant. `rows` is a vector that can
+     reallocate, so a pointer into a state dangles for two reasons there.
    - `docs/content-compiler-tectonics-plan.md`: the plan for the first long kind, with four questions for her. Not reviewed.
      Check it against the new PlanetGen code before the build. Two faults and two gaps found on a fresh read (2026-12-28) are at its end, under "Corrections".
    - Section 10: what is left of section 7, in the order to build.
@@ -73,7 +76,7 @@ Do not copy those documents here. `docs/audit.md` gets one pointer line per sess
   the commit gap fixed (`b4060cfc`). No real kind uses any of them yet.
 - Committed: section 9, parts 1 to 4 (`b33ea57a`). The payload tags (`7730f310`). Section 9, part 5 (`f8393bdb`) and part 6 (`5ae8bfbb`).
 - Everything above is in `master` (`0c4b6f30`). No `cc` code changed after `5ae8bfbb`. 
-- **Not committed (2026-12-28), on top of the merge:** steps A and B of section 10 (`gpu/`, the executor, the memory queue, `test_recorded_runs.cpp`, `ContentGpuTest`), and a fix of a `foundation` test
+- **Committed (`f10b9e66`):** steps A and B of section 10 (`gpu/`, the executor, the memory queue, `test_recorded_runs.cpp`, `ContentGpuTest`), and a fix of a `foundation` test
   (`test_mwsr_queue.cpp` compared before it joined its reader).
 - **Loom:** `Graph::CancelTrigger` is built and merged (`037df3b8`). `cc` calls it. Another message to the Loom agent needs her word again.
 - **Branches (2026-12-28):** each machine has one. All agents on this laptop use `workstream1`; BARKBOX uses `workstream0`. She merges both into `master`. The laptop sessions share this
