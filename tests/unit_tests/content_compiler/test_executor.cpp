@@ -40,7 +40,8 @@ namespace
         ExecutorFixture(const ExecutorFixture&) = delete;
         ExecutorFixture& operator=(const ExecutorFixture&) = delete;
 
-        // Ingests a graph that must be accepted, and returns the recipe of each authored node. A refusal fails the
+        // Ingests a graph that must be accepted, and returns the recipe of each authored node. The graph stays open as
+        // long as the fixture. A refusal fails the
         // test and ends the process, because the ids would be empty.
         std::vector<cc::RecipeId> IngestOrFail(const cc::AuthoredGraph& graph);
 
@@ -51,6 +52,7 @@ namespace
     private:
         cc::KindRegistry registry;
         cc::RecipeTable recipes;
+        std::vector<cc::IngestResult> openGraphs;
         foundation::Scheduler scheduler;
         std::unique_ptr<cc::Executor> executor;
     };
@@ -855,7 +857,9 @@ namespace
             std::abort();
         }
 
-        return std::move(result->NodeRecipes);
+        openGraphs.push_back(std::move(*result));
+
+        return openGraphs.back().NodeRecipes;
     }
 
     void ExecutorFixture::Tick()

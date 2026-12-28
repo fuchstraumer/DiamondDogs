@@ -44,13 +44,16 @@ Do not copy those documents here. `docs/audit.md` gets one pointer line per sess
 
 ### Resume here
 
-1. **Section 7 comes first, then tectonics (her decision, 2026-12-28).** Section 10 has the order. **Steps A and B are committed (2026-12-28).** Next is C, on her
-   word. C needs a rule from her: who holds a recipe id. My pick, told to her and not answered: a graph keeps its recipes alive while it is open, and `cc` frees the rest once nothing uses them.
+1. **Section 7 comes first, then tectonics (her decision, 2026-12-28).** Section 10 has the order. Steps A, B and C are built (2026-12-28); she reviews C. **Next is D, on her word:** the
+   store's index in memory, compression by the OS, and the driver rule. Her answer is still open on one part of it: the driver in the recipe key (section 10, "How to build it").
+   - **Later, not a priority (her note, 2026-12-28): split `src/Executor.cpp`** (about 1,700 lines). Seams that I see: the life of results and recipes (unused list, writes, sweep), the start of
+     runs (memory queue, `runNode`), and `Root`.
+   - **Left open by step C:** `Committed` results that are not on disk are never freed, also when their graph is closed. A rule for that is hers.
    - **`workstream0` is merged (2026-12-28, `07288a94`), with Loom's `CancelTrigger`.** I did it on her word, with steps A and B in a stash. They are back in the working
      tree on top of the merge, and she reviews them there.
    - **`CancelTrigger` is in use, and committed (`cf28d1e7`).** `EndRun` cancels for each failed run that was triggered. Our wait stays (`HISTORY.md`, CC-GPU-05). Scenario 13 of
      `ContentGpuTest` was seen to hang without it. On the way: `RhiAssert` in `ShaderProgram.cpp` ended the program in Debug when the driver refused a shader. I removed it; the error is returned.
-   - **States as types (her idea, 2026-12-28).** Built in `GpuBatch.cpp` (the trial, CC-GPU-06) and, on her word, in `NodeRow` (CC-EXEC-10). No behavior changed. She reviews both. Step C is next.
+   - **States as types (her idea, 2026-12-28).** Built in `GpuBatch.cpp` (the trial, CC-GPU-06) and, on her word, in `NodeRow` (CC-EXEC-10). No behavior changed. She committed the first and staged the second.
      A new state of a row: add the struct with `IsUnfinished` and `Shown`, add it to the variant in `RowState`, and add its moves to `k_IsLegalMove`.
    - `docs/content-compiler-tectonics-plan.md`: the plan for the first long kind, with four questions for her. Not reviewed.
      Check it against the new PlanetGen code before the build. Two faults and two gaps found on a fresh read (2026-12-28) are at its end, under "Corrections".
@@ -96,8 +99,8 @@ bad `cc.Source` node in a graph file, the root that keeps its outputs after its 
 | Source files | `cc.Source`, `SourceTable`, `Artifact::ReadBytes`, `"file"` in graph files. The key is the hash of the contents. |
 | `WorkerThreads` | In `foundation/async`: `co_await workers.Run(work)`, no lock. `Executor::UseWorkers`, `Context::Workers`. |
 
-**Last results**, of 2026-12-28 on the merge `07288a94` with steps A and B (clang-cl Debug, `build/ninja-clang-cl`, zero validation messages): `content_compiler_tests` 247,
-`foundation_tests` 413, `loom_tests` 383, `planet_patch_tests` 29, `ContentGpuTest` thirteen scenarios, `rhi_system_tests` 69, the climate kinds test, `LoomImageTest`, `LoomIterateTest`, `LoomComputeTest`,
+**Last results**, of 2026-12-28 on the merge `07288a94` with steps A and B (clang-cl Debug, `build/ninja-clang-cl`, zero validation messages): `content_compiler_tests` 259,
+`foundation_tests` 413, `loom_tests` 383, `planet_patch_tests` 29, `ContentGpuTest` fourteen scenarios, `rhi_system_tests` 69, the climate kinds test, `LoomImageTest`, `LoomIterateTest`, `LoomComputeTest`,
 `LoomDrawTest`, `LoomMeshTest`. Before the cancel: `LoomAsyncTest`, `LoomThreadsTest`. The PlanetGen programs and `ContentCooker` build. `agent_tools_tests` was last run before the merge (68). **MSVC was not run, and Release was not run.**
 
 ### Built before, committed
@@ -459,12 +462,12 @@ Done: item 6 (`Quality`), the tags of item 2, and steps A and B below (2026-12-2
 |---|---|---|
 | A | **The crash with two equal GPU nodes** (section 8, item 1), and the same recipe in two programs. First a test that crashes: it was found by reading and never seen. | The only known crash |
 | B | **Item 3, a `Recorded` state.** A GPU run counts as done when it is recorded. If the GPU fails later, `cc` still says "succeeded". With it: GPU field kinds must state their memory, and the memory stays held until the GPU has finished. | Wrong results that look right. Do it with A: both change how `GpuBatch` maps recipes to nodes |
-| C | **Item 4, recipes of a scrub are never freed.** Slot reuse with generations. The open rule: who holds a `RecipeId` (`IngestResult` has ids and no count). | A slow leak, and we just built the alarm for leaks. Touches every table that uses the id as an index |
+| C | **Done 2026-12-28** (`HISTORY.md`, CC-EXEC-11). Item 4, recipes of a scrub are freed. | |
 | D | **Item 7, the store.** An index in memory in place of a scan of the folder after each write. `LruCache` limits a count of entries, and the store needs bytes and pins. Files compressed by the OS (`StorageIntent::Compressed`, new in `foundation`): the store writes plain files today, so a compressed checkpoint grows to full size when it is copied in. Also compare the card and driver (`Origin`) for GPU results. | The tectonics store needs the second half |
 | E | **Item 1, GPU islands,** CPU to GPU edges, and `GpuImageShape` for real formats, mips, layers, buffers and sampled reads. | A large design. It needs a talk with her first, and noise graphs as the consumer |
 | F | **Item 5, graphs that grow while they run.** | Design only, until planet tiles need it. Rule: if two ways to expand can give other bits, the choice is in the key |
 
-**Order: C, D, then a talk about E and F.** E is a large design and F is design only, so she decides at that point how much of them comes before tectonics.
+**Order: D, then a talk about E and F.** E is a large design and F is design only, so she decides at that point how much of them comes before tectonics.
 No app runs an `Executor` or a `GpuBatch` today (checked 2026-12-28), so only tests reach this code.
 
 ### Results of another card or driver (part of D)

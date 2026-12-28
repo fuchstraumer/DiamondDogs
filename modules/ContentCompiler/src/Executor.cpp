@@ -53,15 +53,18 @@ namespace cc
 {
     using foundation::content::RecipeKey;
 
-    Executor::Executor(foundation::Scheduler& scheduler, const KindRegistry& registry, const RecipeTable& recipes)
+    Executor::Executor(foundation::Scheduler& scheduler, const KindRegistry& registry, RecipeTable& recipes)
         : scheduler{ &scheduler }, registry{ &registry }, recipes{ &recipes },
           memoryQueue{ std::make_unique<MemoryQueue>() }, machineRamBytes{ MachineRamBytes() },
           unexplainedLimit{ machineRamBytes / k_UnexplainedPartOfRam }, failures(1)
     {
         assert(registry.IsFrozen() && "Freeze the registry before the executor uses it");
+        assert(!recipes.hasExecutor && "another executor would free recipes that this one uses");
+
+        recipes.hasExecutor = true;
     }
 
-    Executor::Executor(foundation::Scheduler& scheduler, const KindRegistry& registry, const RecipeTable& recipes,
+    Executor::Executor(foundation::Scheduler& scheduler, const KindRegistry& registry, RecipeTable& recipes,
                        GpuSeam gpu)
         : scheduler{ &scheduler }, registry{ &registry }, recipes{ &recipes }, gpu{ gpu },
           memoryQueue{ std::make_unique<MemoryQueue>() }, machineRamBytes{ MachineRamBytes() },
@@ -69,6 +72,9 @@ namespace cc
     {
         assert(registry.IsFrozen() && "Freeze the registry before the executor uses it");
         assert(gpu.Batch != nullptr && gpu.Owner != nullptr && "a GPU seam needs a batch and an owner");
+        assert(!recipes.hasExecutor && "another executor would free recipes that this one uses");
+
+        recipes.hasExecutor = true;
 
         gpu.Owner->ReportRunsTo(this);
     }
@@ -90,6 +96,8 @@ namespace cc
                 releaseOutputs(*outputs);
             }
         }
+
+        recipes->hasExecutor = false;
     }
 
     void Executor::UseSources(const SourceTable& table)
@@ -245,6 +253,124 @@ namespace cc
         return failures[failure.Value];
     }
 
+    void Executor::FreeUnusedRecipes()
+    {
+        freeOldResultsOfClosedGraphs();
+
+        std::vector<RecipeId> used;
+
+        for (const RecipeId recipe : recipes->LiveRecipes())
+        {
+            if (recipe.Value >= rows.size())
+            {
+                break;
+            }
+
+            const NodeRow& row = rows[recipe.Value];
+
+            // A failure alone keeps no recipe: it is remembered as long as the recipe is.
+            if (row.Wanted > 0 || IsUnfinished(row) || row.State.Is<RowSucceeded>())
+            {
+                used.push_back(recipe);
+            }
+        }
+
+        for (const Root* root : roots)
+        {
+            for (const RecipeId recipe : { root->target, root->shown, root->error.Origin })
+            {
+                if (recipe.Value != 0)
+                {
+                    used.push_back(recipe);
+                }
+            }
+        }
+
+        for (const RecipeId recipe : recipes->FreeUnused(used))
+        {
+            if (recipe.Value < rows.size())
+            {
+                NodeRow& row = rows[recipe.Value];
+                assert(row.Dependents.empty() && row.EarlyDependents.empty() && "a dependent keeps its inputs");
+
+                if (row.State.Is<RowFailed>())
+                {
+                    MoveToIdle<RowFailed>(row);
+                }
+            }
+
+            if (gpu.Owner != nullptr)
+            {
+                gpu.Owner->ForgetRecipe(recipe);
+            }
+        }
+
+        forgetUnusedFailures();
+        recipesBeforeNextFree = std::max(k_MinRecipesBeforeFree, 2 * recipes->Count());
+    }
+
+    void Executor::freeOldResultsOfClosedGraphs()
+    {
+        int32_t count = 0;
+        RecipeId next = newestUnused;
+
+        while (next.Value != 0)
+        {
+            const RecipeId current = next;
+            NodeRow& row = rowOf(current);
+            const RowSucceeded& result = row.State.Get<RowSucceeded>();
+            next = result.OlderUnused;
+
+            // The byte budget writes a result that is not on disk yet before it frees it.
+            if (recipes->IsHeld(current) || isUnsaved(current, result))
+            {
+                continue;
+            }
+
+            ++count;
+
+            if (count > k_MaxResultsOfClosedGraphs)
+            {
+                removeUnused(row);
+                freeOutputs(row);
+            }
+        }
+    }
+
+    void Executor::forgetUnusedFailures()
+    {
+        std::vector<bool> isUsed(failures.size(), false);
+
+        for (const NodeRow& row : rows)
+        {
+            if (const RowFailed* const failed = row.State.TryGet<RowFailed>())
+            {
+                isUsed[failed->Error.Failure.Value] = true;
+            }
+        }
+
+        for (const Root* root : roots)
+        {
+            isUsed[root->error.Failure.Value] = true;
+        }
+
+        for (size_t failure = 0; failure < failures.size(); ++failure)
+        {
+            if (!isUsed[failure])
+            {
+                failures[failure] = std::vector<Diagnostic>{};
+            }
+        }
+    }
+
+    void Executor::freeRecipesIfMany()
+    {
+        if (recipes->Count() > recipesBeforeNextFree)
+        {
+            FreeUnusedRecipes();
+        }
+    }
+
     void Executor::retry(FailureId failure)
     {
         struct FailedTarget
@@ -326,7 +452,7 @@ namespace cc
 
     void Executor::want(RecipeId recipe, Transience transience)
     {
-        // Grow rows up front so pointers/references stay stable during the walk.
+        addMissingRows();
         NodeRow& target = rowOf(recipe);
 
         if (transience == Transience::Committed)
@@ -572,9 +698,13 @@ namespace cc
 
     void Executor::OnRecordedRunEnded(RecipeId recipe, bool submitted, std::span<const Diagnostic> problems)
     {
-        NodeRow& row = rowOf(recipe);
+        // A run can fail after it recorded, for example because it left an output unset. Its recipe can be gone then.
+        if (!recipes->IsLive(recipe))
+        {
+            return;
+        }
 
-        // A run can fail after it recorded, for example because it left an output unset.
+        NodeRow& row = rowOf(recipe);
         RowRecorded* const recorded = row.State.TryGet<RowRecorded>();
 
         if (recorded == nullptr)
@@ -1111,14 +1241,18 @@ namespace cc
         MoveToIdle<RowSucceeded>(row);
     }
 
+    void Executor::addMissingRows()
+    {
+        if (rows.size() <= recipes->SlotCount())
+        {
+            rows.resize(recipes->SlotCount() + 1);
+        }
+    }
+
     NodeRow& Executor::rowOf(RecipeId recipe)
     {
-        assert(recipe.Value >= 1 && recipe.Value <= recipes->Count() && "the recipe is not in the table");
-
-        if (recipe.Value >= rows.size())
-        {
-            rows.resize(recipes->Count() + 1);
-        }
+        assert(recipes->IsLive(recipe) && "the recipe was freed: keep the IngestResult while its graph is open");
+        assert(recipe.Value < rows.size() && "only a recipe that was wanted, or an input of one, has a row");
 
         return rows[recipe.Value];
     }
@@ -1348,6 +1482,8 @@ namespace cc
         {
             onFinished(row);
         }
+
+        executor->freeRecipesIfMany();
     }
 
     void Root::Retry()

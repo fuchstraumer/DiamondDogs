@@ -6,6 +6,7 @@
 #include "ExecutorTypes.hpp"
 #include "GpuKindTypes.hpp"
 #include <chrono>
+#include <cstddef>
 #include <expected>
 #include <memory>
 #include <span>
@@ -31,6 +32,13 @@ namespace cc
     struct AuthoredGraph;
     struct GpuBatchState;
     struct IngestResult;
+
+    // For tests and tools: what the batch remembers. Neither number may grow with the count of edits.
+    struct GpuBatchCounts
+    {
+        size_t BoundRecipes{ 0 };
+        size_t ArtifactSlots{ 0 };
+    };
 
     // Single-threaded Loom GPU backend for Executor; compiles one GpuProgram per authored graph shape.
     class GpuBatch final : public GpuArtifactOwner
@@ -69,8 +77,10 @@ namespace cc
         [[nodiscard]] GpuArtifactFacts FactsOf(GpuArtifactId artifact) const;
 
         [[nodiscard]] GpuRecordResult Record(const GpuRecordRequest& request);
+        [[nodiscard]] GpuBatchCounts Counts() const noexcept;
 
         void ReleaseGpuArtifact(GpuArtifactId artifact) override;
+        void ForgetRecipe(RecipeId recipe) override;
         void ReportRunsTo(GpuRunListener* listener) override;
         // What the driver has left in the device-local heap, less an eighth of its budget. 0 before the first Tick of the
         // resource context.

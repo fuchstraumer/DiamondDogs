@@ -134,7 +134,8 @@ namespace
         // Every program that used the image.
         std::vector<uint32_t> UsedBy;
         bool Released{ false };
-        bool Destroyed{ false };
+        // Counts the artifacts that used this slot before.
+        uint32_t Generation{ 0 };
     };
 
     struct GpuUse
@@ -214,8 +215,9 @@ namespace cc
         // Indexed by (program_id - 1).
         std::vector<std::unique_ptr<GpuProgram>> Programs;
         std::unordered_map<RecipeId, NodeLocation, RecipeIdHasher> RecipeNodes;
-        // Indexed by GpuArtifactId; index 0 is unused (IDs are not reused in v0).
+        // Indexed by GpuArtifactId::Value; index 0 is unused.
         std::vector<ArtifactEntry> Artifacts{ 1 };
+        std::vector<uint32_t> FreeArtifactSlots;
         GpuRunListener* Listener{ nullptr };
         std::vector<EndedRun> Ended;
         std::vector<SubmittedRun> Submitted;
@@ -228,6 +230,17 @@ namespace cc
 
             return *Programs[id - 1];
         }
+
+        // The reference is valid until the next AddArtifact().
+        [[nodiscard]] ArtifactEntry& EntryOf(GpuArtifactId id)
+        {
+            assert(id.IsValid() && id.Value < Artifacts.size() && "not an artifact of this batch");
+            assert(Artifacts[id.Value].Generation == id.Generation && "the artifact is gone");
+
+            return Artifacts[id.Value];
+        }
+
+        [[nodiscard]] GpuArtifactId AddArtifact(ArtifactEntry entry);
 
         void DestroyImage(GraphicsResource image)
         {
@@ -254,7 +267,7 @@ namespace cc
         // Gives back what the run held.
         void ReleaseRun(GpuProgram& program, ProgramNode& node, const InFlightRun& run, bool ran);
         void ReportFailure(const ProgramNode& node, const InFlightRun& run, std::string_view problem);
-        [[nodiscard]] bool HasFailedInput(const InFlightRun& run) const;
+        [[nodiscard]] bool HasFailedInput(const InFlightRun& run);
         // Tells the listener. Call it when no loop of the batch is active, because the executor calls back.
         void ReportRuns(std::span<const uint64_t> finished);
 
@@ -303,7 +316,7 @@ namespace cc
 
         for (const ArtifactEntry& entry : state->Artifacts)
         {
-            if (entry.Released && !entry.Destroyed)
+            if (entry.Released)
             {
                 leftOver.push_back(entry.Facts.Image);
             }
@@ -633,10 +646,10 @@ namespace cc
 
     GpuArtifactFacts GpuBatch::FactsOf(GpuArtifactId artifact) const
     {
-        assert(artifact.IsValid() && artifact.Value < state->Artifacts.size() && "not an artifact of this batch");
-        assert(!state->Artifacts[artifact.Value].Released && "the artifact was released");
+        const ArtifactEntry& entry = state->EntryOf(artifact);
+        assert(!entry.Released && "the artifact was released");
 
-        return state->Artifacts[artifact.Value].Facts;
+        return entry.Facts;
     }
 
     GpuRecordResult GpuBatch::Record(const GpuRecordRequest& request)
@@ -683,7 +696,7 @@ namespace cc
                 continue;
             }
 
-            const ArtifactEntry& entry = state->Artifacts[input.Value];
+            const ArtifactEntry& entry = state->EntryOf(input);
             const ImportRow& row = program.Nodes[link.Node].Rows[link.Output];
 
             if (entry.Facts.State == GpuArtifactState::Failed)
@@ -737,7 +750,6 @@ namespace cc
         {
             ImportRow& row = node.Rows[output];
             const GpuImageShape shape = request.Outputs[output];
-            const GpuArtifactId id{ static_cast<uint32_t>(state->Artifacts.size()) };
 
             ArtifactEntry entry;
             entry.Facts.State = GpuArtifactState::Recorded;
@@ -746,7 +758,7 @@ namespace cc
             entry.Node = location->second.Node;
             entry.Output = static_cast<int32_t>(output);
             entry.Claims = 1;
-            state->Artifacts.push_back(std::move(entry));
+            const GpuArtifactId id = state->AddArtifact(std::move(entry));
 
             waiting.Images.push_back(state->Resources->CreateImage(FieldImageInfo(shape)));
             row.Holding = id;
@@ -763,7 +775,7 @@ namespace cc
             if (link.Node >= 0 && input.IsValid())
             {
                 ++program.Nodes[link.Node].Rows[link.Output].Claims;
-                ++state->Artifacts[input.Value].Claims;
+                ++state->EntryOf(input).Claims;
                 waiting.Run.ClaimedInputs.push_back(ClaimedInput{ .Row = link, .Artifact = input });
             }
         }
@@ -782,13 +794,25 @@ namespace cc
 
     void GpuBatch::ReleaseGpuArtifact(GpuArtifactId artifact)
     {
-        assert(artifact.IsValid() && artifact.Value < state->Artifacts.size() && "not an artifact of this batch");
-
-        ArtifactEntry& entry = state->Artifacts[artifact.Value];
+        ArtifactEntry& entry = state->EntryOf(artifact);
         assert(!entry.Released && "an artifact is released once");
 
         entry.Released = true;
         state->DestroyIfUnneeded(artifact);
+    }
+
+    void GpuBatch::ForgetRecipe(RecipeId recipe)
+    {
+        state->RecipeNodes.erase(recipe);
+    }
+
+    GpuBatchCounts GpuBatch::Counts() const noexcept
+    {
+        return GpuBatchCounts
+        {
+            .BoundRecipes = state->RecipeNodes.size(),
+            .ArtifactSlots = state->Artifacts.size() - 1,
+        };
     }
 
     void GpuBatch::ReportRunsTo(GpuRunListener* listener)
@@ -815,6 +839,22 @@ namespace cc
         const uint64_t reserved = largest.UsageBytes + largest.BudgetBytes / k_ReservedPartOfGpuBudget;
 
         return largest.BudgetBytes > reserved ? largest.BudgetBytes - reserved : 0;
+    }
+
+    GpuArtifactId GpuBatchState::AddArtifact(ArtifactEntry entry)
+    {
+        if (FreeArtifactSlots.empty())
+        {
+            FreeArtifactSlots.push_back(static_cast<uint32_t>(Artifacts.size()));
+            Artifacts.emplace_back();
+        }
+
+        const uint32_t slot = FreeArtifactSlots.back();
+        FreeArtifactSlots.pop_back();
+        entry.Generation = Artifacts[slot].Generation;
+        Artifacts[slot] = std::move(entry);
+
+        return GpuArtifactId{ slot, Artifacts[slot].Generation };
     }
 
     void GpuBatchState::TriggerRecorded(GpuProgram& program)
@@ -845,7 +885,7 @@ namespace cc
             // Every claimed input of this program that is not Ready is made by a node before this one.
             const auto isNotTriggered = [this, &program](const ClaimedInput& input)
             {
-                const ArtifactEntry& entry = Artifacts[input.Artifact.Value];
+                const ArtifactEntry& entry = EntryOf(input.Artifact);
 
                 return entry.Facts.State == GpuArtifactState::Recorded &&
                        !std::holds_alternative<NodeTriggered>(program.Nodes[entry.Node].State);
@@ -863,7 +903,7 @@ namespace cc
             {
                 if (!hasFailed(waiting->Images[output]))
                 {
-                    Artifacts[waiting->Run.Outputs[output].Value].Facts.Image = waiting->Images[output].Get();
+                    EntryOf(waiting->Run.Outputs[output]).Facts.Image = waiting->Images[output].Get();
                 }
             }
 
@@ -896,7 +936,7 @@ namespace cc
     {
         for (size_t output = 0; output < waiting.Images.size(); ++output)
         {
-            const ArtifactEntry& entry = Artifacts[waiting.Run.Outputs[output].Value];
+            const ArtifactEntry& entry = EntryOf(waiting.Run.Outputs[output]);
             // Newly created image has undefined contents.
             program.Graph->Supply(node.Rows[entry.Output].Key, std::move(waiting.Images[output]),
                                   ImageUsageBits::Discard);
@@ -907,11 +947,11 @@ namespace cc
         return NodeTriggered{ .Run = std::move(waiting.Run) };
     }
 
-    bool GpuBatchState::HasFailedInput(const InFlightRun& run) const
+    bool GpuBatchState::HasFailedInput(const InFlightRun& run)
     {
         const auto hasFailed = [this](const ClaimedInput& input)
         {
-            return Artifacts[input.Artifact.Value].Facts.State == GpuArtifactState::Failed;
+            return EntryOf(input.Artifact).Facts.State == GpuArtifactState::Failed;
         };
 
         return std::ranges::any_of(run.ClaimedInputs, hasFailed);
@@ -1017,9 +1057,9 @@ namespace cc
 
     void GpuBatchState::DestroyIfUnneeded(GpuArtifactId artifact)
     {
-        ArtifactEntry& entry = Artifacts[artifact.Value];
+        ArtifactEntry& entry = EntryOf(artifact);
 
-        if (!entry.Released || entry.Destroyed || entry.Facts.State == GpuArtifactState::Recorded)
+        if (!entry.Released || entry.Facts.State == GpuArtifactState::Recorded)
         {
             return;
         }
@@ -1037,7 +1077,10 @@ namespace cc
         }
 
         HeldImages.push_back(std::move(held));
-        entry.Destroyed = true;
+
+        // A row of a program can still have the old id, and the new generation tells that it is another image.
+        entry = ArtifactEntry{ .Generation = entry.Generation + 1 };
+        FreeArtifactSlots.push_back(artifact.Value);
     }
 
     std::vector<uint64_t> GpuBatchState::FinishedValues()
@@ -1092,7 +1135,7 @@ namespace cc
             return;
         }
 
-        const ArtifactEntry& entry = Artifacts[artifact.Value];
+        const ArtifactEntry& entry = EntryOf(artifact);
         assert(entry.Facts.State == GpuArtifactState::Ready && row.Claims == 0);
 
         // Batch retains ownership; v0 field images always rest in GENERAL (ComputeShaderUAV) between submits.
@@ -1131,7 +1174,7 @@ namespace cc
         const rhi::GpuWait submitted = program.Graph->LastSubmit();
         const auto endUse = [this, &program, ran](GpuArtifactId id)
         {
-            ArtifactEntry& entry = Artifacts[id.Value];
+            ArtifactEntry& entry = EntryOf(id);
             --entry.Claims;
 
             if (ran && std::ranges::find(entry.UsedBy, program.Id) == entry.UsedBy.end())
@@ -1144,7 +1187,7 @@ namespace cc
 
         for (const GpuArtifactId id : run.Outputs)
         {
-            ArtifactEntry& entry = Artifacts[id.Value];
+            ArtifactEntry& entry = EntryOf(id);
             entry.Facts.State = ran ? GpuArtifactState::Ready : GpuArtifactState::Failed;
 
             if (ran)

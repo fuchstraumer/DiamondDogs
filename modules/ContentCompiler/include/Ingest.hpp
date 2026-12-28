@@ -4,6 +4,7 @@
 #include "ContentDiagnostic.hpp"
 #include "ContentTypes.hpp"
 #include "ParamsBox.hpp"
+#include "RecipeHold.hpp"
 #include <cstdint>
 #include <expected>
 #include <string>
@@ -36,16 +37,19 @@ namespace cc
         std::vector<AuthoredEdge> Edges;
     };
 
+    // Keep it while the graph is open, and replace it after each edit. The recipes of a graph that is not open are freed
+    // when nothing uses them (Executor::FreeUnusedRecipes), and their ids are invalid then.
     struct IngestResult
     {
         // Parallel to AuthoredGraph::Nodes.
         std::vector<RecipeId> NodeRecipes;
+        RecipeHold Hold;
     };
 
     // Validates the entire graph before interning; rejected graphs never mutate recipes. Requires a frozen registry.
-    std::expected<IngestResult, std::vector<Diagnostic>> Ingest(const AuthoredGraph& graph,
-                                                                const KindRegistry& registry,
-                                                                RecipeTable& recipes);
+    [[nodiscard]] std::expected<IngestResult, std::vector<Diagnostic>> Ingest(const AuthoredGraph& graph,
+                                                                              const KindRegistry& registry,
+                                                                              RecipeTable& recipes);
 }
 
 #endif // !DIAMOND_DOGS_CC_INGEST_HPP

@@ -7,6 +7,7 @@ set(CONTENT_COMPILER_TEST_SOURCES
     test_params_box.cpp
     test_kind_registry.cpp
     test_recipe_table.cpp
+    test_recipe_lifetime.cpp
     test_ingest.cpp
     test_executor_kinds.hpp
     test_executor_kinds.cpp

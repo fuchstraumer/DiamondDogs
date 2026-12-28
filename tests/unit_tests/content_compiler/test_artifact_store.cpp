@@ -125,6 +125,7 @@ namespace
         std::array<cc::RecipeId, 4> Steps;
 
         cc::RecipeTable Recipes;
+        cc::IngestResult OpenGraph;
         std::unique_ptr<cc::ArtifactStore> Store;
         foundation::Scheduler Scheduler;
         std::unique_ptr<cc::Executor> Executor;
@@ -933,6 +934,7 @@ namespace
             std::abort();
         }
 
+        OpenGraph = *ingest;
         const std::vector<cc::RecipeId>& ids = ingest->NodeRecipes;
         Stored = ids[stored];
         After = ids[after];

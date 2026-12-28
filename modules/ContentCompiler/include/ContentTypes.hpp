@@ -57,9 +57,12 @@ namespace cc
         friend constexpr auto operator<=>(const KindId&, const KindId&) noexcept = default;
     };
 
+    // Generational handle into RecipeTable. Value 0 is invalid. A slot is used again after its recipe was freed, and then
+    // has another generation, so an old id never finds the new recipe.
     struct RecipeId
     {
         uint32_t Value{ 0 };
+        uint32_t Generation{ 0 };
 
         friend constexpr bool operator==(const RecipeId&, const RecipeId&) noexcept = default;
         friend constexpr auto operator<=>(const RecipeId&, const RecipeId&) noexcept = default;

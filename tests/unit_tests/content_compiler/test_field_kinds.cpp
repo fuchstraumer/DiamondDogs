@@ -143,6 +143,7 @@ namespace
     private:
         cc::KindRegistry registry;
         cc::RecipeTable recipes;
+        std::vector<cc::IngestResult> openGraphs;
         foundation::Scheduler scheduler;
         std::unique_ptr<cc::Executor> executor;
     };
@@ -615,7 +616,9 @@ namespace
             return {};
         }
 
-        return std::move(result->NodeRecipes);
+        openGraphs.push_back(std::move(*result));
+
+        return openGraphs.back().NodeRecipes;
     }
 
     void FieldFixture::TickUntilIdle()

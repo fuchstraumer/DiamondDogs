@@ -23,6 +23,7 @@ For design rationale, subtle executor invariant proofs, GPU retirement traps, an
 | `include/ContentTypes.hpp`, `ContentDiagnostic.hpp` | Core enums/IDs (`ArtifactKind`, `SlotUse`, `KindId`, `RecipeId`, `Slot`, `Output`) and diagnostic codes. |
 | `include/KindRegistry.hpp`, `ParamsBox.hpp` | Compile-time `Kind` concept, type-erased `KindOps`, and heap-boxed `ParamsBox`. |
 | `include/RecipeTable.hpp`, `Ingest.hpp`, `src/IngestValidation.*` | Recipe interner (XXH3-128 + canonical byte comparison), 2-phase graph validation, Kahn topological sort, and cycle extraction. |
+| `include/RecipeHold.hpp` | Keeps the recipes of an open graph in the table. |
 | `include/GraphJson.hpp`, `GraphAutosave.hpp` | JSON graph loader and writer (`ReadGraphJson`, `WriteGraphJson`, schema v1) using private `nlohmann::json`; `SaveGraphFile` and `GraphAutosave`. |
 | `include/SourceTable.hpp`, `SourceKind.hpp`, `src/OpenSourceFile*.cpp` | Content-hashed external file registry (`cc.Source`, zero-copy mmap on Windows, copy read elsewhere). |
 | `include/Executor.hpp`, `ExecutorTypes.hpp` | Demand-driven coroutine executor (`Executor`, `Root`, `RootView`, `Transience`, `Context`, `Inputs`). |
@@ -101,9 +102,33 @@ Every recipe's canonical byte stream encodes, in order:
 
 Keys hash the **output name** (not index), so reordering a kind's `Outputs` preserves cache keys while renaming an output invalidates them. Ingestion resolves names to indices (`RecipeInputRef::Output`) for fast execution.
 
-`RecipeTable` hashes canonical bytes with XXH3-128 and compares full canonical bytes on every lookup: matching bytes return the existing `RecipeId`; differing bytes with the same hash raise `KeyCollision` without merging. The table is backed by a `std::deque`, so references from `Get()` remain valid for the table's lifetime.
+`RecipeTable` hashes canonical bytes with XXH3-128 and compares full canonical bytes on every lookup: matching bytes return the existing `RecipeId`; differing bytes with the same hash raise `KeyCollision` without merging. References from `Get()` are valid until the recipe is freed.
 
 There is no built-in preview or final quality. A kind that can work at several resolutions has the resolution in its `Params`, so each resolution is a recipe of its own.
+
+### How Long a Recipe Lives
+
+**An open graph keeps its recipes.** `IngestResult` has a `RecipeHold`: keep the result while the graph is open, and replace it after each edit.
+
+```cpp
+cc::IngestResult edited = *cc::Ingest(graph, registry, recipes);
+root.Retarget(edited.NodeRecipes[node], cc::Transience::Transient);
+open = std::move(edited); // the recipes of the old step can go now
+```
+
+`Executor::FreeUnusedRecipes()` frees every other recipe that nothing needs, directly or as an input. These need a recipe:
+
+- a hold;
+- a root: its target, what it shows, and the origin of its error;
+- a row that somebody wants, that has not finished, or that has a cached result.
+
+`Root::Retarget()` calls it when the table has more than 4096 recipes and has doubled since the last call. It visits every recipe.
+
+- **An id has a generation.** A slot is used again, and an old id never finds the new recipe. `RecipeTable::Get` and the executor assert on an old id.
+- **An input can have a larger id than its reader.** Do not use the order of ids.
+- **A failure is forgotten with its recipe.** The same step runs again later.
+- **A result of a few bytes keeps a recipe of some hundred bytes**, and the transient budget counts bytes only. So at most `k_MaxResultsOfClosedGraphs` (4096) unwanted results of closed graphs stay.
+- **One executor per table.** The executor decides what is unused, so a second one asserts.
 
 ### Two-Phase Ingestion (`Ingest`)
 
@@ -356,7 +381,7 @@ The CPU core never touches Vulkan types: `Artifact::Gpu` holds an opaque `GpuArt
 ## Key Shortcuts, Caveats, and Non-Obvious Behavior
 
 - **A general kind forgets the meaning:** `field.ScaleBias` takes `Field2D/TempC` and makes a plain `Field2D`, which then fits a height slot. Ingestion checks one edge at a time and does not carry a tag through a kind.
-- **Append-only v0 `RecipeTable`:** Recipes are never garbage-collected during a session (only their cached artifacts are evicted).
+- **What still grows in a long session:** `Committed` results that are not on disk, with their recipes, and one `GpuProgram` for each change of the structure of a graph.
 - **Non-`const` type-identity token:** `ParamsTypeIdentity<P>()` intentionally uses a non-`const` static variable so MSVC/clang-cl ICF cannot fold identical `const` tokens from distinct parameter structs to the same address.
 - **Windows file locking (`SourceTable` and `ArtifactStore`):** Memory-mapped files stay open on Windows, preventing external processes from overwriting a live source file or deleting an actively displayed `.ccresult` file. Write new runs to a new folder or destroy `SourceTable` first.
 - **Disk cache `Version` & `Origin` discipline:** `ArtifactStore` outlives the process and does **not** include `Origin` in the cache key. Always bump `Kind::Version` (or hash external binaries into the key) when output semantics change, and never copy a store across different GPUs/drivers (transfer results as `cc.Source` files instead).
@@ -369,5 +394,5 @@ The CPU core never touches Vulkan types: `Artifact::Gpu` holds an opaque `GpuArt
 
 ## Tests
 
-- **CPU unit suite (`content_compiler_tests`):** Covers `KindRegistry`, `ParamsBox`, `RecipeTable` (including `InternComputed` collision tests), `Ingest`, payload tags (8 tests), graph saves (11 tests), `GraphJson` (11 tests), `FieldKinds` (14 tests), `SourceTable` (7), `ArtifactTable` (4), `Executor` (16 + 4 budget + 3 commit tests), `StopUse`/progress (13 + 1 worker test), memory budgets (14 on the queue alone, 13 GPU and 5 RAM through the executor), `Root::Retry` (3), memory pressure (8), recorded runs with a fake GPU side (17), `ArtifactStore` (34, mapped and stream backends), and CPU-only `GpuSeam` (5). `test_main.cpp` redirects Debug asserts to stderr and exits with code `3` (never opens blocking dialogs).
-- **GPU integration (`ContentGpuTest`):** Headless Vulkan with synchronization validation verifying 3-node chains against CPU `field.*` reference across edits, undo, same-frame double edits, topology changes, cached-image re-supply, zero transient budget, busy-GPU image retirement (`RetirementsPending == 0`), equal nodes, a recipe that two programs share, a refused image, a refused shader, and memory that is held until the GPU has finished.
+- **CPU unit suite (`content_compiler_tests`):** Covers `KindRegistry`, `ParamsBox`, `RecipeTable` (including `InternComputed` collision tests), `Ingest`, payload tags (8 tests), graph saves (11 tests), `GraphJson` (11 tests), `FieldKinds` (14 tests), `SourceTable` (7), `ArtifactTable` (4), `Executor` (16 + 4 budget + 3 commit tests), `StopUse`/progress (13 + 1 worker test), memory budgets (14 on the queue alone, 13 GPU and 5 RAM through the executor), `Root::Retry` (3), memory pressure (8), recorded runs with a fake GPU side (19), the life of a recipe (10), `ArtifactStore` (34, mapped and stream backends), and CPU-only `GpuSeam` (5). `test_main.cpp` redirects Debug asserts to stderr and exits with code `3` (never opens blocking dialogs).
+- **GPU integration (`ContentGpuTest`):** Headless Vulkan with synchronization validation verifying 3-node chains against CPU `field.*` reference across edits, undo, same-frame double edits, topology changes, cached-image re-supply, zero transient budget, busy-GPU image retirement (`RetirementsPending == 0`), equal nodes, a recipe that two programs share, a refused image, a refused shader, a long scrub over two programs that leaves no bookkeeping behind, and memory that is held until the GPU has finished.

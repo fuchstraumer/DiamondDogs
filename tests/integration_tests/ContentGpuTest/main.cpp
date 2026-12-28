@@ -78,6 +78,8 @@
 // 12. The stated GPU memory of a run stays held until the GPU has finished, also when the result is shown already.
 // 13. A shader that the driver refuses: the run and its reader fail. A good image from another program can still be read
 //     in the program with the bad shader.
+// 14. A long scrub over two programs: the batch forgets the recipes and the images of old steps, and a slot that is used
+//     again never shows the image that had it before.
 // Synchronization validation is on, so a missing barrier prints a message, and the run fails.
 
 namespace
@@ -1559,6 +1561,94 @@ namespace
                                        CpuReference(registry, ChainFile("field.", "21.0"), k_Total), 22.5f);
     }
 
+    // Scenario 14: each step makes raised in one program, and reads it in the other one.
+    int32_t CheckLongScrub(ContentLoop& loop, cc::GpuBatch& batch, const cc::KindRegistry& registry)
+    {
+        constexpr uint32_t k_RaisedStep = 1;
+        constexpr uint32_t k_Final = 2;
+        constexpr int32_t k_Steps = 200;
+        constexpr int32_t k_StepsBetweenFrees = 10;
+        // two steps of three recipes, and the images that the GPU still uses
+        constexpr size_t k_MostSlots = 32;
+        const std::optional<cc::GpuProgramId> maker = AddProgramOf(loop, batch, registry, TwoStepFile("gpufield.", "1.0", "1.0"));
+        const std::optional<cc::GpuProgramId> reader = AddProgramOf(loop, batch, registry, TwoStepFile("gpufield.", "1.0", "1.0"));
+
+        if (!maker.has_value() || !reader.has_value())
+        {
+            return Fail("long scrub: a program was refused");
+        }
+
+        cc::Executor& executor = loop.GetExecutor();
+        executor.SetTransientBudget(0);
+        cc::IngestResult open;
+
+        for (int32_t step = 0; step < k_Steps; ++step)
+        {
+            // Every image of a step is freed at its end, so the next step uses the same slots, in another order.
+            cc::Root raised{ executor };
+            cc::Root root{ executor };
+            const std::string file = TwoStepFile("gpufield.", std::format("{}.0", 100 + step), "1.0");
+            std::optional<cc::IngestResult> edited = BindFile(loop, batch, *maker, file);
+
+            if (!edited.has_value())
+            {
+                return Fail("long scrub: a step was refused");
+            }
+
+            open = std::move(*edited);
+            raised.Retarget(open.NodeRecipes[k_RaisedStep], cc::Transience::Transient);
+
+            if (!loop.TickUntilShown(raised, open.NodeRecipes[k_RaisedStep]) ||
+                !BindFile(loop, batch, *reader, file).has_value())
+            {
+                return Fail("long scrub: raised did not show");
+            }
+
+            // A row of the reader then still has an old id, whose slot has the image of this step.
+            const bool isRead = step % 5 < 2;
+
+            if (!isRead)
+            {
+                continue;
+            }
+
+            root.Retarget(open.NodeRecipes[k_Final], cc::Transience::Transient);
+
+            if (!loop.TickUntilShown(root, open.NodeRecipes[k_Final]))
+            {
+                return Fail("long scrub: final did not show");
+            }
+
+            const std::vector<float> samples = loop.ReadShown(root);
+            const float expected = static_cast<float>(100 + step) + 0.5f;
+
+            if (samples.empty() || std::ranges::count(samples, expected) != std::ssize(samples))
+            {
+                return Fail(std::format("long scrub: step {} does not show {}", step, expected));
+            }
+
+            if (step % k_StepsBetweenFrees == 0)
+            {
+                executor.FreeUnusedRecipes();
+            }
+        }
+
+        open = cc::IngestResult{};
+        executor.FreeUnusedRecipes();
+        const cc::GpuBatchCounts counts = batch.Counts();
+
+        if (counts.BoundRecipes > k_MostSlots || counts.ArtifactSlots > k_MostSlots)
+        {
+            return Fail(std::format("long scrub: the batch has {} recipes and {} image slots after {} steps",
+                                    counts.BoundRecipes, counts.ArtifactSlots, k_Steps));
+        }
+
+        std::cout << std::format("long scrub: {} steps left {} recipes and {} image slots in the batch\n", k_Steps,
+                                 counts.BoundRecipes, counts.ArtifactSlots);
+
+        return 0;
+    }
+
     int32_t RunTest(HeadlessBoot& boot)
     {
         ResourceContext& resources = boot.Gpu.Resources();
@@ -1608,6 +1698,7 @@ namespace
                 failures += CheckRefusedImage(loop, batch, registry, resources);
                 failures += CheckRefusedImageAfterGoodOne(loop, batch, registry, resources);
                 failures += CheckHeldMemory(loop, batch, registry, device);
+                failures += CheckLongScrub(loop, batch, registry);
                 failures += CheckRefusedShader(loop, batch, registry, resources, loomSink);
             }
 

@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cassert>
 #include <cstddef>
+#include <cstdint>
 #include <expected>
 #include <format>
 #include <iterator>
@@ -31,11 +32,39 @@ namespace
 
 namespace cc
 {
+    RecipeTable::~RecipeTable()
+    {
+        [[maybe_unused]] const auto isHeld = [](const StoredRecipe& recipe)
+        {
+            return recipe.Holds != 0;
+        };
+        assert(std::ranges::none_of(stored, isHeld) && "destroy every IngestResult before its table");
+    }
+
     const Recipe& RecipeTable::Get(RecipeId id) const
     {
-        assert(id.Value >= 1 && id.Value <= stored.size() && "the id was not made by this table");
+        assert(IsLive(id) && "the recipe was freed, or the id was not made by this table");
 
         return stored[id.Value - 1].Value;
+    }
+
+    bool RecipeTable::IsLive(RecipeId id) const noexcept
+    {
+        if (id.Value == 0 || id.Value > stored.size())
+        {
+            return false;
+        }
+
+        const StoredRecipe& recipe = stored[id.Value - 1];
+
+        return recipe.IsLive && recipe.Generation == id.Generation;
+    }
+
+    bool RecipeTable::IsHeld(RecipeId id) const
+    {
+        assert(IsLive(id) && "the recipe was freed, or the id was not made by this table");
+
+        return stored[id.Value - 1].Holds > 0;
     }
 
     std::optional<RecipeId> RecipeTable::Find(const foundation::content::RecipeKey& key) const
@@ -52,12 +81,102 @@ namespace cc
 
     size_t RecipeTable::Count() const noexcept
     {
+        return stored.size() - freeSlots.size();
+    }
+
+    std::vector<RecipeId> RecipeTable::LiveRecipes() const
+    {
+        std::vector<RecipeId> live;
+        live.reserve(Count());
+
+        for (size_t index = 0; index < stored.size(); ++index)
+        {
+            if (stored[index].IsLive)
+            {
+                live.push_back(RecipeId{ static_cast<uint32_t>(index) + 1, stored[index].Generation });
+            }
+        }
+
+        return live;
+    }
+
+    size_t RecipeTable::SlotCount() const noexcept
+    {
         return stored.size();
+    }
+
+    std::vector<RecipeId> RecipeTable::FreeUnused(std::span<const RecipeId> used)
+    {
+        const std::vector<RecipeId> live = LiveRecipes();
+        std::vector<bool> isNeeded(stored.size(), false);
+        std::vector<RecipeId> pending(used.begin(), used.end());
+
+        for (const RecipeId id : live)
+        {
+            if (IsHeld(id))
+            {
+                pending.push_back(id);
+            }
+        }
+
+        while (!pending.empty())
+        {
+            const RecipeId id = pending.back();
+            pending.pop_back();
+            assert(IsLive(id) && "a recipe that is in use was freed before");
+
+            if (isNeeded[id.Value - 1])
+            {
+                continue;
+            }
+
+            isNeeded[id.Value - 1] = true;
+
+            for (const RecipeInputRef& input : stored[id.Value - 1].Value.Inputs)
+            {
+                pending.push_back(input.Source);
+            }
+        }
+
+        std::vector<RecipeId> freed;
+
+        for (const RecipeId id : live)
+        {
+            if (isNeeded[id.Value - 1])
+            {
+                continue;
+            }
+
+            StoredRecipe& recipe = stored[id.Value - 1];
+            idsByKey.erase(recipe.Value.Key);
+            recipe.Value = Recipe{};
+            recipe.Bytes = std::vector<std::byte>{};
+            recipe.IsLive = false;
+            ++recipe.Generation;
+            freeSlots.push_back(id.Value);
+            freed.push_back(id);
+        }
+
+        return freed;
+    }
+
+    void RecipeTable::hold(RecipeId id)
+    {
+        assert(IsLive(id) && "only a recipe that is in the table can be held");
+
+        ++stored[id.Value - 1].Holds;
+    }
+
+    void RecipeTable::release(RecipeId id) noexcept
+    {
+        assert(IsLive(id) && stored[id.Value - 1].Holds > 0 && "a release needs a matching hold");
+
+        --stored[id.Value - 1].Holds;
     }
 
     std::span<const std::byte> RecipeTable::CanonicalBytes(RecipeId id) const
     {
-        assert(id.Value >= 1 && id.Value <= stored.size() && "the id was not made by this table");
+        assert(IsLive(id) && "the recipe was freed, or the id was not made by this table");
 
         return stored[id.Value - 1].Bytes;
     }
@@ -166,11 +285,21 @@ namespace cc
 
     RecipeId RecipeTable::append(Recipe recipe, std::vector<std::byte> bytes)
     {
-        const RecipeId id{ static_cast<uint32_t>(stored.size()) + 1 };
-        const foundation::content::RecipeKey key = recipe.Key;
+        if (freeSlots.empty())
+        {
+            stored.emplace_back();
+            freeSlots.push_back(static_cast<uint32_t>(stored.size()));
+        }
 
-        stored.push_back(StoredRecipe{ std::move(recipe), std::move(bytes) });
-        idsByKey.emplace(key, id);
+        const uint32_t value = freeSlots.back();
+        freeSlots.pop_back();
+
+        StoredRecipe& slot = stored[value - 1];
+        const RecipeId id{ value, slot.Generation };
+        idsByKey.emplace(recipe.Key, id);
+        slot.Value = std::move(recipe);
+        slot.Bytes = std::move(bytes);
+        slot.IsLive = true;
 
         return id;
     }

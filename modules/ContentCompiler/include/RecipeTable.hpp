@@ -42,14 +42,34 @@ namespace cc
         std::vector<std::byte> Bytes;
     };
 
-    // Append-only recipe interner (IDs start at 1). Lookups verify canonical bytes to report hash collisions.
+    // Recipe interner (IDs start at 1). Lookups verify canonical bytes to report hash collisions. One executor at most
+    // uses a table, because that executor decides which recipes are unused.
     class RecipeTable
     {
     public:
-        // Valid for the lifetime of the table.
+        RecipeTable() = default;
+        // Asserts that no RecipeHold is left.
+        ~RecipeTable();
+        // Each RecipeHold points to its table.
+        RecipeTable(const RecipeTable&) = delete;
+        RecipeTable& operator=(const RecipeTable&) = delete;
+        RecipeTable(RecipeTable&&) = delete;
+        RecipeTable& operator=(RecipeTable&&) = delete;
+
+        // The reference is valid until FreeUnused() frees the recipe.
         [[nodiscard]] const Recipe& Get(RecipeId id) const;
+        [[nodiscard]] bool IsLive(RecipeId id) const noexcept;
+        // True for a recipe that a RecipeHold names, and not for the ones that only stay because of it.
+        [[nodiscard]] bool IsHeld(RecipeId id) const;
         [[nodiscard]] std::optional<RecipeId> Find(const foundation::content::RecipeKey& key) const;
+        // The recipes that are in the table now.
         [[nodiscard]] size_t Count() const noexcept;
+        [[nodiscard]] std::vector<RecipeId> LiveRecipes() const;
+        // The largest RecipeId::Value that was given out.
+        [[nodiscard]] size_t SlotCount() const noexcept;
+
+        // Frees every recipe that no hold and no recipe in used needs, directly or as an input, and returns the ids.
+        std::vector<RecipeId> FreeUnused(std::span<const RecipeId> used);
 
         [[nodiscard]] std::span<const std::byte> CanonicalBytes(RecipeId id) const;
 
@@ -71,16 +91,27 @@ namespace cc
         std::expected<RecipeId, Diagnostic> InternComputed(Recipe recipe, std::vector<std::byte> bytes);
 
     private:
+        friend class Executor;
+        friend class RecipeHold;
+
         struct StoredRecipe
         {
             Recipe Value;
             std::vector<std::byte> Bytes;
+            uint32_t Generation{ 0 };
+            int32_t Holds{ 0 };
+            bool IsLive{ false };
         };
 
+        void hold(RecipeId id);
+        void release(RecipeId id) noexcept;
         RecipeId append(Recipe recipe, std::vector<std::byte> bytes);
 
-        // Deque keeps references from Get() valid across table growth.
+        // Indexed by (RecipeId::Value - 1). Deque keeps references from Get() valid across table growth.
         std::deque<StoredRecipe> stored;
+        // Values of RecipeId.
+        std::vector<uint32_t> freeSlots;
+        bool hasExecutor{ false };
         std::unordered_map<foundation::content::RecipeKey, RecipeId,
                            foundation::content::KeyHasher<foundation::content::RecipeTag>> idsByKey;
     };

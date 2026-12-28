@@ -46,15 +46,19 @@ namespace cc
     };
 
     inline constexpr uint64_t k_DefaultTransientBudgetBytes{ 256ull * 1024ull * 1024ull };
+    // The transient budget counts bytes, and a result of a few bytes keeps a recipe of some hundred bytes. So there is a
+    // limit on the count too. Results of open graphs do not count.
+    inline constexpr int32_t k_MaxResultsOfClosedGraphs{ 4096 };
+    inline constexpr std::size_t k_MinRecipesBeforeFree{ 4096 };
 
     // Single-threaded demand-driven DAG executor; see ContentCompiler/README.md for state transitions.
     class Executor final : private GpuRunListener
     {
     public:
-        Executor(foundation::Scheduler& scheduler, const KindRegistry& registry, const RecipeTable& recipes);
+        // The executor frees the recipes that nothing uses, so no other executor can use the same table.
+        Executor(foundation::Scheduler& scheduler, const KindRegistry& registry, RecipeTable& recipes);
         // Both members of gpu must be non-null and outlive the executor.
-        Executor(foundation::Scheduler& scheduler, const KindRegistry& registry, const RecipeTable& recipes,
-                 GpuSeam gpu);
+        Executor(foundation::Scheduler& scheduler, const KindRegistry& registry, RecipeTable& recipes, GpuSeam gpu);
         // Asserts Idle(); call Shutdown() and tick the scheduler until Idle() first.
         ~Executor();
         // NodeRows and Roots hold non-owning pointers to this executor.
@@ -82,6 +86,11 @@ namespace cc
         // The memory of the Committed results that are not on disk. The executor never frees them. Visits every row.
         [[nodiscard]] uint64_t PinnedBytes() const noexcept;
 
+        // Frees each recipe that no open graph (IngestResult), no root, no run and no cached result needs, and forgets
+        // its failure. Root::Retarget() calls it when the table has doubled since the last call. A call visits every
+        // recipe. Results of closed graphs beyond the newest k_MaxResultsOfClosedGraphs are freed with their recipes.
+        void FreeUnusedRecipes();
+
         // Limits the sum of GpuMemoryBytes() over the runs in progress; other runs wait. A run on the GPU is in progress
         // until the GPU has finished it. Without a call, the executor asks the GPU side for the memory that is available,
         // each time that a run waits and none holds GPU memory. If nobody knows, the runs take turns. Runs that already
@@ -104,6 +113,7 @@ namespace cc
         void SetUnexplainedMemoryLimit(uint64_t bytes) noexcept;
 
         [[nodiscard]] const ArtifactTable& Artifacts() const noexcept;
+        // Empty after the failed recipe was freed.
         [[nodiscard]] std::span<const Diagnostic> FailureDiagnostics(FailureId failure) const;
 
     private:
@@ -165,6 +175,12 @@ namespace cc
         [[nodiscard]] bool hasNewerUnsaved(const RowSucceeded& result);
         void freeOutputs(NodeRow& row);
 
+        void freeOldResultsOfClosedGraphs();
+        void forgetUnusedFailures();
+        void freeRecipesIfMany();
+
+        // Only want() adds rows, before its walk, so that a reference to a row stays valid during a walk.
+        void addMissingRows();
         [[nodiscard]] NodeRow& rowOf(RecipeId recipe);
         // Indexed by slot. Every input of recipe must have its outputs.
         [[nodiscard]] std::vector<ArtifactRef> inputRefsOf(RecipeId recipe);
@@ -179,7 +195,8 @@ namespace cc
 
         foundation::Scheduler* scheduler{ nullptr };
         const KindRegistry* registry{ nullptr };
-        const RecipeTable* recipes{ nullptr };
+        RecipeTable* recipes{ nullptr };
+        size_t recipesBeforeNextFree{ k_MinRecipesBeforeFree };
         GpuSeam gpu;
         const SourceTable* sources{ nullptr };
         foundation::WorkerThreads* workers{ nullptr };

@@ -47,6 +47,10 @@ namespace
             Released.push_back(artifact.Value);
         }
 
+        void ForgetRecipe(cc::RecipeId) override
+        {
+        }
+
         void ReportRunsTo(cc::GpuRunListener* listener) override
         {
             Listener = listener;
@@ -133,6 +137,7 @@ namespace
         int32_t batchStandIn{ 0 };
         cc::KindRegistry registry;
         cc::RecipeTable recipes;
+        std::vector<cc::IngestResult> openGraphs;
         foundation::Scheduler scheduler;
         std::unique_ptr<cc::Executor> executor;
     };
@@ -327,7 +332,9 @@ namespace
             return cc::RecipeId{};
         }
 
-        return result->NodeRecipes[0];
+        openGraphs.push_back(std::move(*result));
+
+        return openGraphs.back().NodeRecipes[0];
     }
 
     void SeamFixture::TickUntilIdle()

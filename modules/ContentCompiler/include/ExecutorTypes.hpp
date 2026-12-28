@@ -22,9 +22,11 @@ namespace cc
     // Defined in content_compiler_gpu; the CPU core passes this pointer through opaquely.
     class GpuBatch;
 
+    // The GPU side uses a Value again after the artifact is gone, with another Generation.
     struct GpuArtifactId
     {
         uint32_t Value{ 0 };
+        uint32_t Generation{ 0 };
 
         [[nodiscard]] constexpr bool IsValid() const noexcept
         {
@@ -57,6 +59,8 @@ namespace cc
     {
     public:
         virtual void ReleaseGpuArtifact(GpuArtifactId artifact) = 0;
+        // The recipe was freed. Its id is never used again.
+        virtual void ForgetRecipe(RecipeId recipe) = 0;
         // Called with null before the listener goes.
         virtual void ReportRunsTo(GpuRunListener* listener) = 0;
         // The GPU memory that runs may use together now, or 0 if nobody knows.

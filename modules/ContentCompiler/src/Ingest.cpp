@@ -3,6 +3,7 @@
 #include "ContentTypes.hpp"
 #include "IngestValidation.hpp"
 #include "KindRegistry.hpp"
+#include "RecipeHold.hpp"
 #include "RecipeTable.hpp"
 #include <cassert>
 #include <cstddef>
@@ -74,6 +75,8 @@ namespace cc
 
             result.NodeRecipes[node] = *interned;
         }
+
+        result.Hold = RecipeHold{ recipes, result.NodeRecipes };
 
         return result;
     }

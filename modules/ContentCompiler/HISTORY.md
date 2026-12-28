@@ -21,6 +21,7 @@ Topic-indexed log of design decisions, subtle invariant proofs, GPU retirement b
 | CC-EXEC-08 | Executor | Decided | Memory pressure: two causes, hysteresis, every run waits, the app decides to exit (2026-12-27) | `CheckMemory`, `PressureOf` |
 | CC-EXEC-09 | Executor | Decided | `Recorded`: a GPU run is a result when it is submitted, and holds its memory until the GPU has finished (2026-12-28) | `NodeState::Recorded`, `GpuInputUse`, `GpuRunListener` |
 | CC-EXEC-10 | Executor | Decided | The states of a row are structs in a variant, and only legal moves compile (2026-12-28) | `RowState`, `k_IsLegalMove` |
+| CC-EXEC-11 | Executor | Decided | Open graphs keep recipes, and a sweep frees the rest (2026-12-28) | `RecipeHold`, `FreeUnusedRecipes` |
 | CC-STORE-01 | Store | Decided | Free space is checked before a write, and nothing is deleted in vain (2026-12-27) | `MakeRoomFor`, `MinFreeDiskBytes` |
 | CC-STORE-02 | Store | Fixed | On the web, `writeStored` was not a coroutine (2026-12-27) | `writeStored` |
 | CC-GPU-01 | GPU | Decided | One Loom `GpuProgram` per authored graph shape (2026-11-27); `R32Float` `General` layout convention | `GpuBatch.*`, `GpuKind.hpp` |
@@ -164,6 +165,17 @@ Topic-indexed log of design decisions, subtle invariant proofs, GPU retirement b
 - **A side effect:** a run has its `Context` as soon as it is `Running`. Before, the pointer was null while the run was refused, and again between the end of `Run()` and the next state.
 - **Proof:** six illegal changes do not compile (two moves, a direct assignment, a failure without an error, a run without a context, the outputs of a failure). The faults of CC-EXEC-09 are caught as before.
 - **What it does not catch:** the counters and lists between rows. Tests cover these. One was missing and is new: a commit that is cancelled must not make a later scrub `Committed`.
+
+### [CC-EXEC-11] When a Recipe Is Freed (`Decided` · 2026-12-28)
+- **Symbols / Files:** `RecipeHold`, `RecipeTable::FreeUnused`, `Executor::FreeUnusedRecipes`, `test_recipe_lifetime.cpp`, `ContentGpuTest` scenario 14
+- **Problem:** each step of a slider left a recipe, a row, a map entry in `GpuBatch` and an artifact slot for the whole session.
+- **The rule (the author's decision):** a graph keeps its recipes while it is open. Anything else goes when nothing uses it.
+- **Chosen, a sweep (mark and free):** nine places hold a recipe id. A count for each of them would be one more fact between rows that no type protects. The sweep runs when the table has doubled, so its cost for each new recipe is constant on average. The time of one sweep was not measured.
+- **Rejected, an arena for the recipes:** an arena frees all at once, and recipes go one by one.
+- **Trap:** ids were in topological order by accident. `rowOf` grew the rows on demand, which was safe only because a target had the largest id. With slots used again, the rows could move during a walk. Now only `want()` grows them.
+- **Trap:** a scrub of tiny results never reaches the byte budget, so its results would keep every recipe. Hence the limit on their count.
+- **Trap:** a row of a Loom program keeps the id of an image that is gone. Without a generation in `GpuArtifactId`, a new image in that slot looked like the old one, and the pass read a destroyed image (seen with a planted fault).
+- **Planted faults:** 22, all caught. Three of them needed new tests first. At the end of `ContentGpuTest` the batch has 17 image slots and 0 recipes. Without the reuse of slots it has 533, and without `ForgetRecipe` 446 recipes. A scrub of 30,000 steps takes 6.7 s in Debug, sweeps included.
 
 ---
 

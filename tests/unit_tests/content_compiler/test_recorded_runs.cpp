@@ -201,6 +201,11 @@ namespace
             Released.push_back(artifact.Value);
         }
 
+        void ForgetRecipe(cc::RecipeId recipe) override
+        {
+            Forgotten.push_back(recipe);
+        }
+
         void ReportRunsTo(cc::GpuRunListener* listener) override
         {
             Listener = listener;
@@ -212,6 +217,7 @@ namespace
         }
 
         std::vector<uint32_t> Released;
+        std::vector<cc::RecipeId> Forgotten;
         cc::GpuRunListener* Listener{ nullptr };
         uint64_t AvailableBytes{ 1000 };
     };
@@ -279,10 +285,11 @@ namespace
 
         void IngestGraph()
         {
-            const std::expected<cc::IngestResult, std::vector<cc::Diagnostic>> result =
+            std::expected<cc::IngestResult, std::vector<cc::Diagnostic>> result =
                 cc::Ingest(Graph, registry, Recipes);
             ASSERT_TRUE(result.has_value());
-            Ids = result->NodeRecipes;
+            OpenGraph = std::move(*result);
+            Ids = OpenGraph.NodeRecipes;
         }
 
         void Submit(cc::RecipeId recipe)
@@ -305,6 +312,7 @@ namespace
         foundation::Scheduler Scheduler;
         std::unique_ptr<cc::Executor> Executor;
         cc::AuthoredGraph Graph;
+        cc::IngestResult OpenGraph;
         std::vector<cc::RecipeId> Ids;
 
     private:
@@ -701,6 +709,71 @@ TEST_F(RecordedRunTest, AResultThatNobodyWantsIsKeptAndDoesNotRunAgain)
 
     EXPECT_EQ(root.View().State, cc::TargetState::Succeeded);
     EXPECT_THAT(g_Controls.Started, ElementsAre(1));
+}
+
+TEST_F(RecordedRunTest, ARecordedRunKeepsItsRecipeAndAFreedRecipeIsForgottenOnTheGpuSide)
+{
+    const uint32_t first = AddStep(1, 0);
+    const uint32_t second = AddStep(2, 0);
+    Link(first, second, "Left");
+    IngestGraph();
+
+    {
+        cc::Root root{ *Executor };
+        root.Retarget(Ids[second], cc::Transience::Transient);
+        Scheduler.Tick();
+    }
+
+    // nobody wants the runs, and the graph is closed, but the GPU side still has to report them
+    OpenGraph = cc::IngestResult{};
+    Executor->FreeUnusedRecipes();
+    ASSERT_TRUE(Recipes.IsLive(Ids[first]));
+    EXPECT_THAT(Gpu.Forgotten, IsEmpty());
+
+    Submit(Ids[first]);
+    Submit(Ids[second]);
+    Executor->SetTransientBudget(0);
+    Executor->FreeUnusedRecipes();
+
+    EXPECT_EQ(Recipes.Count(), 0u);
+    EXPECT_THAT(Gpu.Forgotten, testing::UnorderedElementsAre(Ids[first], Ids[second]));
+
+    // the memory of a run can come back after its recipe is gone
+    Gpu.Listener->OnGpuWorkFinished(Ids[first]);
+}
+
+TEST_F(RecordedRunTest, AReportForAFreedRecipeDoesNotReachTheRecipeThatHasItsSlot)
+{
+    g_Controls.ForgetOutput = { 1 };
+    AddStep(1, 0);
+    IngestGraph();
+    const cc::RecipeId forgotten = Ids[0];
+
+    {
+        // the run fails after it recorded, so the GPU side reports it later
+        cc::Root root{ *Executor };
+        root.Retarget(forgotten, cc::Transience::Transient);
+        Scheduler.Tick();
+        ASSERT_EQ(root.View().State, cc::TargetState::Failed);
+    }
+
+    OpenGraph = cc::IngestResult{};
+    Executor->FreeUnusedRecipes();
+    ASSERT_FALSE(Recipes.IsLive(forgotten));
+
+    Graph = cc::AuthoredGraph{};
+    AddStep(2, 0);
+    IngestGraph();
+    ASSERT_EQ(Ids[0].Value, forgotten.Value);
+    cc::Root root{ *Executor };
+    root.Retarget(Ids[0], cc::Transience::Transient);
+    Scheduler.Tick();
+
+    Submit(forgotten);
+    EXPECT_EQ(root.View().State, cc::TargetState::Running);
+
+    Submit(Ids[0]);
+    EXPECT_EQ(root.View().State, cc::TargetState::Succeeded);
 }
 
 TEST(RecordedRunWithoutGpuTest, ARecordedRunFailsWhenNobodyCanReportIt)
