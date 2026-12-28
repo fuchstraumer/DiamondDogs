@@ -22,7 +22,7 @@ Running with no extra flags simulates the descriptor's planet at order 8 for 600
 | `--order=N` | `8` | Nested HEALPix order ($12 \times 4^N$ cells; ~25 km cell width at order 8 on Earth). |
 | `--span-my=T` | `600` | Simulation duration in My. |
 | `--argand=A` | `0.45` | Dimensionless gravitational-spreading vs. viscous-strength ratio at Earth gravity (min `0.2`). |
-| `--wear=S` | `0.5` | Relief-driven denudation multiplier (`1.0` matches `PlanetErosionPatch` default `K`; `0` disables wear). Tune together with `--argand`. |
+| `--wear=S` | `0.5` | Relief-driven denudation multiplier (`0.5` is about the wear of `PlanetErosionPatch` at its default river law; `0` disables wear). Tune together with `--argand`. |
 | `--rift-onset=D_w` | `0.15` | Strain-damage softening onset (art dial controlling rift sharpness). |
 | `--arc-rate`, `--slab-depth-km`, `--slab-dip-deg`, `--arc-band-width-km` | Earth defaults | Volcanic arc volume and geometry; arcs form at $\text{depth} / \tan(\text{dip})$ inland from the coast. |
 | `--drive-cells`, `--drive-wave-my`, `--drive-wave-blend`, `--drive-speed`, `--drive-segment-deg` | `6`, `210`, `45 My`, `1.0`, `15°` | Convection-cell mantle drive schedule and arc segmentation. |
@@ -32,7 +32,7 @@ Running with no extra flags simulates the descriptor's planet at order 8 for 600
 
 ### Verification
 
-- **Integration tests** (Release, ~10 s): `py -3.13 applications/PlanetGen/scripts/continuum/test_tectonics.py` (pass test IDs such as `c1 c3` to filter). Checks crust volume conservation, constant ocean volume, 90° polar rotation transport, direct matrix assembly vs. probe reference, relief-driven wear, passive `SavedFrame` (C10), curved terrane borders (C11), bit-exact checkpoints (C12), order refinement (C13), desert clock (C14), and `cold_strain` (C6).
+- **Integration tests** (Release, ~10 s): `py -3.13 applications/PlanetGen/scripts/continuum/test_tectonics.py` (pass test IDs such as `c1 c3` to filter). Checks crust volume conservation, constant ocean volume, 90° polar rotation transport, direct matrix assembly vs. probe reference, relief-driven wear, passive `SavedFrame` (C10), curved terrane borders (C11), bit-exact checkpoints (C12), order refinement (C13), desert clock (C14), the crust-heat field against its rule (C15), cold thick crust keeping its shape (C16), and `cold_strain` (C6).
 - **C++ unit tests:** `planet_continuum_tests` (`CellSplit`, `MarkerSplit`, span-independent mantle schedule).
 - **Python reference & solver prototypes:** `applications/PlanetGen/scripts/continuum/` (`mg_galerkin_proto.py`, `gpu_vcycle.py`, `gal_block_report.py`, `make_sheet_video.py`, `plot_shelf.py`).
 
@@ -97,6 +97,11 @@ $$a (\mathbf{v} - \mathbf{U}) = \nabla \cdot \boldsymbol{\tau}(\mathbf{v}) - \na
   $$\frac{dD}{dt} = \nabla \cdot \mathbf{v} - \frac{D}{\tau_\text{heal}}, \quad \tau_\text{heal} = 62.8\text{ My}$$
 
   Here $\nabla \cdot \mathbf{v}$ is the smoothed areal divergence (`PostSolveStrainCS` + $L_W$ smoothing), so extension creates a thermal weakening memory ($\ln \beta$ of McKenzie 1978) and compression removes it. `PrepCellsCS` divides $C$ by $30^{\text{smoothstep}(D_w, 3 D_w, D)}$.
+- **Freezing lower-crust flow (`ChannelFluxCS`, `ChannelApplyCS`, Clark & Royden 2000):** Hot lower crust creeps from thick to thin crust and builds plateaus. The flow freezes as the crust cools. Each cell tracks recent thickening $H = \ln(\text{thickness ratio})$ (stored in `Sphere.CrustHeat` as $T \cdot H$ and advected with crust). Squeezing, arcs, and mantle lava add to it, stretching removes it, and it cools by conduction (`UpdateEdotCS`):
+
+  $$\tau_\text{cool} = \frac{T^2}{\pi^2 \kappa}, \quad \kappa = 8 \times 10^{-7}\text{ m}^2/\text{s} \quad (10\text{ My at 50 km}, 14\text{ My at 60 km})$$
+
+  The hot-layer share is $\text{clamp}(H / \ln(50/35), 0, 1)$, so the layer is full where crust thickened from 35 to 50 km within its own cooling time. The flux scales with the cube of the hot-layer thickness. `--channel-scale` scales the whole flow; there is no separate cooling dial.
 
 ### Initial Continents, Trait Field, and Mantle Drive
 
@@ -113,7 +118,7 @@ $$a (\mathbf{v} - \mathbf{U}) = \nabla \cdot \boldsymbol{\tau}(\mathbf{v}) - \na
 
 ### Surface Processes, Denudation, and Sea Level
 
-- **Relief-driven denudation (`WearStepCS`, `DenudeSinkCS`):** Calibrated against `PlanetErosionPatch` (default `K`, 1.25 km cells):
+- **Relief-driven denudation (`WearStepCS`, `DenudeSinkCS`):** Calibrated against `PlanetErosionPatch` (its earlier linear river law, `K` 1.4e-5, 1.25 km cells):
 
   $$\text{wear} = 0.85\text{ My}^{-1} \cdot h \cdot \left(\frac{\text{cell}}{25\text{ km}}\right)^{-0.5} \cdot \frac{g}{g_\oplus} \cdot \text{wear\_scale}$$
 
@@ -137,9 +142,10 @@ $$a (\mathbf{v} - \mathbf{U}) = \nabla \cdot \boldsymbol{\tau}(\mathbf{v}) - \na
 
 - **Fixed 36 km reference thickness:** `MeanThickness` changes initial continent thickness, but the zero-elevation reference (`k_T0Km = 36 km`) and shader thresholds remain calibrated to 36 km. Thicker continents simply sit higher. `Regime`, age, and heat flow are not yet hooked into planet scaling.
 - **No thermal softening or magma buoyancy limit:** Thermal weakening of thinned crust is approximated only via rift damage $D$. Hotspot height limits come from $1/g$ self-weight spreading, not magma neutral buoyancy.
-- **`Sphere.Damage` stores $T \cdot D$, not $D$:** Any pass reading damage directly must divide by crust thickness $T$.
+- **`Sphere.Damage` stores $T \cdot D$, not $D$:** Any pass reading damage directly must divide by crust thickness $T$. The same holds for `Sphere.CrustHeat` ($T \cdot H$).
+- **Lower-crust cooling omits radioactive heat:** Radioactive rock keeps a thick root warm for longer, so real plateaus may outlive ours.
 - **`--rift-onset` is a resolution-dependent art dial:** Fault strain localizes over a few km while cells are ~50 km wide, so cell-averaged `D_w` is tuned empirically (`0.15`) rather than physically.
-- **Denudation couples to erosion `K`:** Changing `--base-k` in `PlanetErosionPatch` requires recalibrating the `0.85/My` wear prefactor in `WearStepCS`.
+- **Denudation couples to erosion `K`:** Changing `--base-k` or `--stream-n` in `PlanetErosionPatch` requires recalibrating the `0.85/My` wear prefactor in `WearStepCS`. The current law (`--stream-n` 2, `K` 4e-6) asks for about half of it, a first estimate on 5 km cells (`HISTORY.md` C-SURF-07); the 1.25 km fit is still to do.
 - **Basin infill thickness is ~2.5× overstated:** Infill uses crustal density (2800 kg/m³) in Airy isostasy (~6.6 $\Delta h$) rather than lighter water-displacing sediment (~2.6 $\Delta h$). Floor elevation is accurate; `BasinFill` thickness is ~2.5× larger than physical sediment.
 - **`BasinFill` does not change marker rock family:** Marker family controls whole-column stiffness (`Trait`). Cover must be read from `BasinFill` over the basement family. Similarly, metamorphic relabeling on unroofing is intentionally off so exhumed cratons stay stiff and old sutures stay weak.
 - **No solver setup lag:** The Galerkin hierarchy must rebuild every step. Reusing it across steps diverges because coefficients shift up to 26%/step and brittle transitions jump $C$ by ~260×.
@@ -163,14 +169,14 @@ $$a (\mathbf{v} - \mathbf{U}) = \nabla \cdot \boldsymbol{\tau}(\mathbf{v}) - \na
 
 - Captures full simulation state **before** any listeners due at that timestamp execute. Because run end is always a `SlowProcesses` step, that final update runs after resuming rather than before saving.
 - Resuming (`--resume=<file>`) is bit-exact across all fields and frames (test C12). Start-defining options (planet, seed, span, outline, mantle drive) are verified via a start hash; physics and output dials (`--wear`, `--argand`, `--capture-every-my`) may change to branch futures.
-- Serializes all `createState` / `createHostState` / `createEmptyState` GPU buffers, `HostRunState`, and marker maps; omits per-step recomputed buffers (solver, drive, swells, arcs, connected ocean). Written atomically via `.part`. Bump `k_CheckpointVersion` when changing any serialized layout.
+- Serializes all `createState` / `createHostState` / `createEmptyState` GPU buffers, `HostRunState`, and marker maps; omits per-step recomputed buffers (solver, drive, swells, arcs, connected ocean). Written atomically via `.part`. Bump `k_CheckpointVersion` when changing any serialized layout (now `4`, which added `Sphere.CrustHeat`; older files are refused).
 - Footprint: ~7 MB (order 5), ~450 MB (order 8), ~1.8 GB (order 9).
 
 ### Mid-Run Order Refinement (`SphereRefine.hpp`, `CellSplit.hpp`, `MarkerSplit.hpp`)
 
 `--resume=<order N ckpt> --order=N+1` splits every nested HEALPix cell into its 4 equal-area children (`4p..4p+3`), writes `checkpoint_<t>my_order<N+1>.ckpt`, and continues (one order per split; must occur on a `SlowProcesses` step):
 
-- **Thickness & tracers:** Slope-limited least-squares plane fit to the 4 neighbors preserves exact parent mean (slope clamped to zero at cliffs so coasts do not ring). Fractional tracers (`Volc`, basalt, `BasinFill`, `T*trait`, `T*damage`) fit thickness-weighted shares.
+- **Thickness & tracers:** Slope-limited least-squares plane fit to the 4 neighbors preserves exact parent mean (slope clamped to zero at cliffs so coasts do not ring). Fractional tracers (`Volc`, basalt, `BasinFill`, `T*trait`, `T*damage`, `T*crust heat`) fit thickness-weighted shares.
 - **Seafloor & markers:** Thin continental children that drop into seafloor inherit neighbor seafloor age. Children with fewer than 3 markers copy the nearest parent markers (rotating deformation tensors to the child frame) so they are not misclassified as new crust.
 - **Host state:** Cell-summed accumulators (`ArcBudget`) scale by 4; `Host.StartVolume` is preserved across orders. Any new state block requires an entry in `k_BlockRules` or refinement aborts.
 - **Detail:** Splitting removes stair-stepping without inventing synthetic relief; subsequent My of simulation generate new fine features (~8 GB VRAM, ~12.5 s/My at order 9 vs. ~1 s/My at order 8).
@@ -196,4 +202,4 @@ Markers carry geological history for [`PlanetPatchExtract`](../patch/README.md) 
 ### Captures and Raw Outputs
 
 - **Visual sheets:** 3×2 panels (2304×768: atlas, thickness, mantle/trait, strain rate, motion) plus final polar hemispheres. Use `scripts/continuum/make_sheet_video.py <dir> <My/frame>` for `sheet.mp4` and `atlas_mantle.gif`.
-- **Metrics & raw data:** `summary.json` logs shelf area/width/coast length (`MeasureShelf`), depressions, `heat_rifts`, `denuded_lost_vol_km3`, `basin_infill_vol_km3`, and solver histograms. `raw_frames.json` stores frame timestamps, sea level, elevation law constants, and the full `"planet"` descriptor.
+- **Metrics & raw data:** `summary.json` logs shelf area/width/coast length (`MeasureShelf`), depressions, `heat_rifts`, `denuded_lost_vol_km3`, `basin_infill_vol_km3`, and solver histograms. `raw_frames.json` stores frame timestamps, sea level, elevation law constants, and the full `"planet"` descriptor. Raw channels include `crust_heat`.

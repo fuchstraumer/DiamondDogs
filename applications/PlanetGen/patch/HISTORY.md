@@ -11,6 +11,7 @@ Topic-indexed log of migrations, validation checks, and bug post-mortems for `pl
 | P-MARK-02 | Cracks | Replaced | `cold_strain` marker replaced frame walk-back that over-summed wear 27.6 km vs. 6.4 km | `RockCracks.*`, `cold_strain` |
 | P-MARK-03 | Uplift | Replaced | `rock_uplift` marker replaced fixed-cell height diff that starved steady ranges and faked uplift on moving ranges | `UpliftMmYr`, `rock_uplift` |
 | P-ROCK-01 | Cover | Fixed | Splitting `cover_fill_m.npy` and `cover_lava_m.npy` stopped 89% basalt cover at site `old` wearing like shale | `cover_fill_m.npy`, `cover_lava_m.npy` |
+| P-ROCK-02 | Cover | Added | Fill of dry basins takes red beds as its own rock; re-kinding the whole cover would have renamed 0.7–3.5 km of shelf rock | `DryBasins`, `fill_stack_id.npy` |
 | P-FOLD-01 | Folds | Fixed | Per-cell LIC replaced single terrane strike (30° median / 79° max error); 700 m wide-fold cap fixed 8 km rings | `FoldFields.*`, `FollowFolds` |
 | P-WELD-01 | Terranes | Fixed | 8-connected + 1-cell-gap welding stopped 1-cell diagonal strips from vanishing | `WeldSmallTerranes` |
 | P-RIM-01 | Basins | Fixed | `RestoreBasinRims` prevented gnomonic smoothing from dropping a 195 m basin gate to -346 m | `RestoreBasinRims`, `BasinRim.*` |
@@ -45,6 +46,11 @@ Topic-indexed log of migrations, validation checks, and bug post-mortems for `pl
 ### [P-ROCK-01] Separate Basin-Fill and Flood-Basalt Cover Maps (`Fixed` · 2026-12-24)
 - **Symbols / Files:** `cover_fill_m.npy`, `cover_lava_m.npy`
 - **Symptom:** At test site `old`, 89% of cover was flood basalt; treating all cover as the terrane's shale/sandstone stack eroded the range into a smooth plateau. Exporting separate fill and lava cover maps fixed it (and removed lava from basement stacks).
+
+### [P-ROCK-02] Red Beds in Dry Basins (`Added` · 2026-12-27)
+- **Symbols / Files:** `DryBasins`, `DesertBelt`, `fill_stack_id.npy`, `DryBasinsHoldRedBeds`
+- **Rejected:** Giving the whole cover of a dry basin the red-bed kind. In the median, 0.7 to 3.5 km of shelf rock lies under the fill and would have changed its name too. The fill now has its own stack ID.
+- **Trap (per-cell latitude):** Testing each cell against the desert belt changed the kind of fill halfway through a basin (Inland sea). `DryBasins` now decides once per basin, by most of its fill volume.
 
 ### [P-FOLD-01] Per-Cell LIC Fold Fields & 700 m Wide-Fold Cap (`Fixed` · 2026-12-23)
 - **Symbols / Files:** `FoldFields.*`, `FollowFolds`, `layer_lift_m.npy`

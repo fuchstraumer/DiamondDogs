@@ -309,8 +309,9 @@ internal void ComputeReceivers(uint3 tid, float mfd_exponent)
     }
 
     // An outlet or spillway cell with a host receiver routes D8 to it: one outlet per lake (erosion README,
-    // "Lake outlets"). Only when the receiver is strictly lower on the current surface: then every edge goes down
-    // and the graph has no cycle, also when the surface moved since the last lake update. Else MFD as usual.
+    // "Ocean, Lakes (S2), and Inherited Lakes"). Only when the receiver is strictly lower on the current
+    // surface: then every edge goes down and the graph has no cycle, also when the surface moved since the
+    // last lake update. Else MFD as usual.
     bool forced = false;
 
     if ((lakeRecv >= 0) && (WaterHIn[uint(lakeRecv)] < hSelf))
@@ -453,9 +454,10 @@ internal float SedOutflowM3Yr(uint idx, float total_supply, float ground_h)
     const float preCutH = ground_h + max(FluvialCutIn[idx], 0.0) + max(LateralCutIn[idx], 0.0);
     const float depth = WaterHIn[idx] - preCutH;
 
-    // S2: only the cells the host water balance marks trap sediment (erosion README, "Lakes S2"); eps water on a dry
-    // flat is not a lake. A lake cell fills to its surface and a closed basin (states 2 and 3) to its rim. The rest goes
-    // on along the host route. A sink that kept all it got put a whole river's sediment into one cell.
+    // S2: only the cells the host water balance marks trap sediment (erosion README, "Ocean, Lakes (S2), and
+    // Inherited Lakes"); eps water on a dry flat is not a lake. A lake cell fills to its surface and a closed
+    // basin (states 2 and 3) to its rim. The rest goes on along the host route. A sink that kept all it got
+    // put a whole river's sediment into one cell.
     const float lakeState = LakeStateIn[idx];
 
     if ((lakeState > 0.5) && (depth > 0.0))

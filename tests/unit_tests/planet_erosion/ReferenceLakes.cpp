@@ -17,7 +17,8 @@
 // The first version of the erosion lake solver, kept as the reference for LakeSolver.
 // Fill-spill-merge after Barnes, Callaghan and Wickert (2021), with the depression hierarchy of Barnes et al. (2020)
 // built as pools that merge only when both are full at their shared saddle. All host math is in double: float spacing
-// near 8 km is 1e-3 m, the size of the fill epsilon (erosion README, "Lakes S2").
+// near 8 km is 1e-3 m, the size of the fill epsilon (erosion README, "Ocean, Lakes (S2), and Inherited
+// Lakes").
 namespace
 {
     using planet::erosion::LakeInputs;
@@ -51,7 +52,8 @@ namespace
     constexpr float k_IceNoLakeM = 1.0f;
     constexpr double k_SeepUnitMYr = 1.0 / 4294967296.0;
 
-    // Outlet tie-break (erosion README, "Lake outlets"): saddles within this of each other count as equal height.
+    // Outlet tie-break (erosion README, "Ocean, Lakes (S2), and Inherited Lakes"): saddles within this of
+    // each other count as equal height.
     constexpr double k_SaddleTolM = 1.0e-3;
     // The spillway past an outlet routes D8 for this many cells, so the eps flat past the rim does not split it again.
     constexpr int32_t k_SpillwayCells = 8;

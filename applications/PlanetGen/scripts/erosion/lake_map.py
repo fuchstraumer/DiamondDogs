@@ -5,7 +5,7 @@ blues. One pixel per cell (``--scale`` enlarges it).
     py -3.13 lake_map.py <run>/level_1 --out L1_lakes.png --contour-m 100
 
 Reads height_m.npy, water_surface_m.npy, lake_state.npy (0 dry, 1 open lake, 2 closed lake, 3 dry basin floor), ocean.npy and
-run.json (dx_m). See the erosion README, "Lakes S2".
+run.json (dx_m). See the erosion README, "Ocean, Lakes (S2), and Inherited Lakes".
 """
 from __future__ import annotations
 

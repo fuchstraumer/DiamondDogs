@@ -724,6 +724,7 @@ _PCON_CHANNEL_MAP = {
     "volc": "volc_km",
     "trait": "trait",
     "damage": "damage",
+    "crust_heat": "crust_heat",
     "lip": "lip_km",
     "basin_fill": "basin_fill_km",
     "depression_depth": "depression_depth_km",

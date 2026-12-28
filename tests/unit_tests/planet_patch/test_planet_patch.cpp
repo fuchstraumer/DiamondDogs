@@ -391,6 +391,146 @@ namespace
         EXPECT_EQ(CoverKinds(layers), expected);
     }
 
+    // One basin across the edge of the desert belt: its dry half holds red beds, and the limestone under it stays limestone.
+    TEST(PlanetPatchTests, DryBasinsHoldRedBeds)
+    {
+        constexpr uint32_t k_Order = 6u;
+        constexpr float k_TerraneId = 5.0f;
+        const size_t cells = geo::HealpixPixelCount(k_Order);
+        ContinuumFrameData frame{};
+        frame.Order = k_Order;
+        frame.CellCount = static_cast<int32_t>(cells);
+        frame.CellKm = 102.0;
+        frame.ElevationAboveSeaKm.assign(cells, 0.5f);
+        frame.UpliftMmYr.assign(cells, 0.0f);
+        frame.ThicknessKm.assign(cells, 36.0f);
+        frame.KMult.assign(cells, 1.0f);
+        frame.WarmShelfM.assign(cells, 900.0f);
+        frame.CoolShelfM.assign(cells, 0.0f);
+        frame.DesertM.assign(cells, 60.0f);
+        frame.ExhumationKm.assign(cells, 1.0f);
+        frame.BasinFillKm.assign(cells, 0.5f);
+        frame.LipKm.assign(cells, 0.2f);
+        frame.TerraneId.assign(cells, k_TerraneId);
+        frame.DryBasin = DesertBelt(k_Order);
+        PatchGridSpec spec{};
+        spec.CenterLatDeg = 35.0;
+        spec.SizeKm = 2000.0;
+        spec.InnerPx = 64;
+        spec.MarginPx = 0;
+        spec.InflowContext = 0.0;
+        PatchResult<PatchGrid2D> cut = SampleGnomonicPatch(frame, spec);
+        ASSERT_TRUE(cut.has_value());
+        DeriveTerraneRock(frame, spec, *cut);
+
+        const float limestone = static_cast<float>(StackId(5, StackKind::CarbonatePlatform));
+        const float redBeds = static_cast<float>(StackId(5, StackKind::RedBeds));
+        ASSERT_EQ(cut->FillStackId.size(), cut->StackId.size());
+        int32_t dry = 0;
+        int32_t wet = 0;
+
+        for (size_t i = 0u; i < cut->StackId.size(); ++i)
+        {
+            EXPECT_EQ(cut->StackId[i], limestone);
+            EXPECT_NEAR(cut->CoverM[i], 1600.0f, 0.1f);
+            EXPECT_NEAR(cut->CoverFillM[i], 500.0f, 0.1f);
+
+            // the edge bends, and a cell of the planet is one degree wide
+            if (cut->LatDeg[i] < 32.0f)
+            {
+                ++dry;
+                EXPECT_EQ(cut->FillStackId[i], redBeds);
+            }
+            else if (cut->LatDeg[i] > 38.0f)
+            {
+                ++wet;
+                EXPECT_EQ(cut->FillStackId[i], 0.0f);
+            }
+        }
+
+        EXPECT_GT(dry, 100);
+        EXPECT_GT(wet, 100);
+        ASSERT_EQ(cut->Strata.size(), 2u);
+        EXPECT_EQ(cut->Strata[0].Kind, StackKind::CarbonatePlatform);
+        EXPECT_EQ(cut->Strata[1].Kind, StackKind::RedBeds);
+        // the same beds in every patch, and the same basement under them
+        EXPECT_EQ(cut->Strata[0].Params.Seed, cut->Strata[1].Params.Seed);
+    }
+
+    // Three basins across the edge of the belt at 35 degrees: most of the first is dry, most of the second is wet, and
+    // the third is wet by area but has most of its fill in the dry part. A fourth has no neighbour in the belt.
+    TEST(PlanetPatchTests, AWholeBasinHasOneKindOfFill)
+    {
+        constexpr uint32_t k_Order = 6u;
+        const size_t cells = geo::HealpixPixelCount(k_Order);
+        std::vector<float> fill(cells, 0.0f);
+        std::vector<uint8_t> ocean(cells, 0u);
+        std::vector<int32_t> basinOf(cells, -1);
+        const std::array<std::array<double, 2>, 4> latRange{ { { 24.0, 38.0 }, { 32.0, 46.0 }, { 31.0, 42.0 }, { 50.0, 60.0 } } };
+
+        for (size_t cell = 0u; cell < cells; ++cell)
+        {
+            const math::Double3 at = geo::HealpixPixelCenter(cell, k_Order);
+            const double latDeg = std::asin(at.z) * 180.0 / std::numbers::pi;
+            const double lonDeg = (std::atan2(at.y, at.x) * 180.0 / std::numbers::pi) + 180.0;
+            const size_t basin = static_cast<size_t>(lonDeg / 90.0) % 4u;
+            const double inside = lonDeg - (90.0 * std::floor(lonDeg / 90.0));
+
+            if (inside > 20.0 && inside < 50.0 && latDeg > latRange[basin][0] && latDeg < latRange[basin][1])
+            {
+                basinOf[cell] = static_cast<int32_t>(basin);
+                fill[cell] = (basin == 2u && latDeg < 35.0) ? 2.0f : 0.5f;
+            }
+        }
+
+        const std::vector<float> belt = DesertBelt(k_Order);
+        const std::vector<float> dry = DryBasins(k_Order, fill, ocean);
+        const std::array<float, 4> expected{ 1.0f, 0.0f, 1.0f, 0.0f };
+        std::array<int32_t, 4> changed{};
+
+        for (size_t cell = 0u; cell < cells; ++cell)
+        {
+            int32_t basin = basinOf[cell];
+
+            for (const int64_t neighbor : geo::HealpixNeighbors8(cell, k_Order))
+            {
+                basin = (basin < 0 && neighbor >= 0) ? basinOf[static_cast<size_t>(neighbor)] : basin;
+            }
+
+            const float want = (basin < 0) ? belt[cell] : expected[static_cast<size_t>(basin)];
+            EXPECT_EQ(dry[cell], want) << cell;
+
+            if (basin >= 0 && belt[cell] != dry[cell])
+            {
+                ++changed[static_cast<size_t>(basin)];
+            }
+        }
+
+        // the belt alone cuts the first three
+        EXPECT_GT(changed[0], 10);
+        EXPECT_GT(changed[1], 10);
+        EXPECT_GT(changed[2], 10);
+        EXPECT_EQ(changed[3], 0);
+
+        // fill under the sea joins no basin
+        std::ranges::fill(ocean, uint8_t{ 1u });
+        EXPECT_EQ(DryBasins(k_Order, fill, ocean), belt);
+    }
+
+    TEST(PlanetPatchTests, TheDesertBeltIsTheSameNorthAndSouth)
+    {
+        constexpr uint32_t k_Order = 5u;
+        const std::vector<float> belt = DesertBelt(k_Order);
+        ASSERT_EQ(belt.size(), geo::HealpixPixelCount(k_Order));
+
+        for (size_t cell = 0u; cell < belt.size(); ++cell)
+        {
+            const double z = geo::HealpixPixelCenter(cell, k_Order).z;
+            const double latDeg = std::abs(std::asin(z)) * 180.0 / std::numbers::pi;
+            EXPECT_EQ(belt[cell], (latDeg > 15.0 && latDeg < 35.0) ? 1.0f : 0.0f) << latDeg;
+        }
+    }
+
     // Folds that run in circles around a point outside the patch, as in a curved mountain range.
     struct CurvedRange
     {

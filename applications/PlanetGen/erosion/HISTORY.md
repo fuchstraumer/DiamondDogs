@@ -23,6 +23,7 @@ Topic-indexed log of bug post-mortems, rejected approaches, solver optimizations
 | E-FLUV-02 | Fluvial | Fixed | 1 m soil accelerated whole-step bedrock cut 4× (dt bias, T46); self-silt dams added 20% dt bias → `SiltDrop` | `--sediment-k-factor`, `SiltDrop` |
 | E-FLUV-03 | Fluvial | Fixed | Booking S1 deposit separately from cut turned all rock to 4K sediment; conservative negative `D` dug 640 km holes | `ErosionSedDepositCS`, `TransportDist`, T11 |
 | E-FLUV-04 | Fluvial | Measured | `fastscapelib` D8 vs. goSPL MFD (+69% MFD alone, +2.7% D8 parity) and border-flux effect (-260 m) | T10 |
+| E-FLUV-05 | Fluvial | Replaced | One linear `K` could not fit both young ranges and flat land → steepness power 2 with `K` 4e-6 | `--stream-n`, `--base-k`, `NewtonStreamStep`, T48 |
 | E-CREEP-01 | Hillslope | Fixed | Talus on total height sank bed 12 km; one-sided diffusivity broke mass; Roering Jacobian CFL; float32 ulp mass gain (+1.4e6 m³/step) | `ErosionDiffuseCS`, `AddUnbiased`, T12 |
 | E-CREEP-02 | Hillslope | Fixed | Per-face soil limit carved 6.7 m grid crosses on cones → directional soil arrow; removed playa rule & border-wall leak (+7,938 km³) | `--soil-rate`, `ErosionCoastalCS`, T38, T41 |
 | E-CREEP-03 | Fans/Ping | Fixed | Alluvial fans on sediment thickness pushed fill uphill (106–215 channel lakes); odd ping-pong dropped 8th talus pass | `ErosionCoastalCS`, `ErosionCopyScalarCS` |
@@ -142,6 +143,23 @@ Topic-indexed log of bug post-mortems, rejected approaches, solver optimizations
 ### [E-FLUV-04] `fastscapelib` Solver Parity Check (`Measured` · 2026-12-20)
 - **Symbols / Files:** Test T10
 - **Finding:** `fastscapelib` uses $(A w)^m$ per receiver whereas we use goSPL $A^m w$ (grid-split invariant); they agree under D8. Using zero-flux borders on both (fixed borders in `fastscapelib` cost ~260 m mean height), D8 run C matched within `+2.7%` (MFD alone differed `+69%`).
+
+### [E-FLUV-05] Steepness Power `--stream-n` (`Replaced` · 2026-12-27)
+- **Symbols / Files:** `--stream-n`, `--base-k`, `--fine-response-times`, `NewtonStreamStep`, T25, T48
+- **Problem:** `K` 1.4e-5 with the linear law was set by eye on young ranges. It took 119 to 699 m/My off ice-free land at 16 places, while the planet itself wears the same land by 3 to 40 m/My.
+- **Sweep:** Eight parents without ice, first My (wear), and a range 160 km wide in balance with its uplift (middle rock, no ice, no rebound; peaks = 99.5th percentile):
+
+  | n, `K` | Mean wear | Median cell | Peaks at 1 mm/yr | Peaks at 3 mm/yr |
+  |---|---|---|---|---|
+  | 1, 1.4e-5 | 499 m | 212 m | 2.6 km | 7.3 km |
+  | 2, 8.8e-6 | 445 m | 107 m | 3.4 km | 5.5 km |
+  | **2, 4e-6 (chosen)** | 284 m | 21 m | 4.7 km | 8.2 km |
+  | 2, 2e-6 | 186 m | 6 m | 6.4 km | 11.5 km |
+  | 2.5, 3e-6 | 282 m | 15 m | 4.8 km | 7.2 km |
+
+- **What remains:** the retreat of the steep edges of plateaus. The target of 10 to 100 m/My for flat land and the power near 2 are from memory of field studies, with no source checked.
+- **Evidence (T48):** four times the uplift gives a river twice as steep. A wall wears back the same way with steps of 1, 5, and 20 ky (`0.97` and `0.93`). T25 holds with n = 2 (`1.12` and `1.10`).
+- **Follow-on:** `--fine-response-times` went from `9` to `2.6`, so finer levels cover the same years. The old limit of `8` for 6-level tile trees no longer applies.
 
 ### [E-CREEP-01] Talus Bed-Sink, Face Diffusivity, Roering CFL, and Float32 Rounding Bias (`Fixed` · 2026-12-20)
 - **Symbols / Files:** `ErosionDiffuseCS`, `AddUnbiased`, T12

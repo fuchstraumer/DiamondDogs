@@ -58,6 +58,10 @@ namespace
                                       std::vector<geo::StrataGpuModel>& out_models,
                                       std::vector<int32_t>& out_stacks);
     // The model of each cell. False when a cell's terrane has no model.
+    // 0 where fill_stack_id is 0, else 1 + the index of that stack.
+    [[nodiscard]] bool IndexFillModels(std::span<const float> fill_stack_id,
+                                       std::span<const int32_t> stacks,
+                                       std::vector<uint32_t>& out_index);
     [[nodiscard]] bool IndexStrataModels(std::span<const float> stack_id, std::span<const int32_t> stacks, std::vector<uint32_t>& out_index);
     [[nodiscard]] bool WriteNpyRaw(const std::filesystem::path& file_path,
                                    std::string_view descr,
@@ -304,10 +308,13 @@ namespace planet::erosion
         {
             std::vector<int32_t> stacks;
             std::vector<float> stackId;
+            std::vector<float> fillStackId;
 
             if (!LoadStrataJson(strataPath, out_patch.StrataModels, stacks) ||
                 !loadOptionalField("stack_id.npy", 0.0f, stackId) ||
-                !IndexStrataModels(stackId, stacks, out_patch.StrataIndex))
+                !IndexStrataModels(stackId, stacks, out_patch.StrataIndex) ||
+                !loadOptionalField("fill_stack_id.npy", 0.0f, fillStackId) ||
+                !IndexFillModels(fillStackId, stacks, out_patch.FillIndex))
             {
                 std::cerr << std::format("PlanetErosionPatch: failed to load strata model {}\n", strataPath.string());
                 return false;
@@ -320,6 +327,7 @@ namespace planet::erosion
             out_patch.HasStrata = false;
             out_patch.StrataModels.assign(1u, geo::StrataGpuModel{});
             out_patch.StrataIndex.assign(cellCount, 0u);
+            out_patch.FillIndex.assign(cellCount, 0u);
         }
 
         return true;
@@ -351,7 +359,8 @@ namespace planet::erosion
 
         for (size_t i = 0u; i < rock_layer.size(); ++i)
         {
-            families[i] = SurfaceFamily(patch.StrataModels[patch.StrataIndex[i]], rock_layer[i]);
+            const uint32_t model = SurfaceModel(patch.StrataIndex[i], patch.FillIndex[i], rock_layer[i]);
+            families[i] = SurfaceFamily(patch.StrataModels[model], rock_layer[i]);
         }
 
         return families;
@@ -405,6 +414,7 @@ namespace planet::erosion
             "  \"base_k\": {:.6e},\n"
             "  \"river_k\": {:.6e},\n"
             "  \"stream_m\": {:.4f},\n"
+            "  \"stream_n\": {:.4f},\n"
             "  \"diffusivity\": {:.6e},\n"
             "  \"talus_deg\": {:.4f},\n"
             "  \"scree_deg\": {:.4f},\n"
@@ -478,15 +488,16 @@ namespace planet::erosion
             options.MfdExponent,
             options.PerturbM,
             options.BaseK,
-            RiverK(options.BaseK, options.World),
+            RiverK(options.BaseK, options.StreamN, options.World),
             options.StreamM,
+            options.StreamN,
             options.BaseDiffusivity,
             options.DefaultTalusDeg,
             options.DefaultScreeDeg,
             options.TalusRelax,
             options.TalusPasses,
             options.DepositionG,
-            RiverDepositionG(options.DepositionG, options.World),
+            RiverDepositionG(options.DepositionG, options.StreamN, options.World),
             options.SedimentKFactor,
             options.FillEpsM,
             options.SeaLevelOffsetM,
@@ -582,7 +593,7 @@ namespace planet::erosion
         dEff.reserve(approxLand);
         precipVals.reserve(approxLand);
 
-        const double riverK = RiverK(options.BaseK, options.World);
+        const double riverK = RiverK(options.BaseK, options.StreamN, options.World);
         double sumUPre = 0.0;
         double sumUEff = 0.0;
         double sumUPreSq = 0.0;
@@ -628,7 +639,8 @@ namespace planet::erosion
 
                 if (patch.HasStrata)
                 {
-                    const geo::StrataGpuModel& model = patch.StrataModels[patch.StrataIndex[i]];
+                    const uint32_t modelIndex = SurfaceModel(patch.StrataIndex[i], patch.FillIndex[i], rock_layer[i]);
+                    const geo::StrataGpuModel& model = patch.StrataModels[modelIndex];
                     ++familyCounts[SurfaceFamily(model, rock_layer[i])];
 
                     if (rock_layer[i] == k_FillLayer)
@@ -636,7 +648,7 @@ namespace planet::erosion
                         kLayer = static_cast<double>(fillRock[0]);
                         dLayer = static_cast<double>(fillRock[1]);
                     }
-                    else if (rock_layer[i] >= k_FirstLavaLayer)
+                    else if (rock_layer[i] >= k_FirstLavaLayer && rock_layer[i] < k_FillLayer)
                     {
                         const std::array<float, 4>& lava = lavaRock[rock_layer[i] - k_FirstLavaLayer];
                         kLayer = static_cast<double>(lava[0]);
@@ -645,7 +657,9 @@ namespace planet::erosion
                     else
                     {
                         // Rock = (Thickness_m, Erodibility, TalusAngle_deg, Diffusivity).
-                        const geo::StrataGpuLayer& layer = model.Layers[rock_layer[i]];
+                        const bool isFill = rock_layer[i] >= k_FirstLayeredFill;
+                        const geo::StrataGpuLayer& layer =
+                            model.Layers[isFill ? (rock_layer[i] - k_FirstLayeredFill) : rock_layer[i]];
                         kLayer = static_cast<double>(layer.Rock[1]);
                         dLayer = static_cast<double>(layer.Rock[3]);
                     }
@@ -1332,6 +1346,38 @@ namespace
         }
 
         return !out_models.empty();
+    }
+
+    bool IndexFillModels(std::span<const float> fill_stack_id,
+                         std::span<const int32_t> stacks,
+                         std::vector<uint32_t>& out_index)
+    {
+        out_index.assign(fill_stack_id.size(), 0u);
+        int32_t lastStack = 0;
+        uint32_t lastIndex = 0u;
+
+        // scalar, exception (b): a search for each new stack, and most cells skip it
+        for (size_t i = 0u; i < fill_stack_id.size(); ++i)
+        {
+            const int32_t stack = static_cast<int32_t>(fill_stack_id[i]);
+
+            if (stack != lastStack)
+            {
+                const auto place = std::ranges::find(stacks, stack);
+
+                if (stack != 0 && place == stacks.end())
+                {
+                    return false;
+                }
+
+                lastStack = stack;
+                lastIndex = (stack == 0) ? 0u : (1u + static_cast<uint32_t>(place - stacks.begin()));
+            }
+
+            out_index[i] = lastIndex;
+        }
+
+        return true;
     }
 
     bool IndexStrataModels(std::span<const float> stack_id, std::span<const int32_t> stacks, std::vector<uint32_t>& out_index)

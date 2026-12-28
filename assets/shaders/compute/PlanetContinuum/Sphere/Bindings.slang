@@ -87,6 +87,8 @@ struct SphereUniforms
     float GravityInEarths;
     // 1 / the depth (km) over which wear brings up rock without cracks: rock breaks while it is cold, and flows when it is warm.
     float InvColdRockKm;
+    // pi^2 times the thermal diffusivity (km^2/My): crust of thickness T cools in T^2 / this.
+    float CrustCoolKm2PerMy;
 };
 
 // Exact 48-byte std430 layout (float4 first -> 0 padding bytes)
@@ -148,6 +150,12 @@ StructuredBuffer<float> TraitIn;
 RWStructuredBuffer<float> DamageRW;
 [ls_resource_tags("SameAs:Damage")]
 StructuredBuffer<float> DamageIn;
+
+// Thickness x recent thickening (ln), which heats the lower crust and fades as the crust cools.
+[ls_resource_tags("SameAs:CrustHeat")]
+RWStructuredBuffer<float> CrustHeatRW;
+[ls_resource_tags("SameAs:CrustHeat")]
+StructuredBuffer<float> CrustHeatIn;
 
 [ls_resource_tags("SameAs:Lip")]
 RWStructuredBuffer<float> LipRW;
@@ -342,6 +350,9 @@ RWStructuredBuffer<float> TraitOut;
 RWStructuredBuffer<float> DamageOut;
 
 [ls_resource_tags("Access:WriteOnly")]
+RWStructuredBuffer<float> CrustHeatOut;
+
+[ls_resource_tags("Access:WriteOnly")]
 RWStructuredBuffer<float> LipOut;
 
 [ls_resource_tags("Access:WriteOnly")]
@@ -353,6 +364,8 @@ StructuredBuffer<float> VolcBaseIn;
 StructuredBuffer<float> TraitBaseIn;
 [ls_resource_tags("SameAs:Damage")]
 StructuredBuffer<float> DamageBaseIn;
+[ls_resource_tags("SameAs:CrustHeat")]
+StructuredBuffer<float> CrustHeatBaseIn;
 StructuredBuffer<float> LipBaseIn;
 StructuredBuffer<float> BasinFillBaseIn;
 

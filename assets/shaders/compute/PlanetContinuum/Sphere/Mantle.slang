@@ -17,7 +17,7 @@ __include Sphere.Common;
 //      y = swellKm (signed dynamic topography amplitude in km; >0 plume swell, <0 downwelling trough),
 //      z = pulsePeriodMy (>0 for LFO-pulsed hotspot emission),
 //      w = pulsePhaseMy (phase offset in My)
-// continuum/README.md ("Mantle sources") has the law.
+// continuum/README.md ("Initial Continents, Trait Field, and Mantle Drive") has the law.
 
 static const uint k_MantleSourceStride = 6u;
 // Minimum dynamic-topography 1/e radii on the unit sphere of Earth (Arnould & Coltice 2020):
@@ -301,6 +301,7 @@ void MantleDepositCS(uint3 tid : SV_DispatchThreadID, uniform float timeMidMy, u
     {
         ThicknessRW[idx] = ThicknessRW[idx] + addT;
         VolcRW[idx] = VolcRW[idx] + addT;
+        CrustHeatRW[idx] = CrustHeatRW[idx] + addT;
         TraitRW[idx] = TraitRW[idx] + addTrait;
     }
 

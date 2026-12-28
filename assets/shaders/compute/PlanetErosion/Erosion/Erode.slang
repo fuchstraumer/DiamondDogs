@@ -22,6 +22,25 @@ internal void AccumStreamNbr(float h_self, float h_nbr, uint w_byte, float rate_
     }
 }
 
+// The steepness (sqrt of the area times the slope, m) at which K alone sets the cut.
+static const float k_ReferenceSteepnessM = 250.0;
+
+// One Newton step towards h = h_start - (cut of the step), for a cut that grows as the steepness to the power StreamN.
+// den x h - num is the cut of the linear law. The cut is convex in h, so the steps come down to the answer from above.
+internal float NewtonStreamStep(float h, float h_start, float num, float den, float reference_cut, float softness)
+{
+    const float linearCut = (den * h) - num;
+
+    if (linearCut <= 0.0 || reference_cut <= 0.0)
+    {
+        return h_start;
+    }
+
+    const float stretch = softness * pow(linearCut / reference_cut, Uniforms.StreamN - 1.0);
+    const float excess = (h - h_start) + (stretch * linearCut);
+    return h - (excess / (1.0 + (Uniforms.StreamN * stretch * den)));
+}
+
 // Channel head (Montgomery and Dietrich): a channel starts where A S^2 passes C, so steep ground starts channels at a
 // small area and gentle ground needs a large one. Large rivers cut on any slope, so a cell past the area limit always
 // cuts. S is the steepest D8 descent of the step's start height, so the implicit solve stays linear. Below the head,
@@ -60,7 +79,8 @@ internal float ChannelHeadWeight(uint x, uint y, uint idx, float area)
 // The square root of the drainage area that a cut meets on its way through the cell. A cut moves up a stream at K sqrt(A),
 // so it needs the integral of ds / (K sqrt(A)) to cross the cell, and the cell gets the constant value with the same
 // crossing time. With the area at the outlet in its place, a large cell crossed its small headwaters at the speed of the
-// stream below them, and walls wore back faster on a coarse level (README, "Headwaters inside a cell").
+// stream below them, and walls wore back faster on a coarse level (README, "Fluvial Incision, S1 Sediment,
+// Hillslopes, and Coasts").
 //
 // Two cases, mixed by what the two cells beside the way of the water carry:
 // - A river: the cells beside it carry little. Its area grows with the distance s from the divide as areaIn + s^2.
@@ -148,6 +168,7 @@ void ErosionStreamPowerTileCS(uint3 group_id : SV_GroupID, uint3 local_tid : SV_
     float h0[4];
     float rate[4];
     float soilHead[4];
+    float referenceCut[4];
     uint2 mfd[4];
 
     [unroll]
@@ -155,6 +176,7 @@ void ErosionStreamPowerTileCS(uint3 group_id : SV_GroupID, uint3 local_tid : SV_
     {
         const int gy = yBase + r;
         soilHead[r] = 0.0;
+        referenceCut[r] = 0.0;
 
         if (gx < 0 || gy < 0 || gx >= w || gy >= h)
         {
@@ -184,6 +206,7 @@ void ErosionStreamPowerTileCS(uint3 group_id : SV_GroupID, uint3 local_tid : SV_
                 rate[r] = (area > 0.0)
                     ? (channel * kEff * pow(StreamAreaRoot(uint(gx), uint(gy), idx, area), 2.0 * Uniforms.StreamM) * Uniforms.DtYr * Uniforms.InvDxM * inv255)
                     : 0.0;
+                referenceCut[r] = channel * kEff * Uniforms.DtYr * k_ReferenceSteepnessM;
                 soilHead[r] = max(SedimentSrcIn[idx], 0.0) * (1.0 - (1.0 / Uniforms.SedimentKFactor));
                 mfd[r] = MfdWeightsIn[idx];
             }
@@ -253,11 +276,22 @@ void ErosionStreamPowerTileCS(uint3 group_id : SV_GroupID, uint3 local_tid : SV_
                 AccumStreamNbr(hSelf, c[k + 1],  (hi >> 16u) & 0xFFu, rt,     num, den);
                 AccumStreamNbr(hSelf, rg[k + 1], (hi >> 24u) & 0xFFu, rtDiag, num, den);
 
-                // Soil of thickness s takes the time of s / SedimentKFactor of rock (README, "Soil on a river bed").
+                // Soil of thickness s takes the time of s / SedimentKFactor of rock (README, "Fluvial
+                // Incision, S1 Sediment, Hillslopes, and Coasts").
                 const float soilFactor = Uniforms.SedimentKFactor;
-                const float cutInSoil = (h0[r] + (soilFactor * num)) / (1.0 + (soilFactor * den));
-                const float cutIntoRock = ((h0[r] - soilHead[r]) + num) / (1.0 + den);
-                hCur[r] = min(h0[r], max(cutInSoil, cutIntoRock));
+
+                if (Uniforms.StreamN > 1.0)
+                {
+                    const float inSoil = NewtonStreamStep(hSelf, h0[r], num, den, referenceCut[r], soilFactor);
+                    const float intoRock = NewtonStreamStep(hSelf, h0[r] - soilHead[r], num, den, referenceCut[r], 1.0);
+                    hCur[r] = min(h0[r], max(inSoil, intoRock));
+                }
+                else
+                {
+                    const float cutInSoil = (h0[r] + (soilFactor * num)) / (1.0 + (soilFactor * den));
+                    const float cutIntoRock = ((h0[r] - soilHead[r]) + num) / (1.0 + den);
+                    hCur[r] = min(h0[r], max(cutInSoil, cutIntoRock));
+                }
             }
         }
     }

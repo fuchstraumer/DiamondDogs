@@ -253,6 +253,28 @@ namespace
         }
     }
 
+    // A Record pass's ColorTarget uses take the slots 0, 1, 2 and so on. Where is the last of them.
+    void CheckRecordTargets(LayoutContext& context, const FrozenPass& pass)
+    {
+        int64_t attachments = 0;
+        std::source_location where = pass.Where;
+
+        for (const FrozenUse& use : pass.Uses)
+        {
+            if (use.AsImage == ImageUse::ColorTarget)
+            {
+                ++attachments;
+                where = use.Where;
+            }
+        }
+
+        if (std::cmp_greater(attachments, context.Limits.MaxColorAttachments))
+        {
+            ReportLimit(context, pass.Key, KeyRef{}, where, "MaxColorAttachments",
+                        context.Limits.MaxColorAttachments, attachments);
+        }
+    }
+
     // A descriptor covers the whole buffer: Bind has no offset or range
     void CheckBufferRanges(LayoutContext& context, const FrozenPass& pass, const BoundPass& bound)
     {
@@ -292,9 +314,10 @@ namespace
         const FrozenPass& pass = context.Frozen.Passes[pass_index];
         const BoundPass& bound = context.Bound.Passes[pass_index];
 
-        // a Record pass has no pipeline: its callback owns what it records
+        // a Record pass has no pipeline: its callback owns what it records, except the targets that Loom begins
         if (pass.Kind == PassKind::Record)
         {
+            CheckRecordTargets(context, pass);
             return;
         }
 

@@ -11,7 +11,7 @@ namespace continuum::sphere
 
 /** Returns the file that a run with --resume starts from. This is the file of the options, or, when that one
  * is one order coarser than the run, a new checkpoint in the output folder with every cell split in four.
- * README, "A new order during a run". Prints why and returns nothing when the file cannot be split. */
+ * README, "Mid-Run Order Refinement". Prints why and returns nothing when the file cannot be split. */
 [[nodiscard]] std::optional<std::filesystem::path> CheckpointOfThisOrder(const RunOptions& options,
                                                                          const SphereMeshData& mesh,
                                                                          const SphereSceneData& scene);

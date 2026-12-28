@@ -330,6 +330,7 @@ void ArcDepositCS(uint3 tid : SV_DispatchThreadID, uint3 groupId : SV_GroupID, u
                     localArcAdd = addT;
                     ThicknessRW[idx] = tSelf + addT;
                     VolcRW[idx] = VolcRW[idx] + addT;
+                    CrustHeatRW[idx] = CrustHeatRW[idx] + addT;
 
                     // Subduction-arc granitoid batholith: stiffer than soft margin sediment (-0.70), softer than craton/LIP (+0.85)
                     const float arcTrait = 0.45f;
@@ -548,8 +549,9 @@ internal float DenudeBasinRoom(uint idx, float t_km)
     return max(BasinTargetIn[idx] - DenudeHeight(idx, t_km), 0.0f) * Uniforms.InvCrustBuoyancy;
 }
 
-// Wear follows the steepness of the ground, not its height (README, "How fast land wears"). The step is measured to the four
-// neighbours, and the sea counts as height 0. Nothing wears below DenudeFloorKm above the sea.
+// Wear follows the steepness of the ground, not its height (README, "Surface Processes, Denudation, and Sea
+// Level"). The step is measured to the four neighbours, and the sea counts as height 0. Nothing wears below
+// DenudeFloorKm above the sea.
 [shader("compute")]
 [numthreads(256, 1, 1)]
 void WearStepCS(uint3 tid : SV_DispatchThreadID)

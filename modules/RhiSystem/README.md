@@ -251,6 +251,8 @@ need no `#if` guards.
   - `Collect`, `Latest`, `TakeCompleted`, `Find`, and `Name` run on one thread at a time (coalesce step), and may run
     while other threads record.
   - `TakeBusyNanoseconds`, `DroppedBlocks`, `LostBlocks`, `Active`, and `InactiveReason` are safe from any thread.
+- **Results:** `GpuTiming` and `GpuTimingBlock` are in `profiling/GpuTiming.hpp` with no Vulkan type, because Loom's
+  WebGPU backend returns them too.
 
 Two calls avoid allocations in steady frame loops:
 

@@ -3,13 +3,14 @@ OPTION(RHI_SYSTEM_USE_DEBUG_INFO "Enable debug info for RHI system" ON)
 OPTION(RHI_SYSTEM_VALIDATION_ENABLED "Enable validation for RHI system" ON)
 OPTION(RHI_SYSTEM_DEBUG_INFO_THREAD_ID "Enable thread ID in debug info for RHI system" ON)
 
-# the plain types (RhiFlags.hpp, RhiDefines.hpp, RhiHandle.hpp, RhiTypes.hpp), with no RHI: code that must not reach the
-# device links this target alone. The two folders also hold headers that include Vulkan. An include path links nothing,
+# the plain types (RhiFlags.hpp, RhiDefines.hpp, RhiHandle.hpp, RhiTypes.hpp, GpuTiming.hpp), with no RHI: code that must
+# not reach the device links this target alone. The three folders also hold headers that include Vulkan. An include path links nothing,
 # so those headers stay out of reach until a source includes them
 add_library(rhi_types INTERFACE)
 target_include_directories(rhi_types INTERFACE
     "${CMAKE_CURRENT_SOURCE_DIR}/include/core"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/objects"
+    "${CMAKE_CURRENT_SOURCE_DIR}/include/profiling"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../foundation/include")
 target_link_libraries(rhi_types INTERFACE foundation)
 bootstrap_assert_no_rhi(rhi_types)
@@ -80,6 +81,7 @@ set(RHI_SHADER_SYSTEM_SOURCES
     "src/shaders/ShaderProgram.cpp")
 
 set(RHI_PROFILING_HEADERS
+    "include/profiling/GpuTiming.hpp"
     "include/profiling/GpuTimers.hpp")
 
 set(RHI_PROFILING_SOURCES

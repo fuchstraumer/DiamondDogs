@@ -68,6 +68,17 @@ namespace
         return instances;
     }
 
+    const lodestone::manifest::EntryPointInstanceView* FindUniformConstants(const PassInstanceList& instances)
+    {
+        const auto hasUniformConstants = [](const lodestone::manifest::EntryPointInstanceView& instance)
+        {
+            return instance.Constants().Delivery() == lodestone::EntryPointConstantsDelivery::UniformBuffer;
+        };
+
+        const auto found = std::ranges::find_if(instances, hasUniformConstants);
+        return found == instances.end() ? nullptr : &*found;
+    }
+
     std::optional<PassLayout> MergePassLayout(BindContext& context,
                                               const FrozenPass& pass,
                                               const ResolvedPass& resolved)
@@ -109,12 +120,27 @@ namespace
         if (pushConstants.has_value())
         {
             layout.Constants = pushConstants->Constants;
-        }
-        else if (instances.front().Constants().Delivery() != lodestone::EntryPointConstantsDelivery::None)
-        {
-            layout.Constants = instances.front().Constants();
+            return layout;
         }
 
+        const lsm::EntryPointInstanceView* const instance = FindUniformConstants(instances);
+
+        if (instance == nullptr)
+        {
+            return layout;
+        }
+
+        layout.Constants = instance->Constants();
+        const lsm::ResolvedResource block = instance->Layout()[layout.Constants->BindingPosition()];
+
+        const auto atSamePlace = [&block](const lsm::MergedResource& merged)
+        {
+            return merged.Resource.PlacementValue().Word0 == block.PlacementValue().Word0 &&
+                   merged.Resource.PlacementValue().Word1 == block.PlacementValue().Word1;
+        };
+
+        const auto position = std::ranges::find_if(layout.Resources, atSamePlace);
+        layout.ConstantsPosition = static_cast<int32_t>(position - layout.Resources.begin());
         return layout;
     }
 

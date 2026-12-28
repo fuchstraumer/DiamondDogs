@@ -736,6 +736,7 @@ namespace
                 .RockLayer = bufs.RockLayerOut.As<uint32_t>(),
                 .Strata = patch.HasStrata ? std::span<const geo::StrataGpuModel>{ patch.StrataModels } : std::span<const geo::StrataGpuModel>{},
                 .StrataIndex = patch.StrataIndex,
+                .FillIndex = patch.FillIndex,
                 .PrevOutlet = PrevOutlet,
             };
             const LakeParams params
@@ -980,13 +981,13 @@ namespace planet::erosion
             .InvDxM = static_cast<float>(1.0 / patch.DxM),
             .CellAreaM2 = static_cast<float>(patch.DxM * patch.DxM),
             .DtYr = static_cast<float>(options.DtYr),
-            .BaseK = static_cast<float>(RiverK(options.BaseK, options.World)),
+            .BaseK = static_cast<float>(RiverK(options.BaseK, options.StreamN, options.World)),
             .StreamM = static_cast<float>(options.StreamM),
             .BaseDiffusivity = static_cast<float>(options.BaseDiffusivity),
             .DefaultTalusTan = static_cast<float>(std::tan(options.DefaultTalusDeg * degToRad)),
             .DefaultScreeTan = static_cast<float>(std::tan(options.DefaultScreeDeg * degToRad)),
             .TalusRelax = static_cast<float>(options.TalusRelax),
-            .DepositionG = static_cast<float>(RiverDepositionG(options.DepositionG, options.World)),
+            .DepositionG = static_cast<float>(RiverDepositionG(options.DepositionG, options.StreamN, options.World)),
             .FillEpsM = static_cast<float>(options.FillEpsM),
             .SeaLevelOffsetM = static_cast<float>(options.SeaLevelOffsetM),
             .UpliftScale = layerUplift ? 1.0f : 0.0f,
@@ -1030,6 +1031,7 @@ namespace planet::erosion
             .BasementGrade = patch.BottomGrade.empty() ? 0.0f : static_cast<float>(options.BasementGrade),
             .SoilRateMYr = static_cast<float>(0.001 * options.SoilRateMmYr),
             .Cracks = patch.CracksLog10.empty() ? 0.0f : static_cast<float>(options.Cracks),
+            .StreamN = static_cast<float>(options.StreamN),
             .FillRock = patch.CoverFillM.empty() ? std::array<float, 4>{ 0.0f, 0.0f, 0.0f, 0.0f } : FillRockProps(options.RockContrast),
         };
 
@@ -1134,6 +1136,15 @@ namespace planet::erosion
             }
         }
 
+        // the shader splits the two again: the model of the cover in the low half, FillIndex in the high half
+        std::vector<uint32_t> rockModels(static_cast<size_t>(cellCount));
+
+        // SIMD exception (c): two numbers per cell, only packed
+        for (size_t i = 0u; i < rockModels.size(); ++i)
+        {
+            rockModels[i] = patch.StrataIndex[i] | (patch.FillIndex[i] << 16u);
+        }
+
         SimBuffers bufs{};
         const std::vector<float> anchorZero(static_cast<size_t>(cellCount), 0.0f);
         const std::vector<LavaFlux> noLava(static_cast<size_t>(cellCount), LavaFlux{ .RateMYr = 0.0f, .Kind = 0.0f });
@@ -1149,7 +1160,7 @@ namespace planet::erosion
                                        std::as_bytes(std::span{ patch.StrataModels }),
                                        k_GpuUav, ResourceDomain::GPUOnly, "Erosion.StrataModel", bufs.StrataModel) &&
             CreateAndSupplyBufferBytes(resources, *graph, Keys::StrataIndex,
-                                       std::as_bytes(std::span{ patch.StrataIndex }),
+                                       std::as_bytes(std::span{ rockModels }),
                                        k_GpuUav, ResourceDomain::GPUOnly, "Erosion.StrataIndex", bufs.StrataIndex) &&
             CreateAndSupplyBufferBytes(resources, *graph, Keys::RockStructure,
                                        std::as_bytes(std::span{ rockStructure }),

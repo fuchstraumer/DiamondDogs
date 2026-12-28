@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
+#include <numbers>
 #include <vector>
 
 namespace continuum::sphere
@@ -210,6 +211,7 @@ UniformsHost MakeUniforms(const SphereMeshData& mesh,
     u.DynamicTopoEpsScale = static_cast<float>(DynamicTopoEpsScale(mesh.RadiusKm));
     u.GravityInEarths = static_cast<float>(planet::GravityInEarths(world));
     // twice the heat flow reaches the same temperature at half the depth
+    u.CrustCoolKm2PerMy = static_cast<float>(std::numbers::pi * std::numbers::pi * k_ThermalDiffusivityM2PerS * 1.0e-6 * k_SecondsPerMy);
     u.InvColdRockKm = static_cast<float>(world.HeatFlowWPerM2 / (k_ColdRockKm * k_ColdRockHeatFlowWPerM2));
 
     u.ArcReturnRatio = static_cast<float>(k_ArcReturnRatio);

@@ -307,7 +307,7 @@ namespace planet::patch
             return WriteNpyFloat2D(out_dir / name, patch.Height, patch.Width, vec);
         };
 
-        const std::array<std::pair<const char*, std::span<const float>>, 27> fields
+        const std::array<std::pair<const char*, std::span<const float>>, 28> fields
         {
             std::pair{ "start_m.npy", std::span<const float>{ patch.StartM } },
             std::pair{ "U_m_per_yr.npy", std::span<const float>{ patch.UMPerYr } },
@@ -336,6 +336,7 @@ namespace planet::patch
             std::pair{ "layer_lift_m.npy", std::span<const float>{ patch.Folds.LiftM } },
             std::pair{ "terrane_id.npy", std::span<const float>{ patch.TerraneId } },
             std::pair{ "stack_id.npy", std::span<const float>{ patch.StackId } },
+            std::pair{ "fill_stack_id.npy", std::span<const float>{ patch.FillStackId } },
         };
 
         for (const auto& [name, data] : fields)

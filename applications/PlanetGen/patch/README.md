@@ -20,7 +20,7 @@ PlanetPatchExtract.exe --run=<continuum_dir> --frame=85 --center=25.8,137.1 --cu
 
 - **Dials:** `--fault-heal-my` (default `100` My; `0` disables healing) and `--seam-softness` (default `1`; `0` disables terrane seam softening). Test overrides: `--size-km`, `--px`, `--margin-px`, `--inflow-context`.
 - **Runtime:** ~1.4 s per patch (dominated by line integral convolution in `FoldFields`).
-- **Tests:** C++ unit tests (`JointsGrowWithTheColdStrain`, `BandsCurveWithTheFolds`, `ParentAndPatchDrawTheSameBands`) plus continuum test C6 (`cold_strain`).
+- **Tests:** C++ unit tests (`JointsGrowWithTheColdStrain`, `BandsCurveWithTheFolds`, `ParentAndPatchDrawTheSameBands`, `DryBasinsHoldRedBeds`, `AWholeBasinHasOneKindOfFill`, `TheDesertBeltIsTheSameNorthAndSouth`) plus continuum test C6 (`cold_strain`).
 
 ---
 
@@ -49,7 +49,7 @@ Each stage is a stateless function in `PatchTransforms.hpp`:
 4. **`SampleGnomonicPatch`** — Resamples nested HEALPix onto a tangent-plane gnomonic grid via bilinear face interpolation (seamless inverse-distance 8-neighbor cross-face fallback), separable half-cell Gaussian smoothing, nematic double-angle $(\cos 2\theta, \sin 2\theta)$ fold-strike averaging, `WeldSmallTerranes`, and `geo::BendStrataEdge` curved terrane boundaries.
 5. **`ComputeEdgeInflow`** — Runs Barnes (2014) Priority-Flood, D8 steepest descent, and Kahn topological accumulation on a wider context grid (`context * full_km` at `0.5 * cell_km`), projecting external river catchments onto ring-1 `edge_inflow_m2`.
 6. **`DeriveFoldFields`** — Computes `band_strength`, `fold_wavelength_km`, curved fold-aligned fields (`FoldFields.*`), and `fold_growth_m_per_yr.npy`.
-7. **`DeriveTerraneRock`** — Builds one deterministic lithology stack per `(terrane, cover_kind)` (`strata_model.json`), cover thickness maps, fault freshness, cracks, and soft terrane seams.
+7. **`DeriveTerraneRock`** — Builds one deterministic lithology stack per `(terrane, cover_kind)` (`strata_model.json`), cover thickness maps, the stack of the basin fill (`fill_stack_id.npy`), fault freshness, cracks, and soft terrane seams.
 8. **`PlacePatchEruptions`** — Generates a sphere-wide deterministic 25 My eruption schedule (`eruptions.json`) so parent and child patches always share identical volcanoes.
 
 ---
@@ -66,6 +66,9 @@ Each stage is a stateless function in `PatchTransforms.hpp`:
   $$\text{cover\_m} = \min(\text{shelf\_rock}, 3.5\text{ km}) + \text{basin\_fill} + \text{lava} + \max(3\text{ m/My} \cdot \text{desert\_my} - \text{worn\_km},\; 0)$$
 
   Also writes `cover_fill_m.npy` and `cover_lava_m.npy` so erosion applies distinct rock strength to each cover layer.
+- **Red beds in dry basins (`DryBasins`, `fill_stack_id.npy`):** Basin fill in a dry basin takes its layers from the red-bed stack of its terrane; `0` = plain fill. The shelf rock and lava below keep their own kind.
+  - A basin is land with $\ge 1$ m of fill, joined over the 8 neighbors. A whole basin has one kind, because it shares its sediment: dry when most of its fill volume lies in the desert belt (15–35° latitude, `DesertBelt`).
+  - The ID is also set on cells around a basin, because finer erosion levels have some fill past the basin edge.
 - **Old faults and seams:** Fault lines trace fold strike, spaced `14 km` (shattered by `fold_shortening` or `peak_damage` saturating at $\ln\beta = 0.45$) to `70 km` (quiet), up to `2.5×` softer. Faults heal with `last_orogeny_my` age via $0.35 + 0.65 / (1 + \text{age} / \tau_\text{heal})$ (floor `0.35` preserves Appalachian-style old lineaments; actively breaking `damage` stays fresh → `fault_fresh.npy`). Terrane seams are `5 km` wide and `2×` softer at their center (`--seam-softness`).
 
 ### Fold-Aligned Fields and Growing Folds (`FoldFields.*`)
@@ -94,6 +97,7 @@ Each stage is a stateless function in `PatchTransforms.hpp`:
 
 - **Do not subtract `worn_km` from shelf, fill, or lava:** `PlanetContinuumSphere` (`DenudeSinkCS` and marker updates) already deducts denudation from `BasinFill`, `Volc`/lava, and shelf-rock markers. `worn_km` is subtracted *only* from `desert_my` sand to avoid double-counting wear.
 - **Desert sand is a terrane-wide mean:** Markers have no free bits left for desert exposure, so `desert_my` is tracked per terrane on the host rather than per cell.
+- **Dry basins use today's latitude:** On four test planets the belt also held when 80–92% of the top 100 m of dry fill was laid down, but only for 44–76% of all of it. Aridity from the climate will replace the belt.
 - **Patch-center frame dependence:** Patches with different center coordinates use different tangent frames, so 2D procedural noise differs across shifted centers (sphere-space noise is deferred to the HEALPix root stage).
 - **Empirical laws:** The `3 m/My` desert sand rate, `cold_strain → joints` power law, fault healing formula (`0.35 + 0.65 / (1 + age / tau)`), and volcano `SiteRule` table are empirical choices without single-paper closed forms.
 - **Legacy capture cutoff:** Captures predating `desert_my` (before 2026-12-26) fail with `NoWearMarkers` (climate can still read them).

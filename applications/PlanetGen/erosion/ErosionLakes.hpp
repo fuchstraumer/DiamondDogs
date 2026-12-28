@@ -55,6 +55,7 @@ namespace planet::erosion
         std::span<const uint32_t> RockLayer;
         std::span<const geo::StrataGpuModel> Strata;
         std::span<const uint32_t> StrataIndex;
+        std::span<const uint32_t> FillIndex;
         // Non-zero on prior step's open-lake outlets for tie-break hysteresis.
         std::span<const uint8_t> PrevOutlet;
     };

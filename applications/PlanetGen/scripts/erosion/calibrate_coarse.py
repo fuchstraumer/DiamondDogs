@@ -4,7 +4,8 @@ A fine block-uplift patch (the truth) runs to steady state at the finest cascade
 coarse dx then runs the same patch with K scaled by s and diffusivity D, over a grid of (s, D). The fit is the K scale
 at which the mean of the coarse heights equals the mean of the truth's block means (zero bias, interpolated in log s),
 at the fine D. The rms against the block means is reported but not fitted: about 165 m of it is cell texture. One class per call:
-one rock K, one uplift rate. The README (erosion, "Cascade calibration") explains how the result is used.
+one rock K, one uplift rate. All levels share one K since 2026-12-22, so
+the result is not used now (erosion HISTORY.md, E-FLUV-01).
 
 Usage: py -3.13 calibrate_coarse.py --out <dir> [--uplift 1e-3] [--base-k 6e-6] [--fine-diffusivity 0.002]
 """

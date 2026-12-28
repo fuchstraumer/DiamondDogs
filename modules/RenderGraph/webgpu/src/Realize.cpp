@@ -4,15 +4,19 @@
 #include "GraphImpl.hpp"
 #include "ImageDataFormats.hpp"
 #include "LoomFormats.hpp"
+#include "LoomFrame.hpp"
 #include "LoomGraph.hpp"
 #include "Records.hpp"
+#include "RenderPipelines.hpp"
 #include "ResourceContext.hpp"
 #include "ResourceFlags.hpp"
 #include "ResourceFuture.hpp"
 #include "ResourceTypes.hpp"
+#include "RhiContextWebGpu.hpp"
 #include "RhiFlags.hpp"
 #include "RhiResourceFlags.hpp"
 #include "ShaderLibraryTypes.hpp"
+#include "TargetExtents.hpp"
 #include "WebGpuMapping.hpp"
 #include "bind/BoundGraph.hpp"
 #include "compile/CompiledData.hpp"
@@ -27,6 +31,7 @@
 #include <format>
 #include <numeric>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -71,14 +76,21 @@ namespace
     // The view must match how the shaders bind the image: as an array, or not. Cube images are refused before this.
     ImageViewType ViewTypeOf(const SizedResource& sized, int32_t layers);
     int32_t MipCountOf(const MipSource& mips, const ImageExtent& extent);
-    rhi::ResourceFuture<GraphicsResource> CreateImage(GraphImpl& graph, int32_t row, std::string_view name);
+    rhi::ResourceFuture<GraphicsResource> CreateImage(GraphImpl& graph, int32_t row, std::string_view name,
+                                                      const ImageExtent& extent);
+    // The passes and frame targets that this backend can run
+    RealizeError CheckPass(const FrozenPass& pass, bool has_multi_draw);
+    RealizeError CheckTargets(const CompiledData& data, std::span<const FrameTargetBinding> bindings);
     RealizeError CheckResource(const CompiledData& data, int32_t row);
     BufferUsageBits UsageOf(const CompiledData& data, int32_t row, CpuAccess cpu);
     int32_t PhasesOf(const CompiledData& data, const BoundPass& bound);
     int32_t GroupCountOf(const CompiledData& data, const CompiledPipeline& compiled);
     SlotTraits TraitsOf(const CompiledData& data, const BindingSlot& slot);
     bool IsConstantsSlot(const CompiledPipeline& compiled, const BindingSlot& slot);
-    // The layouts and the shader module now, and the pipeline through CreateComputePipelineAsync
+    lodestone::ShaderStageKind StagesOf(const CompiledPipeline& compiled) noexcept;
+    RealizeError CreateComputePipeline(GraphImpl& graph, int32_t pipeline_index, const CompiledStage& stage,
+                                       const PipelineRuntime& pipeline);
+    // The layouts and the shader modules now, and the pipeline through an async call
     RealizeError CreatePipeline(GraphImpl& graph, int32_t pipeline_index, const CompiledPipeline& compiled,
                                 PipelineRuntime& pipeline);
     void CreateHistoryCopies(GraphImpl& graph);
@@ -86,24 +98,43 @@ namespace
 
 }
 
-    RealizeError CheckSupported(const CompiledData& data)
+    RealizeError CheckSupported(const CompiledData& data, const RealizeInputs& inputs)
     {
+        if (inputs.TargetSettleSeconds < 0.0)
+        {
+            return RealizeError::SettleUnset;
+        }
+
         if (data.CodeFormat != lodestone::ShaderCodeFormat::Wgsl)
         {
             return RealizeError::CodeNotWgsl;
         }
 
+        const wgpu::Device device = rhi::UnwrapWebGpuRhiContext(inputs.Context).Device;
+        const bool hasMultiDraw = device.HasFeature(wgpu::FeatureName::MultiDrawIndirect);
+
         for (const FrozenPass& pass : data.Frozen.Passes)
         {
-            if (pass.Kind != PassKind::Dispatch)
+            const RealizeError error = CheckPass(pass, hasMultiDraw);
+
+            if (error != RealizeError::Invalid)
             {
-                return RealizeError::PassKindNotYet;
+                return error;
             }
         }
 
-        if (!data.Frozen.FrameTargets.empty())
+        const RealizeError targets = CheckTargets(data, inputs.FrameTargets);
+
+        if (targets != RealizeError::Invalid)
         {
-            return RealizeError::ResourceKindNotYet;
+            return targets;
+        }
+
+        const RealizeError renderPasses = CheckRenderPasses(data, inputs.TargetSettleSeconds);
+
+        if (renderPasses != RealizeError::Invalid)
+        {
+            return renderPasses;
         }
 
         for (int32_t rowIndex = 0; rowIndex < static_cast<int32_t>(data.Frozen.Resources.size()); ++rowIndex)
@@ -129,8 +160,8 @@ namespace
                 return RealizeError::PlacementNotBound;
             }
 
-            // the LoomFrame buffer is not written by this backend yet
-            if (!SlotIsSupported(slot) || slot.BuiltIn != BuiltInBinding::None)
+            // WGSL has no device addresses, so an address block has nothing to hold
+            if (!SlotIsSupported(slot) || slot.BuiltIn == BuiltInBinding::AddressBlock)
             {
                 return RealizeError::BindingNotYet;
             }
@@ -158,6 +189,7 @@ namespace
         // sized before the first async call, so no callback ever sees the vectors grow
         graph.Results = std::make_shared<PipelineResults>();
         graph.Results->Made.resize(pipelineCount);
+        graph.Results->MadeRender.resize(pipelineCount);
         graph.Results->States.assign(pipelineCount, PipelineReadiness::Pending);
         graph.Results->Messages.resize(pipelineCount);
 
@@ -219,8 +251,13 @@ namespace
             alignment = std::max(limits.minUniformBufferOffsetAlignment, k_MinParamsOffsetAlignment);
         }
 
-        uint64_t total = 0u;
-        uint64_t largest = 0u;
+        const auto isLoomFrame = [](const BindingSlot& slot)
+        {
+            return slot.BuiltIn == BuiltInBinding::LoomFrame;
+        };
+
+        graph.HasLoomFrame = std::ranges::any_of(data.Slots, isLoomFrame);
+        uint64_t total = graph.HasLoomFrame ? AlignUp(sizeof(LoomFrameConstants), alignment) : 0u;
 
         for (int32_t passIndex = 0; passIndex < static_cast<int32_t>(data.Passes.size()); ++passIndex)
         {
@@ -233,7 +270,6 @@ namespace
                 pass.ParamsOffset = total;
                 pass.ParamsSize = AlignUp(std::max<uint64_t>(data.Pipelines[pipeline].ConstantsBytes, 1u), k_ConstantsPadBytes);
                 total += AlignUp(pass.ParamsSize, alignment);
-                largest = std::max(largest, pass.ParamsSize);
             }
         }
 
@@ -247,7 +283,8 @@ namespace
         descriptor.usage = wgpu::BufferUsage::Uniform | wgpu::BufferUsage::CopyDst;
         descriptor.size = total;
         graph.ParamsBuffer = graph.Device.CreateBuffer(&descriptor);
-        graph.ParamsScratch.assign(static_cast<size_t>(largest), std::byte{ 0 });
+        // a new WebGPU buffer is all zeroes, so the two start equal
+        graph.ParamsBytes.assign(static_cast<size_t>(total), std::byte{ 0 });
 
         return graph.ParamsBuffer ? RealizeError::Invalid : RealizeError::ParamsBufferFailed;
     }
@@ -257,8 +294,14 @@ namespace
         const CompiledData& data = graph.Compiled.Data();
         const int32_t rowCount = static_cast<int32_t>(data.Frozen.Resources.size());
         graph.Host.Prepare(graph.Compiled, 1);
-        graph.Rows.resize(rowCount);
-        graph.States.assign(rowCount, ResourceState{ .Readiness = ResourceReadiness::Pending, .Epoch = 0u });
+        graph.Rows.resize(data.RowCount);
+        graph.States.assign(data.RowCount, ResourceState{ .Readiness = ResourceReadiness::Pending, .Epoch = 0u });
+
+        // a frame target's row is always recordable: Tick acquires the target after the core decided
+        for (const CompiledFrameTarget& target : data.FrameTargets)
+        {
+            graph.States[target.Row].Readiness = ResourceReadiness::Complete;
+        }
 
         for (int32_t row = 0; row < rowCount; ++row)
         {
@@ -269,6 +312,13 @@ namespace
             {
                 graph.Rows[row].Owned = true;
                 graph.States[row].Readiness = ResourceReadiness::Complete;
+                continue;
+            }
+
+            // Tick makes it when its target first reports an extent
+            if (IsTargetSized(data, row))
+            {
+                graph.Rows[row].Owned = true;
                 continue;
             }
 
@@ -288,7 +338,7 @@ namespace
                 }
                 else if (frozen.Kind == ResourceKind::Image)
                 {
-                    graph.Rows[row].Future = CreateImage(graph, row, frozen.Key.Name);
+                    graph.Rows[row].Future = CreateImage(graph, row, frozen.Key.Name, data.Sized.Resources[row].Extent);
                 }
                 else if (frozen.Kind == ResourceKind::Sampler)
                 {
@@ -315,6 +365,15 @@ namespace
         graph.EntryScratch.reserve(data.Slots.size() + 1u);
     }
 
+    rhi::ResourceFuture<GraphicsResource> CreateTargetImage(GraphImpl& graph, int32_t row, Extent2D allocation)
+    {
+        const FrozenResource& frozen = graph.Compiled.Data().Frozen.Resources[row];
+        const float scale = graph.Compiled.Data().Frozen.Images[frozen.DeclarationIndex].Declaration.Extent.Scale;
+        const Extent2D scaled = ScaledExtent(allocation, scale);
+        const ImageExtent extent{ .Width = scaled.Width, .Height = scaled.Height, .Depth = 1 };
+        return CreateImage(graph, row, frozen.Key.Name, extent);
+    }
+
 namespace
 {
 
@@ -332,6 +391,8 @@ namespace
     ImageUsageBits ImageUsageOf(const CompiledData& data, int32_t row, CpuAccess cpu)
     {
         constexpr rhi::Access k_Storage = rhi::Access::ShaderStorageRead | rhi::Access::ShaderStorageWrite;
+        constexpr rhi::Access k_Color = rhi::Access::ColorAttachmentRead | rhi::Access::ColorAttachmentWrite;
+        constexpr rhi::Access k_Depth = rhi::Access::DepthStencilAttachmentRead | rhi::Access::DepthStencilAttachmentWrite;
         ImageUsageBits usage = ImageUsageBits::Invalid;
 
         for (const PassUse& use : data.Uses)
@@ -340,6 +401,26 @@ namespace
             {
                 const bool sampled = (use.Scope.Accesses & rhi::Access::ShaderSampledRead) != rhi::Access::None;
                 const bool storage = (use.Scope.Accesses & k_Storage) != rhi::Access::None;
+
+                if ((use.Scope.Accesses & k_Color) != rhi::Access::None)
+                {
+                    usage |= ImageUsageBits::RenderTargetWrite;
+                }
+
+                if ((use.Scope.Accesses & k_Depth) != rhi::Access::None)
+                {
+                    usage |= ImageUsageBits::DepthWrite;
+                }
+
+                if ((use.Scope.Accesses & rhi::Access::TransferRead) != rhi::Access::None)
+                {
+                    usage |= ImageUsageBits::TransferSource;
+                }
+
+                if ((use.Scope.Accesses & rhi::Access::TransferWrite) != rhi::Access::None)
+                {
+                    usage |= ImageUsageBits::TransferDestination;
+                }
 
                 for (const StageImageUsage& stage : k_StageImageUsages)
                 {
@@ -456,7 +537,8 @@ namespace
         return count;
     }
 
-    rhi::ResourceFuture<GraphicsResource> CreateImage(GraphImpl& graph, int32_t row, std::string_view name)
+    rhi::ResourceFuture<GraphicsResource> CreateImage(GraphImpl& graph, int32_t row, std::string_view name,
+                                                      const ImageExtent& extent)
     {
         const CompiledData& data = graph.Compiled.Data();
         const FrozenResource& frozen = data.Frozen.Resources[row];
@@ -464,7 +546,7 @@ namespace
         const SizedResource& sized = data.Sized.Resources[row];
         const bool volume = sized.Dimension == lodestone::TextureDimension::Texture3D;
         const int32_t layers = std::max(sized.Layers, 1);
-        const int32_t mips = MipCountOf(declaration.Mips, sized.Extent);
+        const int32_t mips = MipCountOf(declaration.Mips, extent);
 
         ImageCreateInfo info{};
         info.Domain = ResourceDomain::GPUOnly;
@@ -472,9 +554,9 @@ namespace
         info.Type = ImageTypeOf(sized.Dimension);
         // CheckSupported refused a format with no ImageFormat
         info.Format = *ToImageFormat(declaration.Format);
-        info.Width = static_cast<uint32_t>(std::max(sized.Extent.Width, 1));
-        info.Height = static_cast<uint32_t>(std::max(sized.Extent.Height, 1));
-        info.Depth = volume ? static_cast<uint32_t>(std::max(sized.Extent.Depth, 1)) : 1u;
+        info.Width = static_cast<uint32_t>(std::max(extent.Width, 1));
+        info.Height = static_cast<uint32_t>(std::max(extent.Height, 1));
+        info.Depth = volume ? static_cast<uint32_t>(std::max(extent.Depth, 1)) : 1u;
         info.MipLevels = static_cast<uint32_t>(mips);
         info.ArrayLayers = static_cast<uint32_t>(layers);
         info.Name = name;
@@ -487,9 +569,68 @@ namespace
         return graph.Resources.CreateImage(info);
     }
 
-    // The resources this backend can create: buffers, images of a known extent, samplers. An image sized from a frame
-    // target waits for a later step, and a declared cube for a request (an imported cube is fine); a format with no ImageFormat or no WebGPU format cannot
-    // be created.
+    RealizeError CheckPass(const FrozenPass& pass, bool has_multi_draw)
+    {
+        // the other pass kinds have no draw form
+        if (IsMeshDraw(pass.Draw.Form))
+        {
+            return RealizeError::PassKindNotYet;
+        }
+
+        if (pass.Draw.Form == DrawForm::DrawIndirectCount && !has_multi_draw)
+        {
+            return RealizeError::DrawIndirectCountUnavailable;
+        }
+
+        const auto isPredicate = [](const FrozenUse& use)
+        {
+            return use.AsBuffer == BufferUse::Predicate;
+        };
+
+        if (pass.Predicate.Buffer.IsValid() || std::ranges::any_of(pass.Uses, isPredicate))
+        {
+            return RealizeError::ConditionalRenderingUnavailable;
+        }
+
+        // vertices are pulled, as in loom_vulkan
+        return pass.VertexBuffers.empty() ? RealizeError::Invalid : RealizeError::BindingNotYet;
+    }
+
+    RealizeError CheckTargets(const CompiledData& data, std::span<const FrameTargetBinding> bindings)
+    {
+        // LoomFrame holds a fixed count of targets
+        if (data.Frozen.FrameTargets.size() > k_LoomMaxFrameTargets)
+        {
+            return RealizeError::ResourceKindNotYet;
+        }
+
+        for (const FrozenFrameTarget& target : data.Frozen.FrameTargets)
+        {
+            const auto boundHere = [&target](const FrameTargetBinding& binding)
+            {
+                return binding.Key.Hash == target.Key.Hash;
+            };
+
+            const auto binding = std::ranges::find_if(bindings, boundHere);
+
+            if (binding == bindings.end())
+            {
+                return RealizeError::FrameTargetUnbound;
+            }
+
+            const std::optional<ImageFormat> format = ToImageFormat(binding->Target.Format());
+
+            if (!format.has_value() || !ToWgpuTextureFormat(*format).has_value())
+            {
+                return RealizeError::ResourceKindNotYet;
+            }
+        }
+
+        return RealizeError::Invalid;
+    }
+
+    // The resources this backend can create: buffers, images, samplers. A declared cube waits for a request (an imported
+    // cube is fine). A format with no ImageFormat or no WebGPU format cannot be created.
     RealizeError CheckResource(const CompiledData& data, int32_t row)
     {
         const FrozenResource& frozen = data.Frozen.Resources[row];
@@ -512,7 +653,8 @@ namespace
 
         const ImageDeclaration& declaration = data.Frozen.Images[frozen.DeclarationIndex].Declaration;
 
-        if (declaration.Extent.Kind == ExtentSource::Kind::Target)
+        // OnNoHistory::Clear is a queue write, which a depth format does not allow
+        if (declaration.NoHistoryAction == OnNoHistory::Clear && FormatClassOf(declaration.Format) == FormatClass::Depth)
         {
             return RealizeError::ResourceKindNotYet;
         }
@@ -548,17 +690,17 @@ namespace
             if (use.Resource == row)
             {
                 constexpr rhi::Access k_Storage = rhi::Access::ShaderStorageRead | rhi::Access::ShaderStorageWrite;
-                const bool compute = (use.Scope.Stages & rhi::PipelineStage::ComputeShader) != rhi::PipelineStage::None;
                 const bool uniform = (use.Scope.Accesses & rhi::Access::UniformRead) != rhi::Access::None;
                 const bool storage = (use.Scope.Accesses & k_Storage) != rhi::Access::None;
                 const bool indirect = (use.Scope.Accesses & rhi::Access::IndirectCommandRead) != rhi::Access::None;
 
-                if (compute && uniform)
+                // WebGPU has one usage for every shader stage, and one for both indirect forms
+                if (uniform)
                 {
                     usage |= BufferUsageBits::ComputeShaderUBO;
                 }
 
-                if (compute && storage)
+                if (storage)
                 {
                     usage |= BufferUsageBits::ComputeShaderUAV;
                 }
@@ -566,6 +708,26 @@ namespace
                 if (indirect)
                 {
                     usage |= BufferUsageBits::DispatchIndirect;
+                }
+
+                if ((use.Scope.Accesses & rhi::Access::IndexRead) != rhi::Access::None)
+                {
+                    usage |= BufferUsageBits::IndexInput;
+                }
+
+                if ((use.Scope.Accesses & rhi::Access::VertexAttributeRead) != rhi::Access::None)
+                {
+                    usage |= BufferUsageBits::VertexInput;
+                }
+
+                if ((use.Scope.Accesses & rhi::Access::TransferRead) != rhi::Access::None)
+                {
+                    usage |= BufferUsageBits::TransferSource;
+                }
+
+                if ((use.Scope.Accesses & rhi::Access::TransferWrite) != rhi::Access::None)
+                {
+                    usage |= BufferUsageBits::TransferDestination;
                 }
             }
         }
@@ -704,7 +866,7 @@ namespace
                 {
                     constants_placed = true;
                 }
-                else
+                else if (slot.BuiltIn != BuiltInBinding::LoomFrame)
                 {
                     slotValid = false;
                 }
@@ -721,6 +883,18 @@ namespace
                 }
             }
         }
+    }
+
+    lodestone::ShaderStageKind StagesOf(const CompiledPipeline& compiled) noexcept
+    {
+        uint32_t stages = 0u;
+
+        for (const CompiledStage& stage : compiled.Stages)
+        {
+            stages |= static_cast<uint32_t>(stage.Stage);
+        }
+
+        return static_cast<lodestone::ShaderStageKind>(stages);
     }
 
     RealizeError CreatePipeline(GraphImpl& graph, int32_t pipeline_index, const CompiledPipeline& compiled,
@@ -749,7 +923,7 @@ namespace
             {
                 wgpu::BindGroupLayoutEntry entry{};
                 entry.binding = compiled.ConstantsBinding;
-                entry.visibility = wgpu::ShaderStage::Compute;
+                entry.visibility = ToWgpuShaderStages(StagesOf(compiled));
                 entry.buffer.type = wgpu::BufferBindingType::Uniform;
                 entry.buffer.hasDynamicOffset = false;
                 entries.push_back(entry);
@@ -785,26 +959,37 @@ namespace
 
         const auto stage = std::ranges::find_if(compiled.Stages, isCompute);
 
-        if (stage == compiled.Stages.end() || stage->ShaderCode.empty())
+        if (stage == compiled.Stages.end())
+        {
+            return CreateRenderPipeline(graph, pipeline_index, compiled, pipeline);
+        }
+
+        return CreateComputePipeline(graph, pipeline_index, *stage, pipeline);
+    }
+
+    RealizeError CreateComputePipeline(GraphImpl& graph, int32_t pipeline_index, const CompiledStage& stage,
+                                       const PipelineRuntime& pipeline)
+    {
+        if (stage.ShaderCode.empty())
         {
             return RealizeError::ShaderCreateFailed;
         }
 
         wgpu::ShaderSourceWGSL source{};
-        source.code = WgslSource(*stage);
+        source.code = WgslSource(stage);
         wgpu::ShaderModuleDescriptor moduleInfo{};
         moduleInfo.nextInChain = &source;
-        pipeline.Module = graph.Device.CreateShaderModule(&moduleInfo);
+        const wgpu::ShaderModule shaderModule = graph.Device.CreateShaderModule(&moduleInfo);
 
-        if (!pipeline.Module)
+        if (!shaderModule)
         {
             return RealizeError::ShaderCreateFailed;
         }
 
         wgpu::ComputePipelineDescriptor pipelineInfo{};
         pipelineInfo.layout = pipeline.Layout;
-        pipelineInfo.compute.module = pipeline.Module;
-        pipelineInfo.compute.entryPoint = std::string_view{ stage->EntryPoint };
+        pipelineInfo.compute.module = shaderModule;
+        pipelineInfo.compute.entryPoint = std::string_view{ stage.EntryPoint };
 
         // the browser compiles off the main thread; a validation or compile error comes back here, not at Realize
         const std::shared_ptr<PipelineResults> results = graph.Results;
@@ -834,18 +1019,18 @@ namespace
     void CreateHistoryCopies(GraphImpl& graph)
     {
         const CompiledData& data = graph.Compiled.Data();
-        const int32_t rowCount = static_cast<int32_t>(data.Frozen.Resources.size());
+        // the frame targets' rows are between the resource rows and the extra copies
         graph.ExtraCopies.clear();
-        graph.ExtraCopies.reserve(data.CopyRows.size() - static_cast<size_t>(rowCount));
+        graph.ExtraCopies.reserve(data.CopyRows.size() - static_cast<size_t>(data.RowCount));
 
-        for (int32_t copy = rowCount; copy < static_cast<int32_t>(data.CopyRows.size()); ++copy)
+        for (int32_t copy = data.RowCount; copy < static_cast<int32_t>(data.CopyRows.size()); ++copy)
         {
             const int32_t row = data.CopyRows[copy];
             const FrozenResource& frozen = data.Frozen.Resources[row];
             const std::string name = std::format("{}#{}", frozen.Key.Name, copy - data.ExtraCopyBase[row] + 1);
 
-            // an unused row has no copies; the empty entry keeps the copy indices
-            if (data.UnusedRows[row] != 0u)
+            // an unused row has no copies, and Tick makes an OfTarget image; the empty entry keeps the copy indices
+            if (data.UnusedRows[row] != 0u || IsTargetSized(data, row))
             {
                 graph.ExtraCopies.emplace_back();
                 continue;
@@ -853,7 +1038,7 @@ namespace
 
             if (frozen.Kind == ResourceKind::Image)
             {
-                graph.ExtraCopies.push_back(CreateImage(graph, row, name));
+                graph.ExtraCopies.push_back(CreateImage(graph, row, name, data.Sized.Resources[row].Extent));
             }
             else
             {

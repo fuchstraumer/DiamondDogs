@@ -4,6 +4,8 @@ ADD_INTEGRATION_TEST(LoomTriangleTest
     "main.cpp"
     "../LoomDrawTest/LoomDrawGraph.hpp"
     "../LoomDrawTest/LoomDrawGraph.cpp"
+    "../LoomDrawTest/LoomDrawPasses.hpp"
+    "../LoomDrawTest/LoomDrawPasses.cpp"
     "../fixtures/FrameLimit.hpp"
     "../fixtures/FrameLimit.cpp"
     "../fixtures/ResizeTest.hpp"

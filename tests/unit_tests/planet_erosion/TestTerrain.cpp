@@ -51,6 +51,7 @@ namespace test_terrain
         terrain.WaterSource.assign(count, 0.0f);
         terrain.RockLayer.assign(count, 0u);
         terrain.StrataIndex.assign(count, 0u);
+        terrain.FillIndex.assign(count, 0u);
         terrain.PrevOutlet.assign(count, 0u);
         const float rain = (seed % 2u == 0u) ? 1.0e6f : 2.0e4f;
 

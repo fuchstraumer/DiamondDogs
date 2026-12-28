@@ -1,4 +1,4 @@
-"""Physics tests (C1 to C14) for PlanetContinuumSphere: mass, water, a rigid turn, the assembly of the solver's matrix, wear, strain, shelf rock, uplift, the ages of land, saved frames, terranes, checkpoints, a new order, and desert time.
+"""Physics tests (C1 to C16) for PlanetContinuumSphere: mass, water, a rigid turn, the assembly of the solver's matrix, wear, strain, shelf rock, uplift, the ages of land, saved frames, terranes, checkpoints, a new order, desert time, and the flow of the lower crust.
 
 Each test makes its own small runs and compares them with an exact answer or a second derivation. Prints a table, and exits 0 if every
 test passes or 1 otherwise. Names on the command line select tests: test_tectonics.py c1 c3
@@ -532,6 +532,56 @@ def test_c14_desert_time_matches_the_frames() -> TestResult:
     )
 
 
+def test_c15_the_lower_crust_heats_and_cools() -> TestResult:
+    # Crust that is squeezed gets a hot layer, and the layer fades in T^2 / (pi^2 kappa): 10 My under 50 km. The field is rebuilt from the
+    # frames, where no lava falls. The run is short, so rock stays close to its cell.
+    t0 = time.perf_counter()
+    out_dir = run_planet("c15_heat", [f"--planet={OUR_PLANET.as_posix()}", "--order=5", "--span-my=8", "--capture-every-my=1", "--wear=0"])
+    channels = load_channels(out_dir)
+    times = np.array([frame["t_my"] for frame in load_frames(out_dir)["frames"]])
+    thick, squeeze = channels["T"], -channels["vel_div"]
+    want = np.zeros(thick.shape[1])
+
+    for i, step_my in enumerate(np.diff(times)):
+        tau = np.maximum(thick[i + 1], 1.0) ** 2 / (math.pi**2 * 8.0e-7 * 1.0e-6 * 3.15576e13)
+        kept = np.exp(-step_my / tau)
+        rate = 0.5 * (squeeze[i + 1] + (squeeze[i] if i > 0 else squeeze[1]))
+        want = np.maximum((want * kept) + (rate * tau * (1.0 - kept)), 0.0)
+
+    near = nearest_four(cell_places(5))
+    inland = (thick.min(axis=0)[near].min(axis=1) > 21.0) & (channels["volc"].max(axis=0)[near].max(axis=1) < 0.05)
+    cells = inland & (thick.min(axis=0) > 25.0) & (want > 0.005)
+    heat = channels["crust_heat"][-1] / np.maximum(thick[-1], 1.0)
+    slope = float((heat[cells] * want[cells]).sum() / (want[cells] ** 2).sum())
+    agree = float(np.corrcoef(heat[cells], want[cells])[0, 1])
+    return TestResult(
+        name="C15 The lower crust heats and cools",
+        passed=cells.sum() >= 200 and abs(slope - 1.0) <= 0.1 and agree >= 0.95,
+        measured=f"{int(cells.sum())} cells, field / rule {slope:.3f}, correlation {agree:.3f}",
+        target=">= 200 cells, 1 +- 0.1, >= 0.95",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
+def test_c16_cold_crust_does_not_flow() -> TestResult:
+    # Thick crust that nothing squeezes keeps its shape: with a slow mantle a run with the flow and a run without it must agree where the crust
+    # is cold. Under a fast mantle the flow must still move crust in hot belts.
+    t0 = time.perf_counter()
+    moved = {}
+    flags = [f"--planet={OUR_PLANET.as_posix()}", "--order=5", "--span-my=60", "--capture-every-my=20", "--wear=0", "--start-thick-spread-km=15", "--drive-hotspots=0", "--drive-lips=0"]
+    for name, speed in (("cold", 0.1), ("hot", 2.0)):
+        thick = [load_channels(run_planet(f"c16_{name}_{flow}", [*flags, f"--drive-speed={speed}", f"--channel-scale={flow}"]))["T"][-1] for flow in (1, 0)]
+        high = np.maximum(*thick) > 45.0
+        moved[name] = (int(high.sum()), float(np.abs(thick[0] - thick[1])[high].mean()) if high.any() else 0.0)
+    return TestResult(
+        name="C16 Cold crust does not flow",
+        passed=min(moved["cold"][0], moved["hot"][0]) >= 100 and moved["cold"][1] <= 0.2 and moved["hot"][1] >= 0.5,
+        measured=f"the flow changes thick crust by {moved['cold'][1]:.2f} km under a slow mantle ({moved['cold'][0]} cells), by {moved['hot'][1]:.2f} km under a fast one ({moved['hot'][0]})",
+        target="<= 0.2 km, >= 0.5 km, >= 100 cells each",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
 def nested_places(order: int) -> tuple[np.ndarray, np.ndarray]:
     # column and row in its face of each cell, from the bits of the nested number
     cell = np.arange(1 << (2 * order))
@@ -565,7 +615,7 @@ def main() -> int:
              test_c6_wear_takes_old_cracks, test_c7_wear_takes_shelf_rock,
              test_c8_squeezed_crust_rises, test_c9_ages_of_land_and_heat, test_c10_saving_changes_nothing, test_c11_terranes_are_pieces_of_crust,
              test_c12_a_checkpoint_goes_on, test_c13_a_new_order_keeps_the_planet,
-             test_c14_desert_time_matches_the_frames]
+             test_c14_desert_time_matches_the_frames, test_c15_the_lower_crust_heats_and_cools, test_c16_cold_crust_does_not_flow]
     wanted = sys.argv[1:]
 
     if wanted:

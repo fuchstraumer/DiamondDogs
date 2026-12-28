@@ -60,6 +60,7 @@ namespace
             .RockLayer = terrain.RockLayer,
             .Strata = strata,
             .StrataIndex = terrain.StrataIndex,
+            .FillIndex = terrain.FillIndex,
             .PrevOutlet = terrain.PrevOutlet,
         };
     }
@@ -297,6 +298,7 @@ namespace
             .RockLayer = rock,
             .Strata = {},
             .StrataIndex = {},
+            .FillIndex = {},
             .PrevOutlet = noOutlet,
         };
         const LakeParams params

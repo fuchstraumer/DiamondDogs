@@ -1,6 +1,6 @@
 # Tile viewer
 
-A small globe in the browser that zooms from the whole planet down to the finest erosion tiles. It is a test tool for the tile tree (erosion README, "A tree of tiles"), not the engine's viewer.
+A small globe in the browser that zooms from the whole planet down to the finest erosion tiles. It is a test tool for the tile tree (erosion README, "Cascade Levels, Borders, Anchoring, and Tile Trees"), not the engine's viewer.
 
 ```powershell
 py -3.13 applications/PlanetGen/scripts/tile_viewer/server.py build/planetgen_captures/runs/tiles

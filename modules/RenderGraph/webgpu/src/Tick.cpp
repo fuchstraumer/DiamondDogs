@@ -1,11 +1,14 @@
 #include "Tick.hpp"
 #include "Declarations.hpp"
+#include "DrawRecording.hpp"
 #include "FramePlan.hpp"
 #include "GraphImpl.hpp"
 #include "LoomDiagnostic.hpp"
 #include "LoomError.hpp"
 #include "LoomFormats.hpp"
+#include "LoomFrame.hpp"
 #include "LoomGraph.hpp"
+#include "PassTimers.hpp"
 #include "Records.hpp"
 #include "ResourceContextWebGpu.hpp"
 #include "ResourceFuture.hpp"
@@ -66,6 +69,16 @@ namespace
     ImportMismatch CheckImport(const CompiledData& data, int32_t row, const ResourceDescription& description);
     void ReportMismatch(GraphImpl& graph, int32_t row, const ImportMismatch& mismatch);
 
+    // The bytes of ParamsBytes that this Tick changed: [Begin, End), and empty when Begin >= End
+    struct ByteRange
+    {
+        size_t Begin{ SIZE_MAX };
+        size_t End{ 0u };
+    };
+
+    // Copies `bytes` to `offset`, and grows `changed` over them when they differ from what is there
+    void StageBytes(std::span<std::byte> staged, size_t offset, std::span<const std::byte> bytes, ByteRange& changed);
+
     // True when the group was never built, or one of its slots' rows has a newer epoch than the build saw.
     bool GroupIsStale(const GraphImpl& graph, int32_t pass_index, int32_t phase, int32_t group);
     void BuildGroup(GraphImpl& graph, int32_t pass_index, int32_t phase, int32_t group);
@@ -76,14 +89,14 @@ namespace
     void RecordBufferClears(const GraphImpl& graph, const wgpu::CommandEncoder& encoder);
     // Zeroes every mip and layer of each image copy in plan.Clears, with a queue write that precedes the submit.
     void ClearImages(GraphImpl& graph);
+    // Begins the compute pass that `pass_index` starts, with that pass's timestamps when the graph has timers
+    wgpu::ComputePassEncoder BeginComputePass(const GraphImpl& graph, const wgpu::CommandEncoder& encoder, int32_t pass_index);
     void RecordDispatch(GraphImpl& graph,
                         const wgpu::ComputePassEncoder& compute_pass,
                         int32_t pass_index,
                         int32_t& bound_pipeline);
     bool WritesUse(const PassUse& use);
     uint32_t MipExtent(int32_t base, uint32_t mip);
-    int32_t PhaseOf(int32_t phase, int64_t frame_index) noexcept;
-
 }
 
 // Spec 5.1 step 2. LM701 and LM702 are reported once per epoch.
@@ -115,7 +128,8 @@ void PollPipelines(GraphImpl& graph)
 
         if (state == PipelineReadiness::Ready)
         {
-            graph.Pipelines[pipeline].Pipeline = std::move(results.Made[pipeline]);
+            graph.Pipelines[pipeline].Compute = std::move(results.Made[pipeline]);
+            graph.Pipelines[pipeline].Render = std::move(results.MadeRender[pipeline]);
         }
         else if (state == PipelineReadiness::Failed)
         {
@@ -244,23 +258,53 @@ void FlushHostRows(GraphImpl& graph)
 void UploadParams(GraphImpl& graph)
 {
     const CompiledData& data = graph.Compiled.Data();
+    ByteRange changed;
+
+    if (graph.HasLoomFrame)
+    {
+        graph.FrameConstants.Time = static_cast<float>(graph.TimeSeconds);
+        graph.FrameConstants.FrameIndex = static_cast<uint32_t>(graph.FrameIndex);
+        graph.FrameConstants.TargetCount = static_cast<uint32_t>(graph.Targets.size());
+
+        for (size_t target = 0u; target < graph.Targets.size(); ++target)
+        {
+            graph.FrameConstants.Targets[target] = TargetInfoOf(graph.Targets[target].Extents);
+        }
+
+        StageBytes(graph.ParamsBytes, 0u, std::as_bytes(std::span{ &graph.FrameConstants, 1u }), changed);
+    }
 
     for (const int32_t passIndex : graph.Plan.Runs)
     {
         const int32_t params = data.Passes[passIndex].Params;
+
+        // a Record pass has no params, and no pipeline
+        if (params < 0)
+        {
+            continue;
+        }
+
         const PassRuntime& pass = graph.Passes[passIndex];
         const CompiledPipeline& pipeline = data.Pipelines[data.LaidOut.Passes[passIndex].Pipeline];
 
-        if (pipeline.ConstantsDelivery == lodestone::EntryPointConstantsDelivery::UniformBuffer && params >= 0)
+        if (pipeline.ConstantsDelivery == lodestone::EntryPointConstantsDelivery::UniformBuffer)
         {
-            // a write is a whole number of 4-byte words, and the block is padded to the slice's size
             const std::span<const std::byte> bytes = graph.Params.Bytes(params);
-            const size_t sliceSize = static_cast<size_t>(pass.ParamsSize);
-            std::fill_n(graph.ParamsScratch.begin(), sliceSize, std::byte{ 0 });
-            std::memcpy(graph.ParamsScratch.data(), bytes.data(), std::min(bytes.size(), sliceSize));
-            graph.Queue.WriteBuffer(graph.ParamsBuffer, pass.ParamsOffset, graph.ParamsScratch.data(), sliceSize);
+            const size_t used = std::min(bytes.size(), static_cast<size_t>(pass.ParamsSize));
+            StageBytes(graph.ParamsBytes, static_cast<size_t>(pass.ParamsOffset), bytes.first(used), changed);
         }
     }
+
+    if (changed.Begin >= changed.End)
+    {
+        return;
+    }
+
+    // a write is a whole number of 4-byte words. A slice starts on one, and is padded to one
+    constexpr size_t k_WordBytes = 4u;
+    const size_t end = (changed.End + k_WordBytes - 1u) / k_WordBytes * k_WordBytes;
+    const std::byte* const bytes = graph.ParamsBytes.data() + changed.Begin;
+    graph.Queue.WriteBuffer(graph.ParamsBuffer, changed.Begin, bytes, end - changed.Begin);
 }
 
 void UpdateBindGroups(GraphImpl& graph)
@@ -304,25 +348,57 @@ bool SubmitFrame(GraphImpl& graph)
         return false;
     }
 
-    // OnNoHistory::Clear: the clears come before every run
+    // OnNoHistory::Clear and a target's Clear fallback: the clears come before every run
     RecordBufferClears(graph, encoder);
+    RecordTargetClears(graph, encoder);
 
-    // Every pass is a compute dispatch, so one compute pass holds them all: the runs are in level order, so level k is
-    // recorded back-to-back before level k + 1, and Dawn orders the storage writes and reads between dispatches.
-    wgpu::ComputePassEncoder computePass = encoder.BeginComputePass();
-
-    if (!computePass)
-    {
-        return false;
-    }
-
+    // Dispatches that follow each other share one compute pass, and a pass of another kind ends it. With timers, each
+    // dispatch has a compute pass of its own, because WebGPU times whole encoders. The runs are in level order, and Dawn
+    // orders the writes and reads between them.
+    wgpu::ComputePassEncoder computePass;
     int32_t boundPipeline = -1;
+
     for (const int32_t passIndex : graph.Plan.Runs)
     {
-        RecordDispatch(graph, computePass, passIndex, boundPipeline);
+        const PassKind kind = data.Passes[passIndex].Kind;
+        const bool sharesPass = kind == PassKind::Dispatch && !graph.Timers;
+
+        if (computePass && !sharesPass)
+        {
+            computePass.End();
+            computePass = nullptr;
+        }
+
+        if (kind == PassKind::Dispatch)
+        {
+            if (!computePass)
+            {
+                computePass = BeginComputePass(graph, encoder, passIndex);
+                boundPipeline = -1;
+            }
+
+            RecordDispatch(graph, computePass, passIndex, boundPipeline);
+        }
+        else if (kind == PassKind::Draw)
+        {
+            RecordDraw(graph, encoder, passIndex);
+        }
+        else
+        {
+            RecordCallback(graph, encoder, passIndex);
+        }
     }
 
-    computePass.End();
+    if (computePass)
+    {
+        computePass.End();
+    }
+
+    if (graph.Timers)
+    {
+        graph.Timers->Resolve(encoder, graph.FrameIndex, graph.Plan.Runs);
+    }
+
     const wgpu::CommandBuffer commandBuffer = encoder.Finish();
 
     if (!commandBuffer)
@@ -331,7 +407,12 @@ bool SubmitFrame(GraphImpl& graph)
     }
 
     graph.Queue.Submit(1u, &commandBuffer);
-    static_cast<void>(data);
+
+    if (graph.Timers)
+    {
+        graph.Timers->MapResults();
+    }
+
     return true;
 }
 
@@ -346,8 +427,12 @@ void MarkContents(GraphImpl& graph)
 
     for (const int32_t copy : graph.Plan.Clears)
     {
-        graph.Sync[copy].HasContents = true;
-        --graph.EmptyCopyCount;
+        // a frame target can clear again every Tick
+        if (!graph.Sync[copy].HasContents)
+        {
+            graph.Sync[copy].HasContents = true;
+            --graph.EmptyCopyCount;
+        }
     }
 
     for (const int32_t passIndex : graph.Plan.Runs)
@@ -364,7 +449,7 @@ void MarkContents(GraphImpl& graph)
                 if (!graph.Sync[copyIdx].HasContents)
                 {
                     graph.Sync[copyIdx].HasContents = true;
-                    ++graph.EmptyCopyCount;
+                    --graph.EmptyCopyCount;
                 }
             }
         }
@@ -567,6 +652,20 @@ namespace
         graph.Sink.Report(diag);
     }
 
+    void StageBytes(std::span<std::byte> staged, size_t offset, std::span<const std::byte> bytes, ByteRange& changed)
+    {
+        std::byte* const target = staged.data() + offset;
+
+        if (bytes.empty() || std::memcmp(target, bytes.data(), bytes.size()) == 0)
+        {
+            return;
+        }
+
+        std::memcpy(target, bytes.data(), bytes.size());
+        changed.Begin = std::min(changed.Begin, offset);
+        changed.End = std::max(changed.End, offset + bytes.size());
+    }
+
     bool GroupIsStale(const GraphImpl& graph, int32_t pass_index, int32_t phase, int32_t group)
     {
         const CompiledData& data = graph.Compiled.Data();
@@ -640,6 +739,15 @@ namespace
                 graph.EntryScratch.push_back(entry);
                 pass.WrittenEpochs[(static_cast<size_t>(phase) * bound.SlotCount) + slotOffset] = graph.States[row].Epoch;
             }
+            else if (std::cmp_equal(slot.Group, group) && slot.BuiltIn == BuiltInBinding::LoomFrame)
+            {
+                wgpu::BindGroupEntry entry{};
+                entry.binding = slot.Binding;
+                entry.buffer = graph.ParamsBuffer;
+                entry.offset = 0u;
+                entry.size = sizeof(LoomFrameConstants);
+                graph.EntryScratch.push_back(entry);
+            }
         }
 
         const bool hasConstants = compiled.ConstantsDelivery == lodestone::EntryPointConstantsDelivery::UniformBuffer &&
@@ -696,7 +804,7 @@ namespace
 
         for (const int32_t copy : graph.Plan.Clears)
         {
-            if (data.Frozen.Resources[data.CopyRows[copy]].Kind != ResourceKind::Image)
+            if (!IsImageRow(data, data.CopyRows[copy]))
             {
                 encoder.ClearBuffer(rhi::UnwrapWebGpuBuffer(FutureOfCopy(graph, copy).Get()), 0u, wgpu::kWholeSize);
             }
@@ -709,7 +817,8 @@ namespace
 
         for (const int32_t copy : graph.Plan.Clears)
         {
-            if (data.Frozen.Resources[data.CopyRows[copy]].Kind == ResourceKind::Image)
+            // RecordTargetClears clears a frame target
+            if (IsImageRow(data, data.CopyRows[copy]) && !IsFrameTargetRow(data, copy))
             {
                 const GraphicsResource& object = FutureOfCopy(graph, copy).Get();
                 const ResourceDescription& description = FutureOfCopy(graph, copy).Description();
@@ -752,6 +861,14 @@ namespace
         }
     }
 
+    wgpu::ComputePassEncoder BeginComputePass(const GraphImpl& graph, const wgpu::CommandEncoder& encoder, int32_t pass_index)
+    {
+        const std::optional<wgpu::PassTimestampWrites> timestamps = graph.Timers ? graph.Timers->WritesOf(pass_index) : std::nullopt;
+        wgpu::ComputePassDescriptor info{};
+        info.timestampWrites = timestamps.has_value() ? &*timestamps : nullptr;
+        return encoder.BeginComputePass(&info);
+    }
+
     void RecordDispatch(GraphImpl& graph,
                         const wgpu::ComputePassEncoder& compute_pass,
                         int32_t pass_index,
@@ -761,17 +878,16 @@ namespace
         const LaidOutPass& laidOut = data.LaidOut.Passes[pass_index];
         const PipelineRuntime& pipeline = graph.Pipelines[laidOut.Pipeline];
         const PassRuntime& pass = graph.Passes[pass_index];
-        const int32_t phase = PhaseOf(pass.Phases, graph.FrameIndex);
 
         if (laidOut.Pipeline != bound_pipeline)
         {
-            compute_pass.SetPipeline(pipeline.Pipeline);
+            compute_pass.SetPipeline(pipeline.Compute);
             bound_pipeline = laidOut.Pipeline;
         }
 
         for (int32_t group = 0; group < pass.GroupCount; ++group)
         {
-            compute_pass.SetBindGroup(static_cast<uint32_t>(group), pass.BindGroups[static_cast<size_t>(phase) * pass.GroupCount + group]);
+            compute_pass.SetBindGroup(static_cast<uint32_t>(group), BindGroupOf(pass, group, graph.FrameIndex));
         }
 
         const LaidOutDispatch& dispatch = laidOut.Dispatch;
@@ -779,8 +895,8 @@ namespace
         if (dispatch.Source == GroupCountSource::Indirect)
         {
             const FrozenDispatch& frozen = data.Frozen.Passes[pass_index].Dispatch;
-            const wgpu::Buffer buffer = rhi::UnwrapWebGpuBuffer(graph.Rows[frozen.Resource.Value].Future.Get());
-            compute_pass.DispatchWorkgroupsIndirect(buffer, static_cast<uint64_t>(frozen.ArgumentOffset));
+            compute_pass.DispatchWorkgroupsIndirect(BufferOfRow(graph, frozen.Resource.Value),
+                                                    static_cast<uint64_t>(frozen.ArgumentOffset));
             return;
         }
 
@@ -806,11 +922,6 @@ namespace
     uint32_t MipExtent(int32_t base, uint32_t mip)
     {
         return std::max(static_cast<uint32_t>(std::max(base, 1)) >> mip, 1u);
-    }
-
-    int32_t PhaseOf(int32_t phases, int64_t frame_index) noexcept
-    {
-        return phases == 1 ? 0 : static_cast<int32_t>(frame_index % phases);
     }
 
 }

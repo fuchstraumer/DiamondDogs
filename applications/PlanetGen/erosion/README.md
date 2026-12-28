@@ -20,7 +20,8 @@ Where a physical scaling law applies, the program scales these Earth values by t
 
 | Flag | Default | Role |
 |---|---|---|
-| `--base-k` | `1.4e-5` | Bedrock fluvial erodibility on Earth (scaled by $g / g_\oplus$ into `river_k`). |
+| `--base-k` | `4e-6` | Bedrock fluvial erodibility on Earth: the incision rate at a steepness of 250 m (scaled by $(g / g_\oplus)^n$ into `river_k`). Set together with `--stream-n`. |
+| `--stream-n` | `2` | Power $n$ of the steepness in the river law (`1` = linear). |
 | `--rebound` | `1` | Flexural isostatic rebound multiplier (`1` = physical, `0` = off). |
 | `--rock-contrast`, `--fault-softness` | `1.8`, `1` | Lithology strength spread (pivoted at `0.5`) and old-fault softening scale. |
 | `--basement-grade` | `0.5` | Depth-based metamorphic hardening of exhumed basement (`0` = off, `1` = full table). |
@@ -35,7 +36,7 @@ Where a physical scaling law applies, the program scales these Earth values by t
 
 ### Coupled Dial Groups
 
-Landscape equilibrium depends on four coupled ratios rather than individual dials. Tune one dial per group and hold the others fixed:
+Landscape equilibrium depends on four coupled ratios rather than individual dials. Tune one dial per group and hold the others fixed (the numbers were measured with the linear law, `--stream-n=1`):
 
 1. **Master clock (`K`, uplift, creep, soil rate, span):** Halving all four rates while doubling runtime produces the same landscape (mean height within 0.4%).
 2. **Net fluvial incision ($K / (1 + G)$):** Rivers re-erode deposited silt, so `K = 1.4e-5` with `G = 1`, `7e-6` with `G = 0`, and `2.1e-5` with `G = 2` match within 6–10%.
@@ -46,7 +47,7 @@ Landscape equilibrium depends on four coupled ratios rather than individual dial
 
 | Parameter | Default | Basis |
 |---|---|---|
-| Steps × `dt` | `500 × 15,000 yr` (7.5 My) | Baseline run span (`--fine-response-times` = `9`; use `≤ 8` for 6-level tile trees). |
+| Steps × `dt` | `500 × 15,000 yr` (7.5 My) | Baseline run span (`--fine-response-times` = `2.6`: 0.65 My per level on Earth, so a 6-level tile tree needs 3.9 My). |
 | Diffusivity (L0 / fine) | `0.3` / `0.01 m²/yr` | L0 proxies unresolved sub-1 km hillslopes; fine uses upper physical soil-creep range. |
 | Channel head (`--channel-head-c-m2` / `-km2`) | `4500 m²` / `1 km²` | Montgomery & Dietrich threshold plus plain-river area floor. |
 | MFD exponent / `--sediment-k-factor` / `--deposition-g` | `1.1` / `4` / `1` | Flow split, loose-sediment erodibility, Yuan et al. (2019) settling number. |
@@ -60,7 +61,7 @@ Landscape equilibrium depends on four coupled ratios rather than individual dial
 ### Verification
 
 - **Fast sanity check (18 s):** `py -3.13 applications/PlanetGen/scripts/erosion/quick_check.py "<label>"` (verifies `dt`, cell-size, directional, and thin-soil invariance).
-- **Pass test suite (~30–100 s):** `py -3.13 applications/PlanetGen/scripts/erosion/test_erosion_passes.py` (pass IDs like `t7 t43` to filter; covers mass balance, exact 1D/lake/rebound solutions, symmetry, and defaults).
+- **Pass test suite (~30–100 s):** `py -3.13 applications/PlanetGen/scripts/erosion/test_erosion_passes.py` (pass IDs like `t7 t43` to filter; covers mass balance, exact 1D/lake/rebound solutions, symmetry, the steepness power (T48), layered basin fill (T47), and defaults). Tests that compare against a linear law pass `--stream-n=1`.
 - **C++ unit tests:** `planet_erosion_tests` (includes bit-exact lake-solver parity against `ReferenceLakes.cpp` on 1500 random terrains, `test_erosion_rebound.cpp`, `test_erosion_inherited_lakes.cpp`, `test_erosion_volcanoes.cpp`, anchor, mud, and fold tests).
 - **FFT self-test:** `PlanetErosionPatch --fft-selftest=<dir> [--validation-full]`, then `py -3.13 applications/PlanetGen/erosion/fft_check.py <dir>`.
 
@@ -88,7 +89,7 @@ Landscape equilibrium depends on four coupled ratios rather than individual dial
 
 Reads the planet descriptor from `patch_meta.json` (absent = Earth; parent and patch must share one planet):
 
-- **Rivers:** Both `river_k` and `G` scale linearly with $g / g_\oplus$ (for $n = 1$, incision $\propto \tau^{3/2} \propto g q S$; scaling $G \propto g$ keeps coarse-bedload capacity $K / G$ gravity-independent per Meyer-Peter & Müller). Fine-level durations scale as `--fine-response-times / river_k` so low-gravity worlds reach equal equilibrium progress.
+- **Rivers:** Both `river_k` and `G` scale with $(g / g_\oplus)^n$, where $n$ is `--stream-n` (for $n = 1$, incision $\propto \tau^{3/2} \propto g q S$; scaling $G$ with `K` keeps coarse-bedload capacity $K / G$ gravity-independent per Meyer-Peter & Müller). Fine-level durations scale as `--fine-response-times / river_k` so low-gravity worlds reach equal equilibrium progress.
 - **Ice, atmosphere, and crust:** Ice deformation scales as $g^3$; stress and 2000 m caps scale as $1 / g$. Rebound densities (2800 kg/m³ crust, 2200 kg/m³ sediment vs. mantle), flexural rigidity ($T_e$), and lapse rate (driving snowline, frost band, and lake evaporation) come from the descriptor.
 
 ### Cascade Levels, Borders, Anchoring, and Tile Trees
@@ -102,13 +103,18 @@ Reads the planet descriptor from `patch_meta.json` (absent = Earth; parent and p
 
 ### Fluvial Incision, S1 Sediment, Hillslopes, and Coasts
 
-- **Single-`K` stream power:** Uses one `river_k` across all resolutions, linear in slope ($n = 1$) with goSPL MFD weighting ($A^m w$, `--area-passes=256`). Above `--headwater-m` (156.25 m), `StreamAreaRoot` integrates sub-cell knickpoint crossing time $\int ds / (K\sqrt{A})$, distinguishing confined rivers from parallel `--headwater-m`-wide hillslope lanes using cross-flow neighbors.
+- **Steepness-power incision (`--stream-n`, `NewtonStreamStep`):** With steepness $s = \sqrt{A}\,S$ in metres,
+
+  $$\text{cut} = K\,s \left(\frac{s}{250\text{ m}}\right)^{n - 1}$$
+
+  so `K` is the rate at $s = 250$ m for any $n$. Each cell takes one Newton step per solver sweep. The cut is convex, so the steps come down to the answer; taking the power from the start of the step would limit a cliff to one cell of retreat per step. $n = 1$ is the linear law, bit-exact with the earlier solver.
+- **Single-`K` stream power:** Uses one `river_k` across all resolutions with goSPL MFD weighting ($A^m w$, `--area-passes=256`). Above `--headwater-m` (156.25 m), `StreamAreaRoot` integrates sub-cell knickpoint crossing time $\int ds / (K\sqrt{A})$, distinguishing confined rivers from parallel `--headwater-m`-wide hillslope lanes using cross-flow neighbors.
 - **Channel head & soil-vs-rock incision:** Incision ramps smoothly above $\max(A S^2 / C_\text{crit}, A / A_\text{crit})$ (`4500 m²`, `1 km²`). Loose sediment erodes at `4K` (`--sediment-k-factor`): each cell cuts to $\max(h_\text{soil}, h_\text{rock\_shifted})$, where the rock solve pre-lowers the surface by $s(1 - 1/4)$ so thin soil never accelerates bedrock cutting across the whole step. Lake cells are spared from cutting only where water depth exceeds prior-step `SiltDrop` (allowing rivers to cut through self-deposited silt dams).
 - **S1 sediment transport (`--deposition-g`, Yuan et al. 2019):** Single-grain flux routes down the MFD graph via warm-started Jacobi (`ErosionSedFluxJacobiTileCS`):
 
   $$Q_{s,\text{out}} = \frac{Q_{s,\text{in}} + E a}{1 + G a / Q}, \qquad D a = (Q_{s,\text{in}} + E a) \frac{G a}{Q + G a}$$
 
-  `ErosionSedDepositCS` adds non-negative $D\,dt$, offsetting same-step bedrock cut on the same cell first so net-erosional rivers run on bare rock ($k_{sn} = (1 + G) U / K$). Ocean and border cells act as sinks.
+  `ErosionSedDepositCS` adds non-negative $D\,dt$, offsetting same-step bedrock cut on the same cell first so net-erosional rivers run on bare rock ($k_{sn} = (1 + G) U / K$ with the linear law). Ocean and border cells act as sinks.
 - **Roering nonlinear creep, soil limit, and talus (`ErosionDiffuseCS`):** Face flux follows Roering et al. (1999), $q = D S / (1 - (S/S_c)^2)$ capped at $r = S / S_c = 0.95$, using face-averaged diffusivity $0.5(D_i + D_j)$, zero-flux patch borders, and explicit substeps sized from the flux Jacobian $D(1+r^2)/(1-r^2)^2$ (CFL `0.20`). Small updates (< 64 ulps) apply unbiased stochastic rounding (`AddUnbiased`). With `--soil-rate > 0`, bare rock converts to soil at $\le \text{soil\_rate} \cdot D_\text{mult} \cdot e^{-s/0.5\text{ m}}$ and only soil creeps (one directional vector capped at 1/4 cell soil per substep); hard rock stands up to `--cliff-angles` (50° granite/sandstone, 55° limestone/welded ash, 58° basalt). Talus relaxes bedrock steps above $S_c$ independently of sediment.
 - **Lateral, fans, and waves:** Lateral erosion acts on rivers $\ge 50\text{ km}^2$ (65% enters S1, 35% becomes floodplain; scaled by `dt / 15 kyr`). Alluvial fans (`ErosionCoastalCS`) spread sediment down surface height where slope $< 0.14$ (≤ 1/4 donor per face). Coastal waves cut ground $< 420$ m down to a `-5 m` wave base (submerged cells require $\ge 2$ open-ocean neighbors).
 - **Basin fill supply (`ErosionUpliftCS`):** Subsiding basins from L0 receive sediment supply $\max(-U, 0)\,\text{smoothstep}(0.2, 1.0, \text{basin\_fill\_km})$ so they maintain surface elevation rather than excavating dry holes.
@@ -124,7 +130,7 @@ Reads the planet descriptor from `patch_meta.json` (absent = Earth; parent and p
 
 ### Lithology, Tectonics, Volcanoes, Rebound, Glaciers, and Rain
 
-- **Moving strata & 3-part cover (`ErosionStrataCS`):** Rock identity evaluates at material height `bedrock - RockRise` (`RockRise` integrates uplift, rebound, and anchor). Cover strips from top down (`WearH`): basin fill (`cover_fill_m.npy`, K mult 1.2, layer 32) → flood basalt (`cover_lava_m.npy`, layer 18) → terrane stack (`strata_model.json`, `stack_id.npy`, `cover_m.npy`) → basement. Layers (200–800 m) carry per-repeat hashed contrast (`0.15 + 0.85 h²`), world-noise depth jitter, 5-sample footprint anti-aliasing, and thin sub-beds (40–90 m, up to 1.7× contrast, fading when cell depth span exceeds bed thickness). `KMult` carries fracture/seam damage only; `--rock-contrast` pivots around `0.5`.
+- **Moving strata & 3-part cover (`ErosionStrataCS`):** Rock identity evaluates at material height `bedrock - RockRise` (`RockRise` integrates uplift, rebound, and anchor). Cover strips from top down (`WearH`): basin fill (`cover_fill_m.npy`; plain fill is layer 32 with K mult 1.2, and layered fill takes the rock of the stack in `fill_stack_id.npy`, `0` = plain) → flood basalt (`cover_lava_m.npy`, layer 18) → terrane stack (`strata_model.json`, `stack_id.npy`, `cover_m.npy`) → basement. Fill beds lie flat over the folds, because fill is younger. Layers (200–800 m) carry per-repeat hashed contrast (`0.15 + 0.85 h²`), world-noise depth jitter, 5-sample footprint anti-aliasing, and thin sub-beds (40–90 m, up to 1.7× contrast, fading when cell depth span exceeds bed thickness). `KMult` carries fracture/seam damage only; `--rock-contrast` pivots around `0.5`.
 - **Basement metamorphic grade (`--basement-grade`, `ErosionRocks.cpp`):** Exhumation depth (`exhumation_km.npy` + run wear, capped at `bottom_grade.npy`) hardens basement at 10, 20, and 28 km (3 km blends):
 
   | Basement family (K mult before `--rock-contrast`) | < 10 km | Slate | Gneiss | Granulite |
@@ -160,7 +166,7 @@ Reads the planet descriptor from `patch_meta.json` (absent = Earth; parent and p
 
 ### Outputs (per level folder)
 
-`run.json`, `ocean.npy`, `water_surface_m.npy`, `lake_depth_m.npy`, `lake_state.npy`, `lake_kind.npy` (`0` dry, `1` seasonal, `2` inherited lake), `sed_flux_m3yr.npy`, `ice_flux_m3yr.npy`, `rock_rise_m.npy`, `cover_m.npy`, `rock_layer.npy` (`16+kind` lava, `18` flood basalt, `32` basin fill), `rock_family.npy` (fill reports as sandstone; grades not yet distinguished), `strata_index.npy`, `lava_m.npy`, `audit.json` (with `--audit`). Use `scripts/erosion/lake_map.py <level dir> --out X.png --contour-m N` for shaded topographic + lake maps.
+`run.json`, `ocean.npy`, `water_surface_m.npy`, `lake_depth_m.npy`, `lake_state.npy`, `lake_kind.npy` (`0` dry, `1` seasonal, `2` inherited lake), `sed_flux_m3yr.npy`, `ice_flux_m3yr.npy`, `rock_rise_m.npy`, `cover_m.npy`, `rock_layer.npy` (`16+kind` lava, `18` flood basalt, `32` plain basin fill, `33+` = layer 0 and up of the fill's stack), `rock_family.npy` (plain fill reports as sandstone; grades not yet distinguished), `strata_index.npy`, `lava_m.npy`, `audit.json` (with `--audit`). Use `scripts/erosion/lake_map.py <level dir> --out X.png --contour-m N` for shaded topographic + lake maps.
 
 ### Audit Ledger Contracts (`--audit`)
 

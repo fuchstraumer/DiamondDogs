@@ -80,6 +80,15 @@ namespace planet::patch
         TerraneStructure Structure;
     };
 
+    // Returns 1 for cells in the 15-35 deg desert belts, 0 elsewhere.
+    [[nodiscard]] std::vector<float> DesertBelt(uint32_t healpix_order);
+
+    // DesertBelt, but each connected basin takes the kind of most of its fill. Cells around a basin follow it, because
+    // resampled fill reaches past the basin edge.
+    [[nodiscard]] std::vector<float> DryBasins(uint32_t healpix_order,
+                                               std::span<const float> fill_km,
+                                               std::span<const uint8_t> connected_ocean);
+
     // Accumulates per-terrane mean My spent as dry lowland in the 15-35 deg desert belt.
     class DesertClock
     {

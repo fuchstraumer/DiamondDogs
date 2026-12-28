@@ -29,7 +29,63 @@ one of 2026-12-22 noon: `build/planetgen_captures/premerge_backup/`). Shared thr
 
 ## 3. State on 2026-12-25, checkpoint before compaction (start here)
 
-### Newest checkpoint: 2026-12-26, 19:40: rock layers at each place, one frame is enough, red beds next (read this first)
+### Newest checkpoint: 2026-12-27, morning: river law, freezing lower crust, four new planets (read this first)
+**In the tree, NOT staged, she commits herself:** three rounds. (1) Red beds and whole dry basins. (2) River law with steepness power 2, K 4e-6. (3) The lower crust freezes as it cools (checkpoints v4). Suites when built: erosion 47/47, tectonics 16/16, patch 29, continuum 23, planet_erosion_tests 39. NOT run since round 3: patch, erosion, editor and climate suites (no code of theirs changed).
+**The new planets:** `runs/frozen/<planet>/o8` (from 0) and `o9` (from 430 My). She loves them ("fantastic work", one family with 804129517, but no siblings). She has not yet said that they replace the old four.
+**DO NEXT, her order:** after the compaction, the steep table-like blocks of Volcanic chains (old volcanic piles, 5 km high, flat, 17 % of the ground over 3 km falls over 3 km in 55 km; `tools/rims.py`). My guess, not tested: the hot lower crust spreads the pile flat, then freezes with a steep front; its flow stops at a hard edge (`ChannelRecvLoKm`, cube of the hot layer). She likes that the islands exist at all: do not lose them.
+**Then:** her yes for the four, new places for the erosion on them (the 16 old places are at old coordinates), Neon's climate on them, erosion runs.
+**Later:** radioactive heat as a dial of the descriptor (her idea); belts close slowly (3 to 5 mm/yr); ice wears over 1 km per My; the lake in the south-west of the shore runs; refit of the planet's wear factor.
+**Diagonal steps (her question).** Yes, they follow the HEALPix cells, whose axes stand at 40 and 140 degrees near the equator (`tools/diag_mask.py`, `stairs.py`, pictures `runs/frozen/diag_RP.png`, `diag_LC.png`).
+- Most of it was MY DRAWING: straight lines between cell centres. Pattern in the drawing 1.2 to 1.3 m (median), in the ground that erosion gets 0.04 to 0.11 m, because the patch cut smooths by half a cell. For drawings use the patch cut, or smooth by half a cell.
+- Steps of order 8 are gone 5 My after the split (stair share 0.00).
+- LEFT, real: a slope that falls within one cell (3 to 5 % of the slopes over 300 m in 4 cells), above all the edges of filled basins. There the cut still shows a weak staircase of 20 to 30 km. The mask looks for the pattern of the lattice and hardly sees this one.
+- After 1 and 3 My of erosion no sutures: the pattern is as strong as in the control turned by 22.5 degrees (median 80 against 84 m, 106 against 101). These two runs had the default climate (15 C), and the 99th percentile on Long coasts is higher than its control (306 against 223, 335 against 287 m); not explained.
+- Possible cure if it ever shows: a softer edge for basin fill in the planet (share of a cell under the spill level, clocks plan).
+
+### Before that: 2026-12-26, 23:50: red beds in dry basins built, first erosion runs proposed
+**Built, not staged:** basin fill in the desert belt takes the layers of its terrane's red bed stack (`DesertBelt`, `FillStackId`, `fill_stack_id.npy`; erosion `FillIndex`, `SurfaceModel`, rock layers 33 and up; patch and erosion READMEs).
+- (a) DECIDED: the fill has its own rock, the layers under it keep theirs. Renaming the cell was wrong: 0.7 to 3.5 km of shelf rock lies under dry fill in the median. (b) needs no rule now: lava under the fill stays lava. (c) today's belt is right for 80 to 92 % of the top 100 m (`tools/dry_fill.py`).
+- Checks: erosion suite 46/46 (T47 new, fails with the old program), patch 28, continuum 23, planet_erosion_tests 39, foundation exit 0. An old cut (R1 parent, 100 steps) keeps its bits, 21 files.
+- 16 places, parents, share of land: red beds 0.1 -> 4.1 %, plain fill 9.2 -> 5.2 (`tools/red_kinds.py`, picture `runs/moved/red_beds.png`). All 32 cuts in `runs/moved/cuts` are new.
+**DONE, her yes: whole basins** (`DryBasins`): dry when most of the fill lies in the belt. 0 of 68 large basins are cut now (7 before); red beds 2.7 % of the land of the 16 parents. Patch tests 29.
+**WHY S4 WORE SO FAST (1,731 m in 1 My):** two causes.
+1. MY ERROR, fixed: `kinds_compare.py` cut without Neon's climate, so 15 C at the sea and ice on 74 % of the land at 34 N. It now writes wind and temperature as `place_cuts.py` did (climate_2026_12_26/chosen). S4 with 23.6 C: 812 m. All 32 cuts are new.
+2. ANSWERED 2026-12-27, see "River law" below: the planet and the erosion disagree. Rivers with K 1.4e-5 take 119 to 699 m per My off ice-free land at all 16 places (`tools/fast_16.py`), the planet itself 3 to 40. The planet's wear law sees only height steps between 25 km cells, so a smooth high plateau hardly wears (S4: step 35 m, law 30 m per My at --wear=1, 15 at 0.5). Rivers cut valleys into it that the planet cannot see
+   (`tools/law_check.py`: on the ground that the erosion made, the law gives 89 to 217, and the erosion wears 7.9 times faster in the first My, 2.3 times after 4 My). A tenth of K gives 103 m per My at S4. The river law has slope power 1; a power above 1 or a threshold would spare flat plateaus and still cut steep ranges. The river law is closed unless she opens it.
+**RIVER LAW, built 2026-12-27 on her words "tweak K and the steepness power as you need to":** steepness power `--stream-n` 2 with K 4e-6 (erosion README, "The steepness power"). Suite 47/47 (T48 new), planet_erosion_tests 39, n = 1 keeps its bits. Maps `runs/redbeds/law_maps.png`, `shore_law.png`; tools `steep_sweep.py`, `steep_range.py`, `law_factor.py`, `wall_n.py`.
+Still open: (a) the planets keep high, smooth plateaus whose steep edges wear 200 to 300 m per My in the erosion; that is the planet's side (denudation, uplift; she says uplift is not right yet). (b) Under ice the land loses over 1 km per My (S1: 3.9 km in 3 My, 98 % ice, land at 4.7 km); the ice waits for the climate. (c) refit the planet's wear factor with 1.25 km cells.
+**WHY RANGES ARE DOMES, measured 2026-12-27** (`tools/range_shape.py`, `dome_history.py`, `dome_o6.py`; picture `runs/dome_o6/dome.png`). Order 9: squeezed zones are narrow (90 to 180 km), but ground over 3 km is 600 to 1,900 km wide, with 0.2 to 0.5 km of relief within 100 km, and 0 to 17 % of it is squeezed now.
+1. **Flow of the lower crust** (`ChannelFluxCS`) is the main cause: 3,650 km2 per My wherever the crust is over 50 km, hot or cold, new or old. In 100 My that spreads crust over about 1,200 km. Order 6 runs without it: high ground 1,864 -> 888 km (Long coasts) and 1,563 -> 565 km (Rifted plateau) wide, relief within 200 km 0.74 -> 1.48 and 0.56 -> 1.51 km.
+2. **Old thick crust stays high.** It has been over 45 km thick for 105 to 170 My (Volcanic chains 35), and lost only 1 to 4.4 km of rock. A smooth top hardly wears.
+3. **CORRECTED 2026-12-27: squeezing is 2 to 4 times slow at most, not 10 to 100.** `rock_uplift` is only the lift of the surface by thicker crust (15 % of the thickening). Field rates of 1 to 10 mm per year are rock uplift or exhumation, which in balance is the whole thickening. Like for like (`tools/rates_like.py`, order 9; Volcanic chains is far slower than the other three):
+   | | Our three livelier planets | Earth |
+   |---|---|---|
+   | Thickening = rock uplift in balance, 99 / 99.9 / 99.99 % of the crust | 0.5 to 0.7 / 1.4 to 1.9 / 2.2 to 3.2 mm/yr | Himalaya 4 to 5, Taiwan 3 to 6, Southern Alps 6 to 10, SE Tibet 0.25 to 1.9 |
+   | Squeeze rate, 99.9 / 99.99 % | 29 to 51 / 59 to 114 e-9 per yr | Himalaya 90 to 120, peak 170 (GPS, holds elastic strain); inside Tibet 10 to 18 |
+   | Closing speed of a belt, median / 90th / highest | 4 to 5 / 7 to 10 / 17 to 29 mm/yr | Andes under 15 (geology), Himalaya 15 to 20, Tien Shan 13 to 20 |
+   | Surface uplift, 99 / 99.9 % | 0.07 to 0.10 / 0.21 to 0.28 mm/yr | Altiplano 0.25 to 0.3 (disputed) |
+   Wear: river basins 54 (median) and 218 (mean) m per My, bare outcrops 5.4 (Portenga and Bierman 2011); West African shield 2 to 20. Venus: 1e-18 to 1e-17 per s = 0.03 to 0.3 e-9 per yr (Grimm 1994). Highest mountain goes as 1 / g (Weisskopf type limit). Plate speed against planet mass: the papers disagree. Numbers from search summaries, papers not read.
+**HER IDEA for later (2026-12-27): radioactive heat as a dial of the planet descriptor.** It keeps thick crust warm for longer, so plateaus live longer. It belongs beside `Body.HeatFlow` and `Body.Age` (a young planet has more of it); settle first how it relates to `HeatFlow`, so that two dials do not say the same thing. Not built.
+**BUILT on her yes, 2026-12-27: the lower crust freezes as it cools** (continuum README, "The lower crust flows while it is hot"). Tectonics 16/16, continuum 23. The four planets are remade from 0 into `runs/frozen/<planet>/o8` and `o9` (`tools/frozen_planets.py`, program `bin/heat`, checkpoints v4).
+**DONE 01:38, all eight runs clean.** Order 9, before (`moved/again9`) -> now; pictures `runs/frozen/sheet_1.png`, `sheet_2.png`, `inland_zoom.png` (`tools/frozen_sheet.py`):
+| | Width over 2 km | Relief within 100 km of ground over 2 km | Mean land | Land |
+|---|---|---|---|---|
+| Rifted plateau | 1,919 -> 408 km | 0.22 -> 0.78 km | 1.17 -> 0.98 km | 30 -> 30 % |
+| Long coasts | 1,530 -> 748 | 0.33 -> 1.42 | 1.45 -> 1.21 | 28 -> 26 % |
+| Inland sea | 2,276 -> 765 | 0.21 -> 0.70 | 1.67 -> 1.29 | 39 -> 35 % |
+| Volcanic chains | 792 -> 252 | 0.52 -> 2.91 | 1.13 -> 1.02 | 19 -> 14 % |
+Plateaus still exist (Inland sea). Ridges are not made by the grid: spacing of the relief 356 to 460 km at order 6, 292 to 342 at order 8, 223 to 302 at order 9 (`tools/ridge_scale.py`; order 9 started from order 8). Squeezing did not get faster: thickening 99.9 % 0.2 to 1.6 mm/yr.
+**She asked: concave ranges, noise? (2026-12-27)** Tools `light_nw.py`, `profiles.py`, `rims.py`; pictures `runs/frozen/light_nw.png`, `profiles_a.png`, `profiles_b.png`.
+- THE LIGHT WAS WRONG: all planet sheets (also `hero_sheet.py`, from the start) were lit from the south-east, the erosion maps from the north-west. Light from below turns ridges into valleys for the eye. `hero_sheet.py` is fixed. `frozen_sheet.py` and `dome_sheet.py` also drew slopes too strong: use `light_nw.py`.
+- REAL: some tops sag by 0.2 to 0.5 km with a rim. The crust under them is even; the rim and the moat outside are the bending of the plate (`flexure_offset`, `--flexure-gain` 1.25 makes it a quarter stronger than the physics).
+- Flat floors in the high ground are filled basins. The dotted steps on their edges: see "Diagonal steps" below (NOT cells of order 8, as I first said).
+- Noise at order 8, over 2 km, knobs per M km2: 804129517 3.1; now 0.6 to 1.4, Volcanic chains 4.2.
+- WATCH: Volcanic chains has old volcanic piles (79 % of the crust under its ground over 3 km) that stand as tables. 17 % of that ground falls over 3 km within 55 km (804129517: 8 %, the other three 1 to 2 %).
+**NEXT, she decides:** are these the new four? Then new places for the erosion (the 16 old ones are at old coordinates), and the climate from Neon on the new planets.
+**RIPPLED SHORE, done** (`runs/fresh/shore8`, `shore9`, cuts `cut8`, `cut9` at 1 S 160.5 E, `tools/shore_cut.py`, picture `runs/fresh/shore_sheet.png`; patch alone, no parent; climate borrowed from R1). Ripples of 20 to 120 km: 131 m rms at order 8, 162 at order 9, alike 0.94. They steer the rivers: order 9 gets two or three rivers where order 8 gets one. After 2 My with K 1.4e-5 (wear 605 and 726 m) little of the start is left (0.06 and 0.26), with a tenth of K 0.86 and 0.87.
+Not checked: the large lake in the south-west corner of all four 2 My runs; perhaps the border of a patch without its parent.
+
+### Before that: 2026-12-26, 19:40: rock layers at each place, one frame is enough, red beds next
 **She commits this round herself** (after d7f194be). Check `git log` and `git status` first. Two rounds are in the tree: the split to order 9 and the 0.2 My rule (staged 17:31), and the rock layers (not staged by me).
 **Built 18:45 to 19:30, on her words "no reason not to do it now":**
 - The patch cut reads ONE frame, no longer every second frame back to 0. The kind of shelf rock (limestone, shale, red beds) comes from the markers `warm_carbonate_km` and `cool_clastic_km` at each place (`CoverKinds`, `WithKind`, `StackId` = 8 x terrane + kind, `stack_id.npy`, key `stacks` in `strata_model.json`). The erosion reads `stack_id.npy`, so OLD CUTS (`runs/places/cuts`) no longer load in the erosion.
@@ -284,7 +340,7 @@ Her verdict on the night: "At least now we have a clear map of where our griddin
 - **Climate of our world, her decision:** `--obliquity=35 --rain-reach=10 --land-recycling=0.85`. Not connected to the erosion: that is a fork for her (units, K). Do not count the same mountains twice.
 - Numbers fitted to Earth should follow from the kind of planet (her idea; roadmap backlog).
 - The planet's arcs stood too close to the sea; `--arc-v2` fixes it, in the new planet.
-- **The river law:** closed again (gravity is in it). Not without her word. **Shelved by her:** viewer data and baking (`docs/planetgen-surface-tiles.md`, needs `git add -f`).
+- **Nothing is fully closed** (her words, 2026-12-27: "Nothing is closed fully currently"). "Closed" means: do not redo it without a reason. **Shelved by her:** viewer data and baking (`docs/planetgen-surface-tiles.md`, needs `git add -f`).
 - `foundation::cli` refuses a flag that is given twice; `fast.ps1` drops its default when a run names the flag.
 - Small and open: peaks too high on the 5 km parent; L2 is 50 % slower where half of it is lake; mud strands at the water level; four copies of Priority-Flood (#90); faint line in a caldera; no craters or necks.
 

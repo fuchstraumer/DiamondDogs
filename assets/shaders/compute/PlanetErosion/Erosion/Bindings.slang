@@ -85,7 +85,8 @@ struct ErosionUniforms
     float SoilRateMYr;
     // 0 = cracks change nothing
     float Cracks;
-    float Pad0;
+    // power of the steepness in the river law, 1 = linear
+    float StreamN;
     // the same four numbers for basin fill; 0 = the patch does not say what its cover is made of
     float4 FillRock;
 };
@@ -98,7 +99,7 @@ ConstantBuffer<ErosionUniforms> Uniforms;
 
 [ls_resource_tags("SameAs:StrataModel")]
 StructuredBuffer<StrataModel> StrataModelIn;
-// The model of each cell: one for each terrane.
+// The model of each cell in the low 16 bits. In the high ones: 1 + the model of its basin fill, or 0 for fill without layers.
 [ls_resource_tags("SameAs:StrataIndex")]
 StructuredBuffer<uint> StrataIndexIn;
 // Band noise, metres to an old fault, lift of the cover's layers (m), share of the fault softness that is left.

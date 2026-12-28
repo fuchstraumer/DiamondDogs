@@ -5,6 +5,7 @@
 #include "LoomGraph.hpp"
 #include "PassBuilders.hpp"
 #include "ResourceContext.hpp"
+#include "ResourceFlags.hpp"
 #include "RhiResourceFlags.hpp"
 #include <cstdint>
 #include <span>
@@ -37,7 +38,8 @@ namespace video
 
         }
 
-        const loom::ImageExpectation nv12 = loom::ImageExpectation::Exact(loom::k_Nv12Format, coded_width, coded_height, 1, 1, 1);
+        constexpr lodestone::TextureFormat k_Format = lodestone::TextureFormat::G8B8R8TwoPlane420Unorm;
+        const loom::ImageExpectation nv12 = loom::ImageExpectation::Exact(k_Format, coded_width, coded_height, 1, 1, 1);
         graph.Import(loom::ImportDeclaration{ .Key = declaration.Nv12, .Expectation = nv12 });
         graph.Declare(loom::ImageViewDeclaration::OfPlane(declaration.Luma, declaration.Nv12, 0));
         graph.Declare(loom::ImageViewDeclaration::OfPlane(declaration.Chroma, declaration.Nv12, 1));

@@ -7,7 +7,8 @@
 #include <span>
 #include <vector>
 
-// Rock bands, old faults and folds of the cover that curve with the planet's own fold direction. README, "Fields along the folds".
+// Rock bands, old faults and folds of the cover that curve with the planet's own fold direction. README,
+// "Fold-Aligned Fields and Growing Folds".
 namespace planet::patch
 {
     // The fold direction of a patch as a doubled angle, because an axis has no sign: strength x (cos 2a, sin 2a), a from east to south.

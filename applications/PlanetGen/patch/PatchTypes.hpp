@@ -79,6 +79,8 @@ namespace planet::patch
         std::vector<float> WarmShelfM;
         std::vector<float> CoolShelfM;
         std::vector<float> DesertM;
+        // 1 where basin fill is laid down in a dry climate, 0 elsewhere
+        std::vector<float> DryBasin;
         // log10 of the joints per metre of the rock at the surface
         std::vector<float> CracksLog10;
         // the damage of today (how far the crust stretched, ln beta), which heals, and the time of the last mountain building (below 0 = none on record)
@@ -171,6 +173,9 @@ namespace planet::patch
         std::vector<float> TerraneId;
         // the terrane and the kind of its cover: names one of Strata
         std::vector<float> StackId;
+        std::vector<float> DryBasin;
+        // the stack of Strata that the basin fill takes its layers from, 0 = fill without layers
+        std::vector<float> FillStackId;
         // how much of the softness of faults and seams is left, 1 = fresh; empty when nothing heals
         std::vector<float> FaultFresh;
         // the layered cover on the basement at the start, in metres

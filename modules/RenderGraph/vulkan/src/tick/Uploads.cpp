@@ -45,16 +45,7 @@ void UpdateFrameConstants(GraphImpl& graph)
 
     for (size_t target = 0u; target < graph.Targets.size(); ++target)
     {
-        const TargetExtents& extents = graph.Targets[target].Extents;
-        LoomTargetInfo& info = constants.Targets[target];
-        info.TargetExtent = { static_cast<uint32_t>(extents.Target.Width), static_cast<uint32_t>(extents.Target.Height) };
-        info.AllocationExtent = { static_cast<uint32_t>(extents.Allocation.Width), static_cast<uint32_t>(extents.Allocation.Height) };
-        info.RenderExtent = { static_cast<uint32_t>(extents.Render.Width), static_cast<uint32_t>(extents.Render.Height) };
-
-        const float width = static_cast<float>(std::max(extents.Allocation.Width, 1));
-        const float height = static_cast<float>(std::max(extents.Allocation.Height, 1));
-        info.RenderToAllocation = { static_cast<float>(extents.Render.Width) / width,
-                                    static_cast<float>(extents.Render.Height) / height };
+        constants.Targets[target] = TargetInfoOf(graph.Targets[target].Extents);
     }
 }
 

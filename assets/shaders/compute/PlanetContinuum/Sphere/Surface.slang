@@ -23,7 +23,12 @@ void ChannelFluxCS(uint3 tid : SV_DispatchThreadID)
     const float tHi = max(tA, tB);
     const float tLo = min(tA, tB);
 
-    const float srcFrac = clamp((tHi - Uniforms.ChannelOnsetKm) / Uniforms.ChannelHMaxKm, 0.0f, 1.0f);
+    const uint thicker = (tA >= tB) ? cells.x : cells.y;
+    // The hot layer is full in crust that thickened from the onset to the full channel within its own cooling time.
+    const float fullHeat = log(1.0f + (Uniforms.ChannelHMaxKm / Uniforms.ChannelOnsetKm));
+    const float hot = clamp(CrustHeatIn[thicker] / (max(tHi, k_SmallEps) * fullHeat), 0.0f, 1.0f);
+    // The flow goes with the cube of the thickness of that layer, and the layer thins as the crust cools.
+    const float srcFrac = hot * clamp((tHi - Uniforms.ChannelOnsetKm) / Uniforms.ChannelHMaxKm, 0.0f, 1.0f);
     const float src = srcFrac * srcFrac * srcFrac;
     const float dst = smoothstep(Uniforms.ChannelRecvLoKm, Uniforms.ChannelRecvHiKm, tLo);
 
@@ -54,6 +59,7 @@ void ChannelApplyCS(uint3 tid : SV_DispatchThreadID)
     float dVolc = 0.0f;
     float dTrait = 0.0f;
     float dDamage = 0.0f;
+    float dHeat = 0.0f;
     float dLip = 0.0f;
     float dBasinFill = 0.0f;
 
@@ -80,6 +86,7 @@ void ChannelApplyCS(uint3 tid : SV_DispatchThreadID)
         dVolc += signedDelta * (VolcIn[up] * invTUp);
         dTrait += signedDelta * (TraitIn[up] * invTUp);
         dDamage += signedDelta * (DamageIn[up] * invTUp);
+        dHeat += signedDelta * (CrustHeatIn[up] * invTUp);
         dLip += signedDelta * (LipIn[up] * invTUp);
         dBasinFill += signedDelta * (BasinFillIn[up] * invTUp);
     }
@@ -88,6 +95,7 @@ void ChannelApplyCS(uint3 tid : SV_DispatchThreadID)
     VolcOut[idx] = max(VolcIn[idx] + dVolc * invArea, 0.0f);
     TraitOut[idx] = TraitIn[idx] + dTrait * invArea;
     DamageOut[idx] = max(DamageIn[idx] + dDamage * invArea, 0.0f);
+    CrustHeatOut[idx] = max(CrustHeatIn[idx] + dHeat * invArea, 0.0f);
     LipOut[idx] = max(LipIn[idx] + dLip * invArea, 0.0f);
     BasinFillOut[idx] = max(BasinFillIn[idx] + dBasinFill * invArea, 0.0f);
 }
@@ -111,6 +119,7 @@ void CopyStateCS(uint3 tid : SV_DispatchThreadID)
     VolcRW[idx] = VolcIn[idx];
     TraitRW[idx] = TraitIn[idx];
     DamageRW[idx] = DamageIn[idx];
+    CrustHeatRW[idx] = CrustHeatIn[idx];
     LipRW[idx] = LipIn[idx];
     BasinFillRW[idx] = BasinFillIn[idx];
 }

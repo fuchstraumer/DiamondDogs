@@ -10,6 +10,7 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
 | C-RHEO-02 | Rheology | Fixed | Brittle crust masking broke margins into un-dampable 1-cell lace (o8 stall 147 My) → `LMIN^2` floor drop | `PrepCellsCS`, `RuptureSinkCS`, `k_RuptureStretchFactor` |
 | C-RHEO-03 | Damage | Fixed | Strain-rate invariant source caused compressive plateau banding → divergence-only `div(v)` | `UpdateEdotCS`, `PostSolveStrainCS` |
 | C-RHEO-04 | Damage | Tuned | Non-monotonic `--rift-onset` (`D_w`) sweep (0.5 / 0.15 / 0.05) on seed 6 | `--rift-onset`, `m1_damage_proto.py` |
+| C-RHEO-05 | Lower crust | Replaced | Channel flow that never cooled spread every range into a broad dome → flow freezes with `Sphere.CrustHeat` | `ChannelFluxCS`, `UpdateEdotCS`, C15, C16 |
 | C-MANTLE-01 | Mantle | Replaced | Old crust-only pulsed plume law and supercontinent schedules removed | `MantleDepositCS`, `MantleSchedule.cpp`, `g2_earth` |
 | C-MANTLE-02 | Mantle | Fixed | Sources fading past run end stayed fully on, doubling drive in final 25–135 My | `BuildConvectionCells`, `MantleSchedule.cpp` |
 | C-MANTLE-03 | Mantle | Measured | Segmented drive arcs (15°) vs. straight arcs on o8 `s41`; breakup still oval | `SegmentDriveArcs`, `--drive-segment-deg` |
@@ -23,6 +24,7 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
 | C-SURF-04 | Basins | Measured | Partial basin infill A/B table (o8 `s41` 390 My) and metamorphic relabel removal | `BasinFill`, `Sphere.BasinTarget` |
 | C-SURF-05 | Sea Level | Replaced | Three superseded sea-level laws before exact constant water volume; 60 My seafloor init | `SolveSeaLevelForWaterVolume` |
 | C-SURF-06 | Timeline | Fixed | 1 My `SlowProcesses` cadence left fill knobs on moving crust (3.5 → 0.07/Mkm² at 0.2 My); decoupled `SavedFrame` | `Timeline.hpp`, `k_SurfaceUpdateMy`, C10 |
+| C-SURF-07 | Denudation | Measured | River law with steepness power 2 asks for about half of the `0.85/My` wear factor | `WearStepCS`, `--wear` |
 | C-MARK-01 | Markers | Fixed | `peak_damage` read `T*D` as `D` (35× too high); atomic slot order broke run-to-run determinism | `OrderTiedMarkersByContent`, `Sphere.Damage` |
 | C-MARK-02 | Markers | Verified | `worn_km`, `cold_strain`, `rock_uplift`, `land_my` accuracy checks; terrane curved borders & welding counts | `SeedTerraneIds`, `WeldSmallTerranes`, C11 |
 | C-CKPT-01 | Checkpoints | Verified | Zero-each-block sensitivity audit, o8 bit-exact resume (34 fields × 90 frames), o8→o9 refinement metrics | `SphereCheckpoint.hpp`, `SphereRefine.hpp`, C12, C13 |
@@ -70,6 +72,20 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
   | `0.05` | 21.8% | 850 km | 17.5% | Weakening triggers everywhere; rifts spread |
 
 - **Notes:** Response is non-monotonic (confirmed in 1D prototype at 50 km and 25 km cells). All values converged (`pt_max 30`).
+
+### [C-RHEO-05] Freezing Lower-Crust Flow (`Replaced` · 2026-12-27)
+- **Symbols / Files:** `ChannelFluxCS`, `ChannelApplyCS`, `UpdateEdotCS`, `Sphere.CrustHeat`, `--channel-scale`
+- **Symptom:** The hot layer existed forever in all crust over 35 km. It moved `3,650 km²/My`, so every range spread over about 1,200 km in 100 My and became a broad dome.
+- **Fix:** The layer cools by conduction with the square of the crust thickness, and only recent thickening keeps it hot. No new dial. Checkpoints went to version 4.
+- **Evidence (o6, whole runs):**
+
+  | Case | Width of ground > 2.5 km (Long coasts / Rifted plateau) | Relief within 200 km |
+  |---|---|---|
+  | Always hot | 1,864 / 1,563 km | 0.74 / 0.56 km |
+  | Freezing (chosen) | 1,092 / 477 km | 1.62 / 1.27 km |
+  | No flow at all | 888 / 565 km | 1.48 / 1.51 km |
+
+- **Test C16:** on cold thick crust the flow moves `0.06 km`; the old program moves `3.56 km`.
 
 ---
 
@@ -192,6 +208,11 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
   | `0.1 My` | 0.00 | 12.1 |
 
   Full o8 run takes ~11 minutes at `0.2 My`. Pre-2026-12-26 hero planets do not reproduce bit-for-bit under the new cadence.
+
+### [C-SURF-07] Wear Factor Under the Steepness-Power River Law (`Measured` · 2026-12-27)
+- **Symbols / Files:** `WearStepCS`, `--wear`, `PlanetErosionPatch --stream-n`
+- **Finding:** On eight regions of 5 km cells without ice, 2 to 5 My, the fitted factor fell from `1.37` to `0.72 /My` when the erosion went from the linear law (`K` 1.4e-5) to power 2 (`K` 4e-6). So the default `--wear=0.5` is now about "as in our erosion".
+- **Limit:** A first estimate. The original fit used 1.25 km cells and runs up to 22 My; that refit is still to do.
 
 ---
 

@@ -1,4 +1,4 @@
-"""Physics tests (T1 to T45, T9 is gone) for PlanetErosionPatch.
+"""Physics tests (T1 to T48, T9 is gone) for PlanetErosionPatch.
 
 Runs each synthetic patch test against analytic/reference answers, prints a
 pass/fail summary table, and exits 0 if every test passes or 1 otherwise.
@@ -207,10 +207,9 @@ def test_t2_depression_fill() -> TestResult:
     )
 
 
-def _run_t3_steady_state(subdir: str, deposition_g: float) -> tuple[float, float, int, float, Path]:
+def _run_t3_steady_state(subdir: str, deposition_g: float, u_rate: float, stream_n: float) -> tuple[float, float, int, float, Path]:
     ny, nx, dx = 64, 64, 1000.0
     base = OUT_ROOT / subdir
-    u_rate = 1.0e-3
     base_k = 2.0e-6
     start_m, uplift, k_mult, precip = sp.block_uplift(
         ny, nx, base_m=10.0, uplift_rate=u_rate, k_mult_val=1.0, precip_val=1.0, border_px=1
@@ -228,6 +227,7 @@ def _run_t3_steady_state(subdir: str, deposition_g: float) -> tuple[float, float
         [
             "--layers=uplift,fluvial,lakes",
             f"--deposition-g={deposition_g}",
+            f"--stream-n={stream_n}",
             "--channel-head-c-m2=0",
             "--channel-head-km2=0",
             # the analytic law has no headwaters inside a cell, and no frost that weakens high ground
@@ -259,7 +259,7 @@ def _run_t3_steady_state(subdir: str, deposition_g: float) -> tuple[float, float
 
 def test_t3_stream_power() -> TestResult:
     t0 = time.perf_counter()
-    ksn_mean, theta, total_breaks, n_chan, _ = _run_t3_steady_state("t3_stream_power", 0.0)
+    ksn_mean, theta, total_breaks, n_chan, _ = _run_t3_steady_state("t3_stream_power", 0.0, 1.0e-3, 1.0)
     target_ksn = 500.0
     rel_err = abs(ksn_mean - target_ksn) / target_ksn
     passed = (total_breaks == 0) and (rel_err <= 0.15) and (0.35 <= theta <= 0.65)
@@ -272,6 +272,33 @@ def test_t3_stream_power() -> TestResult:
     )
 
 
+def test_t48_steepness_power() -> TestResult:
+    # E = K s (s / 250 m)^(n - 1), with s = sqrt(area) x slope. At steady state E = U, so s = 250 (U / (250 K))^(1 / n): four times the
+    # uplift gives a river that is twice as steep with n = 2, not four times. A wall must wear back the same way with short and long steps.
+    t0 = time.perf_counter()
+    n_power, base_k, steepness, breaks = 2.0, 2.0e-6, [], 0
+    for name, u_rate in (("low", 0.5e-3), ("high", 2.0e-3)):
+        value, theta, bad, _, _ = _run_t3_steady_state(f"t48_{name}", 0.0, u_rate, n_power)
+        steepness.append(value / (250.0 * (u_rate / (250.0 * base_k)) ** (1.0 / n_power)))
+        breaks += bad
+    n, dx = 128, 625.0
+    start_m = np.where(np.arange(n)[None, :] * dx < 20000.0, 10.0, 1500.0) + (0.5 * np.arange(n)[None, :]) + np.zeros((n, n))
+    patch_dir = sp.write_patch(OUT_ROOT / "t48_wall" / "patch", start_m.astype(np.float32), dx_m=dx)
+    lost = []
+    for steps, dt in ((75, 20000), (300, 5000), (1500, 1000)):
+        out_dir = run_patch("T48 wall", ["--layers=uplift,fluvial,lakes", f"--stream-n={n_power}", "--base-k=1e-6", "--deposition-g=0", "--perturb-m=5", f"--steps={steps}", f"--dt-yr={dt}"],
+                            patch_dir, OUT_ROOT / "t48_wall" / f"dt_{dt}")
+        lost.append(float(np.load(out_dir / "wear_m.npy")[8:-8].mean()))
+    coarse, middle = lost[0] / lost[2], lost[1] / lost[2]
+    return TestResult(
+        name="T48 Steepness power",
+        passed=breaks == 0 and all(abs(v - 1.0) <= 0.15 for v in steepness) and abs(coarse - 1.0) <= 0.15 and abs(middle - 1.0) <= 0.08,
+        measured=f"steepness against the law {steepness[0]:.2f} and {steepness[1]:.2f}, wall wear with steps of 20 and 5 ky against 1 ky {coarse:.2f} and {middle:.2f} ({lost[2]:.0f} m), breaks={breaks}",
+        target="1 +- 0.15, 1 +- 0.15 and 0.08, breaks=0",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
 def test_t11_sediment_steady_state() -> TestResult:
     """S1 (Yuan et al. 2019) on the T3 patch with G = 1. At steady state E - D = U and D = G Qs / Q = G U, so the river
     must cut (1 + G) U. The river cuts more than it drops, so it runs on bare rock and cuts at K, not at the 4 K of loose
@@ -279,7 +306,7 @@ def test_t11_sediment_steady_state() -> TestResult:
     The Transport ledger must close (deposit <= fluvial and lateral cut, each step)."""
     t0 = time.perf_counter()
     g = 1.0
-    ksn_mean, theta, total_breaks, n_chan, out_dir = _run_t3_steady_state("t11_sediment", g)
+    ksn_mean, theta, total_breaks, n_chan, out_dir = _run_t3_steady_state("t11_sediment", g, 1.0e-3, 1.0)
     target_ksn = 500.0 * (1.0 + g)
     rel_err = abs(ksn_mean - target_ksn) / target_ksn
     transport_breaks = audit_pass_breaks(load_audit(out_dir), "Transport")
@@ -533,8 +560,9 @@ def _t14_case(tag: str, sill_a_m: float, sill_b_m: float) -> tuple[float, float]
 
 
 def test_t14_single_outlet() -> TestResult:
-    # One outlet per lake (erosion README, "Lake outlets"): with two sills 1 mm apart, one takes >= 99 % of the
-    # outflow; 1 m apart, the lower one wins; an exact tie picks the same sill on every run.
+    # One outlet per lake (erosion README, "Ocean, Lakes (S2), and Inherited Lakes"): with two sills 1 mm
+    # apart, one takes >= 99 % of the outflow; 1 m apart, the lower one wins; an exact tie picks the same sill
+    # on every run.
     t0 = time.perf_counter()
     a1, b1 = _t14_case("1mm", 100.0, 100.001)
     a2, b2 = _t14_case("1m", 101.0, 100.0)
@@ -603,7 +631,7 @@ def _t16_errors(patch_dir: Path, out_dir: Path, response_times: float) -> tuple[
     dx, fine_n = 1250.0, 512
     run_patch(
         f"T16 {response_times}",
-        ["--cascade-levels=2", "--anchor-block=0", "--steps=200", "--dt-yr=30000", "--base-k=6e-6", f"--fine-response-times={response_times}", "--perturb-m=5", "--start-relief-m=0",
+        ["--cascade-levels=2", "--anchor-block=0", "--steps=200", "--dt-yr=30000", "--stream-n=1", "--base-k=6e-6", f"--fine-response-times={response_times}", "--perturb-m=5", "--start-relief-m=0",
          "--fine-perturb-m=0", "--level-bend=0", "--layers=uplift,fluvial,diffuse,talus", "--audit"],
         patch_dir,
         out_dir,
@@ -866,7 +894,7 @@ def test_t22_closed_basin_sediment() -> TestResult:
     patch_dir = sp.write_patch(base / "patch", start_m.astype(np.float32), dx_m=dx, k_mult=k_mult.astype(np.float32), sea_level_temp_c=25)
     out_dir = run_patch(
         "T22",
-        ["--layers=uplift,fluvial,lakes", "--steps=40", "--dt-yr=1000", "--base-k=1e-6", "--headwater-m=0", "--perturb-m=0", "--lake-evap-m=20",
+        ["--layers=uplift,fluvial,lakes", "--steps=40", "--dt-yr=1000", "--stream-n=1", "--base-k=1e-6", "--headwater-m=0", "--perturb-m=0", "--lake-evap-m=20",
          "--lake-seep-scale=0", "--audit"],
         patch_dir,
         base / "out",
@@ -1008,7 +1036,7 @@ def test_t25_wall_wear_at_two_cell_sizes() -> TestResult:
             start_m = _wall_terrain(tilt).reshape(n, factor, n, factor).mean(axis=(1, 3)).astype(np.float32)
             folder = base / f"{name}_{factor}"
             patch_dir = sp.write_patch(folder / "patch", start_m, dx_m=dx)
-            run_patch("T25", ["--layers=uplift,fluvial,diffuse,talus,lakes", "--base-k=3e-6", "--diffusivity=0.002", "--steps=100",
+            run_patch("T25", ["--layers=uplift,fluvial,diffuse,talus,lakes", "--base-k=1e-6", "--diffusivity=0.002", "--steps=100",
                               "--dt-yr=5000", "--perturb-m=0"], patch_dir, folder / "out")
             height = np.load(folder / "out" / "height_m.npy").astype(np.float64)
             behind = (np.arange(n) + 0.5) * dx > 17500.0
@@ -1366,7 +1394,7 @@ def test_t33_a_volcano_grows() -> TestResult:
     eruption = {"kind": "stratovolcano", "x_m": centre[0], "y_m": centre[1], "start_my": 0.3, "end_my": 1.0, "volume_km3": volume_km3}
     (patch_dir / "eruptions.json").write_text(json.dumps({"eruptions": [eruption]}))
     # Bent flanks have more gullies, and the cone loses 14 % more lava. This test is about the handover, so the ground stays as it is.
-    out_dir = run_patch("T33", ["--perturb-m=5", "--level-bend=0", "--start-relief-m=0", "--layers=uplift,fluvial,diffuse,talus,lakes", "--steps=200", "--dt-yr=10000", "--base-k=7e-6", "--audit", "--cascade-levels=2"], patch_dir, base / "out")
+    out_dir = run_patch("T33", ["--perturb-m=5", "--level-bend=0", "--start-relief-m=0", "--layers=uplift,fluvial,diffuse,talus,lakes", "--steps=200", "--dt-yr=10000", "--base-k=7e-6", "--fine-response-times=9", "--audit", "--cascade-levels=2"], patch_dir, base / "out")
     coarse, fine = out_dir / "level_0", out_dir / "level_1"
 
     def booked(folder: Path) -> float:
@@ -1453,7 +1481,7 @@ def test_t35_rivers_leave_the_grid() -> TestResult:
     start_m = 3000.0 - (4.0 * (xx + yy)) + np.minimum(30.0 * np.abs(xx - yy), 400.0)
     patch_dir = sp.write_patch(base / "patch", start_m.astype(np.float32), dx_m=dx)
     flags = ["--layers=fluvial,diffuse,lakes", "--steps=200", "--dt-yr=500", "--perturb-m=0", "--fine-perturb-m=0", "--cascade-levels=2", "--anchor-block=0", "--glacial-strength=0",
-             "--lake-evap-m=0", "--lake-seep-scale=0", "--base-k=7e-6", f"--fine-response-times={100 * 500 * 7.0e-6}"]
+             "--lake-evap-m=0", "--lake-seep-scale=0", "--stream-n=1", "--base-k=7e-6", f"--fine-response-times={100 * 500 * 7.0e-6}"]
     ruled, mean, edge = [], [], []
 
     for bend in (0, 1):
@@ -1618,6 +1646,62 @@ def test_t39_cover_knows_its_rock() -> TestResult:
         passed=own >= 0.99 and abs(lava - want_lava) <= 0.08 and abs(fill - want_fill) <= 0.08 and named,
         measured=f"layers of the terrane on {own:.2f} of the empty cover, lava against metamorphic {lava:.2f}, fill against shale {fill:.2f}, layers named {named}",
         target=f">= 0.99, {want_lava:.2f} and {want_fill:.2f} +- 0.08, True",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
+def test_t47_red_beds_in_dry_basins() -> TestResult:
+    # Basin fill that names a stack takes the rock of its layers, and other fill stays plain. The dry fill must wear like a cover of the
+    # same layers and like nothing else, lie flat over folded rock, and end where it is thin: then the limestone under it shows. The child
+    # level must take over which fill is dry.
+    t0 = time.perf_counter()
+    n, dx, thick = 160, 1250.0, 3000.0
+    base = OUT_ROOT / "t47_red_beds"
+    yy, xx = np.mgrid[0:n, 0:n].astype(np.float64)
+    start_m = (200.0 + (12.0 * np.minimum(yy, n - 1 - yy))).astype(np.float32)
+    flags = ["--perturb-m=5", "--start-relief-m=0", "--layers=fluvial,lakes", "--steps=10", "--dt-yr=2000", "--base-k=7e-6", f"--rock-contrast={k_TestContrast}"]
+    red, lime = 43, 41
+    dry_west = np.where(xx < n / 2, red, 0)
+    # the rock of the terrane, the thickness of the fill, the stack of the fill, the lift of the folds
+    cases = {"beds": (red, 0.0, 0, 0.0), "dry": (lime, thick, red, 0.0), "folded": (lime, thick, red, 300.0), "wet": (lime, thick, 0, 0.0),
+             "sides": (lime, thick, dry_west, 0.0), "thin": (lime, 0.01, red, 0.0)}
+    folders = {}
+    for name, (stack, fill_m, fill_stack, lift_m) in cases.items():
+        patch_dir = sp.write_patch(base / f"patch_{name}", start_m, dx_m=dx, uplift_m_yr=np.zeros((n, n), np.float32))
+        full = lambda value: np.broadcast_to(np.asarray(value, np.float32), (n, n)).copy()
+        np.save(patch_dir / "cover_m.npy", full(thick))
+        np.save(patch_dir / "cover_fill_m.npy", full(fill_m))
+        np.save(patch_dir / "cover_lava_m.npy", full(0.0))
+        np.save(patch_dir / "stack_id.npy", full(stack))
+        np.save(patch_dir / "fill_stack_id.npy", full(fill_stack))
+        np.save(patch_dir / "layer_lift_m.npy", (lift_m * np.sin(xx / 5.0)).astype(np.float32))
+        cake = json.loads(_layer_cake(patch_dir).read_text())
+        platform = {**cake, "stack": lime, "layers": [{**cake["layers"][2], "erodibility": 0.55}]}
+        (patch_dir / "strata_model.json").write_text(json.dumps({"stacks": [platform, {**cake, "stack": red}]}))
+        folders[name] = run_patch(f"T47 {name}", flags, patch_dir, base / name)
+    longer = [flag for flag in flags if not flag.startswith(("--steps", "--dt-yr"))] + ["--steps=200", "--dt-yr=8000", "--cascade-levels=2", "--anchor-block=0"]
+    child = run_patch("T47 child", longer, base / "patch_sides", base / "child") / "level_1"
+    inner = (slice(4, -4), slice(4, -4))
+    wear = {name: np.load(folder / "wear_m.npy")[inner] for name, folder in folders.items()}
+    layer = {name: np.load(folder / "rock_layer.npy")[inner] for name, folder in folders.items()}
+    family = {name: np.load(folder / "rock_family.npy")[inner] for name, folder in folders.items()}
+    top = float(wear["beds"].max())
+    same = float(np.abs(wear["dry"] - wear["beds"]).max()) / top
+    flat = float(np.abs(wear["folded"] - wear["dry"]).max()) / top
+    apart = float(np.abs(wear["wet"] - wear["dry"]).max()) / top
+    west = (xx < n / 2)[inner]
+    named = bool((layer["dry"] == layer["beds"] + 33).all() and (family["dry"] == family["beds"]).all() and (layer["wet"] == 32).all()
+                 and (layer["sides"][west] > 32).all() and (layer["sides"][~west] == 32).all())
+    under = float((family["thin"] == 5).mean())
+    kinds = len(np.unique(layer["dry"]))
+    below = np.load(child / "rock_layer.npy")[4:-4, 4:-4]
+    handed = sorted(np.unique(below).tolist())
+    child_ok = bool((below > 32).any() and (below == 32).any() and (below >= 32).all())
+    return TestResult(
+        name="T47 Red beds in dry basins",
+        passed=same <= 1.0e-2 and flat <= 1.0e-2 and apart >= 0.1 and named and kinds >= 3 and under >= 0.99 and child_ok,
+        measured=f"dry fill against the same layers {same:.2%}, over folds {flat:.2%}, against plain fill {apart:.0%}, layers named {named}, {kinds} layers, limestone under thin fill {under:.2f}, child {handed}",
+        target="<= 1 %, <= 1 %, >= 10 %, True, 3, >= 0.99, 32 and more",
         elapsed_s=time.perf_counter() - t0,
     )
 
@@ -2045,7 +2129,7 @@ def _t10_case(subdir: str, layers: str, kd: float, d8: bool) -> dict:
             "--headwater-m=0",
             "--channel-head-c-m2=0",
             "--channel-head-km2=0",
-            f"--base-k={k}",
+            "--stream-n=1", f"--base-k={k}",
             f"--diffusivity={kd}",
             # fastscapelib diffuses linearly: a steep threshold keeps the Roering factor near 1.
             "--talus-deg=80",
@@ -2166,6 +2250,8 @@ def main() -> int:
         test_t44_no_direction_is_special,
         test_t45_rivers_cut_their_banks,
         test_t46_thin_soil_does_not_soften_rock,
+        test_t47_red_beds_in_dry_basins,
+        test_t48_steepness_power,
     ]
 
     # Names on the command line select tests: test_erosion_passes.py t21 t22

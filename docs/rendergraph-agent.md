@@ -47,7 +47,7 @@ a fact when you learn it, delete it when it stops being true, and let git keep t
   build/ninja-clang-cl --config Debug --target ..."` with VS 18 BuildTools, never VS 2022. Output to a scratchpad log. Never
   pipe a build into `Select-Object -First N`: it kills ninja.
 - **The usual set:** `loom_tests`, LoomCompute and Image (also with `--sole-queue`), Draw, View, Mesh, Async, Threads, Iterate, `ContentGpuTest`, `GpuPyramidTest`,
-  `LoomTriangleTest --frames=120 --resize`: about 10 s in total. `VideoEncodeTest` takes over a minute in Debug: run its scenarios in parallel (`--scenario=<name>`). Then OceanFft and
+  `LoomTriangleTest --frames=120 --resize`, `ImGuiTest --backend=loom --frames=120 --resize`: about 10 s in total. `VideoEncodeTest` takes over a minute in Debug: run its scenarios in parallel (`--scenario=<name>`). Then OceanFft and
   PlanetView (`--frames=400`; PlanetView
   needs `--capture=<dir> --time-my=<t>`), and PlanetContinuumSphere (`--order=6 --span-my=3 --validation=full`).
 - **Read-backs beside a live graph** use `tests/integration_tests/fixtures/DestroyAndWait`: a plain wait on a destroy runs its
@@ -59,16 +59,27 @@ a fact when you learn it, delete it when it stops being true, and let git keep t
   hold different passes: align them by shader sequence before you compare totals.
 - **GPU-AV on shader objects** works only through `VK_EXT_layer_settings` (`gpuav_enable` beside `validate_sync` in
   `Instance.cpp`); the env var is ignored once the app chains layer settings.
+- **Web tests:** `cmake --build build/emscripten --config Debug --target WebGpuLoomComputeTest WebGpuLoomImageTest
+  WebGpuLoomDrawTest loom_tests` (`EMSDK` is set; no vcvars). Serve `build/emscripten/tests/integration_tests` with `python -m http.server` on 127.0.0.1, open
+  `<Test>/Debug/<Test>.html` in the built-in browser, read `window.__ddTestPassed`, then the console. An exception in the
+  browser stops the page: "not done" is a fail.
+  **A hidden page gets no animation frames, so the test does not start.** Show the pane (`show_pane`, "preview"). In Chrome, open
+  the `Debug/` folder listing, replace `requestAnimationFrame` with a `setTimeout`, and `document.write` the test's html.
+  Plants can run at once, one iframe each: add a `<base href>` to the html that you write. `loom_tests` runs under node. Serve plants from the scratchpad.
+- Look at the build's exit code before you trust the tests after it: a failed build leaves the old exe, which passes.
 - `lldb` with commands on stdin gives stacks; `cdb.exe` does not start on this machine. Bash heredocs with quotes fail: write
   Python to the scratchpad.
 
-## 4. State (2026-12-25)
+## 4. State (2026-12-27)
 
-**Everything is committed; no Loom work is open.** Latest: `83af8c3e` device addresses, `bb4bce17` shared address slices.
+**WebGPU parity is complete through step d** (item 3 below), 2026-12-27. All of it is committed but the pass timers, which she had
+staged and was reviewing: check `git log`. Left on the web: the `RunIf` fork (hers), mesh draws (WebGPU has none), views and
+texture arrays. The CC requests are all committed. No next task is chosen: ask her, or see item 5.
 
 **Built:** all six Compile stages, paths, runtime keys, `BindByName` and tags, groups, `AddIterated`, rings, `RunIf`, mesh draws,
 memory aliasing, async compute, NV12 views, `BindArray`, mip chains (`gpu_pyramid_loom`), debug modes, the shader binary cache
-(off by default: no gain over NVIDIA's own cache), `Graph::Write` (host-written rows), device addresses. The README covers each.
+(off by default: no gain over NVIDIA's own cache), `Graph::Write` (host-written rows), device addresses, `SoleQueue`,
+buffer `Supply` with a wait. WebGPU: compute, `LoomFrame`, draws (indirect count too), Record passes, pass times, canvas and offscreen targets. The README covers each.
 
 **Device addresses (2026-12-24 and 25):**
 - A `Pointer` slot is an ordinary slot with a row, so edges and barriers never depend on the form (`loom_tests` suite `Addresses`).
@@ -82,36 +93,68 @@ memory aliasing, async compute, NV12 views, `BindArray`, mip chains (`gpu_pyrami
   256 B; both together 2.2 %. Not tried: push constants (needs Lodestone). NOT measured on the laptop after the fix.
 - **Refused today, by her decision:** plain data in a group with addresses (LM313), addresses in push constants (LM314).
 
-**Approved next (2026-12-26), after she commits the open PlanetGen files: the content compiler's requests.** The use: a
-simulation graph on its own thread and compute queue beside the editor's graph, with one Device and one ResourceContext.
-Order: CC-R8's fixes, then CC-R7, then CC-R6. The picks below are mine; she has not ruled on each fork.
-- **CC-R8, two graphs on two threads: committed 2026-12-26.** `ShaderProgram` loads its four entry points per
-  program (no globals, so no atomics); LM709 (a warning) reports a refused timeline; the rules are in the README, "Threads".
-  `LoomThreadsTest` overlaps Compile, Realize and destroy. Ticks
-  overlap only when one graph has a `SoleQueue` (CC-R6). Still open:
-  - `SphereGpu.cpp:401` submits to the general queue itself. Uploads do too, with no transfer queue and one graphics queue.
-  - The apps that call `vkDeviceWaitIdle`. GpuBatch makes one graph per shape, so it can pass the four-timeline limit.
-- **CC-R7, `Supply(ResourceKey<Buffer>, future, supplier_wait)`: committed 2026-12-26.** A supplier wait is
-  pending per lane, and the first submit on that lane's queue that uses the row drops it (`DropSubmittedWaits`): a semaphore
-  wait also covers what is later in submission order. The image form does the same. Proof: `LoomAsyncTest` two-graphs.
-  Not tested: a row that each lane first uses in a different frame. The join on the general queue hides it until CC-R6.
-- **CC-R6, `RealizeInputs::SoleQueue`: BUILT 2026-12-26, waits for her review.** The whole graph uses `SubmitFrame` on that queue
-  (`src/SoleQueue`): one lane, `ComputeOnly` strips the barriers. The affinity is ignored. Refusals: `SoleQueueUnusable`,
-  `SoleQueueGraphicsWork` with LM710. PlanetGen does not use it yet: `SphereGpu.cpp:401` submits to the general queue itself.
+**The content compiler's requests: all committed 2026-12-26** (CC-R8 `53461223`, CC-R7 `6fefbae8`, CC-R6 `7d541363`). The use: a
+simulation graph on its own thread and compute queue beside the editor's graph. The rules are in the README ("Threads",
+"Sharing a resource between graphs"). Still open:
+- `SphereGpu.cpp:401` submits to the general queue itself, so PlanetGen cannot use a `SoleQueue` yet. Uploads do too, on a
+  device with no transfer queue and one graphics queue.
+- The apps that call `vkDeviceWaitIdle`. `GpuBatch` makes one graph per shape, so it can pass the four-timeline limit.
+- Not tested: a supplied row that each lane first uses in a different frame.
 
 1. **Group data** (`Graph::Set` for the plain data of a group): lifts LM313. Lodestone's own example shaders need it.
 2. **Bindless:** waits for the descriptor heap in RhiResources. Then Loom writes the handles into the same blocks and binds the
    heap. Bind already accepts handles as stored values; Realize refuses them (`PlacementNotBound`).
-3. **WebGPU parity step 6: NEXT (her call, 2026-12-26).** Settled decisions: section 5. Proposed order, one review each:
-   - a. Baseline: build the `emscripten` preset, run `WebGpuLoomComputeTest` and `WebGpuLoomImageTest` in the browser, and run
-     `Graph::Write` there for the first time. The backend was only edited for shared API changes since 2026-12-05.
-   - b. `LoomFrame`, and one params write per Tick (compute only, so small).
-   - c. Draw and frame targets (canvas and offscreen): the large step. Reuse LoomDrawTest's graph. Her pipeline-shape design
-     touches this one: ask before the baked pipelines get a public form.
-   - d. Record passes and the WebGPU `RecordContext`; then `DrawIndirectCount` through its path list; timestamps.
-   - `RunIf` has no WebGPU equal (no conditional rendering): bring her a fork (refuse, or zeroed indirect arguments).
+3. **WebGPU parity (her call, 2026-12-26): a to d done.** Settled decisions: section 5. One review each:
+   - a. Baseline: committed 2026-12-27 (`c8ab4497`, and `e1303286` for Vulkan). The old tests passed as they were; `Graph::Write` works in the
+     browser. Three faults fixed: `RunIf` was ignored (the pass always ran; Realize now refuses it), an indirect dispatch read
+     its arguments from the first copy of a history ring, and `EmptyCopyCount` counted the wrong way (CPU cost only).
+     Vulkan had the same indirect fault (dispatch and draw arguments, count, indices, predicate). Fixed 2026-12-27: all of
+     them go through `BufferOfRow`, which takes this frame's copy. `LoomImageTest` covers the dispatch only.
+   - b. DONE 2026-12-27 (`81079763`). LoomFrame is the first slice of the params buffer. `ParamsBytes` mirrors the
+     buffer, and Tick sends the changed range in one write. `TargetCount` is 0 until c.
+   - c. DONE 2026-12-27 (`12767dd6`): draws, canvas and offscreen targets. The baked pipelines stay private (her yes).
+     **Do not suggest a `VkPipeline` path for Vulkan, or one pipeline shape for both: she calls it the third rail.**
+     Core fault found: `Bind` took the params block of the first stage only, so WGSL fragment params did not compile
+     (`FindUniformConstants`). A pass with params in both stages is LM302 on WGSL.
+     Not tested: a depth image that Loom binds. Its layout says `Depth`, which needs `texture_depth_2d` in the WGSL.
+     Open, for her: a blend over a target that the same pass clears is LM503 (`ColorTargetAccess` in `order/Accesses.cpp`).
+   - d. DONE 2026-12-27, in three parts:
+     1. **Record passes: DONE 2026-12-27 (`a3107937`).** README, "Record passes". `RecordScene` in `WebGpuLoomDrawTest`
+        tests them. Also fixed: buffers and images never got the copy and vertex usages of a Record pass; nothing checked the count of
+        a Record pass's color targets (now LM601 in the core, both backends). `CompiledData::FindUse` replaces three loops.
+        An attachment that is an `AnyExtent` import rendered 1x1 on both backends: fixed 2026-12-27, the extent comes from the
+        supplied object (`LoomImportPasses`, in both draw tests). On the web such an import must be the pass's only attachment.
+        Not tested: a Record pass that reads a history ring, one that loads a frame target, and vertex buffers.
+     2. **`DrawIndirectCount`: DONE 2026-12-27 (`21332bee`).** `RecordIndirectCountDraw`, and Realize refuses it without the
+        feature (`DrawIndirectCountUnavailable`). `WebGpuLoomDrawTest` asks for it as Wanted: CountPath and `CountScene` run in her
+        Chrome only; the built-in browser takes SinglePath and checks the refusal. Core and Vulkan did not change.
+     3. **Timestamps: DONE 2026-12-27, staged by her.** Her choice: split the compute pass when timestamps are on. She would
+        use timing inside a pass only on mobile, where profiling is not set up at all. `webgpu/src/PassTimers`; README, "Pass
+        times". `GpuTiming.hpp` (RhiSystem) now has the result types of both backends.
+        Lessons: the Emscripten binding does not pass on an undefined timestamp index, so a pass must write both. Two draws with no
+        hazard overlap, and the second reads 0: a timer test needs a real dependency between its passes.
+        With this, step d is complete.
+     Two browsers, both on the RTX 4080. The app's browser (Chrome 156) is the baseline: `timestamp-query`,
+     `indirect-first-instance`, no multi-draw. Her Chrome (159, `enable-unsafe-webgpu`, through Claude in Chrome) also has
+     `chromium-experimental-multi-draw-indirect`, `-timestamp-query-inside-passes` and `-sampling-resource-table`.
+   - `RunIf` has no WebGPU equal (no conditional rendering): refused today. Bring her the fork (keep that, or zeroed
+     indirect arguments).
 4. **AddIterated body form** (`build(SequenceBuilder&, const Iteration&)`; the ring steps once per iteration): removes the
    `% N` tricks for 2 and 3 pass bodies. After it, a ring that adopts existing keys. She has not answered yet.
+5. **OceanFft on a phone (her long-term goal, asked 2026-12-27; not started, not approved).** Pixel 10 Pro, in Chrome, through WebGPU.
+   The older plan and the phone pitfalls are in `docs/velox-integration-plan.md` (sections 4 and 5). I measured the shaders:
+   - Cooked each of the 15 modules of OceanFft's bundle with `--target=wgsl` (the emscripten tree's host cooker). As they are, 1 of 15
+     cooks (`ColorComposite`). WGSL has no read-write `rgba16float` storage texture, and every output is a `RWTexture`.
+   - In a scratch copy I changed 26 declarations to `WTexture*` and 42 writes to `.Store()`. Then `OceanEnvironment`, `ColorBloom`,
+     `HillaireAtmosphere` and `OceanDeferred` cook too: 5 of 15. NOT applied to the repository, and not checked on Vulkan.
+   - What stops the others, at the first error only: `OceanFft` a `bool` in its params; `SeaStateMask` an `rg16f` storage image;
+     `OceanAtmosphere` two `+=` on an output; `SceneTemporal` a `subgroupAdd` in non-uniform control flow; `SceneDeferred`
+     `InterlockedOr` on a plain uint; `Quadtree` wave operations with no other path; `OceanRender` the mesh stages are in the same module;
+     `NvproPyramid` an array of storage textures; `ImGuiDraw` `@interpolate` on a built-in; `Nv12Conversion` not needed.
+   - Limits: the FFT has 512 threads in a group, and baseline WebGPU allows 256. N = 256 without the fused kernels fits.
+   - C++: the Loom passes hardly touch Vulkan, but their modules link `loom_vulkan`, and `ocean_simulation` links `rhi_system`. ColorPipe's
+     composite, GpuPyramid, ImGui and the app shell are Vulkan only. There is no web input source.
+   - No test of ours has a record of a run on the phone, and `adb` is not on this machine's PATH. Do that first.
 
 **Closed. Do not raise again:** the CPU cost of Tick (measured 2026-12-22: 4.5 % of one core in the sphere simulation; she is not
 concerned about it), a cached barrier plan (she refused the risk), retiring `ResourceLifetime`.
@@ -150,7 +193,7 @@ Settled designs are in the README. These are the rules that a change can break b
   thread, async pipelines, path lists). Step 6: WebGPU Draw (MDI on its path), frame targets, `LoomFrame`, Record,
   one params write per Tick, timestamps. WebGPU `RecordContext`: a `RenderPassEncoder` when the pass declares
   targets, else the `CommandEncoder`; Loom ends its shared compute pass around the callback. No native Dawn build.
-  A Vulkan `VkPipeline` path waits until a target device lacks shader objects.
+  The WebGPU render pipelines are private to the backend (2026-12-27). No Vulkan `VkPipeline` path: do not raise it.
 - **WGSL params stay a uniform buffer:** Slang cannot put WGSL entry-point params in immediates (Lodestone's reply,
   2026-11-26). HER DECISION (2026-12-07): A2. File the drafted Slang issue
   (`Lodestone/docs/slang-issue-wgsl-entry-point-immediates.md`), write the patch ourselves as an upstream PR, and carry
@@ -222,7 +265,7 @@ indexed key families (`docs/loom-planetgraph-ergonomics.md`).
 **AMD session (she swaps in her 6900 XT once, for many probes):** image and descriptor layouts (NVIDIA ignores them; the
 validation layer does catch wrong ones), the depth write-to-read dependency alone, one GPU-AV run, the cost of device addresses.
 
-**Lodestone stubs:** `PrefersCapableValue` until C25; the `SameAs:` tag until C27; `k_Nv12Format` until C33.
+**Lodestone stubs:** `PrefersCapableValue` until C25; the `SameAs:` tag until C27.
 
 **Raw Vulkan in `loom_vulkan`, because RhiSystem has no form for it:** indirect draws, dynamic state, barrier batches
 (`RecordBatch`). RhiResources copies refuse multi-planar images.

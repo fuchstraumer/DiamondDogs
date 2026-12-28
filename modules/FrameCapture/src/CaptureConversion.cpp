@@ -1,9 +1,10 @@
 #include "CaptureConversion.hpp"
 #include "FrameCapture.hpp"
 #include "ImageDataFormats.hpp"
+#include "math/Batch.hpp"
+#include "math/BatchDouble.hpp"
 #include "math/Math.hpp"
 #include "math/MathDouble.hpp"
-#include "math/MathWide.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -51,9 +52,7 @@ namespace
         }
     }
 
-    [[nodiscard]] float ClampUnit(float value) noexcept;
-    [[nodiscard]] uint8_t QuantizeEncodedValue(float encoded) noexcept;
-    [[nodiscard]] size_t RoundUpToLanes(size_t count) noexcept;
+    [[nodiscard]] size_t RoundUpToMultiple(size_t count, size_t multiple) noexcept;
 
     constexpr float k_PqM1 = 0.1593017578125f;
     constexpr float k_PqM2 = 78.84375f;
@@ -72,6 +71,14 @@ namespace
     // Each stage runs over a whole chunk so that the std::pow calls in a stage do not depend on each other. The
     // CPU overlaps independent calls, and one texel at a time it cannot: a PQ convert was 24% slower that way.
     constexpr size_t k_ChunkTexels = 64u;
+    constexpr size_t k_FloatLanes = math::k_FloatLanes;
+    constexpr size_t k_DoubleLanes = math::k_DoubleLanes;
+    // the lanes of one math::Vector, which has the Pow that the decode stages need
+    constexpr size_t k_VectorLanes = 4u;
+    static_assert(k_ChunkTexels % k_FloatLanes == 0u && k_ChunkTexels % k_DoubleLanes == 0u);
+
+    using FloatBatch = math::Batch<float, math::k_FloatLanes>;
+    using DoubleBatch = math::Batch<double, math::k_DoubleLanes>;
 
     struct TexelChunk
     {
@@ -86,6 +93,7 @@ namespace
     void ConvertBt2020ToBt709Run(TexelChunk& chunk, size_t count) noexcept;
     void EncodeChannel(const std::array<float, k_ChunkTexels>& linear, size_t count, std::span<uint8_t> out, size_t channel) noexcept;
     void EncodeChunk(const TexelChunk& chunk, size_t count, std::span<uint8_t> out) noexcept;
+    [[nodiscard]] std::array<uint8_t, k_ChunkTexels> QuantizeRun(const std::array<float, k_ChunkTexels>& encoded, size_t count) noexcept;
     void QuantizeChunk(const TexelChunk& chunk, size_t count, std::span<uint8_t> out) noexcept;
     void AccumulateClamped(const TexelChunk& chunk, size_t first, size_t count, uint32_t factor, std::span<double> sums) noexcept;
 
@@ -175,7 +183,7 @@ namespace
             const std::span<const std::byte, 8> texel = pixels.subspan(index * 8u).first<8>();
             alignas(16) float channels[4];
 
-            _mm_store_ps(channels, _mm_cvtph_ps(_mm_loadl_epi64(reinterpret_cast<const __m128i*>(texel.data()))));
+            math::Vector::LoadHalf4(reinterpret_cast<const uint16_t*>(texel.data())).Store(channels);
 
             return Rgb{ channels[0], channels[1], channels[2] };
         }
@@ -383,21 +391,19 @@ namespace
     void AverageBlocks(std::span<const std::byte> pixels, uint32_t width, uint32_t height, uint32_t factor,
                        uint32_t out_width, uint32_t out_height, float linear_scale, std::span<uint8_t> rgb)
     {
-        // four values per block, so that no store overlaps the next block, and whole four-block groups for
-        // the divide
-        std::vector<double> sums(RoundUpToLanes(out_width) * 4u);
+        // four values per block, so that no store overlaps the next block, and whole groups of blocks for the
+        // divide
+        std::vector<double> sums(RoundUpToMultiple(out_width, k_DoubleLanes) * 4u);
         TexelChunk chunk{};
-        const math::DoubleVector laneOffsets{ 0.0, 1.0, 2.0, 3.0 };
-        const math::DoubleVector one{ 1.0 };
-        const math::DoubleVector factorLanes{ static_cast<double>(factor) };
-        const math::DoubleVector widthLanes{ static_cast<double>(width) };
-        const math::IntVector4 sumOffsets{ 0, 4, 8, 12 };
+        const DoubleBatch one = DoubleBatch::Replicate(1.0);
+        const DoubleBatch factorLanes = DoubleBatch::Replicate(static_cast<double>(factor));
+        const DoubleBatch widthLanes = DoubleBatch::Replicate(static_cast<double>(width));
 
         for (uint32_t blockY = 0u; blockY < out_height; ++blockY)
         {
             const uint32_t startY = blockY * factor;
             const uint32_t endY = std::min(startY + factor, height);
-            const double blockHeight = static_cast<double>(endY - startY);
+            const DoubleBatch blockHeight = DoubleBatch::Replicate(static_cast<double>(endY - startY));
 
             std::ranges::fill(sums, 0.0);
 
@@ -418,21 +424,20 @@ namespace
             {
                 const size_t chunkCount = std::min(k_ChunkTexels, size_t{ out_width } - firstBlock);
 
-                for (size_t i = 0; i < chunkCount; i += 4u)
+                for (size_t i = 0; i < chunkCount; i += k_DoubleLanes)
                 {
                     const size_t blockX = firstBlock + i;
-                    const math::DoubleVector blockXLanes =
-                        laneOffsets + math::DoubleVector{ static_cast<double>(blockX) };
+                    const DoubleBatch blockXLanes = DoubleBatch::Ramp(static_cast<double>(blockX));
                     // Max keeps the unread lanes past the last block finite
-                    const math::DoubleVector blockWidth =
-                        (widthLanes - (blockXLanes * factorLanes)).Max(one).Min(factorLanes);
-                    const math::DoubleVector count = blockWidth * math::DoubleVector{ blockHeight };
-                    const math::IntVector4 index =
-                        sumOffsets + math::IntVector4::Replicate(static_cast<int32_t>(blockX * 4u));
+                    const DoubleBatch blockWidth = (widthLanes - (blockXLanes * factorLanes)).Max(one).Min(factorLanes);
+                    const DoubleBatch count = blockWidth * blockHeight;
+                    // four sums per block
+                    const DoubleBatch::Index index =
+                        DoubleBatch::Index::Ramp(static_cast<int32_t>(blockX)).ShiftLeft(2);
 
-                    (math::DoubleVector::Gather(sums.data() + 0, index) / count).StoreFloat(&chunk.Red[i]);
-                    (math::DoubleVector::Gather(sums.data() + 1, index) / count).StoreFloat(&chunk.Green[i]);
-                    (math::DoubleVector::Gather(sums.data() + 2, index) / count).StoreFloat(&chunk.Blue[i]);
+                    (DoubleBatch::Gather(sums.data() + 0, index) / count).StoreFloat(&chunk.Red[i]);
+                    (DoubleBatch::Gather(sums.data() + 1, index) / count).StoreFloat(&chunk.Green[i]);
+                    (DoubleBatch::Gather(sums.data() + 2, index) / count).StoreFloat(&chunk.Blue[i]);
                 }
 
                 const size_t outFirst = ((size_t{ blockY } * out_width) + firstBlock) * 3u;
@@ -572,31 +577,20 @@ namespace capture::conversion
 namespace
 {
 
-    float ClampUnit(float value) noexcept
+    size_t RoundUpToMultiple(size_t count, size_t multiple) noexcept
     {
-        // max(0, value) returns 0 for NaN, and both calls compile to branchless min and max instructions
-        return std::min(std::max(0.0f, value), 1.0f);
+        return ((count + multiple - 1u) / multiple) * multiple;
     }
 
-    uint8_t QuantizeEncodedValue(float encoded) noexcept
-    {
-        return static_cast<uint8_t>(std::lroundf(ClampUnit(encoded) * 255.0f));
-    }
-
-    size_t RoundUpToLanes(size_t count) noexcept
-    {
-        return (count + 3u) & ~size_t{ 3u };
-    }
-
-    // The run functions work on whole four-lane groups, so they touch up to three lanes past count. Those lanes are
-    // inside the chunk arrays and hold finite values, and nothing reads them.
+    // The run functions work on whole groups of lanes, so they also touch some lanes past count. Those lanes are
+    // inside the chunk arrays, and nothing reads them.
     void DecodeSrgbRun(std::array<float, k_ChunkTexels>& values, size_t count) noexcept
     {
-        const size_t lanes = RoundUpToLanes(count);
+        const size_t lanes = RoundUpToMultiple(count, k_VectorLanes);
         const math::Vector zero = math::Vector::Replicate(0.0f);
         const math::Vector one = math::Vector::Replicate(1.0f);
 
-        for (size_t i = 0; i < lanes; i += 4u)
+        for (size_t i = 0; i < lanes; i += k_VectorLanes)
         {
             const math::Vector encoded = math::Vector::Load(&values[i]).Clamp(zero, one);
             const math::Vector curved = ((encoded + math::Vector::Replicate(0.055f)) / 1.055f).Pow(2.4f);
@@ -609,11 +603,11 @@ namespace
 
     void DecodePqRun(std::array<float, k_ChunkTexels>& values, size_t count) noexcept
     {
-        const size_t lanes = RoundUpToLanes(count);
+        const size_t lanes = RoundUpToMultiple(count, k_VectorLanes);
         const math::Vector zero = math::Vector::Replicate(0.0f);
         const math::Vector one = math::Vector::Replicate(1.0f);
 
-        for (size_t i = 0; i < lanes; i += 4u)
+        for (size_t i = 0; i < lanes; i += k_VectorLanes)
         {
             const math::Vector power = math::Vector::Load(&values[i]).Clamp(zero, one).Pow(1.0f / k_PqM2);
             const math::Vector numerator = (power - math::Vector::Replicate(k_PqC1)).Max(zero);
@@ -634,16 +628,15 @@ namespace
 
     void ConvertBt2020ToBt709Run(TexelChunk& chunk, size_t count) noexcept
     {
-        const size_t lanes = RoundUpToLanes(count);
-        const math::Vector rowRed[3]{ math::Vector::Replicate(k_Bt2020ToBt709[0][0]), math::Vector::Replicate(k_Bt2020ToBt709[0][1]), math::Vector::Replicate(k_Bt2020ToBt709[0][2]) };
-        const math::Vector rowGreen[3]{ math::Vector::Replicate(k_Bt2020ToBt709[1][0]), math::Vector::Replicate(k_Bt2020ToBt709[1][1]), math::Vector::Replicate(k_Bt2020ToBt709[1][2]) };
-        const math::Vector rowBlue[3]{ math::Vector::Replicate(k_Bt2020ToBt709[2][0]), math::Vector::Replicate(k_Bt2020ToBt709[2][1]), math::Vector::Replicate(k_Bt2020ToBt709[2][2]) };
+        const FloatBatch rowRed[3]{ FloatBatch::Replicate(k_Bt2020ToBt709[0][0]), FloatBatch::Replicate(k_Bt2020ToBt709[0][1]), FloatBatch::Replicate(k_Bt2020ToBt709[0][2]) };
+        const FloatBatch rowGreen[3]{ FloatBatch::Replicate(k_Bt2020ToBt709[1][0]), FloatBatch::Replicate(k_Bt2020ToBt709[1][1]), FloatBatch::Replicate(k_Bt2020ToBt709[1][2]) };
+        const FloatBatch rowBlue[3]{ FloatBatch::Replicate(k_Bt2020ToBt709[2][0]), FloatBatch::Replicate(k_Bt2020ToBt709[2][1]), FloatBatch::Replicate(k_Bt2020ToBt709[2][2]) };
 
-        for (size_t i = 0; i < lanes; i += 4u)
+        for (size_t i = 0; i < count; i += k_FloatLanes)
         {
-            const math::Vector red = math::Vector::Load(&chunk.Red[i]);
-            const math::Vector green = math::Vector::Load(&chunk.Green[i]);
-            const math::Vector blue = math::Vector::Load(&chunk.Blue[i]);
+            const FloatBatch red = FloatBatch::Load(&chunk.Red[i]);
+            const FloatBatch green = FloatBatch::Load(&chunk.Green[i]);
+            const FloatBatch blue = FloatBatch::Load(&chunk.Blue[i]);
 
             ((rowRed[0] * red) + (rowRed[1] * green) + (rowRed[2] * blue)).Store(&chunk.Red[i]);
             ((rowGreen[0] * red) + (rowGreen[1] * green) + (rowGreen[2] * blue)).Store(&chunk.Green[i]);
@@ -655,23 +648,22 @@ namespace
     {
         const EncodeTable& table = GetEncodeTable();
 
-        const math::FloatVector8 zero = math::FloatVector8::Zero();
-        const math::FloatVector8 one = math::FloatVector8::Replicate(1.0f);
-        const math::FloatVector8 bucketScale =
-            math::FloatVector8::Replicate(static_cast<float>(k_EncodeBuckets));
-        math::Float32x8 values;
-        math::Int32x8 buckets;
+        const FloatBatch zero = FloatBatch::Zero();
+        const FloatBatch one = FloatBatch::Replicate(1.0f);
+        const FloatBatch bucketScale = FloatBatch::Replicate(static_cast<float>(k_EncodeBuckets));
+        FloatBatch::Stored values;
+        FloatBatch::Index::Stored buckets;
 
         // the lanes past count are inside the chunk arrays, and only count codes are written
-        for (size_t i = 0; i < count; i += 8u)
+        for (size_t i = 0; i < count; i += k_FloatLanes)
         {
-            // the clamp of ClampUnit: NaN becomes 0
-            const math::FloatVector8 value = zero.Max(math::FloatVector8::Load(&linear[i])).Min(one);
+            // this operand order sends NaN to 0
+            const FloatBatch value = zero.Max(FloatBatch::Load(&linear[i])).Min(one);
 
             value.Store(values);
             (value * bucketScale).ToInt().Store(buckets);
 
-            const size_t groupCount = std::min<size_t>(values.values.size(), count - i);
+            const size_t groupCount = std::min(k_FloatLanes, count - i);
 
             // the table lookups stay scalar: a gather measured no faster than the old loop
             for (size_t lane = 0; lane < groupCount; ++lane)
@@ -759,13 +751,35 @@ namespace
         EncodeChannel(chunk.Blue, count, out, 2u);
     }
 
+    std::array<uint8_t, k_ChunkTexels> QuantizeRun(const std::array<float, k_ChunkTexels>& encoded, size_t count) noexcept
+    {
+        const FloatBatch zero = FloatBatch::Zero();
+        const FloatBatch one = FloatBatch::Replicate(1.0f);
+        const FloatBatch codeScale = FloatBatch::Replicate(255.0f);
+        std::array<uint8_t, k_ChunkTexels> codes;
+
+        for (size_t i = 0; i < count; i += k_FloatLanes)
+        {
+            // this operand order sends NaN to 0
+            const FloatBatch value = zero.Max(FloatBatch::Load(&encoded[i])).Min(one);
+
+            (value * codeScale).RoundHalfAway().ToInt().StoreBytes(&codes[i]);
+        }
+
+        return codes;
+    }
+
     void QuantizeChunk(const TexelChunk& chunk, size_t count, std::span<uint8_t> out) noexcept
     {
+        const std::array<uint8_t, k_ChunkTexels> red = QuantizeRun(chunk.Red, count);
+        const std::array<uint8_t, k_ChunkTexels> green = QuantizeRun(chunk.Green, count);
+        const std::array<uint8_t, k_ChunkTexels> blue = QuantizeRun(chunk.Blue, count);
+
         for (size_t i = 0; i < count; ++i)
         {
-            out[(i * 3u) + 0u] = QuantizeEncodedValue(chunk.Red[i]);
-            out[(i * 3u) + 1u] = QuantizeEncodedValue(chunk.Green[i]);
-            out[(i * 3u) + 2u] = QuantizeEncodedValue(chunk.Blue[i]);
+            out[(i * 3u) + 0u] = red[i];
+            out[(i * 3u) + 1u] = green[i];
+            out[(i * 3u) + 2u] = blue[i];
         }
     }
 

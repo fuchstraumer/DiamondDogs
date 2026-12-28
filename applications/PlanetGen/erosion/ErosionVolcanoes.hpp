@@ -25,6 +25,8 @@ namespace planet::erosion
     constexpr size_t k_LavaKindCount = 5u;
     constexpr uint32_t k_FirstLavaLayer = 16u;
     constexpr uint32_t k_FillLayer = 32u;
+    // with layered basin fill at its surface: this plus the layer of the stack that the fill comes from
+    constexpr uint32_t k_FirstLayeredFill = 33u;
 
     enum class EruptionKind : uint8_t
     {
@@ -52,6 +54,9 @@ namespace planet::erosion
 
     // Returns (K_mult, D_mult, talus_tan, scree_tan) per LavaKind.
     [[nodiscard]] std::array<std::array<float, 4>, k_LavaKindCount> LavaRockProps(double rock_contrast) noexcept;
+
+    // Returns the strata model that owns rock_layer: the fill stack for layered fill, else the cell's own stack.
+    [[nodiscard]] uint32_t SurfaceModel(uint32_t strata_index, uint32_t fill_index, uint32_t rock_layer) noexcept;
 
     [[nodiscard]] uint32_t SurfaceFamily(const geo::StrataGpuModel& model, uint32_t rock_layer) noexcept;
 
