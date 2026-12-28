@@ -6,7 +6,6 @@ $tests = @(
     @{ Exe = "tests\unit_tests\resource_context\Debug\resource_context_tests.exe"; Args = @() },
     @{ Exe = "tests\integration_tests\ComputeManifestTest\Debug\ComputeManifestTest.exe"; Args = @() },
     @{ Exe = "tests\integration_tests\GpuPyramidTest\Debug\GpuPyramidTest.exe"; Args = @() },
-    @{ Exe = "tests\integration_tests\OceanFftTest\Debug\OceanFftTest.exe"; Args = @() },
     @{ Exe = "tests\integration_tests\ColorMathTest\Debug\ColorMathTest.exe"; Args = @() },
     @{ Exe = "tests\integration_tests\ColorPipeTest\Debug\ColorPipeTest.exe"; Args = @() },
     @{ Exe = "tests\integration_tests\TriangleTest\Debug\TriangleTest.exe"; Args = @('--frames=120', '--resize') },

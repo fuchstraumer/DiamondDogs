@@ -70,7 +70,16 @@ void PrepCellsCS(uint3 tid : SV_DispatchThreadID)
     const float cVal = max(rawC, lmin2) * landMask;
 
     // Physical Airy GPE: KgOverA0 * max(T^2 - T0^2, 0)
-    const float gpe = Uniforms.KgOverA0 * max(tVal * tVal - Uniforms.T0Km * Uniforms.T0Km, 0.0f);
+    const float denser = Uniforms.RockDensitySpan * MaficExcess(MaficIn[idx], tVal);
+    const float rockPush = (1.0f + denser) * (1.0f - (1.0f - Uniforms.CrustBuoyancy) * denser * Uniforms.InvCrustBuoyancy);
+    const float averagePush = tVal * tVal - Uniforms.T0Km * Uniforms.T0Km;
+    // A root of eclogite is denser than the mantle. It pulls the crust together, down to no push at all.
+    const float rootKm = max(tVal - Uniforms.EclogiteDepthKm, 0.0f);
+    const float rootSpan = Uniforms.EclogiteDensitySpan * saturate(MaficIn[idx] / max(tVal, k_TracerFloor));
+    const float rootLoad = rootSpan * rootKm;
+    const float rootPush = ((rootLoad * rootKm) - ((1.0f - Uniforms.CrustBuoyancy) * rootLoad * ((2.0f * (1.0f + denser) * tVal) + rootLoad)))
+        * Uniforms.InvCrustBuoyancy;
+    const float gpe = Uniforms.KgOverA0 * max(averagePush + ((rockPush - 1.0f) * tVal * tVal) + rootPush, 0.0f);
 
     CellCoeffOut[idx] = float4(landMask, a, cVal, gpe);
 }

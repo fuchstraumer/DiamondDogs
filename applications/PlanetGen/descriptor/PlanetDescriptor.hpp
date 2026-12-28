@@ -100,6 +100,7 @@ struct ArtDials
     double RainReachScale{ 1.0 };
     double StormTrackScale{ 1.0 };
     double HotspotScale{ 1.0 };
+    double HotspotFrequency{ 1.0 };
     double FloodBasaltScale{ 1.0 };
     int32_t BiomeCount{ 0 };
     double BiomeSpread{ 1.0 };

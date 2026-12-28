@@ -331,6 +331,8 @@ void ArcDepositCS(uint3 tid : SV_DispatchThreadID, uint3 groupId : SV_GroupID, u
                     ThicknessRW[idx] = tSelf + addT;
                     VolcRW[idx] = VolcRW[idx] + addT;
                     CrustHeatRW[idx] = CrustHeatRW[idx] + addT;
+                    // arcs build average crust
+                    MaficRW[idx] = MaficRW[idx] + addT * Uniforms.MeanMaficShare;
 
                     // Subduction-arc granitoid batholith: stiffer than soft margin sediment (-0.70), softer than craton/LIP (+0.85)
                     const float arcTrait = 0.45f;
@@ -411,6 +413,7 @@ void ForearcSinkCS(uint3 tid : SV_DispatchThreadID, uint3 groupId : SV_GroupID, 
 {
     const uint idx = tid.x;
     float localRemoved = 0.0f;
+    float localLavaLost = 0.0f;
 
     if (idx < Uniforms.CellCount && Uniforms.ArcReturnRatio > 0.0f)
     {
@@ -438,16 +441,34 @@ void ForearcSinkCS(uint3 tid : SV_DispatchThreadID, uint3 groupId : SV_GroupID, 
             localRemoved = removeT;
             ThicknessRW[idx] = tNew;
             TraitRW[idx] = TraitRW[idx] * (tNew / tSelf);
+            MaficRW[idx] = MaficRW[idx] * (tNew / tSelf);
+        }
+
+        const float tNow = ThicknessRW[idx];
+        const float fallen = Uniforms.RootFallShare * EclogiteKm(MaficRW[idx], tNow);
+
+        if (fallen > 0.0f)
+        {
+            const float left = (tNow - fallen) / tNow;
+            localRemoved += fallen;
+            ThicknessRW[idx] = tNow - fallen;
+            MaficRW[idx] = min(MaficRW[idx], tNow) - fallen;
+            const float lavaLost = min(VolcRW[idx], fallen);
+            localLavaLost = lavaLost;
+            VolcRW[idx] = VolcRW[idx] - lavaLost;
+            TraitRW[idx] = TraitRW[idx] * left;
+            DamageRW[idx] = DamageRW[idx] * left;
+            CrustHeatRW[idx] = CrustHeatRW[idx] * left;
         }
     }
 
-    const float wSum = WaveActiveSum(localRemoved);
+    const float2 wSum = WaveActiveSum(float2(localRemoved, localLavaLost));
     const uint waveSize = WaveGetLaneCount();
     const uint waveIdx = laneId.x / waveSize;
 
     if (WaveIsFirstLane())
     {
-        gs_ArcReduce[waveIdx] = float4(wSum, 0.0f, 0.0f, 0.0f);
+        gs_ArcReduce[waveIdx] = float4(wSum, 0.0f, 0.0f);
     }
 
     GroupMemoryBarrierWithGroupSync();
@@ -455,14 +476,14 @@ void ForearcSinkCS(uint3 tid : SV_DispatchThreadID, uint3 groupId : SV_GroupID, 
     if (laneId.x == 0u)
     {
         const uint waveCount = (256u + waveSize - 1u) / waveSize;
-        float total = 0.0f;
+        float2 total = float2(0.0f, 0.0f);
 
         for (uint w = 0u; w < waveCount; ++w)
         {
-            total += gs_ArcReduce[w].x;
+            total += gs_ArcReduce[w].xy;
         }
 
-        ArcPartialOut[groupId.x] = float4(total, 0.0f, 0.0f, 0.0f);
+        ArcPartialOut[groupId.x] = float4(total, 0.0f, 0.0f);
     }
 }
 
@@ -470,20 +491,20 @@ void ForearcSinkCS(uint3 tid : SV_DispatchThreadID, uint3 groupId : SV_GroupID, 
 [numthreads(256, 1, 1)]
 void ForearcSinkFinishCS(uint3 laneId : SV_GroupThreadID, uniform uint partialCount)
 {
-    float acc = 0.0f;
+    float2 acc = float2(0.0f, 0.0f);
 
     for (uint i = laneId.x; i < partialCount; i += 256u)
     {
-        acc += ArcPartialIn[i].x;
+        acc += ArcPartialIn[i].xy;
     }
 
-    const float wSum = WaveActiveSum(acc);
+    const float2 wSum = WaveActiveSum(acc);
     const uint waveSize = WaveGetLaneCount();
     const uint waveIdx = laneId.x / waveSize;
 
     if (WaveIsFirstLane())
     {
-        gs_ArcReduce[waveIdx] = float4(wSum, 0.0f, 0.0f, 0.0f);
+        gs_ArcReduce[waveIdx] = float4(wSum, 0.0f, 0.0f);
     }
 
     GroupMemoryBarrierWithGroupSync();
@@ -491,19 +512,25 @@ void ForearcSinkFinishCS(uint3 laneId : SV_GroupThreadID, uniform uint partialCo
     if (laneId.x == 0u)
     {
         const uint waveCount = (256u + waveSize - 1u) / waveSize;
-        float stepRemoved = 0.0f;
+        float2 stepSum = float2(0.0f, 0.0f);
 
         for (uint w = 0u; w < waveCount; ++w)
         {
-            stepRemoved += gs_ArcReduce[w].x;
+            stepSum += gs_ArcReduce[w].xy;
         }
 
         const float4 prev = ArcBudgetRW[0];
         const float hi = prev.z;
         const float lo = prev.w;
-        const float y = stepRemoved - lo;
+        const float y = stepSum.x - lo;
         const float t = hi + y;
         ArcBudgetRW[0] = float4(prev.x, prev.y, t, (t - hi) - y);
+
+        // Lava that sank with a root counts as erupted, like lava that wore away.
+        const float4 prevVolc = ArcBudgetRW[3];
+        const float yv = stepSum.y - prevVolc.w;
+        const float tv = prevVolc.z + yv;
+        ArcBudgetRW[3] = float4(prevVolc.x, prevVolc.y, tv, (tv - prevVolc.z) - yv);
     }
 }
 
@@ -582,7 +609,9 @@ void WearStepCS(uint3 tid : SV_DispatchThreadID)
             sumSquares += step * step;
         }
 
-        wear = min(Uniforms.WearFrac * sqrt(0.25f * sumSquares), min(freeboard * Uniforms.InvCrustBuoyancy, 0.5f * tSelf));
+        // Rivers also wear flat ground that stands high above them. The two do not add: both are the relief of the cell.
+        const float rate = max(Uniforms.WearFrac * sqrt(0.25f * sumSquares), RiverWearIn[idx] * Uniforms.DtMy);
+        wear = min(rate, min(freeboard * Uniforms.InvCrustBuoyancy, 0.5f * tSelf));
     }
 
     WearStepOut[idx] = wear;
@@ -613,6 +642,7 @@ void DenudeSinkCS(uint3 tid : SV_DispatchThreadID, uint3 groupId : SV_GroupID, u
             local.x = removeT;
             ThicknessRW[idx] = tNew;
             TraitRW[idx] = TraitRW[idx] * (tNew / tSelf);
+            MaficRW[idx] = MaficRW[idx] * (tNew / tSelf);
             // Infill sits on top, so denudation strips it first; any remainder strips LIP cover, then volcanic crust.
             const float fillPrev = BasinFillRW[idx];
             const float fillStripped = min(fillPrev, removeT);
@@ -758,6 +788,8 @@ void DenudeDepositCS(uint3 tid : SV_DispatchThreadID)
         const float tNew = tSelf + addT;
         ThicknessRW[idx] = tNew;
         TraitRW[idx] = TraitRW[idx] * (tNew / tSelf);
+        // Sediment comes from the land around, so it is like the rock under it, but never more basaltic than average.
+        MaficRW[idx] = min(MaficRW[idx] + (addT * min(MaficRW[idx] / tSelf, Uniforms.MeanMaficShare)), tNew);
 
         if (basinCell)
         {

@@ -23,7 +23,7 @@ void OceanSpecularAaCS(
 
     if (Frame.UseSpecularAa == 0u)
     {
-        GBufferNormalSigmaOut[coord] = centerSample;
+        GBufferNormalSigmaOut.Store(coord, centerSample);
         return;
     }
 
@@ -43,5 +43,5 @@ void OceanSpecularAaCS(
     const float deltaSigmaZ = strength * (dNx.y * dNx.y + dNy.y * dNy.y);
 
     const float2 filteredSigma = centerSample.zw + float2(deltaSigmaX, deltaSigmaZ);
-    GBufferNormalSigmaOut[coord] = float4(centerSample.x, centerSample.y, filteredSigma.x, filteredSigma.y);
+    GBufferNormalSigmaOut.Store(coord, float4(centerSample.x, centerSample.y, filteredSigma.x, filteredSigma.y));
 }

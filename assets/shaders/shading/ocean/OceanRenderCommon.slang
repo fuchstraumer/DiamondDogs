@@ -97,12 +97,12 @@ internal int2 RingTile(uint ring, uint instance)
     }
 }
 
-internal float ViewLengthScale(uint cascade)
+public float ViewLengthScale(uint cascade)
 {
     return View.LengthScales[cascade >> 2u][cascade & 3u];
 }
 
-internal float ViewCascadeWeight(uint cascade)
+public float ViewCascadeWeight(uint cascade)
 {
     return View.CascadeWeights[cascade >> 2u][cascade & 3u];
 }
@@ -250,7 +250,7 @@ public Texture2DArray<float4> Whitecaps;
 public Texture2DArray<float2> FoamClipmapPrevious;
 // this step's foam
 [format("rg16f")]
-public RWTexture2DArray<float2> FoamClipmapStorage;
+public WTexture2DArray<float2> FoamClipmapStorage;
 [format("rg16f")][ls_resource_tags("SameAs:FoamClipmapStorage")]
 public Texture2DArray<float2> FoamClipmap;
 // the foam material, packed by assets/scripts/foam_texture_pack.py. r: opacity mask, histogram-equalized (uniform, so
@@ -626,7 +626,7 @@ internal float4 PrevWorldToClip(float3 world_position)
 }
 
 // the drop of a sphere of PlanetRadius below its tangent plane, at a horizontal offset from the tangent point
-internal float PlanetCurvatureDropAtOffset(float2 offset_xz)
+public float PlanetCurvatureDropAtOffset(float2 offset_xz)
 {
     return 0.5f * dot(offset_xz, offset_xz) / Frame.PlanetRadius;
 }

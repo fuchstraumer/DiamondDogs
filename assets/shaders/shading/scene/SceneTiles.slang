@@ -40,13 +40,13 @@ void SceneTileResetCS(uint3 id : SV_DispatchThreadID)
         return;
     }
 
-    TileArgs[id.x * k_TileArgsStride + 0u] = 0u;
-    TileArgs[id.x * k_TileArgsStride + 1u] = 0u;
-    TileArgs[id.x * k_TileArgsStride + 2u] = 0u;
-    TileArgs[id.x * k_TileArgsStride + 3u] = 0u;
+    TileArgs.Store(id.x * k_TileArgsStride + 0u, 0u);
+    TileArgs.Store(id.x * k_TileArgsStride + 1u, 0u);
+    TileArgs.Store(id.x * k_TileArgsStride + 2u, 0u);
+    TileArgs.Store(id.x * k_TileArgsStride + 3u, 0u);
 }
 
-groupshared uint s_ClassMask;
+groupshared Atomic<uint> s_ClassMask;
 
 // One group per 8x8 tile. A class with no lighting pass yet is lit as the standard class.
 // dispatch (Push.TileCounts.x, Push.TileCounts.y, 1)
@@ -60,7 +60,7 @@ void SceneTileClassifyCS(
 {
     if (threadIndex == 0u)
     {
-        s_ClassMask = 0u;
+        s_ClassMask.store(0u);
     }
 
     GroupMemoryBarrierWithGroupSync();
@@ -71,7 +71,7 @@ void SceneTileClassifyCS(
     {
         const uint shadingClass = DecodeClass(GBufferClass.Load(int3(int2(pixel), 0)));
         const uint list = min(shadingClass, k_SceneTileListCount - 1u);
-        InterlockedOr(s_ClassMask, 1u << list);
+        s_ClassMask.or(1u << list);
     }
 
     GroupMemoryBarrierWithGroupSync();
@@ -81,7 +81,7 @@ void SceneTileClassifyCS(
         return;
     }
 
-    const uint mask = s_ClassMask;
+    const uint mask = s_ClassMask.load();
 
     for (uint list = 0u; list < k_SceneTileListCount; ++list)
     {
@@ -90,8 +90,7 @@ void SceneTileClassifyCS(
             continue;
         }
 
-        uint slot = 0u;
-        InterlockedAdd(TileArgs[list * k_TileArgsStride], 1u, slot);
+        const uint slot = TileArgs.Add(list * k_TileArgsStride, 1u);
 
         if (slot < k_SceneMaxTilesPerList)
         {
@@ -110,8 +109,8 @@ void SceneTileArgsCS(uint3 id : SV_DispatchThreadID)
         return;
     }
 
-    const uint count = min(TileArgs[id.x * k_TileArgsStride], k_SceneMaxTilesPerList);
-    TileArgs[id.x * k_TileArgsStride + 1u] = min(count, k_TileGroupsPerRow);
-    TileArgs[id.x * k_TileArgsStride + 2u] = (count + k_TileGroupsPerRow - 1u) / k_TileGroupsPerRow;
-    TileArgs[id.x * k_TileArgsStride + 3u] = 1u;
+    const uint count = min(TileArgs.Load(id.x * k_TileArgsStride), k_SceneMaxTilesPerList);
+    TileArgs.Store(id.x * k_TileArgsStride + 1u, min(count, k_TileGroupsPerRow));
+    TileArgs.Store(id.x * k_TileArgsStride + 2u, (count + k_TileGroupsPerRow - 1u) / k_TileGroupsPerRow);
+    TileArgs.Store(id.x * k_TileArgsStride + 3u, 1u);
 }

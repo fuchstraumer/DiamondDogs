@@ -51,7 +51,8 @@
 //    CountImage (a history image), and CopyCount copies this frame's CountImage to a buffer. Each count must equal the
 //    number of times its pass ran.
 //  - Changed (WhenInputsChange) adds its params value to Changed: the same value every Tick, and a new one once, so it
-//    must run twice. Triggered (OnTrigger) adds 1 to Triggered: two triggers before one Tick and one later make two runs.
+//    must run twice. Triggered (OnTrigger) adds 1 to Triggered: two triggers before one Tick and one later make two runs,
+//    and a cancelled trigger between them makes none.
 //  - Indirect takes its group counts from this frame's Counter, a history buffer, whose words are all the frame's
 //    number. So the last frame touches the most words, and only this frame's copy of the ring has that count.
 // The device's uncaptured-error callback prints every WebGPU error, so a clean console is part of a pass.
@@ -478,7 +479,7 @@ namespace
     }
 
     // The per-Tick inputs: the same Changed value every Tick, a new one at Tick 3; two triggers before Tick 1, one
-    // before Tick 4.
+    // that is cancelled before Tick 2, and one before Tick 4.
     void SetInputs(loom::Graph& graph, int32_t tick)
     {
         const uint32_t value = tick < 3 ? 1u : 2u;
@@ -488,6 +489,12 @@ namespace
         {
             graph.Trigger(k_TriggeredPass);
             graph.Trigger(k_TriggeredPass);
+        }
+
+        if (tick == 2)
+        {
+            graph.Trigger(k_TriggeredPass);
+            graph.CancelTrigger(k_TriggeredPass);
         }
 
         if (tick == 4)

@@ -129,7 +129,8 @@ std::expected<ClimateArchiveWriter, PclmError> ClimateArchiveWriter::Create(
         foundation::io::MappedFile::Create(path,
                                            totalFileBytes,
                                            foundation::io::MappedFile::AccessOrdering::Sequential,
-                                           foundation::io::MappedFile::ShareIntent::SingleWriter);
+                                           foundation::io::MappedFile::ShareIntent::SingleWriter,
+                                           foundation::io::MappedFile::StorageIntent::Plain);
 
     if (!mappedRes.has_value())
     {

@@ -8,7 +8,7 @@ internal static const uint k_MaxGroupNodes = 512u;
 
 groupshared uint s_Nodes[2 * k_MaxGroupNodes];
 groupshared uint s_CurrCount;
-groupshared uint s_NextCount;
+groupshared Atomic<uint> s_NextCount;
 groupshared uint s_ReadBank;
 
 // Walk levels 0-3, inside the two 512-entry groupshared s_Nodes arrays
@@ -18,11 +18,11 @@ void QuadtreeTopLevelCS(uint3 threadID : SV_DispatchThreadID)
     // Clear the emitted patch counter, set the groupshared data for the first round
     if (threadID.x == 0)
     {
-        NodeCounts[0] = 0;
+        NodeCounts.Store(0u, 0u);
         s_Nodes[0] = 0u;
         // there's always at least the root node
         s_CurrCount = 1u;
-        s_NextCount = 0u;
+        s_NextCount.store(0u);
         s_ReadBank = 0u;
     }
 
@@ -59,19 +59,19 @@ void QuadtreeTopLevelCS(uint3 threadID : SV_DispatchThreadID)
                 uint writeIdx = 0u;
                 if (QUADTREE_USE_WAVE_OPS && (QUADTREE_WAVE_SIZE > 0u))
                 {
-                    const uint waveCount = WaveActiveCountBits(true);
-                    const uint laneOffset = WavePrefixCountBits(true);
+                    const uint waveCount = WaveActiveSum(1u);
+                    const uint laneOffset = WavePrefixSum(1u);
                     uint waveBase = 0u;
                     if (WaveIsFirstLane())
                     {
-                        InterlockedAdd(s_NextCount, waveCount * 4u, waveBase);
+                        waveBase = s_NextCount.add(waveCount * 4u);
                     }
                     waveBase = WaveReadLaneFirst(waveBase);
                     writeIdx = waveBase + (laneOffset * 4u);
                 }
                 else
                 {
-                    InterlockedAdd(s_NextCount, 4u, writeIdx);
+                    writeIdx = s_NextCount.add(4u);
                 }
 
                 if ((writeIdx + 3u) < k_MaxGroupNodes)
@@ -99,8 +99,8 @@ void QuadtreeTopLevelCS(uint3 threadID : SV_DispatchThreadID)
         if (threadID.x == 0u)
         {
             s_ReadBank ^= 1u;
-            s_CurrCount = min(s_NextCount, k_MaxGroupNodes);
-            s_NextCount = 0u;
+            s_CurrCount = min(s_NextCount.load(), k_MaxGroupNodes);
+            s_NextCount.store(0u);
         }
 
         GroupMemoryBarrierWithGroupSync();
@@ -134,7 +134,7 @@ void QuadtreeSubtreesCS(uint3 groupID : SV_GroupID, uint3 groupThreadID : SV_Gro
     {
         s_Nodes[0] = SubtreeRoots[groupID.x];
         s_CurrCount = 1u;
-        s_NextCount = 0u;
+        s_NextCount.store(0u);
         s_ReadBank = 0u;
     }
 
@@ -172,19 +172,19 @@ void QuadtreeSubtreesCS(uint3 groupID : SV_GroupID, uint3 groupThreadID : SV_Gro
                 uint writeIdx = 0u;
                 if (QUADTREE_USE_WAVE_OPS && (QUADTREE_WAVE_SIZE > 0u))
                 {
-                    const uint waveCount = WaveActiveCountBits(true);
-                    const uint laneOffset = WavePrefixCountBits(true);
+                    const uint waveCount = WaveActiveSum(1u);
+                    const uint laneOffset = WavePrefixSum(1u);
                     uint waveBase = 0u;
                     if (WaveIsFirstLane())
                     {
-                        InterlockedAdd(s_NextCount, waveCount * 4u, waveBase);
+                        waveBase = s_NextCount.add(waveCount * 4u);
                     }
                     waveBase = WaveReadLaneFirst(waveBase);
                     writeIdx = waveBase + (laneOffset * 4u);
                 }
                 else
                 {
-                    InterlockedAdd(s_NextCount, 4u, writeIdx);
+                    writeIdx = s_NextCount.add(4u);
                 }
 
                 if ((writeIdx + 3u) < k_MaxGroupNodes)
@@ -212,8 +212,8 @@ void QuadtreeSubtreesCS(uint3 groupID : SV_GroupID, uint3 groupThreadID : SV_Gro
         if (groupThreadID.x == 0u)
         {
             s_ReadBank ^= 1u;
-            s_CurrCount = min(s_NextCount, k_MaxGroupNodes);
-            s_NextCount = 0u;
+            s_CurrCount = min(s_NextCount.load(), k_MaxGroupNodes);
+            s_NextCount.store(0u);
         }
 
         GroupMemoryBarrierWithGroupSync();
@@ -229,7 +229,7 @@ void QuadtreeBuildArgsCS(uint3 threadID : SV_DispatchThreadID)
         return;
     }
 
-    const uint patchCount = min(NodeCounts[0], QuadtreeParams.MaxSelectedPatches);
+    const uint patchCount = min(NodeCounts.Load(0u), QuadtreeParams.MaxSelectedPatches);
 
     
     if (!QUADTREE_USE_MESH_SHADERS)

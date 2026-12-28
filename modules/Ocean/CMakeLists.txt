@@ -81,6 +81,7 @@ set_target_properties(ocean_fft_foam_textures PROPERTIES FOLDER "Modules")
 set(OCEAN_SHADER_MODULES
     "${OCEAN_FFT_SHADER_DIR}/OceanFft.slang"
     "${PROJECT_SOURCE_DIR}/assets/shaders/shading/ocean/OceanRender.slang"
+    "${PROJECT_SOURCE_DIR}/assets/shaders/shading/ocean/OceanSurfaceMesh.slang"
     "${PROJECT_SOURCE_DIR}/assets/shaders/compute/Quadtree/Quadtree.slang"
     "${PROJECT_SOURCE_DIR}/assets/shaders/shading/ocean/SeaStateMask.slang")
 
@@ -142,7 +143,7 @@ ADD_MODULE(ocean_simulation
     ${OCEAN_FFT_GENERATED_SOURCES})
 target_include_directories(ocean_simulation PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/simulation")
 target_include_directories(ocean_simulation PRIVATE "${OCEAN_FFT_GENERATED_DIR}")
-target_link_libraries(ocean_simulation PUBLIC gpu_pyramid rhi_resources rhi_system lodestone::client_library)
+target_link_libraries(ocean_simulation PUBLIC rhi_system)
 target_compile_definitions(ocean_simulation PUBLIC
     "NOMINMAX"
     "OCEAN_FFT_MANIFEST=\"$<TARGET_PROPERTY:ocean_shaders,LODESTONE_MANIFEST>\"")
@@ -153,7 +154,7 @@ ADD_MODULE(ocean_foam
     "foam/FoamMaterial.hpp")
 target_include_directories(ocean_foam PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/foam")
 target_include_directories(ocean_foam PRIVATE "${PROJECT_SOURCE_DIR}/third_party/json/include")
-target_link_libraries(ocean_foam PUBLIC ocean_simulation PRIVATE gli)
+target_link_libraries(ocean_foam PUBLIC ocean_simulation rhi_resources PRIVATE gli)
 
 # The GPU-free half of the ocean subsystem: settings, frame data builders, foam stepper, and clock.
 ADD_MODULE(ocean_loom_frame

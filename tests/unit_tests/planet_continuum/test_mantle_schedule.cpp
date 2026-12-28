@@ -110,4 +110,40 @@ namespace
             }
         }
     }
+
+    // The frequency changes how often a hotspot erupts, and neither its path nor the lava of one pulse.
+    TEST(MantleScheduleTests, HotspotFrequencyKeepsTheLavaOfAPulse)
+    {
+        DriveShapeSpec often = continuum::sphere::DefaultRunOptions().DriveShape;
+        const DriveShapeSpec once = often;
+        often.HotspotFrequency = 2.5;
+
+        for (const uint32_t seed : k_Seeds)
+        {
+            const auto rare = continuum::sphere::BuildConvectionCells(seed, 400.0, k_RadiusKm, once);
+            const auto dense = continuum::sphere::BuildConvectionCells(seed, 400.0, k_RadiusKm, often);
+            ASSERT_EQ(rare.size(), dense.size());
+            int32_t hotspots = 0;
+
+            for (size_t i = 0; i < rare.size(); ++i)
+            {
+                EXPECT_EQ(rare[i].Start.x, dense[i].Start.x);
+                EXPECT_EQ(rare[i].DriftRadPerMy, dense[i].DriftRadPerMy);
+
+                if (rare[i].PulsePeriodMy <= 0.0)
+                {
+                    EXPECT_EQ(rare[i].DepositKm3PerYr, dense[i].DepositKm3PerYr);
+                    continue;
+                }
+
+                ++hotspots;
+                EXPECT_NEAR(rare[i].PulsePeriodMy / dense[i].PulsePeriodMy, 2.5, 1e-9);
+                EXPECT_NEAR(dense[i].PulsePeriodMy * dense[i].DepositKm3PerYr,
+                            rare[i].PulsePeriodMy * rare[i].DepositKm3PerYr,
+                            1e-9);
+            }
+
+            EXPECT_EQ(hotspots, once.HotspotCount);
+        }
+    }
 }

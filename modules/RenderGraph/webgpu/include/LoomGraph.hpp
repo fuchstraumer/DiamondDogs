@@ -37,7 +37,8 @@ namespace loom
     struct GraphImpl;
 
     // Per-pass GPU timestamps. On needs the device feature "timestamp-query" (ask for it as Wanted); without it, On is Off.
-    // WebGPU times whole encoders, so On gives each dispatch a compute pass of its own.
+    // WebGPU times whole encoders, so On gives each dispatch a compute pass of its own. On a PowerVR GPU, whose pass times
+    // are wrong, On times the whole frame only.
     enum class PassTimestamps : uint8_t
     {
         Invalid = 0,
@@ -45,8 +46,8 @@ namespace loom
         On = 2
     };
 
-    // `Sink` receives the runtime diagnostics (LM701 to LM705) and must outlive the Graph. FrameSlots is accepted for
-    // parity with loom_vulkan: WebGPU needs no per-frame objects, so it must only be 1 or more.
+    // `Sink` receives the runtime diagnostics (LM701 to LM705) and must outlive the Graph. FrameSlots is the
+    // most frames that the GPU can have at once: past it, Tick returns NoFrameSlot. It must be 1 or more.
     // FrameTargets names the object of each imported FrameTargetKey; every one must outlive the Graph.
     // TargetSettleSeconds is how long a frame target's extent must keep one value before the OfTarget images follow it.
     // It must be set, to 0 or more, even with no frame targets.
@@ -113,6 +114,7 @@ namespace loom
         Graph& operator=(Graph&&) = delete;
 
         // Never blocks (T1). One frame at most.
+        // A Tick that returns NoFrameSlot does nothing, and its time goes to the next Tick that finds a slot.
         [[nodiscard]] TickResult Tick(std::chrono::duration<double> delta_time);
         // Never blocks, and records nothing: polls every row and every pipeline (CreateComputePipelineAsync), and
         // returns true when every resource row exists (Created or Complete) and every pipeline is Ready. Before then,
@@ -147,6 +149,12 @@ namespace loom
         // Each OnTrigger pass of the sequence, or of the pass group (SequenceBuilder::OpenGroup)
         bool Trigger(SequenceKey sequence, std::source_location where = std::source_location::current());
         bool Trigger(PassGroupKey group, std::source_location where = std::source_location::current());
+        // Withdraws a Trigger whose passes did not run yet, for the same keys. Returns true when at least one pass was
+        // still triggered. A pass that was submitted is no longer triggered. Passes that read what a cancelled pass
+        // writes run on the old contents, unless you cancel them too.
+        bool CancelTrigger(PassKey pass, std::source_location where = std::source_location::current());
+        bool CancelTrigger(SequenceKey sequence, std::source_location where = std::source_location::current());
+        bool CancelTrigger(PassGroupKey group, std::source_location where = std::source_location::current());
         // The last Tick's decisions as text: each pass, "ran" or why it skipped.
         [[nodiscard]] std::string ExplainLastTick() const;
 
@@ -162,7 +170,8 @@ namespace loom
         [[nodiscard]] const CompiledGraph& Compiled() const noexcept;
         // The per-pass times of the latest frame that came back, when Realize had PassTimestamps::On and the device has
         // timestamps. Submission is the frame's index. A browser can round the times, to 65.536 us in Chrome 156. Two
-        // passes with no hazard between them can overlap on the GPU, and then the later one reads short.
+        // passes with no hazard between them can overlap on the GPU, and then the later one reads short. On a PowerVR GPU,
+        // Timings is empty and TopLevelNanoseconds is the time of the whole frame.
         [[nodiscard]] std::optional<rhi::GpuTimingBlock> LatestTimings() const;
 
     private:

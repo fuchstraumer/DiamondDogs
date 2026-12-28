@@ -64,6 +64,11 @@ namespace loom
     bool TriggerKey(const CompiledGraph& compiled, KeyRef key, std::span<PassControl> controls,
                     std::source_location where, DiagnosticSink& sink, std::vector<uint64_t>& reported);
 
+    // Graph::CancelTrigger for every backend. Clears the flags that TriggerKey sets for the same key. Returns true when
+    // at least one of them was set. Reports the same keys as TriggerKey, and shares `reported` with it.
+    bool CancelTriggerKey(const CompiledGraph& compiled, KeyRef key, std::span<PassControl> controls,
+                          std::source_location where, DiagnosticSink& sink, std::vector<uint64_t>& reported);
+
     // The last Tick's decisions as text: each pass in run order, "ran" or the skip reason and its cause.
     [[nodiscard]] std::string ExplainLastTick(const CompiledGraph& compiled, const FramePlan& plan);
 

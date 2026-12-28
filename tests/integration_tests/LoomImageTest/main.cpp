@@ -55,7 +55,7 @@
 //    before wrote.
 //  - Changed (WhenInputsChange) adds its params value to Changed. The test sets the same value every Tick, and a new
 //    value once: it must run twice. Triggered (OnTrigger) adds 1 to Triggered; two triggers before one Tick and one
-//    later must make two runs.
+//    later must make two runs, and a cancelled trigger between them none.
 // Synchronization validation is on, so a missing barrier or a wrong layout prints a message, and the run fails.
 
 namespace
@@ -494,7 +494,7 @@ namespace
     using RunCounts = std::array<int32_t, PassCount>;
 
     // The per-Tick inputs: the same Changed value every Tick, a new one at Tick 3; two triggers before Tick 1, one
-    // before Tick 4.
+    // that is cancelled before Tick 2, and one before Tick 4.
     void SetInputs(loom::Graph& graph, int32_t tick)
     {
         const uint32_t value = tick < 3 ? 1u : 2u;
@@ -504,6 +504,12 @@ namespace
         {
             graph.Trigger(k_TriggeredPass);
             graph.Trigger(k_TriggeredPass);
+        }
+
+        if (tick == 2)
+        {
+            graph.Trigger(k_TriggeredPass);
+            graph.CancelTrigger(k_TriggeredPass);
         }
 
         if (tick == 4)

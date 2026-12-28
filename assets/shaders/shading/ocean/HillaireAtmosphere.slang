@@ -71,28 +71,28 @@ public ConstantBuffer<HillaireAtmosphereParameters> HillaireParams;
 
 [format("rgba16f")]
 [ls_extent_2d("256", "64")]
-public RWTexture2D<float4> TransmittanceLutOut;
+public WTexture2D<float4> TransmittanceLutOut;
 
 [ls_extent_2d("256", "64")]
 public Texture2D<float4> HillaireTransmittanceLut;
 
 [format("rgba16f")]
 [ls_extent_2d("32", "32")]
-public RWTexture2D<float4> MultiScatterLutOut;
+public WTexture2D<float4> MultiScatterLutOut;
 
 [ls_extent_2d("32", "32")]
 public Texture2D<float4> HillaireMultiScatterLut;
 
 [format("rgba16f")]
 [ls_extent_2d("200", "100")]
-public RWTexture2D<float4> SkyViewLutOut;
+public WTexture2D<float4> SkyViewLutOut;
 
 [ls_extent_2d("200", "100")]
 public Texture2D<float4> HillaireSkyViewLut;
 
 [format("rgba16f")]
 [ls_extent_3d("32", "32", "32")]
-public RWTexture3D<float4> AerialPerspectiveLutOut;
+public WTexture3D<float4> AerialPerspectiveLutOut;
 
 [ls_element_count("1")]
 public RWStructuredBuffer<HillaireLightingData> AtmosphereLightingOut;
@@ -351,7 +351,7 @@ void HillaireTransmittanceCS(uint3 id : SV_DispatchThreadID)
 
     if (tMax <= 0.0f)
     {
-        TransmittanceLutOut[id.xy] = float4(1.0f, 1.0f, 1.0f, 1.0f);
+        TransmittanceLutOut.Store(id.xy, float4(1.0f, 1.0f, 1.0f, 1.0f));
         return;
     }
 
@@ -369,7 +369,7 @@ void HillaireTransmittanceCS(uint3 id : SV_DispatchThreadID)
     }
 
     const float3 transmittance = exp(-opticalDepth);
-    TransmittanceLutOut[id.xy] = float4(transmittance, 1.0f);
+    TransmittanceLutOut.Store(id.xy, float4(transmittance, 1.0f));
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -489,7 +489,7 @@ void HillaireMultiScatterCS(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV
         const float3 l2Total = s_MultiScatterL2[0];
         const float3 fmsTotal = min(s_MultiScatterFms[0], float3(0.99f));
         const float3 psiMs = l2Total / max(float3(1.0f) - fmsTotal, float3(1.0e-4f));
-        MultiScatterLutOut[groupId.xy] = float4(max(float3(0.0f), psiMs), 1.0f);
+        MultiScatterLutOut.Store(groupId.xy, float4(max(float3(0.0f), psiMs), 1.0f));
     }
 }
 
@@ -523,7 +523,7 @@ void HillaireSkyViewCS(uint3 id : SV_DispatchThreadID, uniform HillaireFramePush
 
     if (tMax <= 0.0f)
     {
-        SkyViewLutOut[id.xy] = float4(0.0f, 0.0f, 0.0f, 1.0f);
+        SkyViewLutOut.Store(id.xy, float4(0.0f, 0.0f, 0.0f, 1.0f));
         return;
     }
 
@@ -576,7 +576,7 @@ void HillaireSkyViewCS(uint3 id : SV_DispatchThreadID, uniform HillaireFramePush
     }
 
     const float3 luminanceAp1 = Rec709ToAp1(max(float3(0.0f), inscatter * params.SolarIlluminanceAndDisk.xyz));
-    SkyViewLutOut[id.xy] = float4(luminanceAp1, 1.0f);
+    SkyViewLutOut.Store(id.xy, float4(luminanceAp1, 1.0f));
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -667,7 +667,7 @@ void HillaireAerialPerspectiveCS(uint3 id : SV_DispatchThreadID, uniform Hillair
 
         const float3 inscatterAp1 = Rec709ToAp1(max(float3(0.0f), inscatter * params.SolarIlluminanceAndDisk.xyz));
         const float meanTrans = dot(throughput, float3(1.0f / 3.0f));
-        AerialPerspectiveLutOut[uint3(id.xy, slice)] = float4(inscatterAp1, saturate(meanTrans));
+        AerialPerspectiveLutOut.Store(uint3(id.xy, slice), float4(inscatterAp1, saturate(meanTrans)));
     }
 }
 

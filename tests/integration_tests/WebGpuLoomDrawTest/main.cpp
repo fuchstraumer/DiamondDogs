@@ -63,7 +63,8 @@
 //    Realize refuses a Record pass with targets of two sizes, and one that reads a predicate.
 //  - Count: CountScene's two DrawIndirectCount passes, or Realize's refusal on a device without DrawIndirectCount.
 //  - Import: LoomImportPasses' graph into an imported image of unknown extent, and then into a larger one.
-//  - Timers: TimerScene's passes with PassTimestamps::On, each time on its own pass. Every other scene has them Off.
+//  - Timers: TimerScene's passes with PassTimestamps::On, each time on its own pass, or one for the frame on
+//    PowerVR. Every other scene has them Off.
 //  - Canvas: the first graph, always on SinglePath, into the page's canvas, read back through a 2D canvas, so the check sees what the browser
 //    shows, and through a Record pass that copies the canvas's own texture. The canvas shrinks and grows: each time the
 //    images follow only after the settle time.
@@ -1119,7 +1120,7 @@ void StepTickTimers(AppState& state)
         return;
     }
 
-    const std::string failure = loom_timer::CheckTimings(*timings);
+    const std::string failure = loom_timer::CheckTimings(*timings, state.View.Device);
 
     if (!failure.empty())
     {

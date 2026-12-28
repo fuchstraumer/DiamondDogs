@@ -23,6 +23,8 @@ namespace continuum::sphere
                                                    const HeatRiftSpec& heat_rift);
     // The scene that the options describe, on this mesh
     [[nodiscard]] SphereSceneData BuildSceneOfRun(const RunOptions& options, const SphereMeshData& mesh);
+    // How many times faster the hot crust of the softest rock at the start flows than average crust
+    [[nodiscard]] double SoftestRockFlow(const SphereSceneData& scene, const RunOptions& options) noexcept;
     [[nodiscard]] UniformsHost MakeUniforms(const SphereMeshData& mesh,
                                             const SphereSceneData& scene,
                                             const RunOptions& options,

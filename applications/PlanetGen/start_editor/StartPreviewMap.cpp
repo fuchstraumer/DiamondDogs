@@ -679,6 +679,11 @@ std::string BuildCliFlags(const continuum::sphere::RunOptions& options)
         flags += std::format(" --hotspot-scale={}", options.HotspotScale);
     }
 
+    if (Differs(d.HotspotFrequency, dd.HotspotFrequency))
+    {
+        flags += std::format(" --hotspot-frequency={}", d.HotspotFrequency);
+    }
+
     if (d.LipPerWave != dd.LipPerWave)
     {
         flags += std::format(" --drive-lips={}", d.LipPerWave);

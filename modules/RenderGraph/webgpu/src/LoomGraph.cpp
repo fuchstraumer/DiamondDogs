@@ -154,16 +154,24 @@ namespace
     {
         GraphImpl& graph = *impl;
 
+        graph.RefusedSeconds += delta_time.count();
+
+        if (*graph.FramesInFlight >= graph.FrameSlots)
+        {
+            return TickResult{ .Status = TickStatus::NoFrameSlot };
+        }
+
         // LoomFrame's time counts every Tick, whether or not it submits
-        graph.TimeSeconds += delta_time.count();
-        graph.FrameConstants.DeltaTime = static_cast<float>(delta_time.count());
+        const double deltaSeconds = std::exchange(graph.RefusedSeconds, 0.0);
+        graph.TimeSeconds += deltaSeconds;
+        graph.FrameConstants.DeltaTime = static_cast<float>(deltaSeconds);
 
         if (graph.Timers)
         {
             graph.Timers->Collect();
         }
 
-        UpdateTargets(graph, delta_time.count());
+        UpdateTargets(graph, deltaSeconds);
         PollRows(graph);
         PollPipelines(graph);
         RefreshSync(graph);
@@ -357,6 +365,21 @@ namespace
     bool Graph::Trigger(PassGroupKey group, std::source_location where)
     {
         return TriggerKey(impl->Compiled, group.ToRef(), impl->Controls, where, impl->Sink, impl->UnknownTriggers);
+    }
+
+    bool Graph::CancelTrigger(PassKey pass, std::source_location where)
+    {
+        return CancelTriggerKey(impl->Compiled, pass.ToRef(), impl->Controls, where, impl->Sink, impl->UnknownTriggers);
+    }
+
+    bool Graph::CancelTrigger(SequenceKey sequence, std::source_location where)
+    {
+        return CancelTriggerKey(impl->Compiled, sequence.ToRef(), impl->Controls, where, impl->Sink, impl->UnknownTriggers);
+    }
+
+    bool Graph::CancelTrigger(PassGroupKey group, std::source_location where)
+    {
+        return CancelTriggerKey(impl->Compiled, group.ToRef(), impl->Controls, where, impl->Sink, impl->UnknownTriggers);
     }
 
     std::string Graph::ExplainLastTick() const

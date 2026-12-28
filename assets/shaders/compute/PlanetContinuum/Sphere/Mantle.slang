@@ -255,12 +255,15 @@ void MantleDepositCS(uint3 tid : SV_DispatchThreadID, uniform float timeMidMy, u
         const float bigShare = thinCrust ? Uniforms.EruptionOceanShare : 0.3f;
         const float bigSize = thinCrust ? eruptionBig : max(1.0f + (eruptionBig - 1.0f) * Uniforms.EruptionLandScale, 1.0f);
         const float eruption = (eruptionRoll < bigShare) ? bigSize : 1.0f;
-        // Magma-head height limit: taper volcanic stacking above 4-6 km freeboard so piles spread rather than spire to 15+ km.
-        // The height at which a pile spreads under its own weight goes as 1 / gravity.
+        // A pile stands until its weight passes the strength of the rock. The limit falls to the sea at the edge of the
+        // footprint, so a full pile is a cone and not a table.
         const float freeboardKm = UnifiedElevationKm(tPrev, OceanElevIn[idx], OceanStateIn[idx].y, FlexureOffsetIn[idx], DynamicTopoIn[idx] - SeaStateIn[0].y)
             - SeaStateIn[0].x;
-        const float magmaHead = 1.0f - smoothstep(4.0f, 6.0f, freeboardKm * Uniforms.GravityInEarths);
-        const float added = envelope * lfo * Uniforms.HotspotScale * dtMy * deposit.x * footprint * crustGate * eruption * magmaHead;
+        const float limitKm = Uniforms.LavaStandKm * max(saturate(footprint), 1e-3f);
+        const float magmaHead = 1.0f - smoothstep(1.0f, 1.5f, freeboardKm / limitKm);
+        // New basalt that turns into eclogite at once sinks away into the mantle, and the crust grows no more.
+        const float rootLoss = saturate(Uniforms.EclogiteDensitySpan * 1000.0f) * smoothstep(1.0f, 1.3f, tPrev / Uniforms.EclogiteDepthKm);
+        const float added = (1.0f - rootLoss) * envelope * lfo * Uniforms.HotspotScale * dtMy * deposit.x * footprint * crustGate * eruption * magmaHead;
 
         if (added > 0.0f)
         {
@@ -302,6 +305,7 @@ void MantleDepositCS(uint3 tid : SV_DispatchThreadID, uniform float timeMidMy, u
         ThicknessRW[idx] = ThicknessRW[idx] + addT;
         VolcRW[idx] = VolcRW[idx] + addT;
         CrustHeatRW[idx] = CrustHeatRW[idx] + addT;
+        MaficRW[idx] = MaficRW[idx] + addT;
         TraitRW[idx] = TraitRW[idx] + addTrait;
     }
 

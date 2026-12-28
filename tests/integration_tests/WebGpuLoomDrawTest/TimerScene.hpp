@@ -32,8 +32,8 @@ namespace loom_timer
     void CreatePipeline(TimerScene& scene, const wgpu::Device& device);
     // `scene` must outlive the compiled graph
     void BuildTimerGraph(loom::GraphBuilder& graph, TimerScene& scene);
-    // What is wrong with a frame's times, or empty. Prints them.
-    [[nodiscard]] std::string CheckTimings(const rhi::GpuTimingBlock& block);
+    // What is wrong with a frame's times, or empty. Prints them. A PowerVR GPU must have one time, for the whole frame.
+    [[nodiscard]] std::string CheckTimings(const rhi::GpuTimingBlock& block, const wgpu::Device& device);
 }
 
 #endif // !DIAMOND_DOGS_WEBGPU_LOOM_TIMER_SCENE_HPP

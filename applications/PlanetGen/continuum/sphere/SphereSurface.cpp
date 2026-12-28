@@ -1,17 +1,16 @@
 #include "SphereSurface.hpp"
 #include "SphereConstants.hpp"
+#include "SphereFlood.hpp"
 #include "SphereTypes.hpp"
+#include "math/BatchDouble.hpp"
 #include "math/MathDouble.hpp"
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <functional>
-#include <limits>
-#include <queue>
 #include <span>
-#include <utility>
 #include <vector>
 
 namespace continuum::sphere
@@ -20,6 +19,7 @@ namespace continuum::sphere
 namespace
 {
     using math::DoubleVector;
+    using DoubleBatch = math::Batch<double, 4>;
 
     // one pass over the cells serves this many bisections of the sea level
     constexpr int32_t k_BisectionsPerPass = 4;
@@ -27,21 +27,23 @@ namespace
     constexpr size_t k_LevelGroups = k_Levels / 4u;
     using LevelLanes = std::array<math::Double4, k_LevelGroups>;
 
-    double UnifiedElevationKm(float thickness_km,
-                              float ocean_elev_km,
-                              float ocean_state_y,
-                              float flexure_km,
-                              float dynamic_topo_km,
-                              double crust_buoyancy) noexcept;
+    [[nodiscard]] DoubleBatch UnifiedElevationKm(DoubleBatch thickness_km,
+                                                 DoubleBatch ocean_elev_km,
+                                                 DoubleBatch trench_km,
+                                                 DoubleBatch flexure_km,
+                                                 DoubleBatch dynamic_topo_km,
+                                                 DoubleBatch crust_buoyancy) noexcept;
     // The water that the surface holds below each of k_Levels sea levels
     [[nodiscard]] LevelLanes WaterVolumes(std::span<const float> elev_km,
                                           double cell_area_km2,
                                           const LevelLanes& sea_levels_km) noexcept;
-    // Floods from the cells at the sea level: every other cell gets the lowest level at which water leaves it.
-    void RaiseWaterLevels(const SphereMeshData& mesh,
-                          std::span<const double> elev,
-                          double sea_level_km,
-                          std::span<double> io_level);
+    // Finds the depth of every cell under the rim of its basin, and lists the cells of all basins.
+    void MeasureBasinDepths(std::span<const float> elev_km,
+                            double sea_level_km,
+                            double min_depth_km,
+                            const LandFlood& flood,
+                            std::vector<float>& out_depth_km,
+                            std::vector<uint32_t>& out_cells);
 }
 
 void ComputeElevationField(std::span<const float> thickness,
@@ -54,14 +56,28 @@ void ComputeElevationField(std::span<const float> thickness,
 {
     const size_t nCells = thickness.size();
     out_elev_km.resize(nCells);
-
-    for (size_t i = 0u; i < nCells; ++i)
+    const DoubleBatch zero = DoubleBatch::Zero();
+    const DoubleBatch seafloor = DoubleBatch::Replicate(static_cast<double>(static_cast<float>(k_OceanFloorKm)));
+    const DoubleBatch buoyancy = DoubleBatch::Replicate(crust_buoyancy);
+    const DoubleBatch::Index everySecond = DoubleBatch::Index::Ramp(0).ShiftLeft(1);
+    const auto loadOr = [](std::span<const float> field, size_t first, DoubleBatch when_empty)
     {
-        const float oe = (i < ocean_elev_km.size()) ? ocean_elev_km[i] : static_cast<float>(k_OceanFloorKm);
-        const float osY = (((i * 2u) + 1u) < ocean_state.size()) ? ocean_state[(i * 2u) + 1u] : 0.0f;
-        const float fl = (i < flexure_km.size()) ? flexure_km[i] : 0.0f;
-        const float dt = (i < dynamic_topo_km.size()) ? dynamic_topo_km[i] : 0.0f;
-        out_elev_km[i] = static_cast<float>(UnifiedElevationKm(thickness[i], oe, osY, fl, dt, crust_buoyancy));
+        return field.empty() ? when_empty : DoubleBatch::LoadFloat(&field[first]);
+    };
+
+    // a HEALPix sphere has a multiple of 4 cells
+    for (size_t i = 0u; i < nCells; i += 4u)
+    {
+        const DoubleBatch trench = ocean_state.empty()
+            ? zero
+            : DoubleBatch::GatherFloat(&ocean_state[(i * 2u) + 1u], everySecond);
+        const DoubleBatch elev = UnifiedElevationKm(DoubleBatch::LoadFloat(&thickness[i]),
+                                                    loadOr(ocean_elev_km, i, seafloor),
+                                                    trench,
+                                                    loadOr(flexure_km, i, zero),
+                                                    loadOr(dynamic_topo_km, i, zero),
+                                                    buoyancy);
+        elev.StoreFloat(&out_elev_km[i]);
     }
 }
 
@@ -202,91 +218,54 @@ double SolveSeaLevelForWaterVolume(std::span<const float> elev_km,
 }
 
 DepressionStats SolveDepressions(const SphereMeshData& mesh,
-                     std::span<const float> thickness,
-                     std::span<const float> elev_km,
-                     double sea_level_km,
-                     double min_depth_km,
-                     double fill_fraction,
-                     std::vector<float>& out_depth_km,
-                     std::vector<float>& out_basin_target)
+                                 std::span<const float> elev_km,
+                                 double sea_level_km,
+                                 double min_depth_km,
+                                 double fill_fraction,
+                                 const LandFlood& flood,
+                                 BasinMap& out_basins)
 {
-    const size_t nCells = thickness.size();
-    std::vector<double> elev(nCells, 0.0);
-
-    for (size_t i = 0u; i < nCells; ++i)
+    const size_t nCells = elev_km.size();
+    std::vector<uint32_t> basinCells;
+    MeasureBasinDepths(elev_km, sea_level_km, min_depth_km, flood, out_basins.DepthKm, basinCells);
+    out_basins.FillTargetKm.assign(nCells, k_NoBasinTargetKm);
+    out_basins.DeepestKm.assign(nCells, 0.0f);
+    DepressionStats stats
     {
-        elev[i] = static_cast<double>(elev_km[i]);
-    }
-
-    std::vector<double> level(nCells, std::numeric_limits<double>::infinity());
-
-    for (size_t i = 0u; i < nCells; ++i)
-    {
-        if (static_cast<double>(thickness[i]) <= k_SeaBasinThickKm && elev[i] < sea_level_km)
-        {
-            level[i] = sea_level_km;
-        }
-    }
-
-    RaiseWaterLevels(mesh, elev, sea_level_km, level);
-
-    out_depth_km.assign(nCells, 0.0f);
-    out_basin_target.assign(nCells, k_NoBasinTargetKm);
-    DepressionStats stats{ .Count = 0, .CellFrac = 0.0, .MaxDepthKm = 0.0,
-                     .HighestSurfaceKm = -std::numeric_limits<double>::infinity(),
-                     .LowestSurfaceKm = std::numeric_limits<double>::infinity() };
-    int64_t depressionCells = 0;
-
-    for (size_t i = 0u; i < nCells; ++i)
-    {
-        // A level at the sea is the ocean itself (or land); with no seed at all the level stays infinite.
-        const bool reachedAtSea = level[i] <= sea_level_km + 1e-9;
-        const double surface = level[i];
-        const double depth = surface - elev[i];
-
-        if (!reachedAtSea && std::isfinite(level[i]) && depth > min_depth_km)
-        {
-            out_depth_km[i] = static_cast<float>(depth);
-            ++depressionCells;
-            stats.MaxDepthKm = std::max(stats.MaxDepthKm, depth);
-            stats.HighestSurfaceKm = std::max(stats.HighestSurfaceKm, surface - sea_level_km);
-            stats.LowestSurfaceKm = std::min(stats.LowestSurfaceKm, surface - sea_level_km);
-        }
-    }
-
-    // Count depressions: connected groups of cells
-    std::vector<uint8_t> seen(nCells, 0u);
-    std::vector<uint32_t> stack;
+        .Count = 0,
+        .CellFrac = static_cast<double>(basinCells.size()) / static_cast<double>(std::max<size_t>(nCells, 1u)),
+        .MaxDepthKm = 0.0,
+        .HighestSurfaceKm = 0.0,
+        .LowestSurfaceKm = 0.0,
+    };
     std::vector<uint32_t> members;
 
-    for (size_t i = 0u; i < nCells; ++i)
+    // Each connected group of cells is one basin, and it has one water level.
+    for (const uint32_t first : basinCells)
     {
-        if (out_depth_km[i] <= 0.0f || seen[i] != 0u)
+        if (out_basins.DeepestKm[first] > 0.0f)
         {
             continue;
         }
 
-        ++stats.Count;
-        seen[i] = 1u;
-        stack.push_back(static_cast<uint32_t>(i));
         members.clear();
-        float basinMaxDepth = 0.0f;
+        members.push_back(first);
+        out_basins.DeepestKm[first] = out_basins.DepthKm[first];
+        float deepest = 0.0f;
 
-        while (!stack.empty())
+        for (size_t m = 0u; m < members.size(); ++m)
         {
-            const uint32_t cell = stack.back();
-            stack.pop_back();
-            members.push_back(cell);
-            basinMaxDepth = std::max(basinMaxDepth, out_depth_km[cell]);
+            const uint32_t cell = members[m];
+            deepest = std::max(deepest, out_basins.DepthKm[cell]);
 
-            for (uint32_t k = 0u; k < 4u; ++k)
+            for (size_t k = 0u; k < 4u; ++k)
             {
                 const uint32_t nb = mesh.CellNbrs[(size_t{ cell } * 4u) + k];
 
-                if (out_depth_km[nb] > 0.0f && seen[nb] == 0u)
+                if (out_basins.DepthKm[nb] > 0.0f && out_basins.DeepestKm[nb] <= 0.0f)
                 {
-                    seen[nb] = 1u;
-                    stack.push_back(nb);
+                    out_basins.DeepestKm[nb] = out_basins.DepthKm[nb];
+                    members.push_back(nb);
                 }
             }
         }
@@ -294,20 +273,20 @@ DepressionStats SolveDepressions(const SphereMeshData& mesh,
         // Fill target: a flat floor fill_fraction of the basin's depth up from its deepest point, so the
         // basin keeps (1 - fill_fraction) of its depth. In the unified height measure above sea (Ocean.slang,
         // DenudeHeight).
+        const double surface = static_cast<double>(flood.LevelKm[first]);
+        const double fillLevel = surface - ((1.0 - fill_fraction) * static_cast<double>(deepest));
+
         for (const uint32_t cell : members)
         {
-            const double fillLevel =
-                level[cell] - ((1.0 - fill_fraction) * static_cast<double>(basinMaxDepth));
-            out_basin_target[cell] = static_cast<float>(fillLevel - sea_level_km);
+            out_basins.FillTargetKm[cell] = static_cast<float>(fillLevel - sea_level_km);
+            out_basins.DeepestKm[cell] = deepest;
         }
-    }
 
-    stats.CellFrac = static_cast<double>(depressionCells) / static_cast<double>(std::max<size_t>(nCells, 1u));
-
-    if (depressionCells == 0)
-    {
-        stats.HighestSurfaceKm = 0.0;
-        stats.LowestSurfaceKm = 0.0;
+        const double surfaceAboveSea = surface - sea_level_km;
+        stats.HighestSurfaceKm = (stats.Count == 0) ? surfaceAboveSea : std::max(stats.HighestSurfaceKm, surfaceAboveSea);
+        stats.LowestSurfaceKm = (stats.Count == 0) ? surfaceAboveSea : std::min(stats.LowestSurfaceKm, surfaceAboveSea);
+        stats.MaxDepthKm = std::max(stats.MaxDepthKm, static_cast<double>(deepest));
+        ++stats.Count;
     }
 
     return stats;
@@ -315,22 +294,22 @@ DepressionStats SolveDepressions(const SphereMeshData& mesh,
 
 namespace
 {
-    double UnifiedElevationKm(float thickness_km,
-                              float ocean_elev_km,
-                              float ocean_state_y,
-                              float flexure_km,
-                              float dynamic_topo_km,
-                              double crust_buoyancy) noexcept
+    DoubleBatch UnifiedElevationKm(DoubleBatch thickness_km,
+                                   DoubleBatch ocean_elev_km,
+                                   DoubleBatch trench_km,
+                                   DoubleBatch flexure_km,
+                                   DoubleBatch dynamic_topo_km,
+                                   DoubleBatch crust_buoyancy) noexcept
     {
-        constexpr double k_OceanBlendKm = 20.0;
-        const double tVal = static_cast<double>(thickness_km);
-        const double u = std::clamp(tVal / k_OceanBlendKm, 0.0, 1.0);
-        const double blend = u * u * (3.0 - (2.0 * u));
-        const double airy = (tVal - k_T0Km) * crust_buoyancy;
-        const double seamount = static_cast<double>(ocean_elev_km) + (tVal * crust_buoyancy);
-        const double trenchKm = (tVal <= k_OceanBlendKm) ? static_cast<double>(ocean_state_y) : 0.0;
-        return seamount + ((airy - seamount) * blend) - trenchKm
-            + static_cast<double>(flexure_km) + static_cast<double>(dynamic_topo_km);
+        const DoubleBatch zero = DoubleBatch::Zero();
+        const DoubleBatch one = DoubleBatch::Replicate(1.0);
+        const DoubleBatch blendKm = DoubleBatch::Replicate(20.0);
+        const DoubleBatch u = (thickness_km / blendKm).Max(zero).Min(one);
+        const DoubleBatch blend = u * u * (DoubleBatch::Replicate(3.0) - (u + u));
+        const DoubleBatch airy = (thickness_km - DoubleBatch::Replicate(k_T0Km)) * crust_buoyancy;
+        const DoubleBatch seamount = ocean_elev_km + (thickness_km * crust_buoyancy);
+        const DoubleBatch trench = Select(thickness_km.CompareLessOrEqual(blendKm), zero, trench_km);
+        return seamount + ((airy - seamount) * blend) - trench + flexure_km + dynamic_topo_km;
     }
 
     LevelLanes WaterVolumes(std::span<const float> elev_km, double cell_area_km2, const LevelLanes& sea_levels_km) noexcept
@@ -366,73 +345,33 @@ namespace
         return volumes;
     }
 
-    void RaiseWaterLevels(const SphereMeshData& mesh,
-                          std::span<const double> elev,
-                          double sea_level_km,
-                          std::span<double> io_level)
+    void MeasureBasinDepths(std::span<const float> elev_km,
+                            double sea_level_km,
+                            double min_depth_km,
+                            const LandFlood& flood,
+                            std::vector<float>& out_depth_km,
+                            std::vector<uint32_t>& out_cells)
     {
-        using QueueEntry = std::pair<double, uint32_t>;
-        std::priority_queue<QueueEntry, std::vector<QueueEntry>, std::greater<>> frontier;
-        // Cells that take the level of their neighbour need no order, so only the cells that rise go through the queue.
-        std::vector<uint32_t> flat;
-        const auto spread = [&](size_t cell)
+        out_depth_km.resize(elev_km.size());
+        const DoubleBatch zero = DoubleBatch::Zero();
+        const DoubleBatch lowestRim = DoubleBatch::Replicate(sea_level_km + 1e-9);
+        const DoubleBatch notReached = DoubleBatch::Replicate(static_cast<double>(k_FloodNotReached));
+        const DoubleBatch minDepth = DoubleBatch::Replicate(min_depth_km);
+
+        // a HEALPix sphere has a multiple of 4 cells
+        for (size_t i = 0u; i < elev_km.size(); i += 4u)
         {
-            const double lvl = io_level[cell];
+            const DoubleBatch level = DoubleBatch::LoadFloat(&flood.LevelKm[i]);
+            const DoubleBatch depth = level - DoubleBatch::LoadFloat(&elev_km[i]);
+            const DoubleBatch::Mask inBasin = level.CompareGreater(lowestRim)
+                & level.CompareLess(notReached)
+                & depth.CompareGreater(minDepth);
+            Select(inBasin, zero, depth).StoreFloat(&out_depth_km[i]);
 
-            for (size_t k = 0u; k < 4u; ++k)
+            for (uint32_t lanes = inBasin.LaneBits(); lanes != 0u; lanes &= lanes - 1u)
             {
-                const uint32_t nb = mesh.CellNbrs[(cell * 4u) + k];
-                const double next = std::max(elev[nb], lvl);
-
-                if (next < io_level[nb])
-                {
-                    io_level[nb] = next;
-
-                    if (next == lvl)
-                    {
-                        flat.push_back(nb);
-                    }
-                    else
-                    {
-                        frontier.emplace(next, nb);
-                    }
-                }
+                out_cells.push_back(static_cast<uint32_t>(i) + static_cast<uint32_t>(std::countr_zero(lanes)));
             }
-        };
-
-        const auto spreadFlat = [&]()
-        {
-            while (!flat.empty())
-            {
-                const uint32_t cell = flat.back();
-                flat.pop_back();
-                spread(cell);
-            }
-        };
-
-        // the seeds, and the cells that joined them in this loop (a second visit changes nothing)
-        for (size_t i = 0u; i < io_level.size(); ++i)
-        {
-            if (io_level[i] <= sea_level_km)
-            {
-                spread(i);
-            }
-        }
-
-        spreadFlat();
-
-        while (!frontier.empty())
-        {
-            const auto [lvl, cell] = frontier.top();
-            frontier.pop();
-
-            if (lvl > io_level[cell])
-            {
-                continue;
-            }
-
-            spread(cell);
-            spreadFlat();
         }
     }
 }

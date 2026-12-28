@@ -22,6 +22,7 @@ namespace
     using AccessQualifier = MappedFile::AccessQualifier;
     using OpenOptions = MappedFile::OpenOptions;
     using ShareIntent = MappedFile::ShareIntent;
+    using StorageIntent = MappedFile::StorageIntent;
     using OpenResult = std::expected<MappedFile, MappedFileResult>;
 
     // More than two steps of the 64 KB at which Windows can start a view
@@ -324,6 +325,69 @@ TEST(MappedFileTest, RangeWritesOnlyItsBytes)
     std::filesystem::remove(path);
 }
 
+TEST(MappedFileTest, CompressedFileKeepsItsBytes)
+{
+    const std::filesystem::path path = MakeTempFilePath("compressed.bin");
+    std::error_code ignored{};
+    std::filesystem::remove(path, ignored);
+
+    {
+        OpenResult created = MappedFile::Create(path,
+                                                k_RangeFileSize,
+                                                AccessOrdering::Default,
+                                                ShareIntent::SingleWriter,
+                                                StorageIntent::Compressed);
+        ASSERT_TRUE(created.has_value()) << foundation::io::ToString(created.error());
+
+        if (created->Storage() != StorageIntent::Compressed)
+        {
+            created->Close();
+            std::filesystem::remove(path);
+            GTEST_SKIP() << "The volume of the temporary folder does not compress files.";
+        }
+
+        const std::span<std::byte> bytes = created->WriteBytes();
+
+        for (uint64_t i = 0u; i < k_RangeFileSize; ++i)
+        {
+            bytes[i] = PatternByte(i);
+        }
+
+        EXPECT_EQ(created->FlushDurable(), MappedFileResult::Success);
+    }
+
+    {
+        const OpenResult opened = OpenAs(path, AccessQualifier::ReadOnly, ShareIntent::SingleWriter);
+        ASSERT_TRUE(opened.has_value()) << foundation::io::ToString(opened.error());
+        EXPECT_EQ(opened->Storage(), StorageIntent::Compressed);
+        ASSERT_EQ(opened->ByteSize(), k_RangeFileSize);
+        const std::span<const std::byte> bytes = opened->ReadBytes();
+        uint64_t wrongBytes = 0u;
+
+        for (uint64_t i = 0u; i < k_RangeFileSize; ++i)
+        {
+            wrongBytes += (bytes[i] != PatternByte(i)) ? 1u : 0u;
+        }
+
+        EXPECT_EQ(wrongBytes, 0u);
+    }
+
+    std::filesystem::remove(path);
+}
+
+TEST(MappedFileTest, CreateWithoutStorageIsRefused)
+{
+    const std::filesystem::path path = MakeTempFilePath("no_storage.bin");
+    const OpenResult created = MappedFile::Create(path,
+                                                  k_RangeFileSize,
+                                                  AccessOrdering::Default,
+                                                  ShareIntent::SingleWriter,
+                                                  StorageIntent::Invalid);
+    ASSERT_FALSE(created.has_value());
+    EXPECT_EQ(created.error(), MappedFileResult::InvalidArguments);
+    EXPECT_FALSE(std::filesystem::exists(path));
+}
+
 namespace
 {
     std::filesystem::path MakeTempFilePath(std::string_view suffix)
@@ -333,7 +397,7 @@ namespace
 
     OpenResult CreateTestFile(const std::filesystem::path& path, uint64_t byte_size)
     {
-        return MappedFile::Create(path, byte_size, AccessOrdering::Default, ShareIntent::SingleWriter);
+        return MappedFile::Create(path, byte_size, AccessOrdering::Default, ShareIntent::SingleWriter, StorageIntent::Plain);
     }
 
     OpenResult OpenAs(const std::filesystem::path& path, AccessQualifier qualifier, ShareIntent sharing)

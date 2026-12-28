@@ -18,6 +18,11 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
 | C-MANTLE-05 | Rifts | Fixed | Heat-driven rifts stacked 1800 km swell to +2.2 km raised floors → divide swell by segment count | `SphereRifts.cpp`, `Sphere.MantleSources` |
 | C-MANTLE-06 | Drive | Rejected | Flank-pull downwellings merged continents into one blob (CFL 87, no rift) | `MantleDriveCS`, basal drag |
 | C-MANTLE-07 | Trait | Tuned | Voronoi per-edge belts (70% share) vs. all-edge "cubes in a bowl" and removed seeds | `--voronoi-belt-share`, `SphereContinents.cpp` |
+| C-MANTLE-08 | Mantle | Replaced | One lava height limit made flat blocks with walls → limit from rock strength and gravity, falling to the footprint edge; frequency dial | `k_LavaStrengthPa`, `--hotspot-frequency`, C17 |
+| C-MANTLE-09 | Rock | Added | One density and one flow viscosity for all crust → basaltic share per craton from the seed sets height, spreading and flow | `Sphere.Mafic`, `--province-spread`, `--rock-density-contrast`, `--rock-flow-contrast`, C18 |
+| C-ROCK-01 | Rock | Trial, off | Granite makes its own heat → thick granitic crust stays warm and its highlands get smoother | `--rock-heat-contrast`, `UpdateEdotCS`, C15 |
+| C-ROCK-02 | Rock | Trial, off | Deep basalt turns heavy: weight alone gave 426 km of crust, so the root breaks off and sinks; lava mountains shrink | `--deep-basalt-contrast`, `ForearcSinkCS`, C18, C19 |
+| C-ROCK-03 | Rock | Fixed | Sediment took the rock under it, so basins on basalt turned into heavy plugs 360 to 2,300 km thick at orders 8 and 9 → sediment is like the rock under it, at most average | `DenudeDepositCS`, `ForearcSinkCS`, C20 |
 | C-SURF-01 | Denudation | Replaced | Flat height-based `--denude-tau-my` wear and deep-sea fill (+0.65 km sea rise) → relief wear + 50/20/30 split | `WearStepCS`, `DenudeSinkCS`, `--wear`, `--argand` |
 | C-SURF-02 | Denudation | Fixed | Margin deposit locked 12.3% of crust to sea level (speckle) → room-weighted shelf target | `DenudeDepositCS`, `--denude-shelf-km` |
 | C-SURF-03 | Denudation | Fixed | Deposit filled inland foreland basins into flat lakes (11.4% → 4.5%) → ocean-neighbor gate + live sea + floor | `DenudeDepositCS`, `Sphere.SeaState`, `--denude-floor-km` |
@@ -25,6 +30,8 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
 | C-SURF-05 | Sea Level | Replaced | Three superseded sea-level laws before exact constant water volume; 60 My seafloor init | `SolveSeaLevelForWaterVolume` |
 | C-SURF-06 | Timeline | Fixed | 1 My `SlowProcesses` cadence left fill knobs on moving crust (3.5 → 0.07/Mkm² at 0.2 My); decoupled `SavedFrame` | `Timeline.hpp`, `k_SurfaceUpdateMy`, C10 |
 | C-SURF-07 | Denudation | Measured | River law with steepness power 2 asks for about half of the `0.85/My` wear factor | `WearStepCS`, `--wear` |
+| C-SURF-08 | Denudation | Trial, off | Flat old plateaus never wore down → ground wears with its height above its river: old high ground falls by 73 to 94 % on four planets at 0.5, ranges get narrower, but land shrinks | `--river-wear`, `SolveRivers`, `WearStepCS` |
+| C-SURF-09 | Basins | Replaced | Two floods with `std::priority_queue` (about 100 ms at o8) → one flood with sorted land and a bit per cell, SIMD loops round it (13 ms), same bits | `FloodLand`, `LandFlood`, `SolveDepressions` |
 | C-MARK-01 | Markers | Fixed | `peak_damage` read `T*D` as `D` (35× too high); atomic slot order broke run-to-run determinism | `OrderTiedMarkersByContent`, `Sphere.Damage` |
 | C-MARK-02 | Markers | Verified | `worn_km`, `cold_strain`, `rock_uplift`, `land_my` accuracy checks; terrane curved borders & welding counts | `SeedTerraneIds`, `WeldSmallTerranes`, C11 |
 | C-CKPT-01 | Checkpoints | Verified | Zero-each-block sensitivity audit, o8 bit-exact resume (34 fields × 90 frames), o8→o9 refinement metrics | `SphereCheckpoint.hpp`, `SphereRefine.hpp`, C12, C13 |
@@ -127,6 +134,67 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
 - **Finding:** Placing a weak belt on 100% of Voronoi edges concentrated all convergence in the belts so continents moved like rigid "cubes in a bowl." Per-edge selection (`share = 0.7`, `land = 0.55`, `argand = 0.2`, run `edge_s70_l55_o7`) introduced craton-craton collisions and varied relief.
 - **Hypsometry note (o8 `s41` 400 My):** Trait seed changes strain localization, not global hypsometry (median land: 1.75 km fBm vs. 1.70 km cratons without wear; 0.88 vs. 0.87 km with tau 300 wear).
 
+### [C-MANTLE-08] Lava Piles as Cones, Hotspot Volume and Frequency (`Replaced` · 2026-12-27)
+- **Symbols / Files:** `MantleDepositCS`, `k_LavaStrengthPa`, `LavaStandKm`, `MakeHotspot`, `--hotspot-scale`, `--hotspot-frequency`, C17
+- **Symptom:** Volcanic piles stood as flat blocks 5 km high and 250 km wide with walls of 4 km within 60 km.
+- **Cause:** At `--hotspot-scale=3.2` a hotspot would stack about 400 km of lava. One height limit (4 to 6 km) cut it flat over the whole footprint, and the footprint ends within 50 km. The freezing lower crust (C-RHEO-05) only stopped hiding it.
+- **Fix:** The limit is rock strength / (density x gravity), times the footprint. Frequency is its own dial, and a pulse keeps its lava.
+- **Evidence (o8, Volcanic chains from 387 to 445 My):**
+
+  | Case | Ground > 3 km (M km²) | Falls > 3 km in 55 km (M km²) | Level share of the high ground |
+  |---|---|---|---|
+  | One limit | 5.32 | 0.90 | 41 % |
+  | Cone (chosen) | 1.89 | 0.22 | 26 % |
+  | Cone, basalt 30x stiffer in the lower-crust flow (test only) | 1.86 | 0.23 | 9 % |
+  | Cone, basalt 1000x stiffer (test only) | 1.78 | 0.30 | 7 % |
+  | Cone, lava brings no heat (test only) | 1.72 | 0.31 | 7 % |
+
+- **Left:** The lower-crust flow has one viscosity for all rock, so hot lava piles still level themselves.
+- **Test C17:** the old program leaves 34 to 40 % of the high lava level, the new one 8 %.
+
+### [C-MANTLE-09] Rock Provinces That the Physics Reads (`Added` · 2026-12-27)
+- **Symbols / Files:** `Sphere.Mafic`, `RockSinkKm`, `SeedVoronoiTraits`, `SoftestRockFlow`, `--province-spread`, `--rock-density-contrast`, `--rock-flow-contrast`, C18; checkpoints version 5
+- **Why:** The solver had one density and one lower-crust viscosity. Rock families were a record for the erosion only.
+- **Shotgun (o6, 12 planets x 7 settings, 445 My):** Provinces stay sharp, also on the fast Restless planet. Granitic crust ends 0.6 to 2.1 km higher than basaltic crust, hotspot lava included. Density does nearly all of it; at o6 the flow contrast is inside the noise.
+- **Cost:** Basalt islands float lower. Volcanic chains 9.7 -> 6.9 % land (noise 8.8 to 9.7); half the density contrast gives 7.3.
+- **Noise floor:** A nudge of `--argand` by 2e-6 moves 1 % of the crust by over 1 km after 20 My, and land on Two Shores between 24.5 and 29.9 % after 445 My. With all three dials at 0 the program differs from the old one by the same amount, not bit for bit.
+- **Tests C5 and C17** run with all rock alike, because they test one other law each. With provinces C5 gave 4.6 times (target 5) and C17 0.15 (target below 0.15).
+
+### [C-ROCK-01] Radioactive Heat of Granite (`Trial, off by default` · 2026-12-27)
+- **Symbols / Files:** `UpdateEdotCS`, `RockHeatPerKm`, `k_GraniteOverBasaltHeatWPerM3`, `k_HeatShareFromBelow`, `--rock-heat-contrast`, C15
+- **Idea:** Granite makes more heat than basalt, so thick granitic crust stays warm and keeps flowing. Only the difference from average crust counts, so the freezing of C-RHEO-05 stays as it is for average rock.
+- **Result (o6, 8 planets, 445 My):** The hot share of granitic crust goes from 0-3 % to 11-28 % (contrast 1) and 30-65 % (contrast 3). High granitic ground (over 2 km) gets clearly smoother on 5 of 7 planets at contrast 3 and not on Old Quiet and Small Giant (relief to the next cell, for example Restless 0.47 -> 0.33 km, Rifted plateau 0.69 -> 0.45 km). At contrast 1 the change is small. Land and coasts stay the same within the noise.
+- **Undo:** `--rock-heat-contrast=0`. To remove it: drop `RockHeatPerKm` and its lines in `UpdateEdotCS`, `MakeUniforms`, `SphereOptions.cpp`, `SphereTypes.hpp`, `SphereConstants.hpp`, the `MaficIn` bind of `UpdateEdotPassKey`, and the own-heat term of C15. No saved state depends on it.
+
+### [C-ROCK-02] Heavy Deep Basalt and Sinking Roots (`Trial, off by default` · 2026-12-27)
+- **Symbols / Files:** `EclogiteKm`, `RockSinkKm`, `PrepCellsCS` (`rootPush`), `MantleDepositCS` (`rootLoss`), `ForearcSinkCS` (`RootFallShare`), `k_EclogitePressurePa`, `k_RootFallMy`, `--deep-basalt-contrast`, C18, C19
+- **Idea:** Basalt under more than 1.4 GPa turns into eclogite, which is denser than the mantle.
+- **Trap 1, runaway crust:** With the weight alone, roots pulled crust together without end: 426 km thick on Restless, 280 km on Old Quiet. Fix: the root sinks into the mantle within about 10 My. The time is a guess.
+- **Trap 2, budget:** The first version of the sinking root broke the crust budget by 2.8 %. The program counts erupted lava as lava in the crust plus lava worn off, so lava that sinks must be booked too (`ArcBudget[3]`).
+- **Result (o6, 8 planets, contrast 1, provinces on):**
+
+  | | Without | With sinking roots |
+  |---|---|---|
+  | Thickest crust | 73 to 98 km | 61 to 85 km |
+  | Basaltic ground over 2 km, Restless / Long coasts / Volcanic chains | 3.6 / 3.1 / 1.5 M km² | 0.9 / 0.3 / 0.4 M km² |
+  | Lava land, Volcanic chains | 7.6 M km² | 3.1 M km² |
+
+  Granitic ranges keep their height. Half the contrast gives about the same, because the root sinks as fast.
+- **Order 8 (2026-12-28, 4 planets, on and off, each also with Argand + 2e-6 for chance; first sediment fix):** Sinking roots do NOT make mountain belts narrower. Ground over 2 km gets 14 % wider on Rifted plateau and 46 % on Volcanic chains; the other two stay within chance. Relief within 55 km on that ground: -15 % Restless, -21 % Rifted plateau, -55 % Volcanic chains, Broken Shield within chance. Volcanic chains keeps 0.4 of 1.2 M km² over 3 km. The order 6 hint of narrower ranges (one run each) was wrong.
+- **Undo:** `--deep-basalt-contrast=0` switches off all four places. To remove it: drop `EclogiteKm`, `EclogiteDepthKm`, `EclogiteDensitySpan`, `RootFallShare` and their lines in the files above, the `localLavaLost` sum of `ForearcSinkCS` and `ForearcSinkFinishCS`, C19 and the eclogite term of C18. No saved state depends on it.
+- **Volcanic chains and land:** Water brings land back, lava does not (the piles stand at their limit). Provinces alone: 6.9 % land at 1.15 oceans, 9.0 at 1.0, 10.1 at 0.9. More frequent eruptions 7.0, more lava per eruption 6.9.
+
+### [C-ROCK-03] The Rock of Sediment (`Fixed` · 2026-12-28)
+- **Symbols / Files:** `DenudeDepositCS`, `ForearcSinkCS` (`Ocean.slang`), C20
+- **Symptom:** Night runs with `--deep-basalt-contrast=1`: single cells of 146 to 487 km of crust at the end, once 2,319 km (Volcanic chains, o8, 165 My), under pits up to 18 km deep. Under 0.02 % of the crust, so land share and range widths hide it. Order 6 hides it too (thickest 61 to 85 km).
+- **Cause:** Basin fill and margin sediment took the basaltic share of the host cell. On basalt, the fill became basalt, turned heavy under 51 km and pulled the floor down, so the basin asked for more fill. One cell got 336 km of it. The provinces alone (C-MANTLE-09) had the same wrong rock, without the runaway.
+- **Not the cause:** the lower-crust flow (it runs from thick to thin) and the push of plates (no convergence in those cells).
+- **Second fault:** `MaficRW - fallen` kept a rounding error that grew, so a cell could hold more basalt than crust (2,396 of 364 km). It is limited to the crust thickness now. Thin sea-floor lava can still show it by 1 to 2 km; every reader caps the share at 1.
+- **First fix, replaced:** Sediment brought `k_MeanMaficShare` everywhere. No plugs, but round dents of about 0.8 km on the granite highlands of Restless (o8, end of the run): 135 and 51 thousand km², under them up to 16 km of fill. On granite, average rock is heavy. The guess: the hot lower crust flows out while the fill comes in, so light rock is swapped for denser rock.
+- **Fix:** Sediment takes the basaltic share under it, at most the mean. Dents 3 and 10 thousand km² (19 and 20 without sinking roots), no plugs on Restless, Rifted plateau and Volcanic chains (o8, thickest crust 80 km). Not exact: the true mix is that of the land that wears.
+- **Proof:** C20: the most basaltic basin lies 23.5 km over the bound with the old shaders and 0.2 km under it with the new ones.
+- **Undo:** In `DenudeDepositCS` put back `MaficRW[idx] * (tNew / tSelf)`, and in `ForearcSinkCS` drop the `min`; drop C20.
+
 ---
 
 ## Denudation, Basins, Sea Level, and Timeline
@@ -194,6 +262,25 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
 - **History:** Three earlier laws were replaced: (1) basin-area-scaled water volume (a workaround when continents thickened without wear and drained oceans), (2) step-0 volume lock, and (3) fixed sea level. Initializing ocean floor flat at -4 km instead of 60 My age depth caused sea level to drop ~1 km in the first 5 My.
 - **Evidence:** Constant water volume with wear (o6, our planet, 600 My) keeps sea between `-1.4` and `-0.9 km` and land between `28%` and `39%`. Note: 1 Earth ocean on a $0.6\,R_\oplus$ planet is 2.8× deeper and drowns it.
 
+### [C-SURF-09] One Flood for Basins and Rivers (`Replaced` · 2026-12-28)
+- **Symbols / Files:** `SphereFlood.*` (`FloodLand`, `LandFlood`), `SolveDepressions`, `MeasureBasinDepths`, `ComputeElevationField`, `BasinMap`, `test_flood.cpp`, `tools/flood_bench/`
+- **Before:** `SolveDepressions` and `SolveRivers` each flooded the surface with a `std::priority_queue` of (double, cell).
+- **Options, one flood that gives level, receiver and order, median ms on six real order 8 surfaces (`flood_bench.cpp`; every level the same bits as before):**
+
+  | Before: basins + rivers | `std::priority_queue`, 64-bit key | 4-ary heap | 8-ary heap | Radix heap | Sorted land, one bit per cell (chosen) | Basin graph, levels only |
+  |---|---|---|---|---|---|---|
+  | 91 to 104 | 16 to 24 | 11 to 18 | 11 to 18 | 11 to 23 | 7 to 13 | 9 to 11 |
+
+  Most of the gain comes from one flood in place of two, and from a sea and flat water that never enter the queue. The basin graph (after Cordonnier, Bovy and Braun 2019) still needs receivers and order, so its real cost is higher.
+- **Why a bit per cell works:** a cell that starts to wait is always higher than the one that reached it. So the queue is a scan forward over the land in order of height.
+- **Result, whole code (`real_bench.cpp`), ms:** basins 21 to 34 and rivers 67 to 76 -> flood 8 to 11, basins 0.4 to 0.7, rivers 2.5 to 4.8. Height field (SIMD) 2.0 -> 1.0.
+- **Same bits:** height, depth, fill target and basin count on the six surfaces; and six whole planets at o6 with river wear off, 37 channels x 31 frames (`tools/basins_same.py`). `MaxDepthKm` in the summary is now a float (off by 1e-7 km). River wear with overflowing basins changes by up to 0.02 km per My, because water takes another way through a filled basin.
+- **Who waits (o8, 15 My of Rifted plateau from 430 My, temporary stopwatches, two runs):** 20.3 s: solver 11.9, slow update 6.8 (76 updates of 89 ms: 45 for readbacks, 43 for CPU work), rest 1.6. The GPU is idle for nearly all of the slow update. GPU timers count 9.0 s of work, from 75 % of the submissions. Each readback waits on its own; one shared copy for all is the next step, no threads needed.
+- **Left as they are:** sea level (11 ms) and the mean of the dynamic topography: another order of the sums would change bits of the planet.
+- **Undo:** take `SphereSurface.cpp`, `SphereRivers.*` and the calls in `SphereRunner.cpp` from before 2026-12-28, 11:09.
+
+---
+
 ### [C-SURF-06] `SlowProcesses` Cadence Sweep & `SavedFrame` Decoupling (`Fixed` · 2026-12-26)
 - **Symbols / Files:** `Timeline.hpp`, `k_SurfaceUpdateMy`, test C10
 - **Bug 1 (Coupled saves):** Until 2026-12-26, every saved frame triggered a slow update, so `--capture-every-my=0.7` moved 5% of land at o5 / 200 My. Fixed by making `SavedFrame` strictly read-only.
@@ -213,6 +300,31 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
 - **Symbols / Files:** `WearStepCS`, `--wear`, `PlanetErosionPatch --stream-n`
 - **Finding:** On eight regions of 5 km cells without ice, 2 to 5 My, the fitted factor fell from `1.37` to `0.72 /My` when the erosion went from the linear law (`K` 1.4e-5) to power 2 (`K` 4e-6). So the default `--wear=0.5` is now about "as in our erosion".
 - **Limit:** A first estimate. The original fit used 1.25 km cells and runs up to 22 My; that refit is still to do.
+
+### [C-SURF-08] River Wear on High Ground (`Trial, off by default` · 2026-12-28)
+- **Symbols / Files:** `SphereRivers.*` (`SolveRivers`, `MakeRiverLaw`), `WearStepCS`, `Sphere.RiverWear`, `k_WearPerReliefMy`, `k_RiverSteepnessKm`, `--river-wear`, `test_rivers.cpp`, `tools/rivers_o6.py`, `rivers_measure.py`
+- **Symptom:** Broad old plateaus. On eight planets at order 8, 54 to 98 % of the ground over 2 km had not been squeezed for 150 My. Wear follows the step to the next cell, so a flat top hardly wears.
+- **Idea:** Ground wears with its height above the river under it. The river is as steep as it must be to cut as fast as that ground wears (the river law of our erosion, power 2).
+- **Result (o6, 6 planets, provinces on, no sinking roots, last 90 My; "off" and "one" also with a nudge for chance):**
+
+  | | Off (2 runs) | 0.5 | 1 (2 runs) |
+  |---|---|---|---|
+  | Old high ground, M km²: Rifted plateau / Inland sea / Long coasts / Restless | 7.1 / 19.4 / 5.2 / 23.0 | 1.9 / 2.3 / 1.0 / 1.3 | 0.4 / 0.7 / 0.2 / 0.5 |
+  | Active high ground, M km², same planets | 0.7 / 11.6 / 7.0 / 6.3 | 0.9 / 8.3 / 5.0 / 4.1 | 1.0 / 7.7 / 4.5 / 2.0 |
+  | Width of ground over 2 km, km | 801 / 1,159 / 1,033 / 1,458 | 525 / 828 / 783 / 613 | 360 / 643 / 649 / 419 |
+  | Land, % | 24 / 34 / 21 / 26 | 20 / 29 / 20 / 23 | 18 / 27 / 17 / 19 |
+
+  Volcanic chains hardly changes; Broken Shield loses the most land (18 -> 10 %). High land (99th percentile) falls by 0.9 to 1.5 km at 0.5 where it was high; Volcanic chains keeps its height. The crust loses 0 to 7 % at 0.5.
+- **Quarter strength (0.25):** old high ground 2.8 / 6.1 / 2.8 / 5.5 M km², active 0.7 / 10.5 / 5.7 / 4.8, land 23 / 31 / 20 / 24 %. Most of the gain for a small part of the cost.
+- **The author, 2026-12-28:** Too strong; plateaus are an important part of the geometry. The one to keep is the exported range of planet 804129517 (26 N 137 E): two ranges of 8.2 km that are squeezed now, 250 km apart, and a floor of 7.3 km between them, last squeezed 73 My ago. The floor is a closed basin, 0.4 to 0.8 km deep. Full river wear would take 0.9 to 1.0 km of rock per My from the ground round it, because the routing lets every basin overflow.
+- **Closed basins, built 2026-12-28 (`--river-closed-depth-km`, 0 = all closed):** a basin without an outlet is the base level of the land that drains into it. Distance inland is no good test: this range stands beside the sea, the unloved plateaus of Restless reach 1,950 km inland. Those have 0 to 8 % closed basin (`tools/altiplano.py`).
+- **CORRECTION:** the 0.9 to 1.0 km per My above is wrong for the floor. `WearStepCS` never wears a basin cell, also when the basin overflows. Only the slopes round it wear.
+- **Closed basins on that range (0.25, its real order 8 surface, river wear alone: no squeeze, no fill; `tools/basins_range.py`):** the floor falls from 7.64 to 7.32 km in 25 My when basins overflow, to 7.55 when closed; in 50 My to 6.50 and 6.80. The ranges fall from 8.28 to 7.3 and 7.4 km. The shape differs more than the floor (`runs/basins/range.png`): after 25 My the overflow case is one flat slab, the closed case still has two ranges with a floor between them. The basin is lost when its rims have worn down to the floor.
+- **Closed basins at o6 (`runs/basins`, 6 planets, each with a nudge; `tools/basins_measure.py`):** old high ground, M km², off / overflow / closed: Rifted plateau 5.5 / 2.3, 3.6 / 3.2, 3.5; Inland sea 18.4 / 5.4, 10.6 / 10.0, 10.1; Long coasts 5.3 / 3.1, 2.9 / 3.3, 3.0; Volcanic chains 1.4 / 1.4, 1.5 / 1.3, 1.4; Broken Shield 3.3 / 0.1, 0.1 / 0.1, 0.1; Restless 20.9 / 6.4, 6.9 / 7.3, 7.8. The effect is inside or near the noise, and the big slabs still go. Closing only basins over 0.2 km deep gives the same (3.0, 11.9, 2.1, 1.3, 0.1, 6.3), so small pits do not protect slabs. ("Off" is one run here, the same bits as `runs/rivers/*/off`; the table above gives the mean of two runs.)
+- **No valley with either rule:** river wear lowers the land round a river, never the bed of the river in its own cell. On the same range the water leaves in the north-west; after 25 My the gap there is 0.4 km deep with closed basins, 0.1 km with overflow (`tools/basins_outlet.py`).
+- **Trial outside the program, not built (`tools/basins_notch.py`, `runs/basins/notch.png`):** basins overflow, and large rivers also cut their own cell with the river law, times the share of the cell that is valley. It cuts a deep valley into the range from that same corner. After 10 My the lowest ground there is 2.2 / 2.0 / 1.8 km for valleys of 1 / 3 / 10 km (at 100,000 km² of drained land), the mean 7.3 / 7.0 / 6.2 km from 7.8 (today's rule 7.5). 10 km is too strong. No squeeze and no fill; the widths are guesses.
+- **Open:** (a) land goes under the sea: worn rock leaves at the trenches, water stays the same; (b) every basin overflows, so a dry plateau like Tibet is not protected: needs the climate; (c) 0.15 per My is from memory (Ahnert 1970); (d) cost, before C-SURF-09: at order 8 the routing adds 64 ms of CPU to each update (a run of 15 My: 27.7 -> 34.0 s). The rest of the slow update takes about 65 ms: basins 33, sea level 11, copies of readbacks 8, ocean flood 6 (uProf, Profile build). (e) only order 6 so far.
+- **Undo:** `--river-wear=0` gives the same bits as before. To remove it: `SphereRivers.*`, `test_rivers.cpp`, `RiverWearKey` and its buffer, the two constants, the option, `RiverWearIn` in `Bindings.slang` and the `rate` line of `WearStepCS`.
 
 ---
 

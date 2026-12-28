@@ -40,11 +40,11 @@ public SamplerState LinearClampSampler;
 
 [format("rgba16f")]
 [ls_extent_2d("1920", "1080")]
-public RWTexture2D<float4> HdrResolvedOutput;
+public WTexture2D<float4> HdrResolvedOutput;
 
 [format("rgba16f")]
 [ls_extent_2d("1920", "1080")]
-public RWTexture2D<float4> NextHistoryOutput;
+public WTexture2D<float4> NextHistoryOutput;
 
 [ls_extent_2d("1920", "1080")]
 public Texture2D<float4> HdrResolvedInput;

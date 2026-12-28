@@ -32,6 +32,7 @@ namespace continuum::sphere
             .OutDir = {},
             .Validation = rhi::ValidationLayers::Full,
             .DumpRawFrames = true,
+            .CompressFiles = true,
             .DumpRawFromMy = 0.0,
             .DumpRawToMy = std::numeric_limits<double>::max(),
             .DumpSolveStep = -1,
@@ -52,8 +53,14 @@ namespace continuum::sphere
             .LipScale = 1.0,
             .DynamicTopoScale = 1.0,
             .HotspotScale = 1.0,
+            .RockDensityContrast = 1.0,
+            .RockFlowContrast = 3.0,
+            .RockHeatContrast = 0.0,
+            .DeepBasaltContrast = 0.0,
             .EruptionOceanShare = 0.6,
             .EruptionLandScale = 1.0,
+            .RiverWear = 0.0,
+            .RiverClosedDepthKm = 0.0,
             .Wear = 0.5,
             .ContinentShape = ContinentShapeSpec
             {
@@ -76,6 +83,7 @@ namespace continuum::sphere
                 .VoronoiBeltSpread = 1.0,
                 .VoronoiMobileShare = 0.15,
                 .BeltTrait = -0.95,
+                .ProvinceSpread = 1.0,
             },
             .DriveShape = DriveShapeSpec
             {
@@ -88,6 +96,7 @@ namespace continuum::sphere
                 .WaveBlend = 45.0 / 210.0,
                 .SpeedScale = 1.0,
                 .HotspotCount = k_HotspotCount,
+                .HotspotFrequency = 1.0,
                 .LipPerWave = 2,
             },
             .HeatRift = HeatRiftSpec{ .Threshold = 0.62, .SpeedKmPerMy = 35.0, .RadiusKm = 260.0, .RampMy = 40.0, .CooldownMy = 55.0 },
@@ -113,6 +122,12 @@ namespace continuum::sphere
             .DumpGroupsDir = {},
             .DumpGroupsStep = 0,
         };
+    }
+
+    foundation::io::MappedFile::StorageIntent StorageOfFiles(const RunOptions& options) noexcept
+    {
+        using StorageIntent = foundation::io::MappedFile::StorageIntent;
+        return options.CompressFiles ? StorageIntent::Compressed : StorageIntent::Plain;
     }
 
     ParseOptionsResult ParseOptions(std::span<char* const> arguments, RunOptions& out_options)
@@ -163,6 +178,7 @@ namespace continuum::sphere
             .Value("stop-my", out_options.StopMy, ValueRange<double>{ 0.0, 10000.0 }, "My", "Write a checkpoint at this time and stop. 0: run the whole span.")
             .Value("resume", out_options.ResumeFile, "file", "Go on from this checkpoint. Give the options of its run again; those that do not set the start may change. A checkpoint one order below --order is split.")
             .Toggle("dump-raw", out_options.DumpRawFrames, "Write the raw frames that the patch tool and the climate read.")
+            .Toggle("compress-files", out_options.CompressFiles, "Let the file system compress the planet archive and the checkpoints.")
             .List("dump-raw-window", dumpRawWindow, "from,to", "Write raw frames only in [from, to] My.")
             .Choice("validation", out_options.Validation, std::span<const NamedValue<rhi::ValidationLayers>>{ k_ValidationChoices }, "Vulkan validation layer level.");
 
@@ -173,13 +189,16 @@ namespace continuum::sphere
             .Value("water-oceans", waterOceans, ValueRange<double>{ 0.0, 5.0 }, "O", "Ocean water inventory in Earth oceans (overrides descriptor Water).")
             .Value("channel-scale", out_options.ChannelScale, ValueRange<double>{ 0.0, 10.0 }, "S", "Flow of the lower crust.")
             .Value("lip-scale", out_options.LipScale, ValueRange<double>{ 0.0, 5.0 }, "S", "Flood basalt volume.")
-            .Value("hotspot-scale", out_options.HotspotScale, ValueRange<double>{ 0.0, 5.0 }, "S", "Hotspot volcano volume.");
+            .Value("hotspot-scale", out_options.HotspotScale, ValueRange<double>{ 0.0, 5.0 }, "S", "Lava of one hotspot eruption pulse.")
+            .Value("hotspot-frequency", out_options.DriveShape.HotspotFrequency, ValueRange<double>{ 0.1, 5.0 }, "S", "How often hotspots erupt.");
 
         FlagSet rockFlags("Dials: rock and mountains");
         rockFlags
             .Value("argand", out_options.Argand, ValueRange<double>{ k_MinArgand, 20.0 }, "Ar",
                    "Sheet Argand number at Earth's gravity. The planet scales it, so the rock stays the same.")
             .Value("wear", out_options.Wear, ValueRange<double>{ 0.0, 10.0 }, "S", "How fast steep land wears; 0.5 = default, 1 = as in our erosion, 0 = none.")
+            .Value("river-wear", out_options.RiverWear, ValueRange<double>{ 0.0, 10.0 }, "S", "How fast rivers wear ground that stands above them, flat tops too; 1 = as in nature, 0 = off.")
+            .Value("river-closed-depth-km", out_options.RiverClosedDepthKm, ValueRange<double>{ 0.0, 100.0 }, "km", "Rivers end in a closed basin at least this deep; shallower ones overflow. 0 = all basins are closed.")
             .Value("trait-span", out_options.TraitLog2Span, ValueRange<double>{ 0.0, 4.0 }, "log2", "How much stiffer cratons are than belts.")
             .Value("flexure-gain", out_options.FlexureGain, ValueRange<double>{ 0.0, 5.0 }, "G", "How far the plate bends under mountains.")
             .Value("dynamic-topo-scale", out_options.DynamicTopoScale, ValueRange<double>{ 0.0, 5.0 }, "S", "Swells and troughs of the mantle.")
@@ -188,6 +207,11 @@ namespace continuum::sphere
             .Value("voronoi-belt-km", out_options.TraitField.VoronoiBeltKm, ValueRange<double>{ 25.0, 1000.0 }, "km", "Half-width of the weak belts between cratons.")
             .Value("voronoi-belt-share", out_options.TraitField.VoronoiBeltShare, ValueRange<double>{ 0.0, 1.0 }, "F", "Share of craton edges with a belt.")
             .Value("voronoi-belt-spread", out_options.TraitField.VoronoiBeltSpread, ValueRange<double>{ 0.0, 3.0 }, "S", "Log2 spread of the belt widths.")
+            .Value("province-spread", out_options.TraitField.ProvinceSpread, ValueRange<double>{ 0.0, 1.0 }, "F", "How much the rock of the cratons differs, granite-rich to basalt-rich.")
+            .Value("rock-density-contrast", out_options.RockDensityContrast, ValueRange<double>{ 0.0, 2.0 }, "S", "How much denser basalt is than granite; 1 = as in nature.")
+            .Value("rock-flow-contrast", out_options.RockFlowContrast, ValueRange<double>{ 0.0, 6.0 }, "D", "Hot basalt is 10^D times stiffer than hot granite.")
+            .Value("rock-heat-contrast", out_options.RockHeatContrast, ValueRange<double>{ 0.0, 3.0 }, "S", "How much more radioactive heat granite makes; 1 = as in nature, 0 = off.")
+            .Value("deep-basalt-contrast", out_options.DeepBasaltContrast, ValueRange<double>{ 0.0, 2.0 }, "S", "How much heavier deep basalt gets; 1 = as in nature, 0 = off.")
             .Value("voronoi-mobile-share", out_options.TraitField.VoronoiMobileShare, ValueRange<double>{ 0.0, 0.8 }, "F", "Share of cratons that start as weak mobile blocks.")
             .Value("voronoi-belt-trait", out_options.TraitField.BeltTrait, ValueRange<double>{ -1.0, 0.5 }, "T", "Stiffness trait inside weak suture belts.");
 
@@ -375,6 +399,7 @@ namespace continuum::sphere
             out_options.LandFraction = loaded.Descriptor.Crust.ContinentShare;
             out_options.ChannelScale = loaded.Descriptor.Crust.LowerCrustFlow;
             out_options.HotspotScale = loaded.Descriptor.Art.HotspotScale;
+            out_options.DriveShape.HotspotFrequency = loaded.Descriptor.Art.HotspotFrequency;
             out_options.LipScale = loaded.Descriptor.Art.FloodBasaltScale;
 
             return true;

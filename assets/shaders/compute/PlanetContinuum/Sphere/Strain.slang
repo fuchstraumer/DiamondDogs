@@ -116,6 +116,9 @@ void UpdateEdotCS(uint3 tid : SV_DispatchThreadID)
     const float coolTauMy = (tVal * tVal) / Uniforms.CrustCoolKm2PerMy;
     const float kept = exp(-Uniforms.DtMy / coolTauMy);
     const float prevHeat = max(CrustHeatRW[idx] / tVal, 0.0f);
-    CrustHeatRW[idx] = tVal * max((prevHeat * kept) - ((grad.x + grad.w) * coolTauMy * (1.0f - kept)), 0.0f);
+    // Granite makes heat of its own. Its crust cools toward this warmth and not toward zero.
+    const float ownHeatKm = max(-Uniforms.RockHeatPerKm * MaficExcess(MaficIn[idx], tVal) * tVal * tVal, 0.0f);
+    const float ownHeat = log(1.0f + (ownHeatKm / Uniforms.ChannelOnsetKm));
+    CrustHeatRW[idx] = tVal * max((prevHeat * kept) + ((ownHeat - ((grad.x + grad.w) * coolTauMy)) * (1.0f - kept)), 0.0f);
 }
 

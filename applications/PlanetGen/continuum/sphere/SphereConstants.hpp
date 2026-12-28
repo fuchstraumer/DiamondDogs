@@ -102,12 +102,27 @@ namespace continuum::sphere
     constexpr double k_ChannelOnsetKm = 35.0;
     constexpr double k_ChannelRecvLoKm = 28.0;
     constexpr double k_ChannelRecvHiKm = 30.0;
+    // Rock of the crust: granite 2700, basalt and gabbro 3000 kg/m^3, so average crust (2800) is one third basaltic.
+    constexpr double k_MeanMaficShare = 1.0 / 3.0;
+    constexpr double k_BasaltOverGraniteKgPerM3 = 300.0;
+    constexpr double k_ProvinceBlendKm = 150.0;
+    // Radioactive heat: granite about 1.25, basalt 0.2 microwatt/m^3. A third of the heat flow of the planet comes from below the crust.
+    constexpr double k_GraniteOverBasaltHeatWPerM3 = 1.05e-6;
+    constexpr double k_HeatShareFromBelow = 1.0 / 3.0;
+    // Basalt (3000 kg/m^3) turns into eclogite (3500) at this pressure, about 51 km deep on Earth.
+    constexpr double k_EclogitePressurePa = 1.4e9;
+    constexpr double k_EclogiteOverBasaltKgPerM3 = 500.0;
+    constexpr double k_RootFallMy = 10.0;
     // How fast land wears (continuum README, "Surface Processes, Denudation, and Sea Level"), read from our
     // own erosion with the linear river law and K 1.4e-5, on land worn for 14 to 22 My: rock per My for each
     // unit of height step to the neighbours, on cells of k_WearCellKm. Larger cells hide more of the relief.
     constexpr double k_WearPerMy = 0.85;
     constexpr double k_WearCellKm = 25.0;
     constexpr double k_WearCellPower = -0.5;
+    // River wear: rock worn per My and per km of local relief in quiet river basins on Earth (Ahnert 1970; from
+    // memory), and the steepness at which a river cuts 1 km per My (the river law of our erosion, power 2).
+    constexpr double k_WearPerReliefMy = 0.15;
+    constexpr double k_RiverSteepnessKm = 0.25;
     // Rock breaks above 10 km and flows below 20 km on Earth, where it gets warmer with depth at the heat flow of the second number. The marker cold_strain uses the middle.
     constexpr double k_ColdRockKm = 15.0;
     constexpr double k_ColdRockHeatFlowWPerM2 = 0.09;
@@ -172,6 +187,10 @@ namespace continuum::sphere
     constexpr int32_t k_HotspotCount = 7;
     constexpr double k_HotspotRadiusKm = 95.0;
     constexpr double k_HotspotKm3PerYr = 0.07;
+    constexpr double k_HotspotPulseMinMy = 22.0;
+    constexpr double k_HotspotPulseSpreadMy = 10.0;
+    // Load that a pile of lava can stand; at 1.5 times this load it grows no more.
+    constexpr double k_LavaStrengthPa = 1.1e8;
 
     // Multigrid-preconditioned BiCGStab (continuum/README.md, "Velocity Solver"). The numbers are numerical,
     // tested in scripts/continuum/mg_sphere_proto.py: the coarsest sweep count does not change the iteration
@@ -220,11 +239,13 @@ namespace continuum::sphere
     constexpr loom::ResourceKey<loom::Buffer> TraitKey{ "Sphere.Trait" };
     constexpr loom::ResourceKey<loom::Buffer> DamageKey{ "Sphere.Damage" };
     constexpr loom::ResourceKey<loom::Buffer> CrustHeatKey{ "Sphere.CrustHeat" };
+    constexpr loom::ResourceKey<loom::Buffer> MaficKey{ "Sphere.Mafic" };
     constexpr loom::ResourceKey<loom::Buffer> LipKey{ "Sphere.Lip" };
     constexpr loom::ResourceKey<loom::Buffer> BasinFillKey{ "Sphere.BasinFill" };
     constexpr loom::ResourceKey<loom::Buffer> LipDepositKey{ "Sphere.LipDeposit" };
     constexpr loom::ResourceKey<loom::Buffer> SeaStateKey{ "Sphere.SeaState" };
     constexpr loom::ResourceKey<loom::Buffer> BasinTargetKey{ "Sphere.BasinTarget" };
+    constexpr loom::ResourceKey<loom::Buffer> RiverWearKey{ "Sphere.RiverWear" };
     constexpr loom::ResourceKey<loom::Buffer> TerraneSeedKey{ "Sphere.TerraneSeed" };
     constexpr loom::ResourceKey<loom::Buffer> ConnectedOceanKey{ "Sphere.ConnectedOcean" };
     constexpr loom::ResourceKey<loom::Buffer> EdotKey{ "Sphere.Edot" };
@@ -259,6 +280,7 @@ namespace continuum::sphere
     constexpr loom::ResourceKey<loom::Buffer> TraitStage1Key{ "Sphere.TraitStage1" };
     constexpr loom::ResourceKey<loom::Buffer> DamageStage1Key{ "Sphere.DamageStage1" };
     constexpr loom::ResourceKey<loom::Buffer> CrustHeatStage1Key{ "Sphere.CrustHeatStage1" };
+    constexpr loom::ResourceKey<loom::Buffer> MaficStage1Key{ "Sphere.MaficStage1" };
     constexpr loom::ResourceKey<loom::Buffer> LipStage1Key{ "Sphere.LipStage1" };
     constexpr loom::ResourceKey<loom::Buffer> BasinFillStage1Key{ "Sphere.BasinFillStage1" };
     constexpr loom::ResourceKey<loom::Buffer> ThicknessScratchKey{ "Sphere.ThicknessScratch" };
@@ -266,6 +288,7 @@ namespace continuum::sphere
     constexpr loom::ResourceKey<loom::Buffer> TraitScratchKey{ "Sphere.TraitScratch" };
     constexpr loom::ResourceKey<loom::Buffer> DamageScratchKey{ "Sphere.DamageScratch" };
     constexpr loom::ResourceKey<loom::Buffer> CrustHeatScratchKey{ "Sphere.CrustHeatScratch" };
+    constexpr loom::ResourceKey<loom::Buffer> MaficScratchKey{ "Sphere.MaficScratch" };
     constexpr loom::ResourceKey<loom::Buffer> LipScratchKey{ "Sphere.LipScratch" };
     constexpr loom::ResourceKey<loom::Buffer> BasinFillScratchKey{ "Sphere.BasinFillScratch" };
     constexpr loom::ResourceKey<loom::Buffer> OceanStateScratchKey{ "Sphere.OceanStateScratch" };

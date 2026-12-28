@@ -24,8 +24,8 @@ void SceneTaaResolveCS(
 
     if (Push.UseTaa == 0u)
     {
-        HdrResolvedOutput[coord] = currentColor;
-        NextHistoryOutput[coord] = currentColor;
+        HdrResolvedOutput.Store(coord, currentColor);
+        NextHistoryOutput.Store(coord, currentColor);
         return;
     }
 
@@ -73,6 +73,6 @@ void SceneTaaResolveCS(
     const float3 resolvedRgb = (currentColor.rgb * wCurrent * alpha + historyRgb * wHistory * (1.0f - alpha))
         / max(1e-5f, wCurrent * alpha + wHistory * (1.0f - alpha));
 
-    HdrResolvedOutput[coord] = float4(resolvedRgb, 1.0f);
-    NextHistoryOutput[coord] = float4(resolvedRgb, 1.0f);
+    HdrResolvedOutput.Store(coord, float4(resolvedRgb, 1.0f));
+    NextHistoryOutput.Store(coord, float4(resolvedRgb, 1.0f));
 }
