@@ -18,11 +18,13 @@ namespace continuum::sphere
     using MantleDepositPushParams = shaders::ContinuumSphere::MantleDepositCS::Params<shaders::CookProfile::Spirv>;
     using MarkerTileSortPushParams = shaders::ContinuumSphere::MarkerTileSortAndP2GCS::Params<shaders::CookProfile::Spirv>;
     using RenderSheetPushParams = shaders::ContinuumSphere::RenderSheetCS::Params<shaders::CookProfile::Spirv>;
+    using ChannelStepParams = shaders::ContinuumSphere::ChannelStepCS::Params<shaders::CookProfile::Spirv>;
+    using GmresStartFinishParams = shaders::ContinuumSphere::GmresStartFinishCS::Params<shaders::CookProfile::Spirv>;
+    using GmresSumParams = shaders::ContinuumSphere::GmresSumCS::Params<shaders::CookProfile::Spirv>;
+    using GalFirstSweepParams = shaders::ContinuumSphere::GalFirstSweepCS::Params<shaders::CookProfile::Spirv>;
     using GalSweepParams = shaders::ContinuumSphere::GalSweepCS::Params<shaders::CookProfile::Spirv>;
     using GalProbeSetParams = shaders::ContinuumSphere::GalProbeSetCS::Params<shaders::CookProfile::Spirv>;
     using GalProbeScatterParams = shaders::ContinuumSphere::GalProbeScatterCS::Params<shaders::CookProfile::Spirv>;
-    using DotFinishParams = shaders::ContinuumSphere::DotFinishCS::Params<shaders::CookProfile::Spirv>;
-    using BicgScalarsParams = shaders::ContinuumSphere::BicgScalarsCS::Params<shaders::CookProfile::Spirv>;
     using ArcBudgetFinishParams = shaders::ContinuumSphere::ArcBudgetFinishCS::Params<shaders::CookProfile::Spirv>;
     using ForearcSinkFinishParams = shaders::ContinuumSphere::ForearcSinkFinishCS::Params<shaders::CookProfile::Spirv>;
     using DenudeSinkFinishParams = shaders::ContinuumSphere::DenudeSinkFinishCS::Params<shaders::CookProfile::Spirv>;
@@ -243,7 +245,7 @@ namespace continuum::sphere
     // Load that a pile of lava can stand; at 1.5 times this load it grows no more.
     constexpr double k_LavaStrengthPa = 1.1e8;
 
-    // Multigrid-preconditioned BiCGStab (continuum/README.md, "Velocity Solver"). The numbers are numerical,
+    // Multigrid-preconditioned GMRES (continuum/README.md, "Velocity Solver"). The numbers are numerical,
     // tested in scripts/continuum/mg_sphere_proto.py: the coarsest sweep count does not change the iteration
     // count (4 to 60). The coarsest level is order 1 (48 cells), solved directly by GalDirectCS
     constexpr uint32_t k_MgCoarsestOrder = 1u;
@@ -252,27 +254,35 @@ namespace continuum::sphere
     constexpr uint32_t k_MgPostSweeps = 2u;
     // Block Jacobi damping on the Galerkin levels: 0.85 diverges on noise_earth seed 6 at order 6; 0.5 and 0.7 converge
     // alike (continuum HISTORY.md, C-MG-03)
-    constexpr float k_GalJacobiOmega = 1.0f;
+    // Strengths of the two smoother sweeps of a pair (a two-step Chebyshev smoother). The l1 smoother keeps every error
+    // factor in 0 to 1. The pair damps the part from about 0.3 to 1, which the coarse grid cannot see.
+    constexpr std::array<float, 2> k_GalSweepOmegas{ 1.1f, 2.4f };
     constexpr uint32_t k_GalMaxColours = 64u;
     constexpr int32_t k_GalDirectThreads = 256;
     // Lanes per row in GalResidualCS (the shader's k_GalRowLanes): its dispatch is cells x this
     constexpr int32_t k_GalRowLanes = 8;
-    constexpr int32_t k_BicgRestartIters = 20;
-    // A safety stop. Order 8 needs up to 75 iterations, and 199 at the start of a planet with thin, bent continents
-    constexpr int32_t k_BicgMaxIters = 400;
     constexpr float k_SolveTolerance = 1e-3f;
-    // --dump-groups: BiCGStab iterations dumped at step 0, after the init dump
+    // Directions before a restart (the shader's k_GmresSize). One step is one V-cycle.
+    constexpr int32_t k_GmresSize = 16;
+    // A safety stop, in steps
+    constexpr int32_t k_GmresMaxSteps = 400;
+    constexpr int32_t k_GmresSumVectors = 5;
+    constexpr int32_t k_GmresScalarCount = 384;
+    // The part of GmresScalars that the host reads (the shader's slots)
+    constexpr int32_t k_GmresStateCount = 8;
+    constexpr size_t k_GmresSlotStep = 0u;
+    constexpr size_t k_GmresSlotDone = 1u;
+    constexpr size_t k_GmresSlotEstimate = 2u;
+    constexpr size_t k_GmresSlotResidualSq = 3u;
+    constexpr size_t k_GmresSlotForceSq = 4u;
+    constexpr size_t k_GmresSlotRounding = 7u;
+    constexpr uint32_t k_GmresSlotFirst = 8u;
+    constexpr uint32_t k_GmresSlotSecond = 28u;
+    // --dump-groups: GMRES steps dumped at step 0, after the init dump
     constexpr int32_t k_DumpGroupIters = 3;
     // --dump-groups: the V-cycle level whose steps get debug copies (the first divergence, 2026-12-07)
     constexpr int32_t k_DebugCopyLevel = 2;
     constexpr std::array<float, 4> k_MgProlongWeights{ 9.0f / 16.0f, 3.0f / 16.0f, 3.0f / 16.0f, 1.0f / 16.0f };
-    constexpr int32_t k_BicgScalarCount = 16;
-    constexpr uint32_t k_SlotRhoNew = 3u;
-    constexpr uint32_t k_SlotR0V = 4u;
-    constexpr uint32_t k_SlotTS = 5u;
-    constexpr uint32_t k_SlotTT = 6u;
-    constexpr uint32_t k_SlotRR = 7u;
-    constexpr uint32_t k_SlotFF = 8u;
 
     // Graph resource keys
     constexpr loom::ResourceKey<loom::Buffer> ParamsKey{ "Sphere.Params" };
@@ -321,12 +331,12 @@ namespace continuum::sphere
     constexpr loom::ResourceKey<loom::Buffer> GalProbeXKey{ "Sphere.GalProbeX" };
     constexpr loom::ResourceKey<loom::Buffer> GalProbeYKey{ "Sphere.GalProbeY" };
     constexpr loom::ResourceKey<loom::Buffer> EdgeTractionKey{ "Sphere.EdgeTraction" };
-    constexpr loom::ResourceKey<loom::Buffer> PartialNormKey{ "Sphere.PartialNorm" };
     // ping-pong: members "Sphere.Smooth.0" and ".1"
     constexpr loom::ResourceKey<loom::Buffer> SmoothKey{ "Sphere.Smooth" };
     constexpr loom::ResourceKey<loom::Buffer> AdvectGradKey{ "Sphere.AdvectGrad" };
     constexpr loom::ResourceKey<loom::Buffer> AdvectRangeKey{ "Sphere.AdvectRange" };
     constexpr loom::ResourceKey<loom::Buffer> EdgeFluxKey{ "Sphere.EdgeFlux" };
+    constexpr loom::ResourceKey<loom::Buffer> ChannelMovedKey{ "Sphere.ChannelMoved" };
     constexpr loom::ResourceKey<loom::Buffer> ScaleKey{ "Sphere.Scale" };
     constexpr loom::ResourceKey<loom::Buffer> ThicknessStage1Key{ "Sphere.ThicknessStage1" };
     constexpr loom::ResourceKey<loom::Buffer> VolcStage1Key{ "Sphere.VolcStage1" };
@@ -373,15 +383,11 @@ namespace continuum::sphere
 
     constexpr loom::ResourceKey<loom::Image> SheetImageKey{ "Sphere.SheetImage" };
 
-    constexpr loom::ResourceKey<loom::Buffer> BicgScalarsKey{ "Sphere.BicgScalars" };
-    constexpr loom::ResourceKey<loom::Buffer> BiRKey{ "Sphere.BiR" };
-    constexpr loom::ResourceKey<loom::Buffer> BiR0Key{ "Sphere.BiR0" };
-    constexpr loom::ResourceKey<loom::Buffer> BiPKey{ "Sphere.BiP" };
-    constexpr loom::ResourceKey<loom::Buffer> BiVKey{ "Sphere.BiV" };
-    constexpr loom::ResourceKey<loom::Buffer> BiSKey{ "Sphere.BiS" };
-    constexpr loom::ResourceKey<loom::Buffer> BiTKey{ "Sphere.BiT" };
-    constexpr loom::ResourceKey<loom::Buffer> BiPhKey{ "Sphere.BiPh" };
-    constexpr loom::ResourceKey<loom::Buffer> BiShKey{ "Sphere.BiSh" };
+    constexpr loom::ResourceKey<loom::Buffer> GmresScalarsKey{ "Sphere.GmresScalars" };
+    constexpr loom::ResourceKey<loom::Buffer> GmresVKey{ "Sphere.GmresV" };
+    constexpr loom::ResourceKey<loom::Buffer> GmresZKey{ "Sphere.GmresZ" };
+    constexpr loom::ResourceKey<loom::Buffer> GmresWKey{ "Sphere.GmresW" };
+    constexpr loom::ResourceKey<loom::Buffer> GmresPartialsKey{ "Sphere.GmresPartials" };
 
     constexpr loom::SequenceKey MainSequence{ "Sphere.Main" };
     constexpr loom::PassGroupKey PrepGroup{ "Sphere.Group.Prep" };
@@ -392,9 +398,9 @@ namespace continuum::sphere
     constexpr loom::PassGroupKey FlexureGroup{ "Sphere.Group.Flexure" };
     constexpr loom::PassGroupKey RenderSheetGroup{ "Sphere.Group.RenderSheet" };
     constexpr loom::PassGroupKey MgSetupGroup{ "Sphere.Group.MgSetup" };
-    constexpr loom::PassGroupKey BicgInitGroup{ "Sphere.Group.BicgInit" };
-    constexpr loom::PassGroupKey BicgIterGroup{ "Sphere.Group.BicgIter" };
-    constexpr loom::PassGroupKey SolveFinalGroup{ "Sphere.Group.SolveFinal" };
+    constexpr loom::PassGroupKey GmresStartGroup{ "Sphere.Group.GmresStart" };
+    constexpr loom::PassGroupKey GmresStepGroup{ "Sphere.Group.GmresStep" };
+    constexpr loom::PassGroupKey GmresEndGroup{ "Sphere.Group.GmresEnd" };
 
     // Static pass keys (level- and index-variant passes use loom::PassKey::FromName at graph build time).
     constexpr loom::PassKey MantleDrivePassKey{ "Sphere.MantleDrive" };
@@ -405,47 +411,6 @@ namespace continuum::sphere
     constexpr loom::PassKey MgSetupProbePassKey{ "Sphere.MgSetupProbe" };
     constexpr loom::PassKey MgSetupAssembleL0PassKey{ "Sphere.MgSetupAssembleL0" };
     constexpr loom::PassKey MgSetupInvertPassKey{ "Sphere.MgSetupInvert" };
-
-    constexpr loom::PassKey BicgInitVelGradPassKey{ "Sphere.BicgInitVelGrad" };
-    constexpr loom::PassKey BicgInitVelTractionPassKey{ "Sphere.BicgInitVelTraction" };
-    constexpr loom::PassKey BicgInitResidualPassKey{ "Sphere.BicgInitResidual" };
-    constexpr loom::PassKey BicgInitR0PassKey{ "Sphere.BicgInitR0" };
-    constexpr loom::PassKey BicgInitZeroPPassKey{ "Sphere.BicgInitZeroP" };
-    constexpr loom::PassKey BicgInitZeroVPassKey{ "Sphere.BicgInitZeroV" };
-    constexpr loom::PassKey BicgInitScalarsPassKey{ "Sphere.BicgInitScalars" };
-    constexpr loom::PassKey BicgInitDotFFPartialPassKey{ "Sphere.BicgInitDotFFPartial" };
-    constexpr loom::PassKey BicgInitDotFFFinishPassKey{ "Sphere.BicgInitDotFFFinish" };
-    constexpr loom::PassKey BicgInitDotRRPartialPassKey{ "Sphere.BicgInitDotRRPartial" };
-    constexpr loom::PassKey BicgInitDotRRFinishPassKey{ "Sphere.BicgInitDotRRFinish" };
-
-    constexpr loom::PassKey BicgDotR0RPartialPassKey{ "Sphere.BicgDotR0RPartial" };
-    constexpr loom::PassKey BicgDotR0RFinishPassKey{ "Sphere.BicgDotR0RFinish" };
-    constexpr loom::PassKey BicgBetaPassKey{ "Sphere.BicgBeta" };
-    constexpr loom::PassKey BicgUpdatePPassKey{ "Sphere.BicgUpdateP" };
-    constexpr loom::PassKey BicgCopyPToBPassKey{ "Sphere.BicgCopyPToB" };
-    constexpr loom::PassKey BicgCopyXToPhPassKey{ "Sphere.BicgCopyXToPh" };
-    constexpr loom::PassKey BicgApplyPhGradPassKey{ "Sphere.BicgApplyPhGrad" };
-    constexpr loom::PassKey BicgApplyPhTractionPassKey{ "Sphere.BicgApplyPhTraction" };
-    constexpr loom::PassKey BicgApplyPhApplyPassKey{ "Sphere.BicgApplyPhApply" };
-    constexpr loom::PassKey BicgDotR0VPartialPassKey{ "Sphere.BicgDotR0VPartial" };
-    constexpr loom::PassKey BicgDotR0VFinishPassKey{ "Sphere.BicgDotR0VFinish" };
-    constexpr loom::PassKey BicgAlphaPassKey{ "Sphere.BicgAlpha" };
-    constexpr loom::PassKey BicgUpdateSPassKey{ "Sphere.BicgUpdateS" };
-    constexpr loom::PassKey BicgCopySToBPassKey{ "Sphere.BicgCopySToB" };
-    constexpr loom::PassKey BicgCopyXToShPassKey{ "Sphere.BicgCopyXToSh" };
-    constexpr loom::PassKey BicgApplyShGradPassKey{ "Sphere.BicgApplyShGrad" };
-    constexpr loom::PassKey BicgApplyShTractionPassKey{ "Sphere.BicgApplyShTraction" };
-    constexpr loom::PassKey BicgApplyShApplyPassKey{ "Sphere.BicgApplyShApply" };
-    constexpr loom::PassKey BicgDotTSPartialPassKey{ "Sphere.BicgDotTSPartial" };
-    constexpr loom::PassKey BicgDotTSFinishPassKey{ "Sphere.BicgDotTSFinish" };
-    constexpr loom::PassKey BicgDotTTPartialPassKey{ "Sphere.BicgDotTTPartial" };
-    constexpr loom::PassKey BicgDotTTFinishPassKey{ "Sphere.BicgDotTTFinish" };
-    constexpr loom::PassKey BicgOmegaPassKey{ "Sphere.BicgOmega" };
-    constexpr loom::PassKey BicgUpdateXRPassKey{ "Sphere.BicgUpdateXR" };
-    constexpr loom::PassKey BicgDotRRPartialPassKey{ "Sphere.BicgDotRRPartial" };
-    constexpr loom::PassKey BicgDotRRFinishPassKey{ "Sphere.BicgDotRRFinish" };
-
-    constexpr loom::PassKey SolveFinalGradPassKey{ "Sphere.SolveFinalGrad" };
 
     constexpr loom::PassKey PostSolveStrainPassKey{ "Sphere.PostSolveStrain" };
     constexpr loom::PassKey SmoothEdotPassKey{ "Sphere.SmoothEdot" };

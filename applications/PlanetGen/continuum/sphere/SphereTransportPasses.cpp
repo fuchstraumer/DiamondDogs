@@ -147,22 +147,13 @@ namespace continuum::sphere::detail
 
         const auto channelSubstep = [&](loom::DispatchBuilder& pass, const loom::Iteration& iteration)
         {
-            const uint32_t substep = iteration.Index / 2u;
+            const uint32_t substep = iteration.Index;
             const StateSet& src = channelSets[substep % 2u];
             const StateSet& dst = channelSets[(substep + 1u) % 2u];
 
-            if ((iteration.Index % 2u) == 0u)
-            {
-                pass.Shader("ContinuumSphere", "ChannelFluxCS");
-                pass.BindByName(sc::ChannelFluxCS::Bindings);
-                pass.Bind("ThicknessIn", src.Thickness);
-                pass.Bind("CrustHeatIn", src.Heat);
-                pass.DispatchThreads(cfg.EdgeCount, 1, 1);
-                return;
-            }
-
-            pass.Shader("ContinuumSphere", "ChannelApplyCS");
-            pass.BindByName(sc::ChannelApplyCS::Bindings);
+            pass.Shader("ContinuumSphere", "ChannelStepCS");
+            pass.BindByName(sc::ChannelStepCS::Bindings);
+            pass.StaticParams(ChannelStepParams{ .first = (substep == 0u) ? 1u : 0u });
             pass.Bind("ThicknessIn", src.Thickness);
             pass.Bind("VolcIn", src.Volc);
             pass.Bind("TraitIn", src.Trait);
@@ -183,7 +174,7 @@ namespace continuum::sphere::detail
         };
 
         const uint32_t channelSubsteps = static_cast<uint32_t>(cfg.ChannelSubsteps);
-        seq.AddIterated(ChannelPassKey, channelSubsteps * 2u, k_Trigger, k_Queue, channelSubstep);
+        seq.AddIterated(ChannelPassKey, channelSubsteps, k_Trigger, k_Queue, channelSubstep);
         const StateSet& channelFinal = channelSets[channelSubsteps % 2u];
 
         // Copy final state back into persistent Thickness/Volc/Trait/Damage/Lip/BasinFill

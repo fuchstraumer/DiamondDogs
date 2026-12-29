@@ -6,7 +6,7 @@ __include Sphere.Common;
 // 12. Oceanic Age, Subduction Trenches, and Active-Margin Volcanic Arcs
 // =============================================================================
 //
-// Runs strictly outside the elliptic velocity solve: ocean cells (T <= EpsKm) never enter BiCGStab/MG.
+// Runs strictly outside the elliptic velocity solve: ocean cells (T <= EpsKm) never enter it.
 // OceanAge (0..200 My) advects upwind along DriveIn, resets toward 0 My at divergent spreading centers
 // (mid-ocean ridges), and cools via Parsons & Sclater (1977) thermal subsidence. Active convergent coasts
 // (v_sub > 0) carve offshore trenches and seed inland volcanic arcs (Andes / Cascades).

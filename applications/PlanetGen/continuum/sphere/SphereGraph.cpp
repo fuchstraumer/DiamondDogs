@@ -8,7 +8,7 @@
 #include "SequenceBuilder.hpp"
 #include "SphereConstants.hpp"
 #include "SphereGraphCommon.hpp"
-#include "SphereMgBicg.hpp"
+#include "SphereMgGmres.hpp"
 #include "SphereScene.hpp"
 #include "SphereTypes.hpp"
 #include <algorithm>
@@ -92,6 +92,7 @@ namespace continuum::sphere
             DeclarePersistentBuffer(graph, EdgeTractionKey, sizes.EdgeF4, cfg);
             DeclarePersistentBuffer(graph, HotspotDepositKey, sizes.CellF2, cfg);
             DeclarePersistentBuffer(graph, WearStepKey, sizes.CellF1, cfg);
+            DeclarePersistentBuffer(graph, ChannelMovedKey, sizes.CellF1, cfg);
         }
 
         loom::PingPong<loom::Buffer> DeclarePerFrameBuffers(loom::GraphBuilder& graph,
@@ -121,7 +122,6 @@ namespace continuum::sphere
             DeclarePerFrameBuffer(graph, OceanStateScratchKey, sizes.CellF2);
             DeclarePerFrameBuffer(graph, AdvectGradKey, sizes.CellF4);
             DeclarePerFrameBuffer(graph, EdgeFluxKey, sizes.EdgeF1);
-            DeclarePerFrameBuffer(graph, PartialNormKey, sizes.Partial);
             // A declared resource that no pass uses gets no usage flags, and Realize fails on it: declare a buffer or ring
             // only when a pass uses it
             if (cfg.ForearcDilatePasses > 0)
@@ -193,7 +193,7 @@ namespace continuum::sphere
             ImportPersistentBuffers(graph, cfg, sizes);
             DeclarePersistentCellBuffers(graph, cfg, sizes);
 
-            detail::ImportAndDeclareMgBicgBuffers(graph, cfg, sizes, out_level_keys, out_debug_dumps, out_debug_keys);
+            detail::ImportAndDeclareSolverBuffers(graph, cfg, sizes, out_level_keys, out_debug_dumps, out_debug_keys);
 
             FrameResourceRings rings
             {
@@ -368,7 +368,7 @@ namespace continuum::sphere
 
             detail::BuildPrepPassGroup(cfg, seq);
 
-            detail::BuildMultipassBiCGPassGroups(graph, cfg, seq, out_level_keys, debugKeys);
+            detail::BuildSolverPassGroups(graph, cfg, seq, out_level_keys, debugKeys);
 
             detail::BuildVelAndEdotPassGroup(cfg, seq, rings.SmoothRing);
             detail::BuildTransportPassGroup(graph, cfg, seq);

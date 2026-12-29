@@ -57,8 +57,8 @@ void FlexureStepCS(uint3 tid : SV_DispatchThreadID)
         return;
     }
 
-    const float invArea = CellPosIn[i].w;
-    const uint4 edges = CellEdgesIn[i];
+    const uint4 nbrs = CellNbrsIn[i];
+    const float4 weights = CellNbrWIn[i];
     const float lam = Uniforms.FlexureLambdaKm2;
 
     float sumW = 0.0f;
@@ -68,17 +68,8 @@ void FlexureStepCS(uint3 tid : SV_DispatchThreadID)
     [unroll]
     for (uint k = 0u; k < 4u; ++k)
     {
-        const uint packed = edges[k];
-        const uint eIdx = packed & ~k_EdgeSignMask;
-        const bool isB = (packed & k_EdgeSignMask) != 0u;
-        const uint2 ec = EdgeCellsIn[eIdx];
-        const uint nb = isB ? ec.x : ec.y;
-
-        const float edgeLen = EdgeNormalLenIn[eIdx].w;
-        const float dist = max(EdgeMidDistIn[eIdx].w, k_SmallEps);
-        const float trans = edgeLen * invArea / dist;
-
-        const float2 nbState = FlexStateIn[nb];
+        const float trans = weights[k];
+        const float2 nbState = FlexStateIn[nbrs[k]];
         sumW += trans * nbState.x;
         sumU += trans * nbState.y;
         diag += trans;

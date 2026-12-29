@@ -1,6 +1,6 @@
 #pragma once
-#ifndef DIAMOND_DOGS_PLANETGEN_SPHERE_MG_BICG_HPP
-#define DIAMOND_DOGS_PLANETGEN_SPHERE_MG_BICG_HPP
+#ifndef DIAMOND_DOGS_PLANETGEN_SPHERE_MG_GMRES_HPP
+#define DIAMOND_DOGS_PLANETGEN_SPHERE_MG_GMRES_HPP
 
 #include "GpuSolverTypes.hpp"
 #include "SphereGraphCommon.hpp"
@@ -23,6 +23,36 @@ namespace continuum::sphere
     struct GraphConfig;
     struct MgLevelKeys;
     struct DumpBuffer;
+}
+
+namespace continuum::sphere
+{
+    struct GmresCalls
+    {
+        void* UserData;
+
+        // Fires `group` and waits until it is submitted. Returns false on failure.
+        bool (*TickGroup)(void* user_data, loom::PassGroupKey group);
+
+        // Reads the first dst.size() numbers of the GmresScalars buffer. Returns false on failure.
+        bool (*ReadScalars)(void* user_data, std::span<float> dst);
+
+        // May be nullptr. Called after the start (step 0) and after each step, which then runs alone.
+        bool (*OnStep)(void* user_data, int32_t step);
+    };
+
+    struct GmresStats
+    {
+        int32_t Steps;
+        double InitRelResidual;
+        double TrueRelResidual;
+        // the largest true residual that counts as solved: the tolerance and what rounding alone makes
+        double AllowedRelResidual;
+    };
+
+    /** Solves for the velocity of this step. `expected_steps` is a guess that changes the time and never the result.
+     * Returns false only when the GPU work fails: the caller checks the residual. */
+    [[nodiscard]] bool SolveVelocity(const GmresCalls& calls, int32_t expected_steps, GmresStats& out_stats);
 }
 
 namespace continuum::sphere::detail
@@ -67,7 +97,7 @@ namespace continuum::sphere::detail
     };
 
     // Resource setup (SphereMgSetup.cpp)
-    void ImportAndDeclareMgBicgBuffers(loom::GraphBuilder& graph,
+    void ImportAndDeclareSolverBuffers(loom::GraphBuilder& graph,
                                        const GraphConfig& cfg,
                                        const GraphBufferSizes& sizes,
                                        std::vector<MgLevelKeys>& out_level_keys,
@@ -92,33 +122,15 @@ namespace continuum::sphere::detail
                     loom::ResourceKey<loom::Buffer> src,
                     loom::ResourceKey<loom::Buffer> dst,
                     int32_t cells);
-    void AddMgZero(const MgBuildContext& ctx,
-                   loom::PassKey pass_key,
-                   loom::ResourceKey<loom::Buffer> vec);
-    void AddApplyOp(const MgBuildContext& ctx,
-                    loom::PassKey grad_key,
-                    loom::PassKey traction_key,
-                    loom::PassKey apply_key,
-                    loom::ResourceKey<loom::Buffer> x,
-                    loom::ResourceKey<loom::Buffer> y);
-    void AddDotProduct(const MgBuildContext& ctx,
-                       loom::PassKey partial_key,
-                       loom::PassKey finish_key,
-                       loom::ResourceKey<loom::Buffer> a,
-                       loom::ResourceKey<loom::Buffer> b,
-                       uint32_t slot);
-    void AddBicgScalars(const MgBuildContext& ctx,
-                        loom::PassKey pass_key,
-                        uint32_t mode);
     [[nodiscard]] planet::solver::GpuSolverConfig MakeContinuumSolverConfig(const GraphConfig& cfg);
     [[nodiscard]] planet::solver::GpuSolverHooks MakeContinuumSolverHooks(const MgBuildContext& ctx);
 
-    // BiCGStab orchestrator (SphereMgBicg.cpp)
-    void BuildMultipassBiCGPassGroups(loom::GraphBuilder& graph,
-                                      const GraphConfig& cfg,
-                                      loom::SequenceBuilder& seq,
-                                      std::span<const MgLevelKeys> level_keys,
-                                      std::span<const loom::ResourceKey<loom::Buffer>> debug_keys);
+    // The start, one step and the end of GMRES (SphereMgGmres.cpp)
+    void BuildSolverPassGroups(loom::GraphBuilder& graph,
+                               const GraphConfig& cfg,
+                               loom::SequenceBuilder& seq,
+                               std::span<const MgLevelKeys> level_keys,
+                               std::span<const loom::ResourceKey<loom::Buffer>> debug_keys);
 }
 
-#endif // !DIAMOND_DOGS_PLANETGEN_SPHERE_MG_BICG_HPP
+#endif // !DIAMOND_DOGS_PLANETGEN_SPHERE_MG_GMRES_HPP

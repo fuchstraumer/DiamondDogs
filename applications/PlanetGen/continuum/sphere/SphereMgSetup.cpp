@@ -7,7 +7,7 @@
 #include "ShaderLibrary.host.hpp"
 #include "SphereConstants.hpp"
 #include "SphereGraphCommon.hpp"
-#include "SphereMgBicg.hpp"
+#include "SphereMgGmres.hpp"
 #include "SphereTypes.hpp"
 #include <array>
 #include <cstddef>
@@ -166,7 +166,7 @@ namespace continuum::sphere::detail
         }
     }
 
-    void ImportAndDeclareMgBicgBuffers(loom::GraphBuilder& graph,
+    void ImportAndDeclareSolverBuffers(loom::GraphBuilder& graph,
                                        const GraphConfig& cfg,
                                        const GraphBufferSizes& sizes,
                                        std::vector<MgLevelKeys>& out_level_keys,
@@ -177,14 +177,15 @@ namespace continuum::sphere::detail
 
         graph.Import(loom::BufferImportDeclaration
         {
-            .Key = BicgScalarsKey,
-            .ByteSize = k_BicgScalarCount * static_cast<int64_t>(sizeof(float))
+            .Key = GmresScalarsKey,
+            .ByteSize = k_GmresScalarCount * static_cast<int64_t>(sizeof(float))
         });
 
-        for (const loom::ResourceKey<loom::Buffer> key : { BiRKey, BiR0Key, BiPKey, BiVKey, BiSKey, BiTKey, BiPhKey, BiShKey })
-        {
-            DeclarePersistentBuffer(graph, key, sizes.CellF4, cfg);
-        }
+        const int64_t partialBytes = static_cast<int64_t>(cfg.PartialCount) * k_GmresSumVectors * 4 * static_cast<int64_t>(sizeof(float));
+        DeclarePersistentBuffer(graph, GmresVKey, sizes.CellF2 * k_GmresSize, cfg);
+        DeclarePersistentBuffer(graph, GmresZKey, sizes.CellF2 * k_GmresSize, cfg);
+        DeclarePersistentBuffer(graph, GmresWKey, sizes.CellF2, cfg);
+        DeclarePerFrameBuffer(graph, GmresPartialsKey, partialBytes);
 
         DeclareDebugDumpBuffers(graph, cfg, out_debug_dumps, out_debug_keys);
     }

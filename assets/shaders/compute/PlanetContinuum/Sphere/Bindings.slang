@@ -344,12 +344,6 @@ RWStructuredBuffer<float4> EdgeTractionOut; // xyz = L_e * traction vector (from
 [ls_resource_tags("SameAs:EdgeTraction")]
 StructuredBuffer<float4> EdgeTractionIn;
 
-// Reduction buffers for residual and RHS norms
-[ls_resource_tags("Access:WriteOnly SameAs:PartialNorm")]
-RWStructuredBuffer<float> PartialNormOut;
-[ls_resource_tags("SameAs:PartialNorm")]
-StructuredBuffer<float> PartialNormIn;
-
 
 // Strain smoothing, advection, and channel-flow scratch buffers
 [ls_resource_tags("Access:WriteOnly")]
@@ -370,6 +364,8 @@ StructuredBuffer<float2> AdvectRangeIn;
 RWStructuredBuffer<float> EdgeFluxOut;
 [ls_resource_tags("SameAs:EdgeFlux")]
 StructuredBuffer<float> EdgeFluxIn;
+// 1 where the lower crust flowed in the last substep (ChannelStepCS)
+RWStructuredBuffer<uint> ChannelMoved;
 
 [ls_resource_tags("SameAs:Scale Access:WriteOnly")]
 RWStructuredBuffer<float> ScaleOut;
@@ -423,7 +419,7 @@ RWTexture2D<unorm float4> SheetImageOut;
 ConstantBuffer<SphereUniforms> Uniforms;
 
 // ==== [iteration] Multigrid V-cycle vectors: written and read in every V-cycle ====
-// Multigrid-preconditioned BiCGStab (section 9). Per level, BindByName maps each name to "<level prefix><root>". The
+// Multigrid-preconditioned GMRES (section 9). Per level, BindByName maps each name to "<level prefix><root>". The
 // level 0 prefix is "Sphere.".
 RWStructuredBuffer<float4> MgX;            // correction on this level
 [ls_resource_tags("SameAs:MgX")]
@@ -534,39 +530,32 @@ RWStructuredBuffer<float> GalInverseOut;
 [ls_resource_tags("SameAs:GalInverse")]
 StructuredBuffer<float> GalInverseIn;
 
-// ==== [iteration] BiCGStab vectors and scalars ====
-// BiCGStab vectors on the fine level (xyz = tangent vector, w = 0) and its scalars:
-// 0 rho, 1 alpha, 2 omega, 3 (r0, r), 4 (r0, v), 5 (t, s), 6 (t, t), 7 (r, r), 8 (f, f), 9 beta.
-[ls_resource_tags("SameAs:BiR")]
-StructuredBuffer<float4> BiRIn;
-[ls_resource_tags("Access:WriteOnly SameAs:BiR")]
-RWStructuredBuffer<float4> BiROut;
-[ls_resource_tags("SameAs:BiV")]
-StructuredBuffer<float4> BiVIn;
-RWStructuredBuffer<float4> BiP;
-[ls_resource_tags("SameAs:BiPh")]
-StructuredBuffer<float4> BiPhIn;
-[ls_resource_tags("SameAs:BiSh")]
-StructuredBuffer<float4> BiShIn;
-[ls_resource_tags("SameAs:BiS")]
-StructuredBuffer<float4> BiSIn;
-[ls_resource_tags("Access:WriteOnly SameAs:BiS")]
-RWStructuredBuffer<float4> BiSOut;
-[ls_resource_tags("SameAs:BiT")]
-StructuredBuffer<float4> BiTIn;
-[ls_resource_tags("SameAs:Vel")]
-RWStructuredBuffer<float4> BiXRW;
-RWStructuredBuffer<float> BicgScalars;
-[ls_resource_tags("SameAs:BicgScalars")]
-StructuredBuffer<float> BicgScalarsIn;
+// ==== [iteration] GMRES: 16 vectors of two numbers per cell, one after the other, and the state of the loop ====
+RWStructuredBuffer<float2> GmresV;
+[ls_resource_tags("SameAs:GmresV")]
+StructuredBuffer<float2> GmresVIn;
+[ls_resource_tags("Access:WriteOnly SameAs:GmresZ")]
+RWStructuredBuffer<float2> GmresZOut;
+[ls_resource_tags("SameAs:GmresZ")]
+StructuredBuffer<float2> GmresZIn;
+RWStructuredBuffer<float2> GmresW;
+[ls_resource_tags("Access:WriteOnly SameAs:GmresW")]
+RWStructuredBuffer<float2> GmresWOut;
+[ls_resource_tags("SameAs:GmresW")]
+StructuredBuffer<float2> GmresWIn;
+RWStructuredBuffer<float> GmresScalars;
+[ls_resource_tags("SameAs:GmresScalars")]
+StructuredBuffer<float> GmresScalarsIn;
+[ls_resource_tags("Access:WriteOnly SameAs:GmresPartials")]
+RWStructuredBuffer<float4> GmresPartialsOut;
+[ls_resource_tags("SameAs:GmresPartials")]
+StructuredBuffer<float4> GmresPartialsIn;
 
 // ==== [pass] Generic vector slots: the host binds a different buffer in each pass ====
 // Generic vector slots: the host binds these per pass.
 StructuredBuffer<float4> VecSrcIn;
 [ls_resource_tags("Access:WriteOnly")]
 RWStructuredBuffer<float4> VecDstOut;
-StructuredBuffer<float4> DotAIn;
-StructuredBuffer<float4> DotBIn;
 StructuredBuffer<float4> OpXIn;
 [ls_resource_tags("Access:WriteOnly")]
 RWStructuredBuffer<float4> OpOut;

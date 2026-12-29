@@ -49,7 +49,11 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
 | C-MG-06 | Perf | Reverted | GPU-side `RunIf` stopping trial added +14% to +72% overhead; host round-trip measured at ~0.94 ms | `RunIf`, `vkQueueSubmit` |
 | C-MG-07 | Solver | Fixed | Stale setup (rebuilding every 2 steps) diverged immediately (correction 2e12) | `SphereMgSetup.cpp` |
 | C-MG-08 | Bindings | Verified | `BindByName` migration (255 → 87 explicit binds) verified bit-exact on o6 30 My | `Bindings.slang`, `SphereGraph.cpp`, `--loom-diagnostics` |
+| C-MG-09 | Multigrid | Fixed | Two-step Chebyshev strengths 1.1 / 2.4 for the l1 smoother: 25 to 33% fewer iterations | `k_GalSweepOmegas`, `GalSweepCS` |
+| C-MG-10 | Multigrid | Measured | Prototypes: GMRES(16) needs 18% fewer V-cycles on usual steps and half on hard ones; a symmetric finite element matrix saves none | `gmres_proto.py`, `fe_proto.py` |
 | C-PERF-01 | Perf | Measured | GPU idle 29% of an order 8 run: CPU work in `SlowProcesses` runs alone (76 ms every 2.3 steps) | `SphereRunner.cpp`, `SlowProcesses` |
+| C-PERF-02 | Perf | Fixed | Bending and crust flow read edge tables from DRAM → `CellNbrs`, idle cells skipped, first V-cycle sweep without matrix: 122 → 90 ms/step | `FlexureStepCS`, `ChannelStepCS`, `GalFirstSweepCS`, `BicgUpdateXRDot2CS` |
+| C-PERF-03 | Perf | Fixed | CPU work of `SlowProcesses` on a side thread, applied one update later: 91 → 56 ms/step | `SphereSurfaceUpdate.cpp`, `SideThread`, `--surface-delay` |
 
 ---
 
@@ -87,7 +91,7 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
 - **Notes:** Response is non-monotonic (confirmed in 1D prototype at 50 km and 25 km cells). All values converged (`pt_max 30`).
 
 ### [C-RHEO-05] Freezing Lower-Crust Flow (`Replaced` · 2026-12-27)
-- **Symbols / Files:** `ChannelFluxCS`, `ChannelApplyCS`, `UpdateEdotCS`, `Sphere.CrustHeat`, `--channel-scale`
+- **Symbols / Files:** `ChannelStepCS` (before C-PERF-02 `ChannelFluxCS`, `ChannelApplyCS`), `UpdateEdotCS`, `Sphere.CrustHeat`, `--channel-scale`
 - **Symptom:** The hot layer existed forever in all crust over 35 km. It moved `3,650 km²/My`, so every range spread over about 1,200 km in 100 My and became a broad dome.
 - **Fix:** The layer cools by conduction with the square of the crust thickness, and only recent thickening keeps it hot. No new dial. Checkpoints went to version 4.
 - **Evidence (o6, whole runs):**
@@ -569,6 +573,36 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
 - **Change:** Migrated all sphere passes to `BindByName`, cutting explicit binds from 255 to 87.
 - **Evidence:** o6 30 My with `--dump-raw` bit-identical across 24 data files; zero `LM1xx` diagnostics; o6 `--validation=full` clean in direct and probe modes. (`ParameterBlock` reflection with `BindByName` tags was not yet tested here.)
 
+### [C-MG-09] Two-Step Chebyshev Smoother (`Fixed` · 2026-12-28)
+- **Symbols / Files:** `k_GalSweepOmegas`, `GalFirstSweepCS`, `GalSweepCS`
+- **Problem:** The l1 smoother is safe but weak. Its error factors lie in 0 to 1 at strength 1.0, so the middle of the range fades slowly.
+- **Idea:** From a second agent's review (author's request): give the two sweeps of a pair the strengths of a Chebyshev polynomial. No extra matrix reads.
+- **Sweep (order 8 from 387 My, 1.5 to 2 My, mean iterations per step):**
+
+  | Strengths | Inland Sea | Rifted plateau | Long coasts |
+  |---|---|---|---|
+  | 1.0 / 1.0 | 7.28 | 9.87 | 8.67 |
+  | 1.1 / 2.4 on level 0 only | 5.06 | 7.47 | 6.50 |
+  | **1.1 / 2.4 on all levels** | **4.56** | **6.60** | **6.00** |
+  | 1.1 / 2.8 on all levels | 4.83 | 6.53 | 6.00 |
+  | 1.1 / 2.0 on all levels | 5.06 | 6.93 | 7.11 |
+  | 1.1 / 2.4, one pre-sweep on level 0 | 5.94 | 8.27 | 8.11 |
+
+- **One pre- and one post-sweep on level 0 at 1.4:** 8.57 and 10.10 iterations. Fewer matrix reads per iteration, more iterations: about even.
+- **Whole histories:** Order 7, four planets, old program against new: mean iterations 7.5 → 5.6, 9.9 → 7.4, 10.9 → 8.2, 9.9 → 7.3 (25% fewer), most 43 → 24, 27 → 22, 33 → 25, 35 → 23. Land within 0.3%, mean crust within 0.06 km. 0 of 16 nudged runs fail.
+
+### [C-MG-10] GMRES and a Symmetric Matrix, Prototypes (`Measured` · 2026-12-28)
+- **Symbols / Files:** `build/planetgen_captures/tools/{solve_dumps,gmres_proto,gmres_round,fe_proto}.py`, `--dump-groups`
+- **Method:** float64 replay of seven real solves with the GPU's own matrices of every level. BiCGStab in the replay needs the V-cycles of the GPU on usual steps (10, 10, 14). V-cycles to `1e-3`, all with right preconditioning:
+
+  | Solve | GPU BiCGStab | GMRES(16) | IDR(4) | CG on finite elements |
+  |---|---|---|---|---|
+  | order 8 Inland Sea / Rifted plateau / Long coasts, 388 My | 10 / 14 / 10 | 8 / 11 / 9 | 11 / 17 / 15 | - / 15 / - |
+  | order 7, hard: Inland 88 My / Chains 65 / Rifted 7 / Coasts 1 | 48 / 48 / 40 / 46 | 14 / 22 / 23 / 32 | 21 / 23 / 29 / 35 | 13 / - / 57 / 53 |
+
+- **BiCGStab loses its way in 32-bit:** Inland 88 My needs 24 V-cycles in float64, 34 with 32-bit vectors and 16-bit blocks, 48 on the GPU. GMRES(16) needs 14 each time.
+- **Finite elements (idea of the second agent: bilinear quads around the cell corners):** exactly symmetric, 8.9 blocks per row in place of 13, a rigid turn makes 3 to 7 times less false force, velocities within 1.5 to 4% (rms) of ours. It needs no fewer V-cycles, and more on hard steps, with CG and with GMRES. The estimate of 5 to 6 per step did not hold.
+
 ### [C-PERF-01] CPU and GPU Balance of a Step (`Measured` · 2026-12-28)
 - **Case:** Order 8, Inland Sea from 387 My, one run alone, all volcano and wave dials on: 116 ms/step (107 with them off; volcanoes +7, waves +1, rock +1).
 - **GPU idle 29%** (Nsight Graphics GPU Trace, 4 steps). GPU time: solver iterations 47%, solver setup 16%, flexure 15%, lower crust flow 8%, markers 4%, edot smoothing 3%, other 9%.
@@ -579,3 +613,29 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
 - **Two runs at once:** about 205 ms/step each, only 13% more total throughput.
 - **Nsight Systems** needs admin rights and inflates CPU time (176 ms/step). Use its timeline for the pattern, not for durations.
 - **Untested ideas:** Run the CPU part beside the GPU and apply it one update later (estimate: 266 → 187 ms per 2.3-step cycle); fewer flexure sweeps.
+
+### [C-PERF-02] DRAM Traffic of Bending, Crust Flow and V-Cycle (`Fixed` · 2026-12-28)
+- **Case:** As C-PERF-01, warm shader cache, one run alone.
+- **Cause:** Most passes wait for memory (long scoreboard 80 to 97%), not for arithmetic. `FlexureStepCS` ran at 93% of peak DRAM with 19% L2 hits, because it went through `CellEdges`, `EdgeCells`, `EdgeNormalLen`, and `EdgeMidDist`.
+- **Steps:**
+
+  | Change | ms/step |
+  |---|---|
+  | Before | 122 |
+  | Bending reads `CellNbrs` and `CellNbrW` (155 → 14 us per sweep, L2 hits 99%); crust flow in one pass that skips cells without flow (232 → 16 us per substep) | 101 |
+  | First pre-sweep from zero without the matrix (`GalFirstSweepCS`) | 91 |
+  | Fused BiCGStab passes, as in the climate solver | 90 |
+
+- **Results:** The first two rows change rounding only. After one step thickness differs by 2e-5 km; after six steps the runs are as far apart as with Argand nudged by 1e-6. The fused passes give the same bits.
+- **Compiler:** Lodestone cooks with `-fp-mode fast`, the SPIR-V has no `NoContraction`, and all block helpers are inlined. The driver can fuse multiply and add by itself, so `mad` by hand has nothing to add.
+- **What is left on the GPU (4 steps, 213 ms):** level 0 sweeps 18% (88% of peak DRAM, 20% L2 hits; vectors are `float4` where `float2` in the cell frame is enough), `MantleDriveCS` 5% (arithmetic: 84% SM, `sincos` per cell and source), `GalAssembleL0CS` 5% (adds into the buffer in place of registers).
+- **Trap:** The first run after a shader change compiles shaders. `tools/solo_time.py` needs a warm-up run, or a slow start looks like a fast step (it showed 69 for 101).
+
+### [C-PERF-03] Slow Processes Beside the GPU (`Fixed` · 2026-12-28)
+- **Symbols / Files:** `SphereSurfaceUpdate.cpp` (`SurfaceUpdate`, `SideThread`), `SphereRunner.cpp`, `--surface-delay`, `Pending.*` checkpoint blocks
+- **Problem:** C-PERF-01: the GPU was idle while the CPU did about 76 ms of work every 2.3 steps.
+- **Fix:** One thread does that work on data that it owns. Its result acts exactly one slow update (0.2 My) later. One atomic says whose turn it is. One packet is enough, because the main thread takes the old result before it hands over new data.
+- **Results (order 8, Inland Sea from 387 My, one run alone, `tools/loop_time.py`, middle of 3):** before all of this 116 ms/step; C-PERF-02 91; side thread 56; smoother of C-MG-09 45.
+- **Evidence:** `--surface-delay=0` gives the bits of the program before (37 fields, also from an old checkpoint). With the delay, repeat and resume are bit for bit (C10, C12).
+- **Ocean rows:** The solver set-up also skips ocean rows (`GalAssembleL0CS`, `GalApCS`, `GalPackHalfCS`), with the same bits.
+- **Trap:** `tools/solo_time.py` measures the whole program and gave numbers from 33 to 113 for the same code. `tools/loop_time.py` uses the clock of the step loop and two run lengths.

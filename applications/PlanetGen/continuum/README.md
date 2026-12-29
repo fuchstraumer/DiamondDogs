@@ -36,6 +36,7 @@ Running with no extra flags simulates the descriptor's planet at order 8 for 600
 | `--river-valleys=S` | `0.25` | Large rivers cut valleys into their own cells, a way out of high basins too (1 = the full river law). |
 | `--wave-wear=S` | `0` | Trial: waves wear coasts down to 0.15 km under the sea (1 = 10 km/My in open sea). |
 | `--wave-rock=F` | `1` | How strongly wave wear depends on rock type (`0` = all rock alike). |
+| `--surface-delay=N` | `1` | The sea, basins, rivers, waves, volcanoes, and heat rifts act N slow updates after the surface that they come from (`1` = their CPU work runs beside the GPU, `0` = the GPU waits). |
 | `--no-compress-files` | compressed | Planet archive and checkpoints without file system compression: faster to write, about 2.7 times larger. |
 | `--checkpoint-every-my=T`, `--stop-my=T`, `--resume=<ckpt>` | off | Bit-exact checkpointing and mid-run order refinement (`--resume=<oN> --order=N+1`). |
 
@@ -59,6 +60,7 @@ Running with no extra flags simulates the descriptor's planet at order 8 for 600
 | `sphere/SphereMesh.*`, `sphere/SphereContinents.*`, `sphere/SphereScene.*`, `sphere/SphereNoise.*` | Nested HEALPix topology, precomputed neighbor tables, `noise_earth` continent and Voronoi craton/belt seeding. |
 | `sphere/MantleSchedule.*`, `sphere/MantleSources.*`, `sphere/SphereRifts.*` | Convection-cell schedules, arc segmentation, regularized spherical Green's-function drive, lobate LIP footprints, and heat-driven rifting. |
 | `sphere/SphereSurface.*` | CPU `SlowProcesses` updates: exact-volume sea level, priority-flood depressions, basin fill targets, flexure, and desert clock. |
+| `sphere/SphereSurfaceUpdate.*` | Runs the CPU work of `SlowProcesses` on a side thread (`SideThread`, one atomic, no lock). |
 | `sphere/SphereWaves.*` | Wave strength along coasts and the resulting wear (`Sphere.WaveWear`), updated with `SlowProcesses`. |
 | `sphere/SphereVolcanoes.*` | List of separate volcanoes, updated with `SlowProcesses`: creation, drift with the crust, removal, and lava per cell (`Sphere.VolcanoLava`). |
 | `sphere/SphereFlood.*`, `SphereRivers.*` | CPU `SlowProcesses` updates: one flood of the land (water level, receiver, order) for basins and rivers; river wear |
@@ -109,11 +111,11 @@ $$a (\mathbf{v} - \mathbf{U}) = \nabla \cdot \boldsymbol{\tau}(\mathbf{v}) - \na
   $$\frac{dD}{dt} = \nabla \cdot \mathbf{v} - \frac{D}{\tau_\text{heal}}, \quad \tau_\text{heal} = 62.8\text{ My}$$
 
   Here $\nabla \cdot \mathbf{v}$ is the smoothed areal divergence (`PostSolveStrainCS` + $L_W$ smoothing), so extension creates a thermal weakening memory ($\ln \beta$ of McKenzie 1978) and compression removes it. `PrepCellsCS` divides $C$ by $30^{\text{smoothstep}(D_w, 3 D_w, D)}$.
-- **Freezing lower-crust flow (`ChannelFluxCS`, `ChannelApplyCS`, Clark & Royden 2000):** Hot lower crust creeps from thick to thin crust and builds plateaus. The flow freezes as the crust cools. Each cell tracks recent thickening $H = \ln(\text{thickness ratio})$ (stored in `Sphere.CrustHeat` as $T \cdot H$ and advected with crust). Squeezing, arcs, and mantle lava add to it, stretching removes it, and it cools by conduction (`UpdateEdotCS`):
+- **Freezing lower-crust flow (`ChannelStepCS`, Clark & Royden 2000):** Hot lower crust creeps from thick to thin crust and builds plateaus. The flow freezes as the crust cools. Each cell tracks recent thickening $H = \ln(\text{thickness ratio})$ (stored in `Sphere.CrustHeat` as $T \cdot H$ and advected with crust). Squeezing, arcs, and mantle lava add to it, stretching removes it, and it cools by conduction (`UpdateEdotCS`):
 
   $$\tau_\text{cool} = \frac{T^2}{\pi^2 \kappa}, \quad \kappa = 8 \times 10^{-7}\text{ m}^2/\text{s} \quad (10\text{ My at 50 km}, 14\text{ My at 60 km})$$
 
-  The hot-layer share is $\text{clamp}(H / \ln(50/35), 0, 1)$, so the layer is full where crust thickened from 35 to 50 km within its own cooling time. The flux scales with the cube of the hot-layer thickness. `--channel-scale` scales the whole flow; there is no separate cooling dial.
+  A cell without flow in two substeps in a row does no work. The hot-layer share is $\text{clamp}(H / \ln(50/35), 0, 1)$, so the layer is full where crust thickened from 35 to 50 km within its own cooling time. The flux scales with the cube of the hot-layer thickness. `--channel-scale` scales the whole flow; there is no separate cooling dial.
 
 ### Rock Provinces (`Sphere.Mafic`)
 
@@ -164,9 +166,11 @@ Two trials build on the rock mix. Both are off by default (`0`), and `HISTORY.md
 
 - **Outer Krylov solver:** BiCGStab (van der Vorst 1992; required because tangential edge corrections make $A$ slightly non-symmetric), relative residual tolerance `1e-3`, cap `--mg-max-iters=80`, residual restart every `--bicg-restart=20` iterations. The run aborts if any step exceeds the tolerance.
 - **Preconditioner:** One geometric-structure Galerkin V-cycle from simulation `order` down to order 1 (48 cells, 96 unknowns). Nested HEALPix children `4J..4J+3` require no spatial search. A coarse cell is land if *any* child is land (`MgCoarsenCS`), preserving small islands and slivers. Prolongation (`MgProlongAddCS`) uses bilinear 9/16, 3/16, 3/16, 1/16 weights normalized over land; restriction is $R = P^T$ (`MgRestrictCS`).
+- **Fused vector passes:** The operator, the vector copies, and the dot products over the same vectors run in one pass (`ApplyOpDot1CS`, `ApplyOpDot2CS`, `BicgUpdatePToBCS`, `BicgUpdateSToBCS`, `BicgUpdateXRDot2CS`), through the optional hooks of the shared solver.
 - **Level-0 operator & direct assembly:** BiCGStab applies the exact matrix-free operator (`PtCellGradCS`, `PtEdgeTractionCS`, `ApplyOpCS`) using precomputed `CellNbrs`, `CellNbrW`, and `CellLandCS`. The preconditioner assembles exact 2×2 tangent-frame blocks directly in one thread per row (`GalAssembleL0CS`, no atomics; `--gal-assemble=probe` retains 26-color probing as a verification reference).
+- **Ocean rows:** The set-up skips the rows of ocean cells, and no pass reads them.
 - **Coarse operators ($A_{k+1} = P^T A_k P$):** Built every step via `GalFrameWeightsCS` followed by deterministic two-pass multiplication (`GalApCS` then `GalRapCS`, no atomics).
-- **Smoother & coarsest solve:** Two pre- and two post-sweeps of $\ell_1$ block Jacobi (`GalSmoothInvCS`, Baker et al. 2011, weight `1.0`) using row-scaled 16-bit packed blocks (`GalPackHalfCS`, `GalBlocksH`) and a fused 8-lane CSR vector sweep (`GalToFrameCS` + `GalSweepCS`). Order-1 dense inversion runs once per setup via Gauss-Jordan with partial pivoting (`GalInvertCS`, 37 KB LDS); each V-cycle applies `GalDirectCS`.
+- **Smoother & coarsest solve:** Two pre- and two post-sweeps of $\ell_1$ block Jacobi (`GalSmoothInvCS`, Baker et al. 2011) with strengths 1.1 and 2.4, a two-step Chebyshev smoother (`k_GalSweepOmegas`), using row-scaled 16-bit packed blocks (`GalPackHalfCS`, `GalBlocksH`) and a fused 8-lane CSR vector sweep (`GalToFrameCS` + `GalSweepCS`). The first pre-sweep starts from zero and reads no matrix (`GalFirstSweepCS`). Order-1 dense inversion runs once per setup via Gauss-Jordan with partial pivoting (`GalInvertCS`, 37 KB LDS); each V-cycle applies `GalDirectCS`.
 - **Diagnostics:** Writes `solver_steps.csv` and `summary.json` (`pt_iters_*`; the `Pt` prefix is a legacy name from an earlier pseudo-transient solver).
 
 ---
@@ -197,11 +201,14 @@ Two trials build on the rock mix. Both are off by default (`0`), and `HISTORY.md
 `Timeline` owns the constant step size `dt`, current time, and listener schedule (each listener fires at start, nearest step to multiples of its interval, and end):
 
 - **`SlowProcesses`** (every `k_SurfaceUpdateMy = 0.2 My`, or every step when `dt > 0.2 My`): updates sea level, depression spill heights, basin fill targets, flexure, heat-driven rifts, and `DesertClock`. This is the **only** listener that feeds back into physics.
+  - The CPU part works beside the GPU. Each slow update reads the surface back, applies the result of the update before, and hands the new surface over. The delay is always one update, never "when it is ready", so that runs repeat. The first update of a run acts at once.
+  - `SideThread` owns the surface and the host state of these processes until it is idle. Frames and checkpoints wait for that.
 - **`SavedFrame`** (`--capture-every-my`): strictly read-only. Changing the capture cadence does not alter the simulation (test C10).
 
 ### Checkpoints (`Checkpoint.hpp`, `SphereCheckpoint.hpp`)
 
 - Captures full simulation state **before** any listeners due at that timestamp execute. Because run end is always a `SlowProcesses` step, that final update runs after resuming rather than before saving.
+- The `Pending.*` blocks hold the result that the next slow update applies. Older checkpoints do not have them: their first update acts at once.
 - Resuming (`--resume=<file>`) is bit-exact across all fields and frames (test C12). Start-defining options (planet, seed, span, outline, mantle drive) are verified via a start hash; physics and output dials (`--wear`, `--argand`, `--capture-every-my`) may change to branch futures.
 - Serializes all `createState` / `createHostState` / `createEmptyState` GPU buffers, `HostRunState`, and marker maps; omits per-step recomputed buffers (solver, drive, swells, arcs, connected ocean). Written atomically via `.part`. Bump `k_CheckpointVersion` when changing any serialized layout (now `4`, which added `Sphere.CrustHeat`; older files are refused).
 - Footprint: ~7 MB (order 5), ~450 MB (order 8), ~1.8 GB (order 9).

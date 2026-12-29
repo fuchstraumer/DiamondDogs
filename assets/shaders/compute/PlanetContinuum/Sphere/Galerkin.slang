@@ -213,19 +213,20 @@ void GalAssembleL0CS(uint3 tid : SV_DispatchThreadID)
         return;
     }
 
+    const float4 coeff = CellCoeffIn[idx];
+
+    // No pass reads the row of an ocean cell, so the set-up leaves old numbers there.
+    if (coeff.x <= 0.0f)
+    {
+        return;
+    }
+
     const uint begin = GalRowStartIn[idx];
     const uint end = GalRowStartIn[idx + 1u];
 
     for (uint s = begin; s < end; ++s)
     {
         GalBlocksRW[s] = float4(0.0f, 0.0f, 0.0f, 0.0f);
-    }
-
-    const float4 coeff = CellCoeffIn[idx];
-
-    if (coeff.x <= 0.0f)
-    {
-        return;
     }
 
     for (uint s = begin; s < end; ++s)
@@ -344,6 +345,12 @@ void GalApCS(uint3 tid : SV_DispatchThreadID)
     }
 
     const uint a = ApRowOfIn[s];
+
+    if (CellCoeffIn[a].x <= 0.0f)
+    {
+        return;
+    }
+
     const uint col = ApColsIn[s];
     const uint begin = GalRowStartIn[a];
     const uint end = GalRowStartIn[a + 1u];
@@ -561,6 +568,29 @@ void GalSweepCS(uint3 tid : SV_DispatchThreadID, uniform float omega)
     MgX[idx] = float4(MgX[idx].xyz + omega * FromFrame(r, dx), 0.0f);
 }
 
+// The first sweep of a V-cycle level. It starts from x = 0, so A x is zero and it reads no matrix: x = omega B S^-1 b.
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void GalFirstSweepCS(uint3 tid : SV_DispatchThreadID, uniform float omega)
+{
+    const uint idx = tid.x;
+
+    if (idx >= Uniforms.CellCount)
+    {
+        return;
+    }
+
+    if (CellCoeffIn[idx].x <= 0.0f)
+    {
+        MgX[idx] = float4(0.0f, 0.0f, 0.0f, 0.0f);
+        return;
+    }
+
+    const float3 r = CellPosIn[idx].xyz;
+    const float2 dx = BlockMulVec(GalSmoothInvIn[idx], ToFrame(r, MgBIn[idx].xyz));
+    MgX[idx] = float4(omega * FromFrame(r, dx), 0.0f);
+}
+
 // The 16-bit copy of one row's blocks for GalResidualCS: each block divided by the row's largest magnitude. This
 // copy only preconditions; R A P and the smoother blocks read the float blocks.
 [shader("compute")]
@@ -570,6 +600,11 @@ void GalPackHalfCS(uint3 tid : SV_DispatchThreadID)
     const uint idx = tid.x;
 
     if (idx >= Uniforms.CellCount)
+    {
+        return;
+    }
+
+    if (CellCoeffIn[idx].x <= 0.0f)
     {
         return;
     }

@@ -7,7 +7,7 @@
 #include "ShaderLibrary.host.hpp"
 #include "SphereConstants.hpp"
 #include "SphereGraphCommon.hpp"
-#include "SphereMgBicg.hpp"
+#include "SphereMgGmres.hpp"
 #include "SphereTypes.hpp"
 #include <cstdint>
 #include <format>
@@ -19,52 +19,8 @@ namespace continuum::sphere::detail
 {
 namespace
 {
-    void AddSweeps(const MgBuildContext& ctx, loom::PassKey pass_key, int32_t level, int32_t sweeps);
+    void AddSweeps(const MgBuildContext& ctx, loom::PassKey pass_key, int32_t level, int32_t sweeps, uint32_t first_sweep);
     void HookSetLevel(void* user_data, loom::SequenceBuilder& seq, int32_t level);
-    void HookEmitApplyOp(void* user_data,
-                         loom::GraphBuilder& graph,
-                         loom::SequenceBuilder& seq,
-                         std::string_view pass_prefix,
-                         loom::ResourceKey<loom::Buffer> x,
-                         loom::ResourceKey<loom::Buffer> y);
-    void HookEmitInitResidual(void* user_data,
-                              loom::GraphBuilder& graph,
-                              loom::SequenceBuilder& seq,
-                              std::string_view pass_prefix,
-                              loom::ResourceKey<loom::Buffer> b,
-                              loom::ResourceKey<loom::Buffer> x,
-                              loom::ResourceKey<loom::Buffer> r);
-    void HookEmitVecCopy(void* user_data,
-                         loom::SequenceBuilder& seq,
-                         loom::PassKey pass_key,
-                         loom::ResourceKey<loom::Buffer> src,
-                         loom::ResourceKey<loom::Buffer> dst,
-                         int32_t cells);
-    void HookEmitVecZero(void* user_data,
-                         loom::SequenceBuilder& seq,
-                         loom::PassKey pass_key,
-                         loom::ResourceKey<loom::Buffer> vec,
-                         int32_t cells);
-    void HookEmitDotProduct(void* user_data,
-                            loom::SequenceBuilder& seq,
-                            loom::PassKey partial_key,
-                            loom::PassKey finish_key,
-                            loom::ResourceKey<loom::Buffer> a,
-                            loom::ResourceKey<loom::Buffer> b,
-                            uint32_t slot);
-    void HookEmitBicgScalars(void* user_data,
-                             loom::SequenceBuilder& seq,
-                             loom::PassKey pass_key,
-                             uint32_t mode);
-    void HookEmitBicgUpdateP(void* user_data,
-                             loom::SequenceBuilder& seq,
-                             loom::PassKey pass_key);
-    void HookEmitBicgUpdateS(void* user_data,
-                             loom::SequenceBuilder& seq,
-                             loom::PassKey pass_key);
-    void HookEmitBicgUpdateXR(void* user_data,
-                              loom::SequenceBuilder& seq,
-                              loom::PassKey pass_key);
     void HookEmitMgZeroX(void* user_data,
                          loom::SequenceBuilder& seq,
                          loom::PassKey pass_key,
@@ -126,7 +82,7 @@ namespace
         }
     }
 
-    // Gradient and edge tractions of a level 0 vector (the BiCGStab products and the final velocity)
+    // Gradient and edge tractions of a level 0 vector (a V-cycle's result and the velocity)
     void AddTractionsOf(const MgBuildContext& ctx,
                         loom::PassKey grad_key,
                         loom::PassKey traction_key,
@@ -162,85 +118,6 @@ namespace
         });
     }
 
-    void AddMgZero(const MgBuildContext& ctx,
-                   loom::PassKey pass_key,
-                   loom::ResourceKey<loom::Buffer> vec)
-    {
-        namespace sc = planet_continuum_shaders::ContinuumSphere;
-        const int32_t cellCount = ctx.Cfg.CellCount;
-        ctx.Seq.AddDispatch(pass_key, k_Trigger, k_Queue, [vec, cellCount](loom::DispatchBuilder& pass)
-        {
-            pass.Shader("ContinuumSphere", "MgZeroCS");
-            pass.BindByName(sc::MgZeroCS::Bindings);
-            pass.Bind("MgX", vec);
-            pass.DispatchThreads(cellCount, 1, 1);
-        });
-    }
-
-    void AddApplyOp(const MgBuildContext& ctx,
-                    loom::PassKey grad_key,
-                    loom::PassKey traction_key,
-                    loom::PassKey apply_key,
-                    loom::ResourceKey<loom::Buffer> x,
-                    loom::ResourceKey<loom::Buffer> y)
-    {
-        namespace sc = planet_continuum_shaders::ContinuumSphere;
-        AddTractionsOf(ctx, grad_key, traction_key, x);
-
-        const int32_t cellCount = ctx.Cfg.CellCount;
-        ctx.Seq.AddDispatch(apply_key, k_Trigger, k_Queue, [x, y, cellCount](loom::DispatchBuilder& pass)
-        {
-            pass.Shader("ContinuumSphere", "ApplyOpCS");
-            pass.BindByName(sc::ApplyOpCS::Bindings);
-            pass.Bind("OpXIn", x);
-            pass.Bind("OpOut", y, loom::AccessModifier::WriteOnly);
-            pass.DispatchThreads(cellCount, 1, 1);
-        });
-    }
-
-    void AddDotProduct(const MgBuildContext& ctx,
-                       loom::PassKey partial_key,
-                       loom::PassKey finish_key,
-                       loom::ResourceKey<loom::Buffer> a,
-                       loom::ResourceKey<loom::Buffer> b,
-                       uint32_t slot)
-    {
-        namespace sc = planet_continuum_shaders::ContinuumSphere;
-        const int32_t cellCount = ctx.Cfg.CellCount;
-        const uint32_t partialCount = static_cast<uint32_t>(ctx.Cfg.PartialCount);
-
-        ctx.Seq.AddDispatch(partial_key, k_Trigger, k_Queue, [a, b, cellCount](loom::DispatchBuilder& pass)
-        {
-            pass.Shader("ContinuumSphere", "DotPartialCS");
-            pass.BindByName(sc::DotPartialCS::Bindings);
-            pass.Bind("DotAIn", a);
-            pass.Bind("DotBIn", b);
-            pass.DispatchThreads(cellCount, 1, 1);
-        });
-
-        ctx.Seq.AddDispatch(finish_key, k_Trigger, k_Queue, [partialCount, slot](loom::DispatchBuilder& pass)
-        {
-            pass.Shader("ContinuumSphere", "DotFinishCS");
-            pass.BindByName(sc::DotFinishCS::Bindings);
-            pass.StaticParams(DotFinishParams{ .partialCount = partialCount, .slot = slot });
-            pass.DispatchThreads(k_ReduceThreads, 1, 1);
-        });
-    }
-
-    void AddBicgScalars(const MgBuildContext& ctx,
-                        loom::PassKey pass_key,
-                        uint32_t mode)
-    {
-        namespace sc = planet_continuum_shaders::ContinuumSphere;
-        ctx.Seq.AddDispatch(pass_key, k_Trigger, k_Queue, [mode](loom::DispatchBuilder& pass)
-        {
-            pass.Shader("ContinuumSphere", "BicgScalarsCS");
-            pass.BindByName(sc::BicgScalarsCS::Bindings);
-            pass.StaticParams(BicgScalarsParams{ .mode = mode });
-            pass.DispatchThreads(1, 1, 1);
-        });
-    }
-
     planet::solver::GpuSolverConfig MakeContinuumSolverConfig(const GraphConfig& cfg)
     {
         return planet::solver::GpuSolverConfig
@@ -251,7 +128,7 @@ namespace
             .PostSweeps = static_cast<int32_t>(k_MgPostSweeps),
             .CycleKind = planet::solver::GpuCycleKind::VCycle,
             .WCycleStartLevel = 0,
-            .BicgRestartIters = k_BicgRestartIters,
+            .BicgRestartIters = 0,
             .MaxIterations = 0,
             .RelativeTolerance = 0.0,
             .MaxRefinementPasses = 1,
@@ -265,15 +142,15 @@ namespace
         {
             .UserData = const_cast<MgBuildContext*>(&ctx),
             .SetLevel = &HookSetLevel,
-            .EmitApplyOp = &HookEmitApplyOp,
-            .EmitInitResidual = &HookEmitInitResidual,
-            .EmitVecCopy = &HookEmitVecCopy,
-            .EmitVecZero = &HookEmitVecZero,
-            .EmitDotProduct = &HookEmitDotProduct,
-            .EmitBicgScalars = &HookEmitBicgScalars,
-            .EmitBicgUpdateP = &HookEmitBicgUpdateP,
-            .EmitBicgUpdateS = &HookEmitBicgUpdateS,
-            .EmitBicgUpdateXR = &HookEmitBicgUpdateXR,
+            .EmitApplyOp = nullptr,
+            .EmitInitResidual = nullptr,
+            .EmitVecCopy = nullptr,
+            .EmitVecZero = nullptr,
+            .EmitDotProduct = nullptr,
+            .EmitBicgScalars = nullptr,
+            .EmitBicgUpdateP = nullptr,
+            .EmitBicgUpdateS = nullptr,
+            .EmitBicgUpdateXR = nullptr,
             .EmitMgZeroX = &HookEmitMgZeroX,
             .EmitMgPreSmooth = &HookEmitMgPreSmooth,
             .EmitMgPostSmooth = &HookEmitMgPostSmooth,
@@ -284,19 +161,25 @@ namespace
             .EmitMgDebugCopy = &HookEmitMgDebugCopy,
             .EmitRefineResidual = nullptr,
             .EmitRefineAccumulate = nullptr,
+            .EmitApplyDot1 = nullptr,
+            .EmitApplyDot2 = nullptr,
+            .EmitBicgUpdatePToMgB = nullptr,
+            .EmitBicgUpdateSToMgB = nullptr,
+            .EmitBicgUpdateXRDot2 = nullptr,
         };
     }
 
 namespace
 {
     // Block Jacobi sweeps on one level: residual, update
-    void AddSweeps(const MgBuildContext& ctx, loom::PassKey pass_key, int32_t level, int32_t sweeps)
+    // first_sweep: the place of the first one in its pair (k_GalSweepOmegas)
+    void AddSweeps(const MgBuildContext& ctx, loom::PassKey pass_key, int32_t level, int32_t sweeps, uint32_t first_sweep)
     {
         namespace sc = planet_continuum_shaders::ContinuumSphere;
         const int32_t cells = ctx.CellsOf(level);
         const uint32_t sweepCount = static_cast<uint32_t>(sweeps);
 
-        const auto sweep = [cells](loom::DispatchBuilder& pass, const loom::Iteration& iteration)
+        const auto sweep = [cells, first_sweep](loom::DispatchBuilder& pass, const loom::Iteration& iteration)
         {
             switch (iteration.Index % 2u)
             {
@@ -308,7 +191,7 @@ namespace
             default:
                 pass.Shader("ContinuumSphere", "GalSweepCS");
                 pass.BindByName(sc::GalSweepCS::Bindings);
-                pass.StaticParams(GalSweepParams{ .omega = k_GalJacobiOmega });
+                pass.StaticParams(GalSweepParams{ .omega = k_GalSweepOmegas[(first_sweep + (iteration.Index / 2u)) % 2u] });
                 pass.DispatchThreads(cells * k_GalRowLanes, 1, 1);
                 break;
             }
@@ -323,123 +206,6 @@ namespace
         seq.SetBindPrefix(ctx->Level(level).Prefix);
     }
 
-    void HookEmitApplyOp(void* user_data,
-                         loom::GraphBuilder& graph,
-                         loom::SequenceBuilder& seq,
-                         std::string_view pass_prefix,
-                         loom::ResourceKey<loom::Buffer> x,
-                         loom::ResourceKey<loom::Buffer> y)
-    {
-        const MgBuildContext* ctx = static_cast<const MgBuildContext*>(user_data);
-        const loom::PassKey gradKey = loom::PassKey::FromName(graph, std::format("{}Grad", pass_prefix));
-        const loom::PassKey tractionKey = loom::PassKey::FromName(graph, std::format("{}Traction", pass_prefix));
-        const loom::PassKey applyKey = loom::PassKey::FromName(graph, std::format("{}Apply", pass_prefix));
-        (void)seq;
-        AddApplyOp(*ctx, gradKey, tractionKey, applyKey, x, y);
-    }
-
-    void HookEmitInitResidual(void* user_data,
-                              loom::GraphBuilder& graph,
-                              loom::SequenceBuilder& seq,
-                              std::string_view pass_prefix,
-                              loom::ResourceKey<loom::Buffer> b,
-                              loom::ResourceKey<loom::Buffer> x,
-                              loom::ResourceKey<loom::Buffer> r)
-    {
-        namespace sc = planet_continuum_shaders::ContinuumSphere;
-        const MgBuildContext* ctx = static_cast<const MgBuildContext*>(user_data);
-        const loom::PassKey gradKey = loom::PassKey::FromName(graph, std::format("{}VelGrad", pass_prefix));
-        const loom::PassKey tractionKey = loom::PassKey::FromName(graph, std::format("{}VelTraction", pass_prefix));
-        const loom::PassKey residKey = loom::PassKey::FromName(graph, std::format("{}Residual", pass_prefix));
-
-        AddTractionsOf(*ctx, gradKey, tractionKey, x);
-
-        const int32_t cellCount = ctx->Cfg.CellCount;
-        seq.AddDispatch(residKey, k_Trigger, k_Queue, [b, x, r, cellCount](loom::DispatchBuilder& pass)
-        {
-            pass.Shader("ContinuumSphere", "MgResidualCS");
-            pass.BindByName(sc::MgResidualCS::Bindings);
-            pass.Bind("MgBIn", b);
-            pass.Bind("MgXIn", x);
-            pass.Bind("MgROut", r, loom::AccessModifier::WriteOnly);
-            pass.DispatchThreads(cellCount, 1, 1);
-        });
-    }
-
-    void HookEmitVecCopy(void* user_data,
-                         loom::SequenceBuilder& seq,
-                         loom::PassKey pass_key,
-                         loom::ResourceKey<loom::Buffer> src,
-                         loom::ResourceKey<loom::Buffer> dst,
-                         int32_t cells)
-    {
-        const MgBuildContext* ctx = static_cast<const MgBuildContext*>(user_data);
-        (void)seq;
-        AddVecCopy(*ctx, pass_key, src, dst, cells);
-    }
-
-    void HookEmitVecZero(void* user_data,
-                         loom::SequenceBuilder& seq,
-                         loom::PassKey pass_key,
-                         loom::ResourceKey<loom::Buffer> vec,
-                         int32_t cells)
-    {
-        const MgBuildContext* ctx = static_cast<const MgBuildContext*>(user_data);
-        (void)seq;
-        (void)cells;
-        AddMgZero(*ctx, pass_key, vec);
-    }
-
-    void HookEmitDotProduct(void* user_data,
-                            loom::SequenceBuilder& seq,
-                            loom::PassKey partial_key,
-                            loom::PassKey finish_key,
-                            loom::ResourceKey<loom::Buffer> a,
-                            loom::ResourceKey<loom::Buffer> b,
-                            uint32_t slot)
-    {
-        const MgBuildContext* ctx = static_cast<const MgBuildContext*>(user_data);
-        (void)seq;
-        AddDotProduct(*ctx, partial_key, finish_key, a, b, slot);
-    }
-
-    void HookEmitBicgScalars(void* user_data,
-                             loom::SequenceBuilder& seq,
-                             loom::PassKey pass_key,
-                             uint32_t mode)
-    {
-        const MgBuildContext* ctx = static_cast<const MgBuildContext*>(user_data);
-        (void)seq;
-        AddBicgScalars(*ctx, pass_key, mode);
-    }
-
-    void HookEmitBicgUpdateP(void* user_data,
-                             loom::SequenceBuilder& seq,
-                             loom::PassKey pass_key)
-    {
-        namespace sc = planet_continuum_shaders::ContinuumSphere;
-        const MgBuildContext* ctx = static_cast<const MgBuildContext*>(user_data);
-        AddSphereDispatch(seq, pass_key, "BicgUpdatePCS", sc::BicgUpdatePCS::Bindings, ctx->Cfg.CellCount);
-    }
-
-    void HookEmitBicgUpdateS(void* user_data,
-                             loom::SequenceBuilder& seq,
-                             loom::PassKey pass_key)
-    {
-        namespace sc = planet_continuum_shaders::ContinuumSphere;
-        const MgBuildContext* ctx = static_cast<const MgBuildContext*>(user_data);
-        AddSphereDispatch(seq, pass_key, "BicgUpdateSCS", sc::BicgUpdateSCS::Bindings, ctx->Cfg.CellCount);
-    }
-
-    void HookEmitBicgUpdateXR(void* user_data,
-                              loom::SequenceBuilder& seq,
-                              loom::PassKey pass_key)
-    {
-        namespace sc = planet_continuum_shaders::ContinuumSphere;
-        const MgBuildContext* ctx = static_cast<const MgBuildContext*>(user_data);
-        AddSphereDispatch(seq, pass_key, "BicgUpdateXRCS", sc::BicgUpdateXRCS::Bindings, ctx->Cfg.CellCount);
-    }
-
     void HookEmitMgZeroX(void* user_data,
                          loom::SequenceBuilder& seq,
                          loom::PassKey pass_key,
@@ -447,7 +213,17 @@ namespace
     {
         namespace sc = planet_continuum_shaders::ContinuumSphere;
         const MgBuildContext* ctx = static_cast<const MgBuildContext*>(user_data);
-        AddSphereDispatch(seq, pass_key, "MgZeroCS", sc::MgZeroCS::Bindings, ctx->CellsOf(level));
+        const int32_t cells = ctx->CellsOf(level);
+
+        // The first pre-sweep starts from zero, so it takes the place of the pass that writes the zeros.
+        const auto firstSweep = [cells](loom::DispatchBuilder& pass)
+        {
+            pass.Shader("ContinuumSphere", "GalFirstSweepCS");
+            pass.BindByName(sc::GalFirstSweepCS::Bindings);
+            pass.StaticParams(GalFirstSweepParams{ .omega = k_GalSweepOmegas[0] });
+            pass.DispatchThreads(cells, 1, 1);
+        };
+        seq.AddDispatch(pass_key, k_Trigger, k_Queue, firstSweep);
     }
 
     void HookEmitMgPreSmooth(void* user_data,
@@ -456,9 +232,10 @@ namespace
                              int32_t level,
                              int32_t sweeps)
     {
+        static_assert(k_MgPreSweeps > 1u, "HookEmitMgZeroX does the first sweep");
         const MgBuildContext* ctx = static_cast<const MgBuildContext*>(user_data);
         (void)seq;
-        AddSweeps(*ctx, pass_key, level, sweeps);
+        AddSweeps(*ctx, pass_key, level, sweeps - 1, 1u);
     }
 
     void HookEmitMgPostSmooth(void* user_data,
@@ -469,7 +246,7 @@ namespace
     {
         const MgBuildContext* ctx = static_cast<const MgBuildContext*>(user_data);
         (void)seq;
-        AddSweeps(*ctx, pass_key, level, sweeps);
+        AddSweeps(*ctx, pass_key, level, sweeps, 0u);
     }
 
     void HookEmitMgResidual(void* user_data,

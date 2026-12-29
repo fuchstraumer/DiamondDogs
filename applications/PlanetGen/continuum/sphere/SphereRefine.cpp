@@ -98,6 +98,12 @@ namespace
         { "Host.DesertUntil", SplitRule::Keep },
         { "Host.Volcanoes", SplitRule::Keep },
         { "Host.VolcanoesUntil", SplitRule::Keep },
+        { "Pending.SeaState", SplitRule::Keep },
+        { "Pending.VolcanoLava", SplitRule::CopyToChildren },
+        { "Pending.WaveWear", SplitRule::CopyToChildren },
+        { "Pending.BasinTarget", SplitRule::CopyToChildren },
+        { "Pending.RiverWear", SplitRule::CopyToChildren },
+        { "Pending.NewSources", SplitRule::Keep },
     };
 
     [[nodiscard]] SplitRule RuleOf(std::string_view block_name) noexcept;
@@ -329,7 +335,7 @@ namespace
                         size_t cell_count,
                         std::span<std::byte> out_children)
     {
-        const size_t cellBytes = parents.size() / cell_count;
+        const size_t cellBytes = parents.size() / cell_count; // 0 for a process that is off
 
         for (size_t child = 0u; child < cell_count * 4u; ++child)
         {

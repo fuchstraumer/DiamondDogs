@@ -173,6 +173,7 @@ namespace continuum::sphere
         double RiverClosedDepthKm;              // rivers end in a closed basin at least this deep, 0 = all overflow
         double RiverValleys;                    // how fast rivers cut valleys into their own cells, 0 = off
         double WaveWear;                        // wear of coasts by waves, 0 = off
+        int32_t SurfaceDelay;                   // slow updates between a surface and its effect on the crust, 0 or 1
         double WaveRock;                        // waves wear weak rock faster: 0 = all rock alike, 1 = as in nature
         double Wear;                            // strength of the wear of land, 1 = our erosion program
         ContinentShapeSpec ContinentShape;
@@ -434,8 +435,8 @@ namespace continuum::sphere
         SimBuffers Buffers;
         std::vector<StateBuffer> State;
         std::vector<GraphicsResource> MgImports;
-        GraphicsResource BicgScalars;
-        GraphicsResource BicgScalarsReadback;
+        GraphicsResource GmresScalars;
+        GraphicsResource GmresScalarsReadback;
         std::vector<DumpBuffer> DumpBuffers;
         GraphicsResource DumpReadback;
     };

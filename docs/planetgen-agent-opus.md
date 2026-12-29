@@ -27,11 +27,11 @@ one of 2026-12-22 noon: `build/planetgen_captures/premerge_backup/`). Shared thr
   final message. Stop and ask at modelling forks, with a pick.
 - **Teaching:** solver and numerical theory are her gap; teach from first principles with concrete numbers.
 
-## 3. State (2026-12-28, 22:50): start here
+## 3. State (2026-12-29, 00:01): start here
 
 Older checkpoints are in `docs/planetgen-agent-opus-log.md`, newest first. Search it when you need a decision or a number; do not read all of it.
 
-**Order of work (her words, 2026-12-28): 1. performance, 2. basins behind arcs, then the other features.**
+**First: her choice, still open (2026-12-29).** A: basins behind arcs first, GMRES only if the solver starts to struggle (my pick). B: GMRES now (about 10 % per planet, safer on hard steps). Ask her with two choices. Do not start either one before she answers.
 
 ### Where we are
 
@@ -40,19 +40,23 @@ Older checkpoints are in `docs/planetgen-agent-opus-log.md`, newest first. Searc
 - **Details:** `continuum/README.md` (Volcanoes, Waves) and `HISTORY.md` cards C-ARC-01, C-ARC-02, C-SURF-11, C-SURF-12, C-PERF-01.
 - **Checks:** 45 unit tests; physics tests C1 to C24 on `bin/groups_rock`; off = same bits; resume = same bits; no validation messages.
 - **Picture for her feedback:** `build/planetgen_captures/runs/groups/versions_wide.png` (v0 to v5, left to right; `tools/versions_sheet.py`). **Her answer (2026-12-28): it reads "wayyyy better" and "makes it easier to vote yes on all your changes".** I take that as yes to v1 to v5. She reads progress from left to right with `v1`, `v2` labels: she has an ultrawide monitor. Vertical sheets read badly.
-- **Git:** she stages and commits. Staged: wandering rivers, low-ground marker bit, checkpoint v6. Not staged: all of the above. `SphereVolcanoes.*`, `SphereWaves.*`, `test_volcanoes.cpp`, `test_waves.cpp` are new files.
-- Commit messages for both parts: `build/planetgen_captures/commit_1_staged.txt` and `commit_2_unstaged.txt`. Check `git log` first: she may have committed. The new log file needs `git add -f`, because `.gitignore` has `docs/`.
+- **Git:** she committed the volcano, wave and river work (`99391d48`, `ef6999e5`). Not staged: all performance work (C-PERF-02, C-PERF-03, C-MG-09, C-MG-10). New files: `SphereSurfaceUpdate.cpp` and `.hpp`. No commit message is written yet. Check `git log` first.
+- **Checks of the performance work (`bin/perf5` = the tree):** 45 unit tests, C1 to C24, 0 of 16 nudges fail, four whole histories at order 7 like before, repeat and resume bit for bit, no validation messages. Not done: MSVC build, a whole history at order 8.
 - Nothing runs. The build tree is free.
 
-### 1. Performance (next)
+### 1. Performance (in work)
 
-- **Finding (C-PERF-01):** order 8, one run alone, 116 ms per step. The GPU is idle for 29 % of the time, because the CPU work of `SlowProcesses` (76 ms, every 2.3 steps) runs alone.
-- **Plan:** do that CPU work beside the GPU and apply its result exactly one update (0.2 My) later. Estimate: about 1.4 times faster.
-- **It needs one worker thread. I asked her; she said "performance stuff" comes first, but has not said yes to the thread in words. Ask before writing it.** Ownership handoff, no lock. Look at `WorkerThreads` in foundation first.
-- **Watch:** the delay must be fixed, or runs do not repeat bit for bit. A checkpoint must hold the pending result, and an order split must handle it. Sea level, basins, rivers, waves, volcanoes and rifts all read the same readback. `SavedFrame` needs the current surface, not the delayed one. Results change slightly for every planet, so give it a dial or compare against a nudge run.
-- **Second target:** plate bending, 130 sweeps, 20 ms of GPU time per update.
-- **Measure with:** `tools/solo_time.py` (ms per step), `tools/marks_run.py` (needs the temporary stopwatches), Nsight Graphics GPU Trace, `tools/nsys_run.py` (needs an admin prompt at her desk). Our `scripts/profiler` is for shader samples and hardware counters, not for CPU time (her note).
-- Two runs at a time give only 13 % more output. Run one when she waits for the result.
+- **Done, not staged: 116 → 45 ms per step** (order 8, `tools/loop_time.py`). Program `bin/perf5` = the tree. Cards C-PERF-02 (memory traffic), C-PERF-03 (side thread), C-MG-09 (Chebyshev smoother).
+- **Her words:** sign-off for the side thread; "you can implement your worker thread design and test that". A 5080 goes into the desktop on 2026-12-29: measure again before comparing any numbers, and compare only on one card.
+- **The next limit is the CPU (her remark).** The side thread has about 76 ms of work per slow update (measured before the thread: flood and basins 23, rivers 16, height and sea 12, connected ocean 7.5, volcanoes 6.5, waves 5.6). An update comes every 2.3 steps, so it has about 101 ms at 44 ms per step. When a step takes less than about 33 ms (GMRES, the 5080), the GPU waits again. Measure the wait first. Then: independent parts side by side, or fewer passes over the same data.
+- **Second opinion:** she asked a one-off Gemini instance. Its idea of stronger smoother sweeps gave 25 % fewer iterations over whole histories. Its other ideas, with my check:
+  1. **GMRES in place of BiCGStab** (one V-cycle per iteration, no overshoot of the batches of 4 and 2). Prototype done (C-MG-10): 18 % fewer V-cycles on usual steps, half on hard ones, and safe in 32-bit. She has not said yet to build it.
+  2. **Assembled level 0 matrix for the outer operator** in place of three passes, and `float2` vectors in the whole solve. Not tested, low risk.
+  3. **8-bit matrix blocks** so that level 0 fits the L2. It assumed 50 % land cells. Ours have crust in 0.5 to 0.8 of the cells, so it does not fit on most planets; it would still halve the block traffic.
+  4. **Set-up only where the crust changed.** Not tested. C-MG-07 is the warning.
+  5. **Start over with a symmetric finite element operator and plain CG.** Prototype done (C-MG-10): a cleaner and smaller matrix, but no fewer V-cycles. Not worth a rewrite for speed.
+- **Mine, still open:** `sincos` of `MantleDriveCS` on the CPU (2.8 ms per step), `GalAssembleL0CS` sums in registers (2.7 ms).
+- **Measure with:** `tools/loop_time.py` (not `solo_time.py`: it gave 33 to 113 for the same code), `tools/perf_trace.py` then `trace_split.py` and `trace_mem.py`, `tools/perf_step.py`, `tools/thread_same.py`, `tools/whole_runs.py`, `tools/perf_fail5.py`, `tools/smoother_trial.py` (needs the switches of `tools/edit_trial.py`), `tools/spv_look.py`.
 
 ### 2. Basins behind arcs, then the rest
 
