@@ -85,6 +85,7 @@ public:
 
 private:
     void updateDeserts(const SurfaceMoment& moment);
+    void findConnectedOcean();
     void updateRivers(const SurfaceMoment& moment);
     void updateRifts(const SurfaceMoment& moment);
 

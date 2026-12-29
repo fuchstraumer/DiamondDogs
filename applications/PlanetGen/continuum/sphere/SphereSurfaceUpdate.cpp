@@ -17,6 +17,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <iterator>
+#include <span>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -89,21 +91,13 @@ void SurfaceUpdate::SolveSurface(const SurfaceMoment& moment)
         Map.AboveSeaKm[cell] = Map.ElevationKm[cell] - seaLevelF;
     }
 
-    const planet::patch::ConnectedOceanStats connected = planet::patch::FloodConnectedOceanSphere(
-        mesh.Order,
-        Fields.ThicknessKm,
-        Map.AboveSeaKm,
-        static_cast<float>(k_SeaBasinThickKm),
-        Map.ConnectedOcean);
-    Map.EnclosedBasinCells = connected.EnclosedBasinCells;
-    Map.PeakEnclosedBasinCells = std::max(Map.PeakEnclosedBasinCells, connected.EnclosedBasinCells);
-
     // Closed depressions of the unified surface (depth below their spill height), a raw layer for L1
     // small orders have steps longer than the interval
     const double sinceUpdateMy = std::max(k_SurfaceUpdateMy, moment.StepMy);
     const double fillFraction = 1.0 - std::exp2(-sinceUpdateMy / k_BasinHalfFillMy);
     const FlowWays ways = HasRivers(options) ? FlowWays::SidesAndCorners : FlowWays::Sides;
     FloodLand(mesh, Fields.ThicknessKm, Map.ElevationKm, Map.SeaLevelKm, ways, Map.Flood);
+    findConnectedOcean();
     Map.Depressions = SolveDepressions(mesh,
                                        Map.ElevationKm,
                                        Map.SeaLevelKm,
@@ -111,6 +105,38 @@ void SurfaceUpdate::SolveSurface(const SurfaceMoment& moment)
                                        fillFraction,
                                        Map.Flood,
                                        Map.Basins);
+}
+
+void SurfaceUpdate::findConnectedOcean()
+{
+    const std::span<const uint32_t> atSea = std::span{ Map.Flood.DownstreamFirst }.first(Map.Flood.FirstLand);
+
+    // The flood starts with the same search, if it sees corners and has an ocean basin to start from.
+    if (Map.Flood.Ways == FlowWays::SidesAndCorners && !atSea.empty())
+    {
+        Map.ConnectedOcean.assign(Map.ElevationKm.size(), 0u);
+
+        for (const uint32_t cell : atSea)
+        {
+            Map.ConnectedOcean[cell] = 1u;
+        }
+
+        const auto isBelowSea = [](float above_sea_km) { return above_sea_km < 0.0f; };
+        const int64_t belowSea = std::ranges::count_if(Map.AboveSeaKm, isBelowSea);
+        Map.EnclosedBasinCells = static_cast<int32_t>(std::max(belowSea - std::ssize(atSea), int64_t{ 0 }));
+    }
+    else
+    {
+        const planet::patch::ConnectedOceanStats connected = planet::patch::FloodConnectedOceanSphere(
+            mesh.Order,
+            Fields.ThicknessKm,
+            Map.AboveSeaKm,
+            static_cast<float>(k_SeaBasinThickKm),
+            Map.ConnectedOcean);
+        Map.EnclosedBasinCells = connected.EnclosedBasinCells;
+    }
+
+    Map.PeakEnclosedBasinCells = std::max(Map.PeakEnclosedBasinCells, Map.EnclosedBasinCells);
 }
 
 void SurfaceUpdate::RunSlowProcesses(const SurfaceMoment& moment)

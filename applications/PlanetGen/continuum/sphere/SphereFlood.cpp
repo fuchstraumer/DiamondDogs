@@ -2,6 +2,7 @@
 #include "SphereConstants.hpp"
 #include "SphereTypes.hpp"
 #include "math/BatchDouble.hpp"
+#include "math/MathWide.hpp"
 #include <array>
 #include <bit>
 #include <cstddef>
@@ -40,7 +41,7 @@ void FloodLand(const SphereMeshData& mesh,
                LandFlood& io_flood)
 {
     const size_t nCells = thickness.size();
-    const size_t slotStep = static_cast<size_t>(ways);
+    const uint32_t slotBits = (ways == FlowWays::Sides) ? 0x55u : 0xffu;
     io_flood.Ways = ways;
     io_flood.LevelKm.assign(nCells, k_FloodNotReached);
     io_flood.Receiver.assign(nCells, k_NotReached);
@@ -59,6 +60,9 @@ void FloodLand(const SphereMeshData& mesh,
 
     io_flood.Waiting.assign((io_flood.LandByHeight.size() / 64u) + 1u, 0u);
     size_t next = 0u;
+    const math::IntVector8 notReached = math::IntVector8::Replicate(static_cast<int32_t>(k_NotReached));
+    // signed and unsigned forms of one type may alias
+    const int32_t* const receivers = reinterpret_cast<const int32_t*>(io_flood.Receiver.data());
 
     // Cells under the water level need no order, so DownstreamFirst is their queue. Higher cells wait for their turn.
     const auto spread = [&](float level_km, double water_km)
@@ -68,15 +72,13 @@ void FloodLand(const SphereMeshData& mesh,
             const uint32_t cell = io_flood.DownstreamFirst[next];
             ++next;
 
-            for (size_t slot = 0u; slot < 8u; slot += slotStep)
+            const int32_t* const ring = &mesh.CellRing[size_t{ cell } * 8u];
+            const math::IntVector8 around = math::IntVector8::Gather(receivers, math::IntVector8::Load(ring));
+
+            // most cells have no new neighbour, above all in the open sea
+            for (uint32_t slots = around.CompareEqual(notReached).LaneBits() & slotBits; slots != 0u; slots &= slots - 1u)
             {
-                const uint32_t nb = static_cast<uint32_t>(mesh.CellRing[(size_t{ cell } * 8u) + slot]);
-
-                if (io_flood.Receiver[nb] != k_NotReached)
-                {
-                    continue;
-                }
-
+                const uint32_t nb = static_cast<uint32_t>(ring[std::countr_zero(slots)]);
                 io_flood.Receiver[nb] = cell;
 
                 if (static_cast<double>(elev_km[nb]) <= water_km)

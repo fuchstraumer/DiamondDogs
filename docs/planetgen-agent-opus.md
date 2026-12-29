@@ -27,41 +27,38 @@ one of 2026-12-22 noon: `build/planetgen_captures/premerge_backup/`). Shared thr
   final message. Stop and ask at modelling forks, with a pick.
 - **Teaching:** solver and numerical theory are her gap; teach from first principles with concrete numbers.
 
-## 3. State (2026-12-29, 00:01): start here
+## 3. State (2026-12-29, about 10:20): start here
 
 Older checkpoints are in `docs/planetgen-agent-opus-log.md`, newest first. Search it when you need a decision or a number; do not read all of it.
 
-**First: her choice, still open (2026-12-29).** A: basins behind arcs first, GMRES only if the solver starts to struggle (my pick). B: GMRES now (about 10 % per planet, safer on hard steps). Ask her with two choices. Do not start either one before she answers.
-
 ### Where we are
 
-- **Built today, all trials with 0 = as before:** separate volcanoes (`--arc-groups`, `--hotspot-groups`), waves (`--wave-wear`), waves by rock type (`--wave-rock`, on by default when waves are on). Rivers 0.25, valleys 0.25, wear 0.25, Argand 0.6 are the defaults.
-- **Bug fixed:** every hotspot also erupted at the opposite point of the planet (C-ARC-02). `chosen` and `runs/family` still have it.
-- **Details:** `continuum/README.md` (Volcanoes, Waves) and `HISTORY.md` cards C-ARC-01, C-ARC-02, C-SURF-11, C-SURF-12, C-PERF-01.
-- **Checks:** 45 unit tests; physics tests C1 to C24 on `bin/groups_rock`; off = same bits; resume = same bits; no validation messages.
-- **Picture for her feedback:** `build/planetgen_captures/runs/groups/versions_wide.png` (v0 to v5, left to right; `tools/versions_sheet.py`). **Her answer (2026-12-28): it reads "wayyyy better" and "makes it easier to vote yes on all your changes".** I take that as yes to v1 to v5. She reads progress from left to right with `v1`, `v2` labels: she has an ultrawide monitor. Vertical sheets read badly.
-- **Git:** she committed the volcano, wave and river work (`99391d48`, `ef6999e5`). Not staged: all performance work (C-PERF-02, C-PERF-03, C-MG-09, C-MG-10). New files: `SphereSurfaceUpdate.cpp` and `.hpp`. No commit message is written yet. Check `git log` first.
-- **Checks of the performance work (`bin/perf5` = the tree):** 45 unit tests, C1 to C24, 0 of 16 nudges fail, four whole histories at order 7 like before, repeat and resume bit for bit, no validation messages. Not done: MSVC build, a whole history at order 8.
-- Nothing runs. The build tree is free.
+- **She chose GMRES first, for reliability** ("I care more about the reliability than an extra 10%, frankly"), and asked for `float2` in place of `float4`. Both are built and tested. Card C-MG-11. Program `bin/cpu2` = the tree (GMRES, float2, CPU work); `bin/gmres5` = without the CPU work; `bin/perf5` = before GMRES.
+- **Checks on `bin/cpu2`:** 46 unit tests, C1 to C24, 0 of 16 nudges fail, four whole histories at order 7, repeat and resume bit for bit, no validation messages. Not done: MSVC build, a whole history at order 8.
+- **Git:** she committed the performance work with the first GMRES (`03853ae3`) and the `float2` cycle (`77a30779`). She staged the CPU work of C-PERF-04 on 2026-12-29, about 10:00; check `git log`.
+- **Before and after in the atlas view:** `build/planetgen_captures/runs/perf/atlas_planets.png` and `atlas_inland_times.png` (`tools/atlas_ab.py`). She prefers this to numbers when she judges the simulation: send it with every change that moves results.
+- **The card is an RTX 5080 now.** Order 8, Inland Sea from 387 My: 97 ms per step before the performance work, 31 now.
 
-### 1. Performance (in work)
+### 1. Performance (CPU round done, C-PERF-04)
 
-- **Done, not staged: 116 → 45 ms per step** (order 8, `tools/loop_time.py`). Program `bin/perf5` = the tree. Cards C-PERF-02 (memory traffic), C-PERF-03 (side thread), C-MG-09 (Chebyshev smoother).
-- **Her words:** sign-off for the side thread; "you can implement your worker thread design and test that". A 5080 goes into the desktop on 2026-12-29: measure again before comparing any numbers, and compare only on one card.
-- **The next limit is the CPU (her remark).** The side thread has about 76 ms of work per slow update (measured before the thread: flood and basins 23, rivers 16, height and sea 12, connected ocean 7.5, volcanoes 6.5, waves 5.6). An update comes every 2.3 steps, so it has about 101 ms at 44 ms per step. When a step takes less than about 33 ms (GMRES, the 5080), the GPU waits again. Measure the wait first. Then: independent parts side by side, or fewer passes over the same data.
-- **Second opinion:** she asked a one-off Gemini instance. Its idea of stronger smoother sweeps gave 25 % fewer iterations over whole histories. Its other ideas, with my check:
-  1. **GMRES in place of BiCGStab** (one V-cycle per iteration, no overshoot of the batches of 4 and 2). Prototype done (C-MG-10): 18 % fewer V-cycles on usual steps, half on hard ones, and safe in 32-bit. She has not said yet to build it.
-  2. **Assembled level 0 matrix for the outer operator** in place of three passes, and `float2` vectors in the whole solve. Not tested, low risk.
-  3. **8-bit matrix blocks** so that level 0 fits the L2. It assumed 50 % land cells. Ours have crust in 0.5 to 0.8 of the cells, so it does not fit on most planets; it would still halve the block traffic.
-  4. **Set-up only where the crust changed.** Not tested. C-MG-07 is the warning.
-  5. **Start over with a symmetric finite element operator and plain CG.** Prototype done (C-MG-10): a cleaner and smaller matrix, but no fewer V-cycles. Not worth a rewrite for speed.
-- **Mine, still open:** `sincos` of `MantleDriveCS` on the CPU (2.8 ms per step), `GalAssembleL0CS` sums in registers (2.7 ms).
-- **Measure with:** `tools/loop_time.py` (not `solo_time.py`: it gave 33 to 113 for the same code), `tools/perf_trace.py` then `trace_split.py` and `trace_mem.py`, `tools/perf_step.py`, `tools/thread_same.py`, `tools/whole_runs.py`, `tools/perf_fail5.py`, `tools/smoother_trial.py` (needs the switches of `tools/edit_trial.py`), `tools/spv_look.py`.
+- **Order 8, Inland Sea: 42 → 31 ms per step.** The side thread takes about 56 ms per update (25 per step) and the GPU about 29 per step, so the two are close to even. A next gain needs both.
+- **Left on the CPU (ms per update, before this round):** rivers 19 (receivers were 7 of them), volcanoes 6.2, heat rifts 5.8, waves 5.7. They do not depend on each other, but side by side they need another thread: ask her first.
+- **CPU profile:** `tools/nsys_run5.py <label> batch 395` with admin rights (she clicks the prompt), then `tools/nsys_side.py <sqlite> <exe> <llvm-symbolizer>`.
+- **Then on the GPU:** assembled level 0 matrix for the outer operator (keep the matrix-free one for the check), `sincos` of `MantleDriveCS`, `GalAssembleL0CS` sums in registers.
+- **Measure with:** `tools/loop_time.py` (`PLANET`, `ROUNDS`); with `--surface-delay=0` it shows GPU gains that the CPU limit hides. `tools/gmres_same.py`, `gmres_fail.py`, `whole_runs.py`, `gmres_first.py`.
 
 ### 2. Basins behind arcs, then the rest
 
 - **Goal:** Japan. The sea behind our arcs is only 0.3 to 0.4 km deep.
 - **Idea, not built:** where old sea floor (over about 55 My) sinks under an arc, the arc is pulled seaward for some My, then stops; the crust behind it thins to deep sea, and the arc bends. One dial, 0 = as today. Risk: it changes the velocity field, so the solver needs the nudge test (`tools/groups_fail.py`).
+- **Study (2026-12-29; she said the atlas pictures look fine, so basins are next; nothing is built):**
+  - Real, from the sea floor age grid (`tools/backarc_study.py`): Japan Sea 14 My and 240 km wide (its ocean crust only), Kuril 19 and 260, Shikoku 9 and 470, Parece Vela 13 and 760, Mariana 6 and 255, Lau 7 and 340, South Fiji 9 and 610. A modelling paper: most stop after 5 to 15 My. Most open by splitting the volcanic arc, whose crust is weak. The 55 My rule (Sdrolias and Mueller 2006) is second hand only.
+  - Ours (`tools/backarc_ours.py 1`): 58 to 79 % of the active arc cells near the deep sea have sea within 500 km behind them, but only 8 to 32 % have water deeper than 1.5 km. The deepest water behind is 0.7 km (median). Picture `runs/perf/backarc_ours.png`: Rifted plateau and Long coasts have the shape already, but straight arcs.
+  - **Her go (2026-12-29):** "Let's compact and reinit, and then we'll download that heightmap and other data sources you want to compare against." That covers a cut of ETOPO1 for East Asia (NOAA, a few MB). Name each further source, its size and its use before you download it.
+  - **Her rule: relative measures, no fit to Earth.** "how much deeper the basin is relative to local peaks or shores, for example, instead of exactly how deep they are. Because our genotype varies widely in crust composition, gravity, and activity levels there's a rather short limit to how far earth data takes us [...] we cannot be overfitting to Earth."
+  - **Measures to compare (mine, ratios only):** depth of the basin / depth of the open ocean next to it; depth of the basin / height of the arc over the sea; width of the basin / distance from arc to trench; width opened / length of plate that sank in the same time; length of the arc / its bend (sagitta over chord); share of the arcs that have a basin; opening time / time that the plate needs to sink through the upper mantle.
+  - **Consequence for the design:** no threshold in My or km. The pull comes from the weight of the sinking plate on that planet (age, gravity, crust and mantle density) against the strength of the crust under the arc. Whether, how wide and how long a basin opens must be a result. One dial, 0 = as today, 1 = physical. Test on worlds with other gravity and activity, not only on the four that look like Earth.
+  - **My pick so far:** a pull on the arc where heavy sea floor sinks, plus weak crust under the arc, so that it splits there. Not basins that we paint in. Bring her the pick with the pictures before any building.
 - **After that, my order:** rifts, margin mud. Table in `docs/planetgen-roadmap.md`, "Review the features that form during a run".
 
 ### Open questions to her

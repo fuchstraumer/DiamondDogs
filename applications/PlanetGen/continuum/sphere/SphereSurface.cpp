@@ -3,9 +3,7 @@
 #include "SphereFlood.hpp"
 #include "SphereTypes.hpp"
 #include "math/BatchDouble.hpp"
-#include "math/MathDouble.hpp"
 #include <algorithm>
-#include <array>
 #include <bit>
 #include <cmath>
 #include <cstddef>
@@ -18,14 +16,7 @@ namespace continuum::sphere
 
 namespace
 {
-    using math::DoubleVector;
     using DoubleBatch = math::Batch<double, 4>;
-
-    // one pass over the cells serves this many bisections of the sea level
-    constexpr int32_t k_BisectionsPerPass = 4;
-    constexpr size_t k_Levels = size_t{ 1 } << k_BisectionsPerPass;
-    constexpr size_t k_LevelGroups = k_Levels / 4u;
-    using LevelLanes = std::array<math::Double4, k_LevelGroups>;
 
     [[nodiscard]] DoubleBatch UnifiedElevationKm(DoubleBatch thickness_km,
                                                  DoubleBatch ocean_elev_km,
@@ -33,10 +24,14 @@ namespace
                                                  DoubleBatch flexure_km,
                                                  DoubleBatch dynamic_topo_km,
                                                  DoubleBatch crust_buoyancy) noexcept;
-    // The water that the surface holds below each of k_Levels sea levels
-    [[nodiscard]] LevelLanes WaterVolumes(std::span<const float> elev_km,
-                                          double cell_area_km2,
-                                          const LevelLanes& sea_levels_km) noexcept;
+    struct SeaBed
+    {
+        double Cells;
+        double HeightSumKm;
+    };
+
+    // The cells below a level
+    [[nodiscard]] SeaBed SeaBedBelow(std::span<const float> elev_km, double level_km) noexcept;
     // Finds the depth of every cell under the rim of its basin, and lists the cells of all basins.
     void MeasureBasinDepths(std::span<const float> elev_km,
                             double sea_level_km,
@@ -171,50 +166,30 @@ double SolveSeaLevelForWaterVolume(std::span<const float> elev_km,
                                    double cell_area_km2,
                                    double target_water_vol) noexcept
 {
-    constexpr int32_t k_Bisections = 40;
-    static_assert(k_Bisections % k_BisectionsPerPass == 0);
+    const double waterCells = target_water_vol / cell_area_km2;
     // over the highest point, the sea covers everything and rises by volume over area
-    const auto [lowest, highest] = std::ranges::minmax(elev_km);
-    const double sphereAreaKm2 = cell_area_km2 * static_cast<double>(elev_km.size());
-    double lo = static_cast<double>(lowest);
-    double hi = static_cast<double>(highest) + (target_water_vol / sphereAreaKm2);
+    double level = static_cast<double>(std::ranges::max(elev_km)) + (waterCells / static_cast<double>(elev_km.size()));
 
-    for (int32_t it = 0; it < k_Bisections; it += k_BisectionsPerPass)
+    // Newton's method. The volume below a level is convex and made of straight parts, so each step from above ends
+    // above the answer or on it. It is on it when the same cells stay under water.
+    while (true)
     {
-        // The levels that the next bisections can ask for, as a binary tree: the halves of node k are 2k and 2k + 1.
-        std::array<double, k_Levels> low{};
-        std::array<double, k_Levels> high{};
-        LevelLanes mids{};
-        low[1] = lo;
-        high[1] = hi;
+        const SeaBed bed = SeaBedBelow(elev_km, level);
 
-        for (size_t node = 1u; node < k_Levels; ++node)
+        if (bed.Cells == 0.0)
         {
-            const double mid = 0.5 * (low[node] + high[node]);
-            mids[node / 4u][node % 4u] = mid;
-
-            if (node < k_Levels / 2u)
-            {
-                low[2u * node] = low[node];
-                high[2u * node] = mid;
-                low[(2u * node) + 1u] = mid;
-                high[(2u * node) + 1u] = high[node];
-            }
+            return level;
         }
 
-        const LevelLanes volumes = WaterVolumes(elev_km, cell_area_km2, mids);
+        const double lower = (waterCells + bed.HeightSumKm) / bed.Cells;
 
-        for (size_t node = 1u; node < k_Levels;)
+        if (!(lower < level))
         {
-            const double mid = mids[node / 4u][node % 4u];
-            const bool isBelow = volumes[node / 4u][node % 4u] < target_water_vol;
-            lo = isBelow ? mid : lo;
-            hi = isBelow ? hi : mid;
-            node = (2u * node) + (isBelow ? 1u : 0u);
+            return level;
         }
+
+        level = lower;
     }
-
-    return 0.5 * (lo + hi);
 }
 
 DepressionStats SolveDepressions(const SphereMeshData& mesh,
@@ -313,37 +288,24 @@ namespace
         return seamount + ((airy - seamount) * blend) - trench + flexure_km + dynamic_topo_km;
     }
 
-    LevelLanes WaterVolumes(std::span<const float> elev_km, double cell_area_km2, const LevelLanes& sea_levels_km) noexcept
+    SeaBed SeaBedBelow(std::span<const float> elev_km, double level_km) noexcept
     {
-        const DoubleVector zero = DoubleVector::Zero();
-        std::array<DoubleVector, k_LevelGroups> levels{};
-        std::array<DoubleVector, k_LevelGroups> sums{};
+        const DoubleBatch zero = DoubleBatch::Zero();
+        const DoubleBatch one = DoubleBatch::Replicate(1.0);
+        const DoubleBatch level = DoubleBatch::Replicate(level_km);
+        DoubleBatch cells = zero;
+        DoubleBatch heights = zero;
 
-        for (size_t group = 0u; group < k_LevelGroups; ++group)
+        // a HEALPix sphere has a multiple of 4 cells
+        for (size_t i = 0u; i < elev_km.size(); i += 4u)
         {
-            levels[group] = DoubleVector::Load(sea_levels_km[group]);
-            sums[group] = zero;
+            const DoubleBatch elev = DoubleBatch::LoadFloat(&elev_km[i]);
+            const DoubleBatch::Mask isBelow = elev.CompareLess(level);
+            cells = cells + Select(isBelow, zero, one);
+            heights = heights + Select(isBelow, zero, elev);
         }
 
-        // one level per lane
-        for (const float elevVal : elev_km)
-        {
-            const DoubleVector elev = DoubleVector::Replicate(static_cast<double>(elevVal));
-
-            for (size_t group = 0u; group < k_LevelGroups; ++group)
-            {
-                sums[group] = sums[group] + (levels[group] - elev).Max(zero);
-            }
-        }
-
-        LevelLanes volumes{};
-
-        for (size_t group = 0u; group < k_LevelGroups; ++group)
-        {
-            (sums[group] * DoubleVector::Replicate(cell_area_km2)).Store(volumes[group]);
-        }
-
-        return volumes;
+        return SeaBed{ .Cells = cells.HorizontalSum(), .HeightSumKm = heights.HorizontalSum() };
     }
 
     void MeasureBasinDepths(std::span<const float> elev_km,

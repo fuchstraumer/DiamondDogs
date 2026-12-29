@@ -36,6 +36,31 @@ namespace
     [[nodiscard]] std::vector<float> LevelsByRepetition(const RoughPlanet& planet, FlowWays ways);
 }
 
+TEST(SeaLevelTest, HoldsTheWater)
+{
+    const RoughPlanet planet = MakeRoughPlanet(3u);
+    const double cellAreaKm2 = planet.Mesh.CellAreaKm2;
+    const double lowest = static_cast<double>(std::ranges::min(planet.Elevation));
+
+    // almost dry, half full, and over the highest point
+    for (const double meanDepthKm : { 1e-7, 0.3, 2.0, 50.0 })
+    {
+        const double waterKm3 = meanDepthKm * cellAreaKm2 * static_cast<double>(planet.Elevation.size());
+        const double level = continuum::sphere::SolveSeaLevelForWaterVolume(planet.Elevation, cellAreaKm2, waterKm3);
+        double heldKm3 = 0.0;
+
+        for (const float elev : planet.Elevation)
+        {
+            heldKm3 += std::max(level - static_cast<double>(elev), 0.0) * cellAreaKm2;
+        }
+
+        EXPECT_GT(level, lowest);
+        EXPECT_NEAR(heldKm3 / waterKm3, 1.0, 1e-7) << meanDepthKm;
+    }
+
+    EXPECT_NEAR(continuum::sphere::SolveSeaLevelForWaterVolume(planet.Elevation, cellAreaKm2, 0.0), lowest, 1e-9);
+}
+
 TEST(SphereFloodTest, LevelsMatchRepetition)
 {
     LandFlood flood{};

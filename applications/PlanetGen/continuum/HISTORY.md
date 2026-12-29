@@ -51,9 +51,11 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
 | C-MG-08 | Bindings | Verified | `BindByName` migration (255 → 87 explicit binds) verified bit-exact on o6 30 My | `Bindings.slang`, `SphereGraph.cpp`, `--loom-diagnostics` |
 | C-MG-09 | Multigrid | Fixed | Two-step Chebyshev strengths 1.1 / 2.4 for the l1 smoother: 25 to 33% fewer iterations | `k_GalSweepOmegas`, `GalSweepCS` |
 | C-MG-10 | Multigrid | Measured | Prototypes: GMRES(16) needs 18% fewer V-cycles on usual steps and half on hard ones; a symmetric finite element matrix saves none | `gmres_proto.py`, `fe_proto.py` |
+| C-MG-11 | Multigrid | Fixed | BiCGStab → flexible GMRES(16) with a check of the true residual, and `float2` vectors in the V-cycle: 22 to 27% fewer V-cycles, hardest solves 44–50 → 31–32 | `SphereMgGmres.cpp`, `Gmres.slang`, `MgXMid` |
 | C-PERF-01 | Perf | Measured | GPU idle 29% of an order 8 run: CPU work in `SlowProcesses` runs alone (76 ms every 2.3 steps) | `SphereRunner.cpp`, `SlowProcesses` |
 | C-PERF-02 | Perf | Fixed | Bending and crust flow read edge tables from DRAM → `CellNbrs`, idle cells skipped, first V-cycle sweep without matrix: 122 → 90 ms/step | `FlexureStepCS`, `ChannelStepCS`, `GalFirstSweepCS`, `BicgUpdateXRDot2CS` |
 | C-PERF-03 | Perf | Fixed | CPU work of `SlowProcesses` on a side thread, applied one update later: 91 → 56 ms/step | `SphereSurfaceUpdate.cpp`, `SideThread`, `--surface-delay` |
+| C-PERF-04 | Perf | Fixed | Side thread was the limit (85 ms per update) → one gather per flooded cell, one ocean search, sea level by Newton's method: 42 → 31 ms/step | `FloodLand`, `findConnectedOcean`, `SeaBedBelow` |
 
 ---
 
@@ -603,6 +605,16 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
 - **BiCGStab loses its way in 32-bit:** Inland 88 My needs 24 V-cycles in float64, 34 with 32-bit vectors and 16-bit blocks, 48 on the GPU. GMRES(16) needs 14 each time.
 - **Finite elements (idea of the second agent: bilinear quads around the cell corners):** exactly symmetric, 8.9 blocks per row in place of 13, a rigid turn makes 3 to 7 times less false force, velocities within 1.5 to 4% (rms) of ours. It needs no fewer V-cycles, and more on hard steps, with CG and with GMRES. The estimate of 5 to 6 per step did not hold.
 
+### [C-MG-11] GMRES on the GPU, and Two Numbers per Vector (`Fixed` · 2026-12-29)
+- **Symbols / Files:** `SphereMgGmres.cpp`, `Gmres.slang`, `GalSweepCS`, `MgXMid`, `k_GmresSize`
+- **Reason:** Reliability (author's decision). BiCGStab loses its way in 32-bit (C-MG-10), and stopped at its own running estimate of the residual, never at the true one.
+- **The floor of 32-bit:** The first version asked for a true residual of `1e-3` and needed 160 to 400 V-cycles at order 8. The true residual stops at about `2e-3`, because rounding the velocity to 32-bit alone makes `1.4e-3` to `1.8e-3` (float64 replay, `tools/gmres_floor.py`). It is one part in `1e7` of the velocity, so it does no harm. The check therefore allows the tolerance plus a bound for this rounding.
+- **V-cycles, whole histories at order 7 (BiCGStab with C-MG-09 → GMRES), mean and most:** Inland Sea 11.1 → 8.6, 48 → 32; Rifted plateau 14.8 → 11.2, 44 → 31; Volcanic chains 16.5 → 12.0, 50 → 32; Long coasts 14.6 → 10.8, 46 → 32. Land within 0.5 points, mean crust within 0.13 km.
+- **Checks:** 0 of 16 nudged runs fail (most V-cycles 58 → 31); repeat and resume bit for bit, also with another guess of the steps; a planted fault (the update left out) stops the run.
+- **Time (RTX 5080, order 8 from 387 My, `tools/loop_time.py`):** whole step 40 to 43 ms before and after, because the GPU now waits for the side thread (39 ms of CPU work per step, 15 ms of waiting). With `--surface-delay=0`, Inland Sea 70 → 67 ms and Rifted plateau 75 → 68 ms; GMRES alone 72 and 71.
+- **Memory:** 16 + 16 kept vectors, about 200 MB at order 8.
+- **Trap:** `CopyBufferContents` copies the whole source, so a readback buffer needs the full size also for a few numbers.
+
 ### [C-PERF-01] CPU and GPU Balance of a Step (`Measured` · 2026-12-28)
 - **Case:** Order 8, Inland Sea from 387 My, one run alone, all volcano and wave dials on: 116 ms/step (107 with them off; volcanoes +7, waves +1, rock +1).
 - **GPU idle 29%** (Nsight Graphics GPU Trace, 4 steps). GPU time: solver iterations 47%, solver setup 16%, flexure 15%, lower crust flow 8%, markers 4%, edot smoothing 3%, other 9%.
@@ -639,3 +651,17 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
 - **Evidence:** `--surface-delay=0` gives the bits of the program before (37 fields, also from an old checkpoint). With the delay, repeat and resume are bit for bit (C10, C12).
 - **Ocean rows:** The solver set-up also skips ocean rows (`GalAssembleL0CS`, `GalApCS`, `GalPackHalfCS`), with the same bits.
 - **Trap:** `tools/solo_time.py` measures the whole program and gave numbers from 33 to 113 for the same code. `tools/loop_time.py` uses the clock of the step loop and two run lengths.
+
+### [C-PERF-04] Less Work on the Side Thread (`Fixed` · 2026-12-29)
+- **Symbols / Files:** `FloodLand`, `FindReceivers`, `SurfaceUpdate::findConnectedOcean`, `SolveSeaLevelForWaterVolume`, `SeaBedBelow`
+- **Problem:** With GMRES and the RTX 5080 the GPU waited 15 ms per step for the side thread (85 ms per update, 39 per step).
+- **Profile (Nsight Systems with CPU samples, 36 updates, `tools/nsys_side.py`):** flood 22 ms, rivers 19, sea level 12, connected ocean 7.5, volcanoes 6.2, heat rifts 5.8, waves 5.7. 94% is our own arithmetic; the kernel takes 2%.
+- **Fixes:**
+  1. The flood asks for its eight neighbours in one gather. Most cells have no new one.
+  2. The river receivers are found in the order of the mesh, not of the flood, because neighbours are then close in memory.
+  3. The connected ocean is the first part of the flood, so its own search is gone. The old search stays for runs without rivers and for planets without an ocean basin.
+  4. The sea level comes from Newton's method in place of 40 bisections (10 passes with 15 levels).
+- **Results (order 8 from 387 My, `tools/loop_time.py`):** Inland Sea 42 → 34 ms per step with fixes 1 to 3, → 31 with fix 4. With `--surface-delay=0`, 67 → 54 ms, so an update takes about 56 ms.
+- **Evidence:** Fixes 1 to 3 give the same bits (37 fields, order 6 for 100 My and order 8 for 3 My). Fix 4 changes the last bits of the sea level.
+- **Trap:** Nsight Systems does not find the names in our PDB. `tools/nsys_side.py` looks up the addresses with `llvm-symbolizer`. CPU samples need admin rights.
+

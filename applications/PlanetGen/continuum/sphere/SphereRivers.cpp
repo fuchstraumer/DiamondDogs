@@ -159,9 +159,14 @@ namespace
         const math::FloatVector8 perReach = math::FloatVector8::Load(stored);
         out_receiver = flood.Receiver;
 
-        for (size_t i = flood.FirstLand; i < flood.DownstreamFirst.size(); ++i)
+        // in the order of the mesh, because neighbours are then close in memory
+        for (uint32_t cell = 0u; cell < static_cast<uint32_t>(out_receiver.size()); ++cell)
         {
-            const uint32_t cell = flood.DownstreamFirst[i];
+            if (flood.LevelKm[cell] == k_FloodAtSea || flood.LevelKm[cell] == k_FloodNotReached)
+            {
+                continue;
+            }
+
             const math::IntVector8 ring = math::IntVector8::Load(&mesh.CellRing[size_t{ cell } * 8u]);
             const math::FloatVector8 around = math::FloatVector8::Gather(flood.LevelKm.data(), ring).Max(seaLevel);
             const math::FloatVector8 drop = math::FloatVector8::Replicate(flood.LevelKm[cell]) - around;
