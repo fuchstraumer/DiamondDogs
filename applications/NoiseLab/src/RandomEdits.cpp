@@ -11,7 +11,7 @@ namespace noise_lab
 
 namespace
 {
-    // Another seed for a node that has one. A node without a seed stays as it is.
+    // Writes a new seed into params if P has a Seed field (directly or under Octaves).
     template<typename P>
     void ChangeSeed(graphdoc::GraphDocument& document, const graphdoc::DocumentNode& node, uint32_t seed)
     {
@@ -23,7 +23,16 @@ namespace
         }
 
         P changed = *old;
-        changed.Octaves.Seed = seed;
+
+        if constexpr (requires(P& p) { p.Octaves.Seed; })
+        {
+            changed.Octaves.Seed = seed;
+        }
+        else
+        {
+            changed.Seed = seed;
+        }
+
         [[maybe_unused]] const graphdoc::EditResult result =
             document.SetParams(node.Id, cc::ParamsBox::Make(std::move(changed)));
     }
@@ -37,7 +46,7 @@ RandomEdits::RandomEdits(uint32_t seed) noexcept :
 void RandomEdits::EditOnce(graphdoc::GraphDocument& document)
 {
     const std::span<const graphdoc::DocumentNode> nodes = document.Nodes();
-    const int32_t action = pick(10);
+    const int32_t action = pick(11);
 
     if (!nodes.empty() && action == 0)
     {
@@ -46,7 +55,7 @@ void RandomEdits::EditOnce(graphdoc::GraphDocument& document)
         return;
     }
 
-    // an undo can take back the whole graph, and then there is nothing else to edit
+    // An undo can remove the whole graph, leaving nothing else to edit until a redo.
     if (nodes.empty() || action == 1)
     {
         document.Redo();
@@ -54,17 +63,18 @@ void RandomEdits::EditOnce(graphdoc::GraphDocument& document)
         return;
     }
 
-    // a copy: an edit moves the nodes of the document
+    // Copy because an edit mutates the document's node vector.
     const graphdoc::DocumentNode node = nodes[static_cast<size_t>(pick(static_cast<int32_t>(nodes.size())))];
     const graphdoc::NodeId other = nodes[static_cast<size_t>(pick(static_cast<int32_t>(nodes.size())))].Id;
     const std::span<const cc::Slot> slots = document.Kinds().Ops(node.Kind).Slots;
 
-    // A refused edit is fine here: it changes nothing.
+    // Refused edits are expected and leave the document unchanged.
     if (action <= 5)
     {
         const uint32_t seed = static_cast<uint32_t>(pick(1000));
         ChangeSeed<noise::FbmParams>(document, node, seed);
         ChangeSeed<noise::RidgedMultiParams>(document, node, seed);
+        ChangeSeed<noise::CellularParams>(document, node, seed);
     }
     else if (action <= 7 && !slots.empty())
     {
@@ -75,10 +85,19 @@ void RandomEdits::EditOnce(graphdoc::GraphDocument& document)
     {
         [[maybe_unused]] const graphdoc::EditResult result = document.Disconnect(node.Id, slots.front().Name);
     }
-    // without its sources a graph computes nothing, and then this tests nothing
+    // Keep source nodes alive so the graph continues to produce GPU work.
     else if (action == 9 && !slots.empty())
     {
         [[maybe_unused]] const graphdoc::EditResult result = document.RemoveNode(node.Id);
+    }
+    else if (action == 10)
+    {
+        const graphdoc::CanvasPosition moved
+        {
+            .X = node.Position.X + static_cast<float>(pick(41) - 20),
+            .Y = node.Position.Y + static_cast<float>(pick(41) - 20),
+        };
+        [[maybe_unused]] const graphdoc::EditResult result = document.MoveNode(node.Id, moved);
     }
 }
 

@@ -1,8 +1,10 @@
 #include "StarterGraph.hpp"
 #include "GraphDocument.hpp"
+#include "GraphDocumentTypes.hpp"
 #include "NoiseKinds.hpp"
 #include "ParamsBox.hpp"
 #include <cassert>
+#include <expected>
 #include <string_view>
 #include <utility>
 
@@ -15,7 +17,9 @@ namespace
     graphdoc::NodeId Add(graphdoc::GraphDocument& document, std::string_view kind, graphdoc::CanvasPosition position,
                          P params)
     {
-        const graphdoc::NodeId node = document.AddNode(kind, position).value();
+        const std::expected<graphdoc::NodeId, graphdoc::EditResult> added = document.AddNode(kind, position);
+        assert(added.has_value() && "unknown starter graph node kind");
+        const graphdoc::NodeId node = *added;
         [[maybe_unused]] const graphdoc::EditResult result =
             document.SetParams(node, cc::ParamsBox::Make(std::move(params)));
         assert(result == graphdoc::EditResult::Success && "the parameters are of another kind");

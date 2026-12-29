@@ -1,14 +1,15 @@
 #include "UiText.hpp"
 #include <algorithm>
 #include <cstddef>
-#include <vector>
+#include <string>
+#include <string_view>
 
 namespace
 {
     [[nodiscard]] bool IsUpper(char letter) noexcept;
     [[nodiscard]] bool IsLower(char letter) noexcept;
     [[nodiscard]] bool IsDigit(char letter) noexcept;
-    // "F2", "UV" and "X" keep their capitals
+    // "F2", "UV", and "X" keep their capitals.
     [[nodiscard]] bool IsSymbol(std::string_view word) noexcept;
 }
 
@@ -21,38 +22,37 @@ namespace dd::ui
             return std::string{ name };
         }
 
-        std::vector<std::string> words(1);
-
-        for (size_t index = 0; index < name.size(); ++index)
-        {
-            const char letter = name[index];
-
-            if (letter == '_')
-            {
-                words.emplace_back();
-                continue;
-            }
-
-            const char previous = index > 0 ? name[index - 1] : '\0';
-            const bool endsAWord = IsLower(previous) || IsDigit(previous);
-            const bool isBeforeLower = index + 1 < name.size() && IsLower(name[index + 1]);
-
-            if (IsUpper(letter) && (endsAWord || (IsUpper(previous) && isBeforeLower)))
-            {
-                words.emplace_back();
-            }
-
-            words.back() += letter;
-        }
-
         std::string label;
+        label.reserve(name.size() + 4);
+        size_t index = 0;
 
-        for (std::string& word : words)
+        while (index < name.size())
         {
-            if (word.empty())
+            if (name[index] == '_')
             {
+                ++index;
                 continue;
             }
+
+            const size_t wordStart = index;
+            ++index;
+
+            while (index < name.size() && name[index] != '_')
+            {
+                const char previous = name[index - 1];
+                const char letter = name[index];
+                const bool endsWord = IsLower(previous) || IsDigit(previous);
+                const bool isBeforeLower = index + 1 < name.size() && IsLower(name[index + 1]);
+
+                if (IsUpper(letter) && (endsWord || (IsUpper(previous) && isBeforeLower)))
+                {
+                    break;
+                }
+
+                ++index;
+            }
+
+            const std::string_view word = name.substr(wordStart, index - wordStart);
 
             if (!label.empty())
             {
@@ -60,11 +60,13 @@ namespace dd::ui
 
                 if (IsUpper(word.front()) && !IsSymbol(word))
                 {
-                    word.front() = static_cast<char>(word.front() - 'A' + 'a');
+                    label += static_cast<char>(word.front() - 'A' + 'a');
+                    label.append(word.substr(1));
+                    continue;
                 }
             }
 
-            label += word;
+            label.append(word);
         }
 
         return label;

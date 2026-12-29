@@ -16,14 +16,16 @@ lodestone_add_shader_cook(noise_lab_shaders
 add_dependencies(noise_lab_shaders color_pipe_shader_data)
 set_target_properties(noise_lab_shaders PROPERTIES FOLDER "Applications/NoiseLab")
 
-set(DIAMOND_DOGS_TEST_FIXTURES "${PROJECT_SOURCE_DIR}/tests/integration_tests/fixtures")
-
 add_executable(NoiseLab
     "src/main.cpp"
     "src/DocumentCanvas.cpp"
     "src/DocumentCanvas.hpp"
     "src/InspectorPanel.cpp"
     "src/InspectorPanel.hpp"
+    "src/LabApp.cpp"
+    "src/LabApp.hpp"
+    "src/LabBoot.cpp"
+    "src/LabBoot.hpp"
     "src/LabGraph.cpp"
     "src/LabGraph.hpp"
     "src/NodeInsert.cpp"
@@ -36,13 +38,12 @@ add_executable(NoiseLab
     "src/PreviewAtlas.hpp"
     "src/RandomEdits.cpp"
     "src/RandomEdits.hpp"
+    "src/ScreenCapture.cpp"
+    "src/ScreenCapture.hpp"
     "src/StarterGraph.cpp"
-    "src/StarterGraph.hpp"
-    "${DIAMOND_DOGS_TEST_FIXTURES}/WindowedBoot.cpp"
-    "${DIAMOND_DOGS_TEST_FIXTURES}/WindowedBoot.hpp")
+    "src/StarterGraph.hpp")
 target_include_directories(NoiseLab PRIVATE
     "${CMAKE_CURRENT_BINARY_DIR}/cooked"
-    "${DIAMOND_DOGS_TEST_FIXTURES}"
     "${PROJECT_SOURCE_DIR}/modules/PlatformSystem/include")
 target_compile_definitions(NoiseLab PRIVATE
     "NOMINMAX"
@@ -56,6 +57,7 @@ target_link_libraries(NoiseLab PRIVATE
     graph_document_gpu
     imgui_loom
     imgui_module
+    input_system
     loom_vulkan
     loom_vulkan_platform
     noise_kinds

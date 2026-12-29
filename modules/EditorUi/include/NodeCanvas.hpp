@@ -2,6 +2,8 @@
 #ifndef DIAMOND_DOGS_EDITOR_UI_NODE_CANVAS_HPP
 #define DIAMOND_DOGS_EDITOR_UI_NODE_CANVAS_HPP
 #include "CanvasGeometry.hpp"
+#include "containers/DenseHashMap.hpp"
+#include "containers/SmallVector.hpp"
 #include <cstdint>
 #include <optional>
 #include <span>
@@ -122,19 +124,34 @@ namespace dd::ui
 
         struct FrameInput;
 
-        void handleInput(const CanvasGraph& graph, CanvasHost& host, const FrameInput& input);
+        void rebuildNodeIndex(const CanvasGraph& graph);
+        [[nodiscard]] const CanvasNode* findIndexedNode(const CanvasGraph& graph, uint64_t id) const noexcept;
+        void addSelected(uint64_t node);
+        void handleInput(const CanvasGraph& graph, CanvasHost& host, FrameInput& input);
         void startLeftDrag(const CanvasGraph& graph, const FrameInput& input);
         void continueDrag(const CanvasGraph& graph, CanvasHost& host, const FrameInput& input);
+        void continuePan(const CanvasGraph& graph, CanvasHost& host, const FrameInput& input, Pan& pan);
+        void continueMove(const CanvasGraph& graph, CanvasHost& host, const FrameInput& input, MoveSelection& move,
+                          bool is_released);
+        void continueBoxSelect(const CanvasGraph& graph, const FrameInput& input, const BoxSelect& box,
+                               bool is_released);
+        void continueWire(const CanvasGraph& graph, CanvasHost& host, const FrameInput& input, const DragWire& drag,
+                          bool is_released);
         void finishWire(const CanvasGraph& graph, CanvasHost& host, const FrameInput& input, const DragWire& drag);
-        void drawGraph(const CanvasGraph& graph, const CanvasHost& host, const FrameInput& input) const;
+        void drawGraph(const CanvasGraph& graph, const CanvasHost& host, const FrameInput& input);
         void drawDraggedWire(const CanvasGraph& graph, const CanvasHost& host, const FrameInput& input,
                              const DragWire& drag) const;
         [[nodiscard]] bool isSelected(uint64_t node) const noexcept;
 
         CanvasView view;
+        // Kept sorted for O(log S) lookup during draw and drag.
         std::vector<uint64_t> selection;
         Interaction interaction;
         bool fitPending{ true };
+        // Per-frame lookup tables reused across frames to avoid O(N*W) scans and steady-state allocations.
+        foundation::DenseHashMap<uint64_t, int32_t> frameNodeIndex;
+        foundation::SmallVector<uint64_t, 64> inputConnectedMasks;
+        foundation::SmallVector<uint64_t, 64> outputConnectedMasks;
     };
 }
 

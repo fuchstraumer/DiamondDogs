@@ -23,6 +23,7 @@ namespace noise_lab
 inline constexpr loom::FrameTargetKey k_Screen{ "NoiseLab.Screen" };
 inline constexpr loom::PassKey k_PreviewPass{ "NoiseLab.Preview" };
 inline constexpr loom::PassKey k_UiPass{ "NoiseLab.Ui" };
+inline constexpr int32_t k_LabAppImageCount{ 1 };
 inline constexpr loom::ResourceKey<loom::Image> k_PreviewAtlas{ "NoiseLab.PreviewAtlas" };
 inline constexpr std::array<loom::ResourceKey<loom::Image>, 8> k_PreviewSources
 {

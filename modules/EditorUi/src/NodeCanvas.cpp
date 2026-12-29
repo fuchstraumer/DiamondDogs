@@ -59,7 +59,8 @@ namespace dd::ui
             void Pin(CanvasPoint center, uint32_t color, uint32_t hole, bool filled, float radius) const;
             void Text(TextRole role, const Rect& bounds, uint32_t color, std::string_view text, float align_x) const;
             void WrappedText(TextRole role, const Rect& bounds, uint32_t color, std::string_view text) const;
-            void Node(const CanvasGraph& graph, const CanvasNode& node, bool selected) const;
+            void Node(const CanvasGraph& graph, const CanvasNode& node, bool selected, uint64_t input_connected_mask,
+                      uint64_t output_connected_mask) const;
 
         private:
             [[nodiscard]] std::optional<ResolvedFont> fontOf(TextRole role) const noexcept;
@@ -73,9 +74,11 @@ namespace dd::ui
 
     void NodeCanvas::Draw(const char* id, const CanvasGraph& graph, CanvasHost& host)
     {
-        const auto isGone = [&graph](uint64_t node)
+        rebuildNodeIndex(graph);
+
+        const auto isGone = [this](uint64_t node)
         {
-            return FindNode(graph.Nodes, node) == nullptr;
+            return !frameNodeIndex.contains(node);
         };
         std::erase_if(selection, isGone);
 
@@ -111,7 +114,7 @@ namespace dd::ui
 
         input.Mouse = view.ToCanvas(input.MousePixel, input.AreaMin, input.Scale);
         handleInput(graph, host, input);
-        // the pan and the zoom move the canvas below the mouse
+        // Pan and zoom move the canvas under the cursor; refresh canvas-space mouse before drawing.
         input.Mouse = view.ToCanvas(input.MousePixel, input.AreaMin, input.Scale);
         drawGraph(graph, host, input);
     }
@@ -141,6 +144,9 @@ namespace dd::ui
     void NodeCanvas::Select(std::span<const uint64_t> nodes)
     {
         selection.assign(nodes.begin(), nodes.end());
+        std::ranges::sort(selection);
+        const auto duplicates = std::ranges::unique(selection);
+        selection.erase(duplicates.begin(), duplicates.end());
     }
 
     bool NodeCanvas::IsDragging() const noexcept
@@ -148,13 +154,47 @@ namespace dd::ui
         return !std::holds_alternative<Idle>(interaction);
     }
 
-    void NodeCanvas::handleInput(const CanvasGraph& graph, CanvasHost& host, const FrameInput& input)
+    void NodeCanvas::rebuildNodeIndex(const CanvasGraph& graph)
+    {
+        frameNodeIndex.clear();
+        frameNodeIndex.reserve(graph.Nodes.size());
+
+        for (int32_t index = 0; index < static_cast<int32_t>(graph.Nodes.size()); ++index)
+        {
+            frameNodeIndex.try_emplace(graph.Nodes[static_cast<size_t>(index)].Id, index);
+        }
+    }
+
+    const CanvasNode* NodeCanvas::findIndexedNode(const CanvasGraph& graph, uint64_t id) const noexcept
+    {
+        const auto found = frameNodeIndex.find(id);
+
+        if (found == frameNodeIndex.end())
+        {
+            return nullptr;
+        }
+
+        return &graph.Nodes[static_cast<size_t>(found->second)];
+    }
+
+    void NodeCanvas::addSelected(uint64_t node)
+    {
+        const auto pos = std::ranges::lower_bound(selection, node);
+
+        if (pos == selection.end() || *pos != node)
+        {
+            selection.insert(pos, node);
+        }
+    }
+
+    void NodeCanvas::handleInput(const CanvasGraph& graph, CanvasHost& host, FrameInput& input)
     {
         const ImGuiIO& io = ImGui::GetIO();
 
         if (input.Hovered && io.MouseWheel != 0.0f)
         {
             view.ZoomAt(input.MousePixel, std::pow(k_WheelStep, io.MouseWheel), input.AreaMin, input.Scale);
+            input.Mouse = view.ToCanvas(input.MousePixel, input.AreaMin, input.Scale);
         }
 
         if (IsDragging())
@@ -251,7 +291,7 @@ namespace dd::ui
                 selection.clear();
             }
 
-            selection.push_back(node->Id);
+            addSelected(node->Id);
         }
 
         interaction = MoveSelection{ .Start = input.Mouse, .Offset = {}, .Clicked = extends ? 0u : node->Id };
@@ -259,33 +299,9 @@ namespace dd::ui
 
     void NodeCanvas::continueDrag(const CanvasGraph& graph, CanvasHost& host, const FrameInput& input)
     {
-        const ImGuiIO& io = ImGui::GetIO();
-
         if (Pan* const pan = std::get_if<Pan>(&interaction))
         {
-            pan->HasMoved = pan->HasMoved || ImGui::IsMouseDragPastThreshold(pan->Button);
-
-            if (!ImGui::IsMouseDown(pan->Button))
-            {
-                const bool isClick = pan->Button == ImGuiMouseButton_Right && !pan->HasMoved;
-                interaction = Idle{};
-
-                if (isClick)
-                {
-                    const CanvasNode* const node = NodeAt(graph.Nodes, input.Mouse);
-                    host.Push(MenuRequest
-                    {
-                        .Position = input.Mouse,
-                        .Node = node != nullptr ? node->Id : 0u,
-                        .WireFrom = std::nullopt,
-                    });
-                }
-            }
-            else if (pan->HasMoved)
-            {
-                view.Origin.X -= io.MouseDelta.x / (view.Zoom * input.Scale);
-                view.Origin.Y -= io.MouseDelta.y / (view.Zoom * input.Scale);
-            }
+            continuePan(graph, host, input, *pan);
 
             return;
         }
@@ -294,78 +310,123 @@ namespace dd::ui
 
         if (MoveSelection* const move = std::get_if<MoveSelection>(&interaction))
         {
-            move->HasMoved = move->HasMoved || ImGui::IsMouseDragPastThreshold(ImGuiMouseButton_Left);
-            move->Offset = move->HasMoved ? CanvasPoint{ input.Mouse.X - move->Start.X, input.Mouse.Y - move->Start.Y }
-                                          : CanvasPoint{};
-
-            if (!isReleased)
-            {
-                return;
-            }
-
-            const MoveSelection finished = *move;
-            interaction = Idle{};
-
-            if (finished.HasMoved)
-            {
-                MoveNodesRequest request;
-
-                for (const uint64_t id : selection)
-                {
-                    // whole units, so that a file with positions stays easy to compare
-                    const CanvasPoint position = FindNode(graph.Nodes, id)->Position;
-                    request.Moves.push_back(NodeMove
-                    {
-                        .Node = id,
-                        .Position = CanvasPoint{ std::round(position.X + finished.Offset.X),
-                                                 std::round(position.Y + finished.Offset.Y) },
-                    });
-                }
-
-                host.Push(std::move(request));
-            }
-            else if (finished.Clicked != 0u)
-            {
-                selection.assign(1u, finished.Clicked);
-            }
+            continueMove(graph, host, input, *move, isReleased);
 
             return;
         }
 
         if (const BoxSelect* const box = std::get_if<BoxSelect>(&interaction))
         {
-            const Rect area{ std::min(box->Start.X, input.Mouse.X), std::min(box->Start.Y, input.Mouse.Y),
-                             std::max(box->Start.X, input.Mouse.X), std::max(box->Start.Y, input.Mouse.Y) };
-            selection = box->Before;
-
-            for (const CanvasNode& node : graph.Nodes)
-            {
-                const Rect bounds = NodeBounds(node);
-                const bool touches = bounds.MinX < area.MaxX && bounds.MaxX > area.MinX && bounds.MinY < area.MaxY &&
-                                     bounds.MaxY > area.MinY;
-
-                if (touches && !isSelected(node.Id))
-                {
-                    selection.push_back(node.Id);
-                }
-            }
-
-            if (isReleased)
-            {
-                interaction = Idle{};
-            }
+            continueBoxSelect(graph, input, *box, isReleased);
 
             return;
         }
 
         const DragWire drag = std::get<DragWire>(interaction);
+        continueWire(graph, host, input, drag, isReleased);
+    }
 
-        // the application removed the node while the author held the wire
-        if (FindNode(graph.Nodes, drag.Fixed.Node) == nullptr)
+    void NodeCanvas::continuePan(const CanvasGraph& graph, CanvasHost& host, const FrameInput& input, Pan& pan)
+    {
+        const ImGuiIO& io = ImGui::GetIO();
+        pan.HasMoved = pan.HasMoved || ImGui::IsMouseDragPastThreshold(pan.Button);
+
+        if (!ImGui::IsMouseDown(pan.Button))
+        {
+            const bool isClick = pan.Button == ImGuiMouseButton_Right && !pan.HasMoved;
+            interaction = Idle{};
+
+            if (isClick)
+            {
+                const CanvasNode* const node = NodeAt(graph.Nodes, input.Mouse);
+                host.Push(MenuRequest
+                {
+                    .Position = input.Mouse,
+                    .Node = node != nullptr ? node->Id : 0u,
+                    .WireFrom = std::nullopt,
+                });
+            }
+        }
+        else if (pan.HasMoved)
+        {
+            view.Origin.X -= io.MouseDelta.x / (view.Zoom * input.Scale);
+            view.Origin.Y -= io.MouseDelta.y / (view.Zoom * input.Scale);
+        }
+    }
+
+    void NodeCanvas::continueMove(const CanvasGraph& graph, CanvasHost& host, const FrameInput& input,
+                                  MoveSelection& move, bool is_released)
+    {
+        move.HasMoved = move.HasMoved || ImGui::IsMouseDragPastThreshold(ImGuiMouseButton_Left);
+        move.Offset = move.HasMoved ? CanvasPoint{ input.Mouse.X - move.Start.X, input.Mouse.Y - move.Start.Y }
+                                    : CanvasPoint{};
+
+        if (!is_released)
+        {
+            return;
+        }
+
+        const MoveSelection finished = move;
+        interaction = Idle{};
+
+        if (finished.HasMoved)
+        {
+            MoveNodesRequest request;
+            request.Moves.reserve(selection.size());
+
+            for (const uint64_t id : selection)
+            {
+                // Round to integer canvas units so serialized positions stay diff-friendly.
+                const CanvasPoint position = findIndexedNode(graph, id)->Position;
+                request.Moves.push_back(NodeMove
+                {
+                    .Node = id,
+                    .Position = CanvasPoint{ std::round(position.X + finished.Offset.X),
+                                             std::round(position.Y + finished.Offset.Y) },
+                });
+            }
+
+            host.Push(std::move(request));
+        }
+        else if (finished.Clicked != 0u)
+        {
+            selection.assign(1u, finished.Clicked);
+        }
+    }
+
+    void NodeCanvas::continueBoxSelect(const CanvasGraph& graph, const FrameInput& input, const BoxSelect& box,
+                                       bool is_released)
+    {
+        const Rect area{ std::min(box.Start.X, input.Mouse.X), std::min(box.Start.Y, input.Mouse.Y),
+                         std::max(box.Start.X, input.Mouse.X), std::max(box.Start.Y, input.Mouse.Y) };
+        selection = box.Before;
+
+        for (const CanvasNode& node : graph.Nodes)
+        {
+            const Rect bounds = NodeBounds(node);
+            const bool touches = bounds.MinX < area.MaxX && bounds.MaxX > area.MinX && bounds.MinY < area.MaxY &&
+                                 bounds.MaxY > area.MinY;
+
+            if (touches)
+            {
+                addSelected(node.Id);
+            }
+        }
+
+        if (is_released)
         {
             interaction = Idle{};
         }
-        else if (isReleased)
+    }
+
+    void NodeCanvas::continueWire(const CanvasGraph& graph, CanvasHost& host, const FrameInput& input,
+                                  const DragWire& drag, bool is_released)
+    {
+        if (findIndexedNode(graph, drag.Fixed.Node) == nullptr)
+        {
+            interaction = Idle{};
+        }
+        else if (is_released)
         {
             interaction = Idle{};
             finishWire(graph, host, input, drag);
@@ -410,7 +471,7 @@ namespace dd::ui
         }
     }
 
-    void NodeCanvas::drawGraph(const CanvasGraph& graph, const CanvasHost& host, const FrameInput& input) const
+    void NodeCanvas::drawGraph(const CanvasGraph& graph, const CanvasHost& host, const FrameInput& input)
     {
         const UiColors& colors = CurrentTheme().Colors;
         ImDrawList& list = *ImGui::GetWindowDrawList();
@@ -421,7 +482,10 @@ namespace dd::ui
         list.AddRectFilled(areaMin, areaMax, colors.Chrome);
         painter.Dots(input.Width, input.Height, colors.LineWeak);
 
-        // the drag in progress is only on the screen: the document hears of it at the release
+        inputConnectedMasks.assign(graph.Nodes.size(), 0u);
+        outputConnectedMasks.assign(graph.Nodes.size(), 0u);
+
+        // Active drags only offset visual positions; the host receives one request on release.
         const MoveSelection* const move = std::get_if<MoveSelection>(&interaction);
         const DragWire* const wireDrag = std::get_if<DragWire>(&interaction);
         const auto shownNode = [this, move](const CanvasNode& node)
@@ -439,31 +503,54 @@ namespace dd::ui
 
         for (const CanvasWire& wire : graph.Wires)
         {
-            const CanvasNode* const from = FindNode(graph.Nodes, wire.FromNode);
-            const CanvasNode* const to = FindNode(graph.Nodes, wire.ToNode);
-            const bool isHeld = wireDrag != nullptr && wireDrag->Taken.has_value() && *wireDrag->Taken == wire;
+            const auto fromIter = frameNodeIndex.find(wire.FromNode);
+            const auto toIter = frameNodeIndex.find(wire.ToNode);
 
-            if (from == nullptr || to == nullptr || isHeld)
+            if (fromIter == frameNodeIndex.end() || toIter == frameNodeIndex.end())
             {
                 continue;
             }
 
-            const uint32_t color = PinColorOf(*from, PinSide::Output, wire.Output);
+            const size_t fromIndex = static_cast<size_t>(fromIter->second);
+            const size_t toIndex = static_cast<size_t>(toIter->second);
+
+            if (wire.Output >= 0 && wire.Output < 64)
+            {
+                outputConnectedMasks[fromIndex] |= uint64_t{ 1 } << wire.Output;
+            }
+
+            if (wire.Input >= 0 && wire.Input < 64)
+            {
+                inputConnectedMasks[toIndex] |= uint64_t{ 1 } << wire.Input;
+            }
+
+            const bool isHeld = wireDrag != nullptr && wireDrag->Taken.has_value() && *wireDrag->Taken == wire;
+
+            if (isHeld)
+            {
+                continue;
+            }
+
+            const CanvasNode& from = graph.Nodes[fromIndex];
+            const CanvasNode& to = graph.Nodes[toIndex];
+            const uint32_t color = PinColorOf(from, PinSide::Output, wire.Output);
             const bool isLit = isSelected(wire.FromNode) || isSelected(wire.ToNode);
-            painter.Curve(PinPosition(shownNode(*from), PinSide::Output, wire.Output),
-                          PinPosition(shownNode(*to), PinSide::Input, wire.Input), WithAlpha(color, isLit ? 1.0f : 0.6f));
+            painter.Curve(PinPosition(shownNode(from), PinSide::Output, wire.Output),
+                          PinPosition(shownNode(to), PinSide::Input, wire.Input), WithAlpha(color, isLit ? 1.0f : 0.6f));
         }
 
-        for (const CanvasNode& node : graph.Nodes)
+        for (size_t index = 0; index < graph.Nodes.size(); ++index)
         {
-            painter.Node(graph, shownNode(node), isSelected(node.Id));
+            const CanvasNode& node = graph.Nodes[index];
+            painter.Node(graph, shownNode(node), isSelected(node.Id), inputConnectedMasks[index],
+                         outputConnectedMasks[index]);
         }
 
         if (graph.Loose.has_value())
         {
             const PinRef& fixed = graph.Loose->Fixed;
 
-            if (const CanvasNode* const node = FindNode(graph.Nodes, fixed.Node); node != nullptr)
+            if (const CanvasNode* const node = findIndexedNode(graph, fixed.Node); node != nullptr)
             {
                 const CanvasPoint pin = PinPosition(*node, fixed.Side, fixed.Index);
                 const bool isFromOutput = fixed.Side == PinSide::Output;
@@ -491,7 +578,7 @@ namespace dd::ui
     void NodeCanvas::drawDraggedWire(const CanvasGraph& graph, const CanvasHost& host, const FrameInput& input,
                                      const DragWire& drag) const
     {
-        const CanvasNode* const fixedNode = FindNode(graph.Nodes, drag.Fixed.Node);
+        const CanvasNode* const fixedNode = findIndexedNode(graph, drag.Fixed.Node);
 
         if (fixedNode == nullptr)
         {
@@ -514,8 +601,8 @@ namespace dd::ui
 
         if (attempt.Request.has_value())
         {
-            // the end snaps to the pin, so the author sees which one takes it
-            const CanvasNode& target = *FindNode(graph.Nodes, attempt.Target.Node);
+            // Snap the loose end to the candidate pin for visual confirmation.
+            const CanvasNode& target = *findIndexedNode(graph, attempt.Target.Node);
             loose = PinPosition(target, attempt.Target.Side, attempt.Target.Index);
             painter.Pin(loose, color, colors.Surface, true, k_CanvasPinRadius * 1.6f);
         }
@@ -526,7 +613,7 @@ namespace dd::ui
 
     bool NodeCanvas::isSelected(uint64_t node) const noexcept
     {
-        return std::ranges::contains(selection, node);
+        return std::ranges::binary_search(selection, node);
     }
 
     namespace
@@ -710,7 +797,8 @@ namespace dd::ui
                           bottomRight.x - topLeft.x, &clip);
         }
 
-        void CanvasPainter::Node(const CanvasGraph& graph, const CanvasNode& node, bool selected) const
+        void CanvasPainter::Node(const CanvasGraph& graph, const CanvasNode& node, bool selected,
+                                 uint64_t input_connected_mask, uint64_t output_connected_mask) const
         {
             const UiTheme& theme = CurrentTheme();
             const UiColors& colors = theme.Colors;
@@ -733,7 +821,7 @@ namespace dd::ui
                 if (node.Picture->Texture != 0u)
                 {
                     const Rect& uv = node.Picture->Uv;
-                    // an old picture stays while a new one is made, and is dim when it no longer belongs to the node
+                    // Keep stale previews dimmed while a node is incomplete or failed.
                     const uint32_t tint = hasProblem ? IM_COL32(255, 255, 255, 50) : IM_COL32_WHITE;
                     list->AddImage(static_cast<ImTextureID>(node.Picture->Texture), At({ picture.MinX, picture.MinY }),
                                    At({ picture.MaxX, picture.MaxY }), ImVec2{ uv.MinX, uv.MinY },
@@ -746,13 +834,16 @@ namespace dd::ui
                 WrappedText(TextRole::Note, MessageBounds(node), problemColor, node.Message);
             }
 
-            const auto drawPins = [this, &graph, &node, &colors, &body](PinSide side, std::span<const CanvasPin> pins)
+            const auto drawPins = [this, &graph, &node, &colors, &body](PinSide side, std::span<const CanvasPin> pins,
+                                                                        uint64_t connected_mask)
             {
                 for (int32_t index = 0; index < static_cast<int32_t>(pins.size()); ++index)
                 {
                     const CanvasPin& pin = pins[static_cast<size_t>(index)];
                     const CanvasPoint center = PinPosition(node, side, index);
-                    const bool isConnected = IsConnected(graph, PinRef{ .Node = node.Id, .Side = side, .Index = index });
+                    const bool isConnected = index < 64
+                        ? (connected_mask & (uint64_t{ 1 } << index)) != 0u
+                        : IsConnected(graph, PinRef{ .Node = node.Id, .Side = side, .Index = index });
                     const float halfRow = k_CanvasPinRowHeight * 0.5f;
                     const float middle = (body.MinX + body.MaxX) * 0.5f;
                     const float inset = k_CanvasNodePadding + 2.0f;
@@ -773,8 +864,8 @@ namespace dd::ui
                 Outline(body, node.State == CanvasNodeState::Failed ? colors.Warning : colors.LineWeak, radius, 1.0f);
             }
 
-            drawPins(PinSide::Input, node.Inputs);
-            drawPins(PinSide::Output, node.Outputs);
+            drawPins(PinSide::Input, node.Inputs, input_connected_mask);
+            drawPins(PinSide::Output, node.Outputs, output_connected_mask);
 
             if (node.State == CanvasNodeState::Working)
             {

@@ -6,8 +6,8 @@
 #include "Inspector.hpp"
 #include "ParamsBox.hpp"
 #include <cstdint>
-#include <map>
 #include <span>
+#include <vector>
 
 namespace dd::ui
 {
@@ -44,7 +44,8 @@ private:
 
     graphdoc::GraphDocument* document{ nullptr };
     ParameterEdits* edits{ nullptr };
-    std::map<cc::KindId, cc::ParamsBox> defaults;
+    // Dense table indexed by kind.Value - 1 (KindIds are sequential 1..Count).
+    std::vector<cc::ParamsBox> defaults;
     cc::ParamsBox defaultSettings;
     dd::ui::WidgetRegistry widgets;
     dd::ui::Inspector inspector;

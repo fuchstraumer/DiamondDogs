@@ -1,12 +1,18 @@
 #include "InspectorPanel.hpp"
 #include "CanvasGeometry.hpp"
+#include "ContentTypes.hpp"
 #include "GraphDocument.hpp"
+#include "GraphDocumentTypes.hpp"
+#include "Inspector.hpp"
 #include "KindRegistry.hpp"
 #include "ParameterEdits.hpp"
 #include "UiControls.hpp"
+#include "content/JsonDecode.hpp"
 #include "reflect/TypeInfo.hpp"
+#include <cstdint>
 #include <imgui.h>
 #include <format>
+#include <span>
 #include <utility>
 
 namespace noise_lab
@@ -20,12 +26,13 @@ InspectorPanel::InspectorPanel(graphdoc::GraphDocument& document, ParameterEdits
 {
     widgets.RegisterBuiltins();
     const cc::KindRegistry& kinds = document.Kinds();
+    defaults.reserve(kinds.Count());
 
     for (uint32_t value = 1; value <= kinds.Count(); ++value)
     {
         const cc::KindId kind{ value };
         cc::ParamsDecode decoded = kinds.Ops(kind).DecodeParams("{}", foundation::content::DecodeOptions{});
-        defaults.emplace(kind, std::move(decoded.Params));
+        defaults.push_back(std::move(decoded.Params));
     }
 }
 
@@ -86,7 +93,7 @@ void InspectorPanel::drawNode(uint64_t node, const dd::ui::CanvasNode* shown)
         return;
     }
 
-    inspector.DrawErased(node, "", type, found->Params.Data(), defaults.at(found->Kind).Data(), proposals,
+    inspector.DrawErased(node, "", type, found->Params.Data(), defaults[found->Kind.Value - 1u].Data(), proposals,
                          dd::ui::k_NoDecorator);
 }
 

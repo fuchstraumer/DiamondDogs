@@ -1,8 +1,12 @@
 #include "PreviewAtlas.hpp"
 #include "Executor.hpp"
+#include "ExecutorTypes.hpp"
 #include "FramePlan.hpp"
 #include "GpuBatch.hpp"
+#include "GpuKindTypes.hpp"
 #include "GraphDocument.hpp"
+#include "GraphDocumentTypes.hpp"
+#include "ImageDataFormats.hpp"
 #include "LabGraph.hpp"
 #include "LiveGraph.hpp"
 #include "LoomGraph.hpp"
@@ -11,9 +15,13 @@
 #include "ResourceFuture.hpp"
 #include "ResourceTypes.hpp"
 #include "RhiResourceFlags.hpp"
+#include "UiLayout.hpp"
 #include <algorithm>
 #include <array>
+#include <cstddef>
+#include <cstdint>
 #include <iostream>
+#include <optional>
 #include <span>
 
 namespace noise_lab
@@ -76,11 +84,17 @@ void PreviewAtlas::Destroy()
 void PreviewAtlas::Update(const graphdoc::GraphDocument& document, const graphdoc::LiveGraph& live,
                           const cc::Executor& executor, const cc::GpuBatch& batch)
 {
-    const auto isGone = [&document](const auto& entry)
+    for (auto iter = tiles.begin(); iter != tiles.end();)
     {
-        return document.Find(entry.first) == nullptr;
-    };
-    std::erase_if(tiles, isGone);
+        if (document.Find(iter->first) == nullptr)
+        {
+            iter = tiles.erase(iter);
+        }
+        else
+        {
+            ++iter;
+        }
+    }
 
     if (isTriggered)
     {
@@ -260,14 +274,17 @@ void PreviewAtlas::setParams()
 
 std::optional<int32_t> PreviewAtlas::freeTile() const
 {
-    for (int32_t index = 0; index < k_PreviewTilesPerRow * k_PreviewTileRows; ++index)
-    {
-        const auto isTaken = [index](const auto& entry)
-        {
-            return entry.second.Index == index;
-        };
+    constexpr int32_t k_TileCount = k_PreviewTilesPerRow * k_PreviewTileRows;
+    std::array<bool, static_cast<size_t>(k_TileCount)> occupied{};
 
-        if (std::ranges::none_of(tiles, isTaken))
+    for (const auto& entry : tiles)
+    {
+        occupied[static_cast<size_t>(entry.second.Index)] = true;
+    }
+
+    for (int32_t index = 0; index < k_TileCount; ++index)
+    {
+        if (!occupied[static_cast<size_t>(index)])
         {
             return index;
         }

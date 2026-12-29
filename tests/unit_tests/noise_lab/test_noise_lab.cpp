@@ -144,6 +144,17 @@ TEST_F(NoiseLabTest, ARefusedEditAndAGoneNodeChangeNothing)
     EXPECT_FALSE(document.IsStepOpen());
 }
 
+TEST_F(NoiseLabTest, NullRepairCallbackAppliesEditsSafely)
+{
+    noise_lab::ParameterEdits plainEdits{ document, nullptr };
+    const NodeId node = Add("doc.Scale");
+    const EditProposal proposal{ .TargetId = node.Value, .Path = "Factor", .Commit = CommitKind::Commit,
+                                 .Value = int64_t{ 11 } };
+    plainEdits.Apply(std::span{ &proposal, 1u }, false);
+    EXPECT_EQ(FactorOf(node), 11);
+    EXPECT_FALSE(document.IsStepOpen());
+}
+
 TEST_F(NoiseLabTest, ANodeGoesToTheLooseWire)
 {
     const NodeId source = Add("doc.Split");

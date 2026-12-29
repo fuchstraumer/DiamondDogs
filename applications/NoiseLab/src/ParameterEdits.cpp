@@ -58,7 +58,10 @@ void ParameterEdits::applyOne(const dd::ui::EditProposal& proposal)
         return;
     }
 
-    repair(before, edited);
+    if (repair != nullptr)
+    {
+        repair(before, edited);
+    }
 
     if (hasStep && stepTarget != proposal.TargetId)
     {

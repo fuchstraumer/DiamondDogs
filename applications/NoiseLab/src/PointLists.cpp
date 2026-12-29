@@ -33,29 +33,32 @@ namespace
 
 void PlaceNewPoint(const cc::ParamsBox& before, cc::ParamsBox& edited)
 {
-    if (const noise::CurveParams* const curve = before.As<noise::CurveParams>(); curve != nullptr)
+    if (const noise::CurveParams* const oldCurve = before.As<noise::CurveParams>(); oldCurve != nullptr)
     {
-        if (edited.As<noise::CurveParams>()->Points.size() == curve->Points.size() + 1 && curve->Points.size() >= 2)
+        noise::CurveParams* const curve = static_cast<noise::CurveParams*>(edited.MutableData());
+
+        if (curve->Points.size() == oldCurve->Points.size() + 1 && oldCurve->Points.size() >= 2)
         {
-            noise::CurveParams changed = *curve;
-            const size_t gap = WidestGap(changed.Points, [](const noise::ControlPoint& point) { return point.Input; });
-            const noise::ControlPoint left = changed.Points[gap];
-            const noise::ControlPoint right = changed.Points[gap + 1];
+            // Drop the default-appended element and insert the midpoint of the widest Input gap.
+            curve->Points.pop_back();
+            const size_t gap = WidestGap(curve->Points, [](const noise::ControlPoint& point) { return point.Input; });
+            const noise::ControlPoint left = curve->Points[gap];
+            const noise::ControlPoint right = curve->Points[gap + 1];
             const noise::ControlPoint middle{ .Input = (left.Input + right.Input) * 0.5f,
                                               .Output = (left.Output + right.Output) * 0.5f };
-            changed.Points.insert(changed.Points.begin() + static_cast<std::ptrdiff_t>(gap) + 1, middle);
-            edited = cc::ParamsBox::Make(std::move(changed));
+            curve->Points.insert(curve->Points.begin() + static_cast<std::ptrdiff_t>(gap) + 1, middle);
         }
     }
-    else if (const noise::TerraceParams* const terrace = before.As<noise::TerraceParams>(); terrace != nullptr)
+    else if (const noise::TerraceParams* const oldTerrace = before.As<noise::TerraceParams>(); oldTerrace != nullptr)
     {
-        if (edited.As<noise::TerraceParams>()->Levels.size() == terrace->Levels.size() + 1 && terrace->Levels.size() >= 2)
+        noise::TerraceParams* const terrace = static_cast<noise::TerraceParams*>(edited.MutableData());
+
+        if (terrace->Levels.size() == oldTerrace->Levels.size() + 1 && oldTerrace->Levels.size() >= 2)
         {
-            noise::TerraceParams changed = *terrace;
-            const size_t gap = WidestGap(changed.Levels, [](float level) { return level; });
-            const float middle = (changed.Levels[gap] + changed.Levels[gap + 1]) * 0.5f;
-            changed.Levels.insert(changed.Levels.begin() + static_cast<std::ptrdiff_t>(gap) + 1, middle);
-            edited = cc::ParamsBox::Make(std::move(changed));
+            terrace->Levels.pop_back();
+            const size_t gap = WidestGap(terrace->Levels, [](float level) { return level; });
+            const float middle = (terrace->Levels[gap] + terrace->Levels[gap + 1]) * 0.5f;
+            terrace->Levels.insert(terrace->Levels.begin() + static_cast<std::ptrdiff_t>(gap) + 1, middle);
         }
     }
 }

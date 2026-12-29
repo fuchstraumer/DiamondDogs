@@ -40,7 +40,7 @@ Do not copy those documents here. `docs/audit.md` gets one pointer line per sess
 - **Design scope can grow; build scope needs a consumer** (her words on 2026-11-06, in the plan section "Beyond
   content"). Since 2026-12-28 the first consumer is the noise graph editor (section 11). PlanetGen's long runs come later.
 
-## 3. State (2026-12-28, on the laptop, branch `workstream1` at `ca05306a`)
+## 3. State (2026-12-28, on the laptop, branch `workstream1` at `68ccd270`)
 
 ### Resume here
 
@@ -50,10 +50,24 @@ Do not copy those documents here. `docs/audit.md` gets one pointer line per sess
    - `LiveGraph::Refusal()` keeps the reason of a refusal until an edit works. A refused graph is not tried again without an edit.
    - `GpuProgramHold` is a counted handle (`IsValid()`, `Id()`). Destroy every hold, so also every `GpuGraphBinder`, before the `GpuBatch`.
    - A program's shape is its GPU nodes only (`HISTORY.md`, CC-GPU-08).
-1. **Step 2 of NoiseLab is built (2026-12-28), not committed; she reviews it.** Apply her review first if she has one. It has the menu that adds nodes, the panel with the Inspector, and the graph's area. The same round has the fixes of a
-   review by the Curator agent: `GpuBatch::AddReader`, the order of the pending values, the canvas, one list of the noise kinds, the ImGui slots. Her paste of that review ended inside its last item (`ImGuiLoomRenderer`, `Attach()`).
-   - **Next: step 3, save and load with positions, and autosave.** Then the path to `complexplanet`: section 12, with three questions for her.
-   - **Known:** previews cut off values outside -1 to 1; wires can pass behind nodes; a typed value stops at the end of its slider; the menu does nothing on a node; `k_MaxConsumerTimelines` drops values without a word (RhiResources is another agent's: tell her).
+1. **Build step 3 of NoiseLab: save, load and autosave.** She said on 2026-12-28: "when you come back, we'll proceed wth step 3 of the core noiselab work, since getting all of this shored up will make the complexplanet demo easier". Step 1 is
+   committed (`68ccd270`), and step 2 with the Curator's fixes is staged by her: check `git log`, and apply review notes first if she has some. Facts and proposals (checked by reading, nothing is built):
+   - **What `cc` has:** `ReadGraphJson` and `WriteGraphJson` (schema `cc.AuthoredGraph` v1: names, kinds, params, edges; it accepts unfinished graphs), `SaveGraphFile` (atomic: the file is always the old one or the whole new one), and
+     `GraphAutosave` (once a second, `SaveNow` at exit). None of them knows positions, node ids, graph settings or the view.
+   - **Proposal: the document gets its own file format, in `modules/GraphDocument`,** and `cc`'s schema stays as it is. A saved document is editing-domain data, as is a position. It stores nodes (id, kind, params, position), wires, and settings,
+     with a schema name and a version. The view and the selection are not part of the graph: leave them out, and fit the view after a load. Reuse the atomic write; `GraphAutosave` takes a `cc::GraphFile`, so it needs a form that takes text.
+   - **Text that diffs well** (she values this): a fixed order (by id), one node in a few lines, no churn in files that did not change. Test: load then save gives the same bytes.
+   - **Rules to decide while building:** a load makes a new document (ids kept, `lastId` continues, undo empty); an unknown kind, a missing field or a refused wire must give a message and must not lose the rest of the file silently;
+     a NaN parameter is legal in a document but has no JSON form; an open step (a drag) is not saved half done; the pictures and `LiveGraph` must follow a change of the whole document.
+   - **In the app:** Ctrl+S, Ctrl+O, Ctrl+N, a `--file=` option, the file name and an unsaved mark on screen, a warning before unsaved work is lost, and an autosave beside the file that is offered after a crash. `CheckMemory` pressure calls
+     `SaveNow` (section 9). An open dialog is platform code: it goes through PlatformSystem, not into the app.
+   - **Tests:** round trips of random documents (`RandomEditTest` has a generator), damaged and older files, planted faults, then `lab.ps1` and `lab-stress.ps1`. A capture after save and load must equal the one before.
+   - **The goal after it: the `complexplanet` demo** (section 12). She does not want to rush it. She likes it as the goal because it does not depend on PlanetGen.
+   - **Questions that she did not answer yet. None blocks step 3:** (a) the finest detail of the demo, in metres a texel; (b) a globe to fly around, or a map with a zoom (I would pick the globe); (c) does she still have the settings of her own
+     `complexplanet` picture; (d) was there more after the cut in the Curator's text (`ImGuiLoomRenderer`, `Attach()`). Ask (a) and (b) when the sphere work starts.
+   - **Known from step 2:** previews cut off values outside -1 to 1; wires can pass behind nodes; a typed value stops at the end of its slider; a right click on a node does nothing; `ResourceContext::Tick` drops values after the fourth without a word
+     (RhiResources is another agent's, and I told her).
+   - **The style rules changed** (`.github/copilot-instructions.md`, "ASD-STE100 lite"): normal technical words, no storybook phrases ("goes away", "hears of it"). Read that section before writing docs or comments.
 2. **Keep the two domains apart (her rule, 2026-12-28).** The document is the editing domain, and `cc` is the runtime. One transform with a fixed order is between them (`modules/GraphDocument/README.md`). I wanted
    to change the runtime for a need of the editor, and she caught it: "It's the same philosophy we already wrote `cc` for, you goofball!" Ask first whether the UI layer can do it.
 3. **Do not design or touch the store ("The Truth").** She has no time for it now. It matters when there is a real game editor with saved levels and asset types.
@@ -72,7 +86,7 @@ Do not copy those documents here. `docs/audit.md` gets one pointer line per sess
 
 - A new state of a row: add the struct with `IsUnfinished` and `Shown`, add it to the variant in `RowState`, and add its moves to `k_IsLegalMove`.
 - An app keeps the `IngestResult` while its graph is open. Without it, the recipes and the commits of the graph end.
-- No app calls `CheckMemory` or `GraphAutosave` yet: the noise editor must.
+- NoiseLab calls `CheckMemory`. No app calls `GraphAutosave` yet.
 
 ### Who does what
 
@@ -643,6 +657,17 @@ expect it): a struct that the host fills has one layout for each module. It is o
 
 **Goal.** libnoise's `complexplanet` as a NoiseLab graph: a whole planet, and any place on it at high resolution.
 
+**Why (her words, 2026-12-28).** "I really love complexplanet as an ancient demo of the oldschool procedural noise approach." Ebert et al., *Texturing and Modeling: A Procedural Approach*, "has been on my desk forever". PlanetGen shows
+planets from simulation (tectonics, erosion, ecosystems). This demo is "a contrasting approach, to show it's strength and weaknesses (for one, it's far faster, and can scale far better as you noted)".
+
+**Decided by her:** the structure of `complexplanet` with our better noise, and not its exact look. So libnoise's output is a reference for the character of each group, not a target to match.
+
+**Her own planet from `complexplanet`:** `docs/reference/complexplanet-by-the-author.jpg` (2000 x 1000, equirectangular). It is the reference for the character of the continents: ribbons of land around flooded basins, island
+chains, wide shelves, small bright highlands. "i think this is so fun, and so cool".
+
+**The contrast is part of the demo.** Compare both planets on the same terms: time to a first globe, time per tile, bytes stored, finest detail, hypsometry (elevation histogram), and drainage. The expected weakness of noise is
+drainage: a point evaluated alone does not know what is upstream, so rivers do not connect. Show that plainly. PlanetGen's side is read-only for this role; ask her before using its output.
+
 **Do we need batches or streaming? My answer: tiles made on demand, and no giant image.** Earth at 10 m a texel is about 5e12 texels, 20 TB as R32F. At 1 m it is 100 times that. A noise planet has no
 data to stream: each tile can be computed again from the graph and its address. So: evaluate only the visible tiles, at the level that the view needs, with a budget and a cache. The disk store is for tiles that are
 slow or baked. Batches are needed only inside a frame (many small tiles in one dispatch), and for an offline export.
@@ -656,10 +681,10 @@ slow or baked. Batches are needed only inside a frame (many small tiles in one d
    neighbour patches are equal, and a child patch equals its parent at shared points.
 3. **Warp by position, not by image.** At tile edges a sampled image needs a border of unknown width, and nested turbulence makes it grow. If the source gets moved positions (a position field as an input), a tile needs no
    neighbour. This changes section 11, step 5: try this first.
-4. Port `complexplanet` as a file, group by group, and compare with libnoise's own output at low resolution (statistics and pictures: the lattice hash differs, so not texel by texel).
+4. Port `complexplanet` as a file, group by group (continents, terrain types, mountains, hills, plains, badlands, rivers), with our bases and rules. Compare each group with libnoise's by eye and by its elevation histogram.
 5. The globe: patches of one level in a view, then a quadtree with a budget (the visible set, the parent shown until the child is ready, cancel of tiles that left the view).
 6. Fused shaders (mode B) for tiles: 100 passes and 100 images for each tile are too many. The editor keeps one pass for each node; a finished graph is cooked to one kernel.
 
 **Risks to measure first:** float precision (32-bit positions on a unit sphere end near 0.5 m on Earth, so deep octaves need the integer cell and the fraction apart); the cost of about 100 nodes a tile; the cook time of a fused graph.
 
-**Questions for her:** Is the demo a globe to fly around, or a map with a zoom? Which finest texel size? Is `complexplanet`'s look the target, or its structure with our better noise?
+**Questions for her:** Is the demo a globe to fly around, or a map with a zoom? Which finest texel size?

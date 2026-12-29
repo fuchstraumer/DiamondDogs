@@ -23,6 +23,7 @@
 #include "ResourceFuture.hpp"
 #include "ResourceTypes.hpp"
 #include "RhiResourceFlags.hpp"
+#include "containers/SmallVector.hpp"
 #include <vulkan/vulkan_core.h>
 #include <algorithm>
 #include <cassert>
@@ -235,11 +236,11 @@ namespace cc
         uint64_t FinishedValue{ 0 };
     };
 
-    // A removed program. A submit of a reader can still wait for its timeline.
+    // An evicted program whose timeline semaphore an in-flight reader submit may still reference.
     struct RetiringProgram
     {
         std::unique_ptr<GpuProgram> Program;
-        std::vector<ReaderUse> Uses;
+        foundation::SmallVector<ReaderUse, 4> Uses;
     };
 
     struct GpuBatchState
@@ -853,7 +854,11 @@ namespace cc
 
         for (RetiringProgram& retiring : state->Retiring)
         {
-            std::erase_if(retiring.Uses, [&reader](const ReaderUse& use) { return use.Reader == &reader; });
+            const auto removed = std::ranges::remove_if(retiring.Uses, [&reader](const ReaderUse& use)
+            {
+                return use.Reader == &reader;
+            });
+            retiring.Uses.erase(removed.begin(), removed.end());
         }
     }
 

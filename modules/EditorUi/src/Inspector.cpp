@@ -43,6 +43,9 @@ namespace
         bool HasFiniteBounds{ false };
         double Min{ 0.0 };
         double Max{ 0.0 };
+        bool HasClampBounds{ false };
+        double ClampMin{ 0.0 };
+        double ClampMax{ 0.0 };
         bool Logarithmic{ false };
     };
 
@@ -588,6 +591,22 @@ namespace
         }
 
         const bool isLogarithmic = metadata->Ui.Scale == foundation::reflect::UiScale::Logarithmic;
+        bool hasRange = false;
+        double rangeMin = 0.0;
+        double rangeMax = 1.0;
+
+        if (metadata->Range.has_value())
+        {
+            const double minVal = metadata->Range->Min;
+            const double maxVal = metadata->Range->Max;
+
+            if (std::isfinite(minVal) && std::isfinite(maxVal) && minVal < maxVal)
+            {
+                hasRange = true;
+                rangeMin = minVal;
+                rangeMax = maxVal;
+            }
+        }
 
         if (metadata->Ui.Slider.has_value())
         {
@@ -601,26 +620,26 @@ namespace
                     .HasFiniteBounds = true,
                     .Min = minVal,
                     .Max = maxVal,
+                    .HasClampBounds = hasRange,
+                    .ClampMin = rangeMin,
+                    .ClampMax = rangeMax,
                     .Logarithmic = isLogarithmic,
                 };
             }
         }
 
-        if (metadata->Range.has_value())
+        if (hasRange)
         {
-            const double minVal = metadata->Range->Min;
-            const double maxVal = metadata->Range->Max;
-
-            if (std::isfinite(minVal) && std::isfinite(maxVal) && minVal < maxVal)
+            return NumericBounds
             {
-                return NumericBounds
-                {
-                    .HasFiniteBounds = true,
-                    .Min = minVal,
-                    .Max = maxVal,
-                    .Logarithmic = isLogarithmic,
-                };
-            }
+                .HasFiniteBounds = true,
+                .Min = rangeMin,
+                .Max = rangeMax,
+                .HasClampBounds = true,
+                .ClampMin = rangeMin,
+                .ClampMax = rangeMax,
+                .Logarithmic = isLogarithmic,
+            };
         }
 
         return NumericBounds{};
@@ -929,6 +948,9 @@ namespace
                 .Min = minValue * style.DisplayScale,
                 .Max = maxValue * style.DisplayScale,
                 .HasBounds = hasBounds,
+                .ClampMin = bounds.ClampMin * style.DisplayScale,
+                .ClampMax = bounds.ClampMax * style.DisplayScale,
+                .HasClamp = bounds.HasClampBounds,
                 .Logarithmic = bounds.Logarithmic,
                 .Speed = step * style.DisplayScale,
             };
@@ -1037,6 +1059,15 @@ namespace
         bool reset = false;
         bool rolled = false;
 
+        const double typeMin = static_cast<double>(smallest);
+        const double typeMax = static_cast<double>(largest);
+        const double clampMin = bounds.HasClampBounds ? std::max(bounds.ClampMin, typeMin)
+                                                      : bounds.HasFiniteBounds ? std::max(bounds.Min, typeMin)
+                                                                               : typeMin;
+        const double clampMax = bounds.HasClampBounds ? std::min(bounds.ClampMax, typeMax)
+                                                      : bounds.HasFiniteBounds ? std::min(bounds.Max, typeMax)
+                                                                               : typeMax;
+
         PushPathId(context.FieldPath);
 
         {
@@ -1049,6 +1080,9 @@ namespace
                 .Min = bounds.Min,
                 .Max = bounds.Max,
                 .HasBounds = bounds.HasFiniteBounds,
+                .ClampMin = clampMin,
+                .ClampMax = clampMax,
+                .HasClamp = clampMax > clampMin,
                 .Logarithmic = bounds.Logarithmic,
                 .Speed = context.Metadata != nullptr ? context.Metadata->Ui.Step : 0.0,
             };
@@ -1278,9 +1312,10 @@ namespace
 
         int32_t chosenIndex = -1;
         bool reset = false;
-        std::vector<std::string> labels;
-        std::vector<std::string_view> options;
+        foundation::SmallVector<std::string, 8> labels;
+        foundation::SmallVector<std::string_view, 8> options;
         labels.reserve(type.Cases.size());
+        options.reserve(type.Cases.size());
 
         for (const foundation::reflect::EnumCaseInfo& enumCase : type.Cases)
         {
@@ -1748,47 +1783,71 @@ namespace
                         const void* value)
     {
         const bool readOnly = IsContextReadOnly(context);
-        const dd::ui::PropertyRow row(LeafLabel(context), 0.0f);
+        bool reset = false;
         PushPathId(context.FieldPath);
-        ImGui::BeginDisabled(readOnly);
 
         {
-            foundation::SmallVector<dd::ui::SizeSpec, 4> columns;
-            columns.resize(type.Fields.size(), dd::ui::SizeSpec::FillEqual());
-            dd::ui::BoxStyle boxStyle{};
-            boxStyle.Gap = dd::ui::Px(dd::ui::CurrentTheme().Spacing.Space1);
-            dd::ui::HBox hbox(row.ValueRect(), columns, boxStyle);
+            const dd::ui::PropertyRow row(LeafLabel(context), 0.0f);
+            ImGui::BeginDisabled(readOnly);
 
-            for (const foundation::reflect::FieldInfo& field : type.Fields)
             {
-                [[maybe_unused]] const dd::ui::Rect cell = hbox.Next();
-                const NumericBounds bounds = ResolveNumericBounds(&field.Metadata);
-                const std::string label = dd::ui::LabelFromName(field.Name);
-                double edited = *static_cast<const float*>(foundation::reflect::FieldAddress(field, value));
-                PushPathId(field.Name);
-                const bool changed = dd::ui::DrawLitDrag(dd::ui::LitDragParams
-                {
-                    .Id = "##cell",
-                    .Format = field.Metadata.Ui.Format,
-                    .Secondary = label,
-                    .Min = bounds.Min,
-                    .Max = bounds.Max,
-                    .HasBounds = bounds.HasFiniteBounds,
-                    .Speed = field.Metadata.Ui.Step,
-                }, &edited);
-                const bool deactivated = ImGui::IsItemDeactivatedAfterEdit();
-                ImGui::PopID();
+                foundation::SmallVector<dd::ui::SizeSpec, 4> columns;
+                columns.resize(type.Fields.size(), dd::ui::SizeSpec::FillEqual());
+                dd::ui::BoxStyle boxStyle{};
+                boxStyle.Gap = dd::ui::Px(dd::ui::CurrentTheme().Spacing.Space1);
+                dd::ui::HBox hbox(row.ValueRect(), columns, boxStyle);
 
-                if (changed || deactivated)
+                for (const foundation::reflect::FieldInfo& field : type.Fields)
                 {
-                    EmitPathScalarProposal(context, BuildChildPath(context.FieldPath, field.Name), edited,
-                                           deactivated ? dd::ui::CommitKind::Commit : dd::ui::CommitKind::Preview);
+                    [[maybe_unused]] const dd::ui::Rect cell = hbox.Next();
+                    const NumericBounds bounds = ResolveNumericBounds(&field.Metadata);
+                    const std::string label = field.Metadata.Ui.Label.empty() ? dd::ui::LabelFromName(field.Name)
+                                                                              : std::string{ field.Metadata.Ui.Label };
+                    double edited = *static_cast<const float*>(foundation::reflect::FieldAddress(field, value));
+                    PushPathId(field.Name);
+                    const bool changed = dd::ui::DrawLitDrag(dd::ui::LitDragParams
+                    {
+                        .Id = "##cell",
+                        .Format = field.Metadata.Ui.Format,
+                        .Unit = field.Metadata.Unit,
+                        .Secondary = label,
+                        .Tint = RowTint(field.Metadata.Ui.Tint),
+                        .Min = bounds.Min,
+                        .Max = bounds.Max,
+                        .HasBounds = bounds.HasFiniteBounds,
+                        .ClampMin = bounds.ClampMin,
+                        .ClampMax = bounds.ClampMax,
+                        .HasClamp = bounds.HasClampBounds,
+                        .Logarithmic = bounds.Logarithmic,
+                        .Speed = field.Metadata.Ui.Step,
+                    }, &edited);
+                    const bool deactivated = ImGui::IsItemDeactivatedAfterEdit();
+                    ImGui::PopID();
+
+                    if (changed || deactivated)
+                    {
+                        EmitPathScalarProposal(context, BuildChildPath(context.FieldPath, field.Name), edited,
+                                               deactivated ? dd::ui::CommitKind::Commit : dd::ui::CommitKind::Preview);
+                    }
                 }
             }
+
+            ImGui::EndDisabled();
+            reset = DrawRowMenu(context, row, std::string_view{}, context.Default != nullptr);
         }
 
-        ImGui::EndDisabled();
         ImGui::PopID();
+
+        if (reset && context.Default != nullptr && !readOnly)
+        {
+            for (const foundation::reflect::FieldInfo& field : type.Fields)
+            {
+                const float defaultVal =
+                    *static_cast<const float*>(foundation::reflect::FieldAddress(field, context.Default));
+                EmitPathScalarProposal(context, BuildChildPath(context.FieldPath, field.Name),
+                                       static_cast<double>(defaultVal), dd::ui::CommitKind::Commit);
+            }
+        }
     }
 
     void DrawElementCount(const dd::ui::DrawContext& context, int64_t count)
@@ -2146,8 +2205,9 @@ namespace
         {
             return unit.empty() ? std::format("{}", number) : std::format("{} {}", number, unit);
         };
-        std::vector<int64_t> sizes;
-        std::vector<std::string> labels;
+        foundation::SmallVector<int64_t, 16> sizes;
+        foundation::SmallVector<std::string, 16> labels;
+        foundation::SmallVector<std::string_view, 16> options;
 
         for (int64_t size = k_SmallestShown; static_cast<double>(size) <= largest; size *= 2)
         {
@@ -2158,7 +2218,12 @@ namespace
             }
         }
 
-        const std::vector<std::string_view> options{ labels.begin(), labels.end() };
+        options.reserve(labels.size());
+
+        for (const std::string& label : labels)
+        {
+            options.push_back(label);
+        }
         const auto found = std::ranges::find(sizes, current);
         int32_t selected = found == sizes.end() ? -1 : static_cast<int32_t>(found - sizes.begin());
         const std::string preview = textOf(current);

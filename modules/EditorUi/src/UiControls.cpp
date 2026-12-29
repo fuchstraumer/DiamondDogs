@@ -247,16 +247,40 @@ namespace dd::ui
         }
 
         const bool bounded = params.HasBounds && params.Max > params.Min;
+        const bool clamped = (params.HasClamp && params.ClampMax > params.ClampMin) || bounded;
+        const double clampMin = params.HasClamp ? params.ClampMin : params.Min;
+        const double clampMax = params.HasClamp ? params.ClampMax : params.Max;
         const bool fixedFormat = params.Format.size() == 4 && params.Format[0] == '%' && params.Format[3] == 'f';
-        const std::string editFormat = fixedFormat ? std::string{ params.Format } : std::string{ "%.6g" };
+        foundation::SmallVector<char, 8> editFormat;
+
+        if (fixedFormat)
+        {
+            for (const char letter : params.Format)
+            {
+                editFormat.push_back(letter);
+            }
+
+            editFormat.push_back('\0');
+        }
+        else
+        {
+            constexpr std::string_view k_DefaultFormat = "%.6g";
+
+            for (const char letter : k_DefaultFormat)
+            {
+                editFormat.push_back(letter);
+            }
+
+            editFormat.push_back('\0');
+        }
 
         return DrawLitField(params, LitNumber
         {
             .Type = ImGuiDataType_Double,
             .Value = value,
-            .Min = bounded ? &params.Min : nullptr,
-            .Max = bounded ? &params.Max : nullptr,
-            .EditFormat = editFormat.c_str(),
+            .Min = clamped ? &clampMin : nullptr,
+            .Max = clamped ? &clampMax : nullptr,
+            .EditFormat = editFormat.data(),
             .DefaultSpeed = 0.01,
         });
     }
@@ -270,15 +294,24 @@ namespace dd::ui
         }
 
         const bool bounded = params.HasBounds && params.Max > params.Min;
-        const int64_t minimum = static_cast<int64_t>(std::llround(params.Min));
-        const int64_t maximum = static_cast<int64_t>(std::llround(params.Max));
+        const bool clamped = (params.HasClamp && params.ClampMax > params.ClampMin) || bounded;
+        int64_t minimum = 0;
+        int64_t maximum = 0;
+
+        if (clamped)
+        {
+            const double rawMin = params.HasClamp ? params.ClampMin : params.Min;
+            const double rawMax = params.HasClamp ? params.ClampMax : params.Max;
+            minimum = static_cast<int64_t>(std::llround(rawMin));
+            maximum = static_cast<int64_t>(std::llround(rawMax));
+        }
 
         return DrawLitField(params, LitNumber
         {
             .Type = ImGuiDataType_S64,
             .Value = value,
-            .Min = bounded ? &minimum : nullptr,
-            .Max = bounded ? &maximum : nullptr,
+            .Min = clamped ? &minimum : nullptr,
+            .Max = clamped ? &maximum : nullptr,
             .EditFormat = "%lld",
             .DefaultSpeed = 0.2,
         });
@@ -1513,14 +1546,15 @@ namespace
         const double speed = params.Speed > 0.0 ? params.Speed
                                                 : bounded ? (params.Max - params.Min) / std::max(2.0 * width, 1.0)
                                                           : number.DefaultSpeed;
+        const bool clamped = number.Min != nullptr && number.Max != nullptr;
         ImGuiSliderFlags flags = ImGuiSliderFlags_NoRoundToFormat;
 
-        if (bounded)
+        if (clamped)
         {
             flags |= ImGuiSliderFlags_AlwaysClamp;
         }
 
-        if (params.Logarithmic)
+        if (params.Logarithmic && clamped)
         {
             flags |= ImGuiSliderFlags_Logarithmic;
         }

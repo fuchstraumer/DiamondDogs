@@ -108,8 +108,12 @@ TEST(LabelTests, NamesBecomeSentenceCase)
 TEST(FindEntriesTests, TheNameWinsOverTheOtherWords)
 {
     EXPECT_EQ(FindEntries(k_Entries, ""), (std::vector<int32_t>{ 0, 1, 2, 3, 4 }));
+    EXPECT_EQ(FindEntries(k_Entries, "   "), (std::vector<int32_t>{ 0, 1, 2, 3, 4 }));
     // "Add" starts with it, and "Scale bias" has it as another word
     EXPECT_EQ(FindEntries(k_Entries, "ADD"), (std::vector<int32_t>{ 3, 2 }));
+    // Trailing spaces must not demote prefix/word-start matches
+    EXPECT_EQ(FindEntries(k_Entries, "ADD "), (std::vector<int32_t>{ 3, 2 }));
+    EXPECT_EQ(FindEntries(k_Entries, "  bias  "), (std::vector<int32_t>{ 2 }));
     // a word of the name comes before a part of a word
     EXPECT_EQ(FindEntries(k_Entries, "b"), (std::vector<int32_t>{ 4, 2, 0 }));
     EXPECT_EQ(FindEntries(k_Entries, "  voronoi"), (std::vector<int32_t>{ 1 }));

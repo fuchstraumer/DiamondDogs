@@ -1,0 +1,142 @@
+# Codebase Curator: Field Guide & Pattern Index
+
+Living engineering index for `d:\DiamondDogs` — recurring GPU/C++/architecture traps we have caught, DiamondDogs-native containers and idioms that solved them, and verification habits that kept reviews sharp. Read the **Quick Index** first, then pull only the cards relevant to the module under review.
+
+---
+
+## Quick Index
+
+| ID | Category | Signal / Smell | Fix / DiamondDogs Idiom |
+|---|---|---|---|
+| CFG-GPU-01 | GPU | App graph timeline appended *after* `GpuBatch::AppendPendingValues` | Put app timelines **first**; `ResourceContext::Tick` silently drops past `k_MaxConsumerTimelines` (4) |
+| CFG-GPU-02 | GPU | `PendingValue()` passed to `ResourceContext::Tick` when graph stops submitting | Use `LastSubmit().Value` on idle/shutdown/minimized paths so retirements do not stall |
+| CFG-GPU-03 | GPU | Cross-graph `rhi::GpuWait` semaphore destroyed on program eviction | Register reader via `GpuBatch::AddReader` / symmetric `RemoveReader`; re-check pending supplies |
+| CFG-GPU-04 | GPU | `loom::Graph::Supply` wait passed from `FutureState::Created` without `Submitted` | Require `Completion().Submitted` (or `Complete`), else Loom drops the wait and races upload |
+| CFG-GPU-05 | GPU | Mixed CPU+GPU edits trigger redundant `GpuProgram` builds or mis-home recipes | Project GPU-only shape (`ExtractGpuShape`); re-home open programs over closed LRU entries |
+| CFG-GPU-06 | GPU | `imgui_loom::Renderer` `app_image_count` drifts from `DrawPassInfo::AppImages` | Share `constexpr` count and assert imported `TextureKey` boundary in `Renderer::Attach()` |
+| CFG-CPP-01 | C++ | `std::shared_ptr` in single-threaded engine, document, or GPU handle code | Flat `std::vector<T>` + invertible delta log, or non-allocating counted RAII handle (`GpuProgramHold`) |
+| CFG-CPP-02 | C++ | Per-frame `std::vector`/`std::string` heap churn in hot UI or retiring lists | `foundation::SmallVector<T, N>` (intrinsics at `-O3` for ≤ 64 B); erase via `ranges::remove_if` |
+| CFG-CPP-03 | C++ | `std::map` / `std::unordered_map` on `NodeId` or handle keys | `foundation::DenseHashMap<K, V>` (dense array + 8-byte Robin Hood buckets); `iter = map.erase(iter)` |
+| CFG-CPP-04 | C++ | Associative map keyed by dense sequential `1..N` ID (`cc::KindId`) | Flat `std::vector<T>` indexed by `id.Value - 1` |
+| CFG-CPP-05 | C++ | Parallel hand-maintained type lists (`RegisterAll` vs. `WithGridArea`) | Single `KindList<...>` + `if constexpr (requires(P& p) { p.Grid; })` |
+| CFG-CPP-06 | C++ | `.value()` on `std::expected`, `throw`/`try-catch`, or `<vulkan_core.h>` in headers | Assert + `*result`; return error/result enums; forward-declare across module boundaries |
+| CFG-CPP-07 | C++ | Multi-pass string splitting / `ParamsBox` copy-rebox in UI & repair callbacks | Single-pass `std::string` (SSO), `string_view::find` ranking, in-place `ParamsBox::MutableData()` |
+| CFG-ARCH-01 | Arch | App enables `InstallInputCallbacks = true` or polls `ImGui::GetIO()` directly | Wire `PlatformWindowSystem::SetInputAssembler` + `ImGuiModule::FeedInput` (handles `Text` too) |
+| CFG-ARCH-02 | Arch | Stale UI panel after insert, or `BeginStep`/`Undo` collisions across widgets | Separate `Sync()` before panel draw; call `ParameterEdits::Finish()` before every external mutation |
+| CFG-ARCH-03 | Arch | Unsigned int drags flicker negative, or `Slider` clamps typed values below `Range` | Split visual bounds (`Min`/`Max`) from hard clamp (`ClampMin`/`ClampMax`) in `LitDragParams` |
+| CFG-ARCH-04 | Arch | Shared `EditorUi` widget drops metadata or assumes app-specific fields | Handle picture-less `MessageBounds`, clamp `SetView` zoom, forward full metadata in `DrawFloatTuple` |
+| CFG-ARCH-05 | Arch | `applications/` compiles files from `tests/integration_tests/fixtures/` | Respect `foundation → modules → applications → tests`; keep app boot in app or `BootstrapVulkan` |
+| CFG-ARCH-06 | Arch | Per-frame $O(N \cdot W + N \cdot S)$ canvas scans or > 80-line multi-variant handlers | Reused `DenseHashMap` + 64-bit pin masks + sorted `selection`; split handlers (< 25 complexity) |
+| CFG-DOC-01 | Docs | Module READMEs grow into chronological lab diaries or rigid STE-ese returns | Split `README.md` vs. `HISTORY.md` (1:1 parity); guard `.github/copilot-instructions.md` & handbooks |
+| CFG-TEST-01 | Verify | Plausible-looking bug claim or silent test gap | Verify against live headers/impl first; check exit 0 + 0 validation hits (`DISABLE_VULKAN_OBS_CAPTURE=1`) |
+
+---
+
+## GPU, Loom & `ResourceContext` Invariants
+
+### [CFG-GPU-01] `ResourceContext::Tick` Silent Truncation at `k_MaxConsumerTimelines` (4)
+- **Where seen:** `applications/NoiseLab/src/main.cpp` (`LabApp::tickResources`), `modules/RhiResources/src/ResourceContext.cpp`.
+- **Trap:** `TickMessage::Points` holds at most `k_MaxConsumerTimelines = 4` entries and silently drops everything past index 3. `GpuBatch::AppendPendingValues` pushes up to `1 + k_MaxClosedPrograms = 9` program timelines, so appending an application graph's timeline *after* it drops the app timeline after 4 topology edits—causing `ResourceContext` to retire `cc` images against a stale pending value while previews are still reading them.
+- **Rule:** Always place application graph timelines **first** in the `ConsumerTimelineValue` vector passed to `ResourceContext::Tick()`.
+
+### [CFG-GPU-02] `PendingValue()` vs. `LastSubmit().Value` on Non-Submitting Paths
+- **Where seen:** `GpuBatch::AppendPendingValues`, `LabApp::Stop()`.
+- **Trap:** `loom::Graph::PendingValue()` returns `LastSignaled + 1`. Passing it to `ResourceContext::Tick()` when the graph is idle, minimized, or shutting down stalls resource retirement forever because `LastSignaled + 1` will never be signaled.
+- **Rule:** Pass `PendingValue()` only while the loop is actively submitting that graph; pass `LastSubmit().Value` in shutdown drain or idle graphs.
+
+### [CFG-GPU-03] Cross-Graph `rhi::GpuWait` Semaphore Lifetime & Reader Eviction
+- **Where seen:** `GpuBatch::RemoveClosedPrograms`, `PreviewAtlas`, `ContentGpuTest` Scenario 17.
+- **Trap:** `LoomGraph::Supply(..., supplier_wait)` requires the wait semaphore to stay alive until the consumer's first submit referencing it completes on the GPU. Destroying a closed `GpuProgram` when only `GpuBatch::IsQuiet()` is true can destroy a `VkSemaphore` still referenced by an in-flight reader submit (`VUID-vkDestroySemaphore-semaphore-05149`) or a deferred `OnTrigger` pass. Also do **not** clear `FactsOf::Ready` early on CPU completion alone when both graphs keep `GENERAL` layout—Loom emits no layout-transition barrier, so the wait is the GPU dependency.
+- **Rule:** Register external reader graphs with `GpuBatch::AddReader` / symmetric `RemoveReader`, re-check `FactsOf::Ready` on pending `OnTrigger` lanes after each `GpuBatch::Tick()`, and re-supply a filler handle in `AfterTick()`.
+
+### [CFG-GPU-04] Transfer Ticket Must Be `Submitted` Before Passing to Loom
+- **Where seen:** `modules/ImGuiModule/loom/src/ImGuiLoomRenderer.cpp` (`Renderer::BeforeTick`).
+- **Trap:** A `ResourceFuture` in `FutureState::Created` may have a ticket before the transfer thread actually submits it (`Completion().Submitted == false`). Loom ignores unsubmitted waits, causing `SYNC-HAZARD-WRITE-RACING-WRITE`.
+- **Rule:** Gate `graph.Supply(..., future.Completion())` on `state == Complete || (state == Created && future.Completion().Submitted)`.
+
+### [CFG-GPU-05] Mixed CPU/GPU Graph Shape Projection & Homeless-Recipe Re-Homing
+- **Where seen:** `modules/ContentCompiler/gpu/src/GpuBatch.cpp` (`ExtractGpuShape`, `RemoveProgram`).
+- **Trap:** Including CPU nodes in a GPU program's shape triggers redundant Loom compiles on pure-CPU edits. When evicting a program that shares a recipe, a single-pass search can re-home the recipe onto a closed LRU program instead of an active open one.
+- **Rule:** Project only GPU nodes and GPU→GPU edges for `GpuProgram` shape equality, and re-home shared recipes in two passes (closed LRU fallback first, then open/permanent programs overwriting).
+
+### [CFG-GPU-06] Shared Count Parity for `ImGuiLoomRenderer::AppImages`
+- **Where seen:** `modules/ImGuiModule/loom/src/ImGuiLoomRenderer.cpp`, `applications/NoiseLab/src/LabGraph.hpp`.
+- **Trap:** `AddDrawPass` takes `span<ResourceKey>` while `Renderer` takes `int32_t app_image_count`. A mismatch lets ImGui allocate a slot that was never imported, causing Loom to silently drop `Supply`.
+- **Rule:** Share one `constexpr int32_t` count between graph declaration and renderer construction, and assert in `Renderer::Attach()` that `TextureKey(ownTextureCount - 1)` is imported and `TextureKey(ownTextureCount)` is not.
+
+---
+
+## DiamondDogs Containers, Ownership & C++23 Idioms
+
+### [CFG-CPP-01] No `std::shared_ptr` in Single-Threaded Engine / Document / Handle Code
+- **Where seen:** `modules/GraphDocument/GraphDocument`, `modules/ContentCompiler/gpu/GpuProgramHold`.
+- **Idiom:** The author strongly avoids `std::shared_ptr` for single-threaded ownership. Prefer contiguous `std::vector<T>` + invertible `std::variant` delta logs (`GraphDocument`) or lightweight non-allocating RAII handles storing `(Owner*, Id)` + an integer count asserted to 0 in `~Owner()` (`RecipeHold`, `GpuProgramHold`).
+
+### [CFG-CPP-02] `foundation::SmallVector<T, N>` for Bounded Hot Allocations
+- **Where seen:** `UiControls::DrawLitDrag` (`SmallVector<char, 8>`), `SearchMenu` (`SmallVector<int32_t, 32>`, `SmallVector<char, 128>`), `Inspector` (`DrawEnum`, `DrawPowerOfTwoTag`), `NodeCanvas` (pin masks), `GpuBatch` (`RetiringProgram::Uses`).
+- **Idiom:** Inline payloads ≤ 64 bytes compile to pure intrinsics on `-O3` (assembly-audited). Use `SmallVector` over `std::vector`/`std::string` on every per-frame UI path and small bounded list. Note: `SmallVector` does not have a `std::erase_if` overload—use `std::ranges::remove_if` + `.erase(removed.begin(), removed.end())`.
+
+### [CFG-CPP-03] `foundation::DenseHashMap<K, V, Hasher>` Over `std::map` / `std::unordered_map`
+- **Where seen:** `applications/NoiseLab/src/PreviewAtlas`, `modules/EditorUi/src/NodeCanvas`.
+- **Idiom:** `DenseHashMap` packs entries densely (`SmallVector<value_type, 0>`) with 8-byte Robin Hood buckets and built-in Fibonacci multiply-shift mixing (so identity integer hashers like `id.Value` mix cleanly). All operations are `noexcept`. Note: `erase(iterator)` swaps with back and returns the next valid iterator, so erase loops write `iter = map.erase(iter)`.
+
+### [CFG-CPP-04] Flat `std::vector<T>` for Dense Sequential `1..N` IDs
+- **Where seen:** `DocumentCanvas::kindNames`, `InspectorPanel::defaults`.
+- **Idiom:** `cc::KindId` values are sequential `1..registry.Count()` and immutable after `Freeze()`. Index a pre-sized `std::vector<T>` by `kind.Value - 1u` (with Debug bounds assert) for $O(1)$ cache-contiguous lookup and zero tree-node allocations.
+
+### [CFG-CPP-05] Single-Source-of-Truth Type Lists
+- **Where seen:** `modules/NoiseGraph/src/NoiseKinds.cpp` (`NoiseKindList`).
+- **Idiom:** Never duplicate a list of concrete kind/param structs across registration and helper functions. Put all kinds in one `KindList<...>` alias and dispatch via `if constexpr (requires(P& p) { p.Grid; })`.
+
+### [CFG-CPP-06] No Exceptions & Minimal Public Headers
+- **Where seen:** `RhiSystem`, `PlatformSystem`, `StarterGraph.cpp`.
+- **Idiom:** Never call `.value()` on `std::expected` (throws `std::bad_expected_access`)—assert `has_value()` and dereference `*result`. Replace `throw`/`try-catch` with subsystem error/result enums. Strip `<vulkan/vulkan_core.h>` and third-party headers from public headers; forward-declare across module boundaries.
+
+### [CFG-CPP-07] Zero-Waste String & `ParamsBox` Manipulation
+- **Where seen:** `UiText::LabelFromName`, `SearchMenu::RankOf`, `PointLists::PlaceNewPoint`.
+- **Idiom:** Build formatted UI labels in a single pass directly into one `std::string` (hitting SSO). Do substring/word-start checks on `std::string_view` without concatenating temporary strings. When repairing a copied `cc::ParamsBox`, mutate `edited.MutableData()` in place rather than copying the inner struct and re-boxing.
+
+---
+
+## Architecture, UI & Input Invariants
+
+### [CFG-ARCH-01] Single-Ingress Input (`InputSystem` + `ImGuiModule::FeedInput`)
+- **Where seen:** `OceanFft`, `PlanetView`, `NoiseLab`.
+- **Rule:** Apps bind `PlatformWindowSystem::SetInputAssembler(&assembler)` (RAII guard), set `ImGuiModuleCreateInfo::InstallInputCallbacks = false`, and feed `assembler.FinishFrame()` into `ImGuiModule::FeedInput()` every frame. `FeedInput` handles mouse, keys, modifiers, wheel, touch, and `InputEventKind::Text` (`AddInputCharacter`). Never poll `ImGuiIO` directly for app/camera input.
+
+### [CFG-ARCH-02] Editor/Runtime Boundary, Sync-Before-Draw & Undo-Step Discipline
+- **Where seen:** `GraphDocument`, `LiveGraph`, `NoiseLab` (`LabApp`, `DocumentCanvas`, `ParameterEdits`).
+- **Rules:**
+  - Keep editor state in `GraphDocument` and project once via `ExtractRuntimePart` ("The One Simple Trick").
+  - Sync cached canvas node descriptions (`DocumentCanvas::Sync()`) *before* drawing `InspectorPanel` so newly inserted nodes and updated diagnostics appear on the same frame (never 1 frame stale or blank).
+  - Enforce one open undo step: call `ParameterEdits::Finish()` before every non-Inspector edit (`DocumentCanvas::Push`, `insertNode`, `--edits`, `--add`, `Stop()`) and null-guard optional callbacks (`if (repair != nullptr)`).
+  - Always invoke `binder->Open(...)` even when `RuntimePart` is empty so GPU programs release when all nodes are deleted or incomplete.
+
+### [CFG-ARCH-03] Separate Visual Slider Range from Hard Clamp Bounds
+- **Where seen:** `UiControls::LitDragParams`, `Inspector::DrawIntRow` / `DrawFloatRow`.
+- **Trap:** Passing a visual slider's `[Min, Max]` as `ImGui::DragScalar`'s clamp locks typed values to the slider range, while passing `Min = nullptr` on unsigned integers lets ImGui render negative numbers for a frame before post-draw clamping.
+- **Rule:** Keep visual fill/thumb bounds (`Min`/`Max`/`HasBounds`) distinct from `DragScalar` hard limits (`ClampMin`/`ClampMax`/`HasClamp`), and always guard `std::llround` behind `if (clamped)`.
+
+### [CFG-ARCH-04] Reusable `EditorUi` Widgets Must Stay Domain-Agnostic
+- **Where seen:** `NodeCanvas`, `CanvasGeometry`, `Inspector::DrawFloatTuple`.
+- **Checks:** Ensure widgets degrade cleanly when optional features are absent (`NodeCanvas` drawing `MessageBounds` without `Picture`), clamp untrusted setters (`NodeCanvas::SetView` clamping `Zoom` to prevent `Dots()` infinite loop), and forward full field metadata (`Logarithmic`, `Unit`, `Tint`, `Label`, reset menu) in composite drawers.
+
+### [CFG-ARCH-05] Module Dependency Direction
+- **Where seen:** `applications/NoiseLab/CMakeLists.txt`.
+- **Rule:** Dependencies flow strictly `foundation → modules → applications → tests`. Never compile files out of `tests/integration_tests/fixtures/` into an application target.
+
+### [CFG-ARCH-06] Frame-Rate Canvas Scaling & Cognitive Complexity
+- **Where seen:** `NodeCanvas`, `OceanFft`, `PlanetView`, `ImGuiModule`.
+- **Rule:** Avoid $O(N \cdot W + N \cdot S)$ per-frame scans in graph views (index nodes once in `DenseHashMap`, precompute pin-connection bitmasks in one $O(W)$ pass, keep `selection` sorted for binary search). Split multi-branch handlers (`continueDrag`, `FeedInput`, `RunFrames`) into focused helpers so clang-tidy cognitive complexity stays `< 25`.
+
+---
+
+## Documentation, Comments & Verification Habits
+
+### [CFG-DOC-01] Preventing Doc Bloat & STE-ese Regressions
+- **Split:** `README.md` is strictly present-tense current spec; `HISTORY.md` holds Quick Index + `[PREFIX-SUBSYS-NN]` cards with 1:1 parity.
+- **Register:** If rigid STE-ese (*"a small picture of"*, *"goes away"*, *"hears of it"*, *"lets go of"*) creeps back across agent runs, audit `.github/copilot-instructions.md` (`## Writing style`), `CLAUDE.md`, and `docs/*-agent*.md` startup checklists—agents faithfully obey stale strict-STE directives.
+
+### [CFG-TEST-01] Verify Every Claim Before Reporting
+- **Live-header check:** Always check the actual header in-tree before calling a bug. Saved us from false alarms on ImGui 1.92.8's swapped `AddRect(..., thickness, flags)` signature, `GraphDocument::CheckWire` cycle soundness during rewiring, and `LaunchStage` consuming unrecognized CLI flags.
+- **Pass criteria:** Build `ninja-clang-cl` Debug with 0 warnings; run tests from their own output folders with `DISABLE_VULKAN_OBS_CAPTURE=1`; require exit 0 and 0 `Validation Error`/`VUID_NAME` hits. On comment-only passes, verify via `git diff` that zero code lines changed.

@@ -1,20 +1,29 @@
 #include "DocumentCanvas.hpp"
+#include "CanvasGeometry.hpp"
 #include "ContentDiagnostic.hpp"
+#include "ContentTypes.hpp"
 #include "Executor.hpp"
 #include "GraphDocument.hpp"
+#include "GraphDocumentTypes.hpp"
 #include "KindRegistry.hpp"
 #include "LiveGraph.hpp"
+#include "NodeCanvas.hpp"
+#include "NodeInsert.hpp"
 #include "ParameterEdits.hpp"
 #include "PreviewAtlas.hpp"
 #include "RuntimePart.hpp"
+#include "SearchMenu.hpp"
 #include "UiText.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cassert>
+#include <cstddef>
+#include <cstdint>
 #include <format>
 #include <optional>
 #include <span>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <variant>
@@ -49,6 +58,8 @@ DocumentCanvas::DocumentCanvas(graphdoc::GraphDocument& document, ParameterEdits
     atlasTexture{ atlas_texture }
 {
     const cc::KindRegistry& kinds = document.Kinds();
+    kindNames.reserve(kinds.Count());
+    menuOrder.reserve(kinds.Count());
 
     for (uint32_t value = 1; value <= kinds.Count(); ++value)
     {
@@ -66,7 +77,7 @@ DocumentCanvas::DocumentCanvas(graphdoc::GraphDocument& document, ParameterEdits
             names.Outputs.push_back(dd::ui::CanvasPin{ .Name = output.Name, .Color = output.Payload });
         }
 
-        kindNames.emplace(kind, std::move(names));
+        kindNames.push_back(std::move(names));
         menuOrder.push_back(kind);
     }
 
@@ -78,9 +89,20 @@ DocumentCanvas::DocumentCanvas(graphdoc::GraphDocument& document, ParameterEdits
     std::ranges::stable_sort(menuOrder, {}, slotCount);
 }
 
-void DocumentCanvas::Draw()
+void DocumentCanvas::Sync()
 {
     describe();
+    isSynced = true;
+}
+
+void DocumentCanvas::Draw()
+{
+    if (!isSynced)
+    {
+        describe();
+    }
+
+    isSynced = false;
     std::optional<dd::ui::LooseWire> loose;
 
     if (menu.IsOpen() && menuPlace.WireFrom.has_value())
@@ -349,7 +371,9 @@ void DocumentCanvas::describeState(graphdoc::NodeId node, dd::ui::CanvasNode& sh
 
 const DocumentCanvas::KindNames& DocumentCanvas::namesOf(cc::KindId kind) const
 {
-    return kindNames.at(kind);
+    assert(kind.Value >= 1u && kind.Value <= kindNames.size() && "invalid KindId");
+
+    return kindNames[kind.Value - 1u];
 }
 
 graphdoc::Wire DocumentCanvas::wireOf(const dd::ui::CanvasWire& wire) const

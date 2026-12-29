@@ -6,11 +6,11 @@
 #include "ResourceTypes.hpp"
 #include "ResourceFuture.hpp"
 #include "UiLayout.hpp"
+#include "containers/DenseHashMap.hpp"
 #include <array>
+#include <cstddef>
 #include <cstdint>
-#include <map>
 #include <optional>
-#include <vector>
 
 class ResourceContext;
 
@@ -71,6 +71,14 @@ public:
     [[nodiscard]] bool IsBehind() const noexcept;
 
 private:
+    struct NodeIdHasher
+    {
+        [[nodiscard]] size_t operator()(graphdoc::NodeId id) const noexcept
+        {
+            return id.Value;
+        }
+    };
+
     struct Tile
     {
         int32_t Index{ 0 };
@@ -98,7 +106,7 @@ private:
     GraphicsResource atlas;
     GraphicsResource filler;
     int32_t passIndex{ -1 };
-    std::map<graphdoc::NodeId, Tile> tiles;
+    foundation::DenseHashMap<graphdoc::NodeId, Tile, NodeIdHasher> tiles;
     std::array<std::optional<Lane>, k_PreviewLanes> lanes;
     bool isTriggered{ false };
     bool isBehind{ false };

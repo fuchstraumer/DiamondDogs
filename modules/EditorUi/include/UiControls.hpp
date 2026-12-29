@@ -36,6 +36,10 @@ namespace dd::ui
         double Min{ 0.0 };
         double Max{ 0.0 };
         bool HasBounds{ false };
+        // Hard clamp limits for DragScalar; falls back to [Min, Max] when HasBounds is true and HasClamp is false.
+        double ClampMin{ 0.0 };
+        double ClampMax{ 0.0 };
+        bool HasClamp{ false };
         bool Logarithmic{ false };
         // the value change for one pixel of drag. 0 means the range over twice the field width
         double Speed{ 0.0 };

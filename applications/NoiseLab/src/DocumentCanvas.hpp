@@ -6,7 +6,6 @@
 #include "NodeInsert.hpp"
 #include "SearchMenu.hpp"
 #include <cstdint>
-#include <map>
 #include <optional>
 #include <string>
 #include <vector>
@@ -37,6 +36,8 @@ public:
     DocumentCanvas(graphdoc::GraphDocument& document, ParameterEdits& parameter_edits, const graphdoc::LiveGraph& live,
                    const cc::Executor& executor, const PreviewAtlas& previews, uint64_t atlas_texture);
 
+    /** Refreshes cached node/wire descriptions from the document. Call before inspecting Shown() in the same frame. */
+    void Sync();
     void Draw();
     [[nodiscard]] dd::ui::NodeCanvas& Canvas() noexcept;
     /** The node as the last Draw() showed it, or null. Valid until the next Draw(). */
@@ -88,10 +89,12 @@ private:
     // the kinds of the open menu, and their texts
     std::vector<cc::KindId> menuKinds;
     std::vector<dd::ui::MenuEntry> menuEntries;
-    std::map<cc::KindId, KindNames> kindNames;
+    // Dense table indexed by kind.Value - 1 (KindIds are sequential 1..Count and immutable after construction).
+    std::vector<KindNames> kindNames;
     std::vector<dd::ui::CanvasNode> nodes;
     std::vector<dd::ui::CanvasWire> wires;
     std::vector<std::string> messages;
+    bool isSynced{ false };
     bool isWorking{ false };
 };
 

@@ -89,7 +89,7 @@ void DeclareLabGraph(loom::GraphBuilder& graph, color::DisplayEncoding encoding)
         .Pass = k_UiPass,
         .Target = k_Ui,
         .Policy = loom::RunPolicy::OnTrigger,
-        .AppImages = std::span{ &k_PreviewAtlas, 1u },
+        .AppImages = std::span{ &k_PreviewAtlas, static_cast<size_t>(k_LabAppImageCount) },
     });
 
     for (const loom::ResourceKey<loom::Image>& input : { k_Scene, k_Bloom })

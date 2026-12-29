@@ -4,7 +4,6 @@
 #include "imgui.h"
 #include <algorithm>
 #include <cstddef>
-#include <string>
 
 namespace
 {
@@ -20,13 +19,17 @@ namespace
         Anywhere,
     };
 
-    [[nodiscard]] std::string LowerCase(std::string_view text);
-    [[nodiscard]] bool ContainsEveryWord(std::string_view text, std::string_view words);
-    [[nodiscard]] MatchRank RankOf(std::string_view name, std::string_view search);
-    // The height of the whole list in pixels at a DPI scale of 1, at most k_MaxListHeight.
+    [[nodiscard]] std::string_view TrimSpaces(std::string_view text) noexcept;
+    void AppendLowerCase(std::string_view text, foundation::SmallVector<char, 128>& out);
+    [[nodiscard]] bool ContainsEveryWord(std::string_view text, std::string_view words) noexcept;
+    [[nodiscard]] MatchRank RankOf(std::string_view name, std::string_view search) noexcept;
+    void FilterEntries(std::span<const dd::ui::MenuEntry> entries,
+                       std::string_view search,
+                       foundation::SmallVector<int32_t, 32>& out);
+    // The height of the whole list in logical pixels at DPI scale 1, capped at k_MaxListHeight.
     [[nodiscard]] float ListHeight(std::span<const dd::ui::MenuEntry> entries);
     void DrawGroupHeading(std::string_view group);
-    // Returns true for a click.
+    // Returns true when clicked.
     [[nodiscard]] bool DrawEntry(const dd::ui::MenuEntry& entry, int32_t index, bool is_marked, bool& is_hovered);
 }
 
@@ -34,33 +37,10 @@ namespace dd::ui
 {
     std::vector<int32_t> FindEntries(std::span<const MenuEntry> entries, std::string_view search)
     {
-        const std::string text = LowerCase(search);
-        const size_t first = text.find_first_not_of(' ');
-        const std::string_view wanted =
-            first == std::string::npos ? std::string_view{} : std::string_view{ text }.substr(first);
-        std::vector<int32_t> found;
-        std::vector<MatchRank> ranks(entries.size(), MatchRank::NameStart);
+        foundation::SmallVector<int32_t, 32> found;
+        FilterEntries(entries, search, found);
 
-        for (size_t index = 0; index < entries.size(); ++index)
-        {
-            const MenuEntry& entry = entries[index];
-            const std::string name = LowerCase(entry.Name);
-            const std::string all = name + ' ' + LowerCase(entry.Group) + ' ' + LowerCase(entry.Keywords);
-
-            if (ContainsEveryWord(all, wanted))
-            {
-                ranks[index] = RankOf(name, wanted);
-                found.push_back(static_cast<int32_t>(index));
-            }
-        }
-
-        const auto rankOf = [&ranks](int32_t index)
-        {
-            return ranks[static_cast<size_t>(index)];
-        };
-        std::ranges::stable_sort(found, {}, rankOf);
-
-        return found;
+        return std::vector<int32_t>{ found.begin(), found.end() };
     }
 
     void SearchMenu::Open() noexcept
@@ -82,6 +62,7 @@ namespace dd::ui
             openPending = false;
             search.fill('\0');
             marked = 0;
+            cacheDirty = true;
             ImGui::OpenPopup(id);
         }
 
@@ -108,11 +89,19 @@ namespace dd::ui
         if (ImGui::InputTextWithHint("##search", "Search", search.data(), search.size()))
         {
             marked = 0;
+            cacheDirty = true;
         }
 
-        const std::vector<int32_t> found = FindEntries(entries, search.data());
-        const int32_t count = static_cast<int32_t>(found.size());
-        const bool isSearching = search[0] != '\0';
+        if (cacheDirty || entries.data() != cachedEntriesData || entries.size() != cachedEntriesSize)
+        {
+            FilterEntries(entries, search.data(), cachedFound);
+            cachedEntriesData = entries.data();
+            cachedEntriesSize = entries.size();
+            cacheDirty = false;
+        }
+
+        const int32_t count = static_cast<int32_t>(cachedFound.size());
+        const bool isSearching = !TrimSpaces(search.data()).empty();
         int32_t step = 0;
 
         if (ImGui::IsKeyPressed(ImGuiKey_DownArrow))
@@ -130,20 +119,20 @@ namespace dd::ui
         if (count > 0 && !opensNow &&
             (ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false)))
         {
-            chosen = found[static_cast<size_t>(marked)];
+            chosen = cachedFound[static_cast<size_t>(marked)];
         }
 
-        // The size does not follow the search. ImGui places a menu when it opens, and must know its height then.
+        // Keep child height fixed so popup placement does not jump while filtering.
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2{ 0.0f, 0.0f });
         ImGui::BeginChild("##entries", ImVec2{ Px(k_MenuWidth), Px(ListHeight(entries)) }, ImGuiChildFlags_None,
                           ImGuiWindowFlags_NoNav);
-        // a list that appears below a still mouse must not take the mark from the keyboard
+        // Ignore hover on a stationary cursor so opening the popup does not override keyboard selection.
         const bool mouseMoved = ImGui::GetIO().MouseDelta.x != 0.0f || ImGui::GetIO().MouseDelta.y != 0.0f;
         std::string_view group;
 
         for (int32_t position = 0; position < count; ++position)
         {
-            const int32_t index = found[static_cast<size_t>(position)];
+            const int32_t index = cachedFound[static_cast<size_t>(position)];
             const MenuEntry& entry = entries[static_cast<size_t>(index)];
 
             if (!isSearching && entry.Group != group)
@@ -195,28 +184,36 @@ namespace dd::ui
 
 namespace
 {
-    std::string LowerCase(std::string_view text)
+    std::string_view TrimSpaces(std::string_view text) noexcept
     {
-        std::string lower{ text };
+        const size_t first = text.find_first_not_of(' ');
 
-        for (char& letter : lower)
+        if (first == std::string_view::npos)
         {
-            if (letter >= 'A' && letter <= 'Z')
-            {
-                letter = static_cast<char>(letter - 'A' + 'a');
-            }
+            return {};
         }
 
-        return lower;
+        const size_t last = text.find_last_not_of(' ');
+
+        return text.substr(first, last - first + 1);
     }
 
-    bool ContainsEveryWord(std::string_view text, std::string_view words)
+    void AppendLowerCase(std::string_view text, foundation::SmallVector<char, 128>& out)
+    {
+        for (const char letter : text)
+        {
+            const bool isUpper = letter >= 'A' && letter <= 'Z';
+            out.push_back(isUpper ? static_cast<char>(letter - 'A' + 'a') : letter);
+        }
+    }
+
+    bool ContainsEveryWord(std::string_view text, std::string_view words) noexcept
     {
         while (!words.empty())
         {
             const size_t end = std::min(words.find(' '), words.size());
 
-            if (!text.contains(words.substr(0, end)))
+            if (end > 0 && !text.contains(words.substr(0, end)))
             {
                 return false;
             }
@@ -227,14 +224,67 @@ namespace
         return true;
     }
 
-    MatchRank RankOf(std::string_view name, std::string_view search)
+    MatchRank RankOf(std::string_view name, std::string_view search) noexcept
     {
         if (name.starts_with(search))
         {
             return MatchRank::NameStart;
         }
 
-        return name.contains(' ' + std::string{ search }) ? MatchRank::WordStart : MatchRank::Anywhere;
+        size_t pos = name.find(search);
+
+        while (pos != std::string_view::npos)
+        {
+            if (pos > 0 && name[pos - 1] == ' ')
+            {
+                return MatchRank::WordStart;
+            }
+
+            pos = name.find(search, pos + 1);
+        }
+
+        return MatchRank::Anywhere;
+    }
+
+    void FilterEntries(std::span<const dd::ui::MenuEntry> entries,
+                       std::string_view search,
+                       foundation::SmallVector<int32_t, 32>& out)
+    {
+        out.clear();
+        foundation::SmallVector<char, 128> queryBuffer;
+        AppendLowerCase(TrimSpaces(search), queryBuffer);
+        const std::string_view wanted{ queryBuffer.data(), queryBuffer.size() };
+
+        foundation::SmallVector<MatchRank, 32> ranks;
+        ranks.resize(entries.size(), MatchRank::NameStart);
+        foundation::SmallVector<char, 128> textBuffer;
+
+        for (size_t index = 0; index < entries.size(); ++index)
+        {
+            const dd::ui::MenuEntry& entry = entries[index];
+            textBuffer.clear();
+            AppendLowerCase(entry.Name, textBuffer);
+            const size_t nameLength = textBuffer.size();
+            textBuffer.push_back(' ');
+            AppendLowerCase(entry.Group, textBuffer);
+            textBuffer.push_back(' ');
+            AppendLowerCase(entry.Keywords, textBuffer);
+
+            const std::string_view all{ textBuffer.data(), textBuffer.size() };
+            const std::string_view name{ textBuffer.data(), nameLength };
+
+            if (ContainsEveryWord(all, wanted))
+            {
+                ranks[index] = RankOf(name, wanted);
+                out.push_back(static_cast<int32_t>(index));
+            }
+        }
+
+        const auto rankOf = [&ranks](int32_t index)
+        {
+            return ranks[static_cast<size_t>(index)];
+        };
+        std::ranges::stable_sort(out, {}, rankOf);
     }
 
     float ListHeight(std::span<const dd::ui::MenuEntry> entries)
