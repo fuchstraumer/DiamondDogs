@@ -10,12 +10,6 @@ __include Sphere.Multigrid;
 // GalAssembleL0CS (the default) or by probes (GalProbeSetCS, the operator, GalProbeScatterCS). Coarse levels use the
 // assembled blocks. The design and its tests are in applications/PlanetGen/continuum/README.md.
 
-// Rows of the 2x2 block packed (m00, m01, m10, m11)
-internal float2 BlockMulVec(float4 m, float2 v)
-{
-    return float2(m.x * v.x + m.y * v.y, m.z * v.x + m.w * v.y);
-}
-
 internal float4 BlockMul(float4 a, float4 b)
 {
     return float4(a.x * b.x + a.y * b.z, a.x * b.y + a.y * b.w, a.z * b.x + a.w * b.z, a.z * b.y + a.w * b.w);
@@ -301,11 +295,6 @@ void GalAssembleL0CS(uint3 tid : SV_DispatchThreadID)
     }
 }
 
-internal float4 BlockTranspose(float4 m)
-{
-    return float4(m.x, m.z, m.y, m.w);
-}
-
 // R A P factors, bound on the fine level: W[a, q] = (B_a^T B_c) P[a, c] for the q-th prolongation target c of fine cell
 // a, zero when a or c is not land. The restriction factor (B_c^T B_a) P[a, c] is its transpose.
 [shader("compute")]
@@ -470,21 +459,6 @@ void GalSmoothInvCS(uint3 tid : SV_DispatchThreadID)
 // Lanes per row in GalResidualCS (SphereConstants.hpp k_GalRowLanes); a power of two that divides the subgroup size
 static const uint k_GalRowLanes = 8u;
 
-// Coarse levels: x in each cell's frame, so that GalResidualCS gathers 8 bytes per column and builds no basis
-[shader("compute")]
-[numthreads(256, 1, 1)]
-void GalToFrameCS(uint3 tid : SV_DispatchThreadID)
-{
-    const uint idx = tid.x;
-
-    if (idx >= Uniforms.CellCount)
-    {
-        return;
-    }
-
-    GalXFOut[idx] = ToFrame(CellPosIn[idx].xyz, MgXIn[idx].xyz);
-}
-
 // (A x)_idx in idx's frame from the 16-bit blocks, without the row scale, summed over the k_GalRowLanes lanes of the
 // row: lane j takes slots begin + j, begin + j + k_GalRowLanes, ..., so that a wave reads consecutive blocks. Every
 // lane of the wave must call it (the shuffles), with land false for an invalid or ocean row.
@@ -500,7 +474,7 @@ internal float2 GalRowProduct(uint idx, uint lane, bool land)
         {
             const uint2 packed = GalBlocksHIn[s];
             const float4 block = float4(f16tof32(packed.x), f16tof32(packed.x >> 16u), f16tof32(packed.y), f16tof32(packed.y >> 16u));
-            ax += BlockMulVec(block, GalXFIn[GalColsIn[s]]);
+            ax += BlockMulVec(block, SweepXIn[GalColsIn[s]]);
         }
     }
 
@@ -531,16 +505,14 @@ void GalResidualCS(uint3 tid : SV_DispatchThreadID)
 
     if (!land)
     {
-        MgROut[idx] = float4(0.0f, 0.0f, 0.0f, 0.0f);
+        MgROut[idx] = float2(0.0f, 0.0f);
         return;
     }
 
-    const float3 r = CellPosIn[idx].xyz;
-    MgROut[idx] = float4(FromFrame(r, ToFrame(r, MgBIn[idx].xyz) - GalRowScaleIn[idx] * ax), 0.0f);
+    MgROut[idx] = MgBIn[idx] - GalRowScaleIn[idx] * ax;
 }
 
-// One smoother sweep, x += omega B S^-1 (b - A x) in the frame, S the l1 smoother block (k_GalRowLanes lanes per row).
-// A x reads the frame copy GalXF of the old x, so writing MgX in the same pass is safe.
+// One smoother sweep, x + omega S^-1 (b - A x), S the l1 smoother block (k_GalRowLanes lanes per row)
 [shader("compute")]
 [numthreads(256, 1, 1)]
 void GalSweepCS(uint3 tid : SV_DispatchThreadID, uniform float omega)
@@ -558,17 +530,15 @@ void GalSweepCS(uint3 tid : SV_DispatchThreadID, uniform float omega)
 
     if (!land)
     {
-        MgX[idx] = float4(0.0f, 0.0f, 0.0f, 0.0f);
+        SweepXOut[idx] = float2(0.0f, 0.0f);
         return;
     }
 
-    const float3 r = CellPosIn[idx].xyz;
-    const float2 resid = ToFrame(r, MgBIn[idx].xyz) - GalRowScaleIn[idx] * ax;
-    const float2 dx = BlockMulVec(GalSmoothInvIn[idx], resid);
-    MgX[idx] = float4(MgX[idx].xyz + omega * FromFrame(r, dx), 0.0f);
+    const float2 resid = MgBIn[idx] - GalRowScaleIn[idx] * ax;
+    SweepXOut[idx] = SweepXIn[idx] + omega * BlockMulVec(GalSmoothInvIn[idx], resid);
 }
 
-// The first sweep of a V-cycle level. It starts from x = 0, so A x is zero and it reads no matrix: x = omega B S^-1 b.
+// The first sweep of a V-cycle level. It starts from x = 0, so A x is zero and it reads no matrix: x = omega S^-1 b.
 [shader("compute")]
 [numthreads(256, 1, 1)]
 void GalFirstSweepCS(uint3 tid : SV_DispatchThreadID, uniform float omega)
@@ -582,13 +552,11 @@ void GalFirstSweepCS(uint3 tid : SV_DispatchThreadID, uniform float omega)
 
     if (CellCoeffIn[idx].x <= 0.0f)
     {
-        MgX[idx] = float4(0.0f, 0.0f, 0.0f, 0.0f);
+        SweepXOut[idx] = float2(0.0f, 0.0f);
         return;
     }
 
-    const float3 r = CellPosIn[idx].xyz;
-    const float2 dx = BlockMulVec(GalSmoothInvIn[idx], ToFrame(r, MgBIn[idx].xyz));
-    MgX[idx] = float4(omega * FromFrame(r, dx), 0.0f);
+    SweepXOut[idx] = omega * BlockMulVec(GalSmoothInvIn[idx], MgBIn[idx]);
 }
 
 // The 16-bit copy of one row's blocks for GalResidualCS: each block divided by the row's largest magnitude. This
@@ -674,7 +642,7 @@ void GalDirectCS(uint3 gtid : SV_GroupThreadID)
 
     if (lane < k_SolverDirectCells)
     {
-        const float2 b = (CellCoeffIn[lane].x > 0.0f) ? ToFrame(CellPosIn[lane].xyz, MgBIn[lane].xyz) : float2(0.0f, 0.0f);
+        const float2 b = (CellCoeffIn[lane].x > 0.0f) ? MgBIn[lane] : float2(0.0f, 0.0f);
         SolverDirectSetRhs96(2u * lane, b.x);
         SolverDirectSetRhs96(2u * lane + 1u, b.y);
     }
@@ -685,7 +653,6 @@ void GalDirectCS(uint3 gtid : SV_GroupThreadID)
     {
         const float2 x = float2(SolverDirectApplyRow96(GalInverseIn, 2u * lane),
                                 SolverDirectApplyRow96(GalInverseIn, 2u * lane + 1u));
-        const float3 v = (CellCoeffIn[lane].x > 0.0f) ? FromFrame(CellPosIn[lane].xyz, x) : float3(0.0f, 0.0f, 0.0f);
-        MgX[lane] = float4(v, 0.0f);
+        MgX[lane] = (CellCoeffIn[lane].x > 0.0f) ? x : float2(0.0f, 0.0f);
     }
 }

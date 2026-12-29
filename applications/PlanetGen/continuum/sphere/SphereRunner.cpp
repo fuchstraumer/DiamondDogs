@@ -378,12 +378,12 @@ namespace
             const int64_t galBytes = static_cast<int64_t>(mg.GalCols[level].size()) * 16;
             out_sim.DumpBuffers.push_back(DumpBuffer{ keys.Prefix + "CellCoeff", keys.CellCoeff, vecBytes });
             out_sim.DumpBuffers.push_back(DumpBuffer{ keys.Prefix + "GalBlocks", keys.GalBlocks, galBytes });
-            out_sim.DumpBuffers.push_back(DumpBuffer{ keys.Prefix + "MgX", keys.MgX, vecBytes });
-            out_sim.DumpBuffers.push_back(DumpBuffer{ keys.Prefix + "MgB", keys.MgB, vecBytes });
+            out_sim.DumpBuffers.push_back(DumpBuffer{ keys.Prefix + "MgX", keys.MgX, vecBytes / 2 });
+            out_sim.DumpBuffers.push_back(DumpBuffer{ keys.Prefix + "MgB", keys.MgB, vecBytes / 2 });
 
             if (level + 1u < level_keys.size())
             {
-                out_sim.DumpBuffers.push_back(DumpBuffer{ keys.Prefix + "MgR", keys.MgR, vecBytes });
+                out_sim.DumpBuffers.push_back(DumpBuffer{ keys.Prefix + "MgR", keys.MgR, vecBytes / 2 });
             }
         }
 
@@ -808,9 +808,11 @@ namespace
             return false;
         }
 
+        // one step too few costs a wait of about 1 ms, and one too many costs a V-cycle
+        const int32_t expectedSteps = ptItersPerStep.empty() ? 1 : std::max(ptItersPerStep.back() - 1, 1);
         GmresStats solverStats{};
 
-        if (!SolveVelocity(solverCalls, ptItersPerStep.empty() ? 1 : ptItersPerStep.back(), solverStats))
+        if (!SolveVelocity(solverCalls, expectedSteps, solverStats))
         {
             return false;
         }

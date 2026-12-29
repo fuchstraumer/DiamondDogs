@@ -171,33 +171,26 @@ namespace
 
 namespace
 {
-    // Block Jacobi sweeps on one level: residual, update
+    // Block Jacobi sweeps on one level. The first of a pair goes from MgX to MgXMid, the second back.
     // first_sweep: the place of the first one in its pair (k_GalSweepOmegas)
     void AddSweeps(const MgBuildContext& ctx, loom::PassKey pass_key, int32_t level, int32_t sweeps, uint32_t first_sweep)
     {
         namespace sc = planet_continuum_shaders::ContinuumSphere;
+        static_assert(k_MgPreSweeps == 2u && k_MgPostSweeps == 2u, "a pair of sweeps starts and ends in MgX");
         const int32_t cells = ctx.CellsOf(level);
-        const uint32_t sweepCount = static_cast<uint32_t>(sweeps);
-
-        const auto sweep = [cells, first_sweep](loom::DispatchBuilder& pass, const loom::Iteration& iteration)
+        const loom::ResourceKey<loom::Buffer> full = ctx.Level(level).MgX;
+        const loom::ResourceKey<loom::Buffer> middle = ctx.Level(level).MgXMid;
+        const auto sweep = [=](loom::DispatchBuilder& pass, const loom::Iteration& iteration)
         {
-            switch (iteration.Index % 2u)
-            {
-            case 0u:
-                pass.Shader("ContinuumSphere", "GalToFrameCS");
-                pass.BindByName(sc::GalToFrameCS::Bindings);
-                pass.DispatchThreads(cells, 1, 1);
-                break;
-            default:
-                pass.Shader("ContinuumSphere", "GalSweepCS");
-                pass.BindByName(sc::GalSweepCS::Bindings);
-                pass.StaticParams(GalSweepParams{ .omega = k_GalSweepOmegas[(first_sweep + (iteration.Index / 2u)) % 2u] });
-                pass.DispatchThreads(cells * k_GalRowLanes, 1, 1);
-                break;
-            }
+            const uint32_t place = (first_sweep + iteration.Index) % 2u;
+            pass.Shader("ContinuumSphere", "GalSweepCS");
+            pass.BindByName(sc::GalSweepCS::Bindings);
+            pass.Bind("SweepXIn", (place == 0u) ? full : middle);
+            pass.Bind("SweepXOut", (place == 0u) ? middle : full, loom::AccessModifier::WriteOnly);
+            pass.StaticParams(GalSweepParams{ .omega = k_GalSweepOmegas[place] });
+            pass.DispatchThreads(cells * k_GalRowLanes, 1, 1);
         };
-
-        ctx.Seq.AddIterated(pass_key, sweepCount * 2u, k_Trigger, k_Queue, sweep);
+        ctx.Seq.AddIterated(pass_key, static_cast<uint32_t>(sweeps), k_Trigger, k_Queue, sweep);
     }
 
     void HookSetLevel(void* user_data, loom::SequenceBuilder& seq, int32_t level)
@@ -216,10 +209,12 @@ namespace
         const int32_t cells = ctx->CellsOf(level);
 
         // The first pre-sweep starts from zero, so it takes the place of the pass that writes the zeros.
-        const auto firstSweep = [cells](loom::DispatchBuilder& pass)
+        const loom::ResourceKey<loom::Buffer> middle = ctx->Level(level).MgXMid;
+        const auto firstSweep = [cells, middle](loom::DispatchBuilder& pass)
         {
             pass.Shader("ContinuumSphere", "GalFirstSweepCS");
             pass.BindByName(sc::GalFirstSweepCS::Bindings);
+            pass.Bind("SweepXOut", middle, loom::AccessModifier::WriteOnly);
             pass.StaticParams(GalFirstSweepParams{ .omega = k_GalSweepOmegas[0] });
             pass.DispatchThreads(cells, 1, 1);
         };
@@ -259,8 +254,15 @@ namespace
         const MgBuildContext* ctx = static_cast<const MgBuildContext*>(user_data);
         const int32_t cells = ctx->CellsOf(level);
 
-        AddSphereDispatch(seq, loom::PassKey::FromName(graph, std::format("{}ToFrame", pass_prefix)), "GalToFrameCS", sc::GalToFrameCS::Bindings, cells);
-        AddSphereDispatch(seq, loom::PassKey::FromName(graph, std::format("{}Residual", pass_prefix)), "GalResidualCS", sc::GalResidualCS::Bindings, cells * k_GalRowLanes);
+        const loom::ResourceKey<loom::Buffer> full = ctx->Level(level).MgX;
+        const auto residual = [cells, full](loom::DispatchBuilder& pass)
+        {
+            pass.Shader("ContinuumSphere", "GalResidualCS");
+            pass.BindByName(sc::GalResidualCS::Bindings);
+            pass.Bind("SweepXIn", full);
+            pass.DispatchThreads(cells * k_GalRowLanes, 1, 1);
+        };
+        seq.AddDispatch(loom::PassKey::FromName(graph, std::format("{}Residual", pass_prefix)), k_Trigger, k_Queue, residual);
     }
 
     void HookEmitMgRestrict(void* user_data,

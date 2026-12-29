@@ -50,7 +50,7 @@ namespace continuum::sphere::detail
                     .MgX = runtimeKey(prefix + "MgX"),
                     .MgB = runtimeKey(prefix + "MgB"),
                     .MgR = runtimeKey(prefix + "MgR"),
-                    .GalXF = runtimeKey(prefix + "GalXF"),
+                    .MgXMid = runtimeKey(prefix + "MgXMid"),
                     .GalBlocksH = runtimeKey(prefix + "GalBlocksH"),
                     .GalRowScale = runtimeKey(prefix + "GalRowScale"),
                     .GalRowStart = runtimeKey(prefix + "GalRowStart"),
@@ -110,7 +110,7 @@ namespace continuum::sphere::detail
                     graph.Import(loom::BufferImportDeclaration{ .Key = keys.ProlongIdx, .ByteSize = levelF1 * 4 });
                     graph.Import(loom::BufferImportDeclaration{ .Key = keys.ProlongW, .ByteSize = levelF1 * 4 });
                     DeclarePersistentBuffer(graph, keys.ProlongNorm, levelF1, cfg);
-                    DeclarePersistentBuffer(graph, keys.MgR, levelF1 * 4, cfg);
+                    DeclarePersistentBuffer(graph, keys.MgR, levelF1 * 2, cfg);
                     DeclarePersistentBuffer(graph, keys.GalFrameW, levelF1 * 16, cfg);
                     const int64_t apEntries = cfg.LevelApEntries[static_cast<size_t>(level)];
                     graph.Import(loom::BufferImportDeclaration{ .Key = keys.ApRowStart, .ByteSize = (cells + 1) * 4 });
@@ -118,13 +118,13 @@ namespace continuum::sphere::detail
                     graph.Import(loom::BufferImportDeclaration{ .Key = keys.ApRowOf, .ByteSize = apEntries * 4 });
                     DeclarePersistentBuffer(graph, keys.ApBlocks, apEntries * 16, cfg);
                     DeclarePersistentBuffer(graph, keys.GalSmoothInv, levelF1 * 4, cfg);
-                    DeclarePersistentBuffer(graph, keys.GalXF, levelF1 * 2, cfg);
+                    DeclarePersistentBuffer(graph, keys.MgXMid, levelF1 * 2, cfg);
                     DeclarePersistentBuffer(graph, keys.GalBlocksH, galEntries * 8, cfg);
                     DeclarePersistentBuffer(graph, keys.GalRowScale, levelF1, cfg);
                 }
 
-                DeclarePersistentBuffer(graph, keys.MgX, levelF1 * 4, cfg);
-                DeclarePersistentBuffer(graph, keys.MgB, levelF1 * 4, cfg);
+                DeclarePersistentBuffer(graph, keys.MgX, levelF1 * 2, cfg);
+                DeclarePersistentBuffer(graph, keys.MgB, levelF1 * 2, cfg);
 
                 // the coarsest level's dense inverse, built once per setup
                 if (level + 1 == cfg.LevelCount)
@@ -156,7 +156,7 @@ namespace continuum::sphere::detail
             {
                 const bool coarse = (i + 1u == k_DebugCopyNames.size());
                 const int32_t level = coarse ? k_DebugCopyLevel + 1 : k_DebugCopyLevel;
-                const int64_t bytes = static_cast<int64_t>(cfg.LevelCells[static_cast<size_t>(level)]) * 16;
+                const int64_t bytes = static_cast<int64_t>(cfg.LevelCells[static_cast<size_t>(level)]) * 8;
                 const std::string name = std::format("Sphere.Dbg.L{}.{}", k_DebugCopyLevel, k_DebugCopyNames[i]);
                 const loom::ResourceKey<loom::Buffer> key = loom::ResourceKey<loom::Buffer>::FromName(graph, name);
                 DeclarePersistentBuffer(graph, key, bytes, cfg);
@@ -185,6 +185,7 @@ namespace continuum::sphere::detail
         DeclarePersistentBuffer(graph, GmresVKey, sizes.CellF2 * k_GmresSize, cfg);
         DeclarePersistentBuffer(graph, GmresZKey, sizes.CellF2 * k_GmresSize, cfg);
         DeclarePersistentBuffer(graph, GmresWKey, sizes.CellF2, cfg);
+        DeclarePersistentBuffer(graph, GmresStep3Key, sizes.CellF4, cfg);
         DeclarePerFrameBuffer(graph, GmresPartialsKey, partialBytes);
 
         DeclareDebugDumpBuffers(graph, cfg, out_debug_dumps, out_debug_keys);

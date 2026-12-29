@@ -387,6 +387,7 @@ namespace continuum::sphere
     constexpr loom::ResourceKey<loom::Buffer> GmresVKey{ "Sphere.GmresV" };
     constexpr loom::ResourceKey<loom::Buffer> GmresZKey{ "Sphere.GmresZ" };
     constexpr loom::ResourceKey<loom::Buffer> GmresWKey{ "Sphere.GmresW" };
+    constexpr loom::ResourceKey<loom::Buffer> GmresStep3Key{ "Sphere.GmresStep3" };
     constexpr loom::ResourceKey<loom::Buffer> GmresPartialsKey{ "Sphere.GmresPartials" };
 
     constexpr loom::SequenceKey MainSequence{ "Sphere.Main" };

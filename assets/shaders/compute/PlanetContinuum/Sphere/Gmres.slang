@@ -193,7 +193,18 @@ void GmresNextVectorCS(uint3 tid : SV_DispatchThreadID)
         GmresV[(step * Uniforms.CellCount) + idx] = v;
     }
 
-    VecDstOut[idx] = float4(FromFrame(CellPosIn[idx].xyz, v), 0.0f);
+    VecDstOut[idx] = v;
+}
+
+// The operator reads velocities in space.
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void GmresToSpaceCS(uint3 tid : SV_DispatchThreadID)
+{
+    if (tid.x < Uniforms.CellCount)
+    {
+        GmresStep3Out[tid.x] = float4(FromFrame(CellPosIn[tid.x].xyz, MgXIn[tid.x]), 0.0f);
+    }
 }
 
 // Z = the V-cycle's result, W = A Z, and the products of W with every direction
@@ -214,7 +225,7 @@ void GmresApplyCS(uint3 tid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID
         const uint step = uint(GmresScalarsIn[k_GmresStep]);
         const float3 r = CellPosIn[idx].xyz;
         const float2 w = ToFrame(r, OperatorAt(idx));
-        GmresZOut[(step * Uniforms.CellCount) + idx] = ToFrame(r, OpXIn[idx].xyz);
+        GmresZOut[(step * Uniforms.CellCount) + idx] = MgXIn[idx];
         GmresWOut[idx] = w;
 
         [unroll]

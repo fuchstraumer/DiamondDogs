@@ -309,7 +309,7 @@ namespace continuum::sphere
         loom::ResourceKey<loom::Buffer> MgX;
         loom::ResourceKey<loom::Buffer> MgB;
         loom::ResourceKey<loom::Buffer> MgR;
-        loom::ResourceKey<loom::Buffer> GalXF;
+        loom::ResourceKey<loom::Buffer> MgXMid;
         loom::ResourceKey<loom::Buffer> GalBlocksH;
         loom::ResourceKey<loom::Buffer> GalRowScale;
         loom::ResourceKey<loom::Buffer> GalRowStart;

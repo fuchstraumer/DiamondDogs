@@ -28,35 +28,27 @@ namespace
     [[nodiscard]] double RelativeResidual(std::span<const float> state);
     [[nodiscard]] double AllowedResidual(std::span<const float> state);
     [[nodiscard]] int32_t StepsToSend(double first_residual, double estimate, int32_t steps);
-    [[nodiscard]] bool RunSteps(const GmresCalls& calls, int32_t first_batch, double first_residual, GmresStats& io_stats);
+    [[nodiscard]] bool RunSteps(const GmresCalls& calls, int32_t first_batch, double& out_first_residual, GmresStats& io_stats);
 }
 
     bool SolveVelocity(const GmresCalls& calls, int32_t expected_steps, GmresStats& out_stats)
     {
         std::array<float, k_GmresStateCount> state{};
-        out_stats = GmresStats{ .Steps = 0, .InitRelResidual = 1.0, .TrueRelResidual = 1.0, .AllowedRelResidual = 0.0 };
+        out_stats = GmresStats{ .Steps = 0, .InitRelResidual = 0.0, .TrueRelResidual = 1.0, .AllowedRelResidual = 0.0 };
 
-        if (!calls.TickGroup(calls.UserData, GmresStartGroup) || !calls.ReadScalars(calls.UserData, state))
+        if (!calls.TickGroup(calls.UserData, GmresStartGroup) || (calls.OnStep != nullptr && !calls.OnStep(calls.UserData, 0)))
         {
             return false;
         }
 
-        double residual = RelativeResidual(state);
-        out_stats.InitRelResidual = residual;
+        int32_t firstBatch = expected_steps;
+        bool solved = false;
 
-        if (calls.OnStep != nullptr && !calls.OnStep(calls.UserData, 0))
+        while (!solved && out_stats.Steps < k_GmresMaxSteps)
         {
-            return false;
-        }
+            double before = 0.0;
 
-        // one step too few costs a wait, and one too many costs a V-cycle
-        int32_t firstBatch = std::max(expected_steps - 1, 1);
-
-        double allowed = static_cast<double>(k_SolveTolerance);
-
-        while (residual > allowed && out_stats.Steps < k_GmresMaxSteps)
-        {
-            if (!RunSteps(calls, firstBatch, residual, out_stats))
+            if (!RunSteps(calls, firstBatch, before, out_stats))
             {
                 return false;
             }
@@ -69,14 +61,17 @@ namespace
                 return false;
             }
 
-            const double before = residual;
-            residual = RelativeResidual(state);
-            allowed = AllowedResidual(state);
+            const double residual = RelativeResidual(state);
+            const bool isFirstRound = out_stats.InitRelResidual == 0.0;
+            out_stats.InitRelResidual = isFirstRound ? before : out_stats.InitRelResidual;
+            out_stats.TrueRelResidual = residual;
+            out_stats.AllowedRelResidual = AllowedResidual(state);
             firstBatch = StepsToSend(before, residual, k_GmresSize);
+
+            // also true when the residual is not a number: the caller then stops the run
+            solved = !(residual > out_stats.AllowedRelResidual);
         }
 
-        out_stats.TrueRelResidual = residual;
-        out_stats.AllowedRelResidual = allowed;
         return true;
     }
 
@@ -110,7 +105,7 @@ namespace
     }
 
     // Steps until the estimate is below the tolerance or all directions are in use
-    bool RunSteps(const GmresCalls& calls, int32_t first_batch, double first_residual, GmresStats& io_stats)
+    bool RunSteps(const GmresCalls& calls, int32_t first_batch, double& out_first_residual, GmresStats& io_stats)
     {
         std::array<float, k_GmresStateCount> state{};
         int32_t steps = 0;
@@ -142,9 +137,10 @@ namespace
                 return false;
             }
 
+            out_first_residual = RelativeResidual(state);
             const double forceSq = std::max(static_cast<double>(state[k_GmresSlotForceSq]), k_MinNormSq);
             const double estimate = static_cast<double>(state[k_GmresSlotEstimate]) / std::sqrt(forceSq);
-            batch = StepsToSend(first_residual, estimate, std::max(steps, 1));
+            batch = StepsToSend(out_first_residual, estimate, std::max(steps, 1));
         }
 
         // a V-cycle that gave nothing still counts, so that the safety stop holds
@@ -260,13 +256,13 @@ namespace
         ctx.SetLevel(0);
 
         const int32_t cells = ctx.Cfg.CellCount;
-        const loom::ResourceKey<loom::Buffer> cycleResult = ctx.Level(0).MgX;
-        AddTractionsOf(ctx, ctx.RuntimePassKey("Sphere.GmresGrad"), ctx.RuntimePassKey("Sphere.GmresTraction"), cycleResult);
-        const auto apply = [cells, cycleResult](loom::DispatchBuilder& pass)
+        AddSphereDispatch(ctx.Seq, ctx.RuntimePassKey("Sphere.GmresToSpace"), "GmresToSpaceCS", sc::GmresToSpaceCS::Bindings, cells);
+        AddTractionsOf(ctx, ctx.RuntimePassKey("Sphere.GmresGrad"), ctx.RuntimePassKey("Sphere.GmresTraction"), GmresStep3Key);
+        const auto apply = [cells](loom::DispatchBuilder& pass)
         {
             pass.Shader("ContinuumSphere", "GmresApplyCS");
             pass.BindByName(sc::GmresApplyCS::Bindings);
-            pass.Bind("OpXIn", cycleResult);
+            pass.Bind("OpXIn", GmresStep3Key);
             pass.DispatchThreads(cells, 1, 1);
         };
         ctx.Seq.AddDispatch(ctx.RuntimePassKey("Sphere.GmresApply"), k_Trigger, k_Queue, apply);

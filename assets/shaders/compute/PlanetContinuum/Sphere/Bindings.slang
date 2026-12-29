@@ -318,8 +318,7 @@ StructuredBuffer<float4> MantleSourcesIn;
 // Cell-centered 3D tangent velocity (xyz = v_i, w = 0)
 [ls_resource_tags("SameAs:Vel")]
 RWStructuredBuffer<float4> VelRW;
-// The operator input. The multigrid levels bind it by name to their correction MgX.
-[ls_resource_tags("SameAs:MgX")]
+[ls_resource_tags("SameAs:Vel")]
 StructuredBuffer<float4> VelIn;
 
 
@@ -421,23 +420,20 @@ ConstantBuffer<SphereUniforms> Uniforms;
 // ==== [iteration] Multigrid V-cycle vectors: written and read in every V-cycle ====
 // Multigrid-preconditioned GMRES (section 9). Per level, BindByName maps each name to "<level prefix><root>". The
 // level 0 prefix is "Sphere.".
-RWStructuredBuffer<float4> MgX;            // correction on this level
+// The vectors have two numbers per cell, in the tangent frame of the cell.
+RWStructuredBuffer<float2> MgX;            // correction on this level
 [ls_resource_tags("SameAs:MgX")]
-StructuredBuffer<float4> MgXIn;
+StructuredBuffer<float2> MgXIn;
 [ls_resource_tags("SameAs:MgB")]
-StructuredBuffer<float4> MgBIn;            // right-hand side on this level
+StructuredBuffer<float2> MgBIn;            // right-hand side on this level
 [ls_resource_tags("Access:WriteOnly SameAs:MgB")]
-RWStructuredBuffer<float4> MgBOut;
+RWStructuredBuffer<float2> MgBOut;
 [ls_resource_tags("Access:WriteOnly SameAs:MgR")]
-RWStructuredBuffer<float4> MgROut;         // residual b - A x on this level
-[ls_resource_tags("SameAs:MgR")]
-StructuredBuffer<float4> MgRIn;
-
-// Coarse levels: MgX in each cell's tangent frame (GalToFrameCS), gathered by GalResidualCS
-[ls_resource_tags("Access:WriteOnly SameAs:GalXF")]
-RWStructuredBuffer<float2> GalXFOut;
-[ls_resource_tags("SameAs:GalXF")]
-StructuredBuffer<float2> GalXFIn;
+RWStructuredBuffer<float2> MgROut;         // residual b - A x on this level
+// A sweep reads one of MgX and MgXMid and writes the other: the host binds them.
+StructuredBuffer<float2> SweepXIn;
+[ls_resource_tags("Access:WriteOnly")]
+RWStructuredBuffer<float2> SweepXOut;
 
 // ==== [setup] Galerkin operators, transfer weights and smoother blocks: rebuilt once per step ====
 // Galerkin operators (section 10). Each level's matrix is block-sparse (CSR) with 2x2 blocks in the tangent frames of
@@ -490,8 +486,8 @@ StructuredBuffer<uint2> RestrictListIn;
 // "<that level's prefix><root>". BindByName finds no key for these names, so a pass that forgets it fails (LM103).
 StructuredBuffer<float4> FineCellCoeffIn;
 StructuredBuffer<float4> CoarseCellCoeffIn;
-StructuredBuffer<float4> FineMgRIn;
-StructuredBuffer<float4> CoarseMgXIn;
+StructuredBuffer<float2> FineMgRIn;
+StructuredBuffer<float2> CoarseMgXIn;
 StructuredBuffer<float4> FineProlongWIn;
 StructuredBuffer<float> FineProlongNormIn;
 StructuredBuffer<float4> CoarseCellPosIn;
@@ -546,6 +542,8 @@ StructuredBuffer<float2> GmresWIn;
 RWStructuredBuffer<float> GmresScalars;
 [ls_resource_tags("SameAs:GmresScalars")]
 StructuredBuffer<float> GmresScalarsIn;
+[ls_resource_tags("Access:WriteOnly SameAs:GmresStep3")]
+RWStructuredBuffer<float4> GmresStep3Out;  // the V-cycle's result as a velocity, for the operator
 [ls_resource_tags("Access:WriteOnly SameAs:GmresPartials")]
 RWStructuredBuffer<float4> GmresPartialsOut;
 [ls_resource_tags("SameAs:GmresPartials")]
@@ -553,9 +551,9 @@ StructuredBuffer<float4> GmresPartialsIn;
 
 // ==== [pass] Generic vector slots: the host binds a different buffer in each pass ====
 // Generic vector slots: the host binds these per pass.
-StructuredBuffer<float4> VecSrcIn;
+StructuredBuffer<float2> VecSrcIn;
 [ls_resource_tags("Access:WriteOnly")]
-RWStructuredBuffer<float4> VecDstOut;
+RWStructuredBuffer<float2> VecDstOut;
 StructuredBuffer<float4> OpXIn;
 [ls_resource_tags("Access:WriteOnly")]
 RWStructuredBuffer<float4> OpOut;

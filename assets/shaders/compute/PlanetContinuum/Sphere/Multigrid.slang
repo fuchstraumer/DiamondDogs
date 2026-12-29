@@ -10,6 +10,17 @@ __include Sphere.Common;
 // buffers (the level prefix picks them). The design and its tests are in
 // applications/PlanetGen/scripts/continuum/mg_sphere_proto.py.
 
+// Rows of the 2x2 block packed (m00, m01, m10, m11)
+internal float2 BlockMulVec(float4 m, float2 v)
+{
+    return float2(m.x * v.x + m.y * v.y, m.z * v.x + m.w * v.y);
+}
+
+internal float4 BlockTranspose(float4 m)
+{
+    return float4(m.x, m.z, m.y, m.w);
+}
+
 internal float3 CellDivTau(uint idx, float3 r, float invArea)
 {
     const uint4 packedEdges = CellEdgesIn[idx];
@@ -114,21 +125,21 @@ void MgRestrictCS(uint3 tid : SV_DispatchThreadID)
 
     if (CellCoeffIn[idx].x <= 0.0f)
     {
-        MgBOut[idx] = float4(0.0f, 0.0f, 0.0f, 0.0f);
+        MgBOut[idx] = float2(0.0f, 0.0f);
         return;
     }
 
     const uint begin = RestrictStartIn[idx];
     const uint end = RestrictStartIn[idx + 1u];
-    float3 acc = float3(0.0f, 0.0f, 0.0f);
+    float2 acc = float2(0.0f, 0.0f);
 
     for (uint e = begin; e < end; ++e)
     {
         const uint2 entry = RestrictListIn[e];
-        acc += ProlongWeight(entry.x, entry.y) * FineMgRIn[entry.x].xyz;
+        acc += BlockMulVec(BlockTranspose(FineGalFrameWIn[(entry.x * 4u) + entry.y]), FineMgRIn[entry.x]);
     }
 
-    MgBOut[idx] = float4(ProjectTangent(acc, CellPosIn[idx].xyz), 0.0f);
+    MgBOut[idx] = acc;
 }
 
 [shader("compute")]
@@ -142,28 +153,21 @@ void MgProlongAddCS(uint3 tid : SV_DispatchThreadID)
         return;
     }
 
-    const float norm = ProlongNormIn[idx];
-
-    if (CellCoeffIn[idx].x <= 0.0f || norm <= 0.0f)
+    if (CellCoeffIn[idx].x <= 0.0f)
     {
         return;
     }
 
     const uint4 src = ProlongIdxIn[idx];
-    const float4 w = ProlongWIn[idx];
-    float3 e = float3(0.0f, 0.0f, 0.0f);
+    float2 e = float2(0.0f, 0.0f);
 
     [unroll]
     for (uint s = 0u; s < 4u; ++s)
     {
-        if (CoarseCellCoeffIn[src[s]].x > 0.0f)
-        {
-            e += w[s] * CoarseMgXIn[src[s]].xyz;
-        }
+        e += BlockMulVec(GalFrameWIn[(idx * 4u) + s], CoarseMgXIn[src[s]]);
     }
 
-    const float3 r = CellPosIn[idx].xyz;
-    MgX[idx] = float4(ProjectTangent(MgX[idx].xyz + e / norm, r), 0.0f);
+    MgX[idx] += e;
 }
 
 [shader("compute")]
