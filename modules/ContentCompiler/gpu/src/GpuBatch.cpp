@@ -153,6 +153,13 @@ namespace
         uint64_t Value{ 0 };
     };
 
+    // The last submit that a reader had made when a program was removed.
+    struct ReaderUse
+    {
+        const loom::Graph* Reader{ nullptr };
+        uint64_t Value{ 0 };
+    };
+
     // Released image awaiting GPU completion of each last use.
     struct HeldImage
     {
@@ -228,6 +235,13 @@ namespace cc
         uint64_t FinishedValue{ 0 };
     };
 
+    // A removed program. A submit of a reader can still wait for its timeline.
+    struct RetiringProgram
+    {
+        std::unique_ptr<GpuProgram> Program;
+        std::vector<ReaderUse> Uses;
+    };
+
     struct GpuBatchState
     {
         GpuBatchState(ResourceContext& resources, const rhi::Device& device, const loom::CompileInputs& compile_inputs,
@@ -257,6 +271,8 @@ namespace cc
         std::vector<SubmittedRun> Submitted;
         std::vector<HeldImage> HeldImages;
         std::vector<rhi::OperationFuture> PendingDestroys;
+        std::vector<const loom::Graph*> Readers;
+        std::vector<RetiringProgram> Retiring;
 
         // Null for a program that is gone.
         [[nodiscard]] GpuProgram* FindProgram(uint32_t id);
@@ -312,8 +328,11 @@ namespace cc
         void RemoveClosedPrograms();
         // True when no run is recorded or blocked, and the GPU has finished every submit of the batch.
         [[nodiscard]] bool IsQuiet() const;
-        // Cuts every tie to the timeline of the program, which goes with it. The batch must be quiet.
+        // Cuts every tie of the batch to the timeline of the program, and retires it. The batch must be quiet.
         void RemoveProgram(uint32_t id);
+        void DestroyRetiredPrograms();
+        // Blocks until the GPU has finished the last submit of the graph.
+        void WaitForGraph(const loom::Graph& graph) const;
         void WaitForPrograms();
         void SupplyAgain(GpuProgram& program, ImportRow& row, GpuArtifactId artifact);
     };
@@ -462,8 +481,15 @@ namespace cc
             }
         }
 
-        // A program can wait for the timeline of another one, so every program ends before the first one goes.
+        // A program or a reader can wait for the timeline of another program, so all of them end before the first one goes.
         state->WaitForPrograms();
+
+        for (const loom::Graph* const reader : state->Readers)
+        {
+            state->WaitForGraph(*reader);
+        }
+
+        state->Retiring.clear();
         state->Programs.clear();
 
         for (const GraphicsResource image : leftOver)
@@ -774,6 +800,7 @@ namespace cc
         state->ReportRuns();
         state->DestroyFinishedImages();
         state->RemoveClosedPrograms();
+        state->DestroyRetiredPrograms();
 
         const auto done = [](const rhi::OperationFuture& future)
         {
@@ -810,6 +837,24 @@ namespace cc
         assert(!entry.Released && "the artifact was released");
 
         return entry.Facts;
+    }
+
+    void GpuBatch::AddReader(const loom::Graph& reader)
+    {
+        assert(!std::ranges::contains(state->Readers, &reader) && "add a reader once");
+
+        state->Readers.push_back(&reader);
+    }
+
+    void GpuBatch::RemoveReader(const loom::Graph& reader)
+    {
+        state->WaitForGraph(reader);
+        std::erase(state->Readers, &reader);
+
+        for (RetiringProgram& retiring : state->Retiring)
+        {
+            std::erase_if(retiring.Uses, [&reader](const ReaderUse& use) { return use.Reader == &reader; });
+        }
     }
 
     GpuRecordResult GpuBatch::Record(const GpuRecordRequest& request)
@@ -975,6 +1020,7 @@ namespace cc
             .BoundRecipes = state->RecipeNodes.size(),
             .ArtifactSlots = state->Artifacts.size() - 1,
             .Programs = state->Programs.size(),
+            .RetiringPrograms = state->Retiring.size(),
         };
     }
 
@@ -1231,19 +1277,41 @@ namespace cc
     {
         for (const std::unique_ptr<GpuProgram>& program : Programs)
         {
-            const rhi::GpuWait last = program->Graph->LastSubmit();
-            const VkSemaphore timeline = program->Graph->Timeline().As<VkSemaphore>();
-            const VkSemaphoreWaitInfo wait
-            {
-                .sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO,
-                .semaphoreCount = 1,
-                .pSemaphores = &timeline,
-                .pValues = &last.Value,
-            };
-            // a lost device ends the wait with an error, and then nothing runs
-            [[maybe_unused]] const VkResult waited =
-                vkWaitSemaphores(Device->Handle().As<VkDevice>(), &wait, std::numeric_limits<uint64_t>::max());
+            WaitForGraph(*program->Graph);
         }
+    }
+
+    void GpuBatchState::WaitForGraph(const loom::Graph& graph) const
+    {
+        const rhi::GpuWait last = graph.LastSubmit();
+        const VkSemaphore timeline = graph.Timeline().As<VkSemaphore>();
+        const VkSemaphoreWaitInfo wait
+        {
+            .sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO,
+            .semaphoreCount = 1,
+            .pSemaphores = &timeline,
+            .pValues = &last.Value,
+        };
+        // a lost device ends the wait with an error, and then nothing runs
+        [[maybe_unused]] const VkResult waited =
+            vkWaitSemaphores(Device->Handle().As<VkDevice>(), &wait, std::numeric_limits<uint64_t>::max());
+    }
+
+    void GpuBatchState::DestroyRetiredPrograms()
+    {
+        const auto isFinished = [this](const ReaderUse& use)
+        {
+            uint64_t reached = 0;
+            const VkSemaphore timeline = use.Reader->Timeline().As<VkSemaphore>();
+
+            return vkGetSemaphoreCounterValue(Device->Handle().As<VkDevice>(), timeline, &reached) == VK_SUCCESS &&
+                   reached >= use.Value;
+        };
+        const auto hasNoUse = [&isFinished](const RetiringProgram& retiring)
+        {
+            return std::ranges::all_of(retiring.Uses, isFinished);
+        };
+        std::erase_if(Retiring, hasNoUse);
     }
 
     void GpuBatchState::DestroyIfUnneeded(GpuArtifactId artifact)
@@ -1370,11 +1438,16 @@ namespace cc
         };
         std::erase_if(RecipeNodes, takeOfProgram);
 
-        const auto hasId = [id](const std::unique_ptr<GpuProgram>& program)
+        const auto removed = std::ranges::find(Programs, id, &GpuProgram::Id);
+        RetiringProgram retiring{ .Program = std::move(*removed), .Uses = {} };
+        Programs.erase(removed);
+
+        for (const loom::Graph* const reader : Readers)
         {
-            return program->Id == id;
-        };
-        std::erase_if(Programs, hasId);
+            retiring.Uses.push_back(ReaderUse{ .Reader = reader, .Value = reader->LastSubmit().Value });
+        }
+
+        Retiring.push_back(std::move(retiring));
 
         // Re-home shared recipes onto surviving programs: closed programs first as fallback, then open/permanent
         // programs so an active graph always owns its shared recipes over a closed LRU entry.

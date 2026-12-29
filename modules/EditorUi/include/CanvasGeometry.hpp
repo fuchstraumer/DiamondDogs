@@ -56,7 +56,7 @@ namespace dd::ui
         std::span<const CanvasPin> Inputs;
         std::span<const CanvasPin> Outputs;
         CanvasNodeState State{ CanvasNodeState::Ready };
-        // shown for a node that is Incomplete or Failed
+        // shown for a node that is Incomplete or Failed: over its picture, or in lines of its own without a picture
         std::string_view Message;
         std::optional<CanvasPicture> Picture;
     };
@@ -69,13 +69,6 @@ namespace dd::ui
         int32_t Input{ 0 };
 
         friend constexpr bool operator==(const CanvasWire&, const CanvasWire&) noexcept = default;
-    };
-
-    /** Later nodes are drawn above earlier ones. */
-    struct CanvasGraph
-    {
-        std::span<const CanvasNode> Nodes;
-        std::span<const CanvasWire> Wires;
     };
 
     enum class PinSide : uint8_t
@@ -92,6 +85,22 @@ namespace dd::ui
         int32_t Index{ 0 };
 
         friend constexpr bool operator==(const PinRef&, const PinRef&) noexcept = default;
+    };
+
+    /** A wire with one end on a pin and the other on the empty canvas. */
+    struct LooseWire
+    {
+        PinRef Fixed;
+        CanvasPoint End;
+    };
+
+    /** Later nodes are drawn above earlier ones. */
+    struct CanvasGraph
+    {
+        std::span<const CanvasNode> Nodes;
+        std::span<const CanvasWire> Wires;
+        // drawn only: the wire that waits while the author chooses a node for its end
+        std::optional<LooseWire> Loose;
     };
 
     /** The part of the canvas that is on the screen. */
@@ -119,11 +128,15 @@ namespace dd::ui
     inline constexpr float k_CanvasPinRowHeight{ 20.0f };
     inline constexpr float k_CanvasNodePadding{ 8.0f };
     inline constexpr float k_CanvasPinRadius{ 4.5f };
+    inline constexpr float k_CanvasMessageHeight{ 36.0f };
 
-    /** In canvas units: the title, then the picture, then a row for each pin with inputs left and outputs right. */
+    /** In canvas units: the title, then the picture or the message, then a row for each pin with inputs left and outputs
+     * right. */
     [[nodiscard]] Rect NodeBounds(const CanvasNode& node) noexcept;
     /** Empty for a node without a picture. */
     [[nodiscard]] Rect PictureBounds(const CanvasNode& node) noexcept;
+    /** The space of the message. Empty when the node has no problem to show. */
+    [[nodiscard]] Rect MessageBounds(const CanvasNode& node) noexcept;
     [[nodiscard]] CanvasPoint PinPosition(const CanvasNode& node, PinSide side, int32_t index) noexcept;
     /** The bounds of all nodes, or of the ones in only if it is not empty. Null when there is no such node. */
     [[nodiscard]] std::optional<Rect> BoundsOf(std::span<const CanvasNode> nodes, std::span<const uint64_t> only) noexcept;

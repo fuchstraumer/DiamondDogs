@@ -23,6 +23,8 @@ namespace noise
 {
     // More points do not fit the push constants of a node.
     inline constexpr size_t k_MaxControlPoints{ 12 };
+    inline constexpr size_t k_MinCurvePoints{ 4 };
+    inline constexpr size_t k_MinTerraceLevels{ 2 };
 
     enum class Basis : uint8_t
     {
@@ -175,7 +177,7 @@ namespace noise
         float Output{ 0.0f };
     };
 
-    // A spline through 4 to k_MaxControlPoints points. Each Input must be larger than the one before.
+    // A spline through k_MinCurvePoints to k_MaxControlPoints points. Each Input must be larger than the one before.
     struct CurveParams
     {
         std::vector<ControlPoint> Points
@@ -187,7 +189,7 @@ namespace noise
         };
     };
 
-    // 2 to k_MaxControlPoints levels. Each one must be larger than the one before.
+    // k_MinTerraceLevels to k_MaxControlPoints levels. Each one must be larger than the one before.
     struct TerraceParams
     {
         std::vector<float> Levels{ -1.0f, -0.5f, 0.0f, 0.5f, 1.0f };
@@ -258,8 +260,18 @@ namespace foundation::reflect
         static constexpr std::string_view Name = "noise.GridArea";
         static constexpr std::tuple Fields
         {
-            Field<T, uint32_t>{ "Width", &T::Width, { .Range = FieldRange{ 1.0, 4096.0 } } },
-            Field<T, uint32_t>{ "Height", &T::Height, { .Range = FieldRange{ 1.0, 4096.0 } } },
+            Field<T, uint32_t>
+            {
+                "Width",
+                &T::Width,
+                { .Unit = "px", .Range = FieldRange{ 1.0, 4096.0 }, .Ui = { .Widget = "PowerOfTwo" } },
+            },
+            Field<T, uint32_t>
+            {
+                "Height",
+                &T::Height,
+                { .Unit = "px", .Range = FieldRange{ 1.0, 4096.0 }, .Ui = { .Widget = "PowerOfTwo" } },
+            },
             Field<T, float>{ "OriginX", &T::OriginX },
             Field<T, float>{ "OriginY", &T::OriginY },
             Field<T, float>
@@ -281,7 +293,12 @@ namespace foundation::reflect
         static constexpr std::tuple Fields
         {
             Field<T, noise::Basis>{ "Basis", &T::Basis },
-            Field<T, float>{ "Frequency", &T::Frequency, { .Ui = { .Slider = FieldRange{ 0.1, 16.0 } } } },
+            Field<T, float>
+            {
+                "Frequency",
+                &T::Frequency,
+                { .Ui = { .Slider = FieldRange{ 0.1, 16.0 }, .Scale = UiScale::Logarithmic } },
+            },
             Field<T, float>
             {
                 "Lacunarity",
@@ -290,7 +307,7 @@ namespace foundation::reflect
                   .Ui = { .Slider = FieldRange{ 1.5, 3.0 } } },
             },
             Field<T, int32_t>{ "OctaveCount", &T::OctaveCount, { .Range = FieldRange{ 1.0, 16.0 } } },
-            Field<T, uint32_t>{ "Seed", &T::Seed },
+            Field<T, uint32_t>{ "Seed", &T::Seed, { .Ui = { .Widget = "Seed" } } },
             Field<T, bool>{ "RotateOctaves", &T::RotateOctaves },
         };
     };
@@ -303,7 +320,7 @@ namespace foundation::reflect
         static constexpr std::string_view Name = "noise.FbmParams";
         static constexpr std::tuple Fields
         {
-            Field<T, noise::GridArea>{ "Grid", &T::Grid },
+            Field<T, noise::GridArea>{ "Grid", &T::Grid, { .Ui = { .NotInInspector = true } } },
             Field<T, noise::OctaveParams>{ "Octaves", &T::Octaves },
             Field<T, float>{ "Gain", &T::Gain, { .Ui = { .Slider = FieldRange{ 0.0, 1.0 } } } },
         };
@@ -317,7 +334,7 @@ namespace foundation::reflect
         static constexpr std::string_view Name = "noise.BillowParams";
         static constexpr std::tuple Fields
         {
-            Field<T, noise::GridArea>{ "Grid", &T::Grid },
+            Field<T, noise::GridArea>{ "Grid", &T::Grid, { .Ui = { .NotInInspector = true } } },
             Field<T, noise::OctaveParams>{ "Octaves", &T::Octaves },
             Field<T, float>{ "Gain", &T::Gain, { .Ui = { .Slider = FieldRange{ 0.0, 1.0 } } } },
         };
@@ -331,7 +348,7 @@ namespace foundation::reflect
         static constexpr std::string_view Name = "noise.RidgedMultiParams";
         static constexpr std::tuple Fields
         {
-            Field<T, noise::GridArea>{ "Grid", &T::Grid },
+            Field<T, noise::GridArea>{ "Grid", &T::Grid, { .Ui = { .NotInInspector = true } } },
             Field<T, noise::OctaveParams>{ "Octaves", &T::Octaves },
             Field<T, float>{ "Offset", &T::Offset, { .Ui = { .Slider = FieldRange{ 0.5, 1.5 } } } },
             Field<T, float>{ "Gain", &T::Gain, { .Ui = { .Slider = FieldRange{ 0.0, 4.0 } } } },
@@ -352,7 +369,7 @@ namespace foundation::reflect
         static constexpr std::string_view Name = "noise.SwissParams";
         static constexpr std::tuple Fields
         {
-            Field<T, noise::GridArea>{ "Grid", &T::Grid },
+            Field<T, noise::GridArea>{ "Grid", &T::Grid, { .Ui = { .NotInInspector = true } } },
             Field<T, noise::OctaveParams>{ "Octaves", &T::Octaves },
             Field<T, float>{ "Gain", &T::Gain, { .Ui = { .Slider = FieldRange{ 0.0, 1.0 } } } },
             Field<T, float>
@@ -375,7 +392,7 @@ namespace foundation::reflect
         static constexpr std::string_view Name = "noise.JordanParams";
         static constexpr std::tuple Fields
         {
-            Field<T, noise::GridArea>{ "Grid", &T::Grid },
+            Field<T, noise::GridArea>{ "Grid", &T::Grid, { .Ui = { .NotInInspector = true } } },
             Field<T, noise::OctaveParams>{ "Octaves", &T::Octaves },
             Field<T, float>{ "FirstGain", &T::FirstGain, { .Ui = { .Slider = FieldRange{ 0.0, 1.0 } } } },
             Field<T, float>{ "Gain", &T::Gain, { .Ui = { .Slider = FieldRange{ 0.0, 1.0 } } } },
@@ -395,8 +412,13 @@ namespace foundation::reflect
         static constexpr std::string_view Name = "noise.CellularParams";
         static constexpr std::tuple Fields
         {
-            Field<T, noise::GridArea>{ "Grid", &T::Grid },
-            Field<T, float>{ "Frequency", &T::Frequency, { .Ui = { .Slider = FieldRange{ 0.5, 32.0 } } } },
+            Field<T, noise::GridArea>{ "Grid", &T::Grid, { .Ui = { .NotInInspector = true } } },
+            Field<T, float>
+            {
+                "Frequency",
+                &T::Frequency,
+                { .Ui = { .Slider = FieldRange{ 0.5, 32.0 }, .Scale = UiScale::Logarithmic } },
+            },
             Field<T, float>{ "Jitter", &T::Jitter, { .Range = FieldRange{ 0.0, 1.0 } } },
             Field<T, float>{ "Density", &T::Density, { .Range = FieldRange{ 1.0, 4.0 } } },
             Field<T, noise::CellularMetric>{ "Metric", &T::Metric },
@@ -405,10 +427,10 @@ namespace foundation::reflect
                 "MinkowskiExponent",
                 &T::MinkowskiExponent,
                 { .Range = FieldRange{ 0.1, 64.0 },
-                  .Ui = { .Slider = FieldRange{ 0.25, 8.0 } } },
+                  .Ui = { .Slider = FieldRange{ 0.25, 8.0 }, .Scale = UiScale::Logarithmic } },
             },
             Field<T, noise::CellularOutput>{ "Output", &T::Output },
-            Field<T, uint32_t>{ "Seed", &T::Seed },
+            Field<T, uint32_t>{ "Seed", &T::Seed, { .Ui = { .Widget = "Seed" } } },
         };
     };
 
@@ -420,7 +442,7 @@ namespace foundation::reflect
         static constexpr std::string_view Name = "noise.ConstantParams";
         static constexpr std::tuple Fields
         {
-            Field<T, noise::GridArea>{ "Grid", &T::Grid },
+            Field<T, noise::GridArea>{ "Grid", &T::Grid, { .Ui = { .NotInInspector = true } } },
             Field<T, float>{ "Value", &T::Value, { .Ui = { .Slider = FieldRange{ -1.0, 1.0 } } } },
         };
     };
@@ -464,7 +486,7 @@ namespace foundation::reflect
                 "Exponent",
                 &T::Exponent,
                 { .Range = FieldRange{ 0.0, 64.0 },
-                  .Ui = { .Slider = FieldRange{ 0.1, 8.0 } } },
+                  .Ui = { .Slider = FieldRange{ 0.1, 8.0 }, .Scale = UiScale::Logarithmic } },
             },
         };
     };
@@ -510,7 +532,12 @@ namespace foundation::reflect
         static constexpr std::string_view Name = "noise.CurveParams";
         static constexpr std::tuple Fields
         {
-            Field<T, std::vector<noise::ControlPoint>>{ "Points", &T::Points },
+            Field<T, std::vector<noise::ControlPoint>>
+            {
+                "Points",
+                &T::Points,
+                { .Ui = { .ElementCount = FieldRange{ noise::k_MinCurvePoints, noise::k_MaxControlPoints } } },
+            },
         };
     };
 
@@ -522,7 +549,12 @@ namespace foundation::reflect
         static constexpr std::string_view Name = "noise.TerraceParams";
         static constexpr std::tuple Fields
         {
-            Field<T, std::vector<float>>{ "Levels", &T::Levels },
+            Field<T, std::vector<float>>
+            {
+                "Levels",
+                &T::Levels,
+                { .Ui = { .ElementCount = FieldRange{ noise::k_MinTerraceLevels, noise::k_MaxControlPoints } } },
+            },
             Field<T, bool>{ "Invert", &T::Invert },
         };
     };

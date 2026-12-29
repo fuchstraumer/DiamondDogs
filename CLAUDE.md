@@ -33,7 +33,7 @@ cmake --preset ninja-msvc
 ```
 
 ```bat
-cmake --build build/ninja-msvc --config Debug --target foundation_tests rhi_system_tests platform_system_tests resource_context_tests loom_tests color_pipe_tests frame_capture_tests input_system_tests ocean_camera_tests sea_state_tests editor_ui_tests imgui_module_tests content_compiler_tests graph_document_tests agent_tools_tests audio_tests bootstrap_tests bootstrap_vulkan_tests ContentCooker TriangleTest ComputeManifestTest ContentGpuTest NoiseKindsTest ImGuiTest OceanFft loom_tests LoomComputeTest LoomImageTest LoomDrawTest LoomTriangleTest LoomViewTest LoomMeshTest LoomAsyncTest LoomThreadsTest video_encode_tests VideoEncodeTest
+cmake --build build/ninja-msvc --config Debug --target foundation_tests rhi_system_tests platform_system_tests resource_context_tests loom_tests color_pipe_tests frame_capture_tests input_system_tests ocean_camera_tests sea_state_tests editor_ui_tests imgui_module_tests content_compiler_tests graph_document_tests noise_lab_tests agent_tools_tests audio_tests bootstrap_tests bootstrap_vulkan_tests ContentCooker TriangleTest ComputeManifestTest ContentGpuTest NoiseKindsTest ImGuiTest OceanFft loom_tests LoomComputeTest LoomImageTest LoomDrawTest LoomTriangleTest LoomViewTest LoomMeshTest LoomAsyncTest LoomThreadsTest video_encode_tests VideoEncodeTest
 ```
 
 The configurations are Debug, Release, RelWithDebInfo and Profile. Profile is Release code with a PDB and no `/JMC`,
@@ -118,6 +118,7 @@ VMA asserts this way when a mapped allocation is destroyed.
 | `loom_tests` | Loom with no GPU: the builder, the diagnostic catalog, the sinks (counts, text and JSON Lines output), the JSON writer, Freeze, Resolve, Bind, Size (buffers and images), Order and explain, Layout (group counts, attachments, feedback loops, device limits), against test shaders cooked with a generated host header. |
 | `content_compiler_tests` | The content compiler with no GPU: kinds, the kind registry, the parameter box, the recipe table and ingestion. |
 | `graph_document_tests` | GraphDocument with no GPU: wire checks, undo steps, the part of a graph that can run, and random edits during runs against a new session and a direct computation. |
+| `noise_lab_tests` | NoiseLab's edits with no window: a drag as one undo step, a node on a loose wire, new points of a list, and the panel. |
 | `input_system_tests` | InputSystem with no window: the control space, frame assembly and the record-and-replay log. |
 | `imgui_module_tests` | The UI tick policy with no window: input and forced ticks at once, 60 Hz while animating, 4 Hz idle. |
 | `ocean_camera_tests` | The OceanFft camera and its controller: the view basis, picking, pan and smoothed zoom. |

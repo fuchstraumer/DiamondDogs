@@ -80,6 +80,26 @@ namespace dd::ui
         return Rect{ left, top, left + width, top + height };
     }
 
+    Rect MessageBounds(const CanvasNode& node) noexcept
+    {
+        const bool hasProblem = node.State == CanvasNodeState::Incomplete || node.State == CanvasNodeState::Failed;
+
+        if (!hasProblem || node.Message.empty())
+        {
+            return Rect{};
+        }
+
+        if (node.Picture.has_value())
+        {
+            return PictureBounds(node).Inset(k_CanvasNodePadding, k_CanvasNodePadding);
+        }
+
+        const float top = node.Position.Y + k_CanvasTitleHeight;
+
+        return Rect{ node.Position.X + k_CanvasNodePadding, top, node.Position.X + k_CanvasNodeWidth - k_CanvasNodePadding,
+                     top + k_CanvasMessageHeight };
+    }
+
     CanvasPoint PinPosition(const CanvasNode& node, PinSide side, int32_t index) noexcept
     {
         const float x = side == PinSide::Output ? node.Position.X + k_CanvasNodeWidth : node.Position.X;
@@ -193,9 +213,12 @@ namespace dd::ui
 
         float PinRowsTop(const CanvasNode& node) noexcept
         {
-            const float top = node.Position.Y + k_CanvasTitleHeight;
+            if (node.Picture.has_value())
+            {
+                return PictureBounds(node).MaxY + k_CanvasNodePadding * 0.5f;
+            }
 
-            return node.Picture.has_value() ? PictureBounds(node).MaxY + k_CanvasNodePadding * 0.5f : top;
+            return node.Position.Y + k_CanvasTitleHeight + MessageBounds(node).Height();
         }
     }
 }

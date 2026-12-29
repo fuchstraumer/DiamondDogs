@@ -24,6 +24,7 @@
 #include "ShaderBundle.hpp"
 #include "SpineNeeds.hpp"
 #include "async/Scheduler.hpp"
+#include "reflect/ValueAccess.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -667,6 +668,34 @@ namespace
     }
 
     // Parameters that no single range can refuse. Each node must fail with a text that its author understands.
+    // WithGridArea() must reach every kind whose parameters have a grid, and leave the others unchanged.
+    int32_t CheckGridArea(const cc::KindRegistry& registry)
+    {
+        const cc::ParamsBox area = cc::ParamsBox::Make(noise::GridArea{ .Width = 64, .Height = 32, .Extent = 7.0f });
+        int32_t failures = 0;
+        int32_t sources = 0;
+
+        for (uint32_t value = 1; value <= registry.Count(); ++value)
+        {
+            const cc::KindOps& ops = registry.Ops(cc::KindId{ value });
+            const cc::ParamsBox params = noise::WithGridArea(ops.DecodeParams("{}", {}).Params, area);
+            const auto grid = foundation::reflect::ResolvePath(params.Type(), params.Data(), "Grid");
+            const bool isSource = ops.Slots.empty();
+            sources += isSource ? 1 : 0;
+
+            if (grid.has_value() != isSource)
+            {
+                failures += Fail(std::format("{}: only a source has a grid", ops.Name));
+            }
+            else if (isSource && static_cast<const noise::GridArea*>(grid->Address)->Extent != 7.0f)
+            {
+                failures += Fail(std::format("{} did not get the area of the graph", ops.Name));
+            }
+        }
+
+        return sources > 0 ? failures : Fail("no source kind is registered");
+    }
+
     int32_t CheckRefusals(NoiseSession& session, const cc::KindRegistry& registry)
     {
         graphdoc::GraphDocument document{ registry };
@@ -848,6 +877,7 @@ namespace
         {
             NoiseSession session{ resources, batch, registry };
             failures += CheckRefusals(session, registry);
+            failures += CheckGridArea(registry);
         }
 
         if (!gallery.empty())

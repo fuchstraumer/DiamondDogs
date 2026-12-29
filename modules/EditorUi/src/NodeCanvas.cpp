@@ -4,6 +4,7 @@
 #include "imgui.h"
 #include "imgui_internal.h"
 #include <algorithm>
+#include <cassert>
 #include <cmath>
 #include <utility>
 
@@ -95,6 +96,7 @@ namespace dd::ui
             .Hovered = ImGui::IsItemHovered(),
             .Focused = ImGui::IsWindowFocused(),
         };
+        assert(input.Scale > 0.0f && "a canvas needs a DPI scale");
         // the wheel zooms, and must not scroll the window too
         ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelY);
 
@@ -127,6 +129,7 @@ namespace dd::ui
     void NodeCanvas::SetView(const CanvasView& new_view) noexcept
     {
         view = new_view;
+        view.Zoom = std::clamp(view.Zoom, CanvasView::k_MinZoom, CanvasView::k_MaxZoom);
         fitPending = false;
     }
 
@@ -270,7 +273,12 @@ namespace dd::ui
                 if (isClick)
                 {
                     const CanvasNode* const node = NodeAt(graph.Nodes, input.Mouse);
-                    host.Push(MenuRequest{ .Position = input.Mouse, .Node = node != nullptr ? node->Id : 0u });
+                    host.Push(MenuRequest
+                    {
+                        .Position = input.Mouse,
+                        .Node = node != nullptr ? node->Id : 0u,
+                        .WireFrom = std::nullopt,
+                    });
                 }
             }
             else if (pan->HasMoved)
@@ -382,9 +390,23 @@ namespace dd::ui
         }
 
         // A wire that is pulled off an input and dropped goes away. Dropped on another pin by mistake, it stays.
-        if (drag.Taken.has_value() && attempt.Target.Side == PinSide::Invalid)
+        if (drag.Taken.has_value())
         {
-            host.Push(DisconnectRequest{ .Wire = *drag.Taken });
+            if (attempt.Target.Side == PinSide::Invalid)
+            {
+                host.Push(DisconnectRequest{ .Wire = *drag.Taken });
+            }
+
+            return;
+        }
+
+        // a click on a pin without a move ends on that pin, and is not a drop
+        const bool isOnCanvas = input.Hovered && NodeAt(graph.Nodes, input.Mouse) == nullptr &&
+                                !PinAt(graph.Nodes, input.Mouse, k_PinReach / view.Zoom).has_value();
+
+        if (isOnCanvas)
+        {
+            host.Push(MenuRequest{ .Position = input.Mouse, .Node = 0u, .WireFrom = drag.Fixed });
         }
     }
 
@@ -435,6 +457,19 @@ namespace dd::ui
         for (const CanvasNode& node : graph.Nodes)
         {
             painter.Node(graph, shownNode(node), isSelected(node.Id));
+        }
+
+        if (graph.Loose.has_value())
+        {
+            const PinRef& fixed = graph.Loose->Fixed;
+
+            if (const CanvasNode* const node = FindNode(graph.Nodes, fixed.Node); node != nullptr)
+            {
+                const CanvasPoint pin = PinPosition(*node, fixed.Side, fixed.Index);
+                const bool isFromOutput = fixed.Side == PinSide::Output;
+                painter.Curve(isFromOutput ? pin : graph.Loose->End, isFromOutput ? graph.Loose->End : pin,
+                              PinColorOf(*node, fixed.Side, fixed.Index));
+            }
         }
 
         if (wireDrag != nullptr)
@@ -704,12 +739,11 @@ namespace dd::ui
                                    At({ picture.MaxX, picture.MaxY }), ImVec2{ uv.MinX, uv.MinY },
                                    ImVec2{ uv.MaxX, uv.MaxY }, tint);
                 }
+            }
 
-                if (hasProblem)
-                {
-                    WrappedText(TextRole::Note, picture.Inset(k_CanvasNodePadding, k_CanvasNodePadding), problemColor,
-                                node.Message);
-                }
+            if (hasProblem)
+            {
+                WrappedText(TextRole::Note, MessageBounds(node), problemColor, node.Message);
             }
 
             const auto drawPins = [this, &graph, &node, &colors, &body](PinSide side, std::span<const CanvasPin> pins)

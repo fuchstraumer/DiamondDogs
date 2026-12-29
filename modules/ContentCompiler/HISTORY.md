@@ -36,6 +36,7 @@ Topic-indexed log of design decisions, subtle invariant proofs, GPU retirement b
 | CC-GPU-06 | GPU | Decided | The states of a GPU node are structs in a variant, a trial for `NodeRow` (2026-12-28) | `ProgramNodeState`, `TakeState` |
 | CC-GPU-07 | GPU | Decided | Programs of closed graph shapes are removed; one program for each kind was measured and put off (2026-12-28) | `OpenGraph`, `GpuProgramHold`, `RemoveProgram` |
 | CC-GPU-08 | GPU | Decided | The shape of a program is its GPU nodes only, and a hold is a counted handle in place of a `shared_ptr` (2026-12-28) | `ExtractGpuShape`, `GpuProgramHold`, `Holds` |
+| CC-GPU-09 | GPU | Fixed | Program eviction destroyed a timeline semaphore that an application graph still waited on (2026-12-28) | `AddReader`, `RetiringProgram`, `ContentGpuTest` 17 |
 | CC-TEST-01 | Tests | Audited | Planted-fault verification record across CPU/GPU suites and two known weaker test assertions | `content_compiler_tests`, `ContentGpuTest` |
 
 ---
@@ -270,6 +271,13 @@ Topic-indexed log of design decisions, subtle invariant proofs, GPU retirement b
 - **Before:** the shape contained every node of the graph, so a new CPU node made a new GPU program. The hold was a `shared_ptr`, and the batch counted its copies with `use_count()`.
 - **Now:** a program knows its GPU nodes and the edges between them. The hold is a handle that adds to and takes from `GpuProgram::Holds`. It points to the batch, so every hold must go before the batch. A Debug assert checks that.
 - **A shared recipe moves to an open program first,** and to a closed one only if no open program has it (a change to CC-GPU-07).
+
+### [CC-GPU-09] A Removed Program and the Graphs That Read (`Fixed` · 2026-12-28)
+
+- **Found by a review.** `FactsOf()` gives `Ready`, a wait on the timeline of a program. `RemoveClosedPrograms()` knew only the submits of the batch, and destroyed the timeline while a submit of the app waited for it (`VUID-vkDestroySemaphore-semaphore-05149`).
+- **Now** the app registers its graph with `AddReader()`. An evicted program is retired, and destroyed once every submit the readers had made has completed.
+- **A supply whose pass has not run** is the reader's part: compare `Ready` after each `Tick()` of the batch, and supply again if it changed.
+- **Rejected: an empty `Ready` as soon as the CPU sees the value.** Loom plans no barrier for a new object that keeps its layout, so this wait is the only GPU dependency between the write and the read.
 
 ### [CC-GPU-01] One Loom Graph per Authored Shape (`Decided` · 2026-11-27 / 2026-11-28)
 - **Symbols / Files:** `gpu/include/GpuBatch.hpp`, `gpu/src/GpuBatch.cpp`, `assets/shaders/compute/ContentCompiler/ContentFields.slang`

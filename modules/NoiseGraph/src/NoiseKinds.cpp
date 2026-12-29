@@ -400,11 +400,25 @@ namespace
     };
 
     template<cc::GpuKind... Kinds>
-    void RegisterAll(cc::GpuBatch& batch, cc::KindRegistry& registry, std::vector<cc::Diagnostic>& problems);
+    struct KindList
+    {
+    };
 
-    // Writes the area into params if it holds a P. Returns false if it holds another type.
+    // Every kind is here and nowhere else, so a new source cannot miss the area of the graph.
+    using NoiseKindList =
+        KindList<FbmKind, BillowKind, RidgedMultiKind, SwissKind, JordanKind, CellularKind, ConstantKind,
+                 ScaleBiasKind, AbsKind, InvertKind, ClampKind, ExponentKind, CurveKind, TerraceKind,
+                 AddKind, MultiplyKind, MinKind, MaxKind, PowerKind, BlendKind, SelectKind>;
+
+    template<cc::GpuKind... Kinds>
+    void RegisterAll(KindList<Kinds...> kinds, cc::GpuBatch& batch, cc::KindRegistry& registry,
+                     std::vector<cc::Diagnostic>& problems);
+
+    // Writes the area into params if it holds a P that has a grid. Returns false if it does not.
     template<typename P>
     [[nodiscard]] bool SetGrid(cc::ParamsBox& params, const GridArea& area);
+    template<cc::GpuKind... Kinds>
+    void SetGridOfAny(KindList<Kinds...> kinds, cc::ParamsBox& params, const GridArea& area);
 }
 
 namespace noise
@@ -412,12 +426,7 @@ namespace noise
     std::vector<cc::Diagnostic> RegisterNoiseKinds(cc::GpuBatch& batch, cc::KindRegistry& registry)
     {
         std::vector<cc::Diagnostic> problems;
-        RegisterAll<FbmKind, BillowKind, RidgedMultiKind, SwissKind, JordanKind, CellularKind, ConstantKind>(
-            batch, registry, problems);
-        RegisterAll<ScaleBiasKind, AbsKind, InvertKind, ClampKind, ExponentKind, CurveKind, TerraceKind>(
-            batch, registry, problems);
-        RegisterAll<AddKind, MultiplyKind, MinKind, MaxKind, PowerKind, BlendKind, SelectKind>(
-            batch, registry, problems);
+        RegisterAll(NoiseKindList{}, batch, registry, problems);
 
         return problems;
     }
@@ -428,11 +437,7 @@ namespace noise
         const GridArea* const area = grid_area.As<GridArea>();
         assert(area != nullptr && "the settings of a noise graph are a GridArea");
 
-        [[maybe_unused]] const bool isSource =
-            SetGrid<FbmParams>(params, *area) || SetGrid<BillowParams>(params, *area) ||
-            SetGrid<RidgedMultiParams>(params, *area) || SetGrid<SwissParams>(params, *area) ||
-            SetGrid<JordanParams>(params, *area) || SetGrid<CellularParams>(params, *area) ||
-            SetGrid<ConstantParams>(params, *area);
+        SetGridOfAny(NoiseKindList{}, params, *area);
 
         return params;
     }
@@ -443,18 +448,23 @@ namespace
     template<typename P>
     bool SetGrid(cc::ParamsBox& params, const GridArea& area)
     {
-        const P* const old = params.As<P>();
-
-        if (old == nullptr)
+        if constexpr (requires(P& candidate) { candidate.Grid; })
         {
-            return false;
+            if (params.As<P>() != nullptr)
+            {
+                static_cast<P*>(params.MutableData())->Grid = area;
+
+                return true;
+            }
         }
 
-        P changed = *old;
-        changed.Grid = area;
-        params = cc::ParamsBox::Make(std::move(changed));
+        return false;
+    }
 
-        return true;
+    template<cc::GpuKind... Kinds>
+    void SetGridOfAny(KindList<Kinds...>, cc::ParamsBox& params, const GridArea& area)
+    {
+        [[maybe_unused]] const bool isSource = (SetGrid<typename Kinds::Params>(params, area) || ...);
     }
 
     GridUniforms UniformsOf(const GridArea& grid) noexcept
@@ -549,12 +559,10 @@ namespace
 
     std::optional<std::string> ProblemOf(const CurveParams& params)
     {
-        constexpr size_t k_MinPoints = 4;
-
-        if (params.Points.size() < k_MinPoints || params.Points.size() > k_MaxControlPoints)
+        if (params.Points.size() < k_MinCurvePoints || params.Points.size() > k_MaxControlPoints)
         {
             return std::format("a curve has {} to {} points, and this one has {}",
-                               k_MinPoints,
+                               k_MinCurvePoints,
                                k_MaxControlPoints,
                                params.Points.size());
         }
@@ -570,12 +578,10 @@ namespace
 
     std::optional<std::string> ProblemOf(const TerraceParams& params)
     {
-        constexpr size_t k_MinLevels = 2;
-
-        if (params.Levels.size() < k_MinLevels || params.Levels.size() > k_MaxControlPoints)
+        if (params.Levels.size() < k_MinTerraceLevels || params.Levels.size() > k_MaxControlPoints)
         {
             return std::format("a terrace has {} to {} levels, and this one has {}",
-                               k_MinLevels,
+                               k_MinTerraceLevels,
                                k_MaxControlPoints,
                                params.Levels.size());
         }
@@ -724,7 +730,8 @@ namespace
     }
 
     template<cc::GpuKind... Kinds>
-    void RegisterAll(cc::GpuBatch& batch, cc::KindRegistry& registry, std::vector<cc::Diagnostic>& problems)
+    void RegisterAll(KindList<Kinds...>, cc::GpuBatch& batch, cc::KindRegistry& registry,
+                     std::vector<cc::Diagnostic>& problems)
     {
         const auto keepProblem = [&problems](std::expected<cc::KindId, cc::Diagnostic> registered)
         {

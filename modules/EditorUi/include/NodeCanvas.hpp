@@ -40,11 +40,14 @@ namespace dd::ui
         CanvasWire Wire;
     };
 
-    /** A right click, for a menu of the application. Node is 0 on the empty canvas. */
+    /** A right click, or a new wire that the author dropped on the empty canvas: the application can open a menu. */
     struct MenuRequest
     {
         CanvasPoint Position;
+        // 0 on the empty canvas
         uint64_t Node{ 0u };
+        // the pin that the dropped wire comes from
+        std::optional<PinRef> WireFrom;
     };
 
     using CanvasRequest =
@@ -73,6 +76,7 @@ namespace dd::ui
         /** Shows the selection, or the whole graph if nothing is selected, at the next Draw(). */
         void FitNextFrame() noexcept;
         [[nodiscard]] const CanvasView& View() const noexcept;
+        // A zoom outside of the limits is moved to the nearest one.
         void SetView(const CanvasView& new_view) noexcept;
 
         // In no order. Ids of nodes that are gone are removed at the next Draw().

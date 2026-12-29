@@ -47,6 +47,7 @@ struct GraphSettings
     cc::ParamsBox Value;
     cc::ParamsBox (*Apply)(const cc::ParamsBox& node_params, const cc::ParamsBox& settings){ nullptr };
 };
+
 // Output and Slot point into the frozen KindRegistry. Each input slot holds at most one wire.
 struct Wire
 {
@@ -76,6 +77,10 @@ enum class EditResult : uint8_t
 };
 
 [[nodiscard]] std::string_view ToString(EditResult result) noexcept;
+
+/** Returns whether a slot takes this output: Success, ArtifactsDiffer or PayloadsDiffer. A menu uses it for a kind that
+ * has no node yet. */
+[[nodiscard]] EditResult CheckFit(const cc::Output& output, const cc::Slot& slot) noexcept;
 
 }
 

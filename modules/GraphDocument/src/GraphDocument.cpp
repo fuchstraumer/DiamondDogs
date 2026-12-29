@@ -48,6 +48,16 @@ std::string_view ToString(EditResult result) noexcept
     return "Invalid";
 }
 
+EditResult CheckFit(const cc::Output& output, const cc::Slot& slot) noexcept
+{
+    if (output.Produces != slot.Accepts)
+    {
+        return EditResult::ArtifactsDiffer;
+    }
+
+    return cc::PayloadsFit(output.Payload, slot.Payload) ? EditResult::Success : EditResult::PayloadsDiffer;
+}
+
 GraphDocument::GraphDocument(const cc::KindRegistry& registry) :
     registry{ &registry }
 {
@@ -589,14 +599,9 @@ std::expected<Wire, EditResult> GraphDocument::resolve(const Wire& wire) const
         return std::unexpected(EditResult::UnknownSlot);
     }
 
-    if (output->Produces != slot->Accepts)
+    if (const EditResult fit = CheckFit(*output, *slot); fit != EditResult::Success)
     {
-        return std::unexpected(EditResult::ArtifactsDiffer);
-    }
-
-    if (!cc::PayloadsFit(output->Payload, slot->Payload))
-    {
-        return std::unexpected(EditResult::PayloadsDiffer);
+        return std::unexpected(fit);
     }
 
     if (reads(wire.From, wire.To))

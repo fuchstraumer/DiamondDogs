@@ -408,7 +408,8 @@ The CPU core never touches Vulkan types: `Artifact::Gpu` stores an opaque `GpuAr
 - **Double JSON parse of `params`:** `ReadGraphJson` parses with `nlohmann::json`, then re-serializes each node's `params` to text for `DecodeJsonErased` (acceptable for graphs of hundreds of nodes in v0).
 - **CPU kinds reading GPU inputs:** Start once GPU work is submitted (not finished) and must synchronize on `GpuArtifactFacts::Ready` themselves.
 - **GPU v0 layout and boundary conventions:** All GPU field images are `R32Float` bound as `RWTexture2D` (`ReadOnly` for inputs) so they always rest in `General` (`ComputeShaderUAV`) between submits. Sampled reads (`ShaderReadOnly`) are not yet supported. `AddProgram` rejects CPU nodes feeding GPU nodes directly.
-- **`GpuBatch` manages its own timelines:** `ResourceContext` caps registered consumer timelines at `k_MaxConsumerTimelines` (4) and `AppendPendingValues` can stall on un-triggered programs; `GpuBatch` tracks retirement per program directly to avoid both traps.
+- **`GpuBatch` manages its own timelines:** `ResourceContext` caps registered consumer timelines at `k_MaxConsumerTimelines` (4) and `AppendPendingValues` can stall on un-triggered programs; `GpuBatch` tracks retirement per program directly to avoid both traps. An app puts its own timelines in front of the batch's values.
+- **A graph of the app that waits for `GpuArtifactFacts::Ready` must be a reader (`GpuBatch::AddReader`),** or evicting a program destroys a timeline semaphore that an in-flight submit references. After each `GpuBatch::Tick()`, the app re-supplies an image whose `Ready` changed.
 
 ---
 

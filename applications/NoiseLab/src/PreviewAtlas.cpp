@@ -42,7 +42,23 @@ PreviewAtlas::PreviewAtlas(ResourceContext& resources, loom::Graph& graph) :
                         ImageUsageBits::ComputeShaderUAV | ImageUsageBits::FragmentShaderSRV, "NoiseLab.PreviewAtlas");
     filler = CreateImage(resources, ImageFormat{ ImageComponentFormats::R32, ImageDataType::Float }, 1u, 1u,
                          ImageUsageBits::ComputeShaderUAV, "NoiseLab.PreviewFiller");
+
+    if (!IsValid())
+    {
+        return;
+    }
+
     graph.Supply(k_PreviewAtlas, resources.ReferenceResource(atlas), ImageUsageBits::Discard);
+
+    for (size_t lane = 0; lane < lanes.size(); ++lane)
+    {
+        supplyFiller(lane);
+    }
+}
+
+bool PreviewAtlas::IsValid() const noexcept
+{
+    return static_cast<bool>(atlas) && static_cast<bool>(filler);
 }
 
 void PreviewAtlas::Destroy()
@@ -68,26 +84,25 @@ void PreviewAtlas::Update(const graphdoc::GraphDocument& document, const graphdo
 
     if (isTriggered)
     {
-        bool hasTakenBack = false;
-
-        for (size_t index = 0; index < lanes.size(); ++index)
+        const bool hasTakenBack = checkLanes(live, executor, batch);
+        const auto isUsed = [](const std::optional<Lane>& lane)
         {
-            std::optional<Lane>& lane = lanes[index];
+            return lane.has_value();
+        };
 
-            if (lane.has_value() && ResultOf(lane->Node, live, executor, batch) != lane->Source)
+        if (std::ranges::any_of(lanes, isUsed))
+        {
+            if (hasTakenBack)
             {
-                lane.reset();
-                hasTakenBack = true;
-                graph->Supply(k_PreviewSources[index], resources->ReferenceResource(filler), ImageUsageBits::Discard);
+                setParams();
             }
+
+            return;
         }
 
-        if (hasTakenBack)
-        {
-            setParams();
-        }
-
-        return;
+        // nothing is left to draw, so the lanes are free for the results that are there now
+        graph->CancelTrigger(k_PreviewPass);
+        isTriggered = false;
     }
 
     isBehind = false;
@@ -120,7 +135,8 @@ void PreviewAtlas::Update(const graphdoc::GraphDocument& document, const graphdo
 
         const cc::GpuArtifactFacts facts = batch.FactsOf(*source);
         tiles.try_emplace(node.Id, Tile{ .Index = *tile, .Shown = {}, .Picture = {} });
-        lanes[used] = Lane{ .Node = node.Id, .Source = *source, .Picture = PictureIn(*tile, facts.Shape) };
+        lanes[used] = Lane{ .Node = node.Id, .Source = *source, .Ready = facts.Ready,
+                            .Picture = PictureIn(*tile, facts.Shape) };
         graph->Supply(k_PreviewSources[used], resources->ReferenceResource(facts.Image), ImageUsageBits::ComputeShaderUAV,
                       facts.Ready);
         ++used;
@@ -131,14 +147,49 @@ void PreviewAtlas::Update(const graphdoc::GraphDocument& document, const graphdo
         return;
     }
 
-    // a lane that is not used must not keep an image that cc can destroy
-    for (size_t index = used; index < lanes.size(); ++index)
-    {
-        graph->Supply(k_PreviewSources[index], resources->ReferenceResource(filler), ImageUsageBits::Discard);
-    }
-
     setParams();
     isTriggered = graph->Trigger(k_PreviewPass);
+}
+
+bool PreviewAtlas::checkLanes(const graphdoc::LiveGraph& live, const cc::Executor& executor, const cc::GpuBatch& batch)
+{
+    bool hasTakenBack = false;
+
+    for (size_t index = 0; index < lanes.size(); ++index)
+    {
+        std::optional<Lane>& lane = lanes[index];
+
+        if (!lane.has_value())
+        {
+            continue;
+        }
+
+        if (ResultOf(lane->Node, live, executor, batch) != lane->Source)
+        {
+            lane.reset();
+            hasTakenBack = true;
+            supplyFiller(index);
+
+            continue;
+        }
+
+        // cc evicted the program that made the image, so the supplied wait is stale
+        const cc::GpuArtifactFacts facts = batch.FactsOf(lane->Source);
+
+        if (facts.Ready.Semaphore != lane->Ready.Semaphore || facts.Ready.Value != lane->Ready.Value)
+        {
+            lane->Ready = facts.Ready;
+            graph->Supply(k_PreviewSources[index], resources->ReferenceResource(facts.Image),
+                          ImageUsageBits::ComputeShaderUAV, facts.Ready);
+        }
+    }
+
+    return hasTakenBack;
+}
+
+void PreviewAtlas::supplyFiller(size_t lane)
+{
+    graph->Supply(k_PreviewSources[lane], resources->ReferenceResource(filler), ImageUsageBits::Discard);
 }
 
 void PreviewAtlas::AfterTick()
@@ -151,8 +202,9 @@ void PreviewAtlas::AfterTick()
     isTriggered = false;
     ++revision;
 
-    for (std::optional<Lane>& lane : lanes)
+    for (size_t index = 0; index < lanes.size(); ++index)
     {
+        std::optional<Lane>& lane = lanes[index];
         const auto tile = lane.has_value() ? tiles.find(lane->Node) : tiles.end();
 
         if (tile != tiles.end())
@@ -161,7 +213,12 @@ void PreviewAtlas::AfterTick()
             tile->second.Picture = lane->Picture;
         }
 
-        lane.reset();
+        if (lane.has_value())
+        {
+            // cc can destroy the image from now on, so the graph must not reference it
+            supplyFiller(index);
+            lane.reset();
+        }
     }
 }
 

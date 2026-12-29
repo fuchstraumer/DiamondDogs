@@ -362,3 +362,58 @@ TEST_F(NodeCanvasTest, ARightClickAsksForAMenu)
     EXPECT_EQ(request->Node, 1u);
     EXPECT_EQ(request->Position, (CanvasPoint{ 100.0f, 60.0f }));
 }
+
+TEST(CanvasGeometryTests, AProblemWithoutAPictureHasLinesOfItsOwn)
+{
+    CanvasNode node = AddNode(1, { 0.0f, 0.0f });
+    const float pin = PinPosition(node, PinSide::Input, 0).Y;
+    const float bottom = NodeBounds(node).MaxY;
+    node.Message = "Connect Left";
+    EXPECT_FLOAT_EQ(PinPosition(node, PinSide::Input, 0).Y, pin);
+
+    node.State = CanvasNodeState::Incomplete;
+    const Rect message = MessageBounds(node);
+    EXPECT_GT(message.Height(), 0.0f);
+    EXPECT_FLOAT_EQ(PinPosition(node, PinSide::Input, 0).Y, pin + message.Height());
+    EXPECT_FLOAT_EQ(NodeBounds(node).MaxY, bottom + message.Height());
+
+    // over a picture it needs no room
+    node.Picture = CanvasPicture{};
+    const Rect picture = PictureBounds(node);
+    EXPECT_GE(MessageBounds(node).MinY, picture.MinY);
+    EXPECT_LE(MessageBounds(node).MaxY, picture.MaxY);
+}
+
+TEST_F(NodeCanvasTest, AZoomFromOutsideIsMovedIntoTheLimits)
+{
+    for (const float zoom : { 0.0f, -2.0f, 1000.0f })
+    {
+        canvas.SetView(CanvasView{ .Origin = {}, .Zoom = zoom });
+        EXPECT_GE(canvas.View().Zoom, CanvasView::k_MinZoom);
+        EXPECT_LE(canvas.View().Zoom, CanvasView::k_MaxZoom);
+    }
+
+    Frame();
+}
+
+TEST_F(NodeCanvasTest, ANewWireOnTheEmptyCanvasAsksForAMenu)
+{
+    const CanvasPoint empty{ 300.0f, 500.0f };
+    Drag(Pin(0, PinSide::Output, 0), empty, 0);
+    const MenuRequest* const request = OnlyRequest<MenuRequest>();
+    ASSERT_NE(request, nullptr);
+    EXPECT_EQ(request->Position, empty);
+    EXPECT_EQ(request->Node, 0u);
+    EXPECT_EQ(request->WireFrom, (PinRef{ .Node = 1, .Side = PinSide::Output, .Index = 0 }));
+
+    // on a node, and on the pin itself, it is a mistake and not a drop
+    host.Requests.clear();
+    Drag(Pin(0, PinSide::Output, 0), CanvasPoint{ 480.0f, 110.0f }, 0);
+    Drag(Pin(0, PinSide::Output, 0), Pin(0, PinSide::Output, 0), 0);
+    EXPECT_TRUE(host.Requests.empty());
+
+    Drag(empty, empty, 1);
+    const MenuRequest* const click = OnlyRequest<MenuRequest>();
+    ASSERT_NE(click, nullptr);
+    EXPECT_FALSE(click->WireFrom.has_value());
+}

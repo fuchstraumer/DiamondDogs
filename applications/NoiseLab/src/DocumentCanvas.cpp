@@ -4,9 +4,13 @@
 #include "GraphDocument.hpp"
 #include "KindRegistry.hpp"
 #include "LiveGraph.hpp"
+#include "ParameterEdits.hpp"
 #include "PreviewAtlas.hpp"
 #include "RuntimePart.hpp"
+#include "UiText.hpp"
 #include <algorithm>
+#include <array>
+#include <cmath>
 #include <cassert>
 #include <format>
 #include <optional>
@@ -22,6 +26,9 @@ namespace
 {
     // "noise.RidgedMulti" is "Ridged multi"
     [[nodiscard]] std::string TitleOf(std::string_view kind_name);
+    [[nodiscard]] std::string_view GroupOf(const cc::KindOps& ops) noexcept;
+    // Other names that an author can search for.
+    [[nodiscard]] std::string_view KeywordsOf(std::string_view kind_name) noexcept;
     [[nodiscard]] std::string TextOf(graphdoc::EditResult result);
 
     template<typename... Handlers>
@@ -31,9 +38,11 @@ namespace
     };
 }
 
-DocumentCanvas::DocumentCanvas(graphdoc::GraphDocument& document, const graphdoc::LiveGraph& live,
-                               const cc::Executor& executor, const PreviewAtlas& previews, uint64_t atlas_texture) :
+DocumentCanvas::DocumentCanvas(graphdoc::GraphDocument& document, ParameterEdits& parameter_edits,
+                               const graphdoc::LiveGraph& live, const cc::Executor& executor,
+                               const PreviewAtlas& previews, uint64_t atlas_texture) :
     document{ &document },
+    parameterEdits{ &parameter_edits },
     live{ &live },
     executor{ &executor },
     previews{ &previews },
@@ -58,13 +67,39 @@ DocumentCanvas::DocumentCanvas(graphdoc::GraphDocument& document, const graphdoc
         }
 
         kindNames.emplace(kind, std::move(names));
+        menuOrder.push_back(kind);
     }
+
+    const auto slotCount = [&kinds](cc::KindId kind)
+    {
+        // two inputs or three are one group
+        return std::min<size_t>(kinds.Ops(kind).Slots.size(), 2);
+    };
+    std::ranges::stable_sort(menuOrder, {}, slotCount);
 }
 
 void DocumentCanvas::Draw()
 {
     describe();
-    canvas.Draw("##graph", dd::ui::CanvasGraph{ .Nodes = nodes, .Wires = wires }, *this);
+    std::optional<dd::ui::LooseWire> loose;
+
+    if (menu.IsOpen() && menuPlace.WireFrom.has_value())
+    {
+        loose = dd::ui::LooseWire{ .Fixed = *menuPlace.WireFrom, .End = menuPlace.Position };
+    }
+
+    canvas.Draw("##graph", dd::ui::CanvasGraph{ .Nodes = nodes, .Wires = wires, .Loose = loose }, *this);
+    drawMenu();
+}
+
+const dd::ui::CanvasNode* DocumentCanvas::Shown(uint64_t node) const noexcept
+{
+    return dd::ui::FindNode(nodes, node);
+}
+
+void DocumentCanvas::OpenMenu()
+{
+    openMenu(MenuPlace{ .Position = canvas.View().Origin, .WireFrom = std::nullopt });
 }
 
 dd::ui::NodeCanvas& DocumentCanvas::Canvas() noexcept
@@ -86,7 +121,19 @@ std::string DocumentCanvas::RefusalOf(const dd::ui::ConnectRequest& request) con
 
 void DocumentCanvas::Push(dd::ui::CanvasRequest request)
 {
+    // not an edit, so it must not be an undo step
+    if (const dd::ui::MenuRequest* const wanted = std::get_if<dd::ui::MenuRequest>(&request))
+    {
+        if (wanted->Node == 0u)
+        {
+            openMenu(MenuPlace{ .Position = wanted->Position, .WireFrom = wanted->WireFrom });
+        }
+
+        return;
+    }
+
     // The canvas took each id and pin from the document in this frame, so an edit can only be refused for a wire.
+    parameterEdits->Finish();
     document->BeginStep();
 
     const Overloaded handlers
@@ -124,11 +171,85 @@ void DocumentCanvas::Push(dd::ui::CanvasRequest request)
         },
         [](const dd::ui::MenuRequest&)
         {
-            // the menu that adds nodes is the next step of the app
+            // handled above
         },
     };
     std::visit(handlers, request);
     document->EndStep();
+}
+
+void DocumentCanvas::openMenu(const MenuPlace& place)
+{
+    menuPlace = place;
+    menuKinds.clear();
+    menuEntries.clear();
+    const std::optional<WireEnd> wire = menuWire();
+
+    for (const cc::KindId kind : menuOrder)
+    {
+        if (!wire.has_value() || FindFittingPin(*document, *wire, kind).has_value())
+        {
+            const cc::KindOps& ops = document->Kinds().Ops(kind);
+            menuKinds.push_back(kind);
+            menuEntries.push_back(dd::ui::MenuEntry
+            {
+                .Name = namesOf(kind).Title,
+                .Group = GroupOf(ops),
+                .Keywords = KeywordsOf(ops.Name),
+            });
+        }
+    }
+
+    menu.Open();
+}
+
+void DocumentCanvas::drawMenu()
+{
+    if (const std::optional<int32_t> chosen = menu.Draw("##add_node", menuEntries); chosen.has_value())
+    {
+        insertNode(menuKinds[static_cast<size_t>(*chosen)]);
+    }
+}
+
+void DocumentCanvas::insertNode(cc::KindId kind)
+{
+    const std::optional<WireEnd> wire = menuWire();
+    const std::optional<int32_t> pin = wire.has_value() ? FindFittingPin(*document, *wire, kind) : std::nullopt;
+    dd::ui::CanvasPoint position = menuPlace.Position;
+
+    if (pin.has_value())
+    {
+        // the pin goes to the point where the author dropped the wire
+        const KindNames& names = namesOf(kind);
+        const dd::ui::CanvasNode atOrigin{ .Inputs = names.Inputs, .Outputs = names.Outputs,
+                                           .Picture = dd::ui::CanvasPicture{} };
+        const dd::ui::PinSide side = wire->IsOutput ? dd::ui::PinSide::Input : dd::ui::PinSide::Output;
+        const dd::ui::CanvasPoint offset = dd::ui::PinPosition(atOrigin, side, *pin);
+        position = dd::ui::CanvasPoint{ position.X - offset.X, position.Y - offset.Y };
+    }
+
+    parameterEdits->Finish();
+    const graphdoc::NodeId node =
+        InsertNode(*document, kind, { std::round(position.X), std::round(position.Y) }, wire);
+    const std::array<uint64_t, 1> selection{ node.Value };
+    canvas.Select(selection);
+}
+
+std::optional<WireEnd> DocumentCanvas::menuWire() const noexcept
+{
+    if (!menuPlace.WireFrom.has_value())
+    {
+        return std::nullopt;
+    }
+
+    const dd::ui::PinRef& pin = *menuPlace.WireFrom;
+
+    return WireEnd
+    {
+        .Node = graphdoc::NodeId{ static_cast<uint32_t>(pin.Node) },
+        .IsOutput = pin.Side == dd::ui::PinSide::Output,
+        .Index = pin.Index,
+    };
 }
 
 void DocumentCanvas::describe()
@@ -259,24 +380,50 @@ namespace
             return "fBm";
         }
 
-        std::string title;
+        return dd::ui::LabelFromName(name);
+    }
 
-        for (const char letter : name)
+    std::string_view GroupOf(const cc::KindOps& ops) noexcept
+    {
+        switch (ops.Slots.size())
         {
-            const bool isUpper = letter >= 'A' && letter <= 'Z';
-
-            if (isUpper && !title.empty())
-            {
-                title += ' ';
-                title += static_cast<char>(letter - 'A' + 'a');
-            }
-            else
-            {
-                title += letter;
-            }
+        case 0:
+            return "Sources";
+        case 1:
+            return "One input";
+        default:
+            return "Several inputs";
         }
+    }
 
-        return title;
+    std::string_view KeywordsOf(std::string_view kind_name) noexcept
+    {
+        struct Words
+        {
+            std::string_view Kind;
+            std::string_view Text;
+        };
+
+        constexpr std::array k_Words
+        {
+            Words{ "noise.Fbm", "fractal brownian motion perlin simplex value" },
+            Words{ "noise.Billow", "fractal perlin simplex value" },
+            Words{ "noise.RidgedMulti", "ridge multifractal mountain" },
+            Words{ "noise.Swiss", "erosion mountain ridge" },
+            Words{ "noise.Jordan", "erosion mountain" },
+            Words{ "noise.Cellular", "worley voronoi" },
+            Words{ "noise.Constant", "number value" },
+            Words{ "noise.ScaleBias", "multiply add offset gain" },
+            Words{ "noise.Invert", "negate" },
+            Words{ "noise.Exponent", "gamma" },
+            Words{ "noise.Curve", "spline remap" },
+            Words{ "noise.Terrace", "steps" },
+            Words{ "noise.Blend", "lerp mix" },
+            Words{ "noise.Select", "mask" },
+        };
+        const auto found = std::ranges::find(k_Words, kind_name, &Words::Kind);
+
+        return found != k_Words.end() ? found->Text : std::string_view{};
     }
 
     std::string TextOf(graphdoc::EditResult result)

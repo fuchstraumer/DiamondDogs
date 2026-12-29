@@ -3,6 +3,7 @@
 #include "ImGuiModule.hpp"
 #include "UiControls.hpp"
 #include "UiLayout.hpp"
+#include "UiText.hpp"
 #include "Remap.hpp"
 #include "containers/SmallVector.hpp"
 #include "imgui.h"
@@ -18,6 +19,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <vector>
 
 namespace
 {
@@ -118,6 +120,13 @@ namespace
     void DrawInt(const dd::ui::DrawContext& context,
                  const foundation::reflect::TypeInfo& type,
                  const void* value);
+    void DrawIntRow(const dd::ui::DrawContext& context,
+                    const foundation::reflect::TypeInfo& type,
+                    const void* value,
+                    bool has_dice);
+    void DrawWideUnsigned(const dd::ui::DrawContext& context,
+                          const foundation::reflect::TypeInfo& type,
+                          const void* value);
     void DrawFloat(const dd::ui::DrawContext& context,
                    const foundation::reflect::TypeInfo& type,
                    const void* value);
@@ -138,6 +147,12 @@ namespace
                                    const void* elem_value,
                                    int64_t index,
                                    bool read_only);
+    // a struct of 2 to 4 floats, for example a point: a list of them takes one row for each
+    [[nodiscard]] bool IsFloatTuple(const foundation::reflect::TypeInfo& type) noexcept;
+    void DrawFloatTuple(const dd::ui::DrawContext& context,
+                        const foundation::reflect::TypeInfo& type,
+                        const void* value);
+    void DrawElementCount(const dd::ui::DrawContext& context, int64_t count);
     void DrawSequence(const dd::ui::DrawContext& context,
                       const foundation::reflect::TypeInfo& type,
                       const void* value);
@@ -154,6 +169,12 @@ namespace
     void DrawPercentTag(const dd::ui::DrawContext& context,
                         const foundation::reflect::TypeInfo& type,
                         const void* value);
+    void DrawSeedTag(const dd::ui::DrawContext& context,
+                     const foundation::reflect::TypeInfo& type,
+                     const void* value);
+    void DrawPowerOfTwoTag(const dd::ui::DrawContext& context,
+                           const foundation::reflect::TypeInfo& type,
+                           const void* value);
     struct FloatRowStyle;
     void DrawFloatTag(const dd::ui::DrawContext& context,
                       const foundation::reflect::TypeInfo& type,
@@ -291,6 +312,8 @@ namespace dd::ui
         RegisterTag("ColorRgb", &DrawColorRgbTag);
         RegisterTag("ColorRgba", &DrawColorRgbaTag);
         RegisterTag("Percent", &DrawPercentTag);
+        RegisterTag("PowerOfTwo", &DrawPowerOfTwoTag);
+        RegisterTag("Seed", &DrawSeedTag);
     }
 
     RemapRegistry& WidgetRegistry::Remaps() noexcept
@@ -491,6 +514,11 @@ namespace
 
     std::string_view LeafLabel(const dd::ui::DrawContext& context) noexcept
     {
+        if (!context.Label.empty())
+        {
+            return context.Label;
+        }
+
         if (!context.FieldPath.empty() && context.FieldPath.back() == ']')
         {
             const size_t openBracket = context.FieldPath.rfind('[');
@@ -950,8 +978,8 @@ namespace
             ImGui::BeginDisabled(readOnly);
             changed = dd::ui::DrawTelemetryToggle("##bool",
                                                   "",
-                                                  "OFF",
-                                                  "ON",
+                                                  "Off",
+                                                  "On",
                                                   &editedValue);
             ImGui::EndDisabled();
             reset = DrawRowMenu(context, row, CopyValueText(type, value), context.Default != nullptr);
@@ -974,6 +1002,110 @@ namespace
     void DrawInt(const dd::ui::DrawContext& context,
                  const foundation::reflect::TypeInfo& type,
                  const void* value)
+    {
+        DrawIntRow(context, type, value, false);
+    }
+
+    void DrawIntRow(const dd::ui::DrawContext& context,
+                    const foundation::reflect::TypeInfo& type,
+                    const void* value,
+                    bool has_dice)
+    {
+        if (value == nullptr)
+        {
+            return;
+        }
+
+        // the lit field edits an int64
+        if (type.IntegerWidthBytes == 8 && !type.IntegerIsSigned)
+        {
+            DrawWideUnsigned(context, type, value);
+
+            return;
+        }
+
+        const dd::ui::UiSpacing& spacing = dd::ui::CurrentTheme().Spacing;
+        const bool readOnly = IsContextReadOnly(context);
+        const NumericBounds bounds = ResolveNumericBounds(context.Metadata);
+        const int32_t bits = 8 * type.IntegerWidthBytes;
+        const int64_t largest = type.IntegerIsSigned ? std::numeric_limits<int64_t>::max() >> (64 - bits)
+                                                     : (int64_t{ 1 } << bits) - 1;
+        const int64_t smallest = type.IntegerIsSigned ? -largest - 1 : 0;
+        int64_t edited = foundation::reflect::ReadIntegerBits(type, value);
+        bool changed = false;
+        bool deactivated = false;
+        bool reset = false;
+        bool rolled = false;
+
+        PushPathId(context.FieldPath);
+
+        {
+            const dd::ui::PropertyRow row(MakeRowSpec(context, type, value, 0.0f));
+            const dd::ui::LitDragParams params
+            {
+                .Id = "##int",
+                .Unit = context.Metadata != nullptr ? context.Metadata->Unit : std::string_view{},
+                .Tint = RowTint(context.Metadata != nullptr ? context.Metadata->Ui.Tint : std::string_view{}),
+                .Min = bounds.Min,
+                .Max = bounds.Max,
+                .HasBounds = bounds.HasFiniteBounds,
+                .Logarithmic = bounds.Logarithmic,
+                .Speed = context.Metadata != nullptr ? context.Metadata->Ui.Step : 0.0,
+            };
+            const float diceWidth = has_dice ? dd::ui::Px(spacing.ControlHeight + spacing.Space1) : 0.0f;
+            ImGui::BeginDisabled(readOnly);
+            ImGui::PushItemWidth(std::max(ImGui::CalcItemWidth() - diceWidth, 1.0f));
+            changed = dd::ui::DrawLitDragInt(params, &edited);
+            ImGui::PopItemWidth();
+            deactivated = ImGui::IsItemDeactivatedAfterEdit();
+            edited = std::clamp(edited, smallest, largest);
+            reset = DrawRowMenu(context, row, CopyValueText(type, value), context.Default != nullptr);
+
+            if (has_dice)
+            {
+                ImGui::SameLine(0.0f, dd::ui::Px(spacing.Space1));
+                rolled = dd::ui::DrawButton(dd::ui::ButtonParams
+                {
+                    .Id = "##dice",
+                    .Icon = dd::ui::IconKind::Dice,
+                    .Width = spacing.ControlHeight,
+                    .Tooltip = "Another seed",
+                });
+            }
+
+            ImGui::EndDisabled();
+        }
+
+        ImGui::PopID();
+
+        if (reset)
+        {
+            EmitReset(context, type);
+
+            return;
+        }
+
+        if (rolled)
+        {
+            // The next seed depends only on this one, so no state is needed. Short numbers are easy to write down.
+            constexpr uint64_t k_SeedCount = 100'000;
+            uint64_t mixed = static_cast<uint64_t>(edited) + 0x9E3779B97F4A7C15ull;
+            mixed = (mixed ^ (mixed >> 30)) * 0xBF58476D1CE4E5B9ull;
+            mixed = (mixed ^ (mixed >> 27)) * 0x94D049BB133111EBull;
+            edited = std::min(static_cast<int64_t>((mixed ^ (mixed >> 31)) % k_SeedCount), largest);
+        }
+
+        if ((changed || deactivated || rolled) && !readOnly)
+        {
+            const dd::ui::CommitKind commit =
+                deactivated || rolled ? dd::ui::CommitKind::Commit : dd::ui::CommitKind::Preview;
+            context.EmitScalarProposal(MakeOwnedInteger(type, WriteBitsToStorage(type, edited)), commit);
+        }
+    }
+
+    void DrawWideUnsigned(const dd::ui::DrawContext& context,
+                          const foundation::reflect::TypeInfo& type,
+                          const void* value)
     {
         if (value == nullptr)
         {
@@ -1146,18 +1278,20 @@ namespace
 
         int32_t chosenIndex = -1;
         bool reset = false;
+        std::vector<std::string> labels;
+        std::vector<std::string_view> options;
+        labels.reserve(type.Cases.size());
+
+        for (const foundation::reflect::EnumCaseInfo& enumCase : type.Cases)
+        {
+            labels.push_back(dd::ui::LabelFromName(enumCase.Name));
+            options.push_back(labels.back());
+        }
 
         PushPathId(context.FieldPath);
 
         if (caseCount <= 4)
         {
-            foundation::SmallVector<std::string_view, 4> options;
-
-            for (int32_t index = 0; index < caseCount; ++index)
-            {
-                options.push_back(type.Cases[static_cast<size_t>(index)].Name);
-            }
-
             int32_t editedIndex = selectedIndex;
 
             {
@@ -1176,37 +1310,13 @@ namespace
         }
         else
         {
-            const std::string_view preview =
-                (selectedIndex >= 0 && selectedIndex < caseCount)
-                    ? type.Cases[static_cast<size_t>(selectedIndex)].Name
-                    : std::string_view{ "<invalid>" };
-            foundation::SmallVector<char, 128> previewBuf;
-            CopyNullTerminated(preview, previewBuf);
-
             const dd::ui::PropertyRow row(MakeRowSpec(context, type, value, 0.0f));
+            int32_t editedIndex = selectedIndex;
             ImGui::BeginDisabled(readOnly);
 
-            if (ImGui::BeginCombo("##enum_combo", previewBuf.data(), 0))
+            if (dd::ui::DrawChoice("##enum", options, selectedIndex < 0 ? "<invalid>" : "", editedIndex))
             {
-                foundation::SmallVector<char, 128> itemBuf;
-
-                for (int32_t index = 0; index < caseCount; ++index)
-                {
-                    CopyNullTerminated(type.Cases[static_cast<size_t>(index)].Name, itemBuf);
-                    const bool isSelected = index == selectedIndex;
-
-                    if (ImGui::Selectable(itemBuf.data(), isSelected))
-                    {
-                        chosenIndex = index;
-                    }
-
-                    if (isSelected)
-                    {
-                        ImGui::SetItemDefaultFocus();
-                    }
-                }
-
-                ImGui::EndCombo();
+                chosenIndex = editedIndex;
             }
 
             ImGui::EndDisabled();
@@ -1276,6 +1386,8 @@ namespace
             decoration = context.Decorator.Callback(childPath, context.Decorator.UserData);
         }
 
+        const std::string label = field.Metadata.Ui.Label.empty() ? dd::ui::LabelFromName(field.Name)
+                                                                  : std::string{ field.Metadata.Ui.Label };
         const dd::ui::DrawContext fieldContext
         {
             .Owner = context.Owner,
@@ -1287,6 +1399,7 @@ namespace
             .Decorator = context.Decorator,
             .Default = fieldDefault,
             .Decoration = decoration.has_value() ? &*decoration : nullptr,
+            .Label = label,
         };
 
         const dd::ui::ErasedDrawerFn drawer = context.Owner.Registry().Resolve(fieldType, &field.Metadata);
@@ -1618,6 +1731,95 @@ namespace
         }
     }
 
+    bool IsFloatTuple(const foundation::reflect::TypeInfo& type) noexcept
+    {
+        const auto isPlainFloat = [](const foundation::reflect::FieldInfo& field)
+        {
+            return field.Type().Kind == foundation::reflect::TypeKind::Float32 && !SkippedByInspector(field)
+                   && field.Metadata.Ui.Widget.empty();
+        };
+
+        return type.Kind == foundation::reflect::TypeKind::Struct && type.Fields.size() >= 2 && type.Fields.size() <= 4
+               && std::ranges::all_of(type.Fields, isPlainFloat);
+    }
+
+    void DrawFloatTuple(const dd::ui::DrawContext& context,
+                        const foundation::reflect::TypeInfo& type,
+                        const void* value)
+    {
+        const bool readOnly = IsContextReadOnly(context);
+        const dd::ui::PropertyRow row(LeafLabel(context), 0.0f);
+        PushPathId(context.FieldPath);
+        ImGui::BeginDisabled(readOnly);
+
+        {
+            foundation::SmallVector<dd::ui::SizeSpec, 4> columns;
+            columns.resize(type.Fields.size(), dd::ui::SizeSpec::FillEqual());
+            dd::ui::BoxStyle boxStyle{};
+            boxStyle.Gap = dd::ui::Px(dd::ui::CurrentTheme().Spacing.Space1);
+            dd::ui::HBox hbox(row.ValueRect(), columns, boxStyle);
+
+            for (const foundation::reflect::FieldInfo& field : type.Fields)
+            {
+                [[maybe_unused]] const dd::ui::Rect cell = hbox.Next();
+                const NumericBounds bounds = ResolveNumericBounds(&field.Metadata);
+                const std::string label = dd::ui::LabelFromName(field.Name);
+                double edited = *static_cast<const float*>(foundation::reflect::FieldAddress(field, value));
+                PushPathId(field.Name);
+                const bool changed = dd::ui::DrawLitDrag(dd::ui::LitDragParams
+                {
+                    .Id = "##cell",
+                    .Format = field.Metadata.Ui.Format,
+                    .Secondary = label,
+                    .Min = bounds.Min,
+                    .Max = bounds.Max,
+                    .HasBounds = bounds.HasFiniteBounds,
+                    .Speed = field.Metadata.Ui.Step,
+                }, &edited);
+                const bool deactivated = ImGui::IsItemDeactivatedAfterEdit();
+                ImGui::PopID();
+
+                if (changed || deactivated)
+                {
+                    EmitPathScalarProposal(context, BuildChildPath(context.FieldPath, field.Name), edited,
+                                           deactivated ? dd::ui::CommitKind::Commit : dd::ui::CommitKind::Preview);
+                }
+            }
+        }
+
+        ImGui::EndDisabled();
+        ImGui::PopID();
+    }
+
+    void DrawElementCount(const dd::ui::DrawContext& context, int64_t count)
+    {
+        const std::optional<foundation::reflect::FieldRange> limits =
+            context.Metadata != nullptr ? context.Metadata->Ui.ElementCount : std::nullopt;
+        const double fewest = limits.has_value() ? limits->Min : 0.0;
+        const double most = limits.has_value() ? limits->Max : std::numeric_limits<double>::infinity();
+        const float size = dd::ui::CurrentTheme().Spacing.ControlHeight;
+
+        ImGui::BeginDisabled(static_cast<double>(count) <= fewest);
+
+        if (dd::ui::DrawButton(dd::ui::ButtonParams{ .Id = "##remove", .Icon = dd::ui::IconKind::Minus, .Width = size,
+                                                     .Tooltip = "Remove the last one" }))
+        {
+            context.EmitOpProposal(dd::ui::ProposalOp::ResizeSequence, count - 1, dd::ui::CommitKind::Commit);
+        }
+
+        ImGui::EndDisabled();
+        ImGui::SameLine(0.0f, dd::ui::Px(dd::ui::CurrentTheme().Spacing.Space1));
+        ImGui::BeginDisabled(static_cast<double>(count) >= most);
+
+        if (dd::ui::DrawButton(dd::ui::ButtonParams{ .Id = "##add", .Icon = dd::ui::IconKind::Plus, .Width = size,
+                                                     .Tooltip = "Add one" }))
+        {
+            context.EmitOpProposal(dd::ui::ProposalOp::ResizeSequence, count + 1, dd::ui::CommitKind::Commit);
+        }
+
+        ImGui::EndDisabled();
+    }
+
     void DrawSequence(const dd::ui::DrawContext& context,
                       const foundation::reflect::TypeInfo& type,
                       const void* value)
@@ -1690,30 +1892,14 @@ namespace
         {
             if (type.ResizeSequence != nullptr && !readOnly)
             {
-                ImGui::BeginDisabled(count <= 0);
-
-                if (ImGui::SmallButton("-"))
-                {
-                    context.EmitOpProposal(dd::ui::ProposalOp::ResizeSequence,
-                                           count - 1,
-                                           dd::ui::CommitKind::Commit);
-                }
-
-                ImGui::EndDisabled();
-                ImGui::SameLine();
-
-                if (ImGui::SmallButton("+"))
-                {
-                    context.EmitOpProposal(dd::ui::ProposalOp::ResizeSequence,
-                                           count + 1,
-                                           dd::ui::CommitKind::Commit);
-                }
+                DrawElementCount(context, count);
             }
 
             for (int64_t index = 0; index < count; ++index)
             {
                 const void* elemPtr = type.ElementAt(value, index);
                 const std::string elemPath = BuildIndexPath(context.FieldPath, index);
+                const std::string elemLabel = std::format("{}", index + 1);
                 const dd::ui::DrawContext elemContext
                 {
                     .Owner = context.Owner,
@@ -1723,11 +1909,18 @@ namespace
                     .Metadata = context.Metadata,
                     .ReadOnly = readOnly || !type.ElementsAreWritable,
                     .Decorator = context.Decorator,
+                    .Label = elemLabel,
                 };
                 const dd::ui::ErasedDrawerFn elemDrawer =
                     context.Owner.Registry().Resolve(elemType, context.Metadata);
+                const bool hasOwnDrawer =
+                    elemDrawer != context.Owner.Registry().ResolveKindFallback(elemType.Kind);
 
-                if (elemDrawer != nullptr)
+                if (!hasOwnDrawer && IsFloatTuple(elemType))
+                {
+                    DrawFloatTuple(elemContext, elemType, elemPtr);
+                }
+                else if (elemDrawer != nullptr)
                 {
                     elemDrawer(elemContext, elemType, elemPtr);
                 }
@@ -1918,6 +2111,82 @@ namespace
                                     .HasFallbackBounds = true,
                                     .FallbackMin = 0.0,
                                     .FallbackMax = 1.0 });
+    }
+
+    void DrawSeedTag(const dd::ui::DrawContext& context,
+                     const foundation::reflect::TypeInfo& type,
+                     const void* value)
+    {
+        if (type.Kind == foundation::reflect::TypeKind::Int)
+        {
+            DrawIntRow(context, type, value, true);
+        }
+    }
+
+    void DrawPowerOfTwoTag(const dd::ui::DrawContext& context,
+                           const foundation::reflect::TypeInfo& type,
+                           const void* value)
+    {
+        if (value == nullptr || type.Kind != foundation::reflect::TypeKind::Int)
+        {
+            return;
+        }
+
+        // without a range, the list ends at a size that a texture can have
+        constexpr int64_t k_LargestDefault = 16384;
+        constexpr int64_t k_SmallestShown = 16;
+        const std::optional<foundation::reflect::FieldRange> range =
+            context.Metadata != nullptr ? context.Metadata->Range : std::nullopt;
+        const double smallest = range.has_value() ? range->Min : 1.0;
+        const double largest = std::min(range.has_value() ? range->Max : static_cast<double>(k_LargestDefault),
+                                        static_cast<double>(k_LargestDefault));
+        const int64_t current = foundation::reflect::ReadIntegerBits(type, value);
+        const std::string_view unit = context.Metadata != nullptr ? context.Metadata->Unit : std::string_view{};
+        const auto textOf = [unit](int64_t number)
+        {
+            return unit.empty() ? std::format("{}", number) : std::format("{} {}", number, unit);
+        };
+        std::vector<int64_t> sizes;
+        std::vector<std::string> labels;
+
+        for (int64_t size = k_SmallestShown; static_cast<double>(size) <= largest; size *= 2)
+        {
+            if (static_cast<double>(size) >= smallest)
+            {
+                sizes.push_back(size);
+                labels.push_back(textOf(size));
+            }
+        }
+
+        const std::vector<std::string_view> options{ labels.begin(), labels.end() };
+        const auto found = std::ranges::find(sizes, current);
+        int32_t selected = found == sizes.end() ? -1 : static_cast<int32_t>(found - sizes.begin());
+        const std::string preview = textOf(current);
+        const bool readOnly = IsContextReadOnly(context);
+        bool changed = false;
+        bool reset = false;
+
+        PushPathId(context.FieldPath);
+
+        {
+            const dd::ui::PropertyRow row(MakeRowSpec(context, type, value, 0.0f));
+            ImGui::BeginDisabled(readOnly);
+            changed = dd::ui::DrawChoice("##size", options, preview, selected);
+            ImGui::EndDisabled();
+            reset = DrawRowMenu(context, row, CopyValueText(type, value), context.Default != nullptr);
+        }
+
+        ImGui::PopID();
+
+        if (reset)
+        {
+            EmitReset(context, type);
+        }
+        else if (changed)
+        {
+            const uint64_t storage = WriteBitsToStorage(type, sizes[static_cast<size_t>(selected)]);
+            context.EmitScalarProposal(MakeOwnedInteger(type, storage), dd::ui::CommitKind::Commit);
+        }
     }
 
     void DrawColorTag(const dd::ui::DrawContext& context,

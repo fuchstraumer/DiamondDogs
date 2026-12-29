@@ -50,9 +50,10 @@ Do not copy those documents here. `docs/audit.md` gets one pointer line per sess
    - `LiveGraph::Refusal()` keeps the reason of a refusal until an edit works. A refused graph is not tried again without an edit.
    - `GpuProgramHold` is a counted handle (`IsValid()`, `Id()`). Destroy every hold, so also every `GpuGraphBinder`, before the `GpuBatch`.
    - A program's shape is its GPU nodes only (`HISTORY.md`, CC-GPU-08).
-1. **Build the noise graph editor, section 11 (her decision, 2026-12-28).** It comes before tectonics, because PlanetGen still changes too much, and because it gives `cc` a first
-   real user: a UI over it, and tests of graphs that are edited while they run. **Steps 1, 2 and 3 are done and committed (2026-12-28). Next is step 4, the app.** Read
-   `docs/editor-ui-direction.md` first, and "Step 4: where to start" in section 11.
+1. **Step 2 of NoiseLab is built (2026-12-28), not committed; she reviews it.** Apply her review first if she has one. It has the menu that adds nodes, the panel with the Inspector, and the graph's area. The same round has the fixes of a
+   review by the Curator agent: `GpuBatch::AddReader`, the order of the pending values, the canvas, one list of the noise kinds, the ImGui slots. Her paste of that review ended inside its last item (`ImGuiLoomRenderer`, `Attach()`).
+   - **Next: step 3, save and load with positions, and autosave.** Then the path to `complexplanet`: section 12, with three questions for her.
+   - **Known:** previews cut off values outside -1 to 1; wires can pass behind nodes; a typed value stops at the end of its slider; the menu does nothing on a node; `k_MaxConsumerTimelines` drops values without a word (RhiResources is another agent's: tell her).
 2. **Keep the two domains apart (her rule, 2026-12-28).** The document is the editing domain, and `cc` is the runtime. One transform with a fixed order is between them (`modules/GraphDocument/README.md`). I wanted
    to change the runtime for a need of the editor, and she caught it: "It's the same philosophy we already wrote `cc` for, you goofball!" Ask first whether the UI layer can do it.
 3. **Do not design or touch the store ("The Truth").** She has no time for it now. It matters when there is a real game editor with saved levels and asset types.
@@ -179,6 +180,8 @@ Keys (encoding version 2), recipes, ingestion, several outputs per kind, the exe
   The whole `core` set takes 5 minutes: name only the faults that a change can affect. A name that starts with `t_` in `core` must not compile. Known to pass: `b_order_ignored`, `b_no_wait_at_the_end`.
 - **The laptop has a slow mode** (about five times slower, probably its power profile). `planet_patch_tests` takes 3.5 s in the fast one and 19 s in the slow one. Look at that number before you
   look for a regression.
+- `lab.ps1 [-Name x] [-Frames n] [-NoBuild] [-Extra ...]`: builds and runs NoiseLab in a window and prints the path of the capture. `lab-stress.ps1 [-Rounds n] [-Edits n]`: random edits beside `ImGuiTest --stress`, and a comparison of the pictures.
+- `faults.cmd lab [names]`: canvas, Inspector, menu, edits, and the readers of `GpuBatch` (30 faults, 40 s). `faults.cmd retire`: NoiseLab with a held GPU, for the order in which images go (40 s, run it twice; it opens windows).
 - `wire-edit/`: the measurement of section 11, step 1. `both.ps1 <out folder>` compiles `measure.cpp` in Release and Debug beside the tree (5 s). Run `measure.exe` alone: GPU timings disturb each other.
   `MEASURE_PLANT=1` with `MEASURE_VALIDATE=1` must print a validation message. That works in Debug only: Release has no validation.
 - `build-release.cmd <targets>`: as `cc-build.cmd`, in Release.
@@ -206,6 +209,10 @@ counts validation messages.
 
 ## 5. Log
 
+- **2026-12-28, NoiseLab step 2 and a review.** The review found that rule 2 of the previews was broken: `ResourceContext::Tick` reads four values, and the app's came after those of the batch. My note "no fault proves this" was the sign,
+  and I had left it. **When no fault can break a rule, first check that the rule holds.** I did not take one advice (an empty `Ready` once the work is finished): that wait is the only GPU dependency. Every fault of `lab` was caught.
+
+- **2026-12-28 (end of step 1).** All suites pass in Debug, NoiseLab builds in Release, OceanFft builds and was not run. She staged it, and liked the previews: she has not seen a node graph do that so easily, in UE5 or Slipspace. Compacted at her request before step 2.
 - **2026-12-28 (night, the app).** Step 4, part 1: `NodeCanvas` in EditorUi (17 tests, five planted faults caught), `AppImages` in `imgui_loom`, `GraphSettings`, and `applications/NoiseLab` with live previews. Found an old race in `imgui_loom`: it took a ticket for a submitted upload. She said that all agents share `ImGuiModule`, and was very happy about previews on each node.
 - **2026-12-28 (after the reinit).** Read the clean-up of the other agent against her explanation. All suites pass. `NoiseKindsTest` did not compile with the new `Nodes()` (not on that agent's list of tests): fixed. Rewrote the document faults for the delta undo: two of them found a gap in the tests, and one new test closes both. `d_merge_never` passes on purpose (it costs memory only). Wrote the plan for the app.
 - **2026-12-28 (late).** Steps 2 and 3 of section 11 built, and committed by her as `2a88c316` and `ca05306a`. Compacted at her request before the app, while the source tree had other changes in it.
@@ -629,3 +636,30 @@ expect it): a struct that the host fills has one layout for each module. It is o
 - Ask before a windowed app or a long GPU run: she uses the same GPU. Headless and short is fine.
 - `third_party/imgui` changes only with her yes.
 - The authored graph is never the runtime graph: the document is authored data, and `cc` gets a copy through `Ingest`.
+
+---
+
+## 12. The path to the `complexplanet` demo (her request, 2026-12-28; a plan, nothing is built)
+
+**Goal.** libnoise's `complexplanet` as a NoiseLab graph: a whole planet, and any place on it at high resolution.
+
+**Do we need batches or streaming? My answer: tiles made on demand, and no giant image.** Earth at 10 m a texel is about 5e12 texels, 20 TB as R32F. At 1 m it is 100 times that. A noise planet has no
+data to stream: each tile can be computed again from the graph and its address. So: evaluate only the visible tiles, at the level that the view needs, with a budget and a cache. The disk store is for tiles that are
+slow or baked. Batches are needed only inside a frame (many small tiles in one dispatch), and for an offline export.
+
+**What is there:** nearly all node kinds (section 11), deduplication (this is libnoise's `Cache`), memory budgets, the disk store, HEALPix patches and float-safe offsets (`PlanetGeo`, `ddHealpix`), `cc`'s states and cancel.
+**What is missing:** turbulence and warp (12 uses), a sphere domain (all sources sample the plane z = 0), subgraphs or another way to handle about 100 nodes, save and load, and a request for a tile.
+
+**The order**
+1. NoiseLab step 3: save, load, autosave. A graph of 100 nodes must not be lost.
+2. **A domain in place of `GridArea`:** plane, or a patch of the sphere (HEALPix face, level, x, y), evaluated in 3D. The graph's settings already write the area into each source, so nodes do not change. Test: the edges of two
+   neighbour patches are equal, and a child patch equals its parent at shared points.
+3. **Warp by position, not by image.** At tile edges a sampled image needs a border of unknown width, and nested turbulence makes it grow. If the source gets moved positions (a position field as an input), a tile needs no
+   neighbour. This changes section 11, step 5: try this first.
+4. Port `complexplanet` as a file, group by group, and compare with libnoise's own output at low resolution (statistics and pictures: the lattice hash differs, so not texel by texel).
+5. The globe: patches of one level in a view, then a quadtree with a budget (the visible set, the parent shown until the child is ready, cancel of tiles that left the view).
+6. Fused shaders (mode B) for tiles: 100 passes and 100 images for each tile are too many. The editor keeps one pass for each node; a finished graph is cooked to one kernel.
+
+**Risks to measure first:** float precision (32-bit positions on a unit sphere end near 0.5 m on Earth, so deep octaves need the integer cell and the fraction apart); the cost of about 100 nodes a tile; the cook time of a fused graph.
+
+**Questions for her:** Is the demo a globe to fly around, or a map with a zoom? Which finest texel size? Is `complexplanet`'s look the target, or its structure with our better noise?

@@ -1,4 +1,5 @@
 #include "Compile.hpp"
+#include "CompiledGraph.hpp"
 #include "ContentDiagnostic.hpp"
 #include "ContentTypes.hpp"
 #include "Device.hpp"
@@ -12,6 +13,7 @@
 #include "GpuKind.hpp"
 #include "GpuKindTypes.hpp"
 #include "GpuGraphBinder.hpp"
+#include "GraphBuilder.hpp"
 #include "GraphDocument.hpp"
 #include "GraphJson.hpp"
 #include "HeadlessBoot.hpp"
@@ -22,7 +24,9 @@
 #include "LoomDiagnostic.hpp"
 #include "LoomError.hpp"
 #include "LoomGraph.hpp"
+#include "PassBuilders.hpp"
 #include "RecipeTable.hpp"
+#include "RecordContext.hpp"
 #include "ResourceContext.hpp"
 #include "ResourceFuture.hpp"
 #include "ResourceTypes.hpp"
@@ -36,6 +40,7 @@
 #include "SpineNeeds.hpp"
 #include "async/Scheduler.hpp"
 #include "async/Task.hpp"
+#include "utility/Delegate.hpp"
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -91,6 +96,8 @@
 //     wire finds its program again, a graph that stays open keeps its program, and nothing goes while the GPU is busy.
 // 16. Random edits of a graph document through LiveGraph, while runs are in progress: every node shows what a direct
 //     computation gives, and the batch keeps few programs.
+// 17. A graph of the application reads an image of cc: the program that made the image is removed while the submit of
+//     that graph is on the GPU, and while it is still to come. Its timeline goes only when nothing waits for it.
 // Synchronization validation is on, so a missing barrier prints a message, and the run fails.
 
 namespace
@@ -2258,6 +2265,163 @@ namespace
         return compared > 100 && whileBusy > 50 ? 0 : Fail("random edits: too little was compared");
     }
 
+    constexpr loom::ResourceKey<loom::Image> k_ReaderInput{ "ContentGpuTest.ReaderInput" };
+    constexpr loom::PassKey k_ReaderPass{ "ContentGpuTest.Read" };
+
+    // The barrier and the wait of the pass are what this scenario needs, so it records nothing.
+    void RecordNothing(loom::RecordContext&)
+    {
+    }
+
+    // A graph of an application, which reads an image of cc.
+    std::unique_ptr<loom::Graph> MakeReader(ResourceContext& resources, const rhi::Device& device,
+                                            const loom::CompileInputs& compile_inputs, loom::CollectingSink& sink)
+    {
+        loom::GraphBuilder builder{ "ContentGpuTest.Reader", "ContentGpuTest.ReaderShaders" };
+        builder.Import(loom::ImportDeclaration
+        {
+            .Key = k_ReaderInput,
+            .Expectation = loom::ImageExpectation::AnyExtent(lodestone::TextureFormat::R32Float, 1),
+        });
+        const auto read = [](loom::RecordBuilder& pass)
+        {
+            pass.Uses(k_ReaderInput, loom::ResourceAccess::Read, loom::ImageUse::Storage);
+            pass.Record(Delegate<void(loom::RecordContext&)>::Create<&RecordNothing>());
+        };
+        builder.AddRecord(k_ReaderPass, loom::RunPolicy::OnTrigger, loom::QueueAffinity::Graphics, read);
+        std::optional<loom::CompiledGraph> compiled = loom::Compile(builder, compile_inputs, sink);
+
+        if (!compiled.has_value())
+        {
+            return nullptr;
+        }
+
+        const loom::RealizeInputs inputs
+        {
+            .Resources = resources,
+            .Device = device,
+            .FrameSlots = 2,
+            .Timestamps = loom::PassTimestamps::Off,
+            .Aliasing = loom::MemoryAliasing::Off,
+            .Sink = sink,
+            .FrameTargets = {},
+            .TargetSettleSeconds = 0.0,
+        };
+        loom::RealizeResult realized = loom::Graph::Realize(std::move(*compiled), inputs);
+
+        return realized.has_value() ? std::move(*realized) : nullptr;
+    }
+
+    // Scenario 17: a graph of the application waits for the timeline of a program, and the batch removes that program.
+    int32_t CheckReader(ContentLoop& loop, cc::GpuBatch& batch, const cc::KindRegistry& registry, const rhi::Device& device,
+                        ResourceContext& resources, const loom::CompileInputs& compile_inputs, loom::CollectingSink& sink)
+    {
+        const std::unique_ptr<loom::Graph> reader = MakeReader(resources, device, compile_inputs, sink);
+
+        if (!reader)
+        {
+            return Fail("reader: its graph was refused");
+        }
+
+        batch.AddReader(*reader);
+        cc::Executor& executor = loop.GetExecutor();
+        executor.SetTransientBudget(cc::k_DefaultTransientBudgetBytes);
+        int32_t failures = 0;
+        const auto supply = [&reader, &resources](const cc::GpuArtifactFacts& facts)
+        {
+            reader->Supply(k_ReaderInput, resources.ReferenceResource(facts.Image), ImageUsageBits::ComputeShaderUAV,
+                           facts.Ready);
+        };
+        const auto submit = [&reader]
+        {
+            const auto deadline = std::chrono::steady_clock::now() + k_FreeTimeout;
+            const uint64_t before = reader->LastSubmit().Value;
+            reader->Trigger(k_ReaderPass);
+
+            while (reader->LastSubmit().Value == before && std::chrono::steady_clock::now() < deadline)
+            {
+                [[maybe_unused]] const loom::TickResult result = reader->Tick(k_DeltaTime);
+                std::this_thread::yield();
+            }
+
+            return reader->LastSubmit().Value > before;
+        };
+
+        // First the submit of the reader is on the GPU when the program goes, and then it is still to come.
+        for (const bool isSubmitted : { true, false })
+        {
+            constexpr uint32_t k_Length = 3;
+            const float bias = isSubmitted ? 5.0f : 6.0f;
+            std::optional<OpenLine> open = OpenLineGraph(loop, batch, registry, k_Length, bias);
+            cc::Root root{ executor };
+
+            if (!open.has_value() || ShowLine(loop, root, *open, k_Length, bias) != 0)
+            {
+                return failures + Fail("reader: the line did not show");
+            }
+
+            const cc::GpuArtifactId artifact = executor.Artifacts().Get(root.View().Outputs.front()).Gpu;
+            const cc::GpuArtifactFacts facts = batch.FactsOf(artifact);
+            supply(facts);
+            QueueGate gate{ device };
+
+            if (!facts.Ready.Submitted || !gate.IsClosed() || (isSubmitted && !submit()))
+            {
+                return failures + Fail("reader: the wait, the gate or the submit failed");
+            }
+
+            open.reset();
+            PushOutPrograms(loop, batch, registry);
+
+            if (batch.FactsOf(artifact).Ready.Submitted)
+            {
+                failures += Fail("reader: the program that made the image was not removed");
+            }
+
+            // Only a submit that is not finished holds the timeline.
+            if ((batch.Counts().RetiringPrograms > 0) != isSubmitted)
+            {
+                failures += Fail(std::format("reader: {} programs are retiring while the GPU is blocked",
+                                             batch.Counts().RetiringPrograms));
+            }
+
+            if (!isSubmitted)
+            {
+                supply(batch.FactsOf(artifact));
+            }
+
+            if (!gate.Open() || (!isSubmitted && !submit()))
+            {
+                return failures + Fail("reader: the gate or the second submit failed");
+            }
+
+            const auto deadline = std::chrono::steady_clock::now() + k_FreeTimeout;
+
+            while (batch.Counts().RetiringPrograms > 0 && std::chrono::steady_clock::now() < deadline)
+            {
+                loop.Tick();
+                std::this_thread::yield();
+            }
+
+            if (batch.Counts().RetiringPrograms > 0)
+            {
+                failures += Fail("reader: a removed program stayed after the reader had finished");
+            }
+
+            // the gate goes at the end of this round, and submits wait for it
+            device.WaitDeviceIdle();
+        }
+
+        batch.RemoveReader(*reader);
+
+        if (failures == 0)
+        {
+            std::cout << "reader: a removed program kept its timeline until the reader had finished\n";
+        }
+
+        return failures;
+    }
+
     int32_t RunTest(HeadlessBoot& boot)
     {
         ResourceContext& resources = boot.Gpu.Resources();
@@ -2318,6 +2482,7 @@ namespace
                 failures += CheckLongScrub(loop, batch, registry);
                 failures += CheckWireEdits(loop, batch, registry, device);
                 failures += CheckRandomEdits(loop, batch, registry);
+                failures += CheckReader(loop, batch, registry, device, resources, compileInputs, loomSink);
                 failures += CheckRefusedShader(loop, batch, registry, resources, loomSink);
             }
 

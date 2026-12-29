@@ -4,6 +4,7 @@
 #include "GraphDocumentTypes.hpp"
 #include "ArtifactTable.hpp"
 #include "ResourceTypes.hpp"
+#include "ResourceFuture.hpp"
 #include "UiLayout.hpp"
 #include <array>
 #include <cstdint>
@@ -46,12 +47,15 @@ struct Preview
 
 /** A small picture of the result of each node, in one image. It reads cc's images in the graph of the app, up to
  * k_PreviewLanes in a frame. cc can release an image in any frame, so Update() must run after cc's tick and before the
- * tick of the graph: it takes back every read of an image that its node no longer shows. */
+ * tick of the graph: it retracts pending reads of images that their nodes no longer show, and re-supplies images whose wait changed because cc
+ * evicted a program. The graph must be registered with GpuBatch::AddReader(). */
 class PreviewAtlas
 {
 public:
     // Creates the images that the graph imports for the previews, and waits for them.
     PreviewAtlas(ResourceContext& resources, loom::Graph& graph);
+    // False if an image could not be made. The object is then only good for Destroy().
+    [[nodiscard]] bool IsValid() const noexcept;
     // Call Destroy() after the graph is gone.
     void Destroy();
 
@@ -78,9 +82,14 @@ private:
     {
         graphdoc::NodeId Node;
         cc::GpuArtifactId Source;
+        // what the graph waits for before it reads the image
+        rhi::GpuWait Ready;
         Preview Picture;
     };
 
+    // Returns true if a lane was retracted.
+    [[nodiscard]] bool checkLanes(const graphdoc::LiveGraph& live, const cc::Executor& executor, const cc::GpuBatch& batch);
+    void supplyFiller(size_t lane);
     void setParams();
     [[nodiscard]] std::optional<int32_t> freeTile() const;
 

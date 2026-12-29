@@ -16,6 +16,7 @@
 #include "GraphDocument.hpp"
 #include "ImGuiLoomRenderer.hpp"
 #include "ImGuiModule.hpp"
+#include "InspectorPanel.hpp"
 #include "KindRegistry.hpp"
 #include "LabGraph.hpp"
 #include "LiveGraph.hpp"
@@ -23,10 +24,13 @@
 #include "LoomDiagnostic.hpp"
 #include "LoomError.hpp"
 #include "LoomGraph.hpp"
+#include "NodeInsert.hpp"
 #include "NoiseKinds.hpp"
+#include "ParameterEdits.hpp"
 #include "PassBuilders.hpp"
 #include "PlatformSystem.hpp"
 #include "PlatformTypes.hpp"
+#include "PointLists.hpp"
 #include "PreviewAtlas.hpp"
 #include "RandomEdits.hpp"
 #include "RecipeTable.hpp"
@@ -47,6 +51,8 @@
 #include "timing/MonotonicClock.hpp"
 #include "utility/Delegate.hpp"
 #include <imgui.h>
+#include <algorithm>
+#include <array>
 #include <charconv>
 #include <chrono>
 #include <cstdint>
@@ -66,6 +72,8 @@
 // --frames=N ends after N frames. --capture=<file stem> writes captures/<stem>.png once every picture is ready.
 // --paper-white=<nits> sets the white of the UI; a capture encodes nits / 80, so its colors are the theme's at 80.
 // --extent=<x> sets the width of the area that the noise covers; with --edits, only after the undo.
+// For captures: --select=<title> selects the first node with this title, --add=<kind> adds a node and selects it, and
+// --menu opens the menu that adds nodes.
 // --edits=N makes N random edits with no cache, one in every third frame, and then undoes all of them.
 namespace
 {
@@ -78,6 +86,8 @@ namespace
     constexpr int32_t k_LastCaptureFrame = 600;
     // --edits: two frames in between, so that many edits finish and many others are overtaken by the next one
     constexpr int32_t k_FramesPerEdit = 3;
+    // in pixels at a DPI scale of 1
+    constexpr float k_PanelWidth = 340.0f;
     constexpr loom::PassKey k_CapturePass{ "NoiseLab.Capture" };
 
     constexpr bootstrap::BundleRequest k_Bundles[]
@@ -98,6 +108,9 @@ namespace
         std::optional<float> PaperWhiteNits;
         int32_t EditCount{ 0 };
         std::optional<float> Extent;
+        std::string SelectedTitle;
+        std::string AddedKind;
+        bool OpensMenu{ false };
     };
 
     [[nodiscard]] std::optional<Options> ParseOptions(int argc, char* argv[]);
@@ -260,10 +273,13 @@ namespace
             session{ gpu_batch, registry },
             document{ registry, graphdoc::GraphSettings{ .Value = cc::ParamsBox::Make(noise::GridArea{}),
                                                          .Apply = &noise::WithGridArea } },
-            documentCanvas{ document, *session.Live, session.Executor, previews,
+            parameterEdits{ document, &noise_lab::PlaceNewPoint },
+            inspectorPanel{ document, parameterEdits },
+            documentCanvas{ document, parameterEdits, *session.Live, session.Executor, previews,
                             static_cast<uint64_t>(imgui_loom::ToImTextureID(imgui_loom::AppTexture(0))) },
             theme{ dd::ui::MakeEditorTheme() }
         {
+            gpu_batch.AddReader(loom_graph);
             dataColors.Set("Field2D", IM_COL32(104, 198, 168, 255));
             renderer.Attach(loom_graph);
             noise_lab::AddStarterGraph(document);
@@ -282,6 +298,11 @@ namespace
         // Returns false if a frame failed.
         [[nodiscard]] bool Run()
         {
+            if (!previews.IsValid())
+            {
+                return false;
+            }
+
             foundation::FrameLimiter limiter{ k_MaxFramesPerSecond };
             auto last = std::chrono::steady_clock::now();
             int32_t submitted = 0;
@@ -350,7 +371,8 @@ namespace
             {
                 session.Scheduler.Tick();
                 batch->Tick(std::chrono::duration<double>{ 0.0 });
-                tickResources();
+                // nothing submits the pending value any more
+                tickResources(graph->LastSubmit().Value);
                 std::this_thread::yield();
             }
 
@@ -400,12 +422,12 @@ namespace
             }
         }
 
-        void tickResources()
+        // cc's images are destroyed only after our graph's timeline reaches reader_value.
+        void tickResources(uint64_t reader_value)
         {
-            std::vector<ConsumerTimelineValue> pending;
+            // Our graph must be the first one: ResourceContext reads only four values and silently drops the rest.
+            std::vector<ConsumerTimelineValue> pending{ ConsumerTimelineValue{ graph->Timeline(), reader_value } };
             batch->AppendPendingValues(pending);
-            // cc's images wait for this value before they go, because the previews read them
-            pending.push_back(ConsumerTimelineValue{ graph->Timeline(), graph->PendingValue() });
             resources->Tick(pending);
         }
 
@@ -421,7 +443,7 @@ namespace
 
             session.Scheduler.Tick();
             batch->Tick(delta);
-            tickResources();
+            tickResources(graph->PendingValue());
             previews.Update(document, *session.Live, session.Executor, *batch);
 
             const int64_t now = foundation::MonotonicNanoseconds();
@@ -479,16 +501,68 @@ namespace
             handleShortcuts();
 
             const ImGuiViewport& viewport = *ImGui::GetMainViewport();
+            const float panelWidth = std::min(dd::ui::Px(k_PanelWidth), viewport.WorkSize.x * 0.5f);
+            // before the canvas, so that a click there first ends what the author typed here
+            drawPanel(viewport, panelWidth);
+
             ImGui::SetNextWindowPos(viewport.WorkPos);
-            ImGui::SetNextWindowSize(viewport.WorkSize);
+            ImGui::SetNextWindowSize(ImVec2{ viewport.WorkSize.x - panelWidth, viewport.WorkSize.y });
             ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2{ 0.0f, 0.0f });
             ImGui::Begin("Graph", nullptr,
                          ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
                              ImGuiWindowFlags_NoBringToFrontOnFocus);
             ImGui::PopStyleVar();
             documentCanvas.Draw();
+            applyViewOptions();
             drawStatus(viewport);
             ImGui::End();
+        }
+
+        void drawPanel(const ImGuiViewport& viewport, float width)
+        {
+            const float margin = dd::ui::Px(theme.Spacing.PanelMargin);
+            ImGui::SetNextWindowPos(ImVec2{ viewport.WorkPos.x + viewport.WorkSize.x - width, viewport.WorkPos.y });
+            ImGui::SetNextWindowSize(ImVec2{ width, viewport.WorkSize.y });
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2{ margin, margin });
+            ImGui::Begin("Values", nullptr,
+                         ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse |
+                             ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
+            ImGui::PopStyleVar();
+            const std::span<const uint64_t> selection = documentCanvas.Canvas().Selection();
+            inspectorPanel.Draw(selection, selection.size() == 1 ? documentCanvas.Shown(selection.front()) : nullptr);
+            ImGui::End();
+        }
+
+        // --select, --add and --menu, once
+        void applyViewOptions()
+        {
+            if (std::exchange(hasViewOptions, true))
+            {
+                return;
+            }
+
+            if (const std::optional<cc::KindId> kind = document.Kinds().Find(options->AddedKind); kind.has_value())
+            {
+                const graphdoc::NodeId added = noise_lab::InsertNode(document, *kind, { 760.0f, 40.0f }, std::nullopt);
+                const std::array<uint64_t, 1> selection{ added.Value };
+                documentCanvas.Canvas().Select(selection);
+            }
+
+            for (const graphdoc::DocumentNode& node : document.Nodes())
+            {
+                if (!options->SelectedTitle.empty() && documentCanvas.Shown(node.Id.Value)->Title == options->SelectedTitle)
+                {
+                    const std::array<uint64_t, 1> selection{ node.Id.Value };
+                    documentCanvas.Canvas().Select(selection);
+
+                    break;
+                }
+            }
+
+            if (options->OpensMenu)
+            {
+                documentCanvas.OpenMenu();
+            }
         }
 
         // One quiet line over the canvas. A problem that the author cannot see on a node is in the warning color.
@@ -558,6 +632,8 @@ namespace
         noise_lab::PreviewAtlas previews;
         Session session;
         graphdoc::GraphDocument document;
+        noise_lab::ParameterEdits parameterEdits;
+        noise_lab::InspectorPanel inspectorPanel;
         noise_lab::DocumentCanvas documentCanvas;
         dd::ui::UiTheme theme;
         dd::ui::DataColorRegistry dataColors;
@@ -572,6 +648,7 @@ namespace
         int32_t editsMade{ 0 };
         int32_t framesSinceEdit{ 0 };
         bool hasUndoneEdits{ false };
+        bool hasViewOptions{ false };
     };
 
     int32_t RunLab(WindowedBoot& boot, const Options& options)
@@ -691,6 +768,8 @@ namespace
         constexpr std::string_view k_PaperWhite{ "--paper-white=" };
         constexpr std::string_view k_Frames{ "--frames=" };
         constexpr std::string_view k_Capture{ "--capture=" };
+        constexpr std::string_view k_Select{ "--select=" };
+        constexpr std::string_view k_Add{ "--add=" };
         Options options;
 
         for (int index = 1; index < argc; ++index)
@@ -700,6 +779,18 @@ namespace
             if (argument.starts_with(k_Capture))
             {
                 options.CaptureName = argument.substr(k_Capture.size());
+            }
+            else if (argument.starts_with(k_Select))
+            {
+                options.SelectedTitle = argument.substr(k_Select.size());
+            }
+            else if (argument.starts_with(k_Add))
+            {
+                options.AddedKind = argument.substr(k_Add.size());
+            }
+            else if (argument == "--menu")
+            {
+                options.OpensMenu = true;
             }
             else if (argument.starts_with(k_PaperWhite))
             {

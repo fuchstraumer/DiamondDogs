@@ -32,7 +32,7 @@ Each result is one `R32Float` image with the payload tag `Field2D`, so every out
 - **All parameters are push constants.** No kernel has a variant axis, so an edit of any parameter, the basis included, needs no other shader. The limit of 128 bytes is why a curve has 12 points and not the 16 of the fused graphs.
 - **The value nodes use the math of the fused graphs** (`NodesValue.slang`), with a `Const` for each input. So there is one definition of each node.
 - **Ranges of single fields are in `Describe`**, for a parameter panel. A rule that compares fields (points in order, `Lower` below `Upper`, equal sizes) fails the run with a text for the author.
-- **Each source node has its own `GridArea`** (size, origin, extent). Two inputs of one node must have the same size. An editor gives all sources one area with `WithGridArea()`, as `graphdoc::GraphSettings`.
+- **Each source node has its own `GridArea`** (size, origin, extent). Two inputs of one node must have the same size. The kinds are in one list (`NoiseKindList`), and every one whose parameters have a `Grid` gets the area. An editor gives all sources one area with `WithGridArea()`, as `graphdoc::GraphSettings`.
 
 ## Not Yet
 

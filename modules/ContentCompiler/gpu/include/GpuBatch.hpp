@@ -23,6 +23,7 @@ namespace rhi
 namespace loom
 {
     class DiagnosticSink;
+    class Graph;
     struct CompileInputs;
 }
 
@@ -40,6 +41,8 @@ namespace cc
         size_t BoundRecipes{ 0 };
         size_t ArtifactSlots{ 0 };
         size_t Programs{ 0 };
+        // Evicted programs whose timeline semaphore a reader's in-flight submit can still reference.
+        size_t RetiringPrograms{ 0 };
     };
 
     // Maximum closed graph-shape programs retained as an LRU cache so undo/redo avoids recompilation.
@@ -86,11 +89,22 @@ namespace cc
         // retires completed images, and evicts excess closed programs. Call after scheduler.Tick().
         void Tick(std::chrono::duration<double> delta_time);
         [[nodiscard]] bool Ready();
-        // Appends each program's timeline and last-submit value. Note: ResourceContext caps registered consumer
-        // timelines at k_MaxConsumerTimelines (4); GpuBatch retires its own images directly without relying on it.
+        // Appends each program's timeline and last-submit value. ResourceContext::Tick() reads only the first
+        // k_MaxConsumerTimelines (4) values and silently drops the rest, so put application timelines first. GpuBatch retires its own images directly and does not rely on these values.
         void AppendPendingValues(std::vector<ConsumerTimelineValue>& values) const;
 
+        // Ready waits on the timeline of a program that a later Tick() can evict. A graph that passes Ready to Supply()
+        // must be registered with AddReader().
         [[nodiscard]] GpuArtifactFacts FactsOf(GpuArtifactId artifact) const;
+
+        // Registers an application graph that waits on GpuArtifactFacts::Ready. An evicted program keeps its timeline
+        // semaphore alive until every submit the reader made before the eviction has completed. Pending supplies (the
+        // pass has not run yet) are not covered: after each GpuBatch::Tick() and before the reader's next Tick(),
+        // compare Ready with the supplied wait and re-supply if it changed. The reader must outlive the batch or be
+        // removed.
+        void AddReader(const loom::Graph& reader);
+        // Blocks until the GPU has finished the work of the reader.
+        void RemoveReader(const loom::Graph& reader);
 
         [[nodiscard]] GpuRecordResult Record(const GpuRecordRequest& request);
         [[nodiscard]] GpuBatchCounts Counts() const noexcept;

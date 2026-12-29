@@ -277,6 +277,7 @@ Renderer::Renderer(ResourceContext& resources, const rhi::Device& device, loom::
     pass{ pass },
     ownTextureCount{ k_TextureCount - app_image_count }
 {
+    assert(app_image_count >= 0 && app_image_count < k_TextureCount && "ImGui needs a slot for its fonts");
     ImGuiIO& io = ImGui::GetIO();
     assert(io.BackendRendererUserData == nullptr && "one renderer backend per ImGui context");
     io.BackendRendererUserData = this;
@@ -344,6 +345,12 @@ void Renderer::Attach(loom::Graph& graph)
 {
     passIndex = graph.Compiled().PassIndexOf(pass);
     assert(passIndex >= 0 && "the draw pass is not in the graph");
+    [[maybe_unused]] const auto isImported = [&graph](int32_t index)
+    {
+        return graph.Compiled().ResourceIndexOf(TextureKey(index).ToRef()) >= 0;
+    };
+    assert(isImported(ownTextureCount - 1) && (ownTextureCount == k_TextureCount || !isImported(ownTextureCount)) &&
+           "the constructor and DrawPassInfo::AppImages must have the same count");
 
     // transparent black, so a free slot draws nothing
     const std::array<std::byte, 4> clear{};
