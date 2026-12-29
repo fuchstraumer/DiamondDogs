@@ -34,6 +34,7 @@ Topic-indexed log of design decisions, subtle invariant proofs, GPU retirement b
 | CC-GPU-04 | GPU | Fixed | Two equal nodes crashed; an image that two programs read was freed too early (2026-12-28) | `GpuBatch::Record`, `UsedBy` |
 | CC-GPU-05 | GPU | Fixed | A pass that failed stayed triggered in Loom: it could run later on a destroyed image, or block its readers forever (2026-12-28) | `TriggerRecorded`, `CancelTrigger`, `ShaderRefusal` |
 | CC-GPU-06 | GPU | Decided | The states of a GPU node are structs in a variant, a trial for `NodeRow` (2026-12-28) | `ProgramNodeState`, `TakeState` |
+| CC-GPU-07 | GPU | Decided | Programs of closed graph shapes are removed; one program for each kind was measured and put off (2026-12-28) | `OpenGraph`, `GpuProgramHold`, `RemoveProgram` |
 | CC-TEST-01 | Tests | Audited | Planted-fault verification record across CPU/GPU suites and two known weaker test assertions | `content_compiler_tests`, `ContentGpuTest` |
 
 ---
@@ -253,6 +254,15 @@ Topic-indexed log of design decisions, subtle invariant proofs, GPU retirement b
 - **Proof:** two planted faults (complete a run that still waits for images, read the images after the trigger) no longer compile. The other faults of the batch give the same results as before.
 - **What it does not catch:** facts that are stored twice. `GpuProgram::InFlight` lists the nodes that are not free, and a node that stayed on it passed every test. A Debug assert compares the two now.
 - **Trap:** a pointer from `std::get_if` dangles after `TakeState`.
+
+### [CC-GPU-07] Programs of Closed Shapes (`Decided` · 2026-12-28)
+- **Symbols / Files:** `gpu/src/GpuBatch.cpp` (`OpenGraph`, `RemoveClosedPrograms`, `RemoveProgram`), `ContentGpuTest` scenario 15
+- **Before:** each wire edit left a program for the whole session (about 0.4 MB, and a little time in every `Tick`).
+- **Put off, one reusable program for each kind of node:** measured in Release with 512 x 512 images. One wire: 1.5 to 2.4 ms today, 0.1 ms with reusable programs. All of 100 nodes in 7 levels: 0.9 ms both ways. A chain of 100: 0.9 to 1.2 ms today, 2.2 to 3.7 ms with a submit for each level. A person cannot see 2 ms after a wire is dropped, and an editor gives `cc` a graph only then (the author's point: keep the editing domain out of the runtime). It is worth a new look when CPU and GPU nodes must mix, or when warp changes the images.
+- **Why a program goes only when the batch is quiet:** images, waits in Loom's rows and submits of other programs can refer to its timeline. Quiet is simple to prove, and an editor is quiet many times a second.
+- **Trap, a wait that stays in Loom:** a pass that did not run leaves the wait of its input in the row. The timeline is destroyed later, and the next pass would wait for it. Such rows forget their image, so the next reader supplies it again.
+- **Trap, a shared recipe:** two open graphs can share a recipe, and the program that was bound last has it. When that one goes, the recipe moves to the other program.
+- **Planted faults:** nine of ten caught. **Not covered:** the check that no run is blocked (`WasAsked`), because it needs a GPU that finishes inside one `Tick`.
 
 ### [CC-GPU-01] One Loom Graph per Authored Shape (`Decided` · 2026-11-27 / 2026-11-28)
 - **Symbols / Files:** `gpu/include/GpuBatch.hpp`, `gpu/src/GpuBatch.cpp`, `assets/shaders/compute/ContentCompiler/ContentFields.slang`

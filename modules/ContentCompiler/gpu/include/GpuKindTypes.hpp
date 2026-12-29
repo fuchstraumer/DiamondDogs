@@ -6,6 +6,7 @@
 #include "ResourceFuture.hpp"
 #include "ResourceTypes.hpp"
 #include <cstdint>
+#include <memory>
 #include <span>
 #include <string>
 #include <string_view>
@@ -52,6 +53,9 @@ namespace cc
         friend constexpr bool operator==(const GpuProgramId&, const GpuProgramId&) noexcept = default;
     };
 
+    // Keeps a program, and every copy counts. An open graph has one, beside its IngestResult.
+    using GpuProgramHold = std::shared_ptr<const GpuProgramId>;
+
     enum class GpuArtifactState : uint8_t
     {
         Invalid = 0,
@@ -68,7 +72,8 @@ namespace cc
         GpuImageShape Shape;
         // Null until the resource context has made it. Its contents are valid when Ready.
         GraphicsResource Image;
-        // Populated when Ready; downstream submits wait on this semaphore value.
+        // Populated when Ready; downstream submits wait on this semaphore value. It becomes empty when the GPU has finished
+        // and the program that made the image is gone. Then there is nothing to wait for.
         rhi::GpuWait Ready;
     };
 

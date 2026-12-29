@@ -1,0 +1,235 @@
+#include "GraphDocument.hpp"
+#include "KindRegistry.hpp"
+#include "test_document_kinds.hpp"
+#include <gtest/gtest.h>
+#include <expected>
+#include <optional>
+#include <string>
+#include <string_view>
+
+namespace
+{
+    using graphdoc::EditResult;
+    using graphdoc::NodeId;
+
+    class GraphDocumentTest : public ::testing::Test
+    {
+    protected:
+        GraphDocumentTest()
+        {
+            doctest::RegisterDocumentKinds(registry);
+            document.emplace(registry);
+        }
+
+        NodeId Add(std::string_view kind)
+        {
+            const std::expected<NodeId, EditResult> node = document->AddNode(kind, {});
+            EXPECT_TRUE(node.has_value());
+
+            return node.value_or(NodeId{});
+        }
+
+        EditResult Connect(NodeId from, NodeId to, std::string_view slot)
+        {
+            return document->Connect({ .From = from, .Output = "Value", .To = to, .Slot = slot });
+        }
+
+        cc::KindRegistry registry;
+        std::optional<graphdoc::GraphDocument> document;
+    };
+}
+
+TEST_F(GraphDocumentTest, ANewNodeHasTheDefaultsOfItsKind)
+{
+    const NodeId node = Add("doc.Scale");
+    const doctest::ScaleParams* const params = document->Find(node)->Params.As<doctest::ScaleParams>();
+
+    ASSERT_NE(params, nullptr);
+    EXPECT_EQ(params->Factor, 2);
+    EXPECT_EQ(params->Bias, 1);
+    EXPECT_EQ(document->AddNode("doc.Nothing", {}).error(), EditResult::UnknownKind);
+}
+
+TEST_F(GraphDocumentTest, AWireThatIsNotValidIsRefusedAndChangesNothing)
+{
+    const NodeId number = Add("doc.Number");
+    const NodeId scale = Add("doc.Scale");
+    const NodeId picky = Add("doc.Picky");
+    const uint64_t revision = document->Revision();
+
+    EXPECT_EQ(Connect(NodeId{ 99 }, scale, "Source"), EditResult::UnknownNode);
+    EXPECT_EQ(Connect(number, NodeId{ 99 }, "Source"), EditResult::UnknownNode);
+    EXPECT_EQ(Connect(number, scale, "Left"), EditResult::UnknownSlot);
+    EXPECT_EQ(document->Connect({ number, "High", scale, "Source" }), EditResult::UnknownOutput);
+    EXPECT_EQ(Connect(number, picky, "Text"), EditResult::PayloadsDiffer);
+    EXPECT_EQ(Connect(number, picky, "Image"), EditResult::ArtifactsDiffer);
+    EXPECT_EQ(document->Disconnect(scale, "Source"), EditResult::NoSuchWire);
+    EXPECT_EQ(document->SetParams(number, cc::ParamsBox::Make(doctest::ScaleParams{})), EditResult::WrongParamsType);
+    EXPECT_EQ(document->Revision(), revision);
+    EXPECT_TRUE(document->Wires().empty());
+}
+
+TEST_F(GraphDocumentTest, AWireThatWouldMakeACycleIsRefused)
+{
+    const NodeId first = Add("doc.Scale");
+    const NodeId second = Add("doc.Mix");
+    const NodeId third = Add("doc.Scale");
+    ASSERT_EQ(Connect(first, second, "Right"), EditResult::Success);
+    ASSERT_EQ(Connect(second, third, "Source"), EditResult::Success);
+
+    EXPECT_EQ(Connect(third, first, "Source"), EditResult::WouldMakeCycle);
+    EXPECT_EQ(Connect(first, first, "Source"), EditResult::WouldMakeCycle);
+    EXPECT_EQ(document->CheckWire({ first, "Value", second, "Left" }), EditResult::Success);
+    EXPECT_EQ(document->Wires().size(), 2u);
+}
+
+TEST_F(GraphDocumentTest, ANewWireReplacesTheOneInItsSlot)
+{
+    const NodeId first = Add("doc.Number");
+    const NodeId second = Add("doc.Number");
+    const NodeId scale = Add("doc.Scale");
+    ASSERT_EQ(Connect(first, scale, "Source"), EditResult::Success);
+    ASSERT_EQ(Connect(second, scale, "Source"), EditResult::Success);
+
+    ASSERT_EQ(document->Wires().size(), 1u);
+    EXPECT_EQ(document->Wires().front().From, second);
+
+    ASSERT_TRUE(document->Undo());
+    ASSERT_EQ(document->Wires().size(), 1u);
+    EXPECT_EQ(document->Wires().front().From, first);
+}
+
+TEST_F(GraphDocumentTest, AWireKeepsNoNameOfTheCaller)
+{
+    const NodeId number = Add("doc.Number");
+    const NodeId scale = Add("doc.Scale");
+
+    {
+        std::string output = "Value";
+        std::string slot = "Source";
+        ASSERT_EQ(document->Connect({ number, output, scale, slot }), EditResult::Success);
+        output.assign("xxxxx");
+        slot.assign("yyyyyy");
+    }
+
+    EXPECT_EQ(document->Wires().front().Output, "Value");
+    EXPECT_EQ(document->Wires().front().Slot, "Source");
+}
+
+TEST_F(GraphDocumentTest, AnUndoneRemovalBringsBackTheNodeItsWiresAndItsId)
+{
+    const NodeId number = Add("doc.Number");
+    const NodeId scale = Add("doc.Scale");
+    const NodeId last = Add("doc.Scale");
+    ASSERT_EQ(Connect(number, scale, "Source"), EditResult::Success);
+    ASSERT_EQ(Connect(scale, last, "Source"), EditResult::Success);
+
+    ASSERT_EQ(document->RemoveNode(scale), EditResult::Success);
+    EXPECT_TRUE(document->Wires().empty());
+    ASSERT_TRUE(document->Undo());
+    EXPECT_NE(document->Find(scale), nullptr);
+    EXPECT_EQ(document->Wires().size(), 2u);
+
+    ASSERT_TRUE(document->Redo());
+    EXPECT_EQ(document->Find(scale), nullptr);
+    EXPECT_GT(Add("doc.Number").Value, last.Value);
+}
+
+TEST_F(GraphDocumentTest, AnEditAfterAnUndoForgetsTheRedo)
+{
+    Add("doc.Number");
+    Add("doc.Number");
+    ASSERT_TRUE(document->Undo());
+    ASSERT_TRUE(document->CanRedo());
+    Add("doc.Scale");
+
+    EXPECT_FALSE(document->CanRedo());
+    EXPECT_FALSE(document->Redo());
+}
+
+TEST_F(GraphDocumentTest, ADragIsOneUndoStep)
+{
+    const NodeId number = Add("doc.Number");
+    document->BeginStep();
+
+    for (int32_t value = 2; value < 50; ++value)
+    {
+        const doctest::NumberParams params{ .Value = value };
+        ASSERT_EQ(document->SetParams(number, cc::ParamsBox::Make(params)), EditResult::Success);
+        EXPECT_FALSE(document->Undo());
+    }
+
+    document->EndStep();
+    ASSERT_TRUE(document->Undo());
+    EXPECT_EQ(document->Find(number)->Params.As<doctest::NumberParams>()->Value, 1);
+    ASSERT_TRUE(document->Redo());
+    EXPECT_EQ(document->Find(number)->Params.As<doctest::NumberParams>()->Value, 49);
+}
+
+TEST_F(GraphDocumentTest, ACancelledStepLeavesNoTraceAndKeepsTheRedo)
+{
+    const NodeId number = Add("doc.Number");
+    Add("doc.Scale");
+    ASSERT_TRUE(document->Undo());
+
+    document->BeginStep();
+    ASSERT_EQ(document->RemoveNode(number), EditResult::Success);
+    const uint64_t revision = document->GraphRevision();
+    document->CancelStep();
+
+    EXPECT_NE(document->Find(number), nullptr);
+    EXPECT_GT(document->GraphRevision(), revision);
+    EXPECT_TRUE(document->Redo());
+    EXPECT_EQ(document->Nodes().size(), 2u);
+}
+
+TEST_F(GraphDocumentTest, AnEditThatChangesNothingIsNoStep)
+{
+    const NodeId number = Add("doc.Number");
+    const NodeId scale = Add("doc.Scale");
+    ASSERT_EQ(Connect(number, scale, "Source"), EditResult::Success);
+    const uint64_t revision = document->Revision();
+
+    EXPECT_EQ(document->SetParams(number, cc::ParamsBox::Make(doctest::NumberParams{})), EditResult::Success);
+    EXPECT_EQ(document->MoveNode(number, {}), EditResult::Success);
+    EXPECT_EQ(Connect(number, scale, "Source"), EditResult::Success);
+    document->BeginStep();
+    document->EndStep();
+
+    EXPECT_EQ(document->Revision(), revision);
+    ASSERT_TRUE(document->Undo());
+    EXPECT_TRUE(document->Wires().empty());
+}
+
+TEST_F(GraphDocumentTest, AMoveIsAnUndoStepThatTheRuntimeDoesNotHear)
+{
+    const NodeId number = Add("doc.Number");
+    const uint64_t revision = document->Revision();
+    const uint64_t graphRevision = document->GraphRevision();
+    ASSERT_EQ(document->MoveNode(number, { 4.0f, 5.0f }), EditResult::Success);
+
+    EXPECT_GT(document->Revision(), revision);
+    EXPECT_EQ(document->GraphRevision(), graphRevision);
+    ASSERT_TRUE(document->Undo());
+    EXPECT_EQ(document->Find(number)->Position, graphdoc::CanvasPosition{});
+}
+
+TEST_F(GraphDocumentTest, TheUndoListHasALimit)
+{
+    const NodeId number = Add("doc.Number");
+
+    for (int32_t step = 1; step <= static_cast<int32_t>(graphdoc::k_MaxUndoSteps) + 10; ++step)
+    {
+        ASSERT_EQ(document->MoveNode(number, { static_cast<float>(step), 0.0f }), EditResult::Success);
+    }
+
+    size_t undone = 0;
+
+    while (document->Undo())
+    {
+        ++undone;
+    }
+
+    EXPECT_EQ(undone, graphdoc::k_MaxUndoSteps);
+    EXPECT_EQ(document->Find(number)->Position.X, 10.0f);
+}

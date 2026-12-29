@@ -47,6 +47,8 @@ add_subdirectory(WebPlatform)
 add_subdirectory(Camera)
 # recipes, kinds and ingestion of the content compiler; depends on foundation only
 add_subdirectory(ContentCompiler)
+# the authored graph of an editor, and its one-way handover to the content compiler; no UI
+add_subdirectory(GraphDocument)
 # exposes `platform_types` on both native and Emscripten; full `platform_system` is native only
 add_subdirectory(PlatformSystem)
 # color math for the HDR pipe: gamut matrices, luminance, transfer functions and Kelvin, in double

@@ -14,7 +14,7 @@ ADD_INTEGRATION_TEST(ContentGpuTest
     "../fixtures/HeadlessBoot.hpp"
     "../fixtures/HeadlessBoot.cpp")
 add_dependencies(ContentGpuTest content_gpu_test_shaders)
-target_link_libraries(ContentGpuTest PRIVATE bootstrap_vulkan content_compiler_gpu)
+target_link_libraries(ContentGpuTest PRIVATE bootstrap_vulkan content_compiler_gpu graph_document_gpu)
 target_compile_definitions(ContentGpuTest PRIVATE
     "CONTENT_GPU_TEST_MANIFEST=\"$<TARGET_PROPERTY:content_gpu_test_shaders,LODESTONE_MANIFEST>\"")
 

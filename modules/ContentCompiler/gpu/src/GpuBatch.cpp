@@ -38,9 +38,15 @@
 #include <string_view>
 #include <tuple>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <variant>
 #include <vector>
+
+namespace cc
+{
+    struct GpuProgram;
+}
 
 namespace
 {
@@ -59,6 +65,8 @@ namespace
         cc::GpuArtifactId Holding;
         // Count of triggered, unsubmitted passes reading or writing this row.
         int32_t Claims{ 0 };
+        // The program whose timeline Loom waits for before it reads the image. 0 when this program made the image.
+        uint32_t SuppliedFrom{ 0 };
     };
 
     struct ClaimedInput
@@ -105,6 +113,8 @@ namespace
         std::string ParamsName;
         std::vector<InputLink> Inputs;
         std::vector<ImportRow> Rows;
+        // The recipe of the last Bind(). Another node can run it: GpuBatchState::RecipeNodes decides.
+        cc::RecipeId Recipe;
         ProgramNodeState State;
     };
 
@@ -172,6 +182,8 @@ namespace
     };
 
     [[nodiscard]] std::vector<EdgeShape> SortedEdges(const cc::AuthoredGraph& graph);
+    [[nodiscard]] bool HasShapeOf(const cc::GpuProgram& program, const cc::AuthoredGraph& graph,
+                                  std::span<const EdgeShape> sorted_edges);
     [[nodiscard]] cc::Diagnostic MakeError(cc::DiagnosticCode code, std::vector<uint32_t> nodes, std::string message);
     [[nodiscard]] int32_t IndexOfName(std::span<const cc::Slot> slots, std::string_view name);
     [[nodiscard]] int32_t IndexOfName(std::span<const cc::Output> outputs, std::string_view name);
@@ -198,6 +210,14 @@ namespace cc
         std::vector<int32_t> InFlight;
         // Loom could not submit. That is permanent (a lost device), and its passes must never run later.
         bool IsLost{ false };
+        // The batch has one copy, and every other copy is a user's. Null for a program of AddProgram(), which stays.
+        GpuProgramHold Hold;
+        // GpuBatchState::Openings at the last OpenGraph() of this program.
+        uint64_t LastOpened{ 0 };
+        // A run asked for a node since the last Tick, so a run can be blocked and ask again.
+        bool WasAsked{ false };
+        // The timeline value that the GPU has reached, as the last ReadFinishedValues() found it.
+        uint64_t FinishedValue{ 0 };
     };
 
     struct GpuBatchState
@@ -215,8 +235,10 @@ namespace cc
         loom::CompileInputs CompileInputs;
         loom::DiagnosticSink* LoomSink{ nullptr };
         std::unordered_map<uint32_t, GpuKindOps> KindOps;
-        // Indexed by (program_id - 1).
+        // In the order of their ids. An id is never used again.
         std::vector<std::unique_ptr<GpuProgram>> Programs;
+        uint32_t LastProgramId{ 0 };
+        uint64_t Openings{ 0 };
         std::unordered_map<RecipeId, NodeLocation, RecipeIdHasher> RecipeNodes;
         // Indexed by GpuArtifactId::Value; index 0 is unused.
         std::vector<ArtifactEntry> Artifacts{ 1 };
@@ -227,12 +249,9 @@ namespace cc
         std::vector<HeldImage> HeldImages;
         std::vector<rhi::OperationFuture> PendingDestroys;
 
-        [[nodiscard]] GpuProgram& ProgramOf(uint32_t id)
-        {
-            assert(id >= 1 && id <= Programs.size() && "not a program of this batch");
-
-            return *Programs[id - 1];
-        }
+        // Null for a program that is gone.
+        [[nodiscard]] GpuProgram* FindProgram(uint32_t id);
+        [[nodiscard]] GpuProgram& ProgramOf(uint32_t id);
 
         // The reference is valid until the next AddArtifact().
         [[nodiscard]] ArtifactEntry& EntryOf(GpuArtifactId id)
@@ -272,13 +291,20 @@ namespace cc
         void ReportFailure(const ProgramNode& node, const InFlightRun& run, std::string_view problem);
         [[nodiscard]] bool HasFailedInput(const InFlightRun& run);
         // Tells the listener. Call it when no loop of the batch is active, because the executor calls back.
-        void ReportRuns(std::span<const uint64_t> finished);
+        void ReportRuns();
 
         void DestroyIfUnneeded(GpuArtifactId artifact);
-        // The timeline value that each program has reached. Polls the timelines directly, because ResourceContext caps
-        // registered timelines at k_MaxConsumerTimelines.
-        [[nodiscard]] std::vector<uint64_t> FinishedValues();
-        void DestroyFinishedImages(std::span<const uint64_t> finished);
+        // Polls the timelines directly, because ResourceContext caps registered timelines at k_MaxConsumerTimelines.
+        void ReadFinishedValues();
+        // A program goes only after the GPU has finished all its work, so work of a program that is gone is finished.
+        [[nodiscard]] bool IsFinished(const ProgramUse& use);
+        void DestroyFinishedImages();
+        // Removes the programs of closed graph shapes, except the k_MaxClosedPrograms that were opened last.
+        void RemoveClosedPrograms();
+        // True when no run is recorded or blocked, and the GPU has finished every submit of the batch.
+        [[nodiscard]] bool IsQuiet() const;
+        // Cuts every tie to the timeline of the program, which goes with it. The batch must be quiet.
+        void RemoveProgram(uint32_t id);
         void WaitForPrograms();
         void SupplyAgain(GpuProgram& program, ImportRow& row, GpuArtifactId artifact);
     };
@@ -377,7 +403,7 @@ namespace cc
 
         std::vector<Diagnostic> diagnostics;
         std::unique_ptr<GpuProgram> program = std::make_unique<GpuProgram>();
-        program->Id = static_cast<uint32_t>(state->Programs.size()) + 1u;
+        program->Id = ++state->LastProgramId;
         program->GraphName = std::format("Cc{}.Program", program->Id);
         program->LibraryName = std::format("Cc{}.Shaders", program->Id);
         program->Builder = std::make_unique<loom::GraphBuilder>(program->GraphName, program->LibraryName);
@@ -565,18 +591,60 @@ namespace cc
         return id;
     }
 
+    std::expected<GpuProgramHold, std::vector<Diagnostic>> GpuBatch::OpenGraph(const AuthoredGraph& graph,
+                                                                               const KindRegistry& registry,
+                                                                               const IngestResult& ingest)
+    {
+        const auto isGpuNode = [this, &registry](const AuthoredNode& node)
+        {
+            const std::optional<KindId> kind = registry.Find(node.KindName);
+
+            return kind.has_value() && state->KindOps.contains(kind->Value);
+        };
+
+        if (std::ranges::none_of(graph.Nodes, isGpuNode))
+        {
+            return GpuProgramHold{};
+        }
+
+        const std::vector<EdgeShape> edges = SortedEdges(graph);
+        const auto isUsable = [&graph, &edges](const std::unique_ptr<GpuProgram>& program)
+        {
+            return program->Hold != nullptr && !program->IsLost && HasShapeOf(*program, graph, edges);
+        };
+        const auto found = std::ranges::find_if(state->Programs, isUsable);
+        GpuProgram* program = found != state->Programs.end() ? found->get() : nullptr;
+
+        if (program == nullptr)
+        {
+            const std::expected<GpuProgramId, std::vector<Diagnostic>> added = AddProgram(graph, registry);
+
+            if (!added.has_value())
+            {
+                return std::unexpected(added.error());
+            }
+
+            program = &state->ProgramOf(added->Value);
+            program->Hold = std::make_shared<const GpuProgramId>(*added);
+        }
+
+        program->LastOpened = ++state->Openings;
+        std::vector<Diagnostic> refused = Bind(*program->Hold, graph, ingest);
+
+        if (!refused.empty())
+        {
+            return std::unexpected(std::move(refused));
+        }
+
+        return program->Hold;
+    }
+
     std::vector<Diagnostic> GpuBatch::Bind(GpuProgramId program_id, const AuthoredGraph& graph,
                                            const IngestResult& ingest)
     {
         GpuProgram& program = state->ProgramOf(program_id.Value);
-        bool sameShape = graph.Nodes.size() == program.Nodes.size() && SortedEdges(graph) == program.Edges;
 
-        for (size_t index = 0; sameShape && index < program.Nodes.size(); ++index)
-        {
-            sameShape = graph.Nodes[index].KindName == program.Nodes[index].KindName;
-        }
-
-        if (!sameShape)
+        if (!HasShapeOf(program, graph, SortedEdges(graph)))
         {
             return { MakeError(DiagnosticCode::GpuGraphShapeChanged, {},
                                std::format("the graph has other nodes or edges than program {}; a structure edit "
@@ -589,6 +657,7 @@ namespace cc
         {
             if (program.Nodes[index].IsGpu)
             {
+                program.Nodes[index].Recipe = ingest.NodeRecipes[index];
                 state->RecipeNodes[ingest.NodeRecipes[index]] = NodeLocation{ program.Id, static_cast<int32_t>(index) };
             }
         }
@@ -619,9 +688,10 @@ namespace cc
             state->EndRuns(*program, result.Status == loom::TickStatus::Submitted);
         }
 
-        const std::vector<uint64_t> finished = state->FinishedValues();
-        state->ReportRuns(finished);
-        state->DestroyFinishedImages(finished);
+        state->ReadFinishedValues();
+        state->ReportRuns();
+        state->DestroyFinishedImages();
+        state->RemoveClosedPrograms();
 
         const auto done = [](const rhi::OperationFuture& future)
         {
@@ -676,6 +746,7 @@ namespace cc
 
         GpuProgram& program = state->ProgramOf(location->second.Program);
         ProgramNode& node = program.Nodes[location->second.Node];
+        program.WasAsked = true;
         assert(request.Inputs.size() == node.Inputs.size() && request.Outputs.size() == node.Rows.size());
 
         if (program.IsLost)
@@ -770,6 +841,7 @@ namespace cc
 
             waiting.Images.push_back(state->Resources->CreateImage(FieldImageInfo(shape)));
             row.Holding = id;
+            row.SuppliedFrom = 0;
             ++row.Claims;
             waiting.Run.Outputs.push_back(id);
             result.Outputs.push_back(id);
@@ -820,6 +892,7 @@ namespace cc
         {
             .BoundRecipes = state->RecipeNodes.size(),
             .ArtifactSlots = state->Artifacts.size() - 1,
+            .Programs = state->Programs.size(),
         };
     }
 
@@ -847,6 +920,25 @@ namespace cc
         const uint64_t reserved = largest.UsageBytes + largest.BudgetBytes / k_ReservedPartOfGpuBudget;
 
         return largest.BudgetBytes > reserved ? largest.BudgetBytes - reserved : 0;
+    }
+
+    GpuProgram* GpuBatchState::FindProgram(uint32_t id)
+    {
+        const auto idOf = [](const std::unique_ptr<GpuProgram>& program)
+        {
+            return program->Id;
+        };
+        const auto found = std::ranges::lower_bound(Programs, id, {}, idOf);
+
+        return found != Programs.end() && (*found)->Id == id ? found->get() : nullptr;
+    }
+
+    GpuProgram& GpuBatchState::ProgramOf(uint32_t id)
+    {
+        GpuProgram* const program = FindProgram(id);
+        assert(program != nullptr && "not a program of this batch");
+
+        return *program;
     }
 
     GpuArtifactId GpuBatchState::AddArtifact(ArtifactEntry entry)
@@ -1011,7 +1103,7 @@ namespace cc
         }
     }
 
-    void GpuBatchState::ReportRuns(std::span<const uint64_t> finished)
+    void GpuBatchState::ReportRuns()
     {
         const std::vector<EndedRun> ended = std::exchange(Ended, {});
 
@@ -1026,13 +1118,9 @@ namespace cc
             Listener->OnRecordedRunEnded(run.Recipe, run.Submitted, run.Problems);
         }
 
-        const auto isFinished = [this, finished](const SubmittedRun& run)
+        const auto isUnfinished = [this](const SubmittedRun& run)
         {
-            return finished[run.Work.Program - 1] >= run.Work.Value || ProgramOf(run.Work.Program).IsLost;
-        };
-        const auto isUnfinished = [&isFinished](const SubmittedRun& run)
-        {
-            return !isFinished(run);
+            return !IsFinished(run.Work) && !ProgramOf(run.Work.Program).IsLost;
         };
         const auto done = std::ranges::stable_partition(Submitted, isUnfinished);
         const std::vector<SubmittedRun> finishedRuns(done.begin(), done.end());
@@ -1079,9 +1167,12 @@ namespace cc
 
         HeldImage held{ .Image = entry.Facts.Image, .LastUses = {} };
 
-        for (const uint32_t program : entry.UsedBy)
+        for (const uint32_t id : entry.UsedBy)
         {
-            held.LastUses.push_back(ProgramUse{ .Program = program, .Value = ProgramOf(program).Graph->LastSubmit().Value });
+            if (const GpuProgram* const program = FindProgram(id))
+            {
+                held.LastUses.push_back(ProgramUse{ .Program = id, .Value = program->Graph->LastSubmit().Value });
+            }
         }
 
         HeldImages.push_back(std::move(held));
@@ -1091,36 +1182,138 @@ namespace cc
         FreeArtifactSlots.push_back(artifact.Value);
     }
 
-    std::vector<uint64_t> GpuBatchState::FinishedValues()
+    void GpuBatchState::ReadFinishedValues()
     {
-        std::vector<uint64_t> finished(Programs.size(), 0);
-
-        if (HeldImages.empty() && Submitted.empty())
+        for (const std::unique_ptr<GpuProgram>& program : Programs)
         {
-            return finished;
-        }
-
-        for (size_t index = 0; index < Programs.size(); ++index)
-        {
-            const VkSemaphore timeline = Programs[index]->Graph->Timeline().As<VkSemaphore>();
-
-            // On device lost, retain images until batch destruction.
-            if (vkGetSemaphoreCounterValue(Device->Handle().As<VkDevice>(), timeline, &finished[index]) != VK_SUCCESS)
+            if (program->FinishedValue >= program->Graph->LastSubmit().Value)
             {
-                finished[index] = 0;
+                continue;
+            }
+
+            const VkSemaphore timeline = program->Graph->Timeline().As<VkSemaphore>();
+            uint64_t reached = 0;
+
+            // On device lost, retain images and programs until batch destruction.
+            if (vkGetSemaphoreCounterValue(Device->Handle().As<VkDevice>(), timeline, &reached) == VK_SUCCESS)
+            {
+                program->FinishedValue = reached;
+            }
+        }
+    }
+
+    bool GpuBatchState::IsFinished(const ProgramUse& use)
+    {
+        const GpuProgram* const program = FindProgram(use.Program);
+
+        return program == nullptr || program->FinishedValue >= use.Value;
+    }
+
+    void GpuBatchState::RemoveClosedPrograms()
+    {
+        std::vector<const GpuProgram*> closed;
+
+        for (const std::unique_ptr<GpuProgram>& program : Programs)
+        {
+            if (program->Hold.use_count() == 1)
+            {
+                closed.push_back(program.get());
             }
         }
 
-        return finished;
+        if (closed.size() > k_MaxClosedPrograms && IsQuiet())
+        {
+            std::ranges::sort(closed, {}, &GpuProgram::LastOpened);
+            closed.resize(closed.size() - k_MaxClosedPrograms);
+
+            for (const GpuProgram* const program : closed)
+            {
+                RemoveProgram(program->Id);
+            }
+        }
+
+        for (const std::unique_ptr<GpuProgram>& program : Programs)
+        {
+            program->WasAsked = false;
+        }
     }
 
-    void GpuBatchState::DestroyFinishedImages(std::span<const uint64_t> finished)
+    bool GpuBatchState::IsQuiet() const
     {
-        const auto destroyFinished = [this, &finished](const HeldImage& held)
+        const auto isQuiet = [](const std::unique_ptr<GpuProgram>& program)
         {
-            const auto isInUse = [&finished](const ProgramUse& use)
+            return program->InFlight.empty() && !program->WasAsked &&
+                   program->FinishedValue >= program->Graph->LastSubmit().Value;
+        };
+
+        return std::ranges::all_of(Programs, isQuiet);
+    }
+
+    void GpuBatchState::RemoveProgram(uint32_t id)
+    {
+        const rhi::TimelineSemaphoreHandle timeline = ProgramOf(id).Graph->Timeline();
+
+        for (ArtifactEntry& entry : Artifacts)
+        {
+            if (entry.Facts.Ready.Semaphore == timeline)
             {
-                return finished[use.Program - 1] < use.Value;
+                entry.Facts.Ready = rhi::GpuWait{};
+            }
+        }
+
+        std::unordered_set<RecipeId, RecipeIdHasher> homeless;
+        const auto takeOfProgram = [id, &homeless](const auto& recipe_node)
+        {
+            const bool isOfProgram = recipe_node.second.Program == id;
+
+            if (isOfProgram)
+            {
+                homeless.insert(recipe_node.first);
+            }
+
+            return isOfProgram;
+        };
+        std::erase_if(RecipeNodes, takeOfProgram);
+
+        const auto hasId = [id](const std::unique_ptr<GpuProgram>& program)
+        {
+            return program->Id == id;
+        };
+        std::erase_if(Programs, hasId);
+
+        // Loom can still have a wait for the timeline in a row whose pass did not run. The next reader supplies the image
+        // again, and that replaces the wait.
+        for (const std::unique_ptr<GpuProgram>& program : Programs)
+        {
+            for (size_t index = 0; index < program->Nodes.size(); ++index)
+            {
+                ProgramNode& node = program->Nodes[index];
+
+                // An open graph can share a recipe with the one that is closed.
+                if (homeless.contains(node.Recipe))
+                {
+                    RecipeNodes[node.Recipe] = NodeLocation{ program->Id, static_cast<int32_t>(index) };
+                }
+
+                for (ImportRow& row : node.Rows)
+                {
+                    if (row.SuppliedFrom == id)
+                    {
+                        row.Holding = GpuArtifactId{};
+                        row.SuppliedFrom = 0;
+                    }
+                }
+            }
+        }
+    }
+
+    void GpuBatchState::DestroyFinishedImages()
+    {
+        const auto destroyFinished = [this](const HeldImage& held)
+        {
+            const auto isInUse = [this](const ProgramUse& use)
+            {
+                return !IsFinished(use);
             };
 
             if (std::ranges::any_of(held.LastUses, isInUse))
@@ -1150,6 +1343,7 @@ namespace cc
         program.Graph->Supply(row.Key, Resources->ReferenceResource(entry.Facts.Image), ImageUsageBits::ComputeShaderUAV,
                                entry.Facts.Ready);
         row.Holding = artifact;
+        row.SuppliedFrom = entry.Program;
     }
 
     void GpuBatchState::CompleteRun(GpuProgram& program, ProgramNode& node, NodeTriggered triggered)
@@ -1241,6 +1435,18 @@ namespace
         std::ranges::sort(edges);
 
         return edges;
+    }
+
+    bool HasShapeOf(const cc::GpuProgram& program, const cc::AuthoredGraph& graph,
+                    std::span<const EdgeShape> sorted_edges)
+    {
+        const auto hasKindOf = [](const cc::AuthoredNode& authored, const ProgramNode& node)
+        {
+            return authored.KindName == node.KindName;
+        };
+
+        return std::ranges::equal(sorted_edges, program.Edges) &&
+               std::ranges::equal(graph.Nodes, program.Nodes, hasKindOf);
     }
 
     cc::Diagnostic MakeError(cc::DiagnosticCode code, std::vector<uint32_t> nodes, std::string message)

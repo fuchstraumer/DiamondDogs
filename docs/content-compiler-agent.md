@@ -24,7 +24,7 @@ Do not copy those documents here. `docs/audit.md` gets one pointer line per sess
 1. Run `Get-Date` in PowerShell. Compare with the log in section 5.
 2. `CLAUDE.md` and `.github/copilot-instructions.md` (rules), `docs/working-relationship.md` (the author and the tone).
 3. This file. Section 3, "Resume here", says what to do next.
-4. `docs/content-compiler-long-runs.md`, all of it. It is the plan that we build now.
+4. Section 11 of this file: the noise graph editor. It is the plan that we build now. `docs/content-compiler-long-runs.md` waits until PlanetGen has settled.
 5. `modules/ContentCompiler/README.md`, and `foundation/include/async/README.md` before you change the executor.
 6. `docs/content-compiler-plan.md` only for a question of design: "Rules to keep", "T4 design: rows and counters". The rest is history.
 7. `git status`. She stages and commits during a run. Never touch the index, and commit only when she asks.
@@ -38,31 +38,33 @@ Do not copy those documents here. `docs/audit.md` gets one pointer line per sess
 - **The agent writes its own code, with no builder subagent** (`working-relationship.md`, 2026-12-15). Build with one compiler per turn, clang-cl.
 - **She takes messages to other agents herself when she says so.** Ask a peer only on her word, and treat its answer as input, not as her decision.
 - **Design scope can grow; build scope needs a consumer** (her words on 2026-11-06, in the plan section "Beyond
-  content"). The first consumer is now PlanetGen's long runs. Noise mode A and B and FX come later.
+  content"). Since 2026-12-28 the first consumer is the noise graph editor (section 11). PlanetGen's long runs come later.
 
-## 3. State (2026-12-28, on the laptop, branch `workstream1` at the merge `07288a94`)
+## 3. State (2026-12-28, on the laptop, branch `workstream1` at `e424e3e4`, all committed)
 
 ### Resume here
 
-1. **Section 7 comes first, then tectonics (her decision, 2026-12-28).** Section 10 has the order. Steps A to C are committed (2026-12-28). D is staged by her, and the end of a commit with `Take` is not staged yet. **Next: a talk with her about E (GPU islands) and F (graphs that grow).** She decides
-   how much of them comes before tectonics.
-   - **A commit ends with its graph, and `Root::Take` moves a result out** (built 2026-12-28, her yes; `HISTORY.md`, CC-EXEC-12). `Take` refuses GPU results: that belongs to the talk about E.
-   - **For the owners of the `planet.*` kinds:** the climate kinds boot a device, but look like CPU kinds. They must state `GpuUsage` before one of them is stored on disk. Not sent.
-   - **Later, not a priority (her note, 2026-12-28): split `src/Executor.cpp`** (about 1,700 lines). Seams that I see: the life of results and recipes (unused list, writes, sweep), the start of
-     runs (memory queue, `runNode`), and `Root`.
-   - **`workstream0` is merged (2026-12-28, `07288a94`), with Loom's `CancelTrigger`.** I did it on her word, with steps A and B in a stash. They are back in the working
-     tree on top of the merge, and she reviews them there.
-   - **`CancelTrigger` is in use, and committed (`cf28d1e7`).** `EndRun` cancels for each failed run that was triggered. Our wait stays (`HISTORY.md`, CC-GPU-05). Scenario 13 of
-     `ContentGpuTest` was seen to hang without it. On the way: `RhiAssert` in `ShaderProgram.cpp` ended the program in Debug when the driver refused a shader. I removed it; the error is returned.
-   - **States as types (her idea, 2026-12-28).** Built in `GpuBatch.cpp` (the trial, CC-GPU-06) and, on her word, in `NodeRow` (CC-EXEC-10). No behavior changed. She committed the first and staged the second.
-     A new state of a row: add the struct with `IsUnfinished` and `Shown`, add it to the variant in `RowState`, and add its moves to `k_IsLegalMove`.
-   - `docs/content-compiler-tectonics-plan.md`: the plan for the first long kind, with four questions for her. Not reviewed.
-     Check it against the new PlanetGen code before the build. Two faults and two gaps found on a fresh read (2026-12-28) are at its end, under "Corrections".
-   - Section 10: what is left of section 7, in the order to build.
-2. **Section 9 is complete, and the payload tags are built (2026-12-27).** All of it is committed and in `master`. No `planet.*` kind has a tag yet:
-   see "Tags to propose" below. No app calls `CheckMemory` or `GraphAutosave`: the first editor for `cc` graphs has to.
-3. **She said on 2026-12-26 that she barely understood the last round, and that she feels buried.** Explain each round in plain English before the next one:
-   what was wrong, what it does now, and what she would notice. No type names first.
+1. **Build the noise graph editor, section 11 (her decision, 2026-12-28).** It comes before tectonics, because PlanetGen still changes too much, and because it gives `cc` a first
+   real user: a UI over it, and tests of graphs that are edited while they run. **Steps 1 and 2 are done (2026-12-28), in the tree and partly staged by her, not committed. Next is step 3.** First the noise kernels must cook again (section 11).
+2. **Keep the two domains apart (her rule, 2026-12-28).** The document is the editing domain, and `cc` is the runtime. One transform with a fixed order is between them (`modules/GraphDocument/README.md`). I wanted
+   to change the runtime for a need of the editor, and she caught it: "It's the same philosophy we already wrote `cc` for, you goofball!" Ask first whether the UI layer can do it.
+3. **Do not design or touch the store ("The Truth").** She has no time for it now. It matters when there is a real game editor with saved levels and asset types.
+4. **Explain each round in plain English** (she asked on 2026-12-26): what was wrong, what it does now, what she would notice. No type names first. She likes compile-time invariants
+   (`k_IsLegalMove`), and does not mind some more lines for them.
+
+**Waiting, not lost:**
+
+- Tectonics: `docs/content-compiler-tectonics-plan.md`, with four questions for her. Check it against the new PlanetGen code first ("Corrections" at its end).
+- Section 7, step F (graphs that grow while they run): design only, until planet tiles need it. The noise editor does not.
+- **Split `src/Executor.cpp`** (about 1,800 lines; her note, not a priority). Seams: the life of results and recipes (unused list, writes, sweep, commits), the start of runs (memory
+  queue, `runNode`), and `Root`.
+- **For the owners of the `planet.*` kinds:** the climate kinds boot a device, but look like CPU kinds. They must state `GpuUsage` before one of them is stored on disk. Not sent.
+
+**Rules of thumb from the last rounds**
+
+- A new state of a row: add the struct with `IsUnfinished` and `Shown`, add it to the variant in `RowState`, and add its moves to `k_IsLegalMove`.
+- An app keeps the `IngestResult` while its graph is open. Without it, the recipes and the commits of the graph end.
+- No app calls `CheckMemory` or `GraphAutosave` yet: the noise editor must.
 
 ### Who does what
 
@@ -75,13 +77,9 @@ Do not copy those documents here. `docs/audit.md` gets one pointer line per sess
 
 ### In the tree
 
-- Committed: stop and progress (`d2072960`), the store on disk (`e6dbed42`), the GPU memory budget (`3098f216`), memory stated from the inputs, `Quality` removed and
-  the commit gap fixed (`b4060cfc`). No real kind uses any of them yet.
-- Committed: section 9, parts 1 to 4 (`b33ea57a`). The payload tags (`7730f310`). Section 9, part 5 (`f8393bdb`) and part 6 (`5ae8bfbb`).
-- Everything above is in `master` (`0c4b6f30`). No `cc` code changed after `5ae8bfbb`. 
-- **Committed (`f10b9e66`):** steps A and B of section 10 (`gpu/`, the executor, the memory queue, `test_recorded_runs.cpp`, `ContentGpuTest`), and a fix of a `foundation` test
-  (`test_mwsr_queue.cpp` compared before it joined its reader).
-- **Loom:** `Graph::CancelTrigger` is built and merged (`037df3b8`). `cc` calls it. Another message to the Loom agent needs her word again.
+- **All `cc` work is committed on `workstream1`.** Section 7: `f10b9e66` (A and B), `cf28d1e7` (`CancelTrigger`), `0a882c71` and `f2b2709e` (states as types), `7bf79e7f` (C), `310bbd4a` (D),
+  `e424e3e4` (a commit ends with its graph, `Root::Take`). `workstream0` was merged in `07288a94`. `master` has everything up to `5ae8bfbb`.
+- Another message to the Loom agent needs her word.
 - **Branches (2026-12-28):** each machine has one. All agents on this laptop use `workstream1`; BARKBOX uses `workstream0`. She merges both into `master`. The laptop sessions share this
   checkout, so one build runs in a tree at a time.
 - `docs/` is ignored by git. Plans that live for a short time, such as `content-compiler-tectonics-plan.md`, stay out of git on purpose. Do not ask her to add them.
@@ -100,9 +98,12 @@ bad `cc.Source` node in a graph file, the root that keeps its outputs after its 
 | Source files | `cc.Source`, `SourceTable`, `Artifact::ReadBytes`, `"file"` in graph files. The key is the hash of the contents. |
 | `WorkerThreads` | In `foundation/async`: `co_await workers.Run(work)`, no lock. `Executor::UseWorkers`, `Context::Workers`. |
 
-**Last results**, of 2026-12-28 on the merge `07288a94` with steps A and B (clang-cl Debug, `build/ninja-clang-cl`, zero validation messages): `content_compiler_tests` 286,
-`foundation_tests` 414, `loom_tests` 383, `planet_patch_tests` 29, `ContentGpuTest` fourteen scenarios, `rhi_system_tests` 69, the climate kinds test, `LoomImageTest`, `LoomIterateTest`, `LoomComputeTest`,
-`LoomDrawTest`, `LoomMeshTest`. Before the cancel: `LoomAsyncTest`, `LoomThreadsTest`. The PlanetGen programs and `ContentCooker` build. `agent_tools_tests` was last run before the merge (68). **MSVC was not run, and Release was not run.**
+**Results with steps 1 and 2 of section 11** (2026-12-28, not committed, clang-cl Debug, zero validation messages): `content_compiler_tests` 286, `foundation_tests` 414, `graph_document_tests` 39, `planet_patch_tests` 29,
+`ContentGpuTest` sixteen scenarios. MSVC was not run.
+
+**Results before that** (2026-12-28, clang-cl Debug, `build/ninja-clang-cl`, zero validation messages). On `e424e3e4`: `content_compiler_tests` 286, `foundation_tests` 414, `planet_patch_tests` 29,
+`ContentGpuTest` fourteen scenarios, the climate kinds test. After `CancelTrigger`: `loom_tests` 383, `rhi_system_tests` 69, `LoomImageTest`, `LoomComputeTest`, `LoomDrawTest`, `LoomMeshTest`.
+**MSVC and Release were not run.** No test covers: a node that waits until its inputs are triggered, the wait for all programs at the end of `GpuBatch`, a lost device.
 
 ### Built before, committed
 
@@ -160,6 +161,22 @@ Keys (encoding version 2), recipes, ingestion, several outputs per kind, the exe
 - **Another agent's CMake edits make my tree configure again** and rebuild Lodestone's Slang (390 steps, about 10
   minutes per build). Check `git status` for root or `third_party` CMake edits before a fault loop.
 
+**Scripts of this role** are in `docs/agent-scripts/cc/` (ignored by git):
+
+- `shard.ps1 -only graph_document`: one of the sharded suites.
+- `all.ps1`: `content_compiler_tests`, `foundation_tests` and `graph_document_tests` in shards, `planet_patch_tests` and `ContentGpuTest`, all at once, with a count of validation messages. About 10 to 20 s.
+  A leftover `GTEST_TOTAL_SHARDS` makes a run skip tests and still exit 0: check the counts.
+- `faults.cmd core|store|commit|document [up to 9 names]`: planted faults. It compiles a changed copy of one file outside the tree, and links it in front of the built libraries. Build the tree first.
+  The whole `core` set takes 5 minutes: name only the faults that a change can affect. A name that starts with `t_` in `core` must not compile. Known to pass: `b_order_ignored`, `b_no_wait_at_the_end`.
+- **The laptop has a slow mode** (about five times slower, probably its power profile). `planet_patch_tests` takes 3.5 s in the fast one and 19 s in the slow one. Look at that number before you
+  look for a regression.
+- `wire-edit/`: the measurement of section 11, step 1. `both.ps1 <out folder>` compiles `measure.cpp` in Release and Debug beside the tree (5 s). Run `measure.exe` alone: GPU timings disturb each other.
+  `MEASURE_PLANT=1` with `MEASURE_VALIDATE=1` must print a validation message. That works in Debug only: Release has no validation.
+- `build-release.cmd <targets>`: as `cc-build.cmd`, in Release.
+- `edlib.py`: `edit(path, [(old, new)])`, exactly one match each, for LF and CRLF files.
+- Climate: `planet_climate_tests.exe --gtest_filter=PlanetClimateM4.ContentCompilerClimateKindsRun`, from its own folder.
+- Web: `/d/emsdk/upstream/emscripten/em++ -std=c++23 -msimd128 -Wall -Ifoundation/include -Imodules/ContentCompiler/include -Imodules/ContentCompiler/src <file> -c`.
+
 **Build and test.** `docs/agent-scripts/cc-build.cmd <targets>` builds Debug in `build/ninja-clang-cl`, and `cc-run.ps1` runs several test programs at once and
 counts validation messages.
 
@@ -180,6 +197,9 @@ counts validation messages.
 
 ## 5. Log
 
+- **2026-12-28 (night).** Read everything after the compaction; git agreed with this file. Measured step 1 of section 11, and changed no engine code in that part. Then, on her word: the cleanup of old programs, and `modules/GraphDocument`. The numbers weaken my speed argument and leave the others. Found that the
+  noise kernels do not cook. She pointed me to Lodestone's `USAGE.md`, because the Loom agent made many mistakes with it.
+- **2026-12-28 (evening).** Section 7 is done except E and F. Talked about what comes next: she chose noise graphs before tectonics, and asked for this plan (section 11). Compacted at her request.
 - **2026-12-28 (merge).** Merged `workstream0` on her word while she reviews steps A and B. All suites pass, and the merge changed one line of `cc`: the store asks for plain files. `git stash push`
   with paths fails halfway here, because `docs` is ignored: the stash is complete, but the files stay and are staged. Compare them with the stash, then restore those paths from HEAD.
 - **2026-12-28.** Built steps A and B of section 10. The crash was seen in a test before the fix. Found on the way: an image that two programs share was freed too early, and a failed
@@ -468,7 +488,7 @@ Done: item 6 (`Quality`), the tags of item 2, and steps A and B below (2026-12-2
 | E | **Item 1, GPU islands,** CPU to GPU edges, and `GpuImageShape` for real formats, mips, layers, buffers and sampled reads. | A large design. It needs a talk with her first, and noise graphs as the consumer |
 | F | **Item 5, graphs that grow while they run.** | Design only, until planet tiles need it. Rule: if two ways to expand can give other bits, the choice is in the key |
 
-**Next: a talk about E and F.** E is a large design and F is design only, so she decides at that point how much of them comes before tectonics.
+**E is now part of the noise graph editor (section 11, steps 1 and 5). F waits for planet tiles.** Tectonics comes after the editor.
 No app runs an `Executor` or a `GpuBatch` today (checked 2026-12-28), so only tests reach this code.
 
 ### Results of another card or driver (part of D)
@@ -484,3 +504,92 @@ showed this case before the opposite became an invariant.
 - Everything below such a result misses too, CPU kinds included. A comparison in the store would leave those old.
 - An old result keeps its own key. So a new run cannot overwrite a file that has a name, and a return to the old driver finds the old results.
 - The card is in the key of every GPU kind, with or without the flag (`content-compiler-long-runs.md`: never share a key between two cards).
+
+---
+
+## 11. The noise graph editor: the plan (agreed with the author, 2026-12-28)
+
+**Goal.** A small app in which she builds a noise graph from nodes, over `cc`, and sees each node live. It is the first real user of `cc`, and it brings tests for graphs that are built and
+edited at runtime.
+
+**Decided by her**
+
+- Noise graphs before tectonics. PlanetGen still changes too much.
+- No store ("The Truth") in the near term. Undo is local to the graph document, with snapshots, so that a store can replace it later.
+- We write the canvas and the wiring ourselves, and iterate on them locally for a good while. No node editor library.
+
+### What exists (checked 2026-12-28, by reading)
+
+| Part | State |
+|---|---|
+| Noise shaders (`assets/shaders/compute/Noise`, its README, `docs/noise-shaders-agent.md`) | A good library. Kernels for one node exist only for the sources: `NoiseBasisCS`, `NoiseFractalCS`, `NoiseCellularCS`. They write `float4` (value, gradient) to a **buffer** over a `PlaneGrid`. `cc` fields are `R32Float` images. |
+| Kernels for add, mix, curve, select and the other value nodes | None. The node types exist (`NodesValue.slang`), but only for a fused graph. |
+| C++ kinds for noise | None. |
+| Parameter panel | Almost free: each kind has a reflected `Params`, and `EditorUi`'s `Inspector` draws those and sends `EditProposal`s (`Preview` while dragging, `Commit` at the release: `Transient` and `Committed`). |
+| Saving | `GraphAutosave`, `WriteGraphJson`. They accept unfinished graphs. Node positions have no place in the file yet. |
+| Canvas | None. "The graph canvas" is one line in `docs/editor-agent.md`. |
+
+### Three problems that an editor meets at once
+
+1. **One loose node stops everything.** `Ingest` refuses the whole graph if one required slot is open, and a new node always starts like that. Needed: run the complete part, and mark the
+   nodes that are not complete and everything below them, with the reason for each.
+2. **Each new wire rebuilds the GPU side.** `GpuBatch` has one Loom graph for each graph shape, and it is never removed. My direction: **one small reusable program for each kind of node**, so a wire
+   only decides which image goes in. That is the first half of step E. It should also remove most of the special cases for equal nodes and shared recipes, and it lets CPU and GPU nodes mix.
+   The price: more and smaller submits. Loom orders passes by row, so a chain of nodes needs one submit for each level. **Measure both before the change.**
+3. **Warp does not fit "one texture for each node".** It asks its input for values at moved positions, also outside of the texture. It needs sampled images with a border. Not in the first version.
+
+### The order
+
+1. **Done 2026-12-28, with another result: see "Step 1: the numbers".** Measure, then change `GpuBatch`. The time of `AddProgram` for a wire edit (5, 20, 100 nodes), against the time of one submit for each level. If the numbers agree with the direction: programs by
+   kind. All scenarios of `ContentGpuTest` must still pass. Show her the numbers before the change.
+2. **Done 2026-12-28:** `modules/GraphDocument`. **A graph document with no UI.** Add, remove, connect, disconnect, set a parameter, undo, redo. It gives `cc` the part that is complete, and the reasons for the rest. **The test that she wants:** thousands
+   of random edits, and after each group the results must equal those of the same graph built from scratch in a new session. Include edits while runs are in progress.
+3. **The first noise kinds,** and the kernels that are missing. `R32Float` output. Test against the CPU kinds or the numbers in the noise README.
+4. **The app:** canvas, inspector, a live preview on each node (a color map pass to a format that ImGui can show), autosave, `CheckMemory` once a second.
+5. **Warp,** with the second half of step E: sampled reads, borders, real formats and mips.
+
+Graphs that grow while they run (step F) are not needed for any of this.
+
+### Step 1: the numbers (2026-12-28)
+
+Release, no validation, 512 x 512 images, the three toy field kinds, a root on every node, medians of 25, two runs that agree. Every last image was checked. The reusable programs were driven
+directly, without the executor (it adds about 0.1 ms for 100 nodes).
+
+| Case | Today | Reusable, per kind, 16 lanes | Reusable, one graph for all kinds |
+|---|---|---|---|
+| One wire, one node runs again: 5, 20, 100 nodes | 1.5, 1.6, 2.4 ms | 0.1 ms, any size | 0.1 ms |
+| of that, `AddProgram` on the calling thread | 0.14, 0.18, 0.4 ms (**Debug: 1.8, 6, 27 ms**) | 0 | 0 |
+| All of 100 nodes in 7 levels, no new wire | 0.8 to 0.9 ms, 1 submit | 0.9 ms, 13 submits | 0.75 to 0.8 ms, 7 submits |
+| All of a chain of 100 | 0.9 to 1.2 ms, 1 submit | 3.7 ms with 2 frame slots | 2.2 ms with 16 slots, 2.8 ms with 4 |
+
+- Most of today's 1.5 ms is the wait for the new program's shader objects, on Loom's thread. Real noise shaders cost more: `NoiseCellularCS` 1.7 ms and the fused sample graph 12 ms, for each create, also when
+  the same shader was made just before.
+- Each program that stays takes about 0.4 MB (20 and 100 nodes) and makes each later `Tick` slower: 31 programs of 100 nodes take 0.05 to 0.07 ms idle.
+- One submit costs 0.01 to 0.02 ms of CPU.
+- **Speed alone is not a reason in Release.** The premise "a wire rebuild is expensive" was mine and was too strong. The reasons are the programs that pile up, the special cases (equal nodes, shared recipes),
+  CPU and GPU nodes in one graph, and Debug.
+- Debug numbers of the reusable programs are not usable: the laptop changed its speed during that run.
+
+**What we did (her decision, 2026-12-28):** `GpuBatch` keeps one program for each graph shape, and removes the ones that are no longer used (`HISTORY.md`, CC-GPU-07). She wants the faster backend too, later, as a job
+of its own. **My plan for it, when it comes:** a program for each kind, with 16 lanes (that many nodes of the kind in one submit), made when the kind is first used. The one graph for all kinds is only 0.15 ms faster, and must make
+the shaders of every kind at the start. **The trap:** `Tick` must not block, and a level needs a free frame slot. So use about 16 slots, and continue a long chain in the next frame.
+
+### The noise kernels do not cook with today's Lodestone (found 2026-12-28; fix it in step 3)
+
+`noise_shaders` fails with `HostTypeLayoutConflict`: `NoiseKernels.slang` has `Fractal<BASIS, RULE>` in a `ParameterBlock`, so the block has another layout for each rule. Lodestone refuses that on purpose (its tests
+expect it): a struct that the host fills has one layout for each module. It is our use of the axes and not a fault of Lodestone. Two ways out: a small module for each rule, with `BASIS` as the only axis (this fits "one
+`cc` kind for each rule"), or one parameter struct for all rules. `NoiseCellularKernels` and `NoiseSampleGraph` cook. Read `../Lodestone/USAGE.md` (sections 1.4, 1.8 and 1.9) before a new kernel.
+
+### Open, ask her when the step comes
+
+- **The missing kernels** are small, and she said on 2026-11-26 that she wants her hands back on shaders. Offer them to her, as blocks to type, before step 3.
+- **The look of the canvas.** I write it, on `EditorUi` and its theme: previews inside nodes, zoom, tests with no window. Read `docs/editor-ui-direction.md` first (her words on what must not hurt to
+  look at), and show her a picture early. The editor agent owns `modules/EditorUi`: put the canvas in a target of its own first, and tell her before a change in that module.
+- **The names** of the app and of the document module. `NoiseLab`, `GraphDocument` and `graphdoc` are only my working names.
+- **What `modules/GraphDocument` does not do yet** (its README, "Not Yet"): save and load with positions, `cc.Source` nodes, and roots only for the nodes that are visible. Step 4 needs the first one.
+
+### Rules that apply
+
+- Ask before a windowed app or a long GPU run: she uses the same GPU. Headless and short is fine.
+- `third_party/imgui` changes only with her yes.
+- The authored graph is never the runtime graph: the document is authored data, and `cc` gets a copy through `Ingest`.

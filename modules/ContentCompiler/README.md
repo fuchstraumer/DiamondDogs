@@ -385,7 +385,10 @@ Destroy all `Root` objects (this can start writes) → call `Shutdown()` and tic
 `GpuBatch::AddProgram(graph, registry)` builds and realizes one Loom graph for all GPU nodes in an authored graph:
 - Each GPU node `n` becomes an `OnTrigger` dispatch pass (`Cc<p>.Node<n>`), its outputs become `AnyExtent` imported images (`Cc<p>.Node<n>Out<o>`), edges bind producer output images to consumer slots, and shader params use `Cc<p>.Node<n>Params`.
 - **Equal nodes** are one recipe, so one of them runs, and `Bind` picks the last one. The same holds for a recipe in two programs. A reader that is linked to the other node takes the image one submit later, because Loom orders passes by row and does not know that two rows hold one image.
-- **Param edits** keep the graph shape and reuse the existing program (zero re-realization). **Topology edits** require calling `AddProgram` again; `GpuBatch::Bind(program, graph, ingest)` maps recipes to nodes and rejects mismatched shapes.
+- **Param edits** keep the graph shape and reuse the existing program (zero re-realization). **A wire edit** makes another shape, with a program of its own.
+- **`GpuBatch::OpenGraph(graph, registry, ingest)` does it all:** it finds the program of the shape or makes one, and maps the recipes to its nodes. Keep the `GpuProgramHold` while the graph is open. The programs of the last `k_MaxClosedPrograms` (8) closed shapes stay, so an undo of a wire makes no program. `Tick` removes the others when no work is recorded and the GPU has finished every submit.
+- **When a program goes, its timeline goes.** `GpuArtifactFacts::Ready` of its images is empty from then on: there is nothing to wait for. A submit of your own that waits for `Ready` must have finished by then.
+- **`AddProgram` and `Bind`** are the two halves, for tests. Such a program stays as long as the batch.
 
 ### Core Seam & Async Record-Without-Wait
 
@@ -422,7 +425,7 @@ The CPU core never touches Vulkan types: `Artifact::Gpu` holds an opaque `GpuArt
 ## Key Shortcuts, Caveats, and Non-Obvious Behavior
 
 - **A general kind forgets the meaning:** `field.ScaleBias` takes `Field2D/TempC` and makes a plain `Field2D`, which then fits a height slot. Ingestion checks one edge at a time and does not carry a tag through a kind.
-- **What still grows in a long session:** one `GpuProgram` for each change of the structure of a graph.
+- **A wire edit costs one new program:** 0.1 to 0.4 ms on the calling thread in Release (5 to 100 nodes), and 27 ms in Debug at 100 nodes. The shader objects follow on a thread of Loom.
 - **Non-`const` type-identity token:** `ParamsTypeIdentity<P>()` intentionally uses a non-`const` static variable so MSVC/clang-cl ICF cannot fold identical `const` tokens from distinct parameter structs to the same address.
 - **Windows file locking (`SourceTable` and `ArtifactStore`):** Memory-mapped files stay open on Windows, preventing external processes from overwriting a live source file or deleting an actively displayed `.ccresult` file. Write new runs to a new folder or destroy `SourceTable` first.
 - **Disk cache and `Version`:** `ArtifactStore` outlives the process. Always bump `Kind::Version` (or hash external binaries into the key) when output semantics change. `Origin` is only a text for people: nothing compares it.
@@ -436,4 +439,4 @@ The CPU core never touches Vulkan types: `Artifact::Gpu` holds an opaque `GpuArt
 ## Tests
 
 - **CPU unit suite (`content_compiler_tests`):** Covers `KindRegistry`, `ParamsBox`, `RecipeTable` (including `InternComputed` collision tests), `Ingest`, payload tags (8 tests), graph saves (11 tests), `GraphJson` (11 tests), `FieldKinds` (14 tests), `SourceTable` (7), `ArtifactTable` (4), `Executor` (16 + 4 budget + 3 commit tests), `StopUse`/progress (13 + 1 worker test), memory budgets (14 on the queue alone, 13 GPU and 5 RAM through the executor), `Root::Retry` (3), memory pressure (8), recorded runs with a fake GPU side (19), the life of a recipe, a commit and a taken result (22), `ArtifactStore` (34, mapped and stream backends), and CPU-only `GpuSeam` (5). `test_main.cpp` redirects Debug asserts to stderr and exits with code `3` (never opens blocking dialogs).
-- **GPU integration (`ContentGpuTest`):** Headless Vulkan with synchronization validation verifying 3-node chains against CPU `field.*` reference across edits, undo, same-frame double edits, topology changes, cached-image re-supply, zero transient budget, busy-GPU image retirement (`RetirementsPending == 0`), equal nodes, a recipe that two programs share, a refused image, a refused shader, a long scrub over two programs that leaves no bookkeeping behind, and memory that is held until the GPU has finished.
+- **GPU integration (`ContentGpuTest`):** Headless Vulkan with synchronization validation verifying 3-node chains against CPU `field.*` reference across edits, undo, same-frame double edits, topology changes, cached-image re-supply, zero transient budget, busy-GPU image retirement (`RetirementsPending == 0`), equal nodes, a recipe that two programs share, a refused image, a refused shader, a long scrub over two programs that leaves no bookkeeping behind, many wire edits that leave eight programs, random edits of a `GraphDocument`, and memory that is held until the GPU has finished.

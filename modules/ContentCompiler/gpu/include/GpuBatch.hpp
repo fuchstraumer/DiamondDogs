@@ -39,7 +39,11 @@ namespace cc
     {
         size_t BoundRecipes{ 0 };
         size_t ArtifactSlots{ 0 };
+        size_t Programs{ 0 };
     };
+
+    // The programs of closed graph shapes that a batch keeps, so that an undo of a wire edit makes no program.
+    inline constexpr size_t k_MaxClosedPrograms{ 8 };
 
     // Single-threaded Loom GPU backend for Executor; compiles one GpuProgram per authored graph shape.
     class GpuBatch final : public GpuArtifactOwner
@@ -62,6 +66,15 @@ namespace cc
         // Called by RegisterGpuKind() before the first AddProgram().
         void AddKindOps(KindId kind, const GpuKindOps& ops);
 
+        // Call this after each Ingest() of an open graph, before a root wants its recipes. Finds the program of this graph
+        // shape or makes one, and binds the recipes to it. Keep the hold while the graph is open, and replace it after the
+        // roots have the recipes of the next edit. Tick() removes the programs that nobody holds, except the last few.
+        // The hold is null for a graph with no GPU node.
+        [[nodiscard]] std::expected<GpuProgramHold, std::vector<Diagnostic>> OpenGraph(const AuthoredGraph& graph,
+                                                                                       const KindRegistry& registry,
+                                                                                       const IngestResult& ingest);
+
+        // For tests that need two programs of one shape. The program stays as long as the batch.
         // Compiles and realizes one Loom graph for the GPU nodes in graph. Requires a frozen registry and
         // rejects CPU nodes feeding GPU nodes.
         [[nodiscard]] std::expected<GpuProgramId, std::vector<Diagnostic>> AddProgram(const AuthoredGraph& graph,
