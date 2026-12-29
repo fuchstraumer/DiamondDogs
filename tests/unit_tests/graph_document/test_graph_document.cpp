@@ -7,6 +7,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 
 namespace
 {
@@ -313,4 +314,38 @@ TEST_F(GraphDocumentTest, TheUndoListHasALimit)
 
     EXPECT_EQ(undone, graphdoc::k_MaxUndoSteps);
     EXPECT_EQ(document->Find(number)->Position.X, 10.0f);
+}
+
+TEST_F(GraphDocumentTest, ReplacedContentKeepsItsIdsAndHasNoHistory)
+{
+    const NodeId old = Add("doc.Number");
+    const uint64_t revision = document->Revision();
+    const uint64_t graphRevision = document->GraphRevision();
+    graphdoc::GraphDocument other{ registry };
+    EXPECT_EQ(other.RestoreNode({ 7 }, "doc.Scale", cc::ParamsBox::Make(doctest::ScaleParams{}), {}), EditResult::Success);
+    EXPECT_EQ(other.RestoreNode({ 3 }, "doc.Number", cc::ParamsBox::Make(doctest::NumberParams{}), {}), EditResult::Success);
+    document->ReplaceWith(std::move(other));
+
+    EXPECT_EQ(document->Find(old), nullptr);
+    ASSERT_EQ(document->Nodes().size(), 2u);
+    EXPECT_EQ(document->Nodes().front().Id, NodeId{ 3 });
+    EXPECT_FALSE(document->CanUndo());
+    EXPECT_FALSE(document->CanRedo());
+    // observers compare revisions, so they must not repeat
+    EXPECT_GT(document->Revision(), revision);
+    EXPECT_GT(document->GraphRevision(), graphRevision);
+    EXPECT_EQ(document->Generation(), 1u);
+    EXPECT_EQ(Add("doc.Number"), NodeId{ 8 });
+}
+
+TEST_F(GraphDocumentTest, ARestoredNodeNeedsAFreeIdAndTheParametersOfItsKind)
+{
+    const cc::ParamsBox number = cc::ParamsBox::Make(doctest::NumberParams{});
+    EXPECT_EQ(document->RestoreNode({ 4 }, "doc.Number", number, {}), EditResult::Success);
+    EXPECT_EQ(document->RestoreNode({ 4 }, "doc.Number", number, {}), EditResult::IdNotFree);
+    EXPECT_EQ(document->RestoreNode({ 0 }, "doc.Number", number, {}), EditResult::IdNotFree);
+    EXPECT_EQ(document->RestoreNode({ graphdoc::k_MaxRestoredId + 1 }, "doc.Number", number, {}), EditResult::IdNotFree);
+    EXPECT_EQ(document->RestoreNode({ 5 }, "doc.Scale", number, {}), EditResult::WrongParamsType);
+    EXPECT_EQ(document->RestoreNode({ 5 }, "doc.Nothing", number, {}), EditResult::UnknownKind);
+    EXPECT_EQ(document->Nodes().size(), 1u);
 }

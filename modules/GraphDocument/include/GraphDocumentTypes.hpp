@@ -23,6 +23,9 @@ struct NodeId
     friend constexpr auto operator<=>(const NodeId&, const NodeId&) noexcept = default;
 };
 
+// The largest id that RestoreNode() takes, so that new nodes still have ids after it.
+inline constexpr uint32_t k_MaxRestoredId{ 1'000'000'000u };
+
 struct CanvasPosition
 {
     float X{ 0.0f };
@@ -46,6 +49,9 @@ struct GraphSettings
 {
     cc::ParamsBox Value;
     cc::ParamsBox (*Apply)(const cc::ParamsBox& node_params, const cc::ParamsBox& settings){ nullptr };
+    // The field of the parameters that Apply() replaces, or empty. A node's own value of it has no effect, so a file does
+    // not store it.
+    std::string_view ReplacedField;
 };
 
 // Output and Slot point into the frozen KindRegistry. Each input slot holds at most one wire.
@@ -74,6 +80,8 @@ enum class EditResult : uint8_t
     WouldMakeCycle,
     NoSuchWire,
     WrongParamsType,
+    // RestoreNode() got an id that is 0, too large, or in use.
+    IdNotFree,
 };
 
 [[nodiscard]] std::string_view ToString(EditResult result) noexcept;

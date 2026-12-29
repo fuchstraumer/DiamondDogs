@@ -43,7 +43,8 @@ public:
     /** Projects and submits the document to cc if GraphRevision changed or a drag was committed. Call once per
      * frame before ticking the scheduler. Use Transient while dragging and Committed on release.
      * Returned diagnostics indicate an ingestion or GPU-backend refusal (not authoring problems, which live in
-     * Problems()); on refusal, existing roots keep showing their previous outputs and Refusal() retains the error. */
+     * Problems()); on refusal, existing roots keep showing their previous outputs and Refusal() retains the error.
+     * After GraphDocument::ReplaceWith() no root is reused, so a node never shows a result of the old content. */
     [[nodiscard]] std::vector<cc::Diagnostic> Update(const GraphDocument& document, cc::Transience transience);
 
     [[nodiscard]] std::span<const NodeProblem> Problems() const noexcept;
@@ -53,6 +54,9 @@ public:
     [[nodiscard]] const cc::Root* RootOf(NodeId node) const;
 
 private:
+    // Returns and stores the refusal. The roots of an earlier generation go, because their ids are other nodes now.
+    [[nodiscard]] std::vector<cc::Diagnostic> refuse(std::vector<cc::Diagnostic> diagnostics, bool is_new_content);
+
     cc::Executor* executor{ nullptr };
     cc::RecipeTable* recipes{ nullptr };
     GraphBinder* binder{ nullptr };
@@ -62,6 +66,7 @@ private:
     cc::IngestResult open;
     std::map<NodeId, std::unique_ptr<cc::Root>> roots;
     uint64_t lastRevision{ 0 };
+    uint64_t lastGeneration{ 0 };
     cc::Transience lastTransience{ cc::Transience::Invalid };
 };
 

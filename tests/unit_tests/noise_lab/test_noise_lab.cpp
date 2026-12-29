@@ -343,3 +343,33 @@ TEST_F(InspectorPanelTest, WithoutASelectionItEditsTheSettings)
     selection = { 77u, 78u };
     EXPECT_FALSE(HoldARow());
 }
+
+TEST_F(InspectorPanelTest, TakingTheFocusAwayCommitsATypedValue)
+{
+    // LabApp does this for Ctrl+S: the author sees the value, so the file must have it
+    const NodeId node = Add("doc.Scale");
+    selection = { node.Value };
+    Frame();
+    bool isTyping = false;
+
+    for (float y = 20.0f; y < 300.0f && !isTyping; y += 8.0f)
+    {
+        MoveTo(250.0f, y);
+        Button(true);
+        Button(false);
+        Frame();
+        isTyping = ImGui::GetIO().WantTextInput;
+    }
+
+    ASSERT_TRUE(isTyping);
+    ImGui::GetIO().AddInputCharactersUTF8("37");
+    Frame();
+    Frame();
+    ImGui::NewFrame();
+    ImGui::SetWindowFocus(nullptr);
+    ImGui::EndFrame();
+    Frame();
+    Frame();
+    EXPECT_FALSE(document.IsStepOpen());
+    EXPECT_TRUE(FactorOf(node) == 37 || document.Find(node)->Params.As<doctest::ScaleParams>()->Bias == 37);
+}

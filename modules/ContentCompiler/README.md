@@ -205,6 +205,8 @@ const std::vector<cc::Diagnostic> last = autosave.SaveNow(file);                
 - **Refused on save:** Missing or duplicate node names, out-of-range edge endpoints, `cc.Source` nodes missing a path in `GraphFile::NodeFiles`, or invalid UTF-8.
 - **Path resolution:** Keep autosave files in the original graph's directory so relative `cc.Source` paths resolve identically.
 
+`ReplaceTextFile()` (`TextFile.hpp`) is the same atomic write for any text. `GraphDocument` saves its files with it.
+
 ### External Files (`cc.Source` and `SourceTable`)
 
 External files enter as `cc.Source` nodes (`"file": "relative/path"` in place of `"params"`), never as path parameters. `SourceTable::Add` opens the file and hashes its contents; the hash becomes the node's parameter, so moving a file or saving identical bytes preserves cache keys. Pass the table to `executor.UseSources(sources)`. Output `Contents` is a zero-copy mapped `CpuBytes` artifact—always read `CpuBytes` artifacts via `Artifact::ReadBytes()` (not `.Bytes`). `Contents` carries no payload tag; consuming kinds validate the raw bytes themselves.

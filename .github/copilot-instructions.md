@@ -100,9 +100,9 @@ params.MieParameters = math::Float4
 The colon stays on the declaration line. Each initializer goes on its own line:
 
 ```cpp
-Struct::Struct(int32_t first, int32_t second) :
-    first{ first },
-    second{ second }
+Struct::Struct(int32_t _first, int32_t _second) :
+    first{ _first },
+    second{ _second }
 {
 }
 ```
@@ -155,14 +155,16 @@ easy to do.
 | Private and protected functions and members | camelCase | `applyButtonDown()`, `hasFocus` |
 | Functions in an anonymous namespace | PascalCase | `FixedLut2D()` |
 | Local variables | camelCase | `skyParams` |
-| Parameters | snake_case, no `_` prefix | `create_info`, `device` |
+| Parameters | snake_case; `_` prefix only in a constructor, where the name shadows a member | `create_info`, `_device` |
 | Constant values | `k_` + PascalCase | `k_IfftSize`, `k_TimeoutNs` |
 | Keys and names that identify something | PascalCase, no prefix | `TransmittanceLut`, `PassKey` |
 
 - Never use the `m_` prefix.
-- **Parameters never take a `_` prefix.** A single-word parameter can have the same name as a member. In that
-  function, write the member as `this->device`. If a local or a lambda parameter would have the same name, give
-  the parameter a second word (`recipe_id`).
+- **A constructor parameter that would shadow a member takes a `_` prefix** (`device{ &_device }`). A single word is
+  the same in `snake_case` and `camelCase`, so only the underscore tells the parameter from the member. No other
+  parameter takes a `_`. In any other function a single-word parameter can have the same name as a member; write the
+  member as `this->device` there. If a local or a lambda parameter would have the same name, give the parameter a
+  second word (`recipe_id`).
 - **`k_` or not.** `k_` marks a constant value: a number, size, count, flag, color, or a string used as data. Test:
   would the value be a magic number if written inline? If yes, it takes `k_`. A key or name that identifies something
   takes no prefix: `loom::ResourceKey`, `PassKey`, `ParamsKey`, `FrameTargetKey`, `AnchorKey`, `SequenceKey`, and the

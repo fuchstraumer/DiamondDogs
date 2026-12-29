@@ -1,10 +1,12 @@
 #pragma once
 #ifndef PLATFORM_SYSTEM_HPP
 #define PLATFORM_SYSTEM_HPP
+#include "FileDialog.hpp"
 #include "PlatformTypes.hpp"
 #include <cstdint>
 #include <memory>
 #include <span>
+#include <string_view>
 #include <vector>
 
 // PlatformSystem uses PImpl mostly to avoid any GLFW includes leaking into the public API
@@ -96,6 +98,16 @@ public:
     void GetWindowPos(int& x, int& y) const;
     void GetFramebufferSize(int& w, int& h) const;
     void SetWindowShouldClose(bool should_close);
+    /** @brief Changes the text of the title bar. UTF-8. */
+    void SetWindowTitle(std::string_view title);
+
+    /** @brief Asks for an existing file with the system's own dialog. Blocks this thread until the author has answered: no
+     * frame is drawn, and this window takes no input. Call it on the thread that created the window, outside of an ImGui
+     * frame. */
+    [[nodiscard]] FileDialogResult AskOpenFile(const FileDialogParams& params);
+    /** @brief Asks where to save. The dialog itself asks before it returns the name of an existing file. Blocks as
+     * AskOpenFile does. */
+    [[nodiscard]] FileDialogResult AskSaveFile(const FileDialogParams& params);
 
     static bool IsHDREnabledOnSystem() noexcept;
 

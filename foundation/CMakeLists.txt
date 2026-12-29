@@ -89,7 +89,9 @@ if(WIN32)
         "include/process/ChildProcess.hpp"
         "src/process/ChildProcessWin32.cpp"
         "include/process/CrashReport.hpp"
-        "src/process/CrashReportWin32.cpp")
+        "src/process/CrashReportWin32.cpp"
+        "include/process/ProcessIdentity.hpp"
+        "src/process/ProcessIdentityWin32.cpp")
 else()
     set(foundation_io_source_files)
     set(foundation_process_source_files)

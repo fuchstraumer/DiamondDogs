@@ -43,6 +43,7 @@ recreate timings, and EDID history, see [HISTORY.md](HISTORY.md).
 | `include/Swapchain.hpp`, `src/Swapchain.cpp`, `src/SwapchainImpl.{hpp,cpp}` | Swapchain creation, recreation, surface format selection, HDR metadata, and present-mode compatibility. |
 | `src/SwapchainPresent.cpp` | Acquire, present, release, present-fence retirement, consumed semaphore cleanup, and `WaitForPresent` / `WaitForPresent2`. |
 | `src/GlfwInputSource.{hpp,cpp}`, `src/GlfwInputTranslation.{hpp,cpp}` | Translates GLFW key, char, mouse, scroll, focus, and cursor-enter callbacks into `input::InputEvent` records for `input::FrameAssembler`. |
+| `include/FileDialog.hpp`, `src/ShowFileDialog.hpp`, `src/{Win32,Linux}/ShowFileDialog.cpp` | `AskOpenFile` and `AskSaveFile`: the system's file dialogs. They block the calling thread; call them on the window's thread, outside of an ImGui frame. The Linux file is a stub that returns `Failed`. |
 | `src/EdidRange.{hpp,cpp}` | Platform-free EDID refresh-range (`0xFD` descriptor + EDID 1.4 offsets) and adaptive-sync parser. |
 | `src/Win32/PlatformDisplayInfo.{hpp,cpp}` | Win32 `DisplayConfig`, `DXGIOutput6`, and live-connection registry EDID lookup. |
 | `src/Linux/PlatformDisplayInfo.{hpp,cpp}` | Linux display-info stub. |

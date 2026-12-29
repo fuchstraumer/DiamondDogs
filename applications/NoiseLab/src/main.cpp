@@ -30,15 +30,18 @@
 #include "SpineNeeds.hpp"
 #include "Swapchain.hpp"
 #include "SwapchainFrameTarget.hpp"
+#include "io/UserFolders.hpp"
 #include "process/CrashReport.hpp"
 #include "utility/Delegate.hpp"
 #include <charconv>
 #include <cstdint>
+#include <filesystem>
 #include <format>
 #include <iostream>
 #include <memory>
 #include <optional>
 #include <span>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -47,6 +50,7 @@
 // --frames=N ends after N frames. --capture=<stem> writes captures/<stem>.png once previews settle.
 // --paper-white=<nits> sets UI white (80 matches theme sRGB in captures). --extent=<x> sets grid extent (> 0).
 // --select=<title>, --add=<kind>, --menu configure initial capture state. --edits=N runs N random edits then undoes.
+// --file=<path> opens a graph. --save=<path> writes it when the run ends. --recovery=<folder> keeps unsaved work there.
 namespace
 {
     constexpr int32_t k_FrameSlots = 2;
@@ -248,6 +252,9 @@ namespace
         constexpr std::string_view k_Capture{ "--capture=" };
         constexpr std::string_view k_Select{ "--select=" };
         constexpr std::string_view k_Add{ "--add=" };
+        constexpr std::string_view k_File{ "--file=" };
+        constexpr std::string_view k_Save{ "--save=" };
+        constexpr std::string_view k_Recovery{ "--recovery=" };
         noise_lab::LabOptions options;
 
         for (int index = 1; index < argc; ++index)
@@ -265,6 +272,18 @@ namespace
             else if (argument.starts_with(k_Add))
             {
                 options.AddedKind = argument.substr(k_Add.size());
+            }
+            else if (argument.starts_with(k_File))
+            {
+                options.FilePath = argument.substr(k_File.size());
+            }
+            else if (argument.starts_with(k_Save))
+            {
+                options.SavePath = argument.substr(k_Save.size());
+            }
+            else if (argument.starts_with(k_Recovery))
+            {
+                options.RecoveryPath = argument.substr(k_Recovery.size());
             }
             else if (argument == "--menu")
             {
@@ -296,6 +315,12 @@ namespace
                 return std::nullopt;
             }
             // Unrecognized flags are forwarded to LaunchStage.
+        }
+
+        // An unattended run must not leave work behind that the next start of the author offers.
+        if (options.RecoveryPath.empty() && options.FrameLimit == 0)
+        {
+            options.RecoveryPath = foundation::io::UserConfigDirectory("NoiseLab");
         }
 
         return options;

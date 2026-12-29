@@ -2,6 +2,8 @@
 #include "ContentTypes.hpp"
 #include "Device.hpp"
 #include "Executor.hpp"
+#include "FileBar.hpp"
+#include "FileCommands.hpp"
 #include "FramePlan.hpp"
 #include "GpuBatch.hpp"
 #include "GraphDocumentTypes.hpp"
@@ -16,6 +18,7 @@
 #include "PlatformSystem.hpp"
 #include "PointLists.hpp"
 #include "PreviewAtlas.hpp"
+#include "RecoveryFolder.hpp"
 #include "ResourceContext.hpp"
 #include "RhiSystem.hpp"
 #include "ScreenCapture.hpp"
@@ -52,6 +55,44 @@ namespace
     constexpr int32_t k_FramesPerEdit = 3;
     // Inspector width in logical pixels at DPI scale 1.
     constexpr float k_PanelWidth = 340.0f;
+    constexpr float k_FileBarHeight = 42.0f;
+
+    [[nodiscard]] graphdoc::GraphSettings NoiseSettings();
+    [[nodiscard]] std::expected<std::filesystem::path, PickResult> PickedFile(const FileDialogResult& result);
+}
+
+SystemFilePicker::SystemFilePicker(PlatformWindowSystem& _window) noexcept :
+    window{ &_window }
+{
+}
+
+std::expected<std::filesystem::path, PickResult> SystemFilePicker::PickOpen(const std::filesystem::path& folder)
+{
+    return PickedFile(window->AskOpenFile(FileDialogParams
+    {
+        .Title = "Open a noise graph",
+        .FilterName = "Noise graphs",
+        // every JSON file, because someone can have renamed one
+        .FilterPattern = "*.json",
+        .DefaultExtension = k_FileExtension,
+        .Folder = folder,
+        .FileName = {},
+    }));
+}
+
+std::expected<std::filesystem::path, PickResult> SystemFilePicker::PickSave(const std::filesystem::path& folder,
+                                                                            const std::filesystem::path& name)
+{
+    return PickedFile(window->AskSaveFile(FileDialogParams
+    {
+        .Title = "Save the noise graph",
+        .FilterName = "Noise graphs",
+        // Windows adds the ending of the pattern to a name without one
+        .FilterPattern = "*.noise.json",
+        .DefaultExtension = k_FileExtension,
+        .Folder = folder,
+        .FileName = name,
+    }));
 }
 
 LabApp::Session::Session(cc::GpuBatch& batch, const cc::KindRegistry& registry) :
@@ -74,9 +115,10 @@ LabApp::LabApp(LabBoot& boot, const LabOptions& run_options, const cc::KindRegis
     renderer{ boot.Gpu.Resources(), *boot.Device.Rhi().GetDevice(), k_UiPass, k_LabAppImageCount },
     previews{ boot.Gpu.Resources(), loom_graph },
     session{ gpu_batch, registry },
-    document{ registry, graphdoc::GraphSettings{ .Value = cc::ParamsBox::Make(noise::GridArea{}),
-                                                 .Apply = &noise::WithGridArea } },
+    document{ registry, NoiseSettings() },
     parameterEdits{ document, &PlaceNewPoint },
+    filePicker{ boot.Window.Platform() },
+    files{ document, parameterEdits, filePicker, NoiseSettings(), graphdoc::RecoveryFolder{ run_options.RecoveryPath } },
     inspectorPanel{ document, parameterEdits },
     documentCanvas{ document, parameterEdits, *session.Live, session.Executor, previews,
                     static_cast<uint64_t>(imgui_loom::ToImTextureID(imgui_loom::AppTexture(0))) },
@@ -88,6 +130,8 @@ LabApp::LabApp(LabBoot& boot, const LabOptions& run_options, const cc::KindRegis
     dataColors.Set("Field2D", IM_COL32(104, 198, 168, 255));
     renderer.Attach(loom_graph);
     AddStarterGraph(document);
+    // the starter graph is nothing that the author must save
+    files.MarkUnchanged();
 
     if (options->EditCount > 0)
     {
@@ -116,24 +160,70 @@ LabApp::~LabApp()
 
 bool LabApp::Run()
 {
-    if (!previews.IsValid())
+    if (!previews.IsValid() || !openStartFile())
     {
         return false;
     }
 
+    if (!runFrames())
+    {
+        files.KeepNow();
+
+        return false;
+    }
+
+    if (!options->SavePath.empty() && !files.SaveTo(options->SavePath))
+    {
+        std::cerr << "NoiseLab: --save= could not write its file\n";
+
+        return false;
+    }
+
+    return true;
+}
+
+bool LabApp::openStartFile()
+{
+    if (options->FilePath.empty())
+    {
+        files.OfferLeftWork();
+
+        return true;
+    }
+
+    const bool isOpen = files.OpenPath(options->FilePath);
+
+    if (const Question* const problems = files.Asked(); problems != nullptr)
+    {
+        std::cerr << "NoiseLab: " << problems->Title << "\n";
+
+        for (const std::string& line : problems->Lines)
+        {
+            std::cerr << "    " << line << "\n";
+        }
+    }
+
+    return isOpen;
+}
+
+bool LabApp::runFrames()
+{
     foundation::FrameLimiter limiter{ k_MaxFramesPerSecond };
     auto last = std::chrono::steady_clock::now();
     int32_t submitted = 0;
 
-    while (!platform->ShouldWindowClose() && (options->FrameLimit == 0 || submitted < options->FrameLimit))
+    while (!handleClose() && (options->FrameLimit == 0 || submitted < options->FrameLimit))
     {
         const auto now = std::chrono::steady_clock::now();
         const std::chrono::duration<double> delta = now - last;
         last = now;
+        inputAssembler.StartFrame();
         platform->Update();
         const input::InputFrame& inputFrame = inputAssembler.FinishFrame();
         imgui->FeedInput(inputFrame);
         editAtRandom();
+        runPendingCommand();
+        followDocument();
         tickContent(delta);
         tickUi();
 
@@ -211,6 +301,77 @@ PreviewAtlas LabApp::TakePreviews()
     return std::move(previews);
 }
 
+bool LabApp::handleClose()
+{
+    if (!platform->ShouldWindowClose())
+    {
+        return false;
+    }
+
+    // a run with a frame limit has nobody who can answer
+    if (options->FrameLimit > 0 || files.MayQuit())
+    {
+        return true;
+    }
+
+    platform->SetWindowShouldClose(false);
+
+    if (!pendingCommand.has_value() && files.Asked() == nullptr)
+    {
+        pendingCommand = FileCommand::Quit;
+        pendingFrames = 0;
+    }
+
+    return false;
+}
+
+void LabApp::runPendingCommand()
+{
+    // A minimized window draws no UI, so the author would not see a question or an open value.
+    if (pendingAnswer.has_value())
+    {
+        files.Answer(*std::exchange(pendingAnswer, std::nullopt));
+    }
+    else if (pendingCommand.has_value() && pendingFrames >= 2)
+    {
+        files.Run(*std::exchange(pendingCommand, std::nullopt));
+    }
+
+    if (files.MayQuit())
+    {
+        platform->SetWindowShouldClose(true);
+    }
+
+    files.Tick(foundation::MonotonicNanoseconds());
+}
+
+void LabApp::followDocument()
+{
+    if (shownGeneration != document.Generation())
+    {
+        shownGeneration = document.Generation();
+        documentCanvas.Canvas().Select({});
+
+        if (document.Nodes().empty())
+        {
+            // a fit would wait for the first node, and then move the canvas under the mouse
+            documentCanvas.Canvas().SetView(dd::ui::CanvasView{});
+        }
+        else
+        {
+            documentCanvas.Canvas().FitNextFrame();
+        }
+    }
+
+    std::string title = std::format("{}{} - NoiseLab", files.Name(), files.IsChanged() ? "*" : "");
+
+    if (title != shownTitle)
+    {
+        shownTitle = std::move(title);
+        platform->SetWindowTitle(shownTitle);
+    }
+}
+
 void LabApp::applyExtent()
 {
     if (options->Extent.has_value())
@@ -279,6 +440,11 @@ void LabApp::tickContent(std::chrono::duration<double> delta)
     {
         lastMemoryCheck = now;
         memory = session.Executor.CheckMemory();
+
+        if (memory.Pressure != cc::MemoryPressure::Normal)
+        {
+            files.KeepNow();
+        }
     }
 }
 
@@ -292,7 +458,7 @@ void LabApp::tickUi()
     {
         const UiTickSignals signals
         {
-            .Forced = isDropped || hasNews,
+            .Forced = isDropped || hasNews || pendingCommand.has_value() || hasDrawnQuestion != (files.Asked() != nullptr),
             .Input = imgui->HasPendingInput(),
             .Animating = imgui->IsInteracting() || documentCanvas.Canvas().IsDragging() || documentCanvas.IsWorking(),
         };
@@ -326,6 +492,7 @@ void LabApp::drawUi()
     const dd::ui::FrameScope scope{ frame };
     dd::ui::ApplyImGuiTheme(theme);
     handleShortcuts();
+    ++pendingFrames;
 
     const bool applyViewOpts = !std::exchange(hasAppliedViewOptions, true);
 
@@ -347,8 +514,11 @@ void LabApp::drawUi()
     // Draw the panel before the canvas so clicking the canvas commits any active text edit in the panel.
     drawPanel(viewport, panelWidth);
 
-    ImGui::SetNextWindowPos(viewport.WorkPos);
-    ImGui::SetNextWindowSize(ImVec2{ viewport.WorkSize.x - panelWidth, viewport.WorkSize.y });
+    const float barHeight = dd::ui::Px(k_FileBarHeight);
+    drawFileBar(viewport, viewport.WorkSize.x - panelWidth, barHeight);
+
+    ImGui::SetNextWindowPos(ImVec2{ viewport.WorkPos.x, viewport.WorkPos.y + barHeight });
+    ImGui::SetNextWindowSize(ImVec2{ viewport.WorkSize.x - panelWidth, viewport.WorkSize.y - barHeight });
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2{ 0.0f, 0.0f });
     ImGui::Begin("Graph", nullptr,
                  ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
@@ -357,6 +527,38 @@ void LabApp::drawUi()
     documentCanvas.Draw();
     drawStatus(viewport);
     ImGui::End();
+    drawQuestion();
+}
+
+void LabApp::drawFileBar(const ImGuiViewport& viewport, float width, float height)
+{
+    ImGui::SetNextWindowPos(viewport.WorkPos);
+    ImGui::SetNextWindowSize(ImVec2{ width, height });
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2{ dd::ui::Px(theme.Spacing.Space2), 0.0f });
+    ImGui::Begin("File", nullptr,
+                 ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
+                     ImGuiWindowFlags_NoNav);
+    ImGui::PopStyleVar();
+
+    if (const std::optional<FileCommand> pressed = DrawFileBar(files.Name(), files.IsChanged()); pressed.has_value())
+    {
+        pendingCommand = pressed;
+        pendingFrames = 0;
+    }
+
+    ImGui::End();
+}
+
+void LabApp::drawQuestion()
+{
+    const Question* const question = files.Asked();
+    hasDrawnQuestion = question != nullptr;
+
+    if (question != nullptr)
+    {
+        // the answer can open a dialog of the system, which blocks, so it waits for the end of the ImGui frame
+        pendingAnswer = DrawQuestion(*question);
+    }
 }
 
 void LabApp::drawPanel(const ImGuiViewport& viewport, float width)
@@ -421,6 +623,11 @@ void LabApp::drawStatus(const ImGuiViewport& viewport)
         text = session.Live->Refusal().front().Message;
         color = theme.Colors.Warning;
     }
+    else if (files.IsKeepingBroken())
+    {
+        text = "Unsaved changes cannot be kept for a crash. Save the graph.";
+        color = theme.Colors.Warning;
+    }
     else if (memory.Pressure != cc::MemoryPressure::Normal && memory.Pressure != cc::MemoryPressure::Invalid)
     {
         text = cc::MessageOf(memory);
@@ -435,6 +642,20 @@ void LabApp::drawStatus(const ImGuiViewport& viewport)
 
 void LabApp::handleShortcuts()
 {
+    if (files.Asked() != nullptr)
+    {
+        return;
+    }
+
+    if (const std::optional<FileCommand> pressed = PressedFileCommand();
+        pressed.has_value() && !documentCanvas.Canvas().IsDragging())
+    {
+        // Taking the focus away makes the panel commit a value that is being typed.
+        ImGui::SetWindowFocus(nullptr);
+        pendingCommand = pressed;
+        pendingFrames = 0;
+    }
+
     if (ImGui::GetIO().WantTextInput || documentCanvas.Canvas().IsDragging())
     {
         return;
@@ -461,6 +682,32 @@ bool LabApp::isSettled()
     quietFrames = isQuiet ? quietFrames + 1 : 0;
 
     return quietFrames > k_QuietFrames;
+}
+
+namespace
+{
+    graphdoc::GraphSettings NoiseSettings()
+    {
+        return graphdoc::GraphSettings
+        {
+            .Value = cc::ParamsBox::Make(noise::GridArea{}),
+            .Apply = &noise::WithGridArea,
+            .ReplacedField = "Grid",
+        };
+    }
+
+    std::expected<std::filesystem::path, PickResult> PickedFile(const FileDialogResult& result)
+    {
+        switch (result.Status)
+        {
+        case FileDialogStatus::Chosen:
+            return result.File;
+        case FileDialogStatus::Cancelled:
+            return std::unexpected(PickResult::Cancelled);
+        default:
+            return std::unexpected(PickResult::Failed);
+        }
+    }
 }
 
 }

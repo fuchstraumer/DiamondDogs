@@ -29,6 +29,7 @@
 - **`Remap` and `RemapRegistry`:** the seam between an artist's control and the fields of the reflection schema.
 - **`CanvasGeometry` and `NodeCanvas`:** a view of any node graph.
 - **`SearchMenu`:** a menu at the mouse with a search line, groups, and the arrow keys. `FindEntries` has its rules.
+- **`AskDialog`:** a question that blocks the window behind it. Enter chooses the first button, and Escape the cancel button.
 - **`UiText`:** `LabelFromName` makes "Octave count" from `OctaveCount`. The Inspector uses it for each field without a
   `Label`, and for enum cases.
 

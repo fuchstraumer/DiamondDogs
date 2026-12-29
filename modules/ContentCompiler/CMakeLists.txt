@@ -16,6 +16,7 @@ set(CONTENT_COMPILER_HEADERS
     "${CMAKE_CURRENT_SOURCE_DIR}/include/RecipeTable.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/SourceKind.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/SourceTable.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/include/TextFile.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/MemoryQueue.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/IngestValidation.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/MoveIntoPlace.hpp"
@@ -46,6 +47,7 @@ set(CONTENT_COMPILER_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ResultIndex.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/SourceKind.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/SourceTable.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/TextFile.cpp"
 )
 
 # foundation maps files on Windows only

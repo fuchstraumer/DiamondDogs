@@ -108,6 +108,7 @@ private:
     int32_t passIndex{ -1 };
     foundation::DenseHashMap<graphdoc::NodeId, Tile, NodeIdHasher> tiles;
     std::array<std::optional<Lane>, k_PreviewLanes> lanes;
+    uint64_t shownGeneration{ 0 };
     bool isTriggered{ false };
     bool isBehind{ false };
     uint64_t revision{ 0 };

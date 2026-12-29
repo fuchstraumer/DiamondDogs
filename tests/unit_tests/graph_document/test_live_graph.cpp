@@ -7,6 +7,7 @@
 #include "test_document_kinds.hpp"
 #include <gtest/gtest.h>
 #include <optional>
+#include <utility>
 #include <vector>
 
 namespace
@@ -190,4 +191,41 @@ TEST_F(LiveGraphTest, ANodeThatIsNotCompleteHasNoRootAndAProblem)
     EXPECT_EQ(live->RootOf(scale), nullptr);
     ASSERT_EQ(live->Problems().size(), 1u);
     EXPECT_EQ(live->Problems()[0].Node, scale);
+}
+
+TEST_F(LiveGraphTest, NewContentNeverShowsAResultOfTheOldContent)
+{
+    EXPECT_TRUE(live->Update(*document, cc::Transience::Committed).empty());
+    TickUntilIdle();
+    ASSERT_FALSE(live->RootOf(number)->View().Outputs.empty());
+
+    // the same ids, and other nodes
+    graphdoc::GraphDocument other{ registry };
+    ASSERT_EQ(other.RestoreNode(number, "doc.Number", cc::ParamsBox::Make(doctest::NumberParams{ .Value = 41 }), {}),
+              EditResult::Success);
+    ASSERT_EQ(other.RestoreNode(scale, "doc.Number", cc::ParamsBox::Make(doctest::NumberParams{ .Value = 43 }), {}),
+              EditResult::Success);
+    document->ReplaceWith(std::move(other));
+    EXPECT_TRUE(live->Update(*document, cc::Transience::Committed).empty());
+    EXPECT_TRUE(live->RootOf(number)->View().Outputs.empty());
+    EXPECT_TRUE(live->RootOf(scale)->View().Outputs.empty());
+    TickUntilIdle();
+    EXPECT_EQ(Shown(number), 41);
+    EXPECT_EQ(Shown(scale), 43);
+
+    // an edit keeps the old result until the new one is there
+    SetNumber(42);
+    EXPECT_TRUE(live->Update(*document, cc::Transience::Committed).empty());
+    EXPECT_FALSE(live->RootOf(number)->View().Outputs.empty());
+}
+
+TEST_F(LiveGraphTest, RefusedNewContentShowsNothing)
+{
+    EXPECT_TRUE(live->Update(*document, cc::Transience::Committed).empty());
+    TickUntilIdle();
+    document->ReplaceWith(graphdoc::GraphDocument{ registry });
+    binder.Refuses = true;
+    EXPECT_FALSE(live->Update(*document, cc::Transience::Committed).empty());
+    EXPECT_EQ(live->RootOf(number), nullptr);
+    EXPECT_FALSE(live->Refusal().empty());
 }

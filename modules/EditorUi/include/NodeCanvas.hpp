@@ -147,6 +147,9 @@ namespace dd::ui
         // Kept sorted for O(log S) lookup during draw and drag.
         std::vector<uint64_t> selection;
         Interaction interaction;
+        // The move or wire that ended in this frame. The graph still describes the state before the request, so we draw the
+        // drag once more. Otherwise a node jumps back to its old place for one frame.
+        Interaction released;
         bool fitPending{ true };
         // Per-frame lookup tables reused across frames to avoid O(N*W) scans and steady-state allocations.
         foundation::DenseHashMap<uint64_t, int32_t> frameNodeIndex;

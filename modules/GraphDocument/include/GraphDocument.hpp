@@ -36,6 +36,9 @@ public:
 
     /** Adds a node initialized with its kind's default parameters. */
     [[nodiscard]] std::expected<NodeId, EditResult> AddNode(std::string_view kind_name, CanvasPosition position);
+    /** Adds a node that has an id already, for a file reader. Later nodes get larger ids. */
+    [[nodiscard]] EditResult RestoreNode(NodeId node, std::string_view kind_name, cc::ParamsBox params,
+                                         CanvasPosition position);
     /** Removes a node and all incident wires. */
     [[nodiscard]] EditResult RemoveNode(NodeId node);
     [[nodiscard]] EditResult MoveNode(NodeId node, CanvasPosition position);
@@ -45,6 +48,8 @@ public:
     [[nodiscard]] EditResult SetSettings(cc::ParamsBox new_settings);
     // Empty for a document without settings.
     [[nodiscard]] const cc::ParamsBox& Settings() const noexcept;
+    // GraphSettings::ReplacedField
+    [[nodiscard]] std::string_view ReplacedField() const noexcept;
     /** Returns what the runtime gets for this node: its own parameters, with the settings applied. */
     [[nodiscard]] cc::ParamsBox RuntimeParamsOf(const DocumentNode& node) const;
 
@@ -53,6 +58,11 @@ public:
     /** Connects an output to a slot, replacing any existing wire in that slot. */
     [[nodiscard]] EditResult Connect(const Wire& wire);
     [[nodiscard]] EditResult Disconnect(NodeId to, std::string_view slot);
+
+    /** Replaces the whole content with the one of other, for example a loaded file. other must use the same registry.
+     * This is not an edit: it clears undo and redo. The revisions continue, and Generation() increments. Do not call it
+     * while a step is open. */
+    void ReplaceWith(GraphDocument other);
 
     /** Groups subsequent edits into a single undo step until EndStep() (e.g., slider drag or multi-delete). */
     void BeginStep();
@@ -79,6 +89,8 @@ public:
     [[nodiscard]] uint64_t Revision() const noexcept;
     /** Increments only on changes that affect evaluation (excludes pure canvas moves and their undo/redo). */
     [[nodiscard]] uint64_t GraphRevision() const noexcept;
+    /** Increments when ReplaceWith() changed the whole content. A NodeId of an earlier generation is another node now. */
+    [[nodiscard]] uint64_t Generation() const noexcept;
 
 private:
     struct NodeAdded
@@ -144,6 +156,7 @@ private:
     uint32_t lastId{ 0 };
     uint64_t revision{ 0 };
     uint64_t graphRevision{ 0 };
+    uint64_t generation{ 0 };
 };
 
 }

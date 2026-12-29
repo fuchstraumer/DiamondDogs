@@ -6,7 +6,11 @@ The noise graph editor: nodes on a canvas, each with a live picture of its resul
 
 | File | What |
 |---|---|
-| `src/main.cpp` | The boot, the frame, the options. |
+| `src/main.cpp`, `src/LabBoot.*` | The boot and the options. |
+| `src/LabApp.*` | The frame loop, the layout of the window, and the dialogs of the system. |
+| `src/FileCommands.*` | New, open, save and quit, with the questions that prevent a loss. Knows no window and no ImGui. |
+| `src/FileBar.*` | Draws the file bar and the questions, and reads the file shortcuts. |
+| `src/ScreenCapture.*` | Writes the picture of `--capture`. |
 | `src/DocumentCanvas.*` | Joins the document to the canvas: describes the nodes, makes the edits that the canvas asks for, and has the menu that adds nodes. |
 | `src/NodeInsert.*` | Adds a node and connects it to a loose wire, as one undo step. |
 | `src/InspectorPanel.*` | The panel: the selected node, or the area of the graph when nothing is selected. |
@@ -32,6 +36,18 @@ The noise graph editor: nodes on a canvas, each with a live picture of its resul
 - **The panel draws before the canvas,** so clicking the canvas first commits a value that is being typed.
 - **The menu opens** on a right click on the empty canvas, and when a new wire is dropped there. Then it lists only the kinds that fit, and the new node's pin is aligned to the drop position.
 
+## Files
+
+A graph is one `*.noise.json` file. `modules/GraphDocument/README.md` has the format.
+
+- **Ctrl+N, O, S and Shift+S,** or the bar above the canvas. A dot after the name marks unsaved changes. Undoing back to the saved state clears it.
+- **A command waits for two UI frames,** so the panel first commits a value that is being typed. It runs outside of the ImGui frame, because a dialog of the system blocks.
+- **New, open and the close button ask** before they replace unsaved work. A run with `--frames` never asks.
+- **A file with a damaged part still opens,** as a copy without a name. The original stays as it is, and Save asks for a name.
+- **Save asks before it replaces a file that another program changed.**
+- **Unsaved work is kept** in `%LOCALAPPDATA%\DiamondDogs\NoiseLab`, at most once a second, and at once when memory is low. After a crash, the next start without `--file` offers it.
+- **Call `FrameAssembler::StartFrame()` before `Update()`.** Without it, each frame sends all earlier input to ImGui again, and after 1024 events the window takes no input.
+
 ## Images that cc can free
 
 The previews read `cc`'s images, and `cc` can free an image or a program in any frame. Four rules make that safe:
@@ -52,15 +68,17 @@ The previews bind the images as storage, because `cc` expects them in `GENERAL`.
 | `--paper-white=<nits>` | The white of the UI. At 80, the colors of a capture are the ones of the theme. |
 | `--extent=<x>` | The width of the area that the noise covers. |
 | `--select=<title>`, `--add=<kind>`, `--menu` | For captures: selects a node, adds one, opens the menu. |
+| `--file=<path>`, `--save=<path>` | Opens a graph at the start; writes it when the run ends. |
+| `--recovery=<folder>` | Keeps unsaved work there. A run with `--frames` keeps none without this option. |
 | `--edits=N` | N random edits with no cache, then undoes all of them. |
 
 **The test:** a capture after `--edits=200 --extent=6` must equal a capture with `--extent=6` alone, in every pixel, with no validation message. Planted faults: a picture that never changes, and a read of a freed image (it needs a slow GPU to show). Without rule 2, a gate that holds the GPU between the two submits shows a destroyed image view that is in use. The wrong order of the values shows the same, in about one of two runs.
 
-`noise_lab_tests` covers the edits, the panel and the insertion with no window.
+`noise_lab_tests` covers the edits, the panel, the insertion and the file commands with no window.
 
 ## Not Yet
 
-- Save and load.
-- A typed value stops at the end of its slider, also where the node allows more.
+- A list of recent files.
+- A typed value stops at the end of its slider if the parameter has no range of its own.
 - The previews show -1 as black and 1 as white. A result outside of that, such as the distances of `Cellular`, is cut off.
 - 128 pictures at most. Every complete node runs, also outside of the view.

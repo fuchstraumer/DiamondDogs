@@ -7,6 +7,9 @@ set(NOISE_LAB_TEST_SOURCES
     test_main.cpp
     test_noise_lab.cpp
     "${GRAPH_DOCUMENT_TEST_DIR}/test_document_kinds.cpp"
+    test_file_commands.cpp
+    "${NOISE_LAB_SOURCE_DIR}/FileBar.cpp"
+    "${NOISE_LAB_SOURCE_DIR}/FileCommands.cpp"
     "${NOISE_LAB_SOURCE_DIR}/InspectorPanel.cpp"
     "${NOISE_LAB_SOURCE_DIR}/NodeInsert.cpp"
     "${NOISE_LAB_SOURCE_DIR}/ParameterEdits.cpp"

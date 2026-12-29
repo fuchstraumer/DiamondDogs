@@ -11,6 +11,7 @@ set(EDITOR_UI_HEADERS
     "${CMAKE_CURRENT_SOURCE_DIR}/include/CanvasGeometry.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/NodeCanvas.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/SearchMenu.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/include/AskDialog.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/UiText.hpp"
 )
 
@@ -27,6 +28,7 @@ set(EDITOR_UI_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/src/CanvasGeometry.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/NodeCanvas.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/SearchMenu.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/AskDialog.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/UiText.cpp"
 )
 

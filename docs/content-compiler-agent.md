@@ -40,7 +40,7 @@ Do not copy those documents here. `docs/audit.md` gets one pointer line per sess
 - **Design scope can grow; build scope needs a consumer** (her words on 2026-11-06, in the plan section "Beyond
   content"). Since 2026-12-28 the first consumer is the noise graph editor (section 11). PlanetGen's long runs come later.
 
-## 3. State (2026-12-28, on the laptop, branch `workstream1` at `68ccd270`)
+## 3. State (2026-12-28, on the laptop, branch `workstream1` at `4d04c938`)
 
 ### Resume here
 
@@ -50,24 +50,13 @@ Do not copy those documents here. `docs/audit.md` gets one pointer line per sess
    - `LiveGraph::Refusal()` keeps the reason of a refusal until an edit works. A refused graph is not tried again without an edit.
    - `GpuProgramHold` is a counted handle (`IsValid()`, `Id()`). Destroy every hold, so also every `GpuGraphBinder`, before the `GpuBatch`.
    - A program's shape is its GPU nodes only (`HISTORY.md`, CC-GPU-08).
-1. **Build step 3 of NoiseLab: save, load and autosave.** She said on 2026-12-28: "when you come back, we'll proceed wth step 3 of the core noiselab work, since getting all of this shored up will make the complexplanet demo easier". Step 1 is
-   committed (`68ccd270`), and step 2 with the Curator's fixes is staged by her: check `git log`, and apply review notes first if she has some. Facts and proposals (checked by reading, nothing is built):
-   - **What `cc` has:** `ReadGraphJson` and `WriteGraphJson` (schema `cc.AuthoredGraph` v1: names, kinds, params, edges; it accepts unfinished graphs), `SaveGraphFile` (atomic: the file is always the old one or the whole new one), and
-     `GraphAutosave` (once a second, `SaveNow` at exit). None of them knows positions, node ids, graph settings or the view.
-   - **Proposal: the document gets its own file format, in `modules/GraphDocument`,** and `cc`'s schema stays as it is. A saved document is editing-domain data, as is a position. It stores nodes (id, kind, params, position), wires, and settings,
-     with a schema name and a version. The view and the selection are not part of the graph: leave them out, and fit the view after a load. Reuse the atomic write; `GraphAutosave` takes a `cc::GraphFile`, so it needs a form that takes text.
-   - **Text that diffs well** (she values this): a fixed order (by id), one node in a few lines, no churn in files that did not change. Test: load then save gives the same bytes.
-   - **Rules to decide while building:** a load makes a new document (ids kept, `lastId` continues, undo empty); an unknown kind, a missing field or a refused wire must give a message and must not lose the rest of the file silently;
-     a NaN parameter is legal in a document but has no JSON form; an open step (a drag) is not saved half done; the pictures and `LiveGraph` must follow a change of the whole document.
-   - **In the app:** Ctrl+S, Ctrl+O, Ctrl+N, a `--file=` option, the file name and an unsaved mark on screen, a warning before unsaved work is lost, and an autosave beside the file that is offered after a crash. `CheckMemory` pressure calls
-     `SaveNow` (section 9). An open dialog is platform code: it goes through PlatformSystem, not into the app.
-   - **Tests:** round trips of random documents (`RandomEditTest` has a generator), damaged and older files, planted faults, then `lab.ps1` and `lab-stress.ps1`. A capture after save and load must equal the one before.
-   - **The goal after it: the `complexplanet` demo** (section 12). She does not want to rush it. She likes it as the goal because it does not depend on PlanetGen.
-   - **Questions that she did not answer yet. None blocks step 3:** (a) the finest detail of the demo, in metres a texel; (b) a globe to fly around, or a map with a zoom (I would pick the globe); (c) does she still have the settings of her own
-     `complexplanet` picture; (d) was there more after the cut in the Curator's text (`ImGuiLoomRenderer`, `Attach()`). Ask (a) and (b) when the sphere work starts.
-   - **Known from step 2:** previews cut off values outside -1 to 1; wires can pass behind nodes; a typed value stops at the end of its slider; a right click on a node does nothing; `ResourceContext::Tick` drops values after the fourth without a word
-     (RhiResources is another agent's, and I told her).
-   - **The style rules changed** (`.github/copilot-instructions.md`, "ASD-STE100 lite"): normal technical words, no storybook phrases ("goes away", "hears of it"). Read that section before writing docs or comments.
+1. **NoiseLab step 3 (save, load, recovery) is built and tested (2026-12-28).** She staged most of it while it was in progress. Check `git log`, and apply review notes first if she has some.
+   - **Her naming rule (2026-12-28):** a constructor parameter that would shadow a member takes a `_` prefix. It is in the style file. Older constructors still have the old form.
+   - **The Curator's rewrite (`4d04c938`) left out `FrameAssembler::StartFrame()`.** All input was sent again in each frame. Fixed in `LabApp`; `lab-files.ps1` finds it. `docs/curator-field-guide.md`, CFG-ARCH-01, does not name that call.
+   - **Next, the goal: the `complexplanet` demo** (section 12, order from 2: the sphere domain). She does not want to rush it. Ask then: (a) the finest detail in metres a texel; (b) a globe or a map (I would pick the globe); (c) does she
+     still have the settings of her `complexplanet` picture; (d) was there more after the cut in the Curator's text (`ImGuiLoomRenderer`, `Attach()`).
+   - **Known:** previews cut off values outside -1 to 1; wires can pass behind nodes; a right click on a node does nothing; `cc::GraphAutosave` has no user; `ResourceContext::Tick` drops values after the fourth without a word.
+   - **Writing style:** `.github/copilot-instructions.md`, "ASD-STE100 lite". Read it before docs or comments.
 2. **Keep the two domains apart (her rule, 2026-12-28).** The document is the editing domain, and `cc` is the runtime. One transform with a fixed order is between them (`modules/GraphDocument/README.md`). I wanted
    to change the runtime for a need of the editor, and she caught it: "It's the same philosophy we already wrote `cc` for, you goofball!" Ask first whether the UI layer can do it.
 3. **Do not design or touch the store ("The Truth").** She has no time for it now. It matters when there is a real game editor with saved levels and asset types.
@@ -86,7 +75,7 @@ Do not copy those documents here. `docs/audit.md` gets one pointer line per sess
 
 - A new state of a row: add the struct with `IsUnfinished` and `Shown`, add it to the variant in `RowState`, and add its moves to `k_IsLegalMove`.
 - An app keeps the `IngestResult` while its graph is open. Without it, the recipes and the commits of the graph end.
-- NoiseLab calls `CheckMemory`. No app calls `GraphAutosave` yet.
+- NoiseLab calls `CheckMemory`. It keeps unsaved work with `graphdoc::RecoveryFolder`, and not with `GraphAutosave`.
 
 ### Who does what
 
@@ -195,6 +184,7 @@ Keys (encoding version 2), recipes, ingestion, several outputs per kind, the exe
 - **The laptop has a slow mode** (about five times slower, probably its power profile). `planet_patch_tests` takes 3.5 s in the fast one and 19 s in the slow one. Look at that number before you
   look for a regression.
 - `lab.ps1 [-Name x] [-Frames n] [-NoBuild] [-Extra ...]`: builds and runs NoiseLab in a window and prints the path of the capture. `lab-stress.ps1 [-Rounds n] [-Edits n]`: random edits beside `ImGuiTest --stress`, and a comparison of the pictures.
+- `lab-files.ps1`: drives a real NoiseLab window with messages: crash, restore, close, save, the shortcuts, the Open dialog (40 s). `units.ps1 [-Only platform_system]`: the small suites at once.
 - `faults.cmd lab [names]`: canvas, Inspector, menu, edits, and the readers of `GpuBatch` (30 faults, 40 s). `faults.cmd retire`: NoiseLab with a held GPU, for the order in which images go (40 s, run it twice; it opens windows).
 - `wire-edit/`: the measurement of section 11, step 1. `both.ps1 <out folder>` compiles `measure.cpp` in Release and Debug beside the tree (5 s). Run `measure.exe` alone: GPU timings disturb each other.
   `MEASURE_PLANT=1` with `MEASURE_VALIDATE=1` must print a validation message. That works in Debug only: Release has no validation.
@@ -222,6 +212,9 @@ counts validation messages.
   to prove it still reproduces the version-1 keys before you trust its new output.
 
 ## 5. Log
+
+- **2026-12-28, NoiseLab step 3.** The format, `DocumentFile`, `RecoveryFolder`, file dialogs, the bar and the questions. **Tests with simulated input did not see that a real window took no input after 1024 events: drive the real window too.** A test with 1000
+  nodes found an 86 s load. No MSVC or Release build.
 
 - **2026-12-28, NoiseLab step 2 and a review.** The review found that rule 2 of the previews was broken: `ResourceContext::Tick` reads four values, and the app's came after those of the batch. My note "no fault proves this" was the sign,
   and I had left it. **When no fault can break a rule, first check that the rule holds.** I did not take one advice (an empty `Ready` once the work is finished): that wait is the only GPU dependency. Every fault of `lab` was caught.

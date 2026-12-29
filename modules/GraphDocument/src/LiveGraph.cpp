@@ -30,6 +30,7 @@ std::vector<cc::Diagnostic> LiveGraph::Update(const GraphDocument& document, cc:
     // Record the revision even on refusal so subsequent frames do not repeatedly fail the same graph.
     lastRevision = document.GraphRevision();
     lastTransience = transience;
+    const bool isNewContent = std::exchange(lastGeneration, document.Generation()) != document.Generation();
 
     RuntimePart part = ExtractRuntimePart(document);
     std::expected<cc::IngestResult, std::vector<cc::Diagnostic>> ingest =
@@ -37,9 +38,7 @@ std::vector<cc::Diagnostic> LiveGraph::Update(const GraphDocument& document, cc:
 
     if (!ingest.has_value())
     {
-        lastRefusal = std::move(ingest.error());
-
-        return lastRefusal;
+        return refuse(std::move(ingest.error()), isNewContent);
     }
 
     // Always notify the binder—even for an empty runtime part—so it releases any previously held GPU program.
@@ -49,9 +48,7 @@ std::vector<cc::Diagnostic> LiveGraph::Update(const GraphDocument& document, cc:
 
         if (!refused.empty())
         {
-            lastRefusal = std::move(refused);
-
-            return lastRefusal;
+            return refuse(std::move(refused), isNewContent);
         }
     }
 
@@ -62,7 +59,7 @@ std::vector<cc::Diagnostic> LiveGraph::Update(const GraphDocument& document, cc:
     for (size_t index = 0; index < part.Nodes.size(); ++index)
     {
         const NodeId node = part.Nodes[index];
-        const auto existing = roots.find(node);
+        const auto existing = isNewContent ? roots.end() : roots.find(node);
         std::unique_ptr<cc::Root> root = existing != roots.end() ? std::move(existing->second) :
                                                                    std::make_unique<cc::Root>(*executor);
         root->Retarget(ingest->NodeRecipes[index], transience);
@@ -74,6 +71,20 @@ std::vector<cc::Diagnostic> LiveGraph::Update(const GraphDocument& document, cc:
     open = std::move(*ingest);
 
     return {};
+}
+
+std::vector<cc::Diagnostic> LiveGraph::refuse(std::vector<cc::Diagnostic> diagnostics, bool is_new_content)
+{
+    lastRefusal = std::move(diagnostics);
+
+    if (is_new_content)
+    {
+        roots.clear();
+        open = cc::IngestResult{};
+        problems.clear();
+    }
+
+    return lastRefusal;
 }
 
 std::span<const NodeProblem> LiveGraph::Problems() const noexcept

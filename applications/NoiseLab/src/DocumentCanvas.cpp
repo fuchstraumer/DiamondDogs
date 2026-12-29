@@ -47,17 +47,17 @@ namespace
     };
 }
 
-DocumentCanvas::DocumentCanvas(graphdoc::GraphDocument& document, ParameterEdits& parameter_edits,
-                               const graphdoc::LiveGraph& live, const cc::Executor& executor,
-                               const PreviewAtlas& previews, uint64_t atlas_texture) :
-    document{ &document },
+DocumentCanvas::DocumentCanvas(graphdoc::GraphDocument& _document, ParameterEdits& parameter_edits,
+                               const graphdoc::LiveGraph& _live, const cc::Executor& _executor,
+                               const PreviewAtlas& _previews, uint64_t atlas_texture) :
+    document{ &_document },
     parameterEdits{ &parameter_edits },
-    live{ &live },
-    executor{ &executor },
-    previews{ &previews },
+    live{ &_live },
+    executor{ &_executor },
+    previews{ &_previews },
     atlasTexture{ atlas_texture }
 {
-    const cc::KindRegistry& kinds = document.Kinds();
+    const cc::KindRegistry& kinds = _document.Kinds();
     kindNames.reserve(kinds.Count());
     menuOrder.reserve(kinds.Count());
 

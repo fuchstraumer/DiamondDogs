@@ -3,6 +3,7 @@
 #define DIAMOND_DOGS_NOISE_LAB_LAB_APP_HPP
 #include "DocumentCanvas.hpp"
 #include "Executor.hpp"
+#include "FileCommands.hpp"
 #include "GpuGraphBinder.hpp"
 #include "GraphDocument.hpp"
 #include "ImGuiLoomRenderer.hpp"
@@ -19,6 +20,8 @@
 #include "async/Scheduler.hpp"
 #include <chrono>
 #include <cstdint>
+#include <expected>
+#include <filesystem>
 #include <optional>
 #include <string>
 
@@ -55,6 +58,25 @@ struct LabOptions
     std::string SelectedTitle;
     std::string AddedKind;
     bool OpensMenu{ false };
+    std::filesystem::path FilePath;
+    // Saves here when the app ends.
+    std::filesystem::path SavePath;
+    // Where changed work is kept for a crash. Empty keeps nothing.
+    std::filesystem::path RecoveryPath;
+};
+
+/** The dialogs of the system. */
+class SystemFilePicker final : public FilePicker
+{
+public:
+    explicit SystemFilePicker(PlatformWindowSystem& _window) noexcept;
+
+    [[nodiscard]] std::expected<std::filesystem::path, PickResult> PickOpen(const std::filesystem::path& folder) override;
+    [[nodiscard]] std::expected<std::filesystem::path, PickResult> PickSave(const std::filesystem::path& folder,
+                                                                            const std::filesystem::path& name) override;
+
+private:
+    PlatformWindowSystem* window{ nullptr };
 };
 
 /** Interactive NoiseLab frame loop owning the editing session, UI panels, preview atlas, and input ingress. */
@@ -68,7 +90,7 @@ public:
     LabApp(const LabApp&) = delete;
     LabApp& operator=(const LabApp&) = delete;
 
-    // Runs until the window closes or FrameLimit is reached; returns false on frame failure.
+    // Runs until the author quits or FrameLimit is reached; returns false on a failure.
     [[nodiscard]] bool Run();
     // Drains all active content runs and unregisters the reader graph. Call after WaitDeviceIdle(), while batch and
     // graph still exist.
@@ -89,6 +111,15 @@ private:
         std::optional<graphdoc::LiveGraph> Live;
     };
 
+    [[nodiscard]] bool openStartFile();
+    [[nodiscard]] bool runFrames();
+    // Returns true when the loop must end. Asks about unsaved work first.
+    [[nodiscard]] bool handleClose();
+    // Runs a file command when the panel has committed the value that the author was typing.
+    void runPendingCommand();
+    void followDocument();
+    void drawFileBar(const ImGuiViewport& viewport, float width, float height);
+    void drawQuestion();
     void applyExtent();
     void editAtRandom();
     void tickResources(uint64_t reader_value);
@@ -115,6 +146,8 @@ private:
     Session session;
     graphdoc::GraphDocument document;
     ParameterEdits parameterEdits;
+    SystemFilePicker filePicker;
+    FileCommands files;
     InspectorPanel inspectorPanel;
     DocumentCanvas documentCanvas;
     dd::ui::UiTheme theme;
@@ -132,6 +165,13 @@ private:
     int32_t framesSinceEdit{ 0 };
     bool hasUndoneEdits{ false };
     bool hasAppliedViewOptions{ false };
+    std::optional<FileCommand> pendingCommand;
+    // UI frames since the command was given. The panel needs one to commit its value.
+    int32_t pendingFrames{ 0 };
+    std::optional<int32_t> pendingAnswer;
+    uint64_t shownGeneration{ 0 };
+    std::string shownTitle;
+    bool hasDrawnQuestion{ false };
 };
 
 }

@@ -117,6 +117,7 @@ namespace dd::ui
         // Pan and zoom move the canvas under the cursor; refresh canvas-space mouse before drawing.
         input.Mouse = view.ToCanvas(input.MousePixel, input.AreaMin, input.Scale);
         drawGraph(graph, host, input);
+        released = Idle{};
     }
 
     void NodeCanvas::FitNextFrame() noexcept
@@ -368,6 +369,9 @@ namespace dd::ui
 
         const MoveSelection finished = move;
         interaction = Idle{};
+        // rounded as the request is, so the next frame shows the same place
+        released = MoveSelection{ .Start = finished.Start,
+                                  .Offset = { std::round(finished.Offset.X), std::round(finished.Offset.Y) } };
 
         if (finished.HasMoved)
         {
@@ -428,8 +432,10 @@ namespace dd::ui
         }
         else if (is_released)
         {
+            const DragWire finished = drag;
             interaction = Idle{};
-            finishWire(graph, host, input, drag);
+            released = finished;
+            finishWire(graph, host, input, finished);
         }
     }
 
@@ -486,8 +492,9 @@ namespace dd::ui
         outputConnectedMasks.assign(graph.Nodes.size(), 0u);
 
         // Active drags only offset visual positions; the host receives one request on release.
-        const MoveSelection* const move = std::get_if<MoveSelection>(&interaction);
-        const DragWire* const wireDrag = std::get_if<DragWire>(&interaction);
+        const Interaction& shownDrag = std::holds_alternative<Idle>(released) ? interaction : released;
+        const MoveSelection* const move = std::get_if<MoveSelection>(&shownDrag);
+        const DragWire* const wireDrag = std::get_if<DragWire>(&shownDrag);
         const auto shownNode = [this, move](const CanvasNode& node)
         {
             CanvasNode shown = node;

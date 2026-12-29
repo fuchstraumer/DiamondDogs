@@ -84,6 +84,14 @@ void PreviewAtlas::Destroy()
 void PreviewAtlas::Update(const graphdoc::GraphDocument& document, const graphdoc::LiveGraph& live,
                           const cc::Executor& executor, const cc::GpuBatch& batch)
 {
+    if (shownGeneration != document.Generation())
+    {
+        // the ids of these pictures are other nodes now
+        shownGeneration = document.Generation();
+        tiles.clear();
+        ++revision;
+    }
+
     for (auto iter = tiles.begin(); iter != tiles.end();)
     {
         if (document.Find(iter->first) == nullptr)

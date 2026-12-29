@@ -1,3 +1,4 @@
+#include "DocumentJson.hpp"
 #include "Executor.hpp"
 #include "GraphDocument.hpp"
 #include "KindRegistry.hpp"
@@ -555,6 +556,17 @@ namespace
         }
     }
 
+    // The text does not depend on the edits that made the document, and reading it back loses nothing.
+    void CompareWithItsFile(const GraphDocument& document, const cc::KindRegistry& registry)
+    {
+        const std::string text = graphdoc::WriteDocumentJson(document).value();
+        const graphdoc::DocumentRead read = graphdoc::ReadDocumentJson(text, registry, graphdoc::GraphSettings{});
+        ASSERT_TRUE(read.Document.has_value());
+        EXPECT_TRUE(read.Problems.empty()) << read.Problems.front().Message;
+        EXPECT_EQ(TextOf(*read.Document), TextOf(document));
+        EXPECT_EQ(graphdoc::WriteDocumentJson(*read.Document).value(), text);
+    }
+
     class RandomEditTest : public ::testing::TestWithParam<uint32_t>
     {
     };
@@ -586,6 +598,7 @@ TEST_P(RandomEditTest, EveryNodeShowsWhatANewSessionShows)
         {
             session.TickUntilIdle();
             CompareWithNewSession(document, session, registry, counts);
+            CompareWithItsFile(document, registry);
         }
     }
 

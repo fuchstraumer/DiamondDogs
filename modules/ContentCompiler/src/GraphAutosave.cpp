@@ -1,16 +1,12 @@
 #include "GraphAutosave.hpp"
 #include "ContentDiagnostic.hpp"
 #include "GraphJson.hpp"
-#include "MoveIntoPlace.hpp"
-#include "WriteWholeFile.hpp"
-#include <array>
+#include "TextFile.hpp"
 #include <cstdint>
 #include <expected>
 #include <filesystem>
 #include <format>
-#include <span>
 #include <string>
-#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -26,18 +22,11 @@ std::vector<Diagnostic> SaveGraphFile(const std::filesystem::path& path, const G
         return text.error();
     }
 
-    // always the same name, so a file that a crash left is replaced by the next save
-    std::filesystem::path unfinished = path;
-    unfinished += ".part";
-    const std::array parts{ detail::FilePart{ .Offset = 0, .Bytes = std::as_bytes(std::span{ *text }) } };
-
-    if (detail::WriteWholeFile(unfinished, text->size(), parts) && detail::MoveIntoPlace(unfinished, path))
+    if (ReplaceTextFile(path, *text))
     {
         return {};
     }
 
-    std::error_code ignored;
-    std::filesystem::remove(unfinished, ignored);
     // path::string() throws on some characters under Windows code pages
     const std::u8string pathText = path.generic_u8string();
 

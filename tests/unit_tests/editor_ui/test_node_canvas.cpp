@@ -122,6 +122,22 @@ namespace
             Frame();
         }
 
+        // How much the last frame drew inside this rectangle, without the dots of the background.
+        static int32_t DrawnIn(const Rect& area)
+        {
+            int32_t count = 0;
+
+            for (const ImDrawVert& vertex : ImGui::FindWindowByName("Canvas")->DrawList->VtxBuffer)
+            {
+                count += vertex.pos.x > area.MinX && vertex.pos.x < area.MaxX && vertex.pos.y > area.MinY &&
+                                 vertex.pos.y < area.MaxY && vertex.col != MakeEditorTheme().Colors.LineWeak
+                             ? 1
+                             : 0;
+            }
+
+            return count;
+        }
+
         CanvasPoint Pin(size_t node, PinSide side, int32_t index) const
         {
             return PinPosition(nodes[node], side, index);
@@ -416,4 +432,38 @@ TEST_F(NodeCanvasTest, ANewWireOnTheEmptyCanvasAsksForAMenu)
     const MenuRequest* const click = OnlyRequest<MenuRequest>();
     ASSERT_NE(click, nullptr);
     EXPECT_FALSE(click->WireFrom.has_value());
+}
+
+TEST_F(NodeCanvasTest, AMovedNodeDoesNotJumpBackInTheFrameOfTheRelease)
+{
+    const Rect oldPlace = NodeBounds(nodes[0]);
+    const Rect newPlace{ oldPlace.MinX + 200.0f, oldPlace.MinY + 350.0f, oldPlace.MaxX + 200.0f, oldPlace.MaxY + 350.0f };
+    ASSERT_GT(DrawnIn(oldPlace), 0);
+    ASSERT_EQ(DrawnIn(newPlace), 0);
+    const CanvasPoint grip{ oldPlace.MinX + 20.0f, oldPlace.MinY + 8.0f };
+    // the last frame is the one of the release, and the nodes still have their old positions
+    Drag(grip, { grip.X + 200.0f, grip.Y + 350.0f }, 0);
+    ASSERT_NE(OnlyRequest<MoveNodesRequest>(), nullptr);
+    EXPECT_EQ(DrawnIn(oldPlace), 0);
+    EXPECT_GT(DrawnIn(newPlace), 0);
+    EXPECT_FALSE(canvas.IsDragging());
+
+    // the application did not make the move, so the canvas shows what it describes
+    Frame();
+    EXPECT_GT(DrawnIn(oldPlace), 0);
+    EXPECT_EQ(DrawnIn(newPlace), 0);
+}
+
+TEST_F(NodeCanvasTest, ADroppedWireStaysInTheFrameOfTheRelease)
+{
+    const CanvasPoint from = Pin(0, PinSide::Output, 0);
+    const CanvasPoint to = Pin(2, PinSide::Input, 0);
+    // the middle of the wire, where no node is
+    const Rect middle{ from.X + 20.0f, 0.0f, to.X - 20.0f, 700.0f };
+    ASSERT_EQ(DrawnIn(middle), 0);
+    Drag(from, to, 0);
+    ASSERT_NE(OnlyRequest<ConnectRequest>(), nullptr);
+    EXPECT_GT(DrawnIn(middle), 0);
+    Frame();
+    EXPECT_EQ(DrawnIn(middle), 0);
 }

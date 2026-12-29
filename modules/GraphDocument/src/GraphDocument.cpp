@@ -43,6 +43,8 @@ std::string_view ToString(EditResult result) noexcept
         return "NoSuchWire";
     case EditResult::WrongParamsType:
         return "WrongParamsType";
+    case EditResult::IdNotFree:
+        return "IdNotFree";
     }
 
     return "Invalid";
@@ -95,6 +97,34 @@ std::expected<NodeId, EditResult> GraphDocument::AddNode(std::string_view kind_n
     recordDelta(NodeAdded{ .Id = id }, true);
 
     return id;
+}
+
+EditResult GraphDocument::RestoreNode(NodeId node, std::string_view kind_name, cc::ParamsBox params,
+                                      CanvasPosition position)
+{
+    const std::optional<cc::KindId> kind = registry->Find(kind_name);
+
+    if (!kind.has_value())
+    {
+        return EditResult::UnknownKind;
+    }
+
+    if (params.TypeIdentity() != registry->Ops(*kind).ParamsType)
+    {
+        return EditResult::WrongParamsType;
+    }
+
+    if (!node.IsValid() || node.Value > k_MaxRestoredId || indexOf(node).has_value())
+    {
+        return EditResult::IdNotFree;
+    }
+
+    const auto insertAt = std::ranges::lower_bound(nodes, node, {}, &DocumentNode::Id);
+    nodes.insert(insertAt, DocumentNode{ .Id = node, .Kind = *kind, .Params = std::move(params), .Position = position });
+    lastId = std::max(lastId, node.Value);
+    recordDelta(NodeAdded{ .Id = node }, true);
+
+    return EditResult::Success;
 }
 
 EditResult GraphDocument::RemoveNode(NodeId node)
@@ -200,6 +230,11 @@ const cc::ParamsBox& GraphDocument::Settings() const noexcept
     return settings.Value;
 }
 
+std::string_view GraphDocument::ReplacedField() const noexcept
+{
+    return settings.ReplacedField;
+}
+
 cc::ParamsBox GraphDocument::RuntimeParamsOf(const DocumentNode& node) const
 {
     return settings.Apply != nullptr ? settings.Apply(node.Params, settings.Value) : node.Params;
@@ -267,6 +302,22 @@ EditResult GraphDocument::Disconnect(NodeId to, std::string_view slot)
     recordDelta(WireChanged{ .Previous = removed, .Current = std::nullopt }, true);
 
     return EditResult::Success;
+}
+
+void GraphDocument::ReplaceWith(GraphDocument other)
+{
+    assert(!isStepOpen && "close the current step before calling ReplaceWith()");
+    assert(other.registry == registry && "both documents must use the same registry");
+    assert(other.settings.Value.TypeIdentity() == settings.Value.TypeIdentity() && "both documents need the same settings type");
+
+    nodes = std::move(other.nodes);
+    wires = std::move(other.wires);
+    settings.Value = std::move(other.settings.Value);
+    lastId = other.lastId;
+    undoSteps.clear();
+    redoSteps.clear();
+    ++generation;
+    afterChange(true);
 }
 
 void GraphDocument::BeginStep()
@@ -383,6 +434,11 @@ uint64_t GraphDocument::GraphRevision() const noexcept
     return graphRevision;
 }
 
+uint64_t GraphDocument::Generation() const noexcept
+{
+    return generation;
+}
+
 void GraphDocument::recordDelta(EditDelta delta, bool changes_graph)
 {
     if (isStepOpen)
@@ -438,6 +494,9 @@ void GraphDocument::recordDelta(EditDelta delta, bool changes_graph)
 
 void GraphDocument::afterChange(bool changes_graph) noexcept
 {
+    // here and not in indexOf(), which runs for each wire of a cycle check
+    assert(std::ranges::is_sorted(nodes, {}, &DocumentNode::Id) && "nodes must remain sorted by NodeId");
+
     ++revision;
 
     if (changes_graph)
@@ -562,8 +621,6 @@ GraphDocument::EditDelta GraphDocument::applyAndInvertDelta(EditDelta delta)
 
 std::optional<size_t> GraphDocument::indexOf(NodeId node) const noexcept
 {
-    assert(std::ranges::is_sorted(nodes, {}, &DocumentNode::Id) && "nodes must remain sorted by NodeId");
-
     const auto found = std::ranges::lower_bound(nodes, node, {}, &DocumentNode::Id);
 
     if (found == nodes.end() || found->Id != node)
@@ -604,7 +661,10 @@ std::expected<Wire, EditResult> GraphDocument::resolve(const Wire& wire) const
         return std::unexpected(fit);
     }
 
-    if (reads(wire.From, wire.To))
+    // A loop needs a wire out of To. Most wires of a file, and every wire into a new node, end the check here.
+    const bool canLoop = wire.From == wire.To || std::ranges::contains(wires, wire.To, &Wire::From);
+
+    if (canLoop && reads(wire.From, wire.To))
     {
         return std::unexpected(EditResult::WouldMakeCycle);
     }
