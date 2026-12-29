@@ -23,7 +23,8 @@ std::vector<cc::Diagnostic> GpuGraphBinder::Open(const cc::AuthoredGraph& graph,
         return std::move(opened.error());
     }
 
-    // Only GpuBatch::Tick() removes programs, so the old one stays until the roots have the new recipes.
+    // Only GpuBatch::Tick() evicts closed programs, so replacing the hold here keeps the previous program alive
+    // until LiveGraph finishes retargeting its roots.
     program = std::move(*opened);
 
     return {};

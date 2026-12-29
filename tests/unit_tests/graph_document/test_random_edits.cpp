@@ -11,7 +11,6 @@
 #include <format>
 #include <limits>
 #include <map>
-#include <memory>
 #include <optional>
 #include <ostream>
 #include <random>
@@ -276,16 +275,16 @@ namespace
     {
         std::string text;
 
-        for (const std::shared_ptr<const graphdoc::DocumentNode>& node : document.Nodes())
+        for (const graphdoc::DocumentNode& node : document.Nodes())
         {
-            text += std::format("{} {} at {} {}", node->Id.Value, node->Kind.Value, node->Position.X, node->Position.Y);
+            text += std::format("{} {} at {} {}", node.Id.Value, node.Kind.Value, node.Position.X, node.Position.Y);
 
-            if (const doctest::NumberParams* const number = node->Params.As<doctest::NumberParams>())
+            if (const doctest::NumberParams* const number = node.Params.As<doctest::NumberParams>())
             {
                 text += std::format(" value {} {}", number->Value, number->Scale);
             }
 
-            if (const doctest::ScaleParams* const scale = node->Params.As<doctest::ScaleParams>())
+            if (const doctest::ScaleParams* const scale = node.Params.As<doctest::ScaleParams>())
             {
                 text += std::format(" scale {} {}", scale->Factor, scale->Bias);
             }
@@ -317,7 +316,7 @@ namespace
 
         for (size_t index = source.Nodes().size(); index-- > 0;)
         {
-            const graphdoc::DocumentNode& node = *source.Nodes()[index];
+            const graphdoc::DocumentNode& node = source.Nodes()[index];
             const NodeId id = copy.AddNode(KindNameOf(source, node), node.Position).value();
             EXPECT_EQ(copy.SetParams(id, node.Params), EditResult::Success);
             ids[node.Id] = id;
@@ -438,7 +437,7 @@ namespace
         {
             const auto nodes = document->Nodes();
 
-            return nodes.empty() ? NodeId{} : nodes[static_cast<size_t>(Pick(static_cast<int32_t>(nodes.size())))]->Id;
+            return nodes.empty() ? NodeId{} : nodes[static_cast<size_t>(Pick(static_cast<int32_t>(nodes.size())))].Id;
         }
 
         void editOnce(EditCounts& counts)
@@ -547,12 +546,12 @@ namespace
         fresh.TickUntilIdle();
         DirectResults direct{ document };
 
-        for (const std::shared_ptr<const graphdoc::DocumentNode>& node : document.Nodes())
+        for (const graphdoc::DocumentNode& node : document.Nodes())
         {
-            const NodeResult result = session.ResultOf(node->Id);
+            const NodeResult result = session.ResultOf(node.Id);
             ++counts.Compared[result.Is];
-            EXPECT_EQ(result, direct.Of(node->Id)) << "node " << node->Id.Value << " of\n" << TextOf(document);
-            EXPECT_EQ(result, fresh.ResultOf(ids.at(node->Id))) << "node " << node->Id.Value << " in a new session";
+            EXPECT_EQ(result, direct.Of(node.Id)) << "node " << node.Id.Value << " of\n" << TextOf(document);
+            EXPECT_EQ(result, fresh.ResultOf(ids.at(node.Id))) << "node " << node.Id.Value << " in a new session";
         }
     }
 

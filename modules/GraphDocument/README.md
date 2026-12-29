@@ -1,63 +1,75 @@
 # GraphDocument (`graphdoc`)
 
-The graph as its author edits it, and the one-way handover to the content compiler (`cc`). No UI, no RHI. The names of the module and the namespace are working names.
+Editable authored node-graph layer and one-way runtime projection into `ContentCompiler` (`cc`). Depends on `content_compiler` only (no UI, no RHI). Module and namespace names are working names.
 
-## Two Domains
+---
 
-| | Editing: `GraphDocument` | Runtime: `cc` |
+## Domain Split
+
+| | Editing (`GraphDocument`) | Runtime (`cc`) |
 |---|---|---|
-| Holds | nodes with stable ids and positions, wires, undo steps | recipes, runs, results |
-| May be unfinished | yes: slots can be open | no: `Ingest` refuses the graph |
-| Made for | quick checks and undo | sharing, caching, running |
+| Owns | Nodes with stable IDs and canvas positions, wires, delta undo stack | Deduplicated recipes, execution state, cached artifacts |
+| Incomplete graphs | Allowed (open required slots, NaN parameters) | Rejected by `Ingest` |
+| Optimized for | Fast edit validation, drag coalescing, and undo/redo | Content-addressed deduplication, caching, and async execution |
 
-**`cc` knows nothing of the editor. An editor writes only to the document.** Data goes one way, in a fixed order:
+**`cc` knows nothing about the editor; editors mutate only `GraphDocument`.** Data flows one way:
 
 ```
-GraphDocument -> ExtractRuntimePart -> cc::Ingest -> GraphBinder::Open -> one cc::Root for each complete node
-                 complete part, and    the second,   a GPU program
-                 a reason for each     independent   (GpuGraphBinder)
-                 other node            check
+GraphDocument -> ExtractRuntimePart -> cc::Ingest -> GraphBinder::Open -> one cc::Root per complete node
+                 complete subgraph     independent   GPU program bind     live evaluation handles
+                 + NodeProblem list    validation    (GpuGraphBinder)
 ```
 
-Put a new need of the editor in the document or in the transform. Change `cc` only when the runtime itself must do something new.
+Keep editor-specific state in `GraphDocument` or `ExtractRuntimePart`; change `cc` only when the runtime itself needs a new capability.
 
-## Files
+---
+
+## Technical Layout
 
 | Path | Responsibility |
 |---|---|
-| `include/GraphDocument.hpp` | Edits, checks and undo. |
-| `include/RuntimePart.hpp` | `ExtractRuntimePart`: a pure function from a document to the graph that `cc` takes, and the `NodeProblem`s. |
-| `include/LiveGraph.hpp` | Runs one document in an `Executor`, and has the roots. |
-| `gpu/` (`graph_document_gpu`) | `GpuGraphBinder`: gives each graph to `cc::GpuBatch`, and keeps its program. |
+| `include/GraphDocumentTypes.hpp` | `NodeId`, `CanvasPosition`, `DocumentNode`, `Wire`, and `EditResult`. |
+| `include/GraphDocument.hpp`, `src/GraphDocument.cpp` | Contiguous node/wire storage, edit validation, $O(V + E)$ cycle checks, and delta-based undo/redo. |
+| `include/RuntimePart.hpp`, `src/RuntimePart.cpp` | `ExtractRuntimePart`: pure Kahn traversal projecting complete nodes into `cc::AuthoredGraph` and reporting `NodeProblem`s. |
+| `include/LiveGraph.hpp`, `src/LiveGraph.cpp` | One-way synchronization into `cc::Executor`, per-node `cc::Root` ownership, and refusal tracking (`Refusal()`). |
+| `gpu/` (`graph_document_gpu`) | `GpuGraphBinder`: binds each ingested graph to `cc::GpuBatch` and retains its `GpuProgramHold`. |
 
-## Rules of the Document
+---
 
-- **Wires are always valid.** `Connect` refuses a wrong slot, output, artifact kind or payload tag, and a cycle. `CheckWire` gives the same answer and changes nothing, for the time that a wire is dragged. A new wire replaces the one in its slot.
-- **An id is never used again.** An undo of a removal brings back the same id.
-- **One undo step for each edit**, or for all edits between `BeginStep` and `EndStep` (a slider drag, a removed selection). `CancelStep` takes them back. An edit that changes nothing makes no step. The newest 1000 steps stay.
-- **An undo step is a copy of the state that shares its nodes.** Nothing outside sees that, so a store can replace it later.
-- **`Revision` grows with every change, `GraphRevision` only with the ones that `cc` must hear of.** The move of a node is not one.
+## Document Invariants
 
-## In a Frame
+- **Wires are always valid and acyclic.** `Connect` rejects invalid nodes, slots, outputs, artifact-kind mismatches, payload-tag mismatches, and cycles without mutating the document. `CheckWire` runs the same validation read-only for drag-hover feedback. Connecting to an occupied slot replaces the existing wire.
+- **Node IDs are stable and never reused.** Undoing a removal restores the node with its original `NodeId`, parameters, position, and incident wires.
+- **Delta-based undo/redo.** Every mutating edit records an invertible delta (capped at `k_MaxUndoSteps = 1000` steps). `BeginStep()` / `EndStep()` groups edits into one undo step and coalesces consecutive same-node moves or parameter drags; `CancelStep()` reverts the open step without clearing redo history. No-op edits record no step.
+- **Separate change revisions.** `Revision()` increments on every edit (including moves, undo, and redo). `GraphRevision()` increments only on changes that affect evaluation (excluding pure `MoveNode` edits and their undo/redo/cancel).
+
+---
+
+## Frame Loop
 
 ```cpp
-problems = live.Update(document, document.IsStepOpen() ? cc::Transience::Transient : cc::Transience::Committed);
+const std::vector<cc::Diagnostic> refused =
+    live.Update(document, document.IsStepOpen() ? cc::Transience::Transient : cc::Transience::Committed);
 scheduler.Tick();
 batch.Tick(dt);
 ```
 
-`Update` does nothing if the document has not changed. `RootOf(node)` is null for a node that is not complete, and `Problems()` tells why: `OpenSlot`, `NaNParameter`, or `InputNotComplete` with the node upstream to fix.
+- `Update()` is a no-op when `GraphRevision()` has not changed (unless transitioning from `Transient` to `Committed` on an unrefused revision).
+- `RootOf(node)` returns `nullptr` for incomplete nodes; `Problems()` lists each `OpenSlot`, `NaNParameter`, or `InputNotComplete` (with root upstream `Cause`).
+- When `Ingest` or `GraphBinder::Open` refuses a graph, `Update()` returns the diagnostics once and retains them in `Refusal()` until a subsequent edit succeeds; existing roots continue showing their previous outputs.
+- When all nodes are removed or become incomplete, `Update()` still calls `GraphBinder::Open` with an empty graph so `GpuGraphBinder` releases its previous `GpuProgramHold`.
 
-A refusal from `Update` is a defect or a limit of the GPU side, not a mistake of the author. The nodes then keep what they showed.
+---
 
-## Not Yet
+## Current Limitations
 
-- No save and load: positions have no place in `cc`'s graph file, and a document has no node names.
-- No `cc.Source` nodes (files).
-- Every complete node has a root, so every node runs, also one that nobody looks at.
+- No save/load bridge yet: `cc`'s JSON graph schema v1 stores string node names and `cc.Source` paths, not canvas positions.
+- No `cc.Source` file-node workflow yet.
+- Every complete node holds a `cc::Root`, so all complete nodes evaluate even if not currently visible.
+
+---
 
 ## Tests
 
-- **`graph_document_tests`:** the document, the transform and the live graph. `RandomEditTest` makes 600 random edits for each of 16 seeds while runs are in progress. Every 12 edits, each node must show what the same graph shows in a new session, and what a direct computation from the document gives. It also fails if too little was compared.
-- **`ContentGpuTest`, scenario 16:** 600 random edits with the GPU field kinds.
-- 25 planted faults, all caught. Three of them passed at first, and each got a test.
+- **`graph_document_tests`:** Unit coverage for `GraphDocument`, `ExtractRuntimePart`, and `LiveGraph`, plus `RandomEditTest` (16 seeds × 600 mid-flight edits checked every 12 edits against both a fresh `Session` with rebuilt IDs and an independent `DirectResults` oracle, across default and zero transient budgets).
+- **`ContentGpuTest` (scenario 16):** 600 random edits driving GPU field kinds end-to-end through `GraphDocument`, `LiveGraph`, and `GpuGraphBinder`.

@@ -9,7 +9,7 @@ namespace cc
 {
     class RecipeTable;
 
-    // Keeps recipes, and everything that they read, in their table. An open graph has one, in its IngestResult.
+    // Pins a set of recipes and their transitive inputs in RecipeTable while an authored graph remains open.
     class RecipeHold
     {
     public:

@@ -15,11 +15,11 @@ namespace cc
 namespace graphdoc
 {
 
-/** Gives each graph of one LiveGraph its program in a cc::GpuBatch, and keeps the program while the graph is open. */
+/** Binds each ingested graph from a LiveGraph to a cc::GpuBatch program and retains the GpuProgramHold. */
 class GpuGraphBinder final : public GraphBinder
 {
 public:
-    // Both must outlive the binder.
+    // Both dependencies must outlive this binder.
     GpuGraphBinder(cc::GpuBatch& batch, const cc::KindRegistry& registry);
 
     [[nodiscard]] std::vector<cc::Diagnostic> Open(const cc::AuthoredGraph& graph,

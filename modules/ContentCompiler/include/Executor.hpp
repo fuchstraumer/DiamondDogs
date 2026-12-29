@@ -39,8 +39,8 @@ namespace cc
     // 16 ids fit inline in SmallVector (64 B); deeper walks spill to the heap.
     using RecipeList = foundation::SmallVector<RecipeId, 16>;
 
-    // Committed takes precedence over Transient when both target the same row. A commit lasts as long as the graph of the
-    // recipe is open (IngestResult). After that, its result is like a Transient one.
+    // Committed takes precedence over Transient when both target the same row. Commits remain pinned while the
+    // recipe's graph is open (IngestResult); once closed, results degrade to Transient eviction rules.
     enum class Transience : uint8_t
     {
         Invalid = 0,
@@ -49,8 +49,7 @@ namespace cc
     };
 
     inline constexpr uint64_t k_DefaultTransientBudgetBytes{ 256ull * 1024ull * 1024ull };
-    // The transient budget counts bytes, and a result of a few bytes keeps a recipe of some hundred bytes. So there is a
-    // limit on the count too. Results of open graphs do not count.
+    // Caps unwanted cached results from closed graphs so tiny outputs cannot pin unbounded recipe metadata.
     inline constexpr int32_t k_MaxResultsOfClosedGraphs{ 4096 };
     inline constexpr std::size_t k_MinRecipesBeforeFree{ 4096 };
 
@@ -58,7 +57,7 @@ namespace cc
     class Executor final : private GpuRunListener
     {
     public:
-        // The executor frees the recipes that nothing uses, so no other executor can use the same table.
+        // Executor reclaims unused recipes, so only one Executor may bind to a RecipeTable.
         Executor(foundation::Scheduler& scheduler, const KindRegistry& registry, RecipeTable& recipes);
         // Both members of gpu must be non-null and outlive the executor.
         Executor(foundation::Scheduler& scheduler, const KindRegistry& registry, RecipeTable& recipes, GpuSeam gpu);
@@ -82,37 +81,32 @@ namespace cc
         // Excludes Ready rows cancelled before their coroutine started.
         [[nodiscard]] uint64_t RunsStarted() const noexcept;
 
-        // Limits the memory of the results that nobody wants, and frees the oldest at once if they exceed it. These
-        // are the Transient results and the ones that are on disk. A StoreUse::Disk result is written before it is freed.
+        // Sets the byte budget for unwanted freeable results (Transient and disk-backed); evicts LRU immediately if
+        // exceeded. Unsaved StoreUse::Disk results are written to disk before eviction.
         void SetTransientBudget(uint64_t bytes);
         [[nodiscard]] uint64_t UnusedTransientBytes() const noexcept;
-        // The memory of the Committed results that are not on disk. They stay while their graph is open. Visits every row.
+        // Total bytes of Committed results not yet on disk (pinned while their graphs stay open). Scans all rows.
         [[nodiscard]] uint64_t PinnedBytes() const noexcept;
 
-        // Frees each recipe that no open graph (IngestResult), no root, no run and no cached result needs, and forgets
-        // its failure. Root::Retarget() calls it when the table has doubled since the last call. A call visits every
-        // recipe. Results of closed graphs beyond the newest k_MaxResultsOfClosedGraphs are freed with their recipes.
+        // Reclaims recipes unreferenced by any RecipeHold, Root, active run, or cached output, and forgets their
+        // failure memos. Root::Retarget() triggers this automatically when the table doubles past k_MinRecipesBeforeFree.
         void FreeUnusedRecipes();
 
-        // Limits the sum of GpuMemoryBytes() over the runs in progress; other runs wait. A run on the GPU is in progress
-        // until the GPU has finished it. Without a call, the executor asks the GPU side for the memory that is available,
-        // each time that a run waits and none holds GPU memory. If nobody knows, the runs take turns. Runs that already
-        // started keep their memory when bytes is smaller.
+        // Caps total declared GpuMemoryBytes() across in-flight runs (recorded GPU runs hold budget until GPU
+        // completion). Defaults to available device-local VRAM minus reserve, or serializes runs if unavailable.
         void SetGpuMemoryBudget(uint64_t bytes);
         [[nodiscard]] uint64_t GpuMemoryInUse() const noexcept;
 
-        // Limits the sum of RamBytes() over the runs in progress. Without a call, the executor takes the RAM that is
-        // available, less an eighth of the machine's RAM, each time that a run waits and none holds RAM.
+        // Caps total declared RamBytes() across in-flight runs. Defaults to available system RAM minus 1/8 of total RAM.
         void SetRamBudget(uint64_t bytes);
         [[nodiscard]] uint64_t RamInUse() const noexcept;
 
-        // Compares the memory of the machine and of this process with what the executor can explain. Call it about once
-        // a second. While the pressure is not Normal, no new run starts and every result that nobody wants is freed.
-        // The app decides what else to do: tell the user, save, exit.
+        // Audits OS and process memory against explained allocations; call roughly once per second. Under pressure,
+        // new runs pause and unwanted freeable results are evicted. Caller decides whether to warn, save, or exit.
         MemoryReport CheckMemory();
         MemoryReport CheckMemory(const foundation::system::SystemMemory& machine,
                                  const foundation::system::ProcessMemory& process);
-        // ProcessIsLarge starts above this many unexplained bytes. The default is a quarter of the machine's RAM.
+        // Unexplained process bytes threshold for ProcessIsLarge (defaults to 1/4 of machine RAM).
         void SetUnexplainedMemoryLimit(uint64_t bytes) noexcept;
 
         [[nodiscard]] const ArtifactTable& Artifacts() const noexcept;
@@ -293,13 +287,11 @@ namespace cc
 
         // Wants the new target before releasing the old one so shared upstream rows are not cancelled.
         void Retarget(RecipeId recipe, Transience transience);
-        // Runs a failed target again, and every input that failed with it. A failure is remembered until then, also one
-        // that had a passing cause, such as too little memory. Does nothing if the target has not failed.
+        // Clears the failure memo on the target and all inputs sharing its FailureId, then restarts them.
+        // No-op if the target has not failed.
         void Retry();
-        // Gives the shown result to the caller, who owns it from then on. The memory is moved if nobody else needs it: no
-        // other root, no run, and no write to disk that is still to come. Otherwise it is copied. The root then shows
-        // nothing, and lets go of its target if that was the shown one. A later want runs the recipe again, or loads it
-        // from disk. An error changes nothing.
+        // Transfers ownership of shown CPU outputs to the caller, moving buffers when unshared and copying otherwise.
+        // Clears the shown result (and target if equal). Leaves state unchanged on error.
         [[nodiscard]] std::expected<TakenResult, TakeError> Take();
         // Releases the target while keeping last-known-good outputs until the next success or destruction.
         void Clear();

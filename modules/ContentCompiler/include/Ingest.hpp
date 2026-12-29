@@ -37,8 +37,8 @@ namespace cc
         std::vector<AuthoredEdge> Edges;
     };
 
-    // Keep it while the graph is open, and replace it after each edit. The recipes of a graph that is not open are freed
-    // when nothing uses them (Executor::FreeUnusedRecipes), and their ids are invalid then.
+    // Retain while the graph is open and replace after each edit; unheld recipes are reclaimed by
+    // Executor::FreeUnusedRecipes(), invalidating their IDs.
     struct IngestResult
     {
         // Parallel to AuthoredGraph::Nodes.

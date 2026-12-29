@@ -106,14 +106,13 @@ namespace
     struct ProgramNode
     {
         std::string KindName;
-        bool IsGpu{ false };
         cc::GpuKindOps Ops;
         std::optional<loom::PassKey> Pass;
         int32_t PassIndex{ -1 };
         std::string ParamsName;
         std::vector<InputLink> Inputs;
         std::vector<ImportRow> Rows;
-        // The recipe of the last Bind(). Another node can run it: GpuBatchState::RecipeNodes decides.
+        // Recipe bound by the most recent Bind(). GpuBatchState::RecipeNodes decides which node executes it.
         cc::RecipeId Recipe;
         ProgramNodeState State;
     };
@@ -181,9 +180,17 @@ namespace
         int32_t Node{ -1 };
     };
 
-    [[nodiscard]] std::vector<EdgeShape> SortedEdges(const cc::AuthoredGraph& graph);
-    [[nodiscard]] bool HasShapeOf(const cc::GpuProgram& program, const cc::AuthoredGraph& graph,
-                                  std::span<const EdgeShape> sorted_edges);
+    struct GpuGraphShape
+    {
+        std::vector<uint32_t> AuthoredNodes;
+        std::vector<std::string_view> KindNames;
+        std::vector<EdgeShape> Edges;
+        bool HasCpuToGpuEdge{ false };
+    };
+
+    [[nodiscard]] GpuGraphShape ExtractGpuShape(const cc::AuthoredGraph& graph,
+                                                const std::unordered_set<std::string_view>& gpu_kind_names);
+    [[nodiscard]] bool HasShapeOf(const cc::GpuProgram& program, const GpuGraphShape& shape);
     [[nodiscard]] cc::Diagnostic MakeError(cc::DiagnosticCode code, std::vector<uint32_t> nodes, std::string message);
     [[nodiscard]] int32_t IndexOfName(std::span<const cc::Slot> slots, std::string_view name);
     [[nodiscard]] int32_t IndexOfName(std::span<const cc::Output> outputs, std::string_view name);
@@ -208,15 +215,16 @@ namespace cc
         std::vector<EdgeShape> Edges;
         // The nodes that are not free, in the order of their Record(), so a node comes after the nodes that it reads from.
         std::vector<int32_t> InFlight;
-        // Loom could not submit. That is permanent (a lost device), and its passes must never run later.
+        // Loom failed to submit (e.g., device lost); passes in this program never run again.
         bool IsLost{ false };
-        // The batch has one copy, and every other copy is a user's. Null for a program of AddProgram(), which stays.
-        GpuProgramHold Hold;
-        // GpuBatchState::Openings at the last OpenGraph() of this program.
+        // True for programs created via OpenGraph() that are eligible for LRU eviction once Holds reaches 0.
+        bool IsManaged{ false };
+        int32_t Holds{ 0 };
+        // GpuBatchState::Openings counter at the last OpenGraph() hit on this program.
         uint64_t LastOpened{ 0 };
-        // A run asked for a node since the last Tick, so a run can be blocked and ask again.
+        // Set when Record() queries a node since the last Tick(), indicating a blocked run may retry.
         bool WasAsked{ false };
-        // The timeline value that the GPU has reached, as the last ReadFinishedValues() found it.
+        // Timeline value reached by the GPU as observed in the last ReadFinishedValues().
         uint64_t FinishedValue{ 0 };
     };
 
@@ -235,6 +243,7 @@ namespace cc
         loom::CompileInputs CompileInputs;
         loom::DiagnosticSink* LoomSink{ nullptr };
         std::unordered_map<uint32_t, GpuKindOps> KindOps;
+        std::unordered_set<std::string_view> GpuKindNames;
         // In the order of their ids. An id is never used again.
         std::vector<std::unique_ptr<GpuProgram>> Programs;
         uint32_t LastProgramId{ 0 };
@@ -314,6 +323,83 @@ namespace cc
         return static_cast<uint64_t>(shape.Width) * shape.Height * sizeof(float);
     }
 
+    GpuProgramHold::GpuProgramHold(GpuBatch& batch, GpuProgramId id) noexcept :
+        batch{ &batch },
+        id{ id }
+    {
+        this->batch->holdProgram(this->id);
+    }
+
+    GpuProgramHold::~GpuProgramHold()
+    {
+        release();
+    }
+
+    GpuProgramHold::GpuProgramHold(const GpuProgramHold& other) noexcept :
+        batch{ other.batch },
+        id{ other.id }
+    {
+        if (batch != nullptr)
+        {
+            batch->holdProgram(id);
+        }
+    }
+
+    GpuProgramHold& GpuProgramHold::operator=(const GpuProgramHold& other) noexcept
+    {
+        if (this != &other)
+        {
+            release();
+            batch = other.batch;
+            id = other.id;
+
+            if (batch != nullptr)
+            {
+                batch->holdProgram(id);
+            }
+        }
+
+        return *this;
+    }
+
+    GpuProgramHold::GpuProgramHold(GpuProgramHold&& other) noexcept :
+        batch{ std::exchange(other.batch, nullptr) },
+        id{ std::exchange(other.id, GpuProgramId{}) }
+    {
+    }
+
+    GpuProgramHold& GpuProgramHold::operator=(GpuProgramHold&& other) noexcept
+    {
+        if (this != &other)
+        {
+            release();
+            batch = std::exchange(other.batch, nullptr);
+            id = std::exchange(other.id, GpuProgramId{});
+        }
+
+        return *this;
+    }
+
+    bool GpuProgramHold::IsValid() const noexcept
+    {
+        return batch != nullptr && id.Value != 0;
+    }
+
+    GpuProgramId GpuProgramHold::Id() const noexcept
+    {
+        return id;
+    }
+
+    void GpuProgramHold::release() noexcept
+    {
+        if (batch != nullptr)
+        {
+            batch->releaseProgram(id);
+            batch = nullptr;
+            id = GpuProgramId{};
+        }
+    }
+
     namespace detail
     {
         KindResult FailGpuRun(Context& context, std::string_view kind_name, std::string_view message)
@@ -353,6 +439,8 @@ namespace cc
 
         for (const std::unique_ptr<GpuProgram>& program : state->Programs)
         {
+            assert(program->Holds == 0 && "destroy all GpuProgramHold objects before GpuBatch");
+
             for (ProgramNode& node : program->Nodes)
             {
                 const NodeWaitingForImages* const waiting = std::get_if<NodeWaitingForImages>(&node.State);
@@ -392,8 +480,10 @@ namespace cc
     void GpuBatch::AddKindOps(KindId kind, const GpuKindOps& ops)
     {
         assert(state->Programs.empty() && "add every GPU kind before the first program");
+        assert(!ops.KindName.empty() && "GpuKindOps requires a non-empty KindName");
 
         state->KindOps[kind.Value] = ops;
+        state->GpuKindNames.insert(ops.KindName);
     }
 
     std::expected<GpuProgramId, std::vector<Diagnostic>> GpuBatch::AddProgram(const AuthoredGraph& graph,
@@ -407,18 +497,13 @@ namespace cc
         program->GraphName = std::format("Cc{}.Program", program->Id);
         program->LibraryName = std::format("Cc{}.Shaders", program->Id);
         program->Builder = std::make_unique<loom::GraphBuilder>(program->GraphName, program->LibraryName);
-        program->Nodes.resize(graph.Nodes.size());
-        program->Edges = SortedEdges(graph);
 
         loom::GraphBuilder& builder = *program->Builder;
-        int32_t gpuNodeCount = 0;
+        std::vector<int32_t> gpuIndexOf(graph.Nodes.size(), -1);
 
         for (size_t index = 0; index < graph.Nodes.size(); ++index)
         {
-            ProgramNode& node = program->Nodes[index];
-            node.KindName = graph.Nodes[index].KindName;
-
-            const std::optional<KindId> kind = registry.Find(node.KindName);
+            const std::optional<KindId> kind = registry.Find(graph.Nodes[index].KindName);
             const auto ops = kind.has_value() ? state->KindOps.find(kind->Value) : state->KindOps.end();
 
             if (ops == state->KindOps.end())
@@ -426,18 +511,21 @@ namespace cc
                 continue;
             }
 
+            const int32_t gpuIndex = static_cast<int32_t>(program->Nodes.size());
+            gpuIndexOf[index] = gpuIndex;
+
             const KindOps& kindOps = registry.Ops(*kind);
-            node.IsGpu = true;
+            ProgramNode node;
+            node.KindName = graph.Nodes[index].KindName;
             node.Ops = ops->second;
             node.Inputs.resize(kindOps.Slots.size());
-            node.ParamsName = std::format("Cc{}.Node{}Params", program->Id, index);
-            node.Pass = loom::PassKey::FromName(builder, std::format("Cc{}.Node{}", program->Id, index));
-            assert(node.Pass.has_value() && "the pass name is Module.Name");
-            ++gpuNodeCount;
+            node.ParamsName = std::format("Cc{}.Node{}Params", program->Id, gpuIndex);
+            node.Pass = loom::PassKey::FromName(builder, std::format("Cc{}.Node{}", program->Id, gpuIndex));
+            assert(node.Pass.has_value() && "pass name must follow Module.Name format");
 
             for (size_t output = 0; output < kindOps.Outputs.size(); ++output)
             {
-                const std::string name = std::format("Cc{}.Node{}Out{}", program->Id, index, output);
+                const std::string name = std::format("Cc{}.Node{}Out{}", program->Id, gpuIndex, output);
                 const loom::ResourceKey<loom::Image> key = loom::ResourceKey<loom::Image>::FromName(builder, name);
                 node.Rows.push_back(ImportRow{ .Key = key });
                 builder.Import(loom::ImportDeclaration
@@ -446,9 +534,11 @@ namespace cc
                     .Expectation = loom::ImageExpectation::AnyExtent(lodestone::TextureFormat::R32Float, 1),
                 });
             }
+
+            program->Nodes.push_back(std::move(node));
         }
 
-        if (gpuNodeCount == 0)
+        if (program->Nodes.empty())
         {
             diagnostics.push_back(MakeError(DiagnosticCode::GpuProgramRefused, {}, "the graph has no GPU node"));
 
@@ -457,32 +547,39 @@ namespace cc
 
         for (const AuthoredEdge& edge : graph.Edges)
         {
-            ProgramNode& consumer = program->Nodes[edge.ToNode];
+            const int32_t toGpu = gpuIndexOf[edge.ToNode];
 
-            if (!consumer.IsGpu)
+            if (toGpu < 0)
             {
                 continue;
             }
 
-            const ProgramNode& producer = program->Nodes[edge.FromNode];
+            const int32_t fromGpu = gpuIndexOf[edge.FromNode];
 
-            if (!producer.IsGpu)
+            if (fromGpu < 0)
             {
                 diagnostics.push_back(MakeError(DiagnosticCode::GpuProgramRefused, { edge.FromNode, edge.ToNode },
-                                                std::format("{} (node {}) feeds the GPU node {}, and it is not a GPU "
-                                                            "kind; a GPU node reads GPU nodes of its program only",
-                                                            producer.KindName, edge.FromNode, edge.ToNode)));
+                                                std::format("{} (node {}) feeds GPU node {}, and is not a GPU kind; "
+                                                            "a GPU node can only read GPU nodes in its program",
+                                                            graph.Nodes[edge.FromNode].KindName, edge.FromNode,
+                                                            edge.ToNode)));
                 continue;
             }
 
+            ProgramNode& consumer = program->Nodes[static_cast<size_t>(toGpu)];
+            const ProgramNode& producer = program->Nodes[static_cast<size_t>(fromGpu)];
             const KindOps& consumerOps = registry.Ops(*registry.Find(consumer.KindName));
             const KindOps& producerOps = registry.Ops(*registry.Find(producer.KindName));
             const int32_t slot = IndexOfName(consumerOps.Slots, edge.ToSlot);
             const int32_t output = IndexOfName(producerOps.Outputs, edge.FromOutput);
-            assert(slot >= 0 && output >= 0 && "Ingest refuses an unknown slot or output");
+            assert(slot >= 0 && output >= 0 && "Ingest refuses unknown slot or output names");
 
-            consumer.Inputs[slot] = InputLink{ .Node = static_cast<int32_t>(edge.FromNode), .Output = output };
+            consumer.Inputs[static_cast<size_t>(slot)] = InputLink{ .Node = fromGpu, .Output = output };
+            program->Edges.emplace_back(static_cast<uint32_t>(fromGpu), edge.FromOutput,
+                                        static_cast<uint32_t>(toGpu), edge.ToSlot);
         }
+
+        std::ranges::sort(program->Edges);
 
         if (!diagnostics.empty())
         {
@@ -491,15 +588,8 @@ namespace cc
 
         bool paramsDeclared = true;
 
-        for (size_t index = 0; index < program->Nodes.size(); ++index)
+        for (const ProgramNode& node : program->Nodes)
         {
-            const ProgramNode& node = program->Nodes[index];
-
-            if (!node.IsGpu)
-            {
-                continue;
-            }
-
             const auto declare = [&program, &builder, &node, &paramsDeclared](loom::DispatchBuilder& pass)
             {
                 pass.Shader(node.Ops.ShaderModule, node.Ops.EntryPoint);
@@ -553,10 +643,7 @@ namespace cc
 
         for (ProgramNode& node : program->Nodes)
         {
-            if (node.IsGpu)
-            {
-                node.PassIndex = compiled->PassIndexOf(*node.Pass);
-            }
+            node.PassIndex = compiled->PassIndexOf(*node.Pass);
         }
 
         const loom::RealizeInputs realizeInputs
@@ -595,22 +682,16 @@ namespace cc
                                                                                const KindRegistry& registry,
                                                                                const IngestResult& ingest)
     {
-        const auto isGpuNode = [this, &registry](const AuthoredNode& node)
-        {
-            const std::optional<KindId> kind = registry.Find(node.KindName);
+        const GpuGraphShape shape = ExtractGpuShape(graph, state->GpuKindNames);
 
-            return kind.has_value() && state->KindOps.contains(kind->Value);
-        };
-
-        if (std::ranges::none_of(graph.Nodes, isGpuNode))
+        if (shape.AuthoredNodes.empty())
         {
             return GpuProgramHold{};
         }
 
-        const std::vector<EdgeShape> edges = SortedEdges(graph);
-        const auto isUsable = [&graph, &edges](const std::unique_ptr<GpuProgram>& program)
+        const auto isUsable = [&shape](const std::unique_ptr<GpuProgram>& program)
         {
-            return program->Hold != nullptr && !program->IsLost && HasShapeOf(*program, graph, edges);
+            return program->IsManaged && !program->IsLost && HasShapeOf(*program, shape);
         };
         const auto found = std::ranges::find_if(state->Programs, isUsable);
         GpuProgram* program = found != state->Programs.end() ? found->get() : nullptr;
@@ -625,41 +706,42 @@ namespace cc
             }
 
             program = &state->ProgramOf(added->Value);
-            program->Hold = std::make_shared<const GpuProgramId>(*added);
+            program->IsManaged = true;
         }
 
         program->LastOpened = ++state->Openings;
-        std::vector<Diagnostic> refused = Bind(*program->Hold, graph, ingest);
+        const GpuProgramId programId{ program->Id };
+        std::vector<Diagnostic> refused = Bind(programId, graph, ingest);
 
         if (!refused.empty())
         {
             return std::unexpected(std::move(refused));
         }
 
-        return program->Hold;
+        return GpuProgramHold{ *this, programId };
     }
 
     std::vector<Diagnostic> GpuBatch::Bind(GpuProgramId program_id, const AuthoredGraph& graph,
                                            const IngestResult& ingest)
     {
         GpuProgram& program = state->ProgramOf(program_id.Value);
+        const GpuGraphShape shape = ExtractGpuShape(graph, state->GpuKindNames);
 
-        if (!HasShapeOf(program, graph, SortedEdges(graph)))
+        if (!HasShapeOf(program, shape))
         {
             return { MakeError(DiagnosticCode::GpuGraphShapeChanged, {},
-                               std::format("the graph has other nodes or edges than program {}; a structure edit "
-                                           "needs a new program (AddProgram)", program.Id)) };
+                               std::format("graph GPU topology differs from program {}; a structural edit "
+                                           "requires a new program (AddProgram)", program.Id)) };
         }
 
-        assert(ingest.NodeRecipes.size() == program.Nodes.size() && "the ingest is of this graph");
+        assert(ingest.NodeRecipes.size() == graph.Nodes.size() && "ingest must match the authored graph");
 
-        for (size_t index = 0; index < program.Nodes.size(); ++index)
+        for (size_t gpuIndex = 0; gpuIndex < program.Nodes.size(); ++gpuIndex)
         {
-            if (program.Nodes[index].IsGpu)
-            {
-                program.Nodes[index].Recipe = ingest.NodeRecipes[index];
-                state->RecipeNodes[ingest.NodeRecipes[index]] = NodeLocation{ program.Id, static_cast<int32_t>(index) };
-            }
+            const uint32_t authoredIndex = shape.AuthoredNodes[gpuIndex];
+            program.Nodes[gpuIndex].Recipe = ingest.NodeRecipes[authoredIndex];
+            state->RecipeNodes[ingest.NodeRecipes[authoredIndex]] =
+                NodeLocation{ program.Id, static_cast<int32_t>(gpuIndex) };
         }
 
         return {};
@@ -920,6 +1002,19 @@ namespace cc
         const uint64_t reserved = largest.UsageBytes + largest.BudgetBytes / k_ReservedPartOfGpuBudget;
 
         return largest.BudgetBytes > reserved ? largest.BudgetBytes - reserved : 0;
+    }
+
+    void GpuBatch::holdProgram(GpuProgramId id) noexcept
+    {
+        ++state->ProgramOf(id.Value).Holds;
+    }
+
+    void GpuBatch::releaseProgram(GpuProgramId id) noexcept
+    {
+        GpuProgram& program = state->ProgramOf(id.Value);
+        assert(program.Holds > 0 && "program hold count underflow");
+
+        --program.Holds;
     }
 
     GpuProgram* GpuBatchState::FindProgram(uint32_t id)
@@ -1215,7 +1310,7 @@ namespace cc
 
         for (const std::unique_ptr<GpuProgram>& program : Programs)
         {
-            if (program->Hold.use_count() == 1)
+            if (program->IsManaged && program->Holds == 0)
             {
                 closed.push_back(program.get());
             }
@@ -1281,20 +1376,26 @@ namespace cc
         };
         std::erase_if(Programs, hasId);
 
-        // Loom can still have a wait for the timeline in a row whose pass did not run. The next reader supplies the image
-        // again, and that replaces the wait.
-        for (const std::unique_ptr<GpuProgram>& program : Programs)
+        // Re-home shared recipes onto surviving programs: closed programs first as fallback, then open/permanent
+        // programs so an active graph always owns its shared recipes over a closed LRU entry.
+        const auto rehomeFrom = [this, &homeless](const GpuProgram& program)
         {
-            for (size_t index = 0; index < program->Nodes.size(); ++index)
+            for (size_t index = 0; index < program.Nodes.size(); ++index)
             {
-                ProgramNode& node = program->Nodes[index];
+                const ProgramNode& node = program.Nodes[index];
 
-                // An open graph can share a recipe with the one that is closed.
                 if (homeless.contains(node.Recipe))
                 {
-                    RecipeNodes[node.Recipe] = NodeLocation{ program->Id, static_cast<int32_t>(index) };
+                    RecipeNodes[node.Recipe] = NodeLocation{ program.Id, static_cast<int32_t>(index) };
                 }
+            }
+        };
 
+        for (const std::unique_ptr<GpuProgram>& program : Programs)
+        {
+            // Loom may still hold a wait for the removed timeline on an unrun row; clearing Holding forces SupplyAgain.
+            for (ProgramNode& node : program->Nodes)
+            {
                 for (ImportRow& row : node.Rows)
                 {
                     if (row.SuppliedFrom == id)
@@ -1303,6 +1404,19 @@ namespace cc
                         row.SuppliedFrom = 0;
                     }
                 }
+            }
+
+            if (program->IsManaged && program->Holds == 0)
+            {
+                rehomeFrom(*program);
+            }
+        }
+
+        for (const std::unique_ptr<GpuProgram>& program : Programs)
+        {
+            if (!program->IsManaged || program->Holds > 0)
+            {
+                rehomeFrom(*program);
             }
         }
     }
@@ -1422,31 +1536,66 @@ namespace cc
 
 namespace
 {
-    std::vector<EdgeShape> SortedEdges(const cc::AuthoredGraph& graph)
+    GpuGraphShape ExtractGpuShape(const cc::AuthoredGraph& graph,
+                                  const std::unordered_set<std::string_view>& gpu_kind_names)
     {
-        std::vector<EdgeShape> edges;
-        edges.reserve(graph.Edges.size());
+        GpuGraphShape shape;
+        std::vector<int32_t> gpuIndexOf(graph.Nodes.size(), -1);
+
+        for (size_t index = 0; index < graph.Nodes.size(); ++index)
+        {
+            if (!gpu_kind_names.contains(graph.Nodes[index].KindName))
+            {
+                continue;
+            }
+
+            gpuIndexOf[index] = static_cast<int32_t>(shape.AuthoredNodes.size());
+            shape.AuthoredNodes.push_back(static_cast<uint32_t>(index));
+            shape.KindNames.push_back(graph.Nodes[index].KindName);
+        }
+
+        shape.Edges.reserve(graph.Edges.size());
 
         for (const cc::AuthoredEdge& edge : graph.Edges)
         {
-            edges.emplace_back(edge.FromNode, edge.FromOutput, edge.ToNode, edge.ToSlot);
+            const int32_t toGpu = gpuIndexOf[edge.ToNode];
+
+            if (toGpu < 0)
+            {
+                continue;
+            }
+
+            const int32_t fromGpu = gpuIndexOf[edge.FromNode];
+
+            if (fromGpu < 0)
+            {
+                shape.HasCpuToGpuEdge = true;
+                continue;
+            }
+
+            shape.Edges.emplace_back(static_cast<uint32_t>(fromGpu), edge.FromOutput,
+                                     static_cast<uint32_t>(toGpu), edge.ToSlot);
         }
 
-        std::ranges::sort(edges);
+        std::ranges::sort(shape.Edges);
 
-        return edges;
+        return shape;
     }
 
-    bool HasShapeOf(const cc::GpuProgram& program, const cc::AuthoredGraph& graph,
-                    std::span<const EdgeShape> sorted_edges)
+    bool HasShapeOf(const cc::GpuProgram& program, const GpuGraphShape& shape)
     {
-        const auto hasKindOf = [](const cc::AuthoredNode& authored, const ProgramNode& node)
+        if (shape.HasCpuToGpuEdge)
         {
-            return authored.KindName == node.KindName;
+            return false;
+        }
+
+        const auto hasKindOf = [](std::string_view kind_name, const ProgramNode& node)
+        {
+            return kind_name == node.KindName;
         };
 
-        return std::ranges::equal(sorted_edges, program.Edges) &&
-               std::ranges::equal(graph.Nodes, program.Nodes, hasKindOf);
+        return std::ranges::equal(shape.Edges, program.Edges) &&
+               std::ranges::equal(shape.KindNames, program.Nodes, hasKindOf);
     }
 
     cc::Diagnostic MakeError(cc::DiagnosticCode code, std::vector<uint32_t> nodes, std::string message)

@@ -141,21 +141,42 @@ TEST_F(LiveGraphTest, ACancelledDragShowsTheOldValueAgain)
 TEST_F(LiveGraphTest, ARefusedGraphLeavesWhatWasShown)
 {
     EXPECT_TRUE(live->Update(*document, cc::Transience::Transient).empty());
+    EXPECT_TRUE(live->Refusal().empty());
     TickUntilIdle();
     binder.Refuses = true;
     SetNumber(40);
+    const int32_t callsBeforeRefusal = binder.Calls;
 
     EXPECT_FALSE(live->Update(*document, cc::Transience::Transient).empty());
-    // once, and not in each frame
+    EXPECT_FALSE(live->Refusal().empty());
+    // Unchanged revision stays quiet on subsequent frames and on release to Committed.
     EXPECT_TRUE(live->Update(*document, cc::Transience::Transient).empty());
+    EXPECT_TRUE(live->Update(*document, cc::Transience::Committed).empty());
+    EXPECT_EQ(binder.Calls, callsBeforeRefusal + 1);
+    EXPECT_FALSE(live->Refusal().empty());
     TickUntilIdle();
     EXPECT_EQ(Shown(number), 1);
 
     binder.Refuses = false;
     SetNumber(41);
     EXPECT_TRUE(live->Update(*document, cc::Transience::Transient).empty());
+    EXPECT_TRUE(live->Refusal().empty());
     TickUntilIdle();
     EXPECT_EQ(Shown(number), 41);
+}
+
+TEST_F(LiveGraphTest, EmptyingTheGraphNotifiesTheBinderToReleaseItsProgram)
+{
+    EXPECT_TRUE(live->Update(*document, cc::Transience::Transient).empty());
+    const int32_t callsBeforeClear = binder.Calls;
+
+    ASSERT_EQ(document->RemoveNode(scale), EditResult::Success);
+    ASSERT_EQ(document->RemoveNode(number), EditResult::Success);
+    EXPECT_TRUE(live->Update(*document, cc::Transience::Committed).empty());
+
+    EXPECT_EQ(binder.Calls, callsBeforeClear + 1);
+    EXPECT_EQ(live->RootOf(number), nullptr);
+    EXPECT_EQ(live->RootOf(scale), nullptr);
 }
 
 TEST_F(LiveGraphTest, ANodeThatIsNotCompleteHasNoRootAndAProblem)

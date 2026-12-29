@@ -23,31 +23,33 @@ namespace graphdoc
 
 class GraphDocument;
 
-/** Prepares a graph for the GPU side before cc runs it. GpuGraphBinder is the one for cc::GpuBatch. */
+/** Prepares an ingested graph for GPU execution before cc evaluates it (implemented by GpuGraphBinder). */
 class GraphBinder
 {
 public:
     virtual ~GraphBinder() = default;
-    /** Called after each ingestion, before a root wants a recipe of it. An empty return means success. */
+    /** Called after each ingestion, before roots retarget to its recipes. An empty return indicates success. */
     [[nodiscard]] virtual std::vector<cc::Diagnostic> Open(const cc::AuthoredGraph& graph,
                                                            const cc::IngestResult& ingest) = 0;
 };
 
-/** Runs one document in cc, with a root on every node that is complete. Data goes one way, from the document to cc. */
+/** Synchronizes a GraphDocument one-way into cc, maintaining a cc::Root for every complete node. */
 class LiveGraph
 {
 public:
-    // All must outlive the live graph. binder is null when no kind uses the GPU.
+    // All dependencies must outlive this LiveGraph. Pass null for binder when no GPU kinds are used.
     LiveGraph(cc::Executor& executor, cc::RecipeTable& recipes, GraphBinder* binder);
 
-    /** Gives the document to cc if it changed since the last call. Call it once per frame, before the scheduler
-     * ticks. Use Transient while a value is dragged, and Committed when the edit is done.
-     * A returned diagnostic is a defect or a limit of the GPU side, not a mistake of the author: Problems() has those.
-     * The nodes then keep what they showed. */
+    /** Projects and submits the document to cc if GraphRevision changed or a drag was committed. Call once per
+     * frame before ticking the scheduler. Use Transient while dragging and Committed on release.
+     * Returned diagnostics indicate an ingestion or GPU-backend refusal (not authoring problems, which live in
+     * Problems()); on refusal, existing roots keep showing their previous outputs and Refusal() retains the error. */
     [[nodiscard]] std::vector<cc::Diagnostic> Update(const GraphDocument& document, cc::Transience transience);
 
     [[nodiscard]] std::span<const NodeProblem> Problems() const noexcept;
-    /** Returns null for a node that is not complete. Valid until the next Update(). */
+    /** Returns the active refusal diagnostics from the most recent failed Update(), or empty if the current graph is active. */
+    [[nodiscard]] std::span<const cc::Diagnostic> Refusal() const noexcept;
+    /** Returns null for incomplete nodes. Pointer is invalidated by the next Update(). */
     [[nodiscard]] const cc::Root* RootOf(NodeId node) const;
 
 private:
@@ -55,7 +57,8 @@ private:
     cc::RecipeTable* recipes{ nullptr };
     GraphBinder* binder{ nullptr };
     std::vector<NodeProblem> problems;
-    // Keeps the recipes of the graph that runs now, so it goes after the roots.
+    std::vector<cc::Diagnostic> lastRefusal;
+    // Keeps ingested recipes alive while the active graph runs; must be declared before roots so roots destroy first.
     cc::IngestResult open;
     std::map<NodeId, std::unique_ptr<cc::Root>> roots;
     uint64_t lastRevision{ 0 };

@@ -77,6 +77,7 @@ namespace cc
     [[nodiscard]] GpuKindOps MakeGpuKindOps()
     {
         GpuKindOps ops;
+        ops.KindName = K::Name;
         ops.ShaderModule = K::ShaderModule;
         ops.EntryPoint = K::EntryPoint;
         ops.SlotBindings = K::SlotBindings;

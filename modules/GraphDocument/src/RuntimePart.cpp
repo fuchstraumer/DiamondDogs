@@ -5,7 +5,6 @@
 #include <algorithm>
 #include <cstdint>
 #include <map>
-#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -17,14 +16,14 @@ namespace graphdoc
 
 namespace
 {
-    // What the transform knows of a node while it walks the document.
+    // Per-node traversal state used during Kahn extraction.
     struct NodeFacts
     {
         const DocumentNode* Node{ nullptr };
         std::vector<const Wire*> Inputs;
         std::vector<NodeId> Readers;
         int32_t UnvisitedInputs{ 0 };
-        // The node that keeps this one from running. Invalid for a complete node.
+        // First upstream node blocking execution; invalid when this node is complete.
         NodeId Cause;
         uint32_t RuntimeIndex{ 0 };
     };
@@ -32,7 +31,7 @@ namespace
     using FactsById = std::map<NodeId, NodeFacts>;
 
     [[nodiscard]] FactsById GatherFacts(const GraphDocument& document);
-    // Finds the problems of one node. All its inputs must have been visited.
+    // Records any problems on node; all of its upstream inputs must be visited first.
     void VisitNode(const cc::KindRegistry& kinds, const FactsById& facts, NodeFacts& node,
                    std::vector<NodeProblem>& problems);
 }
@@ -52,7 +51,7 @@ RuntimePart ExtractRuntimePart(const GraphDocument& document)
         }
     }
 
-    // A document has no cycle, so this reaches every node, and each one after its inputs.
+    // Documents are acyclic, so Kahn's walk visits every node after all of its inputs.
     while (!ready.empty())
     {
         NodeFacts& node = facts.at(ready.back());
@@ -111,9 +110,9 @@ namespace
     {
         FactsById facts;
 
-        for (const std::shared_ptr<const DocumentNode>& node : document.Nodes())
+        for (const DocumentNode& node : document.Nodes())
         {
-            facts[node->Id].Node = node.get();
+            facts[node.Id].Node = &node;
         }
 
         for (const Wire& wire : document.Wires())
@@ -181,7 +180,7 @@ namespace
                     .Cause = cause,
                 });
 
-                // The author must fix the own problems of a node first.
+                // Keep a node's own problems as primary cause over upstream blockers.
                 if (!node.Cause.IsValid())
                 {
                     node.Cause = cause;

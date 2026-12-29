@@ -59,16 +59,15 @@ namespace cc
         // The reference is valid until FreeUnused() frees the recipe.
         [[nodiscard]] const Recipe& Get(RecipeId id) const;
         [[nodiscard]] bool IsLive(RecipeId id) const noexcept;
-        // True for a recipe that a RecipeHold names, and not for the ones that only stay because of it.
+        // True for recipes directly pinned by a RecipeHold (excludes transitive inputs kept alive indirectly).
         [[nodiscard]] bool IsHeld(RecipeId id) const;
         [[nodiscard]] std::optional<RecipeId> Find(const foundation::content::RecipeKey& key) const;
-        // The recipes that are in the table now.
         [[nodiscard]] size_t Count() const noexcept;
         [[nodiscard]] std::vector<RecipeId> LiveRecipes() const;
-        // The largest RecipeId::Value that was given out.
+        // Highest RecipeId::Value allocated so far.
         [[nodiscard]] size_t SlotCount() const noexcept;
 
-        // Frees every recipe that no hold and no recipe in used needs, directly or as an input, and returns the ids.
+        // Reclaims all recipes not reachable from any RecipeHold or from used, returning the freed IDs.
         std::vector<RecipeId> FreeUnused(std::span<const RecipeId> used);
 
         [[nodiscard]] std::span<const std::byte> CanonicalBytes(RecipeId id) const;

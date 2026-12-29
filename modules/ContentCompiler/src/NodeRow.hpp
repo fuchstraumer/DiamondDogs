@@ -30,8 +30,7 @@ namespace cc
         uint64_t Bytes{ 0 };
     };
 
-    // The states of a row. Each one contains only the data that is valid in it, and says whether the row still has to
-    // finish, and what a RootView shows for it.
+    // Discrete states of a NodeRow; each carries only data valid in that state plus IsUnfinished and Shown metadata.
     struct RowIdle
     {
         static constexpr bool IsUnfinished{ false };
@@ -73,7 +72,7 @@ namespace cc
         Context* Run;
     };
 
-    // Run() has ended and the outputs exist, but the GPU does not have the work yet, so it can still fail.
+    // Run() completed and recorded outputs, but GPU submission/completion is pending so execution can still fail.
     struct RowRecorded
     {
         static constexpr bool IsUnfinished{ true };
@@ -105,7 +104,7 @@ namespace cc
         ContentError Error;
     };
 
-    // Every legal move between two states. Another one does not compile.
+    // Compile-time transition table; unlisted state moves fail compilation.
     template<typename From, typename To>
     inline constexpr bool k_IsLegalMove{ false };
 

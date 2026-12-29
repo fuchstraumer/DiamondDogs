@@ -6,7 +6,6 @@
 #include "ResourceFuture.hpp"
 #include "ResourceTypes.hpp"
 #include <cstdint>
-#include <memory>
 #include <span>
 #include <string>
 #include <string_view>
@@ -21,6 +20,8 @@ namespace loom
 
 namespace cc
 {
+    class GpuBatch;
+
     // v0 field images are always 2D R32Float.
     struct GpuImageShape
     {
@@ -39,6 +40,7 @@ namespace cc
 
     struct GpuKindOps
     {
+        std::string_view KindName;
         std::string_view ShaderModule;
         std::string_view EntryPoint;
         std::span<const std::string_view> SlotBindings;
@@ -53,15 +55,36 @@ namespace cc
         friend constexpr bool operator==(const GpuProgramId&, const GpuProgramId&) noexcept = default;
     };
 
-    // Keeps a program, and every copy counts. An open graph has one, beside its IngestResult.
-    using GpuProgramHold = std::shared_ptr<const GpuProgramId>;
+    // Keeps a managed GpuProgram open in its GpuBatch. Copyable and movable; the batch must outlive every hold.
+    class GpuProgramHold
+    {
+    public:
+        GpuProgramHold() = default;
+        ~GpuProgramHold();
+        GpuProgramHold(const GpuProgramHold& other) noexcept;
+        GpuProgramHold& operator=(const GpuProgramHold& other) noexcept;
+        GpuProgramHold(GpuProgramHold&& other) noexcept;
+        GpuProgramHold& operator=(GpuProgramHold&& other) noexcept;
+
+        [[nodiscard]] bool IsValid() const noexcept;
+        [[nodiscard]] GpuProgramId Id() const noexcept;
+
+    private:
+        friend class GpuBatch;
+
+        GpuProgramHold(GpuBatch& batch, GpuProgramId id) noexcept;
+        void release() noexcept;
+
+        GpuBatch* batch{ nullptr };
+        GpuProgramId id;
+    };
 
     enum class GpuArtifactState : uint8_t
     {
         Invalid = 0,
-        // The GPU does not have the work yet.
+        // Recorded into GpuBatch, not yet submitted to the GPU.
         Recorded,
-        // The GPU has the work. A reader waits for GpuArtifactFacts::Ready.
+        // Submitted to the GPU; readers wait on GpuArtifactFacts::Ready.
         Ready,
         Failed,
     };
@@ -70,10 +93,10 @@ namespace cc
     {
         GpuArtifactState State{ GpuArtifactState::Invalid };
         GpuImageShape Shape;
-        // Null until the resource context has made it. Its contents are valid when Ready.
+        // Null until ResourceContext creates the image; contents are valid once Ready.
         GraphicsResource Image;
-        // Populated when Ready; downstream submits wait on this semaphore value. It becomes empty when the GPU has finished
-        // and the program that made the image is gone. Then there is nothing to wait for.
+        // Populated when Ready; downstream submits wait on this semaphore value. Cleared once the GPU has finished
+        // and the owning program is removed (no wait is needed thereafter).
         rhi::GpuWait Ready;
     };
 
@@ -91,7 +114,7 @@ namespace cc
     {
         Invalid = 0,
         Recorded,
-        // An unsubmitted pass still needs an import row or makes an input. The caller yields and retries next Tick.
+        // An unsubmitted pass still needs an import row or produces an input. Caller yields and retries next Tick.
         Blocked,
         Failed,
     };

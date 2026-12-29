@@ -6,7 +6,7 @@
 #include "content/JsonDecode.hpp"
 #include <algorithm>
 #include <cassert>
-#include <unordered_set>
+#include <cstdint>
 #include <utility>
 
 namespace graphdoc
@@ -15,7 +15,6 @@ namespace graphdoc
 namespace
 {
     [[nodiscard]] bool HaveEqualBytes(const cc::ParamsBox& left, const cc::ParamsBox& right);
-    [[nodiscard]] NodeId IdOf(const std::shared_ptr<const DocumentNode>& node) noexcept;
 }
 
 std::string_view ToString(EditResult result) noexcept
@@ -52,7 +51,7 @@ std::string_view ToString(EditResult result) noexcept
 GraphDocument::GraphDocument(const cc::KindRegistry& registry) :
     registry{ &registry }
 {
-    assert(registry.IsFrozen() && "freeze the registry before a document uses it");
+    assert(registry.IsFrozen() && "freeze the registry before creating a GraphDocument");
 }
 
 std::expected<NodeId, EditResult> GraphDocument::AddNode(std::string_view kind_name, CanvasPosition position)
@@ -64,19 +63,18 @@ std::expected<NodeId, EditResult> GraphDocument::AddNode(std::string_view kind_n
         return std::unexpected(EditResult::UnknownKind);
     }
 
-    // An empty object gives every parameter its default.
+    // Empty JSON object populates each kind's default parameter values.
     cc::ParamsDecode defaults = registry->Ops(*kind).DecodeParams("{}", foundation::content::DecodeOptions{});
 
-    beforeChange();
     const NodeId id{ ++lastId };
-    state.Nodes.push_back(std::make_shared<const DocumentNode>(DocumentNode
+    nodes.push_back(DocumentNode
     {
         .Id = id,
         .Kind = *kind,
         .Params = std::move(defaults.Params),
         .Position = position,
-    }));
-    afterChange(true);
+    });
+    recordDelta(NodeAdded{ .Id = id }, true);
 
     return id;
 }
@@ -90,15 +88,24 @@ EditResult GraphDocument::RemoveNode(NodeId node)
         return EditResult::UnknownNode;
     }
 
-    const auto touchesNode = [node](const Wire& wire)
-    {
-        return wire.From == node || wire.To == node;
-    };
+    DocumentNode removed = std::move(nodes[*index]);
+    nodes.erase(nodes.begin() + static_cast<std::ptrdiff_t>(*index));
 
-    beforeChange();
-    state.Nodes.erase(state.Nodes.begin() + static_cast<std::ptrdiff_t>(*index));
-    std::erase_if(state.Wires, touchesNode);
-    afterChange(true);
+    std::vector<Wire> removedWires;
+    const auto touchesNode = [node, &removedWires](const Wire& wire)
+    {
+        const bool touches = wire.From == node || wire.To == node;
+
+        if (touches)
+        {
+            removedWires.push_back(wire);
+        }
+
+        return touches;
+    };
+    std::erase_if(wires, touchesNode);
+
+    recordDelta(NodeRemoved{ .Node = std::move(removed), .Wires = std::move(removedWires) }, true);
 
     return EditResult::Success;
 }
@@ -112,16 +119,15 @@ EditResult GraphDocument::MoveNode(NodeId node, CanvasPosition position)
         return EditResult::UnknownNode;
     }
 
-    if (state.Nodes[*index]->Position == position)
+    DocumentNode& current = nodes[*index];
+
+    if (current.Position == position)
     {
         return EditResult::Success;
     }
 
-    beforeChange();
-    DocumentNode moved = *state.Nodes[*index];
-    moved.Position = position;
-    state.Nodes[*index] = std::make_shared<const DocumentNode>(std::move(moved));
-    afterChange(false);
+    const CanvasPosition previous = std::exchange(current.Position, position);
+    recordDelta(NodeMoved{ .Id = node, .Previous = previous }, false);
 
     return EditResult::Success;
 }
@@ -135,7 +141,7 @@ EditResult GraphDocument::SetParams(NodeId node, cc::ParamsBox params)
         return EditResult::UnknownNode;
     }
 
-    const DocumentNode& current = *state.Nodes[*index];
+    DocumentNode& current = nodes[*index];
 
     if (params.TypeIdentity() != current.Params.TypeIdentity())
     {
@@ -147,16 +153,8 @@ EditResult GraphDocument::SetParams(NodeId node, cc::ParamsBox params)
         return EditResult::Success;
     }
 
-    beforeChange();
-    DocumentNode changed
-    {
-        .Id = current.Id,
-        .Kind = current.Kind,
-        .Params = std::move(params),
-        .Position = current.Position,
-    };
-    state.Nodes[*index] = std::make_shared<const DocumentNode>(std::move(changed));
-    afterChange(true);
+    cc::ParamsBox previous = std::exchange(current.Params, std::move(params));
+    recordDelta(ParamsChanged{ .Id = node, .Previous = std::move(previous) }, true);
 
     return EditResult::Success;
 }
@@ -177,7 +175,7 @@ EditResult GraphDocument::Connect(const Wire& wire)
         return resolved.error();
     }
 
-    if (std::ranges::contains(state.Wires, *resolved))
+    if (std::ranges::contains(wires, *resolved))
     {
         return EditResult::Success;
     }
@@ -186,11 +184,21 @@ EditResult GraphDocument::Connect(const Wire& wire)
     {
         return other.To == resolved->To && other.Slot == resolved->Slot;
     };
+    const auto existing = std::ranges::find_if(wires, isInSlot);
 
-    beforeChange();
-    std::erase_if(state.Wires, isInSlot);
-    state.Wires.push_back(*resolved);
-    afterChange(true);
+    std::optional<Wire> previous;
+
+    if (existing != wires.end())
+    {
+        previous = *existing;
+        *existing = *resolved;
+    }
+    else
+    {
+        wires.push_back(*resolved);
+    }
+
+    recordDelta(WireChanged{ .Previous = previous, .Current = *resolved }, true);
 
     return EditResult::Success;
 }
@@ -201,22 +209,23 @@ EditResult GraphDocument::Disconnect(NodeId to, std::string_view slot)
     {
         return wire.To == to && wire.Slot == slot;
     };
+    const auto existing = std::ranges::find_if(wires, isInSlot);
 
-    if (std::ranges::none_of(state.Wires, isInSlot))
+    if (existing == wires.end())
     {
         return EditResult::NoSuchWire;
     }
 
-    beforeChange();
-    std::erase_if(state.Wires, isInSlot);
-    afterChange(true);
+    const Wire removed = *existing;
+    wires.erase(existing);
+    recordDelta(WireChanged{ .Previous = removed, .Current = std::nullopt }, true);
 
     return EditResult::Success;
 }
 
 void GraphDocument::BeginStep()
 {
-    assert(!isStepOpen && "end the last step first");
+    assert(!isStepOpen && "close the current step before calling BeginStep()");
 
     isStepOpen = true;
 }
@@ -227,10 +236,10 @@ void GraphDocument::EndStep()
 
     isStepOpen = false;
 
-    if (stepStart.has_value())
+    if (!openStep.Deltas.empty())
     {
-        pushUndo(std::move(*stepStart));
-        stepStart.reset();
+        pushUndo(std::move(openStep));
+        openStep = UndoStep{};
     }
 }
 
@@ -240,11 +249,12 @@ void GraphDocument::CancelStep()
 
     isStepOpen = false;
 
-    if (stepStart.has_value())
+    if (!openStep.Deltas.empty())
     {
-        state = std::move(*stepStart);
-        stepStart.reset();
-        afterChange(true);
+        const bool changesGraph = openStep.ChangesGraph;
+        [[maybe_unused]] UndoStep discarded = applyAndInvert(std::move(openStep));
+        openStep = UndoStep{};
+        afterChange(changesGraph);
     }
 }
 
@@ -270,9 +280,11 @@ bool GraphDocument::Undo()
         return false;
     }
 
-    redoSteps.push_back(std::exchange(state, std::move(undoSteps.back())));
+    UndoStep step = std::move(undoSteps.back());
     undoSteps.pop_back();
-    afterChange(true);
+    const bool changesGraph = step.ChangesGraph;
+    redoSteps.push_back(applyAndInvert(std::move(step)));
+    afterChange(changesGraph);
 
     return true;
 }
@@ -284,28 +296,30 @@ bool GraphDocument::Redo()
         return false;
     }
 
-    undoSteps.push_back(std::exchange(state, std::move(redoSteps.back())));
+    UndoStep step = std::move(redoSteps.back());
     redoSteps.pop_back();
-    afterChange(true);
+    const bool changesGraph = step.ChangesGraph;
+    undoSteps.push_back(applyAndInvert(std::move(step)));
+    afterChange(changesGraph);
 
     return true;
 }
 
-std::span<const std::shared_ptr<const DocumentNode>> GraphDocument::Nodes() const noexcept
+std::span<const DocumentNode> GraphDocument::Nodes() const noexcept
 {
-    return state.Nodes;
+    return nodes;
 }
 
 std::span<const Wire> GraphDocument::Wires() const noexcept
 {
-    return state.Wires;
+    return wires;
 }
 
 const DocumentNode* GraphDocument::Find(NodeId node) const noexcept
 {
     const std::optional<size_t> index = indexOf(node);
 
-    return index.has_value() ? state.Nodes[*index].get() : nullptr;
+    return index.has_value() ? &nodes[*index] : nullptr;
 }
 
 const cc::KindRegistry& GraphDocument::Kinds() const noexcept
@@ -323,16 +337,50 @@ uint64_t GraphDocument::GraphRevision() const noexcept
     return graphRevision;
 }
 
-void GraphDocument::beforeChange()
+void GraphDocument::recordDelta(EditDelta delta, bool changes_graph)
 {
-    if (!isStepOpen)
+    if (isStepOpen)
     {
-        pushUndo(state);
+        openStep.ChangesGraph = openStep.ChangesGraph || changes_graph;
+
+        // Coalesce consecutive moves or parameter drags on the same node so interactive drags stay O(1) in memory.
+        if (!openStep.Deltas.empty())
+        {
+            if (const NodeMoved* const moved = std::get_if<NodeMoved>(&delta))
+            {
+                const NodeMoved* const lastMoved = std::get_if<NodeMoved>(&openStep.Deltas.back());
+
+                if (lastMoved != nullptr && lastMoved->Id == moved->Id)
+                {
+                    afterChange(changes_graph);
+
+                    return;
+                }
+            }
+            else if (const ParamsChanged* const changed = std::get_if<ParamsChanged>(&delta))
+            {
+                const ParamsChanged* const lastChanged = std::get_if<ParamsChanged>(&openStep.Deltas.back());
+
+                if (lastChanged != nullptr && lastChanged->Id == changed->Id)
+                {
+                    afterChange(changes_graph);
+
+                    return;
+                }
+            }
+        }
+
+        openStep.Deltas.push_back(std::move(delta));
     }
-    else if (!stepStart.has_value())
+    else
     {
-        stepStart = state;
+        UndoStep step;
+        step.Deltas.push_back(std::move(delta));
+        step.ChangesGraph = changes_graph;
+        pushUndo(std::move(step));
     }
+
+    afterChange(changes_graph);
 }
 
 void GraphDocument::afterChange(bool changes_graph) noexcept
@@ -345,27 +393,125 @@ void GraphDocument::afterChange(bool changes_graph) noexcept
     }
 }
 
-void GraphDocument::pushUndo(State before)
+void GraphDocument::pushUndo(UndoStep step)
 {
     redoSteps.clear();
-    undoSteps.push_back(std::move(before));
+    undoSteps.push_back(std::move(step));
 
     if (undoSteps.size() > k_MaxUndoSteps)
     {
-        undoSteps.erase(undoSteps.begin());
+        undoSteps.pop_front();
     }
+}
+
+GraphDocument::UndoStep GraphDocument::applyAndInvert(UndoStep step)
+{
+    UndoStep inverted;
+    inverted.Deltas.reserve(step.Deltas.size());
+    inverted.ChangesGraph = step.ChangesGraph;
+
+    for (size_t index = step.Deltas.size(); index-- > 0;)
+    {
+        inverted.Deltas.push_back(applyAndInvertDelta(std::move(step.Deltas[index])));
+    }
+
+    return inverted;
+}
+
+GraphDocument::EditDelta GraphDocument::applyAndInvertDelta(EditDelta delta)
+{
+    if (const NodeAdded* const added = std::get_if<NodeAdded>(&delta))
+    {
+        const std::optional<size_t> index = indexOf(added->Id);
+        assert(index.has_value() && "undo target node must exist");
+
+        DocumentNode removed = std::move(nodes[*index]);
+        nodes.erase(nodes.begin() + static_cast<std::ptrdiff_t>(*index));
+
+        const NodeId id = removed.Id;
+        std::vector<Wire> removedWires;
+        const auto touchesNode = [id, &removedWires](const Wire& wire)
+        {
+            const bool touches = wire.From == id || wire.To == id;
+
+            if (touches)
+            {
+                removedWires.push_back(wire);
+            }
+
+            return touches;
+        };
+        std::erase_if(wires, touchesNode);
+
+        return NodeRemoved{ .Node = std::move(removed), .Wires = std::move(removedWires) };
+    }
+
+    if (NodeRemoved* const removed = std::get_if<NodeRemoved>(&delta))
+    {
+        const NodeId id = removed->Node.Id;
+        const auto insertAt = std::ranges::lower_bound(nodes, id, {}, &DocumentNode::Id);
+        assert((insertAt == nodes.end() || insertAt->Id != id) && "restored node ID must not already exist");
+
+        nodes.insert(insertAt, std::move(removed->Node));
+        wires.insert(wires.end(), removed->Wires.begin(), removed->Wires.end());
+
+        return NodeAdded{ .Id = id };
+    }
+
+    if (NodeMoved* const moved = std::get_if<NodeMoved>(&delta))
+    {
+        const std::optional<size_t> index = indexOf(moved->Id);
+        assert(index.has_value() && "moved node must exist");
+
+        std::swap(nodes[*index].Position, moved->Previous);
+
+        return *moved;
+    }
+
+    if (ParamsChanged* const changed = std::get_if<ParamsChanged>(&delta))
+    {
+        const std::optional<size_t> index = indexOf(changed->Id);
+        assert(index.has_value() && "parameter target node must exist");
+
+        std::swap(nodes[*index].Params, changed->Previous);
+
+        return std::move(*changed);
+    }
+
+    WireChanged& wireChanged = std::get<WireChanged>(delta);
+
+    if (wireChanged.Current.has_value())
+    {
+        const auto isCurrent = [&wireChanged](const Wire& wire)
+        {
+            return wire.To == wireChanged.Current->To && wire.Slot == wireChanged.Current->Slot;
+        };
+        const auto erased = std::erase_if(wires, isCurrent);
+        assert(erased == 1 && "expected current wire to exist before reverting");
+    }
+
+    if (wireChanged.Previous.has_value())
+    {
+        wires.push_back(*wireChanged.Previous);
+    }
+
+    std::swap(wireChanged.Previous, wireChanged.Current);
+
+    return wireChanged;
 }
 
 std::optional<size_t> GraphDocument::indexOf(NodeId node) const noexcept
 {
-    const auto found = std::ranges::lower_bound(state.Nodes, node, {}, &IdOf);
+    assert(std::ranges::is_sorted(nodes, {}, &DocumentNode::Id) && "nodes must remain sorted by NodeId");
 
-    if (found == state.Nodes.end() || (*found)->Id != node)
+    const auto found = std::ranges::lower_bound(nodes, node, {}, &DocumentNode::Id);
+
+    if (found == nodes.end() || found->Id != node)
     {
         return std::nullopt;
     }
 
-    return static_cast<size_t>(found - state.Nodes.begin());
+    return static_cast<size_t>(found - nodes.begin());
 }
 
 std::expected<Wire, EditResult> GraphDocument::resolve(const Wire& wire) const
@@ -411,27 +557,71 @@ std::expected<Wire, EditResult> GraphDocument::resolve(const Wire& wire) const
     return Wire{ .From = wire.From, .Output = output->Name, .To = wire.To, .Slot = slot->Name };
 }
 
-// True if reader is source, or reads it directly or through other nodes.
+// Returns true if reader equals source or depends on source transitively.
 bool GraphDocument::reads(NodeId reader, NodeId source) const
 {
-    std::vector<NodeId> pending{ reader };
-    std::unordered_set<uint32_t> visited{ reader.Value };
+    if (reader == source)
+    {
+        return true;
+    }
+
+    if (wires.empty())
+    {
+        return false;
+    }
+
+    const int32_t nodeCount = static_cast<int32_t>(nodes.size());
+    const int32_t startIndex = static_cast<int32_t>(*indexOf(reader));
+    const int32_t targetIndex = static_cast<int32_t>(*indexOf(source));
+
+    // Build a flat CSR of incoming edges so traversal stays O(V + E) instead of scanning wires per node.
+    std::vector<int32_t> offsets(static_cast<size_t>(nodeCount) + 1, 0);
+
+    for (const Wire& wire : wires)
+    {
+        ++offsets[*indexOf(wire.To) + 1];
+    }
+
+    for (int32_t index = 1; index <= nodeCount; ++index)
+    {
+        offsets[static_cast<size_t>(index)] += offsets[static_cast<size_t>(index - 1)];
+    }
+
+    std::vector<int32_t> writeCursor = offsets;
+    std::vector<int32_t> incoming(wires.size(), 0);
+
+    for (const Wire& wire : wires)
+    {
+        const size_t toIndex = *indexOf(wire.To);
+        const int32_t fromIndex = static_cast<int32_t>(*indexOf(wire.From));
+        incoming[static_cast<size_t>(writeCursor[toIndex]++)] = fromIndex;
+    }
+
+    std::vector<int32_t> pending{ startIndex };
+    std::vector<uint8_t> visited(static_cast<size_t>(nodeCount), 0);
+    visited[static_cast<size_t>(startIndex)] = 1;
 
     while (!pending.empty())
     {
-        const NodeId node = pending.back();
+        const int32_t current = pending.back();
         pending.pop_back();
 
-        if (node == source)
-        {
-            return true;
-        }
+        const int32_t begin = offsets[static_cast<size_t>(current)];
+        const int32_t end = offsets[static_cast<size_t>(current) + 1];
 
-        for (const Wire& wire : state.Wires)
+        for (int32_t edge = begin; edge < end; ++edge)
         {
-            if (wire.To == node && visited.insert(wire.From.Value).second)
+            const int32_t upstream = incoming[static_cast<size_t>(edge)];
+
+            if (upstream == targetIndex)
             {
-                pending.push_back(wire.From);
+                return true;
+            }
+
+            if (visited[static_cast<size_t>(upstream)] == 0)
+            {
+                visited[static_cast<size_t>(upstream)] = 1;
+                pending.push_back(upstream);
             }
         }
     }
@@ -441,10 +631,10 @@ bool GraphDocument::reads(NodeId reader, NodeId source) const
 
 namespace
 {
-    // Used to make no undo step for an edit that changes nothing.
+    // Used to skip pushing an undo step when a parameter edit is a no-op.
     bool HaveEqualBytes(const cc::ParamsBox& left, const cc::ParamsBox& right)
     {
-        // A NaN has no canonical bytes.
+        // NaN values have no canonical byte representation.
         if (left.FindNaN().has_value() || right.FindNaN().has_value())
         {
             return false;
@@ -456,11 +646,6 @@ namespace
         right.Encode(rightBytes);
 
         return std::ranges::equal(leftBytes.Bytes(), rightBytes.Bytes());
-    }
-
-    NodeId IdOf(const std::shared_ptr<const DocumentNode>& node) noexcept
-    {
-        return node->Id;
     }
 }
 

@@ -10,7 +10,7 @@
 namespace graphdoc
 {
 
-// Identifies a node for the life of its document. An id is never used again, and an undo brings back the same id.
+// Stable node identifier for the lifetime of a document. IDs are never reused; undo restores the original ID.
 struct NodeId
 {
     uint32_t Value{ 0 };
@@ -39,7 +39,7 @@ struct DocumentNode
     CanvasPosition Position;
 };
 
-// In a document, the names point into the kind registry. A slot has one wire at most.
+// Output and Slot point into the frozen KindRegistry. Each input slot holds at most one wire.
 struct Wire
 {
     NodeId From;
@@ -58,9 +58,9 @@ enum class EditResult : uint8_t
     UnknownNode,
     UnknownOutput,
     UnknownSlot,
-    // The output and the slot take different kinds of artifact, for example bytes and a GPU image.
+    // Output and slot expect different artifact kinds (for example, CpuBytes vs. GpuImage).
     ArtifactsDiffer,
-    // The payload tags do not fit, for example a temperature on a height slot.
+    // Payload tags are incompatible (for example, temperature wired into a height slot).
     PayloadsDiffer,
     WouldMakeCycle,
     NoSuchWire,

@@ -17,26 +17,25 @@ struct IndexedResult
     uint64_t Bytes{ 0 };
 };
 
-/** The results that a store has on the disk, in the order of their last use, so that the store need not list its folder
- * after each write. foundation's LruCache has a fixed count of entries and evicts by itself. This has a sum of bytes, and
- * results with a name that must stay. */
+/** In-memory LRU index of cached .ccresult files on disk so ArtifactStore avoids rescanning its folder per write.
+ * foundation::LruCache enforces a fixed entry count and self-evicts; this tracks unnamed byte totals and pinned keys. */
 class ResultIndex
 {
 public:
-    /** Adds a result as the one that was used last, or replaces its size. */
+    /** Inserts a key as most-recently-used or updates its on-disk byte size. */
     void Add(const foundation::content::RecipeKey& key, uint64_t bytes);
-    /** Makes a result the one that was used last. Returns false if it is not in the index. */
+    /** Promotes key to most-recently-used; returns false if absent. */
     bool Touch(const foundation::content::RecipeKey& key);
     void Remove(const foundation::content::RecipeKey& key);
     [[nodiscard]] bool Contains(const foundation::content::RecipeKey& key) const;
 
-    /** Replaces the keys that have a name. A key can be here before its result is. */
+    /** Replaces the pinned-key set; keys may be registered before their result files exist. */
     void SetNamed(std::span<const foundation::content::RecipeKey> keys);
     [[nodiscard]] bool IsNamed(const foundation::content::RecipeKey& key) const;
 
-    /** The sum over the results without a name. */
+    /** Total on-disk bytes across all unnamed entries. */
     [[nodiscard]] uint64_t UnnamedBytes() const noexcept;
-    /** Oldest use first. An iterator stays valid when another result is removed. */
+    /** Entries ordered oldest-first; iterators remain valid across removals of other entries. */
     [[nodiscard]] const std::list<IndexedResult>& Results() const noexcept;
 
 private:

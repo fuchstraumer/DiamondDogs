@@ -212,6 +212,17 @@ TEST_F(GraphDocumentTest, AMoveIsAnUndoStepThatTheRuntimeDoesNotHear)
     EXPECT_EQ(document->GraphRevision(), graphRevision);
     ASSERT_TRUE(document->Undo());
     EXPECT_EQ(document->Find(number)->Position, graphdoc::CanvasPosition{});
+    EXPECT_EQ(document->GraphRevision(), graphRevision);
+    ASSERT_TRUE(document->Redo());
+    EXPECT_EQ(document->Find(number)->Position, (graphdoc::CanvasPosition{ 4.0f, 5.0f }));
+    EXPECT_EQ(document->GraphRevision(), graphRevision);
+
+    document->BeginStep();
+    ASSERT_EQ(document->MoveNode(number, { 9.0f, 1.0f }), EditResult::Success);
+    ASSERT_EQ(document->MoveNode(number, { 12.0f, 3.0f }), EditResult::Success);
+    document->CancelStep();
+    EXPECT_EQ(document->Find(number)->Position, (graphdoc::CanvasPosition{ 4.0f, 5.0f }));
+    EXPECT_EQ(document->GraphRevision(), graphRevision);
 }
 
 TEST_F(GraphDocumentTest, TheUndoListHasALimit)

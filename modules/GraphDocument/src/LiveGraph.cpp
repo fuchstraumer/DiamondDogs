@@ -18,14 +18,16 @@ LiveGraph::LiveGraph(cc::Executor& executor, cc::RecipeTable& recipes, GraphBind
 
 std::vector<cc::Diagnostic> LiveGraph::Update(const GraphDocument& document, cc::Transience transience)
 {
-    const bool isCommit = transience == cc::Transience::Committed && lastTransience != transience;
+    // Do not re-fire a refused revision when transitioning from Transient to Committed.
+    const bool isCommit =
+        transience == cc::Transience::Committed && lastTransience != transience && lastRefusal.empty();
 
     if (document.GraphRevision() == lastRevision && !isCommit)
     {
         return {};
     }
 
-    // Also after a refusal: the same graph would be refused again in each frame.
+    // Record the revision even on refusal so subsequent frames do not repeatedly fail the same graph.
     lastRevision = document.GraphRevision();
     lastTransience = transience;
 
@@ -35,19 +37,25 @@ std::vector<cc::Diagnostic> LiveGraph::Update(const GraphDocument& document, cc:
 
     if (!ingest.has_value())
     {
-        return std::move(ingest.error());
+        lastRefusal = std::move(ingest.error());
+
+        return lastRefusal;
     }
 
-    if (binder != nullptr && !part.Nodes.empty())
+    // Always notify the binder—even for an empty runtime part—so it releases any previously held GPU program.
+    if (binder != nullptr)
     {
         std::vector<cc::Diagnostic> refused = binder->Open(part.Graph, *ingest);
 
         if (!refused.empty())
         {
-            return refused;
+            lastRefusal = std::move(refused);
+
+            return lastRefusal;
         }
     }
 
+    lastRefusal.clear();
     problems = std::move(part.Problems);
     std::map<NodeId, std::unique_ptr<cc::Root>> nextRoots;
 
@@ -61,7 +69,7 @@ std::vector<cc::Diagnostic> LiveGraph::Update(const GraphDocument& document, cc:
         nextRoots.emplace(node, std::move(root));
     }
 
-    // The old roots and recipes go last, so that work which both graphs need is not cancelled.
+    // Replace old roots and recipe hold after retargeting so work shared with the next graph is not cancelled.
     roots = std::move(nextRoots);
     open = std::move(*ingest);
 
@@ -71,6 +79,11 @@ std::vector<cc::Diagnostic> LiveGraph::Update(const GraphDocument& document, cc:
 std::span<const NodeProblem> LiveGraph::Problems() const noexcept
 {
     return problems;
+}
+
+std::span<const cc::Diagnostic> LiveGraph::Refusal() const noexcept
+{
+    return lastRefusal;
 }
 
 const cc::Root* LiveGraph::RootOf(NodeId node) const

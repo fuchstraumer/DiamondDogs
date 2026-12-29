@@ -1781,11 +1781,11 @@ namespace
             return Fail("wire edits: the maker did not show");
         }
 
-        const cc::GpuProgramId makerProgram = *maker->Program;
+        const cc::GpuProgramId makerProgram = maker->Program.Id();
         std::optional<OpenLine> reader = OpenGraph(loop, batch, registry, readerGraph(-1.0f));
 
         // the same edges, but another kind
-        if (!reader.has_value() || *reader->Program == makerProgram)
+        if (!reader.has_value() || reader->Program.Id() == makerProgram)
         {
             return Fail("wire edits: a graph with another kind has the program of the first one");
         }
@@ -1882,7 +1882,7 @@ namespace
             const uint64_t runsBefore = executor.RunsStarted();
             failures += ShowLine(loop, root, *edited, length, k_Bias);
             failures += CheckRunCount("wire edits", executor, runsBefore, 1);
-            previousProgram = open.has_value() ? *open->Program : cc::GpuProgramId{};
+            previousProgram = open.has_value() ? open->Program.Id() : cc::GpuProgramId{};
             open = std::move(edited);
         }
 
@@ -1894,29 +1894,52 @@ namespace
         }
 
         // the reverse of an edit finds the program
-        const cc::GpuProgramId lastProgram = *open->Program;
+        const cc::GpuProgramId lastProgram = open->Program.Id();
         open = OpenLineGraph(loop, batch, registry, k_LastLength - 1, k_Bias);
 
-        if (!open.has_value() || *open->Program != previousProgram)
+        if (!open.has_value() || open->Program.Id() != previousProgram)
         {
             return failures + Fail("wire edits: an undo made a new program");
         }
 
         open = OpenLineGraph(loop, batch, registry, k_LastLength, k_Bias);
 
-        if (!open.has_value() || *open->Program != lastProgram)
+        if (!open.has_value() || open->Program.Id() != lastProgram)
         {
             return failures + Fail("wire edits: a redo made a new program");
+        }
+
+        // Adding pure-CPU nodes alongside the GPU subgraph must reuse the existing GPU program.
+        {
+            cc::AuthoredGraph withCpu = LineGraph(k_LastLength, k_Bias);
+            const uint32_t cpuConstIndex = static_cast<uint32_t>(withCpu.Nodes.size());
+            withCpu.Nodes.push_back(cc::AuthoredNode
+            {
+                .KindName = "field.Const",
+                .Params = cc::ParamsBox::Make(cc::field::ConstParams{ .Width = 4, .Height = 4, .Value = 3.0f }),
+            });
+            withCpu.Nodes.push_back(cc::AuthoredNode
+            {
+                .KindName = "field.ScaleBias",
+                .Params = cc::ParamsBox::Make(cc::field::ScaleBiasParams{ .Scale = 2.0f, .Bias = 1.0f }),
+            });
+            withCpu.Edges.push_back(cc::AuthoredEdge{ cpuConstIndex, "Field", cpuConstIndex + 1, "Source" });
+            const std::optional<OpenLine> mixedOpen = OpenGraph(loop, batch, registry, withCpu);
+
+            if (!mixedOpen.has_value() || mixedOpen->Program.Id() != lastProgram)
+            {
+                return failures + Fail("wire edits: adding pure-CPU nodes rebuilt the GPU program");
+            }
         }
 
         // The first image is from a program that is gone, and a new shape reads it.
         failures += ShowLine(loop, root, *open, 1, k_Bias);
 
         // the graph that stayed open has its program, and new values run in it
-        const cc::GpuProgramId otherProgram = *other->Program;
+        const cc::GpuProgramId otherProgram = other->Program.Id();
         other = OpenLineGraph(loop, batch, registry, k_OtherLength, 2.0f);
 
-        if (!other.has_value() || *other->Program != otherProgram)
+        if (!other.has_value() || other->Program.Id() != otherProgram)
         {
             return failures + Fail("wire edits: the open graph lost its program");
         }
@@ -2090,7 +2113,7 @@ namespace
         {
             const auto nodes = document.Nodes();
 
-            return *nodes[static_cast<size_t>(pick(static_cast<int32_t>(nodes.size())))];
+            return nodes[static_cast<size_t>(pick(static_cast<int32_t>(nodes.size())))];
         };
         int32_t compared = 0;
         int32_t whileBusy = 0;
@@ -2185,15 +2208,15 @@ namespace
 
             DirectValues direct{ document };
 
-            for (const std::shared_ptr<const graphdoc::DocumentNode>& node : document.Nodes())
+            for (const graphdoc::DocumentNode& node : document.Nodes())
             {
-                const DirectValue expected = direct.Of(node->Id);
-                const cc::Root* const root = live.RootOf(node->Id);
+                const DirectValue expected = direct.Of(node.Id);
+                const cc::Root* const root = live.RootOf(node.Id);
 
                 if (expected.IsComplete != (root != nullptr))
                 {
                     return Fail(std::format("random edits: edit {}, node {} is not in the right part", edit,
-                                            node->Id.Value));
+                                            node.Id.Value));
                 }
 
                 if (root == nullptr)
@@ -2203,7 +2226,7 @@ namespace
 
                 if (loop.TickUntilShown(*root, root->View().Target) == expected.Fails)
                 {
-                    return Fail(std::format("random edits: edit {}, node {} {}", edit, node->Id.Value,
+                    return Fail(std::format("random edits: edit {}, node {} {}", edit, node.Id.Value,
                                             expected.Fails ? "did not fail" : "did not show"));
                 }
 
@@ -2216,7 +2239,7 @@ namespace
 
                 if (samples.empty() || std::ranges::count(samples, expected.Value) != std::ssize(samples))
                 {
-                    return Fail(std::format("random edits: edit {}, node {} shows {} and not {}", edit, node->Id.Value,
+                    return Fail(std::format("random edits: edit {}, node {} shows {} and not {}", edit, node.Id.Value,
                                             samples.empty() ? -1.0f : samples.front(), expected.Value));
                 }
 

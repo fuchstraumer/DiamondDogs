@@ -50,9 +50,9 @@ struct StoreOptions
     // Unnamed entries above this limit are evicted LRU; named entries are pinned and excluded. Counts the bytes on the
     // disk, after compression.
     uint64_t MaxUnnamedBytes{ k_DefaultStoreBytes };
-    // A write must leave this much of the disk free for everything else.
+    // Minimum free disk space to preserve after a write.
     uint64_t MinFreeDiskBytes{ k_DefaultFreeDiskBytes };
-    // Lets the file system compress each result after it is written (NTFS). Every program still reads it as a normal file.
+    // Enables transparent NTFS compression after writing; readers still see a normal file.
     bool CompressFiles{ true };
     // Human-readable provenance metadata (GPU, driver, app); stored in the file but not hashed or compared.
     std::string Origin;
@@ -66,7 +66,7 @@ struct StoreCounts
     int32_t Writes{ 0 };
     int32_t WriteFailures{ 0 };
     int32_t Deleted{ 0 };
-    // How often the store listed its folder of results. Open() does it once, and nothing else does.
+    // Number of directory scans performed; Open() scans once and updates the index in memory thereafter.
     int32_t FolderScans{ 0 };
 };
 
@@ -85,9 +85,9 @@ struct StoreEntry
 };
 
 /** Persistent disk cache storing one <key>.ccresult file per recipe. All methods except Write() run on the owner
- * thread. The store lists its folder at Open() and then keeps an index in memory. A second store on the same folder is
- * safe: names are read again before anything is deleted, and a file that is gone is a miss. But each one counts only the
- * results that it knows, so together they can exceed the limit until the next Open(). */
+ * thread. Open() scans the directory once and maintains an in-memory LRU index thereafter. Sharing one folder across
+ * multiple stores is safe (names are re-read before deletion and missing files return Missing), though combined
+ * unnamed bytes may exceed the budget until the next Open(). */
 class ArtifactStore
 {
 public:
