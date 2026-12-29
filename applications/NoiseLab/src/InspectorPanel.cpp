@@ -7,6 +7,8 @@
 #include "KindRegistry.hpp"
 #include "ParameterEdits.hpp"
 #include "UiControls.hpp"
+#include "UiFrame.hpp"
+#include "UiTheme.hpp"
 #include "content/JsonDecode.hpp"
 #include "reflect/TypeInfo.hpp"
 #include <cstdint>
@@ -93,8 +95,26 @@ void InspectorPanel::drawNode(uint64_t node, const dd::ui::CanvasNode* shown)
         return;
     }
 
+    // Subtle hairline separating the node header/status from its parameter rows.
+    const dd::ui::UiTheme& theme = dd::ui::CurrentTheme();
+    const ImVec2 linePos = ImGui::GetCursorScreenPos();
+    const float availWidth = ImGui::GetContentRegionAvail().x;
+    ImGui::GetWindowDrawList()->AddLine(linePos, ImVec2{ linePos.x + availWidth, linePos.y }, theme.Colors.LineWeak, 1.0f);
+    ImGui::Dummy(ImVec2{ 0.0f, dd::ui::Px(theme.Spacing.Space2) });
+
     inspector.DrawErased(node, "", type, found->Params.Data(), defaults[found->Kind.Value - 1u].Data(), proposals,
                          dd::ui::k_NoDecorator);
+
+    ImGui::Dummy(ImVec2{ 0.0f, dd::ui::Px(theme.Spacing.Space2) });
+
+    if (dd::ui::DrawButton(dd::ui::ButtonParams{ .Id = "##reset_node",
+                                                 .Label = "Reset to defaults",
+                                                 .Kind = dd::ui::ButtonKind::Ghost }))
+    {
+        edits->Finish();
+        [[maybe_unused]] const graphdoc::EditResult reset =
+            document->SetParams(found->Id, defaults[found->Kind.Value - 1u]);
+    }
 }
 
 void InspectorPanel::drawSettings()

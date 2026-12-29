@@ -122,15 +122,19 @@ namespace
             Frame();
         }
 
-        // How much the last frame drew inside this rectangle, without the dots of the background.
+        // How much the last frame drew inside this rectangle, without the background grid dots.
         static int32_t DrawnIn(const Rect& area)
         {
+            const UiColors colors = MakeEditorTheme().Colors;
+            const uint32_t minorDot = WithAlpha(colors.LineWeak, 0.75f);
+            const uint32_t majorDot = WithAlpha(colors.LineStrong, 0.45f);
             int32_t count = 0;
 
             for (const ImDrawVert& vertex : ImGui::FindWindowByName("Canvas")->DrawList->VtxBuffer)
             {
+                const bool isDot = vertex.col == minorDot || vertex.col == majorDot;
                 count += vertex.pos.x > area.MinX && vertex.pos.x < area.MaxX && vertex.pos.y > area.MinY &&
-                                 vertex.pos.y < area.MaxY && vertex.col != MakeEditorTheme().Colors.LineWeak
+                                 vertex.pos.y < area.MaxY && !isDot
                              ? 1
                              : 0;
             }
@@ -466,4 +470,65 @@ TEST_F(NodeCanvasTest, ADroppedWireStaysInTheFrameOfTheRelease)
     EXPECT_GT(DrawnIn(middle), 0);
     Frame();
     EXPECT_EQ(DrawnIn(middle), 0);
+}
+
+TEST_F(NodeCanvasTest, PreviewImagesBatchIntoOneDrawCall)
+{
+    const std::array<CanvasPin, 1> outPins{ CanvasPin{ .Name = "Field", .Color = "Field2D" } };
+    nodes.clear();
+
+    for (uint64_t index = 1u; index <= 10u; ++index)
+    {
+        nodes.push_back(CanvasNode
+        {
+            .Id = index,
+            .Title = "Noise",
+            .Position = { static_cast<float>((index - 1u) % 5u) * 200.0f,
+                          static_cast<float>((index - 1u) / 5u) * 240.0f },
+            .Outputs = outPins,
+            .Picture = CanvasPicture{ .Texture = 42u, .Uv = { 0.0f, 0.0f, 0.25f, 0.25f }, .Aspect = 1.0f },
+        });
+    }
+
+    Frame();
+
+    const ImDrawData* const drawData = ImGui::GetDrawData();
+    ASSERT_NE(drawData, nullptr);
+    int32_t previewCommands = 0;
+
+    for (const ImDrawList* const list : drawData->CmdLists)
+    {
+        for (const ImDrawCmd& cmd : list->CmdBuffer)
+        {
+            if (cmd.TexRef._TexData == nullptr && cmd.TexRef._TexID == static_cast<ImTextureID>(42u))
+            {
+                ++previewCommands;
+            }
+        }
+    }
+
+    EXPECT_EQ(previewCommands, 1);
+}
+
+TEST_F(NodeCanvasTest, TrackpadScrollModePansIn2DAndPinchesToZoom)
+{
+    canvas.SetScrollMode(CanvasScrollMode::Trackpad);
+    EXPECT_EQ(canvas.ScrollMode(), CanvasScrollMode::Trackpad);
+    MoveTo(CanvasPoint{ 400.0f, 300.0f });
+    const CanvasView before = canvas.View();
+
+    // Two-finger 2D scroll pans Origin without changing zoom.
+    ImGui::GetIO().AddMouseWheelEvent(0.5f, -0.5f);
+    Frame();
+    EXPECT_FLOAT_EQ(canvas.View().Zoom, before.Zoom);
+    EXPECT_LT(canvas.View().Origin.X, before.Origin.X);
+    EXPECT_GT(canvas.View().Origin.Y, before.Origin.Y);
+
+    // Precision touchpad pinch (Ctrl + MouseWheel) zooms.
+    const float zoomBeforePinch = canvas.View().Zoom;
+    ImGui::GetIO().AddKeyEvent(ImGuiMod_Ctrl, true);
+    ImGui::GetIO().AddMouseWheelEvent(0.0f, 1.0f);
+    Frame();
+    ImGui::GetIO().AddKeyEvent(ImGuiMod_Ctrl, false);
+    EXPECT_GT(canvas.View().Zoom, zoomBeforePinch);
 }

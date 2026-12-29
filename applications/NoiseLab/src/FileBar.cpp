@@ -64,11 +64,17 @@ std::optional<FileCommand> DrawFileBar(std::string_view name, bool is_changed)
     const dd::ui::ResolvedFont font = dd::ui::ResolveFont(dd::ui::TextRole::Body);
     ImGui::PushFont(font.Font, font.Size);
     const ImVec2 size = ImGui::CalcTextSize(name.data(), name.data() + name.size());
-    const float left = ImGui::GetCursorScreenPos().x + dd::ui::Px(theme.Spacing.Space4);
-    const float right = ImGui::GetWindowPos().x + ImGui::GetWindowSize().x - gap;
+    const float dividerX = ImGui::GetCursorScreenPos().x + dd::ui::Px(theme.Spacing.Space2);
+    const float left = dividerX + dd::ui::Px(theme.Spacing.Space3);
+    const ImVec2 windowPos = ImGui::GetWindowPos();
+    const ImVec2 windowSize = ImGui::GetWindowSize();
+    const float right = windowPos.x + windowSize.x - gap;
     ImDrawList* const list = ImGui::GetWindowDrawList();
-    // a long name ends at the edge of the bar
-    list->PushClipRect(ImVec2{ left, start.y }, ImVec2{ right, start.y + ImGui::GetWindowSize().y }, true);
+    // Subtle vertical divider between file actions and document title.
+    list->AddLine(ImVec2{ dividerX, middle - buttonHeight * 0.35f }, ImVec2{ dividerX, middle + buttonHeight * 0.35f },
+                  theme.Colors.LineWeak, 1.0f);
+    // Clip long document names cleanly at the right edge of the bar.
+    list->PushClipRect(ImVec2{ left, start.y }, ImVec2{ right, start.y + windowSize.y }, true);
     list->AddText(ImVec2{ left, middle - size.y * 0.5f }, theme.Colors.TextValue, name.data(), name.data() + name.size());
 
     if (is_changed)
@@ -77,6 +83,9 @@ std::optional<FileCommand> DrawFileBar(std::string_view name, bool is_changed)
     }
 
     list->PopClipRect();
+    // Bottom hairline separating the file bar from the canvas.
+    list->AddLine(ImVec2{ windowPos.x, windowPos.y + windowSize.y - 1.0f },
+                  ImVec2{ windowPos.x + windowSize.x, windowPos.y + windowSize.y - 1.0f }, theme.Colors.LineWeak, 1.0f);
     ImGui::PopFont();
 
     return pressed;
