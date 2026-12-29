@@ -32,7 +32,7 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
 | C-SURF-07 | Denudation | Measured | River law with steepness power 2 asks for about half of the `0.85/My` wear factor | `WearStepCS`, `--wear` |
 | C-SURF-08 | Denudation | Trial, off | Flat old plateaus never wore down → ground wears with its height above its river: old high ground falls by 73 to 94 % on four planets at 0.5, ranges get narrower, but land shrinks | `--river-wear`, `SolveRivers`, `WearStepCS` |
 | C-SURF-09 | Basins | Replaced | Two floods with `std::priority_queue` (about 100 ms at o8) → one flood with sorted land and a bit per cell, SIMD loops round it (13 ms), same bits | `FloodLand`, `LandFlood`, `SolveDepressions` |
-| C-SURF-10 | Rivers | Trial, off | No river cut its own bed, so high basins had no way out → large rivers cut valleys, eight ways to flow; basins drain, branching valleys at order 7 | `--river-valleys`, `ValleyCutKmPerMy`, `FlowWays`, `CellRing` |
+| C-SURF-10 | Rivers | Trial, off | No river cut its own bed, so high basins had no way out → large rivers cut valleys, eight ways to flow, rivers wander; basins drain, branching valleys at order 7 | `--river-valleys`, `ValleyCutKmPerMy`, `SeenSteepness`, `FlowWays`, `CellRing` |
 | C-MARK-01 | Markers | Fixed | `peak_damage` read `T*D` as `D` (35× too high); atomic slot order broke run-to-run determinism | `OrderTiedMarkersByContent`, `Sphere.Damage` |
 | C-MARK-02 | Markers | Verified | `worn_km`, `cold_strain`, `rock_uplift`, `land_my` accuracy checks; terrane curved borders & welding counts | `SeedTerraneIds`, `WeldSmallTerranes`, C11 |
 | C-CKPT-01 | Checkpoints | Verified | Zero-each-block sensitivity audit, o8 bit-exact resume (34 fields × 90 frames), o8→o9 refinement metrics | `SphereCheckpoint.hpp`, `SphereRefine.hpp`, C12, C13 |
@@ -283,18 +283,46 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
 ---
 
 ### [C-SURF-10] Rivers That Cut Valleys (`Trial, off by default` · 2026-12-28)
-- **Symbols / Files:** `--river-valleys`, `ValleyCutKmPerMy`, `FindReceivers`, `FlowWays`, `SphereMeshData::CellRing`, `test_rivers.cpp`, `test_flood.cpp`, `tools/valleys_measure.py`
+- **Symbols / Files:** `--river-valleys`, `ValleyCutKmPerMy`, `FindReceivers`, `SeenSteepness`, `FlowWays`, `SphereMeshData::CellRing`, `test_rivers.cpp`, `test_flood.cpp`, `tools/valleys_measure.py`
 - **The author's wish:** water that overflows should wear a path out of a high basin, and small valleys should unite into broad ones.
 - **Law:** README, "Valleys". The width follows the drained land (her point); 1 km at 100,000 km² is a guess.
 - **Trap 1:** with a flood over 4 sides, a valley that runs over corners became a chain of closed basins, which the planet then protects and fills. With rivers on, flood and basins use 8 neighbours. Rivers off keeps 4 and the same bits (six planets at o6, 37 channels x 31 frames).
 - **Trap 2:** the root of the implicit cut lost its digits for small rivers (factor 2.4 wrong). Stable form now.
 - **Order 6, six planets (river wear 0.25 on; mean of two runs, valleys 0.25; one run, valleys 1):** old high ground, M km², off / wear / valleys 0.25 / 1: Rifted plateau 5.5 / 3.8 / 2.7 / 1.5; Inland sea 18.4 / 9.2 / 6.7 / 3.3; Long coasts 5.3 / 3.0 / 2.2 / 1.1; Volcanic chains 1.4 / 1.4 / 1.4 / 1.3; Broken Shield 3.3 / 0.1 / 0.1 / 0.1; Restless 20.9 / 6.7 / 4.1 / 2.5. Land goes down by 0 to 5 points of %, most of it from river wear. Pits over all eight neighbours: 0 to 8 per 10,000 land cells, as before.
 - **Order 7, Rifted plateau, whole run:** branching valleys on the high ground, clear at 1, weak at 0.25 (`runs/valleys7/maps.png`). 130 s off, 136 on (three at a time).
-- **Checks:** tectonics 20/20; with valleys on a checkpoint goes on bit for bit and the ledger closes to 2e-7 (`tools/valleys_resume.py`). Three tests fail when the cut, the width or the corners are taken out.
+- **Checks (final program):** tectonics 20/20; with valleys on a checkpoint goes on bit for bit and the ledger closes to 2e-7 (`tools/valleys_resume.py`). Three tests fail when the cut, the width or the corners are taken out.
 - **Changed meaning:** `--river-closed-depth-km=0` now means that all basins overflow (before: all closed).
-- **Straight valleys (the author saw them, order 7):** with the steepest of eight ways, valleys on even ramps ran straight along the grid. `PickWay` now picks between the two ways beside the true slope, with odds from the real steps of the skewed cells and a fixed number per cell (idea of Fairfield and Leymarie 1991, from memory). Mean direction on an even slope: off by up to 22 degrees before, under 3 now (`WaterFollowsTheSlopeAndNotTheGrid`).
-- **That is half a cure:** share of valley cells whose next three steps go the same way, order 7 (`tools/straight.py`): 20 -> 14 % at 0.25, 19 -> 15 % at 1. The evener the ground, the straighter (before, at 0.25: 12 % on uneven, 28 % on even ground). On the ramp at 21.5 N 47.1 W, 90 My, rows of straight valleys remain (`runs/valleys7b/ways.png`). Guess: a valley grows from its lower end, and on an even ramp nothing turns its head aside. Next idea: rock that differs from cell to cell.
-- **Open:** order 8 with this change; what the erosion makes of it; valleys are one cell wide.
+- **Straight valleys (the author saw them, order 7):** on even ramps the valleys ran straight along the grid. The evener the ground, the straighter: 12 % of the valley cells on uneven ground, 28 % on even ground (`tools/straight.py`: the next three steps go the same way).
+  - Tried on a ramp in the unit test, share of straight river cells after 20 and 80 My: steepest of eight 52 / 51 %; odds that follow the true slope (Fairfield and Leymarie 1991, from memory) 35 / 39; the same with rock that cuts 2 times faster or slower 53 / 43, 8 times 31 / 24; bumps of 50 m in the ground 8 / 7; **bumps that only the river sees 10 / 10 (chosen)**.
+  - Why: all neighbours of a cell see the same low place, so their water meets there. Rock that differs only changes how fast each cell sinks.
+  - Built: `SeenSteepness`, `k_RiverWander` 0.6: to a river, a cell looks up to 60 % steeper or flatter than its mean height says. Water still goes only to cells that are lower. It replaces the true-slope odds (`PickWay`), so the mean direction on an even slope is off by up to 11 degrees (22 with the plain steepest way).
+  - Order 7: straight cells 20 -> 11 % at 0.25, 19 -> 11 % at 1 (`runs/valleys7c/ways.png`).
+  - **Low places move with the crust (her idea, 2026-12-28):** each marker carries one bit, low or high ground, given at random when it is made. The share of low markers in a cell replaces the fixed number per cell. The bit comes from `peak_extension` (15 bits now, steps of 1/4096); the share goes to the CPU in the free fourth value of `RockTimes`. **Checkpoints v6: older ones do not load.**
+  - Order 7, 40 to 150 My, one run each (`tools/stay.py`): valley cells whose crust had a valley within one cell before: 96 % after 3 My both ways, 89 (grid) and 90 % (markers) after 6, 73 and 77 % after 12; by chance 17 to 18. A small gain: a valley is cut into the crust, so it moves with it anyway. Land moves 8 to 12 km per My. Straight cells 12 %, 11 with the grid.
+  - Rivers off: same bits on six planets but for `peak_extension`.
+- **Order 8, Rifted plateau, whole runs (`runs/lowbit8`, picture `roi_445.png`):** about 1,040 s at two at a time. Straight cells 18 % at strength 1 (24 before the wandering), so the grid still shows more than at order 7. No single pits.
+- **What the erosion makes of it (`tools/plateau_chain.py`, climate of each planet, pictures `runs/plateau/sheet_0.png`, `sheet_1.png`):** the same triangular plateau on three planets. Without planet valleys the rivers only cut the edges; with them the erosion takes over trunk valleys with side valleys across the plateau, after 0.66 My already. 5 km level:
+
+    rivers off    0.66 My: height 2338 -> 2326 m, worn 89 m per My, within 25 km of a large river 15 %, river cells 899
+    rivers off    1.99 My: height 2338 -> 2314 m, worn 77 m per My, within 25 km of a large river 19 %, river cells 1050
+    valleys 0.25  0.66 My: height 1567 -> 1556 m, worn 56 m per My, within 25 km of a large river 19 %, river cells 1445
+    valleys 0.25  1.99 My: height 1567 -> 1545 m, worn 65 m per My, within 25 km of a large river 21 %, river cells 1429
+    valleys 1     0.66 My: height 932 -> 926 m, worn 32 m per My, within 25 km of a large river 20 %, river cells 1167
+    valleys 1     1.99 My: height 932 -> 919 m, worn 38 m per My, within 25 km of a large river 20 %, river cells 1154
+
+- **Limit:** the erosion chain cannot run shorter than 0.65 My, because every finer level replays that long.
+- **Strength: 0.25 for both (the author, 2026-12-28).**
+- **The balance is out of date (her question):** `--wear=0.5 --argand=0.45` (C-SURF-01) was set on 2026-12-25 without rivers. The slope wear was fitted to our whole erosion, rivers included, so with rivers on part of the wear counts twice. Order 6, mean of six planets, one run each (`runs/balance`, `tools/balance.py`):
+
+  | | Land % | Mean height km | Old / active ground over 2 km, M km² | High land km | Crust, M km³ |
+  |---|---|---|---|---|---|
+  | Rivers off | 21.6 | 0.98 | 9.1 / 4.6 | 4.1 | 7,864 |
+  | Rivers and valleys 0.25 | 19.5 | 0.73 | 2.2 / 4.0 | 3.6 | 7,554 |
+  | + Argand 0.6 | 20.2 | 0.81 | 3.9 / 4.4 | 3.6 | 7,509 |
+  | + Argand 0.8 | 21.1 | 0.89 | 4.7 / 5.1 | 3.6 | 7,478 |
+  | + slope wear 0.25 | 20.7 | 0.84 | 3.7 / 5.2 | 3.8 | 7,662 |
+  | + Argand 0.6, slope wear 0.25 | 21.3 | 0.89 | 4.0 / 5.8 | 3.8 | 7,645 |
+- **Open:** the new balance (pick: the last row), order 8; valleys are one cell wide, and some turn at right angles.
 - **Undo:** `--river-valleys=0`. River wear alone differs from C-SURF-08 by the eight ways.
 
 ---

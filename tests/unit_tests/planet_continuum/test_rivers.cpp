@@ -8,10 +8,12 @@
 #include <gtest/gtest.h>
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <numbers>
+#include <random>
 #include <vector>
 
 namespace
@@ -61,6 +63,10 @@ namespace
     };
 
     [[nodiscard]] RiverLaw MakeLaw(double river_wear, double least_closed_depth_km, double valleys);
+    // Share of the river cells on a ramp worn for 20 My whose next three steps go the same way
+    [[nodiscard]] double StraightShareOfValleys(double wander);
+    // Four markers in each cell, each low or high by chance
+    [[nodiscard]] std::vector<float> LowSharesOfMarkers(size_t cell_count);
     [[nodiscard]] Plateau MakePlateau();
     [[nodiscard]] Plateau MakeRing(bool has_gap);
     [[nodiscard]] Drainage Drain(const Plateau& plateau, const RiverLaw& law);
@@ -193,8 +199,16 @@ TEST(SphereRiversTest, WaterFollowsTheSlopeAndNotTheGrid)
         }
 
         EXPECT_GT(along, 0.0);
-        EXPECT_LT(std::abs(std::atan2(across, along)) * 180.0 / std::numbers::pi, 3.0) << "turn " << turn;
+        EXPECT_LT(std::abs(std::atan2(across, along)) * 180.0 / std::numbers::pi, 15.0) << "turn " << turn;
     }
+}
+
+TEST(SphereRiversTest, ValleysTurnOnAnEvenSlope)
+{
+    const double ruled = StraightShareOfValleys(0.0);
+    const double wandering = StraightShareOfValleys(continuum::sphere::k_RiverWander);
+    EXPECT_GT(ruled, 0.3);
+    EXPECT_LT(wandering, 0.5 * ruled);
 }
 
 TEST(SphereRiversTest, OverflowingWaterCutsAWayOut)
@@ -283,6 +297,72 @@ namespace
         return law;
     }
 
+    double StraightShareOfValleys(double wander)
+    {
+        Plateau ramp{ .Mesh = continuum::sphere::BuildSphereMesh(6u, 6371.0), .Thickness = {}, .Elevation = {}, .LandCells = 0u };
+
+        for (const math::Double3& dir : ramp.Mesh.CellDirs)
+        {
+            const bool land = dir.x > 0.8;
+            ramp.Thickness.push_back(land ? 50.0f : 0.0f);
+            ramp.Elevation.push_back(land ? static_cast<float>(2.5 - (3.0 * dir.z)) : -4.0f);
+        }
+
+        RiverLaw law = MakeLaw(0.0, k_NoBasinClosed, 1.0);
+        law.Wander = wander;
+        Drainage drainage{};
+
+        for (int32_t step = 0; step < 100; ++step)
+        {
+            drainage = Drain(ramp, law);
+
+            for (size_t cell = 0u; cell < ramp.Elevation.size(); ++cell)
+            {
+                ramp.Elevation[cell] -= static_cast<float>(static_cast<double>(drainage.Rivers.WearKmPerMy[cell]) * k_TestStepMy * k_TestBuoyancy);
+            }
+        }
+
+        const auto slotOf = [&](uint32_t cell)
+        {
+            const int32_t* ring = &ramp.Mesh.CellRing[size_t{ cell } * 8u];
+            return std::find(ring, ring + 8, static_cast<int32_t>(drainage.Rivers.Receiver[cell])) - ring;
+        };
+
+        size_t rivers = 0u;
+        size_t straight = 0u;
+
+        for (size_t i = drainage.Flood.FirstLand; i < drainage.Flood.DownstreamFirst.size(); ++i)
+        {
+            const uint32_t cell = drainage.Flood.DownstreamFirst[i];
+
+            if (ramp.Mesh.CellDirs[cell].x < 0.88 || drainage.Rivers.AreaKm2[cell] < 5.0 * ramp.Mesh.CellAreaKm2)
+            {
+                continue;
+            }
+
+            const uint32_t second = drainage.Rivers.Receiver[cell];
+            const uint32_t third = drainage.Rivers.Receiver[second];
+            const auto slot = slotOf(cell);
+            ++rivers;
+            straight += (slotOf(second) == slot && slotOf(third) == slot && slotOf(drainage.Rivers.Receiver[third]) == slot) ? 1u : 0u;
+        }
+
+        return static_cast<double>(straight) / static_cast<double>(rivers);
+    }
+
+    std::vector<float> LowSharesOfMarkers(size_t cell_count)
+    {
+        std::vector<float> shares(cell_count);
+        std::mt19937 random(7u);
+
+        for (float& share : shares)
+        {
+            share = 0.25f * static_cast<float>(std::popcount(random() & 15u));
+        }
+
+        return shares;
+    }
+
     Plateau MakePlateau()
     {
         Plateau plateau{ .Mesh = continuum::sphere::BuildSphereMesh(4u, 6371.0), .Thickness = {}, .Elevation = {}, .LandCells = 0u };
@@ -311,7 +391,7 @@ namespace
                                                                           drainage.Flood,
                                                                           drainage.Basins);
         EXPECT_GE(stats.Count, 0);
-        SolveRivers(plateau.Mesh, plateau.Elevation, k_SeaLevelKm, drainage.Flood, drainage.Basins, law, drainage.Rivers);
+        SolveRivers(plateau.Mesh, plateau.Elevation, k_SeaLevelKm, drainage.Flood, drainage.Basins, LowSharesOfMarkers(plateau.Thickness.size()), law, drainage.Rivers);
         return drainage;
     }
 

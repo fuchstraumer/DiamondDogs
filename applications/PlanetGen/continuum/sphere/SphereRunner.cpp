@@ -493,6 +493,7 @@ namespace
     std::vector<float> scratchOceanElev(static_cast<size_t>(mesh.CellCount), 0.0f);
     std::vector<float> scratchOceanState(static_cast<size_t>(mesh.CellCount) * 2u, 0.0f);
     std::vector<float> scratchFlexure(static_cast<size_t>(mesh.CellCount), 0.0f);
+    std::vector<float> scratchLowShare(static_cast<size_t>(mesh.CellCount), 0.5f);
     std::vector<float> scratchDesertIds(static_cast<size_t>(mesh.CellCount), 0.0f);
     std::vector<float> scratchElevation(static_cast<size_t>(mesh.CellCount), 0.0f);
     std::vector<float> scratchElevAboveSea(static_cast<size_t>(mesh.CellCount), 0.0f);
@@ -1010,8 +1011,21 @@ namespace
 
             if (slowProcessesDue && HasRivers(options))
             {
+                if (markersActive)
+                {
+                    if (!ReadbackFloats(resources, *graph, bufs.RockTimes, bufs.RockTimesReadback, scratchFoldField))
+                    {
+                        return false;
+                    }
+
+                    for (size_t i = 0u; i < scratchLowShare.size(); ++i)
+                    {
+                        scratchLowShare[i] = scratchFoldField[(i * 4u) + 3u];
+                    }
+                }
+
                 const RiverLaw law = MakeRiverLaw(options, sinceUpdateMy);
-                SolveRivers(mesh, scratchElevation, seaLevelKm, flood, basins, law, rivers);
+                SolveRivers(mesh, scratchElevation, seaLevelKm, flood, basins, scratchLowShare, law, rivers);
 
                 if (!UploadHostFloats(resources, bufs.RiverWear, rivers.WearKmPerMy))
                 {

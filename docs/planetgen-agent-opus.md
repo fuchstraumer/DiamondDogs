@@ -29,9 +29,27 @@ one of 2026-12-22 noon: `build/planetgen_captures/premerge_backup/`). Shared thr
 
 ## 3. State on 2026-12-25, checkpoint before compaction (start here)
 
-### Newest checkpoint: 2026-12-28, 12:45: valleys in the planet are built (read this first)
+### Newest checkpoint: 2026-12-28, 14:27: order 8 family, rivers 0.25, new balance (read this first)
+**14:37: started 14:31, all five groups, log `runs/family/log.txt`.** New tools (in `build/planetgen_captures/tools`): `family_maps.py` (relief and basins), `family_measure.py` (new, old, nudge, seed2), `family_sites.py` (ranges and coasts), `family_chain.py` (climate, cuts, erosion; output `runs/family_erosion`), `cut_tiles.py`, `cut_hold.py`, `cut_pic.py` (prefilter test, first look on `runs/lowbit8` done, repeat on the family).
+**START AT ONCE after the reinit (her yes, "run all four", "you can run a wide spread, too"):** in the background,
+`py -3.13 C:/Users/fuchs/AppData/Local/Temp/claude/s/348817540584/scratchpad/family/run.py` (backup with the same content: `build/planetgen_captures/bin/family`).
+- **Do not build and do not touch the build tree:** other agents work on the engine meanwhile. The package has its own programs (planet, erosion, climate), shader files and worlds. All 24 runs tried at order 4.
+- Stages in this order, 24 runs, two at a time, my estimate about 4 hours: `four` (Rifted plateau, Inland sea, Long coasts, Volcanic chains, new balance, a frame every 5 My, checkpoints every 43), `rest` (the other 8 planets), `old` (the four with rivers and the old balance), `nudge` (the four, a hair off, for chance), `seeds` (the four recipes with a new seed). Output `runs/family/<planet>/<new|old|nudge|seed2>`, log `runs/family/log.txt`. It can be started again; it stops under 100 GB free. The GPU is shared: other agents' GPU tests make it slower.
+- **New balance:** `--river-wear=0.25 --river-valleys=0.25 --wear=0.25 --argand=0.6`. DEFAULTS ARE NOT CHANGED; they change when she likes the family. Then: remake the planets once, freeze the planet model.
+**While it runs (no build needed):**
+1. When `four` is done: maps (`tools/roi.py`, `tools/light_nw.py`), old and active high ground, land, basins (`tools/united.py`, `tools/divide.py`), straight valleys (`tools/straight.py`); new against old against nudge. Look at the pictures first. Show her.
+2. The erosion on 2 or 3 active ranges and a coast of each planet, with the climate of each planet (`tools/plateau_chain.py` as a pattern; point it at the package's `erosion` and `climate`). Not flat plateau middles: the last cut was dull at 1.25 km. Shortest chain 0.65 My.
+3. **Prefilter idea (hers, she agreed):** how many tiles does a large river cross, if tiles are cut along divides instead of squares? Python only, on the order 8 captures. Long runs at high orders must not get longer.
+**Still to do in code, after the tree is free:** valleys still turn at right angles and 18 % run straight at order 8 (12 at order 7); dials in the planet file and editor; red beds in dry basins and rain from Neon's climate; the search box of the inspector (offered, no answer yet).
+**Git:** she staged the state before the marker bit. Not staged: marker bit (4 shader files, `Checkpoint.cpp`, `SphereRivers.*`, `SphereRunner.cpp`, `SphereConstants.hpp`, `test_rivers.cpp`) and notes. Checks of that state: unit 35, tectonics 20/20, resume bit for bit, rivers off = same bits but `peak_extension`. Not checked: MSVC.
+**Drawing trap:** `ba_sheet.shade` wants metres. **Honesty points of the day:** the "fractal noise" was my drawing; the shared readback gave nothing; the marker bit gave a small gain, and her united basins hold in that corner, not planet-wide.
+
+### Before that: 2026-12-28, 12:45: valleys in the planet are built
 - **Built on her go, not staged:** `--river-valleys` (HISTORY C-SURF-10, README "Valleys"). Program `bin/valleys`. Tectonics 20/20, planet_continuum_tests 34, rivers off = same bits.
-- **Running:** order 8, Rifted plateau: `runs/valleys8/rifted_plateau/{val,off,val_one}`, log `runs/valleys8_log.txt`. Then: `tools/valleys_big.py 8`, `ORDER=8 OUT=runs/valleys8 PLANETS=rifted_plateau`, and the erosion on one range of `off` and `val_one`, short time and today's time.
+- **14:20: order 8 and the erosion on it are done:** planet valleys become trunk valleys in the erosion (`runs/plateau/sheet_0.png`). **0.25 for both, her word.** The old balance (wear 0.5, Argand 0.45) was set without rivers; at order 6 slope wear 0.25 with Argand 0.6 brings the land back (C-SURF-10, `runs/balance`). Waits for her yes, then order 8, remake the planets once, freeze the planet model. Defaults not changed yet.
+- **14:00: low places move with the crust, one marker bit (her idea).** Program `bin/lowbit`, order 7 in `runs/lowbit7`, order 8 coming in `runs/lowbit8` (behind `runs/valleys8c`, low places fixed to the grid). Checkpoints v6. She staged the version before the bit.
+- **13:40: rivers wander now** (`SeenSteepness`; she saw straight valleys at order 7). Program `bin/valleys3`, runs `runs/valleys7c`. The order 8 runs in `runs/valleys8` are from BEFORE that change: a preview.
+- **Done, order 8, Rifted plateau:** `runs/valleys8/rifted_plateau/{val,off,val_one}`, log `runs/valleys8_log.txt`. Then: `tools/valleys_big.py 8`, `ORDER=8 OUT=runs/valleys8 PLANETS=rifted_plateau`, and the erosion on one range of `off` and `val_one`, short time and today's time.
 - **MY ERROR, important:** the pictures "like fractal noise" had shading with the cell size in km. Drawn right (`runs/chain/usual.png`), the erosion makes clean branching valleys and planet valleys stay visible, also at today's speed. So "the erosion wipes them out" was wrong.
 - **Shared readback:** built, no gain, taken out (C-SURF-09).
 

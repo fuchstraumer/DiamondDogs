@@ -116,7 +116,7 @@ struct MarkerRecord
     uint TerraneVolc;  // bits 0..15 terraneId (0..65535), bits 16..18 volcSource (0..4), bits 19..20 metaGrade (0..3 at the bottom of the crust), bits 21..31 wornKm (0..102.35 km, 0.05 km steps)
     uint VolcHalfs;    // lo f16 = lastEruptionTimeMy (-9999.0f when never erupted), bits 16..19 volcIntensity (0..1), bits 20..31 coldStrain (0..4.095, steps of 0.001)
     uint CoverHalfs;   // bits 0..10 warmCarbonateKm, bits 11..21 coolClasticKm (0..20.47 km, steps of 0.01), bits 22..31 landTime (My, 0 = land since the start, 1023 = under the sea)
-    uint TectHalfs;    // lo f16 = lastOrogenyTimeMy (-9999.0f when never), hi u16 = peakExtension (1/8192 fixed-point, 0..8.0 ln(beta))
+    uint TectHalfs;    // lo f16 = lastOrogenyTimeMy (-9999.0f when never), bits 16..30 = peakExtension (1/4096 fixed-point, 0..8.0 ln(beta)), bit 31 = low ground, for life
 };
 
 // ==== [static] Mesh geometry: uploaded once, read by every step ====

@@ -18,6 +18,7 @@ struct RiverLaw
     double SteepnessKm;        // steepness of a river that cuts 1 km per My; the cut goes with its square
     double LeastClosedDepthKm; // a basin at least this deep keeps its water, 0 = none does
     double ValleyWidthKm;      // width of the valley of a river that drains k_ValleyAreaKm2
+    double Wander;             // how much steeper or flatter a cell can look to a river than its height, as a share
     double KmLowerPerKmRock;   // the crust rises when rock goes
     double StepMy;
 };
@@ -35,12 +36,13 @@ struct RiverMap
 [[nodiscard]] RiverLaw MakeRiverLaw(const RunOptions& options, double step_my) noexcept;
 
 /** Finds the river under each cell: as steep as it must be to cut as fast as the ground above it wears. Large rivers
- * also cut their own cell. Rivers end in the sea or on the floor of a closed basin. README, "River wear". */
+ * also cut their own cell. Rivers end in the sea or on the floor of a closed basin. low_share is the share of low ground in each cell. README, "River wear". */
 void SolveRivers(const SphereMeshData& mesh,
                  std::span<const float> elev_km,
                  double sea_level_km,
                  const LandFlood& flood,
                  const BasinMap& basins,
+                 std::span<const float> low_share,
                  const RiverLaw& law,
                  RiverMap& out_map);
 
