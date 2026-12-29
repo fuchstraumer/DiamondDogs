@@ -45,7 +45,7 @@ Do not copy those documents here. `docs/audit.md` gets one pointer line per sess
 ### Resume here
 
 1. **Build the noise graph editor, section 11 (her decision, 2026-12-28).** It comes before tectonics, because PlanetGen still changes too much, and because it gives `cc` a first
-   real user: a UI over it, and tests of graphs that are edited while they run. **Steps 1 and 2 are done (2026-12-28), in the tree and partly staged by her, not committed. Next is step 3.** First the noise kernels must cook again (section 11).
+   real user: a UI over it, and tests of graphs that are edited while they run. **Steps 1, 2 and 3 are done (2026-12-28), in the tree, not committed. Next is step 4, the app.** Read `docs/editor-ui-direction.md` first.
 2. **Keep the two domains apart (her rule, 2026-12-28).** The document is the editing domain, and `cc` is the runtime. One transform with a fixed order is between them (`modules/GraphDocument/README.md`). I wanted
    to change the runtime for a need of the editor, and she caught it: "It's the same philosophy we already wrote `cc` for, you goofball!" Ask first whether the UI layer can do it.
 3. **Do not design or touch the store ("The Truth").** She has no time for it now. It matters when there is a real game editor with saved levels and asset types.
@@ -98,8 +98,8 @@ bad `cc.Source` node in a graph file, the root that keeps its outputs after its 
 | Source files | `cc.Source`, `SourceTable`, `Artifact::ReadBytes`, `"file"` in graph files. The key is the hash of the contents. |
 | `WorkerThreads` | In `foundation/async`: `co_await workers.Run(work)`, no lock. `Executor::UseWorkers`, `Context::Workers`. |
 
-**Results with steps 1 and 2 of section 11** (2026-12-28, not committed, clang-cl Debug, zero validation messages): `content_compiler_tests` 286, `foundation_tests` 414, `graph_document_tests` 39, `planet_patch_tests` 29,
-`ContentGpuTest` sixteen scenarios. MSVC was not run.
+**Results with steps 1 to 3 of section 11** (2026-12-28, not committed, clang-cl Debug, zero validation messages): `content_compiler_tests` 286, `foundation_tests` 414, `graph_document_tests` 39, `planet_patch_tests` 29,
+`ContentGpuTest` sixteen scenarios, `NoiseKindsTest` 49 nodes (25 planted faults, all caught). MSVC was not run.
 
 **Results before that** (2026-12-28, clang-cl Debug, `build/ninja-clang-cl`, zero validation messages). On `e424e3e4`: `content_compiler_tests` 286, `foundation_tests` 414, `planet_patch_tests` 29,
 `ContentGpuTest` fourteen scenarios, the climate kinds test. After `CancelTrigger`: `loom_tests` 383, `rhi_system_tests` 69, `LoomImageTest`, `LoomComputeTest`, `LoomDrawTest`, `LoomMeshTest`.
@@ -145,6 +145,7 @@ Keys (encoding version 2), recipes, ingestion, several outputs per kind, the exe
   `PendingValue()` and then stops blocks every destroy in the context. Report `LastSubmit().Value`.
 - **A GPU test that passes can pass by luck.** Block the queue with a submit that waits on a timeline of the CPU (scenario 8 of `ContentGpuTest`). I explained one
   uncaught fault wrongly before I did that.
+- **`Executor::Idle()` is true while runs wait for memory.** It is made for the teardown. To know that a graph is done, look at the state of each root.
 - **Started runs finish**, except for a kind that is `StopUse::StopsEarly`.
 - **`HoldsFrame` can miss** a bad destroy in the batch that the running `Tick` resumes now. It never reports a good one.
   The assert itself has no test, because a Debug assert opens a dialog.
@@ -166,7 +167,8 @@ Keys (encoding version 2), recipes, ingestion, several outputs per kind, the exe
 - `shard.ps1 -only graph_document`: one of the sharded suites.
 - `all.ps1`: `content_compiler_tests`, `foundation_tests` and `graph_document_tests` in shards, `planet_patch_tests` and `ContentGpuTest`, all at once, with a count of validation messages. About 10 to 20 s.
   A leftover `GTEST_TOTAL_SHARDS` makes a run skip tests and still exit 0: check the counts.
-- `faults.cmd core|store|commit|document [up to 9 names]`: planted faults. It compiles a changed copy of one file outside the tree, and links it in front of the built libraries. Build the tree first.
+- `noise.ps1 [-Gallery <folder>]` builds and runs `NoiseKindsTest`, and `noise_sheet.py` makes a picture of the gallery (`py -3.13`, which has numpy and Pillow).
+- `faults.cmd core|store|commit|document|noise [up to 9 names]`: planted faults. It compiles a changed copy of one file outside the tree, and links it in front of the built libraries. Build the tree first.
   The whole `core` set takes 5 minutes: name only the faults that a change can affect. A name that starts with `t_` in `core` must not compile. Known to pass: `b_order_ignored`, `b_no_wait_at_the_end`.
 - **The laptop has a slow mode** (about five times slower, probably its power profile). `planet_patch_tests` takes 3.5 s in the fast one and 19 s in the slow one. Look at that number before you
   look for a regression.
@@ -197,7 +199,7 @@ counts validation messages.
 
 ## 5. Log
 
-- **2026-12-28 (night).** Read everything after the compaction; git agreed with this file. Measured step 1 of section 11, and changed no engine code in that part. Then, on her word: the cleanup of old programs, and `modules/GraphDocument`. The numbers weaken my speed argument and leave the others. Found that the
+- **2026-12-28 (night).** Read everything after the compaction; git agreed with this file. Measured step 1 of section 11, and changed no engine code in that part. Then, on her word: the cleanup of old programs, `modules/GraphDocument`, and the noise kernels and kinds. My reference was wrong once (Jordan), and not the shader. The numbers weaken my speed argument and leave the others. Found that the
   noise kernels do not cook. She pointed me to Lodestone's `USAGE.md`, because the Loom agent made many mistakes with it.
 - **2026-12-28 (evening).** Section 7 is done except E and F. Talked about what comes next: she chose noise graphs before tectonics, and asked for this plan (section 11). Compacted at her request.
 - **2026-12-28 (merge).** Merged `workstream0` on her word while she reviews steps A and B. All suites pass, and the merge changed one line of `cc`: the store asks for plain files. `git stash push`
@@ -544,7 +546,7 @@ edited at runtime.
    kind. All scenarios of `ContentGpuTest` must still pass. Show her the numbers before the change.
 2. **Done 2026-12-28:** `modules/GraphDocument`. **A graph document with no UI.** Add, remove, connect, disconnect, set a parameter, undo, redo. It gives `cc` the part that is complete, and the reasons for the rest. **The test that she wants:** thousands
    of random edits, and after each group the results must equal those of the same graph built from scratch in a new session. Include edits while runs are in progress.
-3. **The first noise kinds,** and the kernels that are missing. `R32Float` output. Test against the CPU kinds or the numbers in the noise README.
+3. **Done 2026-12-28:** `noise_kinds` in `modules/NoiseGraph` (21 kinds), and `NoiseKindsTest`. **The first noise kinds,** and the kernels that are missing. `R32Float` output. Test against the CPU kinds or the numbers in the noise README.
 4. **The app:** canvas, inspector, a live preview on each node (a color map pass to a format that ImGui can show), autosave, `CheckMemory` once a second.
 5. **Warp,** with the second half of step E: sampled reads, borders, real formats and mips.
 
@@ -574,7 +576,7 @@ directly, without the executor (it adds about 0.1 ms for 100 nodes).
 of its own. **My plan for it, when it comes:** a program for each kind, with 16 lanes (that many nodes of the kind in one submit), made when the kind is first used. The one graph for all kinds is only 0.15 ms faster, and must make
 the shaders of every kind at the start. **The trap:** `Tick` must not block, and a level needs a free frame slot. So use about 16 slots, and continue a long chain in the next frame.
 
-### The noise kernels do not cook with today's Lodestone (found 2026-12-28; fix it in step 3)
+### The noise kernels did not cook with today's Lodestone (found and fixed 2026-12-28: one module for each rule)
 
 `noise_shaders` fails with `HostTypeLayoutConflict`: `NoiseKernels.slang` has `Fractal<BASIS, RULE>` in a `ParameterBlock`, so the block has another layout for each rule. Lodestone refuses that on purpose (its tests
 expect it): a struct that the host fills has one layout for each module. It is our use of the axes and not a fault of Lodestone. Two ways out: a small module for each rule, with `BASIS` as the only axis (this fits "one
@@ -582,7 +584,9 @@ expect it): a struct that the host fills has one layout for each module. It is o
 
 ### Open, ask her when the step comes
 
-- **The missing kernels** are small, and she said on 2026-11-26 that she wants her hands back on shaders. Offer them to her, as blocks to type, before step 3.
+- **One area for the whole graph.** Each source node has its own size, origin and extent now, and two inputs of one node must have the same size. An editor wants one area for the document. It belongs in the editing domain: a
+  setting of the document that `ExtractRuntimePart` writes into each source node. Decide with her in step 4.
+- **She gave the noise kernels to the agent** (2026-12-28): she has written them half a dozen times, and shipped simplex gradient noise in Halo Infinite, to push particles around in a random vector field.
 - **The look of the canvas.** I write it, on `EditorUi` and its theme: previews inside nodes, zoom, tests with no window. Read `docs/editor-ui-direction.md` first (her words on what must not hurt to
   look at), and show her a picture early. The editor agent owns `modules/EditorUi`: put the canvas in a target of its own first, and tell her before a change in that module.
 - **The names** of the app and of the document module. `NoiseLab`, `GraphDocument` and `graphdoc` are only my working names.

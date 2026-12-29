@@ -2,7 +2,7 @@
 
 This folder holds the Slang shaders of the noise graph: a pull-based field library that the planet generator builds on.
 Lodestone cooks it (`noise_shaders` in `modules/NoiseGraph`, SPIR-V), and `assets/scripts/cook_noise_wgsl.ps1` cooks it
-for WGSL with Tint, to keep it portable. The content compiler (`cc`) will run its kernels; no C++ calls them yet.
+for WGSL with Tint, to keep it portable. `modules/NoiseGraph` has the nodes as kinds of the content compiler (`cc`).
 
 It is a new implementation of the author's CUDA_Noise (her GPU port of libnoise, about ten years old). The old code is a
 reference only. The section "What changed from CUDA_Noise" says what was wrong in it and what this library kept.
@@ -16,7 +16,7 @@ reference only. The section "What changed from CUDA_Noise" says what was wrong i
   `Select<Add<Mix, Detail>, Floor, Swells>`. Its parameters reflect as dotted paths: in `NoiseSampleGraphCS`, the
   Jordan fractal under the blend control is `graph.first.left.control.source.source.frequency` (81 members, 1200 bytes).
 - **Mode A** (editor): one kernel for each node type, with every input materialized. The kernel set is bounded, so
-  Lodestone cooks it ahead of time. `NoiseKernels.slang` is the start of it.
+  Lodestone cooks it ahead of time. `NoiseSourceNodes.slang` and `NoiseValueNodes.slang`.
 - **Mode B** (cook, final preview): the scheduler fuses a graph into one type expression and specializes it.
   `NoiseSampleGraph.slang` is one written by hand. Lodestone cannot yet take a type expression as an axis value (request
   C16); the spike notes explain.
@@ -36,13 +36,20 @@ reference only. The section "What changed from CUDA_Noise" says what was wrong i
 | `NoiseRules` | `NoiseRules.slang` | `Fbm`, `Billow`, `RidgedMulti`, `Swiss`, `Jordan`. |
 | `NoiseNodes` | `NoiseNodes.slang`, `NodesValue.slang`, `NodesDomain.slang` | Value nodes, `VecFromFields`, `Warp`, `Affine`. |
 | `NoiseGrids` | `NoiseGrids.slang` | `PlaneGrid` (the plane z = 0). |
-| `NoiseKernels` | `NoiseKernels.slang` | Mode A kernels `NoiseBasisCS` (axis `BASIS`) and `NoiseFractalCS` (axes `BASIS` x `RULE`): 15 variants. |
-| `NoiseCellularKernels` | `NoiseCellularKernels.slang` | Mode A kernel `NoiseCellularCS`: one variant, the metric and output are runtime members. |
+| `NoiseSourceNodes` | `NoiseSourceNodes.slang` | Mode A: one kernel for each fractal rule, `Cellular3` and `Constant`, into an `R32Float` image. Push constants only, no axes. |
+| `NoiseValueNodes` | `NoiseValueNodes.slang` | Mode A: one kernel for each value node. It reads a texel of each input image, and uses the math of `NoiseNodes` with a `Const` for each input. |
+| `NoiseKernels` | `NoiseKernels.slang` | Study kernel `NoiseBasisCS` (axis `BASIS`). |
+| `NoiseFractal<Rule>Kernels` | `NoiseFractalFbmKernels.slang` and four more | Study kernel `NoiseFractalCS` (axis `BASIS`), one module for each rule. |
+| `NoiseWarpStudy` | `NoiseWarpStudy.slang` | `WarpJacobian`: how much a rule's warp stretches the plane. The Swiss and Jordan modules have its kernel, `WarpJacobianCS`. |
+| `NoiseCellularKernels` | `NoiseCellularKernels.slang` | Study kernel `NoiseCellularCS`: one variant, the metric and output are runtime members. |
 | `NoiseSampleGraph` | `NoiseSampleGraph.slang` | `NoiseSampleGraphCS`: one fused graph that uses every node, basis and rule, and `Cellular3`. |
 | | `spikes/` | The M0 probes and their notes. The build does not cook them. |
 
-The kernels write a `float4` per element (value, then gradient) to a storage buffer over a `PlaneGrid`. That output form is
-temporary: the rasterizer of the noise graph (cube face, lat-lon and HEALPix grids, textures, `Sampled` leaves) replaces it.
+**Why each rule has a module.** Lodestone wants one layout of a parameter struct in all variants of a module. A rule on an
+axis changes the layout of `Fractal<BASIS, RULE>`, and the cook fails (`HostTypeLayoutConflict`).
+
+The study kernels write a `float4` per element (value, then gradient) to a storage buffer over a `PlaneGrid`. That output
+form is temporary: the rasterizer of the noise graph (cube face, lat-lon and HEALPix grids, textures, `Sampled` leaves) replaces it.
 
 ## Conventions
 
@@ -274,9 +281,9 @@ No code from libnoise is here (decision D3: libnoise is LGPL). The node names fo
 
 ## Not done yet
 
-- **Numeric checks.** Only the autodiff against central differences check exists (`NoiseHeightmaps`). Still to come: the
-  basis statistics and the hash against a NumPy reference, analytic against autodiff for the bases, each rule against a
-  NumPy reference, mode A against mode B.
+- **Numeric checks.** `NoiseKindsTest` compares the values of every basis, rule and value node with a reference in double,
+  and `NoiseHeightmaps` the autodiff gradient with central differences. Still to come: the basis statistics, analytic
+  against autodiff for the bases, mode A against mode B.
 - **Jordan's normalization** is loose: the bound assumes n^2 = 1 in every octave, so the output sits in about
   [-1, -0.43]. The other rules use most of [-1, 1].
 - **RidgedMulti on Simplex3** shows a few short straight creases. Not traced yet: they may be kernel edges that the
