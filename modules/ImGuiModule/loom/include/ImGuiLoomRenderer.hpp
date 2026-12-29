@@ -9,6 +9,7 @@
 #include "imgui.h"
 #include <array>
 #include <cstdint>
+#include <span>
 #include <string_view>
 #include <vector>
 
@@ -54,6 +55,9 @@ namespace imgui_loom
     [[nodiscard]] ImTextureID ToImTextureID(UiTextureHandle handle) noexcept;
     [[nodiscard]] UiTextureHandle ToUiTextureHandle(ImTextureID texture_id) noexcept;
 
+    // The handle of DrawPassInfo::AppImages[app_image], for ImGui::Image. They take the last slots of the array.
+    [[nodiscard]] UiTextureHandle AppTexture(int32_t app_image) noexcept;
+
     // The keys that the renderer imports. They are fixed, so one graph holds at most one ImGui draw pass.
     [[nodiscard]] loom::ResourceKey<loom::Image> TextureKey(int32_t index) noexcept;
 
@@ -65,6 +69,10 @@ namespace imgui_loom
         loom::ResourceKey<loom::Image> Target;
         // OnTrigger for a UI that ticks slower than the frame; then Target must be Persistent
         loom::RunPolicy Policy;
+        // RGBA8 images of the application's own graph that its UI shows. The application declares or imports them, and Loom
+        // runs the passes that write one before this pass. An image that does not exist yet draws nothing. Give Renderer
+        // the same count.
+        std::span<const loom::ResourceKey<loom::Image>> AppImages{};
     };
 
     // Declares the renderer's imports, its sampler and the draw pass
@@ -100,6 +108,7 @@ namespace imgui_loom
     {
     public:
         Renderer(ResourceContext& resources, const rhi::Device& device, loom::PassKey pass);
+        Renderer(ResourceContext& resources, const rhi::Device& device, loom::PassKey pass, int32_t app_image_count);
         // Destroys every resource it made, and does not wait for the destroys. The GPU must be idle. The graph must still
         // exist: a texture destroy or a set that grew in the last frames waits on the graph's timeline, and
         // ResourceContext reads that timeline until the destroy is done.
@@ -158,6 +167,8 @@ namespace imgui_loom
         const rhi::Device& device;
         loom::PassKey pass;
         int32_t passIndex{ -1 };
+        // the slots below this are for the textures that ImGui makes
+        int32_t ownTextureCount{ k_TextureCount };
         GraphicsResource filler;
         std::array<TextureSlot, k_TextureCount> textures;
         std::array<BufferSet, k_BufferSets> sets;

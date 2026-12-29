@@ -40,7 +40,8 @@ Keep editor-specific state in `GraphDocument` or `ExtractRuntimePart`; change `c
 
 - **Wires are always valid and acyclic.** `Connect` rejects invalid nodes, slots, outputs, artifact-kind mismatches, payload-tag mismatches, and cycles without mutating the document. `CheckWire` runs the same validation read-only for drag-hover feedback. Connecting to an occupied slot replaces the existing wire.
 - **Node IDs are stable and never reused.** Undoing a removal restores the node with its original `NodeId`, parameters, position, and incident wires.
-- **Delta-based undo/redo.** Every mutating edit records an invertible delta (capped at `k_MaxUndoSteps = 1000` steps). `BeginStep()` / `EndStep()` groups edits into one undo step and coalesces consecutive same-node moves or parameter drags; `CancelStep()` reverts the open step without clearing redo history. No-op edits record no step.
+- **Delta-based undo/redo.** Every mutating edit records an invertible delta (capped at `k_MaxUndoSteps = 1000` steps). `BeginStep()` / `EndStep()` groups edits into one undo step and coalesces consecutive same-node moves or parameter drags (a drag of several nodes alternates between them and does not coalesce, so a canvas should move a selection once, at the release); `CancelStep()` reverts the open step without clearing redo history. No-op edits record no step.
+- **Settings of the whole graph.** `GraphSettings` holds one value (for noise: the area that every source covers) and a function that writes it into the parameters of a node. The document does not know what it means. `RuntimeParamsOf()` applies it on the way to `cc`, and the node keeps its own parameters. `SetSettings()` is an undo step.
 - **Separate change revisions.** `Revision()` increments on every edit (including moves, undo, and redo). `GraphRevision()` increments only on changes that affect evaluation (excluding pure `MoveNode` edits and their undo/redo/cancel).
 
 ---

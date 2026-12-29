@@ -27,6 +27,24 @@
 - **`Inspector` and `WidgetRegistry`:** a read-only walker over `foundation::reflect::TypeInfo` and
   `FieldUiMetadata`, with drawers by widget tag or type name, and `FieldDecorator` for derived values.
 - **`Remap` and `RemapRegistry`:** the seam between an artist's control and the fields of the reflection schema.
+- **`CanvasGeometry` and `NodeCanvas`:** a view of any node graph.
+
+## Node canvas
+
+`NodeCanvas` knows no document, no kinds and no runtime. It works like the Inspector: it reads a description and returns requests.
+
+| Direction | What |
+|---|---|
+| In, each frame | `CanvasGraph`: nodes (title, position, pins, state, message, picture) and wires. The canvas stores none of it. |
+| Out | `CanvasHost::Push(CanvasRequest)`: move, remove, connect, disconnect, open a menu. The canvas changes nothing itself. |
+| Asked | `CanvasHost::RefusalOf()`: why a wire is not possible, in each frame while its end is over a pin. |
+
+- **State of the canvas:** the view, the selection, and the drag in progress. A drag is only on the screen. The application hears of it once, at the release.
+- **Pins have the name of a data color,** so a type of value has one color in every graph.
+- **`CanvasGeometry` has no ImGui:** the sizes, the positions of the pins, hit tests, zoom and fit. Units are pixels at a zoom and a DPI scale of 1.
+- **Controls:** the left button selects, moves and wires; the middle or the right button pans; the wheel zooms at the mouse; F shows the selection or the whole graph; Delete removes; Escape cancels a drag. A wire that is pulled off an input and dropped on empty canvas goes away.
+- **A new kind of graph** needs an adapter that makes the description and does the requests. `applications/NoiseLab/src/DocumentCanvas.cpp` is one.
+- **Not there:** subgraphs, comments, reroute points.
 
 ## Inspector rows
 

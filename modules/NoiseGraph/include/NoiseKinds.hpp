@@ -12,6 +12,7 @@
 
 namespace cc
 {
+    class ParamsBox;
     class GpuBatch;
     class KindRegistry;
 }
@@ -200,6 +201,10 @@ namespace noise
 
     // Call it before registry.Freeze(), for a batch whose shader bundle has NOISE_NODE_SHADER_MODULES.
     [[nodiscard]] std::vector<cc::Diagnostic> RegisterNoiseKinds(cc::GpuBatch& batch, cc::KindRegistry& registry);
+
+    // Returns the parameters of a node with this GridArea in them, and unchanged for a node that has no grid. An editor
+    // uses it to give all source nodes of a graph one area (graphdoc::GraphSettings).
+    [[nodiscard]] cc::ParamsBox WithGridArea(const cc::ParamsBox& node_params, const cc::ParamsBox& grid_area);
 }
 
 namespace foundation::reflect

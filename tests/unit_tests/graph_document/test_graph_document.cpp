@@ -1,4 +1,5 @@
 #include "GraphDocument.hpp"
+#include "RuntimePart.hpp"
 #include "KindRegistry.hpp"
 #include "test_document_kinds.hpp"
 #include <gtest/gtest.h>
@@ -223,6 +224,75 @@ TEST_F(GraphDocumentTest, AMoveIsAnUndoStepThatTheRuntimeDoesNotHear)
     document->CancelStep();
     EXPECT_EQ(document->Find(number)->Position, (graphdoc::CanvasPosition{ 4.0f, 5.0f }));
     EXPECT_EQ(document->GraphRevision(), graphRevision);
+}
+
+TEST_F(GraphDocumentTest, AStepWithAValueAndMovesOfTwoNodesIsUndoneWhole)
+{
+    const NodeId first = document->AddNode("doc.Number", {}).value();
+    const NodeId second = document->AddNode("doc.Number", { 1.0f, 1.0f }).value();
+    const uint64_t revisionBefore = document->GraphRevision();
+
+    document->BeginStep();
+    ASSERT_EQ(document->SetParams(first, cc::ParamsBox::Make(doctest::NumberParams{ .Value = 77 })), EditResult::Success);
+    // the drag of a selection alternates between its nodes
+    ASSERT_EQ(document->MoveNode(first, { 2.0f, 0.0f }), EditResult::Success);
+    ASSERT_EQ(document->MoveNode(second, { 3.0f, 1.0f }), EditResult::Success);
+    ASSERT_EQ(document->MoveNode(first, { 4.0f, 0.0f }), EditResult::Success);
+    ASSERT_EQ(document->MoveNode(second, { 5.0f, 1.0f }), EditResult::Success);
+    document->EndStep();
+    const uint64_t revisionAfter = document->GraphRevision();
+    EXPECT_GT(revisionAfter, revisionBefore);
+
+    ASSERT_TRUE(document->Undo());
+    EXPECT_EQ(document->Find(first)->Position, graphdoc::CanvasPosition{});
+    EXPECT_EQ(document->Find(second)->Position, (graphdoc::CanvasPosition{ 1.0f, 1.0f }));
+    EXPECT_NE(document->Find(first)->Params.As<doctest::NumberParams>()->Value, 77);
+    // the value changed, so the runtime must hear of the undo although the step ended with a move
+    EXPECT_GT(document->GraphRevision(), revisionAfter);
+
+    ASSERT_TRUE(document->Redo());
+    EXPECT_EQ(document->Find(first)->Position, (graphdoc::CanvasPosition{ 4.0f, 0.0f }));
+    EXPECT_EQ(document->Find(second)->Position, (graphdoc::CanvasPosition{ 5.0f, 1.0f }));
+    EXPECT_EQ(document->Find(first)->Params.As<doctest::NumberParams>()->Value, 77);
+}
+TEST_F(GraphDocumentTest, SettingsReachTheRuntimeAndCanBeUndone)
+{
+    // the settings give every number node one value, as the area of a noise graph does for its sources
+    const auto apply = [](const cc::ParamsBox& node_params, const cc::ParamsBox& settings)
+    {
+        const doctest::NumberParams* const number = node_params.As<doctest::NumberParams>();
+
+        return number != nullptr ? settings : node_params;
+    };
+    const auto numbers = [](int32_t value)
+    {
+        return cc::ParamsBox::Make(doctest::NumberParams{ .Value = value });
+    };
+    graphdoc::GraphDocument shared{ registry, graphdoc::GraphSettings{ .Value = numbers(5), .Apply = apply } };
+    const NodeId number = shared.AddNode("doc.Number", {}).value();
+    ASSERT_TRUE(shared.AddNode("doc.Scale", {}).has_value());
+    const auto runtimeValue = [&shared]
+    {
+        return graphdoc::ExtractRuntimePart(shared).Graph.Nodes.front().Params.As<doctest::NumberParams>()->Value;
+    };
+    EXPECT_EQ(runtimeValue(), 5);
+    // the node keeps its own value
+    EXPECT_NE(shared.Find(number)->Params.As<doctest::NumberParams>()->Value, 5);
+
+    const uint64_t revision = shared.GraphRevision();
+    shared.BeginStep();
+    ASSERT_EQ(shared.SetSettings(numbers(6)), EditResult::Success);
+    ASSERT_EQ(shared.SetSettings(numbers(7)), EditResult::Success);
+    shared.EndStep();
+    EXPECT_GT(shared.GraphRevision(), revision);
+    EXPECT_EQ(runtimeValue(), 7);
+    ASSERT_TRUE(shared.Undo());
+    EXPECT_EQ(runtimeValue(), 5);
+    ASSERT_TRUE(shared.Redo());
+    EXPECT_EQ(runtimeValue(), 7);
+
+    EXPECT_EQ(shared.SetSettings(cc::ParamsBox::Make(doctest::ScaleParams{})), EditResult::WrongParamsType);
+    EXPECT_EQ(document->SetSettings(numbers(1)), EditResult::WrongParamsType);
 }
 
 TEST_F(GraphDocumentTest, TheUndoListHasALimit)

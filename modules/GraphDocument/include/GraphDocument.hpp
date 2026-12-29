@@ -31,6 +31,8 @@ class GraphDocument
 public:
     // registry must be frozen and outlive this document.
     explicit GraphDocument(const cc::KindRegistry& registry);
+    // settings.Value and settings.Apply must be set.
+    GraphDocument(const cc::KindRegistry& registry, GraphSettings settings);
 
     /** Adds a node initialized with its kind's default parameters. */
     [[nodiscard]] std::expected<NodeId, EditResult> AddNode(std::string_view kind_name, CanvasPosition position);
@@ -38,6 +40,13 @@ public:
     [[nodiscard]] EditResult RemoveNode(NodeId node);
     [[nodiscard]] EditResult MoveNode(NodeId node, CanvasPosition position);
     [[nodiscard]] EditResult SetParams(NodeId node, cc::ParamsBox params);
+
+    /** Replaces the settings of the graph. This is an undo step like every other edit. */
+    [[nodiscard]] EditResult SetSettings(cc::ParamsBox new_settings);
+    // Empty for a document without settings.
+    [[nodiscard]] const cc::ParamsBox& Settings() const noexcept;
+    /** Returns what the runtime gets for this node: its own parameters, with the settings applied. */
+    [[nodiscard]] cc::ParamsBox RuntimeParamsOf(const DocumentNode& node) const;
 
     /** Validates a wire without mutating the document; intended for drag-hover feedback on a canvas. */
     [[nodiscard]] EditResult CheckWire(const Wire& wire) const;
@@ -101,7 +110,12 @@ private:
         std::optional<Wire> Current;
     };
 
-    using EditDelta = std::variant<NodeAdded, NodeRemoved, NodeMoved, ParamsChanged, WireChanged>;
+    struct SettingsChanged
+    {
+        cc::ParamsBox Previous;
+    };
+
+    using EditDelta = std::variant<NodeAdded, NodeRemoved, NodeMoved, ParamsChanged, WireChanged, SettingsChanged>;
 
     struct UndoStep
     {
@@ -120,6 +134,7 @@ private:
     [[nodiscard]] bool reads(NodeId reader, NodeId source) const;
 
     const cc::KindRegistry* registry{ nullptr };
+    GraphSettings settings;
     std::vector<DocumentNode> nodes;
     std::vector<Wire> wires;
     std::deque<UndoStep> undoSteps;

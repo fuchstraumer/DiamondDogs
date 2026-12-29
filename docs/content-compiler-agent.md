@@ -40,12 +40,19 @@ Do not copy those documents here. `docs/audit.md` gets one pointer line per sess
 - **Design scope can grow; build scope needs a consumer** (her words on 2026-11-06, in the plan section "Beyond
   content"). Since 2026-12-28 the first consumer is the noise graph editor (section 11). PlanetGen's long runs come later.
 
-## 3. State (2026-12-28, on the laptop, branch `workstream1` at `e424e3e4`, all committed)
+## 3. State (2026-12-28, on the laptop, branch `workstream1` at `ca05306a`)
 
 ### Resume here
 
+0. **A clean-up pass by another agent ("Curator") changed `cc` and `GraphDocument` on 2026-12-28.** She explained it, and I read and tested it. What changed for an app:
+   - `GraphDocument::Nodes()` is a flat span of `DocumentNode`. **A pointer from `Find()` or a reference into `Nodes()` dies at the next edit** (before, a `shared_ptr` kept the node). The inspector must copy the parameters first.
+   - Undo is a list of deltas and not snapshots. A drag of one node in one step is one delta. **A drag of several nodes adds one delta for each node and frame**, so the canvas moves a selection once, at the release.
+   - `LiveGraph::Refusal()` keeps the reason of a refusal until an edit works. A refused graph is not tried again without an edit.
+   - `GpuProgramHold` is a counted handle (`IsValid()`, `Id()`). Destroy every hold, so also every `GpuGraphBinder`, before the `GpuBatch`.
+   - A program's shape is its GPU nodes only (`HISTORY.md`, CC-GPU-08).
 1. **Build the noise graph editor, section 11 (her decision, 2026-12-28).** It comes before tectonics, because PlanetGen still changes too much, and because it gives `cc` a first
-   real user: a UI over it, and tests of graphs that are edited while they run. **Steps 1, 2 and 3 are done (2026-12-28), in the tree, not committed. Next is step 4, the app.** Read `docs/editor-ui-direction.md` first.
+   real user: a UI over it, and tests of graphs that are edited while they run. **Steps 1, 2 and 3 are done and committed (2026-12-28). Next is step 4, the app.** Read
+   `docs/editor-ui-direction.md` first, and "Step 4: where to start" in section 11.
 2. **Keep the two domains apart (her rule, 2026-12-28).** The document is the editing domain, and `cc` is the runtime. One transform with a fixed order is between them (`modules/GraphDocument/README.md`). I wanted
    to change the runtime for a need of the editor, and she caught it: "It's the same philosophy we already wrote `cc` for, you goofball!" Ask first whether the UI layer can do it.
 3. **Do not design or touch the store ("The Truth").** She has no time for it now. It matters when there is a real game editor with saved levels and asset types.
@@ -98,7 +105,7 @@ bad `cc.Source` node in a graph file, the root that keeps its outputs after its 
 | Source files | `cc.Source`, `SourceTable`, `Artifact::ReadBytes`, `"file"` in graph files. The key is the hash of the contents. |
 | `WorkerThreads` | In `foundation/async`: `co_await workers.Run(work)`, no lock. `Executor::UseWorkers`, `Context::Workers`. |
 
-**Results with steps 1 to 3 of section 11** (2026-12-28, not committed, clang-cl Debug, zero validation messages): `content_compiler_tests` 286, `foundation_tests` 414, `graph_document_tests` 39, `planet_patch_tests` 29,
+**Results with steps 1 to 3 of section 11 and the clean-up** (2026-12-28, clang-cl Debug, zero validation messages): `content_compiler_tests` 286, `foundation_tests` 414, `graph_document_tests` 41, `planet_patch_tests` 29,
 `ContentGpuTest` sixteen scenarios, `NoiseKindsTest` 49 nodes (25 planted faults, all caught). MSVC was not run.
 
 **Results before that** (2026-12-28, clang-cl Debug, `build/ninja-clang-cl`, zero validation messages). On `e424e3e4`: `content_compiler_tests` 286, `foundation_tests` 414, `planet_patch_tests` 29,
@@ -199,6 +206,9 @@ counts validation messages.
 
 ## 5. Log
 
+- **2026-12-28 (night, the app).** Step 4, part 1: `NodeCanvas` in EditorUi (17 tests, five planted faults caught), `AppImages` in `imgui_loom`, `GraphSettings`, and `applications/NoiseLab` with live previews. Found an old race in `imgui_loom`: it took a ticket for a submitted upload. She said that all agents share `ImGuiModule`, and was very happy about previews on each node.
+- **2026-12-28 (after the reinit).** Read the clean-up of the other agent against her explanation. All suites pass. `NoiseKindsTest` did not compile with the new `Nodes()` (not on that agent's list of tests): fixed. Rewrote the document faults for the delta undo: two of them found a gap in the tests, and one new test closes both. `d_merge_never` passes on purpose (it costs memory only). Wrote the plan for the app.
+- **2026-12-28 (late).** Steps 2 and 3 of section 11 built, and committed by her as `2a88c316` and `ca05306a`. Compacted at her request before the app, while the source tree had other changes in it.
 - **2026-12-28 (night).** Read everything after the compaction; git agreed with this file. Measured step 1 of section 11, and changed no engine code in that part. Then, on her word: the cleanup of old programs, `modules/GraphDocument`, and the noise kernels and kinds. My reference was wrong once (Jordan), and not the shader. The numbers weaken my speed argument and leave the others. Found that the
   noise kernels do not cook. She pointed me to Lodestone's `USAGE.md`, because the Loom agent made many mistakes with it.
 - **2026-12-28 (evening).** Section 7 is done except E and F. Talked about what comes next: she chose noise graphs before tectonics, and asked for this plan (section 11). Compacted at her request.
@@ -517,7 +527,7 @@ edited at runtime.
 **Decided by her**
 
 - Noise graphs before tectonics. PlanetGen still changes too much.
-- No store ("The Truth") in the near term. Undo is local to the graph document, with snapshots, so that a store can replace it later.
+- No store ("The Truth") in the near term. Undo is local to the graph document, so that a store can replace it later (first with snapshots, and with deltas since the clean-up of 2026-12-28).
 - We write the canvas and the wiring ourselves, and iterate on them locally for a good while. No node editor library.
 
 ### What exists (checked 2026-12-28, by reading)
@@ -582,13 +592,35 @@ the shaders of every kind at the start. **The trap:** `Tick` must not block, and
 expect it): a struct that the host fills has one layout for each module. It is our use of the axes and not a fault of Lodestone. Two ways out: a small module for each rule, with `BASIS` as the only axis (this fits "one
 `cc` kind for each rule"), or one parameter struct for all rules. `NoiseCellularKernels` and `NoiseSampleGraph` cook. Read `../Lodestone/USAGE.md` (sections 1.4, 1.8 and 1.9) before a new kernel.
 
+### Step 4: where to start
+
+- **Part 1 is built (2026-12-28), not committed:** the canvas, live previews, drag, wire, delete, undo. Read `applications/NoiseLab/README.md`. **Next, part 2:** a menu that adds nodes (`MenuRequest` arrives already), and the Inspector on the selected node. It needs `TypeInfo` and a copy that can be
+  written from `cc::ParamsBox`: she said yes to that. Hide the `Grid` of each source there, because the document has one area. **Part 3:** save and load with positions, autosave. `CheckMemory` runs already.
+- **She said yes to small windows and captures for this app** (2026-12-28). `lab.ps1` builds, runs and captures. `lab-stress.ps1` compares pictures after random edits. Look at the capture yourself each time.
+- **Subgraphs, comments and reroute points: not now.** "A literal can of worms."
+- **A rough first version on the screen early**, so that she can react to the look before it is polished. Then small steps, each with a picture.
+- **The canvas goes into `modules/EditorUi` (her decision, 2026-12-28).** She lets me change that module as I see fit for this. Node graphs will come again, and this is only the first version, so it must generalize. This replaces every line in this file that
+  puts the canvas in a target of its own. The canvas knows no `cc`, no `GraphDocument` and no noise: it reads a flat description of nodes, pins and wires, and it returns edits. An adapter in the app joins it to the document. Same rule as the `Inspector` (`docs/editor-api-spec.md`, E7).
+- **Read before UI work:** `D:\docparse-storage\notes\2026-12-26-editorui-design-polish.md` (local on the laptop). Her four decisions: a hairline only below value fields, neutral fills with the tint only on the thumb, sentence case with full words, icons drawn with `ImDrawList`.
+  No raw `ImGui::Button` or `Checkbox` in an app. **The UI goes through ColorPipe's composite, as in OceanFft:** PlanetStartEditor drew it straight to the swapchain, and that made it much too bright.
+- **What it is made of:** `GraphDocument` (edits, undo, `CheckWire` during a drag), `LiveGraph` with `GpuGraphBinder`, `noise_kinds` (cook `NOISE_NODE_SHADER_MODULES` into the bundle), and `EditorUi`'s `Inspector` for the parameters.
+  `NoiseKindsTest` has a small complete example of all of it except the UI.
+- **What it needs that does not exist:** the canvas (in `modules/EditorUi`), a preview (a color map pass from `R32Float` to a format that ImGui shows), and save and load of a document with positions.
+- **An image that the viewer still reads (solved by reading, not tested):** the app registers the timeline of its own graph with `RegisterConsumerTimeline`, and gives its pending value to `ResourceContext::Tick`. `GpuBatch` destroys with `DestroyResource(image)`, which
+  waits for every registered timeline. No change in `cc`.
+- **ImGui on Loom has 64 texture slots** (`Texture2D[64]`), fonts included. So the previews of all nodes go into one atlas image, and not into a texture for each node.
+  **`imgui_loom::Renderer` can only show textures that ImGui made** (fonts). Every slot is made in `createTexture`. It needs a small addition: a slot for an image of the app.
+- **The Inspector needs more from `cc::ParamsBox`:** the `TypeInfo` of the parameters, and a copy that can be written. `ParamsBox` has only `Data()` (const) and a type name. A small addition, for step 2 of the app.
+- **My proposal for her:** one size and area for the whole document, as a setting that `ExtractRuntimePart` writes into each source node.
+- **Not run in step 3:** the WGSL cook (`assets/scripts/cook_noise_wgsl.ps1`), MSVC and Release.
+
 ### Open, ask her when the step comes
 
 - **One area for the whole graph.** Each source node has its own size, origin and extent now, and two inputs of one node must have the same size. An editor wants one area for the document. It belongs in the editing domain: a
   setting of the document that `ExtractRuntimePart` writes into each source node. Decide with her in step 4.
 - **She gave the noise kernels to the agent** (2026-12-28): she has written them half a dozen times, and shipped simplex gradient noise in Halo Infinite, to push particles around in a random vector field.
 - **The look of the canvas.** I write it, on `EditorUi` and its theme: previews inside nodes, zoom, tests with no window. Read `docs/editor-ui-direction.md` first (her words on what must not hurt to
-  look at), and show her a picture early. The editor agent owns `modules/EditorUi`: put the canvas in a target of its own first, and tell her before a change in that module.
+  look at), and show her a picture early. It goes in `modules/EditorUi`, with her yes (see "Step 4").
 - **The names** of the app and of the document module. `NoiseLab`, `GraphDocument` and `graphdoc` are only my working names.
 - **What `modules/GraphDocument` does not do yet** (its README, "Not Yet"): save and load with positions, `cc.Source` nodes, and roots only for the nodes that are visible. Step 4 needs the first one.
 

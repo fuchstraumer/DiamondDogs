@@ -35,6 +35,7 @@ Topic-indexed log of design decisions, subtle invariant proofs, GPU retirement b
 | CC-GPU-05 | GPU | Fixed | A pass that failed stayed triggered in Loom: it could run later on a destroyed image, or block its readers forever (2026-12-28) | `TriggerRecorded`, `CancelTrigger`, `ShaderRefusal` |
 | CC-GPU-06 | GPU | Decided | The states of a GPU node are structs in a variant, a trial for `NodeRow` (2026-12-28) | `ProgramNodeState`, `TakeState` |
 | CC-GPU-07 | GPU | Decided | Programs of closed graph shapes are removed; one program for each kind was measured and put off (2026-12-28) | `OpenGraph`, `GpuProgramHold`, `RemoveProgram` |
+| CC-GPU-08 | GPU | Decided | The shape of a program is its GPU nodes only, and a hold is a counted handle in place of a `shared_ptr` (2026-12-28) | `ExtractGpuShape`, `GpuProgramHold`, `Holds` |
 | CC-TEST-01 | Tests | Audited | Planted-fault verification record across CPU/GPU suites and two known weaker test assertions | `content_compiler_tests`, `ContentGpuTest` |
 
 ---
@@ -263,6 +264,12 @@ Topic-indexed log of design decisions, subtle invariant proofs, GPU retirement b
 - **Trap, a wait that stays in Loom:** a pass that did not run leaves the wait of its input in the row. The timeline is destroyed later, and the next pass would wait for it. Such rows forget their image, so the next reader supplies it again.
 - **Trap, a shared recipe:** two open graphs can share a recipe, and the program that was bound last has it. When that one goes, the recipe moves to the other program.
 - **Planted faults:** nine of ten caught. **Not covered:** the check that no run is blocked (`WasAsked`), because it needs a GPU that finishes inside one `Tick`.
+
+### [CC-GPU-08] The Shape is the GPU Part Only (`Decided` · 2026-12-28)
+- **Symbols / Files:** `gpu/src/GpuBatch.cpp` (`ExtractGpuShape`, `HasShapeOf`, `holdProgram`, `releaseProgram`), `gpu/include/GpuKindTypes.hpp` (`GpuProgramHold`), `ContentGpuTest` scenario 15
+- **Before:** the shape contained every node of the graph, so a new CPU node made a new GPU program. The hold was a `shared_ptr`, and the batch counted its copies with `use_count()`.
+- **Now:** a program knows its GPU nodes and the edges between them. The hold is a handle that adds to and takes from `GpuProgram::Holds`. It points to the batch, so every hold must go before the batch. A Debug assert checks that.
+- **A shared recipe moves to an open program first,** and to a closed one only if no open program has it (a change to CC-GPU-07).
 
 ### [CC-GPU-01] One Loom Graph per Authored Shape (`Decided` · 2026-11-27 / 2026-11-28)
 - **Symbols / Files:** `gpu/include/GpuBatch.hpp`, `gpu/src/GpuBatch.cpp`, `assets/shaders/compute/ContentCompiler/ContentFields.slang`

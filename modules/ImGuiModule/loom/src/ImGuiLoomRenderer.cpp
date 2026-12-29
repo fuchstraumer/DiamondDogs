@@ -180,6 +180,13 @@ UiTextureHandle ToUiTextureHandle(ImTextureID texture_id) noexcept
     return UiTextureHandle{ .Index = static_cast<int32_t>(texture_id) - 1 };
 }
 
+UiTextureHandle AppTexture(int32_t app_image) noexcept
+{
+    assert(app_image >= 0 && app_image < k_TextureCount && "the texture array has no such slot");
+
+    return UiTextureHandle{ .Index = k_TextureCount - 1 - app_image };
+}
+
 loom::ResourceKey<loom::Image> TextureKey(int32_t index) noexcept
 {
     return TextureKeys()[index];
@@ -194,7 +201,16 @@ void AddDrawPass(loom::GraphBuilder& graph, const DrawPassInfo& info)
     graph.Import(loom::ImportDeclaration{ .Key = k_FillerKey,
                                           .Expectation = loom::ImageExpectation::AnyExtent(lodestone::TextureFormat::RGBA8Unorm, 1) });
 
-    for (const loom::ResourceKey<loom::Image>& key : TextureKeys())
+    std::array<loom::ResourceKey<loom::Image>, k_TextureCount> elements = TextureKeys();
+    const int32_t ownTextureCount = k_TextureCount - static_cast<int32_t>(info.AppImages.size());
+    assert(ownTextureCount > 0 && "ImGui needs a slot for its fonts");
+
+    for (int32_t index = 0; index < static_cast<int32_t>(info.AppImages.size()); ++index)
+    {
+        elements[AppTexture(index).Index] = info.AppImages[index];
+    }
+
+    for (const loom::ResourceKey<loom::Image>& key : std::span{ elements }.first(static_cast<size_t>(ownTextureCount)))
     {
         graph.Import(loom::ImportDeclaration{ .Key = key,
                                               .Expectation = loom::ImageExpectation::AnyExtent(lodestone::TextureFormat::RGBA8Unorm, 1) });
@@ -213,12 +229,12 @@ void AddDrawPass(loom::GraphBuilder& graph, const DrawPassInfo& info)
     linear.Name = "ImGui.Linear";
     graph.Declare(loom::SamplerDeclaration{ .Key = k_LinearKey, .CreateInfo = linear });
 
-    const auto draw = [&info](loom::DrawBuilder& pass)
+    const auto draw = [&info, &elements](loom::DrawBuilder& pass)
     {
         pass.Shaders(k_ShaderModule, "ImGuiVS", "ImGuiPS");
         pass.Bind("Vertices", k_VerticesKey);
         pass.Bind("Commands", k_CommandsKey);
-        pass.BindArray("Textures", TextureKeys(), k_FillerKey);
+        pass.BindArray("Textures", elements, k_FillerKey);
         pass.Bind("LinearSampler", k_LinearKey);
         pass.Params(k_ParamsKey);
         pass.Color(0, info.Target, loom::ColorLoad::Clear(0.0f, 0.0f, 0.0f, 0.0f), loom::AttachmentStore::Store,
@@ -251,9 +267,15 @@ void SetCompositeBackground(loom::Graph& graph, const std::array<float, 4>& back
 }
 
 Renderer::Renderer(ResourceContext& resources, const rhi::Device& device, loom::PassKey pass) :
+    Renderer{ resources, device, pass, 0 }
+{
+}
+
+Renderer::Renderer(ResourceContext& resources, const rhi::Device& device, loom::PassKey pass, int32_t app_image_count) :
     resources{ resources },
     device{ device },
-    pass{ pass }
+    pass{ pass },
+    ownTextureCount{ k_TextureCount - app_image_count }
 {
     ImGuiIO& io = ImGui::GetIO();
     assert(io.BackendRendererUserData == nullptr && "one renderer backend per ImGui context");
@@ -410,7 +432,8 @@ bool Renderer::Update(loom::Graph& graph, ImDrawData& draw_data)
             const UiTextureHandle texture = ToUiTextureHandle(command.GetTexID());
             assert(texture.Index >= 0 && texture.Index < k_TextureCount && "a texture that imgui_loom did not make");
 
-            if (!std::ranges::contains(frameTextures, texture.Index))
+            // the graph itself orders the images of the application, so the draw does not wait for one
+            if (texture.Index < ownTextureCount && !std::ranges::contains(frameTextures, texture.Index))
             {
                 frameTextures.push_back(texture.Index);
             }
@@ -475,11 +498,13 @@ void Renderer::BeforeTick(loom::Graph& graph)
             slot.Image = graph.ImageOf(TextureKeys()[index]);
         }
 
-        // the update's ticket exists once the transfer has it; then the next submit that reads the image waits on it
+        // Loom drops a wait on a ticket that the transfer queue does not have yet, so a ticket alone is not enough: the
+        // draw would race with the upload.
         const rhi::FutureState state = slot.Update.State();
-        const bool ticketed = state == rhi::FutureState::Created || state == rhi::FutureState::Complete;
+        const bool isSubmitted = state == rhi::FutureState::Complete ||
+                                 (state == rhi::FutureState::Created && slot.Update.Completion().Submitted);
 
-        if (slot.UpdatePending && ticketed)
+        if (slot.UpdatePending && isSubmitted)
         {
             graph.Supply(TextureKeys()[index], resources.ReferenceResource(slot.Image), ImageUsageBits::FragmentShaderSRV,
                          slot.Update.Completion());
@@ -558,16 +583,17 @@ void Renderer::processTextures(loom::Graph& graph, ImDrawData& draw_data)
 void Renderer::createTexture(loom::Graph& graph, ImTextureData& texture)
 {
     assert(texture.Format == ImTextureFormat_RGBA32 && "imgui_loom takes RGBA32 textures only");
-    const auto free = std::ranges::find_if(textures, [](const TextureSlot& slot) { return !slot.Used; });
+    const std::span<TextureSlot> ownTextures = std::span{ textures }.first(static_cast<size_t>(ownTextureCount));
+    const auto free = std::ranges::find_if(ownTextures, [](const TextureSlot& slot) { return !slot.Used; });
 
-    if (free == textures.end())
+    if (free == ownTextures.end())
     {
         // the request stays: ImGui asks again next frame
-        std::cerr << std::format("imgui_loom: all {} texture slots are in use\n", k_TextureCount);
+        std::cerr << std::format("imgui_loom: all {} texture slots are in use\n", ownTextureCount);
         return;
     }
 
-    const int32_t index = static_cast<int32_t>(free - textures.begin());
+    const int32_t index = static_cast<int32_t>(free - ownTextures.begin());
     const std::string name = std::format("ImGui.Texture.{}", index);
     const RhiImageResourceData piece
     {

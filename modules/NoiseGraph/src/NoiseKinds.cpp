@@ -5,8 +5,10 @@
 #include "GpuKind.hpp"
 #include "GpuKindTypes.hpp"
 #include "KindRegistry.hpp"
+#include "ParamsBox.hpp"
 #include "async/Task.hpp"
 #include <algorithm>
+#include <cassert>
 #include <expected>
 #include <format>
 #include <functional>
@@ -399,6 +401,10 @@ namespace
 
     template<cc::GpuKind... Kinds>
     void RegisterAll(cc::GpuBatch& batch, cc::KindRegistry& registry, std::vector<cc::Diagnostic>& problems);
+
+    // Writes the area into params if it holds a P. Returns false if it holds another type.
+    template<typename P>
+    [[nodiscard]] bool SetGrid(cc::ParamsBox& params, const GridArea& area);
 }
 
 namespace noise
@@ -415,10 +421,42 @@ namespace noise
 
         return problems;
     }
+
+    cc::ParamsBox WithGridArea(const cc::ParamsBox& node_params, const cc::ParamsBox& grid_area)
+    {
+        cc::ParamsBox params{ node_params };
+        const GridArea* const area = grid_area.As<GridArea>();
+        assert(area != nullptr && "the settings of a noise graph are a GridArea");
+
+        [[maybe_unused]] const bool isSource =
+            SetGrid<FbmParams>(params, *area) || SetGrid<BillowParams>(params, *area) ||
+            SetGrid<RidgedMultiParams>(params, *area) || SetGrid<SwissParams>(params, *area) ||
+            SetGrid<JordanParams>(params, *area) || SetGrid<CellularParams>(params, *area) ||
+            SetGrid<ConstantParams>(params, *area);
+
+        return params;
+    }
 }
 
 namespace
 {
+    template<typename P>
+    bool SetGrid(cc::ParamsBox& params, const GridArea& area)
+    {
+        const P* const old = params.As<P>();
+
+        if (old == nullptr)
+        {
+            return false;
+        }
+
+        P changed = *old;
+        changed.Grid = area;
+        params = cc::ParamsBox::Make(std::move(changed));
+
+        return true;
+    }
+
     GridUniforms UniformsOf(const GridArea& grid) noexcept
     {
         return GridUniforms

@@ -20,6 +20,8 @@ namespace
     struct NodeFacts
     {
         const DocumentNode* Node{ nullptr };
+        // the parameters of the node with the settings of the graph in them
+        cc::ParamsBox Params;
         std::vector<const Wire*> Inputs;
         std::vector<NodeId> Readers;
         int32_t UnvisitedInputs{ 0 };
@@ -79,7 +81,7 @@ RuntimePart ExtractRuntimePart(const GraphDocument& document)
         part.Graph.Nodes.push_back(cc::AuthoredNode
         {
             .KindName = std::string{ kinds.Ops(node.Node->Kind).Name },
-            .Params = node.Node->Params,
+            .Params = std::move(node.Params),
         });
     }
 
@@ -112,7 +114,9 @@ namespace
 
         for (const DocumentNode& node : document.Nodes())
         {
-            facts[node.Id].Node = &node;
+            NodeFacts& own = facts[node.Id];
+            own.Node = &node;
+            own.Params = document.RuntimeParamsOf(node);
         }
 
         for (const Wire& wire : document.Wires())
@@ -131,7 +135,7 @@ namespace
     {
         const NodeId id = node.Node->Id;
 
-        if (const std::optional<std::string> path = node.Node->Params.FindNaN())
+        if (const std::optional<std::string> path = node.Params.FindNaN())
         {
             problems.push_back(NodeProblem
             {

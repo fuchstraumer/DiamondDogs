@@ -54,6 +54,14 @@ GraphDocument::GraphDocument(const cc::KindRegistry& registry) :
     assert(registry.IsFrozen() && "freeze the registry before creating a GraphDocument");
 }
 
+GraphDocument::GraphDocument(const cc::KindRegistry& registry, GraphSettings settings) :
+    registry{ &registry },
+    settings{ std::move(settings) }
+{
+    assert(registry.IsFrozen() && "freeze the registry before creating a GraphDocument");
+    assert(!this->settings.Value.IsEmpty() && this->settings.Apply != nullptr && "settings need a value and Apply()");
+}
+
 std::expected<NodeId, EditResult> GraphDocument::AddNode(std::string_view kind_name, CanvasPosition position)
 {
     const std::optional<cc::KindId> kind = registry->Find(kind_name);
@@ -157,6 +165,34 @@ EditResult GraphDocument::SetParams(NodeId node, cc::ParamsBox params)
     recordDelta(ParamsChanged{ .Id = node, .Previous = std::move(previous) }, true);
 
     return EditResult::Success;
+}
+
+EditResult GraphDocument::SetSettings(cc::ParamsBox new_settings)
+{
+    if (settings.Value.IsEmpty() || new_settings.TypeIdentity() != settings.Value.TypeIdentity())
+    {
+        return EditResult::WrongParamsType;
+    }
+
+    if (HaveEqualBytes(new_settings, settings.Value))
+    {
+        return EditResult::Success;
+    }
+
+    cc::ParamsBox previous = std::exchange(settings.Value, std::move(new_settings));
+    recordDelta(SettingsChanged{ .Previous = std::move(previous) }, true);
+
+    return EditResult::Success;
+}
+
+const cc::ParamsBox& GraphDocument::Settings() const noexcept
+{
+    return settings.Value;
+}
+
+cc::ParamsBox GraphDocument::RuntimeParamsOf(const DocumentNode& node) const
+{
+    return settings.Apply != nullptr ? settings.Apply(node.Params, settings.Value) : node.Params;
 }
 
 EditResult GraphDocument::CheckWire(const Wire& wire) const
@@ -368,6 +404,13 @@ void GraphDocument::recordDelta(EditDelta delta, bool changes_graph)
                     return;
                 }
             }
+            else if (std::holds_alternative<SettingsChanged>(delta) &&
+                     std::holds_alternative<SettingsChanged>(openStep.Deltas.back()))
+            {
+                afterChange(changes_graph);
+
+                return;
+            }
         }
 
         openStep.Deltas.push_back(std::move(delta));
@@ -478,6 +521,13 @@ GraphDocument::EditDelta GraphDocument::applyAndInvertDelta(EditDelta delta)
         return std::move(*changed);
     }
 
+    if (SettingsChanged* const changed = std::get_if<SettingsChanged>(&delta))
+    {
+        std::swap(settings.Value, changed->Previous);
+
+        return std::move(*changed);
+    }
+
     WireChanged& wireChanged = std::get<WireChanged>(delta);
 
     if (wireChanged.Current.has_value())
@@ -486,7 +536,7 @@ GraphDocument::EditDelta GraphDocument::applyAndInvertDelta(EditDelta delta)
         {
             return wire.To == wireChanged.Current->To && wire.Slot == wireChanged.Current->Slot;
         };
-        const auto erased = std::erase_if(wires, isCurrent);
+        [[maybe_unused]] const auto erased = std::erase_if(wires, isCurrent);
         assert(erased == 1 && "expected current wire to exist before reverting");
     }
 

@@ -39,6 +39,14 @@ struct DocumentNode
     CanvasPosition Position;
 };
 
+/** Values that belong to the whole graph and not to one node, for example the area that every source node covers. The
+ * document does not know what they mean: Apply() returns the parameters of a node with the settings written into them.
+ * It must be a pure function, and return the parameters unchanged for a kind that does not use the settings. */
+struct GraphSettings
+{
+    cc::ParamsBox Value;
+    cc::ParamsBox (*Apply)(const cc::ParamsBox& node_params, const cc::ParamsBox& settings){ nullptr };
+};
 // Output and Slot point into the frozen KindRegistry. Each input slot holds at most one wire.
 struct Wire
 {

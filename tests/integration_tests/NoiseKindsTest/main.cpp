@@ -150,9 +150,9 @@ namespace
                 Tick();
 
                 // Idle() is not enough: a run that waits for GPU memory has not started
-                const auto hasEnded = [this](const std::shared_ptr<const graphdoc::DocumentNode>& node)
+                const auto hasEnded = [this](const graphdoc::DocumentNode& node)
                 {
-                    const cc::TargetState state = live->RootOf(node->Id)->View().State;
+                    const cc::TargetState state = live->RootOf(node.Id)->View().State;
 
                     return state == cc::TargetState::Succeeded || state == cc::TargetState::Failed;
                 };
@@ -651,9 +651,9 @@ namespace
 
         for (size_t kind = 1; kind <= registry.Count(); ++kind)
         {
-            const auto isOfKind = [kind](const std::shared_ptr<const graphdoc::DocumentNode>& node)
+            const auto isOfKind = [kind](const graphdoc::DocumentNode& node)
             {
-                return node->Kind.Value == kind;
+                return node.Kind.Value == kind;
             };
 
             if (std::ranges::none_of(graph.Document.Nodes(), isOfKind))
