@@ -1,57 +1,19 @@
 #pragma once
 #ifndef DIAMOND_DOGS_OCEAN_SIMULATION_HPP
 #define DIAMOND_DOGS_OCEAN_SIMULATION_HPP
-#include "ResourceTypes.hpp"
-#include "RhiFlags.hpp"
-#include "RhiHandle.hpp"
 #include <array>
 #include <cstdint>
-#include <expected>
-#include <memory>
-#include <string>
-#include <string_view>
-
-class ResourceContext;
 
 namespace rhi
 {
-    struct CommandBuffer;
     class Device;
-    class GpuTimerBlock;
-    class ShaderLibrary;
 }
 
-// The OceanFft compute chain (assets/shaders/compute/Ocean), driven through rhi::ShaderLibrary. Shared by the
-// OceanFft application and the headless OceanFftTest, so the test checks the code the demo runs.
-//
-// Once:      SpectrumInitCS -> SpectrumConjugateCS                  (h0(k), conj(h0(-k)), wave data)
-// Per frame: OceanTickCS -> IFFT rows -> IFFT columns -> OceanResolveCS (Displacement and Derivatives textures)
-//            -> the mip chain of each texture (pyramid::MipGenerator, modules/GpuPyramid)
-// Fused:     OceanTickRowsCS (the tick and the IFFT rows) -> OceanColumnsResolveCS (the IFFT columns and the resolve)
-//            -> the mips. Same results, bit for bit, with less global memory traffic (FusedKernels, on by default)
-// The persistent foam is not part of this chain: it lives in applications/OceanFft/foam.
+// The parameters of the ocean compute chain (assets/shaders/compute/Ocean). The Loom passes that run it are in
+// OceanSimulationLoom.hpp.
 namespace ocean
 {
-    enum class OmnidirectionalSpectrum : uint8_t
-    {
-        Invalid = 0,
-        Jonswap = 1,
-        Elfouhaily = 2,
-        Bringer = 3,
-    };
-
-    enum class DirectionalSpreadingModel : uint8_t
-    {
-        Invalid = 0,
-        Mitsuyasu = 1,
-        Hasselmann = 2,
-        DonelanBanner = 3,
-        Elfouhaily = 4,
-        Hybrid = 5,
-        Ewans = 6,
-    };
-
-    /** @brief SpectrumParameters in OceanFftCommon.slang, std140. Create() checks it against the manifest. */
+    /** @brief SpectrumParameters in OceanFftCommon.slang, std140 */
     struct SpectrumParameters
     {
         uint32_t NoiseSeed{ 1u };
@@ -108,13 +70,8 @@ namespace ocean
         std::array<float, k_CascadeCount> LengthScales{ 900.0f, 675.0f, 175.271218f, 28.4843925f, 4.67714396f };
         SpectrumParameters Spectrum{};
         float Choppiness{ 1.0f };
-        /** @brief true records the two fused kernels (tick + IFFT rows, IFFT columns + resolve) instead of the tick, the
-         *  two IFFT passes and the resolve. Both paths give the same output. */
-        bool FusedKernels{ true };
     };
 
-    /** @brief Returns true when the device enables subgroupSizeControl, computeFullSubgroups, and shaderSubgroupExtendedTypes. */
-    [[nodiscard]] bool WaveOpFeaturesEnabled(const rhi::Device& device) noexcept;
     /** @brief Returns the device's subgroup size when the wave-op variants can run with it (an IFFT_WAVE_SIZE axis
      *  value, subgroupSizeControl, computeFullSubgroups, shaderSubgroupExtendedTypes, required-size control for compute,
      *  and subgroup shuffles), and 0 otherwise. 32 on NVIDIA. */
@@ -122,77 +79,6 @@ namespace ocean
 
     /** @brief Returns the generated log-band cascade parameters for `size` from OceanFftCascades.hpp. */
     [[nodiscard]] CascadeParameters MakeCascadeParameters(uint32_t size) noexcept;
-
-    struct OceanSimulationImpl;
-
-    class OceanSimulation
-    {
-    public:
-        enum class Buffer : uint8_t
-        {
-            H0K,
-            H0KConjugate,
-            WaveData,
-            IfftInput,
-        };
-
-        /** @brief Creates the programs, buffers and textures, and waits until every upload finished */
-        [[nodiscard]] static std::expected<std::unique_ptr<OceanSimulation>, std::string> Create(
-            rhi::Device& device,
-            ResourceContext& resources,
-            const rhi::ShaderLibrary& library,
-            const OceanSimulationSettings& settings);
-
-        explicit OceanSimulation(std::unique_ptr<OceanSimulationImpl>&& impl) noexcept;
-        ~OceanSimulation();
-        OceanSimulation(const OceanSimulation&) = delete;
-        OceanSimulation& operator=(const OceanSimulation&) = delete;
-
-        /** @brief Moves the output textures to the General layout, then computes the initial spectrum. Record once,
-         *  and again after SetSpectrum */
-        void RecordInitialize(rhi::CommandBuffer& command_buffer) const;
-        /** @brief The stages and accesses that RecordTick writes the output textures with. The resolve writes mip 0 as
-         *  a storage image, and the mip generator writes the other mips from it, also as storage images. A reader's barrier
-         *  waits on these. The barrier before the next tick must make k_TickStages wait for that reader */
-        static constexpr rhi::PipelineStage k_TickStages = rhi::PipelineStage::ComputeShader;
-        static constexpr rhi::Access k_TickWriteAccess = rhi::Access::ShaderStorageWrite;
-
-        /** @brief Tick, both IFFT passes, the resolve, and the mip chains of the output textures. Records no barrier
-         *  after the last mip: the reader of the textures adds its own (from k_TickStages and k_TickWriteAccess).
-         *  Each pass gets a GPU timer scope in `timers`, the block of `command_buffer` (scope names: "Spectrum tick",
-         *  "IFFT", "Resolve", "Mips"; the fused path has "Tick + IFFT rows", "IFFT columns + Resolve", "Mips"). An
-         *  inactive block, and every Release build, records no scopes */
-        void RecordTick(rhi::CommandBuffer& command_buffer, rhi::GpuTimerBlock& timers, float time_seconds) const;
-        /** @brief The same work as the overload with timers, without GPU timer scopes. The foam replay records this */
-        void RecordTick(rhi::CommandBuffer& command_buffer, float time_seconds) const;
-        /** @brief Only the two IFFT passes over IfftInput, in place. For tests */
-        void RecordIfft(rhi::CommandBuffer& command_buffer) const;
-
-        /** @brief Writes new spectrum parameters, which RecordInitialize then uses. The caller makes sure no
-         *  submitted work still reads the uniform buffer */
-        [[nodiscard]] bool SetSpectrum(const SpectrumParameters& spectrum);
-        void SetChoppiness(float choppiness) noexcept;
-        /** @brief Selects the fused or the unfused path of RecordTick. The caller makes sure no recording of the other
-         *  path is still being built on another thread */
-        void SetFusedKernels(bool fused) noexcept;
-
-        [[nodiscard]] const OceanSimulationSettings& Settings() const noexcept;
-        [[nodiscard]] GraphicsResource GetBuffer(Buffer buffer) const noexcept;
-        [[nodiscard]] uint64_t BufferBytes(Buffer buffer) const noexcept;
-        /** @brief rgba16f 2D arrays, one layer per cascade, with a full mip chain (MipLevels), in the General layout
-         *  after RecordInitialize. The view covers every mip; storage writes go to mip 0 */
-        [[nodiscard]] GraphicsResource Displacement() const noexcept;
-        [[nodiscard]] GraphicsResource Derivatives() const noexcept;
-        [[nodiscard]] GraphicsResource Whitecaps() const noexcept;
-        [[nodiscard]] uint32_t MipLevels() const noexcept;
-
-    private:
-        std::unique_ptr<OceanSimulationImpl> impl;
-    };
-
-    /** @brief IEEE half precision conversions, for uploads and readbacks */
-    [[nodiscard]] float HalfToFloat(uint16_t value) noexcept;
-    [[nodiscard]] uint16_t FloatToHalf(float value) noexcept;
 }
 
 #endif //!DIAMOND_DOGS_OCEAN_SIMULATION_HPP

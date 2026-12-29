@@ -5,6 +5,7 @@
 #include "SphereRifts.hpp"
 #include "SphereTypes.hpp"
 #include "content/HashSink.hpp"
+#include "io/MappedFile.hpp"
 #include <cstdint>
 #include <filesystem>
 #include <optional>
@@ -53,7 +54,8 @@ struct HostRunState
                                   const Timeline& time,
                                   const foundation::content::Hash128& start_hash,
                                   const HostRunState& host,
-                                  const std::filesystem::path& out_dir);
+                                  const std::filesystem::path& out_dir,
+                                  foundation::io::MappedFile::StorageIntent storage);
 
 }
 

@@ -60,6 +60,7 @@ void ChannelApplyCS(uint3 tid : SV_DispatchThreadID)
     float dTrait = 0.0f;
     float dDamage = 0.0f;
     float dHeat = 0.0f;
+    float dMafic = 0.0f;
     float dLip = 0.0f;
     float dBasinFill = 0.0f;
 
@@ -78,8 +79,10 @@ void ChannelApplyCS(uint3 tid : SV_DispatchThreadID)
 
         const uint2 cells = EdgeCellsIn[eIdx];
         const uint up = (flux >= 0.0f) ? cells.x : cells.y;
-        const float signedDelta = -sgn * flux;
         const float tUp = ThicknessIn[up];
+        // Hot basalt is stiffer than hot granite. Both cells of an edge get the same factor, so no rock is lost.
+        const float rockFlow = exp2(-Uniforms.RockFlowLog2 * MaficExcess(MaficIn[up], tUp));
+        const float signedDelta = -sgn * flux * rockFlow;
         const float invTUp = (tUp > k_TracerFloor) ? (1.0f / tUp) : 0.0f;
 
         dT += signedDelta;
@@ -87,6 +90,7 @@ void ChannelApplyCS(uint3 tid : SV_DispatchThreadID)
         dTrait += signedDelta * (TraitIn[up] * invTUp);
         dDamage += signedDelta * (DamageIn[up] * invTUp);
         dHeat += signedDelta * (CrustHeatIn[up] * invTUp);
+        dMafic += signedDelta * (MaficIn[up] * invTUp);
         dLip += signedDelta * (LipIn[up] * invTUp);
         dBasinFill += signedDelta * (BasinFillIn[up] * invTUp);
     }
@@ -96,6 +100,7 @@ void ChannelApplyCS(uint3 tid : SV_DispatchThreadID)
     TraitOut[idx] = TraitIn[idx] + dTrait * invArea;
     DamageOut[idx] = max(DamageIn[idx] + dDamage * invArea, 0.0f);
     CrustHeatOut[idx] = max(CrustHeatIn[idx] + dHeat * invArea, 0.0f);
+    MaficOut[idx] = max(MaficIn[idx] + dMafic * invArea, 0.0f);
     LipOut[idx] = max(LipIn[idx] + dLip * invArea, 0.0f);
     BasinFillOut[idx] = max(BasinFillIn[idx] + dBasinFill * invArea, 0.0f);
 }
@@ -120,6 +125,7 @@ void CopyStateCS(uint3 tid : SV_DispatchThreadID)
     TraitRW[idx] = TraitIn[idx];
     DamageRW[idx] = DamageIn[idx];
     CrustHeatRW[idx] = CrustHeatIn[idx];
+    MaficRW[idx] = MaficIn[idx];
     LipRW[idx] = LipIn[idx];
     BasinFillRW[idx] = BasinFillIn[idx];
 }

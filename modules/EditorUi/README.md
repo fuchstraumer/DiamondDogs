@@ -27,6 +27,30 @@
 - **`Inspector` and `WidgetRegistry`:** a read-only walker over `foundation::reflect::TypeInfo` and
   `FieldUiMetadata`, with drawers by widget tag or type name, and `FieldDecorator` for derived values.
 - **`Remap` and `RemapRegistry`:** the seam between an artist's control and the fields of the reflection schema.
+- **`CanvasGeometry` and `NodeCanvas`:** a view of any node graph.
+- **`SearchMenu`:** a menu at the mouse with a search line, groups, and the arrow keys. `FindEntries` has its rules.
+- **`AskDialog`:** a question that blocks the window behind it. Enter chooses the first button, and Escape the cancel button.
+- **`UiText`:** `LabelFromName` makes "Octave count" from `OctaveCount`. The Inspector uses it for each field without a
+  `Label`, and for enum cases.
+
+## Node canvas
+
+`NodeCanvas` knows no document, no kinds and no runtime. It works like the Inspector: it reads a description and returns requests.
+
+| Direction | What |
+|---|---|
+| In, each frame | `CanvasGraph`: nodes (title, position, pins, state, message, picture) and wires. The canvas stores none of it. |
+| Out | `CanvasHost::Push(CanvasRequest)`: move, remove, connect, disconnect, open a menu (a right click, or a new wire that was dropped on the empty canvas). The canvas changes nothing itself. |
+| Asked | `CanvasHost::RefusalOf()`: why a wire is not possible, in each frame while its end is over a pin. |
+
+- **State of the canvas:** the view, the selection, and the drag in progress. A drag is only on the screen. The application hears of it once, at the release.
+- **Pins have the name of a data color,** so a type of value has one color in every graph.
+- **`CanvasGeometry` has no ImGui:** the sizes, the positions of the pins, hit tests, zoom and fit. Units are pixels at a zoom and a DPI scale of 1.
+- **A problem without a picture** has lines of its own below the title (`MessageBounds`), so the pins move down.
+- **`CanvasGraph::Loose`** is a wire that waits for its other end while a menu of the application is open.
+- **Controls:** the left button selects, moves and wires; the middle or the right button pans; the wheel zooms at the mouse; F shows the selection or the whole graph; Delete removes; Escape cancels a drag. A wire that is pulled off an input and dropped on empty canvas goes away.
+- **A new kind of graph** needs an adapter that makes the description and does the requests. `applications/NoiseLab/src/DocumentCanvas.cpp` is one.
+- **Not there:** subgraphs, comments, reroute points.
 
 ## Inspector rows
 
@@ -49,6 +73,10 @@ and a drag is not rounded to the shown digits. The field is lit: a fill in the r
 data color name; empty means neutral white), a 2 px thumb at the value, and a cyan ring while it is hovered or held.
 The unit is in the hint color after the value. A decorator's `SecondaryText` shows right-aligned in the field; a
 `HintText` shows under the row, in the warning color when `HintIsWarning` is set.
+
+Whole numbers use the same field (`DrawLitDragInt`), and stop at the limits of their type. Widget tags: `Seed` adds a
+dice, and `PowerOfTwo` is a list of sizes inside the `Range`. A list has plus and minus buttons that stop at
+`FieldUiMetadata::ElementCount`, and an element with two to four floats takes one row.
 
 Groups: `FieldUiMetadata::Group` puts fields under a small-caps heading with a hairline and an arrow, with no indent.
 Groups draw in the order of their first field. A group with a `Folded` field starts closed and draws after the open

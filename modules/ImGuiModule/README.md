@@ -82,11 +82,13 @@ UI needs no special case in the color pipe.
 - The draw binds a `Texture2D[64]` array through Loom's `BindArray`. Slot i is the imported key `ImGui.Texture.NN`;
   `ImTextureID` is i + 1, because 0 is `ImTextureID_Invalid` (`UiTextureHandle`, `ToImTextureID`). A slot with no
   image takes the filler, a 1x1 transparent image, and does not stop the pass.
+- **Images of the application:** `DrawPassInfo::AppImages` puts images of the application's own graph into the last slots, and `AppTexture(i)` is the handle for `ImGui::Image`. Loom orders the passes that write them before the UI pass, so nobody waits by hand. Give `Renderer` the same count. For many small pictures, use one atlas: there are 64 slots, and ImGui needs some.
 - WantCreate: `CreateImage` with the pixels, then `Supply` the future. Loom waits for the upload's ticket before the
   first submit that reads the image. The main thread never waits.
 - WantUpdates: each rectangle is packed tightly and sent with `SetImageData`. The transfer waits for `LastSubmit()`
-  (a submit may still read the image). When the update's future has its ticket, `BeforeTick` supplies the image again
-  with that ticket as the supplier wait. The draw is not triggered while an update is pending, so no submit reads the
+  (a submit may still read the image). When the update is submitted (`Completion().Submitted`), `BeforeTick` supplies the image again
+  with its ticket as the supplier wait. A ticket alone is not enough: Loom drops a wait on work that is not submitted, and the
+  draw then races with the upload (`--stress` reported `SYNC-HAZARD-WRITE-RACING-WRITE` in about half of its runs). The draw is not triggered while an update is pending, so no submit reads the
   image while the transfer writes it.
 - WantDestroy: the key takes the filler first, then `DestroyResource(image, LastSubmit())`.
 - The design said a staging ring and `CopyBufferToImageRegions`. `SetImageData` stages inside the context, so the

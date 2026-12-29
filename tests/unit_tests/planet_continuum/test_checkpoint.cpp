@@ -22,6 +22,7 @@ namespace
     using continuum::sphere::CheckpointReader;
     using continuum::sphere::CheckpointResult;
     using continuum::sphere::CheckpointWriter;
+    using StorageIntent = foundation::io::MappedFile::StorageIntent;
 
     constexpr std::array<float, 5> k_Values{ 1.0f, -2.0f, 3.5f, 0.0f, 7.25f };
     constexpr std::array<CheckpointBlockSpec, 2> k_Blocks
@@ -58,7 +59,7 @@ namespace
 
         void WriteWhole() const
         {
-            CheckpointResult<CheckpointWriter> writer = CheckpointWriter::Create(path, k_Moment, k_Blocks);
+            CheckpointResult<CheckpointWriter> writer = CheckpointWriter::Create(path, k_Moment, k_Blocks, StorageIntent::Compressed);
             ASSERT_TRUE(writer.has_value());
             std::ranges::copy(std::as_bytes(std::span{ k_Values }), writer->Block("Values").begin());
             ASSERT_EQ(writer->Finish(), CheckpointError::Success);
@@ -98,7 +99,7 @@ TEST_F(Checkpoint, ReadsBackWhatWasWritten)
 TEST_F(Checkpoint, UnfinishedWriterLeavesNoFile)
 {
     {
-        const CheckpointResult<CheckpointWriter> writer = CheckpointWriter::Create(path, k_Moment, k_Blocks);
+        const CheckpointResult<CheckpointWriter> writer = CheckpointWriter::Create(path, k_Moment, k_Blocks, StorageIntent::Compressed);
         ASSERT_TRUE(writer.has_value());
     }
 
@@ -110,7 +111,7 @@ TEST_F(Checkpoint, UnfinishedWriterKeepsTheOldFile)
     WriteWhole();
 
     {
-        const CheckpointResult<CheckpointWriter> writer = CheckpointWriter::Create(path, k_Moment, k_Blocks);
+        const CheckpointResult<CheckpointWriter> writer = CheckpointWriter::Create(path, k_Moment, k_Blocks, StorageIntent::Compressed);
         ASSERT_TRUE(writer.has_value());
     }
 
@@ -137,5 +138,5 @@ TEST_F(Checkpoint, RefusesTwoBlocksWithOneName)
         CheckpointBlockSpec{ "Same", 4u },
         CheckpointBlockSpec{ "Same", 8u },
     };
-    EXPECT_FALSE(CheckpointWriter::Create(path, k_Moment, k_Twice).has_value());
+    EXPECT_FALSE(CheckpointWriter::Create(path, k_Moment, k_Twice, StorageIntent::Plain).has_value());
 }

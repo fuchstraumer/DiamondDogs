@@ -61,7 +61,10 @@ namespace
                             double wave_start,
                             double wave_my,
                             double switch_jitter_my) noexcept;
-    MantleSourceSpec MakeHotspot(uint64_t& state, double after_end, double planet_radius_km) noexcept;
+    MantleSourceSpec MakeHotspot(uint64_t& state,
+                                 double after_end,
+                                 double planet_radius_km,
+                                 double frequency) noexcept;
     MantleSourceSpec MakeLipTrap(const Double3& center, double start_my) noexcept;
     double PolarWeight(double abs_z) noexcept;
     void SetWindow(MantleSourceSpec& source, const SourceWindow& window, double fade_my) noexcept;
@@ -172,7 +175,7 @@ std::vector<MantleSourceSpec> BuildConvectionCells(uint32_t seed,
 
     for (int32_t h = 0; h < hotspotCount; ++h)
     {
-        sources.push_back(MakeHotspot(hotspotState, afterEnd, planet_radius_km));
+        sources.push_back(MakeHotspot(hotspotState, afterEnd, planet_radius_km, drive_shape.HotspotFrequency));
     }
 
     return sources;
@@ -299,7 +302,10 @@ namespace
         return window;
     }
 
-    MantleSourceSpec MakeHotspot(uint64_t& state, double after_end, double planet_radius_km) noexcept
+    MantleSourceSpec MakeHotspot(uint64_t& state,
+                                 double after_end,
+                                 double planet_radius_km,
+                                 double frequency) noexcept
     {
         MantleSourceSpec hotspot{};
         hotspot.Start = SeedDirection(state);
@@ -309,9 +315,10 @@ namespace
         hotspot.DriftAxis = NormalizedOrPole(hotspot.Start.Cross(SeedDirection(state)));
         const double driftKmPerMy = 5.0 + (5.0 * SeedUniform(state));
         hotspot.DriftRadPerMy = driftKmPerMy / planet_radius_km;
-        hotspot.PulsePeriodMy = 22.0 + (10.0 * SeedUniform(state));
+        hotspot.PulsePeriodMy = (k_HotspotPulseMinMy + (k_HotspotPulseSpreadMy * SeedUniform(state))) / frequency;
         hotspot.PulsePhaseMy = hotspot.PulsePeriodMy * SeedUniform(state);
-        hotspot.DepositKm3PerYr = k_HotspotKm3PerYr * (0.75 + (0.50 * SeedUniform(state)));
+        // A pulse keeps its lava: a shorter pulse erupts faster.
+        hotspot.DepositKm3PerYr = k_HotspotKm3PerYr * (0.75 + (0.50 * SeedUniform(state))) * frequency;
         hotspot.StartMy = -k_SourceSwitchRampMy;
         hotspot.RampInMy = k_SourceSwitchRampMy;
         hotspot.EndMy = after_end;

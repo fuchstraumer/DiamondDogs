@@ -52,6 +52,7 @@
             "RainReachScale": 1,
             "StormTrackScale": 1,
             "HotspotScale": 1,
+            "HotspotFrequency": 1,
             "FloodBasaltScale": 1,
             "BiomeCount": 0,
             "BiomeSpread": 1

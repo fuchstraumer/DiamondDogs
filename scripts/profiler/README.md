@@ -484,11 +484,6 @@ Only an NCU import writes this table.
 ## CLI examples
 Run these commands from the repository root.
 
-Run the benchmark and store the table:
-```powershell
-python -m scripts.profiler.capture_runner --exe build/ninja-msvc/applications/OceanFft/RelWithDebInfo/OceanFftBenchmark.exe --mode submit --db profiler.db
-```
-
 Capture frame 30 of the windowed app and store the replay times:
 ```powershell
 python -m scripts.profiler.capture_runner --exe build/ninja-msvc/applications/OceanFft/RelWithDebInfo/OceanFft.exe --mode present --frames 1 --warmup 30 --replay-loops 10 --capture-dir build/profiler_captures --db profiler.db

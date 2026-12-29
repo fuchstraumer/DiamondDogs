@@ -27,6 +27,10 @@ namespace cc
 
         void Hold(ArtifactRef ref);
         void Release(ArtifactRef ref);
+        // Releases a CpuBytes artifact, and returns it: moved if this was the last holder, or else a copy. A mapped file is
+        // shared and never copied.
+        [[nodiscard]] Artifact Take(ArtifactRef ref);
+        [[nodiscard]] bool IsLastHolder(ArtifactRef ref) const;
 
         [[nodiscard]] bool IsLive(ArtifactRef ref) const noexcept;
         [[nodiscard]] const Artifact& Get(ArtifactRef ref) const;

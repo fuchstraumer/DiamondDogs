@@ -32,6 +32,7 @@
 namespace
 {
     using namespace planet::patch;
+    using StorageIntent = foundation::io::MappedFile::StorageIntent;
 
     TEST(PlanetPatchTests, ConnectedOceanSphereSeparatesEnclosedRiftBasin)
     {
@@ -1093,7 +1094,7 @@ namespace
         const std::array<PconChannelSpec, 1> specs{ PconChannelSpec{ "T", 1u, PconElementType::Float32 } };
         {
             std::expected<ContinuumArchiveWriter, PconError> writer =
-                ContinuumArchiveWriter::Create(path, 0u, k_Cells, 3u, specs);
+                ContinuumArchiveWriter::Create(path, 0u, k_Cells, 3u, specs, StorageIntent::Compressed);
             ASSERT_TRUE(writer.has_value());
             std::expected<ContinuumArchiveReader, PconError> reader = ContinuumArchiveReader::Open(path);
             ASSERT_TRUE(reader.has_value()) << ToString(reader.error());
@@ -1127,7 +1128,7 @@ namespace
         };
         {
             std::expected<ContinuumArchiveWriter, PconError> writer =
-                ContinuumArchiveWriter::Create(path, 5u, k_Cells, 4u, specs);
+                ContinuumArchiveWriter::Create(path, 5u, k_Cells, 4u, specs, StorageIntent::Plain);
             ASSERT_TRUE(writer.has_value());
 
             for (int32_t frame = 0; frame < 4; ++frame)
@@ -1198,7 +1199,8 @@ namespace
                 k_Order,
                 k_Cells,
                 k_Frames,
-                specs);
+                specs,
+                StorageIntent::Plain);
             ASSERT_TRUE(writer.has_value()) << ToString(writer.error());
 
             for (int32_t f = 0; f < static_cast<int32_t>(k_Frames); ++f)

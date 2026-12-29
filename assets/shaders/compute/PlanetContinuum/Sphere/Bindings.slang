@@ -84,11 +84,26 @@ struct SphereUniforms
     float InvCrustBuoyancy;
     // Changes 1 - cos of a small angle on Earth to the same distance on this planet: (Earth radius / radius)^2.
     float DynamicTopoEpsScale;
-    float GravityInEarths;
+    // Height above the sea (km) at which lava stops to pile up freely at a vent: rock strength / (crust density * gravity).
+    float LavaStandKm;
     // 1 / the depth (km) over which wear brings up rock without cracks: rock breaks while it is cold, and flows when it is warm.
     float InvColdRockKm;
     // pi^2 times the thermal diffusivity (km^2/My): crust of thickness T cools in T^2 / this.
     float CrustCoolKm2PerMy;
+    // Basaltic share of average crust. Rock with this share has the crust density of the planet file.
+    float MeanMaficShare;
+    // (basalt density - granite density) / crust density
+    float RockDensitySpan;
+    // log2 of how many times stiffer hot basalt is than hot granite
+    float RockFlowLog2;
+    // Radioactive heat of granite over average crust, as km of recent thickening per km^2 of crust thickness squared.
+    float RockHeatPerKm;
+    // Basalt below this depth (km) turns into eclogite.
+    float EclogiteDepthKm;
+    // (eclogite density - basalt density) / crust density
+    float EclogiteDensitySpan;
+    // Share of an eclogite root that breaks off and sinks into the mantle in one step
+    float RootFallShare;
 };
 
 // Exact 48-byte std430 layout (float4 first -> 0 padding bytes)
@@ -156,6 +171,12 @@ StructuredBuffer<float> DamageIn;
 RWStructuredBuffer<float> CrustHeatRW;
 [ls_resource_tags("SameAs:CrustHeat")]
 StructuredBuffer<float> CrustHeatIn;
+
+// Basaltic rock in the column (km); the rest is granitic. It moves with the crust.
+[ls_resource_tags("SameAs:Mafic")]
+RWStructuredBuffer<float> MaficRW;
+[ls_resource_tags("SameAs:Mafic")]
+StructuredBuffer<float> MaficIn;
 
 [ls_resource_tags("SameAs:Lip")]
 RWStructuredBuffer<float> LipRW;
@@ -235,6 +256,10 @@ StructuredBuffer<float4> SeaStateIn;
 // writes it after each capture's depression solve.
 [ls_resource_tags("SameAs:BasinTarget")]
 StructuredBuffer<float> BasinTargetIn;
+
+// Wear by rivers (km per My). The CPU writes it with the basin targets; 0 without --river-wear.
+[ls_resource_tags("SameAs:RiverWear")]
+StructuredBuffer<float> RiverWearIn;
 
 // Per cell: low 16 bits the terrane at the start, high 16 bits the province, a fixed place with bent borders
 [ls_resource_tags("SameAs:TerraneSeed")]
@@ -353,6 +378,9 @@ RWStructuredBuffer<float> DamageOut;
 RWStructuredBuffer<float> CrustHeatOut;
 
 [ls_resource_tags("Access:WriteOnly")]
+RWStructuredBuffer<float> MaficOut;
+
+[ls_resource_tags("Access:WriteOnly")]
 RWStructuredBuffer<float> LipOut;
 
 [ls_resource_tags("Access:WriteOnly")]
@@ -366,6 +394,8 @@ StructuredBuffer<float> TraitBaseIn;
 StructuredBuffer<float> DamageBaseIn;
 [ls_resource_tags("SameAs:CrustHeat")]
 StructuredBuffer<float> CrustHeatBaseIn;
+[ls_resource_tags("SameAs:Mafic")]
+StructuredBuffer<float> MaficBaseIn;
 StructuredBuffer<float> LipBaseIn;
 StructuredBuffer<float> BasinFillBaseIn;
 

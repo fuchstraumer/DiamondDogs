@@ -31,7 +31,8 @@ namespace
         Compiled{ std::move(compiled) },
         Resources{ inputs.Resources },
         Sink{ inputs.Sink },
-        SettleSeconds{ inputs.TargetSettleSeconds }
+        SettleSeconds{ inputs.TargetSettleSeconds },
+        FrameSlots{ inputs.FrameSlots }
     {
         const rhi::WebGpuRhiContextView view = rhi::UnwrapWebGpuRhiContext(inputs.Context);
         Device = view.Device;

@@ -143,19 +143,19 @@ internal void EmitSelectedPatch(uint2 gridPos, float2 rootOrigin, float2 minXz, 
     uint patchIdx;
     if (QUADTREE_USE_WAVE_OPS && QUADTREE_WAVE_SIZE > 0u)
     {
-        const uint waveCount = WaveActiveCountBits(true);
-        const uint laneOffset = WavePrefixCountBits(true);
+        const uint waveCount = WaveActiveSum(1u);
+        const uint laneOffset = WavePrefixSum(1u);
         uint waveBase = 0u;
         if (WaveIsFirstLane())
         {
-            InterlockedAdd(NodeCounts[0], waveCount, waveBase);
+            waveBase = NodeCounts.Add(0u, waveCount);
         }
         waveBase = WaveReadLaneFirst(waveBase);
         patchIdx = waveBase + laneOffset;
     }
     else
     {
-        InterlockedAdd(NodeCounts[0], 1u, patchIdx);
+        patchIdx = NodeCounts.Add(0u, 1u);
     }
 
     if (patchIdx < QuadtreeParams.MaxSelectedPatches)

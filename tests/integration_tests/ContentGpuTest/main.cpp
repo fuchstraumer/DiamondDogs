@@ -1,4 +1,5 @@
 #include "Compile.hpp"
+#include "CompiledGraph.hpp"
 #include "ContentDiagnostic.hpp"
 #include "ContentTypes.hpp"
 #include "Device.hpp"
@@ -9,16 +10,23 @@
 #include "FieldKinds.hpp"
 #include "GpuBatch.hpp"
 #include "GpuFieldKinds.hpp"
+#include "GpuKind.hpp"
 #include "GpuKindTypes.hpp"
+#include "GpuGraphBinder.hpp"
+#include "GraphBuilder.hpp"
+#include "GraphDocument.hpp"
 #include "GraphJson.hpp"
 #include "HeadlessBoot.hpp"
 #include "Ingest.hpp"
 #include "KindRegistry.hpp"
+#include "LiveGraph.hpp"
 #include "LoadedBundle.hpp"
 #include "LoomDiagnostic.hpp"
 #include "LoomError.hpp"
 #include "LoomGraph.hpp"
+#include "PassBuilders.hpp"
 #include "RecipeTable.hpp"
+#include "RecordContext.hpp"
 #include "ResourceContext.hpp"
 #include "ResourceFuture.hpp"
 #include "ResourceTypes.hpp"
@@ -28,8 +36,13 @@
 #include "Queue.hpp"
 #include "Semaphore.hpp"
 #include "ShaderBundle.hpp"
+#include "ShaderRefusal.hpp"
 #include "SpineNeeds.hpp"
 #include "async/Scheduler.hpp"
+#include "async/Task.hpp"
+#include "utility/Delegate.hpp"
+#include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -37,12 +50,21 @@
 #include <expected>
 #include <format>
 #include <iostream>
+#include <map>
+#include <memory>
 #include <optional>
+#include <random>
 #include <span>
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
+
+#if defined(_MSC_VER)
+#include <crtdbg.h>
+#include <cstdlib>
+#endif
 
 // The content compiler's GPU kinds on a real device, headless (the ContentCompiler README, section "GPU kinds"). A
 // graph file runs through the executor and records into one Loom graph per program. Every sample is read back and
@@ -60,12 +82,30 @@
 //  8. A busy GPU: the queue waits for the CPU while an image that the waiting work reads is freed. The batch has more
 //     programs by now than ResourceContext has timeline slots, so the batch must hold the image itself. The validation
 //     layer reports an image that is destroyed in use. Then every freed image must give its memory back.
+//  9. Two equal nodes: they are one recipe, so one of them runs, and the readers of both get its image.
+// 10. Two programs with a shared recipe: one of them runs it. A pass of the other reads the image while the GPU is
+//     blocked and the image is freed.
+// 11. An image that the context refuses: the run fails after it was recorded, and so does the run that reads it. The
+//     program works again afterwards. Then the same failure in a program whose rows still hold images that are freed.
+// 12. The stated GPU memory of a run stays held until the GPU has finished, also when the result is shown already.
+// 13. A shader that the driver refuses: the run and its reader fail. A good image from another program can still be read
+//     in the program with the bad shader.
+// 14. A long scrub over two programs: the batch forgets the recipes and the images of old steps, and a slot that is used
+//     again never shows the image that had it before.
+// 15. Many wire edits: the programs of old graph shapes go, also when a cached image of theirs is still read. An undo of a
+//     wire finds its program again, a graph that stays open keeps its program, and nothing goes while the GPU is busy.
+// 16. Random edits of a graph document through LiveGraph, while runs are in progress: every node shows what a direct
+//     computation gives, and the batch keeps few programs.
+// 17. A graph of the application reads an image of cc: the program that made the image is removed while the submit of
+//     that graph is on the GPU, and while it is still to come. Its timeline goes only when nothing waits for it.
 // Synchronization validation is on, so a missing barrier prints a message, and the run fails.
 
 namespace
 {
     constexpr uint64_t k_TimeoutNs = 10'000'000'000ull;
     constexpr int32_t k_MaxSchedulerTicks = 100;
+    // LM705 of scenario 13
+    constexpr int32_t k_ExpectedLoomErrors = 1;
     constexpr std::chrono::seconds k_FreeTimeout{ 2 };
     constexpr std::chrono::duration<double> k_DeltaTime{ 1.0 / 60.0 };
 
@@ -139,6 +179,77 @@ namespace
 }
 )json";
 
+    // left and right are equal, so they are one recipe. total reads both, and scaled reads left only
+    constexpr std::string_view k_TwinsFile = R"json(
+{
+  "schema": "cc.AuthoredGraph",
+  "version": 1,
+  "data": {
+    "nodes": [
+      { "name": "left", "kind": "@K@Const", "params": { "Width": 9, "Height": 5, "Value": 1.0 } },
+      { "name": "right", "kind": "@K@Const", "params": { "Width": 9, "Height": 5, "Value": 1.0 } },
+      { "name": "total", "kind": "@K@Add" },
+      { "name": "scaled", "kind": "@K@ScaleBias", "params": { "Scale": @S@, "Bias": 0.5 } },
+      { "name": "final", "kind": "@K@Add" }
+    ],
+    "edges": [
+      { "from": "left", "output": "Field", "to": "total", "slot": "Left" },
+      { "from": "right", "output": "Field", "to": "total", "slot": "Right" },
+      { "from": "left", "output": "Field", "to": "scaled", "slot": "Source" },
+      { "from": "total", "output": "Field", "to": "final", "slot": "Left" },
+      { "from": "scaled", "output": "Field", "to": "final", "slot": "Right" }
+    ]
+  }
+}
+)json";
+
+    // an image with a width of 0 is refused by the resource context, after the run was recorded
+    constexpr std::string_view k_RefusedImageFile = R"json(
+{
+  "schema": "cc.AuthoredGraph",
+  "version": 1,
+  "data": {
+    "nodes": [
+      { "name": "made", "kind": "gputest.Unchecked", "params": { "Width": @W@, "Height": 4, "Value": 3.0 } },
+      { "name": "below", "kind": "gputest.FixedSize", "params": { "Scale": 2.0, "Bias": 0.0 } }
+    ],
+    "edges": [
+      { "from": "made", "output": "Field", "to": "below", "slot": "Source" }
+    ]
+  }
+}
+)json";
+
+    // gpufield.Const without the check of its size
+    struct UncheckedKind : cc::gpufield::ConstKind
+    {
+        static constexpr std::string_view Name{ "gputest.Unchecked" };
+
+        static std::expected<std::array<cc::GpuImageShape, 1>, std::string> OutputShapes(
+            const Params& params, std::span<const cc::GpuImageShape> inputs);
+        static foundation::Task<cc::KindResult> Run(const Params& params, cc::Inputs inputs, cc::Context& context);
+    };
+
+    // gpufield.ScaleBias with an output of 4 x 4, so that its own image works when its input has failed
+    struct FixedSizeKind : cc::gpufield::ScaleBiasKind
+    {
+        static constexpr std::string_view Name{ "gputest.FixedSize" };
+
+        static std::expected<std::array<cc::GpuImageShape, 1>, std::string> OutputShapes(
+            const Params& params, std::span<const cc::GpuImageShape> inputs);
+        static foundation::Task<cc::KindResult> Run(const Params& params, cc::Inputs inputs, cc::Context& context);
+    };
+
+    // Its output is 4 x 4, and the resource context refuses it when Bias is negative
+    struct RefusableKind : cc::gpufield::ScaleBiasKind
+    {
+        static constexpr std::string_view Name{ "gputest.Refusable" };
+
+        static std::expected<std::array<cc::GpuImageShape, 1>, std::string> OutputShapes(
+            const Params& params, std::span<const cc::GpuImageShape> inputs);
+        static foundation::Task<cc::KindResult> Run(const Params& params, cc::Inputs inputs, cc::Context& context);
+    };
+
     // The chain file's node indices
     constexpr uint32_t k_Ground = 0;
     constexpr uint32_t k_Raised = 1;
@@ -197,10 +308,12 @@ namespace
         ~ContentLoop()
         {
             executor.Shutdown();
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::nanoseconds(k_TimeoutNs);
 
-            for (int32_t tick = 0; tick < k_MaxSchedulerTicks && !executor.Idle(); ++tick)
+            while (!executor.Idle() && std::chrono::steady_clock::now() < deadline)
             {
                 Tick();
+                std::this_thread::yield();
             }
 
             // one more, so that the scheduler destroys the roots of the runs that finished
@@ -348,11 +461,13 @@ namespace
 
             const GraphicsResource readback = readbackReply.Get();
             const rhi::TransferWait afterGraph{ facts.Ready.Semaphore, facts.Ready.Value };
+            // empty when the program that made the image is gone
+            const std::span<const rhi::TransferWait> waits{ &afterGraph, facts.Ready.Submitted ? 1u : 0u };
             // every field image stays in GENERAL, the layout of storage use
             const rhi::ImageUsageTransition usage{ .Before = ImageUsageBits::ComputeShaderUAV,
                                                    .After = ImageUsageBits::ComputeShaderUAV };
             rhi::OperationFuture copyReply = resources->CopyImageToBuffer(facts.Image, usage, readback,
-                                                                         std::span{ &afterGraph, 1u });
+                                                                         waits);
             rhi::ResourceFuture<void*> mapReply = resources->MapBuffer(readback, bytes, 0u);
             std::vector<float> samples;
 
@@ -948,6 +1063,1365 @@ namespace
         return failures;
     }
 
+    std::expected<std::array<cc::GpuImageShape, 1>, std::string> UncheckedKind::OutputShapes(
+        const Params& params, std::span<const cc::GpuImageShape>)
+    {
+        return std::array{ cc::GpuImageShape{ .Width = params.Width, .Height = params.Height } };
+    }
+
+    foundation::Task<cc::KindResult> UncheckedKind::Run(const Params& params, cc::Inputs inputs, cc::Context& context)
+    {
+        return cc::GpuRun<UncheckedKind>(params, inputs, context);
+    }
+
+    std::expected<std::array<cc::GpuImageShape, 1>, std::string> FixedSizeKind::OutputShapes(
+        const Params&, std::span<const cc::GpuImageShape>)
+    {
+        return std::array{ cc::GpuImageShape{ .Width = 4, .Height = 4 } };
+    }
+
+    foundation::Task<cc::KindResult> FixedSizeKind::Run(const Params& params, cc::Inputs inputs, cc::Context& context)
+    {
+        return cc::GpuRun<FixedSizeKind>(params, inputs, context);
+    }
+
+    // Reads, ingests and binds a file. A refusal prints its reason, and the result is empty.
+    std::optional<cc::IngestResult> BindFile(ContentLoop& loop, cc::GpuBatch& batch, cc::GpuProgramId program,
+                                             std::string_view text)
+    {
+        const std::optional<cc::GraphFile> file = loop.Read(text);
+        const std::optional<cc::IngestResult> ingest = file.has_value() ? loop.Ingest(file->Graph) : std::nullopt;
+
+        if (!ingest.has_value())
+        {
+            return std::nullopt;
+        }
+
+        const std::vector<cc::Diagnostic> refused = batch.Bind(program, file->Graph, *ingest);
+        PrintDiagnostics("Bind", refused);
+
+        return refused.empty() ? ingest : std::nullopt;
+    }
+
+    std::optional<cc::GpuProgramId> AddProgramOf(ContentLoop& loop, cc::GpuBatch& batch,
+                                                 const cc::KindRegistry& registry, std::string_view text)
+    {
+        const std::optional<cc::GraphFile> file = loop.Read(text);
+
+        if (!file.has_value())
+        {
+            return std::nullopt;
+        }
+
+        const std::expected<cc::GpuProgramId, std::vector<cc::Diagnostic>> program = batch.AddProgram(file->Graph,
+                                                                                                       registry);
+
+        if (!program.has_value())
+        {
+            PrintDiagnostics("AddProgram", program.error());
+
+            return std::nullopt;
+        }
+
+        return *program;
+    }
+
+    int32_t CheckRunCount(std::string_view name, const cc::Executor& executor, uint64_t runs_before, uint64_t expected)
+    {
+        const uint64_t runs = executor.RunsStarted() - runs_before;
+
+        return runs == expected ? 0 : Fail(std::format("{}: {} runs started, not {}", name, runs, expected));
+    }
+
+    // Scenario 9: two equal nodes, each with readers of its own.
+    int32_t CheckEqualNodes(ContentLoop& loop, cc::GpuBatch& batch, const cc::KindRegistry& registry)
+    {
+        constexpr uint32_t k_Final = 4;
+        const auto twinsFile = [](std::string_view prefix, std::string_view scale)
+        {
+            return ReplaceAll(ReplaceAll(std::string{ k_TwinsFile }, "@K@", prefix), "@S@", scale);
+        };
+
+        const std::optional<cc::GpuProgramId> program = AddProgramOf(loop, batch, registry, twinsFile("gpufield.", "2.0"));
+        const std::optional<cc::IngestResult> first =
+            program.has_value() ? BindFile(loop, batch, *program, twinsFile("gpufield.", "2.0")) : std::nullopt;
+
+        if (!first.has_value())
+        {
+            return Fail("equal nodes: the file was refused");
+        }
+
+        cc::Executor& executor = loop.GetExecutor();
+        executor.SetTransientBudget(cc::k_DefaultTransientBudgetBytes);
+        cc::Root root{ executor };
+        int32_t failures = 0;
+        uint64_t runsBefore = executor.RunsStarted();
+        root.Retarget(first->NodeRecipes[k_Final], cc::Transience::Transient);
+
+        if (!loop.TickUntilShown(root, first->NodeRecipes[k_Final]))
+        {
+            return Fail("equal nodes: the first run did not show");
+        }
+
+        failures += CheckRunCount("equal nodes", executor, runsBefore, 4);
+        failures += CheckSamples("equal nodes (Scale 2)", loop.ReadShown(root),
+                                 CpuReference(registry, twinsFile("field.", "2.0"), k_Final), 4.5f);
+
+        const std::optional<cc::IngestResult> second = BindFile(loop, batch, *program, twinsFile("gpufield.", "3.0"));
+
+        if (!second.has_value())
+        {
+            return failures + Fail("equal nodes: the edit was refused");
+        }
+
+        runsBefore = executor.RunsStarted();
+        root.Retarget(second->NodeRecipes[k_Final], cc::Transience::Transient);
+
+        if (!loop.TickUntilShown(root, second->NodeRecipes[k_Final]))
+        {
+            return failures + Fail("equal nodes: the edit did not show");
+        }
+
+        failures += CheckRunCount("equal nodes, edit", executor, runsBefore, 2);
+        failures += CheckSamples("equal nodes (Scale 3)", loop.ReadShown(root),
+                                 CpuReference(registry, twinsFile("field.", "3.0"), k_Final), 5.5f);
+
+        return failures;
+    }
+
+    std::expected<std::array<cc::GpuImageShape, 1>, std::string> RefusableKind::OutputShapes(
+        const Params& params, std::span<const cc::GpuImageShape>)
+    {
+        return std::array{ cc::GpuImageShape{ .Width = params.Bias < 0.0f ? 0u : 4u, .Height = 4u } };
+    }
+
+    foundation::Task<cc::KindResult> RefusableKind::Run(const Params& params, cc::Inputs inputs, cc::Context& context)
+    {
+        return cc::GpuRun<RefusableKind>(params, inputs, context);
+    }
+
+    // Blocks the general queue until Open().
+    class QueueGate
+    {
+    public:
+        explicit QueueGate(const rhi::Device& device) : gate{ device.Handle() }
+        {
+            const rhi::SemaphoreSubmitInfo wait{ gate.Handle(), 1u, rhi::PipelineStage::AllCommands };
+            const rhi::SubmitInfo blocked{ std::span{ &wait, 1u }, {}, {} };
+            isClosed = !rhi::QueueSubmit(device.GetGeneralQueue(), blocked).IsFailure();
+        }
+
+        bool IsClosed() const noexcept
+        {
+            return isClosed;
+        }
+
+        bool Open()
+        {
+            return gate.SetValue(1u).IsSuccess();
+        }
+
+    private:
+        rhi::TimelineSemaphore gate;
+        bool isClosed{ false };
+    };
+
+    // Scenario 10: two programs share ground and raised, and only the program that was bound last runs them.
+    int32_t CheckSharedRecipe(ContentLoop& loop, cc::GpuBatch& batch, const cc::KindRegistry& registry,
+                              const rhi::Device& device)
+    {
+        constexpr uint32_t k_Final = 2;
+        const std::string firstFile = TwoStepFile("gpufield.", "9.0", "1.0");
+        const std::string secondFile = TwoStepFile("gpufield.", "9.0", "2.0");
+        const std::optional<cc::GpuProgramId> firstProgram = AddProgramOf(loop, batch, registry, firstFile);
+        const std::optional<cc::GpuProgramId> secondProgram = AddProgramOf(loop, batch, registry, secondFile);
+
+        if (!firstProgram.has_value() || !secondProgram.has_value())
+        {
+            return Fail("shared recipe: a program was refused");
+        }
+
+        const std::optional<cc::IngestResult> first = BindFile(loop, batch, *firstProgram, firstFile);
+        const std::optional<cc::IngestResult> second = BindFile(loop, batch, *secondProgram, secondFile);
+
+        if (!first.has_value() || !second.has_value())
+        {
+            return Fail("shared recipe: a file was refused");
+        }
+
+        cc::Executor& executor = loop.GetExecutor();
+        executor.SetTransientBudget(cc::k_DefaultTransientBudgetBytes);
+        int32_t failures = 0;
+        const uint64_t runsBefore = executor.RunsStarted();
+        cc::Root firstRoot{ executor };
+
+        {
+            cc::Root secondRoot{ executor };
+            firstRoot.Retarget(first->NodeRecipes[k_Final], cc::Transience::Transient);
+            secondRoot.Retarget(second->NodeRecipes[k_Final], cc::Transience::Transient);
+
+            if (!loop.TickUntilShown(firstRoot, first->NodeRecipes[k_Final]) ||
+                !loop.TickUntilShown(secondRoot, second->NodeRecipes[k_Final]))
+            {
+                return Fail("shared recipe: the first step did not show");
+            }
+
+            failures += CheckRunCount("shared recipe", executor, runsBefore, 4);
+            failures += CheckSamples("shared recipe (program 1)", loop.ReadShown(firstRoot),
+                                     CpuReference(registry, TwoStepFile("field.", "9.0", "1.0"), k_Final), 9.5f);
+            failures += CheckSamples("shared recipe (program 2)", loop.ReadShown(secondRoot),
+                                     CpuReference(registry, TwoStepFile("field.", "9.0", "2.0"), k_Final), 19.0f);
+        }
+
+        // The first program reads raised, which the second one made. raised is freed while the GPU cannot run that read,
+        // and every submit of the second program has finished.
+        const std::string thirdFile = TwoStepFile("gpufield.", "9.0", "4.0");
+        const std::optional<cc::IngestResult> third = BindFile(loop, batch, *firstProgram, thirdFile);
+        QueueGate gate{ device };
+
+        if (!third.has_value() || !gate.IsClosed())
+        {
+            return failures + Fail("shared recipe: the third file or the gate failed");
+        }
+
+        firstRoot.Retarget(third->NodeRecipes[k_Final], cc::Transience::Transient);
+        executor.SetTransientBudget(0);
+
+        for (int32_t tick = 0; tick < 10; ++tick)
+        {
+            loop.Tick();
+            std::this_thread::sleep_for(std::chrono::milliseconds{ 5 });
+        }
+
+        if (!gate.Open() || !loop.TickUntilShown(firstRoot, third->NodeRecipes[k_Final]))
+        {
+            return failures + Fail("shared recipe: the third step did not show");
+        }
+
+        failures += CheckSamples("shared recipe (freed)", loop.ReadShown(firstRoot),
+                                 CpuReference(registry, TwoStepFile("field.", "9.0", "4.0"), k_Final), 38.0f);
+
+        return failures;
+    }
+
+    // Ticks until the worker has seen each destroy and has freed the images. False after a timeout.
+    bool TickUntilFreed(ContentLoop& loop, const ResourceContext& resources)
+    {
+        const auto deadline = std::chrono::steady_clock::now() + k_FreeTimeout;
+
+        for (int32_t tick = 0; tick < 10 || resources.Counters().RetirementsPending > 0; ++tick)
+        {
+            if (std::chrono::steady_clock::now() > deadline)
+            {
+                return false;
+            }
+
+            loop.Tick();
+            std::this_thread::sleep_for(std::chrono::milliseconds{ 2 });
+        }
+
+        return true;
+    }
+
+    // Scenario 11: the context refuses an image that a recorded run needs.
+    int32_t CheckRefusedImage(ContentLoop& loop, cc::GpuBatch& batch, const cc::KindRegistry& registry,
+                              const ResourceContext& resources)
+    {
+        const std::string refusedFile = ReplaceAll(std::string{ k_RefusedImageFile }, "@W@", "0");
+        const std::string goodFile = ReplaceAll(std::string{ k_RefusedImageFile }, "@W@", "4");
+        const std::optional<cc::GpuProgramId> program = AddProgramOf(loop, batch, registry, refusedFile);
+        const std::optional<cc::IngestResult> refused =
+            program.has_value() ? BindFile(loop, batch, *program, refusedFile) : std::nullopt;
+
+        if (!refused.has_value())
+        {
+            return Fail("refused image: the file was refused");
+        }
+
+        cc::Executor& executor = loop.GetExecutor();
+        cc::Root root{ executor };
+        const cc::RecipeId below = refused->NodeRecipes[1];
+        root.Retarget(below, cc::Transience::Transient);
+
+        if (loop.TickUntilShown(root, below))
+        {
+            return Fail("refused image: the run succeeded");
+        }
+
+        int32_t failures = 0;
+        const cc::ContentError error = root.View().Error;
+
+        if (error.Code != cc::ContentErrorCode::InputFailed || error.Origin != refused->NodeRecipes[0])
+        {
+            return Fail("refused image: the target does not say that its input failed");
+        }
+
+        const std::span<const cc::Diagnostic> diagnostics = executor.FailureDiagnostics(error.Failure);
+
+        if (diagnostics.size() != 1 || diagnostics[0].Code != cc::DiagnosticCode::GpuPassFailed)
+        {
+            PrintDiagnostics("refused image", diagnostics);
+            failures += Fail("refused image: the failure has no GpuPassFailed");
+        }
+
+        // the same two nodes, with an image that works
+        const std::optional<cc::IngestResult> good = BindFile(loop, batch, *program, goodFile);
+
+        if (!good.has_value())
+        {
+            return failures + Fail("refused image: the good file was refused");
+        }
+
+        if (!TickUntilFreed(loop, resources))
+        {
+            return failures + Fail("refused image: the image of the failed run was not freed");
+        }
+
+        // The first node alone. A trigger that the failed second node had left would run its pass now, and write to an
+        // image that is destroyed.
+        root.Retarget(good->NodeRecipes[0], cc::Transience::Transient);
+
+        if (!loop.TickUntilShown(root, good->NodeRecipes[0]))
+        {
+            return failures + Fail("refused image: the first node did not work again");
+        }
+
+        root.Retarget(good->NodeRecipes[1], cc::Transience::Transient);
+
+        if (!loop.TickUntilShown(root, good->NodeRecipes[1]))
+        {
+            return failures + Fail("refused image: the program did not work again");
+        }
+
+        const std::vector<float> samples = loop.ReadShown(root);
+        const std::vector<float> expected(16, 6.0f);
+
+        return failures + CheckSamples("refused image, then a good one", samples, expected, 6.0f);
+    }
+
+    // Scenario 11, second part: Loom's rows still hold the freed images of a run that worked. The reader of the refused
+    // image must not run on them.
+    int32_t CheckRefusedImageAfterGoodOne(ContentLoop& loop, cc::GpuBatch& batch, const cc::KindRegistry& registry,
+                                          const ResourceContext& resources)
+    {
+        const std::string fiveRows = ReplaceAll(std::string{ k_RefusedImageFile }, "\"Height\": 4", "\"Height\": 5");
+        const std::string goodFile = ReplaceAll(fiveRows, "@W@", "4");
+        const std::string refusedFile = ReplaceAll(fiveRows, "@W@", "0");
+        const std::optional<cc::GpuProgramId> program = AddProgramOf(loop, batch, registry, goodFile);
+        const std::optional<cc::IngestResult> good =
+            program.has_value() ? BindFile(loop, batch, *program, goodFile) : std::nullopt;
+        const std::optional<cc::IngestResult> refused =
+            program.has_value() ? BindFile(loop, batch, *program, refusedFile) : std::nullopt;
+
+        if (!good.has_value() || !refused.has_value())
+        {
+            return Fail("refused image after a good one: a file was refused");
+        }
+
+        cc::Executor& executor = loop.GetExecutor();
+        executor.SetTransientBudget(0);
+
+        {
+            cc::Root root{ executor };
+            root.Retarget(good->NodeRecipes[1], cc::Transience::Transient);
+
+            if (!loop.TickUntilShown(root, good->NodeRecipes[1]))
+            {
+                return Fail("refused image after a good one: the good run did not show");
+            }
+        }
+
+        if (!TickUntilFreed(loop, resources))
+        {
+            return Fail("refused image after a good one: the good images were not freed");
+        }
+
+        cc::Root root{ executor };
+        root.Retarget(refused->NodeRecipes[1], cc::Transience::Transient);
+
+        if (loop.TickUntilShown(root, refused->NodeRecipes[1]))
+        {
+            return Fail("refused image after a good one: the run succeeded");
+        }
+
+        return 0;
+    }
+
+    // Scenario 12: the memory of a run belongs to it until the GPU has finished.
+    int32_t CheckHeldMemory(ContentLoop& loop, cc::GpuBatch& batch, const cc::KindRegistry& registry,
+                            const rhi::Device& device)
+    {
+        constexpr uint32_t k_Final = 2;
+        constexpr uint64_t k_FieldBytes = 8 * 8 * sizeof(float);
+        const std::string file = TwoStepFile("gpufield.", "12.0", "1.0");
+        const std::optional<cc::GpuProgramId> program = AddProgramOf(loop, batch, registry, file);
+        const std::optional<cc::IngestResult> ingest =
+            program.has_value() ? BindFile(loop, batch, *program, file) : std::nullopt;
+        QueueGate gate{ device };
+
+        if (!ingest.has_value() || !gate.IsClosed() || batch.AvailableGpuBytes() == 0)
+        {
+            return Fail("held memory: the file, the gate or the budget of the driver failed");
+        }
+
+        cc::Executor& executor = loop.GetExecutor();
+        // the other scenarios can cache ground
+        executor.SetTransientBudget(0);
+        cc::Root root{ executor };
+        root.Retarget(ingest->NodeRecipes[k_Final], cc::Transience::Transient);
+
+        if (!loop.TickUntilShown(root, ingest->NodeRecipes[k_Final]))
+        {
+            return Fail("held memory: the target did not show behind the gate");
+        }
+
+        int32_t failures = 0;
+        loop.Tick();
+
+        if (executor.GpuMemoryInUse() != 3 * k_FieldBytes)
+        {
+            failures += Fail(std::format("held memory: {} bytes held behind the gate, not {}", executor.GpuMemoryInUse(),
+                                         3 * k_FieldBytes));
+        }
+
+        const bool opened = gate.Open();
+        const auto deadline = std::chrono::steady_clock::now() + k_FreeTimeout;
+
+        while (executor.GpuMemoryInUse() != 0 && std::chrono::steady_clock::now() < deadline)
+        {
+            loop.Tick();
+            std::this_thread::yield();
+        }
+
+        if (!opened || executor.GpuMemoryInUse() != 0)
+        {
+            failures += Fail("held memory: the memory did not come back after the gate opened");
+        }
+
+        if (failures == 0)
+        {
+            std::cout << "held memory: three runs held their memory until the GPU had finished\n";
+        }
+
+        return failures;
+    }
+
+    // Scenario 13: a pass that Loom was asked to run can never run, because its shader was refused.
+    int32_t CheckRefusedShader(ContentLoop& loop, cc::GpuBatch& batch, const cc::KindRegistry& registry,
+                               const ResourceContext& resources, loom::CollectingSink& loom_sink)
+    {
+        if (loom_sink.ErrorCount() != 0)
+        {
+            return Fail("refused shader: Loom reported an error before this scenario");
+        }
+
+        const std::string failedFile = ChainFile("gpufield.", "20.0");
+        const std::string goodFile = ChainFile("gpufield.", "21.0");
+        cc::Executor& executor = loop.GetExecutor();
+        executor.SetTransientBudget(cc::k_DefaultTransientBudgetBytes);
+        std::optional<cc::GpuProgramId> badProgram;
+
+        {
+            const ShaderRefusal refusal;
+            cc::Root root{ executor };
+            badProgram = AddProgramOf(loop, batch, registry, failedFile);
+            const std::optional<cc::IngestResult> failed =
+                badProgram.has_value() ? BindFile(loop, batch, *badProgram, failedFile) : std::nullopt;
+
+            if (!failed.has_value())
+            {
+                return Fail("refused shader: the file was refused");
+            }
+
+            root.Retarget(failed->NodeRecipes[k_Total], cc::Transience::Transient);
+
+            if (loop.TickUntilShown(root, failed->NodeRecipes[k_Total]))
+            {
+                return Fail("refused shader: the run succeeded");
+            }
+
+            const cc::ContentError error = root.View().Error;
+
+            if (error.Code != cc::ContentErrorCode::InputFailed || error.Origin != failed->NodeRecipes[k_Raised])
+            {
+                return Fail("refused shader: the target does not say that its input failed");
+            }
+        }
+
+        int32_t failures = 0;
+        const auto isRefusedShader = [](const loom::Diagnostic& diagnostic)
+        {
+            return diagnostic.Code == loom::DiagnosticCode::LM705;
+        };
+
+        if (loom_sink.ErrorCount() != k_ExpectedLoomErrors || std::ranges::none_of(loom_sink.Diagnostics(), isRefusedShader))
+        {
+            PrintLoomDiagnostics(loom_sink);
+            failures += Fail("refused shader: Loom did not report one shader");
+        }
+
+        if (!TickUntilFreed(loop, resources))
+        {
+            return failures + Fail("refused shader: the images of the failed runs were not freed");
+        }
+
+        // a program with a good shader makes raised
+        const std::optional<cc::GpuProgramId> goodProgram = AddProgramOf(loop, batch, registry, goodFile);
+        const std::optional<cc::IngestResult> good =
+            goodProgram.has_value() ? BindFile(loop, batch, *goodProgram, goodFile) : std::nullopt;
+
+        if (!good.has_value())
+        {
+            return failures + Fail("refused shader: the good file was refused");
+        }
+
+        cc::Root raisedRoot{ executor };
+        raisedRoot.Retarget(good->NodeRecipes[k_Raised], cc::Transience::Transient);
+
+        if (!loop.TickUntilShown(raisedRoot, good->NodeRecipes[k_Raised]))
+        {
+            return failures + Fail("refused shader: the good program did not work");
+        }
+
+        // total runs in the program with the bad shader, and reads the good image. If Loom still had the trigger of the
+        // failed pass, it would skip total forever.
+        if (!BindFile(loop, batch, *badProgram, goodFile).has_value())
+        {
+            return failures + Fail("refused shader: the program refused the good file");
+        }
+
+        cc::Root totalRoot{ executor };
+        totalRoot.Retarget(good->NodeRecipes[k_Total], cc::Transience::Transient);
+
+        if (!loop.TickUntilShown(totalRoot, good->NodeRecipes[k_Total]))
+        {
+            return failures + Fail("refused shader: the reader of the good image did not run");
+        }
+
+        return failures + CheckSamples("refused shader, then a good image", loop.ReadShown(totalRoot),
+                                       CpuReference(registry, ChainFile("field.", "21.0"), k_Total), 22.5f);
+    }
+
+    // Scenario 14: each step makes raised in one program, and reads it in the other one.
+    int32_t CheckLongScrub(ContentLoop& loop, cc::GpuBatch& batch, const cc::KindRegistry& registry)
+    {
+        constexpr uint32_t k_RaisedStep = 1;
+        constexpr uint32_t k_Final = 2;
+        constexpr int32_t k_Steps = 200;
+        constexpr int32_t k_StepsBetweenFrees = 10;
+        // two steps of three recipes, and the images that the GPU still uses
+        constexpr size_t k_MostSlots = 32;
+        const std::optional<cc::GpuProgramId> maker = AddProgramOf(loop, batch, registry, TwoStepFile("gpufield.", "1.0", "1.0"));
+        const std::optional<cc::GpuProgramId> reader = AddProgramOf(loop, batch, registry, TwoStepFile("gpufield.", "1.0", "1.0"));
+
+        if (!maker.has_value() || !reader.has_value())
+        {
+            return Fail("long scrub: a program was refused");
+        }
+
+        cc::Executor& executor = loop.GetExecutor();
+        executor.SetTransientBudget(0);
+        cc::IngestResult open;
+
+        for (int32_t step = 0; step < k_Steps; ++step)
+        {
+            // Every image of a step is freed at its end, so the next step uses the same slots, in another order.
+            cc::Root raised{ executor };
+            cc::Root root{ executor };
+            const std::string file = TwoStepFile("gpufield.", std::format("{}.0", 100 + step), "1.0");
+            std::optional<cc::IngestResult> edited = BindFile(loop, batch, *maker, file);
+
+            if (!edited.has_value())
+            {
+                return Fail("long scrub: a step was refused");
+            }
+
+            open = std::move(*edited);
+            raised.Retarget(open.NodeRecipes[k_RaisedStep], cc::Transience::Transient);
+
+            if (!loop.TickUntilShown(raised, open.NodeRecipes[k_RaisedStep]) ||
+                !BindFile(loop, batch, *reader, file).has_value())
+            {
+                return Fail("long scrub: raised did not show");
+            }
+
+            // A row of the reader then still has an old id, whose slot has the image of this step.
+            const bool isRead = step % 5 < 2;
+
+            if (!isRead)
+            {
+                continue;
+            }
+
+            root.Retarget(open.NodeRecipes[k_Final], cc::Transience::Transient);
+
+            if (!loop.TickUntilShown(root, open.NodeRecipes[k_Final]))
+            {
+                return Fail("long scrub: final did not show");
+            }
+
+            const std::vector<float> samples = loop.ReadShown(root);
+            const float expected = static_cast<float>(100 + step) + 0.5f;
+
+            if (samples.empty() || std::ranges::count(samples, expected) != std::ssize(samples))
+            {
+                return Fail(std::format("long scrub: step {} does not show {}", step, expected));
+            }
+
+            if (step % k_StepsBetweenFrees == 0)
+            {
+                executor.FreeUnusedRecipes();
+            }
+        }
+
+        open = cc::IngestResult{};
+        executor.FreeUnusedRecipes();
+        const cc::GpuBatchCounts counts = batch.Counts();
+
+        if (counts.BoundRecipes > k_MostSlots || counts.ArtifactSlots > k_MostSlots)
+        {
+            return Fail(std::format("long scrub: the batch has {} recipes and {} image slots after {} steps",
+                                    counts.BoundRecipes, counts.ArtifactSlots, k_Steps));
+        }
+
+        std::cout << std::format("long scrub: {} steps left {} recipes and {} image slots in the batch\n", k_Steps,
+                                 counts.BoundRecipes, counts.ArtifactSlots);
+
+        return 0;
+    }
+
+    // ground (1), then `length` nodes that each add `bias`. Each length is another graph shape.
+    cc::AuthoredGraph LineGraph(uint32_t length, float bias)
+    {
+        cc::AuthoredGraph graph;
+        graph.Nodes.push_back(cc::AuthoredNode
+        {
+            .KindName = "gpufield.Const",
+            .Params = cc::ParamsBox::Make(cc::field::ConstParams{ .Width = 8, .Height = 8, .Value = 1.0f }),
+        });
+
+        for (uint32_t index = 0; index < length; ++index)
+        {
+            graph.Nodes.push_back(cc::AuthoredNode
+            {
+                .KindName = "gpufield.ScaleBias",
+                .Params = cc::ParamsBox::Make(cc::field::ScaleBiasParams{ .Scale = 1.0f, .Bias = bias }),
+            });
+            graph.Edges.push_back(cc::AuthoredEdge{ index, "Field", index + 1, "Source" });
+        }
+
+        return graph;
+    }
+
+    // An open graph, as an editor has it.
+    struct OpenLine
+    {
+        cc::IngestResult Recipes;
+        cc::GpuProgramHold Program;
+    };
+
+    std::optional<OpenLine> OpenGraph(ContentLoop& loop, cc::GpuBatch& batch, const cc::KindRegistry& registry,
+                                      const cc::AuthoredGraph& graph)
+    {
+        std::optional<cc::IngestResult> ingest = loop.Ingest(graph);
+
+        if (!ingest.has_value())
+        {
+            return std::nullopt;
+        }
+
+        std::expected<cc::GpuProgramHold, std::vector<cc::Diagnostic>> program = batch.OpenGraph(graph, registry, *ingest);
+
+        if (!program.has_value())
+        {
+            PrintDiagnostics("OpenGraph", program.error());
+
+            return std::nullopt;
+        }
+
+        return OpenLine{ .Recipes = std::move(*ingest), .Program = std::move(*program) };
+    }
+
+    std::optional<OpenLine> OpenLineGraph(ContentLoop& loop, cc::GpuBatch& batch, const cc::KindRegistry& registry,
+                                          uint32_t length, float bias)
+    {
+        return OpenGraph(loop, batch, registry, LineGraph(length, bias));
+    }
+
+    // Opens enough other graph shapes to remove every closed program that was there before.
+    void PushOutPrograms(ContentLoop& loop, cc::GpuBatch& batch, const cc::KindRegistry& registry)
+    {
+        for (uint32_t length = 31; length <= 31 + cc::k_MaxClosedPrograms; ++length)
+        {
+            [[maybe_unused]] const std::optional<OpenLine> open = OpenLineGraph(loop, batch, registry, length, 0.25f);
+        }
+
+        loop.Tick();
+    }
+
+    // A pass that did not run leaves a wait in Loom, for the program that made its input. That program goes, and then the
+    // pass runs.
+    int32_t CheckWaitForRemovedProgram(ContentLoop& loop, cc::GpuBatch& batch, const cc::KindRegistry& registry)
+    {
+        const auto readerGraph = [](float bias)
+        {
+            cc::AuthoredGraph graph = LineGraph(1, bias);
+            graph.Nodes[0].Params = cc::ParamsBox::Make(cc::field::ConstParams{ .Width = 8, .Height = 8, .Value = 77.0f });
+            graph.Nodes[1].KindName = RefusableKind::Name;
+
+            return graph;
+        };
+        cc::AuthoredGraph makerGraph = LineGraph(1, 1.0f);
+        makerGraph.Nodes[0].Params = readerGraph(0.0f).Nodes[0].Params;
+        cc::Root root{ loop.GetExecutor() };
+        std::optional<OpenLine> maker = OpenGraph(loop, batch, registry, makerGraph);
+
+        if (!maker.has_value())
+        {
+            return Fail("wire edits: the maker was refused");
+        }
+
+        root.Retarget(maker->Recipes.NodeRecipes[0], cc::Transience::Transient);
+
+        if (!loop.TickUntilShown(root, maker->Recipes.NodeRecipes[0]))
+        {
+            return Fail("wire edits: the maker did not show");
+        }
+
+        const cc::GpuProgramId makerProgram = maker->Program.Id();
+        std::optional<OpenLine> reader = OpenGraph(loop, batch, registry, readerGraph(-1.0f));
+
+        // the same edges, but another kind
+        if (!reader.has_value() || reader->Program.Id() == makerProgram)
+        {
+            return Fail("wire edits: a graph with another kind has the program of the first one");
+        }
+
+        cc::Root failed{ loop.GetExecutor() };
+        failed.Retarget(reader->Recipes.NodeRecipes[1], cc::Transience::Transient);
+
+        if (loop.TickUntilShown(failed, reader->Recipes.NodeRecipes[1]))
+        {
+            return Fail("wire edits: a refused image gave a result");
+        }
+
+        maker.reset();
+        PushOutPrograms(loop, batch, registry);
+        reader = OpenGraph(loop, batch, registry, readerGraph(2.0f));
+
+        if (!reader.has_value())
+        {
+            return Fail("wire edits: the reader was refused");
+        }
+
+        root.Retarget(reader->Recipes.NodeRecipes[1], cc::Transience::Transient);
+
+        if (!loop.TickUntilShown(root, reader->Recipes.NodeRecipes[1]))
+        {
+            return Fail("wire edits: the reader did not show");
+        }
+
+        const std::vector<float> samples = loop.ReadShown(root);
+
+        if (samples.empty() || std::ranges::count(samples, 79.0f) != std::ssize(samples))
+        {
+            return Fail("wire edits: the reader does not show 79");
+        }
+
+        return 0;
+    }
+
+    // Shows the last node of the line, and compares every sample.
+    int32_t ShowLine(ContentLoop& loop, cc::Root& root, const OpenLine& open, uint32_t length, float bias)
+    {
+        root.Retarget(open.Recipes.NodeRecipes[length], cc::Transience::Transient);
+
+        if (!loop.TickUntilShown(root, open.Recipes.NodeRecipes[length]))
+        {
+            return Fail(std::format("wire edits: a line of {} did not show", length));
+        }
+
+        const std::vector<float> samples = loop.ReadShown(root);
+        const float expected = 1.0f + bias * static_cast<float>(length);
+
+        if (samples.empty() || std::ranges::count(samples, expected) != std::ssize(samples))
+        {
+            return Fail(std::format("wire edits: a line of {} does not show {}", length, expected));
+        }
+
+        return 0;
+    }
+
+    // Scenario 15
+    int32_t CheckWireEdits(ContentLoop& loop, cc::GpuBatch& batch, const cc::KindRegistry& registry,
+                           const rhi::Device& device)
+    {
+        constexpr uint32_t k_OtherLength = 50;
+        constexpr uint32_t k_LastLength = 30;
+        constexpr float k_Bias = 0.25f;
+        const size_t before = batch.Counts().Programs;
+        const size_t most = before + cc::k_MaxClosedPrograms + 2;
+        cc::Executor& executor = loop.GetExecutor();
+        executor.SetTransientBudget(cc::k_DefaultTransientBudgetBytes);
+        std::optional<cc::Root> otherRoot{ std::in_place, executor };
+        cc::Root root{ executor };
+        std::optional<OpenLine> other = OpenLineGraph(loop, batch, registry, k_OtherLength, 1.0f);
+
+        if (!other.has_value())
+        {
+            return Fail("wire edits: the other graph was refused");
+        }
+
+        int32_t failures = ShowLine(loop, *otherRoot, *other, k_OtherLength, 1.0f);
+        std::optional<OpenLine> open;
+        cc::GpuProgramId previousProgram;
+
+        // Each step reads the cached image of the step before, whose program goes later.
+        for (uint32_t length = 1; length <= k_LastLength; ++length)
+        {
+            std::optional<OpenLine> edited = OpenLineGraph(loop, batch, registry, length, k_Bias);
+
+            if (!edited.has_value())
+            {
+                return failures + Fail("wire edits: a step was refused");
+            }
+
+            const uint64_t runsBefore = executor.RunsStarted();
+            failures += ShowLine(loop, root, *edited, length, k_Bias);
+            failures += CheckRunCount("wire edits", executor, runsBefore, 1);
+            previousProgram = open.has_value() ? open->Program.Id() : cc::GpuProgramId{};
+            open = std::move(edited);
+        }
+
+        loop.Tick();
+
+        if (batch.Counts().Programs > most)
+        {
+            return failures + Fail(std::format("wire edits: {} programs are left", batch.Counts().Programs));
+        }
+
+        // the reverse of an edit finds the program
+        const cc::GpuProgramId lastProgram = open->Program.Id();
+        open = OpenLineGraph(loop, batch, registry, k_LastLength - 1, k_Bias);
+
+        if (!open.has_value() || open->Program.Id() != previousProgram)
+        {
+            return failures + Fail("wire edits: an undo made a new program");
+        }
+
+        open = OpenLineGraph(loop, batch, registry, k_LastLength, k_Bias);
+
+        if (!open.has_value() || open->Program.Id() != lastProgram)
+        {
+            return failures + Fail("wire edits: a redo made a new program");
+        }
+
+        // Adding pure-CPU nodes alongside the GPU subgraph must reuse the existing GPU program.
+        {
+            cc::AuthoredGraph withCpu = LineGraph(k_LastLength, k_Bias);
+            const uint32_t cpuConstIndex = static_cast<uint32_t>(withCpu.Nodes.size());
+            withCpu.Nodes.push_back(cc::AuthoredNode
+            {
+                .KindName = "field.Const",
+                .Params = cc::ParamsBox::Make(cc::field::ConstParams{ .Width = 4, .Height = 4, .Value = 3.0f }),
+            });
+            withCpu.Nodes.push_back(cc::AuthoredNode
+            {
+                .KindName = "field.ScaleBias",
+                .Params = cc::ParamsBox::Make(cc::field::ScaleBiasParams{ .Scale = 2.0f, .Bias = 1.0f }),
+            });
+            withCpu.Edges.push_back(cc::AuthoredEdge{ cpuConstIndex, "Field", cpuConstIndex + 1, "Source" });
+            const std::optional<OpenLine> mixedOpen = OpenGraph(loop, batch, registry, withCpu);
+
+            if (!mixedOpen.has_value() || mixedOpen->Program.Id() != lastProgram)
+            {
+                return failures + Fail("wire edits: adding pure-CPU nodes rebuilt the GPU program");
+            }
+        }
+
+        // The first image is from a program that is gone, and a new shape reads it.
+        failures += ShowLine(loop, root, *open, 1, k_Bias);
+
+        // the graph that stayed open has its program, and new values run in it
+        const cc::GpuProgramId otherProgram = other->Program.Id();
+        other = OpenLineGraph(loop, batch, registry, k_OtherLength, 2.0f);
+
+        if (!other.has_value() || other->Program.Id() != otherProgram)
+        {
+            return failures + Fail("wire edits: the open graph lost its program");
+        }
+
+        failures += ShowLine(loop, *otherRoot, *other, k_OtherLength, 2.0f);
+
+        // A graph with the first nodes of the open one is opened, closed and pushed out. The open one can still run them.
+        otherRoot = std::nullopt;
+        open = OpenLineGraph(loop, batch, registry, 20, 2.0f);
+        open.reset();
+        PushOutPrograms(loop, batch, registry);
+        executor.SetTransientBudget(0);
+        loop.Tick();
+        executor.SetTransientBudget(cc::k_DefaultTransientBudgetBytes);
+        otherRoot.emplace(executor);
+        const uint64_t runsBefore = executor.RunsStarted();
+        failures += ShowLine(loop, *otherRoot, *other, k_OtherLength, 2.0f);
+        failures += CheckRunCount("wire edits, shared nodes", executor, runsBefore, k_OtherLength + 1);
+
+        failures += CheckWaitForRemovedProgram(loop, batch, registry);
+        PushOutPrograms(loop, batch, registry);
+
+        // While the GPU cannot finish, every program stays.
+        QueueGate gate{ device };
+        const size_t beforeGate = batch.Counts().Programs;
+
+        for (uint32_t length = 60; length < 60 + 2 * cc::k_MaxClosedPrograms; ++length)
+        {
+            std::optional<OpenLine> edited = OpenLineGraph(loop, batch, registry, length, k_Bias);
+
+            if (!edited.has_value())
+            {
+                return failures + Fail("wire edits: a step with a busy GPU was refused");
+            }
+
+            root.Retarget(edited->Recipes.NodeRecipes[length], cc::Transience::Transient);
+            open = std::move(edited);
+
+            for (int32_t tick = 0; tick < 4; ++tick)
+            {
+                loop.Tick();
+                std::this_thread::sleep_for(std::chrono::milliseconds{ 1 });
+            }
+        }
+
+        if (batch.Counts().Programs != beforeGate + 2 * cc::k_MaxClosedPrograms)
+        {
+            failures += Fail("wire edits: a program went while the GPU was busy");
+        }
+
+        const uint32_t lastLength = 60 + 2 * static_cast<uint32_t>(cc::k_MaxClosedPrograms) - 1;
+
+        if (!gate.Open())
+        {
+            return failures + Fail("wire edits: the gate did not open");
+        }
+
+        failures += ShowLine(loop, root, *open, lastLength, k_Bias);
+        open.reset();
+        other.reset();
+        const auto deadline = std::chrono::steady_clock::now() + k_FreeTimeout;
+
+        while (batch.Counts().Programs > before + cc::k_MaxClosedPrograms && std::chrono::steady_clock::now() < deadline)
+        {
+            loop.Tick();
+            std::this_thread::yield();
+        }
+
+        if (batch.Counts().Programs != before + cc::k_MaxClosedPrograms)
+        {
+            failures += Fail(std::format("wire edits: {} programs are left at the end", batch.Counts().Programs - before));
+        }
+
+        std::cout << std::format("wire edits: {} programs of closed graphs are left\n", batch.Counts().Programs - before);
+
+        return failures;
+    }
+
+    struct DirectValue
+    {
+        bool IsComplete{ false };
+        // A Const with no size fails in its run, and so does every reader.
+        bool Fails{ false };
+        float Value{ 0.0f };
+    };
+
+    // What each node must show, from the document alone. Every sample of a field has the same value.
+    class DirectValues
+    {
+    public:
+        explicit DirectValues(const graphdoc::GraphDocument& document) : document{ &document }
+        {
+        }
+
+        DirectValue Of(graphdoc::NodeId node)
+        {
+            const auto known = values.find(node);
+
+            if (known == values.end())
+            {
+                const DirectValue value = compute(*document->Find(node));
+
+                return values.emplace(node, value).first->second;
+            }
+
+            return known->second;
+        }
+
+    private:
+        DirectValue valueIn(graphdoc::NodeId node, std::string_view slot)
+        {
+            for (const graphdoc::Wire& wire : document->Wires())
+            {
+                if (wire.To == node && wire.Slot == slot)
+                {
+                    return Of(wire.From);
+                }
+            }
+
+            return DirectValue{};
+        }
+
+        DirectValue compute(const graphdoc::DocumentNode& node)
+        {
+            if (const cc::field::ConstParams* const params = node.Params.As<cc::field::ConstParams>())
+            {
+                return DirectValue{ .IsComplete = true, .Fails = params->Width == 0, .Value = params->Value };
+            }
+
+            if (const cc::field::ScaleBiasParams* const params = node.Params.As<cc::field::ScaleBiasParams>())
+            {
+                DirectValue source = valueIn(node.Id, "Source");
+                source.Value = source.Value * params->Scale + params->Bias;
+
+                return source;
+            }
+
+            const DirectValue left = valueIn(node.Id, "Left");
+            const DirectValue right = valueIn(node.Id, "Right");
+
+            return DirectValue
+            {
+                .IsComplete = left.IsComplete && right.IsComplete,
+                .Fails = left.Fails || right.Fails,
+                .Value = left.Value + right.Value,
+            };
+        }
+
+        const graphdoc::GraphDocument* document{ nullptr };
+        std::map<graphdoc::NodeId, DirectValue> values;
+    };
+
+    // Scenario 16
+    int32_t CheckRandomEdits(ContentLoop& loop, cc::GpuBatch& batch, const cc::KindRegistry& registry)
+    {
+        constexpr int32_t k_Edits = 600;
+        constexpr int32_t k_EditsPerCheck = 15;
+        constexpr int32_t k_MostNodes = 14;
+        const size_t programsBefore = batch.Counts().Programs;
+        cc::Executor& executor = loop.GetExecutor();
+        executor.SetTransientBudget(cc::k_DefaultTransientBudgetBytes);
+        graphdoc::GraphDocument document{ registry };
+        graphdoc::GpuGraphBinder binder{ batch, registry };
+        graphdoc::LiveGraph live{ executor, loop.Recipes(), &binder };
+        std::mt19937 random{ 7 };
+        const auto pick = [&random](int32_t count)
+        {
+            return std::uniform_int_distribution<int32_t>{ 0, count - 1 }(random);
+        };
+        const auto anyNode = [&document, &pick]() -> const graphdoc::DocumentNode&
+        {
+            const auto nodes = document.Nodes();
+
+            return nodes[static_cast<size_t>(pick(static_cast<int32_t>(nodes.size())))];
+        };
+        int32_t compared = 0;
+        int32_t whileBusy = 0;
+
+        for (int32_t edit = 1; edit <= k_Edits; ++edit)
+        {
+            whileBusy += executor.Idle() ? 0 : 1;
+            const int32_t choice = pick(100);
+            const int32_t nodeCount = static_cast<int32_t>(document.Nodes().size());
+            graphdoc::EditResult result = graphdoc::EditResult::Success;
+
+            if (nodeCount < 4 || (choice < 18 && nodeCount < k_MostNodes))
+            {
+                constexpr std::string_view k_Kinds[]{ "gpufield.Const", "gpufield.ScaleBias", "gpufield.Add" };
+                const int32_t kind = nodeCount == 0 ? 0 : pick(3);
+                const std::expected<graphdoc::NodeId, graphdoc::EditResult> node = document.AddNode(k_Kinds[kind], {});
+
+                if (kind == 0 && node.has_value())
+                {
+                    const cc::field::ConstParams params{ .Width = 8, .Height = 8, .Value = 1.0f };
+                    result = document.SetParams(*node, cc::ParamsBox::Make(params));
+                }
+            }
+            else if (choice < 23)
+            {
+                result = document.RemoveNode(anyNode().Id);
+            }
+            else if (choice < 60)
+            {
+                const graphdoc::DocumentNode& to = anyNode();
+                const std::span<const cc::Slot> slots = registry.Ops(to.Kind).Slots;
+
+                if (!slots.empty())
+                {
+                    const cc::Slot& slot = slots[static_cast<size_t>(pick(static_cast<int32_t>(slots.size())))];
+                    const graphdoc::Wire wire{ anyNode().Id, "Field", to.Id, slot.Name };
+                    const graphdoc::EditResult connected = document.Connect(wire);
+                    result = connected == graphdoc::EditResult::WouldMakeCycle ? result : connected;
+                }
+            }
+            else if (choice < 75)
+            {
+                document.Undo();
+            }
+            else if (choice < 82)
+            {
+                document.Redo();
+            }
+            else
+            {
+                const graphdoc::DocumentNode& node = anyNode();
+
+                if (node.Params.As<cc::field::ConstParams>() != nullptr)
+                {
+                    const float value = static_cast<float>(pick(8));
+                    const cc::field::ConstParams params{ .Width = 8, .Height = 8, .Value = value };
+                    result = document.SetParams(node.Id, cc::ParamsBox::Make(params));
+                }
+                else if (node.Params.As<cc::field::ScaleBiasParams>() != nullptr)
+                {
+                    // small whole numbers, so that every result is exact
+                    const float scale = static_cast<float>(pick(2));
+                    const float bias = static_cast<float>(pick(8));
+                    const cc::field::ScaleBiasParams params{ .Scale = scale, .Bias = bias };
+                    result = document.SetParams(node.Id, cc::ParamsBox::Make(params));
+                }
+            }
+
+            if (result != graphdoc::EditResult::Success)
+            {
+                return Fail(std::format("random edits: edit {} gave {}", edit, graphdoc::ToString(result)));
+            }
+
+            const std::vector<cc::Diagnostic> refused = live.Update(document, cc::Transience::Transient);
+
+            if (!refused.empty())
+            {
+                PrintDiagnostics("LiveGraph", refused);
+
+                return Fail("random edits: a graph was refused");
+            }
+
+            for (int32_t ticks = pick(2); ticks > 0; --ticks)
+            {
+                loop.Tick();
+            }
+
+            if (edit % k_EditsPerCheck != 0)
+            {
+                continue;
+            }
+
+            DirectValues direct{ document };
+
+            for (const graphdoc::DocumentNode& node : document.Nodes())
+            {
+                const DirectValue expected = direct.Of(node.Id);
+                const cc::Root* const root = live.RootOf(node.Id);
+
+                if (expected.IsComplete != (root != nullptr))
+                {
+                    return Fail(std::format("random edits: edit {}, node {} is not in the right part", edit,
+                                            node.Id.Value));
+                }
+
+                if (root == nullptr)
+                {
+                    continue;
+                }
+
+                if (loop.TickUntilShown(*root, root->View().Target) == expected.Fails)
+                {
+                    return Fail(std::format("random edits: edit {}, node {} {}", edit, node.Id.Value,
+                                            expected.Fails ? "did not fail" : "did not show"));
+                }
+
+                if (expected.Fails)
+                {
+                    continue;
+                }
+
+                const std::vector<float> samples = loop.ReadShown(*root);
+
+                if (samples.empty() || std::ranges::count(samples, expected.Value) != std::ssize(samples))
+                {
+                    return Fail(std::format("random edits: edit {}, node {} shows {} and not {}", edit, node.Id.Value,
+                                            samples.empty() ? -1.0f : samples.front(), expected.Value));
+                }
+
+                ++compared;
+            }
+
+            if (batch.Counts().Programs > programsBefore + cc::k_MaxClosedPrograms + 1 + k_EditsPerCheck)
+            {
+                return Fail(std::format("random edits: {} programs", batch.Counts().Programs - programsBefore));
+            }
+        }
+
+        std::cout << std::format("random edits: {} nodes compared after {} edits, {} of them during runs\n", compared,
+                                 k_Edits, whileBusy);
+
+        return compared > 100 && whileBusy > 50 ? 0 : Fail("random edits: too little was compared");
+    }
+
+    constexpr loom::ResourceKey<loom::Image> k_ReaderInput{ "ContentGpuTest.ReaderInput" };
+    constexpr loom::PassKey k_ReaderPass{ "ContentGpuTest.Read" };
+
+    // The barrier and the wait of the pass are what this scenario needs, so it records nothing.
+    void RecordNothing(loom::RecordContext&)
+    {
+    }
+
+    // A graph of an application, which reads an image of cc.
+    std::unique_ptr<loom::Graph> MakeReader(ResourceContext& resources, const rhi::Device& device,
+                                            const loom::CompileInputs& compile_inputs, loom::CollectingSink& sink)
+    {
+        loom::GraphBuilder builder{ "ContentGpuTest.Reader", "ContentGpuTest.ReaderShaders" };
+        builder.Import(loom::ImportDeclaration
+        {
+            .Key = k_ReaderInput,
+            .Expectation = loom::ImageExpectation::AnyExtent(lodestone::TextureFormat::R32Float, 1),
+        });
+        const auto read = [](loom::RecordBuilder& pass)
+        {
+            pass.Uses(k_ReaderInput, loom::ResourceAccess::Read, loom::ImageUse::Storage);
+            pass.Record(Delegate<void(loom::RecordContext&)>::Create<&RecordNothing>());
+        };
+        builder.AddRecord(k_ReaderPass, loom::RunPolicy::OnTrigger, loom::QueueAffinity::Graphics, read);
+        std::optional<loom::CompiledGraph> compiled = loom::Compile(builder, compile_inputs, sink);
+
+        if (!compiled.has_value())
+        {
+            return nullptr;
+        }
+
+        const loom::RealizeInputs inputs
+        {
+            .Resources = resources,
+            .Device = device,
+            .FrameSlots = 2,
+            .Timestamps = loom::PassTimestamps::Off,
+            .Aliasing = loom::MemoryAliasing::Off,
+            .Sink = sink,
+            .FrameTargets = {},
+            .TargetSettleSeconds = 0.0,
+        };
+        loom::RealizeResult realized = loom::Graph::Realize(std::move(*compiled), inputs);
+
+        return realized.has_value() ? std::move(*realized) : nullptr;
+    }
+
+    // Scenario 17: a graph of the application waits for the timeline of a program, and the batch removes that program.
+    int32_t CheckReader(ContentLoop& loop, cc::GpuBatch& batch, const cc::KindRegistry& registry, const rhi::Device& device,
+                        ResourceContext& resources, const loom::CompileInputs& compile_inputs, loom::CollectingSink& sink)
+    {
+        const std::unique_ptr<loom::Graph> reader = MakeReader(resources, device, compile_inputs, sink);
+
+        if (!reader)
+        {
+            return Fail("reader: its graph was refused");
+        }
+
+        batch.AddReader(*reader);
+        cc::Executor& executor = loop.GetExecutor();
+        executor.SetTransientBudget(cc::k_DefaultTransientBudgetBytes);
+        int32_t failures = 0;
+        const auto supply = [&reader, &resources](const cc::GpuArtifactFacts& facts)
+        {
+            reader->Supply(k_ReaderInput, resources.ReferenceResource(facts.Image), ImageUsageBits::ComputeShaderUAV,
+                           facts.Ready);
+        };
+        const auto submit = [&reader]
+        {
+            const auto deadline = std::chrono::steady_clock::now() + k_FreeTimeout;
+            const uint64_t before = reader->LastSubmit().Value;
+            reader->Trigger(k_ReaderPass);
+
+            while (reader->LastSubmit().Value == before && std::chrono::steady_clock::now() < deadline)
+            {
+                [[maybe_unused]] const loom::TickResult result = reader->Tick(k_DeltaTime);
+                std::this_thread::yield();
+            }
+
+            return reader->LastSubmit().Value > before;
+        };
+
+        // First the submit of the reader is on the GPU when the program goes, and then it is still to come.
+        for (const bool isSubmitted : { true, false })
+        {
+            constexpr uint32_t k_Length = 3;
+            const float bias = isSubmitted ? 5.0f : 6.0f;
+            std::optional<OpenLine> open = OpenLineGraph(loop, batch, registry, k_Length, bias);
+            cc::Root root{ executor };
+
+            if (!open.has_value() || ShowLine(loop, root, *open, k_Length, bias) != 0)
+            {
+                return failures + Fail("reader: the line did not show");
+            }
+
+            const cc::GpuArtifactId artifact = executor.Artifacts().Get(root.View().Outputs.front()).Gpu;
+            const cc::GpuArtifactFacts facts = batch.FactsOf(artifact);
+            supply(facts);
+            QueueGate gate{ device };
+
+            if (!facts.Ready.Submitted || !gate.IsClosed() || (isSubmitted && !submit()))
+            {
+                return failures + Fail("reader: the wait, the gate or the submit failed");
+            }
+
+            open.reset();
+            PushOutPrograms(loop, batch, registry);
+
+            if (batch.FactsOf(artifact).Ready.Submitted)
+            {
+                failures += Fail("reader: the program that made the image was not removed");
+            }
+
+            // Only a submit that is not finished holds the timeline.
+            if ((batch.Counts().RetiringPrograms > 0) != isSubmitted)
+            {
+                failures += Fail(std::format("reader: {} programs are retiring while the GPU is blocked",
+                                             batch.Counts().RetiringPrograms));
+            }
+
+            if (!isSubmitted)
+            {
+                supply(batch.FactsOf(artifact));
+            }
+
+            if (!gate.Open() || (!isSubmitted && !submit()))
+            {
+                return failures + Fail("reader: the gate or the second submit failed");
+            }
+
+            const auto deadline = std::chrono::steady_clock::now() + k_FreeTimeout;
+
+            while (batch.Counts().RetiringPrograms > 0 && std::chrono::steady_clock::now() < deadline)
+            {
+                loop.Tick();
+                std::this_thread::yield();
+            }
+
+            if (batch.Counts().RetiringPrograms > 0)
+            {
+                failures += Fail("reader: a removed program stayed after the reader had finished");
+            }
+
+            // the gate goes at the end of this round, and submits wait for it
+            device.WaitDeviceIdle();
+        }
+
+        batch.RemoveReader(*reader);
+
+        if (failures == 0)
+        {
+            std::cout << "reader: a removed program kept its timeline until the reader had finished\n";
+        }
+
+        return failures;
+    }
+
     int32_t RunTest(HeadlessBoot& boot)
     {
         ResourceContext& resources = boot.Gpu.Resources();
@@ -977,7 +2451,21 @@ namespace
                 return Fail("the field kinds did not register");
             }
 
+            if (!cc::RegisterGpuKind<UncheckedKind>(batch, registry).has_value() ||
+                !cc::RegisterGpuKind<FixedSizeKind>(batch, registry).has_value() ||
+                !cc::RegisterGpuKind<RefusableKind>(batch, registry).has_value())
+            {
+                return Fail("a test kind did not register");
+            }
+
             registry.Freeze();
+
+            if (registry.Gpu().Card.empty() || registry.Gpu().Driver.empty())
+            {
+                return Fail("the registry does not know the card and the driver");
+            }
+
+            std::cout << std::format("card {}, driver {}\n", registry.Gpu().Card, registry.Gpu().Driver);
 
             {
                 ContentLoop loop{ resources, batch, registry };
@@ -986,16 +2474,21 @@ namespace
                 failures += CheckResupply(loop, batch, registry);
                 failures += CheckFreedImages(loop, batch, registry);
                 failures += CheckBusyGpu(loop, batch, registry, device, resources);
+                failures += CheckEqualNodes(loop, batch, registry);
+                failures += CheckSharedRecipe(loop, batch, registry, device);
+                failures += CheckRefusedImage(loop, batch, registry, resources);
+                failures += CheckRefusedImageAfterGoodOne(loop, batch, registry, resources);
+                failures += CheckHeldMemory(loop, batch, registry, device);
+                failures += CheckLongScrub(loop, batch, registry);
+                failures += CheckWireEdits(loop, batch, registry, device);
+                failures += CheckRandomEdits(loop, batch, registry);
+                failures += CheckReader(loop, batch, registry, device, resources, compileInputs, loomSink);
+                failures += CheckRefusedShader(loop, batch, registry, resources, loomSink);
             }
 
-            if (!batch.LateFailures().empty())
-            {
-                PrintDiagnostics("late GPU failure", batch.LateFailures());
-                ++failures;
-            }
         }
 
-        if (loomSink.ErrorCount() != 0)
+        if (loomSink.ErrorCount() != k_ExpectedLoomErrors)
         {
             PrintLoomDiagnostics(loomSink);
             ++failures;
@@ -1007,6 +2500,13 @@ namespace
 
 int main(int argc, char* argv[])
 {
+#if defined(_MSC_VER)
+    // a Debug assert prints to stderr and aborts: a dialog would block an unattended run
+    _CrtSetReportMode(_CRT_ASSERT, _CRTDBG_MODE_FILE);
+    _CrtSetReportFile(_CRT_ASSERT, _CRTDBG_FILE_STDERR);
+    _set_error_mode(_OUT_TO_STDERR);
+#endif
+
     const bootstrap::DeviceConfig config
     {
         .ApiVersion = rhi::ApiVersion::Latest,

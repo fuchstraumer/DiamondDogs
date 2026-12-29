@@ -40,7 +40,8 @@ namespace
         ExecutorFixture(const ExecutorFixture&) = delete;
         ExecutorFixture& operator=(const ExecutorFixture&) = delete;
 
-        // Ingests a graph that must be accepted, and returns the recipe of each authored node. A refusal fails the
+        // Ingests a graph that must be accepted, and returns the recipe of each authored node. The graph stays open as
+        // long as the fixture. A refusal fails the
         // test and ends the process, because the ids would be empty.
         std::vector<cc::RecipeId> IngestOrFail(const cc::AuthoredGraph& graph);
 
@@ -51,6 +52,7 @@ namespace
     private:
         cc::KindRegistry registry;
         cc::RecipeTable recipes;
+        std::vector<cc::IngestResult> openGraphs;
         foundation::Scheduler scheduler;
         std::unique_ptr<cc::Executor> executor;
     };
@@ -108,6 +110,30 @@ TEST(ExecutorTest, ADiamondRunsEachNodeOnceInOneTick)
     EXPECT_EQ(view.Error.Code, cc::ContentErrorCode::Invalid);
     ASSERT_EQ(view.Outputs.size(), 1u);
     EXPECT_EQ(ValueOf(fixture.GetExecutor(), view, 0), k_DiamondValue);
+}
+
+// Otherwise each result of the scrub would count as committed, and would never leave memory.
+TEST(ExecutorTest, ACancelledCommitDoesNotMakeALaterScrubCommitted)
+{
+    cctest::ResetRuns();
+    ExecutorFixture fixture;
+    cc::AuthoredGraph graph;
+    const DiamondNodes nodes = AddDiamond(graph);
+    const std::vector<cc::RecipeId> ids = fixture.IngestOrFail(graph);
+    cc::Root root{ fixture.GetExecutor() };
+
+    root.Retarget(ids[nodes.Join], cc::Transience::Committed);
+    root.Clear();
+    fixture.Tick();
+    ASSERT_EQ(cctest::Counts().Number, 0);
+
+    root.Retarget(ids[nodes.Join], cc::Transience::Transient);
+    fixture.Tick();
+    ASSERT_EQ(root.View().Shown, ids[nodes.Join]);
+    root.Clear();
+
+    EXPECT_EQ(fixture.GetExecutor().PinnedBytes(), 0u);
+    EXPECT_EQ(fixture.GetExecutor().UnusedTransientBytes(), 4 * sizeof(float));
 }
 
 TEST(ExecutorTest, ARetargetToAFinishedRecipeRunsNothingAndIsReadyAtOnce)
@@ -831,7 +857,9 @@ namespace
             std::abort();
         }
 
-        return std::move(result->NodeRecipes);
+        openGraphs.push_back(std::move(*result));
+
+        return openGraphs.back().NodeRecipes;
     }
 
     void ExecutorFixture::Tick()

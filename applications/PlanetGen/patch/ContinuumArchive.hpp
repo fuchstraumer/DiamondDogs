@@ -99,7 +99,8 @@ public:
         uint32_t order,
         uint32_t cell_count,
         uint32_t max_frames,
-        std::span<const PconChannelSpec> channels);
+        std::span<const PconChannelSpec> channels,
+        foundation::io::MappedFile::StorageIntent storage);
 
     [[nodiscard]] PconError WriteFloatFrame(std::string_view channel_name,
                                             int32_t frame_index,

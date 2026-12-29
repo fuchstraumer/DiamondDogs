@@ -27,7 +27,7 @@ public struct SpectrumParameters
     float SwellDirection;
     float FadeLength;
     float PeakingFactor;
-    // multiplies every amplitude: 1 is the physical spectrum (OceanFftTest checks its wave height)
+    // multiplies every amplitude: 1 is the physical spectrum
     float WaveHeightScale;
     // the swell: a second JONSWAP spectrum from distant wind, added to the local wind sea's energy. It has its own
     // direction (SwellDirection, above), and SwellSpread narrows its spreading lobe. SwellScale 0 turns it off
@@ -73,7 +73,7 @@ internal float WaveSpacing(uint cascade)
 
 public struct IfftParameters
 {
-    bool Transpose;
+    uint Transpose;
     uint WaveSize;
     uint Log4WaveSize;
     uint Pad0;

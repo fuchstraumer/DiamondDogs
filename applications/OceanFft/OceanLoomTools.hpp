@@ -38,6 +38,9 @@ namespace ocean
 
 namespace ocean_loom
 {
+    class OceanAmbiance;
+    struct AmbianceSettings;
+
     enum class ValidationMode : uint8_t
     {
         Invalid = 0,
@@ -61,6 +64,8 @@ namespace ocean_loom
         ocean::OceanClock& Clock;
         ArcballCamera& Camera;
         ExposureToolSettings& Exposure;
+        AmbianceSettings& Ambiance;
+        OceanAmbiance& AmbianceOutput;
         std::filesystem::path CaptureDirectory;
         std::optional<int32_t> ToolPort;
         ValidationMode Validation{ ValidationMode::Enabled };

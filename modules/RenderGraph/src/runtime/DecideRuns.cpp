@@ -18,6 +18,8 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 // Which passes run this Tick, and why the others skip (spec 5.1 step 3). Pure: the inputs are the compiled graph, the
 // readiness the backend polled, and the pass controls.
@@ -26,6 +28,17 @@ namespace loom
 
 namespace
 {
+
+    struct TriggerChange
+    {
+        bool FoundPasses{ false };      // the key names at least one pass that a trigger can fire
+        bool AnyWasTriggered{ false };  // before the change
+    };
+
+    // Writes `triggered` to the flag of each pass that `key` names. The lookup and the reports of TriggerKey.
+    TriggerChange SetTriggered(const CompiledGraph& compiled, KeyRef key, bool triggered,
+                               std::span<PassControl> controls, std::source_location where, DiagnosticSink& sink,
+                               std::vector<uint64_t>& reported);
 
     // A pass's pipeline: Failed stops the pass for good, Pending (still compiling) stops it this Tick. A Record pass
     // has no pipeline.
@@ -601,42 +614,15 @@ namespace
     bool TriggerKey(const CompiledGraph& compiled, KeyRef key, std::span<PassControl> controls,
                     std::source_location where, DiagnosticSink& sink, std::vector<uint64_t>& reported)
     {
-        const CompiledData& data = compiled.Data();
-        const auto pass = std::ranges::find(data.PassHashes, key.Hash);
+        const TriggerChange change = SetTriggered(compiled, key, true, controls, where, sink, reported);
+        return change.FoundPasses;
+    }
 
-        if (pass != data.PassHashes.end())
-        {
-            controls[std::distance(data.PassHashes.begin(), pass)].Triggered = true;
-            return true;
-        }
-
-        const std::optional<std::span<const int32_t>> set = compiled.TriggerSetOf(key);
-
-        // LM706: the key names nothing. LM707: it names a set with no OnTrigger pass. Either way nothing fires.
-        if (!set.has_value() || set->empty())
-        {
-            if (std::ranges::find(reported, key.Hash) != reported.end())
-            {
-                return false;
-            }
-
-            reported.push_back(key.Hash);
-            const DiagnosticCode code = set.has_value() ? DiagnosticCode::LM707 : DiagnosticCode::LM706;
-            Diagnostic diag = {};
-            diag.Code = code;
-            diag.Severity = DefaultSeverityOf(code);
-            diag.Where = where;
-            diag.Pass = key;
-            sink.Report(diag);
-            return false;
-        }
-
-        for (const int32_t passIndex : *set)
-        {
-            controls[passIndex].Triggered = true;
-        }
-
-        return true;
+    bool CancelTriggerKey(const CompiledGraph& compiled, KeyRef key, std::span<PassControl> controls,
+                          std::source_location where, DiagnosticSink& sink, std::vector<uint64_t>& reported)
+    {
+        const TriggerChange change = SetTriggered(compiled, key, false, controls, where, sink, reported);
+        return change.AnyWasTriggered;
     }
 
     std::string ExplainLastTick(const CompiledGraph& compiled, const FramePlan& plan)
@@ -699,5 +685,56 @@ namespace
 
         return text;
     }
+
+namespace
+{
+
+    TriggerChange SetTriggered(const CompiledGraph& compiled, KeyRef key, bool triggered,
+                               std::span<PassControl> controls, std::source_location where, DiagnosticSink& sink,
+                               std::vector<uint64_t>& reported)
+    {
+        const CompiledData& data = compiled.Data();
+        const auto pass = std::ranges::find(data.PassHashes, key.Hash);
+
+        if (pass != data.PassHashes.end())
+        {
+            PassControl& control = controls[std::distance(data.PassHashes.begin(), pass)];
+            const bool wasTriggered = std::exchange(control.Triggered, triggered);
+            return TriggerChange{ .FoundPasses = true, .AnyWasTriggered = wasTriggered };
+        }
+
+        const std::optional<std::span<const int32_t>> set = compiled.TriggerSetOf(key);
+
+        // LM706: the key names nothing. LM707: it names a set with no OnTrigger pass. Either way no flag changes.
+        if (!set.has_value() || set->empty())
+        {
+            if (std::ranges::find(reported, key.Hash) != reported.end())
+            {
+                return TriggerChange{};
+            }
+
+            reported.push_back(key.Hash);
+            const DiagnosticCode code = set.has_value() ? DiagnosticCode::LM707 : DiagnosticCode::LM706;
+            Diagnostic diag = {};
+            diag.Code = code;
+            diag.Severity = DefaultSeverityOf(code);
+            diag.Where = where;
+            diag.Pass = key;
+            sink.Report(diag);
+            return TriggerChange{};
+        }
+
+        TriggerChange change{ .FoundPasses = true, .AnyWasTriggered = false };
+
+        for (const int32_t passIndex : *set)
+        {
+            const bool wasTriggered = std::exchange(controls[passIndex].Triggered, triggered);
+            change.AnyWasTriggered = change.AnyWasTriggered || wasTriggered;
+        }
+
+        return change;
+    }
+
+}
 
 }

@@ -465,6 +465,7 @@ namespace continuum::sphere
             && writeCells(bufs.Trait, "trait.f32")
             && writeCells(bufs.Damage, "damage.f32")
             && writeCells(bufs.CrustHeat, "crust_heat.f32")
+            && writeCells(bufs.Mafic, "mafic.f32")
             && ReadbackFloats(resources, graph, bufs.Vel, vecReadback, vecScratch)
             && WriteBinaryFloats(dir / "vel_pt.f32", vecScratch)
             && ReadbackFloats(resources, graph, bufs.Drive, vecReadback, vecScratch)

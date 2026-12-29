@@ -86,7 +86,7 @@ public Texture2D<float4> GBufferNormalSigmaIn;
 
 [format("rgba16f")]
 [ls_extent_2d("1920", "1080")]
-public RWTexture2D<float4> GBufferNormalSigmaOut;
+public WTexture2D<float4> GBufferNormalSigmaOut;
 
 [ls_extent_2d("1920", "1080")]
 public Texture2D<float4> GBufferNormalSigmaFiltered;
@@ -132,4 +132,4 @@ public SamplerState AtmosphereLinearSampler;
 // The lit scene colour: the opaque colour with the water over it
 [format("rgba16f")]
 [ls_extent_2d("1920", "1080")]
-public RWTexture2D<float4> HdrLightingOutput;
+public WTexture2D<float4> HdrLightingOutput;

@@ -1,6 +1,6 @@
-# The noise graph. Today this folder has only the shader side: the Slang field library in assets/shaders/compute/Noise
-# (hash, bases, fractal, octave rules, nodes) and its cook. The C++ side comes with the content compiler kinds that run
-# the noise nodes. The README in the shader folder explains the library and credits its sources.
+# The noise graph: the cook of the Slang field library in assets/shaders/compute/Noise (hash, bases, fractal, octave
+# rules, nodes), and noise_kinds, its nodes as kinds of the content compiler. The README in the shader folder explains the
+# library and credits its sources.
 set(NOISE_SHADER_DIR "${PROJECT_SOURCE_DIR}/assets/shaders/compute/Noise"
     CACHE INTERNAL "The folder of the noise field library")
 
@@ -9,9 +9,27 @@ set(NOISE_SHADER_DIR "${PROJECT_SOURCE_DIR}/assets/shaders/compute/Noise"
 # change
 set(NOISE_SHADER_MODULES
     "${NOISE_SHADER_DIR}/NoiseKernels.slang"
+    "${NOISE_SHADER_DIR}/NoiseFractalFbmKernels.slang"
+    "${NOISE_SHADER_DIR}/NoiseFractalBillowKernels.slang"
+    "${NOISE_SHADER_DIR}/NoiseFractalRidgedMultiKernels.slang"
+    "${NOISE_SHADER_DIR}/NoiseFractalSwissKernels.slang"
+    "${NOISE_SHADER_DIR}/NoiseFractalJordanKernels.slang"
     "${NOISE_SHADER_DIR}/NoiseSampleGraph.slang"
     "${NOISE_SHADER_DIR}/NoiseCellularKernels.slang"
     CACHE INTERNAL "The noise Slang modules that declare entry points, for consumers to cook into their bundles")
+
+# The kernels of the editor nodes, for the consumers of noise_kinds to cook into their bundles
+set(NOISE_NODE_SHADER_MODULES
+    "${NOISE_SHADER_DIR}/NoiseSourceNodes.slang"
+    "${NOISE_SHADER_DIR}/NoiseValueNodes.slang"
+    CACHE INTERNAL "The noise Slang modules that noise_kinds dispatches")
+
+add_module(noise_kinds
+    "${CMAKE_CURRENT_SOURCE_DIR}/include/NoiseKinds.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/NoiseKinds.cpp"
+)
+target_include_directories(noise_kinds PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_link_libraries(noise_kinds PUBLIC content_compiler_gpu)
 
 # SPIR-V only: DiamondDogs builds Lodestone without Tint, so a wgsl cook here has no validator.
 # assets/scripts/cook_noise_wgsl.ps1 cooks wgsl with Lodestone's own build, which has Tint
@@ -19,7 +37,7 @@ lodestone_add_shader_cook(noise_shaders
     OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/cooked"
     TARGETS spirv
     OPTIONS --quiet
-    MODULES ${NOISE_SHADER_MODULES} "${NOISE_SHADER_DIR}/NoiseWarpStudy.slang")
+    MODULES ${NOISE_SHADER_MODULES})
 set_target_properties(noise_shaders PROPERTIES FOLDER "Modules")
 
 # A headless compute app: renders sample heightmaps of the fractal rules to PNG, and compares the autodiff gradient

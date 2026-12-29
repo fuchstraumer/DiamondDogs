@@ -60,6 +60,10 @@ Children with no `Inherit` stream start with `CREATE_NO_WINDOW` to avoid flashin
 - A 64 KiB stack guarantee reserves space for reporting stack overflows. The Debug CRT `abort()` message box is suppressed for unattended runs.
 - `/GS` security failures and `__fastfail` bypass filters and print nothing.
 
+## Process Identity
+
+`CurrentProcess()` and `IsRunning()` (`ProcessIdentity.hpp`) tell whether one run of a program has ended. The identity includes the start time, because Windows reuses process ids. A process that we may not query counts as running.
+
 ## Tests
 
 - `tests/unit_tests/foundation/process/test_child_process.cpp` drives `child_process_helper` across echo, exit code, stderr flood, argument quoting, working directory, memory limit/peak, `Terminate`, grandchild kill-on-close, write-after-exit, invalid-mode refusals, and `FindOnPath`. A watchdog terminates hung children.

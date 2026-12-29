@@ -1,4 +1,5 @@
 #include "OceanShell.hpp"
+#include "AudioPanel.hpp"
 #include "CommandLine.hpp"
 #include "ImGuiModule.hpp"
 #include "OceanLoomTools.hpp"
@@ -20,6 +21,7 @@
 namespace
 {
     constexpr const char* k_DetailsWindow = "Details";
+    constexpr const char* k_AudioWindow = "Audio";
     constexpr const char* k_OutputLogWindow = "Output log";
     constexpr int32_t k_LogCapacity = 2048;
     constexpr int32_t k_HistoryCapacity = 64;
@@ -34,9 +36,13 @@ namespace
 
 namespace ocean_loom
 {
-    OceanShell::OceanShell(const ImGuiFontSet& font_set, OceanPanel& ocean_panel, OceanLoomTools& tool_host) :
+    OceanShell::OceanShell(const ImGuiFontSet& font_set,
+                           OceanPanel& ocean_panel,
+                           AudioPanel& audio_panel,
+                           OceanLoomTools& tool_host) :
         fonts{ &font_set },
         panel{ &ocean_panel },
+        audioPanel{ &audio_panel },
         tools{ &tool_host },
         theme{ dd::ui::MakeEditorTheme() },
         log{ k_LogCapacity },
@@ -89,10 +95,22 @@ namespace ocean_loom
         (void)ImGui::DockSpaceOverViewport(dockspaceId, viewport, ImGuiDockNodeFlags_PassthruCentralNode, nullptr);
 
         PanelChanges changes{};
+        const bool detailsVisible = ImGui::Begin(k_DetailsWindow, nullptr, ImGuiWindowFlags_None);
+        const ImGuiID detailsDock = ImGui::GetWindowDockID();
 
-        if (ImGui::Begin(k_DetailsWindow, nullptr, ImGuiWindowFlags_None))
+        if (detailsVisible)
         {
             changes = panel->Draw(context);
+        }
+
+        ImGui::End();
+
+        // a layout that was saved before this window existed does not place it
+        ImGui::SetNextWindowDockID(detailsDock, ImGuiCond_FirstUseEver);
+
+        if (ImGui::Begin(k_AudioWindow, nullptr, ImGuiWindowFlags_NoFocusOnAppearing))
+        {
+            audioPanel->Draw();
         }
 
         ImGui::End();
@@ -180,6 +198,7 @@ namespace
         const ImGuiID details = ImGui::DockBuilderSplitNode(center, ImGuiDir_Left, k_DetailsFraction, nullptr, &center);
         const ImGuiID outputLog = ImGui::DockBuilderSplitNode(center, ImGuiDir_Down, k_LogFraction, nullptr, &center);
         ImGui::DockBuilderDockWindow(k_DetailsWindow, details);
+        ImGui::DockBuilderDockWindow(k_AudioWindow, details);
         ImGui::DockBuilderDockWindow(k_OutputLogWindow, outputLog);
         ImGui::DockBuilderFinish(dockspace_id);
     }

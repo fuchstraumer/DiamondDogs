@@ -14,6 +14,17 @@
   Use `Exclusive` for a file that must stay as it is while it is open, such as a checkpoint.
 - `Create` fails when another handle has the file mapped. It does not cut a file that somebody reads.
 
+## Compressed files
+
+- `Create` with `StorageIntent::Compressed` asks the file system to compress the file while it is written. Every program reads it as a normal file, through a mapping too.
+- A volume that cannot compress stores the file plain, and `Create` still succeeds. `Storage` tells which one you got.
+- On Windows this is NTFS compression. `CreateFileW` ignores `FILE_ATTRIBUTE_COMPRESSED`, so `Create` sends `FSCTL_SET_COMPRESSION` to the new file.
+- Planet data gets 2.6 to 2.7 times smaller. The compression costs CPU time when the pages go to the disk, so `FlushDurable` waits longer.
+- `CompressFile` (`FileStorage.hpp`) compresses a finished file in place. Use it when a full disk must fail cleanly: `Create` with `Plain` takes the full size first, and a file that is
+  compressed while it is written takes its space only when the pages go to the disk. It was not slower in a test with 192 MB files (2.0 to 3.6 s, against 2.1 to 4.2 s).
+- `SizeOnDisk` returns the bytes that a file takes on its volume.
+- `compact /c /exe:XPRESS16K <file>` packs a finished file harder. `Storage` calls such a file `Plain`, and a write to it unpacks it.
+
 ## Copy-on-write
 
 - Writes stay in the process. `Flush` returns `PrivateWrites`, because nothing reaches the file.

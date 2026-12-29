@@ -185,6 +185,7 @@ namespace
     private:
         cc::KindRegistry registry;
         cc::RecipeTable recipes;
+        cc::IngestResult openGraph;
     };
 
     cc::MemoryAmounts Gpu(uint64_t bytes);
@@ -1081,6 +1082,7 @@ namespace
             std::abort();
         }
 
+        openGraph = *ingest;
         const std::vector<cc::RecipeId>& ids = ingest->NodeRecipes;
         Large = ids[large];
         OtherLarge = ids[otherLarge];

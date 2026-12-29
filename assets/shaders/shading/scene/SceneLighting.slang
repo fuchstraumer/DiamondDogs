@@ -33,7 +33,7 @@ void SceneSkyCS(
 
     if (Push.SunDirectionUseAtmosphere.w == 0.0f)
     {
-        SceneColorOutput[coord] = float4(0.0f, 0.0f, 0.0f, 0.0f);
+        SceneColorOutput.Store(coord, float4(0.0f, 0.0f, 0.0f, 0.0f));
         return;
     }
 
@@ -53,7 +53,7 @@ void SceneSkyCS(
         viewDir,
         toSun);
 
-    SceneColorOutput[coord] = float4((skyRadiance + sunDisk) * Push.CameraPositionSkyScale.w, 1.0f);
+    SceneColorOutput.Store(coord, float4((skyRadiance + sunDisk) * Push.CameraPositionSkyScale.w, 1.0f));
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -154,7 +154,7 @@ void SceneStandardLightingCS(
         color = color * aerial.a + aerial.rgb * skyScale;
     }
 
-    SceneColorOutput[coord] = float4(color, 1.0f);
+    SceneColorOutput.Store(coord, float4(color, 1.0f));
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -171,5 +171,5 @@ void SceneOpaqueDepthCopyCS(uint3 id : SV_DispatchThreadID, uniform SceneTilePus
         return;
     }
 
-    OpaqueDepthOutput[int2(id.xy)] = SceneDepthTexture.Load(int3(int2(id.xy), 0));
+    OpaqueDepthOutput.Store(int2(id.xy), SceneDepthTexture.Load(int3(int2(id.xy), 0)));
 }

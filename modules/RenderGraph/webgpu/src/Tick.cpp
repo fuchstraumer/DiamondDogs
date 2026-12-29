@@ -28,6 +28,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string_view>
@@ -348,20 +349,26 @@ bool SubmitFrame(GraphImpl& graph)
         return false;
     }
 
+    if (graph.Timers)
+    {
+        graph.Timers->BeginFrame(encoder);
+    }
+
     // OnNoHistory::Clear and a target's Clear fallback: the clears come before every run
     RecordBufferClears(graph, encoder);
     RecordTargetClears(graph, encoder);
 
-    // Dispatches that follow each other share one compute pass, and a pass of another kind ends it. With timers, each
-    // dispatch has a compute pass of its own, because WebGPU times whole encoders. The runs are in level order, and Dawn
-    // orders the writes and reads between them.
+    // Dispatches that follow each other share one compute pass, and a pass of another kind ends it. With pass
+    // times, each dispatch has a compute pass of its own, because WebGPU times whole encoders. The runs are in level
+    // order, and Dawn orders the writes and reads between them.
+    const bool timesPasses = graph.Timers && graph.Timers->TimesPasses();
     wgpu::ComputePassEncoder computePass;
     int32_t boundPipeline = -1;
 
     for (const int32_t passIndex : graph.Plan.Runs)
     {
         const PassKind kind = data.Passes[passIndex].Kind;
-        const bool sharesPass = kind == PassKind::Dispatch && !graph.Timers;
+        const bool sharesPass = kind == PassKind::Dispatch && !timesPasses;
 
         if (computePass && !sharesPass)
         {
@@ -407,6 +414,16 @@ bool SubmitFrame(GraphImpl& graph)
     }
 
     graph.Queue.Submit(1u, &commandBuffer);
+    const std::shared_ptr<int32_t> framesInFlight = graph.FramesInFlight;
+    ++*framesInFlight;
+
+    // also runs when the device is lost
+    const auto onWorkDone = [framesInFlight](wgpu::QueueWorkDoneStatus, wgpu::StringView)
+    {
+        --*framesInFlight;
+    };
+
+    graph.Queue.OnSubmittedWorkDone(wgpu::CallbackMode::AllowSpontaneous, onWorkDone);
 
     if (graph.Timers)
     {

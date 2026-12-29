@@ -58,6 +58,7 @@ if(NOT EMSCRIPTEN)
         async/test_frame_heap.cpp
         async/test_worker_threads.cpp
         containers/test_mwsr_queue.cpp
+        containers/test_spsc_ring.cpp
         io/test_mapped_file.cpp
         net/test_socket.cpp
         process/test_child_process.cpp

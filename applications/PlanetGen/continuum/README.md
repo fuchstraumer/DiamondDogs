@@ -27,13 +27,18 @@ Running with no extra flags simulates the descriptor's planet at order 8 for 600
 | `--arc-rate`, `--slab-depth-km`, `--slab-dip-deg`, `--arc-band-width-km` | Earth defaults | Volcanic arc volume and geometry; arcs form at $\text{depth} / \tan(\text{dip})$ inland from the coast. |
 | `--drive-cells`, `--drive-wave-my`, `--drive-wave-blend`, `--drive-speed`, `--drive-segment-deg` | `6`, `210`, `45 My`, `1.0`, `15°` | Convection-cell mantle drive schedule and arc segmentation. |
 | `--heat-threshold`, `--rift-cooldown-my`, `--rift-speed`, `--rift-radius-km`, `--rift-ramp-my` | `0.62`, `55`, `35`, `260`, `40` | Continental-insulation heat-driven rifting. |
+| `--hotspot-scale=S`, `--hotspot-frequency=S` | `1`, `1` | Lava of one eruption pulse, and pulses per time (`1` = one in 22 to 32 My per hotspot). Total lava goes with the product. A lower frequency puts volcanoes farther apart. |
+| `--province-spread=F`, `--rock-density-contrast=S`, `--rock-flow-contrast=D` | `1`, `1`, `3` | Rock provinces: how much cratons differ, how much denser basalt is, how much stiffer hot basalt is (powers of ten). All `0`: all rock alike. |
 | `--capture-every-my=T` | `5` | Capture interval (read-only; rounds to steps). |
+| `--river-wear=S` | `0` | Trial: rivers wear ground that stands above them, flat tops too (1 = rate in quiet basins on Earth). |
+| `--river-closed-depth-km=D` | `0` | Rivers end in a closed basin at least this deep; shallower ones overflow (0 = all basins are closed). |
+| `--no-compress-files` | compressed | Planet archive and checkpoints without file system compression: faster to write, about 2.7 times larger. |
 | `--checkpoint-every-my=T`, `--stop-my=T`, `--resume=<ckpt>` | off | Bit-exact checkpointing and mid-run order refinement (`--resume=<oN> --order=N+1`). |
 
 ### Verification
 
-- **Integration tests** (Release, ~10 s): `py -3.13 applications/PlanetGen/scripts/continuum/test_tectonics.py` (pass test IDs such as `c1 c3` to filter). Checks crust volume conservation, constant ocean volume, 90° polar rotation transport, direct matrix assembly vs. probe reference, relief-driven wear, passive `SavedFrame` (C10), curved terrane borders (C11), bit-exact checkpoints (C12), order refinement (C13), desert clock (C14), the crust-heat field against its rule (C15), cold thick crust keeping its shape (C16), and `cold_strain` (C6).
-- **C++ unit tests:** `planet_continuum_tests` (`CellSplit`, `MarkerSplit`, span-independent mantle schedule).
+- **Integration tests** (Release, ~10 s): `py -3.13 applications/PlanetGen/scripts/continuum/test_tectonics.py` (pass test IDs such as `c1 c3` to filter). Checks crust volume conservation, constant ocean volume, 90° polar rotation transport, direct matrix assembly vs. probe reference, relief-driven wear, passive `SavedFrame` (C10), curved terrane borders (C11), bit-exact checkpoints (C12), order refinement (C13), desert clock (C14), the crust-heat field against its rule (C15), cold thick crust keeping its shape (C16), lava piles as cones that gravity lowers (C17), the weight and strength of rock (C18), the sinking of heavy roots (C19), and `cold_strain` (C6).
+- **C++ unit tests:** `planet_continuum_tests` (`CellSplit`, `MarkerSplit`, span-independent mantle schedule, hotspot frequency).
 - **Python reference & solver prototypes:** `applications/PlanetGen/scripts/continuum/` (`mg_galerkin_proto.py`, `gpu_vcycle.py`, `gal_block_report.py`, `make_sheet_video.py`, `plot_shelf.py`).
 
 ---
@@ -50,6 +55,7 @@ Running with no extra flags simulates the descriptor's planet at order 8 for 600
 | `sphere/SphereMesh.*`, `sphere/SphereContinents.*`, `sphere/SphereScene.*`, `sphere/SphereNoise.*` | Nested HEALPix topology, precomputed neighbor tables, `noise_earth` continent and Voronoi craton/belt seeding. |
 | `sphere/MantleSchedule.*`, `sphere/MantleSources.*`, `sphere/SphereRifts.*` | Convection-cell schedules, arc segmentation, regularized spherical Green's-function drive, lobate LIP footprints, and heat-driven rifting. |
 | `sphere/SphereSurface.*` | CPU `SlowProcesses` updates: exact-volume sea level, priority-flood depressions, basin fill targets, flexure, and desert clock. |
+| `sphere/SphereFlood.*`, `SphereRivers.*` | CPU `SlowProcesses` updates: one flood of the land (water level, receiver, order) for basins and rivers; river wear |
 | `sphere/Checkpoint.*`, `sphere/SphereCheckpoint.*` | Bit-exact checkpoint serialization and start-configuration hash validation. |
 | `sphere/SphereRefine.*`, `sphere/CellSplit.*`, `sphere/MarkerSplit.*` | Mid-run nested HEALPix 1→4 refinement (`order N` → `order N+1`). |
 | `sphere/SphereConstants.hpp`, `sphere/SphereTypes.hpp` | Tuned physics constants and host/GPU data structures. |
@@ -78,10 +84,10 @@ All graph passes bind resources by name (`BindByName`) using the `Sphere.` seque
 | `Water`, `Salinity` | Constant ocean water volume |
 | `MeanThickness` | Initial continental crust thickness |
 | `ElasticThickness` | Lithospheric flexure |
-| `Seed`, `ContinentShare`, `LowerCrustFlow`, `HotspotScale`, `FloodBasaltScale` | Defaults for `--seed`, `--land-fraction`, `--channel-scale`, `--hotspot-scale`, `--lip-scale` |
+| `Seed`, `ContinentShare`, `LowerCrustFlow`, `HotspotScale`, `HotspotFrequency`, `FloodBasaltScale` | Defaults for `--seed`, `--land-fraction`, `--channel-scale`, `--hotspot-scale`, `--hotspot-frequency`, `--lip-scale` |
 
 - **Argand scaling:** `--argand` specifies rock behavior at Earth gravity and densities. The program scales it by the planet's gravitational spreading force (gravity × crust density × buoyancy) relative to Earth, so one value represents the same rock rheology on any world.
-- **Hotspot elevation taper:** Volcanic deposition tapers off via $1 - \text{smoothstep}(4, 6, \text{freeboard}_\text{km})$ on Earth, scaled by $1 / g$ on other planets (modeling self-weight spreading, e.g., ~22 km Olympus Mons on Mars).
+- **Lava height limit:** A pile of hotspot lava stands until its weight passes the strength of the rock: $h = \sigma / (\rho_\text{crust}\, g)$ with $\sigma$ = 110 MPa (`k_LavaStrengthPa`; 4.0 km on Earth, about 10 km on Mars). Deposition tapers from $h$ to $1.5h$. $h$ is multiplied by the footprint (1 at the vent, 0 at the edge), so a full pile is a cone.
 
 ### Thin-Viscous-Sheet Rheology and Basal Drag
 
@@ -103,6 +109,20 @@ $$a (\mathbf{v} - \mathbf{U}) = \nabla \cdot \boldsymbol{\tau}(\mathbf{v}) - \na
 
   The hot-layer share is $\text{clamp}(H / \ln(50/35), 0, 1)$, so the layer is full where crust thickened from 35 to 50 km within its own cooling time. The flux scales with the cube of the hot-layer thickness. `--channel-scale` scales the whole flow; there is no separate cooling dial.
 
+### Rock Provinces (`Sphere.Mafic`)
+
+Each cell stores the km of basaltic rock in its column. The rest is granitic. The field moves with the crust (Superbee-limited, as `Lip`), and wear and deposits keep the mix of the cell. With $m$ = basaltic share and $\bar m = 1/3$ (average crust, the crust density of the planet file):
+
+- **Source:** Each craton draws $m = \bar m (1 + \text{spread} \cdot u)$ from the seed (`--province-spread`). Belts and arcs are average crust. Hotspot lava, flood basalts and the ocean plateaus of the start are basalt ($m = 1$). Provinces without a belt between them blend over 150 km.
+- **Height:** Dense rock floats lower by $T (m - \bar m)\, \Delta\rho / \rho_\text{mantle}$, $\Delta\rho$ = 300 kg/m³ (`--rock-density-contrast`; a 36 km basalt column floats 2.2 km below average crust). `FlexureCommitCS` puts this into `Sphere.FlexureOffset`, so every height law has it.
+- **Spreading force:** `PrepCellsCS` scales it with $\rho (1 - \rho / \rho_\text{mantle})$.
+- **Lower-crust flow:** `ChannelApplyCS` multiplies the flux by $10^{-D (m - \bar m)}$, $D$ = `--rock-flow-contrast` (3: hot basalt is 1000 times stiffer than hot granite).
+
+Two trials build on the rock mix. Both are off by default (`0`), and `HISTORY.md` says how to remove each one:
+
+- **Radioactive heat (`--rock-heat-contrast`, C-ROCK-01):** `CrustHeat` relaxes toward $\ln(1 + z / 35\text{ km})$ and not toward zero, with $z = \Delta A\, (\bar m - m)\, T^2 / (2 q_b)$. $\Delta A$ = 1.05 µW/m³ (granite over basalt), $q_b$ = a third of the heat flow of the planet. Average and basaltic crust get nothing.
+- **Heavy deep basalt (`--deep-basalt-contrast`, C-ROCK-02):** Basalt under more than 1.4 GPa (51 km on Earth) is eclogite, 500 kg/m³ heavier. It lowers the surface and the spreading force, hotspot lava stops adding crust there, and the root sinks into the mantle with a time constant of 10 My (`ForearcSinkCS`, booked as subducted).
+
 ### Initial Continents, Trait Field, and Mantle Drive
 
 - **Continents (`noise_earth`, `SeedNoiseContinents`):** Domain-warped macro fBm plus unwarped detail fBm evaluated at cell centers (order-independent). The highest `--land-fraction` cells (0.55 on Earth) become continents, ramping from 0 at the coast to $T_0$ over `k_NoiseCoastRampKm` via Dijkstra distance to ocean.
@@ -123,8 +143,9 @@ $$a (\mathbf{v} - \mathbf{U}) = \nabla \cdot \boldsymbol{\tau}(\mathbf{v}) - \na
   $$\text{wear} = 0.85\text{ My}^{-1} \cdot h \cdot \left(\frac{\text{cell}}{25\text{ km}}\right)^{-0.5} \cdot \frac{g}{g_\oplus} \cdot \text{wear\_scale}$$
 
   where $h$ is the RMS elevation step to the 4 neighbors (ocean counted as 0). Nothing erodes below `--denude-floor-km` (0.2 km) above current sea level. Removing 1 km of crust lowers surface elevation by ~0.15 km after isostatic rebound.
+- **River wear (`--river-wear`, trial, 0 = off; `SphereRivers.cpp`, `WearStepCS`):** Every `0.2 My` the land is routed along the flood of the depressions below. Rivers end in the sea or on the floor of a closed basin (`--river-closed-depth-km`). Under each cell lies a river. Ground that stands $R$ above it wears at $0.15\text{ My}^{-1} \cdot R \cdot g / g_\oplus$, and the river is as steep as it must be to cut as fast: $S\sqrt{A} = 250\text{ m} \cdot \sqrt{\text{wear} / 1\text{ mm yr}^{-1}} \cdot g_\oplus / g$. A cell takes the larger of this and the relief-driven wear. So flat tops wear too. Basin cells themselves never wear, so a closed basin matters only for the slopes above it.
 - **Sediment routing (`k_Denude*Share`):** Removed volume splits 50% to submerged continental margins ($T > 20$ km adjacent to oceanic crust $T \le 20$ km, weighted by room below `--denude-shelf-km` 0.15 km under sea + dynamic topography; `DenudeDepositCS`), 20% to closed inland basins, and 30% lost at trenches (`ArcBudget[1].zw`). Trench volume pays for volcanic arc crust first; `ForearcSinkCS` deducts only the remainder from forearcs.
-- **Depressions and basin infill (`SphereSurface.cpp`):** Priority-flood (Barnes et al. 2014) seeded from connected ocean ($T \le 20$ km below sea) computes spill heights and closed depression depths (`depression_depth_frames.f32`). L0 does not flood depressions into lakes (L1 decides lake hydrology). Every `0.2 My`, `Sphere.BasinTarget` sets a partial-fill floor that fills half the remaining basin depth in `k_BasinHalfFillMy` (5 My) at most. Basin cells are never denuded. `BasinFill` advects as an upwind tracer (`basin_fill_frames.f32`) and strips before basement rock on wear.
+- **Depressions and basin infill (`SphereFlood.cpp`, `SphereSurface.cpp`):** Priority-flood (Barnes et al. 2014), in which land sorted once by height and one bit per cell replace the priority queue, seeded from connected ocean ($T \le 20$ km below sea) computes spill heights and closed depression depths (`depression_depth_frames.f32`). L0 does not flood depressions into lakes (L1 decides lake hydrology). Every `0.2 My`, `Sphere.BasinTarget` sets a partial-fill floor that fills half the remaining basin depth in `k_BasinHalfFillMy` (5 My) at most. Basin cells are never denuded. `BasinFill` advects as an upwind tracer (`basin_fill_frames.f32`) and strips before basement rock on wear.
 - **Exact-volume sea level (`SolveSeaLevelForWaterVolume`):** Solves sea level every `0.2 My` to conserve exact ocean water volume over seafloor age depth (initialized at 60 My), trenches, flexure, and dynamic swells. Dry worlds place sea level at the global elevation minimum.
 
 ### Velocity Solver (Galerkin Multigrid + BiCGStab)
@@ -141,12 +162,13 @@ $$a (\mathbf{v} - \mathbf{U}) = \nabla \cdot \boldsymbol{\tau}(\mathbf{v}) - \na
 ## Key Shortcuts, Caveats, and Non-Obvious Behavior
 
 - **Fixed 36 km reference thickness:** `MeanThickness` changes initial continent thickness, but the zero-elevation reference (`k_T0Km = 36 km`) and shader thresholds remain calibrated to 36 km. Thicker continents simply sit higher. `Regime`, age, and heat flow are not yet hooked into planet scaling.
-- **No thermal softening or magma buoyancy limit:** Thermal weakening of thinned crust is approximated only via rift damage $D$. Hotspot height limits come from $1/g$ self-weight spreading, not magma neutral buoyancy.
+- **No thermal softening or magma buoyancy limit:** Thermal weakening of thinned crust is approximated only via rift damage $D$. Hotspot height limits come from rock strength against the weight of the pile, not magma neutral buoyancy.
 - **`Sphere.Damage` stores $T \cdot D$, not $D$:** Any pass reading damage directly must divide by crust thickness $T$. The same holds for `Sphere.CrustHeat` ($T \cdot H$).
 - **Lower-crust cooling omits radioactive heat:** Radioactive rock keeps a thick root warm for longer, so real plateaus may outlive ours.
 - **`--rift-onset` is a resolution-dependent art dial:** Fault strain localizes over a few km while cells are ~50 km wide, so cell-averaged `D_w` is tuned empirically (`0.15`) rather than physically.
 - **Denudation couples to erosion `K`:** Changing `--base-k` or `--stream-n` in `PlanetErosionPatch` requires recalibrating the `0.85/My` wear prefactor in `WearStepCS`. The current law (`--stream-n` 2, `K` 4e-6) asks for about half of it, a first estimate on 5 km cells (`HISTORY.md` C-SURF-07); the 1.25 km fit is still to do.
 - **Basin infill thickness is ~2.5× overstated:** Infill uses crustal density (2800 kg/m³) in Airy isostasy (~6.6 $\Delta h$) rather than lighter water-displacing sediment (~2.6 $\Delta h$). Floor elevation is accurate; `BasinFill` thickness is ~2.5× larger than physical sediment.
+- **Rock of sediment:** Basin fill and margin sediment take the basaltic share of the rock under them, at most the mean (1/3), not the mix of the land that wore off.
 - **`BasinFill` does not change marker rock family:** Marker family controls whole-column stiffness (`Trait`). Cover must be read from `BasinFill` over the basement family. Similarly, metamorphic relabeling on unroofing is intentionally off so exhumed cratons stay stiff and old sutures stay weak.
 - **No solver setup lag:** The Galerkin hierarchy must rebuild every step. Reusing it across steps diverges because coefficients shift up to 26%/step and brittle transitions jump $C$ by ~260×.
 - **Fixed `dt` ignores heat-driven rifts:** `dt` is computed once from the scheduled peak mantle drive (`max(50 km/My, peak)`), so late heat-driven rifts can raise local CFL above the initial estimate.

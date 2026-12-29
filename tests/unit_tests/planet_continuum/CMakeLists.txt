@@ -1,8 +1,10 @@
 set(PLANET_CONTINUUM_TEST_SOURCES
     test_cell_split.cpp
     test_checkpoint.cpp
+    test_flood.cpp
     test_mantle_schedule.cpp
     test_marker_split.cpp
+    test_rivers.cpp
     test_timeline.cpp
 )
 

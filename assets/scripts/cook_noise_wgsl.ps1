@@ -11,6 +11,11 @@ $Output = "$PSScriptRoot/../../build/noise-wgsl"
 $noiseFolder = Resolve-Path "$PSScriptRoot/../shaders/compute/Noise"
 $modules = @(
     "$noiseFolder/NoiseKernels.slang",
+    "$noiseFolder/NoiseFractalFbmKernels.slang",
+    "$noiseFolder/NoiseFractalBillowKernels.slang",
+    "$noiseFolder/NoiseFractalRidgedMultiKernels.slang",
+    "$noiseFolder/NoiseFractalSwissKernels.slang",
+    "$noiseFolder/NoiseFractalJordanKernels.slang",
     "$noiseFolder/NoiseSampleGraph.slang"
 )
 

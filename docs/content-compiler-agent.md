@@ -24,7 +24,7 @@ Do not copy those documents here. `docs/audit.md` gets one pointer line per sess
 1. Run `Get-Date` in PowerShell. Compare with the log in section 5.
 2. `CLAUDE.md` and `.github/copilot-instructions.md` (rules), `docs/working-relationship.md` (the author and the tone).
 3. This file. Section 3, "Resume here", says what to do next.
-4. `docs/content-compiler-long-runs.md`, all of it. It is the plan that we build now.
+4. Section 11 of this file: the noise graph editor. It is the plan that we build now. `docs/content-compiler-long-runs.md` waits until PlanetGen has settled.
 5. `modules/ContentCompiler/README.md`, and `foundation/include/async/README.md` before you change the executor.
 6. `docs/content-compiler-plan.md` only for a question of design: "Rules to keep", "T4 design: rows and counters". The rest is history.
 7. `git status`. She stages and commits during a run. Never touch the index, and commit only when she asks.
@@ -38,20 +38,52 @@ Do not copy those documents here. `docs/audit.md` gets one pointer line per sess
 - **The agent writes its own code, with no builder subagent** (`working-relationship.md`, 2026-12-15). Build with one compiler per turn, clang-cl.
 - **She takes messages to other agents herself when she says so.** Ask a peer only on her word, and treat its answer as input, not as her decision.
 - **Design scope can grow; build scope needs a consumer** (her words on 2026-11-06, in the plan section "Beyond
-  content"). The first consumer is now PlanetGen's long runs. Noise mode A and B and FX come later.
+  content"). Since 2026-12-28 the first consumer is the noise graph editor (section 11). PlanetGen's long runs come later.
 
-## 3. State (2026-12-27, on the laptop, branch `dev/gpu-solver` at `7730f310`)
+## 3. State (2026-12-28, on the laptop, branch `workstream1` at `4d04c938`)
 
 ### Resume here
 
-1. **First talk, then build.** After the compaction she reviews two things with me and brings feedback on the code that she has not pushed yet. Build nothing before that.
-   - `docs/content-compiler-tectonics-plan.md`: the plan for the first long kind, with four questions for her. Not reviewed.
-   - Section 10: what is left of section 7, in the order that I propose. She leans to do section 7 before PlanetGen (2026-12-27: "maybe we want to do section 7 before the
-     PlanetGen stuff").
-2. **Section 9 is complete, and the payload tags are built (2026-12-27).** Parts 5 and 6 (`CheckMemory`, `GraphAutosave`) are not committed. No `planet.*` kind has a tag yet:
-   see "Tags to propose" below. No app calls `CheckMemory` or `GraphAutosave`: the first editor for `cc` graphs has to.
-3. **She said on 2026-12-26 that she barely understood the last round, and that she feels buried.** Explain each round in plain English before the next one:
-   what was wrong, what it does now, and what she would notice. No type names first.
+0. **A clean-up pass by another agent ("Curator") changed `cc` and `GraphDocument` on 2026-12-28.** She explained it, and I read and tested it. What changed for an app:
+   - `GraphDocument::Nodes()` is a flat span of `DocumentNode`. **A pointer from `Find()` or a reference into `Nodes()` dies at the next edit** (before, a `shared_ptr` kept the node). The inspector must copy the parameters first.
+   - Undo is a list of deltas and not snapshots. A drag of one node in one step is one delta. **A drag of several nodes adds one delta for each node and frame**, so the canvas moves a selection once, at the release.
+   - `LiveGraph::Refusal()` keeps the reason of a refusal until an edit works. A refused graph is not tried again without an edit.
+   - `GpuProgramHold` is a counted handle (`IsValid()`, `Id()`). Destroy every hold, so also every `GpuGraphBinder`, before the `GpuBatch`.
+   - A program's shape is its GPU nodes only (`HISTORY.md`, CC-GPU-08).
+1. **NoiseLab step 3 (save, load, recovery) is built and tested (2026-12-28).** She staged most of it while it was in progress. Check `git log`, and apply review notes first if she has some.
+   - **Her naming rule (2026-12-28):** a constructor parameter that would shadow a member takes a `_` prefix. It is in the style file. Older constructors still have the old form.
+   - **The Curator's rewrite (`4d04c938`) left out `FrameAssembler::StartFrame()`.** All input was sent again in each frame. Fixed in `LabApp`; `lab-files.ps1` finds it. `docs/curator-field-guide.md`, CFG-ARCH-01, does not name that call.
+   - **After it: the release flicker is fixed** (a moved node or a dropped wire was drawn at its old state for one frame; `NodeCanvas::released`). She confirmed it.
+   - **The stack, agreed with her on 2026-12-28. Take it from the top:**
+     1. **Sphere domain.** A plane or a HEALPix patch in place of `GridArea` (section 12, item 2). First, because a warp moves positions, and the domain decides what a position is.
+     2. **Warp and turbulence** by moved positions, not by image (section 12, item 3). `NodesDomain.slang` has the math for fused graphs; it has no kernel and no `cc` kind.
+     3. **More nodes and small gaps.** Proposals: scale, move and rotate the domain; slope from the gradient; tiling noise (`BasisSimplex4` and `NoiseFractal4` exist, so a torus in 4D is possible); a preview range outside -1 to 1; image export. Show her the list first.
+     4. **Agent tools in NoiseLab, last** (her words: "appending the agent tools to the end"). Today only OceanFft links `modules/AgentTools`. Needed: commands for the document (kinds, add, remove, move, connect, set, undo, save, open) through `GraphDocument`,
+        so a refusal has its reason; each action one undo step; a capture of the window and of one node, with its minimum, maximum and mean; the agent waits while she drags; check what the sidecar assumes about OceanFft. She wants to watch in her own window.
+     Then the demo itself: port `complexplanet`, the globe with tiles, fused shaders.
+   - **The goal: the `complexplanet` demo** (section 12). She does not want to rush it. Ask then: (a) the finest detail in metres a texel; (b) a globe or a map (I would pick the globe); (c) does she
+     still have the settings of her `complexplanet` picture; (d) was there more after the cut in the Curator's text (`ImGuiLoomRenderer`, `Attach()`).
+   - **Known:** previews cut off values outside -1 to 1; wires can pass behind nodes; a right click on a node does nothing; `cc::GraphAutosave` has no user; `ResourceContext::Tick` drops values after the fourth without a word.
+   - **Writing style:** `.github/copilot-instructions.md`, "ASD-STE100 lite". Read it before docs or comments.
+2. **Keep the two domains apart (her rule, 2026-12-28).** The document is the editing domain, and `cc` is the runtime. One transform with a fixed order is between them (`modules/GraphDocument/README.md`). I wanted
+   to change the runtime for a need of the editor, and she caught it: "It's the same philosophy we already wrote `cc` for, you goofball!" Ask first whether the UI layer can do it.
+3. **Do not design or touch the store ("The Truth").** She has no time for it now. It matters when there is a real game editor with saved levels and asset types.
+4. **Explain each round in plain English** (she asked on 2026-12-26): what was wrong, what it does now, what she would notice. No type names first. She likes compile-time invariants
+   (`k_IsLegalMove`), and does not mind some more lines for them.
+
+**Waiting, not lost:**
+
+- Tectonics: `docs/content-compiler-tectonics-plan.md`, with four questions for her. Check it against the new PlanetGen code first ("Corrections" at its end).
+- Section 7, step F (graphs that grow while they run): design only, until planet tiles need it. The noise editor does not.
+- **Split `src/Executor.cpp`** (about 1,800 lines; her note, not a priority). Seams: the life of results and recipes (unused list, writes, sweep, commits), the start of runs (memory
+  queue, `runNode`), and `Root`.
+- **For the owners of the `planet.*` kinds:** the climate kinds boot a device, but look like CPU kinds. They must state `GpuUsage` before one of them is stored on disk. Not sent.
+
+**Rules of thumb from the last rounds**
+
+- A new state of a row: add the struct with `IsUnfinished` and `Shown`, add it to the variant in `RowState`, and add its moves to `k_IsLegalMove`.
+- An app keeps the `IngestResult` while its graph is open. Without it, the recipes and the commits of the graph end.
+- NoiseLab calls `CheckMemory`. It keeps unsaved work with `graphdoc::RecoveryFolder`, and not with `GraphAutosave`.
 
 ### Who does what
 
@@ -64,9 +96,12 @@ Do not copy those documents here. `docs/audit.md` gets one pointer line per sess
 
 ### In the tree
 
-- Committed: stop and progress (`d2072960`), the store on disk (`e6dbed42`), the GPU memory budget (`3098f216`), memory stated from the inputs, `Quality` removed and
-  the commit gap fixed (`b4060cfc`). No real kind uses any of them yet.
-- Committed: section 9, parts 1 to 4 (`b33ea57a`). The payload tags (`7730f310`). Not committed: section 9, parts 5 and 6 (she staged the pressure half).
+- **All `cc` work is committed on `workstream1`.** Section 7: `f10b9e66` (A and B), `cf28d1e7` (`CancelTrigger`), `0a882c71` and `f2b2709e` (states as types), `7bf79e7f` (C), `310bbd4a` (D),
+  `e424e3e4` (a commit ends with its graph, `Root::Take`). `workstream0` was merged in `07288a94`. `master` has everything up to `5ae8bfbb`.
+- Another message to the Loom agent needs her word.
+- **Branches (2026-12-28):** each machine has one. All agents on this laptop use `workstream1`; BARKBOX uses `workstream0`. She merges both into `master`. The laptop sessions share this
+  checkout, so one build runs in a tree at a time.
+- `docs/` is ignored by git. Plans that live for a short time, such as `content-compiler-tectonics-plan.md`, stay out of git on purpose. Do not ask her to add them.
 - `third_party/slang/` is untracked and not mine. Leave it out of a commit.
 
 ### Committed on 2026-12-26 (`20fbd933`, documents and scripts in `03d4cc91`)
@@ -82,8 +117,12 @@ bad `cc.Source` node in a graph file, the root that keeps its outputs after its 
 | Source files | `cc.Source`, `SourceTable`, `Artifact::ReadBytes`, `"file"` in graph files. The key is the hash of the contents. |
 | `WorkerThreads` | In `foundation/async`: `co_await workers.Run(work)`, no lock. `Executor::UseWorkers`, `Context::Workers`. |
 
-**Last results**, on the merged code (clang-cl Debug, `build/ninja-clang-cl`, zero validation messages): `content_compiler_tests` 229, `foundation_tests` 398, `agent_tools_tests` 68, `loom_tests` 380,
-`planet_patch_tests` 26, `ContentGpuTest` eight scenarios, the climate kinds test. **MSVC was not run, and Release was not run.**
+**Results with steps 1 to 3 of section 11 and the clean-up** (2026-12-28, clang-cl Debug, zero validation messages): `content_compiler_tests` 286, `foundation_tests` 414, `graph_document_tests` 41, `planet_patch_tests` 29,
+`ContentGpuTest` sixteen scenarios, `NoiseKindsTest` 49 nodes (25 planted faults, all caught). MSVC was not run.
+
+**Results before that** (2026-12-28, clang-cl Debug, `build/ninja-clang-cl`, zero validation messages). On `e424e3e4`: `content_compiler_tests` 286, `foundation_tests` 414, `planet_patch_tests` 29,
+`ContentGpuTest` fourteen scenarios, the climate kinds test. After `CancelTrigger`: `loom_tests` 383, `rhi_system_tests` 69, `LoomImageTest`, `LoomComputeTest`, `LoomDrawTest`, `LoomMeshTest`.
+**MSVC and Release were not run.** No test covers: a node that waits until its inputs are triggered, the wait for all programs at the end of `GpuBatch`, a lost device.
 
 ### Built before, committed
 
@@ -111,10 +150,10 @@ Keys (encoding version 2), recipes, ingestion, several outputs per kind, the exe
   `PlanetConstants`, not from the descriptor (`planetgen-descriptor-plan.md`, item 4). `planet.ClimateTile` boots a device and solves a whole climate for each tile.
 - **The store:** a kind that starts a program which writes its own file pays for a second copy (1.8 GB at order 9), and nothing was timed. The names have no
   user interface. Nothing marks a result of an older program yet.
-- **The memory budget:** no kind states memory yet, and no app sets the budget. `ResourceContext::MemoryBudgets()` has the live numbers (the README says how to use
-  them), so no request to RhiResources is needed.
+- **The memory budget:** only the GPU field kinds state it. Both default budgets come from the machine, so an app need not set one.
 - **RAM and disk:** committed results that are not on disk stay in RAM: about 19 MB for each committed erosion patch and 12.6 MB for a climate
   sphere of order 8 (computed from the sizes, not measured). All `planet.*` kinds are `MemoryOnly`. `StoreUse::Disk` on them would end that; it is Neon's and PlanetGen's code.
+- **GPU:** no test for a lost device, or for the teardown of two programs that wait for each other.
 - **Large:** no CPU to GPU edge. Artifacts have no domain (a sphere field is stored as N x 1). No variable count of
   inputs. No early cutoff, no verify mode, no store of authored graphs. Noise mode A and B are not kinds yet.
 
@@ -125,6 +164,7 @@ Keys (encoding version 2), recipes, ingestion, several outputs per kind, the exe
   `PendingValue()` and then stops blocks every destroy in the context. Report `LastSubmit().Value`.
 - **A GPU test that passes can pass by luck.** Block the queue with a submit that waits on a timeline of the CPU (scenario 8 of `ContentGpuTest`). I explained one
   uncaught fault wrongly before I did that.
+- **`Executor::Idle()` is true while runs wait for memory.** It is made for the teardown. To know that a graph is done, look at the state of each root.
 - **Started runs finish**, except for a kind that is `StopUse::StopsEarly`.
 - **`HoldsFrame` can miss** a bad destroy in the batch that the running `Tick` resumes now. It never reports a good one.
   The assert itself has no test, because a Debug assert opens a dialog.
@@ -140,6 +180,26 @@ Keys (encoding version 2), recipes, ingestion, several outputs per kind, the exe
   that drops them (or a layout check in Loom) can catch it. Loom's README says the same of image layouts.
 - **Another agent's CMake edits make my tree configure again** and rebuild Lodestone's Slang (390 steps, about 10
   minutes per build). Check `git status` for root or `third_party` CMake edits before a fault loop.
+
+**Scripts of this role** are in `docs/agent-scripts/cc/` (ignored by git):
+
+- `shard.ps1 -only graph_document`: one of the sharded suites.
+- `all.ps1`: `content_compiler_tests`, `foundation_tests` and `graph_document_tests` in shards, `planet_patch_tests` and `ContentGpuTest`, all at once, with a count of validation messages. About 10 to 20 s.
+  A leftover `GTEST_TOTAL_SHARDS` makes a run skip tests and still exit 0: check the counts.
+- `noise.ps1 [-Gallery <folder>]` builds and runs `NoiseKindsTest`, and `noise_sheet.py` makes a picture of the gallery (`py -3.13`, which has numpy and Pillow).
+- `faults.cmd core|store|commit|document|noise [up to 9 names]`: planted faults. It compiles a changed copy of one file outside the tree, and links it in front of the built libraries. Build the tree first.
+  The whole `core` set takes 5 minutes: name only the faults that a change can affect. A name that starts with `t_` in `core` must not compile. Known to pass: `b_order_ignored`, `b_no_wait_at_the_end`.
+- **The laptop has a slow mode** (about five times slower, probably its power profile). `planet_patch_tests` takes 3.5 s in the fast one and 19 s in the slow one. Look at that number before you
+  look for a regression.
+- `lab.ps1 [-Name x] [-Frames n] [-NoBuild] [-Extra ...]`: builds and runs NoiseLab in a window and prints the path of the capture. `lab-stress.ps1 [-Rounds n] [-Edits n]`: random edits beside `ImGuiTest --stress`, and a comparison of the pictures.
+- `lab-files.ps1`: drives a real NoiseLab window with messages: crash, restore, close, save, the shortcuts, the Open dialog (40 s). `units.ps1 [-Only platform_system]`: the small suites at once.
+- `faults.cmd lab [names]`: canvas, Inspector, menu, edits, and the readers of `GpuBatch` (30 faults, 40 s). `faults.cmd retire`: NoiseLab with a held GPU, for the order in which images go (40 s, run it twice; it opens windows).
+- `wire-edit/`: the measurement of section 11, step 1. `both.ps1 <out folder>` compiles `measure.cpp` in Release and Debug beside the tree (5 s). Run `measure.exe` alone: GPU timings disturb each other.
+  `MEASURE_PLANT=1` with `MEASURE_VALIDATE=1` must print a validation message. That works in Debug only: Release has no validation.
+- `build-release.cmd <targets>`: as `cc-build.cmd`, in Release.
+- `edlib.py`: `edit(path, [(old, new)])`, exactly one match each, for LF and CRLF files.
+- Climate: `planet_climate_tests.exe --gtest_filter=PlanetClimateM4.ContentCompilerClimateKindsRun`, from its own folder.
+- Web: `/d/emsdk/upstream/emscripten/em++ -std=c++23 -msimd128 -Wall -Ifoundation/include -Imodules/ContentCompiler/include -Imodules/ContentCompiler/src <file> -c`.
 
 **Build and test.** `docs/agent-scripts/cc-build.cmd <targets>` builds Debug in `build/ninja-clang-cl`, and `cc-run.ps1` runs several test programs at once and
 counts validation messages.
@@ -161,6 +221,25 @@ counts validation messages.
 
 ## 5. Log
 
+- **2026-12-28, NoiseLab step 3.** The format, `DocumentFile`, `RecoveryFolder`, file dialogs, the bar and the questions. **Tests with simulated input did not see that a real window took no input after 1024 events: drive the real window too.** A test with 1000
+  nodes found an 86 s load. No MSVC or Release build.
+
+- **2026-12-28, NoiseLab step 2 and a review.** The review found that rule 2 of the previews was broken: `ResourceContext::Tick` reads four values, and the app's came after those of the batch. My note "no fault proves this" was the sign,
+  and I had left it. **When no fault can break a rule, first check that the rule holds.** I did not take one advice (an empty `Ready` once the work is finished): that wait is the only GPU dependency. Every fault of `lab` was caught.
+
+- **2026-12-28 (end of step 1).** All suites pass in Debug, NoiseLab builds in Release, OceanFft builds and was not run. She staged it, and liked the previews: she has not seen a node graph do that so easily, in UE5 or Slipspace. Compacted at her request before step 2.
+- **2026-12-28 (night, the app).** Step 4, part 1: `NodeCanvas` in EditorUi (17 tests, five planted faults caught), `AppImages` in `imgui_loom`, `GraphSettings`, and `applications/NoiseLab` with live previews. Found an old race in `imgui_loom`: it took a ticket for a submitted upload. She said that all agents share `ImGuiModule`, and was very happy about previews on each node.
+- **2026-12-28 (after the reinit).** Read the clean-up of the other agent against her explanation. All suites pass. `NoiseKindsTest` did not compile with the new `Nodes()` (not on that agent's list of tests): fixed. Rewrote the document faults for the delta undo: two of them found a gap in the tests, and one new test closes both. `d_merge_never` passes on purpose (it costs memory only). Wrote the plan for the app.
+- **2026-12-28 (late).** Steps 2 and 3 of section 11 built, and committed by her as `2a88c316` and `ca05306a`. Compacted at her request before the app, while the source tree had other changes in it.
+- **2026-12-28 (night).** Read everything after the compaction; git agreed with this file. Measured step 1 of section 11, and changed no engine code in that part. Then, on her word: the cleanup of old programs, `modules/GraphDocument`, and the noise kernels and kinds. My reference was wrong once (Jordan), and not the shader. The numbers weaken my speed argument and leave the others. Found that the
+  noise kernels do not cook. She pointed me to Lodestone's `USAGE.md`, because the Loom agent made many mistakes with it.
+- **2026-12-28 (evening).** Section 7 is done except E and F. Talked about what comes next: she chose noise graphs before tectonics, and asked for this plan (section 11). Compacted at her request.
+- **2026-12-28 (merge).** Merged `workstream0` on her word while she reviews steps A and B. All suites pass, and the merge changed one line of `cc`: the store asks for plain files. `git stash push`
+  with paths fails halfway here, because `docs` is ignored: the stash is complete, but the files stay and are staged. Compare them with the stash, then restore those paths from HEAD.
+- **2026-12-28.** Built steps A and B of section 10. The crash was seen in a test before the fix. Found on the way: an image that two programs share was freed too early, and a failed
+  pass stayed triggered in Loom. She asked for Loom errors in one package at the end of the turn; there was one, a missing call and not an error. Sent on her word. Compacted while she waits for that work and the merge.
+- **2026-12-28.** Read everything again after the compaction. All work of the last round is committed and merged. Built nothing. She chose section 7 before tectonics, and the default for driver changes. Found by reading: the tectonics plan would get no
+  checkpoint from the last segment, and its main promise needs options per segment (the plan, "Corrections"). No app runs an `Executor` or a `GpuBatch` today.
 - **2026-12-27.** Wrote the tectonics plan and section 10. She asked whether section 7 should come first, and whether we both got distracted: the order "tectonics, then the GPU items"
   was mine in "Resume here", and I followed it without asking again. Compacted at her request.
 - **2026-12-27.** Built parts 5 and 6 of section 9. The save tests found two faults in the JSON code of `foundation` that would have damaged saved graphs (`HISTORY.md`,
@@ -430,18 +509,183 @@ CPU cache sizes (her idea, for non-temporal stores in SIMD kernels) are easy to 
 
 ---
 
-## 10. What is left of section 7: the order that I propose (2026-12-27, not reviewed)
+## 10. What is left of section 7: the order (all of it before tectonics, her decision of 2026-12-28)
 
-Done: item 6 (`Quality`) and the tags of item 2. The rest, with the ones that give wrong results first:
+Done: item 6 (`Quality`), the tags of item 2, and steps A and B below (2026-12-28; `HISTORY.md`, CC-EXEC-09, CC-GPU-04, CC-GPU-05). The rest, with the ones that give wrong results first:
 
 | Step | What | Why here |
 |---|---|---|
 | A | **The crash with two equal GPU nodes** (section 8, item 1), and the same recipe in two programs. First a test that crashes: it was found by reading and never seen. | The only known crash |
 | B | **Item 3, a `Recorded` state.** A GPU run counts as done when it is recorded. If the GPU fails later, `cc` still says "succeeded". With it: GPU field kinds must state their memory, and the memory stays held until the GPU has finished. | Wrong results that look right. Do it with A: both change how `GpuBatch` maps recipes to nodes |
-| C | **Item 4, recipes of a scrub are never freed.** Slot reuse with generations. The open rule: who holds a `RecipeId` (`IngestResult` has ids and no count). | A slow leak, and we just built the alarm for leaks. Touches every table that uses the id as an index |
-| D | **Item 7, the store.** An index in memory in place of a scan of the folder after each write. `LruCache` limits a count of entries, and the store needs bytes and pins. Also compare the card and driver (`Origin`) for GPU results. | The tectonics store needs the second half |
+| C | **Done 2026-12-28** (`HISTORY.md`, CC-EXEC-11). Item 4, recipes of a scrub are freed. | |
+| D | **Done 2026-12-28** (`HISTORY.md`, CC-STORE-03 to 05). Item 7: the index of the store, compression, the card and driver in the key. | |
 | E | **Item 1, GPU islands,** CPU to GPU edges, and `GpuImageShape` for real formats, mips, layers, buffers and sampled reads. | A large design. It needs a talk with her first, and noise graphs as the consumer |
 | F | **Item 5, graphs that grow while they run.** | Design only, until planet tiles need it. Rule: if two ways to expand can give other bits, the choice is in the key |
 
-**My pick: A to D, then tectonics, then E and F.** Tectonics is a CPU kind that starts a program, so it needs nothing from E and F, and a real user will teach us more about them
-than a design without one. If she wants all of section 7 first, the order stays the same.
+**E is now part of the noise graph editor (section 11, steps 1 and 5). F waits for planet tiles.** Tectonics comes after the editor.
+No app runs an `Executor` or a `GpuBatch` today (checked 2026-12-28), so only tests reach this code.
+
+### Results of another card or driver (part of D)
+
+**Her decision (2026-12-28):** a flag on content that is built with the GPU, for engineers and not for users. The default is to make it again after a driver change. A kind can opt out.
+
+**The rule, decided 2026-12-28:** make a result again when the old data can be *wrong*. Keep it when it is only *not repeatable*. Planets opt out: a run on a new driver gives another
+planet and not a more correct one, and a kept checkpoint is still a valid start. Two different cards never share a result. She called it "the correct path", and was glad that planets
+showed this case before the opposite became an invariant.
+
+**How it is built (she agreed, 2026-12-28):** the driver is in the recipe key of the kinds that keep the default, and the store compares nothing.
+
+- Everything below such a result misses too, CPU kinds included. A comparison in the store would leave those old.
+- An old result keeps its own key. So a new run cannot overwrite a file that has a name, and a return to the old driver finds the old results.
+- The card is in the key of every GPU kind, with or without the flag (`content-compiler-long-runs.md`: never share a key between two cards).
+
+---
+
+## 11. The noise graph editor: the plan (agreed with the author, 2026-12-28)
+
+**Goal.** A small app in which she builds a noise graph from nodes, over `cc`, and sees each node live. It is the first real user of `cc`, and it brings tests for graphs that are built and
+edited at runtime.
+
+**Decided by her**
+
+- Noise graphs before tectonics. PlanetGen still changes too much.
+- No store ("The Truth") in the near term. Undo is local to the graph document, so that a store can replace it later (first with snapshots, and with deltas since the clean-up of 2026-12-28).
+- We write the canvas and the wiring ourselves, and iterate on them locally for a good while. No node editor library.
+
+### What exists (checked 2026-12-28, by reading)
+
+| Part | State |
+|---|---|
+| Noise shaders (`assets/shaders/compute/Noise`, its README, `docs/noise-shaders-agent.md`) | A good library. Kernels for one node exist only for the sources: `NoiseBasisCS`, `NoiseFractalCS`, `NoiseCellularCS`. They write `float4` (value, gradient) to a **buffer** over a `PlaneGrid`. `cc` fields are `R32Float` images. |
+| Kernels for add, mix, curve, select and the other value nodes | None. The node types exist (`NodesValue.slang`), but only for a fused graph. |
+| C++ kinds for noise | None. |
+| Parameter panel | Almost free: each kind has a reflected `Params`, and `EditorUi`'s `Inspector` draws those and sends `EditProposal`s (`Preview` while dragging, `Commit` at the release: `Transient` and `Committed`). |
+| Saving | `GraphAutosave`, `WriteGraphJson`. They accept unfinished graphs. Node positions have no place in the file yet. |
+| Canvas | None. "The graph canvas" is one line in `docs/editor-agent.md`. |
+
+### Three problems that an editor meets at once
+
+1. **One loose node stops everything.** `Ingest` refuses the whole graph if one required slot is open, and a new node always starts like that. Needed: run the complete part, and mark the
+   nodes that are not complete and everything below them, with the reason for each.
+2. **Each new wire rebuilds the GPU side.** `GpuBatch` has one Loom graph for each graph shape, and it is never removed. My direction: **one small reusable program for each kind of node**, so a wire
+   only decides which image goes in. That is the first half of step E. It should also remove most of the special cases for equal nodes and shared recipes, and it lets CPU and GPU nodes mix.
+   The price: more and smaller submits. Loom orders passes by row, so a chain of nodes needs one submit for each level. **Measure both before the change.**
+3. **Warp does not fit "one texture for each node".** It asks its input for values at moved positions, also outside of the texture. It needs sampled images with a border. Not in the first version.
+
+### The order
+
+1. **Done 2026-12-28, with another result: see "Step 1: the numbers".** Measure, then change `GpuBatch`. The time of `AddProgram` for a wire edit (5, 20, 100 nodes), against the time of one submit for each level. If the numbers agree with the direction: programs by
+   kind. All scenarios of `ContentGpuTest` must still pass. Show her the numbers before the change.
+2. **Done 2026-12-28:** `modules/GraphDocument`. **A graph document with no UI.** Add, remove, connect, disconnect, set a parameter, undo, redo. It gives `cc` the part that is complete, and the reasons for the rest. **The test that she wants:** thousands
+   of random edits, and after each group the results must equal those of the same graph built from scratch in a new session. Include edits while runs are in progress.
+3. **Done 2026-12-28:** `noise_kinds` in `modules/NoiseGraph` (21 kinds), and `NoiseKindsTest`. **The first noise kinds,** and the kernels that are missing. `R32Float` output. Test against the CPU kinds or the numbers in the noise README.
+4. **The app:** canvas, inspector, a live preview on each node (a color map pass to a format that ImGui can show), autosave, `CheckMemory` once a second.
+5. **Warp,** with the second half of step E: sampled reads, borders, real formats and mips.
+
+Graphs that grow while they run (step F) are not needed for any of this.
+
+### Step 1: the numbers (2026-12-28)
+
+Release, no validation, 512 x 512 images, the three toy field kinds, a root on every node, medians of 25, two runs that agree. Every last image was checked. The reusable programs were driven
+directly, without the executor (it adds about 0.1 ms for 100 nodes).
+
+| Case | Today | Reusable, per kind, 16 lanes | Reusable, one graph for all kinds |
+|---|---|---|---|
+| One wire, one node runs again: 5, 20, 100 nodes | 1.5, 1.6, 2.4 ms | 0.1 ms, any size | 0.1 ms |
+| of that, `AddProgram` on the calling thread | 0.14, 0.18, 0.4 ms (**Debug: 1.8, 6, 27 ms**) | 0 | 0 |
+| All of 100 nodes in 7 levels, no new wire | 0.8 to 0.9 ms, 1 submit | 0.9 ms, 13 submits | 0.75 to 0.8 ms, 7 submits |
+| All of a chain of 100 | 0.9 to 1.2 ms, 1 submit | 3.7 ms with 2 frame slots | 2.2 ms with 16 slots, 2.8 ms with 4 |
+
+- Most of today's 1.5 ms is the wait for the new program's shader objects, on Loom's thread. Real noise shaders cost more: `NoiseCellularCS` 1.7 ms and the fused sample graph 12 ms, for each create, also when
+  the same shader was made just before.
+- Each program that stays takes about 0.4 MB (20 and 100 nodes) and makes each later `Tick` slower: 31 programs of 100 nodes take 0.05 to 0.07 ms idle.
+- One submit costs 0.01 to 0.02 ms of CPU.
+- **Speed alone is not a reason in Release.** The premise "a wire rebuild is expensive" was mine and was too strong. The reasons are the programs that pile up, the special cases (equal nodes, shared recipes),
+  CPU and GPU nodes in one graph, and Debug.
+- Debug numbers of the reusable programs are not usable: the laptop changed its speed during that run.
+
+**What we did (her decision, 2026-12-28):** `GpuBatch` keeps one program for each graph shape, and removes the ones that are no longer used (`HISTORY.md`, CC-GPU-07). She wants the faster backend too, later, as a job
+of its own. **My plan for it, when it comes:** a program for each kind, with 16 lanes (that many nodes of the kind in one submit), made when the kind is first used. The one graph for all kinds is only 0.15 ms faster, and must make
+the shaders of every kind at the start. **The trap:** `Tick` must not block, and a level needs a free frame slot. So use about 16 slots, and continue a long chain in the next frame.
+
+### The noise kernels did not cook with today's Lodestone (found and fixed 2026-12-28: one module for each rule)
+
+`noise_shaders` fails with `HostTypeLayoutConflict`: `NoiseKernels.slang` has `Fractal<BASIS, RULE>` in a `ParameterBlock`, so the block has another layout for each rule. Lodestone refuses that on purpose (its tests
+expect it): a struct that the host fills has one layout for each module. It is our use of the axes and not a fault of Lodestone. Two ways out: a small module for each rule, with `BASIS` as the only axis (this fits "one
+`cc` kind for each rule"), or one parameter struct for all rules. `NoiseCellularKernels` and `NoiseSampleGraph` cook. Read `../Lodestone/USAGE.md` (sections 1.4, 1.8 and 1.9) before a new kernel.
+
+### Step 4: where to start
+
+- **Part 1 is built (2026-12-28), not committed:** the canvas, live previews, drag, wire, delete, undo. Read `applications/NoiseLab/README.md`. **Next, part 2:** a menu that adds nodes (`MenuRequest` arrives already), and the Inspector on the selected node. It needs `TypeInfo` and a copy that can be
+  written from `cc::ParamsBox`: she said yes to that. Hide the `Grid` of each source there, because the document has one area. **Part 3:** save and load with positions, autosave. `CheckMemory` runs already.
+- **She said yes to small windows and captures for this app** (2026-12-28). `lab.ps1` builds, runs and captures. `lab-stress.ps1` compares pictures after random edits. Look at the capture yourself each time.
+- **Subgraphs, comments and reroute points: not now.** "A literal can of worms."
+- **A rough first version on the screen early**, so that she can react to the look before it is polished. Then small steps, each with a picture.
+- **The canvas goes into `modules/EditorUi` (her decision, 2026-12-28).** She lets me change that module as I see fit for this. Node graphs will come again, and this is only the first version, so it must generalize. This replaces every line in this file that
+  puts the canvas in a target of its own. The canvas knows no `cc`, no `GraphDocument` and no noise: it reads a flat description of nodes, pins and wires, and it returns edits. An adapter in the app joins it to the document. Same rule as the `Inspector` (`docs/editor-api-spec.md`, E7).
+- **Read before UI work:** `D:\docparse-storage\notes\2026-12-26-editorui-design-polish.md` (local on the laptop). Her four decisions: a hairline only below value fields, neutral fills with the tint only on the thumb, sentence case with full words, icons drawn with `ImDrawList`.
+  No raw `ImGui::Button` or `Checkbox` in an app. **The UI goes through ColorPipe's composite, as in OceanFft:** PlanetStartEditor drew it straight to the swapchain, and that made it much too bright.
+- **What it is made of:** `GraphDocument` (edits, undo, `CheckWire` during a drag), `LiveGraph` with `GpuGraphBinder`, `noise_kinds` (cook `NOISE_NODE_SHADER_MODULES` into the bundle), and `EditorUi`'s `Inspector` for the parameters.
+  `NoiseKindsTest` has a small complete example of all of it except the UI.
+- **What it needs that does not exist:** the canvas (in `modules/EditorUi`), a preview (a color map pass from `R32Float` to a format that ImGui shows), and save and load of a document with positions.
+- **An image that the viewer still reads (solved by reading, not tested):** the app registers the timeline of its own graph with `RegisterConsumerTimeline`, and gives its pending value to `ResourceContext::Tick`. `GpuBatch` destroys with `DestroyResource(image)`, which
+  waits for every registered timeline. No change in `cc`.
+- **ImGui on Loom has 64 texture slots** (`Texture2D[64]`), fonts included. So the previews of all nodes go into one atlas image, and not into a texture for each node.
+  **`imgui_loom::Renderer` can only show textures that ImGui made** (fonts). Every slot is made in `createTexture`. It needs a small addition: a slot for an image of the app.
+- **The Inspector needs more from `cc::ParamsBox`:** the `TypeInfo` of the parameters, and a copy that can be written. `ParamsBox` has only `Data()` (const) and a type name. A small addition, for step 2 of the app.
+- **My proposal for her:** one size and area for the whole document, as a setting that `ExtractRuntimePart` writes into each source node.
+- **Not run in step 3:** the WGSL cook (`assets/scripts/cook_noise_wgsl.ps1`), MSVC and Release.
+
+### Open, ask her when the step comes
+
+- **One area for the whole graph.** Each source node has its own size, origin and extent now, and two inputs of one node must have the same size. An editor wants one area for the document. It belongs in the editing domain: a
+  setting of the document that `ExtractRuntimePart` writes into each source node. Decide with her in step 4.
+- **She gave the noise kernels to the agent** (2026-12-28): she has written them half a dozen times, and shipped simplex gradient noise in Halo Infinite, to push particles around in a random vector field.
+- **The look of the canvas.** I write it, on `EditorUi` and its theme: previews inside nodes, zoom, tests with no window. Read `docs/editor-ui-direction.md` first (her words on what must not hurt to
+  look at), and show her a picture early. It goes in `modules/EditorUi`, with her yes (see "Step 4").
+- **The names** of the app and of the document module. `NoiseLab`, `GraphDocument` and `graphdoc` are only my working names.
+- **What `modules/GraphDocument` does not do yet** (its README, "Not Yet"): save and load with positions, `cc.Source` nodes, and roots only for the nodes that are visible. Step 4 needs the first one.
+
+### Rules that apply
+
+- Ask before a windowed app or a long GPU run: she uses the same GPU. Headless and short is fine.
+- `third_party/imgui` changes only with her yes.
+- The authored graph is never the runtime graph: the document is authored data, and `cc` gets a copy through `Ingest`.
+
+---
+
+## 12. The path to the `complexplanet` demo (her request, 2026-12-28; a plan, nothing is built)
+
+**Goal.** libnoise's `complexplanet` as a NoiseLab graph: a whole planet, and any place on it at high resolution.
+
+**Why (her words, 2026-12-28).** "I really love complexplanet as an ancient demo of the oldschool procedural noise approach." Ebert et al., *Texturing and Modeling: A Procedural Approach*, "has been on my desk forever". PlanetGen shows
+planets from simulation (tectonics, erosion, ecosystems). This demo is "a contrasting approach, to show it's strength and weaknesses (for one, it's far faster, and can scale far better as you noted)".
+
+**Decided by her:** the structure of `complexplanet` with our better noise, and not its exact look. So libnoise's output is a reference for the character of each group, not a target to match.
+
+**Her own planet from `complexplanet`:** `docs/reference/complexplanet-by-the-author.jpg` (2000 x 1000, equirectangular). It is the reference for the character of the continents: ribbons of land around flooded basins, island
+chains, wide shelves, small bright highlands. "i think this is so fun, and so cool".
+
+**The contrast is part of the demo.** Compare both planets on the same terms: time to a first globe, time per tile, bytes stored, finest detail, hypsometry (elevation histogram), and drainage. The expected weakness of noise is
+drainage: a point evaluated alone does not know what is upstream, so rivers do not connect. Show that plainly. PlanetGen's side is read-only for this role; ask her before using its output.
+
+**Do we need batches or streaming? My answer: tiles made on demand, and no giant image.** Earth at 10 m a texel is about 5e12 texels, 20 TB as R32F. At 1 m it is 100 times that. A noise planet has no
+data to stream: each tile can be computed again from the graph and its address. So: evaluate only the visible tiles, at the level that the view needs, with a budget and a cache. The disk store is for tiles that are
+slow or baked. Batches are needed only inside a frame (many small tiles in one dispatch), and for an offline export.
+
+**What is there:** nearly all node kinds (section 11), deduplication (this is libnoise's `Cache`), memory budgets, the disk store, HEALPix patches and float-safe offsets (`PlanetGeo`, `ddHealpix`), `cc`'s states and cancel.
+**What is missing:** turbulence and warp (12 uses), a sphere domain (all sources sample the plane z = 0), subgraphs or another way to handle about 100 nodes, save and load, and a request for a tile.
+
+**The order**
+1. NoiseLab step 3: save, load, autosave. A graph of 100 nodes must not be lost.
+2. **A domain in place of `GridArea`:** plane, or a patch of the sphere (HEALPix face, level, x, y), evaluated in 3D. The graph's settings already write the area into each source, so nodes do not change. Test: the edges of two
+   neighbour patches are equal, and a child patch equals its parent at shared points.
+3. **Warp by position, not by image.** At tile edges a sampled image needs a border of unknown width, and nested turbulence makes it grow. If the source gets moved positions (a position field as an input), a tile needs no
+   neighbour. This changes section 11, step 5: try this first.
+4. Port `complexplanet` as a file, group by group (continents, terrain types, mountains, hills, plains, badlands, rivers), with our bases and rules. Compare each group with libnoise's by eye and by its elevation histogram.
+5. The globe: patches of one level in a view, then a quadtree with a budget (the visible set, the parent shown until the child is ready, cancel of tiles that left the view).
+6. Fused shaders (mode B) for tiles: 100 passes and 100 images for each tile are too many. The editor keeps one pass for each node; a finished graph is cooked to one kernel.
+
+**Risks to measure first:** float precision (32-bit positions on a unit sphere end near 0.5 m on Earth, so deep octaves need the integer cell and the fraction apart); the cost of about 100 nodes a tile; the cook time of a fused graph.
+
+**Questions for her:** Is the demo a globe to fly around, or a map with a zoom? Which finest texel size?

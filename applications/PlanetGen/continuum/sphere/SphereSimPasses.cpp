@@ -33,6 +33,7 @@ namespace continuum::sphere::detail
             pass.BindFrameStart("ThicknessIn", ThicknessKey);
             pass.BindFrameStart("TraitIn", TraitKey);
             pass.BindFrameStart("DamageIn", DamageKey);
+            pass.BindFrameStart("MaficIn", MaficKey);
             pass.BindFrameStart("EdotIn", EdotKey);
             pass.DispatchThreads(cfg.CellCount, 1, 1);
         });
@@ -71,6 +72,7 @@ namespace continuum::sphere::detail
             pass.Shader("ContinuumSphere", "UpdateEdotCS");
             pass.BindByName(sc::UpdateEdotCS::Bindings);
             pass.BindFrameStart("ThicknessIn", ThicknessKey);
+            pass.BindFrameStart("MaficIn", MaficKey);
             pass.Bind("SmoothIn", smoothRing.Last());
             pass.DispatchThreads(cfg.CellCount, 1, 1);
         });

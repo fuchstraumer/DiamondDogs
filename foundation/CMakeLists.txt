@@ -79,6 +79,8 @@ endif()
 # only a Win32 source exists today; another platform adds one source file beside it
 if(WIN32)
     set(foundation_io_source_files
+        "include/io/FileStorage.hpp"
+        "src/io/FileStorageWin32.cpp"
         "include/io/MappedFile.hpp"
         "src/io/MappedFileWin32.cpp"
         "include/io/UserFolders.hpp"
@@ -87,7 +89,9 @@ if(WIN32)
         "include/process/ChildProcess.hpp"
         "src/process/ChildProcessWin32.cpp"
         "include/process/CrashReport.hpp"
-        "src/process/CrashReportWin32.cpp")
+        "src/process/CrashReportWin32.cpp"
+        "include/process/ProcessIdentity.hpp"
+        "src/process/ProcessIdentityWin32.cpp")
 else()
     set(foundation_io_source_files)
     set(foundation_process_source_files)
@@ -115,7 +119,8 @@ set(foundation_containers_source_files
     "include/containers/LruCache.hpp"
     "include/containers/mwsrQueue.hpp"
     "include/containers/RingAllocator.hpp"
-    "include/containers/SmallVector.hpp")
+    "include/containers/SmallVector.hpp"
+    "include/containers/SpscRing.hpp")
 
 if(NOT EMSCRIPTEN)
     set(threading_source_files

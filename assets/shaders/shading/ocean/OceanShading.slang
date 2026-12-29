@@ -349,8 +349,8 @@ public struct OceanSurfaceGBufferOutput
     public float2 SceneMotion : SV_Target3;
 };
 
-[shader("fragment")]
-OceanSurfaceGBufferOutput OceanSurfaceGBufferFS(OceanSurfaceVaryings input)
+// a draw takes all of its stages from one module, so OceanSurfaceMesh has a fragment entry point that calls this too
+public OceanSurfaceGBufferOutput EvaluateOceanSurfaceGBuffer(OceanSurfaceVaryings input)
 {
     const float3 worldPos = SurfaceWorldPosition(input.SurfaceXZ, float3(input.Displacement.xyz));
     const float viewDistance = length(worldPos - View.CameraPositionTime.xyz);
@@ -464,4 +464,10 @@ OceanSurfaceGBufferOutput OceanSurfaceGBufferFS(OceanSurfaceVaryings input)
     output.GBufferMotionFoamAlbedo = float4(motionUv.x, motionUv.y, material.NormalXY.x, material.NormalXY.y);
     output.SceneMotion = motionUv;
     return output;
+}
+
+[shader("fragment")]
+OceanSurfaceGBufferOutput OceanSurfaceGBufferFS(OceanSurfaceVaryings input)
+{
+    return EvaluateOceanSurfaceGBuffer(input);
 }

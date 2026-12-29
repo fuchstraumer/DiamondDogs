@@ -96,10 +96,10 @@ namespace ocean
 
                     const auto meshDraw = [&declaration](loom::DrawBuilder& pass)
                     {
-                        pass.MeshShaders("OceanRender",
+                        pass.MeshShaders("OceanSurfaceMesh",
                                          "OceanSurfaceAmplification",
                                          "OceanSurfaceMS",
-                                         "OceanSurfaceGBufferFS");
+                                         "OceanSurfaceMeshGBufferFS");
 
                         if (declaration.WaveOps != SurfaceWaveOpsMode::Auto)
                         {

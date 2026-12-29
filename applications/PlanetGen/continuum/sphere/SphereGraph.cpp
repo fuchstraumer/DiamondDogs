@@ -9,6 +9,7 @@
 #include "SphereConstants.hpp"
 #include "SphereGraphCommon.hpp"
 #include "SphereMgBicg.hpp"
+#include "SphereScene.hpp"
 #include "SphereTypes.hpp"
 #include <algorithm>
 #include <array>
@@ -37,10 +38,10 @@ namespace continuum::sphere
             using BufferKey = loom::ResourceKey<loom::Buffer>;
             graph.Import(loom::BufferImportDeclaration{ .Key = ParamsKey, .ByteSize = static_cast<int64_t>(sizeof(UniformsHost)) });
 
-            const auto f1SizedKeys = std::array<BufferKey, 15>
+            const auto f1SizedKeys = std::array<BufferKey, 17>
             {
-                LipKey, ThicknessKey, VolcKey, TraitKey, DamageKey, CrustHeatKey, BasinFillKey, LipDepositKey, BasinTargetKey,
-                ConnectedOceanKey, FlexureOffsetKey, DynamicTopoKey, EdotKey, OceanElevKey, TerraneSeedKey
+                LipKey, ThicknessKey, VolcKey, TraitKey, DamageKey, CrustHeatKey, MaficKey, BasinFillKey, LipDepositKey, BasinTargetKey,
+                ConnectedOceanKey, FlexureOffsetKey, DynamicTopoKey, EdotKey, OceanElevKey, TerraneSeedKey, RiverWearKey
             };
             DeclareSameSizedPersistentBuffers(graph, f1SizedKeys, sizes.CellF1);
 
@@ -104,6 +105,7 @@ namespace continuum::sphere
             DeclarePerFrameBuffer(graph, TraitStage1Key, sizes.CellF1);
             DeclarePerFrameBuffer(graph, DamageStage1Key, sizes.CellF1);
             DeclarePerFrameBuffer(graph, CrustHeatStage1Key, sizes.CellF1);
+            DeclarePerFrameBuffer(graph, MaficStage1Key, sizes.CellF1);
             DeclarePerFrameBuffer(graph, LipStage1Key, sizes.CellF1);
             DeclarePerFrameBuffer(graph, BasinFillStage1Key, sizes.CellF1);
             DeclarePerFrameBuffer(graph, ThicknessScratchKey, sizes.CellF1);
@@ -111,6 +113,7 @@ namespace continuum::sphere
             DeclarePerFrameBuffer(graph, TraitScratchKey, sizes.CellF1);
             DeclarePerFrameBuffer(graph, DamageScratchKey, sizes.CellF1);
             DeclarePerFrameBuffer(graph, CrustHeatScratchKey, sizes.CellF1);
+            DeclarePerFrameBuffer(graph, MaficScratchKey, sizes.CellF1);
             DeclarePerFrameBuffer(graph, LipScratchKey, sizes.CellF1);
             DeclarePerFrameBuffer(graph, BasinFillScratchKey, sizes.CellF1);
             const loom::PingPong<loom::Buffer> smoothRing = DeclarePerFramePingPong(graph, SmoothKey, sizes.CellF2);
@@ -238,7 +241,7 @@ namespace continuum::sphere
         const double kFull = kappaPerS * 1e-6 * k_SecondsPerMy * world.CrustBuoyancy;
         const int32_t channelSubsteps = std::max(
             1,
-            static_cast<int32_t>(std::ceil(scene.Time.StepMy() * kFull / (0.18 * mesh.DxKm * mesh.DxKm))));
+            static_cast<int32_t>(std::ceil(scene.Time.StepMy() * kFull * SoftestRockFlow(scene, options) / (0.18 * mesh.DxKm * mesh.DxKm))));
 
         int32_t flexureSweeps = 0;
 

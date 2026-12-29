@@ -16,6 +16,7 @@ struct ImGuiFontSet;
 
 namespace ocean_loom
 {
+    class AudioPanel;
     class OceanLoomTools;
 
     // A saved arrangement of panels. One today ("Ocean"); the workspace list is a later step
@@ -27,12 +28,12 @@ namespace ocean_loom
     };
 
     // The editor shell over the full-window scene: a pass-through dockspace, the Details panel (the ocean panel), the
-    // Output log, and a command line under the log that runs tool lines. Owns the frame's theme and data colors.
+    // Audio panel, the Output log, and a command line under the log that runs tool lines. Owns the frame's theme and data colors.
     // Frame thread only.
     class OceanShell
     {
     public:
-        OceanShell(const ImGuiFontSet& fonts, OceanPanel& panel, OceanLoomTools& tools);
+        OceanShell(const ImGuiFontSet& fonts, OceanPanel& panel, AudioPanel& audio_panel, OceanLoomTools& tools);
 
         OceanShell(const OceanShell&) = delete;
         OceanShell& operator=(const OceanShell&) = delete;
@@ -60,6 +61,7 @@ namespace ocean_loom
 
         const ImGuiFontSet* fonts;
         OceanPanel* panel;
+        AudioPanel* audioPanel;
         OceanLoomTools* tools;
         dd::ui::UiTheme theme{};
         dd::ui::DataColorRegistry dataColors;

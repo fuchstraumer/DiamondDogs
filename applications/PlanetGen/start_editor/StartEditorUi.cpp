@@ -355,8 +355,10 @@ void StartEditorUi::drawDialsPanel()
                                     "%.2f", "x", 0.1, 2.0, dd.SpeedScale, simTint, d.SpeedScale);
             mChanged |= DrawIntDialRow("##drive_hotspots", "Hotspot plumes", "Number of drifting mantle plumes.",
                                        0, 24, dd.HotspotCount, simTint, d.HotspotCount);
-            mChanged |= DrawDialRow("##hotspot_scale", "Hotspot volume", "Multiplier on oceanic hotspot volcano crust output.",
+            mChanged |= DrawDialRow("##hotspot_scale", "Hotspot volume", "Lava of one hotspot eruption.",
                                     "%.2f", "x", 0.0, 5.0, defaults.HotspotScale, simTint, options.HotspotScale);
+            mChanged |= DrawDialRow("##hotspot_frequency", "Hotspot frequency", "How often hotspots erupt (lower = volcanoes farther apart).",
+                                    "%.2f", "x", 0.1, 5.0, dd.HotspotFrequency, simTint, d.HotspotFrequency);
             mChanged |= DrawIntDialRow("##drive_lips", "Flood basalt traps", "Flood basalt LIP eruptions per convection wave.",
                                        0, 8, dd.LipPerWave, simTint, d.LipPerWave);
 

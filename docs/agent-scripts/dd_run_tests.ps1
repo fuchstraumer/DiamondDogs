@@ -14,7 +14,6 @@ $tests = @(
     @{ Name = "color_pipe_tests"; Path = "$build\unit_tests\color_pipe\$Config\color_pipe_tests.exe"; Args = @("--gtest_brief=1") },
     @{ Name = "ColorPipeTest"; Path = "$build\integration_tests\ColorPipeTest\$Config\ColorPipeTest.exe"; Args = @() },
     @{ Name = "ComputeManifestTest"; Path = "$build\integration_tests\ComputeManifestTest\$Config\ComputeManifestTest.exe"; Args = @() },
-    @{ Name = "OceanFftTest"; Path = "$build\integration_tests\OceanFftTest\$Config\OceanFftTest.exe"; Args = @() },
     @{ Name = "GpuPyramidTest"; Path = "$build\integration_tests\GpuPyramidTest\$Config\GpuPyramidTest.exe"; Args = @() },
     @{ Name = "ColorMathTest"; Path = "$build\integration_tests\ColorMathTest\$Config\ColorMathTest.exe"; Args = @() },
     @{ Name = "ImGuiTest"; Path = "$build\integration_tests\ImGuiTest\$Config\ImGuiTest.exe"; Args = @("--frames=180") },

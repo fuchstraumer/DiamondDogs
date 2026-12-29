@@ -142,6 +142,19 @@ namespace
             Released.push_back(artifact.Value);
         }
 
+        void ForgetRecipe(cc::RecipeId) override
+        {
+        }
+
+        void ReportRunsTo(cc::GpuRunListener*) override
+        {
+        }
+
+        uint64_t AvailableGpuBytes() const override
+        {
+            return 0;
+        }
+
         std::vector<uint32_t> Released;
     };
 
@@ -171,6 +184,7 @@ namespace
         int32_t batchStandIn{ 0 };
         cc::KindRegistry registry;
         cc::RecipeTable recipes;
+        cc::IngestResult openGraph;
     };
 
     float ShownValue(const StopFixture& fixture, const cc::Root& root);
@@ -529,6 +543,7 @@ namespace
             std::abort();
         }
 
+        openGraph = *ingest;
         const std::vector<cc::RecipeId>& ids = ingest->NodeRecipes;
         Number = ids[number];
         Long = ids[longNode];

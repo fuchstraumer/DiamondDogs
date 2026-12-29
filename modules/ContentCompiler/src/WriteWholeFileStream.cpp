@@ -5,6 +5,7 @@
 #include <fstream>
 #include <ios>
 #include <span>
+#include <system_error>
 #include <vector>
 
 namespace cc::detail
@@ -34,6 +35,18 @@ bool WriteWholeFile(const std::filesystem::path& path, uint64_t byte_size, std::
     file.close();
 
     return !file.fail();
+}
+
+void CompressIfPossible(const std::filesystem::path&)
+{
+}
+
+uint64_t DiskBytesOf(const std::filesystem::path& path)
+{
+    std::error_code error;
+    const uint64_t bytes = std::filesystem::file_size(path, error);
+
+    return error ? 0 : bytes;
 }
 
 }

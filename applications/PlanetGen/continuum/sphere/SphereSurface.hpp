@@ -10,6 +10,15 @@
 namespace continuum::sphere
 {
 
+struct LandFlood;
+
+struct BasinMap
+{
+    std::vector<float> DepthKm;      // depth of the cell under the rim of its basin, 0 outside basins
+    std::vector<float> DeepestKm;    // depth of the deepest cell of the basin, 0 outside
+    std::vector<float> FillTargetKm; // height above the sea that sediment may reach, k_NoBasinTargetKm outside
+};
+
 void ComputeElevationField(std::span<const float> thickness,
                            std::span<const float> ocean_elev_km,
                            std::span<const float> ocean_state,
@@ -29,16 +38,14 @@ void ComputeElevationField(std::span<const float> thickness,
                                                  double cell_area_km2,
                                                  double target_water_vol) noexcept;
 
-// Priority-flood from connected oceanic crust below sea level: outputs depth below spill height (0 outside
-// depressions) and partial-infill floor targets (k_NoBasinTargetKm outside depressions).
+// Closed basins of the flooded surface: groups of cells below the rim that water leaves over.
 [[nodiscard]] DepressionStats SolveDepressions(const SphereMeshData& mesh,
-                                   std::span<const float> thickness,
-                                   std::span<const float> elev_km,
-                                   double sea_level_km,
-                                   double min_depth_km,
-                                   double fill_fraction,
-                                   std::vector<float>& out_depth_km,
-                                   std::vector<float>& out_basin_target);
+                                               std::span<const float> elev_km,
+                                               double sea_level_km,
+                                               double min_depth_km,
+                                               double fill_fraction,
+                                               const LandFlood& flood,
+                                               BasinMap& out_basins);
 
 }
 

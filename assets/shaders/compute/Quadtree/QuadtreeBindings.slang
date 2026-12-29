@@ -67,11 +67,13 @@ public struct OceanQuadtreeParams
     public uint Pad;
 };
 
+public extern struct NodeCountsBuffer : IAtomicBuffer<uint>;
+
 public ConstantBuffer<OceanQuadtreeParams> QuadtreeParams;
 public StructuredBuffer<uint> PrevNodes;
 public RWStructuredBuffer<uint> CurrNodes;
 [ls_element_count("32")]
-public RWStructuredBuffer<uint> NodeCounts;
+public NodeCountsBuffer NodeCounts;
 
 [ls_resource_role("IndirectDrawIndexed")][ls_element_count("1")]
 internal RWStructuredBuffer<DrawIndexedIndirectData> IndirectDrawIndexedArgs;

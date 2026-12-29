@@ -812,6 +812,8 @@ namespace
                        foundation::content::DecodeResult& result)
     {
         constexpr double k_FloatMax = std::numeric_limits<float>::max();
+        // The shortest text of the largest float is a little larger than it. Everything below this rounds to a float.
+        constexpr double k_FirstTooLarge = 0x1.ffffffp+127;
         float minBound = -std::numeric_limits<float>::max();
         float maxBound = std::numeric_limits<float>::max();
 
@@ -834,7 +836,7 @@ namespace
             maxBound = NarrowFloatLimit(rangeMax);
         }
 
-        if (std::abs(number) > k_FloatMax)
+        if (std::abs(number) >= k_FirstTooLarge)
         {
             if (options.ClampOutOfRange)
             {

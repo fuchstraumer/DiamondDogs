@@ -51,6 +51,8 @@ namespace dd::ui
         const void* Default{ nullptr };
         // what the decorator returned for this field, or null
         const FieldDecoration* Decoration{ nullptr };
+        // what the author reads beside the value. Empty means the metadata's label, or the name in sentence case
+        std::string_view Label;
 
         void DrawDefaultFields(const foundation::reflect::TypeInfo& type,
                                const void* object,

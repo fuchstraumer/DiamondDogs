@@ -53,7 +53,7 @@ constexpr uint32_t k_ElementCount = 4099u;
 constexpr size_t k_Bytes = sizeof(uint32_t) * k_ElementCount;
 constexpr uint32_t k_Seed = 0x9E3779B9u;
 constexpr uint32_t k_Sentinel = 0xDEADBEEFu;
-constexpr int32_t k_FrameSlots = 2;
+constexpr int32_t k_FrameSlots = 3;
 constexpr int32_t k_Ticks = 3;
 constexpr int32_t k_MaxWaitTicks = 6000;
 
@@ -85,7 +85,9 @@ enum class TestPhase : uint8_t
     StartFrameValues = 10,
     TickingFrameValues = 11,
     MappingFrameValues = 12,
-    Finished = 13,
+    FillingFrameSlots = 13,
+    WaitingForFrameSlot = 14,
+    Finished = 15,
 };
 
 // One Tick of the LoomFrame case. The deltas are sums of powers of two, so float and double agree exactly.
@@ -105,6 +107,10 @@ constexpr std::array<FrameStep, 5> k_FrameSteps
     FrameStep{ 0.0, 31u, 22u },
     FrameStep{ 0.5, 31u, 52u },
 };
+
+// After the steps: Ticks that find every frame slot in use, and the time of each Tick from there on
+constexpr int32_t k_RefusedTicks = 2;
+constexpr double k_SlotDeltaSeconds = 0.0625;
 
 // The words that LoomFrameValues.slang writes
 constexpr size_t k_FrameValueWords = 5u;
@@ -159,7 +165,10 @@ struct AppState
     int32_t HostWriteIndex{ 0 };
     bool HostWriteIssued{ false };
     int32_t FrameStepIndex{ 0 };
+    // what the next read-back of LoomFrame must have
+    int32_t ExpectedFrame{ 0 };
     double ExpectedTime{ 0.0 };
+    double ExpectedDelta{ 0.0 };
 };
 
 [[nodiscard]] uint32_t PcgHash(uint32_t value) noexcept;
@@ -204,6 +213,14 @@ void StepStartFrameValues(AppState& state);
 void StepTickingFrameValues(AppState& state);
 [[nodiscard]] bool CheckFrameValues(const AppState& state, const wgpu::Buffer& buffer, uint32_t seed, std::string_view name);
 void StepMappingFrameValues(AppState& state);
+// The step whose params the graph has: the last one, once every step is done
+[[nodiscard]] const FrameStep& CurrentFrameStep(const AppState& state) noexcept;
+// Copies out what both passes wrote
+void ReadFrameValues(AppState& state);
+// Ticks in one task, where no work-done callback can run: a frame for each slot, and then only refusals
+void StepFillingFrameSlots(AppState& state);
+// The first Tick that gets a slot has the time of every refused one
+void StepWaitingForFrameSlot(AppState& state);
 // Counts every GPUQueue.writeBuffer call of the page from here on
 void InstallWriteCounter();
 [[nodiscard]] int32_t WriteCount();
@@ -1114,7 +1131,9 @@ void StepStartFrameValues(AppState& state)
 
     InstallWriteCounter();
     state.FrameStepIndex = 0;
+    state.ExpectedFrame = 0;
     state.ExpectedTime = 0.0;
+    state.ExpectedDelta = 0.0;
     state.WaitTicks = 0;
     state.Phase = TestPhase::TickingFrameValues;
 }
@@ -1139,7 +1158,9 @@ void StepTickingFrameValues(AppState& state)
     const FrameStep& step = k_FrameSteps[static_cast<size_t>(state.FrameStepIndex)];
     state.Graph->Set(k_FirstParams, FrameValuesParams{ .seed = step.FirstSeed });
     state.Graph->Set(k_SecondParams, FrameValuesParams{ .seed = step.SecondSeed });
+    state.ExpectedFrame = state.FrameStepIndex;
     state.ExpectedTime += step.DeltaSeconds;
+    state.ExpectedDelta = step.DeltaSeconds;
 
     const int32_t writesBefore = WriteCount();
     const loom::TickResult result = state.Graph->Tick(std::chrono::duration<double>{ step.DeltaSeconds });
@@ -1157,15 +1178,7 @@ void StepTickingFrameValues(AppState& state)
         return;
     }
 
-    if (!CopyToStaging(state, state.Graph->BufferOf(k_Output), state.StagingOutput, "LoomCompute.StagingFirst") ||
-        !CopyToStaging(state, state.Graph->BufferOf(k_Output2), state.StagingOutput2, "LoomCompute.StagingSecond"))
-    {
-        FinishTest(state, false, "WebGpuLoomComputeTest: [LOOM_FRAME] the read-back failed");
-        return;
-    }
-
-    state.WaitTicks = 0;
-    state.Phase = TestPhase::MappingFrameValues;
+    ReadFrameValues(state);
 }
 
 bool CheckFrameValues(const AppState& state, const wgpu::Buffer& buffer, uint32_t seed, std::string_view name)
@@ -1178,12 +1191,11 @@ bool CheckFrameValues(const AppState& state, const wgpu::Buffer& buffer, uint32_
         return false;
     }
 
-    const FrameStep& step = k_FrameSteps[static_cast<size_t>(state.FrameStepIndex)];
     const std::array<uint32_t, k_FrameValueWords> expected
     {
-        static_cast<uint32_t>(state.FrameStepIndex),
+        static_cast<uint32_t>(state.ExpectedFrame),
         std::bit_cast<uint32_t>(static_cast<float>(state.ExpectedTime)),
-        std::bit_cast<uint32_t>(static_cast<float>(step.DeltaSeconds)),
+        std::bit_cast<uint32_t>(static_cast<float>(state.ExpectedDelta)),
         0u,
         seed,
     };
@@ -1194,7 +1206,7 @@ bool CheckFrameValues(const AppState& state, const wgpu::Buffer& buffer, uint32_
         return true;
     }
 
-    std::println(stderr, "[LOOM_FRAME] step {} {}: expected {}, got {}", state.FrameStepIndex, name, expected, words);
+    std::println(stderr, "[LOOM_FRAME] frame {} {}: expected {}, got {}", state.ExpectedFrame, name, expected, words);
     return false;
 }
 
@@ -1214,18 +1226,28 @@ void StepMappingFrameValues(AppState& state)
         return;
     }
 
-    const FrameStep& step = k_FrameSteps[static_cast<size_t>(state.FrameStepIndex)];
+    const FrameStep& step = CurrentFrameStep(state);
     const bool mapped = !state.StagingOutput.Failed && !state.StagingOutput2.Failed;
 
     if (!mapped || !CheckFrameValues(state, state.StagingOutput.Buffer, step.FirstSeed, "first pass") ||
         !CheckFrameValues(state, state.StagingOutput2.Buffer, step.SecondSeed, "second pass"))
     {
-        FinishTest(state, false, std::format("WebGpuLoomComputeTest: [LOOM_FRAME] step {} failed", state.FrameStepIndex));
+        FinishTest(state, false, std::format("WebGpuLoomComputeTest: [LOOM_FRAME] frame {} failed", state.ExpectedFrame));
         return;
     }
 
     state.StagingOutput.Buffer.Unmap();
     state.StagingOutput2.Buffer.Unmap();
+
+    if (std::cmp_equal(state.FrameStepIndex, k_FrameSteps.size()))
+    {
+        std::println("[FRAME_SLOTS] {} frames in flight, {} Ticks refused in the same task, and their time kept",
+                     k_FrameSlots, k_RefusedTicks);
+        CleanupCurrentRun(state);
+        state.Phase = TestPhase::StartShortImport;
+        return;
+    }
+
     ++state.FrameStepIndex;
     state.Phase = TestPhase::TickingFrameValues;
 
@@ -1233,8 +1255,75 @@ void StepMappingFrameValues(AppState& state)
     {
         std::println("[LOOM_FRAME] {} frames: LoomFrame and both passes' params match, one buffer write each",
                      k_FrameSteps.size());
-        CleanupCurrentRun(state);
-        state.Phase = TestPhase::StartShortImport;
+        state.Phase = TestPhase::FillingFrameSlots;
+    }
+}
+
+const FrameStep& CurrentFrameStep(const AppState& state) noexcept
+{
+    const size_t stepIndex = std::min(static_cast<size_t>(state.FrameStepIndex), k_FrameSteps.size() - 1u);
+    return k_FrameSteps[stepIndex];
+}
+
+void ReadFrameValues(AppState& state)
+{
+    if (!CopyToStaging(state, state.Graph->BufferOf(k_Output), state.StagingOutput, "LoomCompute.StagingFirst") ||
+        !CopyToStaging(state, state.Graph->BufferOf(k_Output2), state.StagingOutput2, "LoomCompute.StagingSecond"))
+    {
+        FinishTest(state, false, "WebGpuLoomComputeTest: [LOOM_FRAME] the read-back failed");
+        return;
+    }
+
+    state.WaitTicks = 0;
+    state.Phase = TestPhase::MappingFrameValues;
+}
+
+void StepFillingFrameSlots(AppState& state)
+{
+    state.Resources->Tick({});
+    state.ExpectedDelta = 0.0;
+
+    for (int32_t tick = 0; tick < k_FrameSlots + k_RefusedTicks; ++tick)
+    {
+        const bool hasSlot = tick < k_FrameSlots;
+        const int32_t writesBefore = WriteCount();
+        const loom::TickResult result = state.Graph->Tick(std::chrono::duration<double>{ k_SlotDeltaSeconds });
+        const loom::TickStatus expected = hasSlot ? loom::TickStatus::Submitted : loom::TickStatus::NoFrameSlot;
+
+        if (result.Status != expected || (!hasSlot && WriteCount() != writesBefore))
+        {
+            FinishTest(state, false, std::format("WebGpuLoomComputeTest: [FRAME_SLOTS] Tick {} of one task {}", tick,
+                                                 hasSlot ? "did not submit" : "was not refused"));
+            return;
+        }
+
+        state.ExpectedTime += k_SlotDeltaSeconds;
+        state.ExpectedDelta += hasSlot ? 0.0 : k_SlotDeltaSeconds;
+    }
+
+    state.ExpectedFrame += k_FrameSlots + 1;
+    state.WaitTicks = 0;
+    state.Phase = TestPhase::WaitingForFrameSlot;
+}
+
+void StepWaitingForFrameSlot(AppState& state)
+{
+    state.Resources->Tick({});
+    const loom::TickResult result = state.Graph->Tick(std::chrono::duration<double>{ k_SlotDeltaSeconds });
+    state.ExpectedTime += k_SlotDeltaSeconds;
+    state.ExpectedDelta += k_SlotDeltaSeconds;
+
+    if (result.Status == loom::TickStatus::Submitted)
+    {
+        ReadFrameValues(state);
+        return;
+    }
+
+    ++state.WaitTicks;
+
+    if (result.Status != loom::TickStatus::NoFrameSlot || state.WaitTicks > k_MaxWaitTicks)
+    {
+        FinishTest(state, false, "WebGpuLoomComputeTest: [FRAME_SLOTS] no frame slot came back");
     }
 }
 
@@ -1298,6 +1387,12 @@ void MainLoopTick(void* user_data)
         break;
     case TestPhase::MappingFrameValues:
         StepMappingFrameValues(state);
+        break;
+    case TestPhase::FillingFrameSlots:
+        StepFillingFrameSlots(state);
+        break;
+    case TestPhase::WaitingForFrameSlot:
+        StepWaitingForFrameSlot(state);
         break;
     case TestPhase::Invalid:
     case TestPhase::Finished:

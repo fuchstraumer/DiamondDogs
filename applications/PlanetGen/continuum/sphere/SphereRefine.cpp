@@ -5,6 +5,7 @@
 #include "SphereCheckpoint.hpp"
 #include "SphereConstants.hpp"
 #include "SphereMesh.hpp"
+#include "SphereOptions.hpp"
 #include "SphereScene.hpp"
 #include "SphereTypes.hpp"
 #include "Timeline.hpp"
@@ -58,6 +59,7 @@ namespace
         { TraitKey.Name, SplitRule::Share },
         { DamageKey.Name, SplitRule::Share },
         { CrustHeatKey.Name, SplitRule::Share },
+        { MaficKey.Name, SplitRule::Share },
         { LipKey.Name, SplitRule::Share },
         { BasinFillKey.Name, SplitRule::Share },
         { LipDepositKey.Name, SplitRule::Slope },
@@ -66,8 +68,9 @@ namespace
         { VelKey.Name, SplitRule::Velocity },
         { OceanStateKey.Name, SplitRule::OceanState },
         { OceanElevKey.Name, SplitRule::OceanHeight },
-        // the slow update at the moment of the split makes these two again
+        // the slow update at the moment of the split makes these again
         { BasinTargetKey.Name, SplitRule::CopyToChildren },
+        { RiverWearKey.Name, SplitRule::CopyToChildren },
         { SeaStateKey.Name, SplitRule::Keep },
         { TerraneSeedKey.Name, SplitRule::CopyToChildren },
         // maps of the markers: only the frame at the moment of the split shows them
@@ -196,7 +199,8 @@ std::optional<std::filesystem::path> CheckpointOfThisOrder(const RunOptions& opt
         options.OutDir / std::format("checkpoint_{:06.1f}my_order{}.ckpt", timeMy, mesh.Order);
     std::error_code ignored{};
     std::filesystem::create_directories(options.OutDir, ignored);
-    CheckpointResult<CheckpointWriter> fine = CheckpointWriter::Create(finePath, moment, fineBlocks);
+    CheckpointResult<CheckpointWriter> fine = 
+        CheckpointWriter::Create(finePath, moment, fineBlocks, StorageOfFiles(options));
 
     if (!fine.has_value())
     {

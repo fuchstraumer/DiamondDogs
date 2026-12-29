@@ -1,4 +1,5 @@
 #include "WriteWholeFile.hpp"
+#include "io/FileStorage.hpp"
 #include "io/MappedFile.hpp"
 #include <algorithm>
 #include <cstddef>
@@ -15,11 +16,13 @@ bool WriteWholeFile(const std::filesystem::path& path, uint64_t byte_size, std::
     using foundation::io::MappedFile;
     using foundation::io::MappedFileResult;
 
-    // Pre-allocate full byte_size up front so ENOSPC fails cleanly here rather than faulting on a mapped write.
+    // Pre-allocate full byte_size up front so ENOSPC fails cleanly here rather than faulting on a mapped write. A file that
+    // is compressed while it is written has no such guarantee, so it is Plain here: see CompressIfPossible().
     std::expected<MappedFile, MappedFileResult> created = MappedFile::Create(path,
                                                                              byte_size,
                                                                              MappedFile::AccessOrdering::Sequential,
-                                                                             MappedFile::ShareIntent::Exclusive);
+                                                                             MappedFile::ShareIntent::Exclusive,
+                                                                             MappedFile::StorageIntent::Plain);
 
     if (!created.has_value())
     {
@@ -34,6 +37,16 @@ bool WriteWholeFile(const std::filesystem::path& path, uint64_t byte_size, std::
     }
 
     return created->FlushDurable() == MappedFileResult::Success;
+}
+
+void CompressIfPossible(const std::filesystem::path& path)
+{
+    foundation::io::CompressFile(path);
+}
+
+uint64_t DiskBytesOf(const std::filesystem::path& path)
+{
+    return foundation::io::SizeOnDisk(path).value_or(0);
 }
 
 }

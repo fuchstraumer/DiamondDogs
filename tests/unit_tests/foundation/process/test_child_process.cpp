@@ -3,6 +3,7 @@
 #endif
 #include <windows.h>
 #include "process/ChildProcess.hpp"
+#include "process/ProcessIdentity.hpp"
 #include <gtest/gtest.h>
 #include <chrono>
 #include <cstddef>
@@ -451,4 +452,25 @@ namespace
     {
         return std::string_view{ reinterpret_cast<const char*>(bytes.data()), bytes.size() };
     }
+}
+
+TEST(ProcessIdentityTest, AnEndedProcessAndAReusedIdAreNotRunning)
+{
+    using foundation::process::CurrentProcess;
+    using foundation::process::IsRunning;
+    using foundation::process::ProcessIdentity;
+
+    const ProcessIdentity self = CurrentProcess();
+    EXPECT_NE(self.StartTime, 0u);
+    EXPECT_TRUE(IsRunning(self));
+    EXPECT_FALSE(IsRunning(ProcessIdentity{ .Id = 0u, .StartTime = 0u }));
+    EXPECT_FALSE(IsRunning(ProcessIdentity{ .Id = self.Id, .StartTime = 0u }));
+    // a later process that got our id
+    EXPECT_FALSE(IsRunning(ProcessIdentity{ .Id = self.Id, .StartTime = self.StartTime - 1u }));
+
+    std::expected<ChildProcess, ProcessResult> child = ChildProcess::Start(HelperDescription({ "exit", "0" }, StdinMode::Empty, OutputMode::Discard));
+    ASSERT_TRUE(child.has_value()) << ToString(child.error());
+    const uint32_t id = child->ProcessId();
+    ASSERT_TRUE(child->Wait().has_value());
+    EXPECT_FALSE(IsRunning(ProcessIdentity{ .Id = id, .StartTime = self.StartTime }));
 }

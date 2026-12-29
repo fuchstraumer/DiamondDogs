@@ -12,14 +12,17 @@ set(CONTENT_COMPILER_HEADERS
     "${CMAKE_CURRENT_SOURCE_DIR}/include/KindRegistry.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/MemoryPressure.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/ParamsBox.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/include/RecipeHold.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/RecipeTable.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/SourceKind.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/SourceTable.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/include/TextFile.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/MemoryQueue.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/IngestValidation.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/MoveIntoPlace.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/NodeRow.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/OpenSourceFile.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/ResultIndex.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/WriteWholeFile.hpp"
 )
 
@@ -39,9 +42,12 @@ set(CONTENT_COMPILER_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/src/KindRegistry.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/MoveIntoPlace.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ParamsBox.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/RecipeHold.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/RecipeTable.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/ResultIndex.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/SourceKind.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/SourceTable.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/TextFile.cpp"
 )
 
 # foundation maps files on Windows only
