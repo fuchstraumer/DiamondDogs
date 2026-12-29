@@ -37,3 +37,6 @@
 [submodule "third_party/freetype"]
 	path = third_party/freetype
 	url = https://github.com/freetype/freetype
+[submodule "third_party/blake3"]
+	path = third_party/blake3
+	url = https://github.com/BLAKE3-team/BLAKE3/
