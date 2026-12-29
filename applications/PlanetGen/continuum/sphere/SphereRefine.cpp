@@ -71,6 +71,9 @@ namespace
         // the slow update at the moment of the split makes these again
         { BasinTargetKey.Name, SplitRule::CopyToChildren },
         { RiverWearKey.Name, SplitRule::CopyToChildren },
+        { VolcanoLavaKey.Name, SplitRule::CopyToChildren },
+        { WaveWearKey.Name, SplitRule::CopyToChildren },
+        { ArcBKey.Name, SplitRule::CopyToChildren },
         { SeaStateKey.Name, SplitRule::Keep },
         { TerraneSeedKey.Name, SplitRule::CopyToChildren },
         // maps of the markers: only the frame at the moment of the split shows them
@@ -93,6 +96,8 @@ namespace
         { "Host.StartVolume", SplitRule::Keep },
         { "Host.DesertMy", SplitRule::Keep },
         { "Host.DesertUntil", SplitRule::Keep },
+        { "Host.Volcanoes", SplitRule::Keep },
+        { "Host.VolcanoesUntil", SplitRule::Keep },
     };
 
     [[nodiscard]] SplitRule RuleOf(std::string_view block_name) noexcept;

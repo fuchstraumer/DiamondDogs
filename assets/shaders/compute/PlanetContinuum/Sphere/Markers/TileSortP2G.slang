@@ -462,7 +462,7 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
         const float warmShare = isWarmLat ? (1.0f - clasticBias) : 0.0f;
         // Squeezed crust thickens, stretched crust thins, and an arc adds to it. This is before the wear.
         const float arcGrowth = (tSelf > k_OceanMarginKm && OceanStateIn[cell].y <= 0.5f)
-            ? ArcGrowthKmPerMy(EvaluateArcStrength(ArcIn[cell]), tSelf)
+            ? ArcGrowthAt(cell, tSelf)
             : 0.0f;
         const float upliftNow = Uniforms.CrustBuoyancy * (arcGrowth - (tSelf * divV));
         const float upliftKept = exp(-Uniforms.DtMy / k_UpliftMemoryMy);
@@ -636,7 +636,7 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
         // Arcs replace basement provenance + reset F in the
         // core magmatic arc (granitic/felsic split by deterministic OctPos hash, not slot parity).
         const float arcVal = (Uniforms.ArcDepositRate > 0.0f && tSelf > 20.0f && OceanStateIn[cell].y < 0.5f)
-            ? EvaluateArcStrength(ArcIn[cell])
+            ? ArcStrengthAt(cell)
             : 0.0f;
         const float arcCapFactor = saturate((78.0f - tSelf) / 42.0f);
 

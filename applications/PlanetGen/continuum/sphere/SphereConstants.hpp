@@ -142,6 +142,12 @@ namespace continuum::sphere
     // Deposits on the margin stop this far below the sea, and the wear stops this far above it (against speckled coasts)
     constexpr double k_DenudeShelfKm = 0.15;
     constexpr double k_DenudeFloorKm = 0.2;
+    // Waves (continuum README, "Waves"). Hard rock cliffs go back 29 mm a year today (Premaillon et al. 2018); over millions of years, less.
+    constexpr double k_WaveRetreatKmPerMy = 10.0;
+    constexpr double k_WaveBaseKm = k_DenudeShelfKm;
+    // The sea is open where it is deeper than this. Shallower, the ground takes the strength of the waves.
+    constexpr double k_WaveDeepKm = 0.2;
+    constexpr double k_WaveShelterKm = 40.0;
     // A closed basin fills up to this share of its depth
     // A basin can fill half of the depth that it has left in this time
     constexpr double k_BasinHalfFillMy = 5.0;
@@ -196,6 +202,44 @@ namespace continuum::sphere
     constexpr double k_HotspotKm3PerYr = 0.07;
     constexpr double k_HotspotPulseMinMy = 22.0;
     constexpr double k_HotspotPulseSpreadMy = 10.0;
+    // Mean of the pulses over time, times the area of an island against a round pile of the same radius (Mantle.slang)
+    constexpr double k_HotspotPulseMean = 1.158 * 0.80;
+    // Volcanoes in groups (continuum README, "Volcanoes"; HISTORY, C-ARC-01). Distances and spreads fit the volcanoes of
+    // the Aleutians and north-east Japan.
+    constexpr double k_VolcanoSizeSpread = 0.6;
+    constexpr double k_ArcVolcanoApartKm = 40.0;
+    constexpr double k_ArcVolcanoBehindKm = 20.0;
+    constexpr double k_ArcVolcanoReachKm = 130.0;
+    constexpr double k_ArcVolcanoRadiusKm = 11.0;
+    // A volcano keeps its place as long as the arc is there, as in north-east Japan. It ends this long after the arc left it.
+    constexpr double k_ArcVolcanoRestMy = 3.0;
+    constexpr double k_ArcVolcanoMostBehindKm = 60.0;
+    // share of the lava that the volcanoes get; the rest is a sheet behind a sharp front
+    constexpr double k_ArcVolcanoShare = 0.85;
+    constexpr double k_ArcFrontBeforePeakKm = 15.0;
+    constexpr double k_ArcFrontFadeKm = 14.0;
+    constexpr double k_ArcTailKm = 50.0;
+    constexpr double k_LeastArcKmPerMy = 0.03;
+    // Common.slang, ArcGrowthKmPerMy
+    constexpr double k_ArcCapKmPerMy = 0.35;
+    // A plume makes a new volcano when the crust has carried the last one this far, at hotspot frequency 1. In nature the
+    // distance goes with the stiffness of the plate (ten Brink 1991), and is smaller; closer than this, order 8 makes walls.
+    constexpr double k_HotspotApartKm = 140.0;
+    constexpr double k_HotspotApartSpread = 0.4;
+    // The lava of a volcano falls off with its distance from the plume.
+    constexpr double k_HotspotFeedKm = 60.0;
+    constexpr double k_HotspotRowKm = 25.0;
+    // from the vent to the foot of a mean shield volcano, on the sea floor
+    constexpr double k_HotspotShieldFootKm = 120.0;
+    // A mean volcano gets this share of the height that its rock can carry. Small ones stay under water.
+    constexpr double k_HotspotMeanHeight = 1.0;
+    constexpr double k_HotspotLeastHeight = 0.3;
+    constexpr double k_HotspotMostHeight = 1.15;
+    // A cone ends at this many radii. Its radius is at least this many cells. In the open sea a stiff pile in one cell
+    // breaks the velocity solve, so hotspots need a full cell.
+    constexpr double k_ConeFoot = 3.0;
+    constexpr double k_LeastArcConeCells = 0.45;
+    constexpr double k_LeastHotspotConeCells = 1.0;
     // Load that a pile of lava can stand; at 1.5 times this load it grows no more.
     constexpr double k_LavaStrengthPa = 1.1e8;
 
@@ -253,6 +297,8 @@ namespace continuum::sphere
     constexpr loom::ResourceKey<loom::Buffer> SeaStateKey{ "Sphere.SeaState" };
     constexpr loom::ResourceKey<loom::Buffer> BasinTargetKey{ "Sphere.BasinTarget" };
     constexpr loom::ResourceKey<loom::Buffer> RiverWearKey{ "Sphere.RiverWear" };
+    constexpr loom::ResourceKey<loom::Buffer> VolcanoLavaKey{ "Sphere.VolcanoLava" };
+    constexpr loom::ResourceKey<loom::Buffer> WaveWearKey{ "Sphere.WaveWear" };
     constexpr loom::ResourceKey<loom::Buffer> TerraneSeedKey{ "Sphere.TerraneSeed" };
     constexpr loom::ResourceKey<loom::Buffer> ConnectedOceanKey{ "Sphere.ConnectedOcean" };
     constexpr loom::ResourceKey<loom::Buffer> EdotKey{ "Sphere.Edot" };

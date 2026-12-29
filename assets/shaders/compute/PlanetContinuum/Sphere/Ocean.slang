@@ -320,13 +320,13 @@ void ArcDepositCS(uint3 tid : SV_DispatchThreadID, uint3 groupId : SV_GroupID, u
             }
             else if (Uniforms.ArcDepositRate > 0.0f)
             {
-                const float arcStrength = EvaluateArcStrength(ArcIn[idx]);
+                const float arcStrength = ArcStrengthAt(idx);
 
                 if (arcStrength > 0.01f)
                 {
                     // Bounded Andean/Cascade volcanic arc accretion (tapers to zero by 78 km thickness,
                     // with a hard per-cell per-step rate cap of 0.35 km/My to prevent single-cell spikes)
-                    const float addT = Uniforms.DtMy * ArcGrowthKmPerMy(arcStrength, tSelf);
+                    const float addT = Uniforms.DtMy * ArcGrowthAt(idx, tSelf);
                     localArcAdd = addT;
                     ThicknessRW[idx] = tSelf + addT;
                     VolcRW[idx] = VolcRW[idx] + addT;
@@ -576,9 +576,32 @@ internal float DenudeBasinRoom(uint idx, float t_km)
     return max(BasinTargetIn[idx] - DenudeHeight(idx, t_km), 0.0f) * Uniforms.InvCrustBuoyancy;
 }
 
+// Retreat of cliffs by rock family (Markers.Common, k_FamilyStiffness has the names), hard rock = 1. Medians of hard, medium
+// and weak rock: 2.9, 10 and 23 cm a year (Premaillon et al. 2018).
+static const float k_WaveRetreatByFamily[10] = { 1.0f, 3.4f, 1.0f, 3.4f, 7.9f, 3.4f, 1.0f, 7.9f, 7.9f, 7.9f };
+// The mean of our coasts, so that WaveRock moves the wear to weak rock and does not add to it.
+static const float k_WaveRetreatMean = 2.0f;
+
+internal float WaveRetreatOfRock(uint idx)
+{
+    float shares = 0.0f;
+    float retreat = 0.0f;
+
+    for (uint f = 0u; f < k_MarkerFamilyCount; ++f)
+    {
+        const float share = RockFamilyIn[idx * k_MarkerFamilyCount + f];
+        shares += share;
+        retreat += share * k_WaveRetreatByFamily[f];
+    }
+
+    // a cell without markers counts as mean rock
+    const float ofMean = (shares > 0.0f) ? retreat / (shares * k_WaveRetreatMean) : 1.0f;
+    return lerp(1.0f, ofMean, Uniforms.WaveRock);
+}
+
 // Wear follows the steepness of the ground, not its height (README, "Surface Processes, Denudation, and Sea
 // Level"). The step is measured to the four neighbours, and the sea counts as height 0. Nothing wears below
-// DenudeFloorKm above the sea.
+// DenudeFloorKm above the sea, but for the waves.
 [shader("compute")]
 [numthreads(256, 1, 1)]
 void WearStepCS(uint3 tid : SV_DispatchThreadID)
@@ -614,6 +637,13 @@ void WearStepCS(uint3 tid : SV_DispatchThreadID)
         wear = min(rate, min(freeboard * Uniforms.InvCrustBuoyancy, 0.5f * tSelf));
     }
 
+    // Waves cut deeper than the rest: to the depth where margin deposits end, so the two never work on one cell.
+    if (WaveWearIn[idx] > 0.0f && !inBasin)
+    {
+        const float overBase = max(height + Uniforms.DenudeShelfKm, 0.0f);
+        wear = max(wear, min(WaveWearIn[idx] * WaveRetreatOfRock(idx) * Uniforms.DtMy, min(overBase * Uniforms.InvCrustBuoyancy, 0.5f * tSelf)));
+    }
+
     WearStepOut[idx] = wear;
 }
 
@@ -635,7 +665,7 @@ void DenudeSinkCS(uint3 tid : SV_DispatchThreadID, uint3 groupId : SV_GroupID, u
         {
             local.z = DenudeBasinRoom(idx, tSelf);
         }
-        else if (freeboard > 0.0f)
+        else if (freeboard > 0.0f || WearStepIn[idx] > 0.0f)
         {
             const float removeT = WearStepIn[idx];
             const float tNew = tSelf - removeT;

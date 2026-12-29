@@ -38,18 +38,19 @@ namespace continuum::sphere
             using BufferKey = loom::ResourceKey<loom::Buffer>;
             graph.Import(loom::BufferImportDeclaration{ .Key = ParamsKey, .ByteSize = static_cast<int64_t>(sizeof(UniformsHost)) });
 
-            const auto f1SizedKeys = std::array<BufferKey, 17>
+            const auto f1SizedKeys = std::array<BufferKey, 18>
             {
                 LipKey, ThicknessKey, VolcKey, TraitKey, DamageKey, CrustHeatKey, MaficKey, BasinFillKey, LipDepositKey, BasinTargetKey,
-                ConnectedOceanKey, FlexureOffsetKey, DynamicTopoKey, EdotKey, OceanElevKey, TerraneSeedKey, RiverWearKey
+                ConnectedOceanKey, FlexureOffsetKey, DynamicTopoKey, EdotKey, OceanElevKey, TerraneSeedKey, RiverWearKey,
+                WaveWearKey
             };
             DeclareSameSizedPersistentBuffers(graph, f1SizedKeys, sizes.CellF1);
 
             graph.Import(loom::BufferImportDeclaration{ .Key = OceanStateKey, .ByteSize = sizes.CellF2 });
 
-            const auto f4SizedKeys = std::array<BufferKey, 6>
+            const auto f4SizedKeys = std::array<BufferKey, 8>
             {
-                CellPosKey, CellNbrWKey, DriveAKey, DriveBKey, DriveKey, VelKey
+                CellPosKey, CellNbrWKey, DriveAKey, DriveBKey, DriveKey, VelKey, ArcBKey, VolcanoLavaKey
             };
             DeclareSameSizedPersistentBuffers(graph, f4SizedKeys, sizes.CellF4);
 
@@ -63,6 +64,8 @@ namespace continuum::sphere
             graph.Import(loom::BufferImportDeclaration{ .Key = ArcBudgetKey, .ByteSize = static_cast<int64_t>(sizeof(float)) * 16 });
             graph.Import(loom::BufferImportDeclaration{ .Key = MantleSourcesKey, .ByteSize = cfg.MantleSourceBytes });
 
+            graph.Import(loom::BufferImportDeclaration{ .Key = RockFamilyKey, .ByteSize = sizes.CellF1 * k_MarkerFamilyCount });
+
             if (cfg.MarkerTileCount > 0)
             {
                 const int64_t allocBytes = static_cast<int64_t>(k_MarkerAllocHeaderInts + cfg.MarkerPoolTiles)
@@ -71,7 +74,6 @@ namespace continuum::sphere
                 graph.Import(loom::BufferImportDeclaration{ .Key = MarkerPageTableKey, .ByteSize = sizes.MarkerTileU1 });
                 graph.Import(loom::BufferImportDeclaration{ .Key = MarkerTileCountKey, .ByteSize = sizes.MarkerTileU1 });
                 graph.Import(loom::BufferImportDeclaration{ .Key = MarkerAllocatorKey, .ByteSize = allocBytes });
-                graph.Import(loom::BufferImportDeclaration{ .Key = RockFamilyKey, .ByteSize = sizes.CellF1 * k_MarkerFamilyCount });
                 graph.Import(loom::BufferImportDeclaration{ .Key = FoldFieldKey, .ByteSize = sizes.CellF4 });
                 graph.Import(loom::BufferImportDeclaration{ .Key = MarkerHistoryKey, .ByteSize = sizes.CellF4 });
                 graph.Import(loom::BufferImportDeclaration{ .Key = VolcHistoryKey, .ByteSize = sizes.CellF4 });
@@ -88,8 +90,6 @@ namespace continuum::sphere
             DeclarePersistentBuffer(graph, CellForceKey, sizes.CellF4, cfg);
             DeclarePersistentBuffer(graph, CellGradKey, sizes.CellF4, cfg);
             DeclarePersistentBuffer(graph, EdgeTractionKey, sizes.EdgeF4, cfg);
-            // Arc and hotspot keys
-            DeclarePersistentBuffer(graph, ArcBKey, sizes.CellF4, cfg);
             DeclarePersistentBuffer(graph, HotspotDepositKey, sizes.CellF2, cfg);
             DeclarePersistentBuffer(graph, WearStepKey, sizes.CellF1, cfg);
         }

@@ -1,4 +1,4 @@
-"""Physics tests (C1 to C20) for PlanetContinuumSphere: mass, water, a rigid turn, the assembly of the solver's matrix, wear, strain, shelf rock, uplift, the ages of land, saved frames, terranes, checkpoints, a new order, desert time, the flow of the lower crust, the shape of lava piles, the weight and strength of rock, sinking roots, and the rock of sediment.
+"""Physics tests (C1 to C24) for PlanetContinuumSphere: mass, water, a rigid turn, the assembly of the solver's matrix, wear, strain, shelf rock, uplift, the ages of land, saved frames, terranes, checkpoints, a new order, desert time, the flow of the lower crust, the shape of lava piles, the weight and strength of rock, sinking roots, the rock of sediment, the places of hotspot lava, and waves.
 
 Each test makes its own small runs and compares them with an exact answer or a second derivation. Prints a table, and exits 0 if every
 test passes or 1 otherwise. Names on the command line select tests: test_tectonics.py c1 c3
@@ -203,9 +203,10 @@ def run_guarded(test) -> TestResult:
 
 
 def test_c5_steep_land_wears() -> TestResult:
-    # Flat high land must keep its rock, and steep land must lose it, whatever its height. A wear that follows the height fails here.
+    # Flat high land must keep its rock, and steep land must lose it, whatever its height. A wear that follows the height fails here. Rivers wear flat land too, so they are off.
     t0 = time.perf_counter()
-    out_dir = run_planet("c5_wear", [f"--planet={OUR_PLANET.as_posix()}", "--order=6", "--span-my=60", "--capture-every-my=5", "--dump-solve-step=0", *ALIKE_ROCK])
+    out_dir = run_planet("c5_wear", [f"--planet={OUR_PLANET.as_posix()}", "--order=6", "--span-my=60", "--capture-every-my=5", "--dump-solve-step=0",
+                                     "--river-wear=0", "--river-valleys=0", *ALIKE_ROCK])
     channels = load_channels(out_dir)
     levels = np.array([frame["sea_level_km"] for frame in load_frames(out_dir)["frames"]])[:, None]
     height = np.maximum(channels["elevation"] - levels, 0.0)
@@ -694,6 +695,141 @@ def test_c20_sediment_is_no_basalt() -> TestResult:
     )
 
 
+def test_c21_volcanoes_stand_in_groups() -> TestResult:
+    # Arcs and hotspot chains of separate volcanoes. The crust must stay booked, the solver must hold, and lava on live arcs must be uneven:
+    # the new lava of a cell against the mean of its neighbours. The even band has little of that. An order 7 cell is as
+    # wide as the volcanoes stand apart, so the difference is small here. The unit tests check the distances at order 8.
+    t0 = time.perf_counter()
+    uneven = []
+    ledgers = []
+    capped = 0
+
+    for groups in (0, 1):
+        out_dir = run_planet(f"c21_groups_{groups}", [f"--planet={OUR_PLANET.as_posix()}", "--order=7", "--span-my=30", "--capture-every-my=5",
+                                                      f"--arc-groups={groups}", f"--hotspot-groups={groups}"])
+        summary = json.loads((out_dir / "summary.json").read_text(encoding="utf-8"))
+        ledgers.append(float(summary["ledger_rel_err"]))
+        capped += int(summary["pt_steps_at_cap"])
+        channels = load_channels(out_dir)
+        lava = np.array(channels["volc"][-1]) - np.array(channels["volc"][-2])
+        near = nearest_four(cell_places(7))
+        live = (np.array(channels["volc_source"][-1]) == 1.0) & (channels["last_eruption_my"][-1] >= 25.0)
+        inside = live & live[near].all(axis=1)
+        around = lava[near].mean(axis=1)
+        uneven.append(float(np.std((lava - around)[inside]) / lava[inside].mean()))
+
+    return TestResult(
+        name="C21 Volcanoes stand in groups",
+        passed=max(ledgers) <= 1.0e-6 and capped == 0 and uneven[1] >= 1.25 * uneven[0],
+        measured=f"ledger {max(ledgers):.1e}, solver at its limit {capped} times, lava differs from the cells around by {uneven[1]:.2f} of its mean, {uneven[0]:.2f} in an even band",
+        target="<= 1e-6, 0, >= 1.25 times",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
+def test_c22_hotspots_erupt_once() -> TestResult:
+    # A plume lays its lava over itself and nowhere else. The far side of the planet had a second eruption of each plume.
+    t0 = time.perf_counter()
+    places = cell_places(6)
+    twins = []
+    cells = []
+
+    for groups in (0, 1):
+        out_dir = run_planet(f"c22_groups_{groups}", [f"--planet={OUR_PLANET.as_posix()}", "--order=6", "--span-my=30", "--capture-every-my=5",
+                                                      f"--hotspot-groups={groups}"])
+        channels = load_channels(out_dir)
+        hot = (np.array(channels["volc_source"][-1]) == 2.0) & (channels["last_eruption_my"][-1] >= 0.0)
+        across = -(places[hot] @ places[hot].T)
+        twins.append(float((across.max(axis=1) > math.cos(math.radians(2.0))).mean()))
+        cells.append(int(hot.sum()))
+
+    return TestResult(
+        name="C22 Hotspots erupt once",
+        passed=min(cells) > 20 and max(twins) <= 0.1,
+        measured=f"{100.0 * twins[0]:.0f} % and {100.0 * twins[1]:.0f} % of the hotspot cells have hotspot lava on the far side, of {cells[0]} and {cells[1]} cells",
+        target="<= 10 %",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
+def test_c23_waves_cut_coasts_to_the_wave_base() -> TestResult:
+    # Waves turn land at the coast into shallow sea, near the wave base of 0.15 km, and leave the land behind it alone. A few thin
+    # cells sink on for other reasons (their crust gets thinner than 20 km), so the depth is a median.
+    # Without them nothing wears below 0.2 km above the sea.
+    t0 = time.perf_counter()
+    heights = []
+    ledgers = []
+
+    for waves in (0, 3):
+        out_dir = run_planet(f"c23_waves_{waves}", [f"--planet={OUR_PLANET.as_posix()}", "--order=6", "--span-my=20", "--capture-every-my=5",
+                                                    f"--wave-wear={waves}"])
+        channels = load_channels(out_dir)
+        frame = json.loads((out_dir / "raw_frames.json").read_text(encoding="utf-8"))["frames"][-1]
+        heights.append(np.array(channels["elevation"][-1]) - frame["sea_level_km"])
+        ledgers.append(float(json.loads((out_dir / "summary.json").read_text(encoding="utf-8"))["ledger_rel_err"]))
+
+    still, worn = heights
+    near = nearest_four(cell_places(6))
+    beside = near[near].reshape(len(near), -1)
+    is_inland = (still > 0.0) & (still[near] > 0.0).all(axis=1) & (still[beside] > 0.0).all(axis=1)
+    is_coast = (still > 0.0) & ~is_inland
+    drowned = is_coast & (worn < 0.0)
+    share = float(drowned.sum() / is_coast.sum())
+    depth = -float(np.median(worn[drowned])) if drowned.any() else 1.0
+    inland = float(np.median(np.abs(worn - still)[is_inland]))
+    return TestResult(
+        name="C23 Waves cut coasts to the wave base",
+        passed=share >= 0.05 and depth <= 0.2 and inland <= 0.02 and max(ledgers) <= 1.0e-6,
+        measured=f"{100.0 * share:.0f} % of the coast cells went under, to {depth:.2f} km (median); land behind changed by {1000.0 * inland:.0f} m; ledger {max(ledgers):.1e}",
+        target=">= 5 %, <= 0.20 km, <= 20 m, <= 1e-6",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
+def load_rock_shares(out_dir: Path) -> np.ndarray:
+    # the last frame, one row per cell, one column per rock family
+    from continuum_inspector import _PCON_ENTRY_STRUCT, _PCON_HEADER_STRUCT
+
+    data = (out_dir / "continuum.pcon").read_bytes()
+    header = _PCON_HEADER_STRUCT.unpack_from(data, 0)
+    cells, frames, count, table = header[4], header[5], header[7], header[9]
+
+    for i in range(count):
+        name, components, _, offset, _, _ = _PCON_ENTRY_STRUCT.unpack_from(data, table + (i * _PCON_ENTRY_STRUCT.size))
+
+        if name.split(b"\0")[0] == b"rock_family":
+            values = np.frombuffer(data, np.float32, frames * cells * components, offset)
+            return values.reshape(frames, cells, components)[-1]
+
+    raise KeyError("rock_family")
+
+
+def test_c24_waves_wear_weak_rock_faster() -> TestResult:
+    # The same waves on rock that is all alike and on real rock: weak coasts must lose more than before, hard ones less.
+    t0 = time.perf_counter()
+    crust = []
+
+    for rock in (0, 1):
+        out_dir = run_planet(f"c24_rock_{rock}", [f"--planet={OUR_PLANET.as_posix()}", "--order=6", "--span-my=10", "--capture-every-my=5",
+                                                  "--wave-wear=3", f"--wave-rock={rock}"])
+        crust.append(load_channels(out_dir))
+
+    shares = load_rock_shares(out_dir)
+    weak = shares[:, [1, 3, 4, 5, 7, 8, 9]].sum(axis=1)
+    hard = shares[:, [0, 2, 6]].sum(axis=1)
+    more_kept = np.array(crust[1]["T"][-1]) - np.array(crust[0]["T"][-1])
+    changed = np.abs(more_kept) > 0.05
+    on_weak = float(np.median(more_kept[changed & (weak > 0.8)]))
+    on_hard = float(np.median(more_kept[changed & (hard > 0.8)]))
+    return TestResult(
+        name="C24 Waves wear weak rock faster",
+        passed=on_weak < -0.05 and on_hard > 0.05,
+        measured=f"against rock that is all alike, weak coasts keep {on_weak:+.2f} km of crust, hard coasts {on_hard:+.2f} km",
+        target="< -0.05, > 0.05",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
 def nested_places(order: int) -> tuple[np.ndarray, np.ndarray]:
     # column and row in its face of each cell, from the bits of the nested number
     cell = np.arange(1 << (2 * order))
@@ -728,7 +864,11 @@ def main() -> int:
              test_c8_squeezed_crust_rises, test_c9_ages_of_land_and_heat, test_c10_saving_changes_nothing, test_c11_terranes_are_pieces_of_crust,
              test_c12_a_checkpoint_goes_on, test_c13_a_new_order_keeps_the_planet,
              test_c14_desert_time_matches_the_frames, test_c15_the_lower_crust_heats_and_cools, test_c16_cold_crust_does_not_flow, test_c17_lava_makes_cones,
-             test_c18_rock_has_weight_and_strength, test_c19_heavy_roots_sink, test_c20_sediment_is_no_basalt]
+             test_c18_rock_has_weight_and_strength, test_c19_heavy_roots_sink, test_c20_sediment_is_no_basalt,
+             test_c21_volcanoes_stand_in_groups,
+             test_c22_hotspots_erupt_once,
+             test_c23_waves_cut_coasts_to_the_wave_base,
+             test_c24_waves_wear_weak_rock_faster]
     wanted = sys.argv[1:]
 
     if wanted:

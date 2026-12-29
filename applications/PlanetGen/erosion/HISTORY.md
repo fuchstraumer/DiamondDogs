@@ -14,6 +14,7 @@ Topic-indexed log of bug post-mortems, rejected approaches, solver optimizations
 | E-LAKE-05 | Lakes | Fixed | Closed-basin sediment piled on outlet cell raising rim; open-lake causeways → `SpreadBasinSediment` & `SpreadLakeMud` | `SpreadBasinSediment`, `SpreadLakeMud`, `LakeFill`, T22 |
 | E-LAKE-06 | Lakes | Perf | Host lake solver cut 107 ms → 9.5 ms (768²); rejected extra sweeps, branchless queue, streaming stores | `ErosionLakes.cpp`, `ReferenceLakes.cpp` |
 | E-LAKE-07 | Inherited | Fixed | Cross-border lakes drained (34,000 → 12 km²); ground target made 1,200 m holes; 1-cell anchor mask made square bays | `LakeBedController`, `AnchorController`, T30 |
+| E-LAKE-08 | Lakes | Open | Levels disagree about lakes: shallow ponds shield river beds, and dams open only a few cells per step, so fine levels keep lakes that coarse ones drain | `IsUnderLake`, `--dt-yr`, `SetEdgeInflow` |
 | E-CASC-01 | Cascade | Fixed | Soft 125 m slopes (4 fixes: cascade time rule, `FineDiffusivity`, Catmull-Rom, `A S^2` channel head) + `SeaLevelTempC=0` all-ice bug | `--fine-time-scale` (removed), `UpsampleCascadeLevel` |
 | E-CASC-02 | Borders | Fixed | Held borders dammed 76% lakes; bedrock floor lifted L2 +2.4 km; false 71,500 km² border river; 70,000 km² inlet bypass | `BuildEdgeHistory`, `BuildEdgeInflow`, `k_BorderWallM`, T16–T18 |
 | E-CASC-03 | Anchor | Fixed | Uniform anchor dammed 650 m lakes; per-block weights printed square lakes; ground target sank silt basins; plain lumps | `AnchorController`, `AnchorWeight` |
@@ -85,6 +86,33 @@ Topic-indexed log of bug post-mortems, rejected approaches, solver optimizations
 - **Trap 1 (Ground vs. rock target):** Targeting ground height in `LakeBedController` made new deltas push the bedrock down (838 m sediment vs. 536 m coarse, 1,200 m holes). Targeting bedrock yielded `525 m` sediment.
 - **Trap 2 (Controller fight):** `AnchorController` fighting `LakeBedController` caused `148 m` RMS floor error (vs. `25 m`) and pitted lakes. Initially skipping any anchor block with *one* lake cell (before 2026-12-23) let coastal blocks sink into square bays ringed by runaway hills. Changing the threshold to $\ge 25\%$ lake resolved both.
 - **Result (with `SpreadLakeMud`):** Same water level, 93% lake-cell overlap at L0 (81% and 86% on next two levels), sediment 658 vs. 664 m, volume 3,600 vs. 2,400 km³.
+
+### [E-LAKE-08] Fine Levels Keep Lakes That Coarse Levels Drain (`Open` · 2026-12-28)
+- **Symbols / Files:** `IsUnderLake`, `SetEdgeInflow`, `--dt-yr`, `tools/lake_cause.py`, `lake_steps.py`, `lake_window.py`, `lake_levels.py`, pictures `runs/lake_cause/lakes.png`
+- **Seen:** 12 places of the order 8 family, 2 My. In 3 of them the 1.25 km level had a lake (21,273 km², 8,892 km², 29,680 km²) that the 5 km level did not have.
+- **Cause 1, the length of the step:** a cell under a lake is not cut (`IsUnderLake`). At 1.25 km 60 to 75 % of the river cells (over 20,000 km²) count as lake, at 5 km 0 to 11 %; most of those ponds are under 3 m deep. A pond waits a step before the ground behind its dam is cut, so the cut goes up a river by cells per step, not by km per year. Lakes over 10 m deep at 1.25 km, by step (both levels):
+
+  | Place | 15,000 yr | 7,500 yr | 3,750 yr |
+  |---|---|---|---|
+  | Long Coasts range2 | 44,219 km² | 809 | 641 |
+  | Rifted Plateau range1 | 16,631 | 6,697 | 94 |
+  | Inland Sea range2 | 67,789 | 65,308 | 288 |
+
+- **The step changes more than lakes:** Long Coasts range2, mean rock worn in 2 My: 1,215 -> 1,827 m at 5 km, 697 -> 1,382 m at 1.25 km with steps a quarter as long.
+- **Cause 2, the border:** in Long Coasts the lake crossed the border while the parent still had it. The open border cells stand at the parent's lake level, so 566,504 km² of water left at a place where the parent has a stream of 2,970 km². With the lake inside the window (`lake_window.py`, 250 km north) it stayed all the same (37,203 km²), so this alone is not the cause.
+- **Not the cause (one switched off at a time):** folds, start relief, level bend, swells on plains. `--stream-passes=64` drained Long Coasts but not with the window moved, and not the other two. `--anchor-block` does nothing at the first level under a parent: that level has no anchor (`erosion_main.cpp`, `underPatch == 0`).
+- **With short steps the two levels agree.** Mean rock worn, m, 5 km / 1.25 km (same window; two places, one run each):
+
+  | Step, yr | Long Coasts range2 | Rifted Plateau range1 | Largest rivers of Long Coasts, 1.25 km above 5 km |
+  |---|---|---|---|
+  | 15,000 (today) | 1,215 / 697 | 161 / 247 | +839 m |
+  | 3,750 | 1,827 / 1,382 | 201 / 310 | +716 |
+  | 1,875 | 1,890 / 1,532 | 196 / 319 | +764 |
+  | 940 | 1,907 / 1,916 | 192 / 319 | +181 |
+
+  5 km settles at a quarter of the step. 1.25 km settles at a quarter on the lowland and needs about a sixteenth in the fast range. So the law is sound and the step is too long for small cells.
+- **Open:** the strait of Inland Sea is sea at 5 km and lake or plain at 1.25 km. K was fitted at 15,000 yr steps, so a fix changes how fast all levels wear.
+- **Parked by the author (2026-12-28), tectonics first. Next (needs a build):** do not shield ponds on rivers. Physical test: standing water shields the bed where the lake is deeper than the river itself.
 
 ---
 

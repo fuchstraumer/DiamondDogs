@@ -7,6 +7,8 @@ __include Sphere.Common;
 // =============================================================================
 
 
+static const float k_LavaFullStrengthKm = 27.0f;
+
 [shader("compute")]
 [numthreads(256, 1, 1)]
 void PrepCellsCS(uint3 tid : SV_DispatchThreadID)
@@ -24,7 +26,21 @@ void PrepCellsCS(uint3 tid : SV_DispatchThreadID)
 
     const float a = DriveCoupling(th, landMask, Uniforms.AFloor);
 
-    const float traitVal = (tVal > k_TracerFloor) ? clamp(TraitIn[idx] / tVal, -1.0f, 1.0f) : 0.0f;
+    // A pile of lava is as strong as its thinnest side. With the strength of its rock from RuptureKm on, a volcano of one or
+    // two cells is 10,000 times stiffer than the crust next to it, and the velocity solve breaks down. The wide piles of
+    // --hotspot-groups=0 do not need this.
+    const bool isLavaPile = Uniforms.HotspotGroups > 0.0f && VolcIn[idx] > 0.5f * tVal;
+    float pileStrength = 1.0f;
+
+    if (isLavaPile)
+    {
+        const uint4 nbrs = CellNbrsIn[idx];
+        const float thinnest = min(min(ThicknessIn[nbrs.x], ThicknessIn[nbrs.y]), min(ThicknessIn[nbrs.z], ThicknessIn[nbrs.w]));
+        pileStrength = smoothstep(Uniforms.RuptureKm, k_LavaFullStrengthKm, min(tVal, thinnest));
+    }
+
+    const float rockTrait = (tVal > k_TracerFloor) ? clamp(TraitIn[idx] / tVal, -1.0f, 1.0f) : 0.0f;
+    const float traitVal = isLavaPile ? lerp(-1.0f, rockTrait, pileStrength) : rockTrait;
     const float traitScale = (Uniforms.TraitLog2Span > 0.0f)
         ? exp2(Uniforms.TraitLog2Span * traitVal)
         : 1.0f;
@@ -64,6 +80,8 @@ void PrepCellsCS(uint3 tid : SV_DispatchThreadID)
             }
         }
     }
+
+    rheologyScale = isLavaPile ? lerp(min(rheologyScale, 1.0f), rheologyScale, pileStrength) : rheologyScale;
 
     const float rawC = lc2 * ductile * traitScale * rheologyScale
         / damageSoft;

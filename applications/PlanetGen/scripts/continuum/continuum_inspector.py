@@ -989,6 +989,12 @@ def _describe_raw_data(run_dir: str, filenames: list[str], cell_count: int) -> t
     return frame_count > 0, layers, times[:frame_count], frame_count
 
 
+def _data_time(run_dir: str, last_sheet: str) -> float:
+    """When the data of a run was last written. The folder's own time also changes when another tool adds a file."""
+    paths = [os.path.join(run_dir, fn) for fn in (last_sheet, "continuum.pcon", "raw_frames.json", "summary.json")]
+    return max(os.path.getmtime(path) for path in paths if os.path.isfile(path))
+
+
 def discover_runs(captures_root: str) -> list[dict[str, Any]]:
     """Walk captures_root and return continuum runs sorted newest-first."""
     runs: list[dict[str, Any]] = []
@@ -1065,7 +1071,7 @@ def discover_runs(captures_root: str) -> list[dict[str, Any]]:
 
         first_path = os.path.join(dirpath, sheets[0][2])
         sheet_w, sheet_h = _read_png_dimensions(first_path)
-        mtime = max(os.path.getmtime(os.path.join(dirpath, sheets[-1][2])), os.path.getmtime(dirpath))
+        mtime = _data_time(dirpath, sheets[-1][2])
 
         polar_file = None
         for cand in ("sheet_polar_final.png", "polar_final.png"):
@@ -1111,7 +1117,7 @@ def discover_runs(captures_root: str) -> list[dict[str, Any]]:
             }
         )
 
-    runs.sort(key=lambda r: (r["id"].split("/")[0], r["mtime"]), reverse=True)
+    runs.sort(key=lambda r: r["mtime"], reverse=True)
     return runs
 
 

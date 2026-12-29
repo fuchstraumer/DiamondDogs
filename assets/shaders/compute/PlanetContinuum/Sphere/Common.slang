@@ -150,6 +150,19 @@ internal float EvaluateArcStrength(float4 arcState)
     return 0.5f * arcState.x * band;
 }
 
+// Arc strength at a cell with separate volcanoes in it: as much as makes their lava.
+internal float ArcStrengthAt(uint cell)
+{
+    const float even = EvaluateArcStrength(ArcIn[cell]);
+
+    if (Uniforms.ArcGroups <= 0.0f)
+    {
+        return even;
+    }
+
+    return lerp(even, VolcanoLavaIn[cell].x / Uniforms.ArcDepositRate, Uniforms.ArcGroups);
+}
+
 internal float MaficExcess(float maficKm, float tVal)
 {
     return (tVal > k_TracerFloor) ? (saturate(maficKm / tVal) - Uniforms.MeanMaficShare) : 0.0f;
@@ -171,6 +184,13 @@ internal float RockSinkKm(float maficKm, float tVal)
 internal float ArcGrowthKmPerMy(float arcStrength, float thickKm)
 {
     return min(Uniforms.ArcDepositRate * arcStrength * saturate((78.0f - thickKm) / 42.0f), 0.35f);
+}
+
+// The lava of separate volcanoes has the taper already, and no upper limit: they are small places with much lava.
+internal float ArcGrowthAt(uint cell, float thickKm)
+{
+    const float even = ArcGrowthKmPerMy(EvaluateArcStrength(ArcIn[cell]), thickKm);
+    return (Uniforms.ArcGroups > 0.0f) ? lerp(even, VolcanoLavaIn[cell].x, Uniforms.ArcGroups) : even;
 }
 
 // Unified elevation law (km) shared by Atlas, coastline mask, denudation sink, volcanic height limit, and C++ export.

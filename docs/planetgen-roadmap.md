@@ -8,11 +8,33 @@ Design of the direction: `planetgen-quadtree-erosion.md`. State and commands: `p
 **This file is the one list again (2026-12-25, her question: "didn't we have another working plan we didn't complete too? Why did we split plans").** The split: on the evening of 24 December she put descriptor leftovers, rivers and constants, `modules/` and the content compiler
 in front, and I wrote them into a new file, `planetgen-next-plan.md`. The same evening `modules/` and the compiler were put off, so the work came back to stage 3 of this file, but the notes stayed in the other. From now on: open work is listed HERE. The next plan keeps the details, tests and pictures of the days it covers, and gets no work of its own.
 
-## Slow update: what is left (2026-12-28)
+## Performance: the slow update (next, 2026-12-28)
 
-- **A shared readback gives nothing** (built, measured, taken out: continuum HISTORY C-SURF-09). The wait is the GPU at work, not the copies.
-- **Left:** the CPU part of the update (43 ms of 89 at order 8), when the GPU has no work: about 3 s of 20. It can run while the GPU solves, but then results come later or threads are needed: her yes first.
-- **Look first at** the plate bending (`FlexureGroup`), the likely owner of the 41 ms before the first copy. Not measured alone.
+Measured in continuum HISTORY C-PERF-01: the GPU is idle for 29 % of an order 8 run while the CPU does the slow update. Plan and traps: `docs/planetgen-agent-opus.md`, section 3.
+
+1. Run the CPU part beside the GPU, and apply its result one update (0.2 My) later. It needs a worker thread: her yes first.
+2. Plate bending (`FlexureGroup`): 130 sweeps, 20 ms of GPU time per update.
+3. Do not retry: one shared readback for all fields (built, measured, no gain).
+
+## Review the features that form during a run (her words, 2026-12-28)
+
+"you and I went to all of this legwork to seed the initial sim better, and to make that responsive, but anything that happens mid-sim is still... mostly how we first wrote it two weeks ago." The start got provinces, outlines and an editor. The shapes that the run itself makes are mostly the first version: smooth bells, circles, fixed widths, one number for the whole planet.
+
+**How to do one:** look at the real thing first, measure ours the same way, find one rule that fits, one dial (0 = as today), same mass, test that fails without it. Volcanic arcs were the first (HISTORY, C-ARC-01).
+
+| Feature | Where | First version still in it | State |
+|---|---|---|---|
+| Volcanic arcs | `Ocean.slang`, `SphereVolcanoes.cpp` | even bell, 45 km | built as a trial, `--arc-groups` |
+| Hotspot chains | `Mantle.slang`, `SphereVolcanoes.cpp` | one blob of 95 km per 22 to 32 My | built as a trial, `--hotspot-groups` (C-ARC-01, C-ARC-02) |
+| Dead volcanoes, narrow land | `WearStepCS` | wear stops 0.2 km above the sea, no waves | built as a trial, `--wave-wear` (C-SURF-12) |
+| Trench and forearc | `OceanStepCS`, `ForearcSinkCS` | one speed limit (12 km/My), one width (60 km), crust loss with no change along the coast | to do |
+| Basins behind arcs | none | deep basins do not open; the sea there is 0.3 to 0.4 km deep | next, after performance |
+| Shelves and margin mud | `DenudeDepositCS`, `k_ShelfKmPerMy` | one level (0.15 km under the sea) for the planet; mud reaches active coasts too | to do (C-SURF-11) |
+| Rifts | `SphereRifts.cpp` | one path, one width (260 km), same swell everywhere; age of the code: 18 Dec | to do |
+| Flood basalts | `BuildLobateLipFootprint` | lobes from three sines, two per mantle wave, one size | to do |
+| Swells over plumes, sinking belts | `MantleDriveCS` | round bells, 1,000 and 1,800 km | to do |
+| Basin fill | `DenudeBasinRoom` | half of the depth in 5 My, whatever the rivers bring | to do |
+| Sea floor | `OceanStepCS` | depth from age only; no fracture zones, no old volcanoes that sink with the floor | to do |
 
 ## Order of 2026-12-26 (her yes)
 

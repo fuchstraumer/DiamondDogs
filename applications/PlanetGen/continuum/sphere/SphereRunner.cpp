@@ -24,6 +24,8 @@
 #include "SphereRifts.hpp"
 #include "SphereFlood.hpp"
 #include "SphereRivers.hpp"
+#include "SphereVolcanoes.hpp"
+#include "SphereWaves.hpp"
 #include "Device.hpp"
 #include "FrameCapture.hpp"
 #include "LoomGraph.hpp"
@@ -165,6 +167,36 @@ namespace
                 ? createHostState(RiverWearKey, none, out_handle)
                 : CreateAndSupplyHostWriteBufferBytes(resources, graph, RiverWearKey, none, RiverWearKey.Name, out_handle);
         };
+        // Only separate volcanoes need these between two steps. A checkpoint from before them starts them with zeros.
+        const auto createVolcanoState = [&](BufferKey key, decltype(&CreateAndSupplyBufferBytes) create, GraphicsResource& out_handle)
+        {
+            const std::span<const std::byte> none = std::as_bytes(std::span{ zeroCellVec4 });
+            const bool isSaved = HasVolcanoes(options) && checkpoint != nullptr && checkpoint->Block(key.Name).has_value();
+            const StartBytes bytes = isSaved ? saved(key, none.size()) : StartBytes{ none };
+            const bool made = bytes.has_value() && create(resources, graph, key, *bytes, key.Name, out_handle);
+
+            if (HasVolcanoes(options))
+            {
+                listAsState(key, none.size(), out_handle);
+            }
+
+            return made;
+        };
+        const auto createWaveWear = [&](GraphicsResource& out_handle)
+        {
+            const std::span<const std::byte> none = std::as_bytes(std::span{ zeroCells });
+            const bool isSaved = HasWaves(options) && checkpoint != nullptr && checkpoint->Block(WaveWearKey.Name).has_value();
+            const StartBytes bytes = isSaved ? saved(WaveWearKey, none.size()) : StartBytes{ none };
+            const bool made = bytes.has_value()
+                && CreateAndSupplyHostWriteBufferBytes(resources, graph, WaveWearKey, *bytes, WaveWearKey.Name, out_handle);
+
+            if (HasWaves(options))
+            {
+                listAsState(WaveWearKey, none.size(), out_handle);
+            }
+
+            return made;
+        };
         // MarkerInitGroup writes these at the start of a run
         const auto createEmptyState = [&](BufferKey key, int64_t byte_size, GraphicsResource& out_handle)
         {
@@ -185,6 +217,7 @@ namespace
             return made;
         };
 
+        const std::vector<float> zeroRockFamily(static_cast<size_t>(mesh.CellCount) * static_cast<size_t>(k_MarkerFamilyCount), 0.0f);
         const bool created =
             CreateAndSupplyUniformBuffer(resources, graph, ParamsKey, out_uniforms, bufs.Params) &&
             CreateAndSupplyBufferBytes(resources, graph, CellPosKey, std::as_bytes(std::span{ mesh.CellPos }), "Sphere.CellPos", bufs.CellPos) &&
@@ -202,10 +235,14 @@ namespace
             createState(MaficKey, std::as_bytes(std::span{ scene.Mafic0 }), bufs.Mafic) &&
             createState(LipKey, std::as_bytes(std::span{ scene.Lip0 }), bufs.Lip) &&
             createState(TerraneSeedKey, std::as_bytes(std::span{ scene.TerraneSeed }), bufs.TerraneSeed) &&
+            createState(RockFamilyKey, std::as_bytes(std::span{ zeroRockFamily }), bufs.RockFamily) &&
             createState(BasinFillKey, std::as_bytes(std::span{ zeroCells }), bufs.BasinFill) &&
             createHostState(LipDepositKey, std::as_bytes(std::span{ zeroCells }), bufs.LipDeposit) &&
             createHostState(BasinTargetKey, std::as_bytes(std::span{ noBasinTargets }), bufs.BasinTarget) &&
             createRiverWear(bufs.RiverWear) &&
+            createVolcanoState(VolcanoLavaKey, &CreateAndSupplyHostWriteBufferBytes, bufs.VolcanoLava) &&
+            createWaveWear(bufs.WaveWear) &&
+            createVolcanoState(ArcBKey, &CreateAndSupplyBufferBytes, bufs.Arc) &&
             CreateAndSupplyHostWriteBufferBytes(resources, graph, ConnectedOceanKey, std::as_bytes(std::span{ zeroCells }), "Sphere.ConnectedOcean", bufs.ConnectedOcean) &&
             createHostState(SeaStateKey, std::as_bytes(std::span{ initialSeaState }), bufs.SeaState) &&
             createState(EdotKey, std::as_bytes(std::span{ zeroCells }), bufs.Edot) &&
@@ -228,7 +265,6 @@ namespace
         if (cfg.MarkerTileCount > 0)
         {
             const std::vector<int32_t> zeroAlloc(static_cast<size_t>(k_MarkerAllocHeaderInts + cfg.MarkerPoolTiles), 0);
-            const std::vector<float> zeroRockFamily(static_cast<size_t>(mesh.CellCount) * static_cast<size_t>(k_MarkerFamilyCount), 0.0f);
             const std::vector<float> zeroVolcHistory(static_cast<size_t>(mesh.CellCount) * 4u, 0.0f);
             const detail::GraphBufferSizes sizes = detail::GetGraphBufferSizes(cfg);
             markerCreated =
@@ -236,7 +272,6 @@ namespace
                 createEmptyState(MarkerPageTableKey, sizes.MarkerTileU1, bufs.MarkerPageTable) &&
                 createEmptyState(MarkerTileCountKey, sizes.MarkerTileU1, bufs.MarkerTileCount) &&
                 createState(MarkerAllocatorKey, std::as_bytes(std::span{ zeroAlloc }), bufs.MarkerAllocator) &&
-                createState(RockFamilyKey, std::as_bytes(std::span{ zeroRockFamily }), bufs.RockFamily) &&
                 createState(FoldFieldKey, std::as_bytes(std::span{ zeroCellVec4 }), bufs.FoldField) &&
                 createState(MarkerHistoryKey, std::as_bytes(std::span{ zeroCellVec4 }), bufs.MarkerHistory) &&
                 createState(VolcHistoryKey, std::as_bytes(std::span{ zeroVolcHistory }), bufs.VolcHistory) &&
@@ -494,6 +529,8 @@ namespace
     std::vector<float> scratchOceanState(static_cast<size_t>(mesh.CellCount) * 2u, 0.0f);
     std::vector<float> scratchFlexure(static_cast<size_t>(mesh.CellCount), 0.0f);
     std::vector<float> scratchLowShare(static_cast<size_t>(mesh.CellCount), 0.5f);
+    std::vector<float> scratchVel(HasVolcanoes(options) ? static_cast<size_t>(mesh.CellCount) * 4u : 0u);
+    VolcanoLava volcanoLava{};
     std::vector<float> scratchDesertIds(static_cast<size_t>(mesh.CellCount), 0.0f);
     std::vector<float> scratchElevation(static_cast<size_t>(mesh.CellCount), 0.0f);
     std::vector<float> scratchElevAboveSea(static_cast<size_t>(mesh.CellCount), 0.0f);
@@ -502,6 +539,7 @@ namespace
     LandFlood flood{};
     BasinMap basins{};
     RiverMap rivers{};
+    WaveMap waves{};
     std::vector<float> scratchRockFamily(static_cast<size_t>(mesh.CellCount) * static_cast<size_t>(k_MarkerFamilyCount), 0.0f);
     std::vector<float> scratchFoldField(static_cast<size_t>(mesh.CellCount) * 4u, 0.0f);
     std::vector<float> lipFootprintKm(static_cast<size_t>(mesh.CellCount), 0.0f);
@@ -930,6 +968,31 @@ namespace
                 return false;
             }
 
+            if (slowProcessesDue && HasVolcanoes(options))
+            {
+                // the velocity took the place of the fold field above
+                std::swap(scratchVel, scratchFoldField);
+
+                if (!ReadbackFloats(resources, *graph, bufs.Arc, bufs.FoldFieldReadback, scratchFoldField))
+                {
+                    return false;
+                }
+
+                const VolcanoFields volcanoFields
+                {
+                    .ThicknessKm = scratchCell,
+                    .ArcState = scratchFoldField,
+                    .OceanState = scratchOceanState,
+                    .VelKmPerMy = scratchVel,
+                };
+                UpdateVolcanoes(mesh, host.LiveSources, MakeVolcanoLaw(options), volcanoFields, tMy, host.Volcanic, volcanoLava);
+
+                if (!UploadHostFloats(resources, bufs.VolcanoLava, volcanoLava.PerCell))
+                {
+                    return false;
+                }
+            }
+
             ComputeElevationField(scratchCell, scratchOceanElev, scratchOceanState, scratchFlexure, scratchDynTopo,
                                   options.World.CrustBuoyancy,
                                   scratchElevation);
@@ -957,6 +1020,16 @@ namespace
             if (!UploadHostFloats(resources, bufs.ConnectedOcean, scratchConnectedOceanF32))
             {
                 return false;
+            }
+
+            if (slowProcessesDue && HasWaves(options))
+            {
+                SolveWaves(mesh, scratchElevAboveSea, scratchConnectedOceanU8, MakeWaveLaw(options), waves);
+
+                if (!UploadHostFloats(resources, bufs.WaveWear, waves.WearKmPerMy))
+                {
+                    return false;
+                }
             }
 
             peakEnclosedBasinCells = std::max(peakEnclosedBasinCells, connectedStats.EnclosedBasinCells);
@@ -1825,10 +1898,14 @@ namespace
             json += std::format("  \"slab_depth_km\": {:.1f},\n", options.SlabDepthKm);
             json += std::format("  \"slab_dip_deg\": {:.1f},\n", options.SlabDipDeg);
             json += std::format("  \"arc_band_width_km\": {:.1f},\n", options.ArcBandWidthKm);
+            json += std::format("  \"arc_groups\": {:.2f},\n", options.ArcGroups);
+            json += std::format("  \"hotspot_groups\": {:.2f},\n", options.HotspotGroups);
             json += std::format("  \"terrane_count\": {},\n", options.TerraneCount);
             json += std::format("  \"subducted_vol_km3\": {:.3e},\n", result.FinalSubductedVolKm3);
             json += std::format("  \"wear\": {:.3f},\n", options.Wear);
             json += std::format("  \"river_wear\": {:.3f},\n", options.RiverWear);
+            json += std::format("  \"wave_wear\": {:.3f},\n", options.WaveWear);
+            json += std::format("  \"wave_rock\": {:.3f},\n", options.WaveRock);
             json += std::format("  \"river_closed_depth_km\": {:.3f},\n", options.RiverClosedDepthKm);
             json += std::format("  \"river_valleys\": {:.3f},\n", options.RiverValleys);
             json += "  \"heat_rifts\": [";
@@ -1966,6 +2043,9 @@ namespace
         WaitAndDestroy(resources, bufs.SeaState);
         WaitAndDestroy(resources, bufs.BasinTarget);
         WaitAndDestroy(resources, bufs.RiverWear);
+        WaitAndDestroy(resources, bufs.VolcanoLava);
+        WaitAndDestroy(resources, bufs.WaveWear);
+        WaitAndDestroy(resources, bufs.Arc);
         WaitAndDestroy(resources, bufs.TerraneSeed);
         WaitAndDestroy(resources, bufs.ConnectedOcean);
         WaitAndDestroy(resources, bufs.Lip);

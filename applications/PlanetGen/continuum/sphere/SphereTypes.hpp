@@ -156,11 +156,13 @@ namespace continuum::sphere
         double SlabDepthKm;
         double SlabDipDeg;
         double ArcBandWidthKm;
+        double ArcGroups;                       // arcs of separate volcanoes behind a sharp front: 0 = an even band, 1 = as in nature
         int32_t TerraneCount;
         double FlexureGain;
         double LipScale;
         double DynamicTopoScale;
         double HotspotScale;                    // lava of one hotspot pulse
+        double HotspotGroups;                   // hotspot chains of separate volcanoes: 0 = one wide pile per pulse, 1 = as in nature
         double RockDensityContrast;             // 1 = basalt is 300 kg/m^3 denser than granite, 0 = all rock alike
         double RockFlowContrast;                // hot basalt is 10^this times stiffer than hot granite
         double RockHeatContrast;                // radioactive heat of granite over basalt: 1 = as in nature, 0 = all rock alike
@@ -170,6 +172,8 @@ namespace continuum::sphere
         double RiverWear;                       // wear by rivers of ground that stands above them, 0 = off
         double RiverClosedDepthKm;              // rivers end in a closed basin at least this deep, 0 = all overflow
         double RiverValleys;                    // how fast rivers cut valleys into their own cells, 0 = off
+        double WaveWear;                        // wear of coasts by waves, 0 = off
+        double WaveRock;                        // waves wear weak rock faster: 0 = all rock alike, 1 = as in nature
         double Wear;                            // strength of the wear of land, 1 = our erosion program
         ContinentShapeSpec ContinentShape;
         TraitFieldSpec TraitField;
@@ -347,6 +351,9 @@ namespace continuum::sphere
         GraphicsResource SeaState;
         GraphicsResource BasinTarget;
         GraphicsResource RiverWear;
+        GraphicsResource VolcanoLava;
+        GraphicsResource WaveWear;
+        GraphicsResource Arc;
         GraphicsResource TerraneSeed;
         GraphicsResource ConnectedOcean;
         GraphicsResource Edot;

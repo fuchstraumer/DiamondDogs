@@ -104,6 +104,11 @@ struct SphereUniforms
     float EclogiteDensitySpan;
     // Share of an eclogite root that breaks off and sinks into the mantle in one step
     float RootFallShare;
+    // How far arcs and hotspot chains are separate volcanoes (VolcanoLavaIn): 0 = not, 1 = in full.
+    float ArcGroups;
+    float HotspotGroups;
+    // How far the wear by waves goes with the rock of the coast: 0 = all rock alike, 1 = as in nature.
+    float WaveRock;
 };
 
 // Exact 48-byte std430 layout (float4 first -> 0 padding bytes)
@@ -260,6 +265,15 @@ StructuredBuffer<float> BasinTargetIn;
 // Wear by rivers (km per My). The CPU writes it with the basin targets; 0 without --river-wear.
 [ls_resource_tags("SameAs:RiverWear")]
 StructuredBuffer<float> RiverWearIn;
+
+// Wear of coasts by waves (km per My). The CPU writes it with the basin targets; 0 without --wave-wear.
+[ls_resource_tags("SameAs:WaveWear")]
+StructuredBuffer<float> WaveWearIn;
+
+// Lava of the separate volcanoes. x = arc crust (km/My), y = hotspot crust (km/My), z = height of the cone over what its rock can carry,
+// w = hotspot index + 1. The CPU writes it with the basin targets; 0 without --arc-groups and --hotspot-groups.
+[ls_resource_tags("SameAs:VolcanoLava")]
+StructuredBuffer<float4> VolcanoLavaIn;
 
 // Per cell: low 16 bits the terrane at the start, high 16 bits the province, a fixed place with bent borders
 [ls_resource_tags("SameAs:TerraneSeed")]
@@ -593,6 +607,8 @@ StructuredBuffer<float> MarkerTraitRawIn;
 
 [ls_resource_tags("Access:WriteOnly SameAs:RockFamily")]
 RWStructuredBuffer<float> RockFamilyOut;
+[ls_resource_tags("SameAs:RockFamily")]
+StructuredBuffer<float> RockFamilyIn;
 [ls_resource_tags("Access:WriteOnly SameAs:FoldField")]
 RWStructuredBuffer<float4> FoldFieldOut;
 [ls_resource_tags("Access:WriteOnly SameAs:MarkerHistory")]

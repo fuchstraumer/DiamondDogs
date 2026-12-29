@@ -41,28 +41,32 @@ namespace continuum::sphere
             .CheckpointEveryMy = 0.0,
             .StopMy = 0.0,
             .ResumeFile = {},
-            .Argand = 0.45,
+            .Argand = 0.6,
             .ChannelScale = 1.0,
             .TraitLog2Span = 2.5,
             .ArcDepositRate = 0.85,
             .SlabDepthKm = 105.0,
             .SlabDipDeg = 35.0,
             .ArcBandWidthKm = 45.0,
+            .ArcGroups = 0.0,
             .TerraneCount = 6,
             .FlexureGain = 1.25,
             .LipScale = 1.0,
             .DynamicTopoScale = 1.0,
             .HotspotScale = 1.0,
+            .HotspotGroups = 0.0,
             .RockDensityContrast = 1.0,
             .RockFlowContrast = 3.0,
             .RockHeatContrast = 0.0,
             .DeepBasaltContrast = 0.0,
             .EruptionOceanShare = 0.6,
             .EruptionLandScale = 1.0,
-            .RiverWear = 0.0,
+            .RiverWear = 0.25,
             .RiverClosedDepthKm = 0.0,
-            .RiverValleys = 0.0,
-            .Wear = 0.5,
+            .RiverValleys = 0.25,
+            .WaveWear = 0.0,
+            .WaveRock = 1.0,
+            .Wear = 0.25,
             .ContinentShape = ContinentShapeSpec
             {
                 .MacroFreq = k_NoiseMacroFreq,
@@ -197,10 +201,12 @@ namespace continuum::sphere
         rockFlags
             .Value("argand", out_options.Argand, ValueRange<double>{ k_MinArgand, 20.0 }, "Ar",
                    "Sheet Argand number at Earth's gravity. The planet scales it, so the rock stays the same.")
-            .Value("wear", out_options.Wear, ValueRange<double>{ 0.0, 10.0 }, "S", "How fast steep land wears; 0.5 = default, 1 = as in our erosion, 0 = none.")
+            .Value("wear", out_options.Wear, ValueRange<double>{ 0.0, 10.0 }, "S", "How fast steep land wears; 0.25 = default (rivers wear the rest), 1 = as in our erosion, 0 = none.")
             .Value("river-wear", out_options.RiverWear, ValueRange<double>{ 0.0, 10.0 }, "S", "How fast rivers wear ground that stands above them, flat tops too; 1 = as in nature, 0 = off.")
             .Value("river-closed-depth-km", out_options.RiverClosedDepthKm, ValueRange<double>{ 0.0, 100.0 }, "km", "Rivers end in a closed basin at least this deep; shallower ones overflow. 0 = all overflow.")
             .Value("river-valleys", out_options.RiverValleys, ValueRange<double>{ 0.0, 10.0 }, "S", "How fast large rivers cut valleys, a way out of high basins too; 1 = the full river law, 0 = off.")
+            .Value("wave-wear", out_options.WaveWear, ValueRange<double>{ 0.0, 10.0 }, "S", "How fast waves wear coasts down to 0.15 km under the sea; 1 = 10 km per My in open sea, 0 = off.")
+            .Value("wave-rock", out_options.WaveRock, ValueRange<double>{ 0.0, 1.0 }, "F", "How much faster waves wear weak rock than hard rock; 1 = as in nature, 0 = all rock alike.")
             .Value("trait-span", out_options.TraitLog2Span, ValueRange<double>{ 0.0, 4.0 }, "log2", "How much stiffer cratons are than belts.")
             .Value("flexure-gain", out_options.FlexureGain, ValueRange<double>{ 0.0, 5.0 }, "G", "How far the plate bends under mountains.")
             .Value("dynamic-topo-scale", out_options.DynamicTopoScale, ValueRange<double>{ 0.0, 5.0 }, "S", "Swells and troughs of the mantle.")
@@ -236,6 +242,8 @@ namespace continuum::sphere
             .Value("slab-depth-km", out_options.SlabDepthKm, ValueRange<double>{ 30.0, 300.0 }, "km", "Depth of the sinking plate under the arc.")
             .Value("slab-dip-deg", out_options.SlabDipDeg, ValueRange<double>{ 10.0, 75.0 }, "deg", "Dip of the sinking plate. Flat: arcs far inland.")
             .Value("arc-band-width-km", out_options.ArcBandWidthKm, ValueRange<double>{ 10.0, 150.0 }, "km", "Half-width of the arc.")
+            .Value("arc-groups", out_options.ArcGroups, ValueRange<double>{ 0.0, 1.0 }, "F", "Arcs of separate volcanoes behind a sharp front; 1 = as in nature, 0 = an even band.")
+            .Value("hotspot-groups", out_options.HotspotGroups, ValueRange<double>{ 0.0, 1.0 }, "F", "Hotspot chains of separate volcanoes; 1 = as in nature, 0 = one wide pile per pulse.")
             .Value("eruption-ocean-share", out_options.EruptionOceanShare, ValueRange<double>{ 0.0, 1.0 }, "F", "Share of large hotspot pulses on thin crust.")
             .Value("eruption-land-scale", out_options.EruptionLandScale, ValueRange<double>{ 0.0, 2.0 }, "S", "Size of large hotspot pulses on land.");
 

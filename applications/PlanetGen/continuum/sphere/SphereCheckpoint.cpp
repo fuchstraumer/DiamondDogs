@@ -36,9 +36,14 @@ namespace
     constexpr std::string_view StartVolumeBlock = "Host.StartVolume";
     constexpr std::string_view DesertBlock = "Host.DesertMy";
     constexpr std::string_view DesertUntilBlock = "Host.DesertUntil";
+    constexpr std::string_view VolcanoesBlock = "Host.Volcanoes";
+    constexpr std::string_view VolcanoesUntilBlock = "Host.VolcanoesUntil";
+    // Before the first update no volcano has moved.
+    constexpr double k_NoUpdateYetMy = -1.0;
 
     static_assert(std::is_trivially_copyable_v<MantleSourceSpec>);
     static_assert(std::is_trivially_copyable_v<RiftEvent>);
+    static_assert(std::is_trivially_copyable_v<Volcano>);
 
     template<typename T>
     [[nodiscard]] bool LoadBlock(const CheckpointReader& checkpoint,
@@ -141,6 +146,7 @@ HostRunState StartHostState(const SphereMeshData& mesh, const SphereSceneData& s
         .StartVolumeKm3 = thicknessSum * mesh.CellAreaKm2,
         .DesertMy = std::vector<double>(planet::patch::k_TerraneIdCount, 0.0),
         .DesertUntilMy = 0.0,
+        .Volcanic = VolcanoState{ .Volcanoes = {}, .LastMy = k_NoUpdateYetMy },
     };
 }
 
@@ -154,6 +160,7 @@ std::optional<HostRunState> LoadHostState(const CheckpointReader& checkpoint)
         .StartVolumeKm3 = 0.0,
         .DesertMy = {},
         .DesertUntilMy = 0.0,
+        .Volcanic = VolcanoState{ .Volcanoes = {}, .LastMy = k_NoUpdateYetMy },
     };
     const size_t heatCells = host.HeatRifts.Heat.size();
     std::vector<double> times;
@@ -180,6 +187,21 @@ std::optional<HostRunState> LoadHostState(const CheckpointReader& checkpoint)
     host.HeatRifts.LastRiftMy = times[1];
     host.StartVolumeKm3 = startVolume[0];
     host.DesertUntilMy = desertUntil[0];
+
+    // Checkpoints from before the volcanoes do not have them. Such a run starts with none.
+    if (checkpoint.Block(VolcanoesBlock).has_value())
+    {
+        std::vector<double> volcanoesUntil;
+
+        if (!LoadBlock(checkpoint, VolcanoesBlock, host.Volcanic.Volcanoes)
+            || !LoadBlock(checkpoint, VolcanoesUntilBlock, volcanoesUntil) || volcanoesUntil.size() != 1u)
+        {
+            return std::nullopt;
+        }
+
+        host.Volcanic.LastMy = volcanoesUntil[0];
+    }
+
     return host;
 }
 
@@ -195,7 +217,7 @@ bool SaveCheckpoint(ResourceContext& resources,
 {
     using HostBlock = std::pair<std::string_view, std::span<const std::byte>>;
     const std::array<double, 2> riftTimes{ host.HeatRifts.LastTimeMy, host.HeatRifts.LastRiftMy };
-    const std::array<HostBlock, 7> hostBlocks
+    const std::array<HostBlock, 9> hostBlocks
     {
         HostBlock{ LiveSourcesBlock, std::as_bytes(std::span{ host.LiveSources }) },
         HostBlock{ HeatBlock, std::as_bytes(std::span{ host.HeatRifts.Heat }) },
@@ -204,6 +226,8 @@ bool SaveCheckpoint(ResourceContext& resources,
         HostBlock{ StartVolumeBlock, std::as_bytes(std::span{ &host.StartVolumeKm3, 1u }) },
         HostBlock{ DesertBlock, std::as_bytes(std::span{ host.DesertMy }) },
         HostBlock{ DesertUntilBlock, std::as_bytes(std::span{ &host.DesertUntilMy, 1u }) },
+        HostBlock{ VolcanoesBlock, std::as_bytes(std::span{ host.Volcanic.Volcanoes }) },
+        HostBlock{ VolcanoesUntilBlock, std::as_bytes(std::span{ &host.Volcanic.LastMy, 1u }) },
     };
     std::vector<CheckpointBlockSpec> specs;
     specs.reserve(sim.State.size() + hostBlocks.size());

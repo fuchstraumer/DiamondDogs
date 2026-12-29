@@ -4,6 +4,7 @@
 
 #include "SphereRifts.hpp"
 #include "SphereTypes.hpp"
+#include "SphereVolcanoes.hpp"
 #include "content/HashSink.hpp"
 #include "io/MappedFile.hpp"
 #include <cstdint>
@@ -32,6 +33,7 @@ struct HostRunState
     double StartVolumeKm3;   // Preserved across order refinement where start noise would differ.
     std::vector<double> DesertMy;
     double DesertUntilMy;
+    VolcanoState Volcanic;
 };
 
 /** Hashes start-defining scene inputs so checkpoints reject mismatched start configurations. */

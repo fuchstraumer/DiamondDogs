@@ -6,6 +6,8 @@ set(PLANET_CONTINUUM_TEST_SOURCES
     test_marker_split.cpp
     test_rivers.cpp
     test_timeline.cpp
+    test_volcanoes.cpp
+    test_waves.cpp
 )
 
 add_unit_test_target(planet_continuum_tests

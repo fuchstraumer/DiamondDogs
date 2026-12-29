@@ -219,6 +219,9 @@ UniformsHost MakeUniforms(const SphereMeshData& mesh,
     u.ArcSlabDepthKm = static_cast<float>(options.SlabDepthKm);
     u.ArcSlabDipDeg = static_cast<float>(options.SlabDipDeg);
     u.ArcBandWidthKm = static_cast<float>(options.ArcBandWidthKm);
+    u.ArcGroups = static_cast<float>(options.ArcGroups);
+    u.HotspotGroups = static_cast<float>(options.HotspotGroups);
+    u.WaveRock = static_cast<float>(options.WaveRock);
 
     // in float, so that Earth gets the bits of the constant that the shaders had
     u.CrustBuoyancy = 1.0f

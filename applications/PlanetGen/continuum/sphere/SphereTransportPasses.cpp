@@ -309,6 +309,7 @@ namespace continuum::sphere::detail
             pass.Shader("ContinuumSphere", "WearStepCS");
             pass.BindByName(sc::WearStepCS::Bindings);
             pass.Bind("OceanStateIn", OceanStateScratchKey);
+            pass.BindFrameStart("RockFamilyIn", RockFamilyKey);
             pass.BindFrameStart("FlexureOffsetIn", FlexureOffsetKey);
             pass.DispatchThreads(cfg.CellCount, 1, 1);
         });

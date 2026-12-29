@@ -24,6 +24,9 @@ static const uint k_MantleSourceStride = 6u;
 // 1000 km for point hotspots/LIPs, 1800 km for degree-1/2 mantle upwellings and downwellings.
 static const float k_DynamicTopoHotspotMinEps = 0.01228f;
 static const float k_DynamicTopoFlowMinEps = 0.03978f;
+// Thinner crust than this is sea floor. An old sea floor lies this deep (Ocean.slang, ArcDepositCS).
+static const float k_LavaPileKm = 12.0f;
+static const float k_OldSeaFloorKm = -5.5f;
 
 internal float MantleEnvelope(float4 timing, float timeMy)
 {
@@ -165,6 +168,51 @@ void MantleDriveCS(uint3 tid : SV_DispatchThreadID, uniform float timeMy, unifor
     DynamicTopoOut[idx] = clamp(dynTopoKm * dynRamp * Uniforms.DynamicTopoScale, -2.0f, 2.5f);
 }
 
+// On a continent the melt rises through weak crust (old sutures, rifts) more than through cratons.
+internal float HotspotCrustGate(uint idx, float tPrev)
+{
+    const float traitSelf = (tPrev > k_TracerFloor) ? clamp(TraitRW[idx] / tPrev, -1.0f, 1.0f) : 0.0f;
+    return (tPrev > 24.0f) ? clamp(1.0f - 0.7f * traitSelf, 0.3f, 1.7f) : 1.0f;
+}
+
+// A pile stands until its weight passes the strength of the rock. The limit falls to the sea at the edge of the footprint,
+// so a full pile is a cone and not a table.
+internal float HotspotMagmaHead(uint idx, float tPrev, float footprint)
+{
+    const float freeboardKm = UnifiedElevationKm(tPrev, OceanElevIn[idx], OceanStateIn[idx].y, FlexureOffsetIn[idx], DynamicTopoIn[idx] - SeaStateIn[0].y)
+        - SeaStateIn[0].x;
+    const float limitKm = Uniforms.LavaStandKm * max(saturate(footprint), 1e-3f);
+    return 1.0f - smoothstep(1.0f, 1.5f, freeboardKm / limitKm);
+}
+
+// New basalt that turns into eclogite at once sinks away into the mantle, and the crust grows no more.
+internal float HotspotRootLoss(float tPrev)
+{
+    return saturate(Uniforms.EclogiteDensitySpan * 1000.0f) * smoothstep(1.0f, 1.3f, tPrev / Uniforms.EclogiteDepthKm);
+}
+
+// A volcano in the sea stands on the sea floor, so its cone is measured from there. Measured from the sea, the lava would
+// fill the ground between two volcanoes up to the surface, and a chain would be a wall.
+internal float VolcanoMagmaHead(uint idx, float tPrev, float cone)
+{
+    const bool isInSea = tPrev <= k_LavaPileKm || VolcRW[idx] > 0.5f * tPrev;
+
+    if (!isInSea)
+    {
+        return HotspotMagmaHead(idx, tPrev, cone);
+    }
+
+    const float heightKm = UnifiedElevationKm(tPrev, OceanElevIn[idx], OceanStateIn[idx].y, FlexureOffsetIn[idx], DynamicTopoIn[idx] - SeaStateIn[0].y)
+        - SeaStateIn[0].x;
+    const float limitKm = lerp(k_OldSeaFloorKm, Uniforms.LavaStandKm, cone);
+    return 1.0f - smoothstep(limitKm - 0.5f, limitKm + 0.5f, heightKm);
+}
+
+internal float HotspotTrait(float sourceTrait, float tPrev)
+{
+    return (sourceTrait != 0.0f) ? sourceTrait : ((tPrev < 24.0f) ? 0.85f : 0.25f);
+}
+
 [shader("compute")]
 [numthreads(256, 1, 1)]
 void MantleDepositCS(uint3 tid : SV_DispatchThreadID, uniform float timeMidMy, uniform float dtMy, uniform float lipStepFrac, uniform float lipTrait)
@@ -203,7 +251,7 @@ void MantleDepositCS(uint3 tid : SV_DispatchThreadID, uniform float timeMidMy, u
             continue;
         }
 
-        if (Uniforms.HotspotScale <= 0.0f)
+        if (Uniforms.HotspotScale <= 0.0f || Uniforms.HotspotGroups >= 1.0f)
         {
             continue;
         }
@@ -233,6 +281,13 @@ void MantleDepositCS(uint3 tid : SV_DispatchThreadID, uniform float timeMidMy, u
         {
             const float3 p = MantlePointPos(first, axis, k, sampleCount, timeMidMy);
             const float3 d = r - p;
+
+            // IslandShapeU measures in the plane at p, where the far side of the planet is as near as p itself.
+            if (dot(r, p) <= 0.0f)
+            {
+                continue;
+            }
+
             const float u = IslandShapeU(d, p, deposit.z, pulseSeed + k * 16u);
 
             // Truncate Gaussian tail at u = 2.5 (~2.24 sigma) so thin ocean aprons do not bridge discrete islands.
@@ -243,9 +298,7 @@ void MantleDepositCS(uint3 tid : SV_DispatchThreadID, uniform float timeMidMy, u
             }
         }
 
-        // On a continent the melt rises through weak crust (old sutures, rifts) more than through cratons
-        const float traitSelf = (tPrev > k_TracerFloor) ? clamp(TraitRW[idx] / tPrev, -1.0f, 1.0f) : 0.0f;
-        const float crustGate = (tPrev > 24.0f) ? clamp(1.0f - 0.7f * traitSelf, 0.3f, 1.7f) : 1.0f;
+        const float crustGate = HotspotCrustGate(idx, tPrev);
         // Each pulse erupts its own volume: a large pulse is 2.5 to 5 times the base rate. On crust <= 34 km (ocean,
         // growing islands; Airy puts 34 km at -0.3 km, above the sea) EruptionOceanShare of the pulses are large, so
         // islands break the surface. On continent 30 % are, scaled by EruptionLandScale: hero stratovolcanoes.
@@ -255,19 +308,13 @@ void MantleDepositCS(uint3 tid : SV_DispatchThreadID, uniform float timeMidMy, u
         const float bigShare = thinCrust ? Uniforms.EruptionOceanShare : 0.3f;
         const float bigSize = thinCrust ? eruptionBig : max(1.0f + (eruptionBig - 1.0f) * Uniforms.EruptionLandScale, 1.0f);
         const float eruption = (eruptionRoll < bigShare) ? bigSize : 1.0f;
-        // A pile stands until its weight passes the strength of the rock. The limit falls to the sea at the edge of the
-        // footprint, so a full pile is a cone and not a table.
-        const float freeboardKm = UnifiedElevationKm(tPrev, OceanElevIn[idx], OceanStateIn[idx].y, FlexureOffsetIn[idx], DynamicTopoIn[idx] - SeaStateIn[0].y)
-            - SeaStateIn[0].x;
-        const float limitKm = Uniforms.LavaStandKm * max(saturate(footprint), 1e-3f);
-        const float magmaHead = 1.0f - smoothstep(1.0f, 1.5f, freeboardKm / limitKm);
-        // New basalt that turns into eclogite at once sinks away into the mantle, and the crust grows no more.
-        const float rootLoss = saturate(Uniforms.EclogiteDensitySpan * 1000.0f) * smoothstep(1.0f, 1.3f, tPrev / Uniforms.EclogiteDepthKm);
-        const float added = (1.0f - rootLoss) * envelope * lfo * Uniforms.HotspotScale * dtMy * deposit.x * footprint * crustGate * eruption * magmaHead;
+        const float magmaHead = HotspotMagmaHead(idx, tPrev, footprint);
+        const float rootLoss = HotspotRootLoss(tPrev);
+        const float added = (1.0f - rootLoss) * envelope * lfo * Uniforms.HotspotScale * dtMy * deposit.x * footprint * crustGate * eruption * magmaHead * (1.0f - Uniforms.HotspotGroups);
 
         if (added > 0.0f)
         {
-            const float hsTrait = (deposit.y != 0.0f) ? deposit.y : ((tPrev < 24.0f) ? 0.85f : 0.25f);
+            const float hsTrait = HotspotTrait(deposit.y, tPrev);
             addT += added;
             addTrait += added * hsTrait;
             hotspotAddT += added;
@@ -278,6 +325,18 @@ void MantleDepositCS(uint3 tid : SV_DispatchThreadID, uniform float timeMidMy, u
                 bestHotspotTag = s + 1u;
             }
         }
+    }
+
+    const float4 volcanoes = (Uniforms.HotspotGroups > 0.0f) ? VolcanoLavaIn[idx] : float4(0.0f, 0.0f, 0.0f, 0.0f);
+
+    if (volcanoes.y > 0.0f)
+    {
+        const float added = (1.0f - HotspotRootLoss(tPrev)) * Uniforms.HotspotGroups * dtMy * volcanoes.y
+            * HotspotCrustGate(idx, tPrev) * VolcanoMagmaHead(idx, tPrev, volcanoes.z);
+        addT += added;
+        addTrait += added * HotspotTrait(0.0f, tPrev);
+        hotspotAddT += added;
+        bestHotspotTag = (added > bestHotspotAdd) ? uint(volcanoes.w + 0.5f) : bestHotspotTag;
     }
 
     HotspotDepositOut[idx] = float2(hotspotAddT, float(bestHotspotTag));
