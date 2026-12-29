@@ -53,7 +53,15 @@ Do not copy those documents here. `docs/audit.md` gets one pointer line per sess
 1. **NoiseLab step 3 (save, load, recovery) is built and tested (2026-12-28).** She staged most of it while it was in progress. Check `git log`, and apply review notes first if she has some.
    - **Her naming rule (2026-12-28):** a constructor parameter that would shadow a member takes a `_` prefix. It is in the style file. Older constructors still have the old form.
    - **The Curator's rewrite (`4d04c938`) left out `FrameAssembler::StartFrame()`.** All input was sent again in each frame. Fixed in `LabApp`; `lab-files.ps1` finds it. `docs/curator-field-guide.md`, CFG-ARCH-01, does not name that call.
-   - **Next, the goal: the `complexplanet` demo** (section 12, order from 2: the sphere domain). She does not want to rush it. Ask then: (a) the finest detail in metres a texel; (b) a globe or a map (I would pick the globe); (c) does she
+   - **After it: the release flicker is fixed** (a moved node or a dropped wire was drawn at its old state for one frame; `NodeCanvas::released`). She confirmed it.
+   - **The stack, agreed with her on 2026-12-28. Take it from the top:**
+     1. **Sphere domain.** A plane or a HEALPix patch in place of `GridArea` (section 12, item 2). First, because a warp moves positions, and the domain decides what a position is.
+     2. **Warp and turbulence** by moved positions, not by image (section 12, item 3). `NodesDomain.slang` has the math for fused graphs; it has no kernel and no `cc` kind.
+     3. **More nodes and small gaps.** Proposals: scale, move and rotate the domain; slope from the gradient; tiling noise (`BasisSimplex4` and `NoiseFractal4` exist, so a torus in 4D is possible); a preview range outside -1 to 1; image export. Show her the list first.
+     4. **Agent tools in NoiseLab, last** (her words: "appending the agent tools to the end"). Today only OceanFft links `modules/AgentTools`. Needed: commands for the document (kinds, add, remove, move, connect, set, undo, save, open) through `GraphDocument`,
+        so a refusal has its reason; each action one undo step; a capture of the window and of one node, with its minimum, maximum and mean; the agent waits while she drags; check what the sidecar assumes about OceanFft. She wants to watch in her own window.
+     Then the demo itself: port `complexplanet`, the globe with tiles, fused shaders.
+   - **The goal: the `complexplanet` demo** (section 12). She does not want to rush it. Ask then: (a) the finest detail in metres a texel; (b) a globe or a map (I would pick the globe); (c) does she
      still have the settings of her `complexplanet` picture; (d) was there more after the cut in the Curator's text (`ImGuiLoomRenderer`, `Attach()`).
    - **Known:** previews cut off values outside -1 to 1; wires can pass behind nodes; a right click on a node does nothing; `cc::GraphAutosave` has no user; `ResourceContext::Tick` drops values after the fourth without a word.
    - **Writing style:** `.github/copilot-instructions.md`, "ASD-STE100 lite". Read it before docs or comments.

@@ -14,45 +14,48 @@ class GraphDocument;
 
 inline constexpr int64_t k_RecoveryIntervalNanoseconds{ 1'000'000'000 };
 
-/** Work that a program left behind when it ended without a question, for example in a crash. */
+/** Unsaved graph recovered from a previous session that terminated without closing cleanly. */
 struct LeftWork
 {
-    // The file in the recovery folder.
+    // Recovery file path on disk.
     std::filesystem::path File;
-    // The file that the document belonged to. Empty if it was never saved.
+    // Original document path, or empty if the document was never saved.
     std::filesystem::path DocumentPath;
     std::string DocumentText;
     std::filesystem::file_time_type KeptAt;
 };
 
-/** Keeps a copy of a changed document in a folder of the user, until the document is saved. Each run of a program has a
- * file of its own there, so two windows do not disturb each other. Single-threaded. */
+/** Autosaves crash-recovery copies of unsaved documents in a user folder. Each process writes to its own file so
+ * multiple instances do not interfere. Single-threaded. */
 class RecoveryFolder
 {
 public:
-    // The folder must exist. An empty path turns everything off.
+    // The folder must exist. An empty path disables crash recovery.
     explicit RecoveryFolder(std::filesystem::path _folder);
 
-    /** Keeps a changed document, at most once in an interval and not during a step, and deletes the copy of an unchanged
-     * one. Call it once per frame with foundation::MonotonicNanoseconds(). Returns false if the copy could not be written;
-     * a later call tries again. */
+    /** Writes a recovery copy at most once per interval (never mid-step), and removes the copy when the document is
+     * clean. Call once per frame with foundation::MonotonicNanoseconds(). Returns false on write failure. */
     [[nodiscard]] bool Tick(DocumentFile& file, const GraphDocument& document, int64_t now_nanoseconds);
-    /** Keeps a changed document at once, also during a step. Call it when memory is low, and when the program must end. */
+    /** Writes a recovery copy immediately, even mid-step. Call on memory pressure or abnormal exit. */
     [[nodiscard]] bool KeepNow(DocumentFile& file, const GraphDocument& document);
-    /** Deletes the copy of this run. Call it when the author decided not to save. */
+    /** Removes this process's recovery file (e.g., when changes are saved or discarded). */
     void Forget();
 
-    /** Returns the newest work of a run that has ended, or nothing. */
+    /** Returns true if the most recent recovery write failed and unsaved changes remain unprotected. */
+    [[nodiscard]] bool IsBroken() const noexcept;
+
+    /** Returns the newest recovery file from an exited process, or nullopt if none exist. */
     [[nodiscard]] std::optional<LeftWork> FindLeftWork() const;
     void Delete(const LeftWork& work);
 
 private:
     std::filesystem::path folder;
-    // The file of this run.
+    // Recovery file for the current process.
     std::filesystem::path ownFile;
     std::optional<uint64_t> keptRevision;
     std::optional<int64_t> lastTry;
     bool hasOwnFile{ false };
+    bool isBroken{ false };
 };
 
 }

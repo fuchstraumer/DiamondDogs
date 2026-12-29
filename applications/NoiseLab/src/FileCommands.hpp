@@ -154,7 +154,6 @@ private:
     State state;
     Question question;
     bool mayQuit{ false };
-    bool isKeepingBroken{ false };
 };
 
 }

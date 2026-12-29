@@ -342,3 +342,45 @@ TEST_F(FileCommandsTest, ACrashLosesNothingAndAGoodEndLeavesNothing)
     files->OfferLeftWork();
     EXPECT_EQ(files->Asked(), nullptr);
 }
+
+TEST_F(FileCommandsTest, RecoveryBrokenClearsAfterSuccessfulRetry)
+{
+    Add();
+    std::filesystem::remove_all(folder / "recovery");
+    files->Tick(0);
+    EXPECT_TRUE(files->IsKeepingBroken());
+
+    std::filesystem::create_directories(folder / "recovery");
+    files->Tick(graphdoc::k_RecoveryIntervalNanoseconds);
+    EXPECT_FALSE(files->IsKeepingBroken());
+    EXPECT_TRUE(files->IsChanged());
+    EXPECT_EQ(RecoveryFiles(), 1u);
+}
+
+TEST_F(FileCommandsTest, PartialProblemRecoveryDeletesOldCrashFile)
+{
+    Add();
+    Add();
+    files->Tick(0);
+    ASSERT_EQ(RecoveryFiles(), 1u);
+    const std::filesystem::path left = std::filesystem::directory_iterator{ folder / "recovery" }->path();
+    std::string text = cc::ReadTextFile(left).value();
+    text.replace(text.find("doc.Number"), 10, "doc.Future");
+    const std::filesystem::path deadFile = folder / "recovery" / "3999999996-88.recovery.json";
+    ASSERT_TRUE(cc::ReplaceTextFile(deadFile, text));
+    std::filesystem::remove(left);
+
+    document.emplace(kinds, settings);
+    edits.emplace(*document, nullptr);
+    StartFiles();
+    files->OfferLeftWork();
+    ASSERT_NE(files->Asked(), nullptr);
+    files->Answer(0);
+
+    // Partial restore shows a problems notice and removes the old crash file so it does not re-prompt next launch.
+    ASSERT_NE(files->Asked(), nullptr);
+    files->Answer(0);
+    EXPECT_EQ(Nodes(), 1u);
+    EXPECT_FALSE(std::filesystem::exists(deadFile));
+    EXPECT_EQ(RecoveryFiles(), 1u);
+}

@@ -34,7 +34,7 @@ namespace
     };
 
     [[nodiscard]] std::wstring Wide(std::string_view utf8);
-    [[nodiscard]] HRESULT Configure(IFileDialog& dialog, const FileDialogParams& params);
+    [[nodiscard]] HRESULT Configure(IFileDialog& dialog, FileDialogKind kind, const FileDialogParams& params);
     [[nodiscard]] HRESULT ReadChoice(IFileDialog& dialog, std::filesystem::path& file);
 }
 
@@ -46,7 +46,7 @@ FileDialogResult ShowFileDialog(GLFWwindow* owner, FileDialogKind kind, const Fi
     const CLSID& type = kind == FileDialogKind::Save ? CLSID_FileSaveDialog : CLSID_FileOpenDialog;
 
     if (FAILED(CoCreateInstance(type, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog))) ||
-        FAILED(Configure(*dialog.Get(), params)))
+        FAILED(Configure(*dialog.Get(), kind, params)))
     {
         return failed;
     }
@@ -80,15 +80,26 @@ namespace
 
     std::wstring Wide(std::string_view utf8)
     {
+        if (utf8.empty())
+        {
+            return {};
+        }
+
         const int32_t size = static_cast<int32_t>(utf8.size());
         const int32_t length = MultiByteToWideChar(CP_UTF8, 0, utf8.data(), size, nullptr, 0);
+
+        if (length <= 0)
+        {
+            return {};
+        }
+
         std::wstring wide(static_cast<size_t>(length), L'\0');
         MultiByteToWideChar(CP_UTF8, 0, utf8.data(), size, wide.data(), length);
 
         return wide;
     }
 
-    HRESULT Configure(IFileDialog& dialog, const FileDialogParams& params)
+    HRESULT Configure(IFileDialog& dialog, FileDialogKind kind, const FileDialogParams& params)
     {
         FILEOPENDIALOGOPTIONS options{};
         HRESULT result = dialog.GetOptions(&options);
@@ -98,32 +109,53 @@ namespace
             return result;
         }
 
-        // Without NOCHANGEDIR the dialog moves the working directory of the program, and relative paths break.
-        result = dialog.SetOptions(options | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR | FOS_PATHMUSTEXIST);
+        // FOS_NOCHANGEDIR prevents the dialog from mutating the process working directory.
+        options |= FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR | FOS_PATHMUSTEXIST;
+
+        if (kind == FileDialogKind::Open)
+        {
+            options |= FOS_FILEMUSTEXIST;
+        }
+
+        result = dialog.SetOptions(options);
 
         if (FAILED(result))
         {
             return result;
         }
 
-        const std::wstring filterName = Wide(params.FilterName);
-        const std::wstring filterPattern = Wide(params.FilterPattern);
-        const COMDLG_FILTERSPEC filters[]
+        if (!params.FilterName.empty() && !params.FilterPattern.empty())
         {
-            COMDLG_FILTERSPEC{ filterName.c_str(), filterPattern.c_str() },
-            COMDLG_FILTERSPEC{ L"All files", L"*.*" },
-        };
-        result = dialog.SetFileTypes(static_cast<UINT>(std::size(filters)), filters);
+            const std::wstring filterName = Wide(params.FilterName);
+            const std::wstring filterPattern = Wide(params.FilterPattern);
+            const COMDLG_FILTERSPEC filters[]
+            {
+                COMDLG_FILTERSPEC{ filterName.c_str(), filterPattern.c_str() },
+                COMDLG_FILTERSPEC{ L"All files", L"*.*" },
+            };
+            result = dialog.SetFileTypes(static_cast<UINT>(std::size(filters)), filters);
 
-        if (FAILED(result))
-        {
-            return result;
+            if (FAILED(result))
+            {
+                return result;
+            }
         }
 
-        // The rest is only comfort: a folder that is gone must not stop the dialog.
-        dialog.SetTitle(Wide(params.Title).c_str());
-        dialog.SetDefaultExtension(Wide(params.DefaultExtension).c_str());
-        dialog.SetFileName(params.FileName.c_str());
+        // Best-effort defaults: a missing initial folder must not block opening the dialog.
+        if (!params.Title.empty())
+        {
+            dialog.SetTitle(Wide(params.Title).c_str());
+        }
+
+        if (!params.DefaultExtension.empty())
+        {
+            dialog.SetDefaultExtension(Wide(params.DefaultExtension).c_str());
+        }
+
+        if (!params.FileName.empty())
+        {
+            dialog.SetFileName(params.FileName.c_str());
+        }
 
         if (!params.Folder.empty())
         {

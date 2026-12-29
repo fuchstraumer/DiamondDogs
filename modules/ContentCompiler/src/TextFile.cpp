@@ -2,10 +2,15 @@
 #include "MoveIntoPlace.hpp"
 #include "WriteWholeFile.hpp"
 #include <array>
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
 #include <fstream>
 #include <ios>
-#include <iterator>
+#include <optional>
 #include <span>
+#include <string>
+#include <string_view>
 #include <system_error>
 
 namespace cc
@@ -13,7 +18,7 @@ namespace cc
 
 bool ReplaceTextFile(const std::filesystem::path& path, std::string_view text)
 {
-    // always the same name, so a file that a crash left is replaced by the next save
+    // Reuse a fixed temporary name so a file left behind by a crash is overwritten on the next save.
     std::filesystem::path unfinished = path;
     unfinished += ".part";
     const std::array parts{ detail::FilePart{ .Offset = 0, .Bytes = std::as_bytes(std::span{ text }) } };
@@ -33,18 +38,38 @@ std::optional<std::string> ReadTextFile(const std::filesystem::path& path)
 {
     std::error_code error;
 
-    // an ifstream opens a folder on some platforms
+    // Guard against directories, which std::ifstream can open on some platforms.
     if (!std::filesystem::is_regular_file(path, error))
     {
         return std::nullopt;
     }
 
-    std::ifstream file{ path, std::ios::binary };
-    std::string text{ std::istreambuf_iterator<char>{ file }, std::istreambuf_iterator<char>{} };
+    const std::uintmax_t fileSize = std::filesystem::file_size(path, error);
 
-    if (file.bad() || !file.is_open())
+    if (error)
     {
         return std::nullopt;
+    }
+
+    std::ifstream file{ path, std::ios::binary };
+
+    if (!file.is_open())
+    {
+        return std::nullopt;
+    }
+
+    std::string text(static_cast<size_t>(fileSize), '\0');
+
+    if (fileSize > 0u)
+    {
+        file.read(text.data(), static_cast<std::streamsize>(fileSize));
+
+        if (file.bad() || (!file && !file.eof()))
+        {
+            return std::nullopt;
+        }
+
+        text.resize(static_cast<size_t>(file.gcount()));
     }
 
     return text;

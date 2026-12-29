@@ -4,12 +4,12 @@
 #include "UiControls.hpp"
 #include "UiFrame.hpp"
 #include "UiTheme.hpp"
+#include "containers/SmallVector.hpp"
 #include <imgui.h>
 #include <algorithm>
 #include <array>
 #include <cstdint>
 #include <string>
-#include <vector>
 
 namespace noise_lab
 {
@@ -109,7 +109,13 @@ std::optional<FileCommand> PressedFileCommand()
 
 std::optional<int32_t> DrawQuestion(const Question& question)
 {
-    const std::vector<std::string_view> lines{ question.Lines.begin(), question.Lines.end() };
+    foundation::SmallVector<std::string_view, 16> lines;
+    lines.reserve(question.Lines.size());
+
+    for (const std::string& line : question.Lines)
+    {
+        lines.push_back(line);
+    }
 
     return dd::ui::DrawAskDialog(dd::ui::AskDialogParams
     {

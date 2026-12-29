@@ -1,6 +1,7 @@
 #include "DocumentJson.hpp"
 #include "ContentTypes.hpp"
 #include "GraphDocument.hpp"
+#include "GraphDocumentTypes.hpp"
 #include "KindRegistry.hpp"
 #include "ParamsBox.hpp"
 #include "content/EncodeErased.hpp"
@@ -9,6 +10,8 @@
 #include "content/JsonWriter.hpp"
 #include "reflect/TypeInfo.hpp"
 #include "reflect/ValueAccess.hpp"
+#include <cstddef>
+#include <expected>
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <charconv>
@@ -16,10 +19,14 @@
 #include <cstdint>
 #include <format>
 #include <limits>
+#include <optional>
 #include <set>
 #include <span>
+#include <string>
+#include <string_view>
 #include <system_error>
 #include <utility>
+#include <vector>
 
 namespace graphdoc
 {
@@ -66,12 +73,14 @@ namespace
         std::vector<FileProblem> problems;
     };
 
-    void WriteNode(foundation::content::JsonSink& sink, const GraphDocument& document, const DocumentNode& node);
+    void WriteNode(foundation::content::JsonSink& sink, const GraphDocument& document, const DocumentNode& node,
+                   std::span<const Wire* const> incoming_wires);
     void WriteParams(foundation::content::JsonSink& sink, const cc::ParamsBox& params, std::string_view replaced_field);
     // replaced_field is GraphSettings::ReplacedField.
     [[nodiscard]] bool HasStoredFields(const foundation::reflect::TypeInfo& type, std::string_view replaced_field);
     void WriteText(foundation::content::JsonSink& sink, std::string_view member, std::string_view value);
-    // "4.Field": the wire comes from the output Field of node 4. One line for each wire, so a file is easy to compare.
+    [[nodiscard]] bool IsValidUtf8(std::string_view text) noexcept;
+    // "4.Field": the wire comes from the output Field of node 4. One line per wire for clean diffs.
     struct WireSource
     {
         NodeId Node;
@@ -130,9 +139,38 @@ std::expected<std::string, FileProblem> WriteDocumentJson(const GraphDocument& d
     sink.BeginField("nodes");
     sink.BeginArray(document.Nodes().size());
 
+    // Group incoming wires by target NodeId once so WriteNode avoids O(N * S * W) scans.
+    std::vector<const Wire*> wiresByTo;
+    wiresByTo.reserve(document.Wires().size());
+
+    for (const Wire& wire : document.Wires())
+    {
+        wiresByTo.push_back(&wire);
+    }
+
+    std::ranges::sort(wiresByTo, {}, [](const Wire* wire)
+    {
+        return wire->To;
+    });
+
+    size_t wireCursor = 0u;
+
     for (const DocumentNode& node : document.Nodes())
     {
-        WriteNode(sink, document, node);
+        while (wireCursor < wiresByTo.size() && wiresByTo[wireCursor]->To < node.Id)
+        {
+            ++wireCursor;
+        }
+
+        const size_t wireStart = wireCursor;
+
+        while (wireCursor < wiresByTo.size() && wiresByTo[wireCursor]->To == node.Id)
+        {
+            ++wireCursor;
+        }
+
+        const std::span<const Wire* const> incoming{ wiresByTo.data() + wireStart, wireCursor - wireStart };
+        WriteNode(sink, document, node, incoming);
     }
 
     sink.EndArray();
@@ -140,14 +178,14 @@ std::expected<std::string, FileProblem> WriteDocumentJson(const GraphDocument& d
     sink.EndStruct();
     foundation::content::JsonResult<std::string> text = sink.Finish();
 
-    // the writer copies strings as they are, and a reader refuses the whole file for one byte that is not UTF-8
-    if (!text.has_value() || !json::accept(*text))
+    // JsonWriter copies strings verbatim; reject invalid UTF-8 here so written files always parse cleanly.
+    if (!text.has_value() || !IsValidUtf8(*text))
     {
         return std::unexpected(FileProblem
         {
             .Kind = FileProblemKind::NotWritten,
             .Node = {},
-            .Message = "A value of the graph has text that is not UTF-8.",
+            .Message = "A graph parameter contains invalid UTF-8 text.",
         });
     }
 
@@ -235,7 +273,7 @@ namespace
                 if (!openObjects.back().insert(member).second)
                 {
                     report(FileProblemKind::Malformed, {},
-                           std::format("The member \"{}\" is there twice in one place. The last one was used.", member));
+                           std::format("Duplicate key \"{}\"; using the last occurrence.", member));
                 }
             }
 
@@ -278,8 +316,7 @@ namespace
         if (const int64_t number = version->get<int64_t>(); number > k_DocumentVersion)
         {
             return fail(FileProblemKind::NewerVersion,
-                        std::format("A newer program wrote this file (version {}). This one reads version {}.", number,
-                                    k_DocumentVersion));
+                        std::format("File version {} is newer than supported version {}.", number, k_DocumentVersion));
         }
 
         const auto data = root.find("data");
@@ -352,7 +389,7 @@ namespace
         if (!kind.has_value())
         {
             report(FileProblemKind::UnknownKind, id,
-                   std::format("Node {} is a \"{}\", which this program does not have. It was left out.", id.Value, kindName));
+                   std::format("Node {} has unknown kind \"{}\"; skipped.", id.Value, kindName));
 
             return;
         }
@@ -367,7 +404,7 @@ namespace
         }
         else if (HasStoredFields(params.Type(), defaults->ReplacedField))
         {
-            report(FileProblemKind::Malformed, id, std::format("{} has no values. The defaults were used.", owner));
+            report(FileProblemKind::Malformed, id, std::format("{} is missing parameters; using defaults.", owner));
         }
 
         const CanvasPosition position{ .X = readCoordinate(node, "x", id), .Y = readCoordinate(node, "y", id) };
@@ -375,7 +412,7 @@ namespace
         if (document.RestoreNode(id, kindName, std::move(params), position) != EditResult::Success)
         {
             report(FileProblemKind::BadNodeId, id,
-                   std::format("The id {} is there twice. The second node, a \"{}\", was left out.", id.Value, kindName));
+                   std::format("Duplicate node id {} (\"{}\"); skipped.", id.Value, kindName));
 
             return;
         }
@@ -388,19 +425,21 @@ namespace
 
     float DocumentReader::readCoordinate(const json& node, std::string_view member, NodeId id)
     {
+        // Matches JsonDecode.cpp: values strictly below 0x1.ffffffp+127 round to a finite float.
+        constexpr double k_FirstTooLarge = 0x1.ffffffp+127;
         const auto found = node.find(member);
 
         if (found != node.end() && found->is_number())
         {
             const double value = found->get<double>();
 
-            if (std::abs(value) <= std::numeric_limits<float>::max())
+            if (std::isfinite(value) && std::abs(value) < k_FirstTooLarge)
             {
                 return static_cast<float>(value);
             }
         }
 
-        report(FileProblemKind::Malformed, id, std::format("Node {} has no valid \"{}\" position. It is at 0.", id.Value, member));
+        report(FileProblemKind::Malformed, id, std::format("Node {} has an invalid \"{}\" coordinate; using 0.", id.Value, member));
 
         return 0.0f;
     }
@@ -484,7 +523,8 @@ namespace
         problems.push_back(FileProblem{ .Kind = kind, .Node = node, .Message = std::move(message) });
     }
 
-    void WriteNode(foundation::content::JsonSink& sink, const GraphDocument& document, const DocumentNode& node)
+    void WriteNode(foundation::content::JsonSink& sink, const GraphDocument& document, const DocumentNode& node,
+                   std::span<const Wire* const> incoming_wires)
     {
         const cc::KindOps& kind = document.Kinds().Ops(node.Kind);
         sink.BeginStruct({});
@@ -499,13 +539,13 @@ namespace
 
         for (const cc::Slot& slot : kind.Slots)
         {
-            const auto isInSlot = [&node, &slot](const Wire& wire)
+            const auto isInSlot = [&slot](const Wire* wire)
             {
-                return wire.To == node.Id && wire.Slot == slot.Name;
+                return wire->Slot == slot.Name;
             };
-            const auto wire = std::ranges::find_if(document.Wires(), isInSlot);
+            const auto wire = std::ranges::find_if(incoming_wires, isInSlot);
 
-            if (wire == document.Wires().end())
+            if (wire == incoming_wires.end())
             {
                 continue;
             }
@@ -517,7 +557,7 @@ namespace
                 hasInputs = true;
             }
 
-            WriteText(sink, slot.Name, std::format("{}.{}", wire->From.Value, wire->Output));
+            WriteText(sink, slot.Name, std::format("{}.{}", (*wire)->From.Value, (*wire)->Output));
         }
 
         if (hasInputs)
@@ -565,6 +605,81 @@ namespace
     {
         sink.BeginField(member);
         sink.WriteString(value);
+    }
+
+    bool IsValidUtf8(std::string_view text) noexcept
+    {
+        const auto bytes = reinterpret_cast<const uint8_t*>(text.data());
+        const size_t size = text.size();
+
+        for (size_t index = 0u; index < size;)
+        {
+            const uint8_t first = bytes[index];
+
+            if (first < 0x80u)
+            {
+                ++index;
+                continue;
+            }
+
+            if (first >= 0xC2u && first <= 0xDFu)
+            {
+                if (index + 1u >= size || (bytes[index + 1u] & 0xC0u) != 0x80u)
+                {
+                    return false;
+                }
+
+                index += 2u;
+                continue;
+            }
+
+            if (first >= 0xE0u && first <= 0xEFu)
+            {
+                if (index + 2u >= size)
+                {
+                    return false;
+                }
+
+                const uint8_t second = bytes[index + 1u];
+                const uint8_t third = bytes[index + 2u];
+                const bool badSecond = (second & 0xC0u) != 0x80u || (first == 0xE0u && second < 0xA0u) ||
+                                       (first == 0xEDu && second >= 0xA0u);
+
+                if (badSecond || (third & 0xC0u) != 0x80u)
+                {
+                    return false;
+                }
+
+                index += 3u;
+                continue;
+            }
+
+            if (first >= 0xF0u && first <= 0xF4u)
+            {
+                if (index + 3u >= size)
+                {
+                    return false;
+                }
+
+                const uint8_t second = bytes[index + 1u];
+                const uint8_t third = bytes[index + 2u];
+                const uint8_t fourth = bytes[index + 3u];
+                const bool badSecond = (second & 0xC0u) != 0x80u || (first == 0xF0u && second < 0x90u) ||
+                                       (first == 0xF4u && second >= 0x90u);
+
+                if (badSecond || (third & 0xC0u) != 0x80u || (fourth & 0xC0u) != 0x80u)
+                {
+                    return false;
+                }
+
+                index += 4u;
+                continue;
+            }
+
+            return false;
+        }
+
+        return true;
     }
 
     std::optional<WireSource> ParseWireSource(std::string_view text) noexcept

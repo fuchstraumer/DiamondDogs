@@ -130,8 +130,6 @@ LabApp::LabApp(LabBoot& boot, const LabOptions& run_options, const cc::KindRegis
     dataColors.Set("Field2D", IM_COL32(104, 198, 168, 255));
     renderer.Attach(loom_graph);
     AddStarterGraph(document);
-    // the starter graph is nothing that the author must save
-    files.MarkUnchanged();
 
     if (options->EditCount > 0)
     {
@@ -142,6 +140,9 @@ LabApp::LabApp(LabBoot& boot, const LabOptions& run_options, const cc::KindRegis
     {
         applyExtent();
     }
+
+    // Mark the initial starter graph (including any --extent override) clean so closing without edits does not prompt.
+    files.MarkUnchanged();
 }
 
 LabApp::~LabApp()
@@ -308,10 +309,25 @@ bool LabApp::handleClose()
         return false;
     }
 
-    // a run with a frame limit has nobody who can answer
+    // Unattended --frames runs have no interactive user to answer a prompt.
     if (options->FrameLimit > 0 || files.MayQuit())
     {
         return true;
+    }
+
+    int32_t width = 0;
+    int32_t height = 0;
+    platform->GetFramebufferSize(width, height);
+
+    if (width == 0 || height == 0)
+    {
+        // Minimized windows draw no UI frames, so allow clean closes immediately and flush recovery if dirty.
+        if (!files.IsChanged())
+        {
+            return true;
+        }
+
+        files.KeepNow();
     }
 
     platform->SetWindowShouldClose(false);
@@ -540,7 +556,8 @@ void LabApp::drawFileBar(const ImGuiViewport& viewport, float width, float heigh
                      ImGuiWindowFlags_NoNav);
     ImGui::PopStyleVar();
 
-    if (const std::optional<FileCommand> pressed = DrawFileBar(files.Name(), files.IsChanged()); pressed.has_value())
+    if (const std::optional<FileCommand> pressed = DrawFileBar(files.Name(), files.IsChanged());
+        pressed.has_value() && !pendingCommand.has_value())
     {
         pendingCommand = pressed;
         pendingFrames = 0;
@@ -625,7 +642,7 @@ void LabApp::drawStatus(const ImGuiViewport& viewport)
     }
     else if (files.IsKeepingBroken())
     {
-        text = "Unsaved changes cannot be kept for a crash. Save the graph.";
+        text = "Autosave failed; save the graph manually.";
         color = theme.Colors.Warning;
     }
     else if (memory.Pressure != cc::MemoryPressure::Normal && memory.Pressure != cc::MemoryPressure::Invalid)
@@ -648,9 +665,9 @@ void LabApp::handleShortcuts()
     }
 
     if (const std::optional<FileCommand> pressed = PressedFileCommand();
-        pressed.has_value() && !documentCanvas.Canvas().IsDragging())
+        pressed.has_value() && !pendingCommand.has_value() && !documentCanvas.Canvas().IsDragging())
     {
-        // Taking the focus away makes the panel commit a value that is being typed.
+        // Clear focus so any active text field in the Inspector commits before the file command runs.
         ImGui::SetWindowFocus(nullptr);
         pendingCommand = pressed;
         pendingFrames = 0;

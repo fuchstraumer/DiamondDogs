@@ -32,9 +32,9 @@ Keep editor-specific state in `GraphDocument` or `ExtractRuntimePart`; change `c
 | `include/GraphDocument.hpp`, `src/GraphDocument.cpp` | Contiguous node/wire storage, edit validation, $O(V + E)$ cycle checks, and delta-based undo/redo. |
 | `include/RuntimePart.hpp`, `src/RuntimePart.cpp` | `ExtractRuntimePart`: pure Kahn traversal projecting complete nodes into `cc::AuthoredGraph` and reporting `NodeProblem`s. |
 | `include/LiveGraph.hpp`, `src/LiveGraph.cpp` | One-way synchronization into `cc::Executor`, per-node `cc::Root` ownership, and refusal tracking (`Refusal()`). |
-| `include/DocumentJson.hpp`, `src/DocumentJson.cpp` | `WriteDocumentJson`, `ReadDocumentJson`: the file format. |
-| `include/DocumentFile.hpp`, `src/DocumentFile.cpp` | The file of a document: open, save, and whether the document differs from it. |
-| `include/RecoveryFolder.hpp`, `src/RecoveryFolder.cpp` | Keeps unsaved work for a crash. Windows only today. |
+| `include/DocumentJson.hpp`, `src/DocumentJson.cpp` | `WriteDocumentJson` and `ReadDocumentJson`: deterministic JSON serialization and graceful-degradation reader. |
+| `include/DocumentFile.hpp`, `src/DocumentFile.cpp` | File lifecycle (`New`, `Open`, `Save`, `Restore`), external-edit detection, and revision-cached dirty tracking. |
+| `include/RecoveryFolder.hpp`, `src/RecoveryFolder.cpp` | Per-process crash-recovery autosave folder (Win32 only). |
 | `gpu/` (`graph_document_gpu`) | `GpuGraphBinder`: binds each ingested graph to `cc::GpuBatch` and retains its `GpuProgramHold`. |
 
 ---

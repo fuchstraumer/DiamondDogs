@@ -20,6 +20,11 @@ namespace foundation::process
 
     bool IsRunning(const ProcessIdentity& process) noexcept
     {
+        if (process.Id == 0u || process.StartTime == 0u)
+        {
+            return false;
+        }
+
         const HANDLE handle = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, process.Id);
 
         if (handle == nullptr)
@@ -27,7 +32,7 @@ namespace foundation::process
             return GetLastError() == ERROR_ACCESS_DENIED;
         }
 
-        // an ended process keeps its id while someone has a handle to it
+        // An ended process keeps its PID while any handle to it remains open.
         const bool hasEnded = WaitForSingleObject(handle, 0u) == WAIT_OBJECT_0;
         const bool isSameRun = StartTimeOf(handle) == process.StartTime;
         CloseHandle(handle);

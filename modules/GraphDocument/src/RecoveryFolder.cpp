@@ -82,11 +82,14 @@ bool RecoveryFolder::KeepNow(DocumentFile& file, const GraphDocument& document)
 
     if (!text.has_value() || !cc::ReplaceTextFile(ownFile, WrapText(file.Path(), *text)))
     {
+        isBroken = true;
+
         return false;
     }
 
     keptRevision = document.Revision();
     hasOwnFile = true;
+    isBroken = false;
 
     return true;
 }
@@ -94,14 +97,20 @@ bool RecoveryFolder::KeepNow(DocumentFile& file, const GraphDocument& document)
 void RecoveryFolder::Forget()
 {
     keptRevision.reset();
+    isBroken = false;
 
     if (hasOwnFile)
     {
         std::error_code error;
         std::filesystem::remove(ownFile, error);
-        // a virus scanner can have the file open for a moment, and then the next call tries again
+        // Retry on the next call if an antivirus scanner briefly holds the file open.
         hasOwnFile = static_cast<bool>(error);
     }
+}
+
+bool RecoveryFolder::IsBroken() const noexcept
+{
+    return isBroken;
 }
 
 std::optional<LeftWork> RecoveryFolder::FindLeftWork() const

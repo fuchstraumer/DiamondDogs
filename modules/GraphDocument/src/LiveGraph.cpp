@@ -1,10 +1,19 @@
 #include "LiveGraph.hpp"
+#include "ContentDiagnostic.hpp"
+#include "Executor.hpp"
 #include "GraphDocument.hpp"
+#include "GraphDocumentTypes.hpp"
+#include "Ingest.hpp"
 #include "KindRegistry.hpp"
 #include "RecipeTable.hpp"
 #include "RuntimePart.hpp"
+#include <cstddef>
 #include <expected>
+#include <map>
+#include <memory>
+#include <span>
 #include <utility>
+#include <vector>
 
 namespace graphdoc
 {
@@ -82,6 +91,13 @@ std::vector<cc::Diagnostic> LiveGraph::refuse(std::vector<cc::Diagnostic> diagno
         roots.clear();
         open = cc::IngestResult{};
         problems.clear();
+
+        if (binder != nullptr)
+        {
+            // Release any GPU program held for the previous document generation.
+            [[maybe_unused]] const std::vector<cc::Diagnostic> ignored =
+                binder->Open(cc::AuthoredGraph{}, cc::IngestResult{});
+        }
     }
 
     return lastRefusal;

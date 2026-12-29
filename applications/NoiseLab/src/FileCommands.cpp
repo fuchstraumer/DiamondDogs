@@ -49,12 +49,12 @@ void FileCommands::OfferLeftWork()
         return;
     }
 
-    const std::string name = work->DocumentPath.empty() ? "A graph that was never saved" : TextOf(work->DocumentPath);
+    const std::string name = work->DocumentPath.empty() ? "An unsaved graph" : TextOf(work->DocumentPath);
     const std::string age = AgeOf(work->KeptAt);
     ask(AskLeftWork{ .Work = std::move(*work) }, Question
     {
         .Title = "Restore unsaved work?",
-        .Lines = { "NoiseLab ended before this graph was saved:", std::format("{}, changed {}", name, age) },
+        .Lines = { "NoiseLab closed before this graph was saved:", std::format("{}, modified {}", name, age) },
         .Buttons = { "Restore", "Delete", "Later" },
         .CancelIndex = 2,
     });
@@ -100,12 +100,15 @@ bool FileCommands::OpenPath(const std::filesystem::path& path)
         return false;
     }
 
-    lastFolder = path.parent_path();
+    if (path.has_parent_path())
+    {
+        lastFolder = path.parent_path();
+    }
 
     if (!opened.Problems.empty())
     {
         notifyProblems(std::format("{} opened with problems", name), opened.Problems);
-        question.Lines.push_back("The file itself is unchanged. This graph is a copy without a name, and Save asks for one.");
+        question.Lines.push_back("The original file is unchanged. This graph opened as an unnamed copy; Save will prompt for a path.");
     }
 
     return true;
@@ -145,12 +148,12 @@ void FileCommands::Answer(int32_t button)
 
 void FileCommands::Tick(int64_t now_nanoseconds)
 {
-    isKeepingBroken = !recovery.Tick(file, *document, now_nanoseconds) || (isKeepingBroken && file.IsChanged(*document));
+    [[maybe_unused]] const bool ok = recovery.Tick(file, *document, now_nanoseconds);
 }
 
 void FileCommands::KeepNow()
 {
-    isKeepingBroken = !recovery.KeepNow(file, *document);
+    [[maybe_unused]] const bool ok = recovery.KeepNow(file, *document);
 }
 
 bool FileCommands::MayQuit() const noexcept
@@ -175,7 +178,7 @@ const std::filesystem::path& FileCommands::Path() const noexcept
 
 bool FileCommands::IsKeepingBroken() const noexcept
 {
-    return isKeepingBroken;
+    return recovery.IsBroken();
 }
 
 void FileCommands::ask(State next, Question text)
@@ -298,14 +301,18 @@ void FileCommands::write(const std::filesystem::path& path, graphdoc::Overwrite 
     switch (saved.Result)
     {
     case graphdoc::SaveResult::Success:
-        lastFolder = path.parent_path();
+        if (path.has_parent_path())
+        {
+            lastFolder = path.parent_path();
+        }
+
         proceed(then);
         break;
     case graphdoc::SaveResult::ChangedOnDisk:
         ask(AskOverwrite{ .Then = then }, Question
         {
             .Title = std::format("Replace {}?", Name()),
-            .Lines = { "Another program changed this file after it was opened here. Its changes would be lost." },
+            .Lines = { "Another program modified this file after it was opened. Replacing it will discard those changes." },
             .Buttons = { "Save as...", "Replace", "Cancel" },
             .CancelIndex = 2,
         });
@@ -363,17 +370,21 @@ void FileCommands::answer(const AskLeftWork& asked, int32_t button)
         parameterEdits->Finish();
         const graphdoc::OpenOutcome restored = file.Restore(*document, asked.Work.DocumentText, asked.Work.DocumentPath);
 
-        lastFolder = asked.Work.DocumentPath.parent_path();
+        if (restored.IsOpen && asked.Work.DocumentPath.has_parent_path())
+        {
+            lastFolder = asked.Work.DocumentPath.parent_path();
+        }
 
-        // this run must have its own copy before the old one goes
-        if (restored.IsOpen && restored.Problems.empty() && recovery.KeepNow(file, *document))
+        // Write this session's recovery copy before deleting the previous crash file, including partial restores
+        // so the old crash file does not re-prompt on every subsequent launch.
+        if (restored.IsOpen && recovery.KeepNow(file, *document))
         {
             recovery.Delete(asked.Work);
         }
 
         if (!restored.Problems.empty())
         {
-            notifyProblems(restored.IsOpen ? "The graph came back with problems" : "The graph cannot be restored",
+            notifyProblems(restored.IsOpen ? "Graph restored with problems" : "Graph could not be restored",
                            restored.Problems);
         }
     }

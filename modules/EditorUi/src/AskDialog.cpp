@@ -22,7 +22,8 @@ namespace dd::ui
 {
     std::optional<int32_t> DrawAskDialog(const AskDialogParams& params)
     {
-        assert(!params.Buttons.empty() && params.CancelIndex < static_cast<int32_t>(params.Buttons.size()));
+        assert(params.Id != nullptr && !params.Buttons.empty() && params.CancelIndex >= 0 &&
+               params.CancelIndex < static_cast<int32_t>(params.Buttons.size()));
 
         const bool opensNow = !ImGui::IsPopupOpen(params.Id);
 

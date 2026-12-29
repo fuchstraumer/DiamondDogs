@@ -21,6 +21,7 @@ namespace
         std::vector<cc::Diagnostic> Open(const cc::AuthoredGraph& graph, const cc::IngestResult& ingest) override
         {
             ++Calls;
+            LastNodeCount = graph.Nodes.size();
             EXPECT_EQ(graph.Nodes.size(), ingest.NodeRecipes.size());
 
             return Refuses ? std::vector<cc::Diagnostic>(1) : std::vector<cc::Diagnostic>{};
@@ -28,6 +29,7 @@ namespace
 
         bool Refuses{ false };
         int32_t Calls{ 0 };
+        size_t LastNodeCount{ 0u };
     };
 
     class LiveGraphTest : public ::testing::Test
@@ -223,9 +225,11 @@ TEST_F(LiveGraphTest, RefusedNewContentShowsNothing)
 {
     EXPECT_TRUE(live->Update(*document, cc::Transience::Committed).empty());
     TickUntilIdle();
+    ASSERT_EQ(binder.LastNodeCount, 2u);
     document->ReplaceWith(graphdoc::GraphDocument{ registry });
     binder.Refuses = true;
     EXPECT_FALSE(live->Update(*document, cc::Transience::Committed).empty());
     EXPECT_EQ(live->RootOf(number), nullptr);
     EXPECT_FALSE(live->Refusal().empty());
+    EXPECT_EQ(binder.LastNodeCount, 0u);
 }

@@ -6,11 +6,11 @@ The noise graph editor: nodes on a canvas, each with a live picture of its resul
 
 | File | What |
 |---|---|
-| `src/main.cpp`, `src/LabBoot.*` | The boot and the options. |
-| `src/LabApp.*` | The frame loop, the layout of the window, and the dialogs of the system. |
-| `src/FileCommands.*` | New, open, save and quit, with the questions that prevent a loss. Knows no window and no ImGui. |
-| `src/FileBar.*` | Draws the file bar and the questions, and reads the file shortcuts. |
-| `src/ScreenCapture.*` | Writes the picture of `--capture`. |
+| `src/main.cpp`, `src/LabBoot.*` | Boot sequence and CLI options. |
+| `src/LabApp.*` | Frame loop, window layout, and native file picker integration. |
+| `src/FileCommands.*` | Headless file command state machine (`New`, `Open`, `Save`, `SaveAs`, `Quit`) and crash-recovery prompts. |
+| `src/FileBar.*` | Top file bar UI, modal prompt rendering, and file keyboard shortcuts. |
+| `src/ScreenCapture.*` | Writes the `--capture` screenshot PNG. |
 | `src/DocumentCanvas.*` | Joins the document to the canvas: describes the nodes, makes the edits that the canvas asks for, and has the menu that adds nodes. |
 | `src/NodeInsert.*` | Adds a node and connects it to a loose wire, as one undo step. |
 | `src/InspectorPanel.*` | The panel: the selected node, or the area of the graph when nothing is selected. |

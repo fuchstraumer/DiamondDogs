@@ -463,6 +463,8 @@ TEST(ProcessIdentityTest, AnEndedProcessAndAReusedIdAreNotRunning)
     const ProcessIdentity self = CurrentProcess();
     EXPECT_NE(self.StartTime, 0u);
     EXPECT_TRUE(IsRunning(self));
+    EXPECT_FALSE(IsRunning(ProcessIdentity{ .Id = 0u, .StartTime = 0u }));
+    EXPECT_FALSE(IsRunning(ProcessIdentity{ .Id = self.Id, .StartTime = 0u }));
     // a later process that got our id
     EXPECT_FALSE(IsRunning(ProcessIdentity{ .Id = self.Id, .StartTime = self.StartTime - 1u }));
 
