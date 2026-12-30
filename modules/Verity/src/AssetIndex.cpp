@@ -63,6 +63,13 @@ namespace
     IndexResult ExecSql(sqlite3* db, const char* sql);
     IndexResult CreateSchema(sqlite3* db);
     IndexResult DropSchema(sqlite3* db);
+    IndexResult PopulateIndexTables(sqlite3* db,
+                                    const BlobStore& blob_store,
+                                    std::span<const BlobDigest> blob_digests,
+                                    std::span<const ProjectAssetEntry> entries,
+                                    std::span<const AssetFileMeta> metas,
+                                    const foundation::DenseHashMap<AssetId, int32_t, AssetIdHasher>& id_counts,
+                                    std::span<const IndexedProblem> pending_problems);
     std::string SqliteErrorMessage(sqlite3* db);
     std::string ColumnText(sqlite3_stmt* stmt, int32_t column);
     std::string SeverityToString(DiagnosticSeverity severity);
@@ -116,7 +123,8 @@ IndexResult AssetIndex::Open(const std::filesystem::path& db_path)
 {
     Close();
 
-    const std::string pathString = db_path.string();
+    const std::u8string pathU8 = db_path.u8string();
+    const std::string pathString{ reinterpret_cast<const char*>(pathU8.data()), pathU8.size() };
     const bool isMemory = pathString == ":memory:" || pathString.empty();
 
     if (!isMemory && db_path.has_parent_path())
@@ -397,229 +405,257 @@ IndexResult AssetIndex::Rebuild(const std::filesystem::path& project_root, const
         return rollbackAndReturn(createResult);
     }
 
-    Statement insertBlob;
-    Statement insertAsset;
-    Statement insertRef;
-    Statement insertTag;
-    Statement insertName;
-    Statement insertBlobOwner;
-    Statement insertPrototype;
-    Statement insertProblem;
+    const IndexResult populateResult = PopulateIndexTables(
+        db,
+        blobStore,
+        blobDigests,
+        entries,
+        metas,
+        idCounts,
+        pendingProblems);
 
-    const bool prepared =
-        insertBlob.Prepare(db, "INSERT INTO blobs(digest, size) VALUES(?, ?);") &&
-        insertAsset.Prepare(
-            db,
-            "INSERT INTO assets(id, type, schema, path, disk_path, name, slug, file_hash, revision, "
-            "read_only) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?);") &&
-        insertRef.Prepare(
-            db,
-            "INSERT INTO refs(from_id, from_object, field_path, to_id, kind, path_hint) "
-            "VALUES(?, ?, ?, ?, ?, ?);") &&
-        insertTag.Prepare(
-            db,
-            "INSERT OR IGNORE INTO tags(asset_id, tag) VALUES(?, ?);") &&
-        insertName.Prepare(
-            db,
-            "INSERT INTO names(asset_id, name, path) VALUES(?, ?, ?);") &&
-        insertBlobOwner.Prepare(
-            db,
-            "INSERT OR IGNORE INTO blob_owners(digest, asset_id) VALUES(?, ?);") &&
-        insertPrototype.Prepare(
-            db,
-            "INSERT INTO prototypes(asset_id, prototype_id) VALUES(?, ?);") &&
-        insertProblem.Prepare(
-            db,
-            "INSERT INTO problems(asset_id, disk_path, severity, code, field_path, message) "
-            "VALUES(?, ?, ?, ?, ?, ?);");
-
-    if (!prepared)
+    if (!populateResult.Succeeded())
     {
-        return rollbackAndReturn(IndexResult
-        {
-            .Status = IndexStatus::SqlError,
-            .Message = "Failed to prepare index insert statements: " + SqliteErrorMessage(db),
-        });
-    }
-
-    for (const BlobDigest& digest : blobDigests)
-    {
-        std::error_code sizeEc;
-        const uintmax_t sizeBytes = std::filesystem::file_size(blobStore.PathOf(digest), sizeEc);
-
-        if (sizeEc)
-        {
-            continue;
-        }
-
-        const std::string hex = digest.ToHex();
-        insertBlob.Reset();
-
-        if (!BindText(insertBlob.Get(), 1, hex) ||
-            sqlite3_bind_int64(insertBlob.Get(), 2, static_cast<sqlite3_int64>(sizeBytes)) != SQLITE_OK ||
-            sqlite3_step(insertBlob.Get()) != SQLITE_DONE)
-        {
-            return rollbackAndReturn(IndexResult
-            {
-                .Status = IndexStatus::SqlError,
-                .Message = "Failed to insert blob row: " + SqliteErrorMessage(db),
-            });
-        }
-    }
-
-    for (size_t index = 0; index < entries.size(); ++index)
-    {
-        const ProjectAssetEntry& entry = entries[index];
-        const AssetFileMeta& meta = metas[index];
-        const AssetHeader& header = entry.Document.Header;
-
-        // Skip duplicated AssetIds so neither copy silently wins in the assets table.
-        if (idCounts.at(header.Id) > 1)
-        {
-            continue;
-        }
-
-        const std::string idText = header.Id.ToUuidString();
-
-        insertAsset.Reset();
-
-        if (!BindText(insertAsset.Get(), 1, idText) ||
-            !BindText(insertAsset.Get(), 2, header.Type) ||
-            sqlite3_bind_int(insertAsset.Get(), 3, header.SchemaVersion) != SQLITE_OK ||
-            !BindText(insertAsset.Get(), 4, entry.LogicalPath) ||
-            !BindText(insertAsset.Get(), 5, entry.DiskPath) ||
-            !BindText(insertAsset.Get(), 6, header.Name) ||
-            !BindText(insertAsset.Get(), 7, meta.Slug) ||
-            !BindText(insertAsset.Get(), 8, meta.FileHash) ||
-            sqlite3_bind_int64(insertAsset.Get(), 9, 0) != SQLITE_OK ||
-            sqlite3_bind_int(insertAsset.Get(), 10, meta.ReadOnly ? 1 : 0) != SQLITE_OK ||
-            sqlite3_step(insertAsset.Get()) != SQLITE_DONE)
-        {
-            return rollbackAndReturn(IndexResult
-            {
-                .Status = IndexStatus::SqlError,
-                .Message = "Failed to insert asset row: " + SqliteErrorMessage(db),
-            });
-        }
-
-        insertName.Reset();
-
-        if (!BindText(insertName.Get(), 1, idText) ||
-            !BindText(insertName.Get(), 2, header.Name) ||
-            !BindText(insertName.Get(), 3, entry.LogicalPath) ||
-            sqlite3_step(insertName.Get()) != SQLITE_DONE)
-        {
-            return rollbackAndReturn(IndexResult
-            {
-                .Status = IndexStatus::SqlError,
-                .Message = "Failed to insert FTS5 name row: " + SqliteErrorMessage(db),
-            });
-        }
-
-        for (const std::string& tag : header.Tags)
-        {
-            insertTag.Reset();
-
-            if (!BindText(insertTag.Get(), 1, idText) ||
-                !BindText(insertTag.Get(), 2, tag) ||
-                sqlite3_step(insertTag.Get()) != SQLITE_DONE)
-            {
-                return rollbackAndReturn(IndexResult
-                {
-                    .Status = IndexStatus::SqlError,
-                    .Message = "Failed to insert tag row: " + SqliteErrorMessage(db),
-                });
-            }
-        }
-
-        if (header.Prototype.has_value() && header.Prototype->IsValid())
-        {
-            const std::string protoText = header.Prototype->ToUuidString();
-            insertPrototype.Reset();
-
-            if (!BindText(insertPrototype.Get(), 1, idText) ||
-                !BindText(insertPrototype.Get(), 2, protoText) ||
-                sqlite3_step(insertPrototype.Get()) != SQLITE_DONE)
-            {
-                return rollbackAndReturn(IndexResult
-                {
-                    .Status = IndexStatus::SqlError,
-                    .Message = "Failed to insert prototype row: " + SqliteErrorMessage(db),
-                });
-            }
-        }
-
-        for (const AssetRefRecord& ref : entry.Refs)
-        {
-            if (!ref.TargetId.IsValid())
-            {
-                continue;
-            }
-
-            const std::string targetText = ref.TargetId.ToUuidString();
-            const std::string_view kindText = ref.IsLink ? "link" : "ref";
-
-            insertRef.Reset();
-
-            if (!BindText(insertRef.Get(), 1, idText) ||
-                sqlite3_bind_int64(insertRef.Get(), 2, static_cast<sqlite3_int64>(ref.TargetObject.Value)) !=
-                    SQLITE_OK ||
-                !BindText(insertRef.Get(), 3, ref.FieldPath) ||
-                !BindText(insertRef.Get(), 4, targetText) ||
-                !BindText(insertRef.Get(), 5, kindText) ||
-                !BindText(insertRef.Get(), 6, ref.PathHint) ||
-                sqlite3_step(insertRef.Get()) != SQLITE_DONE)
-            {
-                return rollbackAndReturn(IndexResult
-                {
-                    .Status = IndexStatus::SqlError,
-                    .Message = "Failed to insert ref row: " + SqliteErrorMessage(db),
-                });
-            }
-        }
-
-        for (const BlobRef& blob : entry.Blobs)
-        {
-            if (!blob.Digest.IsValid())
-            {
-                continue;
-            }
-
-            const std::string digestText = blob.Digest.ToHex();
-            insertBlobOwner.Reset();
-
-            if (!BindText(insertBlobOwner.Get(), 1, digestText) ||
-                !BindText(insertBlobOwner.Get(), 2, idText) ||
-                sqlite3_step(insertBlobOwner.Get()) != SQLITE_DONE)
-            {
-                return rollbackAndReturn(IndexResult
-                {
-                    .Status = IndexStatus::SqlError,
-                    .Message = "Failed to insert blob_owners row: " + SqliteErrorMessage(db),
-                });
-            }
-        }
-    }
-
-    for (const IndexedProblem& problem : pendingProblems)
-    {
-        const IndexResult insertResult = InsertProblem(
-            insertProblem,
-            problem.Id,
-            problem.DiskPath,
-            problem.Severity,
-            problem.Code,
-            problem.FieldPath,
-            problem.Message);
-
-        if (!insertResult.Succeeded())
-        {
-            return rollbackAndReturn(insertResult);
-        }
+        return rollbackAndReturn(populateResult);
     }
 
     return ExecSql(db, "COMMIT;");
 }
+
+namespace
+{
+    IndexResult PopulateIndexTables(sqlite3* db,
+                                    const BlobStore& blob_store,
+                                    std::span<const BlobDigest> blob_digests,
+                                    std::span<const ProjectAssetEntry> entries,
+                                    std::span<const AssetFileMeta> metas,
+                                    const foundation::DenseHashMap<AssetId, int32_t, AssetIdHasher>& id_counts,
+                                    std::span<const IndexedProblem> pending_problems)
+    {
+        Statement insertBlob;
+        Statement insertAsset;
+        Statement insertRef;
+        Statement insertTag;
+        Statement insertName;
+        Statement insertBlobOwner;
+        Statement insertPrototype;
+        Statement insertProblem;
+
+        const bool prepared =
+            insertBlob.Prepare(db, "INSERT INTO blobs(digest, size) VALUES(?, ?);") &&
+            insertAsset.Prepare(
+                db,
+                "INSERT INTO assets(id, type, schema, path, disk_path, name, slug, file_hash, revision, "
+                "read_only) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?);") &&
+            insertRef.Prepare(
+                db,
+                "INSERT INTO refs(from_id, from_object, field_path, to_id, kind, path_hint) "
+                "VALUES(?, ?, ?, ?, ?, ?);") &&
+            insertTag.Prepare(
+                db,
+                "INSERT OR IGNORE INTO tags(asset_id, tag) VALUES(?, ?);") &&
+            insertName.Prepare(
+                db,
+                "INSERT INTO names(asset_id, name, path) VALUES(?, ?, ?);") &&
+            insertBlobOwner.Prepare(
+                db,
+                "INSERT OR IGNORE INTO blob_owners(digest, asset_id) VALUES(?, ?);") &&
+            insertPrototype.Prepare(
+                db,
+                "INSERT INTO prototypes(asset_id, prototype_id) VALUES(?, ?);") &&
+            insertProblem.Prepare(
+                db,
+                "INSERT INTO problems(asset_id, disk_path, severity, code, field_path, message) "
+                "VALUES(?, ?, ?, ?, ?, ?);");
+
+        if (!prepared)
+        {
+            return IndexResult
+            {
+                .Status = IndexStatus::SqlError,
+                .Message = "Failed to prepare index insert statements: " + SqliteErrorMessage(db),
+            };
+        }
+
+        for (const BlobDigest& digest : blob_digests)
+        {
+            std::error_code sizeEc;
+            const uintmax_t sizeBytes = std::filesystem::file_size(blob_store.PathOf(digest), sizeEc);
+
+            if (sizeEc)
+            {
+                continue;
+            }
+
+            const std::string hex = digest.ToHex();
+            insertBlob.Reset();
+
+            if (!BindText(insertBlob.Get(), 1, hex) ||
+                sqlite3_bind_int64(insertBlob.Get(), 2, static_cast<sqlite3_int64>(sizeBytes)) != SQLITE_OK ||
+                sqlite3_step(insertBlob.Get()) != SQLITE_DONE)
+            {
+                return IndexResult
+                {
+                    .Status = IndexStatus::SqlError,
+                    .Message = "Failed to insert blob row: " + SqliteErrorMessage(db),
+                };
+            }
+        }
+
+        for (size_t index = 0; index < entries.size(); ++index)
+        {
+            const ProjectAssetEntry& entry = entries[index];
+            const AssetFileMeta& meta = metas[index];
+            const AssetHeader& header = entry.Document.Header;
+
+            // Skip duplicated AssetIds so neither copy silently wins in the assets table.
+            if (id_counts.at(header.Id) > 1)
+            {
+                continue;
+            }
+
+            const std::string idText = header.Id.ToUuidString();
+
+            insertAsset.Reset();
+
+            if (!BindText(insertAsset.Get(), 1, idText) ||
+                !BindText(insertAsset.Get(), 2, header.Type) ||
+                sqlite3_bind_int(insertAsset.Get(), 3, header.SchemaVersion) != SQLITE_OK ||
+                !BindText(insertAsset.Get(), 4, entry.LogicalPath) ||
+                !BindText(insertAsset.Get(), 5, entry.DiskPath) ||
+                !BindText(insertAsset.Get(), 6, header.Name) ||
+                !BindText(insertAsset.Get(), 7, meta.Slug) ||
+                !BindText(insertAsset.Get(), 8, meta.FileHash) ||
+                sqlite3_bind_int64(insertAsset.Get(), 9, 0) != SQLITE_OK ||
+                sqlite3_bind_int(insertAsset.Get(), 10, meta.ReadOnly ? 1 : 0) != SQLITE_OK ||
+                sqlite3_step(insertAsset.Get()) != SQLITE_DONE)
+            {
+                return IndexResult
+                {
+                    .Status = IndexStatus::SqlError,
+                    .Message = "Failed to insert asset row: " + SqliteErrorMessage(db),
+                };
+            }
+
+            insertName.Reset();
+
+            if (!BindText(insertName.Get(), 1, idText) ||
+                !BindText(insertName.Get(), 2, header.Name) ||
+                !BindText(insertName.Get(), 3, entry.LogicalPath) ||
+                sqlite3_step(insertName.Get()) != SQLITE_DONE)
+            {
+                return IndexResult
+                {
+                    .Status = IndexStatus::SqlError,
+                    .Message = "Failed to insert FTS5 name row: " + SqliteErrorMessage(db),
+                };
+            }
+
+            for (const std::string& tag : header.Tags)
+            {
+                insertTag.Reset();
+
+                if (!BindText(insertTag.Get(), 1, idText) ||
+                    !BindText(insertTag.Get(), 2, tag) ||
+                    sqlite3_step(insertTag.Get()) != SQLITE_DONE)
+                {
+                    return IndexResult
+                    {
+                        .Status = IndexStatus::SqlError,
+                        .Message = "Failed to insert tag row: " + SqliteErrorMessage(db),
+                    };
+                }
+            }
+
+            if (header.Prototype.has_value() && header.Prototype->IsValid())
+            {
+                const std::string protoText = header.Prototype->ToUuidString();
+                insertPrototype.Reset();
+
+                if (!BindText(insertPrototype.Get(), 1, idText) ||
+                    !BindText(insertPrototype.Get(), 2, protoText) ||
+                    sqlite3_step(insertPrototype.Get()) != SQLITE_DONE)
+                {
+                    return IndexResult
+                    {
+                        .Status = IndexStatus::SqlError,
+                        .Message = "Failed to insert prototype row: " + SqliteErrorMessage(db),
+                    };
+                }
+            }
+
+            for (const AssetRefRecord& ref : entry.Refs)
+            {
+                if (!ref.TargetId.IsValid())
+                {
+                    continue;
+                }
+
+                const std::string targetText = ref.TargetId.ToUuidString();
+                const std::string_view kindText = ref.IsLink ? "link" : "ref";
+
+                insertRef.Reset();
+
+                if (!BindText(insertRef.Get(), 1, idText) ||
+                    sqlite3_bind_int64(insertRef.Get(), 2, static_cast<sqlite3_int64>(ref.TargetObject.Value)) !=
+                        SQLITE_OK ||
+                    !BindText(insertRef.Get(), 3, ref.FieldPath) ||
+                    !BindText(insertRef.Get(), 4, targetText) ||
+                    !BindText(insertRef.Get(), 5, kindText) ||
+                    !BindText(insertRef.Get(), 6, ref.PathHint) ||
+                    sqlite3_step(insertRef.Get()) != SQLITE_DONE)
+                {
+                    return IndexResult
+                    {
+                        .Status = IndexStatus::SqlError,
+                        .Message = "Failed to insert ref row: " + SqliteErrorMessage(db),
+                    };
+                }
+            }
+
+            for (const BlobRef& blob : entry.Blobs)
+            {
+                if (!blob.Digest.IsValid())
+                {
+                    continue;
+                }
+
+                const std::string digestText = blob.Digest.ToHex();
+                insertBlobOwner.Reset();
+
+                if (!BindText(insertBlobOwner.Get(), 1, digestText) ||
+                    !BindText(insertBlobOwner.Get(), 2, idText) ||
+                    sqlite3_step(insertBlobOwner.Get()) != SQLITE_DONE)
+                {
+                    return IndexResult
+                    {
+                        .Status = IndexStatus::SqlError,
+                        .Message = "Failed to insert blob_owners row: " + SqliteErrorMessage(db),
+                    };
+                }
+            }
+        }
+
+        for (const IndexedProblem& problem : pending_problems)
+        {
+            const IndexResult insertResult = InsertProblem(
+                insertProblem,
+                problem.Id,
+                problem.DiskPath,
+                problem.Severity,
+                problem.Code,
+                problem.FieldPath,
+                problem.Message);
+
+            if (!insertResult.Succeeded())
+            {
+                return insertResult;
+            }
+        }
+
+        return IndexResult{ .Status = IndexStatus::Ok, .Message = {} };
+    }
+} // namespace
 
 std::optional<IndexedAsset> AssetIndex::FindById(const AssetId& id) const
 {
@@ -952,7 +988,7 @@ namespace
         char* errorText = nullptr;
         const int32_t retCode = sqlite3_exec(db, sql, nullptr, nullptr, &errorText);
 
-        if (rc != SQLITE_OK)
+        if (retCode != SQLITE_OK)
         {
             std::string message = errorText != nullptr ? std::string{ errorText } : SqliteErrorMessage(db);
 

@@ -66,6 +66,23 @@ std::span<const RegisteredType> TypeRegistry::Types() const noexcept
     return types;
 }
 
+RegisterResult TypeRegistry::RegisterObjectType(TypeRegistrationSpec spec)
+{
+    RegisteredType entry{};
+    entry.Name = std::move(spec.Name);
+    entry.ShortType = std::move(spec.ShortType);
+    entry.SchemaVersion = spec.SchemaVersion;
+    entry.SchemaHash = 0u;
+    entry.Storage = spec.Storage;
+    entry.TypeInfo = nullptr;
+    entry.Migrations = std::move(spec.Migrations);
+    entry.Validator = spec.Validator;
+    entry.CreateValue = nullptr;
+    entry.DestroyValue = nullptr;
+
+    return registerErased(std::move(entry));
+}
+
 RegisterResult TypeRegistry::registerErased(RegisteredType entry)
 {
     if (frozen)

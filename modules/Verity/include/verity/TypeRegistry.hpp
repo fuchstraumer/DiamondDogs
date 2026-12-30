@@ -83,6 +83,10 @@ public:
         return registerErased(std::move(entry));
     }
 
+    /** @brief Registers a dynamic object-map asset type (no fixed C++ TypeInfo, e.g. noise.Graph).
+     *  ReadAssetDocument skips typed struct decode and preserves the canonical data JSON. */
+    [[nodiscard]] RegisterResult RegisterObjectType(TypeRegistrationSpec spec);
+
     /** @brief Freezes the registry so subsequent Register calls fail. */
     void Freeze() noexcept;
 

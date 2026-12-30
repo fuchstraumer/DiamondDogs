@@ -7,3 +7,5 @@ ADD_SUBDIRECTORY(PlanetGen)
 ADD_SUBDIRECTORY(PlanetView)
 # the noise graph editor
 ADD_SUBDIRECTORY(NoiseLab)
+# the Verity offline asset CLI (zero RHI)
+ADD_SUBDIRECTORY(VerityCli)
