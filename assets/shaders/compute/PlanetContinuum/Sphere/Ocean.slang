@@ -7,8 +7,8 @@ __include Sphere.Common;
 // =============================================================================
 //
 // Runs strictly outside the elliptic velocity solve: ocean cells (T <= EpsKm) never enter it.
-// OceanAge (0..200 My) advects upwind along DriveIn, resets toward 0 My at divergent spreading centers
-// (mid-ocean ridges), and cools via Parsons & Sclater (1977) thermal subsidence. Active convergent coasts
+// OceanAge (0..200 My) advects upwind along FloorFlowIn, and new floor fills the room where plates part
+// (mid-ocean ridges). The floor cools via Parsons & Sclater (1977) thermal subsidence. Active convergent coasts
 // (v_sub > 0) carve offshore trenches and seed inland volcanic arcs (Andes / Cascades).
 
 static const float k_OceanMarginKm = 20.0f;
@@ -91,13 +91,14 @@ void OceanStepCS(uint3 tid : SV_DispatchThreadID)
         return;
     }
 
-    // Ocean / thin transitional cell (T <= 20 km): upwind OceanAge along DriveIn + ridge birth + offshore trench
+    // Ocean / thin transitional cell (T <= 20 km): upwind OceanAge along FloorFlowIn + new floor + offshore trench
     const float2 statePrev = OceanStateIn[idx];
     const float agePrev = statePrev.x;
     const float trenchPrev = statePrev.y;
 
     float ageFlux = 0.0f;
-    float divDrive = 0.0f;
+    float opening = 0.0f;
+    const float3 flowSelf = FloorFlowIn[idx].xyz;
     float maxVSub = 0.0f;
 
     [unroll]
@@ -120,9 +121,9 @@ void OceanStepCS(uint3 tid : SV_DispatchThreadID)
             maxVSub = max(maxVSub, vSub);
         }
 
-        const float3 vEdge = 0.5f * (driveSelf.xyz + DriveIn[nb].xyz);
+        const float3 vEdge = 0.5f * (flowSelf + FloorFlowIn[nb].xyz);
         const float vn = dot(vEdge, nOut);
-        divDrive += vn * edgeLen;
+        opening += vn * edgeLen;
 
         // Incoming ocean neighbor brings its age; incoming continent neighbor seeds 0 My (rifted passive margin)
         const float ageNb = nbContinent ? 0.0f : OceanStateIn[nb].x;
@@ -130,23 +131,14 @@ void OceanStepCS(uint3 tid : SV_DispatchThreadID)
         ageFlux += vn * edgeLen * ageUp;
     }
 
-    divDrive *= invArea;
+    opening *= invArea;
 
     // Conservative upwind update for advective age transport: d(age)/dt + div(v * age) - age * div(v) = 1
-    // (using non-conservative form ageNext = agePrev - dt * invArea * (ageFlux - agePrev * divDrive * area) + dt)
-    const float advectDelta = Uniforms.DtMy * (invArea * ageFlux - agePrev * divDrive);
-    float ageNext = clamp(agePrev - advectDelta + Uniforms.DtMy, 0.0f, 200.0f);
-
-    // Mid-ocean ridge birth: reset age smoothly toward 0 My over mantle upwellings or divergent spreading centers
-    const float ridgeUpwell = saturate((driveSelf.w - 0.18f) / 0.35f);
-    const float ridgeDiv = saturate((divDrive - 0.012f) / 0.04f);
-    const float ridgeStrength = max(ridgeUpwell, ridgeDiv);
-
-    if (ridgeStrength > 0.0f)
-    {
-        const float resetFactor = exp(-Uniforms.DtMy * 0.45f * ridgeStrength);
-        ageNext *= resetFactor;
-    }
+    // (using non-conservative form ageNext = agePrev - dt * invArea * (ageFlux - agePrev * opening * area) + dt)
+    const float advectDelta = Uniforms.DtMy * (invArea * ageFlux - agePrev * opening);
+    // The room that opens in a cell fills with floor of age 0, so the mean age falls by that share
+    const float aged = clamp(agePrev - advectDelta + Uniforms.DtMy, 0.0f, 200.0f);
+    const float ageNext = aged / (1.0f + Uniforms.DtMy * max(opening, 0.0f));
 
     // Subduction trench depth on ocean side of active convergent coasts (0..3.8 km extra depth)
     const float targetTrench = 3.8f * saturate((maxVSub - 5.0f) / 35.0f);

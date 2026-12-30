@@ -4,7 +4,6 @@
 #include "PatchTransforms.hpp"
 #include "TerraneStrata.hpp"
 #include "TerraneWeld.hpp"
-#include "geo/Drainage.hpp"
 #include "geo/Healpix.hpp"
 #include "LoomKeys.hpp"
 #include "ResourceFuture.hpp"
@@ -15,6 +14,7 @@
 #include "SphereConstants.hpp"
 #include "SphereGpu.hpp"
 #include "SphereGraphCommon.hpp"
+#include "SphereLava.hpp"
 #include "SphereMesh.hpp"
 #include "SphereMgGmres.hpp"
 #include "MantleSources.hpp"
@@ -47,7 +47,6 @@
 #include <memory>
 #include <numbers>
 #include <optional>
-#include <queue>
 #include <span>
 #include <string>
 #include <system_error>
@@ -92,12 +91,6 @@ namespace
                                           std::vector<float>& io_records);
 
     double MantleEnvelopeHost(const MantleSourceSpec& spec, double time_my) noexcept;
-    void BuildLobateLipFootprint(const SphereMeshData& mesh,
-                                 std::span<const float> thickness_km,
-                                 const MantleSourceSpec& spec,
-                                 double total_vol_km3,
-                                 double crust_buoyancy,
-                                 std::vector<float>& out_lip_km);
 }
     bool CreateSimResources(ResourceContext& resources,
                             loom::Graph& graph,
@@ -272,6 +265,7 @@ namespace
             CreateAndSupplyBufferBytes(resources, graph, DriveAKey, std::as_bytes(std::span{ scene.DriveA }), "Sphere.DriveA", bufs.DriveA) &&
             CreateAndSupplyBufferBytes(resources, graph, DriveBKey, std::as_bytes(std::span{ scene.DriveB }), "Sphere.DriveB", bufs.DriveB) &&
             CreateAndSupplyBufferBytes(resources, graph, DriveKey, std::as_bytes(std::span{ zeroCellVec4 }), "Sphere.Drive", bufs.Drive) &&
+            CreateAndSupplyBufferBytes(resources, graph, FloorFlowKey, std::as_bytes(std::span{ zeroCellVec4 }), "Sphere.FloorFlow", bufs.FloorFlow) &&
             createHostState(MantleSourcesKey, std::as_bytes(std::span{ scene.MantleSourceRecords }), bufs.MantleSources) &&
             createState(VelKey, std::as_bytes(std::span{ zeroCellVec4 }), bufs.Vel) &&
             CreateReadbackBuffer(resources, sizeof(float) * static_cast<uint64_t>(mesh.CellCount), "Sphere.CellReadback", bufs.CellReadback) &&
@@ -1387,19 +1381,32 @@ namespace
 
                 if (s != host.ActiveLipSource)
                 {
-                    if (!ReadbackFloats(resources, *graph, bufs.Thickness, bufs.CellReadback, scratchCell))
+                    // only what the height and the cracks need
+                    const size_t cells = static_cast<size_t>(mesh.CellCount);
+                    SurfaceFields now{};
+                    now.ThicknessKm.resize(cells);
+                    now.DynamicTopoKm.resize(cells);
+                    now.OceanElevKm.resize(cells);
+                    now.OceanState.resize(cells * 2u);
+                    now.FlexureKm.resize(cells);
+                    now.TraitMass.resize(cells);
+
+                    if (!ReadSurfaceFields(resources, *graph, bufs, true, true, now))
                     {
                         return false;
                     }
 
-                    const double totalVolKm3 = spec.DepositKm3PerYr * k_YearsPerMy * effDurationMy
+                    ComputeElevationField(now.ThicknessKm,
+                                          now.OceanElevKm,
+                                          now.OceanState,
+                                          now.FlexureKm,
+                                          now.DynamicTopoKm,
+                                          options.World.CrustBuoyancy,
+                                          scratchCell);
+                    const LavaGround ground{ .HeightKm = scratchCell, .ThicknessKm = now.ThicknessKm, .TraitMass = now.TraitMass };
+                    const double mostKm3 = spec.DepositKm3PerYr * k_YearsPerMy * effDurationMy
                         * spec.LipFactor * options.LipScale;
-                    BuildLobateLipFootprint(mesh,
-                                            scratchCell,
-                                            spec,
-                                            totalVolKm3,
-                                            options.World.CrustBuoyancy,
-                                            lipFootprintKm);
+                    LayFloodLava(mesh, ground, spec.Start, FloodLavaVolumeKm3(spec.Start, mostKm3), lipFootprintKm);
 
                     if (!UploadHostFloats(resources, bufs.LipDeposit, lipFootprintKm))
                     {
@@ -1832,6 +1839,7 @@ namespace
         WaitAndDestroy(resources, bufs.Vel);
         WaitAndDestroy(resources, bufs.MantleSources);
         WaitAndDestroy(resources, bufs.Drive);
+        WaitAndDestroy(resources, bufs.FloorFlow);
         WaitAndDestroy(resources, bufs.DriveB);
         WaitAndDestroy(resources, bufs.DriveA);
         WaitAndDestroy(resources, bufs.DynamicTopo);
@@ -1952,193 +1960,6 @@ namespace
         const double uIn = std::clamp((time_my - spec.StartMy) / std::max(spec.RampInMy, 1e-6), 0.0, 1.0);
         const double uOut = std::clamp((spec.EndMy - time_my) / std::max(spec.RampOutMy, 1e-6), 0.0, 1.0);
         return (uIn * uIn * (3.0 - 2.0 * uIn)) * (uOut * uOut * (3.0 - 2.0 * uOut));
-    }
-
-    // Lobate flood-basalt ponding using geo::ClassifyDrainage + priority-flood reachability from the vent.
-    // Lava flows downhill, fills depressions first, spills over saddles, and stops at mountain divides.
-    void BuildLobateLipFootprint(const SphereMeshData& mesh,
-                                 std::span<const float> thickness_km,
-                                 const MantleSourceSpec& spec,
-                                 double total_vol_km3,
-                                 double crust_buoyancy,
-                                 std::vector<float>& out_lip_km)
-    {
-        const size_t nCells = static_cast<size_t>(mesh.CellCount);
-        out_lip_km.assign(nCells, 0.0f);
-
-        if (total_vol_km3 <= 0.0 || nCells == 0u)
-        {
-            return;
-        }
-
-        std::vector<float> elevM(nCells, 0.0f);
-
-        for (size_t i = 0u; i < nCells; ++i)
-        {
-            const double tVal = static_cast<double>(thickness_km[i]);
-            const double elevKm = (tVal > k_EpsKm)
-                ? (tVal - k_T0Km) * crust_buoyancy
-                : k_OceanFloorKm;
-            elevM[i] = static_cast<float>(elevKm * 1000.0);
-        }
-
-        const geo::DrainageField drainage = geo::ClassifyDrainage(mesh.Order, elevM, mesh.RadiusKm * 1000.0);
-        const Double3 ventDir = NormalizedOrPole(spec.Start);
-        const uint64_t ventCell = geo::HealpixNestedIndex(ventDir, mesh.Order);
-        const double maxReachKm = 1.85 * spec.RadiusKm;
-        constexpr double k_LavaSlopeMPerKm = 1.5;
-        // Lobes: the lava's slope cost changes with direction around the vent (seeded by the vent), so flows on
-        // flat crust run out as tongues instead of a disc
-        const Double3 lobeRef = (std::abs(ventDir.z) < 0.9) ? Double3{ 0.0, 0.0, 1.0 } : Double3{ 1.0, 0.0, 0.0 };
-        const Double3 lobeE1 = NormalizedOrPole(lobeRef.Cross(ventDir));
-        const Double3 lobeE2 = ventDir.Cross(lobeE1);
-        std::array<double, 3> lobePhase{};
-        uint64_t lobeState = static_cast<uint64_t>(ventCell) * 0x9e3779b97f4a7c15ull + 0x6c6f6265ull;
-
-        for (double& phase : lobePhase)
-        {
-            // splitmix64 step
-            lobeState += 0x9e3779b97f4a7c15ull;
-            uint64_t z = lobeState;
-            z = (z ^ (z >> 30u)) * 0xbf58476d1ce4e5b9ull;
-            z = (z ^ (z >> 27u)) * 0x94d049bb133111ebull;
-            z ^= z >> 31u;
-            phase = 2.0 * std::numbers::pi * static_cast<double>(z >> 11u) * 0x1.0p-53;
-        }
-
-        const auto lobeFactor = [&](Double3 dir) -> double
-        {
-            const double theta = std::atan2(dir.Dot(lobeE2), dir.Dot(lobeE1));
-            const double lobes = 0.45 * std::sin(2.0 * theta + lobePhase[0])
-                + 0.30 * std::sin(3.0 * theta + lobePhase[1])
-                + 0.20 * std::sin(5.0 * theta + lobePhase[2]);
-            return std::exp(lobes);
-        };
-
-        // Priority-flood from the vent: reachElevM[i] is the lowest peak elevation along any path from vent to i.
-        struct QueueNode
-        {
-            double ElevM;
-            uint32_t Cell;
-
-            bool operator>(const QueueNode& rhs) const noexcept
-            {
-                return ElevM > rhs.ElevM;
-            }
-        };
-
-        struct Candidate
-        {
-            uint32_t Cell;
-            double BarrierM;
-            double BaseM;
-        };
-
-        std::vector<uint8_t> visited(nCells, 0u);
-        std::priority_queue<QueueNode, std::vector<QueueNode>, std::greater<QueueNode>> pq;
-        std::vector<Candidate> candidates;
-        candidates.reserve(2048u);
-
-        const double ventElevM = static_cast<double>(elevM[static_cast<size_t>(ventCell)]);
-        visited[static_cast<size_t>(ventCell)] = 1u;
-        pq.push(QueueNode{ .ElevM = ventElevM, .Cell = static_cast<uint32_t>(ventCell) });
-
-        while (!pq.empty())
-        {
-            const QueueNode cur = pq.top();
-            pq.pop();
-
-            const double distKm = GeodesicKm(mesh.CellDirs[cur.Cell], ventDir, mesh.RadiusKm);
-            const double slopeM = k_LavaSlopeMPerKm * distKm * lobeFactor(mesh.CellDirs[cur.Cell]);
-            // Depressions (PondDepth_m > 0) share their spill rim once reached and pool from true elevM.
-            const double cellElevM = static_cast<double>(elevM[cur.Cell]);
-            const double pondM = static_cast<double>(drainage.PondDepth_m[cur.Cell]);
-            const double barrierM = std::max(cur.ElevM, cellElevM + pondM) + slopeM;
-            const double baseM = cellElevM + slopeM;
-            candidates.push_back(Candidate{ .Cell = cur.Cell, .BarrierM = barrierM, .BaseM = baseM });
-
-            const std::array<int64_t, 8> n8 = geo::HealpixNeighbors8(static_cast<uint64_t>(cur.Cell), mesh.Order);
-
-            for (const int64_t nb64 : n8)
-            {
-                if (nb64 < 0)
-                {
-                    continue;
-                }
-
-                const uint32_t nb = static_cast<uint32_t>(nb64);
-
-                if (visited[nb] != 0u)
-                {
-                    continue;
-                }
-
-                if (GeodesicKm(mesh.CellDirs[nb], ventDir, mesh.RadiusKm) * lobeFactor(mesh.CellDirs[nb]) > maxReachKm)
-                {
-                    continue;
-                }
-
-                visited[nb] = 1u;
-                const double nbReachM = std::max(cur.ElevM, static_cast<double>(elevM[nb]));
-                pq.push(QueueNode{ .ElevM = nbReachM, .Cell = nb });
-            }
-        }
-
-        if (candidates.empty())
-        {
-            return;
-        }
-
-        double loM = std::numeric_limits<double>::max();
-        double hiM = std::numeric_limits<double>::lowest();
-
-        for (const Candidate& c : candidates)
-        {
-            loM = std::min(loM, c.BaseM);
-            hiM = std::max(hiM, c.BarrierM);
-        }
-
-        hiM += 25000.0;
-
-        const auto evalVolKm3 = [&](double level_m) -> double
-        {
-            double sumM = 0.0;
-
-            for (const Candidate& c : candidates)
-            {
-                if (level_m > c.BarrierM)
-                {
-                    sumM += std::max(0.0, level_m - c.BaseM);
-                }
-            }
-
-            return (sumM * 1.0e-3) * mesh.CellAreaKm2;
-        };
-
-        for (int32_t iter = 0; iter < 56; ++iter)
-        {
-            const double midM = 0.5 * (loM + hiM);
-
-            if (evalVolKm3(midM) < total_vol_km3)
-            {
-                loM = midM;
-            }
-            else
-            {
-                hiM = midM;
-            }
-        }
-
-        const double fillLevelM = 0.5 * (loM + hiM);
-
-        for (const Candidate& c : candidates)
-        {
-            if (fillLevelM > c.BarrierM)
-            {
-                const double thickKm = std::max(0.0, fillLevelM - c.BaseM) * 1.0e-3;
-                out_lip_km[c.Cell] = static_cast<float>(thickKm);
-            }
-        }
     }
 
     bool TickSolverGroup(void* user_data, loom::PassGroupKey group)

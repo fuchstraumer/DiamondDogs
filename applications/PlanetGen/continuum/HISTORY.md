@@ -20,6 +20,7 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
 | C-MANTLE-07 | Trait | Tuned | Voronoi per-edge belts (70% share) vs. all-edge "cubes in a bowl" and removed seeds | `--voronoi-belt-share`, `SphereContinents.cpp` |
 | C-MANTLE-08 | Mantle | Replaced | One lava height limit made flat blocks with walls → limit from rock strength and gravity, falling to the footprint edge; frequency dial | `k_LavaStrengthPa`, `--hotspot-frequency`, C17 |
 | C-MANTLE-09 | Rock | Added | One density and one flow viscosity for all crust → basaltic share per craton from the seed sets height, spreading and flow | `Sphere.Mafic`, `--province-spread`, `--rock-density-contrast`, `--rock-flow-contrast`, C18 |
+| C-MANTLE-10 | Mantle | Replaced | Flood basalts were ovals of one size on flat land → six flows from cracks along weak crust, many sizes | `SphereLava.cpp`, `FloodLavaTest` |
 | C-ROCK-01 | Rock | Trial, off | Granite makes its own heat → thick granitic crust stays warm and its highlands get smoother | `--rock-heat-contrast`, `UpdateEdotCS`, C15 |
 | C-ROCK-02 | Rock | Trial, off | Deep basalt turns heavy: weight alone gave 426 km of crust, so the root breaks off and sinks; lava mountains shrink | `--deep-basalt-contrast`, `ForearcSinkCS`, C18, C19 |
 | C-ROCK-03 | Rock | Fixed | Sediment took the rock under it, so basins on basalt turned into heavy plugs 360 to 2,300 km thick at orders 8 and 9 → sediment is like the rock under it, at most average | `DenudeDepositCS`, `ForearcSinkCS`, C20 |
@@ -52,6 +53,7 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
 | C-MG-09 | Multigrid | Fixed | Two-step Chebyshev strengths 1.1 / 2.4 for the l1 smoother: 25 to 33% fewer iterations | `k_GalSweepOmegas`, `GalSweepCS` |
 | C-MG-10 | Multigrid | Measured | Prototypes: GMRES(16) needs 18% fewer V-cycles on usual steps and half on hard ones; a symmetric finite element matrix saves none | `gmres_proto.py`, `fe_proto.py` |
 | C-ARC-03 | Arcs | Default 0.3 | Seas behind arcs were shallow → weight of the sinking plate against mantle drag pulls the trench and splits the margin | `--slab-pull`, `Sphere.Slab`, `SlabStepCS`, C25 |
+| C-ARC-04 | Sea floor | Replaced | Ridge crests were flat lobes up to 860 km wide → a ridge opens on its line, new floor fills the room | `Sphere.FloorFlow`, `RidgeOnItsLine`, `OceanStepCS`, C26 |
 | C-MG-11 | Multigrid | Fixed | BiCGStab → flexible GMRES(16) with a check of the true residual, and `float2` vectors in the V-cycle: 22 to 27% fewer V-cycles, hardest solves 44–50 → 31–32 | `SphereMgGmres.cpp`, `Gmres.slang`, `MgXMid` |
 | C-PERF-01 | Perf | Measured | GPU idle 29% of an order 8 run: CPU work in `SlowProcesses` runs alone (76 ms every 2.3 steps) | `SphereRunner.cpp`, `SlowProcesses` |
 | C-PERF-02 | Perf | Fixed | Bending and crust flow read edge tables from DRAM → `CellNbrs`, idle cells skipped, first V-cycle sweep without matrix: 122 → 90 ms/step | `FlexureStepCS`, `ChannelStepCS`, `GalFirstSweepCS`, `BicgUpdateXRDot2CS` |
@@ -172,6 +174,15 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
 - **Cost:** Basalt islands float lower. Volcanic chains 9.7 -> 6.9 % land (noise 8.8 to 9.7); half the density contrast gives 7.3.
 - **Noise floor:** A nudge of `--argand` by 2e-6 moves 1 % of the crust by over 1 km after 20 My, and land on Two Shores between 24.5 and 29.9 % after 445 My. With all three dials at 0 the program differs from the old one by the same amount, not bit for bit.
 - **Tests C5 and C17** run with all rock alike, because they test one other law each. With provinces C5 gave 4.6 times (target 5) and C17 0.15 (target below 0.15).
+
+### [C-MANTLE-10] Flood Basalts from Cracks (`Replaced` · 2026-12-30)
+- **Symptom:** On uneven ground lava took the shape of the land; on flat ground only the start shape was left, a circle bent by three sines. All provinces had about one size (median 3.7 M km2).
+- **Real ones on our cells (Johansson 2018 and Whittaker 2015 outlines, EarthByte; what erosion left):** Columbia River 0.17 M km2, roundness ($4\pi A/P^2$) 0.34; Deccan 0.52, 0.21; Ethiopia 0.58, 0.14; Parana 0.68, 0.14; Siberia 0.64, 0.18.
+- **Offline (`tools/lava_try.py`):** at the old volume (6.4 M km3) no vent rule helps, the lava buries everything. At a fifth of it, 24 flows on smooth ground are rounder than before (0.7); 6 flows on rough ground are not (0.2 to 0.5).
+- **First build:** slope 1.5 m per km and weak roughness gave discs of 8 M km2 (0.70). Slope 3, roughness doubled, and one volume for rifts and traps (rifts had 11 M km3) fixed it.
+- **Order 7, four planets, before / after:** median area 3.7 / 0.9 M km2; roundness at the same flat sites 0.60 / 0.38, 0.57 / 0.31. Land 33.0 / 33.1, 22.2 / 21.6, 11.6 / 11.5, 23.3 / 23.2 %.
+- **Limits:** less lava in total (about a third per eruption). Small provinces on flat ground are only a few cells wide and stay roundish.
+- **Tests:** `FloodLavaTest` (volume, mountains, no disc, next order, sizes).
 
 ### [C-ROCK-01] Radioactive Heat of Granite (`Trial, off by default` · 2026-12-27)
 - **Symbols / Files:** `UpdateEdotCS`, `RockHeatPerKm`, `k_GraniteOverBasaltHeatWPerM3`, `k_HeatShareFromBelow`, `--rock-heat-contrast`, C15
@@ -456,6 +467,22 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
 - **Open, shelf specks at 0.6:** crust of 9 to 28 km grew from 14 to 32% of Long Coasts (19% at 0.3). Cells that cross 20 km inside a shelf count as a margin and get a trench.
 - **Checks:** dial 0 is bit-identical (37 fields, order 6); repeat and resume are bit-exact at 0.3; 0 of 16 nudged runs fail; order 8 takes the same time (46 and 45 ms per step at the start of a run).
 - **Compatibility:** checkpoints from before have no `Sphere.Slab` block and are refused.
+
+### [C-ARC-04] Ridges Open on Their Line (`Replaced` · 2026-12-30)
+- **Symptom:** Wide flat lobes with round ends on the sea floor. `OceanStepCS` reset the floor age (0.45 per My) over the whole 550 km mantle band, so crests lay flat at -3.01 km.
+- **Law:** exact line integral of the drive kernel at zero width for the floor motion, and age mixing by the opening. Five hand-set numbers went away, no dial came. 1D strip: crest 1,170 to 310 km wide, the same at orders 7 and 8.
+- **Order 7, whole histories, mean of 100 to 400 My, before / after:**
+
+  | | Inland Sea | Rifted Plateau | Volcanic Chains | Long Coasts |
+  |---|---|---|---|---|
+  | Floor younger than 4 My (% of sea; Earth's age grid 4.0) | 19.4 / 3.4 | 15.6 / 3.0 | 11.0 / 1.9 | 14.0 / 2.9 |
+  | Crest width (km) | 801 / 163 | 669 / 156 | 499 / 113 | 634 / 159 |
+  | Sea level (km) | -0.40 / -0.62 | -0.72 / -0.90 | -1.30 / -1.49 | -0.99 / -1.19 |
+  | Land (%) | 30.5 / 33.0 | 19.8 / 22.2 | 10.9 / 11.6 | 21.9 / 23.3 |
+
+- **Cost:** order 8, 44.7 to 45.8 ms per step (two runs each, spread 1.6).
+- **Limits:** the floor moves faster than the land beside a young ridge, so the floor at the coasts of a rift sea is younger than the sea. The outline of rift seas stays oval.
+- **Tests:** C26 (floor younger than 4 My / younger than 16 My: 0.18; the old law gives 0.55). C9 counted old land that had drifted onto a sea cell as new (126 cells, 44 % older than 12 My); it now follows the rock back. C20 needs 50 filled cells, was 100 (now 97).
 
 ### [C-ARC-01] Separate Volcanoes for Arcs and Hotspot Chains (`Trial, off by default` · 2026-12-28)
 - **Symbols / Files:** `--arc-groups`, `--hotspot-groups`, `SphereVolcanoes.*`, `VolcanoLavaIn`, `ArcStrengthAt`, `ArcGrowthAt`, `VolcanoMagmaHead`, `PrepCellsCS`, `test_volcanoes.cpp`, C21

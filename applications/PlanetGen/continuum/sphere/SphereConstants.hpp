@@ -195,8 +195,6 @@ namespace continuum::sphere
     // Ramp of a mantle source that switches on or off without a fade
     constexpr double k_SourceSwitchRampMy = 1.0;
     // Flood basalt traps (Deccan / Siberian Traps / Columbia River scale, incl. mafic underplate)
-    constexpr double k_RiftLipRadiusKm = 520.0;
-    constexpr double k_RiftLipThickKm = 7.5;
     constexpr double k_LipTrapRadiusKm = 430.0;
     constexpr double k_LipTrapThickKm = 6.2;
     constexpr double k_LipTrapDurationMy = 1.5;
@@ -326,6 +324,7 @@ namespace continuum::sphere
     constexpr loom::ResourceKey<loom::Buffer> DriveAKey{ "Sphere.DriveA" };
     constexpr loom::ResourceKey<loom::Buffer> DriveBKey{ "Sphere.DriveB" };
     constexpr loom::ResourceKey<loom::Buffer> DriveKey{ "Sphere.Drive" };
+    constexpr loom::ResourceKey<loom::Buffer> FloorFlowKey{ "Sphere.FloorFlow" };
     constexpr loom::ResourceKey<loom::Buffer> MantleSourcesKey{ "Sphere.MantleSources" };
     constexpr loom::ResourceKey<loom::Buffer> VelKey{ "Sphere.Vel" };
 

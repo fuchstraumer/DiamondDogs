@@ -48,9 +48,9 @@ namespace continuum::sphere
 
             graph.Import(loom::BufferImportDeclaration{ .Key = OceanStateKey, .ByteSize = sizes.CellF2 });
 
-            const auto f4SizedKeys = std::array<BufferKey, 9>
+            const auto f4SizedKeys = std::array<BufferKey, 10>
             {
-                CellPosKey, CellNbrWKey, DriveAKey, DriveBKey, DriveKey, VelKey, ArcBKey, VolcanoLavaKey, SlabKey
+                CellPosKey, CellNbrWKey, DriveAKey, DriveBKey, DriveKey, FloorFlowKey, VelKey, ArcBKey, VolcanoLavaKey, SlabKey
             };
             DeclareSameSizedPersistentBuffers(graph, f4SizedKeys, sizes.CellF4);
 

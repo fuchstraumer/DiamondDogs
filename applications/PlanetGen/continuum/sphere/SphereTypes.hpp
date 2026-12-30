@@ -370,6 +370,7 @@ namespace continuum::sphere
         GraphicsResource DriveA;
         GraphicsResource DriveB;
         GraphicsResource Drive;
+        GraphicsResource FloorFlow;
         GraphicsResource MantleSources;
         GraphicsResource Vel;
         GraphicsResource CellReadback;

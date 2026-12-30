@@ -31,10 +31,10 @@ Measured in continuum HISTORY C-PERF-01: the GPU is idle for 29 % of an order 8 
 | Basins behind arcs | `SlabStepCS` | none (there were no basins) | built, default `--slab-pull=0.3` (C-ARC-03); arcs still bend too little, parked |
 | Shelves and margin mud | `DenudeDepositCS`, `k_ShelfKmPerMy` | one level (0.15 km under the sea) for the planet; mud reaches active coasts too | to do (C-SURF-11) |
 | Rifts | `SphereRifts.cpp` | one path, one width (260 km), same swell everywhere; age of the code: 18 Dec | to do |
-| Flood basalts | `BuildLobateLipFootprint` | lobes from three sines, two per mantle wave, one size | to do |
+| Flood basalts | `SphereLava.cpp` | none (cracks, six flows, many sizes) | built, no dial (C-MANTLE-10) |
 | Swells over plumes, sinking belts | `MantleDriveCS` | round bells, 1,000 and 1,800 km | to do |
 | Basin fill | `DenudeBasinRoom` | half of the depth in 5 My, whatever the rivers bring | to do |
-| Sea floor | `OceanStepCS` | depth from age only; no fracture zones, no old volcanoes that sink with the floor | to do |
+| Sea floor | `OceanStepCS` | ridge crests done (C-ARC-04, no dial); depth from age only; no fracture zones, no old volcanoes that sink with the floor | to do |
 
 ## Order of 2026-12-26 (her yes)
 

@@ -100,6 +100,23 @@ internal float3 MantlePointPos(float4 first, float4 axis, uint k, uint sampleCou
     return MantleSample(first.xyz, axis.xyz, angle);
 }
 
+// A plate is stiff, so a ridge opens on its line and not over the width of the mantle flow below. The sum over the samples of
+// an arc is close to an integral with an exact form: this is that integral with no width, less the one with the width.
+internal float3 RidgeOnItsLine(float3 r, float4 first, float4 axis, float eps, float upwelling)
+{
+    const float stepRad = axis.w;
+    const float across = dot(r, axis.xyz);
+    const float side = (across < 0.0f) ? -1.0f : 1.0f;
+    const float narrow = max(abs(across), 1.0e-6f);
+    const float wide = sqrt(across * across + 2.0f * eps);
+    const float along = atan2(dot(r, cross(axis.xyz, first.xyz)), dot(r, first.xyz));
+    const float toStart = -0.5f * stepRad - along;
+    const float toEnd = (first.w - 0.5f) * stepRad - along;
+    const float onLine = atan(toEnd / narrow) - atan(toStart / narrow);
+    const float overWidth = (abs(across) / wide) * (atan(toEnd / wide) - atan(toStart / wide));
+    return axis.xyz * (side * upwelling * (2.0f / stepRad) * (onLine - overWidth));
+}
+
 [shader("compute")]
 [numthreads(256, 1, 1)]
 void MantleDriveCS(uint3 tid : SV_DispatchThreadID, uniform float timeMy, uniform float driveAlpha)
@@ -115,6 +132,7 @@ void MantleDriveCS(uint3 tid : SV_DispatchThreadID, uniform float timeMy, unifor
     float3 drive = lerp(DriveAIn[idx].xyz, DriveBIn[idx].xyz, driveAlpha);
     float sourceMap = 0.0f;
     float dynTopoKm = 0.0f;
+    float3 ridges = float3(0.0f, 0.0f, 0.0f);
 
     for (uint s = 0u; s < Uniforms.MantleSourceCount; ++s)
     {
@@ -159,9 +177,17 @@ void MantleDriveCS(uint3 tid : SV_DispatchThreadID, uniform float timeMy, unifor
         }
 
         drive += envelope * (-shape.y * toward + shape.z * around);
+
+        if (shape.y > 0.0f && sampleCount > 1u)
+        {
+            ridges += envelope * RidgeOnItsLine(r, first, axis, shape.x, shape.y);
+        }
+
         sourceMap += envelope * mapSign * nearest;
         dynTopoKm += envelope * swellKm * swellNearest;
     }
+
+    FloorFlowOut[idx] = float4(ProjectTangent(drive + ridges, r), 0.0f);
 
     const float dynRamp = smoothstep(0.0f, 15.0f, timeMy);
     DriveOut[idx] = float4(ProjectTangent(drive, r), clamp(sourceMap, -1.0f, 1.0f));

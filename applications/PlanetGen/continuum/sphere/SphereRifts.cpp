@@ -135,12 +135,12 @@ namespace continuum::sphere
         }
 
         double LookAhead(const SphereMeshData& mesh, std::span<const float> thickness_km, std::span<const float> trait_mass,
-                         Double3 dir, Double3 heading) noexcept
+                         Double3 dir, Double3 heading, double look_km) noexcept
         {
             double sum = 0.0;
             int32_t count = 0;
 
-            for (double d = k_WalkSampleKm; d <= k_WalkLookKm; d += k_WalkSampleKm)
+            for (double d = k_WalkSampleKm; d <= look_km; d += k_WalkSampleKm)
             {
                 Double3 p = dir;
                 Double3 h = heading;
@@ -150,6 +150,29 @@ namespace continuum::sphere
             }
 
             return sum / static_cast<double>(count);
+        }
+
+        Double3 TurnToWeakest(const SphereMeshData& mesh, std::span<const float> thickness_km, std::span<const float> trait_mass,
+                              Double3 dir, Double3 heading) noexcept
+        {
+            constexpr std::array<double, 5> k_TurnsDeg{ 0.0, -15.0, 15.0, -30.0, 30.0 };
+            double bestCost = 1e30;
+            Double3 bestHeading = heading;
+
+            for (const double turnDeg : k_TurnsDeg)
+            {
+                const Double3 candidate = Turn(heading, dir, turnDeg * std::numbers::pi / 180.0);
+                const double cost = LookAhead(mesh, thickness_km, trait_mass, dir, candidate, k_WalkLookKm)
+                    + k_TurnPenaltyPer30Deg * std::abs(turnDeg) / 30.0;
+
+                if (cost < bestCost)
+                {
+                    bestCost = cost;
+                    bestHeading = candidate;
+                }
+            }
+
+            return bestHeading;
         }
 
         // Walk from the centre along the weakest crust until ocean, heat exhaustion, craton arrest, or safety cap.
@@ -170,29 +193,12 @@ namespace continuum::sphere
             };
             Double3 dir = start;
             Double3 h = heading;
-            constexpr std::array<double, 5> k_TurnsDeg{ 0.0, -15.0, 15.0, -30.0, 30.0 };
             const double heatFloor = k_RiftHeatFloorFrac * spec.Threshold;
             int32_t consecutiveCratonSteps = 0;
 
             for (double walked = 0.0; walked < k_WalkSafetyMaxKm; walked += k_WalkStepKm)
             {
-                double bestCost = 1e30;
-                Double3 bestHeading = h;
-
-                for (const double turnDeg : k_TurnsDeg)
-                {
-                    const Double3 candidate = Turn(h, dir, turnDeg * std::numbers::pi / 180.0);
-                    const double cost = LookAhead(mesh, thickness_km, trait_mass, dir, candidate)
-                        + k_TurnPenaltyPer30Deg * std::abs(turnDeg) / 30.0;
-
-                    if (cost < bestCost)
-                    {
-                        bestCost = cost;
-                        bestHeading = candidate;
-                    }
-                }
-
-                h = bestHeading;
+                h = TurnToWeakest(mesh, thickness_km, trait_mass, dir, h);
                 StepAlong(dir, h, k_WalkStepKm, mesh.RadiusKm);
                 const WalkSample here = SampleAt(mesh, thickness_km, trait_mass, dir);
 
@@ -409,8 +415,8 @@ namespace continuum::sphere
         for (int32_t k = 0; k < 18; ++k)
         {
             const Double3 h = Turn(east, center, std::numbers::pi * static_cast<double>(k) / 18.0);
-            const double score = LookAhead(mesh, thickness_km, trait_mass, center, h)
-                + LookAhead(mesh, thickness_km, trait_mass, center, h * -1.0);
+            const double score = LookAhead(mesh, thickness_km, trait_mass, center, h, k_WalkLookKm)
+                + LookAhead(mesh, thickness_km, trait_mass, center, h * -1.0, k_WalkLookKm);
 
             if (score < bestScore)
             {
@@ -568,15 +574,15 @@ namespace continuum::sphere
 
         // A flood basalt erupts over the hot spot as the rift starts (Parana-Etendeka, CAMP)
         const double lipAreaKm2 = std::numbers::pi * std::sqrt(std::numbers::pi)
-            * k_RiftLipRadiusKm * k_RiftLipRadiusKm;
+            * k_LipTrapRadiusKm * k_LipTrapRadiusKm;
         out_sources.push_back(MantleSourceSpec
         {
             .Start = center,
             .End = center,
-            .RadiusKm = k_RiftLipRadiusKm,
+            .RadiusKm = k_LipTrapRadiusKm,
             .UpwellingKmPerMy = 0.0,
             .SwirlKmPerMy = 0.0,
-            .DepositKm3PerYr = (k_RiftLipThickKm / k_LipTrapDurationMy) * lipAreaKm2 / k_YearsPerMy,
+            .DepositKm3PerYr = (k_LipTrapThickKm / k_LipTrapDurationMy) * lipAreaKm2 / k_YearsPerMy,
             .DepositTrait = k_LipTrapTrait,
             .LipFactor = 1.0,
             .SwellKm = 1.30,
@@ -612,5 +618,42 @@ namespace continuum::sphere
         }
 
         return added;
+    }
+
+    double StiffnessAhead(const SphereMeshData& mesh,
+                          std::span<const float> thickness_km,
+                          std::span<const float> trait_mass,
+                          const Double3& start,
+                          const Double3& heading,
+                          double length_km) noexcept
+    {
+        return LookAhead(mesh, thickness_km, trait_mass, start, heading, length_km);
+    }
+
+    std::vector<Double3> TraceWeakLine(const SphereMeshData& mesh,
+                                       std::span<const float> thickness_km,
+                                       std::span<const float> trait_mass,
+                                       const Double3& start,
+                                       const Double3& heading,
+                                       double length_km)
+    {
+        std::vector<Double3> points;
+        Double3 dir = start;
+        Double3 ahead = heading;
+
+        for (double walkedKm = k_WalkStepKm; walkedKm <= length_km; walkedKm += k_WalkStepKm)
+        {
+            ahead = TurnToWeakest(mesh, thickness_km, trait_mass, dir, ahead);
+            StepAlong(dir, ahead, k_WalkStepKm, mesh.RadiusKm);
+
+            if (SampleAt(mesh, thickness_km, trait_mass, dir).Ocean)
+            {
+                break;
+            }
+
+            points.push_back(dir);
+        }
+
+        return points;
     }
 }

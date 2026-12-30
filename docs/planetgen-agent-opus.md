@@ -37,7 +37,21 @@ Older checkpoints are in `docs/planetgen-agent-opus-log.md`, newest first. Searc
 - **First step:** one picture of the worst round and lobed shapes on the four planets (order 7, runs `runs/slab/s3_<planet>` = today's default pull), so that she can point at what bothers her. Change nothing before that.
 - **Where such shapes come from in the code (from reading, not measured):** flood basalts, `BuildLobateLipFootprint` (outline from three sines); rifts, `SphereRifts.cpp` (one width of 260 km, smooth push: seas open as ovals, C-MANTLE-03, README "Heat-driven rifts still open ovals"); swells over plumes and sinking belts, `MantleDriveCS` (round bells of 1,000 and 1,800 km).
 - Method and table: `docs/planetgen-roadmap.md`, "Review the features that form during a run". One change at a time.
-- **Not committed yet (2026-12-30, 10:08; nothing staged):** the pull of sinking plates, C25, docs. Check `git log`.
+- **Not committed yet (2026-12-30, 10:08; nothing staged):** (now committed, `bfbf7c8c`) the pull of sinking plates, C25, docs. Check `git log`.
+
+- **Picture done (2026-12-30), no code changed; waits for her choice:** `runs/lobes/spots.png` (`tools/lobe_spots.py`), 8 numbered spots, dashed line = edge of the responsible field.
+  - Flat ridge crests (2, 4, 6, 8, and in rift sea 3): `OceanStepCS` (`Ocean.slang`) resets the floor age over the whole 550 km mantle band (0.45 per My), so the crest is flat at about -3 km, 450 to 860 km wide, 10 to 21 % of the sea; Earth's age grid with the same depth law (younger than 4 My): 4 %.
+  - Discs (1): not made in the run. `SphereContinents.cpp` starts `--terrane-count` plateaus as near circles.
+  - Swell (5): `MantleDriveCS`. Rift seas (3): `SphereRifts.cpp`. Flood lava (7): `BuildLobateLipFootprint`, 0 to 11 % of the land, outline not bad.
+- **Ridge crests built (2026-12-30, her yes), not committed:** card C-ARC-04, test C26, `bin/ridge1` = the tree, runs `runs/slab/r1_<planet>`, picture `runs/lobes/ridge_v01.png`, tools `ridge_width.py`, `ridge_fail.py`, `ridge_time.py`. Land +1 to +2.5 points. Next: flood lava on flat land (her words: "an oval thumbprint of basaltic magma"; on uneven land it is good), round discs, swells, rift seas; wait for her choice.
+  - My pick was: ridge crests first, no new dial (new floor only on the line where the plates part). Risk: older, deeper floor lowers the sea, so more land.
+
+- **Her view of the ridge work (2026-12-30):** worth it only for the hand-set numbers that went; the sea floor hardly shows from orbit, and it is to be filled by a later pass. Do not spend more on it. Idea for later: planets without oceans, active plates on the whole surface, ridges as a drive.
+- **Flood lava built (2026-12-30, "Let's try flood lava next, then rifts"), not committed:** card C-MANTLE-10, `SphereLava.cpp`, `bin/lava2` = the tree, runs `runs/slab/l2_<planet>`, picture `runs/lobes/lava_v01.png`, tools `lava_ours.py`, `lava_real.py`, `lava_try.py`, `lava_sheet.py`. All checks pass; MSVC and order 8 not done.
+- **Rifts, looked at, nothing built, waits for her choice:** her words: "too oval", like dough in the windowpane test that "snaps and leaves strings of continents like molten mozzarella cheese". Picture `runs/lobes/rift_look.png` (`tools/rift_look.py`).
+  - Long rifts through weak crust (stiffness -0.5 to -0.7) cut the continent in 40 to 60 My; the coasts then bow round the ridge, because the push is radial (guess, not tested).
+  - Rifts that start in stiff crust (0.85) are 1,000 km stubs and never open: 8 of the 14 on Inland Sea and Rifted Plateau. They only lift a swell and use up the 55 My wait.
+  - Pick: (1) push like two stiff plates, the same opening along the whole line; then (2) weaken the crust along the line, so that it snaps; (3) start rifts in weak crust near the heat.
 
 ### Where we are
 

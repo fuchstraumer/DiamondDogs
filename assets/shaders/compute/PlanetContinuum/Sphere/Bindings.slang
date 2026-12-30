@@ -329,6 +329,11 @@ StructuredBuffer<float4> DriveBIn;         // xyz = tangent drive velocity (km/M
 RWStructuredBuffer<float4> DriveOut;
 [ls_resource_tags("SameAs:Drive")]
 StructuredBuffer<float4> DriveIn;
+// The motion of the sea floor (MantleDriveCS): the drive, with the opening of each ridge on its line. xyz in km/My.
+[ls_resource_tags("Access:WriteOnly SameAs:FloorFlow")]
+RWStructuredBuffer<float4> FloorFlowOut;
+[ls_resource_tags("SameAs:FloorFlow")]
+StructuredBuffer<float4> FloorFlowIn;
 
 // Mantle sources, k_MantleSourceStride float4 records each (Mantle.slang has the layout).
 [ls_resource_tags("SameAs:MantleSources")]
