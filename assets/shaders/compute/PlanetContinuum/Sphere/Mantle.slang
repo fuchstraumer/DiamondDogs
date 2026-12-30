@@ -6,7 +6,7 @@ __include Sphere.Common;
 // 11. Mantle sources: the drive and the crust they deposit
 // =============================================================================
 //
-// Each source is a point, or a great-circle arc of sample points, with 6 float4 records:
+// Each source is a point, or a great-circle arc of sample points, with 7 float4 records:
 //   0: xyz = first sample (unit vector), w = sample count
 //   1: xyz = arc axis (unit, normal to arc or drift path), w = angle between samples (rad) OR drift rate (rad/My) when sampleCount == 1
 //   2: x = eps = 1 - cos(radius / R), y = upwelling scale (km/My, < 0 for a downwelling), z = swirl scale (km/My),
@@ -17,9 +17,10 @@ __include Sphere.Common;
 //      y = swellKm (signed dynamic topography amplitude in km; >0 plume swell, <0 downwelling trough),
 //      z = pulsePeriodMy (>0 for LFO-pulsed hotspot emission),
 //      w = pulsePhaseMy (phase offset in My)
+//   6: rift that pushes two stiff plates: xyz = pole times speed (km/My), w = pieces of this rift that still follow
 // continuum/README.md ("Initial Continents, Trait Field, and Mantle Drive") has the law.
 
-static const uint k_MantleSourceStride = 6u;
+static const uint k_MantleSourceStride = 7u;
 // Minimum dynamic-topography 1/e radii on the unit sphere of Earth (Arnould & Coltice 2020):
 // 1000 km for point hotspots/LIPs, 1800 km for degree-1/2 mantle upwellings and downwellings.
 static const float k_DynamicTopoHotspotMinEps = 0.01228f;
@@ -102,7 +103,8 @@ internal float3 MantlePointPos(float4 first, float4 axis, uint k, uint sampleCou
 
 // A plate is stiff, so a ridge opens on its line and not over the width of the mantle flow below. The sum over the samples of
 // an arc is close to an integral with an exact form: this is that integral with no width, less the one with the width.
-internal float3 RidgeOnItsLine(float3 r, float4 first, float4 axis, float eps, float upwelling)
+// x: with no width. y: with the width of the source.
+internal float2 AnglesOfLine(float3 r, float4 first, float4 axis, float eps)
 {
     const float stepRad = axis.w;
     const float across = dot(r, axis.xyz);
@@ -114,7 +116,19 @@ internal float3 RidgeOnItsLine(float3 r, float4 first, float4 axis, float eps, f
     const float toEnd = (first.w - 0.5f) * stepRad - along;
     const float onLine = atan(toEnd / narrow) - atan(toStart / narrow);
     const float overWidth = (abs(across) / wide) * (atan(toEnd / wide) - atan(toStart / wide));
-    return axis.xyz * (side * upwelling * (2.0f / stepRad) * (onLine - overWidth));
+    return side * float2(onLine, overWidth);
+}
+
+internal float3 RidgeOnItsLine(float3 r, float4 first, float4 axis, float eps, float upwelling)
+{
+    const float2 angles = AnglesOfLine(r, first, axis, eps);
+    return axis.xyz * (upwelling * (2.0f / axis.w) * (angles.x - angles.y));
+}
+
+// A stiff plate moves as one where the rift fills more than a quarter of the view, that is out to half the rift's length.
+internal float2 SpeedOfPlates(float2 angles, float facing)
+{
+    return clamp(angles * (facing * 2.0f / k_Pi), -1.0f, 1.0f);
 }
 
 [shader("compute")]
@@ -133,6 +147,8 @@ void MantleDriveCS(uint3 tid : SV_DispatchThreadID, uniform float timeMy, unifor
     float sourceMap = 0.0f;
     float dynTopoKm = 0.0f;
     float3 ridges = float3(0.0f, 0.0f, 0.0f);
+    float2 riftAngles = float2(0.0f, 0.0f);
+    float3 riftMiddle = float3(0.0f, 0.0f, 0.0f);
 
     for (uint s = 0u; s < Uniforms.MantleSourceCount; ++s)
     {
@@ -146,10 +162,12 @@ void MantleDriveCS(uint3 tid : SV_DispatchThreadID, uniform float timeMy, unifor
 
         const float4 first = MantleSourcesIn[base + 0u];
         const float4 axis = MantleSourcesIn[base + 1u];
+        const float4 plates = MantleSourcesIn[base + 6u];
+        const bool pushesPlates = any(plates.xyz != 0.0f);
         const float4 shape = MantleSourcesIn[base + 2u];
         const float mapSign = MantleSourcesIn[base + 3u].w;
         const float swellKm = MantleSourcesIn[base + 5u].y;
-        const float minSwellEps = ((shape.y != 0.0f) ? k_DynamicTopoFlowMinEps : k_DynamicTopoHotspotMinEps)
+        const float minSwellEps = ((shape.y != 0.0f || pushesPlates) ? k_DynamicTopoFlowMinEps : k_DynamicTopoHotspotMinEps)
             * Uniforms.DynamicTopoEpsScale;
         const float invSwellEps = 1.0f / max(shape.x, minSwellEps);
         const uint sampleCount = uint(first.w);
@@ -181,6 +199,23 @@ void MantleDriveCS(uint3 tid : SV_DispatchThreadID, uniform float timeMy, unifor
         if (shape.y > 0.0f && sampleCount > 1u)
         {
             ridges += envelope * RidgeOnItsLine(r, first, axis, shape.x, shape.y);
+        }
+
+        if (pushesPlates)
+        {
+            riftAngles += AnglesOfLine(r, first, axis, shape.x);
+            riftMiddle += first.xyz;
+
+            if (plates.w == 0.0f)
+            {
+                // 1 at the rift, 0 on the far side of the planet
+                const float2 speed = SpeedOfPlates(riftAngles, 0.5f + 0.5f * dot(r, normalize(riftMiddle)));
+                const float3 turn = envelope * cross(plates.xyz, r);
+                drive += turn * speed.y;
+                ridges += turn * (speed.x - speed.y);
+                riftAngles = float2(0.0f, 0.0f);
+                riftMiddle = float3(0.0f, 0.0f, 0.0f);
+            }
         }
 
         sourceMap += envelope * mapSign * nearest;

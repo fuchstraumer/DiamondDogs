@@ -21,6 +21,7 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
 | C-MANTLE-08 | Mantle | Replaced | One lava height limit made flat blocks with walls → limit from rock strength and gravity, falling to the footprint edge; frequency dial | `k_LavaStrengthPa`, `--hotspot-frequency`, C17 |
 | C-MANTLE-09 | Rock | Added | One density and one flow viscosity for all crust → basaltic share per craton from the seed sets height, spreading and flow | `Sphere.Mafic`, `--province-spread`, `--rock-density-contrast`, `--rock-flow-contrast`, C18 |
 | C-MANTLE-10 | Mantle | Replaced | Flood basalts were ovals of one size on flat land → six flows from cracks along weak crust, many sizes | `SphereLava.cpp`, `FloodLavaTest` |
+| C-MANTLE-11 | Rifts | Trial, off | Rift ends open slower than the middle, so seas are ovals → two stiff plates about one pole; better at two sites, worse at one | `--rift-plates`, `SpeedOfPlates` |
 | C-ROCK-01 | Rock | Trial, off | Granite makes its own heat → thick granitic crust stays warm and its highlands get smoother | `--rock-heat-contrast`, `UpdateEdotCS`, C15 |
 | C-ROCK-02 | Rock | Trial, off | Deep basalt turns heavy: weight alone gave 426 km of crust, so the root breaks off and sinks; lava mountains shrink | `--deep-basalt-contrast`, `ForearcSinkCS`, C18, C19 |
 | C-ROCK-03 | Rock | Fixed | Sediment took the rock under it, so basins on basalt turned into heavy plugs 360 to 2,300 km thick at orders 8 and 9 → sediment is like the rock under it, at most average | `DenudeDepositCS`, `ForearcSinkCS`, C20 |
@@ -183,6 +184,13 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
 - **Order 7, four planets, before / after:** median area 3.7 / 0.9 M km2; roundness at the same flat sites 0.60 / 0.38, 0.57 / 0.31. Land 33.0 / 33.1, 22.2 / 21.6, 11.6 / 11.5, 23.3 / 23.2 %.
 - **Limits:** less lava in total (about a third per eruption). Small provinces on flat ground are only a few cells wide and stay roundish.
 - **Tests:** `FloodLavaTest` (volume, mountains, no disc, next order, sizes).
+
+### [C-MANTLE-11] Rifts That Push Two Stiff Plates (`Trial, off` · 2026-12-30)
+- **Symptom:** Rift seas are ovals, and rifts leave thin strings of land.
+- **Cause, from the kernel alone:** the push away from each point of the line opens the ends of a 5,500 km rift at 60 to 75 % of the speed of its middle. Two plates about one pole: 90 to 100 %.
+- **Order 7, four planets, dial 0 / 1:** Long Coasts 127 My: straight matching coasts in place of a round one and a horn. Rifted Plateau 196 My: one string less. Rifted Plateau 86 My: the coast gets rounder, cause not known. Whole planets change little: crust in strings under 300 km wide 2.6 / 2.6, 3.7 / 3.9, 19.6 / 19.4, 5.6 / 5.8 %; land -0.4 to +1.6 points.
+- **Not touched by it:** 8 of 14 rifts on two of the planets start in stiff crust (0.85), stay 1,000 km long and do not open.
+- **Checks:** dial 0 = old bits; resume bit for bit. No physics test yet. Checkpoint version 7 (two more fields per mantle source).
 
 ### [C-ROCK-01] Radioactive Heat of Granite (`Trial, off by default` · 2026-12-27)
 - **Symbols / Files:** `UpdateEdotCS`, `RockHeatPerKm`, `k_GraniteOverBasaltHeatWPerM3`, `k_HeatShareFromBelow`, `--rock-heat-contrast`, C15

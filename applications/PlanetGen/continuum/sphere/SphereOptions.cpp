@@ -106,7 +106,7 @@ namespace continuum::sphere
                 .HotspotFrequency = 1.0,
                 .LipPerWave = 2,
             },
-            .HeatRift = HeatRiftSpec{ .Threshold = 0.62, .SpeedKmPerMy = 35.0, .RadiusKm = 260.0, .RampMy = 40.0, .CooldownMy = 55.0 },
+            .HeatRift = HeatRiftSpec{ .Threshold = 0.62, .SpeedKmPerMy = 35.0, .RadiusKm = 260.0, .RampMy = 40.0, .CooldownMy = 55.0, .PlateShare = 0.0 },
             .GalAssemble = GalAssembleKind::Direct,
             .RiftOnsetStrain = k_DamageSoftScale,
             .Seed = 1u,
@@ -267,6 +267,7 @@ namespace continuum::sphere
             .Value("rift-cooldown-my", out_options.HeatRift.CooldownMy, ValueRange<double>{ 0.0, 1000.0 }, "My", "Minimum time between two rifts.")
             .Value("rift-speed", out_options.HeatRift.SpeedKmPerMy, ValueRange<double>{ 1.0, 80.0 }, "km/My", "Peak speed of a rift.")
             .Value("rift-radius-km", out_options.HeatRift.RadiusKm, ValueRange<double>{ 80.0, 800.0 }, "km", "Width of the mantle flow under a rift.")
+            .Value("rift-plates", out_options.HeatRift.PlateShare, ValueRange<double>{ 0.0, 1.0 }, "S", "Share of a rift's push that moves its two sides as stiff plates.")
             .Value("rift-ramp-my", out_options.HeatRift.RampMy, ValueRange<double>{ 1.0, 200.0 }, "My", "Time until a rift has its full speed.")
             .Value("rift-onset", out_options.RiftOnsetStrain, "D", "Strain at which a rift gets weak.");
 

@@ -545,6 +545,17 @@ namespace continuum::sphere
             }
         }
 
+        // The pole of two plates that part square to the line from end to end, as fast as the pieces do on average
+        const Double3 middle = NormalizedOrPole(line.front() + line.back());
+        const Double3 across = NormalizedOrPole(line.front().Cross(line.back()));
+        double meanScale = 0.0;
+
+        for (const SegmentInfo& seg : segments)
+        {
+            meanScale += seg.SpeedScale / static_cast<double>(segments.size());
+        }
+
+        const Double3 plateTurn = middle.Cross(across) * (spec.SpeedKmPerMy * meanScale * spec.PlateShare);
         int32_t added = 0;
 
         for (const SegmentInfo& seg : segments)
@@ -554,7 +565,7 @@ namespace continuum::sphere
                 .Start = line[seg.StartIdx],
                 .End = line[seg.EndIdx],
                 .RadiusKm = spec.RadiusKm,
-                .UpwellingKmPerMy = spec.SpeedKmPerMy * chainScale * seg.SpeedScale,
+                .UpwellingKmPerMy = spec.SpeedKmPerMy * chainScale * seg.SpeedScale * (1.0 - spec.PlateShare),
                 .SwirlKmPerMy = 0.0,
                 .DepositKm3PerYr = 0.0,
                 .DepositTrait = 0.0,
@@ -568,6 +579,8 @@ namespace continuum::sphere
                 .RampInMy = spec.RampMy,
                 .EndMy = time_my + k_HeatRiftLifeMy,
                 .RampOutMy = k_RiftRampOutMy,
+                .PlateTurn = plateTurn,
+                .PiecesAfter = static_cast<double>(segments.size()) - 1.0 - static_cast<double>(added),
             });
             ++added;
         }
@@ -594,6 +607,8 @@ namespace continuum::sphere
             .RampInMy = k_LipTrapRampMy,
             .EndMy = time_my + k_LipDelayMy + k_LipTrapDurationMy + k_LipTrapRampMy,
             .RampOutMy = k_LipTrapRampMy,
+            .PlateTurn = Double3{ 0.0, 0.0, 0.0 },
+            .PiecesAfter = 0.0,
         });
         ++added;
 

@@ -99,6 +99,7 @@ namespace continuum::sphere
         double RadiusKm;
         double RampMy;
         double CooldownMy;
+        double PlateShare; // of the push: 0 = away from the line, as a plume; 1 = two stiff plates
     };
 
     // A heat-driven rift placed during the run (SphereRifts).
@@ -131,6 +132,8 @@ namespace continuum::sphere
         double RampInMy;
         double EndMy;
         double RampOutMy;
+        math::Double3 PlateTurn;   // a rift that pushes two stiff plates: pole times speed (km/My), zero for all else
+        double PiecesAfter;        // the pieces of this rift that follow in the list
     };
 
     struct RunOptions

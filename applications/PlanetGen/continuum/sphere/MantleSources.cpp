@@ -134,6 +134,7 @@ void PackMantleSourceRecords(std::span<const MantleSourceSpec> sources,
             depositPeak, spec.DepositTrait, invTwoSigmaSq, mapSign,
             spec.StartMy, spec.RampInMy, spec.EndMy, spec.RampOutMy,
             spec.LipFactor, spec.SwellKm, spec.PulsePeriodMy, spec.PulsePhaseMy,
+            spec.PlateTurn.x, spec.PlateTurn.y, spec.PlateTurn.z, spec.PiecesAfter,
         };
 
         for (size_t f = 0; f < record.size(); ++f)
