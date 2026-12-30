@@ -1,8 +1,22 @@
 #include "verity/Committer.hpp"
+#include "verity/Proposal.hpp"
 #include "verity/ProposalApply.hpp"
+#include "verity/Snapshot.hpp"
+#include "verity/VerityIds.hpp"
+#include "verity/VerityResult.hpp"
 #include <algorithm>
+#include <atomic>
 #include <cassert>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <span>
+#include <string>
+#include <thread>
 #include <utility>
+#include <variant>
+#include <vector>
 
 namespace vy
 {
@@ -840,6 +854,7 @@ CommitResult Committer::applyAndPublish(ProposalMachine& machine,
             .SnapshotEpoch = publishedEpoch,
             .Proposer = proposal.Proposer,
             .Description = proposal.Description,
+            .Ops = proposal.Ops,
             .Mutations = output.Mutations,
             .ModifiedAssets = output.ModifiedAssets,
             .DeletedAssets = output.DeletedAssets,

@@ -31,6 +31,7 @@ Living engineering index for `d:\DiamondDogs` — recurring GPU/C++/architecture
 | CFG-ARCH-06 | Arch | Per-frame $O(N \cdot W + N \cdot S)$ canvas scans or > 80-line multi-variant handlers | Reused `DenseHashMap` + 64-bit pin masks + sorted `selection`; split handlers (< 25 complexity) |
 | CFG-ARCH-07 | Arch | Interleaved `AddImage` inside ImGui node loop ($2N+1$ draw calls) | 3-pass batching over frustum-culled `visibleNodes` (chrome → all `AddImage` → overlays = 3 calls) |
 | CFG-ARCH-08 | Arch | Stepped `sqlite3_stmt*` across frames or per-frame SQLite queries in UI | Finalize RAII `Statement`s before `COMMIT`/`ROLLBACK` (never return cursors); cache UI index queries and re-query only on `Refresh`/filter/selection change |
+| CFG-ARCH-09 | Concurrency | Unpinned `root->Epoch` deref, `mwsrQueue` stop race, or non-POD `SpscRing` items | Pin atomic `globalEpoch` before `currentRoot` (`seq_cst`); drain `activeSubmitters` before `Shutdown`; send PODs over `SpscRing` + copy-on-write `DenseHashMap` snapshots |
 | CFG-DOC-01 | Docs | Module READMEs grow into chronological lab diaries or rigid STE-ese returns | Split `README.md` vs. `HISTORY.md` (1:1 parity); guard `.github/copilot-instructions.md` & handbooks |
 | CFG-TEST-01 | Verify | Plausible-looking bug claim or silent test gap | Verify against live headers/impl first; check exit 0 + 0 validation hits (`DISABLE_VULKAN_OBS_CAPTURE=1`) |
 
@@ -147,6 +148,14 @@ Living engineering index for `d:\DiamondDogs` — recurring GPU/C++/architecture
 - **Where seen:** `modules/Verity/src/AssetIndex.cpp` (`PopulateIndexTables`), `modules/Verity/ui/src/AssetBrowserPanel.cpp`.
 - **Trap:** Leaving a stepped `sqlite3_stmt*` alive across `COMMIT`/`ROLLBACK` (or returning cursors across frames) risks SQLite busy/lock errors and WAL checkpoint starvation. Calling `index.FindById()` or allocating `ToUuidString()` inside `Draw()` hits SQLite and the heap every frame when idle.
 - **Rule:** Extract write loops into a helper function whose RAII `Statement` locals finalize strictly before `COMMIT` or `ROLLBACK`. Cache query results (`selectedAsset`, `selectedTagsLine`, `visibleAssets`, `selectedUses`, `selectedNeeds`) in UI panels and re-query only on `Refresh`, filter changes, or selection changes.
+
+### [CFG-ARCH-09] Lock-Free Epoch Reclamation, Reactor Shutdown & POD Ring Handoffs
+- **Where seen:** `modules/Verity/src/{Snapshot,Committer,FileWriter,FileWatcher,IndexWriter}.cpp`.
+- **Traps:**
+  - Dereferencing `root->Epoch` before pinning a reader slot in `EpochReclaimer` causes a use-after-free if the committer publishes and deletes `root` while the reader is preempted.
+  - Pushing onto `mwsrQueue` concurrently with `Stop()` can hang a caller forever if its message lands behind `Shutdown`.
+  - `foundation::SpscRing` requires `std::is_trivially_copyable_v<T>`; assuming `DenseHashMap` copy rehashes misses that it does two raw `memcpy`s (`entries` + flat bucket array).
+- **Rules:** Pin an atomic `globalEpoch` integer (`seq_cst`) before loading `currentRoot` (`seq_cst`). Track `activeSubmitters` with an atomic counter and drain it to 0 after clearing `running` before enqueuing `Shutdown`. Pass tiny trivially-copyable PODs (`FileWriteRequest`, `FileWrittenAck`, `IndexWriteRequest`) over `SpscRing` while reader threads pull immutable `DenseHashMap`-backed snapshots through epoch slots.
 
 ### [CFG-GPU-07] Releasing `GraphBinder` on Refused Generation Swaps
 - **Where seen:** `modules/GraphDocument/src/LiveGraph.cpp` (`LiveGraph::refuse`).

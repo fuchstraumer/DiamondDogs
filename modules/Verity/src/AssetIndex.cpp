@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <optional>
 #include <algorithm>
+#include <cassert>
 #include <filesystem>
 #include <span>
 #include <string>
@@ -42,9 +43,62 @@ namespace
         [[nodiscard]] bool Prepare(sqlite3* db, std::string_view sql) noexcept;
         [[nodiscard]] sqlite3_stmt* Get() const noexcept;
         void Reset() noexcept;
+        void Finalize() noexcept;
 
     private:
         sqlite3_stmt* stmt{ nullptr };
+    };
+
+    class StatementRunGuard
+    {
+    public:
+        explicit StatementRunGuard(Statement& _statement) noexcept :
+            statement{ _statement }
+        {
+        }
+
+        ~StatementRunGuard() noexcept
+        {
+            statement.Reset();
+        }
+
+        StatementRunGuard(const StatementRunGuard&) = delete;
+        StatementRunGuard& operator=(const StatementRunGuard&) = delete;
+
+    private:
+        Statement& statement;
+    };
+
+    class DebugReadCheckGuard
+    {
+    public:
+        explicit DebugReadCheckGuard(sqlite3* _db) noexcept :
+            db{ _db }
+        {
+        }
+
+        ~DebugReadCheckGuard() noexcept
+        {
+#if !defined(NDEBUG)
+            if (db != nullptr)
+            {
+                assert(sqlite3_get_autocommit(db) != 0);
+                sqlite3_stmt* s = sqlite3_next_stmt(db, nullptr);
+
+                while (s != nullptr)
+                {
+                    assert(sqlite3_stmt_busy(s) == 0);
+                    s = sqlite3_next_stmt(db, s);
+                }
+            }
+#endif
+        }
+
+        DebugReadCheckGuard(const DebugReadCheckGuard&) = delete;
+        DebugReadCheckGuard& operator=(const DebugReadCheckGuard&) = delete;
+
+    private:
+        [[maybe_unused]] sqlite3* db{ nullptr };
     };
 
     struct AssetFileMeta
@@ -422,6 +476,393 @@ IndexResult AssetIndex::Rebuild(const std::filesystem::path& project_root, const
     return ExecSql(db, "COMMIT;");
 }
 
+bool AssetIndex::HasBusyStatements() const noexcept
+{
+    if (db == nullptr)
+    {
+        return false;
+    }
+
+    sqlite3_stmt* stmt = sqlite3_next_stmt(db, nullptr);
+
+    while (stmt != nullptr)
+    {
+        if (sqlite3_stmt_busy(stmt) != 0)
+        {
+            return true;
+        }
+
+        stmt = sqlite3_next_stmt(db, stmt);
+    }
+
+    return false;
+}
+
+IndexResult AssetIndex::ApplyBatch(std::span<const IndexedAssetUpdate> updates,
+                                   std::span<const AssetId> deleted_ids)
+{
+    if (db == nullptr)
+    {
+        return IndexResult
+        {
+            .Status = IndexStatus::OpenFailed,
+            .Message = "AssetIndex is not open.",
+        };
+    }
+
+    if (updates.empty() && deleted_ids.empty())
+    {
+        assert(sqlite3_get_autocommit(db) != 0);
+        assert(!HasBusyStatements());
+        return IndexResult{ .Status = IndexStatus::Ok, .Message = {} };
+    }
+
+    const IndexResult beginResult = ExecSql(db, "BEGIN IMMEDIATE;");
+
+    if (!beginResult.Succeeded())
+    {
+        assert(sqlite3_get_autocommit(db) != 0);
+        assert(!HasBusyStatements());
+        return beginResult;
+    }
+
+    IndexResult batchResult{ .Status = IndexStatus::Ok, .Message = {} };
+
+    {
+        Statement deleteAssets;
+        Statement deleteRefs;
+        Statement deleteTags;
+        Statement deleteNames;
+        Statement deleteBlobOwners;
+        Statement deletePrototypes;
+        Statement deleteProblems;
+
+        Statement insertBlob;
+        Statement insertAsset;
+        Statement insertRef;
+        Statement insertTag;
+        Statement insertName;
+        Statement insertBlobOwner;
+        Statement insertPrototype;
+
+        const bool prepared =
+            deleteAssets.Prepare(db, "DELETE FROM assets WHERE id = ?;") &&
+            deleteRefs.Prepare(db, "DELETE FROM refs WHERE from_id = ?;") &&
+            deleteTags.Prepare(db, "DELETE FROM tags WHERE asset_id = ?;") &&
+            deleteNames.Prepare(db, "DELETE FROM names WHERE asset_id = ?;") &&
+            deleteBlobOwners.Prepare(db, "DELETE FROM blob_owners WHERE asset_id = ?;") &&
+            deletePrototypes.Prepare(db, "DELETE FROM prototypes WHERE asset_id = ?;") &&
+            deleteProblems.Prepare(db, "DELETE FROM problems WHERE asset_id = ?;") &&
+            insertBlob.Prepare(db, "INSERT OR IGNORE INTO blobs(digest, size) VALUES(?, ?);") &&
+            insertAsset.Prepare(
+                db,
+                "INSERT INTO assets(id, type, schema, path, disk_path, name, slug, file_hash, revision, "
+                "read_only) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?);") &&
+            insertRef.Prepare(
+                db,
+                "INSERT INTO refs(from_id, from_object, field_path, to_id, kind, path_hint) "
+                "VALUES(?, ?, ?, ?, ?, ?);") &&
+            insertTag.Prepare(
+                db,
+                "INSERT OR IGNORE INTO tags(asset_id, tag) VALUES(?, ?);") &&
+            insertName.Prepare(
+                db,
+                "INSERT INTO names(asset_id, name, path) VALUES(?, ?, ?);") &&
+            insertBlobOwner.Prepare(
+                db,
+                "INSERT OR IGNORE INTO blob_owners(digest, asset_id) VALUES(?, ?);") &&
+            insertPrototype.Prepare(
+                db,
+                "INSERT INTO prototypes(asset_id, prototype_id) VALUES(?, ?);");
+
+        if (!prepared)
+        {
+            batchResult = IndexResult
+            {
+                .Status = IndexStatus::SqlError,
+                .Message = "Failed to prepare batch index statements: " + SqliteErrorMessage(db),
+            };
+        }
+
+        auto deleteRowsForAsset = [this,
+                                   &deleteAssets,
+                                   &deleteRefs,
+                                   &deleteTags,
+                                   &deleteNames,
+                                   &deleteBlobOwners,
+                                   &deletePrototypes,
+                                   &deleteProblems](const std::string& id_text) -> IndexResult
+        {
+            Statement* const deleteStmts[] = {
+                &deleteAssets,
+                &deleteRefs,
+                &deleteTags,
+                &deleteNames,
+                &deleteBlobOwners,
+                &deletePrototypes,
+                &deleteProblems,
+            };
+
+            for (Statement* stmt : deleteStmts)
+            {
+                StatementRunGuard runGuard{ *stmt };
+
+                if (!BindText(stmt->Get(), 1, id_text) || sqlite3_step(stmt->Get()) != SQLITE_DONE)
+                {
+                    return IndexResult
+                    {
+                        .Status = IndexStatus::SqlError,
+                        .Message = "Failed to delete asset rows: " + SqliteErrorMessage(db),
+                    };
+                }
+            }
+
+            return IndexResult{ .Status = IndexStatus::Ok, .Message = {} };
+        };
+
+        if (batchResult.Succeeded())
+        {
+            for (const AssetId& id : deleted_ids)
+            {
+                if (!id.IsValid())
+                {
+                    continue;
+                }
+
+                const std::string idText = id.ToUuidString();
+                batchResult = deleteRowsForAsset(idText);
+
+                if (!batchResult.Succeeded())
+                {
+                    break;
+                }
+            }
+        }
+
+        if (batchResult.Succeeded())
+        {
+            for (const IndexedAssetUpdate& update : updates)
+            {
+                const AssetHeader& header = update.Header;
+
+                if (!header.Id.IsValid())
+                {
+                    continue;
+                }
+
+                const std::string idText = header.Id.ToUuidString();
+                batchResult = deleteRowsForAsset(idText);
+
+                if (!batchResult.Succeeded())
+                {
+                    break;
+                }
+
+                {
+                    StatementRunGuard runGuard{ insertAsset };
+
+                    if (!BindText(insertAsset.Get(), 1, idText) ||
+                        !BindText(insertAsset.Get(), 2, header.Type) ||
+                        sqlite3_bind_int(insertAsset.Get(), 3, header.SchemaVersion) != SQLITE_OK ||
+                        !BindText(insertAsset.Get(), 4, update.LogicalPath) ||
+                        !BindText(insertAsset.Get(), 5, update.DiskPath) ||
+                        !BindText(insertAsset.Get(), 6, header.Name) ||
+                        !BindText(insertAsset.Get(), 7, update.Slug) ||
+                        !BindText(insertAsset.Get(), 8, update.FileHash) ||
+                        sqlite3_bind_int64(insertAsset.Get(), 9, static_cast<sqlite3_int64>(update.Revision)) !=
+                            SQLITE_OK ||
+                        sqlite3_bind_int(insertAsset.Get(), 10, update.ReadOnly ? 1 : 0) != SQLITE_OK ||
+                        sqlite3_step(insertAsset.Get()) != SQLITE_DONE)
+                    {
+                        batchResult = IndexResult
+                        {
+                            .Status = IndexStatus::SqlError,
+                            .Message = "Failed to insert asset row: " + SqliteErrorMessage(db),
+                        };
+                        break;
+                    }
+                }
+
+                {
+                    StatementRunGuard runGuard{ insertName };
+
+                    if (!BindText(insertName.Get(), 1, idText) ||
+                        !BindText(insertName.Get(), 2, header.Name) ||
+                        !BindText(insertName.Get(), 3, update.LogicalPath) ||
+                        sqlite3_step(insertName.Get()) != SQLITE_DONE)
+                    {
+                        batchResult = IndexResult
+                        {
+                            .Status = IndexStatus::SqlError,
+                            .Message = "Failed to insert FTS5 name row: " + SqliteErrorMessage(db),
+                        };
+                        break;
+                    }
+                }
+
+                for (const std::string& tag : header.Tags)
+                {
+                    StatementRunGuard runGuard{ insertTag };
+
+                    if (!BindText(insertTag.Get(), 1, idText) ||
+                        !BindText(insertTag.Get(), 2, tag) ||
+                        sqlite3_step(insertTag.Get()) != SQLITE_DONE)
+                    {
+                        batchResult = IndexResult
+                        {
+                            .Status = IndexStatus::SqlError,
+                            .Message = "Failed to insert tag row: " + SqliteErrorMessage(db),
+                        };
+                        break;
+                    }
+                }
+
+                if (!batchResult.Succeeded())
+                {
+                    break;
+                }
+
+                if (header.Prototype.has_value() && header.Prototype->IsValid())
+                {
+                    const std::string protoText = header.Prototype->ToUuidString();
+                    StatementRunGuard runGuard{ insertPrototype };
+
+                    if (!BindText(insertPrototype.Get(), 1, idText) ||
+                        !BindText(insertPrototype.Get(), 2, protoText) ||
+                        sqlite3_step(insertPrototype.Get()) != SQLITE_DONE)
+                    {
+                        batchResult = IndexResult
+                        {
+                            .Status = IndexStatus::SqlError,
+                            .Message = "Failed to insert prototype row: " + SqliteErrorMessage(db),
+                        };
+                        break;
+                    }
+                }
+
+                for (const AssetRefRecord& ref : update.Refs)
+                {
+                    if (!ref.TargetId.IsValid())
+                    {
+                        continue;
+                    }
+
+                    const std::string targetText = ref.TargetId.ToUuidString();
+                    const std::string_view kindText = ref.IsLink ? "link" : "ref";
+                    StatementRunGuard runGuard{ insertRef };
+
+                    if (!BindText(insertRef.Get(), 1, idText) ||
+                        sqlite3_bind_int64(insertRef.Get(), 2, static_cast<sqlite3_int64>(ref.TargetObject.Value)) !=
+                            SQLITE_OK ||
+                        !BindText(insertRef.Get(), 3, ref.FieldPath) ||
+                        !BindText(insertRef.Get(), 4, targetText) ||
+                        !BindText(insertRef.Get(), 5, kindText) ||
+                        !BindText(insertRef.Get(), 6, ref.PathHint) ||
+                        sqlite3_step(insertRef.Get()) != SQLITE_DONE)
+                    {
+                        batchResult = IndexResult
+                        {
+                            .Status = IndexStatus::SqlError,
+                            .Message = "Failed to insert ref row: " + SqliteErrorMessage(db),
+                        };
+                        break;
+                    }
+                }
+
+                if (!batchResult.Succeeded())
+                {
+                    break;
+                }
+
+                for (const BlobRef& blob : update.Blobs)
+                {
+                    if (!blob.Digest.IsValid())
+                    {
+                        continue;
+                    }
+
+                    const std::string digestText = blob.Digest.ToHex();
+                    {
+                        StatementRunGuard runGuard{ insertBlob };
+
+                        if (!BindText(insertBlob.Get(), 1, digestText) ||
+                            sqlite3_bind_int64(insertBlob.Get(), 2, static_cast<sqlite3_int64>(blob.SizeBytes)) !=
+                                SQLITE_OK ||
+                            sqlite3_step(insertBlob.Get()) != SQLITE_DONE)
+                        {
+                            batchResult = IndexResult
+                            {
+                                .Status = IndexStatus::SqlError,
+                                .Message = "Failed to insert blob row: " + SqliteErrorMessage(db),
+                            };
+                            break;
+                        }
+                    }
+
+                    {
+                        StatementRunGuard runGuard{ insertBlobOwner };
+
+                        if (!BindText(insertBlobOwner.Get(), 1, digestText) ||
+                            !BindText(insertBlobOwner.Get(), 2, idText) ||
+                            sqlite3_step(insertBlobOwner.Get()) != SQLITE_DONE)
+                        {
+                            batchResult = IndexResult
+                            {
+                                .Status = IndexStatus::SqlError,
+                                .Message = "Failed to insert blob_owners row: " + SqliteErrorMessage(db),
+                            };
+                            break;
+                        }
+                    }
+                }
+
+                if (!batchResult.Succeeded())
+                {
+                    break;
+                }
+            }
+        }
+
+        // Explicitly finalize every statement strictly before COMMIT or ROLLBACK.
+        deleteAssets.Finalize();
+        deleteRefs.Finalize();
+        deleteTags.Finalize();
+        deleteNames.Finalize();
+        deleteBlobOwners.Finalize();
+        deletePrototypes.Finalize();
+        deleteProblems.Finalize();
+        insertBlob.Finalize();
+        insertAsset.Finalize();
+        insertRef.Finalize();
+        insertTag.Finalize();
+        insertName.Finalize();
+        insertBlobOwner.Finalize();
+        insertPrototype.Finalize();
+    }
+
+    if (!batchResult.Succeeded())
+    {
+        (void)ExecSql(db, "ROLLBACK;");
+        assert(sqlite3_get_autocommit(db) != 0);
+        assert(!HasBusyStatements());
+        return batchResult;
+    }
+
+    const IndexResult commitResult = ExecSql(db, "COMMIT;");
+
+    if (!commitResult.Succeeded())
+    {
+        (void)ExecSql(db, "ROLLBACK;");
+        assert(sqlite3_get_autocommit(db) != 0);
+        assert(!HasBusyStatements());
+        return commitResult;
+    }
+
+    assert(sqlite3_get_autocommit(db) != 0);
+    assert(!HasBusyStatements());
+    return commitResult;
+}
+
 namespace
 {
     IndexResult PopulateIndexTables(sqlite3* db,
@@ -664,6 +1105,7 @@ std::optional<IndexedAsset> AssetIndex::FindById(const AssetId& id) const
         return std::nullopt;
     }
 
+    const DebugReadCheckGuard checkGuard{ db };
     Statement stmt;
 
     if (!stmt.Prepare(
@@ -698,6 +1140,7 @@ std::vector<IndexedAsset> AssetIndex::ListAllAssets() const
         return assets;
     }
 
+    const DebugReadCheckGuard checkGuard{ db };
     Statement stmt;
 
     if (!stmt.Prepare(
@@ -753,6 +1196,7 @@ std::vector<IndexedAsset> AssetIndex::Search(std::string_view text_query,
 
     sql.append(" ORDER BY a.path, a.id;");
 
+    const DebugReadCheckGuard checkGuard{ db };
     Statement stmt;
 
     if (!stmt.Prepare(db, sql))
@@ -818,6 +1262,7 @@ std::vector<BlobRef> AssetIndex::OrphanBlobs() const
         return orphans;
     }
 
+    const DebugReadCheckGuard checkGuard{ db };
     Statement stmt;
 
     if (!stmt.Prepare(
@@ -858,6 +1303,7 @@ std::vector<IndexedProblem> AssetIndex::Problems() const
         return problems;
     }
 
+    const DebugReadCheckGuard checkGuard{ db };
     Statement stmt;
 
     if (!stmt.Prepare(
@@ -896,6 +1342,7 @@ std::vector<std::string> AssetIndex::TagsOf(const AssetId& id) const
         return tags;
     }
 
+    const DebugReadCheckGuard checkGuard{ db };
     Statement stmt;
 
     if (!stmt.Prepare(db, "SELECT tag FROM tags WHERE asset_id = ? ORDER BY tag;"))
@@ -980,6 +1427,15 @@ namespace
         {
             sqlite3_reset(stmt);
             sqlite3_clear_bindings(stmt);
+        }
+    }
+
+    void Statement::Finalize() noexcept
+    {
+        if (stmt != nullptr)
+        {
+            sqlite3_finalize(stmt);
+            stmt = nullptr;
         }
     }
 
@@ -1377,6 +1833,7 @@ namespace
                 "ORDER BY min_depth, a.path, w.id;";
         }
 
+        const DebugReadCheckGuard checkGuard{ db };
         Statement stmt;
 
         if (!stmt.Prepare(db, sql))

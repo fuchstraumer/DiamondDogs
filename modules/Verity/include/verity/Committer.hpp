@@ -27,6 +27,7 @@ struct CommitNotification
     uint64_t SnapshotEpoch{ 0 };
     ProposerId Proposer;
     std::string Description;
+    std::span<const ProposalOp> Ops;
     std::span<const MutationRecord> Mutations;
     std::span<const AssetId> ModifiedAssets;
     std::span<const AssetId> DeletedAssets;

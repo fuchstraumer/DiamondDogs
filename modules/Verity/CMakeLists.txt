@@ -54,6 +54,12 @@ if(NOT EMSCRIPTEN)
         "${CMAKE_CURRENT_SOURCE_DIR}/include/verity/ProposalApply.hpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/include/verity/Committer.hpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/include/verity/Proposer.hpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/include/verity/HostLock.hpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/include/verity/SessionJournal.hpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/include/verity/FileWriter.hpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/include/verity/FileWatcher.hpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/include/verity/IndexWriter.hpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/include/verity/VerityHost.hpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/AssetJson.hpp"
     )
 
@@ -72,6 +78,12 @@ if(NOT EMSCRIPTEN)
         "${CMAKE_CURRENT_SOURCE_DIR}/src/ProposalApply.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/Committer.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/Proposer.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/HostLock.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/SessionJournal.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/FileWriter.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/FileWatcher.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/IndexWriter.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/VerityHost.cpp"
     )
 
     add_module(verity

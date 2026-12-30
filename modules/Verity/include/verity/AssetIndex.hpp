@@ -1,6 +1,8 @@
 #pragma once
 #ifndef DIAMOND_DOGS_VERITY_ASSET_INDEX_HPP
 #define DIAMOND_DOGS_VERITY_ASSET_INDEX_HPP
+#include "verity/AssetFile.hpp"
+#include "verity/AssetHeader.hpp"
 #include "verity/TypeRegistry.hpp"
 #include "verity/VerityIds.hpp"
 #include "verity/VerityRefs.hpp"
@@ -69,6 +71,19 @@ struct IndexedProblem
     std::string Message;
 };
 
+struct IndexedAssetUpdate
+{
+    AssetHeader Header;
+    std::string LogicalPath;
+    std::string DiskPath;
+    std::string Slug;
+    std::string FileHash;
+    int64_t Revision{ 0 };
+    bool ReadOnly{ false };
+    std::vector<AssetRefRecord> Refs;
+    std::vector<BlobRef> Blobs;
+};
+
 /** @brief SQLite WAL index over Verity project asset files, references, tags, blobs, and diagnostics. */
 class AssetIndex
 {
@@ -96,6 +111,13 @@ public:
     /** @brief Drops and rebuilds all index tables from `<project_root>/assets` and `<project_root>/blobs`. */
     [[nodiscard]] IndexResult Rebuild(const std::filesystem::path& project_root,
                                       const TypeRegistry& registry);
+
+    /** @brief Applies a batch of asset updates and deletions inside one BEGIN IMMEDIATE ... COMMIT transaction. */
+    [[nodiscard]] IndexResult ApplyBatch(std::span<const IndexedAssetUpdate> updates,
+                                         std::span<const AssetId> deleted_ids);
+
+    /** @brief Returns true if any prepared statement on this connection is currently busy (un-reset). */
+    [[nodiscard]] bool HasBusyStatements() const noexcept;
 
     /** @brief Looks up one indexed asset by its ID. */
     [[nodiscard]] std::optional<IndexedAsset> FindById(const AssetId& id) const;

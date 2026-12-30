@@ -14,6 +14,8 @@ set(VERITY_TEST_SOURCES
     test_snapshot_epoch.cpp
     test_proposal_apply.cpp
     test_committer.cpp
+    test_host_persistence.cpp
+    test_verity_host.cpp
 )
 
 add_unit_test_target(verity_tests
