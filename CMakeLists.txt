@@ -176,6 +176,59 @@ if(NOT EMSCRIPTEN)
     set_target_properties(miniaudio PROPERTIES FOLDER "third_party")
 endif()
 
+# BLAKE3 (the BLAKE3 team, CC0 1.0 or Apache 2.0): the content hash of Verity. Only the C library is built. The SIMD
+# files are C intrinsics, each compiled with its own target flags, and the dispatcher picks one at run time. We skip
+# the assembly files so that clang-cl and cl.exe share one path.
+if(NOT EMSCRIPTEN)
+    set(blake3_source_files
+        third_party/blake3/c/blake3.c
+        third_party/blake3/c/blake3_dispatch.c
+        third_party/blake3/c/blake3_portable.c)
+    add_library(blake3 STATIC ${blake3_source_files})
+    target_include_directories(blake3 SYSTEM INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/third_party/blake3/c")
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|amd64|x86_64|X86_64)$")
+        target_sources(blake3 PRIVATE
+            third_party/blake3/c/blake3_sse2.c
+            third_party/blake3/c/blake3_sse41.c
+            third_party/blake3/c/blake3_avx2.c
+            third_party/blake3/c/blake3_avx512.c)
+        if(MSVC AND DIAMOND_DOGS_COMPILER_IS_CL)
+            set_source_files_properties(third_party/blake3/c/blake3_sse2.c PROPERTIES COMPILE_OPTIONS "/arch:SSE2")
+            set_source_files_properties(third_party/blake3/c/blake3_sse41.c PROPERTIES COMPILE_OPTIONS "/arch:AVX")
+            set_source_files_properties(third_party/blake3/c/blake3_avx2.c PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
+            set_source_files_properties(third_party/blake3/c/blake3_avx512.c PROPERTIES COMPILE_OPTIONS "/arch:AVX512")
+        else()
+            set_source_files_properties(third_party/blake3/c/blake3_sse2.c PROPERTIES COMPILE_OPTIONS "-msse2")
+            set_source_files_properties(third_party/blake3/c/blake3_sse41.c PROPERTIES COMPILE_OPTIONS "-msse4.1")
+            set_source_files_properties(third_party/blake3/c/blake3_avx2.c PROPERTIES COMPILE_OPTIONS "-mavx2")
+            set_source_files_properties(third_party/blake3/c/blake3_avx512.c PROPERTIES COMPILE_OPTIONS "-mavx512f;-mavx512vl")
+        endif()
+    elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|AARCH64|arm64|ARM64)$")
+        target_sources(blake3 PRIVATE third_party/blake3/c/blake3_neon.c)
+        target_compile_definitions(blake3 PRIVATE BLAKE3_USE_NEON=1)
+    else()
+        target_compile_definitions(blake3 PRIVATE BLAKE3_USE_NEON=0 BLAKE3_NO_SSE2 BLAKE3_NO_SSE41 BLAKE3_NO_AVX2 BLAKE3_NO_AVX512)
+    endif()
+    set_target_properties(blake3 PROPERTIES FOLDER "third_party")
+endif()
+
+# SQLite 3.55.0 amalgamation (public domain): the Verity index database. Warnings are off for this target only,
+# because the amalgamation is not ours to fix.
+if(NOT EMSCRIPTEN)
+    add_library(sqlite3 STATIC third_party/sqlite3/sqlite3.c)
+    target_include_directories(sqlite3 SYSTEM INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/third_party/sqlite3")
+    target_compile_definitions(sqlite3 PUBLIC
+        SQLITE_ENABLE_FTS5
+        SQLITE_THREADSAFE=1
+        SQLITE_OMIT_LOAD_EXTENSION
+        SQLITE_DEFAULT_FOREIGN_KEYS=1)
+    if(MSVC AND DIAMOND_DOGS_COMPILER_IS_CL)
+        target_compile_options(sqlite3 PRIVATE /w)
+    else()
+        target_compile_options(sqlite3 PRIVATE -w)
+    endif()
+    set_target_properties(sqlite3 PROPERTIES FOLDER "third_party")
+endif()
 # Foundation is core functionality that wouldn't make sense to put into modules:
 # Threading primitives, utilities, exception helpers, containers, etc
 # Also our building block reactor objects, used to build higher-level systems

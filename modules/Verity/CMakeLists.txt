@@ -1,0 +1,72 @@
+set(VERITY_TYPES_HEADERS
+    "${CMAKE_CURRENT_SOURCE_DIR}/types/include/verity/VerityIds.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/types/include/verity/VerityRefs.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/types/include/verity/AssetHeader.hpp"
+)
+
+set(VERITY_TYPES_SOURCES
+    "${CMAKE_CURRENT_SOURCE_DIR}/types/src/VerityIds.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/types/src/AssetHeader.cpp"
+)
+
+add_library(verity_types STATIC
+    ${VERITY_TYPES_HEADERS}
+    ${VERITY_TYPES_SOURCES}
+)
+
+target_include_directories(verity_types PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/types/include"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../foundation/include"
+)
+
+target_link_libraries(verity_types PUBLIC foundation)
+
+if(WIN32)
+    target_link_libraries(verity_types PRIVATE bcrypt)
+endif()
+
+if(DIAMOND_DOGS_COMPILER_IS_CL)
+    target_compile_options(verity_types PRIVATE $<$<CONFIG:RELEASE>:/MP> $<$<CONFIG:RELWITHDEBINFO>:/MP>)
+endif()
+
+if(MSVC)
+    target_compile_options(verity_types PRIVATE $<$<CONFIG:RELEASE>:/Oi> $<$<CONFIG:RELWITHDEBINFO>:/Oi>)
+    target_compile_definitions(verity_types PRIVATE "NOMINMAX")
+    target_compile_options(verity_types PRIVATE "/arch:AVX2")
+endif()
+
+set_target_properties(verity_types PROPERTIES CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES)
+set_target_properties(verity_types PROPERTIES FOLDER "Modules")
+diamond_dogs_add_pch(verity_types LIBRARY)
+
+if(NOT EMSCRIPTEN)
+    set(VERITY_HEADERS
+        "${CMAKE_CURRENT_SOURCE_DIR}/include/verity/VerityResult.hpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/include/verity/TypeRegistry.hpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/include/verity/BlobStore.hpp"
+    )
+
+    set(VERITY_SOURCES
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/VerityResult.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/TypeRegistry.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/BlobStore.cpp"
+    )
+
+    add_module(verity
+        ${VERITY_HEADERS}
+        ${VERITY_SOURCES}
+    )
+
+    target_include_directories(verity PUBLIC
+        "${CMAKE_CURRENT_SOURCE_DIR}/include"
+        "${CMAKE_CURRENT_SOURCE_DIR}/types/include"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../foundation/include"
+    )
+
+    target_include_directories(verity PRIVATE
+        "${PROJECT_SOURCE_DIR}/third_party/json/include"
+    )
+
+    target_link_libraries(verity PUBLIC verity_types foundation)
+    target_link_libraries(verity PRIVATE blake3 sqlite3)
+endif()

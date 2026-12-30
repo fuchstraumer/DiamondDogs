@@ -22,8 +22,12 @@ set(FOUNDATION_TEST_SOURCES
 
     # Reflection tests
     reflect/test_describe.cpp
+    reflect/test_schema_hash.cpp
     reflect/test_type_info.cpp
     reflect/test_value_access.cpp
+
+    # IO tests
+    io/test_text_file.cpp
 
     # Timing tests
     timing/test_frame_limiter.cpp
