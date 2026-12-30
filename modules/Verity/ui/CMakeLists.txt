@@ -1,9 +1,11 @@
 set(VERITY_UI_HEADERS
     "${CMAKE_CURRENT_SOURCE_DIR}/include/verity/ui/AssetBrowserPanel.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/include/verity/ui/VerityProposalSink.hpp"
 )
 
 set(VERITY_UI_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/src/AssetBrowserPanel.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/VerityProposalSink.cpp"
 )
 
 add_library(verity_ui STATIC

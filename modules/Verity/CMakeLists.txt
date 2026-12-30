@@ -106,4 +106,5 @@ if(NOT EMSCRIPTEN)
 
     add_subdirectory(assets)
     add_subdirectory(ui)
+    add_subdirectory(tools)
 endif()

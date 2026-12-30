@@ -404,6 +404,34 @@ bool Committer::RegisterAsyncWaiter(std::vector<ReadSetEntry> watch_set,
     return true;
 }
 
+void Committer::CancelAsyncWaiters(void* user_data)
+{
+    CommitterMessage message{};
+    message.Kind = MessageKind::CancelAsyncWaiters;
+    message.UserData = user_data;
+
+    {
+        SubmitterGuard guard{ activeSubmitters };
+
+        if (!running.load(std::memory_order_acquire))
+        {
+            return;
+        }
+
+        while (!mailbox.try_push(&message))
+        {
+            if (!running.load(std::memory_order_acquire))
+            {
+                return;
+            }
+
+            std::this_thread::yield();
+        }
+    }
+
+    message.Done.wait(0, std::memory_order_acquire);
+}
+
 void Committer::runLoop()
 {
     while (true)
@@ -447,6 +475,9 @@ void Committer::processMessage(CommitterMessage& message)
         break;
     case MessageKind::AsyncWaitForChange:
         handleAsyncWait(&message);
+        break;
+    case MessageKind::CancelAsyncWaiters:
+        handleCancelAsyncWaiters(message);
         break;
     case MessageKind::Invalid:
     case MessageKind::Shutdown:
@@ -617,6 +648,27 @@ void Committer::handleAsyncWait(CommitterMessage* message)
         .UserData = message->UserData,
     });
     delete message;
+}
+
+void Committer::handleCancelAsyncWaiters(CommitterMessage& message)
+{
+    size_t writeIndex = 0u;
+
+    for (size_t readIndex = 0u; readIndex < asyncWaiters.size(); ++readIndex)
+    {
+        if (asyncWaiters[readIndex].UserData != message.UserData)
+        {
+            if (writeIndex != readIndex)
+            {
+                asyncWaiters[writeIndex] = std::move(asyncWaiters[readIndex]);
+            }
+
+            ++writeIndex;
+        }
+    }
+
+    asyncWaiters.resize(writeIndex);
+    signalMessageDone(message);
 }
 
 void Committer::wakeMatchingWaiters(Revision committed_revision,

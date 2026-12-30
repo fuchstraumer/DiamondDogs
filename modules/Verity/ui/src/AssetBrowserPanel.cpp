@@ -1,6 +1,9 @@
 #include "verity/ui/AssetBrowserPanel.hpp"
 #include "imgui.h"
+#include "verity/Snapshot.hpp"
+#include "verity/VerityHost.hpp"
 #include <algorithm>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <optional>
@@ -43,6 +46,37 @@ void AssetBrowserPanel::Refresh(const AssetIndex& index)
     problems = index.Problems();
     rebuildVisibleAssets(index);
     rebuildDependencies(index);
+}
+
+bool AssetBrowserPanel::SyncHost(const VerityHost& host, const AssetIndex& index)
+{
+    const int64_t batchCount = host.IndexCompletedBatchCount();
+    const SnapshotHandle snapshot = host.ReadSnapshot();
+    const Revision snapRev = snapshot.IsValid() ? snapshot->CommitRevision : Revision{};
+
+    const bool needsRefresh = !hasLoaded
+        || batchCount != lastSyncedBatchCount
+        || (batchCount == 0 && snapRev != lastSyncedRevision);
+
+    if (!needsRefresh)
+    {
+        return false;
+    }
+
+    Refresh(index);
+    lastSyncedBatchCount = batchCount;
+    lastSyncedRevision = snapRev;
+    return true;
+}
+
+Revision AssetBrowserPanel::LastSyncedRevision() const noexcept
+{
+    return lastSyncedRevision;
+}
+
+int64_t AssetBrowserPanel::LastSyncedBatchCount() const noexcept
+{
+    return lastSyncedBatchCount;
 }
 
 void AssetBrowserPanel::SetSearchText(std::string_view text, const AssetIndex& index)

@@ -6,6 +6,7 @@
 #include "verity/VerityResult.hpp"
 #include <blake3.h>
 #include <cstddef>
+#include <filesystem>
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <array>
@@ -609,6 +610,72 @@ namespace
             record.Ops.push_back(std::move(op));
         }
 
+        const auto postAssetsIt = payload.find("postAssets");
+        const auto deletedAssetsIt = payload.find("deletedAssets");
+        if (postAssetsIt != payload.end() || deletedAssetsIt != payload.end())
+        {
+            record.HasPostState = true;
+
+            if (postAssetsIt != payload.end())
+            {
+                if (!postAssetsIt->is_array())
+                {
+                    error_message = "Journal record postAssets field is not an array.";
+                    return false;
+                }
+
+                record.PostAssets.reserve(postAssetsIt->size());
+                for (const Json& imgJson : *postAssetsIt)
+                {
+                    if (!imgJson.is_object())
+                    {
+                        error_message = "Journal postAssets entry is not an object.";
+                        return false;
+                    }
+
+                    JournalAssetImage img{};
+                    if (!ReadRequiredAssetId(imgJson, "id", img.Id) ||
+                        !ReadRequiredString(imgJson, "logicalPath", img.LogicalPath) ||
+                        !ReadRequiredString(imgJson, "diskPath", img.DiskPath) ||
+                        !ReadRequiredString(imgJson, "canonicalJson", img.CanonicalJson))
+                    {
+                        error_message = "Journal postAssets entry missing required fields.";
+                        return false;
+                    }
+
+                    record.PostAssets.push_back(std::move(img));
+                }
+            }
+
+            if (deletedAssetsIt != payload.end())
+            {
+                if (!deletedAssetsIt->is_array())
+                {
+                    error_message = "Journal record deletedAssets field is not an array.";
+                    return false;
+                }
+
+                record.DeletedAssets.reserve(deletedAssetsIt->size());
+                for (const Json& delJson : *deletedAssetsIt)
+                {
+                    if (!delJson.is_string())
+                    {
+                        error_message = "Journal deletedAssets entry is not a string.";
+                        return false;
+                    }
+
+                    const std::optional<AssetId> parsed = ParseAssetId(delJson.get<std::string>());
+                    if (!parsed.has_value())
+                    {
+                        error_message = "Journal deletedAssets entry is not a valid AssetId.";
+                        return false;
+                    }
+
+                    record.DeletedAssets.push_back(*parsed);
+                }
+            }
+        }
+
         out = std::move(record);
         return true;
     }
@@ -752,6 +819,27 @@ JournalResult SessionJournal::Append(Revision rev,
                                      std::string_view description,
                                      std::span<const ProposalOp> ops)
 {
+    return appendRecord(rev, proposer, description, ops, false, {}, {});
+}
+
+JournalResult SessionJournal::Append(Revision rev,
+                                     const ProposerId& proposer,
+                                     std::string_view description,
+                                     std::span<const ProposalOp> ops,
+                                     std::span<const JournalAssetImage> post_assets,
+                                     std::span<const AssetId> deleted_assets)
+{
+    return appendRecord(rev, proposer, description, ops, true, post_assets, deleted_assets);
+}
+
+JournalResult SessionJournal::appendRecord(Revision rev,
+                                           const ProposerId& proposer,
+                                           std::string_view description,
+                                           std::span<const ProposalOp> ops,
+                                           bool has_post_state,
+                                           std::span<const JournalAssetImage> post_assets,
+                                           std::span<const AssetId> deleted_assets)
+{
     if (!IsOpen())
     {
         return JournalResult
@@ -767,12 +855,35 @@ JournalResult SessionJournal::Append(Revision rev,
         opsJson.push_back(SerializeOp(op));
     }
 
-    const Json payload{
+    Json payload{
         { "rev", rev.Value },
         { "proposer", Json{ { "kind", std::string{ ToString(proposer.Kind) } }, { "name", proposer.Name } } },
         { "desc", std::string{ description } },
         { "ops", std::move(opsJson) },
     };
+
+    if (has_post_state)
+    {
+        Json postAssetsJson = Json::array();
+        for (const JournalAssetImage& img : post_assets)
+        {
+            postAssetsJson.push_back(Json{
+                { "id", img.Id.ToUuidString() },
+                { "logicalPath", img.LogicalPath },
+                { "diskPath", img.DiskPath },
+                { "canonicalJson", img.CanonicalJson },
+            });
+        }
+
+        Json deletedAssetsJson = Json::array();
+        for (const AssetId& id : deleted_assets)
+        {
+            deletedAssetsJson.push_back(id.ToUuidString());
+        }
+
+        payload["postAssets"] = std::move(postAssetsJson);
+        payload["deletedAssets"] = std::move(deletedAssetsJson);
+    }
 
     const std::string canonicalPayload = detail::FormatCompactJson(payload);
     const std::string hashHex = ComputeBlake3Hex(canonicalPayload);

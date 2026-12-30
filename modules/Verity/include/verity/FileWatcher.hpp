@@ -58,6 +58,7 @@ private:
         std::string RelativeDiskPath;
         BlobDigest LastHash{};
         Revision LastRevision{};
+        bool Deleted{ false };
     };
 
     void runLoop();
@@ -68,7 +69,7 @@ private:
     std::filesystem::path assetsRoot;
     OutsideEditFn callback{ nullptr };
     void* userData{ nullptr };
-    SpscRing<FileWrittenAck, 1024> ackRing;
+    SpscRing<FileWrittenAck, 4096> ackRing;
     foundation::DenseHashMap<AssetId, KnownFileInfo, AssetIdHasher> knownById;
     std::atomic<bool> stopRequested{ false };
     std::atomic<bool> running{ false };

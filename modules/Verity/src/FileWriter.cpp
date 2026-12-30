@@ -312,6 +312,15 @@ void FileWriter::runLoop()
         std::error_code ec;
         std::filesystem::create_directories(targetPath.parent_path(), ec);
 
+        // Pre-announce the host write so FileWatcher knows (Id, WrittenHash) before OS events fire.
+        emitAck(FileWrittenAck
+        {
+            .Id = id,
+            .WrittenHash = asset->ContentHash,
+            .WrittenRevision = asset->AssetRevision.Value,
+            .WasDelete = 0,
+        });
+
         if (foundation::io::ReplaceTextFile(targetPath, asset->CanonicalJson))
         {
             const auto pathIt = knownDiskPaths.find(id);
@@ -322,14 +331,6 @@ void FileWriter::runLoop()
             }
 
             knownDiskPaths.insert_or_assign(id, asset->DiskPath);
-
-            emitAck(FileWrittenAck
-            {
-                .Id = id,
-                .WrittenHash = asset->ContentHash,
-                .WrittenRevision = asset->AssetRevision.Value,
-                .WasDelete = 0,
-            });
             completedWrites.fetch_add(1, std::memory_order_release);
         }
     };

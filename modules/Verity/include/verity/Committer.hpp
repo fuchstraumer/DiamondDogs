@@ -91,6 +91,9 @@ public:
                                            WatchWakeFn callback,
                                            void* user_data);
 
+    /** @brief Synchronously removes every registered async waiter matching user_data on the committer thread. */
+    void CancelAsyncWaiters(void* user_data);
+
 private:
     enum class MessageKind : uint8_t
     {
@@ -102,6 +105,7 @@ private:
         Redo,
         WaitForChange,
         AsyncWaitForChange,
+        CancelAsyncWaiters,
     };
 
     struct CommitterMessage
@@ -152,6 +156,7 @@ private:
     void handleUndoOrRedo(CommitterMessage& message, bool is_redo);
     void handleSyncWait(CommitterMessage& message);
     void handleAsyncWait(CommitterMessage* message);
+    void handleCancelAsyncWaiters(CommitterMessage& message);
     void wakeMatchingWaiters(Revision committed_revision,
                              std::span<const MutationRecord> mutations,
                              std::span<const AssetId> modified_assets,

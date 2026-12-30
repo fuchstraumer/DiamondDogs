@@ -425,12 +425,69 @@ HostOpenResult VerityHost::Open(const std::filesystem::path& project_root,
 
             for (const JournalRecord& record : replay.Records)
             {
+                const Revision nextRev{ std::max(currentRevision.Value + 1u, record.CommittedRevision.Value) };
+
+                if (record.HasPostState)
+                {
+                    for (const JournalAssetImage& img : record.PostAssets)
+                    {
+                        AssetReadResult read = ReadAssetDocument(img.CanonicalJson, _registry);
+
+                        if (!read.Succeeded())
+                        {
+                            for (VerityDiagnostic& diag : read.Diagnostics)
+                            {
+                                result.Diagnostics.push_back(std::move(diag));
+                            }
+
+                            continue;
+                        }
+
+                        for (VerityDiagnostic& diag : read.Diagnostics)
+                        {
+                            result.Diagnostics.push_back(std::move(diag));
+                        }
+
+                        auto nextAsset = std::make_unique<AssetSnapshot>();
+                        nextAsset->Document = std::move(read.Document);
+                        nextAsset->LogicalPath = img.LogicalPath;
+                        nextAsset->DiskPath = img.DiskPath;
+                        nextAsset->CanonicalJson = img.CanonicalJson;
+                        nextAsset->ContentHash = HashCanonicalJson(img.CanonicalJson);
+                        nextAsset->Refs = std::move(read.Refs);
+                        nextAsset->Blobs = std::move(read.Blobs);
+                        nextAsset->AssetRevision = nextRev;
+                        nextAsset->LastModifiedBy = record.Proposer;
+                        nextAsset->LastWrittenHash = {};
+                        nextAsset->LastWrittenRevision = Revision{ 0 };
+                        SeedObjectRevisions(*nextAsset, nextRev, record.Proposer);
+
+                        const AssetSnapshot* nextAssetPtr = nextAsset.get();
+                        knownPointers[nextAssetPtr] = 1u;
+                        replayOwned.push_back(std::move(nextAsset));
+                        workingSnapshot->Assets[img.Id] = nextAssetPtr;
+                        modifiedSet[img.Id] = 1u;
+                        deletedSet.erase(img.Id);
+                    }
+
+                    for (const AssetId& delId : record.DeletedAssets)
+                    {
+                        workingSnapshot->Assets.erase(delId);
+                        deletedSet[delId] = 1u;
+                        modifiedSet.erase(delId);
+                    }
+
+                    workingSnapshot->CommitRevision = nextRev;
+                    currentRevision = nextRev;
+                    ++result.ReplayedJournalEntries;
+                    continue;
+                }
+
                 Proposal proposal;
                 proposal.Proposer = record.Proposer;
                 proposal.Description = record.Description;
                 proposal.Ops = record.Ops;
 
-                const Revision nextRev{ std::max(currentRevision.Value + 1u, record.CommittedRevision.Value) };
                 ApplyProposalOutput applied = ApplyAndValidateProposal(
                     *workingSnapshot,
                     proposal,
@@ -516,6 +573,14 @@ HostOpenResult VerityHost::Open(const std::filesystem::path& project_root,
                         std::as_bytes(std::span<const char>{ writeResult.JsonText });
                     const BlobDigest writtenHash = ComputeBlobDigest(bytes);
                     const std::string relPath = MakeRelativeToAssets(assetsRoot, targetPath);
+
+                    const auto oldPathIt = initialDiskPaths.find(id);
+                    if (oldPathIt != initialDiskPaths.end() && oldPathIt->second != relPath)
+                    {
+                        const std::filesystem::path oldPath = ResolveDiskFilePath(assetsRoot, oldPathIt->second);
+                        std::error_code rmEc;
+                        std::filesystem::remove(oldPath, rmEc);
+                    }
 
                     initialDiskPaths[id] = relPath;
                     initialDiskHashes[id] = writtenHash;
@@ -801,11 +866,36 @@ void VerityHost::handleCommit(const CommitNotification& notification)
     // (a) Append synchronously to the session journal before returning to the caller.
     if (journal.IsOpen())
     {
+        std::vector<JournalAssetImage> postAssets;
+        postAssets.reserve(notification.ModifiedAssets.size());
+
+        SnapshotHandle snap = committer->ReadSnapshot();
+        if (snap.IsValid())
+        {
+            for (const AssetId& id : notification.ModifiedAssets)
+            {
+                const AssetSnapshot* asset = snap->Find(id);
+                if (asset != nullptr)
+                {
+                    postAssets.push_back(JournalAssetImage
+                    {
+                        .Id = id,
+                        .LogicalPath = asset->LogicalPath,
+                        .DiskPath = asset->DiskPath,
+                        .CanonicalJson = asset->CanonicalJson,
+                    });
+                }
+            }
+        }
+        snap.Reset();
+
         (void)journal.Append(
             notification.CommittedRevision,
             notification.Proposer,
             notification.Description,
-            notification.Ops);
+            notification.Ops,
+            postAssets,
+            notification.DeletedAssets);
     }
 
     // (b) Enqueue POD FileWriteRequests for debounced atomic disk write-through.

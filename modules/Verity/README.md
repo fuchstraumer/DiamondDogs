@@ -9,10 +9,11 @@ rebuildable SQLite WAL index serves queries and diagnostics.
 | Target | Platforms | Links | Purpose |
 |---|---|---|---|
 | `verity_types` | Native, Emscripten | `foundation` | IDs, typed `Ref<T>` / `Link<T>`, `BlobRef`, `AssetHeader`, and `Describe<T>` specializations. |
-| `verity` | Native only | `verity_types`, `foundation`, `blake3`, `sqlite3` | `TypeRegistry`, `BlobStore`, canonical JSON codec, schema migrations, validators, 3-way merge, and `AssetIndex`. |
+| `verity` | Native only | `verity_types`, `foundation`, `blake3`, `sqlite3` | `TypeRegistry`, `BlobStore`, canonical JSON codec, schema migrations, validators, 3-way merge, `AssetIndex`, V1 concurrency (`Committer`, `Proposer`, `SnapshotStore`, `EpochReclaimer`), and V1 host persistence (`VerityHost`, `HostLock`, `SessionJournal`, `FileWriter`, `FileWatcher`, `IndexWriter`). |
 | `verity_assets` | Native only | `verity`, `graph_document`, `ocean_sea_state_types`, `planet_descriptor`, `foundation` | Registration helpers and legacy converters for built-in authored asset types (`noise.Graph`, `ocean.SeaState`, `planet.PlanetDescriptor`). |
-| `verity_ui` | Native only | `verity`, `editor_ui`, `foundation` | Cached ImGui `AssetBrowserPanel` over `AssetIndex`. |
-| `VerityCli` | Native only | `verity_assets`, `verity` | Command-line tool for validation, three-way merge, and index rebuild. |
+| `verity_ui` | Native only | `verity`, `editor_ui`, `foundation` | Cached ImGui `AssetBrowserPanel` over `AssetIndex` with optional `SyncHost` refresh and `VerityProposalSink` bridge. |
+| `verity_tools` | Native only | `verity`, `agent_tools`, `foundation` | Agent tool registration exposing live `VerityHost` read/propose/undo/query commands over `ToolServer`. |
+| `VerityCli` | Native only | `verity_assets`, `verity`, `verity_tools`, `agent_tools` | Command-line tool for offline workflows and live `vy host <dir> --tool-port=<port>` serving. |
 
 `verity_types` has no SQLite, BLAKE3, JSON, RHI, or ImGui dependency. `verity` has no RHI or ImGui dependency.
 
@@ -34,14 +35,45 @@ rebuildable SQLite WAL index serves queries and diagnostics.
 - **Three-way merge:** `MergeAssetJson` merges JSON objects by key (including `data.objects` by `ObjectId`), merges
   `tags` as a sorted set, reports field-level conflicts with exact paths, and always emits valid canonical JSON.
 
+## V1 Concurrency and Committer
+
+- **Lock-free snapshots:** `SnapshotStore` publishes immutable `Snapshot` roots backed by `foundation::DenseHashMap`.
+  Readers pin an epoch with `SnapshotHandle` via `EpochReclaimer` with no mutexes and no `std::shared_ptr`.
+- **Proposal lifecycle:** `ProposalMachine` enforces legal state transitions at compile time (`StateSubmitted`,
+  `StateApplied`, `StateStale`, `StateCommitted`, `StateInvalid`, `StateRunInCommitter`).
+- **Single-writer reactor:** `Committer` serializes all mutations on one thread fed by `mwsrQueue`. It checks
+  Kung-Robinson read sets, applies copy-on-write ops via `ApplyAndValidateProposal`, runs typed and project validators,
+  records per-proposer undo/redo stacks, publishes the next snapshot, and notifies the commit listener.
+- **Optimistic proposer:** `Proposer::Commit` retries up to `k_MaxProposerStaleRetries` (3) times on `Stale` before
+  escalating to `SubmitRunInCommitter` to prevent starvation.
+- **STM waiting:** `Committer::WaitForChange` blocks a caller until any watched `(AssetId, ObjectId)` changes, or
+  returns revision `0` on shutdown. `RegisterAsyncWaiter` provides non-blocking notification.
+
+## V1 Host and Persistence
+
+`vy::VerityHost` coordinates live project state over `<project_root>` with zero mutexes:
+
+- **Host lock:** `HostLock` takes an OS exclusive lock on `<project>/.vy/vy.lock`. If another host holds the lock,
+  `Open` returns `HostAlreadyLocked` unless `HostOptions::AllowReadOnlyFallback` is set.
+- **Session journal:** `SessionJournal` appends each committed proposal as a BLAKE3-verified JSON Lines record under
+  `<project>/.vy/journal/*.vyj` and flushes it before `Committer::Submit` returns. On reopen, `VerityHost` replays
+  committed records over stale disk files and truncates the journal after a clean close.
+- **Debounced atomic writer:** `FileWriter` coalesces dirty assets across `WriteDebounceMs` and writes canonical
+  `.vy.json` files atomically, acknowledging each written revision back to `VerityHost` for echo suppression.
+- **External file watcher:** `FileWatcher` watches `<project>/assets` via `ReadDirectoryChangesW`, suppresses echoes
+  from `FileWriter`, and submits clean outside edits as `ProposerKind::Disk`. Conflicting or invalid external writes
+  leave the snapshot intact and invoke the conflict callback.
+- **Batched SQLite index:** `IndexWriter` coalesces asset updates and deletes into single-transaction
+  `AssetIndex::ApplyBatch` commits on `.vy/index.sqlite` in WAL mode (`synchronous=NORMAL`, `foreign_keys=ON`,
+  `busy_timeout=5000`).
+
 ## SQLite Index and Queries
 
-`vy::AssetIndex` opens `<project>/.vy/index.sqlite` in WAL mode (`synchronous=NORMAL`, `foreign_keys=ON`,
-`busy_timeout=5000`). The public header forward-declares `sqlite3` and does not include `<sqlite3.h>`.
+`AssetIndex` forward-declares `sqlite3` in its public header and does not include `<sqlite3.h>`.
 
-`Rebuild(project_root, registry)` drops and recreates all tables (`assets`, `refs`, `tags`, `names` FTS5 trigram,
+`Rebuild(project_root, registry)` drops and rebuilds all tables (`assets`, `refs`, `tags`, `names` FTS5 trigram,
 `blobs`, `blob_owners`, `prototypes`, `problems`) inside one `BEGIN IMMEDIATE ... COMMIT` transaction. Malformed files
-and duplicate `AssetId`s are recorded in `problems`; duplicated IDs are excluded from `assets` so neither copy wins.
+and duplicate `AssetId`s are recorded in `problems`; duplicated IDs are excluded from `assets`.
 
 - `Search(text_query, required_tags)` uses FTS5 trigram matching with escaped phrases for queries of 3 or more
   characters, a case-insensitive `LIKE` fallback for shorter queries, and exact intersection across `required_tags`.
@@ -51,7 +83,7 @@ and duplicate `AssetId`s are recorded in `problems`; duplicated IDs are excluded
 
 ## CLI Commands
 
-`VerityCli` (`vy`) exposes the V0 offline workflows:
+`VerityCli` (`vy`) exposes offline workflows and a live tool host:
 
 - `init <dir>`: creates `vy.project.json`, `.gitattributes`, `assets/`, `blobs/`, and `.vy/`.
 - `check [dir]`: parses, migrates, and validates project assets and prints diagnostics.
@@ -60,17 +92,26 @@ and duplicate `AssetId`s are recorded in `problems`; duplicated IDs are excluded
 - `adopt <source_file> --project <dir> [--path <logical_path>]`: wraps a legacy file as a `.vy.json` asset with a new ID.
 - `query <dir> search <text> [--tag <tag>...] | uses <uuid> [--links] | needs <uuid> [--links] | orphans | problems`:
   queries `.vy/index.sqlite` and prints deterministic lines.
+- `host <dir> --tool-port=<port>`: opens `VerityHost` and serves `verity_tools` over loopback JSON-RPC.
 
-## Asset Browser
+## UI and Agent Tools
 
-`vy::ui::AssetBrowserPanel` (`verity_ui`) wraps `AssetIndex` in a cached ImGui panel. It re-queries SQLite only on
-`Refresh`, filter changes, or selection changes. It provides text/type/tag filters, a clickable problem-count toggle,
-an asset table with read-only badges, and a dependency drawer (`What uses this` and `What this needs`) with an
-`Include links` toggle and click-to-jump navigation.
+- **Asset browser:** `vy::ui::AssetBrowserPanel` (`verity_ui`) wraps `AssetIndex` in a cached ImGui panel. It
+  re-queries SQLite only on `Refresh`, filter changes, selection changes, or `SyncHost` revision advances. It provides
+  text/type/tag filters, a clickable problem-count toggle, an asset table with read-only badges, and a dependency drawer
+  (`What uses this` and `What this needs`) with an `Include links` toggle and click-to-jump navigation.
+- **Proposal sink:** `vy::ui::VerityProposalSink` bridges inspector edits to `VerityHost` while keeping interactive
+  `Preview` edits ephemeral and submitting `Commit` edits through `Proposer`.
+- **Agent tools:** `verity_tools` registers live `VerityHost` commands on `agent::ToolRegistry` for reading, querying,
+  proposing, and undoing changes.
 
 ## Tests
 
 - `verity_tests`: IDs, UUID v4 generation, `ContainsLink`, qualified `Ref`/`Link` schema hashes, `TypeRegistry`,
-  `BlobStore`, canonical JSON codec, migrations, validators, 3-way merge, and `AssetIndex`.
-- `verity_ui_tests`: `AssetBrowserPanel` filtering, dependency queries, link toggle, problem reporting, and headless
-  ImGui rendering across multiple frames.
+  `BlobStore`, canonical JSON codec, migrations, validators, 3-way merge, `AssetIndex`, `ProposalMachine`,
+  `EpochReclaimer`, `ProposalApply`, `Committer`, host persistence, `VerityHost`, `verity_tools`, and the §15 V1
+  acceptance suite (`test_verity_v1_acceptance.cpp`: 16 seeds × 600 random proposals against a direct oracle,
+  3-proposer concurrent contention, and real `ChildProcess` crash kills with journal replay against
+  `verity_crash_worker`).
+- `verity_ui_tests`: `AssetBrowserPanel` filtering, dependency queries, link toggle, problem reporting, `SyncHost`
+  updates, `VerityProposalSink` preview vs commit behavior, and headless ImGui rendering across multiple frames.

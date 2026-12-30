@@ -218,13 +218,29 @@ void FileWatcher::drainAcks() noexcept
     {
         if (ack->WasDelete != 0)
         {
-            knownById.erase(ack->Id);
+            const auto it = knownById.find(ack->Id);
+            if (it != knownById.end())
+            {
+                it->second.Deleted = true;
+                it->second.LastRevision = Revision{ ack->WrittenRevision };
+            }
+            else
+            {
+                knownById.insert_or_assign(ack->Id, KnownFileInfo
+                {
+                    .RelativeDiskPath = {},
+                    .LastHash = {},
+                    .LastRevision = Revision{ ack->WrittenRevision },
+                    .Deleted = true,
+                });
+            }
             continue;
         }
 
         const auto it = knownById.find(ack->Id);
         if (it != knownById.end())
         {
+            it->second.Deleted = false;
             it->second.LastHash = ack->WrittenHash;
             it->second.LastRevision = Revision{ ack->WrittenRevision };
         }
@@ -235,6 +251,7 @@ void FileWatcher::drainAcks() noexcept
                 .RelativeDiskPath = {},
                 .LastHash = ack->WrittenHash,
                 .LastRevision = Revision{ ack->WrittenRevision },
+                .Deleted = false,
             });
         }
     }
@@ -280,6 +297,19 @@ void FileWatcher::inspectFile(const std::filesystem::path& full_path, std::strin
     {
         if (knownIt->second.LastHash == fileHash)
         {
+            return;
+        }
+
+        if (knownIt->second.Deleted)
+        {
+            knownIt->second.Deleted = false;
+            knownIt->second.LastHash = fileHash;
+            knownIt->second.RelativeDiskPath = std::string{ relative_path };
+
+            if (callback != nullptr)
+            {
+                callback(userData, relative_path, *text, fileHash, std::nullopt, Revision{ 0 });
+            }
             return;
         }
 

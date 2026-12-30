@@ -219,24 +219,24 @@ IndexResult AssetIndex::Open(const std::filesystem::path& db_path)
         };
     }
 
+    const IndexResult pragmasResult = ExecSql(
+        newDb,
+        "PRAGMA busy_timeout = 5000;"
+        "PRAGMA synchronous = NORMAL;"
+        "PRAGMA foreign_keys = ON;");
+
+    if (!pragmasResult.Succeeded())
+    {
+        sqlite3_close(newDb);
+        return pragmasResult;
+    }
+
     const IndexResult walResult = ExecSql(newDb, "PRAGMA journal_mode = WAL;");
 
     if (!walResult.Succeeded())
     {
         sqlite3_close(newDb);
         return walResult;
-    }
-
-    const IndexResult pragmasResult = ExecSql(
-        newDb,
-        "PRAGMA synchronous = NORMAL;"
-        "PRAGMA foreign_keys = ON;"
-        "PRAGMA busy_timeout = 5000;");
-
-    if (!pragmasResult.Succeeded())
-    {
-        sqlite3_close(newDb);
-        return pragmasResult;
     }
 
     const IndexResult schemaResult = CreateSchema(newDb);
@@ -319,7 +319,7 @@ IndexResult AssetIndex::Rebuild(const std::filesystem::path& project_root, const
         const std::filesystem::path relPath = std::filesystem::relative(filePath, assetsRoot, relEc);
         const std::string normalizedRel = relEc ? NormalizeSlashes(filePath.filename())
                                                 : NormalizeSlashes(relPath);
-        const std::string diskPath = NormalizeSlashes(filePath);
+        const std::string diskPath = normalizedRel;
         const ParsedAssetFilePath parsedPath = ComputeLogicalPathAndSlug(normalizedRel);
 
         const std::optional<std::string> text = foundation::io::ReadTextFile(filePath);

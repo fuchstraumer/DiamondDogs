@@ -16,14 +16,26 @@ set(VERITY_TEST_SOURCES
     test_committer.cpp
     test_host_persistence.cpp
     test_verity_host.cpp
+    test_verity_tools.cpp
+    test_verity_v1_acceptance.cpp
 )
 
 add_unit_test_target(verity_tests
     "${VERITY_TEST_SOURCES}"
-    "verity_assets;verity")
+    "verity_assets;verity;verity_tools;agent_tools")
 
 target_include_directories(verity_tests PRIVATE "${PROJECT_SOURCE_DIR}/third_party/json/include")
-add_dependencies(verity_tests VerityCli)
+
+add_executable(verity_crash_worker
+    verity_crash_worker.cpp
+)
+target_link_libraries(verity_crash_worker PRIVATE verity_assets verity foundation)
+target_include_directories(verity_crash_worker PRIVATE "${PROJECT_SOURCE_DIR}/third_party/json/include")
+set_target_properties(verity_crash_worker PROPERTIES CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES)
+set_target_properties(verity_crash_worker PROPERTIES FOLDER "Tests")
+
+add_dependencies(verity_tests VerityCli verity_crash_worker)
 target_compile_definitions(verity_tests PRIVATE
     "VERITY_CLI_PATH=\"$<TARGET_FILE:VerityCli>\""
+    "VERITY_CRASH_WORKER_PATH=\"$<TARGET_FILE:verity_crash_worker>\""
     "VERITY_PLANET_WORLDS_DIR=\"${PROJECT_SOURCE_DIR}/applications/PlanetGen/descriptor/worlds\"")

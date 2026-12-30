@@ -13,12 +13,23 @@
 
 namespace vy
 {
+struct JournalAssetImage
+{
+    AssetId Id{};
+    std::string LogicalPath;
+    std::string DiskPath;
+    std::string CanonicalJson;
+};
+
 struct JournalRecord
 {
     Revision CommittedRevision{};
     ProposerId Proposer;
     std::string Description;
     std::vector<ProposalOp> Ops;
+    bool HasPostState{ false };
+    std::vector<JournalAssetImage> PostAssets;
+    std::vector<AssetId> DeletedAssets;
 };
 
 struct JournalResult
@@ -73,6 +84,14 @@ public:
                                        std::string_view description,
                                        std::span<const ProposalOp> ops);
 
+    /** @brief Serializes a committed record with post-commit asset images, appends one line, and flushes it to disk. */
+    [[nodiscard]] JournalResult Append(Revision rev,
+                                       const ProposerId& proposer,
+                                       std::string_view description,
+                                       std::span<const ProposalOp> ops,
+                                       std::span<const JournalAssetImage> post_assets,
+                                       std::span<const AssetId> deleted_assets);
+
     /** @brief Truncates the open journal file to zero bytes and flushes it. */
     [[nodiscard]] JournalResult Truncate();
 
@@ -83,6 +102,14 @@ public:
     [[nodiscard]] static JournalResult ClearDirectory(const std::filesystem::path& journal_dir);
 
 private:
+    [[nodiscard]] JournalResult appendRecord(Revision rev,
+                                             const ProposerId& proposer,
+                                             std::string_view description,
+                                             std::span<const ProposalOp> ops,
+                                             bool has_post_state,
+                                             std::span<const JournalAssetImage> post_assets,
+                                             std::span<const AssetId> deleted_assets);
+
     void* nativeHandle{ nullptr };
     std::filesystem::path filePath;
 };
