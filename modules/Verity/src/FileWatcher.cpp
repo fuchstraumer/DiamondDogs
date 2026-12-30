@@ -1,15 +1,15 @@
 #include "verity/FileWatcher.hpp"
+#include "io/DirectoryWatcher.hpp"
 #include "io/TextFile.hpp"
 #include "nlohmann/json_fwd.hpp"
 #include "verity/FileWriter.hpp"
 #include "verity/Snapshot.hpp"
 #include "verity/VerityIds.hpp"
 #include <atomic>
-#include <filesystem>
-#include <nlohmann/json.hpp>
-#include <array>
 #include <chrono>
 #include <cstdint>
+#include <filesystem>
+#include <nlohmann/json.hpp>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -17,26 +17,10 @@
 #include <thread>
 #include <utility>
 
-#if defined(_WIN32)
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#endif
-
 namespace vy
 {
 namespace
 {
-#if defined(_WIN32)
-    HANDLE ToWinHandle(void* ptr) noexcept
-    {
-        return static_cast<HANDLE>(ptr);
-    }
-#endif
 
     std::optional<AssetId> TryParseAssetIdFromText(std::string_view file_text)
     {
@@ -96,29 +80,11 @@ FileWatcher::FileWatcher(std::filesystem::path assets_root,
     callback{ callback_fn },
     userData{ user_data }
 {
-#if defined(_WIN32)
-    stopEvent = static_cast<void*>(CreateEventW(nullptr, TRUE, FALSE, nullptr));
-    scanEvent = static_cast<void*>(CreateEventW(nullptr, FALSE, FALSE, nullptr));
-#endif
 }
 
 FileWatcher::~FileWatcher()
 {
     Stop();
-
-#if defined(_WIN32)
-    if (stopEvent != nullptr)
-    {
-        CloseHandle(ToWinHandle(stopEvent));
-        stopEvent = nullptr;
-    }
-
-    if (scanEvent != nullptr)
-    {
-        CloseHandle(ToWinHandle(scanEvent));
-        scanEvent = nullptr;
-    }
-#endif
 }
 
 void FileWatcher::SeedKnownFile(const AssetId& id,
@@ -141,63 +107,26 @@ void FileWatcher::NotifyHostWrite(const FileWrittenAck& ack) noexcept
 
 void FileWatcher::Start()
 {
-    bool expected = false;
-    if (!running.compare_exchange_strong(expected, true, std::memory_order_acq_rel))
-    {
-        return;
-    }
-
-    stopRequested.store(false, std::memory_order_release);
-
-#if defined(_WIN32)
-    if (stopEvent != nullptr)
-    {
-        ResetEvent(ToWinHandle(stopEvent));
-    }
-#endif
-
-    watcherThread = std::thread([this]() { runLoop(); });
+    static_cast<void>(watcher.Start(assetsRoot, &FileWatcher::onWatchEventStatic, this));
 }
 
 void FileWatcher::Stop()
 {
-    if (!running.load(std::memory_order_acquire))
-    {
-        return;
-    }
-
-    stopRequested.store(true, std::memory_order_release);
-
-#if defined(_WIN32)
-    if (stopEvent != nullptr)
-    {
-        SetEvent(ToWinHandle(stopEvent));
-    }
-#endif
-
-    if (watcherThread.joinable())
-    {
-        watcherThread.join();
-    }
-
-    running.store(false, std::memory_order_release);
+    watcher.Stop();
+    completedScanSeq.notify_all();
 }
 
 void FileWatcher::ScanNow()
 {
-    if (running.load(std::memory_order_acquire))
+    if (watcher.IsRunning())
     {
-#if defined(_WIN32)
         const uint64_t target = requestedScanSeq.fetch_add(1, std::memory_order_acq_rel) + 1;
-        if (scanEvent != nullptr)
-        {
-            SetEvent(ToWinHandle(scanEvent));
-        }
+        watcher.RequestScan();
 
         uint64_t current = completedScanSeq.load(std::memory_order_acquire);
         while (current < target)
         {
-            if (!running.load(std::memory_order_acquire))
+            if (!watcher.IsRunning())
             {
                 break;
             }
@@ -205,7 +134,7 @@ void FileWatcher::ScanNow()
             completedScanSeq.wait(current, std::memory_order_acquire);
             current = completedScanSeq.load(std::memory_order_acquire);
         }
-#endif
+
         return;
     }
 
@@ -358,119 +287,60 @@ void FileWatcher::scanAllFiles()
     }
 }
 
-void FileWatcher::runLoop()
+void FileWatcher::onWatchEventStatic(void* user_data,
+                                     foundation::io::DirectoryWatchEventKind kind,
+                                     std::string_view relative_path)
 {
-#if defined(_WIN32)
-    HANDLE dirHandle = CreateFileW(assetsRoot.c_str(),
-                                   FILE_LIST_DIRECTORY,
-                                   FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                                   nullptr,
-                                   OPEN_EXISTING,
-                                   FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED,
-                                   nullptr);
+    auto* self = static_cast<FileWatcher*>(user_data);
+    self->onWatchEvent(kind, relative_path);
+}
 
-    HANDLE ioEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    if (dirHandle == INVALID_HANDLE_VALUE || ioEvent == nullptr)
+void FileWatcher::onWatchEvent(foundation::io::DirectoryWatchEventKind kind,
+                               std::string_view relative_path)
+{
+    switch (kind)
     {
-        if (dirHandle != INVALID_HANDLE_VALUE)
-        {
-            CloseHandle(dirHandle);
-        }
-        if (ioEvent != nullptr)
-        {
-            CloseHandle(ioEvent);
-        }
+    case foundation::io::DirectoryWatchEventKind::FileChanged:
+        handleFileChanged(relative_path);
+        break;
+    case foundation::io::DirectoryWatchEventKind::OverflowOrRescan:
+        drainAndScan(true);
+        break;
+    case foundation::io::DirectoryWatchEventKind::IdleTick:
+        drainAndScan(false);
+        break;
+    case foundation::io::DirectoryWatchEventKind::Invalid:
+        break;
+    }
+}
+
+void FileWatcher::handleFileChanged(std::string_view relative_path)
+{
+    drainAcks();
+
+    const std::filesystem::path relPath{ relative_path };
+    const std::filesystem::path fullPath = assetsRoot / relPath;
+    const std::string normalizedRel = relPath.generic_string();
+    inspectFile(fullPath, normalizedRel);
+}
+
+void FileWatcher::drainAndScan(bool force_scan)
+{
+    drainAcks();
+
+    const uint64_t scanTarget = requestedScanSeq.load(std::memory_order_acquire);
+    const uint64_t completed = completedScanSeq.load(std::memory_order_relaxed);
+    if (!force_scan && scanTarget <= completed)
+    {
         return;
     }
 
-    alignas(DWORD) std::array<uint8_t, 16384> buffer{};
-    OVERLAPPED overlapped{};
-    overlapped.hEvent = ioEvent;
+    scanAllFiles();
 
-    const auto issueRead = [&]() -> bool
+    if (scanTarget > completed)
     {
-        ResetEvent(ioEvent);
-        overlapped = OVERLAPPED{};
-        overlapped.hEvent = ioEvent;
-        const BOOL ok = ReadDirectoryChangesW(dirHandle,
-                                              buffer.data(),
-                                              static_cast<DWORD>(buffer.size()),
-                                              TRUE,
-                                              FILE_NOTIFY_CHANGE_FILE_NAME |
-                                                  FILE_NOTIFY_CHANGE_LAST_WRITE |
-                                                  FILE_NOTIFY_CHANGE_SIZE,
-                                              nullptr,
-                                              &overlapped,
-                                              nullptr);
-        return ok != 0;
-    };
-
-    bool readPending = issueRead();
-    HANDLE handles[3]{ ioEvent, ToWinHandle(stopEvent), ToWinHandle(scanEvent) };
-
-    while (!stopRequested.load(std::memory_order_acquire))
-    {
-        const DWORD waitResult = WaitForMultipleObjects(3, handles, FALSE, INFINITE);
-
-        if (waitResult == WAIT_OBJECT_0 + 1)
-        {
-            break;
-        }
-
-        if (waitResult == WAIT_OBJECT_0 + 2)
-        {
-            const uint64_t scanTarget = requestedScanSeq.load(std::memory_order_acquire);
-            scanAllFiles();
-            completedScanSeq.store(scanTarget, std::memory_order_release);
-            completedScanSeq.notify_all();
-            continue;
-        }
-
-        if (waitResult == WAIT_OBJECT_0 && readPending)
-        {
-            DWORD bytesTransferred = 0;
-            if (GetOverlappedResult(dirHandle, &overlapped, &bytesTransferred, FALSE) && bytesTransferred > 0)
-            {
-                drainAcks();
-
-                DWORD offset = 0;
-                for (;;)
-                {
-                    const auto* info = reinterpret_cast<const FILE_NOTIFY_INFORMATION*>(buffer.data() + offset);
-                    if (info->Action != FILE_ACTION_REMOVED && info->Action != FILE_ACTION_RENAMED_OLD_NAME)
-                    {
-                        const std::wstring wideRel{ info->FileName, info->FileNameLength / sizeof(WCHAR) };
-                        const std::filesystem::path fullPath = assetsRoot / wideRel;
-                        const std::string relPath = std::filesystem::path{ wideRel }.generic_string();
-                        inspectFile(fullPath, relPath);
-                    }
-
-                    if (info->NextEntryOffset == 0)
-                    {
-                        break;
-                    }
-                    offset += info->NextEntryOffset;
-                }
-            }
-
-            readPending = issueRead();
-        }
+        completedScanSeq.store(scanTarget, std::memory_order_release);
+        completedScanSeq.notify_all();
     }
-
-    if (readPending)
-    {
-        CancelIoEx(dirHandle, &overlapped);
-        DWORD ignored = 0;
-        GetOverlappedResult(dirHandle, &overlapped, &ignored, TRUE);
-    }
-
-    CloseHandle(ioEvent);
-    CloseHandle(dirHandle);
-#else
-    while (!stopRequested.load(std::memory_order_acquire))
-    {
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    }
-#endif
 }
 } // namespace vy

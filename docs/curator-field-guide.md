@@ -32,6 +32,7 @@ Living engineering index for `d:\DiamondDogs` — recurring GPU/C++/architecture
 | CFG-ARCH-07 | Arch | Interleaved `AddImage` inside ImGui node loop ($2N+1$ draw calls) | 3-pass batching over frustum-culled `visibleNodes` (chrome → all `AddImage` → overlays = 3 calls) |
 | CFG-ARCH-08 | Arch | Stepped `sqlite3_stmt*` across frames or per-frame SQLite queries in UI | Finalize RAII `Statement`s before `COMMIT`/`ROLLBACK` (never return cursors); cache UI index queries and re-query only on `Refresh`/filter/selection change |
 | CFG-ARCH-09 | Concurrency | Unpinned `root->Epoch` deref, `mwsrQueue` stop race, or non-POD `SpscRing` items | Pin atomic `globalEpoch` before `currentRoot` (`seq_cst`); drain `activeSubmitters` before `Shutdown`; send PODs over `SpscRing` + copy-on-write `DenseHashMap` snapshots |
+| CFG-ARCH-10 | Persistence | WAL open busy, partial-flush replay drift, watcher resurrection, Win32 LockFileEx read fail | Set busy_timeout before WAL; log ARIES post-images; pre-announce FileWrittenAck + tombstone deletes; lock 1-byte high sentinel (0x7FFFFFFF:0); hide OS #ifdefs in foundation/ pimpls |
 | CFG-DOC-01 | Docs | Module READMEs grow into chronological lab diaries or rigid STE-ese returns | Split `README.md` vs. `HISTORY.md` (1:1 parity); guard `.github/copilot-instructions.md` & handbooks |
 | CFG-TEST-01 | Verify | Plausible-looking bug claim or silent test gap | Verify against live headers/impl first; check exit 0 + 0 validation hits (`DISABLE_VULKAN_OBS_CAPTURE=1`) |
 
@@ -156,6 +157,16 @@ Living engineering index for `d:\DiamondDogs` — recurring GPU/C++/architecture
   - Pushing onto `mwsrQueue` concurrently with `Stop()` can hang a caller forever if its message lands behind `Shutdown`.
   - `foundation::SpscRing` requires `std::is_trivially_copyable_v<T>`; assuming `DenseHashMap` copy rehashes misses that it does two raw `memcpy`s (`entries` + flat bucket array).
 - **Rules:** Pin an atomic `globalEpoch` integer (`seq_cst`) before loading `currentRoot` (`seq_cst`). Track `activeSubmitters` with an atomic counter and drain it to 0 after clearing `running` before enqueuing `Shutdown`. Pass tiny trivially-copyable PODs (`FileWriteRequest`, `FileWrittenAck`, `IndexWriteRequest`) over `SpscRing` while reader threads pull immutable `DenseHashMap`-backed snapshots through epoch slots.
+
+### [CFG-ARCH-10] Crash-Safe Persistence, FileWatcher Echoes & Win32 Mandatory Locks
+- **Where seen:** `modules/Verity/src/{AssetIndex,SessionJournal,VerityHost,FileWriter,FileWatcher}.cpp`, `foundation/src/io/FileLockWin32.cpp`.
+- **Traps:**
+  - Issuing `PRAGMA busy_timeout` *after* `PRAGMA journal_mode = WAL` lets concurrent open calls hit `SQLITE_BUSY` with a 0 ms timeout.
+  - Replaying logical ops over partially flushed disk files drifts after crashes, and moving an asset on replay leaves the old path orphaned if only new paths are tracked.
+  - Emitting `FileWrittenAck` *after* `ReplaceTextFile` (or erasing `knownById` on delete) lets delayed `ReadDirectoryChangesW` notifications resurrect deleted assets.
+  - Win32 `LockFileEx` over `[0, MAXDWORD]` is a mandatory lock, so external readers (e.g. `ReadTextFile`) fail to read the lock file's PID payload while held.
+  - Scattering `#ifdef _WIN32` and OS headers across module `.cpp` files duplicates platform logic and leaks OS dependencies.
+- **Rules:** Set `PRAGMA busy_timeout` before `PRAGMA journal_mode = WAL`. Write ARIES-style idempotent post-images (`PostAssets` + `DeletedAssets`) in the journal and delete prior `oldRelPath != relPath` files during replay materialization. Pre-announce `FileWrittenAck` before `ReplaceTextFile` and tombstone deleted IDs while preserving `LastHash`. Lock a 1-byte high sentinel (`OffsetHigh = 0x7FFFFFFFu, Offset = 0`) on Win32 so advisory semantics stay intact and payloads remain readable. Wrap OS primitives behind zero-mutex pimpl headers in `foundation/`.
 
 ### [CFG-GPU-07] Releasing `GraphBinder` on Refused Generation Swaps
 - **Where seen:** `modules/GraphDocument/src/LiveGraph.cpp` (`LiveGraph::refuse`).

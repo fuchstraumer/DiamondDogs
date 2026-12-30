@@ -1,5 +1,6 @@
 #include "verity/SessionJournal.hpp"
 #include "AssetJson.hpp"
+#include "io/AppendFile.hpp"
 #include "io/TextFile.hpp"
 #include "verity/Proposal.hpp"
 #include "verity/VerityIds.hpp"
@@ -20,46 +21,11 @@
 #include <variant>
 #include <vector>
 
-#if defined(_WIN32)
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
-#include <fcntl.h>
-#include <unistd.h>
-#endif
-
 namespace vy
 {
 namespace
 {
     using Json = nlohmann::json;
-
-#if defined(_WIN32)
-    HANDLE ToWinHandle(void* ptr) noexcept
-    {
-        return static_cast<HANDLE>(ptr);
-    }
-#else
-    int ToPosixFd(void* ptr) noexcept
-    {
-        if (ptr == nullptr)
-        {
-            return -1;
-        }
-
-        return static_cast<int>(reinterpret_cast<intptr_t>(ptr) - 1);
-    }
-
-    void* FromPosixFd(int fd) noexcept
-    {
-        return reinterpret_cast<void*>(static_cast<intptr_t>(fd) + 1);
-    }
-#endif
 
     std::string ComputeBlake3Hex(std::string_view text)
     {
@@ -494,42 +460,6 @@ namespace
         return false;
     }
 
-    bool WriteAllBytesAndFlush(void* native_handle, std::string_view data) noexcept
-    {
-#if defined(_WIN32)
-        HANDLE handle = ToWinHandle(native_handle);
-        size_t offset = 0;
-
-        while (offset < data.size())
-        {
-            const DWORD chunk = static_cast<DWORD>(std::min<size_t>(data.size() - offset, 1u << 24));
-            DWORD written = 0;
-            if (!WriteFile(handle, data.data() + offset, chunk, &written, nullptr) || written == 0)
-            {
-                return false;
-            }
-            offset += static_cast<size_t>(written);
-        }
-
-        return FlushFileBuffers(handle) != 0;
-#else
-        const int fd = ToPosixFd(native_handle);
-        size_t offset = 0;
-
-        while (offset < data.size())
-        {
-            const ssize_t written = write(fd, data.data() + offset, data.size() - offset);
-            if (written <= 0)
-            {
-                return false;
-            }
-            offset += static_cast<size_t>(written);
-        }
-
-        return fsync(fd) == 0;
-#endif
-    }
-
     bool ParseJournalLine(std::string_view line, JournalRecord& out, std::string& error_message)
     {
         const Json wrapper = Json::parse(line.begin(), line.end(), nullptr, false);
@@ -741,41 +671,18 @@ JournalResult SessionJournal::Open(const std::filesystem::path& journal_dir, std
     }
 
     const std::filesystem::path targetPath = journal_dir / fileName;
+    const foundation::io::AppendFileResult openResult = file.Open(targetPath);
 
-#if defined(_WIN32)
-    HANDLE handle = CreateFileW(targetPath.c_str(),
-                                FILE_APPEND_DATA | GENERIC_WRITE,
-                                FILE_SHARE_READ | FILE_SHARE_WRITE,
-                                nullptr,
-                                OPEN_ALWAYS,
-                                FILE_ATTRIBUTE_NORMAL,
-                                nullptr);
-
-    if (handle == INVALID_HANDLE_VALUE)
+    if (openResult != foundation::io::AppendFileResult::Success)
     {
+        const std::string_view reason = foundation::io::ToString(openResult);
         return JournalResult
         {
             .Code = VerityCode::IoError,
-            .Message = "Failed to open journal file: " + targetPath.string(),
+            .Message = "Failed to open journal file (" + std::string{ reason } + "): " + targetPath.string(),
         };
     }
 
-    nativeHandle = static_cast<void*>(handle);
-#else
-    const int fd = open(targetPath.c_str(), O_CREAT | O_APPEND | O_WRONLY, 0644);
-    if (fd < 0)
-    {
-        return JournalResult
-        {
-            .Code = VerityCode::IoError,
-            .Message = "Failed to open journal file: " + targetPath.string(),
-        };
-    }
-
-    nativeHandle = FromPosixFd(fd);
-#endif
-
-    filePath = targetPath;
     return JournalResult
     {
         .Code = VerityCode::Success,
@@ -785,33 +692,17 @@ JournalResult SessionJournal::Open(const std::filesystem::path& journal_dir, std
 
 void SessionJournal::Close() noexcept
 {
-    if (nativeHandle == nullptr)
-    {
-        return;
-    }
-
-#if defined(_WIN32)
-    CloseHandle(ToWinHandle(nativeHandle));
-#else
-    const int fd = ToPosixFd(nativeHandle);
-    if (fd >= 0)
-    {
-        close(fd);
-    }
-#endif
-
-    nativeHandle = nullptr;
-    filePath.clear();
+    file.Close();
 }
 
 bool SessionJournal::IsOpen() const noexcept
 {
-    return nativeHandle != nullptr;
+    return file.IsOpen();
 }
 
 const std::filesystem::path& SessionJournal::FilePath() const noexcept
 {
-    return filePath;
+    return file.Path();
 }
 
 JournalResult SessionJournal::Append(Revision rev,
@@ -896,7 +787,9 @@ JournalResult SessionJournal::appendRecord(Revision rev,
     line += hashHex;
     line += "\"}\n";
 
-    if (!WriteAllBytesAndFlush(nativeHandle, line))
+    const foundation::io::AppendFileResult writeResult = file.AppendAndFlush(std::string_view{ line });
+
+    if (writeResult != foundation::io::AppendFileResult::Success)
     {
         return JournalResult
         {
@@ -923,12 +816,9 @@ JournalResult SessionJournal::Truncate()
         };
     }
 
-#if defined(_WIN32)
-    HANDLE handle = ToWinHandle(nativeHandle);
-    LARGE_INTEGER zero{};
-    if (!SetFilePointerEx(handle, zero, nullptr, FILE_BEGIN) ||
-        !SetEndOfFile(handle) ||
-        !FlushFileBuffers(handle))
+    const foundation::io::AppendFileResult truncateResult = file.TruncateAndFlush();
+
+    if (truncateResult != foundation::io::AppendFileResult::Success)
     {
         return JournalResult
         {
@@ -936,17 +826,6 @@ JournalResult SessionJournal::Truncate()
             .Message = "Failed to truncate journal file.",
         };
     }
-#else
-    const int fd = ToPosixFd(nativeHandle);
-    if (ftruncate(fd, 0) != 0 || lseek(fd, 0, SEEK_SET) < 0 || fsync(fd) != 0)
-    {
-        return JournalResult
-        {
-            .Code = VerityCode::IoError,
-            .Message = "Failed to truncate journal file.",
-        };
-    }
-#endif
 
     return JournalResult
     {

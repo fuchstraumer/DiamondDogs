@@ -1,6 +1,7 @@
 #pragma once
 #ifndef DIAMOND_DOGS_VERITY_SESSION_JOURNAL_HPP
 #define DIAMOND_DOGS_VERITY_SESSION_JOURNAL_HPP
+#include "io/AppendFile.hpp"
 #include "verity/Proposal.hpp"
 #include "verity/VerityIds.hpp"
 #include "verity/VerityResult.hpp"
@@ -110,8 +111,7 @@ private:
                                              std::span<const JournalAssetImage> post_assets,
                                              std::span<const AssetId> deleted_assets);
 
-    void* nativeHandle{ nullptr };
-    std::filesystem::path filePath;
+    foundation::io::AppendFile file;
 };
 } // namespace vy
 

@@ -1,17 +1,8 @@
 #include "verity/VerityIds.hpp"
-#include <cstdlib>
+#include "system/OsRandom.hpp"
+#include <cstddef>
 #include <cstring>
 #include <span>
-
-#if defined(_WIN32)
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-#include <bcrypt.h>
-#elif defined(__linux__)
-#include <sys/random.h>
-#else
-#include <stdlib.h>
-#endif
 
 namespace vy
 {
@@ -28,7 +19,6 @@ namespace
     bool ParseHexBytes(std::string_view text, std::span<uint8_t> out) noexcept;
     uint64_t ReadBigEndian64(const uint8_t* bytes) noexcept;
     void WriteBigEndian64(uint64_t value, uint8_t* out) noexcept;
-    void FillRandomBytes(std::span<uint8_t, 16> bytes) noexcept;
     uint64_t Mix64(uint64_t value) noexcept;
 } // namespace
 
@@ -113,7 +103,7 @@ std::optional<AssetId> ParseAssetId(std::string_view text) noexcept
 AssetId GenerateAssetId() noexcept
 {
     std::array<uint8_t, 16> bytes{};
-    FillRandomBytes(bytes);
+    foundation::system::FillRandomBytes(std::as_writable_bytes(std::span<uint8_t, 16>{ bytes }));
 
     // Set RFC 4122 version 4 and variant 10 bits.
     bytes[6] = static_cast<uint8_t>((bytes[6] & 0x0Fu) | 0x40u);
@@ -242,38 +232,6 @@ namespace
             out[index] = static_cast<uint8_t>(value & 0xFFu);
             value >>= 8;
         }
-    }
-
-    void FillRandomBytes(std::span<uint8_t, 16> bytes) noexcept
-    {
-#if defined(_WIN32)
-        const NTSTATUS status = BCryptGenRandom(
-            nullptr,
-            reinterpret_cast<PUCHAR>(bytes.data()),
-            static_cast<ULONG>(bytes.size()),
-            BCRYPT_USE_SYSTEM_PREFERRED_RNG);
-
-        if (status != 0)
-        {
-            std::abort();
-        }
-#elif defined(__linux__)
-        size_t filled = 0;
-
-        while (filled < bytes.size())
-        {
-            const ssize_t count = getrandom(bytes.data() + filled, bytes.size() - filled, 0);
-
-            if (count <= 0)
-            {
-                std::abort();
-            }
-
-            filled += static_cast<size_t>(count);
-        }
-#else
-        arc4random_buf(bytes.data(), bytes.size());
-#endif
     }
 
     uint64_t Mix64(uint64_t value) noexcept

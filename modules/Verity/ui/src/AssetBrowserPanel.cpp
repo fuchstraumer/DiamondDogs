@@ -1,14 +1,22 @@
 #include "verity/ui/AssetBrowserPanel.hpp"
+#include "UiTheme.hpp"
 #include "imgui.h"
+#include "utility/Delegate.hpp"
+#include "verity/AssetIndex.hpp"
 #include "verity/Snapshot.hpp"
 #include "verity/VerityHost.hpp"
+#include "verity/VerityIds.hpp"
+#include "verity/VerityResult.hpp"
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace vy::ui
@@ -585,7 +593,7 @@ namespace
         ImGui::TableSetupColumn("Type", ImGuiTableColumnFlags_WidthStretch, 0.35f);
         ImGui::TableHeadersRow();
 
-        for (int32_t rowIndex = 0; rowIndex < static_cast<int32_t>(rows.size()); ++rowIndex)
+        for (int32_t rowIndex = 0; std::cmp_less(rowIndex,rows.size()); ++rowIndex)
         {
             const IndexedDependency& dep = rows[static_cast<size_t>(rowIndex)];
             ImGui::PushID(rowIndex);
@@ -621,5 +629,6 @@ namespace
 
         ImGui::EndTable();
     }
+    
 } // namespace
 } // namespace vy::ui

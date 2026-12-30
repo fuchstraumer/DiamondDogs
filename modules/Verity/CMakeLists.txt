@@ -21,10 +21,6 @@ target_include_directories(verity_types PUBLIC
 
 target_link_libraries(verity_types PUBLIC foundation)
 
-if(WIN32)
-    target_link_libraries(verity_types PRIVATE bcrypt)
-endif()
-
 if(DIAMOND_DOGS_COMPILER_IS_CL)
     target_compile_options(verity_types PRIVATE $<$<CONFIG:RELEASE>:/MP> $<$<CONFIG:RELWITHDEBINFO>:/MP>)
 endif()

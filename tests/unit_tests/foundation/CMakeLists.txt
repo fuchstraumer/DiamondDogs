@@ -64,6 +64,7 @@ if(NOT EMSCRIPTEN)
         containers/test_mwsr_queue.cpp
         containers/test_spsc_ring.cpp
         io/test_mapped_file.cpp
+        io/test_os_primitives.cpp
         net/test_socket.cpp
         process/test_child_process.cpp
         system/test_memory_info.cpp

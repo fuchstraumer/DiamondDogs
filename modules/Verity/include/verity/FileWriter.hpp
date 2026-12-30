@@ -2,6 +2,7 @@
 #ifndef DIAMOND_DOGS_VERITY_FILE_WRITER_HPP
 #define DIAMOND_DOGS_VERITY_FILE_WRITER_HPP
 #include "containers/SpscRing.hpp"
+#include "threading/WakeEvent.hpp"
 #include "verity/VerityIds.hpp"
 #include <atomic>
 #include <cstdint>
@@ -66,8 +67,6 @@ public:
 
 private:
     void runLoop();
-    void signalWake() noexcept;
-    void waitForWake(int32_t timeout_ms) noexcept;
 
     const Committer& committer;
     std::filesystem::path assetsRoot;
@@ -80,10 +79,7 @@ private:
     std::atomic<uint64_t> requestedFlushSeq{ 0 };
     std::atomic<uint64_t> completedFlushSeq{ 0 };
     std::atomic<int64_t> completedWrites{ 0 };
-    void* wakeHandle{ nullptr };
-#if !defined(_WIN32)
-    void* wakeWriteHandle{ nullptr };
-#endif
+    foundation::threading::WakeEvent wakeEvent;
     std::thread writerThread;
 };
 } // namespace vy
