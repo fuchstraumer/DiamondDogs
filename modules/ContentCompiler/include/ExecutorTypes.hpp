@@ -22,9 +22,11 @@ namespace cc
     // Defined in content_compiler_gpu; the CPU core passes this pointer through opaquely.
     class GpuBatch;
 
+    // The GPU side uses a Value again after the artifact is gone, with another Generation.
     struct GpuArtifactId
     {
         uint32_t Value{ 0 };
+        uint32_t Generation{ 0 };
 
         [[nodiscard]] constexpr bool IsValid() const noexcept
         {
@@ -34,11 +36,35 @@ namespace cc
         friend constexpr bool operator==(const GpuArtifactId&, const GpuArtifactId&) noexcept = default;
     };
 
-    // Callback interface used by ArtifactTable to release GPU resources without coupling the core to RHI/Loom.
+    // Hears what became of each run that returned KindStatus::Recorded. The Executor implements it.
+    class GpuRunListener
+    {
+    public:
+        // The GPU has the work, or will never get it: then problems says why. Report a run after the runs it reads from.
+        virtual void OnRecordedRunEnded(RecipeId recipe, bool submitted, std::span<const Diagnostic> problems) = 0;
+        // The GPU has finished the work of a submitted run, so the memory that the run stated is free again.
+        virtual void OnGpuWorkFinished(RecipeId recipe) = 0;
+
+    protected:
+        GpuRunListener() = default;
+        ~GpuRunListener() = default;
+        GpuRunListener(const GpuRunListener&) = default;
+        GpuRunListener& operator=(const GpuRunListener&) = default;
+        GpuRunListener(GpuRunListener&&) = default;
+        GpuRunListener& operator=(GpuRunListener&&) = default;
+    };
+
+    // The GPU side as the core sees it, so that the core needs no RHI and no Loom.
     class GpuArtifactOwner
     {
     public:
         virtual void ReleaseGpuArtifact(GpuArtifactId artifact) = 0;
+        // The recipe was freed. Its id is never used again.
+        virtual void ForgetRecipe(RecipeId recipe) = 0;
+        // Called with null before the listener goes.
+        virtual void ReportRunsTo(GpuRunListener* listener) = 0;
+        // The GPU memory that runs may use together now, or 0 if nobody knows.
+        [[nodiscard]] virtual uint64_t AvailableGpuBytes() const = 0;
 
     protected:
         GpuArtifactOwner() = default;
@@ -112,6 +138,8 @@ namespace cc
         Invalid = 0,
         Succeeded,
         Failed,
+        // Every output is set, and the GPU does not have the work yet. The GPU side reports the end of the run.
+        Recorded,
         // Cooperative cancel after seeing StopRequested(); unrequested Stopped is treated as Failed.
         Stopped,
     };

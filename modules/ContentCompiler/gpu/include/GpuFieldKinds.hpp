@@ -9,6 +9,7 @@
 #include "GpuKindTypes.hpp"
 #include "async/Task.hpp"
 #include <array>
+#include <cstdint>
 #include <expected>
 #include <span>
 #include <string>
@@ -51,6 +52,7 @@ namespace cc::gpufield
 
         static constexpr std::string_view ShaderModule{ k_ShaderModule };
         static constexpr std::string_view EntryPoint{ "ConstCS" };
+        static constexpr GpuInputUse GpuInputUsage{ GpuInputUse::Recorded };
         static constexpr std::array<std::string_view, 0> SlotBindings{};
         static constexpr std::array OutputBindings{ k_OutputBinding };
         using ShaderParams = ConstShaderParams;
@@ -58,6 +60,7 @@ namespace cc::gpufield
         [[nodiscard]] static ShaderParams ToShaderParams(const Params& params) noexcept;
         [[nodiscard]] static std::expected<std::array<GpuImageShape, 1>, std::string> OutputShapes(
             const Params& params, std::span<const GpuImageShape> inputs);
+        [[nodiscard]] static uint64_t GpuMemoryBytes(const Params& params, const Inputs& inputs);
         static foundation::Task<KindResult> Run(const Params& params, Inputs inputs, Context& context);
     };
 
@@ -77,6 +80,7 @@ namespace cc::gpufield
 
         static constexpr std::string_view ShaderModule{ k_ShaderModule };
         static constexpr std::string_view EntryPoint{ "ScaleBiasCS" };
+        static constexpr GpuInputUse GpuInputUsage{ GpuInputUse::Recorded };
         static constexpr std::array SlotBindings{ std::string_view{ "Source" } };
         static constexpr std::array OutputBindings{ k_OutputBinding };
         using ShaderParams = ScaleBiasShaderParams;
@@ -84,6 +88,7 @@ namespace cc::gpufield
         [[nodiscard]] static ShaderParams ToShaderParams(const Params& params) noexcept;
         [[nodiscard]] static std::expected<std::array<GpuImageShape, 1>, std::string> OutputShapes(
             const Params& params, std::span<const GpuImageShape> inputs);
+        [[nodiscard]] static uint64_t GpuMemoryBytes(const Params& params, const Inputs& inputs);
         static foundation::Task<KindResult> Run(const Params& params, Inputs inputs, Context& context);
     };
 
@@ -104,6 +109,7 @@ namespace cc::gpufield
 
         static constexpr std::string_view ShaderModule{ k_ShaderModule };
         static constexpr std::string_view EntryPoint{ "AddCS" };
+        static constexpr GpuInputUse GpuInputUsage{ GpuInputUse::Recorded };
         static constexpr std::array SlotBindings{ std::string_view{ "Left" }, std::string_view{ "Right" } };
         static constexpr std::array OutputBindings{ k_OutputBinding };
         using ShaderParams = NoShaderParams;
@@ -111,6 +117,7 @@ namespace cc::gpufield
         [[nodiscard]] static ShaderParams ToShaderParams(const Params& params) noexcept;
         [[nodiscard]] static std::expected<std::array<GpuImageShape, 1>, std::string> OutputShapes(
             const Params& params, std::span<const GpuImageShape> inputs);
+        [[nodiscard]] static uint64_t GpuMemoryBytes(const Params& params, const Inputs& inputs);
         static foundation::Task<KindResult> Run(const Params& params, Inputs inputs, Context& context);
     };
 

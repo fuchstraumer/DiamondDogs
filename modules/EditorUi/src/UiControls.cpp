@@ -50,6 +50,21 @@ namespace
     void FormatValue(double value,
                      std::string_view format,
                      foundation::SmallVector<char, 64>& out);
+    void DrawDelayedTooltip(std::string_view text);
+
+    // what differs between a field of a double and one of a whole number
+    struct LitNumber
+    {
+        ImGuiDataType Type{ ImGuiDataType_Double };
+        void* Value{ nullptr };
+        const void* Min{ nullptr };
+        const void* Max{ nullptr };
+        const char* EditFormat{ nullptr };
+        double DefaultSpeed{ 0.0 };
+    };
+
+    [[nodiscard]] double ReadLitNumber(const LitNumber& number) noexcept;
+    [[nodiscard]] bool DrawLitField(const dd::ui::LitDragParams& params, const LitNumber& number);
 }
 
 namespace dd::ui
@@ -151,6 +166,11 @@ namespace dd::ui
             PutText(drawList, TextRole::Row, ImVec2{ cursorX, textY }, fgColor, params.Label);
         }
 
+        if (!params.Tooltip.empty())
+        {
+            DrawDelayedTooltip(params.Tooltip);
+        }
+
         return pressed;
     }
 
@@ -226,138 +246,86 @@ namespace dd::ui
             return false;
         }
 
-        const UiTheme& theme = CurrentTheme();
-        const ImGuiID id = ImGui::GetID(params.Id);
-        const bool typing = ImGui::TempInputIsActive(id);
-        ImDrawList* drawList = ImGui::GetWindowDrawList();
-        const ImVec2 fieldMin = ImGui::GetCursorScreenPos();
-        const float width = std::max(ImGui::CalcItemWidth(), 1.0f);
-        const float height = std::max(ImGui::GetFrameHeight(), Px(theme.Spacing.ControlHeight));
-        const ImVec2 fieldMax{ fieldMin.x + width, fieldMin.y + height };
-        const float radius = Px(theme.Spacing.Radius);
-        const uint32_t tint = params.Tint != 0u ? params.Tint : theme.Colors.Accent;
         const bool bounded = params.HasBounds && params.Max > params.Min;
-
+        const bool clamped = (params.HasClamp && params.ClampMax > params.ClampMin) || bounded;
+        const double clampMin = params.HasClamp ? params.ClampMin : params.Min;
+        const double clampMax = params.HasClamp ? params.ClampMax : params.Max;
         const bool fixedFormat = params.Format.size() == 4 && params.Format[0] == '%' && params.Format[3] == 'f';
-        const std::string editFormat = fixedFormat ? std::string{ params.Format } : std::string{ "%.6g" };
+        foundation::SmallVector<char, 8> editFormat;
 
-        const double speed = params.Speed > 0.0 ? params.Speed
-                                                : bounded ? (params.Max - params.Min) / std::max(2.0 * width, 1.0)
-                                                          : 0.01;
-        const double* minPointer = bounded ? &params.Min : nullptr;
-        const double* maxPointer = bounded ? &params.Max : nullptr;
-        ImGuiSliderFlags flags = ImGuiSliderFlags_NoRoundToFormat;
-
-        if (bounded)
+        if (fixedFormat)
         {
-            flags |= ImGuiSliderFlags_AlwaysClamp;
-        }
-
-        if (params.Logarithmic)
-        {
-            flags |= ImGuiSliderFlags_Logarithmic;
-        }
-
-        // Reserve a channel split so the background draws behind typing text when active.
-        drawList->ChannelsSplit(2);
-        drawList->ChannelsSetCurrent(1);
-
-        ImGui::PushStyleColor(ImGuiCol_FrameBg, IM_COL32(0, 0, 0, 0));
-        ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, IM_COL32(0, 0, 0, 0));
-        ImGui::PushStyleColor(ImGuiCol_FrameBgActive, IM_COL32(0, 0, 0, 0));
-        ImGui::PushStyleColor(ImGuiCol_Border, IM_COL32(0, 0, 0, 0));
-        ImGui::PushStyleColor(ImGuiCol_Text, typing ? theme.Colors.TextValue : IM_COL32(0, 0, 0, 0));
-        const bool changed = ImGui::DragScalar(params.Id,
-                                               ImGuiDataType_Double,
-                                               value,
-                                               static_cast<float>(speed),
-                                               minPointer,
-                                               maxPointer,
-                                               editFormat.c_str(),
-                                               flags);
-        ImGui::PopStyleColor(5);
-
-        const bool hovered = ImGui::IsItemHovered();
-        const bool active = ImGui::IsItemActive();
-
-        drawList->ChannelsSetCurrent(0);
-        const uint32_t bgFill = (hovered && !active && !typing) ? theme.Colors.FieldHover : theme.Colors.FieldRest;
-        drawList->AddRectFilled(fieldMin, fieldMax, bgFill, radius);
-
-        if (!typing && bounded)
-        {
-            double fraction = (*value - params.Min) / (params.Max - params.Min);
-
-            if (params.Logarithmic && params.Min > 0.0 && *value > 0.0)
+            for (const char letter : params.Format)
             {
-                fraction = std::log(*value / params.Min) / std::log(params.Max / params.Min);
+                editFormat.push_back(letter);
             }
 
-            fraction = std::clamp(fraction, 0.0, 1.0);
-            const float thumbX = fieldMin.x + static_cast<float>(fraction) * width;
-            const float halfThumb = Px(1.0f);
+            editFormat.push_back('\0');
+        }
+        else
+        {
+            constexpr std::string_view k_DefaultFormat = "%.6g";
 
-            // C2: neutral fill left of the thumb, data tint on the 2 px thumb only.
-            if (thumbX > fieldMin.x + 1.0f)
+            for (const char letter : k_DefaultFormat)
             {
-                drawList->AddRectFilled(fieldMin,
-                                        ImVec2{ thumbX, fieldMax.y },
-                                        theme.Colors.FieldFill,
-                                        radius);
+                editFormat.push_back(letter);
             }
 
-            drawList->AddRectFilled(ImVec2{ std::max(thumbX - halfThumb, fieldMin.x), fieldMin.y },
-                                    ImVec2{ std::min(thumbX + halfThumb, fieldMax.x), fieldMax.y },
-                                    WithAlpha(tint, 0.90f));
+            editFormat.push_back('\0');
         }
 
-        // C1: 1 px bottom hairline in FieldEdge on value fields only.
-        if (!active && !typing)
+        return DrawLitField(params, LitNumber
         {
-            drawList->AddLineH(fieldMin.x + radius * 0.5f,
-                               fieldMax.x - radius * 0.5f,
-                               fieldMax.y - 1.0f,
-                               theme.Colors.FieldEdge,
-                               1.0f);
-        }
+            .Type = ImGuiDataType_Double,
+            .Value = value,
+            .Min = clamped ? &clampMin : nullptr,
+            .Max = clamped ? &clampMax : nullptr,
+            .EditFormat = editFormat.data(),
+            .DefaultSpeed = 0.01,
+        });
+    }
 
-        drawList->ChannelsSetCurrent(1);
-
-        if (!typing)
+    bool DrawLitDragInt(const LitDragParams& params,
+                        int64_t* value)
+    {
+        if (value == nullptr || params.Id == nullptr || !HasActiveImGuiWindow())
         {
-            foundation::SmallVector<char, 64> valueText;
-            FormatValue(*value, params.Format, valueText);
-            const std::string_view shown{ valueText.data() };
-            const float padding = Px(theme.Spacing.Space2);
-            const float valueY = 0.5f * (fieldMin.y + fieldMax.y) - 0.5f * LineHeight(TextRole::Row);
-            PutText(drawList, TextRole::Row, ImVec2{ fieldMin.x + padding, valueY }, theme.Colors.TextValue, shown);
-
-            if (!params.Unit.empty())
-            {
-                const float unitX = fieldMin.x + padding + TextWidth(TextRole::Row, shown) + Px(theme.Spacing.Space1);
-                const float unitY = 0.5f * (fieldMin.y + fieldMax.y) - 0.5f * LineHeight(TextRole::Unit);
-                // TextLabel keeps >= 4.5:1 contrast over FieldFill.
-                PutText(drawList, TextRole::Unit, ImVec2{ unitX, unitY }, theme.Colors.TextLabel, params.Unit);
-            }
-
-            if (!params.Secondary.empty())
-            {
-                const float secondaryY = 0.5f * (fieldMin.y + fieldMax.y) - 0.5f * LineHeight(TextRole::Unit);
-                PutTextRight(drawList,
-                             TextRole::Unit,
-                             ImVec2{ fieldMax.x - padding, secondaryY },
-                             theme.Colors.TextHint,
-                             params.Secondary);
-            }
+            return false;
         }
 
-        if (active || typing)
+        const bool bounded = params.HasBounds && params.Max > params.Min;
+        const bool clamped = (params.HasClamp && params.ClampMax > params.ClampMin) || bounded;
+        int64_t minimum = 0;
+        int64_t maximum = 0;
+
+        if (clamped)
         {
-            drawList->AddRect(fieldMin, fieldMax, theme.Colors.Accent, radius, Px(1.0f), 0);
+            const double rawMin = params.HasClamp ? params.ClampMin : params.Min;
+            const double rawMax = params.HasClamp ? params.ClampMax : params.Max;
+            minimum = static_cast<int64_t>(std::llround(rawMin));
+            maximum = static_cast<int64_t>(std::llround(rawMax));
         }
 
-        drawList->ChannelsMerge();
-        return changed;
+        return DrawLitField(params, LitNumber
+        {
+            .Type = ImGuiDataType_S64,
+            .Value = value,
+            .Min = clamped ? &minimum : nullptr,
+            .Max = clamped ? &maximum : nullptr,
+            .EditFormat = "%lld",
+            .DefaultSpeed = 0.2,
+        });
+    }
+
+    void DrawPanelTitle(std::string_view text)
+    {
+        if (!HasActiveImGuiWindow())
+        {
+            return;
+        }
+
+        TextItem(TextRole::Title, CurrentTheme().Colors.TextValue, text);
+        ImGui::Dummy(ImVec2{ 0.0f, Px(CurrentTheme().Spacing.Space1) });
     }
 
     bool DrawSectionFold(std::string_view label,
@@ -416,7 +384,9 @@ namespace dd::ui
         }
 
         ImGui::Dummy(ImVec2{ 0.0f, Px(CurrentTheme().Spacing.Space1) });
+        ImGui::PushTextWrapPos(0.0f);
         TextItem(TextRole::Note, CurrentTheme().Colors.Warning, text);
+        ImGui::PopTextWrapPos();
     }
 
     void DrawNote(std::string_view text)
@@ -427,7 +397,9 @@ namespace dd::ui
         }
 
         ImGui::Dummy(ImVec2{ 0.0f, Px(CurrentTheme().Spacing.Space1) });
+        ImGui::PushTextWrapPos(0.0f);
         TextItem(TextRole::Note, CurrentTheme().Colors.TextHint, text);
+        ImGui::PopTextWrapPos();
     }
 
     bool DrawToggle(const char* id,
@@ -563,14 +535,8 @@ namespace dd::ui
                 .Icon = params.ActionIcon,
                 .Width = theme.Spacing.ControlHeight,
                 .Height = theme.Spacing.ControlHeight,
+                .Tooltip = params.ActionTooltip,
             });
-
-            if (!params.ActionTooltip.empty() && ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal))
-            {
-                ImGui::BeginTooltip();
-                TextItem(TextRole::Note, theme.Colors.TextLabel, params.ActionTooltip);
-                ImGui::EndTooltip();
-            }
 
             ImGui::PopID();
         }
@@ -712,16 +678,29 @@ namespace dd::ui
             return false;
         }
 
-        const UiTheme& theme = CurrentTheme();
         const PropertyRow row(RowSpec
         {
             .Label = params.Label,
             .Doc = params.Doc,
             .Badge = {},
-            .Height = Px(theme.Spacing.ControlHeight),
+            .Height = Px(CurrentTheme().Spacing.ControlHeight),
             .NonDefault = params.NonDefault,
         });
 
+        return DrawChoice(params.Id, options, params.PreviewOverride, selected);
+    }
+
+    bool DrawChoice(const char* id_text,
+                    std::span<const std::string_view> options,
+                    std::string_view preview_text,
+                    int32_t& selected)
+    {
+        if (!HasActiveImGuiWindow() || options.empty())
+        {
+            return false;
+        }
+
+        const UiTheme& theme = CurrentTheme();
         ImGuiWindow* window = ImGui::GetCurrentWindow();
 
         if (window->SkipItems)
@@ -729,7 +708,7 @@ namespace dd::ui
             return false;
         }
 
-        const char* safeId = (params.Id != nullptr && params.Id[0] != '\0') ? params.Id : "##choice";
+        const char* safeId = (id_text != nullptr && id_text[0] != '\0') ? id_text : "##choice";
         const ImGuiID id = window->GetID(safeId);
         const float width = std::max(ImGui::CalcItemWidth(), 1.0f);
         const float height = Px(theme.Spacing.ControlHeight);
@@ -761,8 +740,8 @@ namespace dd::ui
         drawList->AddRectFilled(bounds.Min, bounds.Max, bgColor, radius);
 
         const int32_t count = static_cast<int32_t>(std::ssize(options));
-        const std::string_view preview = !params.PreviewOverride.empty()
-            ? params.PreviewOverride
+        const std::string_view preview = !preview_text.empty()
+            ? preview_text
             : ((selected >= 0 && selected < count) ? options[static_cast<size_t>(selected)] : std::string_view{});
         const float padX = Px(theme.Spacing.Space2);
         const float centerY = 0.5f * (bounds.Min.y + bounds.Max.y);
@@ -1271,6 +1250,13 @@ namespace
             draw_list->AddPolyline(pts.data(), 3, color, stroke, ImDrawFlags_None);
             break;
         }
+        case dd::ui::IconKind::Plus:
+            draw_list->AddLineV(center.x, center.y - half * 0.80f, center.y + half * 0.80f, color, stroke);
+            draw_list->AddLineH(center.x - half * 0.80f, center.x + half * 0.80f, center.y, color, stroke);
+            break;
+        case dd::ui::IconKind::Minus:
+            draw_list->AddLineH(center.x - half * 0.80f, center.x + half * 0.80f, center.y, color, stroke);
+            break;
         case dd::ui::IconKind::None:
         case dd::ui::IconKind::Invalid:
             break;
@@ -1523,5 +1509,167 @@ namespace
         }
 
         std::snprintf(out.data(), out.size(), "%.4g", value);
+    }
+
+    void DrawDelayedTooltip(std::string_view text)
+    {
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal))
+        {
+            ImGui::BeginTooltip();
+            TextItem(dd::ui::TextRole::Note, dd::ui::CurrentTheme().Colors.TextLabel, text);
+            ImGui::EndTooltip();
+        }
+    }
+
+    double ReadLitNumber(const LitNumber& number) noexcept
+    {
+        return number.Type == ImGuiDataType_S64 ? static_cast<double>(*static_cast<const int64_t*>(number.Value))
+                                                : *static_cast<const double*>(number.Value);
+    }
+
+    bool DrawLitField(const dd::ui::LitDragParams& params, const LitNumber& number)
+    {
+        using namespace dd::ui;
+
+        const UiTheme& theme = CurrentTheme();
+        const ImGuiID id = ImGui::GetID(params.Id);
+        const bool typing = ImGui::TempInputIsActive(id);
+        ImDrawList* drawList = ImGui::GetWindowDrawList();
+        const ImVec2 fieldMin = ImGui::GetCursorScreenPos();
+        const float width = std::max(ImGui::CalcItemWidth(), 1.0f);
+        const float height = std::max(ImGui::GetFrameHeight(), Px(theme.Spacing.ControlHeight));
+        const ImVec2 fieldMax{ fieldMin.x + width, fieldMin.y + height };
+        const float radius = Px(theme.Spacing.Radius);
+        const uint32_t tint = params.Tint != 0u ? params.Tint : theme.Colors.Accent;
+        const bool bounded = params.HasBounds && params.Max > params.Min;
+
+        const double speed = params.Speed > 0.0 ? params.Speed
+                                                : bounded ? (params.Max - params.Min) / std::max(2.0 * width, 1.0)
+                                                          : number.DefaultSpeed;
+        const bool clamped = number.Min != nullptr && number.Max != nullptr;
+        ImGuiSliderFlags flags = ImGuiSliderFlags_NoRoundToFormat;
+
+        if (clamped)
+        {
+            flags |= ImGuiSliderFlags_AlwaysClamp;
+        }
+
+        if (params.Logarithmic && clamped)
+        {
+            flags |= ImGuiSliderFlags_Logarithmic;
+        }
+
+        // Reserve a channel split so the background draws behind typing text when active.
+        drawList->ChannelsSplit(2);
+        drawList->ChannelsSetCurrent(1);
+
+        ImGui::PushStyleColor(ImGuiCol_FrameBg, IM_COL32(0, 0, 0, 0));
+        ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, IM_COL32(0, 0, 0, 0));
+        ImGui::PushStyleColor(ImGuiCol_FrameBgActive, IM_COL32(0, 0, 0, 0));
+        ImGui::PushStyleColor(ImGuiCol_Border, IM_COL32(0, 0, 0, 0));
+        ImGui::PushStyleColor(ImGuiCol_Text, typing ? theme.Colors.TextValue : IM_COL32(0, 0, 0, 0));
+        const bool changed = ImGui::DragScalar(params.Id,
+                                               number.Type,
+                                               number.Value,
+                                               static_cast<float>(speed),
+                                               number.Min,
+                                               number.Max,
+                                               number.EditFormat,
+                                               flags);
+        ImGui::PopStyleColor(5);
+
+        const double shownValue = ReadLitNumber(number);
+        const bool hovered = ImGui::IsItemHovered();
+        const bool active = ImGui::IsItemActive();
+
+        drawList->ChannelsSetCurrent(0);
+        const uint32_t bgFill = (hovered && !active && !typing) ? theme.Colors.FieldHover : theme.Colors.FieldRest;
+        drawList->AddRectFilled(fieldMin, fieldMax, bgFill, radius);
+
+        if (!typing && bounded)
+        {
+            double fraction = (shownValue - params.Min) / (params.Max - params.Min);
+
+            if (params.Logarithmic && params.Min > 0.0 && shownValue > 0.0)
+            {
+                fraction = std::log(shownValue / params.Min) / std::log(params.Max / params.Min);
+            }
+
+            fraction = std::clamp(fraction, 0.0, 1.0);
+            const float thumbX = fieldMin.x + static_cast<float>(fraction) * width;
+            const float halfThumb = Px(1.0f);
+
+            // C2: neutral fill left of the thumb, data tint on the 2 px thumb only.
+            if (thumbX > fieldMin.x + 1.0f)
+            {
+                drawList->AddRectFilled(fieldMin,
+                                        ImVec2{ thumbX, fieldMax.y },
+                                        theme.Colors.FieldFill,
+                                        radius);
+            }
+
+            drawList->AddRectFilled(ImVec2{ std::max(thumbX - halfThumb, fieldMin.x), fieldMin.y },
+                                    ImVec2{ std::min(thumbX + halfThumb, fieldMax.x), fieldMax.y },
+                                    WithAlpha(tint, 0.90f));
+        }
+
+        // C1: 1 px bottom hairline in FieldEdge on value fields only.
+        if (!active && !typing)
+        {
+            drawList->AddLineH(fieldMin.x + radius * 0.5f,
+                               fieldMax.x - radius * 0.5f,
+                               fieldMax.y - 1.0f,
+                               theme.Colors.FieldEdge,
+                               1.0f);
+        }
+
+        drawList->ChannelsSetCurrent(1);
+
+        if (!typing)
+        {
+            foundation::SmallVector<char, 64> valueText;
+
+            if (number.Type == ImGuiDataType_S64)
+            {
+                valueText.resize(64, '\0');
+                std::snprintf(valueText.data(), valueText.size(), "%lld",
+                              static_cast<long long>(*static_cast<const int64_t*>(number.Value)));
+            }
+            else
+            {
+                FormatValue(shownValue, params.Format, valueText);
+            }
+
+            const std::string_view shown{ valueText.data() };
+            const float padding = Px(theme.Spacing.Space2);
+            const float valueY = 0.5f * (fieldMin.y + fieldMax.y) - 0.5f * LineHeight(TextRole::Row);
+            PutText(drawList, TextRole::Row, ImVec2{ fieldMin.x + padding, valueY }, theme.Colors.TextValue, shown);
+
+            if (!params.Unit.empty())
+            {
+                const float unitX = fieldMin.x + padding + TextWidth(TextRole::Row, shown) + Px(theme.Spacing.Space1);
+                const float unitY = 0.5f * (fieldMin.y + fieldMax.y) - 0.5f * LineHeight(TextRole::Unit);
+                // TextLabel keeps >= 4.5:1 contrast over FieldFill.
+                PutText(drawList, TextRole::Unit, ImVec2{ unitX, unitY }, theme.Colors.TextLabel, params.Unit);
+            }
+
+            if (!params.Secondary.empty())
+            {
+                const float secondaryY = 0.5f * (fieldMin.y + fieldMax.y) - 0.5f * LineHeight(TextRole::Unit);
+                PutTextRight(drawList,
+                             TextRole::Unit,
+                             ImVec2{ fieldMax.x - padding, secondaryY },
+                             theme.Colors.TextHint,
+                             params.Secondary);
+            }
+        }
+
+        if (active || typing)
+        {
+            drawList->AddRect(fieldMin, fieldMax, theme.Colors.Accent, radius, Px(1.0f), 0);
+        }
+
+        drawList->ChannelsMerge();
+        return changed;
     }
 }

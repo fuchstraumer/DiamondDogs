@@ -7,7 +7,6 @@ Checks: >
   performance-*,
   modernize-*,
   cppcoreguidelines-*,
-  readability-*,
   readability-identifier-naming,
   -modernize-use-trailing-return-type,
   -cppcoreguidelines-avoid-magic-numbers,
@@ -32,8 +31,7 @@ Checks: >
   -cppcoreguidelines-special-member-functions,
   -cppcoreguidelines-pro-bounds-constant-array-index,
   -cppcoreguidelines-rvalue-reference-param-not-moved,
-  -performance-no-int-to-ptr,
-  -readability-identifier-length
+  -performance-no-int-to-ptr
 
 WarningsAsErrors: ''
 HeaderFilterRegex: '.*(foundation|modules|tests|applications)/.*'

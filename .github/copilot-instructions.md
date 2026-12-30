@@ -20,17 +20,26 @@ marked "(Lodestone)" is in that repository.
 
 ## Writing style (replies, docs, comments)
 
-Follow Zinsser: simplicity, brevity, clarity, humanity. Write in ASD-STE100 (Simplified Technical English):
+Follow Zinsser: simplicity, brevity, clarity, humanity. Write in **ASD-STE100 lite** — plain, direct engineering
+English, not rigid Simplified Technical English:
 
-- Write one instruction per sentence. Make each instruction clear and specific.
-- Use short sentences: 20 words at most in procedures, 25 words at most in descriptions.
-- Give each word one meaning. Do not write a noun cluster of more than three words.
-- Use the active voice. Use the passive voice only when the agent is unknown.
-- Use simple verb forms: infinitive, imperative, simple present, simple past, simple future. Use a past participle
-  only as an adjective. Use the "-ing" form only as a technical noun or as part of one.
-- Do not omit the verb, the subject, or the article to make a sentence shorter.
-- Write one topic per paragraph, and six sentences at most. Use vertical lists for complex text.
-- Start a safety or performance instruction with a clear command or condition.
+- Keep sentences short and direct, usually in active voice. One topic per paragraph; prefer bullet lists and tables
+  over dense walls of text.
+- Use standard domain and engineering terminology directly (*preview thumbnail*, *eviction*, *serialization*,
+  *content-addressed deduplication*, *deterministic*, *bit-exact*, *exhumation*, *interpolates*). Normal verb forms
+  (including `-ing` forms and participles) and technical noun phrases are fine.
+- Use concrete, literal verbs (*returns*, *disconnects*, *evicts*, *releases*, *notifies*, *validates*). Do not
+  replace standard technical terms with faux-simple circumlocutions or storybook phrasing (*"a small picture of"*,
+  *"goes away"*, *"hears of it"*, *"lets go of"*, *"takes back each read"*, *"as a text for the author"*).
+- Start safety, lifetime, and performance rules with a clear command or condition.
+
+```markdown
+<!-- Avoid (rigid STE-ese): -->
+A wire that is pulled off an input and dropped on empty canvas goes away. The application hears of it once, at the release.
+
+<!-- Prefer (ASD-STE100 lite): -->
+Pulling a wire off an input and dropping it on empty canvas disconnects it. NodeCanvas emits one request on mouse release.
+```
 
 Code comments have their own rules (see "Comments"). Inside code, those rules win over the list above.
 
@@ -91,9 +100,9 @@ params.MieParameters = math::Float4
 The colon stays on the declaration line. Each initializer goes on its own line:
 
 ```cpp
-Struct::Struct(int32_t first, int32_t second) :
-    first{ first },
-    second{ second }
+Struct::Struct(int32_t _first, int32_t _second) :
+    first{ _first },
+    second{ _second }
 {
 }
 ```
@@ -146,14 +155,16 @@ easy to do.
 | Private and protected functions and members | camelCase | `applyButtonDown()`, `hasFocus` |
 | Functions in an anonymous namespace | PascalCase | `FixedLut2D()` |
 | Local variables | camelCase | `skyParams` |
-| Parameters | snake_case, no `_` prefix | `create_info`, `device` |
+| Parameters | snake_case; `_` prefix only in a constructor, where the name shadows a member | `create_info`, `_device` |
 | Constant values | `k_` + PascalCase | `k_IfftSize`, `k_TimeoutNs` |
 | Keys and names that identify something | PascalCase, no prefix | `TransmittanceLut`, `PassKey` |
 
 - Never use the `m_` prefix.
-- **Parameters never take a `_` prefix.** A single-word parameter can have the same name as a member. In that
-  function, write the member as `this->device`. If a local or a lambda parameter would have the same name, give
-  the parameter a second word (`recipe_id`).
+- **A constructor parameter that would shadow a member takes a `_` prefix** (`device{ &_device }`). A single word is
+  the same in `snake_case` and `camelCase`, so only the underscore tells the parameter from the member. No other
+  parameter takes a `_`. In any other function a single-word parameter can have the same name as a member; write the
+  member as `this->device` there. If a local or a lambda parameter would have the same name, give the parameter a
+  second word (`recipe_id`).
 - **`k_` or not.** `k_` marks a constant value: a number, size, count, flag, color, or a string used as data. Test:
   would the value be a magic number if written inline? If yes, it takes `k_`. A key or name that identifies something
   takes no prefix: `loom::ResourceKey`, `PassKey`, `ParamsKey`, `FrameTargetKey`, `AnchorKey`, `SequenceKey`, and the

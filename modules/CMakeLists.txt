@@ -47,6 +47,10 @@ add_subdirectory(WebPlatform)
 add_subdirectory(Camera)
 # recipes, kinds and ingestion of the content compiler; depends on foundation only
 add_subdirectory(ContentCompiler)
+# authored content store: verity_types on all platforms, full verity native only
+add_subdirectory(Verity)
+# the authored graph of an editor, and its one-way handover to the content compiler; no UI
+add_subdirectory(GraphDocument)
 # exposes `platform_types` on both native and Emscripten; full `platform_system` is native only
 add_subdirectory(PlatformSystem)
 # color math for the HDR pipe: gamut matrices, luminance, transfer functions and Kelvin, in double
@@ -70,6 +74,8 @@ else()
     add_subdirectory(SceneDeferred)
     # HEVC encode on the Vulkan video encode queue, and the RGB to NV12 conversion as a Loom pass
     add_subdirectory(VideoEncode)
+    # sound output through miniaudio; depends on foundation only
+    add_subdirectory(Audio)
     # the noise field library (Slang) and its cook; the C++ side comes with the content compiler kinds
     add_subdirectory(NoiseGraph)
     # core ocean FFT simulation, SeaState, FoamMaterial, and Loom subgraphs

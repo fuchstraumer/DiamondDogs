@@ -18,7 +18,7 @@
 namespace cc
 {
 
-struct StoredFile;
+class ResultIndex;
 
 enum class StoreError : uint8_t
 {
@@ -47,10 +47,13 @@ inline constexpr uint64_t k_DefaultFreeDiskBytes{ 10ull * 1024ull * 1024ull * 10
 struct StoreOptions
 {
     std::filesystem::path Folder;
-    // Unnamed entries above this limit are evicted LRU; named entries are pinned and excluded.
+    // Unnamed entries above this limit are evicted LRU; named entries are pinned and excluded. Counts the bytes on the
+    // disk, after compression.
     uint64_t MaxUnnamedBytes{ k_DefaultStoreBytes };
-    // A write must leave this much of the disk free for everything else.
+    // Minimum free disk space to preserve after a write.
     uint64_t MinFreeDiskBytes{ k_DefaultFreeDiskBytes };
+    // Enables transparent NTFS compression after writing; readers still see a normal file.
+    bool CompressFiles{ true };
     // Human-readable provenance metadata (GPU, driver, app); stored in the file but not hashed or compared.
     std::string Origin;
 };
@@ -63,6 +66,8 @@ struct StoreCounts
     int32_t Writes{ 0 };
     int32_t WriteFailures{ 0 };
     int32_t Deleted{ 0 };
+    // Number of directory scans performed; Open() scans once and updates the index in memory thereafter.
+    int32_t FolderScans{ 0 };
 };
 
 struct StoredName
@@ -80,12 +85,15 @@ struct StoreEntry
 };
 
 /** Persistent disk cache storing one <key>.ccresult file per recipe. All methods except Write() run on the owner
- * thread. */
+ * thread. Open() scans the directory once and maintains an in-memory LRU index thereafter. Sharing one folder across
+ * multiple stores is safe (names are re-read before deletion and missing files return Missing), though combined
+ * unnamed bytes may exceed the budget until the next Open(). */
 class ArtifactStore
 {
 public:
     /** Opens or creates the cache directory, removes orphaned .part files, and trims unnamed entries to budget. */
     [[nodiscard]] static std::expected<std::unique_ptr<ArtifactStore>, Diagnostic> Open(StoreOptions options);
+    ~ArtifactStore();
     // Executor retains a non-owning pointer to the store.
     ArtifactStore(const ArtifactStore&) = delete;
     ArtifactStore& operator=(const ArtifactStore&) = delete;
@@ -126,18 +134,21 @@ private:
 
     [[nodiscard]] std::filesystem::path entryPath(const foundation::content::RecipeKey& key) const;
     [[nodiscard]] std::filesystem::path namePath(std::string_view name) const;
-    void removeUnfinishedFiles() const;
+    [[nodiscard]] std::filesystem::path namesFolder() const;
+    // Fills the index, and removes the files that a crash left unfinished.
+    void readFolder();
     void deleteOverLimit(const foundation::content::RecipeKey& newest);
-    // Oldest first. Reports a problem and returns nothing if a name file cannot be read.
-    [[nodiscard]] std::optional<std::vector<StoredFile>> listUnnamed();
+    // Reads the names again, because another process can add one. Reports a problem and returns false if a name file
+    // cannot be read: then nothing may be deleted.
+    [[nodiscard]] bool readNames();
     // Returns the number of bytes that it freed, which can be fewer.
-    uint64_t deleteOldest(std::span<const StoredFile> files, uint64_t bytes_to_free,
-                          const foundation::content::RecipeKey& kept);
+    uint64_t deleteOldest(uint64_t bytes_to_free, const foundation::content::RecipeKey& kept);
     void reportProblem(std::string message);
 
     StoreOptions options;
     StoreCounts counts;
     std::optional<Diagnostic> lastProblem;
+    std::unique_ptr<ResultIndex> index;
 };
 
 }

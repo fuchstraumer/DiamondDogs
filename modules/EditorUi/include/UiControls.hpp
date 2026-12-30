@@ -36,6 +36,10 @@ namespace dd::ui
         double Min{ 0.0 };
         double Max{ 0.0 };
         bool HasBounds{ false };
+        // Hard clamp limits for DragScalar; falls back to [Min, Max] when HasBounds is true and HasClamp is false.
+        double ClampMin{ 0.0 };
+        double ClampMax{ 0.0 };
+        bool HasClamp{ false };
         bool Logarithmic{ false };
         // the value change for one pixel of drag. 0 means the range over twice the field width
         double Speed{ 0.0 };
@@ -59,6 +63,8 @@ namespace dd::ui
         Copy,
         ChevronDown,
         ChevronRight,
+        Plus,
+        Minus,
     };
 
     struct ButtonParams
@@ -71,6 +77,7 @@ namespace dd::ui
         float Width{ 0.0f };
         // 0 uses ControlHeight; positive uses Px(Height)
         float Height{ 0.0f };
+        std::string_view Tooltip{};
     };
 
     struct IntFieldParams
@@ -112,11 +119,19 @@ namespace dd::ui
     [[nodiscard]] bool DrawLitDrag(const LitDragParams& params,
                                    double* value);
 
+    /** @brief DrawLitDrag for whole numbers. Format is not used. A slow drag adds up until it makes a whole step. */
+    [[nodiscard]] bool DrawLitDragInt(const LitDragParams& params,
+                                      int64_t* value);
+
+    /** @brief The name of the thing that a panel shows, in the Title role. */
+    void DrawPanelTitle(std::string_view text);
+
     /** @brief A section heading that folds: sentence case, a full-width top divider, and a stroked chevron.
      *  Keeps its state in ImGui's storage. Returns true while the section is open. */
     [[nodiscard]] bool DrawSectionFold(std::string_view label,
                                        bool default_open);
 
+    /** @brief A line that wraps at the right edge of the panel. DrawNote is the same in the hint color. */
     void DrawWarning(std::string_view text);
 
     void DrawSectionHeader(std::string_view label);
@@ -141,6 +156,13 @@ namespace dd::ui
                                              float track_min_x,
                                              float track_max_x,
                                              int32_t frame_count) noexcept;
+
+    /** @brief A closed list that opens below itself, as wide as the current item width. preview shows in place of the
+     *  selected option when it is not empty. selected can be -1. */
+    [[nodiscard]] bool DrawChoice(const char* id,
+                                  std::span<const std::string_view> options,
+                                  std::string_view preview,
+                                  int32_t& selected);
 
     [[nodiscard]] bool DrawChoiceRow(const ChoiceRowParams& params,
                                      std::span<const std::string_view> options,

@@ -6,6 +6,10 @@ set(EDITOR_UI_TEST_SOURCES
     test_inspector.cpp
     test_frame.cpp
     test_shell.cpp
+    test_node_canvas.cpp
+    test_search_menu.cpp
+    test_ask_dialog.cpp
+    test_inspector_rows.cpp
 )
 
 add_unit_test_target(editor_ui_tests

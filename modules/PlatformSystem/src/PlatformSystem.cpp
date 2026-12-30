@@ -6,6 +6,7 @@
 #include "PlatformTypes.hpp"
 #include "Swapchain.hpp"
 #include "PlatformSurface.hpp"
+#include "ShowFileDialog.hpp"
 // rhi
 #include "Instance.hpp"
 #include "Device.hpp"
@@ -15,6 +16,7 @@
 #include <memory>
 #include <print>
 #include <span>
+#include <string>
 #include <utility>
 
 #include <vulkan/vulkan_core.h>
@@ -231,6 +233,21 @@ void PlatformWindowSystem::GetFramebufferSize(int& w, int& h) const
 void PlatformWindowSystem::SetWindowShouldClose(bool should_close)
 {
     glfwSetWindowShouldClose(impl->Window, should_close ? GLFW_TRUE : GLFW_FALSE);
+}
+
+void PlatformWindowSystem::SetWindowTitle(std::string_view title)
+{
+    glfwSetWindowTitle(impl->Window, std::string{ title }.c_str());
+}
+
+FileDialogResult PlatformWindowSystem::AskOpenFile(const FileDialogParams& params)
+{
+    return ShowFileDialog(impl->Window, FileDialogKind::Open, params);
+}
+
+FileDialogResult PlatformWindowSystem::AskSaveFile(const FileDialogParams& params)
+{
+    return ShowFileDialog(impl->Window, FileDialogKind::Save, params);
 }
 
 DisplayInfo PlatformWindowSystem::GetPrimaryDisplayInfo() noexcept

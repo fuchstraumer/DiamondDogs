@@ -34,7 +34,7 @@ every compaction, keep it current, and log each session at the end. The design i
   encode is yours to build, but bring her the design forks with a recommendation and the reason.
 - She stages and commits herself. Never commit, never touch the git index.
 - Results straight, with numbers. Blunt beats reassuring. Credit other people's work fully (licences, authors).
-- Write in ASD-STE100 (Simplified Technical English). Use she/her for the author.
+- Write in ASD-STE100 lite (see `.github/copilot-instructions.md`). Use she/her for the author.
 - No default arguments. Forward-declare what a header takes by reference or pointer. Types that report success are
   named `[System]Result`. Name multi-line lambdas before you pass them. Follow the code spacing rules in `CLAUDE.md`.
 - Tell her before you add any lock. Offer an atomic, an ownership handoff or a single-threaded step first.

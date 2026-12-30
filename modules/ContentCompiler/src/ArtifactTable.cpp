@@ -93,6 +93,35 @@ namespace cc
         }
     }
 
+    Artifact ArtifactTable::Take(ArtifactRef ref)
+    {
+        assert(IsLive(ref) && !IsGpu(entries[ref.Slot].Value.Kind) && "Take needs a live artifact with bytes");
+
+        Entry& entry = entries[ref.Slot];
+        Artifact taken;
+
+        if (IsLastHolder(ref))
+        {
+            heapBytes -= entry.Value.Bytes.size();
+            taken = std::exchange(entry.Value, Artifact{});
+        }
+        else
+        {
+            taken = entry.Value;
+        }
+
+        Release(ref);
+
+        return taken;
+    }
+
+    bool ArtifactTable::IsLastHolder(ArtifactRef ref) const
+    {
+        assert(IsLive(ref) && "only a live artifact has holders");
+
+        return entries[ref.Slot].Holders == 1;
+    }
+
     bool ArtifactTable::IsLive(ArtifactRef ref) const noexcept
     {
         const bool inRange = ref.Slot < entries.size();

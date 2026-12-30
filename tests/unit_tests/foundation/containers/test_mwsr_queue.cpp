@@ -335,11 +335,13 @@ TEST_F(MWSRQueueTest, StressTestBoundedHighContention)
     // Let it run for the test duration
     std::this_thread::sleep_for(k_TestDuration);
     
-    // Wait for all writers, then signal reader
+    // Wait for all writers, then for the reader, which can still have items to read on a busy machine
     for (auto& writer : writers)
     {
         writer.join();
     }
+
+    reader.join();
 
     // coalesce all received items into one vector
     std::vector<int> allWrittenValues;
@@ -357,8 +359,6 @@ TEST_F(MWSRQueueTest, StressTestBoundedHighContention)
     bool itemsMatch = (allWrittenValues.size() == receivedItems.size()) &&
         std::equal(allWrittenValues.begin(), allWrittenValues.end(), receivedItems.begin());
     EXPECT_TRUE(itemsMatch) << "Mismatch between values written and values read, queue is not funcitoning properly!";
-
-    reader.join();
     
     auto endTime = std::chrono::high_resolution_clock::now();
     auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(endTime - startTime);

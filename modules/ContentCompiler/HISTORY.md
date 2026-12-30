@@ -19,11 +19,24 @@ Topic-indexed log of design decisions, subtle invariant proofs, GPU retirement b
 | CC-EXEC-06 | Executor | Decided | RAM budget in the same queue: one line per memory, the default from the machine, refusal above the machine's RAM (2026-12-27) | `MemoryQueue`, `SetRamBudget`, `NotEnoughRam` |
 | CC-EXEC-07 | Executor | Decided | Results leave RAM once on disk; the limit on results that wait for the disk; a write that failed (2026-12-27) | `StoreState`, `freeUnusedOverBudget`, `PinnedBytes` |
 | CC-EXEC-08 | Executor | Decided | Memory pressure: two causes, hysteresis, every run waits, the app decides to exit (2026-12-27) | `CheckMemory`, `PressureOf` |
+| CC-EXEC-09 | Executor | Decided | `Recorded`: a GPU run is a result when it is submitted, and holds its memory until the GPU has finished (2026-12-28) | `NodeState::Recorded`, `GpuInputUse`, `GpuRunListener` |
+| CC-EXEC-10 | Executor | Decided | The states of a row are structs in a variant, and only legal moves compile (2026-12-28) | `RowState`, `k_IsLegalMove` |
+| CC-EXEC-11 | Executor | Decided | Open graphs keep recipes, and a sweep frees the rest (2026-12-28) | `RecipeHold`, `FreeUnusedRecipes` |
+| CC-EXEC-12 | Executor | Decided | A commit ends with its graph, and `Take` moves a result out (2026-12-28) | `endCommitsOfClosedGraphs`, `Root::Take`, `CopiedBytes` |
 | CC-STORE-01 | Store | Decided | Free space is checked before a write, and nothing is deleted in vain (2026-12-27) | `MakeRoomFor`, `MinFreeDiskBytes` |
 | CC-STORE-02 | Store | Fixed | On the web, `writeStored` was not a coroutine (2026-12-27) | `writeStored` |
+| CC-STORE-03 | Store | Decided | An index in memory in place of a scan per write; names in a folder of their own; `LruCache` does not fit (2026-12-28) | `ResultIndex`, `FolderScans` |
+| CC-STORE-04 | Store | Decided | Results are compressed after the write, not while (2026-12-28) | `CompressFiles`, `CompressFile` |
+| CC-STORE-05 | Store | Decided | The card and the driver are in the key of GPU kinds; the store compares nothing (2026-12-28) | `GpuUse`, `GpuIdentity` |
 | CC-GPU-01 | GPU | Decided | One Loom `GpuProgram` per authored graph shape (2026-11-27); `R32Float` `General` layout convention | `GpuBatch.*`, `GpuKind.hpp` |
 | CC-GPU-02 | GPU | Fixed | Direct per-program timeline retirement fixed 38 leaked freed images (2026-12-26) and avoided `k_MaxConsumerTimelines=4` / `PendingValue` traps | `DestroyIfUnneeded`, `DestroyFinishedImages`, `ContentGpuTest` |
 | CC-GPU-03 | GPU | Verified | Cached-image re-supply via `ResourceContext::ReferenceResource` with pre-commit checks | `GpuBatch::Record` |
+| CC-GPU-04 | GPU | Fixed | Two equal nodes crashed; an image that two programs read was freed too early (2026-12-28) | `GpuBatch::Record`, `UsedBy` |
+| CC-GPU-05 | GPU | Fixed | A pass that failed stayed triggered in Loom: it could run later on a destroyed image, or block its readers forever (2026-12-28) | `TriggerRecorded`, `CancelTrigger`, `ShaderRefusal` |
+| CC-GPU-06 | GPU | Decided | The states of a GPU node are structs in a variant, a trial for `NodeRow` (2026-12-28) | `ProgramNodeState`, `TakeState` |
+| CC-GPU-07 | GPU | Decided | Programs of closed graph shapes are removed; one program for each kind was measured and put off (2026-12-28) | `OpenGraph`, `GpuProgramHold`, `RemoveProgram` |
+| CC-GPU-08 | GPU | Decided | The shape of a program is its GPU nodes only, and a hold is a counted handle in place of a `shared_ptr` (2026-12-28) | `ExtractGpuShape`, `GpuProgramHold`, `Holds` |
+| CC-GPU-09 | GPU | Fixed | Program eviction destroyed a timeline semaphore that an application graph still waited on (2026-12-28) | `AddReader`, `RetiringProgram`, `ContentGpuTest` 17 |
 | CC-TEST-01 | Tests | Audited | Planted-fault verification record across CPU/GPU suites and two known weaker test assertions | `content_compiler_tests`, `ContentGpuTest` |
 
 ---
@@ -140,6 +153,47 @@ Topic-indexed log of design decisions, subtle invariant proofs, GPU retirement b
 - **The end is at a safer number than the start**, or the freed memory would end the pressure, start a run, and bring it back.
 - **Planted faults** for this card, CC-INGEST-04 and CC-INGEST-05: 37, all caught; four unchanged copies passed.
 
+### [CC-EXEC-09] The `Recorded` State (`Decided` · 2026-12-28)
+- **Symbols / Files:** `src/NodeRow.hpp`, `src/Executor.cpp` (`record`, `OnRecordedRunEnded`, `fail`), `ExecutorTypes.hpp`, `test_recorded_runs.cpp`
+- **Bug:** a GPU run counted as `Succeeded` when it was recorded. If the GPU side failed later, the row stayed `Succeeded`, with an image that never got contents.
+- **A run is a result when it is submitted, not when the GPU has finished.** In a scrub the target changes each frame. If a result needed a finished GPU, the root would change its target first each time, and would show nothing until the slider stops. The report must therefore come inside `GpuBatch::Tick`, and not from a coroutine that polls on the next `Tick`.
+- **The memory is another matter:** it is held until the GPU has finished.
+- **An early dependent stays on a list of its input until it releases it**, because it must fail with the input. If it has a coroutine, it fails when that ends, and takes the cause of its input. Its run holds the input artifacts, so they stay readable until then.
+- **Trap:** a retry while such a dependent still runs would count wants twice. The retry waits.
+- **Trap:** one recipe can hold memory twice (evicted and run again while the GPU works on the first run). `MemoryQueue::Release` frees one of them.
+- **Default GPU budget:** GPU kinds must state their memory now. With the old default of 0 they would have taken turns, one node per submit. So the default comes from the driver, as the RAM default comes from the machine.
+- **Planted faults:** 39 in the executor, the queue and the batch. 37 caught, two listed as not covered in CC-GPU-04 and CC-GPU-05. One more passed because its line did nothing, and the line is gone.
+
+### [CC-EXEC-10] Row States as Types (`Decided` · 2026-12-28)
+- **Symbols / Files:** `src/NodeRow.hpp`, `src/Executor.cpp`
+- **Before:** an enum, and every field in every state. Fourteen places set the enum, and each one had to reset the fields of the old state by hand.
+- **Now (the author's idea, after the trial in CC-GPU-06):** one struct per state. `RowFailed` needs an error and `RowRunning` needs a `Context` to exist. No behavior changed. A row is 120 bytes and was 144 (clang, Release).
+- **Stricter than the trial:** the variant is private, so nothing can go around `Move`.
+- **A side effect:** a run has its `Context` as soon as it is `Running`. Before, the pointer was null while the run was refused, and again between the end of `Run()` and the next state.
+- **Proof:** six illegal changes do not compile (two moves, a direct assignment, a failure without an error, a run without a context, the outputs of a failure). The faults of CC-EXEC-09 are caught as before.
+- **What it does not catch:** the counters and lists between rows. Tests cover these. One was missing and is new: a commit that is cancelled must not make a later scrub `Committed`.
+
+### [CC-EXEC-11] When a Recipe Is Freed (`Decided` · 2026-12-28)
+- **Symbols / Files:** `RecipeHold`, `RecipeTable::FreeUnused`, `Executor::FreeUnusedRecipes`, `test_recipe_lifetime.cpp`, `ContentGpuTest` scenario 14
+- **Problem:** each step of a slider left a recipe, a row, a map entry in `GpuBatch` and an artifact slot for the whole session.
+- **The rule (the author's decision):** a graph keeps its recipes while it is open. Anything else goes when nothing uses it.
+- **Chosen, a sweep (mark and free):** nine places hold a recipe id. A count for each of them would be one more fact between rows that no type protects. The sweep runs when the table has doubled, so its cost for each new recipe is constant on average. The time of one sweep was not measured.
+- **Rejected, an arena for the recipes:** an arena frees all at once, and recipes go one by one.
+- **Trap:** ids were in topological order by accident. `rowOf` grew the rows on demand, which was safe only because a target had the largest id. With slots used again, the rows could move during a walk. Now only `want()` grows them.
+- **Trap:** a scrub of tiny results never reaches the byte budget, so its results would keep every recipe. Hence the limit on their count.
+- **Trap:** a row of a Loom program keeps the id of an image that is gone. Without a generation in `GpuArtifactId`, a new image in that slot looked like the old one, and the pass read a destroyed image (seen with a planted fault).
+- **Planted faults:** 22, all caught. Three of them needed new tests first. At the end of `ContentGpuTest` the batch has 17 image slots and 0 recipes. Without the reuse of slots it has 533, and without `ForgetRecipe` 446 recipes. A scrub of 30,000 steps takes 6.7 s in Debug, sweeps included.
+
+### [CC-EXEC-12] The End of a Commit, and `Take` (`Decided` · 2026-12-28)
+- **Symbols / Files:** `RecipeTable::takeReleased`, `Executor::endCommitsOfClosedGraphs`, `Executor::letGo`, `Root::Take`, `ArtifactTable::Take`
+- **Problem:** a committed result that is not on disk stayed in RAM for the whole session, also after its graph was closed.
+- **The rule (the author agreed):** a commit lasts as long as its graph is open. **Rejected as the only way, a "consume" call:** it frees memory only if each client remembers it. `Take` exists beside the rule, to save a copy.
+- **Take reports what it copied**, because the author expects to look for this in a profiler later.
+- **Trap:** a result must be written to disk before the check that it can be freed. In the other order, a commit whose graph was closed during the run was never saved.
+- **Trap:** `Take` must not move a result that is not saved yet, or a run of hours is lost to the store. It copies then.
+- **Trap:** a root can show an old result of a recipe that has run again since. Only the row that still has the same artifacts lets go of them.
+- **Planted faults:** 21, all caught. Three of them needed new tests first.
+
 ---
 
 ## Store on Disk
@@ -154,9 +208,76 @@ Topic-indexed log of design decisions, subtle invariant proofs, GPU retirement b
 - The web build has no `WorkerThreads`, so the only `co_await` in the function was compiled out. Without a `co_` keyword it is a plain function that returns no `Task`. The final `co_return` makes it a coroutine in every build.
 - Found by a compile of single files with em++. Nothing builds the module for the web regularly.
 
+### [CC-STORE-03] The Index of the Store (`Decided` · 2026-12-28)
+- **Before:** each write listed the whole folder, read each name file, and sorted all results by time. With the limit reached, that is every write.
+- **Now:** `ResultIndex` has the results in the order of use, with their bytes on the disk. `Open` fills it, and nothing lists the folder again.
+- **Rejected, `foundation::containers::LruCache`:** it has a fixed count of entries and evicts by itself. The store has a limit in bytes, and results with a name must stay.
+- **Trap:** a second program can give a name after our `Open`. A name that we do not know would let us delete a result that somebody wants to keep. So the names are read again before each delete. They moved to a folder of their own, or that read would list every result again. No app used the store yet, so nothing reads the old place.
+- **Trap:** `std::filesystem::remove` returns false without an error for a file that is already gone. Its space is free too, so it leaves the index.
+
+### [CC-STORE-04] Compression After the Write (`Decided` · 2026-12-28)
+- **Rejected, `StorageIntent::Compressed`:** such a file does not take its full size when it is created. A disk that fills during the write would then fail in the middle of a mapped write, and not cleanly at the start.
+- **The cost of the second step, measured** (192 MB, laptop SSD, NTFS; while the write / after it): smooth floats 2.8 / 2.6 s, noisy floats 4.2 / 3.6 s, half zeros 2.1 / 2.0 s. Plain is 0.4 to 0.5 s. Noisy floats did not get smaller.
+- `Idle()` waits for the write, so an exit after a large commit takes longer: about 60 to 100 MB per second.
+
+### [CC-STORE-05] Another Card or Driver (`Decided` · 2026-12-28)
+- **The rule (the author's decision):** a new driver makes GPU results again. A kind can opt out, for results that would be different and not more correct. Two cards never share.
+- **Chosen, the identity in the recipe key.** Then everything below such a result misses too, an old result keeps its name, and a return to the old driver finds the old results.
+- **Rejected, a comparison of `Origin` in the store:** the CPU results below would stay old.
+- **The card is its model** (vendor and device id), and not the single card: equal models with equal drivers are taken to give equal results. Nobody has tested that on two cards.
+- The keys of CPU kinds did not change. The keys of all GPU kinds did.
+
 ---
 
 ## GPU Batch Design and Retirement Bugs
+
+### [CC-GPU-04] Equal Nodes and Shared Recipes (`Fixed` · 2026-12-28)
+- **Symbols / Files:** `gpu/src/GpuBatch.cpp` (`Record`, `EndRun`, `DestroyIfUnneeded`), `ContentGpuTest` scenarios 9 and 10
+- **Bug:** equal nodes are one recipe, and `Bind` keeps one node for it. A reader linked to the other node found a row without the image, and `SupplyAgain` asserted because the image was only recorded. Two programs with a shared recipe reached the same assert. Found by reading on 2026-12-27, seen with a test on 2026-12-28.
+- **Fix:** such a reader is `Blocked` until the image is submitted, and then takes it as a cached image. Cost: one submit later.
+- **Rejected, supplying one image to both rows in one submit:** Loom orders passes by row, so it would put no barrier between the write and the read.
+- **Second bug:** a released image waited only for the program that had made it. It now waits for every program that used it. Without this the validation layer reports a destroy in use.
+- **Not covered by a test:** the wait for all programs in the destructor (a program can wait for the timeline of another one).
+
+### [CC-GPU-05] A Trigger Outlives Its Failure (`Fixed` · 2026-12-28)
+- **Symbols / Files:** `gpu/src/GpuBatch.cpp` (`TriggerRecorded`), `ContentGpuTest` scenario 11
+- **Trap:** Loom clears a trigger only when the pass runs. A pass with a failed input stays triggered, and runs as soon as the input row gets a good image, on an output image that is destroyed by then. A planted fault crashed the test program.
+- **Rejected, `Enable(pass, false)`:** a disabled pass counts as a skipped writer, so readers of a good image in its row are skipped forever (`Propagated`).
+- **Chosen:** the batch waits for its images itself, and triggers a pass only when no image and no input of it has failed. Loom then sees no failed row of ours.
+- **A failure after the trigger** (a shader that the driver refuses) needs `Graph::CancelTrigger`, for the failed pass and for each triggered reader. The first version left them triggered, because the failed pass can never run. But Loom also skips every reader of a row whose pass is stuck. A run that read a good image from another program in that row never ended (scenario 13, seen to fail first).
+- **Rejected, `CancelTrigger` in place of the wait:** a run can fail while one of its images is still on its way, and the batch must receive that image to destroy it.
+- **How scenario 13 works:** `ShaderRefusal.cpp` defines `vkGetDeviceProcAddr` in the test program, so that one shader create fails with no validation message. It found that `RhiAssert` ended the program in Debug before Loom could report LM705.
+- **Not covered by a test:** the check that a node waits until its inputs are triggered (the images have always arrived in order), and a lost program.
+
+### [CC-GPU-06] Node States as Types (`Decided` · 2026-12-28)
+- **Symbols / Files:** `gpu/src/GpuBatch.cpp` (`ProgramNodeState`, `TakeState`, `TriggerNode`, `CompleteRun`, `FailRun`)
+- **Before:** two bools (`Busy`, `IsTriggered`) and four fields that were valid only in some states. `EndRun` reset six of them by hand, and one `if` decided whether to cancel the trigger.
+- **Now (the author's idea):** one struct per state in a `std::variant`. `FailRun` has an overload for each state that can fail, and only the triggered one cancels. No behavior changed.
+- **Proof:** two planted faults (complete a run that still waits for images, read the images after the trigger) no longer compile. The other faults of the batch give the same results as before.
+- **What it does not catch:** facts that are stored twice. `GpuProgram::InFlight` lists the nodes that are not free, and a node that stayed on it passed every test. A Debug assert compares the two now.
+- **Trap:** a pointer from `std::get_if` dangles after `TakeState`.
+
+### [CC-GPU-07] Programs of Closed Shapes (`Decided` · 2026-12-28)
+- **Symbols / Files:** `gpu/src/GpuBatch.cpp` (`OpenGraph`, `RemoveClosedPrograms`, `RemoveProgram`), `ContentGpuTest` scenario 15
+- **Before:** each wire edit left a program for the whole session (about 0.4 MB, and a little time in every `Tick`).
+- **Put off, one reusable program for each kind of node:** measured in Release with 512 x 512 images. One wire: 1.5 to 2.4 ms today, 0.1 ms with reusable programs. All of 100 nodes in 7 levels: 0.9 ms both ways. A chain of 100: 0.9 to 1.2 ms today, 2.2 to 3.7 ms with a submit for each level. A person cannot see 2 ms after a wire is dropped, and an editor gives `cc` a graph only then (the author's point: keep the editing domain out of the runtime). It is worth a new look when CPU and GPU nodes must mix, or when warp changes the images.
+- **Why a program goes only when the batch is quiet:** images, waits in Loom's rows and submits of other programs can refer to its timeline. Quiet is simple to prove, and an editor is quiet many times a second.
+- **Trap, a wait that stays in Loom:** a pass that did not run leaves the wait of its input in the row. The timeline is destroyed later, and the next pass would wait for it. Such rows forget their image, so the next reader supplies it again.
+- **Trap, a shared recipe:** two open graphs can share a recipe, and the program that was bound last has it. When that one goes, the recipe moves to the other program.
+- **Planted faults:** nine of ten caught. **Not covered:** the check that no run is blocked (`WasAsked`), because it needs a GPU that finishes inside one `Tick`.
+
+### [CC-GPU-08] The Shape is the GPU Part Only (`Decided` · 2026-12-28)
+- **Symbols / Files:** `gpu/src/GpuBatch.cpp` (`ExtractGpuShape`, `HasShapeOf`, `holdProgram`, `releaseProgram`), `gpu/include/GpuKindTypes.hpp` (`GpuProgramHold`), `ContentGpuTest` scenario 15
+- **Before:** the shape contained every node of the graph, so a new CPU node made a new GPU program. The hold was a `shared_ptr`, and the batch counted its copies with `use_count()`.
+- **Now:** a program knows its GPU nodes and the edges between them. The hold is a handle that adds to and takes from `GpuProgram::Holds`. It points to the batch, so every hold must go before the batch. A Debug assert checks that.
+- **A shared recipe moves to an open program first,** and to a closed one only if no open program has it (a change to CC-GPU-07).
+
+### [CC-GPU-09] A Removed Program and the Graphs That Read (`Fixed` · 2026-12-28)
+
+- **Found by a review.** `FactsOf()` gives `Ready`, a wait on the timeline of a program. `RemoveClosedPrograms()` knew only the submits of the batch, and destroyed the timeline while a submit of the app waited for it (`VUID-vkDestroySemaphore-semaphore-05149`).
+- **Now** the app registers its graph with `AddReader()`. An evicted program is retired, and destroyed once every submit the readers had made has completed.
+- **A supply whose pass has not run** is the reader's part: compare `Ready` after each `Tick()` of the batch, and supply again if it changed.
+- **Rejected: an empty `Ready` as soon as the CPU sees the value.** Loom plans no barrier for a new object that keeps its layout, so this wait is the only GPU dependency between the write and the read.
 
 ### [CC-GPU-01] One Loom Graph per Authored Shape (`Decided` · 2026-11-27 / 2026-11-28)
 - **Symbols / Files:** `gpu/include/GpuBatch.hpp`, `gpu/src/GpuBatch.cpp`, `assets/shaders/compute/ContentCompiler/ContentFields.slang`
@@ -187,6 +308,7 @@ Topic-indexed log of design decisions, subtle invariant proofs, GPU retirement b
   - `test_source_files.cpp`, `test_executor.cpp` budget tests: caught newest-first eviction, evicting committed rows, and duplicate-content source path left unlocked.
   - `test_graph_json.cpp` (11), `test_field_kinds.cpp` (14), `test_gpu_seam.cpp` (5), `test_executor.cpp` (16), `test_artifact_table.cpp` (4): every test verified failing against planted faults (except the node-rename invariance test, where names never enter `AuthoredNode`).
   - RAM budget, disk reserve, results that leave RAM, `Root::Retry`, `ChildProcess` memory limit and `MemoryInfo` (2026-12-27): 48 planted faults caught, four unchanged copies passed. Four of the faults passed at first, and each got a test.
+- **`foundation_tests`, `MWSRQueueTest.StressTestBoundedHighContention` (2026-12-28):** failed once in a loaded run. The test compared the items before it joined the reader thread. The join comes first now. The failure did not come back in ten copies at once, with the old test or the new one, so the cause is known from reading only.
 - **Trap:** `GTEST_TOTAL_SHARDS` that stays set in a shell makes the next run skip most tests and still exit 0. Check the count of tests.
 - **Two weaker proofs to keep in mind:**
   1. *"A retarget keeps the rows that the old and the new target share"* detects cancel+restart only via execution ordering, relying on the scheduler running spawned roots FIFO.

@@ -55,6 +55,8 @@ namespace foundation::reflect
         bool Locked{ false };
         // the Inspector does not draw the field (a remap or another panel does). Tools still see it
         bool NotInInspector{ false };
+        // for a list: the fewest and the most elements that the Inspector lets the author make
+        std::optional<FieldRange> ElementCount;
     };
 
     /** @brief Optional facts about a field. Recipe keys ignore all of this, so that editing it never

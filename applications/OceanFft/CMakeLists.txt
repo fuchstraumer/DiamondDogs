@@ -73,6 +73,11 @@ set_target_properties(OceanFft_package PROPERTIES FOLDER "Applications/OceanFft"
 # OceanFft: the Loom-based ocean demo.
 add_executable(OceanFft
     "main.cpp"
+    "AudioPanel.cpp"
+    "AudioPanel.hpp"
+    "OceanAmbiance.cpp"
+    "OceanAmbiance.hpp"
+    "OceanAmbiance.reflect.hpp"
     "OceanGraph.cpp"
     "OceanGraph.hpp"
     "OceanLoomTools.cpp"
@@ -99,6 +104,7 @@ target_compile_definitions(OceanFft PRIVATE
 target_link_libraries(OceanFft PRIVATE
     agent_tools
     atmosphere_loom
+    audio
     bootstrap_vulkan
     color_pipe
     frame_capture

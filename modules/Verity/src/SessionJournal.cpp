@@ -1,0 +1,980 @@
+#include "verity/SessionJournal.hpp"
+#include "AssetJson.hpp"
+#include "io/TextFile.hpp"
+#include "verity/Proposal.hpp"
+#include "verity/VerityIds.hpp"
+#include "verity/VerityResult.hpp"
+#include <blake3.h>
+#include <cstddef>
+#include <nlohmann/json.hpp>
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <system_error>
+#include <type_traits>
+#include <utility>
+#include <variant>
+#include <vector>
+
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <fcntl.h>
+#include <unistd.h>
+#endif
+
+namespace vy
+{
+namespace
+{
+    using Json = nlohmann::json;
+
+#if defined(_WIN32)
+    HANDLE ToWinHandle(void* ptr) noexcept
+    {
+        return static_cast<HANDLE>(ptr);
+    }
+#else
+    int ToPosixFd(void* ptr) noexcept
+    {
+        if (ptr == nullptr)
+        {
+            return -1;
+        }
+
+        return static_cast<int>(reinterpret_cast<intptr_t>(ptr) - 1);
+    }
+
+    void* FromPosixFd(int fd) noexcept
+    {
+        return reinterpret_cast<void*>(static_cast<intptr_t>(fd) + 1);
+    }
+#endif
+
+    std::string ComputeBlake3Hex(std::string_view text)
+    {
+        blake3_hasher hasher;
+        blake3_hasher_init(&hasher);
+        blake3_hasher_update(&hasher, text.data(), text.size());
+
+        BlobDigest digest{};
+        blake3_hasher_finalize(&hasher, digest.Bytes.data(), digest.Bytes.size());
+        return digest.ToHex();
+    }
+
+    std::optional<ProposerKind> ParseProposerKind(std::string_view text) noexcept
+    {
+        if (text == "User")
+        {
+            return ProposerKind::User;
+        }
+        if (text == "Agent")
+        {
+            return ProposerKind::Agent;
+        }
+        if (text == "Disk")
+        {
+            return ProposerKind::Disk;
+        }
+        if (text == "System")
+        {
+            return ProposerKind::System;
+        }
+
+        return std::nullopt;
+    }
+
+    Json SerializeOptionalAssetId(const std::optional<AssetId>& id)
+    {
+        if (!id.has_value())
+        {
+            return nullptr;
+        }
+
+        return id->ToUuidString();
+    }
+
+    bool ParseOptionalAssetId(const Json& node, std::optional<AssetId>& out)
+    {
+        if (node.is_null())
+        {
+            out = std::nullopt;
+            return true;
+        }
+
+        if (!node.is_string())
+        {
+            return false;
+        }
+
+        const std::optional<AssetId> parsed = ParseAssetId(node.get<std::string>());
+        if (!parsed.has_value())
+        {
+            return false;
+        }
+
+        out = parsed;
+        return true;
+    }
+
+    bool ReadRequiredString(const Json& obj, const char* key, std::string& out)
+    {
+        const auto it = obj.find(key);
+        if (it == obj.end() || !it->is_string())
+        {
+            return false;
+        }
+
+        out = it->get<std::string>();
+        return true;
+    }
+
+    bool ReadRequiredAssetId(const Json& obj, const char* key, AssetId& out)
+    {
+        const auto it = obj.find(key);
+        if (it == obj.end() || !it->is_string())
+        {
+            return false;
+        }
+
+        const std::optional<AssetId> parsed = ParseAssetId(it->get<std::string>());
+        if (!parsed.has_value())
+        {
+            return false;
+        }
+
+        out = *parsed;
+        return true;
+    }
+
+    bool ReadRequiredObjectId(const Json& obj, const char* key, ObjectId& out)
+    {
+        const auto it = obj.find(key);
+        if (it == obj.end() || !it->is_number_unsigned())
+        {
+            return false;
+        }
+
+        out.Value = it->get<uint64_t>();
+        return true;
+    }
+
+    bool ReadRequiredInt32(const Json& obj, const char* key, int32_t& out)
+    {
+        const auto it = obj.find(key);
+        if (it == obj.end() || !it->is_number_integer())
+        {
+            return false;
+        }
+
+        out = it->get<int32_t>();
+        return true;
+    }
+
+    Json SerializeOp(const ProposalOp& op)
+    {
+        return std::visit(
+            [](const auto& value) -> Json
+            {
+                using T = std::decay_t<decltype(value)>;
+
+                if constexpr (std::is_same_v<T, OpSetField>)
+                {
+                    return Json{
+                        { "kind", "SetField" },
+                        { "asset", value.Asset.ToUuidString() },
+                        { "object", value.Object.Value },
+                        { "fieldPath", value.FieldPath },
+                        { "valueJson", value.ValueJson },
+                    };
+                }
+                else if constexpr (std::is_same_v<T, OpAddObject>)
+                {
+                    return Json{
+                        { "kind", "AddObject" },
+                        { "asset", value.Asset.ToUuidString() },
+                        { "object", value.Object.Value },
+                        { "objectJson", value.ObjectJson },
+                    };
+                }
+                else if constexpr (std::is_same_v<T, OpRemoveObject>)
+                {
+                    return Json{
+                        { "kind", "RemoveObject" },
+                        { "asset", value.Asset.ToUuidString() },
+                        { "object", value.Object.Value },
+                    };
+                }
+                else if constexpr (std::is_same_v<T, OpResizeSequence>)
+                {
+                    return Json{
+                        { "kind", "ResizeSequence" },
+                        { "asset", value.Asset.ToUuidString() },
+                        { "object", value.Object.Value },
+                        { "fieldPath", value.FieldPath },
+                        { "newSize", value.NewSize },
+                    };
+                }
+                else if constexpr (std::is_same_v<T, OpEmplaceOptional>)
+                {
+                    return Json{
+                        { "kind", "EmplaceOptional" },
+                        { "asset", value.Asset.ToUuidString() },
+                        { "object", value.Object.Value },
+                        { "fieldPath", value.FieldPath },
+                        { "valueJson", value.ValueJson },
+                    };
+                }
+                else if constexpr (std::is_same_v<T, OpResetOptional>)
+                {
+                    return Json{
+                        { "kind", "ResetOptional" },
+                        { "asset", value.Asset.ToUuidString() },
+                        { "object", value.Object.Value },
+                        { "fieldPath", value.FieldPath },
+                    };
+                }
+                else if constexpr (std::is_same_v<T, OpSetVariantIndex>)
+                {
+                    return Json{
+                        { "kind", "SetVariantIndex" },
+                        { "asset", value.Asset.ToUuidString() },
+                        { "object", value.Object.Value },
+                        { "fieldPath", value.FieldPath },
+                        { "variantIndex", value.VariantIndex },
+                        { "valueJson", value.ValueJson },
+                    };
+                }
+                else if constexpr (std::is_same_v<T, OpCreateAsset>)
+                {
+                    return Json{
+                        { "kind", "CreateAsset" },
+                        { "asset", value.Asset.ToUuidString() },
+                        { "type", value.Type },
+                        { "logicalPath", value.LogicalPath },
+                        { "name", value.Name },
+                        { "initialDataJson", value.InitialDataJson },
+                        { "tags", value.Tags },
+                        { "prototype", SerializeOptionalAssetId(value.Prototype) },
+                    };
+                }
+                else if constexpr (std::is_same_v<T, OpDeleteAsset>)
+                {
+                    return Json{
+                        { "kind", "DeleteAsset" },
+                        { "asset", value.Asset.ToUuidString() },
+                    };
+                }
+                else if constexpr (std::is_same_v<T, OpMoveAsset>)
+                {
+                    return Json{
+                        { "kind", "MoveAsset" },
+                        { "asset", value.Asset.ToUuidString() },
+                        { "newLogicalPath", value.NewLogicalPath },
+                    };
+                }
+                else if constexpr (std::is_same_v<T, OpSetPrototype>)
+                {
+                    return Json{
+                        { "kind", "SetPrototype" },
+                        { "asset", value.Asset.ToUuidString() },
+                        { "prototype", SerializeOptionalAssetId(value.Prototype) },
+                    };
+                }
+                else if constexpr (std::is_same_v<T, OpResetOverride>)
+                {
+                    return Json{
+                        { "kind", "ResetOverride" },
+                        { "asset", value.Asset.ToUuidString() },
+                        { "fieldPath", value.FieldPath },
+                    };
+                }
+            },
+            op);
+    }
+
+    bool DeserializeOp(const Json& obj, ProposalOp& out)
+    {
+        if (!obj.is_object())
+        {
+            return false;
+        }
+
+        std::string kind;
+        if (!ReadRequiredString(obj, "kind", kind))
+        {
+            return false;
+        }
+
+        if (kind == "SetField")
+        {
+            OpSetField op{};
+            if (!ReadRequiredAssetId(obj, "asset", op.Asset) ||
+                !ReadRequiredObjectId(obj, "object", op.Object) ||
+                !ReadRequiredString(obj, "fieldPath", op.FieldPath) ||
+                !ReadRequiredString(obj, "valueJson", op.ValueJson))
+            {
+                return false;
+            }
+            out = std::move(op);
+            return true;
+        }
+        if (kind == "AddObject")
+        {
+            OpAddObject op{};
+            if (!ReadRequiredAssetId(obj, "asset", op.Asset) ||
+                !ReadRequiredObjectId(obj, "object", op.Object) ||
+                !ReadRequiredString(obj, "objectJson", op.ObjectJson))
+            {
+                return false;
+            }
+            out = std::move(op);
+            return true;
+        }
+        if (kind == "RemoveObject")
+        {
+            OpRemoveObject op{};
+            if (!ReadRequiredAssetId(obj, "asset", op.Asset) ||
+                !ReadRequiredObjectId(obj, "object", op.Object))
+            {
+                return false;
+            }
+            out = std::move(op);
+            return true;
+        }
+        if (kind == "ResizeSequence")
+        {
+            OpResizeSequence op{};
+            if (!ReadRequiredAssetId(obj, "asset", op.Asset) ||
+                !ReadRequiredObjectId(obj, "object", op.Object) ||
+                !ReadRequiredString(obj, "fieldPath", op.FieldPath) ||
+                !ReadRequiredInt32(obj, "newSize", op.NewSize))
+            {
+                return false;
+            }
+            out = std::move(op);
+            return true;
+        }
+        if (kind == "EmplaceOptional")
+        {
+            OpEmplaceOptional op{};
+            if (!ReadRequiredAssetId(obj, "asset", op.Asset) ||
+                !ReadRequiredObjectId(obj, "object", op.Object) ||
+                !ReadRequiredString(obj, "fieldPath", op.FieldPath) ||
+                !ReadRequiredString(obj, "valueJson", op.ValueJson))
+            {
+                return false;
+            }
+            out = std::move(op);
+            return true;
+        }
+        if (kind == "ResetOptional")
+        {
+            OpResetOptional op{};
+            if (!ReadRequiredAssetId(obj, "asset", op.Asset) ||
+                !ReadRequiredObjectId(obj, "object", op.Object) ||
+                !ReadRequiredString(obj, "fieldPath", op.FieldPath))
+            {
+                return false;
+            }
+            out = std::move(op);
+            return true;
+        }
+        if (kind == "SetVariantIndex")
+        {
+            OpSetVariantIndex op{};
+            if (!ReadRequiredAssetId(obj, "asset", op.Asset) ||
+                !ReadRequiredObjectId(obj, "object", op.Object) ||
+                !ReadRequiredString(obj, "fieldPath", op.FieldPath) ||
+                !ReadRequiredInt32(obj, "variantIndex", op.VariantIndex) ||
+                !ReadRequiredString(obj, "valueJson", op.ValueJson))
+            {
+                return false;
+            }
+            out = std::move(op);
+            return true;
+        }
+        if (kind == "CreateAsset")
+        {
+            OpCreateAsset op{};
+            if (!ReadRequiredAssetId(obj, "asset", op.Asset) ||
+                !ReadRequiredString(obj, "type", op.Type) ||
+                !ReadRequiredString(obj, "logicalPath", op.LogicalPath) ||
+                !ReadRequiredString(obj, "name", op.Name) ||
+                !ReadRequiredString(obj, "initialDataJson", op.InitialDataJson))
+            {
+                return false;
+            }
+
+            const auto tagsIt = obj.find("tags");
+            if (tagsIt == obj.end() || !tagsIt->is_array())
+            {
+                return false;
+            }
+
+            op.Tags.reserve(tagsIt->size());
+            for (const Json& tag : *tagsIt)
+            {
+                if (!tag.is_string())
+                {
+                    return false;
+                }
+                op.Tags.push_back(tag.get<std::string>());
+            }
+
+            const auto protoIt = obj.find("prototype");
+            if (protoIt == obj.end() || !ParseOptionalAssetId(*protoIt, op.Prototype))
+            {
+                return false;
+            }
+
+            out = std::move(op);
+            return true;
+        }
+        if (kind == "DeleteAsset")
+        {
+            OpDeleteAsset op{};
+            if (!ReadRequiredAssetId(obj, "asset", op.Asset))
+            {
+                return false;
+            }
+            out = std::move(op);
+            return true;
+        }
+        if (kind == "MoveAsset")
+        {
+            OpMoveAsset op{};
+            if (!ReadRequiredAssetId(obj, "asset", op.Asset) ||
+                !ReadRequiredString(obj, "newLogicalPath", op.NewLogicalPath))
+            {
+                return false;
+            }
+            out = std::move(op);
+            return true;
+        }
+        if (kind == "SetPrototype")
+        {
+            OpSetPrototype op{};
+            if (!ReadRequiredAssetId(obj, "asset", op.Asset))
+            {
+                return false;
+            }
+
+            const auto protoIt = obj.find("prototype");
+            if (protoIt == obj.end() || !ParseOptionalAssetId(*protoIt, op.Prototype))
+            {
+                return false;
+            }
+
+            out = std::move(op);
+            return true;
+        }
+        if (kind == "ResetOverride")
+        {
+            OpResetOverride op{};
+            if (!ReadRequiredAssetId(obj, "asset", op.Asset) ||
+                !ReadRequiredString(obj, "fieldPath", op.FieldPath))
+            {
+                return false;
+            }
+            out = std::move(op);
+            return true;
+        }
+
+        return false;
+    }
+
+    bool WriteAllBytesAndFlush(void* native_handle, std::string_view data) noexcept
+    {
+#if defined(_WIN32)
+        HANDLE handle = ToWinHandle(native_handle);
+        size_t offset = 0;
+
+        while (offset < data.size())
+        {
+            const DWORD chunk = static_cast<DWORD>(std::min<size_t>(data.size() - offset, 1u << 24));
+            DWORD written = 0;
+            if (!WriteFile(handle, data.data() + offset, chunk, &written, nullptr) || written == 0)
+            {
+                return false;
+            }
+            offset += static_cast<size_t>(written);
+        }
+
+        return FlushFileBuffers(handle) != 0;
+#else
+        const int fd = ToPosixFd(native_handle);
+        size_t offset = 0;
+
+        while (offset < data.size())
+        {
+            const ssize_t written = write(fd, data.data() + offset, data.size() - offset);
+            if (written <= 0)
+            {
+                return false;
+            }
+            offset += static_cast<size_t>(written);
+        }
+
+        return fsync(fd) == 0;
+#endif
+    }
+
+    bool ParseJournalLine(std::string_view line, JournalRecord& out, std::string& error_message)
+    {
+        const Json wrapper = Json::parse(line.begin(), line.end(), nullptr, false);
+        if (wrapper.is_discarded() || !wrapper.is_object())
+        {
+            error_message = "Journal line is not valid JSON object.";
+            return false;
+        }
+
+        const auto payloadIt = wrapper.find("payload");
+        const auto hashIt = wrapper.find("blake3");
+        if (payloadIt == wrapper.end() || !payloadIt->is_object() ||
+            hashIt == wrapper.end() || !hashIt->is_string())
+        {
+            error_message = "Journal line missing payload or blake3 field.";
+            return false;
+        }
+
+        const std::string canonicalPayload = detail::FormatCompactJson(*payloadIt);
+        const std::string expectedHash = ComputeBlake3Hex(canonicalPayload);
+        const std::string storedHash = hashIt->get<std::string>();
+
+        if (storedHash != expectedHash)
+        {
+            error_message = "Journal line BLAKE3 checksum mismatch.";
+            return false;
+        }
+
+        const Json& payload = *payloadIt;
+        const auto revIt = payload.find("rev");
+        const auto proposerIt = payload.find("proposer");
+        const auto opsIt = payload.find("ops");
+        if (revIt == payload.end() || !revIt->is_number_unsigned() ||
+            proposerIt == payload.end() || !proposerIt->is_object() ||
+            opsIt == payload.end() || !opsIt->is_array())
+        {
+            error_message = "Journal payload missing required rev, proposer, or ops fields.";
+            return false;
+        }
+
+        std::string description;
+        if (!ReadRequiredString(payload, "desc", description))
+        {
+            error_message = "Journal payload missing description.";
+            return false;
+        }
+
+        std::string kindText;
+        std::string proposerName;
+        if (!ReadRequiredString(*proposerIt, "kind", kindText) ||
+            !ReadRequiredString(*proposerIt, "name", proposerName))
+        {
+            error_message = "Journal proposer missing kind or name.";
+            return false;
+        }
+
+        const std::optional<ProposerKind> kind = ParseProposerKind(kindText);
+        if (!kind.has_value())
+        {
+            error_message = "Journal proposer has unknown kind: " + kindText;
+            return false;
+        }
+
+        JournalRecord record{};
+        record.CommittedRevision = Revision{ revIt->get<uint64_t>() };
+        record.Proposer = ProposerId{ .Kind = *kind, .Name = std::move(proposerName) };
+        record.Description = std::move(description);
+        record.Ops.reserve(opsIt->size());
+
+        for (const Json& opJson : *opsIt)
+        {
+            ProposalOp op{};
+            if (!DeserializeOp(opJson, op))
+            {
+                error_message = "Journal record contains an invalid or unknown ProposalOp.";
+                return false;
+            }
+            record.Ops.push_back(std::move(op));
+        }
+
+        out = std::move(record);
+        return true;
+    }
+
+    std::vector<std::string_view> SplitNonEmptyLines(std::string_view text)
+    {
+        std::vector<std::string_view> lines;
+        size_t pos = 0;
+
+        while (pos < text.size())
+        {
+            const size_t newline = text.find('\n', pos);
+            std::string_view line = (newline == std::string_view::npos)
+                ? text.substr(pos)
+                : text.substr(pos, newline - pos);
+
+            if (!line.empty() && line.back() == '\r')
+            {
+                line.remove_suffix(1);
+            }
+
+            if (!line.empty())
+            {
+                lines.push_back(line);
+            }
+
+            if (newline == std::string_view::npos)
+            {
+                break;
+            }
+
+            pos = newline + 1;
+        }
+
+        return lines;
+    }
+} // namespace
+
+SessionJournal::~SessionJournal() noexcept
+{
+    Close();
+}
+
+JournalResult SessionJournal::Open(const std::filesystem::path& journal_dir, std::string_view session_name)
+{
+    Close();
+
+    std::error_code ec;
+    std::filesystem::create_directories(journal_dir, ec);
+    if (ec)
+    {
+        return JournalResult
+        {
+            .Code = VerityCode::IoError,
+            .Message = "Failed to create journal directory: " + ec.message(),
+        };
+    }
+
+    std::string fileName{ session_name };
+    if (!fileName.ends_with(".vyj"))
+    {
+        fileName += ".vyj";
+    }
+
+    const std::filesystem::path targetPath = journal_dir / fileName;
+
+#if defined(_WIN32)
+    HANDLE handle = CreateFileW(targetPath.c_str(),
+                                FILE_APPEND_DATA | GENERIC_WRITE,
+                                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                nullptr,
+                                OPEN_ALWAYS,
+                                FILE_ATTRIBUTE_NORMAL,
+                                nullptr);
+
+    if (handle == INVALID_HANDLE_VALUE)
+    {
+        return JournalResult
+        {
+            .Code = VerityCode::IoError,
+            .Message = "Failed to open journal file: " + targetPath.string(),
+        };
+    }
+
+    nativeHandle = static_cast<void*>(handle);
+#else
+    const int fd = open(targetPath.c_str(), O_CREAT | O_APPEND | O_WRONLY, 0644);
+    if (fd < 0)
+    {
+        return JournalResult
+        {
+            .Code = VerityCode::IoError,
+            .Message = "Failed to open journal file: " + targetPath.string(),
+        };
+    }
+
+    nativeHandle = FromPosixFd(fd);
+#endif
+
+    filePath = targetPath;
+    return JournalResult
+    {
+        .Code = VerityCode::Success,
+        .Message = {},
+    };
+}
+
+void SessionJournal::Close() noexcept
+{
+    if (nativeHandle == nullptr)
+    {
+        return;
+    }
+
+#if defined(_WIN32)
+    CloseHandle(ToWinHandle(nativeHandle));
+#else
+    const int fd = ToPosixFd(nativeHandle);
+    if (fd >= 0)
+    {
+        close(fd);
+    }
+#endif
+
+    nativeHandle = nullptr;
+    filePath.clear();
+}
+
+bool SessionJournal::IsOpen() const noexcept
+{
+    return nativeHandle != nullptr;
+}
+
+const std::filesystem::path& SessionJournal::FilePath() const noexcept
+{
+    return filePath;
+}
+
+JournalResult SessionJournal::Append(Revision rev,
+                                     const ProposerId& proposer,
+                                     std::string_view description,
+                                     std::span<const ProposalOp> ops)
+{
+    if (!IsOpen())
+    {
+        return JournalResult
+        {
+            .Code = VerityCode::IoError,
+            .Message = "Journal is not open.",
+        };
+    }
+
+    Json opsJson = Json::array();
+    for (const ProposalOp& op : ops)
+    {
+        opsJson.push_back(SerializeOp(op));
+    }
+
+    const Json payload{
+        { "rev", rev.Value },
+        { "proposer", Json{ { "kind", std::string{ ToString(proposer.Kind) } }, { "name", proposer.Name } } },
+        { "desc", std::string{ description } },
+        { "ops", std::move(opsJson) },
+    };
+
+    const std::string canonicalPayload = detail::FormatCompactJson(payload);
+    const std::string hashHex = ComputeBlake3Hex(canonicalPayload);
+
+    std::string line;
+    line.reserve(canonicalPayload.size() + 96);
+    line += "{\"payload\":";
+    line += canonicalPayload;
+    line += ",\"blake3\":\"";
+    line += hashHex;
+    line += "\"}\n";
+
+    if (!WriteAllBytesAndFlush(nativeHandle, line))
+    {
+        return JournalResult
+        {
+            .Code = VerityCode::IoError,
+            .Message = "Failed to write and flush journal record.",
+        };
+    }
+
+    return JournalResult
+    {
+        .Code = VerityCode::Success,
+        .Message = {},
+    };
+}
+
+JournalResult SessionJournal::Truncate()
+{
+    if (!IsOpen())
+    {
+        return JournalResult
+        {
+            .Code = VerityCode::IoError,
+            .Message = "Journal is not open.",
+        };
+    }
+
+#if defined(_WIN32)
+    HANDLE handle = ToWinHandle(nativeHandle);
+    LARGE_INTEGER zero{};
+    if (!SetFilePointerEx(handle, zero, nullptr, FILE_BEGIN) ||
+        !SetEndOfFile(handle) ||
+        !FlushFileBuffers(handle))
+    {
+        return JournalResult
+        {
+            .Code = VerityCode::IoError,
+            .Message = "Failed to truncate journal file.",
+        };
+    }
+#else
+    const int fd = ToPosixFd(nativeHandle);
+    if (ftruncate(fd, 0) != 0 || lseek(fd, 0, SEEK_SET) < 0 || fsync(fd) != 0)
+    {
+        return JournalResult
+        {
+            .Code = VerityCode::IoError,
+            .Message = "Failed to truncate journal file.",
+        };
+    }
+#endif
+
+    return JournalResult
+    {
+        .Code = VerityCode::Success,
+        .Message = {},
+    };
+}
+
+JournalReplayResult SessionJournal::ReadAll(const std::filesystem::path& journal_dir)
+{
+    JournalReplayResult result{};
+    result.Code = VerityCode::Success;
+
+    std::error_code ec;
+    if (!std::filesystem::exists(journal_dir, ec) || !std::filesystem::is_directory(journal_dir, ec))
+    {
+        return result;
+    }
+
+    std::vector<std::filesystem::path> files;
+    for (const std::filesystem::directory_entry& entry : std::filesystem::directory_iterator(journal_dir, ec))
+    {
+        if (ec)
+        {
+            break;
+        }
+
+        if (entry.is_regular_file(ec) && entry.path().extension() == ".vyj")
+        {
+            files.push_back(entry.path());
+        }
+    }
+
+    std::ranges::sort(files,
+                      [](const std::filesystem::path& a, const std::filesystem::path& b)
+                      {
+                          return a.filename().generic_string() < b.filename().generic_string();
+                      });
+
+    for (const std::filesystem::path& path : files)
+    {
+        const std::optional<std::string> content = foundation::io::ReadTextFile(path);
+        if (!content.has_value())
+        {
+            result.Code = VerityCode::IoError;
+            result.Diagnostics.push_back(VerityDiagnostic
+            {
+                .Severity = DiagnosticSeverity::Error,
+                .Code = VerityCode::IoError,
+                .Path = path.generic_string(),
+                .Message = "Failed to read journal file.",
+            });
+            continue;
+        }
+
+        const std::vector<std::string_view> lines = SplitNonEmptyLines(*content);
+        const int32_t lineCount = static_cast<int32_t>(lines.size());
+
+        for (int32_t i = 0; i < lineCount; ++i)
+        {
+            JournalRecord record{};
+            std::string errorMessage;
+            if (ParseJournalLine(lines[static_cast<size_t>(i)], record, errorMessage))
+            {
+                result.Records.push_back(std::move(record));
+                continue;
+            }
+
+            const bool isTailLine = (i == lineCount - 1);
+            if (isTailLine)
+            {
+                result.DiscardedTailLines += 1;
+                result.Diagnostics.push_back(VerityDiagnostic
+                {
+                    .Severity = DiagnosticSeverity::Warning,
+                    .Code = VerityCode::JournalCorrupt,
+                    .Path = path.generic_string() + ":" + std::to_string(i + 1),
+                    .Message = "Discarded truncated or corrupt tail line: " + errorMessage,
+                });
+            }
+            else
+            {
+                result.Code = VerityCode::JournalCorrupt;
+                result.Diagnostics.push_back(VerityDiagnostic
+                {
+                    .Severity = DiagnosticSeverity::Error,
+                    .Code = VerityCode::JournalCorrupt,
+                    .Path = path.generic_string() + ":" + std::to_string(i + 1),
+                    .Message = "Corrupt journal record: " + errorMessage,
+                });
+            }
+        }
+    }
+
+    return result;
+}
+
+JournalResult SessionJournal::ClearDirectory(const std::filesystem::path& journal_dir)
+{
+    std::error_code ec;
+    if (!std::filesystem::exists(journal_dir, ec))
+    {
+        return JournalResult
+        {
+            .Code = VerityCode::Success,
+            .Message = {},
+        };
+    }
+
+    for (const std::filesystem::directory_entry& entry : std::filesystem::directory_iterator(journal_dir, ec))
+    {
+        if (ec)
+        {
+            return JournalResult
+            {
+                .Code = VerityCode::IoError,
+                .Message = "Failed to enumerate journal directory: " + ec.message(),
+            };
+        }
+
+        if (entry.is_regular_file(ec) && entry.path().extension() == ".vyj")
+        {
+            std::error_code removeEc;
+            std::filesystem::remove(entry.path(), removeEc);
+            if (removeEc)
+            {
+                return JournalResult
+                {
+                    .Code = VerityCode::IoError,
+                    .Message = "Failed to remove journal file: " + removeEc.message(),
+                };
+            }
+        }
+    }
+
+    return JournalResult
+    {
+        .Code = VerityCode::Success,
+        .Message = {},
+    };
+}
+} // namespace vy

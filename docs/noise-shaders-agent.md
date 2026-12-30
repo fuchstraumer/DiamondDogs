@@ -50,6 +50,9 @@ What changed since the audit:
 - Not done: the NumPy reference checks; M3 and later (Cellular3, SphereWarp, Turbulence, Displace, grids, rasterizer,
   `Sampled` leaves).
 
+**Changed by the content compiler agent, 2026-12-28, on the author's word.** Lodestone now refuses a parameter struct with two layouts in one module, so the cook of `NoiseKernels` failed. `NoiseFractalCS` is in one module for each rule
+(`NoiseFractal<Rule>Kernels`), with `BASIS` as the only axis, and `NoiseWarpStudy` is a library module. New: `NoiseSourceNodes` and `NoiseValueNodes` (the editor nodes), `modules/NoiseGraph/README.md`, and `NoiseKindsTest`.
+
 ## Spike results
 
 | Spike | Result |

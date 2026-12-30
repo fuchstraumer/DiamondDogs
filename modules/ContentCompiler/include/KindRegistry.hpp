@@ -15,6 +15,7 @@
 #include <expected>
 #include <optional>
 #include <span>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -129,7 +130,53 @@ namespace cc
         }
 
         template<typename K>
+        constexpr GpuInputUse GpuInputUseOf() noexcept
+        {
+            if constexpr (requires { K::GpuInputUsage; })
+            {
+                return K::GpuInputUsage;
+            }
+            else
+            {
+                return GpuInputUse::Submitted;
+            }
+        }
+
+        template<typename K>
         concept StatesGpuMemory = requires { &K::GpuMemoryBytes; };
+
+        // True for a kind that has GPU inputs, outputs or memory. A kind that starts a program which uses the GPU has none
+        // of these: it must state its GpuUsage.
+        template<typename K>
+        constexpr bool TouchesGpu() noexcept
+        {
+            bool touches = StatesGpuMemory<K>;
+
+            for (const Slot& slot : std::span<const Slot>{ K::Slots })
+            {
+                touches = touches || slot.Accepts != ArtifactKind::CpuBytes;
+            }
+
+            for (const Output& output : std::span<const Output>{ K::Outputs })
+            {
+                touches = touches || output.Produces != ArtifactKind::CpuBytes;
+            }
+
+            return touches;
+        }
+
+        template<typename K>
+        constexpr GpuUse GpuUseOf() noexcept
+        {
+            if constexpr (requires { K::GpuUsage; })
+            {
+                return K::GpuUsage;
+            }
+            else
+            {
+                return TouchesGpu<K>() ? GpuUse::CardAndDriver : GpuUse::NoGpu;
+            }
+        }
 
         template<typename K>
         concept StatesRam = requires { &K::RamBytes; };
@@ -180,6 +227,9 @@ namespace cc
         requires detail::SlotsAreWellFormed(std::span<const Slot>{ K::Slots });
         requires detail::OutputsAreWellFormed(std::span<const Output>{ K::Outputs });
         requires (detail::StopUseOf<K>() != StopUse::Invalid);
+        requires (detail::GpuInputUseOf<K>() != GpuInputUse::Invalid);
+        requires (detail::GpuUseOf<K>() != GpuUse::Invalid);
+        requires (!detail::TouchesGpu<K>() || detail::GpuUseOf<K>() != GpuUse::NoGpu);
         requires detail::OutputsFitStore(std::span<const Output>{ K::Outputs }, detail::StoreUseOf<K>());
         requires detail::GpuMemoryIsWellFormed<K>;
         requires detail::RamIsWellFormed<K>;
@@ -208,6 +258,8 @@ namespace cc
         uint32_t Version{ 0 };
         StopUse StopUsage{ StopUse::Invalid };
         StoreUse StoreUsage{ StoreUse::Invalid };
+        GpuInputUse GpuInputUsage{ GpuInputUse::Invalid };
+        GpuUse GpuUsage{ GpuUse::Invalid };
         std::span<const Slot> Slots;
         std::span<const Output> Outputs;
         const void* ParamsType{ nullptr };
@@ -295,6 +347,8 @@ namespace cc
                 .Version = K::Version,
                 .StopUsage = StopUseOf<K>(),
                 .StoreUsage = StoreUseOf<K>(),
+                .GpuInputUsage = GpuInputUseOf<K>(),
+                .GpuUsage = GpuUseOf<K>(),
                 .Slots = std::span<const Slot>{ K::Slots },
                 .Outputs = std::span<const Output>{ K::Outputs },
                 .ParamsType = ParamsTypeIdentity<typename K::Params>(),
@@ -307,6 +361,16 @@ namespace cc
         }
     }
 
+    // The card and the driver that make the GPU results of this session. Any text, as long as another card or driver has
+    // another one.
+    struct GpuIdentity
+    {
+        std::string Card;
+        std::string Driver;
+
+        friend bool operator==(const GpuIdentity&, const GpuIdentity&) = default;
+    };
+
     class KindRegistry
     {
     public:
@@ -314,6 +378,12 @@ namespace cc
         template<Kind K>
         std::expected<KindId, Diagnostic> Register();
 
+        // Call it before Freeze(). RegisterGpuKind() does. The identity is a part of the recipe keys, so it cannot change
+        // in a session.
+        void SetGpuIdentity(GpuIdentity identity);
+        [[nodiscard]] const GpuIdentity& Gpu() const noexcept;
+
+        // Asserts that there is a GpuIdentity if a kind stores results of the GPU on disk.
         void Freeze() noexcept;
         [[nodiscard]] bool IsFrozen() const noexcept;
 
@@ -328,6 +398,7 @@ namespace cc
         std::expected<KindId, Diagnostic> addKind(KindOps ops);
 
         std::vector<KindOps> kinds;
+        GpuIdentity gpu;
         bool frozen{ false };
     };
 

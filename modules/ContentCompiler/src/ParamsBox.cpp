@@ -77,7 +77,19 @@ namespace cc
         return ops->TypeName;
     }
 
+    const foundation::reflect::TypeInfo& ParamsBox::Type() const noexcept
+    {
+        assert(ops != nullptr && "Type needs a box that holds a value");
+
+        return ops->Type();
+    }
+
     const void* ParamsBox::Data() const noexcept
+    {
+        return data;
+    }
+
+    void* ParamsBox::MutableData() noexcept
     {
         return data;
     }

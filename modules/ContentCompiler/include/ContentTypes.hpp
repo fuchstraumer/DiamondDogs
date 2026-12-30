@@ -25,6 +25,26 @@ namespace cc
         Disk,
     };
 
+    // Controls when a consumer with a GPU input starts. Submitted (default) starts once the GPU has the work
+    // (readers synchronize on the GPU); Recorded starts in the same Tick for kinds sharing a GpuBatch.
+    enum class GpuInputUse : uint8_t
+    {
+        Invalid = 0,
+        Submitted,
+        Recorded,
+    };
+
+    // Controls which parts of GpuIdentity are hashed into the recipe key. Different GPU models never share keys;
+    // CardAndDriver (default for GPU kinds) also invalidates keys across driver updates.
+    enum class GpuUse : uint8_t
+    {
+        Invalid = 0,
+        NoGpu,
+        CardAndDriver,
+        // For long simulations where a driver change yields a different valid result rather than a more correct one.
+        CardOnly,
+    };
+
     enum class ArtifactKind : uint8_t
     {
         Invalid = 0,
@@ -48,9 +68,11 @@ namespace cc
         friend constexpr auto operator<=>(const KindId&, const KindId&) noexcept = default;
     };
 
+    // Generational handle into RecipeTable (Value 0 is invalid). Reused slots increment Generation so stale IDs fail.
     struct RecipeId
     {
         uint32_t Value{ 0 };
+        uint32_t Generation{ 0 };
 
         friend constexpr bool operator==(const RecipeId&, const RecipeId&) noexcept = default;
         friend constexpr auto operator<=>(const RecipeId&, const RecipeId&) noexcept = default;
@@ -66,7 +88,7 @@ namespace cc
         std::string_view Name;
         SlotUse Use{ SlotUse::Invalid };
         ArtifactKind Accepts{ ArtifactKind::Invalid };
-        // What the bytes are, from general to exact: "Field2D/HeightM". Empty means unchecked. See PayloadsFit().
+        // Hierarchical payload tag from general layout to semantic quantity (e.g., "Field2D/HeightM"). Empty is unchecked.
         std::string_view Payload{};
     };
 
@@ -77,8 +99,8 @@ namespace cc
         std::string_view Payload{};
     };
 
-    // Returns true if the tags are equal, or if one is the start of the other in whole parts. So a tag that says less
-    // fits, in both directions: "Field2D" fits "Field2D/HeightM", and "Field2D/TempC" does not.
+    // Returns true if tags match or one is a whole-segment prefix of the other (e.g., "Field2D" fits "Field2D/HeightM",
+    // while "Field2D/TempC" does not). Empty tags match anything.
     [[nodiscard]] constexpr bool PayloadsFit(std::string_view produced, std::string_view accepted) noexcept
     {
         const std::string_view shorter = produced.size() < accepted.size() ? produced : accepted;

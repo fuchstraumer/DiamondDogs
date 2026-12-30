@@ -4,6 +4,7 @@
 #include "content/CanonicalSink.hpp"
 #include "content/Encode.hpp"
 #include "reflect/Describe.hpp"
+#include "reflect/TypeInfo.hpp"
 #include <optional>
 #include <string>
 #include <string_view>
@@ -33,6 +34,7 @@ namespace cc
         void (*Destroy)(void* params) noexcept { nullptr };
         void (*Encode)(const void* params, foundation::content::CanonicalSink& sink){ nullptr };
         std::optional<std::string> (*FindNaN)(const void* params){ nullptr };
+        foundation::reflect::TypeInfoGetter Type{ nullptr };
     };
 
     namespace detail
@@ -70,6 +72,7 @@ namespace cc
             &DestroyParams<P>,
             &EncodeParams<P>,
             &FindNaNInParams<P>,
+            &foundation::reflect::GetTypeInfo<P>,
         };
     }
 
@@ -92,7 +95,12 @@ namespace cc
         [[nodiscard]] const void* TypeIdentity() const noexcept;
         [[nodiscard]] std::string_view TypeName() const noexcept;
 
+        // The table of the value, for code that reads or writes it by path. The box must not be empty.
+        [[nodiscard]] const foundation::reflect::TypeInfo& Type() const noexcept;
+
         [[nodiscard]] const void* Data() const noexcept;
+        // Boxes never share a value, so a write here changes this box only. Copy a box to edit it.
+        [[nodiscard]] void* MutableData() noexcept;
 
         template<typename P>
         [[nodiscard]] const P* As() const noexcept;

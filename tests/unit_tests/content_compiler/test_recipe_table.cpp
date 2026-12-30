@@ -25,6 +25,12 @@ namespace
                                                 const P& params,
                                                 std::span<const foundation::content::RecipeInput> inputs);
 
+    // The same for a kind that uses the GPU: its key ends with the card and the driver.
+    template<typename P>
+    foundation::content::RecipeKey GpuReferenceKey(std::string_view kind, uint32_t version, const P& params,
+                                                   std::span<const foundation::content::RecipeInput> inputs,
+                                                   const cc::GpuIdentity& gpu);
+
     cc::RecipeId InternOrFail(cc::RecipeTable& table, const cc::KindRegistry& registry, std::string_view kind_name,
                               const cc::ParamsBox& params,
                               std::span<const cc::RecipeInputRef> inputs);
@@ -132,7 +138,7 @@ TEST(RecipeTableTest, KeyOfARecipeThatReadsANonFirstOutputEqualsTheTypedKey)
         InternOrFail(table, registry, "test.Sharpen", cc::ParamsBox::Make(sharpenParams), inputs);
 
     const foundation::content::RecipeKey multiKey =
-        ReferenceKey("test.Multi", 1, multiParams, {});
+        GpuReferenceKey("test.Multi", 1, multiParams, {}, registry.Gpu());
 
     const std::array<foundation::content::RecipeInput, 1> referenceInputs
     {
@@ -140,7 +146,7 @@ TEST(RecipeTableTest, KeyOfARecipeThatReadsANonFirstOutputEqualsTheTypedKey)
     };
 
     EXPECT_EQ(table.Get(sharpen).Key,
-              ReferenceKey("test.Sharpen", 1, sharpenParams, referenceInputs));
+              GpuReferenceKey("test.Sharpen", 1, sharpenParams, referenceInputs, registry.Gpu()));
     EXPECT_EQ(table.Get(sharpen).Inputs[0].Output, 1);
 }
 
@@ -302,6 +308,22 @@ namespace
         }
 
         return *key;
+    }
+
+    template<typename P>
+    foundation::content::RecipeKey GpuReferenceKey(std::string_view kind, uint32_t version, const P& params,
+                                                   std::span<const foundation::content::RecipeInput> inputs,
+                                                   const cc::GpuIdentity& gpu)
+    {
+        foundation::content::HashSink sink;
+        foundation::content::detail::BeginRecipeKey(sink, kind, version);
+        foundation::content::Encode(params, sink);
+        foundation::content::detail::AppendRecipeInputs(sink, inputs);
+        sink.WriteString("dd.gpu");
+        sink.WriteString(gpu.Card);
+        sink.WriteString(gpu.Driver);
+
+        return foundation::content::detail::FinishRecipeKey(sink);
     }
 
     cc::RecipeId InternOrFail(cc::RecipeTable& table, const cc::KindRegistry& registry, std::string_view kind_name,

@@ -21,7 +21,7 @@ one of 2026-12-22 noon: `build/planetgen_captures/premerge_backup/`). Shared thr
   Other sessions share this checkout: leave their files. Message them only when she asks; the one exception is the mailbox to Neon.
   The Loom and RhiResources agents build in the same tree: check that no other ninja runs before a build.
 - **SIMD policy (new, in the style file, "Non-Negotiable"):** new CPU math loops use the wide types of `foundation/include/math`; name the letter of the exception when a loop stays scalar. The large SIMD pass (`docs/simd-audit-2026-12-23.md`) comes later, on her word.
-- **Style:** ASD-STE100. No default arguments. Tell her before any lock. Name multi-line lambdas. Explanations go in READMEs.
+- **Style:** ASD-STE100 lite (see `.github/copilot-instructions.md` and `CLAUDE.md`). No default arguments. Tell her before any lock. Name multi-line lambdas. Explanations go in READMEs.
   Subagents only when she asks. Her containers where they fit: `DenseHashMap`, `SmallVector` (foundation/include/containers).
 - **Reporting:** straight, with numbers, my errors included. Look at maps, not only numbers, and send her images. Every answer goes in the
   final message. Stop and ask at modelling forks, with a pick.

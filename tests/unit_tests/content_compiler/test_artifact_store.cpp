@@ -13,7 +13,11 @@
 #include "RecipeTable.hpp"
 #include "async/Scheduler.hpp"
 #include "async/Task.hpp"
+#include "async/Yield.hpp"
 #include "content/Key.hpp"
+#ifdef _WIN32
+#include "io/FileStorage.hpp"
+#endif
 #include "system/MemoryInfo.hpp"
 
 #ifndef __EMSCRIPTEN__
@@ -26,12 +30,14 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <expected>
 #include <filesystem>
 #include <fstream>
 #include <ios>
 #include <iterator>
 #include <latch>
 #include <memory>
+#include <optional>
 #include <random>
 #include <span>
 #include <string>
@@ -52,6 +58,8 @@ namespace
     constexpr uint64_t k_MoreThanAnyDisk = 1ull << 62;
 
     int32_t g_StoredRuns{ 0 };
+    // One Tick between the start and the end of a stored run. Each session resets it.
+    bool g_StoredRunYields{ false };
 
     // exec.Offset that is stored on disk. A negative delta fails.
     struct StoredOffsetKind
@@ -125,6 +133,7 @@ namespace
         std::array<cc::RecipeId, 4> Steps;
 
         cc::RecipeTable Recipes;
+        cc::IngestResult OpenGraph;
         std::unique_ptr<cc::ArtifactStore> Store;
         foundation::Scheduler Scheduler;
         std::unique_ptr<cc::Executor> Executor;
@@ -288,6 +297,157 @@ TEST_F(ArtifactStoreTest, ANamedResultIsNeverDeletedAndDoesNotCount)
     EXPECT_THAT(StoredNumbers(), IsEmpty());
 }
 
+TEST_F(ArtifactStoreTest, TheFolderIsListedOnceAlsoWhenEachWriteDeletesAnOldResult)
+{
+    constexpr uint64_t k_FirstNumber = 100;
+    constexpr uint64_t k_Writes = 100;
+    const std::unique_ptr<cc::ArtifactStore> store = OpenStore(50'000);
+    StoreOne(*store, 1, 10'000);
+    ASSERT_EQ(store->AddName("home", KeyOf(1)), cc::StoreError::Success);
+
+    for (uint64_t number = k_FirstNumber; number < k_FirstNumber + k_Writes; ++number)
+    {
+        StoreOne(*store, number, 10'000);
+    }
+
+    EXPECT_GT(store->Counts().Deleted, 90);
+    EXPECT_EQ(store->Counts().FolderScans, 1);
+    EXPECT_TRUE(std::filesystem::exists(EntryPath(KeyOf(1))));
+}
+
+TEST_F(ArtifactStoreTest, WritingAResultAgainDoesNotCountItTwice)
+{
+    const std::unique_ptr<cc::ArtifactStore> store = OpenStore(25'000);
+    StoreOne(*store, 1, 10'000);
+
+    for (int32_t repeat = 0; repeat < 5; ++repeat)
+    {
+        StoreOne(*store, 2, 10'000);
+    }
+
+    EXPECT_THAT(StoredNumbers(), ElementsAre(1u, 2u));
+
+    // a result with a name does not count, also when it is written again
+    ASSERT_EQ(store->AddName("home", KeyOf(1)), cc::StoreError::Success);
+    StoreOne(*store, 1, 10'000);
+    StoreOne(*store, 3, 10'000);
+    EXPECT_THAT(StoredNumbers(), ElementsAre(1u, 2u, 3u));
+}
+
+TEST_F(ArtifactStoreTest, ARemovedNameMakesItsResultDeletableAgain)
+{
+    const std::unique_ptr<cc::ArtifactStore> store = OpenStore(15'000);
+    StoreOne(*store, 1, 10'000);
+    ASSERT_EQ(store->AddName("home", KeyOf(1)), cc::StoreError::Success);
+    ASSERT_EQ(store->RemoveName("home"), cc::StoreError::Success);
+
+    StoreOne(*store, 2, 10'000);
+
+    EXPECT_THAT(StoredNumbers(), ElementsAre(2u));
+}
+
+// Two programs with one folder.
+TEST_F(ArtifactStoreTest, ASecondStoreCanNameDeleteAndAddResults)
+{
+    const std::unique_ptr<cc::ArtifactStore> store = OpenStore(25'000);
+    StoreOne(*store, 1, 10'000);
+    StoreOne(*store, 2, 10'000);
+    const std::unique_ptr<cc::ArtifactStore> other = OpenStore(k_NoLimit);
+
+    // the name is newer than the index of the first store
+    ASSERT_EQ(other->AddName("home", KeyOf(1)), cc::StoreError::Success);
+    StoreOne(*store, 3, 10'000);
+    EXPECT_THAT(StoredNumbers(), ElementsAre(1u, 2u, 3u));
+
+    // a result that is gone is a miss, and its bytes no longer count, so the older one can stay
+    ASSERT_TRUE(std::filesystem::remove(EntryPath(KeyOf(3))));
+    EXPECT_EQ(store->Load(KeyOf(3), BytesOf("the recipe"), 1).error(), cc::StoreError::Missing);
+    StoreOne(*store, 4, 10'000);
+    EXPECT_THAT(StoredNumbers(), ElementsAre(1u, 2u, 4u));
+
+    // a result that the other one wrote counts from the first load
+    StoreOne(*other, 5, 10'000);
+    ASSERT_TRUE(store->Load(KeyOf(5), BytesOf("the recipe"), 1).has_value());
+    StoreOne(*store, 6, 10'000);
+    EXPECT_THAT(StoredNumbers(), ElementsAre(1u, 5u, 6u));
+
+    // the oldest one is gone and nobody noticed: its space is free, and nothing else is deleted for it
+    ASSERT_TRUE(std::filesystem::remove(EntryPath(KeyOf(5))));
+    const int32_t deletedBefore = store->Counts().Deleted;
+    StoreOne(*store, 7, 10'000);
+    EXPECT_THAT(StoredNumbers(), ElementsAre(1u, 6u, 7u));
+    EXPECT_EQ(store->Counts().Deleted, deletedBefore);
+}
+
+TEST_F(ArtifactStoreTest, MakingRoomRespectsANameThatAnotherStoreGave)
+{
+    const std::unique_ptr<cc::ArtifactStore> store = OpenStoreWithReserve(100'000);
+    StoreOne(*store, 1, 10'000);
+    StoreOne(*store, 2, 10'000);
+    const std::unique_ptr<cc::ArtifactStore> other = OpenStore(k_NoLimit);
+    ASSERT_EQ(other->AddName("home", KeyOf(1)), cc::StoreError::Success);
+    const cc::Artifact output = ArtifactOf(std::vector<std::byte>(10'000));
+    const std::array<const cc::Artifact*, 1> outputs{ &output };
+    const std::vector<std::byte> recipe = BytesOf("the recipe");
+
+    EXPECT_EQ(store->MakeRoomFor({ .Key = KeyOf(3), .Recipe = recipe, .Outputs = outputs }, 110'000),
+              cc::StoreError::Success);
+    EXPECT_THAT(StoredNumbers(), ElementsAre(1u));
+}
+
+TEST_F(ArtifactStoreTest, TheNextSessionKnowsWhichResultWasUsedLast)
+{
+    {
+        const std::unique_ptr<cc::ArtifactStore> store = OpenStore(k_NoLimit);
+        StoreOne(*store, 1, 10'000);
+        StoreOne(*store, 2, 10'000);
+        StoreOne(*store, 3, 10'000);
+        ASSERT_TRUE(store->Load(KeyOf(1), BytesOf("the recipe"), 1).has_value());
+    }
+
+    OpenStore(25'000);
+    EXPECT_THAT(StoredNumbers(), ElementsAre(1u, 3u));
+}
+
+#ifdef _WIN32
+TEST_F(ArtifactStoreTest, ALargeResultIsCompressedAndTheLimitCountsItsBytesOnTheDisk)
+{
+    constexpr size_t k_Bytes = 1'000'000;
+    const std::vector<std::byte> recipe = BytesOf("the recipe");
+    const std::unique_ptr<cc::ArtifactStore> store = OpenStore(2 * k_Bytes);
+
+    for (const uint64_t number : { 1, 2, 3, 4 })
+    {
+        StoreOne(*store, number, k_Bytes);
+    }
+
+    const std::optional<uint64_t> onDisk = foundation::io::SizeOnDisk(EntryPath(KeyOf(1)));
+    ASSERT_TRUE(onDisk.has_value());
+
+    if (*onDisk >= k_Bytes)
+    {
+        GTEST_SKIP() << "the volume of the temporary folder cannot compress";
+    }
+
+    // four plain ones would be over the limit
+    EXPECT_THAT(StoredNumbers(), ElementsAre(1u, 2u, 3u, 4u));
+    EXPECT_EQ(store->Verify(KeyOf(1)), cc::StoreError::Success);
+    const cc::StoreResult<std::vector<cc::Artifact>> loaded = store->Load(KeyOf(1), recipe, 1);
+    ASSERT_TRUE(loaded.has_value());
+    EXPECT_EQ(std::ranges::count(loaded->front().ReadBytes(), std::byte{ 3 }), std::ptrdiff_t{ k_Bytes });
+}
+
+TEST_F(ArtifactStoreTest, AStoreCanLeaveItsResultsPlain)
+{
+    constexpr size_t k_Bytes = 1'000'000;
+    auto store = cc::ArtifactStore::Open(cc::StoreOptions{ .Folder = folder, .CompressFiles = false, .Origin = "test" });
+    ASSERT_TRUE(store.has_value());
+    StoreOne(**store, 1, k_Bytes);
+
+    EXPECT_GE(foundation::io::SizeOnDisk(EntryPath(KeyOf(1))).value_or(0), k_Bytes);
+}
+#endif
+
 TEST_F(ArtifactStoreTest, ANameIsNeverTakenFromAnotherResult)
 {
     const std::unique_ptr<cc::ArtifactStore> store = OpenStore(k_NoLimit);
@@ -316,7 +476,8 @@ TEST_F(ArtifactStoreTest, NothingIsDeletedWhileANameCannotBeRead)
         StoreOne(*store, 1, 10);
     }
 
-    std::ofstream{ folder / "name-broken.txt" } << "not a key";
+    std::filesystem::create_directories(folder / "names");
+    std::ofstream{ folder / "names" / "name-broken.txt" } << "not a key";
     const std::unique_ptr<cc::ArtifactStore> store = OpenStore(0);
 
     EXPECT_THAT(StoredNumbers(), ElementsAre(1u));
@@ -520,6 +681,64 @@ TEST_F(ArtifactStoreTest, ACommittedResultOnDiskLeavesRamAndComesBackWithoutARun
     EXPECT_EQ(session.Store->Counts().Writes, 1);
 }
 
+TEST_F(ArtifactStoreTest, ACommitIsSavedAlsoIfItsGraphIsClosedDuringTheRun)
+{
+    Session session{ OpenStore(k_NoLimit) };
+    g_StoredRunYields = true;
+
+    {
+        cc::Root root{ *session.Executor };
+        root.Retarget(session.Stored, cc::Transience::Committed);
+        session.Scheduler.Tick();
+        ASSERT_EQ(g_StoredRuns, 1);
+        ASSERT_FALSE(session.Executor->Idle());
+    }
+
+    session.OpenGraph = cc::IngestResult{};
+    session.TickUntilIdle();
+
+    EXPECT_EQ(session.Store->Counts().Writes, 1);
+}
+
+TEST_F(ArtifactStoreTest, ATakenResultThatIsOnDiskIsLoadedAgainWithoutARun)
+{
+    Session session{ OpenStore(k_NoLimit) };
+    cc::Root root{ *session.Executor };
+    root.Retarget(session.Stored, cc::Transience::Committed);
+    session.TickUntilIdle();
+    ASSERT_EQ(session.Store->Counts().Writes, 1);
+
+    std::expected<cc::TakenResult, cc::TakeError> taken = root.Take();
+    ASSERT_TRUE(taken.has_value());
+    EXPECT_EQ(taken->CopiedBytes, 0u);
+
+    // the second time it is a mapped file, which is shared and never copied
+    root.Retarget(session.Stored, cc::Transience::Transient);
+    taken = root.Take();
+    ASSERT_TRUE(taken.has_value());
+    EXPECT_FALSE(taken->Outputs[0].Mapped.empty());
+    EXPECT_EQ(taken->CopiedBytes, 0u);
+    EXPECT_EQ(cctest::FloatOf(taken->Outputs[0]), 11.0f);
+    EXPECT_EQ(g_StoredRuns, 1);
+}
+
+// Moving it out would lose a run that can take hours: the disk does not have it yet.
+TEST_F(ArtifactStoreTest, AResultThatIsNotSavedYetIsCopiedAndTheNextCommitSavesIt)
+{
+    Session session{ OpenStore(k_NoLimit) };
+    cc::Root root{ *session.Executor };
+    root.Retarget(session.Stored, cc::Transience::Transient);
+    session.TickUntilIdle();
+
+    const std::expected<cc::TakenResult, cc::TakeError> taken = root.Take();
+
+    ASSERT_TRUE(taken.has_value());
+    EXPECT_EQ(taken->CopiedBytes, sizeof(float));
+    EXPECT_EQ(session.Show(session.Stored, cc::Transience::Committed), 11.0f);
+    EXPECT_EQ(g_StoredRuns, 1);
+    EXPECT_EQ(session.Store->Counts().Writes, 1);
+}
+
 TEST_F(ArtifactStoreTest, AResultThatNobodyWantsLeavesRamWhenItsWriteEnds)
 {
     Session session{ OpenStore(k_NoLimit) };
@@ -640,6 +859,30 @@ TEST_F(ArtifactStoreTest, AResultThatCannotBeWrittenDoesNotPushOutTheOthers)
 }
 
 #ifndef __EMSCRIPTEN__
+TEST_F(ArtifactStoreTest, AResultThatIsTakenDuringItsWriteIsCopied)
+{
+    Session session{ OpenStore(k_NoLimit) };
+    foundation::WorkerThreads workers{ session.Scheduler, 1 };
+    session.Executor->UseWorkers(workers);
+    cc::Root root{ *session.Executor };
+    root.Retarget(session.Stored, cc::Transience::Committed);
+
+    while (root.View().Stale)
+    {
+        session.Scheduler.Tick();
+    }
+
+    ASSERT_FALSE(session.Executor->Idle());
+    const std::expected<cc::TakenResult, cc::TakeError> taken = root.Take();
+
+    ASSERT_TRUE(taken.has_value());
+    EXPECT_EQ(taken->CopiedBytes, sizeof(float));
+    session.TickUntilIdle();
+    EXPECT_EQ(session.Store->Counts().Writes, 1);
+    EXPECT_EQ(session.Store->Verify(session.Recipes.Get(session.Stored).Key), cc::StoreError::Success);
+    session.Scheduler.Tick();
+}
+
 TEST_F(ArtifactStoreTest, AResultThatIsWantedDuringItsWriteStays)
 {
     Session session{ OpenStore(k_NoLimit) };
@@ -785,6 +1028,11 @@ namespace
     {
         ++g_StoredRuns;
 
+        if (g_StoredRunYields)
+        {
+            co_await foundation::Yield();
+        }
+
         if (params.Delta < 0.0f)
         {
             co_return cc::KindResult{ .Status = cc::KindStatus::Failed };
@@ -882,6 +1130,7 @@ namespace
     Session::Session(std::unique_ptr<cc::ArtifactStore> artifact_store) : Store{ std::move(artifact_store) }
     {
         g_StoredRuns = 0;
+        g_StoredRunYields = false;
         cctest::ResetRuns();
         const bool allRegistered = registry.Register<cctest::NumberKind>().has_value() &&
                                    registry.Register<cctest::OffsetKind>().has_value() &&
@@ -933,6 +1182,7 @@ namespace
             std::abort();
         }
 
+        OpenGraph = *ingest;
         const std::vector<cc::RecipeId>& ids = ingest->NodeRecipes;
         Stored = ids[stored];
         After = ids[after];

@@ -4,6 +4,8 @@
 #include "ParamsBox.hpp"
 #include "content/BytesSink.hpp"
 #include "content/Encode.hpp"
+#include "reflect/TypeInfo.hpp"
+#include "reflect/ValueAccess.hpp"
 
 #include <cmath>
 #include <cstddef>
@@ -51,6 +53,21 @@ TEST(ParamsBoxTest, TheTypeIdentityTellsTwoTypesApart)
     EXPECT_EQ(scale.TypeIdentity(), otherScale.TypeIdentity());
     EXPECT_EQ(scale.TypeIdentity(), cc::ParamsTypeIdentity<cctest::ScaleParams>());
     EXPECT_EQ(scale.As<cctest::BlendParams>(), nullptr);
+}
+
+TEST(ParamsBoxTest, ACopyCanBeWrittenThroughItsTypeTable)
+{
+    const cc::ParamsBox original = cc::ParamsBox::Make(cctest::ScaleParams{ 1.0f });
+    cc::ParamsBox edited = original;
+
+    ASSERT_EQ(edited.Type().Kind, foundation::reflect::TypeKind::Struct);
+    EXPECT_EQ(edited.Type().Name, "ScaleParams");
+    const foundation::reflect::PathResult result =
+        foundation::reflect::SetValue(edited.Type(), edited.MutableData(), "Factor", 4.0);
+
+    EXPECT_TRUE(result.Succeeded());
+    EXPECT_EQ(edited.As<cctest::ScaleParams>()->Factor, 4.0f);
+    EXPECT_EQ(original.As<cctest::ScaleParams>()->Factor, 1.0f);
 }
 
 TEST(ParamsBoxTest, ACopyIsIndependentOfTheOriginal)

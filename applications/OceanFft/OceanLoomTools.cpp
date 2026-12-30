@@ -1,5 +1,7 @@
 #include "OceanLoomTools.hpp"
 #include "ArcballCamera.hpp"
+#include "OceanAmbiance.hpp"
+#include "OceanAmbiance.reflect.hpp"
 #include "CommandBuffer.hpp"
 #include "CompiledGraph.hpp"
 #include "Declarations.hpp"
@@ -48,6 +50,7 @@
 #include <chrono>
 #include <cstdint>
 #include <deque>
+#include <expected>
 #include <filesystem>
 #include <format>
 #include <iostream>
@@ -80,6 +83,7 @@ namespace ocean_loom
         constexpr std::string_view k_SettingsObject{ "ocean.settings" };
         constexpr std::string_view k_SeaObject{ "ocean.sea" };
         constexpr std::string_view k_ExposureObject{ "ocean.exposure" };
+        constexpr std::string_view k_AudioObject{ "audio.settings" };
 
 #ifdef NDEBUG
         constexpr bool k_OptimizedBuild = true;
@@ -456,6 +460,19 @@ namespace ocean_loom
             std::string Atmosphere;
             std::string Ssr;
             std::string Choices;
+        };
+
+        struct AudioPlayParams
+        {
+            std::string File;
+            float VolumeDb{ -12.0f };
+            int32_t FadeInMilliseconds{ 0 };
+        };
+
+        struct AudioPlayReply
+        {
+            double Seconds{ 0.0 };
+            int32_t Voice{ -1 };
         };
 
         struct FrameTimingsParams
@@ -861,6 +878,43 @@ struct foundation::reflect::Describe<ocean_loom::DebugViewReply>
 };
 
 template<>
+struct foundation::reflect::Describe<ocean_loom::AudioPlayParams>
+{
+    using T = ocean_loom::AudioPlayParams;
+
+    static constexpr std::string_view Name{ "ocean.AudioPlayParams" };
+    static constexpr std::tuple Fields
+    {
+        Field<T, std::string>{ "File", &T::File, { .Doc = "A WAV, FLAC or MP3 file on this machine", .Required = true } },
+        Field<T, float>
+        {
+            "VolumeDb",
+            &T::VolumeDb,
+            { .Unit = "dB", .Range = FieldRange{ ocean_loom::k_MinVolumeDb, ocean_loom::k_MaxVolumeDb } },
+        },
+        Field<T, int32_t>
+        {
+            "FadeInMilliseconds",
+            &T::FadeInMilliseconds,
+            { .Unit = "ms", .Range = FieldRange{ 0.0, 60000.0 } },
+        },
+    };
+};
+
+template<>
+struct foundation::reflect::Describe<ocean_loom::AudioPlayReply>
+{
+    using T = ocean_loom::AudioPlayReply;
+
+    static constexpr std::string_view Name{ "ocean.AudioPlayReply" };
+    static constexpr std::tuple Fields
+    {
+        Field<T, double>{ "Seconds", &T::Seconds, { .Unit = "s" } },
+        Field<T, int32_t>{ "Voice", &T::Voice },
+    };
+};
+
+template<>
 struct foundation::reflect::Describe<ocean_loom::FrameTimingsParams>
 {
     using T = ocean_loom::FrameTimingsParams;
@@ -1218,6 +1272,34 @@ namespace ocean_loom
             State& Host;
         };
 
+        struct AudioPlayCommand
+        {
+            static constexpr std::string_view Name{ "audio.play" };
+            static constexpr std::string_view Doc{ "Plays a sound file once over the ambiance layers. The output must run (--ambiance)." };
+            using Params = AudioPlayParams;
+            using Reply = AudioPlayReply;
+
+            void Run(const Params& params, agent::ReplyToken<Reply> token)
+            {
+                const std::expected<StartedOneShot, std::string> started = Host.AmbianceOutput.PlayOnce(OneShotRequest
+                {
+                    .File = std::filesystem::path{ params.File },
+                    .VolumeDb = params.VolumeDb,
+                    .FadeInMilliseconds = params.FadeInMilliseconds,
+                });
+
+                if (!started.has_value())
+                {
+                    token.Fail(started.error());
+                    return;
+                }
+
+                token.Complete(AudioPlayReply{ .Seconds = started->Seconds, .Voice = started->Voice.Index });
+            }
+
+            State& Host;
+        };
+
         struct AppQuitCommand
         {
             static constexpr std::string_view Name{ "app.quit" };
@@ -1401,6 +1483,7 @@ namespace ocean_loom
             Clock{ context.Clock },
             Camera{ context.Camera },
             Exposure{ context.Exposure },
+            AmbianceOutput{ context.AmbianceOutput },
             ToolPort{ context.ToolPort },
             Validation{ context.Validation },
             CameraGet{ *this },
@@ -1413,6 +1496,7 @@ namespace ocean_loom
             FrameStep{ *this },
             FrameRepeatable{ *this },
             DebugView{ *this },
+            AudioPlay{ *this },
             AppQuit{ *this },
             CaptureScreen{ *this },
             CaptureRegion{ *this },
@@ -1441,6 +1525,8 @@ namespace ocean_loom
                 Registry.AddObject(k_SettingsObject, Settings, settingsChanged),
                 Registry.AddObject(k_SeaObject, Settings.Sea.State, seaChanged),
                 Registry.AddObject(k_ExposureObject, Exposure, exposureChanged),
+                // the frame loop applies the ambiance settings every frame, so a write needs no callback
+                Registry.AddObject(k_AudioObject, context.Ambiance),
                 Registry.AddCommand(CameraGet),
                 Registry.AddCommand(CameraSet),
                 Registry.AddCommand(CameraLookAt),
@@ -1451,6 +1537,7 @@ namespace ocean_loom
                 Registry.AddCommand(FrameStep),
                 Registry.AddCommand(FrameRepeatable),
                 Registry.AddCommand(DebugView),
+                Registry.AddCommand(AudioPlay),
                 Registry.AddCommand(AppQuit),
                 Registry.AddCommand(CaptureScreen),
                 Registry.AddCommand(CaptureRegion),
@@ -2159,6 +2246,7 @@ namespace ocean_loom
         ocean::OceanClock& Clock;
         ArcballCamera& Camera;
         ExposureToolSettings& Exposure;
+        OceanAmbiance& AmbianceOutput;
         std::optional<int32_t> ToolPort;
         ValidationMode Validation{ ValidationMode::Enabled };
 
@@ -2193,6 +2281,7 @@ namespace ocean_loom
         FrameStepCommand FrameStep;
         FrameRepeatableCommand FrameRepeatable;
         DebugViewCommand DebugView;
+        AudioPlayCommand AudioPlay;
         AppQuitCommand AppQuit;
         CaptureScreenCommand CaptureScreen;
         CaptureRegionCommand CaptureRegion;

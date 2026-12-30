@@ -5,3 +5,7 @@ ADD_SUBDIRECTORY(ContentCooker)
 ADD_SUBDIRECTORY(PlanetGen)
 # the planet viewer: planet data in, render output out (infrastructure only for now)
 ADD_SUBDIRECTORY(PlanetView)
+# the noise graph editor
+ADD_SUBDIRECTORY(NoiseLab)
+# the Verity offline asset CLI (zero RHI)
+ADD_SUBDIRECTORY(VerityCli)

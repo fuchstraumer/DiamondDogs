@@ -45,6 +45,14 @@ namespace cc::gpufield
         return std::array{ GpuImageShape{ .Width = params.Width, .Height = params.Height } };
     }
 
+    uint64_t ConstKind::GpuMemoryBytes(const Params& params, const Inputs&)
+    {
+        const uint64_t sampleCount = static_cast<uint64_t>(params.Width) * params.Height;
+
+        // OutputShapes() refuses a larger field, and the byte size of one could wrap
+        return sampleCount > field::k_MaxSampleCount ? 0 : sampleCount * sizeof(float);
+    }
+
     foundation::Task<KindResult> ConstKind::Run(const Params& params, Inputs inputs, Context& context)
     {
         return GpuRun<ConstKind>(params, inputs, context);
@@ -59,6 +67,11 @@ namespace cc::gpufield
         const Params&, std::span<const GpuImageShape> inputs)
     {
         return std::array{ inputs[0] };
+    }
+
+    uint64_t ScaleBiasKind::GpuMemoryBytes(const Params&, const Inputs& inputs)
+    {
+        return inputs.Get(0).GpuByteSize;
     }
 
     foundation::Task<KindResult> ScaleBiasKind::Run(const Params& params, Inputs inputs, Context& context)
@@ -84,6 +97,11 @@ namespace cc::gpufield
         }
 
         return std::array{ left };
+    }
+
+    uint64_t AddKind::GpuMemoryBytes(const Params&, const Inputs& inputs)
+    {
+        return inputs.Get(0).GpuByteSize;
     }
 
     foundation::Task<KindResult> AddKind::Run(const Params& params, Inputs inputs, Context& context)

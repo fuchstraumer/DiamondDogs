@@ -4,6 +4,7 @@ set(PLATFORM_SYSTEM_TEST_SOURCES
     TestMain.cpp
     TestPlatformSystem.cpp
     TestSwapchain.cpp
+    TestFileDialog.cpp
     TestGlfwInput.cpp
     TestEdidRange.cpp)
 

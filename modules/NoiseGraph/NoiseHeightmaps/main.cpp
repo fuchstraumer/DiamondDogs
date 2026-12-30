@@ -92,8 +92,9 @@ namespace
         std::string_view FieldMember;
     };
 
-    constexpr KernelName k_FractalKernel{ "NoiseKernels", { "NoiseFractalCS" }, "gFractalNode", "fractal" };
-    constexpr KernelName k_WarpStudyKernel{ "NoiseWarpStudy", { "WarpJacobianCS" }, "gFractalNode", "fractal" };
+    // the module of a fractal kernel depends on the rule of the sample: see ModuleOf()
+    constexpr KernelName k_FractalKernel{ "", { "NoiseFractalCS" }, "gFractalNode", "fractal" };
+    constexpr KernelName k_WarpStudyKernel{ "", { "WarpJacobianCS" }, "gFractalNode", "fractal" };
     constexpr KernelName k_CellularKernel{ "NoiseCellularKernels", { "NoiseCellularCS" }, "gCellularNode", "cellular" };
 
     // the cellular samples render at this size directly, with no downsample
@@ -221,6 +222,7 @@ namespace
                            RuleParameter{ "minkowskiExponent", 2.0f }, RuleParameter{ "output", 5.0f } }, 5 },
     };
 
+    [[nodiscard]] std::string ModuleOf(const KernelName& kernel, const HeightmapSample& sample);
     [[nodiscard]] std::optional<std::vector<Element>> RenderArea(rhi::RhiSystem& rhi_system,
                                                                  ResourceContext& resources,
                                                                  const KernelName& kernel,
@@ -448,6 +450,11 @@ namespace
         return result.Succeeded();
     }
 
+    std::string ModuleOf(const KernelName& kernel, const HeightmapSample& sample)
+    {
+        return kernel.Module.empty() ? std::format("NoiseFractal{}Kernels", sample.Rule) : std::string{ kernel.Module };
+    }
+
     std::optional<std::vector<Element>> RenderArea(rhi::RhiSystem& rhi_system,
                                                    ResourceContext& resources,
                                                    const KernelName& kernel,
@@ -455,13 +462,14 @@ namespace
                                                    const HeightmapSample& sample,
                                                    const GridArea& area)
     {
+        const std::string module = ModuleOf(kernel, sample);
         rhi::Device& device = *rhi_system.GetDevice();
         const VkDevice vkDevice = device.Handle().As<VkDevice>();
-        rhi::ShaderLibraryResult<const lodestone::ManifestIndex*> index = library.ModuleIndex(kernel.Module);
+        rhi::ShaderLibraryResult<const lodestone::ManifestIndex*> index = library.ModuleIndex(module);
 
         if (!index.has_value())
         {
-            std::cerr << std::format("[{}] module {} not found: {}\n", sample.Name, kernel.Module, rhi::ToString(index.error()));
+            std::cerr << std::format("[{}] module {} not found: {}\n", sample.Name, module, rhi::ToString(index.error()));
             return std::nullopt;
         }
 
@@ -470,7 +478,6 @@ namespace
             ? (*index)->Query().SingleFor(kernel.EntryPoints)
             : (*index)->Query()
                   .Where("BASIS", lodestone::AxisValueDomain::Type, sample.Basis)
-                  .Where("RULE", lodestone::AxisValueDomain::Type, sample.Rule)
                   .SingleFor(kernel.EntryPoints);
 
         if (!variant.has_value())
@@ -515,7 +522,7 @@ namespace
         }
 
         rhi::ShaderLibraryResult<std::unique_ptr<rhi::ManifestProgram>> program =
-            library.CreateProgram(device.Handle(), kernel.Module, *variant, kernel.EntryPoints);
+            library.CreateProgram(device.Handle(), module, *variant, kernel.EntryPoints);
 
         if (!program.has_value())
         {
