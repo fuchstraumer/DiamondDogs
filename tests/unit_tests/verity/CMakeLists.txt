@@ -10,6 +10,10 @@ set(VERITY_TEST_SOURCES
     test_asset_index.cpp
     test_verity_assets.cpp
     test_verity_cli.cpp
+    test_proposal_state.cpp
+    test_snapshot_epoch.cpp
+    test_proposal_apply.cpp
+    test_committer.cpp
 )
 
 add_unit_test_target(verity_tests

@@ -48,6 +48,12 @@ if(NOT EMSCRIPTEN)
         "${CMAKE_CURRENT_SOURCE_DIR}/include/verity/AssetValidator.hpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/include/verity/AssetMerge.hpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/include/verity/AssetIndex.hpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/include/verity/Proposal.hpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/include/verity/EpochReclaimer.hpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/include/verity/Snapshot.hpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/include/verity/ProposalApply.hpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/include/verity/Committer.hpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/include/verity/Proposer.hpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/AssetJson.hpp"
     )
 
@@ -60,6 +66,12 @@ if(NOT EMSCRIPTEN)
         "${CMAKE_CURRENT_SOURCE_DIR}/src/AssetValidator.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/AssetMerge.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/AssetIndex.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/Proposal.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/EpochReclaimer.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/Snapshot.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/ProposalApply.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/Committer.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/Proposer.cpp"
     )
 
     add_module(verity

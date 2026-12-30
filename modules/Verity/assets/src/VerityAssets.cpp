@@ -1,6 +1,8 @@
 #include "verity/VerityAssets.hpp"
 #include "DescriptorFile.hpp"
 #include "DocumentJson.hpp"
+#include "GraphDocument.hpp"
+#include "GraphDocumentTypes.hpp"
 #include "PlanetDescriptor.hpp"
 #include "PlanetDescriptor.reflect.hpp"
 #include "SeaState.reflect.hpp"
@@ -16,6 +18,7 @@
 #include "verity/VerityResult.hpp"
 #include <algorithm>
 #include <charconv>
+#include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <filesystem>

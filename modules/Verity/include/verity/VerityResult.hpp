@@ -52,6 +52,21 @@ enum class VerityCode : uint16_t
     ContainerCycle,
     MergeConflict,
     MergeIncompatible,
+    ProposalStale,
+    ProposalInvalid,
+    AssetNotFound,
+    AssetAlreadyExists,
+    AssetReadOnly,
+    ObjectNotFound,
+    ObjectAlreadyExists,
+    PathNotFound,
+    InvalidOperation,
+    QueueFull,
+    HostAlreadyLocked,
+    JournalCorrupt,
+    UndoUnavailable,
+    UndoConflict,
+    IoError,
 };
 
 [[nodiscard]] std::string_view ToString(VerityCode code) noexcept;

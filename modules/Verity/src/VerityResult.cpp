@@ -72,6 +72,36 @@ std::string_view ToString(VerityCode code) noexcept
         return "MergeConflict";
     case VerityCode::MergeIncompatible:
         return "MergeIncompatible";
+    case VerityCode::ProposalStale:
+        return "ProposalStale";
+    case VerityCode::ProposalInvalid:
+        return "ProposalInvalid";
+    case VerityCode::AssetNotFound:
+        return "AssetNotFound";
+    case VerityCode::AssetAlreadyExists:
+        return "AssetAlreadyExists";
+    case VerityCode::AssetReadOnly:
+        return "AssetReadOnly";
+    case VerityCode::ObjectNotFound:
+        return "ObjectNotFound";
+    case VerityCode::ObjectAlreadyExists:
+        return "ObjectAlreadyExists";
+    case VerityCode::PathNotFound:
+        return "PathNotFound";
+    case VerityCode::InvalidOperation:
+        return "InvalidOperation";
+    case VerityCode::QueueFull:
+        return "QueueFull";
+    case VerityCode::HostAlreadyLocked:
+        return "HostAlreadyLocked";
+    case VerityCode::JournalCorrupt:
+        return "JournalCorrupt";
+    case VerityCode::UndoUnavailable:
+        return "UndoUnavailable";
+    case VerityCode::UndoConflict:
+        return "UndoConflict";
+    case VerityCode::IoError:
+        return "IoError";
     }
 
     return "Unknown";
