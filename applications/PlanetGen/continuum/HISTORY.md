@@ -51,6 +51,7 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
 | C-MG-08 | Bindings | Verified | `BindByName` migration (255 → 87 explicit binds) verified bit-exact on o6 30 My | `Bindings.slang`, `SphereGraph.cpp`, `--loom-diagnostics` |
 | C-MG-09 | Multigrid | Fixed | Two-step Chebyshev strengths 1.1 / 2.4 for the l1 smoother: 25 to 33% fewer iterations | `k_GalSweepOmegas`, `GalSweepCS` |
 | C-MG-10 | Multigrid | Measured | Prototypes: GMRES(16) needs 18% fewer V-cycles on usual steps and half on hard ones; a symmetric finite element matrix saves none | `gmres_proto.py`, `fe_proto.py` |
+| C-ARC-03 | Arcs | Default 0.3 | Seas behind arcs were shallow → weight of the sinking plate against mantle drag pulls the trench and splits the margin | `--slab-pull`, `Sphere.Slab`, `SlabStepCS`, C25 |
 | C-MG-11 | Multigrid | Fixed | BiCGStab → flexible GMRES(16) with a check of the true residual, and `float2` vectors in the V-cycle: 22 to 27% fewer V-cycles, hardest solves 44–50 → 31–32 | `SphereMgGmres.cpp`, `Gmres.slang`, `MgXMid` |
 | C-PERF-01 | Perf | Measured | GPU idle 29% of an order 8 run: CPU work in `SlowProcesses` runs alone (76 ms every 2.3 steps) | `SphereRunner.cpp`, `SlowProcesses` |
 | C-PERF-02 | Perf | Fixed | Bending and crust flow read edge tables from DRAM → `CellNbrs`, idle cells skipped, first V-cycle sweep without matrix: 122 → 90 ms/step | `FlexureStepCS`, `ChannelStepCS`, `GalFirstSweepCS`, `BicgUpdateXRDot2CS` |
@@ -436,6 +437,25 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
 ---
 
 ## Volcanoes and Island Arcs
+
+### [C-ARC-03] Sinking Plates Pull Their Trench (`Default 0.3` · 2026-12-30)
+- **Symbols / Files:** `--slab-pull`, `Sphere.Slab`, `SlabStepCS`, `SlabCommitCS`, `PrepForceCS`, `PrepCellsCS`, C25
+- **Symptom:** Seas behind arcs were 0.03 to 0.30 times as deep as the open sea. Real ones (ETOPO1 at our cell size): Ryukyu 0.20, Japan 0.57, Kuril 0.60, Izu-Bonin 0.79, Mariana 0.90; Andes 0.
+- **Tried first, in a 1D strip of the crust law:** pull without mantle drag ran away (over 900 km/My). One dial on pull and drag together hardly changed the speed. A 10 times weaker arc changed the width by 3%, so it was left out.
+- **Order 7, whole histories, frames from 150 My, dial 0 / 0.3 / 0.6:**
+
+  | | Inland Sea | Rifted Plateau | Volcanic Chains | Long Coasts |
+  |---|---|---|---|---|
+  | Basin depth / open sea (median) | 0.03 / 0.15 / 0.27 | 0.09 / 0.23 / 0.33 | 0.30 / 0.44 / 0.63 | 0.12 / 0.23 / 0.48 |
+  | Arcs with a ratio over 0.4 (%) | 11 / 21 / 33 | 16 / 28 / 41 | 42 / 54 / 66 | 21 / 32 / 59 |
+  | Land (%) | 31.9 / 31.1 / 25.5 | 22.9 / 20.1 / 16.3 | 12.7 / 10.6 / 6.2 | 23.0 / 21.2 / 15.8 |
+
+  Older programs with the same physics differ by 0.03 at most in the first row. `0.6` also removes about half of the active arc cells. Four other worlds (small giant, restless, old quiet, two shores) go the same way at 0.3.
+- **Bend (rise / chord), arcs with a basin only, as the real ones:** 0.03 to 0.05 with and without the pull, real 0.07 to 0.10 (Izu-Bonin 0). Averages over all arcs (0.00 to 0.04) are not a fair comparison.
+- **Rejected, plate free to slip along the coast:** the drag along the trench given back as a force from the last step's velocity. Mean bend 0.036 → 0.038 on four planets, one of them down. Removed.
+- **Open, shelf specks at 0.6:** crust of 9 to 28 km grew from 14 to 32% of Long Coasts (19% at 0.3). Cells that cross 20 km inside a shelf count as a margin and get a trench.
+- **Checks:** dial 0 is bit-identical (37 fields, order 6); repeat and resume are bit-exact at 0.3; 0 of 16 nudged runs fail; order 8 takes the same time (46 and 45 ms per step at the start of a run).
+- **Compatibility:** checkpoints from before have no `Sphere.Slab` block and are refused.
 
 ### [C-ARC-01] Separate Volcanoes for Arcs and Hotspot Chains (`Trial, off by default` · 2026-12-28)
 - **Symbols / Files:** `--arc-groups`, `--hotspot-groups`, `SphereVolcanoes.*`, `VolcanoLavaIn`, `ArcStrengthAt`, `ArcGrowthAt`, `VolcanoMagmaHead`, `PrepCellsCS`, `test_volcanoes.cpp`, C21

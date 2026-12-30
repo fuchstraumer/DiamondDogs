@@ -48,9 +48,9 @@ namespace continuum::sphere
 
             graph.Import(loom::BufferImportDeclaration{ .Key = OceanStateKey, .ByteSize = sizes.CellF2 });
 
-            const auto f4SizedKeys = std::array<BufferKey, 8>
+            const auto f4SizedKeys = std::array<BufferKey, 9>
             {
-                CellPosKey, CellNbrWKey, DriveAKey, DriveBKey, DriveKey, VelKey, ArcBKey, VolcanoLavaKey
+                CellPosKey, CellNbrWKey, DriveAKey, DriveBKey, DriveKey, VelKey, ArcBKey, VolcanoLavaKey, SlabKey
             };
             DeclareSameSizedPersistentBuffers(graph, f4SizedKeys, sizes.CellF4);
 
@@ -132,6 +132,11 @@ namespace continuum::sphere
             if (cfg.ForearcDilatePasses > 1)
             {
                 DeclarePerFrameBuffer(graph, OceanStateDilateBKey, sizes.CellF2);
+            }
+
+            if (cfg.SlabPull)
+            {
+                DeclarePerFrameBuffer(graph, SlabNextKey, sizes.CellF4);
             }
 
             DeclarePerFrameBuffer(graph, ArcAKey, sizes.CellF4);
@@ -329,6 +334,7 @@ namespace continuum::sphere
             .ForearcDilatePasses = forearcDilatePasses,
             .ArcPropPasses = arcPropPasses,
             .Denude = options.Wear > 0.0,
+            .SlabPull = options.SlabPull > 0.0,
             .FlexureSweeps = flexureSweeps,
             .PartialCount = partialCount,
             .MarkerTileCount = markerTileCount,

@@ -65,6 +65,7 @@ namespace continuum::sphere
             .RiverClosedDepthKm = 0.0,
             .RiverValleys = 0.25,
             .WaveWear = 0.0,
+            .SlabPull = 0.3,
             .SurfaceDelay = 1,
             .WaveRock = 1.0,
             .Wear = 0.25,
@@ -209,6 +210,7 @@ namespace continuum::sphere
             .Value("wave-wear", out_options.WaveWear, ValueRange<double>{ 0.0, 10.0 }, "S", "How fast waves wear coasts down to 0.15 km under the sea; 1 = 10 km per My in open sea, 0 = off.")
             .Value("surface-delay", out_options.SurfaceDelay, ValueRange<int32_t>{ 0, 1 }, "N", "Rivers, waves, volcanoes, basins and the sea act N slow updates (0.2 My each) after the surface that they come from. 1 = their CPU work runs beside the GPU, 0 = the GPU waits.")
             .Value("wave-rock", out_options.WaveRock, ValueRange<double>{ 0.0, 1.0 }, "F", "How much faster waves wear weak rock than hard rock; 1 = as in nature, 0 = all rock alike.")
+            .Value("slab-pull", out_options.SlabPull, ValueRange<double>{ 0.0, 1.0 }, "F", "Share of the weight of a sinking plate that pulls the arc toward the trench and opens seas behind it, 0 = off.")
             .Value("trait-span", out_options.TraitLog2Span, ValueRange<double>{ 0.0, 4.0 }, "log2", "How much stiffer cratons are than belts.")
             .Value("flexure-gain", out_options.FlexureGain, ValueRange<double>{ 0.0, 5.0 }, "G", "How far the plate bends under mountains.")
             .Value("dynamic-topo-scale", out_options.DynamicTopoScale, ValueRange<double>{ 0.0, 5.0 }, "S", "Swells and troughs of the mantle.")

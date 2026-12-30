@@ -223,6 +223,18 @@ UniformsHost MakeUniforms(const SphereMeshData& mesh,
     u.HotspotGroups = static_cast<float>(options.HotspotGroups);
     u.WaveRock = static_cast<float>(options.WaveRock);
 
+    // Missing heat of a plate that cooled for 1 My (half-space cooling), as extra weight per area, square to the dip
+    const double coolingM = 2.0 * std::sqrt(k_ThermalDiffusivityM2PerS * k_SecondsPerMy / std::numbers::pi);
+    const double slabPa = world.MantleDensityKgPerM3 * k_MantleExpansionPerK * k_MantleOverSeaFloorK * coolingM * world.GravityMPerS2
+        * std::cos(options.SlabDipDeg * std::numbers::pi / 180.0);
+    const double slabSpeedKmPerMy = slabPa / k_EffectiveBasalDragPaSPerM * k_SecondsPerMy * 1.0e-3;
+    // both faces of the plate drag
+    const double fallKmPerMy = 0.5 * slabSpeedKmPerMy * std::sqrt(k_InitialSeaFloorAgeMy);
+    u.SlabPull = static_cast<float>(options.SlabPull);
+    u.SlabSpeedKmPerMy = static_cast<float>(slabSpeedKmPerMy);
+    u.SlabLandKm = static_cast<float>(k_UpperMantleBottomPa / (world.MantleDensityKgPerM3 * world.GravityMPerS2) * 1.0e-3);
+    u.SlabLossKm = static_cast<float>(fallKmPerMy * scene.Time.StepMy());
+
     // in float, so that Earth gets the bits of the constant that the shaders had
     u.CrustBuoyancy = 1.0f
         - (static_cast<float>(world.CrustDensityKgPerM3) / static_cast<float>(world.MantleDensityKgPerM3));

@@ -36,13 +36,14 @@ Running with no extra flags simulates the descriptor's planet at order 8 for 600
 | `--river-valleys=S` | `0.25` | Large rivers cut valleys into their own cells, a way out of high basins too (1 = the full river law). |
 | `--wave-wear=S` | `0` | Trial: waves wear coasts down to 0.15 km under the sea (1 = 10 km/My in open sea). |
 | `--wave-rock=F` | `1` | How strongly wave wear depends on rock type (`0` = all rock alike). |
+| `--slab-pull=F` | `0.3` | Share of the weight of a sinking plate that pulls its trench seaward and opens seas behind arcs (`0` = off). |
 | `--surface-delay=N` | `1` | The sea, basins, rivers, waves, volcanoes, and heat rifts act N slow updates after the surface that they come from (`1` = their CPU work runs beside the GPU, `0` = the GPU waits). |
 | `--no-compress-files` | compressed | Planet archive and checkpoints without file system compression: faster to write, about 2.7 times larger. |
 | `--checkpoint-every-my=T`, `--stop-my=T`, `--resume=<ckpt>` | off | Bit-exact checkpointing and mid-run order refinement (`--resume=<oN> --order=N+1`). |
 
 ### Verification
 
-- **Integration tests** (Release, ~10 s): `py -3.13 applications/PlanetGen/scripts/continuum/test_tectonics.py` (pass test IDs such as `c1 c3` to filter). Checks crust volume conservation, constant ocean volume, 90° polar rotation transport, direct matrix assembly vs. probe reference, relief-driven wear, passive `SavedFrame` (C10), curved terrane borders (C11), bit-exact checkpoints (C12), order refinement (C13), desert clock (C14), the crust-heat field against its rule (C15), cold thick crust keeping its shape (C16), lava piles as cones that gravity lowers (C17), the weight and strength of rock (C18), the sinking of heavy roots (C19), volcanoes in groups (C21), hotspots that erupt once (C22), waves (C23), waves by rock (C24), and `cold_strain` (C6).
+- **Integration tests** (Release, ~10 s): `py -3.13 applications/PlanetGen/scripts/continuum/test_tectonics.py` (pass test IDs such as `c1 c3` to filter). Checks crust volume conservation, constant ocean volume, 90° polar rotation transport, direct matrix assembly vs. probe reference, relief-driven wear, passive `SavedFrame` (C10), curved terrane borders (C11), bit-exact checkpoints (C12), order refinement (C13), desert clock (C14), the crust-heat field against its rule (C15), cold thick crust keeping its shape (C16), lava piles as cones that gravity lowers (C17), the weight and strength of rock (C18), the sinking of heavy roots (C19), volcanoes in groups (C21), hotspots that erupt once (C22), waves (C23), waves by rock (C24), the pull of sinking plates (C25), and `cold_strain` (C6).
 - **C++ unit tests:** `planet_continuum_tests` (`CellSplit`, `MarkerSplit`, span-independent mantle schedule, hotspot frequency).
 - **Python reference & solver prototypes:** `applications/PlanetGen/scripts/continuum/` (`mg_galerkin_proto.py`, `gpu_vcycle.py`, `gal_block_report.py`, `make_sheet_video.py`, `plot_shelf.py`).
 
@@ -116,6 +117,18 @@ $$a (\mathbf{v} - \mathbf{U}) = \nabla \cdot \boldsymbol{\tau}(\mathbf{v}) - \na
   $$\tau_\text{cool} = \frac{T^2}{\pi^2 \kappa}, \quad \kappa = 8 \times 10^{-7}\text{ m}^2/\text{s} \quad (10\text{ My at 50 km}, 14\text{ My at 60 km})$$
 
   A cell without flow in two substeps in a row does no work. The hot-layer share is $\text{clamp}(H / \ln(50/35), 0, 1)$, so the layer is full where crust thickened from 35 to 50 km within its own cooling time. The flux scales with the cube of the hot-layer thickness. `--channel-scale` scales the whole flow; there is no separate cooling dial.
+
+### Pull of Sinking Plates (`Sphere.Slab`, `--slab-pull`)
+
+Each cell of an active margin (over 12 km/My, as for arcs) stores the length $S$ of plate that sank under it. `SlabStepCS` turns it into a pull toward the trench and a drag, which `PrepForceCS` and `PrepCellsCS` add to the next velocity solve:
+
+$$F = f\, \rho_m \alpha \Delta T \cdot 2\sqrt{\kappa t / \pi}\; g \cos(\text{dip})\, h, \quad h = \min(S, 2H - S), \quad \text{drag} = 2 h$$
+
+- $f$ is the dial and $t$ is the age of the sinking sea floor (at most 90 My). The drag acts on both faces of the plate, in units of the basal drag. Without it, a torn margin runs away.
+- $H$ = 23.4 GPa / $(\rho_m g)$ is the depth of the bottom of the upper mantle. The pull fades to zero while the plate piles up there, so a basin stops by itself.
+- A margin that moves takes over the length from the cell behind it. A plate without a trench is lost at its own sinking speed.
+- The crust splits where rift damage finds it weakest; nothing places the basin. The drag acts in all directions, also along the coast, where a real plate slips more easily.
+- Above about `0.5`, wide shelves stretch to about 20 km of crust, the border between continent and sea floor. Cells inside a shelf then count as margin and get trenches (dark specks on shelves).
 
 ### Rock Provinces (`Sphere.Mafic`)
 

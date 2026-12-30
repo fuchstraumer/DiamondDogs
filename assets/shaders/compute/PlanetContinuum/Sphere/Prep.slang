@@ -24,7 +24,8 @@ void PrepCellsCS(uint3 tid : SV_DispatchThreadID)
     const float landMask = (tVal > Uniforms.EpsKm) ? 1.0f : 0.0f;
     const float th = clamp(tVal / Uniforms.T0Km, 0.0f, 1.0f);
 
-    const float a = DriveCoupling(th, landMask, Uniforms.AFloor);
+    const float slabDrag = (Uniforms.SlabPull > 0.0f) ? SlabIn[idx].z : 0.0f;
+    const float a = DriveCoupling(th + slabDrag, landMask, Uniforms.AFloor);
 
     // A pile of lava is as strong as its thinnest side. With the strength of its rock from RuptureKm on, a volcano of one or
     // two cells is 10,000 times stiffer than the crust next to it, and the velocity solve breaks down. The wide piles of
@@ -183,7 +184,18 @@ void PrepForceCS(uint3 tid : SV_DispatchThreadID)
 
     gradGpe *= invArea;
 
-    const float3 fRhs = ProjectTangent(a * drive - gradGpe, r);
+    float3 slabPull = float3(0.0f, 0.0f, 0.0f);
+
+    if (Uniforms.SlabPull > 0.0f)
+    {
+        const float2 pull = SlabIn[idx].xy;
+        float3 b1;
+        float3 b2;
+        BuildTangentBasis(r, b1, b2);
+        slabPull = (pull.x * b1) + (pull.y * b2);
+    }
+
+    const float3 fRhs = ProjectTangent(a * drive - gradGpe + slabPull, r);
     CellForceOut[idx] = float4(fRhs, 0.0f);
 }
 

@@ -173,6 +173,7 @@ namespace continuum::sphere
         double RiverClosedDepthKm;              // rivers end in a closed basin at least this deep, 0 = all overflow
         double RiverValleys;                    // how fast rivers cut valleys into their own cells, 0 = off
         double WaveWear;                        // wear of coasts by waves, 0 = off
+        double SlabPull;                        // share of the weight of a sinking plate that pulls the arc, 0 = off
         int32_t SurfaceDelay;                   // slow updates between a surface and its effect on the crust, 0 or 1
         double WaveRock;                        // waves wear weak rock faster: 0 = all rock alike, 1 = as in nature
         double Wear;                            // strength of the wear of land, 1 = our erosion program
@@ -271,6 +272,7 @@ namespace continuum::sphere
         int32_t ForearcDilatePasses;
         int32_t ArcPropPasses;
         bool Denude;
+        bool SlabPull;
         int32_t FlexureSweeps;
         int32_t PartialCount;
         int32_t MarkerTileCount;
@@ -359,6 +361,7 @@ namespace continuum::sphere
         GraphicsResource ConnectedOcean;
         GraphicsResource Edot;
         GraphicsResource OceanState;
+        GraphicsResource Slab;
         GraphicsResource OceanElev;
         GraphicsResource ArcBudget;
         GraphicsResource ArcBudgetReadback;

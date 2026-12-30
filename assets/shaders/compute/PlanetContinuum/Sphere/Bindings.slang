@@ -109,6 +109,14 @@ struct SphereUniforms
     float HotspotGroups;
     // How far the wear by waves goes with the rock of the coast: 0 = all rock alike, 1 = as in nature.
     float WaveRock;
+    // Share of the weight of a sinking plate that pulls the arc toward the trench (SlabStepCS); 0 = off.
+    float SlabPull;
+    // Speed (km/My) at which the weight of a plate of 1 My, square to the plate, balances the mantle drag on one face.
+    float SlabSpeedKmPerMy;
+    // Length (km) that a plate falls before it lands on the boundary at the bottom of the upper mantle.
+    float SlabLandKm;
+    // Length (km) that a plate without a trench sinks out of reach in one step.
+    float SlabLossKm;
 };
 
 // Exact 48-byte std430 layout (float4 first -> 0 padding bytes)
@@ -209,6 +217,17 @@ RWStructuredBuffer<float2> OceanStateRW;
 StructuredBuffer<float2> OceanStateIn;
 [ls_resource_tags("SameAs:OceanStateScratch Access:WriteOnly")]
 RWStructuredBuffer<float2> OceanStateOut;
+
+// The plate that sinks under a margin cell: xy = pull (km/My of drive, in BuildTangentBasis), z = mantle drag on the plate in
+// units of the basal drag, w = length sunk (km), negative on the cells next to a margin, which only pass it on.
+[ls_resource_tags("SameAs:Slab")]
+StructuredBuffer<float4> SlabIn;
+[ls_resource_tags("Access:WriteOnly SameAs:Slab")]
+RWStructuredBuffer<float4> SlabOut;
+[ls_resource_tags("SameAs:SlabNext")]
+StructuredBuffer<float4> SlabNextIn;
+[ls_resource_tags("Access:WriteOnly SameAs:SlabNext")]
+RWStructuredBuffer<float4> SlabNextOut;
 
 [ls_resource_tags("SameAs:OceanElev Access:WriteOnly")]
 RWStructuredBuffer<float> OceanElevOut;

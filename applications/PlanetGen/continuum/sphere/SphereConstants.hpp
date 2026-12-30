@@ -115,6 +115,10 @@ namespace continuum::sphere
     constexpr double k_EclogitePressurePa = 1.4e9;
     constexpr double k_EclogiteOverBasaltKgPerM3 = 500.0;
     constexpr double k_RootFallMy = 10.0;
+    constexpr double k_MantleExpansionPerK = 3.0e-5;
+    constexpr double k_MantleOverSeaFloorK = 1300.0;
+    // Ringwoodite breaks down here, and the lower mantle below it is far stiffer.
+    constexpr double k_UpperMantleBottomPa = 23.4e9;
     // How fast land wears (continuum README, "Surface Processes, Denudation, and Sea Level"), read from our
     // own erosion with the linear river law and K 1.4e-5, on land worn for 14 to 22 My: rock per My for each
     // unit of height step to the neighbours, on cells of k_WearCellKm. Larger cells hide more of the relief.
@@ -313,6 +317,7 @@ namespace continuum::sphere
     constexpr loom::ResourceKey<loom::Buffer> ConnectedOceanKey{ "Sphere.ConnectedOcean" };
     constexpr loom::ResourceKey<loom::Buffer> EdotKey{ "Sphere.Edot" };
     constexpr loom::ResourceKey<loom::Buffer> OceanStateKey{ "Sphere.OceanState" };
+    constexpr loom::ResourceKey<loom::Buffer> SlabKey{ "Sphere.Slab" };
     constexpr loom::ResourceKey<loom::Buffer> OceanElevKey{ "Sphere.OceanElev" };
     constexpr loom::ResourceKey<loom::Buffer> FlexureOffsetKey{ "Sphere.FlexureOffset" };
     constexpr loom::ResourceKey<loom::Buffer> DynamicTopoKey{ "Sphere.DynamicTopo" };
@@ -355,6 +360,7 @@ namespace continuum::sphere
     constexpr loom::ResourceKey<loom::Buffer> LipScratchKey{ "Sphere.LipScratch" };
     constexpr loom::ResourceKey<loom::Buffer> BasinFillScratchKey{ "Sphere.BasinFillScratch" };
     constexpr loom::ResourceKey<loom::Buffer> OceanStateScratchKey{ "Sphere.OceanStateScratch" };
+    constexpr loom::ResourceKey<loom::Buffer> SlabNextKey{ "Sphere.SlabNext" };
     // the forearc dilation's two outputs; OceanStateScratch keeps OceanStepCS's undilated margin flag
     constexpr loom::ResourceKey<loom::Buffer> OceanStateDilateAKey{ "Sphere.OceanStateDilateA" };
     constexpr loom::ResourceKey<loom::Buffer> OceanStateDilateBKey{ "Sphere.OceanStateDilateB" };
@@ -429,6 +435,8 @@ namespace continuum::sphere
     constexpr loom::PassKey CopyStatePassKey{ "Sphere.CopyState" };
     constexpr loom::PassKey MantleDepositPassKey{ "Sphere.MantleDeposit" };
     constexpr loom::PassKey OceanStepPassKey{ "Sphere.OceanStep" };
+    constexpr loom::PassKey SlabStepPassKey{ "Sphere.SlabStep" };
+    constexpr loom::PassKey SlabCommitPassKey{ "Sphere.SlabCommit" };
     constexpr loom::PassKey ForearcDilatePassKey{ "Sphere.ForearcDilate" };
     constexpr loom::PassKey ArcDepositPassKey{ "Sphere.ArcDeposit" };
     constexpr loom::PassKey ArcBudgetFinishPassKey{ "Sphere.ArcBudgetFinish" };

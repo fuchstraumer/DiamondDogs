@@ -10,6 +10,7 @@ import json
 import math
 import os
 import re
+import struct
 import subprocess
 import sys
 import time
@@ -680,7 +681,7 @@ def test_c20_sediment_is_no_basalt() -> TestResult:
     # Even on pure basalt, a basin with f km of sediment holds at most T - 2/3 f km of basaltic rock. Sediment that takes the rock under it breaks this.
     t0 = time.perf_counter()
     out_dir = run_planet("c20", [f"--planet={OUR_PLANET.as_posix()}", "--order=7", "--span-my=80", "--capture-every-my=20", "--drive-hotspots=24", "--hotspot-scale=5", "--drive-speed=2",
-                                 "--deep-basalt-contrast=1"])
+                                 "--deep-basalt-contrast=1", "--slab-pull=0"])
     channels = load_channels(out_dir)
     thick, mafic, fill = (channels[name][-1] for name in ("T", "mafic", "basin_fill"))
     basins = (thick > 24.0) & (fill > 2.0)
@@ -830,6 +831,63 @@ def test_c24_waves_wear_weak_rock_faster() -> TestResult:
     )
 
 
+def load_block(checkpoint: Path, name: str) -> np.ndarray:
+    data = checkpoint.read_bytes()
+    count = struct.unpack_from("<I", data, 20)[0]
+    entries = [struct.unpack_from("<32s2Q", data, 64 + (48 * i)) for i in range(count)]
+    offset, size = next(entry[1:] for entry in entries if entry[0].split(b"\0")[0].decode() == name)
+    return np.frombuffer(data, np.float32, size // 4, offset).astype(np.float64)
+
+
+def test_c25_sinking_plates_pull_their_trench() -> TestResult:
+    # A plate that sinks pulls its margin toward the sea, up to the speed at which the mantle drag on its two faces carries the weight.
+    # Half the weight gives half that speed. The margin must also move that way faster than without the pull.
+    t0 = time.perf_counter()
+    share = 0.5
+    checkpoints = []
+
+    for pull in (0.0, share):
+        folder = OUT_ROOT / f"c25_pull_{pull}"
+
+        for old in folder.glob("*.ckpt"):
+            old.unlink()
+
+        run_planet(folder.name, [f"--planet={OUR_PLANET.as_posix()}", "--order=6", "--span-my=100", "--stop-my=8", f"--slab-pull={pull}"])
+        checkpoints.append(next(folder.glob("*.ckpt")))
+
+    still, pulled = (load_block(path, "Sphere.Vel").reshape(-1, 4)[:, :3] for path in checkpoints)
+    slab = load_block(checkpoints[1], "Sphere.Slab").reshape(-1, 4)
+    thickness = load_block(checkpoints[1], "Sphere.Thickness")
+    sinks = slab[:, 2] > 0.1
+    place = cell_places(6)
+    x, y, z = place.T
+    sign = np.where(z >= 0.0, 1.0, -1.0)
+    a = -1.0 / (sign + z)
+    east = np.stack([1.0 + (sign * x * x * a), sign * x * y * a, -sign * x], axis=1)
+    north = np.stack([x * y * a, sign + (y * y * a), -y], axis=1)
+    pull = (slab[:, :1] * east) + (slab[:, 1:2] * north)
+    size = np.linalg.norm(pull, axis=1)
+    toward = pull / np.maximum(size, 1.0e-9)[:, None]
+
+    # extra weight of a plate of 1 My, square to a dip of 35 degrees, against the drag of 5e15 Pa s/m
+    cooling_m = 2.0 * np.sqrt(8.0e-7 * 3.15576e13 / np.pi)
+    weight_pa = 3300.0 * 3.0e-5 * 1300.0 * cooling_m * 9.82 * np.cos(np.radians(35.0))
+    age_my = (2.0 * size[sinks] / slab[sinks, 2] / (share * weight_pa / 5.0e15 * 3.15576e10)) ** 2
+    near = nearest_four(place)
+    sea = np.where(thickness[near] <= 20.0, 1.0, 0.0)
+    to_sea = ((place[near] - place[:, None]) * sea[..., None]).sum(axis=1)
+    seaward = float(((to_sea * toward).sum(axis=1)[sinks] > 0.0).mean())
+    faster = float(np.median(((pulled - still) * toward).sum(axis=1)[sinks]))
+    longest = float(np.abs(slab[:, 3]).max())
+    return TestResult(
+        name="C25 Sinking plates pull their trench",
+        passed=sinks.sum() > 50 and age_my.max() < 69.0 and np.median(age_my) > 20.0 and seaward > 0.90 and faster > 2.0 and longest < 1450.0,
+        measured=f"{int(sinks.sum())} cells, sea floor of {np.median(age_my):.0f} My (at most {age_my.max():.0f}) from the pull, {100.0 * seaward:.0f} % seaward, {faster:.1f} km/My faster, plate up to {longest:.0f} km",
+        target="> 50, 20 to 68, > 90 %, > 2, < 1450",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
 def nested_places(order: int) -> tuple[np.ndarray, np.ndarray]:
     # column and row in its face of each cell, from the bits of the nested number
     cell = np.arange(1 << (2 * order))
@@ -868,7 +926,8 @@ def main() -> int:
              test_c21_volcanoes_stand_in_groups,
              test_c22_hotspots_erupt_once,
              test_c23_waves_cut_coasts_to_the_wave_base,
-             test_c24_waves_wear_weak_rock_faster]
+             test_c24_waves_wear_weak_rock_faster,
+             test_c25_sinking_plates_pull_their_trench]
     wanted = sys.argv[1:]
 
     if wanted:

@@ -28,7 +28,7 @@ Measured in continuum HISTORY C-PERF-01: the GPU is idle for 29 % of an order 8 
 | Hotspot chains | `Mantle.slang`, `SphereVolcanoes.cpp` | one blob of 95 km per 22 to 32 My | built as a trial, `--hotspot-groups` (C-ARC-01, C-ARC-02) |
 | Dead volcanoes, narrow land | `WearStepCS` | wear stops 0.2 km above the sea, no waves | built as a trial, `--wave-wear` (C-SURF-12) |
 | Trench and forearc | `OceanStepCS`, `ForearcSinkCS` | one speed limit (12 km/My), one width (60 km), crust loss with no change along the coast | to do |
-| Basins behind arcs | none | deep basins do not open; the sea there is 0.3 to 0.4 km deep | next, after performance |
+| Basins behind arcs | `SlabStepCS` | none (there were no basins) | built, default `--slab-pull=0.3` (C-ARC-03); arcs still bend too little, parked |
 | Shelves and margin mud | `DenudeDepositCS`, `k_ShelfKmPerMy` | one level (0.15 km under the sea) for the planet; mud reaches active coasts too | to do (C-SURF-11) |
 | Rifts | `SphereRifts.cpp` | one path, one width (260 km), same swell everywhere; age of the code: 18 Dec | to do |
 | Flood basalts | `BuildLobateLipFootprint` | lobes from three sines, two per mantle wave, one size | to do |

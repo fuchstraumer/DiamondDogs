@@ -27,15 +27,23 @@ one of 2026-12-22 noon: `build/planetgen_captures/premerge_backup/`). Shared thr
   final message. Stop and ask at modelling forks, with a pick.
 - **Teaching:** solver and numerical theory are her gap; teach from first principles with concrete numbers.
 
-## 3. State (2026-12-29, about 10:20): start here
+## 3. State (2026-12-30): start here
 
 Older checkpoints are in `docs/planetgen-agent-opus-log.md`, newest first. Search it when you need a decision or a number; do not read all of it.
 
+### Next: lobate shapes (her yes, 2026-12-30)
+
+- Her words: "Sure, let's do lobate shapes next [...] Once back, we'll get right to the rest of the lobate shapes." Also: work quickly and efficiently, no distractions, as few new dials as possible.
+- **First step:** one picture of the worst round and lobed shapes on the four planets (order 7, runs `runs/slab/s3_<planet>` = today's default pull), so that she can point at what bothers her. Change nothing before that.
+- **Where such shapes come from in the code (from reading, not measured):** flood basalts, `BuildLobateLipFootprint` (outline from three sines); rifts, `SphereRifts.cpp` (one width of 260 km, smooth push: seas open as ovals, C-MANTLE-03, README "Heat-driven rifts still open ovals"); swells over plumes and sinking belts, `MantleDriveCS` (round bells of 1,000 and 1,800 km).
+- Method and table: `docs/planetgen-roadmap.md`, "Review the features that form during a run". One change at a time.
+- **Not committed yet (2026-12-30, 10:08; nothing staged):** the pull of sinking plates, C25, docs. Check `git log`.
+
 ### Where we are
 
-- **She chose GMRES first, for reliability** ("I care more about the reliability than an extra 10%, frankly"), and asked for `float2` in place of `float4`. Both are built and tested. Card C-MG-11. Program `bin/cpu2` = the tree (GMRES, float2, CPU work); `bin/gmres5` = without the CPU work; `bin/perf5` = before GMRES.
+- **She chose GMRES first, for reliability** ("I care more about the reliability than an extra 10%, frankly"), and asked for `float2` in place of `float4`. Both are built and tested. Card C-MG-11. Program `bin/slab4` = the tree; `bin/cpu2` = before the pull of sinking plates (GMRES, float2, CPU work); `bin/gmres5` = without the CPU work; `bin/perf5` = before GMRES.
 - **Checks on `bin/cpu2`:** 46 unit tests, C1 to C24, 0 of 16 nudges fail, four whole histories at order 7, repeat and resume bit for bit, no validation messages. Not done: MSVC build, a whole history at order 8.
-- **Git:** she committed the performance work with the first GMRES (`03853ae3`) and the `float2` cycle (`77a30779`). She staged the CPU work of C-PERF-04 on 2026-12-29, about 10:00; check `git log`.
+- **Git:** she committed all performance work (`03853ae3`, `77a30779`, `03bfbe4b`). The pull of sinking plates is not committed; check `git log`.
 - **Before and after in the atlas view:** `build/planetgen_captures/runs/perf/atlas_planets.png` and `atlas_inland_times.png` (`tools/atlas_ab.py`). She prefers this to numbers when she judges the simulation: send it with every change that moves results.
 - **The card is an RTX 5080 now.** Order 8, Inland Sea from 387 My: 97 ms per step before the performance work, 31 now.
 
@@ -59,6 +67,14 @@ Older checkpoints are in `docs/planetgen-agent-opus-log.md`, newest first. Searc
   - **Measures to compare (mine, ratios only):** depth of the basin / depth of the open ocean next to it; depth of the basin / height of the arc over the sea; width of the basin / distance from arc to trench; width opened / length of plate that sank in the same time; length of the arc / its bend (sagitta over chord); share of the arcs that have a basin; opening time / time that the plate needs to sink through the upper mantle.
   - **Consequence for the design:** no threshold in My or km. The pull comes from the weight of the sinking plate on that planet (age, gravity, crust and mantle density) against the strength of the crust under the arc. Whether, how wide and how long a basin opens must be a result. One dial, 0 = as today, 1 = physical. Test on worlds with other gravity and activity, not only on the four that look like Earth.
   - **My pick so far:** a pull on the arc where heavy sea floor sinks, plus weak crust under the arc, so that it splits there. Not basins that we paint in. Bring her the pick with the pictures before any building.
+  - **Second part of the study (2026-12-30; nothing built, waits for her answer):** ETOPO1 cut in `earth_baseline/etopo1_noaa` (3 arcmin, 2.9 MB). `tools/backarc_ratio.py` = same cut on both, real map smoothed to 50 km; `tools/backarc_pair.py` = picture `runs/perf/backarc_pair.png`; `tools/backarc_strip.py` = 1D strip of our crust law with a trial pull.
+  - Ratios (median), basin depth / open sea: Kuril 0.60, NE Japan 0.57, Izu-Bonin 0.79, Mariana 0.90, Ryukyu 0.20; ours Inland Sea 0.03, Rifted 0.09, Coasts 0.12, Chains 0.30 (frames from 150 My on). Cuts with more than half: ours 6, 11, 14, 35 % (upper limit, open sea behind a thin arc counts). Bend: real 0.07 to 0.10 but Izu-Bonin 0; ours 0.00 to 0.04. All five real arcs were picked because they have a basin: no control yet (idea: ETOPO1 cut of the Andes coast, ask first).
+  - Strip: a pull alone runs away (900 km/My and more). Weight of the plate across its dip minus mantle drag on both faces of the plate (the model's own `k_EffectiveBasalDragPaSPerM`), until the tip lands on the mantle phase change (depth = pressure / (density x gravity)): fastest 113 km/My, sea 370 km wide when the plate lands at 4 My. Plate of 10 or 20 My: no basin; 40 My: 200 km; gravity x0.5: 740 km, x1.6: 180 km. A weaker arc (x10) hardly changes the width: rift damage localises by itself, so leave it out at first.
+  - Strip limits: upper plate at rest, no push of the ocean, straight coast, so nothing on bend. The loose arc keeps spreading after the landing (1000 km at 60 My): watch this in the real program.
+  - **Built (2026-12-30, her go: "You can try the pull with brake", with as few dials as possible):** one dial `--slab-pull`, 0 = the old bits. Card C-ARC-03, test C25, README "Pull of Sinking Plates". Runs `runs/slab/{s3,s6,w0,w3}_<planet>` (0.3, 0.6, other worlds 0 and 0.3), pictures `runs/slab/atlas_v012.png`, `close_early.png`; tools `slab_whole.py`, `slab_ratio.py`, `slab_close.py`, `slab_atlas.py`, `slab_same.py`, `slab_fail.py`, `slab_time.py`. My pick: 0.3. Nothing is committed.
+  - Control: Andes 0 (`tools/backarc_andes.py`, ETOPO1 cut from NOAA, 2 MB). Real arcs go from no basin to nearly open sea.
+  - **Her word (2026-12-30): 0.3 is the default now; "work quickly and efficiently", simple lobate shapes and the like come next.** Bend tried once (brake weaker along the coast): no effect, removed; our arcs with a basin bend 0.03 to 0.05, real 0.07 to 0.10. Do not chase the bend or the shelf specks at 0.6 (cause in C-ARC-03) without her word. Old checkpoints are refused (new block `Sphere.Slab`). Program `bin/slab4` = the tree.
+  - Downloads of public data need no question; notify her above about 20 GB.
 - **After that, my order:** rifts, margin mud. Table in `docs/planetgen-roadmap.md`, "Review the features that form during a run".
 
 ### Open questions to her

@@ -263,6 +263,7 @@ namespace
             createHostState(SeaStateKey, std::as_bytes(std::span{ initialSeaState }), bufs.SeaState) &&
             createState(EdotKey, std::as_bytes(std::span{ zeroCells }), bufs.Edot) &&
             createState(OceanStateKey, std::as_bytes(std::span{ initOceanState }), bufs.OceanState) &&
+            createState(SlabKey, std::as_bytes(std::span{ zeroCellVec4 }), bufs.Slab) &&
             createState(OceanElevKey, std::as_bytes(std::span{ initOceanElev }), bufs.OceanElev) &&
             createState(ArcBudgetKey, std::as_bytes(std::span{ zeroArcBudget }), bufs.ArcBudget) &&
             CreateReadbackBuffer(resources, sizeof(float) * 16u, "Sphere.ArcBudgetReadback", bufs.ArcBudgetReadback) &&
@@ -1705,6 +1706,7 @@ namespace
             json += std::format("  \"wear\": {:.3f},\n", options.Wear);
             json += std::format("  \"river_wear\": {:.3f},\n", options.RiverWear);
             json += std::format("  \"wave_wear\": {:.3f},\n", options.WaveWear);
+            json += std::format("  \"slab_pull\": {:.3f},\n", options.SlabPull);
             json += std::format("  \"surface_delay\": {},\n", options.SurfaceDelay);
             json += std::format("  \"wave_rock\": {:.3f},\n", options.WaveRock);
             json += std::format("  \"river_closed_depth_km\": {:.3f},\n", options.RiverClosedDepthKm);
@@ -1837,6 +1839,7 @@ namespace
         WaitAndDestroy(resources, bufs.ArcBudgetReadback);
         WaitAndDestroy(resources, bufs.ArcBudget);
         WaitAndDestroy(resources, bufs.OceanElev);
+        WaitAndDestroy(resources, bufs.Slab);
         WaitAndDestroy(resources, bufs.OceanState);
         WaitAndDestroy(resources, bufs.Edot);
         WaitAndDestroy(resources, bufs.LipDeposit);

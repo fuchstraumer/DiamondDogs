@@ -218,6 +218,21 @@ namespace continuum::sphere::detail
             pass.DispatchThreads(cfg.CellCount, 1, 1);
         });
 
+        if (cfg.SlabPull)
+        {
+            seq.AddDispatch(SlabStepPassKey, k_Trigger, k_Queue, [&](loom::DispatchBuilder& pass)
+            {
+                pass.Shader("ContinuumSphere", "SlabStepCS");
+                pass.BindByName(sc::SlabStepCS::Bindings);
+                pass.Bind("VelIn", VelKey);
+                pass.BindFrameStart("OceanStateIn", OceanStateKey);
+                pass.BindFrameStart("SlabIn", SlabKey);
+                pass.DispatchThreads(cfg.CellCount, 1, 1);
+            });
+
+            AddSphereDispatch(seq, SlabCommitPassKey, "SlabCommitCS", sc::SlabCommitCS::Bindings, cfg.CellCount);
+        }
+
         // Dilate forearc band to physical ~60 km width (min 1 cell) so o7 and o8 agree. Pass i writes
         // DilateA (even i) or DilateB (odd i) and reads what pass i - 1 wrote; pass 0 reads OceanStateScratch.
         // No pass writes OceanStateScratch, so it keeps OceanStepCS's undilated margin flag for the

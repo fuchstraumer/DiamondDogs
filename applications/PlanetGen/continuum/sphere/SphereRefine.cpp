@@ -68,6 +68,7 @@ namespace
         { VelKey.Name, SplitRule::Velocity },
         { OceanStateKey.Name, SplitRule::OceanState },
         { OceanElevKey.Name, SplitRule::OceanHeight },
+        { SlabKey.Name, SplitRule::CopyToChildren },
         // the slow update at the moment of the split makes these again
         { BasinTargetKey.Name, SplitRule::CopyToChildren },
         { RiverWearKey.Name, SplitRule::CopyToChildren },

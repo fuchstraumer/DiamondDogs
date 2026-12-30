@@ -157,6 +157,100 @@ void OceanStepCS(uint3 tid : SV_DispatchThreadID)
     ArcOut[idx] = float4(0.0f, k_ArcNoDistKm, 0.0f, 0.0f);
 }
 
+// The weight of a sinking plate pulls its trench toward the open sea, and the mantle that the plate has to push aside brakes
+// it. The pull fades when the tip lands: each km of plate that lies on the boundary carries a km that hangs.
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void SlabStepCS(uint3 tid : SV_DispatchThreadID)
+{
+    const uint idx = tid.x;
+
+    if (idx >= Uniforms.CellCount)
+    {
+        return;
+    }
+
+    const bool isContinent = ThicknessIn[idx] > k_OceanMarginKm;
+    const float4 cellPos = CellPosIn[idx];
+    const float3 vSelf = VelIn[idx].xyz;
+    const uint4 packedEdges = CellEdgesIn[idx];
+    float3 trench = float3(0.0f, 0.0f, 0.0f);
+    float maxVSub = 0.0f;
+    float trenchLen = 0.0f;
+    float ageSum = 0.0f;
+    float passedOn = 0.0f;
+    float marginCount = 0.0f;
+    bool isMargin = false;
+
+    [unroll]
+    for (uint k = 0u; k < 4u; ++k)
+    {
+        const uint packed = packedEdges[k];
+        const uint eIdx = UnpackEdgeIdx(packed);
+        const uint nb = OtherCell(EdgeCellsIn[eIdx], idx);
+        const float slabNb = SlabIn[nb].w;
+
+        if (slabNb > 0.0f)
+        {
+            passedOn += slabNb;
+            marginCount += 1.0f;
+        }
+
+        if (isContinent && ThicknessIn[nb] <= k_OceanMarginKm)
+        {
+            isMargin = true;
+            const float4 nLen = EdgeNormalLenIn[eIdx];
+            const float3 nOut = nLen.xyz * UnpackEdgeSign(packed);
+            const float vSub = dot(vSelf - DriveIn[nb].xyz, nOut);
+
+            if (vSub > k_SubductionMinSpeedKmPerMy)
+            {
+                maxVSub = max(maxVSub, vSub);
+                trench += nLen.w * nOut;
+                trenchLen += nLen.w;
+                ageSum += nLen.w * OceanStateIn[nb].x;
+            }
+        }
+    }
+
+    const float slabPrev = abs(SlabIn[idx].w);
+
+    if (!isMargin)
+    {
+        // A margin that moves into this cell finds its plate here.
+        const float around = passedOn / max(marginCount, 1.0f);
+        SlabNextOut[idx] = float4(0.0f, 0.0f, 0.0f, -max(slabPrev - Uniforms.SlabLossKm, around));
+        return;
+    }
+
+    if (trenchLen <= 0.0f)
+    {
+        SlabNextOut[idx] = float4(0.0f, 0.0f, 0.0f, max(slabPrev - Uniforms.SlabLossKm, 0.0f));
+        return;
+    }
+
+    const float slab = min(slabPrev + (Uniforms.DtMy * maxVSub), 2.0f * Uniforms.SlabLandKm);
+    const float hanging = min(slab, (2.0f * Uniforms.SlabLandKm) - slab);
+    const float3 face = (hanging * cellPos.w) * ProjectTangent(trench, cellPos.xyz);
+    // the same end of cooling as in the depth of the sea floor
+    const float age = clamp(ageSum / trenchLen, 0.0f, 90.0f);
+    const float3 pull = (Uniforms.SlabPull * Uniforms.SlabSpeedKmPerMy * sqrt(age)) * face;
+    float3 b1;
+    float3 b2;
+    BuildTangentBasis(cellPos.xyz, b1, b2);
+    SlabNextOut[idx] = float4(dot(pull, b1), dot(pull, b2), 2.0f * length(face), slab);
+}
+
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void SlabCommitCS(uint3 tid : SV_DispatchThreadID)
+{
+    if (tid.x < Uniforms.CellCount)
+    {
+        SlabOut[tid.x] = SlabNextIn[tid.x];
+    }
+}
+
 [shader("compute")]
 [numthreads(256, 1, 1)]
 void ForearcDilateCS(uint3 tid : SV_DispatchThreadID)
