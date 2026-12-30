@@ -134,11 +134,19 @@ diamond_dogs_register_shader_modules(
     INCLUDE_DIRS ${OCEAN_WATER_SHADER_INCLUDE_DIRS}
     DEPENDS color_pipe_shader_data)
 
+# Header-only, zero-RHI target for ocean::SeaState and its reflection descriptor.
+add_library(ocean_sea_state_types INTERFACE
+    "simulation/SeaStateData.hpp"
+    "simulation/SeaState.reflect.hpp")
+target_include_directories(ocean_sea_state_types INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/simulation")
+target_link_libraries(ocean_sea_state_types INTERFACE foundation)
+
 ADD_MODULE(ocean_simulation
     "simulation/OceanSimulation.cpp"
     "simulation/OceanSimulation.hpp"
     "simulation/SeaState.cpp"
     "simulation/SeaState.hpp"
+    "simulation/SeaStateData.hpp"
     "simulation/SeaState.reflect.hpp"
     ${OCEAN_FFT_GENERATED_SOURCES})
 target_include_directories(ocean_simulation PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/simulation")

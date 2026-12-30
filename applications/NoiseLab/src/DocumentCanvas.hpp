@@ -44,6 +44,8 @@ public:
     [[nodiscard]] const dd::ui::CanvasNode* Shown(uint64_t node) const noexcept;
     /** Opens the menu that adds nodes, for a new node at the top left corner of the view. */
     void OpenMenu();
+    /** Duplicates the currently selected nodes (with their parameters) offset slightly, in one undo step. */
+    void DuplicateSelected();
     /** True while a node has no final result yet. */
     [[nodiscard]] bool IsWorking() const noexcept;
 
@@ -54,6 +56,7 @@ private:
         std::string Title;
         std::vector<dd::ui::CanvasPin> Inputs;
         std::vector<dd::ui::CanvasPin> Outputs;
+        uint32_t AccentColor{ 0u };
     };
 
     // Where the menu adds the node, and the wire that the author dropped there.
@@ -68,6 +71,9 @@ private:
 
     void openMenu(const MenuPlace& place);
     void drawMenu();
+    void drawNodeContextMenu();
+    void disconnectSelected();
+    void resetSelectedParams();
     void insertNode(cc::KindId kind);
     [[nodiscard]] std::optional<WireEnd> menuWire() const noexcept;
     void describe();
@@ -96,6 +102,7 @@ private:
     std::vector<std::string> messages;
     bool isSynced{ false };
     bool isWorking{ false };
+    bool openNodeContextMenu{ false };
 };
 
 }

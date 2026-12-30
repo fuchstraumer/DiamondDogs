@@ -67,6 +67,15 @@ namespace dd::ui
         virtual void Push(CanvasRequest request) = 0;
     };
 
+    enum class CanvasScrollMode : uint8_t
+    {
+        Invalid = 0,
+        // Wheel zooms; horizontal wheel or Shift+wheel pans.
+        Mouse,
+        // Two-finger scroll free-pans in 2D; pinch (Ctrl+wheel) zooms.
+        Trackpad,
+    };
+
     /** A pannable, zoomable view of a node graph. It reads a description of the graph in each frame and returns the
      * edits as requests. It keeps only the view, the selection and the drag in progress. */
     class NodeCanvas
@@ -80,6 +89,8 @@ namespace dd::ui
         [[nodiscard]] const CanvasView& View() const noexcept;
         // A zoom outside of the limits is moved to the nearest one.
         void SetView(const CanvasView& new_view) noexcept;
+        [[nodiscard]] CanvasScrollMode ScrollMode() const noexcept;
+        void SetScrollMode(CanvasScrollMode mode) noexcept;
 
         // In no order. Ids of nodes that are gone are removed at the next Draw().
         [[nodiscard]] std::span<const uint64_t> Selection() const noexcept;
@@ -144,6 +155,8 @@ namespace dd::ui
         [[nodiscard]] bool isSelected(uint64_t node) const noexcept;
 
         CanvasView view;
+        CanvasScrollMode scrollMode{ CanvasScrollMode::Mouse };
+        Rect modePillRect;
         // Kept sorted for O(log S) lookup during draw and drag.
         std::vector<uint64_t> selection;
         Interaction interaction;
@@ -155,6 +168,7 @@ namespace dd::ui
         foundation::DenseHashMap<uint64_t, int32_t> frameNodeIndex;
         foundation::SmallVector<uint64_t, 64> inputConnectedMasks;
         foundation::SmallVector<uint64_t, 64> outputConnectedMasks;
+        foundation::SmallVector<size_t, 64> visibleNodes;
     };
 }
 

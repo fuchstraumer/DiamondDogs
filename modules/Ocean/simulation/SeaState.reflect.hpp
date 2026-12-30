@@ -1,7 +1,7 @@
 #pragma once
 #ifndef DIAMOND_DOGS_OCEAN_SEA_STATE_REFLECT_HPP
 #define DIAMOND_DOGS_OCEAN_SEA_STATE_REFLECT_HPP
-#include "SeaState.hpp"
+#include "SeaStateData.hpp"
 #include "reflect/Describe.hpp"
 #include <string_view>
 #include <tuple>

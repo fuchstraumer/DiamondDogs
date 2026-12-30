@@ -1,0 +1,40 @@
+set(VERITY_UI_HEADERS
+    "${CMAKE_CURRENT_SOURCE_DIR}/include/verity/ui/AssetBrowserPanel.hpp"
+)
+
+set(VERITY_UI_SOURCES
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/AssetBrowserPanel.cpp"
+)
+
+add_library(verity_ui STATIC
+    ${VERITY_UI_HEADERS}
+    ${VERITY_UI_SOURCES}
+)
+
+target_include_directories(verity_ui PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/include"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../include"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../types/include"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../EditorUi/include"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../../foundation/include"
+)
+
+target_link_libraries(verity_ui PUBLIC
+    verity
+    editor_ui
+    foundation
+)
+
+if(DIAMOND_DOGS_COMPILER_IS_CL)
+    target_compile_options(verity_ui PRIVATE $<$<CONFIG:RELEASE>:/MP> $<$<CONFIG:RELWITHDEBINFO>:/MP>)
+endif()
+
+if(MSVC)
+    target_compile_options(verity_ui PRIVATE $<$<CONFIG:RELEASE>:/Oi> $<$<CONFIG:RELWITHDEBINFO>:/Oi>)
+    target_compile_definitions(verity_ui PRIVATE "NOMINMAX")
+    target_compile_options(verity_ui PRIVATE "/arch:AVX2")
+endif()
+
+set_target_properties(verity_ui PROPERTIES CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES)
+set_target_properties(verity_ui PROPERTIES FOLDER "Modules")
+diamond_dogs_add_pch(verity_ui LIBRARY)

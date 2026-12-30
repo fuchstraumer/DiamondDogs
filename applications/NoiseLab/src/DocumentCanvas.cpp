@@ -14,6 +14,8 @@
 #include "RuntimePart.hpp"
 #include "SearchMenu.hpp"
 #include "UiText.hpp"
+#include "containers/SmallVector.hpp"
+#include <imgui.h>
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -36,6 +38,7 @@ namespace
     // "noise.RidgedMulti" is "Ridged multi"
     [[nodiscard]] std::string TitleOf(std::string_view kind_name);
     [[nodiscard]] std::string_view GroupOf(const cc::KindOps& ops) noexcept;
+    [[nodiscard]] uint32_t AccentOf(const cc::KindOps& ops) noexcept;
     // Other names that an author can search for.
     [[nodiscard]] std::string_view KeywordsOf(std::string_view kind_name) noexcept;
     [[nodiscard]] std::string TextOf(graphdoc::EditResult result);
@@ -65,7 +68,7 @@ DocumentCanvas::DocumentCanvas(graphdoc::GraphDocument& _document, ParameterEdit
     {
         const cc::KindId kind{ value };
         const cc::KindOps& ops = kinds.Ops(kind);
-        KindNames names{ .Title = TitleOf(ops.Name), .Inputs = {}, .Outputs = {} };
+        KindNames names{ .Title = TitleOf(ops.Name), .Inputs = {}, .Outputs = {}, .AccentColor = AccentOf(ops) };
 
         for (const cc::Slot& slot : ops.Slots)
         {
@@ -112,6 +115,7 @@ void DocumentCanvas::Draw()
 
     canvas.Draw("##graph", dd::ui::CanvasGraph{ .Nodes = nodes, .Wires = wires, .Loose = loose }, *this);
     drawMenu();
+    drawNodeContextMenu();
 }
 
 const dd::ui::CanvasNode* DocumentCanvas::Shown(uint64_t node) const noexcept
@@ -122,6 +126,48 @@ const dd::ui::CanvasNode* DocumentCanvas::Shown(uint64_t node) const noexcept
 void DocumentCanvas::OpenMenu()
 {
     openMenu(MenuPlace{ .Position = canvas.View().Origin, .WireFrom = std::nullopt });
+}
+
+void DocumentCanvas::DuplicateSelected()
+{
+    const std::span<const uint64_t> selected = canvas.Selection();
+
+    if (selected.empty())
+    {
+        return;
+    }
+
+    parameterEdits->Finish();
+    document->BeginStep();
+    foundation::SmallVector<uint64_t, 16> duplicated;
+    duplicated.reserve(selected.size());
+
+    for (const uint64_t idValue : selected)
+    {
+        const graphdoc::DocumentNode* const source = document->Find(graphdoc::NodeId{ static_cast<uint32_t>(idValue) });
+
+        if (source == nullptr)
+        {
+            continue;
+        }
+
+        const std::string_view kindName = document->Kinds().Ops(source->Kind).Name;
+        const graphdoc::CanvasPosition offsetPos{ source->Position.X + 32.0f, source->Position.Y + 32.0f };
+        const std::expected<graphdoc::NodeId, graphdoc::EditResult> added = document->AddNode(kindName, offsetPos);
+
+        if (added.has_value())
+        {
+            [[maybe_unused]] const graphdoc::EditResult set = document->SetParams(*added, source->Params);
+            duplicated.push_back(added->Value);
+        }
+    }
+
+    document->EndStep();
+
+    if (!duplicated.empty())
+    {
+        canvas.Select(duplicated);
+    }
 }
 
 dd::ui::NodeCanvas& DocumentCanvas::Canvas() noexcept
@@ -149,6 +195,16 @@ void DocumentCanvas::Push(dd::ui::CanvasRequest request)
         if (wanted->Node == 0u)
         {
             openMenu(MenuPlace{ .Position = wanted->Position, .WireFrom = wanted->WireFrom });
+        }
+        else
+        {
+            if (!std::ranges::contains(canvas.Selection(), wanted->Node))
+            {
+                const std::array<uint64_t, 1> single{ wanted->Node };
+                canvas.Select(single);
+            }
+
+            openNodeContextMenu = true;
         }
 
         return;
@@ -233,6 +289,125 @@ void DocumentCanvas::drawMenu()
     }
 }
 
+void DocumentCanvas::drawNodeContextMenu()
+{
+    if (openNodeContextMenu)
+    {
+        ImGui::OpenPopup("##node_context");
+        openNodeContextMenu = false;
+    }
+
+    if (!ImGui::BeginPopup("##node_context"))
+    {
+        return;
+    }
+
+    const bool hasSelection = !canvas.Selection().empty();
+
+    if (ImGui::MenuItem("Duplicate", "Ctrl+D", false, hasSelection))
+    {
+        DuplicateSelected();
+    }
+
+    if (ImGui::MenuItem("Disconnect wires", nullptr, false, hasSelection))
+    {
+        disconnectSelected();
+    }
+
+    if (ImGui::MenuItem("Reset parameters", nullptr, false, hasSelection))
+    {
+        resetSelectedParams();
+    }
+
+    ImGui::Separator();
+
+    if (ImGui::MenuItem("Delete", "Del", false, hasSelection))
+    {
+        parameterEdits->Finish();
+        document->BeginStep();
+        foundation::SmallVector<uint64_t, 16> toRemove;
+
+        for (const uint64_t idValue : canvas.Selection())
+        {
+            toRemove.push_back(idValue);
+        }
+
+        for (const uint64_t idValue : toRemove)
+        {
+            [[maybe_unused]] const graphdoc::EditResult removed =
+                document->RemoveNode(graphdoc::NodeId{ static_cast<uint32_t>(idValue) });
+        }
+
+        document->EndStep();
+    }
+
+    ImGui::EndPopup();
+}
+
+void DocumentCanvas::disconnectSelected()
+{
+    const std::span<const uint64_t> selected = canvas.Selection();
+
+    if (selected.empty())
+    {
+        return;
+    }
+
+    foundation::SmallVector<graphdoc::Wire, 16> toDisconnect;
+
+    for (const graphdoc::Wire& wire : document->Wires())
+    {
+        if (std::ranges::contains(selected, wire.From.Value) || std::ranges::contains(selected, wire.To.Value))
+        {
+            toDisconnect.push_back(wire);
+        }
+    }
+
+    if (toDisconnect.empty())
+    {
+        return;
+    }
+
+    parameterEdits->Finish();
+    document->BeginStep();
+
+    for (const graphdoc::Wire& wire : toDisconnect)
+    {
+        [[maybe_unused]] const graphdoc::EditResult disconnected = document->Disconnect(wire.To, wire.Slot);
+    }
+
+    document->EndStep();
+}
+
+void DocumentCanvas::resetSelectedParams()
+{
+    const std::span<const uint64_t> selected = canvas.Selection();
+
+    if (selected.empty())
+    {
+        return;
+    }
+
+    parameterEdits->Finish();
+    document->BeginStep();
+
+    for (const uint64_t idValue : selected)
+    {
+        const graphdoc::DocumentNode* const node = document->Find(graphdoc::NodeId{ static_cast<uint32_t>(idValue) });
+
+        if (node == nullptr)
+        {
+            continue;
+        }
+
+        cc::ParamsDecode defaults =
+            document->Kinds().Ops(node->Kind).DecodeParams("{}", foundation::content::DecodeOptions{});
+        [[maybe_unused]] const graphdoc::EditResult reset = document->SetParams(node->Id, std::move(defaults.Params));
+    }
+
+    document->EndStep();
+}
+
 void DocumentCanvas::insertNode(cc::KindId kind)
 {
     const std::optional<WireEnd> wire = menuWire();
@@ -295,6 +470,7 @@ void DocumentCanvas::describe()
             .Outputs = names.Outputs,
             .Picture = preview.has_value() ? dd::ui::CanvasPicture{ atlasTexture, preview->Uv, preview->Aspect }
                                            : dd::ui::CanvasPicture{},
+            .AccentColor = names.AccentColor,
         };
         describeState(node.Id, shown, messages[index]);
         isWorking = isWorking || shown.State == dd::ui::CanvasNodeState::Working;
@@ -417,6 +593,22 @@ namespace
             return "One input";
         default:
             return "Several inputs";
+        }
+    }
+
+    uint32_t AccentOf(const cc::KindOps& ops) noexcept
+    {
+        switch (ops.Slots.size())
+        {
+        case 0:
+            // Sources: muted teal
+            return IM_COL32(78, 184, 166, 255);
+        case 1:
+            // Single-input transforms/filters: warm amber
+            return IM_COL32(218, 166, 86, 255);
+        default:
+            // Multi-input combiners: soft periwinkle
+            return IM_COL32(154, 134, 224, 255);
         }
     }
 

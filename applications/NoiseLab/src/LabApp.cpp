@@ -590,6 +590,10 @@ void LabApp::drawPanel(const ImGuiViewport& viewport, float width)
     ImGui::PopStyleVar();
     const std::span<const uint64_t> selection = documentCanvas.Canvas().Selection();
     inspectorPanel.Draw(selection, selection.size() == 1 ? documentCanvas.Shown(selection.front()) : nullptr);
+    const ImVec2 panelPos = ImGui::GetWindowPos();
+    const ImVec2 panelSize = ImGui::GetWindowSize();
+    ImGui::GetWindowDrawList()->AddLine(panelPos, ImVec2{ panelPos.x, panelPos.y + panelSize.y }, theme.Colors.LineWeak,
+                                        1.0f);
     ImGui::End();
 }
 
@@ -652,9 +656,21 @@ void LabApp::drawStatus(const ImGuiViewport& viewport)
     }
 
     const dd::ui::ResolvedFont font = dd::ui::ResolveFont(dd::ui::TextRole::Unit);
-    const float margin = dd::ui::Px(theme.Spacing.Space4);
-    const ImVec2 position{ viewport.WorkPos.x + margin, viewport.WorkPos.y + viewport.WorkSize.y - margin - font.Size };
-    ImGui::GetWindowDrawList()->AddText(font.Font, font.Size, position, color, text.data(), text.data() + text.size());
+    ImFont* const drawFont = font.Font != nullptr ? font.Font : ImGui::GetFont();
+    const ImVec2 textSize =
+        drawFont->CalcTextSizeA(font.Size, FLT_MAX, 0.0f, text.data(), text.data() + text.size());
+    const float padX = dd::ui::Px(10.0f);
+    const float padY = dd::ui::Px(4.0f);
+    const float margin = dd::ui::Px(12.0f);
+    const ImVec2 pillMin{ viewport.WorkPos.x + margin,
+                          viewport.WorkPos.y + viewport.WorkSize.y - margin - textSize.y - padY * 2.0f };
+    const ImVec2 pillMax{ pillMin.x + textSize.x + padX * 2.0f, pillMin.y + textSize.y + padY * 2.0f };
+    const float pillRadius = dd::ui::Px(theme.Spacing.Radius);
+    ImDrawList* const list = ImGui::GetWindowDrawList();
+    list->AddRectFilled(pillMin, pillMax, dd::ui::WithAlpha(theme.Colors.Surface, 0.85f), pillRadius);
+    list->AddRect(pillMin, pillMax, theme.Colors.LineWeak, pillRadius, 1.0f);
+    list->AddText(drawFont, font.Size, ImVec2{ pillMin.x + padX, pillMin.y + padY }, color, text.data(),
+                  text.data() + text.size());
 }
 
 void LabApp::handleShortcuts()
@@ -676,6 +692,11 @@ void LabApp::handleShortcuts()
     if (ImGui::GetIO().WantTextInput || documentCanvas.Canvas().IsDragging())
     {
         return;
+    }
+
+    if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_D))
+    {
+        documentCanvas.DuplicateSelected();
     }
 
     if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_Z))

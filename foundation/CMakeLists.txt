@@ -97,6 +97,11 @@ else()
     set(foundation_process_source_files)
 endif()
 
+# atomic file replacement and whole-file reads, for every platform
+list(APPEND foundation_io_source_files
+    "include/io/TextFile.hpp"
+    "src/io/TextFile.cpp")
+
 # another platform adds one source file beside these
 set(foundation_system_source_files "include/system/MemoryInfo.hpp")
 
@@ -108,6 +113,7 @@ endif()
 
 set(foundation_reflect_source_files
     "include/reflect/Describe.hpp"
+    "include/reflect/SchemaHash.hpp"
     "include/reflect/TypeInfo.hpp"
     "include/reflect/ValueAccess.hpp"
     "include/reflect/ValueTraits.hpp"
@@ -158,7 +164,7 @@ elseif(EMSCRIPTEN)
 elseif(UNIX)
     set(threading_platform_source_files
         "src/threading/unix/CpuTopologyUnix.cpp"
-        # Linux stubs — not yet implemented for POSIX
+        # Linux stubs â€” not yet implemented for POSIX
         "src/threading/unix/CriticalSectionUnix.cpp"
         "src/threading/unix/SrwLockUnix.cpp")
     set(timing_platform_source_files

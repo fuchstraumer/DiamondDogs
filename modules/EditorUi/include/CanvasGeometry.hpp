@@ -59,6 +59,8 @@ namespace dd::ui
         // shown for a node that is Incomplete or Failed: over its picture, or in lines of its own without a picture
         std::string_view Message;
         std::optional<CanvasPicture> Picture;
+        // Optional category tint (IM_COL32) for the header accent strip; 0 uses a neutral raised header.
+        uint32_t AccentColor{ 0u };
     };
 
     struct CanvasWire

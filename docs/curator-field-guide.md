@@ -14,6 +14,7 @@ Living engineering index for `d:\DiamondDogs` — recurring GPU/C++/architecture
 | CFG-GPU-04 | GPU | `loom::Graph::Supply` wait passed from `FutureState::Created` without `Submitted` | Require `Completion().Submitted` (or `Complete`), else Loom drops the wait and races upload |
 | CFG-GPU-05 | GPU | Mixed CPU+GPU edits trigger redundant `GpuProgram` builds or mis-home recipes | Project GPU-only shape (`ExtractGpuShape`); re-home open programs over closed LRU entries |
 | CFG-GPU-06 | GPU | `imgui_loom::Renderer` `app_image_count` drifts from `DrawPassInfo::AppImages` | Share `constexpr` count and assert imported `TextureKey` boundary in `Renderer::Attach()` |
+| CFG-GPU-07 | GPU | `LiveGraph::refuse()` clears roots on `isNewContent` without unbinding `GraphBinder` | Call `binder->Open(empty, empty)` on `isNewContent` refusal so old `GpuProgramHold` releases |
 | CFG-CPP-01 | C++ | `std::shared_ptr` in single-threaded engine, document, or GPU handle code | Flat `std::vector<T>` + invertible delta log, or non-allocating counted RAII handle (`GpuProgramHold`) |
 | CFG-CPP-02 | C++ | Per-frame `std::vector`/`std::string` heap churn in hot UI or retiring lists | `foundation::SmallVector<T, N>` (intrinsics at `-O3` for ≤ 64 B); erase via `ranges::remove_if` |
 | CFG-CPP-03 | C++ | `std::map` / `std::unordered_map` on `NodeId` or handle keys | `foundation::DenseHashMap<K, V>` (dense array + 8-byte Robin Hood buckets); `iter = map.erase(iter)` |
@@ -21,12 +22,16 @@ Living engineering index for `d:\DiamondDogs` — recurring GPU/C++/architecture
 | CFG-CPP-05 | C++ | Parallel hand-maintained type lists (`RegisterAll` vs. `WithGridArea`) | Single `KindList<...>` + `if constexpr (requires(P& p) { p.Grid; })` |
 | CFG-CPP-06 | C++ | `.value()` on `std::expected`, `throw`/`try-catch`, or `<vulkan_core.h>` in headers | Assert + `*result`; return error/result enums; forward-declare across module boundaries |
 | CFG-CPP-07 | C++ | Multi-pass string splitting / `ParamsBox` copy-rebox in UI & repair callbacks | Single-pass `std::string` (SSO), `string_view::find` ranking, in-place `ParamsBox::MutableData()` |
+| CFG-CPP-08 | C++ | FNV-1a for schema/content hashes, or untagged `Describe<Ref<T>>` | Use constexpr BLAKE3 (`foundation::reflect::SchemaHash`/`SchemaDigest`, depth 16, `UpdateByte` fast path); qualify wrapper names (`vy.Ref<T>`) |
 | CFG-ARCH-01 | Arch | App enables `InstallInputCallbacks = true` or polls `ImGui::GetIO()` directly | Wire `PlatformWindowSystem::SetInputAssembler` + `ImGuiModule::FeedInput` (handles `Text` too) |
 | CFG-ARCH-02 | Arch | Stale UI panel after insert, or `BeginStep`/`Undo` collisions across widgets | Separate `Sync()` before panel draw; call `ParameterEdits::Finish()` before every external mutation |
 | CFG-ARCH-03 | Arch | Unsigned int drags flicker negative, or `Slider` clamps typed values below `Range` | Split visual bounds (`Min`/`Max`) from hard clamp (`ClampMin`/`ClampMax`) in `LitDragParams` |
 | CFG-ARCH-04 | Arch | Shared `EditorUi` widget drops metadata or assumes app-specific fields | Handle picture-less `MessageBounds`, clamp `SetView` zoom, forward full metadata in `DrawFloatTuple` |
 | CFG-ARCH-05 | Arch | `applications/` compiles files from `tests/integration_tests/fixtures/` | Respect `foundation → modules → applications → tests`; keep app boot in app or `BootstrapVulkan` |
 | CFG-ARCH-06 | Arch | Per-frame $O(N \cdot W + N \cdot S)$ canvas scans or > 80-line multi-variant handlers | Reused `DenseHashMap` + 64-bit pin masks + sorted `selection`; split handlers (< 25 complexity) |
+| CFG-ARCH-07 | Arch | Interleaved `AddImage` inside ImGui node loop ($2N+1$ draw calls) | 3-pass batching over frustum-culled `visibleNodes` (chrome → all `AddImage` → overlays = 3 calls) |
+| CFG-ARCH-08 | Arch | Stepped `sqlite3_stmt*` across frames or per-frame SQLite queries in UI | Finalize RAII `Statement`s before `COMMIT`/`ROLLBACK` (never return cursors); cache UI index queries and re-query only on `Refresh`/filter/selection change |
+| CFG-ARCH-09 | Concurrency | Unpinned `root->Epoch` deref, `mwsrQueue` stop race, or non-POD `SpscRing` items | Pin atomic `globalEpoch` before `currentRoot` (`seq_cst`); drain `activeSubmitters` before `Shutdown`; send PODs over `SpscRing` + copy-on-write `DenseHashMap` snapshots |
 | CFG-DOC-01 | Docs | Module READMEs grow into chronological lab diaries or rigid STE-ese returns | Split `README.md` vs. `HISTORY.md` (1:1 parity); guard `.github/copilot-instructions.md` & handbooks |
 | CFG-TEST-01 | Verify | Plausible-looking bug claim or silent test gap | Verify against live headers/impl first; check exit 0 + 0 validation hits (`DISABLE_VULKAN_OBS_CAPTURE=1`) |
 
@@ -96,6 +101,11 @@ Living engineering index for `d:\DiamondDogs` — recurring GPU/C++/architecture
 - **Where seen:** `UiText::LabelFromName`, `SearchMenu::RankOf`, `PointLists::PlaceNewPoint`.
 - **Idiom:** Build formatted UI labels in a single pass directly into one `std::string` (hitting SSO). Do substring/word-start checks on `std::string_view` without concatenating temporary strings. When repairing a copied `cc::ParamsBox`, mutate `edited.MutableData()` in place rather than copying the inner struct and re-boxing.
 
+### [CFG-CPP-08] Constexpr BLAKE3 Schema Hashes & Qualified Wrapper Names
+- **Where seen:** `foundation/include/reflect/SchemaHash.hpp`, `modules/Verity/types/include/verity/VerityRefs.hpp`.
+- **Trap:** Using FNV-1a for schema/content hashes weakens collision resistance across builds and tools, and giving `Describe<vy::Ref<T>>` / `Describe<vy::Link<T>>` an untagged `"vy.Ref"` name makes `Ref<TypeA>` and `Ref<TypeB>` collide to the exact same `SchemaHash`.
+- **Idiom:** Use constexpr BLAKE3 (`foundation::reflect::SchemaHash`/`SchemaDigest`, `k_Blake3MaxDepth = 16`, `UpdateByte` fast path writing into the block buffer). Build qualified `consteval` `std::array<char, N>` names (`"vy.Ref<...>"`, `"vy.Link<...>"`) so changing a target asset type changes the hash.
+
 ---
 
 ## Architecture, UI & Input Invariants
@@ -128,6 +138,29 @@ Living engineering index for `d:\DiamondDogs` — recurring GPU/C++/architecture
 ### [CFG-ARCH-06] Frame-Rate Canvas Scaling & Cognitive Complexity
 - **Where seen:** `NodeCanvas`, `OceanFft`, `PlanetView`, `ImGuiModule`.
 - **Rule:** Avoid $O(N \cdot W + N \cdot S)$ per-frame scans in graph views (index nodes once in `DenseHashMap`, precompute pin-connection bitmasks in one $O(W)$ pass, keep `selection` sorted for binary search). Split multi-branch handlers (`continueDrag`, `FeedInput`, `RunFrames`) into focused helpers so clang-tidy cognitive complexity stays `< 25`.
+
+### [CFG-ARCH-07] ImGui Draw-Call Batching, Culling & 1.93 API Gotchas
+- **Where seen:** `modules/EditorUi/src/NodeCanvas.cpp`, `tests/unit_tests/editor_ui/test_node_canvas.cpp`.
+- **Trap:** Drawing each node's font-atlas chrome and `list->AddImage(atlasTexture)` in one loop breaks ImGui's batch twice per node ($2N + 1$ draw calls). Also, ImGui 1.93 renamed `ImDrawFlags_RoundCornersTop` → `ImDrawFlags_RoundTop` (with `IMGUI_DISABLE_OBSOLETE_FUNCTIONS`), and headless tests assert if you call `ImDrawCmd::GetTexID()` on an un-uploaded font-atlas `ImTextureData*`.
+- **Rule:** Frustum-cull into a reused `SmallVector<size_t, 64> visibleNodes`, then emit Pass 0 (all font-atlas chrome/wires/cards), Pass 1 (all `AddImage` thumbnails in 1 atlas draw call), Pass 2 (overlays/HUD) — constant 3 draw calls for any graph size. Cap Bezier/circle segments explicitly, and check `cmd.TexRef._TexData == nullptr && cmd.TexRef._TexID == id` in headless draw-command tests.
+
+### [CFG-ARCH-08] SQLite Statement Lifetime & Cached UI Queries
+- **Where seen:** `modules/Verity/src/AssetIndex.cpp` (`PopulateIndexTables`), `modules/Verity/ui/src/AssetBrowserPanel.cpp`.
+- **Trap:** Leaving a stepped `sqlite3_stmt*` alive across `COMMIT`/`ROLLBACK` (or returning cursors across frames) risks SQLite busy/lock errors and WAL checkpoint starvation. Calling `index.FindById()` or allocating `ToUuidString()` inside `Draw()` hits SQLite and the heap every frame when idle.
+- **Rule:** Extract write loops into a helper function whose RAII `Statement` locals finalize strictly before `COMMIT` or `ROLLBACK`. Cache query results (`selectedAsset`, `selectedTagsLine`, `visibleAssets`, `selectedUses`, `selectedNeeds`) in UI panels and re-query only on `Refresh`, filter changes, or selection changes.
+
+### [CFG-ARCH-09] Lock-Free Epoch Reclamation, Reactor Shutdown & POD Ring Handoffs
+- **Where seen:** `modules/Verity/src/{Snapshot,Committer,FileWriter,FileWatcher,IndexWriter}.cpp`.
+- **Traps:**
+  - Dereferencing `root->Epoch` before pinning a reader slot in `EpochReclaimer` causes a use-after-free if the committer publishes and deletes `root` while the reader is preempted.
+  - Pushing onto `mwsrQueue` concurrently with `Stop()` can hang a caller forever if its message lands behind `Shutdown`.
+  - `foundation::SpscRing` requires `std::is_trivially_copyable_v<T>`; assuming `DenseHashMap` copy rehashes misses that it does two raw `memcpy`s (`entries` + flat bucket array).
+- **Rules:** Pin an atomic `globalEpoch` integer (`seq_cst`) before loading `currentRoot` (`seq_cst`). Track `activeSubmitters` with an atomic counter and drain it to 0 after clearing `running` before enqueuing `Shutdown`. Pass tiny trivially-copyable PODs (`FileWriteRequest`, `FileWrittenAck`, `IndexWriteRequest`) over `SpscRing` while reader threads pull immutable `DenseHashMap`-backed snapshots through epoch slots.
+
+### [CFG-GPU-07] Releasing `GraphBinder` on Refused Generation Swaps
+- **Where seen:** `modules/GraphDocument/src/LiveGraph.cpp` (`LiveGraph::refuse`).
+- **Trap:** Clearing `roots` and `open` on `isNewContent` refusal without notifying `binder` leaves the previous document's `GpuProgramHold` open in `GpuBatch` until the next valid edit.
+- **Rule:** On `isNewContent` refusal, invoke `binder->Open(cc::AuthoredGraph{}, cc::IngestResult{})` so `GpuGraphBinder` releases the previous generation's GPU program immediately.
 
 ---
 
