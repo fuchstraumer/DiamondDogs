@@ -35,7 +35,8 @@ namespace detail
     // Based on the BLAKE3 specification by the BLAKE3 team (CC0 1.0 / Apache 2.0).
     inline constexpr uint32_t k_Blake3BlockLen = 64u;
     inline constexpr uint32_t k_Blake3ChunkLen = 1024u;
-    inline constexpr size_t k_Blake3MaxDepth = 54u;
+    // 16 levels of 1024-byte chunks cover up to 64 MiB of reflection descriptor stream while keeping cvStack at 512 B.
+    inline constexpr size_t k_Blake3MaxDepth = 16u;
 
     inline constexpr uint32_t k_Blake3FlagChunkStart = 1u << 0;
     inline constexpr uint32_t k_Blake3FlagChunkEnd = 1u << 1;
@@ -222,6 +223,15 @@ namespace detail
 
         constexpr void UpdateByte(uint8_t byte) noexcept
         {
+            // Since blocksCompressed <= 15, blockLen < 64 guarantees the chunk is not full yet.
+            if (blockLen < k_Blake3BlockLen)
+            {
+                block[blockLen] = byte;
+                blockLen += 1u;
+
+                return;
+            }
+
             const std::array<uint8_t, 1> single{ byte };
             Update(std::span<const uint8_t>{ single });
         }

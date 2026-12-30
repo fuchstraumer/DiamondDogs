@@ -1,4 +1,7 @@
 #include "verity/AssetHeader.hpp"
+#include "verity/VerityIds.hpp"
+#include <string>
+#include <string_view>
 
 namespace vy
 {

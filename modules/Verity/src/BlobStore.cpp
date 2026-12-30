@@ -1,10 +1,19 @@
 #include "verity/BlobStore.hpp"
 #include "io/TextFile.hpp"
+#include "verity/VerityIds.hpp"
+#include "verity/VerityRefs.hpp"
+#include "verity/VerityResult.hpp"
 #include <blake3.h>
 #include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
 #include <optional>
+#include <span>
 #include <string>
 #include <system_error>
+#include <utility>
+#include <vector>
 
 namespace vy
 {

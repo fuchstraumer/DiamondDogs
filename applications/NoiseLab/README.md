@@ -78,6 +78,7 @@ The previews bind the images as storage, because `cc` expects them in `GENERAL`.
 
 ## Not Yet
 
+- Embeddable dockable panel for hosting inside other apps (plan in `docs/noise-graph-panel-plan.md`, deferred until cross-asset outputs/references exist).
 - A list of recent files.
 - A typed value stops at the end of its slider if the parameter has no range of its own.
 - The previews show -1 as black and 1 as white. A result outside of that, such as the distances of `Cellular`, is cut off.

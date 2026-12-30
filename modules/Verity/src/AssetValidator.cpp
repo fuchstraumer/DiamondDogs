@@ -1,0 +1,596 @@
+#include "verity/AssetValidator.hpp"
+#include "containers/DenseHashMap.hpp"
+#include <cmath>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace vy
+{
+namespace
+{
+    using foundation::reflect::FieldRange;
+    using foundation::reflect::TypeInfo;
+    using foundation::reflect::TypeKind;
+
+    void AddDiagnostic(std::vector<VerityDiagnostic>& diagnostics,
+                       DiagnosticSeverity severity,
+                       VerityCode code,
+                       std::string path,
+                       std::string message)
+    {
+        VerityDiagnostic diagnostic;
+        diagnostic.Severity = severity;
+        diagnostic.Code = code;
+        diagnostic.Path = std::move(path);
+        diagnostic.Message = std::move(message);
+        diagnostics.push_back(std::move(diagnostic));
+    }
+
+    std::string JoinField(const std::string& path, std::string_view name)
+    {
+        if (path.empty())
+        {
+            return std::string{ name };
+        }
+
+        std::string joined = path;
+        joined.push_back('.');
+        joined.append(name);
+        return joined;
+    }
+
+    std::string JoinIndex(const std::string& path, int64_t index)
+    {
+        return path + "[" + std::to_string(index) + "]";
+    }
+
+    void CheckRange(double number,
+                    const std::optional<FieldRange>& range,
+                    const std::string& path,
+                    std::vector<VerityDiagnostic>& diagnostics)
+    {
+        if (!range.has_value())
+        {
+            return;
+        }
+
+        if (number < range->Min || number > range->Max)
+        {
+            AddDiagnostic(diagnostics,
+                          DiagnosticSeverity::Error,
+                          VerityCode::FieldOutOfRange,
+                          path,
+                          "Value " + std::to_string(number) + " is outside the range " + std::to_string(range->Min) +
+                              " to " + std::to_string(range->Max) + ".");
+        }
+    }
+
+    void CheckFloat(double number,
+                    const std::optional<FieldRange>& range,
+                    const std::string& path,
+                    std::vector<VerityDiagnostic>& diagnostics)
+    {
+        if (!std::isfinite(number))
+        {
+            AddDiagnostic(diagnostics,
+                          DiagnosticSeverity::Error,
+                          VerityCode::NonFiniteNumber,
+                          path,
+                          "Value is NaN or infinity.");
+            return;
+        }
+
+        CheckRange(number, range, path, diagnostics);
+    }
+
+    void CheckInteger(const TypeInfo& type,
+                      const void* value,
+                      const std::optional<FieldRange>& range,
+                      const std::string& path,
+                      std::vector<VerityDiagnostic>& diagnostics)
+    {
+        if (!range.has_value())
+        {
+            return;
+        }
+
+        double number = 0.0;
+
+        if (type.IntegerIsSigned)
+        {
+            switch (type.IntegerWidthBytes)
+            {
+            case 1:
+                number = static_cast<double>(*static_cast<const int8_t*>(value));
+                break;
+            case 2:
+                number = static_cast<double>(*static_cast<const int16_t*>(value));
+                break;
+            case 4:
+                number = static_cast<double>(*static_cast<const int32_t*>(value));
+                break;
+            case 8:
+                number = static_cast<double>(*static_cast<const int64_t*>(value));
+                break;
+            default:
+                return;
+            }
+        }
+        else
+        {
+            switch (type.IntegerWidthBytes)
+            {
+            case 1:
+                number = static_cast<double>(*static_cast<const uint8_t*>(value));
+                break;
+            case 2:
+                number = static_cast<double>(*static_cast<const uint16_t*>(value));
+                break;
+            case 4:
+                number = static_cast<double>(*static_cast<const uint32_t*>(value));
+                break;
+            case 8:
+                number = static_cast<double>(*static_cast<const uint64_t*>(value));
+                break;
+            default:
+                return;
+            }
+        }
+
+        CheckRange(number, range, path, diagnostics);
+    }
+
+    // range is the Range of the field that holds this value. A container passes it on to its elements
+    void WalkValue(const TypeInfo& type,
+                   const void* value,
+                   const std::optional<FieldRange>& range,
+                   const std::string& path,
+                   std::vector<VerityDiagnostic>& diagnostics)
+    {
+        if (value == nullptr)
+        {
+            return;
+        }
+
+        switch (type.Kind)
+        {
+        case TypeKind::Int:
+            CheckInteger(type, value, range, path, diagnostics);
+            break;
+        case TypeKind::Float32:
+            CheckFloat(static_cast<double>(*static_cast<const float*>(value)), range, path, diagnostics);
+            break;
+        case TypeKind::Float64:
+            CheckFloat(*static_cast<const double*>(value), range, path, diagnostics);
+            break;
+        case TypeKind::Struct:
+            for (const foundation::reflect::FieldInfo& field : type.Fields)
+            {
+                if (field.Type == nullptr)
+                {
+                    continue;
+                }
+
+                WalkValue(field.Type(),
+                          foundation::reflect::FieldAddress(field, value),
+                          field.Metadata.Range,
+                          JoinField(path, field.Name),
+                          diagnostics);
+            }
+            break;
+        case TypeKind::Sequence:
+        {
+            if (type.Element == nullptr || type.ElementCount == nullptr || type.ElementAt == nullptr)
+            {
+                break;
+            }
+
+            const int64_t count = type.ElementCount(value);
+
+            for (int64_t index = 0; index < count; ++index)
+            {
+                WalkValue(type.Element(), type.ElementAt(value, index), range, JoinIndex(path, index), diagnostics);
+            }
+            break;
+        }
+        case TypeKind::Optional:
+        {
+            if (type.Element == nullptr || type.OptionalValue == nullptr)
+            {
+                break;
+            }
+
+            WalkValue(type.Element(), type.OptionalValue(value), range, path, diagnostics);
+            break;
+        }
+        case TypeKind::Variant:
+        {
+            if (type.ActiveIndex == nullptr || type.ActiveValue == nullptr)
+            {
+                break;
+            }
+
+            const int32_t active = type.ActiveIndex(value);
+
+            if (active < 0 || active >= static_cast<int32_t>(type.Alternatives.size()))
+            {
+                break;
+            }
+
+            WalkValue(type.Alternatives[static_cast<size_t>(active)](), type.ActiveValue(value), range, path, diagnostics);
+            break;
+        }
+        default:
+            break;
+        }
+    }
+
+    struct PathSlot
+    {
+        int32_t FirstIndex{ -1 };
+        int32_t Count{ 0 };
+    };
+
+    using IdMap = foundation::DenseHashMap<AssetId, int32_t, AssetIdHasher>;
+    using DuplicateIdSet = foundation::DenseHashMap<AssetId, uint8_t, AssetIdHasher>;
+    using PathMap = foundation::DenseHashMap<std::string, PathSlot>;
+
+    std::string DescribeId(const AssetId& id)
+    {
+        return id.ToUuidString();
+    }
+
+    void ValidateRefs(std::span<ProjectAssetEntry> assets,
+                      const IdMap& idToIndex,
+                      const DuplicateIdSet& duplicateIds,
+                      const PathMap& pathToSlot,
+                      std::vector<VerityDiagnostic>& diagnostics)
+    {
+        for (ProjectAssetEntry& entry : assets)
+        {
+            for (AssetRefRecord& ref : entry.Refs)
+            {
+                const std::string refPath = entry.DiskPath + ":" + ref.FieldPath;
+                const char* kind = ref.IsLink ? "Link" : "Ref";
+
+                if (ref.WasPathOnly)
+                {
+                    const auto slotIter = pathToSlot.find(ref.PathHint);
+
+                    if (slotIter == pathToSlot.end() || slotIter->second.Count != 1)
+                    {
+                        const bool ambiguous = slotIter != pathToSlot.end();
+                        AddDiagnostic(diagnostics,
+                                      DiagnosticSeverity::Error,
+                                      VerityCode::MissingRefTarget,
+                                      refPath,
+                                      std::string{ kind } + " path \"" + ref.PathHint +
+                                          (ambiguous ? "\" matches more than one asset." : "\" matches no asset."));
+                        continue;
+                    }
+
+                    ref.TargetId = assets[static_cast<size_t>(slotIter->second.FirstIndex)].Document.Header.Id;
+                    AddDiagnostic(diagnostics,
+                                  DiagnosticSeverity::Warning,
+                                  VerityCode::PathOnlyRefRepaired,
+                                  refPath,
+                                  std::string{ kind } + " had a path and no id. The id " + DescribeId(ref.TargetId) +
+                                      " was filled in.");
+                }
+
+                if (duplicateIds.find(ref.TargetId) != duplicateIds.end())
+                {
+                    AddDiagnostic(diagnostics,
+                                  DiagnosticSeverity::Error,
+                                  VerityCode::DuplicateAssetId,
+                                  refPath,
+                                  std::string{ kind } + " target " + DescribeId(ref.TargetId) +
+                                      " is ambiguous because multiple assets share that id.");
+                    continue;
+                }
+
+                const auto targetIter = idToIndex.find(ref.TargetId);
+
+                if (targetIter == idToIndex.end() || targetIter->second < 0)
+                {
+                    AddDiagnostic(diagnostics,
+                                  DiagnosticSeverity::Error,
+                                  VerityCode::MissingRefTarget,
+                                  refPath,
+                                  std::string{ kind } + " target " + DescribeId(ref.TargetId) + " does not exist.");
+                    continue;
+                }
+
+                const ProjectAssetEntry& target = assets[static_cast<size_t>(targetIter->second)];
+
+                if (!ref.ExpectedType.empty() && target.Document.Header.Type != ref.ExpectedType)
+                {
+                    AddDiagnostic(diagnostics,
+                                  DiagnosticSeverity::Error,
+                                  VerityCode::RefTypeMismatch,
+                                  refPath,
+                                  std::string{ kind } + " expects type \"" + ref.ExpectedType + "\" but the target has type \"" +
+                                      target.Document.Header.Type + "\".");
+                }
+
+                if (!ref.PathHint.empty() && ref.PathHint != target.LogicalPath)
+                {
+                    AddDiagnostic(diagnostics,
+                                  DiagnosticSeverity::Warning,
+                                  VerityCode::StalePathHint,
+                                  refPath,
+                                  std::string{ kind } + " path hint \"" + ref.PathHint + "\" differs from the target path \"" +
+                                      target.LogicalPath + "\".");
+                }
+            }
+        }
+    }
+
+    // next[i] is the index that entry i points to, or -1. Every entry has at most one next, so each cycle is
+    // found once: when the walk meets an entry that is on its own path
+    void ReportCycles(std::span<ProjectAssetEntry> assets,
+                      const std::vector<int32_t>& next,
+                      VerityCode code,
+                      std::string_view what,
+                      std::vector<VerityDiagnostic>& diagnostics)
+    {
+        // 0 unseen, 1 on the current walk, 2 done
+        std::vector<uint8_t> state(next.size(), 0);
+
+        for (size_t start = 0; start < next.size(); ++start)
+        {
+            if (state[start] != 0)
+            {
+                continue;
+            }
+
+            std::vector<size_t> walk;
+            int32_t current = static_cast<int32_t>(start);
+
+            while (current >= 0 && state[static_cast<size_t>(current)] == 0)
+            {
+                state[static_cast<size_t>(current)] = 1;
+                walk.push_back(static_cast<size_t>(current));
+                current = next[static_cast<size_t>(current)];
+            }
+
+            if (current >= 0 && state[static_cast<size_t>(current)] == 1)
+            {
+                std::string members;
+                size_t first = 0;
+
+                while (walk[first] != static_cast<size_t>(current))
+                {
+                    ++first;
+                }
+
+                for (size_t position = first; position < walk.size(); ++position)
+                {
+                    members += assets[walk[position]].DiskPath;
+                    members += " -> ";
+                }
+
+                members += assets[static_cast<size_t>(current)].DiskPath;
+
+                AddDiagnostic(diagnostics,
+                              DiagnosticSeverity::Error,
+                              code,
+                              assets[static_cast<size_t>(current)].DiskPath,
+                              std::string{ what } + " cycle: " + members);
+            }
+
+            for (const size_t index : walk)
+            {
+                state[index] = 2;
+            }
+        }
+    }
+
+    void ValidateLinks(std::span<ProjectAssetEntry> assets,
+                       const IdMap& idToIndex,
+                       const DuplicateIdSet& duplicateIds,
+                       const TypeRegistry& registry,
+                       std::vector<VerityDiagnostic>& diagnostics)
+    {
+        const size_t count = assets.size();
+        std::vector<int32_t> prototypeNext(count, -1);
+        std::vector<int32_t> containerNext(count, -1);
+
+        for (size_t index = 0; index < count; ++index)
+        {
+            const ProjectAssetEntry& entry = assets[index];
+            const AssetHeader& header = entry.Document.Header;
+            const RegisteredType* entryType = registry.FindByName(header.Type);
+
+            if (header.Prototype.has_value())
+            {
+                if (entryType != nullptr && entryType->Storage == StorageKind::Container)
+                {
+                    AddDiagnostic(diagnostics,
+                                  DiagnosticSeverity::Error,
+                                  VerityCode::InvalidStorageKind,
+                                  entry.DiskPath,
+                                  "Container assets cannot have a prototype.");
+                }
+                else if (duplicateIds.find(*header.Prototype) != duplicateIds.end())
+                {
+                    AddDiagnostic(diagnostics,
+                                  DiagnosticSeverity::Error,
+                                  VerityCode::DuplicateAssetId,
+                                  entry.DiskPath,
+                                  "Prototype " + DescribeId(*header.Prototype) +
+                                      " is ambiguous because multiple assets share that id.");
+                }
+                else
+                {
+                    const auto iter = idToIndex.find(*header.Prototype);
+
+                    if (iter == idToIndex.end() || iter->second < 0)
+                    {
+                        AddDiagnostic(diagnostics,
+                                      DiagnosticSeverity::Error,
+                                      VerityCode::MissingRefTarget,
+                                      entry.DiskPath,
+                                      "Prototype " + DescribeId(*header.Prototype) + " does not exist.");
+                    }
+                    else if (assets[static_cast<size_t>(iter->second)].Document.Header.Type != header.Type)
+                    {
+                        AddDiagnostic(diagnostics,
+                                      DiagnosticSeverity::Error,
+                                      VerityCode::RefTypeMismatch,
+                                      entry.DiskPath,
+                                      "Prototype has type \"" + assets[static_cast<size_t>(iter->second)].Document.Header.Type +
+                                          "\" but the asset has type \"" + header.Type + "\".");
+                    }
+                    else
+                    {
+                        prototypeNext[index] = iter->second;
+                    }
+                }
+            }
+
+            if (header.ContainerId.IsValid())
+            {
+                if (duplicateIds.find(header.ContainerId) != duplicateIds.end())
+                {
+                    AddDiagnostic(diagnostics,
+                                  DiagnosticSeverity::Error,
+                                  VerityCode::DuplicateAssetId,
+                                  entry.DiskPath,
+                                  "Container " + DescribeId(header.ContainerId) +
+                                      " is ambiguous because multiple assets share that id.");
+                }
+                else
+                {
+                    const auto iter = idToIndex.find(header.ContainerId);
+
+                    if (iter == idToIndex.end() || iter->second < 0)
+                    {
+                        AddDiagnostic(diagnostics,
+                                      DiagnosticSeverity::Error,
+                                      VerityCode::MissingRefTarget,
+                                      entry.DiskPath,
+                                      "Container " + DescribeId(header.ContainerId) + " does not exist.");
+                    }
+                    else
+                    {
+                        const ProjectAssetEntry& container = assets[static_cast<size_t>(iter->second)];
+                        const RegisteredType* containerType = registry.FindByName(container.Document.Header.Type);
+
+                        if (containerType != nullptr && containerType->Storage != StorageKind::Container)
+                        {
+                            AddDiagnostic(diagnostics,
+                                          DiagnosticSeverity::Error,
+                                          VerityCode::RefTypeMismatch,
+                                          entry.DiskPath,
+                                          "Container target \"" + container.DiskPath + "\" has non-container type \"" +
+                                              container.Document.Header.Type + "\".");
+                        }
+                        else
+                        {
+                            containerNext[index] = iter->second;
+                        }
+                    }
+                }
+            }
+        }
+
+        ReportCycles(assets, prototypeNext, VerityCode::PrototypeCycle, "Prototype", diagnostics);
+        ReportCycles(assets, containerNext, VerityCode::ContainerCycle, "Container", diagnostics);
+    }
+} // namespace
+
+void ValidateTypedValueErased(const foundation::reflect::TypeInfo& type,
+                              const void* value,
+                              std::vector<VerityDiagnostic>& diagnostics)
+{
+    WalkValue(type, value, std::nullopt, std::string{}, diagnostics);
+}
+
+void ValidateRegisteredValue(const RegisteredType& registered,
+                             const void* value,
+                             std::vector<VerityDiagnostic>& diagnostics)
+{
+    if (registered.TypeInfo != nullptr)
+    {
+        ValidateTypedValueErased(*registered.TypeInfo, value, diagnostics);
+    }
+
+    if (registered.Validator != nullptr)
+    {
+        registered.Validator(value, diagnostics);
+    }
+}
+
+ValidationResult ValidateProject(std::span<ProjectAssetEntry> assets,
+                                 const TypeRegistry& registry,
+                                 const BlobStore* blob_store)
+{
+    ValidationResult result;
+    IdMap idToIndex;
+    DuplicateIdSet duplicateIds;
+    PathMap pathToSlot;
+
+    for (size_t index = 0; index < assets.size(); ++index)
+    {
+        const ProjectAssetEntry& entry = assets[index];
+        const AssetId& id = entry.Document.Header.Id;
+        const auto found = idToIndex.find(id);
+
+        if (found != idToIndex.end())
+        {
+            const int32_t firstIndex = found->second >= 0 ? found->second : -1;
+            const std::string firstPath =
+                firstIndex >= 0 ? assets[static_cast<size_t>(firstIndex)].DiskPath : std::string{ "an earlier asset" };
+            found->second = -1;
+            duplicateIds.emplace(id, static_cast<uint8_t>(1));
+            AddDiagnostic(result.Diagnostics,
+                          DiagnosticSeverity::Error,
+                          VerityCode::DuplicateAssetId,
+                          entry.DiskPath,
+                          "Asset id " + DescribeId(id) + " is used by both \"" + firstPath + "\" and \"" +
+                              entry.DiskPath + "\".");
+        }
+        else
+        {
+            idToIndex.emplace(id, static_cast<int32_t>(index));
+        }
+
+        PathSlot& slot = pathToSlot[entry.LogicalPath];
+
+        if (slot.Count == 0)
+        {
+            slot.FirstIndex = static_cast<int32_t>(index);
+        }
+
+        ++slot.Count;
+    }
+
+    ValidateRefs(assets, idToIndex, duplicateIds, pathToSlot, result.Diagnostics);
+    ValidateLinks(assets, idToIndex, duplicateIds, registry, result.Diagnostics);
+
+    if (blob_store != nullptr)
+    {
+        for (const ProjectAssetEntry& entry : assets)
+        {
+            for (const BlobRef& blob : entry.Blobs)
+            {
+                if (!blob_store->Exists(blob.Digest))
+                {
+                    AddDiagnostic(result.Diagnostics,
+                                  DiagnosticSeverity::Error,
+                                  VerityCode::BlobNotFound,
+                                  entry.DiskPath,
+                                  "Blob " + blob.Digest.ToHex() + " is not in the blob store.");
+                }
+            }
+        }
+    }
+
+    return result;
+}
+} // namespace vy

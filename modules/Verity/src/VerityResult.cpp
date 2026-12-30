@@ -36,6 +36,42 @@ std::string_view ToString(VerityCode code) noexcept
         return "BlobDigestMismatch";
     case VerityCode::BlobIoError:
         return "BlobIoError";
+    case VerityCode::ParseError:
+        return "ParseError";
+    case VerityCode::UnsupportedFormatVersion:
+        return "UnsupportedFormatVersion";
+    case VerityCode::InvalidHeader:
+        return "InvalidHeader";
+    case VerityCode::UnknownAssetType:
+        return "UnknownAssetType";
+    case VerityCode::NewerSchemaReadOnly:
+        return "NewerSchemaReadOnly";
+    case VerityCode::MigrationFailed:
+        return "MigrationFailed";
+    case VerityCode::FieldOutOfRange:
+        return "FieldOutOfRange";
+    case VerityCode::NonFiniteNumber:
+        return "NonFiniteNumber";
+    case VerityCode::MissingRequiredField:
+        return "MissingRequiredField";
+    case VerityCode::DuplicateAssetId:
+        return "DuplicateAssetId";
+    case VerityCode::MissingRefTarget:
+        return "MissingRefTarget";
+    case VerityCode::RefTypeMismatch:
+        return "RefTypeMismatch";
+    case VerityCode::StalePathHint:
+        return "StalePathHint";
+    case VerityCode::PathOnlyRefRepaired:
+        return "PathOnlyRefRepaired";
+    case VerityCode::PrototypeCycle:
+        return "PrototypeCycle";
+    case VerityCode::ContainerCycle:
+        return "ContainerCycle";
+    case VerityCode::MergeConflict:
+        return "MergeConflict";
+    case VerityCode::MergeIncompatible:
+        return "MergeIncompatible";
     }
 
     return "Unknown";

@@ -44,12 +44,22 @@ if(NOT EMSCRIPTEN)
         "${CMAKE_CURRENT_SOURCE_DIR}/include/verity/VerityResult.hpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/include/verity/TypeRegistry.hpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/include/verity/BlobStore.hpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/include/verity/AssetFile.hpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/include/verity/AssetValidator.hpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/include/verity/AssetMerge.hpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/include/verity/AssetIndex.hpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/AssetJson.hpp"
     )
 
     set(VERITY_SOURCES
         "${CMAKE_CURRENT_SOURCE_DIR}/src/VerityResult.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/TypeRegistry.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/BlobStore.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/AssetFile.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/AssetJson.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/AssetValidator.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/AssetMerge.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/AssetIndex.cpp"
     )
 
     add_module(verity

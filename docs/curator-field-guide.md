@@ -14,6 +14,7 @@ Living engineering index for `d:\DiamondDogs` — recurring GPU/C++/architecture
 | CFG-GPU-04 | GPU | `loom::Graph::Supply` wait passed from `FutureState::Created` without `Submitted` | Require `Completion().Submitted` (or `Complete`), else Loom drops the wait and races upload |
 | CFG-GPU-05 | GPU | Mixed CPU+GPU edits trigger redundant `GpuProgram` builds or mis-home recipes | Project GPU-only shape (`ExtractGpuShape`); re-home open programs over closed LRU entries |
 | CFG-GPU-06 | GPU | `imgui_loom::Renderer` `app_image_count` drifts from `DrawPassInfo::AppImages` | Share `constexpr` count and assert imported `TextureKey` boundary in `Renderer::Attach()` |
+| CFG-GPU-07 | GPU | `LiveGraph::refuse()` clears roots on `isNewContent` without unbinding `GraphBinder` | Call `binder->Open(empty, empty)` on `isNewContent` refusal so old `GpuProgramHold` releases |
 | CFG-CPP-01 | C++ | `std::shared_ptr` in single-threaded engine, document, or GPU handle code | Flat `std::vector<T>` + invertible delta log, or non-allocating counted RAII handle (`GpuProgramHold`) |
 | CFG-CPP-02 | C++ | Per-frame `std::vector`/`std::string` heap churn in hot UI or retiring lists | `foundation::SmallVector<T, N>` (intrinsics at `-O3` for ≤ 64 B); erase via `ranges::remove_if` |
 | CFG-CPP-03 | C++ | `std::map` / `std::unordered_map` on `NodeId` or handle keys | `foundation::DenseHashMap<K, V>` (dense array + 8-byte Robin Hood buckets); `iter = map.erase(iter)` |
@@ -27,6 +28,7 @@ Living engineering index for `d:\DiamondDogs` — recurring GPU/C++/architecture
 | CFG-ARCH-04 | Arch | Shared `EditorUi` widget drops metadata or assumes app-specific fields | Handle picture-less `MessageBounds`, clamp `SetView` zoom, forward full metadata in `DrawFloatTuple` |
 | CFG-ARCH-05 | Arch | `applications/` compiles files from `tests/integration_tests/fixtures/` | Respect `foundation → modules → applications → tests`; keep app boot in app or `BootstrapVulkan` |
 | CFG-ARCH-06 | Arch | Per-frame $O(N \cdot W + N \cdot S)$ canvas scans or > 80-line multi-variant handlers | Reused `DenseHashMap` + 64-bit pin masks + sorted `selection`; split handlers (< 25 complexity) |
+| CFG-ARCH-07 | Arch | Interleaved `AddImage` inside ImGui node loop ($2N+1$ draw calls) | 3-pass batching over frustum-culled `visibleNodes` (chrome → all `AddImage` → overlays = 3 calls) |
 | CFG-DOC-01 | Docs | Module READMEs grow into chronological lab diaries or rigid STE-ese returns | Split `README.md` vs. `HISTORY.md` (1:1 parity); guard `.github/copilot-instructions.md` & handbooks |
 | CFG-TEST-01 | Verify | Plausible-looking bug claim or silent test gap | Verify against live headers/impl first; check exit 0 + 0 validation hits (`DISABLE_VULKAN_OBS_CAPTURE=1`) |
 
@@ -128,6 +130,16 @@ Living engineering index for `d:\DiamondDogs` — recurring GPU/C++/architecture
 ### [CFG-ARCH-06] Frame-Rate Canvas Scaling & Cognitive Complexity
 - **Where seen:** `NodeCanvas`, `OceanFft`, `PlanetView`, `ImGuiModule`.
 - **Rule:** Avoid $O(N \cdot W + N \cdot S)$ per-frame scans in graph views (index nodes once in `DenseHashMap`, precompute pin-connection bitmasks in one $O(W)$ pass, keep `selection` sorted for binary search). Split multi-branch handlers (`continueDrag`, `FeedInput`, `RunFrames`) into focused helpers so clang-tidy cognitive complexity stays `< 25`.
+
+### [CFG-ARCH-07] ImGui Draw-Call Batching, Culling & 1.93 API Gotchas
+- **Where seen:** `modules/EditorUi/src/NodeCanvas.cpp`, `tests/unit_tests/editor_ui/test_node_canvas.cpp`.
+- **Trap:** Drawing each node's font-atlas chrome and `list->AddImage(atlasTexture)` in one loop breaks ImGui's batch twice per node ($2N + 1$ draw calls). Also, ImGui 1.93 renamed `ImDrawFlags_RoundCornersTop` → `ImDrawFlags_RoundTop` (with `IMGUI_DISABLE_OBSOLETE_FUNCTIONS`), and headless tests assert if you call `ImDrawCmd::GetTexID()` on an un-uploaded font-atlas `ImTextureData*`.
+- **Rule:** Frustum-cull into a reused `SmallVector<size_t, 64> visibleNodes`, then emit Pass 0 (all font-atlas chrome/wires/cards), Pass 1 (all `AddImage` thumbnails in 1 atlas draw call), Pass 2 (overlays/HUD) — constant 3 draw calls for any graph size. Cap Bezier/circle segments explicitly, and check `cmd.TexRef._TexData == nullptr && cmd.TexRef._TexID == id` in headless draw-command tests.
+
+### [CFG-GPU-07] Releasing `GraphBinder` on Refused Generation Swaps
+- **Where seen:** `modules/GraphDocument/src/LiveGraph.cpp` (`LiveGraph::refuse`).
+- **Trap:** Clearing `roots` and `open` on `isNewContent` refusal without notifying `binder` leaves the previous document's `GpuProgramHold` open in `GpuBatch` until the next valid edit.
+- **Rule:** On `isNewContent` refusal, invoke `binder->Open(cc::AuthoredGraph{}, cc::IngestResult{})` so `GpuGraphBinder` releases the previous generation's GPU program immediately.
 
 ---
 
