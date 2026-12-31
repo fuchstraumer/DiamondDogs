@@ -2,6 +2,7 @@
 #ifndef DIAMOND_DOGS_VERITY_SNAPSHOT_HPP
 #define DIAMOND_DOGS_VERITY_SNAPSHOT_HPP
 #include "containers/DenseHashMap.hpp"
+#include "containers/SmallVector.hpp"
 #include "verity/AssetFile.hpp"
 #include "verity/EpochReclaimer.hpp"
 #include "verity/Proposal.hpp"
@@ -51,6 +52,17 @@ struct Snapshot
     uint64_t Epoch{ 0 };
     Revision CommitRevision{};
     foundation::DenseHashMap<AssetId, const AssetSnapshot*, AssetIdHasher> Assets;
+    foundation::DenseHashMap<AssetId, foundation::SmallVector<AssetId, 4>, AssetIdHasher> RefDependents;
+    foundation::DenseHashMap<AssetId, foundation::SmallVector<AssetId, 4>, AssetIdHasher> ProtoDependents;
+
+    /** @brief Adds this asset's outgoing ref, container, and prototype edges to the reverse-dependent maps. */
+    void AddDependentEdges(const AssetSnapshot& asset);
+
+    /** @brief Removes this asset's outgoing ref, container, and prototype edges from the reverse-dependent maps. */
+    void RemoveDependentEdges(const AssetSnapshot& asset);
+
+    /** @brief Rebuilds RefDependents and ProtoDependents from scratch from Assets. */
+    void RebuildDependentMaps();
 
     /** @brief Looks up an asset by ID, returning null when absent. */
     [[nodiscard]] const AssetSnapshot* Find(const AssetId& id) const noexcept;

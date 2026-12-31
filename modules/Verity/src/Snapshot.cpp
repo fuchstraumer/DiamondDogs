@@ -6,6 +6,121 @@
 
 namespace vy
 {
+namespace
+{
+    void AddUniqueDependent(
+        foundation::DenseHashMap<vy::AssetId, foundation::SmallVector<vy::AssetId, 4>, vy::AssetIdHasher>& map,
+        const vy::AssetId& target_id,
+        const vy::AssetId& dependent_id)
+    {
+        if (!target_id.IsValid() || !dependent_id.IsValid())
+        {
+            return;
+        }
+
+        foundation::SmallVector<vy::AssetId, 4>& dependents = map[target_id];
+
+        for (const vy::AssetId& existing : dependents)
+        {
+            if (existing == dependent_id)
+            {
+                return;
+            }
+        }
+
+        dependents.push_back(dependent_id);
+    }
+
+    void RemoveUniqueDependent(
+        foundation::DenseHashMap<vy::AssetId, foundation::SmallVector<vy::AssetId, 4>, vy::AssetIdHasher>& map,
+        const vy::AssetId& target_id,
+        const vy::AssetId& dependent_id)
+    {
+        if (!target_id.IsValid() || !dependent_id.IsValid())
+        {
+            return;
+        }
+
+        const auto found = map.find(target_id);
+
+        if (found == map.end())
+        {
+            return;
+        }
+
+        foundation::SmallVector<vy::AssetId, 4>& dependents = found->second;
+
+        for (size_t index = 0; index < dependents.size(); ++index)
+        {
+            if (dependents[index] == dependent_id)
+            {
+                dependents[index] = dependents.back();
+                dependents.pop_back();
+                break;
+            }
+        }
+
+        if (dependents.empty())
+        {
+            map.erase(found);
+        }
+    }
+} // namespace
+
+void Snapshot::AddDependentEdges(const AssetSnapshot& asset)
+{
+    const AssetId& id = asset.Document.Header.Id;
+
+    for (const AssetRefRecord& ref : asset.Refs)
+    {
+        AddUniqueDependent(RefDependents, ref.TargetId, id);
+    }
+
+    if (asset.Document.Header.ContainerId.IsValid())
+    {
+        AddUniqueDependent(RefDependents, asset.Document.Header.ContainerId, id);
+    }
+
+    if (asset.Document.Header.Prototype.has_value() && asset.Document.Header.Prototype->IsValid())
+    {
+        AddUniqueDependent(ProtoDependents, *asset.Document.Header.Prototype, id);
+    }
+}
+
+void Snapshot::RemoveDependentEdges(const AssetSnapshot& asset)
+{
+    const AssetId& id = asset.Document.Header.Id;
+
+    for (const AssetRefRecord& ref : asset.Refs)
+    {
+        RemoveUniqueDependent(RefDependents, ref.TargetId, id);
+    }
+
+    if (asset.Document.Header.ContainerId.IsValid())
+    {
+        RemoveUniqueDependent(RefDependents, asset.Document.Header.ContainerId, id);
+    }
+
+    if (asset.Document.Header.Prototype.has_value() && asset.Document.Header.Prototype->IsValid())
+    {
+        RemoveUniqueDependent(ProtoDependents, *asset.Document.Header.Prototype, id);
+    }
+}
+
+void Snapshot::RebuildDependentMaps()
+{
+    RefDependents.clear();
+    ProtoDependents.clear();
+
+    for (const auto& entry : Assets)
+    {
+        if (entry.second != nullptr)
+        {
+            AddDependentEdges(*entry.second);
+        }
+    }
+}
+
 std::optional<ObjectRevisionInfo> AssetSnapshot::FindObjectRevision(ObjectId object_id) const noexcept
 {
     auto iter = ObjectRevisions.find(object_id);
@@ -240,6 +355,8 @@ std::unique_ptr<Snapshot> SnapshotStore::CloneForNextCommit(Revision next_revisi
     if (current != nullptr)
     {
         next->Assets = current->Assets;
+        next->RefDependents = current->RefDependents;
+        next->ProtoDependents = current->ProtoDependents;
     }
 
     return next;

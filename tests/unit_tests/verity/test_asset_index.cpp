@@ -10,6 +10,7 @@
 #include "verity/VerityRefs.hpp"
 #include <gtest/gtest.h>
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -451,4 +452,109 @@ TEST_F(AssetIndexTest, ApplyBatchClearsProjectWideProblems)
     {
         EXPECT_TRUE(problem.Id.IsValid()) << "Expected project-wide problem rows (asset_id = '') to be cleared.";
     }
+}
+
+TEST_F(AssetIndexTest, TwentyLayerDiamondDependencyQueryIsExactAndFast)
+{
+    constexpr int32_t k_Layers = 20;
+    std::vector<std::array<vy::AssetId, 2>> layerIds(static_cast<size_t>(k_Layers));
+
+    for (int32_t layer = 0; layer < k_Layers; ++layer)
+    {
+        layerIds[static_cast<size_t>(layer)][0] = vy::GenerateAssetId();
+        layerIds[static_cast<size_t>(layer)][1] = vy::GenerateAssetId();
+    }
+
+    const vy::AssetId rootId = vy::GenerateAssetId();
+    const vy::AssetId sinkId = vy::GenerateAssetId();
+
+    vy::AssetHeader sinkHeader{};
+    sinkHeader.Type = "test.IndexTarget";
+    sinkHeader.Id = sinkId;
+    sinkHeader.Name = "Sink";
+    WriteAsset("diamond", "sink", "target", sinkHeader, IndexTarget{ .Seed = 0 });
+
+    std::vector<vy::AssetLinkEntry> noLinks;
+    vy::AssetIndex index;
+    ASSERT_TRUE(index.Open(projectRoot / ".vy" / "index.sqlite").Succeeded());
+
+    std::vector<vy::IndexedAssetUpdate> updates;
+    updates.reserve(static_cast<size_t>(k_Layers * 2 + 2));
+
+    vy::IndexedAssetUpdate sinkUpdate{};
+    sinkUpdate.Header = sinkHeader;
+    sinkUpdate.LogicalPath = "diamond/sink";
+    sinkUpdate.DiskPath = "diamond/sink.target.vy.json";
+    sinkUpdate.Slug = "sink";
+    sinkUpdate.FileHash = "0";
+    updates.push_back(std::move(sinkUpdate));
+
+    for (int32_t layer = 0; layer < k_Layers; ++layer)
+    {
+        for (int32_t branch = 0; branch < 2; ++branch)
+        {
+            vy::IndexedAssetUpdate update{};
+            update.Header.Type = "test.IndexNode";
+            update.Header.Id = layerIds[static_cast<size_t>(layer)][static_cast<size_t>(branch)];
+            update.Header.Name = "L" + std::to_string(layer) + "_B" + std::to_string(branch);
+            update.LogicalPath = "diamond/l" + std::to_string(layer) + "_b" + std::to_string(branch);
+            update.DiskPath = update.LogicalPath + ".node.vy.json";
+            update.Slug = "l" + std::to_string(layer) + "_b" + std::to_string(branch);
+            update.FileHash = "0";
+
+            if (layer == 0)
+            {
+                vy::AssetRefRecord ref{};
+                ref.FieldPath = "Source";
+                ref.TargetId = sinkId;
+                update.Refs.push_back(std::move(ref));
+            }
+            else
+            {
+                for (int32_t prevBranch = 0; prevBranch < 2; ++prevBranch)
+                {
+                    vy::AssetRefRecord ref{};
+                    ref.FieldPath = "Source" + std::to_string(prevBranch);
+                    ref.TargetId = layerIds[static_cast<size_t>(layer - 1)][static_cast<size_t>(prevBranch)];
+                    update.Refs.push_back(std::move(ref));
+                }
+            }
+
+            updates.push_back(std::move(update));
+        }
+    }
+
+    vy::IndexedAssetUpdate rootUpdate{};
+    rootUpdate.Header.Type = "test.IndexNode";
+    rootUpdate.Header.Id = rootId;
+    rootUpdate.Header.Name = "Root";
+    rootUpdate.LogicalPath = "diamond/root";
+    rootUpdate.DiskPath = "diamond/root.node.vy.json";
+    rootUpdate.Slug = "root";
+    rootUpdate.FileHash = "0";
+
+    for (int32_t branch = 0; branch < 2; ++branch)
+    {
+        vy::AssetRefRecord ref{};
+        ref.FieldPath = "Source" + std::to_string(branch);
+        ref.TargetId = layerIds[static_cast<size_t>(k_Layers - 1)][static_cast<size_t>(branch)];
+        rootUpdate.Refs.push_back(std::move(ref));
+    }
+
+    updates.push_back(std::move(rootUpdate));
+    ASSERT_TRUE(index.ApplyBatch(updates, {}).Succeeded());
+
+    const auto start = std::chrono::steady_clock::now();
+    const std::vector<vy::IndexedDependency> needs = index.WhatNeeds(rootId, false);
+    const std::vector<vy::IndexedDependency> uses = index.WhatUses(sinkId, false);
+    const auto elapsedMs =
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+
+    EXPECT_EQ(needs.size(), static_cast<size_t>(k_Layers * 2 + 1));
+    EXPECT_EQ(uses.size(), static_cast<size_t>(k_Layers * 2 + 1));
+    EXPECT_EQ(needs.back().Id, sinkId);
+    EXPECT_EQ(needs.back().Depth, k_Layers + 1);
+    EXPECT_EQ(uses.back().Id, rootId);
+    EXPECT_EQ(uses.back().Depth, k_Layers + 1);
+    EXPECT_LT(elapsedMs, 100) << "20-layer diamond dependency walk took " << elapsedMs << " ms";
 }

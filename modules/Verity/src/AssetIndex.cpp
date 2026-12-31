@@ -529,6 +529,7 @@ IndexResult AssetIndex::ApplyBatch(std::span<const IndexedAssetUpdate> updates,
     IndexResult batchResult{ .Status = IndexStatus::Ok, .Message = {} };
 
     {
+        Statement selectAssetRowId;
         Statement deleteAssets;
         Statement deleteRefs;
         Statement deleteTags;
@@ -547,10 +548,11 @@ IndexResult AssetIndex::ApplyBatch(std::span<const IndexedAssetUpdate> updates,
         Statement insertPrototype;
 
         const bool prepared =
+            selectAssetRowId.Prepare(db, "SELECT rowid FROM assets WHERE id = ?;") &&
             deleteAssets.Prepare(db, "DELETE FROM assets WHERE id = ?;") &&
             deleteRefs.Prepare(db, "DELETE FROM refs WHERE from_id = ?;") &&
             deleteTags.Prepare(db, "DELETE FROM tags WHERE asset_id = ?;") &&
-            deleteNames.Prepare(db, "DELETE FROM names WHERE asset_id = ?;") &&
+            deleteNames.Prepare(db, "DELETE FROM names WHERE rowid = ?;") &&
             deleteBlobOwners.Prepare(db, "DELETE FROM blob_owners WHERE asset_id = ?;") &&
             deletePrototypes.Prepare(db, "DELETE FROM prototypes WHERE asset_id = ?;") &&
             deleteProblems.Prepare(db, "DELETE FROM problems WHERE asset_id = ?;") &&
@@ -569,7 +571,7 @@ IndexResult AssetIndex::ApplyBatch(std::span<const IndexedAssetUpdate> updates,
                 "INSERT OR IGNORE INTO tags(asset_id, tag) VALUES(?, ?);") &&
             insertName.Prepare(
                 db,
-                "INSERT INTO names(asset_id, name, path) VALUES(?, ?, ?);") &&
+                "INSERT INTO names(rowid, asset_id, name, path) VALUES(?, ?, ?, ?);") &&
             insertBlobOwner.Prepare(
                 db,
                 "INSERT OR IGNORE INTO blob_owners(digest, asset_id) VALUES(?, ?);") &&
@@ -587,6 +589,7 @@ IndexResult AssetIndex::ApplyBatch(std::span<const IndexedAssetUpdate> updates,
         }
 
         auto deleteRowsForAsset = [this,
+                                   &selectAssetRowId,
                                    &deleteAssets,
                                    &deleteRefs,
                                    &deleteTags,
@@ -595,11 +598,45 @@ IndexResult AssetIndex::ApplyBatch(std::span<const IndexedAssetUpdate> updates,
                                    &deletePrototypes,
                                    &deleteProblems](const std::string& id_text) -> IndexResult
         {
+            sqlite3_int64 existingRowId = -1;
+
+            {
+                StatementRunGuard runGuard{ selectAssetRowId };
+
+                if (!BindText(selectAssetRowId.Get(), 1, id_text))
+                {
+                    return IndexResult
+                    {
+                        .Status = IndexStatus::SqlError,
+                        .Message = "Failed to bind asset rowid lookup: " + SqliteErrorMessage(db),
+                    };
+                }
+
+                if (sqlite3_step(selectAssetRowId.Get()) == SQLITE_ROW)
+                {
+                    existingRowId = sqlite3_column_int64(selectAssetRowId.Get(), 0);
+                }
+            }
+
+            if (existingRowId >= 0)
+            {
+                StatementRunGuard runGuard{ deleteNames };
+
+                if (sqlite3_bind_int64(deleteNames.Get(), 1, existingRowId) != SQLITE_OK ||
+                    sqlite3_step(deleteNames.Get()) != SQLITE_DONE)
+                {
+                    return IndexResult
+                    {
+                        .Status = IndexStatus::SqlError,
+                        .Message = "Failed to delete FTS5 name row by rowid: " + SqliteErrorMessage(db),
+                    };
+                }
+            }
+
             Statement* const deleteStmts[] = {
                 &deleteAssets,
                 &deleteRefs,
                 &deleteTags,
-                &deleteNames,
                 &deleteBlobOwners,
                 &deletePrototypes,
                 &deleteProblems,
@@ -699,12 +736,15 @@ IndexResult AssetIndex::ApplyBatch(std::span<const IndexedAssetUpdate> updates,
                     }
                 }
 
+                const sqlite3_int64 assetRowId = sqlite3_last_insert_rowid(db);
+
                 {
                     StatementRunGuard runGuard{ insertName };
 
-                    if (!BindText(insertName.Get(), 1, idText) ||
-                        !BindText(insertName.Get(), 2, header.Name) ||
-                        !BindText(insertName.Get(), 3, update.LogicalPath) ||
+                    if (sqlite3_bind_int64(insertName.Get(), 1, assetRowId) != SQLITE_OK ||
+                        !BindText(insertName.Get(), 2, idText) ||
+                        !BindText(insertName.Get(), 3, header.Name) ||
+                        !BindText(insertName.Get(), 4, update.LogicalPath) ||
                         sqlite3_step(insertName.Get()) != SQLITE_DONE)
                     {
                         batchResult = IndexResult
@@ -840,6 +880,7 @@ IndexResult AssetIndex::ApplyBatch(std::span<const IndexedAssetUpdate> updates,
         }
 
         // Explicitly finalize every statement strictly before COMMIT or ROLLBACK.
+        selectAssetRowId.Finalize();
         deleteAssets.Finalize();
         deleteRefs.Finalize();
         deleteTags.Finalize();
@@ -914,7 +955,7 @@ namespace
                 "INSERT OR IGNORE INTO tags(asset_id, tag) VALUES(?, ?);") &&
             insertName.Prepare(
                 db,
-                "INSERT INTO names(asset_id, name, path) VALUES(?, ?, ?);") &&
+                "INSERT INTO names(rowid, asset_id, name, path) VALUES(?, ?, ?, ?);") &&
             insertBlobOwner.Prepare(
                 db,
                 "INSERT OR IGNORE INTO blob_owners(digest, asset_id) VALUES(?, ?);") &&
@@ -995,11 +1036,13 @@ namespace
                 };
             }
 
+            const sqlite3_int64 assetRowId = sqlite3_last_insert_rowid(db);
             insertName.Reset();
 
-            if (!BindText(insertName.Get(), 1, idText) ||
-                !BindText(insertName.Get(), 2, header.Name) ||
-                !BindText(insertName.Get(), 3, entry.LogicalPath) ||
+            if (sqlite3_bind_int64(insertName.Get(), 1, assetRowId) != SQLITE_OK ||
+                !BindText(insertName.Get(), 2, idText) ||
+                !BindText(insertName.Get(), 3, header.Name) ||
+                !BindText(insertName.Get(), 4, entry.LogicalPath) ||
                 sqlite3_step(insertName.Get()) != SQLITE_DONE)
             {
                 return IndexResult
@@ -1195,7 +1238,7 @@ std::vector<IndexedAsset> AssetIndex::Search(std::string_view text_query,
 
     if (useFts)
     {
-        sql.append(" JOIN names n ON n.asset_id = a.id WHERE names MATCH ?");
+        sql.append(" JOIN names n ON n.rowid = a.rowid WHERE names MATCH ?");
     }
     else if (hasText)
     {
@@ -1801,86 +1844,120 @@ namespace
         }
 
         const std::string refFilter = include_links ? "" : " AND r.kind = 'ref'";
-        std::string sql;
+        std::string stepSql;
 
         if (reverse_edges)
         {
-            sql =
-                "WITH RECURSIVE walk(id, depth, visited) AS ("
-                "    SELECT ?, 0, '|' || ? || '|'"
-                "    UNION ALL"
-                "    SELECT e.src_id, w.depth + 1, w.visited || e.src_id || '|'"
-                "    FROM walk w"
-                "    JOIN ("
-                "        SELECT r.from_id AS src_id, r.to_id AS dst_id FROM refs r WHERE 1 = 1" +
-                refFilter +
-                "        UNION"
-                "        SELECT p.asset_id AS src_id, p.prototype_id AS dst_id FROM prototypes p"
-                "    ) e ON e.dst_id = w.id"
-                "    WHERE w.depth < ? AND instr(w.visited, '|' || e.src_id || '|') = 0"
-                ") "
-                "SELECT w.id, COALESCE(a.path, ''), COALESCE(a.type, ''), MIN(w.depth) AS min_depth "
-                "FROM walk w "
-                "LEFT JOIN assets a ON a.id = w.id "
-                "WHERE w.depth >= 1 AND w.id != ? "
-                "GROUP BY w.id "
-                "ORDER BY min_depth, a.path, w.id;";
+            stepSql =
+                "SELECT r.from_id FROM refs r WHERE r.to_id = ?" + refFilter +
+                " UNION "
+                "SELECT p.asset_id FROM prototypes p WHERE p.prototype_id = ?;";
         }
         else
         {
-            sql =
-                "WITH RECURSIVE walk(id, depth, visited) AS ("
-                "    SELECT ?, 0, '|' || ? || '|'"
-                "    UNION ALL"
-                "    SELECT e.dst_id, w.depth + 1, w.visited || e.dst_id || '|'"
-                "    FROM walk w"
-                "    JOIN ("
-                "        SELECT r.from_id AS src_id, r.to_id AS dst_id FROM refs r WHERE 1 = 1" +
-                refFilter +
-                "        UNION"
-                "        SELECT p.asset_id AS src_id, p.prototype_id AS dst_id FROM prototypes p"
-                "    ) e ON e.src_id = w.id"
-                "    WHERE w.depth < ? AND instr(w.visited, '|' || e.dst_id || '|') = 0"
-                ") "
-                "SELECT w.id, COALESCE(a.path, ''), COALESCE(a.type, ''), MIN(w.depth) AS min_depth "
-                "FROM walk w "
-                "LEFT JOIN assets a ON a.id = w.id "
-                "WHERE w.depth >= 1 AND w.id != ? "
-                "GROUP BY w.id "
-                "ORDER BY min_depth, a.path, w.id;";
+            stepSql =
+                "SELECT r.to_id FROM refs r WHERE r.from_id = ?" + refFilter +
+                " UNION "
+                "SELECT p.prototype_id FROM prototypes p WHERE p.asset_id = ?;";
         }
 
         const DebugReadCheckGuard checkGuard{ db };
-        Statement stmt;
+        Statement stepStmt;
+        Statement assetStmt;
 
-        if (!stmt.Prepare(db, sql))
+        if (!stepStmt.Prepare(db, stepSql) ||
+            !assetStmt.Prepare(db, "SELECT path, type FROM assets WHERE id = ?;"))
         {
             return results;
         }
 
-        const std::string startText = start_id.ToUuidString();
-
-        if (!BindText(stmt.Get(), 1, startText) ||
-            !BindText(stmt.Get(), 2, startText) ||
-            sqlite3_bind_int(stmt.Get(), 3, k_MaxDependencyDepth) != SQLITE_OK ||
-            !BindText(stmt.Get(), 4, startText))
+        struct QueueNode
         {
-            return results;
-        }
+            AssetId Id;
+            int32_t Depth{ 0 };
+        };
 
-        while (sqlite3_step(stmt.Get()) == SQLITE_ROW)
+        foundation::DenseHashMap<AssetId, uint8_t, AssetIdHasher> visited;
+        std::vector<QueueNode> queue;
+        visited.emplace(start_id, static_cast<uint8_t>(1));
+        queue.push_back(QueueNode{ .Id = start_id, .Depth = 0 });
+
+        for (size_t head = 0; head < queue.size(); ++head)
         {
-            const std::string idText = ColumnText(stmt.Get(), 0);
-            const std::optional<AssetId> parsedId = ParseAssetId(idText);
+            const QueueNode current = queue[head];
 
-            results.push_back(IndexedDependency
+            if (current.Depth >= k_MaxDependencyDepth)
             {
-                .Id = parsedId.has_value() ? *parsedId : AssetId{},
-                .Path = ColumnText(stmt.Get(), 1),
-                .Type = ColumnText(stmt.Get(), 2),
-                .Depth = sqlite3_column_int(stmt.Get(), 3),
-            });
+                continue;
+            }
+
+            const std::string currentText = current.Id.ToUuidString();
+            StatementRunGuard runGuard{ stepStmt };
+
+            if (!BindText(stepStmt.Get(), 1, currentText) ||
+                !BindText(stepStmt.Get(), 2, currentText))
+            {
+                continue;
+            }
+
+            while (sqlite3_step(stepStmt.Get()) == SQLITE_ROW)
+            {
+                const std::string nextText = ColumnText(stepStmt.Get(), 0);
+                const std::optional<AssetId> parsedId = ParseAssetId(nextText);
+
+                if (!parsedId.has_value() || !parsedId->IsValid())
+                {
+                    continue;
+                }
+
+                if (visited.find(*parsedId) != visited.end())
+                {
+                    continue;
+                }
+
+                visited.emplace(*parsedId, static_cast<uint8_t>(1));
+                const int32_t nextDepth = current.Depth + 1;
+                queue.push_back(QueueNode{ .Id = *parsedId, .Depth = nextDepth });
+
+                std::string path;
+                std::string type;
+
+                {
+                    StatementRunGuard assetGuard{ assetStmt };
+
+                    if (BindText(assetStmt.Get(), 1, nextText) &&
+                        sqlite3_step(assetStmt.Get()) == SQLITE_ROW)
+                    {
+                        path = ColumnText(assetStmt.Get(), 0);
+                        type = ColumnText(assetStmt.Get(), 1);
+                    }
+                }
+
+                results.push_back(IndexedDependency
+                {
+                    .Id = *parsedId,
+                    .Path = std::move(path),
+                    .Type = std::move(type),
+                    .Depth = nextDepth,
+                });
+            }
         }
+
+        std::ranges::sort(results,
+                          [](const IndexedDependency& left, const IndexedDependency& right)
+                          {
+                              if (left.Depth != right.Depth)
+                              {
+                                  return left.Depth < right.Depth;
+                              }
+
+                              if (left.Path != right.Path)
+                              {
+                                  return left.Path < right.Path;
+                              }
+
+                              return left.Id < right.Id;
+                          });
 
         return results;
     }

@@ -12,6 +12,8 @@
 
 namespace vy
 {
+struct Snapshot;
+
 /** @brief Checks the Range of every numeric field and rejects NaN and infinity. Appends one error per fault with the
  *  exact field path, for example "Orbit.Obliquity" or "Items[2].Weight". */
 void ValidateTypedValueErased(const foundation::reflect::TypeInfo& type,
@@ -55,6 +57,14 @@ struct ValidationResult
 [[nodiscard]] ValidationResult ValidateProject(std::span<ProjectAssetEntry> assets,
                                                const TypeRegistry& registry,
                                                const BlobStore* blob_store);
+
+/** @brief Incrementally validates modified assets, their reverse ref/container dependents, and their reverse
+ *  prototype descendants directly against a Snapshot without copying asset records. */
+[[nodiscard]] ValidationResult ValidateSnapshotDelta(const Snapshot& next_snapshot,
+                                                     std::span<const AssetId> modified_ids,
+                                                     std::span<const AssetId> deleted_ids,
+                                                     const TypeRegistry& registry,
+                                                     const BlobStore* blob_store);
 } // namespace vy
 
 #endif // !DIAMOND_DOGS_VERITY_ASSET_VALIDATOR_HPP

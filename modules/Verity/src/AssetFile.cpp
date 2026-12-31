@@ -1,5 +1,6 @@
 #include "verity/AssetFile.hpp"
 #include "AssetJson.hpp"
+#include "containers/DenseHashMap.hpp"
 #include <charconv>
 #include <cmath>
 #include <cstddef>
@@ -228,6 +229,7 @@ namespace
     {
         std::vector<VerityDiagnostic>* Diagnostics{ nullptr };
         VerityCode Code{ VerityCode::Success };
+        detail::TypedEncodeMode Mode{ detail::TypedEncodeMode::Standard };
     };
 
     void Fail(EncodeContext& context, VerityCode code, const std::string& path, std::string message)
@@ -238,6 +240,27 @@ namespace
         }
 
         AddDiagnostic(*context.Diagnostics, DiagnosticSeverity::Error, code, path, std::move(message));
+    }
+
+    [[nodiscard]] bool IsCookOmittedType(const TypeInfo& type) noexcept
+    {
+        if (type.Kind == TypeKind::Struct)
+        {
+            return type.Name == "vy.AssetId" || type.Name == "vy.BlobRef" ||
+                   StartsWith(type.Name, k_RefPrefix) || StartsWith(type.Name, k_LinkPrefix);
+        }
+
+        if (type.Kind == TypeKind::Sequence && type.Element != nullptr)
+        {
+            return IsCookOmittedType(type.Element());
+        }
+
+        if (type.Kind == TypeKind::Optional && type.Element != nullptr)
+        {
+            return IsCookOmittedType(type.Element());
+        }
+
+        return false;
     }
 
     [[nodiscard]] Json AssetIdToJson(const AssetId& id)
@@ -277,17 +300,28 @@ namespace
         return wrapper;
     }
 
-    [[nodiscard]] Json EncodeValue(const TypeInfo& type,
+    // Returns true when out_json holds a value to emit, or false when CookStripped omitted it.
+    [[nodiscard]] bool EncodeValue(const TypeInfo& type,
                                    const void* value,
                                    const std::string& path,
-                                   EncodeContext& context)
+                                   EncodeContext& context,
+                                   Json& out_json)
     {
+        const bool stripCook = context.Mode == detail::TypedEncodeMode::CookStripped;
+
+        if (stripCook && IsCookOmittedType(type))
+        {
+            return false;
+        }
+
         switch (type.Kind)
         {
         case TypeKind::Bool:
-            return Json(*static_cast<const bool*>(value));
+            out_json = Json(*static_cast<const bool*>(value));
+            return true;
         case TypeKind::Int:
-            return IntegerToJson(type, value);
+            out_json = IntegerToJson(type, value);
+            return true;
         case TypeKind::Float32:
         {
             const float number = *static_cast<const float*>(value);
@@ -295,11 +329,12 @@ namespace
             if (!std::isfinite(number))
             {
                 Fail(context, VerityCode::NonFiniteNumber, path, "A float field is NaN or infinite.");
-
-                return Json(nullptr);
+                out_json = Json(nullptr);
+                return true;
             }
 
-            return Json(ShortestFloatAsDouble(number));
+            out_json = Json(ShortestFloatAsDouble(number));
+            return true;
         }
         case TypeKind::Float64:
         {
@@ -308,14 +343,16 @@ namespace
             if (!std::isfinite(number))
             {
                 Fail(context, VerityCode::NonFiniteNumber, path, "A double field is NaN or infinite.");
-
-                return Json(nullptr);
+                out_json = Json(nullptr);
+                return true;
             }
 
-            return Json(number);
+            out_json = Json(number);
+            return true;
         }
         case TypeKind::String:
-            return Json(std::string{ type.ReadString(value) });
+            out_json = Json(std::string{ type.ReadString(value) });
+            return true;
         case TypeKind::Enum:
         {
             const int64_t number = LoadSigned(value, type.IntegerWidthBytes, type.IntegerIsSigned);
@@ -324,11 +361,12 @@ namespace
             if (enum_case == nullptr)
             {
                 Fail(context, VerityCode::ParseError, path, "An enum field has a value that has no case name.");
-
-                return Json(nullptr);
+                out_json = Json(nullptr);
+                return true;
             }
 
-            return Json(std::string{ enum_case->Name });
+            out_json = Json(std::string{ enum_case->Name });
+            return true;
         }
         case TypeKind::Struct:
             break;
@@ -339,17 +377,32 @@ namespace
 
             for (int64_t index = 0; index < count; ++index)
             {
-                array.push_back(
-                    EncodeValue(type.Element(), type.ElementAt(value, index), IndexPath(path, index), context));
+                Json elementJson;
+
+                if (EncodeValue(type.Element(),
+                                type.ElementAt(value, index),
+                                IndexPath(path, index),
+                                context,
+                                elementJson))
+                {
+                    array.push_back(std::move(elementJson));
+                }
             }
 
-            return array;
+            out_json = std::move(array);
+            return true;
         }
         case TypeKind::Optional:
         {
             const void* content = type.OptionalValue(value);
 
-            return content != nullptr ? EncodeValue(type.Element(), content, path, context) : Json(nullptr);
+            if (content == nullptr)
+            {
+                out_json = Json(nullptr);
+                return true;
+            }
+
+            return EncodeValue(type.Element(), content, path, context, out_json);
         }
         case TypeKind::Variant:
         {
@@ -357,7 +410,8 @@ namespace
 
             if (index < 0)
             {
-                return Json(nullptr);
+                out_json = Json(nullptr);
+                return true;
             }
 
             const TypeInfo& alternative = type.Alternatives[static_cast<size_t>(index)]();
@@ -365,37 +419,47 @@ namespace
 
             if (alternative.Kind == TypeKind::Struct && !IsSpecialVerityStruct(alternative.Name))
             {
-                Json object = EncodeValue(alternative, content, path, context);
+                Json object = Json::object();
+                static_cast<void>(EncodeValue(alternative, content, path, context, object));
 
                 if (object.is_object())
                 {
                     object["$type"] = std::string{ alternative.Name };
                 }
 
-                return object;
+                out_json = std::move(object);
+                return true;
             }
 
             Json object = Json::object();
             object["$type"] = std::string{ alternative.Name };
-            object["value"] = EncodeValue(alternative, content, ChildPath(path, "value"), context);
+            Json payload;
 
-            return object;
+            if (EncodeValue(alternative, content, ChildPath(path, "value"), context, payload))
+            {
+                object["value"] = std::move(payload);
+            }
+
+            out_json = std::move(object);
+            return true;
         }
         default:
             Fail(context, VerityCode::ParseError, path, "A field has a type that the asset file cannot store.");
-
-            return Json(nullptr);
+            out_json = Json(nullptr);
+            return true;
         }
 
         // structs: the Verity special types first
         if (type.Name == "vy.AssetId")
         {
-            return AssetIdToJson(*static_cast<const AssetId*>(value));
+            out_json = AssetIdToJson(*static_cast<const AssetId*>(value));
+            return true;
         }
 
         if (type.Name == "vy.ObjectId")
         {
-            return Json(static_cast<const ObjectId*>(value)->Value);
+            out_json = Json(static_cast<const ObjectId*>(value)->Value);
+            return true;
         }
 
         if (type.Name == "vy.BlobRef")
@@ -406,31 +470,45 @@ namespace
             body["size"] = blob.SizeBytes;
             Json wrapper = Json::object();
             wrapper["blob"] = std::move(body);
-
-            return wrapper;
+            out_json = std::move(wrapper);
+            return true;
         }
 
         if (StartsWith(type.Name, k_RefPrefix))
         {
-            return EncodeRefLike(type, value, false);
+            out_json = EncodeRefLike(type, value, false);
+            return true;
         }
 
         if (StartsWith(type.Name, k_LinkPrefix))
         {
-            return EncodeRefLike(type, value, true);
+            out_json = EncodeRefLike(type, value, true);
+            return true;
         }
 
         Json object = Json::object();
 
         for (const FieldInfo& field : type.Fields)
         {
-            object[std::string{ field.Name }] = EncodeValue(field.Type(),
-                                                            foundation::reflect::FieldAddress(field, value),
-                                                            ChildPath(path, field.Name),
-                                                            context);
+            if (stripCook && field.Metadata.NonCook)
+            {
+                continue;
+            }
+
+            Json fieldJson;
+
+            if (EncodeValue(field.Type(),
+                            foundation::reflect::FieldAddress(field, value),
+                            ChildPath(path, field.Name),
+                            context,
+                            fieldJson))
+            {
+                object[std::string{ field.Name }] = std::move(fieldJson);
+            }
         }
 
-        return object;
+        out_json = std::move(object);
+        return true;
     }
 
     // ---- decode ----
@@ -439,6 +517,7 @@ namespace
     {
         std::vector<AssetRefRecord>* Refs{ nullptr };
         std::vector<BlobRef>* Blobs{ nullptr };
+        std::vector<std::string>* BlobPaths{ nullptr };
         std::vector<VerityDiagnostic>* Diagnostics{ nullptr };
         bool Failed{ false };
     };
@@ -612,6 +691,11 @@ namespace
         blob.Digest = *parsed;
         blob.SizeBytes = size->get<int64_t>();
         context.Blobs->push_back(blob);
+
+        if (context.BlobPaths != nullptr)
+        {
+            context.BlobPaths->push_back(path);
+        }
     }
 
     void DecodeStruct(const Json& json,
@@ -1361,14 +1445,70 @@ AssetWriteResult WriteAssetDocument(const AssetDocument& document)
     return result;
 }
 
+namespace detail
+{
+VerityCode DecodeTypedDataFromJson(const foundation::reflect::TypeInfo& type,
+                                   void* out_value,
+                                   const nlohmann::json& data,
+                                   std::vector<AssetRefRecord>& out_refs,
+                                   std::vector<BlobRef>& out_blobs,
+                                   std::vector<VerityDiagnostic>& diagnostics)
+{
+    DecodeContext context;
+    context.Refs = &out_refs;
+    context.Blobs = &out_blobs;
+    context.Diagnostics = &diagnostics;
+    DecodeValue(data, type, out_value, std::string{}, context);
+
+    return context.Failed ? VerityCode::ParseError : VerityCode::Success;
+}
+
+VerityCode DecodeTypedDataFromJsonWithBlobPaths(const foundation::reflect::TypeInfo& type,
+                                                void* out_value,
+                                                const nlohmann::json& data,
+                                                std::vector<AssetRefRecord>& out_refs,
+                                                std::vector<BlobRef>& out_blobs,
+                                                std::vector<std::string>& out_blob_paths,
+                                                std::vector<VerityDiagnostic>& diagnostics)
+{
+    DecodeContext context;
+    context.Refs = &out_refs;
+    context.Blobs = &out_blobs;
+    context.BlobPaths = &out_blob_paths;
+    context.Diagnostics = &diagnostics;
+    DecodeValue(data, type, out_value, std::string{}, context);
+
+    return context.Failed ? VerityCode::ParseError : VerityCode::Success;
+}
+
+VerityCode EncodeTypedDataToJson(const foundation::reflect::TypeInfo& type,
+                                 const void* value,
+                                 TypedEncodeMode mode,
+                                 nlohmann::json& out_json,
+                                 std::vector<VerityDiagnostic>& diagnostics)
+{
+    EncodeContext context;
+    context.Diagnostics = &diagnostics;
+    context.Mode = mode;
+
+    if (!EncodeValue(type, value, std::string{}, context, out_json))
+    {
+        out_json = Json::object();
+    }
+
+    return context.Code;
+}
+} // namespace detail
+
 EncodeDataResult EncodeTypedDataErased(const foundation::reflect::TypeInfo& type, const void* value)
 {
     EncodeDataResult result;
-    EncodeContext context;
-    context.Diagnostics = &result.Diagnostics;
-    const Json data = EncodeValue(type, value, std::string{}, context);
-
-    result.Code = context.Code;
+    Json data;
+    result.Code = detail::EncodeTypedDataToJson(type,
+                                                value,
+                                                detail::TypedEncodeMode::Standard,
+                                                data,
+                                                result.Diagnostics);
 
     if (result.Code == VerityCode::Success)
     {
@@ -1419,19 +1559,13 @@ VerityCode DecodeTypedDataErased(const foundation::reflect::TypeInfo& type,
         return VerityCode::ParseError;
     }
 
-    DecodeContext context;
-    context.Refs = &out_refs;
-    context.Blobs = &out_blobs;
-    context.Diagnostics = &diagnostics;
-    DecodeValue(data, type, out_value, std::string{}, context);
-
-    return context.Failed ? VerityCode::ParseError : VerityCode::Success;
+    return detail::DecodeTypedDataFromJson(type, out_value, data, out_refs, out_blobs, diagnostics);
 }
 
 AssetReadResult ReadAssetDocument(std::string_view json_text, const TypeRegistry& registry)
 {
     AssetReadResult result;
-    const Json root = ParseText(json_text);
+    Json root = ParseText(json_text);
 
     if (root.is_discarded() || !root.is_object())
     {
@@ -1458,9 +1592,9 @@ AssetReadResult ReadAssetDocument(std::string_view json_text, const TypeRegistry
 
     Json data = Json::object();
 
-    if (const Json* member = FindMember(root, "data"))
+    if (const auto member = root.find("data"); member != root.end())
     {
-        data = *member;
+        data = std::move(*member);
     }
 
     if (!data.is_object())
@@ -1511,12 +1645,12 @@ AssetReadResult ReadAssetDocument(std::string_view json_text, const TypeRegistry
         void* value = registered->CreateValue();
         std::vector<AssetRefRecord> typed_refs;
         std::vector<BlobRef> typed_blobs;
-        const VerityCode decoded = DecodeTypedDataErased(*registered->TypeInfo,
-                                                         value,
-                                                         document.DataJson,
-                                                         typed_refs,
-                                                         typed_blobs,
-                                                         result.Diagnostics);
+        const VerityCode decoded = detail::DecodeTypedDataFromJson(*registered->TypeInfo,
+                                                                     value,
+                                                                     data,
+                                                                     typed_refs,
+                                                                     typed_blobs,
+                                                                     result.Diagnostics);
         registered->DestroyValue(value);
 
         if (decoded != VerityCode::Success)
@@ -1526,14 +1660,21 @@ AssetReadResult ReadAssetDocument(std::string_view json_text, const TypeRegistry
             return result;
         }
 
+        foundation::DenseHashMap<std::string_view, const AssetRefRecord*> typedByPath;
+        typedByPath.reserve(typed_refs.size());
+
+        for (const AssetRefRecord& typed : typed_refs)
+        {
+            typedByPath[typed.FieldPath] = &typed;
+        }
+
         for (AssetRefRecord& scanned : result.Refs)
         {
-            for (const AssetRefRecord& typed : typed_refs)
+            const auto found = typedByPath.find(scanned.FieldPath);
+
+            if (found != typedByPath.end())
             {
-                if (typed.FieldPath == scanned.FieldPath)
-                {
-                    scanned.ExpectedType = typed.ExpectedType;
-                }
+                scanned.ExpectedType = found->second->ExpectedType;
             }
         }
     }

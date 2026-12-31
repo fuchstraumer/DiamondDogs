@@ -994,6 +994,7 @@ TEST(ProposalApplyTest, PrototypeFlattenedValidationAndDependentChildRefusal)
     vy::Snapshot base;
     base.Assets[baseId] = rangeBase.get();
     base.Assets[childId] = rangeChild.get();
+    base.RebuildDependentMaps();
 
     // Child sets Min=500, inheriting base Max=1000 -> valid flattened state (500 <= 1000).
     {

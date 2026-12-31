@@ -363,8 +363,11 @@ TEST_F(PrototypeFlattenTest, ThreeLevelFlattenMergesAndReplacesCorrectly)
     EXPECT_EQ(flattened.FlattenedDataJson,
               R"({"BaseRef":{"ref":{"id":"66666666-6666-4666-8666-666666666666"}},)"
               R"("Gain":2.5,)"
+              R"("MaskBlob":{"blob":{"digest":"0000000000000000000000000000000000000000000000000000000000000000","size":0}},)"
               R"("Mode":{"$type":"flattentest.WaveMode","Amplitude":4.0,"Frequency":7.0},)"
+              R"("NavLink":{"link":{}},)"
               R"("Note":null,)"
+              R"("OwnerId":null,)"
               R"("Surface":{"Layers":4,"Roughness":0.3},)"
               R"("Title":"Root",)"
               R"("Weights":[9]})");
@@ -728,13 +731,27 @@ TEST_F(PrototypeFlattenTest, PreviewOverlayOnBasePrototypeFlowsToChildWithoutMut
         vy::FlattenAsset(snapshot, IdOf(k_ChildUuid), registry, &overlay);
     ASSERT_TRUE(flattened.Succeeded());
     EXPECT_EQ(flattened.FlattenedDataJson,
-              R"({"Gain":9.5,"Surface":{"Layers":3,"Roughness":0.1},"Title":"Child"})");
+              R"({"BaseRef":{"ref":{}},)"
+              R"("Gain":9.5,)"
+              R"("MaskBlob":{"blob":{"digest":"0000000000000000000000000000000000000000000000000000000000000000","size":0}},)"
+              R"("Mode":{"$type":"flattentest.FlatMode","Height":1.0},)"
+              R"("NavLink":{"link":{}},)"
+              R"("Note":null,)"
+              R"("OwnerId":null,)"
+              R"("Surface":{"Layers":3,"Roughness":0.1},)"
+              R"("Title":"Child",)"
+              R"("Weights":[]})");
 
     const vy::CookAssetPayload cooked =
         vy::PrepareAssetForCook(snapshot, IdOf(k_ChildUuid), registry, &overlay);
     ASSERT_TRUE(cooked.Succeeded());
     EXPECT_EQ(cooked.CookDataJson,
-              R"({"Gain":9.5,"Surface":{"Layers":3,"Roughness":0.1},"Title":"Child"})");
+              R"({"Gain":9.5,)"
+              R"("Mode":{"$type":"flattentest.FlatMode","Height":1.0},)"
+              R"("Note":null,)"
+              R"("Surface":{"Layers":3,"Roughness":0.1},)"
+              R"("Title":"Child",)"
+              R"("Weights":[]})");
     EXPECT_EQ(root->Document.DataJson, originalRootJson);
 
     overlay.ClearAsset(IdOf(k_RootUuid));
@@ -775,4 +792,45 @@ TEST_F(PrototypeFlattenTest, FlattenAssetFailsWhenEffectiveEdgeDiagnosticsContai
     EXPECT_FALSE(badBlobResult.Succeeded());
     EXPECT_EQ(badBlobResult.Code, vy::VerityCode::ParseError);
     EXPECT_FALSE(badBlobResult.Diagnostics.empty());
+}
+
+TEST_F(PrototypeFlattenTest, A15IntegerFloatAndExplicitDefaultProduceIdenticalCookDataJson)
+{
+    auto intForm = MakeAsset(IdOf(k_RootUuid),
+                             "flattentest.Material",
+                             "IntForm",
+                             "mat/int-form",
+                             std::nullopt,
+                             R"({"Gain":6})");
+
+    auto floatForm = MakeAsset(IdOf(k_MidUuid),
+                               "flattentest.Material",
+                               "FloatForm",
+                               "mat/float-form",
+                               std::nullopt,
+                               R"({"Gain":6.0})");
+
+    auto explicitDefaultForm = MakeAsset(IdOf(k_ChildUuid),
+                                         "flattentest.Material",
+                                         "ExplicitDefaultForm",
+                                         "mat/explicit-default",
+                                         std::nullopt,
+                                         R"({"Gain":6.0,"Title":"","Note":null,"Weights":[],)"
+                                         R"("Surface":{"Roughness":0.5,"Layers":2},)"
+                                         R"("Mode":{"$type":"flattentest.FlatMode","Height":1.0}})");
+
+    vy::Snapshot snapshot;
+    snapshot.Assets[IdOf(k_RootUuid)] = intForm.get();
+    snapshot.Assets[IdOf(k_MidUuid)] = floatForm.get();
+    snapshot.Assets[IdOf(k_ChildUuid)] = explicitDefaultForm.get();
+
+    const vy::CookAssetPayload cookInt = vy::PrepareAssetForCook(snapshot, IdOf(k_RootUuid), registry);
+    const vy::CookAssetPayload cookFloat = vy::PrepareAssetForCook(snapshot, IdOf(k_MidUuid), registry);
+    const vy::CookAssetPayload cookDefault = vy::PrepareAssetForCook(snapshot, IdOf(k_ChildUuid), registry);
+
+    ASSERT_TRUE(cookInt.Succeeded());
+    ASSERT_TRUE(cookFloat.Succeeded());
+    ASSERT_TRUE(cookDefault.Succeeded());
+    EXPECT_EQ(cookInt.CookDataJson, cookFloat.CookDataJson);
+    EXPECT_EQ(cookFloat.CookDataJson, cookDefault.CookDataJson);
 }

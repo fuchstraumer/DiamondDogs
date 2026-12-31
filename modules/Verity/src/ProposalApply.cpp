@@ -538,13 +538,12 @@ bool ResolveTypedTarget(const RegisteredType& reg,
     std::vector<AssetRefRecord> dummyRefs;
     std::vector<BlobRef> dummyBlobs;
     std::vector<VerityDiagnostic> dummyDiags;
-    const std::string dataText = detail::FormatCompactJson(data_json);
-    const VerityCode decodeCode = DecodeTypedDataErased(*reg.TypeInfo,
-                                                        out_guard.Value,
-                                                        dataText,
-                                                        dummyRefs,
-                                                        dummyBlobs,
-                                                        dummyDiags);
+    const VerityCode decodeCode = detail::DecodeTypedDataFromJson(*reg.TypeInfo,
+                                                                  out_guard.Value,
+                                                                  data_json,
+                                                                  dummyRefs,
+                                                                  dummyBlobs,
+                                                                  dummyDiags);
 
     if (decodeCode != VerityCode::Success)
     {
@@ -614,6 +613,8 @@ struct ApplyContext
     {
         NextSnapshot->CommitRevision = next_rev;
         NextSnapshot->Assets = base.Assets;
+        NextSnapshot->RefDependents = base.RefDependents;
+        NextSnapshot->ProtoDependents = base.ProtoDependents;
     }
 
     void RecordReplacedFromBase(const AssetId& id)
@@ -1980,6 +1981,7 @@ struct ApplyContext
 
         RecordReplacedFromBase(op.Asset);
 
+        NextSnapshot->RemoveDependentEdges(*current);
         NextSnapshot->Assets.erase(op.Asset);
         WorkingById.erase(op.Asset);
         WorkingJson.erase(op.Asset);
@@ -2313,11 +2315,19 @@ ApplyProposalOutput ApplyAndValidateProposal(const Snapshot& base,
     // Step 1: canonicalize and refresh Refs/Blobs/ContentHash on modified/created assets.
     for (const auto& [id, _] : ctx.ModifiedSet)
     {
+        const AssetSnapshot* baseAsset = base.Find(id);
+
+        if (baseAsset != nullptr)
+        {
+            ctx.NextSnapshot->RemoveDependentEdges(*baseAsset);
+        }
+
         const auto workingIt = ctx.WorkingById.find(id);
 
         if (workingIt != ctx.WorkingById.end() && workingIt->second != nullptr)
         {
             ctx.CanonicalizeAndValidateAsset(*workingIt->second);
+            ctx.NextSnapshot->AddDependentEdges(*workingIt->second);
         }
     }
 
@@ -2326,7 +2336,7 @@ ApplyProposalOutput ApplyAndValidateProposal(const Snapshot& base,
         return ctx.FinalizeFailure();
     }
 
-    // Step 1b: validate modified assets and any dependent prototype children against their flattened state.
+    // Step 1b: validate modified assets and any dependent prototype descendants against their flattened state.
     if (!ctx.ModifiedSet.empty())
     {
         std::vector<AssetId> toValidate;
@@ -2338,41 +2348,22 @@ ApplyProposalOutput ApplyAndValidateProposal(const Snapshot& base,
             queued[id] = 1;
         }
 
-        for (const auto& [id, assetPtr] : ctx.NextSnapshot->Assets)
+        for (size_t head = 0; head < toValidate.size(); ++head)
         {
-            if (assetPtr == nullptr || queued.find(id) != queued.end())
+            const auto protoDeps = ctx.NextSnapshot->ProtoDependents.find(toValidate[head]);
+
+            if (protoDeps == ctx.NextSnapshot->ProtoDependents.end())
             {
                 continue;
             }
 
-            foundation::DenseHashMap<AssetId, uint8_t, AssetIdHasher> visited;
-            visited[id] = 1;
-            std::optional<AssetId> currentProto = assetPtr->Document.Header.Prototype;
-
-            while (currentProto.has_value() && currentProto->IsValid())
+            for (const AssetId& childId : protoDeps->second)
             {
-                if (visited.find(*currentProto) != visited.end())
+                if (queued.find(childId) == queued.end())
                 {
-                    break;
+                    queued[childId] = 1;
+                    toValidate.push_back(childId);
                 }
-
-                visited[*currentProto] = 1;
-
-                if (ctx.ModifiedSet.find(*currentProto) != ctx.ModifiedSet.end())
-                {
-                    toValidate.push_back(id);
-                    queued[id] = 1;
-                    break;
-                }
-
-                const AssetSnapshot* protoAsset = ctx.NextSnapshot->Find(*currentProto);
-
-                if (protoAsset == nullptr)
-                {
-                    break;
-                }
-
-                currentProto = protoAsset->Document.Header.Prototype;
             }
         }
 
@@ -2392,7 +2383,12 @@ ApplyProposalOutput ApplyAndValidateProposal(const Snapshot& base,
                 continue;
             }
 
-            std::string dataJsonToValidate;
+            ErasedValueGuard guard;
+            guard.Type = registered;
+            guard.Value = registered->CreateValue();
+            std::vector<AssetRefRecord> decodeRefs;
+            std::vector<BlobRef> decodeBlobs;
+            VerityCode decodeCode = VerityCode::Invalid;
 
             if (asset->Document.Header.Prototype.has_value() && asset->Document.Header.Prototype->IsValid())
             {
@@ -2408,24 +2404,36 @@ ApplyProposalOutput ApplyAndValidateProposal(const Snapshot& base,
                     continue;
                 }
 
-                dataJsonToValidate = std::move(flat.FlattenedDataJson);
+                decodeCode = DecodeTypedDataErased(*registered->TypeInfo,
+                                                   guard.Value,
+                                                   flat.FlattenedDataJson,
+                                                   decodeRefs,
+                                                   decodeBlobs,
+                                                   ctx.Output.Diagnostics);
             }
             else
             {
-                dataJsonToValidate = asset->Document.DataJson;
-            }
+                const auto workingJsonIt = ctx.WorkingJson.find(id);
 
-            ErasedValueGuard guard;
-            guard.Type = registered;
-            guard.Value = registered->CreateValue();
-            std::vector<AssetRefRecord> decodeRefs;
-            std::vector<BlobRef> decodeBlobs;
-            const VerityCode decodeCode = DecodeTypedDataErased(*registered->TypeInfo,
-                                                                guard.Value,
-                                                                dataJsonToValidate,
-                                                                decodeRefs,
-                                                                decodeBlobs,
-                                                                ctx.Output.Diagnostics);
+                if (workingJsonIt != ctx.WorkingJson.end())
+                {
+                    decodeCode = detail::DecodeTypedDataFromJson(*registered->TypeInfo,
+                                                                   guard.Value,
+                                                                   workingJsonIt->second,
+                                                                   decodeRefs,
+                                                                   decodeBlobs,
+                                                                   ctx.Output.Diagnostics);
+                }
+                else
+                {
+                    decodeCode = DecodeTypedDataErased(*registered->TypeInfo,
+                                                       guard.Value,
+                                                       asset->Document.DataJson,
+                                                       decodeRefs,
+                                                       decodeBlobs,
+                                                       ctx.Output.Diagnostics);
+                }
+            }
 
             if (decodeCode == VerityCode::Success)
             {
@@ -2439,39 +2447,29 @@ ApplyProposalOutput ApplyAndValidateProposal(const Snapshot& base,
         }
     }
 
-    // Step 2: run whole-project validation on the full resulting snapshot.
-    const std::vector<const AssetSnapshot*> sortedAssets = ctx.NextSnapshot->ListSortedById();
-    std::vector<ProjectAssetEntry> entries;
-    entries.reserve(sortedAssets.size());
+    // Step 2: run incremental delta validation against the resulting snapshot without copying assets.
+    std::vector<AssetId> modifiedIds;
+    modifiedIds.reserve(ctx.ModifiedSet.size());
 
-    for (const AssetSnapshot* asset : sortedAssets)
+    for (const auto& [id, _] : ctx.ModifiedSet)
     {
-        ProjectAssetEntry entry;
-        entry.LogicalPath = asset->LogicalPath;
-        entry.DiskPath = asset->DiskPath;
-        entry.Document = asset->Document;
-        entry.Refs = asset->Refs;
-        entry.Blobs = asset->Blobs;
-        entries.push_back(std::move(entry));
+        modifiedIds.push_back(id);
     }
 
-    ValidationResult projectValidation = ValidateProject(entries, registry, blob_store);
+    std::vector<AssetId> deletedIds;
+    deletedIds.reserve(ctx.DeletedSet.size());
 
-    for (VerityDiagnostic& diag : projectValidation.Diagnostics)
+    for (const auto& [id, _] : ctx.DeletedSet)
     {
-        ctx.Output.Diagnostics.push_back(std::move(diag));
+        deletedIds.push_back(id);
     }
 
-    // Step 3: patch resolved path-only refs back into modified assets and re-canonicalize.
-    for (const ProjectAssetEntry& entry : entries)
+    // If any modified asset has a path-only ref, resolve it and patch before/after delta validation.
+    foundation::DenseHashMap<std::string, std::pair<AssetId, int32_t>> pathCounts;
+    bool builtPathCounts = false;
+
+    for (const AssetId& id : modifiedIds)
     {
-        const AssetId& id = entry.Document.Header.Id;
-
-        if (ctx.ModifiedSet.find(id) == ctx.ModifiedSet.end())
-        {
-            continue;
-        }
-
         const auto workingIt = ctx.WorkingById.find(id);
 
         if (workingIt == ctx.WorkingById.end() || workingIt->second == nullptr)
@@ -2479,13 +2477,70 @@ ApplyProposalOutput ApplyAndValidateProposal(const Snapshot& base,
             continue;
         }
 
+        AssetSnapshot& asset = *workingIt->second;
+        bool hasPathOnly = false;
+
+        for (const AssetRefRecord& ref : asset.Refs)
+        {
+            if (ref.WasPathOnly)
+            {
+                hasPathOnly = true;
+                break;
+            }
+        }
+
+        if (!hasPathOnly)
+        {
+            continue;
+        }
+
+        if (!builtPathCounts)
+        {
+            builtPathCounts = true;
+
+            for (const auto& [entryId, entryPtr] : ctx.NextSnapshot->Assets)
+            {
+                if (entryPtr == nullptr)
+                {
+                    continue;
+                }
+
+                auto& slot = pathCounts[entryPtr->LogicalPath];
+
+                if (slot.second == 0)
+                {
+                    slot.first = entryId;
+                }
+
+                ++slot.second;
+            }
+        }
+
+        ctx.NextSnapshot->RemoveDependentEdges(asset);
         bool patched = false;
 
-        for (const AssetRefRecord& ref : entry.Refs)
+        for (AssetRefRecord& ref : asset.Refs)
         {
-            if (ref.WasPathOnly && ref.TargetId.IsValid())
+            if (!ref.WasPathOnly)
             {
-                if (ctx.PatchRepairedRef(*workingIt->second, ref))
+                continue;
+            }
+
+            const auto slotIter = pathCounts.find(ref.PathHint);
+
+            if (slotIter != pathCounts.end() && slotIter->second.second == 1)
+            {
+                ref.TargetId = slotIter->second.first;
+                VerityDiagnostic repaired;
+                repaired.Severity = DiagnosticSeverity::Warning;
+                repaired.Code = VerityCode::PathOnlyRefRepaired;
+                repaired.Path = asset.DiskPath + ":" + ref.FieldPath;
+                const char* kind = ref.IsLink ? "Link" : "Ref";
+                repaired.Message = std::string{ kind } + " had a path and no id. The id " +
+                                   ref.TargetId.ToUuidString() + " was filled in.";
+                ctx.Output.Diagnostics.push_back(std::move(repaired));
+
+                if (ctx.PatchRepairedRef(asset, ref))
                 {
                     patched = true;
                 }
@@ -2494,7 +2549,6 @@ ApplyProposalOutput ApplyAndValidateProposal(const Snapshot& base,
 
         if (patched)
         {
-            AssetSnapshot& asset = *workingIt->second;
             const auto jsonIt = ctx.WorkingJson.find(id);
 
             if (jsonIt != ctx.WorkingJson.end())
@@ -2518,6 +2572,24 @@ ApplyProposalOutput ApplyAndValidateProposal(const Snapshot& base,
                 }
             }
         }
+
+        ctx.NextSnapshot->AddDependentEdges(asset);
+    }
+
+    ValidationResult deltaValidation = ValidateSnapshotDelta(*ctx.NextSnapshot,
+                                                             modifiedIds,
+                                                             deletedIds,
+                                                             registry,
+                                                             blob_store);
+
+    for (VerityDiagnostic& diag : deltaValidation.Diagnostics)
+    {
+        if (diag.Code == VerityCode::PathOnlyRefRepaired)
+        {
+            continue;
+        }
+
+        ctx.Output.Diagnostics.push_back(std::move(diag));
     }
 
     if (HasErrors(ctx.Output.Diagnostics))

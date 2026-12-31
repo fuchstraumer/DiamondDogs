@@ -1,4 +1,5 @@
 #include "AssetJson.hpp"
+#include <algorithm>
 #include <charconv>
 #include <cmath>
 #include <cstddef>
@@ -25,6 +26,20 @@ namespace
 
     void AppendString(std::string& out, const std::string& text)
     {
+        const bool isPlain = std::ranges::all_of(text, [](char ch)
+        {
+            const unsigned char byte = static_cast<unsigned char>(ch);
+            return byte >= 0x20u && byte < 0x7Fu && ch != '"' && ch != '\\';
+        });
+
+        if (isPlain)
+        {
+            out += '"';
+            out += text;
+            out += '"';
+            return;
+        }
+
         out += Json(text).dump(-1, ' ', false, Json::error_handler_t::replace);
     }
 
