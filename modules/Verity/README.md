@@ -11,7 +11,9 @@ rebuildable SQLite WAL index serves queries and diagnostics.
 | `verity_types` | Native, Emscripten | `foundation` | IDs, typed `Ref<T>` / `Link<T>`, `BlobRef`, `AssetHeader`, and `Describe<T>` specializations. |
 | `verity` | Native only | `verity_types`, `foundation`, `blake3`, `sqlite3` | `TypeRegistry`, `BlobStore`, canonical JSON codec, schema migrations, validators, 3-way merge, `AssetIndex`, V1 concurrency (`Committer`, `Proposer`, `SnapshotStore`, `EpochReclaimer`), and V1 host persistence (`VerityHost`, `HostLock`, `SessionJournal`, `FileWriter`, `FileWatcher`, `IndexWriter`). |
 | `verity_assets` | Native only | `verity`, `graph_document`, `ocean_sea_state_types`, `planet_descriptor`, `foundation` | Registration helpers and legacy converters for built-in authored asset types (`noise.Graph`, `ocean.SeaState`, `planet.PlanetDescriptor`). |
-| `verity_ui` | Native only | `verity`, `editor_ui`, `foundation` | Cached ImGui `AssetBrowserPanel` over `AssetIndex` with optional `SyncHost` refresh and `VerityProposalSink` bridge. |
+| `verity_cc` | Native only | `verity`, `content_compiler`, `foundation` | `SnapshotCookBuilder`, `CookRuleRegistry`, and `BasisEncodeKind` (`vy.BasisTextureEncode`) lowering Verity snapshots into `cc::AuthoredGraph` recipes. |
+| `VerityBasisEncoder` | Native only | `basisu_encoder` | Standalone child-process texture encoder invoked by `BasisEncodeKind` to emit `UASTC_LDR_4x4` KTX2 payloads, `XXXY` normal BC5 layout, and wrap/clamp mipmaps. |
+| `verity_ui` | Native only | `verity`, `content_compiler`, `editor_ui`, `foundation` | Cached ImGui `AssetBrowserPanel` over `AssetIndex` with optional `SyncHost` refresh, `CookHealthPanel` for broken child-process kinds, and `VerityProposalSink` bridge. |
 | `verity_tools` | Native only | `verity`, `agent_tools`, `foundation` | Agent tool registration exposing live `VerityHost` read/propose/undo/query commands over `ToolServer`. |
 | `VerityCli` | Native only | `verity_assets`, `verity`, `verity_tools`, `agent_tools` | Command-line tool for offline workflows and live `vy host <dir> --tool-port=<port>` serving. |
 
@@ -24,6 +26,8 @@ rebuildable SQLite WAL index serves queries and diagnostics.
 - **Canonical JSON:** Top-level keys appear in fixed order (`vy`, `type`, `schema`, `id`, `name`, `tags`, `prototype`,
   optional `in`, optional `sortKey`, `data`, optional `links`). Nested object keys are sorted lexicographically, floats
   use shortest round-trip formatting (`std::to_chars`), indentation is 4 spaces, and files end with a trailing newline.
+  Variant payloads use the `$type` discriminator aligned with `foundation::content::JsonSink` and
+  `foundation::content::JsonDecode`.
 - **References:** `vy::Ref<T>` represents a build input (`{"ref": {"id", "path", "object"}}`). `vy::Link<T>` is a
   navigation-only reference (`{"link": {"id", "path"}}`). `ContainsLink<T>()` detects `vy::Link` fields at compile
   time. `Describe<vy::AssetId>` has `NotABuildInput = true`, so content compiler kinds refuse `AssetId`, `Ref` and `Link`
@@ -68,6 +72,23 @@ rebuildable SQLite WAL index serves queries and diagnostics.
   `AssetIndex::ApplyBatch` commits on `.vy/index.sqlite` in WAL mode (`synchronous=NORMAL`, `foreign_keys=ON`,
   `busy_timeout=5000`).
 
+## V2 ContentCompiler Integration (`verity_cc`)
+
+`verity_cc` bridges immutable Verity snapshots to content-addressed `ContentCompiler` (`cc`) recipes:
+
+- **Prototype flattening (`PrototypeFlatten`):** `FlattenAsset` walks an asset's prototype chain from root to child and
+  merges `data` JSON into canonical form with collected `Ref` and `BlobRef` edges. `PrepareAssetForCook` strips all
+  `Ref`, `Link`, `BlobRef`, `AssetId`, and header identities so asset renames, moves, link edits, and clones preserve
+  identical recipe keys.
+- **Snapshot cook lowering (`SnapshotCookBuilder` & `CookRuleRegistry`):** `SnapshotCookBuilder` lowers a pinned
+  `Snapshot` and its transitive dependencies into a `cc::AuthoredGraph`, emitting deduplicated `cc.Asset` nodes,
+  `cc.Source` nodes for `BlobRef` edges, and `cc.Tool` nodes for external encoders. It performs recursive `Ref<T>`
+  lowering with cycle and expected-type checks. `CookRuleRegistry` maps Verity asset type names to post-lowering
+  `CookRuleFn` callbacks.
+- **Texture encoding (`BasisEncodeKind` & `VerityBasisEncoder`):** `BasisEncodeKind` (`vy.BasisTextureEncode`) runs as a
+  `ChildProcess` kind against the standalone `VerityBasisEncoder` executable. It produces `UASTC_LDR_4x4` KTX2 output,
+  supports `XXXY` normal BC5 layout, and generates wrap or clamp mipmaps.
+
 ## SQLite Index and Queries
 
 `AssetIndex` forward-declares `sqlite3` in its public header and does not include `<sqlite3.h>`.
@@ -101,6 +122,8 @@ and duplicate `AssetId`s are recorded in `problems`; duplicated IDs are excluded
   re-queries SQLite only on `Refresh`, filter changes, selection changes, or `SyncHost` revision advances. It provides
   text/type/tag filters, a clickable problem-count toggle, an asset table with read-only badges, and a dependency drawer
   (`What uses this` and `What this needs`) with an `Include links` toggle and click-to-jump navigation.
+- **Cook health panel:** `vy::ui::CookHealthPanel` (`verity_ui`) surfaces `cc::Executor::BrokenKinds()` in a compact
+  ImGui attention banner with per-kind `Reset` and `Reset All` buttons backed by `cc::Executor::ResetBrokenKind()`.
 - **Proposal sink:** `vy::ui::VerityProposalSink` bridges inspector edits to `VerityHost` while keeping interactive
   `Preview` edits ephemeral and submitting `Commit` edits through `Proposer`.
 - **Agent tools:** `verity_tools` registers live `VerityHost` commands on `agent::ToolRegistry` for reading, querying,
@@ -110,9 +133,11 @@ and duplicate `AssetId`s are recorded in `problems`; duplicated IDs are excluded
 
 - `verity_tests`: IDs, UUID v4 generation, `ContainsLink`, qualified `Ref`/`Link` schema hashes, `TypeRegistry`,
   `BlobStore`, canonical JSON codec, migrations, validators, 3-way merge, `AssetIndex`, `ProposalMachine`,
-  `EpochReclaimer`, `ProposalApply`, `Committer`, host persistence, `VerityHost`, `verity_tools`, and the §15 V1
-  acceptance suite (`test_verity_v1_acceptance.cpp`: 16 seeds × 600 random proposals against a direct oracle,
-  3-proposer concurrent contention, and real `ChildProcess` crash kills with journal replay against
-  `verity_crash_worker`).
+  `EpochReclaimer`, `ProposalApply`, `Committer`, host persistence, `VerityHost`, `verity_tools`, prototype flattening
+  (`test_prototype_flatten`), snapshot cook lowering (`test_snapshot_cook`), the §15 V1 acceptance suite
+  (`test_verity_v1_acceptance.cpp`: 16 seeds × 600 random proposals against a direct oracle, 3-proposer concurrent
+  contention, and real `ChildProcess` crash kills with journal replay against `verity_crash_worker`), and the V2
+  acceptance suite (`test_verity_v2_acceptance`).
 - `verity_ui_tests`: `AssetBrowserPanel` filtering, dependency queries, link toggle, problem reporting, `SyncHost`
-  updates, `VerityProposalSink` preview vs commit behavior, and headless ImGui rendering across multiple frames.
+  updates, `CookHealthPanel` healthy and broken child-process recovery flows (`test_cook_health_panel`),
+  `VerityProposalSink` preview vs commit behavior, and headless ImGui rendering across multiple frames.

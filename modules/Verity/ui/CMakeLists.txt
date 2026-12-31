@@ -1,10 +1,12 @@
 set(VERITY_UI_HEADERS
     "${CMAKE_CURRENT_SOURCE_DIR}/include/verity/ui/AssetBrowserPanel.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/include/verity/ui/CookHealthPanel.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/verity/ui/VerityProposalSink.hpp"
 )
 
 set(VERITY_UI_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/src/AssetBrowserPanel.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/CookHealthPanel.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/VerityProposalSink.cpp"
 )
 
@@ -17,12 +19,14 @@ target_include_directories(verity_ui PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
     "${CMAKE_CURRENT_SOURCE_DIR}/../include"
     "${CMAKE_CURRENT_SOURCE_DIR}/../types/include"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../ContentCompiler/include"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../EditorUi/include"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../../foundation/include"
 )
 
 target_link_libraries(verity_ui PUBLIC
     verity
+    content_compiler
     editor_ui
     foundation
 )
