@@ -31,6 +31,8 @@ struct CommitNotification
     std::span<const MutationRecord> Mutations;
     std::span<const AssetId> ModifiedAssets;
     std::span<const AssetId> DeletedAssets;
+    std::vector<VerityDiagnostic>* OutDiagnostics{ nullptr };
+    bool* OutDurable{ nullptr };
 };
 
 using CommitListenerFn = void (*)(void* user_data, const CommitNotification& notification);

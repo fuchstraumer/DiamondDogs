@@ -22,11 +22,15 @@ namespace vy
 struct OutsideFileChange
 {
     std::string RelativeDiskPath;
+    std::string ExistingDiskPath;
     std::string FileText;
     BlobDigest FileHash{};
     std::optional<AssetId> KnownId;
     Revision LastWrittenRevision{};
     bool Deleted{ false };
+    bool IsMove{ false };
+    bool ContentChanged{ false };
+    bool IsDuplicateConflict{ false };
 };
 
 using OutsideEditFn = void (*)(void* user_data,
@@ -37,7 +41,8 @@ using OutsideEditFn = void (*)(void* user_data,
                                Revision last_written_revision);
 
 using OutsideEditBatchFn = void (*)(void* user_data,
-                                    std::span<const OutsideFileChange> changes);
+                                    std::span<const OutsideFileChange> changes,
+                                    std::span<uint64_t> out_accepted_revisions);
 
 /** @brief Watches an assets root for external `*.vy.json` edits while filtering out host writes via BLAKE3. */
 class FileWatcher
@@ -80,6 +85,9 @@ private:
         BlobDigest LastHash{};
         Revision LastRevision{};
         bool Deleted{ false };
+        bool HasPendingWrite{ false };
+        BlobDigest PendingHash{};
+        Revision PendingRevision{};
     };
 
     static void onWatchEventStatic(void* user_data,
@@ -95,9 +103,10 @@ private:
     void scanAllFiles();
     void inspectFile(const std::filesystem::path& full_path,
                      std::string_view relative_path,
-                     foundation::DenseHashMap<AssetId, uint8_t, AssetIdHasher>& seen_ids,
+                     std::span<const std::string> present_paths,
+                     foundation::DenseHashMap<AssetId, std::string, AssetIdHasher>& seen_id_paths,
                      std::vector<OutsideFileChange>& out_batch);
-    void emitBatch(std::span<const OutsideFileChange> batch) const;
+    void emitBatch(std::span<const OutsideFileChange> batch);
 
     std::filesystem::path assetsRoot;
     std::filesystem::path gitIndexLockPath;
@@ -107,7 +116,7 @@ private:
     int32_t quietWindowMs{ 200 };
     bool pendingDirty{ false };
     std::chrono::steady_clock::time_point lastEventTime{};
-    SpscRing<FileWrittenAck, 4096> ackRing;
+    SpscRing<FileWrittenAck, 1024> ackRing;
     foundation::DenseHashMap<AssetId, KnownFileInfo, AssetIdHasher> knownById;
     std::atomic<uint64_t> requestedScanSeq{ 0 };
     std::atomic<uint64_t> completedScanSeq{ 0 };

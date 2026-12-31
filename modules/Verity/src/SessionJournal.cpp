@@ -10,16 +10,13 @@
 #include <filesystem>
 #include <nlohmann/json.hpp>
 #include <algorithm>
-#include <array>
 #include <cstdint>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
 #include <system_error>
-#include <type_traits>
 #include <utility>
-#include <variant>
 #include <vector>
 
 namespace vy
@@ -61,39 +58,6 @@ namespace
         return std::nullopt;
     }
 
-    Json SerializeOptionalAssetId(const std::optional<AssetId>& id)
-    {
-        if (!id.has_value())
-        {
-            return nullptr;
-        }
-
-        return id->ToUuidString();
-    }
-
-    bool ParseOptionalAssetId(const Json& node, std::optional<AssetId>& out)
-    {
-        if (node.is_null())
-        {
-            out = std::nullopt;
-            return true;
-        }
-
-        if (!node.is_string())
-        {
-            return false;
-        }
-
-        const std::optional<AssetId> parsed = ParseAssetId(node.get<std::string>());
-        if (!parsed.has_value())
-        {
-            return false;
-        }
-
-        out = parsed;
-        return true;
-    }
-
     bool ReadRequiredString(const Json& obj, const char* key, std::string& out)
     {
         const auto it = obj.find(key);
@@ -122,343 +86,6 @@ namespace
 
         out = *parsed;
         return true;
-    }
-
-    bool ReadRequiredObjectId(const Json& obj, const char* key, ObjectId& out)
-    {
-        const auto it = obj.find(key);
-        if (it == obj.end() || !it->is_number_unsigned())
-        {
-            return false;
-        }
-
-        out.Value = it->get<uint64_t>();
-        return true;
-    }
-
-    bool ReadRequiredInt32(const Json& obj, const char* key, int32_t& out)
-    {
-        const auto it = obj.find(key);
-        if (it == obj.end() || !it->is_number_integer())
-        {
-            return false;
-        }
-
-        out = it->get<int32_t>();
-        return true;
-    }
-
-    Json SerializeOp(const ProposalOp& op)
-    {
-        return std::visit(
-            [](const auto& value) -> Json
-            {
-                using T = std::decay_t<decltype(value)>;
-
-                if constexpr (std::is_same_v<T, OpSetField>)
-                {
-                    return Json{
-                        { "kind", "SetField" },
-                        { "asset", value.Asset.ToUuidString() },
-                        { "object", value.Object.Value },
-                        { "fieldPath", value.FieldPath },
-                        { "valueJson", value.ValueJson },
-                    };
-                }
-                else if constexpr (std::is_same_v<T, OpAddObject>)
-                {
-                    return Json{
-                        { "kind", "AddObject" },
-                        { "asset", value.Asset.ToUuidString() },
-                        { "object", value.Object.Value },
-                        { "objectJson", value.ObjectJson },
-                    };
-                }
-                else if constexpr (std::is_same_v<T, OpRemoveObject>)
-                {
-                    return Json{
-                        { "kind", "RemoveObject" },
-                        { "asset", value.Asset.ToUuidString() },
-                        { "object", value.Object.Value },
-                    };
-                }
-                else if constexpr (std::is_same_v<T, OpResizeSequence>)
-                {
-                    return Json{
-                        { "kind", "ResizeSequence" },
-                        { "asset", value.Asset.ToUuidString() },
-                        { "object", value.Object.Value },
-                        { "fieldPath", value.FieldPath },
-                        { "newSize", value.NewSize },
-                    };
-                }
-                else if constexpr (std::is_same_v<T, OpEmplaceOptional>)
-                {
-                    return Json{
-                        { "kind", "EmplaceOptional" },
-                        { "asset", value.Asset.ToUuidString() },
-                        { "object", value.Object.Value },
-                        { "fieldPath", value.FieldPath },
-                        { "valueJson", value.ValueJson },
-                    };
-                }
-                else if constexpr (std::is_same_v<T, OpResetOptional>)
-                {
-                    return Json{
-                        { "kind", "ResetOptional" },
-                        { "asset", value.Asset.ToUuidString() },
-                        { "object", value.Object.Value },
-                        { "fieldPath", value.FieldPath },
-                    };
-                }
-                else if constexpr (std::is_same_v<T, OpSetVariantIndex>)
-                {
-                    return Json{
-                        { "kind", "SetVariantIndex" },
-                        { "asset", value.Asset.ToUuidString() },
-                        { "object", value.Object.Value },
-                        { "fieldPath", value.FieldPath },
-                        { "variantIndex", value.VariantIndex },
-                        { "valueJson", value.ValueJson },
-                    };
-                }
-                else if constexpr (std::is_same_v<T, OpCreateAsset>)
-                {
-                    return Json{
-                        { "kind", "CreateAsset" },
-                        { "asset", value.Asset.ToUuidString() },
-                        { "type", value.Type },
-                        { "logicalPath", value.LogicalPath },
-                        { "name", value.Name },
-                        { "initialDataJson", value.InitialDataJson },
-                        { "tags", value.Tags },
-                        { "prototype", SerializeOptionalAssetId(value.Prototype) },
-                    };
-                }
-                else if constexpr (std::is_same_v<T, OpDeleteAsset>)
-                {
-                    return Json{
-                        { "kind", "DeleteAsset" },
-                        { "asset", value.Asset.ToUuidString() },
-                    };
-                }
-                else if constexpr (std::is_same_v<T, OpMoveAsset>)
-                {
-                    return Json{
-                        { "kind", "MoveAsset" },
-                        { "asset", value.Asset.ToUuidString() },
-                        { "newLogicalPath", value.NewLogicalPath },
-                    };
-                }
-                else if constexpr (std::is_same_v<T, OpSetPrototype>)
-                {
-                    return Json{
-                        { "kind", "SetPrototype" },
-                        { "asset", value.Asset.ToUuidString() },
-                        { "prototype", SerializeOptionalAssetId(value.Prototype) },
-                    };
-                }
-                else if constexpr (std::is_same_v<T, OpResetOverride>)
-                {
-                    return Json{
-                        { "kind", "ResetOverride" },
-                        { "asset", value.Asset.ToUuidString() },
-                        { "fieldPath", value.FieldPath },
-                    };
-                }
-            },
-            op);
-    }
-
-    bool DeserializeOp(const Json& obj, ProposalOp& out)
-    {
-        if (!obj.is_object())
-        {
-            return false;
-        }
-
-        std::string kind;
-        if (!ReadRequiredString(obj, "kind", kind))
-        {
-            return false;
-        }
-
-        if (kind == "SetField")
-        {
-            OpSetField op{};
-            if (!ReadRequiredAssetId(obj, "asset", op.Asset) ||
-                !ReadRequiredObjectId(obj, "object", op.Object) ||
-                !ReadRequiredString(obj, "fieldPath", op.FieldPath) ||
-                !ReadRequiredString(obj, "valueJson", op.ValueJson))
-            {
-                return false;
-            }
-            out = std::move(op);
-            return true;
-        }
-        if (kind == "AddObject")
-        {
-            OpAddObject op{};
-            if (!ReadRequiredAssetId(obj, "asset", op.Asset) ||
-                !ReadRequiredObjectId(obj, "object", op.Object) ||
-                !ReadRequiredString(obj, "objectJson", op.ObjectJson))
-            {
-                return false;
-            }
-            out = std::move(op);
-            return true;
-        }
-        if (kind == "RemoveObject")
-        {
-            OpRemoveObject op{};
-            if (!ReadRequiredAssetId(obj, "asset", op.Asset) ||
-                !ReadRequiredObjectId(obj, "object", op.Object))
-            {
-                return false;
-            }
-            out = std::move(op);
-            return true;
-        }
-        if (kind == "ResizeSequence")
-        {
-            OpResizeSequence op{};
-            if (!ReadRequiredAssetId(obj, "asset", op.Asset) ||
-                !ReadRequiredObjectId(obj, "object", op.Object) ||
-                !ReadRequiredString(obj, "fieldPath", op.FieldPath) ||
-                !ReadRequiredInt32(obj, "newSize", op.NewSize))
-            {
-                return false;
-            }
-            out = std::move(op);
-            return true;
-        }
-        if (kind == "EmplaceOptional")
-        {
-            OpEmplaceOptional op{};
-            if (!ReadRequiredAssetId(obj, "asset", op.Asset) ||
-                !ReadRequiredObjectId(obj, "object", op.Object) ||
-                !ReadRequiredString(obj, "fieldPath", op.FieldPath) ||
-                !ReadRequiredString(obj, "valueJson", op.ValueJson))
-            {
-                return false;
-            }
-            out = std::move(op);
-            return true;
-        }
-        if (kind == "ResetOptional")
-        {
-            OpResetOptional op{};
-            if (!ReadRequiredAssetId(obj, "asset", op.Asset) ||
-                !ReadRequiredObjectId(obj, "object", op.Object) ||
-                !ReadRequiredString(obj, "fieldPath", op.FieldPath))
-            {
-                return false;
-            }
-            out = std::move(op);
-            return true;
-        }
-        if (kind == "SetVariantIndex")
-        {
-            OpSetVariantIndex op{};
-            if (!ReadRequiredAssetId(obj, "asset", op.Asset) ||
-                !ReadRequiredObjectId(obj, "object", op.Object) ||
-                !ReadRequiredString(obj, "fieldPath", op.FieldPath) ||
-                !ReadRequiredInt32(obj, "variantIndex", op.VariantIndex) ||
-                !ReadRequiredString(obj, "valueJson", op.ValueJson))
-            {
-                return false;
-            }
-            out = std::move(op);
-            return true;
-        }
-        if (kind == "CreateAsset")
-        {
-            OpCreateAsset op{};
-            if (!ReadRequiredAssetId(obj, "asset", op.Asset) ||
-                !ReadRequiredString(obj, "type", op.Type) ||
-                !ReadRequiredString(obj, "logicalPath", op.LogicalPath) ||
-                !ReadRequiredString(obj, "name", op.Name) ||
-                !ReadRequiredString(obj, "initialDataJson", op.InitialDataJson))
-            {
-                return false;
-            }
-
-            const auto tagsIt = obj.find("tags");
-            if (tagsIt == obj.end() || !tagsIt->is_array())
-            {
-                return false;
-            }
-
-            op.Tags.reserve(tagsIt->size());
-            for (const Json& tag : *tagsIt)
-            {
-                if (!tag.is_string())
-                {
-                    return false;
-                }
-                op.Tags.push_back(tag.get<std::string>());
-            }
-
-            const auto protoIt = obj.find("prototype");
-            if (protoIt == obj.end() || !ParseOptionalAssetId(*protoIt, op.Prototype))
-            {
-                return false;
-            }
-
-            out = std::move(op);
-            return true;
-        }
-        if (kind == "DeleteAsset")
-        {
-            OpDeleteAsset op{};
-            if (!ReadRequiredAssetId(obj, "asset", op.Asset))
-            {
-                return false;
-            }
-            out = std::move(op);
-            return true;
-        }
-        if (kind == "MoveAsset")
-        {
-            OpMoveAsset op{};
-            if (!ReadRequiredAssetId(obj, "asset", op.Asset) ||
-                !ReadRequiredString(obj, "newLogicalPath", op.NewLogicalPath))
-            {
-                return false;
-            }
-            out = std::move(op);
-            return true;
-        }
-        if (kind == "SetPrototype")
-        {
-            OpSetPrototype op{};
-            if (!ReadRequiredAssetId(obj, "asset", op.Asset))
-            {
-                return false;
-            }
-
-            const auto protoIt = obj.find("prototype");
-            if (protoIt == obj.end() || !ParseOptionalAssetId(*protoIt, op.Prototype))
-            {
-                return false;
-            }
-
-            out = std::move(op);
-            return true;
-        }
-        if (kind == "ResetOverride")
-        {
-            OpResetOverride op{};
-            if (!ReadRequiredAssetId(obj, "asset", op.Asset) ||
-                !ReadRequiredString(obj, "fieldPath", op.FieldPath))
-            {
-                return false;
-            }
-            out = std::move(op);
-            return true;
-        }
-
-        return false;
     }
 
     bool ParseJournalLine(std::string_view line, JournalRecord& out, std::string& error_message)
@@ -492,12 +119,10 @@ namespace
         const Json& payload = *payloadIt;
         const auto revIt = payload.find("rev");
         const auto proposerIt = payload.find("proposer");
-        const auto opsIt = payload.find("ops");
         if (revIt == payload.end() || !revIt->is_number_unsigned() ||
-            proposerIt == payload.end() || !proposerIt->is_object() ||
-            opsIt == payload.end() || !opsIt->is_array())
+            proposerIt == payload.end() || !proposerIt->is_object())
         {
-            error_message = "Journal payload missing required rev, proposer, or ops fields.";
+            error_message = "Journal payload missing required rev or proposer fields.";
             return false;
         }
 
@@ -524,22 +149,18 @@ namespace
             return false;
         }
 
+        const auto postAssetsIt = payload.find("postAssets");
+        const auto deletedAssetsIt = payload.find("deletedAssets");
+        if (postAssetsIt == payload.end() && deletedAssetsIt == payload.end())
+        {
+            error_message = "Journal payload missing required postAssets or deletedAssets fields.";
+            return false;
+        }
+
         JournalRecord record{};
         record.CommittedRevision = Revision{ revIt->get<uint64_t>() };
         record.Proposer = ProposerId{ .Kind = *kind, .Name = std::move(proposerName) };
         record.Description = std::move(description);
-        record.Ops.reserve(opsIt->size());
-
-        for (const Json& opJson : *opsIt)
-        {
-            ProposalOp op{};
-            if (!DeserializeOp(opJson, op))
-            {
-                error_message = "Journal record contains an invalid or unknown ProposalOp.";
-                return false;
-            }
-            record.Ops.push_back(std::move(op));
-        }
 
         const auto preAssetsIt = payload.find("preAssets");
         if (preAssetsIt != payload.end())
@@ -622,8 +243,6 @@ namespace
             }
         }
 
-        const auto postAssetsIt = payload.find("postAssets");
-        const auto deletedAssetsIt = payload.find("deletedAssets");
         if (postAssetsIt != payload.end() || deletedAssetsIt != payload.end())
         {
             record.HasPostState = true;
@@ -765,6 +384,8 @@ JournalResult SessionJournal::Open(const std::filesystem::path& journal_dir, std
         };
     }
 
+    needsLeadingNewline = false;
+
     return JournalResult
     {
         .Code = VerityCode::Success,
@@ -775,6 +396,7 @@ JournalResult SessionJournal::Open(const std::filesystem::path& journal_dir, std
 void SessionJournal::Close() noexcept
 {
     file.Close();
+    needsLeadingNewline = false;
 }
 
 bool SessionJournal::IsOpen() const noexcept
@@ -790,39 +412,27 @@ const std::filesystem::path& SessionJournal::FilePath() const noexcept
 JournalResult SessionJournal::Append(Revision rev,
                                      const ProposerId& proposer,
                                      std::string_view description,
-                                     std::span<const ProposalOp> ops)
-{
-    return appendRecord(rev, proposer, description, ops, false, {}, false, {}, {});
-}
-
-JournalResult SessionJournal::Append(Revision rev,
-                                     const ProposerId& proposer,
-                                     std::string_view description,
-                                     std::span<const ProposalOp> ops,
                                      std::span<const JournalAssetImage> post_assets,
                                      std::span<const AssetId> deleted_assets)
 {
-    return appendRecord(rev, proposer, description, ops, false, {}, true, post_assets, deleted_assets);
+    return appendRecord(rev, proposer, description, false, {}, post_assets, deleted_assets);
 }
 
 JournalResult SessionJournal::Append(Revision rev,
                                      const ProposerId& proposer,
                                      std::string_view description,
-                                     std::span<const ProposalOp> ops,
                                      std::span<const JournalPreState> pre_assets,
                                      std::span<const JournalAssetImage> post_assets,
                                      std::span<const AssetId> deleted_assets)
 {
-    return appendRecord(rev, proposer, description, ops, true, pre_assets, true, post_assets, deleted_assets);
+    return appendRecord(rev, proposer, description, true, pre_assets, post_assets, deleted_assets);
 }
 
 JournalResult SessionJournal::appendRecord(Revision rev,
                                            const ProposerId& proposer,
                                            std::string_view description,
-                                           std::span<const ProposalOp> ops,
                                            bool has_pre_state,
                                            std::span<const JournalPreState> pre_assets,
-                                           bool has_post_state,
                                            std::span<const JournalAssetImage> post_assets,
                                            std::span<const AssetId> deleted_assets)
 {
@@ -835,17 +445,10 @@ JournalResult SessionJournal::appendRecord(Revision rev,
         };
     }
 
-    Json opsJson = Json::array();
-    for (const ProposalOp& op : ops)
-    {
-        opsJson.push_back(SerializeOp(op));
-    }
-
     Json payload{
         { "rev", rev.Value },
         { "proposer", Json{ { "kind", std::string{ ToString(proposer.Kind) } }, { "name", proposer.Name } } },
         { "desc", std::string{ description } },
-        { "ops", std::move(opsJson) },
     };
 
     if (has_pre_state)
@@ -864,34 +467,35 @@ JournalResult SessionJournal::appendRecord(Revision rev,
         payload["preAssets"] = std::move(preAssetsJson);
     }
 
-    if (has_post_state)
+    Json postAssetsJson = Json::array();
+    for (const JournalAssetImage& img : post_assets)
     {
-        Json postAssetsJson = Json::array();
-        for (const JournalAssetImage& img : post_assets)
-        {
-            postAssetsJson.push_back(Json{
-                { "id", img.Id.ToUuidString() },
-                { "logicalPath", img.LogicalPath },
-                { "diskPath", img.DiskPath },
-                { "canonicalJson", img.CanonicalJson },
-            });
-        }
-
-        Json deletedAssetsJson = Json::array();
-        for (const AssetId& id : deleted_assets)
-        {
-            deletedAssetsJson.push_back(id.ToUuidString());
-        }
-
-        payload["postAssets"] = std::move(postAssetsJson);
-        payload["deletedAssets"] = std::move(deletedAssetsJson);
+        postAssetsJson.push_back(Json{
+            { "id", img.Id.ToUuidString() },
+            { "logicalPath", img.LogicalPath },
+            { "diskPath", img.DiskPath },
+            { "canonicalJson", img.CanonicalJson },
+        });
     }
+
+    Json deletedAssetsJson = Json::array();
+    for (const AssetId& id : deleted_assets)
+    {
+        deletedAssetsJson.push_back(id.ToUuidString());
+    }
+
+    payload["postAssets"] = std::move(postAssetsJson);
+    payload["deletedAssets"] = std::move(deletedAssetsJson);
 
     const std::string canonicalPayload = detail::FormatCompactJson(payload);
     const std::string hashHex = ComputeBlake3Hex(canonicalPayload);
 
     std::string line;
-    line.reserve(canonicalPayload.size() + 96);
+    line.reserve(canonicalPayload.size() + 97);
+    if (needsLeadingNewline)
+    {
+        line += '\n';
+    }
     line += "{\"payload\":";
     line += canonicalPayload;
     line += ",\"blake3\":\"";
@@ -902,6 +506,7 @@ JournalResult SessionJournal::appendRecord(Revision rev,
 
     if (writeResult != foundation::io::AppendFileResult::Success)
     {
+        needsLeadingNewline = true;
         return JournalResult
         {
             .Code = VerityCode::IoError,
@@ -909,6 +514,7 @@ JournalResult SessionJournal::appendRecord(Revision rev,
         };
     }
 
+    needsLeadingNewline = false;
     return JournalResult
     {
         .Code = VerityCode::Success,
@@ -937,6 +543,8 @@ JournalResult SessionJournal::Truncate()
             .Message = "Failed to truncate journal file.",
         };
     }
+
+    needsLeadingNewline = false;
 
     return JournalResult
     {
@@ -1019,6 +627,7 @@ JournalReplayResult SessionJournal::ReadAll(const std::filesystem::path& journal
             }
             else
             {
+                result.CorruptRecordCount += 1;
                 result.Code = VerityCode::JournalCorrupt;
                 result.Diagnostics.push_back(VerityDiagnostic
                 {

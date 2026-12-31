@@ -111,6 +111,12 @@ public:
     /** @brief Returns true when opened in read-only fallback mode (lock held by another host). */
     [[nodiscard]] bool IsReadOnly() const noexcept;
 
+    /** @brief Returns true when any FileWriter write or delete operations remain pending or awaiting retry. */
+    [[nodiscard]] bool HasPendingFileWrites() const noexcept;
+
+    /** @brief Returns true when a synchronous SessionJournal append failed since Open(). */
+    [[nodiscard]] bool HasJournalWriteError() const noexcept;
+
     /** @brief Returns the completed batch count from IndexWriter, or 0 if disabled. */
     [[nodiscard]] int64_t IndexCompletedBatchCount() const noexcept;
 
@@ -127,11 +133,14 @@ private:
 
     static void onCommitStatic(void* user_data, const CommitNotification& notification);
     static void onFileWrittenStatic(void* user_data, const FileWrittenAck& ack);
-    static void onOutsideEditBatchStatic(void* user_data, std::span<const OutsideFileChange> changes);
+    static void onOutsideEditBatchStatic(void* user_data,
+                                         std::span<const OutsideFileChange> changes,
+                                         std::span<uint64_t> out_accepted_revisions);
 
     void handleCommit(const CommitNotification& notification);
     void handleFileWritten(const FileWrittenAck& ack);
-    void handleOutsideEditBatch(std::span<const OutsideFileChange> changes);
+    void handleOutsideEditBatch(std::span<const OutsideFileChange> changes,
+                                std::span<uint64_t> out_accepted_revisions);
     void notifyConflict(const OutsideEditConflict& conflict) const;
 
     std::filesystem::path projectRoot;
@@ -155,6 +164,8 @@ private:
 
     std::atomic<OutsideEditConflictFn> conflictCallback{ nullptr };
     std::atomic<void*> conflictUserData{ nullptr };
+    std::atomic<bool> journalWriteFailed{ false };
+    std::atomic<bool> lastHasPendingFileWrites{ false };
     bool isOpen{ false };
     bool readOnlyMode{ false };
 };

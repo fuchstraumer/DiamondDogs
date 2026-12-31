@@ -2,8 +2,9 @@
 #include "reflect/Describe.hpp"
 #include "reflect/SchemaHash.hpp"
 #include "verity/AssetFile.hpp"
+#include "verity/AssetHeader.hpp"
 #include "verity/AssetIndex.hpp"
-#include "verity/Proposer.hpp"
+#include "verity/FileWriter.hpp"
 #include "verity/SessionJournal.hpp"
 #include "verity/TypeRegistry.hpp"
 #include "verity/VerityHost.hpp"
@@ -14,7 +15,9 @@
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -119,6 +122,16 @@ vy::TypeRegistry MakeRegistry()
                 .Storage = vy::StorageKind::Leaf,
             });
     EXPECT_TRUE(holderRes.Succeeded());
+
+    const vy::RegisterResult folderRes = registry.RegisterObjectType(
+        vy::TypeRegistrationSpec
+        {
+            .Name = "verityhosttest.Folder",
+            .ShortType = "fld",
+            .SchemaVersion = 1,
+            .Storage = vy::StorageKind::Container,
+        });
+    EXPECT_TRUE(folderRes.Succeeded());
 
     registry.Freeze();
     return registry;
@@ -333,17 +346,31 @@ TEST(VerityHostTests, CrashRecoveryReplaysJournalOverStaleDiskFile)
     // Simulate a crash where a journal entry committed Value = 99, while disk still has Value = 10.
     const std::filesystem::path journalDir = project.Path() / ".vy" / "journal";
     {
+        vy::AssetReadResult baseRead = vy::ReadAssetDocument(oldDiskText, registry);
+        ASSERT_TRUE(baseRead.Succeeded());
+        nlohmann::ordered_json baseData =
+            nlohmann::ordered_json::parse(baseRead.Document.DataJson, nullptr, false);
+        ASSERT_FALSE(baseData.is_discarded());
+        baseData["Value"] = 99;
+        baseRead.Document.DataJson = baseData.dump();
+        const vy::AssetWriteResult updatedWrite = vy::WriteAssetDocument(baseRead.Document);
+        ASSERT_TRUE(updatedWrite.Succeeded());
+
+        const std::string relPath =
+            std::filesystem::relative(assetFilePath, project.Path() / "assets").generic_string();
+        const vy::JournalAssetImage postImages[] = {
+            vy::JournalAssetImage
+            {
+                .Id = itemId,
+                .LogicalPath = "items/shield",
+                .DiskPath = relPath,
+                .CanonicalJson = updatedWrite.JsonText,
+            },
+        };
+
         vy::SessionJournal crashJournal;
         ASSERT_TRUE(crashJournal.Open(journalDir, "crash_session").Succeeded());
-
-        vy::OpSetField setOp;
-        setOp.Asset = itemId;
-        setOp.Object = vy::ObjectId{ 0 };
-        setOp.FieldPath = "Value";
-        setOp.ValueJson = vy::MakeIntJson(99);
-
-        const vy::ProposalOp ops[] = { setOp };
-        ASSERT_TRUE(crashJournal.Append(vy::Revision{ 2u }, user, "bump value", ops).Succeeded());
+        ASSERT_TRUE(crashJournal.Append(vy::Revision{ 2u }, user, "bump value", postImages, {}).Succeeded());
         crashJournal.Close();
     }
 
@@ -955,6 +982,773 @@ TEST(VerityHostTests, ExternalBatchIngestsCrossReferencingFilesAtomically)
     EXPECT_EQ(targetSnap->LastModifiedBy.Kind, vy::ProposerKind::Disk);
     EXPECT_EQ(consumerSnap->LastModifiedBy.Kind, vy::ProposerKind::Disk);
     EXPECT_EQ(targetSnap->AssetRevision, consumerSnap->AssetRevision);
+    snap.Reset();
+
+    host.Close();
+}
+
+TEST(VerityHostTests, FailedFileWritePreservesJournalAcrossCloseAndReopen)
+{
+    const TempProjectDir project{ "verity_host_l1_journal" };
+    const vy::TypeRegistry registry = MakeRegistry();
+    const vy::AssetId itemId = vy::GenerateAssetId();
+    const vy::ProposerId user{ .Kind = vy::ProposerKind::User, .Name = "editor" };
+    const std::filesystem::path journalDir = project.Path() / ".vy" / "journal";
+
+    vy::HostOptions options;
+    options.WriteDebounceMs = 50;
+    options.EnableFileWatcher = false;
+    options.EnableIndexWriter = false;
+
+    std::filesystem::path assetFilePath;
+    std::string oldDiskText;
+
+    {
+        vy::VerityHost host;
+        ASSERT_TRUE(host.Open(project.Path(), registry, options).Succeeded());
+        ASSERT_TRUE(CreateItem(
+            host.GetCommitter(),
+            user,
+            itemId,
+            "items/durable",
+            "Durable",
+            1,
+            "initial",
+            {}).Succeeded());
+        host.FlushAll();
+
+        vy::SnapshotHandle snap = host.ReadSnapshot();
+        const vy::AssetSnapshot* found = snap->Find(itemId);
+        ASSERT_NE(found, nullptr);
+        assetFilePath = project.Path() / "assets" / found->DiskPath;
+        snap.Reset();
+
+        const std::optional<std::string> saved = foundation::io::ReadTextFile(assetFilePath);
+        ASSERT_TRUE(saved.has_value());
+        oldDiskText = *saved;
+
+        // Replace target file with a directory so FileWriter's atomic replace fails.
+        std::error_code ec;
+        ASSERT_TRUE(std::filesystem::remove(assetFilePath, ec));
+        ASSERT_TRUE(std::filesystem::create_directories(assetFilePath, ec));
+
+        vy::Proposal edit;
+        edit.Proposer = user;
+        edit.Description = "edit while blocked";
+        edit.Ops.push_back(vy::OpSetField
+        {
+            .Asset = itemId,
+            .Object = vy::ObjectId{ 0 },
+            .FieldPath = "Value",
+            .ValueJson = vy::MakeIntJson(42),
+        });
+        ASSERT_TRUE(host.GetCommitter().Submit(std::move(edit)).Succeeded());
+        host.FlushAll();
+
+        EXPECT_TRUE(host.HasPendingFileWrites());
+        host.Close();
+    }
+
+    // Journal must NOT have been truncated on Close() while writes remained pending.
+    bool hasNonEmptyJournal = false;
+    std::error_code ec;
+    for (const std::filesystem::directory_entry& entry :
+         std::filesystem::directory_iterator(journalDir, ec))
+    {
+        if (entry.is_regular_file(ec) && entry.path().extension() == ".vyj" &&
+            std::filesystem::file_size(entry.path(), ec) > 0u)
+        {
+            hasNonEmptyJournal = true;
+        }
+    }
+    EXPECT_TRUE(hasNonEmptyJournal);
+
+    // Clear the blocking directory and restore the previous on-disk file.
+    std::filesystem::remove_all(assetFilePath, ec);
+    ASSERT_TRUE(foundation::io::ReplaceTextFile(assetFilePath, oldDiskText));
+
+    {
+        vy::VerityHost reopened;
+        const vy::HostOpenResult openRes = reopened.Open(project.Path(), registry, options);
+        ASSERT_TRUE(openRes.Succeeded());
+        EXPECT_FALSE(openRes.JournalQuarantined);
+        EXPECT_GT(openRes.ReplayedJournalEntries, 0);
+
+        vy::SnapshotHandle snap = reopened.ReadSnapshot();
+        const vy::AssetSnapshot* found = snap->Find(itemId);
+        ASSERT_NE(found, nullptr);
+        EXPECT_EQ(ReadItemValue(*found), 42);
+        snap.Reset();
+
+        const std::optional<std::string> diskAfter = foundation::io::ReadTextFile(assetFilePath);
+        ASSERT_TRUE(diskAfter.has_value());
+        const vy::AssetReadResult readAfter = vy::ReadAssetDocument(*diskAfter, registry);
+        ASSERT_TRUE(readAfter.Succeeded());
+        const nlohmann::ordered_json parsedAfter =
+            nlohmann::ordered_json::parse(readAfter.Document.DataJson, nullptr, false);
+        ASSERT_FALSE(parsedAfter.is_discarded());
+        EXPECT_EQ(parsedAfter["Value"].get<int32_t>(), 42);
+
+        reopened.Close();
+    }
+}
+
+TEST(VerityHostTests, FailedFileWriteDoesNotCauseWatcherToRevertEdit)
+{
+    const TempProjectDir project{ "verity_host_l2_watcher" };
+    const vy::AssetId itemId = vy::GenerateAssetId();
+    const std::filesystem::path assetsRoot = project.Path() / "assets";
+    const std::string relPath = "items/item." + itemId.ShortHex() + ".itm.vy.json";
+    const std::filesystem::path fullPath = assetsRoot / relPath;
+
+    vy::AssetDocument doc1;
+    doc1.Header.FormatVersion = 1;
+    doc1.Header.Id = itemId;
+    doc1.Header.Type = "verityhosttest.Item";
+    doc1.Header.SchemaVersion = 1;
+    doc1.Header.Name = "Item";
+    doc1.DataJson = MakeItemJson(1, "v1");
+    const vy::AssetWriteResult written1 = vy::WriteAssetDocument(doc1);
+    ASSERT_TRUE(written1.Succeeded());
+    const vy::BlobDigest hash1 = vy::HashCanonicalJson(written1.JsonText);
+
+    vy::AssetDocument doc2 = doc1;
+    doc2.DataJson = MakeItemJson(2, "v2");
+    const vy::AssetWriteResult written2 = vy::WriteAssetDocument(doc2);
+    ASSERT_TRUE(written2.Succeeded());
+    const vy::BlobDigest hash2 = vy::HashCanonicalJson(written2.JsonText);
+
+    std::error_code ec;
+    std::filesystem::create_directories(fullPath.parent_path(), ec);
+    ASSERT_TRUE(foundation::io::ReplaceTextFile(fullPath, written1.JsonText));
+
+    struct Recorder
+    {
+        int32_t EventCount{ 0 };
+
+        static void OnBatch(void* user_data,
+                            std::span<const vy::OutsideFileChange> changes,
+                            std::span<uint64_t> out_accepted_revisions)
+        {
+            auto* self = static_cast<Recorder*>(user_data);
+            self->EventCount += static_cast<int32_t>(changes.size());
+            for (uint64_t& rev : out_accepted_revisions)
+            {
+                rev = 1u;
+            }
+        }
+    };
+
+    Recorder rec;
+    vy::FileWatcher watcher{ assetsRoot, &Recorder::OnBatch, &rec, 50 };
+    watcher.SeedKnownFile(itemId, relPath, hash1, vy::Revision{ 1u });
+
+    watcher.NotifyHostWrite(vy::FileWrittenAck
+    {
+        .Id = itemId,
+        .PreviousHash = hash1,
+        .WrittenHash = hash2,
+        .WrittenRevision = 2u,
+        .Phase = vy::FileWritePhase::PreWrite,
+    });
+
+    // While PreWrite is in flight, disk still matching hash1 must be ignored.
+    watcher.ScanNow();
+    EXPECT_EQ(rec.EventCount, 0);
+
+    // After PostWriteFailed, disk still matching hash1 must still be ignored.
+    watcher.NotifyHostWrite(vy::FileWrittenAck
+    {
+        .Id = itemId,
+        .PreviousHash = hash1,
+        .WrittenHash = hash2,
+        .WrittenRevision = 2u,
+        .Phase = vy::FileWritePhase::PostWriteFailed,
+    });
+    watcher.ScanNow();
+    EXPECT_EQ(rec.EventCount, 0);
+
+    // While a new PreWrite is in flight and disk already has hash2, echo must be suppressed.
+    watcher.NotifyHostWrite(vy::FileWrittenAck
+    {
+        .Id = itemId,
+        .PreviousHash = hash1,
+        .WrittenHash = hash2,
+        .WrittenRevision = 3u,
+        .Phase = vy::FileWritePhase::PreWrite,
+    });
+    ASSERT_TRUE(foundation::io::ReplaceTextFile(fullPath, written2.JsonText));
+    watcher.ScanNow();
+    EXPECT_EQ(rec.EventCount, 0);
+}
+
+TEST(VerityHostTests, OutsideEditPreservesContainerIdSortKeyAndLinks)
+{
+    const TempProjectDir project{ "verity_host_l7_metadata" };
+    const vy::TypeRegistry registry = MakeRegistry();
+    const vy::AssetId containerId = vy::GenerateAssetId();
+    const vy::AssetId linkTargetId = vy::GenerateAssetId();
+    const vy::AssetId itemId = vy::GenerateAssetId();
+    const vy::ProposerId user{ .Kind = vy::ProposerKind::User, .Name = "editor" };
+
+    vy::HostOptions options;
+    options.WriteDebounceMs = 5000;
+    options.EnableFileWatcher = true;
+    options.EnableIndexWriter = false;
+
+    vy::VerityHost host;
+    ASSERT_TRUE(host.Open(project.Path(), registry, options).Succeeded());
+
+    {
+        vy::Proposal createContainer;
+        createContainer.Proposer = user;
+        createContainer.Description = "create container";
+        createContainer.Ops.push_back(vy::OpCreateAsset
+        {
+            .Asset = containerId,
+            .Type = "verityhosttest.Folder",
+            .LogicalPath = "items/container",
+            .Name = "Container",
+            .InitialDataJson = "{}",
+            .Tags = {},
+            .Prototype = std::nullopt,
+        });
+        ASSERT_TRUE(host.GetCommitter().Submit(std::move(createContainer)).Succeeded());
+    }
+    ASSERT_TRUE(CreateItem(
+        host.GetCommitter(), user, linkTargetId, "items/link_target", "LinkTarget", 2, "t", {}).Succeeded());
+
+    {
+        vy::Proposal create;
+        create.Proposer = user;
+        create.Description = "create item with metadata";
+        create.Ops.push_back(vy::OpCreateAsset
+        {
+            .Asset = itemId,
+            .Type = "verityhosttest.Item",
+            .LogicalPath = "items/meta",
+            .Name = "Meta",
+            .InitialDataJson = MakeItemJson(10, "orig"),
+            .Tags = { "meta" },
+            .Prototype = std::nullopt,
+            .ContainerId = containerId,
+            .SortKey = "00010_alpha",
+            .Links = { vy::AssetLinkEntry{ .Key = "next", .Id = linkTargetId, .PathHint = "items/link_target" } },
+        });
+        ASSERT_TRUE(host.GetCommitter().Submit(std::move(create)).Succeeded());
+    }
+
+    host.FlushAll();
+
+    std::filesystem::path assetFilePath;
+    {
+        vy::SnapshotHandle snap = host.ReadSnapshot();
+        const vy::AssetSnapshot* found = snap->Find(itemId);
+        ASSERT_NE(found, nullptr);
+        assetFilePath = project.Path() / "assets" / found->DiskPath;
+        snap.Reset();
+    }
+
+    const std::optional<std::string> currentText = foundation::io::ReadTextFile(assetFilePath);
+    ASSERT_TRUE(currentText.has_value());
+    vy::AssetReadResult read = vy::ReadAssetDocument(*currentText, registry);
+    ASSERT_TRUE(read.Succeeded());
+
+    nlohmann::ordered_json data = nlohmann::ordered_json::parse(read.Document.DataJson, nullptr, false);
+    ASSERT_FALSE(data.is_discarded());
+    data["Value"] = 77;
+    read.Document.DataJson = data.dump();
+    const vy::AssetWriteResult written = vy::WriteAssetDocument(read.Document);
+    ASSERT_TRUE(written.Succeeded());
+    ASSERT_TRUE(foundation::io::ReplaceTextFile(assetFilePath, written.JsonText));
+
+    host.ScanOutsideEditsNow();
+
+    vy::SnapshotHandle snap = host.ReadSnapshot();
+    const vy::AssetSnapshot* found = snap->Find(itemId);
+    ASSERT_NE(found, nullptr);
+    EXPECT_EQ(ReadItemValue(*found), 77);
+    EXPECT_EQ(found->Document.Header.ContainerId, containerId);
+    EXPECT_EQ(found->Document.Header.SortKey, "00010_alpha");
+    ASSERT_EQ(found->Document.Links.size(), 1u);
+    EXPECT_EQ(found->Document.Links[0].Key, "next");
+    EXPECT_EQ(found->Document.Links[0].Id, linkTargetId);
+    EXPECT_EQ(found->Document.Links[0].PathHint, "items/link_target");
+    snap.Reset();
+
+    host.Close();
+}
+
+TEST(VerityHostTests, CorruptMidFileJournalLineSkipsBadLineReplaysRestAndQuarantines)
+{
+    const TempProjectDir project{ "verity_host_l3_corrupt_mid" };
+    const vy::TypeRegistry registry = MakeRegistry();
+    const vy::ProposerId user{ .Kind = vy::ProposerKind::User, .Name = "editor" };
+    const std::filesystem::path journalDir = project.Path() / ".vy" / "journal";
+
+    std::vector<vy::AssetId> ids;
+    {
+        vy::SessionJournal journal;
+        ASSERT_TRUE(journal.Open(journalDir, "session_mid").Succeeded());
+
+        for (int32_t i = 0; i < 4; ++i)
+        {
+            const vy::AssetId id = vy::GenerateAssetId();
+            ids.push_back(id);
+
+            vy::AssetDocument doc;
+            doc.Header.FormatVersion = 1;
+            doc.Header.Id = id;
+            doc.Header.Type = "verityhosttest.Item";
+            doc.Header.SchemaVersion = 1;
+            doc.Header.Name = "Item " + std::to_string(i);
+            doc.DataJson = MakeItemJson(i + 1, "item");
+            const vy::AssetWriteResult written = vy::WriteAssetDocument(doc);
+            ASSERT_TRUE(written.Succeeded());
+
+            const vy::JournalAssetImage post[] = {
+                vy::JournalAssetImage
+                {
+                    .Id = id,
+                    .LogicalPath = "items/mid_" + std::to_string(i),
+                    .DiskPath = "items/mid_" + std::to_string(i) + "." + id.ShortHex() + ".itm.vy.json",
+                    .CanonicalJson = written.JsonText,
+                },
+            };
+            ASSERT_TRUE(journal.Append(
+                vy::Revision{ static_cast<uint64_t>(i + 2) }, user, "create", post, {}).Succeeded());
+        }
+
+        const std::filesystem::path journalFile = journal.FilePath();
+        journal.Close();
+
+        std::vector<std::string> lines;
+        {
+            std::ifstream in(journalFile, std::ios::binary);
+            std::string line;
+            while (std::getline(in, line))
+            {
+                if (!line.empty() && line.back() == '\r')
+                {
+                    line.pop_back();
+                }
+                lines.push_back(std::move(line));
+            }
+        }
+        ASSERT_EQ(lines.size(), 4u);
+        lines[1].resize(lines[1].size() / 2);
+
+        std::ofstream out(journalFile, std::ios::binary | std::ios::trunc);
+        for (const std::string& line : lines)
+        {
+            out << line << '\n';
+        }
+    }
+
+    vy::HostOptions options;
+    options.WriteDebounceMs = 50;
+    options.EnableFileWatcher = false;
+    options.EnableIndexWriter = false;
+
+    vy::VerityHost host;
+    const vy::HostOpenResult openRes = host.Open(project.Path(), registry, options);
+    ASSERT_TRUE(openRes.Succeeded());
+    EXPECT_TRUE(openRes.JournalQuarantined);
+    EXPECT_EQ(openRes.ReplayedJournalEntries, 3);
+
+    vy::SnapshotHandle snap = host.ReadSnapshot();
+    EXPECT_NE(snap->Find(ids[0]), nullptr);
+    EXPECT_EQ(snap->Find(ids[1]), nullptr);
+    EXPECT_NE(snap->Find(ids[2]), nullptr);
+    EXPECT_NE(snap->Find(ids[3]), nullptr);
+    snap.Reset();
+
+    std::error_code ec;
+    EXPECT_TRUE(std::filesystem::is_directory(journalDir / "quarantine", ec));
+
+    host.Close();
+}
+
+TEST(VerityHostTests, FailedReplayWriteRequeuesIntoFileWriterAndSurvivesReopen)
+{
+    const TempProjectDir project{ "verity_host_l4_replay_retry" };
+    const vy::TypeRegistry registry = MakeRegistry();
+    const vy::AssetId itemId = vy::GenerateAssetId();
+    const vy::ProposerId user{ .Kind = vy::ProposerKind::User, .Name = "editor" };
+    const std::filesystem::path journalDir = project.Path() / ".vy" / "journal";
+
+    vy::HostOptions options;
+    options.WriteDebounceMs = 50;
+    options.EnableFileWatcher = false;
+    options.EnableIndexWriter = false;
+
+    std::filesystem::path assetFilePath;
+    std::string oldDiskText;
+    std::string relPath;
+
+    {
+        vy::VerityHost host;
+        ASSERT_TRUE(host.Open(project.Path(), registry, options).Succeeded());
+        ASSERT_TRUE(CreateItem(
+            host.GetCommitter(), user, itemId, "items/retry", "Retry", 1, "base", {}).Succeeded());
+        host.FlushAll();
+
+        vy::SnapshotHandle snap = host.ReadSnapshot();
+        const vy::AssetSnapshot* found = snap->Find(itemId);
+        ASSERT_NE(found, nullptr);
+        relPath = found->DiskPath;
+        assetFilePath = project.Path() / "assets" / relPath;
+        snap.Reset();
+        host.Close();
+    }
+
+    const std::optional<std::string> saved = foundation::io::ReadTextFile(assetFilePath);
+    ASSERT_TRUE(saved.has_value());
+    oldDiskText = *saved;
+
+    // Write a journal record updating Value to 88.
+    {
+        vy::AssetReadResult baseRead = vy::ReadAssetDocument(oldDiskText, registry);
+        ASSERT_TRUE(baseRead.Succeeded());
+        nlohmann::ordered_json data = nlohmann::ordered_json::parse(baseRead.Document.DataJson, nullptr, false);
+        data["Value"] = 88;
+        baseRead.Document.DataJson = data.dump();
+        const vy::AssetWriteResult updatedWrite = vy::WriteAssetDocument(baseRead.Document);
+        ASSERT_TRUE(updatedWrite.Succeeded());
+
+        const vy::JournalAssetImage post[] = {
+            vy::JournalAssetImage
+            {
+                .Id = itemId,
+                .LogicalPath = "items/retry",
+                .DiskPath = relPath,
+                .CanonicalJson = updatedWrite.JsonText,
+            },
+        };
+        vy::SessionJournal journal;
+        ASSERT_TRUE(journal.Open(journalDir, "replay_fail").Succeeded());
+        ASSERT_TRUE(journal.Append(vy::Revision{ 2u }, user, "update 88", post, {}).Succeeded());
+        journal.Close();
+    }
+
+    // Replace file with a directory to force ReplaceTextFile failure during replay.
+    std::error_code ec;
+    ASSERT_TRUE(std::filesystem::remove(assetFilePath, ec));
+    ASSERT_TRUE(std::filesystem::create_directories(assetFilePath, ec));
+
+    {
+        vy::VerityHost host;
+        const vy::HostOpenResult openRes = host.Open(project.Path(), registry, options);
+        ASSERT_TRUE(openRes.Succeeded());
+        EXPECT_TRUE(openRes.JournalQuarantined);
+        EXPECT_EQ(openRes.ReplayedJournalEntries, 1);
+
+        vy::SnapshotHandle snap = host.ReadSnapshot();
+        const vy::AssetSnapshot* found = snap->Find(itemId);
+        ASSERT_NE(found, nullptr);
+        EXPECT_EQ(ReadItemValue(*found), 88);
+        snap.Reset();
+
+        host.FlushAll();
+        EXPECT_TRUE(host.HasPendingFileWrites());
+        host.Close();
+    }
+
+    // Unblock disk path (leaving it absent, matching on-disk state during failed replay);
+    // the recovery record must write Value = 88 to disk.
+    std::filesystem::remove_all(assetFilePath, ec);
+
+    {
+        vy::VerityHost reopened;
+        const vy::HostOpenResult openRes = reopened.Open(project.Path(), registry, options);
+        ASSERT_TRUE(openRes.Succeeded());
+
+        vy::SnapshotHandle snap = reopened.ReadSnapshot();
+        const vy::AssetSnapshot* found = snap->Find(itemId);
+        ASSERT_NE(found, nullptr);
+        EXPECT_EQ(ReadItemValue(*found), 88);
+        snap.Reset();
+
+        const std::optional<std::string> diskAfter = foundation::io::ReadTextFile(assetFilePath);
+        ASSERT_TRUE(diskAfter.has_value());
+        const vy::AssetReadResult readAfter = vy::ReadAssetDocument(*diskAfter, registry);
+        ASSERT_TRUE(readAfter.Succeeded());
+        const nlohmann::ordered_json parsedAfter =
+            nlohmann::ordered_json::parse(readAfter.Document.DataJson, nullptr, false);
+        EXPECT_EQ(parsedAfter["Value"].get<int32_t>(), 88);
+
+        reopened.Close();
+    }
+}
+
+TEST(VerityHostTests, UnknownTypeInJournalQuarantinesInsteadOfDestroyingJournal)
+{
+    const TempProjectDir project{ "verity_host_l5_unknown_type" };
+    const vy::TypeRegistry registry = MakeRegistry();
+    const vy::ProposerId user{ .Kind = vy::ProposerKind::User, .Name = "editor" };
+    const std::filesystem::path journalDir = project.Path() / ".vy" / "journal";
+
+    const vy::AssetId unknownId = vy::GenerateAssetId();
+    {
+        vy::AssetDocument doc;
+        doc.Header.FormatVersion = 1;
+        doc.Header.Id = unknownId;
+        doc.Header.Type = "unknown.FutureType";
+        doc.Header.SchemaVersion = 1;
+        doc.Header.Name = "Future";
+        doc.DataJson = R"({"Foo":1})";
+        const vy::AssetWriteResult written = vy::WriteAssetDocument(doc);
+        ASSERT_TRUE(written.Succeeded());
+
+        const vy::JournalAssetImage post[] = {
+            vy::JournalAssetImage
+            {
+                .Id = unknownId,
+                .LogicalPath = "items/future",
+                .DiskPath = "items/future." + unknownId.ShortHex() + ".fut.vy.json",
+                .CanonicalJson = written.JsonText,
+            },
+        };
+        vy::SessionJournal journal;
+        ASSERT_TRUE(journal.Open(journalDir, "unknown_type").Succeeded());
+        ASSERT_TRUE(journal.Append(vy::Revision{ 2u }, user, "unknown type", post, {}).Succeeded());
+        journal.Close();
+    }
+
+    vy::HostOptions options;
+    options.WriteDebounceMs = 50;
+    options.EnableFileWatcher = false;
+    options.EnableIndexWriter = false;
+
+    vy::VerityHost host;
+    const vy::HostOpenResult openRes = host.Open(project.Path(), registry, options);
+    ASSERT_TRUE(openRes.Succeeded());
+    EXPECT_TRUE(openRes.JournalQuarantined);
+
+    bool sawDiag = false;
+    for (const vy::VerityDiagnostic& diag : openRes.Diagnostics)
+    {
+        if (diag.Code == vy::VerityCode::UnknownAssetType || diag.Code == vy::VerityCode::JournalCorrupt)
+        {
+            sawDiag = true;
+        }
+    }
+    EXPECT_TRUE(sawDiag);
+
+    std::error_code ec;
+    int32_t quarantinedCount = 0;
+    const std::filesystem::path quarantineDir = journalDir / "quarantine";
+    ASSERT_TRUE(std::filesystem::is_directory(quarantineDir, ec));
+    for (const std::filesystem::directory_entry& entry :
+         std::filesystem::directory_iterator(quarantineDir, ec))
+    {
+        if (entry.is_regular_file(ec) && entry.path().extension() == ".vyj")
+        {
+            ++quarantinedCount;
+        }
+    }
+    EXPECT_GE(quarantinedCount, 1);
+
+    host.Close();
+}
+
+TEST(VerityHostTests, DuplicateAssetIdOnDiskIsReportedAndNeverDeletesEitherFile)
+{
+    const TempProjectDir project{ "verity_host_l9_dup_id" };
+    const vy::TypeRegistry registry = MakeRegistry();
+    const vy::AssetId itemId = vy::GenerateAssetId();
+
+    vy::AssetDocument doc;
+    doc.Header.FormatVersion = 1;
+    doc.Header.Id = itemId;
+    doc.Header.Type = "verityhosttest.Item";
+    doc.Header.SchemaVersion = 1;
+    doc.Header.Name = "Original";
+    doc.DataJson = MakeItemJson(10, "orig");
+    const vy::AssetWriteResult written = vy::WriteAssetDocument(doc);
+    ASSERT_TRUE(written.Succeeded());
+
+    const std::filesystem::path itemsDir = project.Path() / "assets" / "items";
+    std::error_code ec;
+    std::filesystem::create_directories(itemsDir, ec);
+    const std::filesystem::path fileA = itemsDir / ("a." + itemId.ShortHex() + ".itm.vy.json");
+    const std::filesystem::path fileB = itemsDir / ("b." + itemId.ShortHex() + ".itm.vy.json");
+    const std::filesystem::path fileC = itemsDir / ("c." + itemId.ShortHex() + ".itm.vy.json");
+
+    ASSERT_TRUE(foundation::io::ReplaceTextFile(fileA, written.JsonText));
+    ASSERT_TRUE(foundation::io::ReplaceTextFile(fileB, written.JsonText));
+
+    vy::HostOptions options;
+    options.WriteDebounceMs = 5000;
+    options.EnableFileWatcher = true;
+    options.EnableIndexWriter = false;
+
+    ConflictRecorder conflicts;
+    vy::VerityHost host;
+    host.SetConflictCallback(&ConflictRecorder::OnConflict, &conflicts);
+    const vy::HostOpenResult openRes = host.Open(project.Path(), registry, options);
+    ASSERT_TRUE(openRes.Succeeded());
+    EXPECT_EQ(openRes.LoadedAssets, 1);
+
+    bool sawDupOnOpen = false;
+    for (const vy::VerityDiagnostic& diag : openRes.Diagnostics)
+    {
+        if (diag.Code == vy::VerityCode::DuplicateAssetId)
+        {
+            sawDupOnOpen = true;
+        }
+    }
+    EXPECT_TRUE(sawDupOnOpen);
+    EXPECT_TRUE(std::filesystem::exists(fileA));
+    EXPECT_TRUE(std::filesystem::exists(fileB));
+
+    // Runtime duplicate copy must trigger conflict and never delete any file.
+    ASSERT_TRUE(foundation::io::ReplaceTextFile(fileC, written.JsonText));
+    host.ScanOutsideEditsNow();
+    EXPECT_GE(conflicts.Count.load(std::memory_order_acquire), 1);
+    EXPECT_TRUE(std::filesystem::exists(fileA));
+    EXPECT_TRUE(std::filesystem::exists(fileB));
+    EXPECT_TRUE(std::filesystem::exists(fileC));
+
+    vy::SnapshotHandle snap = host.ReadSnapshot();
+    EXPECT_NE(snap->Find(itemId), nullptr);
+    snap.Reset();
+
+    host.Close();
+}
+
+TEST(VerityHostTests, OutsideMoveUpdatesDiskPathWithoutRecreatingOldFile)
+{
+    const TempProjectDir project{ "verity_host_c8_move" };
+    const vy::TypeRegistry registry = MakeRegistry();
+    const vy::AssetId itemId = vy::GenerateAssetId();
+    const vy::ProposerId user{ .Kind = vy::ProposerKind::User, .Name = "editor" };
+
+    vy::HostOptions options;
+    options.WriteDebounceMs = 5000;
+    options.EnableFileWatcher = true;
+    options.EnableIndexWriter = false;
+
+    ConflictRecorder conflicts;
+    vy::VerityHost host;
+    host.SetConflictCallback(&ConflictRecorder::OnConflict, &conflicts);
+    ASSERT_TRUE(host.Open(project.Path(), registry, options).Succeeded());
+
+    ASSERT_TRUE(CreateItem(
+        host.GetCommitter(), user, itemId, "items/old_name", "OldName", 15, "movable", {}).Succeeded());
+    host.FlushAll();
+
+    std::filesystem::path oldFullPath;
+    {
+        vy::SnapshotHandle snap = host.ReadSnapshot();
+        const vy::AssetSnapshot* found = snap->Find(itemId);
+        ASSERT_NE(found, nullptr);
+        oldFullPath = project.Path() / "assets" / found->DiskPath;
+        snap.Reset();
+    }
+
+    const std::filesystem::path movedDir = project.Path() / "assets" / "moved";
+    std::error_code ec;
+    std::filesystem::create_directories(movedDir, ec);
+    const std::filesystem::path newFullPath = movedDir / ("new_name." + itemId.ShortHex() + ".itm.vy.json");
+    ASSERT_TRUE(std::filesystem::exists(oldFullPath));
+    std::filesystem::rename(oldFullPath, newFullPath, ec);
+    ASSERT_FALSE(ec);
+
+    host.ScanOutsideEditsNow();
+    EXPECT_EQ(conflicts.Count.load(std::memory_order_acquire), 0);
+
+    vy::SnapshotHandle snap = host.ReadSnapshot();
+    const vy::AssetSnapshot* found = snap->Find(itemId);
+    ASSERT_NE(found, nullptr);
+    EXPECT_EQ(found->LogicalPath, "moved/new_name");
+    EXPECT_EQ(found->LastModifiedBy.Kind, vy::ProposerKind::Disk);
+    EXPECT_EQ(ReadItemValue(*found), 15);
+    snap.Reset();
+
+    host.FlushAll();
+    EXPECT_FALSE(std::filesystem::exists(oldFullPath));
+    EXPECT_TRUE(std::filesystem::exists(newFullPath));
+
+    host.Close();
+}
+
+TEST(VerityHostTests, RefusedOutsideEditRetriesOnceMissingTargetArrives)
+{
+    const TempProjectDir project{ "verity_host_l11_retry" };
+    const vy::TypeRegistry registry = MakeRegistry();
+
+    vy::HostOptions options;
+    options.WriteDebounceMs = 5000;
+    options.WatcherQuietWindowMs = 50;
+    options.EnableFileWatcher = true;
+    options.EnableIndexWriter = false;
+
+    ConflictRecorder conflicts;
+    vy::VerityHost host;
+    host.SetConflictCallback(&ConflictRecorder::OnConflict, &conflicts);
+    ASSERT_TRUE(host.Open(project.Path(), registry, options).Succeeded());
+
+    const vy::AssetId targetId = vy::GenerateAssetId();
+    const vy::AssetId consumerId = vy::GenerateAssetId();
+
+    nlohmann::ordered_json holderData;
+    holderData["Target"] = nlohmann::ordered_json
+    {
+        {
+            "ref",
+            nlohmann::ordered_json
+            {
+                { "id", targetId.ToUuidString() },
+                { "path", "items/late_target" },
+            },
+        },
+    };
+    vy::AssetDocument consumerDoc;
+    consumerDoc.Header.FormatVersion = 1;
+    consumerDoc.Header.Id = consumerId;
+    consumerDoc.Header.Type = "verityhosttest.Holder";
+    consumerDoc.Header.SchemaVersion = 1;
+    consumerDoc.Header.Name = "LateConsumer";
+    consumerDoc.DataJson = holderData.dump();
+    const vy::AssetWriteResult consumerWritten = vy::WriteAssetDocument(consumerDoc);
+    ASSERT_TRUE(consumerWritten.Succeeded());
+
+    const std::filesystem::path itemsDir = project.Path() / "assets" / "items";
+    std::error_code ec;
+    std::filesystem::create_directories(itemsDir, ec);
+    ASSERT_TRUE(foundation::io::ReplaceTextFile(
+        itemsDir / ("late_consumer." + consumerId.ShortHex() + ".hld.vy.json"),
+        consumerWritten.JsonText));
+
+    // First scan: target is missing, so consumer must be refused.
+    host.ScanOutsideEditsNow();
+    EXPECT_GE(conflicts.Count.load(std::memory_order_acquire), 1);
+    {
+        vy::SnapshotHandle snap = host.ReadSnapshot();
+        EXPECT_EQ(snap->Find(consumerId), nullptr);
+        snap.Reset();
+    }
+
+    // Add missing target without touching consumer file; next scan must retry and accept both.
+    vy::AssetDocument targetDoc;
+    targetDoc.Header.FormatVersion = 1;
+    targetDoc.Header.Id = targetId;
+    targetDoc.Header.Type = "verityhosttest.Item";
+    targetDoc.Header.SchemaVersion = 1;
+    targetDoc.Header.Name = "LateTarget";
+    targetDoc.DataJson = MakeItemJson(9, "arrived");
+    const vy::AssetWriteResult targetWritten = vy::WriteAssetDocument(targetDoc);
+    ASSERT_TRUE(targetWritten.Succeeded());
+    ASSERT_TRUE(foundation::io::ReplaceTextFile(
+        itemsDir / ("late_target." + targetId.ShortHex() + ".itm.vy.json"),
+        targetWritten.JsonText));
+
+    host.ScanOutsideEditsNow();
+
+    vy::SnapshotHandle snap = host.ReadSnapshot();
+    EXPECT_NE(snap->Find(targetId), nullptr);
+    EXPECT_NE(snap->Find(consumerId), nullptr);
     snap.Reset();
 
     host.Close();

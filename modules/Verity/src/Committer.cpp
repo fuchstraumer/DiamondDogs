@@ -4,7 +4,6 @@
 #include "verity/Snapshot.hpp"
 #include "verity/VerityIds.hpp"
 #include "verity/VerityResult.hpp"
-#include <algorithm>
 #include <atomic>
 #include <cassert>
 #include <cstddef>
@@ -898,6 +897,7 @@ CommitResult Committer::applyAndPublish(ProposalMachine& machine,
         stack.Redo.clear();
     }
 
+    bool durable = true;
     if (commitListener != nullptr)
     {
         const CommitNotification notification
@@ -910,6 +910,8 @@ CommitResult Committer::applyAndPublish(ProposalMachine& machine,
             .Mutations = output.Mutations,
             .ModifiedAssets = output.ModifiedAssets,
             .DeletedAssets = output.DeletedAssets,
+            .OutDiagnostics = &output.Diagnostics,
+            .OutDurable = &durable,
         };
         commitListener(commitListenerUserData, notification);
     }
@@ -941,6 +943,7 @@ CommitResult Committer::applyAndPublish(ProposalMachine& machine,
     result.CommittedRevision = committed.CommittedRevision;
     result.Mutations = std::move(committed.Mutations);
     result.Diagnostics = std::move(committed.Diagnostics);
+    result.Durable = durable;
     return result;
 }
 

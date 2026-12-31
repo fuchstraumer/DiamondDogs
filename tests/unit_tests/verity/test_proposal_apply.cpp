@@ -2,6 +2,7 @@
 #include "reflect/Describe.hpp"
 #include "reflect/SchemaHash.hpp"
 #include "verity/AssetFile.hpp"
+#include "verity/AssetHeader.hpp"
 #include "verity/Proposal.hpp"
 #include "verity/Snapshot.hpp"
 #include "verity/TypeRegistry.hpp"
@@ -147,6 +148,14 @@ vy::TypeRegistry MakeRegistry()
     graphSpec.Storage = vy::StorageKind::Leaf;
     const auto graphRes = registry.RegisterObjectType(std::move(graphSpec));
     EXPECT_TRUE(graphRes.Succeeded()) << graphRes.Message;
+
+    vy::TypeRegistrationSpec folderSpec;
+    folderSpec.Name = "applytest.Folder";
+    folderSpec.ShortType = "fld";
+    folderSpec.SchemaVersion = 1;
+    folderSpec.Storage = vy::StorageKind::Container;
+    const auto folderRes = registry.RegisterObjectType(std::move(folderSpec));
+    EXPECT_TRUE(folderRes.Succeeded()) << folderRes.Message;
 
     registry.Freeze();
     return registry;
@@ -533,4 +542,86 @@ TEST(ProposalApplyTest, PathOnlyRefIsRepairedInCommittedJsonWithWarning)
     EXPECT_NE(committedDoc->CanonicalJson.find(targetId.ToUuidString()), std::string::npos);
     EXPECT_NE(committedDoc->Document.DataJson.find(R"("ref":{"id":")" + targetId.ToUuidString() + R"(")"),
               std::string::npos);
+}
+
+TEST(ProposalApplyTest, DeleteThenUndoPreservesContainerIdSortKeyAndLinks)
+{
+    const vy::TypeRegistry registry = MakeRegistry();
+    vy::Snapshot emptyBase;
+    const vy::AssetId containerId = MakeId(50);
+    const vy::AssetId assetId = MakeId(51);
+    const vy::AssetId linkTargetId = MakeId(52);
+
+    vy::Proposal createProp;
+    createProp.Proposer = MakeProposer("frank");
+    createProp.Ops.push_back(vy::OpCreateAsset{
+        .Asset = containerId,
+        .Type = "applytest.Folder",
+        .LogicalPath = "world/graphs",
+        .Name = "Graphs Folder",
+        .InitialDataJson = R"({})",
+        .Tags = {},
+        .Prototype = std::nullopt,
+    });
+    createProp.Ops.push_back(vy::OpCreateAsset{
+        .Asset = linkTargetId,
+        .Type = "applytest.Target",
+        .LogicalPath = "world/targets/a",
+        .Name = "Target A",
+        .InitialDataJson = R"({"Value":1})",
+        .Tags = {},
+        .Prototype = std::nullopt,
+    });
+    createProp.Ops.push_back(vy::OpCreateAsset{
+        .Asset = assetId,
+        .Type = "applytest.Graph",
+        .LogicalPath = "world/graphs/linked",
+        .Name = "Linked Graph",
+        .InitialDataJson = R"({"objects":{"1":{"k":"v"}}})",
+        .Tags = { "scene", "linked" },
+        .Prototype = std::nullopt,
+        .ContainerId = containerId,
+        .SortKey = "0042",
+        .Links = {
+            vy::AssetLinkEntry{
+                .Key = "ref_a",
+                .Id = linkTargetId,
+                .PathHint = "world/targets/a",
+            },
+        },
+    });
+
+    OwnedApplyResult created = RunApply(emptyBase, createProp, vy::Revision{ 1 }, registry);
+    ASSERT_TRUE(created.Output.Succeeded);
+    const vy::AssetSnapshot* original = created.Output.NextSnapshot->Find(assetId);
+    ASSERT_NE(original, nullptr);
+    ASSERT_EQ(original->Document.Header.ContainerId, containerId);
+    ASSERT_EQ(original->Document.Header.SortKey, "0042");
+    ASSERT_EQ(original->Document.Links.size(), 1u);
+    const std::string canonicalBeforeDelete = original->CanonicalJson;
+
+    vy::Proposal deleteProp;
+    deleteProp.Proposer = MakeProposer("frank");
+    deleteProp.Ops.push_back(vy::OpDeleteAsset{ assetId });
+
+    OwnedApplyResult deleted = RunApply(*created.Output.NextSnapshot, deleteProp, vy::Revision{ 2 }, registry);
+    ASSERT_TRUE(deleted.Output.Succeeded);
+    ASSERT_EQ(deleted.Output.NextSnapshot->Find(assetId), nullptr);
+    ASSERT_EQ(deleted.Output.Mutations.size(), 1u);
+
+    vy::Proposal undoDeleteProp;
+    undoDeleteProp.Proposer = MakeProposer("frank");
+    undoDeleteProp.Ops.push_back(deleted.Output.Mutations.back().InverseOp);
+
+    OwnedApplyResult restored = RunApply(*deleted.Output.NextSnapshot, undoDeleteProp, vy::Revision{ 3 }, registry);
+    ASSERT_TRUE(restored.Output.Succeeded);
+    const vy::AssetSnapshot* afterUndo = restored.Output.NextSnapshot->Find(assetId);
+    ASSERT_NE(afterUndo, nullptr);
+    EXPECT_EQ(afterUndo->Document.Header.ContainerId, containerId);
+    EXPECT_EQ(afterUndo->Document.Header.SortKey, "0042");
+    ASSERT_EQ(afterUndo->Document.Links.size(), 1u);
+    EXPECT_EQ(afterUndo->Document.Links[0].Key, "ref_a");
+    EXPECT_EQ(afterUndo->Document.Links[0].Id, linkTargetId);
+    EXPECT_EQ(afterUndo->Document.Links[0].PathHint, "world/targets/a");
+    EXPECT_EQ(afterUndo->CanonicalJson, canonicalBeforeDelete);
 }

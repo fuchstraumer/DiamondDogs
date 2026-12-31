@@ -357,11 +357,9 @@ void IndexWriter::drainAndApplyBatch(AssetIndex& index, bool allow_coalesce)
         }
     }
 
-    const uint64_t newFlushTarget = flushRequestedSeq.load(std::memory_order_acquire);
-
-    if (newFlushTarget > flushCompletedSeq.load(std::memory_order_relaxed))
+    if (flushTarget > flushCompletedSeq.load(std::memory_order_relaxed))
     {
-        flushCompletedSeq.store(newFlushTarget, std::memory_order_release);
+        flushCompletedSeq.store(flushTarget, std::memory_order_release);
         flushCompletedSeq.notify_all();
     }
 }

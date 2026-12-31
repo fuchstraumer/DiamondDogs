@@ -7,10 +7,13 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <thread>
 #include <utility>
@@ -28,6 +31,18 @@ namespace
         uint64_t RevisionValue{ 0 };
         uint8_t IsDelete{ 0 };
     };
+
+    void FillAckDiskPath(FileWrittenAck& ack, std::string_view disk_path) noexcept
+    {
+        if (disk_path.empty() || disk_path.size() > static_cast<size_t>(k_MaxAckDiskPathLen))
+        {
+            ack.DiskPathLength = 0;
+            return;
+        }
+
+        std::memcpy(ack.DiskPath, disk_path.data(), disk_path.size());
+        ack.DiskPathLength = static_cast<uint16_t>(disk_path.size());
+    }
 } // namespace
 
 FileWriter::FileWriter(const Committer& _committer,
@@ -48,6 +63,12 @@ void FileWriter::SetAckCallback(FileWrittenAckFn callback, void* user_data) noex
 {
     ackUserData.store(user_data, std::memory_order_release);
     ackCallback.store(callback, std::memory_order_release);
+}
+
+void FileWriter::SetErrorCallback(FileWriteErrorFn callback, void* user_data) noexcept
+{
+    errorUserData.store(user_data, std::memory_order_release);
+    errorCallback.store(callback, std::memory_order_release);
 }
 
 void FileWriter::Start()
@@ -119,80 +140,153 @@ int64_t FileWriter::CompletedWriteCount() const noexcept
     return completedWrites.load(std::memory_order_acquire);
 }
 
+bool FileWriter::HasPendingWrites() const noexcept
+{
+    return pendingWriteCount.load(std::memory_order_acquire) > 0;
+}
+
+int64_t FileWriter::PendingWriteCount() const noexcept
+{
+    return pendingWriteCount.load(std::memory_order_acquire);
+}
+
+int64_t FileWriter::FailedWriteCount() const noexcept
+{
+    return failedWrites.load(std::memory_order_acquire);
+}
+
 void FileWriter::runLoop()
 {
     foundation::DenseHashMap<AssetId, PendingEntry, AssetIdHasher> pending;
     foundation::DenseHashMap<AssetId, std::string, AssetIdHasher> knownDiskPaths;
+    foundation::DenseHashMap<AssetId, BlobDigest, AssetIdHasher> knownDiskHashes;
+    const int32_t retryMs = std::clamp<int32_t>(debounceMs, 25, 250);
+    bool didStopFlush = false;
 
     {
         SnapshotHandle initialSnap = committer.ReadSnapshot();
+
         if (initialSnap.IsValid())
         {
             knownDiskPaths.reserve(initialSnap->Assets.size());
+            knownDiskHashes.reserve(initialSnap->Assets.size());
+
             for (const auto& entry : initialSnap->Assets)
             {
                 if (entry.second != nullptr && !entry.second->DiskPath.empty())
                 {
                     knownDiskPaths.insert_or_assign(entry.first, entry.second->DiskPath);
+                    knownDiskHashes.insert_or_assign(entry.first, entry.second->ContentHash);
                 }
             }
         }
+
         initialSnap.Reset();
     }
 
     const auto emitAck = [this](const FileWrittenAck& ack) noexcept
     {
         const FileWrittenAckFn cb = ackCallback.load(std::memory_order_acquire);
+
         if (cb != nullptr)
         {
             cb(ackUserData.load(std::memory_order_acquire), ack);
         }
     };
 
-    const auto processEntry = [this, &knownDiskPaths, &emitAck](const AssetId& id, const PendingEntry& entry)
+    const auto emitError = [this](const AssetId& id, std::string_view disk_path, std::string_view message) noexcept
+    {
+        const FileWriteErrorFn cb = errorCallback.load(std::memory_order_acquire);
+
+        if (cb != nullptr)
+        {
+            cb(errorUserData.load(std::memory_order_acquire), id, disk_path, message);
+        }
+    };
+
+    std::vector<std::pair<AssetId, PendingEntry>> retryEntries;
+
+    const auto processDelete = [this, &knownDiskPaths, &knownDiskHashes, &emitAck, &emitError, &retryEntries, retryMs](
+                                   const AssetId& id,
+                                   const PendingEntry& entry)
+    {
+        BlobDigest prevHash{};
+        const auto hashIt = knownDiskHashes.find(id);
+
+        if (hashIt != knownDiskHashes.end())
+        {
+            prevHash = hashIt->second;
+        }
+
+        std::string deletedDiskPath;
+        const auto pathIt = knownDiskPaths.find(id);
+
+        if (pathIt != knownDiskPaths.end())
+        {
+            deletedDiskPath = pathIt->second;
+            const std::filesystem::path oldPath = assetsRoot / pathIt->second;
+            std::error_code ec;
+            std::filesystem::remove(oldPath, ec);
+
+            if (ec)
+            {
+                std::error_code existsEc;
+                const bool stillExists = std::filesystem::exists(oldPath, existsEc);
+
+                if (stillExists || existsEc)
+                {
+                    emitError(id, pathIt->second, "Failed to delete asset file on disk; will retry.");
+                    failedWrites.fetch_add(1, std::memory_order_release);
+                    PendingEntry retryEntry = entry;
+                    retryEntry.Deadline = SteadyClock::now() + std::chrono::milliseconds(retryMs);
+                    retryEntries.emplace_back(id, retryEntry);
+                    return;
+                }
+            }
+
+            knownDiskPaths.erase(pathIt);
+        }
+
+        knownDiskHashes.erase(id);
+        FileWrittenAck deleteAck
+        {
+            .Id = id,
+            .PreviousHash = prevHash,
+            .WrittenHash = {},
+            .WrittenRevision = entry.RevisionValue,
+            .Phase = FileWritePhase::PostDeleteSuccess,
+            .WasDelete = 1,
+        };
+        FillAckDiskPath(deleteAck, deletedDiskPath);
+        emitAck(deleteAck);
+        completedWrites.fetch_add(1, std::memory_order_release);
+    };
+
+    const auto processEntry = [this, &knownDiskPaths, &knownDiskHashes, &emitAck, &emitError, &processDelete, &retryEntries, retryMs](
+                                  const AssetId& id,
+                                  const PendingEntry& entry)
     {
         if (entry.IsDelete != 0)
         {
-            const auto pathIt = knownDiskPaths.find(id);
-            if (pathIt != knownDiskPaths.end())
-            {
-                std::error_code ec;
-                std::filesystem::remove(assetsRoot / pathIt->second, ec);
-                knownDiskPaths.erase(pathIt);
-            }
-
-            emitAck(FileWrittenAck
-            {
-                .Id = id,
-                .WrittenHash = {},
-                .WrittenRevision = entry.RevisionValue,
-                .WasDelete = 1,
-            });
-            completedWrites.fetch_add(1, std::memory_order_release);
+            processDelete(id, entry);
             return;
         }
 
         const SnapshotHandle snap = committer.ReadSnapshot();
         const AssetSnapshot* asset = snap.IsValid() ? snap->Find(id) : nullptr;
+
         if (asset == nullptr)
         {
-            const auto pathIt = knownDiskPaths.find(id);
-            if (pathIt != knownDiskPaths.end())
-            {
-                std::error_code ec;
-                std::filesystem::remove(assetsRoot / pathIt->second, ec);
-                knownDiskPaths.erase(pathIt);
-            }
-
-            emitAck(FileWrittenAck
-            {
-                .Id = id,
-                .WrittenHash = {},
-                .WrittenRevision = entry.RevisionValue,
-                .WasDelete = 1,
-            });
-            completedWrites.fetch_add(1, std::memory_order_release);
+            processDelete(id, entry);
             return;
+        }
+
+        BlobDigest prevHash{};
+        const auto hashIt = knownDiskHashes.find(id);
+
+        if (hashIt != knownDiskHashes.end())
+        {
+            prevHash = hashIt->second;
         }
 
         const std::filesystem::path targetPath = assetsRoot / asset->DiskPath;
@@ -200,17 +294,22 @@ void FileWriter::runLoop()
         std::filesystem::create_directories(targetPath.parent_path(), ec);
 
         // Pre-announce the host write so FileWatcher knows (Id, WrittenHash) before OS events fire.
-        emitAck(FileWrittenAck
+        FileWrittenAck preWriteAck
         {
             .Id = id,
+            .PreviousHash = prevHash,
             .WrittenHash = asset->ContentHash,
             .WrittenRevision = asset->AssetRevision.Value,
+            .Phase = FileWritePhase::PreWrite,
             .WasDelete = 0,
-        });
+        };
+        FillAckDiskPath(preWriteAck, asset->DiskPath);
+        emitAck(preWriteAck);
 
         if (foundation::io::ReplaceTextFile(targetPath, asset->CanonicalJson))
         {
             const auto pathIt = knownDiskPaths.find(id);
+
             if (pathIt != knownDiskPaths.end() && pathIt->second != asset->DiskPath)
             {
                 std::error_code removeEc;
@@ -218,13 +317,47 @@ void FileWriter::runLoop()
             }
 
             knownDiskPaths.insert_or_assign(id, asset->DiskPath);
+            knownDiskHashes.insert_or_assign(id, asset->ContentHash);
+            FileWrittenAck postWriteAck
+            {
+                .Id = id,
+                .PreviousHash = prevHash,
+                .WrittenHash = asset->ContentHash,
+                .WrittenRevision = asset->AssetRevision.Value,
+                .Phase = FileWritePhase::PostWriteSuccess,
+                .WasDelete = 0,
+            };
+            FillAckDiskPath(postWriteAck, asset->DiskPath);
+            emitAck(postWriteAck);
             completedWrites.fetch_add(1, std::memory_order_release);
+        }
+        else
+        {
+            FileWrittenAck failAck
+            {
+                .Id = id,
+                .PreviousHash = prevHash,
+                .WrittenHash = asset->ContentHash,
+                .WrittenRevision = asset->AssetRevision.Value,
+                .Phase = FileWritePhase::PostWriteFailed,
+                .WasDelete = 0,
+            };
+            FillAckDiskPath(failAck, asset->DiskPath);
+            emitAck(failAck);
+            emitError(id, asset->DiskPath, "Failed to replace asset file on disk; will retry.");
+            failedWrites.fetch_add(1, std::memory_order_release);
+            PendingEntry retryEntry = entry;
+            retryEntry.Deadline = SteadyClock::now() + std::chrono::milliseconds(retryMs);
+            retryEntries.emplace_back(id, retryEntry);
         }
     };
 
     for (;;)
     {
         const SteadyClock::time_point now = SteadyClock::now();
+        // Capture flushTarget before draining so callers waiting on later enqueues are not woken early.
+        const uint64_t flushTarget = requestedFlushSeq.load(std::memory_order_acquire);
+        const bool isStopping = stopRequested.load(std::memory_order_acquire);
         bool drainedAny = false;
 
         while (const std::optional<FileWriteRequest> req = requestRing.TryPop())
@@ -239,9 +372,7 @@ void FileWriter::runLoop()
             pending.insert_or_assign(req->Id, nextEntry);
         }
 
-        const uint64_t flushTarget = requestedFlushSeq.load(std::memory_order_acquire);
-        const bool flushAll = (flushTarget > completedFlushSeq.load(std::memory_order_relaxed)) ||
-                              stopRequested.load(std::memory_order_acquire);
+        const bool flushAll = (flushTarget > completedFlushSeq.load(std::memory_order_relaxed)) || isStopping;
 
         std::vector<std::pair<AssetId, PendingEntry>> dueEntries;
         dueEntries.reserve(pending.size());
@@ -259,10 +390,22 @@ void FileWriter::runLoop()
             }
         }
 
+        retryEntries.clear();
+
         for (const auto& [id, entry] : dueEntries)
         {
             processEntry(id, entry);
         }
+
+        for (const auto& [id, retryEntry] : retryEntries)
+        {
+            if (pending.find(id) == pending.end())
+            {
+                pending.insert_or_assign(id, retryEntry);
+            }
+        }
+
+        pendingWriteCount.store(static_cast<int64_t>(pending.size()), std::memory_order_release);
 
         if (flushTarget > completedFlushSeq.load(std::memory_order_relaxed))
         {
@@ -270,12 +413,18 @@ void FileWriter::runLoop()
             completedFlushSeq.notify_all();
         }
 
-        if (stopRequested.load(std::memory_order_acquire) && !drainedAny && pending.empty())
+        if (isStopping && !drainedAny && (pending.empty() || didStopFlush))
         {
             break;
         }
 
+        if (isStopping)
+        {
+            didStopFlush = true;
+        }
+
         int32_t waitMs = -1;
+
         if (!pending.empty())
         {
             const SteadyClock::time_point postNow = SteadyClock::now();

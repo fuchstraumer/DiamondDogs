@@ -3,7 +3,6 @@
 #include "io/TextFile.hpp"
 #include "verity/AssetFile.hpp"
 #include "verity/Proposal.hpp"
-#include "verity/ProposalApply.hpp"
 #include <algorithm>
 #include <cassert>
 #include <charconv>
@@ -17,6 +16,7 @@
 #include <system_error>
 #include <thread>
 #include <utility>
+#include <variant>
 #include <vector>
 #include <nlohmann/json.hpp>
 
@@ -354,6 +354,8 @@ HostOpenResult VerityHost::Open(const std::filesystem::path& project_root,
     journalDir = vyDir / "journal";
     indexPath = vyDir / "index.sqlite";
     registry = &_registry;
+    journalWriteFailed.store(false, std::memory_order_release);
+    lastHasPendingFileWrites.store(false, std::memory_order_release);
 
     const HostLockResult lockResult = hostLock.Acquire(project_root);
 
@@ -429,6 +431,22 @@ HostOpenResult VerityHost::Open(const std::filesystem::path& project_root,
             result.Diagnostics.push_back(std::move(diag));
         }
 
+        const AssetId id = read.Document.Header.Id;
+
+        if (workingSnapshot->Assets.contains(id))
+        {
+            const auto existingPathIt = initialDiskPaths.find(id);
+            const std::string existingPath = existingPathIt != initialDiskPaths.end()
+                ? existingPathIt->second
+                : std::string{};
+            result.Diagnostics.push_back(MakeDiagnostic(
+                DiagnosticSeverity::Error,
+                VerityCode::DuplicateAssetId,
+                relPath,
+                "Duplicate asset id " + id.ToUuidString() + "; keeping first loaded path '" + existingPath + "'."));
+            continue;
+        }
+
         auto snapshotAsset = std::make_unique<AssetSnapshot>();
         snapshotAsset->Document = std::move(read.Document);
         snapshotAsset->LogicalPath = ComputeLogicalPath(relPath);
@@ -455,7 +473,6 @@ HostOpenResult VerityHost::Open(const std::filesystem::path& project_root,
         snapshotAsset->LastWrittenRevision = k_InitialRevision;
         SeedObjectRevisions(*snapshotAsset, k_InitialRevision, systemProposer);
 
-        const AssetId id = snapshotAsset->Document.Header.Id;
         initialDiskPaths[id] = relPath;
         initialDiskHashes[id] = rawFileHash;
         workingSnapshot->Assets[id] = snapshotAsset.get();
@@ -473,9 +490,10 @@ HostOpenResult VerityHost::Open(const std::filesystem::path& project_root,
     }
 
     std::vector<std::unique_ptr<const AssetSnapshot>> replayOwned;
-    std::vector<std::unique_ptr<Snapshot>> replayedSnapshots;
     std::vector<AssetId> modifiedByReplay;
     std::vector<AssetId> deletedByReplay;
+    std::vector<AssetId> failedReplayWrites;
+    std::vector<AssetId> failedReplayDeletes;
 
     if (!readOnlyMode)
     {
@@ -486,7 +504,11 @@ HostOpenResult VerityHost::Open(const std::filesystem::path& project_root,
             result.Diagnostics.push_back(diag);
         }
 
-        if (replay.Succeeded() && !replay.Records.empty())
+        const bool hasCorruptOrUnknown = (replay.Code != VerityCode::Success) || (replay.CorruptRecordCount > 0);
+        bool anyReplayIssue = hasCorruptOrUnknown;
+        bool hasCorruptIssue = hasCorruptOrUnknown;
+
+        if (!replay.Records.empty() && replay.Code != VerityCode::IoError)
         {
             foundation::DenseHashMap<AssetId, PreCommitAssetState, AssetIdHasher> diskState;
             diskState.reserve(loadedOwned.size());
@@ -641,109 +663,66 @@ HostOpenResult VerityHost::Open(const std::filesystem::path& project_root,
 
                 for (const JournalRecord& record : replay.Records)
                 {
+                    if (!record.HasPostState)
+                    {
+                        anyReplayIssue = true;
+                        hasCorruptIssue = true;
+                        continue;
+                    }
+
                     const Revision nextRev{ std::max(currentRevision.Value + 1u, record.CommittedRevision.Value) };
 
-                    if (record.HasPostState)
+                    for (const JournalAssetImage& img : record.PostAssets)
                     {
-                        for (const JournalAssetImage& img : record.PostAssets)
+                        AssetReadResult read = ReadAssetDocument(img.CanonicalJson, _registry);
+
+                        if (!read.Succeeded())
                         {
-                            AssetReadResult read = ReadAssetDocument(img.CanonicalJson, _registry);
-
-                            if (!read.Succeeded())
-                            {
-                                for (VerityDiagnostic& diag : read.Diagnostics)
-                                {
-                                    result.Diagnostics.push_back(std::move(diag));
-                                }
-
-                                continue;
-                            }
-
+                            anyReplayIssue = true;
+                            hasCorruptIssue = true;
                             for (VerityDiagnostic& diag : read.Diagnostics)
                             {
                                 result.Diagnostics.push_back(std::move(diag));
                             }
 
-                            auto nextAsset = std::make_unique<AssetSnapshot>();
-                            nextAsset->Document = std::move(read.Document);
-                            nextAsset->LogicalPath = img.LogicalPath;
-                            nextAsset->DiskPath = img.DiskPath;
-                            nextAsset->CanonicalJson = img.CanonicalJson;
-                            nextAsset->ContentHash = HashCanonicalJson(img.CanonicalJson);
-                            nextAsset->Refs = std::move(read.Refs);
-                            nextAsset->Blobs = std::move(read.Blobs);
-                            nextAsset->AssetRevision = nextRev;
-                            nextAsset->LastModifiedBy = record.Proposer;
-                            nextAsset->LastWrittenHash = {};
-                            nextAsset->LastWrittenRevision = Revision{ 0 };
-                            SeedObjectRevisions(*nextAsset, nextRev, record.Proposer);
-
-                            const AssetSnapshot* nextAssetPtr = nextAsset.get();
-                            knownPointers[nextAssetPtr] = 1u;
-                            replayOwned.push_back(std::move(nextAsset));
-                            workingSnapshot->Assets[img.Id] = nextAssetPtr;
-                            modifiedSet[img.Id] = 1u;
-                            deletedSet.erase(img.Id);
+                            continue;
                         }
 
-                        for (const AssetId& delId : record.DeletedAssets)
-                        {
-                            workingSnapshot->Assets.erase(delId);
-                            deletedSet[delId] = 1u;
-                            modifiedSet.erase(delId);
-                        }
-
-                        workingSnapshot->CommitRevision = nextRev;
-                        currentRevision = nextRev;
-                        ++result.ReplayedJournalEntries;
-                        continue;
-                    }
-
-                    Proposal proposal;
-                    proposal.Proposer = record.Proposer;
-                    proposal.Description = record.Description;
-                    proposal.Ops = record.Ops;
-
-                    ApplyProposalOutput applied = ApplyAndValidateProposal(
-                        *workingSnapshot,
-                        proposal,
-                        nextRev,
-                        _registry,
-                        blobStore.get());
-
-                    if (!applied.Succeeded || applied.NextSnapshot == nullptr)
-                    {
-                        for (VerityDiagnostic& diag : applied.Diagnostics)
+                        for (VerityDiagnostic& diag : read.Diagnostics)
                         {
                             result.Diagnostics.push_back(std::move(diag));
                         }
 
-                        continue;
+                        auto nextAsset = std::make_unique<AssetSnapshot>();
+                        nextAsset->Document = std::move(read.Document);
+                        nextAsset->LogicalPath = img.LogicalPath;
+                        nextAsset->DiskPath = img.DiskPath;
+                        nextAsset->CanonicalJson = img.CanonicalJson;
+                        nextAsset->ContentHash = HashCanonicalJson(img.CanonicalJson);
+                        nextAsset->Refs = std::move(read.Refs);
+                        nextAsset->Blobs = std::move(read.Blobs);
+                        nextAsset->AssetRevision = nextRev;
+                        nextAsset->LastModifiedBy = record.Proposer;
+                        nextAsset->LastWrittenHash = {};
+                        nextAsset->LastWrittenRevision = Revision{ 0 };
+                        SeedObjectRevisions(*nextAsset, nextRev, record.Proposer);
+
+                        const AssetSnapshot* nextAssetPtr = nextAsset.get();
+                        knownPointers[nextAssetPtr] = 1u;
+                        replayOwned.push_back(std::move(nextAsset));
+                        workingSnapshot->Assets[img.Id] = nextAssetPtr;
+                        modifiedSet[img.Id] = 1u;
+                        deletedSet.erase(img.Id);
                     }
 
-                    for (const auto& [_, assetPtr] : applied.NextSnapshot->Assets)
+                    for (const AssetId& delId : record.DeletedAssets)
                     {
-                        if (assetPtr != nullptr && !knownPointers.contains(assetPtr))
-                        {
-                            knownPointers[assetPtr] = 1u;
-                            replayOwned.push_back(std::unique_ptr<const AssetSnapshot>{ assetPtr });
-                        }
+                        workingSnapshot->Assets.erase(delId);
+                        deletedSet[delId] = 1u;
+                        modifiedSet.erase(delId);
                     }
 
-                    for (const AssetId& id : applied.ModifiedAssets)
-                    {
-                        modifiedSet[id] = 1u;
-                        deletedSet.erase(id);
-                    }
-
-                    for (const AssetId& id : applied.DeletedAssets)
-                    {
-                        deletedSet[id] = 1u;
-                        modifiedSet.erase(id);
-                    }
-
-                    replayedSnapshots.push_back(std::move(workingSnapshot));
-                    workingSnapshot = std::move(applied.NextSnapshot);
+                    workingSnapshot->CommitRevision = nextRev;
                     currentRevision = nextRev;
                     ++result.ReplayedJournalEntries;
                 }
@@ -772,6 +751,13 @@ HostOpenResult VerityHost::Open(const std::filesystem::path& project_root,
 
                     if (!writeResult.Succeeded())
                     {
+                        anyReplayIssue = true;
+                        result.Diagnostics.push_back(MakeDiagnostic(
+                            DiagnosticSeverity::Warning,
+                            VerityCode::IoError,
+                            asset->DiskPath,
+                            "Failed to write replayed asset during host open; queued for retry."));
+                        failedReplayWrites.push_back(id);
                         continue;
                     }
 
@@ -807,6 +793,16 @@ HostOpenResult VerityHost::Open(const std::filesystem::path& project_root,
                         mutableAsset->LastWrittenHash = mutableAsset->ContentHash;
                         mutableAsset->LastWrittenRevision = currentRevision;
                     }
+                    else
+                    {
+                        anyReplayIssue = true;
+                        result.Diagnostics.push_back(MakeDiagnostic(
+                            DiagnosticSeverity::Warning,
+                            VerityCode::IoError,
+                            asset->DiskPath,
+                            "Failed to write replayed asset during host open; queued for retry."));
+                        failedReplayWrites.push_back(id);
+                    }
                 }
 
                 for (const AssetId& id : deletedByReplay)
@@ -816,8 +812,23 @@ HostOpenResult VerityHost::Open(const std::filesystem::path& project_root,
                     if (pathIt != initialDiskPaths.end())
                     {
                         const std::filesystem::path targetPath = ResolveDiskFilePath(assetsRoot, pathIt->second);
-                        std::error_code rmEc;
-                        std::filesystem::remove(targetPath, rmEc);
+                        std::error_code existsEc;
+                        if (std::filesystem::exists(targetPath, existsEc))
+                        {
+                            std::error_code rmEc;
+                            std::filesystem::remove(targetPath, rmEc);
+                            if (rmEc)
+                            {
+                                anyReplayIssue = true;
+                                result.Diagnostics.push_back(MakeDiagnostic(
+                                    DiagnosticSeverity::Warning,
+                                    VerityCode::IoError,
+                                    pathIt->second,
+                                    "Failed to delete replayed asset during host open; queued for retry."));
+                                failedReplayDeletes.push_back(id);
+                                continue;
+                            }
+                        }
                         initialDiskPaths.erase(pathIt);
                     }
 
@@ -826,11 +837,34 @@ HostOpenResult VerityHost::Open(const std::filesystem::path& project_root,
             }
         }
 
-        // Clear old journal files (if not already moved to quarantine) and open a fresh session journal.
+        // Clear old journal files (if not already moved to quarantine) or quarantine if replay had issues.
         if (!result.JournalQuarantined)
         {
-            (void)SessionJournal::ClearDirectory(journalDir);
+            if (anyReplayIssue)
+            {
+                std::string quarantineError;
+                if (!QuarantineJournalFiles(journalDir, quarantineError))
+                {
+                    result.Diagnostics.push_back(MakeDiagnostic(
+                        DiagnosticSeverity::Warning,
+                        VerityCode::IoError,
+                        journalDir.generic_string(),
+                        quarantineError));
+                }
+
+                result.JournalQuarantined = true;
+                result.Diagnostics.push_back(MakeDiagnostic(
+                    DiagnosticSeverity::Warning,
+                    hasCorruptIssue ? VerityCode::JournalCorrupt : VerityCode::IoError,
+                    (journalDir / "quarantine").generic_string(),
+                    "Journal had corrupt, unknown-type, or un-writable records and was quarantined instead of cleared."));
+            }
+            else
+            {
+                (void)SessionJournal::ClearDirectory(journalDir);
+            }
         }
+
         const JournalResult journalResult = journal.Open(journalDir, "session");
 
         if (!journalResult.Succeeded())
@@ -843,6 +877,96 @@ HostOpenResult VerityHost::Open(const std::filesystem::path& project_root,
                 journalResult.Message));
             hostLock.Release();
             return result;
+        }
+
+        if (!failedReplayWrites.empty() || !failedReplayDeletes.empty())
+        {
+            std::vector<JournalPreState> recoveryPre;
+            recoveryPre.reserve(failedReplayWrites.size() + failedReplayDeletes.size());
+            std::vector<JournalAssetImage> recoveryPost;
+            recoveryPost.reserve(failedReplayWrites.size());
+
+            for (const AssetId& id : failedReplayWrites)
+            {
+                const auto pathIt = initialDiskPaths.find(id);
+                const auto hashIt = initialDiskHashes.find(id);
+                if (pathIt != initialDiskPaths.end())
+                {
+                    recoveryPre.push_back(JournalPreState
+                    {
+                        .Id = id,
+                        .DiskPath = pathIt->second,
+                        .Existed = true,
+                        .FileHash = hashIt != initialDiskHashes.end() ? hashIt->second : BlobDigest{},
+                    });
+                }
+                else
+                {
+                    recoveryPre.push_back(JournalPreState
+                    {
+                        .Id = id,
+                        .DiskPath = {},
+                        .Existed = false,
+                        .FileHash = {},
+                    });
+                }
+
+                const AssetSnapshot* asset = workingSnapshot->Find(id);
+                if (asset != nullptr)
+                {
+                    recoveryPost.push_back(JournalAssetImage
+                    {
+                        .Id = id,
+                        .LogicalPath = asset->LogicalPath,
+                        .DiskPath = asset->DiskPath,
+                        .CanonicalJson = asset->CanonicalJson,
+                    });
+                }
+            }
+
+            for (const AssetId& id : failedReplayDeletes)
+            {
+                const auto pathIt = initialDiskPaths.find(id);
+                const auto hashIt = initialDiskHashes.find(id);
+                if (pathIt != initialDiskPaths.end())
+                {
+                    recoveryPre.push_back(JournalPreState
+                    {
+                        .Id = id,
+                        .DiskPath = pathIt->second,
+                        .Existed = true,
+                        .FileHash = hashIt != initialDiskHashes.end() ? hashIt->second : BlobDigest{},
+                    });
+                }
+                else
+                {
+                    recoveryPre.push_back(JournalPreState
+                    {
+                        .Id = id,
+                        .DiskPath = {},
+                        .Existed = false,
+                        .FileHash = {},
+                    });
+                }
+            }
+
+            const JournalResult recoveryAppend = journal.Append(
+                currentRevision,
+                systemProposer,
+                "Replay recovery pending writes",
+                recoveryPre,
+                recoveryPost,
+                failedReplayDeletes);
+
+            if (!recoveryAppend.Succeeded())
+            {
+                journalWriteFailed.store(true, std::memory_order_release);
+                result.Diagnostics.push_back(MakeDiagnostic(
+                    DiagnosticSeverity::Error,
+                    recoveryAppend.Code,
+                    journal.FilePath().generic_string(),
+                    recoveryAppend.Message));
+            }
         }
     }
 
@@ -916,6 +1040,28 @@ HostOpenResult VerityHost::Open(const std::filesystem::path& project_root,
 
         fileWriter->Start();
 
+        for (const AssetId& id : failedReplayWrites)
+        {
+            const FileWriteRequest req
+            {
+                .Id = id,
+                .RevisionValue = currentRevision.Value,
+                .IsDelete = 0u,
+            };
+            PushFileWriteWithRetry(*fileWriter, req);
+        }
+
+        for (const AssetId& id : failedReplayDeletes)
+        {
+            const FileWriteRequest req
+            {
+                .Id = id,
+                .RevisionValue = currentRevision.Value,
+                .IsDelete = 1u,
+            };
+            PushFileWriteWithRetry(*fileWriter, req);
+        }
+
         if (indexWriter != nullptr)
         {
             indexWriter->Start();
@@ -954,10 +1100,13 @@ void VerityHost::Close()
         committer->Stop();
     }
 
+    bool hasPendingWrites = false;
     if (fileWriter != nullptr)
     {
         fileWriter->FlushNow();
         fileWriter->Stop();
+        hasPendingWrites = fileWriter->HasPendingWrites();
+        lastHasPendingFileWrites.store(hasPendingWrites, std::memory_order_release);
         fileWriter.reset();
     }
 
@@ -972,7 +1121,10 @@ void VerityHost::Close()
 
     if (journal.IsOpen())
     {
-        (void)journal.Truncate();
+        if (!hasPendingWrites && !journalWriteFailed.load(std::memory_order_acquire))
+        {
+            (void)journal.Truncate();
+        }
         journal.Close();
     }
 
@@ -1049,6 +1201,21 @@ bool VerityHost::IsReadOnly() const noexcept
     return readOnlyMode;
 }
 
+bool VerityHost::HasPendingFileWrites() const noexcept
+{
+    if (fileWriter != nullptr)
+    {
+        return fileWriter->HasPendingWrites();
+    }
+
+    return lastHasPendingFileWrites.load(std::memory_order_acquire);
+}
+
+bool VerityHost::HasJournalWriteError() const noexcept
+{
+    return journalWriteFailed.load(std::memory_order_acquire);
+}
+
 int64_t VerityHost::IndexCompletedBatchCount() const noexcept
 {
     return indexWriter != nullptr ? indexWriter->CompletedBatchCount() : 0;
@@ -1080,13 +1247,14 @@ void VerityHost::onFileWrittenStatic(void* user_data, const FileWrittenAck& ack)
 }
 
 void VerityHost::onOutsideEditBatchStatic(void* user_data,
-                                          std::span<const OutsideFileChange> changes)
+                                          std::span<const OutsideFileChange> changes,
+                                          std::span<uint64_t> out_accepted_revisions)
 {
     auto* host = static_cast<VerityHost*>(user_data);
 
     if (host != nullptr)
     {
-        host->handleOutsideEditBatch(changes);
+        host->handleOutsideEditBatch(changes, out_accepted_revisions);
     }
 }
 
@@ -1176,14 +1344,32 @@ void VerityHost::handleCommit(const CommitNotification& notification)
         }
         snap.Reset();
 
-        (void)journal.Append(
+        const JournalResult jr = journal.Append(
             notification.CommittedRevision,
             notification.Proposer,
             notification.Description,
-            notification.Ops,
             preAssets,
             postAssets,
             notification.DeletedAssets);
+
+        if (!jr.Succeeded())
+        {
+            journalWriteFailed.store(true, std::memory_order_release);
+
+            if (notification.OutDurable != nullptr)
+            {
+                *notification.OutDurable = false;
+            }
+
+            if (notification.OutDiagnostics != nullptr)
+            {
+                notification.OutDiagnostics->push_back(MakeDiagnostic(
+                    DiagnosticSeverity::Error,
+                    jr.Code,
+                    journal.FilePath().generic_string(),
+                    jr.Message));
+            }
+        }
     }
 
     // (b) Enqueue POD FileWriteRequests for debounced atomic disk write-through.
@@ -1247,173 +1433,275 @@ void VerityHost::handleFileWritten(const FileWrittenAck& ack)
     }
 }
 
-void VerityHost::handleOutsideEditBatch(std::span<const OutsideFileChange> changes)
+void VerityHost::handleOutsideEditBatch(std::span<const OutsideFileChange> changes,
+                                        std::span<uint64_t> out_accepted_revisions)
 {
     if (registry == nullptr || committer == nullptr || changes.empty())
     {
         return;
     }
 
-    struct ParsedFileChange
+    const bool hasOut = out_accepted_revisions.size() == changes.size();
+
+    struct PreparedChange
     {
-        const OutsideFileChange* Change{ nullptr };
-        AssetReadResult Read;
+        size_t OrigIndex{ 0 };
+        std::vector<ReadSetEntry> ReadSet;
+        std::vector<ProposalOp> Ops;
+        std::string DiskPath;
         AssetId TargetId{};
     };
 
-    std::vector<ParsedFileChange> parsedFiles;
-    parsedFiles.reserve(changes.size());
-
-    std::vector<const OutsideFileChange*> deletedChanges;
-
-    for (const OutsideFileChange& change : changes)
-    {
-        if (change.Deleted)
-        {
-            deletedChanges.push_back(&change);
-            continue;
-        }
-
-        AssetReadResult read = ReadAssetDocument(change.FileText, *registry);
-        if (!read.Succeeded())
-        {
-            OutsideEditConflict conflict;
-            conflict.DiskPath = change.RelativeDiskPath;
-            conflict.Asset = change.KnownId.has_value() ? *change.KnownId : AssetId{};
-            conflict.Diagnostics = std::move(read.Diagnostics);
-            notifyConflict(conflict);
-            continue;
-        }
-
-        const AssetHeader& header = read.Document.Header;
-        const AssetId targetId =
-            header.Id.IsValid() ? header.Id : (change.KnownId.has_value() ? *change.KnownId : AssetId{});
-
-        parsedFiles.push_back(ParsedFileChange
-        {
-            .Change = &change,
-            .Read = std::move(read),
-            .TargetId = targetId,
-        });
-    }
-
-    if (parsedFiles.empty() && deletedChanges.empty())
-    {
-        return;
-    }
-
-    Proposal proposal;
-    proposal.Proposer = ProposerId{ .Kind = ProposerKind::Disk, .Name = "watcher" };
-    proposal.Description = "External disk batch";
-
-    std::vector<OpCreateAsset> createOps;
-    createOps.reserve(parsedFiles.size());
+    std::vector<PreparedChange> prepared;
+    prepared.reserve(changes.size());
 
     {
         SnapshotHandle snap = committer->ReadSnapshot();
 
-        for (const OutsideFileChange* delChange : deletedChanges)
+        for (size_t i = 0; i < changes.size(); ++i)
         {
-            if (!delChange->KnownId.has_value())
+            const OutsideFileChange& change = changes[i];
+
+            if (change.IsDuplicateConflict)
             {
+                OutsideEditConflict conflict;
+                conflict.DiskPath = change.RelativeDiskPath;
+                conflict.Asset = change.KnownId.has_value() ? *change.KnownId : AssetId{};
+                conflict.Diagnostics.push_back(MakeDiagnostic(
+                    DiagnosticSeverity::Error,
+                    VerityCode::DuplicateAssetId,
+                    change.RelativeDiskPath,
+                    "Duplicate asset id found at '" + change.RelativeDiskPath +
+                        "'; conflicts with existing '" + change.ExistingDiskPath + "'."));
+                notifyConflict(conflict);
                 continue;
             }
 
-            const AssetSnapshot* existing = snap->Find(*delChange->KnownId);
-            if (existing == nullptr)
+            if (change.Deleted)
             {
+                if (!change.KnownId.has_value())
+                {
+                    continue;
+                }
+
+                const AssetSnapshot* existing = snap->Find(*change.KnownId);
+                if (existing == nullptr)
+                {
+                    continue;
+                }
+
+                PreparedChange item;
+                item.OrigIndex = i;
+                item.DiskPath = change.RelativeDiskPath;
+                item.TargetId = *change.KnownId;
+                item.ReadSet.push_back(ReadSetEntry
+                {
+                    .Asset = *change.KnownId,
+                    .Object = ObjectId{ 0 },
+                    .ReadRevision = change.LastWrittenRevision,
+                });
+                item.Ops.push_back(OpDeleteAsset{ .Asset = *change.KnownId });
+                prepared.push_back(std::move(item));
                 continue;
             }
 
-            proposal.ReadSet.push_back(ReadSetEntry
+            if (change.IsMove && !change.ContentChanged && change.KnownId.has_value())
             {
-                .Asset = *delChange->KnownId,
-                .Object = ObjectId{ 0 },
-                .ReadRevision = delChange->LastWrittenRevision,
-            });
-            proposal.Ops.push_back(OpDeleteAsset{ .Asset = *delChange->KnownId });
-        }
+                const AssetSnapshot* existing = snap->Find(*change.KnownId);
+                if (existing != nullptr)
+                {
+                    PreparedChange item;
+                    item.OrigIndex = i;
+                    item.DiskPath = change.RelativeDiskPath;
+                    item.TargetId = *change.KnownId;
+                    item.ReadSet.push_back(ReadSetEntry
+                    {
+                        .Asset = *change.KnownId,
+                        .Object = ObjectId{ 0 },
+                        .ReadRevision = change.LastWrittenRevision,
+                    });
+                    item.Ops.push_back(OpMoveAsset
+                    {
+                        .Asset = *change.KnownId,
+                        .NewLogicalPath = ComputeLogicalPath(change.RelativeDiskPath),
+                    });
+                    prepared.push_back(std::move(item));
+                    continue;
+                }
+            }
 
-        for (ParsedFileChange& parsed : parsedFiles)
-        {
-            const OutsideFileChange& change = *parsed.Change;
+            AssetReadResult read = ReadAssetDocument(change.FileText, *registry);
+            if (!read.Succeeded())
+            {
+                OutsideEditConflict conflict;
+                conflict.DiskPath = change.RelativeDiskPath;
+                conflict.Asset = change.KnownId.has_value() ? *change.KnownId : AssetId{};
+                conflict.Diagnostics = std::move(read.Diagnostics);
+                notifyConflict(conflict);
+                continue;
+            }
+
+            const AssetHeader& header = read.Document.Header;
+            const AssetId targetId =
+                header.Id.IsValid() ? header.Id : (change.KnownId.has_value() ? *change.KnownId : AssetId{});
+
             const AssetSnapshot* existing = nullptr;
-
             if (change.KnownId.has_value())
             {
                 existing = snap->Find(*change.KnownId);
             }
-            else if (parsed.TargetId.IsValid())
+            else if (targetId.IsValid())
             {
-                existing = snap->Find(parsed.TargetId);
+                existing = snap->Find(targetId);
             }
+
+            PreparedChange item;
+            item.OrigIndex = i;
+            item.DiskPath = change.RelativeDiskPath;
+            item.TargetId = targetId;
 
             bool existsInSnapshot = false;
             if (existing != nullptr)
             {
                 // Ignore an echo of our own write that ReadDirectoryChangesW observed before FileWrittenAck arrived.
-                if (change.LastWrittenRevision.Value == 0u && existing->ContentHash == change.FileHash)
+                if (change.LastWrittenRevision.Value == 0u &&
+                    existing->ContentHash == change.FileHash &&
+                    !change.IsMove)
                 {
+                    if (hasOut)
+                    {
+                        out_accepted_revisions[i] = existing->AssetRevision.Value;
+                    }
                     continue;
                 }
 
                 existsInSnapshot = true;
-                const AssetId existingId = change.KnownId.has_value() ? *change.KnownId : parsed.TargetId;
-                proposal.ReadSet.push_back(ReadSetEntry
+                const AssetId existingId = change.KnownId.has_value() ? *change.KnownId : targetId;
+                item.TargetId = existingId;
+                item.ReadSet.push_back(ReadSetEntry
                 {
                     .Asset = existingId,
                     .Object = ObjectId{ 0 },
                     .ReadRevision = change.LastWrittenRevision,
                 });
-                proposal.Ops.push_back(OpDeleteAsset{ .Asset = existingId });
+                item.Ops.push_back(OpDeleteAsset{ .Asset = existingId });
             }
 
-            const AssetHeader& header = parsed.Read.Document.Header;
             OpCreateAsset createOp;
-            createOp.Asset = existsInSnapshot && change.KnownId.has_value() ? *change.KnownId : parsed.TargetId;
+            createOp.Asset = existsInSnapshot && change.KnownId.has_value() ? *change.KnownId : targetId;
             createOp.Type = header.Type;
             createOp.LogicalPath = ComputeLogicalPath(change.RelativeDiskPath);
             createOp.Name = header.Name;
-            createOp.InitialDataJson = parsed.Read.Document.DataJson;
+            createOp.InitialDataJson = read.Document.DataJson;
             createOp.Tags = header.Tags;
             createOp.Prototype = header.Prototype;
-            createOps.push_back(std::move(createOp));
+            createOp.ContainerId = header.ContainerId;
+            createOp.SortKey = header.SortKey;
+            createOp.Links = std::move(read.Document.Links);
+            item.Ops.push_back(std::move(createOp));
+
+            prepared.push_back(std::move(item));
         }
 
         snap.Reset();
     }
 
-    for (OpCreateAsset& createOp : createOps)
-    {
-        proposal.Ops.push_back(std::move(createOp));
-    }
-
-    if (proposal.Ops.empty())
+    if (prepared.empty())
     {
         return;
     }
 
-    CommitResult commitResult = committer->Submit(std::move(proposal));
+    auto buildCombinedProposal = [&prepared]() -> Proposal
+    {
+        Proposal proposal;
+        proposal.Proposer = ProposerId{ .Kind = ProposerKind::Disk, .Name = "watcher" };
+        proposal.Description = "External disk batch";
 
-    if (!commitResult.Succeeded())
+        for (const PreparedChange& item : prepared)
+        {
+            for (const ReadSetEntry& entry : item.ReadSet)
+            {
+                proposal.ReadSet.push_back(entry);
+            }
+        }
+
+        // Emit deletes/moves before creates so cross-referencing batches and same-ID replacements apply cleanly.
+        for (const PreparedChange& item : prepared)
+        {
+            for (const ProposalOp& op : item.Ops)
+            {
+                if (!std::holds_alternative<OpCreateAsset>(op))
+                {
+                    proposal.Ops.push_back(op);
+                }
+            }
+        }
+
+        for (const PreparedChange& item : prepared)
+        {
+            for (const ProposalOp& op : item.Ops)
+            {
+                if (std::holds_alternative<OpCreateAsset>(op))
+                {
+                    proposal.Ops.push_back(op);
+                }
+            }
+        }
+
+        return proposal;
+    };
+
+    CommitResult commitResult = committer->Submit(buildCombinedProposal());
+
+    if (commitResult.Succeeded())
+    {
+        if (hasOut)
+        {
+            for (const PreparedChange& item : prepared)
+            {
+                out_accepted_revisions[item.OrigIndex] = commitResult.CommittedRevision.Value;
+            }
+        }
+        return;
+    }
+
+    if (prepared.size() == 1u)
     {
         OutsideEditConflict conflict;
-        if (!parsedFiles.empty())
-        {
-            conflict.DiskPath = parsedFiles.front().Change->RelativeDiskPath;
-            conflict.Asset = parsedFiles.front().TargetId;
-        }
-        else if (!deletedChanges.empty())
-        {
-            conflict.DiskPath = deletedChanges.front()->RelativeDiskPath;
-            conflict.Asset = deletedChanges.front()->KnownId.has_value()
-                                 ? *deletedChanges.front()->KnownId
-                                 : AssetId{};
-        }
-
+        conflict.DiskPath = prepared[0].DiskPath;
+        conflict.Asset = prepared[0].TargetId;
         conflict.StaleObjects = std::move(commitResult.StaleObjects);
         conflict.Diagnostics = std::move(commitResult.Diagnostics);
         notifyConflict(conflict);
+        return;
+    }
+
+    // Batch failed; retry each change individually so valid changes still land and rejected ones retry later.
+    for (PreparedChange& item : prepared)
+    {
+        Proposal single;
+        single.Proposer = ProposerId{ .Kind = ProposerKind::Disk, .Name = "watcher" };
+        single.Description = "External disk edit";
+        single.ReadSet = std::move(item.ReadSet);
+        single.Ops = std::move(item.Ops);
+
+        CommitResult singleResult = committer->Submit(std::move(single));
+        if (singleResult.Succeeded())
+        {
+            if (hasOut)
+            {
+                out_accepted_revisions[item.OrigIndex] = singleResult.CommittedRevision.Value;
+            }
+        }
+        else
+        {
+            OutsideEditConflict conflict;
+            conflict.DiskPath = item.DiskPath;
+            conflict.Asset = item.TargetId;
+            conflict.StaleObjects = std::move(singleResult.StaleObjects);
+            conflict.Diagnostics = std::move(singleResult.Diagnostics);
+            notifyConflict(conflict);
+        }
     }
 }
 

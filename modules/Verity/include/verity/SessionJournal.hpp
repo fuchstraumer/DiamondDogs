@@ -35,7 +35,6 @@ struct JournalRecord
     Revision CommittedRevision{};
     ProposerId Proposer;
     std::string Description;
-    std::vector<ProposalOp> Ops;
     bool HasPreState{ false };
     std::vector<JournalPreState> PreAssets;
     bool HasPostState{ false };
@@ -59,6 +58,7 @@ struct JournalReplayResult
     VerityCode Code{ VerityCode::Invalid };
     std::vector<JournalRecord> Records;
     int32_t DiscardedTailLines{ 0 };
+    int32_t CorruptRecordCount{ 0 };
     std::vector<VerityDiagnostic> Diagnostics;
 
     [[nodiscard]] constexpr bool Succeeded() const noexcept
@@ -89,17 +89,10 @@ public:
     /** @brief Returns the path of the open journal file. */
     [[nodiscard]] const std::filesystem::path& FilePath() const noexcept;
 
-    /** @brief Serializes a committed record, appends one line, and flushes it to disk. */
-    [[nodiscard]] JournalResult Append(Revision rev,
-                                       const ProposerId& proposer,
-                                       std::string_view description,
-                                       std::span<const ProposalOp> ops);
-
     /** @brief Serializes a committed record with post-commit asset images, appends one line, and flushes it to disk. */
     [[nodiscard]] JournalResult Append(Revision rev,
                                        const ProposerId& proposer,
                                        std::string_view description,
-                                       std::span<const ProposalOp> ops,
                                        std::span<const JournalAssetImage> post_assets,
                                        std::span<const AssetId> deleted_assets);
 
@@ -107,7 +100,6 @@ public:
     [[nodiscard]] JournalResult Append(Revision rev,
                                        const ProposerId& proposer,
                                        std::string_view description,
-                                       std::span<const ProposalOp> ops,
                                        std::span<const JournalPreState> pre_assets,
                                        std::span<const JournalAssetImage> post_assets,
                                        std::span<const AssetId> deleted_assets);
@@ -125,14 +117,13 @@ private:
     [[nodiscard]] JournalResult appendRecord(Revision rev,
                                              const ProposerId& proposer,
                                              std::string_view description,
-                                             std::span<const ProposalOp> ops,
                                              bool has_pre_state,
                                              std::span<const JournalPreState> pre_assets,
-                                             bool has_post_state,
                                              std::span<const JournalAssetImage> post_assets,
                                              std::span<const AssetId> deleted_assets);
 
     foundation::io::AppendFile file;
+    bool needsLeadingNewline{ false };
 };
 } // namespace vy
 

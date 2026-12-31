@@ -1315,6 +1315,9 @@ struct ApplyContext
         created->Document.Header.Name = op.Name;
         created->Document.Header.Tags = op.Tags;
         created->Document.Header.Prototype = op.Prototype;
+        created->Document.Header.ContainerId = op.ContainerId;
+        created->Document.Header.SortKey = op.SortKey;
+        created->Document.Links = op.Links;
         created->Document.DataJson = detail::FormatCompactJson(data);
         created->LogicalPath = op.LogicalPath;
         created->DiskPath = ComputeDiskPath(op.LogicalPath, op.Name, op.Asset, registered->ShortType);
@@ -1395,6 +1398,9 @@ struct ApplyContext
         inverseCreate.InitialDataJson = currentDataJson;
         inverseCreate.Tags = current->Document.Header.Tags;
         inverseCreate.Prototype = current->Document.Header.Prototype;
+        inverseCreate.ContainerId = current->Document.Header.ContainerId;
+        inverseCreate.SortKey = current->Document.Header.SortKey;
+        inverseCreate.Links = current->Document.Links;
 
         RecordReplacedFromBase(op.Asset);
 

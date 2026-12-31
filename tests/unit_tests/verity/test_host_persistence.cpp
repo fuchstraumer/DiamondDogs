@@ -18,7 +18,6 @@
 #include <string>
 #include <thread>
 #include <tuple>
-#include <variant>
 #include <vector>
 
 namespace persistencetest
@@ -127,7 +126,7 @@ TEST(HostPersistenceTest, HostLockAcquireConflictReleaseReacquire)
     second.Release();
 }
 
-TEST(HostPersistenceTest, SessionJournalRoundTripsAllTwelveOpsAndRecoversTornTail)
+TEST(HostPersistenceTest, SessionJournalRoundTripsImagesPreStatesAndRecoversTornTail)
 {
     TempDirGuard temp{ "journal" };
     const std::filesystem::path journalDir = temp.Path() / "journal";
@@ -136,183 +135,214 @@ TEST(HostPersistenceTest, SessionJournalRoundTripsAllTwelveOpsAndRecoversTornTai
     ASSERT_TRUE(journal.Open(journalDir, "session_001").Succeeded());
     ASSERT_TRUE(journal.IsOpen());
 
-    const vy::AssetId assetId = vy::GenerateAssetId();
-    const vy::AssetId protoId = vy::GenerateAssetId();
+    const vy::AssetId existingAssetId = vy::GenerateAssetId();
+    const vy::AssetId newAssetId = vy::GenerateAssetId();
+    const vy::AssetId deletedAssetId = vy::GenerateAssetId();
     const vy::ProposerId user{ .Kind = vy::ProposerKind::User, .Name = "Tester" };
 
-    std::vector<vy::ProposalOp> ops;
-    ops.push_back(vy::OpSetField
+    vy::BlobDigest preHash{};
+    preHash.Bytes[0] = 0xAB;
+    preHash.Bytes[1] = 0xCD;
+    preHash.Bytes[31] = 0xEF;
+
+    std::vector<vy::JournalPreState> preAssets;
+    preAssets.push_back(vy::JournalPreState
     {
-        .Asset = assetId,
-        .Object = vy::ObjectId{ 1 },
-        .FieldPath = "Count",
-        .ValueJson = vy::MakeIntJson(42),
+        .Id = existingAssetId,
+        .DiskPath = "counters/a.vy.json",
+        .Existed = true,
+        .FileHash = preHash,
     });
-    ops.push_back(vy::OpAddObject
+    preAssets.push_back(vy::JournalPreState
     {
-        .Asset = assetId,
-        .Object = vy::ObjectId{ 2 },
-        .ObjectJson = R"({"x":1})",
-    });
-    ops.push_back(vy::OpRemoveObject
-    {
-        .Asset = assetId,
-        .Object = vy::ObjectId{ 3 },
-    });
-    ops.push_back(vy::OpResizeSequence
-    {
-        .Asset = assetId,
-        .Object = vy::ObjectId{ 4 },
-        .FieldPath = "Items",
-        .NewSize = 7,
-    });
-    ops.push_back(vy::OpEmplaceOptional
-    {
-        .Asset = assetId,
-        .Object = vy::ObjectId{ 5 },
-        .FieldPath = "Opt",
-        .ValueJson = vy::MakeStringJson("hello"),
-    });
-    ops.push_back(vy::OpResetOptional
-    {
-        .Asset = assetId,
-        .Object = vy::ObjectId{ 6 },
-        .FieldPath = "Opt",
-    });
-    ops.push_back(vy::OpSetVariantIndex
-    {
-        .Asset = assetId,
-        .Object = vy::ObjectId{ 7 },
-        .FieldPath = "Var",
-        .VariantIndex = 2,
-        .ValueJson = vy::MakeBoolJson(true),
-    });
-    ops.push_back(vy::OpCreateAsset
-    {
-        .Asset = assetId,
-        .Type = "persistencetest.Counter",
-        .LogicalPath = "counters/a",
-        .Name = "CounterA",
-        .InitialDataJson = R"({"Count":0})",
-        .Tags = { "gameplay", "hud" },
-        .Prototype = protoId,
-    });
-    ops.push_back(vy::OpDeleteAsset
-    {
-        .Asset = assetId,
-    });
-    ops.push_back(vy::OpMoveAsset
-    {
-        .Asset = assetId,
-        .NewLogicalPath = "counters/b",
-    });
-    ops.push_back(vy::OpSetPrototype
-    {
-        .Asset = assetId,
-        .Prototype = std::nullopt,
-    });
-    ops.push_back(vy::OpResetOverride
-    {
-        .Asset = assetId,
-        .FieldPath = "Count",
+        .Id = newAssetId,
+        .DiskPath = "counters/new.vy.json",
+        .Existed = false,
+        .FileHash = {},
     });
 
-    ASSERT_TRUE(journal.Append(vy::Revision{ 1 }, user, "All twelve ops", ops).Succeeded());
+    std::vector<vy::JournalAssetImage> postAssets;
+    postAssets.push_back(vy::JournalAssetImage
+    {
+        .Id = existingAssetId,
+        .LogicalPath = "counters/a",
+        .DiskPath = "counters/a.vy.json",
+        .CanonicalJson = R"({"Count":42})",
+    });
+    postAssets.push_back(vy::JournalAssetImage
+    {
+        .Id = newAssetId,
+        .LogicalPath = "counters/new",
+        .DiskPath = "counters/new.vy.json",
+        .CanonicalJson = R"({"Count":1})",
+    });
+
+    std::vector<vy::AssetId> deletedAssets;
+    deletedAssets.push_back(deletedAssetId);
+
+    ASSERT_TRUE(journal.Append(vy::Revision{ 1 }, user, "Image record", preAssets, postAssets, deletedAssets).Succeeded());
     const std::filesystem::path journalFile = journal.FilePath();
     journal.Close();
 
     // Append a torn half-line to simulate crash mid-write.
     {
         std::ofstream out(journalFile, std::ios::binary | std::ios::app);
-        out << "{\"payload\":{\"desc\":\"torn\",\"ops\":[";
+        out << "{\"payload\":{\"desc\":\"torn\",\"postAssets\":[";
     }
 
     const vy::JournalReplayResult replay = vy::SessionJournal::ReadAll(journalDir);
     ASSERT_TRUE(replay.Succeeded());
     EXPECT_EQ(replay.DiscardedTailLines, 1);
+    EXPECT_EQ(replay.CorruptRecordCount, 0);
     ASSERT_EQ(replay.Records.size(), 1u);
 
     const vy::JournalRecord& rec = replay.Records[0];
     EXPECT_EQ(rec.CommittedRevision, vy::Revision{ 1 });
     EXPECT_EQ(rec.Proposer, user);
-    EXPECT_EQ(rec.Description, "All twelve ops");
-    ASSERT_EQ(rec.Ops.size(), 12u);
+    EXPECT_EQ(rec.Description, "Image record");
+    EXPECT_TRUE(rec.HasPreState);
+    EXPECT_TRUE(rec.HasPostState);
+    ASSERT_EQ(rec.PreAssets.size(), 2u);
+    EXPECT_EQ(rec.PreAssets[0].Id, existingAssetId);
+    EXPECT_EQ(rec.PreAssets[0].DiskPath, "counters/a.vy.json");
+    EXPECT_TRUE(rec.PreAssets[0].Existed);
+    EXPECT_EQ(rec.PreAssets[0].FileHash, preHash);
+    EXPECT_EQ(rec.PreAssets[1].Id, newAssetId);
+    EXPECT_EQ(rec.PreAssets[1].DiskPath, "counters/new.vy.json");
+    EXPECT_FALSE(rec.PreAssets[1].Existed);
+    ASSERT_EQ(rec.PostAssets.size(), 2u);
+    EXPECT_EQ(rec.PostAssets[0].Id, existingAssetId);
+    EXPECT_EQ(rec.PostAssets[0].LogicalPath, "counters/a");
+    EXPECT_EQ(rec.PostAssets[0].DiskPath, "counters/a.vy.json");
+    EXPECT_EQ(rec.PostAssets[0].CanonicalJson, R"({"Count":42})");
+    EXPECT_EQ(rec.PostAssets[1].Id, newAssetId);
+    EXPECT_EQ(rec.PostAssets[1].LogicalPath, "counters/new");
+    EXPECT_EQ(rec.PostAssets[1].DiskPath, "counters/new.vy.json");
+    EXPECT_EQ(rec.PostAssets[1].CanonicalJson, R"({"Count":1})");
+    ASSERT_EQ(rec.DeletedAssets.size(), 1u);
+    EXPECT_EQ(rec.DeletedAssets[0], deletedAssetId);
+}
+
+TEST(HostPersistenceTest, SessionJournalSkipsCorruptMidFileLineAndRecoversLaterRecords)
+{
+    TempDirGuard temp{ "journal_corrupt_mid" };
+    const std::filesystem::path journalDir = temp.Path() / "journal";
+
+    vy::SessionJournal journal;
+    ASSERT_TRUE(journal.Open(journalDir, "session_mid").Succeeded());
+
+    const vy::ProposerId user{ .Kind = vy::ProposerKind::User, .Name = "Tester" };
+    for (int32_t i = 1; i <= 6; ++i)
+    {
+        const vy::AssetId id = vy::GenerateAssetId();
+        const std::vector<vy::JournalAssetImage> postAssets{
+            vy::JournalAssetImage
+            {
+                .Id = id,
+                .LogicalPath = "counters/c" + std::to_string(i),
+                .DiskPath = "counters/c" + std::to_string(i) + ".vy.json",
+                .CanonicalJson = R"({"Count":)" + std::to_string(i) + "}",
+            },
+        };
+        ASSERT_TRUE(journal.Append(vy::Revision{ static_cast<uint64_t>(i) },
+                                   user,
+                                   "Record " + std::to_string(i),
+                                   postAssets,
+                                   {}).Succeeded());
+    }
+
+    const std::filesystem::path journalFile = journal.FilePath();
+    journal.Close();
+
+    // Cut line 3 (index 2) in half on disk.
+    std::vector<std::string> lines;
+    {
+        std::ifstream in(journalFile, std::ios::binary);
+        std::string line;
+        while (std::getline(in, line))
+        {
+            if (!line.empty() && line.back() == '\r')
+            {
+                line.pop_back();
+            }
+            lines.push_back(std::move(line));
+        }
+    }
+    ASSERT_EQ(lines.size(), 6u);
+    lines[2].resize(lines[2].size() / 2);
 
     {
-        const auto* op = std::get_if<vy::OpSetField>(&rec.Ops[0]);
-        ASSERT_NE(op, nullptr);
-        EXPECT_EQ(op->Asset, assetId);
-        EXPECT_EQ(op->Object, vy::ObjectId{ 1 });
-        EXPECT_EQ(op->FieldPath, "Count");
-        EXPECT_EQ(op->ValueJson, "42");
+        std::ofstream out(journalFile, std::ios::binary | std::ios::trunc);
+        for (const std::string& line : lines)
+        {
+            out << line << '\n';
+        }
     }
+
+    const vy::JournalReplayResult replay = vy::SessionJournal::ReadAll(journalDir);
+    EXPECT_EQ(replay.Code, vy::VerityCode::JournalCorrupt);
+    EXPECT_EQ(replay.CorruptRecordCount, 1);
+    EXPECT_EQ(replay.DiscardedTailLines, 0);
+    ASSERT_EQ(replay.Records.size(), 5u);
+    EXPECT_EQ(replay.Records[0].CommittedRevision, vy::Revision{ 1 });
+    EXPECT_EQ(replay.Records[1].CommittedRevision, vy::Revision{ 2 });
+    EXPECT_EQ(replay.Records[2].CommittedRevision, vy::Revision{ 4 });
+    EXPECT_EQ(replay.Records[3].CommittedRevision, vy::Revision{ 5 });
+    EXPECT_EQ(replay.Records[4].CommittedRevision, vy::Revision{ 6 });
+}
+
+TEST(HostPersistenceTest, SessionJournalIsolatesLineAfterFailedAppend)
+{
+    TempDirGuard temp{ "journal_torn_middle" };
+    const std::filesystem::path journalDir = temp.Path() / "journal";
+
+    vy::SessionJournal journal;
+    ASSERT_TRUE(journal.Open(journalDir, "session_torn").Succeeded());
+
+    const vy::ProposerId user{ .Kind = vy::ProposerKind::User, .Name = "Tester" };
+    const vy::AssetId id1 = vy::GenerateAssetId();
+    const vy::AssetId id2 = vy::GenerateAssetId();
+    const std::vector<vy::JournalAssetImage> post1{
+        vy::JournalAssetImage
+        {
+            .Id = id1,
+            .LogicalPath = "counters/one",
+            .DiskPath = "counters/one.vy.json",
+            .CanonicalJson = R"({"Count":1})",
+        },
+    };
+    const std::vector<vy::JournalAssetImage> post2{
+        vy::JournalAssetImage
+        {
+            .Id = id2,
+            .LogicalPath = "counters/two",
+            .DiskPath = "counters/two.vy.json",
+            .CanonicalJson = R"({"Count":2})",
+        },
+    };
+
+    ASSERT_TRUE(journal.Append(vy::Revision{ 1 }, user, "First", post1, {}).Succeeded());
+    const std::filesystem::path journalFile = journal.FilePath();
+    journal.Close();
+
+    // Simulate a torn partial write without a trailing newline, followed by a newline-isolated valid record.
     {
-        const auto* op = std::get_if<vy::OpAddObject>(&rec.Ops[1]);
-        ASSERT_NE(op, nullptr);
-        EXPECT_EQ(op->Object, vy::ObjectId{ 2 });
-        EXPECT_EQ(op->ObjectJson, R"({"x":1})");
+        std::ofstream out(journalFile, std::ios::binary | std::ios::app);
+        out << "{\"payload\":{\"desc\":\"partial\"";
+        out << '\n';
     }
-    {
-        const auto* op = std::get_if<vy::OpRemoveObject>(&rec.Ops[2]);
-        ASSERT_NE(op, nullptr);
-        EXPECT_EQ(op->Object, vy::ObjectId{ 3 });
-    }
-    {
-        const auto* op = std::get_if<vy::OpResizeSequence>(&rec.Ops[3]);
-        ASSERT_NE(op, nullptr);
-        EXPECT_EQ(op->FieldPath, "Items");
-        EXPECT_EQ(op->NewSize, 7);
-    }
-    {
-        const auto* op = std::get_if<vy::OpEmplaceOptional>(&rec.Ops[4]);
-        ASSERT_NE(op, nullptr);
-        EXPECT_EQ(op->FieldPath, "Opt");
-        EXPECT_EQ(op->ValueJson, "\"hello\"");
-    }
-    {
-        const auto* op = std::get_if<vy::OpResetOptional>(&rec.Ops[5]);
-        ASSERT_NE(op, nullptr);
-        EXPECT_EQ(op->FieldPath, "Opt");
-    }
-    {
-        const auto* op = std::get_if<vy::OpSetVariantIndex>(&rec.Ops[6]);
-        ASSERT_NE(op, nullptr);
-        EXPECT_EQ(op->FieldPath, "Var");
-        EXPECT_EQ(op->VariantIndex, 2);
-        EXPECT_EQ(op->ValueJson, "true");
-    }
-    {
-        const auto* op = std::get_if<vy::OpCreateAsset>(&rec.Ops[7]);
-        ASSERT_NE(op, nullptr);
-        EXPECT_EQ(op->Type, "persistencetest.Counter");
-        EXPECT_EQ(op->LogicalPath, "counters/a");
-        EXPECT_EQ(op->Name, "CounterA");
-        EXPECT_EQ(op->InitialDataJson, R"({"Count":0})");
-        ASSERT_EQ(op->Tags.size(), 2u);
-        EXPECT_EQ(op->Tags[0], "gameplay");
-        EXPECT_EQ(op->Tags[1], "hud");
-        EXPECT_EQ(op->Prototype, protoId);
-    }
-    {
-        const auto* op = std::get_if<vy::OpDeleteAsset>(&rec.Ops[8]);
-        ASSERT_NE(op, nullptr);
-        EXPECT_EQ(op->Asset, assetId);
-    }
-    {
-        const auto* op = std::get_if<vy::OpMoveAsset>(&rec.Ops[9]);
-        ASSERT_NE(op, nullptr);
-        EXPECT_EQ(op->NewLogicalPath, "counters/b");
-    }
-    {
-        const auto* op = std::get_if<vy::OpSetPrototype>(&rec.Ops[10]);
-        ASSERT_NE(op, nullptr);
-        EXPECT_FALSE(op->Prototype.has_value());
-    }
-    {
-        const auto* op = std::get_if<vy::OpResetOverride>(&rec.Ops[11]);
-        ASSERT_NE(op, nullptr);
-        EXPECT_EQ(op->FieldPath, "Count");
-    }
+
+    ASSERT_TRUE(journal.Open(journalDir, "session_torn").Succeeded());
+    ASSERT_TRUE(journal.Append(vy::Revision{ 2 }, user, "Second", post2, {}).Succeeded());
+    journal.Close();
+
+    const vy::JournalReplayResult replay = vy::SessionJournal::ReadAll(journalDir);
+    EXPECT_EQ(replay.Code, vy::VerityCode::JournalCorrupt);
+    EXPECT_EQ(replay.CorruptRecordCount, 1);
+    EXPECT_EQ(replay.DiscardedTailLines, 0);
+    ASSERT_EQ(replay.Records.size(), 2u);
+    EXPECT_EQ(replay.Records[0].CommittedRevision, vy::Revision{ 1 });
+    EXPECT_EQ(replay.Records[1].CommittedRevision, vy::Revision{ 2 });
 }
 
 TEST(HostPersistenceTest, FileWriterCoalescesRapidEditsFlushesMovesAndDeletes)
@@ -477,11 +507,17 @@ TEST(HostPersistenceTest, FileWatcherWaitsOutGitIndexLockAndQuietWindow)
         std::atomic<int32_t> BatchCount{ 0 };
         std::atomic<int32_t> TotalChanges{ 0 };
 
-        static void OnBatch(void* user_data, std::span<const vy::OutsideFileChange> changes)
+        static void OnBatch(void* user_data,
+                            std::span<const vy::OutsideFileChange> changes,
+                            std::span<uint64_t> out_accepted_revisions)
         {
             auto* self = static_cast<BatchRecorder*>(user_data);
             self->TotalChanges.fetch_add(static_cast<int32_t>(changes.size()), std::memory_order_acq_rel);
             self->BatchCount.fetch_add(1, std::memory_order_acq_rel);
+            for (uint64_t& rev : out_accepted_revisions)
+            {
+                rev = 1u;
+            }
         }
     };
 

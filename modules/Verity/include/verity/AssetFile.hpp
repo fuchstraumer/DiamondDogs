@@ -15,14 +15,6 @@
 
 namespace vy
 {
-/** @brief One entry of the top-level "links" table: a navigation link that the asset keeps beside its data. */
-struct AssetLinkEntry
-{
-    std::string Key;
-    AssetId Id{};
-    std::string PathHint;
-};
-
 /** @brief One Ref, Link, or top-level link that the reader found in an asset. */
 struct AssetRefRecord
 {

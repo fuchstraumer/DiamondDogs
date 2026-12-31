@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <nlohmann/json.hpp>
@@ -254,13 +255,21 @@ void FileWatcher::drainAcks() noexcept
 {
     while (const std::optional<FileWrittenAck> ack = ackRing.TryPop())
     {
-        if (ack->WasDelete != 0)
+        const auto it = knownById.find(ack->Id);
+        const std::string_view ackPath =
+            (ack->DiskPathLength > 0u && ack->DiskPathLength <= static_cast<uint16_t>(k_MaxAckDiskPathLen))
+                ? std::string_view{ ack->DiskPath, ack->DiskPathLength }
+                : std::string_view{};
+
+        if (ack->Phase == FileWritePhase::PostDeleteSuccess || ack->WasDelete != 0)
         {
-            const auto it = knownById.find(ack->Id);
             if (it != knownById.end())
             {
                 it->second.Deleted = true;
                 it->second.LastRevision = Revision{ ack->WrittenRevision };
+                it->second.HasPendingWrite = false;
+                it->second.PendingHash = {};
+                it->second.PendingRevision = {};
             }
             else
             {
@@ -270,26 +279,79 @@ void FileWatcher::drainAcks() noexcept
                     .LastHash = {},
                     .LastRevision = Revision{ ack->WrittenRevision },
                     .Deleted = true,
+                    .HasPendingWrite = false,
+                    .PendingHash = {},
+                    .PendingRevision = {},
                 });
             }
             continue;
         }
 
-        const auto it = knownById.find(ack->Id);
+        if (ack->Phase == FileWritePhase::PreWrite)
+        {
+            if (it != knownById.end())
+            {
+                if (!ackPath.empty() && it->second.RelativeDiskPath.empty())
+                {
+                    it->second.RelativeDiskPath = std::string{ ackPath };
+                }
+                it->second.Deleted = false;
+                it->second.HasPendingWrite = true;
+                it->second.PendingHash = ack->WrittenHash;
+                it->second.PendingRevision = Revision{ ack->WrittenRevision };
+            }
+            else
+            {
+                knownById.insert_or_assign(ack->Id, KnownFileInfo
+                {
+                    .RelativeDiskPath = std::string{ ackPath },
+                    .LastHash = ack->PreviousHash,
+                    .LastRevision = Revision{ 0 },
+                    .Deleted = false,
+                    .HasPendingWrite = true,
+                    .PendingHash = ack->WrittenHash,
+                    .PendingRevision = Revision{ ack->WrittenRevision },
+                });
+            }
+            continue;
+        }
+
+        if (ack->Phase == FileWritePhase::PostWriteFailed)
+        {
+            if (it != knownById.end())
+            {
+                it->second.HasPendingWrite = false;
+                it->second.PendingHash = {};
+                it->second.PendingRevision = {};
+            }
+            continue;
+        }
+
+        // FileWritePhase::PostWriteSuccess (or Invalid with WasDelete == 0 for backward safety).
         if (it != knownById.end())
         {
+            if (!ackPath.empty())
+            {
+                it->second.RelativeDiskPath = std::string{ ackPath };
+            }
             it->second.Deleted = false;
             it->second.LastHash = ack->WrittenHash;
             it->second.LastRevision = Revision{ ack->WrittenRevision };
+            it->second.HasPendingWrite = false;
+            it->second.PendingHash = {};
+            it->second.PendingRevision = {};
         }
         else
         {
             knownById.insert_or_assign(ack->Id, KnownFileInfo
             {
-                .RelativeDiskPath = {},
+                .RelativeDiskPath = std::string{ ackPath },
                 .LastHash = ack->WrittenHash,
                 .LastRevision = Revision{ ack->WrittenRevision },
                 .Deleted = false,
+                .HasPendingWrite = false,
+                .PendingHash = {},
+                .PendingRevision = {},
             });
         }
     }
@@ -297,7 +359,8 @@ void FileWatcher::drainAcks() noexcept
 
 void FileWatcher::inspectFile(const std::filesystem::path& full_path,
                               std::string_view relative_path,
-                              foundation::DenseHashMap<AssetId, uint8_t, AssetIdHasher>& seen_ids,
+                              std::span<const std::string> present_paths,
+                              foundation::DenseHashMap<AssetId, std::string, AssetIdHasher>& seen_id_paths,
                               std::vector<OutsideFileChange>& out_batch)
 {
     if (!relative_path.ends_with(".vy.json"))
@@ -321,7 +384,7 @@ void FileWatcher::inspectFile(const std::filesystem::path& full_path,
     std::optional<AssetId> knownId = TryParseAssetIdFromText(*text);
 
     auto knownIt = knownId.has_value() ? knownById.find(*knownId) : knownById.end();
-    if (knownIt == knownById.end())
+    if (!knownId.has_value() && knownIt == knownById.end())
     {
         for (auto it = knownById.begin(); it != knownById.end(); ++it)
         {
@@ -334,39 +397,103 @@ void FileWatcher::inspectFile(const std::filesystem::path& full_path,
         }
     }
 
-    if (knownId.has_value())
+    if (knownIt != knownById.end() && !knownIt->second.Deleted)
     {
-        seen_ids.insert_or_assign(*knownId, uint8_t{ 1 });
-    }
+        const bool matchesKnown = (knownIt->second.LastHash == fileHash) ||
+                                  (knownIt->second.HasPendingWrite && knownIt->second.PendingHash == fileHash);
 
-    if (knownIt != knownById.end())
-    {
-        if (knownIt->second.LastHash == fileHash)
+        if (!knownIt->second.RelativeDiskPath.empty() && knownIt->second.RelativeDiskPath != relative_path)
         {
+            if (std::ranges::binary_search(present_paths, knownIt->second.RelativeDiskPath))
+            {
+                out_batch.push_back(OutsideFileChange
+                {
+                    .RelativeDiskPath = std::string{ relative_path },
+                    .ExistingDiskPath = knownIt->second.RelativeDiskPath,
+                    .FileHash = fileHash,
+                    .KnownId = knownId,
+                    .IsDuplicateConflict = true,
+                });
+                return;
+            }
+
+            if (knownId.has_value())
+            {
+                const auto dupIt = seen_id_paths.find(*knownId);
+                if (dupIt != seen_id_paths.end())
+                {
+                    out_batch.push_back(OutsideFileChange
+                    {
+                        .RelativeDiskPath = std::string{ relative_path },
+                        .ExistingDiskPath = dupIt->second,
+                        .FileHash = fileHash,
+                        .KnownId = knownId,
+                        .IsDuplicateConflict = true,
+                    });
+                    return;
+                }
+
+                seen_id_paths.insert_or_assign(*knownId, std::string{ relative_path });
+            }
+
+            out_batch.push_back(OutsideFileChange
+            {
+                .RelativeDiskPath = std::string{ relative_path },
+                .ExistingDiskPath = knownIt->second.RelativeDiskPath,
+                .FileText = *text,
+                .FileHash = fileHash,
+                .KnownId = knownId,
+                .LastWrittenRevision = knownIt->second.LastRevision,
+                .Deleted = false,
+                .IsMove = true,
+                .ContentChanged = !matchesKnown,
+            });
             return;
         }
 
-        if (knownIt->second.Deleted)
+        if (knownId.has_value())
         {
-            knownIt->second.Deleted = false;
-            knownIt->second.LastHash = fileHash;
-            knownIt->second.RelativeDiskPath = std::string{ relative_path };
+            const auto dupIt = seen_id_paths.find(*knownId);
+            if (dupIt != seen_id_paths.end())
+            {
+                out_batch.push_back(OutsideFileChange
+                {
+                    .RelativeDiskPath = std::string{ relative_path },
+                    .ExistingDiskPath = dupIt->second,
+                    .FileHash = fileHash,
+                    .KnownId = knownId,
+                    .IsDuplicateConflict = true,
+                });
+                return;
+            }
+
+            seen_id_paths.insert_or_assign(*knownId, std::string{ relative_path });
+        }
+
+        if (knownIt->second.RelativeDiskPath.empty())
+        {
+            if (matchesKnown)
+            {
+                knownIt->second.RelativeDiskPath = std::string{ relative_path };
+                return;
+            }
 
             out_batch.push_back(OutsideFileChange
             {
                 .RelativeDiskPath = std::string{ relative_path },
                 .FileText = *text,
                 .FileHash = fileHash,
-                .KnownId = std::nullopt,
-                .LastWrittenRevision = Revision{ 0 },
+                .KnownId = knownId,
+                .LastWrittenRevision = knownIt->second.LastRevision,
                 .Deleted = false,
             });
             return;
         }
 
-        const Revision lastRev = knownIt->second.LastRevision;
-        knownIt->second.LastHash = fileHash;
-        knownIt->second.RelativeDiskPath = std::string{ relative_path };
+        if (matchesKnown)
+        {
+            return;
+        }
 
         out_batch.push_back(OutsideFileChange
         {
@@ -374,7 +501,40 @@ void FileWatcher::inspectFile(const std::filesystem::path& full_path,
             .FileText = *text,
             .FileHash = fileHash,
             .KnownId = knownId,
-            .LastWrittenRevision = lastRev,
+            .LastWrittenRevision = knownIt->second.LastRevision,
+            .Deleted = false,
+        });
+        return;
+    }
+
+    if (knownId.has_value())
+    {
+        const auto dupIt = seen_id_paths.find(*knownId);
+        if (dupIt != seen_id_paths.end())
+        {
+            out_batch.push_back(OutsideFileChange
+            {
+                .RelativeDiskPath = std::string{ relative_path },
+                .ExistingDiskPath = dupIt->second,
+                .FileHash = fileHash,
+                .KnownId = knownId,
+                .IsDuplicateConflict = true,
+            });
+            return;
+        }
+
+        seen_id_paths.insert_or_assign(*knownId, std::string{ relative_path });
+    }
+
+    if (knownIt != knownById.end() && knownIt->second.Deleted)
+    {
+        out_batch.push_back(OutsideFileChange
+        {
+            .RelativeDiskPath = std::string{ relative_path },
+            .FileText = *text,
+            .FileHash = fileHash,
+            .KnownId = std::nullopt,
+            .LastWrittenRevision = Revision{ 0 },
             .Deleted = false,
         });
         return;
@@ -391,24 +551,25 @@ void FileWatcher::inspectFile(const std::filesystem::path& full_path,
     });
 }
 
-void FileWatcher::emitBatch(std::span<const OutsideFileChange> batch) const
+void FileWatcher::emitBatch(std::span<const OutsideFileChange> batch)
 {
     if (batch.empty())
     {
         return;
     }
 
+    std::vector<uint64_t> acceptedRevisions(batch.size(), 0u);
+
     if (batchCallback != nullptr)
     {
-        batchCallback(userData, batch);
-        return;
+        batchCallback(userData, batch, acceptedRevisions);
     }
-
-    if (callback != nullptr)
+    else if (callback != nullptr)
     {
-        for (const OutsideFileChange& change : batch)
+        for (size_t i = 0; i < batch.size(); ++i)
         {
-            if (change.Deleted)
+            const OutsideFileChange& change = batch[i];
+            if (change.Deleted || change.IsDuplicateConflict)
             {
                 continue;
             }
@@ -419,6 +580,50 @@ void FileWatcher::emitBatch(std::span<const OutsideFileChange> batch) const
                      change.FileHash,
                      change.KnownId,
                      change.LastWrittenRevision);
+            acceptedRevisions[i] = 1u;
+        }
+    }
+
+    for (size_t i = 0; i < batch.size(); ++i)
+    {
+        if (acceptedRevisions[i] == 0u || batch[i].IsDuplicateConflict)
+        {
+            continue;
+        }
+
+        const OutsideFileChange& change = batch[i];
+        if (change.Deleted)
+        {
+            if (change.KnownId.has_value())
+            {
+                knownById.insert_or_assign(*change.KnownId, KnownFileInfo
+                {
+                    .RelativeDiskPath = change.RelativeDiskPath,
+                    .LastHash = {},
+                    .LastRevision = Revision{ acceptedRevisions[i] },
+                    .Deleted = true,
+                    .HasPendingWrite = false,
+                    .PendingHash = {},
+                    .PendingRevision = {},
+                });
+            }
+            continue;
+        }
+
+        const std::optional<AssetId> id =
+            change.KnownId.has_value() ? change.KnownId : TryParseAssetIdFromText(change.FileText);
+        if (id.has_value())
+        {
+            knownById.insert_or_assign(*id, KnownFileInfo
+            {
+                .RelativeDiskPath = change.RelativeDiskPath,
+                .LastHash = change.FileHash,
+                .LastRevision = Revision{ acceptedRevisions[i] },
+                .Deleted = false,
+                .HasPendingWrite = false,
+                .PendingHash = {},
+                .PendingRevision = {},
+            });
         }
     }
 }
@@ -433,9 +638,7 @@ void FileWatcher::scanAllFiles()
         return;
     }
 
-    foundation::DenseHashMap<AssetId, uint8_t, AssetIdHasher> seenIds;
-    std::vector<std::string> seenPaths;
-    std::vector<OutsideFileChange> batch;
+    std::vector<std::pair<std::filesystem::path, std::string>> files;
 
     for (const std::filesystem::directory_entry& entry :
          std::filesystem::recursive_directory_iterator(assetsRoot, ec))
@@ -450,16 +653,33 @@ void FileWatcher::scanAllFiles()
             continue;
         }
 
-        const std::string relPath = NormalizeRelativePath(assetsRoot, entry.path());
+        std::string relPath = NormalizeRelativePath(assetsRoot, entry.path());
         if (relPath.ends_with(".vy.json"))
         {
-            seenPaths.push_back(relPath);
+            files.emplace_back(entry.path(), std::move(relPath));
         }
-
-        inspectFile(entry.path(), relPath, seenIds, batch);
     }
 
-    std::ranges::sort(seenPaths);
+    std::ranges::sort(files,
+                      [](const auto& left, const auto& right)
+                      {
+                          return left.second < right.second;
+                      });
+
+    std::vector<std::string> presentPaths;
+    presentPaths.reserve(files.size());
+    for (const auto& [_, relPath] : files)
+    {
+        presentPaths.push_back(relPath);
+    }
+
+    foundation::DenseHashMap<AssetId, std::string, AssetIdHasher> seenIdPaths;
+    std::vector<OutsideFileChange> batch;
+
+    for (const auto& [fullPath, relPath] : files)
+    {
+        inspectFile(fullPath, relPath, presentPaths, seenIdPaths, batch);
+    }
 
     for (auto it = knownById.begin(); it != knownById.end(); ++it)
     {
@@ -468,17 +688,16 @@ void FileWatcher::scanAllFiles()
             continue;
         }
 
-        if (seenIds.contains(it->first))
+        if (seenIdPaths.contains(it->first))
         {
             continue;
         }
 
-        if (std::ranges::binary_search(seenPaths, it->second.RelativeDiskPath))
+        if (std::ranges::binary_search(presentPaths, it->second.RelativeDiskPath))
         {
             continue;
         }
 
-        it->second.Deleted = true;
         batch.push_back(OutsideFileChange
         {
             .RelativeDiskPath = it->second.RelativeDiskPath,

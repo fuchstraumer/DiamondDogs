@@ -1,6 +1,7 @@
 #pragma once
 #ifndef DIAMOND_DOGS_VERITY_PROPOSAL_HPP
 #define DIAMOND_DOGS_VERITY_PROPOSAL_HPP
+#include "verity/AssetHeader.hpp"
 #include "verity/VerityIds.hpp"
 #include "verity/VerityResult.hpp"
 #include <cassert>
@@ -115,6 +116,9 @@ struct OpCreateAsset
     std::string InitialDataJson;
     std::vector<std::string> Tags;
     std::optional<AssetId> Prototype;
+    AssetId ContainerId{};
+    std::string SortKey;
+    std::vector<AssetLinkEntry> Links;
 };
 
 struct OpDeleteAsset
@@ -328,6 +332,7 @@ struct CommitResult
     std::vector<StaleObject> StaleObjects;
     std::vector<MutationRecord> Mutations;
     std::vector<VerityDiagnostic> Diagnostics;
+    bool Durable{ true };
 
     [[nodiscard]] constexpr bool Succeeded() const noexcept
     {
