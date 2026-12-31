@@ -18,7 +18,10 @@ namespace foundation
 namespace cc
 {
     class ArtifactTable;
+    class ScratchFolder;
     class SourceTable;
+    class ToolTable;
+    struct ChildProcessRules;
     // Defined in content_compiler_gpu; the CPU core passes this pointer through opaquely.
     class GpuBatch;
 
@@ -115,6 +118,8 @@ namespace cc
         KindFailed,
         InputFailed,
         MissingOutput,
+        // The run was refused: see Executor::ResetBrokenKind(). All refused rows of a kind share one Failure.
+        KindBroken,
     };
 
     struct FailureId
@@ -175,6 +180,14 @@ namespace cc
         GpuBatch* Gpu{ nullptr };
         const SourceTable* Sources{ nullptr };
         foundation::WorkerThreads* Workers{ nullptr };
+        const ToolTable* Tools{ nullptr };
+        ScratchFolder* Scratch{ nullptr };
+        // Null when the kind starts no child process.
+        const ChildProcessRules* ChildProcess{ nullptr };
+        // What RamBytes() of the kind returned for this run.
+        uint64_t StatedRamBytes{ 0 };
+        // Set by the executor, and read by workers. Null when the kind starts no child process.
+        const std::atomic<bool>* KindIsBroken{ nullptr };
     };
 
     class Context
@@ -188,6 +201,8 @@ namespace cc
         // Worker lambdas may read captured params/artifacts and call StopRequested()/SetProgress() only;
         // all other Context and Inputs methods belong to the executor thread.
         [[nodiscard]] foundation::WorkerThreads* Workers() const noexcept;
+        [[nodiscard]] const ToolTable* Tools() const noexcept;
+        [[nodiscard]] const RunServices& Services() const noexcept;
 
         void SetOutput(int32_t output, Artifact artifact);
         void Report(Diagnostic diagnostic);
@@ -196,6 +211,12 @@ namespace cc
         [[nodiscard]] bool StopRequested() noexcept;
         // Thread-safe. Clamps to [0, 1]; NaN maps to 0.
         void SetProgress(float value) noexcept;
+
+        // RunTool() calls these two on the executor thread. A refused run fails with ContentErrorCode::KindBroken.
+        void NoteChildCrash() noexcept;
+        void NoteRefusal() noexcept;
+        [[nodiscard]] bool SawChildCrash() const noexcept;
+        [[nodiscard]] bool WasRefused() const noexcept;
 
         void RequestStop() noexcept;
         // Retracts a pending stop request only if the run has not yet observed it.
@@ -223,6 +244,8 @@ namespace cc
         std::vector<Diagnostic> diagnostics;
         std::atomic<StopState> stop{ StopState::NotRequested };
         std::atomic<float> progress{ 0.0f };
+        bool sawChildCrash{ false };
+        bool wasRefused{ false };
     };
 }
 

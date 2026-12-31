@@ -47,6 +47,14 @@ namespace cc
         GraphNotSaved,
         // The input of a kind is not an asset, or not an asset that the kind can read.
         AssetNotReadable,
+        // A file of an outside program cannot be opened, or the executor does not know the tool.
+        ToolNotReadable,
+        // The tool did not start, reported an error, or did not write an output file.
+        ToolFailed,
+        ToolCrashed,
+        ToolTimedOut,
+        // The tools of the kind crashed too often, so its rows fail without a start.
+        KindBroken,
     };
 
     struct Diagnostic

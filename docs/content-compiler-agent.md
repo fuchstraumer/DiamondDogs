@@ -46,11 +46,14 @@ Do not copy those documents here. `docs/audit.md` gets one pointer line per sess
 
 **Now (2026-12-30): Verity asks for five things, and they come before the NoiseLab stack below.** Verity (`vy`, `modules/Verity`) is the content store. V0 and V1 are committed at `b3125d13`; V2 is "Verity feeds `cc`".
 The contract is `D:\docparse-storage\plans\verity-content-store.md`, sections 9 and 13. Her order: refuse `vy::Link` in params; schema hash in kind keys; `cc.Asset`; `cc.Tool`; child-process kinds with a restart limit.
-**Requests 1 to 3 are built on the `cc` side (2026-12-30), not committed.** `HISTORY.md`, CC-INGEST-06 and 07. `Describe<T>::NotABuildInput` marks `vy::AssetId`; stored kinds state `ParamsSchema`.
+**Requests 1 to 3 are committed (`3d4255c5`). 4 and 5 are built (2026-12-30), not committed.** `HISTORY.md`, CC-INGEST-06 to 08 and CC-EXEC-13. `Describe<T>::NotABuildInput` marks `vy::AssetId`; stored kinds state `ParamsSchema`.
 **The schema hash is not in the keys (her decision, 2026-12-30).** A schema change raises a compile error, and migration functions in the content pipeline translate old data (remap an enum value, change metadata). Not every change needs a rebuild. Section 13, item 2 of the Verity plan still says the opposite.
 **`cc.Asset`** takes the type name and the canonical JSON in its parameters. No digest and no table.
 **Missing for V2, on Verity's side:** the step from a snapshot to `cc::AuthoredGraph`: flatten prototypes, turn each `Ref` into an input, drop `Link`, IDs and path hints. A type with a `Ref` or `Link` field cannot be decoded in a kind until that step has a form for it.
-**Next: 4 (`cc.Tool`, a declared set of files: she agreed), 5 (child processes, with a watchdog: she agreed).**
+**Next: her review of 4 and 5. Two answers are open:** the default limit (3 crashes in 600 s), and whether `Root::Retry` on a broken kind stays refused (built so).
+**Split:** this role then does the V3 requests 6 to 8 of the plan's section 13. The Verity agent does the step from a snapshot to a `cc` graph (`MakeAssetNode`, `MakeToolNode` and `cc::Ingest`), the variant JSON form, and the plan's section 13 text.
+**For the Verity agent, not sent:** `VerityV1AcceptanceTests.RealChildProcessKills...` can fail rarely under load (once in more than 60 runs). No data is lost. The kill can land after a journaled commit and before its `COMMIT` line. `AdvanceOracleTailIfNeeded` then replays the operations after the last `COMMIT`, and also applies the ones that the host had refused (`SKIP` lines, which the test does not read). Seed `0xc0ffee01`, operations 112 to 115.
+**V2 test still open:** a real encoder kind (the foam chain) on `RunTool`. No shipped kind uses it yet, and no app shows `BrokenKinds()`.
 She is fine with `cc` linking `verity_types` if a request needs it. `foundation` cannot: `verity_types` links it.
 Checked against the code on 2026-12-30, before building:
    - `VerityRefs.hpp` is in `modules/Verity/types` (target `verity_types`), not in `foundation`. `content_compiler` depends on `foundation` only.
@@ -207,6 +210,7 @@ Keys (encoding version 2), recipes, ingestion, several outputs per kind, the exe
   The whole `core` set takes 5 minutes: name only the faults that a change can affect. A name that starts with `t_` in `core` must not compile. Known to pass: `b_order_ignored`, `b_no_wait_at_the_end`.
 - **The laptop has a slow mode** (about five times slower, probably its power profile). `planet_patch_tests` takes 3.5 s in the fast one and 19 s in the slow one. Look at that number before you
   look for a regression.
+- `faults.cmd tools [up to 9 names]`: outside programs (39 faults, nine take about 40 s). A crash or dialog fault only shows with the error mode of a desktop app; the test sets it.
 - `faults_schema.py <temp folder> [names]` (`py -3.13`, 35 s, needs no build): faults in headers that a `static_assert` must find.
 - `lab.ps1 [-Name x] [-Frames n] [-NoBuild] [-Extra ...]`: builds and runs NoiseLab in a window and prints the path of the capture. `lab-stress.ps1 [-Rounds n] [-Edits n]`: random edits beside `ImGuiTest --stress`, and a comparison of the pictures.
 - `lab-files.ps1`: drives a real NoiseLab window with messages: crash, restore, close, save, the shortcuts, the Open dialog (40 s). `units.ps1 [-Only platform_system]`: the small suites at once.

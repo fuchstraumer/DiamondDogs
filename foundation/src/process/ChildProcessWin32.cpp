@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -72,7 +73,8 @@ namespace
     [[nodiscard]] OwnedHandle OpenInheritableNullDevice(DWORD access) noexcept;
     [[nodiscard]] ProcessResult MakeStdin(StdinMode mode, StandardHandles& handles) noexcept;
     [[nodiscard]] ProcessResult MakeOutput(OutputMode mode, DWORD standard_handle, OwnedHandle& child_end, OwnedHandle& parent_end) noexcept;
-    [[nodiscard]] OwnedHandle CreateKillOnCloseJob(uint64_t max_memory_bytes) noexcept;
+    [[nodiscard]] OwnedHandle CreateKillOnCloseJob(const ChildProcessDescription& description) noexcept;
+    [[nodiscard]] bool IsCrashExitCode(DWORD exit_code) noexcept;
     [[nodiscard]] uint64_t PeakMemoryOf(HANDLE job) noexcept;
     [[nodiscard]] bool UsesParentConsole(const ChildProcessDescription& description) noexcept;
     void ReadUntilEnd(HANDLE pipe, CapturedOutput* output) noexcept;
@@ -152,7 +154,7 @@ namespace foundation::process
             return std::unexpected(ProcessResult::PipeFailed);
         }
 
-        OwnedHandle job = CreateKillOnCloseJob(description.MaxMemoryBytes);
+        OwnedHandle job = CreateKillOnCloseJob(description);
 
         if (!job.IsOpen())
         {
@@ -198,6 +200,13 @@ namespace foundation::process
         if (!UsesParentConsole(description))
         {
             flags |= CREATE_NO_WINDOW;
+        }
+
+        // The child inherits the error mode of the process, and not the one of the thread. Without this, a missing DLL opens
+        // a dialog, and the child hangs behind it. We do not restore the mode: another thread can start a child now.
+        if (description.SuppressErrorDialogs)
+        {
+            SetErrorMode(GetErrorMode() | SEM_FAILCRITICALERRORS);
         }
 
         PROCESS_INFORMATION created{};
@@ -316,6 +325,11 @@ namespace foundation::process
         }
     }
 
+    bool ChildProcess::ExitsWithin(std::chrono::milliseconds timeout) const noexcept
+    {
+        return !state || WaitForSingleObject(state->Process.Get(), static_cast<DWORD>(timeout.count())) == WAIT_OBJECT_0;
+    }
+
     std::expected<ChildExit, ProcessResult> ChildProcess::Wait()
     {
         if (!state || state->Waited)
@@ -345,6 +359,7 @@ namespace foundation::process
         ChildExit exit = std::move(state->Exit);
         exit.ExitCode = static_cast<int32_t>(exitCode);
         exit.PeakMemoryBytes = PeakMemoryOf(state->Job.Get());
+        exit.Crashed = IsCrashExitCode(exitCode);
         exit.Terminated = state->TerminateCalled.load(std::memory_order_acquire) && exitCode == k_TerminatedExitCode;
 
         return exit;
@@ -612,7 +627,7 @@ namespace
         return child_end.IsOpen() ? ProcessResult::Success : ProcessResult::PipeFailed;
     }
 
-    OwnedHandle CreateKillOnCloseJob(uint64_t max_memory_bytes) noexcept
+    OwnedHandle CreateKillOnCloseJob(const ChildProcessDescription& description) noexcept
     {
         OwnedHandle job{ CreateJobObjectW(nullptr, nullptr) };
 
@@ -624,10 +639,16 @@ namespace
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
         limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
 
-        if (max_memory_bytes > 0)
+        if (description.MaxMemoryBytes > 0)
         {
             limits.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_JOB_MEMORY;
-            limits.JobMemoryLimit = max_memory_bytes;
+            limits.JobMemoryLimit = description.MaxMemoryBytes;
+        }
+
+        // Windows Error Reporting keeps a crashed process for about 4 seconds
+        if (description.SuppressErrorDialogs)
+        {
+            limits.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION;
         }
 
         if (!SetInformationJobObject(job.Get(), JobObjectExtendedLimitInformation, &limits, sizeof(limits)))
@@ -636,6 +657,15 @@ namespace
         }
 
         return job;
+    }
+
+    bool IsCrashExitCode(DWORD exit_code) noexcept
+    {
+        // 0xC....... is an NTSTATUS error, and 0xE....... an exception of a program, such as an uncaught C++ exception.
+        // exit(-1) is 0xFFFFFFFF, so the top two bits alone are not enough
+        const DWORD severity = exit_code >> 28u;
+
+        return severity == 0xCu || severity == 0xEu;
     }
 
     uint64_t PeakMemoryOf(HANDLE job) noexcept

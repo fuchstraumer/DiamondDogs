@@ -120,6 +120,47 @@ TEST(ChildProcessTest, TheExitCodeComesBack)
     EXPECT_FALSE(exit->Terminated);
 }
 
+TEST(ChildProcessTest, ACrashIsToldFromAnErrorExitAndStillPrintsItsReport)
+{
+    ChildProcessDescription description = HelperDescription({ "crash" }, StdinMode::Empty, OutputMode::Capture);
+    description.SuppressErrorDialogs = true;
+    std::expected<ChildProcess, ProcessResult> crashing = ChildProcess::Start(description);
+    // 0xE06D7363, the code of an uncaught C++ exception
+    description.Arguments = { "exit", "-529697949" };
+    std::expected<ChildProcess, ProcessResult> throwing = ChildProcess::Start(description);
+    // 0xFFFFFFFF looks like an error of the system, and is a common error exit
+    description.Arguments = { "exit", "-1" };
+    std::expected<ChildProcess, ProcessResult> failing = ChildProcess::Start(description);
+    ASSERT_TRUE(crashing.has_value() && throwing.has_value() && failing.has_value());
+
+    const std::expected<ChildExit, ProcessResult> crash = crashing->Wait();
+    const std::expected<ChildExit, ProcessResult> uncaught = throwing->Wait();
+    const std::expected<ChildExit, ProcessResult> error = failing->Wait();
+    ASSERT_TRUE(crash.has_value() && uncaught.has_value() && error.has_value());
+
+    EXPECT_TRUE(crash->Crashed);
+    EXPECT_NE(crash->Stderr.Bytes.find("=== crash: access violation"), std::string::npos) << crash->Stderr.Bytes;
+    EXPECT_TRUE(uncaught->Crashed);
+    EXPECT_FALSE(error->Crashed);
+    EXPECT_EQ(error->ExitCode, -1);
+}
+
+TEST(ChildProcessTest, ExitsWithinWaitsAtMostForTheTimeout)
+{
+    std::expected<ChildProcess, ProcessResult> slow = ChildProcess::Start(HelperDescription({ "sleep", "60" }, StdinMode::Empty, OutputMode::Discard));
+    std::expected<ChildProcess, ProcessResult> quick = ChildProcess::Start(HelperDescription({ "exit", "7" }, StdinMode::Empty, OutputMode::Discard));
+    ASSERT_TRUE(slow.has_value() && quick.has_value());
+
+    EXPECT_FALSE(slow->ExitsWithin(std::chrono::milliseconds{ 20 }));
+    EXPECT_TRUE(quick->ExitsWithin(k_Deadline));
+    slow->Terminate();
+    EXPECT_TRUE(slow->ExitsWithin(k_Deadline));
+
+    const std::expected<ChildExit, ProcessResult> exit = quick->Wait();
+    ASSERT_TRUE(exit.has_value());
+    EXPECT_EQ(exit->ExitCode, 7);
+}
+
 TEST(ChildProcessTest, AnAllocationAboveTheMemoryLimitFailsInTheChild)
 {
     const ChildExit refused = RunWithMemoryLimit({ "allocate", "400" }, 200 * k_Megabyte);

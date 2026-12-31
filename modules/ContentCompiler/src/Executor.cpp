@@ -4,6 +4,7 @@
 #include "ContentDiagnostic.hpp"
 #include "ContentTypes.hpp"
 #include "ExecutorTypes.hpp"
+#include "KindHealth.hpp"
 #include "KindRegistry.hpp"
 #include "MemoryPressure.hpp"
 #include "MemoryQueue.hpp"
@@ -14,6 +15,7 @@
 #include "async/WorkerThreads.hpp"
 #include "containers/SmallVector.hpp"
 #include "system/MemoryInfo.hpp"
+#include "timing/MonotonicClock.hpp"
 #include <algorithm>
 #include <cassert>
 #include <cstddef>
@@ -48,6 +50,7 @@ namespace
     float ProgressOf(const cc::NodeRow& row) noexcept;
     uint64_t MachineRamBytes() noexcept;
     cc::Diagnostic TooMuchRam(std::string_view kind_name, uint64_t stated_bytes, uint64_t machine_bytes);
+    cc::Diagnostic TooManyCrashes(std::string_view kind_name, const cc::ChildProcessRules& rules);
 }
 
 namespace cc
@@ -56,7 +59,7 @@ namespace cc
 
     Executor::Executor(foundation::Scheduler& scheduler, const KindRegistry& registry, RecipeTable& recipes)
         : scheduler{ &scheduler }, registry{ &registry }, recipes{ &recipes },
-          memoryQueue{ std::make_unique<MemoryQueue>() }, machineRamBytes{ MachineRamBytes() },
+          kindHealth(registry.Count() + 1), memoryQueue{ std::make_unique<MemoryQueue>() }, machineRamBytes{ MachineRamBytes() },
           unexplainedLimit{ machineRamBytes / k_UnexplainedPartOfRam }, failures(1)
     {
         assert(registry.IsFrozen() && "Freeze the registry before the executor uses it");
@@ -68,7 +71,7 @@ namespace cc
     Executor::Executor(foundation::Scheduler& scheduler, const KindRegistry& registry, RecipeTable& recipes,
                        GpuSeam gpu)
         : scheduler{ &scheduler }, registry{ &registry }, recipes{ &recipes }, gpu{ gpu },
-          memoryQueue{ std::make_unique<MemoryQueue>() }, machineRamBytes{ MachineRamBytes() },
+          kindHealth(registry.Count() + 1), memoryQueue{ std::make_unique<MemoryQueue>() }, machineRamBytes{ MachineRamBytes() },
           unexplainedLimit{ machineRamBytes / k_UnexplainedPartOfRam }, artifacts{ *gpu.Owner }, failures(1)
     {
         assert(registry.IsFrozen() && "Freeze the registry before the executor uses it");
@@ -120,6 +123,14 @@ namespace cc
         assert(runsStarted == 0 && "give the executor its store before the first run");
 
         store = &artifact_store;
+    }
+
+    void Executor::UseTools(const ToolTable& table, ScratchFolder& scratch_folder)
+    {
+        assert(runsStarted == 0 && "give the executor its tools before the first run");
+
+        tools = &table;
+        scratch = &scratch_folder;
     }
 
     void Executor::Shutdown()
@@ -242,6 +253,33 @@ namespace cc
         unexplainedLimit = bytes;
     }
 
+    std::vector<KindId> Executor::BrokenKinds() const
+    {
+        std::vector<KindId> broken;
+
+        for (size_t kind = 1; kind < kindHealth.size(); ++kind)
+        {
+            if (kindHealth[kind].IsBroken())
+            {
+                broken.push_back(KindId{ static_cast<uint32_t>(kind) });
+            }
+        }
+
+        return broken;
+    }
+
+    void Executor::ResetBrokenKind(KindId kind)
+    {
+        KindHealth& health = kindHealth[kind.Value];
+
+        if (health.IsBroken())
+        {
+            const FailureId refusal = health.Refusal();
+            health.Reset();
+            retry(refusal);
+        }
+    }
+
     const ArtifactTable& Executor::Artifacts() const noexcept
     {
         return artifacts;
@@ -354,6 +392,12 @@ namespace cc
         for (const Root* root : roots)
         {
             isUsed[root->error.Failure.Value] = true;
+        }
+
+        // The next refused row of a broken kind uses the same failure.
+        for (const KindHealth& health : kindHealth)
+        {
+            isUsed[health.Refusal().Value] = true;
         }
 
         for (size_t failure = 0; failure < failures.size(); ++failure)
@@ -638,9 +682,11 @@ namespace cc
     void Executor::complete(RecipeId recipe_id, KindResult result, Context& context)
     {
         const bool wasStopped = result.Status == KindStatus::Stopped && context.SawStopRequest();
+        // A worker refused the run, and the kind was reset before the run ended.
+        const bool wasRefusedTooLate = context.WasRefused() && !healthOf(recipe_id).IsBroken();
 
         // A stopped run can start again, but not without its inputs.
-        if (wasStopped && failedInputOf(recipe_id) == nullptr)
+        if ((wasStopped || wasRefusedTooLate) && failedInputOf(recipe_id) == nullptr)
         {
             completeStopped(recipe_id, context);
             return;
@@ -653,8 +699,12 @@ namespace cc
         // Nobody would report the end of a recorded run without a GPU side.
         const bool isRecorded = result.Status == KindStatus::Recorded && gpu.Owner != nullptr;
 
+        if (context.WasRefused())
+        {
+            code = ContentErrorCode::KindBroken;
+        }
         // Any other status (including Invalid) is treated as a failure.
-        if (!result.Succeeded() && !isRecorded)
+        else if (!result.Succeeded() && !isRecorded)
         {
             code = ContentErrorCode::KindFailed;
         }
@@ -769,10 +819,35 @@ namespace cc
             };
         }
 
+        const FailureId failure = code == ContentErrorCode::KindBroken ? healthOf(recipe).Refusal() : addFailure(problems);
+
+        return ContentError{ .Code = code, .Origin = recipe, .Failure = failure };
+    }
+
+    FailureId Executor::addFailure(std::span<const Diagnostic> problems)
+    {
         const FailureId failure{ static_cast<uint32_t>(failures.size()) };
         failures.emplace_back(problems.begin(), problems.end());
 
-        return ContentError{ .Code = code, .Origin = recipe, .Failure = failure };
+        return failure;
+    }
+
+    KindHealth& Executor::healthOf(RecipeId recipe)
+    {
+        return kindHealth[recipes->Get(recipe).Kind.Value];
+    }
+
+    void Executor::noteChildCrash(RecipeId recipe)
+    {
+        const KindOps& kind = registry->Ops(recipes->Get(recipe).Kind);
+        assert(kind.ChildProcess != nullptr && "RunTool refuses a kind that states no ChildProcess");
+        KindHealth& health = healthOf(recipe);
+
+        if (health.NoteCrash(*kind.ChildProcess, foundation::MonotonicNanoseconds()))
+        {
+            const Diagnostic problem = TooManyCrashes(kind.Name, *kind.ChildProcess);
+            health.Break(addFailure(std::span{ &problem, 1 }));
+        }
     }
 
     const RowFailed* Executor::failedInputOf(RecipeId recipe)
@@ -1440,21 +1515,38 @@ namespace cc
 
         const Recipe& recipe = recipes->Get(recipe_id);
         const KindOps& kind = registry->Ops(recipe.Kind);
-        const RunServices services{ .Gpu = gpu.Batch, .Sources = sources, .Workers = workers };
+        // A recorded input can fail between the start of this run and its first step.
+        const bool hasFailedInput = failedInputOf(recipe_id) != nullptr;
+        const uint64_t statedRamBytes = hasFailedInput ? 0 : memoryNeedOf(recipe_id).RamBytes;
+        const RunServices services
+        {
+            .Gpu = gpu.Batch,
+            .Sources = sources,
+            .Workers = workers,
+            .Tools = tools,
+            .Scratch = scratch,
+            .ChildProcess = kind.ChildProcess,
+            .StatedRamBytes = statedRamBytes,
+            .KindIsBroken = kind.ChildProcess != nullptr ? &healthOf(recipe_id).BrokenFlag() : nullptr,
+        };
         Context context{ static_cast<int32_t>(kind.Outputs.size()), recipe_id, services };
         readyRow.State.Move<RowReady>(RowRunning{ context });
 
-        // A recorded input can fail between the start of this run and its first step.
-        if (failedInputOf(recipe_id) != nullptr)
+        const bool isRefused = healthOf(recipe_id).IsBroken();
+
+        if (hasFailedInput || isRefused)
         {
+            if (isRefused)
+            {
+                context.NoteRefusal();
+            }
+
             memoryQueue->Release(recipe_id);
             complete(recipe_id, KindResult{ .Status = KindStatus::Failed }, context);
             startPendingRetries();
 
             co_return;
         }
-
-        const uint64_t statedRamBytes = memoryNeedOf(recipe_id).RamBytes;
 
         if (statedRamBytes > machineRamBytes)
         {
@@ -1496,6 +1588,11 @@ namespace cc
         if (result.Status != KindStatus::Recorded)
         {
             memoryQueue->Release(recipe_id);
+        }
+
+        if (context.SawChildCrash())
+        {
+            noteChildCrash(recipe_id);
         }
 
         complete(recipe_id, result, context);
@@ -1832,6 +1929,17 @@ namespace
             .Message = std::format("a run of \"{}\" needs {:.1f} GB of RAM, and this machine has {:.1f} GB", kind_name,
                                    static_cast<double>(stated_bytes) / k_BytesPerGigabyte,
                                    static_cast<double>(machine_bytes) / k_BytesPerGigabyte),
+        };
+    }
+
+    cc::Diagnostic TooManyCrashes(std::string_view kind_name, const cc::ChildProcessRules& rules)
+    {
+        return cc::Diagnostic
+        {
+            .Level = cc::Severity::Error,
+            .Code = cc::DiagnosticCode::KindBroken,
+            .Message = std::format("\"{}\" does not start again until it is reset: its program crashed or hung {} times "
+                                   "within {} seconds", kind_name, rules.MaxCrashes, rules.CrashWindowSeconds),
         };
     }
 }
