@@ -36,7 +36,6 @@ struct CommitNotification
 };
 
 using CommitListenerFn = void (*)(void* user_data, const CommitNotification& notification);
-using RunInCommitterFn = Proposal (*)(void* user_data, const Snapshot& latest);
 using WatchWakeFn = void (*)(void* user_data, Revision triggered_revision);
 
 /** @brief Single-writer reactor thread that serializes proposals, validates invariants,
@@ -73,12 +72,6 @@ public:
     /** @brief Submits a proposal for Kung-Robinson read-set check, apply, validate, and commit. */
     [[nodiscard]] CommitResult Submit(Proposal proposal);
 
-    /** @brief Runs builder atomically against the latest snapshot on the committer thread to prevent starvation. */
-    [[nodiscard]] CommitResult SubmitRunInCommitter(ProposerId proposer,
-                                                    RunInCommitterFn builder,
-                                                    void* user_data,
-                                                    int32_t prior_retries);
-
     /** @brief Undoes the most recent committed mutation by proposer if touched objects have not moved. */
     [[nodiscard]] CommitResult Undo(const ProposerId& proposer);
 
@@ -102,7 +95,6 @@ private:
         Invalid = 0,
         Shutdown,
         SubmitProposal,
-        RunInCommitter,
         Undo,
         Redo,
         WaitForChange,
@@ -115,9 +107,7 @@ private:
         MessageKind Kind{ MessageKind::Shutdown };
         Proposal PendingProposal;
         ProposerId Proposer;
-        RunInCommitterFn Builder{ nullptr };
         void* UserData{ nullptr };
-        int32_t PriorRetries{ 0 };
         std::vector<ReadSetEntry> WatchSet;
         WatchWakeFn WakeCallback{ nullptr };
         CommitResult Result;
@@ -126,11 +116,20 @@ private:
         bool HeapAllocated{ false };
     };
 
+    struct UndoObjectExpectation
+    {
+        AssetId Asset{};
+        ObjectId Object{};
+        Revision PreRevision{};
+        Revision ExpectedRevision{};
+    };
+
     struct UndoEntry
     {
         Revision CommittedRevision{};
         std::string Description;
         std::vector<MutationRecord> Mutations;
+        std::vector<UndoObjectExpectation> Expectations;
     };
 
     struct ProposerUndoStack
@@ -154,7 +153,6 @@ private:
     void runLoop();
     void processMessage(CommitterMessage& message);
     void handleSubmit(CommitterMessage& message);
-    void handleRunInCommitter(CommitterMessage& message);
     void handleUndoOrRedo(CommitterMessage& message, bool is_redo);
     void handleSyncWait(CommitterMessage& message);
     void handleAsyncWait(CommitterMessage* message);
@@ -172,10 +170,14 @@ private:
                                                std::span<const AssetId> deleted_assets) const noexcept;
     [[nodiscard]] std::vector<StaleObject> checkReadSet(const Snapshot& current,
                                                         std::span<const ReadSetEntry> read_set) const;
+    [[nodiscard]] std::vector<UndoObjectExpectation> buildUndoExpectations(
+        const Snapshot& pre_snapshot,
+        std::span<const MutationRecord> mutations,
+        Revision committed_revision) const;
     [[nodiscard]] CommitResult applyAndPublish(ProposalMachine& machine,
                                                const Proposal& proposal,
-                                               bool run_in_committer,
-                                               bool record_undo);
+                                               bool record_undo,
+                                               std::vector<UndoObjectExpectation>* out_expectations);
     void signalMessageDone(CommitterMessage& message) noexcept;
 
     const TypeRegistry& registry;

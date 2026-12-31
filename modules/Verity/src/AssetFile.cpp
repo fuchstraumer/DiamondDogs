@@ -4,7 +4,6 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <nlohmann/json.hpp>
@@ -201,9 +200,10 @@ namespace
     {
         char buffer[64];
         const std::to_chars_result converted = std::to_chars(buffer, buffer + sizeof(buffer) - 1, value);
-        *converted.ptr = '\0';
+        double parsed = 0.0;
+        (void)std::from_chars(buffer, converted.ptr, parsed);
 
-        return std::strtod(buffer, nullptr);
+        return parsed;
     }
 
     // ---- field access ----
@@ -769,7 +769,16 @@ namespace
         case TypeKind::Float32:
             if (json.is_number())
             {
-                *static_cast<float*>(out) = static_cast<float>(json.get<double>());
+                const double val = json.get<double>();
+                const double maxFloat = static_cast<double>(std::numeric_limits<float>::max());
+
+                if (!std::isfinite(val) || std::abs(val) > maxFloat)
+                {
+                    Reject(context, path, "A float value is out of range for float32.");
+                    return;
+                }
+
+                *static_cast<float*>(out) = static_cast<float>(val);
             }
             else
             {

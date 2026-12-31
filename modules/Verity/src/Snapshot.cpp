@@ -2,7 +2,6 @@
 #include <blake3.h>
 #include <algorithm>
 #include <cassert>
-#include <cstddef>
 #include <utility>
 
 namespace vy
@@ -94,10 +93,10 @@ std::optional<ObjectRevisionInfo> Snapshot::RevisionOf(const AssetId& asset_id,
 }
 
 SnapshotHandle::SnapshotHandle(EpochReclaimer* _reclaimer,
-                               int32_t slot_index,
+                               ReaderSlot* _slot,
                                const Snapshot* _snapshot) noexcept :
     reclaimer{ _reclaimer },
-    slotIndex{ slot_index },
+    slot{ _slot },
     snapshot{ _snapshot }
 {
 }
@@ -109,11 +108,11 @@ SnapshotHandle::~SnapshotHandle() noexcept
 
 SnapshotHandle::SnapshotHandle(SnapshotHandle&& other) noexcept :
     reclaimer{ other.reclaimer },
-    slotIndex{ other.slotIndex },
+    slot{ other.slot },
     snapshot{ other.snapshot }
 {
     other.reclaimer = nullptr;
-    other.slotIndex = -1;
+    other.slot = nullptr;
     other.snapshot = nullptr;
 }
 
@@ -123,10 +122,10 @@ SnapshotHandle& SnapshotHandle::operator=(SnapshotHandle&& other) noexcept
     {
         Reset();
         reclaimer = other.reclaimer;
-        slotIndex = other.slotIndex;
+        slot = other.slot;
         snapshot = other.snapshot;
         other.reclaimer = nullptr;
-        other.slotIndex = -1;
+        other.slot = nullptr;
         other.snapshot = nullptr;
     }
 
@@ -135,13 +134,13 @@ SnapshotHandle& SnapshotHandle::operator=(SnapshotHandle&& other) noexcept
 
 void SnapshotHandle::Reset() noexcept
 {
-    if (reclaimer != nullptr && slotIndex >= 0)
+    if (reclaimer != nullptr && slot != nullptr)
     {
-        reclaimer->ReleaseSlot(slotIndex);
+        reclaimer->ReleaseSlot(slot);
     }
 
     reclaimer = nullptr;
-    slotIndex = -1;
+    slot = nullptr;
     snapshot = nullptr;
 }
 
@@ -193,7 +192,7 @@ SnapshotStore::~SnapshotStore()
 
 SnapshotHandle SnapshotStore::Read() const noexcept
 {
-    const int32_t slot = reclaimer.AcquireSlot();
+    ReaderSlot* slot = reclaimer.AcquireSlot();
     // Pin an atomic epoch integer before reading currentRoot so no pointer is dereferenced unpinned.
     const uint64_t epoch = globalEpoch.load(std::memory_order_acquire);
     reclaimer.PinEpoch(slot, epoch);

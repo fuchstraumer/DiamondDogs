@@ -536,6 +536,7 @@ IndexResult AssetIndex::ApplyBatch(std::span<const IndexedAssetUpdate> updates,
         Statement deleteBlobOwners;
         Statement deletePrototypes;
         Statement deleteProblems;
+        Statement deleteProjectProblems;
 
         Statement insertBlob;
         Statement insertAsset;
@@ -553,6 +554,7 @@ IndexResult AssetIndex::ApplyBatch(std::span<const IndexedAssetUpdate> updates,
             deleteBlobOwners.Prepare(db, "DELETE FROM blob_owners WHERE asset_id = ?;") &&
             deletePrototypes.Prepare(db, "DELETE FROM prototypes WHERE asset_id = ?;") &&
             deleteProblems.Prepare(db, "DELETE FROM problems WHERE asset_id = ?;") &&
+            deleteProjectProblems.Prepare(db, "DELETE FROM problems WHERE asset_id = '';") &&
             insertBlob.Prepare(db, "INSERT OR IGNORE INTO blobs(digest, size) VALUES(?, ?);") &&
             insertAsset.Prepare(
                 db,
@@ -619,6 +621,20 @@ IndexResult AssetIndex::ApplyBatch(std::span<const IndexedAssetUpdate> updates,
 
             return IndexResult{ .Status = IndexStatus::Ok, .Message = {} };
         };
+
+        if (batchResult.Succeeded())
+        {
+            StatementRunGuard runGuard{ deleteProjectProblems };
+
+            if (sqlite3_step(deleteProjectProblems.Get()) != SQLITE_DONE)
+            {
+                batchResult = IndexResult
+                {
+                    .Status = IndexStatus::SqlError,
+                    .Message = "Failed to delete project-wide problem rows: " + SqliteErrorMessage(db),
+                };
+            }
+        }
 
         if (batchResult.Succeeded())
         {
@@ -831,6 +847,7 @@ IndexResult AssetIndex::ApplyBatch(std::span<const IndexedAssetUpdate> updates,
         deleteBlobOwners.Finalize();
         deletePrototypes.Finalize();
         deleteProblems.Finalize();
+        deleteProjectProblems.Finalize();
         insertBlob.Finalize();
         insertAsset.Finalize();
         insertRef.Finalize();

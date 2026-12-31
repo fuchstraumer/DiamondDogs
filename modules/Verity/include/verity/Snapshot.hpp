@@ -74,7 +74,7 @@ class SnapshotHandle
 {
 public:
     SnapshotHandle() noexcept = default;
-    SnapshotHandle(EpochReclaimer* _reclaimer, int32_t slot_index, const Snapshot* _snapshot) noexcept;
+    SnapshotHandle(EpochReclaimer* _reclaimer, ReaderSlot* _slot, const Snapshot* _snapshot) noexcept;
     ~SnapshotHandle() noexcept;
 
     SnapshotHandle(const SnapshotHandle&) = delete;
@@ -92,7 +92,7 @@ public:
 
 private:
     EpochReclaimer* reclaimer{ nullptr };
-    int32_t slotIndex{ -1 };
+    ReaderSlot* slot{ nullptr };
     const Snapshot* snapshot{ nullptr };
 };
 

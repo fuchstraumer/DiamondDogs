@@ -744,3 +744,35 @@ TEST_F(PrototypeFlattenTest, PreviewOverlayOnBasePrototypeFlowsToChildWithoutMut
     ASSERT_TRUE(restored.Succeeded());
     EXPECT_EQ(restored.CookDataJson, baseline.CookDataJson);
 }
+
+TEST_F(PrototypeFlattenTest, FlattenAssetFailsWhenEffectiveEdgeDiagnosticsContainError)
+{
+    auto badRefAsset = MakeAsset(IdOf(k_ChildUuid),
+                                 "flattentest.Material",
+                                 "BadRef",
+                                 "mat/bad-ref",
+                                 std::nullopt,
+                                 R"({"Title":"BadRef","BaseRef":{"ref":{"id":"not-a-uuid"}}})");
+
+    auto badBlobAsset = MakeAsset(IdOf(k_OtherChildUuid),
+                                  "flattentest.Material",
+                                  "BadBlob",
+                                  "mat/bad-blob",
+                                  std::nullopt,
+                                  R"({"Title":"BadBlob","MaskBlob":{"blob":{"digest":"short","size":12}}})");
+
+    vy::Snapshot snapshot;
+    snapshot.Assets[IdOf(k_ChildUuid)] = badRefAsset.get();
+    snapshot.Assets[IdOf(k_OtherChildUuid)] = badBlobAsset.get();
+
+    const vy::FlattenedAssetResult badRefResult = vy::FlattenAsset(snapshot, IdOf(k_ChildUuid), registry);
+    EXPECT_FALSE(badRefResult.Succeeded());
+    EXPECT_EQ(badRefResult.Code, vy::VerityCode::ParseError);
+    EXPECT_FALSE(badRefResult.Diagnostics.empty());
+
+    const vy::FlattenedAssetResult badBlobResult =
+        vy::FlattenAsset(snapshot, IdOf(k_OtherChildUuid), registry);
+    EXPECT_FALSE(badBlobResult.Succeeded());
+    EXPECT_EQ(badBlobResult.Code, vy::VerityCode::ParseError);
+    EXPECT_FALSE(badBlobResult.Diagnostics.empty());
+}

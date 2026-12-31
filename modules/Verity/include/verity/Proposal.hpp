@@ -227,13 +227,8 @@ struct StateInvalid
     std::vector<VerityDiagnostic> Diagnostics;
 };
 
-struct StateRunInCommitter
-{
-    int32_t RetryCount{ 0 };
-};
-
 using ProposalState =
-    std::variant<StateSubmitted, StateApplied, StateStale, StateCommitted, StateInvalid, StateRunInCommitter>;
+    std::variant<StateSubmitted, StateApplied, StateStale, StateCommitted, StateInvalid>;
 
 // Compile-time transition table. A move that is not listed fails to compile.
 template<typename From, typename To>
@@ -245,11 +240,8 @@ template<> inline constexpr bool k_IsLegalMove<StateSubmitted, StateStale>{ true
 // An applied proposal passes the validators, or fails them.
 template<> inline constexpr bool k_IsLegalMove<StateApplied, StateCommitted>{ true };
 template<> inline constexpr bool k_IsLegalMove<StateApplied, StateInvalid>{ true };
-// A stale proposal is rebuilt and submitted again, or runs inside the committer to get a final answer.
+// A stale proposal is rebuilt and submitted again.
 template<> inline constexpr bool k_IsLegalMove<StateStale, StateSubmitted>{ true };
-template<> inline constexpr bool k_IsLegalMove<StateStale, StateRunInCommitter>{ true };
-template<> inline constexpr bool k_IsLegalMove<StateRunInCommitter, StateCommitted>{ true };
-template<> inline constexpr bool k_IsLegalMove<StateRunInCommitter, StateInvalid>{ true };
 
 /** @brief Exactly one state of a proposal. Only Move() changes which one. */
 class ProposalMachine

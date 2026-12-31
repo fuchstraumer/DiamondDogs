@@ -740,3 +740,48 @@ TEST_F(AssetFileTest, EnumVariantMatchesFoundationStrictDecode)
     ASSERT_TRUE(std::holds_alternative<assettest::Mode>(fromFoundation.Shape));
     EXPECT_EQ(std::get<assettest::Mode>(fromFoundation.Shape), assettest::Mode::Slow);
 }
+
+TEST_F(AssetFileTest, DecodeRejectsOutOfRangeFloat32)
+{
+    const foundation::reflect::TypeInfo& info = foundation::reflect::GetTypeInfo<assettest::Sample>();
+
+    for (const std::string_view json : { std::string_view{ R"({"Gain":1e100})" },
+                                         std::string_view{ R"({"Gain":-1e100})" } })
+    {
+        assettest::Sample decoded{};
+        std::vector<vy::AssetRefRecord> refs;
+        std::vector<vy::BlobRef> blobs;
+        std::vector<vy::VerityDiagnostic> diagnostics;
+        const vy::VerityCode code =
+            vy::DecodeTypedDataErased(info, &decoded, json, refs, blobs, diagnostics);
+
+        EXPECT_EQ(code, vy::VerityCode::ParseError);
+        ASSERT_FALSE(diagnostics.empty());
+        EXPECT_EQ(diagnostics[0].Path, "Gain");
+    }
+}
+
+TEST_F(AssetFileTest, Float32RoundTripsCleanly)
+{
+    const foundation::reflect::TypeInfo& info = foundation::reflect::GetTypeInfo<assettest::Sample>();
+    const std::array<float, 5> values{ 0.1f, 3.1415927f, -42.5f, 1e-30f, 0.0f };
+
+    for (const float value : values)
+    {
+        assettest::Sample source{};
+        source.Gain = value;
+
+        const vy::EncodeDataResult encoded = vy::EncodeTypedDataErased(info, &source);
+        ASSERT_TRUE(encoded.Succeeded());
+
+        assettest::Sample decoded{};
+        std::vector<vy::AssetRefRecord> refs;
+        std::vector<vy::BlobRef> blobs;
+        std::vector<vy::VerityDiagnostic> diagnostics;
+        const vy::VerityCode code =
+            vy::DecodeTypedDataErased(info, &decoded, encoded.DataJson, refs, blobs, diagnostics);
+
+        ASSERT_EQ(code, vy::VerityCode::Success);
+        EXPECT_EQ(decoded.Gain, value);
+    }
+}

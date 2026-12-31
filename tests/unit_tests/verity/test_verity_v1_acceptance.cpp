@@ -834,41 +834,47 @@ TEST(VerityV1AcceptanceTests, ConcurrentThreeProposerContentionMatchesInvariants
                     sharedIds[static_cast<size_t>(rng.NextInt(0, k_SharedAssetCount - 1))];
                 const int32_t delta = 1;
 
-                const vy::CommitResult res = proposer.Commit([&](const vy::Snapshot& snap) -> vy::Proposal
+                vy::CommitResult res{};
+
+                do
                 {
-                    vy::Proposal prop;
-                    prop.Proposer = threadProposers[t];
-                    prop.Description = "inc";
-
-                    const vy::AssetSnapshot* found = snap.Find(target);
-                    int32_t currentVal = 0;
-
-                    if (found != nullptr)
+                    res = proposer.Commit([&](const vy::Snapshot& snap) -> vy::Proposal
                     {
-                        prop.ReadSet.push_back(vy::ReadSetEntry
+                        vy::Proposal prop;
+                        prop.Proposer = threadProposers[t];
+                        prop.Description = "inc";
+
+                        const vy::AssetSnapshot* found = snap.Find(target);
+                        int32_t currentVal = 0;
+
+                        if (found != nullptr)
+                        {
+                            prop.ReadSet.push_back(vy::ReadSetEntry
+                            {
+                                .Asset = target,
+                                .Object = vy::ObjectId{ 0 },
+                                .ReadRevision = found->AssetRevision,
+                            });
+                            const nlohmann::json parsed =
+                                nlohmann::json::parse(found->Document.DataJson, nullptr, false);
+
+                            if (!parsed.is_discarded() && parsed.contains("Value"))
+                            {
+                                currentVal = parsed["Value"].get<int32_t>();
+                            }
+                        }
+
+                        prop.Ops.push_back(vy::OpSetField
                         {
                             .Asset = target,
                             .Object = vy::ObjectId{ 0 },
-                            .ReadRevision = found->AssetRevision,
+                            .FieldPath = "Value",
+                            .ValueJson = vy::MakeIntJson(currentVal + delta),
                         });
-                        const nlohmann::json parsed =
-                            nlohmann::json::parse(found->Document.DataJson, nullptr, false);
-
-                        if (!parsed.is_discarded() && parsed.contains("Value"))
-                        {
-                            currentVal = parsed["Value"].get<int32_t>();
-                        }
-                    }
-
-                    prop.Ops.push_back(vy::OpSetField
-                    {
-                        .Asset = target,
-                        .Object = vy::ObjectId{ 0 },
-                        .FieldPath = "Value",
-                        .ValueJson = vy::MakeIntJson(currentVal + delta),
+                        return prop;
                     });
-                    return prop;
-                });
+                }
+                while (res.Status == vy::CommitStatus::Stale);
 
                 if (res.Succeeded())
                 {

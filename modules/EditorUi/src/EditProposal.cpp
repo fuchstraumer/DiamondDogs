@@ -7,6 +7,7 @@
 #include <iterator>
 #include <span>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <variant>
 
@@ -169,9 +170,23 @@ namespace
                              void* root_object,
                              const dd::ui::EditProposal& proposal)
     {
+        if (std::holds_alternative<std::monostate>(proposal.Value))
+        {
+            return false;
+        }
+
         const auto toScalarView = [](const auto& owned) -> foundation::reflect::ScalarValue
         {
-            return owned;
+            using T = std::decay_t<decltype(owned)>;
+
+            if constexpr (std::is_same_v<T, std::monostate>)
+            {
+                return false;
+            }
+            else
+            {
+                return owned;
+            }
         };
 
         const foundation::reflect::ScalarValue scalar = std::visit(toScalarView, proposal.Value);

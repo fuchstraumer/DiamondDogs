@@ -409,3 +409,46 @@ TEST_F(AssetIndexTest, HandlesDuplicateIdsAndMalformedFilesWithoutCrashing)
     EXPECT_TRUE(sawDuplicate);
     EXPECT_TRUE(sawParseError);
 }
+
+TEST_F(AssetIndexTest, ApplyBatchClearsProjectWideProblems)
+{
+    const vy::AssetId nodeId = vy::GenerateAssetId();
+    const vy::AssetId missingTargetId = vy::GenerateAssetId();
+
+    vy::AssetHeader nodeHeader{};
+    nodeHeader.Type = "test.IndexNode";
+    nodeHeader.Id = nodeId;
+    nodeHeader.Name = "Dangling";
+
+    IndexNode nodeValue{};
+    nodeValue.Source = vy::Ref<IndexTarget>{ .Id = missingTargetId, .PathHint = "missing/target", .Object = {} };
+
+    WriteAsset("ok", "dangling", "node", nodeHeader, nodeValue);
+
+    vy::AssetIndex index;
+    ASSERT_TRUE(index.Open(projectRoot / ".vy" / "index.sqlite").Succeeded());
+    ASSERT_TRUE(index.Rebuild(projectRoot, registry).Succeeded());
+
+    const std::vector<vy::IndexedProblem> beforeProblems = index.Problems();
+    bool sawProjectWide = false;
+
+    for (const vy::IndexedProblem& problem : beforeProblems)
+    {
+        if (!problem.Id.IsValid())
+        {
+            sawProjectWide = true;
+        }
+    }
+
+    ASSERT_TRUE(sawProjectWide);
+
+    const std::array<vy::AssetId, 1> deleted{ missingTargetId };
+    ASSERT_TRUE(index.ApplyBatch({}, deleted).Succeeded());
+
+    const std::vector<vy::IndexedProblem> afterProblems = index.Problems();
+
+    for (const vy::IndexedProblem& problem : afterProblems)
+    {
+        EXPECT_TRUE(problem.Id.IsValid()) << "Expected project-wide problem rows (asset_id = '') to be cleared.";
+    }
+}

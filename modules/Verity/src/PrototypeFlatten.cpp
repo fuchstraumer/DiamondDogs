@@ -312,6 +312,15 @@ FlattenedAssetResult FlattenAsset(const Snapshot& snapshot,
     result.FlattenedDataJson = detail::FormatCompactJson(merged);
     result.Code = VerityCode::Success;
 
+    for (const VerityDiagnostic& diagnostic : result.Diagnostics)
+    {
+        if (diagnostic.Severity == DiagnosticSeverity::Error)
+        {
+            result.Code = diagnostic.Code;
+            break;
+        }
+    }
+
     return result;
 }
 

@@ -39,7 +39,11 @@ namespace
         {
             using T = std::decay_t<decltype(typed)>;
 
-            if constexpr (std::is_same_v<T, bool>)
+            if constexpr (std::is_same_v<T, std::monostate>)
+            {
+                return std::nullopt;
+            }
+            else if constexpr (std::is_same_v<T, bool>)
             {
                 return MakeBoolJson(typed);
             }
@@ -77,6 +81,14 @@ namespace
     {
     case dd::ui::ProposalOp::SetScalar:
     {
+        if (std::holds_alternative<std::monostate>(proposal.Value))
+        {
+            out_error = MakeInvalidResult(VerityCode::InvalidOperation,
+                                          proposal.Path,
+                                          "Scalar proposal has no value.");
+            return std::nullopt;
+        }
+
         std::optional<std::string> valueJson = OwnedScalarToJson(proposal.Value);
 
         if (!valueJson.has_value())
@@ -115,14 +127,21 @@ namespace
     }
     case dd::ui::ProposalOp::EmplaceOptional:
     {
-        std::optional<std::string> valueJson = OwnedScalarToJson(proposal.Value);
+        std::string valueJson;
 
-        if (!valueJson.has_value())
+        if (!std::holds_alternative<std::monostate>(proposal.Value))
         {
-            out_error = MakeInvalidResult(VerityCode::NonFiniteNumber,
-                                          proposal.Path,
-                                          "Optional value is NaN or infinite.");
-            return std::nullopt;
+            std::optional<std::string> converted = OwnedScalarToJson(proposal.Value);
+
+            if (!converted.has_value())
+            {
+                out_error = MakeInvalidResult(VerityCode::NonFiniteNumber,
+                                              proposal.Path,
+                                              "Optional value is NaN or infinite.");
+                return std::nullopt;
+            }
+
+            valueJson = std::move(*converted);
         }
 
         return OpEmplaceOptional
@@ -130,7 +149,7 @@ namespace
             .Asset = asset_id,
             .Object = object_id,
             .FieldPath = proposal.Path,
-            .ValueJson = std::move(*valueJson),
+            .ValueJson = std::move(valueJson),
         };
     }
     case dd::ui::ProposalOp::ResetOptional:
@@ -150,14 +169,21 @@ namespace
             return std::nullopt;
         }
 
-        std::optional<std::string> valueJson = OwnedScalarToJson(proposal.Value);
+        std::string valueJson;
 
-        if (!valueJson.has_value())
+        if (!std::holds_alternative<std::monostate>(proposal.Value))
         {
-            out_error = MakeInvalidResult(VerityCode::NonFiniteNumber,
-                                          proposal.Path,
-                                          "Variant value is NaN or infinite.");
-            return std::nullopt;
+            std::optional<std::string> converted = OwnedScalarToJson(proposal.Value);
+
+            if (!converted.has_value())
+            {
+                out_error = MakeInvalidResult(VerityCode::NonFiniteNumber,
+                                              proposal.Path,
+                                              "Variant value is NaN or infinite.");
+                return std::nullopt;
+            }
+
+            valueJson = std::move(*converted);
         }
 
         return OpSetVariantIndex
@@ -166,7 +192,7 @@ namespace
             .Object = object_id,
             .FieldPath = proposal.Path,
             .VariantIndex = static_cast<int32_t>(proposal.IntArgument),
-            .ValueJson = std::move(*valueJson),
+            .ValueJson = std::move(valueJson),
         };
     }
     case dd::ui::ProposalOp::Invalid:

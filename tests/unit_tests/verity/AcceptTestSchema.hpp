@@ -267,11 +267,19 @@ struct OracleAsset
     }
 };
 
+struct OracleUndoExpectation
+{
+    vy::AssetId Asset{};
+    vy::ObjectId Object{};
+    vy::Revision PreRevision{};
+    vy::Revision ExpectedRevision{};
+};
+
 struct OracleUndoEntry
 {
     vy::Revision CommittedRevision{};
     std::vector<vy::ProposalOp> InverseOps;
-    std::vector<vy::ReadSetEntry> ReadSet;
+    std::vector<OracleUndoExpectation> Expectations;
 };
 
 struct OracleUndoStack
@@ -407,16 +415,22 @@ public:
             }
         }
 
+        std::vector<OracleUndoExpectation> undoExpectations;
+
+        if (record_undo)
+        {
+            undoExpectations = buildUndoExpectations(Assets, inverseOps, nextRev);
+        }
+
         Assets = std::move(working);
         CurrentRevision = nextRev;
 
         if (record_undo)
         {
             OracleUndoStack& stack = UndoStacks[ProposerKey(proposal.Proposer)];
-            std::vector<vy::ReadSetEntry> undoReadSet = buildUndoReadSet(inverseOps, nextRev);
             std::reverse(inverseOps.begin(), inverseOps.end());
             stack.Undo.push_back(
-                OracleUndoEntry{ nextRev, std::move(inverseOps), std::move(undoReadSet) });
+                OracleUndoEntry{ nextRev, std::move(inverseOps), std::move(undoExpectations) });
             stack.Redo.clear();
         }
 
@@ -432,51 +446,7 @@ public:
             return false;
         }
 
-        const OracleUndoEntry entry = stackIt->second.Undo.back();
-
-        if (!checkReadSet(entry.ReadSet))
-        {
-            return false;
-        }
-
-        const vy::Revision nextRev{ CurrentRevision.Value + 1u };
-        std::map<vy::AssetId, OracleAsset> working = Assets;
-        std::vector<vy::ProposalOp> redoOps;
-        redoOps.reserve(entry.InverseOps.size());
-
-        for (const vy::ProposalOp& op : entry.InverseOps)
-        {
-            vy::ProposalOp redoOp{};
-
-            if (!applySingleOp(working, op, nextRev, proposer, redoOp))
-            {
-                return false;
-            }
-
-            redoOps.push_back(std::move(redoOp));
-        }
-
-        for (auto& [id, asset] : working)
-        {
-            if (asset.AssetRevision.Value == nextRev.Value)
-            {
-                asset.RefreshCanonical();
-
-                if (asset.CanonicalJson.empty())
-                {
-                    return false;
-                }
-            }
-        }
-
-        Assets = std::move(working);
-        CurrentRevision = nextRev;
-        stackIt->second.Undo.pop_back();
-        std::vector<vy::ReadSetEntry> redoReadSet = buildUndoReadSet(redoOps, nextRev);
-        std::reverse(redoOps.begin(), redoOps.end());
-        stackIt->second.Redo.push_back(
-            OracleUndoEntry{ nextRev, std::move(redoOps), std::move(redoReadSet) });
-        return true;
+        return applyUndoOrRedo(proposer, stackIt->second.Undo, stackIt->second.Redo);
     }
 
     [[nodiscard]] bool Redo(const vy::ProposerId& proposer)
@@ -488,28 +458,36 @@ public:
             return false;
         }
 
-        const OracleUndoEntry entry = stackIt->second.Redo.back();
+        return applyUndoOrRedo(proposer, stackIt->second.Redo, stackIt->second.Undo);
+    }
 
-        if (!checkReadSet(entry.ReadSet))
+private:
+    [[nodiscard]] bool applyUndoOrRedo(const vy::ProposerId& proposer,
+                                       std::vector<OracleUndoEntry>& source,
+                                       std::vector<OracleUndoEntry>& target)
+    {
+        const OracleUndoEntry& entry = source.back();
+
+        if (!checkExpectations(entry.Expectations))
         {
             return false;
         }
 
         const vy::Revision nextRev{ CurrentRevision.Value + 1u };
         std::map<vy::AssetId, OracleAsset> working = Assets;
-        std::vector<vy::ProposalOp> undoOps;
-        undoOps.reserve(entry.InverseOps.size());
+        std::vector<vy::ProposalOp> reverseOps;
+        reverseOps.reserve(entry.InverseOps.size());
 
         for (const vy::ProposalOp& op : entry.InverseOps)
         {
-            vy::ProposalOp undoOp{};
+            vy::ProposalOp reverseOp{};
 
-            if (!applySingleOp(working, op, nextRev, proposer, undoOp))
+            if (!applySingleOp(working, op, nextRev, proposer, reverseOp))
             {
                 return false;
             }
 
-            undoOps.push_back(std::move(undoOp));
+            reverseOps.push_back(std::move(reverseOp));
         }
 
         for (auto& [id, asset] : working)
@@ -525,17 +503,37 @@ public:
             }
         }
 
+        std::vector<OracleUndoExpectation> newExpectations =
+            buildUndoExpectations(Assets, reverseOps, nextRev);
+        std::vector<OracleUndoExpectation> poppedExpectations = entry.Expectations;
+
         Assets = std::move(working);
         CurrentRevision = nextRev;
-        stackIt->second.Redo.pop_back();
-        std::vector<vy::ReadSetEntry> undoReadSet = buildUndoReadSet(undoOps, nextRev);
-        std::reverse(undoOps.begin(), undoOps.end());
-        stackIt->second.Undo.push_back(
-            OracleUndoEntry{ nextRev, std::move(undoOps), std::move(undoReadSet) });
+        source.pop_back();
+        advanceOlderExpectations(source, poppedExpectations, newExpectations, nextRev);
+        std::reverse(reverseOps.begin(), reverseOps.end());
+        target.push_back(OracleUndoEntry{ nextRev, std::move(reverseOps), std::move(newExpectations) });
         return true;
     }
 
-private:
+    [[nodiscard]] bool checkExpectations(const std::vector<OracleUndoExpectation>& expectations) const noexcept
+    {
+        std::vector<vy::ReadSetEntry> readSet;
+        readSet.reserve(expectations.size());
+
+        for (const OracleUndoExpectation& exp : expectations)
+        {
+            readSet.push_back(vy::ReadSetEntry
+            {
+                .Asset = exp.Asset,
+                .Object = exp.Object,
+                .ReadRevision = exp.ExpectedRevision,
+            });
+        }
+
+        return checkReadSet(readSet);
+    }
+
     [[nodiscard]] bool checkReadSet(const std::vector<vy::ReadSetEntry>& read_set) const noexcept
     {
         for (const vy::ReadSetEntry& entry : read_set)
@@ -572,77 +570,146 @@ private:
         return true;
     }
 
-    static void appendUniqueReadSetEntry(std::vector<vy::ReadSetEntry>& read_set,
-                                         const vy::AssetId& asset,
-                                         vy::ObjectId object,
-                                         vy::Revision expected_revision)
+    [[nodiscard]] static vy::Revision revisionOf(const std::map<vy::AssetId, OracleAsset>& assets,
+                                                 const vy::AssetId& asset,
+                                                 vy::ObjectId object) noexcept
     {
-        for (const vy::ReadSetEntry& existing : read_set)
+        const auto assetIt = assets.find(asset);
+
+        if (assetIt == assets.end())
+        {
+            return vy::Revision{ 0 };
+        }
+
+        if (object.IsValid())
+        {
+            const auto objRevIt = assetIt->second.ObjectRevisions.find(object.Value);
+            return objRevIt != assetIt->second.ObjectRevisions.end() ? objRevIt->second.Rev : vy::Revision{ 0 };
+        }
+
+        return assetIt->second.AssetRevision;
+    }
+
+    static void upsertUndoExpectation(std::vector<OracleUndoExpectation>& expectations,
+                                      const std::map<vy::AssetId, OracleAsset>& pre_assets,
+                                      const vy::AssetId& asset,
+                                      vy::ObjectId object,
+                                      vy::Revision expected_revision)
+    {
+        for (OracleUndoExpectation& existing : expectations)
         {
             if (existing.Asset == asset && existing.Object == object)
             {
+                existing.ExpectedRevision = expected_revision;
                 return;
             }
         }
 
-        read_set.push_back(vy::ReadSetEntry
+        expectations.push_back(OracleUndoExpectation
         {
             .Asset = asset,
             .Object = object,
-            .ReadRevision = expected_revision,
+            .PreRevision = revisionOf(pre_assets, asset, object),
+            .ExpectedRevision = expected_revision,
         });
     }
 
-    static std::vector<vy::ReadSetEntry> buildUndoReadSet(const std::vector<vy::ProposalOp>& inverse_ops,
-                                                          vy::Revision committed_rev)
+    static std::vector<OracleUndoExpectation> buildUndoExpectations(
+        const std::map<vy::AssetId, OracleAsset>& pre_assets,
+        const std::vector<vy::ProposalOp>& inverse_ops,
+        vy::Revision committed_rev)
     {
-        // Mirrors Committer::handleUndoOrRedo / ExpectedUndoRevisionForMutation:
+        // Mirrors Committer::buildUndoExpectations / ExpectedUndoRevisionForMutation:
         // OpCreateAsset (inverse of delete) expects the asset to remain absent (rev 0).
         // All other inverses expect the asset/object to remain at committed_rev.
-        std::vector<vy::ReadSetEntry> readSet;
-        readSet.reserve(inverse_ops.size());
+        std::vector<OracleUndoExpectation> expectations;
+        expectations.reserve(inverse_ops.size());
 
         for (const vy::ProposalOp& op : inverse_ops)
         {
             if (const auto* create = std::get_if<vy::OpCreateAsset>(&op))
             {
-                appendUniqueReadSetEntry(readSet, create->Asset, vy::ObjectId{ 0 }, vy::Revision{ 0 });
+                upsertUndoExpectation(expectations, pre_assets, create->Asset, vy::ObjectId{ 0 }, vy::Revision{ 0 });
             }
             else if (const auto* del = std::get_if<vy::OpDeleteAsset>(&op))
             {
-                appendUniqueReadSetEntry(readSet, del->Asset, vy::ObjectId{ 0 }, committed_rev);
+                upsertUndoExpectation(expectations, pre_assets, del->Asset, vy::ObjectId{ 0 }, committed_rev);
             }
             else if (const auto* move = std::get_if<vy::OpMoveAsset>(&op))
             {
-                appendUniqueReadSetEntry(readSet, move->Asset, vy::ObjectId{ 0 }, committed_rev);
+                upsertUndoExpectation(expectations, pre_assets, move->Asset, vy::ObjectId{ 0 }, committed_rev);
             }
             else if (const auto* setField = std::get_if<vy::OpSetField>(&op))
             {
-                appendUniqueReadSetEntry(readSet, setField->Asset, setField->Object, committed_rev);
+                upsertUndoExpectation(expectations, pre_assets, setField->Asset, setField->Object, committed_rev);
             }
             else if (const auto* addObj = std::get_if<vy::OpAddObject>(&op))
             {
-                appendUniqueReadSetEntry(readSet, addObj->Asset, addObj->Object, committed_rev);
+                upsertUndoExpectation(expectations, pre_assets, addObj->Asset, addObj->Object, committed_rev);
             }
             else if (const auto* remObj = std::get_if<vy::OpRemoveObject>(&op))
             {
-                appendUniqueReadSetEntry(readSet, remObj->Asset, remObj->Object, committed_rev);
+                upsertUndoExpectation(expectations, pre_assets, remObj->Asset, remObj->Object, committed_rev);
             }
             else if (const auto* resize = std::get_if<vy::OpResizeSequence>(&op))
             {
-                appendUniqueReadSetEntry(readSet, resize->Asset, resize->Object, committed_rev);
+                upsertUndoExpectation(expectations, pre_assets, resize->Asset, resize->Object, committed_rev);
             }
             else if (const auto* emplace = std::get_if<vy::OpEmplaceOptional>(&op))
             {
-                appendUniqueReadSetEntry(readSet, emplace->Asset, emplace->Object, committed_rev);
+                upsertUndoExpectation(expectations, pre_assets, emplace->Asset, emplace->Object, committed_rev);
             }
             else if (const auto* reset = std::get_if<vy::OpResetOptional>(&op))
             {
-                appendUniqueReadSetEntry(readSet, reset->Asset, reset->Object, committed_rev);
+                upsertUndoExpectation(expectations, pre_assets, reset->Asset, reset->Object, committed_rev);
             }
         }
 
-        return readSet;
+        return expectations;
+    }
+
+    static void advanceOlderExpectations(std::vector<OracleUndoEntry>& source,
+                                         const std::vector<OracleUndoExpectation>& popped_expectations,
+                                         const std::vector<OracleUndoExpectation>& new_expectations,
+                                         vy::Revision new_rev)
+    {
+        for (const OracleUndoExpectation& popped : popped_expectations)
+        {
+            vy::Revision newExpectedRevForObj = new_rev;
+
+            for (const OracleUndoExpectation& created : new_expectations)
+            {
+                if (created.Asset == popped.Asset && created.Object == popped.Object)
+                {
+                    newExpectedRevForObj = created.ExpectedRevision;
+                    break;
+                }
+            }
+
+            for (int64_t idx = static_cast<int64_t>(source.size()) - 1; idx >= 0; --idx)
+            {
+                bool foundInEntry = false;
+
+                for (OracleUndoExpectation& olderExp : source[static_cast<size_t>(idx)].Expectations)
+                {
+                    if (olderExp.Asset == popped.Asset && olderExp.Object == popped.Object)
+                    {
+                        if (olderExp.ExpectedRevision == popped.PreRevision)
+                        {
+                            olderExp.ExpectedRevision = newExpectedRevForObj;
+                        }
+
+                        foundInEntry = true;
+                        break;
+                    }
+                }
+
+                if (foundInEntry)
+                {
+                    break;
+                }
+            }
+        }
     }
     static void tryParseKey(std::string_view key, uint64_t& out_value) noexcept
     {
@@ -925,16 +992,20 @@ private:
                 return false;
             }
 
-            const bool wasNullOrAbsent = !it->second.Data.contains(emplace->FieldPath) ||
-                                         it->second.Data[emplace->FieldPath].is_null();
-            const std::string oldJson = wasNullOrAbsent
+            const bool wasAbsent = !it->second.Data.contains(emplace->FieldPath);
+            const bool wasNull = !wasAbsent && it->second.Data[emplace->FieldPath].is_null();
+            const std::string oldJson = (wasAbsent || wasNull)
                                             ? std::string{ "null" }
                                             : it->second.Data[emplace->FieldPath].dump();
             it->second.Data[emplace->FieldPath] = std::move(parsed);
             it->second.AssetRevision = next_rev;
             it->second.LastModifiedBy = proposer;
 
-            if (wasNullOrAbsent)
+            if (wasAbsent)
+            {
+                out_inverse = vy::OpResetOverride{ emplace->Asset, emplace->FieldPath };
+            }
+            else if (wasNull)
             {
                 out_inverse = vy::OpResetOptional{ emplace->Asset, emplace->Object, emplace->FieldPath };
             }
@@ -960,6 +1031,28 @@ private:
             it->second.AssetRevision = next_rev;
             it->second.LastModifiedBy = proposer;
             out_inverse = vy::OpEmplaceOptional{ reset->Asset, reset->Object, reset->FieldPath, oldJson };
+            return true;
+        }
+
+        if (const auto* resetOverride = std::get_if<vy::OpResetOverride>(&op))
+        {
+            const auto it = working.find(resetOverride->Asset);
+
+            if (it == working.end() || !it->second.Data.contains(resetOverride->FieldPath))
+            {
+                return false;
+            }
+
+            const std::string oldJson = it->second.Data[resetOverride->FieldPath].dump();
+            it->second.Data.erase(resetOverride->FieldPath);
+            it->second.AssetRevision = next_rev;
+            it->second.LastModifiedBy = proposer;
+            out_inverse = vy::OpSetField{
+                resetOverride->Asset,
+                vy::ObjectId{ 0 },
+                resetOverride->FieldPath,
+                oldJson,
+            };
             return true;
         }
 

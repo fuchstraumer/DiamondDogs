@@ -74,7 +74,7 @@ RegisterResult TypeRegistry::RegisterObjectType(TypeRegistrationSpec spec)
     entry.SchemaVersion = spec.SchemaVersion;
     entry.SchemaHash = 0u;
     entry.Storage = spec.Storage;
-    entry.AllowPrototype = spec.AllowPrototype;
+    entry.AllowPrototype = false;
     entry.NonCookObjectFields = std::move(spec.NonCookObjectFields);
     entry.TypeInfo = nullptr;
     entry.Migrations = std::move(spec.Migrations);

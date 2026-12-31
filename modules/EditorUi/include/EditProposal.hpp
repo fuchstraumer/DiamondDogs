@@ -38,7 +38,7 @@ namespace dd::ui
     [[nodiscard]] std::string_view ToString(ProposalOp op) noexcept;
 
     // Owned scalar value so deferred proposals safely outlive temporary ImGui buffers across frames.
-    using OwnedScalarValue = std::variant<bool, int64_t, uint64_t, double, std::string>;
+    using OwnedScalarValue = std::variant<std::monostate, bool, int64_t, uint64_t, double, std::string>;
 
     struct EditProposal
     {
