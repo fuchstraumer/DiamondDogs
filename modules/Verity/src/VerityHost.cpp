@@ -1,11 +1,11 @@
 #include "verity/VerityHost.hpp"
+#include "AssetPath.hpp"
 #include "containers/DenseHashMap.hpp"
 #include "io/TextFile.hpp"
 #include "verity/AssetFile.hpp"
 #include "verity/Proposal.hpp"
 #include <algorithm>
 #include <cassert>
-#include <charconv>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -25,138 +25,6 @@ namespace vy
 namespace
 {
     using Json = nlohmann::ordered_json;
-
-    [[nodiscard]] bool EndsWithVyJson(std::string_view path) noexcept
-    {
-        constexpr std::string_view k_Suffix = ".vy.json";
-        return path.size() > k_Suffix.size() && path.ends_with(k_Suffix);
-    }
-
-    [[nodiscard]] bool IsHexString(std::string_view text) noexcept
-    {
-        for (const char ch : text)
-        {
-            const bool isDigit = ch >= '0' && ch <= '9';
-            const bool isLower = ch >= 'a' && ch <= 'f';
-            const bool isUpper = ch >= 'A' && ch <= 'F';
-
-            if (!isDigit && !isLower && !isUpper)
-            {
-                return false;
-            }
-        }
-
-        return !text.empty();
-    }
-
-    [[nodiscard]] std::string NormalizeSlashes(const std::filesystem::path& path)
-    {
-        return path.generic_string();
-    }
-
-    [[nodiscard]] std::string ComputeLogicalPath(std::string_view relative_path)
-    {
-        std::string_view withoutExt = relative_path;
-
-        if (EndsWithVyJson(withoutExt))
-        {
-            withoutExt.remove_suffix(8);
-        }
-
-        const size_t slashPos = withoutExt.rfind('/');
-        const std::string_view dirPart = slashPos == std::string_view::npos ? std::string_view{}
-                                                                            : withoutExt.substr(0, slashPos + 1);
-        const std::string_view fileStem = slashPos == std::string_view::npos
-                                              ? withoutExt
-                                              : withoutExt.substr(slashPos + 1);
-
-        std::string_view slug = fileStem;
-        const size_t lastDot = fileStem.rfind('.');
-
-        if (lastDot != std::string_view::npos && lastDot > 0)
-        {
-            const std::string_view beforeShortType = fileStem.substr(0, lastDot);
-            const size_t secondLastDot = beforeShortType.rfind('.');
-
-            if (secondLastDot != std::string_view::npos && secondLastDot > 0)
-            {
-                const std::string_view shortIdPart = beforeShortType.substr(secondLastDot + 1);
-
-                if (shortIdPart.size() == 6 && IsHexString(shortIdPart))
-                {
-                    slug = beforeShortType.substr(0, secondLastDot);
-                }
-            }
-        }
-
-        std::string logicalPath;
-        logicalPath.reserve(dirPart.size() + slug.size());
-        logicalPath.append(dirPart);
-        logicalPath.append(slug);
-        return logicalPath;
-    }
-
-    [[nodiscard]] std::vector<std::filesystem::path> CollectAssetFiles(const std::filesystem::path& assets_root)
-    {
-        std::vector<std::filesystem::path> files;
-        std::error_code rootEc;
-
-        if (!std::filesystem::is_directory(assets_root, rootEc) || rootEc)
-        {
-            return files;
-        }
-
-        const std::filesystem::recursive_directory_iterator endIter;
-        std::error_code iterEc;
-
-        for (std::filesystem::recursive_directory_iterator iter{ assets_root, iterEc };
-             !iterEc && iter != endIter;
-             iter.increment(iterEc))
-        {
-            std::error_code entryEc;
-
-            if (!iter->is_regular_file(entryEc) || entryEc)
-            {
-                continue;
-            }
-
-            const std::string fileName = iter->path().filename().string();
-
-            if (EndsWithVyJson(fileName))
-            {
-                files.push_back(iter->path());
-            }
-        }
-
-        std::ranges::sort(files,
-                          [](const std::filesystem::path& left, const std::filesystem::path& right)
-                          {
-                              return NormalizeSlashes(left) < NormalizeSlashes(right);
-                          });
-
-        return files;
-    }
-
-    [[nodiscard]] bool TryParseObjectKey(std::string_view key, uint64_t& out_object_num) noexcept
-    {
-        if (key.empty())
-        {
-            return false;
-        }
-
-        uint64_t value = 0u;
-        const char* begin = key.data();
-        const char* end = begin + key.size();
-        const std::from_chars_result result = std::from_chars(begin, end, value);
-
-        if (result.ec != std::errc{} || result.ptr != end || value == 0u)
-        {
-            return false;
-        }
-
-        out_object_num = value;
-        return true;
-    }
 
     void SeedObjectRevisions(AssetSnapshot& asset, Revision revision, const ProposerId& proposer)
     {
@@ -183,7 +51,7 @@ namespace
         {
             uint64_t objectNum = 0u;
 
-            if (TryParseObjectKey(it.key(), objectNum))
+            if (detail::TryParseObjectKey(it.key(), objectNum))
             {
                 asset.ObjectRevisions[ObjectId{ objectNum }] = ObjectRevisionInfo{ revision, proposer };
             }
@@ -211,10 +79,10 @@ namespace
 
         if (ec)
         {
-            return NormalizeSlashes(full_path.filename());
+            return detail::NormalizeSlashes(full_path.filename());
         }
 
-        return NormalizeSlashes(rel);
+        return detail::NormalizeSlashes(rel);
     }
 
     [[nodiscard]] VerityDiagnostic MakeDiagnostic(DiagnosticSeverity severity,
@@ -394,7 +262,7 @@ HostOpenResult VerityHost::Open(const std::filesystem::path& project_root,
     std::unique_ptr<Snapshot> workingSnapshot = std::make_unique<Snapshot>();
     workingSnapshot->CommitRevision = k_InitialRevision;
 
-    const std::vector<std::filesystem::path> assetFiles = CollectAssetFiles(assetsRoot);
+    const std::vector<std::filesystem::path> assetFiles = detail::CollectAssetFiles(assetsRoot);
 
     for (const std::filesystem::path& filePath : assetFiles)
     {
@@ -449,7 +317,7 @@ HostOpenResult VerityHost::Open(const std::filesystem::path& project_root,
 
         auto snapshotAsset = std::make_unique<AssetSnapshot>();
         snapshotAsset->Document = std::move(read.Document);
-        snapshotAsset->LogicalPath = ComputeLogicalPath(relPath);
+        snapshotAsset->LogicalPath = detail::ComputeLogicalPathAndSlug(relPath).LogicalPath;
         snapshotAsset->DiskPath = relPath;
 
         const AssetWriteResult canonicalResult = WriteAssetDocument(snapshotAsset->Document);
@@ -469,8 +337,6 @@ HostOpenResult VerityHost::Open(const std::filesystem::path& project_root,
         snapshotAsset->Blobs = std::move(read.Blobs);
         snapshotAsset->AssetRevision = k_InitialRevision;
         snapshotAsset->LastModifiedBy = systemProposer;
-        snapshotAsset->LastWrittenHash = snapshotAsset->ContentHash;
-        snapshotAsset->LastWrittenRevision = k_InitialRevision;
         SeedObjectRevisions(*snapshotAsset, k_InitialRevision, systemProposer);
 
         initialDiskPaths[id] = relPath;
@@ -703,8 +569,6 @@ HostOpenResult VerityHost::Open(const std::filesystem::path& project_root,
                         nextAsset->Blobs = std::move(read.Blobs);
                         nextAsset->AssetRevision = nextRev;
                         nextAsset->LastModifiedBy = record.Proposer;
-                        nextAsset->LastWrittenHash = {};
-                        nextAsset->LastWrittenRevision = Revision{ 0 };
                         SeedObjectRevisions(*nextAsset, nextRev, record.Proposer);
 
                         const AssetSnapshot* nextAssetPtr = nextAsset.get();
@@ -790,8 +654,6 @@ HostOpenResult VerityHost::Open(const std::filesystem::path& project_root,
                         auto* mutableAsset = const_cast<AssetSnapshot*>(asset);
                         mutableAsset->CanonicalJson = writeResult.JsonText;
                         mutableAsset->ContentHash = HashCanonicalJson(mutableAsset->CanonicalJson);
-                        mutableAsset->LastWrittenHash = mutableAsset->ContentHash;
-                        mutableAsset->LastWrittenRevision = currentRevision;
                     }
                     else
                     {
@@ -1523,7 +1385,7 @@ void VerityHost::handleOutsideEditBatch(std::span<const OutsideFileChange> chang
                     item.Ops.push_back(OpMoveAsset
                     {
                         .Asset = *change.KnownId,
-                        .NewLogicalPath = ComputeLogicalPath(change.RelativeDiskPath),
+                        .NewLogicalPath = detail::ComputeLogicalPathAndSlug(change.RelativeDiskPath).LogicalPath,
                     });
                     prepared.push_back(std::move(item));
                     continue;
@@ -1590,7 +1452,7 @@ void VerityHost::handleOutsideEditBatch(std::span<const OutsideFileChange> chang
             OpCreateAsset createOp;
             createOp.Asset = existsInSnapshot && change.KnownId.has_value() ? *change.KnownId : targetId;
             createOp.Type = header.Type;
-            createOp.LogicalPath = ComputeLogicalPath(change.RelativeDiskPath);
+            createOp.LogicalPath = detail::ComputeLogicalPathAndSlug(change.RelativeDiskPath).LogicalPath;
             createOp.Name = header.Name;
             createOp.InitialDataJson = read.Document.DataJson;
             createOp.Tags = header.Tags;

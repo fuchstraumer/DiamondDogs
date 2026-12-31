@@ -628,24 +628,32 @@ ValidationResult ValidateSnapshotDelta(const Snapshot& next_snapshot,
         return result;
     }
 
-    foundation::DenseHashMap<AssetId, uint8_t, AssetIdHasher> affectedSet;
-    std::vector<AssetId> affectedIds;
-    affectedIds.reserve(modified_ids.size() + deleted_ids.size());
+    struct AffectedEntry
+    {
+        AssetId Id{};
+        const AssetSnapshot* Asset{ nullptr };
+    };
 
-    auto enqueueAffected = [&next_snapshot, &affectedSet, &affectedIds](const AssetId& id)
+    foundation::DenseHashMap<AssetId, uint8_t, AssetIdHasher> affectedSet;
+    std::vector<AffectedEntry> affected;
+    affected.reserve(modified_ids.size() + deleted_ids.size());
+
+    auto enqueueAffected = [&next_snapshot, &affectedSet, &affected](const AssetId& id)
     {
         if (!id.IsValid() || affectedSet.find(id) != affectedSet.end())
         {
             return;
         }
 
-        if (next_snapshot.Find(id) == nullptr)
+        const AssetSnapshot* asset = next_snapshot.Find(id);
+
+        if (asset == nullptr)
         {
             return;
         }
 
         affectedSet.emplace(id, static_cast<uint8_t>(1));
-        affectedIds.push_back(id);
+        affected.push_back(AffectedEntry{ .Id = id, .Asset = asset });
     };
 
     for (const AssetId& id : modified_ids)
@@ -720,20 +728,17 @@ ValidationResult ValidateSnapshotDelta(const Snapshot& next_snapshot,
         }
     }
 
-    std::ranges::sort(affectedIds);
+    std::ranges::sort(affected,
+                      [](const AffectedEntry& left, const AffectedEntry& right) noexcept
+                      {
+                          return left.Id < right.Id;
+                      });
 
     bool needPathMap = false;
 
-    for (const AssetId& id : affectedIds)
+    for (const AffectedEntry& item : affected)
     {
-        const AssetSnapshot* asset = next_snapshot.Find(id);
-
-        if (asset == nullptr)
-        {
-            continue;
-        }
-
-        for (const AssetRefRecord& ref : asset->Refs)
+        for (const AssetRefRecord& ref : item.Asset->Refs)
         {
             if (ref.WasPathOnly)
             {
@@ -770,14 +775,9 @@ ValidationResult ValidateSnapshotDelta(const Snapshot& next_snapshot,
         }
     }
 
-    for (const AssetId& id : affectedIds)
+    for (const AffectedEntry& item : affected)
     {
-        const AssetSnapshot* entry = next_snapshot.Find(id);
-
-        if (entry == nullptr)
-        {
-            continue;
-        }
+        const AssetSnapshot* entry = item.Asset;
 
         for (const AssetRefRecord& ref : entry->Refs)
         {
@@ -939,14 +939,10 @@ ValidationResult ValidateSnapshotDelta(const Snapshot& next_snapshot,
     foundation::DenseHashMap<AssetId, uint8_t, AssetIdHasher> protoCycleDone;
     foundation::DenseHashMap<AssetId, uint8_t, AssetIdHasher> containerCycleDone;
 
-    for (const AssetId& id : affectedIds)
+    for (const AffectedEntry& item : affected)
     {
-        const AssetSnapshot* entry = next_snapshot.Find(id);
-
-        if (entry == nullptr)
-        {
-            continue;
-        }
+        const AssetId& id = item.Id;
+        const AssetSnapshot* entry = item.Asset;
 
         const AssetHeader& header = entry->Document.Header;
         const RegisteredType* entryType = registry.FindByName(header.Type);

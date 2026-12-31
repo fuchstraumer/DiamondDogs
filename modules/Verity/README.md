@@ -43,14 +43,16 @@ rebuildable SQLite WAL index serves queries and diagnostics.
 ## V1 Concurrency and Committer
 
 - **Lock-free snapshots:** `SnapshotStore` publishes immutable `Snapshot` roots backed by `foundation::DenseHashMap`.
-  Readers pin an epoch with `SnapshotHandle` via `EpochReclaimer` with no mutexes and no `std::shared_ptr`.
+  Readers pin an epoch with `SnapshotHandle` via `EpochReclaimer` (expandable 64-slot blocks) with no mutexes and no
+  `std::shared_ptr`.
 - **Proposal lifecycle:** `ProposalMachine` enforces legal state transitions at compile time (`StateSubmitted`,
-  `StateApplied`, `StateStale`, `StateCommitted`, `StateInvalid`, `StateRunInCommitter`).
+  `StateApplied`, `StateStale`, `StateCommitted`, `StateInvalid`).
 - **Single-writer reactor:** `Committer` serializes all mutations on one thread fed by `mwsrQueue`. It checks
-  Kung-Robinson read sets, applies copy-on-write ops via `ApplyAndValidateProposal`, runs typed and project validators,
-  records per-proposer undo/redo stacks, publishes the next snapshot, and notifies the commit listener.
+  Kung-Robinson read sets, applies copy-on-write ops via `ApplyAndValidateProposal`, runs typed and incremental
+  `ValidateSnapshotDelta` validators, records per-proposer undo/redo stacks, publishes the next snapshot, and notifies
+  the commit listener.
 - **Optimistic proposer:** `Proposer::Commit` retries up to `k_MaxProposerStaleRetries` (3) times on `Stale` before
-  escalating to `SubmitRunInCommitter` to prevent starvation.
+  returning the conflict to the caller.
 - **STM waiting:** `Committer::WaitForChange` blocks a caller until any watched `(AssetId, ObjectId)` changes, or
   returns revision `0` on shutdown. `RegisterAsyncWaiter` provides non-blocking notification.
 
@@ -60,9 +62,10 @@ rebuildable SQLite WAL index serves queries and diagnostics.
 
 - **Host lock:** `HostLock` takes an OS exclusive lock on `<project>/.vy/vy.lock`. If another host holds the lock,
   `Open` returns `HostAlreadyLocked` unless `HostOptions::AllowReadOnlyFallback` is set.
-- **Session journal:** `SessionJournal` appends each committed proposal as a BLAKE3-verified JSON Lines record under
-  `<project>/.vy/journal/*.vyj` and flushes it before `Committer::Submit` returns. On reopen, `VerityHost` replays
-  committed records over stale disk files and truncates the journal after a clean close.
+- **Session journal:** `SessionJournal` appends each committed proposal as a BLAKE3-verified image-only JSON Lines
+  record under `<project>/.vy/journal/*.vyj` and flushes it before `Committer::Submit` returns. On reopen, `VerityHost`
+  replays committed records over stale disk files (quarantining records whose pre/post-image hashes disagree with disk)
+  and truncates the journal after a clean close.
 - **Debounced atomic writer:** `FileWriter` coalesces dirty assets across `WriteDebounceMs` and writes canonical
   `.vy.json` files atomically, acknowledging each written revision back to `VerityHost` for echo suppression.
 - **External file watcher:** `FileWatcher` watches `<project>/assets` via `ReadDirectoryChangesW`, suppresses echoes
@@ -97,9 +100,11 @@ rebuildable SQLite WAL index serves queries and diagnostics.
 `blobs`, `blob_owners`, `prototypes`, `problems`) inside one `BEGIN IMMEDIATE ... COMMIT` transaction. Malformed files
 and duplicate `AssetId`s are recorded in `problems`; duplicated IDs are excluded from `assets`.
 
-- `Search(text_query, required_tags)` uses FTS5 trigram matching with escaped phrases for queries of 3 or more
-  characters, a case-insensitive `LIKE` fallback for shorter queries, and exact intersection across `required_tags`.
-- `WhatUses(target, include_links)` and `WhatNeeds(source, include_links)` run cycle-safe recursive CTEs over `refs`
+- `Search(text_query, required_tags)` uses FTS5 trigram matching (joined on `rowid` synced to `assets.rowid`) with
+  escaped phrases for queries of 3 or more characters, a case-insensitive `LIKE` fallback for shorter queries, and
+  exact intersection across `required_tags`.
+- `WhatUses(target, include_links)` and `WhatNeeds(source, include_links)` run cycle-safe breadth-first traversal
+  using a single prepared one-step SQLite statement joined with `assets` and a `DenseHashMap` visited set over `refs`
   and `prototypes`.
 - `OrphanBlobs()` lists blobs on disk with no row in `blob_owners`.
 

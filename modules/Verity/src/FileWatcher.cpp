@@ -397,6 +397,33 @@ void FileWatcher::inspectFile(const std::filesystem::path& full_path,
         }
     }
 
+    auto recordSeenOrEmitDuplicate = [&seen_id_paths, &out_batch, relative_path, fileHash](
+                                         const std::optional<AssetId>& id) -> bool
+    {
+        if (!id.has_value())
+        {
+            return false;
+        }
+
+        const auto dupIt = seen_id_paths.find(*id);
+
+        if (dupIt != seen_id_paths.end())
+        {
+            out_batch.push_back(OutsideFileChange
+            {
+                .RelativeDiskPath = std::string{ relative_path },
+                .ExistingDiskPath = dupIt->second,
+                .FileHash = fileHash,
+                .KnownId = id,
+                .IsDuplicateConflict = true,
+            });
+            return true;
+        }
+
+        seen_id_paths.insert_or_assign(*id, std::string{ relative_path });
+        return false;
+    };
+
     if (knownIt != knownById.end() && !knownIt->second.Deleted)
     {
         const bool matchesKnown = (knownIt->second.LastHash == fileHash) ||
@@ -417,23 +444,9 @@ void FileWatcher::inspectFile(const std::filesystem::path& full_path,
                 return;
             }
 
-            if (knownId.has_value())
+            if (recordSeenOrEmitDuplicate(knownId))
             {
-                const auto dupIt = seen_id_paths.find(*knownId);
-                if (dupIt != seen_id_paths.end())
-                {
-                    out_batch.push_back(OutsideFileChange
-                    {
-                        .RelativeDiskPath = std::string{ relative_path },
-                        .ExistingDiskPath = dupIt->second,
-                        .FileHash = fileHash,
-                        .KnownId = knownId,
-                        .IsDuplicateConflict = true,
-                    });
-                    return;
-                }
-
-                seen_id_paths.insert_or_assign(*knownId, std::string{ relative_path });
+                return;
             }
 
             out_batch.push_back(OutsideFileChange
@@ -451,23 +464,9 @@ void FileWatcher::inspectFile(const std::filesystem::path& full_path,
             return;
         }
 
-        if (knownId.has_value())
+        if (recordSeenOrEmitDuplicate(knownId))
         {
-            const auto dupIt = seen_id_paths.find(*knownId);
-            if (dupIt != seen_id_paths.end())
-            {
-                out_batch.push_back(OutsideFileChange
-                {
-                    .RelativeDiskPath = std::string{ relative_path },
-                    .ExistingDiskPath = dupIt->second,
-                    .FileHash = fileHash,
-                    .KnownId = knownId,
-                    .IsDuplicateConflict = true,
-                });
-                return;
-            }
-
-            seen_id_paths.insert_or_assign(*knownId, std::string{ relative_path });
+            return;
         }
 
         if (knownIt->second.RelativeDiskPath.empty())
@@ -507,23 +506,9 @@ void FileWatcher::inspectFile(const std::filesystem::path& full_path,
         return;
     }
 
-    if (knownId.has_value())
+    if (recordSeenOrEmitDuplicate(knownId))
     {
-        const auto dupIt = seen_id_paths.find(*knownId);
-        if (dupIt != seen_id_paths.end())
-        {
-            out_batch.push_back(OutsideFileChange
-            {
-                .RelativeDiskPath = std::string{ relative_path },
-                .ExistingDiskPath = dupIt->second,
-                .FileHash = fileHash,
-                .KnownId = knownId,
-                .IsDuplicateConflict = true,
-            });
-            return;
-        }
-
-        seen_id_paths.insert_or_assign(*knownId, std::string{ relative_path });
+        return;
     }
 
     if (knownIt != knownById.end() && knownIt->second.Deleted)

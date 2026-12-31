@@ -108,7 +108,7 @@ namespace
 
         const std::string canonicalPayload = detail::FormatCompactJson(*payloadIt);
         const std::string expectedHash = ComputeBlake3Hex(canonicalPayload);
-        const std::string storedHash = hashIt->get<std::string>();
+        const std::string& storedHash = hashIt->get_ref<const std::string&>();
 
         if (storedHash != expectedHash)
         {
@@ -208,7 +208,8 @@ namespace
                         return false;
                     }
 
-                    const std::optional<BlobDigest> parsedDigest = ParseBlobDigest(preHashIt->get<std::string>());
+                    const std::optional<BlobDigest> parsedDigest =
+                        ParseBlobDigest(preHashIt->get_ref<const std::string&>());
                     if (!parsedDigest.has_value())
                     {
                         error_message = "Journal preAssets entry contains an invalid BLAKE3 hash.";
@@ -225,7 +226,7 @@ namespace
                         return false;
                     }
 
-                    const std::string hashText = preHashIt->get<std::string>();
+                    const std::string& hashText = preHashIt->get_ref<const std::string&>();
                     if (!hashText.empty())
                     {
                         const std::optional<BlobDigest> parsedDigest = ParseBlobDigest(hashText);
@@ -295,7 +296,7 @@ namespace
                         return false;
                     }
 
-                    const std::optional<AssetId> parsed = ParseAssetId(delJson.get<std::string>());
+                    const std::optional<AssetId> parsed = ParseAssetId(delJson.get_ref<const std::string&>());
                     if (!parsed.has_value())
                     {
                         error_message = "Journal deletedAssets entry is not a valid AssetId.";
@@ -311,17 +312,17 @@ namespace
         return true;
     }
 
-    std::vector<std::string_view> SplitNonEmptyLines(std::string_view text)
+    // Single-pass line cursor avoids allocating a vector of all line views during replay.
+    bool NextNonEmptyLine(std::string_view text, size_t& pos, std::string_view& out_line, bool& out_is_last) noexcept
     {
-        std::vector<std::string_view> lines;
-        size_t pos = 0;
-
         while (pos < text.size())
         {
             const size_t newline = text.find('\n', pos);
             std::string_view line = (newline == std::string_view::npos)
                 ? text.substr(pos)
                 : text.substr(pos, newline - pos);
+
+            pos = (newline == std::string_view::npos) ? text.size() : (newline + 1);
 
             if (!line.empty() && line.back() == '\r')
             {
@@ -330,18 +331,42 @@ namespace
 
             if (!line.empty())
             {
-                lines.push_back(line);
-            }
+                out_line = line;
+                // Check whether any non-empty line remains after this one.
+                size_t probe = pos;
+                out_is_last = true;
 
-            if (newline == std::string_view::npos)
-            {
-                break;
-            }
+                while (probe < text.size())
+                {
+                    const size_t nextNl = text.find('\n', probe);
+                    std::string_view nextLine = (nextNl == std::string_view::npos)
+                        ? text.substr(probe)
+                        : text.substr(probe, nextNl - probe);
 
-            pos = newline + 1;
+                    if (!nextLine.empty() && nextLine.back() == '\r')
+                    {
+                        nextLine.remove_suffix(1);
+                    }
+
+                    if (!nextLine.empty())
+                    {
+                        out_is_last = false;
+                        break;
+                    }
+
+                    if (nextNl == std::string_view::npos)
+                    {
+                        break;
+                    }
+
+                    probe = nextNl + 1;
+                }
+
+                return true;
+            }
         }
 
-        return lines;
+        return false;
     }
 } // namespace
 
@@ -600,20 +625,23 @@ JournalReplayResult SessionJournal::ReadAll(const std::filesystem::path& journal
             continue;
         }
 
-        const std::vector<std::string_view> lines = SplitNonEmptyLines(*content);
-        const int32_t lineCount = static_cast<int32_t>(lines.size());
+        size_t pos = 0;
+        int32_t lineNumber = 0;
+        std::string_view line;
+        bool isTailLine = false;
 
-        for (int32_t i = 0; i < lineCount; ++i)
+        while (NextNonEmptyLine(*content, pos, line, isTailLine))
         {
+            ++lineNumber;
             JournalRecord record{};
             std::string errorMessage;
-            if (ParseJournalLine(lines[static_cast<size_t>(i)], record, errorMessage))
+
+            if (ParseJournalLine(line, record, errorMessage))
             {
                 result.Records.push_back(std::move(record));
                 continue;
             }
 
-            const bool isTailLine = (i == lineCount - 1);
             if (isTailLine)
             {
                 result.DiscardedTailLines += 1;
@@ -621,7 +649,7 @@ JournalReplayResult SessionJournal::ReadAll(const std::filesystem::path& journal
                 {
                     .Severity = DiagnosticSeverity::Warning,
                     .Code = VerityCode::JournalCorrupt,
-                    .Path = path.generic_string() + ":" + std::to_string(i + 1),
+                    .Path = path.generic_string() + ":" + std::to_string(lineNumber),
                     .Message = "Discarded truncated or corrupt tail line: " + errorMessage,
                 });
             }
@@ -633,7 +661,7 @@ JournalReplayResult SessionJournal::ReadAll(const std::filesystem::path& journal
                 {
                     .Severity = DiagnosticSeverity::Error,
                     .Code = VerityCode::JournalCorrupt,
-                    .Path = path.generic_string() + ":" + std::to_string(i + 1),
+                    .Path = path.generic_string() + ":" + std::to_string(lineNumber),
                     .Message = "Corrupt journal record: " + errorMessage,
                 });
             }

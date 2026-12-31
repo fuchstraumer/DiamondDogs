@@ -39,8 +39,6 @@ struct AssetSnapshot
     Revision AssetRevision{};
     ProposerId LastModifiedBy;
     foundation::DenseHashMap<ObjectId, ObjectRevisionInfo, ObjectIdHasher> ObjectRevisions;
-    BlobDigest LastWrittenHash{};
-    Revision LastWrittenRevision{};
 
     /** @brief Returns the revision record for object_id, or std::nullopt when absent. */
     [[nodiscard]] std::optional<ObjectRevisionInfo> FindObjectRevision(ObjectId object_id) const noexcept;
@@ -66,9 +64,6 @@ struct Snapshot
 
     /** @brief Looks up an asset by ID, returning null when absent. */
     [[nodiscard]] const AssetSnapshot* Find(const AssetId& id) const noexcept;
-
-    /** @brief Looks up an asset by logical path, returning null when absent. */
-    [[nodiscard]] const AssetSnapshot* FindByLogicalPath(std::string_view logical_path) const noexcept;
 
     /** @brief Returns the number of assets in this snapshot. */
     [[nodiscard]] int32_t AssetCount() const noexcept;

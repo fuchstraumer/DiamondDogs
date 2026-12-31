@@ -1,5 +1,6 @@
 #include "verity/ProposalApply.hpp"
 #include "AssetJson.hpp"
+#include "AssetPath.hpp"
 #include "containers/DenseHashMap.hpp"
 #include "reflect/ValueAccess.hpp"
 #include "verity/AssetFile.hpp"
@@ -52,15 +53,11 @@ void AddError(std::vector<VerityDiagnostic>& diagnostics,
 
 bool HasErrors(const std::vector<VerityDiagnostic>& diagnostics) noexcept
 {
-    for (const VerityDiagnostic& diag : diagnostics)
-    {
-        if (diag.Severity == DiagnosticSeverity::Error)
-        {
-            return true;
-        }
-    }
-
-    return false;
+    return std::ranges::any_of(diagnostics,
+                               [](const VerityDiagnostic& diag) noexcept
+                               {
+                                   return diag.Severity == DiagnosticSeverity::Error;
+                               });
 }
 
 bool ParsePath(std::string_view path, std::vector<PathSegment>& out_segments, std::string& out_error)
@@ -362,24 +359,7 @@ std::string ComputeDiskPath(std::string_view logical_path,
     return result;
 }
 
-bool TryParseObjectKey(std::string_view key, uint64_t& out_value) noexcept
-{
-    if (key.empty())
-    {
-        return false;
-    }
-
-    uint64_t value = 0;
-    const auto res = std::from_chars(key.data(), key.data() + key.size(), value);
-
-    if (res.ec != std::errc{} || res.ptr != key.data() + key.size() || value == 0)
-    {
-        return false;
-    }
-
-    out_value = value;
-    return true;
-}
+using detail::TryParseObjectKey;
 
 void TouchRevision(AssetSnapshot& asset,
                    ObjectId object_id,

@@ -71,7 +71,6 @@ TEST(SnapshotEpochTest, CopyOnWriteSharesUnchangedAssetsAndReclaimsReplaced)
     EXPECT_NE(handle2->Find(idA), oldA);
     EXPECT_EQ(handle2->Find(idA)->Document.Header.Name, "A2");
     EXPECT_EQ(handle1->Find(idA)->Document.Header.Name, "A1");
-    EXPECT_EQ(handle2->FindByLogicalPath("b/second"), ptrBBefore);
     EXPECT_EQ(handle2->AssetCount(), 2);
 
     const std::optional<vy::ObjectRevisionInfo> assetRev = handle2->RevisionOf(idA, vy::ObjectId{ 0 });

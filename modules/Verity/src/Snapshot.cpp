@@ -145,19 +145,6 @@ const AssetSnapshot* Snapshot::Find(const AssetId& id) const noexcept
     return iter->second;
 }
 
-const AssetSnapshot* Snapshot::FindByLogicalPath(std::string_view logical_path) const noexcept
-{
-    for (const auto& entry : Assets)
-    {
-        if (entry.second != nullptr && entry.second->LogicalPath == logical_path)
-        {
-            return entry.second;
-        }
-    }
-
-    return nullptr;
-}
-
 int32_t Snapshot::AssetCount() const noexcept
 {
     return static_cast<int32_t>(Assets.size());

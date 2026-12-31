@@ -90,7 +90,6 @@ namespace
                      const Json& value,
                      int32_t depth,
                      bool pretty,
-                     bool header_order,
                      bool first)
     {
         if (!first)
@@ -103,7 +102,6 @@ namespace
         out += pretty ? ": " : ":";
         // only the top-level object has the header order, and its "data" and "links" members sort normally
         WriteValue(out, value, depth + 1, pretty, false);
-        static_cast<void>(header_order);
     }
 
     void WriteObject(std::string& out, const Json& value, int32_t depth, bool pretty, bool header_order)
@@ -126,7 +124,7 @@ namespace
 
                 if (found != value.end())
                 {
-                    WriteMember(out, found.key(), found.value(), depth, pretty, header_order, first);
+                    WriteMember(out, found.key(), found.value(), depth, pretty, first);
                     first = false;
                 }
             }
@@ -146,7 +144,7 @@ namespace
 
             if (!already_written)
             {
-                WriteMember(out, member.key(), member.value(), depth, pretty, header_order, first);
+                WriteMember(out, member.key(), member.value(), depth, pretty, first);
                 first = false;
             }
         }

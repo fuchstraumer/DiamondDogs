@@ -1,5 +1,6 @@
 #include "verity/AssetFile.hpp"
 #include "AssetJson.hpp"
+#include "RefJson.hpp"
 #include "containers/DenseHashMap.hpp"
 #include <charconv>
 #include <cmath>
@@ -29,24 +30,15 @@ namespace
     constexpr std::string_view k_RefPrefix = "vy.Ref<";
     constexpr std::string_view k_LinkPrefix = "vy.Link<";
 
-    void AddDiagnostic(std::vector<VerityDiagnostic>& diagnostics,
-                       DiagnosticSeverity severity,
-                       VerityCode code,
-                       std::string path,
-                       std::string message)
-    {
-        diagnostics.push_back(VerityDiagnostic{ severity, code, std::move(path), std::move(message) });
-    }
-
-    [[nodiscard]] bool StartsWith(std::string_view text, std::string_view prefix) noexcept
-    {
-        return text.size() >= prefix.size() && text.substr(0, prefix.size()) == prefix;
-    }
+    using detail::AddDiagnostic;
+    using detail::ChildPath;
+    using detail::FindMember;
+    using detail::IndexPath;
 
     [[nodiscard]] bool IsSpecialVerityStruct(std::string_view type_name) noexcept
     {
         return type_name == "vy.AssetId" || type_name == "vy.ObjectId" || type_name == "vy.BlobRef" ||
-               StartsWith(type_name, k_RefPrefix) || StartsWith(type_name, k_LinkPrefix);
+               type_name.starts_with(k_RefPrefix) || type_name.starts_with(k_LinkPrefix);
     }
 
     // "vy.Ref<ocean.Foam>" gives "ocean.Foam". "void" and any other name gives an empty text
@@ -54,11 +46,11 @@ namespace
     {
         std::string_view inner;
 
-        if (StartsWith(type_name, k_RefPrefix))
+        if (type_name.starts_with(k_RefPrefix))
         {
             inner = type_name.substr(k_RefPrefix.size());
         }
-        else if (StartsWith(type_name, k_LinkPrefix))
+        else if (type_name.starts_with(k_LinkPrefix))
         {
             inner = type_name.substr(k_LinkPrefix.size());
         }
@@ -71,16 +63,6 @@ namespace
         inner.remove_suffix(1);
 
         return inner == "void" ? std::string{} : std::string{ inner };
-    }
-
-    [[nodiscard]] std::string ChildPath(const std::string& parent, std::string_view name)
-    {
-        return parent.empty() ? std::string{ name } : parent + "." + std::string{ name };
-    }
-
-    [[nodiscard]] std::string IndexPath(const std::string& parent, int64_t index)
-    {
-        return parent + "[" + std::to_string(index) + "]";
     }
 
     // ---- integers ----
@@ -247,7 +229,7 @@ namespace
         if (type.Kind == TypeKind::Struct)
         {
             return type.Name == "vy.AssetId" || type.Name == "vy.BlobRef" ||
-                   StartsWith(type.Name, k_RefPrefix) || StartsWith(type.Name, k_LinkPrefix);
+                   type.Name.starts_with(k_RefPrefix) || type.Name.starts_with(k_LinkPrefix);
         }
 
         if (type.Kind == TypeKind::Sequence && type.Element != nullptr)
@@ -474,13 +456,13 @@ namespace
             return true;
         }
 
-        if (StartsWith(type.Name, k_RefPrefix))
+        if (type.Name.starts_with(k_RefPrefix))
         {
             out_json = EncodeRefLike(type, value, false);
             return true;
         }
 
-        if (StartsWith(type.Name, k_LinkPrefix))
+        if (type.Name.starts_with(k_LinkPrefix))
         {
             out_json = EncodeRefLike(type, value, true);
             return true;
@@ -529,13 +511,6 @@ namespace
                       std::move(message));
     }
 
-    [[nodiscard]] const Json* FindMember(const Json& object, const char* key)
-    {
-        const auto found = object.find(key);
-
-        return found != object.end() ? &found.value() : nullptr;
-    }
-
     [[nodiscard]] std::optional<AssetId> ParseIdMember(const Json& json)
     {
         if (!json.is_string())
@@ -580,7 +555,7 @@ namespace
                        const std::string& path,
                        DecodeContext& context)
     {
-        const bool is_link = StartsWith(type.Name, k_LinkPrefix);
+        const bool is_link = type.Name.starts_with(k_LinkPrefix);
 
         if (json.is_null())
         {
@@ -935,7 +910,7 @@ namespace
             {
                 DecodeBlobRef(json, out, path, context);
             }
-            else if (StartsWith(type.Name, k_RefPrefix) || StartsWith(type.Name, k_LinkPrefix))
+            else if (type.Name.starts_with(k_RefPrefix) || type.Name.starts_with(k_LinkPrefix))
             {
                 DecodeRefLike(json, type, out, path, context);
             }

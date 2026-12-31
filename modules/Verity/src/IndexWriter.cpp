@@ -1,99 +1,16 @@
 #include "verity/IndexWriter.hpp"
+#include "AssetPath.hpp"
 #include "containers/DenseHashMap.hpp"
-#include "verity/AssetFile.hpp"
-#include "verity/BlobStore.hpp"
 #include "verity/Snapshot.hpp"
+#include <cassert>
 #include <chrono>
-#include <cstddef>
 #include <optional>
-#include <span>
 #include <string>
-#include <string_view>
 #include <utility>
 #include <vector>
 
 namespace vy
 {
-namespace
-{
-    [[nodiscard]] bool EndsWithVyJson(std::string_view path) noexcept
-    {
-        constexpr std::string_view k_Suffix = ".vy.json";
-        return path.size() > k_Suffix.size() && path.ends_with(k_Suffix);
-    }
-
-    [[nodiscard]] bool IsHexString(std::string_view text) noexcept
-    {
-        for (const char ch : text)
-        {
-            const bool isDigit = ch >= '0' && ch <= '9';
-            const bool isLower = ch >= 'a' && ch <= 'f';
-            const bool isUpper = ch >= 'A' && ch <= 'F';
-
-            if (!isDigit && !isLower && !isUpper)
-            {
-                return false;
-            }
-        }
-
-        return !text.empty();
-    }
-
-    struct ParsedAssetFilePath
-    {
-        std::string LogicalPath;
-        std::string Slug;
-    };
-
-    // Matches AssetIndex.cpp::ComputeLogicalPathAndSlug so incremental updates match Rebuild() row-for-row.
-    [[nodiscard]] ParsedAssetFilePath ComputeLogicalPathAndSlug(std::string_view relative_path)
-    {
-        std::string_view withoutExt = relative_path;
-
-        if (EndsWithVyJson(withoutExt))
-        {
-            withoutExt.remove_suffix(8);
-        }
-
-        const size_t slashPos = withoutExt.rfind('/');
-        const std::string_view dirPart = slashPos == std::string_view::npos ? std::string_view{}
-                                                                            : withoutExt.substr(0, slashPos + 1);
-        const std::string_view fileStem = slashPos == std::string_view::npos
-                                              ? withoutExt
-                                              : withoutExt.substr(slashPos + 1);
-
-        std::string_view slug = fileStem;
-        const size_t lastDot = fileStem.rfind('.');
-
-        if (lastDot != std::string_view::npos && lastDot > 0)
-        {
-            const std::string_view beforeShortType = fileStem.substr(0, lastDot);
-            const size_t secondLastDot = beforeShortType.rfind('.');
-
-            if (secondLastDot != std::string_view::npos && secondLastDot > 0)
-            {
-                const std::string_view shortIdPart = beforeShortType.substr(secondLastDot + 1);
-
-                if (shortIdPart.size() == 6 && IsHexString(shortIdPart))
-                {
-                    slug = beforeShortType.substr(0, secondLastDot);
-                }
-            }
-        }
-
-        std::string logicalPath;
-        logicalPath.reserve(dirPart.size() + slug.size());
-        logicalPath.append(dirPart);
-        logicalPath.append(slug);
-
-        return ParsedAssetFilePath
-        {
-            .LogicalPath = std::move(logicalPath),
-            .Slug = std::string{ slug },
-        };
-    }
-} // namespace
-
 IndexWriter::IndexWriter(const Committer& _committer,
                          const TypeRegistry& _registry,
                          std::filesystem::path _db_path) :
@@ -227,6 +144,7 @@ void IndexWriter::workerLoop()
 void IndexWriter::drainAndApplyBatch(AssetIndex& index, bool allow_coalesce)
 {
     const uint64_t flushTarget = flushRequestedSeq.load(std::memory_order_acquire);
+    static_cast<void>(registry);
 
     std::vector<IndexWriteRequest> rawItems;
     std::optional<IndexWriteRequest> firstItem = ring.TryPop();
@@ -293,7 +211,7 @@ void IndexWriter::drainAndApplyBatch(AssetIndex& index, bool allow_coalesce)
                 continue;
             }
 
-            const ParsedAssetFilePath parsedPath = ComputeLogicalPathAndSlug(asset->DiskPath);
+            const detail::ParsedAssetFilePath parsedPath = detail::ComputeLogicalPathAndSlug(asset->DiskPath);
             IndexedAssetUpdate update;
             update.Header = asset->Document.Header;
             update.LogicalPath = parsedPath.LogicalPath;
@@ -302,41 +220,10 @@ void IndexWriter::drainAndApplyBatch(AssetIndex& index, bool allow_coalesce)
             update.Revision = static_cast<int64_t>(asset->AssetRevision.Value);
             update.ReadOnly = asset->Document.ReadOnly;
 
-            if (asset->ContentHash.IsValid())
-            {
-                update.FileHash = asset->ContentHash.ToHex();
-                update.Refs = asset->Refs;
-                update.Blobs = asset->Blobs;
-            }
-            else
-            {
-                const AssetWriteResult writeResult = WriteAssetDocument(asset->Document);
-
-                if (writeResult.Succeeded())
-                {
-                    const std::span<const std::byte> bytes =
-                        std::as_bytes(std::span<const char>{ writeResult.JsonText });
-                    update.FileHash = ComputeBlobDigest(bytes).ToHex();
-
-                    AssetReadResult readResult = ReadAssetDocument(writeResult.JsonText, registry);
-
-                    if (readResult.Succeeded())
-                    {
-                        update.Refs = std::move(readResult.Refs);
-                        update.Blobs = std::move(readResult.Blobs);
-                    }
-                    else
-                    {
-                        update.Refs = asset->Refs;
-                        update.Blobs = asset->Blobs;
-                    }
-                }
-                else
-                {
-                    update.Refs = asset->Refs;
-                    update.Blobs = asset->Blobs;
-                }
-            }
+            assert(asset->ContentHash.IsValid());
+            update.FileHash = asset->ContentHash.ToHex();
+            update.Refs = asset->Refs;
+            update.Blobs = asset->Blobs;
 
             updates.push_back(std::move(update));
         }

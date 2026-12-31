@@ -4,6 +4,7 @@
 #include "verity/Snapshot.hpp"
 #include "verity/VerityIds.hpp"
 #include "verity/VerityResult.hpp"
+#include <algorithm>
 #include <atomic>
 #include <cassert>
 #include <cstddef>
@@ -163,12 +164,8 @@ Revision Committer::CurrentRevision() const noexcept
     return Revision{ currentRevision.load(std::memory_order_acquire) };
 }
 
-CommitResult Committer::Submit(Proposal proposal)
+CommitResult Committer::sendAndWait(CommitterMessage& message)
 {
-    CommitterMessage message{};
-    message.Kind = MessageKind::SubmitProposal;
-    message.PendingProposal = std::move(proposal);
-
     bool pushed = false;
     {
         SubmitterGuard guard{ activeSubmitters };
@@ -194,6 +191,14 @@ CommitResult Committer::Submit(Proposal proposal)
 
     message.Done.wait(0, std::memory_order_acquire);
     return std::move(message.Result);
+}
+
+CommitResult Committer::Submit(Proposal proposal)
+{
+    CommitterMessage message{};
+    message.Kind = MessageKind::SubmitProposal;
+    message.PendingProposal = std::move(proposal);
+    return sendAndWait(message);
 }
 
 CommitResult Committer::Undo(const ProposerId& proposer)
@@ -201,32 +206,7 @@ CommitResult Committer::Undo(const ProposerId& proposer)
     CommitterMessage message{};
     message.Kind = MessageKind::Undo;
     message.Proposer = proposer;
-
-    bool pushed = false;
-    {
-        SubmitterGuard guard{ activeSubmitters };
-
-        if (!running.load(std::memory_order_acquire))
-        {
-            CommitResult result{};
-            result.Status = CommitStatus::InvalidProposal;
-            result.Diagnostics.push_back(MakeErrorDiagnostic(VerityCode::InvalidOperation, "Committer is not running."));
-            return result;
-        }
-
-        pushed = mailbox.try_push(&message);
-    }
-
-    if (!pushed)
-    {
-        CommitResult result{};
-        result.Status = CommitStatus::QueueFull;
-        result.Diagnostics.push_back(MakeErrorDiagnostic(VerityCode::QueueFull, "Committer queue is full."));
-        return result;
-    }
-
-    message.Done.wait(0, std::memory_order_acquire);
-    return std::move(message.Result);
+    return sendAndWait(message);
 }
 
 CommitResult Committer::Redo(const ProposerId& proposer)
@@ -234,32 +214,7 @@ CommitResult Committer::Redo(const ProposerId& proposer)
     CommitterMessage message{};
     message.Kind = MessageKind::Redo;
     message.Proposer = proposer;
-
-    bool pushed = false;
-    {
-        SubmitterGuard guard{ activeSubmitters };
-
-        if (!running.load(std::memory_order_acquire))
-        {
-            CommitResult result{};
-            result.Status = CommitStatus::InvalidProposal;
-            result.Diagnostics.push_back(MakeErrorDiagnostic(VerityCode::InvalidOperation, "Committer is not running."));
-            return result;
-        }
-
-        pushed = mailbox.try_push(&message);
-    }
-
-    if (!pushed)
-    {
-        CommitResult result{};
-        result.Status = CommitStatus::QueueFull;
-        result.Diagnostics.push_back(MakeErrorDiagnostic(VerityCode::QueueFull, "Committer queue is full."));
-        return result;
-    }
-
-    message.Done.wait(0, std::memory_order_acquire);
-    return std::move(message.Result);
+    return sendAndWait(message);
 }
 
 Revision Committer::WaitForChange(std::span<const ReadSetEntry> watch_set)
@@ -310,7 +265,6 @@ bool Committer::RegisterAsyncWaiter(std::vector<ReadSetEntry> watch_set,
     message->WatchSet = std::move(watch_set);
     message->WakeCallback = callback;
     message->UserData = user_data;
-    message->HeapAllocated = true;
 
     bool pushed = false;
     {
@@ -506,50 +460,11 @@ void Committer::handleUndoOrRedo(CommitterMessage& message, bool is_redo)
 
     if (message.Result.Succeeded())
     {
-        std::vector<UndoObjectExpectation> poppedExpectations = entry.Expectations;
-        std::string description = entry.Description;
+        std::vector<UndoObjectExpectation> poppedExpectations = std::move(source.back().Expectations);
+        std::string description = std::move(source.back().Description);
         source.pop_back();
         const Revision newRev = message.Result.CommittedRevision;
-
-        // Advance the most recent older entry in source for each touched object only when no other
-        // proposer intervened between that older entry and the popped entry.
-        for (const UndoObjectExpectation& popped : poppedExpectations)
-        {
-            Revision newExpectedRevForObj = newRev;
-
-            for (const UndoObjectExpectation& created : newExpectations)
-            {
-                if (created.Asset == popped.Asset && created.Object == popped.Object)
-                {
-                    newExpectedRevForObj = created.ExpectedRevision;
-                    break;
-                }
-            }
-
-            for (int64_t idx = static_cast<int64_t>(source.size()) - 1; idx >= 0; --idx)
-            {
-                bool foundInEntry = false;
-
-                for (UndoObjectExpectation& olderExp : source[static_cast<size_t>(idx)].Expectations)
-                {
-                    if (olderExp.Asset == popped.Asset && olderExp.Object == popped.Object)
-                    {
-                        if (olderExp.ExpectedRevision == popped.PreRevision)
-                        {
-                            olderExp.ExpectedRevision = newExpectedRevForObj;
-                        }
-
-                        foundInEntry = true;
-                        break;
-                    }
-                }
-
-                if (foundInEntry)
-                {
-                    break;
-                }
-            }
-        }
+        advanceOlderExpectations(source, poppedExpectations, newExpectations, newRev);
 
         target.push_back(UndoEntry
         {
@@ -936,6 +851,52 @@ CommitResult Committer::applyAndPublish(ProposalMachine& machine,
     result.Diagnostics = std::move(committed.Diagnostics);
     result.Durable = durable;
     return result;
+}
+
+void Committer::advanceOlderExpectations(std::vector<UndoEntry>& source,
+                                         std::span<const UndoObjectExpectation> popped_expectations,
+                                         std::span<const UndoObjectExpectation> new_expectations,
+                                         Revision new_rev)
+{
+    // Advance the most recent older entry in source for each touched object only when no other
+    // proposer intervened between that older entry and the popped entry.
+    for (const UndoObjectExpectation& popped : popped_expectations)
+    {
+        Revision newExpectedRevForObj = new_rev;
+
+        const auto createdIt = std::ranges::find_if(
+            new_expectations,
+            [&popped](const UndoObjectExpectation& created) noexcept
+            {
+                return created.Asset == popped.Asset && created.Object == popped.Object;
+            });
+
+        if (createdIt != new_expectations.end())
+        {
+            newExpectedRevForObj = createdIt->ExpectedRevision;
+        }
+
+        for (int64_t idx = static_cast<int64_t>(source.size()) - 1; idx >= 0; --idx)
+        {
+            std::vector<UndoObjectExpectation>& olderExps = source[static_cast<size_t>(idx)].Expectations;
+            const auto olderIt = std::ranges::find_if(
+                olderExps,
+                [&popped](const UndoObjectExpectation& older) noexcept
+                {
+                    return older.Asset == popped.Asset && older.Object == popped.Object;
+                });
+
+            if (olderIt != olderExps.end())
+            {
+                if (olderIt->ExpectedRevision == popped.PreRevision)
+                {
+                    olderIt->ExpectedRevision = newExpectedRevForObj;
+                }
+
+                break;
+            }
+        }
+    }
 }
 
 void Committer::signalMessageDone(CommitterMessage& message) noexcept

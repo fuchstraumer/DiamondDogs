@@ -45,9 +45,6 @@ public:
     /** @brief Pins an epoch in the given slot with sequential consistency. */
     void PinEpoch(ReaderSlot* slot, uint64_t epoch) noexcept;
 
-    /** @brief Clears the pinned epoch in the given slot. */
-    void UnpinEpoch(ReaderSlot* slot) noexcept;
-
     /** @brief Queues an object for destruction once all readers have moved past retired_at_epoch. */
     void Retire(uint64_t retired_at_epoch, void* object, void (*destroy)(void*) noexcept);
 

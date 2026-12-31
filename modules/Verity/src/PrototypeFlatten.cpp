@@ -1,5 +1,6 @@
 #include "verity/PrototypeFlatten.hpp"
 #include "AssetJson.hpp"
+#include "RefJson.hpp"
 #include "verity/Snapshot.hpp"
 #include "verity/TypeRegistry.hpp"
 #include "verity/VerityIds.hpp"
@@ -58,6 +59,12 @@ namespace
         }
     };
 
+    using vy::detail::ChildPath;
+    using vy::detail::FindMember;
+    using vy::detail::IndexPath;
+    using vy::detail::ParseBlobRecord;
+    using vy::detail::ParseRefRecord;
+
     void AddError(std::vector<vy::VerityDiagnostic>& diagnostics,
                   vy::VerityCode code,
                   std::string path,
@@ -66,12 +73,6 @@ namespace
     void FailStrip(StripContext& context, vy::VerityCode code, std::string path, std::string message);
 
     [[nodiscard]] bool IsTypedRegistration(const vy::RegisteredType* registered) noexcept;
-
-    [[nodiscard]] std::string ChildPath(const std::string& parent, std::string_view name);
-
-    [[nodiscard]] std::string IndexPath(const std::string& parent, int64_t index);
-
-    [[nodiscard]] const Json* FindMember(const Json& object, const char* key);
 
     [[nodiscard]] bool IsAtomicTaggedObject(const Json& object) noexcept;
 
@@ -87,16 +88,6 @@ namespace
                                                          const vy::RegisteredType*& out_registered,
                                                          Json& out_merged,
                                                          std::vector<vy::VerityDiagnostic>& diagnostics);
-
-    [[nodiscard]] bool ParseRefRecord(const Json& body,
-                                      bool is_link,
-                                      const std::string& path,
-                                      vy::AssetRefRecord& out_record,
-                                      std::vector<vy::VerityDiagnostic>& diagnostics);
-
-    [[nodiscard]] std::optional<vy::BlobRef> ParseBlobRecord(const Json& body,
-                                                             const std::string& path,
-                                                             std::vector<vy::VerityDiagnostic>& diagnostics);
 
     void CollectUntypedEffectiveEdges(const Json& json,
                                       const std::string& path,
@@ -426,13 +417,11 @@ namespace
                   std::string path,
                   std::string message)
     {
-        diagnostics.push_back(vy::VerityDiagnostic
-        {
-            .Severity = vy::DiagnosticSeverity::Error,
-            .Code = code,
-            .Path = std::move(path),
-            .Message = std::move(message),
-        });
+        vy::detail::AddDiagnostic(diagnostics,
+                                  vy::DiagnosticSeverity::Error,
+                                  code,
+                                  std::move(path),
+                                  std::move(message));
     }
 
     void FailStrip(StripContext& context, vy::VerityCode code, std::string path, std::string message)
@@ -449,22 +438,6 @@ namespace
     {
         return registered != nullptr && registered->TypeInfo != nullptr &&
                registered->CreateValue != nullptr && registered->DestroyValue != nullptr;
-    }
-
-    std::string ChildPath(const std::string& parent, std::string_view name)
-    {
-        return parent.empty() ? std::string{ name } : parent + "." + std::string{ name };
-    }
-
-    std::string IndexPath(const std::string& parent, int64_t index)
-    {
-        return parent + "[" + std::to_string(index) + "]";
-    }
-
-    const Json* FindMember(const Json& object, const char* key)
-    {
-        const auto found = object.find(key);
-        return found != object.end() ? &found.value() : nullptr;
     }
 
     bool IsAtomicTaggedObject(const Json& object) noexcept
@@ -673,96 +646,6 @@ namespace
         }
 
         return vy::VerityCode::Success;
-    }
-
-    bool ParseRefRecord(const Json& body,
-                        bool is_link,
-                        const std::string& path,
-                        vy::AssetRefRecord& out_record,
-                        std::vector<vy::VerityDiagnostic>& diagnostics)
-    {
-        out_record = vy::AssetRefRecord{};
-        out_record.FieldPath = path;
-        out_record.IsLink = is_link;
-
-        if (const Json* id = FindMember(body, "id"))
-        {
-            if (!id->is_string())
-            {
-                AddError(diagnostics,
-                         vy::VerityCode::ParseError,
-                         path,
-                         "A reference id must be a 36-character UUID string.");
-                return false;
-            }
-
-            const std::optional<vy::AssetId> parsed = vy::ParseAssetId(id->get_ref<const std::string&>());
-
-            if (!parsed.has_value())
-            {
-                AddError(diagnostics,
-                         vy::VerityCode::ParseError,
-                         path,
-                         "A reference id must be a 36-character UUID string.");
-                return false;
-            }
-
-            out_record.TargetId = *parsed;
-        }
-
-        if (const Json* hint = FindMember(body, "path"))
-        {
-            if (hint->is_string())
-            {
-                out_record.PathHint = hint->get<std::string>();
-            }
-        }
-
-        if (const Json* object = FindMember(body, "object"))
-        {
-            if (object->is_number_unsigned())
-            {
-                out_record.TargetObject = vy::ObjectId{ object->get<uint64_t>() };
-            }
-        }
-
-        out_record.WasPathOnly = !out_record.TargetId.IsValid() && !out_record.PathHint.empty();
-        return true;
-    }
-
-    std::optional<vy::BlobRef> ParseBlobRecord(const Json& body,
-                                               const std::string& path,
-                                               std::vector<vy::VerityDiagnostic>& diagnostics)
-    {
-        const Json* digest = FindMember(body, "digest");
-        const Json* size = FindMember(body, "size");
-
-        if (digest == nullptr && size == nullptr)
-        {
-            return std::nullopt;
-        }
-
-        if (digest == nullptr || !digest->is_string() || size == nullptr || !size->is_number_integer())
-        {
-            AddError(diagnostics,
-                     vy::VerityCode::ParseError,
-                     path,
-                     "A blob reference must contain string \"digest\" and integer \"size\".");
-            return std::nullopt;
-        }
-
-        const std::optional<vy::BlobDigest> parsed = vy::ParseBlobDigest(digest->get_ref<const std::string&>());
-
-        if (!parsed.has_value())
-        {
-            AddError(diagnostics,
-                     vy::VerityCode::ParseError,
-                     path,
-                     "A blob digest must be 64 hexadecimal characters.");
-            return std::nullopt;
-        }
-
-        return vy::BlobRef{ *parsed, size->get<int64_t>() };
     }
 
     void CollectUntypedEffectiveEdges(const Json& json,

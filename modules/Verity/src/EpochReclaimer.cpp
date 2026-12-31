@@ -103,12 +103,6 @@ void EpochReclaimer::PinEpoch(ReaderSlot* slot, uint64_t epoch) noexcept
     slot->ActiveEpoch.store(epoch, std::memory_order_seq_cst);
 }
 
-void EpochReclaimer::UnpinEpoch(ReaderSlot* slot) noexcept
-{
-    assert(slot != nullptr);
-    slot->ActiveEpoch.store(k_InactiveEpoch, std::memory_order_release);
-}
-
 void EpochReclaimer::Retire(uint64_t retired_at_epoch, void* object, void (*destroy)(void*) noexcept)
 {
     if (object == nullptr || destroy == nullptr)

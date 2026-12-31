@@ -103,12 +103,11 @@ private:
     const Committer& committer;
     std::filesystem::path assetsRoot;
     int32_t debounceMs{ 0 };
-    // todo-ship: Which of these can be combined into one atomic128, so that supported
-    // platforms cut atomic ops in half?
-    std::atomic<FileWrittenAckFn> ackCallback{ nullptr };
-    std::atomic<void*> ackUserData{ nullptr };
-    std::atomic<FileWriteErrorFn> errorCallback{ nullptr };
-    std::atomic<void*> errorUserData{ nullptr };
+    // Configured strictly before Start().
+    FileWrittenAckFn ackCallback{ nullptr };
+    void* ackUserData{ nullptr };
+    FileWriteErrorFn errorCallback{ nullptr };
+    void* errorUserData{ nullptr };
     SpscRing<FileWriteRequest, 1024> requestRing;
     std::atomic<bool> stopRequested{ false };
     std::atomic<bool> running{ false };

@@ -6,6 +6,7 @@
 #include "verity/VerityIds.hpp"
 #include <algorithm>
 #include <atomic>
+#include <cassert>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -61,14 +62,16 @@ FileWriter::~FileWriter()
 
 void FileWriter::SetAckCallback(FileWrittenAckFn callback, void* user_data) noexcept
 {
-    ackUserData.store(user_data, std::memory_order_release);
-    ackCallback.store(callback, std::memory_order_release);
+    assert(!running.load(std::memory_order_acquire) && "SetAckCallback must be called before Start()");
+    ackUserData = user_data;
+    ackCallback = callback;
 }
 
 void FileWriter::SetErrorCallback(FileWriteErrorFn callback, void* user_data) noexcept
 {
-    errorUserData.store(user_data, std::memory_order_release);
-    errorCallback.store(callback, std::memory_order_release);
+    assert(!running.load(std::memory_order_acquire) && "SetErrorCallback must be called before Start()");
+    errorUserData = user_data;
+    errorCallback = callback;
 }
 
 void FileWriter::Start()
@@ -186,24 +189,21 @@ void FileWriter::runLoop()
 
     const auto emitAck = [this](const FileWrittenAck& ack) noexcept
     {
-        const FileWrittenAckFn cb = ackCallback.load(std::memory_order_acquire);
-
-        if (cb != nullptr)
+        if (ackCallback != nullptr)
         {
-            cb(ackUserData.load(std::memory_order_acquire), ack);
+            ackCallback(ackUserData, ack);
         }
     };
 
     const auto emitError = [this](const AssetId& id, std::string_view disk_path, std::string_view message) noexcept
     {
-        const FileWriteErrorFn cb = errorCallback.load(std::memory_order_acquire);
-
-        if (cb != nullptr)
+        if (errorCallback != nullptr)
         {
-            cb(errorUserData.load(std::memory_order_acquire), id, disk_path, message);
+            errorCallback(errorUserData, id, disk_path, message);
         }
     };
 
+    std::vector<std::pair<AssetId, PendingEntry>> dueEntries;
     std::vector<std::pair<AssetId, PendingEntry>> retryEntries;
 
     const auto processDelete = [this, &knownDiskPaths, &knownDiskHashes, &emitAck, &emitError, &retryEntries, retryMs](
@@ -374,7 +374,7 @@ void FileWriter::runLoop()
 
         const bool flushAll = (flushTarget > completedFlushSeq.load(std::memory_order_relaxed)) || isStopping;
 
-        std::vector<std::pair<AssetId, PendingEntry>> dueEntries;
+        dueEntries.clear();
         dueEntries.reserve(pending.size());
 
         for (auto it = pending.begin(); it != pending.end();)
@@ -428,15 +428,14 @@ void FileWriter::runLoop()
         if (!pending.empty())
         {
             const SteadyClock::time_point postNow = SteadyClock::now();
-            SteadyClock::time_point earliest = pending.begin()->second.Deadline;
-
-            for (const auto& entry : pending)
-            {
-                if (entry.second.Deadline < earliest)
+            const auto earliestIt = std::ranges::min_element(
+                pending,
+                {},
+                [](const auto& entry) noexcept
                 {
-                    earliest = entry.second.Deadline;
-                }
-            }
+                    return entry.second.Deadline;
+                });
+            const SteadyClock::time_point earliest = earliestIt->second.Deadline;
 
             if (earliest <= postNow)
             {

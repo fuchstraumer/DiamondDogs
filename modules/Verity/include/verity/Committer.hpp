@@ -113,7 +113,6 @@ private:
         CommitResult Result;
         Revision TriggeredRevision{};
         std::atomic<uint8_t> Done{ 0 };
-        bool HeapAllocated{ false };
     };
 
     struct UndoObjectExpectation
@@ -178,6 +177,11 @@ private:
                                                const Proposal& proposal,
                                                bool record_undo,
                                                std::vector<UndoObjectExpectation>* out_expectations);
+    void advanceOlderExpectations(std::vector<UndoEntry>& source,
+                                  std::span<const UndoObjectExpectation> popped_expectations,
+                                  std::span<const UndoObjectExpectation> new_expectations,
+                                  Revision new_rev);
+    [[nodiscard]] CommitResult sendAndWait(CommitterMessage& message);
     void signalMessageDone(CommitterMessage& message) noexcept;
 
     const TypeRegistry& registry;
