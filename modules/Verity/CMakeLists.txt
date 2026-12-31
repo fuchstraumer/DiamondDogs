@@ -103,6 +103,7 @@ if(NOT EMSCRIPTEN)
     target_link_libraries(verity PRIVATE blake3 sqlite3)
 
     add_subdirectory(assets)
+    add_subdirectory(cc)
     add_subdirectory(ui)
     add_subdirectory(tools)
 endif()

@@ -66,6 +66,8 @@ enum class VerityCode : uint16_t
     JournalCorrupt,
     UndoUnavailable,
     UndoConflict,
+    RefCycle,
+    CookIngestFailed,
     IoError,
 };
 

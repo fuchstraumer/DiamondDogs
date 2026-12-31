@@ -19,12 +19,13 @@ set(VERITY_TEST_SOURCES
     test_host_persistence.cpp
     test_verity_host.cpp
     test_verity_tools.cpp
+    test_snapshot_cook.cpp
     test_verity_v1_acceptance.cpp
 )
 
 add_unit_test_target(verity_tests
     "${VERITY_TEST_SOURCES}"
-    "verity_assets;verity;verity_tools;agent_tools;content_compiler")
+    "verity_assets;verity;verity_cc;verity_tools;agent_tools;content_compiler")
 
 target_include_directories(verity_tests PRIVATE "${PROJECT_SOURCE_DIR}/third_party/json/include")
 
