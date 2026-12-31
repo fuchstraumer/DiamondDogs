@@ -11,6 +11,8 @@ Topic-indexed log of design decisions, subtle invariant proofs, GPU retirement b
 | CC-INGEST-03 | Ingestion | Decided | Payload tags: layout and meaning in one tag, a tag that says less fits, not in the key (2026-12-27) | `PayloadsFit`, `SlotPayloadMismatch` |
 | CC-INGEST-04 | Graph files | Fixed | What a saved graph lost on the way back: `-0.0`, NaN and infinity, source paths (2026-12-27) | `WriteGraphJson`, `AcceptNonFinite`, `NodeFiles` |
 | CC-INGEST-05 | Graph files | Decided | Autosave on the calling thread, once a second, with a flush (2026-12-27) | `GraphAutosave`, `SaveGraphFile` |
+| CC-INGEST-06 | Keys | Decided | The schema hash of the parameters is a compile error for stored kinds and is not in the key; asset IDs refused in `Params` (2026-12-30) | `ParamsSchema`, `StoredSchemaIsPinned`, `NotABuildInput` |
+| CC-INGEST-07 | Assets | Decided | `cc.Asset` holds the content in its parameters, and not a digest with a table beside it (2026-12-30) | `AssetKind`, `DecodeAsset` |
 | CC-EXEC-01 | Executor | Verified | `want()` walk invariants: why rows enter `Waiting` before pop, why `drainUnwants` defers, and diamond trace | `Executor.cpp`, `NodeRow.hpp` |
 | CC-EXEC-02 | Executor | Fixed | Sticky 3-state stop atomic prevents partial-result caching; unrequested `Stopped` caused infinite restart hang | `Executor.cpp`, `test_stop_and_progress.cpp` |
 | CC-EXEC-03 | Executor | Tuned | `SmallVector<RecipeId, 16>` (`64 B` inline) for walk lists vs `std::vector` for `NodeRow::Dependents` (`80` vs `136 B`) | `NodeRow.hpp`, `Executor.cpp` |
@@ -78,6 +80,21 @@ Topic-indexed log of design decisions, subtle invariant proofs, GPU retirement b
 - **No thread:** a flushed save of 60 KB took 3.6 ms (median of 60, a Python copy of the steps, on the author's laptop), and 2.4 ms without the flush. Once a second, that does not need a worker.
 - **Rejected, a write for each edit:** a slider edits on every frame.
 - **The unfinished file always has the same name**, so a file that a crash left is replaced and never collects.
+
+### [CC-INGEST-06] Schema Hash and Identities in Parameters (`Decided` · 2026-12-30)
+- **Symbols / Files:** `include/KindRegistry.hpp` (`StoredSchemaIsPinned`, `ParamsAreBuildInputs`), `foundation/include/reflect/BuildInput.hpp`
+- **Rejected, the schema hash in every key** (Verity's plan asked for it; built, measured against the tests, and taken out before a commit). The encoded values already contain type names, field names, order and integer widths, so a renamed, added, removed, reordered or retyped field changes the key without it. The hash adds only what the values do not show: the cases of an enum, the element type of an empty list or optional, and the inactive alternatives of a variant. In return, one new enum case would recompute every result of the kinds that use the enum.
+- **The author's rule:** a schema change raises a compile error, and migration functions translate the old data. Many changes need no rebuild.
+- **The pin is for stored kinds only.** A result in memory ends with the process, and a number in each of about 50 noise kinds would only be pasted again.
+- **Rejected, `vy::ContainsLink` in the concept:** it accepts `vy::Ref`, which contains the ID and a path hint, it does not compile for a type that contains itself through a vector, and `cc` would depend on `verity_types`. A mark on the descriptor needs neither side to know the other.
+
+### [CC-INGEST-07] `cc.Asset` Holds Its Content (`Decided` · 2026-12-30)
+- **Symbols / Files:** `include/AssetKind.hpp`, `src/AssetKind.cpp`
+- **Requested by Verity:** a kind like `cc.Source`, keyed by the BLAKE3 digest of the content, with the bytes in a table.
+- **Why there is no table:** each edit of an asset would add an entry, and an entry must live as long as any recipe that can run again. The content in the parameters has exactly that lifetime, and a digest that does not match its bytes cannot exist.
+- **Why there is no BLAKE3 digest:** the recipe key is XXH3-128 of the canonical bytes. A stronger digest inside it adds nothing, and `RecipeTable` compares the full bytes. A published cache that needs a digest can compute it from the content.
+- **Cost:** three copies of the text in RAM, and one more hash of it per ingest.
+- **Trap:** Verity writes a variant as `{"type", "value": {...}}`, and `foundation`'s `JsonDecode` does not read that form. The strict decode refuses it. No asset type has a variant yet (`test_asset_in_cc.cpp`).
 
 ---
 

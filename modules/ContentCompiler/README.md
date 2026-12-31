@@ -24,6 +24,7 @@ For design rationale, executor invariant proofs, GPU retirement traps, and test-
 | `include/KindRegistry.hpp`, `ParamsBox.hpp` | Compile-time `Kind` concept, type-erased `KindOps`, and heap-boxed `ParamsBox`. |
 | `include/RecipeTable.hpp`, `RecipeHold.hpp`, `Ingest.hpp`, `src/IngestValidation.*` | Recipe interner (XXH3-128 + canonical byte comparison), `RecipeHold` lifetime pin, 2-phase validation, Kahn topological sort, and cycle extraction. |
 | `include/GraphJson.hpp`, `GraphAutosave.hpp` | JSON graph loader and writer (`ReadGraphJson`, `WriteGraphJson`, schema v1) using private `nlohmann::json`; `SaveGraphFile` and `GraphAutosave`. |
+| `include/AssetKind.hpp` | `cc.Asset`: one authored asset as a node, and `DecodeAsset<T>` for the kinds that read it. |
 | `include/SourceTable.hpp`, `SourceKind.hpp`, `src/OpenSourceFile*.cpp` | Content-hashed external file registry (`cc.Source`, zero-copy mmap on Windows, copy read elsewhere). |
 | `include/Executor.hpp`, `ExecutorTypes.hpp`, `include/MemoryPressure.hpp` | Demand-driven coroutine executor (`Executor`, `Root`, `RootView`, `Transience`, `Context`, `Inputs`) and `MemoryReport` pressure checks. |
 | `src/NodeRow.hpp`, `src/MemoryQueue.*` | Explicit `RowState` variant FSM (`k_IsLegalMove`) and dual-resource (GPU + RAM) admission queue. |
@@ -60,6 +61,7 @@ registry.Freeze();
 ```
 
 - **Compile-time rules:** Slot names must be unique per kind; at least one output is required; output names must be non-empty and unique with a valid `Produces` kind; `Params` must be default-constructible (for JSON decoding). Registering a duplicate name returns `DuplicateKindName`; registering after `Freeze()` asserts.
+- **`Params` hold values, never identities:** A type whose descriptor has `NotABuildInput = true` is refused anywhere inside `Params`, at compile time. `vy::AssetId` has it, so `vy::Ref` and `vy::Link` are refused too: an asset ID or path hint in a key would make a rename or a copy recompute the result. Pass the content of another asset through a slot.
 - **Multiple outputs:** A single kind may declare multiple `Output` entries (e.g., `Height`, `Normal`, `Stats`) of mixed `CpuBytes` and `GpuImage` kinds.
 - **Payload tags:** `Slot` and `Output` accept an optional fourth string describing the payload from general layout to specific semantic quantity (with units):
 
@@ -81,6 +83,7 @@ registry.Freeze();
 - **Optional opt-ins on the kind struct:**
   - `StopUsage`: defaults to `StopUse::RunsToEnd`. Set `StopUse::StopsEarly` to enable cooperative cancellation.
   - `StoreUsage`: set `StoreUse::Disk` to cache results in `ArtifactStore` (compile-time restricted to `CpuBytes` outputs).
+  - `ParamsSchema`: required for `StoreUse::Disk`. It is the literal value of `foundation::reflect::SchemaHash<Params>()`. When `Params` or a type inside it changes, the kind no longer compiles, and clang prints the stated and the new value. Decide whether old results are now wrong, bump `Version` if so, then paste the new value. The check cannot see whether `Version` was bumped. The hash is not in the recipe key, so a change that a migration can translate keeps its results.
   - `GpuUsage`: controls whether GPU device/driver identity is included in the recipe key (see "GPU Identity in Recipe Keys").
   - `GpuInputUsage`: defaults to `GpuInputUse::Submitted` (starts once GPU inputs are submitted). `Recorded` starts in the same `Tick` for kinds recording into the same `GpuBatch` (required for `GpuKind`).
   - `static uint64_t GpuMemoryBytes(const Params&, const Inputs&)`: declares per-run GPU memory need for `MemoryQueue` admission.
@@ -206,6 +209,19 @@ const std::vector<cc::Diagnostic> last = autosave.SaveNow(file);                
 - **Path resolution:** Keep autosave files in the original graph's directory so relative `cc.Source` paths resolve identically.
 
 `ReplaceTextFile()` (`TextFile.hpp`) is the same atomic write for any text. `GraphDocument` saves its files with it.
+
+### Authored Assets (`cc.Asset`)
+
+`MakeAssetNode(type, data_json)` brings one authored asset into a graph. A consuming kind takes it through a slot tagged `Asset` or `Asset/<type>`, and reads it with `DecodeAsset<T>`:
+
+```cpp
+const std::expected<ocean::SeaState, std::vector<cc::Diagnostic>> sea = cc::DecodeAsset<ocean::SeaState>(inputs.Get(0));
+```
+
+- **The key comes from the type name and the content.** `data_json` is the canonical JSON of the value, with prototypes flattened. It must not contain an asset ID, a name or a path hint, so a rename or a copy keeps the key. `cc` cannot check that: whoever makes the node must see to it.
+- **The recipe owns a copy of the content.** No snapshot of the content store stays pinned, and no table has to outlive the graph. The content is in RAM up to three times (parameters, canonical bytes, artifact), so use it for authored values. Bulk data goes through `cc.Source`.
+- **`DecodeAsset` refuses** another type, an unknown field and a value outside its `Range`, and reports `AssetNotReadable` with the field path. A missing field keeps its default.
+- **`T` must not contain an asset ID** (`NotABuildInput`), at compile time.
 
 ### External Files (`cc.Source` and `SourceTable`)
 

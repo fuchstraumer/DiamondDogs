@@ -135,6 +135,20 @@ namespace foundation::reflect
         }
     }
 
+    /** @brief Returns the optional NotABuildInput member of a type's descriptor, or false when it has none. */
+    template<typename T>
+    constexpr bool DescribedNotABuildInput() noexcept
+    {
+        if constexpr (requires { Describe<T>::NotABuildInput; })
+        {
+            return Describe<T>::NotABuildInput;
+        }
+        else
+        {
+            return false;
+        }
+    }
+
     namespace detail
     {
         constexpr bool NamesAreUnique(std::span<const std::string_view> names) noexcept

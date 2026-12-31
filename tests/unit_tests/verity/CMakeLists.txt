@@ -9,6 +9,7 @@ set(VERITY_TEST_SOURCES
     test_asset_merge.cpp
     test_asset_index.cpp
     test_verity_assets.cpp
+    test_asset_in_cc.cpp
     test_verity_cli.cpp
     test_proposal_state.cpp
     test_snapshot_epoch.cpp
@@ -22,7 +23,7 @@ set(VERITY_TEST_SOURCES
 
 add_unit_test_target(verity_tests
     "${VERITY_TEST_SOURCES}"
-    "verity_assets;verity;verity_tools;agent_tools")
+    "verity_assets;verity;verity_tools;agent_tools;content_compiler")
 
 target_include_directories(verity_tests PRIVATE "${PROJECT_SOURCE_DIR}/third_party/json/include")
 

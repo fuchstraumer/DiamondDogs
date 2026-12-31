@@ -3,11 +3,15 @@
 #include "test_kinds.hpp"
 #include "ContentDiagnostic.hpp"
 #include "KindRegistry.hpp"
+#include "reflect/Describe.hpp"
+#include "reflect/SchemaHash.hpp"
 
 #include <array>
 #include <cstdint>
 #include <string_view>
+#include <tuple>
 #include <utility>
+#include <vector>
 
 namespace badkinds
 {
@@ -92,6 +96,56 @@ namespace badkinds
         static foundation::Task<cc::KindResult> Run(const Params&, cc::Inputs, cc::Context&);
     };
 
+    struct AssetName
+    {
+        uint64_t Id{ 0 };
+    };
+
+    struct NamesAnAssetParams
+    {
+        std::vector<AssetName> Assets;
+    };
+
+    struct NamesAnAssetKind
+    {
+        static constexpr std::string_view Name{ "bad.NamesAnAsset" };
+        static constexpr uint32_t Version{ 1 };
+        using Params = NamesAnAssetParams;
+        static constexpr std::array<cc::Slot, 0> Slots{};
+        static constexpr std::array Outputs
+        {
+            cc::Output{ "Value", cc::ArtifactKind::CpuBytes },
+        };
+
+        static foundation::Task<cc::KindResult> Run(const Params&, cc::Inputs, cc::Context&);
+    };
+
+    // a stored kind must state the schema of its parameters
+    struct NoSchemaKind
+    {
+        static constexpr std::string_view Name{ "bad.NoSchema" };
+        static constexpr uint32_t Version{ 1 };
+        static constexpr cc::StoreUse StoreUsage{ cc::StoreUse::Disk };
+        using Params = cctest::ScaleParams;
+        static constexpr std::array<cc::Slot, 0> Slots{};
+        static constexpr std::array Outputs
+        {
+            cc::Output{ "Value", cc::ArtifactKind::CpuBytes },
+        };
+
+        static foundation::Task<cc::KindResult> Run(const Params&, cc::Inputs, cc::Context&);
+    };
+
+    struct OldSchemaKind : NoSchemaKind
+    {
+        static constexpr uint64_t ParamsSchema{ foundation::reflect::SchemaHash<cctest::BlendParams>() };
+    };
+
+    struct SameSchemaKind : NoSchemaKind
+    {
+        static constexpr uint64_t ParamsSchema{ foundation::reflect::SchemaHash<cctest::ScaleParams>() };
+    };
+
     struct UndescribedParams
     {
         int32_t Number{ 0 };
@@ -126,7 +180,35 @@ namespace badkinds
     };
 }
 
+template<>
+struct foundation::reflect::Describe<badkinds::AssetName>
+{
+    static constexpr std::string_view Name = "AssetName";
+    static constexpr bool NotABuildInput = true;
+    static constexpr std::tuple Fields
+    {
+        Field<badkinds::AssetName, uint64_t>{ "Id", &badkinds::AssetName::Id },
+    };
+};
+
+template<>
+struct foundation::reflect::Describe<badkinds::NamesAnAssetParams>
+{
+    static constexpr std::string_view Name = "NamesAnAssetParams";
+    static constexpr std::tuple Fields
+    {
+        Field<badkinds::NamesAnAssetParams, std::vector<badkinds::AssetName>>
+        {
+            "Assets", &badkinds::NamesAnAssetParams::Assets
+        },
+    };
+};
+
 static_assert(cc::Kind<cctest::ConstKind>);
+static_assert(!cc::Kind<badkinds::NamesAnAssetKind>);
+static_assert(!cc::Kind<badkinds::NoSchemaKind>);
+static_assert(!cc::Kind<badkinds::OldSchemaKind>);
+static_assert(cc::Kind<badkinds::SameSchemaKind>);
 static_assert(cc::Kind<cctest::ScaleKind>);
 static_assert(cc::Kind<cctest::BlendKind>);
 static_assert(!cc::Kind<badkinds::InvalidAcceptsKind>);

@@ -7,7 +7,9 @@
 #include "ParamsBox.hpp"
 #include "async/Task.hpp"
 #include "content/JsonDecode.hpp"
+#include "reflect/BuildInput.hpp"
 #include "reflect/Describe.hpp"
+#include "reflect/SchemaHash.hpp"
 #include "reflect/TypeInfo.hpp"
 #include <concepts>
 #include <cstddef>
@@ -212,6 +214,31 @@ namespace cc
 
             return use == StoreUse::Disk;
         }
+
+        // 0 for a kind that states no ParamsSchema.
+        template<typename K>
+        constexpr uint64_t PinnedSchemaOf() noexcept
+        {
+            if constexpr (requires { K::ParamsSchema; })
+            {
+                return K::ParamsSchema;
+            }
+            else
+            {
+                return 0;
+            }
+        }
+
+        // If this fails, Params or a type inside it changed. Bump Version if old results are now wrong, then copy the
+        // second number from the compiler error into ParamsSchema.
+        template<typename K>
+        concept StoredSchemaIsPinned = (StoreUseOf<K>() != StoreUse::Disk) ||
+                                       (PinnedSchemaOf<K>() == foundation::reflect::SchemaHash<typename K::Params>());
+
+        // Refuses vy::AssetId, and so vy::Ref and vy::Link: a rename or a copy of an asset must not change a key.
+        template<typename K>
+        concept ParamsAreBuildInputs =
+            !foundation::reflect::ContainsNonBuildInput(foundation::reflect::GetTypeInfo<typename K::Params>());
     }
 
     template<typename K>
@@ -224,6 +251,8 @@ namespace cc
         requires foundation::reflect::DescribedStruct<typename K::Params>;
         // Required so JSON decoding can overlay parsed fields onto a default instance.
         requires std::default_initializable<typename K::Params>;
+        requires detail::ParamsAreBuildInputs<K>;
+        requires detail::StoredSchemaIsPinned<K>;
         requires detail::SlotsAreWellFormed(std::span<const Slot>{ K::Slots });
         requires detail::OutputsAreWellFormed(std::span<const Output>{ K::Outputs });
         requires (detail::StopUseOf<K>() != StopUse::Invalid);

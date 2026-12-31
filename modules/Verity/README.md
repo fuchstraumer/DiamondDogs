@@ -26,7 +26,8 @@ rebuildable SQLite WAL index serves queries and diagnostics.
   use shortest round-trip formatting (`std::to_chars`), indentation is 4 spaces, and files end with a trailing newline.
 - **References:** `vy::Ref<T>` represents a build input (`{"ref": {"id", "path", "object"}}`). `vy::Link<T>` is a
   navigation-only reference (`{"link": {"id", "path"}}`). `ContainsLink<T>()` detects `vy::Link` fields at compile
-  time so content compiler kinds can reject them. `Describe<vy::Ref<T>>` and `Describe<vy::Link<T>>` encode the target
+  time. `Describe<vy::AssetId>` has `NotABuildInput = true`, so content compiler kinds refuse `AssetId`, `Ref` and `Link`
+  in `Params`: ingestion must turn a `Ref` into an input. `Describe<vy::Ref<T>>` and `Describe<vy::Link<T>>` encode the target
   type name so swapping target types changes `foundation::reflect::SchemaHash<T>()`.
 - **Blobs:** Immutable payloads are stored under `<blobs_root>/<hex[0..2]>/<hex[2..4]>/<hex>.bin`, keyed by BLAKE3.
   Writes are atomic via `foundation::io::ReplaceBinaryFile`. Reads verify both byte size and digest.

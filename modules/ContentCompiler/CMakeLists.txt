@@ -1,6 +1,7 @@
 set(CONTENT_COMPILER_HEADERS
     "${CMAKE_CURRENT_SOURCE_DIR}/include/ArtifactStore.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/ArtifactTable.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/include/AssetKind.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/ContentDiagnostic.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/ContentTypes.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/Executor.hpp"
@@ -29,6 +30,7 @@ set(CONTENT_COMPILER_HEADERS
 set(CONTENT_COMPILER_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ArtifactStore.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ArtifactTable.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/AssetKind.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ContentTypes.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/Executor.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ExecutorTypes.cpp"

@@ -44,6 +44,22 @@ Do not copy those documents here. `docs/audit.md` gets one pointer line per sess
 
 ### Resume here
 
+**Now (2026-12-30): Verity asks for five things, and they come before the NoiseLab stack below.** Verity (`vy`, `modules/Verity`) is the content store. V0 and V1 are committed at `b3125d13`; V2 is "Verity feeds `cc`".
+The contract is `D:\docparse-storage\plans\verity-content-store.md`, sections 9 and 13. Her order: refuse `vy::Link` in params; schema hash in kind keys; `cc.Asset`; `cc.Tool`; child-process kinds with a restart limit.
+**Requests 1 to 3 are built on the `cc` side (2026-12-30), not committed.** `HISTORY.md`, CC-INGEST-06 and 07. `Describe<T>::NotABuildInput` marks `vy::AssetId`; stored kinds state `ParamsSchema`.
+**The schema hash is not in the keys (her decision, 2026-12-30).** A schema change raises a compile error, and migration functions in the content pipeline translate old data (remap an enum value, change metadata). Not every change needs a rebuild. Section 13, item 2 of the Verity plan still says the opposite.
+**`cc.Asset`** takes the type name and the canonical JSON in its parameters. No digest and no table.
+**Missing for V2, on Verity's side:** the step from a snapshot to `cc::AuthoredGraph`: flatten prototypes, turn each `Ref` into an input, drop `Link`, IDs and path hints. A type with a `Ref` or `Link` field cannot be decoded in a kind until that step has a form for it.
+**Next: 4 (`cc.Tool`, a declared set of files: she agreed), 5 (child processes, with a watchdog: she agreed).**
+She is fine with `cc` linking `verity_types` if a request needs it. `foundation` cannot: `verity_types` links it.
+Checked against the code on 2026-12-30, before building:
+   - `VerityRefs.hpp` is in `modules/Verity/types` (target `verity_types`), not in `foundation`. `content_compiler` depends on `foundation` only.
+   - `ContainsLink<T>()` lets `vy::Ref` through. A `Ref` in `Params` would put the asset's id and path hint in the recipe key. It also does not compile for a type that contains itself through a vector (`SchemaHash` handles that).
+   - `AssetSnapshot::ContentHash` hashes the whole file (id, name, tags, path hints), so it cannot be the key of `cc.Asset`. No code flattens prototypes yet.
+   - A `SnapshotHandle` kept by a cached artifact stops all reclamation and uses one of 64 reader slots. `SourceTable` never drops an entry.
+   - `noise.Graph` has no `Describe`, so it cannot be decoded as a struct.
+   - `ChildProcess::Wait` blocks with no timeout; `Terminate` is safe from another thread.
+
 0. **A clean-up pass by another agent ("Curator") changed `cc` and `GraphDocument` on 2026-12-28.** She explained it, and I read and tested it. What changed for an app:
    - `GraphDocument::Nodes()` is a flat span of `DocumentNode`. **A pointer from `Find()` or a reference into `Nodes()` dies at the next edit** (before, a `shared_ptr` kept the node). The inspector must copy the parameters first.
    - Undo is a list of deltas and not snapshots. A drag of one node in one step is one delta. **A drag of several nodes adds one delta for each node and frame**, so the canvas moves a selection once, at the release.
@@ -67,7 +83,7 @@ Do not copy those documents here. `docs/audit.md` gets one pointer line per sess
    - **Writing style:** `.github/copilot-instructions.md`, "ASD-STE100 lite". Read it before docs or comments.
 2. **Keep the two domains apart (her rule, 2026-12-28).** The document is the editing domain, and `cc` is the runtime. One transform with a fixed order is between them (`modules/GraphDocument/README.md`). I wanted
    to change the runtime for a need of the editor, and she caught it: "It's the same philosophy we already wrote `cc` for, you goofball!" Ask first whether the UI layer can do it.
-3. **Do not design or touch the store ("The Truth").** She has no time for it now. It matters when there is a real game editor with saved levels and asset types.
+3. **The store exists now: Verity (2026-12-30).** The old rule "stay away from The Truth" has ended. Verity has its own agent work: change `modules/Verity` only with her yes, and bring findings to her.
 4. **Explain each round in plain English** (she asked on 2026-12-26): what was wrong, what it does now, what she would notice. No type names first. She likes compile-time invariants
    (`k_IsLegalMove`), and does not mind some more lines for them.
 
@@ -191,6 +207,7 @@ Keys (encoding version 2), recipes, ingestion, several outputs per kind, the exe
   The whole `core` set takes 5 minutes: name only the faults that a change can affect. A name that starts with `t_` in `core` must not compile. Known to pass: `b_order_ignored`, `b_no_wait_at_the_end`.
 - **The laptop has a slow mode** (about five times slower, probably its power profile). `planet_patch_tests` takes 3.5 s in the fast one and 19 s in the slow one. Look at that number before you
   look for a regression.
+- `faults_schema.py <temp folder> [names]` (`py -3.13`, 35 s, needs no build): faults in headers that a `static_assert` must find.
 - `lab.ps1 [-Name x] [-Frames n] [-NoBuild] [-Extra ...]`: builds and runs NoiseLab in a window and prints the path of the capture. `lab-stress.ps1 [-Rounds n] [-Edits n]`: random edits beside `ImGuiTest --stress`, and a comparison of the pictures.
 - `lab-files.ps1`: drives a real NoiseLab window with messages: crash, restore, close, save, the shortcuts, the Open dialog (40 s). `units.ps1 [-Only platform_system]`: the small suites at once.
 - `faults.cmd lab [names]`: canvas, Inspector, menu, edits, and the readers of `GpuBatch` (30 faults, 40 s). `faults.cmd retire`: NoiseLab with a held GPU, for the order in which images go (40 s, run it twice; it opens windows).

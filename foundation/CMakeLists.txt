@@ -137,6 +137,7 @@ endif()
 
 set(foundation_reflect_source_files
     "include/reflect/Describe.hpp"
+    "include/reflect/BuildInput.hpp"
     "include/reflect/SchemaHash.hpp"
     "include/reflect/TypeInfo.hpp"
     "include/reflect/ValueAccess.hpp"

@@ -169,6 +169,8 @@ template<>
 struct Describe<vy::AssetId>
 {
     static constexpr std::string_view Name = "vy.AssetId";
+    // Ref and Link contain an AssetId, so this covers them too
+    static constexpr bool NotABuildInput = true;
     static constexpr std::tuple Fields
     {
         Field<vy::AssetId, uint64_t>{ "High", &vy::AssetId::High, {} },
