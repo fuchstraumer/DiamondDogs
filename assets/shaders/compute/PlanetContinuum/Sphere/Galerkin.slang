@@ -424,6 +424,11 @@ void GalRapCS(uint3 tid : SV_DispatchThreadID)
 // The l1 smoother block of each row, once per setup: the inverse of D + diag(sum over the off-diagonal blocks of the
 // row of |a_ij|, per scalar row), D the diagonal block (Baker, Falgout, Kolev and Yang 2011). README,
 // "Velocity Solver".
+// On a coarse level the own block of a tiny stiff island can be negative. It then cancels the sum, and the smoother
+// divides by almost zero. Such a row takes its sums alone. The share is the determinant over the product of the two row
+// sums: 0.57 and more in healthy rows, 0.25 and less in rows that stop the solver (continuum HISTORY.md, C-MG-12).
+internal static const float k_GalMinSmoothShare = 0.4f;
+
 [shader("compute")]
 [numthreads(256, 1, 1)]
 void GalSmoothInvCS(uint3 tid : SV_DispatchThreadID)
@@ -453,7 +458,10 @@ void GalSmoothInvCS(uint3 tid : SV_DispatchThreadID)
     }
 
     const float4 d = GalBlocksIn[begin];
-    GalSmoothInvOut[idx] = BlockInverse(float4(d.x + rowAbs.x, d.y, d.z, d.w + rowAbs.y));
+    const float4 withOwn = float4(d.x + rowAbs.x, d.y, d.z, d.w + rowAbs.y);
+    const float2 rowSum = rowAbs + float2(abs(d.x) + abs(d.y), abs(d.z) + abs(d.w));
+    const bool isSound = withOwn.x * withOwn.w - withOwn.y * withOwn.z > k_GalMinSmoothShare * rowSum.x * rowSum.y;
+    GalSmoothInvOut[idx] = BlockInverse(isSound ? withOwn : float4(rowSum.x, 0.0f, 0.0f, rowSum.y));
 }
 
 // Lanes per row in GalResidualCS (SphereConstants.hpp k_GalRowLanes); a power of two that divides the subgroup size

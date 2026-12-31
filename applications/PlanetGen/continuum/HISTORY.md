@@ -63,7 +63,7 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
 | C-ARC-04 | Sea floor | Replaced | Ridge crests were flat lobes up to 860 km wide → a ridge opens on its line, new floor fills the room | `Sphere.FloorFlow`, `RidgeOnItsLine`, `OceanStepCS`, C26 |
 | C-ARC-05 | Trenches | Fixed | On planets with a low sea, worn land under 20 km of crust got trenches far from any sea → a plate sinks only at ground under the sea | `IsSeaFloor`, `OceanStepCS`, `SlabStepCS`, C27 |
 | C-MG-11 | Multigrid | Fixed | BiCGStab → flexible GMRES(16) with a check of the true residual, and `float2` vectors in the V-cycle: 22 to 27% fewer V-cycles, hardest solves 44–50 → 31–32 | `SphereMgGmres.cpp`, `Gmres.slang`, `MgXMid` |
-| C-MG-12 | Solver | Open | 1 seed in 100 fails in the first steps: cuts between blocks at the start, not the stiff crust; stiff crust makes hard solves harder (80 → 304 of 400 V-cycles); 32 GMRES directions do not cure it | `--start-craton-isolation`, `--argand`, `--trait-span`, `k_GmresSize` |
+| C-MG-12 | Solver | Fixed in part | Tiny stiff islands get a negative own block on coarse levels, and the smoother divides by almost zero → such rows take their row sums alone; 0 of 100 seeds fail, was 1. A few slow solves still stop | `GalSmoothInvCS`, `k_GalMinSmoothShare`, `--start-craton-isolation`, `k_GmresSize` |
 | C-PERF-01 | Perf | Measured | GPU idle 29% of an order 8 run: CPU work in `SlowProcesses` runs alone (76 ms every 2.3 steps) | `SphereRunner.cpp`, `SlowProcesses` |
 | C-PERF-02 | Perf | Fixed | Bending and crust flow read edge tables from DRAM → `CellNbrs`, idle cells skipped, first V-cycle sweep without matrix: 122 → 90 ms/step | `FlexureStepCS`, `ChannelStepCS`, `GalFirstSweepCS`, `BicgUpdateXRDot2CS` |
 | C-PERF-03 | Perf | Fixed | CPU work of `SlowProcesses` on a side thread, applied one update later: 91 → 56 ms/step | `SphereSurfaceUpdate.cpp`, `SideThread`, `--surface-delay` |
@@ -775,26 +775,19 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
 - **Memory:** 16 + 16 kept vectors, about 200 MB at order 8.
 - **Trap:** `CopyBufferContents` copies the whole source, so a readback buffer needs the full size also for a few numbers.
 
-### [C-MG-12] One Seed in a Hundred Does Not Solve (`Open` · 2026-12-30)
-- **Symbols / Files:** `--argand`, `--trait-span`, `k_GmresSize`, `k_GmresMaxSteps`; tool `build/planetgen_captures/tools/seed_safety.py`
-- **Found by:** the low end of the control `Patchwork` with 12 blocks stopped at step 10 to 14 on seed 606 (residual inf). 16 blocks run.
-- **Most V-cycles on 24 seeds, first 10 My, order 6** (safety stop 400):
+### [C-MG-12] The Smoother Divided by Almost Zero on Tiny Islands (`Fixed in part` · 2026-12-30)
+- **Symbols / Files:** `GalSmoothInvCS`, `k_GalMinSmoothShare`; tools `build/planetgen_captures/tools/seed_*.py`, `guard_bits.py`
+- **Symptom:** 1 seed in 100 of the earthlike recipe stopped in the first steps with residual inf (4478, with the softer crust of before too). So did the low end of `Patchwork` with 12 blocks (seed 606, step 10).
+- **Cause:** three hard, thick cells with four thin ones hang together as an island. On levels 1 to 3 its own 2x2 block is negative (for example [-4, -23; -45, -21]). It cancels the l1 sum, the smoother block is almost singular, and one V-cycle multiplies the error by 1e15.
+- **Ruled out:** the exact matrix of each island has only positive eigenvalues; matrices in 32-bit and 64-bit behave alike; hard crust is 1e5 times stiffer than thin crust in healthy seeds too; a start from rest needs more V-cycles, not fewer.
+- **Fix:** where the determinant of the smoother block is at most 0.4 of the product of its two row sums, the block is the row sums alone. In 12 solves healthy blocks have 0.57 and more, the harmful ones 0.25 and less.
+- **Results:** 4478 and 606 with 12 blocks solve (most V-cycles 96 and 77). 0 of 100 seeds fail, was 1. Ten whole histories of healthy planets keep their bits (37 fields, orders 6 and 7).
+- **Open, another fault:** slow solves that stop just above the tolerance at step 1 (seeds 3590 and 3923 with `--start-craton-isolation=0.2`, 3923 with 12 blocks), and one at 182 My (seed 202, 20 hotspots, 5 floods per wave, residual 0.022). GMRES(32) in place of 16 (trial, reverted) solves two of the first three.
+- **Stiffer crust makes hard solves harder.** Most V-cycles on 24 seeds, first 10 My, order 6:
 
-  | Recipe (argand 0.25, span 4) | Argand 0.4 | Span 3.5 | Mantle speed 0.8 | Before (argand 0.6, span 3.5, speed 0.8) |
+  | Earthlike (argand 0.25, span 4) | Argand 0.4 | Span 3.5 | Mantle speed 0.8 | Before (argand 0.6, span 3.5, speed 0.8) |
   |---|---|---|---|---|
   | 304 | 112 | 112 | 240 | 78 |
-
-- **Failures:** 1 of 100 seeds in the first 4 My (4478, at 0.25 My). One whole history (seed 202, 20 hotspots, 5 lava floods per wave) stopped at 182 My with residual 0.022 after 400.
-- **Where:** in the runs looked at, the hardest solves are steps 1 to 3, when the first strain rates arrive. The two whole failures inside a run (seed 606 with 12 blocks, seed 202) came later.
-- **Failures in the first 1 to 4 My, 100 seeds, order 6:**
-
-  | Earthlike recipe | Softer crust, slower mantle | The same with the old seams | Earthlike, isolation 0.2 | Earthlike, isolation 0 |
-  |---|---|---|---|---|
-  | 1 (4478) | 1 (4478) | 0 | 2 (3590, 3923) | 0 |
-
-- **Cause, as far as known:** the starting map. Seed 4478 solves at orders 5 and 7 and without `--start-craton-isolation`; softer crust, no belt gaps, no rivers and no small plateaus do not help it. Not tested: which piece of the map it is (guess: a small piece of crust that hangs on by a corner).
-- **Trial, reverted:** GMRES(32) in place of 16. Most V-cycles 304 → 192, and the 12-block seed of the 100 runs, but seed 4478 still fails. Not the cause.
-- **Effect:** a run that fails stops with a message; no wrong planet is written.
 
 ### [C-PERF-01] CPU and GPU Balance of a Step (`Measured` · 2026-12-28)
 - **Case:** Order 8, Inland Sea from 387 My, one run alone, all volcano and wave dials on: 116 ms/step (107 with them off; volcanoes +7, waves +1, rock +1).
