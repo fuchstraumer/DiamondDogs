@@ -4,11 +4,13 @@
 #include "reflect/Describe.hpp"
 #include "reflect/SchemaHash.hpp"
 #include "verity/AssetFile.hpp"
+#include "verity/AssetValidator.hpp"
 #include "verity/PrototypeFlatten.hpp"
 #include "verity/Snapshot.hpp"
 #include "verity/TypeRegistry.hpp"
 #include "verity/VerityIds.hpp"
 #include "verity/VerityRefs.hpp"
+#include "verity/VerityResult.hpp"
 
 #include <cstdint>
 #include <memory>
@@ -16,6 +18,7 @@
 #include <string>
 #include <string_view>
 #include <tuple>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -78,6 +81,20 @@ namespace flattentest
     struct CookWithRefArrayValue
     {
         std::string Title;
+    };
+
+    struct LayoutNode
+    {
+        int32_t Value{ 0 };
+        float X{ 0.0f };
+        float Y{ 0.0f };
+    };
+
+    struct LayoutAsset
+    {
+        std::string Title;
+        LayoutNode Primary;
+        std::vector<LayoutNode> Nodes;
     };
 }
 
@@ -193,6 +210,34 @@ namespace foundation::reflect
         static constexpr std::tuple Fields
         {
             Field<T, std::string>{ "Title", &T::Title },
+        };
+    };
+
+    template<>
+    struct Describe<flattentest::LayoutNode>
+    {
+        using T = flattentest::LayoutNode;
+
+        static constexpr std::string_view Name = "flattentest.LayoutNode";
+        static constexpr std::tuple Fields
+        {
+            Field<T, int32_t>{ "Value", &T::Value },
+            Field<T, float>{ "X", &T::X, FieldMetadata{ .NonCook = true } },
+            Field<T, float>{ "Y", &T::Y, FieldMetadata{ .NonCook = true } },
+        };
+    };
+
+    template<>
+    struct Describe<flattentest::LayoutAsset>
+    {
+        using T = flattentest::LayoutAsset;
+
+        static constexpr std::string_view Name = "flattentest.LayoutAsset";
+        static constexpr std::tuple Fields
+        {
+            Field<T, std::string>{ "Title", &T::Title },
+            Field<T, flattentest::LayoutNode>{ "Primary", &T::Primary },
+            Field<T, std::vector<flattentest::LayoutNode>>{ "Nodes", &T::Nodes },
         };
     };
 }
@@ -519,4 +564,183 @@ TEST_F(PrototypeFlattenTest, RefArrayExtractsAllEdgesAndStripsEntireField)
 
     ASSERT_TRUE(decodeResult.Succeeded());
     EXPECT_EQ(decoded.Title, "ArrayTest");
+}
+
+TEST_F(PrototypeFlattenTest, AllowPrototypeFalseIsRefusedByValidateAndFlatten)
+{
+    vy::TypeRegistry localRegistry;
+    vy::TypeRegistrationSpec graphSpec;
+    graphSpec.Name = "flattentest.NoProtoGraph";
+    graphSpec.ShortType = "npg";
+    graphSpec.SchemaVersion = 1;
+    graphSpec.Storage = vy::StorageKind::Leaf;
+    graphSpec.AllowPrototype = false;
+    graphSpec.NonCookObjectFields = { "x", "y" };
+    ASSERT_TRUE(localRegistry.RegisterObjectType(std::move(graphSpec)).Succeeded());
+    localRegistry.Freeze();
+
+    auto base = MakeAsset(IdOf(k_RootUuid), "flattentest.NoProtoGraph", "Base", "graphs/base",
+                          std::nullopt, R"({"objects":{"1":{"kind":"noise.Perlin","x":0,"y":0}}})");
+    auto child = MakeAsset(IdOf(k_ChildUuid), "flattentest.NoProtoGraph", "Child", "graphs/child",
+                           IdOf(k_RootUuid), R"({"objects":{}})");
+
+    std::vector<vy::ProjectAssetEntry> entries;
+    vy::ProjectAssetEntry baseEntry;
+    baseEntry.Document = base->Document;
+    baseEntry.LogicalPath = base->LogicalPath;
+    baseEntry.DiskPath = "graphs/base.npg.vy.json";
+    entries.push_back(std::move(baseEntry));
+
+    vy::ProjectAssetEntry childEntry;
+    childEntry.Document = child->Document;
+    childEntry.LogicalPath = child->LogicalPath;
+    childEntry.DiskPath = "graphs/child.npg.vy.json";
+    entries.push_back(std::move(childEntry));
+
+    const vy::ValidationResult validation = vy::ValidateProject(entries, localRegistry, nullptr);
+    bool sawPrototypeNotAllowed = false;
+
+    for (const vy::VerityDiagnostic& diagnostic : validation.Diagnostics)
+    {
+        if (diagnostic.Severity == vy::DiagnosticSeverity::Error &&
+            diagnostic.Code == vy::VerityCode::PrototypeNotAllowed)
+        {
+            sawPrototypeNotAllowed = true;
+            break;
+        }
+    }
+
+    EXPECT_TRUE(sawPrototypeNotAllowed);
+
+    vy::Snapshot snapshot;
+    snapshot.Assets[IdOf(k_RootUuid)] = base.get();
+    snapshot.Assets[IdOf(k_ChildUuid)] = child.get();
+
+    const vy::FlattenedAssetResult flattened = vy::FlattenAsset(snapshot, IdOf(k_ChildUuid), localRegistry);
+    EXPECT_FALSE(flattened.Succeeded());
+    EXPECT_EQ(flattened.Code, vy::VerityCode::PrototypeNotAllowed);
+}
+
+TEST_F(PrototypeFlattenTest, RecursiveNonCookAndObjectFieldsStripFromCookDataJson)
+{
+    vy::TypeRegistry localRegistry;
+    constexpr uint64_t k_LayoutHash = foundation::reflect::SchemaHash<flattentest::LayoutAsset>();
+
+    vy::TypeRegistrationSpec layoutSpec;
+    layoutSpec.Name = "flattentest.LayoutAsset";
+    layoutSpec.ShortType = "lay";
+    layoutSpec.SchemaVersion = 1;
+    layoutSpec.Storage = vy::StorageKind::Leaf;
+    ASSERT_TRUE((localRegistry.Register<flattentest::LayoutAsset, k_LayoutHash>(layoutSpec).Succeeded()));
+
+    vy::TypeRegistrationSpec graphSpec;
+    graphSpec.Name = "flattentest.Graph";
+    graphSpec.ShortType = "grp";
+    graphSpec.SchemaVersion = 1;
+    graphSpec.Storage = vy::StorageKind::Leaf;
+    graphSpec.AllowPrototype = false;
+    graphSpec.NonCookObjectFields = { "x", "y" };
+    ASSERT_TRUE(localRegistry.RegisterObjectType(std::move(graphSpec)).Succeeded());
+    localRegistry.Freeze();
+
+    auto layoutA = MakeAsset(IdOf(k_RootUuid),
+                             "flattentest.LayoutAsset",
+                             "LayoutA",
+                             "layout/a",
+                             std::nullopt,
+                             R"({"Title":"Demo","Primary":{"Value":7,"X":1,"Y":2},)"
+                             R"("Nodes":[{"Value":3,"X":4,"Y":5}]})");
+    auto layoutB = MakeAsset(IdOf(k_ChildUuid),
+                             "flattentest.LayoutAsset",
+                             "LayoutB",
+                             "layout/b",
+                             std::nullopt,
+                             R"({"Title":"Demo","Primary":{"Value":7,"X":11,"Y":22},)"
+                             R"("Nodes":[{"Value":3,"X":14,"Y":25}]})");
+
+    auto graphA = MakeAsset(IdOf(k_TargetAUuid),
+                            "flattentest.Graph",
+                            "GraphA",
+                            "graphs/a",
+                            std::nullopt,
+                            R"({"objects":{"1":{"kind":"noise.Perlin","x":0,"y":0,"params":{"x":0.5,"y":0.75}}}})");
+    auto graphB = MakeAsset(IdOf(k_TargetBUuid),
+                            "flattentest.Graph",
+                            "GraphB",
+                            "graphs/b",
+                            std::nullopt,
+                            R"({"objects":{"1":{"kind":"noise.Perlin","x":10,"y":20,"params":{"x":0.5,"y":0.75}}}})");
+
+    vy::Snapshot snapshot;
+    snapshot.Assets[IdOf(k_RootUuid)] = layoutA.get();
+    snapshot.Assets[IdOf(k_ChildUuid)] = layoutB.get();
+    snapshot.Assets[IdOf(k_TargetAUuid)] = graphA.get();
+    snapshot.Assets[IdOf(k_TargetBUuid)] = graphB.get();
+
+    const vy::CookAssetPayload cookLayoutA = vy::PrepareAssetForCook(snapshot, IdOf(k_RootUuid), localRegistry);
+    const vy::CookAssetPayload cookLayoutB = vy::PrepareAssetForCook(snapshot, IdOf(k_ChildUuid), localRegistry);
+    ASSERT_TRUE(cookLayoutA.Succeeded());
+    ASSERT_TRUE(cookLayoutB.Succeeded());
+    EXPECT_EQ(cookLayoutA.CookDataJson, cookLayoutB.CookDataJson);
+    EXPECT_EQ(cookLayoutA.CookDataJson, R"({"Nodes":[{"Value":3}],"Primary":{"Value":7},"Title":"Demo"})");
+
+    const vy::CookAssetPayload cookGraphA =
+        vy::PrepareAssetForCook(snapshot, IdOf(k_TargetAUuid), localRegistry);
+    const vy::CookAssetPayload cookGraphB =
+        vy::PrepareAssetForCook(snapshot, IdOf(k_TargetBUuid), localRegistry);
+    ASSERT_TRUE(cookGraphA.Succeeded());
+    ASSERT_TRUE(cookGraphB.Succeeded());
+    EXPECT_EQ(cookGraphA.CookDataJson, cookGraphB.CookDataJson);
+    EXPECT_EQ(cookGraphA.CookDataJson,
+              R"({"objects":{"1":{"kind":"noise.Perlin","params":{"x":0.5,"y":0.75}}}})");
+}
+
+TEST_F(PrototypeFlattenTest, PreviewOverlayOnBasePrototypeFlowsToChildWithoutMutatingSnapshot)
+{
+    const std::string originalRootJson =
+        R"({"Title":"Base","Gain":2.0,"Surface":{"Roughness":0.5,"Layers":3}})";
+    auto root = MakeAsset(IdOf(k_RootUuid),
+                          "flattentest.Material",
+                          "Root",
+                          "mat/root",
+                          std::nullopt,
+                          originalRootJson);
+    auto child = MakeAsset(IdOf(k_ChildUuid),
+                           "flattentest.Material",
+                           "Child",
+                           "mat/child",
+                           IdOf(k_RootUuid),
+                           R"({"Title":"Child"})");
+
+    vy::Snapshot snapshot;
+    snapshot.Assets[IdOf(k_RootUuid)] = root.get();
+    snapshot.Assets[IdOf(k_ChildUuid)] = child.get();
+
+    const vy::CookAssetPayload baseline = vy::PrepareAssetForCook(snapshot, IdOf(k_ChildUuid), registry);
+    ASSERT_TRUE(baseline.Succeeded());
+
+    vy::PreviewOverlay overlay;
+    EXPECT_TRUE(overlay.Empty());
+    overlay.SetDataJson(IdOf(k_RootUuid), R"({"Gain":9.5,"Surface":{"Roughness":0.1}})");
+    EXPECT_FALSE(overlay.Empty());
+
+    const vy::FlattenedAssetResult flattened =
+        vy::FlattenAsset(snapshot, IdOf(k_ChildUuid), registry, &overlay);
+    ASSERT_TRUE(flattened.Succeeded());
+    EXPECT_EQ(flattened.FlattenedDataJson,
+              R"({"Gain":9.5,"Surface":{"Layers":3,"Roughness":0.1},"Title":"Child"})");
+
+    const vy::CookAssetPayload cooked =
+        vy::PrepareAssetForCook(snapshot, IdOf(k_ChildUuid), registry, &overlay);
+    ASSERT_TRUE(cooked.Succeeded());
+    EXPECT_EQ(cooked.CookDataJson,
+              R"({"Gain":9.5,"Surface":{"Layers":3,"Roughness":0.1},"Title":"Child"})");
+    EXPECT_EQ(root->Document.DataJson, originalRootJson);
+
+    overlay.ClearAsset(IdOf(k_RootUuid));
+    EXPECT_TRUE(overlay.Empty());
+    const vy::CookAssetPayload restored =
+        vy::PrepareAssetForCook(snapshot, IdOf(k_ChildUuid), registry, &overlay);
+    ASSERT_TRUE(restored.Succeeded());
+    EXPECT_EQ(restored.CookDataJson, baseline.CookDataJson);
 }

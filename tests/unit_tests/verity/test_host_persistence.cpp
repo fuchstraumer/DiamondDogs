@@ -9,10 +9,12 @@
 #include "reflect/SchemaHash.hpp"
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <span>
 #include <string>
 #include <thread>
 #include <tuple>
@@ -459,4 +461,65 @@ TEST(HostPersistenceTest, FileWriterCoalescesRapidEditsFlushesMovesAndDeletes)
 
     writer.Stop();
     committer.Stop();
+}
+
+TEST(HostPersistenceTest, FileWatcherWaitsOutGitIndexLockAndQuietWindow)
+{
+    TempDirGuard temp{ "watcher_git_lock" };
+    const std::filesystem::path gitDir = temp.Path() / ".git";
+    const std::filesystem::path lockPath = gitDir / "index.lock";
+    const std::filesystem::path assetsRoot = temp.Path() / "assets";
+    std::filesystem::create_directories(gitDir);
+    std::filesystem::create_directories(assetsRoot);
+
+    struct BatchRecorder
+    {
+        std::atomic<int32_t> BatchCount{ 0 };
+        std::atomic<int32_t> TotalChanges{ 0 };
+
+        static void OnBatch(void* user_data, std::span<const vy::OutsideFileChange> changes)
+        {
+            auto* self = static_cast<BatchRecorder*>(user_data);
+            self->TotalChanges.fetch_add(static_cast<int32_t>(changes.size()), std::memory_order_acq_rel);
+            self->BatchCount.fetch_add(1, std::memory_order_acq_rel);
+        }
+    };
+
+    BatchRecorder recorder;
+    ASSERT_TRUE(foundation::io::ReplaceTextFile(lockPath, "lock"));
+
+    vy::FileWatcher watcher{ assetsRoot, &BatchRecorder::OnBatch, &recorder, 120 };
+    watcher.Start();
+
+    const std::filesystem::path assetFile = assetsRoot / "sample.vy.json";
+    ASSERT_TRUE(foundation::io::ReplaceTextFile(assetFile, R"({"format":1,"id":"00000000-0000-4000-8000-000000000001","type":"persistencetest.Counter","data":{"Count":1}})"));
+
+    // Explicit scan while lock exists must hold off without emitting partial reads.
+    watcher.ScanNow();
+    std::this_thread::sleep_for(std::chrono::milliseconds(180));
+    EXPECT_EQ(recorder.BatchCount.load(std::memory_order_acquire), 0);
+
+    // Simulate first unlock briefly, then a second lock/unlock cycle (git rebase).
+    std::error_code ec;
+    std::filesystem::remove(lockPath, ec);
+    std::this_thread::sleep_for(std::chrono::milliseconds(40));
+    ASSERT_TRUE(foundation::io::ReplaceTextFile(lockPath, "lock2"));
+    std::this_thread::sleep_for(std::chrono::milliseconds(180));
+    EXPECT_EQ(recorder.BatchCount.load(std::memory_order_acquire), 0);
+
+    // Final unlock: edit must land once after quiet window expires.
+    std::filesystem::remove(lockPath, ec);
+    for (int32_t i = 0; i < 40; ++i)
+    {
+        if (recorder.BatchCount.load(std::memory_order_acquire) >= 1)
+        {
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(25));
+    }
+
+    EXPECT_EQ(recorder.BatchCount.load(std::memory_order_acquire), 1);
+    EXPECT_EQ(recorder.TotalChanges.load(std::memory_order_acquire), 1);
+
+    watcher.Stop();
 }

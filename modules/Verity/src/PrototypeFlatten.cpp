@@ -1,11 +1,17 @@
 #include "verity/PrototypeFlatten.hpp"
 #include "AssetJson.hpp"
 #include "reflect/TypeInfo.hpp"
+#include "verity/Snapshot.hpp"
+#include "verity/TypeRegistry.hpp"
+#include "verity/VerityIds.hpp"
+#include "verity/VerityRefs.hpp"
+#include "verity/VerityResult.hpp"
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <nlohmann/json.hpp>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -22,9 +28,17 @@ namespace
     constexpr std::string_view k_LinkPrefix{ "vy.Link<" };
     constexpr std::string_view k_TypeMember{ "$type" };
 
+    enum class ObjectMapStage : uint8_t
+    {
+        None = 0,
+        ObjectsMap,
+        ObjectEntry,
+    };
+
     struct StripContext
     {
         const vy::Snapshot& SnapshotRef;
+        std::span<const std::string> NonCookObjectFields;
         std::vector<vy::ExtractedRefEdge>& Refs;
         std::vector<vy::ExtractedBlobEdge>& Blobs;
         std::vector<vy::VerityDiagnostic>& Diagnostics;
@@ -77,15 +91,53 @@ namespace
                                                              const std::string& path,
                                                              std::vector<vy::VerityDiagnostic>& diagnostics);
 
+    [[nodiscard]] bool IsNonCookObjectField(std::span<const std::string> fields,
+                                            std::string_view key) noexcept;
+
     [[nodiscard]] bool StripJsonNode(const Json& input,
                                      const TypeInfo* type,
                                      const std::string& path,
+                                     ObjectMapStage stage,
                                      Json& out_value,
                                      StripContext& context);
 } // namespace
 
 namespace vy
 {
+void PreviewOverlay::SetDataJson(const AssetId& asset_id, std::string data_json)
+{
+    auto existing = patches.find(asset_id);
+
+    if (existing != patches.end())
+    {
+        existing->second = std::move(data_json);
+        return;
+    }
+
+    patches.emplace(asset_id, std::move(data_json));
+}
+
+void PreviewOverlay::ClearAsset(const AssetId& asset_id)
+{
+    patches.erase(asset_id);
+}
+
+void PreviewOverlay::ClearAll()
+{
+    patches.clear();
+}
+
+const std::string* PreviewOverlay::FindDataJson(const AssetId& asset_id) const noexcept
+{
+    const auto found = patches.find(asset_id);
+    return found != patches.end() ? &found->second : nullptr;
+}
+
+bool PreviewOverlay::Empty() const noexcept
+{
+    return patches.empty();
+}
+
 bool FlattenedAssetResult::Succeeded() const noexcept
 {
     return Code == VerityCode::Success;
@@ -99,6 +151,14 @@ bool CookAssetPayload::Succeeded() const noexcept
 FlattenedAssetResult FlattenAsset(const Snapshot& snapshot,
                                   const AssetId& asset_id,
                                   const TypeRegistry& registry)
+{
+    return FlattenAsset(snapshot, asset_id, registry, nullptr);
+}
+
+FlattenedAssetResult FlattenAsset(const Snapshot& snapshot,
+                                  const AssetId& asset_id,
+                                  const TypeRegistry& registry,
+                                  const PreviewOverlay* overlay)
 {
     FlattenedAssetResult result{};
     const AssetSnapshot* rootAsset = snapshot.Find(asset_id);
@@ -115,6 +175,21 @@ FlattenedAssetResult FlattenAsset(const Snapshot& snapshot,
     }
 
     result.Type = rootAsset->Document.Header.Type;
+
+    const RegisteredType* registered = registry.FindByName(result.Type);
+
+    if (rootAsset->Document.Header.Prototype.has_value() &&
+        rootAsset->Document.Header.Prototype->IsValid() &&
+        registered != nullptr && !registered->AllowPrototype)
+    {
+        result.Code = VerityCode::PrototypeNotAllowed;
+        AddError(result.Diagnostics,
+                 VerityCode::PrototypeNotAllowed,
+                 asset_id.ToUuidString(),
+                 "Asset type \"" + result.Type + "\" does not allow prototypes.");
+
+        return result;
+    }
 
     std::vector<const AssetSnapshot*> chain;
     std::vector<AssetId> visited;
@@ -182,28 +257,48 @@ FlattenedAssetResult FlattenAsset(const Snapshot& snapshot,
         const AssetSnapshot* entry = chain[static_cast<size_t>(index)];
         const std::string& dataText = entry->Document.DataJson;
 
-        if (dataText.empty())
+        if (!dataText.empty())
         {
-            continue;
+            const Json parsed = Json::parse(dataText.begin(), dataText.end(), nullptr, false);
+
+            if (parsed.is_discarded() || !parsed.is_object())
+            {
+                result.Code = VerityCode::ParseError;
+                AddError(result.Diagnostics,
+                         VerityCode::ParseError,
+                         entry->Document.Header.Id.ToUuidString(),
+                         "Asset data JSON could not be parsed as an object.");
+
+                return result;
+            }
+
+            MergeJsonValues(merged, parsed);
         }
 
-        const Json parsed = Json::parse(dataText.begin(), dataText.end(), nullptr, false);
-
-        if (parsed.is_discarded() || !parsed.is_object())
+        if (overlay != nullptr)
         {
-            result.Code = VerityCode::ParseError;
-            AddError(result.Diagnostics,
-                     VerityCode::ParseError,
-                     entry->Document.Header.Id.ToUuidString(),
-                     "Asset data JSON could not be parsed as an object.");
+            const std::string* patch = overlay->FindDataJson(entry->Document.Header.Id);
 
-            return result;
+            if (patch != nullptr && !patch->empty())
+            {
+                const Json parsedPatch = Json::parse(patch->begin(), patch->end(), nullptr, false);
+
+                if (parsedPatch.is_discarded() || !parsedPatch.is_object())
+                {
+                    result.Code = VerityCode::ParseError;
+                    AddError(result.Diagnostics,
+                             VerityCode::ParseError,
+                             entry->Document.Header.Id.ToUuidString(),
+                             "Preview overlay JSON could not be parsed as an object.");
+
+                    return result;
+                }
+
+                MergeJsonValues(merged, parsedPatch);
+            }
         }
-
-        MergeJsonValues(merged, parsed);
     }
 
-    const RegisteredType* registered = registry.FindByName(result.Type);
     const TypeInfo* rootType = registered != nullptr ? registered->TypeInfo : nullptr;
 
     CollectEffectiveEdges(merged, rootType, std::string{}, result.EffectiveRefs, result.EffectiveBlobs,
@@ -224,8 +319,16 @@ CookAssetPayload PrepareAssetForCook(const Snapshot& snapshot,
                                      const AssetId& asset_id,
                                      const TypeRegistry& registry)
 {
+    return PrepareAssetForCook(snapshot, asset_id, registry, nullptr);
+}
+
+CookAssetPayload PrepareAssetForCook(const Snapshot& snapshot,
+                                     const AssetId& asset_id,
+                                     const TypeRegistry& registry,
+                                     const PreviewOverlay* overlay)
+{
     CookAssetPayload result{};
-    FlattenedAssetResult flattened = FlattenAsset(snapshot, asset_id, registry);
+    FlattenedAssetResult flattened = FlattenAsset(snapshot, asset_id, registry, overlay);
 
     if (!flattened.Succeeded())
     {
@@ -256,10 +359,22 @@ CookAssetPayload PrepareAssetForCook(const Snapshot& snapshot,
 
     const RegisteredType* registered = registry.FindByName(result.Type);
     const TypeInfo* rootType = registered != nullptr ? registered->TypeInfo : nullptr;
+    const std::span<const std::string> nonCookObjectFields =
+        registered != nullptr ? std::span<const std::string>{ registered->NonCookObjectFields }
+                              : std::span<const std::string>{};
 
-    StripContext context{ snapshot, result.Refs, result.Blobs, result.Diagnostics, VerityCode::Success };
+    StripContext context
+    {
+        snapshot,
+        nonCookObjectFields,
+        result.Refs,
+        result.Blobs,
+        result.Diagnostics,
+        VerityCode::Success,
+    };
     Json stripped = Json::object();
-    static_cast<void>(StripJsonNode(flattenedJson, rootType, std::string{}, stripped, context));
+    static_cast<void>(StripJsonNode(flattenedJson, rootType, std::string{}, ObjectMapStage::None, stripped,
+                                    context));
 
     if (context.Code != VerityCode::Success)
     {
@@ -689,10 +804,24 @@ namespace
         }
     }
 
+    bool IsNonCookObjectField(std::span<const std::string> fields, std::string_view key) noexcept
+    {
+        for (const std::string& field : fields)
+        {
+            if (field == key)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     // Returns true when the caller should keep out_value, or false to strip it completely.
     bool StripJsonNode(const Json& input,
                        const TypeInfo* type,
                        const std::string& path,
+                       ObjectMapStage stage,
                        Json& out_value,
                        StripContext& context)
     {
@@ -705,7 +834,7 @@ namespace
                 return true;
             }
 
-            return StripJsonNode(input, &type->Element(), path, out_value, context);
+            return StripJsonNode(input, &type->Element(), path, ObjectMapStage::None, out_value, context);
         }
 
         if (type != nullptr && type->Kind == TypeKind::Struct)
@@ -855,7 +984,7 @@ namespace
 
             if (alternative->Kind == TypeKind::Struct && !IsSpecialVerityStruct(alternative->Name))
             {
-                return StripJsonNode(input, alternative, path, out_value, context);
+                return StripJsonNode(input, alternative, path, ObjectMapStage::None, out_value, context);
             }
 
             Json obj = Json::object();
@@ -865,7 +994,8 @@ namespace
             {
                 Json strippedPayload;
 
-                if (StripJsonNode(*payload, alternative, ChildPath(path, "value"), strippedPayload, context))
+                if (StripJsonNode(*payload, alternative, ChildPath(path, "value"), ObjectMapStage::None,
+                                  strippedPayload, context))
                 {
                     obj["value"] = std::move(strippedPayload);
                 }
@@ -892,7 +1022,8 @@ namespace
             {
                 Json strippedElement;
 
-                if (StripJsonNode(element, elementType, IndexPath(path, index), strippedElement, context))
+                if (StripJsonNode(element, elementType, IndexPath(path, index), ObjectMapStage::None,
+                                  strippedElement, context))
                 {
                     array.push_back(std::move(strippedElement));
                 }
@@ -991,17 +1122,42 @@ namespace
         for (auto member = input.begin(); member != input.end(); ++member)
         {
             const TypeInfo* childType = nullptr;
+            ObjectMapStage childStage = ObjectMapStage::None;
 
             if (type != nullptr && type->Kind == TypeKind::Struct)
             {
                 const FieldInfo* field = foundation::reflect::FindField(*type, member.key());
+
+                if (field != nullptr && field->Metadata.NonCook)
+                {
+                    continue;
+                }
+
                 childType = field != nullptr ? &field->Type() : nullptr;
+            }
+            else if (type == nullptr)
+            {
+                if (stage == ObjectMapStage::ObjectEntry &&
+                    IsNonCookObjectField(context.NonCookObjectFields, member.key()))
+                {
+                    continue;
+                }
+
+                if (stage == ObjectMapStage::None && path.empty() && member.key() == "objects" &&
+                    member.value().is_object() && !context.NonCookObjectFields.empty())
+                {
+                    childStage = ObjectMapStage::ObjectsMap;
+                }
+                else if (stage == ObjectMapStage::ObjectsMap && member.value().is_object())
+                {
+                    childStage = ObjectMapStage::ObjectEntry;
+                }
             }
 
             Json strippedChild;
 
-            if (StripJsonNode(member.value(), childType, ChildPath(path, member.key()), strippedChild,
-                              context))
+            if (StripJsonNode(member.value(), childType, ChildPath(path, member.key()), childStage,
+                              strippedChild, context))
             {
                 outputObject[member.key()] = std::move(strippedChild);
             }

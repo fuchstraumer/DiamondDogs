@@ -650,3 +650,312 @@ TEST(VerityHostTests, BatchedIndexWriterMatchesRebuildAndHasNoBusyStatements)
     rebuiltIndex.Close();
     host.Close();
 }
+
+TEST(VerityHostTests, JournalReplayHandlesAbsentPreStateForCreateEditDeleteChain)
+{
+    const TempProjectDir project{ "verity_host_absent_chain" };
+    const vy::TypeRegistry registry = MakeRegistry();
+    const vy::AssetId itemId = vy::GenerateAssetId();
+    const vy::ProposerId user{ .Kind = vy::ProposerKind::User, .Name = "editor" };
+    const std::filesystem::path journalDir = project.Path() / ".vy" / "journal";
+    const std::filesystem::path backupDir = project.Path() / "journal_backup";
+
+    vy::HostOptions options;
+    options.WriteDebounceMs = 60000;
+    options.EnableFileWatcher = false;
+    options.EnableIndexWriter = false;
+
+    {
+        vy::VerityHost host;
+        ASSERT_TRUE(host.Open(project.Path(), registry, options).Succeeded());
+
+        ASSERT_TRUE(CreateItem(
+            host.GetCommitter(),
+            user,
+            itemId,
+            "items/ephemeral",
+            "Ephemeral",
+            10,
+            "v1",
+            {}).Succeeded());
+
+        vy::Proposal edit;
+        edit.Proposer = user;
+        edit.Description = "edit ephemeral";
+        edit.Ops.push_back(vy::OpSetField
+        {
+            .Asset = itemId,
+            .Object = vy::ObjectId{ 0 },
+            .FieldPath = "Value",
+            .ValueJson = vy::MakeIntJson(42),
+        });
+        ASSERT_TRUE(host.GetCommitter().Submit(std::move(edit)).Succeeded());
+
+        vy::Proposal del;
+        del.Proposer = user;
+        del.Description = "delete ephemeral";
+        del.Ops.push_back(vy::OpDeleteAsset{ .Asset = itemId });
+        ASSERT_TRUE(host.GetCommitter().Submit(std::move(del)).Succeeded());
+
+        // Capture un-flushed journal before Close() truncates it.
+        std::error_code ec;
+        std::filesystem::create_directories(backupDir, ec);
+        for (const std::filesystem::directory_entry& entry :
+             std::filesystem::directory_iterator(journalDir, ec))
+        {
+            if (entry.is_regular_file(ec) && entry.path().extension() == ".vyj")
+            {
+                std::filesystem::copy_file(
+                    entry.path(),
+                    backupDir / entry.path().filename(),
+                    std::filesystem::copy_options::overwrite_existing,
+                    ec);
+            }
+        }
+
+        host.Close();
+    }
+
+    // Restore un-flushed journal onto an empty assets directory (simulating crash before flush).
+    std::error_code ec;
+    std::filesystem::remove_all(project.Path() / "assets", ec);
+    std::filesystem::create_directories(project.Path() / "assets", ec);
+    for (const std::filesystem::directory_entry& entry :
+         std::filesystem::directory_iterator(backupDir, ec))
+    {
+        std::filesystem::copy_file(
+            entry.path(),
+            journalDir / entry.path().filename(),
+            std::filesystem::copy_options::overwrite_existing,
+            ec);
+    }
+
+    {
+        vy::VerityHost reopened;
+        const vy::HostOpenResult openRes = reopened.Open(project.Path(), registry, options);
+        ASSERT_TRUE(openRes.Succeeded());
+        EXPECT_FALSE(openRes.JournalQuarantined);
+        EXPECT_EQ(openRes.ReplayedJournalEntries, 3);
+
+        vy::SnapshotHandle snap = reopened.ReadSnapshot();
+        EXPECT_EQ(snap->Find(itemId), nullptr);
+        EXPECT_EQ(snap->AssetCount(), 0);
+        snap.Reset();
+
+        reopened.Close();
+    }
+}
+
+TEST(VerityHostTests, JournalReplayQuarantinesMismatchedBranchOnStartup)
+{
+    const TempProjectDir project{ "verity_host_quarantine" };
+    const vy::TypeRegistry registry = MakeRegistry();
+    const vy::AssetId itemId = vy::GenerateAssetId();
+    const vy::ProposerId user{ .Kind = vy::ProposerKind::User, .Name = "editor" };
+    const std::filesystem::path journalDir = project.Path() / ".vy" / "journal";
+    const std::filesystem::path backupDir = project.Path() / "journal_backup";
+
+    vy::HostOptions options;
+    options.WriteDebounceMs = 60000;
+    options.EnableFileWatcher = false;
+    options.EnableIndexWriter = false;
+
+    std::filesystem::path assetFilePath;
+
+    // Seed an initial committed asset on disk and close cleanly.
+    {
+        vy::VerityHost host;
+        ASSERT_TRUE(host.Open(project.Path(), registry, options).Succeeded());
+        ASSERT_TRUE(CreateItem(
+            host.GetCommitter(),
+            user,
+            itemId,
+            "items/branch_item",
+            "BranchItem",
+            10,
+            "base",
+            {}).Succeeded());
+        host.FlushAll();
+
+        vy::SnapshotHandle snap = host.ReadSnapshot();
+        const vy::AssetSnapshot* found = snap->Find(itemId);
+        ASSERT_NE(found, nullptr);
+        assetFilePath = project.Path() / "assets" / found->DiskPath;
+        snap.Reset();
+        host.Close();
+    }
+
+    // Reopen, commit an edit with long debounce, and capture the un-flushed journal.
+    {
+        vy::VerityHost host;
+        ASSERT_TRUE(host.Open(project.Path(), registry, options).Succeeded());
+
+        vy::Proposal edit;
+        edit.Proposer = user;
+        edit.Description = "unflushed edit";
+        edit.Ops.push_back(vy::OpSetField
+        {
+            .Asset = itemId,
+            .Object = vy::ObjectId{ 0 },
+            .FieldPath = "Value",
+            .ValueJson = vy::MakeIntJson(999),
+        });
+        ASSERT_TRUE(host.GetCommitter().Submit(std::move(edit)).Succeeded());
+
+        std::error_code ec;
+        std::filesystem::create_directories(backupDir, ec);
+        for (const std::filesystem::directory_entry& entry :
+             std::filesystem::directory_iterator(journalDir, ec))
+        {
+            if (entry.is_regular_file(ec) && entry.path().extension() == ".vyj")
+            {
+                std::filesystem::copy_file(
+                    entry.path(),
+                    backupDir / entry.path().filename(),
+                    std::filesystem::copy_options::overwrite_existing,
+                    ec);
+            }
+        }
+
+        host.Close();
+    }
+
+    // Simulate `git checkout` changing the file on disk to a completely different branch value.
+    const std::optional<std::string> baseText = foundation::io::ReadTextFile(assetFilePath);
+    ASSERT_TRUE(baseText.has_value());
+    vy::AssetReadResult branchRead = vy::ReadAssetDocument(*baseText, registry);
+    ASSERT_TRUE(branchRead.Succeeded());
+    nlohmann::ordered_json branchData =
+        nlohmann::ordered_json::parse(branchRead.Document.DataJson, nullptr, false);
+    ASSERT_FALSE(branchData.is_discarded());
+    branchData["Value"] = 555;
+    branchData["Label"] = "other-branch";
+    branchRead.Document.DataJson = branchData.dump();
+    const vy::AssetWriteResult branchWritten = vy::WriteAssetDocument(branchRead.Document);
+    ASSERT_TRUE(branchWritten.Succeeded());
+    ASSERT_TRUE(foundation::io::ReplaceTextFile(assetFilePath, branchWritten.JsonText));
+
+    // Restore un-flushed journal.
+    std::error_code ec;
+    for (const std::filesystem::directory_entry& entry :
+         std::filesystem::directory_iterator(backupDir, ec))
+    {
+        std::filesystem::copy_file(
+            entry.path(),
+            journalDir / entry.path().filename(),
+            std::filesystem::copy_options::overwrite_existing,
+            ec);
+    }
+
+    {
+        vy::VerityHost reopened;
+        const vy::HostOpenResult openRes = reopened.Open(project.Path(), registry, options);
+        ASSERT_TRUE(openRes.Succeeded());
+        EXPECT_TRUE(openRes.JournalQuarantined);
+        EXPECT_EQ(openRes.ReplayedJournalEntries, 0);
+
+        const std::filesystem::path quarantineDir = journalDir / "quarantine";
+        ASSERT_TRUE(std::filesystem::is_directory(quarantineDir));
+        int32_t quarantinedFiles = 0;
+        for (const std::filesystem::directory_entry& entry :
+             std::filesystem::directory_iterator(quarantineDir, ec))
+        {
+            if (entry.is_regular_file(ec) && entry.path().extension() == ".vyj")
+            {
+                ++quarantinedFiles;
+            }
+        }
+        EXPECT_GE(quarantinedFiles, 1);
+
+        // Checked-out branch file on disk and in snapshot must NOT be overwritten.
+        vy::SnapshotHandle snap = reopened.ReadSnapshot();
+        const vy::AssetSnapshot* found = snap->Find(itemId);
+        ASSERT_NE(found, nullptr);
+        EXPECT_EQ(ReadItemValue(*found), 555);
+        snap.Reset();
+
+        const std::optional<std::string> diskAfter = foundation::io::ReadTextFile(assetFilePath);
+        ASSERT_TRUE(diskAfter.has_value());
+        EXPECT_EQ(*diskAfter, branchWritten.JsonText);
+
+        reopened.Close();
+    }
+}
+
+TEST(VerityHostTests, ExternalBatchIngestsCrossReferencingFilesAtomically)
+{
+    const TempProjectDir project{ "verity_host_batch_refs" };
+    const vy::TypeRegistry registry = MakeRegistry();
+
+    vy::HostOptions options;
+    options.WriteDebounceMs = 5000;
+    options.WatcherQuietWindowMs = 50;
+    options.EnableFileWatcher = true;
+    options.EnableIndexWriter = false;
+
+    ConflictRecorder conflicts;
+    vy::VerityHost host;
+    host.SetConflictCallback(&ConflictRecorder::OnConflict, &conflicts);
+    ASSERT_TRUE(host.Open(project.Path(), registry, options).Succeeded());
+
+    const vy::AssetId targetId = vy::GenerateAssetId();
+    const vy::AssetId consumerId = vy::GenerateAssetId();
+
+    vy::AssetDocument targetDoc;
+    targetDoc.Header.FormatVersion = 1;
+    targetDoc.Header.Id = targetId;
+    targetDoc.Header.Type = "verityhosttest.Item";
+    targetDoc.Header.SchemaVersion = 1;
+    targetDoc.Header.Name = "Target";
+    targetDoc.DataJson = MakeItemJson(7, "target");
+    const vy::AssetWriteResult targetWritten = vy::WriteAssetDocument(targetDoc);
+    ASSERT_TRUE(targetWritten.Succeeded());
+
+    nlohmann::ordered_json holderData;
+    holderData["Target"] = nlohmann::ordered_json
+    {
+        {
+            "ref",
+            nlohmann::ordered_json
+            {
+                { "id", targetId.ToUuidString() },
+                { "path", "items/target" },
+            },
+        },
+    };
+    vy::AssetDocument consumerDoc;
+    consumerDoc.Header.FormatVersion = 1;
+    consumerDoc.Header.Id = consumerId;
+    consumerDoc.Header.Type = "verityhosttest.Holder";
+    consumerDoc.Header.SchemaVersion = 1;
+    consumerDoc.Header.Name = "Consumer";
+    consumerDoc.DataJson = holderData.dump();
+    const vy::AssetWriteResult consumerWritten = vy::WriteAssetDocument(consumerDoc);
+    ASSERT_TRUE(consumerWritten.Succeeded());
+
+    const std::filesystem::path itemsDir = project.Path() / "assets" / "items";
+    std::error_code ec;
+    std::filesystem::create_directories(itemsDir, ec);
+    ASSERT_TRUE(foundation::io::ReplaceTextFile(
+        itemsDir / ("target." + targetId.ShortHex() + ".itm.vy.json"),
+        targetWritten.JsonText));
+    ASSERT_TRUE(foundation::io::ReplaceTextFile(
+        itemsDir / ("consumer." + consumerId.ShortHex() + ".hld.vy.json"),
+        consumerWritten.JsonText));
+
+    host.ScanOutsideEditsNow();
+
+    EXPECT_EQ(conflicts.Count.load(std::memory_order_acquire), 0);
+
+    vy::SnapshotHandle snap = host.ReadSnapshot();
+    const vy::AssetSnapshot* targetSnap = snap->Find(targetId);
+    const vy::AssetSnapshot* consumerSnap = snap->Find(consumerId);
+    ASSERT_NE(targetSnap, nullptr);
+    ASSERT_NE(consumerSnap, nullptr);
+    EXPECT_EQ(targetSnap->LastModifiedBy.Kind, vy::ProposerKind::Disk);
+    EXPECT_EQ(consumerSnap->LastModifiedBy.Kind, vy::ProposerKind::Disk);
+    EXPECT_EQ(targetSnap->AssetRevision, consumerSnap->AssetRevision);
+    snap.Reset();
+
+    host.Close();
+}

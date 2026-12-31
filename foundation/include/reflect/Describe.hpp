@@ -70,6 +70,8 @@ namespace foundation::reflect
         bool Hidden{ false };
         // a command call must give this field
         bool Required{ false };
+        // editor/layout-only field excluded from cook projections
+        bool NonCook{ false };
         FieldUiMetadata Ui{};
     };
 

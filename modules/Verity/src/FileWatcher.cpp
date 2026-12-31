@@ -1,26 +1,103 @@
 #include "verity/FileWatcher.hpp"
+#include "containers/DenseHashMap.hpp"
 #include "io/DirectoryWatcher.hpp"
 #include "io/TextFile.hpp"
 #include "nlohmann/json_fwd.hpp"
 #include "verity/FileWriter.hpp"
 #include "verity/Snapshot.hpp"
 #include "verity/VerityIds.hpp"
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <nlohmann/json.hpp>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <system_error>
 #include <thread>
 #include <utility>
+#include <vector>
 
 namespace vy
 {
 namespace
 {
+    std::string_view TrimAsciiWhitespace(std::string_view text) noexcept
+    {
+        while (!text.empty() &&
+               (text.front() == ' ' || text.front() == '\t' || text.front() == '\r' || text.front() == '\n'))
+        {
+            text.remove_prefix(1);
+        }
+
+        while (!text.empty() &&
+               (text.back() == ' ' || text.back() == '\t' || text.back() == '\r' || text.back() == '\n'))
+        {
+            text.remove_suffix(1);
+        }
+
+        return text;
+    }
+
+    std::filesystem::path DiscoverGitIndexLockPath(const std::filesystem::path& assets_root)
+    {
+        std::error_code ec;
+        std::filesystem::path dir = std::filesystem::absolute(assets_root, ec);
+        if (ec)
+        {
+            dir = assets_root;
+        }
+
+        constexpr std::string_view k_GitDirPrefix = "gitdir:";
+
+        for (;;)
+        {
+            const std::filesystem::path dotGit = dir / ".git";
+            std::error_code existsEc;
+            if (std::filesystem::is_directory(dotGit, existsEc) && !existsEc)
+            {
+                return dotGit / "index.lock";
+            }
+
+            std::error_code fileEc;
+            if (std::filesystem::is_regular_file(dotGit, fileEc) && !fileEc)
+            {
+                const std::optional<std::string> text = foundation::io::ReadTextFile(dotGit);
+                if (text.has_value())
+                {
+                    std::string_view line = TrimAsciiWhitespace(*text);
+                    if (line.starts_with(k_GitDirPrefix))
+                    {
+                        line.remove_prefix(k_GitDirPrefix.size());
+                        line = TrimAsciiWhitespace(line);
+                        if (!line.empty())
+                        {
+                            std::filesystem::path resolved{ line };
+                            if (resolved.is_relative())
+                            {
+                                resolved = dir / resolved;
+                            }
+
+                            return resolved / "index.lock";
+                        }
+                    }
+                }
+            }
+
+            const std::filesystem::path parent = dir.parent_path();
+            if (parent.empty() || parent == dir)
+            {
+                break;
+            }
+
+            dir = parent;
+        }
+
+        return {};
+    }
 
     std::optional<AssetId> TryParseAssetIdFromText(std::string_view file_text)
     {
@@ -77,8 +154,22 @@ FileWatcher::FileWatcher(std::filesystem::path assets_root,
                          OutsideEditFn callback_fn,
                          void* user_data) :
     assetsRoot{ std::move(assets_root) },
+    gitIndexLockPath{ DiscoverGitIndexLockPath(assetsRoot) },
     callback{ callback_fn },
-    userData{ user_data }
+    userData{ user_data },
+    quietWindowMs{ 200 }
+{
+}
+
+FileWatcher::FileWatcher(std::filesystem::path assets_root,
+                         OutsideEditBatchFn batch_cb,
+                         void* user_data,
+                         int32_t quiet_window_ms) :
+    assetsRoot{ std::move(assets_root) },
+    gitIndexLockPath{ DiscoverGitIndexLockPath(assetsRoot) },
+    batchCallback{ batch_cb },
+    userData{ user_data },
+    quietWindowMs{ quiet_window_ms > 0 ? quiet_window_ms : 0 }
 {
 }
 
@@ -138,7 +229,25 @@ void FileWatcher::ScanNow()
         return;
     }
 
+    if (isGitIndexLockPresent())
+    {
+        markDirty();
+        return;
+    }
+
+    pendingDirty = false;
     scanAllFiles();
+}
+
+bool FileWatcher::isGitIndexLockPresent() const noexcept
+{
+    if (gitIndexLockPath.empty())
+    {
+        return false;
+    }
+
+    std::error_code ec;
+    return std::filesystem::exists(gitIndexLockPath, ec) && !ec;
 }
 
 void FileWatcher::drainAcks() noexcept
@@ -186,7 +295,10 @@ void FileWatcher::drainAcks() noexcept
     }
 }
 
-void FileWatcher::inspectFile(const std::filesystem::path& full_path, std::string_view relative_path)
+void FileWatcher::inspectFile(const std::filesystem::path& full_path,
+                              std::string_view relative_path,
+                              foundation::DenseHashMap<AssetId, uint8_t, AssetIdHasher>& seen_ids,
+                              std::vector<OutsideFileChange>& out_batch)
 {
     if (!relative_path.ends_with(".vy.json"))
     {
@@ -222,6 +334,11 @@ void FileWatcher::inspectFile(const std::filesystem::path& full_path, std::strin
         }
     }
 
+    if (knownId.has_value())
+    {
+        seen_ids.insert_or_assign(*knownId, uint8_t{ 1 });
+    }
+
     if (knownIt != knownById.end())
     {
         if (knownIt->second.LastHash == fileHash)
@@ -235,10 +352,15 @@ void FileWatcher::inspectFile(const std::filesystem::path& full_path, std::strin
             knownIt->second.LastHash = fileHash;
             knownIt->second.RelativeDiskPath = std::string{ relative_path };
 
-            if (callback != nullptr)
+            out_batch.push_back(OutsideFileChange
             {
-                callback(userData, relative_path, *text, fileHash, std::nullopt, Revision{ 0 });
-            }
+                .RelativeDiskPath = std::string{ relative_path },
+                .FileText = *text,
+                .FileHash = fileHash,
+                .KnownId = std::nullopt,
+                .LastWrittenRevision = Revision{ 0 },
+                .Deleted = false,
+            });
             return;
         }
 
@@ -246,16 +368,58 @@ void FileWatcher::inspectFile(const std::filesystem::path& full_path, std::strin
         knownIt->second.LastHash = fileHash;
         knownIt->second.RelativeDiskPath = std::string{ relative_path };
 
-        if (callback != nullptr)
+        out_batch.push_back(OutsideFileChange
         {
-            callback(userData, relative_path, *text, fileHash, knownId, lastRev);
-        }
+            .RelativeDiskPath = std::string{ relative_path },
+            .FileText = *text,
+            .FileHash = fileHash,
+            .KnownId = knownId,
+            .LastWrittenRevision = lastRev,
+            .Deleted = false,
+        });
+        return;
+    }
+
+    out_batch.push_back(OutsideFileChange
+    {
+        .RelativeDiskPath = std::string{ relative_path },
+        .FileText = *text,
+        .FileHash = fileHash,
+        .KnownId = knownId,
+        .LastWrittenRevision = Revision{ 0 },
+        .Deleted = false,
+    });
+}
+
+void FileWatcher::emitBatch(std::span<const OutsideFileChange> batch) const
+{
+    if (batch.empty())
+    {
+        return;
+    }
+
+    if (batchCallback != nullptr)
+    {
+        batchCallback(userData, batch);
         return;
     }
 
     if (callback != nullptr)
     {
-        callback(userData, relative_path, *text, fileHash, knownId, Revision{ 0 });
+        for (const OutsideFileChange& change : batch)
+        {
+            if (change.Deleted)
+            {
+                continue;
+            }
+
+            callback(userData,
+                     change.RelativeDiskPath,
+                     change.FileText,
+                     change.FileHash,
+                     change.KnownId,
+                     change.LastWrittenRevision);
+        }
     }
 }
 
@@ -268,6 +432,10 @@ void FileWatcher::scanAllFiles()
     {
         return;
     }
+
+    foundation::DenseHashMap<AssetId, uint8_t, AssetIdHasher> seenIds;
+    std::vector<std::string> seenPaths;
+    std::vector<OutsideFileChange> batch;
 
     for (const std::filesystem::directory_entry& entry :
          std::filesystem::recursive_directory_iterator(assetsRoot, ec))
@@ -283,8 +451,46 @@ void FileWatcher::scanAllFiles()
         }
 
         const std::string relPath = NormalizeRelativePath(assetsRoot, entry.path());
-        inspectFile(entry.path(), relPath);
+        if (relPath.ends_with(".vy.json"))
+        {
+            seenPaths.push_back(relPath);
+        }
+
+        inspectFile(entry.path(), relPath, seenIds, batch);
     }
+
+    std::ranges::sort(seenPaths);
+
+    for (auto it = knownById.begin(); it != knownById.end(); ++it)
+    {
+        if (it->second.Deleted || it->second.RelativeDiskPath.empty())
+        {
+            continue;
+        }
+
+        if (seenIds.contains(it->first))
+        {
+            continue;
+        }
+
+        if (std::ranges::binary_search(seenPaths, it->second.RelativeDiskPath))
+        {
+            continue;
+        }
+
+        it->second.Deleted = true;
+        batch.push_back(OutsideFileChange
+        {
+            .RelativeDiskPath = it->second.RelativeDiskPath,
+            .FileText = {},
+            .FileHash = {},
+            .KnownId = it->first,
+            .LastWrittenRevision = it->second.LastRevision,
+            .Deleted = true,
+        });
+    }
+
+    emitBatch(batch);
 }
 
 void FileWatcher::onWatchEventStatic(void* user_data,
@@ -296,45 +502,50 @@ void FileWatcher::onWatchEventStatic(void* user_data,
 }
 
 void FileWatcher::onWatchEvent(foundation::io::DirectoryWatchEventKind kind,
-                               std::string_view relative_path)
+                               std::string_view /*relative_path*/)
 {
     switch (kind)
     {
     case foundation::io::DirectoryWatchEventKind::FileChanged:
-        handleFileChanged(relative_path);
+        drainAcks();
+        markDirty();
         break;
     case foundation::io::DirectoryWatchEventKind::OverflowOrRescan:
-        drainAndScan(true);
+        handleExplicitRescan();
         break;
     case foundation::io::DirectoryWatchEventKind::IdleTick:
-        drainAndScan(false);
+        handleIdleTick();
         break;
     case foundation::io::DirectoryWatchEventKind::Invalid:
         break;
     }
 }
 
-void FileWatcher::handleFileChanged(std::string_view relative_path)
+void FileWatcher::markDirty() noexcept
 {
-    drainAcks();
-
-    const std::filesystem::path relPath{ relative_path };
-    const std::filesystem::path fullPath = assetsRoot / relPath;
-    const std::string normalizedRel = relPath.generic_string();
-    inspectFile(fullPath, normalizedRel);
+    pendingDirty = true;
+    lastEventTime = std::chrono::steady_clock::now();
 }
 
-void FileWatcher::drainAndScan(bool force_scan)
+void FileWatcher::handleExplicitRescan()
 {
     drainAcks();
 
     const uint64_t scanTarget = requestedScanSeq.load(std::memory_order_acquire);
     const uint64_t completed = completedScanSeq.load(std::memory_order_relaxed);
-    if (!force_scan && scanTarget <= completed)
+
+    if (isGitIndexLockPresent())
     {
+        markDirty();
+        if (scanTarget > completed)
+        {
+            completedScanSeq.store(scanTarget, std::memory_order_release);
+            completedScanSeq.notify_all();
+        }
         return;
     }
 
+    pendingDirty = false;
     scanAllFiles();
 
     if (scanTarget > completed)
@@ -342,5 +553,38 @@ void FileWatcher::drainAndScan(bool force_scan)
         completedScanSeq.store(scanTarget, std::memory_order_release);
         completedScanSeq.notify_all();
     }
+}
+
+void FileWatcher::handleIdleTick()
+{
+    drainAcks();
+
+    const uint64_t scanTarget = requestedScanSeq.load(std::memory_order_acquire);
+    const uint64_t completed = completedScanSeq.load(std::memory_order_relaxed);
+    if (scanTarget > completed)
+    {
+        handleExplicitRescan();
+        return;
+    }
+
+    if (!pendingDirty)
+    {
+        return;
+    }
+
+    const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
+    if (isGitIndexLockPresent())
+    {
+        lastEventTime = now;
+        return;
+    }
+
+    if ((now - lastEventTime) < std::chrono::milliseconds(quietWindowMs))
+    {
+        return;
+    }
+
+    pendingDirty = false;
+    scanAllFiles();
 }
 } // namespace vy

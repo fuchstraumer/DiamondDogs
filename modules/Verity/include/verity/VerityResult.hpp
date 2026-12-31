@@ -49,6 +49,7 @@ enum class VerityCode : uint16_t
     StalePathHint,
     PathOnlyRefRepaired,
     PrototypeCycle,
+    PrototypeNotAllowed,
     ContainerCycle,
     MergeConflict,
     MergeIncompatible,

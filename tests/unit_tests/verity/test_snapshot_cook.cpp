@@ -22,6 +22,7 @@
 #include "verity/BlobStore.hpp"
 #include "verity/Committer.hpp"
 #include "verity/Proposal.hpp"
+#include "verity/PrototypeFlatten.hpp"
 #include "verity/Snapshot.hpp"
 #include "verity/TypeRegistry.hpp"
 #include "verity/VerityHost.hpp"
@@ -80,6 +81,20 @@ struct DiamondNode
     std::vector<vy::Ref<DiamondNode>> Deps;
 };
 
+struct LayoutNode
+{
+    int32_t Gain{ 1 };
+    float X{ 0.0f };
+    float Y{ 0.0f };
+};
+
+struct LayoutPreset
+{
+    int32_t Scale{ 1 };
+    LayoutNode Primary;
+    std::vector<LayoutNode> Nodes;
+};
+
 struct CombineParams
 {
 };
@@ -88,6 +103,7 @@ constexpr std::string_view k_PresetType{ "snapshotcooktest.Preset" };
 constexpr std::string_view k_PreviewType{ "snapshotcooktest.Preview" };
 constexpr std::string_view k_CompositeType{ "snapshotcooktest.Composite" };
 constexpr std::string_view k_DiamondType{ "snapshotcooktest.DiamondNode" };
+constexpr std::string_view k_LayoutPresetType{ "snapshotcooktest.LayoutPreset" };
 } // namespace snapshotcooktest
 
 namespace foundation::reflect
@@ -154,6 +170,34 @@ struct Describe<snapshotcooktest::DiamondNode>
     {
         Field<T, int32_t>{ "Weight", &T::Weight },
         Field<T, std::vector<vy::Ref<snapshotcooktest::DiamondNode>>>{ "Deps", &T::Deps },
+    };
+};
+
+template<>
+struct Describe<snapshotcooktest::LayoutNode>
+{
+    using T = snapshotcooktest::LayoutNode;
+
+    static constexpr std::string_view Name = "snapshotcooktest.LayoutNode";
+    static constexpr std::tuple Fields
+    {
+        Field<T, int32_t>{ "Gain", &T::Gain },
+        Field<T, float>{ "X", &T::X, FieldMetadata{ .NonCook = true } },
+        Field<T, float>{ "Y", &T::Y, FieldMetadata{ .NonCook = true } },
+    };
+};
+
+template<>
+struct Describe<snapshotcooktest::LayoutPreset>
+{
+    using T = snapshotcooktest::LayoutPreset;
+
+    static constexpr std::string_view Name = snapshotcooktest::k_LayoutPresetType;
+    static constexpr std::tuple Fields
+    {
+        Field<T, int32_t>{ "Scale", &T::Scale },
+        Field<T, snapshotcooktest::LayoutNode>{ "Primary", &T::Primary },
+        Field<T, std::vector<snapshotcooktest::LayoutNode>>{ "Nodes", &T::Nodes },
     };
 };
 
@@ -1000,4 +1044,180 @@ TEST_F(SnapshotCookTest, PinnedSnapshotIsIsolatedFromConcurrentCommitterMutation
     }
 
     host.Close();
+}
+
+TEST_F(SnapshotCookTest, MovingNestedNonCookFieldsKeepsRecipeId)
+{
+    vy::TypeRegistry localTypes;
+    ASSERT_TRUE((localTypes.Register<snapshotcooktest::LayoutPreset,
+                                     foundation::reflect::SchemaHash<snapshotcooktest::LayoutPreset>()>(
+        vy::TypeRegistrationSpec
+        {
+            .Name = std::string{ snapshotcooktest::k_LayoutPresetType },
+            .ShortType = "layout",
+            .SchemaVersion = 1,
+            .Storage = vy::StorageKind::Leaf,
+            .Migrations = {},
+            .Validator = nullptr,
+        }).Succeeded()));
+    localTypes.Freeze();
+
+    const vy::AssetId id = vy::GenerateAssetId();
+    const vy::AssetSnapshot beforeSnap = MakeAssetSnapshot(
+        id,
+        snapshotcooktest::k_LayoutPresetType,
+        "layouts/a",
+        "LayoutA",
+        EncodeData(snapshotcooktest::LayoutPreset{
+            .Scale = 2,
+            .Primary = snapshotcooktest::LayoutNode{ .Gain = 5, .X = 1.0f, .Y = 2.0f },
+            .Nodes = { snapshotcooktest::LayoutNode{ .Gain = 9, .X = 3.0f, .Y = 4.0f } },
+        }),
+        std::nullopt);
+    const vy::AssetSnapshot afterSnap = MakeAssetSnapshot(
+        id,
+        snapshotcooktest::k_LayoutPresetType,
+        "layouts/a",
+        "LayoutA",
+        EncodeData(snapshotcooktest::LayoutPreset{
+            .Scale = 2,
+            .Primary = snapshotcooktest::LayoutNode{ .Gain = 5, .X = 11.0f, .Y = 22.0f },
+            .Nodes = { snapshotcooktest::LayoutNode{ .Gain = 9, .X = 13.0f, .Y = 24.0f } },
+        }),
+        std::nullopt);
+
+    vy::Snapshot snap1;
+    snap1.Assets.emplace(id, &beforeSnap);
+    vy::Snapshot snap2;
+    snap2.Assets.emplace(id, &afterSnap);
+
+    cc::RecipeTable recipes;
+    vy::cook::SnapshotCookBuilder builder1{ vy::cook::SnapshotCookContext{ .Snap = &snap1, .Types = &localTypes } };
+    const vy::cook::LowerAssetResult lowered1 = builder1.LowerAsset(id);
+    ASSERT_TRUE(lowered1.Succeeded());
+    const vy::cook::CookIngestResult ingested1 = builder1.Ingest(kinds, recipes);
+    ASSERT_TRUE(ingested1.Succeeded());
+
+    vy::cook::SnapshotCookBuilder builder2{ vy::cook::SnapshotCookContext{ .Snap = &snap2, .Types = &localTypes } };
+    const vy::cook::LowerAssetResult lowered2 = builder2.LowerAsset(id);
+    ASSERT_TRUE(lowered2.Succeeded());
+    const vy::cook::CookIngestResult ingested2 = builder2.Ingest(kinds, recipes);
+    ASSERT_TRUE(ingested2.Succeeded());
+
+    EXPECT_EQ(ingested1.Ingest.NodeRecipes[lowered1.Output.NodeIndex],
+              ingested2.Ingest.NodeRecipes[lowered2.Output.NodeIndex]);
+}
+
+TEST_F(SnapshotCookTest, PreviewOverlayScrubUpdatesDownstreamRecipesWithoutMutatingSnapshot)
+{
+    TempDir tempDir{ "verity_cook_overlay" };
+    const std::string toolProgram = WriteDummyToolFile(tempDir.Path() / "tool");
+    const vy::BlobStore blobStore{ tempDir.Path() / "blobs" };
+    const vy::BlobWriteResult blobWrite = blobStore.Write(BytesOf("RAW-HEIGHT-DATA"));
+    ASSERT_TRUE(blobWrite.Succeeded());
+
+    std::expected<std::unique_ptr<cc::ScratchFolder>, cc::Diagnostic> scratch =
+        cc::ScratchFolder::Open(tempDir.Path() / "scratch");
+    ASSERT_TRUE(scratch.has_value());
+
+    cc::SourceTable sources;
+    cc::ToolTable tools;
+    cc::RecipeTable recipes;
+
+    CompositeRuleData ruleData;
+    ruleData.Tool = cc::ToolDescription
+    {
+        .Folder = tempDir.Path() / "tool",
+        .Program = toolProgram,
+        .OtherFiles = {},
+    };
+
+    vy::cook::CookRuleRegistry rules;
+    rules.Register(snapshotcooktest::k_CompositeType, &CompositeCookRule, &ruleData);
+
+    const vy::AssetId baseId = vy::GenerateAssetId();
+    const vy::AssetId derivedId = vy::GenerateAssetId();
+    const vy::AssetId compositeId = vy::GenerateAssetId();
+
+    const std::string baseJson = EncodeData(snapshotcooktest::Preset{ .Gain = 3, .Bias = 10 });
+    const vy::AssetSnapshot baseSnap = MakeAssetSnapshot(
+        baseId, snapshotcooktest::k_PresetType, "presets/base", "BasePreset", baseJson, std::nullopt);
+    const vy::AssetSnapshot derivedSnap = MakeAssetSnapshot(
+        derivedId, snapshotcooktest::k_PresetType, "presets/derived", "DerivedPreset",
+        R"({"Bias":25})", baseId);
+    const vy::AssetSnapshot compositeSnap = MakeAssetSnapshot(
+        compositeId,
+        snapshotcooktest::k_CompositeType,
+        "composites/main",
+        "CompositeMain",
+        EncodeData(snapshotcooktest::Composite{
+            .Scale = 4,
+            .PresetRef = vy::Ref<snapshotcooktest::Preset>{ .Id = derivedId },
+            .PreviewLink = {},
+            .DataBlob = blobWrite.Ref,
+        }),
+        std::nullopt);
+
+    vy::Snapshot snap;
+    snap.Assets.emplace(baseId, &baseSnap);
+    snap.Assets.emplace(derivedId, &derivedSnap);
+    snap.Assets.emplace(compositeId, &compositeSnap);
+
+    auto runWithOverlay = [&](const vy::PreviewOverlay* overlay)
+    {
+        const vy::cook::SnapshotCookContext ctx
+        {
+            .Snap = &snap,
+            .Types = &types,
+            .Blobs = &blobStore,
+            .Sources = &sources,
+            .Tools = &tools,
+            .Rules = &rules,
+            .Overlay = overlay,
+        };
+        vy::cook::SnapshotCookBuilder builder{ ctx };
+
+        EXPECT_TRUE(builder.LowerAsset(baseId).Succeeded());
+        EXPECT_TRUE(builder.LowerAsset(derivedId).Succeeded());
+        const vy::cook::LowerAssetResult compResult = builder.LowerAsset(compositeId);
+        EXPECT_TRUE(compResult.Succeeded());
+
+        const vy::cook::CookIngestResult ingested = builder.Ingest(kinds, recipes);
+        EXPECT_TRUE(ingested.Succeeded());
+
+        struct Out
+        {
+            cc::RecipeId Base;
+            cc::RecipeId Derived;
+            cc::RecipeId Composite;
+        };
+
+        return Out
+        {
+            .Base = ingested.Ingest.NodeRecipes[builder.FindLowered(baseId)->AssetNodeIndex],
+            .Derived = ingested.Ingest.NodeRecipes[builder.FindLowered(derivedId)->AssetNodeIndex],
+            .Composite = ingested.Ingest.NodeRecipes[compResult.Output.NodeIndex],
+        };
+    };
+
+    const auto baseline = runWithOverlay(nullptr);
+    EXPECT_EQ(RunRecipeBytes(baseline.Composite, kinds, recipes, sources, tools, **scratch),
+              "Gain=3;Bias=25;Scale=4;Blob=RAW-HEIGHT-DATA;Tool=1");
+
+    vy::PreviewOverlay overlay;
+    overlay.SetDataJson(baseId, R"({"Gain":7})");
+    const auto scrubbed = runWithOverlay(&overlay);
+
+    EXPECT_NE(scrubbed.Base, baseline.Base);
+    EXPECT_NE(scrubbed.Derived, baseline.Derived);
+    EXPECT_NE(scrubbed.Composite, baseline.Composite);
+    EXPECT_EQ(baseSnap.Document.DataJson, baseJson);
+    EXPECT_EQ(RunRecipeBytes(scrubbed.Composite, kinds, recipes, sources, tools, **scratch),
+              "Gain=7;Bias=25;Scale=4;Blob=RAW-HEIGHT-DATA;Tool=1");
+
+    overlay.ClearAll();
+    const auto restored = runWithOverlay(&overlay);
+    EXPECT_EQ(restored.Base, baseline.Base);
+    EXPECT_EQ(restored.Derived, baseline.Derived);
+    EXPECT_EQ(restored.Composite, baseline.Composite);
 }

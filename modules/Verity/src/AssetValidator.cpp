@@ -427,6 +427,14 @@ namespace
                                   entry.DiskPath,
                                   "Container assets cannot have a prototype.");
                 }
+                else if (entryType != nullptr && !entryType->AllowPrototype)
+                {
+                    AddDiagnostic(diagnostics,
+                                  DiagnosticSeverity::Error,
+                                  VerityCode::PrototypeNotAllowed,
+                                  entry.DiskPath,
+                                  "Asset type \"" + header.Type + "\" does not allow prototypes.");
+                }
                 else if (duplicateIds.find(*header.Prototype) != duplicateIds.end())
                 {
                     AddDiagnostic(diagnostics,

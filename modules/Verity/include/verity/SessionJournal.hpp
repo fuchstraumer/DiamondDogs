@@ -22,12 +22,22 @@ struct JournalAssetImage
     std::string CanonicalJson;
 };
 
+struct JournalPreState
+{
+    AssetId Id{};
+    std::string DiskPath;
+    bool Existed{ false };
+    BlobDigest FileHash{};
+};
+
 struct JournalRecord
 {
     Revision CommittedRevision{};
     ProposerId Proposer;
     std::string Description;
     std::vector<ProposalOp> Ops;
+    bool HasPreState{ false };
+    std::vector<JournalPreState> PreAssets;
     bool HasPostState{ false };
     std::vector<JournalAssetImage> PostAssets;
     std::vector<AssetId> DeletedAssets;
@@ -93,6 +103,15 @@ public:
                                        std::span<const JournalAssetImage> post_assets,
                                        std::span<const AssetId> deleted_assets);
 
+    /** @brief Serializes a committed record with pre-commit and post-commit asset states, appends one line, and flushes it to disk. */
+    [[nodiscard]] JournalResult Append(Revision rev,
+                                       const ProposerId& proposer,
+                                       std::string_view description,
+                                       std::span<const ProposalOp> ops,
+                                       std::span<const JournalPreState> pre_assets,
+                                       std::span<const JournalAssetImage> post_assets,
+                                       std::span<const AssetId> deleted_assets);
+
     /** @brief Truncates the open journal file to zero bytes and flushes it. */
     [[nodiscard]] JournalResult Truncate();
 
@@ -107,6 +126,8 @@ private:
                                              const ProposerId& proposer,
                                              std::string_view description,
                                              std::span<const ProposalOp> ops,
+                                             bool has_pre_state,
+                                             std::span<const JournalPreState> pre_assets,
                                              bool has_post_state,
                                              std::span<const JournalAssetImage> post_assets,
                                              std::span<const AssetId> deleted_assets);

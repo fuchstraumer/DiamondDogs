@@ -67,6 +67,8 @@ std::string_view ToString(VerityCode code) noexcept
         return "PathOnlyRefRepaired";
     case VerityCode::PrototypeCycle:
         return "PrototypeCycle";
+    case VerityCode::PrototypeNotAllowed:
+        return "PrototypeNotAllowed";
     case VerityCode::ContainerCycle:
         return "ContainerCycle";
     case VerityCode::MergeConflict:

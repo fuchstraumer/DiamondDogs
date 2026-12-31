@@ -3,7 +3,6 @@
 #include "ContentDiagnostic.hpp"
 #include "Ingest.hpp"
 #include "SourceKind.hpp"
-#include "SourceTable.hpp"
 #include "ToolKind.hpp"
 #include "ToolTable.hpp"
 #include "content/Key.hpp"
@@ -17,7 +16,6 @@
 #include <cstdint>
 #include <expected>
 #include <filesystem>
-#include <functional>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -273,7 +271,7 @@ LowerAssetResult SnapshotCookBuilder::LowerAsset(const AssetId& asset_id)
 
     const InProgressGuard guard{ inProgress, asset_id };
 
-    CookAssetPayload payload = PrepareAssetForCook(*context.Snap, asset_id, *context.Types);
+    CookAssetPayload payload = PrepareAssetForCook(*context.Snap, asset_id, *context.Types, context.Overlay);
 
     if (!payload.Succeeded())
     {

@@ -13,6 +13,7 @@
 #include <array>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -540,6 +541,87 @@ namespace
             record.Ops.push_back(std::move(op));
         }
 
+        const auto preAssetsIt = payload.find("preAssets");
+        if (preAssetsIt != payload.end())
+        {
+            if (!preAssetsIt->is_array())
+            {
+                error_message = "Journal record preAssets field is not an array.";
+                return false;
+            }
+
+            record.HasPreState = true;
+            record.PreAssets.reserve(preAssetsIt->size());
+
+            for (const Json& preJson : *preAssetsIt)
+            {
+                if (!preJson.is_object())
+                {
+                    error_message = "Journal preAssets entry is not an object.";
+                    return false;
+                }
+
+                JournalPreState pre{};
+                if (!ReadRequiredAssetId(preJson, "id", pre.Id) ||
+                    !ReadRequiredString(preJson, "diskPath", pre.DiskPath))
+                {
+                    error_message = "Journal preAssets entry missing id or diskPath.";
+                    return false;
+                }
+
+                const auto existedIt = preJson.find("existed");
+                if (existedIt == preJson.end() || !existedIt->is_boolean())
+                {
+                    error_message = "Journal preAssets entry missing boolean existed field.";
+                    return false;
+                }
+
+                pre.Existed = existedIt->get<bool>();
+
+                const auto preHashIt = preJson.find("hash");
+                if (pre.Existed)
+                {
+                    if (preHashIt == preJson.end() || !preHashIt->is_string())
+                    {
+                        error_message = "Journal preAssets entry with existed=true missing hash field.";
+                        return false;
+                    }
+
+                    const std::optional<BlobDigest> parsedDigest = ParseBlobDigest(preHashIt->get<std::string>());
+                    if (!parsedDigest.has_value())
+                    {
+                        error_message = "Journal preAssets entry contains an invalid BLAKE3 hash.";
+                        return false;
+                    }
+
+                    pre.FileHash = *parsedDigest;
+                }
+                else if (preHashIt != preJson.end())
+                {
+                    if (!preHashIt->is_string())
+                    {
+                        error_message = "Journal preAssets entry hash field is not a string.";
+                        return false;
+                    }
+
+                    const std::string hashText = preHashIt->get<std::string>();
+                    if (!hashText.empty())
+                    {
+                        const std::optional<BlobDigest> parsedDigest = ParseBlobDigest(hashText);
+                        if (!parsedDigest.has_value())
+                        {
+                            error_message = "Journal preAssets entry contains an invalid BLAKE3 hash.";
+                            return false;
+                        }
+
+                        pre.FileHash = *parsedDigest;
+                    }
+                }
+
+                record.PreAssets.push_back(std::move(pre));
+            }
+        }
+
         const auto postAssetsIt = payload.find("postAssets");
         const auto deletedAssetsIt = payload.find("deletedAssets");
         if (postAssetsIt != payload.end() || deletedAssetsIt != payload.end())
@@ -710,7 +792,7 @@ JournalResult SessionJournal::Append(Revision rev,
                                      std::string_view description,
                                      std::span<const ProposalOp> ops)
 {
-    return appendRecord(rev, proposer, description, ops, false, {}, {});
+    return appendRecord(rev, proposer, description, ops, false, {}, false, {}, {});
 }
 
 JournalResult SessionJournal::Append(Revision rev,
@@ -720,13 +802,26 @@ JournalResult SessionJournal::Append(Revision rev,
                                      std::span<const JournalAssetImage> post_assets,
                                      std::span<const AssetId> deleted_assets)
 {
-    return appendRecord(rev, proposer, description, ops, true, post_assets, deleted_assets);
+    return appendRecord(rev, proposer, description, ops, false, {}, true, post_assets, deleted_assets);
+}
+
+JournalResult SessionJournal::Append(Revision rev,
+                                     const ProposerId& proposer,
+                                     std::string_view description,
+                                     std::span<const ProposalOp> ops,
+                                     std::span<const JournalPreState> pre_assets,
+                                     std::span<const JournalAssetImage> post_assets,
+                                     std::span<const AssetId> deleted_assets)
+{
+    return appendRecord(rev, proposer, description, ops, true, pre_assets, true, post_assets, deleted_assets);
 }
 
 JournalResult SessionJournal::appendRecord(Revision rev,
                                            const ProposerId& proposer,
                                            std::string_view description,
                                            std::span<const ProposalOp> ops,
+                                           bool has_pre_state,
+                                           std::span<const JournalPreState> pre_assets,
                                            bool has_post_state,
                                            std::span<const JournalAssetImage> post_assets,
                                            std::span<const AssetId> deleted_assets)
@@ -752,6 +847,22 @@ JournalResult SessionJournal::appendRecord(Revision rev,
         { "desc", std::string{ description } },
         { "ops", std::move(opsJson) },
     };
+
+    if (has_pre_state)
+    {
+        Json preAssetsJson = Json::array();
+        for (const JournalPreState& pre : pre_assets)
+        {
+            preAssetsJson.push_back(Json{
+                { "id", pre.Id.ToUuidString() },
+                { "diskPath", pre.DiskPath },
+                { "existed", pre.Existed },
+                { "hash", pre.Existed ? pre.FileHash.ToHex() : std::string{} },
+            });
+        }
+
+        payload["preAssets"] = std::move(preAssetsJson);
+    }
 
     if (has_post_state)
     {

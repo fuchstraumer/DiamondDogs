@@ -26,6 +26,7 @@ struct ToolDescription;
 namespace vy
 {
 class BlobStore;
+class PreviewOverlay;
 class TypeRegistry;
 struct Snapshot;
 } // namespace vy
@@ -159,6 +160,7 @@ struct SnapshotCookContext
     cc::SourceTable* Sources{ nullptr };
     cc::ToolTable* Tools{ nullptr };
     const CookRuleRegistry* Rules{ nullptr };
+    const PreviewOverlay* Overlay{ nullptr };
 };
 
 /** @brief Lowers a pinned Verity Snapshot and its dependencies into a content-addressed cc::AuthoredGraph. */
