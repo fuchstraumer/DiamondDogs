@@ -31,12 +31,45 @@ one of 2026-12-22 noon: `build/planetgen_captures/premerge_backup/`). Shared thr
 
 Older checkpoints are in `docs/planetgen-agent-opus-log.md`, newest first. Search it when you need a decision or a number; do not read all of it.
 
-### START HERE: controls built (2026-12-30, 21:40)
+### START HERE: Dryness is next (2026-12-31)
+
+Wear (step 3) is done: mud settles beside a low sea, also where the shore is thin crust (C-SURF-13), and rain goes with the share of the planet under water (C-SURF-14, strength 1 in the earthlike recipe). `bin/shore1` = the tree; 64 unit tests, 29/29 physics tests. MSVC not checked.
+
+- **Next: the fifth control, Dryness.** Middle 0.5 = earthlike (0.7 oceans). Measure the two ends first (order 6, 3 seeds, pattern `tools/shore_try.py`, table of `dry_fix.py`), then a sheet, then her OK, then code in `SphereControls.cpp` as for the other four.
+  - Dry end, known: 0.2 oceans keep 31 % continent above the sea and lose 23 % of the crust (order 7: 25), 0.1 oceans 26 % and 26 %. Under 0.1 not measured with the fixes; 0.05 had a failed solve (step 6b list).
+  - Wet end: not measured. Land also sets the water (0.85 / 0.7 / 0.5), so the two controls must share it: settle how they combine first.
+  - Dry planets get high mountains (highest 9 km at 0.2 oceans, 10 at 0.1, order 6 and 7) and dry mid-ocean ridges as smooth ovals. The look of bare sea floor belongs to the sea floor pass.
+- **Her wish for later:** after the lock, the first climate work fills `RainField` (`SphereRain.hpp`) at a coarser order. A coarse grid needs smoothing at its cell borders. No time of the GPU climate is on record; measure it.
+- **Try limits are loose** (her word): they stop work on what does not respond, not on what does.
+- **Git:** she staged the first mud fix; the wider mud and the rain are unstaged. Nothing committed by Opus.
+
+### Before: wear (2026-12-30, 23:00)
+
+Her words: "we'll get right on the wear! Let's save slow solves and further *stability* problems for a final polish pass on our roadmap of steps: those are important to get, but should get backlogged as we find them (but this backlog is still near-term, since stability and performance are non-negotiable for a "1.0" state)."
+
+- **Next: step 3 of `planetgen-finish-line.md`, wear.** Two tries, at most one new number. Goals: old stiff blocks drown less; a dry planet loses less crust, so that the control Dryness becomes possible.
+  1. **First measure, no code:** which kind of wear drowns the blocks: slope (`--wear`), rivers (`--river-wear`), valleys (`--river-valleys`), waves (`--wave-wear`), each alone off, round the earthlike recipe (order 6, 3 seeds). Measure crust under the sea, mean crust thickness, thickness of stiff blocks over time. Show her one picture and a short table.
+  2. **Then teach the choice and give one pick.** Ideas so far, not tested: hard rock wears slower, as `--wave-rock` does for waves; one number for the whole planet, how much rain there is, from how much of it is sea.
+  3. Known: the control Relief is river wear alone (1 / 0.25 / 0.0625), and low Relief drowns 31 % of the crust (middle 17, high 13). Dry end of Dryness (crust 0.36, water 0.45) lost half of the crust with the old recipe.
+- **First try built (2026-12-30, 23:35, her yes): mud fix.** Card C-SURF-13, test C28, `bin/foot1` = the tree, 60 unit tests, 28/28. Not committed. Tools `dry_fix.py`, `dry_ends.py`, `dry_rain.py`, picture `runs/controls/mud_v01.png`. Not done: order 7, MSVC.
+- **Second and last try built (2026-12-30, 23:45, her yes): rain.** `--rain-from-sea=S`, card C-SURF-14, tests C29 and `test_rain.cpp`, `bin/rain2`, before the wider mud, 64 unit tests, 29/29. Off = same bits. Hook for a climate, her wish: `RainField` in `SphereRain.hpp`, any order (`k_RainOrder`), proof with order 5 under order 6 (`bin/rain_o5`). Her idea: part of the first climate work after the lock is to fill it at a coarser order, as fast as the GPU climate allows. **Strength 1 is in the earthlike recipe (her yes).** Order 7 checked (`runs/controls/rain_o7.png`, `tools/dry_o7.py`): earthlike fine, 0.2 oceans lose 43 % of the crust. **Mud at the real shore built (2026-12-31, her yes: "Mud already responded, blatantly and unabashedly, once"; the try limit is only for things that do not respond):** 0.2 oceans lose 25 % at order 7, was 43; earthlike the same; 29/29. `bin/shore1` = the tree, picture `runs/controls/shore_o7.png`, tool `shore_try.py`. Next: Dryness. Ovals = dry mid-ocean ridges, measured. Picture `runs/controls/rain_v012.png`, tool `rain_try.py`. Rain is not committed; not done: MSVC.
+- **Wind:** the simulation has none. Plan for wind is in the roadmap (erosion, after the climate).
+- **Step 1 measured (2026-12-30, 23:20).** `tools/wear_kinds.py`, `wear_table.py`, runs `runs/controls/e2_wk_*`, picture `runs/controls/wear_kinds.png` (order 6, 3 seeds, last 3 frames).
+  - Stiff crust under the sea: earthlike 17 %, no rivers 11, no valleys 15, no slope 16, no waves 17, no wear 5. Rivers are the largest part; the kinds overlap (slope or valleys alone also reach 9). Land share stays 33 to 36 % in all of them; without rivers high land doubles (11 to 23 % of the land over 2 km).
+  - Dry planet (crust 0.36, water 0.45): loses 30 % of its crust, earthlike 8 %; only 1 % drowns. Cause, by reading and measuring: mud settles only on crust thicker than 20 km that lies under the sea. Beside the low sea (-2.7 km) that crust stands above it, so there is almost no room (about 1 against 70 million km3) and the mud leaves the planet's crust.
+  - Rain from the share of sea does nothing at this water (see above): the sea covers 66 % of the dry planet and 67 % of the earthlike one.
+  - Opus's pick: leave the earthlike wear alone; let mud settle at the foot of the coast wherever the sea stands. No new number.
+- **Stability and speed faults:** write them in the list of `planetgen-finish-line.md` (step 6b), do not chase them now.
+- **Solver guard built** (`GalSmoothInvCS`, card C-MG-12): 0 of 100 seeds fail. `bin/guard1` = the tree. 60 unit tests, 27/27.
+- **Git:** she committed everything: rift trials `73941fe5`, controls `3dc989bc`, solver guard `7ebb960e`. Only the update of this file is not committed.
+- **KEEP `build/planetgen_captures/keep/7177`** (Land 1 and Relief 1): she likes something there and comes back to it.
+
+### Before: controls built (2026-12-30, 21:40)
 
 - **Done:** Land, Relief, Patchwork, Volcanoes in the planet file (`Controls`), card C-MANTLE-17, table in the continuum README. 60 unit tests, 27/27 physics tests (run on `bin/honest1`; since then only the Volcanoes ends changed), old recipes the same bits. `bin/controls2` = the tree. Sheets `build/planetgen_captures/runs/controls/sheet_land.png`, `sheet_relief.png`, `sheet_patchwork.png`, `sheet_volcanoes2.png`. Waits for her eye.
 - **Verity touched:** the planet descriptor is schema version 2 there (hash and a migration in `VerityAssets.cpp`, a test); 110 Verity tests pass. A climate or erosion program built before this refuses new planets (unknown field `Controls`): build it again.
 - **Finish line step 1 done:** honest colours in the program's own sheets (`Visual.slang`), `honest_v01.png`. Waits for her eye.
-- **Open, new: 1 seed in 100 does not solve** (C-MG-12). The cuts between blocks at the start cause it, not v2's stiff crust. The run stops with a message. Opus's pick for the next step: find the piece of the map (seed 4478, order 6, step 1), then one small fix. Then step 3, wear.
+- **Fixed since (see above): 1 seed in 100 did not solve** (C-MG-12). The cuts between blocks at the start cause it, not v2's stiff crust. The run stops with a message. Opus's pick for the next step: find the piece of the map (seed 4478, order 6, step 1), then one small fix. Then step 3, wear.
 - **KEEP `build/planetgen_captures/keep/7177`, never delete or change:** seed 7177 at Land 1 and at Relief 1. Her words: "there's something i like happening on that planet. we'll return to it, some time from now." Runs, program, planet files and all settings as flags are there.
 - **Git:** nothing committed or staged by Opus. The index held her rift trials, so her "if there are NO staged changes, stage" did not apply. The unstaged work from before the controls is saved in `build/planetgen_captures/snapshots/` (a patch and the new files).
 - **Not done:** MSVC, order 8, resume with drift on. Dryness waits for the wear fix.

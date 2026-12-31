@@ -658,6 +658,41 @@ internal float DenudeMarginRoom(uint idx, float t_km)
     return (room > 0.0f && HasOceanNeighbour(idx)) ? room : 0.0f;
 }
 
+// Where the sea is so low that crust of k_OceanMarginKm stands above the mud, the mud goes to the thinner crust at the foot
+// of the coast. Reads ThicknessIn of the neighbours, so only WearStepCS may call it.
+internal float DenudeFootRoom(uint idx, float t_km)
+{
+    if (t_km > k_OceanMarginKm || t_km <= Uniforms.EpsKm)
+    {
+        return 0.0f;
+    }
+
+    // the height without a trench, as for the crust beside it
+    const float edgeHeight = UnifiedElevationKm(k_OceanMarginKm, 0.0f, 0.0f, FlexureOffsetIn[idx], DynamicTopoIn[idx] - SeaStateIn[0].y)
+        - SeaStateIn[0].x;
+
+    if (edgeHeight <= -Uniforms.DenudeShelfKm)
+    {
+        return 0.0f;
+    }
+
+    const uint4 nbrs = CellNbrsIn[idx];
+    bool isFoot = false;
+
+    [unroll]
+    for (uint k = 0u; k < 4u; ++k)
+    {
+        const uint nb = nbrs[k];
+        const float tNb = ThicknessIn[nb];
+        // crust far thinner than a margin can be the shore of a very low sea; bare sea floor sheds no mud
+        const bool isDryCrust = tNb > Uniforms.EpsKm && DenudeHeight(nb, tNb) > 0.0f;
+        isFoot = isFoot || tNb > k_OceanMarginKm || isDryCrust;
+    }
+
+    const float room = max(-Uniforms.DenudeShelfKm - DenudeHeight(idx, t_km), 0.0f) * Uniforms.InvCrustBuoyancy;
+    return isFoot ? room : 0.0f;
+}
+
 static const float k_NoBasinTarget = -1.0e8f;
 
 internal float DenudeBasinRoom(uint idx, float t_km)
@@ -726,8 +761,9 @@ void WearStepCS(uint3 tid : SV_DispatchThreadID)
             sumSquares += step * step;
         }
 
+        // Rain drives the slopes too; the rivers have it already.
         // Rivers also wear flat ground that stands high above them. The two do not add: both are the relief of the cell.
-        const float rate = max(Uniforms.WearFrac * sqrt(0.25f * sumSquares), RiverWearIn[idx] * Uniforms.DtMy);
+        const float rate = max(Uniforms.WearFrac * RainIn[idx >> Uniforms.RainShift] * sqrt(0.25f * sumSquares), RiverWearIn[idx] * Uniforms.DtMy);
         wear = min(rate, min(freeboard * Uniforms.InvCrustBuoyancy, 0.5f * tSelf));
     }
 
@@ -738,7 +774,9 @@ void WearStepCS(uint3 tid : SV_DispatchThreadID)
         wear = max(wear, min(WaveWearIn[idx] * WaveRetreatOfRock(idx) * Uniforms.DtMy, min(overBase * Uniforms.InvCrustBuoyancy, 0.5f * tSelf)));
     }
 
-    WearStepOut[idx] = wear;
+    // Below zero: room for mud at the foot of the coast, until DenudeDepositCS writes what it laid there.
+    const float footRoom = (Uniforms.WearFrac > 0.0f && !inBasin) ? DenudeFootRoom(idx, tSelf) : 0.0f;
+    WearStepOut[idx] = (footRoom > 0.0f) ? -footRoom : wear;
 }
 
 [shader("compute")]
@@ -790,7 +828,7 @@ void DenudeSinkCS(uint3 tid : SV_DispatchThreadID, uint3 groupId : SV_GroupID, u
         }
         else
         {
-            local.y = DenudeMarginRoom(idx, tSelf);
+            local.y = DenudeMarginRoom(idx, tSelf) + max(-WearStepIn[idx], 0.0f);
         }
     }
 
@@ -904,7 +942,12 @@ void DenudeDepositCS(uint3 tid : SV_DispatchThreadID)
     }
     else if (budget.y > 0.0f && DenudeHeight(idx, tSelf) - Uniforms.DenudeFloorKm <= 0.0f)
     {
-        addT = DenudeMarginRoom(idx, tSelf) * (budget.x / budget.y);
+        addT = (DenudeMarginRoom(idx, tSelf) + max(-WearStepRW[idx], 0.0f)) * (budget.x / budget.y);
+    }
+
+    if (WearStepRW[idx] < 0.0f)
+    {
+        WearStepRW[idx] = 0.0f;
     }
 
     if (addT > 0.0f)

@@ -11,6 +11,7 @@ namespace continuum::sphere
 
 struct BasinMap;
 struct LandFlood;
+struct RainField;
 
 struct RiverLaw
 {
@@ -26,7 +27,7 @@ struct RiverLaw
 struct RiverMap
 {
     std::vector<uint32_t> Receiver; // the cell it drains to, one of eight; itself in the ocean basins
-    std::vector<double> AreaKm2; // land that drains through the cell
+    std::vector<double> AreaKm2; // land that drains through the cell, times its rain
     std::vector<double> RiverKm; // height of the river above the sea
     std::vector<double> GroundKm; // height of the cell above the sea after StepMy, of the water in a basin
     std::vector<float> WearKmPerMy;
@@ -43,6 +44,7 @@ void SolveRivers(const SphereMeshData& mesh,
                  const LandFlood& flood,
                  const BasinMap& basins,
                  std::span<const float> low_share,
+                 const RainField& rain,
                  const RiverLaw& law,
                  RiverMap& out_map);
 

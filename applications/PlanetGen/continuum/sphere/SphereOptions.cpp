@@ -65,6 +65,7 @@ namespace continuum::sphere
             .RiverWear = 0.25,
             .RiverClosedDepthKm = 0.0,
             .RiverValleys = 0.25,
+            .RainFromSea = 0.0,
             .WaveWear = 0.0,
             .PlateDrift = 0.0,
             .SlabPull = 0.3,
@@ -210,6 +211,7 @@ namespace continuum::sphere
             .Value("river-wear", out_options.RiverWear, ValueRange<double>{ 0.0, 10.0 }, "S", "How fast rivers wear ground that stands above them, flat tops too; 1 = as in nature, 0 = off.")
             .Value("river-closed-depth-km", out_options.RiverClosedDepthKm, ValueRange<double>{ 0.0, 100.0 }, "km", "Rivers end in a closed basin at least this deep; shallower ones overflow. 0 = all overflow.")
             .Value("river-valleys", out_options.RiverValleys, ValueRange<double>{ 0.0, 10.0 }, "S", "How fast large rivers cut valleys, a way out of high basins too; 1 = the full river law, 0 = off.")
+            .Value("rain-from-sea", out_options.RainFromSea, ValueRange<double>{ 0.0, 10.0 }, "S", "How strongly a small sea means little rain, so that water wears the land less; 1 = rain goes with the share of the planet under water, 0 = off.")
             .Value("wave-wear", out_options.WaveWear, ValueRange<double>{ 0.0, 10.0 }, "S", "How fast waves wear coasts down to 0.15 km under the sea; 1 = 10 km per My in open sea, 0 = off.")
             .Value("surface-delay", out_options.SurfaceDelay, ValueRange<int32_t>{ 0, 1 }, "N", "Rivers, waves, volcanoes, basins and the sea act N slow updates (0.2 My each) after the surface that they come from. 1 = their CPU work runs beside the GPU, 0 = the GPU waits.")
             .Value("wave-rock", out_options.WaveRock, ValueRange<double>{ 0.0, 1.0 }, "F", "How much faster waves wear weak rock than hard rock; 1 = as in nature, 0 = all rock alike.")

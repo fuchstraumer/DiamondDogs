@@ -119,6 +119,8 @@ struct SphereUniforms
     float SlabLossKm;
     // Share of the mantle's push that a continent takes as one stiff plate (MantleDriveCS); 0 = off.
     float PlateDrift;
+    // cell >> RainShift is the entry of RainIn.
+    uint RainShift;
 };
 
 // Exact 48-byte std430 layout (float4 first -> 0 padding bytes)
@@ -286,6 +288,11 @@ StructuredBuffer<float> BasinTargetIn;
 // Wear by rivers (km per My). The CPU writes it with the basin targets; 0 without --river-wear.
 [ls_resource_tags("SameAs:RiverWear")]
 StructuredBuffer<float> RiverWearIn;
+
+// Rain, 1 = as the wear laws were measured in. Its cells are those of a lower order, or one for the whole planet. The CPU writes it with
+// the basin targets; 1 without --rain-from-sea.
+[ls_resource_tags("SameAs:Rain")]
+StructuredBuffer<float> RainIn;
 
 // Wear of coasts by waves (km per My). The CPU writes it with the basin targets; 0 without --wave-wear.
 [ls_resource_tags("SameAs:WaveWear")]

@@ -10,6 +10,7 @@
 #include "SphereGraphCommon.hpp"
 #include "SphereMgGmres.hpp"
 #include "SpherePlateDrift.hpp"
+#include "SphereRain.hpp"
 #include "SphereScene.hpp"
 #include "SphereTypes.hpp"
 #include <algorithm>
@@ -48,6 +49,7 @@ namespace continuum::sphere
             DeclareSameSizedPersistentBuffers(graph, f1SizedKeys, sizes.CellF1);
 
             graph.Import(loom::BufferImportDeclaration{ .Key = OceanStateKey, .ByteSize = sizes.CellF2 });
+            graph.Import(loom::BufferImportDeclaration{ .Key = RainKey, .ByteSize = static_cast<int64_t>(RainCells(k_RainOrder) * sizeof(float)) });
 
             const auto f4SizedKeys = std::array<BufferKey, 10>
             {

@@ -2,6 +2,7 @@
 #include "SphereFlood.hpp"
 #include "SphereMesh.hpp"
 #include "SphereOptions.hpp"
+#include "SphereRain.hpp"
 #include "SphereRivers.hpp"
 #include "SphereSurface.hpp"
 #include "SphereTypes.hpp"
@@ -13,6 +14,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <numbers>
+#include <numeric>
 #include <random>
 #include <vector>
 
@@ -21,6 +23,7 @@ namespace
     using continuum::sphere::BasinMap;
     using continuum::sphere::LandFlood;
     using continuum::sphere::MakeRiverLaw;
+    using continuum::sphere::RainField;
     using continuum::sphere::RiverLaw;
     using continuum::sphere::RiverMap;
     using continuum::sphere::SphereMeshData;
@@ -70,6 +73,7 @@ namespace
     [[nodiscard]] Plateau MakePlateau();
     [[nodiscard]] Plateau MakeRing(bool has_gap);
     [[nodiscard]] Drainage Drain(const Plateau& plateau, const RiverLaw& law);
+    [[nodiscard]] Drainage DrainWithRain(const Plateau& plateau, const RiverLaw& law, const RainField& rain);
     [[nodiscard]] RingWear WearOfRing(bool has_gap, double least_closed_depth_km);
 }
 
@@ -128,6 +132,69 @@ TEST(SphereRiversTest, ARiverCutsAsFastAsItsLandWears)
     }
 
     EXPECT_EQ(worn, plateau.LandCells);
+}
+
+TEST(SphereRiversTest, OneRainAndTheSameRainEverywhereAgree)
+{
+    const Plateau plateau = MakePlateau();
+    const RiverLaw law = MakeLaw(1.0, k_NoBasinClosed, 1.0);
+    RainField one = continuum::sphere::MakeRainField(plateau.Mesh.Order, continuum::sphere::k_OneRain);
+    RainField coarse = continuum::sphere::MakeRainField(plateau.Mesh.Order, static_cast<int32_t>(plateau.Mesh.Order) - 1);
+    std::ranges::fill(one.Share, 0.25f);
+    std::ranges::fill(coarse.Share, 0.25f);
+    const std::vector<float> wearOfOne = DrainWithRain(plateau, law, one).Rivers.WearKmPerMy;
+    EXPECT_EQ(wearOfOne, DrainWithRain(plateau, law, coarse).Rivers.WearKmPerMy);
+    // a quarter of the rain wears less than half as much and more than nothing
+    const std::vector<float> wet = Drain(plateau, law).Rivers.WearKmPerMy;
+    const double dryTotal = std::accumulate(wearOfOne.begin(), wearOfOne.end(), 0.0);
+    const double wetTotal = std::accumulate(wet.begin(), wet.end(), 0.0);
+    EXPECT_LT(dryTotal, 0.5 * wetTotal);
+    EXPECT_GT(dryTotal, 0.05 * wetTotal);
+}
+
+TEST(SphereRiversTest, LandWithoutRainKeepsItsHeight)
+{
+    // rain on a grid of one order less than the mesh, on one side of the plateau only
+    const Plateau plateau = MakePlateau();
+    RainField rain = continuum::sphere::MakeRainField(plateau.Mesh.Order, static_cast<int32_t>(plateau.Mesh.Order) - 1);
+
+    for (uint32_t cell = 0u; cell < plateau.Mesh.CellDirs.size(); ++cell)
+    {
+        if (plateau.Mesh.CellDirs[cell].y < 0.0)
+        {
+            rain.Share[cell >> rain.Shift] = 0.0f;
+        }
+    }
+
+    const RiverLaw law = MakeLaw(1.0, k_NoBasinClosed, 1.0);
+    const RiverMap wet = Drain(plateau, law).Rivers;
+    const RiverMap half = DrainWithRain(plateau, law, rain).Rivers;
+    size_t dryCells = 0u;
+    size_t rainyCells = 0u;
+
+    for (uint32_t cell = 0u; cell < wet.WearKmPerMy.size(); ++cell)
+    {
+        ASSERT_TRUE(std::isfinite(half.WearKmPerMy[cell]));
+
+        if (wet.WearKmPerMy[cell] <= 0.0f)
+        {
+            continue;
+        }
+
+        if (half.AreaKm2[cell] <= 0.0)
+        {
+            EXPECT_EQ(half.WearKmPerMy[cell], 0.0f);
+            ++dryCells;
+        }
+        else if (rain.At(cell) > 0.0)
+        {
+            EXPECT_GT(half.WearKmPerMy[cell], 0.0f);
+            ++rainyCells;
+        }
+    }
+
+    EXPECT_GT(dryCells, plateau.LandCells / 4u);
+    EXPECT_GT(rainyCells, plateau.LandCells / 4u);
 }
 
 TEST(SphereRiversTest, AFlatTopWearsFasterNearTheSea)
@@ -381,6 +448,11 @@ namespace
 
     Drainage Drain(const Plateau& plateau, const RiverLaw& law)
     {
+        return DrainWithRain(plateau, law, continuum::sphere::MakeRainField(plateau.Mesh.Order, continuum::sphere::k_OneRain));
+    }
+
+    Drainage DrainWithRain(const Plateau& plateau, const RiverLaw& law, const RainField& rain)
+    {
         Drainage drainage{};
         FloodLand(plateau.Mesh, plateau.Thickness, plateau.Elevation, k_SeaLevelKm, continuum::sphere::FlowWays::SidesAndCorners, drainage.Flood);
         const continuum::sphere::DepressionStats stats = SolveDepressions(plateau.Mesh,
@@ -391,7 +463,7 @@ namespace
                                                                           drainage.Flood,
                                                                           drainage.Basins);
         EXPECT_GE(stats.Count, 0);
-        SolveRivers(plateau.Mesh, plateau.Elevation, k_SeaLevelKm, drainage.Flood, drainage.Basins, LowSharesOfMarkers(plateau.Thickness.size()), law, drainage.Rivers);
+        SolveRivers(plateau.Mesh, plateau.Elevation, k_SeaLevelKm, drainage.Flood, drainage.Basins, LowSharesOfMarkers(plateau.Thickness.size()), rain, law, drainage.Rivers);
         return drainage;
     }
 

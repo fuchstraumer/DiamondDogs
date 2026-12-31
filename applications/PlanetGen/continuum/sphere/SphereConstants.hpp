@@ -152,6 +152,8 @@ namespace continuum::sphere
     // Deposits on the margin stop this far below the sea, and the wear stops this far above it (against speckled coasts)
     constexpr double k_DenudeShelfKm = 0.15;
     constexpr double k_DenudeFloorKm = 0.2;
+    // The share of the planet under the sea where the wear laws were measured: Earth.
+    constexpr double k_RainSeaShare = 0.71;
     // Waves (continuum README, "Waves"). Hard rock cliffs go back 29 mm a year today (Premaillon et al. 2018); over millions of years, less.
     constexpr double k_WaveRetreatKmPerMy = 10.0;
     constexpr double k_WaveBaseKm = k_DenudeShelfKm;
@@ -316,6 +318,7 @@ namespace continuum::sphere
     constexpr loom::ResourceKey<loom::Buffer> VolcanoLavaKey{ "Sphere.VolcanoLava" };
     constexpr loom::ResourceKey<loom::Buffer> PlateTurnKey{ "Sphere.PlateTurn" };
     constexpr loom::ResourceKey<loom::Buffer> WaveWearKey{ "Sphere.WaveWear" };
+    constexpr loom::ResourceKey<loom::Buffer> RainKey{ "Sphere.Rain" };
     constexpr loom::ResourceKey<loom::Buffer> TerraneSeedKey{ "Sphere.TerraneSeed" };
     constexpr loom::ResourceKey<loom::Buffer> ConnectedOceanKey{ "Sphere.ConnectedOcean" };
     constexpr loom::ResourceKey<loom::Buffer> EdotKey{ "Sphere.Edot" };

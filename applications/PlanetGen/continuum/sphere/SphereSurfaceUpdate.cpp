@@ -5,6 +5,7 @@
 #include "SphereConstants.hpp"
 #include "SphereFlood.hpp"
 #include "SpherePlateDrift.hpp"
+#include "SphereRain.hpp"
 #include "SphereRifts.hpp"
 #include "SphereScene.hpp"
 #include "SphereRivers.hpp"
@@ -49,6 +50,7 @@ SurfaceUpdate::SurfaceUpdate(const SphereMeshData& mesh_data,
     host{ io_host },
     volcanoLava{},
     waves{},
+    rain{ MakeRainField(mesh_data.Order, k_RainOrder) },
     rivers{},
     terraneIds{},
     lowShare{},
@@ -176,6 +178,13 @@ void SurfaceUpdate::RunSlowProcesses(const SurfaceMoment& moment)
     // The sink measures land height against this sea until the next update.
     result.SeaState = { static_cast<float>(Map.SeaLevelKm), Map.DynamicTopoMeanKm, 0.0f, 0.0f };
     result.BasinTarget = Map.Basins.FillTargetKm;
+
+    if (HasRain(options))
+    {
+        SolveRain(Map.AboveSeaKm, options, rain);
+        result.Rain = rain.Share;
+    }
+
     updateRivers(moment);
     updateRifts(moment);
     updatePlateDrift(moment);
@@ -215,7 +224,7 @@ void SurfaceUpdate::updateRivers(const SurfaceMoment& moment)
     }
 
     const RiverLaw law = MakeRiverLaw(options, std::max(k_SurfaceUpdateMy, moment.StepMy));
-    SolveRivers(mesh, Map.ElevationKm, Map.SeaLevelKm, Map.Flood, Map.Basins, lowShare, law, rivers);
+    SolveRivers(mesh, Map.ElevationKm, Map.SeaLevelKm, Map.Flood, Map.Basins, lowShare, rain, law, rivers);
     std::swap(host.Pending.RiverWear, rivers.WearKmPerMy);
 }
 

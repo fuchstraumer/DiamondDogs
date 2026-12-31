@@ -43,6 +43,8 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
 | C-SURF-10 | Rivers | Default 0.25 | No river cut its own bed, so high basins had no way out → large rivers cut valleys, eight ways to flow, rivers wander; basins drain, branching valleys at order 7 | `--river-valleys`, `ValleyCutKmPerMy`, `SeenSteepness`, `FlowWays`, `CellRing` |
 | C-SURF-11 | Shelves | Measured | Shelves off quiet coasts are as wide as on Earth, off active coasts about twice as wide; the crust lost at the trench is not the lever, margin mud makes a third of the drowned crust | `k_DenudeMarginShare`, `k_ArcReturnRatio`, `ForearcSinkCS` |
 | C-SURF-12 | Waves | Trial, off | Dead arcs and narrow land persisted 0.2 km above the sea → waves cut coasts to 0.15 km below it, faster in weak rock | `--wave-wear`, `--wave-rock`, `SphereWaves.cpp`, C23, C24 |
+| C-SURF-13 | Mud | Fixed | Beside a low sea there was no room for mud, so all worn rock left the crust → it settles on the thin crust at the foot of the coast; a planet with 0.45 oceans loses 17 % of its crust, was 27 | `DenudeFootRoom`, `WearStepCS`, `DenudeDepositCS`, C28 |
+| C-SURF-14 | Rain | In the earthlike recipe | Nearly dry planets got full rain and lost their continents → wear by water goes with the share of the planet under water; a coarse climate can replace the one number | `--rain-from-sea`, `SphereRain.cpp`, `RainField`, `k_RainOrder`, C29 |
 | C-ARC-01 | Volcanoes | Trial, off | Arcs were smooth 155 km ridges and hotspots wide blobs → persistent volcano list, 85% of arc lava in volcanoes, shield-shaped islands | `--arc-groups`, `--hotspot-groups`, `SphereVolcanoes.cpp`, C21 |
 | C-ARC-02 | Volcanoes | Fixed | Every hotspot also erupted at its antipode, doubling hotspot lava | `IslandShapeU`, `MantleDepositCS`, C22 |
 | C-MARK-01 | Markers | Fixed | `peak_damage` read `T*D` as `D` (35× too high); atomic slot order broke run-to-run determinism | `OrderTiedMarkersByContent`, `Sphere.Damage` |
@@ -529,6 +531,44 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
 - **Order 8, five planets, coast to water 0.3 km deep, active / quiet coast:** 54 to 69 / 81 to 99 km. Earth, to the shelf edge: 31 / 88 km (Harris 2014, second hand). One cell is 25 km, so part of the 31 km is out of reach.
 - **Order 7, three planets, one change each. Active / quiet km, then crust under water (% of the planet), land %:** today 96 / 130, 13.3, 27.8; no crust lost at the trench 95 / 133, 13.7, 28.2; three times the loss 95 / 129, 12.9, 27.5; no mud on margins 88 / 106, 8.7, 24.5; sharp starting coasts 95 / 129, 13.2, 30.0; Argand 0.3 98 / 149, 17.0, 26.8; no arcs - / 118, 13.9, 26.8. One run each, so 1 to 2 points can be chance.
 - **Reading:** mud makes about a third of the drowned crust, but it holds up land too. No tested dial makes active coasts narrow. Not tested: mud that sinks at active coasts, a trench that moves away and opens a basin behind the arc.
+
+### [C-SURF-14] Rain From the Share of Sea (`In the earthlike recipe at 1, default 0` · 2026-12-30)
+- **Symptom:** with 0.1 to 0.2 oceans the continents wore away (46 to 81 % of the crust in 445 My, mud fix on). The wear had the full rain of an earthlike planet.
+- **Law:** rain = (share of the planet under water / 0.71) to the power `--rain-from-sea`. It scales the slope wear, the river wear and the water in the rivers, not the waves. 0.71 is Earth, where the wear laws were measured. The power 1 says that rain goes with the area that evaporates.
+- **Hook for a climate:** `RainField` holds one value per nested cell of `k_RainOrder` (`k_OneRain` = one for the planet); `cell >> Shift` finds it, on the CPU and in `WearStepCS`. A climate replaces `SolveRain` and sets the order. Proof: `k_RainOrder` 5 under a mesh of order 6 gives the same 37 fields as one value. A coarse grid has steps at its borders; nothing smooths them yet.
+- **Order 6, 445 My, 3 seeds, last 3 frames (strength 0 / 1 / 2):**
+
+  | Water (oceans) | Rain at the end | Crust lost % | Continent above the sea % | Land over 2 km % | Highest km |
+  |---|---|---|---|---|---|
+  | 0.7 (earthlike) | 1 / 0.91 / 0.85 | 6.9 / 6.3 / 5.8 | 34.5 / 35.0 / 34.4 | 10 / 12 / 14 | 5.5 / 6.1 / 6.4 |
+  | 0.2 | 1 / 0.59 / 0.33 | 46 / 32 / 19 | 15 / 28 / 38 | 19 / 34 / 58 | 6.0 / 7.8 / 9.4 |
+  | 0.1 | 1 / 0.48 / 0.19 | 81 / 56 / 27 | 1 / 16 / 33 | 63 / 80 / 95 | 4.8 / 8.5 / 10.8 |
+
+- **Order 7, earthlike file, strength 1, 3 seeds:** 0.7 oceans lose 6 % of the crust (order 6 the same), 0.2 oceans 43 %, and 25 % with mud at the real shore (C-SURF-13).
+- **Smooth green ovals at 0.2 oceans:** mid-ocean ridges that stand dry. Bare floor of 6 to 13 My on average (under water 50 to 58), 0.2 to 0.8 km of mantle swell; without the swell 50 to 83 % of them still stands dry.
+- **Tests:** `test_rain.cpp`, two river tests with rain on a coarser grid, C29; C12 and C13 run with rain on. Strength 0: the same bits as before.
+- **Undo:** `--rain-from-sea=0`. To remove it: `SphereRain.*`, `RainKey` and its buffer, `RainShift`, `Pending.Rain`, the argument of `SolveRivers`.
+
+### [C-SURF-13] Mud Beside a Low Sea (`Fixed` · 2026-12-30)
+- **Symptom:** planets with little water lost most of their continents (order 6, 445 My, earthlike recipe).
+- **Cause:** mud settled only on crust over 20 km that lies under the sea. Crust of 20 km floats at -2.4 km. Beside a sea at -2.7 km it stands dry, so there was no room (about 1 million km³, earthlike 70) and the coast's half of the mud left the crust.
+- **Fix:** where crust of 20 km would stand above the mud depth, the thinner crust under the sea beside dry crust takes the mud. Negative `WearStep` carries that room from `WearStepCS` to `DenudeSinkCS` and `DenudeDepositCS`. No dial.
+- **Order 6, 3 seeds, last 3 frames, before / after:**
+
+  | Water (oceans) | Crust lost % | Continent above the sea % | Land below 0.3 km % |
+  |---|---|---|---|
+  | 0.7 (earthlike) | 7.3 / 6.9 | 34.5 / 34.5 | 20 / 19 |
+  | 0.45, crust 0.36 | 27 / 17 | 26 / 32 | 10 / 16 |
+  | 0.35 | 42 / 22 | 24 / 39 | 6 / 14 |
+  | 0.2 | 66 / 46 | 5 / 15 | 1 / 2 |
+  | 0.1 | 82 / 81 | 1 / 1 | 0 / 0 |
+
+- **First version, too narrow:** mud only beside crust over 20 km. At 0.2 oceans crust far thinner than that stands dry, so the shore lay away from the cells that take mud, and 98 to 109 % of the worn rock left the crust. Now any dry crust counts as the coast; bare sea floor does not.
+- **Share of the worn rock that leaves the crust** (law: 50 %; 100 My, no lava), first version / now: order 6: 0.35 oceans 56 / 55 %, 0.2 oceans 98 / 55 %; order 7: 64 / 55 %, 109 / 59 %. At 0.7 oceans 51 % at both orders.
+- **Whole histories with rain 1 (C-SURF-14), crust lost, first version / now:** order 6: 0.2 oceans 32 / 23 %, 0.1 oceans 56 / 26 %; order 7: 0.2 oceans 43 / 25 %, earthlike 6 / 6 %.
+- **Limits:** the mud goes to all coasts by their room, not to the nearest one.
+- **Test:** C28: 55 and 58 % of the worn rock leave the crust with 0.35 and 0.2 oceans; without the fix 107 %, first version 106 % with 0.2.
+- **Undo:** remove `DenudeFootRoom` and the negative branch of `WearStepOut`.
 
 ### [C-SURF-12] Waves Cut Coasts to the Wave Base (`Trial, off by default` · 2026-12-28)
 - **Symbols / Files:** `--wave-wear`, `--wave-rock`, `SphereWaves.*`, `WaveWearIn`, `WaveRetreatOfRock`, `WearStepCS`, `DenudeSinkCS`, `test_waves.cpp`, C23, C24

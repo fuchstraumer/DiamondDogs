@@ -179,6 +179,7 @@ namespace continuum::sphere
         double RiverWear;                       // wear by rivers of ground that stands above them, 0 = off
         double RiverClosedDepthKm;              // rivers end in a closed basin at least this deep, 0 = all overflow
         double RiverValleys;                    // how fast rivers cut valleys into their own cells, 0 = off
+        double RainFromSea;                     // power of the sea's share of the planet in the rain, and so in the wear by water; 0 = off
         double WaveWear;                        // wear of coasts by waves, 0 = off
         double PlateDrift;                      // share of the mantle's push that a continent takes as one plate, 0 = off
         double SlabPull;                        // share of the weight of a sinking plate that pulls the arc, 0 = off
@@ -365,6 +366,7 @@ namespace continuum::sphere
         GraphicsResource VolcanoLava;
         GraphicsResource PlateTurn;
         GraphicsResource WaveWear;
+        GraphicsResource Rain;
         GraphicsResource Arc;
         GraphicsResource TerraneSeed;
         GraphicsResource ConnectedOcean;

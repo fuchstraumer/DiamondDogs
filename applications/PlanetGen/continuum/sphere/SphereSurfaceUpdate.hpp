@@ -4,6 +4,7 @@
 
 #include "SphereFlood.hpp"
 #include "SpherePlateDrift.hpp"
+#include "SphereRain.hpp"
 #include "SphereRivers.hpp"
 #include "SphereSurface.hpp"
 #include "SphereTypes.hpp"
@@ -78,7 +79,7 @@ public:
 
     /** Finds the surface of Fields: Map. */
     void SolveSurface(const SurfaceMoment& moment);
-    /** SolveSurface, then volcanoes, waves, deserts, rivers, and heat rifts. Leaves the result in the host state. */
+    /** SolveSurface, then volcanoes, waves, deserts, rain, rivers, and heat rifts. Leaves the result in the host state. */
     void RunSlowProcesses(const SurfaceMoment& moment);
 
     SurfaceFields Fields;
@@ -98,6 +99,7 @@ private:
     HostRunState& host;
     VolcanoLava volcanoLava;
     WaveMap waves;
+    RainField rain;
     RiverMap rivers;
     std::vector<float> terraneIds;
     std::vector<float> lowShare;

@@ -1,4 +1,4 @@
-"""Physics tests (C1 to C27) for PlanetContinuumSphere: mass, water, a rigid turn, the assembly of the solver's matrix, wear, strain, shelf rock, uplift, the ages of land, saved frames, terranes, checkpoints, a new order, desert time, the flow of the lower crust, the shape of lava piles, the weight and strength of rock, sinking roots, the rock of sediment, the places of hotspot lava, waves, sinking plates, ridges, and trenches on dry land.
+"""Physics tests (C1 to C29) for PlanetContinuumSphere: mass, water, a rigid turn, the assembly of the solver's matrix, wear, strain, shelf rock, uplift, the ages of land, saved frames, terranes, checkpoints, a new order, desert time, the flow of the lower crust, the shape of lava piles, the weight and strength of rock, sinking roots, the rock of sediment, the places of hotspot lava, waves, sinking plates, ridges, trenches on dry land, mud beside a low sea, and rain.
 
 Each test makes its own small runs and compares them with an exact answer or a second derivation. Prints a table, and exits 0 if every
 test passes or 1 otherwise. Names on the command line select tests: test_tectonics.py c1 c3
@@ -444,7 +444,7 @@ def test_c12_a_checkpoint_goes_on() -> TestResult:
     # A run that stops, writes its state and goes on in a new process must be the run that never stopped, bit for bit. At this order each
     # step is a slow update, which makes the sea, the basins and the plate bending again. So this test cannot see them: that needs order 8 and a stop between two updates.
     t0 = time.perf_counter()
-    start = [f"--planet={OUR_PLANET.as_posix()}", "--order=5", "--span-my=200", "--capture-every-my=5"]
+    start = [f"--planet={OUR_PLANET.as_posix()}", "--order=5", "--span-my=200", "--capture-every-my=5", "--rain-from-sea=1"]
     whole_dir = run_planet("c12_whole", start)
     step_my = json.loads((whole_dir / "summary.json").read_text(encoding="utf-8"))["dt_my"]
     stop_step = round(92.0 / step_my)  # between two frames
@@ -487,7 +487,7 @@ def test_c13_a_new_order_keeps_the_planet() -> TestResult:
     # A checkpoint of order 5 goes on at order 6. The first frame is before any crust moves, so the mean of four children must be the parent.
     # After 5 My both orders must still be the same planet, and the volume must balance back to the start of the coarse run.
     t0 = time.perf_counter()
-    start = [f"--planet={OUR_PLANET.as_posix()}", "--span-my=100", "--capture-every-my=5"]
+    start = [f"--planet={OUR_PLANET.as_posix()}", "--span-my=100", "--capture-every-my=5", "--rain-from-sea=1"]
 
     for old in (OUT_ROOT / "c13_coarse").glob("*.ckpt"):
         old.unlink()
@@ -952,6 +952,50 @@ def test_c27_dry_land_has_no_trench() -> TestResult:
     )
 
 
+def test_c28_a_low_sea_keeps_its_mud() -> TestResult:
+    # Beside a sea at -3 km, crust of 20 km stands dry, so the mud has to settle on thinner crust, and beside a sea at -3.7 km the shore itself is
+    # thin crust. By law half of the worn rock stays at the coast. With no closed basins the other half leaves the crust. The markers count
+    # the worn rock on their own.
+    t0 = time.perf_counter()
+    shares = []
+
+    for water in (0.35, 0.2):
+        args = [f"--planet={OUR_PLANET.as_posix()}", "--order=6", "--span-my=100", "--land-fraction=0.45", f"--water-oceans={water}", "--arc-rate=0", "--drive-hotspots=0",
+                "--drive-lips=0", "--capture-every-my=50"]
+        out_dir = run_planet(f"c28_low_sea_{round(100 * water)}", args)
+        worn = float(load_channels(out_dir)["worn_km"][-1].mean())
+        lost = json.loads((out_dir / "summary.json").read_text())["denuded_lost_vol_km3"] / (4.0 * math.pi * k_RadiusKm**2)
+        shares.append(lost / worn if worn > 1.0 else 0.0)
+
+    return TestResult(
+        name="C28 A low sea keeps its mud",
+        passed=all(0.4 < share < 0.65 for share in shares),
+        measured=f"of the worn rock {100.0 * shares[0]:.0f} % left the crust with 0.35 oceans, {100.0 * shares[1]:.0f} % with 0.2",
+        target="50 % (40 to 65)",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
+def test_c29_slopes_wear_with_the_rain() -> TestResult:
+    # Over a short time the worn rock goes with the rain, and the rain with the sea's share of the planet: here to the third power.
+    t0 = time.perf_counter()
+    args = [f"--planet={OUR_PLANET.as_posix()}", "--order=6", "--span-my=8", "--land-fraction=0.45", "--water-oceans=0.2", "--river-wear=0", "--river-valleys=0",
+            "--arc-rate=0", "--drive-hotspots=0", "--drive-lips=0", "--capture-every-my=4"]
+    even = run_planet("c29_even_rain", args)
+    by_sea = run_planet("c29_rain_from_sea", [*args, "--rain-from-sea=3"])
+    worn = [float(load_channels(folder)["worn_km"][-1].mean()) for folder in (even, by_sea)]
+    channels, frames = load_channels(by_sea), load_frames(by_sea)["frames"]
+    wet = [float((height < frame["sea_level_km"]).mean()) for height, frame in zip(channels["elevation"], frames)]
+    rain = (float(np.mean(wet[-2:])) / 0.71) ** 3
+    return TestResult(
+        name="C29 Slopes wear with the rain",
+        passed=worn[0] > 0.01 and rain < 0.7 and abs((worn[1] / worn[0] / rain) - 1.0) < 0.15,
+        measured=f"worn rock {1000.0 * worn[1]:.0f} m of {1000.0 * worn[0]:.0f} m: {worn[1] / worn[0]:.2f}; rain {rain:.2f}",
+        target="equal within 15 %",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
 def nested_places(order: int) -> tuple[np.ndarray, np.ndarray]:
     # column and row in its face of each cell, from the bits of the nested number
     cell = np.arange(1 << (2 * order))
@@ -992,7 +1036,7 @@ def main() -> int:
              test_c23_waves_cut_coasts_to_the_wave_base,
              test_c24_waves_wear_weak_rock_faster,
              test_c25_sinking_plates_pull_their_trench,
-             test_c26_ridges_make_floor_at_a_steady_rate, test_c27_dry_land_has_no_trench]
+             test_c26_ridges_make_floor_at_a_steady_rate, test_c27_dry_land_has_no_trench, test_c28_a_low_sea_keeps_its_mud, test_c29_slopes_wear_with_the_rain]
     wanted = sys.argv[1:]
 
     if wanted:

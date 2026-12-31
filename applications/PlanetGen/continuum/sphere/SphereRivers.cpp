@@ -1,6 +1,7 @@
 #include "SphereRivers.hpp"
 #include "SphereConstants.hpp"
 #include "SphereFlood.hpp"
+#include "SphereRain.hpp"
 #include "SphereSurface.hpp"
 #include "SphereTypes.hpp"
 #include "math/MathWide.hpp"
@@ -61,6 +62,7 @@ void SolveRivers(const SphereMeshData& mesh,
                  const LandFlood& flood,
                  const BasinMap& basins,
                  std::span<const float> low_share,
+                 const RainField& rain,
                  const RiverLaw& law,
                  RiverMap& out_map)
 {
@@ -84,7 +86,7 @@ void SolveRivers(const SphereMeshData& mesh,
 
         if (static_cast<double>(elev_km[cell]) > sea_level_km)
         {
-            out_map.AreaKm2[cell] += mesh.CellAreaKm2;
+            out_map.AreaKm2[cell] += mesh.CellAreaKm2 * rain.At(cell);
         }
 
         if (!isClosed(cell))
@@ -93,7 +95,6 @@ void SolveRivers(const SphereMeshData& mesh,
         }
     }
 
-    const double risePerSteepness = law.SteepnessKm * std::sqrt(law.WearPerReliefMy);
     const double lowerPerRate = law.KmLowerPerKmRock * law.StepMy;
 
     for (size_t i = flood.FirstLand; i < flood.DownstreamFirst.size(); ++i)
@@ -117,14 +118,23 @@ void SolveRivers(const SphereMeshData& mesh,
             continue;
         }
 
+        // no rain falls on the land that drains here, so there is no river
+        if (out_map.AreaKm2[cell] <= 0.0)
+        {
+            out_map.RiverKm[cell] = heightKm;
+            continue;
+        }
+
         const uint32_t next = out_map.Receiver[cell];
         const std::span<const uint32_t> sides = std::span{ mesh.CellNbrs }.subspan(size_t{ cell } * 4u, 4u);
         const double reachKm = std::ranges::contains(sides, next) ? mesh.DxKm : std::numbers::sqrt2 * mesh.DxKm;
         const double base = out_map.RiverKm[next];
         const double drop = std::max(heightKm - base, 0.0);
+        const double wearPerRelief = law.WearPerReliefMy * rain.At(cell);
+        const double risePerSteepness = law.SteepnessKm * std::sqrt(wearPerRelief);
         const double relief = ReliefAboveRiver(drop, risePerSteepness * reachKm / std::sqrt(out_map.AreaKm2[cell]));
         out_map.RiverKm[cell] = base + drop - relief;
-        double wear = law.WearPerReliefMy * relief;
+        double wear = wearPerRelief * relief;
 
         // nothing wears in a basin (Ocean.slang, WearStepCS)
         if (!isUnderWater)

@@ -104,6 +104,7 @@ namespace continuum::sphere
             out_options.HotspotScale = 1.4;
             out_options.Planet.Art.HotspotScale = 1.4;
             out_options.WaveWear = 1.0;
+            out_options.RainFromSea = 1.0;
 
             out_options.ContinentShape.MacroFreq = 1.2;
             out_options.ContinentShape.WarpAmp = 0.6;

@@ -61,6 +61,7 @@ namespace
         EXPECT_EQ(one.ArcDepositRate, middle.ArcDepositRate);
         EXPECT_EQ(middle.LandFraction, 0.46);
         EXPECT_EQ(middle.RiverWear, 0.25);
+        EXPECT_EQ(middle.RainFromSea, 1.0);
         EXPECT_EQ(middle.World.WaterEarthOceans, 0.7);
         EXPECT_EQ(middle.TraitField.VoronoiCount, 40);
     }
