@@ -107,7 +107,7 @@ void UpdateEdotCS(uint3 tid : SV_DispatchThreadID)
     // Exact exponential step for dD/dt = div(v)_smooth - D / tau_heal, stored T-weighted as T * D.
     // Compression removes thinning damage; D stays at zero or above.
     const float prevD = max(DamageRW[idx] / tVal, 0.0f);
-    const float nextD = max(prevD * Uniforms.DamageHealDecayW + smoothed.x * Uniforms.DamageGainMy, 0.0f);
+    const float nextD = max(prevD * Uniforms.DamageHealDecayW + smoothed.x * Uniforms.DamageGainMy, FloorFlowIn[idx].w);
     DamageRW[idx] = nextD * tVal;
 
     // Squeezing heats the lower crust and stretching takes the heat away, exact over the step like the damage. The strain

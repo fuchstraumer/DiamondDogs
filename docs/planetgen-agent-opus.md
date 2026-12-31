@@ -31,7 +31,25 @@ one of 2026-12-22 noon: `build/planetgen_captures/premerge_backup/`). Shared thr
 
 Older checkpoints are in `docs/planetgen-agent-opus-log.md`, newest first. Search it when you need a decision or a number; do not read all of it.
 
-### Next: lobate shapes (her yes, 2026-12-30)
+### NEXT: finish the tectonics core (plan of 2026-12-30, she has not said yes to its steps)
+
+Her words: "I need an easy win. So, let's plan on polishing things up, cleaning up our few remaining repeatable less-than-pretty shapes, and then just trying to focus on polishing and shoring up the tectonics core so we can wrap it up nicely in verity and cc soonish." She is tired today: small steps, pictures, no new big physics.
+
+**What is wrong with the planets (measured, order 7, `tools/continents.py`, `tools/shields.py`; pictures `runs/lobes/plateau_history.png`, `shields_rp.png`, `shields_lc.png`):**
+- Share of the continental crust under the sea at the end: Rifted Plateau 44 %, Long Coasts 41, Volcanic Chains 47, Inland Sea 24. Earth about 30 (from memory).
+- Cause 1, the start (Rifted Plateau): `--start-thick-spread-km=9.5` makes some stiff blocks 31 km thick; 46 % of the stiff crust is under the sea at 0 My. Stiff blocks never thicken, their weak rims do: a shallow sea with a ring of land. It looked the same before the ridge work (`s3_`).
+- Cause 2, the run (Long Coasts): stiff blocks go from 36 to 32 km in 200 My and drown, 4 to 42 %. With all wear off (slope, rivers, valleys, waves together) 15 %. Swells off 28 %. A stiffer sheet (`--argand=0.2`) 51 % and a calm mantle 50 %: no help. Not known: which of the four kinds of wear does it.
+- Large continents: Rifted Plateau with `--start-thick-spread-km=2 --water-oceans=0.7` (runs `sh_evendry_`): 30 % land at 200 and 445 My, pieces 18.5, 5.7, 3.0 % of the planet, 21 % of the crust under the sea. Earth: 29 % land, pieces about 17, 8, 3 (from memory). Settings only, no code.
+
+**Steps, one at a time, each with a picture:**
+1. Easy win, no code: about 12 seeds of an earthlike recipe (even blocks, water 0.7) at order 7 on one sheet; she points at the ones she likes.
+2. Old blocks that drown: find the kind of wear, then one trial (idea: hard rock wears slower, as `--wave-rock` does for waves).
+3. Last repeated shapes: round discs of the start (`--terrane-count`, `SphereContinents.cpp`); round swells (`MantleDriveCS`) only if she still sees them. Not: ridges, arc bending, shelf specks, margin mud.
+4. Settle the defaults in one go: arc groups, hotspot groups, wave wear, stiff plates, weak start, crack line. Remove dials that nobody uses.
+5. Shore up: physics tests for the rift dials, whole history at order 8, MSVC, time per step, README.
+6. Pick the planets from seeds, remake once, freeze, hand over to Verity and `cc`.
+
+### Before: lobate shapes (her yes, 2026-12-30)
 
 - Her words: "Sure, let's do lobate shapes next [...] Once back, we'll get right to the rest of the lobate shapes." Also: work quickly and efficiently, no distractions, as few new dials as possible.
 - **First step:** one picture of the worst round and lobed shapes on the four planets (order 7, runs `runs/slab/s3_<planet>` = today's default pull), so that she can point at what bothers her. Change nothing before that.
@@ -54,11 +72,11 @@ Older checkpoints are in `docs/planetgen-agent-opus-log.md`, newest first. Searc
   - Pick: (1) push like two stiff plates, the same opening along the whole line; then (2) weaken the crust along the line, so that it snaps; (3) start rifts in weak crust near the heat.
 
 - **Rift step 1 built as a trial (2026-12-30; she staged ridges and lava, "piece by piece", "we should work carefully"):** `--rift-plates` 0 = old bits, card C-MANTLE-11, `bin/rift1` = the tree, runs `runs/slab/p1_<planet>` (dial 1), pictures `runs/lobes/rift_close_v01.png`, `rift_v01.png`, tools `rift_same.py`, `strings.py`. Open: rounder coast at Rifted Plateau 86 My. Her answer: "I think this is promising"; the rounder coast at 86 My may be no problem; some mountain chains look "more... reasonable? Less likely to read as almost clipping or bunching up into some sort of limiter" (not measured). So do not chase that coast.
-- **NEXT (her words: "we can give both branches of the rifting behavior a try next turn"):** two trials, each its own dial with 0 = old bits, built one after the other, compared with `--rift-plates=1` on: runs for A alone, B alone, A and B.
-  - **A, start in weak crust:** `UpdateHeatRifts` in `SphereRifts.cpp`. Today the hottest coarse cell wins and `RefineNucleationCenter` looks only 150 and 300 km around it, so a rift can start in the middle of a craton (stiffness 0.85), stops after about 500 km on each side (`k_RiftCratonStopStiff`, `k_WalkCratonStopSteps`), and blocks the next rift for 55 My. Idea: choose among all continent cells over the heat threshold by heat and weakness together. Measure: share of rifts that open a sea, `heat_rifts` in `summary.json`.
-  - **B, weak crack line:** the rift adds damage to the crust along its line as it starts (`Sphere.Damage` holds T x D; Prep softens by it), so that the crust snaps. Aimed at the strings: `tools/strings.py`, `rift_look.py`.
-  - Watch: the solver (nudge test `lava_fail.py` pattern, V-cycles at most 32 now), land share, mountain chains (she likes them now), checkpoint layout. Then physics tests for what she keeps.
-  - Git, 2026-12-30: ridges (C-ARC-04) and flood lava (C-MANTLE-10) are staged by her, not committed at last check; the rift trial is unstaged on top.
+- **Rift trials A and B built (2026-12-30), unstaged, wait for her choice:** cards C-MANTLE-12 and 13. `bin/crack2` = the tree. Rift step 1 is committed (`6f3c23d4`). Runs `runs/slab/` a2 (A = `--rift-weak-start=0.25`), a5 (0.5), b9 (B = `--rift-crack=0.9`), c9 (both), all with `--rift-plates=1`; p1 = plates only, l2 = today. Pictures `runs/lobes/ab_close.png`, `ab_inland_sea.png`, `ab_volcanic_chains.png`, `ab_pb.png`. Tools `rifts.py`, `rift_ab.py`, `peaks.py`, `rift_same2.py`, `rift_fail.py`.
+  - Result: A opens 18 of 19 rifts (was 12). B changes little and does not remove strings. My pick: make plates 1 and A 0.25 the defaults, take B out again.
+  - A lowers the high mountains on three of four planets: watch this, she likes the chains.
+  - After her choice: a physics test for what she keeps; MSVC; order 8.
+  - **Her answer (2026-12-30): B stays in the code, off by default; she wants to chew on it.** She likes B on Inland Sea: the neck splits in place of stretching and warping. No default changes, A included, without her word. She is tired of planets whose settings were tuned for an older simulation ("exhausting and a bit of a bummer") and wishes for a planet lab on `cc` and Verity: do not open new tectonics work or push for a choice.
 
 ### Where we are
 

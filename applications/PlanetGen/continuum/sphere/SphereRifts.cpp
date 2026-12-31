@@ -4,6 +4,7 @@
 #include "MantleSources.hpp"
 #include "SphereTypes.hpp"
 #include "geo/Healpix.hpp"
+#include "math/Batch.hpp"
 #include "math/MathDouble.hpp"
 #include <algorithm>
 #include <array>
@@ -58,6 +59,10 @@ namespace continuum::sphere
         };
 
         void BuildInsulationWeights(HeatRiftState& state, double planet_radius_km);
+        void MeanLandStiffness(std::span<const float> thickness_km,
+                               std::span<const float> trait_mass,
+                               uint32_t shift,
+                               std::span<double> out_stiffness) noexcept;
 
         double Smoothstep(double edge0, double edge1, double x) noexcept
         {
@@ -295,6 +300,37 @@ namespace continuum::sphere
                 }
             }
         }
+
+        // The mean stiffness of the continent in each coarse cell, 0 where there is none. The cells of a coarse cell are
+        // consecutive, and from order 5 on their count is a multiple of 4: no tail.
+        void MeanLandStiffness(std::span<const float> thickness_km,
+                               std::span<const float> trait_mass,
+                               uint32_t shift,
+                               std::span<double> out_stiffness) noexcept
+        {
+            using Lanes = math::Batch<float, 4>;
+            const size_t cellsPerCoarse = size_t{ 1u } << shift;
+            const Lanes zero = Lanes::Replicate(0.0f);
+            const Lanes landThickness = Lanes::Replicate(static_cast<float>(k_ContinentThickKm));
+
+            for (size_t c = 0u; c < out_stiffness.size(); ++c)
+            {
+                const size_t first = c << shift;
+                Lanes crust = zero;
+                Lanes stiffCrust = zero;
+
+                for (size_t i = first; i < first + cellsPerCoarse; i += 4u)
+                {
+                    const Lanes thickness = Lanes::Load(thickness_km.data() + i);
+                    const math::BatchMask<4> isLand = thickness.CompareGreater(landThickness);
+                    crust = crust + math::Select(isLand, zero, thickness);
+                    stiffCrust = stiffCrust + math::Select(isLand, zero, Lanes::Load(trait_mass.data() + i));
+                }
+
+                const double crustKm = static_cast<double>(crust.HorizontalSum());
+                out_stiffness[c] = (crustKm > 0.0) ? static_cast<double>(stiffCrust.HorizontalSum()) / crustKm : 0.0;
+            }
+        }
     }
 
     HeatRiftState MakeHeatRiftState(double start_my)
@@ -334,12 +370,18 @@ namespace continuum::sphere
         const uint32_t shift = 2u * (mesh.Order - state.CoarseOrder);
         std::vector<double> landFrac(coarseCount, 0.0);
         std::vector<double> cellCount(coarseCount, 0.0);
+        std::vector<double> landStiffness(coarseCount, 0.0);
 
         for (size_t i = 0u; i < static_cast<size_t>(mesh.CellCount); ++i)
         {
             const size_t c = i >> shift;
             cellCount[c] += 1.0;
             landFrac[c] += (static_cast<double>(thickness_km[i]) > k_ContinentThickKm) ? 1.0 : 0.0;
+        }
+
+        if (spec.WeakStart > 0.0 && mesh.Order > state.CoarseOrder)
+        {
+            MeanLandStiffness(thickness_km, trait_mass, shift, landStiffness);
         }
 
         for (size_t c = 0u; c < coarseCount; ++c)
@@ -379,25 +421,31 @@ namespace continuum::sphere
             }
         }
 
-        size_t hottest = 0u;
+        // Crust breaks where the heat passes its strength: stiff crust needs more heat than Threshold, weak crust less
+        size_t ripest = 0u;
+        double mostReady = -1e30;
 
-        for (size_t c = 1u; c < coarseCount; ++c)
+        for (size_t c = 0u; c < coarseCount; ++c)
         {
-            if (state.Heat[c] > state.Heat[hottest])
+            const double ready = state.Heat[c] - (spec.WeakStart * landStiffness[c]);
+            const bool canHoldRift = spec.WeakStart == 0.0 || landFrac[c] > 0.5;
+
+            if (canHoldRift && ready > mostReady)
             {
-                hottest = c;
+                mostReady = ready;
+                ripest = c;
             }
         }
 
-        const double heatPeak = state.Heat[hottest];
+        const double heatPeak = state.Heat[ripest];
 
-        if (heatPeak < spec.Threshold || (time_my - state.LastRiftMy) < spec.CooldownMy)
+        if (mostReady < spec.Threshold || (time_my - state.LastRiftMy) < spec.CooldownMy)
         {
             return 0;
         }
 
-        // The hot spot must sit on continent for a rift to start there
-        const Double3 coarseCenter = state.CoarseDirs[hottest];
+        // The place must sit on continent for a rift to start there
+        const Double3 coarseCenter = state.CoarseDirs[ripest];
 
         if (SampleAt(mesh, thickness_km, trait_mass, coarseCenter).Ocean)
         {
@@ -581,6 +629,7 @@ namespace continuum::sphere
                 .RampOutMy = k_RiftRampOutMy,
                 .PlateTurn = plateTurn,
                 .PiecesAfter = static_cast<double>(segments.size()) - 1.0 - static_cast<double>(added),
+                .CrackStrain = spec.CrackStrain,
             });
             ++added;
         }
@@ -609,6 +658,7 @@ namespace continuum::sphere
             .RampOutMy = k_LipTrapRampMy,
             .PlateTurn = Double3{ 0.0, 0.0, 0.0 },
             .PiecesAfter = 0.0,
+            .CrackStrain = 0.0,
         });
         ++added;
 

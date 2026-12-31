@@ -6,7 +6,7 @@ __include Sphere.Common;
 // 11. Mantle sources: the drive and the crust they deposit
 // =============================================================================
 //
-// Each source is a point, or a great-circle arc of sample points, with 7 float4 records:
+// Each source is a point, or a great-circle arc of sample points, with 8 float4 records:
 //   0: xyz = first sample (unit vector), w = sample count
 //   1: xyz = arc axis (unit, normal to arc or drift path), w = angle between samples (rad) OR drift rate (rad/My) when sampleCount == 1
 //   2: x = eps = 1 - cos(radius / R), y = upwelling scale (km/My, < 0 for a downwelling), z = swirl scale (km/My),
@@ -18,9 +18,10 @@ __include Sphere.Common;
 //      z = pulsePeriodMy (>0 for LFO-pulsed hotspot emission),
 //      w = pulsePhaseMy (phase offset in My)
 //   6: rift that pushes two stiff plates: xyz = pole times speed (km/My), w = pieces of this rift that still follow
+//   7: x = damage D that the crust along the line gets as the source starts
 // continuum/README.md ("Initial Continents, Trait Field, and Mantle Drive") has the law.
 
-static const uint k_MantleSourceStride = 7u;
+static const uint k_MantleSourceStride = 8u;
 // Minimum dynamic-topography 1/e radii on the unit sphere of Earth (Arnould & Coltice 2020):
 // 1000 km for point hotspots/LIPs, 1800 km for degree-1/2 mantle upwellings and downwellings.
 static const float k_DynamicTopoHotspotMinEps = 0.01228f;
@@ -28,6 +29,9 @@ static const float k_DynamicTopoFlowMinEps = 0.03978f;
 // Thinner crust than this is sea floor. An old sea floor lies this deep (Ocean.slang, ArcDepositCS).
 static const float k_LavaPileKm = 12.0f;
 static const float k_OldSeaFloorKm = -5.5f;
+// A crack is as wide as the crust and the stiff mantle below it are deep. It is cut once, before the crust can drift off the line.
+static const float k_CrackHalfWidthKm = 75.0f;
+static const float k_CrackMy = 1.0f;
 
 internal float MantleEnvelope(float4 timing, float timeMy)
 {
@@ -125,6 +129,14 @@ internal float3 RidgeOnItsLine(float3 r, float4 first, float4 axis, float eps, f
     return axis.xyz * (upwelling * (2.0f / axis.w) * (angles.x - angles.y));
 }
 
+internal float CrackAt(float3 r, float4 first, float4 axis)
+{
+    const float along = atan2(dot(r, cross(axis.xyz, first.xyz)), dot(r, first.xyz));
+    const float onLine = clamp(along, 0.0f, (first.w - 1.0f) * axis.w);
+    const float distance = length(r - MantleSample(first.xyz, axis.xyz, onLine)) * Uniforms.PlanetRadiusKm / k_CrackHalfWidthKm;
+    return exp(-distance * distance);
+}
+
 // A stiff plate moves as one where the rift fills more than a quarter of the view, that is out to half the rift's length.
 internal float2 SpeedOfPlates(float2 angles, float facing)
 {
@@ -149,19 +161,28 @@ void MantleDriveCS(uint3 tid : SV_DispatchThreadID, uniform float timeMy, unifor
     float3 ridges = float3(0.0f, 0.0f, 0.0f);
     float2 riftAngles = float2(0.0f, 0.0f);
     float3 riftMiddle = float3(0.0f, 0.0f, 0.0f);
+    float crackStrain = 0.0f;
 
     for (uint s = 0u; s < Uniforms.MantleSourceCount; ++s)
     {
         const uint base = s * k_MantleSourceStride;
-        const float envelope = MantleEnvelope(MantleSourcesIn[base + 4u], timeMy);
+        const float4 timing = MantleSourcesIn[base + 4u];
+        const float4 first = MantleSourcesIn[base + 0u];
+        const float4 axis = MantleSourcesIn[base + 1u];
+        const float crackAsSet = MantleSourcesIn[base + 7u].x;
+
+        if (crackAsSet > 0.0f && timeMy >= timing.x && timeMy < timing.x + k_CrackMy)
+        {
+            crackStrain = max(crackStrain, crackAsSet * CrackAt(r, first, axis));
+        }
+
+        const float envelope = MantleEnvelope(timing, timeMy);
 
         if (envelope <= 0.0f)
         {
             continue;
         }
 
-        const float4 first = MantleSourcesIn[base + 0u];
-        const float4 axis = MantleSourcesIn[base + 1u];
         const float4 plates = MantleSourcesIn[base + 6u];
         const bool pushesPlates = any(plates.xyz != 0.0f);
         const float4 shape = MantleSourcesIn[base + 2u];
@@ -222,7 +243,7 @@ void MantleDriveCS(uint3 tid : SV_DispatchThreadID, uniform float timeMy, unifor
         dynTopoKm += envelope * swellKm * swellNearest;
     }
 
-    FloorFlowOut[idx] = float4(ProjectTangent(drive + ridges, r), 0.0f);
+    FloorFlowOut[idx] = float4(ProjectTangent(drive + ridges, r), crackStrain);
 
     const float dynRamp = smoothstep(0.0f, 15.0f, timeMy);
     DriveOut[idx] = float4(ProjectTangent(drive, r), clamp(sourceMap, -1.0f, 1.0f));

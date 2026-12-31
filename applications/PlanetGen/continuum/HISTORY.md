@@ -22,6 +22,8 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
 | C-MANTLE-09 | Rock | Added | One density and one flow viscosity for all crust → basaltic share per craton from the seed sets height, spreading and flow | `Sphere.Mafic`, `--province-spread`, `--rock-density-contrast`, `--rock-flow-contrast`, C18 |
 | C-MANTLE-10 | Mantle | Replaced | Flood basalts were ovals of one size on flat land → six flows from cracks along weak crust, many sizes | `SphereLava.cpp`, `FloodLavaTest` |
 | C-MANTLE-11 | Rifts | Trial, off | Rift ends open slower than the middle, so seas are ovals → two stiff plates about one pole; better at two sites, worse at one | `--rift-plates`, `SpeedOfPlates` |
+| C-MANTLE-12 | Rifts | Trial, off | Rifts started in stiff crust and stayed 1,000 km stubs → heat is weighed against stiffness; 18 of 19 rifts open, was 12 of 19 | `--rift-weak-start`, `MeanLandStiffness` |
+| C-MANTLE-13 | Rifts | Trial, off | A weak crack along a new rift: hardly changes the coast; strings stay | `--rift-crack`, `CrackAt` |
 | C-ROCK-01 | Rock | Trial, off | Granite makes its own heat → thick granitic crust stays warm and its highlands get smoother | `--rock-heat-contrast`, `UpdateEdotCS`, C15 |
 | C-ROCK-02 | Rock | Trial, off | Deep basalt turns heavy: weight alone gave 426 km of crust, so the root breaks off and sinks; lava mountains shrink | `--deep-basalt-contrast`, `ForearcSinkCS`, C18, C19 |
 | C-ROCK-03 | Rock | Fixed | Sediment took the rock under it, so basins on basalt turned into heavy plugs 360 to 2,300 km thick at orders 8 and 9 → sediment is like the rock under it, at most average | `DenudeDepositCS`, `ForearcSinkCS`, C20 |
@@ -191,6 +193,20 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
 - **Order 7, four planets, dial 0 / 1:** Long Coasts 127 My: straight matching coasts in place of a round one and a horn. Rifted Plateau 196 My: one string less. Rifted Plateau 86 My: the coast gets rounder, cause not known. Whole planets change little: crust in strings under 300 km wide 2.6 / 2.6, 3.7 / 3.9, 19.6 / 19.4, 5.6 / 5.8 %; land -0.4 to +1.6 points.
 - **Not touched by it:** 8 of 14 rifts on two of the planets start in stiff crust (0.85), stay 1,000 km long and do not open.
 - **Checks:** dial 0 = old bits; resume bit for bit. No physics test yet. Checkpoint version 7 (two more fields per mantle source).
+
+### [C-MANTLE-12] Rifts That Start in Weak Crust (`Trial, off` · 2026-12-30)
+- **Symptom:** The hottest coarse cell always won. Many rifts started in a craton (stiffness 0.85), stopped after 500 km on each side, did not open, and blocked the next one for 55 My.
+- **Law:** a rift starts where heat minus dial times the mean stiffness of the coarse cell is highest, once that passes `--heat-threshold`.
+- **Order 7, four planets, `--rift-plates=1`, dial 0 / 0.25 / 0.5:** rifts that open a sea 12 of 19 / 18 of 19 / 22 of 24 (sea gains 15 % of the 1,000 km around the start in 100 My); shorter than 2,000 km 9 / 4 / 9. At 0.5 the first rift comes at 26 to 33 My as a 600 km cut: too early. At 0.25 the first comes at 50 to 70 My, was 80 to 130.
+- **Cost at 0.25:** land over 3 km falls on Long Coasts (2.1 to 1.5 %) and Volcanic Chains (1.9 to 1.3 %), Inland Sea 4.4 to 3.5 %; Rifted Plateau is the same. One history each, so part of this is chance.
+- **Checks:** dial 0 = old bits. No physics test yet. From order 5 on; at order 4 the dial does nothing.
+
+### [C-MANTLE-13] A Weak Crack Along a New Rift (`Trial, off` · 2026-12-30)
+- **Idea:** crust snaps along a line that is weak from the start, so thin strings do not form. In the first 1 My of a rift, crust within 75 km of its line gets damage D = dial. 0.9 stays past full weakening (0.45) for the 40 My that the push needs to grow.
+- **Order 7, `--rift-plates=1`, dial 0 / 0.9:** the same rifts give nearly the same coasts. Inland Sea 137 My breaks through to the ocean, was a closed sea. Strings 2.6 / 2.8, 3.9 / 3.7, 19.4 / 19.8, 5.8 / 5.9 % of the crust. Craton stubs stay shut. The crack is there: cells with D over 0.45 go from 0 to 80, 7 to 176 and 60 to 235.
+- **Why little (guess):** those rifts run through weak crust already, so the damage from stretching finds the line without help.
+- **With C-MANTLE-12 at 0.25:** 19 of 19 rifts open.
+- **Checks for both cards:** both dials 0 = old bits; resume bit for bit with both on; 0 of 16 nudges fail to 80 My; at most 32 V-cycles, CFL at most 0.32; 26 of 26 physics tests with the dials off; no validation messages. Checkpoint version 8, mantle source stride 8.
 
 ### [C-ROCK-01] Radioactive Heat of Granite (`Trial, off by default` · 2026-12-27)
 - **Symbols / Files:** `UpdateEdotCS`, `RockHeatPerKm`, `k_GraniteOverBasaltHeatWPerM3`, `k_HeatShareFromBelow`, `--rock-heat-contrast`, C15

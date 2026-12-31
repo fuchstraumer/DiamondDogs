@@ -100,6 +100,8 @@ namespace continuum::sphere
         double RampMy;
         double CooldownMy;
         double PlateShare; // of the push: 0 = away from the line, as a plume; 1 = two stiff plates
+        double WeakStart;  // heat that crust of stiffness +1 needs on top of Threshold, and that crust of -1 needs less
+        double CrackStrain; // damage D that the crust along the line has when the rift starts
     };
 
     // A heat-driven rift placed during the run (SphereRifts).
@@ -134,6 +136,7 @@ namespace continuum::sphere
         double RampOutMy;
         math::Double3 PlateTurn;   // a rift that pushes two stiff plates: pole times speed (km/My), zero for all else
         double PiecesAfter;        // the pieces of this rift that follow in the list
+        double CrackStrain;        // damage D of the crust along the line as the source starts (0: none)
     };
 
     struct RunOptions

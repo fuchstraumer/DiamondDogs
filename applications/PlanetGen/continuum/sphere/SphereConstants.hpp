@@ -185,7 +185,7 @@ namespace continuum::sphere
     // Mantle sources (continuum/README.md, "Initial Continents, Trait Field, and Mantle Drive"). The GPU
     // record is k_MantleSourceStride float4s. Arcs are sampled at most k_MantleArcSpacingPerRadius source
     // radii apart, so that the line reads as continuous.
-    constexpr uint32_t k_MantleSourceStride = 7u;
+    constexpr uint32_t k_MantleSourceStride = 8u;
     constexpr double k_MantleArcSpacingPerRadius = 0.5;
     constexpr int32_t k_MantleProfileSamples = 4096;
     constexpr double k_YearsPerMy = 1.0e6;
