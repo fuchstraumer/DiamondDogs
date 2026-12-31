@@ -1,3 +1,6 @@
+#include "ToolRegistry.hpp"
+#include "ToolResult.hpp"
+#include "ToolServer.hpp"
 #include "io/TextFile.hpp"
 #include "verity/AssetFile.hpp"
 #include "verity/AssetIndex.hpp"
@@ -6,9 +9,15 @@
 #include "verity/BlobStore.hpp"
 #include "verity/TypeRegistry.hpp"
 #include "verity/VerityAssets.hpp"
+#include "verity/VerityHost.hpp"
 #include "verity/VerityIds.hpp"
 #include "verity/VerityResult.hpp"
+#include "verity/tools/VerityTools.hpp"
 #include <algorithm>
+#include <atomic>
+#include <charconv>
+#include <chrono>
+#include <csignal>
 #include <cstdint>
 #include <filesystem>
 #include <iostream>
@@ -18,6 +27,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -28,6 +38,14 @@ using Json = nlohmann::json;
 constexpr std::string_view k_ProjectFileName{ "vy.project.json" };
 constexpr std::string_view k_GitAttributesName{ ".gitattributes" };
 constexpr std::string_view k_IndexRelativePath{ ".vy/index.sqlite" };
+
+std::atomic<bool> g_HostStopRequested{ false };
+
+void OnHostSignal(int signal_value) noexcept
+{
+    static_cast<void>(signal_value);
+    g_HostStopRequested.store(true, std::memory_order_release);
+}
 
 bool EndsWithVyJson(std::string_view text) noexcept
 {
@@ -165,7 +183,8 @@ void PrintUsage()
               << "  vy query <dir> uses <uuid> [--links]\n"
               << "  vy query <dir> needs <uuid> [--links]\n"
               << "  vy query <dir> orphans\n"
-              << "  vy query <dir> problems\n";
+              << "  vy query <dir> problems\n"
+              << "  vy host <dir> --tool-port=<port> [--allow-readonly]\n";
 }
 
 bool InitRegistry(vy::TypeRegistry& registry)
@@ -662,6 +681,142 @@ int32_t RunQuery(std::span<const std::string_view> args)
     PrintUsage();
     return 2;
 }
+
+int32_t RunHost(std::span<const std::string_view> args)
+{
+    if (args.empty())
+    {
+        PrintUsage();
+        return 2;
+    }
+
+    const std::filesystem::path root{ args[0] };
+    int32_t toolPort = -1;
+    bool allowReadOnly = false;
+
+    for (size_t i = 1u; i < args.size(); ++i)
+    {
+        const std::string_view token = args[i];
+
+        if (token.starts_with("--tool-port="))
+        {
+            const std::string_view portText = token.substr(12u);
+            const auto parsed = std::from_chars(portText.data(), portText.data() + portText.size(), toolPort);
+
+            if (parsed.ec != std::errc{} || parsed.ptr != portText.data() + portText.size())
+            {
+                std::cerr << "ERROR: Invalid --tool-port value '" << portText << "'.\n";
+                return 2;
+            }
+        }
+        else if (token == "--tool-port" && i + 1u < args.size())
+        {
+            const std::string_view portText = args[++i];
+            const auto parsed = std::from_chars(portText.data(), portText.data() + portText.size(), toolPort);
+
+            if (parsed.ec != std::errc{} || parsed.ptr != portText.data() + portText.size())
+            {
+                std::cerr << "ERROR: Invalid --tool-port value '" << portText << "'.\n";
+                return 2;
+            }
+        }
+        else if (token == "--allow-readonly")
+        {
+            allowReadOnly = true;
+        }
+        else
+        {
+            PrintUsage();
+            return 2;
+        }
+    }
+
+    if (toolPort < 0 || toolPort > 65535)
+    {
+        std::cerr << "ERROR: --tool-port=<0..65535> is required.\n";
+        return 2;
+    }
+
+    vy::TypeRegistry typeRegistry;
+
+    if (!InitRegistry(typeRegistry))
+    {
+        return 1;
+    }
+
+    vy::HostOptions options{};
+    options.AllowReadOnlyFallback = allowReadOnly;
+
+    vy::VerityHost host;
+    const vy::HostOpenResult opened = host.Open(root, typeRegistry, options);
+
+    if (!opened.Succeeded())
+    {
+        std::cerr << "ERROR " << vy::ToString(opened.Code) << ": Failed to open host at "
+                  << NormalizeSlashes(root) << "\n";
+
+        for (const vy::VerityDiagnostic& diagnostic : opened.Diagnostics)
+        {
+            PrintDiagnostic(diagnostic, {});
+        }
+
+        return 1;
+    }
+
+    agent::ToolRegistry toolRegistry;
+    vy::tools::VerityToolSet tools{ host };
+    const agent::ToolResultCode regCode = tools.RegisterAll(toolRegistry);
+
+    if (regCode != agent::ToolResultCode::Success)
+    {
+        std::cerr << "ERROR: Failed to register Verity tools: " << agent::ToString(regCode) << "\n";
+        host.Close();
+        return 1;
+    }
+
+    toolRegistry.Freeze();
+
+    agent::ToolServer server;
+    const agent::ToolServerResult startRes = server.Start(toolPort);
+
+    if (startRes != agent::ToolServerResult::Success)
+    {
+        std::cerr << "ERROR: Failed to start tool server: " << agent::ToString(startRes) << "\n";
+        host.Close();
+        return 1;
+    }
+
+    g_HostStopRequested.store(false, std::memory_order_release);
+    std::signal(SIGINT, OnHostSignal);
+    std::signal(SIGTERM, OnHostSignal);
+
+    std::thread stdinWatcher{ []()
+    {
+        char ch = 0;
+
+        while (std::cin.get(ch))
+        {
+        }
+
+        g_HostStopRequested.store(true, std::memory_order_release);
+    } };
+    stdinWatcher.detach();
+
+    std::cout << "Listening on 127.0.0.1:" << server.Port() << "\n" << std::flush;
+
+    while (!g_HostStopRequested.load(std::memory_order_acquire))
+    {
+        server.Pump(toolRegistry, 32);
+        tools.Pump();
+        std::this_thread::sleep_for(std::chrono::milliseconds{ 1 });
+    }
+
+    server.Stop();
+    tools.Pump();
+    host.FlushAll();
+    host.Close();
+    return 0;
+}
 } // namespace
 
 int main(int argc, char** argv)
@@ -710,6 +865,11 @@ int main(int argc, char** argv)
     if (command == "query")
     {
         return RunQuery(args);
+    }
+
+    if (command == "host")
+    {
+        return RunHost(args);
     }
 
     PrintUsage();

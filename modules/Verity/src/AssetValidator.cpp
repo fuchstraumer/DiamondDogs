@@ -5,10 +5,12 @@
 #include "verity/AssetFile.hpp"
 #include "verity/AssetHeader.hpp"
 #include "verity/BlobStore.hpp"
+#include "verity/Snapshot.hpp"
 #include "verity/TypeRegistry.hpp"
 #include "verity/VerityIds.hpp"
 #include "verity/VerityRefs.hpp"
 #include "verity/VerityResult.hpp"
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -427,6 +429,14 @@ namespace
                                   entry.DiskPath,
                                   "Container assets cannot have a prototype.");
                 }
+                else if (entryType != nullptr && !entryType->AllowPrototype)
+                {
+                    AddDiagnostic(diagnostics,
+                                  DiagnosticSeverity::Error,
+                                  VerityCode::PrototypeNotAllowed,
+                                  entry.DiskPath,
+                                  "Asset type \"" + header.Type + "\" does not allow prototypes.");
+                }
                 else if (duplicateIds.find(*header.Prototype) != duplicateIds.end())
                 {
                     AddDiagnostic(diagnostics,
@@ -596,6 +606,435 @@ ValidationResult ValidateProject(std::span<ProjectAssetEntry> assets,
                                   DiagnosticSeverity::Error,
                                   VerityCode::BlobNotFound,
                                   entry.DiskPath,
+                                  "Blob " + blob.Digest.ToHex() + " is not in the blob store.");
+                }
+            }
+        }
+    }
+
+    return result;
+}
+
+ValidationResult ValidateSnapshotDelta(const Snapshot& next_snapshot,
+                                       std::span<const AssetId> modified_ids,
+                                       std::span<const AssetId> deleted_ids,
+                                       const TypeRegistry& registry,
+                                       const BlobStore* blob_store)
+{
+    ValidationResult result;
+
+    if (modified_ids.empty() && deleted_ids.empty())
+    {
+        return result;
+    }
+
+    struct AffectedEntry
+    {
+        AssetId Id{};
+        const AssetSnapshot* Asset{ nullptr };
+    };
+
+    foundation::DenseHashMap<AssetId, uint8_t, AssetIdHasher> affectedSet;
+    std::vector<AffectedEntry> affected;
+    affected.reserve(modified_ids.size() + deleted_ids.size());
+
+    auto enqueueAffected = [&next_snapshot, &affectedSet, &affected](const AssetId& id)
+    {
+        if (!id.IsValid() || affectedSet.find(id) != affectedSet.end())
+        {
+            return;
+        }
+
+        const AssetSnapshot* asset = next_snapshot.Find(id);
+
+        if (asset == nullptr)
+        {
+            return;
+        }
+
+        affectedSet.emplace(id, static_cast<uint8_t>(1));
+        affected.push_back(AffectedEntry{ .Id = id, .Asset = asset });
+    };
+
+    for (const AssetId& id : modified_ids)
+    {
+        enqueueAffected(id);
+
+        const auto refDeps = next_snapshot.RefDependents.find(id);
+
+        if (refDeps != next_snapshot.RefDependents.end())
+        {
+            for (const AssetId& depId : refDeps->second)
+            {
+                enqueueAffected(depId);
+            }
+        }
+    }
+
+    for (const AssetId& id : deleted_ids)
+    {
+        const auto refDeps = next_snapshot.RefDependents.find(id);
+
+        if (refDeps != next_snapshot.RefDependents.end())
+        {
+            for (const AssetId& depId : refDeps->second)
+            {
+                enqueueAffected(depId);
+            }
+        }
+    }
+
+    // BFS reverse prototype descendants of all modified and deleted assets.
+    std::vector<AssetId> protoQueue;
+    foundation::DenseHashMap<AssetId, uint8_t, AssetIdHasher> protoVisited;
+
+    auto seedProto = [&protoQueue, &protoVisited](const AssetId& id)
+    {
+        if (id.IsValid() && protoVisited.find(id) == protoVisited.end())
+        {
+            protoVisited.emplace(id, static_cast<uint8_t>(1));
+            protoQueue.push_back(id);
+        }
+    };
+
+    for (const AssetId& id : modified_ids)
+    {
+        seedProto(id);
+    }
+
+    for (const AssetId& id : deleted_ids)
+    {
+        seedProto(id);
+    }
+
+    for (size_t head = 0; head < protoQueue.size(); ++head)
+    {
+        const auto protoDeps = next_snapshot.ProtoDependents.find(protoQueue[head]);
+
+        if (protoDeps == next_snapshot.ProtoDependents.end())
+        {
+            continue;
+        }
+
+        for (const AssetId& childId : protoDeps->second)
+        {
+            enqueueAffected(childId);
+
+            if (protoVisited.find(childId) == protoVisited.end())
+            {
+                protoVisited.emplace(childId, static_cast<uint8_t>(1));
+                protoQueue.push_back(childId);
+            }
+        }
+    }
+
+    std::ranges::sort(affected,
+                      [](const AffectedEntry& left, const AffectedEntry& right) noexcept
+                      {
+                          return left.Id < right.Id;
+                      });
+
+    bool needPathMap = false;
+
+    for (const AffectedEntry& item : affected)
+    {
+        for (const AssetRefRecord& ref : item.Asset->Refs)
+        {
+            if (ref.WasPathOnly)
+            {
+                needPathMap = true;
+                break;
+            }
+        }
+
+        if (needPathMap)
+        {
+            break;
+        }
+    }
+
+    foundation::DenseHashMap<std::string, std::pair<AssetId, int32_t>> pathCounts;
+
+    if (needPathMap)
+    {
+        for (const auto& [id, assetPtr] : next_snapshot.Assets)
+        {
+            if (assetPtr == nullptr)
+            {
+                continue;
+            }
+
+            auto& slot = pathCounts[assetPtr->LogicalPath];
+
+            if (slot.second == 0)
+            {
+                slot.first = id;
+            }
+
+            ++slot.second;
+        }
+    }
+
+    for (const AffectedEntry& item : affected)
+    {
+        const AssetSnapshot* entry = item.Asset;
+
+        for (const AssetRefRecord& ref : entry->Refs)
+        {
+            const std::string refPath = entry->DiskPath + ":" + ref.FieldPath;
+            const char* kind = ref.IsLink ? "Link" : "Ref";
+            AssetId targetId = ref.TargetId;
+
+            if (ref.WasPathOnly)
+            {
+                const auto slotIter = pathCounts.find(ref.PathHint);
+
+                if (slotIter == pathCounts.end() || slotIter->second.second != 1)
+                {
+                    const bool ambiguous = slotIter != pathCounts.end();
+                    AddDiagnostic(result.Diagnostics,
+                                  DiagnosticSeverity::Error,
+                                  VerityCode::MissingRefTarget,
+                                  refPath,
+                                  std::string{ kind } + " path \"" + ref.PathHint +
+                                      (ambiguous ? "\" matches more than one asset." : "\" matches no asset."));
+                    continue;
+                }
+
+                targetId = slotIter->second.first;
+                AddDiagnostic(result.Diagnostics,
+                              DiagnosticSeverity::Warning,
+                              VerityCode::PathOnlyRefRepaired,
+                              refPath,
+                              std::string{ kind } + " had a path and no id. The id " + DescribeId(targetId) +
+                                  " was filled in.");
+            }
+
+            const AssetSnapshot* target = next_snapshot.Find(targetId);
+
+            if (target == nullptr)
+            {
+                AddDiagnostic(result.Diagnostics,
+                              DiagnosticSeverity::Error,
+                              VerityCode::MissingRefTarget,
+                              refPath,
+                              std::string{ kind } + " target " + DescribeId(targetId) + " does not exist.");
+                continue;
+            }
+
+            if (!ref.ExpectedType.empty() && target->Document.Header.Type != ref.ExpectedType)
+            {
+                AddDiagnostic(result.Diagnostics,
+                              DiagnosticSeverity::Error,
+                              VerityCode::RefTypeMismatch,
+                              refPath,
+                              std::string{ kind } + " expects type \"" + ref.ExpectedType +
+                                  "\" but the target has type \"" + target->Document.Header.Type + "\".");
+            }
+
+            if (!ref.PathHint.empty() && ref.PathHint != target->LogicalPath)
+            {
+                AddDiagnostic(result.Diagnostics,
+                              DiagnosticSeverity::Warning,
+                              VerityCode::StalePathHint,
+                              refPath,
+                              std::string{ kind } + " path hint \"" + ref.PathHint +
+                                  "\" differs from the target path \"" + target->LogicalPath + "\".");
+            }
+        }
+    }
+
+    // Validate prototype and container links on affected assets.
+    auto checkCycle = [&next_snapshot, &result](const AssetId& start_id,
+                                                bool is_prototype,
+                                                foundation::DenseHashMap<AssetId, uint8_t, AssetIdHasher>& done_set)
+    {
+        if (done_set.find(start_id) != done_set.end())
+        {
+            return;
+        }
+
+        foundation::DenseHashMap<AssetId, uint8_t, AssetIdHasher> onPath;
+        std::vector<AssetId> walk;
+        AssetId current = start_id;
+
+        while (current.IsValid() && done_set.find(current) == done_set.end() &&
+               onPath.find(current) == onPath.end())
+        {
+            const AssetSnapshot* asset = next_snapshot.Find(current);
+
+            if (asset == nullptr)
+            {
+                current = AssetId{};
+                break;
+            }
+
+            onPath.emplace(current, static_cast<uint8_t>(1));
+            walk.push_back(current);
+
+            if (is_prototype)
+            {
+                if (!asset->Document.Header.Prototype.has_value())
+                {
+                    current = AssetId{};
+                    break;
+                }
+
+                const AssetSnapshot* proto = next_snapshot.Find(*asset->Document.Header.Prototype);
+
+                if (proto == nullptr || proto->Document.Header.Type != asset->Document.Header.Type)
+                {
+                    current = AssetId{};
+                    break;
+                }
+
+                current = *asset->Document.Header.Prototype;
+            }
+            else
+            {
+                if (!asset->Document.Header.ContainerId.IsValid())
+                {
+                    current = AssetId{};
+                    break;
+                }
+
+                current = asset->Document.Header.ContainerId;
+            }
+        }
+
+        if (current.IsValid() && onPath.find(current) != onPath.end())
+        {
+            std::string members;
+            size_t first = 0;
+
+            while (first < walk.size() && walk[first] != current)
+            {
+                ++first;
+            }
+
+            for (size_t pos = first; pos < walk.size(); ++pos)
+            {
+                const AssetSnapshot* memberAsset = next_snapshot.Find(walk[pos]);
+                members += memberAsset != nullptr ? memberAsset->DiskPath : walk[pos].ToUuidString();
+                members += " -> ";
+            }
+
+            const AssetSnapshot* cycleAsset = next_snapshot.Find(current);
+            const std::string cyclePath = cycleAsset != nullptr ? cycleAsset->DiskPath : current.ToUuidString();
+            members += cyclePath;
+
+            AddDiagnostic(result.Diagnostics,
+                          DiagnosticSeverity::Error,
+                          is_prototype ? VerityCode::PrototypeCycle : VerityCode::ContainerCycle,
+                          cyclePath,
+                          std::string{ is_prototype ? "Prototype" : "Container" } + " cycle: " + members);
+        }
+
+        for (const AssetId& visitedId : walk)
+        {
+            done_set.emplace(visitedId, static_cast<uint8_t>(1));
+        }
+    };
+
+    foundation::DenseHashMap<AssetId, uint8_t, AssetIdHasher> protoCycleDone;
+    foundation::DenseHashMap<AssetId, uint8_t, AssetIdHasher> containerCycleDone;
+
+    for (const AffectedEntry& item : affected)
+    {
+        const AssetId& id = item.Id;
+        const AssetSnapshot* entry = item.Asset;
+
+        const AssetHeader& header = entry->Document.Header;
+        const RegisteredType* entryType = registry.FindByName(header.Type);
+
+        if (header.Prototype.has_value())
+        {
+            if (entryType != nullptr && entryType->Storage == StorageKind::Container)
+            {
+                AddDiagnostic(result.Diagnostics,
+                              DiagnosticSeverity::Error,
+                              VerityCode::InvalidStorageKind,
+                              entry->DiskPath,
+                              "Container assets cannot have a prototype.");
+            }
+            else if (entryType != nullptr && !entryType->AllowPrototype)
+            {
+                AddDiagnostic(result.Diagnostics,
+                              DiagnosticSeverity::Error,
+                              VerityCode::PrototypeNotAllowed,
+                              entry->DiskPath,
+                              "Asset type \"" + header.Type + "\" does not allow prototypes.");
+            }
+            else
+            {
+                const AssetSnapshot* proto = next_snapshot.Find(*header.Prototype);
+
+                if (proto == nullptr)
+                {
+                    AddDiagnostic(result.Diagnostics,
+                                  DiagnosticSeverity::Error,
+                                  VerityCode::MissingRefTarget,
+                                  entry->DiskPath,
+                                  "Prototype " + DescribeId(*header.Prototype) + " does not exist.");
+                }
+                else if (proto->Document.Header.Type != header.Type)
+                {
+                    AddDiagnostic(result.Diagnostics,
+                                  DiagnosticSeverity::Error,
+                                  VerityCode::RefTypeMismatch,
+                                  entry->DiskPath,
+                                  "Prototype has type \"" + proto->Document.Header.Type +
+                                      "\" but the asset has type \"" + header.Type + "\".");
+                }
+                else
+                {
+                    checkCycle(id, true, protoCycleDone);
+                }
+            }
+        }
+
+        if (header.ContainerId.IsValid())
+        {
+            const AssetSnapshot* container = next_snapshot.Find(header.ContainerId);
+
+            if (container == nullptr)
+            {
+                AddDiagnostic(result.Diagnostics,
+                              DiagnosticSeverity::Error,
+                              VerityCode::MissingRefTarget,
+                              entry->DiskPath,
+                              "Container " + DescribeId(header.ContainerId) + " does not exist.");
+            }
+            else
+            {
+                const RegisteredType* containerType = registry.FindByName(container->Document.Header.Type);
+
+                if (containerType != nullptr && containerType->Storage != StorageKind::Container)
+                {
+                    AddDiagnostic(result.Diagnostics,
+                                  DiagnosticSeverity::Error,
+                                  VerityCode::RefTypeMismatch,
+                                  entry->DiskPath,
+                                  "Container target \"" + container->DiskPath + "\" has non-container type \"" +
+                                      container->Document.Header.Type + "\".");
+                }
+                else
+                {
+                    checkCycle(id, false, containerCycleDone);
+                }
+            }
+        }
+
+        if (blob_store != nullptr)
+        {
+            for (const BlobRef& blob : entry->Blobs)
+            {
+                if (!blob_store->Exists(blob.Digest))
+                {
+                    AddDiagnostic(result.Diagnostics,
+                                  DiagnosticSeverity::Error,
+                                  VerityCode::BlobNotFound,
+                                  entry->DiskPath,
                                   "Blob " + blob.Digest.ToHex() + " is not in the blob store.");
                 }
             }

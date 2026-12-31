@@ -79,6 +79,12 @@ endif()
 # only a Win32 source exists today; another platform adds one source file beside it
 if(WIN32)
     set(foundation_io_source_files
+        "include/io/AppendFile.hpp"
+        "src/io/AppendFileWin32.cpp"
+        "include/io/DirectoryWatcher.hpp"
+        "src/io/DirectoryWatcherWin32.cpp"
+        "include/io/FileLock.hpp"
+        "src/io/FileLockWin32.cpp"
         "include/io/FileStorage.hpp"
         "src/io/FileStorageWin32.cpp"
         "include/io/MappedFile.hpp"
@@ -92,6 +98,15 @@ if(WIN32)
         "src/process/CrashReportWin32.cpp"
         "include/process/ProcessIdentity.hpp"
         "src/process/ProcessIdentityWin32.cpp")
+elseif(UNIX AND NOT EMSCRIPTEN)
+    set(foundation_io_source_files
+        "include/io/AppendFile.hpp"
+        "src/io/AppendFilePosix.cpp"
+        "include/io/DirectoryWatcher.hpp"
+        "src/io/DirectoryWatcherPosix.cpp"
+        "include/io/FileLock.hpp"
+        "src/io/FileLockPosix.cpp")
+    set(foundation_process_source_files)
 else()
     set(foundation_io_source_files)
     set(foundation_process_source_files)
@@ -103,16 +118,26 @@ list(APPEND foundation_io_source_files
     "src/io/TextFile.cpp")
 
 # another platform adds one source file beside these
-set(foundation_system_source_files "include/system/MemoryInfo.hpp")
+set(foundation_system_source_files
+    "include/system/MemoryInfo.hpp"
+    "include/system/OsRandom.hpp")
 
 if(WIN32)
-    list(APPEND foundation_system_source_files "src/system/MemoryInfoWin32.cpp")
+    list(APPEND foundation_system_source_files
+        "src/system/MemoryInfoWin32.cpp"
+        "src/system/OsRandomWin32.cpp")
 elseif(EMSCRIPTEN)
-    list(APPEND foundation_system_source_files "src/system/MemoryInfoEmscripten.cpp")
+    list(APPEND foundation_system_source_files
+        "src/system/MemoryInfoEmscripten.cpp"
+        "src/system/OsRandomEmscripten.cpp")
+elseif(UNIX)
+    list(APPEND foundation_system_source_files
+        "src/system/OsRandomPosix.cpp")
 endif()
 
 set(foundation_reflect_source_files
     "include/reflect/Describe.hpp"
+    "include/reflect/BuildInput.hpp"
     "include/reflect/SchemaHash.hpp"
     "include/reflect/TypeInfo.hpp"
     "include/reflect/ValueAccess.hpp"
@@ -135,6 +160,7 @@ if(NOT EMSCRIPTEN)
         "include/threading/CriticalSection.hpp"
         "include/threading/ExponentialBackoffSleeper.hpp"
         "include/threading/SrwLock.hpp"
+        "include/threading/WakeEvent.hpp"
         "src/threading/atomic128.cpp"
         "src/threading/CpuTopology.cpp"
         "src/threading/ExponentialBackoffSleeper.cpp")
@@ -154,7 +180,8 @@ if(WIN32)
     set(threading_platform_source_files
         "src/threading/win32/CpuTopologyWin32.cpp"
         "src/threading/win32/CriticalSectionWin32.cpp"
-        "src/threading/win32/SrwLockWin32.cpp")
+        "src/threading/win32/SrwLockWin32.cpp"
+        "src/threading/win32/WakeEventWin32.cpp")
     set(timing_platform_source_files
         "src/timing/win32/HighResolutionWaitWin32.cpp")
 elseif(EMSCRIPTEN)
@@ -164,9 +191,10 @@ elseif(EMSCRIPTEN)
 elseif(UNIX)
     set(threading_platform_source_files
         "src/threading/unix/CpuTopologyUnix.cpp"
-        # Linux stubs â€” not yet implemented for POSIX
+        # Linux stubs — not yet implemented for POSIX
         "src/threading/unix/CriticalSectionUnix.cpp"
-        "src/threading/unix/SrwLockUnix.cpp")
+        "src/threading/unix/SrwLockUnix.cpp"
+        "src/threading/unix/WakeEventUnix.cpp")
     set(timing_platform_source_files
         "src/timing/unix/HighResolutionWaitUnix.cpp")
 endif()
@@ -274,7 +302,7 @@ target_link_libraries(foundation PRIVATE xxHash::xxhash)
 if(WIN32)
     # FrameSymbolizer reads function names with DbgHelp in every build below Release (RelWithDebInfo defines NDEBUG too,
     # so NDEBUG can't decide this)
-    target_link_libraries(foundation PUBLIC dbghelp winmm ws2_32)
+    target_link_libraries(foundation PUBLIC dbghelp winmm ws2_32 bcrypt)
     target_compile_definitions(foundation PUBLIC "FOUNDATION_ASYNC_SYMBOLS=$<IF:$<CONFIG:Release,MinSizeRel>,0,1>")
 endif()
 

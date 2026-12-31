@@ -2,11 +2,125 @@
 #include <blake3.h>
 #include <algorithm>
 #include <cassert>
-#include <cstddef>
 #include <utility>
 
 namespace vy
 {
+namespace
+{
+    void AddUniqueDependent(
+        foundation::DenseHashMap<vy::AssetId, foundation::SmallVector<vy::AssetId, 4>, vy::AssetIdHasher>& map,
+        const vy::AssetId& target_id,
+        const vy::AssetId& dependent_id)
+    {
+        if (!target_id.IsValid() || !dependent_id.IsValid())
+        {
+            return;
+        }
+
+        foundation::SmallVector<vy::AssetId, 4>& dependents = map[target_id];
+
+        for (const vy::AssetId& existing : dependents)
+        {
+            if (existing == dependent_id)
+            {
+                return;
+            }
+        }
+
+        dependents.push_back(dependent_id);
+    }
+
+    void RemoveUniqueDependent(
+        foundation::DenseHashMap<vy::AssetId, foundation::SmallVector<vy::AssetId, 4>, vy::AssetIdHasher>& map,
+        const vy::AssetId& target_id,
+        const vy::AssetId& dependent_id)
+    {
+        if (!target_id.IsValid() || !dependent_id.IsValid())
+        {
+            return;
+        }
+
+        const auto found = map.find(target_id);
+
+        if (found == map.end())
+        {
+            return;
+        }
+
+        foundation::SmallVector<vy::AssetId, 4>& dependents = found->second;
+
+        for (size_t index = 0; index < dependents.size(); ++index)
+        {
+            if (dependents[index] == dependent_id)
+            {
+                dependents[index] = dependents.back();
+                dependents.pop_back();
+                break;
+            }
+        }
+
+        if (dependents.empty())
+        {
+            map.erase(found);
+        }
+    }
+} // namespace
+
+void Snapshot::AddDependentEdges(const AssetSnapshot& asset)
+{
+    const AssetId& id = asset.Document.Header.Id;
+
+    for (const AssetRefRecord& ref : asset.Refs)
+    {
+        AddUniqueDependent(RefDependents, ref.TargetId, id);
+    }
+
+    if (asset.Document.Header.ContainerId.IsValid())
+    {
+        AddUniqueDependent(RefDependents, asset.Document.Header.ContainerId, id);
+    }
+
+    if (asset.Document.Header.Prototype.has_value() && asset.Document.Header.Prototype->IsValid())
+    {
+        AddUniqueDependent(ProtoDependents, *asset.Document.Header.Prototype, id);
+    }
+}
+
+void Snapshot::RemoveDependentEdges(const AssetSnapshot& asset)
+{
+    const AssetId& id = asset.Document.Header.Id;
+
+    for (const AssetRefRecord& ref : asset.Refs)
+    {
+        RemoveUniqueDependent(RefDependents, ref.TargetId, id);
+    }
+
+    if (asset.Document.Header.ContainerId.IsValid())
+    {
+        RemoveUniqueDependent(RefDependents, asset.Document.Header.ContainerId, id);
+    }
+
+    if (asset.Document.Header.Prototype.has_value() && asset.Document.Header.Prototype->IsValid())
+    {
+        RemoveUniqueDependent(ProtoDependents, *asset.Document.Header.Prototype, id);
+    }
+}
+
+void Snapshot::RebuildDependentMaps()
+{
+    RefDependents.clear();
+    ProtoDependents.clear();
+
+    for (const auto& entry : Assets)
+    {
+        if (entry.second != nullptr)
+        {
+            AddDependentEdges(*entry.second);
+        }
+    }
+}
+
 std::optional<ObjectRevisionInfo> AssetSnapshot::FindObjectRevision(ObjectId object_id) const noexcept
 {
     auto iter = ObjectRevisions.find(object_id);
@@ -29,19 +143,6 @@ const AssetSnapshot* Snapshot::Find(const AssetId& id) const noexcept
     }
 
     return iter->second;
-}
-
-const AssetSnapshot* Snapshot::FindByLogicalPath(std::string_view logical_path) const noexcept
-{
-    for (const auto& entry : Assets)
-    {
-        if (entry.second != nullptr && entry.second->LogicalPath == logical_path)
-        {
-            return entry.second;
-        }
-    }
-
-    return nullptr;
 }
 
 int32_t Snapshot::AssetCount() const noexcept
@@ -94,10 +195,10 @@ std::optional<ObjectRevisionInfo> Snapshot::RevisionOf(const AssetId& asset_id,
 }
 
 SnapshotHandle::SnapshotHandle(EpochReclaimer* _reclaimer,
-                               int32_t slot_index,
+                               ReaderSlot* _slot,
                                const Snapshot* _snapshot) noexcept :
     reclaimer{ _reclaimer },
-    slotIndex{ slot_index },
+    slot{ _slot },
     snapshot{ _snapshot }
 {
 }
@@ -109,11 +210,11 @@ SnapshotHandle::~SnapshotHandle() noexcept
 
 SnapshotHandle::SnapshotHandle(SnapshotHandle&& other) noexcept :
     reclaimer{ other.reclaimer },
-    slotIndex{ other.slotIndex },
+    slot{ other.slot },
     snapshot{ other.snapshot }
 {
     other.reclaimer = nullptr;
-    other.slotIndex = -1;
+    other.slot = nullptr;
     other.snapshot = nullptr;
 }
 
@@ -123,10 +224,10 @@ SnapshotHandle& SnapshotHandle::operator=(SnapshotHandle&& other) noexcept
     {
         Reset();
         reclaimer = other.reclaimer;
-        slotIndex = other.slotIndex;
+        slot = other.slot;
         snapshot = other.snapshot;
         other.reclaimer = nullptr;
-        other.slotIndex = -1;
+        other.slot = nullptr;
         other.snapshot = nullptr;
     }
 
@@ -135,13 +236,13 @@ SnapshotHandle& SnapshotHandle::operator=(SnapshotHandle&& other) noexcept
 
 void SnapshotHandle::Reset() noexcept
 {
-    if (reclaimer != nullptr && slotIndex >= 0)
+    if (reclaimer != nullptr && slot != nullptr)
     {
-        reclaimer->ReleaseSlot(slotIndex);
+        reclaimer->ReleaseSlot(slot);
     }
 
     reclaimer = nullptr;
-    slotIndex = -1;
+    slot = nullptr;
     snapshot = nullptr;
 }
 
@@ -193,7 +294,7 @@ SnapshotStore::~SnapshotStore()
 
 SnapshotHandle SnapshotStore::Read() const noexcept
 {
-    const int32_t slot = reclaimer.AcquireSlot();
+    ReaderSlot* slot = reclaimer.AcquireSlot();
     // Pin an atomic epoch integer before reading currentRoot so no pointer is dereferenced unpinned.
     const uint64_t epoch = globalEpoch.load(std::memory_order_acquire);
     reclaimer.PinEpoch(slot, epoch);
@@ -241,6 +342,8 @@ std::unique_ptr<Snapshot> SnapshotStore::CloneForNextCommit(Revision next_revisi
     if (current != nullptr)
     {
         next->Assets = current->Assets;
+        next->RefDependents = current->RefDependents;
+        next->ProtoDependents = current->ProtoDependents;
     }
 
     return next;

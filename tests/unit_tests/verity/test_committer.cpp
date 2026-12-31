@@ -236,29 +236,36 @@ TEST(CommitterTest, FourThreadContentionIncrementsExactTotal)
 
             for (int32_t i = 0; i < k_IncrementsPerThread; ++i)
             {
-                const vy::CommitResult res = proposer.Commit([&](const vy::Snapshot& latest)
-                {
-                    const std::optional<vy::ObjectRevisionInfo> revInfo = latest.RevisionOf(assetId, vy::ObjectId{ 0 });
-                    const vy::Revision readRev = revInfo.has_value() ? revInfo->Rev : vy::Revision{ 0 };
-                    const int32_t current = ReadCounterValue(latest, assetId);
+                vy::CommitResult res{};
 
-                    vy::Proposal proposal{};
-                    proposal.Description = "Increment";
-                    proposal.ReadSet.push_back(vy::ReadSetEntry
+                do
+                {
+                    res = proposer.Commit([&](const vy::Snapshot& latest)
                     {
-                        .Asset = assetId,
-                        .Object = vy::ObjectId{ 0 },
-                        .ReadRevision = readRev,
+                        const std::optional<vy::ObjectRevisionInfo> revInfo = latest.RevisionOf(assetId, vy::ObjectId{ 0 });
+                        const vy::Revision readRev = revInfo.has_value() ? revInfo->Rev : vy::Revision{ 0 };
+                        const int32_t current = ReadCounterValue(latest, assetId);
+
+                        vy::Proposal proposal{};
+                        proposal.Description = "Increment";
+                        proposal.ReadSet.push_back(vy::ReadSetEntry
+                        {
+                            .Asset = assetId,
+                            .Object = vy::ObjectId{ 0 },
+                            .ReadRevision = readRev,
+                        });
+                        proposal.Ops.push_back(vy::OpSetField
+                        {
+                            .Asset = assetId,
+                            .Object = vy::ObjectId{ 0 },
+                            .FieldPath = "Count",
+                            .ValueJson = vy::MakeIntJson(current + 1),
+                        });
+                        return proposal;
                     });
-                    proposal.Ops.push_back(vy::OpSetField
-                    {
-                        .Asset = assetId,
-                        .Object = vy::ObjectId{ 0 },
-                        .FieldPath = "Count",
-                        .ValueJson = vy::MakeIntJson(current + 1),
-                    });
-                    return proposal;
-                });
+                }
+                while (res.Status == vy::CommitStatus::Stale);
+
                 ASSERT_TRUE(res.Succeeded());
             }
         });
@@ -495,4 +502,188 @@ TEST(CommitterTest, WaitForChangeWakesOnlyOnWatchedObject)
     EXPECT_EQ(wokenRev, editObj1Result.CommittedRevision);
 
     committer.Stop();
+}
+
+TEST(CommitterTest, ProposerReturnsStaleAfterMaxRetries)
+{
+    const vy::TypeRegistry registry = MakeTestRegistry();
+    vy::Committer committer{ registry, nullptr };
+    committer.Start();
+
+    const vy::AssetId assetId = vy::GenerateAssetId();
+    const vy::ProposerId alice{ .Kind = vy::ProposerKind::User, .Name = "Alice" };
+    const vy::ProposerId bob{ .Kind = vy::ProposerKind::User, .Name = "Bob" };
+
+    vy::Proposal create{};
+    create.Proposer = bob;
+    create.Description = "Create counter";
+    create.Ops.push_back(vy::OpCreateAsset
+    {
+        .Asset = assetId,
+        .Type = "committertest.Counter",
+        .LogicalPath = "counters/stale_retry",
+        .Name = "StaleRetry",
+        .InitialDataJson = R"({"Count":0})",
+    });
+    const vy::CommitResult createResult = committer.Submit(std::move(create));
+    ASSERT_TRUE(createResult.Succeeded());
+
+    int32_t attempts = 0;
+    vy::Proposer proposer{ committer, alice };
+    const vy::CommitResult result = proposer.Commit([&](const vy::Snapshot&)
+    {
+        ++attempts;
+        vy::Proposal stale{};
+        stale.Description = "Always stale";
+        stale.ReadSet.push_back(vy::ReadSetEntry
+        {
+            .Asset = assetId,
+            .Object = vy::ObjectId{ 0 },
+            .ReadRevision = vy::Revision{ 0 },
+        });
+        stale.Ops.push_back(vy::OpSetField
+        {
+            .Asset = assetId,
+            .Object = vy::ObjectId{ 0 },
+            .FieldPath = "Count",
+            .ValueJson = vy::MakeIntJson(attempts),
+        });
+        return stale;
+    });
+
+    EXPECT_EQ(attempts, vy::k_MaxProposerStaleRetries);
+    EXPECT_EQ(result.Status, vy::CommitStatus::Stale);
+    ASSERT_EQ(result.StaleObjects.size(), 1u);
+    EXPECT_EQ(result.StaleObjects[0].Asset, assetId);
+    EXPECT_EQ(result.StaleObjects[0].Expected, vy::Revision{ 0 });
+    EXPECT_EQ(result.StaleObjects[0].Actual, createResult.CommittedRevision);
+    EXPECT_EQ(result.StaleObjects[0].LastModifiedBy, bob);
+
+    committer.Stop();
+}
+
+TEST(CommitterTest, MultiStepUndoRedoAcrossSameAndDifferentFieldsAndInterveningProposer)
+{
+    const vy::TypeRegistry registry = MakeTestRegistry();
+    vy::Committer committer{ registry, nullptr };
+    committer.Start();
+
+    const vy::AssetId graphId = vy::GenerateAssetId();
+    const vy::ProposerId setup{ .Kind = vy::ProposerKind::System, .Name = "setup" };
+    const vy::ProposerId alice{ .Kind = vy::ProposerKind::User, .Name = "Alice" };
+    const vy::ProposerId bob{ .Kind = vy::ProposerKind::User, .Name = "Bob" };
+
+    vy::Proposal create{};
+    create.Proposer = setup;
+    create.Description = "Create graph";
+    create.Ops.push_back(vy::OpCreateAsset
+    {
+        .Asset = graphId,
+        .Type = "committertest.Graph",
+        .LogicalPath = "graphs/multistep",
+        .Name = "MultiStep",
+        .InitialDataJson = R"({"objects":{"1":{"v":0,"w":0},"2":{"v":0}}})",
+    });
+    ASSERT_TRUE(committer.Submit(std::move(create)).Succeeded());
+
+    auto submitField = [&](const vy::ProposerId& who, uint64_t obj, const char* field, int32_t value)
+    {
+        vy::Proposal edit{};
+        edit.Proposer = who;
+        edit.Description = "Edit field";
+        edit.Ops.push_back(vy::OpSetField
+        {
+            .Asset = graphId,
+            .Object = vy::ObjectId{ obj },
+            .FieldPath = field,
+            .ValueJson = vy::MakeIntJson(value),
+        });
+        ASSERT_TRUE(committer.Submit(std::move(edit)).Succeeded());
+    };
+
+    auto readField = [&](uint64_t obj, const char* field) -> int32_t
+    {
+        const vy::SnapshotHandle snap = committer.ReadSnapshot();
+        const nlohmann::json parsed = nlohmann::json::parse(snap->Find(graphId)->Document.DataJson);
+        return parsed["objects"][std::to_string(obj)][field].get<int32_t>();
+    };
+
+    // 3 edits same field -> 3 undos -> 3 redos.
+    submitField(alice, 1, "v", 1);
+    submitField(alice, 1, "v", 2);
+    submitField(alice, 1, "v", 3);
+    EXPECT_EQ(readField(1, "v"), 3);
+
+    ASSERT_TRUE(committer.Undo(alice).Succeeded());
+    EXPECT_EQ(readField(1, "v"), 2);
+    ASSERT_TRUE(committer.Undo(alice).Succeeded());
+    EXPECT_EQ(readField(1, "v"), 1);
+    ASSERT_TRUE(committer.Undo(alice).Succeeded());
+    EXPECT_EQ(readField(1, "v"), 0);
+
+    ASSERT_TRUE(committer.Redo(alice).Succeeded());
+    EXPECT_EQ(readField(1, "v"), 1);
+    ASSERT_TRUE(committer.Redo(alice).Succeeded());
+    EXPECT_EQ(readField(1, "v"), 2);
+    ASSERT_TRUE(committer.Redo(alice).Succeeded());
+    EXPECT_EQ(readField(1, "v"), 3);
+
+    // 2 edits different fields on same object -> 2 undos.
+    submitField(alice, 1, "v", 10);
+    submitField(alice, 1, "w", 20);
+    EXPECT_EQ(readField(1, "v"), 10);
+    EXPECT_EQ(readField(1, "w"), 20);
+
+    ASSERT_TRUE(committer.Undo(alice).Succeeded());
+    EXPECT_EQ(readField(1, "v"), 10);
+    EXPECT_EQ(readField(1, "w"), 0);
+    ASSERT_TRUE(committer.Undo(alice).Succeeded());
+    EXPECT_EQ(readField(1, "v"), 3);
+    EXPECT_EQ(readField(1, "w"), 0);
+
+    // Intervening Bob edit on object 1 between Alice's 2nd edit (object 1) and 3rd edit (object 2):
+    // Undo 1 (object 2) succeeds, Undo 2 (object 1) returns Stale naming Bob.
+    submitField(alice, 1, "v", 30);
+    submitField(bob, 1, "v", 99);
+    submitField(alice, 2, "v", 40);
+
+    const vy::CommitResult undo1 = committer.Undo(alice);
+    ASSERT_TRUE(undo1.Succeeded());
+    EXPECT_EQ(readField(2, "v"), 0);
+    EXPECT_EQ(readField(1, "v"), 99);
+
+    const vy::CommitResult undo2 = committer.Undo(alice);
+    EXPECT_EQ(undo2.Status, vy::CommitStatus::Stale);
+    ASSERT_FALSE(undo2.StaleObjects.empty());
+    EXPECT_EQ(undo2.StaleObjects[0].LastModifiedBy, bob);
+
+    committer.Stop();
+}
+
+TEST(CommitterTest, MoreThanSixtyFourConcurrentSnapshotHandles)
+{
+    constexpr int32_t k_HandleCount = 150;
+    vy::SnapshotStore store;
+    std::vector<vy::SnapshotHandle> handles;
+    handles.reserve(k_HandleCount);
+
+    for (int32_t i = 0; i < k_HandleCount; ++i)
+    {
+        handles.push_back(store.Read());
+        ASSERT_TRUE(handles.back().IsValid());
+    }
+
+    // Publish mutations while all 150 handles are pinned across multiple SlotBlocks.
+    store.Publish(store.CloneForNextCommit(vy::Revision{ 1 }), {});
+    store.Publish(store.CloneForNextCommit(vy::Revision{ 2 }), {});
+    EXPECT_GT(store.PendingRetiredCount(), 0);
+
+    for (vy::SnapshotHandle& handle : handles)
+    {
+        handle.Reset();
+    }
+
+    handles.clear();
+    EXPECT_GT(store.Reclaim(), 0);
+    EXPECT_EQ(store.PendingRetiredCount(), 0);
 }

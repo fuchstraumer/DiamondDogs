@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include "content/JsonDecode.hpp"
 #include "reflect/Describe.hpp"
 #include "reflect/SchemaHash.hpp"
 #include "verity/AssetFile.hpp"
@@ -7,13 +8,13 @@
 #include "verity/VerityRefs.hpp"
 
 #include <array>
-#include <cmath>
 #include <cstdint>
 #include <limits>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <tuple>
+#include <variant>
 #include <vector>
 
 namespace assettest
@@ -50,6 +51,25 @@ namespace assettest
     {
         int32_t Velocity{ 0 };
         float Drag{ 0.0f };
+    };
+
+    struct LinearAlt
+    {
+        float Slope{ 1.0f };
+        int32_t Steps{ 4 };
+    };
+
+    struct CurveAlt
+    {
+        float Power{ 2.0f };
+    };
+
+    using ShapeVariant = std::variant<LinearAlt, CurveAlt, Mode>;
+
+    struct VariantHolder
+    {
+        std::string Name;
+        ShapeVariant Shape{ LinearAlt{} };
     };
 }
 
@@ -112,6 +132,44 @@ namespace foundation::reflect
         {
             Field<T, int32_t>{ "Velocity", &T::Velocity },
             Field<T, float>{ "Drag", &T::Drag },
+        };
+    };
+
+    template<>
+    struct Describe<assettest::LinearAlt>
+    {
+        using T = assettest::LinearAlt;
+
+        static constexpr std::string_view Name = "assettest.LinearAlt";
+        static constexpr std::tuple Fields
+        {
+            Field<T, float>{ "Slope", &T::Slope },
+            Field<T, int32_t>{ "Steps", &T::Steps },
+        };
+    };
+
+    template<>
+    struct Describe<assettest::CurveAlt>
+    {
+        using T = assettest::CurveAlt;
+
+        static constexpr std::string_view Name = "assettest.CurveAlt";
+        static constexpr std::tuple Fields
+        {
+            Field<T, float>{ "Power", &T::Power },
+        };
+    };
+
+    template<>
+    struct Describe<assettest::VariantHolder>
+    {
+        using T = assettest::VariantHolder;
+
+        static constexpr std::string_view Name = "assettest.VariantHolder";
+        static constexpr std::tuple Fields
+        {
+            Field<T, std::string>{ "Name", &T::Name },
+            Field<T, assettest::ShapeVariant>{ "Shape", &T::Shape },
         };
     };
 }
@@ -605,4 +663,125 @@ TEST_F(AssetFileTest, ReadTypedAssetSkipsDecodeWhenNewerSchemaIsReadOnly)
     EXPECT_FALSE(read.Decoded);
     ASSERT_EQ(read.Read.Diagnostics.size(), 1u);
     EXPECT_EQ(read.Read.Diagnostics[0].Code, vy::VerityCode::NewerSchemaReadOnly);
+}
+
+TEST_F(AssetFileTest, StructVariantMatchesFoundationStrictDecode)
+{
+    assettest::VariantHolder source;
+    source.Name = "ramp";
+    source.Shape = assettest::LinearAlt{ .Slope = 0.5f, .Steps = 8 };
+
+    const foundation::reflect::TypeInfo& info = foundation::reflect::GetTypeInfo<assettest::VariantHolder>();
+    const vy::EncodeDataResult encoded = vy::EncodeTypedDataErased(info, &source);
+
+    ASSERT_TRUE(encoded.Succeeded());
+    EXPECT_EQ(encoded.DataJson,
+              R"({"Name":"ramp","Shape":{"$type":"assettest.LinearAlt","Slope":0.5,"Steps":8}})");
+
+    assettest::VariantHolder fromVerity{};
+    std::vector<vy::AssetRefRecord> refs;
+    std::vector<vy::BlobRef> blobs;
+    std::vector<vy::VerityDiagnostic> diagnostics;
+    const vy::VerityCode vyCode =
+        vy::DecodeTypedDataErased(info, &fromVerity, encoded.DataJson, refs, blobs, diagnostics);
+
+    ASSERT_EQ(vyCode, vy::VerityCode::Success);
+    ASSERT_TRUE(std::holds_alternative<assettest::LinearAlt>(fromVerity.Shape));
+    EXPECT_EQ(std::get<assettest::LinearAlt>(fromVerity.Shape).Slope, 0.5f);
+    EXPECT_EQ(std::get<assettest::LinearAlt>(fromVerity.Shape).Steps, 8);
+
+    assettest::VariantHolder fromFoundation{};
+    const foundation::content::DecodeResult fndResult =
+        foundation::content::DecodeJsonErased(info,
+                                              &fromFoundation,
+                                              encoded.DataJson,
+                                              foundation::content::k_StrictDecodeOptions);
+
+    ASSERT_TRUE(fndResult.Succeeded());
+    EXPECT_EQ(fromFoundation.Name, "ramp");
+    ASSERT_TRUE(std::holds_alternative<assettest::LinearAlt>(fromFoundation.Shape));
+    EXPECT_EQ(std::get<assettest::LinearAlt>(fromFoundation.Shape).Slope, 0.5f);
+    EXPECT_EQ(std::get<assettest::LinearAlt>(fromFoundation.Shape).Steps, 8);
+}
+
+TEST_F(AssetFileTest, EnumVariantMatchesFoundationStrictDecode)
+{
+    assettest::VariantHolder source;
+    source.Name = "mode";
+    source.Shape = assettest::Mode::Slow;
+
+    const foundation::reflect::TypeInfo& info = foundation::reflect::GetTypeInfo<assettest::VariantHolder>();
+    const vy::EncodeDataResult encoded = vy::EncodeTypedDataErased(info, &source);
+
+    ASSERT_TRUE(encoded.Succeeded());
+    EXPECT_EQ(encoded.DataJson,
+              R"({"Name":"mode","Shape":{"$type":"assettest.Mode","value":"Slow"}})");
+
+    assettest::VariantHolder fromVerity{};
+    std::vector<vy::AssetRefRecord> refs;
+    std::vector<vy::BlobRef> blobs;
+    std::vector<vy::VerityDiagnostic> diagnostics;
+    const vy::VerityCode vyCode =
+        vy::DecodeTypedDataErased(info, &fromVerity, encoded.DataJson, refs, blobs, diagnostics);
+
+    ASSERT_EQ(vyCode, vy::VerityCode::Success);
+    ASSERT_TRUE(std::holds_alternative<assettest::Mode>(fromVerity.Shape));
+    EXPECT_EQ(std::get<assettest::Mode>(fromVerity.Shape), assettest::Mode::Slow);
+
+    assettest::VariantHolder fromFoundation{};
+    const foundation::content::DecodeResult fndResult =
+        foundation::content::DecodeJsonErased(info,
+                                              &fromFoundation,
+                                              encoded.DataJson,
+                                              foundation::content::k_StrictDecodeOptions);
+
+    ASSERT_TRUE(fndResult.Succeeded());
+    EXPECT_EQ(fromFoundation.Name, "mode");
+    ASSERT_TRUE(std::holds_alternative<assettest::Mode>(fromFoundation.Shape));
+    EXPECT_EQ(std::get<assettest::Mode>(fromFoundation.Shape), assettest::Mode::Slow);
+}
+
+TEST_F(AssetFileTest, DecodeRejectsOutOfRangeFloat32)
+{
+    const foundation::reflect::TypeInfo& info = foundation::reflect::GetTypeInfo<assettest::Sample>();
+
+    for (const std::string_view json : { std::string_view{ R"({"Gain":1e100})" },
+                                         std::string_view{ R"({"Gain":-1e100})" } })
+    {
+        assettest::Sample decoded{};
+        std::vector<vy::AssetRefRecord> refs;
+        std::vector<vy::BlobRef> blobs;
+        std::vector<vy::VerityDiagnostic> diagnostics;
+        const vy::VerityCode code =
+            vy::DecodeTypedDataErased(info, &decoded, json, refs, blobs, diagnostics);
+
+        EXPECT_EQ(code, vy::VerityCode::ParseError);
+        ASSERT_FALSE(diagnostics.empty());
+        EXPECT_EQ(diagnostics[0].Path, "Gain");
+    }
+}
+
+TEST_F(AssetFileTest, Float32RoundTripsCleanly)
+{
+    const foundation::reflect::TypeInfo& info = foundation::reflect::GetTypeInfo<assettest::Sample>();
+    const std::array<float, 5> values{ 0.1f, 3.1415927f, -42.5f, 1e-30f, 0.0f };
+
+    for (const float value : values)
+    {
+        assettest::Sample source{};
+        source.Gain = value;
+
+        const vy::EncodeDataResult encoded = vy::EncodeTypedDataErased(info, &source);
+        ASSERT_TRUE(encoded.Succeeded());
+
+        assettest::Sample decoded{};
+        std::vector<vy::AssetRefRecord> refs;
+        std::vector<vy::BlobRef> blobs;
+        std::vector<vy::VerityDiagnostic> diagnostics;
+        const vy::VerityCode code =
+            vy::DecodeTypedDataErased(info, &decoded, encoded.DataJson, refs, blobs, diagnostics);
+
+        ASSERT_EQ(code, vy::VerityCode::Success);
+        EXPECT_EQ(decoded.Gain, value);
+    }
 }

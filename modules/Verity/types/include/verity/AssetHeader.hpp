@@ -32,6 +32,14 @@ struct AssetHeader
     std::string SortKey;
 };
 
+/** @brief One entry of the top-level "links" table: a navigation link that the asset keeps beside its data. */
+struct AssetLinkEntry
+{
+    std::string Key;
+    AssetId Id{};
+    std::string PathHint;
+};
+
 /** @brief Converts a free-form name into a lowercase hyphen-separated file-name slug. */
 [[nodiscard]] std::string SanitizeSlug(std::string_view input);
 

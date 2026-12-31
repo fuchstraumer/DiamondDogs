@@ -31,10 +31,11 @@ struct CommitNotification
     std::span<const MutationRecord> Mutations;
     std::span<const AssetId> ModifiedAssets;
     std::span<const AssetId> DeletedAssets;
+    std::vector<VerityDiagnostic>* OutDiagnostics{ nullptr };
+    bool* OutDurable{ nullptr };
 };
 
 using CommitListenerFn = void (*)(void* user_data, const CommitNotification& notification);
-using RunInCommitterFn = Proposal (*)(void* user_data, const Snapshot& latest);
 using WatchWakeFn = void (*)(void* user_data, Revision triggered_revision);
 
 /** @brief Single-writer reactor thread that serializes proposals, validates invariants,
@@ -71,12 +72,6 @@ public:
     /** @brief Submits a proposal for Kung-Robinson read-set check, apply, validate, and commit. */
     [[nodiscard]] CommitResult Submit(Proposal proposal);
 
-    /** @brief Runs builder atomically against the latest snapshot on the committer thread to prevent starvation. */
-    [[nodiscard]] CommitResult SubmitRunInCommitter(ProposerId proposer,
-                                                    RunInCommitterFn builder,
-                                                    void* user_data,
-                                                    int32_t prior_retries);
-
     /** @brief Undoes the most recent committed mutation by proposer if touched objects have not moved. */
     [[nodiscard]] CommitResult Undo(const ProposerId& proposer);
 
@@ -91,17 +86,20 @@ public:
                                            WatchWakeFn callback,
                                            void* user_data);
 
+    /** @brief Synchronously removes every registered async waiter matching user_data on the committer thread. */
+    void CancelAsyncWaiters(void* user_data);
+
 private:
     enum class MessageKind : uint8_t
     {
         Invalid = 0,
         Shutdown,
         SubmitProposal,
-        RunInCommitter,
         Undo,
         Redo,
         WaitForChange,
         AsyncWaitForChange,
+        CancelAsyncWaiters,
     };
 
     struct CommitterMessage
@@ -109,15 +107,20 @@ private:
         MessageKind Kind{ MessageKind::Shutdown };
         Proposal PendingProposal;
         ProposerId Proposer;
-        RunInCommitterFn Builder{ nullptr };
         void* UserData{ nullptr };
-        int32_t PriorRetries{ 0 };
         std::vector<ReadSetEntry> WatchSet;
         WatchWakeFn WakeCallback{ nullptr };
         CommitResult Result;
         Revision TriggeredRevision{};
         std::atomic<uint8_t> Done{ 0 };
-        bool HeapAllocated{ false };
+    };
+
+    struct UndoObjectExpectation
+    {
+        AssetId Asset{};
+        ObjectId Object{};
+        Revision PreRevision{};
+        Revision ExpectedRevision{};
     };
 
     struct UndoEntry
@@ -125,6 +128,7 @@ private:
         Revision CommittedRevision{};
         std::string Description;
         std::vector<MutationRecord> Mutations;
+        std::vector<UndoObjectExpectation> Expectations;
     };
 
     struct ProposerUndoStack
@@ -148,10 +152,10 @@ private:
     void runLoop();
     void processMessage(CommitterMessage& message);
     void handleSubmit(CommitterMessage& message);
-    void handleRunInCommitter(CommitterMessage& message);
     void handleUndoOrRedo(CommitterMessage& message, bool is_redo);
     void handleSyncWait(CommitterMessage& message);
     void handleAsyncWait(CommitterMessage* message);
+    void handleCancelAsyncWaiters(CommitterMessage& message);
     void wakeMatchingWaiters(Revision committed_revision,
                              std::span<const MutationRecord> mutations,
                              std::span<const AssetId> modified_assets,
@@ -165,10 +169,19 @@ private:
                                                std::span<const AssetId> deleted_assets) const noexcept;
     [[nodiscard]] std::vector<StaleObject> checkReadSet(const Snapshot& current,
                                                         std::span<const ReadSetEntry> read_set) const;
+    [[nodiscard]] std::vector<UndoObjectExpectation> buildUndoExpectations(
+        const Snapshot& pre_snapshot,
+        std::span<const MutationRecord> mutations,
+        Revision committed_revision) const;
     [[nodiscard]] CommitResult applyAndPublish(ProposalMachine& machine,
                                                const Proposal& proposal,
-                                               bool run_in_committer,
-                                               bool record_undo);
+                                               bool record_undo,
+                                               std::vector<UndoObjectExpectation>* out_expectations);
+    void advanceOlderExpectations(std::vector<UndoEntry>& source,
+                                  std::span<const UndoObjectExpectation> popped_expectations,
+                                  std::span<const UndoObjectExpectation> new_expectations,
+                                  Revision new_rev);
+    [[nodiscard]] CommitResult sendAndWait(CommitterMessage& message);
     void signalMessageDone(CommitterMessage& message) noexcept;
 
     const TypeRegistry& registry;

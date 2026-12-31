@@ -67,6 +67,7 @@ namespace
         static constexpr std::string_view Name{ "storetest.Offset" };
         static constexpr uint32_t Version{ 1 };
         static constexpr cc::StoreUse StoreUsage{ cc::StoreUse::Disk };
+        static constexpr uint64_t ParamsSchema{ 3086838530424061692ull };
         using Params = cctest::DeltaParams;
         static constexpr std::array Slots
         {

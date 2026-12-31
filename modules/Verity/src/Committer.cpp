@@ -59,26 +59,6 @@ namespace
     return committed_revision;
 }
 
-void AppendUniqueReadSetEntry(std::vector<ReadSetEntry>& read_set,
-                              const AssetId& asset,
-                              ObjectId object,
-                              Revision expected_revision)
-{
-    for (const ReadSetEntry& existing : read_set)
-    {
-        if (existing.Asset == asset && existing.Object == object)
-        {
-            return;
-        }
-    }
-
-    read_set.push_back(ReadSetEntry
-    {
-        .Asset = asset,
-        .Object = object,
-        .ReadRevision = expected_revision,
-    });
-}
 struct SubmitterGuard
 {
     std::atomic<int32_t>& Counter;
@@ -184,12 +164,8 @@ Revision Committer::CurrentRevision() const noexcept
     return Revision{ currentRevision.load(std::memory_order_acquire) };
 }
 
-CommitResult Committer::Submit(Proposal proposal)
+CommitResult Committer::sendAndWait(CommitterMessage& message)
 {
-    CommitterMessage message{};
-    message.Kind = MessageKind::SubmitProposal;
-    message.PendingProposal = std::move(proposal);
-
     bool pushed = false;
     {
         SubmitterGuard guard{ activeSubmitters };
@@ -217,53 +193,12 @@ CommitResult Committer::Submit(Proposal proposal)
     return std::move(message.Result);
 }
 
-CommitResult Committer::SubmitRunInCommitter(ProposerId proposer,
-                                             RunInCommitterFn builder,
-                                             void* user_data,
-                                             int32_t prior_retries)
+CommitResult Committer::Submit(Proposal proposal)
 {
-    if (builder == nullptr)
-    {
-        CommitResult result{};
-        result.Status = CommitStatus::InvalidProposal;
-        result.Diagnostics.push_back(
-            MakeErrorDiagnostic(VerityCode::InvalidOperation, "Committer is not running or builder is null."));
-        return result;
-    }
-
     CommitterMessage message{};
-    message.Kind = MessageKind::RunInCommitter;
-    message.Proposer = std::move(proposer);
-    message.Builder = builder;
-    message.UserData = user_data;
-    message.PriorRetries = prior_retries;
-
-    bool pushed = false;
-    {
-        SubmitterGuard guard{ activeSubmitters };
-
-        if (!running.load(std::memory_order_acquire))
-        {
-            CommitResult result{};
-            result.Status = CommitStatus::InvalidProposal;
-            result.Diagnostics.push_back(
-                MakeErrorDiagnostic(VerityCode::InvalidOperation, "Committer is not running or builder is null."));
-            return result;
-        }
-
-        pushed = mailbox.try_push(&message);
-    }
-
-    if (!pushed)
-    {
-        CommitResult result{};
-        result.Status = CommitStatus::QueueFull;
-        result.Diagnostics.push_back(MakeErrorDiagnostic(VerityCode::QueueFull, "Committer queue is full."));
-        return result;
-    }
-
-    message.Done.wait(0, std::memory_order_acquire);
-    return std::move(message.Result);
+    message.Kind = MessageKind::SubmitProposal;
+    message.PendingProposal = std::move(proposal);
+    return sendAndWait(message);
 }
 
 CommitResult Committer::Undo(const ProposerId& proposer)
@@ -271,32 +206,7 @@ CommitResult Committer::Undo(const ProposerId& proposer)
     CommitterMessage message{};
     message.Kind = MessageKind::Undo;
     message.Proposer = proposer;
-
-    bool pushed = false;
-    {
-        SubmitterGuard guard{ activeSubmitters };
-
-        if (!running.load(std::memory_order_acquire))
-        {
-            CommitResult result{};
-            result.Status = CommitStatus::InvalidProposal;
-            result.Diagnostics.push_back(MakeErrorDiagnostic(VerityCode::InvalidOperation, "Committer is not running."));
-            return result;
-        }
-
-        pushed = mailbox.try_push(&message);
-    }
-
-    if (!pushed)
-    {
-        CommitResult result{};
-        result.Status = CommitStatus::QueueFull;
-        result.Diagnostics.push_back(MakeErrorDiagnostic(VerityCode::QueueFull, "Committer queue is full."));
-        return result;
-    }
-
-    message.Done.wait(0, std::memory_order_acquire);
-    return std::move(message.Result);
+    return sendAndWait(message);
 }
 
 CommitResult Committer::Redo(const ProposerId& proposer)
@@ -304,32 +214,7 @@ CommitResult Committer::Redo(const ProposerId& proposer)
     CommitterMessage message{};
     message.Kind = MessageKind::Redo;
     message.Proposer = proposer;
-
-    bool pushed = false;
-    {
-        SubmitterGuard guard{ activeSubmitters };
-
-        if (!running.load(std::memory_order_acquire))
-        {
-            CommitResult result{};
-            result.Status = CommitStatus::InvalidProposal;
-            result.Diagnostics.push_back(MakeErrorDiagnostic(VerityCode::InvalidOperation, "Committer is not running."));
-            return result;
-        }
-
-        pushed = mailbox.try_push(&message);
-    }
-
-    if (!pushed)
-    {
-        CommitResult result{};
-        result.Status = CommitStatus::QueueFull;
-        result.Diagnostics.push_back(MakeErrorDiagnostic(VerityCode::QueueFull, "Committer queue is full."));
-        return result;
-    }
-
-    message.Done.wait(0, std::memory_order_acquire);
-    return std::move(message.Result);
+    return sendAndWait(message);
 }
 
 Revision Committer::WaitForChange(std::span<const ReadSetEntry> watch_set)
@@ -380,7 +265,6 @@ bool Committer::RegisterAsyncWaiter(std::vector<ReadSetEntry> watch_set,
     message->WatchSet = std::move(watch_set);
     message->WakeCallback = callback;
     message->UserData = user_data;
-    message->HeapAllocated = true;
 
     bool pushed = false;
     {
@@ -402,6 +286,34 @@ bool Committer::RegisterAsyncWaiter(std::vector<ReadSetEntry> watch_set,
     }
 
     return true;
+}
+
+void Committer::CancelAsyncWaiters(void* user_data)
+{
+    CommitterMessage message{};
+    message.Kind = MessageKind::CancelAsyncWaiters;
+    message.UserData = user_data;
+
+    {
+        SubmitterGuard guard{ activeSubmitters };
+
+        if (!running.load(std::memory_order_acquire))
+        {
+            return;
+        }
+
+        while (!mailbox.try_push(&message))
+        {
+            if (!running.load(std::memory_order_acquire))
+            {
+                return;
+            }
+
+            std::this_thread::yield();
+        }
+    }
+
+    message.Done.wait(0, std::memory_order_acquire);
 }
 
 void Committer::runLoop()
@@ -433,9 +345,6 @@ void Committer::processMessage(CommitterMessage& message)
     case MessageKind::SubmitProposal:
         handleSubmit(message);
         break;
-    case MessageKind::RunInCommitter:
-        handleRunInCommitter(message);
-        break;
     case MessageKind::Undo:
         handleUndoOrRedo(message, false);
         break;
@@ -447,6 +356,9 @@ void Committer::processMessage(CommitterMessage& message)
         break;
     case MessageKind::AsyncWaitForChange:
         handleAsyncWait(&message);
+        break;
+    case MessageKind::CancelAsyncWaiters:
+        handleCancelAsyncWaiters(message);
         break;
     case MessageKind::Invalid:
     case MessageKind::Shutdown:
@@ -473,27 +385,7 @@ void Committer::handleSubmit(CommitterMessage& message)
         return;
     }
 
-    message.Result = applyAndPublish(machine, message.PendingProposal, false, true);
-    signalMessageDone(message);
-}
-
-void Committer::handleRunInCommitter(CommitterMessage& message)
-{
-    const Snapshot* current = snapshots.CurrentForCommitter();
-    assert(current != nullptr);
-
-    ProposalMachine machine;
-    machine.Move<StateSubmitted>(StateStale{ .MovedObjects = {}, .RetryCount = message.PriorRetries });
-    machine.Move<StateStale>(StateRunInCommitter{ .RetryCount = message.PriorRetries });
-
-    Proposal proposal = message.Builder(message.UserData, *current);
-
-    if (!proposal.Proposer.IsValid())
-    {
-        proposal.Proposer = message.Proposer;
-    }
-
-    message.Result = applyAndPublish(machine, proposal, true, true);
+    message.Result = applyAndPublish(machine, message.PendingProposal, true, nullptr);
     signalMessageDone(message);
 }
 
@@ -528,12 +420,17 @@ void Committer::handleUndoOrRedo(CommitterMessage& message, bool is_redo)
     Proposal inverse{};
     inverse.Proposer = message.Proposer;
     inverse.Description = (is_redo ? "Redo: " : "Undo: ") + entry.Description;
+    inverse.ReadSet.reserve(entry.Expectations.size());
     inverse.Ops.reserve(entry.Mutations.size());
 
-    for (const MutationRecord& mutation : entry.Mutations)
+    for (const UndoObjectExpectation& exp : entry.Expectations)
     {
-        const Revision expectedRevision = ExpectedUndoRevisionForMutation(mutation, entry.CommittedRevision);
-        AppendUniqueReadSetEntry(inverse.ReadSet, mutation.Asset, mutation.Object, expectedRevision);
+        inverse.ReadSet.push_back(ReadSetEntry
+        {
+            .Asset = exp.Asset,
+            .Object = exp.Object,
+            .ReadRevision = exp.ExpectedRevision,
+        });
     }
 
     for (int64_t i = static_cast<int64_t>(entry.Mutations.size()) - 1; i >= 0; --i)
@@ -558,17 +455,23 @@ void Committer::handleUndoOrRedo(CommitterMessage& message, bool is_redo)
         return;
     }
 
-    message.Result = applyAndPublish(machine, inverse, false, false);
+    std::vector<UndoObjectExpectation> newExpectations;
+    message.Result = applyAndPublish(machine, inverse, false, &newExpectations);
 
     if (message.Result.Succeeded())
     {
-        std::string description = entry.Description;
+        std::vector<UndoObjectExpectation> poppedExpectations = std::move(source.back().Expectations);
+        std::string description = std::move(source.back().Description);
         source.pop_back();
+        const Revision newRev = message.Result.CommittedRevision;
+        advanceOlderExpectations(source, poppedExpectations, newExpectations, newRev);
+
         target.push_back(UndoEntry
         {
-            .CommittedRevision = message.Result.CommittedRevision,
+            .CommittedRevision = newRev,
             .Description = std::move(description),
             .Mutations = message.Result.Mutations,
+            .Expectations = std::move(newExpectations),
         });
     }
 
@@ -617,6 +520,27 @@ void Committer::handleAsyncWait(CommitterMessage* message)
         .UserData = message->UserData,
     });
     delete message;
+}
+
+void Committer::handleCancelAsyncWaiters(CommitterMessage& message)
+{
+    size_t writeIndex = 0u;
+
+    for (size_t readIndex = 0u; readIndex < asyncWaiters.size(); ++readIndex)
+    {
+        if (asyncWaiters[readIndex].UserData != message.UserData)
+        {
+            if (writeIndex != readIndex)
+            {
+                asyncWaiters[writeIndex] = std::move(asyncWaiters[readIndex]);
+            }
+
+            ++writeIndex;
+        }
+    }
+
+    asyncWaiters.resize(writeIndex);
+    signalMessageDone(message);
 }
 
 void Committer::wakeMatchingWaiters(Revision committed_revision,
@@ -797,10 +721,51 @@ std::vector<StaleObject> Committer::checkReadSet(const Snapshot& current,
     return stale;
 }
 
+std::vector<Committer::UndoObjectExpectation> Committer::buildUndoExpectations(
+    const Snapshot& pre_snapshot,
+    std::span<const MutationRecord> mutations,
+    Revision committed_revision) const
+{
+    std::vector<UndoObjectExpectation> expectations;
+    expectations.reserve(mutations.size());
+
+    for (const MutationRecord& mutation : mutations)
+    {
+        const Revision expectedRev = ExpectedUndoRevisionForMutation(mutation, committed_revision);
+        bool updated = false;
+
+        for (UndoObjectExpectation& existing : expectations)
+        {
+            if (existing.Asset == mutation.Asset && existing.Object == mutation.Object)
+            {
+                existing.ExpectedRevision = expectedRev;
+                updated = true;
+                break;
+            }
+        }
+
+        if (!updated)
+        {
+            const std::optional<ObjectRevisionInfo> info =
+                pre_snapshot.RevisionOf(mutation.Asset, mutation.Object);
+            const Revision preRev = info.has_value() ? info->Rev : Revision{ 0 };
+            expectations.push_back(UndoObjectExpectation
+            {
+                .Asset = mutation.Asset,
+                .Object = mutation.Object,
+                .PreRevision = preRev,
+                .ExpectedRevision = expectedRev,
+            });
+        }
+    }
+
+    return expectations;
+}
+
 CommitResult Committer::applyAndPublish(ProposalMachine& machine,
                                         const Proposal& proposal,
-                                        bool run_in_committer,
-                                        bool record_undo)
+                                        bool record_undo,
+                                        std::vector<UndoObjectExpectation>* out_expectations)
 {
     const Snapshot* current = snapshots.CurrentForCommitter();
     assert(current != nullptr);
@@ -808,21 +773,11 @@ CommitResult Committer::applyAndPublish(ProposalMachine& machine,
     const Revision nextRevision{ currentRevision.load(std::memory_order_relaxed) + 1u };
     ApplyProposalOutput output = ApplyAndValidateProposal(*current, proposal, nextRevision, registry, blobStore);
 
-    if (!run_in_committer)
-    {
-        machine.Move<StateSubmitted>(StateApplied{ .Mutations = output.Mutations });
-    }
+    machine.Move<StateSubmitted>(StateApplied{ .Mutations = output.Mutations });
 
     if (!output.Succeeded || output.NextSnapshot == nullptr)
     {
-        if (run_in_committer)
-        {
-            machine.Move<StateRunInCommitter>(StateInvalid{ .Diagnostics = std::move(output.Diagnostics) });
-        }
-        else
-        {
-            machine.Move<StateApplied>(StateInvalid{ .Diagnostics = std::move(output.Diagnostics) });
-        }
+        machine.Move<StateApplied>(StateInvalid{ .Diagnostics = std::move(output.Diagnostics) });
 
         CommitResult result{};
         result.Status = CommitStatus::InvalidProposal;
@@ -830,11 +785,19 @@ CommitResult Committer::applyAndPublish(ProposalMachine& machine,
         return result;
     }
 
+    std::vector<UndoObjectExpectation> expectations;
+    const bool pushUndo = record_undo && !output.Mutations.empty() && proposal.Proposer.IsValid();
+
+    if (pushUndo || out_expectations != nullptr)
+    {
+        expectations = buildUndoExpectations(*current, output.Mutations, nextRevision);
+    }
+
     snapshots.Publish(std::move(output.NextSnapshot), output.ReplacedAssets);
     const uint64_t publishedEpoch = snapshots.CurrentForCommitter()->Epoch;
     currentRevision.store(nextRevision.Value, std::memory_order_release);
 
-    if (record_undo && !output.Mutations.empty() && proposal.Proposer.IsValid())
+    if (pushUndo)
     {
         ProposerUndoStack& stack = undoStacks[proposal.Proposer];
         stack.Undo.push_back(UndoEntry
@@ -842,10 +805,17 @@ CommitResult Committer::applyAndPublish(ProposalMachine& machine,
             .CommittedRevision = nextRevision,
             .Description = proposal.Description,
             .Mutations = output.Mutations,
+            .Expectations = out_expectations != nullptr ? expectations : std::move(expectations),
         });
         stack.Redo.clear();
     }
 
+    if (out_expectations != nullptr)
+    {
+        *out_expectations = std::move(expectations);
+    }
+
+    bool durable = true;
     if (commitListener != nullptr)
     {
         const CommitNotification notification
@@ -858,30 +828,20 @@ CommitResult Committer::applyAndPublish(ProposalMachine& machine,
             .Mutations = output.Mutations,
             .ModifiedAssets = output.ModifiedAssets,
             .DeletedAssets = output.DeletedAssets,
+            .OutDiagnostics = &output.Diagnostics,
+            .OutDurable = &durable,
         };
         commitListener(commitListenerUserData, notification);
     }
 
     wakeMatchingWaiters(nextRevision, output.Mutations, output.ModifiedAssets, output.DeletedAssets);
 
-    if (run_in_committer)
+    machine.Move<StateApplied>(StateCommitted
     {
-        machine.Move<StateRunInCommitter>(StateCommitted
-        {
-            .CommittedRevision = nextRevision,
-            .Mutations = std::move(output.Mutations),
-            .Diagnostics = std::move(output.Diagnostics),
-        });
-    }
-    else
-    {
-        machine.Move<StateApplied>(StateCommitted
-        {
-            .CommittedRevision = nextRevision,
-            .Mutations = std::move(output.Mutations),
-            .Diagnostics = std::move(output.Diagnostics),
-        });
-    }
+        .CommittedRevision = nextRevision,
+        .Mutations = std::move(output.Mutations),
+        .Diagnostics = std::move(output.Diagnostics),
+    });
 
     StateCommitted& committed = machine.Get<StateCommitted>();
     CommitResult result{};
@@ -889,7 +849,54 @@ CommitResult Committer::applyAndPublish(ProposalMachine& machine,
     result.CommittedRevision = committed.CommittedRevision;
     result.Mutations = std::move(committed.Mutations);
     result.Diagnostics = std::move(committed.Diagnostics);
+    result.Durable = durable;
     return result;
+}
+
+void Committer::advanceOlderExpectations(std::vector<UndoEntry>& source,
+                                         std::span<const UndoObjectExpectation> popped_expectations,
+                                         std::span<const UndoObjectExpectation> new_expectations,
+                                         Revision new_rev)
+{
+    // Advance the most recent older entry in source for each touched object only when no other
+    // proposer intervened between that older entry and the popped entry.
+    for (const UndoObjectExpectation& popped : popped_expectations)
+    {
+        Revision newExpectedRevForObj = new_rev;
+
+        const auto createdIt = std::ranges::find_if(
+            new_expectations,
+            [&popped](const UndoObjectExpectation& created) noexcept
+            {
+                return created.Asset == popped.Asset && created.Object == popped.Object;
+            });
+
+        if (createdIt != new_expectations.end())
+        {
+            newExpectedRevForObj = createdIt->ExpectedRevision;
+        }
+
+        for (int64_t idx = static_cast<int64_t>(source.size()) - 1; idx >= 0; --idx)
+        {
+            std::vector<UndoObjectExpectation>& olderExps = source[static_cast<size_t>(idx)].Expectations;
+            const auto olderIt = std::ranges::find_if(
+                olderExps,
+                [&popped](const UndoObjectExpectation& older) noexcept
+                {
+                    return older.Asset == popped.Asset && older.Object == popped.Object;
+                });
+
+            if (olderIt != olderExps.end())
+            {
+                if (olderIt->ExpectedRevision == popped.PreRevision)
+                {
+                    olderIt->ExpectedRevision = newExpectedRevForObj;
+                }
+
+                break;
+            }
+        }
+    }
 }
 
 void Committer::signalMessageDone(CommitterMessage& message) noexcept

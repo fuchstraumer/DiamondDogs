@@ -1,6 +1,7 @@
 #pragma once
 #ifndef DIAMOND_DOGS_VERITY_HOST_HPP
 #define DIAMOND_DOGS_VERITY_HOST_HPP
+#include "containers/DenseHashMap.hpp"
 #include "verity/AssetIndex.hpp"
 #include "verity/BlobStore.hpp"
 #include "verity/Committer.hpp"
@@ -17,6 +18,8 @@
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -27,6 +30,7 @@ namespace vy
 struct HostOptions
 {
     int32_t WriteDebounceMs{ 1000 };
+    int32_t WatcherQuietWindowMs{ 200 };
     bool EnableFileWatcher{ true };
     bool EnableIndexWriter{ true };
     bool AllowReadOnlyFallback{ false };
@@ -37,6 +41,7 @@ struct HostOpenResult
 {
     VerityCode Code{ VerityCode::Invalid };
     bool ReadOnlyMode{ false };
+    bool JournalQuarantined{ false };
     int32_t LoadedAssets{ 0 };
     int32_t ReplayedJournalEntries{ 0 };
     std::vector<VerityDiagnostic> Diagnostics;
@@ -106,6 +111,12 @@ public:
     /** @brief Returns true when opened in read-only fallback mode (lock held by another host). */
     [[nodiscard]] bool IsReadOnly() const noexcept;
 
+    /** @brief Returns true when any FileWriter write or delete operations remain pending or awaiting retry. */
+    [[nodiscard]] bool HasPendingFileWrites() const noexcept;
+
+    /** @brief Returns true when a synchronous SessionJournal append failed since Open(). */
+    [[nodiscard]] bool HasJournalWriteError() const noexcept;
+
     /** @brief Returns the completed batch count from IndexWriter, or 0 if disabled. */
     [[nodiscard]] int64_t IndexCompletedBatchCount() const noexcept;
 
@@ -113,22 +124,23 @@ public:
     [[nodiscard]] int64_t IndexTotalItemsApplied() const noexcept;
 
 private:
+    struct PreCommitAssetState
+    {
+        std::string DiskPath;
+        BlobDigest FileHash{};
+        bool Existed{ false };
+    };
+
     static void onCommitStatic(void* user_data, const CommitNotification& notification);
     static void onFileWrittenStatic(void* user_data, const FileWrittenAck& ack);
-    static void onOutsideEditStatic(void* user_data,
-                                    std::string_view relative_disk_path,
-                                    std::string_view file_text,
-                                    const BlobDigest& file_hash,
-                                    std::optional<AssetId> known_id,
-                                    Revision last_written_revision);
+    static void onOutsideEditBatchStatic(void* user_data,
+                                         std::span<const OutsideFileChange> changes,
+                                         std::span<uint64_t> out_accepted_revisions);
 
     void handleCommit(const CommitNotification& notification);
     void handleFileWritten(const FileWrittenAck& ack);
-    void handleOutsideEdit(std::string_view relative_disk_path,
-                           std::string_view file_text,
-                           const BlobDigest& file_hash,
-                           std::optional<AssetId> known_id,
-                           Revision last_written_revision);
+    void handleOutsideEditBatch(std::span<const OutsideFileChange> changes,
+                                std::span<uint64_t> out_accepted_revisions);
     void notifyConflict(const OutsideEditConflict& conflict) const;
 
     std::filesystem::path projectRoot;
@@ -147,8 +159,13 @@ private:
     std::unique_ptr<IndexWriter> indexWriter;
     std::unique_ptr<FileWatcher> fileWatcher;
 
+    // Accessed before Committer::Start() and thereafter strictly on the committer thread.
+    foundation::DenseHashMap<AssetId, PreCommitAssetState, AssetIdHasher> preCommitAssets;
+
     std::atomic<OutsideEditConflictFn> conflictCallback{ nullptr };
     std::atomic<void*> conflictUserData{ nullptr };
+    std::atomic<bool> journalWriteFailed{ false };
+    std::atomic<bool> lastHasPendingFileWrites{ false };
     bool isOpen{ false };
     bool readOnlyMode{ false };
 };

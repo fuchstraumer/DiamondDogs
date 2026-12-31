@@ -116,7 +116,7 @@ VMA asserts this way when a mapped allocation is destroyed.
 | `platform_system_tests` | Displays, windows, swapchain creation, JSON configuration, the EDID refresh range and adaptive-sync signs (against the author's LG EDID, before and after VRR was turned on). |
 | `resource_context_tests` | `ResourceContext` on a real device: every create path, uploads read back word for word, fills, copies, maps, samplers, four threads at once, and shutdown with queued work. |
 | `loom_tests` | Loom with no GPU: the builder, the diagnostic catalog, the sinks (counts, text and JSON Lines output), the JSON writer, Freeze, Resolve, Bind, Size (buffers and images), Order and explain, Layout (group counts, attachments, feedback loops, device limits), against test shaders cooked with a generated host header. |
-| `content_compiler_tests` | The content compiler with no GPU: kinds, the kind registry, the parameter box, the recipe table and ingestion. |
+| `content_compiler_tests` | The content compiler with no GPU: kinds, the kind registry, the parameter box, the recipe table, ingestion, and outside programs (`tool_helper` with a DLL of its own: crash, hang, memory limit, missing DLL, broken kinds). |
 | `graph_document_tests` | GraphDocument with no GPU: wire checks, undo steps, the part of a graph that can run, and random edits during runs against a new session and a direct computation. |
 | `noise_lab_tests` | NoiseLab's edits with no window: a drag as one undo step, a node on a loose wire, new points of a list, and the panel. |
 | `input_system_tests` | InputSystem with no window: the control space, frame assembly and the record-and-replay log. |

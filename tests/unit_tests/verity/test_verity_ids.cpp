@@ -1,4 +1,5 @@
 #include "containers/DenseHashMap.hpp"
+#include "reflect/BuildInput.hpp"
 #include "reflect/Describe.hpp"
 #include "reflect/SchemaHash.hpp"
 #include "reflect/TypeInfo.hpp"
@@ -204,6 +205,12 @@ static_assert(vy::ContainsLink<StructWithNestedLink>());
 static_assert(vy::ContainsLink<StructWithVectorLink>());
 static_assert(vy::ContainsLink<StructWithOptionalLink>());
 static_assert(vy::ContainsLink<StructWithVariantLink>());
+
+// Kinds of the content compiler refuse Ref and Link, and accept content digests.
+static_assert(foundation::reflect::ContainsNonBuildInput(foundation::reflect::GetTypeInfo<vy::AssetId>()));
+static_assert(foundation::reflect::ContainsNonBuildInput(foundation::reflect::GetTypeInfo<CleanStruct>()));
+static_assert(foundation::reflect::ContainsNonBuildInput(foundation::reflect::GetTypeInfo<StructWithVectorLink>()));
+static_assert(!foundation::reflect::ContainsNonBuildInput(foundation::reflect::GetTypeInfo<vy::BlobRef>()));
 
 static_assert(foundation::reflect::SchemaHash<CleanStruct>() != 0);
 static_assert(foundation::reflect::SchemaHash<TargetWithLink>() != 0);

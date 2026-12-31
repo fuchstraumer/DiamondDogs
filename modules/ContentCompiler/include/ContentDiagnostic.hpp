@@ -45,6 +45,16 @@ namespace cc
         NotEnoughRam,
         SlotPayloadMismatch,
         GraphNotSaved,
+        // The input of a kind is not an asset, or not an asset that the kind can read.
+        AssetNotReadable,
+        // A file of an outside program cannot be opened, or the executor does not know the tool.
+        ToolNotReadable,
+        // The tool did not start, reported an error, or did not write an output file.
+        ToolFailed,
+        ToolCrashed,
+        ToolTimedOut,
+        // The tools of the kind crashed too often, so its rows fail without a start.
+        KindBroken,
     };
 
     struct Diagnostic
@@ -53,7 +63,7 @@ namespace cc
         DiagnosticCode Code{ DiagnosticCode::Invalid };
         // Authored node indices (one node, or every node on a cycle).
         std::vector<uint32_t> Nodes;
-        // Populated for NaNParameter and InvalidParams only.
+        // Populated for NaNParameter, InvalidParams and AssetNotReadable only.
         std::string FieldPath;
         std::string Message;
     };

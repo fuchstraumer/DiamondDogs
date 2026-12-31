@@ -49,6 +49,7 @@ enum class VerityCode : uint16_t
     StalePathHint,
     PathOnlyRefRepaired,
     PrototypeCycle,
+    PrototypeNotAllowed,
     ContainerCycle,
     MergeConflict,
     MergeIncompatible,
@@ -66,6 +67,8 @@ enum class VerityCode : uint16_t
     JournalCorrupt,
     UndoUnavailable,
     UndoConflict,
+    RefCycle,
+    CookIngestFailed,
     IoError,
 };
 

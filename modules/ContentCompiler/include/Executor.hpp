@@ -29,7 +29,10 @@ namespace cc
     class MemoryQueue;
     class RecipeTable;
     class Root;
+    class ScratchFolder;
     class SourceTable;
+    class ToolTable;
+    class KindHealth;
     struct MemoryAmounts;
     struct NodeRow;
     struct RowFailed;
@@ -73,6 +76,8 @@ namespace cc
         void UseSources(const SourceTable& table);
         void UseWorkers(foundation::WorkerThreads& threads);
         void UseStore(ArtifactStore& artifact_store);
+        // For cc.Tool and for the kinds that start outside programs. These kinds also need UseWorkers().
+        void UseTools(const ToolTable& table, ScratchFolder& scratch_folder);
 
         // Releases all root targets; tick the scheduler until Idle() to drain running tasks and disk writes.
         // GPU runs also need the Tick of their batch.
@@ -109,6 +114,11 @@ namespace cc
         // Unexplained process bytes threshold for ProcessIsLarge (defaults to 1/4 of machine RAM).
         void SetUnexplainedMemoryLimit(uint64_t bytes) noexcept;
 
+        // The kinds whose outside programs crashed too often (ChildProcessRules). Results that exist stay usable.
+        [[nodiscard]] std::vector<KindId> BrokenKinds() const;
+        // Forgets the crashes of the kind, and starts every row that was refused. Root::Retry() alone is refused again.
+        void ResetBrokenKind(KindId kind);
+
         [[nodiscard]] const ArtifactTable& Artifacts() const noexcept;
         // Empty after the failed recipe was freed.
         [[nodiscard]] std::span<const Diagnostic> FailureDiagnostics(FailureId failure) const;
@@ -143,6 +153,10 @@ namespace cc
         [[nodiscard]] ContentError failureOf(RecipeId recipe, ContentErrorCode code,
                                              std::span<const Diagnostic> problems);
         [[nodiscard]] const RowFailed* failedInputOf(RecipeId recipe);
+        [[nodiscard]] FailureId addFailure(std::span<const Diagnostic> problems);
+        [[nodiscard]] KindHealth& healthOf(RecipeId recipe);
+        // Counts one crash of an outside program, which can break the kind.
+        void noteChildCrash(RecipeId recipe);
         [[nodiscard]] bool startsOnRecorded(RecipeId recipe) const;
         [[nodiscard]] bool loadStored(RecipeId recipe, NodeRow& row);
         // True for a result that belongs in the store and is not there yet.
@@ -204,6 +218,10 @@ namespace cc
         const SourceTable* sources{ nullptr };
         foundation::WorkerThreads* workers{ nullptr };
         ArtifactStore* store{ nullptr };
+        const ToolTable* tools{ nullptr };
+        ScratchFolder* scratch{ nullptr };
+        // Indexed by KindId; index 0 is unused. Never resized: workers read the flags.
+        std::vector<KindHealth> kindHealth;
         std::unique_ptr<MemoryQueue> memoryQueue;
         bool usesDefaultGpuBudget{ true };
         bool usesDefaultRamBudget{ true };

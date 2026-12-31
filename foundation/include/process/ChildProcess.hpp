@@ -1,6 +1,7 @@
 #pragma once
 #ifndef DIAMOND_DOGS_FOUNDATION_PROCESS_CHILD_PROCESS_HPP
 #define DIAMOND_DOGS_FOUNDATION_PROCESS_CHILD_PROCESS_HPP
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -63,6 +64,9 @@ namespace foundation::process
         /** The most memory that the child and every process that it starts may allocate together. An allocation above it
          *  fails inside the child. 0 means no limit. */
         uint64_t MaxMemoryBytes{ 0 };
+        /** A child that crashes or misses a DLL ends at once, with no dialog and no Windows Error Reporting. Also turns
+         *  off the critical-error dialogs of this process, for good. */
+        bool SuppressErrorDialogs{ false };
     };
 
     struct CapturedOutput
@@ -76,6 +80,8 @@ namespace foundation::process
     {
         int32_t ExitCode{ 0 };
         bool Terminated{ false };
+        /** The system ended the child because of a fault: an access violation, an abort, a missing DLL. */
+        bool Crashed{ false };
         /** The most memory that the child and every process that it started had allocated at one time. After a refused
          *  allocation, it can be a little above MaxMemoryBytes. */
         uint64_t PeakMemoryBytes{ 0 };
@@ -106,6 +112,9 @@ namespace foundation::process
         [[nodiscard]] ProcessResult WriteStdin(std::span<const std::byte> bytes);
         /** @brief Sends end of file to the child. Does nothing when stdin is not piped or is closed. */
         void CloseStdin() noexcept;
+        /** @brief Blocks until the child exits, at most for the timeout. Returns true if the child has exited. Call Wait
+         *  after it to get the exit. */
+        [[nodiscard]] bool ExitsWithin(std::chrono::milliseconds timeout) const noexcept;
         /** @brief Closes stdin, waits for the child to exit, and joins the readers. Works once. */
         [[nodiscard]] std::expected<ChildExit, ProcessResult> Wait();
         /** @brief Kills the child and every process that it started. Safe to call from another thread while this

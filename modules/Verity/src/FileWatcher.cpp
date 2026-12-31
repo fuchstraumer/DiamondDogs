@@ -1,42 +1,104 @@
 #include "verity/FileWatcher.hpp"
+#include "containers/DenseHashMap.hpp"
+#include "io/DirectoryWatcher.hpp"
 #include "io/TextFile.hpp"
 #include "nlohmann/json_fwd.hpp"
 #include "verity/FileWriter.hpp"
 #include "verity/Snapshot.hpp"
 #include "verity/VerityIds.hpp"
+#include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <nlohmann/json.hpp>
-#include <array>
-#include <chrono>
-#include <cstdint>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <system_error>
 #include <thread>
 #include <utility>
-
-#if defined(_WIN32)
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#endif
+#include <vector>
 
 namespace vy
 {
 namespace
 {
-#if defined(_WIN32)
-    HANDLE ToWinHandle(void* ptr) noexcept
+    std::string_view TrimAsciiWhitespace(std::string_view text) noexcept
     {
-        return static_cast<HANDLE>(ptr);
+        while (!text.empty() &&
+               (text.front() == ' ' || text.front() == '\t' || text.front() == '\r' || text.front() == '\n'))
+        {
+            text.remove_prefix(1);
+        }
+
+        while (!text.empty() &&
+               (text.back() == ' ' || text.back() == '\t' || text.back() == '\r' || text.back() == '\n'))
+        {
+            text.remove_suffix(1);
+        }
+
+        return text;
     }
-#endif
+
+    std::filesystem::path DiscoverGitIndexLockPath(const std::filesystem::path& assets_root)
+    {
+        std::error_code ec;
+        std::filesystem::path dir = std::filesystem::absolute(assets_root, ec);
+        if (ec)
+        {
+            dir = assets_root;
+        }
+
+        constexpr std::string_view k_GitDirPrefix = "gitdir:";
+
+        for (;;)
+        {
+            const std::filesystem::path dotGit = dir / ".git";
+            std::error_code existsEc;
+            if (std::filesystem::is_directory(dotGit, existsEc) && !existsEc)
+            {
+                return dotGit / "index.lock";
+            }
+
+            std::error_code fileEc;
+            if (std::filesystem::is_regular_file(dotGit, fileEc) && !fileEc)
+            {
+                const std::optional<std::string> text = foundation::io::ReadTextFile(dotGit);
+                if (text.has_value())
+                {
+                    std::string_view line = TrimAsciiWhitespace(*text);
+                    if (line.starts_with(k_GitDirPrefix))
+                    {
+                        line.remove_prefix(k_GitDirPrefix.size());
+                        line = TrimAsciiWhitespace(line);
+                        if (!line.empty())
+                        {
+                            std::filesystem::path resolved{ line };
+                            if (resolved.is_relative())
+                            {
+                                resolved = dir / resolved;
+                            }
+
+                            return resolved / "index.lock";
+                        }
+                    }
+                }
+            }
+
+            const std::filesystem::path parent = dir.parent_path();
+            if (parent.empty() || parent == dir)
+            {
+                break;
+            }
+
+            dir = parent;
+        }
+
+        return {};
+    }
 
     std::optional<AssetId> TryParseAssetIdFromText(std::string_view file_text)
     {
@@ -93,32 +155,28 @@ FileWatcher::FileWatcher(std::filesystem::path assets_root,
                          OutsideEditFn callback_fn,
                          void* user_data) :
     assetsRoot{ std::move(assets_root) },
+    gitIndexLockPath{ DiscoverGitIndexLockPath(assetsRoot) },
     callback{ callback_fn },
-    userData{ user_data }
+    userData{ user_data },
+    quietWindowMs{ 200 }
 {
-#if defined(_WIN32)
-    stopEvent = static_cast<void*>(CreateEventW(nullptr, TRUE, FALSE, nullptr));
-    scanEvent = static_cast<void*>(CreateEventW(nullptr, FALSE, FALSE, nullptr));
-#endif
+}
+
+FileWatcher::FileWatcher(std::filesystem::path assets_root,
+                         OutsideEditBatchFn batch_cb,
+                         void* user_data,
+                         int32_t quiet_window_ms) :
+    assetsRoot{ std::move(assets_root) },
+    gitIndexLockPath{ DiscoverGitIndexLockPath(assetsRoot) },
+    batchCallback{ batch_cb },
+    userData{ user_data },
+    quietWindowMs{ quiet_window_ms > 0 ? quiet_window_ms : 0 }
+{
 }
 
 FileWatcher::~FileWatcher()
 {
     Stop();
-
-#if defined(_WIN32)
-    if (stopEvent != nullptr)
-    {
-        CloseHandle(ToWinHandle(stopEvent));
-        stopEvent = nullptr;
-    }
-
-    if (scanEvent != nullptr)
-    {
-        CloseHandle(ToWinHandle(scanEvent));
-        scanEvent = nullptr;
-    }
-#endif
 }
 
 void FileWatcher::SeedKnownFile(const AssetId& id,
@@ -141,63 +199,26 @@ void FileWatcher::NotifyHostWrite(const FileWrittenAck& ack) noexcept
 
 void FileWatcher::Start()
 {
-    bool expected = false;
-    if (!running.compare_exchange_strong(expected, true, std::memory_order_acq_rel))
-    {
-        return;
-    }
-
-    stopRequested.store(false, std::memory_order_release);
-
-#if defined(_WIN32)
-    if (stopEvent != nullptr)
-    {
-        ResetEvent(ToWinHandle(stopEvent));
-    }
-#endif
-
-    watcherThread = std::thread([this]() { runLoop(); });
+    static_cast<void>(watcher.Start(assetsRoot, &FileWatcher::onWatchEventStatic, this));
 }
 
 void FileWatcher::Stop()
 {
-    if (!running.load(std::memory_order_acquire))
-    {
-        return;
-    }
-
-    stopRequested.store(true, std::memory_order_release);
-
-#if defined(_WIN32)
-    if (stopEvent != nullptr)
-    {
-        SetEvent(ToWinHandle(stopEvent));
-    }
-#endif
-
-    if (watcherThread.joinable())
-    {
-        watcherThread.join();
-    }
-
-    running.store(false, std::memory_order_release);
+    watcher.Stop();
+    completedScanSeq.notify_all();
 }
 
 void FileWatcher::ScanNow()
 {
-    if (running.load(std::memory_order_acquire))
+    if (watcher.IsRunning())
     {
-#if defined(_WIN32)
         const uint64_t target = requestedScanSeq.fetch_add(1, std::memory_order_acq_rel) + 1;
-        if (scanEvent != nullptr)
-        {
-            SetEvent(ToWinHandle(scanEvent));
-        }
+        watcher.RequestScan();
 
         uint64_t current = completedScanSeq.load(std::memory_order_acquire);
         while (current < target)
         {
-            if (!running.load(std::memory_order_acquire))
+            if (!watcher.IsRunning())
             {
                 break;
             }
@@ -205,42 +226,142 @@ void FileWatcher::ScanNow()
             completedScanSeq.wait(current, std::memory_order_acquire);
             current = completedScanSeq.load(std::memory_order_acquire);
         }
-#endif
+
         return;
     }
 
+    if (isGitIndexLockPresent())
+    {
+        markDirty();
+        return;
+    }
+
+    pendingDirty = false;
     scanAllFiles();
+}
+
+bool FileWatcher::isGitIndexLockPresent() const noexcept
+{
+    if (gitIndexLockPath.empty())
+    {
+        return false;
+    }
+
+    std::error_code ec;
+    return std::filesystem::exists(gitIndexLockPath, ec) && !ec;
 }
 
 void FileWatcher::drainAcks() noexcept
 {
     while (const std::optional<FileWrittenAck> ack = ackRing.TryPop())
     {
-        if (ack->WasDelete != 0)
+        const auto it = knownById.find(ack->Id);
+        const std::string_view ackPath =
+            (ack->DiskPathLength > 0u && ack->DiskPathLength <= static_cast<uint16_t>(k_MaxAckDiskPathLen))
+                ? std::string_view{ ack->DiskPath, ack->DiskPathLength }
+                : std::string_view{};
+
+        if (ack->Phase == FileWritePhase::PostDeleteSuccess || ack->WasDelete != 0)
         {
-            knownById.erase(ack->Id);
+            if (it != knownById.end())
+            {
+                it->second.Deleted = true;
+                it->second.LastRevision = Revision{ ack->WrittenRevision };
+                it->second.HasPendingWrite = false;
+                it->second.PendingHash = {};
+                it->second.PendingRevision = {};
+            }
+            else
+            {
+                knownById.insert_or_assign(ack->Id, KnownFileInfo
+                {
+                    .RelativeDiskPath = {},
+                    .LastHash = {},
+                    .LastRevision = Revision{ ack->WrittenRevision },
+                    .Deleted = true,
+                    .HasPendingWrite = false,
+                    .PendingHash = {},
+                    .PendingRevision = {},
+                });
+            }
             continue;
         }
 
-        const auto it = knownById.find(ack->Id);
+        if (ack->Phase == FileWritePhase::PreWrite)
+        {
+            if (it != knownById.end())
+            {
+                if (!ackPath.empty() && it->second.RelativeDiskPath.empty())
+                {
+                    it->second.RelativeDiskPath = std::string{ ackPath };
+                }
+                it->second.Deleted = false;
+                it->second.HasPendingWrite = true;
+                it->second.PendingHash = ack->WrittenHash;
+                it->second.PendingRevision = Revision{ ack->WrittenRevision };
+            }
+            else
+            {
+                knownById.insert_or_assign(ack->Id, KnownFileInfo
+                {
+                    .RelativeDiskPath = std::string{ ackPath },
+                    .LastHash = ack->PreviousHash,
+                    .LastRevision = Revision{ 0 },
+                    .Deleted = false,
+                    .HasPendingWrite = true,
+                    .PendingHash = ack->WrittenHash,
+                    .PendingRevision = Revision{ ack->WrittenRevision },
+                });
+            }
+            continue;
+        }
+
+        if (ack->Phase == FileWritePhase::PostWriteFailed)
+        {
+            if (it != knownById.end())
+            {
+                it->second.HasPendingWrite = false;
+                it->second.PendingHash = {};
+                it->second.PendingRevision = {};
+            }
+            continue;
+        }
+
+        // FileWritePhase::PostWriteSuccess (or Invalid with WasDelete == 0 for backward safety).
         if (it != knownById.end())
         {
+            if (!ackPath.empty())
+            {
+                it->second.RelativeDiskPath = std::string{ ackPath };
+            }
+            it->second.Deleted = false;
             it->second.LastHash = ack->WrittenHash;
             it->second.LastRevision = Revision{ ack->WrittenRevision };
+            it->second.HasPendingWrite = false;
+            it->second.PendingHash = {};
+            it->second.PendingRevision = {};
         }
         else
         {
             knownById.insert_or_assign(ack->Id, KnownFileInfo
             {
-                .RelativeDiskPath = {},
+                .RelativeDiskPath = std::string{ ackPath },
                 .LastHash = ack->WrittenHash,
                 .LastRevision = Revision{ ack->WrittenRevision },
+                .Deleted = false,
+                .HasPendingWrite = false,
+                .PendingHash = {},
+                .PendingRevision = {},
             });
         }
     }
 }
 
-void FileWatcher::inspectFile(const std::filesystem::path& full_path, std::string_view relative_path)
+void FileWatcher::inspectFile(const std::filesystem::path& full_path,
+                              std::string_view relative_path,
+                              std::span<const std::string> present_paths,
+                              foundation::DenseHashMap<AssetId, std::string, AssetIdHasher>& seen_id_paths,
+                              std::vector<OutsideFileChange>& out_batch)
 {
     if (!relative_path.ends_with(".vy.json"))
     {
@@ -263,7 +384,7 @@ void FileWatcher::inspectFile(const std::filesystem::path& full_path, std::strin
     std::optional<AssetId> knownId = TryParseAssetIdFromText(*text);
 
     auto knownIt = knownId.has_value() ? knownById.find(*knownId) : knownById.end();
-    if (knownIt == knownById.end())
+    if (!knownId.has_value() && knownIt == knownById.end())
     {
         for (auto it = knownById.begin(); it != knownById.end(); ++it)
         {
@@ -276,27 +397,219 @@ void FileWatcher::inspectFile(const std::filesystem::path& full_path, std::strin
         }
     }
 
-    if (knownIt != knownById.end())
+    auto recordSeenOrEmitDuplicate = [&seen_id_paths, &out_batch, relative_path, fileHash](
+                                         const std::optional<AssetId>& id) -> bool
     {
-        if (knownIt->second.LastHash == fileHash)
+        if (!id.has_value())
+        {
+            return false;
+        }
+
+        const auto dupIt = seen_id_paths.find(*id);
+
+        if (dupIt != seen_id_paths.end())
+        {
+            out_batch.push_back(OutsideFileChange
+            {
+                .RelativeDiskPath = std::string{ relative_path },
+                .ExistingDiskPath = dupIt->second,
+                .FileHash = fileHash,
+                .KnownId = id,
+                .IsDuplicateConflict = true,
+            });
+            return true;
+        }
+
+        seen_id_paths.insert_or_assign(*id, std::string{ relative_path });
+        return false;
+    };
+
+    if (knownIt != knownById.end() && !knownIt->second.Deleted)
+    {
+        const bool matchesKnown = (knownIt->second.LastHash == fileHash) ||
+                                  (knownIt->second.HasPendingWrite && knownIt->second.PendingHash == fileHash);
+
+        if (!knownIt->second.RelativeDiskPath.empty() && knownIt->second.RelativeDiskPath != relative_path)
+        {
+            if (std::ranges::binary_search(present_paths, knownIt->second.RelativeDiskPath))
+            {
+                out_batch.push_back(OutsideFileChange
+                {
+                    .RelativeDiskPath = std::string{ relative_path },
+                    .ExistingDiskPath = knownIt->second.RelativeDiskPath,
+                    .FileHash = fileHash,
+                    .KnownId = knownId,
+                    .IsDuplicateConflict = true,
+                });
+                return;
+            }
+
+            if (recordSeenOrEmitDuplicate(knownId))
+            {
+                return;
+            }
+
+            out_batch.push_back(OutsideFileChange
+            {
+                .RelativeDiskPath = std::string{ relative_path },
+                .ExistingDiskPath = knownIt->second.RelativeDiskPath,
+                .FileText = *text,
+                .FileHash = fileHash,
+                .KnownId = knownId,
+                .LastWrittenRevision = knownIt->second.LastRevision,
+                .Deleted = false,
+                .IsMove = true,
+                .ContentChanged = !matchesKnown,
+            });
+            return;
+        }
+
+        if (recordSeenOrEmitDuplicate(knownId))
         {
             return;
         }
 
-        const Revision lastRev = knownIt->second.LastRevision;
-        knownIt->second.LastHash = fileHash;
-        knownIt->second.RelativeDiskPath = std::string{ relative_path };
-
-        if (callback != nullptr)
+        if (knownIt->second.RelativeDiskPath.empty())
         {
-            callback(userData, relative_path, *text, fileHash, knownId, lastRev);
+            if (matchesKnown)
+            {
+                knownIt->second.RelativeDiskPath = std::string{ relative_path };
+                return;
+            }
+
+            out_batch.push_back(OutsideFileChange
+            {
+                .RelativeDiskPath = std::string{ relative_path },
+                .FileText = *text,
+                .FileHash = fileHash,
+                .KnownId = knownId,
+                .LastWrittenRevision = knownIt->second.LastRevision,
+                .Deleted = false,
+            });
+            return;
         }
+
+        if (matchesKnown)
+        {
+            return;
+        }
+
+        out_batch.push_back(OutsideFileChange
+        {
+            .RelativeDiskPath = std::string{ relative_path },
+            .FileText = *text,
+            .FileHash = fileHash,
+            .KnownId = knownId,
+            .LastWrittenRevision = knownIt->second.LastRevision,
+            .Deleted = false,
+        });
         return;
     }
 
-    if (callback != nullptr)
+    if (recordSeenOrEmitDuplicate(knownId))
     {
-        callback(userData, relative_path, *text, fileHash, knownId, Revision{ 0 });
+        return;
+    }
+
+    if (knownIt != knownById.end() && knownIt->second.Deleted)
+    {
+        out_batch.push_back(OutsideFileChange
+        {
+            .RelativeDiskPath = std::string{ relative_path },
+            .FileText = *text,
+            .FileHash = fileHash,
+            .KnownId = std::nullopt,
+            .LastWrittenRevision = Revision{ 0 },
+            .Deleted = false,
+        });
+        return;
+    }
+
+    out_batch.push_back(OutsideFileChange
+    {
+        .RelativeDiskPath = std::string{ relative_path },
+        .FileText = *text,
+        .FileHash = fileHash,
+        .KnownId = knownId,
+        .LastWrittenRevision = Revision{ 0 },
+        .Deleted = false,
+    });
+}
+
+void FileWatcher::emitBatch(std::span<const OutsideFileChange> batch)
+{
+    if (batch.empty())
+    {
+        return;
+    }
+
+    std::vector<uint64_t> acceptedRevisions(batch.size(), 0u);
+
+    if (batchCallback != nullptr)
+    {
+        batchCallback(userData, batch, acceptedRevisions);
+    }
+    else if (callback != nullptr)
+    {
+        for (size_t i = 0; i < batch.size(); ++i)
+        {
+            const OutsideFileChange& change = batch[i];
+            if (change.Deleted || change.IsDuplicateConflict)
+            {
+                continue;
+            }
+
+            callback(userData,
+                     change.RelativeDiskPath,
+                     change.FileText,
+                     change.FileHash,
+                     change.KnownId,
+                     change.LastWrittenRevision);
+            acceptedRevisions[i] = 1u;
+        }
+    }
+
+    for (size_t i = 0; i < batch.size(); ++i)
+    {
+        if (acceptedRevisions[i] == 0u || batch[i].IsDuplicateConflict)
+        {
+            continue;
+        }
+
+        const OutsideFileChange& change = batch[i];
+        if (change.Deleted)
+        {
+            if (change.KnownId.has_value())
+            {
+                knownById.insert_or_assign(*change.KnownId, KnownFileInfo
+                {
+                    .RelativeDiskPath = change.RelativeDiskPath,
+                    .LastHash = {},
+                    .LastRevision = Revision{ acceptedRevisions[i] },
+                    .Deleted = true,
+                    .HasPendingWrite = false,
+                    .PendingHash = {},
+                    .PendingRevision = {},
+                });
+            }
+            continue;
+        }
+
+        const std::optional<AssetId> id =
+            change.KnownId.has_value() ? change.KnownId : TryParseAssetIdFromText(change.FileText);
+        if (id.has_value())
+        {
+            knownById.insert_or_assign(*id, KnownFileInfo
+            {
+                .RelativeDiskPath = change.RelativeDiskPath,
+                .LastHash = change.FileHash,
+                .LastRevision = Revision{ acceptedRevisions[i] },
+                .Deleted = false,
+                .HasPendingWrite = false,
+                .PendingHash = {},
+                .PendingRevision = {},
+            });
+        }
     }
 }
 
@@ -309,6 +622,8 @@ void FileWatcher::scanAllFiles()
     {
         return;
     }
+
+    std::vector<std::pair<std::filesystem::path, std::string>> files;
 
     for (const std::filesystem::directory_entry& entry :
          std::filesystem::recursive_directory_iterator(assetsRoot, ec))
@@ -323,124 +638,157 @@ void FileWatcher::scanAllFiles()
             continue;
         }
 
-        const std::string relPath = NormalizeRelativePath(assetsRoot, entry.path());
-        inspectFile(entry.path(), relPath);
+        std::string relPath = NormalizeRelativePath(assetsRoot, entry.path());
+        if (relPath.ends_with(".vy.json"))
+        {
+            files.emplace_back(entry.path(), std::move(relPath));
+        }
+    }
+
+    std::ranges::sort(files,
+                      [](const auto& left, const auto& right)
+                      {
+                          return left.second < right.second;
+                      });
+
+    std::vector<std::string> presentPaths;
+    presentPaths.reserve(files.size());
+    for (const auto& [_, relPath] : files)
+    {
+        presentPaths.push_back(relPath);
+    }
+
+    foundation::DenseHashMap<AssetId, std::string, AssetIdHasher> seenIdPaths;
+    std::vector<OutsideFileChange> batch;
+
+    for (const auto& [fullPath, relPath] : files)
+    {
+        inspectFile(fullPath, relPath, presentPaths, seenIdPaths, batch);
+    }
+
+    for (auto it = knownById.begin(); it != knownById.end(); ++it)
+    {
+        if (it->second.Deleted || it->second.RelativeDiskPath.empty())
+        {
+            continue;
+        }
+
+        if (seenIdPaths.contains(it->first))
+        {
+            continue;
+        }
+
+        if (std::ranges::binary_search(presentPaths, it->second.RelativeDiskPath))
+        {
+            continue;
+        }
+
+        batch.push_back(OutsideFileChange
+        {
+            .RelativeDiskPath = it->second.RelativeDiskPath,
+            .FileText = {},
+            .FileHash = {},
+            .KnownId = it->first,
+            .LastWrittenRevision = it->second.LastRevision,
+            .Deleted = true,
+        });
+    }
+
+    emitBatch(batch);
+}
+
+void FileWatcher::onWatchEventStatic(void* user_data,
+                                     foundation::io::DirectoryWatchEventKind kind,
+                                     std::string_view relative_path)
+{
+    auto* self = static_cast<FileWatcher*>(user_data);
+    self->onWatchEvent(kind, relative_path);
+}
+
+void FileWatcher::onWatchEvent(foundation::io::DirectoryWatchEventKind kind,
+                               std::string_view /*relative_path*/)
+{
+    switch (kind)
+    {
+    case foundation::io::DirectoryWatchEventKind::FileChanged:
+        drainAcks();
+        markDirty();
+        break;
+    case foundation::io::DirectoryWatchEventKind::OverflowOrRescan:
+        handleExplicitRescan();
+        break;
+    case foundation::io::DirectoryWatchEventKind::IdleTick:
+        handleIdleTick();
+        break;
+    case foundation::io::DirectoryWatchEventKind::Invalid:
+        break;
     }
 }
 
-void FileWatcher::runLoop()
+void FileWatcher::markDirty() noexcept
 {
-#if defined(_WIN32)
-    HANDLE dirHandle = CreateFileW(assetsRoot.c_str(),
-                                   FILE_LIST_DIRECTORY,
-                                   FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                                   nullptr,
-                                   OPEN_EXISTING,
-                                   FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED,
-                                   nullptr);
+    pendingDirty = true;
+    lastEventTime = std::chrono::steady_clock::now();
+}
 
-    HANDLE ioEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    if (dirHandle == INVALID_HANDLE_VALUE || ioEvent == nullptr)
+void FileWatcher::handleExplicitRescan()
+{
+    drainAcks();
+
+    const uint64_t scanTarget = requestedScanSeq.load(std::memory_order_acquire);
+    const uint64_t completed = completedScanSeq.load(std::memory_order_relaxed);
+
+    if (isGitIndexLockPresent())
     {
-        if (dirHandle != INVALID_HANDLE_VALUE)
+        markDirty();
+        if (scanTarget > completed)
         {
-            CloseHandle(dirHandle);
-        }
-        if (ioEvent != nullptr)
-        {
-            CloseHandle(ioEvent);
+            completedScanSeq.store(scanTarget, std::memory_order_release);
+            completedScanSeq.notify_all();
         }
         return;
     }
 
-    alignas(DWORD) std::array<uint8_t, 16384> buffer{};
-    OVERLAPPED overlapped{};
-    overlapped.hEvent = ioEvent;
+    pendingDirty = false;
+    scanAllFiles();
 
-    const auto issueRead = [&]() -> bool
+    if (scanTarget > completed)
     {
-        ResetEvent(ioEvent);
-        overlapped = OVERLAPPED{};
-        overlapped.hEvent = ioEvent;
-        const BOOL ok = ReadDirectoryChangesW(dirHandle,
-                                              buffer.data(),
-                                              static_cast<DWORD>(buffer.size()),
-                                              TRUE,
-                                              FILE_NOTIFY_CHANGE_FILE_NAME |
-                                                  FILE_NOTIFY_CHANGE_LAST_WRITE |
-                                                  FILE_NOTIFY_CHANGE_SIZE,
-                                              nullptr,
-                                              &overlapped,
-                                              nullptr);
-        return ok != 0;
-    };
+        completedScanSeq.store(scanTarget, std::memory_order_release);
+        completedScanSeq.notify_all();
+    }
+}
 
-    bool readPending = issueRead();
-    HANDLE handles[3]{ ioEvent, ToWinHandle(stopEvent), ToWinHandle(scanEvent) };
+void FileWatcher::handleIdleTick()
+{
+    drainAcks();
 
-    while (!stopRequested.load(std::memory_order_acquire))
+    const uint64_t scanTarget = requestedScanSeq.load(std::memory_order_acquire);
+    const uint64_t completed = completedScanSeq.load(std::memory_order_relaxed);
+    if (scanTarget > completed)
     {
-        const DWORD waitResult = WaitForMultipleObjects(3, handles, FALSE, INFINITE);
-
-        if (waitResult == WAIT_OBJECT_0 + 1)
-        {
-            break;
-        }
-
-        if (waitResult == WAIT_OBJECT_0 + 2)
-        {
-            const uint64_t scanTarget = requestedScanSeq.load(std::memory_order_acquire);
-            scanAllFiles();
-            completedScanSeq.store(scanTarget, std::memory_order_release);
-            completedScanSeq.notify_all();
-            continue;
-        }
-
-        if (waitResult == WAIT_OBJECT_0 && readPending)
-        {
-            DWORD bytesTransferred = 0;
-            if (GetOverlappedResult(dirHandle, &overlapped, &bytesTransferred, FALSE) && bytesTransferred > 0)
-            {
-                drainAcks();
-
-                DWORD offset = 0;
-                for (;;)
-                {
-                    const auto* info = reinterpret_cast<const FILE_NOTIFY_INFORMATION*>(buffer.data() + offset);
-                    if (info->Action != FILE_ACTION_REMOVED && info->Action != FILE_ACTION_RENAMED_OLD_NAME)
-                    {
-                        const std::wstring wideRel{ info->FileName, info->FileNameLength / sizeof(WCHAR) };
-                        const std::filesystem::path fullPath = assetsRoot / wideRel;
-                        const std::string relPath = std::filesystem::path{ wideRel }.generic_string();
-                        inspectFile(fullPath, relPath);
-                    }
-
-                    if (info->NextEntryOffset == 0)
-                    {
-                        break;
-                    }
-                    offset += info->NextEntryOffset;
-                }
-            }
-
-            readPending = issueRead();
-        }
+        handleExplicitRescan();
+        return;
     }
 
-    if (readPending)
+    if (!pendingDirty)
     {
-        CancelIoEx(dirHandle, &overlapped);
-        DWORD ignored = 0;
-        GetOverlappedResult(dirHandle, &overlapped, &ignored, TRUE);
+        return;
     }
 
-    CloseHandle(ioEvent);
-    CloseHandle(dirHandle);
-#else
-    while (!stopRequested.load(std::memory_order_acquire))
+    const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
+    if (isGitIndexLockPresent())
     {
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        lastEventTime = now;
+        return;
     }
-#endif
+
+    if ((now - lastEventTime) < std::chrono::milliseconds(quietWindowMs))
+    {
+        return;
+    }
+
+    pendingDirty = false;
+    scanAllFiles();
 }
 } // namespace vy

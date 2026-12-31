@@ -1,15 +1,24 @@
 #include "verity/EpochReclaimer.hpp"
-#include <algorithm>
+#include <atomic>
 #include <cassert>
+#include <cstddef>
+#include <cstdint>
 
 namespace vy
 {
 EpochReclaimer::~EpochReclaimer()
 {
-    for (const ReaderSlot& slot : slots)
+    const SlotBlock* block = &headBlock;
+
+    while (block != nullptr)
     {
-        assert(slot.ActiveEpoch.load(std::memory_order_acquire) == k_InactiveEpoch);
-        assert(!slot.Claimed.load(std::memory_order_acquire));
+        for (const ReaderSlot& slot : block->Slots)
+        {
+            assert(slot.ActiveEpoch.load(std::memory_order_acquire) == k_InactiveEpoch);
+            assert(!slot.Claimed.load(std::memory_order_acquire));
+        }
+
+        block = block->Next.load(std::memory_order_relaxed);
     }
 
     for (const RetiredEntry& entry : retired)
@@ -21,46 +30,77 @@ EpochReclaimer::~EpochReclaimer()
     }
 
     retired.clear();
-}
 
-int32_t EpochReclaimer::AcquireSlot() noexcept
-{
-    for (int32_t index = 0; index < k_MaxEpochReaders; ++index)
+    SlotBlock* heapBlock = headBlock.Next.load(std::memory_order_relaxed);
+
+    while (heapBlock != nullptr)
     {
-        bool expected = false;
-
-        if (slots[static_cast<size_t>(index)].Claimed.compare_exchange_strong(
-                expected,
-                true,
-                std::memory_order_acq_rel,
-                std::memory_order_relaxed))
-        {
-            return index;
-        }
+        SlotBlock* next = heapBlock->Next.load(std::memory_order_relaxed);
+        delete heapBlock;
+        heapBlock = next;
     }
 
-    assert(false && "EpochReclaimer: all reader slots are exhausted");
-    return -1;
+    headBlock.Next.store(nullptr, std::memory_order_relaxed);
 }
 
-void EpochReclaimer::ReleaseSlot(int32_t slot_index) noexcept
+ReaderSlot* EpochReclaimer::AcquireSlot() noexcept
 {
-    assert(slot_index >= 0 && slot_index < k_MaxEpochReaders);
-    ReaderSlot& slot = slots[static_cast<size_t>(slot_index)];
-    slot.ActiveEpoch.store(k_InactiveEpoch, std::memory_order_release);
-    slot.Claimed.store(false, std::memory_order_release);
+    SlotBlock* block = &headBlock;
+
+    while (true)
+    {
+        for (ReaderSlot& slot : block->Slots)
+        {
+            bool expected = false;
+
+            if (slot.Claimed.compare_exchange_strong(
+                    expected,
+                    true,
+                    std::memory_order_acq_rel,
+                    std::memory_order_relaxed))
+            {
+                return &slot;
+            }
+        }
+
+        SlotBlock* next = block->Next.load(std::memory_order_acquire);
+
+        if (next == nullptr)
+        {
+            SlotBlock* fresh = new SlotBlock{};
+            fresh->Slots[0].Claimed.store(true, std::memory_order_relaxed);
+            SlotBlock* expectedNull = nullptr;
+
+            if (block->Next.compare_exchange_strong(
+                    expectedNull,
+                    fresh,
+                    std::memory_order_acq_rel,
+                    std::memory_order_acquire))
+            {
+                return &fresh->Slots[0];
+            }
+
+            delete fresh;
+            block = expectedNull;
+        }
+        else
+        {
+            block = next;
+        }
+    }
 }
 
-void EpochReclaimer::PinEpoch(int32_t slot_index, uint64_t epoch) noexcept
+void EpochReclaimer::ReleaseSlot(ReaderSlot* slot) noexcept
 {
-    assert(slot_index >= 0 && slot_index < k_MaxEpochReaders);
-    slots[static_cast<size_t>(slot_index)].ActiveEpoch.store(epoch, std::memory_order_seq_cst);
+    assert(slot != nullptr);
+    slot->ActiveEpoch.store(k_InactiveEpoch, std::memory_order_release);
+    slot->Claimed.store(false, std::memory_order_release);
 }
 
-void EpochReclaimer::UnpinEpoch(int32_t slot_index) noexcept
+void EpochReclaimer::PinEpoch(ReaderSlot* slot, uint64_t epoch) noexcept
 {
-    assert(slot_index >= 0 && slot_index < k_MaxEpochReaders);
-    slots[static_cast<size_t>(slot_index)].ActiveEpoch.store(k_InactiveEpoch, std::memory_order_release);
+    assert(slot != nullptr);
+    slot->ActiveEpoch.store(epoch, std::memory_order_seq_cst);
 }
 
 void EpochReclaimer::Retire(uint64_t retired_at_epoch, void* object, void (*destroy)(void*) noexcept)
@@ -81,15 +121,21 @@ void EpochReclaimer::Retire(uint64_t retired_at_epoch, void* object, void (*dest
 uint64_t EpochReclaimer::MinActiveEpoch() const noexcept
 {
     uint64_t minEpoch = k_InactiveEpoch;
+    const SlotBlock* block = &headBlock;
 
-    for (const ReaderSlot& slot : slots)
+    while (block != nullptr)
     {
-        const uint64_t epoch = slot.ActiveEpoch.load(std::memory_order_seq_cst);
-
-        if (epoch < minEpoch)
+        for (const ReaderSlot& slot : block->Slots)
         {
-            minEpoch = epoch;
+            const uint64_t epoch = slot.ActiveEpoch.load(std::memory_order_seq_cst);
+
+            if (epoch < minEpoch)
+            {
+                minEpoch = epoch;
+            }
         }
+
+        block = block->Next.load(std::memory_order_acquire);
     }
 
     return minEpoch;

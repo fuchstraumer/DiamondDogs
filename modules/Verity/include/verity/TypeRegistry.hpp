@@ -36,6 +36,8 @@ struct TypeRegistrationSpec
     std::string ShortType;
     int32_t SchemaVersion{ 1 };
     StorageKind Storage{ StorageKind::Invalid };
+    bool AllowPrototype{ true };
+    std::vector<std::string> NonCookObjectFields;
     std::vector<JsonMigrationStep> Migrations;
     TypeValidatorFn Validator{ nullptr };
 };
@@ -47,6 +49,8 @@ struct RegisteredType
     int32_t SchemaVersion{ 0 };
     uint64_t SchemaHash{ 0 };
     StorageKind Storage{ StorageKind::Invalid };
+    bool AllowPrototype{ true };
+    std::vector<std::string> NonCookObjectFields;
     const foundation::reflect::TypeInfo* TypeInfo{ nullptr };
     std::vector<JsonMigrationStep> Migrations;
     TypeValidatorFn Validator{ nullptr };
@@ -74,6 +78,8 @@ public:
         entry.SchemaVersion = spec.SchemaVersion;
         entry.SchemaHash = ExpectedSchemaHash;
         entry.Storage = spec.Storage;
+        entry.AllowPrototype = spec.AllowPrototype;
+        entry.NonCookObjectFields = std::move(spec.NonCookObjectFields);
         entry.TypeInfo = &foundation::reflect::GetTypeInfo<T>();
         entry.Migrations = std::move(spec.Migrations);
         entry.Validator = spec.Validator;
