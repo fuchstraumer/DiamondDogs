@@ -1,10 +1,13 @@
 set(PLANET_CONTINUUM_TEST_SOURCES
+    test_belt_gaps.cpp
     test_cell_split.cpp
     test_checkpoint.cpp
+    test_controls.cpp
     test_flood.cpp
     test_lava.cpp
     test_mantle_schedule.cpp
     test_marker_split.cpp
+    test_plate_drift.cpp
     test_rivers.cpp
     test_timeline.cpp
     test_volcanoes.cpp

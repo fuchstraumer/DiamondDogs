@@ -22,6 +22,7 @@ namespace continuum::sphere::detail
         {
             pass.Shader("ContinuumSphere", "MantleDriveCS");
             pass.BindByName(sc::MantleDriveCS::Bindings);
+            pass.BindFrameStart("ThicknessIn", ThicknessKey);
             pass.Params(MantleDrivePushKey);
             pass.DispatchThreads(cfg.CellCount, 1, 1);
         });

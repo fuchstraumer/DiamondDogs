@@ -31,7 +31,62 @@ one of 2026-12-22 noon: `build/planetgen_captures/premerge_backup/`). Shared thr
 
 Older checkpoints are in `docs/planetgen-agent-opus-log.md`, newest first. Search it when you need a decision or a number; do not read all of it.
 
-### NEXT: finish the tectonics core (plan of 2026-12-30, she has not said yes to its steps)
+### START HERE: controls built (2026-12-30, 21:40)
+
+- **Done:** Land, Relief, Patchwork, Volcanoes in the planet file (`Controls`), card C-MANTLE-17, table in the continuum README. 60 unit tests, 27/27 physics tests (run on `bin/honest1`; since then only the Volcanoes ends changed), old recipes the same bits. `bin/controls2` = the tree. Sheets `build/planetgen_captures/runs/controls/sheet_land.png`, `sheet_relief.png`, `sheet_patchwork.png`, `sheet_volcanoes2.png`. Waits for her eye.
+- **Verity touched:** the planet descriptor is schema version 2 there (hash and a migration in `VerityAssets.cpp`, a test); 110 Verity tests pass. A climate or erosion program built before this refuses new planets (unknown field `Controls`): build it again.
+- **Finish line step 1 done:** honest colours in the program's own sheets (`Visual.slang`), `honest_v01.png`. Waits for her eye.
+- **Open, new: 1 seed in 100 does not solve** (C-MG-12). The cuts between blocks at the start cause it, not v2's stiff crust. The run stops with a message. Opus's pick for the next step: find the piece of the map (seed 4478, order 6, step 1), then one small fix. Then step 3, wear.
+- **KEEP `build/planetgen_captures/keep/7177`, never delete or change:** seed 7177 at Land 1 and at Relief 1. Her words: "there's something i like happening on that planet. we'll return to it, some time from now." Runs, program, planet files and all settings as flags are there.
+- **Git:** nothing committed or staged by Opus. The index held her rift trials, so her "if there are NO staged changes, stage" did not apply. The unstaged work from before the controls is saved in `build/planetgen_captures/snapshots/` (a patch and the new files).
+- **Not done:** MSVC, order 8, resume with drift on. Dryness waits for the wear fix.
+
+### Before: her decisions of 2026-12-30, night
+
+She chose **v2** ("Let's mark down v2, compact and reinit, then build those controls and start knocking roadmap items down"). She had a headache: short messages, one question at a time, Opus carries the small choices.
+
+**The middle recipe (every control at 0.5) = v2.** `rifted_plateau` of `bin/family/planets_next.json`, then:
+
+| Part | Settings |
+|---|---|
+| Start | `--start-thick-spread-km=2 --water-oceans=0.7` |
+| Seams | `--voronoi-cratons=40 --voronoi-belt-km=560 --voronoi-belt-share=0.4 --voronoi-belt-spread=2.5 --voronoi-belt-gaps=0.4 --start-warp-amp=0.6` |
+| Mantle | `--drive-speed=1.8 --drive-wave-my=100` (cells 10, not the uneven drive) |
+| Crust | `--argand=0.25 --trait-span=4` |
+| Volcanoes, waves | `--arc-groups=1 --hotspot-groups=1 --wave-wear=1` |
+
+Runs: `build/planetgen_captures/runs/controls/drive_stiff_<seed>`. Cost: 2.3 times the solver work of before; she was told.
+
+**Plate drift** stays in the tree, off (`--plate-drift=0`); decide at the freeze whether to remove it.
+
+**Mountain noodles, settled:** single ridges are not longer than on Earth; we had too few and too smooth ones. Broken, wandering seams plus the fast mantle and stiff crust: ridges 67 to 96 (Earth 75), high land 10 % (Earth 10). The smooth tube look that is left is work for erosion and amplification. No more tectonics work on it.
+
+**Next, in this order:**
+1. **The table again, short.** The numbers in `planetgen-dials.md` were measured round the OLD middle. Land and Patchwork can keep their ends as a start. Relief cannot: its high end (mantle speed 1.1) is now below the middle (1.8; the option ends at 2.0), so it needs new ends, for example more on river wear. Measure the ends round v2 at order 6 (`tools/control_ends.py` as a pattern).
+2. **Build Land, Relief, Patchwork, Volcanoes** in the planet file. A direct setting wins; no controls = the same bits.
+3. **Dryness later:** its dry end needs the wear fix (finish line, step 3).
+4. **One sheet per control:** low, middle, high on 3 seeds.
+5. Then the finish line from step 1 (honest colours), step 3 (wear), and so on.
+
+**Open, not now:** too much land in one continent (78 % against 54); faster rifts helped little, cause not known. Not done for the new code: resume with drift on, MSVC, order 8.
+
+### NEXT: build the five controls (her yes, 2026-12-30, evening)
+
+Her words: "build those dials as abstract wrappers over all our sim details. We'll of course leave the sim details as tweakable long term, but hopefully most *people* and even most agents besides yourself will just see the five controls / categories." And: each tweak should do something "correct" to the eye over the span of the controls, or fix a problem that all of them share.
+
+- **Read first:** `docs/planetgen-dials.md` (the proposal and the measurements), `docs/planetgen-finish-line.md` (the plan to the lock), `applications/PlanetGen/descriptor/README.md` (where the controls go: the planet file).
+- **The controls:** Land, Dryness, Relief, Patchwork, Volcanoes, each 0 to 1, 0.5 = earthlike, plus seed and age. A table turns them into the settings of today. An option on the command line wins over a control. The simulation does not change; a recipe without controls gives the same bits.
+- **0.5 on all of them =** the earthlike recipe: `rifted_plateau` of `bin/family/planets_next.json` with `--start-thick-spread-km=2 --water-oceans=0.7`, rifts A+B (default now), belt share 0.4 (Opus's pick, she likes 0.8 and 0.4 both), and arc groups, hotspot groups, wave wear at 1 (still trials, off by default).
+- **Check of each control:** low, middle, high on 3 seeds (`tools/response.py` as a pattern); it moves its own measure and leaves the others within the spread of the seeds. A control that cannot is cut. Not measured yet: a measure for volcanoes (arc rate and hotspots move none of the eight measures), Dryness at a constant land share, two settings at once.
+- **Table made and shown (2026-12-30, 17:00), waits for her OK; no code:** end of `docs/planetgen-dials.md`. Three controls work, Volcanoes is weak, the dry end of Dryness needs the wear fix first. Belt gaps are built as a trial (off; card C-MANTLE-14, `bin/gaps1` = the tree, 52 unit tests, 27/27). **She took all three (wandering 0.6, gaps 0.4, uneven widths 2.5) with 40 blocks as the middle of Patchwork.** Her mantle test is done (card C-MANTLE-15): our surface moves at a third of Earth's speed. **Plate drift built as a trial (off; card C-MANTLE-16, `bin/drift1` = the tree, 55 unit tests, 27/27).** It works, but stiffer crust (`--argand=0.25 --trait-span=4`) with the fast mantle (1.8, waves 100 My) does the same without code. She chose fast + stiff as the middle recipe ("START HERE" above). Pictures `runs/controls/drift_v01234.png`, `drift_more_seeds.png`, `break_v0123.png`; tools `drive_runs.py`, `drive_table.py`, `one_continent.py`.
+- **First step:** show her the table (control to settings, with numbers) before the code; she designs and likes to.
+- **State of the tree:** `bin/rifts1` = the tree. Staged by her: the rift trials (their HISTORY cards still say "Trial, off"). Unstaged, Opus: no trenches on dry land (C-ARC-05, C27), A+B as defaults, docs. 51 unit tests, 27/27 physics tests. Not done: MSVC, order 8, physics tests for the rift dials.
+- **Known now:** a change of any setting also deals a new map, so judge whole columns of seeds. Our 8 earthlike seeds match Earth in land, largest piece, number of pieces, narrow land and coast (`runs/review/FINDINGS.md`). What gives us away is texture: sea floor, coasts, ridges; that is work for later passes. Reviewers: `C:\SoftwareDev\relief_maps`, answers in `runs/review/answers`.
+- **Honest maps** (colours to 8 km, light from the side): `tools/review_pack.py`; use them for every picture. The program's own sheets are still white above 4.5 km (step 1 of the finish line).
+
+### Before: finish the tectonics core (plan of 2026-12-30, she has not said yes to its steps)
+
+**Newer plan, a draft that waits for her yes: `docs/planetgen-finish-line.md`.** It replaces the six steps below. The weight of the water is in the backlog (her word). Peaks: `runs/seeds/ropes.png`, `tools/ropes.py`.
 
 Her words: "I need an easy win. So, let's plan on polishing things up, cleaning up our few remaining repeatable less-than-pretty shapes, and then just trying to focus on polishing and shoring up the tectonics core so we can wrap it up nicely in verity and cc soonish." She is tired today: small steps, pictures, no new big physics.
 
@@ -48,6 +103,16 @@ Her words: "I need an easy win. So, let's plan on polishing things up, cleaning 
 4. Settle the defaults in one go: arc groups, hotspot groups, wave wear, stiff plates, weak start, crack line. Remove dials that nobody uses.
 5. Shore up: physics tests for the rift dials, whole history at order 8, MSVC, time per step, README.
 6. Pick the planets from seeds, remake once, freeze, hand over to Verity and `cc`.
+
+**Step 1 done (2026-12-30), no code changed; waits for her picks:** `tools/seeds.py <bin> earth|sweep|high:<crust>:<water>|cuts`, runs and sheets in `runs/seeds/`.
+- `earthlike_8_seeds.png` (seeds 1 to 8 = 1948273, 11, 202, 3033, 40404, 55055, 606, 7177): land 26 to 33 %, crust under the sea 13 to 32 %.
+- High land, a step to arid planets (her idea): `try_sweep.png` (crust 0.6 to 0.9, water 0.7 and 0.35), `high_land_8_seeds.png` (crust 0.80, water 0.35, same seeds): land 50 to 56 %; the old record was 39.5 % (146 older runs with the most crust or least water). She likes sweep 7 and 8 (crust 0.80 and 0.90, water 0.35).
+- **Sweep run 5 (`sweep_0.60_0.35`) is broken; she wants it kept for debugging.** Thin blue cuts in the land: crust under `k_OceanMarginKm` (20 km) becomes ocean crust and drops, also inland. Usually the sea covers ground before it is that thin; here the sea is at -3.42 km and 20 km crust stands at -2.75, so wear cuts through dry land to the switch. Wet share 2 % at 20 to 21 km, 27 % at 19 to 20. No wear: gone. No valleys: fewer, not gone. Picture `run5_cuts.png`. Mean crust thickness fell 21.4 to 9.4 km (earthlike 16.3 to 14.5).
+- **Run 5 fixed (her go, 2026-12-30), unstaged:** the cuts were trenches on dry land. Card C-ARC-05, test C27, `bin/trench1` = the tree, runs `runs/seeds/t1_*`, pictures `run5_fixed.png`, `fix_other_planets.png`. 51 unit tests, 27/27 physics tests. Not done: MSVC, order 8. The strong crust loss of run 5 is wear and stays.
+- **Her question, open: sea and floor depth from volumes.** Done long ago: sea level from the exact water volume (C-SURF-05). Not done: the weight of the water; the floor depth law has Earth's water in it. Guess with `tools/water_load.py`: floor rises 0.3 to 0.4 km, sea 0.15 to 0.3 km, land falls 3 to 9 points. No new dial needed. She asked if it is worth it. My pick changed: no, not now. The water setting makes up for most of it, and the sea floor hardly shows from orbit. **Her answer: backlog.**
+- **Wear beside a low sea (she: "not like what we want"):** mean crust lost over 445 My: earthlike 11 %, high land (0.80, 0.35) 18 %, run 5 56 %. Wear does not know that a dry planet has less rain and weaker rivers. Same subject as step 2 below: do both there, not as a new item.
+- Bucket fill on the finished ground (`tools/dry_guess.py`, a guess): crust 0.80 or 0.90 with water 0.25 gives about 70 % dry land and stays above the switch.
+- `--wear=0` switches off all wear, rivers included. Water sets only the sea level: it does not change plate strength or speed.
 
 ### Before: lobate shapes (her yes, 2026-12-30)
 

@@ -9,6 +9,7 @@
 #include "SphereConstants.hpp"
 #include "SphereGraphCommon.hpp"
 #include "SphereMgGmres.hpp"
+#include "SpherePlateDrift.hpp"
 #include "SphereScene.hpp"
 #include "SphereTypes.hpp"
 #include <algorithm>
@@ -63,6 +64,7 @@ namespace continuum::sphere
             graph.Import(loom::BufferImportDeclaration{ .Key = SeaStateKey, .ByteSize = static_cast<int64_t>(sizeof(float)) * 4 });
             graph.Import(loom::BufferImportDeclaration{ .Key = ArcBudgetKey, .ByteSize = static_cast<int64_t>(sizeof(float)) * 16 });
             graph.Import(loom::BufferImportDeclaration{ .Key = MantleSourcesKey, .ByteSize = cfg.MantleSourceBytes });
+            graph.Import(loom::BufferImportDeclaration{ .Key = PlateTurnKey, .ByteSize = static_cast<int64_t>(k_PlateTurnCells * 4u * sizeof(float)) });
 
             graph.Import(loom::BufferImportDeclaration{ .Key = RockFamilyKey, .ByteSize = sizes.CellF1 * k_MarkerFamilyCount });
 

@@ -21,9 +21,13 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
 | C-MANTLE-08 | Mantle | Replaced | One lava height limit made flat blocks with walls → limit from rock strength and gravity, falling to the footprint edge; frequency dial | `k_LavaStrengthPa`, `--hotspot-frequency`, C17 |
 | C-MANTLE-09 | Rock | Added | One density and one flow viscosity for all crust → basaltic share per craton from the seed sets height, spreading and flow | `Sphere.Mafic`, `--province-spread`, `--rock-density-contrast`, `--rock-flow-contrast`, C18 |
 | C-MANTLE-10 | Mantle | Replaced | Flood basalts were ovals of one size on flat land → six flows from cracks along weak crust, many sizes | `SphereLava.cpp`, `FloodLavaTest` |
-| C-MANTLE-11 | Rifts | Trial, off | Rift ends open slower than the middle, so seas are ovals → two stiff plates about one pole; better at two sites, worse at one | `--rift-plates`, `SpeedOfPlates` |
-| C-MANTLE-12 | Rifts | Trial, off | Rifts started in stiff crust and stayed 1,000 km stubs → heat is weighed against stiffness; 18 of 19 rifts open, was 12 of 19 | `--rift-weak-start`, `MeanLandStiffness` |
-| C-MANTLE-13 | Rifts | Trial, off | A weak crack along a new rift: hardly changes the coast; strings stay | `--rift-crack`, `CrackAt` |
+| C-MANTLE-11 | Rifts | Default 1 | Rift ends open slower than the middle, so seas are ovals → two stiff plates about one pole; better at two sites, worse at one | `--rift-plates`, `SpeedOfPlates` |
+| C-MANTLE-12 | Rifts | Default 0.25 | Rifts started in stiff crust and stayed 1,000 km stubs → heat is weighed against stiffness; 18 of 19 rifts open, was 12 of 19 | `--rift-weak-start`, `MeanLandStiffness` |
+| C-MANTLE-13 | Rifts | Default 0.9 | A weak crack along a new rift: hardly changes the coast; strings stay | `--rift-crack`, `CrackAt` |
+| C-MANTLE-14 | Trait | Trial, off | Weak belts are soft from end to end → welded gaps along them; alone no change beyond chance, with wandering and uneven belts a few more separate ridges | `--voronoi-belt-gaps`, `FindBeltStrength`, `BeltGapTest` |
+| C-MANTLE-15 | Drive | Measured | Our surface moves at a third of the speed of Earth's plates, in smaller patterns with less sideways motion; more speed alone gives three times too much high land, an uneven drive gives more and shorter pieces | `--drive-speed`, `--drive-strength-jitter`, `--drive-segment-deg`, `--drive-wave-my` |
+| C-MANTLE-16 | Drive | Trial, off | A continent takes part of the drive as one stiff plate, so that a fast mantle carries and does not crush it; stiffer crust does the same with settings of today | `--plate-drift`, `SpherePlateDrift.cpp`, `--argand`, `--trait-span`, `PlateDriftTest` |
+| C-MANTLE-17 | Controls | Added | Sixty-eight settings → four controls (Land, Relief, Patchwork, Volcanoes) round the earthlike recipe; Relief is river wear alone; the number of lava floods deals a new map, so Volcanoes sets their size | `SphereControls.cpp`, `Controls`, `--river-wear`, `--lip-scale`, `ControlsTests` |
 | C-ROCK-01 | Rock | Trial, off | Granite makes its own heat → thick granitic crust stays warm and its highlands get smoother | `--rock-heat-contrast`, `UpdateEdotCS`, C15 |
 | C-ROCK-02 | Rock | Trial, off | Deep basalt turns heavy: weight alone gave 426 km of crust, so the root breaks off and sinks; lava mountains shrink | `--deep-basalt-contrast`, `ForearcSinkCS`, C18, C19 |
 | C-ROCK-03 | Rock | Fixed | Sediment took the rock under it, so basins on basalt turned into heavy plugs 360 to 2,300 km thick at orders 8 and 9 → sediment is like the rock under it, at most average | `DenudeDepositCS`, `ForearcSinkCS`, C20 |
@@ -57,7 +61,9 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
 | C-MG-10 | Multigrid | Measured | Prototypes: GMRES(16) needs 18% fewer V-cycles on usual steps and half on hard ones; a symmetric finite element matrix saves none | `gmres_proto.py`, `fe_proto.py` |
 | C-ARC-03 | Arcs | Default 0.3 | Seas behind arcs were shallow → weight of the sinking plate against mantle drag pulls the trench and splits the margin | `--slab-pull`, `Sphere.Slab`, `SlabStepCS`, C25 |
 | C-ARC-04 | Sea floor | Replaced | Ridge crests were flat lobes up to 860 km wide → a ridge opens on its line, new floor fills the room | `Sphere.FloorFlow`, `RidgeOnItsLine`, `OceanStepCS`, C26 |
+| C-ARC-05 | Trenches | Fixed | On planets with a low sea, worn land under 20 km of crust got trenches far from any sea → a plate sinks only at ground under the sea | `IsSeaFloor`, `OceanStepCS`, `SlabStepCS`, C27 |
 | C-MG-11 | Multigrid | Fixed | BiCGStab → flexible GMRES(16) with a check of the true residual, and `float2` vectors in the V-cycle: 22 to 27% fewer V-cycles, hardest solves 44–50 → 31–32 | `SphereMgGmres.cpp`, `Gmres.slang`, `MgXMid` |
+| C-MG-12 | Solver | Open | 1 seed in 100 fails in the first steps: cuts between blocks at the start, not the stiff crust; stiff crust makes hard solves harder (80 → 304 of 400 V-cycles); 32 GMRES directions do not cure it | `--start-craton-isolation`, `--argand`, `--trait-span`, `k_GmresSize` |
 | C-PERF-01 | Perf | Measured | GPU idle 29% of an order 8 run: CPU work in `SlowProcesses` runs alone (76 ms every 2.3 steps) | `SphereRunner.cpp`, `SlowProcesses` |
 | C-PERF-02 | Perf | Fixed | Bending and crust flow read edge tables from DRAM → `CellNbrs`, idle cells skipped, first V-cycle sweep without matrix: 122 → 90 ms/step | `FlexureStepCS`, `ChannelStepCS`, `GalFirstSweepCS`, `BicgUpdateXRDot2CS` |
 | C-PERF-03 | Perf | Fixed | CPU work of `SlowProcesses` on a side thread, applied one update later: 91 → 56 ms/step | `SphereSurfaceUpdate.cpp`, `SideThread`, `--surface-delay` |
@@ -187,26 +193,100 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
 - **Limits:** less lava in total (about a third per eruption). Small provinces on flat ground are only a few cells wide and stay roundish.
 - **Tests:** `FloodLavaTest` (volume, mountains, no disc, next order, sizes).
 
-### [C-MANTLE-11] Rifts That Push Two Stiff Plates (`Trial, off` · 2026-12-30)
+### [C-MANTLE-11] Rifts That Push Two Stiff Plates (`Default 1` · 2026-12-30)
 - **Symptom:** Rift seas are ovals, and rifts leave thin strings of land.
 - **Cause, from the kernel alone:** the push away from each point of the line opens the ends of a 5,500 km rift at 60 to 75 % of the speed of its middle. Two plates about one pole: 90 to 100 %.
 - **Order 7, four planets, dial 0 / 1:** Long Coasts 127 My: straight matching coasts in place of a round one and a horn. Rifted Plateau 196 My: one string less. Rifted Plateau 86 My: the coast gets rounder, cause not known. Whole planets change little: crust in strings under 300 km wide 2.6 / 2.6, 3.7 / 3.9, 19.6 / 19.4, 5.6 / 5.8 %; land -0.4 to +1.6 points.
 - **Not touched by it:** 8 of 14 rifts on two of the planets start in stiff crust (0.85), stay 1,000 km long and do not open.
 - **Checks:** dial 0 = old bits; resume bit for bit. No physics test yet. Checkpoint version 7 (two more fields per mantle source).
 
-### [C-MANTLE-12] Rifts That Start in Weak Crust (`Trial, off` · 2026-12-30)
+### [C-MANTLE-12] Rifts That Start in Weak Crust (`Default 0.25` · 2026-12-30)
 - **Symptom:** The hottest coarse cell always won. Many rifts started in a craton (stiffness 0.85), stopped after 500 km on each side, did not open, and blocked the next one for 55 My.
 - **Law:** a rift starts where heat minus dial times the mean stiffness of the coarse cell is highest, once that passes `--heat-threshold`.
 - **Order 7, four planets, `--rift-plates=1`, dial 0 / 0.25 / 0.5:** rifts that open a sea 12 of 19 / 18 of 19 / 22 of 24 (sea gains 15 % of the 1,000 km around the start in 100 My); shorter than 2,000 km 9 / 4 / 9. At 0.5 the first rift comes at 26 to 33 My as a 600 km cut: too early. At 0.25 the first comes at 50 to 70 My, was 80 to 130.
 - **Cost at 0.25:** land over 3 km falls on Long Coasts (2.1 to 1.5 %) and Volcanic Chains (1.9 to 1.3 %), Inland Sea 4.4 to 3.5 %; Rifted Plateau is the same. One history each, so part of this is chance.
 - **Checks:** dial 0 = old bits. No physics test yet. From order 5 on; at order 4 the dial does nothing.
 
-### [C-MANTLE-13] A Weak Crack Along a New Rift (`Trial, off` · 2026-12-30)
+### [C-MANTLE-13] A Weak Crack Along a New Rift (`Default 0.9` · 2026-12-30)
 - **Idea:** crust snaps along a line that is weak from the start, so thin strings do not form. In the first 1 My of a rift, crust within 75 km of its line gets damage D = dial. 0.9 stays past full weakening (0.45) for the 40 My that the push needs to grow.
 - **Order 7, `--rift-plates=1`, dial 0 / 0.9:** the same rifts give nearly the same coasts. Inland Sea 137 My breaks through to the ocean, was a closed sea. Strings 2.6 / 2.8, 3.9 / 3.7, 19.4 / 19.8, 5.8 / 5.9 % of the crust. Craton stubs stay shut. The crack is there: cells with D over 0.45 go from 0 to 80, 7 to 176 and 60 to 235.
 - **Why little (guess):** those rifts run through weak crust already, so the damage from stretching finds the line without help.
 - **With C-MANTLE-12 at 0.25:** 19 of 19 rifts open.
+- **Default for all three cards (the author, 2026-12-30):** by eye on 8 earthlike seeds at order 7; a continent shaped like a ring opens, and the rifts do not look alike. Mean of 8 seeds, before / after: land 29.8 / 29.9 %, pieces over 1 % of the planet 4.2 / 4.2, inland ground over 1.5 km 22 / 19 %. The crack alone changes no mean beyond chance. 27 of 27 physics tests with the new defaults. **Undo:** the three dials at 0.
 - **Checks for both cards:** both dials 0 = old bits; resume bit for bit with both on; 0 of 16 nudges fail to 80 My; at most 32 V-cycles, CFL at most 0.32; 26 of 26 physics tests with the dials off; no validation messages. Checkpoint version 8, mantle source stride 8.
+
+### [C-MANTLE-14] Welded Gaps in the Weak Belts (`Trial, off by default` · 2026-12-30)
+- **Symbols / Files:** `--voronoi-belt-gaps` (share of the belts' length, 0 = off), `FindBeltStrength`, `k_BeltGapsPerCraton`, `k_BeltGapRamp`, `test_belt_gaps.cpp`
+- **Idea (the author):** mountains form long streamers; let them start and stop. In a gap, a belt is as stiff as its cratons.
+- **Order 7, 6 seeds, 40 blocks, belts 560 km, share 0.4:** ridge = land 0.6 km above the mean within about 400 km. Wandering = `--start-warp-amp=0.6` (0.25 without).
+
+  | | Plain | Wandering | Gaps 0.4 | Both | Both + `--voronoi-belt-spread=2.5` | ETOPO1 |
+  |---|---|---|---|---|---|---|
+  | Mean ridge length (km) | 2145 | 2358 | 2051 | 1919 | 2306 | 3012 |
+  | Number of ridges | 63 | 63 | 62 | 62 | 67 | 75 |
+
+- **Reading:** single ridges are not longer than on Earth. Only the last version differs from plain by more than chance: more ridges (6, 5 and 5 of 6 seeds at cuts of 0.4, 0.6 and 0.8 km). At single places wandering splits one tube into offset pieces (seed 7177).
+- **Trap:** a cut at a fixed height (1.5 km) joins all ridges on one plateau into one range of 9,000 km, and shows no difference between versions. Only 13 to 22 % of those long ranges is soft crust: they are collisions of cratons, which belts do not steer.
+- **Checks:** dial 0 = old bits (37 fields); 52 unit tests; 27 of 27 physics tests. Not done: MSVC, order 8. **Undo:** the dial at 0.
+
+### [C-MANTLE-15] Our Drive Against the Plate Motion of Earth (`Measured` · 2026-12-30)
+- **Method:** surface velocity on 3,072 cells, net rotation removed. Earth: plate models of EarthByte, Merdith et al. 2021 (0 to 450 Ma) and Müller et al. 2019 (0 to 250 Ma). Before about 200 Ma the ocean plates of such models are mostly inferred. Ours: earthlike recipe, order 7, 6 seeds. Tools `earth_plates.py`, `plate_motion.py`, `drive_runs.py`.
+
+  | | Earth 0-450 | Earth 0-250 | Ours | Speed 1.8 | Speed 1.8, waves 100 My |
+  |---|---|---|---|---|---|
+  | Speed, all / continents (km/My) | 65 / 38 | 60 / 31 to 33 | 19 / 14 | 43 / 25 | 43 / 28 |
+  | Swing of the speed in time (%) | 26 | 20 | 9 to 15 | 11 | 10 |
+  | Share of motion in degrees 1 and 2 (%) | 59 | 63 | 50 | 47 | 47 |
+  | Toroidal share (%) | 28 | 19 to 22 | 7 to 12 | 7 | 8 |
+  | Time until half like itself (My) | 30 | 50 to 59 | 78 | 79 | 58 |
+
+- **Runs (6 seeds, seams of C-MANTLE-14 all on):**
+
+  | | Today (0.8, 200 My) | Uneven | Waves 110 | 16 cells | Speed 1.8 | Speed 1.8, waves 100 | Earth |
+  |---|---|---|---|---|---|---|---|
+  | Land over 2 km (%) | 8.4 | 11.3 | | | 30.3 | 30.0 | 10.4 |
+  | Highest (km) | 5.6 | 6.7 | | | 7.8 | 7.8 | 5.6 |
+  | Ridges (0.6 km cut) | 67 | 78 | 59 | 66 | 112 | 117 | 75 |
+  | Largest piece (% of land) | 61 | 74 | | | 75 | 77 | 54 |
+
+  Uneven = `--drive-strength-jitter=0.9 --drive-segment-deg=8 --drive-bend=0.4 --drive-time-jitter=0.8`; more ridges on 6 of 6 seeds; it also makes the flow 27 % faster.
+- **Reading:** twice the speed squeezes the continents three times as fast (0.09 to 0.25 % per My). Our drive only pushes together and apart under the continents. On Earth much of the motion carries continents along whole, and the sea floor takes up the closing. So speed needs a drift part of the drive, not a higher dial.
+
+### [C-MANTLE-16] Plate Drift (`Trial, off by default` · 2026-12-30)
+- **Symbols / Files:** `--plate-drift` (0 = off), `SolvePlateTurns`, `EvaluateCellFlow`, `Sphere.PlateTurn`, `MantleDriveCS`, `test_plate_drift.cpp`
+- **Law:** every slow update the CPU fits one rotation to the drive under each continent (least squares on order 4, spread through crust over 20 km thick by the reach of stiff crust). The drive on land is the mix `(1 - F) x drive + F x rotation`. The push of heat rifts is left out of the fit and stays whole.
+- **Order 7, 6 seeds, seams of C-MANTLE-14 all on.** Fast = speed 1.8, waves 100 My. Stiff = `--argand=0.25 --trait-span=4`. Uneven as in C-MANTLE-15.
+
+  | | Today | Fast | Fast, stiff | Fast, uneven, stiff | Fast, uneven, drift 0.8 | Earth |
+  |---|---|---|---|---|---|---|
+  | Land over 2 km (%) | 8.4 | 30.0 | 10.0 | 15.9 | 16.5 | 10.4 |
+  | Highest (km) | 5.6 | 7.8 | 6.6 | 6.9 | 6.1 | 5.6 |
+  | Ridges (0.6 km cut) | 67 | 117 | 96 | | 100 | 75 |
+  | Largest piece (% of land) | 61 | 77 | 78 | 84 | 91 | 54 |
+  | Speed of continents (km/My) | 14 | 28 | 25 | | 30 | 31 to 38 |
+  | Steps x V-cycles, of today | 1 | | 2.3 | 2.9 | 2.2 | |
+
+- **Reading:** drift works, but stiffer crust gives the same for the same mantle, without new code. Faster rifts (`--rift-speed=75`) part the one large continent little: 84 to 78 % (stiff), 91 to 84 % (drift), inside the spread of the seeds. With fast and stiff the largest piece rises and falls on 3 of 6 seeds (for example 71, 40, 86 %).
+- **Checks:** dial 0 = old bits (37 fields); 55 unit tests; 27 of 27 physics tests with the dial off; V-cycles at most 64 of 400. Not done: resume with the dial on, MSVC, order 8.
+- **Undo:** the dial at 0. To remove it: the two files, their test, and every line with `PlateDrift` or `PlateTurn`.
+
+### [C-MANTLE-17] Four Controls (`Added` · 2026-12-30)
+- **Symbols / Files:** `SphereControls.cpp` (`ApplyControls`, `WriteEarthlikeRecipe`), `Controls` in the planet file, `worlds/earthlike.json`, `test_controls.cpp`; tools `control_ends2.py`, `control_proof.py`, `control_bits.py`
+- **Order 7, 445 My, seeds 606, 55055 and 7177** (0 / 0.5 / 1; the middle is the same planet for all):
+
+  | | Land | Relief | Patchwork | Volcanoes |
+  |---|---|---|---|---|
+  | Land (%) | 21 / 34 / 49 | 28 / 34 / 35 | 32 / 34 / 32 | 35 / 34 / 34 |
+  | Land over 2 km (%) | 10 / 12 / 16 | 3 / 12 / 22 | 5 / 12 / 13 | 9 / 12 / 17 |
+  | Highest (km) | 5.6 / 6.6 / 7.9 | 4.2 / 6.6 / 8.0 | 5.4 / 6.6 / 6.8 | 6.2 / 6.6 / 6.9 |
+  | Crust under the sea (%) | 18 / 17 / 18 | 31 / 17 / 13 | 27 / 17 / 18 | 11 / 17 / 26 |
+  | Volcanic crust (km) | 1.9 / 2.1 / 1.8 | 2.0 / 2.1 / 2.1 | 1.9 / 2.1 / 2.1 | 0.9 / 2.1 / 4.5 |
+  | Volcanic islands | 18 / 17 / 15 | 26 / 17 / 15 | 21 / 17 / 18 | 8 / 17 / 33 |
+
+- **Relief:** mantle speed 0.8 to 1.2 at the low end moved the land share and the number of pieces too; river wear alone does not.
+- **Volcanoes, first try:** 0, 2 or 5 floods per wave. `BuildConvectionCells` draws the floods and the mantle cells from one stream, so another number of floods gave another planet.
+- **Patchwork:** 12 blocks stop the solver on seed 606 (C-MG-12), so the low end is 16.
+- **Bits:** no controls = as before, and every control at 0.5 = the earthlike recipe as flags (37 fields, order 6, 60 My).
 
 ### [C-ROCK-01] Radioactive Heat of Granite (`Trial, off by default` · 2026-12-27)
 - **Symbols / Files:** `UpdateEdotCS`, `RockHeatPerKm`, `k_GraniteOverBasaltHeatWPerM3`, `k_HeatShareFromBelow`, `--rock-heat-contrast`, C15
@@ -508,6 +588,15 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
 - **Limits:** the floor moves faster than the land beside a young ridge, so the floor at the coasts of a rift sea is younger than the sea. The outline of rift seas stays oval.
 - **Tests:** C26 (floor younger than 4 My / younger than 16 My: 0.18; the old law gives 0.55). C9 counted old land that had drifted onto a sea cell as new (126 cells, 44 % older than 12 My); it now follows the rock back. C20 needs 50 filled cells, was 100 (now 97).
 
+### [C-ARC-05] No Trenches on Dry Land (`Fixed` · 2026-12-30)
+- **Symptom:** thin blue cuts all over the land of a planet with 60 % continental crust and 0.35 oceans of water. They followed the river valleys.
+- **Cause:** crust of at most 20 km counted as sea floor. Here the sea is at -3.4 km, and crust of 20 km stands dry at -2.75 km. Worn valley floors got trenches up to 3.8 km deep, and the steps beside them wore faster.
+- **Fix:** `IsSeaFloor`: crust of at most 20 km whose ground, without its trench, lies under the sea. `OceanStepCS` and `SlabStepCS` ask it, so arcs, forearc loss and margin mud also stay at real coasts. No dial.
+- **Order 7, 445 My:** cuts that lie under the sea 45 to 9 %. Three normal planets: 0 to 2.6 % of their trenches stood on dry ground before; land changes by 0.3 to 0.9 points, V-cycles at most 32 as before.
+- **Rejected:** distance to thin ocean crust. Real trenches lie up to 350 km from it, half of the wrong ones less than 200 km.
+- **Limits:** a planet without water gets no trenches and no arcs. The crust that wear takes (mean 21.4 to 9.4 km here) is the same: that is the wear law beside a very low sea.
+- **Test:** C27; without the fix 31 % of the thin land away from the sea has a trench, with it 0.7 %.
+
 ### [C-ARC-01] Separate Volcanoes for Arcs and Hotspot Chains (`Trial, off by default` · 2026-12-28)
 - **Symbols / Files:** `--arc-groups`, `--hotspot-groups`, `SphereVolcanoes.*`, `VolcanoLavaIn`, `ArcStrengthAt`, `ArcGrowthAt`, `VolcanoMagmaHead`, `PrepCellsCS`, `test_volcanoes.cpp`, C21
 - **Symptom:** Arcs were smooth, symmetric ridges about 155 km wide; hotspots made one wide pile per pulse.
@@ -685,6 +774,27 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
 - **Time (RTX 5080, order 8 from 387 My, `tools/loop_time.py`):** whole step 40 to 43 ms before and after, because the GPU now waits for the side thread (39 ms of CPU work per step, 15 ms of waiting). With `--surface-delay=0`, Inland Sea 70 → 67 ms and Rifted plateau 75 → 68 ms; GMRES alone 72 and 71.
 - **Memory:** 16 + 16 kept vectors, about 200 MB at order 8.
 - **Trap:** `CopyBufferContents` copies the whole source, so a readback buffer needs the full size also for a few numbers.
+
+### [C-MG-12] One Seed in a Hundred Does Not Solve (`Open` · 2026-12-30)
+- **Symbols / Files:** `--argand`, `--trait-span`, `k_GmresSize`, `k_GmresMaxSteps`; tool `build/planetgen_captures/tools/seed_safety.py`
+- **Found by:** the low end of the control `Patchwork` with 12 blocks stopped at step 10 to 14 on seed 606 (residual inf). 16 blocks run.
+- **Most V-cycles on 24 seeds, first 10 My, order 6** (safety stop 400):
+
+  | Recipe (argand 0.25, span 4) | Argand 0.4 | Span 3.5 | Mantle speed 0.8 | Before (argand 0.6, span 3.5, speed 0.8) |
+  |---|---|---|---|---|
+  | 304 | 112 | 112 | 240 | 78 |
+
+- **Failures:** 1 of 100 seeds in the first 4 My (4478, at 0.25 My). One whole history (seed 202, 20 hotspots, 5 lava floods per wave) stopped at 182 My with residual 0.022 after 400.
+- **Where:** in the runs looked at, the hardest solves are steps 1 to 3, when the first strain rates arrive. The two whole failures inside a run (seed 606 with 12 blocks, seed 202) came later.
+- **Failures in the first 1 to 4 My, 100 seeds, order 6:**
+
+  | Earthlike recipe | Softer crust, slower mantle | The same with the old seams | Earthlike, isolation 0.2 | Earthlike, isolation 0 |
+  |---|---|---|---|---|
+  | 1 (4478) | 1 (4478) | 0 | 2 (3590, 3923) | 0 |
+
+- **Cause, as far as known:** the starting map. Seed 4478 solves at orders 5 and 7 and without `--start-craton-isolation`; softer crust, no belt gaps, no rivers and no small plateaus do not help it. Not tested: which piece of the map it is (guess: a small piece of crust that hangs on by a corner).
+- **Trial, reverted:** GMRES(32) in place of 16. Most V-cycles 304 → 192, and the 12-block seed of the 100 runs, but seed 4478 still fails. Not the cause.
+- **Effect:** a run that fails stops with a message; no wrong planet is written.
 
 ### [C-PERF-01] CPU and GPU Balance of a Step (`Measured` · 2026-12-28)
 - **Case:** Order 8, Inland Sea from 387 My, one run alone, all volcano and wave dials on: 116 ms/step (107 with them off; volcanoes +7, waves +1, rock +1).

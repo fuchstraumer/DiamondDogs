@@ -25,6 +25,11 @@ void PackMantleSourceRecords(std::span<const MantleSourceSpec> sources,
                                                              uint32_t seed,
                                                              const DriveShapeSpec& shape,
                                                              double planet_radius_km);
+// Returns the flow of the convection cells (km/My) at a time, without the push of heat rifts. The number of dirs is a multiple of 4.
+[[nodiscard]] std::vector<math::Double3> EvaluateCellFlow(std::span<const MantleSourceSpec> sources,
+                                                          double time_my,
+                                                          std::span<const math::Double3> dirs,
+                                                          double planet_radius_km);
 // Returns the largest drive speed over the run. Reads the packed source records of the scene.
 [[nodiscard]] double EvaluatePeakDrive(const SphereMeshData& mesh, const SphereSceneData& scene, double span_my);
 

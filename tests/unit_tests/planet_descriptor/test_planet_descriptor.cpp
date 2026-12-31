@@ -233,6 +233,23 @@ namespace
                        DescriptorIssueKind::OutOfRange, "Art.BiomeCount", { "6", "0 to 5" });
     }
 
+    TEST(DescriptorFileTests, ControlsAreOptionalAndGoFromZeroToOne)
+    {
+        ExpectOneIssue(R"("Controls": { "Relief": 1.5 })", DescriptorIssueKind::OutOfRange, "Controls.Relief", { "1.5", "0 to 1" });
+
+        const planet::DescriptorResult result = planet::ParsePlanetDescriptor(Document(R"("Controls": { "Land": 0.25, "Relief": null })"));
+        ASSERT_TRUE(result.Succeeded()) << Describe(result);
+        EXPECT_EQ(result.Descriptor.Controls.Land, 0.25);
+        EXPECT_FALSE(result.Descriptor.Controls.Relief.has_value());
+        EXPECT_TRUE(result.FileNames("Controls", "Land"));
+        EXPECT_FALSE(result.FileNames("Controls", "Volcanoes"));
+        EXPECT_FALSE(result.FileNames("Crust", "ContinentShare"));
+
+        planet::PlanetDescriptor world{};
+        world.Controls.Patchwork = -0.1;
+        EXPECT_EQ(planet::FindDescriptorIssues(world).size(), 1u);
+    }
+
     TEST(DescriptorFileTests, UnknownNamesAreRefused)
     {
         ExpectOneIssue(R"("Body": { "RadiusKm": 6371 })", DescriptorIssueKind::BadDocument, "Body.RadiusKm",
@@ -305,6 +322,7 @@ namespace
         world.Body.Radius = planet::Length{ 1.0 / 3.0, planet::LengthUnit::EarthRadius };
         world.Crust.Regime = planet::TectonicRegime::StagnantLid;
         world.Art.BiomeCount = 3;
+        world.Controls.Relief = 0.1 + 0.2;
 
         const std::string text = planet::WritePlanetDescriptor(world);
         const planet::DescriptorResult result = planet::ParsePlanetDescriptor(text);

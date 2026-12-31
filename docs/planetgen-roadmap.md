@@ -391,6 +391,8 @@ Measured on three frames of `runs/frozen/rifted_plateau/o8` (`tools/pack_probe.p
 - **Checkpoints** are large too (433 MB each at order 8); not measured.
 - **Fewer files by habit:** keep the last frames and one frame per 25 My of a test run; delete test runs when their numbers and pictures are in HISTORY.
 
+**Backlog, how plates behave on other planets (her word, 2026-12-30):** planets without water but with active plates, episodic lids, runaways, stagnant lids. Today a planet without water has no trenches and no arcs, because a plate sinks only at ground under the sea (HISTORY C-ARC-05). Water also does not change the strength of plates here.
+
 **Backlog, round basins inside old continents (Opus's idea, her yes, 2026-12-28):** the pockmarks of the first sediment fix on Restless (HISTORY C-ROCK-03) were a fault, but she found them interesting. Make a few on purpose: a rare dense intrusion deep under a craton, placed from the seed, so that one or two broad round basins per continent sink slowly and fill.
 - Model on Earth: the Michigan Basin; a dense body in the crust is one proposed cause. From memory: check it first.
 - What fits already: `Sphere.Mafic` sets the weight of a column, basins fill, the patch cut reads `basin_fill`. Size and depth should follow from the mass of the intrusion and the bending of the plate, not from kilometres.

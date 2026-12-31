@@ -1,9 +1,12 @@
 #include "SphereSurfaceUpdate.hpp"
+#include "MantleSources.hpp"
 #include "PatchTransforms.hpp"
 #include "SphereCheckpoint.hpp"
 #include "SphereConstants.hpp"
 #include "SphereFlood.hpp"
+#include "SpherePlateDrift.hpp"
 #include "SphereRifts.hpp"
+#include "SphereScene.hpp"
 #include "SphereRivers.hpp"
 #include "SphereSurface.hpp"
 #include "SphereTypes.hpp"
@@ -48,7 +51,8 @@ SurfaceUpdate::SurfaceUpdate(const SphereMeshData& mesh_data,
     waves{},
     rivers{},
     terraneIds{},
-    lowShare{}
+    lowShare{},
+    plateGrid{}
 {
     const size_t cells = static_cast<size_t>(mesh.CellCount);
     const bool hasMarkers = mesh.Order >= 3u;
@@ -67,6 +71,11 @@ SurfaceUpdate::SurfaceUpdate(const SphereMeshData& mesh_data,
     Map.ConnectedOcean.resize(cells);
     terraneIds.resize(cells);
     lowShare.resize(cells, 0.5f);
+
+    if (HasPlateDrift(options))
+    {
+        plateGrid = MakePlateDriftGrid(mesh.RadiusKm);
+    }
 }
 
 void SurfaceUpdate::SolveSurface(const SurfaceMoment& moment)
@@ -169,6 +178,7 @@ void SurfaceUpdate::RunSlowProcesses(const SurfaceMoment& moment)
     result.BasinTarget = Map.Basins.FillTargetKm;
     updateRivers(moment);
     updateRifts(moment);
+    updatePlateDrift(moment);
     result.IsThere = true;
 }
 
@@ -241,6 +251,18 @@ void SurfaceUpdate::updateRifts(const SurfaceMoment& moment)
     }
 
     host.Pending.NewSources = std::move(riftSources);
+}
+
+void SurfaceUpdate::updatePlateDrift(const SurfaceMoment& moment)
+{
+    if (!HasPlateDrift(options))
+    {
+        return;
+    }
+
+    const std::vector<math::Double3> push = EvaluateCellFlow(host.LiveSources, moment.TimeMy, plateGrid.Dirs, mesh.RadiusKm);
+    const std::vector<double> shares = ContinentShares(mesh, Fields.ThicknessKm);
+    SolvePlateTurns(plateGrid, shares, push, PlateReachKm(options), host.Pending.PlateTurn);
 }
 
 SideThread::SideThread() : work{}, thread{ [this] { run(); } }

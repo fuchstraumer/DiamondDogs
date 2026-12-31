@@ -32,6 +32,9 @@ static const float k_OldSeaFloorKm = -5.5f;
 // A crack is as wide as the crust and the stiff mantle below it are deep. It is cut once, before the crust can drift off the line.
 static const float k_CrackHalfWidthKm = 75.0f;
 static const float k_CrackMy = 1.0f;
+static const int k_PlateTurnOrder = 6;
+// Thinner crust is sea floor (Ocean.slang)
+static const float k_PlateCrustKm = 20.0f;
 
 internal float MantleEnvelope(float4 timing, float timeMy)
 {
@@ -143,6 +146,12 @@ internal float2 SpeedOfPlates(float2 angles, float facing)
     return clamp(angles * (facing * 2.0f / k_Pi), -1.0f, 1.0f);
 }
 
+internal uint PlateTurnCell(uint cell)
+{
+    const int levels = int(Uniforms.Order) - k_PlateTurnOrder;
+    return (levels >= 0) ? (cell >> uint(2 * levels)) : (cell << uint(-2 * levels));
+}
+
 [shader("compute")]
 [numthreads(256, 1, 1)]
 void MantleDriveCS(uint3 tid : SV_DispatchThreadID, uniform float timeMy, uniform float driveAlpha)
@@ -161,6 +170,7 @@ void MantleDriveCS(uint3 tid : SV_DispatchThreadID, uniform float timeMy, unifor
     float3 ridges = float3(0.0f, 0.0f, 0.0f);
     float2 riftAngles = float2(0.0f, 0.0f);
     float3 riftMiddle = float3(0.0f, 0.0f, 0.0f);
+    float3 riftPush = float3(0.0f, 0.0f, 0.0f);
     float crackStrain = 0.0f;
 
     for (uint s = 0u; s < Uniforms.MantleSourceCount; ++s)
@@ -224,6 +234,7 @@ void MantleDriveCS(uint3 tid : SV_DispatchThreadID, uniform float timeMy, unifor
 
         if (pushesPlates)
         {
+            riftPush += envelope * (-shape.y * toward + shape.z * around);
             riftAngles += AnglesOfLine(r, first, axis, shape.x);
             riftMiddle += first.xyz;
 
@@ -233,6 +244,7 @@ void MantleDriveCS(uint3 tid : SV_DispatchThreadID, uniform float timeMy, unifor
                 const float2 speed = SpeedOfPlates(riftAngles, 0.5f + 0.5f * dot(r, normalize(riftMiddle)));
                 const float3 turn = envelope * cross(plates.xyz, r);
                 drive += turn * speed.y;
+                riftPush += turn * speed.y;
                 ridges += turn * (speed.x - speed.y);
                 riftAngles = float2(0.0f, 0.0f);
                 riftMiddle = float3(0.0f, 0.0f, 0.0f);
@@ -244,6 +256,13 @@ void MantleDriveCS(uint3 tid : SV_DispatchThreadID, uniform float timeMy, unifor
     }
 
     FloorFlowOut[idx] = float4(ProjectTangent(drive + ridges, r), crackStrain);
+
+    // A continent takes a share of the push as one plate. A rift keeps all of its push, or no continent would break.
+    if (Uniforms.PlateDrift > 0.0f && ThicknessIn[idx] > k_PlateCrustKm)
+    {
+        const float4 plateTurn = PlateTurnIn[PlateTurnCell(idx)];
+        drive = lerp(drive, cross(plateTurn.xyz, r) + riftPush, Uniforms.PlateDrift * plateTurn.w);
+    }
 
     const float dynRamp = smoothstep(0.0f, 15.0f, timeMy);
     DriveOut[idx] = float4(ProjectTangent(drive, r), clamp(sourceMap, -1.0f, 1.0f));

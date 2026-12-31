@@ -117,6 +117,8 @@ struct SphereUniforms
     float SlabLandKm;
     // Length (km) that a plate without a trench sinks out of reach in one step.
     float SlabLossKm;
+    // Share of the mantle's push that a continent takes as one stiff plate (MantleDriveCS); 0 = off.
+    float PlateDrift;
 };
 
 // Exact 48-byte std430 layout (float4 first -> 0 padding bytes)
@@ -334,6 +336,11 @@ StructuredBuffer<float4> DriveIn;
 RWStructuredBuffer<float4> FloorFlowOut;
 [ls_resource_tags("SameAs:FloorFlow")]
 StructuredBuffer<float4> FloorFlowIn;
+
+// The turn of the continent at each cell of HEALPix order 6: xyz = pole times speed (km/My), w = 1, or 0 without a continent.
+// The CPU writes it with the basin targets; 0 without --plate-drift.
+[ls_resource_tags("SameAs:PlateTurn")]
+StructuredBuffer<float4> PlateTurnIn;
 
 // Mantle sources, k_MantleSourceStride float4 records each (Mantle.slang has the layout).
 [ls_resource_tags("SameAs:MantleSources")]

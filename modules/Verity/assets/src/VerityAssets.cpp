@@ -38,7 +38,28 @@ namespace
 
     // Pinned BLAKE3 SchemaHash literals so editing either struct without bumping SchemaVersion fails at compile time.
     constexpr uint64_t k_SeaStateSchemaHashV1 = 13893123821588145656ull;
-    constexpr uint64_t k_PlanetDescriptorSchemaHashV1 = 5651787944111734949ull;
+    constexpr uint64_t k_PlanetDescriptorSchemaHashV2 = 16663469660651605282ull;
+
+    // Version 2 added the controls of the tectonics. A world of version 1 has none.
+    bool AddPlanetControls(std::string& json_data, std::string& error_message)
+    {
+        Json data = Json::parse(json_data, nullptr, false);
+
+        if (!data.is_object())
+        {
+            error_message = "the planet descriptor is not a JSON object";
+            return false;
+        }
+
+        if (!data.contains("Controls"))
+        {
+            data["Controls"] = Json{ { "Land", nullptr }, { "Relief", nullptr }, { "Patchwork", nullptr }, { "Volcanoes", nullptr } };
+        }
+
+        json_data = data.dump();
+
+        return true;
+    }
 
     void ValidatePlanetDescriptorHook(const void* value, std::vector<VerityDiagnostic>& diagnostics)
     {
@@ -224,10 +245,11 @@ RegisterResult RegisterBuiltinAssetTypes(TypeRegistry& registry)
     TypeRegistrationSpec planetSpec;
     planetSpec.Name = std::string{ k_PlanetDescriptorTypeName };
     planetSpec.ShortType = std::string{ k_PlanetDescriptorShortType };
-    planetSpec.SchemaVersion = 1;
+    planetSpec.SchemaVersion = 2;
+    planetSpec.Migrations.push_back(JsonMigrationStep{ .FromVersion = 1, .ToVersion = 2, .Migrate = &AddPlanetControls });
     planetSpec.Storage = StorageKind::Leaf;
     planetSpec.Validator = &ValidatePlanetDescriptorHook;
-    return registry.Register<planet::PlanetDescriptor, k_PlanetDescriptorSchemaHashV1>(std::move(planetSpec));
+    return registry.Register<planet::PlanetDescriptor, k_PlanetDescriptorSchemaHashV2>(std::move(planetSpec));
 }
 
 std::string ConvertLegacyGraphDocumentJsonToNoiseGraphData(std::string_view legacy_json,
@@ -496,7 +518,9 @@ AdoptResult AdoptLegacyFile(const std::filesystem::path& source_path,
 
     if (schema == k_PlanetDescriptorTypeName)
     {
-        if (registry.FindByName(k_PlanetDescriptorTypeName) == nullptr)
+        const RegisteredType* planetType = registry.FindByName(k_PlanetDescriptorTypeName);
+
+        if (planetType == nullptr)
         {
             return FailAdopt(VerityCode::UnknownAssetType,
                              "type",
@@ -526,6 +550,7 @@ AdoptResult AdoptLegacyFile(const std::filesystem::path& source_path,
         }
 
         header.Type = std::string{ k_PlanetDescriptorTypeName };
+        header.SchemaVersion = planetType->SchemaVersion;
         header.Name = parsed.Descriptor.Name.empty() ? pathInfo.Slug : parsed.Descriptor.Name;
 
         const EncodeDataResult encoded = EncodeTypedDataErased(

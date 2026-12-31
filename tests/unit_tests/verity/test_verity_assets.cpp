@@ -116,6 +116,29 @@ TEST_F(VerityAssetsTest, AdoptRealPlanetDescriptors)
     }
 }
 
+TEST_F(VerityAssetsTest, AVersion1PlanetGetsNoControls)
+{
+    vy::AssetHeader header;
+    header.Type = std::string{ vy::k_PlanetDescriptorTypeName };
+    header.SchemaVersion = 2;
+    header.Id = vy::GenerateAssetId();
+    header.Name = "Old world";
+
+    planet::PlanetDescriptor world{};
+    world.Seed = 99u;
+    const vy::AssetWriteResult written = vy::WriteTypedAsset(header, world, {});
+    ASSERT_TRUE(written.Succeeded());
+
+    Json old = Json::parse(written.JsonText);
+    old["schema"] = 1;
+    ASSERT_EQ(old["data"].erase("Controls"), 1u);
+
+    const vy::TypedAssetReadResult<planet::PlanetDescriptor> read =
+        vy::ReadTypedAsset<planet::PlanetDescriptor>(old.dump(), registry);
+    ASSERT_TRUE(read.Succeeded());
+    EXPECT_TRUE(read.Value == world);
+}
+
 TEST_F(VerityAssetsTest, NoiseGraphConversionAndThreeWayMerge)
 {
     const std::string legacyGraph = R"({

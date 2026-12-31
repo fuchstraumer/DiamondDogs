@@ -66,6 +66,10 @@ namespace continuum::sphere
     // noise_earth seeding (shape inputs; the README explains them). Frequencies are per unit sphere radius.
     // how often the widths of the weak belts change along them
     constexpr double k_NoiseBeltFreq = 4.0;
+    // noise cells of the belt gaps in the width of a craton
+    constexpr double k_BeltGapsPerCraton = 3.0;
+    // share of the noise range over which a belt goes from soft to welded
+    constexpr double k_BeltGapRamp = 0.1;
     constexpr double k_NoiseCoastRampKm = 160.0;
     constexpr double k_NoiseGain = 0.5;
     constexpr double k_NoiseLacunarity = 2.07;
@@ -310,6 +314,7 @@ namespace continuum::sphere
     constexpr loom::ResourceKey<loom::Buffer> BasinTargetKey{ "Sphere.BasinTarget" };
     constexpr loom::ResourceKey<loom::Buffer> RiverWearKey{ "Sphere.RiverWear" };
     constexpr loom::ResourceKey<loom::Buffer> VolcanoLavaKey{ "Sphere.VolcanoLava" };
+    constexpr loom::ResourceKey<loom::Buffer> PlateTurnKey{ "Sphere.PlateTurn" };
     constexpr loom::ResourceKey<loom::Buffer> WaveWearKey{ "Sphere.WaveWear" };
     constexpr loom::ResourceKey<loom::Buffer> TerraneSeedKey{ "Sphere.TerraneSeed" };
     constexpr loom::ResourceKey<loom::Buffer> ConnectedOceanKey{ "Sphere.ConnectedOcean" };

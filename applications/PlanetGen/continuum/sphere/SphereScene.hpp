@@ -25,6 +25,9 @@ namespace continuum::sphere
     [[nodiscard]] SphereSceneData BuildSceneOfRun(const RunOptions& options, const SphereMeshData& mesh);
     // How many times faster the hot crust of the softest rock at the start flows than average crust
     [[nodiscard]] double SoftestRockFlow(const SphereSceneData& scene, const RunOptions& options) noexcept;
+    // The distance (km) over which average crust, and the stiffest crust, hands on a push
+    [[nodiscard]] double CrustReachKm(const RunOptions& options) noexcept;
+    [[nodiscard]] double PlateReachKm(const RunOptions& options) noexcept;
     [[nodiscard]] UniformsHost MakeUniforms(const SphereMeshData& mesh,
                                             const SphereSceneData& scene,
                                             const RunOptions& options,

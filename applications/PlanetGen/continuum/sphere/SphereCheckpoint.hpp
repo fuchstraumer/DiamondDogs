@@ -30,6 +30,7 @@ struct SurfaceResult
 {
     std::vector<float> VolcanoLava; // 4 floats per cell; a process that is off has an empty vector
     std::vector<float> WaveWear;
+    std::vector<float> PlateTurn;   // 4 floats per cell of the table (SpherePlateDrift.hpp)
     std::vector<float> BasinTarget;
     std::vector<float> RiverWear;
     std::array<float, 4> SeaState;

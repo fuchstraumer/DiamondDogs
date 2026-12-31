@@ -3,6 +3,7 @@
 #define DIAMOND_DOGS_PLANETGEN_SPHERE_SURFACE_UPDATE_HPP
 
 #include "SphereFlood.hpp"
+#include "SpherePlateDrift.hpp"
 #include "SphereRivers.hpp"
 #include "SphereSurface.hpp"
 #include "SphereTypes.hpp"
@@ -88,6 +89,7 @@ private:
     void findConnectedOcean();
     void updateRivers(const SurfaceMoment& moment);
     void updateRifts(const SurfaceMoment& moment);
+    void updatePlateDrift(const SurfaceMoment& moment);
 
     const SphereMeshData& mesh;
     const RunOptions& options;
@@ -99,6 +101,7 @@ private:
     RiverMap rivers;
     std::vector<float> terraneIds;
     std::vector<float> lowShare;
+    PlateDriftGrid plateGrid;
 };
 
 /** One thread that does one job at a time beside its owner. The owner hands the data over with Start and has it back

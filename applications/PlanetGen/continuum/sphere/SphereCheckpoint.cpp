@@ -41,6 +41,7 @@ namespace
     constexpr std::string_view PendingSeaBlock = "Pending.SeaState";
     constexpr std::string_view PendingLavaBlock = "Pending.VolcanoLava";
     constexpr std::string_view PendingWavesBlock = "Pending.WaveWear";
+    constexpr std::string_view PendingTurnsBlock = "Pending.PlateTurn";
     constexpr std::string_view PendingBasinsBlock = "Pending.BasinTarget";
     constexpr std::string_view PendingRiversBlock = "Pending.RiverWear";
     constexpr std::string_view PendingSourcesBlock = "Pending.NewSources";
@@ -225,6 +226,12 @@ std::optional<HostRunState> LoadHostState(const CheckpointReader& checkpoint)
             return std::nullopt;
         }
 
+        // Checkpoints from before the plate drift do not have it.
+        if (checkpoint.Block(PendingTurnsBlock).has_value() && !LoadBlock(checkpoint, PendingTurnsBlock, host.Pending.PlateTurn))
+        {
+            return std::nullopt;
+        }
+
         std::ranges::copy(sea, host.Pending.SeaState.begin());
         host.Pending.IsThere = true;
     }
@@ -244,7 +251,7 @@ bool SaveCheckpoint(ResourceContext& resources,
 {
     using HostBlock = std::pair<std::string_view, std::span<const std::byte>>;
     const std::array<double, 2> riftTimes{ host.HeatRifts.LastTimeMy, host.HeatRifts.LastRiftMy };
-    const std::array<HostBlock, 15> hostBlocks
+    const std::array<HostBlock, 16> hostBlocks
     {
         HostBlock{ LiveSourcesBlock, std::as_bytes(std::span{ host.LiveSources }) },
         HostBlock{ HeatBlock, std::as_bytes(std::span{ host.HeatRifts.Heat }) },
@@ -258,6 +265,7 @@ bool SaveCheckpoint(ResourceContext& resources,
         HostBlock{ PendingSeaBlock, std::as_bytes(std::span{ host.Pending.SeaState }) },
         HostBlock{ PendingLavaBlock, std::as_bytes(std::span{ host.Pending.VolcanoLava }) },
         HostBlock{ PendingWavesBlock, std::as_bytes(std::span{ host.Pending.WaveWear }) },
+        HostBlock{ PendingTurnsBlock, std::as_bytes(std::span{ host.Pending.PlateTurn }) },
         HostBlock{ PendingBasinsBlock, std::as_bytes(std::span{ host.Pending.BasinTarget }) },
         HostBlock{ PendingRiversBlock, std::as_bytes(std::span{ host.Pending.RiverWear }) },
         HostBlock{ PendingSourcesBlock, std::as_bytes(std::span{ host.Pending.NewSources }) },

@@ -1,4 +1,4 @@
-"""Physics tests (C1 to C26) for PlanetContinuumSphere: mass, water, a rigid turn, the assembly of the solver's matrix, wear, strain, shelf rock, uplift, the ages of land, saved frames, terranes, checkpoints, a new order, desert time, the flow of the lower crust, the shape of lava piles, the weight and strength of rock, sinking roots, the rock of sediment, the places of hotspot lava, waves, sinking plates, and ridges.
+"""Physics tests (C1 to C27) for PlanetContinuumSphere: mass, water, a rigid turn, the assembly of the solver's matrix, wear, strain, shelf rock, uplift, the ages of land, saved frames, terranes, checkpoints, a new order, desert time, the flow of the lower crust, the shape of lava piles, the weight and strength of rock, sinking roots, the rock of sediment, the places of hotspot lava, waves, sinking plates, ridges, and trenches on dry land.
 
 Each test makes its own small runs and compares them with an exact answer or a second derivation. Prints a table, and exits 0 if every
 test passes or 1 otherwise. Names on the command line select tests: test_tectonics.py c1 c3
@@ -927,6 +927,31 @@ def test_c26_ridges_make_floor_at_a_steady_rate() -> TestResult:
     )
 
 
+def test_c27_dry_land_has_no_trench() -> TestResult:
+    # With little water, worn land as thin as a margin stands dry. No plate sinks there, so it may not lie deeper than its crust floats.
+    # A trench that has just come up out of the sea takes some My to fill, so cells beside the sea do not count. The sea keeps its trenches.
+    t0 = time.perf_counter()
+    args = [f"--planet={OUR_PLANET.as_posix()}", "--order=6", "--span-my=150", "--land-fraction=0.6", "--water-oceans=0.35", "--capture-every-my=50"]
+    out_dir = run_planet("c27_dry_trench", args)
+    channels = load_channels(out_dir)
+    thickness, offset = channels["T"][-1], channels["dynamic_topo"][-1] + channels["flexure_offset"][-1]
+    buoyancy = 1.0 - (2800.0 / 3300.0)
+    share = np.clip(thickness / 20.0, 0.0, 1.0)
+    blend = share * share * (3.0 - (2.0 * share))
+    floating = ((1.0 - blend) * (channels["ocean_elev"][-1] + (thickness * buoyancy))) + (blend * (thickness - 36.0) * buoyancy) + offset
+    trench = (thickness <= 20.0) & (floating - channels["elevation"][-1] > 0.3)
+    dry = floating > load_frames(out_dir)["frames"][-1]["sea_level_km"]
+    inland = dry & dry[nearest_four(cell_places(6))].all(axis=1) & (thickness <= 20.0)
+    on_land = float((trench & inland).sum()) / max(int(inland.sum()), 1)
+    return TestResult(
+        name="C27 Dry land has no trench",
+        passed=inland.sum() > 200 and trench.sum() > 100 and on_land < 0.01,
+        measured=f"{int(trench.sum())} trench cells; {100.0 * on_land:.1f} % of {int(inland.sum())} cells of thin land away from the sea have one",
+        target="> 100, < 1 %, > 200",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
 def nested_places(order: int) -> tuple[np.ndarray, np.ndarray]:
     # column and row in its face of each cell, from the bits of the nested number
     cell = np.arange(1 << (2 * order))
@@ -967,7 +992,7 @@ def main() -> int:
              test_c23_waves_cut_coasts_to_the_wave_base,
              test_c24_waves_wear_weak_rock_faster,
              test_c25_sinking_plates_pull_their_trench,
-             test_c26_ridges_make_floor_at_a_steady_rate]
+             test_c26_ridges_make_floor_at_a_steady_rate, test_c27_dry_land_has_no_trench]
     wanted = sys.argv[1:]
 
     if wanted:

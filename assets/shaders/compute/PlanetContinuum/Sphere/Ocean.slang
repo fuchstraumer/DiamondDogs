@@ -16,6 +16,14 @@ static const float k_SubductionMinSpeedKmPerMy = 12.0f;
 
 groupshared float4 gs_ArcReduce[64];
 
+// A plate sinks only at a coast. Worn land can be as thin as a margin and still stand dry, where the sea is low.
+internal bool IsSeaFloor(uint cell)
+{
+    const float thickKm = ThicknessIn[cell];
+    const float bedKm = UnifiedElevationKm(thickKm, OceanElevIn[cell], 0.0f, FlexureOffsetIn[cell], DynamicTopoIn[cell] - SeaStateIn[0].y);
+    return thickKm <= k_OceanMarginKm && bedKm < SeaStateIn[0].x;
+}
+
 [shader("compute")]
 [numthreads(256, 1, 1)]
 void OceanStepCS(uint3 tid : SV_DispatchThreadID)
@@ -52,7 +60,7 @@ void OceanStepCS(uint3 tid : SV_DispatchThreadID)
             const float sgn = UnpackEdgeSign(packed);
             const uint nb = OtherCell(EdgeCellsIn[eIdx], idx);
 
-            if (ThicknessIn[nb] <= k_OceanMarginKm)
+            if (IsSeaFloor(nb))
             {
                 hasOceanNb = true;
                 minOceanDist = min(minOceanDist, EdgeMidDistIn[eIdx].w);
@@ -141,7 +149,7 @@ void OceanStepCS(uint3 tid : SV_DispatchThreadID)
     const float ageNext = aged / (1.0f + Uniforms.DtMy * max(opening, 0.0f));
 
     // Subduction trench depth on ocean side of active convergent coasts (0..3.8 km extra depth)
-    const float targetTrench = 3.8f * saturate((maxVSub - 5.0f) / 35.0f);
+    const float targetTrench = IsSeaFloor(idx) ? 3.8f * saturate((maxVSub - 5.0f) / 35.0f) : 0.0f;
     const float trenchBlend = 1.0f - exp(-Uniforms.DtMy / 3.5f);
     const float trenchNext = lerp(trenchPrev, targetTrench, trenchBlend);
 
@@ -188,7 +196,7 @@ void SlabStepCS(uint3 tid : SV_DispatchThreadID)
             marginCount += 1.0f;
         }
 
-        if (isContinent && ThicknessIn[nb] <= k_OceanMarginKm)
+        if (isContinent && IsSeaFloor(nb))
         {
             isMargin = true;
             const float4 nLen = EdgeNormalLenIn[eIdx];

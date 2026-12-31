@@ -21,6 +21,7 @@
 #include "SphereScene.hpp"
 #include "SphereSurface.hpp"
 #include "SphereSurfaceUpdate.hpp"
+#include "SpherePlateDrift.hpp"
 #include "SphereRifts.hpp"
 #include "SphereFlood.hpp"
 #include "SphereRivers.hpp"
@@ -206,6 +207,22 @@ namespace
 
             return made;
         };
+        const auto createPlateTurn = [&](GraphicsResource& out_handle)
+        {
+            const std::vector<float> noTurns(k_PlateTurnCells * 4u, 0.0f);
+            const std::span<const std::byte> none = std::as_bytes(std::span{ noTurns });
+            const bool isSaved = HasPlateDrift(options) && checkpoint != nullptr && checkpoint->Block(PlateTurnKey.Name).has_value();
+            const StartBytes bytes = isSaved ? saved(PlateTurnKey, none.size()) : StartBytes{ none };
+            const bool made = bytes.has_value()
+                && CreateAndSupplyHostWriteBufferBytes(resources, graph, PlateTurnKey, *bytes, PlateTurnKey.Name, out_handle);
+
+            if (HasPlateDrift(options))
+            {
+                listAsState(PlateTurnKey, none.size(), out_handle);
+            }
+
+            return made;
+        };
         // MarkerInitGroup writes these at the start of a run
         const auto createEmptyState = [&](BufferKey key, int64_t byte_size, GraphicsResource& out_handle)
         {
@@ -251,6 +268,7 @@ namespace
             createRiverWear(bufs.RiverWear) &&
             createVolcanoState(VolcanoLavaKey, &CreateAndSupplyHostWriteBufferBytes, bufs.VolcanoLava) &&
             createWaveWear(bufs.WaveWear) &&
+            createPlateTurn(bufs.PlateTurn) &&
             createVolcanoState(ArcBKey, &CreateAndSupplyBufferBytes, bufs.Arc) &&
             CreateAndSupplyHostWriteBufferBytes(resources, graph, ConnectedOceanKey, std::as_bytes(std::span{ zeroCells }), "Sphere.ConnectedOcean", bufs.ConnectedOcean) &&
             createHostState(SeaStateKey, std::as_bytes(std::span{ initialSeaState }), bufs.SeaState) &&
@@ -1713,6 +1731,7 @@ namespace
             json += std::format("  \"wear\": {:.3f},\n", options.Wear);
             json += std::format("  \"river_wear\": {:.3f},\n", options.RiverWear);
             json += std::format("  \"wave_wear\": {:.3f},\n", options.WaveWear);
+            json += std::format("  \"plate_drift\": {:.3f},\n", options.PlateDrift);
             json += std::format("  \"slab_pull\": {:.3f},\n", options.SlabPull);
             json += std::format("  \"surface_delay\": {},\n", options.SurfaceDelay);
             json += std::format("  \"wave_rock\": {:.3f},\n", options.WaveRock);
@@ -1856,6 +1875,7 @@ namespace
         WaitAndDestroy(resources, bufs.BasinTarget);
         WaitAndDestroy(resources, bufs.RiverWear);
         WaitAndDestroy(resources, bufs.VolcanoLava);
+        WaitAndDestroy(resources, bufs.PlateTurn);
         WaitAndDestroy(resources, bufs.WaveWear);
         WaitAndDestroy(resources, bufs.Arc);
         WaitAndDestroy(resources, bufs.TerraneSeed);
@@ -1926,6 +1946,7 @@ namespace
 
         if (!upload(HasVolcanoes(options), bufs.VolcanoLava, result.VolcanoLava)
             || !upload(HasWaves(options), bufs.WaveWear, result.WaveWear)
+            || !upload(HasPlateDrift(options), bufs.PlateTurn, result.PlateTurn)
             || !upload(true, bufs.SeaState, result.SeaState)
             || !upload(true, bufs.BasinTarget, result.BasinTarget)
             || !upload(HasRivers(options), bufs.RiverWear, result.RiverWear))

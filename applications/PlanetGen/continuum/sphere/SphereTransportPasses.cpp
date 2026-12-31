@@ -214,6 +214,8 @@ namespace continuum::sphere::detail
             pass.BindByName(sc::OceanStepCS::Bindings);
             pass.Bind("VelIn", VelKey);
             pass.BindFrameStart("OceanStateIn", OceanStateKey);
+            pass.BindFrameStart("OceanElevIn", OceanElevKey);
+            pass.BindFrameStart("FlexureOffsetIn", FlexureOffsetKey);
             pass.Bind("ArcOut", initialArcKey, loom::AccessModifier::WriteOnly);
             pass.DispatchThreads(cfg.CellCount, 1, 1);
         });
@@ -226,6 +228,8 @@ namespace continuum::sphere::detail
                 pass.BindByName(sc::SlabStepCS::Bindings);
                 pass.Bind("VelIn", VelKey);
                 pass.BindFrameStart("OceanStateIn", OceanStateKey);
+                pass.BindFrameStart("OceanElevIn", OceanElevKey);
+                pass.BindFrameStart("FlexureOffsetIn", FlexureOffsetKey);
                 pass.BindFrameStart("SlabIn", SlabKey);
                 pass.DispatchThreads(cfg.CellCount, 1, 1);
             });

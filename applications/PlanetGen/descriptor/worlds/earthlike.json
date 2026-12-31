@@ -1,0 +1,14 @@
+{
+    "schema": "planet.PlanetDescriptor",
+    "version": 1,
+    "data": {
+        "Name": "earthlike",
+        "Seed": 606,
+        "Controls": {
+            "Land": 0.5,
+            "Relief": 0.5,
+            "Patchwork": 0.5,
+            "Volcanoes": 0.5
+        }
+    }
+}

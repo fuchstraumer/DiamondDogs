@@ -3,6 +3,7 @@
 #include "PlanetConstants.hpp"
 #include "RhiFlags.hpp"
 #include "SphereConstants.hpp"
+#include "SphereControls.hpp"
 #include "SphereTypes.hpp"
 #include "cli/CommandLine.hpp"
 #include <array>
@@ -65,6 +66,7 @@ namespace continuum::sphere
             .RiverClosedDepthKm = 0.0,
             .RiverValleys = 0.25,
             .WaveWear = 0.0,
+            .PlateDrift = 0.0,
             .SlabPull = 0.3,
             .SurfaceDelay = 1,
             .WaveRock = 1.0,
@@ -88,6 +90,7 @@ namespace continuum::sphere
                 .VoronoiBeltKm = 700.0,
                 .VoronoiBeltShare = 0.7,
                 .VoronoiBeltSpread = 1.0,
+                .VoronoiBeltGaps = 0.0,
                 .VoronoiMobileShare = 0.15,
                 .BeltTrait = -0.95,
                 .ProvinceSpread = 1.0,
@@ -106,7 +109,7 @@ namespace continuum::sphere
                 .HotspotFrequency = 1.0,
                 .LipPerWave = 2,
             },
-            .HeatRift = HeatRiftSpec{ .Threshold = 0.62, .SpeedKmPerMy = 35.0, .RadiusKm = 260.0, .RampMy = 40.0, .CooldownMy = 55.0, .PlateShare = 0.0, .WeakStart = 0.0, .CrackStrain = 0.0 },
+            .HeatRift = HeatRiftSpec{ .Threshold = 0.62, .SpeedKmPerMy = 35.0, .RadiusKm = 260.0, .RampMy = 40.0, .CooldownMy = 55.0, .PlateShare = 1.0, .WeakStart = 0.25, .CrackStrain = 0.9 },
             .GalAssemble = GalAssembleKind::Direct,
             .RiftOnsetStrain = k_DamageSoftScale,
             .Seed = 1u,
@@ -210,6 +213,7 @@ namespace continuum::sphere
             .Value("wave-wear", out_options.WaveWear, ValueRange<double>{ 0.0, 10.0 }, "S", "How fast waves wear coasts down to 0.15 km under the sea; 1 = 10 km per My in open sea, 0 = off.")
             .Value("surface-delay", out_options.SurfaceDelay, ValueRange<int32_t>{ 0, 1 }, "N", "Rivers, waves, volcanoes, basins and the sea act N slow updates (0.2 My each) after the surface that they come from. 1 = their CPU work runs beside the GPU, 0 = the GPU waits.")
             .Value("wave-rock", out_options.WaveRock, ValueRange<double>{ 0.0, 1.0 }, "F", "How much faster waves wear weak rock than hard rock; 1 = as in nature, 0 = all rock alike.")
+            .Value("plate-drift", out_options.PlateDrift, ValueRange<double>{ 0.0, 1.0 }, "F", "Share of the mantle's push that a continent takes as one stiff plate; the rest squeezes it. 0 = off.")
             .Value("slab-pull", out_options.SlabPull, ValueRange<double>{ 0.0, 1.0 }, "F", "Share of the weight of a sinking plate that pulls the arc toward the trench and opens seas behind it, 0 = off.")
             .Value("trait-span", out_options.TraitLog2Span, ValueRange<double>{ 0.0, 4.0 }, "log2", "How much stiffer cratons are than belts.")
             .Value("flexure-gain", out_options.FlexureGain, ValueRange<double>{ 0.0, 5.0 }, "G", "How far the plate bends under mountains.")
@@ -219,6 +223,7 @@ namespace continuum::sphere
             .Value("voronoi-belt-km", out_options.TraitField.VoronoiBeltKm, ValueRange<double>{ 25.0, 1000.0 }, "km", "Half-width of the weak belts between cratons.")
             .Value("voronoi-belt-share", out_options.TraitField.VoronoiBeltShare, ValueRange<double>{ 0.0, 1.0 }, "F", "Share of craton edges with a belt.")
             .Value("voronoi-belt-spread", out_options.TraitField.VoronoiBeltSpread, ValueRange<double>{ 0.0, 3.0 }, "S", "Log2 spread of the belt widths.")
+            .Value("voronoi-belt-gaps", out_options.TraitField.VoronoiBeltGaps, ValueRange<double>{ 0.0, 0.8 }, "F", "Share of the belts' length that is as stiff as the cratons beside it, 0 = belts without gaps.")
             .Value("province-spread", out_options.TraitField.ProvinceSpread, ValueRange<double>{ 0.0, 1.0 }, "F", "How much the rock of the cratons differs, granite-rich to basalt-rich.")
             .Value("rock-density-contrast", out_options.RockDensityContrast, ValueRange<double>{ 0.0, 2.0 }, "S", "How much denser basalt is than granite; 1 = as in nature.")
             .Value("rock-flow-contrast", out_options.RockFlowContrast, ValueRange<double>{ 0.0, 6.0 }, "D", "Hot basalt is 10^D times stiffer than hot granite.")
@@ -410,14 +415,47 @@ namespace continuum::sphere
                                      fileName,
                                      earthFields.empty() ? " nothing" : earthFields);
 
-            out_options.Planet = loaded.Descriptor;
-            out_options.World = planet::MakePlanetConstants(loaded.Descriptor);
-            out_options.Seed = loaded.Descriptor.Seed;
-            out_options.LandFraction = loaded.Descriptor.Crust.ContinentShare;
-            out_options.ChannelScale = loaded.Descriptor.Crust.LowerCrustFlow;
-            out_options.HotspotScale = loaded.Descriptor.Art.HotspotScale;
-            out_options.DriveShape.HotspotFrequency = loaded.Descriptor.Art.HotspotFrequency;
-            out_options.LipScale = loaded.Descriptor.Art.FloodBasaltScale;
+            planet::PlanetDescriptor& world = out_options.Planet;
+            world = loaded.Descriptor;
+
+            if (HasControls(world.Controls))
+            {
+                ApplyControls(world.Controls, out_options);
+
+                // what the file names itself wins over a control
+                if (loaded.FileNames("Crust", "ContinentShare"))
+                {
+                    world.Crust.ContinentShare = loaded.Descriptor.Crust.ContinentShare;
+                }
+
+                if (loaded.FileNames("Water", "Water"))
+                {
+                    world.Water.Water = loaded.Descriptor.Water.Water;
+                }
+
+                if (loaded.FileNames("Art", "HotspotScale"))
+                {
+                    world.Art.HotspotScale = loaded.Descriptor.Art.HotspotScale;
+                }
+
+                if (loaded.FileNames("Art", "HotspotFrequency"))
+                {
+                    world.Art.HotspotFrequency = loaded.Descriptor.Art.HotspotFrequency;
+                }
+
+                if (loaded.FileNames("Art", "FloodBasaltScale"))
+                {
+                    world.Art.FloodBasaltScale = loaded.Descriptor.Art.FloodBasaltScale;
+                }
+            }
+
+            out_options.World = planet::MakePlanetConstants(world);
+            out_options.Seed = world.Seed;
+            out_options.LandFraction = world.Crust.ContinentShare;
+            out_options.ChannelScale = world.Crust.LowerCrustFlow;
+            out_options.HotspotScale = world.Art.HotspotScale;
+            out_options.DriveShape.HotspotFrequency = world.Art.HotspotFrequency;
+            out_options.LipScale = world.Art.FloodBasaltScale;
 
             return true;
         }
