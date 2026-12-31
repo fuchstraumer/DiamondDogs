@@ -217,6 +217,12 @@ struct ParsedCommitLine
     std::string HashOrState;
 };
 
+struct ParsedWorkerOutput
+{
+    std::vector<ParsedCommitLine> Commits;
+    int32_t MaxObservedOpIndex{ -1 };
+};
+
 bool ParseInt32Token(std::string_view text, int32_t& out_value) noexcept
 {
     int32_t val = 0;
@@ -288,9 +294,9 @@ std::vector<std::string_view> SplitSpaces(std::string_view line)
     return parts;
 }
 
-std::vector<ParsedCommitLine> ParseCommitLines(std::string_view stdout_bytes)
+ParsedWorkerOutput ParseWorkerOutput(std::string_view stdout_bytes)
 {
-    std::vector<ParsedCommitLine> commits;
+    ParsedWorkerOutput output;
     size_t start = 0;
 
     while (start < stdout_bytes.size())
@@ -305,6 +311,20 @@ std::vector<ParsedCommitLine> ParseCommitLines(std::string_view stdout_bytes)
 
         const std::string_view line = stdout_bytes.substr(start, nl - start);
         start = nl + 1;
+
+        if (line.starts_with("SKIP "))
+        {
+            const std::vector<std::string_view> parts = SplitSpaces(line);
+            int32_t skippedOpIndex = -1;
+
+            if (parts.size() >= 2u && ParseInt32Token(parts[1], skippedOpIndex) &&
+                skippedOpIndex > output.MaxObservedOpIndex)
+            {
+                output.MaxObservedOpIndex = skippedOpIndex;
+            }
+
+            continue;
+        }
 
         if (!line.starts_with("COMMIT "))
         {
@@ -329,10 +349,21 @@ std::vector<ParsedCommitLine> ParseCommitLines(std::string_view stdout_bytes)
         parsed.Kind = std::string{ parts[4] };
         parsed.AssetUuid = std::string{ parts[5] };
         parsed.HashOrState = std::string{ parts[6] };
-        commits.push_back(std::move(parsed));
+
+        if (parsed.OpIndex > output.MaxObservedOpIndex)
+        {
+            output.MaxObservedOpIndex = parsed.OpIndex;
+        }
+
+        output.Commits.push_back(std::move(parsed));
     }
 
-    return commits;
+    return output;
+}
+
+std::vector<ParsedCommitLine> ParseCommitLines(std::string_view stdout_bytes)
+{
+    return ParseWorkerOutput(stdout_bytes).Commits;
 }
 
 void SeedOracleFromSnapshot(const vy::Snapshot& snap, accepttest::DirectOracle& oracle)
@@ -448,14 +479,17 @@ void RunSingleCrashCycleAndVerify(const std::filesystem::path& project_dir,
         started->Wait();
     ASSERT_TRUE(waited.has_value());
 
-    const std::vector<ParsedCommitLine> commits = ParseCommitLines(waited->Stdout.Bytes);
-    ASSERT_FALSE(commits.empty()) << "worker did not commit any ops before kill; stderr="
-                                  << waited->Stderr.Bytes;
+    const ParsedWorkerOutput workerOut = ParseWorkerOutput(waited->Stdout.Bytes);
+    ASSERT_FALSE(workerOut.Commits.empty()) << "worker did not commit any ops before kill; stderr="
+                                            << waited->Stderr.Bytes;
 
-    const int32_t maxOpIndex = commits.back().OpIndex;
-    const uint64_t maxRevision = commits.back().Revision;
+    const int32_t maxObservedOpIndex =
+        workerOut.MaxObservedOpIndex > workerOut.Commits.back().OpIndex
+            ? workerOut.MaxObservedOpIndex
+            : workerOut.Commits.back().OpIndex;
+    const uint64_t maxRevision = workerOut.Commits.back().Revision;
 
-    // Replay the exact same seed up to maxOpIndex through the direct oracle.
+    // Replay the exact same seed up to maxObservedOpIndex through the direct oracle.
     // VerityHost starts at k_InitialRevision = 1; DirectOracle defaults to 0.
     accepttest::DirectOracle oracle;
     oracle.CurrentRevision = vy::Revision{ 1u };
@@ -468,12 +502,12 @@ void RunSingleCrashCycleAndVerify(const std::filesystem::path& project_dir,
 
     std::map<int32_t, ParsedCommitLine> commitByOp;
 
-    for (const ParsedCommitLine& c : commits)
+    for (const ParsedCommitLine& c : workerOut.Commits)
     {
         commitByOp[c.OpIndex] = c;
     }
 
-    for (int32_t opIndex = 0; opIndex <= maxOpIndex; ++opIndex)
+    for (int32_t opIndex = 0; opIndex <= maxObservedOpIndex; ++opIndex)
     {
         const accepttest::SeededAction action =
             accepttest::GenerateSeededAction(rng, oracle, proposers, opIndex);
@@ -516,7 +550,7 @@ void RunSingleCrashCycleAndVerify(const std::filesystem::path& project_dir,
     // Terminate() can kill the worker after SessionJournal::Append flushed but before stdout flushed.
     if (snap->CommitRevision.Value > oracle.CurrentRevision.Value)
     {
-        AdvanceOracleTailIfNeeded(*snap, oracle, rng, proposers, maxOpIndex + 1, op_count);
+        AdvanceOracleTailIfNeeded(*snap, oracle, rng, proposers, maxObservedOpIndex + 1, op_count);
     }
 
     AssertSnapshotMatchesOracle(*snap, oracle, "post-crash snapshot replay");
@@ -992,4 +1026,158 @@ TEST(VerityV1AcceptanceTests, RealChildProcessKillsAndJournalReplayZeroLostCommi
 
         recovered.Close();
     }
+}
+
+TEST(VerityV1AcceptanceTests, CrashTailSkipLinesAndSeedC0ffee01Ops110To120MatchOracle)
+{
+    vy::TypeRegistry registry;
+    ASSERT_TRUE(accepttest::RegisterAcceptTestTypes(registry));
+
+    constexpr uint64_t k_Seed = 0xc0ffee01ull;
+    constexpr int32_t k_TotalOps = 125;
+
+    const TempProjectDir project{ "verity_accept_c0ffee01_tail" };
+    vy::HostOptions options;
+    options.WriteDebounceMs = 60000;
+    options.EnableFileWatcher = false;
+    options.EnableIndexWriter = false;
+
+    vy::VerityHost host;
+    ASSERT_TRUE(host.Open(project.Path(), registry, options).Succeeded());
+
+    const std::vector<vy::ProposerId> proposers
+    {
+        vy::ProposerId{ .Kind = vy::ProposerKind::User, .Name = "editor" },
+        vy::ProposerId{ .Kind = vy::ProposerKind::Agent, .Name = "agent" },
+    };
+
+    accepttest::DirectOracle oracle;
+    oracle.CurrentRevision = vy::Revision{ 1u };
+    accepttest::SplitMix64 rng{ k_Seed };
+
+    std::string simulatedStdout;
+    std::vector<bool> committed(static_cast<size_t>(k_TotalOps), false);
+    std::vector<size_t> lineEndOffsets(static_cast<size_t>(k_TotalOps), 0u);
+
+    for (int32_t opIndex = 0; opIndex < k_TotalOps; ++opIndex)
+    {
+        const accepttest::SeededAction action =
+            accepttest::GenerateSeededAction(rng, oracle, proposers, opIndex);
+
+        vy::CommitResult hostRes{};
+        bool oracleOk = false;
+
+        if (action.Kind == accepttest::SeededActionKind::Proposal)
+        {
+            hostRes = host.GetCommitter().Submit(action.Proposal);
+            oracleOk = oracle.ApplyProposal(action.Proposal, true);
+        }
+        else if (action.Kind == accepttest::SeededActionKind::Undo)
+        {
+            hostRes = host.GetCommitter().Undo(action.Proposer);
+            oracleOk = oracle.Undo(action.Proposer);
+        }
+        else if (action.Kind == accepttest::SeededActionKind::Redo)
+        {
+            hostRes = host.GetCommitter().Redo(action.Proposer);
+            oracleOk = oracle.Redo(action.Proposer);
+        }
+
+        ASSERT_EQ(hostRes.Succeeded(), oracleOk)
+            << "host/oracle parity mismatch at op=" << opIndex
+            << " status=" << vy::ToString(hostRes.Status);
+
+        committed[static_cast<size_t>(opIndex)] = hostRes.Succeeded();
+
+        if (hostRes.Succeeded())
+        {
+            simulatedStdout += "COMMIT " + std::to_string(opIndex) + " " +
+                               std::to_string(hostRes.CommittedRevision.Value) +
+                               " 0 OP 00000000-0000-4000-8000-000000000000 deadbeef\n";
+        }
+        else
+        {
+            simulatedStdout += "SKIP " + std::to_string(opIndex) + " " +
+                               std::to_string(static_cast<int32_t>(hostRes.Status)) + "\n";
+        }
+
+        lineEndOffsets[static_cast<size_t>(opIndex)] = simulatedStdout.size();
+
+        if (opIndex >= 110 && opIndex <= 120)
+        {
+            vy::SnapshotHandle snap = host.ReadSnapshot();
+            ASSERT_EQ(snap->CommitRevision.Value, oracle.CurrentRevision.Value)
+                << "revision mismatch at op=" << opIndex;
+            AssertSnapshotMatchesOracle(*snap, oracle, "seed=0xc0ffee01 op=" + std::to_string(opIndex));
+            snap.Reset();
+        }
+    }
+
+    // Verify ParseWorkerOutput advances MaxObservedOpIndex past trailing SKIP lines that precede an
+    // unprinted COMMIT line, AND verify AdvanceOracleTailIfNeeded matches VerityHost when a crash
+    // hides a SKIP->COMMIT tail.
+    int32_t lastSkipBeforeCommit = -1;
+
+    for (int32_t opIndex = 1; opIndex < k_TotalOps; ++opIndex)
+    {
+        if (committed[static_cast<size_t>(opIndex)] && !committed[static_cast<size_t>(opIndex - 1)])
+        {
+            lastSkipBeforeCommit = opIndex - 1;
+            if (opIndex >= 110)
+            {
+                break;
+            }
+        }
+    }
+
+    ASSERT_GE(lastSkipBeforeCommit, 0) << "expected at least one SKIP immediately preceding a COMMIT";
+
+    const std::string_view truncatedAfterSkip{
+        simulatedStdout.data(),
+        lineEndOffsets[static_cast<size_t>(lastSkipBeforeCommit)],
+    };
+    const ParsedWorkerOutput parsedAfterSkip = ParseWorkerOutput(truncatedAfterSkip);
+    ASSERT_FALSE(parsedAfterSkip.Commits.empty());
+    EXPECT_GT(parsedAfterSkip.MaxObservedOpIndex, parsedAfterSkip.Commits.back().OpIndex);
+    EXPECT_EQ(parsedAfterSkip.MaxObservedOpIndex, lastSkipBeforeCommit);
+
+    // Replay with the unprinted tail starting strictly before the SKIP line (simulating a kill
+    // where neither the SKIP nor the following COMMIT flushed to stdout before journal replay).
+    const int32_t commitBeforeSkip = parsedAfterSkip.Commits.back().OpIndex;
+    accepttest::DirectOracle tailOracle;
+    tailOracle.CurrentRevision = vy::Revision{ 1u };
+    accepttest::SplitMix64 tailRng{ k_Seed };
+
+    for (int32_t opIndex = 0; opIndex <= commitBeforeSkip; ++opIndex)
+    {
+        const accepttest::SeededAction action =
+            accepttest::GenerateSeededAction(tailRng, tailOracle, proposers, opIndex);
+
+        if (!committed[static_cast<size_t>(opIndex)])
+        {
+            continue;
+        }
+
+        if (action.Kind == accepttest::SeededActionKind::Proposal)
+        {
+            ASSERT_TRUE(tailOracle.ApplyProposal(action.Proposal, true));
+        }
+        else if (action.Kind == accepttest::SeededActionKind::Undo)
+        {
+            ASSERT_TRUE(tailOracle.Undo(action.Proposer));
+        }
+        else if (action.Kind == accepttest::SeededActionKind::Redo)
+        {
+            ASSERT_TRUE(tailOracle.Redo(action.Proposer));
+        }
+    }
+
+    vy::SnapshotHandle finalSnap = host.ReadSnapshot();
+    AdvanceOracleTailIfNeeded(
+        *finalSnap, tailOracle, tailRng, proposers, commitBeforeSkip + 1, k_TotalOps);
+    EXPECT_EQ(tailOracle.CurrentRevision.Value, finalSnap->CommitRevision.Value);
+    AssertSnapshotMatchesOracle(*finalSnap, tailOracle, "seed=0xc0ffee01 unprinted SKIP+COMMIT tail");
+    finalSnap.Reset();
+
+    host.Close();
 }

@@ -271,6 +271,7 @@ struct OracleUndoEntry
 {
     vy::Revision CommittedRevision{};
     std::vector<vy::ProposalOp> InverseOps;
+    std::vector<vy::ReadSetEntry> ReadSet;
 };
 
 struct OracleUndoStack
@@ -357,35 +358,9 @@ public:
         inverseOps.reserve(proposal.Ops.size());
 
         // Check read-set against current oracle revisions.
-        for (const vy::ReadSetEntry& entry : proposal.ReadSet)
+        if (!checkReadSet(proposal.ReadSet))
         {
-            const auto assetIt = Assets.find(entry.Asset);
-
-            if (assetIt == Assets.end())
-            {
-                if (entry.ReadRevision.Value != 0)
-                {
-                    return false;
-                }
-
-                continue;
-            }
-
-            if (entry.Object.IsValid())
-            {
-                const auto objRevIt = assetIt->second.ObjectRevisions.find(entry.Object.Value);
-                const uint64_t actual =
-                    objRevIt != assetIt->second.ObjectRevisions.end() ? objRevIt->second.Rev.Value : 0u;
-
-                if (actual != entry.ReadRevision.Value)
-                {
-                    return false;
-                }
-            }
-            else if (assetIt->second.AssetRevision.Value != entry.ReadRevision.Value)
-            {
-                return false;
-            }
+            return false;
         }
 
         for (const vy::ProposalOp& op : proposal.Ops)
@@ -438,8 +413,10 @@ public:
         if (record_undo)
         {
             OracleUndoStack& stack = UndoStacks[ProposerKey(proposal.Proposer)];
+            std::vector<vy::ReadSetEntry> undoReadSet = buildUndoReadSet(inverseOps, nextRev);
             std::reverse(inverseOps.begin(), inverseOps.end());
-            stack.Undo.push_back(OracleUndoEntry{ nextRev, std::move(inverseOps) });
+            stack.Undo.push_back(
+                OracleUndoEntry{ nextRev, std::move(inverseOps), std::move(undoReadSet) });
             stack.Redo.clear();
         }
 
@@ -456,6 +433,12 @@ public:
         }
 
         const OracleUndoEntry entry = stackIt->second.Undo.back();
+
+        if (!checkReadSet(entry.ReadSet))
+        {
+            return false;
+        }
+
         const vy::Revision nextRev{ CurrentRevision.Value + 1u };
         std::map<vy::AssetId, OracleAsset> working = Assets;
         std::vector<vy::ProposalOp> redoOps;
@@ -489,8 +472,10 @@ public:
         Assets = std::move(working);
         CurrentRevision = nextRev;
         stackIt->second.Undo.pop_back();
+        std::vector<vy::ReadSetEntry> redoReadSet = buildUndoReadSet(redoOps, nextRev);
         std::reverse(redoOps.begin(), redoOps.end());
-        stackIt->second.Redo.push_back(OracleUndoEntry{ nextRev, std::move(redoOps) });
+        stackIt->second.Redo.push_back(
+            OracleUndoEntry{ nextRev, std::move(redoOps), std::move(redoReadSet) });
         return true;
     }
 
@@ -504,6 +489,12 @@ public:
         }
 
         const OracleUndoEntry entry = stackIt->second.Redo.back();
+
+        if (!checkReadSet(entry.ReadSet))
+        {
+            return false;
+        }
+
         const vy::Revision nextRev{ CurrentRevision.Value + 1u };
         std::map<vy::AssetId, OracleAsset> working = Assets;
         std::vector<vy::ProposalOp> undoOps;
@@ -537,12 +528,122 @@ public:
         Assets = std::move(working);
         CurrentRevision = nextRev;
         stackIt->second.Redo.pop_back();
+        std::vector<vy::ReadSetEntry> undoReadSet = buildUndoReadSet(undoOps, nextRev);
         std::reverse(undoOps.begin(), undoOps.end());
-        stackIt->second.Undo.push_back(OracleUndoEntry{ nextRev, std::move(undoOps) });
+        stackIt->second.Undo.push_back(
+            OracleUndoEntry{ nextRev, std::move(undoOps), std::move(undoReadSet) });
         return true;
     }
 
 private:
+    [[nodiscard]] bool checkReadSet(const std::vector<vy::ReadSetEntry>& read_set) const noexcept
+    {
+        for (const vy::ReadSetEntry& entry : read_set)
+        {
+            const auto assetIt = Assets.find(entry.Asset);
+
+            if (assetIt == Assets.end())
+            {
+                if (entry.ReadRevision.Value != 0)
+                {
+                    return false;
+                }
+
+                continue;
+            }
+
+            if (entry.Object.IsValid())
+            {
+                const auto objRevIt = assetIt->second.ObjectRevisions.find(entry.Object.Value);
+                const uint64_t actual =
+                    objRevIt != assetIt->second.ObjectRevisions.end() ? objRevIt->second.Rev.Value : 0u;
+
+                if (actual != entry.ReadRevision.Value)
+                {
+                    return false;
+                }
+            }
+            else if (assetIt->second.AssetRevision.Value != entry.ReadRevision.Value)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    static void appendUniqueReadSetEntry(std::vector<vy::ReadSetEntry>& read_set,
+                                         const vy::AssetId& asset,
+                                         vy::ObjectId object,
+                                         vy::Revision expected_revision)
+    {
+        for (const vy::ReadSetEntry& existing : read_set)
+        {
+            if (existing.Asset == asset && existing.Object == object)
+            {
+                return;
+            }
+        }
+
+        read_set.push_back(vy::ReadSetEntry
+        {
+            .Asset = asset,
+            .Object = object,
+            .ReadRevision = expected_revision,
+        });
+    }
+
+    static std::vector<vy::ReadSetEntry> buildUndoReadSet(const std::vector<vy::ProposalOp>& inverse_ops,
+                                                          vy::Revision committed_rev)
+    {
+        // Mirrors Committer::handleUndoOrRedo / ExpectedUndoRevisionForMutation:
+        // OpCreateAsset (inverse of delete) expects the asset to remain absent (rev 0).
+        // All other inverses expect the asset/object to remain at committed_rev.
+        std::vector<vy::ReadSetEntry> readSet;
+        readSet.reserve(inverse_ops.size());
+
+        for (const vy::ProposalOp& op : inverse_ops)
+        {
+            if (const auto* create = std::get_if<vy::OpCreateAsset>(&op))
+            {
+                appendUniqueReadSetEntry(readSet, create->Asset, vy::ObjectId{ 0 }, vy::Revision{ 0 });
+            }
+            else if (const auto* del = std::get_if<vy::OpDeleteAsset>(&op))
+            {
+                appendUniqueReadSetEntry(readSet, del->Asset, vy::ObjectId{ 0 }, committed_rev);
+            }
+            else if (const auto* move = std::get_if<vy::OpMoveAsset>(&op))
+            {
+                appendUniqueReadSetEntry(readSet, move->Asset, vy::ObjectId{ 0 }, committed_rev);
+            }
+            else if (const auto* setField = std::get_if<vy::OpSetField>(&op))
+            {
+                appendUniqueReadSetEntry(readSet, setField->Asset, setField->Object, committed_rev);
+            }
+            else if (const auto* addObj = std::get_if<vy::OpAddObject>(&op))
+            {
+                appendUniqueReadSetEntry(readSet, addObj->Asset, addObj->Object, committed_rev);
+            }
+            else if (const auto* remObj = std::get_if<vy::OpRemoveObject>(&op))
+            {
+                appendUniqueReadSetEntry(readSet, remObj->Asset, remObj->Object, committed_rev);
+            }
+            else if (const auto* resize = std::get_if<vy::OpResizeSequence>(&op))
+            {
+                appendUniqueReadSetEntry(readSet, resize->Asset, resize->Object, committed_rev);
+            }
+            else if (const auto* emplace = std::get_if<vy::OpEmplaceOptional>(&op))
+            {
+                appendUniqueReadSetEntry(readSet, emplace->Asset, emplace->Object, committed_rev);
+            }
+            else if (const auto* reset = std::get_if<vy::OpResetOptional>(&op))
+            {
+                appendUniqueReadSetEntry(readSet, reset->Asset, reset->Object, committed_rev);
+            }
+        }
+
+        return readSet;
+    }
     static void tryParseKey(std::string_view key, uint64_t& out_value) noexcept
     {
         uint64_t value = 0;

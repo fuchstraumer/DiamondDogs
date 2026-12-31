@@ -8,13 +8,17 @@
 #include "verity/TypeRegistry.hpp"
 #include <algorithm>
 #include <charconv>
+#include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <nlohmann/json.hpp>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace vy
@@ -1193,8 +1197,27 @@ struct ApplyContext
                 return false;
             }
 
-            if (target->is_object() && target->contains("index") &&
-                !(parsed.is_object() && parsed.contains("index")))
+            if (target->is_object() && target->contains("$type"))
+            {
+                if (parsed.is_object() && parsed.contains("$type"))
+                {
+                    *target = std::move(parsed);
+                }
+                else if (parsed.is_object())
+                {
+                    parsed["$type"] = (*target)["$type"];
+                    *target = std::move(parsed);
+                }
+                else
+                {
+                    Json updated = Json::object();
+                    updated["$type"] = (*target)["$type"];
+                    updated["value"] = std::move(parsed);
+                    *target = std::move(updated);
+                }
+            }
+            else if (target->is_object() && target->contains("index") &&
+                     !(parsed.is_object() && parsed.contains("index")))
             {
                 (*target)["index"] = op.VariantIndex;
                 (*target)["value"] = std::move(parsed);
@@ -1203,6 +1226,14 @@ struct ApplyContext
             {
                 *target = std::move(parsed);
             }
+        }
+        else if (target->is_object() && target->contains("$type"))
+        {
+            AddError(Output.Diagnostics,
+                     VerityCode::InvalidOperation,
+                     op.FieldPath,
+                     "OpSetVariantIndex on a \"$type\" variant requires ValueJson.");
+            return false;
         }
         else if (target->is_object() && target->contains("index"))
         {

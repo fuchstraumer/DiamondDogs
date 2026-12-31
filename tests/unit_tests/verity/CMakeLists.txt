@@ -5,6 +5,7 @@ set(VERITY_TEST_SOURCES
     test_type_registry.cpp
     test_blob_store.cpp
     test_asset_file.cpp
+    test_prototype_flatten.cpp
     test_asset_validator.cpp
     test_asset_merge.cpp
     test_asset_index.cpp

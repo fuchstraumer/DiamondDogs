@@ -172,9 +172,7 @@ TEST_F(AssetInCcTest, EveryValueOfABuiltInAssetArrives)
     EXPECT_EQ(MakeDocument(vy::k_PlanetDescriptorTypeName, "Planet", *readPlanet).DataJson, planetDocument.DataJson);
 }
 
-// Verity and foundation write a variant in two forms. No asset type has a variant yet. Until the forms agree, the
-// read must fail and not return a default.
-TEST_F(AssetInCcTest, AVariantIsRefusedAndNotMisread)
+TEST_F(AssetInCcTest, AVariantDecodesCleanlyThroughCcAsset)
 {
     const assetincctest::Shaped shaped{ .Shape = assetincctest::Round{ .Radius = 5.0f } };
     const vy::EncodeDataResult data =
@@ -184,5 +182,10 @@ TEST_F(AssetInCcTest, AVariantIsRefusedAndNotMisread)
     vy::AssetDocument document;
     document.Header.Type = "assetincctest.Shaped";
     document.DataJson = data.DataJson;
-    EXPECT_FALSE(RunAndDecode<assetincctest::Shaped>(document).has_value()) << data.DataJson;
+
+    const std::expected<assetincctest::Shaped, std::vector<cc::Diagnostic>> decoded =
+        RunAndDecode<assetincctest::Shaped>(document);
+    ASSERT_TRUE(decoded.has_value()) << (decoded.error().empty() ? data.DataJson : decoded.error()[0].Message);
+    ASSERT_TRUE(std::holds_alternative<assetincctest::Round>(decoded->Shape));
+    EXPECT_EQ(std::get<assetincctest::Round>(decoded->Shape).Radius, 5.0f);
 }

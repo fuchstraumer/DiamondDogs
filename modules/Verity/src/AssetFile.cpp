@@ -1,6 +1,5 @@
 #include "verity/AssetFile.hpp"
 #include "AssetJson.hpp"
-#include <algorithm>
 #include <charconv>
 #include <cmath>
 #include <cstddef>
@@ -42,6 +41,12 @@ namespace
     [[nodiscard]] bool StartsWith(std::string_view text, std::string_view prefix) noexcept
     {
         return text.size() >= prefix.size() && text.substr(0, prefix.size()) == prefix;
+    }
+
+    [[nodiscard]] bool IsSpecialVerityStruct(std::string_view type_name) noexcept
+    {
+        return type_name == "vy.AssetId" || type_name == "vy.ObjectId" || type_name == "vy.BlobRef" ||
+               StartsWith(type_name, k_RefPrefix) || StartsWith(type_name, k_LinkPrefix);
     }
 
     // "vy.Ref<ocean.Foam>" gives "ocean.Foam". "void" and any other name gives an empty text
@@ -356,9 +361,23 @@ namespace
             }
 
             const TypeInfo& alternative = type.Alternatives[static_cast<size_t>(index)]();
+            const void* content = type.ActiveValue(value);
+
+            if (alternative.Kind == TypeKind::Struct && !IsSpecialVerityStruct(alternative.Name))
+            {
+                Json object = EncodeValue(alternative, content, path, context);
+
+                if (object.is_object())
+                {
+                    object["$type"] = std::string{ alternative.Name };
+                }
+
+                return object;
+            }
+
             Json object = Json::object();
-            object["type"] = std::string{ alternative.Name };
-            object["value"] = EncodeValue(alternative, type.ActiveValue(value), ChildPath(path, "value"), context);
+            object["$type"] = std::string{ alternative.Name };
+            object["value"] = EncodeValue(alternative, content, ChildPath(path, "value"), context);
 
             return object;
         }
@@ -673,12 +692,11 @@ namespace
             return;
         }
 
-        const Json* name = json.is_object() ? FindMember(json, "type") : nullptr;
-        const Json* payload = json.is_object() ? FindMember(json, "value") : nullptr;
+        const Json* name = json.is_object() ? FindMember(json, "$type") : nullptr;
 
-        if (name == nullptr || !name->is_string() || payload == nullptr)
+        if (name == nullptr || !name->is_string())
         {
-            Reject(context, path, "A variant must be { \"type\": name, \"value\": ... }.");
+            Reject(context, path, "A variant must be an object with a string \"$type\".");
 
             return;
         }
@@ -692,6 +710,23 @@ namespace
             if (alternative.Name == wanted)
             {
                 void* content = type.EmplaceVariant(out, static_cast<int32_t>(index));
+
+                if (alternative.Kind == TypeKind::Struct && !IsSpecialVerityStruct(alternative.Name))
+                {
+                    DecodeStruct(json, alternative, content, path, context);
+
+                    return;
+                }
+
+                const Json* payload = FindMember(json, "value");
+
+                if (payload == nullptr)
+                {
+                    Reject(context, path, "A non-struct variant must include a \"value\" member.");
+
+                    return;
+                }
+
                 DecodeValue(*payload, alternative, content, ChildPath(path, "value"), context);
 
                 return;
