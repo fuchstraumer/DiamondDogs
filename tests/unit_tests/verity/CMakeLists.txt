@@ -10,6 +10,7 @@ set(VERITY_TEST_SOURCES
     test_asset_merge.cpp
     test_asset_index.cpp
     test_verity_assets.cpp
+    test_world_assets.cpp
     test_asset_in_cc.cpp
     test_verity_cli.cpp
     test_proposal_state.cpp

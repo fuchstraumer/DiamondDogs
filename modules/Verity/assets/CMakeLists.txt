@@ -27,6 +27,7 @@ target_link_libraries(verity_assets PUBLIC
     graph_document
     ocean_sea_state_types
     planet_descriptor
+    world_types
     foundation
 )
 

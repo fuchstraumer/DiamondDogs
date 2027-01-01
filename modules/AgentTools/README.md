@@ -277,3 +277,14 @@ exposure with it off) and `Speed`. The scene reads it each frame, so a write nee
 `tool server listening on 127.0.0.1:<port>` before the slow startup work. `main` owns the server, so it outlives the
 scene and every waiting reply. Up to 32 requests run per frame, in `tickToolSurface`, at the same point in the frame as
 script commands. A bad port stops the demo with exit code 1.
+
+## Engine Host (`agent_engine_tools`)
+
+`modules/AgentTools/engine/` builds `agent_engine_tools` on top of `agent_tools`, keeping `agent_tools` itself
+zero-RHI. `agent::engine::EngineToolHost` owns the `ToolRegistry`, `ToolServer`, `FrameCapture` slots, and generic
+commands (`camera.get`, `camera.set`, `camera.lookat`, `frame.info`, `frame.wait`, `frame.pause`, `frame.time`,
+`frame.step`, `frame.repeatable`, `frame.timings`, `capture.screen`, `capture.region`, `capture.pixel`,
+`capture.target`, `graph.explain`, `app.quit`).
+
+Applications pass non-owning `CameraAdapter`, `ClockAdapter`, and a `std::span<const CaptureTargetDesc>` table,
+register application-specific objects and commands on `Registry()`, and then call `FreezeRegistry()`.

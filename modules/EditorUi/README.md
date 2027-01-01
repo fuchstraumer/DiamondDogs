@@ -22,6 +22,10 @@
   assert checks); there is no lock.
 - **`CommandLine`:** a text line with history on the up and down arrows. It returns the line on Enter; the
   application runs it (OceanFft runs `agent::RunToolLine`).
+- **`EditorShell`:** the docked editor shell over a full-window viewport. It owns the theme, `DataColorRegistry`,
+  `OutputLog`, `CommandLine`, and workspace layout state. It opens `FrameScope`, rebuilds the active workspace
+  layout on first draw or `ResetLayout()`, invokes the panel draw delegate, and dispatches submitted command lines
+  through a handler delegate.
 - **`EditProposal`:** deferred edits (`EditProposal`, `ProposalBuffer`, `ApplyEditProposal`), so the Inspector never
   writes the edited object.
 - **`Inspector` and `WidgetRegistry`:** a read-only walker over `foundation::reflect::TypeInfo` and

@@ -17,8 +17,11 @@
 #include "verity/VerityIds.hpp"
 #include "verity/VerityRefs.hpp"
 #include "verity/VerityResult.hpp"
+#include "world/WorldTypes.hpp"
 #include <algorithm>
+#include <array>
 #include <charconv>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -29,6 +32,7 @@
 #include <string_view>
 #include <system_error>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace vy
@@ -40,6 +44,145 @@ namespace
     // Pinned BLAKE3 SchemaHash literals so editing either struct without bumping SchemaVersion fails at compile time.
     constexpr uint64_t k_SeaStateSchemaHashV1 = 13893123821588145656ull;
     constexpr uint64_t k_PlanetDescriptorSchemaHashV1 = 5651787944111734949ull;
+    constexpr uint64_t k_WorldFrameSchemaHashV1 = foundation::reflect::SchemaHash<world::Frame>();
+    constexpr uint64_t k_WorldLevelSchemaHashV1 = foundation::reflect::SchemaHash<world::Level>();
+    constexpr uint64_t k_WorldPlacedItemSchemaHashV1 = foundation::reflect::SchemaHash<world::PlacedItem>();
+
+    void AddError(std::vector<VerityDiagnostic>& diagnostics,
+                  VerityCode code,
+                  std::string path,
+                  std::string message)
+    {
+        diagnostics.push_back(VerityDiagnostic
+        {
+            .Severity = DiagnosticSeverity::Error,
+            .Code = code,
+            .Path = std::move(path),
+            .Message = std::move(message),
+        });
+    }
+
+    bool IsFiniteDouble3(const std::array<double, 3>& value) noexcept
+    {
+        return std::isfinite(value[0]) && std::isfinite(value[1]) && std::isfinite(value[2]);
+    }
+
+    bool IsPositiveFiniteFloat3(const std::array<float, 3>& value) noexcept
+    {
+        return std::isfinite(value[0]) && value[0] > 0.0f &&
+               std::isfinite(value[1]) && value[1] > 0.0f &&
+               std::isfinite(value[2]) && value[2] > 0.0f;
+    }
+
+    void ValidateWorldFrameHook(const void* value, std::vector<VerityDiagnostic>& diagnostics)
+    {
+        if (value == nullptr)
+        {
+            return;
+        }
+
+        const world::Frame& frame = *static_cast<const world::Frame*>(value);
+
+        if (!IsFiniteDouble3(frame.OriginFromRoot))
+        {
+            AddError(diagnostics, VerityCode::NonFiniteNumber, "OriginFromRoot",
+                     "Frame OriginFromRoot must contain finite coordinates.");
+        }
+
+        if (!world::IsUnitCanonicalQuaternion(frame.Rotation))
+        {
+            AddError(diagnostics, VerityCode::FieldOutOfRange, "Rotation",
+                     "Frame Rotation must be a canonical unit quaternion (w >= 0).");
+        }
+
+        if (const auto* plane = std::get_if<world::FlatPlaneFrame>(&frame.Shape))
+        {
+            if (!std::isfinite(plane->ExtentMeters) || plane->ExtentMeters <= 0.0)
+            {
+                AddError(diagnostics, VerityCode::FieldOutOfRange, "Shape.ExtentMeters",
+                         "FlatPlaneFrame ExtentMeters must be finite and positive.");
+            }
+        }
+    }
+
+    void ValidateWorldLevelHook(const void* value, std::vector<VerityDiagnostic>& diagnostics)
+    {
+        if (value == nullptr)
+        {
+            return;
+        }
+
+        const world::Level& level = *static_cast<const world::Level*>(value);
+
+        if (!IsFiniteDouble3(level.StartPose.Position) ||
+            !std::isfinite(level.StartPose.YawDeg) ||
+            !std::isfinite(level.StartPose.PitchDeg))
+        {
+            AddError(diagnostics, VerityCode::NonFiniteNumber, "StartPose",
+                     "Level StartPose must contain finite values.");
+        }
+
+        if (!std::isfinite(level.TimeOfDayHours) || level.TimeOfDayHours < 0.0f || level.TimeOfDayHours > 24.0f)
+        {
+            AddError(diagnostics, VerityCode::FieldOutOfRange, "TimeOfDayHours",
+                     "Level TimeOfDayHours must be in [0, 24].");
+        }
+    }
+
+    void ValidateWorldPlacedItemHook(const void* value, std::vector<VerityDiagnostic>& diagnostics)
+    {
+        if (value == nullptr)
+        {
+            return;
+        }
+
+        const world::PlacedItem& item = *static_cast<const world::PlacedItem*>(value);
+
+        if (!IsFiniteDouble3(item.Position))
+        {
+            AddError(diagnostics, VerityCode::NonFiniteNumber, "Position",
+                     "PlacedItem Position must contain finite coordinates.");
+        }
+
+        if (!world::IsUnitCanonicalQuaternion(item.Rotation))
+        {
+            AddError(diagnostics, VerityCode::FieldOutOfRange, "Rotation",
+                     "PlacedItem Rotation must be a canonical unit quaternion (w >= 0).");
+        }
+
+        if (const auto* box = std::get_if<world::PlaceholderBoxPayload>(&item.Payload))
+        {
+            if (!IsPositiveFiniteFloat3(box->HalfExtents))
+            {
+                AddError(diagnostics, VerityCode::FieldOutOfRange, "Payload.HalfExtents",
+                         "PlaceholderBoxPayload HalfExtents must be positive.");
+            }
+
+            if (!IsPositiveFiniteFloat3(box->Scale))
+            {
+                AddError(diagnostics, VerityCode::FieldOutOfRange, "Payload.Scale",
+                         "PlaceholderBoxPayload Scale must be positive.");
+            }
+
+            for (const float channel : box->Color)
+            {
+                if (!std::isfinite(channel) || channel < 0.0f || channel > 1.0f)
+                {
+                    AddError(diagnostics, VerityCode::FieldOutOfRange, "Payload.Color",
+                             "PlaceholderBoxPayload Color components must be in [0, 1].");
+                    break;
+                }
+            }
+        }
+        else if (const auto* mesh = std::get_if<world::StaticMeshPayload>(&item.Payload))
+        {
+            if (!IsPositiveFiniteFloat3(mesh->Scale))
+            {
+                AddError(diagnostics, VerityCode::FieldOutOfRange, "Payload.Scale",
+                         "StaticMeshPayload Scale must be positive.");
+            }
+        }
+    }
 
     void ValidatePlanetDescriptorHook(const void* value, std::vector<VerityDiagnostic>& diagnostics)
     {
@@ -230,7 +373,52 @@ RegisterResult RegisterBuiltinAssetTypes(TypeRegistry& registry)
     planetSpec.SchemaVersion = 1;
     planetSpec.Storage = StorageKind::Leaf;
     planetSpec.Validator = &ValidatePlanetDescriptorHook;
-    return registry.Register<planet::PlanetDescriptor, k_PlanetDescriptorSchemaHashV1>(std::move(planetSpec));
+    const RegisterResult planetResult =
+        registry.Register<planet::PlanetDescriptor, k_PlanetDescriptorSchemaHashV1>(std::move(planetSpec));
+
+    if (!planetResult.Succeeded())
+    {
+        return planetResult;
+    }
+
+    TypeRegistrationSpec frameSpec;
+    frameSpec.Name = std::string{ k_WorldFrameTypeName };
+    frameSpec.ShortType = std::string{ k_WorldFrameShortType };
+    frameSpec.SchemaVersion = 1;
+    frameSpec.Storage = StorageKind::Leaf;
+    frameSpec.AllowPrototype = false;
+    frameSpec.Validator = &ValidateWorldFrameHook;
+    const RegisterResult frameResult =
+        registry.Register<world::Frame, k_WorldFrameSchemaHashV1>(std::move(frameSpec));
+
+    if (!frameResult.Succeeded())
+    {
+        return frameResult;
+    }
+
+    TypeRegistrationSpec levelSpec;
+    levelSpec.Name = std::string{ k_WorldLevelTypeName };
+    levelSpec.ShortType = std::string{ k_WorldLevelShortType };
+    levelSpec.SchemaVersion = 1;
+    levelSpec.Storage = StorageKind::Container;
+    levelSpec.AllowPrototype = false;
+    levelSpec.Validator = &ValidateWorldLevelHook;
+    const RegisterResult levelResult =
+        registry.Register<world::Level, k_WorldLevelSchemaHashV1>(std::move(levelSpec));
+
+    if (!levelResult.Succeeded())
+    {
+        return levelResult;
+    }
+
+    TypeRegistrationSpec itemSpec;
+    itemSpec.Name = std::string{ k_WorldPlacedItemTypeName };
+    itemSpec.ShortType = std::string{ k_WorldPlacedItemShortType };
+    itemSpec.SchemaVersion = 1;
+    itemSpec.Storage = StorageKind::Leaf;
+    itemSpec.AllowPrototype = true;
+    itemSpec.Validator = &ValidateWorldPlacedItemHook;
+    return registry.Register<world::PlacedItem, k_WorldPlacedItemSchemaHashV1>(std::move(itemSpec));
 }
 
 std::string ConvertLegacyGraphDocumentJsonToNoiseGraphData(std::string_view legacy_json,

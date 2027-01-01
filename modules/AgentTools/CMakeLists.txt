@@ -35,3 +35,5 @@ target_include_directories(agent_tools PUBLIC
 target_include_directories(agent_tools PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${PROJECT_SOURCE_DIR}/third_party/json/include")
+
+add_subdirectory(engine)
