@@ -31,7 +31,13 @@ one of 2026-12-22 noon: `build/planetgen_captures/premerge_backup/`). Shared thr
 
 Older checkpoints are in `docs/planetgen-agent-opus-log.md`, newest first. Search it when you need a decision or a number; do not read all of it.
 
-### START HERE: the new matrix (2026-12-31, 15:00)
+### START HERE: new matrix is the default, smears measured (2026-12-31)
+
+- **The old matrix is out**, no `--sheet` flag any more. `bin/corner5` = the tree, same bits as `corner4 --sheet=corners`. 67 unit tests, 33/33 physics, 3 whole order 8 histories clean. Not committed, not staged. MSVC not checked.
+- **Merges done with her yes:** master into `workstream0` (`9dec0159`), pull request 25 into master (`73874ef8`), `workstream1` moved up to master. The laptop needs a pull.
+- **Smears measured, waits for her choice.** Mostly a matter of cell size: 6.0 / 2.0 / 1.2 % of the planet at orders 6 / 7 / 8. About 80 % is stretched continent, the rest mostly lava. Trenches take no crust under 20 km. Picture `runs/controls/smears.png`. Pick: change nothing, judge at order 8, go on with round discs (step 4). Other way: trenches swallow thin crust, one number, 0 = today; its effect is not measured.
+
+### Before: the new matrix (2026-12-31, 15:00)
 
 - **Dryness is built and staged by her** (HISTORY C-MANTLE-17). Sheet `build/planetgen_captures/runs/controls/sheet_dryness.png`.
 - **The matrix of the velocity solve made energy** where crust thins below 9 km. Her yes to the fix. Built as `--sheet=corners` (`Corner.slang`), old form `--sheet=sides` still the default; card C-MG-13, diagnosis in `planetgen-solver-diagnosis.md`. `bin/corner4` = the tree. 67 unit tests; 33/33 physics tests with `TECTONICS_SHEET=corners`, 31/33 with the default: C30 and C31 fail on the old form on purpose.

@@ -111,7 +111,6 @@ namespace continuum::sphere
                 .LipPerWave = 2,
             },
             .HeatRift = HeatRiftSpec{ .Threshold = 0.62, .SpeedKmPerMy = 35.0, .RadiusKm = 260.0, .RampMy = 40.0, .CooldownMy = 55.0, .PlateShare = 1.0, .WeakStart = 0.25, .CrackStrain = 0.9 },
-            .Sheet = SheetKind::Sides,
             .GalAssemble = GalAssembleKind::Direct,
             .RiftOnsetStrain = k_DamageSoftScale,
             .Seed = 1u,
@@ -163,11 +162,6 @@ namespace continuum::sphere
         {
             NamedValue<SphereSceneKind>{ "spin_pole", SphereSceneKind::SpinPole },
             NamedValue<SphereSceneKind>{ "noise_earth", SphereSceneKind::NoiseEarth },
-        };
-        constexpr std::array<NamedValue<SheetKind>, 2> k_SheetChoices
-        {
-            NamedValue<SheetKind>{ "sides", SheetKind::Sides },
-            NamedValue<SheetKind>{ "corners", SheetKind::Corners },
         };
         constexpr std::array<NamedValue<GalAssembleKind>, 2> k_GalAssembleChoices
         {
@@ -289,7 +283,6 @@ namespace continuum::sphere
         FlagSet testFlags("For tests");
         testFlags
             .Choice("scene", out_options.Scene, std::span<const NamedValue<SphereSceneKind>>{ k_SceneChoices }, "spin_pole: a stiff continent that turns over the pole.")
-            .Choice("sheet", out_options.Sheet, std::span<const NamedValue<SheetKind>>{ k_SheetChoices }, "corners: the velocity from elements round the cell corners, which cannot make energy. sides: from forces on the cell sides.")
             .Choice("gal-assemble", out_options.GalAssemble, std::span<const NamedValue<GalAssembleKind>>{ k_GalAssembleChoices }, "probe: the slow assembly that checks the direct one.")
             .Value("dump-solve-step", out_options.DumpSolveStep, "N", "Write the inputs and the result of the velocity solve at step N.")
             .Value("dump-groups", out_options.DumpGroupsDir, "dir", "Write the buffers after each group of passes.")

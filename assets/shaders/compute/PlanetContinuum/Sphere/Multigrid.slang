@@ -6,9 +6,8 @@ __include Sphere.Corner;
 // =============================================================================
 // 9. Multigrid transfers and the operator (Opus, 2026-12-06)
 // =============================================================================
-// The operator is in Operator.slang: PtCellGradCS and PtEdgeTractionCS give the edge tractions of the
-// operator input, and A x = a x - div(tau(x)) on land cells. Each multigrid level runs the same kernels on its own
-// buffers (the level prefix picks them). The design and its tests are in
+// A x = a x + the forces of the corner elements of x (CornerForceCS) on land cells. Each multigrid level runs the same
+// kernels on its own buffers (the level prefix picks them). The design and its tests are in
 // applications/PlanetGen/scripts/continuum/mg_sphere_proto.py.
 
 // Rows of the 2x2 block packed (m00, m01, m10, m11)
@@ -20,21 +19,6 @@ internal float2 BlockMulVec(float4 m, float2 v)
 internal float4 BlockTranspose(float4 m)
 {
     return float4(m.x, m.z, m.y, m.w);
-}
-
-internal float3 CellDivTau(uint idx, float3 r, float invArea)
-{
-    const uint4 packedEdges = CellEdgesIn[idx];
-    float3 divTau = float3(0.0f, 0.0f, 0.0f);
-
-    [unroll]
-    for (uint k = 0u; k < 4u; ++k)
-    {
-        const uint packed = packedEdges[k];
-        divTau += UnpackEdgeSign(packed) * EdgeTractionIn[UnpackEdgeIdx(packed)].xyz;
-    }
-
-    return ProjectTangent(divTau * invArea, r);
 }
 
 // P[fine cell, coarse cell in slot]: the base weight over the land coarse cells' weight sum; zero off land. The caller
@@ -181,7 +165,7 @@ void VecCopyCS(uint3 tid : SV_DispatchThreadID)
     }
 }
 
-// A x at one cell. The edge tractions of x come from the two passes before this one.
+// A x at one cell. The forces of x come from CornerForceCS, before this pass.
 internal float3 OperatorAt(uint idx)
 {
     const float4 coeff = CellCoeffIn[idx];
@@ -191,18 +175,11 @@ internal float3 OperatorAt(uint idx)
         return float3(0.0f, 0.0f, 0.0f);
     }
 
-    const float4 cellPos = CellPosIn[idx];
-
-    if (Uniforms.UsesCorners != 0u)
-    {
-        const float2 force = CornerForceOn(idx);
-        float3 b1;
-        float3 b2;
-        BuildTangentBasis(cellPos.xyz, b1, b2);
-        return (coeff.y * OpXIn[idx].xyz) + (force.x * b1) + (force.y * b2);
-    }
-
-    return ProjectTangent(coeff.y * OpXIn[idx].xyz - CellDivTau(idx, cellPos.xyz, cellPos.w), cellPos.xyz);
+    const float2 force = CornerForceOn(idx);
+    float3 b1;
+    float3 b2;
+    BuildTangentBasis(CellPosIn[idx].xyz, b1, b2);
+    return (coeff.y * OpXIn[idx].xyz) + (force.x * b1) + (force.y * b2);
 }
 
 [shader("compute")]

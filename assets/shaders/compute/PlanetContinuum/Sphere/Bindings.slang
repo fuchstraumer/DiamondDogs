@@ -121,8 +121,6 @@ struct SphereUniforms
     float PlateDrift;
     // cell >> RainShift is the entry of RainIn.
     uint RainShift;
-    // 1: the sheet is made of elements round the corners of the cells (Corner.slang), 0: of forces on their sides.
-    uint UsesCorners;
 };
 
 // Exact 48-byte std430 layout (float4 first -> 0 padding bytes)
@@ -378,11 +376,11 @@ RWStructuredBuffer<float4> CellGradOut;    // 2x2 tangent velocity gradient (g11
 [ls_resource_tags("SameAs:CellGrad")]
 StructuredBuffer<float4> CellGradIn;
 
-[ls_resource_tags("Access:WriteOnly SameAs:EdgeTraction")]
-RWStructuredBuffer<float4> EdgeTractionOut; // xyz = L_e * traction vector (from A to B), w = 0
-[ls_resource_tags("SameAs:EdgeTraction")]
-StructuredBuffer<float4> EdgeTractionIn;
-// With corner elements the traction buffer holds two float4 per corner: the forces on its four cells
+// Two float4 per corner: the forces of its element on its four cells (Corner.slang)
+[ls_resource_tags("Access:WriteOnly SameAs:CornerForce")]
+RWStructuredBuffer<float4> CornerForceOut;
+[ls_resource_tags("SameAs:CornerForce")]
+StructuredBuffer<float4> CornerForceIn;
 [ls_resource_tags("SameAs:CornerCells")]
 StructuredBuffer<uint4> CornerCellsIn;      // the cells round a corner in order, k_NoCell where only three meet
 [ls_resource_tags("SameAs:CellCorners")]

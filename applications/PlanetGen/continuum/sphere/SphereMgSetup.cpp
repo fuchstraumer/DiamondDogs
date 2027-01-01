@@ -40,13 +40,7 @@ namespace continuum::sphere::detail
                     .Prefix = prefix,
                     .Params = runtimeKey(prefix + "Params"),
                     .CellPos = runtimeKey(prefix + "CellPos"),
-                    .CellEdges = runtimeKey(prefix + "CellEdges"),
-                    .EdgeCells = runtimeKey(prefix + "EdgeCells"),
-                    .EdgeNormalLen = runtimeKey(prefix + "EdgeNormalLen"),
-                    .EdgeMidDist = runtimeKey(prefix + "EdgeMidDist"),
                     .CellCoeff = runtimeKey(prefix + "CellCoeff"),
-                    .CellGrad = runtimeKey(prefix + "CellGrad"),
-                    .EdgeTraction = runtimeKey(prefix + "EdgeTraction"),
                     .MgX = runtimeKey(prefix + "MgX"),
                     .MgB = runtimeKey(prefix + "MgB"),
                     .MgR = runtimeKey(prefix + "MgR"),
@@ -229,16 +223,14 @@ namespace continuum::sphere::detail
         // scatter the result into the blocks of the rows it reaches
         ctx.SetLevel(0);
         const int32_t cells0 = ctx.CellsOf(0);
-        const int32_t edges0 = ctx.EdgesOf(0);
         const int32_t corners0 = ctx.Cfg.CornerCount;
-        const bool usesCorners = ctx.Cfg.Sheet == SheetKind::Corners;
         const auto probe = [&](loom::DispatchBuilder& pass, const loom::Iteration& iteration)
         {
-            const uint32_t probeIndex = iteration.Index / 5u;
+            const uint32_t probeIndex = iteration.Index / 4u;
             const uint32_t colour = probeIndex / 2u;
             const uint32_t comp = probeIndex % 2u;
 
-            switch (iteration.Index % 5u)
+            switch (iteration.Index % 4u)
             {
             case 0u:
                 pass.Shader("ContinuumSphere", "GalProbeSetCS");
@@ -247,20 +239,9 @@ namespace continuum::sphere::detail
                 pass.DispatchThreads(cells0, 1, 1);
                 break;
             case 1u:
-                EmitPtCellGrad(pass, cells0, GalProbeXKey);
+                EmitCornerForce(pass, corners0, GalProbeXKey);
                 break;
             case 2u:
-                if (usesCorners)
-                {
-                    EmitCornerForce(pass, corners0, GalProbeXKey);
-                }
-                else
-                {
-                    EmitPtEdgeTraction(pass, edges0, GalProbeXKey);
-                }
-
-                break;
-            case 3u:
                 pass.Shader("ContinuumSphere", "ApplyOpCS");
                 pass.BindByName(sc::ApplyOpCS::Bindings);
                 pass.Bind("OpXIn", GalProbeXKey);
@@ -278,15 +259,11 @@ namespace continuum::sphere::detail
 
         if (ctx.Cfg.GalAssemble == GalAssembleKind::Probe)
         {
-            ctx.Seq.AddIterated(MgSetupProbePassKey, ctx.Cfg.ProbeColours * 2u * 5u, k_Trigger, k_Queue, probe);
-        }
-        else if (usesCorners)
-        {
-            AddSphereDispatch(ctx.Seq, MgSetupAssembleL0PassKey, "GalAssembleCornersCS", sc::GalAssembleCornersCS::Bindings, cells0);
+            ctx.Seq.AddIterated(MgSetupProbePassKey, ctx.Cfg.ProbeColours * 2u * 4u, k_Trigger, k_Queue, probe);
         }
         else
         {
-            AddSphereDispatch(ctx.Seq, MgSetupAssembleL0PassKey, "GalAssembleL0CS", sc::GalAssembleL0CS::Bindings, cells0);
+            AddSphereDispatch(ctx.Seq, MgSetupAssembleL0PassKey, "GalAssembleCornersCS", sc::GalAssembleCornersCS::Bindings, cells0);
         }
 
         for (int32_t level = 1; level < ctx.Cfg.LevelCount; ++level)

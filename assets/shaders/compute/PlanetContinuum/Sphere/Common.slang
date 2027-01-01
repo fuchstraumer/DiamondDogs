@@ -125,12 +125,6 @@ internal uint OtherCell(uint2 edgeCells, uint cellIdx)
     return (edgeCells.x == cellIdx) ? edgeCells.y : edgeCells.x;
 }
 
-internal float HarmonicEdgeCoeff(float cA, float cB)
-{
-    const float sum = cA + cB;
-    return (sum > k_TinyEps) ? (2.0f * cA * cB / sum) : 0.0f;
-}
-
 static const float k_OceanBlendKm = 20.0f;
 static const float k_ArcNoDistKm = 1.0e9f;
 

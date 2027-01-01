@@ -33,8 +33,6 @@ OUR_PLANET = REPO_ROOT / "applications" / "PlanetGen" / "descriptor" / "worlds" 
 # A run with one of these in its output fails, also with exit code 0.
 VALIDATION_MESSAGE = re.compile(r"Validation Error|VUID|\bLM\d{3}\b")
 
-# Tries the tests on another --sheet.
-SHEET = [f"--sheet={os.environ['TECTONICS_SHEET']}"] if "TECTONICS_SHEET" in os.environ else []
 
 # For tests of one other law: height then follows thickness alone.
 ALIKE_ROCK = ["--province-spread=0", "--rock-density-contrast=0"]
@@ -56,7 +54,7 @@ def run_planet(name: str, args: list[str]) -> Path:
     out_dir = OUT_ROOT / name
     out_dir.mkdir(parents=True, exist_ok=True)
     env = {**os.environ, "DISABLE_VULKAN_OBS_CAPTURE": "1"}
-    command = [str(EXE_PATH), *args, *SHEET, "--validation=full", f"--out-dir={out_dir.as_posix()}"]
+    command = [str(EXE_PATH), *args, "--validation=full", f"--out-dir={out_dir.as_posix()}"]
     done = subprocess.run(command, cwd=str(EXE_PATH.parent), env=env, capture_output=True, text=True)
     output = done.stdout + done.stderr
 

@@ -348,7 +348,7 @@ namespace continuum::sphere
     constexpr loom::ResourceKey<loom::Buffer> GalColourKey{ "Sphere.GalColour" };
     constexpr loom::ResourceKey<loom::Buffer> GalProbeXKey{ "Sphere.GalProbeX" };
     constexpr loom::ResourceKey<loom::Buffer> GalProbeYKey{ "Sphere.GalProbeY" };
-    constexpr loom::ResourceKey<loom::Buffer> EdgeTractionKey{ "Sphere.EdgeTraction" };
+    constexpr loom::ResourceKey<loom::Buffer> CornerForceKey{ "Sphere.CornerForce" };
     constexpr loom::ResourceKey<loom::Buffer> CornerCellsKey{ "Sphere.CornerCells" };
     constexpr loom::ResourceKey<loom::Buffer> CellCornersKey{ "Sphere.CellCorners" };
     constexpr loom::ResourceKey<loom::Buffer> CornerPowerKey{ "Sphere.CornerPower" };

@@ -150,20 +150,6 @@ namespace continuum::sphere::detail
         pass.DispatchThreads(cell_count, 1, 1);
     }
 
-    inline void EmitPtEdgeTraction(loom::DispatchBuilder& pass,
-                                   int32_t edge_count,
-                                   std::optional<loom::ResourceKey<loom::Buffer>> vel_override = std::nullopt)
-    {
-        namespace sc = planet_continuum_shaders::ContinuumSphere;
-        pass.Shader("ContinuumSphere", "PtEdgeTractionCS");
-        pass.BindByName(sc::PtEdgeTractionCS::Bindings);
-        if (vel_override.has_value())
-        {
-            pass.Bind("VelIn", *vel_override);
-        }
-        pass.DispatchThreads(edge_count, 1, 1);
-    }
-
     inline void EmitCornerForce(loom::DispatchBuilder& pass, int32_t corner_count, loom::ResourceKey<loom::Buffer> vel)
     {
         namespace sc = planet_continuum_shaders::ContinuumSphere;

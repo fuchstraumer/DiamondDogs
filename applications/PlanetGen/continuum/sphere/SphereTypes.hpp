@@ -63,16 +63,6 @@ namespace continuum::sphere
         double ProvinceSpread;      // how much the rock of the cratons differs: 0 all alike, 1 from granite to two thirds basaltic
     };
 
-    // What the sheet of crust is made of (continuum README, "Velocity Solver").
-    enum class SheetKind : uint8_t
-    {
-        Invalid = 0,
-        // forces on the sides of the cells; not symmetric, and at some coasts it makes energy
-        Sides = 1,
-        // elements round the corners of the cells
-        Corners = 2,
-    };
-
     // How the setup builds the level 0 Galerkin blocks (continuum README, "Velocity Solver").
     enum class GalAssembleKind : uint8_t
     {
@@ -201,7 +191,6 @@ namespace continuum::sphere
         TraitFieldSpec TraitField;
         DriveShapeSpec DriveShape;
         HeatRiftSpec HeatRift;
-        SheetKind Sheet;
         GalAssembleKind GalAssemble;
         double RiftOnsetStrain;
         uint32_t Seed;
@@ -305,13 +294,11 @@ namespace continuum::sphere
         uint32_t SheetHeight;
         int64_t MantleSourceBytes;
         std::vector<int32_t> LevelCells;
-        std::vector<int32_t> LevelEdges;
         std::vector<int32_t> LevelRestrictEntries;
         std::vector<int32_t> LevelGalEntries;
         std::vector<int32_t> LevelApEntries;
         uint32_t ProbeColours;
         int32_t CornerCount;
-        SheetKind Sheet;
         GalAssembleKind GalAssemble;
         // Readback only for --dump-groups, so that a normal run keeps the same usage
         loom::CpuAccess PersistentCpuAccess;
@@ -326,13 +313,7 @@ namespace continuum::sphere
         std::string Prefix;
         loom::ResourceKey<loom::Buffer> Params;
         loom::ResourceKey<loom::Buffer> CellPos;
-        loom::ResourceKey<loom::Buffer> CellEdges;
-        loom::ResourceKey<loom::Buffer> EdgeCells;
-        loom::ResourceKey<loom::Buffer> EdgeNormalLen;
-        loom::ResourceKey<loom::Buffer> EdgeMidDist;
         loom::ResourceKey<loom::Buffer> CellCoeff;
-        loom::ResourceKey<loom::Buffer> CellGrad;
-        loom::ResourceKey<loom::Buffer> EdgeTraction;
         loom::ResourceKey<loom::Buffer> MgX;
         loom::ResourceKey<loom::Buffer> MgB;
         loom::ResourceKey<loom::Buffer> MgR;

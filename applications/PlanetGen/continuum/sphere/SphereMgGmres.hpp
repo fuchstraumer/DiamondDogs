@@ -75,11 +75,6 @@ namespace continuum::sphere::detail
             return Cfg.LevelCells[static_cast<size_t>(level)];
         }
 
-        [[nodiscard]] int32_t EdgesOf(int32_t level) const
-        {
-            return Cfg.LevelEdges[static_cast<size_t>(level)];
-        }
-
         [[nodiscard]] const MgLevelKeys& Level(int32_t level) const
         {
             return LevelKeys[static_cast<size_t>(level)];
@@ -118,11 +113,8 @@ namespace continuum::sphere::detail
                         std::span<const std::string_view> names,
                         std::string_view side,
                         const MgLevelKeys& level);
-    // The passes that OperatorAt needs before it reads `vec`
-    void AddForcesOf(const MgBuildContext& ctx,
-                        loom::PassKey grad_key,
-                        loom::PassKey traction_key,
-                        loom::ResourceKey<loom::Buffer> vec);
+    // The pass that OperatorAt needs before it reads `vec`
+    void AddForcesOf(const MgBuildContext& ctx, loom::PassKey pass_key, loom::ResourceKey<loom::Buffer> vec);
     void AddVecCopy(const MgBuildContext& ctx,
                     loom::PassKey pass_key,
                     loom::ResourceKey<loom::Buffer> src,

@@ -67,7 +67,7 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
 | C-ARC-05 | Trenches | Fixed | On planets with a low sea, worn land under 20 km of crust got trenches far from any sea → a plate sinks only at ground under the sea | `IsSeaFloor`, `OceanStepCS`, `SlabStepCS`, C27 |
 | C-MG-11 | Multigrid | Fixed | BiCGStab → flexible GMRES(16) with a check of the true residual, and `float2` vectors in the V-cycle: 22 to 27% fewer V-cycles, hardest solves 44–50 → 31–32 | `SphereMgGmres.cpp`, `Gmres.slang`, `MgXMid` |
 | C-MG-12 | Solver | Fixed in part | Tiny stiff islands get a negative own block on coarse levels, and the smoother divides by almost zero → such rows take their row sums alone; 0 of 100 seeds fail, was 1. A few slow solves still stop | `GalSmoothInvCS`, `k_GalMinSmoothShare`, `--start-craton-isolation`, `k_GmresSize` |
-| C-MG-13 | Solver | Trial | The edge form of the sheet makes energy at some coasts: false speeds of 4,000 km/My, dry planets stop → symmetric elements round the cell corners, and an energy meter at every step | `--sheet=corners`, `Corner.slang`, `solver_steps.csv`, C30, C31, C32 |
+| C-MG-13 | Solver | Replaced | The edge form of the sheet made energy where crust thins below 9 km: false speeds of 4,000 km/My, dry planets stop → symmetric elements round the cell corners, and an energy meter at every step | `Corner.slang`, `solver_steps.csv`, C30, C31, C32 |
 | C-PERF-01 | Perf | Measured | GPU idle 29% of an order 8 run: CPU work in `SlowProcesses` runs alone (76 ms every 2.3 steps) | `SphereRunner.cpp`, `SlowProcesses` |
 | C-PERF-02 | Perf | Fixed | Bending and crust flow read edge tables from DRAM → `CellNbrs`, idle cells skipped, first V-cycle sweep without matrix: 122 → 90 ms/step | `FlexureStepCS`, `ChannelStepCS`, `GalFirstSweepCS`, `BicgUpdateXRDot2CS` |
 | C-PERF-03 | Perf | Fixed | CPU work of `SlowProcesses` on a side thread, applied one update later: 91 → 56 ms/step | `SphereSurfaceUpdate.cpp`, `SideThread`, `--surface-delay` |
@@ -290,7 +290,7 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
 - **Relief:** mantle speed 0.8 to 1.2 at the low end moved the land share and the number of pieces too; river wear alone does not.
 - **Volcanoes, first try:** 0, 2 or 5 floods per wave. `BuildConvectionCells` draws the floods and the mantle cells from one stream, so another number of floods gave another planet.
 - **Patchwork:** 12 blocks stop the solver on seed 606 (C-MG-12), so the low end is 16.
-- **Dryness:** 2, 1 and 1/7 times the water of `Land` (1.4, 0.7, 0.1 oceans at `Land` 0.5). Order 7, 0 / 0.25 / 0.5 / 0.75 / 1 (`--sheet=corners`): planet under water 87 / 74 / 65 / 46 / 30 %, continent above the sea 14 / 26 / 35 / 36 / 24 %, crust lost -5 / -1 / 6 / 22 / 30 %, highest 5.3 / 6.2 / 6.7 / 8.6 / 10.1 km. With `--sheet=sides` the end 1 can stop (C-MG-13).
+- **Dryness:** 2, 1 and 1/7 times the water of `Land` (1.4, 0.7, 0.1 oceans at `Land` 0.5). Order 7, 0 / 0.25 / 0.5 / 0.75 / 1 (C-MG-13): planet under water 87 / 74 / 65 / 46 / 30 %, continent above the sea 14 / 26 / 35 / 36 / 24 %, crust lost -5 / -1 / 6 / 22 / 30 %, highest 5.3 / 6.2 / 6.7 / 8.6 / 10.1 km.
 - **Bits:** no controls = as before, and every control at 0.5 = the earthlike recipe as flags (37 fields, order 6, 60 My).
 
 ### [C-ROCK-01] Radioactive Heat of Granite (`Trial, off by default` · 2026-12-27)
@@ -832,8 +832,8 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
   |---|---|---|---|---|
   | 304 | 112 | 112 | 240 | 78 |
 
-### [C-MG-13] The Matrix Made Energy at Coasts (`Trial, --sheet=corners` · 2026-12-31)
-- **Symbols / Files:** `Corner.slang`, `BuildCorners`, `SheetKind`, `GmresStats::Powers`, C30 to C33, `test_corners.cpp`; tools `dry_replay.py`, `dry_fe.py`, `dry_same.py`, `coast_try.py`, `sheet_ends.py`, `collapse.py`, `tiny_numbers.py`
+### [C-MG-13] The Matrix Made Energy Where Crust Is Thin (`Replaced` · 2026-12-31)
+- **Symbols / Files:** `Corner.slang`, `BuildCorners`, `GmresStats::Powers`, C30 to C33, `test_corners.cpp`; tools `dry_replay.py`, `dry_fe.py`, `dry_same.py`, `coast_try.py`, `sheet_ends.py`, `collapse.py`, `tiny_numbers.py`
 - **Symptom:** 3 of 9 nearly dry planets (0.1 oceans, order 7) stopped after 396 to 444 My. The exact solution of their matrix has 583 to 4,000 km/My in a small patch of 9 km crust. So more rounds or a longer GMRES memory would accept a wrong velocity.
 - **Cause:** the edge form is not symmetric. At coasts and jumps of stiffness its symmetric part has negative eigenvalues (-10 to -1,100), in healthy solves too: the sheet makes energy. The average $(A + A^T)/2$ is no way out: it is indefinite, and GMRES fails on a healthy step.
 - **Fix:** elements round the cell corners, each a sum of squares.
@@ -849,11 +849,12 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
   | Forces in the sheet against heat of its strain, worst step | 100 % apart | 1e-6 |
 
 - **Where the old form made energy** (7 solves of 2 earthlike histories, `leak_where.py`; half the power of a cell's four edges below zero): 79 % of it in the 7 % of crust cells beside the jump in stiffness at the rupture thickness (9 km), mostly where thin crust slides along (61 %) or closes on (18 %) crust of 20 to 35 km. The open shoreline 1 %, crust over 50 km 0 %. It is 4 to 18 % of the heat of the strain. Drag pays most of the push, which hid it.
-- **Smears of thin crust in the ocean stay:** thin crust under the sea 9.7 and 10.0 % of the planet, far from thick crust 4.7 and 5.1 % (order 7, 3 seeds, old and new). They are not a fault of the solver.
+- **Smears of thin crust in the ocean are not a fault of the solver:** 9.7 and 10.0 % of the planet with the old and the new form (order 7, 3 seeds). They shrink with the cell: crust of 3 to 20 km, over 300 km from crust over 25 km, covers 6.0, 2.0 and 1.2 % at orders 6, 7 and 8 (3 seeds, last 4 frames). About 80 % is stretched continent. No trench takes crust under 20 km (`ForearcSinkCS`). Tools `smear_see.py`, `smear_sheet.py`.
 - **Controls keep their meaning:** both ends of all five, 3 seeds, order 6, 66 whole histories: crust lost, land, high land and highest point agree within the spread of the seeds. Each planet is another one.
 - **Weight and moving crust (C32):** crust loses 13 % (order 6) and 7 % (order 7) more height energy than the weight does as work, so none is made. At order 5 the first steps of a violent collapse (1.4 My each) break this: the flow is held too long.
-- **Not done:** MSVC, a whole history at order 8, resume from a run of the other form. The strain rate that softens the rock still comes from the cell gradient (`PtCellGradCS`).
-- **Undo:** `--sheet=sides`.
+- **Order 8:** 3 whole histories finish, at most 48 V-cycles. **Not done:** MSVC. The strain rate that softens the rock still comes from the cell gradient (`PtCellGradCS`).
+- **Old form removed (2026-12-31):** `PtEdgeTractionCS`, `GalAssembleL0CS`, `SheetKind` and `--sheet`. Same bits as `--sheet=corners` before (5 planets, order 6, 37 fields, 445 My).
+- **Undo:** none by flag. The last commit with both forms is `57cacd4c`.
 
 ### [C-SURF-15] Zero Over Zero on Dry Sea Floor (`Fixed` · 2026-12-31)
 - **Symbols / Files:** `DenudeSinkCS`, `DenudeDepositCS`, C33; tools `nan_scan.py`, `nan_where.py`

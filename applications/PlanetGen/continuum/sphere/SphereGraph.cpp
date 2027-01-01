@@ -96,9 +96,8 @@ namespace continuum::sphere
             DeclarePersistentBuffer(graph, CellCoeffKey, sizes.CellF4, cfg);
             DeclarePersistentBuffer(graph, CellForceKey, sizes.CellF4, cfg);
             DeclarePersistentBuffer(graph, CellGradKey, sizes.CellF4, cfg);
-            // two float4 per side, or per corner with corner elements
             const int64_t cornerF1 = static_cast<int64_t>(cfg.CornerCount) * static_cast<int64_t>(sizeof(float));
-            DeclarePersistentBuffer(graph, EdgeTractionKey, std::max(sizes.EdgeF4, cornerF1 * 8), cfg);
+            DeclarePersistentBuffer(graph, CornerForceKey, cornerF1 * 8, cfg);
             DeclarePersistentBuffer(graph, CornerPowerKey, cornerF1, cfg);
             DeclarePersistentBuffer(graph, HotspotDepositKey, sizes.CellF2, cfg);
             DeclarePersistentBuffer(graph, WearStepKey, sizes.CellF1, cfg);
@@ -277,18 +276,15 @@ namespace continuum::sphere
         }
 
         std::vector<int32_t> levelCells{ mesh.CellCount };
-        std::vector<int32_t> levelEdges{ mesh.EdgeCount };
         std::vector<int32_t> levelRestrictEntries{ 0 };
         std::vector<int32_t> levelGalEntries;
 
         levelCells.reserve(mg.CoarseMeshes.size() + 1);
-        levelEdges.reserve(mg.CoarseMeshes.size() + 1);
         levelRestrictEntries.reserve(mg.CoarseMeshes.size() + 1);
 
         for (const SphereMeshData& coarse : mg.CoarseMeshes)
         {
             levelCells.push_back(coarse.CellCount);
-            levelEdges.push_back(coarse.EdgeCount);
             levelRestrictEntries.push_back(static_cast<int32_t>(mg.RestrictList[levelCells.size() - 1u].size() / 2u));
         }
 
@@ -354,13 +350,11 @@ namespace continuum::sphere
             .SheetHeight = k_SheetHeight,
             .MantleSourceBytes = static_cast<int64_t>(scene.MantleSourceRecords.size() * sizeof(float)),
             .LevelCells = std::move(levelCells),
-            .LevelEdges = std::move(levelEdges),
             .LevelRestrictEntries = std::move(levelRestrictEntries),
             .LevelGalEntries = std::move(levelGalEntries),
             .LevelApEntries = std::move(levelApEntries),
             .ProbeColours = mg.ColourCount,
             .CornerCount = static_cast<int32_t>(mesh.CornerCells.size() / 4u),
-            .Sheet = options.Sheet,
             .GalAssemble = options.GalAssemble,
             .PersistentCpuAccess = options.DumpGroupsDir.empty() ? loom::CpuAccess::None : loom::CpuAccess::Readback,
             .DebugLevelCopies = !options.DumpGroupsDir.empty(),
