@@ -68,6 +68,8 @@ namespace dd::ui
             return "ResetOptional";
         case ProposalOp::SetVariantIndex:
             return "SetVariantIndex";
+        case ProposalOp::SetValueJson:
+            return "SetValueJson";
         }
 
         return "Invalid";
@@ -114,6 +116,7 @@ namespace dd::ui
             return ApplyResetOptional(root_type, root_object, proposal);
         case ProposalOp::SetVariantIndex:
             return ApplySetVariantIndex(root_type, root_object, proposal);
+        case ProposalOp::SetValueJson:
         case ProposalOp::Invalid:
             return false;
         }

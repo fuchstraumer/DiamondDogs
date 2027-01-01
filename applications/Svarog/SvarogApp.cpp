@@ -5,6 +5,8 @@
 #include "OutputLog.hpp"
 #include "SvarogGizmo.hpp"
 #include "SvarogViewport.hpp"
+#include "UiControls.hpp"
+#include "UiLayout.hpp"
 #include "ToolLine.hpp"
 #include "ToolReply.hpp"
 #include "ToolRegistry.hpp"
@@ -32,6 +34,7 @@
 #include "verity/ui/WorldEditSession.hpp"
 #include "world/WorldSave.hpp"
 #include "world/WorldTypes.hpp"
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstdio>
@@ -111,6 +114,9 @@ SvarogApp::SvarogApp(const SvarogOptions& _options,
     viewport{ geometry }
 {
     widgetRegistry.RegisterBuiltins();
+    shell.SetTheme(options.Theme);
+    shell.UseStatusBar();
+    outlinerPanel.SetIconProvider(Delegate<dd::ui::IconKind(const vy::AssetId&)>::Create<SvarogApp, &SvarogApp::iconOfItem>(this));
 
     shell.SetCommandHint("describe | call vy.snapshot | call vy.undo ProposerName=...");
     shell.SetCommandHandler(
@@ -266,11 +272,12 @@ void SvarogApp::Tick(const input::InputFrame& input_frame, float delta_seconds)
     handleShortcuts();
     viewport.SyncWorld(host, activeLevelId, typeRegistry, *editSession);
 
+    shell.SetStatusText(std::format("{} items", viewport.LoweredBoxCount()));
     shell.Draw(Delegate<void()>::Create<SvarogApp, &SvarogApp::drawPanels>(this));
 
     // the panels may have edited the level
     viewport.SyncWorld(host, activeLevelId, typeRegistry, *editSession);
-    viewport.BuildScene(selectedItemId);
+    viewport.BuildScene(selectedItemId, shell.Theme().Colors.Backdrop);
 }
 
 const std::filesystem::path& SvarogApp::ProjectRoot() const noexcept
@@ -547,16 +554,29 @@ void SvarogApp::handleAssetOpened(const vy::IndexedAsset& asset)
 
 void SvarogApp::drawPanels()
 {
+    drawMainMenu();
+    viewport.SetViewRect(shell.CentralRect());
     viewport.Interact(*editSession, outlinerPanel, selectedItemId, gizmo);
 
     outlinerPanel.SelectItem(selectedItemId);
     outlinerPanel.Draw(host, activeLevelId, editSession.get());
-    selectedItemId = outlinerPanel.SelectedItemId();
+
+    // the outliner lists placed items only, so it drops a level or a frame that Content opened
+    const vy::SnapshotHandle snapshot = host.ReadSnapshot();
+    const bool showsOtherAsset = !viewport.IsPlacedItem(selectedItemId) && snapshot.IsValid() &&
+        snapshot->Find(selectedItemId) != nullptr;
+
+    if (outlinerPanel.SelectedItemId().IsValid() || !showsOtherAsset)
+    {
+        selectedItemId = outlinerPanel.SelectedItemId();
+    }
 
     // the browser panel draws into the current window
     if (hasReadIndex)
     {
-        if (ImGui::Begin("Asset Browser"))
+        const dd::ui::CompactScope compact{};
+
+        if (ImGui::Begin("Content"))
         {
             browserPanel.Draw(readIndex, shell.Theme());
         }
@@ -565,101 +585,263 @@ void SvarogApp::drawPanels()
     }
 
     drawPrimitivesPanel();
-    drawToolbarPanel();
+    drawViewportToolbar();
+
+    // both bottom tabs must exist before one can be chosen
+    if (contentFocusFrames > 0 && --contentFocusFrames == 0)
+    {
+        ImGui::SetWindowFocus("Content");
+    }
 
     inspectorPanel.Draw(host, typeRegistry, selectedItemId, editSession.get(), inspector);
 }
 
-void SvarogApp::drawToolbarPanel()
+void SvarogApp::drawMainMenu()
 {
-    if (!ImGui::Begin("Svarog"))
+    if (!ImGui::BeginMainMenuBar())
     {
-        ImGui::End();
         return;
     }
 
-    if (ImGui::Button("Undo"))
+    if (ImGui::BeginMenu("File"))
     {
-        (void)editSession->Undo();
-        viewport.MarkOverlayDirty();
+        if (ImGui::MenuItem("Save view"))
+        {
+            saveWorldStateToDisk();
+        }
+
+        if (ImGui::MenuItem("Load view"))
+        {
+            loadWorldStateFromDisk();
+        }
+
+        ImGui::EndMenu();
     }
 
-    ImGui::SameLine();
-
-    if (ImGui::Button("Redo"))
+    if (ImGui::BeginMenu("Edit"))
     {
-        (void)editSession->Redo();
-        viewport.MarkOverlayDirty();
+        if (ImGui::MenuItem("Undo", "Ctrl+Z"))
+        {
+            (void)editSession->Undo();
+            viewport.MarkOverlayDirty();
+        }
+
+        if (ImGui::MenuItem("Redo", "Ctrl+Y"))
+        {
+            (void)editSession->Redo();
+            viewport.MarkOverlayDirty();
+        }
+
+        ImGui::Separator();
+
+        if (ImGui::BeginMenu("Editor"))
+        {
+            if (ImGui::BeginMenu("Color theme"))
+            {
+                constexpr std::array<dd::ui::ThemeName, 4> k_Themes
+                {
+                    dd::ui::ThemeName::GildedInk,
+                    dd::ui::ThemeName::DeepSpace,
+                    dd::ui::ThemeName::Fjord,
+                    dd::ui::ThemeName::Slate,
+                };
+
+                for (const dd::ui::ThemeName theme : k_Themes)
+                {
+                    const std::string label{ dd::ui::ToString(theme) };
+
+                    if (ImGui::MenuItem(label.c_str(), nullptr, shell.ActiveTheme() == theme))
+                    {
+                        shell.SetTheme(theme);
+                    }
+                }
+
+                ImGui::EndMenu();
+            }
+
+            ImGui::EndMenu();
+        }
+
+        ImGui::EndMenu();
     }
 
-    ImGui::Separator();
-
-    if (ImGui::RadioButton("Select (Q)", gizmo.Mode() == GizmoMode::Select))
+    if (ImGui::BeginMenu("View"))
     {
-        gizmo.SetMode(GizmoMode::Select);
+        if (ImGui::MenuItem("Reset layout"))
+        {
+            shell.ResetLayout();
+            contentFocusFrames = 2;
+        }
+
+        ImGui::EndMenu();
     }
 
-    if (ImGui::RadioButton("Translate (W)", gizmo.Mode() == GizmoMode::Translate))
+    ImGui::EndMainMenuBar();
+}
+
+dd::ui::IconKind SvarogApp::iconOfItem(const vy::AssetId& item_id)
+{
+    switch (viewport.ShapeOf(item_id))
     {
-        gizmo.SetMode(GizmoMode::Translate);
+    case world::PrimitiveShape::Prism:
+        return dd::ui::IconKind::Prism;
+    case world::PrimitiveShape::Cylinder:
+        return dd::ui::IconKind::Cylinder;
+    case world::PrimitiveShape::Sphere:
+        return dd::ui::IconKind::Sphere;
+    default:
+        return dd::ui::IconKind::Box;
+    }
+}
+
+void SvarogApp::drawViewportToolbar()
+{
+    const dd::ui::Rect central = shell.CentralRect();
+
+    if (central.IsEmpty())
+    {
+        return;
     }
 
-    if (ImGui::RadioButton("Rotate (E)", gizmo.Mode() == GizmoMode::Rotate))
+    struct Tool
     {
-        gizmo.SetMode(GizmoMode::Rotate);
+        const char* Id;
+        std::string_view Key;
+        dd::ui::IconKind Icon;
+        GizmoMode Mode;
+        std::string_view Tooltip;
+    };
+
+    constexpr std::array<Tool, 3> k_Tools
+    {
+        Tool{ "##select", "Q", dd::ui::IconKind::Select, GizmoMode::Select, "Select (Q)" },
+        Tool{ "##move", "W", dd::ui::IconKind::Move, GizmoMode::Translate, "Move (W)" },
+        Tool{ "##rotate", "E", dd::ui::IconKind::Rotate, GizmoMode::Rotate, "Rotate (E)" },
+    };
+    constexpr ImGuiWindowFlags k_Overlay = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoDocking |
+                                           ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize |
+                                           ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoMove;
+    const float inset = dd::ui::Px(shell.Theme().Spacing.Space2);
+    const float padding = dd::ui::Px(shell.Theme().Spacing.Space1);
+
+    ImGui::SetNextWindowPos(ImVec2{ central.MinX + inset, central.MinY + inset });
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2{ padding, padding });
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, dd::ui::Px(shell.Theme().Spacing.Radius));
+
+    if (ImGui::Begin("##viewport_toolbar", nullptr, k_Overlay))
+    {
+        for (const Tool& tool : k_Tools)
+        {
+            const bool active = gizmo.Mode() == tool.Mode;
+
+            if (dd::ui::DrawButton(dd::ui::ButtonParams
+                {
+                    .Id = tool.Id,
+                    .Label = tool.Key,
+                    .Kind = active ? dd::ui::ButtonKind::Primary : dd::ui::ButtonKind::Ghost,
+                    .Icon = tool.Icon,
+                    .Tooltip = tool.Tooltip,
+                }))
+            {
+                gizmo.SetMode(tool.Mode);
+            }
+
+            ImGui::SameLine();
+        }
+
+        if (dd::ui::DrawButton(dd::ui::ButtonParams
+            {
+                .Id = "##focus",
+                .Label = "F",
+                .Kind = dd::ui::ButtonKind::Ghost,
+                .Icon = dd::ui::IconKind::Focus,
+                .Tooltip = "Focus on the selection (F)",
+            }))
+        {
+            viewport.FocusOn(selectedItemId);
+        }
+
+        ImGui::SameLine(0.0f, dd::ui::Px(shell.Theme().Spacing.Space4));
+
+        if (dd::ui::DrawButton(dd::ui::ButtonParams
+            {
+                .Id = "##undo",
+                .Kind = dd::ui::ButtonKind::Ghost,
+                .Icon = dd::ui::IconKind::Undo,
+                .Tooltip = "Undo (Ctrl+Z)",
+            }))
+        {
+            (void)editSession->Undo();
+            viewport.MarkOverlayDirty();
+        }
+
+        ImGui::SameLine();
+
+        if (dd::ui::DrawButton(dd::ui::ButtonParams
+            {
+                .Id = "##redo",
+                .Kind = dd::ui::ButtonKind::Ghost,
+                .Icon = dd::ui::IconKind::Redo,
+                .Tooltip = "Redo (Ctrl+Y)",
+            }))
+        {
+            (void)editSession->Redo();
+            viewport.MarkOverlayDirty();
+        }
     }
 
-    ImGui::Separator();
-
-    if (ImGui::Button("Save State"))
-    {
-        saveWorldStateToDisk();
-    }
-
-    ImGui::SameLine();
-
-    if (ImGui::Button("Load State"))
-    {
-        loadWorldStateFromDisk();
-    }
-
-    ImGui::SameLine();
-
-    if (ImGui::Button("Reset Layout"))
-    {
-        shell.ResetLayout();
-    }
-
-    ImGui::Text("Items: %d", viewport.LoweredBoxCount());
     ImGui::End();
+    ImGui::PopStyleVar(2);
 }
 
 void SvarogApp::drawPrimitivesPanel()
 {
-    if (!ImGui::Begin("Primitives"))
+    if (!ImGui::Begin("Place"))
     {
         ImGui::End();
         return;
     }
 
-    ImGui::TextUnformatted("Click to spawn or drag onto viewport:");
-    ImGui::Spacing();
-
-    const std::array<world::PrimitiveShape, 4> shapes
+    struct Entry
     {
-        world::PrimitiveShape::Box,
-        world::PrimitiveShape::Prism,
-        world::PrimitiveShape::Cylinder,
-        world::PrimitiveShape::Sphere,
+        world::PrimitiveShape Shape;
+        dd::ui::IconKind Icon;
     };
 
-    for (const world::PrimitiveShape shape : shapes)
+    constexpr std::array<Entry, 4> k_Entries
     {
-        const std::string_view label = world::ToString(shape);
+        Entry{ world::PrimitiveShape::Box, dd::ui::IconKind::Box },
+        Entry{ world::PrimitiveShape::Prism, dd::ui::IconKind::Prism },
+        Entry{ world::PrimitiveShape::Cylinder, dd::ui::IconKind::Cylinder },
+        Entry{ world::PrimitiveShape::Sphere, dd::ui::IconKind::Sphere },
+    };
 
-        if (ImGui::Button(std::string{ label }.c_str(), ImVec2{ -1.0f, 0.0f }))
+    const dd::ui::TileParams tileSize{};
+    const float step = dd::ui::Px(tileSize.Width) + ImGui::GetStyle().ItemSpacing.x;
+    const int32_t columns = std::max(1, static_cast<int32_t>(ImGui::GetContentRegionAvail().x / step));
+
+    for (int32_t index = 0; index < static_cast<int32_t>(k_Entries.size()); ++index)
+    {
+        const Entry& entry = k_Entries[static_cast<size_t>(index)];
+        const std::string_view label = world::ToString(entry.Shape);
+
+        if (index % columns != 0)
         {
-            const vy::ui::SpawnItemResult spawned = outlinerPanel.SpawnPrimitive(*editSession, shape, viewport.SpawnPosition());
+            ImGui::SameLine();
+        }
+
+        ImGui::PushID(index);
+
+        if (dd::ui::DrawTile(dd::ui::TileParams
+            {
+                .Id = "##place",
+                .Label = label,
+                .Icon = entry.Icon,
+                .Tooltip = "Click to place, or drag into the view",
+            }))
+        {
+            const vy::ui::SpawnItemResult spawned =
+                outlinerPanel.SpawnPrimitive(*editSession, entry.Shape, viewport.SpawnPosition());
 
             if (spawned.Succeeded())
             {
@@ -670,10 +852,12 @@ void SvarogApp::drawPrimitivesPanel()
 
         if (ImGui::BeginDragDropSource(ImGuiDragDropFlags_None))
         {
-            ImGui::SetDragDropPayload(k_PrimitiveDragPayloadType, &shape, sizeof(shape));
-            ImGui::Text("Spawn %.*s", static_cast<int>(label.size()), label.data());
+            ImGui::SetDragDropPayload(k_PrimitiveDragPayloadType, &entry.Shape, sizeof(entry.Shape));
+            ImGui::Text("Place %.*s", static_cast<int>(label.size()), label.data());
             ImGui::EndDragDropSource();
         }
+
+        ImGui::PopID();
     }
 
     ImGui::End();
@@ -691,7 +875,7 @@ void SvarogApp::saveWorldStateToDisk()
 
     if (saved == world::WorldSaveError::Success)
     {
-        shell.Log(dd::ui::LogLevel::Info, std::format("saved state: {}", stateFilePath.string()));
+        shell.Log(dd::ui::LogLevel::Info, std::format("saved view: {}", stateFilePath.string()));
     }
     else
     {
@@ -709,7 +893,7 @@ void SvarogApp::loadWorldStateFromDisk()
     {
         viewport.Camera().SetPose(loaded->Pose);
         timeOfDayHours = loaded->TimeOfDayHours;
-        shell.Log(dd::ui::LogLevel::Info, std::format("loaded state: {}", stateFilePath.string()));
+        shell.Log(dd::ui::LogLevel::Info, std::format("loaded view: {}", stateFilePath.string()));
     }
     else
     {
@@ -728,23 +912,32 @@ namespace
                                       static_cast<ImGuiDockNodeFlags>(ImGuiDockNodeFlags_PassthruCentralNode));
         ImGui::DockBuilderSetNodeSize(dockspace_id, ImVec2{ width, height });
 
+        // Unreal's arrangement: placing on the left, outliner over details on the right, content and log below
+        // sizes, not shares of the window, so that a reset in a large window matches the first launch
+        constexpr float k_RightWidth = 370.0f;
+        constexpr float k_BottomHeight = 260.0f;
+        constexpr float k_PlaceWidth = 104.0f;
+        constexpr float k_OutlinerFraction = 0.32f;
+        constexpr float k_LargestFraction = 0.4f;
+
+        const float dpiScale = ImGui::GetStyle().FontScaleDpi;
+        const float rightFraction = std::min(k_RightWidth * dpiScale / width, k_LargestFraction);
+        const float bottomFraction = std::min(k_BottomHeight * dpiScale / height, k_LargestFraction);
+
         ImGuiID centerId = dockspace_id;
-        ImGuiID leftId = ImGui::DockBuilderSplitNode(centerId, ImGuiDir_Left, 0.20f, nullptr, &centerId);
-        ImGuiID rightId = ImGui::DockBuilderSplitNode(centerId, ImGuiDir_Right, 0.24f, nullptr, &centerId);
-        ImGuiID bottomId = ImGui::DockBuilderSplitNode(centerId, ImGuiDir_Down, 0.22f, nullptr, &centerId);
+        ImGuiID rightId = ImGui::DockBuilderSplitNode(centerId, ImGuiDir_Right, rightFraction, nullptr, &centerId);
+        const ImGuiID bottomId =
+            ImGui::DockBuilderSplitNode(centerId, ImGuiDir_Down, bottomFraction, nullptr, &centerId);
+        const float placeFraction = (k_PlaceWidth * dpiScale) / (width * (1.0f - rightFraction));
+        const ImGuiID leftId =
+            ImGui::DockBuilderSplitNode(centerId, ImGuiDir_Left, placeFraction, nullptr, &centerId);
+        const ImGuiID outlinerId =
+            ImGui::DockBuilderSplitNode(rightId, ImGuiDir_Up, k_OutlinerFraction, nullptr, &rightId);
 
-        ImGuiID leftBottomId = ImGui::DockBuilderSplitNode(leftId, ImGuiDir_Down, 0.35f, nullptr, &leftId);
-        ImGuiID leftMidId = ImGui::DockBuilderSplitNode(leftId, ImGuiDir_Down, 0.45f, nullptr, &leftId);
-
-        ImGuiID rightTopId = ImGui::DockBuilderSplitNode(rightId, ImGuiDir_Up, 0.22f, nullptr, &rightId);
-
-        ImGui::DockBuilderDockWindow("Level Outliner", leftId);
-        ImGui::DockBuilderDockWindow("Primitives", leftMidId);
-        ImGui::DockBuilderDockWindow("Asset Browser", leftBottomId);
-
-        ImGui::DockBuilderDockWindow("Svarog", rightTopId);
-        ImGui::DockBuilderDockWindow("Asset Inspector", rightId);
-
+        ImGui::DockBuilderDockWindow("Place", leftId);
+        ImGui::DockBuilderDockWindow("Outliner", outlinerId);
+        ImGui::DockBuilderDockWindow("Details", rightId);
+        ImGui::DockBuilderDockWindow("Content", bottomId);
         ImGui::DockBuilderDockWindow("Output log", bottomId);
         ImGui::DockBuilderFinish(dockspace_id);
     }

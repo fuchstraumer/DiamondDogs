@@ -4,6 +4,29 @@
 #include "imgui.h"
 #include <algorithm>
 
+namespace
+{
+    // the colors that differ between schemes; the rest are alphas over these
+    struct Scheme
+    {
+        uint32_t Chrome;
+        uint32_t Surface;
+        uint32_t Raised;
+        uint32_t Field;
+        uint32_t FieldHover;
+        uint32_t FieldActive;
+        uint32_t FieldEdge;
+        uint32_t Text;
+        uint32_t Label;
+        uint32_t Hint;
+        uint32_t Accent;
+        uint32_t AccentHover;
+        uint32_t OnAccent;
+    };
+
+    [[nodiscard]] dd::ui::UiTheme MakeSchemeTheme(const Scheme& scheme) noexcept;
+}
+
 namespace dd::ui
 {
     UiTheme MakeEditorTheme() noexcept
@@ -30,9 +53,93 @@ namespace dd::ui
             .AccentHover = IM_COL32(138, 214, 232, 255),
             .OnAccent = IM_COL32(10, 24, 29, 255),
             .Warning = IM_COL32(242, 112, 82, 255),
+            .Backdrop = IM_COL32(30, 35, 43, 255),
         };
         theme.Spacing = UiSpacing{};
         return theme;
+    }
+
+    UiTheme MakeEditorTheme(ThemeName name) noexcept
+    {
+        switch (name)
+        {
+        case ThemeName::DeepSpace:
+            return MakeSchemeTheme(Scheme
+            {
+                IM_COL32(7, 11, 18, 255), IM_COL32(13, 19, 30, 255), IM_COL32(21, 30, 44, 255),
+                IM_COL32(26, 36, 53, 255), IM_COL32(34, 47, 68, 255), IM_COL32(43, 58, 83, 255),
+                IM_COL32(84, 101, 128, 255), IM_COL32(228, 234, 243, 255), IM_COL32(142, 155, 176, 255),
+                IM_COL32(112, 124, 145, 255), IM_COL32(110, 200, 222, 255), IM_COL32(143, 216, 234, 255),
+                IM_COL32(6, 19, 25, 255),
+            });
+        case ThemeName::Fjord:
+            return MakeSchemeTheme(Scheme
+            {
+                IM_COL32(15, 18, 20, 255), IM_COL32(23, 27, 30, 255), IM_COL32(31, 37, 41, 255),
+                IM_COL32(36, 43, 48, 255), IM_COL32(47, 55, 61, 255), IM_COL32(58, 68, 75, 255),
+                IM_COL32(100, 111, 118, 255), IM_COL32(236, 238, 236, 255), IM_COL32(152, 163, 168, 255),
+                IM_COL32(122, 133, 138, 255), IM_COL32(169, 203, 211, 255), IM_COL32(193, 220, 226, 255),
+                IM_COL32(15, 26, 29, 255),
+            });
+        case ThemeName::GildedInk:
+            return MakeSchemeTheme(Scheme
+            {
+                IM_COL32(9, 11, 19, 255), IM_COL32(15, 19, 32, 255), IM_COL32(24, 29, 45, 255),
+                IM_COL32(29, 35, 54, 255), IM_COL32(39, 47, 70, 255), IM_COL32(51, 60, 86, 255),
+                IM_COL32(94, 101, 128, 255), IM_COL32(234, 230, 220, 255), IM_COL32(145, 143, 163, 255),
+                IM_COL32(118, 117, 137, 255), IM_COL32(217, 180, 106, 255), IM_COL32(232, 200, 134, 255),
+                IM_COL32(28, 20, 5, 255),
+            });
+        case ThemeName::Slate:
+        case ThemeName::Invalid:
+            break;
+        }
+
+        return MakeEditorTheme();
+    }
+
+    std::string_view ToString(ThemeName name) noexcept
+    {
+        switch (name)
+        {
+        case ThemeName::Slate:
+            return "Slate";
+        case ThemeName::DeepSpace:
+            return "Deep space";
+        case ThemeName::Fjord:
+            return "Fjord";
+        case ThemeName::GildedInk:
+            return "Gilded ink";
+        case ThemeName::Invalid:
+            break;
+        }
+
+        return "Invalid";
+    }
+
+    std::optional<ThemeName> ParseThemeName(std::string_view text) noexcept
+    {
+        if (text == "slate")
+        {
+            return ThemeName::Slate;
+        }
+
+        if (text == "deep-space")
+        {
+            return ThemeName::DeepSpace;
+        }
+
+        if (text == "fjord")
+        {
+            return ThemeName::Fjord;
+        }
+
+        if (text == "gilded-ink")
+        {
+            return ThemeName::GildedInk;
+        }
+
+        return std::nullopt;
     }
 
     uint32_t WithAlpha(uint32_t color, float alpha_scale) noexcept
@@ -204,5 +311,28 @@ namespace dd::ui
         }
 
         return ResolvedFont{ fonts.Regular, size };
+    }
+}
+
+namespace
+{
+    dd::ui::UiTheme MakeSchemeTheme(const Scheme& scheme) noexcept
+    {
+        dd::ui::UiTheme theme = dd::ui::MakeEditorTheme();
+        theme.Colors.Chrome = scheme.Chrome;
+        theme.Colors.Surface = scheme.Surface;
+        theme.Colors.SurfaceRaised = scheme.Raised;
+        theme.Colors.FieldRest = scheme.Field;
+        theme.Colors.FieldHover = scheme.FieldHover;
+        theme.Colors.FieldActive = scheme.FieldActive;
+        theme.Colors.FieldEdge = scheme.FieldEdge;
+        theme.Colors.TextValue = scheme.Text;
+        theme.Colors.TextLabel = scheme.Label;
+        theme.Colors.TextHint = scheme.Hint;
+        theme.Colors.Accent = scheme.Accent;
+        theme.Colors.AccentHover = scheme.AccentHover;
+        theme.Colors.OnAccent = scheme.OnAccent;
+        theme.Colors.Backdrop = scheme.Surface;
+        return theme;
     }
 }

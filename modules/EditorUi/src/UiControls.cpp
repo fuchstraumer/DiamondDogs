@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstdio>
 #include <format>
+#include <initializer_list>
 #include <string>
 
 namespace
@@ -38,6 +39,13 @@ namespace
                   const ImVec2& center,
                   float size,
                   uint32_t color);
+    // the line icons of the editor's tools, shapes and assets. False for an icon that is not one of them
+    [[nodiscard]] bool DrawToolIcon(ImDrawList* draw_list,
+                                    dd::ui::IconKind icon,
+                                    const ImVec2& center,
+                                    float half,
+                                    uint32_t color,
+                                    float stroke);
     [[nodiscard]] std::string ToSentenceCase(std::string_view text);
     void DrawSectionTopDivider(ImGuiWindow* window,
                                ImDrawList* draw_list,
@@ -69,6 +77,63 @@ namespace
 
 namespace dd::ui
 {
+    void DrawIconAt(IconKind icon, float center_x, float center_y, float size, uint32_t color)
+    {
+        if (HasActiveImGuiWindow())
+        {
+            DrawIcon(ImGui::GetWindowDrawList(), icon, ImVec2{ center_x, center_y }, Px(size), color);
+        }
+    }
+
+    bool DrawTile(const TileParams& params)
+    {
+        if (!HasActiveImGuiWindow())
+        {
+            return false;
+        }
+
+        const UiTheme& theme = CurrentTheme();
+        const ImVec2 size{ Px(params.Width), Px(params.Height) };
+        const ImVec2 low = ImGui::GetCursorScreenPos();
+        const ImVec2 high{ low.x + size.x, low.y + size.y };
+        const bool pressed = ImGui::InvisibleButton(params.Id != nullptr ? params.Id : "##tile", size);
+        const bool hovered = ImGui::IsItemHovered();
+
+        ImDrawList* drawList = ImGui::GetWindowDrawList();
+        const uint32_t fill = ImGui::IsItemActive() ? theme.Colors.FieldActive
+                                                    : (hovered ? theme.Colors.FieldHover : theme.Colors.FieldRest);
+        drawList->AddRectFilled(low, high, fill, Px(theme.Spacing.Radius));
+
+        if (params.Selected)
+        {
+            drawList->AddRect(low, high, theme.Colors.Accent, Px(theme.Spacing.Radius), Px(1.0f), ImDrawFlags_None);
+        }
+
+        const bool hasLabel = !params.Label.empty();
+        const float labelHeight = hasLabel ? LineHeight(TextRole::Unit) + Px(theme.Spacing.Space1) : 0.0f;
+        const float centerX = 0.5f * (low.x + high.x);
+        const uint32_t iconColor = hovered ? theme.Colors.Accent : theme.Colors.TextValue;
+        DrawIcon(drawList, params.Icon, ImVec2{ centerX, low.y + (0.5f * (size.y - labelHeight)) }, Px(26.0f),
+                 iconColor);
+
+        if (hasLabel)
+        {
+            // a label that is wider than its tile starts at the left edge and is cut at the right one
+            const float textX = std::max(low.x + Px(2.0f), centerX - (0.5f * TextWidth(TextRole::Unit, params.Label)));
+            drawList->PushClipRect(low, high, true);
+            PutText(drawList, TextRole::Unit, ImVec2{ textX, high.y - labelHeight - Px(2.0f) },
+                    theme.Colors.TextLabel, params.Label);
+            drawList->PopClipRect();
+        }
+
+        if (!params.Tooltip.empty())
+        {
+            DrawDelayedTooltip(params.Tooltip);
+        }
+
+        return pressed;
+    }
+
     bool DrawButton(const ButtonParams& params)
     {
         if (!HasActiveImGuiWindow())
@@ -81,7 +146,8 @@ namespace dd::ui
         const bool hasLabel = !params.Label.empty();
         const float height = (params.Height > 0.0f) ? Px(params.Height) : Px(theme.Spacing.ControlHeight);
         const float padX = Px(theme.Spacing.Space3);
-        const float iconSize = Px(11.0f);
+        // the line drawings need more pixels than the solid marks
+        const float iconSize = Px(params.Icon >= IconKind::Select ? 15.0f : 11.0f);
         const float iconGap = (hasIcon && hasLabel) ? Px(6.0f) : 0.0f;
         const float labelW = hasLabel ? TextWidth(TextRole::Row, params.Label) : 0.0f;
         const float contentW = (hasIcon ? iconSize : 0.0f) + iconGap + labelW;
@@ -1257,10 +1323,153 @@ namespace
         case dd::ui::IconKind::Minus:
             draw_list->AddLineH(center.x - half * 0.80f, center.x + half * 0.80f, center.y, color, stroke);
             break;
+        case dd::ui::IconKind::Select:
+        case dd::ui::IconKind::Move:
+        case dd::ui::IconKind::Rotate:
+        case dd::ui::IconKind::Scale:
+        case dd::ui::IconKind::Focus:
+        case dd::ui::IconKind::Undo:
+        case dd::ui::IconKind::Redo:
+        case dd::ui::IconKind::Save:
+        case dd::ui::IconKind::Box:
+        case dd::ui::IconKind::Prism:
+        case dd::ui::IconKind::Cylinder:
+        case dd::ui::IconKind::Sphere:
+        case dd::ui::IconKind::Level:
+        case dd::ui::IconKind::Frame:
+        case dd::ui::IconKind::Folder:
+            (void)DrawToolIcon(draw_list, icon, center, half, color, stroke);
+            break;
         case dd::ui::IconKind::None:
         case dd::ui::IconKind::Invalid:
             break;
         }
+    }
+
+    bool DrawToolIcon(ImDrawList* draw_list,
+                      dd::ui::IconKind icon,
+                      const ImVec2& center,
+                      float half,
+                      uint32_t color,
+                      float stroke)
+    {
+        // points are in units of half the icon's size, x right and y down
+        const auto at = [&center, half](float x, float y)
+        {
+            return ImVec2{ center.x + (x * half), center.y + (y * half) };
+        };
+        const auto line = [&](float ax, float ay, float bx, float by)
+        {
+            draw_list->AddLine(at(ax, ay), at(bx, by), color, stroke);
+        };
+        const auto loop = [&](std::initializer_list<ImVec2> points, ImDrawFlags flags)
+        {
+            for (const ImVec2& point : points)
+            {
+                draw_list->PathLineTo(at(point.x, point.y));
+            }
+
+            draw_list->PathStroke(color, stroke, flags);
+        };
+        // most of a circle with an arrow head at its end; direction is 1 clockwise, -1 counterclockwise
+        const auto turn = [&](float from, float to, float direction)
+        {
+            draw_list->PathArcTo(center, half * 0.72f, from, to, 20);
+            draw_list->PathStroke(color, stroke, ImDrawFlags_None);
+            const ImVec2 tip{ std::cos(direction > 0.0f ? to : from) * 0.72f,
+                              std::sin(direction > 0.0f ? to : from) * 0.72f };
+            const float angle = std::atan2(tip.y, tip.x) + (direction * 1.5708f);
+
+            for (const float spread : { 2.45f, -2.45f })
+            {
+                line(tip.x, tip.y, tip.x + (0.42f * std::cos(angle + spread)),
+                     tip.y + (0.42f * std::sin(angle + spread)));
+            }
+        };
+
+        switch (icon)
+        {
+        case dd::ui::IconKind::Select:
+            loop({ { -0.55f, -0.85f }, { 0.65f, 0.15f }, { 0.05f, 0.25f }, { 0.40f, 0.80f }, { 0.10f, 0.95f },
+                   { -0.22f, 0.38f }, { -0.55f, 0.70f } }, ImDrawFlags_Closed);
+            break;
+        case dd::ui::IconKind::Move:
+            line(-0.9f, 0.0f, 0.9f, 0.0f);
+            line(0.0f, -0.9f, 0.0f, 0.9f);
+            loop({ { -0.25f, -0.65f }, { 0.0f, -0.9f }, { 0.25f, -0.65f } }, ImDrawFlags_None);
+            loop({ { -0.25f, 0.65f }, { 0.0f, 0.9f }, { 0.25f, 0.65f } }, ImDrawFlags_None);
+            loop({ { -0.65f, -0.25f }, { -0.9f, 0.0f }, { -0.65f, 0.25f } }, ImDrawFlags_None);
+            loop({ { 0.65f, -0.25f }, { 0.9f, 0.0f }, { 0.65f, 0.25f } }, ImDrawFlags_None);
+            break;
+        case dd::ui::IconKind::Rotate:
+            turn(-0.9f, 4.2f, 1.0f);
+            break;
+        case dd::ui::IconKind::Undo:
+            turn(3.5f, 7.0f, -1.0f);
+            break;
+        case dd::ui::IconKind::Redo:
+            turn(2.4f, 5.9f, 1.0f);
+            break;
+        case dd::ui::IconKind::Scale:
+            loop({ { -0.85f, 0.15f }, { -0.15f, 0.15f }, { -0.15f, 0.85f }, { -0.85f, 0.85f } }, ImDrawFlags_Closed);
+            line(-0.15f, 0.15f, 0.8f, -0.8f);
+            loop({ { 0.25f, -0.8f }, { 0.8f, -0.8f }, { 0.8f, -0.25f } }, ImDrawFlags_None);
+            break;
+        case dd::ui::IconKind::Focus:
+            loop({ { -0.85f, -0.4f }, { -0.85f, -0.85f }, { -0.4f, -0.85f } }, ImDrawFlags_None);
+            loop({ { 0.4f, -0.85f }, { 0.85f, -0.85f }, { 0.85f, -0.4f } }, ImDrawFlags_None);
+            loop({ { 0.85f, 0.4f }, { 0.85f, 0.85f }, { 0.4f, 0.85f } }, ImDrawFlags_None);
+            loop({ { -0.4f, 0.85f }, { -0.85f, 0.85f }, { -0.85f, 0.4f } }, ImDrawFlags_None);
+            draw_list->AddCircleFilled(center, half * 0.2f, color, 12);
+            break;
+        case dd::ui::IconKind::Save:
+            loop({ { -0.8f, -0.8f }, { 0.5f, -0.8f }, { 0.8f, -0.5f }, { 0.8f, 0.8f }, { -0.8f, 0.8f } },
+                 ImDrawFlags_Closed);
+            loop({ { -0.4f, -0.8f }, { -0.4f, -0.3f }, { 0.35f, -0.3f }, { 0.35f, -0.8f } }, ImDrawFlags_None);
+            loop({ { -0.45f, 0.8f }, { -0.45f, 0.2f }, { 0.45f, 0.2f }, { 0.45f, 0.8f } }, ImDrawFlags_None);
+            break;
+        case dd::ui::IconKind::Box:
+            loop({ { 0.0f, -0.9f }, { 0.8f, -0.45f }, { 0.8f, 0.45f }, { 0.0f, 0.9f }, { -0.8f, 0.45f },
+                   { -0.8f, -0.45f } }, ImDrawFlags_Closed);
+            loop({ { -0.8f, -0.45f }, { 0.0f, 0.0f }, { 0.8f, -0.45f } }, ImDrawFlags_None);
+            line(0.0f, 0.0f, 0.0f, 0.9f);
+            break;
+        case dd::ui::IconKind::Prism:
+            loop({ { -0.3f, -0.85f }, { -0.85f, 0.55f }, { 0.15f, 0.85f } }, ImDrawFlags_Closed);
+            loop({ { -0.3f, -0.85f }, { 0.4f, -0.75f }, { 0.85f, 0.5f }, { 0.15f, 0.85f } }, ImDrawFlags_None);
+            break;
+        case dd::ui::IconKind::Cylinder:
+            draw_list->AddEllipse(at(0.0f, -0.55f), ImVec2{ half * 0.65f, half * 0.28f }, color, 0.0f, 24, stroke);
+            draw_list->PathEllipticalArcTo(at(0.0f, 0.55f), ImVec2{ half * 0.65f, half * 0.28f }, 0.0f, 0.0f,
+                                           3.14159f, 16);
+            draw_list->PathStroke(color, stroke, ImDrawFlags_None);
+            line(-0.65f, -0.55f, -0.65f, 0.55f);
+            line(0.65f, -0.55f, 0.65f, 0.55f);
+            break;
+        case dd::ui::IconKind::Sphere:
+            draw_list->AddCircle(center, half * 0.85f, color, 28, stroke);
+            draw_list->AddEllipse(center, ImVec2{ half * 0.85f, half * 0.32f }, color, 0.0f, 28, stroke);
+            break;
+        case dd::ui::IconKind::Level:
+            loop({ { -0.85f, -0.6f }, { -0.3f, -0.85f }, { 0.3f, -0.6f }, { 0.85f, -0.85f }, { 0.85f, 0.6f },
+                   { 0.3f, 0.85f }, { -0.3f, 0.6f }, { -0.85f, 0.85f } }, ImDrawFlags_Closed);
+            line(-0.3f, -0.85f, -0.3f, 0.6f);
+            line(0.3f, -0.6f, 0.3f, 0.85f);
+            break;
+        case dd::ui::IconKind::Frame:
+            loop({ { -0.8f, -0.8f }, { 0.8f, -0.8f }, { 0.8f, 0.8f }, { -0.8f, 0.8f } }, ImDrawFlags_Closed);
+            line(-0.8f, 0.0f, 0.8f, 0.0f);
+            line(0.0f, -0.8f, 0.0f, 0.8f);
+            break;
+        case dd::ui::IconKind::Folder:
+            loop({ { -0.85f, -0.6f }, { -0.25f, -0.6f }, { 0.0f, -0.35f }, { 0.85f, -0.35f }, { 0.85f, 0.65f },
+                   { -0.85f, 0.65f } }, ImDrawFlags_Closed);
+            break;
+        default:
+            return false;
+        }
+
+        return true;
     }
 
     std::string ToSentenceCase(std::string_view text)

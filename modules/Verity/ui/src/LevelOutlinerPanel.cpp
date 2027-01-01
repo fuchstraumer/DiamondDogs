@@ -1,4 +1,6 @@
 #include "verity/ui/LevelOutlinerPanel.hpp"
+#include "UiFrame.hpp"
+#include "UiLayout.hpp"
 #include "imgui.h"
 #include "verity/AssetHeader.hpp"
 #include "verity/Proposal.hpp"
@@ -178,52 +180,71 @@ CommitResult LevelOutlinerPanel::DeleteSelected(WorldEditSession& session)
     return result;
 }
 
+void LevelOutlinerPanel::SetIconProvider(Delegate<dd::ui::IconKind(const AssetId&)> provider) noexcept
+{
+    iconProvider = provider;
+}
+
 void LevelOutlinerPanel::Draw(const VerityHost& host, const AssetId& level_id, WorldEditSession* session)
 {
     RefreshFromHost(host, level_id);
+    const dd::ui::CompactScope compact{};
 
-    if (!ImGui::Begin("Level Outliner"))
+    if (!ImGui::Begin("Outliner"))
     {
         ImGui::End();
         return;
     }
 
-    if (session != nullptr && level_id.IsValid())
+    const dd::ui::UiTheme& theme = dd::ui::CurrentTheme();
+    const float iconColumn = dd::ui::Px(22.0f);
+    const float rowHeight = ImGui::GetFrameHeight();
+    bool deleteRequested = false;
+
+    // an icon and a name over a selectable that spans the row
+    const auto drawRow = [&](const char* id, dd::ui::IconKind icon, const char* name, float indent, bool selected)
     {
-        if (ImGui::Button("Spawn Cube"))
-        {
-            (void)SpawnDefaultCube(*session);
-        }
+        const ImVec2 start = ImGui::GetCursorScreenPos();
+        const bool clicked = ImGui::Selectable(id, selected, ImGuiSelectableFlags_None, ImVec2{ 0.0f, rowHeight });
+        const float centerY = start.y + (0.5f * rowHeight);
+        dd::ui::DrawIconAt(icon, start.x + indent + (0.5f * iconColumn), centerY, 13.0f,
+                           selected ? theme.Colors.Accent : theme.Colors.TextLabel);
+        ImGui::GetWindowDrawList()->AddText(
+            ImVec2{ start.x + indent + iconColumn + dd::ui::Px(4.0f), centerY - (0.5f * ImGui::GetFontSize()) },
+            selected ? theme.Colors.TextValue : theme.Colors.TextLabel, name);
+        return clicked;
+    };
 
-        ImGui::SameLine();
-        const bool canDelete = selectedItemId.IsValid();
-        if (!canDelete)
-        {
-            ImGui::BeginDisabled();
-        }
-
-        if (ImGui::Button("Delete Selected") && canDelete)
-        {
-            (void)DeleteSelected(*session);
-        }
-
-        if (!canDelete)
-        {
-            ImGui::EndDisabled();
-        }
-
-        ImGui::Separator();
-    }
+    (void)drawRow("##level", dd::ui::IconKind::Level, "Level", 0.0f, false);
 
     for (const OutlinerItemEntry& entry : items)
     {
-        const bool isSelected = entry.Id == selectedItemId;
-        const std::string label = (entry.Name.empty() ? std::string{ "(unnamed)" } : entry.Name) +
-                                  "##" + entry.Id.ToUuidString();
-        if (ImGui::Selectable(label.c_str(), isSelected))
+        const std::string id = "##" + entry.Id.ToUuidString();
+        const char* name = entry.Name.empty() ? "(unnamed)" : entry.Name.c_str();
+        const dd::ui::IconKind icon = iconProvider ? iconProvider(entry.Id) : dd::ui::IconKind::Box;
+
+        if (drawRow(id.c_str(), icon, name, dd::ui::Px(16.0f), entry.Id == selectedItemId))
         {
             selectedItemId = entry.Id;
         }
+
+        if (session != nullptr && ImGui::BeginPopupContextItem())
+        {
+            selectedItemId = entry.Id;
+
+            if (ImGui::MenuItem("Delete", "Del"))
+            {
+                deleteRequested = true;
+            }
+
+            ImGui::EndPopup();
+        }
+    }
+
+    // after the loop, because a delete rebuilds the list
+    if (deleteRequested)
+    {
+        (void)DeleteSelected(*session);
     }
 
     ImGui::End();

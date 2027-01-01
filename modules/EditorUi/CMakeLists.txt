@@ -14,6 +14,7 @@ set(EDITOR_UI_HEADERS
     "${CMAKE_CURRENT_SOURCE_DIR}/include/SearchMenu.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/AskDialog.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/UiText.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/include/Rotation.hpp"
 )
 
 set(EDITOR_UI_SOURCES
@@ -32,6 +33,7 @@ set(EDITOR_UI_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/src/SearchMenu.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/AskDialog.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/UiText.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/Rotation.cpp"
 )
 
 add_module(editor_ui

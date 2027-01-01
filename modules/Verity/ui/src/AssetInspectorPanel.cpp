@@ -1,6 +1,7 @@
 #include "verity/ui/AssetInspectorPanel.hpp"
 #include "EditProposal.hpp"
 #include "Inspector.hpp"
+#include "UiLayout.hpp"
 #include "imgui.h"
 #include "utility/Delegate.hpp"
 #include "verity/AssetFile.hpp"
@@ -149,12 +150,19 @@ using Json = nlohmann::json;
                                            std::string_view base_data_json,
                                            const dd::ui::EditProposal& proposal)
 {
-    if (proposal.Op != dd::ui::ProposalOp::SetScalar)
+    const bool isJson = proposal.Op == dd::ui::ProposalOp::SetValueJson;
+
+    if (proposal.Op != dd::ui::ProposalOp::SetScalar && !isJson)
     {
         return false;
     }
 
-    const std::optional<Json> scalarJson = ScalarToJsonValue(proposal.Value);
+    std::optional<Json> scalarJson = ScalarToJsonValue(proposal.Value);
+
+    if (const std::string* json = std::get_if<std::string>(&proposal.Value); isJson && json != nullptr)
+    {
+        scalarJson = Json::parse(*json, nullptr, false);
+    }
     if (!scalarJson.has_value() || scalarJson->is_discarded())
     {
         return false;
@@ -298,7 +306,9 @@ void AssetInspectorPanel::Draw(VerityHost& host,
     lastDecodedType.clear();
     lastError.clear();
 
-    if (!ImGui::Begin("Asset Inspector"))
+    const dd::ui::CompactScope compact{};
+
+    if (!ImGui::Begin("Details"))
     {
         ImGui::End();
         return;

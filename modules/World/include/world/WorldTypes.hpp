@@ -152,7 +152,7 @@ struct foundation::reflect::Describe<world::Frame>
         {
             "Rotation",
             &T::Rotation,
-            { .Doc = "Canonical unit quaternion (x, y, z, w with w >= 0)." },
+            { .Doc = "Canonical unit quaternion (x, y, z, w with w >= 0).", .Ui = { .Widget = "Quaternion" } },
         },
     };
 };
@@ -219,7 +219,7 @@ struct foundation::reflect::Describe<world::PlaceholderBoxPayload>
     {
         Field<T, world::PrimitiveShape>{ "Shape", &T::Shape, { .Doc = "Primitive geometry shape." } },
         Field<T, math::Float3>{ "HalfExtents", &T::HalfExtents, { .Unit = "m" } },
-        Field<T, math::Float3>{ "Color", &T::Color, { .Doc = "Linear RGB color in [0, 1]." } },
+        Field<T, math::Float3>{ "Color", &T::Color, { .Doc = "Linear RGB color in [0, 1].", .Ui = { .Widget = "ColorRgb" } } },
         Field<T, math::Float3>{ "Scale", &T::Scale, { .Doc = "Positive per-axis scale." } },
     };
 };
@@ -252,7 +252,7 @@ struct foundation::reflect::Describe<world::PlacedItem>
         {
             "Rotation",
             &T::Rotation,
-            { .Doc = "Canonical unit quaternion (x, y, z, w with w >= 0)." },
+            { .Doc = "Canonical unit quaternion (x, y, z, w with w >= 0).", .Ui = { .Widget = "Quaternion" } },
         },
         Field<T, world::ItemPayload>{ "Payload", &T::Payload },
         Field<T, bool>{ "Visible", &T::Visible },

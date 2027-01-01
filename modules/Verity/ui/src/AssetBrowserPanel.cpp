@@ -1,4 +1,6 @@
 #include "verity/ui/AssetBrowserPanel.hpp"
+#include "UiControls.hpp"
+#include "UiFrame.hpp"
 #include "UiTheme.hpp"
 #include "imgui.h"
 #include "utility/Delegate.hpp"
@@ -27,6 +29,7 @@ namespace
     std::vector<std::string> ParseTagList(std::string_view text);
     const char* SeverityLabel(DiagnosticSeverity severity) noexcept;
     ImVec4 ColorFromRgba(uint32_t color) noexcept;
+    dd::ui::IconKind IconOfType(std::string_view type_name) noexcept;
     void DrawDependencyList(const char* table_id,
                             std::span<const IndexedDependency> rows,
                             AssetId& out_jump_target);
@@ -188,18 +191,33 @@ void AssetBrowserPanel::Draw(const AssetIndex& index, const dd::ui::UiTheme& the
     drawFilterBar(index, theme);
     ImGui::Separator();
 
-    drawAssetTable(index, theme);
+    // the drawer sits beside the tiles, so that a selection does not push them out of a low panel
+    const bool hasSelection = selectedId.IsValid();
+    const float drawerWidth = hasSelection ? dd::ui::Px(320.0f) : 0.0f;
 
-    if (selectedId.IsValid())
+    if (ImGui::BeginChild("vy_asset_tiles", ImVec2{ hasSelection ? -drawerWidth : 0.0f, 0.0f }))
     {
-        ImGui::Separator();
-        drawDependencyDrawer(index, theme);
+        drawAssetTable(index, theme);
+
+        if (showProblems)
+        {
+            ImGui::Separator();
+            drawProblemsSection(theme);
+        }
     }
 
-    if (showProblems)
+    ImGui::EndChild();
+
+    if (hasSelection)
     {
-        ImGui::Separator();
-        drawProblemsSection(theme);
+        ImGui::SameLine();
+
+        if (ImGui::BeginChild("vy_asset_drawer", ImVec2{ 0.0f, 0.0f }))
+        {
+            drawDependencyDrawer(index, theme);
+        }
+
+        ImGui::EndChild();
     }
 }
 
@@ -349,69 +367,57 @@ void AssetBrowserPanel::drawFilterBar(const AssetIndex& index, const dd::ui::UiT
 
 void AssetBrowserPanel::drawAssetTable(const AssetIndex& index, const dd::ui::UiTheme& theme)
 {
-    constexpr ImGuiTableFlags k_Flags =
-        ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_Resizable |
-        ImGuiTableFlags_ScrollY;
-
-    const float tableHeight = selectedId.IsValid() ? 220.0f : 320.0f;
-
-    if (!ImGui::BeginTable("vy_assets_table", 4, k_Flags, ImVec2{ 0.0f, tableHeight }))
-    {
-        return;
-    }
-
-    ImGui::TableSetupColumn("Name", ImGuiTableColumnFlags_WidthStretch, 0.32f);
-    ImGui::TableSetupColumn("Path", ImGuiTableColumnFlags_WidthStretch, 0.36f);
-    ImGui::TableSetupColumn("Type", ImGuiTableColumnFlags_WidthStretch, 0.20f);
-    ImGui::TableSetupColumn("State", ImGuiTableColumnFlags_WidthFixed, 84.0f);
-    ImGui::TableHeadersRow();
-
+    const dd::ui::TileParams tile{ .Width = 92.0f, .Height = 78.0f };
+    const float step = dd::ui::Px(tile.Width) + ImGui::GetStyle().ItemSpacing.x;
+    const int32_t columns = std::max(1, static_cast<int32_t>(ImGui::GetContentRegionAvail().x / step));
     std::optional<AssetId> pendingSelect;
     int32_t openIndex = -1;
 
-    for (int32_t rowIndex = 0; rowIndex < static_cast<int32_t>(visibleAssets.size()); ++rowIndex)
+    for (int32_t tileIndex = 0; tileIndex < static_cast<int32_t>(visibleAssets.size()); ++tileIndex)
     {
-        const IndexedAsset& asset = visibleAssets[static_cast<size_t>(rowIndex)];
-        const bool isSelected = asset.Id == selectedId;
+        const IndexedAsset& asset = visibleAssets[static_cast<size_t>(tileIndex)];
 
-        ImGui::PushID(rowIndex);
-        ImGui::TableNextRow();
-        ImGui::TableSetColumnIndex(0);
-
-        constexpr ImGuiSelectableFlags k_RowFlags =
-            ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowDoubleClick;
-
-        if (ImGui::Selectable(asset.Name.c_str(), isSelected, k_RowFlags))
+        if (tileIndex % columns != 0)
         {
-            pendingSelect = asset.Id;
-
-            if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
-            {
-                openIndex = rowIndex;
-            }
+            ImGui::SameLine();
         }
 
-        ImGui::TableSetColumnIndex(1);
-        ImGui::TextUnformatted(asset.Path.c_str());
+        ImGui::PushID(tileIndex);
 
-        ImGui::TableSetColumnIndex(2);
-        ImGui::TextUnformatted(asset.Type.c_str());
+        if (dd::ui::DrawTile(dd::ui::TileParams
+            {
+                .Id = "##asset",
+                .Label = asset.Name,
+                .Icon = IconOfType(asset.Type),
+                .Width = tile.Width,
+                .Height = tile.Height,
+                .Selected = asset.Id == selectedId,
+            }))
+        {
+            pendingSelect = asset.Id;
+        }
 
-        ImGui::TableSetColumnIndex(3);
+        if (ImGui::IsItemHovered())
+        {
+            if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
+            {
+                openIndex = tileIndex;
+            }
+
+            ImGui::SetTooltip("%s\n%s\n%s%s", asset.Name.c_str(), asset.Path.c_str(), asset.Type.c_str(),
+                              asset.ReadOnly ? "\nread-only" : "");
+        }
 
         if (asset.ReadOnly)
         {
-            ImGui::TextColored(ColorFromRgba(theme.Colors.Warning), "read-only");
-        }
-        else
-        {
-            ImGui::TextColored(ColorFromRgba(theme.Colors.TextHint), "editable");
+            const ImVec2 corner = ImGui::GetItemRectMin();
+            ImGui::GetWindowDrawList()->AddCircleFilled(
+                ImVec2{ corner.x + dd::ui::Px(8.0f), corner.y + dd::ui::Px(8.0f) }, dd::ui::Px(3.0f),
+                theme.Colors.Warning);
         }
 
         ImGui::PopID();
     }
-
-    ImGui::EndTable();
 
     if (pendingSelect.has_value())
     {
@@ -563,6 +569,26 @@ namespace
         }
 
         return "Info";
+    }
+
+    dd::ui::IconKind IconOfType(std::string_view type_name) noexcept
+    {
+        if (type_name == "world.Level")
+        {
+            return dd::ui::IconKind::Level;
+        }
+
+        if (type_name == "world.Frame")
+        {
+            return dd::ui::IconKind::Frame;
+        }
+
+        if (type_name == "world.PlacedItem")
+        {
+            return dd::ui::IconKind::Box;
+        }
+
+        return dd::ui::IconKind::Folder;
     }
 
     ImVec4 ColorFromRgba(uint32_t color) noexcept

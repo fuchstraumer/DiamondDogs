@@ -7,7 +7,8 @@
 
 - **`UiTheme`:** the item 15 tokens (`MakeEditorTheme`), spacing, the text roles (`TextRole`, `RoleSize`,
   `ResolveFont`) and `ApplyImGuiTheme`, the only code that writes `ImGuiStyle`. `ApplyImGuiTheme` also sets the one
-  editor input behavior, `io.ConfigDragClickToInputText`.
+  editor input behavior, `io.ConfigDragClickToInputText`. `MakeEditorTheme(ThemeName)` gives a color scheme: Slate
+  (the tokens of `MakeEditorTheme()`), Deep space, Fjord or Gilded ink.
 - **`UiFrame`:** `dd::ui::Frame` (theme, fonts, data colors, proposal sink, DPI scale, time). The application opens
   one `FrameScope` per ImGui frame; widgets read `CurrentFrame()`, `CurrentTheme()`, `Px()` and `DataColor(name)`, so
   they take no theme, font or color parameter. The frame pointer is UI-thread only. With no scope open, a fallback
@@ -17,7 +18,8 @@
 - **`UiLayout`:** headless rect solvers, and RAII scopes (`VBox`, `HBox`, `Grid`, `Card`, `PropertyRow`) on a
   `foundation::SmallVector` scope stack.
 - **`UiControls`:** headers, folds, key-value readouts, toggles, segmented selectors, the old artist and angle
-  sliders, and `DrawLitDrag`.
+  sliders, `DrawLitDrag`, `DrawTile` (a large icon over a label) and `DrawIconAt`. The icons are line drawings in
+  `UiControls.cpp`; there is no icon font.
 - **`OutputLog`:** a ring of log entries with a level filter, copy and clear. One thread writes and draws it (an
   assert checks); there is no lock.
 - **`CommandLine`:** a text line with history on the up and down arrows. It returns the line on Enter; the
@@ -25,7 +27,10 @@
 - **`EditorShell`:** the docked editor shell over a full-window viewport. It owns the theme, `DataColorRegistry`,
   `OutputLog`, `CommandLine`, and workspace layout state. It opens `FrameScope`, rebuilds the active workspace
   layout on first draw or `ResetLayout()`, invokes the panel draw delegate, and dispatches submitted command lines
-  through a handler delegate.
+  through a handler delegate. `UseStatusBar` moves the command line into a bar along the bottom of the window.
+  `CentralRect` is the area that no panel covers. `SetTheme` changes the color scheme.
+- **`CompactScope`:** (`UiLayout`) a smaller face and less space between rows, for inspectors, lists and logs.
+- **`Rotation`:** quaternion to and from pitch, yaw and roll in degrees.
 - **`EditProposal`:** deferred edits (`EditProposal`, `ProposalBuffer`, `ApplyEditProposal`), so the Inspector never
   writes the edited object.
 - **`Inspector` and `WidgetRegistry`:** a read-only walker over `foundation::reflect::TypeInfo` and
@@ -86,6 +91,17 @@ Groups: `FieldUiMetadata::Group` puts fields under a small-caps heading with a h
 Groups draw in the order of their first field. A group with a `Folded` field starts closed and draws after the open
 groups. Only groups fold; a nested struct gets a heading that does not fold, so a fold is at most one level deep.
 `NotInInspector` hides a field from the Inspector only (`Hidden` hides it from the tools too).
+
+## Vectors, colors and rotations
+
+- A struct of two to four floats or doubles takes one row. Fields named `x`, `y` and `z` have an axis mark.
+- A struct of three floats with the `ColorRgb` tag holds a linear color. The row shows it in sRGB, as a hex value and
+  a swatch with a picker.
+- Four floats with the `Quaternion` tag (x, y, z, w) show as three angles (`Rotation.hpp`).
+
+The last two change a whole field, so they emit `ProposalOp::SetValueJson`: one commit and one undo step.
+`ApplyEditProposal` refuses this operation. A host that edits a document must apply it, as
+`vy::ui::VerityProposalSink` does.
 
 ## Remaps
 

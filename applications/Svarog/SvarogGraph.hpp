@@ -37,6 +37,8 @@ struct SceneFrame
 {
     math::Float4 ViewProjection[4];
     math::Float4 Eye;
+    // linear Rec.709
+    math::Float4 Backdrop;
 };
 
 /** @brief What the world viewport draws this frame. */

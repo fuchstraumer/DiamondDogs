@@ -260,6 +260,7 @@ namespace
         constexpr std::string_view k_ToolPort{ "--tool-port=" };
         constexpr std::string_view k_PaperWhite{ "--paper-white=" };
         constexpr std::string_view k_Frames{ "--frames=" };
+        constexpr std::string_view k_Theme{ "--theme=" };
 
         svarog::SvarogOptions options{};
 
@@ -315,6 +316,18 @@ namespace
                 }
 
                 options.FrameLimit = limit;
+            }
+            else if (arg.starts_with(k_Theme))
+            {
+                const std::optional<dd::ui::ThemeName> theme = dd::ui::ParseThemeName(arg.substr(k_Theme.size()));
+
+                if (!theme.has_value())
+                {
+                    std::cerr << "Svarog: --theme= expects slate, deep-space, fjord or gilded-ink\n";
+                    return std::nullopt;
+                }
+
+                options.Theme = *theme;
             }
         }
 

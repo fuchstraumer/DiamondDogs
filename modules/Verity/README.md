@@ -126,8 +126,8 @@ and duplicate `AssetId`s are recorded in `problems`; duplicated IDs are excluded
 
 - **Asset browser:** `vy::ui::AssetBrowserPanel` (`verity_ui`) wraps `AssetIndex` in a cached ImGui panel. It
   re-queries SQLite only on `Refresh`, filter changes, selection changes, or `SyncHost` revision advances. It provides
-  text/type/tag filters, a clickable problem-count toggle, an asset table with read-only badges, and a dependency drawer
-  (`What uses this` and `What this needs`) with an `Include links` toggle and click-to-jump navigation.
+  text/type/tag filters, a clickable problem-count toggle, a grid of asset tiles with read-only marks, and a dependency drawer
+  beside it (`What uses this` and `What this needs`) with an `Include links` toggle and click-to-jump navigation.
 - **Cook health panel:** `vy::ui::CookHealthPanel` (`verity_ui`) surfaces `cc::Executor::BrokenKinds()` in a compact
   ImGui attention banner with per-kind `Reset` and `Reset All` buttons backed by `cc::Executor::ResetBrokenKind()`.
 - **Proposal sink:** `vy::ui::VerityProposalSink` bridges inspector edits to `VerityHost` while keeping interactive

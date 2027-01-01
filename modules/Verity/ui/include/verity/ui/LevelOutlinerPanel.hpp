@@ -1,6 +1,8 @@
 #pragma once
 #ifndef DIAMOND_DOGS_VERITY_UI_LEVEL_OUTLINER_PANEL_HPP
 #define DIAMOND_DOGS_VERITY_UI_LEVEL_OUTLINER_PANEL_HPP
+#include "UiControls.hpp"
+#include "utility/Delegate.hpp"
 #include "verity/VerityIds.hpp"
 #include "verity/ui/WorldEditSession.hpp"
 #include <cstdint>
@@ -63,6 +65,9 @@ public:
     /** @brief Deletes the currently selected item using session and clears selection on success. */
     [[nodiscard]] CommitResult DeleteSelected(WorldEditSession& session);
 
+    /** @brief Sets what gives the icon of a row. With none, each row has the box icon. */
+    void SetIconProvider(Delegate<dd::ui::IconKind(const AssetId&)> provider) noexcept;
+
     /** @brief Draws the level outliner panel using the active ImGui context. */
     void Draw(const VerityHost& host, const AssetId& level_id, WorldEditSession* session);
 
@@ -70,6 +75,7 @@ private:
     AssetId activeLevelId{};
     AssetId selectedItemId{};
     std::vector<OutlinerItemEntry> items;
+    Delegate<dd::ui::IconKind(const AssetId&)> iconProvider;
 };
 } // namespace vy::ui
 

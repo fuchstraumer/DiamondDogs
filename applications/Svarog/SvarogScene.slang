@@ -25,6 +25,8 @@ struct SceneFrame
 {
     float4 ViewProjection[4];
     float4 Eye;
+    // linear Rec.709
+    float4 Backdrop;
 };
 
 struct SceneDraw
@@ -92,6 +94,25 @@ float4 PrimitiveFS(VertexOut input) : SV_Target0
     }
 
     return float4(color * light, 1.0);
+}
+
+// one triangle over the whole target, at the far end of reverse Z
+[shader("vertex")]
+VertexOut BackdropVS(uint vertexId : SV_VertexID)
+{
+    const float2 corner = float2((vertexId << 1) & 2, vertexId & 2);
+
+    VertexOut result;
+    result.Position = float4(corner * 2.0 - 1.0, 0.0, 1.0);
+    result.Normal = float3(0.0, 1.0, 0.0);
+    result.Color = Frame[0].Backdrop;
+    return result;
+}
+
+[shader("fragment")]
+float4 BackdropFS(VertexOut input) : SV_Target0
+{
+    return float4(Rec709ToAp1(input.Color.rgb), 1.0);
 }
 
 [shader("vertex")]

@@ -5,6 +5,7 @@
 #include "Inspector.hpp"
 #include "SvarogGizmo.hpp"
 #include "SvarogViewport.hpp"
+#include "UiControls.hpp"
 #include "ToolRegistry.hpp"
 #include "ToolServer.hpp"
 #include "verity/AssetIndex.hpp"
@@ -37,6 +38,7 @@ struct SvarogOptions
     std::optional<int32_t> ToolPort;
     std::optional<float> PaperWhiteNits;
     int32_t FrameLimit{ 0 };
+    dd::ui::ThemeName Theme{ dd::ui::ThemeName::GildedInk };
 };
 
 /** @brief Owns the Verity project host, editor panels, 3D viewport, gizmo, and optional tool server. */
@@ -71,7 +73,9 @@ private:
     void handleCommandLine(std::string_view line);
     void handleAssetOpened(const vy::IndexedAsset& asset);
     void drawPanels();
-    void drawToolbarPanel();
+    void drawMainMenu();
+    void drawViewportToolbar();
+    [[nodiscard]] dd::ui::IconKind iconOfItem(const vy::AssetId& item_id);
     void drawPrimitivesPanel();
     void saveWorldStateToDisk();
     void loadWorldStateFromDisk();
@@ -105,6 +109,7 @@ private:
     SvarogViewport viewport;
     SvarogGizmo gizmo;
     float timeOfDayHours{ 10.0f };
+    int32_t contentFocusFrames{ 2 };
 };
 } // namespace svarog
 

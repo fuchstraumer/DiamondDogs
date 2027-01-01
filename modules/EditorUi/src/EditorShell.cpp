@@ -2,6 +2,7 @@
 #include "CommandLine.hpp"
 #include "OutputLog.hpp"
 #include "UiFrame.hpp"
+#include "UiLayout.hpp"
 #include "UiTheme.hpp"
 #include "utility/Delegate.hpp"
 #include <cstddef>
@@ -43,6 +44,22 @@ const UiTheme& EditorShell::Theme() const noexcept
     return theme;
 }
 
+void EditorShell::SetTheme(ThemeName name) noexcept
+{
+    themeName = name;
+    theme = MakeEditorTheme(name);
+}
+
+Rect EditorShell::CentralRect() const noexcept
+{
+    return centralRect;
+}
+
+ThemeName EditorShell::ActiveTheme() const noexcept
+{
+    return themeName;
+}
+
 DataColorRegistry& EditorShell::DataColors() noexcept
 {
     return dataColors;
@@ -61,6 +78,16 @@ void EditorShell::SetCommandHandler(Delegate<void(std::string_view)> handler) no
 void EditorShell::SetCommandHint(std::string_view hint)
 {
     commandHint.assign(hint);
+}
+
+void EditorShell::UseStatusBar() noexcept
+{
+    statusBar = true;
+}
+
+void EditorShell::SetStatusText(std::string_view text)
+{
+    statusText.assign(text);
 }
 
 void EditorShell::Log(LogLevel level, std::string_view text)
@@ -89,7 +116,13 @@ void EditorShell::Draw(Delegate<void()> draw_panels)
     const FrameScope frameScope{ frame };
     ApplyImGuiTheme(theme);
 
-    const ImGuiViewport* viewport = ImGui::GetMainViewport();
+    ImGuiViewport* viewport = ImGui::GetMainViewport();
+
+    // before the dockspace, which takes the work area that the bar leaves
+    if (statusBar)
+    {
+        drawStatusBar();
+    }
 
     if (!workspaces.empty())
     {
@@ -119,6 +152,17 @@ void EditorShell::Draw(Delegate<void()> draw_panels)
                                            viewport,
                                            ImGuiDockNodeFlags_PassthruCentralNode,
                                            nullptr);
+
+        if (const ImGuiDockNode* central = ImGui::DockBuilderGetCentralNode(dockspaceId); central != nullptr)
+        {
+            centralRect = Rect
+            {
+                central->Pos.x,
+                central->Pos.y,
+                central->Pos.x + central->Size.x,
+                central->Pos.y + central->Size.y,
+            };
+        }
     }
 
     if (draw_panels)
@@ -126,17 +170,50 @@ void EditorShell::Draw(Delegate<void()> draw_panels)
         draw_panels();
     }
 
+    const CompactScope compact{};
+
     if (ImGui::Begin(k_OutputLogWindow, nullptr, ImGuiWindowFlags_None))
     {
-        log.Draw(CommandLine::Height());
-        const std::optional<std::string> line = commandLine.Draw("##command_line", commandHint);
+        log.Draw(statusBar ? 0.0f : CommandLine::Height());
 
-        if (line.has_value() && !line->empty() && commandHandler)
+        if (!statusBar)
         {
-            commandHandler(*line);
+            drawCommandLine();
         }
     }
 
     ImGui::End();
+}
+
+void EditorShell::drawCommandLine()
+{
+    const std::optional<std::string> line = commandLine.Draw("##command_line", commandHint);
+
+    if (line.has_value() && !line->empty() && commandHandler)
+    {
+        commandHandler(*line);
+    }
+}
+
+void EditorShell::drawStatusBar()
+{
+    constexpr ImGuiWindowFlags k_Flags = ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoSavedSettings;
+    const float padding = Px(theme.Spacing.Space1);
+    const float height = ImGui::GetFrameHeight() + (2.0f * padding);
+
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2{ Px(theme.Spacing.Space3), padding });
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, theme.Colors.Chrome);
+
+    if (ImGui::BeginViewportSideBar("##status_bar", ImGui::GetMainViewport(), ImGuiDir_Down, height, k_Flags))
+    {
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextDisabled("%s", statusText.c_str());
+        ImGui::SameLine(0.0f, Px(theme.Spacing.Space4));
+        drawCommandLine();
+    }
+
+    ImGui::End();
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar();
 }
 }

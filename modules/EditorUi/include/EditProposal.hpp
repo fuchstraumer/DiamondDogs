@@ -32,6 +32,9 @@ namespace dd::ui
         EmplaceOptional,
         ResetOptional,
         SetVariantIndex,
+        /** @brief Value is a string that holds the JSON of a whole field, so that a rotation or a color changes in
+         *  one step. Only a document host can apply it */
+        SetValueJson,
     };
 
     [[nodiscard]] std::string_view ToString(CommitKind kind) noexcept;

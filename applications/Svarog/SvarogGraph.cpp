@@ -39,6 +39,7 @@ namespace
     constexpr loom::ResourceKey<loom::Sampler> k_LinearClamp{ "Svarog.LinearClamp" };
     constexpr loom::SequenceKey k_WorldSequence{ "Svarog.World" };
     constexpr loom::AnchorKey k_WorldDrawn{ "Svarog.WorldDrawn" };
+    constexpr loom::PassKey k_BackdropPass{ "Svarog.Backdrop" };
     constexpr loom::PassKey k_GridPass{ "Svarog.Grid" };
     constexpr loom::PassKey k_CompositePass{ "Svarog.Composite" };
     constexpr loom::ParamsKey<CompositeParams> k_CompositeParams{ "Svarog.CompositeParams" };
@@ -50,9 +51,6 @@ namespace
         loom::PassKey{ "Svarog.Cylinders" },
         loom::PassKey{ "Svarog.Spheres" },
     };
-
-    // linear AP1
-    constexpr math::Float4 k_BackgroundColor{ 0.014f, 0.017f, 0.024f, 1.0f };
 
     struct DrawConstants
     {
@@ -289,23 +287,37 @@ namespace
     {
         const DrawConstants gridConstants{ static_cast<uint32_t>(geometry.Grid.First), 0u };
 
-        // the grid pass runs first, so it clears both attachments
+        // the backdrop pass runs first, so it writes every color texel and clears the depth
+        const auto drawBackdrop = [](loom::DrawBuilder& pass)
+        {
+            pass.Shaders("SvarogScene", "BackdropVS", "BackdropFS");
+            pass.Bind("Frame", k_Frame);
+            pass.Color(0, k_Scene, loom::ColorLoad::DontCare(), loom::AttachmentStore::Store, loom::BlendMode::Opaque);
+            pass.Depth(k_Depth,
+                       loom::DepthLoad::Clear(0.0f),
+                       loom::AttachmentStore::Store,
+                       loom::CompareOp::Always,
+                       loom::DepthWrite::Disabled);
+            pass.Raster(loom::RasterState
+            {
+                .Topology = loom::PrimitiveTopology::TriangleList,
+                .Polygon = loom::PolygonMode::Fill,
+                .Cull = loom::CullMode::None,
+                .Front = loom::FrontFace::CounterClockwise,
+            });
+            pass.Draw(3, 1, 0, 0);
+        };
+        sequence.AddDraw(k_BackdropPass, loom::RunPolicy::EveryFrame, loom::QueueAffinity::Graphics, drawBackdrop);
+
         const auto drawGrid = [&gridConstants, &geometry](loom::DrawBuilder& pass)
         {
             pass.Shaders("SvarogScene", "GridVS", "GridFS");
             pass.Bind("Vertices", k_Vertices);
             pass.Bind("Frame", k_Frame);
             pass.StaticParams(gridConstants);
-            pass.Color(0,
-                       k_Scene,
-                       loom::ColorLoad::Clear(k_BackgroundColor.x,
-                                              k_BackgroundColor.y,
-                                              k_BackgroundColor.z,
-                                              k_BackgroundColor.w),
-                       loom::AttachmentStore::Store,
-                       loom::BlendMode::Opaque);
+            pass.Color(0, k_Scene, loom::ColorLoad::Keep(), loom::AttachmentStore::Store, loom::BlendMode::Opaque);
             pass.Depth(k_Depth,
-                       loom::DepthLoad::Clear(0.0f),
+                       loom::DepthLoad::Keep(),
                        loom::AttachmentStore::Store,
                        loom::CompareOp::Greater,
                        loom::DepthWrite::Enabled);

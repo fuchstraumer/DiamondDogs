@@ -1,6 +1,7 @@
 #pragma once
 #ifndef DIAMOND_DOGS_SVAROG_SVAROG_VIEWPORT_HPP
 #define DIAMOND_DOGS_SVAROG_SVAROG_VIEWPORT_HPP
+#include "UiLayout.hpp"
 #include "SvarogCamera.hpp"
 #include "SvarogGizmo.hpp"
 #include "SvarogGraph.hpp"
@@ -50,8 +51,13 @@ public:
                   vy::ui::LevelOutlinerPanel& outliner,
                   vy::AssetId& selected_item_id,
                   SvarogGizmo& gizmo);
+    /** @brief The shape of a placed item, or Box for an id that is none. */
+    [[nodiscard]] world::PrimitiveShape ShapeOf(const vy::AssetId& item_id) const noexcept;
+    /** @brief Sets where the view is seen, in screen pixels: the part of the window that no panel covers. The camera,
+     *  the picking and the scene are centred there. With none set, the view is the window. */
+    void SetViewRect(const dd::ui::Rect& rect) noexcept;
     /** @brief Fills the instances and the camera for this frame. */
-    void BuildScene(const vy::AssetId& selected_item_id);
+    void BuildScene(const vy::AssetId& selected_item_id, uint32_t backdrop_color);
 
     void FocusOn(const vy::AssetId& item_id) noexcept;
     /** @brief Where a new item goes: on the ground under the camera's target. */
@@ -73,6 +79,7 @@ private:
     const SceneGeometry* geometry{ nullptr };
     SceneFrameData scene;
     CameraViewport viewportSize{};
+    dd::ui::Rect viewRect{};
     world::runtime::LoweredWorldTables tables{};
     world::runtime::WorldLoweringSideTable sideTable{};
     vy::Revision lastSyncedRevision{};

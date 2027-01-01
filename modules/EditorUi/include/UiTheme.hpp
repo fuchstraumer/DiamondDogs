@@ -2,6 +2,8 @@
 #ifndef DIAMOND_DOGS_EDITOR_UI_UI_THEME_HPP
 #define DIAMOND_DOGS_EDITOR_UI_UI_THEME_HPP
 #include <cstdint>
+#include <optional>
+#include <string_view>
 
 struct ImFont;
 
@@ -31,6 +33,20 @@ namespace dd::ui
         Note,
     };
 
+    /** @brief A color scheme of the editor */
+    enum class ThemeName : int32_t
+    {
+        Invalid = 0,
+        /** @brief Neutral grey-blue with a cyan accent */
+        Slate,
+        /** @brief Navy black with an ice accent */
+        DeepSpace,
+        /** @brief Cool neutral grey with a glacial accent */
+        Fjord,
+        /** @brief Ink blue with a gold accent */
+        GildedInk,
+    };
+
     struct UiColors
     {
         /** @brief Tab strip, dock gaps, menu bar, and map backdrop */
@@ -55,6 +71,8 @@ namespace dd::ui
         /** @brief Text drawn over Accent fills */
         uint32_t OnAccent{ 0u };
         uint32_t Warning{ 0u };
+        /** @brief Behind the 3D scene */
+        uint32_t Backdrop{ 0u };
     };
 
     struct UiSpacing
@@ -91,6 +109,12 @@ namespace dd::ui
 
     /** @brief The editor tokens (sRGB, 8 bits a channel), as constants */
     [[nodiscard]] UiTheme MakeEditorTheme() noexcept;
+    /** @brief The tokens of a scheme. Slate and Invalid give MakeEditorTheme() */
+    [[nodiscard]] UiTheme MakeEditorTheme(ThemeName name) noexcept;
+    /** @brief The text for a menu, for example "Gilded ink" */
+    [[nodiscard]] std::string_view ToString(ThemeName name) noexcept;
+    /** @brief Reads a command line value: slate, deep-space, fjord or gilded-ink */
+    [[nodiscard]] std::optional<ThemeName> ParseThemeName(std::string_view text) noexcept;
     [[nodiscard]] uint32_t WithAlpha(uint32_t color, float alpha_scale) noexcept;
     /** @brief The only code that writes ImGuiStyle. Call once per ImGui frame, before any window */
     void ApplyImGuiTheme(const UiTheme& theme) noexcept;

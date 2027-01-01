@@ -4,6 +4,7 @@
 #include "CommandLine.hpp"
 #include "OutputLog.hpp"
 #include "UiFrame.hpp"
+#include "UiLayout.hpp"
 #include "UiTheme.hpp"
 #include "utility/Delegate.hpp"
 #include <cstdint>
@@ -39,11 +40,20 @@ public:
 
     [[nodiscard]] UiTheme& Theme() noexcept;
     [[nodiscard]] const UiTheme& Theme() const noexcept;
+    /** @brief Replaces the theme's colors. It takes effect at the next Draw */
+    void SetTheme(ThemeName name) noexcept;
+    [[nodiscard]] ThemeName ActiveTheme() const noexcept;
     [[nodiscard]] DataColorRegistry& DataColors() noexcept;
     [[nodiscard]] const OutputLog& LogView() const noexcept;
+    /** @brief The part of the window that no panel is docked in, in screen pixels. Empty before the first Draw */
+    [[nodiscard]] Rect CentralRect() const noexcept;
 
     void SetCommandHandler(Delegate<void(std::string_view)> handler) noexcept;
     void SetCommandHint(std::string_view hint);
+    /** @brief Moves the command line out of the Output log into a bar along the bottom of the window */
+    void UseStatusBar() noexcept;
+    /** @brief Shown at the left of the status bar */
+    void SetStatusText(std::string_view text);
     void Log(LogLevel level, std::string_view text);
     /** @brief Schedules the active workspace layout to rebuild on the next Draw call. */
     void ResetLayout() noexcept;
@@ -52,14 +62,21 @@ public:
     void Draw(Delegate<void()> draw_panels);
 
 private:
+    void drawCommandLine();
+    void drawStatusBar();
+
     const ImGuiFontSet* fonts;
     std::span<const EditorWorkspace> workspaces;
     UiTheme theme{};
+    Rect centralRect{};
+    ThemeName themeName{ ThemeName::Slate };
     DataColorRegistry dataColors;
     OutputLog log;
     CommandLine commandLine;
     Delegate<void(std::string_view)> commandHandler;
     std::string commandHint;
+    std::string statusText;
+    bool statusBar{ false };
     int32_t activeWorkspace{ 0 };
     double timeSeconds{ 0.0 };
     bool layoutChecked{ false };

@@ -136,6 +136,60 @@ SeededLevel SeedEmptyLevel(vy::VerityHost& host, const vy::ProposerId& proposer)
     return seeded;
 }
 
+// the inspector changes a rotation or a color as one field, so that it is one commit and one undo step
+TEST(WorldUiTest, InspectorCommitsAWholeRotationAndColorInOneStep)
+{
+    ScopedTempDir temp{ "json" };
+    vy::TypeRegistry registry;
+    ASSERT_TRUE(vy::RegisterBuiltinAssetTypes(registry).Succeeded());
+    registry.Freeze();
+
+    vy::VerityHost host;
+    vy::HostOptions options{};
+    options.EnableFileWatcher = false;
+    options.EnableIndexWriter = false;
+    ASSERT_TRUE(host.Open(temp.Root, registry, options).Succeeded());
+
+    const vy::ProposerId editor{ .Kind = vy::ProposerKind::User, .Name = "editor" };
+    const SeededLevel seeded = SeedEmptyLevel(host, editor);
+    vy::ui::WorldEditSession session{ host, editor };
+    world::PlacedItem initial{};
+    initial.Payload = world::PlaceholderBoxPayload{};
+    const vy::ui::SpawnItemResult spawned = session.SpawnItem(seeded.LevelId, "Cube", initial, "0001");
+    ASSERT_TRUE(spawned.Succeeded());
+
+    vy::ui::AssetInspectorPanel panel;
+    const std::array<std::pair<std::string_view, std::string_view>, 2> edits
+    {
+        std::pair{ std::string_view{ "Rotation" }, std::string_view{ "[0,0.70710677,0,0.70710677]" } },
+        std::pair{ std::string_view{ "Payload.Color" }, std::string_view{ "{\"x\":0.25,\"y\":0.5,\"z\":0.75}" } },
+    };
+
+    for (const auto& [path, json] : edits)
+    {
+        const vy::Revision before = host.GetCommitter().CurrentRevision();
+        const dd::ui::EditProposal proposal
+        {
+            .TargetId = 0u,
+            .Path = std::string{ path },
+            .Op = dd::ui::ProposalOp::SetValueJson,
+            .Commit = dd::ui::CommitKind::Commit,
+            .Value = std::string{ json },
+            .IntArgument = 0,
+        };
+        EXPECT_TRUE(panel.SubmitProposal(host, registry, spawned.ItemId, &session, proposal)) << path;
+        EXPECT_EQ(host.GetCommitter().CurrentRevision().Value, before.Value + 1u) << path;
+    }
+
+    const vy::SnapshotHandle snapshot = host.ReadSnapshot();
+    const world::runtime::LoweredLevelResult lowered =
+        world::runtime::LowerLevelFromSnapshot(*snapshot, seeded.LevelId, nullptr, registry);
+    ASSERT_TRUE(lowered.Succeeded());
+    ASSERT_EQ(lowered.Tables.PlaceholderBoxes.size(), 1u);
+    EXPECT_NEAR(lowered.Tables.PlaceholderBoxes[0].Rotation[1], 0.70710677f, 1e-6f);
+    EXPECT_FLOAT_EQ(lowered.Tables.PlaceholderBoxes[0].Color.y, 0.5f);
+}
+
 TEST(WorldUiTest, EditSessionPreviewCoalescesAndUndoesInOneStep)
 {
     ScopedTempDir temp{ "session" };

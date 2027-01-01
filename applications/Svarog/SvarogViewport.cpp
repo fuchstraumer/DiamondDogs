@@ -1,4 +1,5 @@
 #include "SvarogViewport.hpp"
+#include "TransferFunctions.hpp"
 #include "ArcballCamera.hpp"
 #include "InputFrame.hpp"
 #include "SvarogCamera.hpp"
@@ -30,6 +31,9 @@ namespace svarog
 namespace
 {
     constexpr double k_RestingHeight = 0.5;
+
+    // an ImGui color (sRGB, red in the low byte) as the linear value that the backdrop draws
+    [[nodiscard]] math::Float4 LinearFromSrgb(uint32_t color) noexcept;
 
     [[nodiscard]] math::Float3 Rotate(const math::Float3& value, const std::array<float, 4>& rotation) noexcept;
     [[nodiscard]] math::Float3 InverseRotate(const math::Float3& value,
@@ -88,8 +92,12 @@ void SvarogViewport::Interact(vy::ui::WorldEditSession& session,
 {
     const ImGuiViewport* mainViewport = ImGui::GetMainViewport();
     const ImGuiIO& io = ImGui::GetIO();
-    viewportSize = CameraViewport{ mainViewport->Size.x, mainViewport->Size.y };
-    const math::Float2 cursor{ io.MousePos.x - mainViewport->Pos.x, io.MousePos.y - mainViewport->Pos.y };
+    const bool hasRect = !viewRect.IsEmpty();
+    const math::Float2 viewOrigin = hasRect ? math::Float2{ viewRect.MinX, viewRect.MinY }
+                                            : math::Float2{ mainViewport->Pos.x, mainViewport->Pos.y };
+    viewportSize = hasRect ? CameraViewport{ viewRect.Width(), viewRect.Height() }
+                           : CameraViewport{ mainViewport->Size.x, mainViewport->Size.y };
+    const math::Float2 cursor{ io.MousePos.x - viewOrigin.x, io.MousePos.y - viewOrigin.y };
     const bool viewportHovered = !io.WantCaptureMouse;
     bool gizmoEngaged = false;
     const world::runtime::LoweredPlaceholderBoxRow* selected = findRow(selected_item_id);
@@ -100,7 +108,7 @@ void SvarogViewport::Interact(vy::ui::WorldEditSession& session,
         {
             .Camera = camera.Rig(),
             .Viewport = viewportSize,
-            .ScreenOrigin = math::Float2{ mainViewport->Pos.x, mainViewport->Pos.y },
+            .ScreenOrigin = viewOrigin,
         };
         const GizmoInput gizmoInput
         {
@@ -174,7 +182,7 @@ void SvarogViewport::Interact(vy::ui::WorldEditSession& session,
     }
 }
 
-void SvarogViewport::BuildScene(const vy::AssetId& selected_item_id)
+void SvarogViewport::BuildScene(const vy::AssetId& selected_item_id, uint32_t backdrop_color)
 {
     const ArcballCamera& rig = camera.Rig();
     const math::Float3 eye = rig.Position();
@@ -185,7 +193,29 @@ void SvarogViewport::BuildScene(const vy::AssetId& selected_item_id)
         scene.Frame.ViewProjection[row] = viewProjection.Row(row);
     }
 
+    // The scene image covers the window. Scale and shift clip space so that the camera's frame lands on the view
+    // rect; NDC has y up and the screen has y down.
+    const ImGuiViewport* mainViewport = ImGui::GetMainViewport();
+
+    if (!viewRect.IsEmpty() && mainViewport->Size.x > 0.0f && mainViewport->Size.y > 0.0f)
+    {
+        const float scaleX = viewRect.Width() / mainViewport->Size.x;
+        const float scaleY = viewRect.Height() / mainViewport->Size.y;
+        const float centerX = (0.5f * (viewRect.MinX + viewRect.MaxX)) - mainViewport->Pos.x;
+        const float centerY = (0.5f * (viewRect.MinY + viewRect.MaxY)) - mainViewport->Pos.y;
+        const float offsetX = (2.0f * centerX / mainViewport->Size.x) - 1.0f;
+        const float offsetY = 1.0f - (2.0f * centerY / mainViewport->Size.y);
+        math::Float4& x = scene.Frame.ViewProjection[0];
+        math::Float4& y = scene.Frame.ViewProjection[1];
+        const math::Float4 w = scene.Frame.ViewProjection[3];
+        x = math::Float4{ (scaleX * x.x) + (offsetX * w.x), (scaleX * x.y) + (offsetX * w.y),
+                          (scaleX * x.z) + (offsetX * w.z), (scaleX * x.w) + (offsetX * w.w) };
+        y = math::Float4{ (scaleY * y.x) + (offsetY * w.x), (scaleY * y.y) + (offsetY * w.y),
+                          (scaleY * y.z) + (offsetY * w.z), (scaleY * y.w) + (offsetY * w.w) };
+    }
+
     scene.Frame.Eye = math::Float4{ eye.x, eye.y, eye.z, 1.0f };
+    scene.Frame.Backdrop = LinearFromSrgb(backdrop_color);
 
     for (int32_t& count : scene.Counts)
     {
@@ -218,6 +248,17 @@ void SvarogViewport::BuildScene(const vy::AssetId& selected_item_id)
             .Color = math::Float4{ row.Color.x, row.Color.y, row.Color.z, &row == selected ? 1.0f : 0.0f },
         };
     }
+}
+
+world::PrimitiveShape SvarogViewport::ShapeOf(const vy::AssetId& item_id) const noexcept
+{
+    const world::runtime::LoweredPlaceholderBoxRow* row = findRow(item_id);
+    return row != nullptr ? row->Shape : world::PrimitiveShape::Box;
+}
+
+void SvarogViewport::SetViewRect(const dd::ui::Rect& rect) noexcept
+{
+    viewRect = rect;
 }
 
 void SvarogViewport::FocusOn(const vy::AssetId& item_id) noexcept
@@ -334,6 +375,16 @@ namespace
     math::Float3 InverseRotate(const math::Float3& value, const std::array<float, 4>& rotation) noexcept
     {
         return Rotate(value, std::array<float, 4>{ -rotation[0], -rotation[1], -rotation[2], rotation[3] });
+    }
+
+    math::Float4 LinearFromSrgb(uint32_t color) noexcept
+    {
+        const auto channel = [color](uint32_t shift)
+        {
+            const double encoded = static_cast<double>((color >> shift) & 0xFFu) / 255.0;
+            return static_cast<float>(color::SrgbDecode(encoded));
+        };
+        return math::Float4{ channel(0u), channel(8u), channel(16u), 1.0f };
     }
 } // namespace
 } // namespace svarog
