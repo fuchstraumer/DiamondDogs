@@ -144,7 +144,7 @@ namespace continuum::sphere
                 DeclarePerFrameBuffer(graph, OceanStateDilateBKey, sizes.CellF2);
             }
 
-            if (cfg.SlabPull)
+            if (cfg.Slab)
             {
                 DeclarePerFrameBuffer(graph, SlabNextKey, sizes.CellF4);
             }
@@ -346,7 +346,7 @@ namespace continuum::sphere
             .ForearcDilatePasses = forearcDilatePasses,
             .ArcPropPasses = arcPropPasses,
             .Denude = options.Wear > 0.0,
-            .SlabPull = options.SlabPull > 0.0,
+            .Slab = options.SlabPull > 0.0 || options.QuietCoast > 0.0,
             .SeaMud = HasSeaMud(options),
             .FlexureSweeps = flexureSweeps,
             .PartialCount = partialCount,

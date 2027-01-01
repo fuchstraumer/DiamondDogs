@@ -68,6 +68,10 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
 | C-ARC-03 | Arcs | Default 0.3 | Seas behind arcs were shallow → weight of the sinking plate against mantle drag pulls the trench and splits the margin | `--slab-pull`, `Sphere.Slab`, `SlabStepCS`, C25 |
 | C-ARC-04 | Sea floor | Replaced | Ridge crests were flat lobes up to 860 km wide → a ridge opens on its line, new floor fills the room | `Sphere.FloorFlow`, `RidgeOnItsLine`, `OceanStepCS`, C26 |
 | C-ARC-05 | Trenches | Fixed | On planets with a low sea, worn land under 20 km of crust got trenches far from any sea → a plate sinks only at ground under the sea | `IsSeaFloor`, `OceanStepCS`, `SlabStepCS`, C27 |
+| C-ARC-06 | Coasts | In the earthlike recipe | Trenches only took crust away, so no coast had a range before its volcanoes → rivers bring sediment to the sea floor, the floor carries it, trenches pile it up to the height that their friction holds | `--trench-scrape`, `SphereSeaMud.cpp`, `SeaMudStepCS`, `ScrapeGrowthAt`, C37 |
+| C-ARC-07 | Coasts | In the earthlike recipe | Any coast with over 12 km/My of approach was a trench at once, so all continents got rims → a coast with no plate under it needs a stronger push to start | `--quiet-coast`, `IsQuietCoast`, `SlabStepCS`, C38 |
+| C-ARC-08 | Arcs | Trial, off | Arcs made an even wall along every trench → two thirds of an arc rest, a third flares up, and each stretch keeps its character on the way | `--arc-pauses`, `SphereArcPauses.cpp`, `Volcano::Pattern`, C39 |
+| C-MARK-03 | Terranes | Changed | The plateaus of the start were round discs; 68 of 80 dock in the first 100 My → stretched, uneven outlines | `SeedTerranes`, `TangentAt`, `--terrane-count` |
 | C-MG-11 | Multigrid | Fixed | BiCGStab → flexible GMRES(16) with a check of the true residual, and `float2` vectors in the V-cycle: 22 to 27% fewer V-cycles, hardest solves 44–50 → 31–32 | `SphereMgGmres.cpp`, `Gmres.slang`, `MgXMid` |
 | C-MG-12 | Solver | Fixed in part | Tiny stiff islands get a negative own block on coarse levels, and the smoother divides by almost zero → such rows take their row sums alone; 0 of 100 seeds fail, was 1. A few slow solves still stop | `GalSmoothInvCS`, `k_GalMinSmoothShare`, `--start-craton-isolation`, `k_GmresSize` |
 | C-MG-13 | Solver | Replaced | The edge form of the sheet made energy where crust thins below 9 km: false speeds of 4,000 km/My, dry planets stop → symmetric elements round the cell corners, and an energy meter at every step | `Corner.slang`, `solver_steps.csv`, C30, C31, C32 |
@@ -661,6 +665,56 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
 - **Limits:** a planet without water gets no trenches and no arcs. The crust that wear takes (mean 21.4 to 9.4 km here) is the same: that is the wear law beside a very low sea.
 - **Test:** C27; without the fix 31 % of the thin land away from the sea has a trench, with it 0.7 %.
 
+### [C-ARC-06] Coast Ranges From Trench Sediment (`1 in the earthlike recipe, default 0` · 2026-12-31)
+- **Symptom:** the mean cut inland from our trenches (order 8, seed 7177) has its volcanoes 350 km in and 1.1 km high, as the Cascades (1.4 km), but no coast range and no trough. `ForearcSinkCS` only took crust away.
+- **Rejected:** each continent shares its sediment over all its trenches, by speed. All fast coasts got the same, an even rim; one short trench got 578 km²/My (others about 20). The author's idea replaced it: the mantle decides where the sediment goes.
+- **Traps:** in `LandFlood` a cell of the shelf has a receiver; only sea floor drains to itself. Sediment left on shelves was half of it. Small trapped seas collected up to 79 km of sediment, so closed seas get none.
+- **Height, order 8, trench coasts, highest ground 100 to 225 km in, 10 / 50 / 90 %, share over 4.5 km:** off -0.9 / 0.4 / 3.2 km, 0.1 %; no limit -0.4 / 1.9 / 4.6, 10.2 %; limit that fades over the whole height -0.7 / 0.7 / 3.2, 0.3 %; limit that fades over its last quarter (kept) -0.5 / 1.3 / 3.2, 0.1 %.
+- **Order 7, 8 seeds, 300 to 445 My, F = 1 against 0:** land +1.2 ± 0.5 points, crust over 45 km 3.1 to 3.6 %, ground near trenches over 0.5 km high 29 to 38 %. Arc islands unchanged.
+- **Limits:** the trough is often shallow. Guesses: fan width, size of a closed sea.
+- **Test:** C37, `test_sea_mud.cpp`. With 0 the planet is bit for bit the one without it (37 fields, order 7).
+
+### [C-ARC-07] Quiet Coasts Need a Push (`40 in the earthlike recipe, default 0` · 2027-01-01)
+- **Symptom:** every continent has a rim of mountains. A plate sank under 54 % of our ocean coasts at any moment. Earth has 105,000 km of passive margins and 53,000 km of convergent boundaries (Bradley 2008), so at most a third, because some of those boundaries lie in the open sea.
+- **Why physical:** most trenches of the last 100 My started near older ones, and forced (Crameri et al. 2020). `Sphere.Slab.w` already remembers the plate under a coast, so no new state is needed.
+- **Order 7, 8 seeds, 200, 400 and 445 My, extra push 0 / 24 / 40 km/My:**
+
+  | | 0 | 24 | 40 |
+  |---|---|---|---|
+  | Coast where a plate sinks (%) | 54 | 40 | 30 |
+  | Highest ground beside a trench, median (km) | 1.23 | 1.44 | 1.60 |
+  | The same beside a quiet coast (km) | 0.69 | 0.57 | 0.45 |
+  | Coast with ground over 2 km (%) | 19.8 | 19.0 | 17.8 |
+  | Land (% of the planet) | 35.0 | 34.3 | 33.2 ± 0.5 |
+  | Arc islands, 300 to 445 My | 9.3 | 7.8 | 6.9 ± 1.0 |
+
+- **Order 8, seed 7177, 40:** active coast 54 to 31 % (mean of four times); cuts with a coast range and a second range 60 to 58 %.
+- **Rims that are left (order 7, 200, 400, 445 My):** a shore has a rim if its highest ground within 250 km stands over the ground 350 to 800 km behind it by half the mean height of the land. Earth (ETOPO1 in our cells) 27 % of the shore, ours 52 %, with 40 km/My 42 %. Of those rims 48 % stand over a living trench, 35 % are arcs that died less than 150 My ago. Coasts without an arc have as few rims as Earth's.
+- **Causes taken away (4 seeds, from 44 %):** half the arc lava 35 %, no arc lava 27 %, rivers as in nature 35 %, but those take land over 2 km from 12.3 to 2.8 % and flood low land.
+- **Limits:** rims of old trenches stay until they wear away. Fewer arc islands. Not measured: whether a trench starts again outside a plateau that has docked.
+- **Trap:** `quiet ? 0 : a * b` inside a sum changed the rounding (a fused multiply-add was lost), and the planet with 0 drifted from the old one by 10 My. Choose the input of the product instead.
+- **Test:** C38. With 0 the planet is bit for bit the one without it (37 fields, order 7, 40 My).
+
+### [C-ARC-08] Arcs Rest and Flare Up (`Trial, off by default` · 2027-01-01)
+- **Symptom:** every trench built the same wall of lava along its whole coast, so continents got borders of mountains (numbers in C-ARC-07).
+- **Nature (abstracts only):** arcs of the Americas add 70 to 90 km³ per km per My in flare-ups and under 20 in lulls, over tens of My, and neighbouring stretches do not go together. Our even arc gives about 30 everywhere: the amount fits, the evenness does not.
+- **Rejected, a pattern that stands still over the planet and changes in 50, 150 or 500 My:** rims 44 to 42 or 43 %, no change to the eye. Coasts drift through it, so within 200 My every stretch gets its turn and the wall fills in.
+- **Kept:** the volcanoes carry the pattern along. Stretches of 1,000 km made short beads, 2,000 km longer ranges.
+- **Order 7, 8 seeds, 200, 325, 445 My (Earth in the same cells):**
+
+  | | Even arcs, no quiet coasts | Even arcs | Uneven arcs | Earth |
+  |---|---|---|---|---|
+  | Length of an unbroken rim, half of all rims in longer ones (km) | 2,800 | 2,480 | 1,940 | 1,870 |
+  | Continents with a rim on over 60 % of their shore (%) | 15 | 10 | 4 | 0 |
+  | Shore with a rim (%) | 50 | 42 | 39 | 27 |
+  | Land (%) | 35.2 | 33.6 | 33.0 | |
+
+  Land over 2 km and the highest ground stay. Arc islands 6.9 to 5.6 ± 0.8 (chaos alone ± 1.4).
+- **With half the arc lava on top (4 seeds):** shore with a rim 40 to 38 %, land over 2 km 12.6 to 11.3 %.
+- **Left:** the share of shore with a rim is still above Earth's. Half of the rims stand over living trenches, where squeezing and coast ranges lift the land too.
+- **Cost:** none to see at order 8 (303 and 300 s for a history). Checkpoint version 9: older ones are refused.
+- **Tests:** C39, `ArcsRestAndFlareUp`, `StretchesKeepTheirLavaOnTheWay` (fails when the pattern stands still). With 0 the planet is bit for bit the one without it (37 fields, order 7, 40 My).
+
 ### [C-ARC-01] Separate Volcanoes for Arcs and Hotspot Chains (`Trial, off by default` · 2026-12-28)
 - **Symbols / Files:** `--arc-groups`, `--hotspot-groups`, `SphereVolcanoes.*`, `VolcanoLavaIn`, `ArcStrengthAt`, `ArcGrowthAt`, `VolcanoMagmaHead`, `PrepCellsCS`, `test_volcanoes.cpp`, C21
 - **Symptom:** Arcs were smooth, symmetric ridges about 155 km wide; hotspots made one wide pile per pulse.
@@ -705,6 +759,12 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
   - `rock_uplift` vs. Lagrangian height change + wear inland: correlation `0.80`, slope `1.03` (old fixed-cell Eulerian diff in patch tool had correlation `0.24`, slope `0.19`).
   - `land_my`: agrees with 150 My walk-back on 97% of land (o6).
 - **Terranes (2026-12-26):** Replaced coarse straight-bordered grid-block initial terranes with curved ~1600 km craton blocks, increased runtime new-crust province window from 4 My to 20 My (eliminating thin margin strips), and welded pieces `< 10,000 km²` on save. o7 at 445 My: IDs dropped `887 → 453`, single-cell fragments `983 → 210`, all other fields bit-identical.
+
+### [C-MARK-03] Uneven Ocean Plateaus at the Start (`Changed` · 2026-12-31)
+- **Symptom:** `SeedTerranes` placed near circles of 320 to 500 km radius. One of 90 could still be seen as a round bay at 445 My.
+- **What they do (order 7, 8 seeds):** half dock by 31 My, 68 of 80 by 100 My; at 445 My none is loose. Without them only the basalt on land changes, 7.4 to 6.5 %.
+- **Fix:** each is stretched 1 to 3.5 times at the same area, its border bent in waves of about 500 km. 10 of them change no measure of the map beyond chance. 24 give 10 ± 3 % more coast and less land over 2 km (13.0 to 10.6 %); not taken.
+- **Effect:** every start changes, so older checkpoints are refused.
 
 ### [C-CKPT-01] Checkpoint Block Audit & Order 8→9 Refinement Check (`Verified` · 2026-12-26)
 - **Symbols / Files:** `SphereCheckpoint.hpp`, `SphereRefine.hpp`, tests C12, C13

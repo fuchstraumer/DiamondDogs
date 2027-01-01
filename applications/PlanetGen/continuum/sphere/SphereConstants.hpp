@@ -239,6 +239,12 @@ namespace continuum::sphere
     constexpr double k_LeastArcKmPerMy = 0.03;
     // Common.slang, ArcGrowthKmPerMy
     constexpr double k_ArcCapKmPerMy = 0.35;
+    // Arcs rest and flare up (--arc-pauses). Distance along the coast between changes of the sign of the waves, a guess
+    constexpr double k_ArcPauseKm = 2000.0;
+    // A third of an arc flares up and the rest sleeps, as at the arcs of the Americas. The waves stand over this many standard
+    // deviations there, and the change is twice the edge wide.
+    constexpr double k_ArcFlareOver = 0.43;
+    constexpr double k_ArcPauseEdge = 0.5;
     // A plume makes a new volcano when the crust has carried the last one this far, at hotspot frequency 1. In nature the
     // distance goes with the stiffness of the plate (ten Brink 1991), and is smaller; closer than this, order 8 makes walls.
     constexpr double k_HotspotApartKm = 140.0;

@@ -31,10 +31,44 @@ one of 2026-12-22 noon: `build/planetgen_captures/premerge_backup/`). Shared thr
 
 Older checkpoints are in `docs/planetgen-agent-opus-log.md`, newest first. Search it when you need a decision or a number; do not read all of it.
 
-### START HERE: round discs at the start, step 4 (2026-12-31, 20:10)
+### START HERE: uneven arcs built overnight, waits for her eye (2027-01-01, 01:30)
+
+- **Her wish:** uneven arcs, "a moonshot", "one of my bugbears for ages". Built as `--arc-pauses=F` (0 = today, bit for bit), card C-ARC-08, test C39, `bin/pin3` = the tree, 75 unit, 39/39 physics, no validation messages. MSVC and order 9 not checked. Not in the recipe yet, nothing staged by me.
+- **Pick:** 1 in the earthlike recipe (`WriteEarthlikeRecipe`, `test_controls.cpp`). Half the arc lava on top adds little; leave it.
+- **Pictures** in `runs/controls/`: `arcs_606_o8.png`, `arcs_7177_o8.png`, `arcs_lava.png`. Runs `rim_pinlong_<8 seeds>` (order 7), `rim8_pin_{606,7177}`, `rim8_none_606`. Tools `borders.py <4|8> <pattern>...` (rims against Earth), `lava_even.py`, `rim_runs.py`, `rim_runs8.py`.
+- **After her choice:** step 5 of the finish line, settle the last trial settings.
+
+### Before: quiet coasts taken, rims next (2027-01-01, 00:40)
+
+- **Her word:** v2 (40). In the earthlike recipe with `--trench-scrape=1`, since the pictures she chose had both. `bin/quiet3` = the tree, 73 unit, 38/38 physics (C37 runs with quiet coast 0, it tests the coast range alone).
+- **She still sees a border of mountains on every continent.** Measured: she is right, the cause is arc lava (numbers in C-ARC-07). Tools `rim_made.py`, `rim_age.py`, `rim_runs.py`; picture `rims_o7.png`.
+- **Pick, waits for her yes:** half the arc lava (`k_ArcRate` middle 0.85 to 0.425, the whole span of Volcanoes moves with it). Rims 44 to 35 % on 4 seeds, arc islands unchanged, land over 2 km 12.7 to 11.2 %. If still too many: uneven arcs along a coast.
+
+### Before: quiet coasts built as a trial (2027-01-01, 00:10)
+
+- **Built:** `--quiet-coast=V` (km/My, 0 = today, bit for bit), card C-ARC-07, test C38, `bin/quiet2` = the tree, 73 unit, 38/38 physics, no validation messages. MSVC and order 9 not checked. Written after her staging of the coast ranges, not staged: seven code files and the docs have a second, unstaged part.
+- **Result, 8 seeds, order 7:** active coast 54 / 40 / 30 % at 0 / 24 / 40. Ranges beside trenches stand out more, quiet coasts are flatter, arc islands 9 to 7, land -1.8 points at 40. Order 8, 7177: coast ranges stay.
+- **Pick:** 40 in the earthlike recipe, with `--trench-scrape=1`. Her choice is open for both.
+- **Not measured:** whether a trench starts again outside a docked plateau (matters for Washington).
+- **Pictures** in `runs/controls/`: `quiet_o8.png`, `quiet_where_o8.png` (red = active), `quiet_o7_606.png`, `quiet_o7_5150.png`. Tools: `quiet_runs.py`, `quiet_coasts.py`, `quiet_map.py`, `rims4.py`, `same.py <bin> <bin> <My>` (bit for bit). Runs: `q_quiet2_{24,40}_o7_<8 seeds>`, `q_quiet2_{24,40}_o8_7177`.
+- **Trap:** never search all of `runs/` with grep, it is far too large.
+
+### Before: quiet coasts, the question (2026-12-31, 23:40)
+
+- **Her yes, next: make quiet coasts harder to wake up.** She asked why every continent has a rim of mountains.
+  - **Measured:** 7177, order 8: a plate sinks under 47 to 63 % of our ocean coasts at any moment; 8 seeds, order 7: 58 to 77 % of the coasts carry over 3 km of arc lava at 445 My. Cause: any coast with over 12 km/My of approach is a trench at once (`k_SubductionMinSpeedKmPerMy` in `OceanStepCS`, `SlabStepCS`, `SeaMudTaken`, forearc loss).
+  - **Idea, not tried:** a quiet coast needs a stronger push to start than a trench needs to go on. One number, 0 = today. `Sphere.Slab.w` already remembers the length that sank, is handed on when a margin moves, and dies away. Watch: with no trench at all at the start of a run, something must start the first ones.
+  - **Check:** share of coasts where a plate sinks (`tools/rims2.py`, needs checkpoints), lava on coasts (`rims3.py`), then ranges AND coasts by eye, chaos control, that trenches still start, and the coast ranges stay (`two_ridges.py`, `find_washington.py`). Earth's share of quiet coasts is from memory; look it up, compare as a ratio.
+  - **Runs to start from:** `runs/controls/sc_scrape5_1_o8_7177` (checkpoints every 50 My), `sc_scrape5_1_o7_<8 seeds>` (every 200), `plat_n10_<seed>` and `sc_scrape1_0_o8_7177` without coast ranges.
+- **State:** `bin/scrape5` = the tree. 73 unit, 37/37 physics. MSVC not checked. Plowing plates committed by her (`ed5861d6`). Coast ranges and uneven plateaus staged by her, in review. README, HISTORY (C-ARC-06, C-MARK-03) and this note written after her staging, not staged.
+- **Open for her:** `--trench-scrape` is 0 by default and not in the earthlike recipe; my pick is 1 in the recipe (all runs above used 1). Step 4 of the finish line (discs) is done unless she sees one.
+- **Backlog for Washington:** plateaus born at sea during the run (today almost none), deeper trough, rock family of accreted rock, sparse island arcs.
+- **Words:** sediment at sea, accreted rock on land. Not mud.
+
+### Before: round discs at the start, step 4 (2026-12-31, 20:10)
 
 - **Measured and tried (2026-12-31, night), waits for her choice:** 68 of 80 discs dock by 100 My (median 31), by 445 My none is loose; one still shows (7177, order 8). Without discs only basalt on land changes (7.4 to 6.5 %). **Trial in the tree, not staged:** uneven outlines (`SeedTerranes`, `k_PlateauWarp*`, `TangentAt`), `bin/plat1`, 70 unit, 36 physics tests. 10 of them: no change of the map beyond chance. 24: coast +10 +- 3 %, land over 2 km 13.0 to 10.6 % of land. Count in the recipe still 10.
-- **Coast ranges from trench mud, trial (2026-12-31, 23:30), not staged, waits for her word.** `--trench-scrape=F` (0 = today, bit for bit in 37 fields at order 7). `SphereSeaMud.cpp` takes the trench share (0.3) of the wear down the rivers and over the shelf to the sea floor, in a fan of 300 km (a guess). `SeaMudStepCS` carries it with `FloorFlow` (`Sphere.SeaMud`). `OceanStepCS` takes mud x speed at trenches into `ArcOut.w`. `ScrapeGrowthAt` lays it where the plate is 36 km deep; booked as negative subducted crust. Her idea: the mantle decides where the mud goes; the first version gave every trench of a continent the same and made an even rim. `bin/scrape3` = the tree, 72 unit, 37/37 physics (new C37). MSVC not checked.
+- **Coast ranges from trench mud, trial (2026-12-31).** `--trench-scrape=F` (0 = today, bit for bit in 37 fields at order 7). `SphereSeaMud.cpp` takes the trench share (0.3) of the wear down the rivers and over the shelf to the sea floor, in a fan of 300 km (a guess). `SeaMudStepCS` carries it with `FloorFlow` (`Sphere.SeaMud`). `OceanStepCS` takes mud x speed at trenches into `ArcOut.w`. `ScrapeGrowthAt` lays it where the plate is 36 km deep; booked as negative subducted crust. Her idea: the mantle decides where the mud goes; the first version gave every trench of a continent the same and made an even rim. `bin/scrape3` = the tree, 72 unit, 37/37 physics (new C37). MSVC not checked.
   - **Measured at F = 1, order 7, 8 seeds, 300 to 445 My:** ground 100 to 250 km from a trench over 0.5 km high 29 to 40 %; land +1.1 +- 0.6 points, crust over 45 km 3.1 to 3.9 %, arc islands unchanged.
   - **Both faults fixed (night to 2027-01-01), her yes; `bin/scrape5` = the tree, 73 unit, 37/37 physics.** Her idea: a closed sea (under 0.5 % of the planet, a guess) gets no ocean sediment, found on the CPU (`FindOceans`). The pile stops at friction / (density x gravity x sine of the dip), 15 MPa (Lamb 2006, abstract only: 7 to 15 MPa holds up at most 2.5 km). `bin/scrape4` had a fade over the whole height and was too weak. Trench coasts over 4.5 km at order 8: 10.2 to 0.1 %. Middle trench coast 1.3 km (0.4 without).
   - **Words (her wish):** sediment on the sea floor, accreted rock on land, not mud. The code still says Mud.

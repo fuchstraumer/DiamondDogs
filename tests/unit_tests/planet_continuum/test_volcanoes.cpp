@@ -1,15 +1,19 @@
+#include "SphereArcPauses.hpp"
 #include "SphereConstants.hpp"
 #include "SphereMesh.hpp"
 #include "SphereOptions.hpp"
 #include "SphereTypes.hpp"
 #include "SphereVolcanoes.hpp"
+#include "math/BatchDouble.hpp"
 #include "math/MathDouble.hpp"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <gtest/gtest.h>
 #include <numbers>
+#include <numeric>
 #include <span>
 #include <vector>
 
@@ -57,6 +61,106 @@ TEST(Volcanoes, ArcsKeepTheLavaOfTheEvenBand)
     ASSERT_GT(even, 1.0);
     EXPECT_NEAR(ArcSum(lava) / even, 1.0, 1.0e-4);
     EXPECT_NEAR(lava.ArcKmPerMy / even, 1.0, 1.0e-5);
+}
+
+// A coast round the whole planet has stretches that rest and stretches that flare up, as long as they should be, and none of
+// the lava is lost over many planets.
+TEST(Volcanoes, ArcsRestAndFlareUp)
+{
+    const Coast coast = MakeCoast(7u, 0.0);
+    const double even = EvenArcKmPerMy(coast, MakeLaw(1.0, 0.0));
+    constexpr int32_t k_Planets = 40;
+    constexpr int32_t k_Sectors = 360;
+    double all = 0.0;
+    double resting = 0.0;
+    double changes = 0.0;
+
+    for (int32_t planet = 0; planet < k_Planets; ++planet)
+    {
+        VolcanoLaw law = MakeLaw(1.0, 0.0);
+        law.ArcPauses = 1.0;
+        law.Seed = static_cast<uint32_t>(planet);
+        VolcanoState state{ .Volcanoes = {}, .LastMy = -1.0 };
+        VolcanoLava lava{};
+        UpdateVolcanoes(coast.Mesh, {}, law, FieldsOf(coast), 10.0, state, lava);
+        all += ArcSum(lava) / even / k_Planets;
+        const continuum::sphere::ArcPauses pauses = continuum::sphere::MakeArcPauses(k_TestRadiusKm, 1.0, law.Seed);
+        bool wasFlaring = false;
+
+        for (int32_t sector = 0; sector <= k_Sectors; ++sector)
+        {
+            const double angle = 2.0 * std::numbers::pi * sector / k_Sectors;
+            const std::array<double, 4> x{ std::cos(angle), 0.0, 0.0, 0.0 };
+            const std::array<double, 4> y{ std::sin(angle), 0.0, 0.0, 0.0 };
+            std::array<double, 4> supply{};
+            using DoubleBatch = math::Batch<double, 4>;
+            ArcSupplyAt(pauses, DoubleBatch::Load(x.data()), DoubleBatch::Load(y.data()), DoubleBatch::Zero()).Store(supply.data());
+            const bool isFlaring = supply[0] > 1.0;
+            changes += (sector > 0 && isFlaring != wasFlaring) ? 1.0 : 0.0;
+            resting += (supply[0] < 0.1) ? 1.0 / ((k_Sectors + 1.0) * k_Planets) : 0.0;
+            wasFlaring = isFlaring;
+        }
+    }
+
+    EXPECT_NEAR(all, 1.0, 0.15);
+    EXPECT_GT(resting, 0.4);
+    EXPECT_LT(resting, 0.7);
+    // Changes over a level above the middle are rarer, by exp(-level^2 / 2).
+    const double stretchKm = 2.0 * std::numbers::pi * k_TestRadiusKm * k_Planets / changes;
+    EXPECT_GT(stretchKm, continuum::sphere::k_ArcPauseKm);
+    EXPECT_LT(stretchKm, 1.3 * continuum::sphere::k_ArcPauseKm);
+}
+
+// A stretch that sleeps goes on to sleep while the crust carries it a long way through the pattern.
+TEST(Volcanoes, StretchesKeepTheirLavaOnTheWay)
+{
+    constexpr double k_EastKmPerMy = 50.0;
+    constexpr int32_t k_Steps = 200;
+    const Coast coast = MakeCoast(7u, k_EastKmPerMy);
+    VolcanoLaw law = MakeLaw(1.0, 0.0);
+    law.ArcPauses = 1.0;
+    VolcanoState state{ .Volcanoes = {}, .LastMy = -1.0 };
+    VolcanoLava first{};
+    VolcanoLava last{};
+    UpdateVolcanoes(coast.Mesh, {}, law, FieldsOf(coast), 0.0, state, first);
+
+    for (int32_t step = 1; step <= k_Steps; ++step)
+    {
+        UpdateVolcanoes(coast.Mesh, {}, law, FieldsOf(coast), k_TestStepMy * step, state, last);
+    }
+
+    constexpr size_t k_Sectors = 72u;
+    const double turn = k_EastKmPerMy * k_TestStepMy * k_Steps / k_TestRadiusKm;
+    std::array<double, k_Sectors> before{};
+    std::array<double, k_Sectors> after{};
+    const auto sectorOf = [](double angle) -> size_t
+    {
+        const double round = angle / (2.0 * std::numbers::pi);
+        return std::min(static_cast<size_t>((round - std::floor(round)) * k_Sectors), k_Sectors - 1u);
+    };
+
+    for (size_t cell = 0u; cell < coast.Thickness.size(); ++cell)
+    {
+        const math::Double3& place = coast.Mesh.CellDirs[cell];
+        const double angle = std::atan2(place.y, place.x);
+        before[sectorOf(angle)] += static_cast<double>(first.PerCell[cell * 4u]);
+        after[sectorOf(angle - turn)] += static_cast<double>(last.PerCell[cell * 4u]);
+    }
+
+    double both = 0.0;
+    double beforeSquares = 0.0;
+    double afterSquares = 0.0;
+    const double mean = std::accumulate(before.begin(), before.end(), 0.0) / k_Sectors;
+    const double meanAfter = std::accumulate(after.begin(), after.end(), 0.0) / k_Sectors;
+
+    for (size_t i = 0u; i < k_Sectors; ++i)
+    {
+        both += (before[i] - mean) * (after[i] - meanAfter);
+        beforeSquares += (before[i] - mean) * (before[i] - mean);
+        afterSquares += (after[i] - meanAfter) * (after[i] - meanAfter);
+    }
+
+    EXPECT_GT(both / std::sqrt(beforeSquares * afterSquares), 0.8);
 }
 
 TEST(Volcanoes, ArcVolcanoesStandApartLikeRealOnes)
@@ -119,7 +223,7 @@ TEST(Volcanoes, RideWithTheCrust)
     const math::Double3 start{ 1.0, 0.0, 0.0 };
     VolcanoState state
     {
-        .Volcanoes = { Volcano{ .Direction = start, .BornMy = 0.0, .LifeMy = 100.0, .Size = 1.0, .Hotspot = continuum::sphere::k_ArcVolcano, .Shape = 0u } },
+        .Volcanoes = { Volcano{ .Direction = start, .Pattern = start, .BornMy = 0.0, .LifeMy = 100.0, .Size = 1.0, .Hotspot = continuum::sphere::k_ArcVolcano, .Shape = 0u } },
         .LastMy = 0.0,
     };
     VolcanoLava lava{};

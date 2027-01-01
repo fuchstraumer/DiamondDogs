@@ -25,6 +25,12 @@ internal bool IsSeaFloor(uint cell)
     return thickKm <= k_OceanMarginKm && bedKm < SeaStateIn[0].x;
 }
 
+// No plate hangs under this coast, so none sinks until SlabStepCS finds push enough to break the sea floor.
+internal bool IsQuietCoast(uint landCell)
+{
+    return Uniforms.QuietCoastKmPerMy > 0.0f && SlabIn[landCell].w == 0.0f;
+}
+
 [shader("compute")]
 [numthreads(256, 1, 1)]
 void OceanStepCS(uint3 tid : SV_DispatchThreadID)
@@ -52,6 +58,7 @@ void OceanStepCS(uint3 tid : SV_DispatchThreadID)
         float subAgeMy = 70.0f;
         float minOceanDist = k_ArcNoDistKm;
         bool hasOceanNb = false;
+        const bool isQuiet = IsQuietCoast(idx);
         float mudSquares = 0.0f;
 
         [unroll]
@@ -69,10 +76,10 @@ void OceanStepCS(uint3 tid : SV_DispatchThreadID)
                 const float3 nOut = EdgeNormalLenIn[eIdx].xyz * sgn;
                 const float3 vOcean = DriveIn[nb].xyz;
                 const float vSub = dot(vSelf - vOcean, nOut);
-                const float mudTaken = SeaMudTaken(SeaMudIn[nb], vSub);
+                const float mudTaken = SeaMudTaken(isQuiet ? 0.0f : SeaMudIn[nb], vSub);
                 mudSquares += mudTaken * mudTaken;
 
-                if (vSub > maxVSub)
+                if (!isQuiet && vSub > maxVSub)
                 {
                     maxVSub = vSub;
                     subAgeMy = OceanStateIn[nb].x;
@@ -134,7 +141,7 @@ void OceanStepCS(uint3 tid : SV_DispatchThreadID)
         {
             const float3 vLand = VelIn[nb].xyz;
             const float vSub = dot(driveSelf.xyz - vLand, nOut);
-            maxVSub = max(maxVSub, vSub);
+            maxVSub = max(maxVSub, IsQuietCoast(nb) ? 0.0f : vSub);
         }
 
         const float3 vEdge = 0.5f * (flowSelf + FloorFlowIn[nb].xyz);
@@ -192,6 +199,7 @@ void SlabStepCS(uint3 tid : SV_DispatchThreadID)
     float passedOn = 0.0f;
     float marginCount = 0.0f;
     bool isMargin = false;
+    const float leastPush = k_SubductionMinSpeedKmPerMy + (IsQuietCoast(idx) ? Uniforms.QuietCoastKmPerMy : 0.0f);
 
     [unroll]
     for (uint k = 0u; k < 4u; ++k)
@@ -214,7 +222,7 @@ void SlabStepCS(uint3 tid : SV_DispatchThreadID)
             const float3 nOut = nLen.xyz * UnpackEdgeSign(packed);
             const float vSub = dot(vSelf - DriveIn[nb].xyz, nOut);
 
-            if (vSub > k_SubductionMinSpeedKmPerMy)
+            if (vSub > leastPush)
             {
                 maxVSub = max(maxVSub, vSub);
                 trench += nLen.w * nOut;
@@ -307,7 +315,7 @@ void SeaMudStepCS(uint3 tid : SV_DispatchThreadID)
         if (ThicknessIn[nb] > k_OceanMarginKm)
         {
             isAtCoast = true;
-            mudFlux += nLen.w * SeaMudTaken(mudPrev, dot(DriveIn[idx].xyz - VelIn[nb].xyz, nOut));
+            mudFlux += nLen.w * SeaMudTaken(IsQuietCoast(nb) ? 0.0f : mudPrev, dot(DriveIn[idx].xyz - VelIn[nb].xyz, nOut));
         }
         else
         {

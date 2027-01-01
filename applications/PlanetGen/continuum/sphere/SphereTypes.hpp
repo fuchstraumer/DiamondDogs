@@ -165,6 +165,7 @@ namespace continuum::sphere
         double SlabDipDeg;
         double ArcBandWidthKm;
         double ArcGroups;                       // arcs of separate volcanoes behind a sharp front: 0 = an even band, 1 = as in nature
+        double ArcPauses;                       // stretches of arcs rest while others flare up: 0 = lava everywhere, 1 = in full
         int32_t TerraneCount;
         double FlexureGain;
         double LipScale;
@@ -184,6 +185,7 @@ namespace continuum::sphere
         double WaveWear;                        // wear of coasts by waves, 0 = off
         double PlateDrift;                      // share of the mantle's push that a continent takes as one plate, 0 = off
         double SlabPull;                        // share of the weight of a sinking plate that pulls the arc, 0 = off
+        double QuietCoast;                      // extra push (km/My) that starts a trench at a quiet coast, 0 = none
         double TrenchScrape;                    // share of the mud at a trench that lifts the coast, 0 = off
         int32_t SurfaceDelay;                   // slow updates between a surface and its effect on the crust, 0 or 1
         double WaveRock;                        // waves wear weak rock faster: 0 = all rock alike, 1 = as in nature
@@ -285,7 +287,7 @@ namespace continuum::sphere
         int32_t ForearcDilatePasses;
         int32_t ArcPropPasses;
         bool Denude;
-        bool SlabPull;
+        bool Slab;
         bool SeaMud;
         int32_t FlexureSweeps;
         int32_t PartialCount;

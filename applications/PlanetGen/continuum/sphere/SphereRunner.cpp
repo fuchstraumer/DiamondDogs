@@ -1775,6 +1775,7 @@ namespace
             json += std::format("  \"slab_depth_km\": {:.1f},\n", options.SlabDepthKm);
             json += std::format("  \"slab_dip_deg\": {:.1f},\n", options.SlabDipDeg);
             json += std::format("  \"arc_band_width_km\": {:.1f},\n", options.ArcBandWidthKm);
+            json += std::format("  \"arc_pauses\": {:.2f},\n", options.ArcPauses);
             json += std::format("  \"arc_groups\": {:.2f},\n", options.ArcGroups);
             json += std::format("  \"hotspot_groups\": {:.2f},\n", options.HotspotGroups);
             json += std::format("  \"terrane_count\": {},\n", options.TerraneCount);
@@ -1785,6 +1786,7 @@ namespace
             json += std::format("  \"rain_from_sea\": {:.3f},\n", options.RainFromSea);
             json += std::format("  \"plate_drift\": {:.3f},\n", options.PlateDrift);
             json += std::format("  \"slab_pull\": {:.3f},\n", options.SlabPull);
+            json += std::format("  \"quiet_coast\": {:.3f},\n", options.QuietCoast);
             json += std::format("  \"trench_scrape\": {:.3f},\n", options.TrenchScrape);
             json += std::format("  \"surface_delay\": {},\n", options.SurfaceDelay);
             json += std::format("  \"wave_rock\": {:.3f},\n", options.WaveRock);

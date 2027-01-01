@@ -125,6 +125,8 @@ struct SphereUniforms
     float TrenchScrape;
     // Height (km) that the friction of a plate could hold up if it sank straight down: friction / (crust density * gravity).
     float ScrapeStandKm;
+    // How much more push (km/My) a quiet coast needs to start a trench than a trench needs to go on (SlabStepCS); 0 = no more.
+    float QuietCoastKmPerMy;
 };
 
 // Exact 48-byte std430 layout (float4 first -> 0 padding bytes)

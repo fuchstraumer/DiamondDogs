@@ -1,4 +1,4 @@
-"""Physics tests (C1 to C37) for PlanetContinuumSphere: mass, water, a rigid turn, the assembly of the solver's matrix, wear, strain, shelf rock, uplift, the ages of land, saved frames, terranes, checkpoints, a new order, desert time, the flow of the lower crust, the shape of lava piles, the weight and strength of rock, sinking roots, the rock of sediment, the places of hotspot lava, waves, sinking plates, ridges, trenches on dry land and on shelves, mud beside a low sea, mud that stays at home, cracks that soften only their own crust, rain, and energy: the sheet makes none, a turn costs none, weight gives back no more than it had. And no number that is not one.
+"""Physics tests (C1 to C39) for PlanetContinuumSphere: mass, water, a rigid turn, the assembly of the solver's matrix, wear, strain, shelf rock, uplift, the ages of land, saved frames, terranes, checkpoints, a new order, desert time, the flow of the lower crust, the shape of lava piles, the weight and strength of rock, sinking roots, the rock of sediment, the places of hotspot lava, waves, sinking plates, ridges, trenches on dry land and on shelves, mud beside a low sea, mud that stays at home, cracks that soften only their own crust, rain, and energy: the sheet makes none, a turn costs none, weight gives back no more than it had. And no number that is not one.
 
 Each test makes its own small runs and compares them with an exact answer or a second derivation. Prints a table, and exits 0 if every
 test passes or 1 otherwise. Names on the command line select tests: test_tectonics.py c1 c3
@@ -1209,7 +1209,7 @@ def test_c36_a_crack_softens_its_own_crust() -> TestResult:
 def test_c37_trench_mud_lifts_the_coast() -> TestResult:
     # Rivers bring mud to the sea floor, the floor carries it to the trenches, and there it comes back up under the coast, more at some
     # coasts than at others. It is mud that went down before, so no more than all of it, and the books close. Without wear there is no
-    # mud, and the planet stays the same.
+    # mud, and the planet stays the same. Every coast may have a trench here, because few start in so short a run (C38).
     from scipy.spatial import cKDTree
 
     t0 = time.perf_counter()
@@ -1221,7 +1221,7 @@ def test_c37_trench_mud_lifts_the_coast() -> TestResult:
             old.unlink()
 
         out_dir = run_planet(name, [f"--planet={earthlike.as_posix()}", "--seed=7177", "--order=6", "--span-my=20", "--capture-every-my=20", "--checkpoint-every-my=20",
-                                    f"--trench-scrape={scrape}", *extra])
+                                    "--quiet-coast=0", f"--trench-scrape={scrape}", *extra])
         return load_channels(out_dir), json.loads((out_dir / "summary.json").read_text(encoding="utf-8"))
 
     dry = ["--wear=0", "--river-wear=0", "--river-valleys=0", "--wave-wear=0"]
@@ -1248,6 +1248,64 @@ def test_c37_trench_mud_lifts_the_coast() -> TestResult:
         passed=0.02 <= back <= 1.0 and middle_km <= 300.0 and top_share >= 0.3 and ledger <= 1e-6 and same,
         measured=f"{back:.0%} of the lost mud comes back, {middle_km:.0f} km from the edge, {top_share:.0%} of it goes to a tenth of the trenches, books to {ledger:.1e}, without mud {'the same planet' if same else 'ANOTHER planet'}",
         target="2 to 100 %, <= 300 km, >= 30 %, <= 1e-6, the same",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
+def test_c38_a_quiet_coast_needs_a_push() -> TestResult:
+    # Sea floor that never sank is hard to break. So fewer coasts have a trench, but there are some. A trench that has started goes on
+    # with less push than it took to start, and a coast without a sinking plate has no trench and no volcanoes.
+    t0 = time.perf_counter()
+    extra = 40.0
+    earthlike = REPO_ROOT / "applications" / "PlanetGen" / "descriptor" / "worlds" / "earthlike.json"
+    near = nearest_four(cell_places(6))
+
+    def coasts(name: str, quiet: float) -> tuple[np.ndarray, np.ndarray]:
+        for old in (OUT_ROOT / name).glob("*.ckpt"):
+            old.unlink()
+
+        run_planet(name, [f"--planet={earthlike.as_posix()}", "--seed=7177", "--order=6", "--span-my=60", "--capture-every-my=60", "--checkpoint-every-my=60", f"--quiet-coast={quiet}"])
+        checkpoint = next((OUT_ROOT / name).glob("*.ckpt"))
+        thickness = load_block(checkpoint, "Sphere.Thickness")
+        edge = (thickness > 20.0) & (thickness[near] < 9.0).any(axis=1)
+        push = load_block(checkpoint, "Sphere.OceanState").reshape(-1, 2)[edge, 0]
+        return push, np.abs(load_block(checkpoint, "Sphere.Slab").reshape(-1, 4)[edge, 3])
+
+    (easy, _), (hard, slab) = coasts("c38_easy", 0.0), coasts("c38_hard", extra)
+    before, after = float((easy > 12.0).mean()), float((hard > 12.0).mean())
+    sinks = hard > 12.0
+    slow = float((hard[sinks] < 12.0 + extra).mean())
+    # a coast that started or moved in the last step may not match yet
+    stray = float((sinks & (slab <= 0.0)).mean())
+    return TestResult(
+        name="C38 A quiet coast needs a push",
+        passed=0.05 <= after <= 0.8 * before and slow >= 0.3 and stray <= 0.01,
+        measured=f"a plate sinks under {before:.0%} of the coasts without, {after:.0%} with; {slow:.0%} of them go on with less push than a start needs, {stray:.1%} sink with no plate",
+        target="5 % to 0.8 of before, >= 30 %, <= 1 %",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
+def test_c39_arcs_rest_and_flare_up() -> TestResult:
+    # The same lava, in fewer places: a third of the arcs flares up, the rest sleeps. So the arc lava covers much less land, lies
+    # thicker there, and its volume stays about the same (one planet has more or less luck).
+    t0 = time.perf_counter()
+    earthlike = REPO_ROOT / "applications" / "PlanetGen" / "descriptor" / "worlds" / "earthlike.json"
+
+    def arc_lava(name: str, pauses: float) -> np.ndarray:
+        out_dir = run_planet(name, [f"--planet={earthlike.as_posix()}", "--seed=7177", "--order=6", "--span-my=40", "--capture-every-my=40", "--drive-hotspots=0", "--quiet-coast=0", f"--arc-pauses={pauses}"])
+        channels = load_channels(out_dir)
+        return np.where(channels["T"][-1] > 20.0, channels["volc"][-1] - channels["lip"][-1], 0.0)
+
+    even, uneven = arc_lava("c39_even", 0.0), arc_lava("c39_uneven", 1.0)
+    covered = float((uneven > 1.0).sum() / (even > 1.0).sum())
+    thicker = float(np.percentile(uneven[uneven > 1.0], 90) / np.percentile(even[even > 1.0], 90))
+    volume = float(uneven[uneven > 0.1].sum() / even[even > 0.1].sum())
+    return TestResult(
+        name="C39 Arcs rest and flare up",
+        passed=covered <= 0.85 and thicker >= 1.2 and 0.5 <= volume <= 1.6,
+        measured=f"lava over 1 km on {covered:.2f} of the cells, {thicker:.2f} times as thick, {volume:.2f} of the volume",
+        target="<= 0.85, >= 1.2, 0.5 to 1.6",
         elapsed_s=time.perf_counter() - t0,
     )
 
@@ -1294,7 +1352,7 @@ def main() -> int:
              test_c25_sinking_plates_pull_their_trench,
              test_c26_ridges_make_floor_at_a_steady_rate, test_c27_dry_land_has_no_trench, test_c28_a_low_sea_keeps_its_mud, test_c29_slopes_wear_with_the_rain,
              test_c30_the_sheet_makes_no_energy, test_c31_a_turn_costs_no_energy, test_c32_weight_makes_no_energy, test_c33_every_number_is_finite, test_c34_mud_stays_at_home, test_c35_a_shelf_has_no_trench,
-             test_c36_a_crack_softens_its_own_crust, test_c37_trench_mud_lifts_the_coast]
+             test_c36_a_crack_softens_its_own_crust, test_c37_trench_mud_lifts_the_coast, test_c38_a_quiet_coast_needs_a_push, test_c39_arcs_rest_and_flare_up]
     wanted = sys.argv[1:]
 
     if wanted:
