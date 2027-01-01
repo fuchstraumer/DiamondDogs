@@ -375,6 +375,30 @@ public:
         size_t offset);
 
     /**
+     * @brief Maps many buffer ranges with one message. Each range has its own future, so each pointer and each error is
+     * separate: a bad range fails alone. Use this and not a loop of MapBuffer and Wait.
+     *
+     * @param ranges The ranges to map. The context copies them before the call returns.
+     * @param out_maps The futures, one for each range at the same index. When the two sizes differ, nothing is mapped and
+     *        every future is Failed with InvalidRegion.
+     *
+     * @note A map does not wait for the GPU. The bytes of a readback are valid after the future of the copy into the
+     *       buffer is Complete.
+     */
+    void MapBuffers(
+        std::span<const BufferMapRange> ranges,
+        std::span<rhi::ResourceFuture<void*>> out_maps);
+
+    /**
+     * @brief Unmaps many buffer ranges with one message and one future. A bad range does not stop the others. No submit
+     * needs to wait for this future: host-visible buffers are host-coherent, so nothing is left to flush.
+     *
+     * @param ranges The ranges that were mapped. The context copies them before the call returns.
+     * @return Future for the whole batch. Fails with the error of the first bad range. Complete for no ranges.
+     */
+    [[nodiscard]] rhi::OperationFuture UnmapBuffers(std::span<const BufferMapRange> ranges);
+
+    /**
      * @brief Create a copy of an existing buffer
      * 
      * @param src The source buffer to copy from
@@ -695,6 +719,15 @@ public:
      * future that is Created sleeps on the transfer timeline, not in a spin.
      */
     [[nodiscard]] rhi::FutureState Wait(const rhi::OperationFuture& future, uint64_t timeout_ns) const;
+
+    /**
+     * @brief Blocks until every future is Complete or Failed, or until `timeout_ns` passes for all of them together. Returns
+     * Failed when any future failed, else the state of the first future that is not Complete (a timeout), else Complete. No
+     * futures is Complete.
+     */
+    [[nodiscard]] rhi::FutureState WaitAll(std::span<const rhi::OperationFuture> futures, uint64_t timeout_ns) const;
+    /** @brief As WaitAll for operations, for the futures of MapBuffers. */
+    [[nodiscard]] rhi::FutureState WaitAll(std::span<const rhi::ResourceFuture<void*>> futures, uint64_t timeout_ns) const;
 
     /** @brief Returns the counters. Safe from any thread. */
     [[nodiscard]] ResourceContextCounters Counters() const noexcept;

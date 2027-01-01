@@ -332,6 +332,18 @@ struct UnmapResourceMessage
     int32_t Future{ -1 };
 };
 
+// one map for each range, with its own future
+struct MapBuffersMessage
+{
+    std::vector<MapResourceMessage> Maps;
+};
+
+struct UnmapBuffersMessage
+{
+    std::vector<BufferMapRange> Ranges;
+    int32_t Future{ -1 };
+};
+
 struct CopyResourceMessage
 {
     GraphicsResource SourceResource{ GraphicsResource::Null() };
@@ -456,6 +468,8 @@ using ResourceMessagePayloadType = std::variant<CreateBufferMessage,
                                                 FillResourceMessage,
                                                 MapResourceMessage,
                                                 UnmapResourceMessage,
+                                                MapBuffersMessage,
+                                                UnmapBuffersMessage,
                                                 CopyResourceMessage,
                                                 CopyResourceContentsMessage,
                                                 TransferSetMessage,

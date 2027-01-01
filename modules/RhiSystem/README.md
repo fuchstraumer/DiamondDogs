@@ -158,6 +158,21 @@ the full validation layout, and agents took them for validation errors.
 
 A check for validation messages searches for `Validation Error` and `VUID_NAME`; `[vulkan loader]` lines never match.
 
+## GPU-assisted validation
+
+Set `VK_LAYER_GPUAV_ENABLE=1` in the environment before a program starts. The validation layer then adds checks to every shader, and
+reports an access through a device address that is outside every buffer: the address range, the nearest buffer, the invocation and
+the SPIR-V instruction. It is off by default, because it is slow. It needs no code, and it works for pipelines and for shader objects. Our
+own layer setting (`validate_sync`) stays on. `GpuValidationTest` in `resource_context_tests` proves each of these.
+
+- The layer prints two notices at each start, `VALIDATION-SETTINGS` and `WARNING-Setting-Limit-Adjusted`. They are not errors.
+- **It does not check a shader that comes from a `ShaderBinaryCache`**, and says so in a `WARNING-GPU-Assisted-Validation`. Run without a
+  cache.
+- Two tests that hold the transfer queue hang with it on: `ResourceContextTest.EarlierTransfersAreNotHeldByAWaitingOne` and
+  `StagingRingTest.ARangeIsNotReusedBeforeItsTransferFinishes`. The cause is not known.
+- `LoomComputeTest` reads wrong words with it on (the `ADDRESSES` cases). The cause is not known: a race in the graph that slower
+  shaders expose, or a fault of the layer.
+
 ## Device fault reports
 
 After a device loss, `ReportDeviceLoss(result, where)` (`RhiAssert.hpp`) prints what the driver knows: the kind of fault, the GPU

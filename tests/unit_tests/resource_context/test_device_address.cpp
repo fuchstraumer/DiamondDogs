@@ -11,9 +11,11 @@
 #include "RhiFlags.hpp"
 #include "RhiResourceFlags.hpp"
 #include "RhiTypes.hpp"
+#include "ShaderProgram.hpp"
 #include "VulkanConversions.hpp"
 #include <array>
 #include <cstdint>
+#include <cstdlib>
 #include <gtest/gtest.h>
 #include <memory>
 #include <print>
@@ -94,6 +96,10 @@ namespace
     [[nodiscard]] BufferCreateInfo AddressBuffer(size_t size);
     // a storage buffer of k_BufferBytes whose usage does not name DeviceAddress
     [[nodiscard]] BufferCreateInfo StorageBuffer();
+
+    constexpr const char* k_GpuValidationVariable = "VK_LAYER_GPUAV_ENABLE";
+    // the layer's message for a write outside every buffer
+    constexpr std::string_view k_OutOfBoundsMessage{ "Out of bounds: trying to write" };
 }
 
 // The base fixture's context has no device addresses.
@@ -184,8 +190,9 @@ protected:
         return vkGetBufferDeviceAddress(vkDevice, &addressInfo);
     }
 
-    // submits the pattern shader with any address, and waits. Returns false when the wait failed
-    [[nodiscard]] bool dispatchToAddress(uint64_t address)
+    // submits the pattern shader with any address, and waits. Returns false when the wait failed. A null program uses the
+    // pipeline
+    [[nodiscard]] bool dispatchToAddress(uint64_t address, const rhi::ShaderProgram* program)
     {
         const PatternPush push{ address, 0u, 0u };
 
@@ -195,7 +202,16 @@ protected:
         EXPECT_TRUE(cmd.Begin().IsSuccess());
 
         const VkCommandBuffer vkCmd = cmd.Handle().As<VkCommandBuffer>();
-        vkCmdBindPipeline(vkCmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
+
+        if (program != nullptr)
+        {
+            EXPECT_TRUE(program->BindShaders(cmd.Handle()).IsSuccess());
+        }
+        else
+        {
+            vkCmdBindPipeline(vkCmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
+        }
+
         vkCmdPushConstants(vkCmd, pipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0u, sizeof(PatternPush), &push);
         vkCmdDispatch(vkCmd, k_WordCount / k_GroupSize, 1, 1);
         EXPECT_TRUE(cmd.End().IsSuccess());
@@ -220,6 +236,56 @@ protected:
         }
     }
 
+    // the pattern shader as a shader object, or null when the device has none
+    [[nodiscard]] std::unique_ptr<rhi::ShaderProgram> createPatternProgram() const
+    {
+        std::unique_ptr<rhi::ShaderProgram> program;
+
+        if (!device->IsFeatureEnabled(rhi::k_ShaderObjectFeature))
+        {
+            return program;
+        }
+
+        std::array<rhi::PushConstantRange, 1> ranges{ rhi::PushConstantRange{ rhi::ShaderStageFlags::Compute, 0u, sizeof(PatternPush) } };
+        std::array<rhi::ShaderBinaryOptions, 1> options{ rhi::ShaderBinaryOptions{ k_WritePatternSpirv, rhi::ShaderStageFlags::Compute, "main", ranges, {} } };
+        EXPECT_TRUE(rhi::ShaderProgram::CreateFromBinary(device->Handle(), options, nullptr, program).IsSuccess());
+        return program;
+    }
+
+    // writes k_BufferBytes through the address of a placed buffer of `size` bytes, and returns what the layer printed. The
+    // buffer is at offset 0 of a heap that holds nothing else, so the bytes past its end land in memory that this test owns
+    void writeIntoAnEmptyHeap(size_t size, const rhi::ShaderProgram* program, std::string& out_report)
+    {
+        constexpr uint64_t k_HeapBytes = 1024u * 1024u;
+        static_assert(k_BufferBytes < k_HeapBytes);
+
+        BufferCreateInfo info = StorageBuffer();
+        info.Size = size;
+
+        const rhi::placement::MemoryRequirements requirements = rhi::placement::GetBufferMemoryRequirements(*context, info);
+        const rhi::placement::MemoryHeapCreateInfo heapInfo{ k_HeapBytes, requirements.MemoryTypeBits, "out_of_bounds_heap" };
+        rhi::ResourceFuture<GraphicsResource> heapReply = rhi::placement::CreateMemoryHeap(*context, heapInfo);
+        ASSERT_EQ(context->Wait(heapReply, k_TimeoutNs), rhi::FutureState::Complete);
+        const GraphicsResource heap = heapReply.Get();
+
+        rhi::ResourceFuture<GraphicsResource> reply = rhi::placement::CreatePlacedBuffer(*context, info, rhi::placement::Placement{ heap, 0u });
+        ASSERT_EQ(context->Wait(reply, k_TimeoutNs), rhi::FutureState::Complete) << rhi::ToString(reply.Error());
+        const GraphicsResource buffer = reply.Get();
+
+        // ASSERT, not EXPECT: a dispatch to address 0 is a real GPU fault
+        ASSERT_NE(buffer.DeviceAddress, 0u);
+        ASSERT_EQ(buffer.DeviceAddress, queryDeviceAddress(buffer));
+
+        ::testing::internal::CaptureStderr();
+        const bool completed = dispatchToAddress(buffer.DeviceAddress, program);
+        device->WaitDeviceIdle();
+        out_report = ::testing::internal::GetCapturedStderr();
+        EXPECT_TRUE(completed);
+
+        DestroyAndWait(buffer);
+        DestroyAndWait(heap);
+    }
+
     // frees a named buffer, makes the GPU write to its address, and checks the report. The device is lost after it
     void faultOnAFreedBuffer()
     {
@@ -231,7 +297,7 @@ protected:
         DestroyAndWait(buffer);
 
         ::testing::internal::CaptureStderr();
-        const bool completed = dispatchToAddress(buffer.DeviceAddress);
+        const bool completed = dispatchToAddress(buffer.DeviceAddress, nullptr);
         const std::string report = ::testing::internal::GetCapturedStderr();
 
         std::println("{}", report);
@@ -495,6 +561,105 @@ TEST_F(DeviceAddressTest, TheAddressOfANamedBufferLeadsBackToItsName)
     const std::string freed = device->DescribeDeviceAddress(buffer.DeviceAddress);
     EXPECT_TRUE(freed.contains("'NamedAddressBuffer")) << freed;
     EXPECT_TRUE(freed.contains("FREED")) << freed;
+}
+
+// The proof that the tests of GpuValidationTest see the switch, and not a check that is always on.
+TEST_F(DeviceAddressTest, AWritePastTheEndIsSilentWithoutGpuValidation)
+{
+    size_t variableSize = 0u;
+    ASSERT_EQ(getenv_s(&variableSize, nullptr, 0u, k_GpuValidationVariable), 0);
+
+    if (variableSize != 0u)
+    {
+        GTEST_SKIP() << k_GpuValidationVariable << " is set for this run";
+    }
+
+    std::string report;
+    writeIntoAnEmptyHeap(64u, nullptr, report);
+    EXPECT_TRUE(report.empty()) << report;
+}
+
+// The same device with GPU-assisted validation, which the validation layer's environment variable turns on.
+class GpuValidationTest : public DeviceAddressTest
+{
+public:
+    static void SetUpTestSuite()
+    {
+        ASSERT_EQ(_putenv_s(k_GpuValidationVariable, "1"), 0);
+
+        // the layer prints two notices about its settings at each start, and the scripts would count them as errors
+        ::testing::internal::CaptureStdout();
+        ::testing::internal::CaptureStderr();
+        ResourceContextTest::SetUpTestSuite();
+        startOutput = ::testing::internal::GetCapturedStdout() + ::testing::internal::GetCapturedStderr();
+    }
+
+    static void TearDownTestSuite()
+    {
+        ResourceContextTest::TearDownTestSuite();
+        ASSERT_EQ(_putenv_s(k_GpuValidationVariable, ""), 0);
+    }
+
+protected:
+    void SetUp() override
+    {
+        ASSERT_NE(rhiSystem, nullptr) << startOutput;
+        DeviceAddressTest::SetUp();
+    }
+
+    static inline std::string startOutput;
+};
+
+TEST_F(GpuValidationTest, AWriteInsideTheBufferIsSilent)
+{
+    std::string report;
+    writeIntoAnEmptyHeap(k_BufferBytes, nullptr, report);
+    EXPECT_TRUE(report.empty()) << report;
+}
+
+TEST_F(GpuValidationTest, AWritePastTheEndIsReported)
+{
+    std::string report;
+    writeIntoAnEmptyHeap(64u, nullptr, report);
+    EXPECT_TRUE(report.contains(k_OutOfBoundsMessage)) << report;
+}
+
+TEST_F(GpuValidationTest, AShaderObjectIsCheckedToo)
+{
+    const std::unique_ptr<rhi::ShaderProgram> program = createPatternProgram();
+
+    if (!program)
+    {
+        GTEST_SKIP() << "this device has no shader objects";
+    }
+
+    std::string inside;
+    writeIntoAnEmptyHeap(k_BufferBytes, program.get(), inside);
+    EXPECT_TRUE(inside.empty()) << inside;
+
+    std::string outside;
+    writeIntoAnEmptyHeap(64u, program.get(), outside);
+    EXPECT_TRUE(outside.contains(k_OutOfBoundsMessage)) << outside;
+}
+
+// Instance passes validate_sync in a setting of its own, and the environment variable must not replace it.
+TEST_F(GpuValidationTest, SynchronizationValidationStaysOn)
+{
+    BufferCreateInfo info = AddressBuffer(k_BufferBytes);
+    info.Usage = info.Usage | BufferUsageBits::TransferDestination;
+    const GraphicsResource buffer = CreateBufferAndWait(info, {});
+
+    ::testing::internal::CaptureStderr();
+    EXPECT_TRUE(commandPool->Reset().IsSuccess());
+    rhi::CommandBuffer cmd(commandPool->GetCommandBuffer(0));
+    EXPECT_TRUE(cmd.Begin().IsSuccess());
+    cmd.FillBuffer(rhi::BufferHandle{ buffer.VkHandle }, 0u, VK_WHOLE_SIZE, 1u);
+    cmd.FillBuffer(rhi::BufferHandle{ buffer.VkHandle }, 0u, VK_WHOLE_SIZE, 2u);
+    EXPECT_TRUE(cmd.End().IsSuccess());
+    const std::string report = ::testing::internal::GetCapturedStderr();
+
+    EXPECT_TRUE(report.contains("SYNC-HAZARD-WRITE-AFTER-WRITE")) << report;
+    DestroyAndWait(buffer);
 }
 
 // The same tests' device, without VK_KHR_device_fault, so that a report comes from VK_EXT_device_fault.

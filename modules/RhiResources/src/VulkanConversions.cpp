@@ -533,14 +533,14 @@ VmaAllocationCreateFlags ToVmaAllocationFlags(ResourceDomain domain, ResourceCre
     {
         result |= VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT;
     }
-    else if (HasAny(flags, ResourceCreationFlags::HostWritesLinear | ResourceCreationFlags::PersistentlyMapped))
-    {
-        result |= VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT;
-    }
     else if (domain == ResourceDomain::GPUToCPU)
     {
         // readback: the host reads, and sequential-write memory may be uncached
         result |= VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT;
+    }
+    else if (HasAny(flags, ResourceCreationFlags::HostWritesLinear | ResourceCreationFlags::PersistentlyMapped))
+    {
+        result |= VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT;
     }
     else if (DomainIsHostVisible(domain))
     {
@@ -548,6 +548,16 @@ VmaAllocationCreateFlags ToVmaAllocationFlags(ResourceDomain domain, ResourceCre
     }
 
     return result;
+}
+
+VkMemoryPropertyFlags RequiredBufferMemory(ResourceDomain domain, ResourceCreationFlags flags) noexcept
+{
+    constexpr ResourceCreationFlags k_HostAccess = ResourceCreationFlags::CreateMapped |
+                                                   ResourceCreationFlags::PersistentlyMapped |
+                                                   ResourceCreationFlags::HostWritesLinear |
+                                                   ResourceCreationFlags::HostWritesRandom;
+    const bool hostCanMap = DomainIsHostVisible(domain) || HasAny(flags, k_HostAccess);
+    return hostCanMap ? VK_MEMORY_PROPERTY_HOST_COHERENT_BIT : 0u;
 }
 
 float ToVmaPriority(MemoryPriority priority) noexcept

@@ -696,6 +696,19 @@ void ResourceContextImpl::processMessage(UnmapResourceMessage&& message)
     failUnsupported(message.Future);
 }
 
+void ResourceContextImpl::processMessage(MapBuffersMessage&& message)
+{
+    for (const MapResourceMessage& map : message.Maps)
+    {
+        failUnsupported(map.Future);
+    }
+}
+
+void ResourceContextImpl::processMessage(UnmapBuffersMessage&& message)
+{
+    failUnsupported(message.Future);
+}
+
 void ResourceContextImpl::processMessage(CopyResourceMessage&& message)
 {
     failUnsupported(message.Future);

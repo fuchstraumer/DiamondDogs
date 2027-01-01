@@ -13,10 +13,11 @@ rhi::RhiContext ResourceContextTest::rhiContext{};
 
 namespace
 {
-    // the block-compressed region tests skip themselves when the device lacks this
-    constexpr rhi::DeviceNeed k_BlockCompressionFeatures[]
+    // the block-compressed region tests and the shader object tests skip themselves when the device lacks these
+    constexpr rhi::DeviceNeed k_SuiteFeatures[]
     {
         rhi::DeviceNeed{ .Name = "VkPhysicalDeviceFeatures.textureCompressionBC", .Level = rhi::DeviceNeedLevel::Wanted },
+        rhi::DeviceNeed{ .Name = rhi::k_ShaderObjectFeature, .Level = rhi::DeviceNeedLevel::Wanted },
     };
 }
 
@@ -30,7 +31,7 @@ void ResourceContextTest::StartSuiteRhi(std::span<const std::string_view> declin
     const test_rhi::Needs needs
     {
         .DeviceExtensions = test_rhi::k_GpuSpineExtensions,
-        .Features = k_BlockCompressionFeatures,
+        .Features = k_SuiteFeatures,
         .Declined = declined,
     };
 
