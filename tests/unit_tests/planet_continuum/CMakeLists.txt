@@ -8,6 +8,7 @@ set(PLANET_CONTINUUM_TEST_SOURCES
     test_lava.cpp
     test_mantle_schedule.cpp
     test_marker_split.cpp
+    test_mud.cpp
     test_plate_drift.cpp
     test_rain.cpp
     test_rivers.cpp

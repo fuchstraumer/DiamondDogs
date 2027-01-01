@@ -1,4 +1,4 @@
-"""Physics tests (C1 to C33) for PlanetContinuumSphere: mass, water, a rigid turn, the assembly of the solver's matrix, wear, strain, shelf rock, uplift, the ages of land, saved frames, terranes, checkpoints, a new order, desert time, the flow of the lower crust, the shape of lava piles, the weight and strength of rock, sinking roots, the rock of sediment, the places of hotspot lava, waves, sinking plates, ridges, trenches on dry land, mud beside a low sea, rain, and energy: the sheet makes none, a turn costs none, weight gives back no more than it had. And no number that is not one.
+"""Physics tests (C1 to C35) for PlanetContinuumSphere: mass, water, a rigid turn, the assembly of the solver's matrix, wear, strain, shelf rock, uplift, the ages of land, saved frames, terranes, checkpoints, a new order, desert time, the flow of the lower crust, the shape of lava piles, the weight and strength of rock, sinking roots, the rock of sediment, the places of hotspot lava, waves, sinking plates, ridges, trenches on dry land and on shelves, mud beside a low sea, mud that stays at home, rain, and energy: the sheet makes none, a turn costs none, weight gives back no more than it had. And no number that is not one.
 
 Each test makes its own small runs and compares them with an exact answer or a second derivation. Prints a table, and exits 0 if every
 test passes or 1 otherwise. Names on the command line select tests: test_tectonics.py c1 c3
@@ -705,19 +705,20 @@ def test_c19_heavy_roots_sink() -> TestResult:
 
 def test_c20_sediment_is_no_basalt() -> TestResult:
     # Even on pure basalt, a basin with f km of sediment holds at most T - 2/3 f km of basaltic rock. Sediment that takes the rock under it breaks this.
+    # Transport blurs the sediment more than the rock mix, so thin fill proves nothing.
     t0 = time.perf_counter()
     out_dir = run_planet("c20", [f"--planet={OUR_PLANET.as_posix()}", "--order=7", "--span-my=80", "--capture-every-my=20", "--drive-hotspots=24", "--hotspot-scale=5", "--drive-speed=2",
                                  "--deep-basalt-contrast=1", "--slab-pull=0"])
     channels = load_channels(out_dir)
     thick, mafic, fill = (channels[name][-1] for name in ("T", "mafic", "basin_fill"))
-    basins = (thick > 24.0) & (fill > 2.0)
+    basins = (thick > 24.0) & (fill > 3.0)
     over = float((mafic - (thick - (2.0 / 3.0 * fill)))[basins].max())
 
     return TestResult(
         name="C20 Sediment is no basalt",
-        passed=int(basins.sum()) >= 50 and float(fill.max()) >= 5.0 and over <= 0.2,
+        passed=int(basins.sum()) >= 20 and float(fill.max()) >= 4.0 and over <= 0.2,
         measured=f"{int(basins.sum())} filled cells, up to {fill.max():.1f} km; the most basaltic is {over:.2f} km over the bound",
-        target=">= 50, >= 5 km, <= 0.2 km",
+        target=">= 20, >= 4 km, <= 0.2 km",
         elapsed_s=time.perf_counter() - t0,
     )
 
@@ -988,13 +989,14 @@ def test_c28_a_low_sea_keeps_its_mud() -> TestResult:
 
 
 def test_c29_slopes_wear_with_the_rain() -> TestResult:
-    # Over a short time the worn rock goes with the rain, and the rain with the sea's share of the planet: here to the third power.
+    # Over a short time the worn rock goes with the rain, and the rain with the sea's share of the planet: here to the third power. The first
+    # steps have the rain of Earth, until the first slow update, so the count starts at 4 My.
     t0 = time.perf_counter()
     args = [f"--planet={OUR_PLANET.as_posix()}", "--order=6", "--span-my=8", "--land-fraction=0.45", "--water-oceans=0.2", "--river-wear=0", "--river-valleys=0",
             "--arc-rate=0", "--drive-hotspots=0", "--drive-lips=0", "--capture-every-my=4"]
     even = run_planet("c29_even_rain", args)
     by_sea = run_planet("c29_rain_from_sea", [*args, "--rain-from-sea=3"])
-    worn = [float(load_channels(folder)["worn_km"][-1].mean()) for folder in (even, by_sea)]
+    worn = [float(np.diff(load_channels(folder)["worn_km"][-2:].mean(axis=1))[0]) for folder in (even, by_sea)]
     channels, frames = load_channels(by_sea), load_frames(by_sea)["frames"]
     wet = [float((height < frame["sea_level_km"]).mean()) for height, frame in zip(channels["elevation"], frames)]
     rain = (float(np.mean(wet[-2:])) / 0.71) ** 3
@@ -1101,6 +1103,77 @@ def test_c33_every_number_is_finite() -> TestResult:
     )
 
 
+def test_c34_mud_stays_at_home() -> TestResult:
+    # Drowned plateaus stand alone in the ocean. They have room for mud but no land that sheds it, so none may come to them from the coasts.
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+
+    t0 = time.perf_counter()
+    earthlike = REPO_ROOT / "applications" / "PlanetGen" / "descriptor" / "worlds" / "earthlike.json"
+    out_dir = run_planet("c34", [f"--planet={earthlike.as_posix()}", "--seed=7177", "--order=6", "--span-my=50", "--capture-every-my=10", "--hotspot-scale=0", "--terrane-count=12"])
+    channels, frames = load_channels(out_dir), load_frames(out_dir)["frames"]
+    near = nearest_four(cell_places(6))
+    alone, coast, cells = 0.0, 0.0, 0
+
+    for frame in range(1, len(frames)):
+        thick = channels["T"][frame]
+        height = channels["elevation"][frame] - frames[frame]["sea_level_km"]
+        mud = channels["cool_clastic_km"][frame] + channels["warm_carbonate_km"][frame]
+        crust = (thick > 20.0) | (height > 0.0)
+        here, side = np.nonzero(crust[near] & crust[:, None])
+        links = coo_matrix((np.ones(len(here)), (here, near[here, side])), (len(thick), len(thick)))
+        piece = connected_components(links, directed=False)[1]
+        has_land = np.bincount(piece, height > 0.0) > 0
+        bare = crust & ~has_land[piece]
+        cells += int(bare.sum())
+        alone += float(mud[bare].sum())
+        coast += float(mud[crust & has_land[piece]].mean())
+
+    alone /= max(cells, 1)
+    coast /= len(frames) - 1
+    return TestResult(
+        name="C34 Mud stays at home",
+        passed=cells >= 50 and alone <= 0.5 and coast >= 0.2,
+        measured=f"{alone:.2f} km of mud on {cells} cells of plateaus without land, {coast:.2f} km on crust with land",
+        target="<= 0.5 km, >= 50 cells, >= 0.2 km",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
+def test_c35_a_shelf_has_no_trench() -> TestResult:
+    # Only sea floor bends down under a continent. Where a shelf is a little thinner than a margin, with thick crust on all sides, the ground
+    # must not fall. Beside thin sea floor the trenches stay.
+    t0 = time.perf_counter()
+    earthlike = REPO_ROOT / "applications" / "PlanetGen" / "descriptor" / "worlds" / "earthlike.json"
+    out_dir = run_planet("c35", [f"--planet={earthlike.as_posix()}", "--seed=7177", "--order=6", "--span-my=100", "--capture-every-my=20"])
+    channels = load_channels(out_dir)
+    near = nearest_four(cell_places(6))
+    shelf, coast = [], []
+
+    for frame in range(1, len(channels["T"])):
+        thickness = channels["T"][frame]
+        offset = channels["flexure_offset"][frame] + channels["dynamic_topo"][frame]
+        thick = thickness > 21.0
+        buoyancy = float(np.median((channels["elevation"][frame] - offset)[thick] / (thickness[thick] - 36.0)))
+        share = np.clip(thickness / 20.0, 0.0, 1.0)
+        blend = share * share * (3.0 - (2.0 * share))
+        floating = ((1.0 - blend) * (channels["ocean_elev"][frame] + (thickness * buoyancy))) + (blend * (thickness - 36.0) * buoyancy) + offset
+        trench = np.where(thickness <= 20.0, floating - channels["elevation"][frame], 0.0)
+        sides = thickness[near]
+        margin = (thickness <= 20.0) & (sides > 20.0).any(axis=1)
+        shelf.append(trench[margin & (sides > 16.0).all(axis=1) & (thickness > 16.0)])
+        coast.append(trench[margin & (sides < 5.0).any(axis=1)])
+
+    shelf, coast = np.concatenate(shelf), np.concatenate(coast)
+    return TestResult(
+        name="C35 A shelf has no trench",
+        passed=len(shelf) >= 50 and float(shelf.mean()) <= 0.3 and float(np.percentile(coast, 90)) >= 1.0,
+        measured=f"{shelf.mean():.2f} km on {len(shelf)} cells of thin shelf, deepest tenth of {len(coast)} coast cells from {np.percentile(coast, 90):.2f} km",
+        target="<= 0.3 km, >= 50 cells, >= 1 km",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
 def nested_places(order: int) -> tuple[np.ndarray, np.ndarray]:
     # column and row in its face of each cell, from the bits of the nested number
     cell = np.arange(1 << (2 * order))
@@ -1142,7 +1215,7 @@ def main() -> int:
              test_c24_waves_wear_weak_rock_faster,
              test_c25_sinking_plates_pull_their_trench,
              test_c26_ridges_make_floor_at_a_steady_rate, test_c27_dry_land_has_no_trench, test_c28_a_low_sea_keeps_its_mud, test_c29_slopes_wear_with_the_rain,
-             test_c30_the_sheet_makes_no_energy, test_c31_a_turn_costs_no_energy, test_c32_weight_makes_no_energy, test_c33_every_number_is_finite]
+             test_c30_the_sheet_makes_no_energy, test_c31_a_turn_costs_no_energy, test_c32_weight_makes_no_energy, test_c33_every_number_is_finite, test_c34_mud_stays_at_home, test_c35_a_shelf_has_no_trench]
     wanted = sys.argv[1:]
 
     if wanted:

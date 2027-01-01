@@ -22,6 +22,7 @@
 #include "SphereSurface.hpp"
 #include "SphereSurfaceUpdate.hpp"
 #include "SpherePlateDrift.hpp"
+#include "SphereMud.hpp"
 #include "SphereRain.hpp"
 #include "SphereRifts.hpp"
 #include "SphereFlood.hpp"
@@ -208,6 +209,18 @@ namespace
 
             return made;
         };
+        // A checkpoint from before mud stayed at home starts like a new run.
+        const auto createMudShare = [&](GraphicsResource& out_handle)
+        {
+            const std::vector<float> evenShares(static_cast<size_t>(mesh.CellCount), k_MostMudShare);
+            const std::span<const std::byte> atStart = std::as_bytes(std::span{ evenShares });
+            const bool isSaved = checkpoint != nullptr && checkpoint->Block(MudShareKey.Name).has_value();
+            const StartBytes bytes = isSaved ? saved(MudShareKey, atStart.size()) : StartBytes{ atStart };
+            const bool made = bytes.has_value()
+                && CreateAndSupplyHostWriteBufferBytes(resources, graph, MudShareKey, *bytes, MudShareKey.Name, out_handle);
+            listAsState(MudShareKey, atStart.size(), out_handle);
+            return made;
+        };
         const auto createPlateTurn = [&](GraphicsResource& out_handle)
         {
             const std::vector<float> noTurns(k_PlateTurnCells * 4u, 0.0f);
@@ -287,6 +300,7 @@ namespace
             createRiverWear(bufs.RiverWear) &&
             createVolcanoState(VolcanoLavaKey, &CreateAndSupplyHostWriteBufferBytes, bufs.VolcanoLava) &&
             createWaveWear(bufs.WaveWear) &&
+            createMudShare(bufs.MudShare) &&
             createPlateTurn(bufs.PlateTurn) &&
             createRain(bufs.Rain) &&
             createVolcanoState(ArcBKey, &CreateAndSupplyBufferBytes, bufs.Arc) &&
@@ -1902,6 +1916,7 @@ namespace
         WaitAndDestroy(resources, bufs.VolcanoLava);
         WaitAndDestroy(resources, bufs.PlateTurn);
         WaitAndDestroy(resources, bufs.WaveWear);
+        WaitAndDestroy(resources, bufs.MudShare);
         WaitAndDestroy(resources, bufs.Rain);
         WaitAndDestroy(resources, bufs.Arc);
         WaitAndDestroy(resources, bufs.TerraneSeed);
@@ -1978,6 +1993,7 @@ namespace
             || !upload(HasRain(options), bufs.Rain, result.Rain)
             || !upload(true, bufs.SeaState, result.SeaState)
             || !upload(true, bufs.BasinTarget, result.BasinTarget)
+            || !upload(true, bufs.MudShare, result.MudShare)
             || !upload(HasRivers(options), bufs.RiverWear, result.RiverWear))
         {
             return false;

@@ -319,7 +319,6 @@ namespace
         ArcCells arcs{};
         arcs.IndexOfCell.assign(nCells, -1);
         const math::FloatVector8 zero = math::FloatVector8::Zero();
-        const math::FloatVector8 half = math::FloatVector8::Replicate(0.5f);
         const math::FloatVector8 noArc = math::FloatVector8::Replicate(0.5f * k_NoArcDistKm);
         const math::FloatVector8 margin = math::FloatVector8::Replicate(static_cast<float>(k_SeaBasinThickKm));
 
@@ -330,7 +329,7 @@ namespace
             const math::FloatVector8x4 arc = math::LoadInterleaved4(&fields.ArcState[first * 4u]);
             const math::FloatVector8x2 ocean = math::LoadInterleaved2(&fields.OceanState[first * 2u]);
             const math::VectorMask8 erupts = arc.First.CompareGreater(zero) & arc.Second.CompareLess(noArc) & arc.Third.CompareGreater(zero)
-                & math::FloatVector8::Load(&fields.ThicknessKm[first]).CompareGreater(margin) & ocean.Second.CompareLessOrEqual(half);
+                & math::FloatVector8::Load(&fields.ThicknessKm[first]).CompareGreater(margin) & ocean.Second.CompareGreaterOrEqual(zero);
 
             for (uint32_t bits = erupts.LaneBits() & (0xFFu << (base - first)); bits != 0u; bits &= bits - 1u)
             {
@@ -593,7 +592,7 @@ namespace
             {
                 const size_t cell = cells[i].Cell;
                 const double thickKm = static_cast<double>(fields.ThicknessKm[cell]);
-                const bool isOpen = thickKm > k_SeaBasinThickKm && fields.OceanState[(cell * 2u) + 1u] <= 0.5f;
+                const bool isOpen = thickKm > k_SeaBasinThickKm && fields.OceanState[(cell * 2u) + 1u] >= 0.0f;
                 heights[i] = isOpen ? heights[i] * ArcTaper(thickKm) : 0.0;
                 sum += heights[i];
             }

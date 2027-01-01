@@ -48,7 +48,7 @@ struct VolcanoFields
 {
     std::span<const float> ThicknessKm;
     std::span<const float> ArcState;   // 4 floats: strength at the coast, distance to it, distance of the arc from it, 0
-    std::span<const float> OceanState; // 2 floats: on land, y > 0.5 marks the forearc
+    std::span<const float> OceanState; // 2 floats: on land, y below 0 marks the forearc
     std::span<const float> VelKmPerMy; // 4 floats
 };
 

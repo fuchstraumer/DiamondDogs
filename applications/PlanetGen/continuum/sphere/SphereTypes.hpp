@@ -365,6 +365,7 @@ namespace continuum::sphere
         GraphicsResource VolcanoLava;
         GraphicsResource PlateTurn;
         GraphicsResource WaveWear;
+        GraphicsResource MudShare;
         GraphicsResource Rain;
         GraphicsResource Arc;
         GraphicsResource TerraneSeed;

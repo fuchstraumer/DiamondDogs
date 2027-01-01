@@ -3,6 +3,7 @@
 #define DIAMOND_DOGS_PLANETGEN_SPHERE_SURFACE_UPDATE_HPP
 
 #include "SphereFlood.hpp"
+#include "SphereMud.hpp"
 #include "SpherePlateDrift.hpp"
 #include "SphereRain.hpp"
 #include "SphereRivers.hpp"
@@ -79,7 +80,7 @@ public:
 
     /** Finds the surface of Fields: Map. */
     void SolveSurface(const SurfaceMoment& moment);
-    /** SolveSurface, then volcanoes, waves, deserts, rain, rivers, and heat rifts. Leaves the result in the host state. */
+    /** SolveSurface, then volcanoes, waves, deserts, rain, rivers, mud, and heat rifts. Leaves the result in the host state. */
     void RunSlowProcesses(const SurfaceMoment& moment);
 
     SurfaceFields Fields;
@@ -89,6 +90,7 @@ private:
     void updateDeserts(const SurfaceMoment& moment);
     void findConnectedOcean();
     void updateRivers(const SurfaceMoment& moment);
+    void updateMud(const SurfaceMoment& moment);
     void updateRifts(const SurfaceMoment& moment);
     void updatePlateDrift(const SurfaceMoment& moment);
 
@@ -101,6 +103,7 @@ private:
     WaveMap waves;
     RainField rain;
     RiverMap rivers;
+    MudMap mud;
     std::vector<float> terraneIds;
     std::vector<float> lowShare;
     PlateDriftGrid plateGrid;

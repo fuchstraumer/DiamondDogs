@@ -126,6 +126,8 @@ internal uint OtherCell(uint2 edgeCells, uint cellIdx)
 }
 
 static const float k_OceanBlendKm = 20.0f;
+// OceanState.y is the trench depth on sea floor and a flag on land, below zero so that land that thins has no trench.
+static const float k_ForearcFlag = -1.0f;
 static const float k_ArcNoDistKm = 1.0e9f;
 
 // Evaluates effective volcanic arc strength from propagated (seedStrength, marginDistKm, localPeakKm, 0).
@@ -187,6 +189,11 @@ internal float ArcGrowthAt(uint cell, float thickKm)
     return (Uniforms.ArcGroups > 0.0f) ? lerp(even, VolcanoLavaIn[cell].x, Uniforms.ArcGroups) : even;
 }
 
+internal bool IsForearc(float oceanStateY)
+{
+    return oceanStateY < 0.0f;
+}
+
 // Unified elevation law (km) shared by Atlas, coastline mask, denudation sink, volcanic height limit, and C++ export.
 // Trenches (oceanStateY on T <= 20 km) are subtracted after the 20 km Airy blend so coast-ramp trenches stay visible.
 internal float UnifiedElevationKm(float tVal, float oceanElevKm, float oceanStateY, float flexOffsetKm, float dynTopoKm)
@@ -194,7 +201,7 @@ internal float UnifiedElevationKm(float tVal, float oceanElevKm, float oceanStat
     const float elevPerT = Uniforms.CrustBuoyancy;
     const float airyElev = (tVal - Uniforms.T0Km) * elevPerT;
     const float seamountElev = oceanElevKm + tVal * elevPerT;
-    const float trenchKm = (tVal <= k_OceanBlendKm) ? oceanStateY : 0.0f;
+    const float trenchKm = (tVal <= k_OceanBlendKm) ? max(oceanStateY, 0.0f) : 0.0f;
     return lerp(seamountElev, airyElev, smoothstep(0.0f, k_OceanBlendKm, tVal)) - trenchKm + flexOffsetKm + dynTopoKm;
 }
 

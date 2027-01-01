@@ -207,7 +207,7 @@ namespace
             const bool hasArc = isLand && inlandKm < 600.0;
             coast.Thickness.push_back(isLand ? 38.0f : 0.0f);
             coast.Arc.insert(coast.Arc.end(), { hasArc ? 0.8f : 0.0f, hasArc ? static_cast<float>(inlandKm) : 1.0e9f, hasArc ? static_cast<float>(k_TestPeakKm) : 0.0f, 0.0f });
-            coast.Ocean.insert(coast.Ocean.end(), { 0.0f, (isLand && inlandKm < 60.0) ? 1.0f : 0.0f });
+            coast.Ocean.insert(coast.Ocean.end(), { 0.0f, (isLand && inlandKm < 60.0) ? -1.0f : 0.0f });
             coast.Velocity.insert(coast.Velocity.end(), { static_cast<float>(-east_km_per_my * dir.y), static_cast<float>(east_km_per_my * dir.x), 0.0f, 0.0f });
         }
 
@@ -234,7 +234,7 @@ namespace
         for (size_t cell = 0u; cell < coast.Thickness.size(); ++cell)
         {
             const double delta = (static_cast<double>(coast.Arc[(cell * 4u) + 1u]) - k_TestPeakKm) / law.ArcBandWidthKm;
-            const bool erupts = coast.Arc[cell * 4u] > 0.0f && coast.Ocean[(cell * 2u) + 1u] < 0.5f;
+            const bool erupts = coast.Arc[cell * 4u] > 0.0f && coast.Ocean[(cell * 2u) + 1u] >= 0.0f;
             const double taper = std::min((78.0 - static_cast<double>(coast.Thickness[cell])) / 42.0, 1.0);
             sum += erupts ? std::min(law.ArcDepositRate * 0.5 * static_cast<double>(coast.Arc[cell * 4u]) * std::exp(-0.5 * delta * delta) * taper, 0.35) : 0.0;
         }

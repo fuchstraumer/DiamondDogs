@@ -276,7 +276,7 @@ RWStructuredBuffer<float> DynamicTopoOut;
 StructuredBuffer<float> DynamicTopoIn;
 
 // x = the sea level of the last capture's solve (km), y = the sphere mean of dynamic topography then (km; the sea
-// solve and the atlas remove it). The CPU writes both after each solve. The sink measures against them.
+// solve and the atlas remove it), z = the largest MudShareIn. The CPU writes them after each solve. The sink measures against them.
 [ls_resource_tags("SameAs:SeaState")]
 StructuredBuffer<float4> SeaStateIn;
 
@@ -297,6 +297,11 @@ StructuredBuffer<float> RainIn;
 // Wear of coasts by waves (km per My). The CPU writes it with the basin targets; 0 without --wave-wear.
 [ls_resource_tags("SameAs:WaveWear")]
 StructuredBuffer<float> WaveWearIn;
+
+// The share of its room that a margin cell fills in one step: mud stays on the piece of crust that sheds it. The CPU writes it
+// with the basin targets.
+[ls_resource_tags("SameAs:MudShare")]
+StructuredBuffer<float> MudShareIn;
 
 // Lava of the separate volcanoes. x = arc crust (km/My), y = hotspot crust (km/My), z = height of the cone over what its rock can carry,
 // w = hotspot index + 1. The CPU writes it with the basin targets; 0 without --arc-groups and --hotspot-groups.

@@ -46,6 +46,8 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
 | C-SURF-13 | Mud | Fixed | Beside a low sea there was no room for mud, so all worn rock left the crust → it settles on the thin crust at the foot of the coast; a planet with 0.45 oceans loses 17 % of its crust, was 27 | `DenudeFootRoom`, `WearStepCS`, `DenudeDepositCS`, C28 |
 | C-SURF-14 | Rain | In the earthlike recipe | Nearly dry planets got full rain and lost their continents → wear by water goes with the share of the planet under water; a coarse climate can replace the one number | `--rain-from-sea`, `SphereRain.cpp`, `RainField`, `k_RainOrder`, C29 |
 | C-SURF-15 | Denudation | Fixed | 0 / 0 in the rock mix of dry sea floor without crust → no crust, no mix | `DenudeSinkCS`, `DenudeDepositCS`, C33 |
+| C-SURF-16 | Mud | Fixed | Mud of the whole planet settled on every drowned edge, 7.7 km of it on plateaus far out at sea, and made hotspot tracks into thick worms → each piece of crust keeps its own mud | `SphereMud.cpp`, `Sphere.MudShare`, `DenudeDepositCS`, C34 |
+| C-SURF-17 | Trenches | Fixed | Dotted pits on shelves: a flag of 1 on land was read as 1 km of trench when the land thinned, and a trench needed no sea floor → negative flag, and only thin crust bends down | `k_ForearcFlag`, `IsForearc`, `OceanStepCS`, C35 |
 | C-ARC-01 | Volcanoes | Trial, off | Arcs were smooth 155 km ridges and hotspots wide blobs → persistent volcano list, 85% of arc lava in volcanoes, shield-shaped islands | `--arc-groups`, `--hotspot-groups`, `SphereVolcanoes.cpp`, C21 |
 | C-ARC-02 | Volcanoes | Fixed | Every hotspot also erupted at its antipode, doubling hotspot lava | `IslandShapeU`, `MantleDepositCS`, C22 |
 | C-MARK-01 | Markers | Fixed | `peak_damage` read `T*D` as `D` (35× too high); atomic slot order broke run-to-run determinism | `OrderTiedMarkersByContent`, `Sphere.Damage` |
@@ -862,6 +864,31 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
 - **Cause:** wear scales the rock mix with crust after over crust before, 0 / 0 where bare floor stands dry. The next step cleans it (`max(NaN, 0)` is 0 on this GPU, but no rule says so).
 - **Fix:** no crust, no rock mix.
 - **Seen on the way:** no denormals in any stored field, but traces of crust shrink to 1.2e-38, where this GPU rounds to zero. Another GPU may keep them.
+
+### [C-SURF-16] Mud Stays at Home (`Fixed` · 2026-12-31)
+- **Symbols / Files:** `SphereMud.*`, `Sphere.MudShare`, `SeaState.z`, `DenudeSinkCS`, `DenudeSinkFinishCS`, `DenudeDepositCS`, C34, `test_mud.cpp`; tools `roi_lib.py`, `roi_past.py`, `take_away.py`, `pieces.py`, `mud_ab.py`, `c20_seeds.py`
+- **Symptom:** a track of hotspot islands became a smooth ribbon, 300 km wide and 25 km thick, that folded up in mid-ocean ("wormtrack"). 48 % of the crust round it was mud.
+- **Cause:** the margins shared the worn rock of the whole planet by their room alone. A drowned ridge far from land got as much as a coast.
+- **Proof before the fix (order 7):** without hotspots the ribbon is gone; without wear it is a thin film.
+- **Fix:** each piece of crust keeps its own mud; what a full one leaves goes to others that shed mud themselves. No new number.
+- **Trap 1:** letting a full piece lose its mud cost a nearly dry planet 31 % of its crust in place of 26.
+- **Trap 2:** the CPU sees the room after the step has filled it, so it cannot say how much mud finds no place. Only the GPU can.
+- **Result (order 6, 3 seeds, old and new):** earthlike crust lost 6.7 ± 1.7 and 7.2 ± 1.3 %, land 34.1 and 34.8 %; nearly dry 26.3 ± 1.3 and 28.2 ± 0.5 %, land 25.5 and 25.2 %. C34: mud on plateaus without land 7.73 and 0.10 km.
+- **Order 8, seed 7177, whole history:** mud on loose pieces of crust 43 and 16 % (last 3 frames), islands under 0.3 M km2 47 and 35, land 32.4 and 32.7 %. The ribbon is a faint chain. One seed: the planets part over the history.
+- **Limit of C20:** its entry condition, the deepest basin fill, went from 5 to 4 km, because the new history has 4.9. C-SURF-17 changed it again.
+- **Undo:** no flag. Without `updateMud` the shares stay at 1 and the old law is back.
+
+### [C-SURF-17] Dotted Pits on Shelves (`Fixed` · 2026-12-31)
+- **Symbols / Files:** `OceanStepCS`, `k_ForearcFlag`, `IsForearc`, `UnifiedElevationKm`, `SphereVolcanoes.cpp`, `SphereMud.cpp`, C35; tools `dotted.py`, `dotted_trial.py`, `dotted_laws.py`, `shelf_trench.py`, `c20_why.py`
+- **Symptom:** single cells 0.7 to 1.5 km deeper than the shelf round them, in rings and fields, more of them on finer grids. All three reviewers saw "dotted dark rings". Height only; the crust is smooth there.
+- **Causes:** (1) `OceanState.y` holds the trench depth on sea floor and a margin flag on land. Land that thinned under 20 km had its flag of 1 read as 1 km of trench. (2) Each cell at 20 km of crust beside thicker crust got a trench, also with no sea floor near. (3) A coast that moves ran over its old trench.
+- **Fix:** the flag is below zero, land that thins starts as new floor with no trench, and the thinnest crust beside the cell limits the depth at once.
+- **Tried and left:** fading the trench with the cell's own crust loses 60 % of the real trenches, because most lie on the blurred crust of the coast. Two laws from the slope of the crust keep the dots.
+- **Result (order 6, C35):** trench on thin places of shelves 1.29 and 0.14 km; the deepest tenth at coasts starts at 3.28 and 3.18 km.
+- **Order 8, seed 7177, whole history:** pits deeper than 0.3 km with no crust under 15 km beside them 337 and 9. What is left are trenches: lines beside deep sea, a little beaded.
+- **Cost:** the shallow groove halfway down wide margins goes too. A trench at the foot of a wide slope would be a law of its own (sea floor pass).
+- **Tests made sharper:** C20 looks at fill over 3 km (was 2): transport blurs fill more than the rock mix, and thin fill broke the bound by up to 0.8 km on 2 of 4 planets. Its old fault, planted again, is 15 km over. C29 counts from 4 My, because each run starts with the rain of Earth: 6 % off, was 14.
+- **Undo:** no flag.
 
 ### [C-PERF-01] CPU and GPU Balance of a Step (`Measured` · 2026-12-28)
 - **Case:** Order 8, Inland Sea from 387 My, one run alone, all volcano and wave dials on: 116 ms/step (107 with them off; volcanoes +7, waves +1, rock +1).

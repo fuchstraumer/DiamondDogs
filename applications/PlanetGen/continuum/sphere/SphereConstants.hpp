@@ -324,6 +324,7 @@ namespace continuum::sphere
     constexpr loom::ResourceKey<loom::Buffer> VolcanoLavaKey{ "Sphere.VolcanoLava" };
     constexpr loom::ResourceKey<loom::Buffer> PlateTurnKey{ "Sphere.PlateTurn" };
     constexpr loom::ResourceKey<loom::Buffer> WaveWearKey{ "Sphere.WaveWear" };
+    constexpr loom::ResourceKey<loom::Buffer> MudShareKey{ "Sphere.MudShare" };
     constexpr loom::ResourceKey<loom::Buffer> RainKey{ "Sphere.Rain" };
     constexpr loom::ResourceKey<loom::Buffer> TerraneSeedKey{ "Sphere.TerraneSeed" };
     constexpr loom::ResourceKey<loom::Buffer> ConnectedOceanKey{ "Sphere.ConnectedOcean" };
