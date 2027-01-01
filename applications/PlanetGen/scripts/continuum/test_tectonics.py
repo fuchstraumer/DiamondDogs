@@ -1,4 +1,4 @@
-"""Physics tests (C1 to C29) for PlanetContinuumSphere: mass, water, a rigid turn, the assembly of the solver's matrix, wear, strain, shelf rock, uplift, the ages of land, saved frames, terranes, checkpoints, a new order, desert time, the flow of the lower crust, the shape of lava piles, the weight and strength of rock, sinking roots, the rock of sediment, the places of hotspot lava, waves, sinking plates, ridges, trenches on dry land, mud beside a low sea, and rain.
+"""Physics tests (C1 to C33) for PlanetContinuumSphere: mass, water, a rigid turn, the assembly of the solver's matrix, wear, strain, shelf rock, uplift, the ages of land, saved frames, terranes, checkpoints, a new order, desert time, the flow of the lower crust, the shape of lava piles, the weight and strength of rock, sinking roots, the rock of sediment, the places of hotspot lava, waves, sinking plates, ridges, trenches on dry land, mud beside a low sea, rain, and energy: the sheet makes none, a turn costs none, weight gives back no more than it had. And no number that is not one.
 
 Each test makes its own small runs and compares them with an exact answer or a second derivation. Prints a table, and exits 0 if every
 test passes or 1 otherwise. Names on the command line select tests: test_tectonics.py c1 c3
@@ -33,6 +33,9 @@ OUR_PLANET = REPO_ROOT / "applications" / "PlanetGen" / "descriptor" / "worlds" 
 # A run with one of these in its output fails, also with exit code 0.
 VALIDATION_MESSAGE = re.compile(r"Validation Error|VUID|\bLM\d{3}\b")
 
+# Tries the tests on another --sheet.
+SHEET = [f"--sheet={os.environ['TECTONICS_SHEET']}"] if "TECTONICS_SHEET" in os.environ else []
+
 # For tests of one other law: height then follows thickness alone.
 ALIKE_ROCK = ["--province-spread=0", "--rock-density-contrast=0"]
 
@@ -53,7 +56,7 @@ def run_planet(name: str, args: list[str]) -> Path:
     out_dir = OUT_ROOT / name
     out_dir.mkdir(parents=True, exist_ok=True)
     env = {**os.environ, "DISABLE_VULKAN_OBS_CAPTURE": "1"}
-    command = [str(EXE_PATH), *args, "--validation=full", f"--out-dir={out_dir.as_posix()}"]
+    command = [str(EXE_PATH), *args, *SHEET, "--validation=full", f"--out-dir={out_dir.as_posix()}"]
     done = subprocess.run(command, cwd=str(EXE_PATH.parent), env=env, capture_output=True, text=True)
     output = done.stdout + done.stderr
 
@@ -205,8 +208,25 @@ def run_guarded(test) -> TestResult:
 
 def test_c5_steep_land_wears() -> TestResult:
     # Flat high land must keep its rock, and steep land must lose it, whatever its height. A wear that follows the height fails here. Rivers wear flat land too, so they are off.
+    # One planet says little: the ratio goes from 4.5 to 16 over six seeds.
     t0 = time.perf_counter()
-    out_dir = run_planet("c5_wear", [f"--planet={OUR_PLANET.as_posix()}", "--order=6", "--span-my=60", "--capture-every-my=5", "--dump-solve-step=0",
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        planets = list(pool.map(wear_of_flat_and_steep, (606, 55055, 7177)))
+
+    ratios = sorted(steep / max(flat, 1.0e-3) for _, _, flat, steep in planets)
+    cells = min(min(flat_cells, steep_cells) for flat_cells, steep_cells, _, _ in planets)
+    return TestResult(
+        name="C5 Steep land wears",
+        passed=cells >= 50 and ratios[1] >= 5.0,
+        measured=f"land that stays over 0.8 km: steep cells lose {ratios[0]:.1f}, {ratios[1]:.1f} and {ratios[2]:.1f} times as much as flat ones on three planets, at least {cells} cells each",
+        target=">= 50 cells each, the middle one >= 5 times",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
+def wear_of_flat_and_steep(seed: int) -> tuple[int, int, float, float]:
+    out_dir = run_planet(f"c5_wear_{seed}", [f"--seed={seed}", f"--planet={OUR_PLANET.as_posix()}", "--order=6", "--span-my=60", "--capture-every-my=5", "--dump-solve-step=0",
                                      "--river-wear=0", "--river-valleys=0", *ALIKE_ROCK])
     channels = load_channels(out_dir)
     levels = np.array([frame["sea_level_km"] for frame in load_frames(out_dir)["frames"]])[:, None]
@@ -220,14 +240,7 @@ def test_c5_steep_land_wears() -> TestResult:
     high = (height.min(axis=0) > 0.8) & (channels["basin_fill"].max(axis=0) < 0.01)
     flat = high & (step < 0.1)
     steep = high & (step > 0.6)
-    ratio = float(np.median(worn[steep]) / max(np.median(worn[flat]), 1.0e-3))
-    return TestResult(
-        name="C5 Steep land wears",
-        passed=flat.sum() >= 50 and steep.sum() >= 50 and ratio >= 5.0,
-        measured=f"land that stays over 0.8 km: {int(flat.sum())} flat cells lost {np.median(worn[flat]):.2f} km, {int(steep.sum())} steep cells {np.median(worn[steep]):.2f} km, {ratio:.1f} times as much",
-        target=">= 50 cells each, >= 5 times",
-        elapsed_s=time.perf_counter() - t0,
-    )
+    return int(flat.sum()), int(steep.sum()), float(np.median(worn[flat])), float(np.median(worn[steep]))
 
 
 def test_c6_wear_takes_old_cracks() -> TestResult:
@@ -996,6 +1009,100 @@ def test_c29_slopes_wear_with_the_rain() -> TestResult:
     )
 
 
+def load_powers(out_dir: Path) -> dict[str, np.ndarray]:
+    # one value per step: solver_steps.csv
+    lines = (out_dir / "solver_steps.csv").read_text(encoding="utf-8").splitlines()
+    rows = np.array([[float(cell) for cell in line.split(",")] for line in lines[1:]])
+    return dict(zip(lines[0].split(","), rows.T))
+
+
+def test_c30_the_sheet_makes_no_energy() -> TestResult:
+    # Rock can only turn the work of a push into heat. What the forces in the sheet take from the flow must be what its strain turns into
+    # heat: the first comes from the matrix that the solver uses, the second from the strain alone, as a sum of squares. A dry planet with many
+    # blocks has the hardest coasts.
+    t0 = time.perf_counter()
+    earthlike = REPO_ROOT / "applications" / "PlanetGen" / "descriptor" / "worlds" / "earthlike.json"
+    worst = {}
+    unpaid = 0.0
+
+    for name, flags in (("earthlike", []), ("dry", ["--water-oceans=0.1"]), ("many blocks", ["--voronoi-cratons=80"])):
+        powers = load_powers(run_planet(f"c30_{name.replace(' ', '_')}", [f"--planet={earthlike.as_posix()}", "--order=5", "--span-my=100", "--capture-every-my=100", *flags]))
+        worst[name] = float(np.abs((powers["sheet_power"] / powers["strain_power"]) - 1.0).max())
+        unpaid = max(unpaid, float(np.abs((powers["push_power"] - powers["drag_power"] - powers["strain_power"]) / powers["push_power"]).max()))
+
+    return TestResult(
+        name="C30 The sheet makes no energy",
+        passed=max(worst.values()) <= 1.0e-5 and unpaid <= 0.005,
+        measured=", ".join(f"{name} {value:.1e}" for name, value in worst.items()) + f" between forces and heat; the push pays all but {unpaid:.1e}",
+        target="<= 1e-5 at every step, <= 0.5 %",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
+def test_c31_a_turn_costs_no_energy() -> TestResult:
+    # A continent that turns as one has no strain, so nothing of the push may turn into heat, at its stepped coast either.
+    t0 = time.perf_counter()
+    powers = load_powers(run_planet("c31_turn", ["--scene=spin_pole", "--order=5", "--span-my=20", "--capture-every-my=20", "--wear=0"]))
+    share = float(np.abs(powers["sheet_power"] / powers["push_power"]).max())
+    return TestResult(
+        name="C31 A turn costs no energy",
+        passed=share <= 3.0e-5 and float(powers["push_power"].min()) > 0.0,
+        measured=f"the sheet takes {share:.1e} of the push",
+        target="<= 3e-5",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
+def test_c32_weight_makes_no_energy() -> TestResult:
+    # Mountains fall apart under a slow mantle, with nothing that adds or wears crust. Crust of thickness T over T0 holds the height energy
+    # K (T - T0)^2, whose slope is the weight that pushes the flow. What the crust loses must be at least the work of the weight. A little more
+    # is lost, because moving crust blurs, and less of it on a finer grid.
+    t0 = time.perf_counter()
+    surplus = []
+
+    # Order 5 steps over 1.4 My. In the first of them the flow outruns the fall of the mountains.
+    for order in (6, 7):
+        out_dir = run_planet(f"c32_{order}", [f"--planet={OUR_PLANET.as_posix()}", f"--order={order}", "--span-my=20", "--capture-every-my=5", "--wear=0", "--river-wear=0",
+                                             "--river-valleys=0", "--wave-wear=0", "--start-thick-spread-km=15", "--drive-hotspots=0", "--drive-lips=0", "--drive-speed=0.1",
+                                             "--channel-scale=0", "--arc-rate=0", "--slab-pull=0", "--heat-threshold=1", "--rift-cooldown-my=1000", "--terrane-count=0",
+                                             "--dump-solve-step=0", *ALIKE_ROCK])
+        meta = json.loads(re.sub(r": -?inf", ": 0", (out_dir / "solve_dump" / "meta.json").read_text(encoding="utf-8")))
+        energy = [meta["kg_over_a0"] * float((np.maximum(frame - meta["t0_km"], 0.0) ** 2).sum()) for frame in load_channels(out_dir)["T"]]
+        times = [frame["t_my"] for frame in load_frames(out_dir)["frames"]]
+        powers = load_powers(out_dir)
+        step_my = float(powers["t_my"][1] - powers["t_my"][0])
+        weight = powers["push_power"] - powers["mantle_power"]
+        work = [step_my * float(weight[(powers["t_my"] >= begin - 1e-3) & (powers["t_my"] < end - 1e-3)].sum()) for begin, end in zip(times, times[1:])]
+        surplus.append([(before - after) / done - 1.0 for before, after, done in zip(energy, energy[1:], work)])
+
+    coarse, fine = (float(np.mean(values)) for values in surplus)
+    least = min(min(values) for values in surplus)
+    return TestResult(
+        name="C32 Weight makes no energy",
+        passed=least >= 0.0 and fine < coarse and fine <= 0.2,
+        measured=f"crust loses {coarse:.0%} (order 6) and {fine:.0%} (order 7) more than the weight does as work, at least {least:.0%}",
+        target=">= 0 %, less on the finer grid, <= 20 %",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
+def test_c33_every_number_is_finite() -> TestResult:
+    # A nearly dry planet has bare sea floor in the open air: cells with no crust to divide by.
+    t0 = time.perf_counter()
+    earthlike = REPO_ROOT / "applications" / "PlanetGen" / "descriptor" / "worlds" / "earthlike.json"
+    channels = load_channels(run_planet("c33_dry", [f"--planet={earthlike.as_posix()}", "--order=5", "--span-my=100", "--capture-every-my=10", "--water-oceans=0.1"]))
+    bad = {name: int((~np.isfinite(values)).sum()) for name, values in channels.items()}
+    bad = {name: count for name, count in bad.items() if count > 0}
+    bare = float((channels["T"][-1] <= 0.0).mean())
+    return TestResult(
+        name="C33 Every number is finite",
+        passed=not bad and bare > 0.01 and len(channels) >= 20,
+        measured=f"{sum(bad.values())} bad values in {len(channels)} fields {bad or ''}, {bare:.0%} of the planet has no crust",
+        target="0, > 1 %",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
 def nested_places(order: int) -> tuple[np.ndarray, np.ndarray]:
     # column and row in its face of each cell, from the bits of the nested number
     cell = np.arange(1 << (2 * order))
@@ -1036,7 +1143,8 @@ def main() -> int:
              test_c23_waves_cut_coasts_to_the_wave_base,
              test_c24_waves_wear_weak_rock_faster,
              test_c25_sinking_plates_pull_their_trench,
-             test_c26_ridges_make_floor_at_a_steady_rate, test_c27_dry_land_has_no_trench, test_c28_a_low_sea_keeps_its_mud, test_c29_slopes_wear_with_the_rain]
+             test_c26_ridges_make_floor_at_a_steady_rate, test_c27_dry_land_has_no_trench, test_c28_a_low_sea_keeps_its_mud, test_c29_slopes_wear_with_the_rain,
+             test_c30_the_sheet_makes_no_energy, test_c31_a_turn_costs_no_energy, test_c32_weight_makes_no_energy, test_c33_every_number_is_finite]
     wanted = sys.argv[1:]
 
     if wanted:

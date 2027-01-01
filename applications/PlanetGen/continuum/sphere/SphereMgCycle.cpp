@@ -82,14 +82,24 @@ namespace
         }
     }
 
-    // Gradient and edge tractions of a level 0 vector (a V-cycle's result and the velocity)
-    void AddTractionsOf(const MgBuildContext& ctx,
+    void AddForcesOf(const MgBuildContext& ctx,
                         loom::PassKey grad_key,
                         loom::PassKey traction_key,
                         loom::ResourceKey<loom::Buffer> vec)
     {
         const int32_t cellCount = ctx.Cfg.CellCount;
         const int32_t edgeCount = ctx.Cfg.EdgeCount;
+        const int32_t cornerCount = ctx.Cfg.CornerCount;
+
+        if (ctx.Cfg.Sheet == SheetKind::Corners)
+        {
+            const auto forces = [cornerCount, vec](loom::DispatchBuilder& pass)
+            {
+                EmitCornerForce(pass, cornerCount, vec);
+            };
+            ctx.Seq.AddDispatch(traction_key, k_Trigger, k_Queue, forces);
+            return;
+        }
 
         ctx.Seq.AddDispatch(grad_key, k_Trigger, k_Queue, [cellCount, vec](loom::DispatchBuilder& pass)
         {

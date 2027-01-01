@@ -253,6 +253,11 @@ namespace continuum::sphere
     // Load that a pile of lava can stand; at 1.5 times this load it grows no more.
     constexpr double k_LavaStrengthPa = 1.1e8;
 
+    // SphereMeshData::CornerCells and CellCorners (Corner.slang)
+    constexpr uint32_t k_NoCell = 0xFFFFFFFFu;
+    constexpr uint32_t k_CornerSlotShift = 30u;
+    constexpr uint32_t k_CornerIndexMask = 0x3FFFFFFFu;
+
     // Multigrid-preconditioned GMRES (continuum/README.md, "Velocity Solver"). The numbers are numerical,
     // tested in scripts/continuum/mg_sphere_proto.py: the coarsest sweep count does not change the iteration
     // count (4 to 60). The coarsest level is order 1 (48 cells), solved directly by GalDirectCS
@@ -277,15 +282,16 @@ namespace continuum::sphere
     constexpr int32_t k_GmresSumVectors = 5;
     constexpr int32_t k_GmresScalarCount = 384;
     // The part of GmresScalars that the host reads (the shader's slots)
-    constexpr int32_t k_GmresStateCount = 8;
+    constexpr int32_t k_GmresStateCount = 16;
     constexpr size_t k_GmresSlotStep = 0u;
     constexpr size_t k_GmresSlotDone = 1u;
     constexpr size_t k_GmresSlotEstimate = 2u;
     constexpr size_t k_GmresSlotResidualSq = 3u;
     constexpr size_t k_GmresSlotForceSq = 4u;
     constexpr size_t k_GmresSlotRounding = 7u;
-    constexpr uint32_t k_GmresSlotFirst = 8u;
-    constexpr uint32_t k_GmresSlotSecond = 28u;
+    constexpr size_t k_GmresSlotPower = 8u;
+    constexpr uint32_t k_GmresSlotFirst = 16u;
+    constexpr uint32_t k_GmresSlotSecond = 36u;
     // --dump-groups: GMRES steps dumped at step 0, after the init dump
     constexpr int32_t k_DumpGroupIters = 3;
     // --dump-groups: the V-cycle level whose steps get debug copies (the first divergence, 2026-12-07)
@@ -343,6 +349,9 @@ namespace continuum::sphere
     constexpr loom::ResourceKey<loom::Buffer> GalProbeXKey{ "Sphere.GalProbeX" };
     constexpr loom::ResourceKey<loom::Buffer> GalProbeYKey{ "Sphere.GalProbeY" };
     constexpr loom::ResourceKey<loom::Buffer> EdgeTractionKey{ "Sphere.EdgeTraction" };
+    constexpr loom::ResourceKey<loom::Buffer> CornerCellsKey{ "Sphere.CornerCells" };
+    constexpr loom::ResourceKey<loom::Buffer> CellCornersKey{ "Sphere.CellCorners" };
+    constexpr loom::ResourceKey<loom::Buffer> CornerPowerKey{ "Sphere.CornerPower" };
     // ping-pong: members "Sphere.Smooth.0" and ".1"
     constexpr loom::ResourceKey<loom::Buffer> SmoothKey{ "Sphere.Smooth" };
     constexpr loom::ResourceKey<loom::Buffer> AdvectGradKey{ "Sphere.AdvectGrad" };

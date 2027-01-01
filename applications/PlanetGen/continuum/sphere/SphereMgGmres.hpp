@@ -5,6 +5,7 @@
 #include "GpuSolverTypes.hpp"
 #include "SphereGraphCommon.hpp"
 #include "LoomKeys.hpp"
+#include <array>
 #include <cstdint>
 #include <span>
 #include <string>
@@ -48,6 +49,10 @@ namespace continuum::sphere
         double TrueRelResidual;
         // the largest true residual that counts as solved: the tolerance and what rounding alone makes
         double AllowedRelResidual;
+        // Powers over all cells: of all pushes (mantle, weight, slabs), of the drag, what the forces in the sheet take, what
+        // its strain turns into heat, and of the mantle's push alone. The third and the fourth must be equal, or the matrix
+        // makes or loses energy.
+        std::array<double, 5> Powers;
     };
 
     /** Solves for the velocity of this step. `expected_steps` is a guess that changes the time and never the result.
@@ -113,7 +118,8 @@ namespace continuum::sphere::detail
                         std::span<const std::string_view> names,
                         std::string_view side,
                         const MgLevelKeys& level);
-    void AddTractionsOf(const MgBuildContext& ctx,
+    // The passes that OperatorAt needs before it reads `vec`
+    void AddForcesOf(const MgBuildContext& ctx,
                         loom::PassKey grad_key,
                         loom::PassKey traction_key,
                         loom::ResourceKey<loom::Buffer> vec);

@@ -9,6 +9,7 @@
 #include "PlanetConstants.hpp"
 #include "Timeline.hpp"
 #include "math/MathDouble.hpp"
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <string>
@@ -60,6 +61,16 @@ namespace continuum::sphere
         double VoronoiMobileShare;  // share of cratons that start as weak mobile blocks
         double BeltTrait;           // trait value inside weak suture belts (-1 weak .. +1 stiff)
         double ProvinceSpread;      // how much the rock of the cratons differs: 0 all alike, 1 from granite to two thirds basaltic
+    };
+
+    // What the sheet of crust is made of (continuum README, "Velocity Solver").
+    enum class SheetKind : uint8_t
+    {
+        Invalid = 0,
+        // forces on the sides of the cells; not symmetric, and at some coasts it makes energy
+        Sides = 1,
+        // elements round the corners of the cells
+        Corners = 2,
     };
 
     // How the setup builds the level 0 Galerkin blocks (continuum README, "Velocity Solver").
@@ -190,6 +201,7 @@ namespace continuum::sphere
         TraitFieldSpec TraitField;
         DriveShapeSpec DriveShape;
         HeatRiftSpec HeatRift;
+        SheetKind Sheet;
         GalAssembleKind GalAssemble;
         double RiftOnsetStrain;
         uint32_t Seed;
@@ -232,6 +244,8 @@ namespace continuum::sphere
         std::vector<float> EdgeMidDist;   // 4 floats/edge
         std::vector<uint32_t> CellNbrs;   // 4 uint32s/cell: the cell across edge slot k of CellEdges
         std::vector<int32_t> CellRing;    // 8 int32s/cell: W, NW, N, NE, E, SE, S, SW; the cell itself where none is
+        std::vector<uint32_t> CornerCells; // 4 uint32s/corner: the cells round it in order, k_NoCell where only three meet
+        std::vector<uint32_t> CellCorners; // 4 uint32s/cell: corner index, with the cell's slot in it from bit k_CornerSlotShift
         std::vector<float> CellNbrW;      // 4 floats/cell: invArea * L_k / d_k, the Laplacian weight of slot k
     };
 
@@ -296,6 +310,8 @@ namespace continuum::sphere
         std::vector<int32_t> LevelGalEntries;
         std::vector<int32_t> LevelApEntries;
         uint32_t ProbeColours;
+        int32_t CornerCount;
+        SheetKind Sheet;
         GalAssembleKind GalAssemble;
         // Readback only for --dump-groups, so that a normal run keeps the same usage
         loom::CpuAccess PersistentCpuAccess;
@@ -347,6 +363,8 @@ namespace continuum::sphere
         GraphicsResource CellPos;
         GraphicsResource CellEdges;
         GraphicsResource EdgeCells;
+        GraphicsResource CornerCells;
+        GraphicsResource CellCorners;
         GraphicsResource EdgeNormalLen;
         GraphicsResource EdgeMidDist;
         GraphicsResource CellNbrs;
@@ -481,6 +499,7 @@ namespace continuum::sphere
         std::vector<float> StepTimeMy;
         std::vector<float> PtInitResidPerStep;
         std::vector<float> PtFinalResidPerStep;
+        std::vector<std::array<double, 5>> PowersPerStep; // GmresStats::Powers
         std::vector<double> CapturedTimes;
         std::vector<double> CapturedSeaLevels;
         std::vector<ShelfStats> CapturedShelf;

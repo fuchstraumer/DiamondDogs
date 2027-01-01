@@ -31,7 +31,17 @@ one of 2026-12-22 noon: `build/planetgen_captures/premerge_backup/`). Shared thr
 
 Older checkpoints are in `docs/planetgen-agent-opus-log.md`, newest first. Search it when you need a decision or a number; do not read all of it.
 
-### START HERE: Dryness is next (2026-12-31)
+### START HERE: the new matrix (2026-12-31, 15:00)
+
+- **Dryness is built and staged by her** (HISTORY C-MANTLE-17). Sheet `build/planetgen_captures/runs/controls/sheet_dryness.png`.
+- **The matrix of the velocity solve made energy** where crust thins below 9 km. Her yes to the fix. Built as `--sheet=corners` (`Corner.slang`), old form `--sheet=sides` still the default; card C-MG-13, diagnosis in `planetgen-solver-diagnosis.md`. `bin/corner4` = the tree. 67 unit tests; 33/33 physics tests with `TECTONICS_SHEET=corners`, 31/33 with the default: C30 and C31 fail on the old form on purpose.
+- **Next, on her yes:** make `corners` the default (`SphereOptions.cpp`), then take the old form out (`PtEdgeTractionCS`, `GalAssembleL0CS`, `SheetKind`, the long stencil, `TECTONICS_SHEET`), rename `EdgeTraction`, README, all tests, controls spot check. All planets change; `keep/7177` and `chosen` keep their own programs.
+- **Then:** tell her that Dryness 1 is safe at order 7. Next on the roadmap: step 4, round discs at the start (`planetgen-finish-line.md`).
+- **She asked about smears of thin crust in the ocean** (the reviewers' first complaint, `runs/review/FINDINGS.md`): the new matrix does not change them (`tools/smears.py`). An open topic for her, not started.
+- **Energy tools:** `solver_steps.csv` has five powers per step; `sheet_ends.py`, `collapse.py`, `leak_where.py`, `tiny_numbers.py`, `nan_scan.py`. A 0 / 0 on dry sea floor was found and fixed (C-SURF-15).
+- **Not done:** MSVC, a whole order 8 history, resume across the two forms.
+
+### Before: Dryness (2026-12-31)
 
 Wear (step 3) is done: mud settles beside a low sea, also where the shore is thin crust (C-SURF-13), and rain goes with the share of the planet under water (C-SURF-14, strength 1 in the earthlike recipe). `bin/shore1` = the tree; 64 unit tests, 29/29 physics tests. MSVC not checked.
 

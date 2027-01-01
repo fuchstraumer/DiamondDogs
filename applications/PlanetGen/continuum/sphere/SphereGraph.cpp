@@ -60,6 +60,9 @@ namespace continuum::sphere
             graph.Import(loom::BufferImportDeclaration{ .Key = CellEdgesKey, .ByteSize = sizes.CellU4 });
             graph.Import(loom::BufferImportDeclaration{ .Key = CellNbrsKey, .ByteSize = sizes.CellU4 });
             graph.Import(loom::BufferImportDeclaration{ .Key = EdgeCellsKey, .ByteSize = sizes.EdgeU2 });
+            const int64_t cornerU4 = static_cast<int64_t>(cfg.CornerCount) * 4 * static_cast<int64_t>(sizeof(uint32_t));
+            graph.Import(loom::BufferImportDeclaration{ .Key = CornerCellsKey, .ByteSize = cornerU4 });
+            graph.Import(loom::BufferImportDeclaration{ .Key = CellCornersKey, .ByteSize = sizes.CellU4 });
             graph.Import(loom::BufferImportDeclaration{ .Key = EdgeNormalLenKey, .ByteSize = sizes.EdgeF4 });
             graph.Import(loom::BufferImportDeclaration{ .Key = EdgeMidDistKey, .ByteSize = sizes.EdgeF4 });
 
@@ -93,7 +96,10 @@ namespace continuum::sphere
             DeclarePersistentBuffer(graph, CellCoeffKey, sizes.CellF4, cfg);
             DeclarePersistentBuffer(graph, CellForceKey, sizes.CellF4, cfg);
             DeclarePersistentBuffer(graph, CellGradKey, sizes.CellF4, cfg);
-            DeclarePersistentBuffer(graph, EdgeTractionKey, sizes.EdgeF4, cfg);
+            // two float4 per side, or per corner with corner elements
+            const int64_t cornerF1 = static_cast<int64_t>(cfg.CornerCount) * static_cast<int64_t>(sizeof(float));
+            DeclarePersistentBuffer(graph, EdgeTractionKey, std::max(sizes.EdgeF4, cornerF1 * 8), cfg);
+            DeclarePersistentBuffer(graph, CornerPowerKey, cornerF1, cfg);
             DeclarePersistentBuffer(graph, HotspotDepositKey, sizes.CellF2, cfg);
             DeclarePersistentBuffer(graph, WearStepKey, sizes.CellF1, cfg);
             DeclarePersistentBuffer(graph, ChannelMovedKey, sizes.CellF1, cfg);
@@ -353,6 +359,8 @@ namespace continuum::sphere
             .LevelGalEntries = std::move(levelGalEntries),
             .LevelApEntries = std::move(levelApEntries),
             .ProbeColours = mg.ColourCount,
+            .CornerCount = static_cast<int32_t>(mesh.CornerCells.size() / 4u),
+            .Sheet = options.Sheet,
             .GalAssemble = options.GalAssemble,
             .PersistentCpuAccess = options.DumpGroupsDir.empty() ? loom::CpuAccess::None : loom::CpuAccess::Readback,
             .DebugLevelCopies = !options.DumpGroupsDir.empty(),

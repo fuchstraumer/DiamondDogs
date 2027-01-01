@@ -1,6 +1,7 @@
 implementing ContinuumSphere;
 __include Sphere.Bindings;
 __include Sphere.Common;
+__include Sphere.Corner;
 
 // =============================================================================
 // 9. Multigrid transfers and the operator (Opus, 2026-12-06)
@@ -191,6 +192,16 @@ internal float3 OperatorAt(uint idx)
     }
 
     const float4 cellPos = CellPosIn[idx];
+
+    if (Uniforms.UsesCorners != 0u)
+    {
+        const float2 force = CornerForceOn(idx);
+        float3 b1;
+        float3 b2;
+        BuildTangentBasis(cellPos.xyz, b1, b2);
+        return (coeff.y * OpXIn[idx].xyz) + (force.x * b1) + (force.y * b2);
+    }
+
     return ProjectTangent(coeff.y * OpXIn[idx].xyz - CellDivTau(idx, cellPos.xyz, cellPos.w), cellPos.xyz);
 }
 

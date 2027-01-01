@@ -16,6 +16,7 @@ __include Sphere.Bindings;
 __include Sphere.Common;
 __include Sphere.Prep;
 __include Sphere.Operator;
+__include Sphere.Corner;
 __include Sphere.Strain;
 __include Sphere.Advect;
 __include Sphere.Surface;

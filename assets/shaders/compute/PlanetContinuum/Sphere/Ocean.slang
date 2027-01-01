@@ -801,10 +801,12 @@ void DenudeSinkCS(uint3 tid : SV_DispatchThreadID, uint3 groupId : SV_GroupID, u
         {
             const float removeT = WearStepIn[idx];
             const float tNew = tSelf - removeT;
+            // Bare sea floor that stands dry has no crust.
+            const float kept = (tSelf > 0.0f) ? tNew / tSelf : 0.0f;
             local.x = removeT;
             ThicknessRW[idx] = tNew;
-            TraitRW[idx] = TraitRW[idx] * (tNew / tSelf);
-            MaficRW[idx] = MaficRW[idx] * (tNew / tSelf);
+            TraitRW[idx] = TraitRW[idx] * kept;
+            MaficRW[idx] = MaficRW[idx] * kept;
             // Infill sits on top, so denudation strips it first; any remainder strips LIP cover, then volcanic crust.
             const float fillPrev = BasinFillRW[idx];
             const float fillStripped = min(fillPrev, removeT);
@@ -954,9 +956,10 @@ void DenudeDepositCS(uint3 tid : SV_DispatchThreadID)
     {
         const float tNew = tSelf + addT;
         ThicknessRW[idx] = tNew;
-        TraitRW[idx] = TraitRW[idx] * (tNew / tSelf);
+        TraitRW[idx] = (tSelf > 0.0f) ? TraitRW[idx] * (tNew / tSelf) : 0.0f;
+        const float maficShare = (tSelf > 0.0f) ? MaficRW[idx] / tSelf : 0.0f;
         // Sediment comes from the land around, so it is like the rock under it, but never more basaltic than average.
-        MaficRW[idx] = min(MaficRW[idx] + (addT * min(MaficRW[idx] / tSelf, Uniforms.MeanMaficShare)), tNew);
+        MaficRW[idx] = min(MaficRW[idx] + (addT * min(maficShare, Uniforms.MeanMaficShare)), tNew);
 
         if (basinCell)
         {

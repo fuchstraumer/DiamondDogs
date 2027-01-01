@@ -230,6 +230,8 @@ namespace continuum::sphere::detail
         ctx.SetLevel(0);
         const int32_t cells0 = ctx.CellsOf(0);
         const int32_t edges0 = ctx.EdgesOf(0);
+        const int32_t corners0 = ctx.Cfg.CornerCount;
+        const bool usesCorners = ctx.Cfg.Sheet == SheetKind::Corners;
         const auto probe = [&](loom::DispatchBuilder& pass, const loom::Iteration& iteration)
         {
             const uint32_t probeIndex = iteration.Index / 5u;
@@ -248,7 +250,15 @@ namespace continuum::sphere::detail
                 EmitPtCellGrad(pass, cells0, GalProbeXKey);
                 break;
             case 2u:
-                EmitPtEdgeTraction(pass, edges0, GalProbeXKey);
+                if (usesCorners)
+                {
+                    EmitCornerForce(pass, corners0, GalProbeXKey);
+                }
+                else
+                {
+                    EmitPtEdgeTraction(pass, edges0, GalProbeXKey);
+                }
+
                 break;
             case 3u:
                 pass.Shader("ContinuumSphere", "ApplyOpCS");
@@ -269,6 +279,10 @@ namespace continuum::sphere::detail
         if (ctx.Cfg.GalAssemble == GalAssembleKind::Probe)
         {
             ctx.Seq.AddIterated(MgSetupProbePassKey, ctx.Cfg.ProbeColours * 2u * 5u, k_Trigger, k_Queue, probe);
+        }
+        else if (usesCorners)
+        {
+            AddSphereDispatch(ctx.Seq, MgSetupAssembleL0PassKey, "GalAssembleCornersCS", sc::GalAssembleCornersCS::Bindings, cells0);
         }
         else
         {

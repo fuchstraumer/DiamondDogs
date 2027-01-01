@@ -248,6 +248,7 @@ UniformsHost MakeUniforms(const SphereMeshData& mesh,
     u.SlabPull = static_cast<float>(options.SlabPull);
     u.PlateDrift = static_cast<float>(HasPlateDrift(options) ? options.PlateDrift : 0.0);
     u.RainShift = RainShift(mesh.Order, k_RainOrder);
+    u.UsesCorners = (options.Sheet == SheetKind::Corners) ? 1u : 0u;
     u.SlabSpeedKmPerMy = static_cast<float>(slabSpeedKmPerMy);
     u.SlabLandKm = static_cast<float>(k_UpperMantleBottomPa / (world.MantleDensityKgPerM3 * world.GravityMPerS2) * 1.0e-3);
     u.SlabLossKm = static_cast<float>(fallKmPerMy * scene.Time.StepMy());

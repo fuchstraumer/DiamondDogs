@@ -266,6 +266,8 @@ namespace
             CreateAndSupplyBufferBytes(resources, graph, CellPosKey, std::as_bytes(std::span{ mesh.CellPos }), "Sphere.CellPos", bufs.CellPos) &&
             CreateAndSupplyBufferBytes(resources, graph, CellEdgesKey, std::as_bytes(std::span{ mesh.CellEdges }), "Sphere.CellEdges", bufs.CellEdges) &&
             CreateAndSupplyBufferBytes(resources, graph, EdgeCellsKey, std::as_bytes(std::span{ mesh.EdgeCells }), "Sphere.EdgeCells", bufs.EdgeCells) &&
+            CreateAndSupplyBufferBytes(resources, graph, CornerCellsKey, std::as_bytes(std::span{ mesh.CornerCells }), "Sphere.CornerCells", bufs.CornerCells) &&
+            CreateAndSupplyBufferBytes(resources, graph, CellCornersKey, std::as_bytes(std::span{ mesh.CellCorners }), "Sphere.CellCorners", bufs.CellCorners) &&
             CreateAndSupplyBufferBytes(resources, graph, EdgeNormalLenKey, std::as_bytes(std::span{ mesh.EdgeNormalLen }), "Sphere.EdgeNormalLen", bufs.EdgeNormalLen) &&
             CreateAndSupplyBufferBytes(resources, graph, EdgeMidDistKey, std::as_bytes(std::span{ mesh.EdgeMidDist }), "Sphere.EdgeMidDist", bufs.EdgeMidDist) &&
             CreateAndSupplyBufferBytes(resources, graph, CellNbrsKey, std::as_bytes(std::span{ mesh.CellNbrs }), "Sphere.CellNbrs", bufs.CellNbrs) &&
@@ -618,6 +620,7 @@ namespace
     std::vector<float> stepTimeMy;
     std::vector<float> ptInitResidPerStep;
     std::vector<float> ptFinalResidPerStep;
+    std::vector<std::array<double, 5>> powersPerStep;
     stepTimeMy.reserve(static_cast<size_t>(scene.Time.StepCount()) + 1u);
     ptInitResidPerStep.reserve(static_cast<size_t>(scene.Time.StepCount()) + 1u);
     ptFinalResidPerStep.reserve(static_cast<size_t>(scene.Time.StepCount()) + 1u);
@@ -856,6 +859,7 @@ namespace
         stepTimeMy.push_back(static_cast<float>(tMy));
         ptInitResidPerStep.push_back(static_cast<float>(initResid));
         ptFinalResidPerStep.push_back(static_cast<float>(relResid));
+        powersPerStep.push_back(solverStats.Powers);
         maxRelResid = std::max(maxRelResid, relResid);
 
         // Input of the solver prototype: the mesh, the inputs of the solve and the velocity of one step.
@@ -1559,6 +1563,7 @@ namespace
         out_result.StepTimeMy = std::move(stepTimeMy);
         out_result.PtInitResidPerStep = std::move(ptInitResidPerStep);
         out_result.PtFinalResidPerStep = std::move(ptFinalResidPerStep);
+        out_result.PowersPerStep = std::move(powersPerStep);
         out_result.CapturedTimes = std::move(capturedTimes);
         out_result.CapturedSeaLevels = std::move(capturedSeaLevels);
         out_result.RawTimes = std::move(rawTimes);
@@ -1798,12 +1803,13 @@ namespace
             std::ofstream summaryFile(options.OutDir / "summary.json", std::ios::binary);
             summaryFile.write(json.data(), static_cast<std::streamsize>(json.size()));
 
-            std::string csv = "step,t_my,iters,init_resid,final_resid\n";
+            std::string csv = "step,t_my,iters,init_resid,final_resid,push_power,drag_power,sheet_power,strain_power,mantle_power\n";
 
             for (size_t i = 0u; i < result.PtItersPerStep.size(); ++i)
             {
-                csv += std::format("{},{:.4f},{},{:.4e},{:.4e}\n", static_cast<size_t>(result.FirstStep) + i, result.StepTimeMy[i], result.PtItersPerStep[i],
-                                   result.PtInitResidPerStep[i], result.PtFinalResidPerStep[i]);
+                const std::array<double, 5>& powers = result.PowersPerStep[i];
+                csv += std::format("{},{:.4f},{},{:.4e},{:.4e},{:.6e},{:.6e},{:.6e},{:.6e},{:.6e}\n", static_cast<size_t>(result.FirstStep) + i, result.StepTimeMy[i], result.PtItersPerStep[i],
+                                   result.PtInitResidPerStep[i], result.PtFinalResidPerStep[i], powers[0], powers[1], powers[2], powers[3], powers[4]);
             }
 
             std::ofstream stepsFile(options.OutDir / "solver_steps.csv", std::ios::binary);
@@ -1912,6 +1918,8 @@ namespace
         WaitAndDestroy(resources, bufs.EdgeMidDist);
         WaitAndDestroy(resources, bufs.EdgeNormalLen);
         WaitAndDestroy(resources, bufs.EdgeCells);
+        WaitAndDestroy(resources, bufs.CornerCells);
+        WaitAndDestroy(resources, bufs.CellCorners);
         WaitAndDestroy(resources, bufs.CellEdges);
         WaitAndDestroy(resources, bufs.CellPos);
         WaitAndDestroy(resources, bufs.Params);

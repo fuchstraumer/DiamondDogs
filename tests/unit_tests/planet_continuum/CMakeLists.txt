@@ -3,6 +3,7 @@ set(PLANET_CONTINUUM_TEST_SOURCES
     test_cell_split.cpp
     test_checkpoint.cpp
     test_controls.cpp
+    test_corners.cpp
     test_flood.cpp
     test_lava.cpp
     test_mantle_schedule.cpp

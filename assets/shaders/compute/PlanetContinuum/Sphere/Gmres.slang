@@ -21,13 +21,14 @@ internal static const uint k_GmresForceSq = 4u;
 internal static const uint k_GmresTarget = 5u;
 internal static const uint k_GmresInvLength = 6u;   // of the direction to come
 internal static const uint k_GmresRounding = 7u;    // the residual that rounding alone makes
-internal static const uint k_GmresFirst = 8u;       // products of the first orthogonalization
-internal static const uint k_GmresSecond = 28u;     // of the second
-internal static const uint k_GmresRhs = 48u;
-internal static const uint k_GmresCos = 65u;
-internal static const uint k_GmresSin = 81u;
-internal static const uint k_GmresY = 97u;
-internal static const uint k_GmresTriangle = 113u;  // 16 x 16, column after column
+internal static const uint k_GmresPower = 8u;       // powers: of all pushes, the drag, the forces in the sheet, its strain, the mantle's push
+internal static const uint k_GmresFirst = 16u;      // products of the first orthogonalization
+internal static const uint k_GmresSecond = 36u;     // of the second
+internal static const uint k_GmresRhs = 56u;
+internal static const uint k_GmresCos = 73u;
+internal static const uint k_GmresSin = 89u;
+internal static const uint k_GmresY = 105u;
+internal static const uint k_GmresTriangle = 121u;  // 16 x 16, column after column
 internal static const uint k_GmresLengthSlot = 16u; // in the second products: the squared length
 internal static const float k_HalfUlp = 5.96e-8f;   // the relative rounding of a 32-bit float
 
@@ -122,7 +123,8 @@ internal GmresSums GmresSumPartials(uint partial_count, uint gtid)
 }
 
 // W = b - A x, and the partial sums of (b, b), (W, W) and the square of the part of W that rounding can make: x is known
-// to half an ulp, and the diagonal of A turns that into force
+// to half an ulp, and the diagonal of A turns that into force. Also the power of each force: what the forces in the sheet
+// take from the flow must be what its strain turns into heat (CornerPowerCS).
 [shader("compute")]
 [numthreads(256, 1, 1)]
 void GmresStartCS(uint3 tid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID, uint3 gid : SV_GroupID)
@@ -133,11 +135,16 @@ void GmresStartCS(uint3 tid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID
     if (idx < Uniforms.CellCount && CellCoeffIn[idx].x > 0.0f)
     {
         const float3 force = CellForceIn[idx].xyz;
-        const float2 w = ToFrame(CellPosIn[idx].xyz, force - OperatorAt(idx));
+        const float3 applied = OperatorAt(idx);
+        const float2 w = ToFrame(CellPosIn[idx].xyz, force - applied);
         GmresWOut[idx] = w;
         const float4 diagonal = abs(GalBlocksIn[GalRowStartIn[idx]]);
         const float rounding = k_HalfUlp * max(diagonal.x, diagonal.w) * length(OpXIn[idx].xyz);
         sums.Part[0] = float4(SolverDot3(force, force), SolverDot2(w, w), rounding * rounding, 0.0f);
+        const float3 velocity = OpXIn[idx].xyz;
+        const float drag = CellCoeffIn[idx].y * SolverDot3(velocity, velocity);
+        sums.Part[1] = float4(SolverDot3(force, velocity), drag, SolverDot3(applied, velocity) - drag, CornerPowerOf(idx));
+        sums.Part[2].x = CellCoeffIn[idx].y * SolverDot3(DriveIn[idx].xyz, velocity);
     }
 
     GmresWritePartials(sums, gtid.x, gid.x);
@@ -147,7 +154,8 @@ void GmresStartCS(uint3 tid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID
 [numthreads(256, 1, 1)]
 void GmresStartFinishCS(uint3 gtid : SV_GroupThreadID, uniform uint partialCount, uniform float tolerance)
 {
-    const float4 total = GmresSumPartials(partialCount, gtid.x).Part[0];
+    const GmresSums sums = GmresSumPartials(partialCount, gtid.x);
+    const float4 total = sums.Part[0];
 
     if (gtid.x == 0u)
     {
@@ -162,6 +170,14 @@ void GmresStartFinishCS(uint3 gtid : SV_GroupThreadID, uniform uint partialCount
         GmresScalars[k_GmresInvLength] = 1.0f / max(residual, k_TinyEps);
         GmresScalars[k_GmresRounding] = sqrt(total.z);
         GmresScalars[k_GmresRhs] = residual;
+
+        [unroll]
+        for (uint p = 0u; p < 4u; ++p)
+        {
+            GmresScalars[k_GmresPower + p] = sums.Part[1][p];
+        }
+
+        GmresScalars[k_GmresPower + 4u] = sums.Part[2].x;
     }
 }
 

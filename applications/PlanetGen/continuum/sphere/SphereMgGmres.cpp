@@ -34,7 +34,7 @@ namespace
     bool SolveVelocity(const GmresCalls& calls, int32_t expected_steps, GmresStats& out_stats)
     {
         std::array<float, k_GmresStateCount> state{};
-        out_stats = GmresStats{ .Steps = 0, .InitRelResidual = 0.0, .TrueRelResidual = 1.0, .AllowedRelResidual = 0.0 };
+        out_stats = GmresStats{ .Steps = 0, .InitRelResidual = 0.0, .TrueRelResidual = 1.0, .AllowedRelResidual = 0.0, .Powers = {} };
 
         if (!calls.TickGroup(calls.UserData, GmresStartGroup) || (calls.OnStep != nullptr && !calls.OnStep(calls.UserData, 0)))
         {
@@ -66,6 +66,7 @@ namespace
             out_stats.InitRelResidual = isFirstRound ? before : out_stats.InitRelResidual;
             out_stats.TrueRelResidual = residual;
             out_stats.AllowedRelResidual = AllowedResidual(state);
+            std::ranges::copy(std::span{ state }.subspan(k_GmresSlotPower, out_stats.Powers.size()), out_stats.Powers.begin());
             firstBatch = StepsToSend(before, residual, k_GmresSize);
 
             // also true when the residual is not a number: the caller then stops the run
@@ -218,9 +219,28 @@ namespace
     {
         loom::PassGroupScope scope = ctx.Seq.OpenGroup(GmresStartGroup);
         ctx.SetLevel(0);
-        AddTractionsOf(ctx, ctx.RuntimePassKey("Sphere.GmresStartGrad"), ctx.RuntimePassKey("Sphere.GmresStartTraction"), VelKey);
+        AddForcesOf(ctx, ctx.RuntimePassKey("Sphere.GmresStartGrad"), ctx.RuntimePassKey("Sphere.GmresStartTraction"), VelKey);
 
         const int32_t cells = ctx.Cfg.CellCount;
+
+        if (ctx.Cfg.Sheet == SheetKind::Corners)
+        {
+            // not for the operator: PostSolveStrainCS reads the gradient of the last velocity
+            ctx.Seq.AddDispatch(ctx.RuntimePassKey("Sphere.GmresStartGrad"), k_Trigger, k_Queue, [cells](loom::DispatchBuilder& pass)
+            {
+                EmitPtCellGrad(pass, cells, VelKey);
+            });
+        }
+
+        const int32_t corners = ctx.Cfg.CornerCount;
+        const auto power = [corners](loom::DispatchBuilder& pass)
+        {
+            pass.Shader("ContinuumSphere", "CornerPowerCS");
+            pass.BindByName(sc::CornerPowerCS::Bindings);
+            pass.Bind("VelIn", VelKey);
+            pass.DispatchThreads(corners, 1, 1);
+        };
+        ctx.Seq.AddDispatch(ctx.RuntimePassKey("Sphere.GmresStartPower"), k_Trigger, k_Queue, power);
         const auto start = [cells](loom::DispatchBuilder& pass)
         {
             pass.Shader("ContinuumSphere", "GmresStartCS");
@@ -257,7 +277,7 @@ namespace
 
         const int32_t cells = ctx.Cfg.CellCount;
         AddSphereDispatch(ctx.Seq, ctx.RuntimePassKey("Sphere.GmresToSpace"), "GmresToSpaceCS", sc::GmresToSpaceCS::Bindings, cells);
-        AddTractionsOf(ctx, ctx.RuntimePassKey("Sphere.GmresGrad"), ctx.RuntimePassKey("Sphere.GmresTraction"), GmresStep3Key);
+        AddForcesOf(ctx, ctx.RuntimePassKey("Sphere.GmresGrad"), ctx.RuntimePassKey("Sphere.GmresTraction"), GmresStep3Key);
         const auto apply = [cells](loom::DispatchBuilder& pass)
         {
             pass.Shader("ContinuumSphere", "GmresApplyCS");
