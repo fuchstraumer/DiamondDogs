@@ -34,13 +34,13 @@ Older checkpoints are in `docs/planetgen-agent-opus-log.md`, newest first. Searc
 ### START HERE: step B, fast, second half (2027-01-01, 14:20)
 
 - **Steps:** A (stable) is done and accepted. B (fast) is half done; then the last check, C lock, D tidy, E erosion (`docs/planetgen-finish-line.md`, top).
-- **Done in B:** card C-PERF-05. Order 8, seed 606: 22.6 to 18.8 ms per step. `bin/fast4` = the tree: 75 unit, 41/41 physics, no validation messages, 16 random planets at order 7 start without a stop. **Not checked:** MSVC with the land bits and the readback, whole histories.
+- **Done in B:** card C-PERF-05. Order 8, seed 606: 22.6 to 18.8 ms per step. `bin/fast4` = the tree: 75 unit, 41/41 physics, no validation messages, 16 random planets at order 7 start without a stop. **Not checked:** whole histories, order 9.
 - **Her bar for B:** no intentional change of the model. Rounding may change; prove that it is rounding (`tools/nudge.py`, `same2.py`).
 - **Her rule:** sampling and timelines (uProf, Nsight), no stopwatches in the code. The Profile build works again (basis wrote one `basisu.exe` for three configurations).
-- **Next, her idea first:** `SurfaceReadback::Collect`: ask for all maps at once, then copy each field as its map is ready, and no wait for the unmaps. Checked in RhiResources: a readback unmap only flushes and lowers a count, and a dropped future is safe; one worker takes the calls in order.
-- **Then, in this order:** (1) the same batch for the uploads in `ApplySurfaceResult` (GPU waits about 1.5 ms per update); (2) a snapshot on the GPU before the copies, so that the GPU does not wait at all; (3) the small levels of the V-cycle: about 530 dispatches per step under 20 us, 3 ms at 8 to 19 % SM throughput, maybe several levels in one dispatch; (4) memory traffic of the big sweeps (4.5 ms).
+- **Done after that (15:10), not staged:** readback and upload buffers stay mapped (`MappedBuffer`), stage 1 of the RhiResources follow-up. `bin/fast5` = the tree: same bits, 75 unit, 41/41 physics, validation clean, MSVC checked. Loop time does not move (18.3 both). It needs her staged RhiResources change. Erosion and climate (stages 2 and 3) are not done: erosion is parked, climate is Neon's.
+- **Next, my pick, waits for her word:** (1) small levels of the V-cycle, 566 dispatches under 30 us, 4.0 ms per step; (2) the side thread (71 of 88 ms per update, `FloodLand` and `SolveRivers` first), or a faster GPU gains nothing below 15 ms; (3) big sweeps, 7 ms; (4) snapshot and second upload buffers, at most 0.55 ms per step.
 - **After B:** whole histories with random controls, 12 at order 7 and 2 at order 8, about 20 minutes (ask first).
-- **Tools:** `loop606.py <bins>` (ms per step; first run of a new program is cold), `runs/stable/solo.py`, `trace606.py <bin> <label>` then `scripts.profiler.action_profile`, `trace_step.py`, `trace_bubble.py`, `side_folded.py`, `nsys606.py` (she starts it with `sudo`), `nsys_update.py`.
+- **Tools:** `loop606.py <bins>` (ms per step; first run of a new program is cold), `runs/stable/solo.py`, `trace606.py <bin> <label>` then `scripts.profiler.action_profile`, `trace_step.py`, `trace_bubble.py`, `side_folded.py`, `nsys606.py` (she starts it with `sudo`), `nsys_update.py`, `nsys_side.py` (waits for the side thread).
 - Small test runs of today are in `runs/stable`, `runs/perf`, `runs/nsys`: delete after her yes.
 
 ### Before: tectonics look is closed, stability next (2027-01-01, 13:25)

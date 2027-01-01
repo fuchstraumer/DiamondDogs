@@ -27,7 +27,7 @@ SurfaceReadback::~SurfaceReadback()
 {
     for (const Field& field : copies)
     {
-        WaitAndDestroy(resources, field.Staging);
+        WaitAndDestroy(resources, field.Staging.Handle);
     }
 }
 
@@ -58,16 +58,13 @@ bool SurfaceReadback::CopyOnGpu(const loom::Graph& graph, bool is_slow, bool wan
 
         if (field.IsCopied)
         {
-            replies.push_back(resources.CopyBufferContents(field.Source, field.Staging, std::span{ &afterGraph, 1u }));
+            replies.push_back(resources.CopyBufferContents(field.Source,
+                                                           field.Staging.Handle,
+                                                           std::span{ &afterGraph, 1u }));
         }
     }
 
-    bool allDone = true;
-
-    for (rhi::OperationFuture& reply : replies)
-    {
-        allDone = resources.Wait(reply, k_TimeoutNs) == rhi::FutureState::Complete && allDone;
-    }
+    const bool allDone = resources.WaitAll(replies, k_TimeoutNs) == rhi::FutureState::Complete;
 
     if (!allDone)
     {
@@ -77,34 +74,15 @@ bool SurfaceReadback::CopyOnGpu(const loom::Graph& graph, bool is_slow, bool wan
     return allDone;
 }
 
-bool SurfaceReadback::Collect()
+void SurfaceReadback::Collect() noexcept
 {
     for (const Field& field : copies)
     {
-        if (!field.IsCopied)
+        if (field.IsCopied)
         {
-            continue;
-        }
-
-        const size_t bytes = field.Values->size() * sizeof(float);
-        rhi::ResourceFuture<void*> mapReply = resources.MapBuffer(field.Staging, bytes, 0u);
-
-        if (resources.Wait(mapReply, k_TimeoutNs) != rhi::FutureState::Complete)
-        {
-            std::println(stderr, "PlanetContinuumSphere: the map of a surface field failed");
-            return false;
-        }
-
-        std::memcpy(field.Values->data(), mapReply.Get(), bytes);
-        rhi::OperationFuture unmapReply = resources.UnmapBuffer(field.Staging, bytes, 0u);
-
-        if (resources.Wait(unmapReply, k_TimeoutNs) != rhi::FutureState::Complete)
-        {
-            return false;
+            std::memcpy(field.Values->data(), field.Staging.Bytes, field.Values->size() * sizeof(float));
         }
     }
-
-    return true;
 }
 
 bool SurfaceReadback::add(GraphicsResource source, std::string_view name, Need when, std::vector<float>& values)

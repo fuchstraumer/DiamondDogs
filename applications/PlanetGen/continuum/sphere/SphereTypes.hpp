@@ -10,6 +10,7 @@
 #include "Timeline.hpp"
 #include "math/MathDouble.hpp"
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <string>
@@ -343,6 +344,14 @@ namespace continuum::sphere
         loom::ResourceKey<loom::Buffer> RestrictList;
     };
 
+    // A buffer that stays mapped until it is destroyed. Read from the pointer of a readback buffer, and only write to that
+    // of an upload buffer: its memory is slow to read.
+    struct MappedBuffer
+    {
+        GraphicsResource Handle;
+        std::byte* Bytes;
+    };
+
     struct SimBuffers
     {
         GraphicsResource Params;
@@ -362,36 +371,36 @@ namespace continuum::sphere
         GraphicsResource CrustHeat;
         GraphicsResource Mafic;
         GraphicsResource Lip;
-        GraphicsResource LipDeposit;
+        MappedBuffer LipDeposit;
         GraphicsResource BasinFill;
-        GraphicsResource SeaState;
-        GraphicsResource BasinTarget;
-        GraphicsResource RiverWear;
-        GraphicsResource VolcanoLava;
-        GraphicsResource PlateTurn;
-        GraphicsResource WaveWear;
-        GraphicsResource MudShare;
-        GraphicsResource SeaMudSource;
+        MappedBuffer SeaState;
+        MappedBuffer BasinTarget;
+        MappedBuffer RiverWear;
+        MappedBuffer VolcanoLava;
+        MappedBuffer PlateTurn;
+        MappedBuffer WaveWear;
+        MappedBuffer MudShare;
+        MappedBuffer SeaMudSource;
         GraphicsResource SeaMud;
-        GraphicsResource Rain;
+        MappedBuffer Rain;
         GraphicsResource Arc;
         GraphicsResource TerraneSeed;
-        GraphicsResource ConnectedOcean;
+        MappedBuffer ConnectedOcean;
         GraphicsResource Edot;
         GraphicsResource OceanState;
         GraphicsResource Slab;
         GraphicsResource OceanElev;
         GraphicsResource ArcBudget;
-        GraphicsResource ArcBudgetReadback;
+        MappedBuffer ArcBudgetReadback;
         GraphicsResource FlexureOffset;
         GraphicsResource DynamicTopo;
         GraphicsResource DriveA;
         GraphicsResource DriveB;
         GraphicsResource Drive;
         GraphicsResource FloorFlow;
-        GraphicsResource MantleSources;
+        MappedBuffer MantleSources;
         GraphicsResource Vel;
-        GraphicsResource CellReadback;
+        MappedBuffer CellReadback;
         GraphicsResource MarkerPool;
         GraphicsResource MarkerPageTable;
         GraphicsResource MarkerTileCount;
@@ -400,14 +409,14 @@ namespace continuum::sphere
         GraphicsResource FoldField;
         GraphicsResource MarkerHistory;
         GraphicsResource VolcHistory;
-        GraphicsResource VolcHistoryReadback;
+        MappedBuffer VolcHistoryReadback;
         GraphicsResource TectHistory;
-        GraphicsResource TectHistoryReadback;
+        MappedBuffer TectHistoryReadback;
         GraphicsResource RockTimes;
-        GraphicsResource RockTimesReadback;
-        GraphicsResource MarkerAllocReadback;
-        GraphicsResource RockFamilyReadback;
-        GraphicsResource FoldFieldReadback;
+        MappedBuffer RockTimesReadback;
+        MappedBuffer MarkerAllocReadback;
+        MappedBuffer RockFamilyReadback;
+        MappedBuffer FoldFieldReadback;
     };
 
     // Shelf measure of one capture: crust below sea level and above the ocean floor
@@ -458,9 +467,9 @@ namespace continuum::sphere
         std::vector<StateBuffer> State;
         std::vector<GraphicsResource> MgImports;
         GraphicsResource GmresScalars;
-        GraphicsResource GmresScalarsReadback;
+        MappedBuffer GmresScalarsReadback;
         std::vector<DumpBuffer> DumpBuffers;
-        GraphicsResource DumpReadback;
+        MappedBuffer DumpReadback;
     };
 
     struct RunResult

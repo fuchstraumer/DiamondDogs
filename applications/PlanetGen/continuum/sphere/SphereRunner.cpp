@@ -75,19 +75,20 @@ namespace
         bool DumpGroups;
     };
 
+    GraphicsResource HandleOf(GraphicsResource buffer) noexcept;
+    GraphicsResource HandleOf(const MappedBuffer& buffer) noexcept;
     bool TickSolverGroup(void* user_data, loom::PassGroupKey group);
     bool ReadSolverScalars(void* user_data, std::span<float> dst);
     bool DumpSolverStep(void* user_data, int32_t step);
 
     // All that SolveSurface needs, and with is_slow all that the slow processes need
     // Gives the result of a slow update to the GPU. The side thread must be idle.
-    [[nodiscard]] bool ApplySurfaceResult(ResourceContext& resources,
-                                          const SimBuffers& bufs,
-                                          const SphereMeshData& mesh,
-                                          const RunOptions& options,
-                                          size_t source_slots,
-                                          HostRunState& io_host,
-                                          std::vector<float>& io_records);
+    void ApplySurfaceResult(const SimBuffers& bufs,
+                            const SphereMeshData& mesh,
+                            const RunOptions& options,
+                            size_t source_slots,
+                            HostRunState& io_host,
+                            std::vector<float>& io_records);
 
     double MantleEnvelopeHost(const MantleSourceSpec& spec, double time_my) noexcept;
 }
@@ -159,103 +160,103 @@ namespace
             listAsState(key, at_start.size(), out_handle);
             return made;
         };
-        const auto createHostState = [&](BufferKey key, std::span<const std::byte> at_start, GraphicsResource& out_handle)
+        const auto createHostState = [&](BufferKey key, std::span<const std::byte> at_start, MappedBuffer& out_buffer)
         {
             const StartBytes bytes = savedOr(key, at_start);
             const bool made = bytes.has_value()
-                && CreateAndSupplyHostWriteBufferBytes(resources, graph, key, *bytes, key.Name, out_handle);
-            listAsState(key, at_start.size(), out_handle);
+                && CreateAndSupplyHostWriteBufferBytes(resources, graph, key, *bytes, key.Name, out_buffer);
+            listAsState(key, at_start.size(), out_buffer.Handle);
             return made;
         };
         // Without river wear it stays zero and is no state, so that checkpoints do not need it.
-        const auto createRiverWear = [&](GraphicsResource& out_handle)
+        const auto createRiverWear = [&](MappedBuffer& out_buffer)
         {
             const std::span<const std::byte> none = std::as_bytes(std::span{ zeroCells });
             return HasRivers(options)
-                ? createHostState(RiverWearKey, none, out_handle)
-                : CreateAndSupplyHostWriteBufferBytes(resources, graph, RiverWearKey, none, RiverWearKey.Name, out_handle);
+                ? createHostState(RiverWearKey, none, out_buffer)
+                : CreateAndSupplyHostWriteBufferBytes(resources, graph, RiverWearKey, none, RiverWearKey.Name, out_buffer);
         };
         // Only separate volcanoes need these between two steps. A checkpoint from before them starts them with zeros.
-        const auto createVolcanoState = [&](BufferKey key, decltype(&CreateAndSupplyBufferBytes) create, GraphicsResource& out_handle)
+        const auto createVolcanoState = [&](BufferKey key, const auto& create, auto& out_buffer)
         {
             const std::span<const std::byte> none = std::as_bytes(std::span{ zeroCellVec4 });
             const bool isSaved = HasVolcanoes(options) && checkpoint != nullptr && checkpoint->Block(key.Name).has_value();
             const StartBytes bytes = isSaved ? saved(key, none.size()) : StartBytes{ none };
-            const bool made = bytes.has_value() && create(resources, graph, key, *bytes, key.Name, out_handle);
+            const bool made = bytes.has_value() && create(resources, graph, key, *bytes, key.Name, out_buffer);
 
             if (HasVolcanoes(options))
             {
-                listAsState(key, none.size(), out_handle);
+                listAsState(key, none.size(), HandleOf(out_buffer));
             }
 
             return made;
         };
-        const auto createWaveWear = [&](GraphicsResource& out_handle)
+        const auto createWaveWear = [&](MappedBuffer& out_buffer)
         {
             const std::span<const std::byte> none = std::as_bytes(std::span{ zeroCells });
             const bool isSaved = HasWaves(options) && checkpoint != nullptr && checkpoint->Block(WaveWearKey.Name).has_value();
             const StartBytes bytes = isSaved ? saved(WaveWearKey, none.size()) : StartBytes{ none };
             const bool made = bytes.has_value()
-                && CreateAndSupplyHostWriteBufferBytes(resources, graph, WaveWearKey, *bytes, WaveWearKey.Name, out_handle);
+                && CreateAndSupplyHostWriteBufferBytes(resources, graph, WaveWearKey, *bytes, WaveWearKey.Name, out_buffer);
 
             if (HasWaves(options))
             {
-                listAsState(WaveWearKey, none.size(), out_handle);
+                listAsState(WaveWearKey, none.size(), out_buffer.Handle);
             }
 
             return made;
         };
         // A checkpoint from before mud stayed at home starts like a new run.
-        const auto createMudShare = [&](GraphicsResource& out_handle)
+        const auto createMudShare = [&](MappedBuffer& out_buffer)
         {
             const std::vector<float> evenShares(static_cast<size_t>(mesh.CellCount), k_MostMudShare);
             const std::span<const std::byte> atStart = std::as_bytes(std::span{ evenShares });
             const bool isSaved = checkpoint != nullptr && checkpoint->Block(MudShareKey.Name).has_value();
             const StartBytes bytes = isSaved ? saved(MudShareKey, atStart.size()) : StartBytes{ atStart };
             const bool made = bytes.has_value()
-                && CreateAndSupplyHostWriteBufferBytes(resources, graph, MudShareKey, *bytes, MudShareKey.Name, out_handle);
-            listAsState(MudShareKey, atStart.size(), out_handle);
+                && CreateAndSupplyHostWriteBufferBytes(resources, graph, MudShareKey, *bytes, MudShareKey.Name, out_buffer);
+            listAsState(MudShareKey, atStart.size(), out_buffer.Handle);
             return made;
         };
         // A checkpoint from before the sea floor carried mud starts without it.
-        const auto createSeaMud = [&](const auto& create, const BufferKey& key, GraphicsResource& out_handle)
+        const auto createSeaMud = [&](const auto& create, const BufferKey& key, auto& out_buffer)
         {
             const std::span<const std::byte> none = std::as_bytes(std::span{ zeroCells });
             const bool isSaved = checkpoint != nullptr && checkpoint->Block(key.Name).has_value();
             const StartBytes bytes = isSaved ? saved(key, none.size()) : StartBytes{ none };
             const bool made = bytes.has_value()
-                && create(resources, graph, key, *bytes, key.Name, out_handle);
-            listAsState(key, none.size(), out_handle);
+                && create(resources, graph, key, *bytes, key.Name, out_buffer);
+            listAsState(key, none.size(), HandleOf(out_buffer));
             return made;
         };
-        const auto createPlateTurn = [&](GraphicsResource& out_handle)
+        const auto createPlateTurn = [&](MappedBuffer& out_buffer)
         {
             const std::vector<float> noTurns(k_PlateTurnCells * 4u, 0.0f);
             const std::span<const std::byte> none = std::as_bytes(std::span{ noTurns });
             const bool isSaved = HasPlateDrift(options) && checkpoint != nullptr && checkpoint->Block(PlateTurnKey.Name).has_value();
             const StartBytes bytes = isSaved ? saved(PlateTurnKey, none.size()) : StartBytes{ none };
             const bool made = bytes.has_value()
-                && CreateAndSupplyHostWriteBufferBytes(resources, graph, PlateTurnKey, *bytes, PlateTurnKey.Name, out_handle);
+                && CreateAndSupplyHostWriteBufferBytes(resources, graph, PlateTurnKey, *bytes, PlateTurnKey.Name, out_buffer);
 
             if (HasPlateDrift(options))
             {
-                listAsState(PlateTurnKey, none.size(), out_handle);
+                listAsState(PlateTurnKey, none.size(), out_buffer.Handle);
             }
 
             return made;
         };
-        const auto createRain = [&](GraphicsResource& out_handle)
+        const auto createRain = [&](MappedBuffer& out_buffer)
         {
             const RainField even = MakeRainField(mesh.Order, k_RainOrder);
             const std::span<const std::byte> atStart = std::as_bytes(std::span{ even.Share });
             const bool isSaved = HasRain(options) && checkpoint != nullptr && checkpoint->Block(RainKey.Name).has_value();
             const StartBytes bytes = isSaved ? saved(RainKey, atStart.size()) : StartBytes{ atStart };
             const bool made = bytes.has_value()
-                && CreateAndSupplyHostWriteBufferBytes(resources, graph, RainKey, *bytes, RainKey.Name, out_handle);
+                && CreateAndSupplyHostWriteBufferBytes(resources, graph, RainKey, *bytes, RainKey.Name, out_buffer);
 
             if (HasRain(options))
             {
-                listAsState(RainKey, atStart.size(), out_handle);
+                listAsState(RainKey, atStart.size(), out_buffer.Handle);
             }
 
             return made;
@@ -515,7 +516,7 @@ namespace
     static bool DumpGraphBuffers(ResourceContext& resources,
                           const loom::Graph& graph,
                           std::span<const DumpBuffer> buffers,
-                          GraphicsResource staging,
+                          const MappedBuffer& staging,
                           const std::filesystem::path& dir)
     {
         std::error_code ec;
@@ -603,16 +604,8 @@ namespace
         return false;
     }
 
-    // The side thread writes it, and this one reads it after the side thread is idle.
-    bool surfaceWasRead = true;
     // Owns `surfaceReadback`, `surface` and the parts of `host` that the slow processes change while it works. The last one here, so that it ends first.
     SideThread sideThread{};
-    const auto waitForSideThread = [&sideThread, &surfaceWasRead]
-    {
-        sideThread.WaitUntilIdle();
-        return surfaceWasRead;
-    };
-
     std::vector<float> scratchRockFamily(static_cast<size_t>(mesh.CellCount) * static_cast<size_t>(k_MarkerFamilyCount), 0.0f);
     std::vector<float> scratchFoldField(static_cast<size_t>(mesh.CellCount) * 4u, 0.0f);
     std::vector<float> lipFootprintKm(static_cast<size_t>(mesh.CellCount), 0.0f);
@@ -831,11 +824,7 @@ namespace
 
         if (checkpointDue && step != firstStep)
         {
-            if (!waitForSideThread())
-            {
-                return false;
-            }
-
+            sideThread.WaitUntilIdle();
             host.DesertMy.assign_range(desertClock.MyByTerrane());
 
             if (!SaveCheckpoint(resources, *graph, sim, mesh, time, startHash, host, options.OutDir, StorageOfFiles(options)))
@@ -953,7 +942,9 @@ namespace
                 }
             }
 
-            if (!waitForSideThread() || !surfaceReadback.CopyOnGpu(*graph, slowProcessesDue, moment.WantsRifts))
+            sideThread.WaitUntilIdle();
+
+            if (!surfaceReadback.CopyOnGpu(*graph, slowProcessesDue, moment.WantsRifts))
             {
                 return false;
             }
@@ -970,45 +961,32 @@ namespace
             // The first update of a run has no result before it, and its own cannot wait.
             const bool actsAtOnce = options.SurfaceDelay == 0 || !host.Pending.IsThere;
 
-            if (host.Pending.IsThere && !ApplySurfaceResult(resources, bufs, mesh, options, sourceSlots, host, liveRecords))
+            if (host.Pending.IsThere)
             {
-                return false;
+                ApplySurfaceResult(bufs, mesh, options, sourceSlots, host, liveRecords);
             }
 
-            const auto runSlowProcesses = [&surface, &surfaceReadback, &surfaceWasRead, moment]
+            const auto runSlowProcesses = [&surface, &surfaceReadback, moment]
             {
-                surfaceWasRead = surfaceReadback.Collect();
-
-                if (surfaceWasRead)
-                {
-                    surface.RunSlowProcesses(moment);
-                }
+                surfaceReadback.Collect();
+                surface.RunSlowProcesses(moment);
             };
             sideThread.Start(runSlowProcesses);
 
             if (actsAtOnce)
             {
-                if (!waitForSideThread() || !ApplySurfaceResult(resources, bufs, mesh, options, sourceSlots, host, liveRecords))
-                {
-                    return false;
-                }
+                sideThread.WaitUntilIdle();
+                ApplySurfaceResult(bufs, mesh, options, sourceSlots, host, liveRecords);
             }
         }
 
         if (shouldCapture || isFinal)
         {
-            if (!waitForSideThread())
-            {
-                return false;
-            }
+            sideThread.WaitUntilIdle();
 
             if (!slowProcessesDue)
             {
-                if (!surfaceReadback.Collect())
-                {
-                    return false;
-                }
-
+                surfaceReadback.Collect();
                 surface.SolveSurface(moment);
             }
 
@@ -1019,11 +997,7 @@ namespace
                 scratchConnectedOceanF32[i] = (surface.Map.ConnectedOcean[i] != 0u) ? 1.0f : 0.0f;
             }
 
-            if (!UploadHostFloats(resources, bufs.ConnectedOcean, scratchConnectedOceanF32))
-            {
-                return false;
-            }
-
+            WriteUpload(bufs.ConnectedOcean, scratchConnectedOceanF32);
             capturedShelf.push_back(MeasureShelf(scratchCell, scratchElevation, surface.Map.ConnectedOcean, mesh, surface.Map.SeaLevelKm, tMy, surface.Map.Cfl));
         }
 
@@ -1186,7 +1160,7 @@ namespace
                     return false;
                 }
 
-                if (bufs.FoldFieldReadback)
+                if (bufs.FoldFieldReadback.Handle)
                 {
                     if (!ReadbackFloats(resources, *graph, bufs.Vel, bufs.FoldFieldReadback, scratchFoldField))
                     {
@@ -1489,11 +1463,12 @@ namespace
 
                     SurfaceReadback nowReadback{ resources };
 
-                    if (!nowReadback.Create(bufs, now) || !nowReadback.CopyOnGpu(*graph, true, true) || !nowReadback.Collect())
+                    if (!nowReadback.Create(bufs, now) || !nowReadback.CopyOnGpu(*graph, true, true))
                     {
                         return false;
                     }
 
+                    nowReadback.Collect();
                     ComputeElevationField(now.ThicknessKm,
                                           now.OceanElevKm,
                                           now.OceanState,
@@ -1505,12 +1480,7 @@ namespace
                     const double mostKm3 = spec.DepositKm3PerYr * k_YearsPerMy * effDurationMy
                         * spec.LipFactor * options.LipScale;
                     LayFloodLava(mesh, ground, spec.Start, FloodLavaVolumeKm3(spec.Start, mostKm3), lipFootprintKm);
-
-                    if (!UploadHostFloats(resources, bufs.LipDeposit, lipFootprintKm))
-                    {
-                        return false;
-                    }
-
+                    WriteUpload(bufs.LipDeposit, lipFootprintKm);
                     host.ActiveLipSource = s;
                 }
 
@@ -1919,19 +1889,19 @@ namespace
             WaitAndDestroy(resources, handle);
         }
 
-        WaitAndDestroy(resources, sim.GmresScalarsReadback);
-        WaitAndDestroy(resources, sim.DumpReadback);
+        WaitAndDestroy(resources, sim.GmresScalarsReadback.Handle);
+        WaitAndDestroy(resources, sim.DumpReadback.Handle);
         WaitAndDestroy(resources, sim.GmresScalars);
 
         SimBuffers& bufs = sim.Buffers;
-        WaitAndDestroy(resources, bufs.FoldFieldReadback);
-        WaitAndDestroy(resources, bufs.RockFamilyReadback);
-        WaitAndDestroy(resources, bufs.MarkerAllocReadback);
-        WaitAndDestroy(resources, bufs.TectHistoryReadback);
-        WaitAndDestroy(resources, bufs.RockTimesReadback);
+        WaitAndDestroy(resources, bufs.FoldFieldReadback.Handle);
+        WaitAndDestroy(resources, bufs.RockFamilyReadback.Handle);
+        WaitAndDestroy(resources, bufs.MarkerAllocReadback.Handle);
+        WaitAndDestroy(resources, bufs.TectHistoryReadback.Handle);
+        WaitAndDestroy(resources, bufs.RockTimesReadback.Handle);
         WaitAndDestroy(resources, bufs.TectHistory);
         WaitAndDestroy(resources, bufs.RockTimes);
-        WaitAndDestroy(resources, bufs.VolcHistoryReadback);
+        WaitAndDestroy(resources, bufs.VolcHistoryReadback.Handle);
         WaitAndDestroy(resources, bufs.VolcHistory);
         WaitAndDestroy(resources, bufs.MarkerHistory);
         WaitAndDestroy(resources, bufs.FoldField);
@@ -1940,36 +1910,36 @@ namespace
         WaitAndDestroy(resources, bufs.MarkerTileCount);
         WaitAndDestroy(resources, bufs.MarkerPageTable);
         WaitAndDestroy(resources, bufs.MarkerPool);
-        WaitAndDestroy(resources, bufs.CellReadback);
+        WaitAndDestroy(resources, bufs.CellReadback.Handle);
         WaitAndDestroy(resources, bufs.Vel);
-        WaitAndDestroy(resources, bufs.MantleSources);
+        WaitAndDestroy(resources, bufs.MantleSources.Handle);
         WaitAndDestroy(resources, bufs.Drive);
         WaitAndDestroy(resources, bufs.FloorFlow);
         WaitAndDestroy(resources, bufs.DriveB);
         WaitAndDestroy(resources, bufs.DriveA);
         WaitAndDestroy(resources, bufs.DynamicTopo);
         WaitAndDestroy(resources, bufs.FlexureOffset);
-        WaitAndDestroy(resources, bufs.ArcBudgetReadback);
+        WaitAndDestroy(resources, bufs.ArcBudgetReadback.Handle);
         WaitAndDestroy(resources, bufs.ArcBudget);
         WaitAndDestroy(resources, bufs.OceanElev);
         WaitAndDestroy(resources, bufs.Slab);
         WaitAndDestroy(resources, bufs.OceanState);
         WaitAndDestroy(resources, bufs.Edot);
-        WaitAndDestroy(resources, bufs.LipDeposit);
+        WaitAndDestroy(resources, bufs.LipDeposit.Handle);
         WaitAndDestroy(resources, bufs.BasinFill);
-        WaitAndDestroy(resources, bufs.SeaState);
-        WaitAndDestroy(resources, bufs.BasinTarget);
-        WaitAndDestroy(resources, bufs.RiverWear);
-        WaitAndDestroy(resources, bufs.VolcanoLava);
-        WaitAndDestroy(resources, bufs.PlateTurn);
-        WaitAndDestroy(resources, bufs.WaveWear);
-        WaitAndDestroy(resources, bufs.MudShare);
-        WaitAndDestroy(resources, bufs.SeaMudSource);
+        WaitAndDestroy(resources, bufs.SeaState.Handle);
+        WaitAndDestroy(resources, bufs.BasinTarget.Handle);
+        WaitAndDestroy(resources, bufs.RiverWear.Handle);
+        WaitAndDestroy(resources, bufs.VolcanoLava.Handle);
+        WaitAndDestroy(resources, bufs.PlateTurn.Handle);
+        WaitAndDestroy(resources, bufs.WaveWear.Handle);
+        WaitAndDestroy(resources, bufs.MudShare.Handle);
+        WaitAndDestroy(resources, bufs.SeaMudSource.Handle);
         WaitAndDestroy(resources, bufs.SeaMud);
-        WaitAndDestroy(resources, bufs.Rain);
+        WaitAndDestroy(resources, bufs.Rain.Handle);
         WaitAndDestroy(resources, bufs.Arc);
         WaitAndDestroy(resources, bufs.TerraneSeed);
-        WaitAndDestroy(resources, bufs.ConnectedOcean);
+        WaitAndDestroy(resources, bufs.ConnectedOcean.Handle);
         WaitAndDestroy(resources, bufs.Lip);
         WaitAndDestroy(resources, bufs.Damage);
         WaitAndDestroy(resources, bufs.CrustHeat);
@@ -1991,8 +1961,17 @@ namespace
 
 namespace
 {
-    bool ApplySurfaceResult(ResourceContext& resources,
-                            const SimBuffers& bufs,
+    GraphicsResource HandleOf(GraphicsResource buffer) noexcept
+    {
+        return buffer;
+    }
+
+    GraphicsResource HandleOf(const MappedBuffer& buffer) noexcept
+    {
+        return buffer.Handle;
+    }
+
+    void ApplySurfaceResult(const SimBuffers& bufs,
                             const SphereMeshData& mesh,
                             const RunOptions& options,
                             size_t source_slots,
@@ -2001,23 +1980,23 @@ namespace
     {
         SurfaceResult& result = io_host.Pending;
         // a run that goes on with other options can have a result without a process that is on now, or with one that is off
-        const auto upload = [&resources](bool is_on, GraphicsResource dst, std::span<const float> values)
+        const auto upload = [](bool is_on, const MappedBuffer& dst, std::span<const float> values)
         {
-            return !is_on || values.empty() || UploadHostFloats(resources, dst, values);
+            if (is_on && !values.empty())
+            {
+                WriteUpload(dst, values);
+            }
         };
 
-        if (!upload(HasVolcanoes(options), bufs.VolcanoLava, result.VolcanoLava)
-            || !upload(HasWaves(options), bufs.WaveWear, result.WaveWear)
-            || !upload(HasPlateDrift(options), bufs.PlateTurn, result.PlateTurn)
-            || !upload(HasRain(options), bufs.Rain, result.Rain)
-            || !upload(true, bufs.SeaState, result.SeaState)
-            || !upload(true, bufs.BasinTarget, result.BasinTarget)
-            || !upload(true, bufs.MudShare, result.MudShare)
-            || !upload(HasSeaMud(options), bufs.SeaMudSource, result.SeaMudSource)
-            || !upload(HasRivers(options), bufs.RiverWear, result.RiverWear))
-        {
-            return false;
-        }
+        upload(HasVolcanoes(options), bufs.VolcanoLava, result.VolcanoLava);
+        upload(HasWaves(options), bufs.WaveWear, result.WaveWear);
+        upload(HasPlateDrift(options), bufs.PlateTurn, result.PlateTurn);
+        upload(HasRain(options), bufs.Rain, result.Rain);
+        upload(true, bufs.SeaState, result.SeaState);
+        upload(true, bufs.BasinTarget, result.BasinTarget);
+        upload(true, bufs.MudShare, result.MudShare);
+        upload(HasSeaMud(options), bufs.SeaMudSource, result.SeaMudSource);
+        upload(HasRivers(options), bufs.RiverWear, result.RiverWear);
 
         if (result.RiftWasDropped)
         {
@@ -2027,7 +2006,7 @@ namespace
 
         if (result.NewSources.empty())
         {
-            return true;
+            return;
         }
 
         std::vector<MantleSourceSpec>& sources = io_host.LiveSources;
@@ -2038,7 +2017,7 @@ namespace
         std::cout << std::format("[heat rift] t={:.1f} My heat={:.2f} lat={:.1f} lon={:.1f} length={:.0f} km segments={} stiffness={:.2f}\n",
             ev.TimeMy, ev.HeatPeak, std::asin(ev.Center.z) * 180.0 / std::numbers::pi,
             std::atan2(ev.Center.y, ev.Center.x) * 180.0 / std::numbers::pi, ev.LengthKm, ev.Segments, ev.MeanStiffness);
-        return UploadHostFloats(resources, bufs.MantleSources, io_records);
+        WriteUpload(bufs.MantleSources, io_records);
     }
 
     double MantleEnvelopeHost(const MantleSourceSpec& spec, double time_my) noexcept

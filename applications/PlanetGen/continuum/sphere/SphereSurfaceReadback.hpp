@@ -20,7 +20,7 @@ namespace continuum::sphere
 struct SurfaceFields;
 
 /** Reads SurfaceFields from the GPU in two parts. The GPU waits only for the copies (CopyOnGpu). The memory copies into
- * the fields come later (Collect), on the thread that owns the fields then. */
+ * the fields come later (Collect), on the thread that owns the fields then. The staging buffers stay mapped. */
 class SurfaceReadback final
 {
 public:
@@ -34,7 +34,7 @@ public:
     /** Sends all copies at once and waits for them. After it, passes can write the sources again. */
     [[nodiscard]] bool CopyOnGpu(const loom::Graph& graph, bool is_slow, bool wants_rifts);
     /** Fills the fields from the last CopyOnGpu. */
-    [[nodiscard]] bool Collect();
+    void Collect() noexcept;
 
 private:
     enum class Need : uint8_t
@@ -48,7 +48,7 @@ private:
     struct Field
     {
         GraphicsResource Source;
-        GraphicsResource Staging;
+        MappedBuffer Staging;
         std::vector<float>* Values;
         Need When;
         bool IsCopied;

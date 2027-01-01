@@ -327,7 +327,7 @@ bool SaveCheckpoint(ResourceContext& resources,
         return false;
     }
 
-    GraphicsResource staging{};
+    MappedBuffer staging{};
 
     if (!CreateReadbackBuffer(resources, largest, "Sphere.CheckpointReadback", staging))
     {
@@ -346,7 +346,7 @@ bool SaveCheckpoint(ResourceContext& resources,
         std::ranges::copy(block.second, created->Block(block.first).begin());
     }
 
-    const bool destroyed = WaitAndDestroy(resources, staging);
+    const bool destroyed = WaitAndDestroy(resources, staging.Handle);
 
     if (!read || !destroyed)
     {

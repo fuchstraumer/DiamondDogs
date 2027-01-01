@@ -88,7 +88,7 @@ With one seed, the large continents keep their places from 0 to 1. The number of
 | `sphere/SphereMesh.*`, `sphere/SphereContinents.*`, `sphere/SphereScene.*`, `sphere/SphereNoise.*` | Nested HEALPix topology, precomputed neighbor tables, `noise_earth` continent and Voronoi craton/belt seeding. |
 | `sphere/MantleSchedule.*`, `sphere/MantleSources.*`, `sphere/SphereRifts.*` | Convection-cell schedules, arc segmentation, regularized spherical Green's-function drive, lobate LIP footprints, and heat-driven rifting. |
 | `sphere/SphereSurface.*` | CPU `SlowProcesses` updates: exact-volume sea level, priority-flood depressions, basin fill targets, flexure, and desert clock. |
-| `sphere/SphereSurfaceReadback.*` | Copies the surface fields to the CPU: the GPU waits for the copies, the side thread does the memory copies. |
+| `sphere/SphereSurfaceReadback.*` | Copies the surface fields to the CPU: the GPU waits for the copies, the side thread does the memory copies. Every readback and upload buffer stays mapped (`MappedBuffer`). |
 | `sphere/SphereSurfaceUpdate.*` | Runs the CPU work of `SlowProcesses` on a side thread (`SideThread`, one atomic, no lock). |
 | `sphere/SphereMud.*` | Which coasts the mud goes to (`Sphere.MudShare`), updated with `SlowProcesses`. |
 | `sphere/SphereSeaMud.*` | Sediment that the rivers bring to the sea floor (`Sphere.SeaMudSource`), and which seas are closed. |
