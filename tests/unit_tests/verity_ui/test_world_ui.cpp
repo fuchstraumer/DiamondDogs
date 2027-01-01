@@ -6,6 +6,7 @@
 #include "UiFrame.hpp"
 #include "UiTheme.hpp"
 #include "imgui.h"
+#include "math/MathDouble.hpp"
 #include "reflect/TypeInfo.hpp"
 #include "async/Scheduler.hpp"
 #include "verity/AssetFile.hpp"
@@ -182,7 +183,7 @@ TEST(WorldUiTest, EditSessionPreviewCoalescesAndUndoesInOneStep)
     EXPECT_EQ(host.GetCommitter().CurrentRevision(), revAfterSpawn);
 
     // Commit transform drag submits 1 atomic proposal containing both Position and Rotation.
-    const std::array<double, 3> dragPos{ 15.0, 6.0, -8.0 };
+    const math::Double3 dragPos{ 15.0, 6.0, -8.0 };
     const std::array<float, 4> dragRot{ 0.0f, 0.70710678f, 0.0f, 0.70710678f };
     ASSERT_TRUE(session.CommitTransformDrag(spawned.ItemId, dragPos, dragRot).Succeeded());
     EXPECT_EQ(host.GetCommitter().CurrentRevision().Value, revAfterSpawn.Value + 1u);
@@ -267,7 +268,7 @@ TEST(WorldUiTest, AllWorldPanelsRenderHeadlessOverLiveVerityHost)
     const vy::Revision revBeforePreview = host.GetCommitter().CurrentRevision();
     dd::ui::EditProposal previewEdit{};
     previewEdit.Op = dd::ui::ProposalOp::SetScalar;
-    previewEdit.Path = "Position[0]";
+    previewEdit.Path = "Position.x";
     previewEdit.Value = 7.5;
     previewEdit.Commit = dd::ui::CommitKind::Preview;
     EXPECT_TRUE(assetInspector.SubmitProposal(host, registry, cube.ItemId, &session, previewEdit));

@@ -1,4 +1,5 @@
 #include "verity/ui/WorldEditSession.hpp"
+#include "math/MathDouble.hpp"
 #include "reflect/TypeInfo.hpp"
 #include "verity/AssetFile.hpp"
 #include "verity/AssetHeader.hpp"
@@ -28,25 +29,26 @@ using Json = nlohmann::json;
 
 constexpr std::string_view k_WorldPlacedItemType{ "world.PlacedItem" };
 
-bool IsFiniteDouble3(const std::array<double, 3>& value) noexcept
+bool IsFiniteDouble3(const math::Double3& value) noexcept
 {
-    return std::isfinite(value[0]) && std::isfinite(value[1]) && std::isfinite(value[2]);
+    return std::isfinite(value.x) && std::isfinite(value.y) && std::isfinite(value.z);
 }
 
-std::optional<std::string> MakeDouble3Json(const std::array<double, 3>& value)
+std::optional<std::string> MakeDouble3Json(const math::Double3& value)
 {
     if (!IsFiniteDouble3(value))
     {
         return std::nullopt;
     }
 
-    Json array = Json::array();
-    for (const double component : value)
+    const Json object
     {
-        array.push_back(component == 0.0 ? 0.0 : component);
-    }
+        { "x", value.x == 0.0 ? 0.0 : value.x },
+        { "y", value.y == 0.0 ? 0.0 : value.y },
+        { "z", value.z == 0.0 ? 0.0 : value.z },
+    };
 
-    return array.dump();
+    return object.dump();
 }
 
 std::string MakeFloat4Json(const std::array<float, 4>& value)
@@ -259,7 +261,7 @@ CommitResult WorldEditSession::DeleteItem(const AssetId& item_id)
 }
 
 void WorldEditSession::UpdateTransformPreview(const AssetId& item_id,
-                                              const std::array<double, 3>& position,
+                                              const math::Double3& position,
                                               const std::array<float, 4>& rotation)
 {
     if (!item_id.IsValid() || !IsFiniteDouble3(position))
@@ -270,11 +272,12 @@ void WorldEditSession::UpdateTransformPreview(const AssetId& item_id,
     const std::array<float, 4> canonicalRotation = world::CanonicalizeQuaternion(rotation);
 
     Json patch = Json::object();
-    patch["Position"] = Json::array({
-        position[0] == 0.0 ? 0.0 : position[0],
-        position[1] == 0.0 ? 0.0 : position[1],
-        position[2] == 0.0 ? 0.0 : position[2],
-    });
+    patch["Position"] = Json
+    {
+        { "x", position.x == 0.0 ? 0.0 : position.x },
+        { "y", position.y == 0.0 ? 0.0 : position.y },
+        { "z", position.z == 0.0 ? 0.0 : position.z },
+    };
     patch["Rotation"] = Json::array({
         canonicalRotation[0] == 0.0f ? 0.0 : static_cast<double>(canonicalRotation[0]),
         canonicalRotation[1] == 0.0f ? 0.0 : static_cast<double>(canonicalRotation[1]),
@@ -291,7 +294,7 @@ void WorldEditSession::CancelPreview(const AssetId& item_id)
 }
 
 CommitResult WorldEditSession::CommitTransformDrag(const AssetId& item_id,
-                                                   const std::array<double, 3>& position,
+                                                   const math::Double3& position,
                                                    const std::array<float, 4>& rotation)
 {
     if (!item_id.IsValid())

@@ -1,6 +1,8 @@
 #pragma once
 #ifndef DIAMOND_DOGS_WORLD_RUNTIME_WORLD_LOWERING_HPP
 #define DIAMOND_DOGS_WORLD_RUNTIME_WORLD_LOWERING_HPP
+#include "math/MathDouble.hpp"
+#include "math/MathStorage.hpp"
 #include "verity/Snapshot.hpp"
 #include "verity/VerityIds.hpp"
 #include "verity/VerityResult.hpp"
@@ -28,11 +30,11 @@ enum class LoweredTableKind : uint8_t
 /** @brief Cooked flat row for a placed placeholder box. Intentionally excludes authoring AssetId. */
 struct LoweredPlaceholderBoxRow
 {
-    std::array<double, 3> FrameLocalPosition{ 0.0, 0.0, 0.0 };
+    math::Double3 FrameLocalPosition{ 0.0, 0.0, 0.0 };
     std::array<float, 4> Rotation{ 0.0f, 0.0f, 0.0f, 1.0f };
-    std::array<float, 3> HalfExtents{ 0.5f, 0.5f, 0.5f };
-    std::array<float, 3> Color{ 0.72f, 0.72f, 0.72f };
-    std::array<float, 3> Scale{ 1.0f, 1.0f, 1.0f };
+    math::Float3 HalfExtents{ 0.5f, 0.5f, 0.5f };
+    math::Float3 Color{ 0.72f, 0.72f, 0.72f };
+    math::Float3 Scale{ 1.0f, 1.0f, 1.0f };
     bool Visible{ true };
 
     friend bool operator==(const LoweredPlaceholderBoxRow&, const LoweredPlaceholderBoxRow&) noexcept = default;
@@ -41,10 +43,10 @@ struct LoweredPlaceholderBoxRow
 /** @brief Cooked flat row for a placed static mesh. Intentionally excludes authoring AssetId. */
 struct LoweredStaticMeshRow
 {
-    std::array<double, 3> FrameLocalPosition{ 0.0, 0.0, 0.0 };
+    math::Double3 FrameLocalPosition{ 0.0, 0.0, 0.0 };
     std::array<float, 4> Rotation{ 0.0f, 0.0f, 0.0f, 1.0f };
     std::string MeshPath;
-    std::array<float, 3> Scale{ 1.0f, 1.0f, 1.0f };
+    math::Float3 Scale{ 1.0f, 1.0f, 1.0f };
     bool Visible{ true };
 
     friend bool operator==(const LoweredStaticMeshRow&, const LoweredStaticMeshRow&) noexcept = default;
@@ -53,7 +55,7 @@ struct LoweredStaticMeshRow
 /** @brief Flat cooked runtime representation of a level produced by LowerLevelFromSnapshot. */
 struct LoweredWorldTables
 {
-    std::array<double, 3> FrameOriginFromRoot{ 0.0, 0.0, 0.0 };
+    math::Double3 FrameOriginFromRoot{ 0.0, 0.0, 0.0 };
     std::array<float, 4> FrameRotation{ 0.0f, 0.0f, 0.0f, 1.0f };
     std::vector<LoweredPlaceholderBoxRow> PlaceholderBoxes;
     std::vector<LoweredStaticMeshRow> StaticMeshes;
@@ -101,9 +103,9 @@ struct LoweredLevelResult
                                                         const vy::TypeRegistry& registry);
 
 /** @brief Computes camera-relative single-precision coordinates by subtracting in double precision first. */
-[[nodiscard]] std::array<float, 3> CameraRelativePosition(
-    const std::array<double, 3>& item_frame_local,
-    const std::array<double, 3>& camera_frame_local) noexcept;
+[[nodiscard]] math::Float3 CameraRelativePosition(
+    const math::Double3& item_frame_local,
+    const math::Double3& camera_frame_local) noexcept;
 } // namespace world::runtime
 
 #endif // !DIAMOND_DOGS_WORLD_RUNTIME_WORLD_LOWERING_HPP

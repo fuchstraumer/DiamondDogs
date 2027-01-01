@@ -1,3 +1,5 @@
+#include "math/MathDouble.hpp"
+#include "math/MathStorage.hpp"
 #include "reflect/TypeInfo.hpp"
 #include "verity/AssetFile.hpp"
 #include "verity/Proposal.hpp"
@@ -157,11 +159,11 @@ TEST_F(WorldRuntimeTest, PreviewOverlayMatchesCommittedLoweringIdentically)
     });
     ASSERT_TRUE(host.GetCommitter().Submit(std::move(seed)).Succeeded());
 
-    const std::array<double, 3> targetPos{ 12.5, -3.25, 42.0 };
+    const math::Double3 targetPos{ 12.5, -3.25, 42.0 };
     const std::array<float, 4> targetRot = world::CanonicalizeQuaternion({ 0.0f, 0.70710678f, 0.0f, 0.70710678f });
 
     Json patch = Json::object();
-    patch["Position"] = Json::array({ targetPos[0], targetPos[1], targetPos[2] });
+    patch["Position"] = Json{ { "x", targetPos.x }, { "y", targetPos.y }, { "z", targetPos.z } };
     patch["Rotation"] = Json::array({ targetRot[0], targetRot[1], targetRot[2], targetRot[3] });
 
     vy::PreviewOverlay overlay;
@@ -357,19 +359,15 @@ TEST_F(WorldRuntimeTest, SideTableMapsIdenticalClonesToDistinctAssetsAndEntities
 
 TEST(WorldLoweringMathTest, FarFrameCameraRelativePositionMatchesNearOrigin)
 {
-    const std::array<double, 3> delta{ 12.5, -3.75, 8.125 };
-    const std::array<double, 3> nearCam{ 0.0, 0.0, 0.0 };
-    const std::array<double, 3> nearItem = delta;
+    const math::Double3 delta{ 12.5, -3.75, 8.125 };
+    const math::Double3 nearCam{ 0.0, 0.0, 0.0 };
+    const math::Double3 nearItem = delta;
 
-    const std::array<double, 3> farCam{ 6371000.0, -6371000.0, 6371000.0 };
-    const std::array<double, 3> farItem{
-        farCam[0] + delta[0],
-        farCam[1] + delta[1],
-        farCam[2] + delta[2],
-    };
+    const math::Double3 farCam{ 6371000.0, -6371000.0, 6371000.0 };
+    const math::Double3 farItem = farCam + delta;
 
-    const std::array<float, 3> nearRel = world::runtime::CameraRelativePosition(nearItem, nearCam);
-    const std::array<float, 3> farRel = world::runtime::CameraRelativePosition(farItem, farCam);
+    const math::Float3 nearRel = world::runtime::CameraRelativePosition(nearItem, nearCam);
+    const math::Float3 farRel = world::runtime::CameraRelativePosition(farItem, farCam);
 
     for (size_t i = 0u; i < 3u; ++i)
     {

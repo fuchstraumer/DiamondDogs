@@ -12,6 +12,7 @@ set(VERITY_TEST_SOURCES
     test_verity_assets.cpp
     test_world_assets.cpp
     test_world_runtime.cpp
+    test_world_trust.cpp
     test_asset_in_cc.cpp
     test_verity_cli.cpp
     test_proposal_state.cpp
@@ -28,7 +29,7 @@ set(VERITY_TEST_SOURCES
 
 add_unit_test_target(verity_tests
     "${VERITY_TEST_SOURCES}"
-    "verity_assets;verity;verity_cc;verity_tools;agent_tools;content_compiler;basisu_encoder;world_runtime;world_types")
+    "verity_assets;verity;verity_cc;verity_tools;verity_ui;agent_tools;content_compiler;basisu_encoder;world_runtime;world_types")
 
 target_include_directories(verity_tests PRIVATE
     "${PROJECT_SOURCE_DIR}/third_party/json/include"
@@ -38,7 +39,7 @@ target_include_directories(verity_tests PRIVATE
 add_executable(verity_crash_worker
     verity_crash_worker.cpp
 )
-target_link_libraries(verity_crash_worker PRIVATE verity_assets verity foundation)
+target_link_libraries(verity_crash_worker PRIVATE verity_assets verity world_types foundation)
 target_include_directories(verity_crash_worker PRIVATE "${PROJECT_SOURCE_DIR}/third_party/json/include")
 set_target_properties(verity_crash_worker PROPERTIES CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES)
 set_target_properties(verity_crash_worker PROPERTIES FOLDER "Tests")

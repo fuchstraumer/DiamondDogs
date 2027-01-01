@@ -1,4 +1,6 @@
 #include "world/runtime/WorldLowering.hpp"
+#include "math/MathDouble.hpp"
+#include "math/MathStorage.hpp"
 #include "reflect/TypeInfo.hpp"
 #include "verity/AssetFile.hpp"
 #include "verity/PrototypeFlatten.hpp"
@@ -266,14 +268,9 @@ LoweredLevelResult LowerLevelFromSnapshot(const vy::Snapshot& snapshot,
     return result;
 }
 
-std::array<float, 3> CameraRelativePosition(const std::array<double, 3>& item_frame_local,
-                                            const std::array<double, 3>& camera_frame_local) noexcept
+math::Float3 CameraRelativePosition(const math::Double3& item_frame_local,
+                                    const math::Double3& camera_frame_local) noexcept
 {
-    return std::array<float, 3>
-    {
-        static_cast<float>(item_frame_local[0] - camera_frame_local[0]),
-        static_cast<float>(item_frame_local[1] - camera_frame_local[1]),
-        static_cast<float>(item_frame_local[2] - camera_frame_local[2]),
-    };
+    return (item_frame_local - camera_frame_local).ToFloat3();
 }
 } // namespace world::runtime

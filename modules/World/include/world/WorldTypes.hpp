@@ -1,7 +1,10 @@
 #pragma once
 #ifndef DIAMOND_DOGS_WORLD_WORLD_TYPES_HPP
 #define DIAMOND_DOGS_WORLD_WORLD_TYPES_HPP
+#include "math/MathDouble.hpp"
+#include "math/MathStorage.hpp"
 #include "reflect/Describe.hpp"
+#include "reflect/MathReflect.hpp"
 #include "verity/VerityRefs.hpp"
 #include <array>
 #include <string>
@@ -26,7 +29,7 @@ using FrameShape = std::variant<FlatPlaneFrame>;
 struct Frame
 {
     FrameShape Shape{ FlatPlaneFrame{} };
-    std::array<double, 3> OriginFromRoot{ 0.0, 0.0, 0.0 };
+    math::Double3 OriginFromRoot{ 0.0, 0.0, 0.0 };
     std::array<float, 4> Rotation{ 0.0f, 0.0f, 0.0f, 1.0f };
 
     friend bool operator==(const Frame&, const Frame&) noexcept = default;
@@ -35,7 +38,7 @@ struct Frame
 /** @brief Frame-local camera pose in metres and degrees. */
 struct CameraPose
 {
-    std::array<double, 3> Position{ 0.0, 2.0, 6.0 };
+    math::Double3 Position{ 0.0, 2.0, 6.0 };
     float YawDeg{ 0.0f };
     float PitchDeg{ -15.0f };
 
@@ -55,9 +58,9 @@ struct Level
 /** @brief Placeholder box geometry payload with positive half-extents, linear RGB color in [0, 1], and positive scale. */
 struct PlaceholderBoxPayload
 {
-    std::array<float, 3> HalfExtents{ 0.5f, 0.5f, 0.5f };
-    std::array<float, 3> Color{ 0.72f, 0.72f, 0.72f };
-    std::array<float, 3> Scale{ 1.0f, 1.0f, 1.0f };
+    math::Float3 HalfExtents{ 0.5f, 0.5f, 0.5f };
+    math::Float3 Color{ 0.72f, 0.72f, 0.72f };
+    math::Float3 Scale{ 1.0f, 1.0f, 1.0f };
 
     friend bool operator==(const PlaceholderBoxPayload&, const PlaceholderBoxPayload&) noexcept = default;
 };
@@ -66,7 +69,7 @@ struct PlaceholderBoxPayload
 struct StaticMeshPayload
 {
     std::string MeshPath;
-    std::array<float, 3> Scale{ 1.0f, 1.0f, 1.0f };
+    math::Float3 Scale{ 1.0f, 1.0f, 1.0f };
 
     friend bool operator==(const StaticMeshPayload&, const StaticMeshPayload&) noexcept = default;
 };
@@ -80,7 +83,7 @@ using ItemPayload = std::variant<PlaceholderBoxPayload, StaticMeshPayload>;
  *  and ordering in AssetHeader::SortKey. */
 struct PlacedItem
 {
-    std::array<double, 3> Position{ 0.0, 0.0, 0.0 };
+    math::Double3 Position{ 0.0, 0.0, 0.0 };
     std::array<float, 4> Rotation{ 0.0f, 0.0f, 0.0f, 1.0f };
     ItemPayload Payload{ PlaceholderBoxPayload{} };
     bool Visible{ true };
@@ -125,7 +128,7 @@ struct foundation::reflect::Describe<world::Frame>
     static constexpr std::tuple Fields
     {
         Field<T, world::FrameShape>{ "Shape", &T::Shape, { .Doc = "Reference surface shape." } },
-        Field<T, std::array<double, 3>>
+        Field<T, math::Double3>
         {
             "OriginFromRoot",
             &T::OriginFromRoot,
@@ -149,7 +152,7 @@ struct foundation::reflect::Describe<world::CameraPose>
     static constexpr std::string_view Doc{ "Frame-local camera pose in metres and degrees." };
     static constexpr std::tuple Fields
     {
-        Field<T, std::array<double, 3>>{ "Position", &T::Position, { .Unit = "m" } },
+        Field<T, math::Double3>{ "Position", &T::Position, { .Unit = "m" } },
         Field<T, float>{ "YawDeg", &T::YawDeg, { .Unit = "deg" } },
         Field<T, float>{ "PitchDeg", &T::PitchDeg, { .Unit = "deg" } },
     };
@@ -184,9 +187,9 @@ struct foundation::reflect::Describe<world::PlaceholderBoxPayload>
     static constexpr std::string_view Doc{ "Placeholder box geometry with linear RGB color and scale." };
     static constexpr std::tuple Fields
     {
-        Field<T, std::array<float, 3>>{ "HalfExtents", &T::HalfExtents, { .Unit = "m" } },
-        Field<T, std::array<float, 3>>{ "Color", &T::Color, { .Doc = "Linear RGB color in [0, 1]." } },
-        Field<T, std::array<float, 3>>{ "Scale", &T::Scale, { .Doc = "Positive per-axis scale." } },
+        Field<T, math::Float3>{ "HalfExtents", &T::HalfExtents, { .Unit = "m" } },
+        Field<T, math::Float3>{ "Color", &T::Color, { .Doc = "Linear RGB color in [0, 1]." } },
+        Field<T, math::Float3>{ "Scale", &T::Scale, { .Doc = "Positive per-axis scale." } },
     };
 };
 
@@ -200,7 +203,7 @@ struct foundation::reflect::Describe<world::StaticMeshPayload>
     static constexpr std::tuple Fields
     {
         Field<T, std::string>{ "MeshPath", &T::MeshPath },
-        Field<T, std::array<float, 3>>{ "Scale", &T::Scale, { .Doc = "Positive per-axis scale." } },
+        Field<T, math::Float3>{ "Scale", &T::Scale, { .Doc = "Positive per-axis scale." } },
     };
 };
 
@@ -213,7 +216,7 @@ struct foundation::reflect::Describe<world::PlacedItem>
     static constexpr std::string_view Doc{ "Authored item placed relative to its owning Level's Frame." };
     static constexpr std::tuple Fields
     {
-        Field<T, std::array<double, 3>>{ "Position", &T::Position, { .Unit = "m" } },
+        Field<T, math::Double3>{ "Position", &T::Position, { .Unit = "m" } },
         Field<T, std::array<float, 4>>
         {
             "Rotation",

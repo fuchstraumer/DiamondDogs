@@ -1,6 +1,7 @@
 #pragma once
 #ifndef DIAMOND_DOGS_VERITY_UI_WORLD_EDIT_SESSION_HPP
 #define DIAMOND_DOGS_VERITY_UI_WORLD_EDIT_SESSION_HPP
+#include "math/MathDouble.hpp"
 #include "verity/Proposal.hpp"
 #include "verity/PrototypeFlatten.hpp"
 #include "verity/VerityIds.hpp"
@@ -51,7 +52,7 @@ public:
     /** @brief Updates the transient PreviewOverlay with a new transform (zero commits, zero disk/journal writes).
      *  Rotation is canonicalized (w >= 0). */
     void UpdateTransformPreview(const AssetId& item_id,
-                                const std::array<double, 3>& position,
+                                const math::Double3& position,
                                 const std::array<float, 4>& rotation);
 
     /** @brief Removes any transient PreviewOverlay entry for item_id. */
@@ -59,7 +60,7 @@ public:
 
     /** @brief Clears preview overlay and commits one atomic Proposal setting both Position and Rotation. */
     [[nodiscard]] CommitResult CommitTransformDrag(const AssetId& item_id,
-                                                   const std::array<double, 3>& position,
+                                                   const math::Double3& position,
                                                    const std::array<float, 4>& rotation);
 
     /** @brief Undoes the most recent commit by this session's proposer. */

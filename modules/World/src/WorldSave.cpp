@@ -1,9 +1,9 @@
 #include "world/WorldSave.hpp"
 #include "io/TextFile.hpp"
+#include "math/MathDouble.hpp"
 #include "reflect/SchemaHash.hpp"
 #include "verity/VerityIds.hpp"
 #include "world/WorldTypes.hpp"
-#include <array>
 #include <charconv>
 #include <cmath>
 #include <cstddef>
@@ -51,12 +51,11 @@ namespace
 
     bool IsFinitePose(const world::CameraPose& pose) noexcept
     {
-        for (const double component : pose.Position)
+        if (!std::isfinite(pose.Position.x) ||
+            !std::isfinite(pose.Position.y) ||
+            !std::isfinite(pose.Position.z))
         {
-            if (!std::isfinite(component))
-            {
-                return false;
-            }
+            return false;
         }
 
         return std::isfinite(pose.YawDeg) && std::isfinite(pose.PitchDeg);
@@ -74,23 +73,26 @@ namespace
                state.TimeOfDayHours <= 24.0f;
     }
 
-    bool ReadDouble3(const Json& node, std::array<double, 3>& out_value)
+    bool ReadDouble3(const Json& node, math::Double3& out_value)
     {
-        if (!node.is_array() || node.size() != 3u)
+        if (!node.is_object())
         {
             return false;
         }
 
-        for (size_t index = 0u; index < 3u; ++index)
-        {
-            if (!node[index].is_number())
-            {
-                return false;
-            }
+        const auto xIt = node.find("x");
+        const auto yIt = node.find("y");
+        const auto zIt = node.find("z");
 
-            out_value[index] = node[index].get<double>();
+        if (xIt == node.end() || yIt == node.end() || zIt == node.end() ||
+            !xIt->is_number() || !yIt->is_number() || !zIt->is_number())
+        {
+            return false;
         }
 
+        out_value.x = xIt->get<double>();
+        out_value.y = yIt->get<double>();
+        out_value.z = zIt->get<double>();
         return true;
     }
 }
@@ -130,7 +132,15 @@ WorldSaveError SaveWorldState(const std::filesystem::path& path, const WorldSave
     root["levelId"] = state.LevelId.IsValid() ? state.LevelId.ToUuidString() : std::string{};
     root["pose"] = Json
     {
-        { "position", state.Pose.Position },
+        {
+            "position",
+            Json
+            {
+                { "x", state.Pose.Position.x },
+                { "y", state.Pose.Position.y },
+                { "z", state.Pose.Position.z },
+            },
+        },
         { "yawDeg", state.Pose.YawDeg },
         { "pitchDeg", state.Pose.PitchDeg },
     };

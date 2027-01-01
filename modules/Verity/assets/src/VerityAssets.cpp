@@ -8,6 +8,8 @@
 #include "SeaState.reflect.hpp"
 #include "SeaStateData.hpp"
 #include "io/TextFile.hpp"
+#include "math/MathDouble.hpp"
+#include "math/MathStorage.hpp"
 #include "reflect/SchemaHash.hpp"
 #include "reflect/TypeInfo.hpp"
 #include "verity/AssetFile.hpp"
@@ -55,16 +57,16 @@ namespace
         });
     }
 
-    bool IsFiniteDouble3(const std::array<double, 3>& value) noexcept
+    bool IsFiniteDouble3(const math::Double3& value) noexcept
     {
-        return std::isfinite(value[0]) && std::isfinite(value[1]) && std::isfinite(value[2]);
+        return std::isfinite(value.x) && std::isfinite(value.y) && std::isfinite(value.z);
     }
 
-    bool IsPositiveFiniteFloat3(const std::array<float, 3>& value) noexcept
+    bool IsPositiveFiniteFloat3(const math::Float3& value) noexcept
     {
-        return std::isfinite(value[0]) && value[0] > 0.0f &&
-               std::isfinite(value[1]) && value[1] > 0.0f &&
-               std::isfinite(value[2]) && value[2] > 0.0f;
+        return std::isfinite(value.x) && value.x > 0.0f &&
+               std::isfinite(value.y) && value.y > 0.0f &&
+               std::isfinite(value.z) && value.z > 0.0f;
     }
 
     void ValidateWorldFrameHook(const void* value, std::vector<VerityDiagnostic>& diagnostics)
@@ -157,7 +159,8 @@ namespace
                          "PlaceholderBoxPayload Scale must be positive.");
             }
 
-            for (const float channel : box->Color)
+            const std::array<float, 3> colorComponents{ box->Color.x, box->Color.y, box->Color.z };
+            for (const float channel : colorComponents)
             {
                 if (!std::isfinite(channel) || channel < 0.0f || channel > 1.0f)
                 {

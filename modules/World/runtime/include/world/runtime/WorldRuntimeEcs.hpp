@@ -1,9 +1,9 @@
 #pragma once
 #ifndef DIAMOND_DOGS_WORLD_RUNTIME_WORLD_RUNTIME_ECS_HPP
 #define DIAMOND_DOGS_WORLD_RUNTIME_WORLD_RUNTIME_ECS_HPP
+#include "math/MathDouble.hpp"
 #include "verity/VerityIds.hpp"
 #include "world/runtime/WorldLowering.hpp"
-#include <array>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -42,10 +42,10 @@ public:
     [[nodiscard]] int32_t MeshComponentCount() const noexcept;
 
     /** @brief Returns the frame-local position of a box entity, or std::nullopt if absent. */
-    [[nodiscard]] std::optional<std::array<double, 3>> TryGetBoxPosition(uint32_t entity_id) const noexcept;
+    [[nodiscard]] std::optional<math::Double3> TryGetBoxPosition(uint32_t entity_id) const noexcept;
 
     /** @brief Test helper: mutates the first placeholder box entity's position directly in ECS only. */
-    [[nodiscard]] bool DebugMutateFirstBoxPositionForTest(const std::array<double, 3>& new_position) noexcept;
+    [[nodiscard]] bool DebugMutateFirstBoxPositionForTest(const math::Double3& new_position) noexcept;
 
     /** @brief Computes a deterministic BLAKE3-derived 64-bit hash over all runtime components in canonical row order. */
     [[nodiscard]] uint64_t ComputeRuntimeHash() const;

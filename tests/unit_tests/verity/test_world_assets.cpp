@@ -181,7 +181,7 @@ TEST_F(WorldAssetsTest, PrototypeOverrideOnPlacedItemInheritsPayloadAndRotation)
     childHeader.Prototype = protoHeader.Id;
     vy::AssetDocument childDoc;
     childDoc.Header = childHeader;
-    childDoc.DataJson = R"({"Position":[5.0,1.0,-2.0]})";
+    childDoc.DataJson = R"({"Position":{"x":5.0,"y":1.0,"z":-2.0}})";
 
     const vy::AssetReadResult protoRead = vy::ReadAssetDocument(protoWritten.JsonText, registry);
     ASSERT_TRUE(protoRead.Succeeded());

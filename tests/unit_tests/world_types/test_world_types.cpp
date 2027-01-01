@@ -1,4 +1,8 @@
 #include "io/TextFile.hpp"
+#include "math/MathDouble.hpp"
+#include "math/MathStorage.hpp"
+#include "reflect/MathReflect.hpp"
+#include "reflect/SchemaHash.hpp"
 #include "verity/VerityIds.hpp"
 #include "world/WorldSave.hpp"
 #include "world/WorldTypes.hpp"
@@ -107,4 +111,20 @@ TEST_F(WorldSaveTest, RoundTripAndSchemaHashMismatchRefusal)
     const auto rejected = world::LoadWorldState(savePath);
     ASSERT_FALSE(rejected.has_value());
     EXPECT_EQ(rejected.error(), world::WorldSaveError::SchemaHashMismatch);
+}
+
+TEST(MathReflectTests, ReflectedVectorTypesHaveDistinctSchemaHashes)
+{
+    constexpr uint64_t float2Hash = foundation::reflect::SchemaHash<math::Float2>();
+    constexpr uint64_t float3Hash = foundation::reflect::SchemaHash<math::Float3>();
+    constexpr uint64_t float4Hash = foundation::reflect::SchemaHash<math::Float4>();
+    constexpr uint64_t double2Hash = foundation::reflect::SchemaHash<math::Double2>();
+    constexpr uint64_t double3Hash = foundation::reflect::SchemaHash<math::Double3>();
+
+    EXPECT_NE(float2Hash, float3Hash);
+    EXPECT_NE(float3Hash, float4Hash);
+    EXPECT_NE(float3Hash, double3Hash);
+    EXPECT_NE(double2Hash, double3Hash);
+    EXPECT_EQ(foundation::reflect::k_FieldCount<math::Float3>, 3u);
+    EXPECT_EQ(foundation::reflect::k_FieldCount<math::Double3>, 3u);
 }

@@ -1,5 +1,7 @@
 #include "world/runtime/WorldRuntimeEcs.hpp"
 #include "containers/DenseHashMap.hpp"
+#include "math/MathDouble.hpp"
+#include "math/MathStorage.hpp"
 #include "verity/VerityIds.hpp"
 #include "world/runtime/WorldLowering.hpp"
 #include <array>
@@ -18,22 +20,22 @@ namespace
 {
 struct RuntimeTransformComponent
 {
-    std::array<double, 3> FrameLocalPosition{ 0.0, 0.0, 0.0 };
+    math::Double3 FrameLocalPosition{ 0.0, 0.0, 0.0 };
     std::array<float, 4> Rotation{ 0.0f, 0.0f, 0.0f, 1.0f };
     bool Visible{ true };
 };
 
 struct RuntimeBoxComponent
 {
-    std::array<float, 3> HalfExtents{ 0.5f, 0.5f, 0.5f };
-    std::array<float, 3> Color{ 0.72f, 0.72f, 0.72f };
-    std::array<float, 3> Scale{ 1.0f, 1.0f, 1.0f };
+    math::Float3 HalfExtents{ 0.5f, 0.5f, 0.5f };
+    math::Float3 Color{ 0.72f, 0.72f, 0.72f };
+    math::Float3 Scale{ 1.0f, 1.0f, 1.0f };
 };
 
 struct RuntimeStaticMeshComponent
 {
     std::string MeshPath;
-    std::array<float, 3> Scale{ 1.0f, 1.0f, 1.0f };
+    math::Float3 Scale{ 1.0f, 1.0f, 1.0f };
 };
 
 template<typename T>
@@ -42,20 +44,18 @@ void HashValue(blake3_hasher& hasher, const T& value) noexcept
     blake3_hasher_update(&hasher, &value, sizeof(T));
 }
 
-void HashDouble3(blake3_hasher& hasher, const std::array<double, 3>& value) noexcept
+void HashDouble3(blake3_hasher& hasher, const math::Double3& value) noexcept
 {
-    for (const double component : value)
-    {
-        HashValue(hasher, component == 0.0 ? 0.0 : component);
-    }
+    HashValue(hasher, value.x == 0.0 ? 0.0 : value.x);
+    HashValue(hasher, value.y == 0.0 ? 0.0 : value.y);
+    HashValue(hasher, value.z == 0.0 ? 0.0 : value.z);
 }
 
-void HashFloat3(blake3_hasher& hasher, const std::array<float, 3>& value) noexcept
+void HashFloat3(blake3_hasher& hasher, const math::Float3& value) noexcept
 {
-    for (const float component : value)
-    {
-        HashValue(hasher, component == 0.0f ? 0.0f : component);
-    }
+    HashValue(hasher, value.x == 0.0f ? 0.0f : value.x);
+    HashValue(hasher, value.y == 0.0f ? 0.0f : value.y);
+    HashValue(hasher, value.z == 0.0f ? 0.0f : value.z);
 }
 
 void HashFloat4(blake3_hasher& hasher, const std::array<float, 4>& value) noexcept
@@ -80,7 +80,7 @@ void HashString(blake3_hasher& hasher, const std::string& text) noexcept
 struct WorldRuntimeEcs::Impl
 {
     entt::registry Registry;
-    std::array<double, 3> FrameOriginFromRoot{ 0.0, 0.0, 0.0 };
+    math::Double3 FrameOriginFromRoot{ 0.0, 0.0, 0.0 };
     std::array<float, 4> FrameRotation{ 0.0f, 0.0f, 0.0f, 1.0f };
     std::vector<entt::entity> BoxEntities;
     std::vector<entt::entity> MeshEntities;
@@ -205,7 +205,7 @@ int32_t WorldRuntimeEcs::MeshComponentCount() const noexcept
     return static_cast<int32_t>(impl->MeshEntities.size());
 }
 
-std::optional<std::array<double, 3>> WorldRuntimeEcs::TryGetBoxPosition(uint32_t entity_id) const noexcept
+std::optional<math::Double3> WorldRuntimeEcs::TryGetBoxPosition(uint32_t entity_id) const noexcept
 {
     const entt::entity entity{ entity_id };
     if (!impl->Registry.valid(entity))
@@ -222,7 +222,7 @@ std::optional<std::array<double, 3>> WorldRuntimeEcs::TryGetBoxPosition(uint32_t
     return transform->FrameLocalPosition;
 }
 
-bool WorldRuntimeEcs::DebugMutateFirstBoxPositionForTest(const std::array<double, 3>& new_position) noexcept
+bool WorldRuntimeEcs::DebugMutateFirstBoxPositionForTest(const math::Double3& new_position) noexcept
 {
     if (impl->BoxEntities.empty())
     {
