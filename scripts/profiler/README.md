@@ -43,7 +43,9 @@ second line gives the share of the draw's samples per stage and the top shader o
 `ps 91 ms 9`). The JSON report also has the columns that the table leaves out (VRAM GB/s, LSU, threads per warp,
 bank conflicts).
 
-- The top shader is the one with the most samples in the range, so a very short action can show "?" or a
+- The top shader is the one with the most samples in the range that do not wait at a barrier (`THDBAR`). The GPU launches
+  the warps of the next dispatches early, and holds them at their first instruction until the action before them ends.
+  They count in the occupancy, and they outnumber a small dispatch. A very short action can still show "?" or a
   neighbour's name. A hot line is where warps wait (the first use of a load), not the load itself.
 - Metric names differ between metric sets. Each column accepts the Blackwell name and the Ada name. Ada metric set 1
   ("Throughput Metrics") has no L1TEX throughput, LSU, bank conflict, load latency or threads-per-warp metric, so

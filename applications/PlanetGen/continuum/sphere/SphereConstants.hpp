@@ -23,6 +23,7 @@ namespace continuum::sphere
     using GmresStartFinishParams = shaders::ContinuumSphere::GmresStartFinishCS::Params<shaders::CookProfile::Spirv>;
     using GmresSumParams = shaders::ContinuumSphere::GmresSumCS::Params<shaders::CookProfile::Spirv>;
     using GalFirstSweepParams = shaders::ContinuumSphere::GalFirstSweepCS::Params<shaders::CookProfile::Spirv>;
+    using GalBottomParams = shaders::ContinuumSphere::GalBottomCS::Params<shaders::CookProfile::Spirv>;
     using GalSweepParams = shaders::ContinuumSphere::GalSweepCS::Params<shaders::CookProfile::Spirv>;
     using GalProbeSetParams = shaders::ContinuumSphere::GalProbeSetCS::Params<shaders::CookProfile::Spirv>;
     using GalProbeScatterParams = shaders::ContinuumSphere::GalProbeScatterCS::Params<shaders::CookProfile::Spirv>;
@@ -290,6 +291,7 @@ namespace continuum::sphere
     constexpr std::array<float, 2> k_GalSweepOmegas{ 1.1f, 2.4f };
     constexpr uint32_t k_GalMaxColours = 64u;
     constexpr int32_t k_GalDirectThreads = 256;
+    constexpr int32_t k_GalBottomThreads = 1024;
     // Lanes per row in GalResidualCS (the shader's k_GalRowLanes): its dispatch is cells x this
     constexpr int32_t k_GalRowLanes = 8;
     constexpr float k_SolveTolerance = 1e-3f;

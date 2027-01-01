@@ -270,7 +270,7 @@ namespace continuum::sphere
         std::vector<std::vector<uint32_t>> ProlongIdx;         // per level as the fine side: 4 coarse cells per cell
         std::vector<std::vector<float>> ProlongW;              // per level as the fine side: 4 base weights per cell
         std::vector<std::vector<uint32_t>> RestrictStart;      // per level as the coarse side: cells + 1 offsets
-        std::vector<std::vector<uint32_t>> RestrictList;       // per level as the coarse side: (fine cell, slot) pairs
+        std::vector<std::vector<uint32_t>> RestrictList;       // per level as the coarse side: fine cell * 4 + slot
         std::vector<std::vector<uint32_t>> GalRowStart;        // per level: block CSR row offsets (cells + 1)
         std::vector<std::vector<uint32_t>> GalCols;            // per level: block CSR columns, the diagonal first
         std::vector<std::vector<uint32_t>> ApRowStart;         // per level as the fine side: A P row offsets (cells + 1)

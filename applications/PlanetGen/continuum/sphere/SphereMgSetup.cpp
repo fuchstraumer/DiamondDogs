@@ -89,7 +89,7 @@ namespace continuum::sphere::detail
                     graph.Import(loom::BufferImportDeclaration
                     {
                         .Key = keys.RestrictList,
-                        .ByteSize = static_cast<int64_t>(cfg.LevelRestrictEntries[static_cast<size_t>(level)]) * 8,
+                        .ByteSize = static_cast<int64_t>(cfg.LevelRestrictEntries[static_cast<size_t>(level)]) * 4,
                     });
                     DeclarePersistentBuffer(graph, keys.CellCoeff, levelF1 * 4, cfg);
                     graph.Import(loom::BufferImportDeclaration{ .Key = keys.GalRowOf, .ByteSize = galEntries * 4 });
@@ -112,7 +112,7 @@ namespace continuum::sphere::detail
                     graph.Import(loom::BufferImportDeclaration{ .Key = keys.ProlongW, .ByteSize = levelF1 * 4 });
                     DeclarePersistentBuffer(graph, keys.ProlongNorm, levelF1, cfg);
                     DeclarePersistentBuffer(graph, keys.MgR, levelF1 * 2, cfg);
-                    DeclarePersistentBuffer(graph, keys.GalFrameW, levelF1 * 16, cfg);
+                    DeclarePersistentBuffer(graph, keys.GalFrameW, levelF1 * 4, cfg);
                     const int64_t apEntries = cfg.LevelApEntries[static_cast<size_t>(level)];
                     graph.Import(loom::BufferImportDeclaration{ .Key = keys.ApRowStart, .ByteSize = (cells + 1) * 4 });
                     graph.Import(loom::BufferImportDeclaration{ .Key = keys.ApCols, .ByteSize = apEntries * 4 });
@@ -348,7 +348,7 @@ namespace continuum::sphere::detail
                               "GalPackHalfCS", sc::GalPackHalfCS::Bindings, smoothCells);
         }
 
-        // the coarsest matrix, inverted once; each V-cycle applies it (GalDirectCS)
+        // the coarsest matrix, inverted once; each V-cycle applies it (GalBottomCS)
         ctx.SetLevel(ctx.Cfg.LevelCount - 1);
         AddSphereDispatch(ctx.Seq, MgSetupInvertPassKey, "GalInvertCS", sc::GalInvertCS::Bindings, k_GalDirectThreads);
 

@@ -128,14 +128,17 @@ void GalFrameWeightsCS(uint3 tid : SV_DispatchThreadID)
 
     const float3 ra = CellPosIn[idx].xyz;
     const uint4 src = ProlongIdxIn[idx];
+    uint4 turns = uint4(0u, 0u, 0u, 0u);
 
     [unroll]
     for (uint q = 0u; q < 4u; ++q)
     {
         const uint col = src[q];
         const float w = HasLandBit(CoarseLandBitsIn[col >> 5u], col) ? ProlongWeight(idx, q) : 0.0f;
-        GalFrameWOut[idx * 4u + q] = (w > 0.0f) ? FrameChange(ra, CoarseCellPosIn[col].xyz) * w : float4(0.0f, 0.0f, 0.0f, 0.0f);
+        turns[q] = (w > 0.0f) ? PackTurn(FrameChange(ra, CoarseCellPosIn[col].xyz) * w) : 0u;
     }
+
+    GalFrameWOut[idx] = turns;
 }
 
 // One block of A P per thread, bound on the fine level: (A P)[a, J] = sum over the blocks (a, b) of row a and the
@@ -173,7 +176,7 @@ void GalApCS(uint3 tid : SV_DispatchThreadID)
         {
             if (src[q] == col)
             {
-                acc += BlockMul(GalBlocksIn[fs], GalFrameWIn[b * 4u + q]);
+                acc += BlockMul(GalBlocksIn[fs], UnpackTurn(GalFrameWIn[b][q]));
             }
         }
     }
@@ -206,14 +209,16 @@ void GalRapCS(uint3 tid : SV_DispatchThreadID)
 
         for (uint e = rBegin; e < rEnd; ++e)
         {
-            const uint2 entry = RestrictListIn[e];
-            const uint a = entry.x;
-            const float4 left = BlockTranspose(FineGalFrameWIn[a * 4u + entry.y]);
+            const uint entry = RestrictListIn[e];
+            const uint a = entry / 4u;
+            const uint turn = FineGalFrameWIn[a][entry & 3u];
 
-            if (all(left == float4(0.0f, 0.0f, 0.0f, 0.0f)))
+            if (turn == 0u)
             {
                 continue;
             }
+
+            const float4 left = BlockTranspose(UnpackTurn(turn));
 
             // The columns of a row of A P ascend; stop at the first one past col
             const uint aBegin = FineApRowStartIn[a];

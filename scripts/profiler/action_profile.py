@@ -23,7 +23,7 @@ import argparse
 import json
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from scripts.profiler.ngfx_mcp import NgfxMcpClient, NgfxMcpError, locate_ngfx_tool
 
@@ -146,14 +146,22 @@ def metric_value(client: NgfxMcpClient, trace_id: str, index: Tuple[int, int], s
     return float(value) if isinstance(value, (int, float)) else None
 
 
+def running_samples(record: Dict[str, Any], barrier_types: Set[int]) -> int:
+    """The samples of a record that do not wait at a barrier. The GPU launches the warps of the next dispatches early and
+    holds them at their first instruction, with the stall reason of a barrier, until the action before them ends."""
+    performance = record.get("performance") or {}
+    waiting = sum(s.get("sample_count", 0) for s in performance.get("stall_reasons", []) if s["type_index"] in barrier_types)
+    return performance.get("sample_count", 0) - waiting
+
+
 def stage_shares(hotspots: List[Dict[str, Any]], shader_names: Dict[int, str],
-                 shader_stages: Dict[int, str]) -> List[Dict[str, Any]]:
-    """Sum the hotspot samples of each shader, then keep the top shader of each stage, largest share first."""
+                 shader_stages: Dict[int, str], barrier_types: Set[int]) -> List[Dict[str, Any]]:
+    """Sum the running samples of each shader, then keep the top shader of each stage, largest share first."""
     samples_by_shader: Dict[int, int] = {}
 
     for record in hotspots:
         shader_index = record["shader_index"]
-        samples = (record.get("performance") or {}).get("sample_count", 0)
+        samples = running_samples(record, barrier_types)
         samples_by_shader[shader_index] = samples_by_shader.get(shader_index, 0) + samples
 
     total = sum(samples_by_shader.values())
@@ -187,6 +195,7 @@ def read_actions(trace_path: Path, timeout_s: int) -> Dict[str, Any]:
         try:
             stall_reply = client.call("gpu_trace.get_shader_catalog", {**base, "query": "stall_reason_types", "limit": 500})
             stall_names = {r["type_index"]: r.get("short_name") or r.get("name") for r in stall_reply.get("records", [])}
+            barrier_types = {index for index, name in stall_names.items() if name == "THDBAR"}
             shader_reply = client.call("gpu_trace.get_shader_catalog", {**base, "query": "shaders", "limit": 5000})
             shader_records = shader_reply.get("records", [])
             shader_names = {r["shader_index"]: r.get("name") for r in shader_records}
@@ -208,6 +217,7 @@ def read_actions(trace_path: Path, timeout_s: int) -> Dict[str, Any]:
                     "action_index": action["action_index"],
                     "kind": kind,
                     "call": action.get("name"),
+                    "start_us": action["time_range"]["start_ns"] / 1000.0,
                     "duration_us": action["time_range"]["duration_ns"] / 1000.0,
                     "shader": None,
                     "stages": [],
@@ -217,7 +227,7 @@ def read_actions(trace_path: Path, timeout_s: int) -> Dict[str, Any]:
 
                 hot = client.call("gpu_trace.get_shader_profile", {**base, "query": "hotspots_global",
                                                                    "range_selector": selector, "limit": HOTSPOT_LIMIT})
-                stages = stage_shares(hot.get("records", []), shader_names, shader_stages)
+                stages = stage_shares(hot.get("records", []), shader_names, shader_stages, barrier_types)
                 entry["stages"] = stages
 
                 if stages:

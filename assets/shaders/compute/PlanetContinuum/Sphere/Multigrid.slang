@@ -21,6 +21,20 @@ internal float4 BlockTranspose(float4 m)
     return float4(m.x, m.z, m.y, m.w);
 }
 
+// A frame change is almost a pure turn: two numbers, each in 16 bits. The transfers and R A P read the same ones, so the
+// coarse operator stays exactly P^T A P.
+internal uint PackTurn(float4 m)
+{
+    return f32tof16(0.5f * (m.x + m.w)) | (f32tof16(0.5f * (m.z - m.y)) << 16u);
+}
+
+internal float4 UnpackTurn(uint turn)
+{
+    const float c = f16tof32(turn);
+    const float s = f16tof32(turn >> 16u);
+    return float4(c, -s, s, c);
+}
+
 // P[fine cell, coarse cell in slot]: the base weight over the land coarse cells' weight sum; zero off land. The caller
 // checks that the coarse cell is land.
 internal float ProlongWeight(uint fine_cell, uint slot)
@@ -135,6 +149,9 @@ void MgProlongNormCS(uint3 tid : SV_DispatchThreadID)
     ProlongNormOut[idx] = norm;
 }
 
+// One after the other, each entry of a row waits for the loads of the one before. Together they wait once.
+internal static const uint k_RestrictBatch = 8u;
+
 // b_coarse = the transpose of the prolongation applied to the fine residual. GalRapCS uses the same weights, so the
 // coarse operator is R A P with R = P^T.
 [shader("compute")]
@@ -157,10 +174,23 @@ void MgRestrictCS(uint3 tid : SV_DispatchThreadID)
     const uint end = RestrictStartIn[idx + 1u];
     float2 acc = float2(0.0f, 0.0f);
 
-    for (uint e = begin; e < end; ++e)
+    for (uint first = begin; first < end; first += k_RestrictBatch)
     {
-        const uint2 entry = RestrictListIn[e];
-        acc += BlockMulVec(BlockTranspose(FineGalFrameWIn[(entry.x * 4u) + entry.y]), FineMgRIn[entry.x]);
+        float2 parts[k_RestrictBatch];
+
+        [unroll]
+        for (uint i = 0u; i < k_RestrictBatch; ++i)
+        {
+            const uint entry = RestrictListIn[min(first + i, end - 1u)];
+            const float2 part = BlockMulVec(BlockTranspose(UnpackTurn(FineGalFrameWIn[entry / 4u][entry & 3u])), FineMgRIn[entry / 4u]);
+            parts[i] = (first + i < end) ? part : float2(0.0f, 0.0f);
+        }
+
+        [unroll]
+        for (uint j = 0u; j < k_RestrictBatch; ++j)
+        {
+            acc += parts[j];
+        }
     }
 
     MgBOut[idx] = acc;
@@ -183,12 +213,13 @@ void MgProlongAddCS(uint3 tid : SV_DispatchThreadID)
     }
 
     const uint4 src = ProlongIdxIn[idx];
+    const uint4 turns = GalFrameWIn[idx];
     float2 e = float2(0.0f, 0.0f);
 
     [unroll]
     for (uint s = 0u; s < 4u; ++s)
     {
-        e += BlockMulVec(GalFrameWIn[(idx * 4u) + s], CoarseMgXIn[src[s]]);
+        e += BlockMulVec(UnpackTurn(turns[s]), CoarseMgXIn[src[s]]);
     }
 
     MgX[idx] += e;

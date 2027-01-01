@@ -19,6 +19,9 @@ namespace continuum::sphere::detail
 {
 namespace
 {
+    // The level whose whole work, with that of the level below it, is one pass (GalBottomCS)
+    [[nodiscard]] int32_t BottomLevelOf(const GraphConfig& cfg) noexcept;
+    [[nodiscard]] bool HasBottomPass(const GraphConfig& cfg) noexcept;
     void AddSweeps(const MgBuildContext& ctx, loom::PassKey pass_key, int32_t level, int32_t sweeps, uint32_t first_sweep);
     void HookSetLevel(void* user_data, loom::SequenceBuilder& seq, int32_t level);
     void HookEmitMgZeroX(void* user_data,
@@ -113,7 +116,7 @@ namespace
     {
         return planet::solver::GpuSolverConfig
         {
-            .LevelCount = cfg.LevelCount,
+            .LevelCount = HasBottomPass(cfg) ? cfg.LevelCount - 1 : cfg.LevelCount,
             .LevelCells = cfg.LevelCells,
             .PreSweeps = static_cast<int32_t>(k_MgPreSweeps),
             .PostSweeps = static_cast<int32_t>(k_MgPostSweeps),
@@ -162,6 +165,17 @@ namespace
 
 namespace
 {
+    int32_t BottomLevelOf(const GraphConfig& cfg) noexcept
+    {
+        return cfg.LevelCount - 2;
+    }
+
+    bool HasBottomPass(const GraphConfig& cfg) noexcept
+    {
+        // a dump needs the vectors of every level, and the bottom pass keeps its own
+        return BottomLevelOf(cfg) > 0 && !cfg.DebugLevelCopies;
+    }
+
     // Block Jacobi sweeps on one level. The first of a pair goes from MgX to MgXMid, the second back.
     // first_sweep: the place of the first one in its pair (k_GalSweepOmegas)
     void AddSweeps(const MgBuildContext& ctx, loom::PassKey pass_key, int32_t level, int32_t sweeps, uint32_t first_sweep)
@@ -264,6 +278,13 @@ namespace
     {
         namespace sc = planet_continuum_shaders::ContinuumSphere;
         const MgBuildContext* ctx = static_cast<const MgBuildContext*>(user_data);
+
+        // GalBottomCS does its own
+        if (HasBottomPass(ctx->Cfg) && coarse_level == BottomLevelOf(ctx->Cfg))
+        {
+            return;
+        }
+
         const MgLevelKeys& fine = ctx->Level(fine_level);
         const int32_t coarseCells = ctx->CellsOf(coarse_level);
 
@@ -304,9 +325,31 @@ namespace
                                  int32_t coarsest_level)
     {
         namespace sc = planet_continuum_shaders::ContinuumSphere;
-        (void)coarsest_level;
-        (void)user_data;
-        AddSphereDispatch(seq, pass_key, "GalDirectCS", sc::GalDirectCS::Bindings, k_GalDirectThreads);
+        const MgBuildContext* ctx = static_cast<const MgBuildContext*>(user_data);
+
+        if (!HasBottomPass(ctx->Cfg))
+        {
+            AddSphereDispatch(seq, pass_key, "GalDirectCS", sc::GalDirectCS::Bindings, k_GalDirectThreads);
+            return;
+        }
+
+        const MgLevelKeys& fine = ctx->Level(coarsest_level - 1);
+        const MgLevelKeys& coarse = ctx->Level(coarsest_level + 1);
+        const auto bottom = [ctx, fine, coarse](loom::DispatchBuilder& pass)
+        {
+            const GalBottomParams params
+            {
+                .firstOmega = k_GalSweepOmegas[0],
+                .secondOmega = k_GalSweepOmegas[1],
+            };
+            pass.Shader("ContinuumSphere", "GalBottomCS");
+            pass.BindByName(sc::GalBottomCS::Bindings);
+            BindOtherLevel(*ctx, pass, sc::GalBottomCS::Bindings, "Fine", fine);
+            BindOtherLevel(*ctx, pass, sc::GalBottomCS::Bindings, "Coarse", coarse);
+            pass.StaticParams(params);
+            pass.DispatchThreads(k_GalBottomThreads, 1, 1);
+        };
+        seq.AddDispatch(pass_key, k_Trigger, k_Queue, bottom);
     }
 
     void HookEmitMgDebugCopy(void* user_data,

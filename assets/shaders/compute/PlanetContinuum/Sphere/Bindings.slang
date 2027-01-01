@@ -566,7 +566,7 @@ StructuredBuffer<float> ProlongNormIn;
 [ls_resource_tags("SameAs:RestrictStart")]
 StructuredBuffer<uint> RestrictStartIn;
 [ls_resource_tags("SameAs:RestrictList")]
-StructuredBuffer<uint2> RestrictListIn;
+StructuredBuffer<uint> RestrictListIn;         // fine cell * 4 + slot
 
 // ==== [setup] and [iteration] Cross-level reads ====
 // Cross-level reads, named "Fine<root>In" or "Coarse<root>In". SphereGraph's bindOtherLevel binds each one to
@@ -579,10 +579,13 @@ StructuredBuffer<float2> CoarseMgXIn;
 StructuredBuffer<float4> FineProlongWIn;
 StructuredBuffer<float> FineProlongNormIn;
 StructuredBuffer<float4> CoarseCellPosIn;
-StructuredBuffer<float4> FineGalFrameWIn;
+StructuredBuffer<uint4> FineGalFrameWIn;
 StructuredBuffer<uint> FineApRowStartIn;
 StructuredBuffer<uint> FineApColsIn;
 StructuredBuffer<float4> FineApBlocksIn;
+StructuredBuffer<uint> CoarseRestrictStartIn;
+StructuredBuffer<uint> CoarseRestrictListIn;
+StructuredBuffer<float> CoarseGalInverseIn;
 
 // ==== [setup] R A P factors, smoother blocks and the coarsest inverse: rebuilt once per step ====
 // A P on a fine level: block CSR with coarse columns (ascending), and the row of each block
@@ -595,11 +598,11 @@ StructuredBuffer<uint> ApRowOfIn;
 [ls_resource_tags("Access:WriteOnly SameAs:ApBlocks")]
 RWStructuredBuffer<float4> ApBlocksOut;
 [ls_resource_tags("SameAs:GalFrameW")]
-StructuredBuffer<float4> GalFrameWIn;
+StructuredBuffer<uint4> GalFrameWIn;
 
-// R A P factors on a fine level: 4 blocks per cell, the frame change to each prolongation target times its weight
+// R A P factors on a fine level: 4 per cell, the frame change to each prolongation target times its weight (PackTurn)
 [ls_resource_tags("Access:WriteOnly SameAs:GalFrameW")]
-RWStructuredBuffer<float4> GalFrameWOut;
+RWStructuredBuffer<uint4> GalFrameWOut;
 // The row of each block of this level's operator (the inverse of GalRowStart)
 [ls_resource_tags("SameAs:GalRowOf")]
 StructuredBuffer<uint> GalRowOfIn;

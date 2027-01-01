@@ -23,6 +23,7 @@ __include Sphere.Surface;
 __include Sphere.Visual;
 __include Sphere.Multigrid;
 __include Sphere.Galerkin;
+__include Sphere.Bottom;
 __include Sphere.Gmres;
 __include Sphere.Mantle;
 __include Sphere.Ocean;

@@ -80,6 +80,7 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
 | C-PERF-03 | Perf | Fixed | CPU work of `SlowProcesses` on a side thread, applied one update later: 91 → 56 ms/step | `SphereSurfaceUpdate.cpp`, `SideThread`, `--surface-delay` |
 | C-PERF-04 | Perf | Fixed | Side thread was the limit (85 ms per update) → one gather per flooded cell, one ocean search, sea level by Newton's method: 42 → 31 ms/step | `FloodLand`, `findConnectedOcean`, `SeaBedBelow` |
 | C-PERF-05 | Perf | Fixed | The mantle pass walked through all sources in each cell, the solver read 16 bytes to learn one bit, and the GPU stood still 7 ms per slow update for the CPU's copies: 22.6 → 18.8 ms/step | `MantleAwakeCS`, `LandBits`, `SurfaceReadback` |
+| C-PERF-06 | Perf | Fixed | The frame weights of the V-cycle took 50 MB at level 0 → two 16-bit numbers each: 18.3 → 17.5 ms/step. Independent passes never overlap, because each waits at a barrier | `PackTurn`, `GalBottomCS`, `RestrictList`, `GalInvertCS` |
 | C-STAB-01 | Stability | Fixed, budget accepted | Checks before the lock: seed 202 and 110 random planets solve; the crust budget is off by rounding; `worn_km` without wear, `--dump-groups` and two MSVC tests | `WearStepCS`, `ledger_rel_err`, C40, C41 |
 
 ---
@@ -1054,10 +1055,27 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
   3. Each slow update kept the GPU empty for about 7 ms: ten fields, one at a time, copy, wait, memcpy. `SurfaceReadback` sends all copies at once, and the side thread does its own memcpys.
 - **Results:** 22.6 → 18.8 ms per step (fast4; 18.3 when measured again). Whole run with start-up, 385 steps: fixes 1 and 2 about 29 → 26.2, fix 3 → 25.1.
 - **Evidence:** Fixes 2 and 3 keep the bits (37 fields, 40 My, order 7). Fix 1 changes rounding: first difference 5e-7 km, then the runs part as with Argand nudged by 1e-6 (`tools/nudge.py`).
-- **Mapped buffers:** all readback and upload buffers stay mapped (`MappedBuffer`, `WriteUpload`), so no map or unmap waits. The graph queue gets nothing for 4.9 ms per update, before 6.1 (`nsys_update.py`). Too small for the loop time: 18.3 ms per step both ways (middle of 5). 37 fields keep their bits. MSVC checked with all of this card.
+- **Mapped buffers:** all readback and upload buffers stay mapped (`MappedBuffer`, `WriteUpload`), so no map or unmap waits. The graph queue gets nothing for 4.9 ms per update, before 6.1 (`nsys_update.py`). Too small for the loop time: 18.3 ms per step both ways (middle of 5). 37 fields keep their bits.
 - **The side thread is nearly the limit too:** it needs 71 ms, and an update comes every 88. In about 4 of 21 updates the main thread waits for it, 1 to 11 ms (`nsys_side.py`). A GPU step under about 15 ms needs a faster side thread: `FloodLand` 17.7 ms, `SolveRivers` 13.4, `SolveSeaMud` 9.3, `UpdateVolcanoes` 8.9.
 - **What is left (trace, 17.7 ms per step):** 566 dispatches under 30 us take 4.0 ms, 116 of 30 to 100 us take 7.0. Level sweeps 4.5 ms (59% of peak DRAM, 78% occupancy), about 530 dispatches under 20 us, 3 ms together at 8 to 19% SM throughput (small levels), `MantleDriveCS` 2.2. Copies and uploads of an update, about 2.6 ms with an empty queue.
 - **Traps:** GPU Trace runs at 2,292 MHz, a normal run at 2,950. `action_profile` names a very short dispatch after its neighbour, so count steps by dispatches over 100 us. Nsight Systems (2026.5) loses the start of many batches: use submits and waits. CPU samples need admin rights (`sudo`).
+
+### [C-PERF-06] Packed Frame Weights, and What Does Not Overlap (`Fixed` · 2027-01-01)
+- **Case:** As C-PERF-05. Traces of five programs (`tools/tr.sh`, `trace_cycle.py`).
+- **Where a V-cycle goes (order 8, 726 us in the trace):** level 0 425, level 1 143, levels 2 to 6 151, direct solve 8.
+- **Fix, packed weights (`PackTurn`):** `GalFrameW` had a 2x2 matrix for each of four targets, 64 bytes per cell. A frame change is almost a pure turn, so (cos, sin) times the weight in two 16-bit numbers is enough: 16 bytes. Transfers and R A P read the same numbers, so the coarse operator stays exactly P^T A P. Transfers of level 0: 115 → 59 us per V-cycle. VRAM 7.7 → 6.9 GB per step. **18.3 → 17.5 ms per step.**
+- **Evidence:** It changes the preconditioner, not the equations. V-cycles on 8 seeds, order 6, 60 My: mean 13.485 with both, the same most on each seed (`tools/cycles.py`). Drift as with Argand nudged by 1e-6 (`tools/nudge.py`).
+- **Kept, same bits, gain inside the noise:** restriction entries in 4 bytes, not 8, and read eight at a time; `GalBottomCS`, one dispatch in place of nine (37 → 31 us per V-cycle).
+- **Tried and taken out:**
+  - A pass that loads the tables of the small levels into the cache: +10 us per V-cycle, no level faster. The small levels do not wait for DRAM.
+  - Idle waves of `GalBottomCS` that load the matrices early: no change.
+  - `GalInvertCS` with 1,024 threads and half the barriers: no faster (about 0.3 ms).
+  - `GalInvertCS` first in the set-up, to hide it behind other work: 885 → 950 us, because the next pass waits for it at a barrier.
+- **Open, needs Loom:** at the end of the set-up one workgroup (`GalInvertCS`) runs for 0.29 ms per step while the other SMs wait. About 0.56 ms of passes before it (`GalSmoothInvCS`, `GalPackHalfCS` of all levels) do not depend on it. They cannot overlap: a sequence chains its passes, one level each, and each read of an earlier write gets a barrier of its own (`NeedsOf`).
+- **Traps:**
+  - The GPU launches the waves of the next dispatches early and parks them at their first instruction. The stall reason is `THDBAR`, and they count in the occupancy. `action_profile` named small dispatches after them; it now leaves them out.
+  - Counters of dispatches under about 5 us are those of the neighbours.
+  - Do not add up durations to find idle time. `trace_gaps.py` and `trace_slices.py` show what runs in a stretch.
 
 ### [C-STAB-01] Stability Checks Before the Lock (`Fixed` · 2027-01-01)
 - **Symbols / Files:** `WearStepCS`, `GpuMgDebugPoint`, `Batch.inl`, `MathDoubleBackendAVX.inl`, C40, C41; tools `volc202.py`, `safe_controls.py`, `ledger_parts.py`, `flow_rounding.py`

@@ -302,7 +302,7 @@ namespace continuum::sphere
         for (const SphereMeshData& coarse : mg.CoarseMeshes)
         {
             levelCells.push_back(coarse.CellCount);
-            levelRestrictEntries.push_back(static_cast<int32_t>(mg.RestrictList[levelCells.size() - 1u].size() / 2u));
+            levelRestrictEntries.push_back(static_cast<int32_t>(mg.RestrictList[levelCells.size() - 1u].size()));
         }
 
         levelGalEntries.reserve(mg.GalCols.size());

@@ -407,13 +407,12 @@ namespace continuum::sphere
 
             std::partial_sum(out_start.begin(), out_start.end(), out_start.begin());
             std::vector<uint32_t> fill(out_start.begin(), out_start.end() - 1);
-            out_list.resize(prolong_cells.size() * 2u);
+            out_list.resize(prolong_cells.size());
 
             for (size_t entry = 0; entry < prolong_cells.size(); ++entry)
             {
                 const size_t at = fill[prolong_cells[entry]]++;
-                out_list[at * 2u] = static_cast<uint32_t>(entry / 4u);
-                out_list[(at * 2u) + 1u] = static_cast<uint32_t>(entry % 4u);
+                out_list[at] = static_cast<uint32_t>(entry);
             }
         }
 
@@ -493,7 +492,7 @@ namespace continuum::sphere
                 for (size_t entry = gatherStart[row]; entry < gatherStart[row + 1u]; ++entry)
                 {
                     AddColumns(set,
-                               RowOf(data.ApRowStart[level], data.ApCols[level], gatherList[entry * 2u]),
+                               RowOf(data.ApRowStart[level], data.ApCols[level], gatherList[entry] / 4u),
                                stamp);
                 }
 

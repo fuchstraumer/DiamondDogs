@@ -31,7 +31,20 @@ one of 2026-12-22 noon: `build/planetgen_captures/premerge_backup/`). Shared thr
 
 Older checkpoints are in `docs/planetgen-agent-opus-log.md`, newest first. Search it when you need a decision or a number; do not read all of it.
 
-### START HERE: step B, fast, second half (2027-01-01, 14:20)
+### START HERE: step B, fast, waits for Loom (2027-01-01, 15:40)
+
+- **Steps:** A (stable) is done. B (fast): 22.6 → 17.5 ms per step at order 8, seed 606. Then the last check, C lock, D tidy, E erosion (`docs/planetgen-finish-line.md`, top).
+- **Committed by her:** land bits, mapped buffers. **Not staged, mine:** card C-PERF-06 (packed frame weights, `GalBottomCS`, shorter restriction lists) and the naming fix in `scripts/profiler/action_profile.py`. New file `Sphere/Bottom.slang`. `bin/fast6` = the tree.
+- **Loom is the next step.** She goes to the Loom agent herself: independent passes of a sequence must be able to overlap (no barrier between them). Our part after it lands: in `BuildMgSetupGroup`, put `GalInvertCS`, `GalSmoothInvCS` and `GalPackHalfCS` of all levels in one parallel scope. Known gain: 0.29 ms per step for the inversion alone. Then look for more with `trace_slices.py` (parked waves = a barrier).
+- **Her word on the order:** side thread later, "let's run into the wall that makes us need it to go faster first". It needs 71 ms, and an update comes about every 85.
+- **Other targets:** level 0 sweeps and residual, 2.8 ms per step: the matrix columns are a third of what they read, and most could be computed from the cell number (guess: 0.5 ms). Waits for the solver's readback at the end of a solve: gaps of 0.14 to 0.6 ms in the traces, not checked in a normal run.
+- **Her rules:** clang-cl only, never MSVC unless she asks. Keep sound changes even when the gain is small, if the physics stays; take out what only adds work. No stopwatches. Rounding may change; prove it.
+- **After B:** whole histories with random controls, 12 at order 7 and 2 at order 8, about 20 minutes (ask first).
+- **Tools:** `loop606.py <bins>` (ms per step; run it alone), `tr.sh <bin> <label> [42]` (trace, names, V-cycle table), `trace_gaps.py`, `trace_slices.py`, `trace_time.py`, `trace_lone.py` (run these four from the repository), `hot_lines.py <db> <shader>`, `cycles.py`, `nudge.py`, `same2.py`, `phys.sh`, `nsys606.py`, `nsys_update.py`, `nsys_side.py`.
+- **Trap, three times in one day:** never `py -` with a heredoc or `/dev/null`: it hangs. Write a file.
+- Test runs of today are in `runs/stable`, `runs/perf`, `runs/nsys`, and `bin/v1` to `v3`: delete after her yes.
+
+### Before: step B, fast, second half (2027-01-01, 14:20)
 
 - **Steps:** A (stable) is done and accepted. B (fast) is half done; then the last check, C lock, D tidy, E erosion (`docs/planetgen-finish-line.md`, top).
 - **Done in B:** card C-PERF-05. Order 8, seed 606: 22.6 to 18.8 ms per step. `bin/fast4` = the tree: 75 unit, 41/41 physics, no validation messages, 16 random planets at order 7 start without a stop. **Not checked:** whole histories, order 9.
