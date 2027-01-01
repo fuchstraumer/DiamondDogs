@@ -8,6 +8,7 @@
 #include "verity/ui/WorldEditSession.hpp"
 #include "world/WorldTypes.hpp"
 #include <algorithm>
+#include <charconv>
 #include <cstdint>
 #include <cstdio>
 #include <span>
@@ -36,13 +37,28 @@ bool CompareOutlinerEntry(const OutlinerItemEntry& left, const OutlinerItemEntry
     return left.Id < right.Id;
 }
 
+// one past the largest sort key in use, so a name or a key does not repeat after a delete
+int32_t NextItemIndex(std::span<const OutlinerItemEntry> items) noexcept
+{
+    int32_t largest = 0;
+
+    for (const OutlinerItemEntry& entry : items)
+    {
+        int32_t index = 0;
+        std::from_chars(entry.SortKey.data(), entry.SortKey.data() + entry.SortKey.size(), index);
+        largest = std::max(largest, index);
+    }
+
+    return largest + 1;
+}
+} // namespace
+
 std::string MakeSortKey(int32_t index)
 {
     char buffer[32]{};
     std::snprintf(buffer, sizeof(buffer), "%06d", index);
     return std::string{ buffer };
 }
-} // namespace
 
 void LevelOutlinerPanel::Refresh(const Snapshot& snapshot, const AssetId& level_id)
 {
@@ -120,16 +136,22 @@ void LevelOutlinerPanel::SelectItem(const AssetId& item_id) noexcept
     selectedItemId = item_id;
 }
 
-SpawnItemResult LevelOutlinerPanel::SpawnDefaultCube(WorldEditSession& session)
+SpawnItemResult LevelOutlinerPanel::SpawnPrimitive(WorldEditSession& session,
+                                                   world::PrimitiveShape shape,
+                                                   const math::Double3& position)
 {
-    const int32_t nextIndex = static_cast<int32_t>(items.size()) + 1;
-    const std::string name = "Cube " + std::to_string(nextIndex);
+    const int32_t nextIndex = NextItemIndex(items);
+    const std::string_view shapeLabel = world::ToString(shape);
+    const std::string name = std::string{ shapeLabel } + " " + std::to_string(nextIndex);
     const std::string sortKey = MakeSortKey(nextIndex);
 
-    world::PlacedItem cube{};
-    cube.Payload = world::PlaceholderBoxPayload{};
+    world::PlacedItem item{};
+    world::PlaceholderBoxPayload payload{};
+    payload.Shape = shape;
+    item.Position = position;
+    item.Payload = payload;
 
-    SpawnItemResult result = session.SpawnItem(activeLevelId, name, cube, sortKey);
+    SpawnItemResult result = session.SpawnItem(activeLevelId, name, item, sortKey);
     if (result.Succeeded())
     {
         selectedItemId = result.ItemId;
@@ -137,6 +159,11 @@ SpawnItemResult LevelOutlinerPanel::SpawnDefaultCube(WorldEditSession& session)
     }
 
     return result;
+}
+
+SpawnItemResult LevelOutlinerPanel::SpawnDefaultCube(WorldEditSession& session)
+{
+    return SpawnPrimitive(session, world::PrimitiveShape::Box, math::Double3{ 0.0, 0.0, 0.0 });
 }
 
 CommitResult LevelOutlinerPanel::DeleteSelected(WorldEditSession& session)

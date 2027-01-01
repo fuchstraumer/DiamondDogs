@@ -332,6 +332,7 @@ per-frame or per-instruction loops.
   carry the result.
 - Typed handles (`rhi::RhiHandle<Tag>`) keep graphics API types out of public headers.
 - Platform code goes through PlatformSystem, not GLFW directly. ImGuiModule is the one exception.
+- **Windowed presentation goes through `ColorPipe` + `imgui_loom` + `loom::Graph`.** Every windowed application resolves its display target via `color::ResolveDisplayTarget`, renders UI into a persistent RGBA8 image with `imgui_loom::AddDrawPass` / `imgui_loom::Renderer`, and composites onto `loom::SwapchainFrameTarget` with `ColorComposite` (`TONEMAPPER` + `ENCODE` pins from `DisplayTarget::Encoding`). Never ship a new windowed app using `ImGuiRenderer::OfficialVulkan` directly onto the swapchain: HDR, swapchain colorspace selection, and `--paper-white` must work automatically without individual passes thinking about them.
 
 ### CMake
 

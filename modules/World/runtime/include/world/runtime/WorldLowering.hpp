@@ -6,6 +6,7 @@
 #include "verity/Snapshot.hpp"
 #include "verity/VerityIds.hpp"
 #include "verity/VerityResult.hpp"
+#include "world/WorldTypes.hpp"
 #include <array>
 #include <cstdint>
 #include <string>
@@ -32,6 +33,7 @@ struct LoweredPlaceholderBoxRow
 {
     math::Double3 FrameLocalPosition{ 0.0, 0.0, 0.0 };
     std::array<float, 4> Rotation{ 0.0f, 0.0f, 0.0f, 1.0f };
+    world::PrimitiveShape Shape{ world::PrimitiveShape::Box };
     math::Float3 HalfExtents{ 0.5f, 0.5f, 0.5f };
     math::Float3 Color{ 0.72f, 0.72f, 0.72f };
     math::Float3 Scale{ 1.0f, 1.0f, 1.0f };

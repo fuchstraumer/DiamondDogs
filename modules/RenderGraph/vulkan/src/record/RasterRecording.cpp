@@ -128,6 +128,10 @@ namespace
 
     bool LoadRasterFunctions(VkDevice device, RasterFunctions& functions) noexcept
     {
+        // optional, so the results do not fail the load
+        (void)LoadFunction(device, functions.SetLineRasterizationMode, "vkCmdSetLineRasterizationModeEXT");
+        (void)LoadFunction(device, functions.SetLineStippleEnable, "vkCmdSetLineStippleEnableEXT");
+
         return LoadFunction(device, functions.SetVertexInput, "vkCmdSetVertexInputEXT") &&
                LoadFunction(device, functions.SetDepthClampEnable, "vkCmdSetDepthClampEnableEXT") &&
                LoadFunction(device, functions.SetPolygonMode, "vkCmdSetPolygonModeEXT") &&
@@ -198,6 +202,24 @@ namespace
         vkCmdSetCullMode(command_buffer, ToVkCullMode(raster.Cull));
         vkCmdSetFrontFace(command_buffer, raster.Front == FrontFace::Clockwise ? VK_FRONT_FACE_CLOCKWISE : VK_FRONT_FACE_COUNTER_CLOCKWISE);
         vkCmdSetDepthBiasEnable(command_buffer, VK_FALSE);
+
+        const bool drawsLines = raster.Polygon == PolygonMode::Line ||
+                                (!description.Mesh && raster.Topology == PrimitiveTopology::LineList);
+
+        if (drawsLines)
+        {
+            vkCmdSetLineWidth(command_buffer, 1.0f);
+
+            if (functions.SetLineRasterizationMode != nullptr)
+            {
+                functions.SetLineRasterizationMode(command_buffer, VK_LINE_RASTERIZATION_MODE_DEFAULT_EXT);
+            }
+
+            if (functions.SetLineStippleEnable != nullptr)
+            {
+                functions.SetLineStippleEnable(command_buffer, VK_FALSE);
+            }
+        }
 
         // no MSAA in step 7 (Q1)
         functions.SetRasterizationSamples(command_buffer, VK_SAMPLE_COUNT_1_BIT);

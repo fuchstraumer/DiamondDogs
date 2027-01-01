@@ -9,3 +9,5 @@ ADD_SUBDIRECTORY(PlanetView)
 ADD_SUBDIRECTORY(NoiseLab)
 # the Verity offline asset CLI (zero RHI)
 ADD_SUBDIRECTORY(VerityCli)
+# minimal windowed Verity world sandbox
+ADD_SUBDIRECTORY(Svarog)

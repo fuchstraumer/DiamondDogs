@@ -3,6 +3,7 @@
 #include "math/MathDouble.hpp"
 #include "math/MathStorage.hpp"
 #include "verity/VerityIds.hpp"
+#include "world/WorldTypes.hpp"
 #include "world/runtime/WorldLowering.hpp"
 #include <array>
 #include <blake3.h>
@@ -27,6 +28,7 @@ struct RuntimeTransformComponent
 
 struct RuntimeBoxComponent
 {
+    world::PrimitiveShape Shape{ world::PrimitiveShape::Box };
     math::Float3 HalfExtents{ 0.5f, 0.5f, 0.5f };
     math::Float3 Color{ 0.72f, 0.72f, 0.72f };
     math::Float3 Scale{ 1.0f, 1.0f, 1.0f };
@@ -123,6 +125,7 @@ void WorldRuntimeEcs::RebuildFromTables(const LoweredWorldTables& tables,
         });
         impl->Registry.emplace<RuntimeBoxComponent>(entity, RuntimeBoxComponent
         {
+            .Shape = row.Shape,
             .HalfExtents = row.HalfExtents,
             .Color = row.Color,
             .Scale = row.Scale,
@@ -258,6 +261,8 @@ uint64_t WorldRuntimeEcs::ComputeRuntimeHash() const
         HashFloat4(hasher, transform.Rotation);
         const uint8_t visibleByte = transform.Visible ? 1u : 0u;
         HashValue(hasher, visibleByte);
+        const uint8_t shapeByte = static_cast<uint8_t>(box.Shape);
+        HashValue(hasher, shapeByte);
         HashFloat3(hasher, box.HalfExtents);
         HashFloat3(hasher, box.Color);
         HashFloat3(hasher, box.Scale);

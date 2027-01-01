@@ -7,6 +7,7 @@
 #include "reflect/MathReflect.hpp"
 #include "verity/VerityRefs.hpp"
 #include <array>
+#include <cstdint>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -55,9 +56,22 @@ struct Level
     friend bool operator==(const Level&, const Level&) noexcept = default;
 };
 
-/** @brief Placeholder box geometry payload with positive half-extents, linear RGB color in [0, 1], and positive scale. */
+/** @brief Built-in placeholder geometry shapes for placed items. */
+enum class PrimitiveShape : uint8_t
+{
+    Invalid = 0,
+    Box = 1,
+    Prism = 2,
+    Cylinder = 3,
+    Sphere = 4,
+};
+
+[[nodiscard]] std::string_view ToString(PrimitiveShape shape) noexcept;
+
+/** @brief Placeholder geometry payload with shape, positive half-extents, linear RGB color in [0, 1], and positive scale. */
 struct PlaceholderBoxPayload
 {
+    PrimitiveShape Shape{ PrimitiveShape::Box };
     math::Float3 HalfExtents{ 0.5f, 0.5f, 0.5f };
     math::Float3 Color{ 0.72f, 0.72f, 0.72f };
     math::Float3 Scale{ 1.0f, 1.0f, 1.0f };
@@ -179,14 +193,31 @@ struct foundation::reflect::Describe<world::Level>
 };
 
 template<>
+struct foundation::reflect::Describe<world::PrimitiveShape>
+{
+    using T = world::PrimitiveShape;
+
+    static constexpr std::string_view Name{ "world.PrimitiveShape" };
+    static constexpr std::array Cases
+    {
+        EnumCase<T>{ "Invalid", T::Invalid, "Invalid unset shape." },
+        EnumCase<T>{ "Box", T::Box, "Axis-aligned box primitive." },
+        EnumCase<T>{ "Prism", T::Prism, "Triangular prism primitive." },
+        EnumCase<T>{ "Cylinder", T::Cylinder, "16-segment cylinder primitive." },
+        EnumCase<T>{ "Sphere", T::Sphere, "UV sphere primitive." },
+    };
+};
+
+template<>
 struct foundation::reflect::Describe<world::PlaceholderBoxPayload>
 {
     using T = world::PlaceholderBoxPayload;
 
     static constexpr std::string_view Name{ "world.PlaceholderBoxPayload" };
-    static constexpr std::string_view Doc{ "Placeholder box geometry with linear RGB color and scale." };
+    static constexpr std::string_view Doc{ "Placeholder geometry with shape, linear RGB color, and scale." };
     static constexpr std::tuple Fields
     {
+        Field<T, world::PrimitiveShape>{ "Shape", &T::Shape, { .Doc = "Primitive geometry shape." } },
         Field<T, math::Float3>{ "HalfExtents", &T::HalfExtents, { .Unit = "m" } },
         Field<T, math::Float3>{ "Color", &T::Color, { .Doc = "Linear RGB color in [0, 1]." } },
         Field<T, math::Float3>{ "Scale", &T::Scale, { .Doc = "Positive per-axis scale." } },

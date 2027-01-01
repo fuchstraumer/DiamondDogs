@@ -146,6 +146,10 @@ Public API: `vulkan/include/LoomGraph.hpp` (`Graph`, `RealizeInputs`, `ShaderLim
 
 Each source file has a header of the same name. `record/RecordContext.cpp` is the exception: its header is public (`vulkan/include`).
 
+**Line state.** A draw that rasterizes lines (`PolygonMode::Line`, or a `LineList` without a mesh stage) gets width 1,
+the default line rasterization mode and no stipple. Shader objects leave all three unset, and validation reports a draw
+without them. The last two are set only when the device exposes the functions.
+
 ### Frame Targets & Loop
 `include/FrameTarget.hpp` abstracts presentation (`OffscreenFrameTarget` for headless/tests; `SwapchainFrameTarget` in `loom_vulkan_platform` wrapping PlatformSystem's `Swapchain` with optional `VK_EXT_swapchain_maintenance1` present fences).
 

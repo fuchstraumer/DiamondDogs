@@ -15,6 +15,7 @@ Living engineering index for `d:\DiamondDogs` — recurring GPU/C++/architecture
 | CFG-GPU-05 | GPU | Mixed CPU+GPU edits trigger redundant `GpuProgram` builds or mis-home recipes | Project GPU-only shape (`ExtractGpuShape`); re-home open programs over closed LRU entries |
 | CFG-GPU-06 | GPU | `imgui_loom::Renderer` `app_image_count` drifts from `DrawPassInfo::AppImages` | Share `constexpr` count and assert imported `TextureKey` boundary in `Renderer::Attach()` |
 | CFG-GPU-07 | GPU | `LiveGraph::refuse()` clears roots on `isNewContent` without unbinding `GraphBinder` | Call `binder->Open(empty, empty)` on `isNewContent` refusal so old `GpuProgramHold` releases |
+| CFG-GPU-08 | GPU | New windowed app uses `ImGuiRenderer::OfficialVulkan` directly onto swapchain | Always present via `ColorPipe` (`ColorComposite`) + `imgui_loom` + `loom::SwapchainFrameTarget` + `color::ResolveDisplayTarget` so HDR/colorspace/`--paper-white` work automatically |
 | CFG-CPP-01 | C++ | `std::shared_ptr` in single-threaded engine, document, or GPU handle code | Flat `std::vector<T>` + invertible delta log, or non-allocating counted RAII handle (`GpuProgramHold`) |
 | CFG-CPP-02 | C++ | Per-frame `std::vector`/`std::string` heap churn in hot UI or retiring lists | `foundation::SmallVector<T, N>` (intrinsics at `-O3` for ≤ 64 B); erase via `ranges::remove_if` |
 | CFG-CPP-03 | C++ | `std::map` / `std::unordered_map` on `NodeId` or handle keys | `foundation::DenseHashMap<K, V>` (dense array + 8-byte Robin Hood buckets); `iter = map.erase(iter)` |

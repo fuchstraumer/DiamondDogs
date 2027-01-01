@@ -232,6 +232,7 @@ LoweredLevelResult LowerLevelFromSnapshot(const vy::Snapshot& snapshot,
             {
                 .FrameLocalPosition = placed.Position,
                 .Rotation = canonicalRotation,
+                .Shape = box->Shape,
                 .HalfExtents = box->HalfExtents,
                 .Color = box->Color,
                 .Scale = box->Scale,

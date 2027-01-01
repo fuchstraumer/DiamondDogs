@@ -3,6 +3,7 @@
 #define DIAMOND_DOGS_VERITY_UI_LEVEL_OUTLINER_PANEL_HPP
 #include "verity/VerityIds.hpp"
 #include "verity/ui/WorldEditSession.hpp"
+#include <cstdint>
 #include <span>
 #include <string>
 #include <vector>
@@ -13,8 +14,16 @@ struct Snapshot;
 class VerityHost;
 }
 
+namespace world
+{
+enum class PrimitiveShape : uint8_t;
+}
+
 namespace vy::ui
 {
+/** @brief Returns the sibling sort key for a 1-based item index. */
+[[nodiscard]] std::string MakeSortKey(int32_t index);
+
 /** @brief One row displayed in LevelOutlinerPanel for a world.PlacedItem owned by the active level. */
 struct OutlinerItemEntry
 {
@@ -42,6 +51,11 @@ public:
 
     /** @brief Updates the selected item AssetId. */
     void SelectItem(const AssetId& item_id) noexcept;
+
+    /** @brief Spawns a default placeholder primitive of the requested shape into the active level and selects it. */
+    [[nodiscard]] SpawnItemResult SpawnPrimitive(WorldEditSession& session,
+                                                 world::PrimitiveShape shape,
+                                                 const math::Double3& position);
 
     /** @brief Spawns a default placeholder cube into the active level using session and selects it. */
     [[nodiscard]] SpawnItemResult SpawnDefaultCube(WorldEditSession& session);

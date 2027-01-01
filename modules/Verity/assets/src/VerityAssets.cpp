@@ -147,6 +147,12 @@ namespace
 
         if (const auto* box = std::get_if<world::PlaceholderBoxPayload>(&item.Payload))
         {
+            if (box->Shape == world::PrimitiveShape::Invalid)
+            {
+                AddError(diagnostics, VerityCode::FieldOutOfRange, "Payload.Shape",
+                         "PlaceholderBoxPayload Shape must not be Invalid.");
+            }
+
             if (!IsPositiveFiniteFloat3(box->HalfExtents))
             {
                 AddError(diagnostics, VerityCode::FieldOutOfRange, "Payload.HalfExtents",

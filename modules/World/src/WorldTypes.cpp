@@ -42,6 +42,25 @@ namespace
 
 namespace world
 {
+std::string_view ToString(PrimitiveShape shape) noexcept
+{
+    switch (shape)
+    {
+    case PrimitiveShape::Invalid:
+        return "Invalid";
+    case PrimitiveShape::Box:
+        return "Box";
+    case PrimitiveShape::Prism:
+        return "Prism";
+    case PrimitiveShape::Cylinder:
+        return "Cylinder";
+    case PrimitiveShape::Sphere:
+        return "Sphere";
+    default:
+        return "Invalid";
+    }
+}
+
 std::array<float, 4> CanonicalizeQuaternion(std::array<float, 4> q) noexcept
 {
     for (const float component : q)
