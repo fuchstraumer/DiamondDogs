@@ -339,17 +339,14 @@ namespace
         case planet::solver::GpuMgDebugPoint::AfterPreX:
             AddVecCopy(*ctx, loom::PassKey::FromName(graph, at + "DbgAfterPreX"), fine.MgX, ctx->DebugKeys[2u], cells);
             break;
-        case planet::solver::GpuMgDebugPoint::AfterPreR:
-            AddVecCopy(*ctx, loom::PassKey::FromName(graph, at + "DbgAfterPreR"), fine.MgR, ctx->DebugKeys[3u], cells);
-            break;
         case planet::solver::GpuMgDebugPoint::AfterResidualR:
-            AddVecCopy(*ctx, loom::PassKey::FromName(graph, at + "DbgAfterResidualR"), fine.MgR, ctx->DebugKeys[4u], cells);
+            AddVecCopy(*ctx, loom::PassKey::FromName(graph, at + "DbgAfterResidualR"), fine.MgR, ctx->DebugKeys[3u], cells);
             break;
         case planet::solver::GpuMgDebugPoint::AfterRestrictCoarseB:
             AddVecCopy(*ctx,
                        loom::PassKey::FromName(graph, at + "DbgAfterRestrictCoarseB"),
                        ctx->Level(level + 1).MgB,
-                       ctx->DebugKeys[5u],
+                       ctx->DebugKeys[4u],
                        ctx->CellsOf(level + 1));
             break;
         case planet::solver::GpuMgDebugPoint::Invalid:

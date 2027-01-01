@@ -862,9 +862,11 @@ void WearStepCS(uint3 tid : SV_DispatchThreadID)
     const float freeboard = height - Uniforms.DenudeFloorKm;
     // Every cell of a basin keeps its crust, so the sink and the deposit pass see the same room.
     const bool inBasin = Uniforms.DenudeBasinShare > 0.0f && BasinTargetIn[idx] > k_NoBasinTarget;
+    // --wear=0 turns off rivers and waves too, because DenudeSinkCS does not run
+    const bool canWear = Uniforms.WearFrac > 0.0f && !inBasin;
     float wear = 0.0f;
 
-    if (freeboard > 0.0f && !inBasin)
+    if (freeboard > 0.0f && canWear)
     {
         const uint4 nbrs = CellNbrsIn[idx];
         float sumSquares = 0.0f;
@@ -883,14 +885,14 @@ void WearStepCS(uint3 tid : SV_DispatchThreadID)
     }
 
     // Waves cut deeper than the rest: to the depth where margin deposits end, so the two never work on one cell.
-    if (WaveWearIn[idx] > 0.0f && !inBasin)
+    if (WaveWearIn[idx] > 0.0f && canWear)
     {
         const float overBase = max(height + Uniforms.DenudeShelfKm, 0.0f);
         wear = max(wear, min(WaveWearIn[idx] * WaveRetreatOfRock(idx) * Uniforms.DtMy, min(overBase * Uniforms.InvCrustBuoyancy, 0.5f * tSelf)));
     }
 
     // Below zero: room for mud at the foot of the coast, until DenudeDepositCS writes what it laid there.
-    const float footRoom = (Uniforms.WearFrac > 0.0f && !inBasin) ? DenudeFootRoom(idx, tSelf) : 0.0f;
+    const float footRoom = canWear ? DenudeFootRoom(idx, tSelf) : 0.0f;
     WearStepOut[idx] = (footRoom > 0.0f) ? -footRoom : wear;
 }
 

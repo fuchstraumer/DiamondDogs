@@ -31,7 +31,22 @@ one of 2026-12-22 noon: `build/planetgen_captures/premerge_backup/`). Shared thr
 
 Older checkpoints are in `docs/planetgen-agent-opus-log.md`, newest first. Search it when you need a decision or a number; do not read all of it.
 
-### START HERE: plate drift with a softer crust (2027-01-01, 10:56)
+### START HERE: tectonics look is closed, stability next (2027-01-01, 13:25)
+
+- **Step A, stable, done (2027-01-01).** Card C-STAB-01. `bin/stable1` = the tree: 75 unit, 41/41 physics, same bits as `bin/arcs2`, MSVC all pass. Seed 202 solves, 110 random planets solve, `worn_km`, `--dump-groups` and the three MSVC tests are fixed.
+- **Accepted by her:** budget rounding and the rest of the list. **Now step B, fast.** After it, as the last check: whole histories with random controls, about 20 minutes (`tools/safe_controls.py`).
+- **Captures cleaned on her word: 1.2 TB freed.** Most old runs named in these notes are gone. Left in `build/planetgen_captures`: `chosen`, `keep/7177`, `farewell`, `runs/tiles`, `parent`, `bin`, `tools`, Earth data, climate files, `runs/controls/rim8_pin_{606,7177}` (today's recipe, order 8), `2026-12-24/cells600_5my_o8_s804129517_worn` (the farewell planet). `saved/` has the settings of each run (`commands.txt`, `runs/`), films and a dated picture album for her article: never delete it.
+- To remake an old planet: its line in `saved/commands.txt` with the program in `bin/`. Planet files moved to `saved/runs/...`; `runs/controls/files` is still there. Delete finished trial runs at the end of each session, after her yes.
+
+- **Her word:** she likes 7177 with the recipe (v0) more than with drift and soft crust ("one big samey range"). She feels we go in loops and wants to close the design and go on to erosion and amplification. Long GPU runs block her machine ("brutal and wasteful").
+- **Next:** steps A to E at the top of `docs/planetgen-finish-line.md`: stable, fast, lock, tidy, erosion. Judge planets by eye first, tables second. Do not offer look changes, and do not strip the trials.
+- **Decided:** keep the recipe as it is. No more trials of the look of ranges, rims or insides. New ideas go to the backlog. Plate drift is rejected (C-MANTLE-16).
+- **Recipe with uneven arcs is built and tested:** `bin/arcs1`, 75 unit, 39/39 physics, same bits as `bin/pin3 --arc-pauses=1`. `bin/arcs2` = the tree with the neighbor refactor, same bits, 39/39. MSVC builds, 75 unit; three foundation tests fail there (two Lerp, one memory limit); `MathWide.LerpMatchesStd` also fails at HEAD.
+- **Neighbor indices:** `math::LoadInterleaved4` for ints (new) in Mud, Waves, SeaMud and CellSplit. A strided gather is slower than scalar on her CPU.
+- **Rule for runs from now on:** ask before GPU work over about five minutes, say how long it takes, and run it when she is away.
+- Not staged by Opus.
+
+### Before: plate drift with a softer crust (2027-01-01, 10:56)
 
 - **Her word:** uneven arcs are in ("clear improvement, but the prevalence also reads as too high"). `ArcPauses = 1` is written in `WriteEarthlikeRecipe` and `test_controls.cpp`. **Not built and not tested yet:** another agent was changing `MathWide.hpp` names to `Batch.hpp` in the same tree. First ask her if that is done, then `take.ps1`, all tests, and compare the recipe with `bin/pin3 --arc-pauses=1` bit for bit.
 - **Her two questions, answered by measuring (order 7, same cells as Earth):**

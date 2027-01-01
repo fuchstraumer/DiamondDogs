@@ -110,6 +110,9 @@ namespace continuum::sphere
                                                             const GraphBufferSizes& sizes)
         {
             // Frame-lifetime scratch buffers
+            const int64_t sourceCount = cfg.MantleSourceBytes / static_cast<int64_t>(k_MantleSourceStride * 4u * sizeof(float));
+            DeclarePerFrameBuffer(graph, MantleAwakeKey, (sourceCount + 1) * 2 * static_cast<int64_t>(sizeof(uint32_t)));
+            DeclarePerFrameBuffer(graph, MantleSamplesKey, sourceCount * k_MantleSamplesPerSource * 4 * static_cast<int64_t>(sizeof(float)));
             DeclarePerFrameBuffer(graph, ScaleKey, sizes.CellF1);
             DeclarePerFrameBuffer(graph, ThicknessStage1Key, sizes.CellF1);
             DeclarePerFrameBuffer(graph, VolcStage1Key, sizes.CellF1);
@@ -250,6 +253,14 @@ namespace continuum::sphere
                          const RunOptions& options,
                          GraphConfig& out_config)
     {
+        const size_t sourceCount = scene.MantleSourceRecords.size() / (size_t{ k_MantleSourceStride } * 4u);
+
+        if (sourceCount > k_MaxMantleSources)
+        {
+            std::cerr << std::format("PlanetContinuumSphere: {} mantle sources, at most {} fit. Use a shorter span.\n", sourceCount, k_MaxMantleSources);
+            return false;
+        }
+
         const int32_t partialCount = (mesh.CellCount + k_ReduceThreads - 1) / k_ReduceThreads;
         const int32_t smoothSweeps = std::max(
             1,

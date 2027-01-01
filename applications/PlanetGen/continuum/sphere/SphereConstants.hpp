@@ -14,6 +14,7 @@ namespace continuum::sphere
     namespace shaders = planet_continuum_shaders;
     using UniformsHost = shaders::SphereUniforms<shaders::CookProfile::Spirv, ::lodestone::LayoutRule::Std140>;
     using AdvectApplyPushParams = shaders::ContinuumSphere::AdvectApplyCS::Params<shaders::CookProfile::Spirv>;
+    using MantleAwakeParams = shaders::ContinuumSphere::MantleAwakeCS::Params<shaders::CookProfile::Spirv>;
     using MantleDrivePushParams = shaders::ContinuumSphere::MantleDriveCS::Params<shaders::CookProfile::Spirv>;
     using MantleDepositPushParams = shaders::ContinuumSphere::MantleDepositCS::Params<shaders::CookProfile::Spirv>;
     using MarkerTileSortPushParams = shaders::ContinuumSphere::MarkerTileSortAndP2GCS::Params<shaders::CookProfile::Spirv>;
@@ -199,6 +200,10 @@ namespace continuum::sphere
     // record is k_MantleSourceStride float4s. Arcs are sampled at most k_MantleArcSpacingPerRadius source
     // radii apart, so that the line reads as continuous.
     constexpr uint32_t k_MantleSourceStride = 8u;
+    // As in Mantle.slang, which lists the sources in groupshared memory
+    constexpr size_t k_MaxMantleSources = 8192u;
+    // Room for the sample points of the sources that are awake at once, per source. An arc of a rift has up to about 100.
+    constexpr int64_t k_MantleSamplesPerSource = 256;
     constexpr double k_MantleArcSpacingPerRadius = 0.5;
     constexpr int32_t k_MantleProfileSamples = 4096;
     constexpr double k_YearsPerMy = 1.0e6;
@@ -356,6 +361,8 @@ namespace continuum::sphere
     constexpr loom::ResourceKey<loom::Buffer> DriveKey{ "Sphere.Drive" };
     constexpr loom::ResourceKey<loom::Buffer> FloorFlowKey{ "Sphere.FloorFlow" };
     constexpr loom::ResourceKey<loom::Buffer> MantleSourcesKey{ "Sphere.MantleSources" };
+    constexpr loom::ResourceKey<loom::Buffer> MantleAwakeKey{ "Sphere.MantleAwake" };
+    constexpr loom::ResourceKey<loom::Buffer> MantleSamplesKey{ "Sphere.MantleSamples" };
     constexpr loom::ResourceKey<loom::Buffer> VelKey{ "Sphere.Vel" };
 
     constexpr loom::ResourceKey<loom::Buffer> CellCoeffKey{ "Sphere.CellCoeff" };
@@ -443,6 +450,7 @@ namespace continuum::sphere
     constexpr loom::PassGroupKey GmresEndGroup{ "Sphere.Group.GmresEnd" };
 
     // Static pass keys (level- and index-variant passes use loom::PassKey::FromName at graph build time).
+    constexpr loom::PassKey MantleAwakePassKey{ "Sphere.MantleListAwake" };
     constexpr loom::PassKey MantleDrivePassKey{ "Sphere.MantleDrive" };
     constexpr loom::PassKey PrepCellsPassKey{ "Sphere.PrepCells" };
     constexpr loom::PassKey PrepCellLandPassKey{ "Sphere.PrepCellLand" };
@@ -499,6 +507,7 @@ namespace continuum::sphere
 
     constexpr loom::PassKey RenderSheetPassKey{ "Sphere.RenderSheet" };
 
+    constexpr loom::ParamsKey<MantleAwakeParams> MantleAwakeParamsKey{ "Sphere.MantleAwakeParams" };
     constexpr loom::ParamsKey<MantleDrivePushParams> MantleDrivePushKey{ "Sphere.MantleDrivePush" };
     constexpr loom::ParamsKey<MantleDepositPushParams> MantleDepositPushKey{ "Sphere.MantleDepositPush" };
     constexpr loom::ParamsKey<MarkerTileSortPushParams> MarkerTileSortPushKey{ "Sphere.MarkerTileSortPush" };

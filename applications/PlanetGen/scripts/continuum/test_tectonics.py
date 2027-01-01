@@ -1,4 +1,4 @@
-"""Physics tests (C1 to C39) for PlanetContinuumSphere: mass, water, a rigid turn, the assembly of the solver's matrix, wear, strain, shelf rock, uplift, the ages of land, saved frames, terranes, checkpoints, a new order, desert time, the flow of the lower crust, the shape of lava piles, the weight and strength of rock, sinking roots, the rock of sediment, the places of hotspot lava, waves, sinking plates, ridges, trenches on dry land and on shelves, mud beside a low sea, mud that stays at home, cracks that soften only their own crust, rain, and energy: the sheet makes none, a turn costs none, weight gives back no more than it had. And no number that is not one.
+"""Physics tests (C1 to C41) for PlanetContinuumSphere: mass, water, a rigid turn, the assembly of the solver's matrix, wear, strain, shelf rock, uplift, the ages of land, saved frames, terranes, checkpoints, a new order, desert time, the flow of the lower crust, the shape of lava piles, the weight and strength of rock, sinking roots, the rock of sediment, the places of hotspot lava, waves, sinking plates, ridges, trenches on dry land and on shelves, mud beside a low sea, mud that stays at home, cracks that soften only their own crust, rain, and energy: the sheet makes none, a turn costs none, weight gives back no more than it had. And no number that is not one.
 
 Each test makes its own small runs and compares them with an exact answer or a second derivation. Prints a table, and exits 0 if every
 test passes or 1 otherwise. Names on the command line select tests: test_tectonics.py c1 c3
@@ -1310,6 +1310,41 @@ def test_c39_arcs_rest_and_flare_up() -> TestResult:
     )
 
 
+def test_c40_no_wear_wears_nothing() -> TestResult:
+    # With the wear at 0 the crust keeps its rock, so rivers and waves must not count any as worn either.
+    t0 = time.perf_counter()
+
+    def worn(name: str, wear: float) -> float:
+        out_dir = run_planet(name, [f"--planet={OUR_PLANET.as_posix()}", "--order=5", "--span-my=20", "--capture-every-my=20", "--river-wear=0.25", "--wave-wear=1", f"--wear={wear}"])
+        return float(load_channels(out_dir)["worn_km"][-1].max())
+
+    none, some = worn("c40_none", 0.0), worn("c40_some", 0.25)
+    return TestResult(
+        name="C40 No wear wears nothing",
+        passed=none == 0.0 and some >= 1.0,
+        measured=f"most rock worn off a cell: {none:.2f} km, {some:.2f} km with wear",
+        target="0, >= 1 km",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
+def test_c41_the_solver_can_be_dumped() -> TestResult:
+    # --dump-groups adds passes between those of the solver, so a change of the solver can break it unseen.
+    t0 = time.perf_counter()
+    groups = OUT_ROOT / "c41_groups"
+    out_dir = run_planet("c41_dumped", ["--order=5", "--span-my=1", "--capture-every-my=1", f"--dump-groups={groups.as_posix()}"])
+    plain_dir = run_planet("c41_plain", ["--order=5", "--span-my=1", "--capture-every-my=1"])
+    copies = len(list(groups.glob("after_init/Sphere.Dbg.*")))
+    same = np.array_equal(load_channels(out_dir)["T"][-1], load_channels(plain_dir)["T"][-1])
+    return TestResult(
+        name="C41 The solver can be dumped",
+        passed=copies == 5 and same,
+        measured=f"{copies} copies of a level of the V-cycle, the planet is {'the same' if same else 'another one'}",
+        target="5, the same",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
 def nested_places(order: int) -> tuple[np.ndarray, np.ndarray]:
     # column and row in its face of each cell, from the bits of the nested number
     cell = np.arange(1 << (2 * order))
@@ -1352,7 +1387,8 @@ def main() -> int:
              test_c25_sinking_plates_pull_their_trench,
              test_c26_ridges_make_floor_at_a_steady_rate, test_c27_dry_land_has_no_trench, test_c28_a_low_sea_keeps_its_mud, test_c29_slopes_wear_with_the_rain,
              test_c30_the_sheet_makes_no_energy, test_c31_a_turn_costs_no_energy, test_c32_weight_makes_no_energy, test_c33_every_number_is_finite, test_c34_mud_stays_at_home, test_c35_a_shelf_has_no_trench,
-             test_c36_a_crack_softens_its_own_crust, test_c37_trench_mud_lifts_the_coast, test_c38_a_quiet_coast_needs_a_push, test_c39_arcs_rest_and_flare_up]
+             test_c36_a_crack_softens_its_own_crust, test_c37_trench_mud_lifts_the_coast, test_c38_a_quiet_coast_needs_a_push, test_c39_arcs_rest_and_flare_up,
+             test_c40_no_wear_wears_nothing, test_c41_the_solver_can_be_dumped]
     wanted = sys.argv[1:]
 
     if wanted:

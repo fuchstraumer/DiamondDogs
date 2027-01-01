@@ -157,7 +157,6 @@ namespace
         if (firstVisit)
         {
             EmitDebugCopyIfEnabled(hooks, graph, seq, tag, level, GpuMgDebugPoint::AfterPreX);
-            EmitDebugCopyIfEnabled(hooks, graph, seq, tag, level, GpuMgDebugPoint::AfterPreR);
         }
 
         EmitResidualAndRestrict(graph, seq, hooks, at, tag, level, firstVisit);

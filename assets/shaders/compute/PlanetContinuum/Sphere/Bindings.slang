@@ -376,6 +376,17 @@ StructuredBuffer<float4> PlateTurnIn;
 // Mantle sources, k_MantleSourceStride float4 records each (Mantle.slang has the layout).
 [ls_resource_tags("SameAs:MantleSources")]
 StructuredBuffer<float4> MantleSourcesIn;
+// The sources that do something in this step (MantleAwakeCS). Entry 0: x = their number. Then, in the order of the
+// sources: x = source, y = its first entry in MantleSamples.
+[ls_resource_tags("Access:WriteOnly SameAs:MantleAwake")]
+RWStructuredBuffer<uint2> MantleAwakeOut;
+[ls_resource_tags("SameAs:MantleAwake")]
+StructuredBuffer<uint2> MantleAwakeIn;
+// xyz = place of a sample point of an awake source (unit vector), w = how strong the source is now.
+[ls_resource_tags("Access:WriteOnly SameAs:MantleSamples")]
+RWStructuredBuffer<float4> MantleSamplesOut;
+[ls_resource_tags("SameAs:MantleSamples")]
+StructuredBuffer<float4> MantleSamplesIn;
 
 // Cell-centered 3D tangent velocity (xyz = v_i, w = 0)
 [ls_resource_tags("SameAs:Vel")]

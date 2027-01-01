@@ -27,7 +27,7 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
 | C-MANTLE-13 | Rifts | Default 0.9 | A weak crack along a new rift: hardly changes the coast; strings stay | `--rift-crack`, `CrackAt` |
 | C-MANTLE-14 | Trait | Trial, off | Weak belts are soft from end to end → welded gaps along them; alone no change beyond chance, with wandering and uneven belts a few more separate ridges | `--voronoi-belt-gaps`, `FindBeltStrength`, `BeltGapTest` |
 | C-MANTLE-15 | Drive | Measured | Our surface moves at a third of the speed of Earth's plates, in smaller patterns with less sideways motion; more speed alone gives three times too much high land, an uneven drive gives more and shorter pieces | `--drive-speed`, `--drive-strength-jitter`, `--drive-segment-deg`, `--drive-wave-my` |
-| C-MANTLE-16 | Drive | Trial, off | A continent takes part of the drive as one stiff plate, so that a fast mantle carries and does not crush it; stiffer crust does the same with settings of today | `--plate-drift`, `SpherePlateDrift.cpp`, `--argand`, `--trait-span`, `PlateDriftTest` |
+| C-MANTLE-16 | Drive | Tuned, rejected, off | A continent takes part of the drive as one stiff plate, so that a fast mantle carries and does not crush it; stiffer crust does the same with settings of today | `--plate-drift`, `SpherePlateDrift.cpp`, `--argand`, `--trait-span`, `PlateDriftTest` |
 | C-MANTLE-17 | Controls | Added | Sixty-eight settings → five controls (Land, Relief, Patchwork, Volcanoes, Dryness) round the earthlike recipe; Relief is river wear alone; the number of lava floods deals a new map, so Volcanoes sets their size | `SphereControls.cpp`, `Controls`, `--river-wear`, `--lip-scale`, `ControlsTests` |
 | C-ROCK-01 | Rock | Trial, off | Granite makes its own heat → thick granitic crust stays warm and its highlands get smoother | `--rock-heat-contrast`, `UpdateEdotCS`, C15 |
 | C-ROCK-02 | Rock | Trial, off | Deep basalt turns heavy: weight alone gave 426 km of crust, so the root breaks off and sinks; lava mountains shrink | `--deep-basalt-contrast`, `ForearcSinkCS`, C18, C19 |
@@ -79,6 +79,7 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
 | C-PERF-02 | Perf | Fixed | Bending and crust flow read edge tables from DRAM → `CellNbrs`, idle cells skipped, first V-cycle sweep without matrix: 122 → 90 ms/step | `FlexureStepCS`, `ChannelStepCS`, `GalFirstSweepCS`, `BicgUpdateXRDot2CS` |
 | C-PERF-03 | Perf | Fixed | CPU work of `SlowProcesses` on a side thread, applied one update later: 91 → 56 ms/step | `SphereSurfaceUpdate.cpp`, `SideThread`, `--surface-delay` |
 | C-PERF-04 | Perf | Fixed | Side thread was the limit (85 ms per update) → one gather per flooded cell, one ocean search, sea level by Newton's method: 42 → 31 ms/step | `FloodLand`, `findConnectedOcean`, `SeaBedBelow` |
+| C-STAB-01 | Stability | Fixed, budget accepted | Checks before the lock: seed 202 and 110 random planets solve; the crust budget is off by rounding; `worn_km` without wear, `--dump-groups` and two MSVC tests | `WearStepCS`, `ledger_rel_err`, C40, C41 |
 
 ---
 
@@ -281,7 +282,7 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
   Uneven = `--drive-strength-jitter=0.9 --drive-segment-deg=8 --drive-bend=0.4 --drive-time-jitter=0.8`; more ridges on 6 of 6 seeds; it also makes the flow 27 % faster.
 - **Reading:** twice the speed squeezes the continents three times as fast (0.09 to 0.25 % per My). Our drive only pushes together and apart under the continents. On Earth much of the motion carries continents along whole, and the sea floor takes up the closing. So speed needs a drift part of the drive, not a higher dial.
 
-### [C-MANTLE-16] Plate Drift (`Trial, off by default` · 2026-12-30)
+### [C-MANTLE-16] Plate Drift (`Rejected for the recipe, off by default` · 2026-12-30, 2027-01-01)
 - **Symbols / Files:** `--plate-drift` (0 = off), `SolvePlateTurns`, `EvaluateCellFlow`, `Sphere.PlateTurn`, `MantleDriveCS`, `test_plate_drift.cpp`
 - **Law:** every slow update the CPU fits one rotation to the drive under each continent (least squares on order 4, spread through crust over 20 km thick by the reach of stiff crust). The drive on land is the mix `(1 - F) x drive + F x rotation`. The push of heat rifts is left out of the fit and stays whole.
 - **Order 7, 6 seeds, seams of C-MANTLE-14 all on.** Fast = speed 1.8, waves 100 My. Stiff = `--argand=0.25 --trait-span=4`. Uneven as in C-MANTLE-15.
@@ -307,6 +308,20 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
   | Mean height of the land (km) | 1.00 | 0.71 | 1.25 | 0.66 |
   | Most V-cycles | 64 | 112 | 48 | |
 
+- **Tuned, then rejected (2027-01-01, order 7, 4 seeds):** the recipe keeps its stiff crust, speed 1.8 and no drift. Soft = argand 0.6, trait-span 2.5.
+
+  | | Recipe | Drift 0.8, soft, speed 1.5, quiet 24 | Drift 0.4, soft, speed 1.2, quiet 24 | Earth |
+  |---|---|---|---|---|
+  | Shore with a rim (%) | 40 | 33 | 26 | 27 |
+  | Inland that is flat (%) | 64 | 59 | 56 | 47 |
+  | Land over 2 km (%) | 12.6 | 13.2 | 14.5 | 10.4 |
+  | Ground beside a trench (km) | 1.55 | 0.82 | 1.33 | |
+  | Coast where a plate sinks (%) | 31 | 32 | 23 | at most 33 |
+  | V-cycles of a run, of the recipe | 1 | 0.53 | 0.44 | |
+
+  The numbers of drift 0.4 are better, the planets are not: the author prefers the recipe, because soft crust turns separate ranges into one broad upland (7177).
+- **Trap:** drift alone (0.8) halves the ranges behind trenches (1.55 to 0.86 km). At order 8 the arc on 606 falls from 2.4 to 0.65 km. Rims are measured against the mean height of the land, so higher land lowers their share without a better coast.
+- **C36 fails with drift on, by its yardstick:** `vel_div` counts the sea beside a coast cell, the strain of the crust does not. Inside continents the law holds (correlation 0.99). Resume with drift is bit for bit (C12).
 - **Undo:** the dial at 0. To remove it: the two files, their test, and every line with `PlateDrift` or `PlateTurn`.
 
 ### [C-MANTLE-17] Five Controls (`Added` · 2026-12-30, Dryness 2026-12-31)
@@ -916,7 +931,7 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
 - **Ruled out:** the exact matrix of each island has only positive eigenvalues; matrices in 32-bit and 64-bit behave alike; hard crust is 1e5 times stiffer than thin crust in healthy seeds too; a start from rest needs more V-cycles, not fewer.
 - **Fix:** where the determinant of the smoother block is at most 0.4 of the product of its two row sums, the block is the row sums alone. In 12 solves healthy blocks have 0.57 and more, the harmful ones 0.25 and less.
 - **Results:** 4478 and 606 with 12 blocks solve (most V-cycles 96 and 77). 0 of 100 seeds fail, was 1. Ten whole histories of healthy planets keep their bits (37 fields, orders 6 and 7).
-- **Open, another fault:** slow solves that stop just above the tolerance at step 1 (seeds 3590 and 3923 with `--start-craton-isolation=0.2`, 3923 with 12 blocks), and one at 182 My (seed 202, 20 hotspots, 5 floods per wave, residual 0.022). GMRES(32) in place of 16 (trial, reverted) solves two of the first three.
+- **Solved by C-MG-13 (checked 2027-01-01, C-STAB-01):** slow solves that stop just above the tolerance at step 1 (seeds 3590 and 3923 with `--start-craton-isolation=0.2`, 3923 with 12 blocks), and one at 182 My (seed 202, 20 hotspots, 5 floods per wave, residual 0.022). GMRES(32) in place of 16 (trial, reverted) solves two of the first three.
 - **Stiffer crust makes hard solves harder.** Most V-cycles on 24 seeds, first 10 My, order 6:
 
   | Earthlike (argand 0.25, span 4) | Argand 0.4 | Span 3.5 | Mantle speed 0.8 | Before (argand 0.6, span 3.5, speed 0.8) |
@@ -1028,4 +1043,14 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
 - **Results (order 8 from 387 My, `tools/loop_time.py`):** Inland Sea 42 → 34 ms per step with fixes 1 to 3, → 31 with fix 4. With `--surface-delay=0`, 67 → 54 ms, so an update takes about 56 ms.
 - **Evidence:** Fixes 1 to 3 give the same bits (37 fields, order 6 for 100 My and order 8 for 3 My). Fix 4 changes the last bits of the sea level.
 - **Trap:** Nsight Systems does not find the names in our PDB. `tools/nsys_side.py` looks up the addresses with `llvm-symbolizer`. CPU samples need admin rights.
+
+### [C-STAB-01] Stability Checks Before the Lock (`Fixed` · 2027-01-01)
+- **Symbols / Files:** `WearStepCS`, `GpuMgDebugPoint`, `Batch.inl`, `MathDoubleBackendAVX.inl`, C40, C41; tools `volc202.py`, `safe_controls.py`, `ledger_parts.py`, `flow_rounding.py`
+- **Seed 202, 20 hotspots, 5 floods per wave** stopped at 182 My with the edge form. With corner elements (C-MG-13) the history ends: at most 80 V-cycles at order 6, 64 at order 7, of 400.
+- **Random planets, first steps, today's recipe, all five controls at random:** 88 at order 7 (3 My) and 22 at order 8 (1.5 to 2 My), none stops. Most V-cycles 96 and 80. The hardest solves are steps 0 to 2. Two whole histories at order 8: at most 48.
+- **Crust budget, rounding, accepted:** `ledger_rel_err` 2.8e-6 at order 6 to 2.0e-5 at order 8 after 445 My. It grows with the number of steps. Without lava 3e-7, without lower crust flow 6e-7 (order 6). `ChannelStepCS` replayed on a saved order 8 planet: no loss in 64-bit, a steady loss in one direction in 32-bit, about 4e-6 over a history (assuming two substeps). The rest was not traced. 2e-5 is under 1 m of crust.
+- **`--wear=0`:** `worn_km` grew to 23 km in 20 My, because `WearStepCS` still counted rivers and waves. Now it finds no wear.
+- **`--dump-groups`:** LM501, because a debug copy read the residual before the pass that now makes it. That copy is gone.
+- **MSVC:** `std::lerp` of the library calls `std::fma`, and our lanes did not; the memory limit test was one page too strict.
+- **Planets keep their bits:** 37 fields, 40 My.
 

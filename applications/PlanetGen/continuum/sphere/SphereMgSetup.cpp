@@ -137,7 +137,7 @@ namespace continuum::sphere::detail
             // --dump-groups: one buffer per debug copy point in V-cycle B at k_DebugCopyLevel (the restrict output is on
             // the level below it)
             const bool debugCopies = cfg.DebugLevelCopies && k_DebugCopyLevel + 1 < cfg.LevelCount;
-            const std::array<std::string_view, 6> k_DebugCopyNames{ "InB", "AfterZeroX", "AfterPreX", "AfterPreR", "AfterResidualR", "AfterRestrictCoarseB" };
+            const std::array<std::string_view, 5> k_DebugCopyNames{ "InB", "AfterZeroX", "AfterPreX", "AfterResidualR", "AfterRestrictCoarseB" };
             out_debug_dumps.clear();
             out_debug_keys.clear();
 

@@ -839,6 +839,7 @@ namespace
         }
 
         const MantleDrivePushParams drivePush{ .timeMy = static_cast<float>(tMy), .driveAlpha = driveAlpha };
+        graph->Set(MantleAwakeParamsKey, MantleAwakeParams{ .timeMy = static_cast<float>(tMy) });
         graph->Set(MantleDrivePushKey, drivePush);
 
         if (!TickGroup(*graph, resources, PrepGroup, gpuBook))
