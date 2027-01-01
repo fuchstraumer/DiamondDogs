@@ -15,6 +15,7 @@
 #include "verity/AssetValidator.hpp"
 #include "verity/TypeRegistry.hpp"
 #include "verity/VerityIds.hpp"
+#include "verity/VerityRefs.hpp"
 #include "verity/VerityResult.hpp"
 #include <algorithm>
 #include <charconv>
@@ -243,6 +244,8 @@ RegisterResult RegisterBuiltinAssetTypes(TypeRegistry& registry)
     graphSpec.ShortType = std::string{ k_NoiseGraphShortType };
     graphSpec.SchemaVersion = 1;
     graphSpec.Storage = StorageKind::Leaf;
+    graphSpec.AllowPrototype = false;
+    graphSpec.NonCookObjectFields = { "x", "y" };
     const RegisterResult graphResult = registry.RegisterObjectType(std::move(graphSpec));
 
     if (!graphResult.Succeeded())

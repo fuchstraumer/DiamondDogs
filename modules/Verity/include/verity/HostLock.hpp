@@ -1,6 +1,7 @@
 #pragma once
 #ifndef DIAMOND_DOGS_VERITY_HOST_LOCK_HPP
 #define DIAMOND_DOGS_VERITY_HOST_LOCK_HPP
+#include "io/FileLock.hpp"
 #include "verity/VerityResult.hpp"
 #include <filesystem>
 #include <string>
@@ -43,8 +44,7 @@ public:
     [[nodiscard]] const std::filesystem::path& LockFilePath() const noexcept;
 
 private:
-    void* nativeHandle{ nullptr };
-    std::filesystem::path lockPath;
+    foundation::io::FileLock fileLock;
 };
 } // namespace vy
 

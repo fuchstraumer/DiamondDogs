@@ -11,6 +11,9 @@ Topic-indexed log of design decisions, subtle invariant proofs, GPU retirement b
 | CC-INGEST-03 | Ingestion | Decided | Payload tags: layout and meaning in one tag, a tag that says less fits, not in the key (2026-12-27) | `PayloadsFit`, `SlotPayloadMismatch` |
 | CC-INGEST-04 | Graph files | Fixed | What a saved graph lost on the way back: `-0.0`, NaN and infinity, source paths (2026-12-27) | `WriteGraphJson`, `AcceptNonFinite`, `NodeFiles` |
 | CC-INGEST-05 | Graph files | Decided | Autosave on the calling thread, once a second, with a flush (2026-12-27) | `GraphAutosave`, `SaveGraphFile` |
+| CC-INGEST-06 | Keys | Decided | The schema hash of the parameters is a compile error for stored kinds and is not in the key; asset IDs refused in `Params` (2026-12-30) | `ParamsSchema`, `StoredSchemaIsPinned`, `NotABuildInput` |
+| CC-INGEST-07 | Assets | Decided | `cc.Asset` holds the content in its parameters, and not a digest with a table beside it (2026-12-30) | `AssetKind`, `DecodeAsset` |
+| CC-INGEST-08 | Tools | Decided | A tool is a declared set of files, held open; the artifact holds the key and no path (2026-12-30) | `ToolTable`, `ToolKind` |
 | CC-EXEC-01 | Executor | Verified | `want()` walk invariants: why rows enter `Waiting` before pop, why `drainUnwants` defers, and diamond trace | `Executor.cpp`, `NodeRow.hpp` |
 | CC-EXEC-02 | Executor | Fixed | Sticky 3-state stop atomic prevents partial-result caching; unrequested `Stopped` caused infinite restart hang | `Executor.cpp`, `test_stop_and_progress.cpp` |
 | CC-EXEC-03 | Executor | Tuned | `SmallVector<RecipeId, 16>` (`64 B` inline) for walk lists vs `std::vector` for `NodeRow::Dependents` (`80` vs `136 B`) | `NodeRow.hpp`, `Executor.cpp` |
@@ -23,6 +26,7 @@ Topic-indexed log of design decisions, subtle invariant proofs, GPU retirement b
 | CC-EXEC-10 | Executor | Decided | The states of a row are structs in a variant, and only legal moves compile (2026-12-28) | `RowState`, `k_IsLegalMove` |
 | CC-EXEC-11 | Executor | Decided | Open graphs keep recipes, and a sweep frees the rest (2026-12-28) | `RecipeHold`, `FreeUnusedRecipes` |
 | CC-EXEC-12 | Executor | Decided | A commit ends with its graph, and `Take` moves a result out (2026-12-28) | `endCommitsOfClosedGraphs`, `Root::Take`, `CopiedBytes` |
+| CC-EXEC-13 | Executor | Decided | Child-process kinds: the crash limit, the second check on the worker, error dialogs, and the timeout clock (2026-12-30) | `RunTool`, `KindHealth`, `ChildWatchdog`, `SuppressErrorDialogs` |
 | CC-STORE-01 | Store | Decided | Free space is checked before a write, and nothing is deleted in vain (2026-12-27) | `MakeRoomFor`, `MinFreeDiskBytes` |
 | CC-STORE-02 | Store | Fixed | On the web, `writeStored` was not a coroutine (2026-12-27) | `writeStored` |
 | CC-STORE-03 | Store | Decided | An index in memory in place of a scan per write; names in a folder of their own; `LruCache` does not fit (2026-12-28) | `ResultIndex`, `FolderScans` |
@@ -78,6 +82,28 @@ Topic-indexed log of design decisions, subtle invariant proofs, GPU retirement b
 - **No thread:** a flushed save of 60 KB took 3.6 ms (median of 60, a Python copy of the steps, on the author's laptop), and 2.4 ms without the flush. Once a second, that does not need a worker.
 - **Rejected, a write for each edit:** a slider edits on every frame.
 - **The unfinished file always has the same name**, so a file that a crash left is replaced and never collects.
+
+### [CC-INGEST-06] Schema Hash and Identities in Parameters (`Decided` · 2026-12-30)
+- **Symbols / Files:** `include/KindRegistry.hpp` (`StoredSchemaIsPinned`, `ParamsAreBuildInputs`), `foundation/include/reflect/BuildInput.hpp`
+- **Rejected, the schema hash in every key** (Verity's plan asked for it; built, measured against the tests, and taken out before a commit). The encoded values already contain type names, field names, order and integer widths, so a renamed, added, removed, reordered or retyped field changes the key without it. The hash adds only what the values do not show: the cases of an enum, the element type of an empty list or optional, and the inactive alternatives of a variant. In return, one new enum case would recompute every result of the kinds that use the enum.
+- **The author's rule:** a schema change raises a compile error, and migration functions translate the old data. Many changes need no rebuild.
+- **The pin is for stored kinds only.** A result in memory ends with the process, and a number in each of about 50 noise kinds would only be pasted again.
+- **Rejected, `vy::ContainsLink` in the concept:** it accepts `vy::Ref`, which contains the ID and a path hint, it does not compile for a type that contains itself through a vector, and `cc` would depend on `verity_types`. A mark on the descriptor needs neither side to know the other.
+
+### [CC-INGEST-07] `cc.Asset` Holds Its Content (`Decided` · 2026-12-30)
+- **Symbols / Files:** `include/AssetKind.hpp`, `src/AssetKind.cpp`
+- **Requested by Verity:** a kind like `cc.Source`, keyed by the BLAKE3 digest of the content, with the bytes in a table.
+- **Why there is no table:** each edit of an asset would add an entry, and an entry must live as long as any recipe that can run again. The content in the parameters has exactly that lifetime, and a digest that does not match its bytes cannot exist.
+- **Why there is no BLAKE3 digest:** the recipe key is XXH3-128 of the canonical bytes. A stronger digest inside it adds nothing, and `RecipeTable` compares the full bytes. A published cache that needs a digest can compute it from the content.
+- **Cost:** three copies of the text in RAM, and one more hash of it per ingest.
+- **Trap:** Verity writes a variant as `{"type", "value": {...}}`, and `foundation`'s `JsonDecode` does not read that form. The strict decode refuses it. No asset type has a variant yet (`test_asset_in_cc.cpp`).
+
+### [CC-INGEST-08] `cc.Tool` Is a Set of Files (`Decided` · 2026-12-30)
+- **Symbols / Files:** `include/ToolTable.hpp`, `include/ToolKind.hpp`
+- **Requested by Verity:** a source kind for outside programs, keyed by the hash of the binary.
+- **Why a set:** the work of most encoders is in a DLL. With the hash of the exe alone, a new DLL would keep every old result. The author agreed.
+- **Why the output is the key and not a path:** a path in the bytes would be visible to the kinds. `RunTool` looks the path up.
+- **Rejected for now, a copy of the declared files into a private folder:** a missing declaration would then fail at the first run, and not go unnoticed. It costs a copy of the tool for each session (ffmpeg has more than 100 MB).
 
 ---
 
@@ -193,6 +219,19 @@ Topic-indexed log of design decisions, subtle invariant proofs, GPU retirement b
 - **Trap:** `Take` must not move a result that is not saved yet, or a run of hours is lost to the store. It copies then.
 - **Trap:** a root can show an old result of a recipe that has run again since. Only the row that still has the same artifacts lets go of them.
 - **Planted faults:** 21, all caught. Three of them needed new tests first.
+
+### [CC-EXEC-13] Kinds That Start Outside Programs (`Decided` · 2026-12-30)
+- **Symbols / Files:** `src/ToolRun.cpp`, `src/KindHealth.*`, `src/ChildWatchdog.*`, `Executor::noteChildCrash`, `Executor::ResetBrokenKind`, `ChildProcessDescription::SuppressErrorDialogs`
+- **The limit is 3 crashes in 600 s, and not Erlang's 1 restart in 5 s:** an encoder can run for a minute before it crashes, and such crashes never fall into 5 s. The compile-time rule on the window has the same reason: children that hang one after another end one timeout apart.
+- **Trap, the check at the start of a run is not enough.** 40 rows can pass it and then wait for 2 workers. All 40 programs would crash. The worker looks at the flag again just before it starts the child.
+- **Trap, a refusal can arrive after the reset.** The run then has no failure to share, and starts again (`wasRefusedTooLate`).
+- **Trap, error dialogs.** With the default error mode, a child with a missing DLL opens a dialog and hangs. The child inherits the mode of the process and not of the thread (measured), so `SetErrorMode` is on the whole process. Shells and GoogleTest set another mode, which hides the problem: the test sets mode 0.
+- **Trap, Windows Error Reporting** keeps a crashed child for 4.0 to 4.5 s. With `JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION`, it ends in 0.03 to 0.05 s. A crash report of the child itself still appears.
+- **Trap, a process that the child leaves behind** keeps the pipes open, and `Wait` never returns. `RunTool` ends the job after each run.
+- **Rejected, stdin for input:** a write blocks behind a child that hangs, and then no watchdog runs without a second thread. Input goes through files.
+- **Rejected, polling on the executor thread in place of a worker:** nothing would limit how many programs run at once.
+- **No lock and no thread was added.** The flag is one relaxed atomic.
+- **Planted faults:** 39 for behaviour and 6 for the compile-time rules, all caught. Four passed at first and needed better tests.
 
 ---
 

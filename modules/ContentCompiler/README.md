@@ -24,10 +24,12 @@ For design rationale, executor invariant proofs, GPU retirement traps, and test-
 | `include/KindRegistry.hpp`, `ParamsBox.hpp` | Compile-time `Kind` concept, type-erased `KindOps`, and heap-boxed `ParamsBox`. |
 | `include/RecipeTable.hpp`, `RecipeHold.hpp`, `Ingest.hpp`, `src/IngestValidation.*` | Recipe interner (XXH3-128 + canonical byte comparison), `RecipeHold` lifetime pin, 2-phase validation, Kahn topological sort, and cycle extraction. |
 | `include/GraphJson.hpp`, `GraphAutosave.hpp` | JSON graph loader and writer (`ReadGraphJson`, `WriteGraphJson`, schema v1) using private `nlohmann::json`; `SaveGraphFile` and `GraphAutosave`. |
+| `include/AssetKind.hpp` | `cc.Asset`: one authored asset as a node, and `DecodeAsset<T>` for the kinds that read it. |
 | `include/SourceTable.hpp`, `SourceKind.hpp`, `src/OpenSourceFile*.cpp` | Content-hashed external file registry (`cc.Source`, zero-copy mmap on Windows, copy read elsewhere). |
 | `include/Executor.hpp`, `ExecutorTypes.hpp`, `include/MemoryPressure.hpp` | Demand-driven coroutine executor (`Executor`, `Root`, `RootView`, `Transience`, `Context`, `Inputs`) and `MemoryReport` pressure checks. |
 | `src/NodeRow.hpp`, `src/MemoryQueue.*` | Explicit `RowState` variant FSM (`k_IsLegalMove`) and dual-resource (GPU + RAM) admission queue. |
 | `include/ArtifactTable.hpp`, `ArtifactStore.hpp`, `src/ResultIndex.*`, `src/WriteWholeFile*.cpp` | Ref-counted in-memory artifact table and persistent disk cache (`.ccresult`, in-memory byte-budgeted LRU index, mapped/stream writers). |
+| `include/ToolTable.hpp`, `ToolKind.hpp`, `ToolRun.hpp`, `ScratchFolder.hpp`, `src/KindHealth.*`, `src/ChildWatchdog.*` | Outside programs: `cc.Tool`, `RunTool`, the working folders, the crash limit of a kind and the timeout of a child. |
 | `include/FieldKinds.hpp` | Built-in 2D float-grid CPU kinds (`field.Const`, `field.ScaleBias`, `field.Add`). |
 | `gpu/include/GpuKindTypes.hpp`, `GpuKind.hpp`, `GpuBatch.hpp`, `GpuFieldKinds.hpp` | `content_compiler_gpu`: Loom-backed `GpuProgram` per GPU subgraph shape, `GpuProgramHold`, async record/tick batch, and `gpufield.*` kinds. |
 
@@ -60,6 +62,7 @@ registry.Freeze();
 ```
 
 - **Compile-time rules:** Slot names must be unique per kind; at least one output is required; output names must be non-empty and unique with a valid `Produces` kind; `Params` must be default-constructible (for JSON decoding). Registering a duplicate name returns `DuplicateKindName`; registering after `Freeze()` asserts.
+- **`Params` hold values, never identities:** A type whose descriptor has `NotABuildInput = true` is refused anywhere inside `Params`, at compile time. `vy::AssetId` has it, so `vy::Ref` and `vy::Link` are refused too: an asset ID or path hint in a key would make a rename or a copy recompute the result. Pass the content of another asset through a slot.
 - **Multiple outputs:** A single kind may declare multiple `Output` entries (e.g., `Height`, `Normal`, `Stats`) of mixed `CpuBytes` and `GpuImage` kinds.
 - **Payload tags:** `Slot` and `Output` accept an optional fourth string describing the payload from general layout to specific semantic quantity (with units):
 
@@ -81,6 +84,8 @@ registry.Freeze();
 - **Optional opt-ins on the kind struct:**
   - `StopUsage`: defaults to `StopUse::RunsToEnd`. Set `StopUse::StopsEarly` to enable cooperative cancellation.
   - `StoreUsage`: set `StoreUse::Disk` to cache results in `ArtifactStore` (compile-time restricted to `CpuBytes` outputs).
+  - `ParamsSchema`: required for `StoreUse::Disk`. It is the literal value of `foundation::reflect::SchemaHash<Params>()`. When `Params` or a type inside it changes, the kind no longer compiles, and clang prints the stated and the new value. Decide whether old results are now wrong, bump `Version` if so, then paste the new value. The check cannot see whether `Version` was bumped. The hash is not in the recipe key, so a change that a migration can translate keeps its results.
+  - `ChildProcess`: required for a kind that starts an outside program (see "Outside Programs").
   - `GpuUsage`: controls whether GPU device/driver identity is included in the recipe key (see "GPU Identity in Recipe Keys").
   - `GpuInputUsage`: defaults to `GpuInputUse::Submitted` (starts once GPU inputs are submitted). `Recorded` starts in the same `Tick` for kinds recording into the same `GpuBatch` (required for `GpuKind`).
   - `static uint64_t GpuMemoryBytes(const Params&, const Inputs&)`: declares per-run GPU memory need for `MemoryQueue` admission.
@@ -207,6 +212,19 @@ const std::vector<cc::Diagnostic> last = autosave.SaveNow(file);                
 
 `ReplaceTextFile()` (`TextFile.hpp`) is the same atomic write for any text. `GraphDocument` saves its files with it.
 
+### Authored Assets (`cc.Asset`)
+
+`MakeAssetNode(type, data_json)` brings one authored asset into a graph. A consuming kind takes it through a slot tagged `Asset` or `Asset/<type>`, and reads it with `DecodeAsset<T>`:
+
+```cpp
+const std::expected<ocean::SeaState, std::vector<cc::Diagnostic>> sea = cc::DecodeAsset<ocean::SeaState>(inputs.Get(0));
+```
+
+- **The key comes from the type name and the content.** `data_json` is the canonical JSON of the value, with prototypes flattened. It must not contain an asset ID, a name or a path hint, so a rename or a copy keeps the key. `cc` cannot check that: whoever makes the node must see to it.
+- **The recipe owns a copy of the content.** No snapshot of the content store stays pinned, and no table has to outlive the graph. The content is in RAM up to three times (parameters, canonical bytes, artifact), so use it for authored values. Bulk data goes through `cc.Source`.
+- **`DecodeAsset` refuses** another type, an unknown field and a value outside its `Range`, and reports `AssetNotReadable` with the field path. A missing field keeps its default.
+- **`T` must not contain an asset ID** (`NotABuildInput`), at compile time.
+
 ### External Files (`cc.Source` and `SourceTable`)
 
 External files enter as `cc.Source` nodes (`"file": "relative/path"` in place of `"params"`), never as path parameters. `SourceTable::Add` opens the file and hashes its contents; the hash becomes the node's parameter, so moving a file or saving identical bytes preserves cache keys. Pass the table to `executor.UseSources(sources)`. Output `Contents` is a zero-copy mapped `CpuBytes` artifact—always read `CpuBytes` artifacts via `Artifact::ReadBytes()` (not `.Bytes`). `Contents` carries no payload tag; consuming kinds validate the raw bytes themselves.
@@ -271,7 +289,7 @@ Cancellation is cooperative (`StopsEarly` kinds only): `StopRequested()` reads a
 - **Anti-starvation order:** FIFO per resource. A smaller run may bypass the queue head only while older active runs alone block the head, keeping interactive scrubs responsive without starving large jobs.
 - **Dynamic defaults:** Without explicit `SetGpuMemoryBudget` / `SetRamBudget`, defaults query `GpuArtifactOwner::AvailableGpuBytes()` (largest device-local heap budget minus usage minus 1/8 reserve; serializes if unavailable) and available system RAM minus 1/8 total RAM whenever a run waits with zero currently held.
 - **Exceeding machine RAM:** Runs declaring more RAM than the machine possesses fail immediately with `NotEnoughRam`.
-- **Self-reported:** In-process kinds are trusted. Kinds spawning child processes can enforce hard limits via `ChildProcessDescription::MaxMemoryBytes` and audit against `ChildExit::PeakMemoryBytes`.
+- **Self-reported:** In-process kinds are trusted. For a kind that uses `RunTool`, `RamBytes()` is also the hard memory limit of the child.
 
 ### Memory Pressure (`CheckMemory`)
 
@@ -347,13 +365,71 @@ executor.UseStore(**store);
 - **Compression (`CompressFiles`, enabled by default):** Applies transparent filesystem compression on NTFS after writing files `>= 64 KiB` on the worker thread; budget tracks on-disk size.
 - **In-memory index & pins:** `Open` scans the directory once (`StoreCounts::FolderScans == 1`) and maintains an in-memory byte-budgeted LRU (`ResultIndex`). `AddName` pins a key via a file under `names/` (excluded from budget). Multiple stores sharing one directory remain safe: `names/` is re-read before deletion and missing files return `Missing`, though combined unnamed size may temporarily exceed the budget until the next `Open`.
 
+### Outside Programs (`cc.Tool`, `RunTool`)
+
+A kind that starts a program (an encoder, an importer) states its limits, takes the program through a slot, and calls `RunTool`:
+
+```cpp
+struct EncodeKind
+{
+    static constexpr cc::StopUse StopUsage{ cc::StopUse::StopsEarly };
+    static constexpr cc::ChildProcessRules ChildProcess{ .TimeoutSeconds = 120 };
+    static constexpr std::array Slots
+    {
+        cc::Slot{ "Encoder", cc::SlotUse::Required, cc::ArtifactKind::CpuBytes, cc::k_ToolPayload },
+        cc::Slot{ "Image", cc::SlotUse::Required, cc::ArtifactKind::CpuBytes },
+    };
+    static uint64_t RamBytes(const Params& params, const cc::Inputs& inputs);
+    // Name, Version, Params, Outputs and Run as for each kind
+};
+
+cc::ToolRun run;
+run.Arguments = { "in.png", "out.ktx2" };
+run.InputFiles = { { "in.png", inputs.Get(1).ReadBytes() } };
+run.OutputFiles = { "out.ktx2" };
+cc::ToolResult made = co_await cc::RunTool(context, inputs.Get(0), std::move(run));
+
+if (made.Status != cc::KindStatus::Succeeded)
+{
+    co_return cc::KindResult{ .Status = made.Status }; // RunTool() reported the problem
+}
+```
+
+```cpp
+const auto encoder = tools.Add({ .Folder = folder, .Program = "encoder.exe", .OtherFiles = { "codec.dll" } }); // cc::ToolTable
+const uint32_t node = addNode(cc::MakeToolNode(*encoder));
+executor.UseWorkers(workers);
+executor.UseTools(tools, **scratch); // cc::ScratchFolder::Open(parent)
+```
+
+- **A tool is a declared set of files.** The key is the hash of each file name and its contents, with the program first. A moved folder keeps the key; a new DLL changes it. The files stay open, so nobody can replace them (a rebuild of the tool fails) until the `ToolTable` is destroyed.
+- **What the key does not contain:** a DLL that is not in the list, the environment variables, and what the program reads from elsewhere on the machine. `cc` cannot detect these.
+- **Compile-time rules for `ChildProcess`:** `TimeoutSeconds` is stated and `CrashWindowSeconds` is at least `MaxCrashes * TimeoutSeconds`; the kind is `StopsEarly`; it states `RamBytes()`; it has a required slot with `k_ToolPayload`.
+- **Each run works in an empty folder of its own,** which is deleted after the run. File names are plain names with no folder. `ScratchFolder::Open` deletes what ended processes left in the parent.
+- **A run occupies one worker thread** until the child ends, so the worker count limits how many programs run at once. The worker looks at the timeout and the stop request every 20 ms.
+- **The end of the child** ends every process that it started.
+
+| The program | The row | Counts as a crash |
+|---|---|---|
+| Exits with 0 and wrote each output file | Succeeds | No |
+| Exits with another code, or an output is missing, or stdout is above 4 MiB | `ToolFailed`, with the end of stderr | No |
+| Crashes (also: a DLL is missing, or an allocation above `RamBytes()` makes it crash) | `ToolCrashed` | Yes |
+| Runs longer than `TimeoutSeconds` | `ToolTimedOut` | Yes |
+| Is not wanted anymore | Stops, with no failure | No |
+
+**Broken kinds:** `MaxCrashes` crashes within `CrashWindowSeconds` (3 in 600 by default) break the kind for the session. Its rows then fail with `ContentErrorCode::KindBroken` and start nothing; runs that wait for a worker are refused too. Results that exist, in memory or on disk, stay usable. All refused rows share one `FailureId`. `Executor::BrokenKinds()` lists the kinds, and `ResetBrokenKind(kind)` forgets the crashes and starts every refused row that a root still wants. `Root::Retry()` alone is refused again.
+
+- A machine that slept, or an app that stopped in a debugger, does not use up the timeout: a gap counts as one second at most.
+- `abort()` in a Debug CRT exits with 3, which looks like an error exit and does not count.
+- `RunTool` and `ScratchFolder` exist on Windows only.
+
 ### Built-In CPU Field Kinds (`FieldKinds.hpp`)
 
 `RegisterFieldKinds(registry)` registers three 2D float-grid kinds tagged `k_FieldPayload` (`Field2D`) (`uint32_t Width, Height` + row-major `float` samples via `MakeFieldArtifact` / `ReadFieldArtifact`, max `4096 × 4096`): `field.Const` (default size `0 × 0` intentionally fails if omitted), `field.ScaleBias` (`Scale = 1, Bias = 0`), and `field.Add` (matching dimensions required).
 
 ### Teardown Order
 
-Destroy all `Root` objects (may trigger disk writes) → call `Shutdown()` and tick the scheduler until `Idle()` → destroy `Executor` (asserts `Idle()`; `ArtifactTable` asserts zero leaked holds) → destroy `WorkerThreads` and `ArtifactStore` → destroy scheduler.
+Destroy all `Root` objects (may trigger disk writes) → call `Shutdown()` and tick the scheduler until `Idle()` → destroy `Executor` (asserts `Idle()`; `ArtifactTable` asserts zero leaked holds) → destroy `WorkerThreads`, `ArtifactStore`, `ScratchFolder` and `ToolTable` → destroy scheduler.
 
 ---
 

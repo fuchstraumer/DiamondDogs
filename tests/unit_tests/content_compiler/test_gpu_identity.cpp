@@ -43,6 +43,7 @@ namespace
         static constexpr std::string_view Name{ "identitytest.Made" };
         static constexpr uint32_t Version{ 1 };
         static constexpr cc::StoreUse StoreUsage{ cc::StoreUse::Disk };
+        static constexpr uint64_t ParamsSchema{ 14912191735577283144ull };
         using Params = cctest::NumberParams;
         static constexpr std::array<cc::Slot, 0> Slots{};
         static constexpr std::array Outputs

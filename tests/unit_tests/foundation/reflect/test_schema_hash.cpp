@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include "reflect/BuildInput.hpp"
 #include "reflect/Describe.hpp"
 #include "reflect/SchemaHash.hpp"
 #include "reflect/TypeInfo.hpp"
@@ -105,6 +106,23 @@ namespace schemahashtest
     struct FixedFour
     {
         std::array<float, 4> Values{};
+    };
+
+    struct Identity
+    {
+        uint64_t Value{ 0 };
+    };
+
+    struct IdentityAlternative
+    {
+        std::variant<Inner, Identity> Choice;
+    };
+
+    // contains itself before the field that has the identity
+    struct IdentityTree
+    {
+        std::vector<IdentityTree> Children;
+        std::optional<Identity> Owner;
     };
 
     struct Tree
@@ -313,6 +331,44 @@ namespace foundation::reflect
     };
 
     template<>
+    struct Describe<schemahashtest::Identity>
+    {
+        using T = schemahashtest::Identity;
+
+        static constexpr std::string_view Name = "schemahashtest.Identity";
+        static constexpr bool NotABuildInput = true;
+        static constexpr std::tuple Fields
+        {
+            Field<T, uint64_t>{ "Value", &T::Value },
+        };
+    };
+
+    template<>
+    struct Describe<schemahashtest::IdentityAlternative>
+    {
+        using T = schemahashtest::IdentityAlternative;
+
+        static constexpr std::string_view Name = "schemahashtest.IdentityAlternative";
+        static constexpr std::tuple Fields
+        {
+            Field<T, std::variant<schemahashtest::Inner, schemahashtest::Identity>>{ "Choice", &T::Choice },
+        };
+    };
+
+    template<>
+    struct Describe<schemahashtest::IdentityTree>
+    {
+        using T = schemahashtest::IdentityTree;
+
+        static constexpr std::string_view Name = "schemahashtest.IdentityTree";
+        static constexpr std::tuple Fields
+        {
+            Field<T, std::vector<schemahashtest::IdentityTree>>{ "Children", &T::Children },
+            Field<T, std::optional<schemahashtest::Identity>>{ "Owner", &T::Owner },
+        };
+    };
+
+    template<>
     struct Describe<schemahashtest::Tree>
     {
         using T = schemahashtest::Tree;
@@ -382,6 +438,14 @@ namespace
         EXPECT_EQ(compileTime, SchemaHashOf(GetTypeInfo<T>()));
     }
 }
+
+static_assert(foundation::reflect::ContainsNonBuildInput(foundation::reflect::GetTypeInfo<schemahashtest::Identity>()));
+static_assert(foundation::reflect::ContainsNonBuildInput(
+    foundation::reflect::GetTypeInfo<schemahashtest::IdentityAlternative>()));
+static_assert(foundation::reflect::ContainsNonBuildInput(
+    foundation::reflect::GetTypeInfo<schemahashtest::IdentityTree>()));
+static_assert(!foundation::reflect::ContainsNonBuildInput(foundation::reflect::GetTypeInfo<schemahashtest::Tree>()));
+static_assert(!foundation::reflect::ContainsNonBuildInput(foundation::reflect::GetTypeInfo<schemahashtest::Base>()));
 
 TEST(SchemaHash, ConstexprBlake3MatchesOfficialVectors)
 {

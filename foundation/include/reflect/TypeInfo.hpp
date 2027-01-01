@@ -63,6 +63,8 @@ namespace foundation::reflect
         std::string_view Name;
         std::string_view Doc;
         std::string_view UiWidget;
+        // the value identifies something and does not describe its content, so a recipe key must not contain it
+        bool NotABuildInput{ false };
         // for Int, and for the underlying type of Enum
         int32_t IntegerWidthBytes{ 0 };
         bool IntegerIsSigned{ false };
@@ -365,6 +367,7 @@ namespace foundation::reflect
                 .Name = Describe<T>::Name,
                 .Doc = DescribedDoc<T>(),
                 .UiWidget = DescribedUiWidget<T>(),
+                .NotABuildInput = DescribedNotABuildInput<T>(),
                 .Fields = k_FieldInfos<T>,
             };
         }

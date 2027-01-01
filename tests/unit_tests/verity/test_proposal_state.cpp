@@ -1,14 +1,12 @@
 #include "verity/Proposal.hpp"
 #include "verity/VerityResult.hpp"
 #include <gtest/gtest.h>
-#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <limits>
 #include <optional>
 #include <string>
 #include <type_traits>
-#include <utility>
 #include <vector>
 
 namespace
@@ -16,7 +14,6 @@ namespace
 using vy::StateApplied;
 using vy::StateCommitted;
 using vy::StateInvalid;
-using vy::StateRunInCommitter;
 using vy::StateStale;
 using vy::StateSubmitted;
 using vy::k_IsLegalMove;
@@ -27,21 +24,15 @@ static_assert(k_IsLegalMove<StateSubmitted, StateStale>);
 static_assert(k_IsLegalMove<StateApplied, StateCommitted>);
 static_assert(k_IsLegalMove<StateApplied, StateInvalid>);
 static_assert(k_IsLegalMove<StateStale, StateSubmitted>);
-static_assert(k_IsLegalMove<StateStale, StateRunInCommitter>);
-static_assert(k_IsLegalMove<StateRunInCommitter, StateCommitted>);
-static_assert(k_IsLegalMove<StateRunInCommitter, StateInvalid>);
 
 // A few of the moves that must stay illegal.
 static_assert(!k_IsLegalMove<StateSubmitted, StateCommitted>);
 static_assert(!k_IsLegalMove<StateSubmitted, StateInvalid>);
-static_assert(!k_IsLegalMove<StateSubmitted, StateRunInCommitter>);
 static_assert(!k_IsLegalMove<StateSubmitted, StateSubmitted>);
 static_assert(!k_IsLegalMove<StateApplied, StateSubmitted>);
 static_assert(!k_IsLegalMove<StateApplied, StateStale>);
 static_assert(!k_IsLegalMove<StateStale, StateCommitted>);
 static_assert(!k_IsLegalMove<StateStale, StateApplied>);
-static_assert(!k_IsLegalMove<StateRunInCommitter, StateStale>);
-static_assert(!k_IsLegalMove<StateRunInCommitter, StateSubmitted>);
 static_assert(!k_IsLegalMove<StateCommitted, StateSubmitted>);
 static_assert(!k_IsLegalMove<StateCommitted, StateInvalid>);
 static_assert(!k_IsLegalMove<StateInvalid, StateCommitted>);
@@ -127,7 +118,7 @@ TEST(ProposalState, SubmittedToAppliedToInvalid)
     EXPECT_TRUE(machine.IsFinal());
 }
 
-TEST(ProposalState, StaleRetriesThenRunsInCommitterAndCommits)
+TEST(ProposalState, StaleRetriesBackToSubmitted)
 {
     vy::ProposalMachine machine;
 
@@ -136,49 +127,14 @@ TEST(ProposalState, StaleRetriesThenRunsInCommitterAndCommits)
     ASSERT_EQ(machine.Get<StateStale>().MovedObjects.size(), 1u);
     EXPECT_EQ(machine.Get<StateStale>().MovedObjects[0].Actual, vy::Revision{ 9 });
 
-    // Two rebuilds, each ending in another stale answer.
     machine.Move<StateStale>(StateSubmitted{ 1 });
     EXPECT_EQ(machine.Get<StateSubmitted>().RetryCount, 1);
     machine.Move<StateSubmitted>(StateStale{ { MakeStale(2) }, 1 });
     machine.Move<StateStale>(StateSubmitted{ 2 });
-    machine.Move<StateSubmitted>(StateStale{ { MakeStale(3) }, 2 });
-
-    // The last attempt runs inside the committer, where no other writer can move an object.
-    machine.Move<StateStale>(StateRunInCommitter{ 2 });
-    ASSERT_TRUE(machine.Is<StateRunInCommitter>());
-    EXPECT_EQ(machine.Get<StateRunInCommitter>().RetryCount, 2);
-    EXPECT_FALSE(machine.IsFinal());
-
-    machine.Move<StateRunInCommitter>(StateCommitted{ vy::Revision{ 11 }, {}, {} });
+    machine.Move<StateSubmitted>(StateApplied{ MakeMutations() });
+    machine.Move<StateApplied>(StateCommitted{ vy::Revision{ 11 }, {}, {} });
     EXPECT_TRUE(machine.Is<StateCommitted>());
     EXPECT_TRUE(machine.IsFinal());
-}
-
-TEST(ProposalState, RunInCommitterCanEndInvalid)
-{
-    vy::ProposalMachine machine;
-
-    machine.Move<StateSubmitted>(StateStale{ { MakeStale(1) }, 0 });
-    machine.Move<StateStale>(StateRunInCommitter{ 0 });
-    machine.Move<StateRunInCommitter>(StateInvalid{ {} });
-
-    EXPECT_TRUE(machine.Is<StateInvalid>());
-    EXPECT_TRUE(machine.IsFinal());
-}
-
-TEST(ProposalState, MoveFromSeveralStatesAcceptsEachOfThem)
-{
-    // Both Applied and RunInCommitter end in Committed. One call names both.
-    vy::ProposalMachine fromApplied;
-    fromApplied.Move<StateSubmitted>(StateApplied{});
-    fromApplied.Move<StateApplied, StateRunInCommitter>(StateCommitted{ vy::Revision{ 1 }, {}, {} });
-    EXPECT_TRUE(fromApplied.Is<StateCommitted>());
-
-    vy::ProposalMachine fromRun;
-    fromRun.Move<StateSubmitted>(StateStale{});
-    fromRun.Move<StateStale>(StateRunInCommitter{});
-    fromRun.Move<StateApplied, StateRunInCommitter>(StateCommitted{ vy::Revision{ 2 }, {}, {} });
-    EXPECT_TRUE(fromRun.Is<StateCommitted>());
 }
 
 TEST(ProposalState, StateDataIsGoneAfterAMove)

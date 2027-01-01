@@ -7,7 +7,9 @@
 #include "ParamsBox.hpp"
 #include "async/Task.hpp"
 #include "content/JsonDecode.hpp"
+#include "reflect/BuildInput.hpp"
 #include "reflect/Describe.hpp"
+#include "reflect/SchemaHash.hpp"
 #include "reflect/TypeInfo.hpp"
 #include <concepts>
 #include <cstddef>
@@ -212,6 +214,79 @@ namespace cc
 
             return use == StoreUse::Disk;
         }
+
+        template<typename K>
+        concept StartsChildProcess = requires { K::ChildProcess; };
+
+        // A window shorter than this could never contain MaxCrashes children that hang one after another.
+        template<typename K>
+        concept ChildStatesItsLimits = !StartsChildProcess<K> ||
+                                       ((K::ChildProcess.TimeoutSeconds > 0) && (K::ChildProcess.MaxCrashes > 0) &&
+                                        (K::ChildProcess.CrashWindowSeconds / K::ChildProcess.MaxCrashes >=
+                                         K::ChildProcess.TimeoutSeconds));
+
+        // The executor ends the child when nobody wants the result.
+        template<typename K>
+        concept ChildCanBeStopped = !StartsChildProcess<K> || (StopUseOf<K>() == StopUse::StopsEarly);
+
+        // RamBytes() is also the memory limit of the child.
+        template<typename K>
+        concept ChildStatesRam = !StartsChildProcess<K> || StatesRam<K>;
+
+        constexpr bool HasToolSlot(std::span<const Slot> slots) noexcept
+        {
+            for (const Slot& slot : slots)
+            {
+                if (slot.Payload == k_ToolPayload && slot.Use == SlotUse::Required)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        // Without the tool as an input, a new version of the program would not change any key.
+        template<typename K>
+        concept ChildHasToolSlot = !StartsChildProcess<K> || HasToolSlot(std::span<const Slot>{ K::Slots });
+
+        template<typename K>
+        constexpr const ChildProcessRules* ChildProcessRulesOf() noexcept
+        {
+            if constexpr (StartsChildProcess<K>)
+            {
+                return &K::ChildProcess;
+            }
+            else
+            {
+                return nullptr;
+            }
+        }
+
+        // 0 for a kind that states no ParamsSchema.
+        template<typename K>
+        constexpr uint64_t PinnedSchemaOf() noexcept
+        {
+            if constexpr (requires { K::ParamsSchema; })
+            {
+                return K::ParamsSchema;
+            }
+            else
+            {
+                return 0;
+            }
+        }
+
+        // If this fails, Params or a type inside it changed. Bump Version if old results are now wrong, then copy the
+        // second number from the compiler error into ParamsSchema.
+        template<typename K>
+        concept StoredSchemaIsPinned = (StoreUseOf<K>() != StoreUse::Disk) ||
+                                       (PinnedSchemaOf<K>() == foundation::reflect::SchemaHash<typename K::Params>());
+
+        // Refuses vy::AssetId, and so vy::Ref and vy::Link: a rename or a copy of an asset must not change a key.
+        template<typename K>
+        concept ParamsAreBuildInputs =
+            !foundation::reflect::ContainsNonBuildInput(foundation::reflect::GetTypeInfo<typename K::Params>());
     }
 
     template<typename K>
@@ -224,6 +299,8 @@ namespace cc
         requires foundation::reflect::DescribedStruct<typename K::Params>;
         // Required so JSON decoding can overlay parsed fields onto a default instance.
         requires std::default_initializable<typename K::Params>;
+        requires detail::ParamsAreBuildInputs<K>;
+        requires detail::StoredSchemaIsPinned<K>;
         requires detail::SlotsAreWellFormed(std::span<const Slot>{ K::Slots });
         requires detail::OutputsAreWellFormed(std::span<const Output>{ K::Outputs });
         requires (detail::StopUseOf<K>() != StopUse::Invalid);
@@ -233,6 +310,10 @@ namespace cc
         requires detail::OutputsFitStore(std::span<const Output>{ K::Outputs }, detail::StoreUseOf<K>());
         requires detail::GpuMemoryIsWellFormed<K>;
         requires detail::RamIsWellFormed<K>;
+        requires detail::ChildStatesItsLimits<K>;
+        requires detail::ChildCanBeStopped<K>;
+        requires detail::ChildStatesRam<K>;
+        requires detail::ChildHasToolSlot<K>;
         {
             K::Run(std::declval<const typename K::Params&>(), std::declval<Inputs>(),
                    std::declval<Context&>())
@@ -269,6 +350,8 @@ namespace cc
         KindMemoryFunction GpuMemoryBytes{ nullptr };
         // Null when the kind states no RamBytes().
         KindMemoryFunction RamBytes{ nullptr };
+        // Null when the kind starts no child process.
+        const ChildProcessRules* ChildProcess{ nullptr };
         KindParamsDecodeFunction DecodeParams{ nullptr };
     };
 
@@ -356,6 +439,7 @@ namespace cc
                 .Run = &RunKind<K>,
                 .GpuMemoryBytes = GpuMemoryFunctionOf<K>(),
                 .RamBytes = RamFunctionOf<K>(),
+                .ChildProcess = ChildProcessRulesOf<K>(),
                 .DecodeParams = &DecodeKindParams<K>,
             };
         }

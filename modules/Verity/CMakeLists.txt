@@ -21,10 +21,6 @@ target_include_directories(verity_types PUBLIC
 
 target_link_libraries(verity_types PUBLIC foundation)
 
-if(WIN32)
-    target_link_libraries(verity_types PRIVATE bcrypt)
-endif()
-
 if(DIAMOND_DOGS_COMPILER_IS_CL)
     target_compile_options(verity_types PRIVATE $<$<CONFIG:RELEASE>:/MP> $<$<CONFIG:RELWITHDEBINFO>:/MP>)
 endif()
@@ -45,6 +41,7 @@ if(NOT EMSCRIPTEN)
         "${CMAKE_CURRENT_SOURCE_DIR}/include/verity/TypeRegistry.hpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/include/verity/BlobStore.hpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/include/verity/AssetFile.hpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/include/verity/PrototypeFlatten.hpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/include/verity/AssetValidator.hpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/include/verity/AssetMerge.hpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/include/verity/AssetIndex.hpp"
@@ -68,6 +65,7 @@ if(NOT EMSCRIPTEN)
         "${CMAKE_CURRENT_SOURCE_DIR}/src/TypeRegistry.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/BlobStore.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/AssetFile.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/PrototypeFlatten.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/AssetJson.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/AssetValidator.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/AssetMerge.cpp"
@@ -105,5 +103,7 @@ if(NOT EMSCRIPTEN)
     target_link_libraries(verity PRIVATE blake3 sqlite3)
 
     add_subdirectory(assets)
+    add_subdirectory(cc)
     add_subdirectory(ui)
+    add_subdirectory(tools)
 endif()

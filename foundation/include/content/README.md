@@ -44,6 +44,8 @@ Rules for the author of a descriptor:
 - List every field that changes the result. A field that is not listed is not in the key.
 - The order of the list is the order of the encoding. Changing the order changes the key.
 - Renaming a field or a type changes the key. Renaming is a deliberate cache miss.
+- A type that identifies something, such as an asset ID, sets `NotABuildInput = true`. The content compiler refuses it in
+  parameters.
 - C++26 reflection will replace the hand-written bodies. Nothing downstream changes.
 
 ## What the encoding writes

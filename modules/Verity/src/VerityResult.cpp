@@ -1,4 +1,5 @@
 #include "verity/VerityResult.hpp"
+#include <string_view>
 
 namespace vy
 {
@@ -66,6 +67,8 @@ std::string_view ToString(VerityCode code) noexcept
         return "PathOnlyRefRepaired";
     case VerityCode::PrototypeCycle:
         return "PrototypeCycle";
+    case VerityCode::PrototypeNotAllowed:
+        return "PrototypeNotAllowed";
     case VerityCode::ContainerCycle:
         return "ContainerCycle";
     case VerityCode::MergeConflict:
@@ -100,6 +103,10 @@ std::string_view ToString(VerityCode code) noexcept
         return "UndoUnavailable";
     case VerityCode::UndoConflict:
         return "UndoConflict";
+    case VerityCode::RefCycle:
+        return "RefCycle";
+    case VerityCode::CookIngestFailed:
+        return "CookIngestFailed";
     case VerityCode::IoError:
         return "IoError";
     }

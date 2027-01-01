@@ -23,8 +23,8 @@ struct alignas(64) ReaderSlot
 };
 
 /** @brief Lock-free epoch-based reclamation table for immutable snapshots.
- *  Reader methods are thread-safe across up to k_MaxEpochReaders concurrent readers;
- *  Retire, Reclaim, and PendingRetiredCount are called only by the committer thread. */
+ *  Reader methods are thread-safe across any number of concurrent readers using linked blocks of
+ *  k_MaxEpochReaders slots; Retire, Reclaim, and PendingRetiredCount are called only by the committer thread. */
 class EpochReclaimer
 {
 public:
@@ -36,17 +36,14 @@ public:
     EpochReclaimer(EpochReclaimer&&) = delete;
     EpochReclaimer& operator=(EpochReclaimer&&) = delete;
 
-    /** @brief Claims a free reader slot with a CAS loop. Asserts if all slots are in use. */
-    [[nodiscard]] int32_t AcquireSlot() noexcept;
+    /** @brief Claims a free reader slot with a CAS loop, allocating a new block when existing blocks are full. */
+    [[nodiscard]] ReaderSlot* AcquireSlot() noexcept;
 
     /** @brief Unpins and releases a previously claimed reader slot. */
-    void ReleaseSlot(int32_t slot_index) noexcept;
+    void ReleaseSlot(ReaderSlot* slot) noexcept;
 
     /** @brief Pins an epoch in the given slot with sequential consistency. */
-    void PinEpoch(int32_t slot_index, uint64_t epoch) noexcept;
-
-    /** @brief Clears the pinned epoch in the given slot. */
-    void UnpinEpoch(int32_t slot_index) noexcept;
+    void PinEpoch(ReaderSlot* slot, uint64_t epoch) noexcept;
 
     /** @brief Queues an object for destruction once all readers have moved past retired_at_epoch. */
     void Retire(uint64_t retired_at_epoch, void* object, void (*destroy)(void*) noexcept);
@@ -86,7 +83,13 @@ private:
         delete static_cast<T*>(object);
     }
 
-    std::array<ReaderSlot, k_MaxEpochReaders> slots{};
+    struct SlotBlock
+    {
+        std::array<ReaderSlot, k_MaxEpochReaders> Slots{};
+        std::atomic<SlotBlock*> Next{ nullptr };
+    };
+
+    SlotBlock headBlock{};
     std::vector<RetiredEntry> retired;
 };
 } // namespace vy

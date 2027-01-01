@@ -83,6 +83,19 @@ namespace cc
         size_t operator()(const RecipeId& id) const noexcept;
     };
 
+    // The tag of a cc.Tool output, and of the slot that takes it.
+    inline constexpr std::string_view k_ToolPayload{ "Tool" };
+
+    // For a kind that starts an outside program. A crash and a timeout both count as a crash. MaxCrashes of them within
+    // CrashWindowSeconds break the kind: its rows fail without a start until Executor::ResetBrokenKind().
+    struct ChildProcessRules
+    {
+        // For one child. Each kind must state it: only the kind knows how long its work can take.
+        int32_t TimeoutSeconds{ 0 };
+        int32_t MaxCrashes{ 3 };
+        int32_t CrashWindowSeconds{ 600 };
+    };
+
     struct Slot
     {
         std::string_view Name;

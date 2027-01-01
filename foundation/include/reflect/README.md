@@ -12,6 +12,8 @@ Reflection covers authored types only. Runtime structs need no descriptor, with 
 | `Describe.hpp` | `Describe<T>`, `Field`, `EnumCase`, `FieldMetadata`, `FieldRange`, and the compile-time descriptor checks. |
 | `ValueTraits.hpp` | The value types that a descriptor may contain. `Encode` and `TypeInfo` share them. |
 | `TypeInfo.hpp` | `GetTypeInfo<T>()`, the type-erased table, and the field and enum case lookups. |
+| `SchemaHash.hpp` | `SchemaHash<T>()` and `SchemaDigest<T>()`: a BLAKE3 hash of the structure of a type, at compile time. |
+| `BuildInput.hpp` | `ContainsNonBuildInput`: finds a type with `NotABuildInput = true` anywhere inside another type. |
 | `ValueAccess.hpp` | `ResolvePath` and `SetValue`: read and write a value by a path, with no compile-time type. |
 
 ## How to describe a type
@@ -68,6 +70,23 @@ for it, so describing a type costs nothing until something uses it.
 
 `GetTypeInfo` is stricter than `Encode` in one case: it refuses `vector<bool>`, because the elements have no addresses.
 Use `vector<uint8_t>`.
+
+## Schema hash
+
+`SchemaHash<T>()` is the first 8 bytes of a BLAKE3 digest, read as a little-endian `uint64_t`. It ignores docs, UI
+hints and field metadata. The digest covers one stream, where each type starts with its `TypeKind` as one byte. Counts
+and widths are little-endian `uint64_t`, and a text is its length and then its characters.
+
+| Kind | After the kind byte |
+|---|---|
+| Int | width, then one byte for signed |
+| Enum | name, width, one byte for signed, case count, then the name and value of each case |
+| Struct | name, field count, then the name and type of each field |
+| Sequence | fixed element count (-1 when it has none), then the element type |
+| Optional | the element type |
+| Variant | alternative count, then each alternative |
+
+A type that contains itself writes a back reference at the repeat.
 
 ## Reading through the table
 

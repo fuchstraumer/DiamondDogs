@@ -1,6 +1,6 @@
 # Verity CLI (vy): offline asset tool with zero RHI dependencies.
 add_executable(VerityCli "main.cpp")
-target_link_libraries(VerityCli PRIVATE verity_assets verity foundation)
+target_link_libraries(VerityCli PRIVATE verity_tools agent_tools verity_assets verity foundation)
 target_include_directories(VerityCli PRIVATE
     "${PROJECT_SOURCE_DIR}/foundation/include"
     "${PROJECT_SOURCE_DIR}/third_party/json/include")

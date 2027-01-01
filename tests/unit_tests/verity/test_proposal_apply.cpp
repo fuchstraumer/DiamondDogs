@@ -2,6 +2,7 @@
 #include "reflect/Describe.hpp"
 #include "reflect/SchemaHash.hpp"
 #include "verity/AssetFile.hpp"
+#include "verity/AssetHeader.hpp"
 #include "verity/Proposal.hpp"
 #include "verity/Snapshot.hpp"
 #include "verity/TypeRegistry.hpp"
@@ -11,10 +12,12 @@
 #include <gtest/gtest.h>
 #include <cstdint>
 #include <memory>
+#include <nlohmann/json.hpp>
 #include <optional>
 #include <string>
 #include <tuple>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace applytest
@@ -42,6 +45,35 @@ struct Doc
     std::vector<applytest::Layer> Layers;
     std::optional<std::string> Note;
     vy::Ref<Target> TargetRef;
+};
+
+struct AltOne
+{
+    int32_t Strength{ 1 };
+};
+
+struct AltTwo
+{
+    double Power{ 2.0 };
+};
+
+struct Inner
+{
+    int32_t Score{ 7 };
+    std::string Tag{ "def" };
+};
+
+struct RichTyped
+{
+    std::vector<Inner> Parts;
+    std::optional<Inner> Extra;
+    std::variant<AltOne, AltTwo> Form{ AltOne{} };
+};
+
+struct RangeAsset
+{
+    int32_t Min{ 0 };
+    int32_t Max{ 100 };
 };
 } // namespace applytest
 
@@ -99,6 +131,70 @@ struct Describe<applytest::Doc>
         Field<T, vy::Ref<applytest::Target>>{ "TargetRef", &T::TargetRef },
     };
 };
+
+template<>
+struct Describe<applytest::AltOne>
+{
+    using T = applytest::AltOne;
+
+    static constexpr std::string_view Name = "rt.AltOne";
+    static constexpr std::tuple Fields
+    {
+        Field<T, int32_t>{ "Strength", &T::Strength },
+    };
+};
+
+template<>
+struct Describe<applytest::AltTwo>
+{
+    using T = applytest::AltTwo;
+
+    static constexpr std::string_view Name = "rt.AltTwo";
+    static constexpr std::tuple Fields
+    {
+        Field<T, double>{ "Power", &T::Power },
+    };
+};
+
+template<>
+struct Describe<applytest::Inner>
+{
+    using T = applytest::Inner;
+
+    static constexpr std::string_view Name = "applytest.Inner";
+    static constexpr std::tuple Fields
+    {
+        Field<T, int32_t>{ "Score", &T::Score },
+        Field<T, std::string>{ "Tag", &T::Tag },
+    };
+};
+
+template<>
+struct Describe<applytest::RichTyped>
+{
+    using T = applytest::RichTyped;
+
+    static constexpr std::string_view Name = "applytest.RichTyped";
+    static constexpr std::tuple Fields
+    {
+        Field<T, std::vector<applytest::Inner>>{ "Parts", &T::Parts },
+        Field<T, std::optional<applytest::Inner>>{ "Extra", &T::Extra },
+        Field<T, std::variant<applytest::AltOne, applytest::AltTwo>>{ "Form", &T::Form },
+    };
+};
+
+template<>
+struct Describe<applytest::RangeAsset>
+{
+    using T = applytest::RangeAsset;
+
+    static constexpr std::string_view Name = "applytest.RangeAsset";
+    static constexpr std::tuple Fields
+    {
+        Field<T, int32_t>{ "Min", &T::Min },
+        Field<T, int32_t>{ "Max", &T::Max },
+    };
+};
 } // namespace foundation::reflect
 
 namespace
@@ -147,6 +243,50 @@ vy::TypeRegistry MakeRegistry()
     graphSpec.Storage = vy::StorageKind::Leaf;
     const auto graphRes = registry.RegisterObjectType(std::move(graphSpec));
     EXPECT_TRUE(graphRes.Succeeded()) << graphRes.Message;
+
+    vy::TypeRegistrationSpec folderSpec;
+    folderSpec.Name = "applytest.Folder";
+    folderSpec.ShortType = "fld";
+    folderSpec.SchemaVersion = 1;
+    folderSpec.Storage = vy::StorageKind::Container;
+    const auto folderRes = registry.RegisterObjectType(std::move(folderSpec));
+    EXPECT_TRUE(folderRes.Succeeded()) << folderRes.Message;
+
+    vy::TypeRegistrationSpec richSpec;
+    richSpec.Name = "applytest.RichTyped";
+    richSpec.ShortType = "rt";
+    richSpec.SchemaVersion = 1;
+    richSpec.Storage = vy::StorageKind::Leaf;
+    richSpec.AllowPrototype = true;
+    const auto richRes =
+        registry.Register<applytest::RichTyped, foundation::reflect::SchemaHash<applytest::RichTyped>()>(
+            std::move(richSpec));
+    EXPECT_TRUE(richRes.Succeeded()) << richRes.Message;
+
+    vy::TypeRegistrationSpec rangeSpec;
+    rangeSpec.Name = "applytest.RangeAsset";
+    rangeSpec.ShortType = "rng";
+    rangeSpec.SchemaVersion = 1;
+    rangeSpec.Storage = vy::StorageKind::Leaf;
+    rangeSpec.AllowPrototype = true;
+    rangeSpec.Validator = [](const void* value, std::vector<vy::VerityDiagnostic>& diagnostics)
+    {
+        const auto& range = *static_cast<const applytest::RangeAsset*>(value);
+
+        if (range.Min > range.Max)
+        {
+            vy::VerityDiagnostic diag;
+            diag.Severity = vy::DiagnosticSeverity::Error;
+            diag.Code = vy::VerityCode::FieldOutOfRange;
+            diag.Path = "Min";
+            diag.Message = "Min must not exceed Max.";
+            diagnostics.push_back(std::move(diag));
+        }
+    };
+    const auto rangeRes =
+        registry.Register<applytest::RangeAsset, foundation::reflect::SchemaHash<applytest::RangeAsset>()>(
+            std::move(rangeSpec));
+    EXPECT_TRUE(rangeRes.Succeeded()) << rangeRes.Message;
 
     registry.Freeze();
     return registry;
@@ -301,9 +441,34 @@ TEST(ProposalApplyTest, AllMutationOpsAndInverseRestoreCanonicalJson)
 {
     const vy::TypeRegistry registry = MakeRegistry();
     const vy::AssetId graphId = MakeId(10);
-    const vy::AssetId protoId = MakeId(11);
+    const vy::AssetId protoParentId = MakeId(11);
+    const vy::AssetId protoChildId = MakeId(12);
 
-    auto baseProto = MakeGraphAsset(protoId, "world/proto", "Proto", R"({})", false);
+    auto protoParent = std::make_unique<vy::AssetSnapshot>();
+    protoParent->Document.Header.SchemaVersion = 1;
+    protoParent->Document.Header.Type = "applytest.RangeAsset";
+    protoParent->Document.Header.Id = protoParentId;
+    protoParent->Document.Header.Name = "ProtoParent";
+    protoParent->Document.DataJson = R"({"Max":100,"Min":0})";
+    protoParent->LogicalPath = "world/proto_parent";
+    protoParent->DiskPath = "world/proto_parent.rng.vy";
+    auto parentW = vy::WriteAssetDocument(protoParent->Document);
+    ASSERT_TRUE(parentW.Succeeded());
+    protoParent->CanonicalJson = parentW.JsonText;
+
+    auto protoChild = std::make_unique<vy::AssetSnapshot>();
+    protoChild->Document.Header.SchemaVersion = 1;
+    protoChild->Document.Header.Type = "applytest.RangeAsset";
+    protoChild->Document.Header.Id = protoChildId;
+    protoChild->Document.Header.Name = "ProtoChild";
+    protoChild->Document.DataJson = R"({"Max":50,"Min":0})";
+    protoChild->LogicalPath = "world/proto_child";
+    protoChild->DiskPath = "world/proto_child.rng.vy";
+    auto childW = vy::WriteAssetDocument(protoChild->Document);
+    ASSERT_TRUE(childW.Succeeded());
+    protoChild->CanonicalJson = childW.JsonText;
+    const std::string originalChildCanonical = protoChild->CanonicalJson;
+
     auto baseGraph = MakeGraphAsset(
         graphId,
         "world/graph",
@@ -313,7 +478,8 @@ TEST(ProposalApplyTest, AllMutationOpsAndInverseRestoreCanonicalJson)
     const std::string originalCanonical = baseGraph->CanonicalJson;
 
     vy::Snapshot base;
-    base.Assets[protoId] = baseProto.get();
+    base.Assets[protoParentId] = protoParent.get();
+    base.Assets[protoChildId] = protoChild.get();
     base.Assets[graphId] = baseGraph.get();
 
     vy::Proposal prop;
@@ -331,20 +497,22 @@ TEST(ProposalApplyTest, AllMutationOpsAndInverseRestoreCanonicalJson)
     prop.Ops.push_back(vy::OpEmplaceOptional{ graphId, vy::ObjectId{ 0 }, "Opt", vy::MakeStringJson("bye") });
     prop.Ops.push_back(vy::OpSetVariantIndex{ graphId, vy::ObjectId{ 0 }, "Var", 2, vy::MakeStringJson("z") });
     prop.Ops.push_back(vy::OpMoveAsset{ graphId, "world/moved/graph" });
-    prop.Ops.push_back(vy::OpSetPrototype{ graphId, protoId });
+    prop.Ops.push_back(vy::OpSetPrototype{ protoChildId, protoParentId });
 
     OwnedApplyResult applied = RunApply(base, prop, vy::Revision{ 2 }, registry);
     ASSERT_TRUE(applied.Output.Succeeded);
-    ASSERT_EQ(applied.Output.ReplacedAssets.size(), 1u);
-    EXPECT_EQ(applied.Output.ReplacedAssets[0], baseGraph.get());
+    ASSERT_EQ(applied.Output.ReplacedAssets.size(), 2u);
 
     const vy::AssetSnapshot* updated = applied.Output.NextSnapshot->Find(graphId);
     ASSERT_NE(updated, nullptr);
     EXPECT_EQ(updated->LogicalPath, "world/moved/graph");
     EXPECT_EQ(updated->Document.Header.Name, "Renamed");
     EXPECT_EQ(updated->Document.Header.SortKey, "010");
-    EXPECT_EQ(updated->Document.Header.Prototype, protoId);
     EXPECT_EQ(updated->Document.Header.Tags.size(), 2u);
+
+    const vy::AssetSnapshot* updatedChild = applied.Output.NextSnapshot->Find(protoChildId);
+    ASSERT_NE(updatedChild, nullptr);
+    EXPECT_EQ(updatedChild->Document.Header.Prototype, protoParentId);
 
     // Tombstone for removed object 1 must remain in ObjectRevisions.
     const auto tomb = updated->FindObjectRevision(vy::ObjectId{ 1 });
@@ -353,6 +521,7 @@ TEST(ProposalApplyTest, AllMutationOpsAndInverseRestoreCanonicalJson)
 
     // Base snapshot must remain untouched.
     EXPECT_EQ(base.Find(graphId)->CanonicalJson, originalCanonical);
+    EXPECT_EQ(base.Find(protoChildId)->CanonicalJson, originalChildCanonical);
 
     // Apply all InverseOps in reverse order and confirm byte-identical CanonicalJson.
     vy::Proposal undoProp;
@@ -370,6 +539,11 @@ TEST(ProposalApplyTest, AllMutationOpsAndInverseRestoreCanonicalJson)
     ASSERT_NE(reverted, nullptr);
     EXPECT_EQ(reverted->CanonicalJson, originalCanonical);
     EXPECT_EQ(reverted->LogicalPath, "world/graph");
+
+    const vy::AssetSnapshot* revertedChild = undone.Output.NextSnapshot->Find(protoChildId);
+    ASSERT_NE(revertedChild, nullptr);
+    EXPECT_EQ(revertedChild->CanonicalJson, originalChildCanonical);
+    EXPECT_FALSE(revertedChild->Document.Header.Prototype.has_value());
 }
 
 TEST(ProposalApplyTest, PostStateValidationRejectsInvalidRangeAndMissingRefAndPrototypeCycle)
@@ -533,4 +707,329 @@ TEST(ProposalApplyTest, PathOnlyRefIsRepairedInCommittedJsonWithWarning)
     EXPECT_NE(committedDoc->CanonicalJson.find(targetId.ToUuidString()), std::string::npos);
     EXPECT_NE(committedDoc->Document.DataJson.find(R"("ref":{"id":")" + targetId.ToUuidString() + R"(")"),
               std::string::npos);
+}
+
+TEST(ProposalApplyTest, DeleteThenUndoPreservesContainerIdSortKeyAndLinks)
+{
+    const vy::TypeRegistry registry = MakeRegistry();
+    vy::Snapshot emptyBase;
+    const vy::AssetId containerId = MakeId(50);
+    const vy::AssetId assetId = MakeId(51);
+    const vy::AssetId linkTargetId = MakeId(52);
+
+    vy::Proposal createProp;
+    createProp.Proposer = MakeProposer("frank");
+    createProp.Ops.push_back(vy::OpCreateAsset{
+        .Asset = containerId,
+        .Type = "applytest.Folder",
+        .LogicalPath = "world/graphs",
+        .Name = "Graphs Folder",
+        .InitialDataJson = R"({})",
+        .Tags = {},
+        .Prototype = std::nullopt,
+    });
+    createProp.Ops.push_back(vy::OpCreateAsset{
+        .Asset = linkTargetId,
+        .Type = "applytest.Target",
+        .LogicalPath = "world/targets/a",
+        .Name = "Target A",
+        .InitialDataJson = R"({"Value":1})",
+        .Tags = {},
+        .Prototype = std::nullopt,
+    });
+    createProp.Ops.push_back(vy::OpCreateAsset{
+        .Asset = assetId,
+        .Type = "applytest.Graph",
+        .LogicalPath = "world/graphs/linked",
+        .Name = "Linked Graph",
+        .InitialDataJson = R"({"objects":{"1":{"k":"v"}}})",
+        .Tags = { "scene", "linked" },
+        .Prototype = std::nullopt,
+        .ContainerId = containerId,
+        .SortKey = "0042",
+        .Links = {
+            vy::AssetLinkEntry{
+                .Key = "ref_a",
+                .Id = linkTargetId,
+                .PathHint = "world/targets/a",
+            },
+        },
+    });
+
+    OwnedApplyResult created = RunApply(emptyBase, createProp, vy::Revision{ 1 }, registry);
+    ASSERT_TRUE(created.Output.Succeeded);
+    const vy::AssetSnapshot* original = created.Output.NextSnapshot->Find(assetId);
+    ASSERT_NE(original, nullptr);
+    ASSERT_EQ(original->Document.Header.ContainerId, containerId);
+    ASSERT_EQ(original->Document.Header.SortKey, "0042");
+    ASSERT_EQ(original->Document.Links.size(), 1u);
+    const std::string canonicalBeforeDelete = original->CanonicalJson;
+
+    vy::Proposal deleteProp;
+    deleteProp.Proposer = MakeProposer("frank");
+    deleteProp.Ops.push_back(vy::OpDeleteAsset{ assetId });
+
+    OwnedApplyResult deleted = RunApply(*created.Output.NextSnapshot, deleteProp, vy::Revision{ 2 }, registry);
+    ASSERT_TRUE(deleted.Output.Succeeded);
+    ASSERT_EQ(deleted.Output.NextSnapshot->Find(assetId), nullptr);
+    ASSERT_EQ(deleted.Output.Mutations.size(), 1u);
+
+    vy::Proposal undoDeleteProp;
+    undoDeleteProp.Proposer = MakeProposer("frank");
+    undoDeleteProp.Ops.push_back(deleted.Output.Mutations.back().InverseOp);
+
+    OwnedApplyResult restored = RunApply(*deleted.Output.NextSnapshot, undoDeleteProp, vy::Revision{ 3 }, registry);
+    ASSERT_TRUE(restored.Output.Succeeded);
+    const vy::AssetSnapshot* afterUndo = restored.Output.NextSnapshot->Find(assetId);
+    ASSERT_NE(afterUndo, nullptr);
+    EXPECT_EQ(afterUndo->Document.Header.ContainerId, containerId);
+    EXPECT_EQ(afterUndo->Document.Header.SortKey, "0042");
+    ASSERT_EQ(afterUndo->Document.Links.size(), 1u);
+    EXPECT_EQ(afterUndo->Document.Links[0].Key, "ref_a");
+    EXPECT_EQ(afterUndo->Document.Links[0].Id, linkTargetId);
+    EXPECT_EQ(afterUndo->Document.Links[0].PathHint, "world/targets/a");
+    EXPECT_EQ(afterUndo->CanonicalJson, canonicalBeforeDelete);
+}
+
+TEST(ProposalApplyTest, TypedDefaultsForVariantSequenceAndOptionalIncludingAbsentFields)
+{
+    const vy::TypeRegistry registry = MakeRegistry();
+    const vy::AssetId richId = MakeId(60);
+
+    auto rich = std::make_unique<vy::AssetSnapshot>();
+    rich->Document.Header.FormatVersion = 1;
+    rich->Document.Header.Type = "applytest.RichTyped";
+    rich->Document.Header.SchemaVersion = 1;
+    rich->Document.Header.Id = richId;
+    rich->Document.Header.Name = "Rich";
+    rich->Document.DataJson = R"({"Form":{"$type":"rt.AltOne","Strength":1},"Parts":[]})";
+    rich->LogicalPath = "typed/rich";
+    rich->DiskPath = "typed/rich.rt.vy.json";
+    ASSERT_TRUE(vy::WriteAssetDocument(rich->Document).Succeeded());
+
+    vy::Snapshot base;
+    base.Assets[richId] = rich.get();
+
+    // Present fields: switch variant AltOne -> AltTwo, grow sequence, emplace optional
+    vy::Proposal prop;
+    prop.Proposer = MakeProposer("grace");
+    prop.Ops.push_back(vy::OpSetVariantIndex{ richId, vy::ObjectId{ 0 }, "Form", 1, "" });
+    prop.Ops.push_back(vy::OpResizeSequence{ richId, vy::ObjectId{ 0 }, "Parts", 2 });
+    prop.Ops.push_back(vy::OpEmplaceOptional{ richId, vy::ObjectId{ 0 }, "Extra", "" });
+
+    OwnedApplyResult applied = RunApply(base, prop, vy::Revision{ 2 }, registry);
+    ASSERT_TRUE(applied.Output.Succeeded);
+
+    const vy::AssetSnapshot* updated = applied.Output.NextSnapshot->Find(richId);
+    ASSERT_NE(updated, nullptr);
+    const nlohmann::json data = nlohmann::json::parse(updated->Document.DataJson);
+    EXPECT_EQ(data["Form"]["$type"].get<std::string>(), "rt.AltTwo");
+    EXPECT_DOUBLE_EQ(data["Form"]["Power"].get<double>(), 2.0);
+    ASSERT_EQ(data["Parts"].size(), 2u);
+    EXPECT_EQ(data["Parts"][0]["Score"].get<int32_t>(), 7);
+    EXPECT_EQ(data["Parts"][0]["Tag"].get<std::string>(), "def");
+    EXPECT_EQ(data["Extra"]["Score"].get<int32_t>(), 7);
+    EXPECT_EQ(data["Extra"]["Tag"].get<std::string>(), "def");
+
+    // Absent fields: ResizeSequence on absent Parts and SetVariantIndex on absent Form
+    const vy::AssetId sparseId = MakeId(61);
+    auto sparse = std::make_unique<vy::AssetSnapshot>();
+    sparse->Document.Header.FormatVersion = 1;
+    sparse->Document.Header.Type = "applytest.RichTyped";
+    sparse->Document.Header.SchemaVersion = 1;
+    sparse->Document.Header.Id = sparseId;
+    sparse->Document.Header.Name = "Sparse";
+    sparse->Document.DataJson = R"({})";
+    sparse->LogicalPath = "typed/sparse";
+    sparse->DiskPath = "typed/sparse.rt.vy.json";
+    ASSERT_TRUE(vy::WriteAssetDocument(sparse->Document).Succeeded());
+
+    vy::Snapshot sparseBase;
+    sparseBase.Assets[sparseId] = sparse.get();
+
+    vy::Proposal sparseProp;
+    sparseProp.Proposer = MakeProposer("grace");
+    sparseProp.Ops.push_back(vy::OpResizeSequence{ sparseId, vy::ObjectId{ 0 }, "Parts", 1 });
+    sparseProp.Ops.push_back(vy::OpSetVariantIndex{ sparseId, vy::ObjectId{ 0 }, "Form", 1, "" });
+
+    OwnedApplyResult sparseApplied = RunApply(sparseBase, sparseProp, vy::Revision{ 2 }, registry);
+    ASSERT_TRUE(sparseApplied.Output.Succeeded);
+
+    const nlohmann::json sparseData =
+        nlohmann::json::parse(sparseApplied.Output.NextSnapshot->Find(sparseId)->Document.DataJson);
+    ASSERT_EQ(sparseData["Parts"].size(), 1u);
+    EXPECT_EQ(sparseData["Parts"][0]["Score"].get<int32_t>(), 7);
+    EXPECT_EQ(sparseData["Form"]["$type"].get<std::string>(), "rt.AltTwo");
+    EXPECT_DOUBLE_EQ(sparseData["Form"]["Power"].get<double>(), 2.0);
+}
+
+TEST(ProposalApplyTest, UndoCleansAutoCreatedParentsAndAbsentOptionalOverrides)
+{
+    const vy::TypeRegistry registry = MakeRegistry();
+    const vy::AssetId graphId = MakeId(70);
+    auto graph = MakeGraphAsset(graphId, "world/clean", "Clean", R"({})", false);
+
+    vy::Snapshot base;
+    base.Assets[graphId] = graph.get();
+
+    // 1. OpSetField creating missing parent Extra.B -> undo removes Extra completely
+    vy::Proposal setNested;
+    setNested.Proposer = MakeProposer("heidi");
+    setNested.Ops.push_back(vy::OpSetField{ graphId, vy::ObjectId{ 0 }, "Extra.B", "42" });
+
+    OwnedApplyResult nestedApplied = RunApply(base, setNested, vy::Revision{ 2 }, registry);
+    ASSERT_TRUE(nestedApplied.Output.Succeeded);
+
+    vy::Proposal undoNested;
+    undoNested.Proposer = MakeProposer("heidi");
+    undoNested.Ops.push_back(nestedApplied.Output.Mutations.back().InverseOp);
+
+    OwnedApplyResult nestedUndone =
+        RunApply(*nestedApplied.Output.NextSnapshot, undoNested, vy::Revision{ 3 }, registry);
+    ASSERT_TRUE(nestedUndone.Output.Succeeded);
+    EXPECT_EQ(nestedUndone.Output.NextSnapshot->Find(graphId)->Document.DataJson, "{}");
+
+    // 2. OpEmplaceOptional on absent Extra in prototype child -> undo removes key instead of leaving null
+    const vy::AssetId protoId = MakeId(71);
+    const vy::AssetId childId = MakeId(72);
+
+    auto proto = std::make_unique<vy::AssetSnapshot>();
+    proto->Document.Header.FormatVersion = 1;
+    proto->Document.Header.Type = "applytest.RichTyped";
+    proto->Document.Header.SchemaVersion = 1;
+    proto->Document.Header.Id = protoId;
+    proto->Document.Header.Name = "Proto";
+    proto->Document.DataJson = R"({"Extra":{"Score":99,"Tag":"base"}})";
+    proto->LogicalPath = "typed/proto";
+    proto->DiskPath = "typed/proto.rt.vy.json";
+    ASSERT_TRUE(vy::WriteAssetDocument(proto->Document).Succeeded());
+
+    auto child = std::make_unique<vy::AssetSnapshot>();
+    child->Document.Header.FormatVersion = 1;
+    child->Document.Header.Type = "applytest.RichTyped";
+    child->Document.Header.SchemaVersion = 1;
+    child->Document.Header.Id = childId;
+    child->Document.Header.Name = "Child";
+    child->Document.Header.Prototype = protoId;
+    child->Document.DataJson = R"({})";
+    child->LogicalPath = "typed/child";
+    child->DiskPath = "typed/child.rt.vy.json";
+    ASSERT_TRUE(vy::WriteAssetDocument(child->Document).Succeeded());
+
+    vy::Snapshot protoBase;
+    protoBase.Assets[protoId] = proto.get();
+    protoBase.Assets[childId] = child.get();
+
+    vy::Proposal emplaceProp;
+    emplaceProp.Proposer = MakeProposer("heidi");
+    emplaceProp.Ops.push_back(vy::OpEmplaceOptional{ childId, vy::ObjectId{ 0 }, "Extra", "" });
+
+    OwnedApplyResult emplaced = RunApply(protoBase, emplaceProp, vy::Revision{ 2 }, registry);
+    ASSERT_TRUE(emplaced.Output.Succeeded);
+
+    vy::Proposal undoEmplace;
+    undoEmplace.Proposer = MakeProposer("heidi");
+    undoEmplace.Ops.push_back(emplaced.Output.Mutations.back().InverseOp);
+
+    OwnedApplyResult undoneEmplace =
+        RunApply(*emplaced.Output.NextSnapshot, undoEmplace, vy::Revision{ 3 }, registry);
+    ASSERT_TRUE(undoneEmplace.Output.Succeeded);
+    EXPECT_EQ(undoneEmplace.Output.NextSnapshot->Find(childId)->Document.DataJson, "{}");
+}
+
+TEST(ProposalApplyTest, ObjectsPathOnObjectZeroAdvancesTargetObjectRevision)
+{
+    const vy::TypeRegistry registry = MakeRegistry();
+    const vy::AssetId graphId = MakeId(80);
+    auto graph = MakeGraphAsset(graphId, "world/objrev", "ObjRev", R"({"objects":{"5":{"x":1}}})", false);
+
+    vy::Snapshot base;
+    base.Assets[graphId] = graph.get();
+
+    vy::Proposal prop;
+    prop.Proposer = MakeProposer("ivan");
+    prop.Ops.push_back(vy::OpSetField{ graphId, vy::ObjectId{ 0 }, "objects.5.x", "2" });
+
+    OwnedApplyResult applied = RunApply(base, prop, vy::Revision{ 7 }, registry);
+    ASSERT_TRUE(applied.Output.Succeeded);
+
+    const vy::AssetSnapshot* updated = applied.Output.NextSnapshot->Find(graphId);
+    ASSERT_NE(updated, nullptr);
+    const auto obj5Rev = updated->FindObjectRevision(vy::ObjectId{ 5 });
+    ASSERT_TRUE(obj5Rev.has_value());
+    EXPECT_EQ(obj5Rev->Rev, vy::Revision{ 7 });
+    ASSERT_EQ(applied.Output.Mutations.size(), 1u);
+    EXPECT_EQ(applied.Output.Mutations[0].Object, vy::ObjectId{ 5 });
+}
+
+TEST(ProposalApplyTest, PrototypeFlattenedValidationAndDependentChildRefusal)
+{
+    const vy::TypeRegistry registry = MakeRegistry();
+    const vy::AssetId baseId = MakeId(90);
+    const vy::AssetId childId = MakeId(91);
+
+    auto rangeBase = std::make_unique<vy::AssetSnapshot>();
+    rangeBase->Document.Header.FormatVersion = 1;
+    rangeBase->Document.Header.Type = "applytest.RangeAsset";
+    rangeBase->Document.Header.SchemaVersion = 1;
+    rangeBase->Document.Header.Id = baseId;
+    rangeBase->Document.Header.Name = "Base";
+    rangeBase->Document.DataJson = R"({"Max":1000,"Min":0})";
+    rangeBase->LogicalPath = "range/base";
+    rangeBase->DiskPath = "range/base.rng.vy.json";
+    ASSERT_TRUE(vy::WriteAssetDocument(rangeBase->Document).Succeeded());
+
+    auto rangeChild = std::make_unique<vy::AssetSnapshot>();
+    rangeChild->Document.Header.FormatVersion = 1;
+    rangeChild->Document.Header.Type = "applytest.RangeAsset";
+    rangeChild->Document.Header.SchemaVersion = 1;
+    rangeChild->Document.Header.Id = childId;
+    rangeChild->Document.Header.Name = "Child";
+    rangeChild->Document.Header.Prototype = baseId;
+    rangeChild->Document.DataJson = R"({"Min":50})";
+    rangeChild->LogicalPath = "range/child";
+    rangeChild->DiskPath = "range/child.rng.vy.json";
+    ASSERT_TRUE(vy::WriteAssetDocument(rangeChild->Document).Succeeded());
+
+    vy::Snapshot base;
+    base.Assets[baseId] = rangeBase.get();
+    base.Assets[childId] = rangeChild.get();
+    base.RebuildDependentMaps();
+
+    // Child sets Min=500, inheriting base Max=1000 -> valid flattened state (500 <= 1000).
+    {
+        vy::Proposal prop;
+        prop.Proposer = MakeProposer("judy");
+        prop.Ops.push_back(vy::OpSetField{ childId, vy::ObjectId{ 0 }, "Min", "500" });
+
+        OwnedApplyResult res = RunApply(base, prop, vy::Revision{ 2 }, registry);
+        EXPECT_TRUE(res.Output.Succeeded);
+    }
+
+    // Base lowers Max=10 while child has Min=50 -> base itself is valid, but child breaks -> refused.
+    {
+        vy::Proposal prop;
+        prop.Proposer = MakeProposer("judy");
+        prop.Ops.push_back(vy::OpSetField{ baseId, vy::ObjectId{ 0 }, "Max", "10" });
+
+        OwnedApplyResult res = RunApply(base, prop, vy::Revision{ 2 }, registry);
+        EXPECT_FALSE(res.Output.Succeeded);
+        EXPECT_TRUE(HasDiagnosticCode(res.Output.Diagnostics, vy::VerityCode::FieldOutOfRange));
+    }
+}
+
+TEST(ProposalApplyTest, RegisterObjectTypeForcesAllowPrototypeFalse)
+{
+    vy::TypeRegistry registry;
+    vy::TypeRegistrationSpec spec;
+    spec.Name = "applytest.NoProtoGraph";
+    spec.ShortType = "npg";
+    spec.SchemaVersion = 1;
+    spec.Storage = vy::StorageKind::Leaf;
+    spec.AllowPrototype = true;
+
+    ASSERT_TRUE(registry.RegisterObjectType(std::move(spec)).Succeeded());
+    const vy::RegisteredType* entry = registry.FindByName("applytest.NoProtoGraph");
+    ASSERT_NE(entry, nullptr);
+    EXPECT_FALSE(entry->AllowPrototype);
 }

@@ -64,6 +64,16 @@ namespace cc
         return services.Workers;
     }
 
+    const ToolTable* Context::Tools() const noexcept
+    {
+        return services.Tools;
+    }
+
+    const RunServices& Context::Services() const noexcept
+    {
+        return services;
+    }
+
     void Context::SetOutput(int32_t output, Artifact artifact)
     {
         assert(output >= 0 && output < static_cast<int32_t>(outputs.size()) && "the output is not an output of this kind");
@@ -93,6 +103,26 @@ namespace cc
         // NaN fails the comparison
         const float clamped = value > 0.0f ? std::min(value, 1.0f) : 0.0f;
         progress.store(clamped, std::memory_order_relaxed);
+    }
+
+    void Context::NoteChildCrash() noexcept
+    {
+        sawChildCrash = true;
+    }
+
+    void Context::NoteRefusal() noexcept
+    {
+        wasRefused = true;
+    }
+
+    bool Context::SawChildCrash() const noexcept
+    {
+        return sawChildCrash;
+    }
+
+    bool Context::WasRefused() const noexcept
+    {
+        return wasRefused;
     }
 
     void Context::RequestStop() noexcept

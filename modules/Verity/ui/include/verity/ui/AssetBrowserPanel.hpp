@@ -6,11 +6,17 @@
 #include "verity/AssetIndex.hpp"
 #include "verity/VerityIds.hpp"
 #include <array>
+#include <cstdint>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
 #include <vector>
+
+namespace vy
+{
+class VerityHost;
+}
 
 namespace vy::ui
 {
@@ -21,6 +27,16 @@ class AssetBrowserPanel
 public:
     /** @brief Reloads type list, visible assets, problems, and dependency lists from index. */
     void Refresh(const AssetIndex& index);
+
+    /** @brief Refreshes from index only when host's completed index batch count or snapshot revision
+     *  has advanced since the last sync. Returns true when Refresh ran. */
+    bool SyncHost(const VerityHost& host, const AssetIndex& index);
+
+    /** @brief Returns the snapshot revision observed on the most recent SyncHost refresh. */
+    [[nodiscard]] Revision LastSyncedRevision() const noexcept;
+
+    /** @brief Returns the IndexWriter batch count observed on the most recent SyncHost refresh. */
+    [[nodiscard]] int64_t LastSyncedBatchCount() const noexcept;
 
     /** @brief Sets the search query text and refreshes visible assets. */
     void SetSearchText(std::string_view text, const AssetIndex& index);
@@ -93,6 +109,8 @@ private:
     bool includeLinks{ false };
     bool showProblems{ false };
     bool hasLoaded{ false };
+    Revision lastSyncedRevision{};
+    int64_t lastSyncedBatchCount{ -1 };
     Delegate<void(const IndexedAsset&)> onOpen;
 };
 } // namespace vy::ui

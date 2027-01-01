@@ -2,13 +2,18 @@
 #include "reflect/Describe.hpp"
 #include "reflect/TypeInfo.hpp"
 #include "verity/BlobStore.hpp"
+#include "verity/Snapshot.hpp"
 #include "verity/TypeRegistry.hpp"
 #include <gtest/gtest.h>
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
 #include <limits>
+#include <map>
+#include <memory>
 #include <optional>
+#include <random>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -455,4 +460,257 @@ TEST(AssetValidatorProjectTest, ContainerPrototypeAndNonContainerTargetAreReject
     entries[2].Document.Header.ContainerId = MakeId(3);
     const vy::ValidationResult badContainer = vy::ValidateProject(entries, registry, nullptr);
     EXPECT_EQ(CountCode(badContainer.Diagnostics, vy::VerityCode::RefTypeMismatch), 1);
+}
+
+TEST(AssetValidatorProjectTest, ValidateSnapshotDeltaMatchesValidateProjectAcrossRandomEdits)
+{
+    vy::TypeRegistry registry;
+    constexpr uint64_t k_OrbitHash = foundation::reflect::SchemaHash<validatortest::Orbit>();
+
+    vy::TypeRegistrationSpec folderSpec;
+    folderSpec.Name = "Folder";
+    folderSpec.ShortType = "fld";
+    folderSpec.SchemaVersion = 1;
+    folderSpec.Storage = vy::StorageKind::Container;
+    ASSERT_TRUE((registry.Register<validatortest::Orbit, k_OrbitHash>(folderSpec).Succeeded()));
+
+    vy::TypeRegistrationSpec planetSpec;
+    planetSpec.Name = "Planet";
+    planetSpec.ShortType = "pln";
+    planetSpec.SchemaVersion = 1;
+    planetSpec.Storage = vy::StorageKind::Leaf;
+    ASSERT_TRUE((registry.Register<validatortest::Orbit, k_OrbitHash>(planetSpec).Succeeded()));
+
+    vy::TypeRegistrationSpec starSpec;
+    starSpec.Name = "Star";
+    starSpec.ShortType = "str";
+    starSpec.SchemaVersion = 1;
+    starSpec.Storage = vy::StorageKind::Leaf;
+    ASSERT_TRUE((registry.Register<validatortest::Orbit, k_OrbitHash>(starSpec).Succeeded()));
+    registry.Freeze();
+
+    auto makeSnapshotAsset = [](uint64_t low,
+                                const std::string& type,
+                                const std::string& logical_path) -> std::unique_ptr<vy::AssetSnapshot>
+    {
+        auto asset = std::make_unique<vy::AssetSnapshot>();
+        asset->LogicalPath = logical_path;
+        asset->DiskPath = "disk/" + logical_path;
+        asset->Document.Header.Id = MakeId(low);
+        asset->Document.Header.Type = type;
+        asset->Document.Header.FormatVersion = 1;
+        asset->Document.Header.SchemaVersion = 1;
+        return asset;
+    };
+
+    auto countByCode = [](const std::vector<vy::VerityDiagnostic>& diagnostics)
+    {
+        std::map<vy::VerityCode, int32_t> counts;
+
+        for (const vy::VerityDiagnostic& diag : diagnostics)
+        {
+            ++counts[diag.Code];
+        }
+
+        return counts;
+    };
+
+    std::mt19937 rng{ 0xD1A304Du };
+    const std::string types[3] = { "Planet", "Star", "Folder" };
+
+    std::vector<std::unique_ptr<vy::AssetSnapshot>> owned;
+    vy::Snapshot snapshot;
+
+    // Seed a valid initial project of 12 assets (3 folders, 9 leaves).
+    for (uint64_t i = 1; i <= 12; ++i)
+    {
+        const std::string type = i <= 3 ? "Folder" : (i % 2 == 0 ? "Planet" : "Star");
+        auto asset = makeSnapshotAsset(i, type, "a/asset_" + std::to_string(i));
+
+        if (i > 3)
+        {
+            asset->Document.Header.ContainerId = MakeId((i % 3) + 1);
+            vy::AssetRefRecord ref;
+            ref.FieldPath = "Link";
+            ref.TargetId = MakeId(((i - 1) % 3) + 4);
+            ref.PathHint = "a/asset_" + std::to_string(((i - 1) % 3) + 4);
+            asset->Refs.push_back(std::move(ref));
+        }
+
+        owned.push_back(std::move(asset));
+        snapshot.Assets[MakeId(i)] = owned.back().get();
+    }
+
+    snapshot.RebuildDependentMaps();
+
+    uint64_t nextId = 13;
+
+    // Perform 80 random single-asset mutations and verify ValidateSnapshotDelta matches ValidateProject
+    // whenever starting from a clean project, or at minimum catches every new error/warning caused by the edit.
+    for (int32_t step = 0; step < 80; ++step)
+    {
+        vy::Snapshot next = snapshot;
+        std::vector<std::unique_ptr<vy::AssetSnapshot>> stepOwned;
+        std::vector<vy::AssetId> modifiedIds;
+        std::vector<vy::AssetId> deletedIds;
+
+        std::vector<vy::AssetId> liveIds;
+
+        for (const auto& [id, ptr] : snapshot.Assets)
+        {
+            if (ptr != nullptr)
+            {
+                liveIds.push_back(id);
+            }
+        }
+
+        std::ranges::sort(liveIds);
+        const int32_t action = static_cast<int32_t>(rng() % 6u);
+
+        if (action == 0 || liveIds.size() < 4)
+        {
+            // Create a new asset with optional ref / proto / container.
+            const uint64_t newLow = nextId++;
+            const std::string& type = types[rng() % 3u];
+            auto asset = makeSnapshotAsset(newLow, type, "created/item_" + std::to_string(newLow));
+
+            if (!liveIds.empty() && (rng() % 2u) == 0)
+            {
+                const vy::AssetId target = liveIds[rng() % liveIds.size()];
+                vy::AssetRefRecord ref;
+                ref.FieldPath = "Ref";
+                ref.TargetId = target;
+                ref.PathHint = next.Find(target)->LogicalPath;
+                asset->Refs.push_back(std::move(ref));
+            }
+
+            if (type != "Folder" && !liveIds.empty() && (rng() % 3u) == 0)
+            {
+                asset->Document.Header.Prototype = liveIds[rng() % liveIds.size()];
+            }
+
+            vy::AssetSnapshot* ptr = asset.get();
+            stepOwned.push_back(std::move(asset));
+            next.Assets[ptr->Document.Header.Id] = ptr;
+            next.AddDependentEdges(*ptr);
+            modifiedIds.push_back(ptr->Document.Header.Id);
+        }
+        else if (action == 1)
+        {
+            // Delete an existing asset.
+            const vy::AssetId target = liveIds[rng() % liveIds.size()];
+            const vy::AssetSnapshot* oldPtr = next.Find(target);
+            next.RemoveDependentEdges(*oldPtr);
+            next.Assets.erase(target);
+            deletedIds.push_back(target);
+        }
+        else if (action == 2)
+        {
+            // Move an existing asset (may trigger StalePathHint on reverse ref dependents).
+            const vy::AssetId target = liveIds[rng() % liveIds.size()];
+            auto clone = std::make_unique<vy::AssetSnapshot>(*next.Find(target));
+            next.RemoveDependentEdges(*next.Find(target));
+            clone->LogicalPath = "moved/step_" + std::to_string(step);
+            clone->DiskPath = "disk/" + clone->LogicalPath;
+            vy::AssetSnapshot* ptr = clone.get();
+            stepOwned.push_back(std::move(clone));
+            next.Assets[target] = ptr;
+            next.AddDependentEdges(*ptr);
+            modifiedIds.push_back(target);
+        }
+        else if (action == 3)
+        {
+            // Change ContainerId (may trigger ContainerCycle, MissingRefTarget, or RefTypeMismatch).
+            const vy::AssetId target = liveIds[rng() % liveIds.size()];
+            auto clone = std::make_unique<vy::AssetSnapshot>(*next.Find(target));
+            next.RemoveDependentEdges(*next.Find(target));
+
+            if ((rng() % 4u) == 0)
+            {
+                clone->Document.Header.ContainerId = vy::AssetId{};
+            }
+            else
+            {
+                clone->Document.Header.ContainerId = liveIds[rng() % liveIds.size()];
+            }
+
+            vy::AssetSnapshot* ptr = clone.get();
+            stepOwned.push_back(std::move(clone));
+            next.Assets[target] = ptr;
+            next.AddDependentEdges(*ptr);
+            modifiedIds.push_back(target);
+        }
+        else if (action == 4)
+        {
+            // Change Prototype (may trigger PrototypeCycle, RefTypeMismatch, or InvalidStorageKind).
+            const vy::AssetId target = liveIds[rng() % liveIds.size()];
+            auto clone = std::make_unique<vy::AssetSnapshot>(*next.Find(target));
+            next.RemoveDependentEdges(*next.Find(target));
+
+            if ((rng() % 3u) == 0)
+            {
+                clone->Document.Header.Prototype = std::nullopt;
+            }
+            else
+            {
+                clone->Document.Header.Prototype = liveIds[rng() % liveIds.size()];
+            }
+
+            vy::AssetSnapshot* ptr = clone.get();
+            stepOwned.push_back(std::move(clone));
+            next.Assets[target] = ptr;
+            next.AddDependentEdges(*ptr);
+            modifiedIds.push_back(target);
+        }
+        else
+        {
+            // Edit Refs (add/replace/remove a ref, including stale hints and missing targets).
+            const vy::AssetId target = liveIds[rng() % liveIds.size()];
+            auto clone = std::make_unique<vy::AssetSnapshot>(*next.Find(target));
+            next.RemoveDependentEdges(*next.Find(target));
+            clone->Refs.clear();
+
+            if ((rng() % 4u) != 0)
+            {
+                vy::AssetRefRecord ref;
+                ref.FieldPath = "Link";
+                const vy::AssetId refTarget = (rng() % 5u) == 0 ? MakeId(9999) : liveIds[rng() % liveIds.size()];
+                ref.TargetId = refTarget;
+                const vy::AssetSnapshot* tPtr = next.Find(refTarget);
+                ref.PathHint = tPtr != nullptr ? ((rng() % 3u) == 0 ? "stale/path" : tPtr->LogicalPath) : "";
+                ref.ExpectedType = (rng() % 4u) == 0 ? "Planet" : "";
+                clone->Refs.push_back(std::move(ref));
+            }
+
+            vy::AssetSnapshot* ptr = clone.get();
+            stepOwned.push_back(std::move(clone));
+            next.Assets[target] = ptr;
+            next.AddDependentEdges(*ptr);
+            modifiedIds.push_back(target);
+        }
+
+        // Compare ValidateSnapshotDelta against full ValidateProject on the edited snapshot.
+        std::vector<vy::ProjectAssetEntry> entries;
+
+        for (const vy::AssetSnapshot* ptr : next.ListSortedById())
+        {
+            vy::ProjectAssetEntry entry;
+            entry.LogicalPath = ptr->LogicalPath;
+            entry.DiskPath = ptr->DiskPath;
+            entry.Document = ptr->Document;
+            entry.Refs = ptr->Refs;
+            entry.Blobs = ptr->Blobs;
+            entries.push_back(std::move(entry));
+        }
+
+        const vy::ValidationResult full = vy::ValidateProject(entries, registry, nullptr);
+        const vy::ValidationResult delta =
+            vy::ValidateSnapshotDelta(next, modifiedIds, deletedIds, registry, nullptr);
+
+        EXPECT_EQ(countByCode(delta.Diagnostics), countByCode(full.Diagnostics))
+            << "Mismatch at step " << step << " (action " << action << ")";
+
+        // Do not commit the mutation into the running baseline so the next step starts clean.
+        (void)stepOwned;
+    }
 }

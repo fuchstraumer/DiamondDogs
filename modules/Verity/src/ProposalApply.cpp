@@ -1,20 +1,28 @@
 #include "verity/ProposalApply.hpp"
 #include "AssetJson.hpp"
+#include "AssetPath.hpp"
 #include "containers/DenseHashMap.hpp"
+#include "reflect/ValueAccess.hpp"
 #include "verity/AssetFile.hpp"
 #include "verity/AssetHeader.hpp"
 #include "verity/AssetValidator.hpp"
 #include "verity/BlobStore.hpp"
+#include "verity/PrototypeFlatten.hpp"
 #include "verity/TypeRegistry.hpp"
 #include <algorithm>
 #include <charconv>
+#include <cstddef>
 #include <cstdint>
+#include <iterator>
+#include <memory>
 #include <nlohmann/json.hpp>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace vy
@@ -45,15 +53,11 @@ void AddError(std::vector<VerityDiagnostic>& diagnostics,
 
 bool HasErrors(const std::vector<VerityDiagnostic>& diagnostics) noexcept
 {
-    for (const VerityDiagnostic& diag : diagnostics)
-    {
-        if (diag.Severity == DiagnosticSeverity::Error)
-        {
-            return true;
-        }
-    }
-
-    return false;
+    return std::ranges::any_of(diagnostics,
+                               [](const VerityDiagnostic& diag) noexcept
+                               {
+                                   return diag.Severity == DiagnosticSeverity::Error;
+                               });
 }
 
 bool ParsePath(std::string_view path, std::vector<PathSegment>& out_segments, std::string& out_error)
@@ -189,8 +193,14 @@ Json* ResolveRootJson(Json& data, ObjectId object_id, bool& out_found)
 Json* ResolveParentJson(Json& root,
                         std::span<const PathSegment> segments,
                         bool create_missing_objects,
-                        std::string& out_error)
+                        std::string& out_error,
+                        int32_t* out_first_created_depth)
 {
+    if (out_first_created_depth != nullptr)
+    {
+        *out_first_created_depth = -1;
+    }
+
     if (segments.empty())
     {
         out_error = "Path has no segments.";
@@ -237,6 +247,11 @@ Json* ResolveParentJson(Json& root,
                     return nullptr;
                 }
 
+                if (out_first_created_depth != nullptr && *out_first_created_depth < 0)
+                {
+                    *out_first_created_depth = static_cast<int32_t>(i);
+                }
+
                 (*current)[seg.Key] = Json::object();
                 current = &((*current)[seg.Key]);
             }
@@ -252,7 +267,7 @@ Json* ResolveParentJson(Json& root,
 
 Json* NavigateJson(Json& root, std::span<const PathSegment> segments, std::string& out_error)
 {
-    Json* parent = ResolveParentJson(root, segments, false, out_error);
+    Json* parent = ResolveParentJson(root, segments, false, out_error, nullptr);
 
     if (parent == nullptr)
     {
@@ -344,24 +359,7 @@ std::string ComputeDiskPath(std::string_view logical_path,
     return result;
 }
 
-bool TryParseObjectKey(std::string_view key, uint64_t& out_value) noexcept
-{
-    if (key.empty())
-    {
-        return false;
-    }
-
-    uint64_t value = 0;
-    const auto res = std::from_chars(key.data(), key.data() + key.size(), value);
-
-    if (res.ec != std::errc{} || res.ptr != key.data() + key.size() || value == 0)
-    {
-        return false;
-    }
-
-    out_value = value;
-    return true;
-}
+using detail::TryParseObjectKey;
 
 void TouchRevision(AssetSnapshot& asset,
                    ObjectId object_id,
@@ -375,6 +373,197 @@ void TouchRevision(AssetSnapshot& asset,
     {
         asset.ObjectRevisions[object_id] = ObjectRevisionInfo{ next_revision, proposer };
     }
+}
+
+ObjectId EffectiveTouchedObject(ObjectId op_object, std::span<const PathSegment> segments) noexcept
+{
+    if (op_object.IsValid())
+    {
+        return op_object;
+    }
+
+    if (segments.size() >= 2 && !segments[0].IsIndex && segments[0].Key == "objects" && !segments[1].IsIndex)
+    {
+        uint64_t objectNum = 0;
+
+        if (TryParseObjectKey(segments[1].Key, objectNum))
+        {
+            return ObjectId{ objectNum };
+        }
+    }
+
+    return ObjectId{ 0 };
+}
+
+std::string BuildPrefixFieldPath(ObjectId op_object,
+                                 std::span<const PathSegment> segments,
+                                 int32_t up_to_inclusive)
+{
+    std::string result;
+
+    if (op_object.IsValid())
+    {
+        result = "objects." + std::to_string(op_object.Value);
+    }
+
+    const int32_t count = std::min(up_to_inclusive + 1, static_cast<int32_t>(segments.size()));
+
+    for (int32_t i = 0; i < count; ++i)
+    {
+        const PathSegment& seg = segments[static_cast<size_t>(i)];
+
+        if (seg.IsIndex)
+        {
+            result.push_back('[');
+            result.append(std::to_string(seg.Index));
+            result.push_back(']');
+        }
+        else
+        {
+            if (!result.empty())
+            {
+                result.push_back('.');
+            }
+
+            result.append(seg.Key);
+        }
+    }
+
+    return result;
+}
+
+struct ErasedValueGuard
+{
+    const RegisteredType* Type{ nullptr };
+    void* Value{ nullptr };
+
+    ErasedValueGuard() = default;
+    ErasedValueGuard(const ErasedValueGuard&) = delete;
+    ErasedValueGuard& operator=(const ErasedValueGuard&) = delete;
+
+    ~ErasedValueGuard()
+    {
+        Reset();
+    }
+
+    void Reset() noexcept
+    {
+        if (Type != nullptr && Value != nullptr && Type->DestroyValue != nullptr)
+        {
+            Type->DestroyValue(Value);
+        }
+
+        Type = nullptr;
+        Value = nullptr;
+    }
+};
+
+const RegisteredType* FindTypedRegistration(const TypeRegistry& registry,
+                                            const AssetSnapshot& asset,
+                                            ObjectId object_id) noexcept
+{
+    if (object_id.IsValid())
+    {
+        return nullptr;
+    }
+
+    const RegisteredType* registered = registry.FindByName(asset.Document.Header.Type);
+
+    if (registered == nullptr || registered->TypeInfo == nullptr || registered->CreateValue == nullptr ||
+        registered->DestroyValue == nullptr)
+    {
+        return nullptr;
+    }
+
+    return registered;
+}
+
+bool UnwrapActiveContainer(foundation::reflect::ResolvedValue& resolved) noexcept
+{
+    while (resolved.Type->Kind == foundation::reflect::TypeKind::Optional ||
+           resolved.Type->Kind == foundation::reflect::TypeKind::Variant)
+    {
+        const bool isOptional = resolved.Type->Kind == foundation::reflect::TypeKind::Optional;
+        const void* contained = isOptional ? resolved.Type->OptionalValue(resolved.Address)
+                                           : resolved.Type->ActiveValue(resolved.Address);
+
+        if (contained == nullptr)
+        {
+            return false;
+        }
+
+        const foundation::reflect::TypeInfo& containedType =
+            isOptional ? resolved.Type->Element()
+                       : resolved.Type->Alternatives[static_cast<size_t>(
+                             resolved.Type->ActiveIndex(resolved.Address))]();
+
+        resolved.Type = &containedType;
+        resolved.Address = contained;
+    }
+
+    return true;
+}
+
+bool ResolveTypedTarget(const RegisteredType& reg,
+                        const Json& data_json,
+                        std::string_view field_path,
+                        ErasedValueGuard& out_guard,
+                        foundation::reflect::ResolvedValue& out_resolved,
+                        std::string& out_error)
+{
+    out_guard.Reset();
+    out_guard.Type = &reg;
+    out_guard.Value = reg.CreateValue();
+
+    std::vector<AssetRefRecord> dummyRefs;
+    std::vector<BlobRef> dummyBlobs;
+    std::vector<VerityDiagnostic> dummyDiags;
+    const VerityCode decodeCode = detail::DecodeTypedDataFromJson(*reg.TypeInfo,
+                                                                  out_guard.Value,
+                                                                  data_json,
+                                                                  dummyRefs,
+                                                                  dummyBlobs,
+                                                                  dummyDiags);
+
+    if (decodeCode != VerityCode::Success)
+    {
+        out_guard.Reset();
+        out_guard.Type = &reg;
+        out_guard.Value = reg.CreateValue();
+    }
+
+    const auto resolved = foundation::reflect::ResolvePath(*reg.TypeInfo, out_guard.Value, field_path);
+
+    if (!resolved.has_value())
+    {
+        out_error = std::string{ foundation::reflect::ValueResultText(resolved.error().Code) };
+        return false;
+    }
+
+    out_resolved = *resolved;
+    return true;
+}
+
+bool EncodeFieldToJson(const foundation::reflect::TypeInfo& type,
+                       const void* value,
+                       Json& out_json,
+                       std::string& out_error)
+{
+    const EncodeDataResult encoded = EncodeTypedDataErased(type, value);
+
+    if (!encoded.Succeeded())
+    {
+        out_error = "Failed to encode typed default value.";
+        return false;
+    }
+
+    if (!ParseJsonText(encoded.DataJson, out_json))
+    {
+        out_error = "Encoded default value is not valid JSON.";
+        return false;
+    }
+
+    return true;
 }
 
 struct ApplyContext
@@ -404,6 +593,8 @@ struct ApplyContext
     {
         NextSnapshot->CommitRevision = next_rev;
         NextSnapshot->Assets = base.Assets;
+        NextSnapshot->RefDependents = base.RefDependents;
+        NextSnapshot->ProtoDependents = base.ProtoDependents;
     }
 
     void RecordReplacedFromBase(const AssetId& id)
@@ -648,7 +839,8 @@ struct ApplyContext
         }
 
         std::string navError;
-        Json* parent = ResolveParentJson(*root, segments, true, navError);
+        int32_t firstCreatedDepth = -1;
+        Json* parent = ResolveParentJson(*root, segments, true, navError, &firstCreatedDepth);
 
         if (parent == nullptr)
         {
@@ -710,11 +902,12 @@ struct ApplyContext
             }
         }
 
-        TouchRevision(*asset, op.Object, NextRevision, Prop.Proposer);
+        const ObjectId touchedObject = EffectiveTouchedObject(op.Object, segments);
+        TouchRevision(*asset, touchedObject, NextRevision, Prop.Proposer);
 
         MutationRecord rec;
         rec.Asset = op.Asset;
-        rec.Object = op.Object;
+        rec.Object = touchedObject;
         rec.FieldPath = op.FieldPath;
         rec.OldJson = oldJson;
         rec.NewJson = newJson;
@@ -723,15 +916,18 @@ struct ApplyContext
         {
             rec.InverseOp = OpSetField{ op.Asset, op.Object, op.FieldPath, oldJson };
         }
-        else if (!op.Object.IsValid())
+        else if (firstCreatedDepth >= 0)
         {
-            rec.InverseOp = OpResetOverride{ op.Asset, op.FieldPath };
+            rec.InverseOp = OpResetOverride{
+                op.Asset,
+                BuildPrefixFieldPath(op.Object, segments, firstCreatedDepth),
+            };
         }
         else
         {
             rec.InverseOp = OpResetOverride{
                 op.Asset,
-                "objects." + std::to_string(op.Object.Value) + "." + op.FieldPath,
+                BuildPrefixFieldPath(op.Object, segments, static_cast<int32_t>(segments.size()) - 1),
             };
         }
 
@@ -918,13 +1114,71 @@ struct ApplyContext
             return false;
         }
 
+        const RegisteredType* typedReg = FindTypedRegistration(Registry, *asset, op.Object);
+        int32_t firstCreatedDepth = -1;
+        bool wasAbsent = false;
+        Json* target = nullptr;
         std::string navError;
-        Json* target = NavigateJson(*root, segments, navError);
 
-        if (target == nullptr)
+        if (typedReg != nullptr)
         {
-            AddError(Output.Diagnostics, VerityCode::PathNotFound, op.FieldPath, std::move(navError));
-            return false;
+            Json* parent = ResolveParentJson(*root, segments, true, navError, &firstCreatedDepth);
+
+            if (parent == nullptr)
+            {
+                AddError(Output.Diagnostics, VerityCode::PathNotFound, op.FieldPath, std::move(navError));
+                return false;
+            }
+
+            const PathSegment& last = segments.back();
+
+            if (last.IsIndex)
+            {
+                if (!parent->is_array() || last.Index < 0 || static_cast<size_t>(last.Index) >= parent->size())
+                {
+                    AddError(Output.Diagnostics,
+                             VerityCode::PathNotFound,
+                             op.FieldPath,
+                             "Array index is invalid or out of bounds.");
+                    return false;
+                }
+
+                target = &((*parent)[static_cast<size_t>(last.Index)]);
+            }
+            else
+            {
+                if (!parent->is_object())
+                {
+                    AddError(Output.Diagnostics,
+                             VerityCode::PathNotFound,
+                             op.FieldPath,
+                             "Target parent is not a JSON object.");
+                    return false;
+                }
+
+                const auto it = parent->find(last.Key);
+
+                if (it == parent->end())
+                {
+                    wasAbsent = true;
+                    (*parent)[last.Key] = Json::array();
+                    target = &((*parent)[last.Key]);
+                }
+                else
+                {
+                    target = &(*it);
+                }
+            }
+        }
+        else
+        {
+            target = NavigateJson(*root, segments, navError);
+
+            if (target == nullptr)
+            {
+                AddError(Output.Diagnostics, VerityCode::PathNotFound, op.FieldPath, std::move(navError));
+                return false;
+            }
         }
 
         if (!target->is_array())
@@ -936,12 +1190,62 @@ struct ApplyContext
             return false;
         }
 
-        const std::string oldJson = detail::FormatCompactJson(*target);
+        const std::string oldJson = wasAbsent ? std::string{} : detail::FormatCompactJson(*target);
         const size_t targetSize = static_cast<size_t>(op.NewSize);
 
-        while (target->size() < targetSize)
+        if (target->size() < targetSize)
         {
-            target->push_back(Json(nullptr));
+            Json defaultElem = Json(nullptr);
+
+            if (typedReg != nullptr)
+            {
+                ErasedValueGuard guard;
+                foundation::reflect::ResolvedValue resolved{};
+                std::string resolveError;
+
+                if (!ResolveTypedTarget(*typedReg, data, op.FieldPath, guard, resolved, resolveError))
+                {
+                    AddError(Output.Diagnostics, VerityCode::PathNotFound, op.FieldPath, std::move(resolveError));
+                    return false;
+                }
+
+                if (!UnwrapActiveContainer(resolved) ||
+                    resolved.Type->Kind != foundation::reflect::TypeKind::Sequence ||
+                    resolved.Type->ResizeSequence == nullptr ||
+                    resolved.Type->ElementAt == nullptr)
+                {
+                    AddError(Output.Diagnostics,
+                             VerityCode::InvalidOperation,
+                             op.FieldPath,
+                             "OpResizeSequence target is not a resizable typed sequence.");
+                    return false;
+                }
+
+                void* seqPtr = const_cast<void*>(resolved.Address);
+
+                if (!resolved.Type->ResizeSequence(seqPtr, 1))
+                {
+                    AddError(Output.Diagnostics,
+                             VerityCode::InvalidOperation,
+                             op.FieldPath,
+                             "Failed to construct default sequence element.");
+                    return false;
+                }
+
+                const void* elemPtr = resolved.Type->ElementAt(resolved.Address, 0);
+                std::string encodeError;
+
+                if (!EncodeFieldToJson(resolved.Type->Element(), elemPtr, defaultElem, encodeError))
+                {
+                    AddError(Output.Diagnostics, VerityCode::InvalidOperation, op.FieldPath, std::move(encodeError));
+                    return false;
+                }
+            }
+
+            while (target->size() < targetSize)
+            {
+                target->push_back(defaultElem);
+            }
         }
 
         while (target->size() > targetSize)
@@ -950,15 +1254,35 @@ struct ApplyContext
         }
 
         const std::string newJson = detail::FormatCompactJson(*target);
-        TouchRevision(*asset, op.Object, NextRevision, Prop.Proposer);
+        const ObjectId touchedObject = EffectiveTouchedObject(op.Object, segments);
+        TouchRevision(*asset, touchedObject, NextRevision, Prop.Proposer);
 
         MutationRecord rec;
         rec.Asset = op.Asset;
-        rec.Object = op.Object;
+        rec.Object = touchedObject;
         rec.FieldPath = op.FieldPath;
         rec.OldJson = oldJson;
         rec.NewJson = newJson;
-        rec.InverseOp = OpSetField{ op.Asset, op.Object, op.FieldPath, oldJson };
+
+        if (firstCreatedDepth >= 0)
+        {
+            rec.InverseOp = OpResetOverride{
+                op.Asset,
+                BuildPrefixFieldPath(op.Object, segments, firstCreatedDepth),
+            };
+        }
+        else if (wasAbsent)
+        {
+            rec.InverseOp = OpResetOverride{
+                op.Asset,
+                BuildPrefixFieldPath(op.Object, segments, static_cast<int32_t>(segments.size()) - 1),
+            };
+        }
+        else
+        {
+            rec.InverseOp = OpSetField{ op.Asset, op.Object, op.FieldPath, oldJson };
+        }
+
         Output.Mutations.push_back(std::move(rec));
         return true;
     }
@@ -969,17 +1293,6 @@ struct ApplyContext
 
         if (asset == nullptr)
         {
-            return false;
-        }
-
-        Json parsed;
-
-        if (!ParseJsonText(op.ValueJson, parsed))
-        {
-            AddError(Output.Diagnostics,
-                     VerityCode::ParseError,
-                     op.FieldPath,
-                     "ValueJson is not valid JSON.");
             return false;
         }
 
@@ -1005,8 +1318,73 @@ struct ApplyContext
             return false;
         }
 
+        Json parsed;
+
+        if (op.ValueJson.empty())
+        {
+            const RegisteredType* typedReg = FindTypedRegistration(Registry, *asset, op.Object);
+
+            if (typedReg == nullptr)
+            {
+                AddError(Output.Diagnostics,
+                         VerityCode::InvalidOperation,
+                         op.FieldPath,
+                         "OpEmplaceOptional with empty ValueJson requires a registered typed asset.");
+                return false;
+            }
+
+            ErasedValueGuard guard;
+            foundation::reflect::ResolvedValue resolved{};
+            std::string resolveError;
+
+            if (!ResolveTypedTarget(*typedReg, data, op.FieldPath, guard, resolved, resolveError))
+            {
+                AddError(Output.Diagnostics, VerityCode::PathNotFound, op.FieldPath, std::move(resolveError));
+                return false;
+            }
+
+            if (resolved.Type->Kind != foundation::reflect::TypeKind::Optional ||
+                resolved.Type->EmplaceOptional == nullptr)
+            {
+                AddError(Output.Diagnostics,
+                         VerityCode::InvalidOperation,
+                         op.FieldPath,
+                         "OpEmplaceOptional target is not a typed optional.");
+                return false;
+            }
+
+            void* optPtr = const_cast<void*>(resolved.Address);
+            void* innerPtr = resolved.Type->EmplaceOptional(optPtr);
+
+            if (innerPtr == nullptr)
+            {
+                AddError(Output.Diagnostics,
+                         VerityCode::InvalidOperation,
+                         op.FieldPath,
+                         "Failed to construct default optional value.");
+                return false;
+            }
+
+            std::string encodeError;
+
+            if (!EncodeFieldToJson(resolved.Type->Element(), innerPtr, parsed, encodeError))
+            {
+                AddError(Output.Diagnostics, VerityCode::InvalidOperation, op.FieldPath, std::move(encodeError));
+                return false;
+            }
+        }
+        else if (!ParseJsonText(op.ValueJson, parsed))
+        {
+            AddError(Output.Diagnostics,
+                     VerityCode::ParseError,
+                     op.FieldPath,
+                     "ValueJson is not valid JSON.");
+            return false;
+        }
+
         std::string navError;
-        Json* parent = ResolveParentJson(*root, segments, true, navError);
+        int32_t firstCreatedDepth = -1;
+        Json* parent = ResolveParentJson(*root, segments, true, navError, &firstCreatedDepth);
 
         if (parent == nullptr)
         {
@@ -1015,7 +1393,8 @@ struct ApplyContext
         }
 
         const PathSegment& last = segments.back();
-        bool wasNullOrAbsent = false;
+        bool wasAbsent = false;
+        bool wasNull = false;
         std::string oldJson;
         const std::string newJson = detail::FormatCompactJson(parsed);
 
@@ -1031,7 +1410,7 @@ struct ApplyContext
             }
 
             Json& elem = (*parent)[static_cast<size_t>(last.Index)];
-            wasNullOrAbsent = elem.is_null();
+            wasNull = elem.is_null();
             oldJson = detail::FormatCompactJson(elem);
             elem = std::move(parsed);
         }
@@ -1050,27 +1429,42 @@ struct ApplyContext
 
             if (it == parent->end())
             {
-                wasNullOrAbsent = true;
+                wasAbsent = true;
                 (*parent)[last.Key] = std::move(parsed);
             }
             else
             {
-                wasNullOrAbsent = it->is_null();
+                wasNull = it->is_null();
                 oldJson = detail::FormatCompactJson(*it);
                 *it = std::move(parsed);
             }
         }
 
-        TouchRevision(*asset, op.Object, NextRevision, Prop.Proposer);
+        const ObjectId touchedObject = EffectiveTouchedObject(op.Object, segments);
+        TouchRevision(*asset, touchedObject, NextRevision, Prop.Proposer);
 
         MutationRecord rec;
         rec.Asset = op.Asset;
-        rec.Object = op.Object;
+        rec.Object = touchedObject;
         rec.FieldPath = op.FieldPath;
         rec.OldJson = oldJson;
         rec.NewJson = newJson;
 
-        if (wasNullOrAbsent)
+        if (firstCreatedDepth >= 0)
+        {
+            rec.InverseOp = OpResetOverride{
+                op.Asset,
+                BuildPrefixFieldPath(op.Object, segments, firstCreatedDepth),
+            };
+        }
+        else if (wasAbsent)
+        {
+            rec.InverseOp = OpResetOverride{
+                op.Asset,
+                BuildPrefixFieldPath(op.Object, segments, static_cast<int32_t>(segments.size()) - 1),
+            };
+        }
+        else if (wasNull)
         {
             rec.InverseOp = OpResetOptional{ op.Asset, op.Object, op.FieldPath };
         }
@@ -1125,11 +1519,12 @@ struct ApplyContext
 
         const std::string oldJson = detail::FormatCompactJson(*target);
         *target = Json(nullptr);
-        TouchRevision(*asset, op.Object, NextRevision, Prop.Proposer);
+        const ObjectId touchedObject = EffectiveTouchedObject(op.Object, segments);
+        TouchRevision(*asset, touchedObject, NextRevision, Prop.Proposer);
 
         MutationRecord rec;
         rec.Asset = op.Asset;
-        rec.Object = op.Object;
+        rec.Object = touchedObject;
         rec.FieldPath = op.FieldPath;
         rec.OldJson = oldJson;
         rec.NewJson = "null";
@@ -1169,19 +1564,191 @@ struct ApplyContext
             return false;
         }
 
+        const RegisteredType* typedReg = FindTypedRegistration(Registry, *asset, op.Object);
+        int32_t firstCreatedDepth = -1;
+        bool wasAbsent = false;
+        std::string oldJson;
+        Json* target = nullptr;
         std::string navError;
-        Json* target = NavigateJson(*root, segments, navError);
 
-        if (target == nullptr)
+        if (typedReg != nullptr)
         {
-            AddError(Output.Diagnostics, VerityCode::PathNotFound, op.FieldPath, std::move(navError));
-            return false;
+            Json* parent = ResolveParentJson(*root, segments, true, navError, &firstCreatedDepth);
+
+            if (parent == nullptr)
+            {
+                AddError(Output.Diagnostics, VerityCode::PathNotFound, op.FieldPath, std::move(navError));
+                return false;
+            }
+
+            const PathSegment& last = segments.back();
+
+            if (last.IsIndex)
+            {
+                if (!parent->is_array() || last.Index < 0 || static_cast<size_t>(last.Index) >= parent->size())
+                {
+                    AddError(Output.Diagnostics,
+                             VerityCode::PathNotFound,
+                             op.FieldPath,
+                             "Array index is invalid or out of bounds.");
+                    return false;
+                }
+
+                target = &((*parent)[static_cast<size_t>(last.Index)]);
+            }
+            else
+            {
+                if (!parent->is_object())
+                {
+                    AddError(Output.Diagnostics,
+                             VerityCode::PathNotFound,
+                             op.FieldPath,
+                             "Target parent is not a JSON object.");
+                    return false;
+                }
+
+                const auto it = parent->find(last.Key);
+
+                if (it == parent->end())
+                {
+                    wasAbsent = true;
+                    (*parent)[last.Key] = Json(nullptr);
+                    target = &((*parent)[last.Key]);
+                }
+                else
+                {
+                    target = &(*it);
+                }
+            }
+
+            if (!wasAbsent)
+            {
+                oldJson = detail::FormatCompactJson(*target);
+            }
+
+            ErasedValueGuard guard;
+            foundation::reflect::ResolvedValue resolved{};
+            std::string resolveError;
+
+            if (!ResolveTypedTarget(*typedReg, data, op.FieldPath, guard, resolved, resolveError))
+            {
+                AddError(Output.Diagnostics, VerityCode::PathNotFound, op.FieldPath, std::move(resolveError));
+                return false;
+            }
+
+            if (resolved.Type->Kind == foundation::reflect::TypeKind::Optional &&
+                !UnwrapActiveContainer(resolved))
+            {
+                AddError(Output.Diagnostics,
+                         VerityCode::InvalidOperation,
+                         op.FieldPath,
+                         "OpSetVariantIndex target optional has no active value.");
+                return false;
+            }
+
+            if (resolved.Type->Kind != foundation::reflect::TypeKind::Variant ||
+                resolved.Type->EmplaceVariant == nullptr)
+            {
+                AddError(Output.Diagnostics,
+                         VerityCode::InvalidOperation,
+                         op.FieldPath,
+                         "OpSetVariantIndex target is not a typed variant.");
+                return false;
+            }
+
+            const int64_t altCount = static_cast<int64_t>(std::ssize(resolved.Type->Alternatives));
+
+            if (op.VariantIndex < 0 || op.VariantIndex >= altCount)
+            {
+                AddError(Output.Diagnostics,
+                         VerityCode::InvalidOperation,
+                         op.FieldPath,
+                         "OpSetVariantIndex index is out of range.");
+                return false;
+            }
+
+            if (op.ValueJson.empty())
+            {
+                void* variantPtr = const_cast<void*>(resolved.Address);
+
+                if (resolved.Type->EmplaceVariant(variantPtr, op.VariantIndex) == nullptr)
+                {
+                    AddError(Output.Diagnostics,
+                             VerityCode::InvalidOperation,
+                             op.FieldPath,
+                             "Failed to emplace variant alternative.");
+                    return false;
+                }
+
+                Json encodedVariant;
+                std::string encodeError;
+
+                if (!EncodeFieldToJson(*resolved.Type, resolved.Address, encodedVariant, encodeError))
+                {
+                    AddError(Output.Diagnostics, VerityCode::InvalidOperation, op.FieldPath, std::move(encodeError));
+                    return false;
+                }
+
+                *target = std::move(encodedVariant);
+            }
+            else
+            {
+                Json parsed;
+
+                if (!ParseJsonText(op.ValueJson, parsed))
+                {
+                    AddError(Output.Diagnostics,
+                             VerityCode::ParseError,
+                             op.FieldPath,
+                             "ValueJson is not valid JSON.");
+                    return false;
+                }
+
+                if (parsed.is_object() && parsed.contains("$type"))
+                {
+                    *target = std::move(parsed);
+                }
+                else
+                {
+                    const foundation::reflect::TypeInfo& altType =
+                        resolved.Type->Alternatives[static_cast<size_t>(op.VariantIndex)]();
+
+                    if (parsed.is_object())
+                    {
+                        parsed["$type"] = std::string{ altType.Name };
+                        *target = std::move(parsed);
+                    }
+                    else
+                    {
+                        *target = Json{
+                            { "$type", std::string{ altType.Name } },
+                            { "value", std::move(parsed) },
+                        };
+                    }
+                }
+            }
         }
-
-        const std::string oldJson = detail::FormatCompactJson(*target);
-
-        if (!op.ValueJson.empty())
+        else
         {
+            target = NavigateJson(*root, segments, navError);
+
+            if (target == nullptr)
+            {
+                AddError(Output.Diagnostics, VerityCode::PathNotFound, op.FieldPath, std::move(navError));
+                return false;
+            }
+
+            if (op.ValueJson.empty())
+            {
+                AddError(Output.Diagnostics,
+                         VerityCode::InvalidOperation,
+                         op.FieldPath,
+                         "OpSetVariantIndex requires ValueJson on untyped assets.");
+                return false;
+            }
+
+            oldJson = detail::FormatCompactJson(*target);
+
             Json parsed;
 
             if (!ParseJsonText(op.ValueJson, parsed))
@@ -1193,40 +1760,61 @@ struct ApplyContext
                 return false;
             }
 
-            if (target->is_object() && target->contains("index") &&
-                !(parsed.is_object() && parsed.contains("index")))
+            if (target->is_object() && target->contains("$type"))
             {
-                (*target)["index"] = op.VariantIndex;
-                (*target)["value"] = std::move(parsed);
+                if (parsed.is_object() && parsed.contains("$type"))
+                {
+                    *target = std::move(parsed);
+                }
+                else if (parsed.is_object())
+                {
+                    parsed["$type"] = (*target)["$type"];
+                    *target = std::move(parsed);
+                }
+                else
+                {
+                    Json updated = Json::object();
+                    updated["$type"] = (*target)["$type"];
+                    updated["value"] = std::move(parsed);
+                    *target = std::move(updated);
+                }
             }
             else
             {
                 *target = std::move(parsed);
             }
         }
-        else if (target->is_object() && target->contains("index"))
-        {
-            (*target)["index"] = op.VariantIndex;
-        }
-        else
-        {
-            AddError(Output.Diagnostics,
-                     VerityCode::InvalidOperation,
-                     op.FieldPath,
-                     "OpSetVariantIndex requires ValueJson or a variant object with an \"index\" field.");
-            return false;
-        }
 
         const std::string newJson = detail::FormatCompactJson(*target);
-        TouchRevision(*asset, op.Object, NextRevision, Prop.Proposer);
+        const ObjectId touchedObject = EffectiveTouchedObject(op.Object, segments);
+        TouchRevision(*asset, touchedObject, NextRevision, Prop.Proposer);
 
         MutationRecord rec;
         rec.Asset = op.Asset;
-        rec.Object = op.Object;
+        rec.Object = touchedObject;
         rec.FieldPath = op.FieldPath;
         rec.OldJson = oldJson;
         rec.NewJson = newJson;
-        rec.InverseOp = OpSetField{ op.Asset, op.Object, op.FieldPath, oldJson };
+
+        if (firstCreatedDepth >= 0)
+        {
+            rec.InverseOp = OpResetOverride{
+                op.Asset,
+                BuildPrefixFieldPath(op.Object, segments, firstCreatedDepth),
+            };
+        }
+        else if (wasAbsent)
+        {
+            rec.InverseOp = OpResetOverride{
+                op.Asset,
+                BuildPrefixFieldPath(op.Object, segments, static_cast<int32_t>(segments.size()) - 1),
+            };
+        }
+        else
+        {
+            rec.InverseOp = OpSetField{ op.Asset, op.Object, op.FieldPath, oldJson };
+        }
+
         Output.Mutations.push_back(std::move(rec));
         return true;
     }
@@ -1284,6 +1872,9 @@ struct ApplyContext
         created->Document.Header.Name = op.Name;
         created->Document.Header.Tags = op.Tags;
         created->Document.Header.Prototype = op.Prototype;
+        created->Document.Header.ContainerId = op.ContainerId;
+        created->Document.Header.SortKey = op.SortKey;
+        created->Document.Links = op.Links;
         created->Document.DataJson = detail::FormatCompactJson(data);
         created->LogicalPath = op.LogicalPath;
         created->DiskPath = ComputeDiskPath(op.LogicalPath, op.Name, op.Asset, registered->ShortType);
@@ -1364,9 +1955,13 @@ struct ApplyContext
         inverseCreate.InitialDataJson = currentDataJson;
         inverseCreate.Tags = current->Document.Header.Tags;
         inverseCreate.Prototype = current->Document.Header.Prototype;
+        inverseCreate.ContainerId = current->Document.Header.ContainerId;
+        inverseCreate.SortKey = current->Document.Header.SortKey;
+        inverseCreate.Links = current->Document.Links;
 
         RecordReplacedFromBase(op.Asset);
 
+        NextSnapshot->RemoveDependentEdges(*current);
         NextSnapshot->Assets.erase(op.Asset);
         WorkingById.erase(op.Asset);
         WorkingJson.erase(op.Asset);
@@ -1469,7 +2064,7 @@ struct ApplyContext
 
         Json& data = WorkingJson[op.Asset];
         std::string navError;
-        Json* parent = ResolveParentJson(data, segments, false, navError);
+        Json* parent = ResolveParentJson(data, segments, false, navError, nullptr);
 
         if (parent == nullptr)
         {
@@ -1502,18 +2097,7 @@ struct ApplyContext
         const std::string oldJson = detail::FormatCompactJson(*it);
         parent->erase(it);
 
-        ObjectId touchedObject{ 0 };
-
-        if (segments.size() >= 2 && !segments[0].IsIndex && segments[0].Key == "objects" && !segments[1].IsIndex)
-        {
-            uint64_t objectNum = 0;
-
-            if (TryParseObjectKey(segments[1].Key, objectNum))
-            {
-                touchedObject = ObjectId{ objectNum };
-            }
-        }
-
+        const ObjectId touchedObject = EffectiveTouchedObject(ObjectId{ 0 }, segments);
         TouchRevision(*asset, touchedObject, NextRevision, Prop.Proposer);
 
         MutationRecord rec;
@@ -1580,29 +2164,6 @@ struct ApplyContext
         asset.Document.DataJson = std::move(readResult.Document.DataJson);
         asset.Refs = std::move(readResult.Refs);
         asset.Blobs = std::move(readResult.Blobs);
-
-        const RegisteredType* registered = Registry.FindByName(asset.Document.Header.Type);
-
-        if (registered != nullptr && registered->TypeInfo != nullptr && registered->CreateValue != nullptr &&
-            registered->DestroyValue != nullptr)
-        {
-            void* tempValue = registered->CreateValue();
-            std::vector<AssetRefRecord> decodeRefs;
-            std::vector<BlobRef> decodeBlobs;
-            const VerityCode decodeCode = DecodeTypedDataErased(*registered->TypeInfo,
-                                                                tempValue,
-                                                                asset.Document.DataJson,
-                                                                decodeRefs,
-                                                                decodeBlobs,
-                                                                Output.Diagnostics);
-
-            if (decodeCode == VerityCode::Success)
-            {
-                ValidateRegisteredValue(*registered, tempValue, Output.Diagnostics);
-            }
-
-            registered->DestroyValue(tempValue);
-        }
     }
 
     bool PatchRepairedRef(AssetSnapshot& asset, const AssetRefRecord& ref)
@@ -1731,14 +2292,22 @@ ApplyProposalOutput ApplyAndValidateProposal(const Snapshot& base,
         }
     }
 
-    // Step 1: canonicalize, refresh Refs/Blobs/ContentHash, and run typed validators on modified/created assets.
+    // Step 1: canonicalize and refresh Refs/Blobs/ContentHash on modified/created assets.
     for (const auto& [id, _] : ctx.ModifiedSet)
     {
+        const AssetSnapshot* baseAsset = base.Find(id);
+
+        if (baseAsset != nullptr)
+        {
+            ctx.NextSnapshot->RemoveDependentEdges(*baseAsset);
+        }
+
         const auto workingIt = ctx.WorkingById.find(id);
 
         if (workingIt != ctx.WorkingById.end() && workingIt->second != nullptr)
         {
             ctx.CanonicalizeAndValidateAsset(*workingIt->second);
+            ctx.NextSnapshot->AddDependentEdges(*workingIt->second);
         }
     }
 
@@ -1747,39 +2316,140 @@ ApplyProposalOutput ApplyAndValidateProposal(const Snapshot& base,
         return ctx.FinalizeFailure();
     }
 
-    // Step 2: run whole-project validation on the full resulting snapshot.
-    const std::vector<const AssetSnapshot*> sortedAssets = ctx.NextSnapshot->ListSortedById();
-    std::vector<ProjectAssetEntry> entries;
-    entries.reserve(sortedAssets.size());
-
-    for (const AssetSnapshot* asset : sortedAssets)
+    // Step 1b: validate modified assets and any dependent prototype descendants against their flattened state.
+    if (!ctx.ModifiedSet.empty())
     {
-        ProjectAssetEntry entry;
-        entry.LogicalPath = asset->LogicalPath;
-        entry.DiskPath = asset->DiskPath;
-        entry.Document = asset->Document;
-        entry.Refs = asset->Refs;
-        entry.Blobs = asset->Blobs;
-        entries.push_back(std::move(entry));
-    }
+        std::vector<AssetId> toValidate;
+        foundation::DenseHashMap<AssetId, uint8_t, AssetIdHasher> queued;
 
-    ValidationResult projectValidation = ValidateProject(entries, registry, blob_store);
-
-    for (VerityDiagnostic& diag : projectValidation.Diagnostics)
-    {
-        ctx.Output.Diagnostics.push_back(std::move(diag));
-    }
-
-    // Step 3: patch resolved path-only refs back into modified assets and re-canonicalize.
-    for (const ProjectAssetEntry& entry : entries)
-    {
-        const AssetId& id = entry.Document.Header.Id;
-
-        if (ctx.ModifiedSet.find(id) == ctx.ModifiedSet.end())
+        for (const auto& [id, _] : ctx.ModifiedSet)
         {
-            continue;
+            toValidate.push_back(id);
+            queued[id] = 1;
         }
 
+        for (size_t head = 0; head < toValidate.size(); ++head)
+        {
+            const auto protoDeps = ctx.NextSnapshot->ProtoDependents.find(toValidate[head]);
+
+            if (protoDeps == ctx.NextSnapshot->ProtoDependents.end())
+            {
+                continue;
+            }
+
+            for (const AssetId& childId : protoDeps->second)
+            {
+                if (queued.find(childId) == queued.end())
+                {
+                    queued[childId] = 1;
+                    toValidate.push_back(childId);
+                }
+            }
+        }
+
+        for (const AssetId& id : toValidate)
+        {
+            const AssetSnapshot* asset = ctx.NextSnapshot->Find(id);
+
+            if (asset == nullptr)
+            {
+                continue;
+            }
+
+            const RegisteredType* registered = FindTypedRegistration(registry, *asset, ObjectId{ 0 });
+
+            if (registered == nullptr)
+            {
+                continue;
+            }
+
+            ErasedValueGuard guard;
+            guard.Type = registered;
+            guard.Value = registered->CreateValue();
+            std::vector<AssetRefRecord> decodeRefs;
+            std::vector<BlobRef> decodeBlobs;
+            VerityCode decodeCode = VerityCode::Invalid;
+
+            if (asset->Document.Header.Prototype.has_value() && asset->Document.Header.Prototype->IsValid())
+            {
+                FlattenedAssetResult flat = FlattenAsset(*ctx.NextSnapshot, id, registry);
+
+                if (!flat.Succeeded())
+                {
+                    for (VerityDiagnostic& diag : flat.Diagnostics)
+                    {
+                        ctx.Output.Diagnostics.push_back(std::move(diag));
+                    }
+
+                    continue;
+                }
+
+                decodeCode = DecodeTypedDataErased(*registered->TypeInfo,
+                                                   guard.Value,
+                                                   flat.FlattenedDataJson,
+                                                   decodeRefs,
+                                                   decodeBlobs,
+                                                   ctx.Output.Diagnostics);
+            }
+            else
+            {
+                const auto workingJsonIt = ctx.WorkingJson.find(id);
+
+                if (workingJsonIt != ctx.WorkingJson.end())
+                {
+                    decodeCode = detail::DecodeTypedDataFromJson(*registered->TypeInfo,
+                                                                   guard.Value,
+                                                                   workingJsonIt->second,
+                                                                   decodeRefs,
+                                                                   decodeBlobs,
+                                                                   ctx.Output.Diagnostics);
+                }
+                else
+                {
+                    decodeCode = DecodeTypedDataErased(*registered->TypeInfo,
+                                                       guard.Value,
+                                                       asset->Document.DataJson,
+                                                       decodeRefs,
+                                                       decodeBlobs,
+                                                       ctx.Output.Diagnostics);
+                }
+            }
+
+            if (decodeCode == VerityCode::Success)
+            {
+                ValidateRegisteredValue(*registered, guard.Value, ctx.Output.Diagnostics);
+            }
+        }
+
+        if (HasErrors(ctx.Output.Diagnostics))
+        {
+            return ctx.FinalizeFailure();
+        }
+    }
+
+    // Step 2: run incremental delta validation against the resulting snapshot without copying assets.
+    std::vector<AssetId> modifiedIds;
+    modifiedIds.reserve(ctx.ModifiedSet.size());
+
+    for (const auto& [id, _] : ctx.ModifiedSet)
+    {
+        modifiedIds.push_back(id);
+    }
+
+    std::vector<AssetId> deletedIds;
+    deletedIds.reserve(ctx.DeletedSet.size());
+
+    for (const auto& [id, _] : ctx.DeletedSet)
+    {
+        deletedIds.push_back(id);
+    }
+
+    // If any modified asset has a path-only ref, resolve it and patch before/after delta validation.
+    foundation::DenseHashMap<std::string, std::pair<AssetId, int32_t>> pathCounts;
+    bool builtPathCounts = false;
+
+    for (const AssetId& id : modifiedIds)
+    {
         const auto workingIt = ctx.WorkingById.find(id);
 
         if (workingIt == ctx.WorkingById.end() || workingIt->second == nullptr)
@@ -1787,13 +2457,70 @@ ApplyProposalOutput ApplyAndValidateProposal(const Snapshot& base,
             continue;
         }
 
+        AssetSnapshot& asset = *workingIt->second;
+        bool hasPathOnly = false;
+
+        for (const AssetRefRecord& ref : asset.Refs)
+        {
+            if (ref.WasPathOnly)
+            {
+                hasPathOnly = true;
+                break;
+            }
+        }
+
+        if (!hasPathOnly)
+        {
+            continue;
+        }
+
+        if (!builtPathCounts)
+        {
+            builtPathCounts = true;
+
+            for (const auto& [entryId, entryPtr] : ctx.NextSnapshot->Assets)
+            {
+                if (entryPtr == nullptr)
+                {
+                    continue;
+                }
+
+                auto& slot = pathCounts[entryPtr->LogicalPath];
+
+                if (slot.second == 0)
+                {
+                    slot.first = entryId;
+                }
+
+                ++slot.second;
+            }
+        }
+
+        ctx.NextSnapshot->RemoveDependentEdges(asset);
         bool patched = false;
 
-        for (const AssetRefRecord& ref : entry.Refs)
+        for (AssetRefRecord& ref : asset.Refs)
         {
-            if (ref.WasPathOnly && ref.TargetId.IsValid())
+            if (!ref.WasPathOnly)
             {
-                if (ctx.PatchRepairedRef(*workingIt->second, ref))
+                continue;
+            }
+
+            const auto slotIter = pathCounts.find(ref.PathHint);
+
+            if (slotIter != pathCounts.end() && slotIter->second.second == 1)
+            {
+                ref.TargetId = slotIter->second.first;
+                VerityDiagnostic repaired;
+                repaired.Severity = DiagnosticSeverity::Warning;
+                repaired.Code = VerityCode::PathOnlyRefRepaired;
+                repaired.Path = asset.DiskPath + ":" + ref.FieldPath;
+                const char* kind = ref.IsLink ? "Link" : "Ref";
+                repaired.Message = std::string{ kind } + " had a path and no id. The id " +
+                                   ref.TargetId.ToUuidString() + " was filled in.";
+                ctx.Output.Diagnostics.push_back(std::move(repaired));
+
+                if (ctx.PatchRepairedRef(asset, ref))
                 {
                     patched = true;
                 }
@@ -1802,7 +2529,6 @@ ApplyProposalOutput ApplyAndValidateProposal(const Snapshot& base,
 
         if (patched)
         {
-            AssetSnapshot& asset = *workingIt->second;
             const auto jsonIt = ctx.WorkingJson.find(id);
 
             if (jsonIt != ctx.WorkingJson.end())
@@ -1826,6 +2552,24 @@ ApplyProposalOutput ApplyAndValidateProposal(const Snapshot& base,
                 }
             }
         }
+
+        ctx.NextSnapshot->AddDependentEdges(asset);
+    }
+
+    ValidationResult deltaValidation = ValidateSnapshotDelta(*ctx.NextSnapshot,
+                                                             modifiedIds,
+                                                             deletedIds,
+                                                             registry,
+                                                             blob_store);
+
+    for (VerityDiagnostic& diag : deltaValidation.Diagnostics)
+    {
+        if (diag.Code == VerityCode::PathOnlyRefRepaired)
+        {
+            continue;
+        }
+
+        ctx.Output.Diagnostics.push_back(std::move(diag));
     }
 
     if (HasErrors(ctx.Output.Diagnostics))

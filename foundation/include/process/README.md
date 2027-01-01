@@ -43,6 +43,12 @@ A child writing heavily to stderr while the parent writes to stdin can deadlock 
 
 `ChildExit::PeakMemoryBytes` reports peak committed memory with or without a limit. After a refused allocation, peak committed memory can slightly exceed the limit (160 KiB observed) because Windows counts part of the failed request.
 
+## Crashes and Error Dialogs
+
+- `ChildExit::Crashed` is true for an NTSTATUS error code (`0xC.......`) and for an uncaught exception code (`0xE.......`). `exit(-1)` is `0xFFFFFFFF` and is not a crash. `abort()` in a Debug CRT exits with 3, which nobody can tell from an error exit.
+- `SuppressErrorDialogs` is for a child that runs unattended. Without it, a missing DLL opens a dialog, and the child hangs until somebody clicks. Windows Error Reporting also keeps a crashed child alive for about 4 seconds. The option sets `SEM_FAILCRITICALERRORS` for this whole process and does not restore it, because a child inherits the mode of the process.
+- `ExitsWithin(timeout)` waits for a limited time, so that one thread can wait for the child and also watch a clock. Call `Wait` afterwards.
+
 ## Handle Inheritance and Console
 
 `Start` uses `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` to pass only the three standard handles. Without this, concurrent child spawns on another thread could inherit our pipe ends and prevent EOF.
@@ -66,7 +72,7 @@ Children with no `Inherit` stream start with `CREATE_NO_WINDOW` to avoid flashin
 
 ## Tests
 
-- `tests/unit_tests/foundation/process/test_child_process.cpp` drives `child_process_helper` across echo, exit code, stderr flood, argument quoting, working directory, memory limit/peak, `Terminate`, grandchild kill-on-close, write-after-exit, invalid-mode refusals, and `FindOnPath`. A watchdog terminates hung children.
+- `tests/unit_tests/foundation/process/test_child_process.cpp` drives `child_process_helper` across echo, exit code, stderr flood, argument quoting, working directory, memory limit/peak, `Terminate`, `ExitsWithin`, crash codes, grandchild kill-on-close, write-after-exit, invalid-mode refusals, and `FindOnPath`. A watchdog terminates hung children.
 - `CrashReportTest` runs `child_process_helper crash` and `throw` and checks stdout and report output. Function-name verification runs only when the helper PDB is present.
 
 ## Limitations

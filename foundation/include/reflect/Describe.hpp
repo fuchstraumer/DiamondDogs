@@ -70,6 +70,8 @@ namespace foundation::reflect
         bool Hidden{ false };
         // a command call must give this field
         bool Required{ false };
+        // editor/layout-only field excluded from cook projections
+        bool NonCook{ false };
         FieldUiMetadata Ui{};
     };
 
@@ -132,6 +134,20 @@ namespace foundation::reflect
         else
         {
             return {};
+        }
+    }
+
+    /** @brief Returns the optional NotABuildInput member of a type's descriptor, or false when it has none. */
+    template<typename T>
+    constexpr bool DescribedNotABuildInput() noexcept
+    {
+        if constexpr (requires { Describe<T>::NotABuildInput; })
+        {
+            return Describe<T>::NotABuildInput;
+        }
+        else
+        {
+            return false;
         }
     }
 
