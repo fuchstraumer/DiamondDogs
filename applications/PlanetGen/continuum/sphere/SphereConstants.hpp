@@ -18,11 +18,13 @@ namespace continuum::sphere
     using MantleDepositPushParams = shaders::ContinuumSphere::MantleDepositCS::Params<shaders::CookProfile::Spirv>;
     using MarkerTileSortPushParams = shaders::ContinuumSphere::MarkerTileSortAndP2GCS::Params<shaders::CookProfile::Spirv>;
     using RenderSheetPushParams = shaders::ContinuumSphere::RenderSheetCS::Params<shaders::CookProfile::Spirv>;
+    using ChannelStepParams = shaders::ContinuumSphere::ChannelStepCS::Params<shaders::CookProfile::Spirv>;
+    using GmresStartFinishParams = shaders::ContinuumSphere::GmresStartFinishCS::Params<shaders::CookProfile::Spirv>;
+    using GmresSumParams = shaders::ContinuumSphere::GmresSumCS::Params<shaders::CookProfile::Spirv>;
+    using GalFirstSweepParams = shaders::ContinuumSphere::GalFirstSweepCS::Params<shaders::CookProfile::Spirv>;
     using GalSweepParams = shaders::ContinuumSphere::GalSweepCS::Params<shaders::CookProfile::Spirv>;
     using GalProbeSetParams = shaders::ContinuumSphere::GalProbeSetCS::Params<shaders::CookProfile::Spirv>;
     using GalProbeScatterParams = shaders::ContinuumSphere::GalProbeScatterCS::Params<shaders::CookProfile::Spirv>;
-    using DotFinishParams = shaders::ContinuumSphere::DotFinishCS::Params<shaders::CookProfile::Spirv>;
-    using BicgScalarsParams = shaders::ContinuumSphere::BicgScalarsCS::Params<shaders::CookProfile::Spirv>;
     using ArcBudgetFinishParams = shaders::ContinuumSphere::ArcBudgetFinishCS::Params<shaders::CookProfile::Spirv>;
     using ForearcSinkFinishParams = shaders::ContinuumSphere::ForearcSinkFinishCS::Params<shaders::CookProfile::Spirv>;
     using DenudeSinkFinishParams = shaders::ContinuumSphere::DenudeSinkFinishCS::Params<shaders::CookProfile::Spirv>;
@@ -64,6 +66,10 @@ namespace continuum::sphere
     // noise_earth seeding (shape inputs; the README explains them). Frequencies are per unit sphere radius.
     // how often the widths of the weak belts change along them
     constexpr double k_NoiseBeltFreq = 4.0;
+    // noise cells of the belt gaps in the width of a craton
+    constexpr double k_BeltGapsPerCraton = 3.0;
+    // share of the noise range over which a belt goes from soft to welded
+    constexpr double k_BeltGapRamp = 0.1;
     constexpr double k_NoiseCoastRampKm = 160.0;
     constexpr double k_NoiseGain = 0.5;
     constexpr double k_NoiseLacunarity = 2.07;
@@ -113,6 +119,10 @@ namespace continuum::sphere
     constexpr double k_EclogitePressurePa = 1.4e9;
     constexpr double k_EclogiteOverBasaltKgPerM3 = 500.0;
     constexpr double k_RootFallMy = 10.0;
+    constexpr double k_MantleExpansionPerK = 3.0e-5;
+    constexpr double k_MantleOverSeaFloorK = 1300.0;
+    // Ringwoodite breaks down here, and the lower mantle below it is far stiffer.
+    constexpr double k_UpperMantleBottomPa = 23.4e9;
     // How fast land wears (continuum README, "Surface Processes, Denudation, and Sea Level"), read from our
     // own erosion with the linear river law and K 1.4e-5, on land worn for 14 to 22 My: rock per My for each
     // unit of height step to the neighbours, on cells of k_WearCellKm. Larger cells hide more of the relief.
@@ -123,6 +133,13 @@ namespace continuum::sphere
     // memory), and the steepness at which a river cuts 1 km per My (the river law of our erosion, power 2).
     constexpr double k_WearPerReliefMy = 0.15;
     constexpr double k_RiverSteepnessKm = 0.25;
+    // Valley of a river that drains k_ValleyAreaKm2; the width goes with the root of the area. A guess.
+    constexpr double k_ValleyWidthKm = 1.0;
+    constexpr double k_ValleyAreaKm2 = 1.0e5;
+    // A cell hides its own low and high places, and its markers say how much of it is low. To a river, the way to a
+    // cell is up to this share steeper or flatter than its mean height says. Without it, valleys on an even slope run
+    // straight along the grid.
+    constexpr double k_RiverWander = 0.6;
     // Rock breaks above 10 km and flows below 20 km on Earth, where it gets warmer with depth at the heat flow of the second number. The marker cold_strain uses the middle.
     constexpr double k_ColdRockKm = 15.0;
     constexpr double k_ColdRockHeatFlowWPerM2 = 0.09;
@@ -135,6 +152,14 @@ namespace continuum::sphere
     // Deposits on the margin stop this far below the sea, and the wear stops this far above it (against speckled coasts)
     constexpr double k_DenudeShelfKm = 0.15;
     constexpr double k_DenudeFloorKm = 0.2;
+    // The share of the planet under the sea where the wear laws were measured: Earth.
+    constexpr double k_RainSeaShare = 0.71;
+    // Waves (continuum README, "Waves"). Hard rock cliffs go back 29 mm a year today (Premaillon et al. 2018); over millions of years, less.
+    constexpr double k_WaveRetreatKmPerMy = 10.0;
+    constexpr double k_WaveBaseKm = k_DenudeShelfKm;
+    // The sea is open where it is deeper than this. Shallower, the ground takes the strength of the waves.
+    constexpr double k_WaveDeepKm = 0.2;
+    constexpr double k_WaveShelterKm = 40.0;
     // A closed basin fills up to this share of its depth
     // A basin can fill half of the depth that it has left in this time
     constexpr double k_BasinHalfFillMy = 5.0;
@@ -166,7 +191,7 @@ namespace continuum::sphere
     // Mantle sources (continuum/README.md, "Initial Continents, Trait Field, and Mantle Drive"). The GPU
     // record is k_MantleSourceStride float4s. Arcs are sampled at most k_MantleArcSpacingPerRadius source
     // radii apart, so that the line reads as continuous.
-    constexpr uint32_t k_MantleSourceStride = 6u;
+    constexpr uint32_t k_MantleSourceStride = 8u;
     constexpr double k_MantleArcSpacingPerRadius = 0.5;
     constexpr int32_t k_MantleProfileSamples = 4096;
     constexpr double k_YearsPerMy = 1.0e6;
@@ -176,8 +201,6 @@ namespace continuum::sphere
     // Ramp of a mantle source that switches on or off without a fade
     constexpr double k_SourceSwitchRampMy = 1.0;
     // Flood basalt traps (Deccan / Siberian Traps / Columbia River scale, incl. mafic underplate)
-    constexpr double k_RiftLipRadiusKm = 520.0;
-    constexpr double k_RiftLipThickKm = 7.5;
     constexpr double k_LipTrapRadiusKm = 430.0;
     constexpr double k_LipTrapThickKm = 6.2;
     constexpr double k_LipTrapDurationMy = 1.5;
@@ -189,10 +212,53 @@ namespace continuum::sphere
     constexpr double k_HotspotKm3PerYr = 0.07;
     constexpr double k_HotspotPulseMinMy = 22.0;
     constexpr double k_HotspotPulseSpreadMy = 10.0;
+    // Mean of the pulses over time, times the area of an island against a round pile of the same radius (Mantle.slang)
+    constexpr double k_HotspotPulseMean = 1.158 * 0.80;
+    // Volcanoes in groups (continuum README, "Volcanoes"; HISTORY, C-ARC-01). Distances and spreads fit the volcanoes of
+    // the Aleutians and north-east Japan.
+    constexpr double k_VolcanoSizeSpread = 0.6;
+    constexpr double k_ArcVolcanoApartKm = 40.0;
+    constexpr double k_ArcVolcanoBehindKm = 20.0;
+    constexpr double k_ArcVolcanoReachKm = 130.0;
+    constexpr double k_ArcVolcanoRadiusKm = 11.0;
+    // A volcano keeps its place as long as the arc is there, as in north-east Japan. It ends this long after the arc left it.
+    constexpr double k_ArcVolcanoRestMy = 3.0;
+    constexpr double k_ArcVolcanoMostBehindKm = 60.0;
+    // share of the lava that the volcanoes get; the rest is a sheet behind a sharp front
+    constexpr double k_ArcVolcanoShare = 0.85;
+    constexpr double k_ArcFrontBeforePeakKm = 15.0;
+    constexpr double k_ArcFrontFadeKm = 14.0;
+    constexpr double k_ArcTailKm = 50.0;
+    constexpr double k_LeastArcKmPerMy = 0.03;
+    // Common.slang, ArcGrowthKmPerMy
+    constexpr double k_ArcCapKmPerMy = 0.35;
+    // A plume makes a new volcano when the crust has carried the last one this far, at hotspot frequency 1. In nature the
+    // distance goes with the stiffness of the plate (ten Brink 1991), and is smaller; closer than this, order 8 makes walls.
+    constexpr double k_HotspotApartKm = 140.0;
+    constexpr double k_HotspotApartSpread = 0.4;
+    // The lava of a volcano falls off with its distance from the plume.
+    constexpr double k_HotspotFeedKm = 60.0;
+    constexpr double k_HotspotRowKm = 25.0;
+    // from the vent to the foot of a mean shield volcano, on the sea floor
+    constexpr double k_HotspotShieldFootKm = 120.0;
+    // A mean volcano gets this share of the height that its rock can carry. Small ones stay under water.
+    constexpr double k_HotspotMeanHeight = 1.0;
+    constexpr double k_HotspotLeastHeight = 0.3;
+    constexpr double k_HotspotMostHeight = 1.15;
+    // A cone ends at this many radii. Its radius is at least this many cells. In the open sea a stiff pile in one cell
+    // breaks the velocity solve, so hotspots need a full cell.
+    constexpr double k_ConeFoot = 3.0;
+    constexpr double k_LeastArcConeCells = 0.45;
+    constexpr double k_LeastHotspotConeCells = 1.0;
     // Load that a pile of lava can stand; at 1.5 times this load it grows no more.
     constexpr double k_LavaStrengthPa = 1.1e8;
 
-    // Multigrid-preconditioned BiCGStab (continuum/README.md, "Velocity Solver"). The numbers are numerical,
+    // SphereMeshData::CornerCells and CellCorners (Corner.slang)
+    constexpr uint32_t k_NoCell = 0xFFFFFFFFu;
+    constexpr uint32_t k_CornerSlotShift = 30u;
+    constexpr uint32_t k_CornerIndexMask = 0x3FFFFFFFu;
+
+    // Multigrid-preconditioned GMRES (continuum/README.md, "Velocity Solver"). The numbers are numerical,
     // tested in scripts/continuum/mg_sphere_proto.py: the coarsest sweep count does not change the iteration
     // count (4 to 60). The coarsest level is order 1 (48 cells), solved directly by GalDirectCS
     constexpr uint32_t k_MgCoarsestOrder = 1u;
@@ -201,27 +267,36 @@ namespace continuum::sphere
     constexpr uint32_t k_MgPostSweeps = 2u;
     // Block Jacobi damping on the Galerkin levels: 0.85 diverges on noise_earth seed 6 at order 6; 0.5 and 0.7 converge
     // alike (continuum HISTORY.md, C-MG-03)
-    constexpr float k_GalJacobiOmega = 1.0f;
+    // Strengths of the two smoother sweeps of a pair (a two-step Chebyshev smoother). The l1 smoother keeps every error
+    // factor in 0 to 1. The pair damps the part from about 0.3 to 1, which the coarse grid cannot see.
+    constexpr std::array<float, 2> k_GalSweepOmegas{ 1.1f, 2.4f };
     constexpr uint32_t k_GalMaxColours = 64u;
     constexpr int32_t k_GalDirectThreads = 256;
     // Lanes per row in GalResidualCS (the shader's k_GalRowLanes): its dispatch is cells x this
     constexpr int32_t k_GalRowLanes = 8;
-    constexpr int32_t k_BicgRestartIters = 20;
-    // A safety stop. Order 8 needs up to 75 iterations, and 199 at the start of a planet with thin, bent continents
-    constexpr int32_t k_BicgMaxIters = 400;
     constexpr float k_SolveTolerance = 1e-3f;
-    // --dump-groups: BiCGStab iterations dumped at step 0, after the init dump
+    // Directions before a restart (the shader's k_GmresSize). One step is one V-cycle.
+    constexpr int32_t k_GmresSize = 16;
+    // A safety stop, in steps
+    constexpr int32_t k_GmresMaxSteps = 400;
+    constexpr int32_t k_GmresSumVectors = 5;
+    constexpr int32_t k_GmresScalarCount = 384;
+    // The part of GmresScalars that the host reads (the shader's slots)
+    constexpr int32_t k_GmresStateCount = 16;
+    constexpr size_t k_GmresSlotStep = 0u;
+    constexpr size_t k_GmresSlotDone = 1u;
+    constexpr size_t k_GmresSlotEstimate = 2u;
+    constexpr size_t k_GmresSlotResidualSq = 3u;
+    constexpr size_t k_GmresSlotForceSq = 4u;
+    constexpr size_t k_GmresSlotRounding = 7u;
+    constexpr size_t k_GmresSlotPower = 8u;
+    constexpr uint32_t k_GmresSlotFirst = 16u;
+    constexpr uint32_t k_GmresSlotSecond = 36u;
+    // --dump-groups: GMRES steps dumped at step 0, after the init dump
     constexpr int32_t k_DumpGroupIters = 3;
     // --dump-groups: the V-cycle level whose steps get debug copies (the first divergence, 2026-12-07)
     constexpr int32_t k_DebugCopyLevel = 2;
     constexpr std::array<float, 4> k_MgProlongWeights{ 9.0f / 16.0f, 3.0f / 16.0f, 3.0f / 16.0f, 1.0f / 16.0f };
-    constexpr int32_t k_BicgScalarCount = 16;
-    constexpr uint32_t k_SlotRhoNew = 3u;
-    constexpr uint32_t k_SlotR0V = 4u;
-    constexpr uint32_t k_SlotTS = 5u;
-    constexpr uint32_t k_SlotTT = 6u;
-    constexpr uint32_t k_SlotRR = 7u;
-    constexpr uint32_t k_SlotFF = 8u;
 
     // Graph resource keys
     constexpr loom::ResourceKey<loom::Buffer> ParamsKey{ "Sphere.Params" };
@@ -246,10 +321,15 @@ namespace continuum::sphere
     constexpr loom::ResourceKey<loom::Buffer> SeaStateKey{ "Sphere.SeaState" };
     constexpr loom::ResourceKey<loom::Buffer> BasinTargetKey{ "Sphere.BasinTarget" };
     constexpr loom::ResourceKey<loom::Buffer> RiverWearKey{ "Sphere.RiverWear" };
+    constexpr loom::ResourceKey<loom::Buffer> VolcanoLavaKey{ "Sphere.VolcanoLava" };
+    constexpr loom::ResourceKey<loom::Buffer> PlateTurnKey{ "Sphere.PlateTurn" };
+    constexpr loom::ResourceKey<loom::Buffer> WaveWearKey{ "Sphere.WaveWear" };
+    constexpr loom::ResourceKey<loom::Buffer> RainKey{ "Sphere.Rain" };
     constexpr loom::ResourceKey<loom::Buffer> TerraneSeedKey{ "Sphere.TerraneSeed" };
     constexpr loom::ResourceKey<loom::Buffer> ConnectedOceanKey{ "Sphere.ConnectedOcean" };
     constexpr loom::ResourceKey<loom::Buffer> EdotKey{ "Sphere.Edot" };
     constexpr loom::ResourceKey<loom::Buffer> OceanStateKey{ "Sphere.OceanState" };
+    constexpr loom::ResourceKey<loom::Buffer> SlabKey{ "Sphere.Slab" };
     constexpr loom::ResourceKey<loom::Buffer> OceanElevKey{ "Sphere.OceanElev" };
     constexpr loom::ResourceKey<loom::Buffer> FlexureOffsetKey{ "Sphere.FlexureOffset" };
     constexpr loom::ResourceKey<loom::Buffer> DynamicTopoKey{ "Sphere.DynamicTopo" };
@@ -258,6 +338,7 @@ namespace continuum::sphere
     constexpr loom::ResourceKey<loom::Buffer> DriveAKey{ "Sphere.DriveA" };
     constexpr loom::ResourceKey<loom::Buffer> DriveBKey{ "Sphere.DriveB" };
     constexpr loom::ResourceKey<loom::Buffer> DriveKey{ "Sphere.Drive" };
+    constexpr loom::ResourceKey<loom::Buffer> FloorFlowKey{ "Sphere.FloorFlow" };
     constexpr loom::ResourceKey<loom::Buffer> MantleSourcesKey{ "Sphere.MantleSources" };
     constexpr loom::ResourceKey<loom::Buffer> VelKey{ "Sphere.Vel" };
 
@@ -268,12 +349,15 @@ namespace continuum::sphere
     constexpr loom::ResourceKey<loom::Buffer> GalProbeXKey{ "Sphere.GalProbeX" };
     constexpr loom::ResourceKey<loom::Buffer> GalProbeYKey{ "Sphere.GalProbeY" };
     constexpr loom::ResourceKey<loom::Buffer> EdgeTractionKey{ "Sphere.EdgeTraction" };
-    constexpr loom::ResourceKey<loom::Buffer> PartialNormKey{ "Sphere.PartialNorm" };
+    constexpr loom::ResourceKey<loom::Buffer> CornerCellsKey{ "Sphere.CornerCells" };
+    constexpr loom::ResourceKey<loom::Buffer> CellCornersKey{ "Sphere.CellCorners" };
+    constexpr loom::ResourceKey<loom::Buffer> CornerPowerKey{ "Sphere.CornerPower" };
     // ping-pong: members "Sphere.Smooth.0" and ".1"
     constexpr loom::ResourceKey<loom::Buffer> SmoothKey{ "Sphere.Smooth" };
     constexpr loom::ResourceKey<loom::Buffer> AdvectGradKey{ "Sphere.AdvectGrad" };
     constexpr loom::ResourceKey<loom::Buffer> AdvectRangeKey{ "Sphere.AdvectRange" };
     constexpr loom::ResourceKey<loom::Buffer> EdgeFluxKey{ "Sphere.EdgeFlux" };
+    constexpr loom::ResourceKey<loom::Buffer> ChannelMovedKey{ "Sphere.ChannelMoved" };
     constexpr loom::ResourceKey<loom::Buffer> ScaleKey{ "Sphere.Scale" };
     constexpr loom::ResourceKey<loom::Buffer> ThicknessStage1Key{ "Sphere.ThicknessStage1" };
     constexpr loom::ResourceKey<loom::Buffer> VolcStage1Key{ "Sphere.VolcStage1" };
@@ -292,6 +376,7 @@ namespace continuum::sphere
     constexpr loom::ResourceKey<loom::Buffer> LipScratchKey{ "Sphere.LipScratch" };
     constexpr loom::ResourceKey<loom::Buffer> BasinFillScratchKey{ "Sphere.BasinFillScratch" };
     constexpr loom::ResourceKey<loom::Buffer> OceanStateScratchKey{ "Sphere.OceanStateScratch" };
+    constexpr loom::ResourceKey<loom::Buffer> SlabNextKey{ "Sphere.SlabNext" };
     // the forearc dilation's two outputs; OceanStateScratch keeps OceanStepCS's undilated margin flag
     constexpr loom::ResourceKey<loom::Buffer> OceanStateDilateAKey{ "Sphere.OceanStateDilateA" };
     constexpr loom::ResourceKey<loom::Buffer> OceanStateDilateBKey{ "Sphere.OceanStateDilateB" };
@@ -320,15 +405,12 @@ namespace continuum::sphere
 
     constexpr loom::ResourceKey<loom::Image> SheetImageKey{ "Sphere.SheetImage" };
 
-    constexpr loom::ResourceKey<loom::Buffer> BicgScalarsKey{ "Sphere.BicgScalars" };
-    constexpr loom::ResourceKey<loom::Buffer> BiRKey{ "Sphere.BiR" };
-    constexpr loom::ResourceKey<loom::Buffer> BiR0Key{ "Sphere.BiR0" };
-    constexpr loom::ResourceKey<loom::Buffer> BiPKey{ "Sphere.BiP" };
-    constexpr loom::ResourceKey<loom::Buffer> BiVKey{ "Sphere.BiV" };
-    constexpr loom::ResourceKey<loom::Buffer> BiSKey{ "Sphere.BiS" };
-    constexpr loom::ResourceKey<loom::Buffer> BiTKey{ "Sphere.BiT" };
-    constexpr loom::ResourceKey<loom::Buffer> BiPhKey{ "Sphere.BiPh" };
-    constexpr loom::ResourceKey<loom::Buffer> BiShKey{ "Sphere.BiSh" };
+    constexpr loom::ResourceKey<loom::Buffer> GmresScalarsKey{ "Sphere.GmresScalars" };
+    constexpr loom::ResourceKey<loom::Buffer> GmresVKey{ "Sphere.GmresV" };
+    constexpr loom::ResourceKey<loom::Buffer> GmresZKey{ "Sphere.GmresZ" };
+    constexpr loom::ResourceKey<loom::Buffer> GmresWKey{ "Sphere.GmresW" };
+    constexpr loom::ResourceKey<loom::Buffer> GmresStep3Key{ "Sphere.GmresStep3" };
+    constexpr loom::ResourceKey<loom::Buffer> GmresPartialsKey{ "Sphere.GmresPartials" };
 
     constexpr loom::SequenceKey MainSequence{ "Sphere.Main" };
     constexpr loom::PassGroupKey PrepGroup{ "Sphere.Group.Prep" };
@@ -339,9 +421,9 @@ namespace continuum::sphere
     constexpr loom::PassGroupKey FlexureGroup{ "Sphere.Group.Flexure" };
     constexpr loom::PassGroupKey RenderSheetGroup{ "Sphere.Group.RenderSheet" };
     constexpr loom::PassGroupKey MgSetupGroup{ "Sphere.Group.MgSetup" };
-    constexpr loom::PassGroupKey BicgInitGroup{ "Sphere.Group.BicgInit" };
-    constexpr loom::PassGroupKey BicgIterGroup{ "Sphere.Group.BicgIter" };
-    constexpr loom::PassGroupKey SolveFinalGroup{ "Sphere.Group.SolveFinal" };
+    constexpr loom::PassGroupKey GmresStartGroup{ "Sphere.Group.GmresStart" };
+    constexpr loom::PassGroupKey GmresStepGroup{ "Sphere.Group.GmresStep" };
+    constexpr loom::PassGroupKey GmresEndGroup{ "Sphere.Group.GmresEnd" };
 
     // Static pass keys (level- and index-variant passes use loom::PassKey::FromName at graph build time).
     constexpr loom::PassKey MantleDrivePassKey{ "Sphere.MantleDrive" };
@@ -352,47 +434,6 @@ namespace continuum::sphere
     constexpr loom::PassKey MgSetupProbePassKey{ "Sphere.MgSetupProbe" };
     constexpr loom::PassKey MgSetupAssembleL0PassKey{ "Sphere.MgSetupAssembleL0" };
     constexpr loom::PassKey MgSetupInvertPassKey{ "Sphere.MgSetupInvert" };
-
-    constexpr loom::PassKey BicgInitVelGradPassKey{ "Sphere.BicgInitVelGrad" };
-    constexpr loom::PassKey BicgInitVelTractionPassKey{ "Sphere.BicgInitVelTraction" };
-    constexpr loom::PassKey BicgInitResidualPassKey{ "Sphere.BicgInitResidual" };
-    constexpr loom::PassKey BicgInitR0PassKey{ "Sphere.BicgInitR0" };
-    constexpr loom::PassKey BicgInitZeroPPassKey{ "Sphere.BicgInitZeroP" };
-    constexpr loom::PassKey BicgInitZeroVPassKey{ "Sphere.BicgInitZeroV" };
-    constexpr loom::PassKey BicgInitScalarsPassKey{ "Sphere.BicgInitScalars" };
-    constexpr loom::PassKey BicgInitDotFFPartialPassKey{ "Sphere.BicgInitDotFFPartial" };
-    constexpr loom::PassKey BicgInitDotFFFinishPassKey{ "Sphere.BicgInitDotFFFinish" };
-    constexpr loom::PassKey BicgInitDotRRPartialPassKey{ "Sphere.BicgInitDotRRPartial" };
-    constexpr loom::PassKey BicgInitDotRRFinishPassKey{ "Sphere.BicgInitDotRRFinish" };
-
-    constexpr loom::PassKey BicgDotR0RPartialPassKey{ "Sphere.BicgDotR0RPartial" };
-    constexpr loom::PassKey BicgDotR0RFinishPassKey{ "Sphere.BicgDotR0RFinish" };
-    constexpr loom::PassKey BicgBetaPassKey{ "Sphere.BicgBeta" };
-    constexpr loom::PassKey BicgUpdatePPassKey{ "Sphere.BicgUpdateP" };
-    constexpr loom::PassKey BicgCopyPToBPassKey{ "Sphere.BicgCopyPToB" };
-    constexpr loom::PassKey BicgCopyXToPhPassKey{ "Sphere.BicgCopyXToPh" };
-    constexpr loom::PassKey BicgApplyPhGradPassKey{ "Sphere.BicgApplyPhGrad" };
-    constexpr loom::PassKey BicgApplyPhTractionPassKey{ "Sphere.BicgApplyPhTraction" };
-    constexpr loom::PassKey BicgApplyPhApplyPassKey{ "Sphere.BicgApplyPhApply" };
-    constexpr loom::PassKey BicgDotR0VPartialPassKey{ "Sphere.BicgDotR0VPartial" };
-    constexpr loom::PassKey BicgDotR0VFinishPassKey{ "Sphere.BicgDotR0VFinish" };
-    constexpr loom::PassKey BicgAlphaPassKey{ "Sphere.BicgAlpha" };
-    constexpr loom::PassKey BicgUpdateSPassKey{ "Sphere.BicgUpdateS" };
-    constexpr loom::PassKey BicgCopySToBPassKey{ "Sphere.BicgCopySToB" };
-    constexpr loom::PassKey BicgCopyXToShPassKey{ "Sphere.BicgCopyXToSh" };
-    constexpr loom::PassKey BicgApplyShGradPassKey{ "Sphere.BicgApplyShGrad" };
-    constexpr loom::PassKey BicgApplyShTractionPassKey{ "Sphere.BicgApplyShTraction" };
-    constexpr loom::PassKey BicgApplyShApplyPassKey{ "Sphere.BicgApplyShApply" };
-    constexpr loom::PassKey BicgDotTSPartialPassKey{ "Sphere.BicgDotTSPartial" };
-    constexpr loom::PassKey BicgDotTSFinishPassKey{ "Sphere.BicgDotTSFinish" };
-    constexpr loom::PassKey BicgDotTTPartialPassKey{ "Sphere.BicgDotTTPartial" };
-    constexpr loom::PassKey BicgDotTTFinishPassKey{ "Sphere.BicgDotTTFinish" };
-    constexpr loom::PassKey BicgOmegaPassKey{ "Sphere.BicgOmega" };
-    constexpr loom::PassKey BicgUpdateXRPassKey{ "Sphere.BicgUpdateXR" };
-    constexpr loom::PassKey BicgDotRRPartialPassKey{ "Sphere.BicgDotRRPartial" };
-    constexpr loom::PassKey BicgDotRRFinishPassKey{ "Sphere.BicgDotRRFinish" };
-
-    constexpr loom::PassKey SolveFinalGradPassKey{ "Sphere.SolveFinalGrad" };
 
     constexpr loom::PassKey PostSolveStrainPassKey{ "Sphere.PostSolveStrain" };
     constexpr loom::PassKey SmoothEdotPassKey{ "Sphere.SmoothEdot" };
@@ -410,6 +451,8 @@ namespace continuum::sphere
     constexpr loom::PassKey CopyStatePassKey{ "Sphere.CopyState" };
     constexpr loom::PassKey MantleDepositPassKey{ "Sphere.MantleDeposit" };
     constexpr loom::PassKey OceanStepPassKey{ "Sphere.OceanStep" };
+    constexpr loom::PassKey SlabStepPassKey{ "Sphere.SlabStep" };
+    constexpr loom::PassKey SlabCommitPassKey{ "Sphere.SlabCommit" };
     constexpr loom::PassKey ForearcDilatePassKey{ "Sphere.ForearcDilate" };
     constexpr loom::PassKey ArcDepositPassKey{ "Sphere.ArcDeposit" };
     constexpr loom::PassKey ArcBudgetFinishPassKey{ "Sphere.ArcBudgetFinish" };

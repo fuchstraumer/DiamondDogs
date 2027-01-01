@@ -4,8 +4,10 @@
 
 #include "SphereRifts.hpp"
 #include "SphereTypes.hpp"
+#include "SphereVolcanoes.hpp"
 #include "content/HashSink.hpp"
 #include "io/MappedFile.hpp"
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <optional>
@@ -23,6 +25,21 @@ namespace continuum::sphere
 
 class CheckpointReader;
 
+// What the slow processes give to the GPU. The run applies it one slow update after the surface that it comes from.
+struct SurfaceResult
+{
+    std::vector<float> VolcanoLava; // 4 floats per cell; a process that is off has an empty vector
+    std::vector<float> WaveWear;
+    std::vector<float> Rain;        // one value per cell of k_RainOrder (SphereRain.hpp)
+    std::vector<float> PlateTurn;   // 4 floats per cell of the table (SpherePlateDrift.hpp)
+    std::vector<float> BasinTarget;
+    std::vector<float> RiverWear;
+    std::array<float, 4> SeaState;
+    std::vector<MantleSourceSpec> NewSources; // of a new heat rift
+    bool RiftWasDropped;
+    bool IsThere;
+};
+
 // Serializable CPU-side simulation state.
 struct HostRunState
 {
@@ -32,6 +49,8 @@ struct HostRunState
     double StartVolumeKm3;   // Preserved across order refinement where start noise would differ.
     std::vector<double> DesertMy;
     double DesertUntilMy;
+    VolcanoState Volcanic;
+    SurfaceResult Pending;
 };
 
 /** Hashes start-defining scene inputs so checkpoints reject mismatched start configurations. */

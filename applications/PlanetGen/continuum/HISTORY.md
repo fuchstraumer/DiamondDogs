@@ -20,6 +20,14 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
 | C-MANTLE-07 | Trait | Tuned | Voronoi per-edge belts (70% share) vs. all-edge "cubes in a bowl" and removed seeds | `--voronoi-belt-share`, `SphereContinents.cpp` |
 | C-MANTLE-08 | Mantle | Replaced | One lava height limit made flat blocks with walls → limit from rock strength and gravity, falling to the footprint edge; frequency dial | `k_LavaStrengthPa`, `--hotspot-frequency`, C17 |
 | C-MANTLE-09 | Rock | Added | One density and one flow viscosity for all crust → basaltic share per craton from the seed sets height, spreading and flow | `Sphere.Mafic`, `--province-spread`, `--rock-density-contrast`, `--rock-flow-contrast`, C18 |
+| C-MANTLE-10 | Mantle | Replaced | Flood basalts were ovals of one size on flat land → six flows from cracks along weak crust, many sizes | `SphereLava.cpp`, `FloodLavaTest` |
+| C-MANTLE-11 | Rifts | Default 1 | Rift ends open slower than the middle, so seas are ovals → two stiff plates about one pole; better at two sites, worse at one | `--rift-plates`, `SpeedOfPlates` |
+| C-MANTLE-12 | Rifts | Default 0.25 | Rifts started in stiff crust and stayed 1,000 km stubs → heat is weighed against stiffness; 18 of 19 rifts open, was 12 of 19 | `--rift-weak-start`, `MeanLandStiffness` |
+| C-MANTLE-13 | Rifts | Default 0.9 | A weak crack along a new rift: hardly changes the coast; strings stay | `--rift-crack`, `CrackAt` |
+| C-MANTLE-14 | Trait | Trial, off | Weak belts are soft from end to end → welded gaps along them; alone no change beyond chance, with wandering and uneven belts a few more separate ridges | `--voronoi-belt-gaps`, `FindBeltStrength`, `BeltGapTest` |
+| C-MANTLE-15 | Drive | Measured | Our surface moves at a third of the speed of Earth's plates, in smaller patterns with less sideways motion; more speed alone gives three times too much high land, an uneven drive gives more and shorter pieces | `--drive-speed`, `--drive-strength-jitter`, `--drive-segment-deg`, `--drive-wave-my` |
+| C-MANTLE-16 | Drive | Trial, off | A continent takes part of the drive as one stiff plate, so that a fast mantle carries and does not crush it; stiffer crust does the same with settings of today | `--plate-drift`, `SpherePlateDrift.cpp`, `--argand`, `--trait-span`, `PlateDriftTest` |
+| C-MANTLE-17 | Controls | Added | Sixty-eight settings → five controls (Land, Relief, Patchwork, Volcanoes, Dryness) round the earthlike recipe; Relief is river wear alone; the number of lava floods deals a new map, so Volcanoes sets their size | `SphereControls.cpp`, `Controls`, `--river-wear`, `--lip-scale`, `ControlsTests` |
 | C-ROCK-01 | Rock | Trial, off | Granite makes its own heat → thick granitic crust stays warm and its highlands get smoother | `--rock-heat-contrast`, `UpdateEdotCS`, C15 |
 | C-ROCK-02 | Rock | Trial, off | Deep basalt turns heavy: weight alone gave 426 km of crust, so the root breaks off and sinks; lava mountains shrink | `--deep-basalt-contrast`, `ForearcSinkCS`, C18, C19 |
 | C-ROCK-03 | Rock | Fixed | Sediment took the rock under it, so basins on basalt turned into heavy plugs 360 to 2,300 km thick at orders 8 and 9 → sediment is like the rock under it, at most average | `DenudeDepositCS`, `ForearcSinkCS`, C20 |
@@ -30,8 +38,16 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
 | C-SURF-05 | Sea Level | Replaced | Three superseded sea-level laws before exact constant water volume; 60 My seafloor init | `SolveSeaLevelForWaterVolume` |
 | C-SURF-06 | Timeline | Fixed | 1 My `SlowProcesses` cadence left fill knobs on moving crust (3.5 → 0.07/Mkm² at 0.2 My); decoupled `SavedFrame` | `Timeline.hpp`, `k_SurfaceUpdateMy`, C10 |
 | C-SURF-07 | Denudation | Measured | River law with steepness power 2 asks for about half of the `0.85/My` wear factor | `WearStepCS`, `--wear` |
-| C-SURF-08 | Denudation | Trial, off | Flat old plateaus never wore down → ground wears with its height above its river: old high ground falls by 73 to 94 % on four planets at 0.5, ranges get narrower, but land shrinks | `--river-wear`, `SolveRivers`, `WearStepCS` |
+| C-SURF-08 | Denudation | Default 0.25 | Flat old plateaus never wore down → ground wears with its height above its river: old high ground falls by 73 to 94 % on four planets at 0.5, ranges get narrower, but land shrinks | `--river-wear`, `SolveRivers`, `WearStepCS` |
 | C-SURF-09 | Basins | Replaced | Two floods with `std::priority_queue` (about 100 ms at o8) → one flood with sorted land and a bit per cell, SIMD loops round it (13 ms), same bits | `FloodLand`, `LandFlood`, `SolveDepressions` |
+| C-SURF-10 | Rivers | Default 0.25 | No river cut its own bed, so high basins had no way out → large rivers cut valleys, eight ways to flow, rivers wander; basins drain, branching valleys at order 7 | `--river-valleys`, `ValleyCutKmPerMy`, `SeenSteepness`, `FlowWays`, `CellRing` |
+| C-SURF-11 | Shelves | Measured | Shelves off quiet coasts are as wide as on Earth, off active coasts about twice as wide; the crust lost at the trench is not the lever, margin mud makes a third of the drowned crust | `k_DenudeMarginShare`, `k_ArcReturnRatio`, `ForearcSinkCS` |
+| C-SURF-12 | Waves | Trial, off | Dead arcs and narrow land persisted 0.2 km above the sea → waves cut coasts to 0.15 km below it, faster in weak rock | `--wave-wear`, `--wave-rock`, `SphereWaves.cpp`, C23, C24 |
+| C-SURF-13 | Mud | Fixed | Beside a low sea there was no room for mud, so all worn rock left the crust → it settles on the thin crust at the foot of the coast; a planet with 0.45 oceans loses 17 % of its crust, was 27 | `DenudeFootRoom`, `WearStepCS`, `DenudeDepositCS`, C28 |
+| C-SURF-14 | Rain | In the earthlike recipe | Nearly dry planets got full rain and lost their continents → wear by water goes with the share of the planet under water; a coarse climate can replace the one number | `--rain-from-sea`, `SphereRain.cpp`, `RainField`, `k_RainOrder`, C29 |
+| C-SURF-15 | Denudation | Fixed | 0 / 0 in the rock mix of dry sea floor without crust → no crust, no mix | `DenudeSinkCS`, `DenudeDepositCS`, C33 |
+| C-ARC-01 | Volcanoes | Trial, off | Arcs were smooth 155 km ridges and hotspots wide blobs → persistent volcano list, 85% of arc lava in volcanoes, shield-shaped islands | `--arc-groups`, `--hotspot-groups`, `SphereVolcanoes.cpp`, C21 |
+| C-ARC-02 | Volcanoes | Fixed | Every hotspot also erupted at its antipode, doubling hotspot lava | `IslandShapeU`, `MantleDepositCS`, C22 |
 | C-MARK-01 | Markers | Fixed | `peak_damage` read `T*D` as `D` (35× too high); atomic slot order broke run-to-run determinism | `OrderTiedMarkersByContent`, `Sphere.Damage` |
 | C-MARK-02 | Markers | Verified | `worn_km`, `cold_strain`, `rock_uplift`, `land_my` accuracy checks; terrane curved borders & welding counts | `SeedTerraneIds`, `WeldSmallTerranes`, C11 |
 | C-CKPT-01 | Checkpoints | Verified | Zero-each-block sensitivity audit, o8 bit-exact resume (34 fields × 90 frames), o8→o9 refinement metrics | `SphereCheckpoint.hpp`, `SphereRefine.hpp`, C12, C13 |
@@ -44,6 +60,18 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
 | C-MG-06 | Perf | Reverted | GPU-side `RunIf` stopping trial added +14% to +72% overhead; host round-trip measured at ~0.94 ms | `RunIf`, `vkQueueSubmit` |
 | C-MG-07 | Solver | Fixed | Stale setup (rebuilding every 2 steps) diverged immediately (correction 2e12) | `SphereMgSetup.cpp` |
 | C-MG-08 | Bindings | Verified | `BindByName` migration (255 → 87 explicit binds) verified bit-exact on o6 30 My | `Bindings.slang`, `SphereGraph.cpp`, `--loom-diagnostics` |
+| C-MG-09 | Multigrid | Fixed | Two-step Chebyshev strengths 1.1 / 2.4 for the l1 smoother: 25 to 33% fewer iterations | `k_GalSweepOmegas`, `GalSweepCS` |
+| C-MG-10 | Multigrid | Measured | Prototypes: GMRES(16) needs 18% fewer V-cycles on usual steps and half on hard ones; a symmetric finite element matrix saves none | `gmres_proto.py`, `fe_proto.py` |
+| C-ARC-03 | Arcs | Default 0.3 | Seas behind arcs were shallow → weight of the sinking plate against mantle drag pulls the trench and splits the margin | `--slab-pull`, `Sphere.Slab`, `SlabStepCS`, C25 |
+| C-ARC-04 | Sea floor | Replaced | Ridge crests were flat lobes up to 860 km wide → a ridge opens on its line, new floor fills the room | `Sphere.FloorFlow`, `RidgeOnItsLine`, `OceanStepCS`, C26 |
+| C-ARC-05 | Trenches | Fixed | On planets with a low sea, worn land under 20 km of crust got trenches far from any sea → a plate sinks only at ground under the sea | `IsSeaFloor`, `OceanStepCS`, `SlabStepCS`, C27 |
+| C-MG-11 | Multigrid | Fixed | BiCGStab → flexible GMRES(16) with a check of the true residual, and `float2` vectors in the V-cycle: 22 to 27% fewer V-cycles, hardest solves 44–50 → 31–32 | `SphereMgGmres.cpp`, `Gmres.slang`, `MgXMid` |
+| C-MG-12 | Solver | Fixed in part | Tiny stiff islands get a negative own block on coarse levels, and the smoother divides by almost zero → such rows take their row sums alone; 0 of 100 seeds fail, was 1. A few slow solves still stop | `GalSmoothInvCS`, `k_GalMinSmoothShare`, `--start-craton-isolation`, `k_GmresSize` |
+| C-MG-13 | Solver | Trial | The edge form of the sheet makes energy at some coasts: false speeds of 4,000 km/My, dry planets stop → symmetric elements round the cell corners, and an energy meter at every step | `--sheet=corners`, `Corner.slang`, `solver_steps.csv`, C30, C31, C32 |
+| C-PERF-01 | Perf | Measured | GPU idle 29% of an order 8 run: CPU work in `SlowProcesses` runs alone (76 ms every 2.3 steps) | `SphereRunner.cpp`, `SlowProcesses` |
+| C-PERF-02 | Perf | Fixed | Bending and crust flow read edge tables from DRAM → `CellNbrs`, idle cells skipped, first V-cycle sweep without matrix: 122 → 90 ms/step | `FlexureStepCS`, `ChannelStepCS`, `GalFirstSweepCS`, `BicgUpdateXRDot2CS` |
+| C-PERF-03 | Perf | Fixed | CPU work of `SlowProcesses` on a side thread, applied one update later: 91 → 56 ms/step | `SphereSurfaceUpdate.cpp`, `SideThread`, `--surface-delay` |
+| C-PERF-04 | Perf | Fixed | Side thread was the limit (85 ms per update) → one gather per flooded cell, one ocean search, sea level by Newton's method: 42 → 31 ms/step | `FloodLand`, `findConnectedOcean`, `SeaBedBelow` |
 
 ---
 
@@ -81,7 +109,7 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
 - **Notes:** Response is non-monotonic (confirmed in 1D prototype at 50 km and 25 km cells). All values converged (`pt_max 30`).
 
 ### [C-RHEO-05] Freezing Lower-Crust Flow (`Replaced` · 2026-12-27)
-- **Symbols / Files:** `ChannelFluxCS`, `ChannelApplyCS`, `UpdateEdotCS`, `Sphere.CrustHeat`, `--channel-scale`
+- **Symbols / Files:** `ChannelStepCS` (before C-PERF-02 `ChannelFluxCS`, `ChannelApplyCS`), `UpdateEdotCS`, `Sphere.CrustHeat`, `--channel-scale`
 - **Symptom:** The hot layer existed forever in all crust over 35 km. It moved `3,650 km²/My`, so every range spread over about 1,200 km in 100 My and became a broad dome.
 - **Fix:** The layer cools by conduction with the square of the crust thickness, and only recent thickening keeps it hot. No new dial. Checkpoints went to version 4.
 - **Evidence (o6, whole runs):**
@@ -159,6 +187,111 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
 - **Cost:** Basalt islands float lower. Volcanic chains 9.7 -> 6.9 % land (noise 8.8 to 9.7); half the density contrast gives 7.3.
 - **Noise floor:** A nudge of `--argand` by 2e-6 moves 1 % of the crust by over 1 km after 20 My, and land on Two Shores between 24.5 and 29.9 % after 445 My. With all three dials at 0 the program differs from the old one by the same amount, not bit for bit.
 - **Tests C5 and C17** run with all rock alike, because they test one other law each. With provinces C5 gave 4.6 times (target 5) and C17 0.15 (target below 0.15).
+
+### [C-MANTLE-10] Flood Basalts from Cracks (`Replaced` · 2026-12-30)
+- **Symptom:** On uneven ground lava took the shape of the land; on flat ground only the start shape was left, a circle bent by three sines. All provinces had about one size (median 3.7 M km2).
+- **Real ones on our cells (Johansson 2018 and Whittaker 2015 outlines, EarthByte; what erosion left):** Columbia River 0.17 M km2, roundness ($4\pi A/P^2$) 0.34; Deccan 0.52, 0.21; Ethiopia 0.58, 0.14; Parana 0.68, 0.14; Siberia 0.64, 0.18.
+- **Offline (`tools/lava_try.py`):** at the old volume (6.4 M km3) no vent rule helps, the lava buries everything. At a fifth of it, 24 flows on smooth ground are rounder than before (0.7); 6 flows on rough ground are not (0.2 to 0.5).
+- **First build:** slope 1.5 m per km and weak roughness gave discs of 8 M km2 (0.70). Slope 3, roughness doubled, and one volume for rifts and traps (rifts had 11 M km3) fixed it.
+- **Order 7, four planets, before / after:** median area 3.7 / 0.9 M km2; roundness at the same flat sites 0.60 / 0.38, 0.57 / 0.31. Land 33.0 / 33.1, 22.2 / 21.6, 11.6 / 11.5, 23.3 / 23.2 %.
+- **Limits:** less lava in total (about a third per eruption). Small provinces on flat ground are only a few cells wide and stay roundish.
+- **Tests:** `FloodLavaTest` (volume, mountains, no disc, next order, sizes).
+
+### [C-MANTLE-11] Rifts That Push Two Stiff Plates (`Default 1` · 2026-12-30)
+- **Symptom:** Rift seas are ovals, and rifts leave thin strings of land.
+- **Cause, from the kernel alone:** the push away from each point of the line opens the ends of a 5,500 km rift at 60 to 75 % of the speed of its middle. Two plates about one pole: 90 to 100 %.
+- **Order 7, four planets, dial 0 / 1:** Long Coasts 127 My: straight matching coasts in place of a round one and a horn. Rifted Plateau 196 My: one string less. Rifted Plateau 86 My: the coast gets rounder, cause not known. Whole planets change little: crust in strings under 300 km wide 2.6 / 2.6, 3.7 / 3.9, 19.6 / 19.4, 5.6 / 5.8 %; land -0.4 to +1.6 points.
+- **Not touched by it:** 8 of 14 rifts on two of the planets start in stiff crust (0.85), stay 1,000 km long and do not open.
+- **Checks:** dial 0 = old bits; resume bit for bit. No physics test yet. Checkpoint version 7 (two more fields per mantle source).
+
+### [C-MANTLE-12] Rifts That Start in Weak Crust (`Default 0.25` · 2026-12-30)
+- **Symptom:** The hottest coarse cell always won. Many rifts started in a craton (stiffness 0.85), stopped after 500 km on each side, did not open, and blocked the next one for 55 My.
+- **Law:** a rift starts where heat minus dial times the mean stiffness of the coarse cell is highest, once that passes `--heat-threshold`.
+- **Order 7, four planets, `--rift-plates=1`, dial 0 / 0.25 / 0.5:** rifts that open a sea 12 of 19 / 18 of 19 / 22 of 24 (sea gains 15 % of the 1,000 km around the start in 100 My); shorter than 2,000 km 9 / 4 / 9. At 0.5 the first rift comes at 26 to 33 My as a 600 km cut: too early. At 0.25 the first comes at 50 to 70 My, was 80 to 130.
+- **Cost at 0.25:** land over 3 km falls on Long Coasts (2.1 to 1.5 %) and Volcanic Chains (1.9 to 1.3 %), Inland Sea 4.4 to 3.5 %; Rifted Plateau is the same. One history each, so part of this is chance.
+- **Checks:** dial 0 = old bits. No physics test yet. From order 5 on; at order 4 the dial does nothing.
+
+### [C-MANTLE-13] A Weak Crack Along a New Rift (`Default 0.9` · 2026-12-30)
+- **Idea:** crust snaps along a line that is weak from the start, so thin strings do not form. In the first 1 My of a rift, crust within 75 km of its line gets damage D = dial. 0.9 stays past full weakening (0.45) for the 40 My that the push needs to grow.
+- **Order 7, `--rift-plates=1`, dial 0 / 0.9:** the same rifts give nearly the same coasts. Inland Sea 137 My breaks through to the ocean, was a closed sea. Strings 2.6 / 2.8, 3.9 / 3.7, 19.4 / 19.8, 5.8 / 5.9 % of the crust. Craton stubs stay shut. The crack is there: cells with D over 0.45 go from 0 to 80, 7 to 176 and 60 to 235.
+- **Why little (guess):** those rifts run through weak crust already, so the damage from stretching finds the line without help.
+- **With C-MANTLE-12 at 0.25:** 19 of 19 rifts open.
+- **Default for all three cards (the author, 2026-12-30):** by eye on 8 earthlike seeds at order 7; a continent shaped like a ring opens, and the rifts do not look alike. Mean of 8 seeds, before / after: land 29.8 / 29.9 %, pieces over 1 % of the planet 4.2 / 4.2, inland ground over 1.5 km 22 / 19 %. The crack alone changes no mean beyond chance. 27 of 27 physics tests with the new defaults. **Undo:** the three dials at 0.
+- **Checks for both cards:** both dials 0 = old bits; resume bit for bit with both on; 0 of 16 nudges fail to 80 My; at most 32 V-cycles, CFL at most 0.32; 26 of 26 physics tests with the dials off; no validation messages. Checkpoint version 8, mantle source stride 8.
+
+### [C-MANTLE-14] Welded Gaps in the Weak Belts (`Trial, off by default` · 2026-12-30)
+- **Symbols / Files:** `--voronoi-belt-gaps` (share of the belts' length, 0 = off), `FindBeltStrength`, `k_BeltGapsPerCraton`, `k_BeltGapRamp`, `test_belt_gaps.cpp`
+- **Idea (the author):** mountains form long streamers; let them start and stop. In a gap, a belt is as stiff as its cratons.
+- **Order 7, 6 seeds, 40 blocks, belts 560 km, share 0.4:** ridge = land 0.6 km above the mean within about 400 km. Wandering = `--start-warp-amp=0.6` (0.25 without).
+
+  | | Plain | Wandering | Gaps 0.4 | Both | Both + `--voronoi-belt-spread=2.5` | ETOPO1 |
+  |---|---|---|---|---|---|---|
+  | Mean ridge length (km) | 2145 | 2358 | 2051 | 1919 | 2306 | 3012 |
+  | Number of ridges | 63 | 63 | 62 | 62 | 67 | 75 |
+
+- **Reading:** single ridges are not longer than on Earth. Only the last version differs from plain by more than chance: more ridges (6, 5 and 5 of 6 seeds at cuts of 0.4, 0.6 and 0.8 km). At single places wandering splits one tube into offset pieces (seed 7177).
+- **Trap:** a cut at a fixed height (1.5 km) joins all ridges on one plateau into one range of 9,000 km, and shows no difference between versions. Only 13 to 22 % of those long ranges is soft crust: they are collisions of cratons, which belts do not steer.
+- **Checks:** dial 0 = old bits (37 fields); 52 unit tests; 27 of 27 physics tests. Not done: MSVC, order 8. **Undo:** the dial at 0.
+
+### [C-MANTLE-15] Our Drive Against the Plate Motion of Earth (`Measured` · 2026-12-30)
+- **Method:** surface velocity on 3,072 cells, net rotation removed. Earth: plate models of EarthByte, Merdith et al. 2021 (0 to 450 Ma) and Müller et al. 2019 (0 to 250 Ma). Before about 200 Ma the ocean plates of such models are mostly inferred. Ours: earthlike recipe, order 7, 6 seeds. Tools `earth_plates.py`, `plate_motion.py`, `drive_runs.py`.
+
+  | | Earth 0-450 | Earth 0-250 | Ours | Speed 1.8 | Speed 1.8, waves 100 My |
+  |---|---|---|---|---|---|
+  | Speed, all / continents (km/My) | 65 / 38 | 60 / 31 to 33 | 19 / 14 | 43 / 25 | 43 / 28 |
+  | Swing of the speed in time (%) | 26 | 20 | 9 to 15 | 11 | 10 |
+  | Share of motion in degrees 1 and 2 (%) | 59 | 63 | 50 | 47 | 47 |
+  | Toroidal share (%) | 28 | 19 to 22 | 7 to 12 | 7 | 8 |
+  | Time until half like itself (My) | 30 | 50 to 59 | 78 | 79 | 58 |
+
+- **Runs (6 seeds, seams of C-MANTLE-14 all on):**
+
+  | | Today (0.8, 200 My) | Uneven | Waves 110 | 16 cells | Speed 1.8 | Speed 1.8, waves 100 | Earth |
+  |---|---|---|---|---|---|---|---|
+  | Land over 2 km (%) | 8.4 | 11.3 | | | 30.3 | 30.0 | 10.4 |
+  | Highest (km) | 5.6 | 6.7 | | | 7.8 | 7.8 | 5.6 |
+  | Ridges (0.6 km cut) | 67 | 78 | 59 | 66 | 112 | 117 | 75 |
+  | Largest piece (% of land) | 61 | 74 | | | 75 | 77 | 54 |
+
+  Uneven = `--drive-strength-jitter=0.9 --drive-segment-deg=8 --drive-bend=0.4 --drive-time-jitter=0.8`; more ridges on 6 of 6 seeds; it also makes the flow 27 % faster.
+- **Reading:** twice the speed squeezes the continents three times as fast (0.09 to 0.25 % per My). Our drive only pushes together and apart under the continents. On Earth much of the motion carries continents along whole, and the sea floor takes up the closing. So speed needs a drift part of the drive, not a higher dial.
+
+### [C-MANTLE-16] Plate Drift (`Trial, off by default` · 2026-12-30)
+- **Symbols / Files:** `--plate-drift` (0 = off), `SolvePlateTurns`, `EvaluateCellFlow`, `Sphere.PlateTurn`, `MantleDriveCS`, `test_plate_drift.cpp`
+- **Law:** every slow update the CPU fits one rotation to the drive under each continent (least squares on order 4, spread through crust over 20 km thick by the reach of stiff crust). The drive on land is the mix `(1 - F) x drive + F x rotation`. The push of heat rifts is left out of the fit and stays whole.
+- **Order 7, 6 seeds, seams of C-MANTLE-14 all on.** Fast = speed 1.8, waves 100 My. Stiff = `--argand=0.25 --trait-span=4`. Uneven as in C-MANTLE-15.
+
+  | | Today | Fast | Fast, stiff | Fast, uneven, stiff | Fast, uneven, drift 0.8 | Earth |
+  |---|---|---|---|---|---|---|
+  | Land over 2 km (%) | 8.4 | 30.0 | 10.0 | 15.9 | 16.5 | 10.4 |
+  | Highest (km) | 5.6 | 7.8 | 6.6 | 6.9 | 6.1 | 5.6 |
+  | Ridges (0.6 km cut) | 67 | 117 | 96 | | 100 | 75 |
+  | Largest piece (% of land) | 61 | 77 | 78 | 84 | 91 | 54 |
+  | Speed of continents (km/My) | 14 | 28 | 25 | | 30 | 31 to 38 |
+  | Steps x V-cycles, of today | 1 | | 2.3 | 2.9 | 2.2 | |
+
+- **Reading:** drift works, but stiffer crust gives the same for the same mantle, without new code. Faster rifts (`--rift-speed=75`) part the one large continent little: 84 to 78 % (stiff), 91 to 84 % (drift), inside the spread of the seeds. With fast and stiff the largest piece rises and falls on 3 of 6 seeds (for example 71, 40, 86 %).
+- **Checks:** dial 0 = old bits (37 fields); 55 unit tests; 27 of 27 physics tests with the dial off; V-cycles at most 64 of 400. Not done: resume with the dial on, MSVC, order 8.
+- **Undo:** the dial at 0. To remove it: the two files, their test, and every line with `PlateDrift` or `PlateTurn`.
+
+### [C-MANTLE-17] Five Controls (`Added` · 2026-12-30, Dryness 2026-12-31)
+- **Symbols / Files:** `SphereControls.cpp` (`ApplyControls`, `WriteEarthlikeRecipe`), `Controls` in the planet file, `worlds/earthlike.json`, `test_controls.cpp`; tools `control_ends2.py`, `control_proof.py`, `control_bits.py`
+- **Order 7, 445 My, seeds 606, 55055 and 7177** (0 / 0.5 / 1; the middle is the same planet for all):
+
+  | | Land | Relief | Patchwork | Volcanoes |
+  |---|---|---|---|---|
+  | Land (%) | 21 / 34 / 49 | 28 / 34 / 35 | 32 / 34 / 32 | 35 / 34 / 34 |
+  | Land over 2 km (%) | 10 / 12 / 16 | 3 / 12 / 22 | 5 / 12 / 13 | 9 / 12 / 17 |
+  | Highest (km) | 5.6 / 6.6 / 7.9 | 4.2 / 6.6 / 8.0 | 5.4 / 6.6 / 6.8 | 6.2 / 6.6 / 6.9 |
+  | Crust under the sea (%) | 18 / 17 / 18 | 31 / 17 / 13 | 27 / 17 / 18 | 11 / 17 / 26 |
+  | Volcanic crust (km) | 1.9 / 2.1 / 1.8 | 2.0 / 2.1 / 2.1 | 1.9 / 2.1 / 2.1 | 0.9 / 2.1 / 4.5 |
+  | Volcanic islands | 18 / 17 / 15 | 26 / 17 / 15 | 21 / 17 / 18 | 8 / 17 / 33 |
+
+- **Relief:** mantle speed 0.8 to 1.2 at the low end moved the land share and the number of pieces too; river wear alone does not.
+- **Volcanoes, first try:** 0, 2 or 5 floods per wave. `BuildConvectionCells` draws the floods and the mantle cells from one stream, so another number of floods gave another planet.
+- **Patchwork:** 12 blocks stop the solver on seed 606 (C-MG-12), so the low end is 16.
+- **Dryness:** 2, 1 and 1/7 times the water of `Land` (1.4, 0.7, 0.1 oceans at `Land` 0.5). Order 7, 0 / 0.25 / 0.5 / 0.75 / 1 (`--sheet=corners`): planet under water 87 / 74 / 65 / 46 / 30 %, continent above the sea 14 / 26 / 35 / 36 / 24 %, crust lost -5 / -1 / 6 / 22 / 30 %, highest 5.3 / 6.2 / 6.7 / 8.6 / 10.1 km. With `--sheet=sides` the end 1 can stop (C-MG-13).
+- **Bits:** no controls = as before, and every control at 0.5 = the earthlike recipe as flags (37 fields, order 6, 60 My).
 
 ### [C-ROCK-01] Radioactive Heat of Granite (`Trial, off by default` · 2026-12-27)
 - **Symbols / Files:** `UpdateEdotCS`, `RockHeatPerKm`, `k_GraniteOverBasaltHeatWPerM3`, `k_HeatShareFromBelow`, `--rock-heat-contrast`, C15
@@ -275,9 +408,76 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
 - **Why a bit per cell works:** a cell that starts to wait is always higher than the one that reached it. So the queue is a scan forward over the land in order of height.
 - **Result, whole code (`real_bench.cpp`), ms:** basins 21 to 34 and rivers 67 to 76 -> flood 8 to 11, basins 0.4 to 0.7, rivers 2.5 to 4.8. Height field (SIMD) 2.0 -> 1.0.
 - **Same bits:** height, depth, fill target and basin count on the six surfaces; and six whole planets at o6 with river wear off, 37 channels x 31 frames (`tools/basins_same.py`). `MaxDepthKm` in the summary is now a float (off by 1e-7 km). River wear with overflowing basins changes by up to 0.02 km per My, because water takes another way through a filled basin.
-- **Who waits (o8, 15 My of Rifted plateau from 430 My, temporary stopwatches, two runs):** 20.3 s: solver 11.9, slow update 6.8 (76 updates of 89 ms: 45 for readbacks, 43 for CPU work), rest 1.6. The GPU is idle for nearly all of the slow update. GPU timers count 9.0 s of work, from 75 % of the submissions. Each readback waits on its own; one shared copy for all is the next step, no threads needed.
+- **Who waits (o8, 15 My of Rifted plateau from 430 My, temporary stopwatches, two runs):** 20.3 s: solver 11.9, slow update 6.8 (76 updates of 89 ms: 45 for readbacks, 43 for CPU work), rest 1.6. **CORRECTED:** the GPU works in the 45 ms. One shared readback for all fields was built, measured and taken out: 20.4 and 20.0 s against 20.5 and 20.1. The first copy ends after 41 ms and the other eight within 1.6 ms, so the wait is GPU work before the copies (likely the plate bending). The GPU is idle for the 43 ms of CPU work, about 3 s of 20.
 - **Left as they are:** sea level (11 ms) and the mean of the dynamic topography: another order of the sums would change bits of the planet.
 - **Undo:** take `SphereSurface.cpp`, `SphereRivers.*` and the calls in `SphereRunner.cpp` from before 2026-12-28, 11:09.
+
+---
+
+### [C-SURF-10] Rivers That Cut Valleys (`Default 0.25` · 2026-12-28)
+- **Defaults (the author, 2026-12-28):** `--river-wear=0.25 --river-valleys=0.25 --wear=0.25 --argand=0.6`; before: 0, 0, 0.5, 0.45. Tectonics 20/20 and unit tests 35/35 after C5 got its rivers switched off: it checks that slope wear spares flat land, and rivers wear flat land on purpose (with rivers: 1.6 times as much on steep land, without: 7.6). Undo: the four old numbers in `DefaultRunOptions`.
+- **Symbols / Files:** `--river-valleys`, `ValleyCutKmPerMy`, `FindReceivers`, `SeenSteepness`, `FlowWays`, `SphereMeshData::CellRing`, `test_rivers.cpp`, `test_flood.cpp`, `tools/valleys_measure.py`
+- **The author's wish:** water that overflows should wear a path out of a high basin, and small valleys should unite into broad ones.
+- **Law:** README, "Valleys". The width follows the drained land (her point); 1 km at 100,000 km² is a guess.
+- **Trap 1:** with a flood over 4 sides, a valley that runs over corners became a chain of closed basins, which the planet then protects and fills. With rivers on, flood and basins use 8 neighbours. Rivers off keeps 4 and the same bits (six planets at o6, 37 channels x 31 frames).
+- **Trap 2:** the root of the implicit cut lost its digits for small rivers (factor 2.4 wrong). Stable form now.
+- **Order 6, six planets (river wear 0.25 on; mean of two runs, valleys 0.25; one run, valleys 1):** old high ground, M km², off / wear / valleys 0.25 / 1: Rifted plateau 5.5 / 3.8 / 2.7 / 1.5; Inland sea 18.4 / 9.2 / 6.7 / 3.3; Long coasts 5.3 / 3.0 / 2.2 / 1.1; Volcanic chains 1.4 / 1.4 / 1.4 / 1.3; Broken Shield 3.3 / 0.1 / 0.1 / 0.1; Restless 20.9 / 6.7 / 4.1 / 2.5. Land goes down by 0 to 5 points of %, most of it from river wear. Pits over all eight neighbours: 0 to 8 per 10,000 land cells, as before.
+- **Order 7, Rifted plateau, whole run:** branching valleys on the high ground, clear at 1, weak at 0.25 (`runs/valleys7/maps.png`). 130 s off, 136 on (three at a time).
+- **Checks (final program):** tectonics 20/20; with valleys on a checkpoint goes on bit for bit and the ledger closes to 2e-7 (`tools/valleys_resume.py`). Three tests fail when the cut, the width or the corners are taken out.
+- **Changed meaning:** `--river-closed-depth-km=0` now means that all basins overflow (before: all closed).
+- **Straight valleys (the author saw them, order 7):** on even ramps the valleys ran straight along the grid. The evener the ground, the straighter: 12 % of the valley cells on uneven ground, 28 % on even ground (`tools/straight.py`: the next three steps go the same way).
+  - Tried on a ramp in the unit test, share of straight river cells after 20 and 80 My: steepest of eight 52 / 51 %; odds that follow the true slope (Fairfield and Leymarie 1991, from memory) 35 / 39; the same with rock that cuts 2 times faster or slower 53 / 43, 8 times 31 / 24; bumps of 50 m in the ground 8 / 7; **bumps that only the river sees 10 / 10 (chosen)**.
+  - Why: all neighbours of a cell see the same low place, so their water meets there. Rock that differs only changes how fast each cell sinks.
+  - Built: `SeenSteepness`, `k_RiverWander` 0.6: to a river, a cell looks up to 60 % steeper or flatter than its mean height says. Water still goes only to cells that are lower. It replaces the true-slope odds (`PickWay`), so the mean direction on an even slope is off by up to 11 degrees (22 with the plain steepest way).
+  - Order 7: straight cells 20 -> 11 % at 0.25, 19 -> 11 % at 1 (`runs/valleys7c/ways.png`).
+  - **Low places move with the crust (her idea, 2026-12-28):** each marker carries one bit, low or high ground, given at random when it is made. The share of low markers in a cell replaces the fixed number per cell. The bit comes from `peak_extension` (15 bits now, steps of 1/4096); the share goes to the CPU in the free fourth value of `RockTimes`. **Checkpoints v6: older ones do not load.**
+  - Order 7, 40 to 150 My, one run each (`tools/stay.py`): valley cells whose crust had a valley within one cell before: 96 % after 3 My both ways, 89 (grid) and 90 % (markers) after 6, 73 and 77 % after 12; by chance 17 to 18. A small gain: a valley is cut into the crust, so it moves with it anyway. Land moves 8 to 12 km per My. Straight cells 12 %, 11 with the grid.
+  - Rivers off: same bits on six planets but for `peak_extension`.
+- **Order 8, Rifted plateau, whole runs (`runs/lowbit8`, picture `roi_445.png`):** about 1,040 s at two at a time. Straight cells 18 % at strength 1 (24 before the wandering), so the grid still shows more than at order 7. No single pits.
+- **What the erosion makes of it (`tools/plateau_chain.py`, climate of each planet, pictures `runs/plateau/sheet_0.png`, `sheet_1.png`):** the same triangular plateau on three planets. Without planet valleys the rivers only cut the edges; with them the erosion takes over trunk valleys with side valleys across the plateau, after 0.66 My already. 5 km level:
+
+    rivers off    0.66 My: height 2338 -> 2326 m, worn 89 m per My, within 25 km of a large river 15 %, river cells 899
+    rivers off    1.99 My: height 2338 -> 2314 m, worn 77 m per My, within 25 km of a large river 19 %, river cells 1050
+    valleys 0.25  0.66 My: height 1567 -> 1556 m, worn 56 m per My, within 25 km of a large river 19 %, river cells 1445
+    valleys 0.25  1.99 My: height 1567 -> 1545 m, worn 65 m per My, within 25 km of a large river 21 %, river cells 1429
+    valleys 1     0.66 My: height 932 -> 926 m, worn 32 m per My, within 25 km of a large river 20 %, river cells 1167
+    valleys 1     1.99 My: height 932 -> 919 m, worn 38 m per My, within 25 km of a large river 20 %, river cells 1154
+
+- **Limit:** the erosion chain cannot run shorter than 0.65 My, because every finer level replays that long.
+- **Strength: 0.25 for both (the author, 2026-12-28).**
+- **The balance is out of date (her question):** `--wear=0.5 --argand=0.45` (C-SURF-01) was set on 2026-12-25 without rivers. The slope wear was fitted to our whole erosion, rivers included, so with rivers on part of the wear counts twice. Order 6, mean of six planets, one run each (`runs/balance`, `tools/balance.py`):
+
+  | | Land % | Mean height km | Old / active ground over 2 km, M km² | High land km | Crust, M km³ |
+  |---|---|---|---|---|---|
+  | Rivers off | 21.6 | 0.98 | 9.1 / 4.6 | 4.1 | 7,864 |
+  | Rivers and valleys 0.25 | 19.5 | 0.73 | 2.2 / 4.0 | 3.6 | 7,554 |
+  | + Argand 0.6 | 20.2 | 0.81 | 3.9 / 4.4 | 3.6 | 7,509 |
+  | + Argand 0.8 | 21.1 | 0.89 | 4.7 / 5.1 | 3.6 | 7,478 |
+  | + slope wear 0.25 | 20.7 | 0.84 | 3.7 / 5.2 | 3.8 | 7,662 |
+  | + Argand 0.6, slope wear 0.25 | 21.3 | 0.89 | 4.0 / 5.8 | 3.8 | 7,645 |
+- **Time between two updates (order 8, new balance, 387 My to the end, mean of the last 4 frames, `tools/surface_step.py`):** the river pass is close to settled at 0.2 My. The erosion is not (erosion E-LAKE-08), though both skip ground under water.
+
+  | Update every | Long Coasts: river height / valley depth, m | Rifted Plateau |
+  |---|---|---|
+  | 0.8 My | 548 / 73 | 510 / 64 |
+  | 0.4 | 532 / 82 | 472 / 70 |
+  | 0.2 (today) | 529 / 86 | 457 / 76 |
+  | 0.1 | 521 / 88 | 445 / 82 |
+
+- **Right angles and straight runs (`tools/turns.py`, 4 planets, order 8):** 2 to 3 % of the steps of a main river turn by 90 degrees; 19 to 21 % of the cells run straight for four steps, 15 to 16 % by chance. Not worth more tuning.
+- **Volcanic Chains is thin by its recipe, not by the balance:** its crust is hardly squeezed. Order 6, two runs each, last 90 My, `tools/chains_speed.py`: `--drive-speed` 0.45 (today) / 0.7 / 1.0 / 1.4 gives active high ground 0.3 / 0.5 / 1.1 / 5.1 M km² and land 10 / 12 / 13 / 13 %. At 1.0 and more the blocks join and the island chains fade. Order 8, one run each, 0.45 against 0.7: active high ground 0.19 -> 0.35 M km², mean height 0.64 -> 0.75 km, land 14.0 -> 13.9 % (no gain, unlike order 6), chains kept. **0.7 for the remake (the author, 2026-12-28).** Undo: 0.45.
+- **New balance against the old one, order 8, four planets, rivers and valleys 0.25 in all (`runs/family`, `tools/family_compare.py`, picture `runs/family/compare.png`; mean of 7 frames over the last 90 My).** Old = `--wear=0.5 --argand=0.45`, new = `--wear=0.25 --argand=0.6`, chance = new with Argand + 2e-6:
+
+  | Mean of four planets | Old | New | New, chance run |
+  |---|---|---|---|
+  | Land % | 22.2 | 24.3 | 24.3 |
+  | Mean height km | 0.81 | 0.95 | 0.88 |
+  | Old high ground M km² | 4.8 | 6.7 | 6.2 |
+  | Active high ground M km² | 4.3 | 6.1 | 4.3 |
+
+  Sure: about 2 points more land on all four planets (1.5 to 3.1), and somewhat more old high ground (0.2 to 3.8 M km²). **Not real: more active mountains.** The gain of Inland Sea (9.4 -> 16.8) was luck: the chance run gives 9.7.
+- **Open:** the defaults; valleys are one cell wide.
+- **Undo:** `--river-valleys=0`. River wear alone differs from C-SURF-08 by the eight ways.
 
 ---
 
@@ -301,7 +501,7 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
 - **Finding:** On eight regions of 5 km cells without ice, 2 to 5 My, the fitted factor fell from `1.37` to `0.72 /My` when the erosion went from the linear law (`K` 1.4e-5) to power 2 (`K` 4e-6). So the default `--wear=0.5` is now about "as in our erosion".
 - **Limit:** A first estimate. The original fit used 1.25 km cells and runs up to 22 My; that refit is still to do.
 
-### [C-SURF-08] River Wear on High Ground (`Trial, off by default` · 2026-12-28)
+### [C-SURF-08] River Wear on High Ground (`Default 0.25` · 2026-12-28)
 - **Symbols / Files:** `SphereRivers.*` (`SolveRivers`, `MakeRiverLaw`), `WearStepCS`, `Sphere.RiverWear`, `k_WearPerReliefMy`, `k_RiverSteepnessKm`, `--river-wear`, `test_rivers.cpp`, `tools/rivers_o6.py`, `rivers_measure.py`
 - **Symptom:** Broad old plateaus. On eight planets at order 8, 54 to 98 % of the ground over 2 km had not been squeezed for 150 My. Wear follows the step to the next cell, so a flat top hardly wears.
 - **Idea:** Ground wears with its height above the river under it. The river is as steep as it must be to cut as fast as that ground wears (the river law of our erosion, power 2).
@@ -325,6 +525,147 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
 - **Trial outside the program, not built (`tools/basins_notch.py`, `runs/basins/notch.png`):** basins overflow, and large rivers also cut their own cell with the river law, times the share of the cell that is valley. It cuts a deep valley into the range from that same corner. After 10 My the lowest ground there is 2.2 / 2.0 / 1.8 km for valleys of 1 / 3 / 10 km (at 100,000 km² of drained land), the mean 7.3 / 7.0 / 6.2 km from 7.8 (today's rule 7.5). 10 km is too strong. No squeeze and no fill; the widths are guesses.
 - **Open:** (a) land goes under the sea: worn rock leaves at the trenches, water stays the same; (b) every basin overflows, so a dry plateau like Tibet is not protected: needs the climate; (c) 0.15 per My is from memory (Ahnert 1970); (d) cost, before C-SURF-09: at order 8 the routing adds 64 ms of CPU to each update (a run of 15 My: 27.7 -> 34.0 s). The rest of the slow update takes about 65 ms: basins 33, sea level 11, copies of readbacks 8, ocean flood 6 (uProf, Profile build). (e) only order 6 so far.
 - **Undo:** `--river-wear=0` gives the same bits as before. To remove it: `SphereRivers.*`, `test_rivers.cpp`, `RiverWearKey` and its buffer, the two constants, the option, `RiverWearIn` in `Bindings.slang` and the `rate` line of `WearStepCS`.
+
+---
+
+### [C-SURF-11] What Makes the Shelves Wide (`Measured` · 2026-12-28)
+- **Files:** `tools/shelf_runs.py` (runs), `shelf_width.py`, `arc_shape.py`; test program `bin/shelftest` (two constants from the environment; the source was put back)
+- **Question (the author):** does the way we fake subduction make our continental shelves so wide?
+- **Order 8, five planets, coast to water 0.3 km deep, active / quiet coast:** 54 to 69 / 81 to 99 km. Earth, to the shelf edge: 31 / 88 km (Harris 2014, second hand). One cell is 25 km, so part of the 31 km is out of reach.
+- **Order 7, three planets, one change each. Active / quiet km, then crust under water (% of the planet), land %:** today 96 / 130, 13.3, 27.8; no crust lost at the trench 95 / 133, 13.7, 28.2; three times the loss 95 / 129, 12.9, 27.5; no mud on margins 88 / 106, 8.7, 24.5; sharp starting coasts 95 / 129, 13.2, 30.0; Argand 0.3 98 / 149, 17.0, 26.8; no arcs - / 118, 13.9, 26.8. One run each, so 1 to 2 points can be chance.
+- **Reading:** mud makes about a third of the drowned crust, but it holds up land too. No tested dial makes active coasts narrow. Not tested: mud that sinks at active coasts, a trench that moves away and opens a basin behind the arc.
+
+### [C-SURF-14] Rain From the Share of Sea (`In the earthlike recipe at 1, default 0` · 2026-12-30)
+- **Symptom:** with 0.1 to 0.2 oceans the continents wore away (46 to 81 % of the crust in 445 My, mud fix on). The wear had the full rain of an earthlike planet.
+- **Law:** rain = (share of the planet under water / 0.71) to the power `--rain-from-sea`. It scales the slope wear, the river wear and the water in the rivers, not the waves. 0.71 is Earth, where the wear laws were measured. The power 1 says that rain goes with the area that evaporates.
+- **Hook for a climate:** `RainField` holds one value per nested cell of `k_RainOrder` (`k_OneRain` = one for the planet); `cell >> Shift` finds it, on the CPU and in `WearStepCS`. A climate replaces `SolveRain` and sets the order. Proof: `k_RainOrder` 5 under a mesh of order 6 gives the same 37 fields as one value. A coarse grid has steps at its borders; nothing smooths them yet.
+- **Order 6, 445 My, 3 seeds, last 3 frames (strength 0 / 1 / 2):**
+
+  | Water (oceans) | Rain at the end | Crust lost % | Continent above the sea % | Land over 2 km % | Highest km |
+  |---|---|---|---|---|---|
+  | 0.7 (earthlike) | 1 / 0.91 / 0.85 | 6.9 / 6.3 / 5.8 | 34.5 / 35.0 / 34.4 | 10 / 12 / 14 | 5.5 / 6.1 / 6.4 |
+  | 0.2 | 1 / 0.59 / 0.33 | 46 / 32 / 19 | 15 / 28 / 38 | 19 / 34 / 58 | 6.0 / 7.8 / 9.4 |
+  | 0.1 | 1 / 0.48 / 0.19 | 81 / 56 / 27 | 1 / 16 / 33 | 63 / 80 / 95 | 4.8 / 8.5 / 10.8 |
+
+- **Order 7, earthlike file, strength 1, 3 seeds:** 0.7 oceans lose 6 % of the crust (order 6 the same), 0.2 oceans 43 %, and 25 % with mud at the real shore (C-SURF-13).
+- **Smooth green ovals at 0.2 oceans:** mid-ocean ridges that stand dry. Bare floor of 6 to 13 My on average (under water 50 to 58), 0.2 to 0.8 km of mantle swell; without the swell 50 to 83 % of them still stands dry.
+- **Tests:** `test_rain.cpp`, two river tests with rain on a coarser grid, C29; C12 and C13 run with rain on. Strength 0: the same bits as before.
+- **Undo:** `--rain-from-sea=0`. To remove it: `SphereRain.*`, `RainKey` and its buffer, `RainShift`, `Pending.Rain`, the argument of `SolveRivers`.
+
+### [C-SURF-13] Mud Beside a Low Sea (`Fixed` · 2026-12-30)
+- **Symptom:** planets with little water lost most of their continents (order 6, 445 My, earthlike recipe).
+- **Cause:** mud settled only on crust over 20 km that lies under the sea. Crust of 20 km floats at -2.4 km. Beside a sea at -2.7 km it stands dry, so there was no room (about 1 million km³, earthlike 70) and the coast's half of the mud left the crust.
+- **Fix:** where crust of 20 km would stand above the mud depth, the thinner crust under the sea beside dry crust takes the mud. Negative `WearStep` carries that room from `WearStepCS` to `DenudeSinkCS` and `DenudeDepositCS`. No dial.
+- **Order 6, 3 seeds, last 3 frames, before / after:**
+
+  | Water (oceans) | Crust lost % | Continent above the sea % | Land below 0.3 km % |
+  |---|---|---|---|
+  | 0.7 (earthlike) | 7.3 / 6.9 | 34.5 / 34.5 | 20 / 19 |
+  | 0.45, crust 0.36 | 27 / 17 | 26 / 32 | 10 / 16 |
+  | 0.35 | 42 / 22 | 24 / 39 | 6 / 14 |
+  | 0.2 | 66 / 46 | 5 / 15 | 1 / 2 |
+  | 0.1 | 82 / 81 | 1 / 1 | 0 / 0 |
+
+- **First version, too narrow:** mud only beside crust over 20 km. At 0.2 oceans crust far thinner than that stands dry, so the shore lay away from the cells that take mud, and 98 to 109 % of the worn rock left the crust. Now any dry crust counts as the coast; bare sea floor does not.
+- **Share of the worn rock that leaves the crust** (law: 50 %; 100 My, no lava), first version / now: order 6: 0.35 oceans 56 / 55 %, 0.2 oceans 98 / 55 %; order 7: 64 / 55 %, 109 / 59 %. At 0.7 oceans 51 % at both orders.
+- **Whole histories with rain 1 (C-SURF-14), crust lost, first version / now:** order 6: 0.2 oceans 32 / 23 %, 0.1 oceans 56 / 26 %; order 7: 0.2 oceans 43 / 25 %, earthlike 6 / 6 %.
+- **Limits:** the mud goes to all coasts by their room, not to the nearest one.
+- **Test:** C28: 55 and 58 % of the worn rock leave the crust with 0.35 and 0.2 oceans; without the fix 107 %, first version 106 % with 0.2.
+- **Undo:** remove `DenudeFootRoom` and the negative branch of `WearStepOut`.
+
+### [C-SURF-12] Waves Cut Coasts to the Wave Base (`Trial, off by default` · 2026-12-28)
+- **Symbols / Files:** `--wave-wear`, `--wave-rock`, `SphereWaves.*`, `WaveWearIn`, `WaveRetreatOfRock`, `WearStepCS`, `DenudeSinkCS`, `test_waves.cpp`, C23, C24
+- **Symptom:** All other wear stops at `k_DenudeFloorKm` (0.2 km above the sea), so dead arcs persisted as smooth ridges and nothing separated live volcanoes with water.
+- **Calibration:** Median hard-rock cliff retreat is 2.9 cm/yr, or 29 km/My (Prémaillon et al. 2018, GlobR2C2). `--wave-wear=1` uses 10 km/My, because coasts also rest behind their own shelf and at low sea level. That factor and the 40 km shelter length are choices, not measurements.
+- **Trap:** A coast of square cells is a staircase and wore up to 1.57× too fast. The rate is now scaled by π/4, which is right on average and ±25% by coast direction.
+- **Same land, 387 → 445 My, order 8:**
+
+  | | Rifted Plateau | Inland Sea | Volcanic Chains |
+  |---|---|---|---|
+  | Land %, waves 0 / 1 / 3 | 26.7 / 25.6 / 23.7 | 33.5 / 32.7 / 31.2 | 14.6 / 13.4 / 11.4 |
+  | Land %, waves 1 by rock | 25.7 | 32.9 | 13.7 |
+  | Arc crest unevenness, waves 0 / 1 / 1 by rock | 0.38 / 0.43 / 0.38 | 0.33 / 0.36 / 0.43 | 0.37 / 0.57 / 0.44 |
+
+- **Whole runs, waves 1 plus separate volcanoes vs. family runs:** land 26.6 → 24.0, 33.5 → 30.3, 14.7 → 12.7%; solver never hit its cap. Strength 1 or 3 is still open: 3 gives the most Aleutian-like arcs and removes most dead ones.
+- **Speckled coasts (C-SURF-02) did not return:** crust within 20 m of sea level changed by at most 0.1 points.
+- **By rock (`--wave-rock`):** Hard, medium, and weak families retreat at 1 : 3.4 : 7.9, normalized to the mean coast (2.0). Arc coasts hold 30–33% arc lava, other coasts 2–13%. Effect on arcs is small and mixed; coasts look more ragged. No measurable cost.
+- **Checks:** Waves off and `--wave-rock=0` are each bit-identical to the build before them (37 fields, order 6, 100 My); resume is bit-exact.
+- **Limit:** Isostasy is per cell, so 1 km of cut lowers the surface by only 0.15 km; real narrow land rebounds less.
+
+---
+
+## Volcanoes and Island Arcs
+
+### [C-ARC-03] Sinking Plates Pull Their Trench (`Default 0.3` · 2026-12-30)
+- **Symbols / Files:** `--slab-pull`, `Sphere.Slab`, `SlabStepCS`, `SlabCommitCS`, `PrepForceCS`, `PrepCellsCS`, C25
+- **Symptom:** Seas behind arcs were 0.03 to 0.30 times as deep as the open sea. Real ones (ETOPO1 at our cell size): Ryukyu 0.20, Japan 0.57, Kuril 0.60, Izu-Bonin 0.79, Mariana 0.90; Andes 0.
+- **Tried first, in a 1D strip of the crust law:** pull without mantle drag ran away (over 900 km/My). One dial on pull and drag together hardly changed the speed. A 10 times weaker arc changed the width by 3%, so it was left out.
+- **Order 7, whole histories, frames from 150 My, dial 0 / 0.3 / 0.6:**
+
+  | | Inland Sea | Rifted Plateau | Volcanic Chains | Long Coasts |
+  |---|---|---|---|---|
+  | Basin depth / open sea (median) | 0.03 / 0.15 / 0.27 | 0.09 / 0.23 / 0.33 | 0.30 / 0.44 / 0.63 | 0.12 / 0.23 / 0.48 |
+  | Arcs with a ratio over 0.4 (%) | 11 / 21 / 33 | 16 / 28 / 41 | 42 / 54 / 66 | 21 / 32 / 59 |
+  | Land (%) | 31.9 / 31.1 / 25.5 | 22.9 / 20.1 / 16.3 | 12.7 / 10.6 / 6.2 | 23.0 / 21.2 / 15.8 |
+
+  Older programs with the same physics differ by 0.03 at most in the first row. `0.6` also removes about half of the active arc cells. Four other worlds (small giant, restless, old quiet, two shores) go the same way at 0.3.
+- **Bend (rise / chord), arcs with a basin only, as the real ones:** 0.03 to 0.05 with and without the pull, real 0.07 to 0.10 (Izu-Bonin 0). Averages over all arcs (0.00 to 0.04) are not a fair comparison.
+- **Rejected, plate free to slip along the coast:** the drag along the trench given back as a force from the last step's velocity. Mean bend 0.036 → 0.038 on four planets, one of them down. Removed.
+- **Open, shelf specks at 0.6:** crust of 9 to 28 km grew from 14 to 32% of Long Coasts (19% at 0.3). Cells that cross 20 km inside a shelf count as a margin and get a trench.
+- **Checks:** dial 0 is bit-identical (37 fields, order 6); repeat and resume are bit-exact at 0.3; 0 of 16 nudged runs fail; order 8 takes the same time (46 and 45 ms per step at the start of a run).
+- **Compatibility:** checkpoints from before have no `Sphere.Slab` block and are refused.
+
+### [C-ARC-04] Ridges Open on Their Line (`Replaced` · 2026-12-30)
+- **Symptom:** Wide flat lobes with round ends on the sea floor. `OceanStepCS` reset the floor age (0.45 per My) over the whole 550 km mantle band, so crests lay flat at -3.01 km.
+- **Law:** exact line integral of the drive kernel at zero width for the floor motion, and age mixing by the opening. Five hand-set numbers went away, no dial came. 1D strip: crest 1,170 to 310 km wide, the same at orders 7 and 8.
+- **Order 7, whole histories, mean of 100 to 400 My, before / after:**
+
+  | | Inland Sea | Rifted Plateau | Volcanic Chains | Long Coasts |
+  |---|---|---|---|---|
+  | Floor younger than 4 My (% of sea; Earth's age grid 4.0) | 19.4 / 3.4 | 15.6 / 3.0 | 11.0 / 1.9 | 14.0 / 2.9 |
+  | Crest width (km) | 801 / 163 | 669 / 156 | 499 / 113 | 634 / 159 |
+  | Sea level (km) | -0.40 / -0.62 | -0.72 / -0.90 | -1.30 / -1.49 | -0.99 / -1.19 |
+  | Land (%) | 30.5 / 33.0 | 19.8 / 22.2 | 10.9 / 11.6 | 21.9 / 23.3 |
+
+- **Cost:** order 8, 44.7 to 45.8 ms per step (two runs each, spread 1.6).
+- **Limits:** the floor moves faster than the land beside a young ridge, so the floor at the coasts of a rift sea is younger than the sea. The outline of rift seas stays oval.
+- **Tests:** C26 (floor younger than 4 My / younger than 16 My: 0.18; the old law gives 0.55). C9 counted old land that had drifted onto a sea cell as new (126 cells, 44 % older than 12 My); it now follows the rock back. C20 needs 50 filled cells, was 100 (now 97).
+
+### [C-ARC-05] No Trenches on Dry Land (`Fixed` · 2026-12-30)
+- **Symptom:** thin blue cuts all over the land of a planet with 60 % continental crust and 0.35 oceans of water. They followed the river valleys.
+- **Cause:** crust of at most 20 km counted as sea floor. Here the sea is at -3.4 km, and crust of 20 km stands dry at -2.75 km. Worn valley floors got trenches up to 3.8 km deep, and the steps beside them wore faster.
+- **Fix:** `IsSeaFloor`: crust of at most 20 km whose ground, without its trench, lies under the sea. `OceanStepCS` and `SlabStepCS` ask it, so arcs, forearc loss and margin mud also stay at real coasts. No dial.
+- **Order 7, 445 My:** cuts that lie under the sea 45 to 9 %. Three normal planets: 0 to 2.6 % of their trenches stood on dry ground before; land changes by 0.3 to 0.9 points, V-cycles at most 32 as before.
+- **Rejected:** distance to thin ocean crust. Real trenches lie up to 350 km from it, half of the wrong ones less than 200 km.
+- **Limits:** a planet without water gets no trenches and no arcs. The crust that wear takes (mean 21.4 to 9.4 km here) is the same: that is the wear law beside a very low sea.
+- **Test:** C27; without the fix 31 % of the thin land away from the sea has a trench, with it 0.7 %.
+
+### [C-ARC-01] Separate Volcanoes for Arcs and Hotspot Chains (`Trial, off by default` · 2026-12-28)
+- **Symbols / Files:** `--arc-groups`, `--hotspot-groups`, `SphereVolcanoes.*`, `VolcanoLavaIn`, `ArcStrengthAt`, `ArcGrowthAt`, `VolcanoMagmaHead`, `PrepCellsCS`, `test_volcanoes.cpp`, C21
+- **Symptom:** Arcs were smooth, symmetric ridges about 155 km wide; hotspots made one wide pile per pulse.
+- **Real arcs (Wikipedia volcano lists; 13 entries filled in from memory):** Groups stand 52–67 km apart (Aleutians) and 45–67 km (NE Japan), with spread/mean 0.33–0.48 (1 = random). Half of the volcanoes lie within 16–19 km of the front, 95% within 40 km (Aleutians) or 80 km (Japan). Random placement with a 40 km minimum distance reproduces this.
+- **Versions, same land from 387 My, crest unevenness at 445 My (Rifted Plateau / Inland Sea / Volcanic Chains):**
+
+  | Version | Change | Unevenness |
+  |---|---|---|
+  | v0 | Even band | 0.25 / 0.25 / 0.32 |
+  | v1 | Separate volcanoes, 5–15 My lifetime, 60% of the lava | 0.30 / 0.24 / 0.31 |
+  | v2 | Volcanoes persist as long as the arc; broad hotspot shields | 0.32 / 0.29 / 0.36 |
+  | v3 (kept) | 85% of the lava in volcanoes | 0.38 / 0.33 / 0.37 |
+
+  Compare on the same land only: in whole runs the continents drift apart, and that difference looks like an improvement.
+- **Hotspot cone shape:** v1 cones (30 km, exponential) were needles that hit the lava height limit and wasted most of the supply. Straight-sided shields (120 km from vent to foot) raised the median new island on Volcanic Chains from 1,900 to 14,600 km² (Hawaii's Big Island: about 10,000).
+- **Trap 1, spacing:** An isotropic 40 km distance put one volcano per 22 km of arc, because they stacked behind each other. Distance now counts along the arc.
+- **Trap 2, solver:** One- or two-cell piles thicker than `RuptureKm` are 10,000× stiffer than the crust beside them and broke 5–7 of 16 nudged starts. A lava pile now takes the strength of its thinnest neighbor: 0 of 16 fail.
+- **Trap 3, height limit:** Measured from sea level, lava filled the gaps between volcanoes and made walls. It is measured from the seafloor. New hotspot volcanoes start by distance (140 km), since a fixed time interval made walls on slow crust.
+- **Checks:** Off is bit-identical (37 fields, order 6, 100 My); resume is bit-exact; older checkpoints load with no volcanoes.
+- **Limit:** Order 7 has about one arc volcano per cell, so groups resolve from order 8 on.
+
+### [C-ARC-02] Hotspots Erupted on Both Sides of the Planet (`Fixed` · 2026-12-28)
+- **Symbols / Files:** `IslandShapeU`, `MantleDepositCS`, C22; present since `36c7caa8` (2026-12-18)
+- **Cause:** The island footprint is measured in the tangent plane at the plume, where the antipode also projects to distance 0.
+- **Fix:** Skip cells with `dot(r, p) <= 0`. Hotspot cells with a twin on the far side: 54% → 0% (C22, order 6).
+- **Consequence:** Planets simulated between those dates have twice their intended hotspots. A recipe that relied on them needs more plumes (`--drive-hotspots`, capped at 24) or a higher `--hotspot-frequency`.
 
 ---
 
@@ -436,3 +777,138 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
 - **Symbols / Files:** `Bindings.slang`, `SphereGraph.cpp`
 - **Change:** Migrated all sphere passes to `BindByName`, cutting explicit binds from 255 to 87.
 - **Evidence:** o6 30 My with `--dump-raw` bit-identical across 24 data files; zero `LM1xx` diagnostics; o6 `--validation=full` clean in direct and probe modes. (`ParameterBlock` reflection with `BindByName` tags was not yet tested here.)
+
+### [C-MG-09] Two-Step Chebyshev Smoother (`Fixed` · 2026-12-28)
+- **Symbols / Files:** `k_GalSweepOmegas`, `GalFirstSweepCS`, `GalSweepCS`
+- **Problem:** The l1 smoother is safe but weak. Its error factors lie in 0 to 1 at strength 1.0, so the middle of the range fades slowly.
+- **Idea:** From a second agent's review (author's request): give the two sweeps of a pair the strengths of a Chebyshev polynomial. No extra matrix reads.
+- **Sweep (order 8 from 387 My, 1.5 to 2 My, mean iterations per step):**
+
+  | Strengths | Inland Sea | Rifted plateau | Long coasts |
+  |---|---|---|---|
+  | 1.0 / 1.0 | 7.28 | 9.87 | 8.67 |
+  | 1.1 / 2.4 on level 0 only | 5.06 | 7.47 | 6.50 |
+  | **1.1 / 2.4 on all levels** | **4.56** | **6.60** | **6.00** |
+  | 1.1 / 2.8 on all levels | 4.83 | 6.53 | 6.00 |
+  | 1.1 / 2.0 on all levels | 5.06 | 6.93 | 7.11 |
+  | 1.1 / 2.4, one pre-sweep on level 0 | 5.94 | 8.27 | 8.11 |
+
+- **One pre- and one post-sweep on level 0 at 1.4:** 8.57 and 10.10 iterations. Fewer matrix reads per iteration, more iterations: about even.
+- **Whole histories:** Order 7, four planets, old program against new: mean iterations 7.5 → 5.6, 9.9 → 7.4, 10.9 → 8.2, 9.9 → 7.3 (25% fewer), most 43 → 24, 27 → 22, 33 → 25, 35 → 23. Land within 0.3%, mean crust within 0.06 km. 0 of 16 nudged runs fail.
+
+### [C-MG-10] GMRES and a Symmetric Matrix, Prototypes (`Measured` · 2026-12-28)
+- **Symbols / Files:** `build/planetgen_captures/tools/{solve_dumps,gmres_proto,gmres_round,fe_proto}.py`, `--dump-groups`
+- **Method:** float64 replay of seven real solves with the GPU's own matrices of every level. BiCGStab in the replay needs the V-cycles of the GPU on usual steps (10, 10, 14). V-cycles to `1e-3`, all with right preconditioning:
+
+  | Solve | GPU BiCGStab | GMRES(16) | IDR(4) | CG on finite elements |
+  |---|---|---|---|---|
+  | order 8 Inland Sea / Rifted plateau / Long coasts, 388 My | 10 / 14 / 10 | 8 / 11 / 9 | 11 / 17 / 15 | - / 15 / - |
+  | order 7, hard: Inland 88 My / Chains 65 / Rifted 7 / Coasts 1 | 48 / 48 / 40 / 46 | 14 / 22 / 23 / 32 | 21 / 23 / 29 / 35 | 13 / - / 57 / 53 |
+
+- **BiCGStab loses its way in 32-bit:** Inland 88 My needs 24 V-cycles in float64, 34 with 32-bit vectors and 16-bit blocks, 48 on the GPU. GMRES(16) needs 14 each time.
+- **Finite elements (idea of the second agent: bilinear quads around the cell corners):** exactly symmetric, 8.9 blocks per row in place of 13, a rigid turn makes 3 to 7 times less false force, velocities within 1.5 to 4% (rms) of ours. It needs no fewer V-cycles, and more on hard steps, with CG and with GMRES. The estimate of 5 to 6 per step did not hold.
+
+### [C-MG-11] GMRES on the GPU, and Two Numbers per Vector (`Fixed` · 2026-12-29)
+- **Symbols / Files:** `SphereMgGmres.cpp`, `Gmres.slang`, `GalSweepCS`, `MgXMid`, `k_GmresSize`
+- **Reason:** Reliability (author's decision). BiCGStab loses its way in 32-bit (C-MG-10), and stopped at its own running estimate of the residual, never at the true one.
+- **The floor of 32-bit:** The first version asked for a true residual of `1e-3` and needed 160 to 400 V-cycles at order 8. The true residual stops at about `2e-3`, because rounding the velocity to 32-bit alone makes `1.4e-3` to `1.8e-3` (float64 replay, `tools/gmres_floor.py`). It is one part in `1e7` of the velocity, so it does no harm. The check therefore allows the tolerance plus a bound for this rounding.
+- **V-cycles, whole histories at order 7 (BiCGStab with C-MG-09 → GMRES), mean and most:** Inland Sea 11.1 → 8.6, 48 → 32; Rifted plateau 14.8 → 11.2, 44 → 31; Volcanic chains 16.5 → 12.0, 50 → 32; Long coasts 14.6 → 10.8, 46 → 32. Land within 0.5 points, mean crust within 0.13 km.
+- **Checks:** 0 of 16 nudged runs fail (most V-cycles 58 → 31); repeat and resume bit for bit, also with another guess of the steps; a planted fault (the update left out) stops the run.
+- **Time (RTX 5080, order 8 from 387 My, `tools/loop_time.py`):** whole step 40 to 43 ms before and after, because the GPU now waits for the side thread (39 ms of CPU work per step, 15 ms of waiting). With `--surface-delay=0`, Inland Sea 70 → 67 ms and Rifted plateau 75 → 68 ms; GMRES alone 72 and 71.
+- **Memory:** 16 + 16 kept vectors, about 200 MB at order 8.
+- **Trap:** `CopyBufferContents` copies the whole source, so a readback buffer needs the full size also for a few numbers.
+
+### [C-MG-12] The Smoother Divided by Almost Zero on Tiny Islands (`Fixed in part` · 2026-12-30)
+- **Symbols / Files:** `GalSmoothInvCS`, `k_GalMinSmoothShare`; tools `build/planetgen_captures/tools/seed_*.py`, `guard_bits.py`
+- **Symptom:** 1 seed in 100 of the earthlike recipe stopped in the first steps with residual inf (4478, with the softer crust of before too). So did the low end of `Patchwork` with 12 blocks (seed 606, step 10).
+- **Cause:** three hard, thick cells with four thin ones hang together as an island. On levels 1 to 3 its own 2x2 block is negative (for example [-4, -23; -45, -21]). It cancels the l1 sum, the smoother block is almost singular, and one V-cycle multiplies the error by 1e15.
+- **Ruled out:** the exact matrix of each island has only positive eigenvalues; matrices in 32-bit and 64-bit behave alike; hard crust is 1e5 times stiffer than thin crust in healthy seeds too; a start from rest needs more V-cycles, not fewer.
+- **Fix:** where the determinant of the smoother block is at most 0.4 of the product of its two row sums, the block is the row sums alone. In 12 solves healthy blocks have 0.57 and more, the harmful ones 0.25 and less.
+- **Results:** 4478 and 606 with 12 blocks solve (most V-cycles 96 and 77). 0 of 100 seeds fail, was 1. Ten whole histories of healthy planets keep their bits (37 fields, orders 6 and 7).
+- **Open, another fault:** slow solves that stop just above the tolerance at step 1 (seeds 3590 and 3923 with `--start-craton-isolation=0.2`, 3923 with 12 blocks), and one at 182 My (seed 202, 20 hotspots, 5 floods per wave, residual 0.022). GMRES(32) in place of 16 (trial, reverted) solves two of the first three.
+- **Stiffer crust makes hard solves harder.** Most V-cycles on 24 seeds, first 10 My, order 6:
+
+  | Earthlike (argand 0.25, span 4) | Argand 0.4 | Span 3.5 | Mantle speed 0.8 | Before (argand 0.6, span 3.5, speed 0.8) |
+  |---|---|---|---|---|
+  | 304 | 112 | 112 | 240 | 78 |
+
+### [C-MG-13] The Matrix Made Energy at Coasts (`Trial, --sheet=corners` · 2026-12-31)
+- **Symbols / Files:** `Corner.slang`, `BuildCorners`, `SheetKind`, `GmresStats::Powers`, C30 to C33, `test_corners.cpp`; tools `dry_replay.py`, `dry_fe.py`, `dry_same.py`, `coast_try.py`, `sheet_ends.py`, `collapse.py`, `tiny_numbers.py`
+- **Symptom:** 3 of 9 nearly dry planets (0.1 oceans, order 7) stopped after 396 to 444 My. The exact solution of their matrix has 583 to 4,000 km/My in a small patch of 9 km crust. So more rounds or a longer GMRES memory would accept a wrong velocity.
+- **Cause:** the edge form is not symmetric. At coasts and jumps of stiffness its symmetric part has negative eigenvalues (-10 to -1,100), in healthy solves too: the sheet makes energy. The average $(A + A^T)/2$ is no way out: it is indefinite, and GMRES fails on a healthy step.
+- **Fix:** elements round the cell corners, each a sum of squares.
+- **Coast rule, measured on a round continent (order 7 against 8):** error 0.5 % with free bars, 0.7 % with bars that resist a turn, 1.6 % with edges; false force of a rigid turn 0.004, 1.1 and 2.8 times the drag.
+
+  | | Edges | Corners |
+  |---|---|---|
+  | The three dry stops, order 7 | fail | at most 64 V-cycles |
+  | 100 seeds, first 3 My, order 6, most V-cycles | (304 on 24 seeds, C-MG-12) | 144, none fails |
+  | Starts 3590, 3923 with isolation 0.2 | fail | 48, 80 |
+  | Mean V-cycles, order 7 and 8 (25 to 30 My) | 16.4, 16.1 | 13.0, 13.2 |
+  | Wall time, order 8, 25 My | 15.1 s | 12.5 s |
+  | Forces in the sheet against heat of its strain, worst step | 100 % apart | 1e-6 |
+
+- **Where the old form made energy** (7 solves of 2 earthlike histories, `leak_where.py`; half the power of a cell's four edges below zero): 79 % of it in the 7 % of crust cells beside the jump in stiffness at the rupture thickness (9 km), mostly where thin crust slides along (61 %) or closes on (18 %) crust of 20 to 35 km. The open shoreline 1 %, crust over 50 km 0 %. It is 4 to 18 % of the heat of the strain. Drag pays most of the push, which hid it.
+- **Smears of thin crust in the ocean stay:** thin crust under the sea 9.7 and 10.0 % of the planet, far from thick crust 4.7 and 5.1 % (order 7, 3 seeds, old and new). They are not a fault of the solver.
+- **Controls keep their meaning:** both ends of all five, 3 seeds, order 6, 66 whole histories: crust lost, land, high land and highest point agree within the spread of the seeds. Each planet is another one.
+- **Weight and moving crust (C32):** crust loses 13 % (order 6) and 7 % (order 7) more height energy than the weight does as work, so none is made. At order 5 the first steps of a violent collapse (1.4 My each) break this: the flow is held too long.
+- **Not done:** MSVC, a whole history at order 8, resume from a run of the other form. The strain rate that softens the rock still comes from the cell gradient (`PtCellGradCS`).
+- **Undo:** `--sheet=sides`.
+
+### [C-SURF-15] Zero Over Zero on Dry Sea Floor (`Fixed` · 2026-12-31)
+- **Symbols / Files:** `DenudeSinkCS`, `DenudeDepositCS`, C33; tools `nan_scan.py`, `nan_where.py`
+- **Symptom:** the stored `mafic` had values that are not numbers, up to 218,000 over a run at 0.1 oceans, and a few on earthlike planets. Only cells without crust.
+- **Cause:** wear scales the rock mix with crust after over crust before, 0 / 0 where bare floor stands dry. The next step cleans it (`max(NaN, 0)` is 0 on this GPU, but no rule says so).
+- **Fix:** no crust, no rock mix.
+- **Seen on the way:** no denormals in any stored field, but traces of crust shrink to 1.2e-38, where this GPU rounds to zero. Another GPU may keep them.
+
+### [C-PERF-01] CPU and GPU Balance of a Step (`Measured` · 2026-12-28)
+- **Case:** Order 8, Inland Sea from 387 My, one run alone, all volcano and wave dials on: 116 ms/step (107 with them off; volcanoes +7, waves +1, rock +1).
+- **GPU idle 29%** (Nsight Graphics GPU Trace, 4 steps). GPU time: solver iterations 47%, solver setup 16%, flexure 15%, lower crust flow 8%, markers 4%, edot smoothing 3%, other 9%.
+- **`SlowProcesses` is the bubble:** 121 ms per update, every 2.3 steps (temporary stopwatches):
+  - 42 ms waiting for the GPU, about 20 of them flexure (130 sweeps of 155 us).
+  - About 76 ms CPU work with the GPU idle: flood and basins 23, rivers 16, elevation and sea level 12, connected ocean 7.5, volcanoes 6.5, waves 5.6, other readbacks 5.
+- **Solver:** 52 ms/step.
+- **Two runs at once:** about 205 ms/step each, only 13% more total throughput.
+- **Nsight Systems** needs admin rights and inflates CPU time (176 ms/step). Use its timeline for the pattern, not for durations.
+- **Untested ideas:** Run the CPU part beside the GPU and apply it one update later (estimate: 266 → 187 ms per 2.3-step cycle); fewer flexure sweeps.
+
+### [C-PERF-02] DRAM Traffic of Bending, Crust Flow and V-Cycle (`Fixed` · 2026-12-28)
+- **Case:** As C-PERF-01, warm shader cache, one run alone.
+- **Cause:** Most passes wait for memory (long scoreboard 80 to 97%), not for arithmetic. `FlexureStepCS` ran at 93% of peak DRAM with 19% L2 hits, because it went through `CellEdges`, `EdgeCells`, `EdgeNormalLen`, and `EdgeMidDist`.
+- **Steps:**
+
+  | Change | ms/step |
+  |---|---|
+  | Before | 122 |
+  | Bending reads `CellNbrs` and `CellNbrW` (155 → 14 us per sweep, L2 hits 99%); crust flow in one pass that skips cells without flow (232 → 16 us per substep) | 101 |
+  | First pre-sweep from zero without the matrix (`GalFirstSweepCS`) | 91 |
+  | Fused BiCGStab passes, as in the climate solver | 90 |
+
+- **Results:** The first two rows change rounding only. After one step thickness differs by 2e-5 km; after six steps the runs are as far apart as with Argand nudged by 1e-6. The fused passes give the same bits.
+- **Compiler:** Lodestone cooks with `-fp-mode fast`, the SPIR-V has no `NoContraction`, and all block helpers are inlined. The driver can fuse multiply and add by itself, so `mad` by hand has nothing to add.
+- **What is left on the GPU (4 steps, 213 ms):** level 0 sweeps 18% (88% of peak DRAM, 20% L2 hits; vectors are `float4` where `float2` in the cell frame is enough), `MantleDriveCS` 5% (arithmetic: 84% SM, `sincos` per cell and source), `GalAssembleL0CS` 5% (adds into the buffer in place of registers).
+- **Trap:** The first run after a shader change compiles shaders. `tools/solo_time.py` needs a warm-up run, or a slow start looks like a fast step (it showed 69 for 101).
+
+### [C-PERF-03] Slow Processes Beside the GPU (`Fixed` · 2026-12-28)
+- **Symbols / Files:** `SphereSurfaceUpdate.cpp` (`SurfaceUpdate`, `SideThread`), `SphereRunner.cpp`, `--surface-delay`, `Pending.*` checkpoint blocks
+- **Problem:** C-PERF-01: the GPU was idle while the CPU did about 76 ms of work every 2.3 steps.
+- **Fix:** One thread does that work on data that it owns. Its result acts exactly one slow update (0.2 My) later. One atomic says whose turn it is. One packet is enough, because the main thread takes the old result before it hands over new data.
+- **Results (order 8, Inland Sea from 387 My, one run alone, `tools/loop_time.py`, middle of 3):** before all of this 116 ms/step; C-PERF-02 91; side thread 56; smoother of C-MG-09 45.
+- **Evidence:** `--surface-delay=0` gives the bits of the program before (37 fields, also from an old checkpoint). With the delay, repeat and resume are bit for bit (C10, C12).
+- **Ocean rows:** The solver set-up also skips ocean rows (`GalAssembleL0CS`, `GalApCS`, `GalPackHalfCS`), with the same bits.
+- **Trap:** `tools/solo_time.py` measures the whole program and gave numbers from 33 to 113 for the same code. `tools/loop_time.py` uses the clock of the step loop and two run lengths.
+
+### [C-PERF-04] Less Work on the Side Thread (`Fixed` · 2026-12-29)
+- **Symbols / Files:** `FloodLand`, `FindReceivers`, `SurfaceUpdate::findConnectedOcean`, `SolveSeaLevelForWaterVolume`, `SeaBedBelow`
+- **Problem:** With GMRES and the RTX 5080 the GPU waited 15 ms per step for the side thread (85 ms per update, 39 per step).
+- **Profile (Nsight Systems with CPU samples, 36 updates, `tools/nsys_side.py`):** flood 22 ms, rivers 19, sea level 12, connected ocean 7.5, volcanoes 6.2, heat rifts 5.8, waves 5.7. 94% is our own arithmetic; the kernel takes 2%.
+- **Fixes:**
+  1. The flood asks for its eight neighbours in one gather. Most cells have no new one.
+  2. The river receivers are found in the order of the mesh, not of the flood, because neighbours are then close in memory.
+  3. The connected ocean is the first part of the flood, so its own search is gone. The old search stays for runs without rivers and for planets without an ocean basin.
+  4. The sea level comes from Newton's method in place of 40 bisections (10 passes with 15 levels).
+- **Results (order 8 from 387 My, `tools/loop_time.py`):** Inland Sea 42 → 34 ms per step with fixes 1 to 3, → 31 with fix 4. With `--surface-delay=0`, 67 → 54 ms, so an update takes about 56 ms.
+- **Evidence:** Fixes 1 to 3 give the same bits (37 fields, order 6 for 100 My and order 8 for 3 My). Fix 4 changes the last bits of the sea level.
+- **Trap:** Nsight Systems does not find the names in our PDB. `tools/nsys_side.py` looks up the addresses with `llvm-symbolizer`. CPU samples need admin rights.
+

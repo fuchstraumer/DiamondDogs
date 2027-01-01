@@ -186,6 +186,48 @@ namespace
         }
     }
 
+    // Version 2 added the controls of the tectonics. A world of version 1 has none.
+    bool AddPlanetControls(std::string& json_data, std::string& error_message)
+    {
+        Json data = Json::parse(json_data, nullptr, false);
+
+        if (!data.is_object())
+        {
+            error_message = "the planet descriptor is not a JSON object";
+            return false;
+        }
+
+        if (!data.contains("Controls"))
+        {
+            data["Controls"] = Json{ { "Land", nullptr }, { "Relief", nullptr }, { "Patchwork", nullptr }, { "Volcanoes", nullptr } };
+        }
+
+        json_data = data.dump();
+
+        return true;
+    }
+
+    // Version 3 added the control Dryness. A world of version 2 does not set it.
+    bool AddDryness(std::string& json_data, std::string& error_message)
+    {
+        Json data = Json::parse(json_data, nullptr, false);
+
+        if (!data.is_object() || !data.contains("Controls") || !data["Controls"].is_object())
+        {
+            error_message = "the planet descriptor has no controls";
+            return false;
+        }
+
+        if (!data["Controls"].contains("Dryness"))
+        {
+            data["Controls"]["Dryness"] = nullptr;
+        }
+
+        json_data = data.dump();
+
+        return true;
+    }
+
     void ValidatePlanetDescriptorHook(const void* value, std::vector<VerityDiagnostic>& diagnostics)
     {
         if (value == nullptr)
@@ -372,7 +414,9 @@ RegisterResult RegisterBuiltinAssetTypes(TypeRegistry& registry)
     TypeRegistrationSpec planetSpec;
     planetSpec.Name = std::string{ k_PlanetDescriptorTypeName };
     planetSpec.ShortType = std::string{ k_PlanetDescriptorShortType };
-    planetSpec.SchemaVersion = 1;
+    planetSpec.SchemaVersion = 3;
+    planetSpec.Migrations.push_back(JsonMigrationStep{ .FromVersion = 1, .ToVersion = 2, .Migrate = &AddPlanetControls });
+    planetSpec.Migrations.push_back(JsonMigrationStep{ .FromVersion = 2, .ToVersion = 3, .Migrate = &AddDryness });
     planetSpec.Storage = StorageKind::Leaf;
     planetSpec.Validator = &ValidatePlanetDescriptorHook;
     const RegisterResult planetResult =
@@ -689,7 +733,9 @@ AdoptResult AdoptLegacyFile(const std::filesystem::path& source_path,
 
     if (schema == k_PlanetDescriptorTypeName)
     {
-        if (registry.FindByName(k_PlanetDescriptorTypeName) == nullptr)
+        const RegisteredType* planetType = registry.FindByName(k_PlanetDescriptorTypeName);
+
+        if (planetType == nullptr)
         {
             return FailAdopt(VerityCode::UnknownAssetType,
                              "type",
@@ -719,6 +765,7 @@ AdoptResult AdoptLegacyFile(const std::filesystem::path& source_path,
         }
 
         header.Type = std::string{ k_PlanetDescriptorTypeName };
+        header.SchemaVersion = planetType->SchemaVersion;
         header.Name = parsed.Descriptor.Name.empty() ? pathInfo.Slug : parsed.Descriptor.Name;
 
         const EncodeDataResult encoded = EncodeTypedDataErased(

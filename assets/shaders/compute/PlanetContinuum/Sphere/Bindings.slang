@@ -104,6 +104,25 @@ struct SphereUniforms
     float EclogiteDensitySpan;
     // Share of an eclogite root that breaks off and sinks into the mantle in one step
     float RootFallShare;
+    // How far arcs and hotspot chains are separate volcanoes (VolcanoLavaIn): 0 = not, 1 = in full.
+    float ArcGroups;
+    float HotspotGroups;
+    // How far the wear by waves goes with the rock of the coast: 0 = all rock alike, 1 = as in nature.
+    float WaveRock;
+    // Share of the weight of a sinking plate that pulls the arc toward the trench (SlabStepCS); 0 = off.
+    float SlabPull;
+    // Speed (km/My) at which the weight of a plate of 1 My, square to the plate, balances the mantle drag on one face.
+    float SlabSpeedKmPerMy;
+    // Length (km) that a plate falls before it lands on the boundary at the bottom of the upper mantle.
+    float SlabLandKm;
+    // Length (km) that a plate without a trench sinks out of reach in one step.
+    float SlabLossKm;
+    // Share of the mantle's push that a continent takes as one stiff plate (MantleDriveCS); 0 = off.
+    float PlateDrift;
+    // cell >> RainShift is the entry of RainIn.
+    uint RainShift;
+    // 1: the sheet is made of elements round the corners of the cells (Corner.slang), 0: of forces on their sides.
+    uint UsesCorners;
 };
 
 // Exact 48-byte std430 layout (float4 first -> 0 padding bytes)
@@ -116,7 +135,7 @@ struct MarkerRecord
     uint TerraneVolc;  // bits 0..15 terraneId (0..65535), bits 16..18 volcSource (0..4), bits 19..20 metaGrade (0..3 at the bottom of the crust), bits 21..31 wornKm (0..102.35 km, 0.05 km steps)
     uint VolcHalfs;    // lo f16 = lastEruptionTimeMy (-9999.0f when never erupted), bits 16..19 volcIntensity (0..1), bits 20..31 coldStrain (0..4.095, steps of 0.001)
     uint CoverHalfs;   // bits 0..10 warmCarbonateKm, bits 11..21 coolClasticKm (0..20.47 km, steps of 0.01), bits 22..31 landTime (My, 0 = land since the start, 1023 = under the sea)
-    uint TectHalfs;    // lo f16 = lastOrogenyTimeMy (-9999.0f when never), hi u16 = peakExtension (1/8192 fixed-point, 0..8.0 ln(beta))
+    uint TectHalfs;    // lo f16 = lastOrogenyTimeMy (-9999.0f when never), bits 16..30 = peakExtension (1/4096 fixed-point, 0..8.0 ln(beta)), bit 31 = low ground, for life
 };
 
 // ==== [static] Mesh geometry: uploaded once, read by every step ====
@@ -205,6 +224,17 @@ StructuredBuffer<float2> OceanStateIn;
 [ls_resource_tags("SameAs:OceanStateScratch Access:WriteOnly")]
 RWStructuredBuffer<float2> OceanStateOut;
 
+// The plate that sinks under a margin cell: xy = pull (km/My of drive, in BuildTangentBasis), z = mantle drag on the plate in
+// units of the basal drag, w = length sunk (km), negative on the cells next to a margin, which only pass it on.
+[ls_resource_tags("SameAs:Slab")]
+StructuredBuffer<float4> SlabIn;
+[ls_resource_tags("Access:WriteOnly SameAs:Slab")]
+RWStructuredBuffer<float4> SlabOut;
+[ls_resource_tags("SameAs:SlabNext")]
+StructuredBuffer<float4> SlabNextIn;
+[ls_resource_tags("Access:WriteOnly SameAs:SlabNext")]
+RWStructuredBuffer<float4> SlabNextOut;
+
 [ls_resource_tags("SameAs:OceanElev Access:WriteOnly")]
 RWStructuredBuffer<float> OceanElevOut;
 [ls_resource_tags("SameAs:OceanElev")]
@@ -261,6 +291,20 @@ StructuredBuffer<float> BasinTargetIn;
 [ls_resource_tags("SameAs:RiverWear")]
 StructuredBuffer<float> RiverWearIn;
 
+// Rain, 1 = as the wear laws were measured in. Its cells are those of a lower order, or one for the whole planet. The CPU writes it with
+// the basin targets; 1 without --rain-from-sea.
+[ls_resource_tags("SameAs:Rain")]
+StructuredBuffer<float> RainIn;
+
+// Wear of coasts by waves (km per My). The CPU writes it with the basin targets; 0 without --wave-wear.
+[ls_resource_tags("SameAs:WaveWear")]
+StructuredBuffer<float> WaveWearIn;
+
+// Lava of the separate volcanoes. x = arc crust (km/My), y = hotspot crust (km/My), z = height of the cone over what its rock can carry,
+// w = hotspot index + 1. The CPU writes it with the basin targets; 0 without --arc-groups and --hotspot-groups.
+[ls_resource_tags("SameAs:VolcanoLava")]
+StructuredBuffer<float4> VolcanoLavaIn;
+
 // Per cell: low 16 bits the terrane at the start, high 16 bits the province, a fixed place with bent borders
 [ls_resource_tags("SameAs:TerraneSeed")]
 StructuredBuffer<uint> TerraneSeedIn;
@@ -296,6 +340,16 @@ StructuredBuffer<float4> DriveBIn;         // xyz = tangent drive velocity (km/M
 RWStructuredBuffer<float4> DriveOut;
 [ls_resource_tags("SameAs:Drive")]
 StructuredBuffer<float4> DriveIn;
+// The motion of the sea floor (MantleDriveCS): the drive, with the opening of each ridge on its line. xyz in km/My.
+[ls_resource_tags("Access:WriteOnly SameAs:FloorFlow")]
+RWStructuredBuffer<float4> FloorFlowOut;
+[ls_resource_tags("SameAs:FloorFlow")]
+StructuredBuffer<float4> FloorFlowIn;
+
+// The turn of the continent at each cell of HEALPix order 6: xyz = pole times speed (km/My), w = 1, or 0 without a continent.
+// The CPU writes it with the basin targets; 0 without --plate-drift.
+[ls_resource_tags("SameAs:PlateTurn")]
+StructuredBuffer<float4> PlateTurnIn;
 
 // Mantle sources, k_MantleSourceStride float4 records each (Mantle.slang has the layout).
 [ls_resource_tags("SameAs:MantleSources")]
@@ -304,8 +358,7 @@ StructuredBuffer<float4> MantleSourcesIn;
 // Cell-centered 3D tangent velocity (xyz = v_i, w = 0)
 [ls_resource_tags("SameAs:Vel")]
 RWStructuredBuffer<float4> VelRW;
-// The operator input. The multigrid levels bind it by name to their correction MgX.
-[ls_resource_tags("SameAs:MgX")]
+[ls_resource_tags("SameAs:Vel")]
 StructuredBuffer<float4> VelIn;
 
 
@@ -329,12 +382,15 @@ StructuredBuffer<float4> CellGradIn;
 RWStructuredBuffer<float4> EdgeTractionOut; // xyz = L_e * traction vector (from A to B), w = 0
 [ls_resource_tags("SameAs:EdgeTraction")]
 StructuredBuffer<float4> EdgeTractionIn;
-
-// Reduction buffers for residual and RHS norms
-[ls_resource_tags("Access:WriteOnly SameAs:PartialNorm")]
-RWStructuredBuffer<float> PartialNormOut;
-[ls_resource_tags("SameAs:PartialNorm")]
-StructuredBuffer<float> PartialNormIn;
+// With corner elements the traction buffer holds two float4 per corner: the forces on its four cells
+[ls_resource_tags("SameAs:CornerCells")]
+StructuredBuffer<uint4> CornerCellsIn;      // the cells round a corner in order, k_NoCell where only three meet
+[ls_resource_tags("SameAs:CellCorners")]
+StructuredBuffer<uint4> CellCornersIn;      // corner index, with the cell's slot in it in bits 30 and 31
+[ls_resource_tags("Access:WriteOnly SameAs:CornerPower")]
+RWStructuredBuffer<float> CornerPowerOut;
+[ls_resource_tags("SameAs:CornerPower")]
+StructuredBuffer<float> CornerPowerIn;
 
 
 // Strain smoothing, advection, and channel-flow scratch buffers
@@ -356,6 +412,8 @@ StructuredBuffer<float2> AdvectRangeIn;
 RWStructuredBuffer<float> EdgeFluxOut;
 [ls_resource_tags("SameAs:EdgeFlux")]
 StructuredBuffer<float> EdgeFluxIn;
+// 1 where the lower crust flowed in the last substep (ChannelStepCS)
+RWStructuredBuffer<uint> ChannelMoved;
 
 [ls_resource_tags("SameAs:Scale Access:WriteOnly")]
 RWStructuredBuffer<float> ScaleOut;
@@ -409,25 +467,22 @@ RWTexture2D<unorm float4> SheetImageOut;
 ConstantBuffer<SphereUniforms> Uniforms;
 
 // ==== [iteration] Multigrid V-cycle vectors: written and read in every V-cycle ====
-// Multigrid-preconditioned BiCGStab (section 9). Per level, BindByName maps each name to "<level prefix><root>". The
+// Multigrid-preconditioned GMRES (section 9). Per level, BindByName maps each name to "<level prefix><root>". The
 // level 0 prefix is "Sphere.".
-RWStructuredBuffer<float4> MgX;            // correction on this level
+// The vectors have two numbers per cell, in the tangent frame of the cell.
+RWStructuredBuffer<float2> MgX;            // correction on this level
 [ls_resource_tags("SameAs:MgX")]
-StructuredBuffer<float4> MgXIn;
+StructuredBuffer<float2> MgXIn;
 [ls_resource_tags("SameAs:MgB")]
-StructuredBuffer<float4> MgBIn;            // right-hand side on this level
+StructuredBuffer<float2> MgBIn;            // right-hand side on this level
 [ls_resource_tags("Access:WriteOnly SameAs:MgB")]
-RWStructuredBuffer<float4> MgBOut;
+RWStructuredBuffer<float2> MgBOut;
 [ls_resource_tags("Access:WriteOnly SameAs:MgR")]
-RWStructuredBuffer<float4> MgROut;         // residual b - A x on this level
-[ls_resource_tags("SameAs:MgR")]
-StructuredBuffer<float4> MgRIn;
-
-// Coarse levels: MgX in each cell's tangent frame (GalToFrameCS), gathered by GalResidualCS
-[ls_resource_tags("Access:WriteOnly SameAs:GalXF")]
-RWStructuredBuffer<float2> GalXFOut;
-[ls_resource_tags("SameAs:GalXF")]
-StructuredBuffer<float2> GalXFIn;
+RWStructuredBuffer<float2> MgROut;         // residual b - A x on this level
+// A sweep reads one of MgX and MgXMid and writes the other: the host binds them.
+StructuredBuffer<float2> SweepXIn;
+[ls_resource_tags("Access:WriteOnly")]
+RWStructuredBuffer<float2> SweepXOut;
 
 // ==== [setup] Galerkin operators, transfer weights and smoother blocks: rebuilt once per step ====
 // Galerkin operators (section 10). Each level's matrix is block-sparse (CSR) with 2x2 blocks in the tangent frames of
@@ -480,8 +535,8 @@ StructuredBuffer<uint2> RestrictListIn;
 // "<that level's prefix><root>". BindByName finds no key for these names, so a pass that forgets it fails (LM103).
 StructuredBuffer<float4> FineCellCoeffIn;
 StructuredBuffer<float4> CoarseCellCoeffIn;
-StructuredBuffer<float4> FineMgRIn;
-StructuredBuffer<float4> CoarseMgXIn;
+StructuredBuffer<float2> FineMgRIn;
+StructuredBuffer<float2> CoarseMgXIn;
 StructuredBuffer<float4> FineProlongWIn;
 StructuredBuffer<float> FineProlongNormIn;
 StructuredBuffer<float4> CoarseCellPosIn;
@@ -520,39 +575,34 @@ RWStructuredBuffer<float> GalInverseOut;
 [ls_resource_tags("SameAs:GalInverse")]
 StructuredBuffer<float> GalInverseIn;
 
-// ==== [iteration] BiCGStab vectors and scalars ====
-// BiCGStab vectors on the fine level (xyz = tangent vector, w = 0) and its scalars:
-// 0 rho, 1 alpha, 2 omega, 3 (r0, r), 4 (r0, v), 5 (t, s), 6 (t, t), 7 (r, r), 8 (f, f), 9 beta.
-[ls_resource_tags("SameAs:BiR")]
-StructuredBuffer<float4> BiRIn;
-[ls_resource_tags("Access:WriteOnly SameAs:BiR")]
-RWStructuredBuffer<float4> BiROut;
-[ls_resource_tags("SameAs:BiV")]
-StructuredBuffer<float4> BiVIn;
-RWStructuredBuffer<float4> BiP;
-[ls_resource_tags("SameAs:BiPh")]
-StructuredBuffer<float4> BiPhIn;
-[ls_resource_tags("SameAs:BiSh")]
-StructuredBuffer<float4> BiShIn;
-[ls_resource_tags("SameAs:BiS")]
-StructuredBuffer<float4> BiSIn;
-[ls_resource_tags("Access:WriteOnly SameAs:BiS")]
-RWStructuredBuffer<float4> BiSOut;
-[ls_resource_tags("SameAs:BiT")]
-StructuredBuffer<float4> BiTIn;
-[ls_resource_tags("SameAs:Vel")]
-RWStructuredBuffer<float4> BiXRW;
-RWStructuredBuffer<float> BicgScalars;
-[ls_resource_tags("SameAs:BicgScalars")]
-StructuredBuffer<float> BicgScalarsIn;
+// ==== [iteration] GMRES: 16 vectors of two numbers per cell, one after the other, and the state of the loop ====
+RWStructuredBuffer<float2> GmresV;
+[ls_resource_tags("SameAs:GmresV")]
+StructuredBuffer<float2> GmresVIn;
+[ls_resource_tags("Access:WriteOnly SameAs:GmresZ")]
+RWStructuredBuffer<float2> GmresZOut;
+[ls_resource_tags("SameAs:GmresZ")]
+StructuredBuffer<float2> GmresZIn;
+RWStructuredBuffer<float2> GmresW;
+[ls_resource_tags("Access:WriteOnly SameAs:GmresW")]
+RWStructuredBuffer<float2> GmresWOut;
+[ls_resource_tags("SameAs:GmresW")]
+StructuredBuffer<float2> GmresWIn;
+RWStructuredBuffer<float> GmresScalars;
+[ls_resource_tags("SameAs:GmresScalars")]
+StructuredBuffer<float> GmresScalarsIn;
+[ls_resource_tags("Access:WriteOnly SameAs:GmresStep3")]
+RWStructuredBuffer<float4> GmresStep3Out;  // the V-cycle's result as a velocity, for the operator
+[ls_resource_tags("Access:WriteOnly SameAs:GmresPartials")]
+RWStructuredBuffer<float4> GmresPartialsOut;
+[ls_resource_tags("SameAs:GmresPartials")]
+StructuredBuffer<float4> GmresPartialsIn;
 
 // ==== [pass] Generic vector slots: the host binds a different buffer in each pass ====
 // Generic vector slots: the host binds these per pass.
-StructuredBuffer<float4> VecSrcIn;
+StructuredBuffer<float2> VecSrcIn;
 [ls_resource_tags("Access:WriteOnly")]
-RWStructuredBuffer<float4> VecDstOut;
-StructuredBuffer<float4> DotAIn;
-StructuredBuffer<float4> DotBIn;
+RWStructuredBuffer<float2> VecDstOut;
 StructuredBuffer<float4> OpXIn;
 [ls_resource_tags("Access:WriteOnly")]
 RWStructuredBuffer<float4> OpOut;
@@ -593,6 +643,8 @@ StructuredBuffer<float> MarkerTraitRawIn;
 
 [ls_resource_tags("Access:WriteOnly SameAs:RockFamily")]
 RWStructuredBuffer<float> RockFamilyOut;
+[ls_resource_tags("SameAs:RockFamily")]
+StructuredBuffer<float> RockFamilyIn;
 [ls_resource_tags("Access:WriteOnly SameAs:FoldField")]
 RWStructuredBuffer<float4> FoldFieldOut;
 [ls_resource_tags("Access:WriteOnly SameAs:MarkerHistory")]

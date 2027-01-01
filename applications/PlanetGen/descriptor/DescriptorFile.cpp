@@ -125,6 +125,13 @@ bool DescriptorResult::Succeeded() const noexcept
     return Issues.empty();
 }
 
+bool DescriptorResult::FileNames(std::string_view group, std::string_view name) const
+{
+    // a group that the file leaves out is listed without its fields
+    return !std::ranges::contains(EarthFields, group)
+           && !std::ranges::contains(EarthFields, JoinPath(group, name));
+}
+
 DescriptorResult ParsePlanetDescriptor(std::string_view json_text)
 {
     DescriptorResult result{};
@@ -510,6 +517,13 @@ namespace
             else if constexpr (foundation::reflect::DescribedStruct<Member>)
             {
                 CheckRanges(member, fieldPath, issues);
+            }
+            else if constexpr (std::is_same_v<Member, std::optional<double>>)
+            {
+                if (member.has_value() && field.Metadata.Range.has_value())
+                {
+                    CheckNumberRange(*member, field.Metadata, std::move(fieldPath), issues);
+                }
             }
             else if constexpr (std::is_arithmetic_v<Member>)
             {

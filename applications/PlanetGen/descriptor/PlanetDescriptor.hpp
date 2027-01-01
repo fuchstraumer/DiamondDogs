@@ -3,6 +3,7 @@
 #define DIAMOND_DOGS_PLANET_GEN_DESCRIPTOR_PLANET_DESCRIPTOR_HPP
 #include "Units.hpp"
 #include <cstdint>
+#include <optional>
 #include <string>
 
 namespace planet
@@ -108,6 +109,19 @@ struct ArtDials
     bool operator==(const ArtDials&) const = default;
 };
 
+/** @brief The character of the tectonics, each 0 to 1 with 0.5 like Earth. When one is set, the others count as 0.5.
+ *  When none is set, the tectonics use their own settings. A setting that the file names wins over a control. */
+struct PlanetControls
+{
+    std::optional<double> Land;
+    std::optional<double> Relief;
+    std::optional<double> Patchwork;
+    std::optional<double> Volcanoes;
+    std::optional<double> Dryness;
+
+    bool operator==(const PlanetControls&) const = default;
+};
+
 /** @brief One solid world, as its file describes it. A descriptor with no changes is Earth. */
 struct PlanetDescriptor
 {
@@ -120,6 +134,7 @@ struct PlanetDescriptor
     CrustState Crust;
     WaterAndAir Water;
     ArtDials Art;
+    PlanetControls Controls;
 
     bool operator==(const PlanetDescriptor&) const = default;
 };

@@ -14,6 +14,7 @@ Topic-indexed log of bug post-mortems, rejected approaches, solver optimizations
 | E-LAKE-05 | Lakes | Fixed | Closed-basin sediment piled on outlet cell raising rim; open-lake causeways → `SpreadBasinSediment` & `SpreadLakeMud` | `SpreadBasinSediment`, `SpreadLakeMud`, `LakeFill`, T22 |
 | E-LAKE-06 | Lakes | Perf | Host lake solver cut 107 ms → 9.5 ms (768²); rejected extra sweeps, branchless queue, streaming stores | `ErosionLakes.cpp`, `ReferenceLakes.cpp` |
 | E-LAKE-07 | Inherited | Fixed | Cross-border lakes drained (34,000 → 12 km²); ground target made 1,200 m holes; 1-cell anchor mask made square bays | `LakeBedController`, `AnchorController`, T30 |
+| E-LAKE-08 | Lakes | Open | Levels disagree about lakes: shallow ponds shield river beds, and dams open only a few cells per step, so fine levels keep lakes that coarse ones drain | `IsUnderLake`, `--dt-yr`, `SetEdgeInflow` |
 | E-CASC-01 | Cascade | Fixed | Soft 125 m slopes (4 fixes: cascade time rule, `FineDiffusivity`, Catmull-Rom, `A S^2` channel head) + `SeaLevelTempC=0` all-ice bug | `--fine-time-scale` (removed), `UpsampleCascadeLevel` |
 | E-CASC-02 | Borders | Fixed | Held borders dammed 76% lakes; bedrock floor lifted L2 +2.4 km; false 71,500 km² border river; 70,000 km² inlet bypass | `BuildEdgeHistory`, `BuildEdgeInflow`, `k_BorderWallM`, T16–T18 |
 | E-CASC-03 | Anchor | Fixed | Uniform anchor dammed 650 m lakes; per-block weights printed square lakes; ground target sank silt basins; plain lumps | `AnchorController`, `AnchorWeight` |
@@ -35,6 +36,7 @@ Topic-indexed log of bug post-mortems, rejected approaches, solver optimizations
 | E-REB-01 | Rebound | Fixed | Zero `T_e` made 34 km peaks; full parent rebound doubled L0 lift (2,080 → 864 m gap); subsiding basins dug -7 km dry holes | `PlateSolver`, `PatchData::SedSupply`, T28 |
 | E-PREC-01 | Precision | Fixed | Host/GPU flood eps diagonal mismatch, half-ulp lake rounding, SDF 1e20 noise, Catmull-Rom `inf` NaN, amplify cancellation | `ErosionFlood.hpp`, `ErosionEdt1DCS`, `StepState[1]` |
 | E-DIAL-01 | Calibration | Measured | Coupled-dial sensitivity sweeps (`K`, `G`, `g = 0.47`, `dt` scaling) | `--base-k`, `--deposition-g`, `ErosionPlanet.hpp` |
+| E-RANGE-01 | Rivers | Measured | A closed plateau at 7.7 km between two ranges gets a river valley out within 1 to 2 My, but 2 to 4 km of rock per My go, and coarse valleys from the planet survive it | `tools/wayout_runs.py`, `wayout_measure.py`, `wayout_pic.py` |
 
 ---
 
@@ -84,6 +86,33 @@ Topic-indexed log of bug post-mortems, rejected approaches, solver optimizations
 - **Trap 1 (Ground vs. rock target):** Targeting ground height in `LakeBedController` made new deltas push the bedrock down (838 m sediment vs. 536 m coarse, 1,200 m holes). Targeting bedrock yielded `525 m` sediment.
 - **Trap 2 (Controller fight):** `AnchorController` fighting `LakeBedController` caused `148 m` RMS floor error (vs. `25 m`) and pitted lakes. Initially skipping any anchor block with *one* lake cell (before 2026-12-23) let coastal blocks sink into square bays ringed by runaway hills. Changing the threshold to $\ge 25\%$ lake resolved both.
 - **Result (with `SpreadLakeMud`):** Same water level, 93% lake-cell overlap at L0 (81% and 86% on next two levels), sediment 658 vs. 664 m, volume 3,600 vs. 2,400 km³.
+
+### [E-LAKE-08] Fine Levels Keep Lakes That Coarse Levels Drain (`Open` · 2026-12-28)
+- **Symbols / Files:** `IsUnderLake`, `SetEdgeInflow`, `--dt-yr`, `tools/lake_cause.py`, `lake_steps.py`, `lake_window.py`, `lake_levels.py`, pictures `runs/lake_cause/lakes.png`
+- **Seen:** 12 places of the order 8 family, 2 My. In 3 of them the 1.25 km level had a lake (21,273 km², 8,892 km², 29,680 km²) that the 5 km level did not have.
+- **Cause 1, the length of the step:** a cell under a lake is not cut (`IsUnderLake`). At 1.25 km 60 to 75 % of the river cells (over 20,000 km²) count as lake, at 5 km 0 to 11 %; most of those ponds are under 3 m deep. A pond waits a step before the ground behind its dam is cut, so the cut goes up a river by cells per step, not by km per year. Lakes over 10 m deep at 1.25 km, by step (both levels):
+
+  | Place | 15,000 yr | 7,500 yr | 3,750 yr |
+  |---|---|---|---|
+  | Long Coasts range2 | 44,219 km² | 809 | 641 |
+  | Rifted Plateau range1 | 16,631 | 6,697 | 94 |
+  | Inland Sea range2 | 67,789 | 65,308 | 288 |
+
+- **The step changes more than lakes:** Long Coasts range2, mean rock worn in 2 My: 1,215 -> 1,827 m at 5 km, 697 -> 1,382 m at 1.25 km with steps a quarter as long.
+- **Cause 2, the border:** in Long Coasts the lake crossed the border while the parent still had it. The open border cells stand at the parent's lake level, so 566,504 km² of water left at a place where the parent has a stream of 2,970 km². With the lake inside the window (`lake_window.py`, 250 km north) it stayed all the same (37,203 km²), so this alone is not the cause.
+- **Not the cause (one switched off at a time):** folds, start relief, level bend, swells on plains. `--stream-passes=64` drained Long Coasts but not with the window moved, and not the other two. `--anchor-block` does nothing at the first level under a parent: that level has no anchor (`erosion_main.cpp`, `underPatch == 0`).
+- **With short steps the two levels agree.** Mean rock worn, m, 5 km / 1.25 km (same window; two places, one run each):
+
+  | Step, yr | Long Coasts range2 | Rifted Plateau range1 | Largest rivers of Long Coasts, 1.25 km above 5 km |
+  |---|---|---|---|
+  | 15,000 (today) | 1,215 / 697 | 161 / 247 | +839 m |
+  | 3,750 | 1,827 / 1,382 | 201 / 310 | +716 |
+  | 1,875 | 1,890 / 1,532 | 196 / 319 | +764 |
+  | 940 | 1,907 / 1,916 | 192 / 319 | +181 |
+
+  5 km settles at a quarter of the step. 1.25 km settles at a quarter on the lowland and needs about a sixteenth in the fast range. So the law is sound and the step is too long for small cells.
+- **Open:** the strait of Inland Sea is sea at 5 km and lake or plain at 1.25 km. K was fitted at 15,000 yr steps, so a fix changes how fast all levels wear.
+- **Parked by the author (2026-12-28), tectonics first. Next (needs a build):** do not shield ponds on rivers. Physical test: standing water shields the bed where the lake is deeper than the river itself.
 
 ---
 
@@ -221,6 +250,28 @@ Topic-indexed log of bug post-mortems, rejected approaches, solver optimizations
 ### [E-PREC-01] Host and Shader Precision Audit (Batches A & B) (`Fixed` · 2026-12-20)
 - **Symbols / Files:** `ErosionFlood.hpp`, `ErosionEdt1DCS`, `StepState[1]`, `Amplify.slang`
 - **Fixes:** Unified CPU/GPU diagonal Priority-Flood step ($\varepsilon\sqrt{2}$ in `float` so host fill never starts below GPU Planchon-Darboux); computed `LakeWater` routing flood in `float` on GPU ground order (`bed+sed+ice`) with `DxM^2` in double; fixed double-precision SDF (`+inf` excluded from envelope instead of `1e20` noise, half-cell coast offset, GPU `1e6` cap to prevent Catmull-Rom `inf` NaN); unified sea level in `StepState[1]`; relative-to-center variance in Amplify roughness to avoid float cancellation; per-axis orographic spacing when resampled.
+
+### [E-RANGE-01] A Way Out of a Closed Plateau (`Measured` · 2026-12-28)
+- **Question (the author):** does the erosion cut a path out of the altiplano of planet 804129517 (25.8 N 137.1 E, 425 My), or must the planet do it?
+- **Setup:** 5 km parent alone, today's program and river law (`K` 4e-6, power 2), 24.8 °C at the sea; cuts of 2026-12-25, converted by `tools/cut_convert.py` (rock per terrane, no layered fill). Uplift there is about 0. Also the 1.25 km patch alone, 2 My.
+- **Start:** closed basin 612 m deep, floor 7.3 km, lowest pass 7.9 km in the north-west.
+
+  | Run | Floor of the basin, km | Mean of the ground that started over 6 km (7.72) | Rock worn, km per My |
+  |---|---|---|---|
+  | 1 My, no ice / ice | 3.9 / 2.1 | 6.9 / 6.8 | 2.2 / 3.8 |
+  | 2 My, no ice / ice | 3.8 / 1.9 | 6.3 / 6.0 | 2.9 / 3.7 |
+  | 2 My, 1.25 km cells, no ice / ice | 3.8 / 5.3 (pass 6.3) | 6.7 / 6.9 | - |
+  | 5 My, no ice / ice | 2.9 / 1.5 | 4.7 / 4.5 | 2.8 / 3.0 |
+  | 10 My, no ice | 1.7 | 3.8 | 2.0 |
+
+- **Answer:** yes, by the same north-west corner, at 5 km and at 1.25 km cells. The river there drains 22,000 to 76,000 km².
+- **Full chain (5 km, 1.25 km for 2 My each, 312 m) on three starts (`tools/chain_make.py`, `chain_runs.py`, `chain_measure.py`, picture `runs/chain/usual.png`):** plain slab; slab after 10 My of the planet's river wear (0.25); the same with coarse planet valleys (trial). Rock worn at the 1.25 km level 4.4 / 4.6 / 5.0 km, so a worn start does NOT make the erosion calmer. The planet's valley stays broader with side valleys, also at today's speed, and stands out more the slower the erosion is.
+- **Slower erosion (`tools/chain_sweep.py`):** `K` 1e-6 wears 1.5 to 1.9 km in 2 My, 4e-7 0.6 to 0.8. Channels that need 25 km² in place of 1: no change. In the river law, a tenth of `K` is a tenth of the time.
+- **Trap, my error:** the first pictures of these runs (`way.png`, `sweep.png` before 12:27) gave `ba_sheet.shade` the cell size in km, not m. Slopes were 1000 times too steep, and the land looked like fractal noise. The noise was the drawing. Use `tools/usual_sheet.py`.
+- **Do not just lower `K`:** ranges in balance with their uplift would stand about 3 times as steep (E-FLUV-05).
+- **Open:** the plateau is gone in 5 My. The planet hands over a smooth slab without valleys, and all of it is out of balance with the rivers at once. Fast wear of such ground was seen before (S4). River wear in the planet makes such slabs lower.
+
+---
 
 ### [E-DIAL-01] Coupled-Dial & Gravity Calibration Measurements (`Measured` · 2026-12-24 / 2026-12-25)
 - **Symbols / Files:** `--base-k`, `--deposition-g`, `ErosionPlanet.hpp`

@@ -16,7 +16,7 @@ namespace continuum::sphere
                                     double radius_km) noexcept;
 
     [[nodiscard]] SphereMeshData BuildSphereMesh(uint32_t order, double radius_km);
-    [[nodiscard]] MultigridData BuildMultigridData(const SphereMeshData& fine);
+    [[nodiscard]] MultigridData BuildMultigridData(const SphereMeshData& fine, SheetKind sheet);
 }
 
 #endif // !DIAMOND_DOGS_PLANETGEN_SPHERE_MESH_HPP

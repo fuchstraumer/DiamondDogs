@@ -9,6 +9,7 @@
 #include "PlanetConstants.hpp"
 #include "Timeline.hpp"
 #include "math/MathDouble.hpp"
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <string>
@@ -56,9 +57,20 @@ namespace continuum::sphere
         double VoronoiBeltKm;       // half-width of the weak belt along each cell edge
         double VoronoiBeltShare;    // share of cell edges that have a belt (the rest: craton meets craton)
         double VoronoiBeltSpread;   // per-edge width factor 2^(spread * u), u uniform in -1..1
+        double VoronoiBeltGaps;     // share of the belts' length where the two cratons are welded and stiff
         double VoronoiMobileShare;  // share of cratons that start as weak mobile blocks
         double BeltTrait;           // trait value inside weak suture belts (-1 weak .. +1 stiff)
         double ProvinceSpread;      // how much the rock of the cratons differs: 0 all alike, 1 from granite to two thirds basaltic
+    };
+
+    // What the sheet of crust is made of (continuum README, "Velocity Solver").
+    enum class SheetKind : uint8_t
+    {
+        Invalid = 0,
+        // forces on the sides of the cells; not symmetric, and at some coasts it makes energy
+        Sides = 1,
+        // elements round the corners of the cells
+        Corners = 2,
     };
 
     // How the setup builds the level 0 Galerkin blocks (continuum README, "Velocity Solver").
@@ -99,6 +111,9 @@ namespace continuum::sphere
         double RadiusKm;
         double RampMy;
         double CooldownMy;
+        double PlateShare; // of the push: 0 = away from the line, as a plume; 1 = two stiff plates
+        double WeakStart;  // heat that crust of stiffness +1 needs on top of Threshold, and that crust of -1 needs less
+        double CrackStrain; // damage D that the crust along the line has when the rift starts
     };
 
     // A heat-driven rift placed during the run (SphereRifts).
@@ -131,6 +146,9 @@ namespace continuum::sphere
         double RampInMy;
         double EndMy;
         double RampOutMy;
+        math::Double3 PlateTurn;   // a rift that pushes two stiff plates: pole times speed (km/My), zero for all else
+        double PiecesAfter;        // the pieces of this rift that follow in the list
+        double CrackStrain;        // damage D of the crust along the line as the source starts (0: none)
     };
 
     struct RunOptions
@@ -156,11 +174,13 @@ namespace continuum::sphere
         double SlabDepthKm;
         double SlabDipDeg;
         double ArcBandWidthKm;
+        double ArcGroups;                       // arcs of separate volcanoes behind a sharp front: 0 = an even band, 1 = as in nature
         int32_t TerraneCount;
         double FlexureGain;
         double LipScale;
         double DynamicTopoScale;
         double HotspotScale;                    // lava of one hotspot pulse
+        double HotspotGroups;                   // hotspot chains of separate volcanoes: 0 = one wide pile per pulse, 1 = as in nature
         double RockDensityContrast;             // 1 = basalt is 300 kg/m^3 denser than granite, 0 = all rock alike
         double RockFlowContrast;                // hot basalt is 10^this times stiffer than hot granite
         double RockHeatContrast;                // radioactive heat of granite over basalt: 1 = as in nature, 0 = all rock alike
@@ -168,12 +188,20 @@ namespace continuum::sphere
         double EruptionOceanShare;              // share of large hotspot pulses on crust <= 34 km
         double EruptionLandScale;               // size of large pulses on continent, relative to ocean ones
         double RiverWear;                       // wear by rivers of ground that stands above them, 0 = off
-        double RiverClosedDepthKm;              // rivers end in a closed basin at least this deep
+        double RiverClosedDepthKm;              // rivers end in a closed basin at least this deep, 0 = all overflow
+        double RiverValleys;                    // how fast rivers cut valleys into their own cells, 0 = off
+        double RainFromSea;                     // power of the sea's share of the planet in the rain, and so in the wear by water; 0 = off
+        double WaveWear;                        // wear of coasts by waves, 0 = off
+        double PlateDrift;                      // share of the mantle's push that a continent takes as one plate, 0 = off
+        double SlabPull;                        // share of the weight of a sinking plate that pulls the arc, 0 = off
+        int32_t SurfaceDelay;                   // slow updates between a surface and its effect on the crust, 0 or 1
+        double WaveRock;                        // waves wear weak rock faster: 0 = all rock alike, 1 = as in nature
         double Wear;                            // strength of the wear of land, 1 = our erosion program
         ContinentShapeSpec ContinentShape;
         TraitFieldSpec TraitField;
         DriveShapeSpec DriveShape;
         HeatRiftSpec HeatRift;
+        SheetKind Sheet;
         GalAssembleKind GalAssemble;
         double RiftOnsetStrain;
         uint32_t Seed;
@@ -215,6 +243,9 @@ namespace continuum::sphere
         std::vector<float> EdgeNormalLen; // 4 floats/edge
         std::vector<float> EdgeMidDist;   // 4 floats/edge
         std::vector<uint32_t> CellNbrs;   // 4 uint32s/cell: the cell across edge slot k of CellEdges
+        std::vector<int32_t> CellRing;    // 8 int32s/cell: W, NW, N, NE, E, SE, S, SW; the cell itself where none is
+        std::vector<uint32_t> CornerCells; // 4 uint32s/corner: the cells round it in order, k_NoCell where only three meet
+        std::vector<uint32_t> CellCorners; // 4 uint32s/cell: corner index, with the cell's slot in it from bit k_CornerSlotShift
         std::vector<float> CellNbrW;      // 4 floats/cell: invArea * L_k / d_k, the Laplacian weight of slot k
     };
 
@@ -264,6 +295,7 @@ namespace continuum::sphere
         int32_t ForearcDilatePasses;
         int32_t ArcPropPasses;
         bool Denude;
+        bool SlabPull;
         int32_t FlexureSweeps;
         int32_t PartialCount;
         int32_t MarkerTileCount;
@@ -278,6 +310,8 @@ namespace continuum::sphere
         std::vector<int32_t> LevelGalEntries;
         std::vector<int32_t> LevelApEntries;
         uint32_t ProbeColours;
+        int32_t CornerCount;
+        SheetKind Sheet;
         GalAssembleKind GalAssemble;
         // Readback only for --dump-groups, so that a normal run keeps the same usage
         loom::CpuAccess PersistentCpuAccess;
@@ -302,7 +336,7 @@ namespace continuum::sphere
         loom::ResourceKey<loom::Buffer> MgX;
         loom::ResourceKey<loom::Buffer> MgB;
         loom::ResourceKey<loom::Buffer> MgR;
-        loom::ResourceKey<loom::Buffer> GalXF;
+        loom::ResourceKey<loom::Buffer> MgXMid;
         loom::ResourceKey<loom::Buffer> GalBlocksH;
         loom::ResourceKey<loom::Buffer> GalRowScale;
         loom::ResourceKey<loom::Buffer> GalRowStart;
@@ -329,6 +363,8 @@ namespace continuum::sphere
         GraphicsResource CellPos;
         GraphicsResource CellEdges;
         GraphicsResource EdgeCells;
+        GraphicsResource CornerCells;
+        GraphicsResource CellCorners;
         GraphicsResource EdgeNormalLen;
         GraphicsResource EdgeMidDist;
         GraphicsResource CellNbrs;
@@ -345,10 +381,16 @@ namespace continuum::sphere
         GraphicsResource SeaState;
         GraphicsResource BasinTarget;
         GraphicsResource RiverWear;
+        GraphicsResource VolcanoLava;
+        GraphicsResource PlateTurn;
+        GraphicsResource WaveWear;
+        GraphicsResource Rain;
+        GraphicsResource Arc;
         GraphicsResource TerraneSeed;
         GraphicsResource ConnectedOcean;
         GraphicsResource Edot;
         GraphicsResource OceanState;
+        GraphicsResource Slab;
         GraphicsResource OceanElev;
         GraphicsResource ArcBudget;
         GraphicsResource ArcBudgetReadback;
@@ -357,6 +399,7 @@ namespace continuum::sphere
         GraphicsResource DriveA;
         GraphicsResource DriveB;
         GraphicsResource Drive;
+        GraphicsResource FloorFlow;
         GraphicsResource MantleSources;
         GraphicsResource Vel;
         GraphicsResource CellReadback;
@@ -425,8 +468,8 @@ namespace continuum::sphere
         SimBuffers Buffers;
         std::vector<StateBuffer> State;
         std::vector<GraphicsResource> MgImports;
-        GraphicsResource BicgScalars;
-        GraphicsResource BicgScalarsReadback;
+        GraphicsResource GmresScalars;
+        GraphicsResource GmresScalarsReadback;
         std::vector<DumpBuffer> DumpBuffers;
         GraphicsResource DumpReadback;
     };
@@ -456,6 +499,7 @@ namespace continuum::sphere
         std::vector<float> StepTimeMy;
         std::vector<float> PtInitResidPerStep;
         std::vector<float> PtFinalResidPerStep;
+        std::vector<std::array<double, 5>> PowersPerStep; // GmresStats::Powers
         std::vector<double> CapturedTimes;
         std::vector<double> CapturedSeaLevels;
         std::vector<ShelfStats> CapturedShelf;

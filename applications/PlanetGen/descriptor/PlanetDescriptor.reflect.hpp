@@ -6,6 +6,7 @@
 #include "reflect/Describe.hpp"
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -412,6 +413,62 @@ struct Describe<planet::ArtDials>
 };
 
 template<>
+struct Describe<planet::PlanetControls>
+{
+    using T = planet::PlanetControls;
+
+    static constexpr std::string_view Name = "planet.PlanetControls";
+    static constexpr std::tuple Fields
+    {
+        Field<T, std::optional<double>>
+        {
+            "Land",
+            &T::Land,
+            {
+                .Range = FieldRange{ 0.0, 1.0 },
+                .Doc = "0 has small continents, 1 large ones.",
+            },
+        },
+        Field<T, std::optional<double>>
+        {
+            "Relief",
+            &T::Relief,
+            {
+                .Range = FieldRange{ 0.0, 1.0 },
+                .Doc = "0 is worn and low, 1 high and fresh.",
+            },
+        },
+        Field<T, std::optional<double>>
+        {
+            "Patchwork",
+            &T::Patchwork,
+            {
+                .Range = FieldRange{ 0.0, 1.0 },
+                .Doc = "0 is a few large blocks, 1 many blocks with seams between them.",
+            },
+        },
+        Field<T, std::optional<double>>
+        {
+            "Volcanoes",
+            &T::Volcanoes,
+            {
+                .Range = FieldRange{ 0.0, 1.0 },
+                .Doc = "0 is quiet, 1 has many arcs, hotspots and lava fields.",
+            },
+        },
+        Field<T, std::optional<double>>
+        {
+            "Dryness",
+            &T::Dryness,
+            {
+                .Range = FieldRange{ 0.0, 1.0 },
+                .Doc = "0 is an ocean world with drowned coasts, 1 has small basins between high land.",
+            },
+        },
+    };
+};
+
+template<>
 struct Describe<planet::PlanetDescriptor>
 {
     using T = planet::PlanetDescriptor;
@@ -428,6 +485,7 @@ struct Describe<planet::PlanetDescriptor>
         Field<T, planet::CrustState>{ "Crust", &T::Crust, {} },
         Field<T, planet::WaterAndAir>{ "Water", &T::Water, {} },
         Field<T, planet::ArtDials>{ "Art", &T::Art, {} },
+        Field<T, planet::PlanetControls>{ "Controls", &T::Controls, {} },
     };
 };
 }

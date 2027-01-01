@@ -45,6 +45,8 @@
     font-family: var(--sans); font-size: 12px;
   }
   select { padding: 4px 6px; max-width: 260px; }
+  #run-select { max-width: 420px; }
+  #run-filter { padding: 4px 6px; width: 130px; }
   button { padding: 4px 8px; cursor: pointer; }
   button:hover { border-color: var(--accent); }
   button.active { background: var(--accent-dim); border-color: var(--accent); color: #fff; }
@@ -146,7 +148,8 @@
   <!-- TOP BAR -->
   <div id="topbar">
     <span class="brand">CONTINUUM</span>
-    <select id="run-select" title="Primary capture run"></select>
+    <input id="run-filter" type="text" placeholder="Filter runs" title="Show only runs whose name has all of these words. Enter opens the newest one. Escape clears.">
+    <select id="run-select" title="Primary capture run, newest data first"></select>
     <button id="btn-refresh" title="Rescan capture directory (R)">↻</button>
     <div class="sep"></div>
     <div id="layer-pills"></div>
@@ -498,6 +501,7 @@
   };
 
   const els = {
+    runFilter: document.getElementById("run-filter"),
     runSelect: document.getElementById("run-select"),
     btnRefresh: document.getElementById("btn-refresh"),
     layerPills: document.getElementById("layer-pills"),
@@ -1268,24 +1272,59 @@
     }
   }
 
+  function dayLabel(date) {
+    const startOfDay = d => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+    const daysAgo = Math.round((startOfDay(new Date()) - startOfDay(date)) / 86400000);
+    if (daysAgo === 0) return "Today";
+    if (daysAgo === 1) return "Yesterday";
+    return date.toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short", year: "numeric" });
+  }
+
+  function matchingRuns() {
+    const words = els.runFilter.value.toLowerCase().split(/\s+/).filter(w => w);
+    return state.runs.filter(r => words.every(w => r.id.toLowerCase().includes(w)));
+  }
+
+  // The server sends the newest data first, so runs of one day are neighbors.
+  function appendRunsByDay(select, runs, prefix) {
+    let group = null;
+    for (const r of runs) {
+      const date = new Date(r.mtime * 1000);
+      const label = dayLabel(date);
+      if (!group || group.label !== label) {
+        group = document.createElement("optgroup");
+        group.label = label;
+        select.appendChild(group);
+      }
+      const opt = document.createElement("option");
+      const time = date.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+      const order = r.summary && r.summary.order !== undefined ? ` · o${r.summary.order}` : "";
+      opt.value = r.id;
+      opt.title = r.id;
+      opt.textContent = `${prefix}${time}  ${r.id.replace(/^runs\//, "")}${order} · ${r.frame_count}f`;
+      group.appendChild(opt);
+    }
+  }
+
+  // The open runs stay in the lists when the filter hides them.
+  function fillRunLists() {
+    const shown = new Set(matchingRuns().map(r => r.id));
+    const listed = open => state.runs.filter(r => shown.has(r.id) || (open && r.id === open.id));
+    els.runSelect.innerHTML = "";
+    els.compareRunSelect.innerHTML = `<option value="">Wipe Run: Off</option>`;
+    appendRunsByDay(els.runSelect, listed(state.run), "");
+    appendRunsByDay(els.compareRunSelect, listed(state.compareRun), "Run: ");
+    if (state.run) els.runSelect.value = state.run.id;
+    els.compareRunSelect.value = state.compareRun ? state.compareRun.id : "";
+  }
+
   async function fetchRuns(refresh = false) {
     const res = await fetch(`/api/runs${refresh ? "?refresh=1" : ""}`);
     const data = await res.json();
     state.runs = data.runs || [];
 
-    els.runSelect.innerHTML = "";
-    els.compareRunSelect.innerHTML = `<option value="">Wipe Run: Off</option>`;
-    for (const r of state.runs) {
-      const opt = document.createElement("option");
-      opt.value = r.id;
-      opt.textContent = `${r.id} (${r.frame_count}f)`;
-      els.runSelect.appendChild(opt);
-
-      const copt = document.createElement("option");
-      copt.value = r.id;
-      copt.textContent = `Run: ${r.id}`;
-      els.compareRunSelect.appendChild(copt);
-    }
+    if (state.compareRun) state.compareRun = state.runs.find(x => x.id === state.compareRun.id) || null;
+    fillRunLists();
 
     const keepId = state.run && state.runs.some(x => x.id === state.run.id) ? state.run.id : (state.runs[0] ? state.runs[0].id : null);
     if (keepId) selectRun(keepId);
@@ -1561,6 +1600,17 @@
 
   // Controls
   els.runSelect.addEventListener("change", () => selectRun(els.runSelect.value));
+  els.runFilter.addEventListener("input", fillRunLists);
+  els.runFilter.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      els.runFilter.value = "";
+      fillRunLists();
+    } else if (e.key === "Enter") {
+      const [newest] = matchingRuns();
+      if (newest) selectRun(newest.id);
+      els.runFilter.blur();
+    }
+  });
   els.btnRefresh.addEventListener("click", () => fetchRuns(true));
   els.compareLayerSelect.addEventListener("change", () => {
     state.compareLayerId = els.compareLayerSelect.value;

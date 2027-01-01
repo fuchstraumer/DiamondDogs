@@ -164,6 +164,15 @@ namespace continuum::sphere::detail
         pass.DispatchThreads(edge_count, 1, 1);
     }
 
+    inline void EmitCornerForce(loom::DispatchBuilder& pass, int32_t corner_count, loom::ResourceKey<loom::Buffer> vel)
+    {
+        namespace sc = planet_continuum_shaders::ContinuumSphere;
+        pass.Shader("ContinuumSphere", "CornerForceCS");
+        pass.BindByName(sc::CornerForceCS::Bindings);
+        pass.Bind("VelIn", vel);
+        pass.DispatchThreads(corner_count, 1, 1);
+    }
+
     // Pass builders implemented in sibling TUs
     void BuildPrepPassGroup(const GraphConfig& cfg, loom::SequenceBuilder& seq);
     void BuildVelAndEdotPassGroup(const GraphConfig& cfg,

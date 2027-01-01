@@ -78,6 +78,7 @@ namespace
     std::vector<double> DistanceFromCellsKm(const SphereMeshData& mesh,
                                             std::span<const uint32_t> cells,
                                             double reach_km);
+    std::vector<double> FindBeltStrength(const LandField& land, const TraitFieldSpec& spec);
     void SeedVoronoiTraits(const LandField& land,
                            const VoronoiCratons& cratons,
                            const TraitFieldSpec& spec,
@@ -641,6 +642,42 @@ namespace
         return distanceKm;
     }
 
+    // One value per land cell: 1 where a belt is soft, 0 where its two cratons are welded. Empty without gaps
+    std::vector<double> FindBeltStrength(const LandField& land, const TraitFieldSpec& spec)
+    {
+        std::vector<double> strength;
+
+        if (spec.VoronoiBeltGaps <= 0.0 || land.LandCells.empty())
+        {
+            return strength;
+        }
+
+        strength.resize(land.LandCells.size());
+        const double cratonWidthRad = std::sqrt(4.0 * std::numbers::pi / std::max(spec.VoronoiCount, 1));
+        const double freq = k_BeltGapsPerCraton / cratonWidthRad;
+        const auto noiseSlice = [&](size_t begin, size_t end)
+        {
+            for (size_t idx = begin; idx < end; ++idx)
+            {
+                strength[idx] = Fbm3D(land.WarpedDirs[land.LandCells[idx]] * freq, land.NoiseSeed + 3131u, 2);
+            }
+        };
+        ParallelForRange(strength.size(), noiseSlice);
+
+        std::vector<double> ranked = strength;
+        const size_t gapCount = static_cast<size_t>(spec.VoronoiBeltGaps * static_cast<double>(ranked.size()));
+        const auto gapEnd = ranked.begin() + static_cast<std::ptrdiff_t>(std::min(gapCount, ranked.size() - 1u));
+        std::ranges::nth_element(ranked, gapEnd);
+        const double gapEdge = *gapEnd;
+
+        for (double& value : strength)
+        {
+            value = Smoothstep01(std::clamp(((value - gapEdge) / k_BeltGapRamp) + 0.5, 0.0, 1.0));
+        }
+
+        return strength;
+    }
+
     // Convex cratons: the cells of a spherical Voronoi diagram on noise-warped positions. Weak belts run
     // along the cell edges with a set half-width, so no belt is thinner than that and the belts form a
     // connected network (sutures between cratons). Each craton has its own stiffness; a few are weak mobile
@@ -651,6 +688,7 @@ namespace
                            std::span<uint32_t> out_piece,
                            SphereSceneData& scene)
     {
+        const std::vector<double> beltStrength = FindBeltStrength(land, spec);
         const auto traitSlice = [&](size_t begin, size_t end)
         {
             for (size_t idx = begin; idx < end; ++idx)
@@ -673,7 +711,8 @@ namespace
                 const double widthJitter = 0.7 + (0.6 * Fbm3D(w * k_NoiseBeltFreq, land.NoiseSeed + 2222u, 2));
                 const double x =
                     std::clamp(1.0 - (edgeKm / (spec.VoronoiBeltKm * edgeWidth * widthJitter)), 0.0, 1.0);
-                const double belt = hasBelt ? Smoothstep01(x) : 0.0;
+                const double strength = beltStrength.empty() ? 1.0 : beltStrength[idx];
+                const double belt = hasBelt ? strength * Smoothstep01(x) : 0.0;
 
                 // Provinces meet in the middle at a border without a belt. A belt is arc rock, which is average crust.
                 const double own = 0.5 + (0.5 * std::clamp(edgeKm / k_ProvinceBlendKm, 0.0, 1.0));

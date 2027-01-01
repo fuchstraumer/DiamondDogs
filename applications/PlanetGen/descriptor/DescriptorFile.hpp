@@ -47,6 +47,8 @@ struct DescriptorResult
     std::vector<DescriptorIssue> Issues;
 
     [[nodiscard]] bool Succeeded() const noexcept;
+    // group and name as in the file, for example "Crust" and "ContinentShare"
+    [[nodiscard]] bool FileNames(std::string_view group, std::string_view name) const;
 };
 
 /** @brief Reads one world from JSON text and checks every unit and limit. */

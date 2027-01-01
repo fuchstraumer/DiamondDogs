@@ -36,9 +36,22 @@ namespace
     constexpr std::string_view StartVolumeBlock = "Host.StartVolume";
     constexpr std::string_view DesertBlock = "Host.DesertMy";
     constexpr std::string_view DesertUntilBlock = "Host.DesertUntil";
+    constexpr std::string_view VolcanoesBlock = "Host.Volcanoes";
+    constexpr std::string_view VolcanoesUntilBlock = "Host.VolcanoesUntil";
+    constexpr std::string_view PendingSeaBlock = "Pending.SeaState";
+    constexpr std::string_view PendingLavaBlock = "Pending.VolcanoLava";
+    constexpr std::string_view PendingWavesBlock = "Pending.WaveWear";
+    constexpr std::string_view PendingTurnsBlock = "Pending.PlateTurn";
+    constexpr std::string_view PendingRainBlock = "Pending.Rain";
+    constexpr std::string_view PendingBasinsBlock = "Pending.BasinTarget";
+    constexpr std::string_view PendingRiversBlock = "Pending.RiverWear";
+    constexpr std::string_view PendingSourcesBlock = "Pending.NewSources";
+    // Before the first update no volcano has moved.
+    constexpr double k_NoUpdateYetMy = -1.0;
 
     static_assert(std::is_trivially_copyable_v<MantleSourceSpec>);
     static_assert(std::is_trivially_copyable_v<RiftEvent>);
+    static_assert(std::is_trivially_copyable_v<Volcano>);
 
     template<typename T>
     [[nodiscard]] bool LoadBlock(const CheckpointReader& checkpoint,
@@ -141,6 +154,8 @@ HostRunState StartHostState(const SphereMeshData& mesh, const SphereSceneData& s
         .StartVolumeKm3 = thicknessSum * mesh.CellAreaKm2,
         .DesertMy = std::vector<double>(planet::patch::k_TerraneIdCount, 0.0),
         .DesertUntilMy = 0.0,
+        .Volcanic = VolcanoState{ .Volcanoes = {}, .LastMy = k_NoUpdateYetMy },
+        .Pending = {},
     };
 }
 
@@ -154,6 +169,8 @@ std::optional<HostRunState> LoadHostState(const CheckpointReader& checkpoint)
         .StartVolumeKm3 = 0.0,
         .DesertMy = {},
         .DesertUntilMy = 0.0,
+        .Volcanic = VolcanoState{ .Volcanoes = {}, .LastMy = k_NoUpdateYetMy },
+        .Pending = {},
     };
     const size_t heatCells = host.HeatRifts.Heat.size();
     std::vector<double> times;
@@ -180,6 +197,52 @@ std::optional<HostRunState> LoadHostState(const CheckpointReader& checkpoint)
     host.HeatRifts.LastRiftMy = times[1];
     host.StartVolumeKm3 = startVolume[0];
     host.DesertUntilMy = desertUntil[0];
+
+    // Checkpoints from before the volcanoes do not have them. Such a run starts with none.
+    if (checkpoint.Block(VolcanoesBlock).has_value())
+    {
+        std::vector<double> volcanoesUntil;
+
+        if (!LoadBlock(checkpoint, VolcanoesBlock, host.Volcanic.Volcanoes)
+            || !LoadBlock(checkpoint, VolcanoesUntilBlock, volcanoesUntil) || volcanoesUntil.size() != 1u)
+        {
+            return std::nullopt;
+        }
+
+        host.Volcanic.LastMy = volcanoesUntil[0];
+    }
+
+    // Older checkpoints have no waiting result. The first slow update of such a run applies its own at once.
+    if (checkpoint.Block(PendingSeaBlock).has_value())
+    {
+        std::vector<float> sea;
+
+        if (!LoadBlock(checkpoint, PendingSeaBlock, sea) || sea.size() != host.Pending.SeaState.size()
+            || !LoadBlock(checkpoint, PendingLavaBlock, host.Pending.VolcanoLava)
+            || !LoadBlock(checkpoint, PendingWavesBlock, host.Pending.WaveWear)
+            || !LoadBlock(checkpoint, PendingBasinsBlock, host.Pending.BasinTarget)
+            || !LoadBlock(checkpoint, PendingRiversBlock, host.Pending.RiverWear)
+            || !LoadBlock(checkpoint, PendingSourcesBlock, host.Pending.NewSources))
+        {
+            return std::nullopt;
+        }
+
+        // Checkpoints from before the plate drift do not have it.
+        if (checkpoint.Block(PendingTurnsBlock).has_value() && !LoadBlock(checkpoint, PendingTurnsBlock, host.Pending.PlateTurn))
+        {
+            return std::nullopt;
+        }
+
+        // nor those from before the rain
+        if (checkpoint.Block(PendingRainBlock).has_value() && !LoadBlock(checkpoint, PendingRainBlock, host.Pending.Rain))
+        {
+            return std::nullopt;
+        }
+
+        std::ranges::copy(sea, host.Pending.SeaState.begin());
+        host.Pending.IsThere = true;
+    }
+
     return host;
 }
 
@@ -195,7 +258,7 @@ bool SaveCheckpoint(ResourceContext& resources,
 {
     using HostBlock = std::pair<std::string_view, std::span<const std::byte>>;
     const std::array<double, 2> riftTimes{ host.HeatRifts.LastTimeMy, host.HeatRifts.LastRiftMy };
-    const std::array<HostBlock, 7> hostBlocks
+    const std::array<HostBlock, 17> hostBlocks
     {
         HostBlock{ LiveSourcesBlock, std::as_bytes(std::span{ host.LiveSources }) },
         HostBlock{ HeatBlock, std::as_bytes(std::span{ host.HeatRifts.Heat }) },
@@ -204,6 +267,16 @@ bool SaveCheckpoint(ResourceContext& resources,
         HostBlock{ StartVolumeBlock, std::as_bytes(std::span{ &host.StartVolumeKm3, 1u }) },
         HostBlock{ DesertBlock, std::as_bytes(std::span{ host.DesertMy }) },
         HostBlock{ DesertUntilBlock, std::as_bytes(std::span{ &host.DesertUntilMy, 1u }) },
+        HostBlock{ VolcanoesBlock, std::as_bytes(std::span{ host.Volcanic.Volcanoes }) },
+        HostBlock{ VolcanoesUntilBlock, std::as_bytes(std::span{ &host.Volcanic.LastMy, 1u }) },
+        HostBlock{ PendingSeaBlock, std::as_bytes(std::span{ host.Pending.SeaState }) },
+        HostBlock{ PendingLavaBlock, std::as_bytes(std::span{ host.Pending.VolcanoLava }) },
+        HostBlock{ PendingWavesBlock, std::as_bytes(std::span{ host.Pending.WaveWear }) },
+        HostBlock{ PendingTurnsBlock, std::as_bytes(std::span{ host.Pending.PlateTurn }) },
+        HostBlock{ PendingRainBlock, std::as_bytes(std::span{ host.Pending.Rain }) },
+        HostBlock{ PendingBasinsBlock, std::as_bytes(std::span{ host.Pending.BasinTarget }) },
+        HostBlock{ PendingRiversBlock, std::as_bytes(std::span{ host.Pending.RiverWear }) },
+        HostBlock{ PendingSourcesBlock, std::as_bytes(std::span{ host.Pending.NewSources }) },
     };
     std::vector<CheckpointBlockSpec> specs;
     specs.reserve(sim.State.size() + hostBlocks.size());

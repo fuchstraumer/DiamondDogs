@@ -56,6 +56,13 @@
             "FloodBasaltScale": 1,
             "BiomeCount": 0,
             "BiomeSpread": 1
+        },
+        "Controls": {
+            "Land": null,
+            "Relief": null,
+            "Patchwork": null,
+            "Volcanoes": null,
+            "Dryness": null
         }
     }
 }

@@ -68,9 +68,16 @@ namespace
         { VelKey.Name, SplitRule::Velocity },
         { OceanStateKey.Name, SplitRule::OceanState },
         { OceanElevKey.Name, SplitRule::OceanHeight },
+        { SlabKey.Name, SplitRule::CopyToChildren },
         // the slow update at the moment of the split makes these again
         { BasinTargetKey.Name, SplitRule::CopyToChildren },
         { RiverWearKey.Name, SplitRule::CopyToChildren },
+        { VolcanoLavaKey.Name, SplitRule::CopyToChildren },
+        { WaveWearKey.Name, SplitRule::CopyToChildren },
+        { PlateTurnKey.Name, SplitRule::Keep },
+        // its order is not that of the mesh
+        { RainKey.Name, SplitRule::Keep },
+        { ArcBKey.Name, SplitRule::CopyToChildren },
         { SeaStateKey.Name, SplitRule::Keep },
         { TerraneSeedKey.Name, SplitRule::CopyToChildren },
         // maps of the markers: only the frame at the moment of the split shows them
@@ -93,6 +100,16 @@ namespace
         { "Host.StartVolume", SplitRule::Keep },
         { "Host.DesertMy", SplitRule::Keep },
         { "Host.DesertUntil", SplitRule::Keep },
+        { "Host.Volcanoes", SplitRule::Keep },
+        { "Host.VolcanoesUntil", SplitRule::Keep },
+        { "Pending.SeaState", SplitRule::Keep },
+        { "Pending.VolcanoLava", SplitRule::CopyToChildren },
+        { "Pending.WaveWear", SplitRule::CopyToChildren },
+        { "Pending.PlateTurn", SplitRule::Keep },
+        { "Pending.Rain", SplitRule::Keep },
+        { "Pending.BasinTarget", SplitRule::CopyToChildren },
+        { "Pending.RiverWear", SplitRule::CopyToChildren },
+        { "Pending.NewSources", SplitRule::Keep },
     };
 
     [[nodiscard]] SplitRule RuleOf(std::string_view block_name) noexcept;
@@ -324,7 +341,7 @@ namespace
                         size_t cell_count,
                         std::span<std::byte> out_children)
     {
-        const size_t cellBytes = parents.size() / cell_count;
+        const size_t cellBytes = parents.size() / cell_count; // 0 for a process that is off
 
         for (size_t child = 0u; child < cell_count * 4u; ++child)
         {

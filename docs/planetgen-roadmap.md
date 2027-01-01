@@ -8,12 +8,33 @@ Design of the direction: `planetgen-quadtree-erosion.md`. State and commands: `p
 **This file is the one list again (2026-12-25, her question: "didn't we have another working plan we didn't complete too? Why did we split plans").** The split: on the evening of 24 December she put descriptor leftovers, rivers and constants, `modules/` and the content compiler
 in front, and I wrote them into a new file, `planetgen-next-plan.md`. The same evening `modules/` and the compiler were put off, so the work came back to stage 3 of this file, but the notes stayed in the other. From now on: open work is listed HERE. The next plan keeps the details, tests and pictures of the days it covers, and gets no work of its own.
 
-## VERY SOON: one shared readback in the slow update (her words, 2026-12-28: "an easy win at no risk of correctness")
+## Performance: the slow update (next, 2026-12-28)
 
-- **Today:** `SphereRunner.cpp` reads each buffer back on its own (`ReadbackFloats`), and each one waits for the GPU. At order 8 that is 45 ms of each 89 ms update, 3.5 s of a run of 20.3 s (15 My).
-- **Do:** copy all buffers of the update in one submit to one staging buffer, wait once, then read. No threads, no lock. Estimate: up to 3 s of the 20.
-- **Check:** the same bits with six planets at order 6 (`tools/basins_same.py`), and the time at order 8 before and after (`tools/who_waits.py`).
-- **After it:** the CPU work of the update (43 ms) can run while the GPU solves. That needs her yes, because results come later or threads are needed.
+Measured in continuum HISTORY C-PERF-01: the GPU is idle for 29 % of an order 8 run while the CPU does the slow update. Plan and traps: `docs/planetgen-agent-opus.md`, section 3.
+
+1. Run the CPU part beside the GPU, and apply its result one update (0.2 My) later. It needs a worker thread: her yes first.
+2. Plate bending (`FlexureGroup`): 130 sweeps, 20 ms of GPU time per update.
+3. Do not retry: one shared readback for all fields (built, measured, no gain).
+
+## Review the features that form during a run (her words, 2026-12-28)
+
+"you and I went to all of this legwork to seed the initial sim better, and to make that responsive, but anything that happens mid-sim is still... mostly how we first wrote it two weeks ago." The start got provinces, outlines and an editor. The shapes that the run itself makes are mostly the first version: smooth bells, circles, fixed widths, one number for the whole planet.
+
+**How to do one:** look at the real thing first, measure ours the same way, find one rule that fits, one dial (0 = as today), same mass, test that fails without it. Volcanic arcs were the first (HISTORY, C-ARC-01).
+
+| Feature | Where | First version still in it | State |
+|---|---|---|---|
+| Volcanic arcs | `Ocean.slang`, `SphereVolcanoes.cpp` | even bell, 45 km | built as a trial, `--arc-groups` |
+| Hotspot chains | `Mantle.slang`, `SphereVolcanoes.cpp` | one blob of 95 km per 22 to 32 My | built as a trial, `--hotspot-groups` (C-ARC-01, C-ARC-02) |
+| Dead volcanoes, narrow land | `WearStepCS` | wear stops 0.2 km above the sea, no waves | built as a trial, `--wave-wear` (C-SURF-12) |
+| Trench and forearc | `OceanStepCS`, `ForearcSinkCS` | one speed limit (12 km/My), one width (60 km), crust loss with no change along the coast | to do |
+| Basins behind arcs | `SlabStepCS` | none (there were no basins) | built, default `--slab-pull=0.3` (C-ARC-03); arcs still bend too little, parked |
+| Shelves and margin mud | `DenudeDepositCS`, `k_ShelfKmPerMy` | one level (0.15 km under the sea) for the planet; mud reaches active coasts too | to do (C-SURF-11) |
+| Rifts | `SphereRifts.cpp` | one path, one width (260 km), same swell everywhere; age of the code: 18 Dec | to do |
+| Flood basalts | `SphereLava.cpp` | none (cracks, six flows, many sizes) | built, no dial (C-MANTLE-10) |
+| Swells over plumes, sinking belts | `MantleDriveCS` | round bells, 1,000 and 1,800 km | to do |
+| Basin fill | `DenudeBasinRoom` | half of the depth in 5 My, whatever the rivers bring | to do |
+| Sea floor | `OceanStepCS` | ridge crests done (C-ARC-04, no dial); depth from age only; no fracture zones, no old volcanoes that sink with the floor | to do |
 
 ## Order of 2026-12-26 (her yes)
 
@@ -363,11 +384,14 @@ Measured on three frames of `runs/frozen/rifted_plateau/o8` (`tools/pack_probe.p
 - **Step 0, for finished files (measured 2026-12-28):** Windows file compression, `compact /c /exe:XPRESS16K <file>`. Every program reads the file as before, memory maps too. Planet archives 3.2 times smaller (LZX 3.6, but 15 times slower to pack), checkpoints 3.5 (LZX), `.pghp` 3.2, `.npy` 2.4, `.f32` 2.3. A file that a program writes to again loses it. Reads from the file cache are as fast; reads from a cold disk not measured.
 - **Step 1, nothing lost:** shuffle the bytes, then zstd per channel and frame: 39 MiB, 3.6 times smaller. A run of 12.7 GB becomes about 3.5 GB.
 - **Step 2, chosen precision:** 16 bits per value over the range of the channel: 17 MiB, 8.2 times smaller. The step is range / 65535 (0.3 m for a range of 20 km). Each channel names its own largest error; ids and flags stay exact. The difference from the frame before gives almost nothing more (16.7 MiB).
+- **Versions, her idea (2026-12-28), not planned yet:** the content compiler tracks versions, and a step converts data from one version to the next (a recipe that chooses what to change). Then a new marker layout does not make old checkpoints useless.
 - **Longer term, her ideas (2026-12-28), for shipped code, as a background task of the content compiler:** (a) key frames plus residuals, each chunk of steps with its own normalized range so that 16 bits are enough; (b) chunks of 64 to 128 steps, delta encoded; (c) once the planets are settled, do not save the whole history, only the window that visuals and design need.
   Notes: with frames 5 My apart the difference from the frame before saves almost nothing (17.2 -> 16.7 MiB), because the crust moves over the cells; differences pay only with close frames, or if they follow the moving crust. A 16-bit integer over the range of a chunk has even steps; `fp16` loses precision at the large end. (c) saves the most: the patch cut already reads one frame.
 - **Think first:** the readers map the file and read a channel in place (`ContinuumArchive`, `tools/pcon.py`, inspector, patch cut, climate). Packed frames need an index and a decode step. Bit-for-bit checks need step 1, not step 2.
 - **Checkpoints** are large too (433 MB each at order 8); not measured.
 - **Fewer files by habit:** keep the last frames and one frame per 25 My of a test run; delete test runs when their numbers and pictures are in HISTORY.
+
+**Backlog, how plates behave on other planets (her word, 2026-12-30):** planets without water but with active plates, episodic lids, runaways, stagnant lids. Today a planet without water has no trenches and no arcs, because a plate sinks only at ground under the sea (HISTORY C-ARC-05). Water also does not change the strength of plates here.
 
 **Backlog, round basins inside old continents (Opus's idea, her yes, 2026-12-28):** the pockmarks of the first sediment fix on Restless (HISTORY C-ROCK-03) were a fault, but she found them interesting. Make a few on purpose: a rare dense intrusion deep under a craton, placed from the seed, so that one or two broad round basins per continent sink slowly and fill.
 - Model on Earth: the Michigan Basin; a dense body in the crust is one proposed cause. From memory: check it first.
