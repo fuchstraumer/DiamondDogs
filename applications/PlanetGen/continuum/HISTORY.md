@@ -79,6 +79,7 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
 | C-PERF-02 | Perf | Fixed | Bending and crust flow read edge tables from DRAM → `CellNbrs`, idle cells skipped, first V-cycle sweep without matrix: 122 → 90 ms/step | `FlexureStepCS`, `ChannelStepCS`, `GalFirstSweepCS`, `BicgUpdateXRDot2CS` |
 | C-PERF-03 | Perf | Fixed | CPU work of `SlowProcesses` on a side thread, applied one update later: 91 → 56 ms/step | `SphereSurfaceUpdate.cpp`, `SideThread`, `--surface-delay` |
 | C-PERF-04 | Perf | Fixed | Side thread was the limit (85 ms per update) → one gather per flooded cell, one ocean search, sea level by Newton's method: 42 → 31 ms/step | `FloodLand`, `findConnectedOcean`, `SeaBedBelow` |
+| C-PERF-05 | Perf | Fixed | The mantle pass walked through all sources in each cell, the solver read 16 bytes to learn one bit, and the GPU stood still 7 ms per slow update for the CPU's copies: 22.6 → 18.8 ms/step | `MantleAwakeCS`, `LandBits`, `SurfaceReadback` |
 | C-STAB-01 | Stability | Fixed, budget accepted | Checks before the lock: seed 202 and 110 random planets solve; the crust budget is off by rounding; `worn_km` without wear, `--dump-groups` and two MSVC tests | `WearStepCS`, `ledger_rel_err`, C40, C41 |
 
 ---
@@ -1043,6 +1044,18 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
 - **Results (order 8 from 387 My, `tools/loop_time.py`):** Inland Sea 42 → 34 ms per step with fixes 1 to 3, → 31 with fix 4. With `--surface-delay=0`, 67 → 54 ms, so an update takes about 56 ms.
 - **Evidence:** Fixes 1 to 3 give the same bits (37 fields, order 6 for 100 My and order 8 for 3 My). Fix 4 changes the last bits of the sea level.
 - **Trap:** Nsight Systems does not find the names in our PDB. `tools/nsys_side.py` looks up the addresses with `llvm-symbolizer`. CPU samples need admin rights.
+
+### [C-PERF-05] Mantle Pass, Land Bits, Readback (`Fixed` · 2027-01-01)
+- **Case:** Order 8, seed 606, today's recipe, from 300 My, RTX 5080, `tools/loop606.py` (middle of 3; single runs scatter by 1 to 2 ms).
+- **Limit:** the GPU. The side thread needs 15 ms per step (71 per update), the main thread 2.5 (uProf).
+- **Fixes:**
+  1. `MantleDriveCS` walked through all 405 sources in each cell, with a sine and a cosine per sample point. `MantleAwakeCS` lists the sources that are awake and their points once per step. The inner loop only sums weighted points; `ProjectTangent` at the end takes out the part along r. 4.9 → 2.2 ms in the trace.
+  2. The solver passes read `CellCoeff` (16 bytes) to ask for land. `LandBits` has one bit per cell and level. Ocean cells are zeroed once per step (`MgClearOceanCS`), and the sweeps skip them. 1.6 GB less DRAM traffic per step.
+  3. Each slow update kept the GPU empty for about 7 ms: ten fields, one at a time, copy, wait, memcpy. `SurfaceReadback` sends all copies at once, and the side thread does its own memcpys.
+- **Results:** 22.6 → 18.8 ms per step. Whole run with start-up, 385 steps: fixes 1 and 2 about 29 → 26.2, fix 3 → 25.1.
+- **Evidence:** Fixes 2 and 3 keep the bits (37 fields, 40 My, order 7). Fix 1 changes rounding: first difference 5e-7 km, then the runs part as with Argand nudged by 1e-6 (`tools/nudge.py`).
+- **What is left (trace, 17.7 ms per step):** level sweeps 4.5 ms (59% of peak DRAM, 78% occupancy), about 530 dispatches under 20 us, 3 ms together at 8 to 19% SM throughput (small levels), `MantleDriveCS` 2.2. Uploads of the slow results, one at a time.
+- **Traps:** GPU Trace runs at 2,292 MHz, a normal run at 2,950. `action_profile` names a very short dispatch after its neighbour, so count steps by dispatches over 100 us. Nsight Systems (2026.5) loses the start of many batches: use submits and waits. CPU samples need admin rights (`sudo`).
 
 ### [C-STAB-01] Stability Checks Before the Lock (`Fixed` · 2027-01-01)
 - **Symbols / Files:** `WearStepCS`, `GpuMgDebugPoint`, `Batch.inl`, `MathDoubleBackendAVX.inl`, C40, C41; tools `volc202.py`, `safe_controls.py`, `ledger_parts.py`, `flow_rounding.py`

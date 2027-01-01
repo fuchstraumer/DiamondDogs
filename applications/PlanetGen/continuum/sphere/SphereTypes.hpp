@@ -318,6 +318,7 @@ namespace continuum::sphere
         loom::ResourceKey<loom::Buffer> Params;
         loom::ResourceKey<loom::Buffer> CellPos;
         loom::ResourceKey<loom::Buffer> CellCoeff;
+        loom::ResourceKey<loom::Buffer> LandBits;
         loom::ResourceKey<loom::Buffer> MgX;
         loom::ResourceKey<loom::Buffer> MgB;
         loom::ResourceKey<loom::Buffer> MgR;

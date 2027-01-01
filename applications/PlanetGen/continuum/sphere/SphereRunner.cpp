@@ -20,6 +20,7 @@
 #include "MantleSources.hpp"
 #include "SphereScene.hpp"
 #include "SphereSurface.hpp"
+#include "SphereSurfaceReadback.hpp"
 #include "SphereSurfaceUpdate.hpp"
 #include "SpherePlateDrift.hpp"
 #include "SphereMud.hpp"
@@ -79,12 +80,6 @@ namespace
     bool DumpSolverStep(void* user_data, int32_t step);
 
     // All that SolveSurface needs, and with is_slow all that the slow processes need
-    [[nodiscard]] bool ReadSurfaceFields(ResourceContext& resources,
-                                         const loom::Graph& graph,
-                                         const SimBuffers& bufs,
-                                         bool is_slow,
-                                         bool wants_rifts,
-                                         SurfaceFields& out_fields);
     // Gives the result of a slow update to the GPU. The side thread must be idle.
     [[nodiscard]] bool ApplySurfaceResult(ResourceContext& resources,
                                           const SimBuffers& bufs,
@@ -601,8 +596,23 @@ namespace
     // Frames read these after the side thread is idle.
     const std::vector<float>& scratchElevation = surface.Map.ElevationKm;
     const std::vector<float>& scratchDynTopo = surface.Fields.DynamicTopoKm;
-    // Owns `surface` and the parts of `host` that the slow processes change while it works. The last one here, so that it ends first.
+    SurfaceReadback surfaceReadback{ resources };
+
+    if (!surfaceReadback.Create(bufs, surface.Fields))
+    {
+        return false;
+    }
+
+    // The side thread writes it, and this one reads it after the side thread is idle.
+    bool surfaceWasRead = true;
+    // Owns `surfaceReadback`, `surface` and the parts of `host` that the slow processes change while it works. The last one here, so that it ends first.
     SideThread sideThread{};
+    const auto waitForSideThread = [&sideThread, &surfaceWasRead]
+    {
+        sideThread.WaitUntilIdle();
+        return surfaceWasRead;
+    };
+
     std::vector<float> scratchRockFamily(static_cast<size_t>(mesh.CellCount) * static_cast<size_t>(k_MarkerFamilyCount), 0.0f);
     std::vector<float> scratchFoldField(static_cast<size_t>(mesh.CellCount) * 4u, 0.0f);
     std::vector<float> lipFootprintKm(static_cast<size_t>(mesh.CellCount), 0.0f);
@@ -821,7 +831,11 @@ namespace
 
         if (checkpointDue && step != firstStep)
         {
-            sideThread.WaitUntilIdle();
+            if (!waitForSideThread())
+            {
+                return false;
+            }
+
             host.DesertMy.assign_range(desertClock.MyByTerrane());
 
             if (!SaveCheckpoint(resources, *graph, sim, mesh, time, startHash, host, options.OutDir, StorageOfFiles(options)))
@@ -939,16 +953,18 @@ namespace
                 }
             }
 
-            sideThread.WaitUntilIdle();
+            if (!waitForSideThread() || !surfaceReadback.CopyOnGpu(*graph, slowProcessesDue, moment.WantsRifts))
+            {
+                return false;
+            }
 
-            if (!ReadSurfaceFields(resources, *graph, bufs, slowProcessesDue, moment.WantsRifts, surface.Fields)
-                || !ReadbackFloats(resources, *graph, bufs.ArcBudget, bufs.ArcBudgetReadback, arcBudgetVals))
+            if (isFinal && !ReadbackFloats(resources, *graph, bufs.ArcBudget, bufs.ArcBudgetReadback, arcBudgetVals))
             {
                 return false;
             }
         }
 
-        // The GPU is idle after the reads, so the buffers can change.
+        // The GPU is idle after the copies, so the buffers can change.
         if (slowProcessesDue)
         {
             // The first update of a run has no result before it, and its own cannot wait.
@@ -959,17 +975,20 @@ namespace
                 return false;
             }
 
-            const auto runSlowProcesses = [&surface, moment]
+            const auto runSlowProcesses = [&surface, &surfaceReadback, &surfaceWasRead, moment]
             {
-                surface.RunSlowProcesses(moment);
+                surfaceWasRead = surfaceReadback.Collect();
+
+                if (surfaceWasRead)
+                {
+                    surface.RunSlowProcesses(moment);
+                }
             };
             sideThread.Start(runSlowProcesses);
 
             if (actsAtOnce)
             {
-                sideThread.WaitUntilIdle();
-
-                if (!ApplySurfaceResult(resources, bufs, mesh, options, sourceSlots, host, liveRecords))
+                if (!waitForSideThread() || !ApplySurfaceResult(resources, bufs, mesh, options, sourceSlots, host, liveRecords))
                 {
                     return false;
                 }
@@ -978,10 +997,18 @@ namespace
 
         if (shouldCapture || isFinal)
         {
-            sideThread.WaitUntilIdle();
+            if (!waitForSideThread())
+            {
+                return false;
+            }
 
             if (!slowProcessesDue)
             {
+                if (!surfaceReadback.Collect())
+                {
+                    return false;
+                }
+
                 surface.SolveSurface(moment);
             }
 
@@ -1460,7 +1487,9 @@ namespace
                     now.FlexureKm.resize(cells);
                     now.TraitMass.resize(cells);
 
-                    if (!ReadSurfaceFields(resources, *graph, bufs, true, true, now))
+                    SurfaceReadback nowReadback{ resources };
+
+                    if (!nowReadback.Create(bufs, now) || !nowReadback.CopyOnGpu(*graph, true, true) || !nowReadback.Collect())
                     {
                         return false;
                     }
@@ -1962,36 +1991,6 @@ namespace
 
 namespace
 {
-    bool ReadSurfaceFields(ResourceContext& resources,
-                           const loom::Graph& graph,
-                           const SimBuffers& bufs,
-                           bool is_slow,
-                           bool wants_rifts,
-                           SurfaceFields& out_fields)
-    {
-        // a field that nobody needs has an empty vector
-        const auto read = [&resources, &graph](GraphicsResource src, GraphicsResource staging, std::vector<float>& out)
-        {
-            return out.empty() || ReadbackFloats(resources, graph, src, staging, out);
-        };
-        const bool surfaceRead = read(bufs.Thickness, bufs.CellReadback, out_fields.ThicknessKm)
-            && read(bufs.DynamicTopo, bufs.CellReadback, out_fields.DynamicTopoKm)
-            && read(bufs.Vel, bufs.FoldFieldReadback, out_fields.VelKmPerMy)
-            && read(bufs.OceanElev, bufs.CellReadback, out_fields.OceanElevKm)
-            && read(bufs.OceanState, bufs.FoldFieldReadback, out_fields.OceanState)
-            && read(bufs.FlexureOffset, bufs.CellReadback, out_fields.FlexureKm);
-
-        if (!surfaceRead || !is_slow)
-        {
-            return surfaceRead;
-        }
-
-        return read(bufs.Arc, bufs.FoldFieldReadback, out_fields.ArcState)
-            && read(bufs.MarkerHistory, bufs.FoldFieldReadback, out_fields.MarkerHistory)
-            && read(bufs.RockTimes, bufs.RockTimesReadback, out_fields.RockTimes)
-            && (!wants_rifts || read(bufs.Trait, bufs.CellReadback, out_fields.TraitMass));
-    }
-
     bool ApplySurfaceResult(ResourceContext& resources,
                             const SimBuffers& bufs,
                             const SphereMeshData& mesh,

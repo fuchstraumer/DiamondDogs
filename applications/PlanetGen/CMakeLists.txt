@@ -95,6 +95,8 @@ add_executable(PlanetContinuumSphere
     "continuum/sphere/SphereRunner.hpp"
     "continuum/sphere/SphereScene.cpp"
     "continuum/sphere/SphereScene.hpp"
+    "continuum/sphere/SphereSurfaceReadback.cpp"
+    "continuum/sphere/SphereSurfaceReadback.hpp"
     "continuum/sphere/SphereSurfaceUpdate.cpp"
     "continuum/sphere/SphereSurfaceUpdate.hpp"
     "${PLANET_CONTINUUM_SHADER_DIR}/ContinuumSphere.slang"

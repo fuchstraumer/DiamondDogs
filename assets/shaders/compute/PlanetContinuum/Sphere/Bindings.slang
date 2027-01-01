@@ -400,6 +400,11 @@ StructuredBuffer<float4> VelIn;
 RWStructuredBuffer<float4> CellCoeffOut;   // x = m, y = a, z = C, w = gpe
 [ls_resource_tags("SameAs:CellCoeff")]
 StructuredBuffer<float4> CellCoeffIn;
+// Which cells are land, one bit each (MgLandBitsCS). Most solver passes need no more of CellCoeff than this.
+[ls_resource_tags("Access:WriteOnly SameAs:LandBits")]
+RWStructuredBuffer<uint> LandBitsOut;
+[ls_resource_tags("SameAs:LandBits")]
+StructuredBuffer<uint> LandBitsIn;
 
 [ls_resource_tags("SameAs:CellForce Access:WriteOnly")]
 RWStructuredBuffer<float4> CellForceOut;   // xyz = f_rhs (tangent), w = 0
@@ -567,7 +572,8 @@ StructuredBuffer<uint2> RestrictListIn;
 // Cross-level reads, named "Fine<root>In" or "Coarse<root>In". SphereGraph's bindOtherLevel binds each one to
 // "<that level's prefix><root>". BindByName finds no key for these names, so a pass that forgets it fails (LM103).
 StructuredBuffer<float4> FineCellCoeffIn;
-StructuredBuffer<float4> CoarseCellCoeffIn;
+StructuredBuffer<uint> FineLandBitsIn;
+StructuredBuffer<uint> CoarseLandBitsIn;
 StructuredBuffer<float2> FineMgRIn;
 StructuredBuffer<float2> CoarseMgXIn;
 StructuredBuffer<float4> FineProlongWIn;

@@ -27,7 +27,7 @@ internal float ProlongWeight(uint fine_cell, uint slot)
 {
     const float norm = FineProlongNormIn[fine_cell];
 
-    if (FineCellCoeffIn[fine_cell].x <= 0.0f || norm <= 0.0f)
+    if (!HasLandBit(FineLandBitsIn[fine_cell >> 5u], fine_cell) || norm <= 0.0f)
     {
         return 0.0f;
     }
@@ -73,6 +73,46 @@ void MgCoarsenCS(uint3 tid : SV_DispatchThreadID)
 
 [shader("compute")]
 [numthreads(256, 1, 1)]
+void MgLandBitsCS(uint3 tid : SV_DispatchThreadID)
+{
+    const uint first = tid.x * 32u;
+
+    if (first >= Uniforms.CellCount)
+    {
+        return;
+    }
+
+    const uint count = min(Uniforms.CellCount - first, 32u);
+    uint bits = 0u;
+
+    for (uint c = 0u; c < count; ++c)
+    {
+        bits |= (CellCoeffIn[first + c].x > 0.0f) ? (1u << c) : 0u;
+    }
+
+    LandBitsOut[tid.x] = bits;
+}
+
+// The passes of a V-cycle skip ocean cells, but read them through blocks that are zero. So they hold zeros for the
+// whole solve, and never a value that is not a number. SweepXOut: MgXMid.
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void MgClearOceanCS(uint3 tid : SV_DispatchThreadID)
+{
+    const uint idx = tid.x;
+
+    if (idx >= Uniforms.CellCount || IsLand(idx))
+    {
+        return;
+    }
+
+    MgX[idx] = float2(0.0f, 0.0f);
+    SweepXOut[idx] = float2(0.0f, 0.0f);
+    MgROut[idx] = float2(0.0f, 0.0f);
+}
+
+[shader("compute")]
+[numthreads(256, 1, 1)]
 void MgProlongNormCS(uint3 tid : SV_DispatchThreadID)
 {
     const uint idx = tid.x;
@@ -89,7 +129,7 @@ void MgProlongNormCS(uint3 tid : SV_DispatchThreadID)
     [unroll]
     for (uint s = 0u; s < 4u; ++s)
     {
-        norm += (CoarseCellCoeffIn[src[s]].x > 0.0f) ? w[s] : 0.0f;
+        norm += HasLandBit(CoarseLandBitsIn[src[s] >> 5u], src[s]) ? w[s] : 0.0f;
     }
 
     ProlongNormOut[idx] = norm;
@@ -108,9 +148,8 @@ void MgRestrictCS(uint3 tid : SV_DispatchThreadID)
         return;
     }
 
-    if (CellCoeffIn[idx].x <= 0.0f)
+    if (!IsLand(idx))
     {
-        MgBOut[idx] = float2(0.0f, 0.0f);
         return;
     }
 
@@ -138,7 +177,7 @@ void MgProlongAddCS(uint3 tid : SV_DispatchThreadID)
         return;
     }
 
-    if (CellCoeffIn[idx].x <= 0.0f)
+    if (!IsLand(idx))
     {
         return;
     }

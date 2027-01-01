@@ -196,6 +196,13 @@ void CornerForceCS(uint3 tid : SV_DispatchThreadID)
     }
 
     const uint4 cells = CornerCellsIn[corner];
+
+    // Only land cells read the forces of their corners.
+    if (!IsLand(cells.x) && !IsLand(cells.y) && !IsLand(cells.z) && !IsLand(cells.w))
+    {
+        return;
+    }
+
     const CornerShape shape = MakeCornerShape(cells);
     float2 force[4] = { float2(0.0f, 0.0f), float2(0.0f, 0.0f), float2(0.0f, 0.0f), float2(0.0f, 0.0f) };
 

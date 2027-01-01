@@ -10,6 +10,17 @@ internal float3 ProjectTangent(float3 v, float3 n)
     return v - dot(v, n) * n;
 }
 
+// The bit of a cell in LandBits
+internal bool HasLandBit(uint word, uint cell)
+{
+    return ((word >> (cell & 31u)) & 1u) != 0u;
+}
+
+internal bool IsLand(uint cell)
+{
+    return HasLandBit(LandBitsIn[cell >> 5u], cell);
+}
+
 // Duff et al. (2017) branchless orthonormal basis for a unit normal n (no pole singularity).
 internal void BuildTangentBasis(float3 n, out float3 b1, out float3 b2)
 {

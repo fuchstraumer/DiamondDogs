@@ -21,6 +21,11 @@ namespace continuum::sphere::detail
 {
     namespace
     {
+        [[nodiscard]] constexpr int64_t LandWords(int64_t cells) noexcept
+        {
+            return (cells + 31) / 32;
+        }
+
         void ImportAndDeclareLevelBuffers(loom::GraphBuilder& graph,
                                           const GraphConfig& cfg,
                                           const GraphBufferSizes& sizes,
@@ -41,6 +46,7 @@ namespace continuum::sphere::detail
                     .Params = runtimeKey(prefix + "Params"),
                     .CellPos = runtimeKey(prefix + "CellPos"),
                     .CellCoeff = runtimeKey(prefix + "CellCoeff"),
+                    .LandBits = runtimeKey(prefix + "LandBits"),
                     .MgX = runtimeKey(prefix + "MgX"),
                     .MgB = runtimeKey(prefix + "MgB"),
                     .MgR = runtimeKey(prefix + "MgR"),
@@ -72,6 +78,7 @@ namespace continuum::sphere::detail
                 const int64_t cells = cfg.LevelCells[static_cast<size_t>(level)];
                 const int64_t levelF1 = cells * static_cast<int64_t>(sizeof(float));
                 const int64_t galEntries = cfg.LevelGalEntries[static_cast<size_t>(level)];
+                DeclarePersistentBuffer(graph, keys.LandBits, LandWords(cells) * static_cast<int64_t>(sizeof(uint32_t)), cfg);
 
                 // Coarse levels are Galerkin: they need positions, land masks and the transfer tables, not the mesh edges
                 if (level > 0)
@@ -192,6 +199,28 @@ namespace continuum::sphere::detail
         loom::PassGroupScope scope = ctx.Seq.OpenGroup(MgSetupGroup);
         ctx.SetLevel(0);
 
+        const auto addLandMasks = [&ctx](int32_t level)
+        {
+            const int32_t words = static_cast<int32_t>(LandWords(ctx.CellsOf(level)));
+            AddSphereDispatch(ctx.Seq, ctx.RuntimePassKey(std::format("Sphere.MgSetupLandL{}", level)), "MgLandBitsCS", sc::MgLandBitsCS::Bindings, words);
+
+            // the coarsest level has no sweeps, and GalDirectCS writes its zeros
+            if (level + 1 == ctx.Cfg.LevelCount)
+            {
+                return;
+            }
+
+            const auto clear = [&ctx, level](loom::DispatchBuilder& pass)
+            {
+                pass.Shader("ContinuumSphere", "MgClearOceanCS");
+                pass.BindByName(sc::MgClearOceanCS::Bindings);
+                pass.Bind("SweepXOut", ctx.Level(level).MgXMid, loom::AccessModifier::WriteOnly);
+                pass.DispatchThreads(ctx.CellsOf(level), 1, 1);
+            };
+            ctx.Seq.AddDispatch(ctx.RuntimePassKey(std::format("Sphere.MgSetupOceanL{}", level)), k_Trigger, k_Queue, clear);
+        };
+        addLandMasks(0);
+
         for (int32_t level = 1; level < ctx.Cfg.LevelCount; ++level)
         {
             const MgLevelKeys& fine = ctx.Level(level - 1);
@@ -205,6 +234,7 @@ namespace continuum::sphere::detail
                 pass.DispatchThreads(cells, 1, 1);
             };
             ctx.Seq.AddDispatch(ctx.RuntimePassKey(std::format("Sphere.MgSetupCoarsenL{}", level)), k_Trigger, k_Queue, coarsen);
+            addLandMasks(level);
 
             const MgLevelKeys& coarse = ctx.Level(level);
             ctx.SetLevel(level - 1);

@@ -133,7 +133,7 @@ void GalFrameWeightsCS(uint3 tid : SV_DispatchThreadID)
     for (uint q = 0u; q < 4u; ++q)
     {
         const uint col = src[q];
-        const float w = (CoarseCellCoeffIn[col].x > 0.0f) ? ProlongWeight(idx, q) : 0.0f;
+        const float w = HasLandBit(CoarseLandBitsIn[col >> 5u], col) ? ProlongWeight(idx, q) : 0.0f;
         GalFrameWOut[idx * 4u + q] = (w > 0.0f) ? FrameChange(ra, CoarseCellPosIn[col].xyz) * w : float4(0.0f, 0.0f, 0.0f, 0.0f);
     }
 }
@@ -153,7 +153,7 @@ void GalApCS(uint3 tid : SV_DispatchThreadID)
 
     const uint a = ApRowOfIn[s];
 
-    if (CellCoeffIn[a].x <= 0.0f)
+    if (!IsLand(a))
     {
         return;
     }
@@ -199,7 +199,7 @@ void GalRapCS(uint3 tid : SV_DispatchThreadID)
     const uint col = GalColsIn[s];
     float4 acc = float4(0.0f, 0.0f, 0.0f, 0.0f);
 
-    if (CellCoeffIn[row].x > 0.0f)
+    if (IsLand(row))
     {
         const uint rBegin = RestrictStartIn[row];
         const uint rEnd = RestrictStartIn[row + 1u];
@@ -258,7 +258,7 @@ void GalSmoothInvCS(uint3 tid : SV_DispatchThreadID)
         return;
     }
 
-    if (CellCoeffIn[idx].x <= 0.0f)
+    if (!IsLand(idx))
     {
         GalSmoothInvOut[idx] = float4(0.0f, 0.0f, 0.0f, 0.0f);
         return;
@@ -271,7 +271,7 @@ void GalSmoothInvCS(uint3 tid : SV_DispatchThreadID)
     for (uint s = begin + 1u; s < end; ++s)
     {
         const float4 m = GalBlocksIn[s];
-        const float land = (CellCoeffIn[GalColsIn[s]].x > 0.0f) ? 1.0f : 0.0f;
+        const float land = IsLand(GalColsIn[s]) ? 1.0f : 0.0f;
         rowAbs += land * float2(abs(m.x) + abs(m.y), abs(m.z) + abs(m.w));
     }
 
@@ -320,18 +320,11 @@ void GalResidualCS(uint3 tid : SV_DispatchThreadID)
 {
     const uint idx = tid.x / k_GalRowLanes;
     const uint lane = tid.x % k_GalRowLanes;
-    const bool valid = idx < Uniforms.CellCount;
-    const bool land = valid && (CellCoeffIn[idx].x > 0.0f);
+    const bool land = idx < Uniforms.CellCount && IsLand(idx);
     const float2 ax = GalRowProduct(idx, lane, land);
 
-    if (!valid || lane != 0u)
+    if (!land || lane != 0u)
     {
-        return;
-    }
-
-    if (!land)
-    {
-        MgROut[idx] = float2(0.0f, 0.0f);
         return;
     }
 
@@ -345,18 +338,11 @@ void GalSweepCS(uint3 tid : SV_DispatchThreadID, uniform float omega)
 {
     const uint idx = tid.x / k_GalRowLanes;
     const uint lane = tid.x % k_GalRowLanes;
-    const bool valid = idx < Uniforms.CellCount;
-    const bool land = valid && (CellCoeffIn[idx].x > 0.0f);
+    const bool land = idx < Uniforms.CellCount && IsLand(idx);
     const float2 ax = GalRowProduct(idx, lane, land);
 
-    if (!valid || lane != 0u)
+    if (!land || lane != 0u)
     {
-        return;
-    }
-
-    if (!land)
-    {
-        SweepXOut[idx] = float2(0.0f, 0.0f);
         return;
     }
 
@@ -376,9 +362,8 @@ void GalFirstSweepCS(uint3 tid : SV_DispatchThreadID, uniform float omega)
         return;
     }
 
-    if (CellCoeffIn[idx].x <= 0.0f)
+    if (!IsLand(idx))
     {
-        SweepXOut[idx] = float2(0.0f, 0.0f);
         return;
     }
 
@@ -398,7 +383,7 @@ void GalPackHalfCS(uint3 tid : SV_DispatchThreadID)
         return;
     }
 
-    if (CellCoeffIn[idx].x <= 0.0f)
+    if (!IsLand(idx))
     {
         return;
     }
@@ -438,7 +423,7 @@ void GalInvertCS(uint3 gtid : SV_GroupThreadID)
     {
         const uint r0 = 2u * cell;
 
-        if (CellCoeffIn[cell].x <= 0.0f)
+        if (!IsLand(cell))
         {
             SolverDirectSet96(r0, r0, 1.0f);
             SolverDirectSet96(r0 + 1u, r0 + 1u, 1.0f);
@@ -468,7 +453,7 @@ void GalDirectCS(uint3 gtid : SV_GroupThreadID)
 
     if (lane < k_SolverDirectCells)
     {
-        const float2 b = (CellCoeffIn[lane].x > 0.0f) ? MgBIn[lane] : float2(0.0f, 0.0f);
+        const float2 b = IsLand(lane) ? MgBIn[lane] : float2(0.0f, 0.0f);
         SolverDirectSetRhs96(2u * lane, b.x);
         SolverDirectSetRhs96(2u * lane + 1u, b.y);
     }
@@ -479,6 +464,6 @@ void GalDirectCS(uint3 gtid : SV_GroupThreadID)
     {
         const float2 x = float2(SolverDirectApplyRow96(GalInverseIn, 2u * lane),
                                 SolverDirectApplyRow96(GalInverseIn, 2u * lane + 1u));
-        MgX[lane] = (CellCoeffIn[lane].x > 0.0f) ? x : float2(0.0f, 0.0f);
+        MgX[lane] = IsLand(lane) ? x : float2(0.0f, 0.0f);
     }
 }
