@@ -72,144 +72,94 @@ a fact when you learn it, delete it when it stops being true, and let git keep t
 
 ## 4. State (2026-12-28)
 
-**In flight: `Graph::CancelTrigger` (2026-12-28), in the working tree, for her review.** The content compiler agent asked for it: a trigger
-waits behind a `Failed` row and fires when the row is supplied again. Pass, family, sequence and group keys, both backends
-(`SetTriggered` in `DecideRuns.cpp`). Tests: `loom_tests`, `LoomImageTest`, `LoomIterateTest`, `WebGpuLoomImageTest`; 7 of 7 plants caught.
-When it is committed, `GpuBatch` can cancel in place of its own wait (the other agent's work).
+Nothing is in flight. All of my work is committed, the last of it `037df3b8` (`Graph::CancelTrigger`) and `24aa848d` (`OceanFftTest`, its
+benchmark and the pre-Loom `OceanSimulation` class deleted). The branch on this machine is `workstream0`.
 
-**OceanFft's shaders for `wgsl` (item 5): DONE, committed in `0117ab07`, checked 2026-12-28** with the new Lodestone and Slang.
-- Picture: 36 of 36 captures have the same bytes as `before1`. A plant in `OceanSurfaceMeshGBufferFS` changed 15 of them, so the mesh path is covered.
-- All 11 web modules cook for `wgsl` and pass Tint. Quadtree needs `spirv` and `wgsl` in ONE cook, because no axis varies on `wgsl` and its
-  inert claim needs a target that measures it. The wave axis is off for `wgsl` (`docs/picture-check/pin.toml`).
-- A cooker in our native tree has no Tint (`TargetValidatorUnavailable`). Use Lodestone's own:
-  `../Lodestone/build/ninja-clang-cl/tools/cooker_console/RelWithDebInfo`, which the emscripten tree uses too.
-- No WGSL output has run in a browser. The build has no `wgsl` target for these modules yet: that is the next step, not approved.
-- **`OceanFftTest`, `OceanFftBenchmark` and the `OceanSimulation` class are deleted (2026-12-28, her call).** The test had been broken since at
-  least 2026-12-14 and drove pre-Loom code. No test checks the FFT numbers now. With the phone work, write a small Loom test of the ocean's own
-  passes against the CPU (256 and 512, with and without waves, fused = unfused), on Vulkan and in the browser. The CPU reference is in git:
-  `git show 0117ab07:tests/integration_tests/OceanFftTest/main.cpp`.
+### 4.1 Next: the ocean on her phone
 
-**WebGPU parity (item 3) is complete and committed**, with two later changes: `14e46f99` (one time for the whole frame on PowerVR) and `7ec2f71a`
-(the web `Tick` honours `FrameSlots`). All three web tests pass on her phone (item 5 says how to run them). Left on the web: the `RunIf` fork
-(hers), views and texture arrays; WebGPU has no mesh draws. The branch on this machine is `workstream0`. The CC requests are all committed.
+Her goal: OceanFft on a Pixel 10 Pro XL, in Chrome, through WebGPU ("OceanFft: the slideshow: the movie"). She left the choice of the next
+step to me (2026-12-28). **My choice: the ocean's FFT in the browser, checked against the CPU.** It is the first WGSL ocean shader that runs, and
+it replaces the FFT check that we deleted. If the water looks wrong on the phone later, it says at once whether the FFT is the cause.
 
-**Built:** all six Compile stages, paths, runtime keys, `BindByName` and tags, groups, `AddIterated`, rings, `RunIf`, mesh draws,
-memory aliasing, async compute, NV12 views, `BindArray`, mip chains (`gpu_pyramid_loom`), debug modes, the shader binary cache
-(off by default: no gain over NVIDIA's own cache), `Graph::Write` (host-written rows), device addresses, `SoleQueue`,
-buffer `Supply` with a wait. WebGPU: compute, `LoomFrame`, draws (indirect count too), Record passes, pass times, canvas and offscreen targets. The README covers each.
+1. **Unhook the simulation passes from Vulkan.** `OceanSimulationLoom.cpp` uses only the Loom builders. Its one tie is `GpuPyramidLoom.hpp`, for
+   the mip chains (`GpuPyramid.hpp` includes `vulkan.h`). Make the passes build against `loom` alone, with the mip chains left out on the web
+   (`OceanSimulationDeclaration::MipChains` can be null already, and `Foam` can be off).
+2. **One graph, two tests**, as `LoomDrawPasses` does for the draw tests: a Vulkan test and a WebGPU test that run the real
+   `OceanSimulationGraph` and compare Displacement and Derivatives (mip 0) with a double-precision CPU transform. The reference code is in git:
+   `git show 0117ab07:tests/integration_tests/OceanFftTest/main.cpp`. Take the reference and the comparison, not the harness. N = 256 and 512 on
+   the desktop, 256 on the phone, with and without wave operations. Plant faults in both.
+3. **Run it on the phone** (she must plug it in). Then bring her the plan for the next piece.
 
-**Device addresses (2026-12-24 and 25):**
-- A `Pointer` slot is an ordinary slot with a row, so edges and barriers never depend on the form (`loom_tests` suite `Addresses`).
-  `bind/AddressBlocks` finds the blocks from the resource list of the VARIANT, not of the module.
-- `runtime/AddressSlices` shares a slice between passes when no field needs two addresses; a field that a pass does not read
-  matches anything. Rows whose object can change (imports, host-written) keep a slice per frame slot. The graph's own buffers
-  never change epoch: a feature that recreates one must revisit `ObjectCanChange`.
-- **Cost, PlanetClimate o8 on BARKBOX, 287,185 equal dispatches:** 5.4 % over bound buffers without sharing, 2.5 % with it. It is
-  a fixed 0.1 to 0.6 us per dispatch (the first addresses miss the constant cache), not slower loads. The blocks are in VRAM.
-  No gain: shared descriptor sets, dynamic offsets, hot fields first. Inline uniform blocks gain the same as sharing, up to
-  256 B; both together 2.2 %. Not tried: push constants (needs Lodestone). NOT measured on the laptop after the fix.
-- **Refused today, by her decision:** plain data in a group with addresses (LM313), addresses in push constants (LM314).
+After that, in rough order, none approved: the `wgsl` cook of the whole bundle, the pyramid (named levels, at most 4 per dispatch), ColorPipe's
+composite, the web shell of the app, ImGui, a phone tier of settings.
 
-**The content compiler's requests: all committed 2026-12-26** (CC-R8 `53461223`, CC-R7 `6fefbae8`, CC-R6 `7d541363`). The use: a
-simulation graph on its own thread and compute queue beside the editor's graph. The rules are in the README ("Threads",
-"Sharing a resource between graphs"). Still open:
-- `SphereGpu.cpp:401` submits to the general queue itself, so PlanetGen cannot use a `SoleQueue` yet. Uploads do too, on a
-  device with no transfer queue and one graphics queue.
-- The apps that call `vkDeviceWaitIdle`. `GpuBatch` makes one graph per shape, so it can pass the four-timeline limit.
+**Shader facts:**
+- The shader step is done (`0117ab07`). All 11 web modules cook for `wgsl` and pass Tint: `docs/picture-check/cook_wgsl.py`. Not in the 11:
+  `NvproPyramid` (array of storage textures), `ImGuiDraw`, `OceanSurfaceMesh` (no mesh stage in WGSL), `Nv12Conversion`, and
+  `OceanAtmosphere` (nothing uses it). No WGSL ocean shader has run yet.
+- The wave axis is off for `wgsl` in Quadtree and SceneTemporal, because their wave paths diverge (`docs/picture-check/pin.toml`). It goes into the
+  policy files with the `wgsl` target. Quadtree needs `spirv` and `wgsl` in ONE cook: its inert claim needs a target that measures the axis.
+- A cooker from our native tree has no Tint (`TargetValidatorUnavailable`). Lodestone's own build has it, and the emscripten tree uses that one:
+  `../Lodestone/build/ninja-clang-cl/tools/cooker_console/RelWithDebInfo`.
+- A `wgsl` variant that writes `rg16f` (SeaStateMask, OceanRender) records `texture-formats-tier1`. The device stage must ask for that feature
+  (Wanted), and Loom's `Supports` callback must pass it.
+- `BindingGroup` on `wgsl`: 3 groups at most beside module scope.
+- Unused shaders: `QuadtreeUpdateCS` and `QuadtreeBuildIndirectArgsCS` (offered to delete, no answer), and the unfused FFT
+  (`OceanTickCS`, `IfftRadix4CS`, `OceanResolveCS`: keep, the FFT test can compare them with the fused kernels).
+- **Lodestone:** read `../Lodestone/USAGE.md` in full and ask its agent before you suspect a bug. Never edit it or its Slang. Its L1, L2, L4,
+  L5 work and the `rg16f` Slang patch were not committed on 2026-12-28. Our build compiles that checkout: look at its `git status` before a build.
+- **Picture check** (`docs/picture-check`, not tracked): `shots.py <folder>` captures three seas as raw targets in about 10 s, `shotcmp.py <a> <b>`
+  compares, `before1` is the baseline. Two launches give the same bytes. Foam needs the GaleFoam sea with choppiness 1.8 (from her).
+
+**Phone facts** (PowerVR DXT-48-1536, Android 17, Chrome 159, no flags; the three Loom web tests pass, 2026-12-27):
+- 1,024 threads per group, 32 KB of group memory, 8 storage textures, 128 MB storage bindings. The FFT at 512 needs 48 KB, so it cannot run;
+  256 needs 24 KB at most. It has `shader-f16`, `subgroups` (32 to 128), `subgroup-size-control`, `timestamp-query`, tier 2 formats, ASTC. It has no
+  multi-draw. The canvas wants `rgba8unorm`; ours has another format, and Chrome warns of an extra copy.
+- Pass timestamps land after the work queued behind the pass. Her decision: one time for the whole frame on this GPU (`CanTimePasses`, vendor
+  `img-tec`). To test that on a desktop, make `GPUAdapterInfo.prototype.vendor` return `img-tec`.
+- **Never queue unlimited GPU work there:** it hung her Chrome once. The web `Tick` honours `FrameSlots` since then.
+- Roadmap, her yes, after OceanFft runs there: a profiling mode that waits for the GPU after each pass, spread over several Ticks.
+- How to run: `adb` is `Google.PlatformTools` from winget (under `%LOCALAPPDATA%/Microsoft/WinGet/Packages` if PATH is old).
+  `adb reverse tcp:8791 tcp:8791`, `adb forward tcp:9333 localabstract:chrome_devtools_remote`, open the page with
+  `am start -a android.intent.action.VIEW -d <url> -p com.android.chrome`, then the DevTools protocol (Python `websockets`, `origin=None`) for the
+  console and `__ddTest*`. List only our `localhost` tabs: the port shows all of hers.
+- The older plan and the phone pitfalls: `docs/velox-integration-plan.md`, sections 4 and 5. `WebInputSource` (`modules/WebPlatform`) is the web input.
+
+### 4.2 What Loom has
+
+All six Compile stages, paths, runtime keys, `BindByName` and tags, groups, `AddIterated`, rings, `RunIf`, mesh draws, memory aliasing, async
+compute, NV12 views, `BindArray`, mip chains (`gpu_pyramid_loom`), debug modes, the shader binary cache (off: no gain over NVIDIA's own),
+`Graph::Write`, device addresses, `SoleQueue`, buffer `Supply` with a wait, `CancelTrigger`. WebGPU: compute, `LoomFrame`, draws (indirect count
+too), Record passes, pass times, canvas and offscreen targets. The README covers each.
+
+**WebGPU, still open:**
+- `RunIf` has no WebGPU equal, and Realize refuses it. Bring her the fork: keep that, or zeroed indirect arguments. Views and texture arrays
+  are not built.
+- A pass with params in both stages is LM302 on WGSL. A blend over a target that the same pass clears is LM503 (open, for her).
+- Not tested: a depth image that Loom binds (needs `texture_depth_2d`), a Record pass that reads a history ring or loads a frame target,
+  vertex buffers.
+- Two browsers, both on the RTX 4080. The app's browser is the baseline: `timestamp-query`, no multi-draw. Her Chrome
+  (`enable-unsafe-webgpu`, through Claude in Chrome) also has the experimental multi-draw. A timer test needs a real dependency between its passes.
+
+**Device addresses, traps:**
+- Bind finds the address blocks from the resource list of the VARIANT, not of the module.
+- The graph's own buffers never change epoch: a feature that recreates one must revisit `ObjectCanChange`.
+- Cost: 0.1 to 0.6 us per dispatch. On 287,185 small dispatches 5.4 %, and 2.5 % with shared slices. No gain from shared descriptor sets, dynamic
+  offsets or hot fields first. Push constants not tried (needs Lodestone).
+
+**The content compiler:** its requests are committed. `GpuBatch` does not call `CancelTrigger` yet: its agent has its own wait, on the laptop. Still open:
+- `SphereGpu.cpp` submits to the general queue itself, so PlanetGen cannot use a `SoleQueue` yet.
+- `GpuBatch` makes one graph per shape, so it can pass the four-timeline limit.
 - Not tested: a supplied row that each lane first uses in a different frame.
 
-1. **Group data** (`Graph::Set` for the plain data of a group): lifts LM313. Lodestone's own example shaders need it.
-2. **Bindless:** waits for the descriptor heap in RhiResources. Then Loom writes the handles into the same blocks and binds the
-   heap. Bind already accepts handles as stored values; Realize refuses them (`PlacementNotBound`).
-3. **WebGPU parity (her call, 2026-12-26): a to d done.** Settled decisions: section 5. One review each:
-   - a. Baseline: committed 2026-12-27 (`c8ab4497`, and `e1303286` for Vulkan). The old tests passed as they were; `Graph::Write` works in the
-     browser. Three faults fixed: `RunIf` was ignored (the pass always ran; Realize now refuses it), an indirect dispatch read
-     its arguments from the first copy of a history ring, and `EmptyCopyCount` counted the wrong way (CPU cost only).
-     Vulkan had the same indirect fault (dispatch and draw arguments, count, indices, predicate). Fixed 2026-12-27: all of
-     them go through `BufferOfRow`, which takes this frame's copy. `LoomImageTest` covers the dispatch only.
-   - b. DONE 2026-12-27 (`81079763`). LoomFrame is the first slice of the params buffer. `ParamsBytes` mirrors the
-     buffer, and Tick sends the changed range in one write. `TargetCount` is 0 until c.
-   - c. DONE 2026-12-27 (`12767dd6`): draws, canvas and offscreen targets. The baked pipelines stay private (her yes).
-     **Do not suggest a `VkPipeline` path for Vulkan, or one pipeline shape for both: she calls it the third rail.**
-     Core fault found: `Bind` took the params block of the first stage only, so WGSL fragment params did not compile
-     (`FindUniformConstants`). A pass with params in both stages is LM302 on WGSL.
-     Not tested: a depth image that Loom binds. Its layout says `Depth`, which needs `texture_depth_2d` in the WGSL.
-     Open, for her: a blend over a target that the same pass clears is LM503 (`ColorTargetAccess` in `order/Accesses.cpp`).
-   - d. DONE 2026-12-27, in three parts:
-     1. **Record passes: DONE 2026-12-27 (`a3107937`).** README, "Record passes". `RecordScene` in `WebGpuLoomDrawTest`
-        tests them. Also fixed: buffers and images never got the copy and vertex usages of a Record pass; nothing checked the count of
-        a Record pass's color targets (now LM601 in the core, both backends). `CompiledData::FindUse` replaces three loops.
-        An attachment that is an `AnyExtent` import rendered 1x1 on both backends: fixed 2026-12-27, the extent comes from the
-        supplied object (`LoomImportPasses`, in both draw tests). On the web such an import must be the pass's only attachment.
-        Not tested: a Record pass that reads a history ring, one that loads a frame target, and vertex buffers.
-     2. **`DrawIndirectCount`: DONE 2026-12-27 (`21332bee`).** `RecordIndirectCountDraw`, and Realize refuses it without the
-        feature (`DrawIndirectCountUnavailable`). `WebGpuLoomDrawTest` asks for it as Wanted: CountPath and `CountScene` run in her
-        Chrome only; the built-in browser takes SinglePath and checks the refusal. Core and Vulkan did not change.
-     3. **Timestamps: DONE 2026-12-27 (`be86b725`).** Her choice: split the compute pass when timestamps are on. She would
-        use timing inside a pass only on mobile, where profiling is not set up at all. `webgpu/src/PassTimers`; README, "Pass
-        times". `GpuTiming.hpp` (RhiSystem) now has the result types of both backends.
-        Lessons: the Emscripten binding does not pass on an undefined timestamp index, so a pass must write both. Two draws with no
-        hazard overlap, and the second reads 0: a timer test needs a real dependency between its passes.
-        With this, step d is complete.
-     Two browsers, both on the RTX 4080. The app's browser (Chrome 156) is the baseline: `timestamp-query`,
-     `indirect-first-instance`, no multi-draw. Her Chrome (159, `enable-unsafe-webgpu`, through Claude in Chrome) also has
-     `chromium-experimental-multi-draw-indirect`, `-timestamp-query-inside-passes` and `-sampling-resource-table`.
-   - `RunIf` has no WebGPU equal (no conditional rendering): refused today. Bring her the fork (keep that, or zeroed
-     indirect arguments).
-4. **AddIterated body form** (`build(SequenceBuilder&, const Iteration&)`; the ring steps once per iteration): removes the
-   `% N` tricks for 2 and 3 pass bodies. After it, a ring that adopts existing keys. She has not answered yet.
-5. **OceanFft on a phone (her long-term goal, asked 2026-12-27). The shader step is done; the other steps are not approved.** Pixel 10 Pro XL, in Chrome, through WebGPU.
-   The older plan and the phone pitfalls are in `docs/velox-integration-plan.md` (sections 4 and 5). I measured the shaders:
-   - Cooked each of the 15 modules of OceanFft's bundle with `--target=wgsl` (the emscripten tree's host cooker). As they are, 1 of 15
-     cooks (`ColorComposite`). WGSL has no read-write `rgba16float` storage texture, and every output is a `RWTexture`.
-   - In a scratch copy I changed 26 declarations to `WTexture*` and 42 writes to `.Store()`. Then `OceanEnvironment`, `ColorBloom`,
-     `HillaireAtmosphere` and `OceanDeferred` cook too: 5 of 15. NOT applied to the repository, and not checked on Vulkan.
-   - What stops the others, at the first error only: `OceanFft` a `bool` in its params; `SeaStateMask` an `rg16f` storage image;
-     `OceanAtmosphere` two `+=` on an output; `SceneTemporal` a `subgroupAdd` in non-uniform control flow; `SceneDeferred`
-     `InterlockedOr` on a plain uint; `Quadtree` wave operations with no other path; `OceanRender` the mesh stages are in the same module;
-     `NvproPyramid` an array of storage textures; `ImGuiDraw` `@interpolate` on a built-in; `Nv12Conversion` not needed.
-   - Limits: `WebGpuDeviceStage` gives the device the limits of the adapter: 1,024 threads and 32 KB of group memory on her phone. The FFT at
-     N = 512 needs 48 KB, so it cannot run there. N = 256 needs 24 KB at most and fits, the fused kernels included.
-   - **Shaders: her direction (2026-12-27).** Lodestone's own features do the remapping: `IWriteStorageTexture2D`, `IAtomicBuffer<T>`, the
-     Capability axes, the policy file. Read `../Lodestone/USAGE.md` in full first. The Lodestone agent owns Lodestone and its Slang
-     submodule: never edit them. `docs/lodestone-wgsl-proposal.md` is superseded: use its measurements only.
-   - **Shader changes made 2026-12-27 (her yes), committed in `0117ab07`.** Write-only outputs are `WTexture*` with `.Store()`; `Transpose` is
-     a `uint`; `NodeCounts` and `TileArgs` are `IAtomicBuffer<uint>`; `s_NextCount` and `s_ClassMask` are `Atomic<uint>`; the quadtree counts with
-     `WaveActiveSum(1u)` and `WavePrefixSum(1u)`; the task and mesh stages are in the new module `OceanSurfaceMesh`, which imports `OceanRender`.
-     All cook for `spirv`: only Quadtree and 3 SceneDeferred shaders have other instructions (the moved mesh stages were not compared). For
-     `wgsl`, with the old tools, 8 of 11 cooked; OceanRender and SeaStateMask needed `rg16f`, and Quadtree the inert axis fix. Both exist now.
-     Lodestone now records `texture-formats-tier1` as a capability of a `wgsl` variant that writes `rg16f`. `BootstrapWebGpu` knows the name; check
-     that Loom's web capability callback passes it, and that the device stage asks for it (Wanted).
-     Other news from Lodestone: `IWriteStorageTexture2D` has `GetDimensions()`; `USAGE.md` 1.8 has the `wgsl` limits.
-     The wave axis must be off for `wgsl` in SceneTemporal and Quadtree (their wave paths diverge): add it to the policy files with the `wgsl` target.
-     **Before a build here, look at `git -C ../Lodestone status`:** our build compiles that checkout, unfinished edits included.
-     Picture check: `docs/picture-check` (not tracked): `shots.py <folder>` captures three seas as raw targets in about 10 s, `shotcmp.py <a> <b>`
-     compares, and `before1` is the baseline. Two launches give the same bytes. Foam needs the GaleFoam sea with
-     `ocean.settings.Sea.Choppiness` at 1.8 (from her; the default sea has none). `cookr.py` and `cookpin.py` cook modules alone, with a cooker
-     in the scratchpad that has the OLD Lodestone and Slang (`COOKER=cooker0`): good for a before and after.
-     Left: the pyramid, `ImGuiDraw`, and `BindingGroup` (3 groups at most on `wgsl`).
-   - C++: the Loom passes hardly touch Vulkan, but their modules link `loom_vulkan`, and `ocean_simulation` links `rhi_system`. ColorPipe's
-     composite, GpuPyramid, ImGui and the app shell are Vulkan only. `WebInputSource` (`modules/WebPlatform`, 2026-12-27) is the web input source.
-   - **Phone check: DONE 2026-12-27** (PowerVR DXT-48-1536, driver 6967606, Android 17, Chrome 159, no flags). All three web tests
-     pass, with the whole-frame time. Before it, the timer scene failed (`LoomTimer.Light` read 0.066 ms).
-     - The cause is the phone, not Loom: plain JavaScript shows it. When work is queued behind a pass, later timestamps land after that work.
-       Two empty compute passes around a frame are right, also with frames queued behind it. The split between passes is not. Separate command
-       buffers or submits do not help. Only `onSubmittedWorkDone` between passes does.
-     - **Her decision (2026-12-27): whole-frame time on this GPU** (`PassTimers`, `CanTimePasses`: the vendor `img-tec`). To test it on a
-       desktop, make `GPUAdapterInfo.prototype.vendor` return `img-tec` in the page.
-     - **Roadmap, her yes, after OceanFft runs on the phone ("OceanFft: the slideshow: the movie"): a profiling mode** that waits for the GPU
-       after each pass. In JavaScript it read 48 to 51 ms for a 45 ms pass, and 358 to 362 ms for a 358 ms pass. A Tick on the web cannot
-       block, so one graph frame must spread over several Ticks. This would be her first mobile profiler.
-     - **The web `Tick` now honours `FrameSlots`** (2026-12-27): it returns `NoFrameSlot` past the limit, and carries the refused time. Before
-       that, my timer test queued minutes of work and hung Chrome on the phone. Vulkan differs: a refused Tick there counts in `Time`, but
-       its `DeltaTime` is lost. Not changed.
-     - WebGPU features: `shader-f16`, `subgroups` (32 to 128), `subgroup-size-control`, `timestamp-query`, `texture-formats-tier2`, ASTC.
-       32 KB of group memory, 1,024 threads, 8 storage textures, 128 MB storage bindings. No multi-draw, no sampling resource table.
-     - The canvas wants `rgba8unorm` there. Ours has another format, and Chrome warns of an extra copy.
-     - How: `adb` is `Google.PlatformTools` from winget (find it under `%LOCALAPPDATA%/Microsoft/WinGet/Packages` if PATH is old).
-       `adb reverse tcp:8791 tcp:8791`, `adb forward tcp:9333 localabstract:chrome_devtools_remote`, open the page with
-       `am start -a android.intent.action.VIEW -d <url> -p com.android.chrome`, then use the DevTools protocol (Python `websockets`,
-       `origin=None`) for the console and `__ddTest*`. List only our `localhost` tabs: the port shows all of hers.
+### 4.3 Later, only when she asks
+
+1. **Group data** (`Graph::Set` for the plain data of a group): lifts LM313, her decision to refuse for now.
+2. **Bindless:** waits for the descriptor heap in RhiResources. Bind accepts handles as stored values; Realize refuses them.
+3. **`AddIterated` body form** (`build(SequenceBuilder&, const Iteration&)`): removes the `% N` tricks for 2 and 3 pass bodies. No answer yet.
+
+**Small, mine:** Loom's comments say that a `Failed` row stops a pass "for good" (`FramePlan.hpp`, `DecideRuns.cpp`, LM702). It stops it until the
+next `Supply`. I told her that I would fix the wording. In what she reads, say "slot", not "row": "row" always trips her up.
 
 **Closed. Do not raise again:** the CPU cost of Tick (measured 2026-12-22: 4.5 % of one core in the sphere simulation; she is not
 concerned about it), a cached barrier plan (she refused the risk), retiring `ResourceLifetime`.
@@ -244,11 +194,8 @@ Settled designs are in the README. These are the rules that a change can break b
 - **Bind:** an explicit `Bind` always wins over `BindByName`. Access priority: `Bind` modifier, then `Access:` tag,
   then reflected. `BindByName` resolves at Freeze; names with no key finish in the Bind stage (which therefore takes
   the `FrozenGraph` mutably).
-- **WebGPU parity build order (her grill, 2026-11-26):** steps 1-5 done (image test, pipeline readiness, compile
-  thread, async pipelines, path lists). Step 6: WebGPU Draw (MDI on its path), frame targets, `LoomFrame`, Record,
-  one params write per Tick, timestamps. WebGPU `RecordContext`: a `RenderPassEncoder` when the pass declares
-  targets, else the `CommandEncoder`; Loom ends its shared compute pass around the callback. No native Dawn build.
-  The WebGPU render pipelines are private to the backend (2026-12-27). No Vulkan `VkPipeline` path: do not raise it.
+- **WebGPU:** Loom ends its shared compute pass around a Record callback. No native Dawn build. The baked render pipelines are private to the
+  backend. **Never raise a Vulkan `VkPipeline` path, or one pipeline shape for both: she calls it the third rail.**
 - **WGSL params stay a uniform buffer:** Slang cannot put WGSL entry-point params in immediates (Lodestone's reply,
   2026-11-26). HER DECISION (2026-12-07): A2. File the drafted Slang issue
   (`Lodestone/docs/slang-issue-wgsl-entry-point-immediates.md`), write the patch ourselves as an upstream PR, and carry

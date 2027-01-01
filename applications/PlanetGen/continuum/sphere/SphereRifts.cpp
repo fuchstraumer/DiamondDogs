@@ -4,6 +4,7 @@
 #include "MantleSources.hpp"
 #include "SphereTypes.hpp"
 #include "geo/Healpix.hpp"
+#include "math/Batch.hpp"
 #include "math/MathDouble.hpp"
 #include <algorithm>
 #include <array>
@@ -58,6 +59,10 @@ namespace continuum::sphere
         };
 
         void BuildInsulationWeights(HeatRiftState& state, double planet_radius_km);
+        void MeanLandStiffness(std::span<const float> thickness_km,
+                               std::span<const float> trait_mass,
+                               uint32_t shift,
+                               std::span<double> out_stiffness) noexcept;
 
         double Smoothstep(double edge0, double edge1, double x) noexcept
         {
@@ -135,12 +140,12 @@ namespace continuum::sphere
         }
 
         double LookAhead(const SphereMeshData& mesh, std::span<const float> thickness_km, std::span<const float> trait_mass,
-                         Double3 dir, Double3 heading) noexcept
+                         Double3 dir, Double3 heading, double look_km) noexcept
         {
             double sum = 0.0;
             int32_t count = 0;
 
-            for (double d = k_WalkSampleKm; d <= k_WalkLookKm; d += k_WalkSampleKm)
+            for (double d = k_WalkSampleKm; d <= look_km; d += k_WalkSampleKm)
             {
                 Double3 p = dir;
                 Double3 h = heading;
@@ -150,6 +155,29 @@ namespace continuum::sphere
             }
 
             return sum / static_cast<double>(count);
+        }
+
+        Double3 TurnToWeakest(const SphereMeshData& mesh, std::span<const float> thickness_km, std::span<const float> trait_mass,
+                              Double3 dir, Double3 heading) noexcept
+        {
+            constexpr std::array<double, 5> k_TurnsDeg{ 0.0, -15.0, 15.0, -30.0, 30.0 };
+            double bestCost = 1e30;
+            Double3 bestHeading = heading;
+
+            for (const double turnDeg : k_TurnsDeg)
+            {
+                const Double3 candidate = Turn(heading, dir, turnDeg * std::numbers::pi / 180.0);
+                const double cost = LookAhead(mesh, thickness_km, trait_mass, dir, candidate, k_WalkLookKm)
+                    + k_TurnPenaltyPer30Deg * std::abs(turnDeg) / 30.0;
+
+                if (cost < bestCost)
+                {
+                    bestCost = cost;
+                    bestHeading = candidate;
+                }
+            }
+
+            return bestHeading;
         }
 
         // Walk from the centre along the weakest crust until ocean, heat exhaustion, craton arrest, or safety cap.
@@ -170,29 +198,12 @@ namespace continuum::sphere
             };
             Double3 dir = start;
             Double3 h = heading;
-            constexpr std::array<double, 5> k_TurnsDeg{ 0.0, -15.0, 15.0, -30.0, 30.0 };
             const double heatFloor = k_RiftHeatFloorFrac * spec.Threshold;
             int32_t consecutiveCratonSteps = 0;
 
             for (double walked = 0.0; walked < k_WalkSafetyMaxKm; walked += k_WalkStepKm)
             {
-                double bestCost = 1e30;
-                Double3 bestHeading = h;
-
-                for (const double turnDeg : k_TurnsDeg)
-                {
-                    const Double3 candidate = Turn(h, dir, turnDeg * std::numbers::pi / 180.0);
-                    const double cost = LookAhead(mesh, thickness_km, trait_mass, dir, candidate)
-                        + k_TurnPenaltyPer30Deg * std::abs(turnDeg) / 30.0;
-
-                    if (cost < bestCost)
-                    {
-                        bestCost = cost;
-                        bestHeading = candidate;
-                    }
-                }
-
-                h = bestHeading;
+                h = TurnToWeakest(mesh, thickness_km, trait_mass, dir, h);
                 StepAlong(dir, h, k_WalkStepKm, mesh.RadiusKm);
                 const WalkSample here = SampleAt(mesh, thickness_km, trait_mass, dir);
 
@@ -289,6 +300,37 @@ namespace continuum::sphere
                 }
             }
         }
+
+        // The mean stiffness of the continent in each coarse cell, 0 where there is none. The cells of a coarse cell are
+        // consecutive, and from order 5 on their count is a multiple of 4: no tail.
+        void MeanLandStiffness(std::span<const float> thickness_km,
+                               std::span<const float> trait_mass,
+                               uint32_t shift,
+                               std::span<double> out_stiffness) noexcept
+        {
+            using Lanes = math::Batch<float, 4>;
+            const size_t cellsPerCoarse = size_t{ 1u } << shift;
+            const Lanes zero = Lanes::Replicate(0.0f);
+            const Lanes landThickness = Lanes::Replicate(static_cast<float>(k_ContinentThickKm));
+
+            for (size_t c = 0u; c < out_stiffness.size(); ++c)
+            {
+                const size_t first = c << shift;
+                Lanes crust = zero;
+                Lanes stiffCrust = zero;
+
+                for (size_t i = first; i < first + cellsPerCoarse; i += 4u)
+                {
+                    const Lanes thickness = Lanes::Load(thickness_km.data() + i);
+                    const math::BatchMask<4> isLand = thickness.CompareGreater(landThickness);
+                    crust = crust + math::Select(isLand, zero, thickness);
+                    stiffCrust = stiffCrust + math::Select(isLand, zero, Lanes::Load(trait_mass.data() + i));
+                }
+
+                const double crustKm = static_cast<double>(crust.HorizontalSum());
+                out_stiffness[c] = (crustKm > 0.0) ? static_cast<double>(stiffCrust.HorizontalSum()) / crustKm : 0.0;
+            }
+        }
     }
 
     HeatRiftState MakeHeatRiftState(double start_my)
@@ -328,12 +370,18 @@ namespace continuum::sphere
         const uint32_t shift = 2u * (mesh.Order - state.CoarseOrder);
         std::vector<double> landFrac(coarseCount, 0.0);
         std::vector<double> cellCount(coarseCount, 0.0);
+        std::vector<double> landStiffness(coarseCount, 0.0);
 
         for (size_t i = 0u; i < static_cast<size_t>(mesh.CellCount); ++i)
         {
             const size_t c = i >> shift;
             cellCount[c] += 1.0;
             landFrac[c] += (static_cast<double>(thickness_km[i]) > k_ContinentThickKm) ? 1.0 : 0.0;
+        }
+
+        if (spec.WeakStart > 0.0 && mesh.Order > state.CoarseOrder)
+        {
+            MeanLandStiffness(thickness_km, trait_mass, shift, landStiffness);
         }
 
         for (size_t c = 0u; c < coarseCount; ++c)
@@ -373,25 +421,31 @@ namespace continuum::sphere
             }
         }
 
-        size_t hottest = 0u;
+        // Crust breaks where the heat passes its strength: stiff crust needs more heat than Threshold, weak crust less
+        size_t ripest = 0u;
+        double mostReady = -1e30;
 
-        for (size_t c = 1u; c < coarseCount; ++c)
+        for (size_t c = 0u; c < coarseCount; ++c)
         {
-            if (state.Heat[c] > state.Heat[hottest])
+            const double ready = state.Heat[c] - (spec.WeakStart * landStiffness[c]);
+            const bool canHoldRift = spec.WeakStart == 0.0 || landFrac[c] > 0.5;
+
+            if (canHoldRift && ready > mostReady)
             {
-                hottest = c;
+                mostReady = ready;
+                ripest = c;
             }
         }
 
-        const double heatPeak = state.Heat[hottest];
+        const double heatPeak = state.Heat[ripest];
 
-        if (heatPeak < spec.Threshold || (time_my - state.LastRiftMy) < spec.CooldownMy)
+        if (mostReady < spec.Threshold || (time_my - state.LastRiftMy) < spec.CooldownMy)
         {
             return 0;
         }
 
-        // The hot spot must sit on continent for a rift to start there
-        const Double3 coarseCenter = state.CoarseDirs[hottest];
+        // The place must sit on continent for a rift to start there
+        const Double3 coarseCenter = state.CoarseDirs[ripest];
 
         if (SampleAt(mesh, thickness_km, trait_mass, coarseCenter).Ocean)
         {
@@ -409,8 +463,8 @@ namespace continuum::sphere
         for (int32_t k = 0; k < 18; ++k)
         {
             const Double3 h = Turn(east, center, std::numbers::pi * static_cast<double>(k) / 18.0);
-            const double score = LookAhead(mesh, thickness_km, trait_mass, center, h)
-                + LookAhead(mesh, thickness_km, trait_mass, center, h * -1.0);
+            const double score = LookAhead(mesh, thickness_km, trait_mass, center, h, k_WalkLookKm)
+                + LookAhead(mesh, thickness_km, trait_mass, center, h * -1.0, k_WalkLookKm);
 
             if (score < bestScore)
             {
@@ -539,6 +593,17 @@ namespace continuum::sphere
             }
         }
 
+        // The pole of two plates that part square to the line from end to end, as fast as the pieces do on average
+        const Double3 middle = NormalizedOrPole(line.front() + line.back());
+        const Double3 across = NormalizedOrPole(line.front().Cross(line.back()));
+        double meanScale = 0.0;
+
+        for (const SegmentInfo& seg : segments)
+        {
+            meanScale += seg.SpeedScale / static_cast<double>(segments.size());
+        }
+
+        const Double3 plateTurn = middle.Cross(across) * (spec.SpeedKmPerMy * meanScale * spec.PlateShare);
         int32_t added = 0;
 
         for (const SegmentInfo& seg : segments)
@@ -548,7 +613,7 @@ namespace continuum::sphere
                 .Start = line[seg.StartIdx],
                 .End = line[seg.EndIdx],
                 .RadiusKm = spec.RadiusKm,
-                .UpwellingKmPerMy = spec.SpeedKmPerMy * chainScale * seg.SpeedScale,
+                .UpwellingKmPerMy = spec.SpeedKmPerMy * chainScale * seg.SpeedScale * (1.0 - spec.PlateShare),
                 .SwirlKmPerMy = 0.0,
                 .DepositKm3PerYr = 0.0,
                 .DepositTrait = 0.0,
@@ -562,21 +627,24 @@ namespace continuum::sphere
                 .RampInMy = spec.RampMy,
                 .EndMy = time_my + k_HeatRiftLifeMy,
                 .RampOutMy = k_RiftRampOutMy,
+                .PlateTurn = plateTurn,
+                .PiecesAfter = static_cast<double>(segments.size()) - 1.0 - static_cast<double>(added),
+                .CrackStrain = spec.CrackStrain,
             });
             ++added;
         }
 
         // A flood basalt erupts over the hot spot as the rift starts (Parana-Etendeka, CAMP)
         const double lipAreaKm2 = std::numbers::pi * std::sqrt(std::numbers::pi)
-            * k_RiftLipRadiusKm * k_RiftLipRadiusKm;
+            * k_LipTrapRadiusKm * k_LipTrapRadiusKm;
         out_sources.push_back(MantleSourceSpec
         {
             .Start = center,
             .End = center,
-            .RadiusKm = k_RiftLipRadiusKm,
+            .RadiusKm = k_LipTrapRadiusKm,
             .UpwellingKmPerMy = 0.0,
             .SwirlKmPerMy = 0.0,
-            .DepositKm3PerYr = (k_RiftLipThickKm / k_LipTrapDurationMy) * lipAreaKm2 / k_YearsPerMy,
+            .DepositKm3PerYr = (k_LipTrapThickKm / k_LipTrapDurationMy) * lipAreaKm2 / k_YearsPerMy,
             .DepositTrait = k_LipTrapTrait,
             .LipFactor = 1.0,
             .SwellKm = 1.30,
@@ -588,6 +656,9 @@ namespace continuum::sphere
             .RampInMy = k_LipTrapRampMy,
             .EndMy = time_my + k_LipDelayMy + k_LipTrapDurationMy + k_LipTrapRampMy,
             .RampOutMy = k_LipTrapRampMy,
+            .PlateTurn = Double3{ 0.0, 0.0, 0.0 },
+            .PiecesAfter = 0.0,
+            .CrackStrain = 0.0,
         });
         ++added;
 
@@ -612,5 +683,42 @@ namespace continuum::sphere
         }
 
         return added;
+    }
+
+    double StiffnessAhead(const SphereMeshData& mesh,
+                          std::span<const float> thickness_km,
+                          std::span<const float> trait_mass,
+                          const Double3& start,
+                          const Double3& heading,
+                          double length_km) noexcept
+    {
+        return LookAhead(mesh, thickness_km, trait_mass, start, heading, length_km);
+    }
+
+    std::vector<Double3> TraceWeakLine(const SphereMeshData& mesh,
+                                       std::span<const float> thickness_km,
+                                       std::span<const float> trait_mass,
+                                       const Double3& start,
+                                       const Double3& heading,
+                                       double length_km)
+    {
+        std::vector<Double3> points;
+        Double3 dir = start;
+        Double3 ahead = heading;
+
+        for (double walkedKm = k_WalkStepKm; walkedKm <= length_km; walkedKm += k_WalkStepKm)
+        {
+            ahead = TurnToWeakest(mesh, thickness_km, trait_mass, dir, ahead);
+            StepAlong(dir, ahead, k_WalkStepKm, mesh.RadiusKm);
+
+            if (SampleAt(mesh, thickness_km, trait_mass, dir).Ocean)
+            {
+                break;
+            }
+
+            points.push_back(dir);
+        }
+
+        return points;
     }
 }

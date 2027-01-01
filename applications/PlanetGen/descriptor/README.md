@@ -21,6 +21,7 @@ One JSON file describes one solid world: its star, orbit, body, crust, water, ai
 | `PlanetConstants.hpp` | What the programs read: plain numbers, each in one fixed unit |
 | `worlds/earth.json` | Every field, with the values of Earth |
 | `worlds/our_planet.json` | Only what differs from Earth |
+| `worlds/earthlike.json` | Every control at 0.5 |
 
 ## Rules of the file
 
@@ -30,6 +31,7 @@ One JSON file describes one solid world: its star, orbit, body, crust, water, ai
 - **The reader refuses** unknown fields, units of another dimension, values outside the limits, and contradictions (a crust heavier than the mantle). It reports every problem at once.
 - **Causes only.** Gravity, temperature and rain are results, so they are not fields.
 - **Art dials multiply the physical result.** 1 means "no change".
+- **Controls set the character of the tectonics**, each 0 to 1 with 0.5 like Earth: `Land`, `Relief`, `Patchwork`, `Volcanoes`, `Dryness`. When a file sets one, the others count as 0.5. When it sets none, the tectonics use their own settings. A field that the file names (`Crust.ContinentShare`, `Water.Water`, `Art.HotspotScale`, `Art.HotspotFrequency`, `Art.FloodBasaltScale`) wins over a control. `continuum/README.md` has the settings behind each control.
 - A gas giant has no descriptor. Its moons name it as `Host`.
 
 | Dimension | Units | Base unit |

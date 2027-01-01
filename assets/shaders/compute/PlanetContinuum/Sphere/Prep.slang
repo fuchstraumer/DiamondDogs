@@ -7,6 +7,8 @@ __include Sphere.Common;
 // =============================================================================
 
 
+static const float k_LavaFullStrengthKm = 27.0f;
+
 [shader("compute")]
 [numthreads(256, 1, 1)]
 void PrepCellsCS(uint3 tid : SV_DispatchThreadID)
@@ -22,9 +24,24 @@ void PrepCellsCS(uint3 tid : SV_DispatchThreadID)
     const float landMask = (tVal > Uniforms.EpsKm) ? 1.0f : 0.0f;
     const float th = clamp(tVal / Uniforms.T0Km, 0.0f, 1.0f);
 
-    const float a = DriveCoupling(th, landMask, Uniforms.AFloor);
+    const float slabDrag = (Uniforms.SlabPull > 0.0f) ? SlabIn[idx].z : 0.0f;
+    const float a = DriveCoupling(th + slabDrag, landMask, Uniforms.AFloor);
 
-    const float traitVal = (tVal > k_TracerFloor) ? clamp(TraitIn[idx] / tVal, -1.0f, 1.0f) : 0.0f;
+    // A pile of lava is as strong as its thinnest side. With the strength of its rock from RuptureKm on, a volcano of one or
+    // two cells is 10,000 times stiffer than the crust next to it, and the velocity solve breaks down. The wide piles of
+    // --hotspot-groups=0 do not need this.
+    const bool isLavaPile = Uniforms.HotspotGroups > 0.0f && VolcIn[idx] > 0.5f * tVal;
+    float pileStrength = 1.0f;
+
+    if (isLavaPile)
+    {
+        const uint4 nbrs = CellNbrsIn[idx];
+        const float thinnest = min(min(ThicknessIn[nbrs.x], ThicknessIn[nbrs.y]), min(ThicknessIn[nbrs.z], ThicknessIn[nbrs.w]));
+        pileStrength = smoothstep(Uniforms.RuptureKm, k_LavaFullStrengthKm, min(tVal, thinnest));
+    }
+
+    const float rockTrait = (tVal > k_TracerFloor) ? clamp(TraitIn[idx] / tVal, -1.0f, 1.0f) : 0.0f;
+    const float traitVal = isLavaPile ? lerp(-1.0f, rockTrait, pileStrength) : rockTrait;
     const float traitScale = (Uniforms.TraitLog2Span > 0.0f)
         ? exp2(Uniforms.TraitLog2Span * traitVal)
         : 1.0f;
@@ -64,6 +81,8 @@ void PrepCellsCS(uint3 tid : SV_DispatchThreadID)
             }
         }
     }
+
+    rheologyScale = isLavaPile ? lerp(min(rheologyScale, 1.0f), rheologyScale, pileStrength) : rheologyScale;
 
     const float rawC = lc2 * ductile * traitScale * rheologyScale
         / damageSoft;
@@ -165,7 +184,18 @@ void PrepForceCS(uint3 tid : SV_DispatchThreadID)
 
     gradGpe *= invArea;
 
-    const float3 fRhs = ProjectTangent(a * drive - gradGpe, r);
+    float3 slabPull = float3(0.0f, 0.0f, 0.0f);
+
+    if (Uniforms.SlabPull > 0.0f)
+    {
+        const float2 pull = SlabIn[idx].xy;
+        float3 b1;
+        float3 b2;
+        BuildTangentBasis(r, b1, b2);
+        slabPull = (pull.x * b1) + (pull.y * b2);
+    }
+
+    const float3 fRhs = ProjectTangent(a * drive - gradGpe + slabPull, r);
     CellForceOut[idx] = float4(fRhs, 0.0f);
 }
 

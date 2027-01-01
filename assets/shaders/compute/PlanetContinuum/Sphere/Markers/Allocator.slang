@@ -138,7 +138,7 @@ void MarkerSeedTilesCS(uint3 groupId : SV_GroupID, uint3 laneId : SV_GroupThread
         const uint meta = PackMarkerMetaFull(family, true, tSelf, 0.0f);
         const uint terraneVolc = PackTerraneVolc(terraneId, k_VolcSourceNone, k_MetaGradeNone);
         const uint volcHalfs = PackVolcHalfs(k_NoEruptionTimeMy, 0.0f);
-        const uint tectHalfs = PackTectHalfs(k_NoEruptionTimeMy, 0.0f, 0u);
+        uint lowMarkers = 0u;
 
         [unroll]
         for (uint k = 0u; k < k_MarkerSeedPerCell; ++k)
@@ -151,7 +151,9 @@ void MarkerSeedTilesCS(uint3 groupId : SV_GroupID, uint3 laneId : SV_GroupThread
             rec.TerraneVolc = terraneVolc;
             rec.VolcHalfs = volcHalfs;
             rec.CoverHalfs = 0u;
-            rec.TectHalfs = tectHalfs;
+            const uint lowGround = RandomLowGroundBit((cell * k_MarkerSeedPerCell) + k);
+            rec.TectHalfs = PackTectHalfs(k_NoEruptionTimeMy, 0.0f, lowGround, 0u);
+            lowMarkers += lowGround >> 31u;
             MarkerPoolRW[tileBase + outStart + k] = rec;
         }
 
@@ -164,7 +166,7 @@ void MarkerSeedTilesCS(uint3 groupId : SV_GroupID, uint3 laneId : SV_GroupThread
         MarkerHistoryOut[cell] = float4(float(terraneId), 0.0f, 0.0f, 0.0f);
         VolcHistoryOut[cell] = float4(0.0f, -1.0f, 0.0f, 0.0f);
         TectHistoryOut[cell] = float4(0.0f, 0.0f, 0.0f, -1.0f);
-        RockTimesOut[cell] = float4(0.0f, -1.0f, 0.0f, 0.0f);
+        RockTimesOut[cell] = float4(0.0f, -1.0f, 0.0f, float(lowMarkers) / float(k_MarkerSeedPerCell));
         MarkerTraitRawOut[cell] = k_FamilyStiffness[family];
     }
     else

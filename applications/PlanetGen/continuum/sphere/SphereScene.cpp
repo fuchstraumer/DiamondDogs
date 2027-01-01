@@ -6,6 +6,8 @@
 #include "SphereConstants.hpp"
 #include "SphereContinents.hpp"
 #include "SphereMesh.hpp"
+#include "SpherePlateDrift.hpp"
+#include "SphereRain.hpp"
 #include "SphereTypes.hpp"
 #include "math/MathDouble.hpp"
 #include <algorithm>
@@ -121,6 +123,20 @@ double SoftestRockFlow(const SphereSceneData& scene, const RunOptions& options) 
     return std::pow(10.0, options.RockFlowContrast * (k_MeanMaficShare - static_cast<double>(leastMafic)));
 }
 
+double CrustReachKm(const RunOptions& options) noexcept
+{
+    const planet::PlanetConstants& world = options.World;
+    const double kgOverA0 = world.GravityMPerS2 * world.CrustDensityKgPerM3 * world.CrustBuoyancy
+        / (2.0 * k_EffectiveBasalDragPaSPerM) * k_SecondsPerMy;
+    const double argand = std::max(options.Argand, k_MinArgand) * SpreadingForceInEarths(world);
+    return std::sqrt(2.0 * kgOverA0 * k_LithosphereKm * k_LithosphereKm * k_LithosphereKm / (argand * k_ArgandU0));
+}
+
+double PlateReachKm(const RunOptions& options) noexcept
+{
+    return CrustReachKm(options) * std::exp2(0.5 * options.TraitLog2Span);
+}
+
 UniformsHost MakeUniforms(const SphereMeshData& mesh,
                           const SphereSceneData& scene,
                           const RunOptions& options,
@@ -132,8 +148,7 @@ UniformsHost MakeUniforms(const SphereMeshData& mesh,
     const double kgOverA0 = world.GravityMPerS2 * world.CrustDensityKgPerM3 * world.CrustBuoyancy
         / (2.0 * k_EffectiveBasalDragPaSPerM) * k_SecondsPerMy;
     const double argand = std::max(options.Argand, k_MinArgand) * SpreadingForceInEarths(world);
-    const double lcKm = std::sqrt(
-        2.0 * kgOverA0 * k_LithosphereKm * k_LithosphereKm * k_LithosphereKm / (argand * k_ArgandU0));
+    const double lcKm = CrustReachKm(options);
 
     const double edotDecayW = std::exp(-scene.Time.StepMy() / k_TauEMy);
     const double damageHealDecayW = std::exp(-scene.Time.StepMy() / k_DamageHealTauMy);
@@ -219,6 +234,24 @@ UniformsHost MakeUniforms(const SphereMeshData& mesh,
     u.ArcSlabDepthKm = static_cast<float>(options.SlabDepthKm);
     u.ArcSlabDipDeg = static_cast<float>(options.SlabDipDeg);
     u.ArcBandWidthKm = static_cast<float>(options.ArcBandWidthKm);
+    u.ArcGroups = static_cast<float>(options.ArcGroups);
+    u.HotspotGroups = static_cast<float>(options.HotspotGroups);
+    u.WaveRock = static_cast<float>(options.WaveRock);
+
+    // Missing heat of a plate that cooled for 1 My (half-space cooling), as extra weight per area, square to the dip
+    const double coolingM = 2.0 * std::sqrt(k_ThermalDiffusivityM2PerS * k_SecondsPerMy / std::numbers::pi);
+    const double slabPa = world.MantleDensityKgPerM3 * k_MantleExpansionPerK * k_MantleOverSeaFloorK * coolingM * world.GravityMPerS2
+        * std::cos(options.SlabDipDeg * std::numbers::pi / 180.0);
+    const double slabSpeedKmPerMy = slabPa / k_EffectiveBasalDragPaSPerM * k_SecondsPerMy * 1.0e-3;
+    // both faces of the plate drag
+    const double fallKmPerMy = 0.5 * slabSpeedKmPerMy * std::sqrt(k_InitialSeaFloorAgeMy);
+    u.SlabPull = static_cast<float>(options.SlabPull);
+    u.PlateDrift = static_cast<float>(HasPlateDrift(options) ? options.PlateDrift : 0.0);
+    u.RainShift = RainShift(mesh.Order, k_RainOrder);
+    u.UsesCorners = (options.Sheet == SheetKind::Corners) ? 1u : 0u;
+    u.SlabSpeedKmPerMy = static_cast<float>(slabSpeedKmPerMy);
+    u.SlabLandKm = static_cast<float>(k_UpperMantleBottomPa / (world.MantleDensityKgPerM3 * world.GravityMPerS2) * 1.0e-3);
+    u.SlabLossKm = static_cast<float>(fallKmPerMy * scene.Time.StepMy());
 
     // in float, so that Earth gets the bits of the constant that the shaders had
     u.CrustBuoyancy = 1.0f

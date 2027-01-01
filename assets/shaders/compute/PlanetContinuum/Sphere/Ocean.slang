@@ -6,15 +6,23 @@ __include Sphere.Common;
 // 12. Oceanic Age, Subduction Trenches, and Active-Margin Volcanic Arcs
 // =============================================================================
 //
-// Runs strictly outside the elliptic velocity solve: ocean cells (T <= EpsKm) never enter BiCGStab/MG.
-// OceanAge (0..200 My) advects upwind along DriveIn, resets toward 0 My at divergent spreading centers
-// (mid-ocean ridges), and cools via Parsons & Sclater (1977) thermal subsidence. Active convergent coasts
+// Runs strictly outside the elliptic velocity solve: ocean cells (T <= EpsKm) never enter it.
+// OceanAge (0..200 My) advects upwind along FloorFlowIn, and new floor fills the room where plates part
+// (mid-ocean ridges). The floor cools via Parsons & Sclater (1977) thermal subsidence. Active convergent coasts
 // (v_sub > 0) carve offshore trenches and seed inland volcanic arcs (Andes / Cascades).
 
 static const float k_OceanMarginKm = 20.0f;
 static const float k_SubductionMinSpeedKmPerMy = 12.0f;
 
 groupshared float4 gs_ArcReduce[64];
+
+// A plate sinks only at a coast. Worn land can be as thin as a margin and still stand dry, where the sea is low.
+internal bool IsSeaFloor(uint cell)
+{
+    const float thickKm = ThicknessIn[cell];
+    const float bedKm = UnifiedElevationKm(thickKm, OceanElevIn[cell], 0.0f, FlexureOffsetIn[cell], DynamicTopoIn[cell] - SeaStateIn[0].y);
+    return thickKm <= k_OceanMarginKm && bedKm < SeaStateIn[0].x;
+}
 
 [shader("compute")]
 [numthreads(256, 1, 1)]
@@ -52,7 +60,7 @@ void OceanStepCS(uint3 tid : SV_DispatchThreadID)
             const float sgn = UnpackEdgeSign(packed);
             const uint nb = OtherCell(EdgeCellsIn[eIdx], idx);
 
-            if (ThicknessIn[nb] <= k_OceanMarginKm)
+            if (IsSeaFloor(nb))
             {
                 hasOceanNb = true;
                 minOceanDist = min(minOceanDist, EdgeMidDistIn[eIdx].w);
@@ -91,13 +99,14 @@ void OceanStepCS(uint3 tid : SV_DispatchThreadID)
         return;
     }
 
-    // Ocean / thin transitional cell (T <= 20 km): upwind OceanAge along DriveIn + ridge birth + offshore trench
+    // Ocean / thin transitional cell (T <= 20 km): upwind OceanAge along FloorFlowIn + new floor + offshore trench
     const float2 statePrev = OceanStateIn[idx];
     const float agePrev = statePrev.x;
     const float trenchPrev = statePrev.y;
 
     float ageFlux = 0.0f;
-    float divDrive = 0.0f;
+    float opening = 0.0f;
+    const float3 flowSelf = FloorFlowIn[idx].xyz;
     float maxVSub = 0.0f;
 
     [unroll]
@@ -120,9 +129,9 @@ void OceanStepCS(uint3 tid : SV_DispatchThreadID)
             maxVSub = max(maxVSub, vSub);
         }
 
-        const float3 vEdge = 0.5f * (driveSelf.xyz + DriveIn[nb].xyz);
+        const float3 vEdge = 0.5f * (flowSelf + FloorFlowIn[nb].xyz);
         const float vn = dot(vEdge, nOut);
-        divDrive += vn * edgeLen;
+        opening += vn * edgeLen;
 
         // Incoming ocean neighbor brings its age; incoming continent neighbor seeds 0 My (rifted passive margin)
         const float ageNb = nbContinent ? 0.0f : OceanStateIn[nb].x;
@@ -130,31 +139,116 @@ void OceanStepCS(uint3 tid : SV_DispatchThreadID)
         ageFlux += vn * edgeLen * ageUp;
     }
 
-    divDrive *= invArea;
+    opening *= invArea;
 
     // Conservative upwind update for advective age transport: d(age)/dt + div(v * age) - age * div(v) = 1
-    // (using non-conservative form ageNext = agePrev - dt * invArea * (ageFlux - agePrev * divDrive * area) + dt)
-    const float advectDelta = Uniforms.DtMy * (invArea * ageFlux - agePrev * divDrive);
-    float ageNext = clamp(agePrev - advectDelta + Uniforms.DtMy, 0.0f, 200.0f);
-
-    // Mid-ocean ridge birth: reset age smoothly toward 0 My over mantle upwellings or divergent spreading centers
-    const float ridgeUpwell = saturate((driveSelf.w - 0.18f) / 0.35f);
-    const float ridgeDiv = saturate((divDrive - 0.012f) / 0.04f);
-    const float ridgeStrength = max(ridgeUpwell, ridgeDiv);
-
-    if (ridgeStrength > 0.0f)
-    {
-        const float resetFactor = exp(-Uniforms.DtMy * 0.45f * ridgeStrength);
-        ageNext *= resetFactor;
-    }
+    // (using non-conservative form ageNext = agePrev - dt * invArea * (ageFlux - agePrev * opening * area) + dt)
+    const float advectDelta = Uniforms.DtMy * (invArea * ageFlux - agePrev * opening);
+    // The room that opens in a cell fills with floor of age 0, so the mean age falls by that share
+    const float aged = clamp(agePrev - advectDelta + Uniforms.DtMy, 0.0f, 200.0f);
+    const float ageNext = aged / (1.0f + Uniforms.DtMy * max(opening, 0.0f));
 
     // Subduction trench depth on ocean side of active convergent coasts (0..3.8 km extra depth)
-    const float targetTrench = 3.8f * saturate((maxVSub - 5.0f) / 35.0f);
+    const float targetTrench = IsSeaFloor(idx) ? 3.8f * saturate((maxVSub - 5.0f) / 35.0f) : 0.0f;
     const float trenchBlend = 1.0f - exp(-Uniforms.DtMy / 3.5f);
     const float trenchNext = lerp(trenchPrev, targetTrench, trenchBlend);
 
     OceanStateOut[idx] = float2(ageNext, trenchNext);
     ArcOut[idx] = float4(0.0f, k_ArcNoDistKm, 0.0f, 0.0f);
+}
+
+// The weight of a sinking plate pulls its trench toward the open sea, and the mantle that the plate has to push aside brakes
+// it. The pull fades when the tip lands: each km of plate that lies on the boundary carries a km that hangs.
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void SlabStepCS(uint3 tid : SV_DispatchThreadID)
+{
+    const uint idx = tid.x;
+
+    if (idx >= Uniforms.CellCount)
+    {
+        return;
+    }
+
+    const bool isContinent = ThicknessIn[idx] > k_OceanMarginKm;
+    const float4 cellPos = CellPosIn[idx];
+    const float3 vSelf = VelIn[idx].xyz;
+    const uint4 packedEdges = CellEdgesIn[idx];
+    float3 trench = float3(0.0f, 0.0f, 0.0f);
+    float maxVSub = 0.0f;
+    float trenchLen = 0.0f;
+    float ageSum = 0.0f;
+    float passedOn = 0.0f;
+    float marginCount = 0.0f;
+    bool isMargin = false;
+
+    [unroll]
+    for (uint k = 0u; k < 4u; ++k)
+    {
+        const uint packed = packedEdges[k];
+        const uint eIdx = UnpackEdgeIdx(packed);
+        const uint nb = OtherCell(EdgeCellsIn[eIdx], idx);
+        const float slabNb = SlabIn[nb].w;
+
+        if (slabNb > 0.0f)
+        {
+            passedOn += slabNb;
+            marginCount += 1.0f;
+        }
+
+        if (isContinent && IsSeaFloor(nb))
+        {
+            isMargin = true;
+            const float4 nLen = EdgeNormalLenIn[eIdx];
+            const float3 nOut = nLen.xyz * UnpackEdgeSign(packed);
+            const float vSub = dot(vSelf - DriveIn[nb].xyz, nOut);
+
+            if (vSub > k_SubductionMinSpeedKmPerMy)
+            {
+                maxVSub = max(maxVSub, vSub);
+                trench += nLen.w * nOut;
+                trenchLen += nLen.w;
+                ageSum += nLen.w * OceanStateIn[nb].x;
+            }
+        }
+    }
+
+    const float slabPrev = abs(SlabIn[idx].w);
+
+    if (!isMargin)
+    {
+        // A margin that moves into this cell finds its plate here.
+        const float around = passedOn / max(marginCount, 1.0f);
+        SlabNextOut[idx] = float4(0.0f, 0.0f, 0.0f, -max(slabPrev - Uniforms.SlabLossKm, around));
+        return;
+    }
+
+    if (trenchLen <= 0.0f)
+    {
+        SlabNextOut[idx] = float4(0.0f, 0.0f, 0.0f, max(slabPrev - Uniforms.SlabLossKm, 0.0f));
+        return;
+    }
+
+    const float slab = min(slabPrev + (Uniforms.DtMy * maxVSub), 2.0f * Uniforms.SlabLandKm);
+    const float hanging = min(slab, (2.0f * Uniforms.SlabLandKm) - slab);
+    const float3 face = (hanging * cellPos.w) * ProjectTangent(trench, cellPos.xyz);
+    // the same end of cooling as in the depth of the sea floor
+    const float age = clamp(ageSum / trenchLen, 0.0f, 90.0f);
+    const float3 pull = (Uniforms.SlabPull * Uniforms.SlabSpeedKmPerMy * sqrt(age)) * face;
+    float3 b1;
+    float3 b2;
+    BuildTangentBasis(cellPos.xyz, b1, b2);
+    SlabNextOut[idx] = float4(dot(pull, b1), dot(pull, b2), 2.0f * length(face), slab);
+}
+
+[shader("compute")]
+[numthreads(256, 1, 1)]
+void SlabCommitCS(uint3 tid : SV_DispatchThreadID)
+{
+    if (tid.x < Uniforms.CellCount)
+    {
+        SlabOut[tid.x] = SlabNextIn[tid.x];
+    }
 }
 
 [shader("compute")]
@@ -320,13 +414,13 @@ void ArcDepositCS(uint3 tid : SV_DispatchThreadID, uint3 groupId : SV_GroupID, u
             }
             else if (Uniforms.ArcDepositRate > 0.0f)
             {
-                const float arcStrength = EvaluateArcStrength(ArcIn[idx]);
+                const float arcStrength = ArcStrengthAt(idx);
 
                 if (arcStrength > 0.01f)
                 {
                     // Bounded Andean/Cascade volcanic arc accretion (tapers to zero by 78 km thickness,
                     // with a hard per-cell per-step rate cap of 0.35 km/My to prevent single-cell spikes)
-                    const float addT = Uniforms.DtMy * ArcGrowthKmPerMy(arcStrength, tSelf);
+                    const float addT = Uniforms.DtMy * ArcGrowthAt(idx, tSelf);
                     localArcAdd = addT;
                     ThicknessRW[idx] = tSelf + addT;
                     VolcRW[idx] = VolcRW[idx] + addT;
@@ -564,6 +658,41 @@ internal float DenudeMarginRoom(uint idx, float t_km)
     return (room > 0.0f && HasOceanNeighbour(idx)) ? room : 0.0f;
 }
 
+// Where the sea is so low that crust of k_OceanMarginKm stands above the mud, the mud goes to the thinner crust at the foot
+// of the coast. Reads ThicknessIn of the neighbours, so only WearStepCS may call it.
+internal float DenudeFootRoom(uint idx, float t_km)
+{
+    if (t_km > k_OceanMarginKm || t_km <= Uniforms.EpsKm)
+    {
+        return 0.0f;
+    }
+
+    // the height without a trench, as for the crust beside it
+    const float edgeHeight = UnifiedElevationKm(k_OceanMarginKm, 0.0f, 0.0f, FlexureOffsetIn[idx], DynamicTopoIn[idx] - SeaStateIn[0].y)
+        - SeaStateIn[0].x;
+
+    if (edgeHeight <= -Uniforms.DenudeShelfKm)
+    {
+        return 0.0f;
+    }
+
+    const uint4 nbrs = CellNbrsIn[idx];
+    bool isFoot = false;
+
+    [unroll]
+    for (uint k = 0u; k < 4u; ++k)
+    {
+        const uint nb = nbrs[k];
+        const float tNb = ThicknessIn[nb];
+        // crust far thinner than a margin can be the shore of a very low sea; bare sea floor sheds no mud
+        const bool isDryCrust = tNb > Uniforms.EpsKm && DenudeHeight(nb, tNb) > 0.0f;
+        isFoot = isFoot || tNb > k_OceanMarginKm || isDryCrust;
+    }
+
+    const float room = max(-Uniforms.DenudeShelfKm - DenudeHeight(idx, t_km), 0.0f) * Uniforms.InvCrustBuoyancy;
+    return isFoot ? room : 0.0f;
+}
+
 static const float k_NoBasinTarget = -1.0e8f;
 
 internal float DenudeBasinRoom(uint idx, float t_km)
@@ -576,9 +705,32 @@ internal float DenudeBasinRoom(uint idx, float t_km)
     return max(BasinTargetIn[idx] - DenudeHeight(idx, t_km), 0.0f) * Uniforms.InvCrustBuoyancy;
 }
 
+// Retreat of cliffs by rock family (Markers.Common, k_FamilyStiffness has the names), hard rock = 1. Medians of hard, medium
+// and weak rock: 2.9, 10 and 23 cm a year (Premaillon et al. 2018).
+static const float k_WaveRetreatByFamily[10] = { 1.0f, 3.4f, 1.0f, 3.4f, 7.9f, 3.4f, 1.0f, 7.9f, 7.9f, 7.9f };
+// The mean of our coasts, so that WaveRock moves the wear to weak rock and does not add to it.
+static const float k_WaveRetreatMean = 2.0f;
+
+internal float WaveRetreatOfRock(uint idx)
+{
+    float shares = 0.0f;
+    float retreat = 0.0f;
+
+    for (uint f = 0u; f < k_MarkerFamilyCount; ++f)
+    {
+        const float share = RockFamilyIn[idx * k_MarkerFamilyCount + f];
+        shares += share;
+        retreat += share * k_WaveRetreatByFamily[f];
+    }
+
+    // a cell without markers counts as mean rock
+    const float ofMean = (shares > 0.0f) ? retreat / (shares * k_WaveRetreatMean) : 1.0f;
+    return lerp(1.0f, ofMean, Uniforms.WaveRock);
+}
+
 // Wear follows the steepness of the ground, not its height (README, "Surface Processes, Denudation, and Sea
 // Level"). The step is measured to the four neighbours, and the sea counts as height 0. Nothing wears below
-// DenudeFloorKm above the sea.
+// DenudeFloorKm above the sea, but for the waves.
 [shader("compute")]
 [numthreads(256, 1, 1)]
 void WearStepCS(uint3 tid : SV_DispatchThreadID)
@@ -609,12 +761,22 @@ void WearStepCS(uint3 tid : SV_DispatchThreadID)
             sumSquares += step * step;
         }
 
+        // Rain drives the slopes too; the rivers have it already.
         // Rivers also wear flat ground that stands high above them. The two do not add: both are the relief of the cell.
-        const float rate = max(Uniforms.WearFrac * sqrt(0.25f * sumSquares), RiverWearIn[idx] * Uniforms.DtMy);
+        const float rate = max(Uniforms.WearFrac * RainIn[idx >> Uniforms.RainShift] * sqrt(0.25f * sumSquares), RiverWearIn[idx] * Uniforms.DtMy);
         wear = min(rate, min(freeboard * Uniforms.InvCrustBuoyancy, 0.5f * tSelf));
     }
 
-    WearStepOut[idx] = wear;
+    // Waves cut deeper than the rest: to the depth where margin deposits end, so the two never work on one cell.
+    if (WaveWearIn[idx] > 0.0f && !inBasin)
+    {
+        const float overBase = max(height + Uniforms.DenudeShelfKm, 0.0f);
+        wear = max(wear, min(WaveWearIn[idx] * WaveRetreatOfRock(idx) * Uniforms.DtMy, min(overBase * Uniforms.InvCrustBuoyancy, 0.5f * tSelf)));
+    }
+
+    // Below zero: room for mud at the foot of the coast, until DenudeDepositCS writes what it laid there.
+    const float footRoom = (Uniforms.WearFrac > 0.0f && !inBasin) ? DenudeFootRoom(idx, tSelf) : 0.0f;
+    WearStepOut[idx] = (footRoom > 0.0f) ? -footRoom : wear;
 }
 
 [shader("compute")]
@@ -635,14 +797,16 @@ void DenudeSinkCS(uint3 tid : SV_DispatchThreadID, uint3 groupId : SV_GroupID, u
         {
             local.z = DenudeBasinRoom(idx, tSelf);
         }
-        else if (freeboard > 0.0f)
+        else if (freeboard > 0.0f || WearStepIn[idx] > 0.0f)
         {
             const float removeT = WearStepIn[idx];
             const float tNew = tSelf - removeT;
+            // Bare sea floor that stands dry has no crust.
+            const float kept = (tSelf > 0.0f) ? tNew / tSelf : 0.0f;
             local.x = removeT;
             ThicknessRW[idx] = tNew;
-            TraitRW[idx] = TraitRW[idx] * (tNew / tSelf);
-            MaficRW[idx] = MaficRW[idx] * (tNew / tSelf);
+            TraitRW[idx] = TraitRW[idx] * kept;
+            MaficRW[idx] = MaficRW[idx] * kept;
             // Infill sits on top, so denudation strips it first; any remainder strips LIP cover, then volcanic crust.
             const float fillPrev = BasinFillRW[idx];
             const float fillStripped = min(fillPrev, removeT);
@@ -666,7 +830,7 @@ void DenudeSinkCS(uint3 tid : SV_DispatchThreadID, uint3 groupId : SV_GroupID, u
         }
         else
         {
-            local.y = DenudeMarginRoom(idx, tSelf);
+            local.y = DenudeMarginRoom(idx, tSelf) + max(-WearStepIn[idx], 0.0f);
         }
     }
 
@@ -780,16 +944,22 @@ void DenudeDepositCS(uint3 tid : SV_DispatchThreadID)
     }
     else if (budget.y > 0.0f && DenudeHeight(idx, tSelf) - Uniforms.DenudeFloorKm <= 0.0f)
     {
-        addT = DenudeMarginRoom(idx, tSelf) * (budget.x / budget.y);
+        addT = (DenudeMarginRoom(idx, tSelf) + max(-WearStepRW[idx], 0.0f)) * (budget.x / budget.y);
+    }
+
+    if (WearStepRW[idx] < 0.0f)
+    {
+        WearStepRW[idx] = 0.0f;
     }
 
     if (addT > 0.0f)
     {
         const float tNew = tSelf + addT;
         ThicknessRW[idx] = tNew;
-        TraitRW[idx] = TraitRW[idx] * (tNew / tSelf);
+        TraitRW[idx] = (tSelf > 0.0f) ? TraitRW[idx] * (tNew / tSelf) : 0.0f;
+        const float maficShare = (tSelf > 0.0f) ? MaficRW[idx] / tSelf : 0.0f;
         // Sediment comes from the land around, so it is like the rock under it, but never more basaltic than average.
-        MaficRW[idx] = min(MaficRW[idx] + (addT * min(MaficRW[idx] / tSelf, Uniforms.MeanMaficShare)), tNew);
+        MaficRW[idx] = min(MaficRW[idx] + (addT * min(maficShare, Uniforms.MeanMaficShare)), tNew);
 
         if (basinCell)
         {

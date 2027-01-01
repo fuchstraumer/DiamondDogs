@@ -65,6 +65,7 @@ namespace
                                     std::span<const Double3> arc_points,
                                     DoubleVector eps) noexcept;
     ProfilePeak FindProfilePeak(const MantleArc& arc);
+    double SourceEnvelope(const MantleSourceSpec& spec, double time_my) noexcept;
     DriveSchedule MakeDriveSchedule(const SphereSceneData& scene,
                                     std::span<const size_t> driving_sources,
                                     double span_my);
@@ -134,6 +135,8 @@ void PackMantleSourceRecords(std::span<const MantleSourceSpec> sources,
             depositPeak, spec.DepositTrait, invTwoSigmaSq, mapSign,
             spec.StartMy, spec.RampInMy, spec.EndMy, spec.RampOutMy,
             spec.LipFactor, spec.SwellKm, spec.PulsePeriodMy, spec.PulsePhaseMy,
+            spec.PlateTurn.x, spec.PlateTurn.y, spec.PlateTurn.z, spec.PiecesAfter,
+            spec.CrackStrain, 0.0, 0.0, 0.0,
         };
 
         for (size_t f = 0; f < record.size(); ++f)
@@ -215,6 +218,56 @@ std::vector<MantleSourceSpec> SegmentDriveArcs(std::span<const MantleSourceSpec>
             seg.EndMy = src.EndMy + (shape.TimeJitter * src.RampOutMy * ((2.0 * SeedUniform(state)) - 1.0));
             out.push_back(seg);
         }
+    }
+
+    return out;
+}
+
+std::vector<Double3> EvaluateCellFlow(std::span<const MantleSourceSpec> sources,
+                                      double time_my,
+                                      std::span<const Double3> dirs,
+                                      double planet_radius_km)
+{
+    std::vector<StoredPoints> blocks(dirs.size() / 4u);
+    std::vector<StoredPoints> flow(blocks.size());
+
+    for (size_t i = 0u; i < dirs.size(); ++i)
+    {
+        for (size_t axis = 0u; axis < 3u; ++axis)
+        {
+            blocks[i / 4u][axis][i % 4u] = dirs[i][axis];
+        }
+    }
+
+    for (const MantleSourceSpec& source : sources)
+    {
+        const double envelope = SourceEnvelope(source, time_my);
+        const bool isCell = (source.UpwellingKmPerMy != 0.0 || source.SwirlKmPerMy != 0.0) && source.PlateTurn.Length() == 0.0;
+
+        if (!isCell || envelope <= 0.0)
+        {
+            continue;
+        }
+
+        const MantleArc arc = MakeMantleArc(source, planet_radius_km);
+        const ProfilePeak peak = FindProfilePeak(arc);
+        const double upScale = envelope * source.UpwellingKmPerMy / peak.Toward;
+        const double swirlScale = envelope * source.SwirlKmPerMy / peak.Around;
+        const std::vector<Double3> arcPoints = MakeArcPoints(arc);
+
+        for (size_t block = 0u; block < blocks.size(); ++block)
+        {
+            const MantleBasis basis = EvaluateMantleBasis(LoadPoints(blocks[block]), arcPoints, DoubleVector{ arc.Eps });
+            flow[block] = StorePoints(LoadPoints(flow[block]) + basis.Toward * -upScale + basis.Around * swirlScale);
+        }
+    }
+
+    std::vector<Double3> out(dirs.size());
+
+    for (size_t i = 0u; i < out.size(); ++i)
+    {
+        const StoredPoints& block = flow[i / 4u];
+        out[i] = Double3{ block[0][i % 4u], block[1][i % 4u], block[2][i % 4u] };
     }
 
     return out;
@@ -428,6 +481,13 @@ namespace
         return ProfilePeak{ .Toward = toward.HorizontalMax(), .Around = around.HorizontalMax() };
     }
 
+    double SourceEnvelope(const MantleSourceSpec& spec, double time_my) noexcept
+    {
+        const double uIn = std::clamp((time_my - spec.StartMy) / std::max(spec.RampInMy, 1e-6), 0.0, 1.0);
+        const double uOut = std::clamp((spec.EndMy - time_my) / std::max(spec.RampOutMy, 1e-6), 0.0, 1.0);
+        return (uIn * uIn * (3.0 - (2.0 * uIn))) * (uOut * uOut * (3.0 - (2.0 * uOut)));
+    }
+
     DriveSchedule MakeDriveSchedule(const SphereSceneData& scene,
                                     std::span<const size_t> driving_sources,
                                     double span_my)
@@ -462,10 +522,7 @@ namespace
             for (size_t slot = 0; slot < driving_sources.size(); ++slot)
             {
                 const MantleSourceSpec& spec = scene.MantleSources[driving_sources[slot]];
-                const double uIn = std::clamp((t - spec.StartMy) / std::max(spec.RampInMy, 1e-6), 0.0, 1.0);
-                const double uOut = std::clamp((spec.EndMy - t) / std::max(spec.RampOutMy, 1e-6), 0.0, 1.0);
-                const double envelope =
-                    (uIn * uIn * (3.0 - (2.0 * uIn))) * (uOut * uOut * (3.0 - (2.0 * uOut)));
+                const double envelope = SourceEnvelope(spec, t);
 
                 // A zero envelope adds only zeros: the flow is finite (Eps > 0)
                 if (envelope != 0.0)

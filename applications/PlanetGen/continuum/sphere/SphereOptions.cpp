@@ -3,6 +3,7 @@
 #include "PlanetConstants.hpp"
 #include "RhiFlags.hpp"
 #include "SphereConstants.hpp"
+#include "SphereControls.hpp"
 #include "SphereTypes.hpp"
 #include "cli/CommandLine.hpp"
 #include <array>
@@ -41,27 +42,36 @@ namespace continuum::sphere
             .CheckpointEveryMy = 0.0,
             .StopMy = 0.0,
             .ResumeFile = {},
-            .Argand = 0.45,
+            .Argand = 0.6,
             .ChannelScale = 1.0,
             .TraitLog2Span = 2.5,
             .ArcDepositRate = 0.85,
             .SlabDepthKm = 105.0,
             .SlabDipDeg = 35.0,
             .ArcBandWidthKm = 45.0,
+            .ArcGroups = 0.0,
             .TerraneCount = 6,
             .FlexureGain = 1.25,
             .LipScale = 1.0,
             .DynamicTopoScale = 1.0,
             .HotspotScale = 1.0,
+            .HotspotGroups = 0.0,
             .RockDensityContrast = 1.0,
             .RockFlowContrast = 3.0,
             .RockHeatContrast = 0.0,
             .DeepBasaltContrast = 0.0,
             .EruptionOceanShare = 0.6,
             .EruptionLandScale = 1.0,
-            .RiverWear = 0.0,
+            .RiverWear = 0.25,
             .RiverClosedDepthKm = 0.0,
-            .Wear = 0.5,
+            .RiverValleys = 0.25,
+            .RainFromSea = 0.0,
+            .WaveWear = 0.0,
+            .PlateDrift = 0.0,
+            .SlabPull = 0.3,
+            .SurfaceDelay = 1,
+            .WaveRock = 1.0,
+            .Wear = 0.25,
             .ContinentShape = ContinentShapeSpec
             {
                 .MacroFreq = k_NoiseMacroFreq,
@@ -81,6 +91,7 @@ namespace continuum::sphere
                 .VoronoiBeltKm = 700.0,
                 .VoronoiBeltShare = 0.7,
                 .VoronoiBeltSpread = 1.0,
+                .VoronoiBeltGaps = 0.0,
                 .VoronoiMobileShare = 0.15,
                 .BeltTrait = -0.95,
                 .ProvinceSpread = 1.0,
@@ -99,7 +110,8 @@ namespace continuum::sphere
                 .HotspotFrequency = 1.0,
                 .LipPerWave = 2,
             },
-            .HeatRift = HeatRiftSpec{ .Threshold = 0.62, .SpeedKmPerMy = 35.0, .RadiusKm = 260.0, .RampMy = 40.0, .CooldownMy = 55.0 },
+            .HeatRift = HeatRiftSpec{ .Threshold = 0.62, .SpeedKmPerMy = 35.0, .RadiusKm = 260.0, .RampMy = 40.0, .CooldownMy = 55.0, .PlateShare = 1.0, .WeakStart = 0.25, .CrackStrain = 0.9 },
+            .Sheet = SheetKind::Sides,
             .GalAssemble = GalAssembleKind::Direct,
             .RiftOnsetStrain = k_DamageSoftScale,
             .Seed = 1u,
@@ -152,6 +164,11 @@ namespace continuum::sphere
             NamedValue<SphereSceneKind>{ "spin_pole", SphereSceneKind::SpinPole },
             NamedValue<SphereSceneKind>{ "noise_earth", SphereSceneKind::NoiseEarth },
         };
+        constexpr std::array<NamedValue<SheetKind>, 2> k_SheetChoices
+        {
+            NamedValue<SheetKind>{ "sides", SheetKind::Sides },
+            NamedValue<SheetKind>{ "corners", SheetKind::Corners },
+        };
         constexpr std::array<NamedValue<GalAssembleKind>, 2> k_GalAssembleChoices
         {
             NamedValue<GalAssembleKind>{ "direct", GalAssembleKind::Direct },
@@ -196,9 +213,16 @@ namespace continuum::sphere
         rockFlags
             .Value("argand", out_options.Argand, ValueRange<double>{ k_MinArgand, 20.0 }, "Ar",
                    "Sheet Argand number at Earth's gravity. The planet scales it, so the rock stays the same.")
-            .Value("wear", out_options.Wear, ValueRange<double>{ 0.0, 10.0 }, "S", "How fast steep land wears; 0.5 = default, 1 = as in our erosion, 0 = none.")
+            .Value("wear", out_options.Wear, ValueRange<double>{ 0.0, 10.0 }, "S", "How fast steep land wears; 0.25 = default (rivers wear the rest), 1 = as in our erosion, 0 = none.")
             .Value("river-wear", out_options.RiverWear, ValueRange<double>{ 0.0, 10.0 }, "S", "How fast rivers wear ground that stands above them, flat tops too; 1 = as in nature, 0 = off.")
-            .Value("river-closed-depth-km", out_options.RiverClosedDepthKm, ValueRange<double>{ 0.0, 100.0 }, "km", "Rivers end in a closed basin at least this deep; shallower ones overflow. 0 = all basins are closed.")
+            .Value("river-closed-depth-km", out_options.RiverClosedDepthKm, ValueRange<double>{ 0.0, 100.0 }, "km", "Rivers end in a closed basin at least this deep; shallower ones overflow. 0 = all overflow.")
+            .Value("river-valleys", out_options.RiverValleys, ValueRange<double>{ 0.0, 10.0 }, "S", "How fast large rivers cut valleys, a way out of high basins too; 1 = the full river law, 0 = off.")
+            .Value("rain-from-sea", out_options.RainFromSea, ValueRange<double>{ 0.0, 10.0 }, "S", "How strongly a small sea means little rain, so that water wears the land less; 1 = rain goes with the share of the planet under water, 0 = off.")
+            .Value("wave-wear", out_options.WaveWear, ValueRange<double>{ 0.0, 10.0 }, "S", "How fast waves wear coasts down to 0.15 km under the sea; 1 = 10 km per My in open sea, 0 = off.")
+            .Value("surface-delay", out_options.SurfaceDelay, ValueRange<int32_t>{ 0, 1 }, "N", "Rivers, waves, volcanoes, basins and the sea act N slow updates (0.2 My each) after the surface that they come from. 1 = their CPU work runs beside the GPU, 0 = the GPU waits.")
+            .Value("wave-rock", out_options.WaveRock, ValueRange<double>{ 0.0, 1.0 }, "F", "How much faster waves wear weak rock than hard rock; 1 = as in nature, 0 = all rock alike.")
+            .Value("plate-drift", out_options.PlateDrift, ValueRange<double>{ 0.0, 1.0 }, "F", "Share of the mantle's push that a continent takes as one stiff plate; the rest squeezes it. 0 = off.")
+            .Value("slab-pull", out_options.SlabPull, ValueRange<double>{ 0.0, 1.0 }, "F", "Share of the weight of a sinking plate that pulls the arc toward the trench and opens seas behind it, 0 = off.")
             .Value("trait-span", out_options.TraitLog2Span, ValueRange<double>{ 0.0, 4.0 }, "log2", "How much stiffer cratons are than belts.")
             .Value("flexure-gain", out_options.FlexureGain, ValueRange<double>{ 0.0, 5.0 }, "G", "How far the plate bends under mountains.")
             .Value("dynamic-topo-scale", out_options.DynamicTopoScale, ValueRange<double>{ 0.0, 5.0 }, "S", "Swells and troughs of the mantle.")
@@ -207,6 +231,7 @@ namespace continuum::sphere
             .Value("voronoi-belt-km", out_options.TraitField.VoronoiBeltKm, ValueRange<double>{ 25.0, 1000.0 }, "km", "Half-width of the weak belts between cratons.")
             .Value("voronoi-belt-share", out_options.TraitField.VoronoiBeltShare, ValueRange<double>{ 0.0, 1.0 }, "F", "Share of craton edges with a belt.")
             .Value("voronoi-belt-spread", out_options.TraitField.VoronoiBeltSpread, ValueRange<double>{ 0.0, 3.0 }, "S", "Log2 spread of the belt widths.")
+            .Value("voronoi-belt-gaps", out_options.TraitField.VoronoiBeltGaps, ValueRange<double>{ 0.0, 0.8 }, "F", "Share of the belts' length that is as stiff as the cratons beside it, 0 = belts without gaps.")
             .Value("province-spread", out_options.TraitField.ProvinceSpread, ValueRange<double>{ 0.0, 1.0 }, "F", "How much the rock of the cratons differs, granite-rich to basalt-rich.")
             .Value("rock-density-contrast", out_options.RockDensityContrast, ValueRange<double>{ 0.0, 2.0 }, "S", "How much denser basalt is than granite; 1 = as in nature.")
             .Value("rock-flow-contrast", out_options.RockFlowContrast, ValueRange<double>{ 0.0, 6.0 }, "D", "Hot basalt is 10^D times stiffer than hot granite.")
@@ -234,6 +259,8 @@ namespace continuum::sphere
             .Value("slab-depth-km", out_options.SlabDepthKm, ValueRange<double>{ 30.0, 300.0 }, "km", "Depth of the sinking plate under the arc.")
             .Value("slab-dip-deg", out_options.SlabDipDeg, ValueRange<double>{ 10.0, 75.0 }, "deg", "Dip of the sinking plate. Flat: arcs far inland.")
             .Value("arc-band-width-km", out_options.ArcBandWidthKm, ValueRange<double>{ 10.0, 150.0 }, "km", "Half-width of the arc.")
+            .Value("arc-groups", out_options.ArcGroups, ValueRange<double>{ 0.0, 1.0 }, "F", "Arcs of separate volcanoes behind a sharp front; 1 = as in nature, 0 = an even band.")
+            .Value("hotspot-groups", out_options.HotspotGroups, ValueRange<double>{ 0.0, 1.0 }, "F", "Hotspot chains of separate volcanoes; 1 = as in nature, 0 = one wide pile per pulse.")
             .Value("eruption-ocean-share", out_options.EruptionOceanShare, ValueRange<double>{ 0.0, 1.0 }, "F", "Share of large hotspot pulses on thin crust.")
             .Value("eruption-land-scale", out_options.EruptionLandScale, ValueRange<double>{ 0.0, 2.0 }, "S", "Size of large hotspot pulses on land.");
 
@@ -253,12 +280,16 @@ namespace continuum::sphere
             .Value("rift-cooldown-my", out_options.HeatRift.CooldownMy, ValueRange<double>{ 0.0, 1000.0 }, "My", "Minimum time between two rifts.")
             .Value("rift-speed", out_options.HeatRift.SpeedKmPerMy, ValueRange<double>{ 1.0, 80.0 }, "km/My", "Peak speed of a rift.")
             .Value("rift-radius-km", out_options.HeatRift.RadiusKm, ValueRange<double>{ 80.0, 800.0 }, "km", "Width of the mantle flow under a rift.")
+            .Value("rift-plates", out_options.HeatRift.PlateShare, ValueRange<double>{ 0.0, 1.0 }, "S", "Share of a rift's push that moves its two sides as stiff plates.")
+            .Value("rift-weak-start", out_options.HeatRift.WeakStart, ValueRange<double>{ 0.0, 1.0 }, "H", "Heat that weak crust saves a rift, and that stiff crust costs it.")
+            .Value("rift-crack", out_options.HeatRift.CrackStrain, ValueRange<double>{ 0.0, 1.5 }, "D", "Strain that the crust along a new rift's line starts with.")
             .Value("rift-ramp-my", out_options.HeatRift.RampMy, ValueRange<double>{ 1.0, 200.0 }, "My", "Time until a rift has its full speed.")
             .Value("rift-onset", out_options.RiftOnsetStrain, "D", "Strain at which a rift gets weak.");
 
         FlagSet testFlags("For tests");
         testFlags
             .Choice("scene", out_options.Scene, std::span<const NamedValue<SphereSceneKind>>{ k_SceneChoices }, "spin_pole: a stiff continent that turns over the pole.")
+            .Choice("sheet", out_options.Sheet, std::span<const NamedValue<SheetKind>>{ k_SheetChoices }, "corners: the velocity from elements round the cell corners, which cannot make energy. sides: from forces on the cell sides.")
             .Choice("gal-assemble", out_options.GalAssemble, std::span<const NamedValue<GalAssembleKind>>{ k_GalAssembleChoices }, "probe: the slow assembly that checks the direct one.")
             .Value("dump-solve-step", out_options.DumpSolveStep, "N", "Write the inputs and the result of the velocity solve at step N.")
             .Value("dump-groups", out_options.DumpGroupsDir, "dir", "Write the buffers after each group of passes.")
@@ -393,14 +424,47 @@ namespace continuum::sphere
                                      fileName,
                                      earthFields.empty() ? " nothing" : earthFields);
 
-            out_options.Planet = loaded.Descriptor;
-            out_options.World = planet::MakePlanetConstants(loaded.Descriptor);
-            out_options.Seed = loaded.Descriptor.Seed;
-            out_options.LandFraction = loaded.Descriptor.Crust.ContinentShare;
-            out_options.ChannelScale = loaded.Descriptor.Crust.LowerCrustFlow;
-            out_options.HotspotScale = loaded.Descriptor.Art.HotspotScale;
-            out_options.DriveShape.HotspotFrequency = loaded.Descriptor.Art.HotspotFrequency;
-            out_options.LipScale = loaded.Descriptor.Art.FloodBasaltScale;
+            planet::PlanetDescriptor& world = out_options.Planet;
+            world = loaded.Descriptor;
+
+            if (HasControls(world.Controls))
+            {
+                ApplyControls(world.Controls, out_options);
+
+                // what the file names itself wins over a control
+                if (loaded.FileNames("Crust", "ContinentShare"))
+                {
+                    world.Crust.ContinentShare = loaded.Descriptor.Crust.ContinentShare;
+                }
+
+                if (loaded.FileNames("Water", "Water"))
+                {
+                    world.Water.Water = loaded.Descriptor.Water.Water;
+                }
+
+                if (loaded.FileNames("Art", "HotspotScale"))
+                {
+                    world.Art.HotspotScale = loaded.Descriptor.Art.HotspotScale;
+                }
+
+                if (loaded.FileNames("Art", "HotspotFrequency"))
+                {
+                    world.Art.HotspotFrequency = loaded.Descriptor.Art.HotspotFrequency;
+                }
+
+                if (loaded.FileNames("Art", "FloodBasaltScale"))
+                {
+                    world.Art.FloodBasaltScale = loaded.Descriptor.Art.FloodBasaltScale;
+                }
+            }
+
+            out_options.World = planet::MakePlanetConstants(world);
+            out_options.Seed = world.Seed;
+            out_options.LandFraction = world.Crust.ContinentShare;
+            out_options.ChannelScale = world.Crust.LowerCrustFlow;
+            out_options.HotspotScale = world.Art.HotspotScale;
+            out_options.DriveShape.HotspotFrequency = world.Art.HotspotFrequency;
+            out_options.LipScale = world.Art.FloodBasaltScale;
 
             return true;
         }

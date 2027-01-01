@@ -427,7 +427,7 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
                 fresh.TerraneVolc = PackTerraneVolc(freshId, k_VolcSourceRift, k_MetaGradeNone);
                 fresh.VolcHalfs = PackVolcHalfs(timeMidMy, 1.0f);
                 fresh.CoverHalfs = k_LandTimeSea << k_LandTimeShift;
-                fresh.TectHalfs = PackTectHalfs(k_NoEruptionTimeMy, 0.0f, 0u);
+                fresh.TectHalfs = PackTectHalfs(k_NoEruptionTimeMy, 0.0f, RandomLowGroundBit(freshId ^ (cell * 31u) ^ keptCount), 0u);
                 kept[keptCount] = fresh;
             }
 
@@ -462,7 +462,7 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
         const float warmShare = isWarmLat ? (1.0f - clasticBias) : 0.0f;
         // Squeezed crust thickens, stretched crust thins, and an arc adds to it. This is before the wear.
         const float arcGrowth = (tSelf > k_OceanMarginKm && OceanStateIn[cell].y <= 0.5f)
-            ? ArcGrowthKmPerMy(EvaluateArcStrength(ArcIn[cell]), tSelf)
+            ? ArcGrowthAt(cell, tSelf)
             : 0.0f;
         const float upliftNow = Uniforms.CrustBuoyancy * (arcGrowth - (tSelf * divV));
         const float upliftKept = exp(-Uniforms.DtMy / k_UpliftMemoryMy);
@@ -511,7 +511,7 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
             kept[k].Meta = (extInc > 0.0f) ? ReplaceHotTime(metaK, stampNow) : metaK;
             const float uplift = lerp(upliftNow, UnpackUplift(kept[k].LipHalf), upliftKept);
             kept[k].LipHalf = ReplaceUplift(kept[k].LipHalf, uplift, ditherSeed);
-            kept[k].TectHalfs = PackTectHalfs(lastOrogMy, peakExt, ditherSeed);
+            kept[k].TectHalfs = PackTectHalfs(lastOrogMy, peakExt, kept[k].TectHalfs & k_LowGroundBit, ditherSeed);
 
             // Regional burial metamorphic grade (strictly 2-bit P-T grade 0..3; contact aureoles are detail-pass only)
             uint regGrade = k_MetaGradeNone;
@@ -636,7 +636,7 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
         // Arcs replace basement provenance + reset F in the
         // core magmatic arc (granitic/felsic split by deterministic OctPos hash, not slot parity).
         const float arcVal = (Uniforms.ArcDepositRate > 0.0f && tSelf > 20.0f && OceanStateIn[cell].y < 0.5f)
-            ? EvaluateArcStrength(ArcIn[cell])
+            ? ArcStrengthAt(cell)
             : 0.0f;
         const float arcCapFactor = saturate((78.0f - tSelf) / 42.0f);
 
@@ -738,6 +738,7 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
     float sumWarmCov = 0.0f;
     float sumCoolCov = 0.0f;
     float sumPeakExt = 0.0f;
+    float sumLowGround = 0.0f;
     float sumWornKm = 0.0f;
     float sumUplift = 0.0f;
     float sumLandMy = 0.0f;
@@ -768,6 +769,7 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
         sumWarmCov += UnpackWarmCarbonateKm(kept[k].CoverHalfs);
         sumCoolCov += UnpackCoolClasticKm(kept[k].CoverHalfs);
         sumPeakExt += UnpackPeakExtension(kept[k].TectHalfs);
+        sumLowGround += float(kept[k].TectHalfs >> 31u);
         sumWornKm += UnpackWornKm(kept[k].TerraneVolc);
         sumUplift += UnpackUplift(kept[k].LipHalf);
         const uint landTimeK = UnpackLandTime(kept[k].CoverHalfs);
@@ -881,7 +883,7 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
         sumUplift * invCount,
         (landCount > 0.0f) ? (sumLandMy / landCount) : -1.0f,
         sumHotMy * invCount,
-        0.0f);
+        sumLowGround * invCount);
 }
 
 [shader("compute")]

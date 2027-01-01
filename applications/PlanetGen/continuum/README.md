@@ -14,6 +14,27 @@ PlanetContinuumSphere.exe --planet=<file> --out-dir=<folder>
 
 Running with no extra flags simulates the descriptor's planet at order 8 for 600 My, capturing every 5 My and writing raw frames (~14 GB; pass `--no-dump-raw` to skip raw frames). Without `--planet`, the planet defaults to Earth. Command-line flags override the planet file. Run `--help` to list active dial groups (planet, rock/mountains, volcanic arcs, mantle drive, rifts, and test checks). Fixed internal constants live in `sphere/SphereConstants.hpp`.
 
+### Controls
+
+Most planets need only the `Controls` of the planet file and a seed ([`descriptor/README.md`](../descriptor/README.md)). `ApplyControls` (`sphere/SphereControls.cpp`) turns them into the settings below. A file with a control starts from the earthlike recipe (445 My, `WriteEarthlikeRecipe`), not from the defaults of the table. A setting that the file or the command line names wins. `descriptor/worlds/earthlike.json` has every control at 0.5.
+
+| Control | Setting | 0 | 0.5 | 1 |
+|---|---|---|---|---|
+| `Land` | `--land-fraction` | 0.28 | 0.46 | 0.74 |
+| | `--water-oceans` | 0.85 | 0.7 | 0.5 |
+| `Relief` | `--river-wear` (even steps in its logarithm) | 1 | 0.25 | 0.0625 |
+| `Patchwork` | `--voronoi-cratons` | 16 | 40 | 80 |
+| | `--voronoi-belt-km` | 700 | 560 | 400 |
+| | `--voronoi-belt-share` | 0.2 | 0.4 | 0.55 |
+| | `--voronoi-mobile-share` | 0.05 | 0.2 | 0.3 |
+| `Volcanoes` | `--drive-hotspots` | 3 | 10 | 20 |
+| | `--hotspot-frequency` | 0.5 | 1 | 2 |
+| | `--lip-scale` | 0 | 1 | 2.5 |
+| | `--arc-rate` | 0.5 | 0.85 | 1.5 |
+| `Dryness` | times the water of `Land` (even steps in its logarithm) | 2 | 1 | 1/7 |
+
+With one seed, the large continents keep their places from 0 to 1. The number of floods (`--drive-lips`) is not a control, because it uses up the random numbers of the mantle and deals a new map.
+
 ### Key Dials
 
 | Flag | Default | Role |
@@ -21,23 +42,31 @@ Running with no extra flags simulates the descriptor's planet at order 8 for 600
 | `--planet=<file>` | Earth | JSON planet descriptor ([`descriptor/README.md`](../descriptor/README.md)); embedded verbatim in `raw_frames.json`. |
 | `--order=N` | `8` | Nested HEALPix order ($12 \times 4^N$ cells; ~25 km cell width at order 8 on Earth). |
 | `--span-my=T` | `600` | Simulation duration in My. |
-| `--argand=A` | `0.45` | Dimensionless gravitational-spreading vs. viscous-strength ratio at Earth gravity (min `0.2`). |
-| `--wear=S` | `0.5` | Relief-driven denudation multiplier (`0.5` is about the wear of `PlanetErosionPatch` at its default river law; `0` disables wear). Tune together with `--argand`. |
+| `--argand=A` | `0.6` | Dimensionless gravitational-spreading vs. viscous-strength ratio at Earth gravity (min `0.2`). |
+| `--wear=S` | `0.25` | Relief-driven denudation multiplier. `0.5` alone is about the wear of `PlanetErosionPatch` at its default river law; the rivers below do the other half, so use `0.5` when they are off. `0` disables wear. Tune together with `--argand`. |
 | `--rift-onset=D_w` | `0.15` | Strain-damage softening onset (art dial controlling rift sharpness). |
 | `--arc-rate`, `--slab-depth-km`, `--slab-dip-deg`, `--arc-band-width-km` | Earth defaults | Volcanic arc volume and geometry; arcs form at $\text{depth} / \tan(\text{dip})$ inland from the coast. |
 | `--drive-cells`, `--drive-wave-my`, `--drive-wave-blend`, `--drive-speed`, `--drive-segment-deg` | `6`, `210`, `45 My`, `1.0`, `15°` | Convection-cell mantle drive schedule and arc segmentation. |
 | `--heat-threshold`, `--rift-cooldown-my`, `--rift-speed`, `--rift-radius-km`, `--rift-ramp-my` | `0.62`, `55`, `35`, `260`, `40` | Continental-insulation heat-driven rifting. |
 | `--hotspot-scale=S`, `--hotspot-frequency=S` | `1`, `1` | Lava of one eruption pulse, and pulses per time (`1` = one in 22 to 32 My per hotspot). Total lava goes with the product. A lower frequency puts volcanoes farther apart. |
+| `--arc-groups=F`, `--hotspot-groups=F` | `0`, `0` | Trial: separate volcanoes for arcs and hotspot chains (`1` = full effect, `0` = one even band per arc and one wide pile per pulse). |
+| `--plate-drift=F` | `0` | Trial: share of the mantle's push that a continent takes as one stiff plate; the rest squeezes it. Rifts keep their whole push. |
 | `--province-spread=F`, `--rock-density-contrast=S`, `--rock-flow-contrast=D` | `1`, `1`, `3` | Rock provinces: how much cratons differ, how much denser basalt is, how much stiffer hot basalt is (powers of ten). All `0`: all rock alike. |
 | `--capture-every-my=T` | `5` | Capture interval (read-only; rounds to steps). |
-| `--river-wear=S` | `0` | Trial: rivers wear ground that stands above them, flat tops too (1 = rate in quiet basins on Earth). |
-| `--river-closed-depth-km=D` | `0` | Rivers end in a closed basin at least this deep; shallower ones overflow (0 = all basins are closed). |
+| `--river-wear=S` | `0.25` | Rivers wear ground that stands above them, flat tops too (1 = rate in quiet basins on Earth). |
+| `--river-closed-depth-km=D` | `0` | Rivers end in a closed basin at least this deep; shallower ones overflow (0 = all overflow). |
+| `--river-valleys=S` | `0.25` | Large rivers cut valleys into their own cells, a way out of high basins too (1 = the full river law). |
+| `--rain-from-sea=S` | `0` | A small sea means little rain, so water wears the land less (1 = rain goes with the share of the planet under water, as in the earthlike recipe). |
+| `--wave-wear=S` | `0` | Trial: waves wear coasts down to 0.15 km under the sea (1 = 10 km/My in open sea). |
+| `--wave-rock=F` | `1` | How strongly wave wear depends on rock type (`0` = all rock alike). |
+| `--slab-pull=F` | `0.3` | Share of the weight of a sinking plate that pulls its trench seaward and opens seas behind arcs (`0` = off). |
+| `--surface-delay=N` | `1` | The sea, basins, rivers, waves, volcanoes, and heat rifts act N slow updates after the surface that they come from (`1` = their CPU work runs beside the GPU, `0` = the GPU waits). |
 | `--no-compress-files` | compressed | Planet archive and checkpoints without file system compression: faster to write, about 2.7 times larger. |
 | `--checkpoint-every-my=T`, `--stop-my=T`, `--resume=<ckpt>` | off | Bit-exact checkpointing and mid-run order refinement (`--resume=<oN> --order=N+1`). |
 
 ### Verification
 
-- **Integration tests** (Release, ~10 s): `py -3.13 applications/PlanetGen/scripts/continuum/test_tectonics.py` (pass test IDs such as `c1 c3` to filter). Checks crust volume conservation, constant ocean volume, 90° polar rotation transport, direct matrix assembly vs. probe reference, relief-driven wear, passive `SavedFrame` (C10), curved terrane borders (C11), bit-exact checkpoints (C12), order refinement (C13), desert clock (C14), the crust-heat field against its rule (C15), cold thick crust keeping its shape (C16), lava piles as cones that gravity lowers (C17), the weight and strength of rock (C18), the sinking of heavy roots (C19), and `cold_strain` (C6).
+- **Integration tests** (Release, ~10 s): `py -3.13 applications/PlanetGen/scripts/continuum/test_tectonics.py` (pass test IDs such as `c1 c3` to filter). Checks crust volume conservation, constant ocean volume, 90° polar rotation transport, direct matrix assembly vs. probe reference, relief-driven wear, passive `SavedFrame` (C10), curved terrane borders (C11), bit-exact checkpoints (C12), order refinement (C13), desert clock (C14), the crust-heat field against its rule (C15), cold thick crust keeping its shape (C16), lava piles as cones that gravity lowers (C17), the weight and strength of rock (C18), the sinking of heavy roots (C19), volcanoes in groups (C21), hotspots that erupt once (C22), waves (C23), waves by rock (C24), the pull of sinking plates (C25), ridges that make floor at a steady rate (C26), and `cold_strain` (C6).
 - **C++ unit tests:** `planet_continuum_tests` (`CellSplit`, `MarkerSplit`, span-independent mantle schedule, hotspot frequency).
 - **Python reference & solver prototypes:** `applications/PlanetGen/scripts/continuum/` (`mg_galerkin_proto.py`, `gpu_vcycle.py`, `gal_block_report.py`, `make_sheet_video.py`, `plot_shelf.py`).
 
@@ -48,13 +77,18 @@ Running with no extra flags simulates the descriptor's planet at order 8 for 600
 | File(s) | Responsibility |
 |---|---|
 | `sphere_main.cpp`, `sphere/SphereOptions.*` | Entry point and CLI parsing. |
+| `sphere/SphereControls.*` | The controls of the planet file: the earthlike recipe and the ends of each control. |
 | `sphere/SphereRunner.*`, `sphere/Timeline.*` | Main simulation loop, fixed step sizing, `SlowProcesses` and `SavedFrame` scheduling, captures, and shelf metrics. |
 | `sphere/SphereGraph.*`, `sphere/SphereGraphCommon.hpp`, `sphere/SphereGpu.*` | Loom compute graph construction, resource declarations, and GPU dispatch helpers. |
 | `sphere/SphereSimPasses.cpp`, `sphere/SphereTransportPasses.cpp` | Rheology prep, strain/damage update, advection, channel flow, denudation, and marker passes. |
-| `sphere/SphereMgSetup.cpp`, `SphereMgCycle.cpp`, `SphereMgBicg.cpp` | Galerkin multigrid setup, V-cycle passes, and BiCGStab velocity solver. |
+| `sphere/SphereMgSetup.cpp`, `SphereMgCycle.cpp`, `SphereMgGmres.cpp` | Galerkin multigrid setup, V-cycle passes, and GMRES velocity solver. |
 | `sphere/SphereMesh.*`, `sphere/SphereContinents.*`, `sphere/SphereScene.*`, `sphere/SphereNoise.*` | Nested HEALPix topology, precomputed neighbor tables, `noise_earth` continent and Voronoi craton/belt seeding. |
 | `sphere/MantleSchedule.*`, `sphere/MantleSources.*`, `sphere/SphereRifts.*` | Convection-cell schedules, arc segmentation, regularized spherical Green's-function drive, lobate LIP footprints, and heat-driven rifting. |
 | `sphere/SphereSurface.*` | CPU `SlowProcesses` updates: exact-volume sea level, priority-flood depressions, basin fill targets, flexure, and desert clock. |
+| `sphere/SphereSurfaceUpdate.*` | Runs the CPU work of `SlowProcesses` on a side thread (`SideThread`, one atomic, no lock). |
+| `sphere/SphereRain.*` | Rain that scales the wear by water (`Sphere.Rain`): one value, or one per cell of a coarser order. |
+| `sphere/SphereWaves.*` | Wave strength along coasts and the resulting wear (`Sphere.WaveWear`), updated with `SlowProcesses`. |
+| `sphere/SphereVolcanoes.*` | List of separate volcanoes, updated with `SlowProcesses`: creation, drift with the crust, removal, and lava per cell (`Sphere.VolcanoLava`). |
 | `sphere/SphereFlood.*`, `SphereRivers.*` | CPU `SlowProcesses` updates: one flood of the land (water level, receiver, order) for basins and rivers; river wear |
 | `sphere/Checkpoint.*`, `sphere/SphereCheckpoint.*` | Bit-exact checkpoint serialization and start-configuration hash validation. |
 | `sphere/SphereRefine.*`, `sphere/CellSplit.*`, `sphere/MarkerSplit.*` | Mid-run nested HEALPix 1→4 refinement (`order N` → `order N+1`). |
@@ -65,8 +99,8 @@ Running with no extra flags simulates the descriptor's planet at order 8 for 600
 All graph passes bind resources by name (`BindByName`) using the `Sphere.` sequence prefix (`Sphere.L<k>.` inside multigrid level `k`). Shader tags (`SameAs:<root>`, `Access:WriteOnly`) supply keys and access modes automatically. Explicit binds appear only for:
 
 - History reads (`BindFrameStart`), which `BindByName` never performs.
-- Ping-pong and per-pass vectors (`SmoothIn`/`SmoothOut`, `VecSrcIn`, `OpXIn`, `DotAIn`, `ArcA`/`ArcB`, `FlexStateA`, `SmoothA`, `BiR`).
-- Buffer aliases (`VelIn` aliases `MgX` in MG passes, `Sphere.Vel` in L0 operator passes, and `GalProbeX` in probe mode; `MarkerTileNeedRW` stays explicit).
+- Ping-pong and per-pass vectors (`SmoothIn`/`SmoothOut`, `VecSrcIn`, `OpXIn`, `SweepXIn`/`SweepXOut`, `ArcA`/`ArcB`, `FlexStateA`, `SmoothA`).
+- Buffer aliases (`VelIn` aliases `GmresStep3` in the solver's operator, `Sphere.Vel` elsewhere, and `GalProbeX` in probe mode; `MarkerTileNeedRW` stays explicit).
 - Cross-level slots (`Fine<root>In`, `Coarse<root>In`), bound via `bindOtherLevel()` in `SphereGraph` (missing calls fail with `LM103`).
 
 `Bindings.slang` groups slots under reader-only comment headers by update cadence: `[static]`, `[step]`, `[setup]`, `[iteration]`, `[pass]`, and `[frame]`. Pass `--loom-diagnostics` to check for redundant explicit binds (`LM119`).
@@ -103,11 +137,24 @@ $$a (\mathbf{v} - \mathbf{U}) = \nabla \cdot \boldsymbol{\tau}(\mathbf{v}) - \na
   $$\frac{dD}{dt} = \nabla \cdot \mathbf{v} - \frac{D}{\tau_\text{heal}}, \quad \tau_\text{heal} = 62.8\text{ My}$$
 
   Here $\nabla \cdot \mathbf{v}$ is the smoothed areal divergence (`PostSolveStrainCS` + $L_W$ smoothing), so extension creates a thermal weakening memory ($\ln \beta$ of McKenzie 1978) and compression removes it. `PrepCellsCS` divides $C$ by $30^{\text{smoothstep}(D_w, 3 D_w, D)}$.
-- **Freezing lower-crust flow (`ChannelFluxCS`, `ChannelApplyCS`, Clark & Royden 2000):** Hot lower crust creeps from thick to thin crust and builds plateaus. The flow freezes as the crust cools. Each cell tracks recent thickening $H = \ln(\text{thickness ratio})$ (stored in `Sphere.CrustHeat` as $T \cdot H$ and advected with crust). Squeezing, arcs, and mantle lava add to it, stretching removes it, and it cools by conduction (`UpdateEdotCS`):
+- **Freezing lower-crust flow (`ChannelStepCS`, Clark & Royden 2000):** Hot lower crust creeps from thick to thin crust and builds plateaus. The flow freezes as the crust cools. Each cell tracks recent thickening $H = \ln(\text{thickness ratio})$ (stored in `Sphere.CrustHeat` as $T \cdot H$ and advected with crust). Squeezing, arcs, and mantle lava add to it, stretching removes it, and it cools by conduction (`UpdateEdotCS`):
 
   $$\tau_\text{cool} = \frac{T^2}{\pi^2 \kappa}, \quad \kappa = 8 \times 10^{-7}\text{ m}^2/\text{s} \quad (10\text{ My at 50 km}, 14\text{ My at 60 km})$$
 
-  The hot-layer share is $\text{clamp}(H / \ln(50/35), 0, 1)$, so the layer is full where crust thickened from 35 to 50 km within its own cooling time. The flux scales with the cube of the hot-layer thickness. `--channel-scale` scales the whole flow; there is no separate cooling dial.
+  A cell without flow in two substeps in a row does no work. The hot-layer share is $\text{clamp}(H / \ln(50/35), 0, 1)$, so the layer is full where crust thickened from 35 to 50 km within its own cooling time. The flux scales with the cube of the hot-layer thickness. `--channel-scale` scales the whole flow; there is no separate cooling dial.
+
+### Pull of Sinking Plates (`Sphere.Slab`, `--slab-pull`)
+
+Each cell of an active margin (over 12 km/My, as for arcs) stores the length $S$ of plate that sank under it. `SlabStepCS` turns it into a pull toward the trench and a drag, which `PrepForceCS` and `PrepCellsCS` add to the next velocity solve:
+
+$$F = f\, \rho_m \alpha \Delta T \cdot 2\sqrt{\kappa t / \pi}\; g \cos(\text{dip})\, h, \quad h = \min(S, 2H - S), \quad \text{drag} = 2 h$$
+
+- $f$ is the dial and $t$ is the age of the sinking sea floor (at most 90 My). The drag acts on both faces of the plate, in units of the basal drag. Without it, a torn margin runs away.
+- $H$ = 23.4 GPa / $(\rho_m g)$ is the depth of the bottom of the upper mantle. The pull fades to zero while the plate piles up there, so a basin stops by itself.
+- A margin that moves takes over the length from the cell behind it. A plate without a trench is lost at its own sinking speed.
+- The crust splits where rift damage finds it weakest; nothing places the basin. The drag acts in all directions, also along the coast, where a real plate slips more easily.
+- **Where plates sink (`IsSeaFloor`):** beside crust of at most 20 km whose ground, without its trench, lies under the sea. Worn land that thin can stand dry when the sea is low. A planet without water has no trenches and no arcs.
+- Above about `0.5`, wide shelves stretch to about 20 km of crust, the border between continent and sea floor. Cells inside a shelf then count as margin and get trenches (dark specks on shelves).
 
 ### Rock Provinces (`Sphere.Mafic`)
 
@@ -126,15 +173,25 @@ Two trials build on the rock mix. Both are off by default (`0`), and `HISTORY.md
 ### Initial Continents, Trait Field, and Mantle Drive
 
 - **Continents (`noise_earth`, `SeedNoiseContinents`):** Domain-warped macro fBm plus unwarped detail fBm evaluated at cell centers (order-independent). The highest `--land-fraction` cells (0.55 on Earth) become continents, ramping from 0 at the coast to $T_0$ over `k_NoiseCoastRampKm` via Dijkstra distance to ocean.
-- **Voronoi cratons and suture belts (`Trait`):** Convex cratons come from a noise-warped spherical Voronoi partition (`--voronoi-cratons`, default 28). Cratons receive stiffness `+0.55` to `+0.95` (15% weak mobile blocks at `-0.35` to `-0.15`). A fraction `--voronoi-belt-share` (default `0.7`) of Voronoi edges carry weak suture belts with half-width `--voronoi-belt-km` (700 km) $\times 2^{\text{spread} \cdot u}$ (`--voronoi-belt-spread` 1.0 → 350–1400 km) $\times$ noise (0.7–1.3), floored near 350 km. Edges without belts produce craton-craton collisions.
+- **Voronoi cratons and suture belts (`Trait`):** Convex cratons come from a noise-warped spherical Voronoi partition (`--voronoi-cratons`, default 28). Cratons receive stiffness `+0.55` to `+0.95` (15% weak mobile blocks at `-0.35` to `-0.15`). A fraction `--voronoi-belt-share` (default `0.7`) of Voronoi edges carry weak suture belts with half-width `--voronoi-belt-km` (700 km) $\times 2^{\text{spread} \cdot u}$ (`--voronoi-belt-spread` 1.0 → 350–1400 km) $\times$ noise (0.7–1.3), floored near 350 km. `--voronoi-belt-gaps` (trial, default `0`) welds that share of the belts' length: there a belt is as stiff as its cratons. Edges without belts produce craton-craton collisions.
 - **Mantle flow (`MantleDriveCS`):** Superposes point and great-circle arc sources (`MantleSourceSpec`, sampled every half-radius). Each sample uses a regularized spherical Green's function $-\ln(1 - \cos\gamma + \varepsilon)$ with $\varepsilon = 1 - \cos(r / R)$:
   - Poloidal flow (upwelling/downwelling): $(\mathbf{p} - (\mathbf{r}\cdot\mathbf{p})\mathbf{r}) / (1 - \mathbf{r}\cdot\mathbf{p} + \varepsilon)$.
   - Toroidal swirl: $(\mathbf{p} \times \mathbf{r}) / (1 - \mathbf{r}\cdot\mathbf{p} + \varepsilon)$.
   - Each source is normalized on the host to its peak profile speed (`MaxProfileSpeed`); overlapping sources add. Unbalanced sources are legal (the Green's function returns net flux uniformly over the sphere).
+- **Sea floor motion (`Sphere.FloorFlow`, `RidgeOnItsLine`, `OceanStepCS`):** Plates are stiff, so a ridge opens on its line and not over the width of the mantle flow. The sum over the samples of an upwelling arc is close to an integral with an exact form; the floor moves with the drive plus that integral at zero width minus the one at the source width. The age of the floor follows this motion, and the room that opens in a cell fills with floor of age 0: $a \leftarrow (a + \Delta t) / (1 + \Delta t \max(\nabla\cdot v, 0))$ after advection. Only the age uses `FloorFlow`; continents, trenches and arcs use the smooth drive.
 - **Convection schedule (`BuildConvectionCells`):** 210 My waves (`--drive-wave-my`) of 6 jittered Fibonacci cells (`--drive-cells`), with upwelling ridges through cell centers (44–60°, 550 km, 22–28 km/My), up to 7 downwelling belts on Voronoi edges $\ge 26^\circ$ (420 km, 22–28 km/My, 5–10 km/My swirl, lightly penalized above ~55° latitude), ±35 My switch jitter, and 45 My crossfades (`--drive-wave-blend`). The schedule does not depend on `--span-my`, so longer runs extend the same mantle history. Two LIPs erupt per wave (25% and 80%), and 7 drifting/pulsing hotspots persist across the run.
+- **Plate drift (`--plate-drift`, trial, 0 = off; `SpherePlateDrift.cpp`):** Each slow update fits one rotation to the drive under each continent (least squares of $\mathbf{r} \times \mathbf{v}$ on order 4). The fit spreads through crust over 20 km thick, as far as stiff crust hands on a push, so a sea parts two plates and a collision joins them. On land the drive becomes $(1 - F)\,\mathbf{v} + F\,\boldsymbol\omega \times \mathbf{r}$. The push of heat rifts stays whole.
 - **Segmented arcs (`SegmentDriveArcs`):** Drive arcs split on the host into ~15° segments (`--drive-segment-deg`) along a double-sine bent path (`--drive-bend` 0.15) with small gaps (≤ 8%), ±45% strength jitter, and ±35% timing jitter. Each segment retains the parent arc's kernel scale and divides dynamic-topography swell by segment count so swells do not stack.
-- **Deposits (`MantleDepositCS`):** Gaussian deposition over all crust (ocean included), tracked in `Volc`, trait mass, and volume ledger. Flood basalts (`BuildLobateLipFootprint`) priority-flood terrain from the vent with a seeded angular lobe factor $\exp(0.45\sin 2\theta + 0.30\sin 3\theta + 0.20\sin 5\theta)$ to form flow tongues. Hotspots generate stretched, crescent-bent, lobed island pulses modulated by $1 - 0.7 \cdot \text{trait}$ on continents (`--eruption-ocean-share` 0.6 large pulses where $T \le 34$ km; 30% on thicker crust scaled by `--eruption-land-scale` 1.0).
+- **Deposits (`MantleDepositCS`):** Gaussian deposition over all crust (ocean included), tracked in `Volc`, trait mass, and volume ledger. Flood basalts are below. Hotspots generate stretched, crescent-bent, lobed island pulses modulated by $1 - 0.7 \cdot \text{trait}$ on continents (`--eruption-ocean-share` 0.6 large pulses where $T \le 34$ km; 30% on thicker crust scaled by `--eruption-land-scale` 1.0).
+- **Flood basalts (`SphereLava.cpp`):** A vent erupts a share of `k_LipTrapThickKm`'s volume between 5 % and all, even in the logarithm; its place sets the share. Three cracks run from the vent along the weakest crust, as long as the radius of a cone of this volume. Six equal flows start at random points of the cracks, one after the other, on the real surface (sea floor, plate bending and swells included). Each takes the lowest way, falls 3 m per km (the shape of real provinces, from memory), and meets fractal ground up to about 3 times longer or shorter to cross. Later flows go round earlier ones.
+- **Volcanoes (`--arc-groups`, `--hotspot-groups`, trial, 0 = off; `SphereVolcanoes.cpp`):** The CPU keeps a list of volcanoes that ride with the crust. Every `0.2 My` it uploads the lava per cell (`Sphere.VolcanoLava`). Checkpoints store the list (`Host.Volcanoes`).
+  - **Arcs:** Total lava matches the even band. 85% goes to volcanoes (exponential cones, 11 km radius, at least 0.45 cells) and 15% to a sheet with a sharp front (14 km) and a long tail behind it (50 km). A volcano starts at a random free spot near the front, at least 40 km from its neighbor *along* the arc, and persists until 3 My after the arc has moved away.
+  - **Hotspots:** A plume starts a new volcano once the crust has carried the last one 140 km (± 40%, divided by `--hotspot-frequency`), alternating between two rows. Each is a straight-sided shield, 120 km from vent to foot, with a random height; small ones stay submerged. At sea the height limit is measured from the seafloor (`VolcanoMagmaHead`), which keeps the gaps between volcanoes deep.
+  - **Strength:** A pile that is mostly lava takes the strength of its thinnest neighbor (`PrepCellsCS`, `k_LavaFullStrengthKm`), because a stiff single-cell volcano breaks the velocity solve.
 - **Heat-driven rifting (`SphereRifts.cpp`):** An order-4 thermal field relaxes ($\tau = 80$ My) toward 1500 km Gaussian-smoothed continental fraction ($T > 25$ km). When peak heat exceeds `--heat-threshold` (0.62) on continent after `--rift-cooldown-my` (55 My), a rift walks from the weakest of 18 headings in 100 km steps (turning ≤ 30° toward weakest crust 400 km ahead) up to 3500 km or until ocean, cold mantle, or stiff craton. It writes 500 km source segments (`--rift-radius-km` 260, `--rift-speed` 35 km/My, 40 My ramp, 160 My lifetime, shared swell) into 96 reserved `Sphere.MantleSources` slots, triggers a breakup LIP 5 My later, and resets heat within 3000 km.
+- **Stiff plates (`--rift-plates`, 1; 0 = off; `SpeedOfPlates`):** Share of a rift's push that turns its two sides away from each other about one pole, square to the line, in place of a push away from each point of it. The side and the reach follow from the angle that the whole line fills, seen from the cell: full speed out to about half the rift's length, and even from end to end.
+- **Start in weak crust (`--rift-weak-start`, 0.25; 0 = off):** Stiff crust needs more heat to rift and weak crust less. The rift starts in the coarse cell where heat minus the dial times mean stiffness is highest, once that value passes `--heat-threshold`.
+- **Crack line (`--rift-crack`, 0.9; 0 = off; `CrackAt`):** In the first 1 My of a rift, crust within 75 km of its line gets at least this much damage $D$. `FloorFlow.w` carries it to `UpdateEdotCS`.
 
 ### Surface Processes, Denudation, and Sea Level
 
@@ -143,19 +200,28 @@ Two trials build on the rock mix. Both are off by default (`0`), and `HISTORY.md
   $$\text{wear} = 0.85\text{ My}^{-1} \cdot h \cdot \left(\frac{\text{cell}}{25\text{ km}}\right)^{-0.5} \cdot \frac{g}{g_\oplus} \cdot \text{wear\_scale}$$
 
   where $h$ is the RMS elevation step to the 4 neighbors (ocean counted as 0). Nothing erodes below `--denude-floor-km` (0.2 km) above current sea level. Removing 1 km of crust lowers surface elevation by ~0.15 km after isostatic rebound.
-- **River wear (`--river-wear`, trial, 0 = off; `SphereRivers.cpp`, `WearStepCS`):** Every `0.2 My` the land is routed along the flood of the depressions below. Rivers end in the sea or on the floor of a closed basin (`--river-closed-depth-km`). Under each cell lies a river. Ground that stands $R$ above it wears at $0.15\text{ My}^{-1} \cdot R \cdot g / g_\oplus$, and the river is as steep as it must be to cut as fast: $S\sqrt{A} = 250\text{ m} \cdot \sqrt{\text{wear} / 1\text{ mm yr}^{-1}} \cdot g_\oplus / g$. A cell takes the larger of this and the relief-driven wear. So flat tops wear too. Basin cells themselves never wear, so a closed basin matters only for the slopes above it.
-- **Sediment routing (`k_Denude*Share`):** Removed volume splits 50% to submerged continental margins ($T > 20$ km adjacent to oceanic crust $T \le 20$ km, weighted by room below `--denude-shelf-km` 0.15 km under sea + dynamic topography; `DenudeDepositCS`), 20% to closed inland basins, and 30% lost at trenches (`ArcBudget[1].zw`). Trench volume pays for volcanic arc crust first; `ForearcSinkCS` deducts only the remainder from forearcs.
+- **River wear (`--river-wear`, 0 = off; `SphereRivers.cpp`, `WearStepCS`):** Every `0.2 My` the land is routed along the flood of the depressions below. Rivers end in the sea or on the floor of a closed basin (`--river-closed-depth-km`). Under each cell lies a river. Ground that stands $R$ above it wears at $0.15\text{ My}^{-1} \cdot R \cdot g / g_\oplus$, and the river is as steep as it must be to cut as fast: $S\sqrt{A} = 250\text{ m} \cdot \sqrt{\text{wear} / 1\text{ mm yr}^{-1}} \cdot g_\oplus / g$. A cell takes the larger of this and the relief-driven wear. So flat tops wear too. Basin cells themselves never wear, so a closed basin matters only for the slopes above it.
+- **Valleys (`--river-valleys`, 0 = off; `ValleyCutKmPerMy`):** A river also cuts its own cell, at $(S\sqrt{A} / 250\text{ m})^2$ mm/yr times the share of the cell that is valley. $S$ is the drop to the cell below it, and the valley is $1\text{ km} \cdot \sqrt{A / 100{,}000\text{ km}^2}$ wide (a guess). The cut is implicit in the drop, so no river cuts below the cell that it flows to. Water takes the steepest of eight ways, as a river sees them: each cell looks up to 60 % steeper or flatter than its mean height says, by its share of low ground, so that valleys wander on even ground. Each marker is low or high ground for life (one random bit), so low places move with the crust. With rivers on, the flood of the basins also sees eight neighbours, because a valley over corners is a chain of pits to a flood that sees only sides.
+- **Rain (`--rain-from-sea`, 0 = off; `SphereRain.cpp`):** Rain is $(s / 0.71)^S$, with $s$ the share of the planet under water. It scales the slope wear, the river wear and the water that a river carries; waves do not see it. `RainField` stores it on the nested grid of `k_RainOrder`, today one value for the planet, and `cell >> Shift` finds the value of a cell. A climate takes over by filling the field in place of `SolveRain`.
+- **Waves (`--wave-wear`, trial, 0 = off; `SphereWaves.cpp`, `WearStepCS`):** Wave strength is 1 where the connected ocean is deeper than 0.2 km and decays by $e$ per 40 km of shallower water. Each exposed side of a coastal cell retreats at 10 km/My and removes rock down to the wave base (0.15 km below the sea). Narrow land with sea on both sides therefore drowns, while a wide coast builds its own sheltering shelf. `--wave-rock` scales retreat by the marker rock families: hard 1, medium 3.4, weak 7.9, normalized to the mean coast.
+- **Sediment routing (`k_Denude*Share`):** Removed volume splits 50% to submerged continental margins ($T > 20$ km adjacent to oceanic crust $T \le 20$ km, weighted by room below `--denude-shelf-km` 0.15 km under sea + dynamic topography; `DenudeDepositCS`; beside a sea so low that 20 km crust stands dry, the thinner crust at the foot of the coast takes it, `DenudeFootRoom`), 20% to closed inland basins, and 30% lost at trenches (`ArcBudget[1].zw`). Trench volume pays for volcanic arc crust first; `ForearcSinkCS` deducts only the remainder from forearcs.
 - **Depressions and basin infill (`SphereFlood.cpp`, `SphereSurface.cpp`):** Priority-flood (Barnes et al. 2014), in which land sorted once by height and one bit per cell replace the priority queue, seeded from connected ocean ($T \le 20$ km below sea) computes spill heights and closed depression depths (`depression_depth_frames.f32`). L0 does not flood depressions into lakes (L1 decides lake hydrology). Every `0.2 My`, `Sphere.BasinTarget` sets a partial-fill floor that fills half the remaining basin depth in `k_BasinHalfFillMy` (5 My) at most. Basin cells are never denuded. `BasinFill` advects as an upwind tracer (`basin_fill_frames.f32`) and strips before basement rock on wear.
 - **Exact-volume sea level (`SolveSeaLevelForWaterVolume`):** Solves sea level every `0.2 My` to conserve exact ocean water volume over seafloor age depth (initialized at 60 My), trenches, flexure, and dynamic swells. Dry worlds place sea level at the global elevation minimum.
 
-### Velocity Solver (Galerkin Multigrid + BiCGStab)
+### Velocity Solver (Galerkin Multigrid + GMRES)
 
-- **Outer Krylov solver:** BiCGStab (van der Vorst 1992; required because tangential edge corrections make $A$ slightly non-symmetric), relative residual tolerance `1e-3`, cap `--mg-max-iters=80`, residual restart every `--bicg-restart=20` iterations. The run aborts if any step exceeds the tolerance.
-- **Preconditioner:** One geometric-structure Galerkin V-cycle from simulation `order` down to order 1 (48 cells, 96 unknowns). Nested HEALPix children `4J..4J+3` require no spatial search. A coarse cell is land if *any* child is land (`MgCoarsenCS`), preserving small islands and slivers. Prolongation (`MgProlongAddCS`) uses bilinear 9/16, 3/16, 3/16, 1/16 weights normalized over land; restriction is $R = P^T$ (`MgRestrictCS`).
-- **Level-0 operator & direct assembly:** BiCGStab applies the exact matrix-free operator (`PtCellGradCS`, `PtEdgeTractionCS`, `ApplyOpCS`) using precomputed `CellNbrs`, `CellNbrW`, and `CellLandCS`. The preconditioner assembles exact 2×2 tangent-frame blocks directly in one thread per row (`GalAssembleL0CS`, no atomics; `--gal-assemble=probe` retains 26-color probing as a verification reference).
+- **Outer Krylov solver:** Restarted flexible GMRES(16) (Saad and Schultz 1986; Saad 1993; tangential edge corrections make $A$ slightly non-symmetric). One step is one V-cycle. Tolerance `1e-3` relative, safety stop at 400 steps. Classical Gram-Schmidt runs twice per step, because once is not enough in 32-bit.
+- **Who decides:** The GPU holds the loop state (`GmresScalars`). A step after the last one that counts changes nothing, so the host sends steps in batches, and its guess of their number changes the time and never the result.
+- **Check of the result:** Each round ends with the true residual `b - A x`. A solve counts when it is below the tolerance plus the part that 32-bit rounding of the velocity makes (half an ulp times the diagonal of $A$; about `4e-3` at order 8, four times more per order). Else the solver starts a new round, and at the safety stop the run aborts.
+- **Preconditioner:** One geometric-structure Galerkin V-cycle from simulation `order` down to order 1 (48 cells, 96 unknowns). Nested HEALPix children `4J..4J+3` require no spatial search. A coarse cell is land if *any* child is land (`MgCoarsenCS`), preserving small islands and slivers. Prolongation (`MgProlongAddCS`) uses bilinear 9/16, 3/16, 3/16, 1/16 weights normalized over land; restriction is $R = P^T$ (`MgRestrictCS`). Both read the frame weights of the set-up (`GalFrameW`).
+- **Vectors:** Two numbers per cell in its tangent frame, in GMRES and in the V-cycle. Only the outer operator reads velocities in space (`GmresToSpaceCS`). The two sweeps of a pair go from `MgX` to `MgXMid` and back.
+- **Level-0 operator & direct assembly:** GMRES applies the exact matrix-free operator (`PtCellGradCS`, `PtEdgeTractionCS`, `ApplyOpCS`) using precomputed `CellNbrs`, `CellNbrW`, and `CellLandCS`. The preconditioner assembles exact 2×2 tangent-frame blocks directly in one thread per row (`GalAssembleL0CS`, no atomics; `--gal-assemble=probe` retains 26-color probing as a verification reference).
+- **Ocean rows:** The set-up skips the rows of ocean cells, and no pass reads them.
 - **Coarse operators ($A_{k+1} = P^T A_k P$):** Built every step via `GalFrameWeightsCS` followed by deterministic two-pass multiplication (`GalApCS` then `GalRapCS`, no atomics).
-- **Smoother & coarsest solve:** Two pre- and two post-sweeps of $\ell_1$ block Jacobi (`GalSmoothInvCS`, Baker et al. 2011, weight `1.0`) using row-scaled 16-bit packed blocks (`GalPackHalfCS`, `GalBlocksH`) and a fused 8-lane CSR vector sweep (`GalToFrameCS` + `GalSweepCS`). Order-1 dense inversion runs once per setup via Gauss-Jordan with partial pivoting (`GalInvertCS`, 37 KB LDS); each V-cycle applies `GalDirectCS`.
-- **Diagnostics:** Writes `solver_steps.csv` and `summary.json` (`pt_iters_*`; the `Pt` prefix is a legacy name from an earlier pseudo-transient solver).
+- **Smoother & coarsest solve:** Two pre- and two post-sweeps of $\ell_1$ block Jacobi (`GalSmoothInvCS`, Baker et al. 2011) with strengths 1.1 and 2.4, a two-step Chebyshev smoother (`k_GalSweepOmegas`), using row-scaled 16-bit packed blocks (`GalPackHalfCS`, `GalBlocksH`) and a fused 8-lane CSR vector sweep (`GalSweepCS`). The first pre-sweep starts from zero and reads no matrix (`GalFirstSweepCS`). Order-1 dense inversion runs once per setup via Gauss-Jordan with partial pivoting (`GalInvertCS`, 37 KB LDS); each V-cycle applies `GalDirectCS`. A row whose own block cancels its sum (tiny stiff islands on coarse levels) uses the row sums alone (`k_GalMinSmoothShare`).
+- **Corner elements (`--sheet=corners`, trial; `Corner.slang`):** The sheet is made of elements that join the crust cells round one cell corner: four make a bilinear quad (four Gauss points), three a triangle, two that share a side a bar. The force of an element is the slope of its energy, so $A$ is symmetric and the sheet cannot make energy. The stiffness of an element is the harmonic mean of its cells. A coastal triangle counts for its three quarter cells. A bar thins across as it stretches ($3C$) and turns freely, so a rigid turn costs nothing at a stepped coast. The slopes come from the cell positions in each pass; only the cells of a corner are stored (`CornerCells`, `CellCorners`). A row has 9 blocks, against 13. `--sheet=sides` (default) is the edge form of the level 0 operator above; at some coasts it makes energy (HISTORY.md, C-MG-13).
+- **Energy meter:** Each solve ends with five powers, summed over the cells (`GmresStartCS`, `CornerPowerCS`): of all pushes, of the drag, what the forces in the sheet take, what its strain turns into heat (a sum of squares), and of the mantle's push alone. The third and the fourth must agree. With corner elements they do, to `1e-6`.
+- **Diagnostics:** Writes `solver_steps.csv` (`*_power` = the energy meter, `iters` = V-cycles, `final_resid` = the true residual) and `summary.json` (`pt_iters_*`; the `Pt` prefix is a legacy name from an earlier pseudo-transient solver).
 
 ---
 
@@ -172,7 +238,8 @@ Two trials build on the rock mix. Both are off by default (`0`), and `HISTORY.md
 - **`BasinFill` does not change marker rock family:** Marker family controls whole-column stiffness (`Trait`). Cover must be read from `BasinFill` over the basement family. Similarly, metamorphic relabeling on unroofing is intentionally off so exhumed cratons stay stiff and old sutures stay weak.
 - **No solver setup lag:** The Galerkin hierarchy must rebuild every step. Reusing it across steps diverges because coefficients shift up to 26%/step and brittle transitions jump $C$ by ~260×.
 - **Fixed `dt` ignores heat-driven rifts:** `dt` is computed once from the scheduled peak mantle drive (`max(50 km/My, peak)`), so late heat-driven rifts can raise local CFL above the initial estimate.
-- **Heat-driven rifts still open ovals:** The smooth upwelling kernel pushes crust radially regardless of rift path curvature; breaking oval openings requires weakening crust away from the source core.
+- **A few solves are too slow:** in some starting maps with few blocks or shallow cuts between them, the velocity solver reaches its safety stop. The run ends with a message (`HISTORY.md`, C-MG-12). Take another seed.
+- **Some rift seas stay narrow** and keep a long strip of land in the middle.
 - **GPU rounding sensitivity:** Shaders multiply by `InvCrustBuoyancy` rather than dividing by `CrustBuoyancy` to preserve bit-exact Earth regression outputs.
 - **Deterministic marker tie-breaking:** Markers quantized to the same ~0.4 m position move together permanently and are ordered by content hash (`OrderTiedMarkersByContent`), never by atomic allocation slot.
 
@@ -185,11 +252,14 @@ Two trials build on the rock mix. Both are off by default (`0`), and `HISTORY.md
 `Timeline` owns the constant step size `dt`, current time, and listener schedule (each listener fires at start, nearest step to multiples of its interval, and end):
 
 - **`SlowProcesses`** (every `k_SurfaceUpdateMy = 0.2 My`, or every step when `dt > 0.2 My`): updates sea level, depression spill heights, basin fill targets, flexure, heat-driven rifts, and `DesertClock`. This is the **only** listener that feeds back into physics.
+  - The CPU part works beside the GPU. Each slow update reads the surface back, applies the result of the update before, and hands the new surface over. The delay is always one update, never "when it is ready", so that runs repeat. The first update of a run acts at once.
+  - `SideThread` owns the surface and the host state of these processes until it is idle. Frames and checkpoints wait for that.
 - **`SavedFrame`** (`--capture-every-my`): strictly read-only. Changing the capture cadence does not alter the simulation (test C10).
 
 ### Checkpoints (`Checkpoint.hpp`, `SphereCheckpoint.hpp`)
 
 - Captures full simulation state **before** any listeners due at that timestamp execute. Because run end is always a `SlowProcesses` step, that final update runs after resuming rather than before saving.
+- The `Pending.*` blocks hold the result that the next slow update applies. Older checkpoints do not have them: their first update acts at once.
 - Resuming (`--resume=<file>`) is bit-exact across all fields and frames (test C12). Start-defining options (planet, seed, span, outline, mantle drive) are verified via a start hash; physics and output dials (`--wear`, `--argand`, `--capture-every-my`) may change to branch futures.
 - Serializes all `createState` / `createHostState` / `createEmptyState` GPU buffers, `HostRunState`, and marker maps; omits per-step recomputed buffers (solver, drive, swells, arcs, connected ocean). Written atomically via `.part`. Bump `k_CheckpointVersion` when changing any serialized layout (now `4`, which added `Sphere.CrustHeat`; older files are refused).
 - Footprint: ~7 MB (order 5), ~450 MB (order 8), ~1.8 GB (order 9).
@@ -217,6 +287,7 @@ Markers carry geological history for [`PlanetPatchExtract`](../patch/README.md) 
 | `warm_carbonate_km`, `cool_clastic_km` | 0.01 km steps up to 20.47 km; margin deposits add clastic (encoded as negative `Sphere.WearStep`), clear shallow sea grows 40 m/My carbonate; wear strips both proportionally first. |
 | `land_my`, `hot_my` | My since emergence (`-1` submerged); My since last stretching or magmatism. |
 | `volc_intensity` | 4-bit eruption intensity. |
+| low ground | 1 bit, random at birth, for life; the share per cell steers the rivers (not exported). |
 | `terrane_id` | `< 8192`: initial craton blocks (~1600 km curved borders, `SeedTerraneIds`), belts, and ocean plateaus. `>= 8192`: runtime hash per province × 20 My for arcs/new crust/LIPs/hotspots. Saved maps weld pieces `< 10,000 km²` (`WeldSmallTerranes`, islands spared); in-sim markers keep true origin. |
 
 `planet::patch::DesertClock` accumulates terrane-mean My spent as dry lowland (0.05–0.7 km elevation, 15–35° latitude) on each `SlowProcesses` step (`Host.DesertMy`, exported as `desert_my`).

@@ -39,6 +39,7 @@ namespace continuum::sphere
         void BuildEdges(SphereMeshData& mesh);
         void AddEdge(
             SphereMeshData& mesh, uint32_t cell, uint32_t neighbor, const Double3& v0, const Double3& v1);
+        void BuildCorners(SphereMeshData& mesh);
         void SetNeighborWeights(SphereMeshData& mesh);
         [[nodiscard]] double MeasureClosureError(const SphereMeshData& mesh) noexcept;
         void BuildProlongation(const SphereMeshData& fine,
@@ -49,6 +50,7 @@ namespace continuum::sphere
                               std::vector<uint32_t>& out_start,
                               std::vector<uint32_t>& out_list);
         void BuildStencilPattern(const SphereMeshData& mesh,
+                                 SheetKind sheet,
                                  std::vector<uint32_t>& out_start,
                                  std::vector<uint32_t>& out_cols);
         void BuildProductPattern(MultigridData& data, size_t level);
@@ -97,12 +99,13 @@ namespace continuum::sphere
         mesh.DxKm = std::sqrt(mesh.CellAreaKm2);
         SetCellPositions(mesh);
         BuildEdges(mesh);
+        BuildCorners(mesh);
         SetNeighborWeights(mesh);
         mesh.MaxClosureErr = MeasureClosureError(mesh);
         return mesh;
     }
 
-    MultigridData BuildMultigridData(const SphereMeshData& fine)
+    MultigridData BuildMultigridData(const SphereMeshData& fine, SheetKind sheet)
     {
         const size_t levelCount = size_t{ fine.Order - k_MgCoarsestOrder } + 1u;
         MultigridData data{};
@@ -121,7 +124,7 @@ namespace continuum::sphere
             data.CoarseMeshes.push_back(BuildSphereMesh(order - 1u, fine.RadiusKm));
         }
 
-        BuildStencilPattern(fine, data.GalRowStart[0], data.GalCols[0]);
+        BuildStencilPattern(fine, sheet, data.GalRowStart[0], data.GalCols[0]);
         ColourStencil(data);
 
         for (size_t level = 0; level + 1u < levelCount; ++level)
@@ -173,6 +176,7 @@ namespace continuum::sphere
             const size_t cellCount = mesh.CellDirs.size();
             mesh.CellNbrs.resize(cellCount * 4u, 0u);
             mesh.CellEdges.resize(cellCount * 4u, 0u);
+            mesh.CellRing.resize(cellCount * 8u, 0);
             mesh.EdgeCells.reserve(cellCount * 4u);
             mesh.EdgeNormalLen.reserve(cellCount * 8u);
             mesh.EdgeMidDist.reserve(cellCount * 8u);
@@ -183,6 +187,12 @@ namespace continuum::sphere
                 // 1
                 const std::array<int64_t, 8> ring = geo::HealpixNeighbors8(cell, mesh.Order);
                 std::array<Double3, 4> corners;
+
+                for (size_t slot = 0u; slot < 8u; ++slot)
+                {
+                    const int64_t around = (ring[slot] >= 0) ? ring[slot] : int64_t{ cell };
+                    mesh.CellRing[(size_t{ cell } * 8u) + slot] = static_cast<int32_t>(around);
+                }
 
                 for (size_t k = 0; k < 4u; ++k)
                 {
@@ -251,6 +261,50 @@ namespace continuum::sphere
             mesh.EdgeCells.push_back(neighbor);
             append(mesh.EdgeNormalLen, normal, GeodesicKm(v0, v1, mesh.RadiusKm));
             append(mesh.EdgeMidDist, middle, GeodesicKm(from, to, mesh.RadiusKm));
+        }
+
+        // Corner k of a cell is between its sides k and k + 1. The cell with the lowest index makes it.
+        void BuildCorners(SphereMeshData& mesh)
+        {
+            const size_t cellCount = mesh.CellDirs.size();
+            mesh.CellCorners.resize(cellCount * 4u, k_NoCell);
+            mesh.CornerCells.reserve((cellCount + 2u) * 4u);
+
+            for (uint32_t cell = 0; cell < cellCount; ++cell)
+            {
+                const std::span<const int32_t> ring{ &mesh.CellRing[size_t{ cell } * 8u], 8u };
+
+                for (size_t k = 0; k < 4u; ++k)
+                {
+                    const uint32_t diagonal = static_cast<uint32_t>(ring[(2u * k) + 1u]);
+                    const std::array<uint32_t, 4> around
+                    {
+                        cell,
+                        static_cast<uint32_t>(ring[2u * k]),
+                        (diagonal == cell) ? k_NoCell : diagonal,
+                        static_cast<uint32_t>(ring[((2u * k) + 2u) % 8u]),
+                    };
+
+                    if (std::ranges::min(around) != cell)
+                    {
+                        continue;
+                    }
+
+                    const uint32_t corner = static_cast<uint32_t>(mesh.CornerCells.size() / 4u);
+                    mesh.CornerCells.insert(mesh.CornerCells.end(), around.begin(), around.end());
+
+                    for (uint32_t slot = 0; slot < 4u; ++slot)
+                    {
+                        if (around[slot] == k_NoCell)
+                        {
+                            continue;
+                        }
+
+                        const std::span<uint32_t> theirs{ &mesh.CellCorners[size_t{ around[slot] } * 4u], 4u };
+                        *std::ranges::find(theirs, k_NoCell) = corner | (slot << k_CornerSlotShift);
+                    }
+                }
+            }
         }
 
         // Laplacian weights: with CellNbrs, cell kernels skip the CellEdges -> EdgeCells chain
@@ -365,9 +419,10 @@ namespace continuum::sphere
         }
 
         // The rows of the Galerkin matrices have the diagonal first, then the other columns in ascending
-        // order. Level 0: the operator couples a cell to its neighbours and theirs (gradients of the
-        // neighbours enter the edge tractions)
+        // order. Level 0: forces on sides couple a cell to its neighbours and theirs (gradients of the
+        // neighbours enter the edge tractions), and corner elements to the eight cells round it
         void BuildStencilPattern(const SphereMeshData& mesh,
+                                 SheetKind sheet,
                                  std::vector<uint32_t>& out_start,
                                  std::vector<uint32_t>& out_cols)
         {
@@ -382,9 +437,20 @@ namespace continuum::sphere
                 set.Stamp[row] = row + 1u; // the diagonal is not one of the others
                 AddColumns(set, ring, row + 1u);
 
-                for (const uint32_t neighbor : ring)
+                if (sheet == SheetKind::Corners)
                 {
-                    AddColumns(set, NeighborsOf(mesh, neighbor), row + 1u);
+                    for (size_t slot = 1u; slot < 8u; slot += 2u)
+                    {
+                        const uint32_t diagonal = static_cast<uint32_t>(mesh.CellRing[(size_t{ row } * 8u) + slot]);
+                        AddColumns(set, std::span{ &diagonal, 1u }, row + 1u);
+                    }
+                }
+                else
+                {
+                    for (const uint32_t neighbor : ring)
+                    {
+                        AddColumns(set, NeighborsOf(mesh, neighbor), row + 1u);
+                    }
                 }
 
                 out_cols.push_back(row);

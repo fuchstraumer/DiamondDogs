@@ -22,6 +22,7 @@ namespace continuum::sphere::detail
         {
             pass.Shader("ContinuumSphere", "MantleDriveCS");
             pass.BindByName(sc::MantleDriveCS::Bindings);
+            pass.BindFrameStart("ThicknessIn", ThicknessKey);
             pass.Params(MantleDrivePushKey);
             pass.DispatchThreads(cfg.CellCount, 1, 1);
         });
@@ -35,11 +36,18 @@ namespace continuum::sphere::detail
             pass.BindFrameStart("DamageIn", DamageKey);
             pass.BindFrameStart("MaficIn", MaficKey);
             pass.BindFrameStart("EdotIn", EdotKey);
+            pass.BindFrameStart("SlabIn", SlabKey);
             pass.DispatchThreads(cfg.CellCount, 1, 1);
         });
 
         AddSphereDispatch(seq, PrepCellLandPassKey, "CellLandCS", sc::CellLandCS::Bindings, cfg.CellCount);
-        AddSphereDispatch(seq, PrepForcePassKey, "PrepForceCS", sc::PrepForceCS::Bindings, cfg.CellCount);
+        seq.AddDispatch(PrepForcePassKey, k_Trigger, k_Queue, [&](loom::DispatchBuilder& pass)
+        {
+            pass.Shader("ContinuumSphere", "PrepForceCS");
+            pass.BindByName(sc::PrepForceCS::Bindings);
+            pass.BindFrameStart("SlabIn", SlabKey);
+            pass.DispatchThreads(cfg.CellCount, 1, 1);
+        });
     }
 
     void BuildVelAndEdotPassGroup(const GraphConfig& cfg,

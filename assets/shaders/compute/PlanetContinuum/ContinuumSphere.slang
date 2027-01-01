@@ -1,13 +1,12 @@
 module ContinuumSphere;
 import LodestoneAttributes;
-import SolverBicgScalars;
 import SolverDirectInvert;
 import SolverReductions;
 
 // Spherical nested-HEALPix thin-viscous-sheet continuum L0.
 // Velocity solve: England and McKenzie (1982) thin-viscous-sheet operator in cell-centered 3D tangent
-// velocity (v . r = 0) with compact-normal Finite-Volume edge tractions, solved via Galerkin multigrid
-// BiCGStab.
+// velocity (v . r = 0) with compact-normal Finite-Volume edge tractions, solved via GMRES with a
+// Galerkin multigrid preconditioner.
 // Advection: unsplit 2D Finite-Volume SSP-RK2 (Heun) with per-edge MC MUSCL and
 // cell-normal multi-dimensional THINC/QQ (Xie and Xiao, JCP 349, 2017).
 // Lower-crustal channel flow: Clark and Royden (2000) explicit conservative diffusion.
@@ -17,12 +16,14 @@ __include Sphere.Bindings;
 __include Sphere.Common;
 __include Sphere.Prep;
 __include Sphere.Operator;
+__include Sphere.Corner;
 __include Sphere.Strain;
 __include Sphere.Advect;
 __include Sphere.Surface;
 __include Sphere.Visual;
 __include Sphere.Multigrid;
 __include Sphere.Galerkin;
+__include Sphere.Gmres;
 __include Sphere.Mantle;
 __include Sphere.Ocean;
 __include Sphere.Flexure;

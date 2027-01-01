@@ -1,14 +1,26 @@
 implementing ContinuumSphere;
 __include Sphere.Bindings;
 __include Sphere.Common;
+__include Sphere.Corner;
 
 // =============================================================================
-// 9. Multigrid-preconditioned BiCGStab (Opus, 2026-12-06)
+// 9. Multigrid transfers and the operator (Opus, 2026-12-06)
 // =============================================================================
 // The operator is in Operator.slang: PtCellGradCS and PtEdgeTractionCS give the edge tractions of the
 // operator input, and A x = a x - div(tau(x)) on land cells. Each multigrid level runs the same kernels on its own
 // buffers (the level prefix picks them). The design and its tests are in
 // applications/PlanetGen/scripts/continuum/mg_sphere_proto.py.
+
+// Rows of the 2x2 block packed (m00, m01, m10, m11)
+internal float2 BlockMulVec(float4 m, float2 v)
+{
+    return float2(m.x * v.x + m.y * v.y, m.z * v.x + m.w * v.y);
+}
+
+internal float4 BlockTranspose(float4 m)
+{
+    return float4(m.x, m.z, m.y, m.w);
+}
 
 internal float3 CellDivTau(uint idx, float3 r, float invArea)
 {
@@ -114,21 +126,21 @@ void MgRestrictCS(uint3 tid : SV_DispatchThreadID)
 
     if (CellCoeffIn[idx].x <= 0.0f)
     {
-        MgBOut[idx] = float4(0.0f, 0.0f, 0.0f, 0.0f);
+        MgBOut[idx] = float2(0.0f, 0.0f);
         return;
     }
 
     const uint begin = RestrictStartIn[idx];
     const uint end = RestrictStartIn[idx + 1u];
-    float3 acc = float3(0.0f, 0.0f, 0.0f);
+    float2 acc = float2(0.0f, 0.0f);
 
     for (uint e = begin; e < end; ++e)
     {
         const uint2 entry = RestrictListIn[e];
-        acc += ProlongWeight(entry.x, entry.y) * FineMgRIn[entry.x].xyz;
+        acc += BlockMulVec(BlockTranspose(FineGalFrameWIn[(entry.x * 4u) + entry.y]), FineMgRIn[entry.x]);
     }
 
-    MgBOut[idx] = float4(ProjectTangent(acc, CellPosIn[idx].xyz), 0.0f);
+    MgBOut[idx] = acc;
 }
 
 [shader("compute")]
@@ -142,87 +154,21 @@ void MgProlongAddCS(uint3 tid : SV_DispatchThreadID)
         return;
     }
 
-    const float norm = ProlongNormIn[idx];
-
-    if (CellCoeffIn[idx].x <= 0.0f || norm <= 0.0f)
+    if (CellCoeffIn[idx].x <= 0.0f)
     {
         return;
     }
 
     const uint4 src = ProlongIdxIn[idx];
-    const float4 w = ProlongWIn[idx];
-    float3 e = float3(0.0f, 0.0f, 0.0f);
+    float2 e = float2(0.0f, 0.0f);
 
     [unroll]
     for (uint s = 0u; s < 4u; ++s)
     {
-        if (CoarseCellCoeffIn[src[s]].x > 0.0f)
-        {
-            e += w[s] * CoarseMgXIn[src[s]].xyz;
-        }
+        e += BlockMulVec(GalFrameWIn[(idx * 4u) + s], CoarseMgXIn[src[s]]);
     }
 
-    const float3 r = CellPosIn[idx].xyz;
-    MgX[idx] = float4(ProjectTangent(MgX[idx].xyz + e / norm, r), 0.0f);
-}
-
-[shader("compute")]
-[numthreads(256, 1, 1)]
-void MgZeroCS(uint3 tid : SV_DispatchThreadID)
-{
-    if (tid.x < Uniforms.CellCount)
-    {
-        MgX[tid.x] = float4(0.0f, 0.0f, 0.0f, 0.0f);
-    }
-}
-
-[shader("compute")]
-[numthreads(256, 1, 1)]
-void MgResidualCS(uint3 tid : SV_DispatchThreadID)
-{
-    const uint idx = tid.x;
-
-    if (idx >= Uniforms.CellCount)
-    {
-        return;
-    }
-
-    const float4 coeff = CellCoeffIn[idx];
-
-    if (coeff.x <= 0.0f)
-    {
-        MgROut[idx] = float4(0.0f, 0.0f, 0.0f, 0.0f);
-        return;
-    }
-
-    const float4 cellPos = CellPosIn[idx];
-    const float3 ax = coeff.y * MgXIn[idx].xyz - CellDivTau(idx, cellPos.xyz, cellPos.w);
-    MgROut[idx] = float4(ProjectTangent(MgBIn[idx].xyz - ax, cellPos.xyz), 0.0f);
-}
-
-// y = A x for the BiCGStab products. The edge tractions of x come from the two passes before this one.
-[shader("compute")]
-[numthreads(256, 1, 1)]
-void ApplyOpCS(uint3 tid : SV_DispatchThreadID)
-{
-    const uint idx = tid.x;
-
-    if (idx >= Uniforms.CellCount)
-    {
-        return;
-    }
-
-    const float4 coeff = CellCoeffIn[idx];
-
-    if (coeff.x <= 0.0f)
-    {
-        OpOut[idx] = float4(0.0f, 0.0f, 0.0f, 0.0f);
-        return;
-    }
-
-    const float4 cellPos = CellPosIn[idx];
-    const float3 ax = coeff.y * OpXIn[idx].xyz - CellDivTau(idx, cellPos.xyz, cellPos.w);
-    OpOut[idx] = float4(ProjectTangent(ax, cellPos.xyz), 0.0f);
+    MgX[idx] += e;
 }
 
 [shader("compute")]
@@ -235,97 +181,36 @@ void VecCopyCS(uint3 tid : SV_DispatchThreadID)
     }
 }
 
-// p = r + beta (p - omega v)
-[shader("compute")]
-[numthreads(256, 1, 1)]
-void BicgUpdatePCS(uint3 tid : SV_DispatchThreadID)
+// A x at one cell. The edge tractions of x come from the two passes before this one.
+internal float3 OperatorAt(uint idx)
 {
-    const uint idx = tid.x;
+    const float4 coeff = CellCoeffIn[idx];
 
-    if (idx >= Uniforms.CellCount)
+    if (coeff.x <= 0.0f)
     {
-        return;
+        return float3(0.0f, 0.0f, 0.0f);
     }
 
-    const float beta = BicgScalarsIn[k_BicgSlotBeta];
-    const float omega = BicgScalarsIn[k_BicgSlotOmega];
-    BiP[idx] = float4(BiRIn[idx].xyz + beta * (BiP[idx].xyz - omega * BiVIn[idx].xyz), 0.0f);
-}
+    const float4 cellPos = CellPosIn[idx];
 
-// s = r - alpha v
-[shader("compute")]
-[numthreads(256, 1, 1)]
-void BicgUpdateSCS(uint3 tid : SV_DispatchThreadID)
-{
-    const uint idx = tid.x;
-
-    if (idx < Uniforms.CellCount)
+    if (Uniforms.UsesCorners != 0u)
     {
-        BiSOut[idx] = float4(BiRIn[idx].xyz - BicgScalarsIn[k_BicgSlotAlpha] * BiVIn[idx].xyz, 0.0f);
-    }
-}
-
-// x += alpha ph + omega sh; r = s - omega t
-[shader("compute")]
-[numthreads(256, 1, 1)]
-void BicgUpdateXRCS(uint3 tid : SV_DispatchThreadID)
-{
-    const uint idx = tid.x;
-
-    if (idx >= Uniforms.CellCount)
-    {
-        return;
+        const float2 force = CornerForceOn(idx);
+        float3 b1;
+        float3 b2;
+        BuildTangentBasis(cellPos.xyz, b1, b2);
+        return (coeff.y * OpXIn[idx].xyz) + (force.x * b1) + (force.y * b2);
     }
 
-    const float alpha = BicgScalarsIn[k_BicgSlotAlpha];
-    const float omega = BicgScalarsIn[k_BicgSlotOmega];
-
-    if (CellCoeffIn[idx].x > 0.0f)
-    {
-        BiXRW[idx] = float4(BiXRW[idx].xyz + alpha * BiPhIn[idx].xyz + omega * BiShIn[idx].xyz, 0.0f);
-    }
-
-    BiROut[idx] = float4(BiSIn[idx].xyz - omega * BiTIn[idx].xyz, 0.0f);
+    return ProjectTangent(coeff.y * OpXIn[idx].xyz - CellDivTau(idx, cellPos.xyz, cellPos.w), cellPos.xyz);
 }
 
 [shader("compute")]
 [numthreads(256, 1, 1)]
-void DotPartialCS(uint3 tid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID, uint3 gid : SV_GroupID)
+void ApplyOpCS(uint3 tid : SV_DispatchThreadID)
 {
-    const uint idx = tid.x;
-    float acc = 0.0f;
-
-    if (idx < Uniforms.CellCount && CellCoeffIn[idx].x > 0.0f)
+    if (tid.x < Uniforms.CellCount)
     {
-        acc = SolverDot3(DotAIn[idx].xyz, DotBIn[idx].xyz);
-    }
-
-    const float total = SolverWorkgroupSumFloat(acc, gtid.x);
-
-    if (gtid.x == 0u)
-    {
-        PartialNormOut[gid.x] = total;
+        OpOut[tid.x] = float4(OperatorAt(tid.x), 0.0f);
     }
 }
-
-[shader("compute")]
-[numthreads(256, 1, 1)]
-void DotFinishCS(uint3 gtid : SV_GroupThreadID, uniform uint partialCount, uniform uint slot)
-{
-    const float total = SolverFinishSumFloat(PartialNormIn, partialCount, gtid.x);
-
-    if (gtid.x == 0u)
-    {
-        BicgScalars[slot] = total;
-    }
-}
-
-// mode 0: start (rho = alpha = omega = 1, beta = 0). 1: beta = (rho_new / rho) (alpha / omega), rho = rho_new.
-// 2: alpha = rho / (r0, v). 3: omega = (t, s) / (t, t).
-[shader("compute")]
-[numthreads(1, 1, 1)]
-void BicgScalarsCS(uniform uint mode)
-{
-    SolverUpdateBicgScalars(BicgScalars, mode);
-}
-

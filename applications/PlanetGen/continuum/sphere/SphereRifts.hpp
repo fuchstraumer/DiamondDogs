@@ -36,6 +36,21 @@ namespace continuum::sphere
                                           double time_my,
                                           HeatRiftState& state,
                                           std::vector<MantleSourceSpec>& out_sources);
+
+    /** Mean stiffness (-1 to 1, sea floor -1.2) of the crust on a straight line of length_km from start. */
+    [[nodiscard]] double StiffnessAhead(const SphereMeshData& mesh,
+                                        std::span<const float> thickness_km,
+                                        std::span<const float> trait_mass,
+                                        const math::Double3& start,
+                                        const math::Double3& heading,
+                                        double length_km) noexcept;
+    /** The way of a crack from start along the weakest crust ahead, a point each 100 km. It ends at the sea floor. */
+    [[nodiscard]] std::vector<math::Double3> TraceWeakLine(const SphereMeshData& mesh,
+                                                           std::span<const float> thickness_km,
+                                                           std::span<const float> trait_mass,
+                                                           const math::Double3& start,
+                                                           const math::Double3& heading,
+                                                           double length_km);
 }
 
 #endif // !DIAMOND_DOGS_PLANETGEN_SPHERE_RIFTS_HPP

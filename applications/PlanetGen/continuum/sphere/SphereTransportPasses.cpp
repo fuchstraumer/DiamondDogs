@@ -147,22 +147,13 @@ namespace continuum::sphere::detail
 
         const auto channelSubstep = [&](loom::DispatchBuilder& pass, const loom::Iteration& iteration)
         {
-            const uint32_t substep = iteration.Index / 2u;
+            const uint32_t substep = iteration.Index;
             const StateSet& src = channelSets[substep % 2u];
             const StateSet& dst = channelSets[(substep + 1u) % 2u];
 
-            if ((iteration.Index % 2u) == 0u)
-            {
-                pass.Shader("ContinuumSphere", "ChannelFluxCS");
-                pass.BindByName(sc::ChannelFluxCS::Bindings);
-                pass.Bind("ThicknessIn", src.Thickness);
-                pass.Bind("CrustHeatIn", src.Heat);
-                pass.DispatchThreads(cfg.EdgeCount, 1, 1);
-                return;
-            }
-
-            pass.Shader("ContinuumSphere", "ChannelApplyCS");
-            pass.BindByName(sc::ChannelApplyCS::Bindings);
+            pass.Shader("ContinuumSphere", "ChannelStepCS");
+            pass.BindByName(sc::ChannelStepCS::Bindings);
+            pass.StaticParams(ChannelStepParams{ .first = (substep == 0u) ? 1u : 0u });
             pass.Bind("ThicknessIn", src.Thickness);
             pass.Bind("VolcIn", src.Volc);
             pass.Bind("TraitIn", src.Trait);
@@ -183,7 +174,7 @@ namespace continuum::sphere::detail
         };
 
         const uint32_t channelSubsteps = static_cast<uint32_t>(cfg.ChannelSubsteps);
-        seq.AddIterated(ChannelPassKey, channelSubsteps * 2u, k_Trigger, k_Queue, channelSubstep);
+        seq.AddIterated(ChannelPassKey, channelSubsteps, k_Trigger, k_Queue, channelSubstep);
         const StateSet& channelFinal = channelSets[channelSubsteps % 2u];
 
         // Copy final state back into persistent Thickness/Volc/Trait/Damage/Lip/BasinFill
@@ -223,9 +214,28 @@ namespace continuum::sphere::detail
             pass.BindByName(sc::OceanStepCS::Bindings);
             pass.Bind("VelIn", VelKey);
             pass.BindFrameStart("OceanStateIn", OceanStateKey);
+            pass.BindFrameStart("OceanElevIn", OceanElevKey);
+            pass.BindFrameStart("FlexureOffsetIn", FlexureOffsetKey);
             pass.Bind("ArcOut", initialArcKey, loom::AccessModifier::WriteOnly);
             pass.DispatchThreads(cfg.CellCount, 1, 1);
         });
+
+        if (cfg.SlabPull)
+        {
+            seq.AddDispatch(SlabStepPassKey, k_Trigger, k_Queue, [&](loom::DispatchBuilder& pass)
+            {
+                pass.Shader("ContinuumSphere", "SlabStepCS");
+                pass.BindByName(sc::SlabStepCS::Bindings);
+                pass.Bind("VelIn", VelKey);
+                pass.BindFrameStart("OceanStateIn", OceanStateKey);
+                pass.BindFrameStart("OceanElevIn", OceanElevKey);
+                pass.BindFrameStart("FlexureOffsetIn", FlexureOffsetKey);
+                pass.BindFrameStart("SlabIn", SlabKey);
+                pass.DispatchThreads(cfg.CellCount, 1, 1);
+            });
+
+            AddSphereDispatch(seq, SlabCommitPassKey, "SlabCommitCS", sc::SlabCommitCS::Bindings, cfg.CellCount);
+        }
 
         // Dilate forearc band to physical ~60 km width (min 1 cell) so o7 and o8 agree. Pass i writes
         // DilateA (even i) or DilateB (odd i) and reads what pass i - 1 wrote; pass 0 reads OceanStateScratch.
@@ -309,6 +319,7 @@ namespace continuum::sphere::detail
             pass.Shader("ContinuumSphere", "WearStepCS");
             pass.BindByName(sc::WearStepCS::Bindings);
             pass.Bind("OceanStateIn", OceanStateScratchKey);
+            pass.BindFrameStart("RockFamilyIn", RockFamilyKey);
             pass.BindFrameStart("FlexureOffsetIn", FlexureOffsetKey);
             pass.DispatchThreads(cfg.CellCount, 1, 1);
         });

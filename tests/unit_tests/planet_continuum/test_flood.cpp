@@ -15,6 +15,7 @@ namespace
     using continuum::sphere::BasinMap;
     using continuum::sphere::DepressionStats;
     using continuum::sphere::FloodLand;
+    using continuum::sphere::FlowWays;
     using continuum::sphere::k_FloodAtSea;
     using continuum::sphere::k_FloodNotReached;
     using continuum::sphere::LandFlood;
@@ -32,7 +33,32 @@ namespace
 
     [[nodiscard]] RoughPlanet MakeRoughPlanet(uint32_t seed);
     // Lowers every level to what its neighbours allow until nothing changes
-    [[nodiscard]] std::vector<float> LevelsByRepetition(const RoughPlanet& planet);
+    [[nodiscard]] std::vector<float> LevelsByRepetition(const RoughPlanet& planet, FlowWays ways);
+}
+
+TEST(SeaLevelTest, HoldsTheWater)
+{
+    const RoughPlanet planet = MakeRoughPlanet(3u);
+    const double cellAreaKm2 = planet.Mesh.CellAreaKm2;
+    const double lowest = static_cast<double>(std::ranges::min(planet.Elevation));
+
+    // almost dry, half full, and over the highest point
+    for (const double meanDepthKm : { 1e-7, 0.3, 2.0, 50.0 })
+    {
+        const double waterKm3 = meanDepthKm * cellAreaKm2 * static_cast<double>(planet.Elevation.size());
+        const double level = continuum::sphere::SolveSeaLevelForWaterVolume(planet.Elevation, cellAreaKm2, waterKm3);
+        double heldKm3 = 0.0;
+
+        for (const float elev : planet.Elevation)
+        {
+            heldKm3 += std::max(level - static_cast<double>(elev), 0.0) * cellAreaKm2;
+        }
+
+        EXPECT_GT(level, lowest);
+        EXPECT_NEAR(heldKm3 / waterKm3, 1.0, 1e-7) << meanDepthKm;
+    }
+
+    EXPECT_NEAR(continuum::sphere::SolveSeaLevelForWaterVolume(planet.Elevation, cellAreaKm2, 0.0), lowest, 1e-9);
 }
 
 TEST(SphereFloodTest, LevelsMatchRepetition)
@@ -42,8 +68,10 @@ TEST(SphereFloodTest, LevelsMatchRepetition)
     for (uint32_t seed = 1u; seed <= 4u; ++seed)
     {
         const RoughPlanet planet = MakeRoughPlanet(seed);
-        FloodLand(planet.Mesh, planet.Thickness, planet.Elevation, k_SeaLevelKm, flood);
-        EXPECT_EQ(flood.LevelKm, LevelsByRepetition(planet));
+        FloodLand(planet.Mesh, planet.Thickness, planet.Elevation, k_SeaLevelKm, FlowWays::Sides, flood);
+        EXPECT_EQ(flood.LevelKm, LevelsByRepetition(planet, FlowWays::Sides));
+        FloodLand(planet.Mesh, planet.Thickness, planet.Elevation, k_SeaLevelKm, FlowWays::SidesAndCorners, flood);
+        EXPECT_EQ(flood.LevelKm, LevelsByRepetition(planet, FlowWays::SidesAndCorners));
     }
 }
 
@@ -51,7 +79,7 @@ TEST(SphereFloodTest, WaterNeverClimbs)
 {
     const RoughPlanet planet = MakeRoughPlanet(5u);
     LandFlood flood{};
-    FloodLand(planet.Mesh, planet.Thickness, planet.Elevation, k_SeaLevelKm, flood);
+    FloodLand(planet.Mesh, planet.Thickness, planet.Elevation, k_SeaLevelKm, FlowWays::Sides, flood);
     ASSERT_EQ(flood.DownstreamFirst.size(), planet.Elevation.size());
     std::vector<uint8_t> isDrained(planet.Elevation.size(), 0u);
 
@@ -73,7 +101,7 @@ TEST(SphereFloodTest, NothingIsReachedWithoutAnOcean)
     std::ranges::fill(planet.Thickness, 40.0f);
     LandFlood flood{};
     BasinMap basins{};
-    FloodLand(planet.Mesh, planet.Thickness, planet.Elevation, k_SeaLevelKm, flood);
+    FloodLand(planet.Mesh, planet.Thickness, planet.Elevation, k_SeaLevelKm, FlowWays::Sides, flood);
     const DepressionStats stats = SolveDepressions(planet.Mesh, planet.Elevation, k_SeaLevelKm, 0.02, 0.5, flood, basins);
     EXPECT_TRUE(flood.DownstreamFirst.empty());
     EXPECT_EQ(stats.Count, 0);
@@ -97,7 +125,7 @@ namespace
         return planet;
     }
 
-    std::vector<float> LevelsByRepetition(const RoughPlanet& planet)
+    std::vector<float> LevelsByRepetition(const RoughPlanet& planet, FlowWays ways)
     {
         const size_t nCells = planet.Elevation.size();
         std::vector<float> levels(nCells, k_FloodNotReached);
@@ -118,8 +146,13 @@ namespace
 
             for (size_t i = 0u; i < nCells; ++i)
             {
-                const uint32_t* nbrs = &planet.Mesh.CellNbrs[i * 4u];
-                const float lowest = std::min({ levels[nbrs[0]], levels[nbrs[1]], levels[nbrs[2]], levels[nbrs[3]] });
+                float lowest = k_FloodNotReached;
+
+                for (size_t slot = 0u; slot < 8u; slot += static_cast<size_t>(ways))
+                {
+                    lowest = std::min(lowest, levels[static_cast<size_t>(planet.Mesh.CellRing[(i * 8u) + slot])]);
+                }
+
                 const bool isUnderSea = static_cast<double>(planet.Elevation[i]) <= k_SeaLevelKm;
                 const float level = std::max(lowest, isUnderSea ? k_FloodAtSea : planet.Elevation[i]);
 

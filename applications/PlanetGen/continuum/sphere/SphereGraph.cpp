@@ -8,7 +8,9 @@
 #include "SequenceBuilder.hpp"
 #include "SphereConstants.hpp"
 #include "SphereGraphCommon.hpp"
-#include "SphereMgBicg.hpp"
+#include "SphereMgGmres.hpp"
+#include "SpherePlateDrift.hpp"
+#include "SphereRain.hpp"
 #include "SphereScene.hpp"
 #include "SphereTypes.hpp"
 #include <algorithm>
@@ -38,30 +40,38 @@ namespace continuum::sphere
             using BufferKey = loom::ResourceKey<loom::Buffer>;
             graph.Import(loom::BufferImportDeclaration{ .Key = ParamsKey, .ByteSize = static_cast<int64_t>(sizeof(UniformsHost)) });
 
-            const auto f1SizedKeys = std::array<BufferKey, 17>
+            const auto f1SizedKeys = std::array<BufferKey, 18>
             {
                 LipKey, ThicknessKey, VolcKey, TraitKey, DamageKey, CrustHeatKey, MaficKey, BasinFillKey, LipDepositKey, BasinTargetKey,
-                ConnectedOceanKey, FlexureOffsetKey, DynamicTopoKey, EdotKey, OceanElevKey, TerraneSeedKey, RiverWearKey
+                ConnectedOceanKey, FlexureOffsetKey, DynamicTopoKey, EdotKey, OceanElevKey, TerraneSeedKey, RiverWearKey,
+                WaveWearKey
             };
             DeclareSameSizedPersistentBuffers(graph, f1SizedKeys, sizes.CellF1);
 
             graph.Import(loom::BufferImportDeclaration{ .Key = OceanStateKey, .ByteSize = sizes.CellF2 });
+            graph.Import(loom::BufferImportDeclaration{ .Key = RainKey, .ByteSize = static_cast<int64_t>(RainCells(k_RainOrder) * sizeof(float)) });
 
-            const auto f4SizedKeys = std::array<BufferKey, 6>
+            const auto f4SizedKeys = std::array<BufferKey, 10>
             {
-                CellPosKey, CellNbrWKey, DriveAKey, DriveBKey, DriveKey, VelKey
+                CellPosKey, CellNbrWKey, DriveAKey, DriveBKey, DriveKey, FloorFlowKey, VelKey, ArcBKey, VolcanoLavaKey, SlabKey
             };
             DeclareSameSizedPersistentBuffers(graph, f4SizedKeys, sizes.CellF4);
 
             graph.Import(loom::BufferImportDeclaration{ .Key = CellEdgesKey, .ByteSize = sizes.CellU4 });
             graph.Import(loom::BufferImportDeclaration{ .Key = CellNbrsKey, .ByteSize = sizes.CellU4 });
             graph.Import(loom::BufferImportDeclaration{ .Key = EdgeCellsKey, .ByteSize = sizes.EdgeU2 });
+            const int64_t cornerU4 = static_cast<int64_t>(cfg.CornerCount) * 4 * static_cast<int64_t>(sizeof(uint32_t));
+            graph.Import(loom::BufferImportDeclaration{ .Key = CornerCellsKey, .ByteSize = cornerU4 });
+            graph.Import(loom::BufferImportDeclaration{ .Key = CellCornersKey, .ByteSize = sizes.CellU4 });
             graph.Import(loom::BufferImportDeclaration{ .Key = EdgeNormalLenKey, .ByteSize = sizes.EdgeF4 });
             graph.Import(loom::BufferImportDeclaration{ .Key = EdgeMidDistKey, .ByteSize = sizes.EdgeF4 });
 
             graph.Import(loom::BufferImportDeclaration{ .Key = SeaStateKey, .ByteSize = static_cast<int64_t>(sizeof(float)) * 4 });
             graph.Import(loom::BufferImportDeclaration{ .Key = ArcBudgetKey, .ByteSize = static_cast<int64_t>(sizeof(float)) * 16 });
             graph.Import(loom::BufferImportDeclaration{ .Key = MantleSourcesKey, .ByteSize = cfg.MantleSourceBytes });
+            graph.Import(loom::BufferImportDeclaration{ .Key = PlateTurnKey, .ByteSize = static_cast<int64_t>(k_PlateTurnCells * 4u * sizeof(float)) });
+
+            graph.Import(loom::BufferImportDeclaration{ .Key = RockFamilyKey, .ByteSize = sizes.CellF1 * k_MarkerFamilyCount });
 
             if (cfg.MarkerTileCount > 0)
             {
@@ -71,7 +81,6 @@ namespace continuum::sphere
                 graph.Import(loom::BufferImportDeclaration{ .Key = MarkerPageTableKey, .ByteSize = sizes.MarkerTileU1 });
                 graph.Import(loom::BufferImportDeclaration{ .Key = MarkerTileCountKey, .ByteSize = sizes.MarkerTileU1 });
                 graph.Import(loom::BufferImportDeclaration{ .Key = MarkerAllocatorKey, .ByteSize = allocBytes });
-                graph.Import(loom::BufferImportDeclaration{ .Key = RockFamilyKey, .ByteSize = sizes.CellF1 * k_MarkerFamilyCount });
                 graph.Import(loom::BufferImportDeclaration{ .Key = FoldFieldKey, .ByteSize = sizes.CellF4 });
                 graph.Import(loom::BufferImportDeclaration{ .Key = MarkerHistoryKey, .ByteSize = sizes.CellF4 });
                 graph.Import(loom::BufferImportDeclaration{ .Key = VolcHistoryKey, .ByteSize = sizes.CellF4 });
@@ -87,11 +96,13 @@ namespace continuum::sphere
             DeclarePersistentBuffer(graph, CellCoeffKey, sizes.CellF4, cfg);
             DeclarePersistentBuffer(graph, CellForceKey, sizes.CellF4, cfg);
             DeclarePersistentBuffer(graph, CellGradKey, sizes.CellF4, cfg);
-            DeclarePersistentBuffer(graph, EdgeTractionKey, sizes.EdgeF4, cfg);
-            // Arc and hotspot keys
-            DeclarePersistentBuffer(graph, ArcBKey, sizes.CellF4, cfg);
+            // two float4 per side, or per corner with corner elements
+            const int64_t cornerF1 = static_cast<int64_t>(cfg.CornerCount) * static_cast<int64_t>(sizeof(float));
+            DeclarePersistentBuffer(graph, EdgeTractionKey, std::max(sizes.EdgeF4, cornerF1 * 8), cfg);
+            DeclarePersistentBuffer(graph, CornerPowerKey, cornerF1, cfg);
             DeclarePersistentBuffer(graph, HotspotDepositKey, sizes.CellF2, cfg);
             DeclarePersistentBuffer(graph, WearStepKey, sizes.CellF1, cfg);
+            DeclarePersistentBuffer(graph, ChannelMovedKey, sizes.CellF1, cfg);
         }
 
         loom::PingPong<loom::Buffer> DeclarePerFrameBuffers(loom::GraphBuilder& graph,
@@ -121,7 +132,6 @@ namespace continuum::sphere
             DeclarePerFrameBuffer(graph, OceanStateScratchKey, sizes.CellF2);
             DeclarePerFrameBuffer(graph, AdvectGradKey, sizes.CellF4);
             DeclarePerFrameBuffer(graph, EdgeFluxKey, sizes.EdgeF1);
-            DeclarePerFrameBuffer(graph, PartialNormKey, sizes.Partial);
             // A declared resource that no pass uses gets no usage flags, and Realize fails on it: declare a buffer or ring
             // only when a pass uses it
             if (cfg.ForearcDilatePasses > 0)
@@ -132,6 +142,11 @@ namespace continuum::sphere
             if (cfg.ForearcDilatePasses > 1)
             {
                 DeclarePerFrameBuffer(graph, OceanStateDilateBKey, sizes.CellF2);
+            }
+
+            if (cfg.SlabPull)
+            {
+                DeclarePerFrameBuffer(graph, SlabNextKey, sizes.CellF4);
             }
 
             DeclarePerFrameBuffer(graph, ArcAKey, sizes.CellF4);
@@ -193,7 +208,7 @@ namespace continuum::sphere
             ImportPersistentBuffers(graph, cfg, sizes);
             DeclarePersistentCellBuffers(graph, cfg, sizes);
 
-            detail::ImportAndDeclareMgBicgBuffers(graph, cfg, sizes, out_level_keys, out_debug_dumps, out_debug_keys);
+            detail::ImportAndDeclareSolverBuffers(graph, cfg, sizes, out_level_keys, out_debug_dumps, out_debug_keys);
 
             FrameResourceRings rings
             {
@@ -329,6 +344,7 @@ namespace continuum::sphere
             .ForearcDilatePasses = forearcDilatePasses,
             .ArcPropPasses = arcPropPasses,
             .Denude = options.Wear > 0.0,
+            .SlabPull = options.SlabPull > 0.0,
             .FlexureSweeps = flexureSweeps,
             .PartialCount = partialCount,
             .MarkerTileCount = markerTileCount,
@@ -343,6 +359,8 @@ namespace continuum::sphere
             .LevelGalEntries = std::move(levelGalEntries),
             .LevelApEntries = std::move(levelApEntries),
             .ProbeColours = mg.ColourCount,
+            .CornerCount = static_cast<int32_t>(mesh.CornerCells.size() / 4u),
+            .Sheet = options.Sheet,
             .GalAssemble = options.GalAssemble,
             .PersistentCpuAccess = options.DumpGroupsDir.empty() ? loom::CpuAccess::None : loom::CpuAccess::Readback,
             .DebugLevelCopies = !options.DumpGroupsDir.empty(),
@@ -368,7 +386,7 @@ namespace continuum::sphere
 
             detail::BuildPrepPassGroup(cfg, seq);
 
-            detail::BuildMultipassBiCGPassGroups(graph, cfg, seq, out_level_keys, debugKeys);
+            detail::BuildSolverPassGroups(graph, cfg, seq, out_level_keys, debugKeys);
 
             detail::BuildVelAndEdotPassGroup(cfg, seq, rings.SmoothRing);
             detail::BuildTransportPassGroup(graph, cfg, seq);

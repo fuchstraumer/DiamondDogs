@@ -44,8 +44,10 @@ static const float k_UpliftFixedScale = 10000.0f;
 static const float k_LowestUplift = -2.0f;
 // The uplift is a mean over the time that the erosion runs.
 static const float k_UpliftMemoryMy = 7.5f;
-static const float k_PeakExtFixedScale = 8192.0f;
-static const float k_PeakExtInvFixedScale = 1.0f / 8192.0f;
+static const float k_PeakExtFixedScale = 4096.0f;
+static const float k_PeakExtInvFixedScale = 1.0f / 4096.0f;
+static const uint k_PeakExtMask = 0x7FFFu;
+static const uint k_LowGroundBit = 0x80000000u;
 static const float k_ShelfFloorKm = -0.6f;
 // Shelf rock that lasts, where the planet brings no worn rock.
 static const float k_ShelfKmPerMy = 0.04f;
@@ -365,11 +367,17 @@ internal float UnpackCoolClasticKm(uint cover)
     return float((cover >> k_CoolCoverShift) & k_CoverMask) / k_CoverFixedScale;
 }
 
-internal uint PackTectHalfs(float lastOrogenyTimeMy, float peakExtension, uint seed)
+internal uint PackTectHalfs(float lastOrogenyTimeMy, float peakExtension, uint lowGroundBit, uint seed)
 {
     const uint lo = f32tof16(clamp(lastOrogenyTimeMy, -60000.0f, 60000.0f));
-    const uint hi = QuantizeFixedU16Stochastic(peakExtension, k_PeakExtFixedScale, seed ^ 0x9E3779B9u);
-    return (lo & 0xFFFFu) | ((hi & 0xFFFFu) << 16u);
+    const uint hi = min(QuantizeFixedU16Stochastic(peakExtension, k_PeakExtFixedScale, seed ^ 0x9E3779B9u), k_PeakExtMask);
+    return (lo & 0xFFFFu) | (hi << 16u) | lowGroundBit;
+}
+
+// Low or high ground, by chance, when a marker is made. Rivers look for the low places (SphereRivers.cpp).
+internal uint RandomLowGroundBit(uint seed)
+{
+    return HashUint(seed ^ 0x7F4A7C15u) & k_LowGroundBit;
 }
 
 internal float UnpackLastOrogenyTimeMy(uint tectHalfs)
@@ -379,7 +387,7 @@ internal float UnpackLastOrogenyTimeMy(uint tectHalfs)
 
 internal float UnpackPeakExtension(uint tectHalfs)
 {
-    return float((tectHalfs >> 16u) & 0xFFFFu) * k_PeakExtInvFixedScale;
+    return float((tectHalfs >> 16u) & k_PeakExtMask) * k_PeakExtInvFixedScale;
 }
 
 internal uint PackMarkerMetaFull(uint rockFamily,

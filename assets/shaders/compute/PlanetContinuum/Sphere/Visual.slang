@@ -88,6 +88,59 @@ internal uint HealpixVecToPix(float3 dir, uint order)
     return (baseFace << (2u * order)) | SpreadBits16(faceX) | (SpreadBits16(faceY) << 1u);
 }
 
+// Land colors by height, up to the highest ranges, so that no range turns into a flat white patch
+static const float k_LandColorKm[8] = { 0.0f, 0.4f, 1.0f, 2.0f, 3.0f, 4.5f, 6.0f, 8.0f };
+static const float3 k_LandColors[8] =
+{
+    float3(0.282f, 0.471f, 0.282f),
+    float3(0.439f, 0.573f, 0.337f),
+    float3(0.627f, 0.675f, 0.424f),
+    float3(0.745f, 0.627f, 0.408f),
+    float3(0.627f, 0.447f, 0.314f),
+    float3(0.478f, 0.361f, 0.329f),
+    float3(0.659f, 0.635f, 0.651f),
+    float3(0.980f, 0.980f, 1.000f),
+};
+
+internal float3 LandColor(float heightKm)
+{
+    float3 col = k_LandColors[0];
+
+    [unroll]
+    for (uint i = 1u; i < 8u; ++i)
+    {
+        const float part = saturate((heightKm - k_LandColorKm[i - 1u]) / (k_LandColorKm[i] - k_LandColorKm[i - 1u]));
+        col = lerp(col, k_LandColors[i], part);
+    }
+
+    return col;
+}
+
+internal float SheetElevationKm(uint pix)
+{
+    return UnifiedElevationKm(ThicknessIn[pix], OceanElevIn[pix], OceanStateIn[pix].y, FlexureOffsetIn[pix], DynamicTopoIn[pix]);
+}
+
+// Light from the upper left of the panel. Under the sea it is weak, so that the coast stays clear.
+internal float SlopeLight(uint pix, float3 screenX, float3 screenY, bool land)
+{
+    const uint4 nbrs = CellNbrsIn[pix];
+    const float3 centre = CellPosIn[pix].xyz;
+    const float elevKm = SheetElevationKm(pix);
+    float3 slope = float3(0.0f, 0.0f, 0.0f); // km per radius
+
+    [unroll]
+    for (uint i = 0u; i < 4u; ++i)
+    {
+        const float3 way = CellPosIn[nbrs[i]].xyz - centre;
+        // opposite neighbours come in pairs, so each one counts half
+        slope += 0.5f * (SheetElevationKm(nbrs[i]) - elevKm) * way / max(dot(way, way), k_SmallEps);
+    }
+
+    const float metersPerKm = (1000.0f / Uniforms.PlanetRadiusKm) * dot(slope, screenX - screenY) * 0.70710678f;
+    return land ? 1.0f + 0.38f * tanh(metersPerKm / 16.0f) : 1.0f + 0.12f * tanh(metersPerKm / 25.0f);
+}
+
 internal float3 AtlasColor(float tVal, float volcVal, float lipVal, float oceanElevKm, float oceanStateY, float flexOffsetKm, float dynTopoKm, float seaLevelKm, bool isConnectedOcean)
 {
     const float elev = UnifiedElevationKm(tVal, oceanElevKm, oceanStateY, flexOffsetKm, dynTopoKm);
@@ -106,26 +159,7 @@ internal float3 AtlasColor(float tVal, float volcVal, float lipVal, float oceanE
         return lerp(float3(0.76f, 0.70f, 0.54f), float3(0.56f, 0.48f, 0.34f), basinDepth);
     }
 
-    // Hypsometric land ramp (0..5 km)
-    const float s = saturate(h / 4.5f);
-    float3 col;
-
-    if (s < 0.22f)
-    {
-        col = lerp(float3(0.22f, 0.48f, 0.24f), float3(0.54f, 0.66f, 0.34f), s / 0.22f);
-    }
-    else if (s < 0.55f)
-    {
-        col = lerp(float3(0.54f, 0.66f, 0.34f), float3(0.68f, 0.52f, 0.34f), (s - 0.22f) / 0.33f);
-    }
-    else if (s < 0.85f)
-    {
-        col = lerp(float3(0.68f, 0.52f, 0.34f), float3(0.55f, 0.44f, 0.38f), (s - 0.55f) / 0.30f);
-    }
-    else
-    {
-        col = lerp(float3(0.55f, 0.44f, 0.38f), float3(0.95f, 0.95f, 0.97f), (s - 0.85f) / 0.15f);
-    }
+    float3 col = LandColor(h);
 
     // Subtle volcanic tint (non-LIP arcs/shields in dark volcanic brown; flood-basalt traps in dark charcoal basalt)
     const float nonLipVolc = max(volcVal - lipVal, 0.0f);
@@ -405,6 +439,7 @@ void RenderSheetCS(uint3 tid : SV_DispatchThreadID, uniform float4 sheetParams, 
     {
     case k_PanelAtlas:
         rgb = AtlasColor(tVal, volcVal, lipVal, oceanElevKm, oceanStateY, flexOffsetKm, dynTopoKm, seaLevelKm, isConnectedOcean);
+        rgb *= SlopeLight(pix, here.ScreenX, here.ScreenY, land);
         break;
     case k_PanelThickness:
         rgb = ThicknessColor(tVal);
