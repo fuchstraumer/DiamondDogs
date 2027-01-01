@@ -87,10 +87,7 @@ protected:
         std::filesystem::create_directories(projectRoot / "assets");
         std::filesystem::create_directories(projectRoot / "blobs");
 
-        constexpr uint64_t k_TargetHash = foundation::reflect::SchemaHash<IndexTarget>();
-        constexpr uint64_t k_NodeHash = foundation::reflect::SchemaHash<IndexNode>();
-
-        const vy::RegisterResult targetReg = registry.Register<IndexTarget, k_TargetHash>(
+        const vy::RegisterResult targetReg = registry.Register<IndexTarget>(
             vy::TypeRegistrationSpec
             {
                 .Name = "test.IndexTarget",
@@ -102,7 +99,7 @@ protected:
             });
         ASSERT_TRUE(targetReg.Succeeded()) << targetReg.Message;
 
-        const vy::RegisterResult nodeReg = registry.Register<IndexNode, k_NodeHash>(
+        const vy::RegisterResult nodeReg = registry.Register<IndexNode>(
             vy::TypeRegistrationSpec
             {
                 .Name = "test.IndexNode",

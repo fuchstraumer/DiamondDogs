@@ -608,8 +608,7 @@ template<typename T>
 
 void RegisterAcceptanceTypes(vy::TypeRegistry& types)
 {
-    ASSERT_TRUE((types.Register<vyaccept2::FoamPreset,
-                                foundation::reflect::SchemaHash<vyaccept2::FoamPreset>()>(
+    ASSERT_TRUE((types.Register<vyaccept2::FoamPreset>(
         vy::TypeRegistrationSpec{
             .Name = std::string{ vyaccept2::k_FoamPresetType },
             .ShortType = "foam_preset",
@@ -619,8 +618,7 @@ void RegisterAcceptanceTypes(vy::TypeRegistry& types)
             .Validator = nullptr,
         }).Succeeded()));
 
-    ASSERT_TRUE((types.Register<vyaccept2::FoamTexture,
-                                foundation::reflect::SchemaHash<vyaccept2::FoamTexture>()>(
+    ASSERT_TRUE((types.Register<vyaccept2::FoamTexture>(
         vy::TypeRegistrationSpec{
             .Name = std::string{ vyaccept2::k_FoamTextureType },
             .ShortType = "foam_texture",

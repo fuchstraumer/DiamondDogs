@@ -35,8 +35,9 @@ rebuildable SQLite WAL index serves queries and diagnostics.
   type name so swapping target types changes `foundation::reflect::SchemaHash<T>()`.
 - **Blobs:** Immutable payloads are stored under `<blobs_root>/<hex[0..2]>/<hex[2..4]>/<hex>.bin`, keyed by BLAKE3.
   Writes are atomic via `foundation::io::ReplaceBinaryFile`. Reads verify both byte size and digest.
-- **Migrations:** Types register pure JSON-to-JSON migration steps `1 -> 2 -> ... -> SchemaVersion` with a compile-time
-  `SchemaHash<T>()` check. Older files migrate in memory. Newer files open read-only with a warning.
+- **Migrations:** Types register pure JSON-to-JSON migration steps `1 -> 2 -> ... -> SchemaVersion` with
+  `SchemaHash<T>()` computed from reflection metadata at registration time. Older files migrate in memory. Newer files
+  open read-only with a warning.
 - **Three-way merge:** `MergeAssetJson` merges JSON objects by key (including `data.objects` by `ObjectId`), merges
   `tags` as a sorted set, reports field-level conflicts with exact paths, and always emits valid canonical JSON.
 

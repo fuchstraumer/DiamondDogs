@@ -57,9 +57,8 @@ TEST(TypeRegistryTest, RegistersAndLooksUpTypesWithMatchingSchemaHash)
 {
     vy::TypeRegistry registry;
     constexpr uint64_t k_HashV1 = foundation::reflect::SchemaHash<SampleAssetV1>();
-    constexpr uint64_t k_HashV3 = foundation::reflect::SchemaHash<SampleAssetV3>();
 
-    const vy::RegisterResult first = registry.Register<SampleAssetV1, k_HashV1>(vy::TypeRegistrationSpec
+    const vy::RegisterResult first = registry.Register<SampleAssetV1>(vy::TypeRegistrationSpec
     {
         .Name = "test.SampleV1",
         .ShortType = "sv1",
@@ -71,7 +70,7 @@ TEST(TypeRegistryTest, RegistersAndLooksUpTypesWithMatchingSchemaHash)
     ASSERT_TRUE(first.Succeeded()) << first.Message;
 
     // Pass migrations out of order to verify sorting and continuity check.
-    const vy::RegisterResult second = registry.Register<SampleAssetV3, k_HashV3>(vy::TypeRegistrationSpec
+    const vy::RegisterResult second = registry.Register<SampleAssetV3>(vy::TypeRegistrationSpec
     {
         .Name = "test.SampleV3",
         .ShortType = "sv3",
@@ -105,9 +104,7 @@ TEST(TypeRegistryTest, RegistersAndLooksUpTypesWithMatchingSchemaHash)
 TEST(TypeRegistryTest, RejectsDuplicateNameAndInvalidSpecs)
 {
     vy::TypeRegistry registry;
-    constexpr uint64_t k_HashV1 = foundation::reflect::SchemaHash<SampleAssetV1>();
-
-    const vy::RegisterResult emptyName = registry.Register<SampleAssetV1, k_HashV1>(vy::TypeRegistrationSpec
+    const vy::RegisterResult emptyName = registry.Register<SampleAssetV1>(vy::TypeRegistrationSpec
     {
         .Name = "",
         .ShortType = "sv1",
@@ -118,7 +115,7 @@ TEST(TypeRegistryTest, RejectsDuplicateNameAndInvalidSpecs)
     });
     EXPECT_EQ(emptyName.Code, vy::VerityCode::EmptyTypeName);
 
-    const vy::RegisterResult emptyShort = registry.Register<SampleAssetV1, k_HashV1>(vy::TypeRegistrationSpec
+    const vy::RegisterResult emptyShort = registry.Register<SampleAssetV1>(vy::TypeRegistrationSpec
     {
         .Name = "test.NoShort",
         .ShortType = "",
@@ -129,7 +126,7 @@ TEST(TypeRegistryTest, RejectsDuplicateNameAndInvalidSpecs)
     });
     EXPECT_EQ(emptyShort.Code, vy::VerityCode::EmptyShortType);
 
-    const vy::RegisterResult badStorage = registry.Register<SampleAssetV1, k_HashV1>(vy::TypeRegistrationSpec
+    const vy::RegisterResult badStorage = registry.Register<SampleAssetV1>(vy::TypeRegistrationSpec
     {
         .Name = "test.BadStorage",
         .ShortType = "bs",
@@ -140,7 +137,7 @@ TEST(TypeRegistryTest, RejectsDuplicateNameAndInvalidSpecs)
     });
     EXPECT_EQ(badStorage.Code, vy::VerityCode::InvalidStorageKind);
 
-    const vy::RegisterResult badVersion = registry.Register<SampleAssetV1, k_HashV1>(vy::TypeRegistrationSpec
+    const vy::RegisterResult badVersion = registry.Register<SampleAssetV1>(vy::TypeRegistrationSpec
     {
         .Name = "test.BadVersion",
         .ShortType = "bv",
@@ -151,7 +148,7 @@ TEST(TypeRegistryTest, RejectsDuplicateNameAndInvalidSpecs)
     });
     EXPECT_EQ(badVersion.Code, vy::VerityCode::InvalidSchemaVersion);
 
-    const vy::RegisterResult firstDup = registry.Register<SampleAssetV1, k_HashV1>(vy::TypeRegistrationSpec
+    const vy::RegisterResult firstDup = registry.Register<SampleAssetV1>(vy::TypeRegistrationSpec
     {
         .Name = "test.Dup",
         .ShortType = "dup",
@@ -162,7 +159,7 @@ TEST(TypeRegistryTest, RejectsDuplicateNameAndInvalidSpecs)
     });
     ASSERT_TRUE(firstDup.Succeeded());
 
-    const vy::RegisterResult secondDup = registry.Register<SampleAssetV1, k_HashV1>(vy::TypeRegistrationSpec
+    const vy::RegisterResult secondDup = registry.Register<SampleAssetV1>(vy::TypeRegistrationSpec
     {
         .Name = "test.Dup",
         .ShortType = "dup",
@@ -177,9 +174,7 @@ TEST(TypeRegistryTest, RejectsDuplicateNameAndInvalidSpecs)
 TEST(TypeRegistryTest, RejectsInvalidMigrationChainsAndFrozenRegistrations)
 {
     vy::TypeRegistry registry;
-    constexpr uint64_t k_HashV3 = foundation::reflect::SchemaHash<SampleAssetV3>();
-
-    const vy::RegisterResult missingStep = registry.Register<SampleAssetV3, k_HashV3>(vy::TypeRegistrationSpec
+    const vy::RegisterResult missingStep = registry.Register<SampleAssetV3>(vy::TypeRegistrationSpec
     {
         .Name = "test.MissingStep",
         .ShortType = "ms",
@@ -193,7 +188,7 @@ TEST(TypeRegistryTest, RejectsInvalidMigrationChainsAndFrozenRegistrations)
     });
     EXPECT_EQ(missingStep.Code, vy::VerityCode::InvalidMigrationChain);
 
-    const vy::RegisterResult gapped = registry.Register<SampleAssetV3, k_HashV3>(vy::TypeRegistrationSpec
+    const vy::RegisterResult gapped = registry.Register<SampleAssetV3>(vy::TypeRegistrationSpec
     {
         .Name = "test.Gapped",
         .ShortType = "gap",
@@ -208,7 +203,7 @@ TEST(TypeRegistryTest, RejectsInvalidMigrationChainsAndFrozenRegistrations)
     });
     EXPECT_EQ(gapped.Code, vy::VerityCode::InvalidMigrationChain);
 
-    const vy::RegisterResult nullFn = registry.Register<SampleAssetV3, k_HashV3>(vy::TypeRegistrationSpec
+    const vy::RegisterResult nullFn = registry.Register<SampleAssetV3>(vy::TypeRegistrationSpec
     {
         .Name = "test.NullFn",
         .ShortType = "nfn",
@@ -226,7 +221,7 @@ TEST(TypeRegistryTest, RejectsInvalidMigrationChainsAndFrozenRegistrations)
     registry.Freeze();
     EXPECT_TRUE(registry.IsFrozen());
 
-    const vy::RegisterResult afterFreeze = registry.Register<SampleAssetV3, k_HashV3>(vy::TypeRegistrationSpec
+    const vy::RegisterResult afterFreeze = registry.Register<SampleAssetV3>(vy::TypeRegistrationSpec
     {
         .Name = "test.AfterFreeze",
         .ShortType = "af",

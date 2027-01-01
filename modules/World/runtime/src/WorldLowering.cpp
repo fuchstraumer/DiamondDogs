@@ -1,0 +1,279 @@
+#include "world/runtime/WorldLowering.hpp"
+#include "reflect/TypeInfo.hpp"
+#include "verity/AssetFile.hpp"
+#include "verity/PrototypeFlatten.hpp"
+#include "verity/Snapshot.hpp"
+#include "verity/TypeRegistry.hpp"
+#include "verity/VerityIds.hpp"
+#include "verity/VerityRefs.hpp"
+#include "verity/VerityResult.hpp"
+#include "world/WorldTypes.hpp"
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <variant>
+#include <vector>
+
+namespace world::runtime
+{
+namespace
+{
+constexpr std::string_view k_WorldFrameType{ "world.Frame" };
+constexpr std::string_view k_WorldLevelType{ "world.Level" };
+constexpr std::string_view k_WorldPlacedItemType{ "world.PlacedItem" };
+
+void PushError(std::vector<vy::VerityDiagnostic>& diagnostics,
+               vy::VerityCode code,
+               std::string path,
+               std::string message)
+{
+    diagnostics.push_back(vy::VerityDiagnostic
+    {
+        .Severity = vy::DiagnosticSeverity::Error,
+        .Code = code,
+        .Path = std::move(path),
+        .Message = std::move(message),
+    });
+}
+
+void AppendDiagnostics(std::vector<vy::VerityDiagnostic>& target,
+                       const std::vector<vy::VerityDiagnostic>& source)
+{
+    for (const vy::VerityDiagnostic& diag : source)
+    {
+        target.push_back(diag);
+    }
+}
+
+template<typename T>
+[[nodiscard]] vy::VerityCode FlattenAndDecode(const vy::Snapshot& snapshot,
+                                              const vy::AssetId& asset_id,
+                                              const vy::PreviewOverlay* overlay,
+                                              const vy::TypeRegistry& registry,
+                                              std::string_view expected_type,
+                                              T& out_value,
+                                              std::vector<vy::VerityDiagnostic>& diagnostics)
+{
+    const vy::FlattenedAssetResult flattened = vy::FlattenAsset(snapshot, asset_id, registry, overlay);
+
+    if (!flattened.Succeeded())
+    {
+        AppendDiagnostics(diagnostics, flattened.Diagnostics);
+        return flattened.Code;
+    }
+
+    if (flattened.Type != expected_type)
+    {
+        PushError(diagnostics,
+                  vy::VerityCode::InvalidHeader,
+                  "type",
+                  "Expected asset type '" + std::string{ expected_type } + "' but got '" +
+                      flattened.Type + "'.");
+        return vy::VerityCode::InvalidHeader;
+    }
+
+    std::vector<vy::AssetRefRecord> refs;
+    std::vector<vy::BlobRef> blobs;
+    return vy::DecodeTypedDataErased(foundation::reflect::GetTypeInfo<T>(),
+                                     &out_value,
+                                     flattened.FlattenedDataJson,
+                                     refs,
+                                     blobs,
+                                     diagnostics);
+}
+
+struct SortedItemEntry
+{
+    std::string_view SortKey;
+    vy::AssetId Id{};
+    const vy::AssetSnapshot* Asset{ nullptr };
+};
+
+bool CompareSortedItemEntry(const SortedItemEntry& left, const SortedItemEntry& right) noexcept
+{
+    if (left.SortKey != right.SortKey)
+    {
+        return left.SortKey < right.SortKey;
+    }
+
+    return left.Id < right.Id;
+}
+} // namespace
+
+vy::AssetId WorldLoweringSideTable::LookupAsset(LoweredTableKind table, int32_t row_index) const noexcept
+{
+    if (table == LoweredTableKind::Invalid || row_index < 0)
+    {
+        return vy::AssetId{};
+    }
+
+    for (const SideTableEntry& entry : Entries)
+    {
+        if (entry.Table == table && entry.RowIndex == row_index)
+        {
+            return entry.Asset;
+        }
+    }
+
+    return vy::AssetId{};
+}
+
+LoweredLevelResult LowerLevelFromSnapshot(const vy::Snapshot& snapshot,
+                                          const vy::AssetId& level_id,
+                                          const vy::PreviewOverlay* overlay,
+                                          const vy::TypeRegistry& registry)
+{
+    LoweredLevelResult result{};
+
+    if (!level_id.IsValid())
+    {
+        PushError(result.Diagnostics,
+                  vy::VerityCode::InvalidHeader,
+                  "level_id",
+                  "Level AssetId is invalid.");
+        result.Code = vy::VerityCode::InvalidHeader;
+        return result;
+    }
+
+    const vy::AssetSnapshot* levelAsset = snapshot.Find(level_id);
+
+    if (levelAsset == nullptr)
+    {
+        PushError(result.Diagnostics,
+                  vy::VerityCode::UnknownAssetType,
+                  "level_id",
+                  "Level asset was not found in snapshot.");
+        result.Code = vy::VerityCode::UnknownAssetType;
+        return result;
+    }
+
+    world::Level level{};
+    const vy::VerityCode levelDecodeCode =
+        FlattenAndDecode(snapshot, level_id, overlay, registry, k_WorldLevelType, level, result.Diagnostics);
+
+    if (levelDecodeCode != vy::VerityCode::Success)
+    {
+        result.Code = levelDecodeCode;
+        return result;
+    }
+
+    if (level.Frame.Id.IsValid())
+    {
+        world::Frame frame{};
+        const vy::VerityCode frameDecodeCode = FlattenAndDecode(snapshot,
+                                                                level.Frame.Id,
+                                                                overlay,
+                                                                registry,
+                                                                k_WorldFrameType,
+                                                                frame,
+                                                                result.Diagnostics);
+
+        if (frameDecodeCode != vy::VerityCode::Success)
+        {
+            result.Code = frameDecodeCode;
+            return result;
+        }
+
+        result.Tables.FrameOriginFromRoot = frame.OriginFromRoot;
+        result.Tables.FrameRotation = world::CanonicalizeQuaternion(frame.Rotation);
+    }
+
+    std::vector<SortedItemEntry> items;
+
+    for (const vy::AssetSnapshot* asset : snapshot.ListSortedById())
+    {
+        if (asset == nullptr)
+        {
+            continue;
+        }
+
+        if (asset->Document.Header.Type == k_WorldPlacedItemType &&
+            asset->Document.Header.ContainerId == level_id)
+        {
+            items.push_back(SortedItemEntry
+            {
+                .SortKey = asset->Document.Header.SortKey,
+                .Id = asset->Document.Header.Id,
+                .Asset = asset,
+            });
+        }
+    }
+
+    std::ranges::sort(items, CompareSortedItemEntry);
+
+    for (const SortedItemEntry& entry : items)
+    {
+        world::PlacedItem placed{};
+        const vy::VerityCode itemDecodeCode = FlattenAndDecode(snapshot,
+                                                               entry.Id,
+                                                               overlay,
+                                                               registry,
+                                                               k_WorldPlacedItemType,
+                                                               placed,
+                                                               result.Diagnostics);
+
+        if (itemDecodeCode != vy::VerityCode::Success)
+        {
+            result.Code = itemDecodeCode;
+            return result;
+        }
+
+        const std::array<float, 4> canonicalRotation = world::CanonicalizeQuaternion(placed.Rotation);
+
+        if (const auto* box = std::get_if<world::PlaceholderBoxPayload>(&placed.Payload))
+        {
+            const int32_t rowIndex = static_cast<int32_t>(result.Tables.PlaceholderBoxes.size());
+            result.Tables.PlaceholderBoxes.push_back(LoweredPlaceholderBoxRow
+            {
+                .FrameLocalPosition = placed.Position,
+                .Rotation = canonicalRotation,
+                .HalfExtents = box->HalfExtents,
+                .Color = box->Color,
+                .Scale = box->Scale,
+                .Visible = placed.Visible,
+            });
+            result.SideTable.Entries.push_back(SideTableEntry
+            {
+                .Table = LoweredTableKind::PlaceholderBox,
+                .RowIndex = rowIndex,
+                .Asset = entry.Id,
+            });
+        }
+        else if (const auto* mesh = std::get_if<world::StaticMeshPayload>(&placed.Payload))
+        {
+            const int32_t rowIndex = static_cast<int32_t>(result.Tables.StaticMeshes.size());
+            result.Tables.StaticMeshes.push_back(LoweredStaticMeshRow
+            {
+                .FrameLocalPosition = placed.Position,
+                .Rotation = canonicalRotation,
+                .MeshPath = mesh->MeshPath,
+                .Scale = mesh->Scale,
+                .Visible = placed.Visible,
+            });
+            result.SideTable.Entries.push_back(SideTableEntry
+            {
+                .Table = LoweredTableKind::StaticMesh,
+                .RowIndex = rowIndex,
+                .Asset = entry.Id,
+            });
+        }
+    }
+
+    result.Code = vy::VerityCode::Success;
+    return result;
+}
+
+std::array<float, 3> CameraRelativePosition(const std::array<double, 3>& item_frame_local,
+                                            const std::array<double, 3>& camera_frame_local) noexcept
+{
+    return std::array<float, 3>
+    {
+        static_cast<float>(item_frame_local[0] - camera_frame_local[0]),
+        static_cast<float>(item_frame_local[1] - camera_frame_local[1]),
+        static_cast<float>(item_frame_local[2] - camera_frame_local[2]),
+    };
+}
+} // namespace world::runtime

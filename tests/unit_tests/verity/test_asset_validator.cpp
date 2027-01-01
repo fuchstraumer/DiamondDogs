@@ -429,13 +429,12 @@ TEST(AssetValidatorProjectTest, RefToDuplicateIdReportsDuplicateAssetId)
 TEST(AssetValidatorProjectTest, ContainerPrototypeAndNonContainerTargetAreRejected)
 {
     vy::TypeRegistry registry;
-    constexpr uint64_t k_OrbitHash = foundation::reflect::SchemaHash<validatortest::Orbit>();
     vy::TypeRegistrationSpec containerSpec;
     containerSpec.Name = "Folder";
     containerSpec.ShortType = "fld";
     containerSpec.SchemaVersion = 1;
     containerSpec.Storage = vy::StorageKind::Container;
-    const vy::RegisterResult containerReg = registry.Register<validatortest::Orbit, k_OrbitHash>(containerSpec);
+    const vy::RegisterResult containerReg = registry.Register<validatortest::Orbit>(containerSpec);
     ASSERT_TRUE(containerReg.Succeeded());
 
     vy::TypeRegistrationSpec leafSpec;
@@ -443,7 +442,7 @@ TEST(AssetValidatorProjectTest, ContainerPrototypeAndNonContainerTargetAreReject
     leafSpec.ShortType = "pln";
     leafSpec.SchemaVersion = 1;
     leafSpec.Storage = vy::StorageKind::Leaf;
-    const vy::RegisterResult leafReg = registry.Register<validatortest::Orbit, k_OrbitHash>(leafSpec);
+    const vy::RegisterResult leafReg = registry.Register<validatortest::Orbit>(leafSpec);
     ASSERT_TRUE(leafReg.Succeeded());
     registry.Freeze();
 
@@ -465,28 +464,27 @@ TEST(AssetValidatorProjectTest, ContainerPrototypeAndNonContainerTargetAreReject
 TEST(AssetValidatorProjectTest, ValidateSnapshotDeltaMatchesValidateProjectAcrossRandomEdits)
 {
     vy::TypeRegistry registry;
-    constexpr uint64_t k_OrbitHash = foundation::reflect::SchemaHash<validatortest::Orbit>();
 
     vy::TypeRegistrationSpec folderSpec;
     folderSpec.Name = "Folder";
     folderSpec.ShortType = "fld";
     folderSpec.SchemaVersion = 1;
     folderSpec.Storage = vy::StorageKind::Container;
-    ASSERT_TRUE((registry.Register<validatortest::Orbit, k_OrbitHash>(folderSpec).Succeeded()));
+    ASSERT_TRUE((registry.Register<validatortest::Orbit>(folderSpec).Succeeded()));
 
     vy::TypeRegistrationSpec planetSpec;
     planetSpec.Name = "Planet";
     planetSpec.ShortType = "pln";
     planetSpec.SchemaVersion = 1;
     planetSpec.Storage = vy::StorageKind::Leaf;
-    ASSERT_TRUE((registry.Register<validatortest::Orbit, k_OrbitHash>(planetSpec).Succeeded()));
+    ASSERT_TRUE((registry.Register<validatortest::Orbit>(planetSpec).Succeeded()));
 
     vy::TypeRegistrationSpec starSpec;
     starSpec.Name = "Star";
     starSpec.ShortType = "str";
     starSpec.SchemaVersion = 1;
     starSpec.Storage = vy::StorageKind::Leaf;
-    ASSERT_TRUE((registry.Register<validatortest::Orbit, k_OrbitHash>(starSpec).Succeeded()));
+    ASSERT_TRUE((registry.Register<validatortest::Orbit>(starSpec).Succeeded()));
     registry.Freeze();
 
     auto makeSnapshotAsset = [](uint64_t low,

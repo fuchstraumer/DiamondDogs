@@ -294,7 +294,7 @@ TEST(VerityProposalSinkTest, TypedAssetInspectorOpsProduceExactCppDefaults)
 {
     vy::TypeRegistry registry;
     const vy::RegisterResult reg =
-        registry.Register<sinktest::TypedWidget, foundation::reflect::SchemaHash<sinktest::TypedWidget>()>(
+        registry.Register<sinktest::TypedWidget>(
             vy::TypeRegistrationSpec{
                 .Name = "sinktest.TypedWidget",
                 .ShortType = "tw",

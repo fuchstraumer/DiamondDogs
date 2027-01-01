@@ -28,3 +28,7 @@ target_link_libraries(world_types PUBLIC
 )
 
 bootstrap_assert_no_rhi(world_types)
+
+if(NOT EMSCRIPTEN)
+    add_subdirectory(runtime)
+endif()

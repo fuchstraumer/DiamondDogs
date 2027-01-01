@@ -102,7 +102,7 @@ vy::TypeRegistry MakeRegistry()
     vy::TypeRegistry registry;
 
     const vy::RegisterResult itemRes =
-        registry.Register<verityhosttest::Item, foundation::reflect::SchemaHash<verityhosttest::Item>()>(
+        registry.Register<verityhosttest::Item>(
             vy::TypeRegistrationSpec
             {
                 .Name = "verityhosttest.Item",
@@ -113,7 +113,7 @@ vy::TypeRegistry MakeRegistry()
     EXPECT_TRUE(itemRes.Succeeded());
 
     const vy::RegisterResult holderRes =
-        registry.Register<verityhosttest::Holder, foundation::reflect::SchemaHash<verityhosttest::Holder>()>(
+        registry.Register<verityhosttest::Holder>(
             vy::TypeRegistrationSpec
             {
                 .Name = "verityhosttest.Holder",

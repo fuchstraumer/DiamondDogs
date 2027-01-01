@@ -76,7 +76,7 @@ vy::TypeRegistry MakeTestRegistry()
 {
     vy::TypeRegistry registry;
     const vy::RegisterResult res =
-        registry.Register<persistencetest::Counter, foundation::reflect::SchemaHash<persistencetest::Counter>()>(
+        registry.Register<persistencetest::Counter>(
             vy::TypeRegistrationSpec
             {
                 .Name = "persistencetest.Counter",

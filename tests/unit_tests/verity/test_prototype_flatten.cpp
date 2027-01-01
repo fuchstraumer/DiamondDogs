@@ -244,11 +244,6 @@ namespace foundation::reflect
 
 namespace
 {
-    constexpr uint64_t k_MaterialHash = foundation::reflect::SchemaHash<flattentest::AuthoredMaterial>();
-    constexpr uint64_t k_TargetHash = foundation::reflect::SchemaHash<flattentest::Target>();
-    constexpr uint64_t k_WithRefArrayHash =
-        foundation::reflect::SchemaHash<flattentest::AuthoredWithRefArray>();
-
     constexpr std::string_view k_RootUuid = "11111111-1111-4111-8111-111111111111";
     constexpr std::string_view k_MidUuid = "22222222-2222-4222-8222-222222222222";
     constexpr std::string_view k_ChildUuid = "33333333-3333-4333-8333-333333333333";
@@ -291,14 +286,14 @@ namespace
             materialSpec.ShortType = "mat";
             materialSpec.SchemaVersion = 1;
             materialSpec.Storage = vy::StorageKind::Leaf;
-            ASSERT_TRUE((registry.Register<flattentest::AuthoredMaterial, k_MaterialHash>(materialSpec).Succeeded()));
+            ASSERT_TRUE((registry.Register<flattentest::AuthoredMaterial>(materialSpec).Succeeded()));
 
             vy::TypeRegistrationSpec targetSpec;
             targetSpec.Name = "flattentest.Target";
             targetSpec.ShortType = "tgt";
             targetSpec.SchemaVersion = 1;
             targetSpec.Storage = vy::StorageKind::Leaf;
-            ASSERT_TRUE((registry.Register<flattentest::Target, k_TargetHash>(targetSpec).Succeeded()));
+            ASSERT_TRUE((registry.Register<flattentest::Target>(targetSpec).Succeeded()));
 
             vy::TypeRegistrationSpec refArraySpec;
             refArraySpec.Name = "flattentest.WithRefArray";
@@ -306,7 +301,7 @@ namespace
             refArraySpec.SchemaVersion = 1;
             refArraySpec.Storage = vy::StorageKind::Leaf;
             ASSERT_TRUE(
-                (registry.Register<flattentest::AuthoredWithRefArray, k_WithRefArrayHash>(refArraySpec)
+                (registry.Register<flattentest::AuthoredWithRefArray>(refArraySpec)
                      .Succeeded()));
 
             registry.Freeze();
@@ -627,14 +622,12 @@ TEST_F(PrototypeFlattenTest, AllowPrototypeFalseIsRefusedByValidateAndFlatten)
 TEST_F(PrototypeFlattenTest, RecursiveNonCookAndObjectFieldsStripFromCookDataJson)
 {
     vy::TypeRegistry localRegistry;
-    constexpr uint64_t k_LayoutHash = foundation::reflect::SchemaHash<flattentest::LayoutAsset>();
-
     vy::TypeRegistrationSpec layoutSpec;
     layoutSpec.Name = "flattentest.LayoutAsset";
     layoutSpec.ShortType = "lay";
     layoutSpec.SchemaVersion = 1;
     layoutSpec.Storage = vy::StorageKind::Leaf;
-    ASSERT_TRUE((localRegistry.Register<flattentest::LayoutAsset, k_LayoutHash>(layoutSpec).Succeeded()));
+    ASSERT_TRUE((localRegistry.Register<flattentest::LayoutAsset>(layoutSpec).Succeeded()));
 
     vy::TypeRegistrationSpec graphSpec;
     graphSpec.Name = "flattentest.Graph";

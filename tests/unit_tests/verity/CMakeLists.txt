@@ -11,6 +11,7 @@ set(VERITY_TEST_SOURCES
     test_asset_index.cpp
     test_verity_assets.cpp
     test_world_assets.cpp
+    test_world_runtime.cpp
     test_asset_in_cc.cpp
     test_verity_cli.cpp
     test_proposal_state.cpp
@@ -27,7 +28,7 @@ set(VERITY_TEST_SOURCES
 
 add_unit_test_target(verity_tests
     "${VERITY_TEST_SOURCES}"
-    "verity_assets;verity;verity_cc;verity_tools;agent_tools;content_compiler;basisu_encoder")
+    "verity_assets;verity;verity_cc;verity_tools;agent_tools;content_compiler;basisu_encoder;world_runtime;world_types")
 
 target_include_directories(verity_tests PRIVATE
     "${PROJECT_SOURCE_DIR}/third_party/json/include"

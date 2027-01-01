@@ -446,8 +446,7 @@ class SnapshotCookTest : public ::testing::Test
 protected:
     void SetUp() override
     {
-        ASSERT_TRUE((types.Register<snapshotcooktest::Preset,
-                                    foundation::reflect::SchemaHash<snapshotcooktest::Preset>()>(
+        ASSERT_TRUE((types.Register<snapshotcooktest::Preset>(
             vy::TypeRegistrationSpec
             {
                 .Name = std::string{ snapshotcooktest::k_PresetType },
@@ -458,8 +457,7 @@ protected:
                 .Validator = nullptr,
             }).Succeeded()));
 
-        ASSERT_TRUE((types.Register<snapshotcooktest::Preview,
-                                    foundation::reflect::SchemaHash<snapshotcooktest::Preview>()>(
+        ASSERT_TRUE((types.Register<snapshotcooktest::Preview>(
             vy::TypeRegistrationSpec
             {
                 .Name = std::string{ snapshotcooktest::k_PreviewType },
@@ -470,8 +468,7 @@ protected:
                 .Validator = nullptr,
             }).Succeeded()));
 
-        ASSERT_TRUE((types.Register<snapshotcooktest::Composite,
-                                    foundation::reflect::SchemaHash<snapshotcooktest::Composite>()>(
+        ASSERT_TRUE((types.Register<snapshotcooktest::Composite>(
             vy::TypeRegistrationSpec
             {
                 .Name = std::string{ snapshotcooktest::k_CompositeType },
@@ -482,8 +479,7 @@ protected:
                 .Validator = nullptr,
             }).Succeeded()));
 
-        ASSERT_TRUE((types.Register<snapshotcooktest::DiamondNode,
-                                    foundation::reflect::SchemaHash<snapshotcooktest::DiamondNode>()>(
+        ASSERT_TRUE((types.Register<snapshotcooktest::DiamondNode>(
             vy::TypeRegistrationSpec
             {
                 .Name = std::string{ snapshotcooktest::k_DiamondType },
@@ -1049,8 +1045,7 @@ TEST_F(SnapshotCookTest, PinnedSnapshotIsIsolatedFromConcurrentCommitterMutation
 TEST_F(SnapshotCookTest, MovingNestedNonCookFieldsKeepsRecipeId)
 {
     vy::TypeRegistry localTypes;
-    ASSERT_TRUE((localTypes.Register<snapshotcooktest::LayoutPreset,
-                                     foundation::reflect::SchemaHash<snapshotcooktest::LayoutPreset>()>(
+    ASSERT_TRUE((localTypes.Register<snapshotcooktest::LayoutPreset>(
         vy::TypeRegistrationSpec
         {
             .Name = std::string{ snapshotcooktest::k_LayoutPresetType },

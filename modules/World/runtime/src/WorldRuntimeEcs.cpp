@@ -1,0 +1,287 @@
+#include "world/runtime/WorldRuntimeEcs.hpp"
+#include "containers/DenseHashMap.hpp"
+#include "verity/VerityIds.hpp"
+#include "world/runtime/WorldLowering.hpp"
+#include <array>
+#include <blake3.h>
+#include <cstdint>
+#include <cstring>
+#include <entt/entt.hpp>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace world::runtime
+{
+namespace
+{
+struct RuntimeTransformComponent
+{
+    std::array<double, 3> FrameLocalPosition{ 0.0, 0.0, 0.0 };
+    std::array<float, 4> Rotation{ 0.0f, 0.0f, 0.0f, 1.0f };
+    bool Visible{ true };
+};
+
+struct RuntimeBoxComponent
+{
+    std::array<float, 3> HalfExtents{ 0.5f, 0.5f, 0.5f };
+    std::array<float, 3> Color{ 0.72f, 0.72f, 0.72f };
+    std::array<float, 3> Scale{ 1.0f, 1.0f, 1.0f };
+};
+
+struct RuntimeStaticMeshComponent
+{
+    std::string MeshPath;
+    std::array<float, 3> Scale{ 1.0f, 1.0f, 1.0f };
+};
+
+template<typename T>
+void HashValue(blake3_hasher& hasher, const T& value) noexcept
+{
+    blake3_hasher_update(&hasher, &value, sizeof(T));
+}
+
+void HashDouble3(blake3_hasher& hasher, const std::array<double, 3>& value) noexcept
+{
+    for (const double component : value)
+    {
+        HashValue(hasher, component == 0.0 ? 0.0 : component);
+    }
+}
+
+void HashFloat3(blake3_hasher& hasher, const std::array<float, 3>& value) noexcept
+{
+    for (const float component : value)
+    {
+        HashValue(hasher, component == 0.0f ? 0.0f : component);
+    }
+}
+
+void HashFloat4(blake3_hasher& hasher, const std::array<float, 4>& value) noexcept
+{
+    for (const float component : value)
+    {
+        HashValue(hasher, component == 0.0f ? 0.0f : component);
+    }
+}
+
+void HashString(blake3_hasher& hasher, const std::string& text) noexcept
+{
+    const uint64_t length = static_cast<uint64_t>(text.size());
+    HashValue(hasher, length);
+    if (length > 0u)
+    {
+        blake3_hasher_update(&hasher, text.data(), text.size());
+    }
+}
+} // namespace
+
+struct WorldRuntimeEcs::Impl
+{
+    entt::registry Registry;
+    std::array<double, 3> FrameOriginFromRoot{ 0.0, 0.0, 0.0 };
+    std::array<float, 4> FrameRotation{ 0.0f, 0.0f, 0.0f, 1.0f };
+    std::vector<entt::entity> BoxEntities;
+    std::vector<entt::entity> MeshEntities;
+    foundation::DenseHashMap<uint32_t, vy::AssetId> EntityToAsset;
+    foundation::DenseHashMap<vy::AssetId, uint32_t, vy::AssetIdHasher> AssetToEntity;
+};
+
+WorldRuntimeEcs::WorldRuntimeEcs() :
+    impl{ std::make_unique<Impl>() }
+{
+}
+
+WorldRuntimeEcs::~WorldRuntimeEcs() = default;
+
+WorldRuntimeEcs::WorldRuntimeEcs(WorldRuntimeEcs&&) noexcept = default;
+WorldRuntimeEcs& WorldRuntimeEcs::operator=(WorldRuntimeEcs&&) noexcept = default;
+
+void WorldRuntimeEcs::RebuildFromTables(const LoweredWorldTables& tables,
+                                        const WorldLoweringSideTable& side_table)
+{
+    impl->Registry.clear();
+    impl->BoxEntities.clear();
+    impl->MeshEntities.clear();
+    impl->EntityToAsset.clear();
+    impl->AssetToEntity.clear();
+
+    impl->FrameOriginFromRoot = tables.FrameOriginFromRoot;
+    impl->FrameRotation = tables.FrameRotation;
+
+    impl->BoxEntities.reserve(tables.PlaceholderBoxes.size());
+    for (int32_t rowIndex = 0; rowIndex < static_cast<int32_t>(tables.PlaceholderBoxes.size()); ++rowIndex)
+    {
+        const LoweredPlaceholderBoxRow& row = tables.PlaceholderBoxes[static_cast<size_t>(rowIndex)];
+        const entt::entity entity = impl->Registry.create();
+        impl->Registry.emplace<RuntimeTransformComponent>(entity, RuntimeTransformComponent
+        {
+            .FrameLocalPosition = row.FrameLocalPosition,
+            .Rotation = row.Rotation,
+            .Visible = row.Visible,
+        });
+        impl->Registry.emplace<RuntimeBoxComponent>(entity, RuntimeBoxComponent
+        {
+            .HalfExtents = row.HalfExtents,
+            .Color = row.Color,
+            .Scale = row.Scale,
+        });
+
+        impl->BoxEntities.push_back(entity);
+
+        const vy::AssetId assetId = side_table.LookupAsset(LoweredTableKind::PlaceholderBox, rowIndex);
+        if (assetId.IsValid())
+        {
+            const uint32_t rawEntity = static_cast<uint32_t>(entt::to_integral(entity));
+            impl->EntityToAsset.emplace(rawEntity, assetId);
+            impl->AssetToEntity.emplace(assetId, rawEntity);
+        }
+    }
+
+    impl->MeshEntities.reserve(tables.StaticMeshes.size());
+    for (int32_t rowIndex = 0; rowIndex < static_cast<int32_t>(tables.StaticMeshes.size()); ++rowIndex)
+    {
+        const LoweredStaticMeshRow& row = tables.StaticMeshes[static_cast<size_t>(rowIndex)];
+        const entt::entity entity = impl->Registry.create();
+        impl->Registry.emplace<RuntimeTransformComponent>(entity, RuntimeTransformComponent
+        {
+            .FrameLocalPosition = row.FrameLocalPosition,
+            .Rotation = row.Rotation,
+            .Visible = row.Visible,
+        });
+        impl->Registry.emplace<RuntimeStaticMeshComponent>(entity, RuntimeStaticMeshComponent
+        {
+            .MeshPath = row.MeshPath,
+            .Scale = row.Scale,
+        });
+
+        impl->MeshEntities.push_back(entity);
+
+        const vy::AssetId assetId = side_table.LookupAsset(LoweredTableKind::StaticMesh, rowIndex);
+        if (assetId.IsValid())
+        {
+            const uint32_t rawEntity = static_cast<uint32_t>(entt::to_integral(entity));
+            impl->EntityToAsset.emplace(rawEntity, assetId);
+            impl->AssetToEntity.emplace(assetId, rawEntity);
+        }
+    }
+}
+
+vy::AssetId WorldRuntimeEcs::FindAssetForEntity(uint32_t entity_id) const noexcept
+{
+    const auto found = impl->EntityToAsset.find(entity_id);
+    if (found == impl->EntityToAsset.end())
+    {
+        return vy::AssetId{};
+    }
+
+    return found->second;
+}
+
+std::optional<uint32_t> WorldRuntimeEcs::FindEntityForAsset(const vy::AssetId& asset_id) const noexcept
+{
+    const auto found = impl->AssetToEntity.find(asset_id);
+    if (found == impl->AssetToEntity.end())
+    {
+        return std::nullopt;
+    }
+
+    return found->second;
+}
+
+int32_t WorldRuntimeEcs::EntityCount() const noexcept
+{
+    return static_cast<int32_t>(impl->BoxEntities.size() + impl->MeshEntities.size());
+}
+
+int32_t WorldRuntimeEcs::BoxComponentCount() const noexcept
+{
+    return static_cast<int32_t>(impl->BoxEntities.size());
+}
+
+int32_t WorldRuntimeEcs::MeshComponentCount() const noexcept
+{
+    return static_cast<int32_t>(impl->MeshEntities.size());
+}
+
+std::optional<std::array<double, 3>> WorldRuntimeEcs::TryGetBoxPosition(uint32_t entity_id) const noexcept
+{
+    const entt::entity entity{ entity_id };
+    if (!impl->Registry.valid(entity))
+    {
+        return std::nullopt;
+    }
+
+    const RuntimeTransformComponent* transform = impl->Registry.try_get<RuntimeTransformComponent>(entity);
+    if (transform == nullptr || !impl->Registry.all_of<RuntimeBoxComponent>(entity))
+    {
+        return std::nullopt;
+    }
+
+    return transform->FrameLocalPosition;
+}
+
+bool WorldRuntimeEcs::DebugMutateFirstBoxPositionForTest(const std::array<double, 3>& new_position) noexcept
+{
+    if (impl->BoxEntities.empty())
+    {
+        return false;
+    }
+
+    RuntimeTransformComponent* transform =
+        impl->Registry.try_get<RuntimeTransformComponent>(impl->BoxEntities.front());
+    if (transform == nullptr)
+    {
+        return false;
+    }
+
+    transform->FrameLocalPosition = new_position;
+    return true;
+}
+
+uint64_t WorldRuntimeEcs::ComputeRuntimeHash() const
+{
+    blake3_hasher hasher;
+    blake3_hasher_init(&hasher);
+
+    HashDouble3(hasher, impl->FrameOriginFromRoot);
+    HashFloat4(hasher, impl->FrameRotation);
+
+    const uint64_t boxCount = static_cast<uint64_t>(impl->BoxEntities.size());
+    HashValue(hasher, boxCount);
+    for (const entt::entity entity : impl->BoxEntities)
+    {
+        const RuntimeTransformComponent& transform = impl->Registry.get<RuntimeTransformComponent>(entity);
+        const RuntimeBoxComponent& box = impl->Registry.get<RuntimeBoxComponent>(entity);
+        HashDouble3(hasher, transform.FrameLocalPosition);
+        HashFloat4(hasher, transform.Rotation);
+        const uint8_t visibleByte = transform.Visible ? 1u : 0u;
+        HashValue(hasher, visibleByte);
+        HashFloat3(hasher, box.HalfExtents);
+        HashFloat3(hasher, box.Color);
+        HashFloat3(hasher, box.Scale);
+    }
+
+    const uint64_t meshCount = static_cast<uint64_t>(impl->MeshEntities.size());
+    HashValue(hasher, meshCount);
+    for (const entt::entity entity : impl->MeshEntities)
+    {
+        const RuntimeTransformComponent& transform = impl->Registry.get<RuntimeTransformComponent>(entity);
+        const RuntimeStaticMeshComponent& mesh = impl->Registry.get<RuntimeStaticMeshComponent>(entity);
+        HashDouble3(hasher, transform.FrameLocalPosition);
+        HashFloat4(hasher, transform.Rotation);
+        const uint8_t visibleByte = transform.Visible ? 1u : 0u;
+        HashValue(hasher, visibleByte);
+        HashString(hasher, mesh.MeshPath);
+        HashFloat3(hasher, mesh.Scale);
+    }
+
+    std::array<uint8_t, BLAKE3_OUT_LEN> digest{};
+    blake3_hasher_finalize(&hasher, digest.data(), digest.size());
+
+    uint64_t result = 0u;
+    std::memcpy(&result, digest.data(), sizeof(result));
+    return result;
+}
+} // namespace world::runtime

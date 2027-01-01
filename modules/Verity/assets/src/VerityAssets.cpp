@@ -41,13 +41,6 @@ namespace
 {
     using Json = nlohmann::json;
 
-    // Pinned BLAKE3 SchemaHash literals so editing either struct without bumping SchemaVersion fails at compile time.
-    constexpr uint64_t k_SeaStateSchemaHashV1 = 13893123821588145656ull;
-    constexpr uint64_t k_PlanetDescriptorSchemaHashV1 = 5651787944111734949ull;
-    constexpr uint64_t k_WorldFrameSchemaHashV1 = foundation::reflect::SchemaHash<world::Frame>();
-    constexpr uint64_t k_WorldLevelSchemaHashV1 = foundation::reflect::SchemaHash<world::Level>();
-    constexpr uint64_t k_WorldPlacedItemSchemaHashV1 = foundation::reflect::SchemaHash<world::PlacedItem>();
-
     void AddError(std::vector<VerityDiagnostic>& diagnostics,
                   VerityCode code,
                   std::string path,
@@ -360,7 +353,7 @@ RegisterResult RegisterBuiltinAssetTypes(TypeRegistry& registry)
     seaSpec.SchemaVersion = 1;
     seaSpec.Storage = StorageKind::Leaf;
     const RegisterResult seaResult =
-        registry.Register<ocean::SeaState, k_SeaStateSchemaHashV1>(std::move(seaSpec));
+        registry.Register<ocean::SeaState>(std::move(seaSpec));
 
     if (!seaResult.Succeeded())
     {
@@ -374,7 +367,7 @@ RegisterResult RegisterBuiltinAssetTypes(TypeRegistry& registry)
     planetSpec.Storage = StorageKind::Leaf;
     planetSpec.Validator = &ValidatePlanetDescriptorHook;
     const RegisterResult planetResult =
-        registry.Register<planet::PlanetDescriptor, k_PlanetDescriptorSchemaHashV1>(std::move(planetSpec));
+        registry.Register<planet::PlanetDescriptor>(std::move(planetSpec));
 
     if (!planetResult.Succeeded())
     {
@@ -389,7 +382,7 @@ RegisterResult RegisterBuiltinAssetTypes(TypeRegistry& registry)
     frameSpec.AllowPrototype = false;
     frameSpec.Validator = &ValidateWorldFrameHook;
     const RegisterResult frameResult =
-        registry.Register<world::Frame, k_WorldFrameSchemaHashV1>(std::move(frameSpec));
+        registry.Register<world::Frame>(std::move(frameSpec));
 
     if (!frameResult.Succeeded())
     {
@@ -404,7 +397,7 @@ RegisterResult RegisterBuiltinAssetTypes(TypeRegistry& registry)
     levelSpec.AllowPrototype = false;
     levelSpec.Validator = &ValidateWorldLevelHook;
     const RegisterResult levelResult =
-        registry.Register<world::Level, k_WorldLevelSchemaHashV1>(std::move(levelSpec));
+        registry.Register<world::Level>(std::move(levelSpec));
 
     if (!levelResult.Succeeded())
     {
@@ -418,7 +411,7 @@ RegisterResult RegisterBuiltinAssetTypes(TypeRegistry& registry)
     itemSpec.Storage = StorageKind::Leaf;
     itemSpec.AllowPrototype = true;
     itemSpec.Validator = &ValidateWorldPlacedItemHook;
-    return registry.Register<world::PlacedItem, k_WorldPlacedItemSchemaHashV1>(std::move(itemSpec));
+    return registry.Register<world::PlacedItem>(std::move(itemSpec));
 }
 
 std::string ConvertLegacyGraphDocumentJsonToNoiseGraphData(std::string_view legacy_json,

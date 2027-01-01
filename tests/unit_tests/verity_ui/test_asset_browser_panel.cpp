@@ -74,10 +74,7 @@ protected:
         std::filesystem::remove_all(projectRoot);
         std::filesystem::create_directories(projectRoot / "assets");
 
-        constexpr uint64_t k_TargetHash = foundation::reflect::SchemaHash<UiTarget>();
-        constexpr uint64_t k_NodeHash = foundation::reflect::SchemaHash<UiNode>();
-
-        const vy::RegisterResult regTarget = registry.Register<UiTarget, k_TargetHash>(
+        const vy::RegisterResult regTarget = registry.Register<UiTarget>(
             vy::TypeRegistrationSpec
             {
                 .Name = "test.UiTarget",
@@ -89,7 +86,7 @@ protected:
             });
         ASSERT_TRUE(regTarget.Succeeded()) << regTarget.Message;
 
-        const vy::RegisterResult regNode = registry.Register<UiNode, k_NodeHash>(
+        const vy::RegisterResult regNode = registry.Register<UiNode>(
             vy::TypeRegistrationSpec
             {
                 .Name = "test.UiNode",
