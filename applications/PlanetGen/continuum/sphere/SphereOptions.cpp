@@ -69,6 +69,7 @@ namespace continuum::sphere
             .WaveWear = 0.0,
             .PlateDrift = 0.0,
             .SlabPull = 0.3,
+            .TrenchScrape = 0.0,
             .SurfaceDelay = 1,
             .WaveRock = 1.0,
             .Wear = 0.25,
@@ -217,6 +218,7 @@ namespace continuum::sphere
             .Value("wave-rock", out_options.WaveRock, ValueRange<double>{ 0.0, 1.0 }, "F", "How much faster waves wear weak rock than hard rock; 1 = as in nature, 0 = all rock alike.")
             .Value("plate-drift", out_options.PlateDrift, ValueRange<double>{ 0.0, 1.0 }, "F", "Share of the mantle's push that a continent takes as one stiff plate; the rest squeezes it. 0 = off.")
             .Value("slab-pull", out_options.SlabPull, ValueRange<double>{ 0.0, 1.0 }, "F", "Share of the weight of a sinking plate that pulls the arc toward the trench and opens seas behind it, 0 = off.")
+            .Value("trench-scrape", out_options.TrenchScrape, ValueRange<double>{ 0.0, 1.0 }, "F", "Share of the mud at a trench that is scraped off the sinking plate and lifts a coast range, 0 = off.")
             .Value("trait-span", out_options.TraitLog2Span, ValueRange<double>{ 0.0, 4.0 }, "log2", "How much stiffer cratons are than belts.")
             .Value("flexure-gain", out_options.FlexureGain, ValueRange<double>{ 0.0, 5.0 }, "G", "How far the plate bends under mountains.")
             .Value("dynamic-topo-scale", out_options.DynamicTopoScale, ValueRange<double>{ 0.0, 5.0 }, "S", "Swells and troughs of the mantle.")

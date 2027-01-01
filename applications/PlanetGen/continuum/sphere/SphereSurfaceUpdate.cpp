@@ -246,6 +246,13 @@ void SurfaceUpdate::updateMud(const SurfaceMoment& moment)
     SolveMud(mesh, surface, MakeMudLaw(mesh, options, moment.StepMy, rain.At(0u)), mud);
     host.Pending.MudShare = mud.RoomShare;
     host.Pending.SeaState[2] = mud.LargestShare;
+
+    if (HasSeaMud(options))
+    {
+        const std::span<const uint32_t> receiver = HasRivers(options) ? rivers.Receiver : Map.Flood.Receiver;
+        SolveSeaMud(mesh, Map.Flood, receiver, mud.CellShedKm, moment.StepMy, seaMud);
+        host.Pending.SeaMudSource = seaMud.SourceKmPerMy;
+    }
 }
 
 void SurfaceUpdate::updateRifts(const SurfaceMoment& moment)

@@ -149,6 +149,12 @@ namespace continuum::sphere
     constexpr double k_DenudeMarginShare = 0.5;
     constexpr double k_DenudeTrenchShare = 0.3;
     constexpr double k_DenudeBasinShare = 0.2;
+    // Mud spreads this far over the sea floor from a mouth (one standard deviation): large fans are 1000 km and more across
+    constexpr double k_MudFanKm = 300.0;
+    // A sea floor with less than this share of the planet, and land all round it, is a closed sea
+    constexpr double k_ClosedSeaShare = 0.005;
+    // Mean friction of a plate that sinks with sediment on it: 7 to 15 MPa (Lamb 2006)
+    constexpr double k_TrenchFrictionPa = 15.0e6;
     static_assert(k_DenudeMarginShare + k_DenudeTrenchShare + k_DenudeBasinShare == 1.0);
     // Deposits on the margin stop this far below the sea, and the wear stops this far above it (against speckled coasts)
     constexpr double k_DenudeShelfKm = 0.15;
@@ -326,6 +332,8 @@ namespace continuum::sphere
     constexpr loom::ResourceKey<loom::Buffer> PlateTurnKey{ "Sphere.PlateTurn" };
     constexpr loom::ResourceKey<loom::Buffer> WaveWearKey{ "Sphere.WaveWear" };
     constexpr loom::ResourceKey<loom::Buffer> MudShareKey{ "Sphere.MudShare" };
+    constexpr loom::ResourceKey<loom::Buffer> SeaMudSourceKey{ "Sphere.SeaMudSource" };
+    constexpr loom::ResourceKey<loom::Buffer> SeaMudKey{ "Sphere.SeaMud" };
     constexpr loom::ResourceKey<loom::Buffer> RainKey{ "Sphere.Rain" };
     constexpr loom::ResourceKey<loom::Buffer> TerraneSeedKey{ "Sphere.TerraneSeed" };
     constexpr loom::ResourceKey<loom::Buffer> ConnectedOceanKey{ "Sphere.ConnectedOcean" };
@@ -379,6 +387,7 @@ namespace continuum::sphere
     constexpr loom::ResourceKey<loom::Buffer> BasinFillScratchKey{ "Sphere.BasinFillScratch" };
     constexpr loom::ResourceKey<loom::Buffer> OceanStateScratchKey{ "Sphere.OceanStateScratch" };
     constexpr loom::ResourceKey<loom::Buffer> SlabNextKey{ "Sphere.SlabNext" };
+    constexpr loom::ResourceKey<loom::Buffer> SeaMudNextKey{ "Sphere.SeaMudNext" };
     // the forearc dilation's two outputs; OceanStateScratch keeps OceanStepCS's undilated margin flag
     constexpr loom::ResourceKey<loom::Buffer> OceanStateDilateAKey{ "Sphere.OceanStateDilateA" };
     constexpr loom::ResourceKey<loom::Buffer> OceanStateDilateBKey{ "Sphere.OceanStateDilateB" };
@@ -455,6 +464,8 @@ namespace continuum::sphere
     constexpr loom::PassKey OceanStepPassKey{ "Sphere.OceanStep" };
     constexpr loom::PassKey SlabStepPassKey{ "Sphere.SlabStep" };
     constexpr loom::PassKey SlabCommitPassKey{ "Sphere.SlabCommit" };
+    constexpr loom::PassKey SeaMudStepPassKey{ "Sphere.SeaMudStep" };
+    constexpr loom::PassKey SeaMudCommitPassKey{ "Sphere.SeaMudCommit" };
     constexpr loom::PassKey ForearcDilatePassKey{ "Sphere.ForearcDilate" };
     constexpr loom::PassKey ArcDepositPassKey{ "Sphere.ArcDeposit" };
     constexpr loom::PassKey ArcBudgetFinishPassKey{ "Sphere.ArcBudgetFinish" };

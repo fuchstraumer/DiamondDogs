@@ -37,6 +37,8 @@ add_library(planet_continuum_start STATIC
     "continuum/sphere/SphereMesh.cpp"
     "continuum/sphere/SphereMud.cpp"
     "continuum/sphere/SphereMud.hpp"
+    "continuum/sphere/SphereSeaMud.cpp"
+    "continuum/sphere/SphereSeaMud.hpp"
     "continuum/sphere/SphereRivers.cpp"
     "continuum/sphere/SphereRivers.hpp"
     "continuum/sphere/SphereVolcanoes.cpp"

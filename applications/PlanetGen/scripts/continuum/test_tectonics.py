@@ -1,4 +1,4 @@
-"""Physics tests (C1 to C36) for PlanetContinuumSphere: mass, water, a rigid turn, the assembly of the solver's matrix, wear, strain, shelf rock, uplift, the ages of land, saved frames, terranes, checkpoints, a new order, desert time, the flow of the lower crust, the shape of lava piles, the weight and strength of rock, sinking roots, the rock of sediment, the places of hotspot lava, waves, sinking plates, ridges, trenches on dry land and on shelves, mud beside a low sea, mud that stays at home, cracks that soften only their own crust, rain, and energy: the sheet makes none, a turn costs none, weight gives back no more than it had. And no number that is not one.
+"""Physics tests (C1 to C37) for PlanetContinuumSphere: mass, water, a rigid turn, the assembly of the solver's matrix, wear, strain, shelf rock, uplift, the ages of land, saved frames, terranes, checkpoints, a new order, desert time, the flow of the lower crust, the shape of lava piles, the weight and strength of rock, sinking roots, the rock of sediment, the places of hotspot lava, waves, sinking plates, ridges, trenches on dry land and on shelves, mud beside a low sea, mud that stays at home, cracks that soften only their own crust, rain, and energy: the sheet makes none, a turn costs none, weight gives back no more than it had. And no number that is not one.
 
 Each test makes its own small runs and compares them with an exact answer or a second derivation. Prints a table, and exits 0 if every
 test passes or 1 otherwise. Names on the command line select tests: test_tectonics.py c1 c3
@@ -1206,6 +1206,52 @@ def test_c36_a_crack_softens_its_own_crust() -> TestResult:
     )
 
 
+def test_c37_trench_mud_lifts_the_coast() -> TestResult:
+    # Rivers bring mud to the sea floor, the floor carries it to the trenches, and there it comes back up under the coast, more at some
+    # coasts than at others. It is mud that went down before, so no more than all of it, and the books close. Without wear there is no
+    # mud, and the planet stays the same.
+    from scipy.spatial import cKDTree
+
+    t0 = time.perf_counter()
+    earthlike = REPO_ROOT / "applications" / "PlanetGen" / "descriptor" / "worlds" / "earthlike.json"
+    radius_km = 6371.0
+
+    def run(name: str, scrape: float, extra: list[str]) -> tuple[dict[str, np.ndarray], dict]:
+        for old in (OUT_ROOT / name).glob("*.ckpt"):
+            old.unlink()
+
+        out_dir = run_planet(name, [f"--planet={earthlike.as_posix()}", "--seed=7177", "--order=6", "--span-my=20", "--capture-every-my=20", "--checkpoint-every-my=20",
+                                    f"--trench-scrape={scrape}", *extra])
+        return load_channels(out_dir), json.loads((out_dir / "summary.json").read_text(encoding="utf-8"))
+
+    dry = ["--wear=0", "--river-wear=0", "--river-valleys=0", "--wave-wear=0"]
+    (plain, plain_sum), (scraped, scraped_sum) = run("c37_off", 0.0, []), run("c37_on", 1.0, [])
+    (still, _), (also_still, _) = run("c37_dry_off", 0.0, dry), run("c37_dry_on", 1.0, dry)
+
+    place = cell_places(6)
+    thick = plain["T"][-1]
+    near = nearest_four(place)
+    edge = (thick > 20.0) & (thick[near] < 20.0).any(axis=1)
+    from_coast_km = cKDTree(place[edge]).query(place)[0] * radius_km
+    gained = np.maximum(scraped["T"][-1] - thick, 0.0)
+    gained[thick <= 20.0] = 0.0
+    middle_km = float((gained * from_coast_km).sum() / gained.sum())
+    # speed, distance from the coast, distance of the volcanoes, mud per My and length of trench
+    trench = load_block(next((OUT_ROOT / "c37_on").glob("*.ckpt")), "Sphere.ArcB").reshape(-1, 4)
+    taken = np.sort(trench[(trench[:, 0] > 0.0) & (trench[:, 1] < 75.0), 3])
+    top_share = float(taken[-(len(taken) // 10):].sum() / max(taken.sum(), 1e-9))
+    back = (plain_sum["subducted_vol_km3"] - scraped_sum["subducted_vol_km3"]) / scraped_sum["denuded_lost_vol_km3"]
+    ledger = scraped_sum["ledger_rel_err"]
+    same = all(np.array_equal(still[name], also_still[name], equal_nan=True) for name in ("T", "elevation", "mafic"))
+    return TestResult(
+        name="C37 Trench mud lifts the coast",
+        passed=0.02 <= back <= 1.0 and middle_km <= 300.0 and top_share >= 0.3 and ledger <= 1e-6 and same,
+        measured=f"{back:.0%} of the lost mud comes back, {middle_km:.0f} km from the edge, {top_share:.0%} of it goes to a tenth of the trenches, books to {ledger:.1e}, without mud {'the same planet' if same else 'ANOTHER planet'}",
+        target="2 to 100 %, <= 300 km, >= 30 %, <= 1e-6, the same",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
 def nested_places(order: int) -> tuple[np.ndarray, np.ndarray]:
     # column and row in its face of each cell, from the bits of the nested number
     cell = np.arange(1 << (2 * order))
@@ -1248,7 +1294,7 @@ def main() -> int:
              test_c25_sinking_plates_pull_their_trench,
              test_c26_ridges_make_floor_at_a_steady_rate, test_c27_dry_land_has_no_trench, test_c28_a_low_sea_keeps_its_mud, test_c29_slopes_wear_with_the_rain,
              test_c30_the_sheet_makes_no_energy, test_c31_a_turn_costs_no_energy, test_c32_weight_makes_no_energy, test_c33_every_number_is_finite, test_c34_mud_stays_at_home, test_c35_a_shelf_has_no_trench,
-             test_c36_a_crack_softens_its_own_crust]
+             test_c36_a_crack_softens_its_own_crust, test_c37_trench_mud_lifts_the_coast]
     wanted = sys.argv[1:]
 
     if wanted:

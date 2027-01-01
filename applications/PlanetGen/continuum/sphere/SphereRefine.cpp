@@ -75,6 +75,8 @@ namespace
         { VolcanoLavaKey.Name, SplitRule::CopyToChildren },
         { WaveWearKey.Name, SplitRule::CopyToChildren },
         { MudShareKey.Name, SplitRule::CopyToChildren },
+        { SeaMudSourceKey.Name, SplitRule::CopyToChildren },
+        { SeaMudKey.Name, SplitRule::CopyToChildren },
         { PlateTurnKey.Name, SplitRule::Keep },
         // its order is not that of the mesh
         { RainKey.Name, SplitRule::Keep },
@@ -107,6 +109,7 @@ namespace
         { "Pending.VolcanoLava", SplitRule::CopyToChildren },
         { "Pending.WaveWear", SplitRule::CopyToChildren },
         { "Pending.MudShare", SplitRule::CopyToChildren },
+        { "Pending.SeaMudSource", SplitRule::CopyToChildren },
         { "Pending.PlateTurn", SplitRule::Keep },
         { "Pending.Rain", SplitRule::Keep },
         { "Pending.BasinTarget", SplitRule::CopyToChildren },

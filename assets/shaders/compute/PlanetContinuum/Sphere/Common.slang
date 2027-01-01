@@ -129,8 +129,14 @@ static const float k_OceanBlendKm = 20.0f;
 // OceanState.y is the trench depth on sea floor and a flag on land, below zero so that land that thins has no trench.
 static const float k_ForearcFlag = -1.0f;
 static const float k_ArcNoDistKm = 1.0e9f;
+// Half-width of the coast range, as a share of its distance from the trench, and at least this many cells
+static const float k_ScrapeWidthShare = 0.33f;
+static const float k_ScrapeLeastCells = 0.6f;
+// Share of its greatest height over which the coast range stops to grow
+static const float k_ScrapeFade = 0.25f;
 
-// Evaluates effective volcanic arc strength from propagated (seedStrength, marginDistKm, localPeakKm, 0).
+// Evaluates effective volcanic arc strength from propagated (seedStrength, marginDistKm, localPeakKm, km^2 of mud per My and
+// length of trench).
 // The slab geometry shapes the propagated subduction signal into a Gaussian band centered at the
 // ocean-age-driven localPeakKm = slabDepthKm / tan(localDipRad) with half-width ArcBandWidthKm.
 internal float EvaluateArcStrength(float4 arcState)
@@ -187,6 +193,28 @@ internal float ArcGrowthAt(uint cell, float thickKm)
 {
     const float even = ArcGrowthKmPerMy(EvaluateArcStrength(ArcIn[cell]), thickKm);
     return (Uniforms.ArcGroups > 0.0f) ? lerp(even, VolcanoLavaIn[cell].x, Uniforms.ArcGroups) : even;
+}
+
+// Mud scraped off the sinking plate (km/My). It sticks where the plate passes the foot of crust of normal thickness, between the
+// trench and the volcanoes. Its weight slides back down the plate, so it stops at the height that the friction of the plate holds up:
+// friction / (crust density * gravity * sine of the dip).
+internal float ScrapeGrowthAt(uint cell, float thickKm)
+{
+    const float4 arcState = ArcIn[cell];
+
+    if (Uniforms.TrenchScrape <= 0.0f || arcState.y >= k_ArcNoDistKm * 0.5f || arcState.w <= 0.0f || arcState.z <= 0.0f)
+    {
+        return 0.0f;
+    }
+
+    const float footKm = arcState.z * (Uniforms.T0Km / Uniforms.ArcSlabDepthKm);
+    const float widthKm = max(k_ScrapeWidthShare * footKm, k_ScrapeLeastCells * Uniforms.DxKm);
+    const float delta = (arcState.y - footKm) / widthKm;
+    const float perKm = exp(-0.5f * delta * delta) / (widthKm * sqrt(2.0f * k_Pi));
+    const float sineOfDip = Uniforms.ArcSlabDepthKm / length(float2(Uniforms.ArcSlabDepthKm, arcState.z));
+    const float aboveSeaKm = ((thickKm - Uniforms.T0Km) * Uniforms.CrustBuoyancy) - SeaStateIn[0].x;
+    const float room = saturate((1.0f - (aboveSeaKm * sineOfDip / Uniforms.ScrapeStandKm)) / k_ScrapeFade);
+    return Uniforms.TrenchScrape * arcState.w * perKm * room;
 }
 
 internal bool IsForearc(float oceanStateY)

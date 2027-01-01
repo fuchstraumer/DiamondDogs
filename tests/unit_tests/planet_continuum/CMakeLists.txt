@@ -12,6 +12,7 @@ set(PLANET_CONTINUUM_TEST_SOURCES
     test_plate_drift.cpp
     test_rain.cpp
     test_rivers.cpp
+    test_sea_mud.cpp
     test_timeline.cpp
     test_volcanoes.cpp
     test_waves.cpp

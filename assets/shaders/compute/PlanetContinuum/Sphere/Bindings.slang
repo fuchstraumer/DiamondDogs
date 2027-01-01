@@ -121,6 +121,10 @@ struct SphereUniforms
     float PlateDrift;
     // cell >> RainShift is the entry of RainIn.
     uint RainShift;
+    // Share of the mud at a trench that is scraped off the plate and sticks under the coast (ScrapeGrowthAt); 0 = off.
+    float TrenchScrape;
+    // Height (km) that the friction of a plate could hold up if it sank straight down: friction / (crust density * gravity).
+    float ScrapeStandKm;
 };
 
 // Exact 48-byte std430 layout (float4 first -> 0 padding bytes)
@@ -302,6 +306,19 @@ StructuredBuffer<float> WaveWearIn;
 // with the basin targets.
 [ls_resource_tags("SameAs:MudShare")]
 StructuredBuffer<float> MudShareIn;
+
+// Mud that the rivers bring to this cell of sea floor (km per My), below zero in a closed sea. The CPU writes it with the basin targets.
+[ls_resource_tags("SameAs:SeaMudSource")]
+StructuredBuffer<float> SeaMudSourceIn;
+// Mud that rides on the sea floor (km)
+[ls_resource_tags("SameAs:SeaMud")]
+StructuredBuffer<float> SeaMudIn;
+[ls_resource_tags("Access:WriteOnly SameAs:SeaMud")]
+RWStructuredBuffer<float> SeaMudOut;
+[ls_resource_tags("SameAs:SeaMudNext")]
+StructuredBuffer<float> SeaMudNextIn;
+[ls_resource_tags("Access:WriteOnly SameAs:SeaMudNext")]
+RWStructuredBuffer<float> SeaMudNextOut;
 
 // Lava of the separate volcanoes. x = arc crust (km/My), y = hotspot crust (km/My), z = height of the cone over what its rock can carry,
 // w = hotspot index + 1. The CPU writes it with the basin targets; 0 without --arc-groups and --hotspot-groups.

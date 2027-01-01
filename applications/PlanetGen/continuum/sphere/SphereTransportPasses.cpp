@@ -216,6 +216,7 @@ namespace continuum::sphere::detail
             pass.BindFrameStart("OceanStateIn", OceanStateKey);
             pass.BindFrameStart("OceanElevIn", OceanElevKey);
             pass.BindFrameStart("FlexureOffsetIn", FlexureOffsetKey);
+            pass.BindFrameStart("SeaMudIn", SeaMudKey);
             pass.Bind("ArcOut", initialArcKey, loom::AccessModifier::WriteOnly);
             pass.DispatchThreads(cfg.CellCount, 1, 1);
         });
@@ -235,6 +236,20 @@ namespace continuum::sphere::detail
             });
 
             AddSphereDispatch(seq, SlabCommitPassKey, "SlabCommitCS", sc::SlabCommitCS::Bindings, cfg.CellCount);
+        }
+
+        if (cfg.SeaMud)
+        {
+            seq.AddDispatch(SeaMudStepPassKey, k_Trigger, k_Queue, [&](loom::DispatchBuilder& pass)
+            {
+                pass.Shader("ContinuumSphere", "SeaMudStepCS");
+                pass.BindByName(sc::SeaMudStepCS::Bindings);
+                pass.Bind("VelIn", VelKey);
+                pass.BindFrameStart("SeaMudIn", SeaMudKey);
+                pass.DispatchThreads(cfg.CellCount, 1, 1);
+            });
+
+            AddSphereDispatch(seq, SeaMudCommitPassKey, "SeaMudCommitCS", sc::SeaMudCommitCS::Bindings, cfg.CellCount);
         }
 
         // Dilate forearc band to physical ~60 km width (min 1 cell) so o7 and o8 agree. Pass i writes
@@ -302,6 +317,7 @@ namespace continuum::sphere::detail
             pass.Shader("ContinuumSphere", "ForearcSinkCS");
             pass.BindByName(sc::ForearcSinkCS::Bindings);
             pass.Bind("OceanStateIn", oceanSrc);
+            pass.Bind("ArcIn", arcSrc);
             pass.DispatchThreads(cfg.CellCount, 1, 1);
         });
 

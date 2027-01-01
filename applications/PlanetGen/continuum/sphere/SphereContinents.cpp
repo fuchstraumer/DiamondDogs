@@ -35,6 +35,11 @@ namespace
     constexpr double k_TerraneWarpFreq = 6.0;
     constexpr double k_TerraneWarpAmp = 0.25;
     constexpr size_t k_MaxTerraneBlocks = 1024u;
+    // Outline of an ocean plateau: a stretched patch, its border bent in waves of about 500 km, up to 200 km to a side
+    constexpr double k_PlateauWarpFreq = 12.0;
+    constexpr double k_PlateauWarpAmp = 0.1;
+    constexpr double k_PlateauMostStretch = 3.5;
+    constexpr double k_PlateauReachKm = 1200.0;
     // Pieces of crust that are one terrane: a belt between two cratons, or a plateau in the ocean
     constexpr uint32_t k_BeltPiece = k_WholePieceBit;
     constexpr uint32_t k_PlateauPiece = k_WholePieceBit | 0x40000000u;
@@ -90,6 +95,7 @@ namespace
                       int32_t terrane_count,
                       std::span<uint32_t> out_piece,
                       SphereSceneData& scene);
+    Double3 TangentAt(const Double3& dir, double angle) noexcept;
     std::vector<Double3> PlaceTerranes(const SphereMeshData& mesh,
                                        std::span<const uint32_t> deep_ocean,
                                        size_t wanted,
@@ -751,6 +757,12 @@ namespace
         {
             const double peakKm = 27.0 + (7.0 * SeedUniform(rng));
             const double radiusKm = 320.0 + (180.0 * SeedUniform(rng));
+            const double stretch = std::pow(k_PlateauMostStretch, SeedUniform(rng));
+            const Double3 along = TangentAt(centers[k], 2.0 * std::numbers::pi * SeedUniform(rng));
+            const Double3 across = centers[k].Cross(along);
+            // The stretch keeps the area
+            const double halfLengthKm = radiusKm * std::sqrt(stretch);
+            const double halfWidthKm = radiusKm / std::sqrt(stretch);
             const uint32_t shapeSeed = noise_seed + 1500u + (static_cast<uint32_t>(k) * 37u);
 
             for (size_t i = 0; i < mesh.CellDirs.size(); ++i)
@@ -761,15 +773,15 @@ namespace
                 }
 
                 const Double3 r = mesh.CellDirs[i];
-                const double distanceKm = GeodesicKm(r, centers[k], mesh.RadiusKm);
 
-                if (distanceKm >= radiusKm * 1.35)
+                if (GeodesicKm(r, centers[k], mesh.RadiusKm) >= k_PlateauReachKm)
                 {
                     continue;
                 }
 
-                const double warp = 0.82 + (0.36 * Fbm3D(r * 12.0, shapeSeed, 2));
-                const double u = (distanceKm * warp) / radiusKm;
+                const Double3 bent = WarpDirection(r, shapeSeed, k_PlateauWarpFreq, k_PlateauWarpAmp);
+                const double u = std::hypot(bent.Dot(along) * mesh.RadiusKm / halfLengthKm,
+                                            bent.Dot(across) * mesh.RadiusKm / halfWidthKm);
 
                 if (u >= 1.05)
                 {
@@ -790,6 +802,13 @@ namespace
                 }
             }
         }
+    }
+
+    Double3 TangentAt(const Double3& dir, double angle) noexcept
+    {
+        const Double3 pole = (std::abs(dir.z) < 0.9) ? Double3{ 0.0, 0.0, 1.0 } : Double3{ 1.0, 0.0, 0.0 };
+        const Double3 east = NormalizedOrPole(pole.Cross(dir));
+        return (east * std::cos(angle)) + (dir.Cross(east) * std::sin(angle));
     }
 
     // Random deep ocean cells, 950 km apart, or 600 km when that does not find enough of them

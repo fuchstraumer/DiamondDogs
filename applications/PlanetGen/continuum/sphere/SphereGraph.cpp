@@ -12,6 +12,7 @@
 #include "SpherePlateDrift.hpp"
 #include "SphereRain.hpp"
 #include "SphereScene.hpp"
+#include "SphereSeaMud.hpp"
 #include "SphereTypes.hpp"
 #include <algorithm>
 #include <array>
@@ -40,11 +41,11 @@ namespace continuum::sphere
             using BufferKey = loom::ResourceKey<loom::Buffer>;
             graph.Import(loom::BufferImportDeclaration{ .Key = ParamsKey, .ByteSize = static_cast<int64_t>(sizeof(UniformsHost)) });
 
-            const auto f1SizedKeys = std::array<BufferKey, 19>
+            const auto f1SizedKeys = std::array<BufferKey, 21>
             {
                 LipKey, ThicknessKey, VolcKey, TraitKey, DamageKey, CrustHeatKey, MaficKey, BasinFillKey, LipDepositKey, BasinTargetKey,
                 ConnectedOceanKey, FlexureOffsetKey, DynamicTopoKey, EdotKey, OceanElevKey, TerraneSeedKey, RiverWearKey,
-                WaveWearKey, MudShareKey
+                WaveWearKey, MudShareKey, SeaMudSourceKey, SeaMudKey
             };
             DeclareSameSizedPersistentBuffers(graph, f1SizedKeys, sizes.CellF1);
 
@@ -146,6 +147,11 @@ namespace continuum::sphere
             if (cfg.SlabPull)
             {
                 DeclarePerFrameBuffer(graph, SlabNextKey, sizes.CellF4);
+            }
+
+            if (cfg.SeaMud)
+            {
+                DeclarePerFrameBuffer(graph, SeaMudNextKey, sizes.CellF1);
             }
 
             DeclarePerFrameBuffer(graph, ArcAKey, sizes.CellF4);
@@ -341,6 +347,7 @@ namespace continuum::sphere
             .ArcPropPasses = arcPropPasses,
             .Denude = options.Wear > 0.0,
             .SlabPull = options.SlabPull > 0.0,
+            .SeaMud = HasSeaMud(options),
             .FlexureSweeps = flexureSweeps,
             .PartialCount = partialCount,
             .MarkerTileCount = markerTileCount,

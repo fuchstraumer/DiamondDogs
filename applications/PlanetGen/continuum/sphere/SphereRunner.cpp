@@ -27,6 +27,7 @@
 #include "SphereRifts.hpp"
 #include "SphereFlood.hpp"
 #include "SphereRivers.hpp"
+#include "SphereSeaMud.hpp"
 #include "SphereVolcanoes.hpp"
 #include "SphereWaves.hpp"
 #include "Device.hpp"
@@ -221,6 +222,17 @@ namespace
             listAsState(MudShareKey, atStart.size(), out_handle);
             return made;
         };
+        // A checkpoint from before the sea floor carried mud starts without it.
+        const auto createSeaMud = [&](const auto& create, const BufferKey& key, GraphicsResource& out_handle)
+        {
+            const std::span<const std::byte> none = std::as_bytes(std::span{ zeroCells });
+            const bool isSaved = checkpoint != nullptr && checkpoint->Block(key.Name).has_value();
+            const StartBytes bytes = isSaved ? saved(key, none.size()) : StartBytes{ none };
+            const bool made = bytes.has_value()
+                && create(resources, graph, key, *bytes, key.Name, out_handle);
+            listAsState(key, none.size(), out_handle);
+            return made;
+        };
         const auto createPlateTurn = [&](GraphicsResource& out_handle)
         {
             const std::vector<float> noTurns(k_PlateTurnCells * 4u, 0.0f);
@@ -301,6 +313,8 @@ namespace
             createVolcanoState(VolcanoLavaKey, &CreateAndSupplyHostWriteBufferBytes, bufs.VolcanoLava) &&
             createWaveWear(bufs.WaveWear) &&
             createMudShare(bufs.MudShare) &&
+            createSeaMud(&CreateAndSupplyHostWriteBufferBytes, SeaMudSourceKey, bufs.SeaMudSource) &&
+            createSeaMud(&CreateAndSupplyBufferBytes, SeaMudKey, bufs.SeaMud) &&
             createPlateTurn(bufs.PlateTurn) &&
             createRain(bufs.Rain) &&
             createVolcanoState(ArcBKey, &CreateAndSupplyBufferBytes, bufs.Arc) &&
@@ -1771,6 +1785,7 @@ namespace
             json += std::format("  \"rain_from_sea\": {:.3f},\n", options.RainFromSea);
             json += std::format("  \"plate_drift\": {:.3f},\n", options.PlateDrift);
             json += std::format("  \"slab_pull\": {:.3f},\n", options.SlabPull);
+            json += std::format("  \"trench_scrape\": {:.3f},\n", options.TrenchScrape);
             json += std::format("  \"surface_delay\": {},\n", options.SurfaceDelay);
             json += std::format("  \"wave_rock\": {:.3f},\n", options.WaveRock);
             json += std::format("  \"river_closed_depth_km\": {:.3f},\n", options.RiverClosedDepthKm);
@@ -1917,6 +1932,8 @@ namespace
         WaitAndDestroy(resources, bufs.PlateTurn);
         WaitAndDestroy(resources, bufs.WaveWear);
         WaitAndDestroy(resources, bufs.MudShare);
+        WaitAndDestroy(resources, bufs.SeaMudSource);
+        WaitAndDestroy(resources, bufs.SeaMud);
         WaitAndDestroy(resources, bufs.Rain);
         WaitAndDestroy(resources, bufs.Arc);
         WaitAndDestroy(resources, bufs.TerraneSeed);
@@ -1994,6 +2011,7 @@ namespace
             || !upload(true, bufs.SeaState, result.SeaState)
             || !upload(true, bufs.BasinTarget, result.BasinTarget)
             || !upload(true, bufs.MudShare, result.MudShare)
+            || !upload(HasSeaMud(options), bufs.SeaMudSource, result.SeaMudSource)
             || !upload(HasRivers(options), bufs.RiverWear, result.RiverWear))
         {
             return false;

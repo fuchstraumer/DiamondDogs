@@ -184,6 +184,7 @@ namespace continuum::sphere
         double WaveWear;                        // wear of coasts by waves, 0 = off
         double PlateDrift;                      // share of the mantle's push that a continent takes as one plate, 0 = off
         double SlabPull;                        // share of the weight of a sinking plate that pulls the arc, 0 = off
+        double TrenchScrape;                    // share of the mud at a trench that lifts the coast, 0 = off
         int32_t SurfaceDelay;                   // slow updates between a surface and its effect on the crust, 0 or 1
         double WaveRock;                        // waves wear weak rock faster: 0 = all rock alike, 1 = as in nature
         double Wear;                            // strength of the wear of land, 1 = our erosion program
@@ -285,6 +286,7 @@ namespace continuum::sphere
         int32_t ArcPropPasses;
         bool Denude;
         bool SlabPull;
+        bool SeaMud;
         int32_t FlexureSweeps;
         int32_t PartialCount;
         int32_t MarkerTileCount;
@@ -366,6 +368,8 @@ namespace continuum::sphere
         GraphicsResource PlateTurn;
         GraphicsResource WaveWear;
         GraphicsResource MudShare;
+        GraphicsResource SeaMudSource;
+        GraphicsResource SeaMud;
         GraphicsResource Rain;
         GraphicsResource Arc;
         GraphicsResource TerraneSeed;

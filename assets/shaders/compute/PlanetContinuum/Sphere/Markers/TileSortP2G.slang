@@ -464,7 +464,8 @@ void MarkerTileSortAndP2GCS(uint3 groupId : SV_GroupID,
         const float arcGrowth = (tSelf > k_OceanMarginKm && !IsForearc(OceanStateIn[cell].y))
             ? ArcGrowthAt(cell, tSelf)
             : 0.0f;
-        const float upliftNow = Uniforms.CrustBuoyancy * (arcGrowth - (tSelf * divV));
+        const float scrapeGrowth = (tSelf > k_OceanMarginKm) ? ScrapeGrowthAt(cell, tSelf) : 0.0f;
+        const float upliftNow = Uniforms.CrustBuoyancy * (arcGrowth + scrapeGrowth - (tSelf * divV));
         const float upliftKept = exp(-Uniforms.DtMy / k_UpliftMemoryMy);
         const uint stampNow = TimeStamp(timeMidMy);
         const float strainRate = EdotIn[cell];

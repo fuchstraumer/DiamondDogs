@@ -247,6 +247,8 @@ UniformsHost MakeUniforms(const SphereMeshData& mesh,
     // both faces of the plate drag
     const double fallKmPerMy = 0.5 * slabSpeedKmPerMy * std::sqrt(k_InitialSeaFloorAgeMy);
     u.SlabPull = static_cast<float>(options.SlabPull);
+    u.TrenchScrape = static_cast<float>(options.TrenchScrape);
+    u.ScrapeStandKm = static_cast<float>(k_TrenchFrictionPa / (world.CrustDensityKgPerM3 * world.GravityMPerS2) * 1.0e-3);
     u.PlateDrift = static_cast<float>(HasPlateDrift(options) ? options.PlateDrift : 0.0);
     u.RainShift = RainShift(mesh.Order, k_RainOrder);
     u.SlabSpeedKmPerMy = static_cast<float>(slabSpeedKmPerMy);

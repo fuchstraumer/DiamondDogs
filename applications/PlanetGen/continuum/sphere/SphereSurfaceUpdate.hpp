@@ -4,6 +4,7 @@
 
 #include "SphereFlood.hpp"
 #include "SphereMud.hpp"
+#include "SphereSeaMud.hpp"
 #include "SpherePlateDrift.hpp"
 #include "SphereRain.hpp"
 #include "SphereRivers.hpp"
@@ -104,6 +105,7 @@ private:
     RainField rain;
     RiverMap rivers;
     MudMap mud;
+    SeaMudMap seaMud;
     std::vector<float> terraneIds;
     std::vector<float> lowShare;
     PlateDriftGrid plateGrid;
