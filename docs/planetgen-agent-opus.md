@@ -39,6 +39,12 @@ Wear (step 3) is done: mud settles beside a low sea, also where the shore is thi
   - Dry end, known: 0.2 oceans keep 31 % continent above the sea and lose 23 % of the crust (order 7: 25), 0.1 oceans 26 % and 26 %. Under 0.1 not measured with the fixes; 0.05 had a failed solve (step 6b list).
   - Wet end: not measured. Land also sets the water (0.85 / 0.7 / 0.5), so the two controls must share it: settle how they combine first.
   - Dry planets get high mountains (highest 9 km at 0.2 oceans, 10 at 0.1, order 6 and 7) and dry mid-ocean ridges as smooth ovals. The look of bare sea floor belongs to the sea floor pass.
+- **Ends measured (2026-12-31, no code), waits for her OK.** `tools/dryness.py`, 45 runs, no failed solve, pictures `runs/controls/sheet_dryness_plan.png`, `dry_ends.png` (2 to 0.05 oceans), `dry_land.png` (with Land 0 and 1).
+  - Pick: Dryness 0 / 0.5 / 1 = water times 2 / 1 / 1/7, straight in the logarithm (1.4 / 0.7 / 0.1 oceans). Land keeps its own water, the two multiply.
+  - Continent above the sea 12 / 35 / 26 %, planet under water 88 / 65 / 30 %, crust lost -2 / 6 / 26 %, highest 4.6 / 6.1 / 9.8 km. Land 0 with factor 2: 5 % land; Land 1 with 1/7: 54 %, highest 13.1 km.
+  - Past the ends: 2 oceans leave 4 % land; 0.05 oceans: mean land 3.4 km, highest 11.2 km.
+- **Dryness built (2026-12-31, her yes):** `SphereControls.cpp` (`k_WaterFactorLog2`), descriptor, Verity schema 3 with migration. `bin/dry1` = the tree, 65 unit tests, 29/29, Verity 111, descriptor 20, climate 43, erosion 39; old recipes and the middle keep their bits. Order 7: `tools/dryness_o7.py`, 0 to 0.75 clean, 1 stops on 1 of 3 seeds (3 of 9 with the Land corners). Sheet at order 7 and HISTORY card wait for the solver.
+- **Solver root (2026-12-31):** she asked to fix the root and not the symptom. Measured, see `planetgen-solver-diagnosis.md`, top: a symmetric finite element matrix cures every failed solve in the replay. Waits for her yes. All planets change; `keep/7177` keeps its own program.
 - **Her wish for later:** after the lock, the first climate work fills `RainField` (`SphereRain.hpp`) at a coarser order. A coarse grid needs smoothing at its cell borders. No time of the GPU climate is on record; measure it.
 - **Try limits are loose** (her word): they stop work on what does not respond, not on what does.
 - **Git:** she staged the first mud fix; the wider mud and the rain are unstaged. Nothing committed by Opus.

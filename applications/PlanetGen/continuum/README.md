@@ -31,6 +31,7 @@ Most planets need only the `Controls` of the planet file and a seed ([`descripto
 | | `--hotspot-frequency` | 0.5 | 1 | 2 |
 | | `--lip-scale` | 0 | 1 | 2.5 |
 | | `--arc-rate` | 0.5 | 0.85 | 1.5 |
+| `Dryness` | times the water of `Land` (even steps in its logarithm) | 2 | 1 | 1/7 |
 
 With one seed, the large continents keep their places from 0 to 1. The number of floods (`--drive-lips`) is not a control, because it uses up the random numbers of the mantle and deals a new map.
 

@@ -117,6 +117,7 @@ struct PlanetControls
     std::optional<double> Relief;
     std::optional<double> Patchwork;
     std::optional<double> Volcanoes;
+    std::optional<double> Dryness;
 
     bool operator==(const PlanetControls&) const = default;
 };

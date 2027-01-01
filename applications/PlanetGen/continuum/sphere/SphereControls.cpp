@@ -23,6 +23,9 @@ namespace continuum::sphere
         constexpr SettingSpan k_ContinentShare{ .Low = 0.28, .Middle = 0.46, .High = 0.74 };
         constexpr SettingSpan k_WaterOceans{ .Low = 0.85, .Middle = 0.7, .High = 0.5 };
 
+        // Dryness multiplies the water of Land: twice as much, the same, a seventh
+        constexpr SettingSpan k_WaterFactorLog2{ .Low = 1.0, .Middle = 0.0, .High = -2.8 };
+
         // 1 is wear as in nature, and each end is a factor of four from the middle
         constexpr SettingSpan k_RiverWearLog2{ .Low = 0.0, .Middle = -2.0, .High = -4.0 };
 
@@ -48,7 +51,8 @@ namespace continuum::sphere
         return controls.Land.has_value()
                || controls.Relief.has_value()
                || controls.Patchwork.has_value()
-               || controls.Volcanoes.has_value();
+               || controls.Volcanoes.has_value()
+               || controls.Dryness.has_value();
     }
 
     void ApplyControls(const planet::PlanetControls& controls, RunOptions& out_options)
@@ -57,7 +61,10 @@ namespace continuum::sphere
 
         out_options.LandFraction = SettingAt(k_ContinentShare, controls.Land);
         out_options.Planet.Crust.ContinentShare = out_options.LandFraction;
-        out_options.Planet.Water.Water = planet::Mass{ SettingAt(k_WaterOceans, controls.Land), planet::MassUnit::EarthOcean };
+
+        const double waterOceans = SettingAt(k_WaterOceans, controls.Land)
+                                   * std::exp2(SettingAt(k_WaterFactorLog2, controls.Dryness));
+        out_options.Planet.Water.Water = planet::Mass{ waterOceans, planet::MassUnit::EarthOcean };
 
         out_options.RiverWear = std::exp2(SettingAt(k_RiverWearLog2, controls.Relief));
 

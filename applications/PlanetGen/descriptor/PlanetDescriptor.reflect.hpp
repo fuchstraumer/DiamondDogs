@@ -426,7 +426,7 @@ struct Describe<planet::PlanetControls>
             &T::Land,
             {
                 .Range = FieldRange{ 0.0, 1.0 },
-                .Doc = "0 is an ocean world, 1 a land world.",
+                .Doc = "0 has small continents, 1 large ones.",
             },
         },
         Field<T, std::optional<double>>
@@ -454,6 +454,15 @@ struct Describe<planet::PlanetControls>
             {
                 .Range = FieldRange{ 0.0, 1.0 },
                 .Doc = "0 is quiet, 1 has many arcs, hotspots and lava fields.",
+            },
+        },
+        Field<T, std::optional<double>>
+        {
+            "Dryness",
+            &T::Dryness,
+            {
+                .Range = FieldRange{ 0.0, 1.0 },
+                .Doc = "0 is an ocean world with drowned coasts, 1 has small basins between high land.",
             },
         },
     };

@@ -61,7 +61,8 @@
             "Land": null,
             "Relief": null,
             "Patchwork": null,
-            "Volcanoes": null
+            "Volcanoes": null,
+            "Dryness": null
         }
     }
 }
