@@ -11,6 +11,7 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
 | C-RHEO-03 | Damage | Fixed | Strain-rate invariant source caused compressive plateau banding → divergence-only `div(v)` | `UpdateEdotCS`, `PostSolveStrainCS` |
 | C-RHEO-04 | Damage | Tuned | Non-monotonic `--rift-onset` (`D_w`) sweep (0.5 / 0.15 / 0.05) on seed 6 | `--rift-onset`, `m1_damage_proto.py` |
 | C-RHEO-05 | Lower crust | Replaced | Channel flow that never cooled spread every range into a broad dome → flow freezes with `Sphere.CrustHeat` | `ChannelFluxCS`, `UpdateEdotCS`, C15, C16 |
+| C-RHEO-06 | Damage | Fixed | Damage was blurred over 200 km, so a tear softened fresh crust ahead of it, walked inland and left wide sheets with trails (plowing plates) → a cell is softened by its own opening alone | `SmoothEdotCS`, `k_StrainBlurKm`, C36 |
 | C-MANTLE-01 | Mantle | Replaced | Old crust-only pulsed plume law and supercontinent schedules removed | `MantleDepositCS`, `MantleSchedule.cpp`, `g2_earth` |
 | C-MANTLE-02 | Mantle | Fixed | Sources fading past run end stayed fully on, doubling drive in final 25–135 My | `BuildConvectionCells`, `MantleSchedule.cpp` |
 | C-MANTLE-03 | Mantle | Measured | Segmented drive arcs (15°) vs. straight arcs on o8 `s41`; breakup still oval | `SegmentDriveArcs`, `--drive-segment-deg` |
@@ -123,6 +124,24 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
   | No flow at all | 888 / 565 km | 1.48 / 1.51 km |
 
 - **Test C16:** on cold thick crust the flow moves `0.06 km`; the old program moves `3.56 km`.
+
+### [C-RHEO-06] Crust Is Softened by Its Own Stretching Alone (`Fixed` · 2026-12-31)
+- **Symbols / Files:** `SmoothEdotCS`, `k_StrainBlurKm` (was `k_LwKm`, 200 km), C36; tools `plow_*.py`, `own_*.py`
+- **Symptom ("plowing plates"):** a torn coast spread into a sheet of 9 to 20 km crust, 1,500 km wide, with long trails (seed 7177, 420 to 445 My).
+- **Cause:** the divergence that makes damage was smoothed over 200 km. At the coast, thick crust had damage 0.38; 0.11 of it was its own, 0.27 came from the blur. The tear walked into it, and the crust it had thinned rode off with the mantle. At 433 My 66 % of the opening was in crust over 9 km; in a clean rift 13 to 19 %.
+- **Ruled out:** trails are not wakes (thickness and speed in the sheet correlate 0.1 at orders 8 and 9). No rate softening makes the rift worse.
+- **Fix:** no blur on the divergence. The strain rate of the power law keeps its 70 km.
+- **Evidence, order 7, 8 seeds, 150 to 445 My; "chaos" = the old law with argand 0.2501:**
+
+  | | New law | Chaos |
+  |---|---|---|
+  | Sheet of 9 to 20 km crust | -22 +- 4 % | -3 +- 2 % |
+  | Width of ground over 2 km | +2 +- 2 % | 0 +- 1 % |
+  | Crust over 45 km | +5 +- 2.5 % | +1 +- 2 % |
+
+- **Traps:** `peak_extension` counts only opening over 0.015 per My, so it is no measure of all stretch. In a 1D copy of the law, count sheets only near the coast.
+- **Left:** crust under 9 km stays as a film (C-RHEO-02); faint stripes in rift seas at order 9.
+- **Not done:** MSVC.
 
 ---
 

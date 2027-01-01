@@ -31,7 +31,51 @@ one of 2026-12-22 noon: `build/planetgen_captures/premerge_backup/`). Shared thr
 
 Older checkpoints are in `docs/planetgen-agent-opus-log.md`, newest first. Search it when you need a decision or a number; do not read all of it.
 
-### START HERE: new matrix is the default, smears measured (2026-12-31)
+### START HERE: round discs at the start, step 4 (2026-12-31, 20:10)
+
+- **Law:** card C-RHEO-06, test C36, `k_StrainBlurKm` 70 (the 200 km blur is gone, 3 % faster steps at order 8). `bin/own2` = the tree, 70 unit tests, 36/36 physics. MSVC not checked. She committed mud and pits herself (`0be3b82b`); this fix waits for her commit.
+- **Correction of the first evidence:** `peak_extension` misses slow stretch. Followed back in time, thick crust at the slab's coast carried 0.38, of it 0.11 its own (`tools/plow_own.py`).
+- **Next, her word:** step 4, "Those round discs should hopefully be an easy target for us next." Goal: she no longer sees them on 8 seeds.
+  - **Known:** not made in the run. `SphereContinents.cpp` starts `--terrane-count` plateaus as near circles. Some of her thin islands (places 1 and 2) are arcs on their rims; the reviewers' dark rings lay round them too. Without discs the thin islands got fewer, not gone.
+  - **Read:** C-MARK-02 (terranes and weld), test C11, `tools/take_away.py`, `runs/review/FINDINGS.md`.
+  - **Start:** first a picture of the starts and of 445 My on 8 seeds, discs marked, and what they are for. Then one pick, wait for her OK. Look at ranges and coasts, not only at the discs.
+- **Backlog after that:** film under 9 km, faint stripes in rift seas at order 9 (place 5).
+
+### Before: trial "own softening only" built, accepted (2026-12-31, night)
+
+- **Change (one line, `SmoothEdotCS` in `Strain.slang`, not staged):** the opening that damages the crust is no longer smoothed. Program `bin/own1`; before it `bin/pit3`. 70 unit, 35/35 physics tests, same V-cycles. Undo: give `lap.x` back.
+- **Result:** the plowed slab is gone from the same 300 My state (order 8) and at order 9 (from 350 My; the old run started at 400). The clean rift stays clean and opens wider. Order 7, 8 seeds: sheet of 9 to 20 km crust -22 +- 4 % (0 of 8 up; chaos alone -3 +- 2).
+- **Ranges, her eye: broader, piled up more.** Order 7, 8 seeds: width +2 +- 2 %, as chaos alone; crust over 45 km +5 +- 2.5 % (7 of 8 up), chaos +1 +- 2. My guess "more push reaches the belts" is not supported: squeezing falls 4 +- 1 %. She is fine with it; no retuning needed.
+- **Left:** crust under 9 km stays as a film, faint parallel stripes in the rift sea at order 9 (place 5).
+- **If she says yes, still to do:** a physics test that fails with the blur, README (200 km smoothing, `L_W`), HISTORY card, MSVC.
+- Tools `own_*.py`, pictures `own_slab.png`, `own_rift.png`, `own_planet_o8.png`, `own_o9.png`, `own_ranges.png`.
+
+### Before: root of the plowing plates measured, no code, waits for her OK (2026-12-31, evening)
+
+- **Root:** rift damage is smoothed over 200 km (`k_LwKm`, `SmoothEdotCS`, the .x part) before it is stored on the crust. A tear softens the fresh continent ahead of it, walks in, and leaves the crust it has just thinned as a sheet of 9 to 20 km that rides off with the mantle.
+- **Evidence, full simulation (order 8, `runs/controls/plow_o8`, 2.5 My frames):** softened crust over 28 km at the slab's coast at 421 My carries damage 0.38, its own stretch on record (`peak_extension`) is 0.06. At 433 My 66 % of the opening is in crust over 9 km; clean rift 13 to 19 % (325 to 388 My).
+- **Evidence, 1D copy of the law (`tools/plow_1d.py`, 7 lines, 24 My):** sheet 598 km today, 205 with own damage and no blur; fresh continent used 194 and 3. Other parts taken away: rupture at 18 km 236, no rate softening 327 (but the rift gets worse, 403 against 188).
+- **Trails are not wakes:** thickness and speed in the sheet correlate 0.1 (orders 8 and 9). Probably an uneven coast drawn out; not proven.
+- **Against the pick:** the rift margins in 1D get wider (188 to 289 km, both sides together). The blur also keeps rifts alike between orders: check orders 6, 7, 8. Film under 9 km stays. All planets change.
+- **Trap:** the first 1D count took a sheet far inland for the coast. Count only near the coast, and look at the profile.
+- Picture `runs/controls/plow_why.png`; tools `plow_*.py`; dumps `plow_dslab`, `plow_d421`, `plow_d430`, `plow_r302`; order 9 `plow_o9` (5 My frames).
+
+### Before: stretched crust, "the plowing plates" (2026-12-31, 18:00)
+
+- **Next, her yes: fix stretched crust for good.** Her words: "it drives me crazy and is probably my biggest bugbear (it made me haaaate the pixel plates sim and endless attempts to tweak it just drove me off of that whole architecture!)". She calls it *plowing plates*, I called it *smears*: the same thing. So: find the root, no tweaks.
+- **What it looks like:** place 4 in `tools/roi_lib.py` ("4 plowed smears", lat -31 to 13, lon 25 to 69) on `e2_o8_hist_7177`, clearest on `e2_o9_from400_7177`: stiff lumps drag straight trails through a film of thin crust (`roi_orders_0.png`).
+- **Known, measured:**
+  - Film under 9 km has almost no stiffness (`k_RuptureStretchFactor`, C-RHEO-02), stays in the mesh and moves with the mantle. Nothing takes it away: `ForearcSinkCS` only takes crust over 20 km.
+  - The slab was 38 % lava, an old collage of hotspot tracks. It was pulled off after 400 My. In its window the crust at 9 to 25 km and at 1 to 9 km grew together: it spread and did not part (`tools/two_rifts.py`).
+  - The good rift (place 5) put 80 % of its opening into 4 to 9 % of its crust until 388 My, and is a film of about 5 km too, only smoother. Lava 3 %, stiffer rock (trait/T 0.75 against 0.5 to 0.6).
+  - Smears of 3 to 20 km far from continents: 6.0 / 2.0 / 1.2 % of the planet at orders 6 / 7 / 8 (before the mud fix).
+- **Guessed, not tested:** the film has to part into new sea floor; the trails are wakes of the stiff lumps. Test both first.
+- **Read before any idea:** C-RHEO-01 to 04 (masking thin crust and a sink that deleted it both failed), C-MG-12, C-MG-13. Crust is booked: C1 and the ledger.
+- **Must not break:** the clean rift, seams and collisions (places 5 to 8), controls, trenches.
+- **Start:** first measure, no code; one picture, one short table, a pick, wait for her OK.
+- **State:** `bin/pit3` = the tree: matrix switch (`f5daade1`), mud fix (C-SURF-16), pit fix (C-SURF-17). 70 unit, 35 physics tests. She commits mud and pits herself. MSVC not checked.
+
+### Before: new matrix is the default, smears measured (2026-12-31)
 
 - **The old matrix is out**, no `--sheet` flag any more. `bin/corner5` = the tree, same bits as `corner4 --sheet=corners`. 67 unit tests, 33/33 physics, 3 whole order 8 histories clean. Not committed, not staged. MSVC not checked.
 - **Merges done with her yes:** master into `workstream0` (`9dec0159`), pull request 25 into master (`73874ef8`), `workstream1` moved up to master. The laptop needs a pull.

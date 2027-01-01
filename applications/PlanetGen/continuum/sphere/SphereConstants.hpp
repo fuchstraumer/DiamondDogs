@@ -100,7 +100,8 @@ namespace continuum::sphere
     constexpr double k_ThermalDiffusivityM2PerS = 8e-7;
     constexpr double k_AFloor = 1e-6 / 0.06;
     constexpr double k_TauEMy = 0.45 / std::numbers::ln2;
-    constexpr double k_LwKm = 200.0;
+    // Smoothing of the strain rate that softens rock (power law), wide enough for two cells at order 8
+    constexpr double k_StrainBlurKm = 70.0;
     constexpr double k_ThincBeta = 1.5;
     constexpr double k_ThincSeaKm = 28.0;
     constexpr double k_ChannelHMaxKm = 15.0;

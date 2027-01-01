@@ -62,21 +62,20 @@ void SmoothEdotCS(uint3 tid : SV_DispatchThreadID)
     const float4 weights = CellNbrWIn[idx];
 
     // lap is already scaled by invArea (CellNbrW)
-    float2 lap = float2(0.0f, 0.0f);
+    float lap = 0.0f;
 
     [unroll]
     for (uint k = 0u; k < 4u; ++k)
     {
         if (LandNbr(land, k))
         {
-            lap += weights[k] * (SmoothIn[nbrs[k]] - fSelf);
+            lap += weights[k] * (SmoothIn[nbrs[k]].y - fSelf.y);
         }
     }
 
-    // Uniforms.SmoothK = L_W^2 / (2 * n_sweeps) in km^2.
-    // Keep full 200 km blur on .x (M1 rift divergence), but tighten .y (E&M strain-rate invariant) to ~70 km
-    // so power-law shear bands can localize without smearing across 8 cells.
-    SmoothOut[idx] = fSelf + Uniforms.SmoothK * float2(lap.x, 0.12f * lap.y);
+    // Uniforms.SmoothK = k_StrainBlurKm^2 / (2 * n_sweeps) in km^2, for the E&M strain-rate invariant (.y) alone.
+    // The opening that damages the crust (.x) stays sharp: a blur softens fresh crust ahead of a tear, and the tear walks in.
+    SmoothOut[idx] = float2(fSelf.x, fSelf.y + (Uniforms.SmoothK * lap));
 }
 
 [shader("compute")]
@@ -104,14 +103,13 @@ void UpdateEdotCS(uint3 tid : SV_DispatchThreadID)
     const float2 smoothed = SmoothIn[idx];
     EdotRW[idx] = Uniforms.EdotDecayW * prev + (1.0f - Uniforms.EdotDecayW) * smoothed.y;
 
-    // Exact exponential step for dD/dt = div(v)_smooth - D / tau_heal, stored T-weighted as T * D.
+    // Exact exponential step for dD/dt = div(v) - D / tau_heal, stored T-weighted as T * D.
     // Compression removes thinning damage; D stays at zero or above.
     const float prevD = max(DamageRW[idx] / tVal, 0.0f);
     const float nextD = max(prevD * Uniforms.DamageHealDecayW + smoothed.x * Uniforms.DamageGainMy, FloorFlowIn[idx].w);
     DamageRW[idx] = nextD * tVal;
 
-    // Squeezing heats the lower crust and stretching takes the heat away, exact over the step like the damage. The strain
-    // is that of the cell: the wide smoothing of the damage would heat 200 km beside a belt.
+    // Squeezing heats the lower crust and stretching takes the heat away, exact over the step like the damage.
     const float4 grad = CellGradIn[idx];
     const float coolTauMy = (tVal * tVal) / Uniforms.CrustCoolKm2PerMy;
     const float kept = exp(-Uniforms.DtMy / coolTauMy);

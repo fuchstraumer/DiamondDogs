@@ -154,7 +154,7 @@ UniformsHost MakeUniforms(const SphereMeshData& mesh,
     const double edotDecayW = std::exp(-scene.Time.StepMy() / k_TauEMy);
     const double damageHealDecayW = std::exp(-scene.Time.StepMy() / k_DamageHealTauMy);
     const double damageGainMy = k_DamageHealTauMy * (1.0 - damageHealDecayW);
-    const double smoothK = (k_LwKm * k_LwKm) / (2.0 * static_cast<double>(smooth_sweeps));
+    const double smoothK = (k_StrainBlurKm * k_StrainBlurKm) / (2.0 * static_cast<double>(smooth_sweeps));
 
     const double hMeters = k_ChannelHMaxKm * 1000.0;
     const double kappaPerS = (world.CrustDensityKgPerM3 * world.GravityMPerS2) * (hMeters * hMeters * hMeters)

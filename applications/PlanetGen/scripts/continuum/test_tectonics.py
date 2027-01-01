@@ -1,4 +1,4 @@
-"""Physics tests (C1 to C35) for PlanetContinuumSphere: mass, water, a rigid turn, the assembly of the solver's matrix, wear, strain, shelf rock, uplift, the ages of land, saved frames, terranes, checkpoints, a new order, desert time, the flow of the lower crust, the shape of lava piles, the weight and strength of rock, sinking roots, the rock of sediment, the places of hotspot lava, waves, sinking plates, ridges, trenches on dry land and on shelves, mud beside a low sea, mud that stays at home, rain, and energy: the sheet makes none, a turn costs none, weight gives back no more than it had. And no number that is not one.
+"""Physics tests (C1 to C36) for PlanetContinuumSphere: mass, water, a rigid turn, the assembly of the solver's matrix, wear, strain, shelf rock, uplift, the ages of land, saved frames, terranes, checkpoints, a new order, desert time, the flow of the lower crust, the shape of lava piles, the weight and strength of rock, sinking roots, the rock of sediment, the places of hotspot lava, waves, sinking plates, ridges, trenches on dry land and on shelves, mud beside a low sea, mud that stays at home, cracks that soften only their own crust, rain, and energy: the sheet makes none, a turn costs none, weight gives back no more than it had. And no number that is not one.
 
 Each test makes its own small runs and compares them with an exact answer or a second derivation. Prints a table, and exits 0 if every
 test passes or 1 otherwise. Names on the command line select tests: test_tectonics.py c1 c3
@@ -1174,6 +1174,38 @@ def test_c35_a_shelf_has_no_trench() -> TestResult:
     )
 
 
+def test_c36_a_crack_softens_its_own_crust() -> TestResult:
+    # In the first 2 My crust hardly leaves its cell, so the damage of a cell is the sum of its own opening. Crust that never opened
+    # has none. No crack line, which sets damage by hand.
+    t0 = time.perf_counter()
+    earthlike = REPO_ROOT / "applications" / "PlanetGen" / "descriptor" / "worlds" / "earthlike.json"
+    out_dir = run_planet("c36", [f"--planet={earthlike.as_posix()}", "--seed=7177", "--order=7", "--span-my=2", "--capture-every-my=0.2", "--rift-crack=0"])
+    channels = load_channels(out_dir)
+    times = [frame["t_my"] for frame in load_frames(out_dir)["frames"]]
+    opening = channels["vel_div"].astype(np.float64)
+    own = np.zeros(opening.shape[1])
+
+    for frame in range(1, len(times)):
+        # the first frame has no flow yet
+        rate = 0.5 * (opening[frame] + opening[frame - 1]) if frame > 1 else opening[1]
+        own = np.maximum(own + ((times[frame] - times[frame - 1]) * rate), 0.0)
+
+    crust = (channels["T"][0] > 20.0) & (channels["T"][-1] > 20.0)
+    damage = channels["damage"][-1][crust] / channels["T"][-1][crust]
+    own = own[crust]
+    opened = own > 0.01
+    ratio = float((damage * own)[opened].sum() / (own[opened] ** 2).sum())
+    stray = float(damage[own <= 1e-4].sum() / damage.sum())
+    alike = float(np.corrcoef(damage, own)[0, 1])
+    return TestResult(
+        name="C36 A crack softens its own crust",
+        passed=abs(ratio - 1.0) <= 0.1 and stray <= 0.02 and alike >= 0.97 and int(opened.sum()) >= 1000,
+        measured=f"{opened.sum()} cells opened, damage / own opening {ratio:.3f}, correlation {alike:.3f}, {stray:.1%} of the damage where nothing opened",
+        target=">= 1000, 1 +- 0.1, >= 0.97, <= 2 %",
+        elapsed_s=time.perf_counter() - t0,
+    )
+
+
 def nested_places(order: int) -> tuple[np.ndarray, np.ndarray]:
     # column and row in its face of each cell, from the bits of the nested number
     cell = np.arange(1 << (2 * order))
@@ -1215,7 +1247,8 @@ def main() -> int:
              test_c24_waves_wear_weak_rock_faster,
              test_c25_sinking_plates_pull_their_trench,
              test_c26_ridges_make_floor_at_a_steady_rate, test_c27_dry_land_has_no_trench, test_c28_a_low_sea_keeps_its_mud, test_c29_slopes_wear_with_the_rain,
-             test_c30_the_sheet_makes_no_energy, test_c31_a_turn_costs_no_energy, test_c32_weight_makes_no_energy, test_c33_every_number_is_finite, test_c34_mud_stays_at_home, test_c35_a_shelf_has_no_trench]
+             test_c30_the_sheet_makes_no_energy, test_c31_a_turn_costs_no_energy, test_c32_weight_makes_no_energy, test_c33_every_number_is_finite, test_c34_mud_stays_at_home, test_c35_a_shelf_has_no_trench,
+             test_c36_a_crack_softens_its_own_crust]
     wanted = sys.argv[1:]
 
     if wanted:

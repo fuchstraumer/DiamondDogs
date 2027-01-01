@@ -247,7 +247,7 @@ namespace continuum::sphere
         const int32_t partialCount = (mesh.CellCount + k_ReduceThreads - 1) / k_ReduceThreads;
         const int32_t smoothSweeps = std::max(
             1,
-            static_cast<int32_t>(std::ceil((k_LwKm * k_LwKm) / (2.0 * 0.18 * mesh.DxKm * mesh.DxKm))));
+            static_cast<int32_t>(std::ceil((k_StrainBlurKm * k_StrainBlurKm) / (2.0 * 0.18 * mesh.DxKm * mesh.DxKm))));
         const double hMeters = k_ChannelHMaxKm * 1000.0;
         const planet::PlanetConstants& world = options.World;
         const double kappaPerS = (world.CrustDensityKgPerM3 * world.GravityMPerS2) * (hMeters * hMeters * hMeters)

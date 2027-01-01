@@ -137,7 +137,7 @@ $$a (\mathbf{v} - \mathbf{U}) = \nabla \cdot \boldsymbol{\tau}(\mathbf{v}) - \na
 
   $$\frac{dD}{dt} = \nabla \cdot \mathbf{v} - \frac{D}{\tau_\text{heal}}, \quad \tau_\text{heal} = 62.8\text{ My}$$
 
-  Here $\nabla \cdot \mathbf{v}$ is the smoothed areal divergence (`PostSolveStrainCS` + $L_W$ smoothing), so extension creates a thermal weakening memory ($\ln \beta$ of McKenzie 1978) and compression removes it. `PrepCellsCS` divides $C$ by $30^{\text{smoothstep}(D_w, 3 D_w, D)}$.
+  Here $\nabla \cdot \mathbf{v}$ is the areal divergence of the cell itself (`PostSolveStrainCS`), so extension creates a thermal weakening memory ($\ln \beta$ of McKenzie 1978) and compression removes it. `PrepCellsCS` divides $C$ by $30^{\text{smoothstep}(D_w, 3 D_w, D)}$.
 - **Freezing lower-crust flow (`ChannelStepCS`, Clark & Royden 2000):** Hot lower crust creeps from thick to thin crust and builds plateaus. The flow freezes as the crust cools. Each cell tracks recent thickening $H = \ln(\text{thickness ratio})$ (stored in `Sphere.CrustHeat` as $T \cdot H$ and advected with crust). Squeezing, arcs, and mantle lava add to it, stretching removes it, and it cools by conduction (`UpdateEdotCS`):
 
   $$\tau_\text{cool} = \frac{T^2}{\pi^2 \kappa}, \quad \kappa = 8 \times 10^{-7}\text{ m}^2/\text{s} \quad (10\text{ My at 50 km}, 14\text{ My at 60 km})$$
