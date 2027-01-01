@@ -7,6 +7,9 @@
 namespace math
 {
 
+// Note: Please do not use these directly! As noted above, these are legacy aliases
+// that will fix your SIMD/batch code at 8 lanes - this is not a safe assumption!
+// Please use Batch<T, N> and related types directly instead of these legacy 8-lane aliases.
 using FloatVector8 = Batch<float, 8>;
 using IntVector8 = Batch<int32_t, 8>;
 using VectorMask8 = BatchMask<8>;

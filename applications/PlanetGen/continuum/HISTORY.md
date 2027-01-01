@@ -70,7 +70,7 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
 | C-ARC-05 | Trenches | Fixed | On planets with a low sea, worn land under 20 km of crust got trenches far from any sea → a plate sinks only at ground under the sea | `IsSeaFloor`, `OceanStepCS`, `SlabStepCS`, C27 |
 | C-ARC-06 | Coasts | In the earthlike recipe | Trenches only took crust away, so no coast had a range before its volcanoes → rivers bring sediment to the sea floor, the floor carries it, trenches pile it up to the height that their friction holds | `--trench-scrape`, `SphereSeaMud.cpp`, `SeaMudStepCS`, `ScrapeGrowthAt`, C37 |
 | C-ARC-07 | Coasts | In the earthlike recipe | Any coast with over 12 km/My of approach was a trench at once, so all continents got rims → a coast with no plate under it needs a stronger push to start | `--quiet-coast`, `IsQuietCoast`, `SlabStepCS`, C38 |
-| C-ARC-08 | Arcs | Trial, off | Arcs made an even wall along every trench → two thirds of an arc rest, a third flares up, and each stretch keeps its character on the way | `--arc-pauses`, `SphereArcPauses.cpp`, `Volcano::Pattern`, C39 |
+| C-ARC-08 | Arcs | In the earthlike recipe | Arcs made an even wall along every trench → two thirds of an arc rest, a third flares up, and each stretch keeps its character on the way | `--arc-pauses`, `SphereArcPauses.cpp`, `Volcano::Pattern`, C39 |
 | C-MARK-03 | Terranes | Changed | The plateaus of the start were round discs; 68 of 80 dock in the first 100 My → stretched, uneven outlines | `SeedTerranes`, `TangentAt`, `--terrane-count` |
 | C-MG-11 | Multigrid | Fixed | BiCGStab → flexible GMRES(16) with a check of the true residual, and `float2` vectors in the V-cycle: 22 to 27% fewer V-cycles, hardest solves 44–50 → 31–32 | `SphereMgGmres.cpp`, `Gmres.slang`, `MgXMid` |
 | C-MG-12 | Solver | Fixed in part | Tiny stiff islands get a negative own block on coarse levels, and the smoother divides by almost zero → such rows take their row sums alone; 0 of 100 seeds fail, was 1. A few slow solves still stop | `GalSmoothInvCS`, `k_GalMinSmoothShare`, `--start-craton-isolation`, `k_GmresSize` |
@@ -297,6 +297,16 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
 
 - **Reading:** drift works, but stiffer crust gives the same for the same mantle, without new code. Faster rifts (`--rift-speed=75`) part the one large continent little: 84 to 78 % (stiff), 91 to 84 % (drift), inside the spread of the seeds. With fast and stiff the largest piece rises and falls on 3 of 6 seeds (for example 71, 40, 86 %).
 - **Checks:** dial 0 = old bits (37 fields); 55 unit tests; 27 of 27 physics tests with the dial off; V-cycles at most 64 of 400. Not done: resume with the dial on, MSVC, order 8.
+- **Measured again on the recipe of C-ARC-08 (2027-01-01, order 7, 4 seeds, 200, 325, 445 My).** Soft = `--argand=0.6 --trait-span=2.5`. Flat = spread of heights within 200 km under 15 % of the mean height of the land, over 600 km from the sea.
+
+  | | Recipe | Drift 0.8 | Drift 0.8, soft | Earth |
+  |---|---|---|---|---|
+  | Shore with a rim (%) | 40 | 36 | 28 | 27 |
+  | Inland that is flat (%) | 64 | 71 | 57 | 47 |
+  | Land over 2 km (%) | 12.6 | 6.3 | 19.7 | 10.4 |
+  | Mean height of the land (km) | 1.00 | 0.71 | 1.25 | 0.66 |
+  | Most V-cycles | 64 | 112 | 48 | |
+
 - **Undo:** the dial at 0. To remove it: the two files, their test, and every line with `PlateDrift` or `PlateTurn`.
 
 ### [C-MANTLE-17] Five Controls (`Added` · 2026-12-30, Dryness 2026-12-31)
@@ -695,7 +705,7 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
 - **Trap:** `quiet ? 0 : a * b` inside a sum changed the rounding (a fused multiply-add was lost), and the planet with 0 drifted from the old one by 10 My. Choose the input of the product instead.
 - **Test:** C38. With 0 the planet is bit for bit the one without it (37 fields, order 7, 40 My).
 
-### [C-ARC-08] Arcs Rest and Flare Up (`Trial, off by default` · 2027-01-01)
+### [C-ARC-08] Arcs Rest and Flare Up (`1 in the earthlike recipe, default 0` · 2027-01-01)
 - **Symptom:** every trench built the same wall of lava along its whole coast, so continents got borders of mountains (numbers in C-ARC-07).
 - **Nature (abstracts only):** arcs of the Americas add 70 to 90 km³ per km per My in flare-ups and under 20 in lulls, over tens of My, and neighbouring stretches do not go together. Our even arc gives about 30 everywhere: the amount fits, the evenness does not.
 - **Rejected, a pattern that stands still over the planet and changes in 50, 150 or 500 My:** rims 44 to 42 or 43 %, no change to the eye. Coasts drift through it, so within 200 My every stretch gets its turn and the wall fills in.
@@ -711,7 +721,7 @@ Topic-indexed log of rejected designs, parameter sweeps, bug post-mortems, and G
 
   Land over 2 km and the highest ground stay. Arc islands 6.9 to 5.6 ± 0.8 (chaos alone ± 1.4).
 - **With half the arc lava on top (4 seeds):** shore with a rim 40 to 38 %, land over 2 km 12.6 to 11.3 %.
-- **Left:** the share of shore with a rim is still above Earth's. Half of the rims stand over living trenches, where squeezing and coast ranges lift the land too.
+- **Left:** the share of shore with a rim is still above Earth's. Taken away one at a time (4 seeds, from 40 %): no coast ranges 37, no arc lava 27, neither 24 %.
 - **Cost:** none to see at order 8 (303 and 300 s for a history). Checkpoint version 9: older ones are refused.
 - **Tests:** C39, `ArcsRestAndFlareUp`, `StretchesKeepTheirLavaOnTheWay` (fails when the pattern stands still). With 0 the planet is bit for bit the one without it (37 fields, order 7, 40 My).
 

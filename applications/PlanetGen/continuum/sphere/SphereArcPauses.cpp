@@ -10,7 +10,7 @@ namespace continuum::sphere
 namespace
 {
     // Share of full flare-up for a sum of waves, in standard deviations
-    [[nodiscard]] math::Batch<double, 4> FlareAt(math::Batch<double, 4> deviations) noexcept;
+    [[nodiscard]] math::Batch<double, math::k_DoubleLanes> FlareAt(math::Batch<double, math::k_DoubleLanes> deviations) noexcept;
     [[nodiscard]] double MeanFlare() noexcept;
 }
 
@@ -36,12 +36,12 @@ ArcPauses MakeArcPauses(double radius_km, double strength, uint32_t seed) noexce
     return pauses;
 }
 
-math::Batch<double, 4> ArcSupplyAt(const ArcPauses& pauses,
-                                   math::Batch<double, 4> x,
-                                   math::Batch<double, 4> y,
-                                   math::Batch<double, 4> z) noexcept
+math::Batch<double, math::k_DoubleLanes> ArcSupplyAt(const ArcPauses& pauses,
+                                   math::Batch<double, math::k_DoubleLanes> x,
+                                   math::Batch<double, math::k_DoubleLanes> y,
+                                   math::Batch<double, math::k_DoubleLanes> z) noexcept
 {
-    using DoubleBatch = math::Batch<double, 4>;
+    using DoubleBatch = math::Batch<double, math::k_DoubleLanes>;
     DoubleBatch sum = DoubleBatch::Zero();
 
     for (size_t i = 0u; i < pauses.Phase.size(); ++i)
@@ -59,9 +59,9 @@ math::Batch<double, 4> ArcSupplyAt(const ArcPauses& pauses,
 
 namespace
 {
-    math::Batch<double, 4> FlareAt(math::Batch<double, 4> deviations) noexcept
+    math::Batch<double, math::k_DoubleLanes> FlareAt(math::Batch<double, math::k_DoubleLanes> deviations) noexcept
     {
-        using DoubleBatch = math::Batch<double, 4>;
+        using DoubleBatch = math::Batch<double, math::k_DoubleLanes>;
         const DoubleBatch share = (deviations - DoubleBatch::Replicate(k_ArcFlareOver - k_ArcPauseEdge))
             * DoubleBatch::Replicate(0.5 / k_ArcPauseEdge);
         const DoubleBatch inside = share.Max(DoubleBatch::Zero()).Min(DoubleBatch::Replicate(1.0));
@@ -70,12 +70,12 @@ namespace
 
     double MeanFlare() noexcept
     {
-        using DoubleBatch = math::Batch<double, 4>;
+        using DoubleBatch = math::Batch<double, math::k_DoubleLanes>;
         constexpr int32_t k_Samples = 256;
         constexpr double k_Width = 10.0 / k_Samples;
         DoubleBatch sum = DoubleBatch::Zero();
 
-        for (int32_t i = 0; i < k_Samples; i += 4)
+        for (int32_t i = 0; i < k_Samples; i += math::k_DoubleLanes)
         {
             const DoubleBatch deviations = DoubleBatch::Ramp(i + 0.5).MultiplyAdd(DoubleBatch::Replicate(k_Width), DoubleBatch::Replicate(-5.0));
             sum = sum + (FlareAt(deviations) * math::Exp(DoubleBatch::Replicate(-0.5) * deviations * deviations));

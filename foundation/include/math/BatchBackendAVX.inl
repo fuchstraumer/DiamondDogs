@@ -1040,6 +1040,20 @@ DD_MATH_FORCEINLINE Interleaved4<8> LoadInterleaved4<8>(const float* ptr) noexce
 }
 
 template <>
+DD_MATH_FORCEINLINE InterleavedInts4<8> LoadInterleaved4<8>(const int32_t* ptr) noexcept
+{
+    // the float version only moves bits
+    const Interleaved4<8> bits = LoadInterleaved4<8>(reinterpret_cast<const float*>(ptr));
+    return InterleavedInts4<8>
+    {
+        Batch<int32_t, 8>{ _mm256_castps_si256(bits.First.Data()) },
+        Batch<int32_t, 8>{ _mm256_castps_si256(bits.Second.Data()) },
+        Batch<int32_t, 8>{ _mm256_castps_si256(bits.Third.Data()) },
+        Batch<int32_t, 8>{ _mm256_castps_si256(bits.Fourth.Data()) },
+    };
+}
+
+template <>
 DD_MATH_FORCEINLINE void StoreInterleaved2(float* ptr, Batch<float, 8> first, Batch<float, 8> second) noexcept
 {
     const __m256 low = _mm256_unpacklo_ps(first.Data(), second.Data());
@@ -1120,6 +1134,20 @@ DD_MATH_FORCEINLINE Interleaved4<4> LoadInterleaved4<4>(const float* ptr) noexce
         Batch<float, 4>{ row1 },
         Batch<float, 4>{ row2 },
         Batch<float, 4>{ row3 },
+    };
+}
+
+template <>
+DD_MATH_FORCEINLINE InterleavedInts4<4> LoadInterleaved4<4>(const int32_t* ptr) noexcept
+{
+    // the float version only moves bits
+    const Interleaved4<4> bits = LoadInterleaved4<4>(reinterpret_cast<const float*>(ptr));
+    return InterleavedInts4<4>
+    {
+        Batch<int32_t, 4>{ _mm_castps_si128(bits.First.Data()) },
+        Batch<int32_t, 4>{ _mm_castps_si128(bits.Second.Data()) },
+        Batch<int32_t, 4>{ _mm_castps_si128(bits.Third.Data()) },
+        Batch<int32_t, 4>{ _mm_castps_si128(bits.Fourth.Data()) },
     };
 }
 

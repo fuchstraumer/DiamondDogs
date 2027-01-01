@@ -4,7 +4,7 @@
 #include "SphereRain.hpp"
 #include "SphereSurface.hpp"
 #include "SphereTypes.hpp"
-#include "math/MathWide.hpp"
+#include "math/Batch.hpp"
 #include "PlanetConstants.hpp"
 #include <algorithm>
 #include <bit>
@@ -20,6 +20,11 @@ namespace continuum::sphere
 
 namespace
 {
+    // CellRing always holds 8 neighbours per cell.
+    using RingFloatBatch = math::Batch<float, 8>;
+    using RingIntBatch = math::Batch<int32_t, 8>;
+    using RingFloatStored = math::StoredBatch<float, 8>;
+
     // Relief R above the river solves drop = R + sqrt(R) * rise_per_root_km: the river climbs more to cut faster.
     [[nodiscard]] double ReliefAboveRiver(double drop_km, double rise_per_root_km) noexcept;
     // Steepest way down over eight neighbours, as a river sees them. On a flat, or in a filled basin, the way that the flood came.
@@ -31,7 +36,7 @@ namespace
                        std::vector<uint32_t>& out_receiver);
     // From 1 - wander for high ground to 1 + wander for low ground. All neighbours of a cell see the same number, so
     // that their water meets there.
-    [[nodiscard]] math::FloatVector8 SeenSteepness(std::span<const float> low_share, math::IntVector8 cells, double wander) noexcept;
+    [[nodiscard]] RingFloatBatch SeenSteepness(std::span<const float> low_share, RingIntBatch cells, double wander) noexcept;
     // Rock per My that the river takes from its own cell: its cut, times the share of the cell that is valley.
     [[nodiscard]] double ValleyCutKmPerMy(double drop_km, double reach_km, double area_km2, double cell_km, const RiverLaw& law) noexcept;
 }
@@ -163,10 +168,10 @@ namespace
                        const LandFlood& flood,
                        std::vector<uint32_t>& out_receiver)
     {
-        const math::FloatVector8 seaLevel = math::FloatVector8::Replicate(static_cast<float>(sea_level_km));
+        const RingFloatBatch seaLevel = RingFloatBatch::Replicate(static_cast<float>(sea_level_km));
         constexpr float k_Diagonal = static_cast<float>(1.0 / std::numbers::sqrt2);
-        const math::Float32x8 stored{ { 1.0f, k_Diagonal, 1.0f, k_Diagonal, 1.0f, k_Diagonal, 1.0f, k_Diagonal } };
-        const math::FloatVector8 perReach = math::FloatVector8::Load(stored);
+        const RingFloatStored stored{ { 1.0f, k_Diagonal, 1.0f, k_Diagonal, 1.0f, k_Diagonal, 1.0f, k_Diagonal } };
+        const RingFloatBatch perReach = RingFloatBatch::Load(stored);
         out_receiver = flood.Receiver;
 
         // in the order of the mesh, because neighbours are then close in memory
@@ -177,26 +182,26 @@ namespace
                 continue;
             }
 
-            const math::IntVector8 ring = math::IntVector8::Load(&mesh.CellRing[size_t{ cell } * 8u]);
-            const math::FloatVector8 around = math::FloatVector8::Gather(flood.LevelKm.data(), ring).Max(seaLevel);
-            const math::FloatVector8 drop = math::FloatVector8::Replicate(flood.LevelKm[cell]) - around;
-            const math::FloatVector8 slope = drop * perReach * SeenSteepness(low_share, ring, wander);
+            const RingIntBatch ring = RingIntBatch::Load(&mesh.CellRing[size_t{ cell } * 8u]);
+            const RingFloatBatch around = RingFloatBatch::Gather(flood.LevelKm.data(), ring).Max(seaLevel);
+            const RingFloatBatch drop = RingFloatBatch::Replicate(flood.LevelKm[cell]) - around;
+            const RingFloatBatch slope = drop * perReach * SeenSteepness(low_share, ring, wander);
             const float steepest = slope.HorizontalMax();
 
             if (steepest > 0.0f)
             {
-                const uint32_t lanes = slope.CompareEqual(math::FloatVector8::Replicate(steepest)).LaneBits();
+                const uint32_t lanes = slope.CompareEqual(RingFloatBatch::Replicate(steepest)).LaneBits();
                 const size_t slot = static_cast<size_t>(std::countr_zero(lanes));
                 out_receiver[cell] = static_cast<uint32_t>(mesh.CellRing[(size_t{ cell } * 8u) + slot]);
             }
         }
     }
 
-    math::FloatVector8 SeenSteepness(std::span<const float> low_share, math::IntVector8 cells, double wander) noexcept
+    RingFloatBatch SeenSteepness(std::span<const float> low_share, RingIntBatch cells, double wander) noexcept
     {
-        const math::FloatVector8 low = math::FloatVector8::Gather(low_share.data(), cells);
-        const math::FloatVector8 one = math::FloatVector8::Replicate(1.0f);
-        return one + ((low + low - one) * math::FloatVector8::Replicate(static_cast<float>(wander)));
+        const RingFloatBatch low = RingFloatBatch::Gather(low_share.data(), cells);
+        const RingFloatBatch one = RingFloatBatch::Replicate(1.0f);
+        return one + ((low + low - one) * RingFloatBatch::Replicate(static_cast<float>(wander)));
     }
 
     double ValleyCutKmPerMy(double drop_km, double reach_km, double area_km2, double cell_km, const RiverLaw& law) noexcept

@@ -371,11 +371,10 @@ DD_MATH_FORCEINLINE Batch<T, N> Select(BatchMask<N> mask,
 
 namespace detail
 {
-    template <int32_t N>
-    [[nodiscard]] DD_MATH_FORCEINLINE Batch<float, N> JoinHalves(Batch<float, N / 2> low,
-                                                                 Batch<float, N / 2> high) noexcept
+    template <int32_t N, typename T>
+    [[nodiscard]] DD_MATH_FORCEINLINE Batch<T, N> JoinHalves(Batch<T, N / 2> low, Batch<T, N / 2> high) noexcept
     {
-        return Batch<float, N>{ typename Batch<float, N>::Register{ low, high } };
+        return Batch<T, N>{ typename Batch<T, N>::Register{ low, high } };
     }
 }
 
@@ -397,6 +396,20 @@ DD_MATH_FORCEINLINE Interleaved4<N> LoadInterleaved4(const float* ptr) noexcept
     const Interleaved4<N / 2> low = LoadInterleaved4<N / 2>(ptr);
     const Interleaved4<N / 2> high = LoadInterleaved4<N / 2>(ptr + (2 * N));
     return Interleaved4<N>
+    {
+        detail::JoinHalves<N>(low.First, high.First),
+        detail::JoinHalves<N>(low.Second, high.Second),
+        detail::JoinHalves<N>(low.Third, high.Third),
+        detail::JoinHalves<N>(low.Fourth, high.Fourth),
+    };
+}
+
+template <int32_t N>
+DD_MATH_FORCEINLINE InterleavedInts4<N> LoadInterleaved4(const int32_t* ptr) noexcept
+{
+    const InterleavedInts4<N / 2> low = LoadInterleaved4<N / 2>(ptr);
+    const InterleavedInts4<N / 2> high = LoadInterleaved4<N / 2>(ptr + (2 * N));
+    return InterleavedInts4<N>
     {
         detail::JoinHalves<N>(low.First, high.First),
         detail::JoinHalves<N>(low.Second, high.Second),

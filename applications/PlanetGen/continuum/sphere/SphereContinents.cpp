@@ -4,8 +4,8 @@
 #include "SphereNoise.hpp"
 #include "SphereTypes.hpp"
 #include "geo/Healpix.hpp"
+#include "math/Batch.hpp"
 #include "math/MathDouble.hpp"
-#include "math/MathWide.hpp"
 #include "threading/CpuTopology.hpp"
 #include <algorithm>
 #include <bit>
@@ -427,29 +427,33 @@ namespace
             return m;
         }
 
+        using FloatBatch = math::Batch<float, math::k_FloatLanes>;
+        using FloatMask = math::BatchMask<math::k_FloatLanes>;
+
+        constexpr int32_t k_Lanes = math::k_FloatLanes;
         const float epsF = static_cast<float>(k_EpsKm);
-        const math::FloatVector8 epsVec = math::FloatVector8::Replicate(epsF);
-        const math::FloatVector8 zeroVec = math::FloatVector8::Zero();
-        const math::FloatVector8 maxSentinel = math::FloatVector8::Replicate(std::numeric_limits<float>::max());
+        const FloatBatch epsVec = FloatBatch::Replicate(epsF);
+        const FloatBatch zeroVec = FloatBatch::Zero();
+        const FloatBatch maxSentinel = FloatBatch::Replicate(std::numeric_limits<float>::max());
 
         int32_t landCount = 0;
         int32_t mobileCount = 0;
-        math::FloatVector8 minVec = maxSentinel;
-        math::FloatVector8 maxVec = zeroVec;
-        math::FloatVector8 sumVec = zeroVec;
+        FloatBatch minVec = maxSentinel;
+        FloatBatch maxVec = zeroVec;
+        FloatBatch sumVec = zeroVec;
         int32_t i = 0;
 
-        for (; i + 8 <= cellCount; i += 8)
+        for (; i + k_Lanes <= cellCount; i += k_Lanes)
         {
-            const math::FloatVector8 thick = math::FloatVector8::Load(scene.T0.data() + i);
-            const math::FloatVector8 trait = math::FloatVector8::Load(scene.Trait0.data() + i);
-            const math::VectorMask8 isLand = thick.CompareGreater(epsVec);
+            const FloatBatch thick = FloatBatch::Load(scene.T0.data() + i);
+            const FloatBatch trait = FloatBatch::Load(scene.Trait0.data() + i);
+            const FloatMask isLand = thick.CompareGreater(epsVec);
             const uint32_t landBits = isLand.LaneBits();
 
             if (landBits != 0u)
             {
                 landCount += std::popcount(landBits);
-                const math::VectorMask8 isMobile = isLand & trait.CompareLess(zeroVec);
+                const FloatMask isMobile = isLand & trait.CompareLess(zeroVec);
                 mobileCount += std::popcount(isMobile.LaneBits());
                 minVec = minVec.Min(math::Select(isLand, maxSentinel, thick));
                 maxVec = maxVec.Max(math::Select(isLand, zeroVec, thick));

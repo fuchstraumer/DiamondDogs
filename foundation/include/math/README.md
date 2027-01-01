@@ -116,6 +116,7 @@ Rules:
 - Avoid loading data that partially overlaps a recent store (store-to-load forwarding stall). In in-place row sweeps, delay the store by one batch.
 - The final batch of a row may overlap the previous batch when idempotent writes are safe.
 - Gathers help when scalar branches mispredict, not when the loop is memory-bound. WASM lowers gather to scalar lane loads.
+- Do not gather with a constant stride of 2 or 4: use `LoadInterleaved2` or `LoadInterleaved4` (floats, and ints for 4). Four neighbor indices per cell on a Ryzen 7800X3D, per cell: 0.15 ns interleaved, 0.44 ns scalar, 0.96 ns gather.
 - Use `StoredBatch<T, N>` to store batch values in memory.
 
 Older aliases (`FloatVector8`, `IntVector8`, `VectorMask8` in `MathWide.hpp`, and `IntVector4`, `VectorMaskD` in `MathDouble.hpp`) remain for compatibility. New code uses `Batch`.

@@ -2,9 +2,8 @@
 #include "PlanetConstants.hpp"
 #include "SphereConstants.hpp"
 #include "SphereTypes.hpp"
-#include "math/MathWide.hpp"
+#include "math/Batch.hpp"
 #include <algorithm>
-#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -18,8 +17,9 @@ namespace continuum::sphere
 
 namespace
 {
-    using math::FloatVector8;
-    using math::IntVector8;
+    using FloatBatch = math::Batch<float, math::k_FloatLanes>;
+    using IntBatch = math::Batch<int32_t, math::k_FloatLanes>;
+    using FourSides = math::InterleavedInts4<math::k_FloatLanes>;
 
     constexpr uint32_t k_NoPiece = std::numeric_limits<uint32_t>::max();
     // Each round brings the placed mud nearer to all of it, never past it.
@@ -91,13 +91,14 @@ void SolveMud(const SphereMeshData& mesh, const MudSurface& surface, const MudLa
     // for the cells that belong to no piece
     out_map.ShareOf.push_back(0.0f);
     out_map.RoomShare.resize(nCells);
-    const IntVector8 last = IntVector8::Replicate(static_cast<int32_t>(out_map.ShareOf.size() - 1u));
+    constexpr size_t k_Lanes = static_cast<size_t>(math::k_FloatLanes);
+    const IntBatch last = IntBatch::Replicate(static_cast<int32_t>(out_map.ShareOf.size() - 1u));
 
-    for (size_t first = 0u; first < nCells; first += 8u)
+    for (size_t first = 0u; first < nCells; first += k_Lanes)
     {
-        const IntVector8 piece = IntVector8::Load(reinterpret_cast<const int32_t*>(&out_map.PieceOf[first]));
-        const IntVector8 known = Select(piece.CompareLess(IntVector8::Zero()), piece, last);
-        FloatVector8::Gather(out_map.ShareOf.data(), known).Store(&out_map.RoomShare[first]);
+        const IntBatch piece = IntBatch::Load(reinterpret_cast<const int32_t*>(&out_map.PieceOf[first]));
+        const IntBatch known = Select(piece.CompareLess(IntBatch::Zero()), piece, last);
+        FloatBatch::Gather(out_map.ShareOf.data(), known).Store(&out_map.RoomShare[first]);
     }
 }
 
@@ -107,40 +108,38 @@ namespace
     {
         const size_t nCells = surface.ThicknessKm.size();
         out_shed_km.resize(nCells);
-        const FloatVector8 none = FloatVector8::Zero();
-        const FloatVector8 floorKm = FloatVector8::Replicate(static_cast<float>(k_DenudeFloorKm));
-        const FloatVector8 slopeWear = FloatVector8::Replicate(static_cast<float>(law.SlopeWearPerMy));
-        const FloatVector8 quarter = FloatVector8::Replicate(0.25f);
-        const FloatVector8 stepMy = FloatVector8::Replicate(static_cast<float>(law.StepMy));
-        const FloatVector8 noBasin = FloatVector8::Replicate(0.1f * k_NoBasinTargetKm);
+        constexpr size_t k_Lanes = static_cast<size_t>(math::k_FloatLanes);
+        const FloatBatch none = FloatBatch::Zero();
+        const FloatBatch floorKm = FloatBatch::Replicate(static_cast<float>(k_DenudeFloorKm));
+        const FloatBatch slopeWear = FloatBatch::Replicate(static_cast<float>(law.SlopeWearPerMy));
+        const FloatBatch quarter = FloatBatch::Replicate(0.25f);
+        const FloatBatch stepMy = FloatBatch::Replicate(static_cast<float>(law.StepMy));
+        const FloatBatch noBasin = FloatBatch::Replicate(0.1f * k_NoBasinTargetKm);
         const auto loadOr = [none](std::span<const float> field, size_t first)
         {
-            return field.empty() ? none : FloatVector8::Load(&field[first]);
+            return field.empty() ? none : FloatBatch::Load(&field[first]);
         };
 
-        // a HEALPix sphere of order 1 or more has a multiple of 8 cells
-        for (size_t first = 0u; first < nCells; first += 8u)
+        const int32_t* const neighbors = reinterpret_cast<const int32_t*>(mesh.CellNbrs.data());
+
+        // a HEALPix sphere of order 1 or more has a multiple of k_Lanes cells
+        for (size_t first = 0u; first < nCells; first += k_Lanes)
         {
-            const FloatVector8 height = FloatVector8::Load(&surface.AboveSeaKm[first]);
-            FloatVector8 sumSquares = none;
+            const FloatBatch height = FloatBatch::Load(&surface.AboveSeaKm[first]);
+            FloatBatch sumSquares = none;
 
-            for (size_t side = 0u; side < 4u; ++side)
+            const FourSides across = math::LoadInterleaved4<math::k_FloatLanes>(neighbors + (first * 4u));
+
+            for (const IntBatch next : { across.First, across.Second, across.Third, across.Fourth })
             {
-                std::array<int32_t, 8> across{};
-
-                for (size_t lane = 0u; lane < 8u; ++lane)
-                {
-                    across[lane] = static_cast<int32_t>(mesh.CellNbrs[((first + lane) * 4u) + side]);
-                }
-
-                const FloatVector8 step = FloatVector8::Gather(surface.AboveSeaKm.data(), IntVector8::Load(across.data())).Max(none) - height;
+                const FloatBatch step = FloatBatch::Gather(surface.AboveSeaKm.data(), next).Max(none) - height;
                 sumSquares = step.MultiplyAdd(step, sumSquares);
             }
 
-            const FloatVector8 slopes = slopeWear * (sumSquares * quarter).Sqrt();
-            const FloatVector8 onLand = Select(height.CompareGreater(floorKm), none, slopes.Max(loadOr(surface.RiverWearKmPerMy, first)));
-            const FloatVector8 wear = onLand.Max(loadOr(surface.WaveWearKmPerMy, first)) * stepMy;
-            const FloatVector8 basin = FloatVector8::Load(&surface.BasinTargetKm[first]);
+            const FloatBatch slopes = slopeWear * (sumSquares * quarter).Sqrt();
+            const FloatBatch onLand = Select(height.CompareGreater(floorKm), none, slopes.Max(loadOr(surface.RiverWearKmPerMy, first)));
+            const FloatBatch wear = onLand.Max(loadOr(surface.WaveWearKmPerMy, first)) * stepMy;
+            const FloatBatch basin = FloatBatch::Load(&surface.BasinTargetKm[first]);
             Select(basin.CompareGreater(noBasin), wear, none).Store(&out_shed_km[first]);
         }
     }

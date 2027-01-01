@@ -31,7 +31,18 @@ one of 2026-12-22 noon: `build/planetgen_captures/premerge_backup/`). Shared thr
 
 Older checkpoints are in `docs/planetgen-agent-opus-log.md`, newest first. Search it when you need a decision or a number; do not read all of it.
 
-### START HERE: uneven arcs built overnight, waits for her eye (2027-01-01, 01:30)
+### START HERE: plate drift with a softer crust (2027-01-01, 10:56)
+
+- **Her word:** uneven arcs are in ("clear improvement, but the prevalence also reads as too high"). `ArcPauses = 1` is written in `WriteEarthlikeRecipe` and `test_controls.cpp`. **Not built and not tested yet:** another agent was changing `MathWide.hpp` names to `Batch.hpp` in the same tree. First ask her if that is done, then `take.ps1`, all tests, and compare the recipe with `bin/pin3 --arc-pauses=1` bit for bit.
+- **Her two questions, answered by measuring (order 7, same cells as Earth):**
+  - Edges: arc lava makes 13 of the 17 extra points of rims, coast ranges 3. Half the lava helps little.
+  - Insides are too calm, she is right: 64 % flat, Earth 47 %. 57 % before this week, mostly from the stiff crust of the middle recipe; quiet coasts and uneven arcs added the rest.
+- **Lead:** `--plate-drift=0.8 --argand=0.6 --trait-span=2.5` on the new recipe: rims 28 % (Earth 27), flat inland 57 %, fewer V-cycles (48 against 64). Against it: mean land 1.25 km and 20 % of the land over 2 km, too high. Table in C-MANTLE-16, picture `runs/controls/drift_o7.png`, runs `rim_d_soft_*`, `rim_d_stiff_*`, tools `edge_runs.py`, `inside4.py`, `borders.py`, `rim_age4.py`.
+- **Next, on her yes:** find the crust between soft and stiff with drift on (argand 0.35 to 0.5, trait-span 2.5 to 3.5), 4 seeds first, then 8 and order 8. Check: ranges and coasts, one large continent, coast ranges, resume and physics tests with drift on, MSVC. The ends of Relief may need new numbers.
+- **Then, her idea:** Volcanoes as the ring of fire slider: at 1 coasts wake easily (quiet coast 0), at 0 they are hard to wake. No new number.
+- **Her rule:** SIMD kernels use `math/Batch.hpp` with `k_FloatLanes` / `k_DoubleLanes`, not `MathWide.hpp`. Do not hunt for old uses.
+
+### Before: uneven arcs built overnight (2027-01-01, 01:30)
 
 - **Her wish:** uneven arcs, "a moonshot", "one of my bugbears for ages". Built as `--arc-pauses=F` (0 = today, bit for bit), card C-ARC-08, test C39, `bin/pin3` = the tree, 75 unit, 39/39 physics, no validation messages. MSVC and order 9 not checked. Not in the recipe yet, nothing staged by me.
 - **Pick:** 1 in the earthlike recipe (`WriteEarthlikeRecipe`, `test_controls.cpp`). Half the arc lava on top adds little; leave it.

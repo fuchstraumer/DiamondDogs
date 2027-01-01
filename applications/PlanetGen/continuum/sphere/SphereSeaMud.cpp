@@ -2,9 +2,8 @@
 #include "SphereConstants.hpp"
 #include "SphereFlood.hpp"
 #include "SphereTypes.hpp"
-#include "math/MathWide.hpp"
+#include "math/Batch.hpp"
 #include <algorithm>
-#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -17,8 +16,9 @@ namespace continuum::sphere
 
 namespace
 {
-    using math::FloatVector8;
-    using math::IntVector8;
+    using FloatBatch = math::Batch<float, math::k_FloatLanes>;
+    using IntBatch = math::Batch<int32_t, math::k_FloatLanes>;
+    using FourSides = math::InterleavedInts4<math::k_FloatLanes>;
 
     // Fans are far wider than a cell, so they spread on a mesh of this order, 100 km on Earth.
     constexpr uint32_t k_FanOrder = 6u;
@@ -203,42 +203,36 @@ namespace
         const double fanCellKm = mesh.DxKm * static_cast<double>(1u << (FanShift(mesh) / 2u));
         const double sweeps = (k_MudFanKm * k_MudFanKm) / (2.0 * static_cast<double>(k_FanMix) * fanCellKm * fanCellKm);
         const int32_t sweepCount = static_cast<int32_t>(std::lround(sweeps));
-        const FloatVector8 none = FloatVector8::Zero();
-        const FloatVector8 one = FloatVector8::Replicate(1.0f);
-        const FloatVector8 mix = FloatVector8::Replicate(k_FanMix);
+        constexpr size_t k_Lanes = static_cast<size_t>(math::k_FloatLanes);
+        const FloatBatch none = FloatBatch::Zero();
+        const FloatBatch one = FloatBatch::Replicate(1.0f);
+        const FloatBatch mix = FloatBatch::Replicate(k_FanMix);
         std::vector<float>& thickKm = io_map.FanNextKm;
         thickKm.resize(nFans);
 
         for (int32_t sweep = 0; sweep < sweepCount; ++sweep)
         {
-            for (size_t first = 0u; first < nFans; first += 8u)
+            for (size_t first = 0u; first < nFans; first += k_Lanes)
             {
-                const FloatVector8 cells = FloatVector8::Load(&io_map.FanSeaCells[first]);
-                (FloatVector8::Load(&io_map.FanLoadKm[first]) / cells.Max(one)).Store(&thickKm[first]);
+                const FloatBatch cells = FloatBatch::Load(&io_map.FanSeaCells[first]);
+                (FloatBatch::Load(&io_map.FanLoadKm[first]) / cells.Max(one)).Store(&thickKm[first]);
             }
 
-            for (size_t first = 0u; first < nFans; first += 8u)
+            for (size_t first = 0u; first < nFans; first += k_Lanes)
             {
-                const FloatVector8 cells = FloatVector8::Load(&io_map.FanSeaCells[first]);
-                const FloatVector8 thick = FloatVector8::Load(&thickKm[first]);
-                FloatVector8 gained = none;
+                const FloatBatch cells = FloatBatch::Load(&io_map.FanSeaCells[first]);
+                const FloatBatch thick = FloatBatch::Load(&thickKm[first]);
+                const FourSides across = math::LoadInterleaved4<math::k_FloatLanes>(&io_map.FanNbrs[first * 4u]);
+                FloatBatch gained = none;
 
-                for (size_t side = 0u; side < 4u; ++side)
+                for (const IntBatch next : { across.First, across.Second, across.Third, across.Fourth })
                 {
-                    std::array<int32_t, 8> across{};
-
-                    for (size_t lane = 0u; lane < 8u; ++lane)
-                    {
-                        across[lane] = io_map.FanNbrs[((first + lane) * 4u) + side];
-                    }
-
-                    const IntVector8 next = IntVector8::Load(across.data());
                     // the same number on both sides of a border, so no mud is made
-                    const FloatVector8 open = cells.Min(FloatVector8::Gather(io_map.FanSeaCells.data(), next));
-                    gained = open.MultiplyAdd(FloatVector8::Gather(thickKm.data(), next) - thick, gained);
+                    const FloatBatch open = cells.Min(FloatBatch::Gather(io_map.FanSeaCells.data(), next));
+                    gained = open.MultiplyAdd(FloatBatch::Gather(thickKm.data(), next) - thick, gained);
                 }
 
-                mix.MultiplyAdd(gained, FloatVector8::Load(&io_map.FanLoadKm[first])).Store(&io_map.FanLoadKm[first]);
+                mix.MultiplyAdd(gained, FloatBatch::Load(&io_map.FanLoadKm[first])).Store(&io_map.FanLoadKm[first]);
             }
         }
     }

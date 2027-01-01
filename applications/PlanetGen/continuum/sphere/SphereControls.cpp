@@ -107,6 +107,7 @@ namespace continuum::sphere
             out_options.TraitLog2Span = 4.0;
             out_options.TerraneCount = 10;
             out_options.ArcGroups = 1.0;
+            out_options.ArcPauses = 1.0;
             out_options.HotspotGroups = 1.0;
             out_options.HotspotScale = 1.4;
             out_options.Planet.Art.HotspotScale = 1.4;

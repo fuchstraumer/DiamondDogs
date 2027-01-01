@@ -23,12 +23,12 @@ struct ArcPauses
 };
 
 [[nodiscard]] ArcPauses MakeArcPauses(double radius_km, double strength, uint32_t seed) noexcept;
-/** Returns how much lava the arcs at four unit directions get: 1 - Strength where they rest, and as much more where they flare
+/** Returns how much lava the arcs at a batch of unit directions get: 1 - Strength where they rest, and as much more where they flare
  * up that the mean over many planets is 1. */
-[[nodiscard]] math::Batch<double, 4> ArcSupplyAt(const ArcPauses& pauses,
-                                                 math::Batch<double, 4> x,
-                                                 math::Batch<double, 4> y,
-                                                 math::Batch<double, 4> z) noexcept;
+[[nodiscard]] math::Batch<double, math::k_DoubleLanes> ArcSupplyAt(const ArcPauses& pauses,
+                                                 math::Batch<double, math::k_DoubleLanes> x,
+                                                 math::Batch<double, math::k_DoubleLanes> y,
+                                                 math::Batch<double, math::k_DoubleLanes> z) noexcept;
 
 }
 
