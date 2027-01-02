@@ -15,7 +15,9 @@ bool GraphicsResource::operator==(const GraphicsResource& other) const noexcept
            VkHandle == other.VkHandle &&
            VkViewHandle == other.VkViewHandle &&
            VkSamplerHandle == other.VkSamplerHandle &&
-           DeviceAddress == other.DeviceAddress;
+           DeviceAddress == other.DeviceAddress &&
+           ViewSlot == other.ViewSlot &&
+           SamplerSlot == other.SamplerSlot;
 }
 
 bool GraphicsResource::operator!=(const GraphicsResource& other) const noexcept

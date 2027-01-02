@@ -8,6 +8,7 @@ set(RESOURCE_CONTEXT_TEST_SOURCES
     test_buffers.cpp
     test_map_batches.cpp
     test_device_address.cpp
+    test_descriptor_table.cpp
     test_regions.cpp
     test_images.cpp
     test_concurrency.cpp

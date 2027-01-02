@@ -34,6 +34,12 @@ constexpr inline uint64_t k_DefaultUploadBytesPerTick = k_DefaultStagingRingSize
 /** @brief The upload time slice used by Tick(pending_values) when the caller sets no time limit. */
 constexpr inline std::chrono::nanoseconds k_NoUploadTimeSlice = std::chrono::nanoseconds::max();
 
+/** @brief The default number of slots for image views in the descriptor table. */
+constexpr inline int32_t k_DefaultDescriptorViewSlots = 65536;
+
+/** @brief The default number of slots for samplers in the descriptor table. */
+constexpr inline int32_t k_DefaultDescriptorSamplerSlots = 1024;
+
 /**
  * @brief Configuration structure for initializing a ResourceContext
  * 
@@ -46,6 +52,9 @@ struct ResourceContextCreateInfo
     int32_t MaxFutures{ k_DefaultMaxFutures };  ///< The size of the future table. At least 2
     uint64_t StagingRingSize{ k_DefaultStagingRingSize };  ///< The bytes of the staging ring. At least k_MinStagingRingSize
     uint64_t UploadBytesPerTick{ k_DefaultUploadBytesPerTick };  ///< WebGPU: the most bytes written to the queue per Tick. At most StagingRingSize. Vulkan ignores it
+    bool DescriptorTableEnabled{ false };  ///< Vulkan: gives every image view that a shader can read, and every sampler, a slot in one descriptor table. Needs rhi::bindless::k_RequiredFeatures. WebGPU ignores it
+    int32_t DescriptorViewSlots{ k_DefaultDescriptorViewSlots };        ///< The slots for image views. At least 3, because two are fillers
+    int32_t DescriptorSamplerSlots{ k_DefaultDescriptorSamplerSlots };  ///< The slots for samplers. At least 2, because one is a filler
 };
 
 enum class ResourceContextError : uint8_t
@@ -53,13 +62,17 @@ enum class ResourceContextError : uint8_t
     Invalid = 0,
     Success = 1,
     AlreadyInitialized = 2,
-    /** @brief The create info has no instance or no device, MaxFutures is below 2, or StagingRingSize is below
-     *  k_MinStagingRingSize. */
+    /** @brief The create info has no instance or no device, MaxFutures is below 2, StagingRingSize is below
+     *  k_MinStagingRingSize, or the descriptor table has too few slots. */
     InvalidCreateInfo = 3,
     /** @brief VMA could not create an allocator, for the context or for its transfer system. */
     AllocatorCreationFailed = 4,
     /** @brief The transfer system could not create its timeline semaphore or its command pools. */
     TransferSetupFailed = 5,
+    /** @brief DescriptorTableEnabled, on a device that did not enable every feature in rhi::bindless::k_RequiredFeatures. */
+    DescriptorTableUnsupported = 6,
+    /** @brief The context could not create the descriptor table or the textures that fill it. */
+    DescriptorTableFailed = 7,
 };
 
 [[nodiscard]] std::string_view ToString(ResourceContextError error) noexcept;
@@ -115,6 +128,9 @@ struct ResourceContextCounters
     int64_t UploadTicksAtBudget{ 0 };
     /** @brief Ticks that stopped draining deferred upload work because the caller's time slice passed. */
     int64_t UploadTicksAtTimeSlice{ 0 };
+    /** @brief Slots of the descriptor table that image views and samplers have. The fillers do not count. */
+    int64_t DescriptorViewsInUse{ 0 };
+    int64_t DescriptorSamplersInUse{ 0 };
 };
 
 /** @brief The largest number of memory heaps that a Vulkan device reports (VK_MAX_MEMORY_HEAPS). */
@@ -158,6 +174,14 @@ namespace rhi::placement
     ResourceFuture<GraphicsResource> CreateMemoryHeap(ResourceContext& context, const MemoryHeapCreateInfo& create_info);
     ResourceFuture<GraphicsResource> CreatePlacedImage(ResourceContext& context, const ImageCreateInfo& create_info, Placement placement);
     ResourceFuture<GraphicsResource> CreatePlacedBuffer(ResourceContext& context, const BufferCreateInfo& create_info, Placement placement);
+}
+
+namespace rhi::bindless
+{
+    struct DescriptorTable;
+
+    // declared in ResourceDescriptorTable.hpp. It is declared here only so that ResourceContext can befriend it
+    DescriptorTable GetDescriptorTable(const ResourceContext& context) noexcept;
 }
 
 namespace rhi::video
@@ -744,6 +768,25 @@ public:
      *  feature. Always false on WebGPU. */
     [[nodiscard]] bool DeviceAddressesEnabled() const noexcept;
 
+    /** @brief Returns true when this context gives slots of a descriptor table to its views and samplers. Initialize fixes
+     *  the value, so any thread can call this after it. Always false on WebGPU. */
+    [[nodiscard]] bool DescriptorTableEnabled() const noexcept;
+
+    /**
+     * @brief Returns the handle that a shader samples the image or the view through. The image must be in the layout of a
+     * sampled image. A resource with no slot gives the handle of the checkerboard. Safe from any thread.
+     *
+     * The handle is valid until the resource retires, so remove it from everything that a shader can read before you destroy
+     * the resource. Until the upload of the resource is done, give the shader another handle.
+     */
+    [[nodiscard]] BindlessHandle SampledHandle(const GraphicsResource& resource) const noexcept;
+    /** @brief As SampledHandle, for a storage image, which must be in the layout of a storage image. A resource with no slot
+     *  gives a handle that ignores writes, when the device has rhi::bindless::k_NullDescriptorFeature. */
+    [[nodiscard]] BindlessHandle StorageHandle(const GraphicsResource& resource) const noexcept;
+    /** @brief As SampledHandle, for a sampler, or for the sampler of an image that has one. A resource with no slot gives a
+     *  linear sampler that repeats. */
+    [[nodiscard]] BindlessHandle SamplerHandle(const GraphicsResource& resource) const noexcept;
+
 private:
     // the Vulkan-only placement calls reach the impl through these. see ResourcePlacement.hpp
     friend rhi::placement::MemoryRequirements rhi::placement::GetImageMemoryRequirements(const ResourceContext& context, const ImageCreateInfo& create_info);
@@ -751,6 +794,7 @@ private:
     friend rhi::ResourceFuture<GraphicsResource> rhi::placement::CreateMemoryHeap(ResourceContext& context, const rhi::placement::MemoryHeapCreateInfo& create_info);
     friend rhi::ResourceFuture<GraphicsResource> rhi::placement::CreatePlacedImage(ResourceContext& context, const ImageCreateInfo& create_info, rhi::placement::Placement placement);
     friend rhi::ResourceFuture<GraphicsResource> rhi::placement::CreatePlacedBuffer(ResourceContext& context, const BufferCreateInfo& create_info, rhi::placement::Placement placement);
+    friend rhi::bindless::DescriptorTable rhi::bindless::GetDescriptorTable(const ResourceContext& context) noexcept;
     // the Vulkan-only video creates reach the impl the same way. see ResourceContextVideo.hpp
     friend rhi::ResourceFuture<GraphicsResource> rhi::video::CreateVideoImage(ResourceContext& context, const ImageCreateInfo& create_info, const VkVideoProfileListInfoKHR& profiles);
     friend rhi::ResourceFuture<GraphicsResource> rhi::video::CreateVideoBuffer(ResourceContext& context, const BufferCreateInfo& create_info, const VkVideoProfileListInfoKHR& profiles);

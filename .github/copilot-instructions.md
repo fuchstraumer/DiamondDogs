@@ -383,7 +383,8 @@ Never write raw `_mm*` or `wasm_*` intrinsics outside `foundation/include/math/`
 - Do not add `[ForceInline]` unless a measurement shows a problem, and put the reason in a comment. Exception: a
   function with a `Texture*` or `SamplerState` parameter needs it, or the cook fails with
   `ReflectionSamplerPairUnresolved`.
-- Buffer device address and bindless are not designed yet. The author owns that design.
+- Buffer device address and bindless: the RhiResources agent owns the design (2026-12-23). Its README has the rules for addresses and for
+  handles. Write `nonuniform(handle)` for a handle that differs between invocations.
 
 ### Validation
 

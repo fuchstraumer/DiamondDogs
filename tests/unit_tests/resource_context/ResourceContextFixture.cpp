@@ -1,5 +1,6 @@
 #include "ResourceContextFixture.hpp"
 #include "Device.hpp"
+#include "ResourceDescriptorTable.hpp"
 #include "RhiContextVulkan.hpp"
 #include "RhiSystemStart.hpp"
 #include "StartTestRhi.hpp"
@@ -28,10 +29,19 @@ void ResourceContextTest::SetUpTestSuite()
 
 void ResourceContextTest::StartSuiteRhi(std::span<const std::string_view> declined)
 {
+    std::vector<rhi::DeviceNeed> features(std::begin(k_SuiteFeatures), std::end(k_SuiteFeatures));
+
+    for (const std::string_view feature : rhi::bindless::k_RequiredFeatures)
+    {
+        features.push_back(rhi::DeviceNeed{ .Name = feature, .Level = rhi::DeviceNeedLevel::Wanted });
+    }
+
+    features.push_back(rhi::DeviceNeed{ .Name = rhi::bindless::k_NullDescriptorFeature, .Level = rhi::DeviceNeedLevel::Wanted });
+
     const test_rhi::Needs needs
     {
         .DeviceExtensions = test_rhi::k_GpuSpineExtensions,
-        .Features = k_SuiteFeatures,
+        .Features = features,
         .Declined = declined,
     };
 

@@ -1,6 +1,7 @@
 #pragma once
 #ifndef RESOURCE_CONTEXT_IMPL_HPP
 #define RESOURCE_CONTEXT_IMPL_HPP
+#include "DescriptorTable.hpp"
 #include "RhiResourceFlags.hpp"
 #include "ResourceTypes.hpp"
 #include "FutureTable.hpp"
@@ -31,6 +32,7 @@
 #pragma clang diagnostic pop
 #endif
 
+class ResourceContext;
 struct ResourceContextCreateInfo;
 struct ResourceContextCounters;
 struct MemoryBudgetSnapshot;
@@ -40,6 +42,11 @@ namespace rhi
 {
     class Device;
     struct ImageViewPlan;
+}
+
+namespace rhi::bindless
+{
+    struct DescriptorTable;
 }
 
 class ResourceContextImpl
@@ -63,6 +70,12 @@ public:
     /** @brief Returns the logical device. Valid from Construct on. */
     [[nodiscard]] VkDevice VulkanDevice() const noexcept;
     [[nodiscard]] bool DeviceAddressesEnabled() const noexcept;
+    /** @brief Makes the filler textures with the public calls of `context`, which owns this object, and opens the table.
+     *  Blocks until their uploads are done. Does nothing when the table is off. */
+    [[nodiscard]] ResourceContextError OpenDescriptorTable(ResourceContext& context);
+    [[nodiscard]] bool DescriptorTableEnabled() const noexcept;
+    [[nodiscard]] uint32_t FirstStorageDescriptor() const noexcept;
+    [[nodiscard]] rhi::bindless::DescriptorTable BindlessTable() const noexcept;
     /** @brief Returns the queue families that every resource is shared across. Fixed by Construct, so any thread can
      *  read it. */
     [[nodiscard]] std::span<const uint32_t> QueueFamilies() const noexcept;
@@ -116,6 +129,14 @@ private:
     struct ViewCount
     {
         int32_t Count{ 0 };
+    };
+
+    // the slots of the descriptor table that the view and the sampler of the entity have. 0 means none
+    struct DescriptorSlots
+    {
+        uint32_t View{ 0u };
+        uint32_t Sampler{ 0u };
+        MissingShape Shape{ MissingShape::Invalid };
     };
 
     // a destroyed entity that waits for the GPU. the resolve functions refuse it, so no new work can name it
@@ -181,6 +202,7 @@ private:
     void processMessage(UnregisterConsumerTimelineMessage&& message);
     void processMessage(TransferProgressMessage&& message) noexcept;
     void processMessage(CheckRetirementsMessage&& message);
+    void processMessage(OpenDescriptorTableMessage&& message);
 
     /** @brief Checks and enqueues a buffer to buffer copy that passed the resolve, wait and usage checks. A message with
      *  no regions is the whole-source copy of CopyBufferContents, and gets its one region here. A message with regions
@@ -317,6 +339,12 @@ private:
     VkBufferView createBufferView(entt::entity new_entity, const BufferCreateInfo& buffer_info);
     VkImage createImage(entt::entity new_entity, const ImageCreateInfo& image_info, const CreateChain& chain);
     VkImageView createImageView(entt::entity new_entity, const ImageCreateInfo& image_info);
+    /** @brief Gives the view a slot, when the table is open and a shader can read the view through a descriptor. Returns
+     *  DescriptorTableFull when no slot is free. */
+    [[nodiscard]] rhi::ResourceError assignViewSlot(entt::entity entity, VkImageView view, const VkImageViewCreateInfo& view_info, VkImageUsageFlags usage);
+    [[nodiscard]] rhi::ResourceError assignSamplerSlot(entt::entity entity, VkSampler sampler);
+    /** @brief Writes the slots of the entity into `resource`. */
+    void describeSlots(entt::entity entity, GraphicsResource& resource) const;
     VkSampler createSampler(entt::entity new_entity, const SamplerCreateInfo& sampler_info, std::string_view suffix);
 
     /** @brief Returns Success for a view that is not a plane view. For a plane view, returns UnsupportedUsage when the
@@ -388,6 +416,8 @@ private:
     std::vector<uint32_t> videoQueueFamilyIndices;
     bool validationEnabled{ false };
     bool deviceAddressesEnabled{ false };
+    bool descriptorTableEnabled{ false };
+    DescriptorTable descriptorTable;
 };
 
 

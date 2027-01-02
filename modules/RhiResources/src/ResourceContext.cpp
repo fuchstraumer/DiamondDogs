@@ -57,6 +57,10 @@ std::string_view ToString(ResourceContextError error) noexcept
         return "AllocatorCreationFailed";
     case ResourceContextError::TransferSetupFailed:
         return "TransferSetupFailed";
+    case ResourceContextError::DescriptorTableUnsupported:
+        return "DescriptorTableUnsupported";
+    case ResourceContextError::DescriptorTableFailed:
+        return "DescriptorTableFailed";
     }
 
     return "Unknown ResourceContextError";
@@ -75,7 +79,21 @@ ResourceContext::~ResourceContext()
 
 ResourceContextError ResourceContext::Initialize(const ResourceContextCreateInfo& create_info)
 {
-    return impl->Construct(create_info);
+    const ResourceContextError constructed = impl->Construct(create_info);
+
+    if (constructed != ResourceContextError::Success)
+    {
+        return constructed;
+    }
+
+    const ResourceContextError opened = impl->OpenDescriptorTable(*this);
+
+    if (opened != ResourceContextError::Success)
+    {
+        impl->Destroy();
+    }
+
+    return opened;
 }
 
 // every call allocates its future first. a full table gives a future that is already Failed, and then the call sends
@@ -797,6 +815,26 @@ MemoryBudgetSnapshot ResourceContext::MemoryBudgets() const noexcept
 bool ResourceContext::DeviceAddressesEnabled() const noexcept
 {
     return impl->DeviceAddressesEnabled();
+}
+
+bool ResourceContext::DescriptorTableEnabled() const noexcept
+{
+    return impl->DescriptorTableEnabled();
+}
+
+BindlessHandle ResourceContext::SampledHandle(const GraphicsResource& resource) const noexcept
+{
+    return BindlessHandle{ .Index = resource.ViewSlot };
+}
+
+BindlessHandle ResourceContext::StorageHandle(const GraphicsResource& resource) const noexcept
+{
+    return BindlessHandle{ .Index = impl->FirstStorageDescriptor() + resource.ViewSlot };
+}
+
+BindlessHandle ResourceContext::SamplerHandle(const GraphicsResource& resource) const noexcept
+{
+    return BindlessHandle{ .Index = resource.SamplerSlot };
 }
 
 namespace

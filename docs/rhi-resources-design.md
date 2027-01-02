@@ -163,6 +163,8 @@ storage buffer of addresses).
 
 ## 4. Bindless
 
+**Replaced on 2027-01-01 by `bindless-design.md`. Do not build from this section.**
+
 ### Options
 
 | Option | For | Against |

@@ -37,17 +37,20 @@ fact stops being true, delete it. The long version with every past round and its
   pointer. Tell her before you run them: she may have other work on the GPU.
 - Callers of `ReferenceResource`: OceanGraph, the content compiler's `GpuBatch`, `ImGuiLoomRenderer`. Loom's `Supply` still
   takes a future. A handle overload was proposed on 2026-11-28, and she has not answered.
+- The descriptor table (bindless step 1) is built and tested, and not committed (2027-01-01). `GpuStage` turns it on, so almost every app has it.
+  Tested in Debug on `ninja-clang-cl` only: no Release, MSVC, PlanetGen or OceanFft run. `Initialize` takes about 25 ms longer in Debug with
+  validation (from test times). Release is not measured.
 
 ## 4. Next work: extensions for streaming, BDA and bindless
 
-| Extension | RTX 4080 | Use |
+| Extension | RTX 4080, 5080 | Use |
 |---|---|---|
 | `VK_EXT_memory_priority`, `VK_EXT_pageable_device_local_memory` | yes | Streaming: the driver pages out the least important memory first |
 | `VK_EXT_device_address_binding_report`, `VK_KHR_device_fault`, `VK_EXT_device_fault` | yes | BDA: trace a bad GPU pointer to a resource |
 | `VK_EXT_host_image_copy` | yes | Streaming: the CPU writes images with no staging. `identicalMemoryTypeRequirements` is false |
 | `VK_EXT_memory_decompression` | yes (GDeflate 1.0) | Streaming, only after cooked content is compressed |
 | `VK_EXT_descriptor_heap`, `VK_KHR_shader_untyped_pointers` | yes | Bindless: 32 MiB resource heap, 32-byte image descriptors, 128 KiB sampler heap |
-| Descriptor indexing, `VK_EXT_mutable_descriptor_type` | yes | Bindless fallback. Lodestone cooks `spirv-modern-mutable` and `spirv-modern-typed` for it |
+| Descriptor indexing, `VK_EXT_mutable_descriptor_type` | yes | Bindless today. Lodestone cooks `spirv-modern-mutable` and `spirv-modern-typed` for it |
 | `VK_KHR_device_address_commands` | yes | BDA: commands that take addresses. Later |
 
 **The author's goal (2026-12-24): BDA codebase-wide, as the desktop default, soon.** Today almost everything uses bound resources,
@@ -90,13 +93,11 @@ Order (each step waits for her go):
    - After the patch, `VectorPointerCS` costs 1.02 of a bound load at 64 KiB (it was 3.92).
 
    **Next, in order:**
-   1. The switch for GPU-assisted validation: done, with two open items (section 4.1).
-   2. Bindless: the next round (the author, 2027-01-01). Section 4.3.
-   3. The brief for the PlanetGen agents to move to addresses. Bring it to her first. It waits for the open `LoomComputeTest` item of 4.1.
+   1. The switch for GPU-assisted validation: done, with one open item (section 4.1).
+   2. Bindless: in progress. Section 4.3.
+   3. The brief for the PlanetGen agents to move to addresses. Bring it to her first.
 
-3. **Bindless,** with step 2 or when a pass needs more than `BindArray`: one slot table, two backends, descriptor indexing first. A slot goes
-   back to the free list when its resource retires. `descriptor_heap` comes second, and probably needs a new Lodestone
-   profile (a request row, no Lodestone source edits).
+3. **Bindless.** Section 4.3. `descriptor_heap` comes last, and needs a new Lodestone profile (a request row, no Lodestone source edits).
 4. **Streaming:** a layer above `ResourceContext`, probably driven by PlanetView's terrain tiles. Transfers, retirement and
    budgets are ready. The policy is missing: what to load, what to evict, how much per frame.
 5. **Measure `host_image_copy`** against the staging ring before any adoption. Skip decompression and sparse images for now.
@@ -105,17 +106,15 @@ WebGPU: the pinned Dawn headers have no bindless feature and no buffer pointers.
 buffers there. `docs/rhi-resources-design.md` (2026-10-20) predates retirement, tickets and Loom: refresh it before you build
 steps 2 to 4 from it.
 
-### 4.1 GPU-assisted validation (done 2027-01-01, two open items)
+### 4.1 GPU-assisted validation (done 2027-01-01, one open item)
 
 `VK_LAYER_GPUAV_ENABLE=1` turns it on, beside our own layer settings. No API was needed. The RhiSystem README has the use, and
 `GpuValidationTest` is the proof: a write past the end of a placed buffer, in an empty heap of our own, so it cannot fault.
 - The layer also takes the prefixes `VK_VALIDATION_` and `VK_KHRONOS_VALIDATION_`, and a `vk_layer_settings.txt` through
   `VK_LAYER_SETTINGS_PATH`. Any other layer setting takes the same form. Loom's handbook still says that the variable is ignored: wrong.
 - `VK_LAYER_GPUAV_DEBUG_PRINT_INSTRUMENTATION_INFO=1` prints the number of checks per shader.
-- **Open: `LoomComputeTest` gets wrong words with it on, on every run,** bound and with addresses. `Total` after frame 0 matches
-  hash(hash(x ^ 3) ^ 2), and it must be hash(hash(x ^ 1) ^ 2): `HashA` read what `FirstB` writes, or `FirstA` got the seed of `FirstB`. Only
-  `gpuav_shader_instrumentation=0` clears it. The barrier plan looks right when read. `syncval_shader_accesses_heuristic` is clean
-  there, and it proves nothing on shader objects. Settle this before PlanetGen depends on the switch.
+- **Closed 2027-01-01: the wrong words of `LoomComputeTest`.** The end timestamp of a pass can break the barrier after it on this driver. The Loom agent found
+  it, and `4b06c84c` adds a full barrier when timers are on. With the switch on: 0 of 24 runs fail, timers on or off. Test barriers with timers off.
 - **Open: two tests hang with it on** (the RhiSystem README names them). Cause not known.
 - The switch changes nothing in `AddressBenchmark`: no layer message, same run time. Not done: the cost on a real workload.
 
@@ -130,29 +129,24 @@ buffers one at a time. The README ("Maps and readbacks") has the rule: persisten
 - The desktop GPU is an RTX 5080 now (driver 621.47). Results in this file that name a 4080 are older.
 The PlanetGen agent converts its own callers (the author has the prompt): tectonics first, then erosion, then climate. Do not edit them here.
 
-### 4.3 Bindless: the design round (next, no code yet)
+### 4.3 Bindless: step 1 is built (not committed), Loom is next
 
-The author wants a design first, then the code, in one round. She enjoys design: bring forks with a recommendation and the reason.
+`docs/bindless-design.md` has the design, her 11 decisions, the owners and the steps. The module README ("The descriptor table") has the behaviour.
 
-**Who waits for whom** (checked 2027-01-01):
-- Lodestone is ready. `spirv-modern-mutable` (samplers at binding 0, combined at 1, the rest at 2) and `spirv-modern-typed` (one binding for each
-  descriptor type) put the heap in set 3, always reserved. A handle is a `uint2` in a uniform block. Read its `USAGE.md` (the profiles)
-  and `FORMAT.md` (versions 18 and 19).
-- Loom waits for this module. Bind accepts handles as stored values, and Realize refuses them (`PlacementNotBound`, `LoomGraph.hpp`).
-  `BindArray` is its bound form of a texture array, with optional uses and a filler.
-- WebGPU has no bindless in the pinned Dawn headers. Those shaders stay on texture arrays.
+| Step | State |
+|---|---|
+| 1. Table, slots, fillers (here) | Built 2027-01-01. She reviews and commits |
+| 2, 3. Loom: handles by name, then declared read sets | The brief is ready: `docs/agent-briefs/loom-bindless.md`. **Not sent.** Send it only on her yes, and only when the Loom agent's session is open |
+| 4. Many tiles, evicted and loaded again while frames run (a test here) | Lodestone D5 is done (in its tree, not committed). Can start without Loom |
+| 5. `VK_EXT_descriptor_heap` | Later |
 
-**Questions, with my first leaning:**
-1. Slot reuse: free the slot when the resource is freed, which already waits for the GPU (retirement).
-2. Who allocates: the worker, when it creates a view or a sampler. The slot comes back with the resource, so no lock.
-3. An empty or stale slot: an obvious "missing" texture, and not undefined reads. Does a freed slot get it at once?
-4. Barriers: Loom cannot see which textures a shader indexes. A pass must declare the set that it may read, as `BindArray` does.
-5. The mechanism: descriptor indexing with update-after-bind first, `VK_EXT_descriptor_heap` later behind the same slot numbers.
-6. Also open: mutable or typed profile as the default, the table size, one slot or more for an image that is both sampled and storage, and how a
-   view that Loom makes gets its slot.
-
-The first real user is probably terrain tile streaming, so design the slot rules with eviction in mind. GPU-assisted validation checks descriptor
-indices too, so the tests can use it as `GpuValidationTest` does.
+Facts that are easy to lose:
+- Lodestone cooks `Sample` through a handle from a buffer or an array since D5. Still refused: a handle passed to a function that is not inlined, and a
+  choice between two handles. I checked the cooks with `spirv-val`, and no such shader has run on the GPU yet.
+- Write `nonuniform(handle)` in shaders. `NonUniformResourceIndex` on the buffer index gives no decoration and no message.
+- GPU-assisted validation is silent for a handle of the wrong type or shape. **A test that reads past the end of the table needs her yes first:** if the
+  layer misses it, the GPU reads out of bounds. `VK_LAYER_GPUAV_SAFE_MODE=1` should skip such a read (from the layer's text, not tried).
+- The first two slots are fixed: 0 is the checkerboard and 1 is grey. Loom's refusal is `PlacementNotBound`, and its `AddressBlocks.cpp` knows pointers only.
 
 ## 5. Invariants
 
@@ -180,6 +174,9 @@ Break one of these and something fails far from the change.
 - **Name a buffer or an image between its create and its memory bind.** Only then can a device fault report name a live resource:
   the validation layer wraps handles, so the driver has to supply the name. The VMA creates use `DONT_BIND` for this.
 - **Every VMA allocation states a priority, and Normal is 0.5.** A 0 means "page this out first" for a dedicated allocation or a heap.
+- **A descriptor slot goes back only in `destroyEntityResources`,** before the view is destroyed. The worker alone calls `DescriptorTable`. Never swap the
+  descriptor of a live slot: a frame in flight can read it. Change the handle instead.
+- **A future slot holds a resource or a mapped pointer,** in the same bytes, and the slot stays one cache line.
 - Every message resolves its `GraphicsResource` through a resolve function, which compares the entity version and the
   Vulkan handle.
 
@@ -198,6 +195,7 @@ Break one of these and something fails far from the change.
 | `src/vulkan/ResourceContextImpl.hpp/.cpp` | The worker: `processMessage` per message, create paths (begin, create, finish), `retireReady`, `enqueueTransfer` |
 | `src/TransferSystem.hpp/.cpp` | The transfer thread: 4 `TransferBatch`es, `submitBatch`, `pollCompletion`, `waitForBatchOrMessage`, `pushAndWake`, the ring |
 | `src/UploadBuffer.*` | The dedicated staging buffer for an upload larger than the ring |
+| `include/ResourceDescriptorTable.hpp`, `src/vulkan/DescriptorTable.*`, `DescriptorFillers.cpp` | Bindless: the set and its features, the slots and descriptor writes, the filler textures |
 | `src/VulkanConversions.*` | Our create infos to Vulkan and VMA values |
 | `src/ImageViewChecks.*` | The view rules that both backends share |
 | `src/webgpu/` | The WebGPU backend: one thread, uploads metered per `Tick` |
@@ -252,6 +250,8 @@ own device or context. `ComputeManifestTest`, `ContentGpuTest` and the Loom GPU 
   the exit code and the validation count. `rhi-run-unit-tests.ps1` runs the other suites.
 - **A planted fault can fault the GPU.** A test that dispatches to an address must `ASSERT` that it is not 0. A plant that removed the
   addresses caused a real fault on 2026-12-24.
+- **Many plants, one build:** put them all in with `if (PLANTED(n))`, a helper that reads `DD_PLANT` from the environment, and run them in parallel. Copy the
+  originals first, and restore them.
 - **Prove that each new test can fail:** plant the fault, see the failure, restore. Then search for `PLANTED`: it must be 0. She
   once staged a file with a plant in it, so compare the index with the tree (`git status` shows `MM`) and tell her.
 - A test that passes alone and fails on a busy machine is probably `ExponentialBackoffSleeper` (it checks sleep times).

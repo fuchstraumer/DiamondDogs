@@ -14,6 +14,7 @@
 #include "PlatformSystem.hpp"
 #include "PlatformTypes.hpp"
 #include "ResourceContext.hpp"
+#include "ResourceDescriptorTable.hpp"
 #include "RhiResourceFlags.hpp"
 #include "ResourceFuture.hpp"
 #include "ResourceTypes.hpp"
@@ -281,6 +282,34 @@ TEST(BootstrapVulkan, AStorageBufferHasAnAddressUnlessTheFeatureIsDeclined)
 
         ASSERT_EQ(gpu.Resources().Wait(buffer, k_TimeoutNs), rhi::FutureState::Complete);
         EXPECT_EQ(buffer.Get().DeviceAddress != 0u, !declined);
+    }
+}
+
+TEST(BootstrapVulkan, TheContextHasADescriptorTableUnlessAFeatureIsDeclined)
+{
+    const BootedContent booted(std::span<const ModuleDescriptor>{}, {});
+    const std::vector<Need> spine = bootstrap::HeadlessSpineNeeds();
+    const DeviceRequirements requirements = bootstrap::GatherDeviceRequirements(booted.content, spine);
+
+    for (const bool declined : { false, true })
+    {
+        DeviceConfig config = ValidatedConfig();
+
+        if (declined)
+        {
+            config.Declined.emplace_back(rhi::bindless::k_RequiredFeatures.back());
+        }
+
+        DeviceStage device;
+        const BootResult deviceStarted = device.StartHeadless(booted.content, requirements, config);
+
+        ASSERT_TRUE(deviceStarted.Succeeded()) << bootstrap::FormatFailure(deviceStarted);
+
+        GpuStage gpu;
+        const BootResult gpuStarted = gpu.StartHeadless(device);
+
+        ASSERT_TRUE(gpuStarted.Succeeded()) << bootstrap::FormatFailure(gpuStarted);
+        EXPECT_EQ(gpu.Resources().DescriptorTableEnabled(), !declined);
     }
 }
 

@@ -9,6 +9,7 @@
 #include "ModuleDescriptor.hpp"
 #include "PlatformSystem.hpp"
 #include "ResourceContext.hpp"
+#include "ResourceDescriptorTable.hpp"
 #include "RhiFlags.hpp"
 #include "RhiSystem.hpp"
 #include "WindowStage.hpp"
@@ -126,6 +127,7 @@ namespace bootstrap
         {
             .Context = &device.Context(),
             .DeviceAddressesEnabled = rhiSystem.GetDevice()->IsFeatureEnabled(k_DeviceAddressFeature),
+            .DescriptorTableEnabled = rhi::bindless::IsSupported(*rhiSystem.GetDevice()),
         };
         ResourceContextError initialized = ResourceContextError::Invalid;
 

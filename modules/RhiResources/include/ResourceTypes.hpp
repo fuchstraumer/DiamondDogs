@@ -288,7 +288,26 @@ struct GraphicsResource
     // todo-ship: these two fields could be overlapped: DeviceAddress is only for buffers!
     uint64_t VkSamplerHandle{ 0u };
     uint64_t DeviceAddress{ 0u };
+    /** @brief The place of the view and of the sampler in the context's descriptor table. 0 means none. Turn a slot into the
+     *  value that a shader reads with `ResourceContext::SampledHandle` and the calls beside it. */
+    uint32_t ViewSlot{ 0u };
+    uint32_t SamplerSlot{ 0u };
 };
+
+/** @brief The value that a shader reads as a `DescriptorHandle`. Store it in a uniform block or in a buffer. A handle of
+ *  zeros names the "missing" texture, a magenta and black checkerboard. */
+struct BindlessHandle
+{
+    uint32_t Index{ 0u };
+    uint32_t Reserved{ 0u };
+
+    bool operator==(const BindlessHandle&) const noexcept = default;
+};
+
+static_assert(sizeof(BindlessHandle) == 8u);
+
+/** @brief Names a grey texture. Use it for a texture whose upload is not done, when nothing else can stand in for it. */
+inline constexpr BindlessHandle k_PendingTextureHandle{ .Index = 1u };
 
 /** @brief One byte range of a host-visible buffer, for MapBuffers and UnmapBuffers. */
 struct BufferMapRange

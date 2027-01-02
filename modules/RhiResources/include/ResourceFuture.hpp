@@ -105,6 +105,8 @@ namespace rhi
         /** @brief The driver returned a device address that is not a multiple of k_DeviceAddressAlignment. The buffer was
          *  freed. */
         MisalignedDeviceAddress = 34,
+        /** @brief The descriptor table has no free slot for the view or the sampler. Nothing was created. */
+        DescriptorTableFull = 35,
     };
 
     [[nodiscard]] std::string_view ToString(ResourceError error) noexcept;

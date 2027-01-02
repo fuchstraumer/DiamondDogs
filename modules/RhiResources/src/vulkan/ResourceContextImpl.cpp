@@ -3,6 +3,7 @@
 #include "ImageDataFormatsVulkan.hpp"
 #include "ImageViewChecks.hpp"
 #include "ResourceContext.hpp"
+#include "ResourceDescriptorTable.hpp"
 #include "RhiContextVulkan.hpp"
 #include "Device.hpp"
 #include "Instance.hpp"
@@ -160,6 +161,11 @@ namespace
      *  of a memory type that the resource allows. */
     [[nodiscard]] bool PlacementFits(const VkMemoryRequirements& requirements, uint64_t offset, uint64_t heap_size, uint32_t heap_memory_type_index) noexcept;
 
+    /** @brief Returns the create info of the view that an image makes for itself. The image must have a ViewInfo. */
+    [[nodiscard]] VkImageViewCreateInfo OwnViewInfoOf(VkImage image, const ImageCreateInfo& image_info) noexcept;
+    /** @brief Returns the shape of the filler for a view of this type. A type that has no filler gets the flat one. */
+    [[nodiscard]] MissingShape MissingShapeOf(VkImageViewType view_type) noexcept;
+
     // the buffer offset alignment that a transfer set needs at least: the one that a buffer upload has
     constexpr uint64_t k_SetMinimumStagingAlignment = 16u;
 
@@ -219,6 +225,20 @@ ResourceContextError ResourceContextImpl::Construct(const ResourceContextCreateI
         return ResourceContextError::InvalidCreateInfo;
     }
 
+    if (create_info.DescriptorTableEnabled)
+    {
+        // the fillers take two view slots and one sampler slot
+        if (create_info.DescriptorViewSlots < 3 || create_info.DescriptorSamplerSlots < 2)
+        {
+            return ResourceContextError::InvalidCreateInfo;
+        }
+
+        if (!rhi::bindless::IsSupported(*rhiView.DevicePtr))
+        {
+            return ResourceContextError::DescriptorTableUnsupported;
+        }
+    }
+
     queueFamilyIndices.clear();
     const rhi::QueueFamilyIndices& families = rhiView.DevicePtr->GetQueueFamilyIndices();
     for (const uint32_t family : { families.Graphics, families.Compute, families.Transfer })
@@ -276,9 +296,21 @@ ResourceContextError ResourceContextImpl::Construct(const ResourceContextCreateI
         return ResourceContextError::AllocatorCreationFailed;
     }
 
+    if (create_info.DescriptorTableEnabled &&
+        !descriptorTable.Create(createInfo.device,
+                                static_cast<uint32_t>(create_info.DescriptorViewSlots),
+                                static_cast<uint32_t>(create_info.DescriptorSamplerSlots),
+                                rhiView.DevicePtr->IsFeatureEnabled(rhi::bindless::k_NullDescriptorFeature)))
+    {
+        vmaDestroyAllocator(allocatorHandle);
+        allocatorHandle = VK_NULL_HANDLE;
+        return ResourceContextError::DescriptorTableFailed;
+    }
+
     const ResourceContextError transferResult = transferSystem.Initialize(rhiView.DevicePtr, instance, rhiView.VulkanApiVersion, &messageQueue, &futures, create_info.StagingRingSize);
     if (transferResult != ResourceContextError::Success)
     {
+        descriptorTable.Destroy();
         vmaDestroyAllocator(allocatorHandle);
         allocatorHandle = VK_NULL_HANDLE;
         return transferResult;
@@ -293,6 +325,7 @@ ResourceContextError ResourceContextImpl::Construct(const ResourceContextCreateI
     device = rhiView.DevicePtr;
     validationEnabled = rhiView.ValidationEnabled;
     deviceAddressesEnabled = create_info.DeviceAddressesEnabled;
+    descriptorTableEnabled = create_info.DescriptorTableEnabled;
     StartWorker();
     return ResourceContextError::Success;
 }
@@ -330,6 +363,9 @@ void ResourceContextImpl::Destroy()
     retiring.clear();
     retirementsPending.store(0, std::memory_order_relaxed);
 
+    // nothing reads the table from here on, and the loops below also free the fillers
+    descriptorTable.Close();
+
     // now traverse the registry for live entities and destroy their resources
     // views go first: a view must be freed before its image
     // heaps go last: a heap must outlive the placed resources that are bound into it
@@ -362,6 +398,9 @@ void ResourceContextImpl::Destroy()
     {
         destroyEntityResources(entity);
     }
+
+    descriptorTable.Destroy();
+    descriptorTableEnabled = false;
 
     // last step, destroy the allocator and the registry. allocator last
     resourceRegistry.clear();
@@ -415,6 +454,25 @@ bool ResourceContextImpl::DeviceAddressesEnabled() const noexcept
     return deviceAddressesEnabled;
 }
 
+bool ResourceContextImpl::DescriptorTableEnabled() const noexcept
+{
+    return descriptorTableEnabled;
+}
+
+uint32_t ResourceContextImpl::FirstStorageDescriptor() const noexcept
+{
+    return descriptorTable.ViewSlots();
+}
+
+rhi::bindless::DescriptorTable ResourceContextImpl::BindlessTable() const noexcept
+{
+    return rhi::bindless::DescriptorTable
+    {
+        rhi::DescriptorSetLayoutHandle{ reinterpret_cast<uint64_t>(descriptorTable.Layout()) },
+        rhi::DescriptorSetHandle{ reinterpret_cast<uint64_t>(descriptorTable.Set()) }
+    };
+}
+
 std::span<const uint32_t> ResourceContextImpl::QueueFamilies() const noexcept
 {
     return queueFamilyIndices;
@@ -442,7 +500,13 @@ ResourceContextCounters ResourceContextImpl::Counters() const noexcept
         transfer.StagingDedicatedUploads,
         transfer.StagingRingBytesInUse,
         transfer.TransferSetsRecorded,
-        transfer.BarriersRecorded
+        transfer.BarriersRecorded,
+        // the upload counters are WebGPU's
+        0,
+        0,
+        0,
+        descriptorTable.ViewsInUse(),
+        descriptorTable.SamplersInUse()
     };
 }
 
@@ -774,7 +838,17 @@ std::expected<GraphicsResource, rhi::ResourceError> ResourceContextImpl::finishI
         }
     }
 
-    return GraphicsResource
+    const rhi::ResourceError viewSlotError = imageView != VK_NULL_HANDLE ?
+        assignViewSlot(new_entity, imageView, OwnViewInfoOf(imageHandle, storedInfo), ToVkImageUsage(storedInfo.Usage)) :
+        rhi::ResourceError::Success;
+    const rhi::ResourceError samplerSlotError = sampler != VK_NULL_HANDLE ? assignSamplerSlot(new_entity, sampler) : rhi::ResourceError::Success;
+    if (viewSlotError != rhi::ResourceError::Success || samplerSlotError != rhi::ResourceError::Success)
+    {
+        destroyEntityResources(new_entity);
+        return std::unexpected(rhi::ResourceError::DescriptorTableFull);
+    }
+
+    GraphicsResource created
     {
         storedInfo.Domain,
         resourceType,
@@ -783,6 +857,8 @@ std::expected<GraphicsResource, rhi::ResourceError> ResourceContextImpl::finishI
         reinterpret_cast<uint64_t>(imageView),
         reinterpret_cast<uint64_t>(sampler)
     };
+    describeSlots(new_entity, created);
+    return created;
 }
 
 
@@ -803,7 +879,15 @@ void ResourceContextImpl::processMessage(CreateSamplerMessage&& message)
         return;
     }
 
-    const GraphicsResource created
+    const rhi::ResourceError slotError = assignSamplerSlot(newEntity, sampler);
+    if (slotError != rhi::ResourceError::Success)
+    {
+        destroyEntityResources(newEntity);
+        futures.Fail(message.Future, slotError);
+        return;
+    }
+
+    GraphicsResource created
     {
         ResourceDomain::GPUOnly,
         ResourceType::Sampler,
@@ -814,6 +898,7 @@ void ResourceContextImpl::processMessage(CreateSamplerMessage&& message)
         0u
     };
 
+    describeSlots(newEntity, created);
     futures.CompleteWithResource(message.Future, created, DescribeSampler());
 }
 
@@ -1077,6 +1162,7 @@ void ResourceContextImpl::processMessage(ReferenceResourceMessage&& message)
         return;
     }
 
+    describeSlots(*entity, stored);
     futures.CompleteWithResource(message.Future, stored, description);
 }
 
@@ -1128,9 +1214,18 @@ void ResourceContextImpl::processMessage(CreateImageViewMessage&& message)
         return;
     }
 
-    // nothing fails from here on, so the image never counts a view that has no entity
     const ResourceDomain domain = resourceRegistry.get<ResourceFlags>(*image).Domain;
     const entt::entity viewEntity = resourceRegistry.create();
+    const rhi::ResourceError slotError = assignViewSlot(viewEntity, vkView, vkViewInfo, ToVkImageUsage(plan->Usage));
+    if (slotError != rhi::ResourceError::Success)
+    {
+        resourceRegistry.destroy(viewEntity);
+        vkDestroyImageView(device->Handle().As<VkDevice>(), vkView, nullptr);
+        futures.Fail(message.Future, slotError);
+        return;
+    }
+
+    // nothing fails from here on, so the image never counts a view that has no entity
     resourceRegistry.emplace<ResourceFlags>(viewEntity, ResourceType::ImageView, ResourceCreationFlags::None, domain);
     resourceRegistry.emplace<ViewOf>(viewEntity, *image);
     resourceRegistry.emplace<VkImageView>(viewEntity, vkView);
@@ -1151,7 +1246,7 @@ void ResourceContextImpl::processMessage(CreateImageViewMessage&& message)
         setObjectName(VK_OBJECT_TYPE_IMAGE_VIEW, reinterpret_cast<uint64_t>(vkView), viewName);
     }
 
-    const GraphicsResource viewResource
+    GraphicsResource viewResource
     {
         domain,
         ResourceType::ImageView,
@@ -1161,6 +1256,8 @@ void ResourceContextImpl::processMessage(CreateImageViewMessage&& message)
         0u,
         0u
     };
+
+    describeSlots(viewEntity, viewResource);
 
     ResourceDescription description = DescribeImage(imageInfo, ResourceType::ImageView, ImageUsageBits::Invalid);
     description.Format = plan->Format;
@@ -2349,6 +2446,19 @@ void ResourceContextImpl::processMessage(CheckRetirementsMessage&& message)
     }
 }
 
+void ResourceContextImpl::processMessage(OpenDescriptorTableMessage&& message)
+{
+    DescriptorFillers fillers{};
+    fillers.Missing[static_cast<size_t>(MissingShape::Flat)] = reinterpret_cast<VkImageView>(message.MissingFlat);
+    fillers.Missing[static_cast<size_t>(MissingShape::Array)] = reinterpret_cast<VkImageView>(message.MissingArray);
+    fillers.Missing[static_cast<size_t>(MissingShape::Cube)] = reinterpret_cast<VkImageView>(message.MissingCube);
+    fillers.Missing[static_cast<size_t>(MissingShape::Volume)] = reinterpret_cast<VkImageView>(message.MissingVolume);
+    fillers.Pending = reinterpret_cast<VkImageView>(message.Pending);
+    fillers.Sampler = reinterpret_cast<VkSampler>(message.Sampler);
+    descriptorTable.Open(fillers);
+    futures.Complete(message.Future);
+}
+
 template<typename TransferMessage>
 void ResourceContextImpl::enqueueTransfer(TransferMessage&& message, std::span<const entt::entity> touched_entities, const TransferWaitSet& waits)
 {
@@ -3057,30 +3167,7 @@ VkImage ResourceContextImpl::createImage(entt::entity new_entity, const ImageCre
 
 VkImageView ResourceContextImpl::createImageView(entt::entity new_entity, const ImageCreateInfo& image_info)
 {
-    const ImageViewCreateInfo& view = *image_info.ViewInfo;
-    const VkFormat format = ToVkFormat(view.FormatOverride.value_or(image_info.Format));
-    const ImageAspectFlags aspect = (view.Range.AspectMask != ImageAspectFlags::None) ?
-        view.Range.AspectMask : AspectFromVkFormat(ToVkFormat(image_info.Format));
-
-    const VkImageViewCreateInfo viewInfo
-    {
-        VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
-        nullptr,
-        0u,
-        resourceRegistry.get<VkImage>(new_entity),
-        (view.ViewType != ImageViewType::Invalid) ? ToVkImageViewType(view.ViewType) : DefaultVkImageViewType(image_info.Type, image_info.ArrayLayers),
-        format,
-        ToVkComponentMapping(view.ComponentMapping),
-        VkImageSubresourceRange
-        {
-            ToVkImageAspect(aspect),
-            view.Range.BaseMipLevel,
-            view.Range.LevelCount,
-            view.Range.BaseArrayLayer,
-            view.Range.LayerCount
-        }
-    };
-
+    const VkImageViewCreateInfo viewInfo = OwnViewInfoOf(resourceRegistry.get<VkImage>(new_entity), image_info);
     VkImageView imageView = VK_NULL_HANDLE;
     VkResult result = vkCreateImageView(device->Handle().As<VkDevice>(), &viewInfo, nullptr, &imageView);
     if (result != VK_SUCCESS)
@@ -3143,6 +3230,66 @@ rhi::ResourceError ResourceContextImpl::checkPlaneViewUsage(const rhi::ImageView
 
     // a usage with no row here (video encode, for one) is not a usage of a plane format
     return remaining == 0u ? rhi::ResourceError::Success : rhi::ResourceError::UnsupportedUsage;
+}
+
+rhi::ResourceError ResourceContextImpl::assignViewSlot(entt::entity entity, VkImageView view, const VkImageViewCreateInfo& view_info, VkImageUsageFlags usage)
+{
+    if (!descriptorTable.IsOpen())
+    {
+        return rhi::ResourceError::Success;
+    }
+
+    // a descriptor cannot read depth and stencil at once, and a storage descriptor takes no swizzle
+    constexpr VkImageAspectFlags k_DepthStencil = VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT;
+    const bool hasBothAspects = (view_info.subresourceRange.aspectMask & k_DepthStencil) == k_DepthStencil;
+    const VkComponentMapping& swizzle = view_info.components;
+    const bool isIdentity = (swizzle.r == VK_COMPONENT_SWIZZLE_IDENTITY || swizzle.r == VK_COMPONENT_SWIZZLE_R) &&
+                            (swizzle.g == VK_COMPONENT_SWIZZLE_IDENTITY || swizzle.g == VK_COMPONENT_SWIZZLE_G) &&
+                            (swizzle.b == VK_COMPONENT_SWIZZLE_IDENTITY || swizzle.b == VK_COMPONENT_SWIZZLE_B) &&
+                            (swizzle.a == VK_COMPONENT_SWIZZLE_IDENTITY || swizzle.a == VK_COMPONENT_SWIZZLE_A);
+    const bool isSampled = (usage & VK_IMAGE_USAGE_SAMPLED_BIT) != 0u && !hasBothAspects;
+    const bool isStorage = (usage & VK_IMAGE_USAGE_STORAGE_BIT) != 0u && isIdentity;
+    if (!isSampled && !isStorage)
+    {
+        return rhi::ResourceError::Success;
+    }
+
+    const uint32_t slot = descriptorTable.AddView(view, isSampled, isStorage);
+    if (slot == 0u)
+    {
+        return rhi::ResourceError::DescriptorTableFull;
+    }
+
+    DescriptorSlots& slots = resourceRegistry.get_or_emplace<DescriptorSlots>(entity);
+    slots.View = slot;
+    slots.Shape = MissingShapeOf(view_info.viewType);
+    return rhi::ResourceError::Success;
+}
+
+rhi::ResourceError ResourceContextImpl::assignSamplerSlot(entt::entity entity, VkSampler sampler)
+{
+    if (!descriptorTable.IsOpen())
+    {
+        return rhi::ResourceError::Success;
+    }
+
+    const uint32_t slot = descriptorTable.AddSampler(sampler);
+    if (slot == 0u)
+    {
+        return rhi::ResourceError::DescriptorTableFull;
+    }
+
+    resourceRegistry.get_or_emplace<DescriptorSlots>(entity).Sampler = slot;
+    return rhi::ResourceError::Success;
+}
+
+void ResourceContextImpl::describeSlots(entt::entity entity, GraphicsResource& resource) const
+{
+    if (const DescriptorSlots* slots = resourceRegistry.try_get<DescriptorSlots>(entity))
+    {
+        resource.ViewSlot = slots->View;
+        resource.SamplerSlot = slots->Sampler;
+    }
 }
 
 VkSampler ResourceContextImpl::createSampler(
@@ -3252,6 +3399,21 @@ void ResourceContextImpl::destroyEntityResources(entt::entity entity)
 {
     const VkDevice vkDevice = device->Handle().As<VkDevice>();
 
+    // first, so that no descriptor names an object that is gone
+    const DescriptorSlots* slots = resourceRegistry.try_get<DescriptorSlots>(entity);
+    if (slots != nullptr && descriptorTable.IsOpen())
+    {
+        if (slots->View != 0u)
+        {
+            descriptorTable.RemoveView(slots->View, slots->Shape);
+        }
+
+        if (slots->Sampler != 0u)
+        {
+            descriptorTable.RemoveSampler(slots->Sampler);
+        }
+    }
+
     if (const VkSampler* sampler = resourceRegistry.try_get<VkSampler>(entity))
     {
         vkDestroySampler(vkDevice, *sampler, nullptr);
@@ -3317,6 +3479,48 @@ namespace
     bool HasFlag(ResourceCreationFlags flags, ResourceCreationFlags flag) noexcept
     {
         return (flags & flag) != ResourceCreationFlags::None;
+    }
+
+    VkImageViewCreateInfo OwnViewInfoOf(VkImage image, const ImageCreateInfo& image_info) noexcept
+    {
+        const ImageViewCreateInfo& view = *image_info.ViewInfo;
+        const VkFormat format = ToVkFormat(view.FormatOverride.value_or(image_info.Format));
+        const ImageAspectFlags aspect = (view.Range.AspectMask != ImageAspectFlags::None) ?
+            view.Range.AspectMask : AspectFromVkFormat(ToVkFormat(image_info.Format));
+
+        return VkImageViewCreateInfo
+        {
+            VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+            nullptr,
+            0u,
+            image,
+            (view.ViewType != ImageViewType::Invalid) ? ToVkImageViewType(view.ViewType) : DefaultVkImageViewType(image_info.Type, image_info.ArrayLayers),
+            format,
+            ToVkComponentMapping(view.ComponentMapping),
+            VkImageSubresourceRange
+            {
+                ToVkImageAspect(aspect),
+                view.Range.BaseMipLevel,
+                view.Range.LevelCount,
+                view.Range.BaseArrayLayer,
+                view.Range.LayerCount
+            }
+        };
+    }
+
+    MissingShape MissingShapeOf(VkImageViewType view_type) noexcept
+    {
+        switch (view_type)
+        {
+        case VK_IMAGE_VIEW_TYPE_2D_ARRAY:
+            return MissingShape::Array;
+        case VK_IMAGE_VIEW_TYPE_CUBE:
+            return MissingShape::Cube;
+        case VK_IMAGE_VIEW_TYPE_3D:
+            return MissingShape::Volume;
+        default:
+            return MissingShape::Flat;
+        }
     }
 
     ResourceDescription DescribeBuffer(const BufferCreateInfo& info) noexcept

@@ -111,7 +111,7 @@ the ticket, the `GraphicsResource`, and the mapped pointer.
 ### Errors
 
 `rhi::ResourceError` says why a future failed. `rhi::ToString` gives the name. The resolve step returns
-`StaleResource`, `WrongResourceKind` or `ResourceRetiring`. The create checks return `InvalidCreateInfo` or
+`StaleResource`, `WrongResourceKind` or `ResourceRetiring`. A create returns `DescriptorTableFull` when the descriptor table has no free slot. The create checks return `InvalidCreateInfo` or
 `UnsupportedUsage`, and a create returns `MisalignedDeviceAddress` when the driver breaks the address alignment. The transfer checks return `MissingTransferUsage`, `InvalidFillRange`, `CopySizeMismatch`,
 `CopyShapeMismatch`, `UnsupportedCopy`, `InvalidUsageTransition`, `TooManyWaits`, `InvalidWait`, `WaitOnHostWrite` or
 `InvalidRegion`. A transfer set adds `InvalidTransferSet` and, in debug builds, `RangeHazard`. `CreateImageView` returns
@@ -768,6 +768,44 @@ state: the link is ownership, not tracking.
 A multi-planar image cannot exist there, so there is no plane view. The view `Usage` is checked but not passed to the
 browser. The components are the same. A destroy of the image that waits in the operation queue tags its views `Retiring`
 too, and when the destroy runs, its views go with it.
+
+## The descriptor table (bindless)
+
+With `DescriptorTableEnabled`, the context has one descriptor set that holds every image view and every sampler that a shader can read. A
+shader gets a number, the handle, and not a binding. `GpuStage` turns the table on when the device has every feature in
+`rhi::bindless::k_RequiredFeatures`. Vulkan 1.3 requires none of them, and `mutableDescriptorType` is an extension feature.
+
+- **Slots.** A view with sampled or storage usage gets `GraphicsResource::ViewSlot`, and a sampler gets `SamplerSlot`. No flag is
+  needed. An image has the slot of its own view, and a view from `CreateImageView` has another one. 0 means no slot.
+- **Handles.** `SampledHandle`, `StorageHandle` and `SamplerHandle` turn a slot into the 8 bytes that a shader reads as a
+  `DescriptorHandle`. Do not compute one yourself: the index depends on the profile.
+- **Layouts.** A sampled image must be in the layout of `SampledImage`, and a storage image in the layout of a UAV.
+- **No slot** for a view of depth and stencil together. A view with a swizzle has no storage descriptor.
+- **Binding it.** `rhi::bindless::GetDescriptorTable` (`ResourceDescriptorTable.hpp`, Vulkan only) returns the set and its layout. Both live as
+  long as the context. The profile `spirv-modern-mutable` reads it at set 3: samplers at binding 0, images at binding 2.
+
+**Never wait for an upload to draw.** Each frame, look at `State()` of the create. Until it is `Complete`, give the shader another handle: the
+parent tile, a view of coarser mips, or `k_PendingTextureHandle` (grey). The submit must still wait on the `Completion()` of each upload that it
+reads. That wait makes the data visible to the queue, and it holds nothing, because its value was already reached.
+
+**Before you destroy a texture,** remove its handle from everything that a shader can read. The slot stays as it is until the resource retires. Then
+the worker writes a filler into it and puts it at the back of the free list, so a stale handle shows the filler for a long time.
+
+| Handle | The shader sees |
+|---|---|
+| Zeros, or a stale handle | A magenta and black checkerboard, in the shape that the slot had: 2D, 2D array, cube or 3D |
+| `k_PendingTextureHandle` | Mid-grey, 2D. It means "on its way". It is wrong as a height |
+| The storage handle of a resource with no storage slot | Nothing: a write is ignored. This needs `nullDescriptor` |
+| A stale sampler handle | A linear sampler that repeats |
+
+- The table has `DescriptorViewSlots` (65,536) and `DescriptorSamplerSlots` (1,024). A create that finds it full fails with
+  `DescriptorTableFull`, and makes nothing. The counters `DescriptorViewsInUse` and `DescriptorSamplersInUse` say how full it is.
+- The worker alone takes slots, returns them and writes descriptors, so the table has no lock.
+- `Initialize` makes the fillers and waits for their upload.
+- Shaders: write `nonuniform(handle)` for a handle that differs between invocations. `NonUniformResourceIndex` on the index of the buffer that
+  holds the handle does nothing, and no message says so.
+- GPU-assisted validation reports neither a storage handle that is read as a texture, nor a handle that is read with the wrong shape (SDK 1.4.363).
+- WebGPU has no table. Each handle is zeros there, and the `wgsl` profile binds its textures.
 
 ## Destroy and retirement
 

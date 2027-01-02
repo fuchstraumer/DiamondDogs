@@ -90,8 +90,12 @@ namespace rhi
             std::atomic<uint64_t> Word{ 0u };
             // the ticket while the slot is in use, the next free slot while it is on the free list
             std::atomic<uint64_t> TicketOrNextFree{ 0u };
-            GraphicsResource Resource{};
-            void* Pointer{ nullptr };
+            // the type of the future says which one is in use, and allocateSlot and AllocatePointer choose it
+            union
+            {
+                GraphicsResource Resource{};
+                void* Pointer;
+            };
         };
 
         static_assert(sizeof(FutureSlot) == 64, "FutureSlot is sized to one cache line");

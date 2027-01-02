@@ -206,6 +206,21 @@ bool ResourceContextImpl::DeviceAddressesEnabled() const noexcept
     return false;
 }
 
+ResourceContextError ResourceContextImpl::OpenDescriptorTable([[maybe_unused]] ResourceContext& context) noexcept
+{
+    return ResourceContextError::Success;
+}
+
+bool ResourceContextImpl::DescriptorTableEnabled() const noexcept
+{
+    return false;
+}
+
+uint32_t ResourceContextImpl::FirstStorageDescriptor() const noexcept
+{
+    return 0u;
+}
+
 MemoryBudgetSnapshot ResourceContextImpl::MemoryBudgets() const noexcept
 {
     return MemoryBudgetSnapshot{};
@@ -891,6 +906,12 @@ void ResourceContextImpl::processMessage([[maybe_unused]] TransferProgressMessag
 
 void ResourceContextImpl::processMessage([[maybe_unused]] CheckRetirementsMessage&& message) noexcept
 {
+}
+
+void ResourceContextImpl::processMessage(OpenDescriptorTableMessage&& message)
+{
+    // nothing sends it here
+    futures.Fail(message.Future, rhi::ResourceError::UnsupportedUsage);
 }
 
 void ResourceContextImpl::failUnsupported(int32_t future_slot) noexcept

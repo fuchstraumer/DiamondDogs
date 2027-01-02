@@ -117,6 +117,8 @@ namespace rhi
             return "RangeHazard";
         case ResourceError::MisalignedDeviceAddress:
             return "MisalignedDeviceAddress";
+        case ResourceError::DescriptorTableFull:
+            return "DescriptorTableFull";
         }
 
         return "Unknown ResourceError";
@@ -262,7 +264,15 @@ namespace rhi
 
     ResourceFuture<void*> FutureTable::AllocatePointer() noexcept
     {
-        return ResourceFuture<void*>(this, allocateSlot());
+        const int32_t slotIndex = allocateSlot();
+
+        // futures of both types share the slot of a full table, so that one keeps its resource
+        if (!IsFullTableSlot(slotIndex))
+        {
+            slots[slotIndex].Pointer = nullptr;
+        }
+
+        return ResourceFuture<void*>(this, slotIndex);
     }
 
     int32_t FutureTable::SlotOf(const OperationFuture& future) noexcept
@@ -372,7 +382,8 @@ namespace rhi
 
     void* const& FutureTable::Pointer(int32_t slot_index) const noexcept
     {
-        return slots[slot_index].Pointer;
+        static constexpr void* k_NoPointer = nullptr;
+        return IsFullTableSlot(slot_index) ? k_NoPointer : slots[slot_index].Pointer;
     }
 
     FutureState FutureTable::Wait(int32_t slot_index, uint64_t timeout_ns) const noexcept
@@ -536,7 +547,6 @@ namespace rhi
         FutureSlot& slot = slots[slotIndex];
         slot.TicketOrNextFree.store(0u, std::memory_order_relaxed);
         slot.Resource = GraphicsResource::Null();
-        slot.Pointer = nullptr;
         descriptions[slotIndex] = ResourceDescription{};
         slot.Word.store(PackStateAndError(FutureState::Pending, ResourceError::Success), std::memory_order_relaxed);
         liveCount.fetch_add(1, std::memory_order_relaxed);

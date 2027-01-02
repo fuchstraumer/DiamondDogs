@@ -1,8 +1,10 @@
 #include "SpineNeeds.hpp"
 #include "QueryPool.hpp"
+#include "ResourceDescriptorTable.hpp"
 #include "ShaderProgram.hpp"
 #include "WindowStage.hpp"
 #include <span>
+#include <string_view>
 #include <vector>
 
 namespace
@@ -98,8 +100,16 @@ namespace bootstrap
     std::vector<Need> HeadlessSpineNeeds()
     {
         const std::span<const Need> gpuNeeds = GpuSpineNeeds();
+        std::vector<Need> needs(gpuNeeds.begin(), gpuNeeds.end());
 
-        return std::vector<Need>(gpuNeeds.begin(), gpuNeeds.end());
+        // ResourceContext's descriptor table. Vulkan 1.3 requires none of these features
+        for (const std::string_view feature : rhi::bindless::k_RequiredFeatures)
+        {
+            needs.push_back(Need{ .Name = feature, .Kind = NeedKind::DeviceFeature, .Level = NeedLevel::Wanted });
+        }
+
+        needs.push_back(Need{ .Name = rhi::bindless::k_NullDescriptorFeature, .Kind = NeedKind::DeviceFeature, .Level = NeedLevel::Wanted });
+        return needs;
     }
 
     std::span<const Need> ShaderObjectNeeds() noexcept

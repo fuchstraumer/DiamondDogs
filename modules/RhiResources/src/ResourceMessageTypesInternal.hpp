@@ -419,6 +419,18 @@ struct ConsumerTimelinePoint
     uint64_t PendingValue{ 0u };
 };
 
+/** @brief The handles of the objects that fill the descriptor table. The worker then opens the table. */
+struct OpenDescriptorTableMessage
+{
+    uint64_t MissingFlat{ 0u };
+    uint64_t MissingArray{ 0u };
+    uint64_t MissingCube{ 0u };
+    uint64_t MissingVolume{ 0u };
+    uint64_t Pending{ 0u };
+    uint64_t Sampler{ 0u };
+    int32_t Future{ -1 };
+};
+
 /** @brief The owner's per-frame call. Fixed size, so that the message needs no allocation. */
 struct TickMessage
 {
@@ -479,6 +491,7 @@ using ResourceMessagePayloadType = std::variant<CreateBufferMessage,
                                                 RegisterConsumerTimelineMessage,
                                                 UnregisterConsumerTimelineMessage,
                                                 TransferProgressMessage,
-                                                CheckRetirementsMessage>;
+                                                CheckRetirementsMessage,
+                                                OpenDescriptorTableMessage>;
 
 #endif // RESOURCE_MESSAGE_TYPES_INTERNAL_HPP

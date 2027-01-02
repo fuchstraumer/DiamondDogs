@@ -20,6 +20,7 @@
 #include <entt/entity/registry.hpp>
 #include <webgpu/webgpu_cpp.h>
 
+class ResourceContext;
 struct ResourceContextCreateInfo;
 struct ResourceContextCounters;
 struct MemoryBudgetSnapshot;
@@ -38,6 +39,10 @@ public:
     [[nodiscard]] rhi::FutureTable& Futures() noexcept;
     [[nodiscard]] ResourceContextCounters Counters() const noexcept;
     [[nodiscard]] bool DeviceAddressesEnabled() const noexcept;
+    /** @brief Returns Success: WebGPU has no descriptor table, and the create info says so. */
+    [[nodiscard]] ResourceContextError OpenDescriptorTable(ResourceContext& context) noexcept;
+    [[nodiscard]] bool DescriptorTableEnabled() const noexcept;
+    [[nodiscard]] uint32_t FirstStorageDescriptor() const noexcept;
     [[nodiscard]] MemoryBudgetSnapshot MemoryBudgets() const noexcept;
 
 private:
@@ -153,6 +158,7 @@ private:
     void processMessage(UnregisterConsumerTimelineMessage&& message);
     void processMessage(TransferProgressMessage&& message) noexcept;
     void processMessage(CheckRetirementsMessage&& message) noexcept;
+    void processMessage(OpenDescriptorTableMessage&& message);
 
     /** @brief Fails the future with UnsupportedUsage. WebGPU has no path for the call. */
     void failUnsupported(int32_t future_slot) noexcept;
