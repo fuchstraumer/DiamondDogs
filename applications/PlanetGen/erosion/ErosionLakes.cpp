@@ -187,7 +187,6 @@ namespace
     constexpr int32_t k_NoLake = -1;
     constexpr int32_t k_NeedsFlood = -2;
 
-    [[nodiscard]] uint32_t HashCell(uint32_t c);
     // Two saddles this close to each other count as equal height.
     [[nodiscard]] double SaddleTolM(double h);
     [[nodiscard]] int32_t SaddleBin(float h);
@@ -488,7 +487,7 @@ namespace planet::erosion
     MudSpread MakeMudSpread(double strength, double dx_m, double dt_yr, int32_t pass)
     {
         const int32_t block = std::max(static_cast<int32_t>(std::lround(k_MudBlockM / dx_m)), 2);
-        const uint32_t hash = HashCell(static_cast<uint32_t>(pass));
+        const uint32_t hash = geo::StrataHash(static_cast<uint32_t>(pass));
         return MudSpread
         {
             .BlockCells = block,
@@ -1026,7 +1025,7 @@ namespace planet::erosion
             .Bin = bin,
             .H = std::max(in.GroundH[hu], in.GroundH[tu]),
             .Drop = in.GroundH[tu] - lowest,
-            .Tie = HashCell(static_cast<uint32_t>(there)),
+            .Tie = geo::StrataHash(static_cast<uint32_t>(there)),
             .CellHere = here,
             .CellThere = there,
             .Kept = in.PrevOutlet[hu] != 0u,
@@ -1921,16 +1920,6 @@ namespace planet::erosion
 
 namespace
 {
-    uint32_t HashCell(uint32_t c)
-    {
-        c ^= c >> 16u;
-        c *= 0x7feb352du;
-        c ^= c >> 15u;
-        c *= 0x846ca68bu;
-        c ^= c >> 16u;
-        return c;
-    }
-
     double SaddleTolM(double h)
     {
         const float lowF = static_cast<float>(h);
@@ -2018,7 +2007,7 @@ namespace
         const auto cornerValue = [](int32_t cx, int32_t cy) -> double
         {
             const uint32_t key = (static_cast<uint32_t>(cy) * 73856093u) ^ (static_cast<uint32_t>(cx) * 19349663u);
-            return static_cast<double>(HashCell(key)) / static_cast<double>(std::numeric_limits<uint32_t>::max());
+            return static_cast<double>(geo::StrataHash(key)) / static_cast<double>(std::numeric_limits<uint32_t>::max());
         };
 
         std::vector<uint8_t> costs(static_cast<size_t>(width) * static_cast<size_t>(height), 1u);
