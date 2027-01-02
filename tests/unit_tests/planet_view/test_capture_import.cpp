@@ -358,8 +358,9 @@ TEST(ViewOptions, ParsesCameraPose)
     EXPECT_DOUBLE_EQ(options->Camera->HeadingDeg, 30.0);
     EXPECT_DOUBLE_EQ(options->Camera->TiltDeg, 10.0);
 
-    const std::array<std::string_view, 6> bad{ "--camera=1,2,3,4", "--camera=1,2,3,4,5,6", "--camera=1,2,,4,5",
-                                               "--camera=91,0,10,0,0", "--camera=0,0,0,0,0", "--camera=0,0,10,0,x" };
+    const std::array<std::string_view, 7> bad{ "--camera=1,2,3,4", "--camera=1,2,3,4,5,6", "--camera=1,2,,4,5",
+                                               "--camera=91,0,10,0,0", "--camera=0,0,0,0,0", "--camera=0,0,10,0,x",
+                                               "--camera=nan,0,1,0,0" };
 
     for (const std::string_view argument : bad)
     {
