@@ -98,6 +98,7 @@ struct IndependentFbxOracle
                                                    int32_t height,
                                                    std::span<const uint8_t> rgba);
 [[nodiscard]] std::vector<std::byte> MakeSyntheticMegapackV3Quad();
+[[nodiscard]] std::vector<std::byte> MakeSyntheticTwoNodeMegapackV3();
 [[nodiscard]] std::vector<std::byte> MakeRawR16Ktx2(int32_t width,
                                                     int32_t height,
                                                     std::span<const uint16_t> pixels);
@@ -476,6 +477,49 @@ TEST(MeshAndTextureExtractTest, R16BytePlanesDecodesIdenticallyToInterleavedAcro
             << level;
         EXPECT_EQ(planesDecoded->Mips[level].Bytes, interleavedDecoded->Mips[level].Bytes) << level;
     }
+}
+
+TEST(MeshAndTextureExtractTest, MegapackMeshV3FilteredNodeSubtractsTranslationOnly)
+{
+    const std::vector<std::byte> v3Bytes = MakeSyntheticTwoNodeMegapackV3();
+    constexpr float k_Scale = 0.01f;
+
+    // Unfiltered import leaves NodeB at its baked world-space position around (5, 0, 0).
+    const auto unfiltered = vy::cook::DecodeMegapackMeshV3(v3Bytes, "", k_Scale);
+    ASSERT_TRUE(unfiltered.has_value());
+    ASSERT_EQ(unfiltered->Parts.size(), 2u);
+    EXPECT_EQ(unfiltered->Parts[1].NodeName, "Plant_B");
+    EXPECT_NEAR(unfiltered->Vertices[static_cast<size_t>(unfiltered->Parts[1].VertexOffset)].Position.x,
+                5.0f * k_Scale,
+                1.0e-5f);
+    EXPECT_NEAR(unfiltered->Vertices[static_cast<size_t>(unfiltered->Parts[1].VertexOffset)].Position.y,
+                0.0f,
+                1.0e-5f);
+    EXPECT_NEAR(unfiltered->Vertices[static_cast<size_t>(unfiltered->Parts[1].VertexOffset)].Position.z,
+                0.0f,
+                1.0e-5f);
+
+    // Filtered import subtracts NodeToWorld[9..11] before unit scale and preserves authored orientation.
+    const auto filtered = vy::cook::DecodeMegapackMeshV3(v3Bytes, "Plant_B", k_Scale);
+    ASSERT_TRUE(filtered.has_value());
+    ASSERT_EQ(filtered->Parts.size(), 1u);
+    EXPECT_EQ(filtered->Parts[0].NodeName, "Plant_B");
+    ASSERT_EQ(filtered->Vertices.size(), 3u);
+
+    // First vertex was at (5, 0, 0) -> (0, 0, 0).
+    EXPECT_NEAR(filtered->Vertices[0].Position.x, 0.0f, 1.0e-5f);
+    EXPECT_NEAR(filtered->Vertices[0].Position.y, 0.0f, 1.0e-5f);
+    EXPECT_NEAR(filtered->Vertices[0].Position.z, 0.0f, 1.0e-5f);
+
+    // Second vertex was baked upright at (5, 2, 0) -> (0, 2 * scale, 0) (not rotated onto its side).
+    EXPECT_NEAR(filtered->Vertices[1].Position.x, 0.0f, 1.0e-5f);
+    EXPECT_NEAR(filtered->Vertices[1].Position.y, 2.0f * k_Scale, 1.0e-5f);
+    EXPECT_NEAR(filtered->Vertices[1].Position.z, 0.0f, 1.0e-5f);
+
+    // Authored normal (0, 0, 1) must stay (0, 0, 1), NOT un-rotated by NodeToWorld's 90-deg X rotation.
+    EXPECT_NEAR(filtered->Vertices[0].Normal.x, 0.0f, 1.0e-5f);
+    EXPECT_NEAR(filtered->Vertices[0].Normal.y, 0.0f, 1.0e-5f);
+    EXPECT_NEAR(filtered->Vertices[0].Normal.z, 1.0f, 1.0e-5f);
 }
 
 TEST(MeshAndTextureExtractTest, MegapackMeshV3DecodesExactLod0ClustersAndSimdTangentsMatchAnalyticBasis)
@@ -1078,6 +1122,178 @@ std::vector<std::byte> MakeSyntheticMegapackV3Quad()
     appendRaw(verts.data(), sizeof(verts));
     appendRaw(&group, sizeof(group));
     appendRaw(&cluster, sizeof(cluster));
+    appendRaw(vrefs.data(), sizeof(vrefs));
+    appendRaw(tris.data(), sizeof(tris));
+    out.resize(out.size() + triPad, std::byte{ 0 });
+    return out;
+}
+
+std::vector<std::byte> MakeSyntheticTwoNodeMegapackV3()
+{
+    const std::string strings =
+        std::string{ "Plant_A" } + '\0' + "Plant_B" + '\0' + "M_Plant" + '\0';
+    const size_t strPad = (4u - (strings.size() & 3u)) & 3u;
+
+    const std::array<SyntheticPackedVertex, 6> verts
+    {
+        // Plant_A at origin.
+        SyntheticPackedVertex{ { 0.0f, 0.0f, 0.0f }, { 0.0f, 1.0f, 0.0f }, { 0.0f, 0.0f }, { 1.0f, 0.0f, 0.0f, 1.0f } },
+        SyntheticPackedVertex{ { 1.0f, 0.0f, 0.0f }, { 0.0f, 1.0f, 0.0f }, { 1.0f, 0.0f }, { 1.0f, 0.0f, 0.0f, 1.0f } },
+        SyntheticPackedVertex{ { 0.0f, 1.0f, 0.0f }, { 0.0f, 1.0f, 0.0f }, { 0.0f, 1.0f }, { 1.0f, 0.0f, 0.0f, 1.0f } },
+        // Plant_B baked upright at world position (5, 0, 0).
+        SyntheticPackedVertex{ { 5.0f, 0.0f, 0.0f }, { 0.0f, 0.0f, 1.0f }, { 0.0f, 0.0f }, { 1.0f, 0.0f, 0.0f, 1.0f } },
+        SyntheticPackedVertex{ { 5.0f, 2.0f, 0.0f }, { 0.0f, 0.0f, 1.0f }, { 0.0f, 1.0f }, { 1.0f, 0.0f, 0.0f, 1.0f } },
+        SyntheticPackedVertex{ { 6.0f, 0.0f, 0.0f }, { 0.0f, 0.0f, 1.0f }, { 1.0f, 0.0f }, { 1.0f, 0.0f, 0.0f, 1.0f } },
+    };
+    const std::array<uint32_t, 6> vrefs{ 0u, 1u, 2u, 3u, 4u, 5u };
+    const std::array<uint8_t, 6> tris{ 0u, 1u, 2u, 0u, 1u, 2u };
+    const size_t triPad = (4u - (tris.size() & 3u)) & 3u;
+
+    const std::array<SyntheticPackedNode, 2> nodes
+    {
+        SyntheticPackedNode
+        {
+            .NameOffset = 0u,
+            .FirstPart = 0u,
+            .PartCount = 1u,
+            .NodeToWorld = { 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f },
+            .BoundsMin = { 0.0f, 0.0f, 0.0f },
+            .BoundsMax = { 1.0f, 1.0f, 0.0f },
+        },
+        // 90 deg rotation around X axis + translation (5, 0, 0).
+        SyntheticPackedNode
+        {
+            .NameOffset = 8u,
+            .FirstPart = 1u,
+            .PartCount = 1u,
+            .NodeToWorld = { 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, -1.0f, 0.0f, 5.0f, 0.0f, 0.0f },
+            .BoundsMin = { 5.0f, 0.0f, 0.0f },
+            .BoundsMax = { 6.0f, 2.0f, 0.0f },
+        },
+    };
+    const std::array<SyntheticPackedPart, 2> parts
+    {
+        SyntheticPackedPart
+        {
+            .NodeIndex = 0u,
+            .MaterialIndex = 0u,
+            .FirstVertex = 0u,
+            .VertexCount = 3u,
+            .FirstGroup = 0u,
+            .GroupCount = 1u,
+            .FirstCluster = 0u,
+            .ClusterCount = 1u,
+            .FirstVertexReference = 0u,
+            .VertexReferenceCount = 3u,
+            .TriangleByteOffset = 0u,
+            .TriangleByteCount = 3u,
+            .LevelCount = 1u,
+            .BoundsMin = { 0.0f, 0.0f, 0.0f },
+            .BoundsMax = { 1.0f, 1.0f, 0.0f },
+        },
+        SyntheticPackedPart
+        {
+            .NodeIndex = 1u,
+            .MaterialIndex = 0u,
+            .FirstVertex = 3u,
+            .VertexCount = 3u,
+            .FirstGroup = 1u,
+            .GroupCount = 1u,
+            .FirstCluster = 1u,
+            .ClusterCount = 1u,
+            .FirstVertexReference = 3u,
+            .VertexReferenceCount = 3u,
+            .TriangleByteOffset = 3u,
+            .TriangleByteCount = 3u,
+            .LevelCount = 1u,
+            .BoundsMin = { 5.0f, 0.0f, 0.0f },
+            .BoundsMax = { 6.0f, 2.0f, 0.0f },
+        },
+    };
+    const SyntheticPackedMaterial mat{ .NameOffset = 16u };
+    const std::array<SyntheticPackedGroup, 2> groups
+    {
+        SyntheticPackedGroup
+        {
+            .Depth = 0u,
+            .Center = { 0.5f, 0.5f, 0.0f },
+            .Radius = 0.71f,
+            .Error = 0.0f,
+            .FirstCluster = 0u,
+            .ClusterCount = 1u,
+        },
+        SyntheticPackedGroup
+        {
+            .Depth = 0u,
+            .Center = { 5.5f, 1.0f, 0.0f },
+            .Radius = 1.12f,
+            .Error = 0.0f,
+            .FirstCluster = 1u,
+            .ClusterCount = 1u,
+        },
+    };
+    const std::array<SyntheticPackedCluster, 2> clusters
+    {
+        SyntheticPackedCluster
+        {
+            .Center = { 0.5f, 0.5f, 0.0f },
+            .Radius = 0.71f,
+            .ConeAxis = { 0, 127, 0 },
+            .ConeCutoff = 127,
+            .RefinedGroup = 0xFFFFFFFFu,
+            .VertexOffset = 0u,
+            .TriangleOffset = 0u,
+            .VertexCount = 3u,
+            .TriangleCount = 1u,
+        },
+        SyntheticPackedCluster
+        {
+            .Center = { 5.5f, 1.0f, 0.0f },
+            .Radius = 1.12f,
+            .ConeAxis = { 0, 0, 127 },
+            .ConeCutoff = 127,
+            .RefinedGroup = 0xFFFFFFFFu,
+            .VertexOffset = 3u,
+            .TriangleOffset = 3u,
+            .VertexCount = 3u,
+            .TriangleCount = 1u,
+        },
+    };
+    const SyntheticPackedHeader header
+    {
+        .Magic = 0x4B50534Du,
+        .Version = 3u,
+        .VertexCount = 6u,
+        .VertexStride = sizeof(SyntheticPackedVertex),
+        .GroupCount = 2u,
+        .ClusterCount = 2u,
+        .VertexReferenceCount = 6u,
+        .TriangleByteCount = 6u,
+        .LevelCount = 1u,
+        .BoundsMin = { 0.0f, 0.0f, 0.0f },
+        .BoundsMax = { 6.0f, 2.0f, 0.0f },
+        .NodeCount = 2u,
+        .PartCount = 2u,
+        .MaterialCount = 1u,
+        .StringTableByteCount = static_cast<uint32_t>(strings.size()),
+    };
+
+    std::vector<std::byte> out;
+    const auto appendRaw = [&](const void* ptr, size_t count)
+    {
+        const auto* raw = static_cast<const std::byte*>(ptr);
+        out.insert(out.end(), raw, raw + count);
+    };
+
+    appendRaw(&header, sizeof(header));
+    appendRaw(nodes.data(), sizeof(nodes));
+    appendRaw(parts.data(), sizeof(parts));
+    appendRaw(&mat, sizeof(mat));
+    appendRaw(strings.data(), strings.size());
+    out.resize(out.size() + strPad, std::byte{ 0 });
+    appendRaw(verts.data(), sizeof(verts));
+    appendRaw(groups.data(), sizeof(groups));
+    appendRaw(clusters.data(), sizeof(clusters));
     appendRaw(vrefs.data(), sizeof(vrefs));
     appendRaw(tris.data(), sizeof(tris));
     out.resize(out.size() + triPad, std::byte{ 0 });

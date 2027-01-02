@@ -25,8 +25,10 @@ namespace
 {
 // Exact wire layout matching C:\SoftwareDev\Megascans\packer\include\MeshPacker.hpp (version 3).
 // Megapack MeshPacker.cpp conventions:
-// - Vertex Position/Normal/Tangent are already baked into mesh world space; PackedMeshNode::NodeToWorld is
-//   recorded for reference only and must not be re-applied on import.
+// - Vertex Position/Normal/Tangent are already baked into mesh world space. Do not re-apply
+//   PackedMeshNode::NodeToWorld rotation on import; when SourceNodeFilter selects a node, subtract only its
+//   translation (NodeToWorld[9..11]) before UnitScaleMeters so the extracted node sits at the origin while
+//   keeping its authored orientation.
 // - Vertex TexCoord is copied verbatim from FBX (V = 0 at bottom); we flip V to 1 - V and negate Tangent.w
 //   on import so cooked UVs have V = 0 at top and bitangent points down the image.
 // - Clusters are built loosely via 128-triangle clodBuild archival masters so source topology is untouched;
@@ -509,6 +511,18 @@ vy::cook::MegapackMeshError DecodeMegapackPart(const UnpackedMegapackFile& file,
         return vy::cook::MegapackMeshError::IndexOutOfRange;
     }
 
+    float pivotOffsetX = 0.0f;
+    float pivotOffsetY = 0.0f;
+    float pivotOffsetZ = 0.0f;
+
+    if (!node_filter.empty() && packed_part.NodeIndex < file.Nodes.size())
+    {
+        const PackedMeshNode& node = file.Nodes[packed_part.NodeIndex];
+        pivotOffsetX = node.NodeToWorld[9];
+        pivotOffsetY = node.NodeToWorld[10];
+        pivotOffsetZ = node.NodeToWorld[11];
+    }
+
     const int32_t dstVertexOffset = static_cast<int32_t>(out_mesh.Vertices.size());
     const int32_t dstIndexOffset = static_cast<int32_t>(out_mesh.Indices.size());
 
@@ -520,9 +534,9 @@ vy::cook::MegapackMeshError DecodeMegapackPart(const UnpackedMegapackFile& file,
         vy::cook::CanonicalVertex dst{};
         dst.Position = math::Float3
         {
-            src.Position[0] * unit_scale_meters,
-            src.Position[1] * unit_scale_meters,
-            src.Position[2] * unit_scale_meters,
+            (src.Position[0] - pivotOffsetX) * unit_scale_meters,
+            (src.Position[1] - pivotOffsetY) * unit_scale_meters,
+            (src.Position[2] - pivotOffsetZ) * unit_scale_meters,
         };
         dst.Normal = math::Float3{ src.Normal[0], src.Normal[1], src.Normal[2] };
         const float tangentW = (src.Tangent[3] == 0.0f) ? 0.0f : -src.Tangent[3];
