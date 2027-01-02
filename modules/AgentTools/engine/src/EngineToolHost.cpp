@@ -25,6 +25,7 @@
 #include "ToolResult.hpp"
 #include "ToolServer.hpp"
 #include "reflect/Describe.hpp"
+#include "utility/AsciiText.hpp"
 #include "utility/Delegate.hpp"
 #include <algorithm>
 #include <array>
@@ -237,7 +238,6 @@ namespace agent::engine
             std::vector<GpuScopeTiming> Scopes;
         };
 
-        [[nodiscard]] bool EqualsIgnoreCase(std::string_view left, std::string_view right) noexcept;
         [[nodiscard]] std::optional<int32_t> FindCaptureTarget(std::span<const CaptureTargetDesc> targets,
                                                                std::string_view name) noexcept;
         [[nodiscard]] std::string CaptureTargetChoices(std::span<const CaptureTargetDesc> targets);
@@ -1919,33 +1919,12 @@ void EngineToolHost::RecordCapture(loom::RecordContext& context)
 
 namespace
 {
-    bool EqualsIgnoreCase(std::string_view left, std::string_view right) noexcept
-    {
-        if (left.size() != right.size())
-        {
-            return false;
-        }
-
-        for (size_t index = 0u; index < left.size(); ++index)
-        {
-            const unsigned char a = static_cast<unsigned char>(left[index]);
-            const unsigned char b = static_cast<unsigned char>(right[index]);
-
-            if (std::tolower(a) != std::tolower(b))
-            {
-                return false;
-            }
-        }
-
-        return true;
-    }
-
     std::optional<int32_t> FindCaptureTarget(std::span<const CaptureTargetDesc> targets,
                                              std::string_view name) noexcept
     {
         for (size_t index = 0u; index < targets.size(); ++index)
         {
-            if (EqualsIgnoreCase(targets[index].Name, name))
+            if (foundation::EqualsIgnoreCase(targets[index].Name, name))
             {
                 return static_cast<int32_t>(index);
             }

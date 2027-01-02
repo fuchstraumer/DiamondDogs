@@ -204,11 +204,13 @@ elseif(UNIX)
 endif()
 
 set(utility_source_files
+    "include/utility/AsciiText.hpp"
     "include/utility/Delegate.hpp"
     "include/utility/EnumFlagUtils.hpp"
     "include/utility/MulticastDelegate.hpp"
     "include/utility/NearestNames.hpp"
     "include/utility/TaggedBool.hpp"
+    "src/utility/AsciiText.cpp"
     "src/utility/NearestNames.cpp")
 
 set(reactors_source_files

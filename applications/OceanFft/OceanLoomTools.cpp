@@ -23,9 +23,9 @@
 #include "WaterLoom.hpp"
 #include "math/MathStorage.hpp"
 #include "reflect/Describe.hpp"
+#include "utility/AsciiText.hpp"
 #include <array>
 #include <bit>
-#include <cctype>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -313,7 +313,6 @@ namespace ocean_loom
             int32_t Voice{ -1 };
         };
 
-        [[nodiscard]] bool EqualsIgnoreCase(std::string_view left, std::string_view right) noexcept;
         template<size_t Count>
         [[nodiscard]] int32_t FindModeName(const std::array<std::string_view, Count>& table,
                                            std::string_view name) noexcept;
@@ -779,33 +778,12 @@ namespace ocean_loom
 
     namespace
     {
-        bool EqualsIgnoreCase(std::string_view left, std::string_view right) noexcept
-        {
-            if (left.size() != right.size())
-            {
-                return false;
-            }
-
-            for (size_t index = 0u; index < left.size(); ++index)
-            {
-                const unsigned char a = static_cast<unsigned char>(left[index]);
-                const unsigned char b = static_cast<unsigned char>(right[index]);
-
-                if (std::tolower(a) != std::tolower(b))
-                {
-                    return false;
-                }
-            }
-
-            return true;
-        }
-
         template<size_t Count>
         int32_t FindModeName(const std::array<std::string_view, Count>& table, std::string_view name) noexcept
         {
             for (size_t index = 0u; index < table.size(); ++index)
             {
-                if (EqualsIgnoreCase(table[index], name))
+                if (foundation::EqualsIgnoreCase(table[index], name))
                 {
                     return static_cast<int32_t>(index);
                 }

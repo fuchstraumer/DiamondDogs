@@ -45,6 +45,7 @@ set(FOUNDATION_TEST_SOURCES
     containers/test_small_vector.cpp
     
     # Utility tests
+    utility/test_ascii_text.cpp
     utility/test_delegate.cpp
     utility/test_multicast_delegate.cpp
     utility/test_tagged_bool.cpp
